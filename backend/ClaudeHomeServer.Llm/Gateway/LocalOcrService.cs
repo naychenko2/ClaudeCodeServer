@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -11,8 +12,9 @@ namespace ClaudeHomeServer.Services.Llm.Gateway;
 
 // OCR страницы локальной Qwen (фича «руки без UIA», этап A, шаг A1): картинка страницы → текст.
 // Вызов vLLM в OpenAI-совместимом формате POST /v1/chat/completions: адрес и id модели — ТОЛЬКО
-// из LlmProviderRegistry (провайдер local-qwen), живость эндпоинта — LocalEndpointProbe. Своих
-// URL не заводить: chat/completions стыкуется к ApiBaseUrl (или AnthropicBaseUrl + /v1).
+// из LlmProviderRegistry. Ключ провайдера берётся из конфига (LlmGateway:Ocr:ProviderKey,
+// иначе LocalLlm:EngineKey), живость эндпоинта — LocalEndpointProbe. Своих URL не заводить:
+// chat/completions стыкуется к ApiBaseUrl (или AnthropicBaseUrl + /v1).
 //
 // Одна страница за раз: семафор = 1 на экземпляр. Общая GPU — префилл картинки душит остальных
 // агентов, поэтому второй вызов ждёт слот до BusyWaitSec, иначе BusyTimeout.
@@ -27,10 +29,9 @@ public sealed class LocalOcrService(
     ILocalEndpointProbe probe,
     IHttpClientFactory httpFactory,
     IOptionsMonitor<LlmGatewayOptions> options,
-    ILogger<LocalOcrService> log) : ILocalPageOcr
+    ILogger<LocalOcrService> log,
+    IConfiguration config) : ILocalPageOcr
 {
-    // Единственный источник адреса и id модели: локальная vision-модель.
-    public const string ProviderKey = "local-qwen";
     // Именованный HttpClient (регистрация — в LlmSubsystem, рядом с остальным шлюзом).
     public const string HttpClientName = "local-ocr";
     // Потолок картинки: 8 МБ — единая константа (HandsOcr.MaxImageBytes, Core/Protocol):
@@ -61,22 +62,28 @@ public sealed class LocalOcrService(
             return OcrResult.Fail(OcrFailureReason.TooLarge,
                 $"картинка {png.Length} байт > потолка {MaxImageBytes}");
 
-        // Адрес и id модели — только из реестра; неизвестный провайдер — LocalUnavailable.
-        var provider = providers.GetByKey(ProviderKey);
+        // Адрес и id модели — только из реестра; ключ берётся из конфига, неизвестный —
+        // понятный LocalUnavailable.
+        var providerKey = ResolveProviderKey();
+        if (providerKey is null)
+            return OcrResult.Fail(OcrFailureReason.LocalUnavailable,
+                "провайдер OCR не задан (LlmGateway:Ocr:ProviderKey / LocalLlm:EngineKey)");
+
+        var provider = providers.GetByKey(providerKey);
         if (provider is null)
             return OcrResult.Fail(OcrFailureReason.LocalUnavailable,
-                $"провайдер {ProviderKey} не найден в реестре LlmProviders");
+                $"локальный провайдер {providerKey} не найден в конфиге (LlmProviders)");
 
         // Модель без зрения: картинка уйдёт, а ответит по заглушкам (галлюцинация).
         if (provider is { SupportsImages: false })
             return OcrResult.Fail(OcrFailureReason.LocalUnavailable,
-                $"провайдер {ProviderKey} без зрения (SupportsImages=false)");
+                $"провайдер {providerKey} без зрения (SupportsImages=false)");
 
         // Живость эндпоинта: Down — локальная модель не запущена.
         var outcome = await probe.CheckAsync(provider, ct);
         if (outcome == LocalProbeOutcome.Down)
             return OcrResult.Fail(OcrFailureReason.LocalUnavailable,
-                $"локальный эндпоинт {ProviderKey} не отвечает (проба Down)");
+                $"локальный эндпоинт {providerKey} не отвечает (проба Down)");
 
         // Слот OCR: одна страница за раз. Ожидание до BusyWaitSec, иначе BusyTimeout.
         var busyWait = TimeSpan.FromSeconds(Math.Max(1, ocr.BusyWaitSec));
@@ -101,6 +108,18 @@ public sealed class LocalOcrService(
         {
             _gate.Release();
         }
+    }
+
+    // Ключ OCR-провайдера: LlmGateway:Ocr:ProviderKey → LocalLlm:EngineKey → null (не задан).
+    private string? ResolveProviderKey()
+    {
+        var key = config["LlmGateway:Ocr:ProviderKey"];
+        if (!string.IsNullOrWhiteSpace(key))
+            return key.Trim().ToLowerInvariant();
+        key = config["LocalLlm:EngineKey"];
+        if (!string.IsNullOrWhiteSpace(key))
+            return key.Trim().ToLowerInvariant();
+        return null;
     }
 
     // Ядро: HTTP-вызов vLLM и разбор ответа. Вызывается под слотом OCR.

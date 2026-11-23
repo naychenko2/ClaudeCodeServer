@@ -796,6 +796,13 @@ public class SessionManager : IDisposable, ITeamNotifier, ISessionDirectory,
     public Task<int> RepinChildSubjectAsync(string ownerId, string subjectId) =>
         _providerMigration.RepinChildSubjectAsync(ownerId, subjectId);
 
+    // Перезакрепление незавершённого чата правил (Г25): его поля приводятся к живым полям профиля
+    // (тот же ChildRepinGate и тот же ChildRoute.Evaluate, что у предмета; ProviderMigration.
+    // RepinChildRulesAsync). Согласованные правила (чат-история) не трогает. Возвращает число
+    // перезакреплённых чатов.
+    public Task<int> RepinChildRulesAsync(string ownerId) =>
+        _providerMigration.RepinChildRulesAsync(ownerId);
+
     // Рабочая папка чата, принадлежащего пользователю (для загрузки вложений): у чата вне
     // проекта — {дом}/Chats, у проектного — рабочая папка сессии (worktree, иначе корень
     // проекта), чтобы Claude нашёл вложение по относительному пути из своего cwd.

@@ -117,6 +117,14 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
     {
         _hosts = hosts;
         _hosts.ExtraConfig[$"ClaudeSubscriptions:{KidsKey}:ApiKey"] = "sk-ant-test-kids";
+        // Не-Anthropic провайдер с ценой (тот же набор, что у UsersChildProfileTests/ChildRouteKit):
+        // тесту смены маршрута (Г25) нужен живой альтернативный маршрут, резолвящийся в реестре
+        // хоста, — меняться может только то, что ChildRoute принимает.
+        _hosts.ExtraConfig["LlmProviders:deepseek:AnthropicBaseUrl"] = "https://api.deepseek.test/anthropic";
+        _hosts.ExtraConfig["LlmProviders:deepseek:ApiKey"] = "sk-ds";
+        _hosts.ExtraConfig["LlmProviders:deepseek:Models:0:Id"] = "deepseek-v4-pro";
+        _hosts.ExtraConfig["LlmProviders:deepseek:Models:0:PriceInMissPer1M"] = "0.5";
+        _hosts.ExtraConfig["LlmProviders:deepseek:Models:0:PriceOutPer1M"] = "1.0";
         // Ребёнок — container-владелец: корень его чатов лежит в песочнице (CliRoute.ResolveChatRoot);
         // чат «Уроков» после согласия (agree → обычный чат пространства) — чат проекта-предмета,
         // ему нужны папка песочницы и рубильник общих проектов.
@@ -361,6 +369,52 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
         s.Should().Be(HttpStatusCode.Conflict);
         CodeOf(b).Should().Be("chat_mismatch");
         Sessions.GetById(sid)!.Should().NotBeNull("отказ ничего не тронул: чат на месте");
+    }
+
+    [Fact]
+    public async Task Start_СменаМаршрута_ПовторныйВход_200_ТотЖеЧат()
+    {
+        // Г25: тот же путь, что выше, но расхождение внес адмен живым PUT, а не правкой стора:
+        // PUT со сменой маршрута профиля приводит незавершённый чат правил к новым полям
+        // (UsersController.SetChildProfile → SessionManager.RepinChildRulesAsync), и повторный
+        // вход ребёнка — 200 на том же чате. До правки этот путь давал 409 chat_mismatch
+        // (репродукция — тест выше: она остаётся красной проверкой самой сверки).
+        var id = await NewChild("kid-rules-repath");
+        var client = ChildClient("kid-rules-repath");
+        var sid = await StartAs(client);
+
+        // Живая смена маршрута: тот же PUT, что делает адмен (валидатор меряет пару
+        // ChildRoute.Evaluate — deepseek резолвится в реестре хоста и с ценой). Предмет
+        // переносим в теле как есть: он добавлен фикстурой NewChild (ChildTestSubjects.Seed),
+        // опустить его — значит удалить предмет валидным PUT и снять с теста молчание о чужом.
+        var local = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, Moscow).DateTime;
+        var put = await _admin.PutAsJsonAsync($"/api/users/{id}/child-profile", new
+        {
+            enabled = true, acknowledgeRouteRisk = true, providerKey = "deepseek", model = "deepseek-v4-pro",
+            spaces = new Dictionary<string, object>
+            {
+                ["lessons"] = new
+                {
+                    windows = new[] { new { from = local.AddHours(-2).ToString("HH:mm", CultureInfo.InvariantCulture), to = local.AddHours(3).ToString("HH:mm", CultureInfo.InvariantCulture) } },
+                    dailyMinutes = 40,
+                },
+            },
+            dailyBudgetUsd = 2m, monthlyBudgetUsd = 40m,
+            subjects = new[] { new { id = "russian", label = "Русский язык", glyph = "Аа", color = "info" } },
+        });
+        put.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var chat = Sessions.GetById(sid)!;
+        var profile = _users.GetById(id)!.ChildMode!;
+        chat.Provider.Should().Be("deepseek", "поля чата правил приведены к живому профилю");
+        chat.Model.Should().Be("deepseek-v4-pro");
+        chat.PersonaId.Should().Be(profile.TutorPersonaId, "тьютор не менялся");
+
+        var (s, b) = await ReadAsync(await client.PostAsync("/api/child/rules/start", null));
+        s.Should().Be(HttpStatusCode.OK, $"повторный вход к правилам закрыт отказом: {b}");
+        b.GetProperty("sessionId").GetString().Should().Be(sid, "start идемпотентен: тот же чат");
+        Sessions.GetProjectlessChats(id).Count(c => c.OnboardingKind == OnboardingKinds.ChildRules)
+            .Should().Be(1, "догон не создаёт второго чата правил");
     }
 
     // ─── №7: agree ───

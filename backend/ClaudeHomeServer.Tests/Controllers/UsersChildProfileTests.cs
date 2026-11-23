@@ -876,6 +876,48 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         return leadId!;
     }
 
+    /// <summary>Тело включения с действительным «сейчас» окном и заданным маршрутом профиля (Г25):
+    /// предметов нет — ребёнок для правил; окно живое, чтобы первый вход rules/start прошёл И3
+    /// на любой час теста (тот же приём, что у RepinBody).</summary>
+    private static Dictionary<string, object?> LiveWindowBody(string providerKey, string model)
+    {
+        var local = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, Moscow).DateTime;
+        return new Dictionary<string, object?>
+        {
+            ["enabled"] = true,
+            ["acknowledgeRouteRisk"] = true,
+            ["providerKey"] = providerKey,
+            ["model"] = model,
+            ["spaces"] = new Dictionary<string, object>
+            {
+                ["lessons"] = new
+                {
+                    windows = new[] { new { from = local.AddHours(-2).ToString("HH:mm", CultureInfo.InvariantCulture), to = local.AddHours(2).ToString("HH:mm", CultureInfo.InvariantCulture) } },
+                    dailyMinutes = 40,
+                },
+            },
+            ["dailyBudgetUsd"] = 2,
+            ["monthlyBudgetUsd"] = 40,
+        };
+    }
+
+    /// <summary>Ребёнок с открытыми правилами через живые ручки (Г25): включение с живым окном →
+    /// POST rules/start → живой чат правил (создан ручкой, не рукописной сессией). Согласие правил
+    /// не ставится: чат незавершён — он и есть кандидат догона.</summary>
+    private async Task<(string Kid, Session Chat)> NewKidWithRulesChatAsync(string name,
+        string providerKey = KidsKey, string model = "sonnet")
+    {
+        var kid = await NewContainerUser(name);
+        var (status, _) = await PutAsync(kid, LiveWindowBody(providerKey, model));
+        status.Should().Be(HttpStatusCode.OK);
+        var client = _hosts.CreateAuthenticatedClient(name, KidsPassword);
+        var resp = await client.PostAsync("/api/child/rules/start", null);
+        var text = await resp.Content.ReadAsStringAsync();
+        resp.StatusCode.Should().Be(HttpStatusCode.OK, $"чат правил не открыт: {text}");
+        var id = JsonSerializer.Deserialize<JsonElement>(text).GetProperty("sessionId").GetString()!;
+        return (kid, _hosts.Services.GetRequiredService<SessionManager>().GetById(id)!);
+    }
+
     [Fact]
     public async Task PutProfile_SubjectModelChanged_ChatsGetNewModel_OtherSubjectsAndChildrenUnchanged()
     {
@@ -1171,6 +1213,95 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         live.Provider.Should().Be("deepseek");
         live.Model.Should().Be("deepseek-v4-pro");
         File.Exists(dst).Should().BeTrue();
+    }
+
+    // --- догон чата правил при смене маршрута (Г25) ---
+
+    [Fact]
+    public async Task PutProfile_СменаМаршрута_ЧатПравилПерезакреплён()
+    {
+        // Г25 (c1): чат правил несёт маршрут ПОЛЯМИ ПРОФИЛЯ. PUT со сменой маршрута (→ deepseek)
+        // приводит его поля к новому профилю (RepinChildRulesAsync после провижна). До правки
+        // второй rules/start был 409 chat_mismatch — репродукция дефекта держит
+        // ChildRulesControllerTests.Start_ЧатНеСверяетсяСЖивымМаршрутом; здесь тот же путь
+        // закрыт со стороны вызывающего.
+        var (kid, chat) = await NewKidWithRulesChatAsync("kid-rules-repin");
+        var tutor = _users.GetById(kid)!.ChildMode!.TutorPersonaId;
+        chat.PersonaId.Should().Be(tutor);
+        chat.Provider.Should().Be(KidsKey);
+        chat.Model.Should().Be("sonnet");
+        var updatedAt = chat.UpdatedAt;
+
+        var (status, _) = await PutAsync(kid, LiveWindowBody("deepseek", "deepseek-v4-pro"));
+        status.Should().Be(HttpStatusCode.OK);
+
+        var sessions = _hosts.Services.GetRequiredService<SessionManager>();
+        var live = sessions.GetById(chat.Id)!;
+        live.Provider.Should().Be("deepseek", "чат правил продолжает на новом маршруте профиля");
+        live.Model.Should().Be("deepseek-v4-pro");
+        live.PersonaId.Should().Be(tutor, "тьютор не менялся");
+        live.UpdatedAt.Should().Be(updatedAt, "перезакрепление не двигатель активности");
+        _hosts.Services.GetRequiredService<IChildModeGate>().LaunchMismatch(kid, live)
+            .Should().BeNull("после догона чат правил сверяется с живым профилем");
+
+        // Повторный вход: 200 на том же чате — догон не создаёт второго чата правил.
+        var client = _hosts.CreateAuthenticatedClient("kid-rules-repin", KidsPassword);
+        var resp = await client.PostAsync("/api/child/rules/start", null);
+        var text = await resp.Content.ReadAsStringAsync();
+        resp.StatusCode.Should().Be(HttpStatusCode.OK, text);
+        JsonSerializer.Deserialize<JsonElement>(text).GetProperty("sessionId").GetString().Should().Be(chat.Id);
+    }
+
+    [Fact]
+    public async Task PutProfile_ПравилаУжеСогласованы_ЧатПравилНеТрогается()
+    {
+        // Г25 (c2): согласие правил снимает кандидата (RulesAgreedAt живого профиля):
+        // согласованный чат правил — история, смена маршрута его не трогает.
+        var (kid, chat) = await NewKidWithRulesChatAsync("kid-rules-agreed-untouched");
+        SeedRules(kid, RulesT1, "правила согласованы");
+
+        var (status, _) = await PutAsync(kid, LiveWindowBody("deepseek", "deepseek-v4-pro"));
+        status.Should().Be(HttpStatusCode.OK);
+
+        var live = _hosts.Services.GetRequiredService<SessionManager>().GetById(chat.Id)!;
+        live.Provider.Should().Be(KidsKey, "согласованный чат правил не перезакрепляется");
+        live.Model.Should().Be("sonnet");
+    }
+
+    [Fact]
+    public async Task PutProfile_ПараллельныеСменыМаршрута_20итераций()
+    {
+        // Г25 (c4, конкурентность): на итерации — два PUT к одному ребёнку на чередующиеся маршруты
+        // (ключ пула ↔ deepseek). Перезакрепление чата правил — строго по одному (ChildRepinGate):
+        // второй репина видит чат уже на цели первого и есть no-op — на каждый переезд ровно один
+        // ProviderSwitchedMessage. Мутация «снять ChildRepinGate» краснеет счётчиком ниже:
+        // параллельные репины одного чата видят старый его состояние и двигают дважды (двойная
+        // смена на итерацию). Конечное состояние — последний профиль, сверка нулевая; на любой
+        // итерации.
+        var (kid, chat) = await NewKidWithRulesChatAsync("kid-rules-race");
+        var sessions = _hosts.Services.GetRequiredService<SessionManager>();
+        var gate = _hosts.Services.GetRequiredService<IChildModeGate>();
+        for (var i = 0; i < 20; i++)
+        {
+            var (key, model) = i % 2 == 0 ? ("deepseek", "deepseek-v4-pro") : (KidsKey, "sonnet");
+            var pending = Enumerable.Range(0, 2)
+                .Select(_ => PutAsync(kid, LiveWindowBody(key, model)))
+                .ToList();
+            var before = _hosts.BroadcasterStub.CountSwitches(chat.Id);
+            foreach (var put in pending)
+                (await put).Status.Should().Be(HttpStatusCode.OK, $"итерация {i}");
+
+            _hosts.BroadcasterStub.CountSwitches(chat.Id).Should().BeLessOrEqualTo(before + 1,
+                $"итерация {i}: две параллельные смены дали двойной переезд одного чата — очередь репина снята");
+            var live = sessions.GetById(chat.Id)!;
+            var profile = _users.GetById(kid)!.ChildMode!;
+            live.Provider.Should().Be(profile.ProviderKey, $"итерация {i}: чат на последнем маршруте");
+            live.Model.Should().Be(profile.Model);
+            gate.LaunchMismatch(kid, live).Should().BeNull($"итерация {i}: сверка после параллельных PUT нулевая");
+        }
+        sessions.GetProjectlessChats(kid)
+            .Count(s => s.OnboardingKind == OnboardingKinds.ChildRules)
+            .Should().Be(1, "догон не создаёт второго чата правил");
     }
 
     // --- правила ребёнка: их не принимает тело, resetRules — единственный сброс ---
@@ -2101,7 +2232,23 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
             if (ownerId == ThrowFor) throw new InvalidOperationException("вещание тьютора не удалось");
         }
 
-        public Task ToSession(string sessionId, ServerMessage message) => Task.CompletedTask;
+        // Счётчик «provider-switched» конкретного чата (Г25, тест гонки репина): тест читает его
+        // до и после итерации — на параллельные смены у одного чата должна быть ровно одна
+        // настоящая смена. Счётчик пассивен: чужие тесты его не читают.
+        private int _switchCount;
+        private string? _switchFor;
+        public int CountSwitches(string sessionId)
+        {
+            Volatile.Write(ref _switchFor, sessionId);
+            return Volatile.Read(ref _switchCount);
+        }
+
+        public Task ToSession(string sessionId, ServerMessage message)
+        {
+            if (message is ProviderSwitchedMessage && sessionId == Volatile.Read(ref _switchFor))
+                Interlocked.Increment(ref _switchCount);
+            return Task.CompletedTask;
+        }
         public Task ToSessionExcept(string sessionId, string exceptConnectionId, ServerMessage message) => Task.CompletedTask;
         public Task ToOwner(string ownerId, ServerMessage message)
         {

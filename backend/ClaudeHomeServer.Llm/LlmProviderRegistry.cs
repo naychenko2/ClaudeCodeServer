@@ -534,7 +534,7 @@ public class LlmProviderRegistry
             && (!string.IsNullOrWhiteSpace(p.ApiBaseUrl) || !string.IsNullOrWhiteSpace(p.BalanceUrl)),
         Configured = p.Enabled,
         // Признак локальности — из конфига: фронт по нему узнаёт, что провайдер
-        // локальный, даже если его ключ (например «local-qwen») фронту неизвестен.
+        // локальный, даже если его ключ фронту неизвестен.
         IsLocal = p.IsLocal,
         TierStrong = p.TierStrong,
         TierMedium = p.TierMedium,

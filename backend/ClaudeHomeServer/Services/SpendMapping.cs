@@ -153,7 +153,7 @@ internal static class SpendMapping
             // оставался без модели (иначе в аналитике копилась «Модель по умолчанию»).
             var model = llmProviders.ResolveModelOrDefault(m.UpstreamModel ?? m.UsageModel ?? s.Model, provider);
             // Локальный провайдер (IsLocal в конфиге) — свой движок, подписки за ним нет:
-            // его ходы бесплатные независимо от ключа (напр. "local-qwen"). Признак считается
+            // его ходы бесплатные независимо от ключа. Признак считается
             // по тому же ключу, что пишется в запись: класс и источник расхода не разъезжаются.
             var isLocal = llmProviders.GetByKey(provider)?.IsLocal == true;
             var owner = resolveOwnerId(s) ?? "";

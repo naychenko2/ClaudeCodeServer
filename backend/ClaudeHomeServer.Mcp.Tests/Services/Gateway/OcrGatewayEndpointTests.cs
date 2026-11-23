@@ -198,6 +198,7 @@ public sealed class OcrGatewayEndpointTests : IAsyncLifetime
             ["LlmProviders:local-qwen:IsLocal"] = "true",
             ["LlmProviders:local-qwen:SupportsImages"] = "true",
             ["LlmProviders:local-qwen:Models:0:Id"] = "qwen3.8-27b",
+            ["LlmGateway:Ocr:ProviderKey"] = "local-qwen",
         };
         var config = new ConfigurationBuilder().AddInMemoryCollection(dict).Build();
         var providers = new LlmProviderRegistry(config);
@@ -209,7 +210,8 @@ public sealed class OcrGatewayEndpointTests : IAsyncLifetime
                 sp.GetRequiredService<ILocalEndpointProbe>(),
                 sp.GetRequiredService<IHttpClientFactory>(),
                 sp.GetRequiredService<IOptionsMonitor<LlmGatewayOptions>>(),
-                sp.GetRequiredService<ILogger<LocalOcrService>>()));
+                sp.GetRequiredService<ILogger<LocalOcrService>>(),
+                config));
 
         _device.AddTo(builder.Services);
 
@@ -457,6 +459,7 @@ public sealed class OcrGatewayEndpointTests : IAsyncLifetime
             ["LlmProviders:local-qwen:IsLocal"] = "true",
             ["LlmProviders:local-qwen:SupportsImages"] = "true",
             ["LlmProviders:local-qwen:Models:0:Id"] = "qwen3.8-27b",
+            ["LlmGateway:Ocr:ProviderKey"] = "local-qwen",
         };
         var config = new ConfigurationBuilder().AddInMemoryCollection(dict).Build();
         var providers = new LlmProviderRegistry(config);
@@ -468,7 +471,8 @@ public sealed class OcrGatewayEndpointTests : IAsyncLifetime
                 sp.GetRequiredService<ILocalEndpointProbe>(),
                 sp.GetRequiredService<IHttpClientFactory>(),
                 sp.GetRequiredService<IOptionsMonitor<LlmGatewayOptions>>(),
-                sp.GetRequiredService<ILogger<LocalOcrService>>()));
+                sp.GetRequiredService<ILogger<LocalOcrService>>(),
+                config));
 
         _device.AddTo(builder.Services);
 

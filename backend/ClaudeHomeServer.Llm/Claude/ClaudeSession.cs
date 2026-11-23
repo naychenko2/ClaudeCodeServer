@@ -1615,7 +1615,7 @@ public class ClaudeSession : ILlmSessionAdapter
         // входных токенов и роняет генерацию вдвое (21.7 ток/с против 48 ток/с без MCP),
         // а локальный исполнитель задач без tasks не закрывает задачу через tasks_complete.
         // Белый список KeepMcpServers в LlmProviderConfig выделяет ровно нужные серверы
-        // (на local-qwen по умолчанию ["tasks"]), остальные гасятся выборочно. Пустой список
+        // (у локального провайдера по умолчанию ["tasks"]), остальные гасятся выборочно. Пустой список
         // = прежнее «всё или ничего» (гасится всё). Родной Claude и облачные
         // провайдеры не задеты (TrimMcpServers=false по умолчанию).
         var light = LightProfile;
@@ -4123,7 +4123,7 @@ public class ClaudeSession : ILlmSessionAdapter
         if (turnMcpPath is not null) Volatile.Write(ref _turnMcpServerCount, mcpServerNames.Count);
         // Секции промпта про MCP-серверы вешаются на ФАКТ доставки сервера в конфиг ЭТОГО хода,
         // а не на «контекст сервера есть у сессии»: TrimMcpServers/KeepMcpServers гасят сервер
-        // (у local-qwen из всего набора остаются tasks/codegraph/memory), а руководство к нему
+        // (у локального провайдера из всего набора остаются tasks/codegraph/memory), а руководство к нему
         // оставалось в промпте — 2 580 токенов замера 2026-09-07, 15% промпта, и это не только
         // трата окна, но и дезинформация: секция звала search_unified/notes_create, которых
         // в наборе модели нет («No such tool available»).
@@ -5335,7 +5335,7 @@ public class ClaudeSession : ILlmSessionAdapter
 
         // Переменная часть входа для BareMode-сторожа: системный блок и текст сообщения —
         // ровно то, что кладёт сервер (карта, схемы инструментов и MCP приходят от CLI и
-        // учтены в его базе отдельно). Картинки не считаем: у local-qwen их нет.
+        // учтены в его базе отдельно). Картинки не считаем: у локальной модели их нет.
         _lastTurnInputChars = (combinedPrompt?.Length ?? 0) + turnTextForCli.Length;
 
         var signature = BuildLaunchSignature(args, mcpServerKeys, turnAgentsFingerprint, envOverrides, personaLayerPrompt, turnFrame);
@@ -8413,7 +8413,7 @@ public class ClaudeSession : ILlmSessionAdapter
     // Фиксированная часть входа BareMode-хода, от карты не зависящая: системный промпт
     // самого CLI, схемы BareTools (шесть инструментов = 17 580 символов тела запроса,
     // замер 2026-09-15) и пять MCP-серверов из KeepMcpServers. Получена как остаток по
-    // фактуре прода: минимальный вход первого хода local-qwen 15 802 токена
+    // фактуре прода: минимальный вход первого хода локального провайдера 15 802 токена
     // (лог 2026-09-20) минус карта 13,7 КБ ≈ 4 600 — около 11 200, округлено вверх.
     // Пересчитывать при заметном изменении BareTools/KeepMcpServers, а не при росте карты:
     // её вклад считается от файла.

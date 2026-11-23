@@ -52,7 +52,7 @@ public sealed class TrackedLocalLlmClient(ILocalLlmClient inner, LocalEngineBusy
                 "LocalLlm:EngineKey=\"{Key}\": провайдера с таким ключом нет в реестре LlmProviders — счётчик допуска "
                 + "прямого клиента разойдётся со счётчиком ходов CLI, и на движке окажутся два независимых потолка. "
                 + "Потолок взят по умолчанию ({Limit}), а не у провайдера. "
-                + "Ожидается ключ существующего провайдера (в бою — local-qwen).", key, DefaultLimit);
+                + "Ожидается ключ существующего провайдера.", key, DefaultLimit);
             return true;
         }
         if (!string.Equals(raw.Trim(), key, StringComparison.Ordinal))

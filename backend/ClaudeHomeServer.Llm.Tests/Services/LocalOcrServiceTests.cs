@@ -12,7 +12,8 @@ using Microsoft.Extensions.Options;
 namespace ClaudeHomeServer.Tests.Services;
 
 // OCR страницы локальной Qwen (фича «руки без UIA», этап A, шаг A1): картинка → текст.
-// Вызов vLLM в OpenAI-формате, адрес/модель из реестра (local-qwen), живость — проба.
+// Вызов vLLM в OpenAI-формате, адрес/модель из реестра, живость — проба. Ключ провайдера — из
+// конфига (LlmGateway:Ocr:ProviderKey, иначе LocalLlm:EngineKey).
 // Отказы без исключений наружу: Disabled/LocalUnavailable/BusyTimeout/TooLarge/BadResponse.
 public class LocalOcrServiceTests
 {
@@ -69,7 +70,8 @@ public class LocalOcrServiceTests
         LocalProbeOutcome probe = LocalProbeOutcome.Alive,
         bool supportsImages = true,
         bool withProvider = true,
-        OcrGatewayOptions? ocr = null)
+        OcrGatewayOptions? ocr = null,
+        string? ocrProviderKey = "local-qwen")
     {
         var dir = Path.Combine(Path.GetTempPath(), "ccs-ocr-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -77,6 +79,8 @@ public class LocalOcrServiceTests
         {
             ["DataPath"] = Path.Combine(dir, "projects.json"),
         };
+        if (ocrProviderKey is not null)
+            dict["LlmGateway:Ocr:ProviderKey"] = ocrProviderKey;
         if (withProvider)
         {
             dict["LlmProviders:local-qwen:DisplayName"] = "Local Qwen";
@@ -95,7 +99,8 @@ public class LocalOcrServiceTests
             new FakeProbe(probe),
             new FakeHttpFactory(handler),
             new MutableOptionsMonitor<LlmGatewayOptions>(options),
-            log);
+            log,
+            config);
         return (service, log);
     }
 
@@ -160,6 +165,25 @@ public class LocalOcrServiceTests
         var (service, _) = Make(new FakeVllm(SuccessJson("x")), withProvider: false);
         var result = await service.RecognizeAsync(SmallImage(), Info(), CancellationToken.None);
         result.Reason.Should().Be(OcrFailureReason.LocalUnavailable);
+        result.Message.Should().Contain("локальный провайдер local-qwen не найден");
+    }
+
+    [Fact]
+    public async Task LocalUnavailable_КогдаКлючНеЗадан()
+    {
+        var (service, _) = Make(new FakeVllm(SuccessJson("x")), ocrProviderKey: null);
+        var result = await service.RecognizeAsync(SmallImage(), Info(), CancellationToken.None);
+        result.Reason.Should().Be(OcrFailureReason.LocalUnavailable);
+        result.Message.Should().Contain("провайдер OCR не задан");
+    }
+
+    [Fact]
+    public async Task LocalUnavailable_КогдаКлючНетВРеестре()
+    {
+        var (service, _) = Make(new FakeVllm(SuccessJson("x")), ocrProviderKey: "ghost-key");
+        var result = await service.RecognizeAsync(SmallImage(), Info(), CancellationToken.None);
+        result.Reason.Should().Be(OcrFailureReason.LocalUnavailable);
+        result.Message.Should().Contain("ghost-key");
     }
 
     [Fact]

@@ -15,7 +15,9 @@
 // (1) снять проверку поколения в getChildProfile (if (genRef.current !== gen) return) →
 //     «ответ прежнего ребёнка…» краснеет;
 // (2) закрыть окно при отказе PUT (onClose() вместо текста в тело) → «Не сохранено…» краснеет;
-// (3) не брать имена из userNames (показывать id) → «Опекун без общих проектов…» краснеет.
+// (3) не брать имена из userNames (показывать id) → «Опекун без общих проектов…» краснеет;
+// (4) снимать плашку по ответу PUT (setReadiness(r.readiness ?? null) вместо перечитывания) →
+//     «после „Сохранить“ без маршрута плашка остаётся» краснеет (Г28-д1).
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, createElement } from 'react';
@@ -346,12 +348,51 @@ describe('ChildSettingsWindow: причина неготовности (readines
     expect(byTestId(host, 'child-settings-readiness')).toBeNull();
     expect(byTestId(host, 'child-settings-overview')).not.toBeNull();
   });
+
+  // Г28-д1 (ревью Р-Г28): «Сохранить» — это PUT, а PUT готовность не считает, и подтверждения,
+  // что причина устранена, у него нет. Плашку снимает только свежее чтение профиля: причина
+  // на месте — плашка остаётся с ней же; причина ушла — плашка исчезает.
+  it('после «Сохранить» без маршрута плашка остаётся: причина берётся из свежего чтения', async () => {
+    const notReady = readiness({ routeOk: false, routeRefusal: 'noRoute', onboardingBlockedBy: 'route_unavailable' });
+    getAnswers[0] = resp(profile(), notReady);
+    putAnswers[0] = resp(profile()); // ответ PUT без readiness — как у настоящей ручки (Г26)
+    getAnswers[1] = resp(profile(), notReady); // перечитывание: маршрута по-прежнему нет
+    const { host } = await mount('u-kid', { subjectsSection: editorSlot });
+    expect(byTestId(host, 'child-settings-readiness'), 'плашки нет до сохранения').not.toBeNull();
+    await click(tabs(host)[1]);
+    await click(btn(host, 'test-patch'));
+    await click(btn(host, 'child-settings-save'));
+    await settle();
+    await click(tabs(host)[0]);
+    const notice = byTestId(host, 'child-settings-readiness');
+    expect(notice, 'плашка исчезла после «Сохранить», хотя маршрута нет').not.toBeNull();
+    expect(notice!.textContent).toContain('Маршрут не разрешается: маршрут не выбран.');
+    expect(getCalls).toEqual(['u-kid', 'u-kid']); // после записи профиль перечитан
+  });
+
+  it('после «Сохранить» причина устранена — свежее чтение снимает плашку', async () => {
+    getAnswers[0] = resp(profile(), readiness({ routeOk: false, routeRefusal: 'noRoute', onboardingBlockedBy: 'route_unavailable' }));
+    putAnswers[0] = resp(profile());
+    getAnswers[1] = resp(profile(), readiness()); // маршрут настроен при правке
+    const { host } = await mount('u-kid', { subjectsSection: editorSlot });
+    expect(byTestId(host, 'child-settings-readiness')).not.toBeNull();
+    await click(tabs(host)[1]);
+    await click(btn(host, 'test-patch'));
+    await click(btn(host, 'child-settings-save'));
+    await settle();
+    expect(getCalls).toEqual(['u-kid', 'u-kid']);
+    await click(tabs(host)[0]);
+    expect(byTestId(host, 'child-settings-readiness')).toBeNull();
+    expect(byTestId(host, 'child-settings-overview')).not.toBeNull();
+  });
 });
 
 describe('Запись и отказ', () => {
   it('правок нет — «Сохранить» недоступен; патч → PUT с изменённым телом → черновик чист', async () => {
     getAnswers[0] = resp(profile());
     putAnswers[0] = resp(profile({ model: 'haiku' })); // сервер возвращает то, что сохранил
+    // После успешной записи окно перечитывает профиль (Г28): второй GET отдаёт сохранённое.
+    getAnswers[1] = resp(profile({ model: 'haiku' }));
     const { host } = await mount('u-kid', { subjectsSection: editorSlot });
     await click(tabs(host)[1]);
     expect(btn(host, 'child-settings-save').disabled).toBe(true);

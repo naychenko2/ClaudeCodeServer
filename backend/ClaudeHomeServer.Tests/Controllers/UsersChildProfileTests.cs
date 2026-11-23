@@ -1074,9 +1074,11 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         }, resetRules: false).Should().BeTrue();
         _users.GetById(id)!.ChildMode!.TutorPersonaId.Should().BeEmpty("снимок B без тьютора");
 
-        // Барьер — граница фиксации B: снимок прочитан, записи ещё нет. Сосед закрепляет СВОЕГО
-        // тьютора в живой профиль до записи B — B перенесёт этот ключ из живого, а его провижн
-        // увидит тьютора живым (Created=false). Дальше B падает на вещании репетитора предмета.
+        // Барьер — граница фиксации B: снимок B уже прочитан (профиль засева), записи ещё нет.
+        // В окне сосед (свой PUT A) записывает СВОЙ профиль — новый объект, а затем закрепляет
+        // в нём СВОЕГО тьютора: снимок B при этом остаётся прежним (объект засева без ключа).
+        // B переносит живой ключ соседа и находит тьютора живым (Created=false); падает B на
+        // вещании репетитора предмета.
         string? neighborTutor = null;
         var hold = _hosts.Fixation;
         hold.Arm();
@@ -1085,10 +1087,22 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         {
             var put = PutAsync(id, ValidBody());
             await hold.Arrived!.WaitAsync(TimeSpan.FromSeconds(30));
+            // PUT A: запись профиля новым объектом; Subjects=null — живой список сохраняется
+            // (как в теле PUT без предметов: явный [] стёр бы их).
+            _users.SetChildProfile(id, new ChildProfile
+            {
+                Enabled = true,
+                ProviderKey = KidsKey,
+                Model = "sonnet",
+                Subjects = null!,
+                Spaces = { ["lessons"] = new SpaceLimits { DailyMinutes = 40 } },
+                DailyBudgetUsd = 2m,
+                MonthlyBudgetUsd = 40m,
+            }, resetRules: false).Should().BeTrue("сосед записал свой профиль");
             neighborTutor = personas.Create(id, "Репетитор: сосед", null, null, null, null, null,
                 PersonaScope.Global, null, null, null, false).Id;
             _users.SetChildTutorPersona(id, neighborTutor).Should().BeTrue(
-                "ключ соседа закрепляется в живом профиле до записи B");
+                "ключ соседа закрепляется в живом профиле соседа");
             hold.Open();
 
             var (status, body) = await put;
@@ -1096,6 +1110,9 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
             CodeOf(body).Should().Be("tutor_provision_failed");
 
             var live = _users.GetById(id)!.ChildMode!;
+            live.Should().NotBeNull("живая запись профиля не затёрта откатом");
+            live.Spaces["lessons"].Windows.Should().BeEmpty(
+                "откат вернул снимок засева: окон «Уроков» в нём не было");
             live.TutorPersonaId.Should().Be(neighborTutor,
                 "живой ключ соседа перенесён в восстановленный снимок");
             personas.Get(neighborTutor!, id).Should().NotBeNull(

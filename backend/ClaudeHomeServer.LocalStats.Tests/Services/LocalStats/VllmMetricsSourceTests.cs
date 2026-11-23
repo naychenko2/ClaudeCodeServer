@@ -44,6 +44,17 @@ public class VllmMetricsSourceTests
             => throw new HttpRequestException("connection refused");
     }
 
+    // Инвариант: MetricFields индексирует AllMetrics по номеру, BuildSnapshot читает пары
+    // тем же индексом — счётчик, добавленный только в AllMetrics, молча не попадёт в
+    // BuildSnapshot/CanonicalFields. Равенство длин — сторож этой позиционной связки.
+    [Fact]
+    public void AllMetrics_MetricFields_EqualLength()
+    {
+        VllmMetricsSource.MetricFields.Should().HaveCount(VllmMetricsSource.AllMetrics.Length,
+            "каждая метрика AllMetrics должна иметь пару в MetricFields: иначе она молча не попадёт в снимок");
+        VllmMetricsSource.CanonicalFields.Should().HaveCount(VllmMetricsSource.AllMetrics.Length);
+    }
+
     [Fact]
     public async Task ReadAsync_Fixture_FillsSnapshot()
     {

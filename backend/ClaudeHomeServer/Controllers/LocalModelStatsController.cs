@@ -872,10 +872,10 @@ public class LocalModelStatsController(IServiceProvider services, IOptions<Local
         // Метрики, которых движок не сообщил (отсутствуют в /metrics). Единый словарь сокрытия
         // блоков — ИМЕНА ПОЛЕЙ снимка EngineSnapshot (KvUsagePerc, RamTierPerc, Preemptions,
         // QueueTimeSum, …): по ним фронт прячет блоки «Кэш», «Вытеснения», «Куда уходит время
-        // агентов» целиком. Для именованных движков (llama-server) источник отдаёт ровно эти
-        // имена (LlamaServerMetricsSource.UnsupportedBlocks). Основной стенд (vLLM) сохраняет
-        // имена метрик движка: существующее поведение, его ответ побайтно не менялся (regression
-        // guard Б3c); по этим именам фронт ничего не скрывает (хвост, зафиксированный ревью Б2a).
+        // агентов» целиком. Ровно эти имена отдают все источники: основной стенд (vLLM) —
+        // канонические имена из VllmMetricsSource.MetricFields (с S3 сырые «vllm:*» не отдаёт),
+        // именованные движки (llama-server) — LlamaServerMetricsSource.UnsupportedBlocks,
+        // заглушка — NullEngineMetricsSource.UnsupportedBlocks.
         public IReadOnlyList<string> Unsupported { get; init; } = [];
 
         // Сводка «Железо» для строки-ссылки и точки на вкладке; только админ (у не-админа поля нет).

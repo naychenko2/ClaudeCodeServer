@@ -111,18 +111,23 @@ public sealed class LocalEngineIdentityProbe : ILocalEngineIdentityProbe
         {
             return EngineIdentity.Empty;
         }
-        if (!resp.IsSuccessStatusCode) return EngineIdentity.Empty;
-
+        // Ответ освобождается через using на обоих путях — и по ошибке статуса, и после чтения:
+        // соединение не ждёт финализатора.
         JsonElement root;
-        try
+        using (resp)
         {
-            await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
-            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
-            root = doc.RootElement.Clone();
-        }
-        catch (Exception)
-        {
-            return EngineIdentity.Empty;
+            if (!resp.IsSuccessStatusCode) return EngineIdentity.Empty;
+
+            try
+            {
+                await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
+                using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
+                root = doc.RootElement.Clone();
+            }
+            catch (Exception)
+            {
+                return EngineIdentity.Empty;
+            }
         }
 
         if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)

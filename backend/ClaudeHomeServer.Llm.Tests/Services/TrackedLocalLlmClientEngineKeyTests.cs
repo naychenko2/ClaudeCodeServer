@@ -31,7 +31,9 @@ public class TrackedLocalLlmClientEngineKeyTests
 
         warned.Should().BeTrue();
         var entry = log.Should().ContainSingle(e => e.Level == LogLevel.Warning).Subject;
-        entry.Message.Should().Contain("localqwen").And.Contain("local-qwen").And.Contain("разойдётся")
+        // Текст предупреждения больше не называет боевой ключ провайдера (36fcf5d92): проверяем смысл —
+        // назван неверный ключ, сказано расхождение счётчиков и что потолок взят по умолчанию.
+        entry.Message.Should().Contain("localqwen").And.Contain("разойдётся")
             .And.Contain("по умолчанию (3)");
     }
 

@@ -56,15 +56,28 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
         // Контракт деградации по отключаемой images: IComfyStats в хосте нет вовсе —
         // подменой регистрации (см. StatsHost.noComfy), а не ключом Subsystems:images:Enabled
         public StatsHost EngineNoComfy { get; } = new(noComfy: true, config: EngineConfig(metrics: true));
-        public StatsHost LabelsSet { get; } = new(
+        // Локальный провайдер на СОБСТВЕННОЙ тестовой конфигурации: базовый appsettings.json с 23.11.2026
+        // локальных провайдеров не содержит (секция local-qwen снята, 2ab331169) — тест не зависит от боевого
+        // конфига. id и окно модели — те, с чем сверяются тесты живой идентичности (qwen3.8-27b / 262144).
+        private static (string Key, string Value)[] LocalProvider() =>
+        [
+            ("LlmProviders:local-qwen:AnthropicBaseUrl", "http://127.0.0.1:18020"),
+            ("LlmProviders:local-qwen:IsLocal", "true"),
+            ("LlmProviders:local-qwen:Models:0:Id", "qwen3.8-27b"),
+            ("LlmProviders:local-qwen:Models:0:ContextWindow", "262144"),
+        ];
+        // Локальный провайдер без Stats: для теста живой идентичности (drift сверяется с id/окном из конфига)
+        public StatsHost LocalPlain { get; } = new(LocalProvider());
+        public StatsHost LabelsSet { get; } = new(config: [.. LocalProvider(),
             ("LlmProviders:local-qwen:Stats:Model", "Qwen3.8-Flash-Next IQ3_XXS"),
             ("LlmProviders:local-qwen:Stats:EngineLabel", " Strata 0.2.7 "),
-            ("LlmProviders:local-qwen:Stats:Topology", "разрез слоёв 26/22"));
-        public StatsHost LabelsBlank { get; } = new(("LlmProviders:local-qwen:Stats:Model", "  "));
+            ("LlmProviders:local-qwen:Stats:Topology", "разрез слоёв 26/22")]);
+        public StatsHost LabelsBlank { get; } = new(config: [.. LocalProvider(),
+            ("LlmProviders:local-qwen:Stats:Model", "  ")]);
         public StatsHost MediaOff { get; } = new(("LocalModelStats:MediaForUsers", "false"));
         // Подписи вкладок из конфига + локальный провайдер БЕЗ Stats, который по алфавиту идёт
         // раньше local-qwen (01.11.2026 такой провайдер прятал панель: брался первый IsLocal).
-        public StatsHost TitlesSet { get; } = new(config: [.. EngineConfig(metrics: true),
+        public StatsHost TitlesSet { get; } = new(config: [.. EngineConfig(metrics: true), .. LocalProvider(),
             ("LocalEngines:gemma:Title", "Gemma 4"),
             ("LlmProviders:local-qwen:Stats:Title", "Flash-Next"),
             ("LlmProviders:local-aaa-chat:DisplayName", "Локальный чат без статистики"),
@@ -74,6 +87,7 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
         public void Dispose()
         {
             Plain.Dispose();
+            LocalPlain.Dispose();
             Engine.Dispose();
             EngineLabeled.Dispose();
             EngineBlankLabel.Dispose();
@@ -736,7 +750,7 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
 
     // ─── Живая идентичность (S2): modelLive/contextWindowLive/drift ──────────────
 
-    // Живой id не совпадает с id каталога (qwen3.8-27b/qwen3.8-flash-500k), окно — иное → drift.model=true, contextWindow=true.
+    // Живой id не совпадает с id каталога (qwen3.8-27b — модель тестового провайдера), окно — иное → drift.model=true, contextWindow=true.
     // Мутация: не переключать modelLive на ответ — тест краснеет.
     [Fact]
     public async Task Stats_ЖиваяИдентичность_DriftПриРасхождении()
@@ -770,7 +784,9 @@ public class LocalModelStatsControllerTests : IClassFixture<LocalModelStatsContr
         {
             Current = new LocalModelStatsCurrent { Configured = true, Status = "working", Engine = "vllm", Model = "qwen3.8-27b" },
         };
-        var factory = _hosts.Plain.Use(reader)
+        // Каталог — модели тестового локального провайдера (в боевом конфиге локальных провайдеров
+        // с 23.11.2026 нет): стенд с локальным провайдером без Stats.
+        var factory = _hosts.LocalPlain.Use(reader)
             .UseIdentity(new EngineIdentity("qwen3.8-27b", 262144, null));
         using var admin = factory.CreateAuthenticatedClient();
 

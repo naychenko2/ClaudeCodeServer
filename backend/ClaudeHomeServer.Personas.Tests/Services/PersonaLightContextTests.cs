@@ -116,38 +116,40 @@ public class PersonaLightContextTests : IDisposable
         Registry().LightProfileFor("opus", Persona(false)).Should().BeNull();
     }
 
-    // Замер набора по-настоящему конфигу: локальная модель 512K (профиль «ведения фич и долгих
-    // бесед») отдаёт свой набор при любом значении флага, а та же персона на облачной модели —
-    // полный контекст (профиля нет). Это тот же замер, что в задаче: число инструментов профиля
+    // Замер набора по-настоящему конфигу: общий профиль «Облегчённого контекста» (значения перенесены
+    // в LightProfile из снятого 23.11.2026 local-qwen — сам провайдер в базовом конфиге больше не
+    // объявлен) отдаёт один и тот же набор моделям без собственного профиля при включённом флаге,
+    // а с выключенным — полный контекст. Это тот же замер, что в задаче: число инструментов профиля
     // против полного набора.
     [Fact]
-    public void ЛокальнаяМодель512K_НаборПрофиля_ОдинаковПриЛюбомФлаге()
+    public void ОбщийПрофиль_НаборПоНастоящемуКонфигу_ПриВключённомФлаге()
     {
         var registry = RealRegistry();
         var off = Persona(false);
 
-        var localOff = registry.LightProfileFor("qwen3.8-flash-500k", off);
-        var localOn = registry.LightProfileFor("qwen3.8-flash-500k", Persona(true));
-        localOff.Should().NotBeNull("локальная модель со своим профилем: профиль всегда");
-        localOn!.Source.Should().Be(localOff!.Source);
-        localOff.KeepMcpServers.Should().BeEquivalentTo(localOn.KeepMcpServers);
-        localOff.KeepMcpTools.Should().BeEquivalentTo(localOn.KeepMcpTools);
+        var onDeepSeek = registry.LightProfileFor("deepseek-v4-pro", Persona(true));
+        var onUnknown = registry.LightProfileFor("opus", Persona(true));
+        onDeepSeek.Should().NotBeNull("модель без своего профиля: общий профиль из конфига");
+        onUnknown!.Source.Should().Be(onDeepSeek!.Source);
+        onUnknown.KeepMcpServers.Should().BeEquivalentTo(onDeepSeek.KeepMcpServers);
+        onUnknown.KeepMcpTools.Should().BeEquivalentTo(onDeepSeek.KeepMcpTools);
 
-        // Облачная модель без своего профиля: выключенный флаг = полный контекст, как раньше
+        // Выключенный флаг = полный контекст, как раньше
         registry.LightProfileFor("opus", off).Should().BeNull();
         registry.LightProfileFor("deepseek-v4-pro", off).Should().BeNull();
 
         // Счёт инструментов профиля: белые списки + серверы без фильтра + встроенные BareTools
-        var tools = new List<string>(localOff.BareTools);
-        foreach (var (server, list) in localOff.KeepMcpTools)
+        var tools = new List<string>(onDeepSeek.BareTools);
+        foreach (var (server, list) in onDeepSeek.KeepMcpTools)
             tools.AddRange(list.Select(t => $"{server}__{t}"));
-        foreach (var server in localOff.KeepMcpServers.Where(s => !localOff.KeepMcpTools.ContainsKey(s)))
+        foreach (var server in onDeepSeek.KeepMcpServers.Where(s => !onDeepSeek.KeepMcpTools.ContainsKey(s)))
             tools.AddRange(ServerTools(server).Select(t => $"{server}__{t}"));
 
-        // Профиль 512K по настоящему конфигу: 37 инструментов по белым спискам + websearch (2)
-        // + watch (3) + семь встроенных BareTools = 49. Замер 19.11 у Игоря после включения
-        // флага: 49 инструментов.
-        tools.Count.Should().Be(49, "профиль 512K: 37 по белым спискам + websearch 2 + watch 3 + 7 BareTools");
+        // Общий профиль по настоящему конфигу: 24 инструмента по белым спискам + websearch (2)
+        // + watch (3) + семь встроенных BareTools = 36. Прежние 49 были профилем модели 512K
+        // снятого local-qwen: у той записи были свои, более широкие KeepMcpServers/KeepMcpTools
+        // (tasks_run_executor, chats_send, wsp, personas) — в общий профиль они не переносились.
+        tools.Count.Should().Be(36, "общий профиль: 24 по белым спискам + websearch 2 + watch 3 + 7 BareTools");
     }
 
     // Полный состав сервера — как его отдаёт сам тулсет (для серверов без белого списка)

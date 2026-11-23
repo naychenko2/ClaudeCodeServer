@@ -68,14 +68,14 @@ public class KeepMcpToolsConfigTests
         checkedLists.Should().BePositive("сторож без единого списка ничего не доказывает — проверь путь конфига");
     }
 
-    // Состав локальной модели по фактическому спросу (решение 2026-09-19): закреплён целиком,
-    // чтобы расширение или сужение шло осознанно, с новыми цифрами в #comment-keeptools-demand.
-    // 2026-11-20 возвращено чтение (tasks_search/list, dossier_lookup/get): модель звала их вслепую,
-    // вызов снятого инструмента обрывал ход
+    // Состав облегчённого контекста по фактическому спросу (решение 2026-09-19 для локальной модели;
+    // с снятием local-qwen 23.11.2026 перенесён в общий профиль LightProfile — значения те же):
+    // закреплён целиком, чтобы расширение или сужение шло осознанно, с новыми цифрами в
+    // #comment-keeptools-demand. 2026-11-20 возвращено чтение (tasks_search/list, dossier_lookup/get):
+    // модель звала их вслепую, вызов снятого инструмента обрывал ход
     [Theory]
-    [InlineData("LlmProviders:local-qwen:KeepMcpTools")]
     [InlineData("LlmProviders:LightProfile:KeepMcpTools")]
-    public void LocalQwen_СоставПоФактическомуСпросу(string path)
+    public void LightProfile_СоставПоФактическомуСпросу(string path)
     {
         var keep = Real().GetSection(path);
 

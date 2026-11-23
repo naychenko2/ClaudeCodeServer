@@ -9,8 +9,8 @@ using Microsoft.Extensions.DependencyInjection;
 namespace ClaudeHomeServer.Tests.Controllers;
 
 /// <summary>
-/// Умолчание режима прав у нового чата: чат с персоной — AcceptEdits (без серверного классификатора
-/// «Авто» на каждый вызов инструмента), явный режим уважается, чат без персоны — прежнее Auto.
+/// Умолчание режима прав у нового чата: любой новый чат без явного режима — AcceptEdits (без серверного
+/// классификатора «Авто» на каждый вызов инструмента), явный режим уважается.
 /// </summary>
 [Trait("Category", "Host")]
 public class ChatDefaultModeTests : IClassFixture<ChatDefaultModeTests.Hosts>
@@ -88,11 +88,30 @@ public class ChatDefaultModeTests : IClassFixture<ChatDefaultModeTests.Hosts>
     }
 
     [Fact]
-    public void ЧатБезПерсоныБезРежима_ПрежнееAuto()
+    public async Task ЧатБезПерсоныБезРежима_AcceptEdits()
     {
-        ClaudeModeExtensions.ForNewChat(null, hasPersona: false).Should().Be(ClaudeMode.Auto);
+        // REST-путь без personaId: контроллер провижнит ассистента, но режим решает ForNewChat.
+        var id = await PostAsync("/api/chats", new { });
+
+        ModeOf(id).Should().Be(ClaudeMode.AcceptEdits);
+    }
+
+    [Fact]
+    public async Task ЧатБезПерсоныЯвныйAuto_Auto()
+    {
+        var id = await PostAsync("/api/chats", new { mode = "auto" });
+
+        ModeOf(id).Should().Be(ClaudeMode.Auto);
+    }
+
+    [Fact]
+    public void ForNewChat_УмолчаниеИЯвныеРежимы()
+    {
+        // Ветка hasPersona:false REST'ом не достигается (контроллер всегда провижнит ассистента),
+        // поэтому умолчание без персоны фиксируем прямым вызовом единой точки.
+        ClaudeModeExtensions.ForNewChat(null, hasPersona: false).Should().Be(ClaudeMode.AcceptEdits);
         ClaudeModeExtensions.ForNewChat("auto", hasPersona: false).Should().Be(ClaudeMode.Auto);
-        ClaudeModeExtensions.ForNewChat("plan", hasPersona: true).Should().Be(ClaudeMode.Plan);
+        ClaudeModeExtensions.ForNewChat("plan", hasPersona: false).Should().Be(ClaudeMode.Plan);
     }
 
     // CLI 2.1.328+ исполняет auto настоящим режимом со safety check, которая в headless не

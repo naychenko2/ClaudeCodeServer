@@ -71,7 +71,7 @@ public class OnboardingController(SessionManager sessions, UserStore users,
                 chat = existing;
             else
             {
-                chat = await sessions.CreateChatAsync(UserId, ClaudeMode.Auto,
+                chat = await sessions.CreateChatAsync(UserId, ClaudeMode.AcceptEdits,
                     name: "Настройка системы", onboardingKind: OnboardingKinds.User);
                 users.SetOnboardingSession(UserId, chat.Id);
                 created = true;
@@ -121,7 +121,7 @@ public class OnboardingController(SessionManager sessions, UserStore users,
                     earlyReturn = BadRequest(new { error = "Сначала пройдите личный онбординг: у вас ещё нет дефолт-персоны" });
                 else
                 {
-                    session = await sessions.CreateAsync(projectId, ClaudeMode.Auto,
+                    session = await sessions.CreateAsync(projectId, ClaudeMode.AcceptEdits,
                         name: "Знакомство с проектом", personaId: defaultPersona.Id,
                         onboardingKind: OnboardingKinds.Project);
                     projects.SetOnboardingSession(projectId, session.Id);

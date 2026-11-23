@@ -2272,7 +2272,7 @@ const windowWidth = useWindowWidth();
       // Чат создаётся от лица дефолт-персоны проекта; ownerId и myRole обязательны: без них
       // участник общего проекта молча получил бы личный чат вне проекта (W3-F2a, W4-FB1)
       const s = await createChatWithContextPersona(
-        projectChatContextFor(project, projectDefaultIdRef.current), { mode: 'auto' });
+        projectChatContextFor(project, projectDefaultIdRef.current));
       handleSelectSession(s);
     } catch (e) {
       showToast('Чат', e instanceof Error ? e.message : 'Не удалось создать чат');
@@ -2290,7 +2290,7 @@ const windowWidth = useWindowWidth();
         if (where === 'chat' && activeSession) { handleSelectSession(activeSession, msg); return; }
         // Чат создаётся от лица дефолт-персоны проекта; ownerId и myRole обязательны — см. handleCreateSession
         const s = await createChatWithContextPersona(
-          projectChatContextFor(project, projectDefaultIdRef.current), { mode: 'auto' });
+          projectChatContextFor(project, projectDefaultIdRef.current));
         handleSelectSession(s, msg);
       } catch (e) {
         showToast('Чат', e instanceof Error ? e.message : 'Не удалось открыть чат');

@@ -5,13 +5,12 @@ public enum ClaudeMode { Default, AcceptEdits, Plan, Auto, DontAsk, Bypass }
 
 public static class ClaudeModeExtensions
 {
-    // Режим нового чата — единственная точка умолчания. Явный режим уважается; без него чат с персоной
+    // Режим нового чата — единственная точка умолчания. Явный режим уважается; без него ЛЮБОЙ новый чат
     // идёт в AcceptEdits, а не в Auto: «Авто» шлёт КАЖДЫЙ вызов инструмента на серверный классификатор
     // CLI (10–120 с на вызов), хотя встроенные MCP наш обработчик разрешений и так пропускает.
-    // Чат без персоны остаётся на прежнем умолчании (Auto).
+    // hasPersona оставлен в сигнатуре ради вызывающих — на умолчание больше не влияет.
     public static ClaudeMode ForNewChat(string? requested, bool hasPersona) =>
-        Enum.TryParse<ClaudeMode>(requested, true, out var parsed) ? parsed
-            : hasPersona ? ClaudeMode.AcceptEdits : ClaudeMode.Auto;
+        Enum.TryParse<ClaudeMode>(requested, true, out var parsed) ? parsed : ClaudeMode.AcceptEdits;
 
     // Значение флага --permission-mode для claude CLI. Auto здесь деградирует в acceptEdits:
     // CLI 2.1.328+ исполняет auto настоящим режимом со safety check, которая в headless-сессиях

@@ -195,16 +195,16 @@
      "LlmGateway": { "Enabled": true },
      "LocalModelStats": { "Enabled": true },
      "LlmProviders": {
-       "local-qwen": {
-         "Stats": { "Engine": "vllm", "MetricsUrl": "http://127.0.0.1:18020/metrics", "TensorParallel": 2 }
+       "<ключ-локального-провайдера>": {
+         "Stats": { "Engine": "vllm", "MetricsUrl": "http://<хост>:<порт>/metrics", "TensorParallel": 2 }
        }
      }
    }
    ```
 
    - `LlmGateway:Enabled` обязателен: без него ход идёт напрямую, в лог одно предупреждение, у чипа нет живых данных.
-   - `MetricsUrl` — именно движок `:18020`, а не прокси `:18021` перед ним.
-   - Ключ провайдера `local-qwen` взят из `appsettings.json`. Если на машине локальный провайдер назван иначе, бери его ключ.
+   - `MetricsUrl` — именно движок (`/metrics`), а не адрес прокси перед ним.
+   - Ключ провайдера — имя локального провайдера из секции `LlmProviders` (в бою — `local-inkling`, vLLM, served id `inkling-2-mini`; провайдер `local-qwen` снят 23.11.2026). Если на машине локальный провайдер назван иначе, бери его ключ.
    - `LlmGateway` и `LocalModelStats` читаются живьём. Подхватывается ли секция `Stats` провайдера без перезапуска, не проверял — надёжнее перезапустить стенд.
 3. Флага больше нет (`local-model-stats` снят 2026-11-04) — после п. 2 панель у админа появится сама.
 4. **Смоук:**

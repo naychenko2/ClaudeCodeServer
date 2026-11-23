@@ -11,6 +11,12 @@ import type { ChildSubjectsDock } from '../projects/ProjectRail';
 // out_of_window → time_up → warn → ok (ADR-041, «Инвариант И3»).
 export type ChildLimitsStateKind = 'ok' | 'warn' | 'time_up' | 'out_of_window' | 'rules_pending' | 'budget_exhausted';
 
+// Причина, которая держит первый вход к правилам закрытым независимо от согласия (Г24):
+// та же wire-строка цепи И3 без rules_pending, что отдаёт 409 rules/start (Г23). Её здесь
+// нет никогда: rules_pending — не причина, а отсутствие согласия; ok/warn — «больше ничего
+// не мешает» (в статусе это null, а не "ok").
+export type ChildRulesBlockReason = 'time_up' | 'out_of_window' | 'budget_exhausted';
+
 // Ответ GET /api/child/status и POST /api/child/heartbeat — один и тот же DTO.
 export interface ChildStatus {
   state: ChildLimitsStateKind; // старшая причина по порядку И3
@@ -25,6 +31,15 @@ export interface ChildStatus {
   dailyMinutes: number | null; // дневной лимит из профиля; null — лимита нет
   windows: { from: string; to: string }[]; // окна доступа «HH:mm»; [] — окон нет
   minutesToday: number | null; // минуты с уроками за сегодня; null — журнал не прочитать
+  // Г24: чем первый вход к правилам закрыт сверх отсутствия согласия — та же цепь И3 без
+  // rules_pending (состояние, которое отдал бы 409 первого входа). null — «больше ничего не
+  // мешает». Отсутствующее поле (снимок до Г24, кэш офлайн) — то же «не проверено»: не «ок»
+  // и не отказ. Прочие поля и их порядок не тронуты: state этим не переставляется.
+  rulesBlockedBy?: ChildRulesBlockReason | null;
+  // Г24: жив ли маршрут профиля (И2″): true — мёртв (ворот не будет, пока его не настроили),
+  // false — жив, null или отсутствие поля — «не проверено» (пула/реестра на бэке нет):
+  // на фронте это не отказ — запрет держит бэк в точках запуска.
+  routeUnavailable?: boolean | null;
 }
 
 // Окно времени пространства: from/to — «HH:mm», to < from — окно через полночь;

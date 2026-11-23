@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect, useReducer, type ReactNode } from 'react';
 import { anchorFor, nextFileTaskAnchor, type FileTaskAnchor } from '../lib/featureOpenFile';
-import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Users, Settings, Lightbulb, WifiOff, type LucideIcon } from 'lucide-react';
+import { Plus, MessageCircle, Network, Puzzle, GitCompare, BookOpen, DraftingCompass, ListChecks, Plug, Users, Settings, Lightbulb, TriangleAlert, WifiOff, type LucideIcon } from 'lucide-react';
 import type { Project, Session, SkillsData, AuthState, Task, ProjectService, SessionContextEntry, ChildSurface } from '../types';
 import { displayNameOf } from '../types';
 import { DeviceAgentGate } from '../components/DeviceAgentGate';
@@ -114,7 +114,7 @@ import { ChildRulesOnboarding, type ChildRulesBrief } from '../features/childMod
 import type { ChildWorkspaceProps } from '../features/childMode/types';
 import { ChildCenterEmpty } from '../features/childMode/ChildCenterEmpty';
 import { ChildLessonsPanel } from '../features/childMode/ChildLessonsPanel';
-import type { ChildStatus } from '../features/childMode/types';
+import type { ChildRulesBlockReason, ChildStatus } from '../features/childMode/types';
 import type { ChildLessonHeaderData } from '../features/childMode/ChildLessonHeader';
 import { Island, IslandHeader } from '../components/ui/Island';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -393,16 +393,63 @@ function ChildStatusBridge({ onSnapshot }: { onSnapshot: (snap: { status: ChildS
   return null;
 }
 
-// Отказ ворота правил (доработка ревью 1f80483c): спокойный экран вместо работы с уроком —
-// тот же слот, что у «время вышло»: под закрытыми воротами работать нельзя, а молчать —
-// значит молчать на отказ. Тон прежней оболочки (ChildWorkspace.startRules): без слова
-// «ошибка», единственное действие — «Попробовать ещё раз».
-function ChildRulesError({ busy, onRetry }: { busy: boolean; onRetry: () => void }) {
+// Причина, держущая ворота закрытыми сверх отсутствия согласия (Г27, контракт Г24):
+// или старшая причина статуса (rulesBlockedBy — та же цепь И3 без rules_pending), или
+// мёртвый маршрут профиля (routeUnavailable === true). Порядок — И3: настоящая причина
+// раньше маршрута; «не проверено» (null/отсутствие поля) причиной не считается.
+type ChildRulesBlockKind = ChildRulesBlockReason | 'route_unavailable';
+
+// Что сказать про мёртвый маршрут. Своего текста трём состояниям И3 здесь нет намеренно:
+// их уже говорит ChildTimeUpScreen (тот же спокойный конец дня, что при открытом
+// состоянии) — второй формулировки того же состояния продукт не заводит. Маршрута ни в
+// одном словаре не было: тон тот же, что у заставки, — без «ошибки» и технических слов.
+const ROUTE_UNAVAILABLE_TEXT = {
+  title: 'Помощник пока не может начать',
+  lead: 'Ему не на чем работать. Попроси взрослого заглянуть в настройки.',
+} as const;
+
+// Экран причины (Г27): под закрытыми воротами работы с уроком нет, и отказ не должен быть
+// ни тишиной, ни общим текстом ворот (инвариант шага): экран называет то, что закрыло их.
+function ChildRulesBlocked({ status, reason }: { status: ChildStatus; reason: ChildRulesBlockKind }) {
+  if (reason !== 'route_unavailable') {
+    // Время и бюджет — тот же экран конца дня, что при открытом состоянии: меняем только
+    // state (данные экран берёт из того же снимка; своего состояния у него нет).
+    return <ChildTimeUpScreen status={{ ...status, state: reason }} minutesToday={status.minutesToday} />;
+  }
+  return (
+    <EmptyState
+      icon={<TriangleAlert size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+      title={ROUTE_UNAVAILABLE_TEXT.title}
+      subtitle={ROUTE_UNAVAILABLE_TEXT.lead}
+    />
+  );
+}
+
+// Заглавия отказа по 409 (Г23): короткие, по коду причины. Сама причина — message бэка
+// ниже, как есть (ADR-041 §«Тело ошибки {code, message}: message — текст для ребёнка,
+// фронт показывает его как есть»): фронт причин не считает и не додумывает их.
+// Неизвестный code остаётся без заглавия-причины — сообщение при этом показывается.
+const RULES_REFUSAL_TITLES: Record<string, string> = {
+  route_unavailable: ROUTE_UNAVAILABLE_TEXT.title,
+  out_of_window: 'Уроки сейчас закрыты',
+  time_up: 'На сегодня с уроками всё',
+  budget_exhausted: 'Уроки сейчас закрыты',
+  rules_already_agreed: 'Правила уже договорены',
+  chat_mismatch: 'Разговор о правилах не совпадает с настройками',
+};
+
+// Отказ ворота по ответу 409 (доработка ревью 1f80483c): спокойный экран вместо работы с
+// уроком — тот же слот, что у «время вышло». Г27: текст — по code/message отказа, не общий
+// на все причины. Тон прежней оболочки (ChildWorkspace.startRules): без слова «ошибка»,
+// единственное действие — «Попробовать ещё раз» (отказ мог быть временным: сеть, 503).
+function ChildRulesError({ info, busy, onRetry }: { info: { code: string | null; message: string | null } | null; busy: boolean; onRetry: () => void }) {
+  const title = (info?.code && RULES_REFUSAL_TITLES[info.code]) || 'Правила пока не открываются';
   return (
     <EmptyState
       icon={<ListChecks size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
-      title="Правила пока не открываются"
-      subtitle="Попроси взрослого помочь."
+      title={title}
+      // message бэка — основной текст; своего нет только когда тела у отказа нет (сбой сети)
+      subtitle={info?.message || 'Попроси взрослого помочь.'}
       // disabled на время полёта: второй клик не шлёт второй запрос (тот же гейт, что starting у startLesson)
       action={<Button variant="secondary" size="md" disabled={busy} onClick={onRetry}>Попробовать ещё раз</Button>}
     />
@@ -451,9 +498,11 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   // .finally(): отказ → флаг снят → эффект прогнан заново → новый POST, по кругу (офлайн —
   // плотный цикл). Теперь после отказа эффект сам не перезапускается: следующая попытка —
   // со следующим тиком статуса (прежний смысл ворота) или немедленно по кнопке.
-  // rulesStartFailed — спокойный текст ребёнку (child-rules-error), пока согласия нет.
+  // rulesStartInfo — спокойный текст ребёнку (child-rules-error), пока согласия нет.
+  // Г27: вместо флага «был отказ» — сам отказ: code и message 409 (body бэка как есть);
+  // null — когда тела у ответа не было (сбой сети, 5xx без тела): тогда общий текст.
   const [rulesStarting, setRulesStarting] = useState(false);
-  const [rulesStartFailed, setRulesStartFailed] = useState(false);
+  const [rulesStartInfo, setRulesStartInfo] = useState<{ code: string | null; message: string | null } | null>(null);
   // Панель «Как мы учимся» (лесенка подсказок и «Мне неприятно»): открыта ли.
   // Шаг лесенки в новой ленте не считает никто (его мерил удаляемый ChildLessonChat) —
   // панель стоит на 0, сигнал работает: это предмет следующих шагов, здесь честно 0.
@@ -470,7 +519,18 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
       : s;
   }, [childSnap?.status, agreedLocal]);
   const childTimeUp = !!childEff && (childEff.state === 'time_up' || childEff.state === 'out_of_window' || childEff.state === 'budget_exhausted');
-  const childRulesGate = !!childSurface && childEff?.state === 'rules_pending' && !agreedLocal;
+  // Причина, закрывшая ворота сверх отсутствия согласия (Г27, контракт Г24): её называет
+  // статус, экран её показывает. Порядок — И3, а не порядок полей: сначала настоящая
+  // причина (rulesBlockedBy), мёртвый маршрут — после неё. «Не проверено» (null или
+  // отсутствие поля в старом снимке) причиной не считается: запрет держит бэк.
+  let childRulesBlocked: ChildRulesBlockKind | null = null;
+  if (childEff && childEff.state === 'rules_pending' && !agreedLocal) {
+    if (childEff.rulesBlockedBy) childRulesBlocked = childEff.rulesBlockedBy;
+    else if (childEff.routeUnavailable === true) childRulesBlocked = 'route_unavailable';
+  }
+  // Ворота правил (решение 84 + Г27): rules_pending открывает их только когда ничего
+  // старшего нет: ни причины статуса, ни мёртвого маршрута. Иначе — экран причины.
+  const childRulesGate = !!childSurface && !!childEff && childEff.state === 'rules_pending' && !agreedLocal && childRulesBlocked === null;
 
   useEffect(() => {
     if (!childSurface) return;
@@ -501,9 +561,21 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
           sessionId: r.sessionId,
           agreedAt: st.rulesAgreedAt,
         });
-        setRulesStartFailed(false);
+        setRulesStartInfo(null);
       })
-      .catch(() => { if (rulesReqRef.current === id) setRulesStartFailed(true); })
+      .catch((e) => {
+        if (rulesReqRef.current !== id) return;
+        // Г27: отказ назван, а не сведён к флагу «был отказ». 409 первого тела — {code,
+        // message} (Г23): их показываем как есть (ADR-041: message — текст для ребёнка).
+        // Сбой сети и 5xx без тела — причины нет: экран остаётся со своим общим текстом.
+        const err = e as { status?: number; body?: { code?: string; message?: string } } | null;
+        // Причина может и не быть названной (сбой сети, 5xx без тела) — экран при этом
+        // остаётся: без причины у него свой общий спокойный текст (дефект 1f80483c).
+        setRulesStartInfo({
+          code: err?.status === 409 ? err.body?.code ?? null : null,
+          message: err?.body?.message ?? null,
+        });
+      })
       .finally(() => { if (rulesReqRef.current === id) setRulesStarting(false); });
   }, [childSnap?.status, auth]);
 
@@ -521,6 +593,13 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
     if (!childSnap?.status) return;
     requestRulesStart();
   }, [childRulesGate, rulesBrief, rulesDeclined, requestRulesStart]);
+
+  // Г27 (конкурентность): ответ принадлежит своему поколению запроса. Причина, названная
+  // статусом (Г24), снимает его тем же инкрементом, что согласие и отказ, — иначе поздний
+  // «успех» ушедшего start открыл бы окно договорённости за закрытыми воротами и затёр бы
+  // экран причины. Здесь именно эффект, а не рендер: вызов requestRulesStart в рендре
+  // послал бы новый POST, а под закрытыми воротами запроса быть не должно.
+  useEffect(() => { if (childRulesBlocked) rulesReqRef.current += 1; }, [childRulesBlocked]);
 
   // Живой предмет открытого проекта-предмета: ключ — маркер проекта, список — живая
   // проекция профиля. До ответа списка — null: шапка и плашка предмета живут без него
@@ -2942,7 +3021,7 @@ const windowWidth = useWindowWidth();
           {/* Ребёнку над чатом — «Как мы учимся» (тот же вход, что в прежней оболочке на
               узком экране): панель «Как мы учимся» с лесенкой и «Мне неприятно» открывается
               шторкой. На десктопе она та же панель оверлеем справа. */}
-          {isChildScreen && activeSession && !childTimeUp && !featurePageOpen && (
+          {isChildScreen && activeSession && !childTimeUp && !childRulesBlocked && !featurePageOpen && (
             <div style={{ display: 'flex', justifyContent: 'flex-end', padding: `${SP.xs}px ${SP.lg}px 0`, flexShrink: 0 }}>
               <Button size="xs" variant="ghost" leftIcon={<Lightbulb size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />} onClick={() => setChildPanelOpen(true)}>
                 Как мы учимся
@@ -2982,11 +3061,19 @@ const windowWidth = useWindowWidth();
               <ChildTimeUpScreen status={childEff} minutesToday={childEff.minutesToday} />
             </div>
           )}
+          {/* Экран причины (Г27): ворота закрыты не отсутствием согласия, а тем, что
+              называет статус — общего текста ворот здесь нет */}
+          {isChildScreen && childRulesBlocked && childEff && (
+            <div data-testid="child-rules-blocked" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
+              <ChildRulesBlocked status={childEff} reason={childRulesBlocked} />
+            </div>
+          )}
           {/* Отказ ворота правил (доработка ревью 1f80483c): тот же слот — под закрытыми
-              воротами работы с уроком нет, и отказ не должен быть тишиной */}
-          {isChildScreen && childRulesGate && rulesStartFailed && (
+              воротами работы с уроком нет, и отказ не должен быть тишиной. Г27: текст —
+              причина из 409 (code/message), не общий на все причины */}
+          {isChildScreen && childRulesGate && rulesStartInfo && (
             <div data-testid="child-rules-error" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
-              <ChildRulesError busy={rulesStarting} onRetry={requestRulesStart} />
+              <ChildRulesError info={rulesStartInfo} busy={rulesStarting} onRetry={requestRulesStart} />
             </div>
           )}
         </div>
@@ -3075,7 +3162,7 @@ const windowWidth = useWindowWidth();
           {childEff && !childTimeUp && !childRulesGate && (
             <ChildTimeBadge status={childEff} totalMinutes={childEff.dailyMinutes} />
           )}
-          {activeSession && !childTimeUp && !childRulesGate && (
+          {activeSession && !childTimeUp && !childRulesGate && !childRulesBlocked && (
             <Button size="xs" variant="ghost" leftIcon={<Lightbulb size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />} onClick={() => setChildPanelOpen(v => !v)}>
               Как мы учимся
             </Button>
@@ -3274,12 +3361,22 @@ const windowWidth = useWindowWidth();
             </div>
           </div>
         )}
+        {/* Экран причины (Г27): тот же слот, что у «время вышло» — под закрытыми воротами
+            работы с уроком нет, и причина называется, а не сводится к общему тексту */}
+        {isChildScreen && childRulesBlocked && childEff && (
+          <div data-testid="child-rules-blocked" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
+            <div style={{ flex: 1, minWidth: 0, display: 'flex' }}>
+              <ChildRulesBlocked status={childEff} reason={childRulesBlocked} />
+            </div>
+          </div>
+        )}
         {/* Отказ ворота правил (доработка ревью 1f80483c): тот же слот, что у «время вышло» —
-            под закрытыми воротами работы с уроком нет, и отказ не должен быть тишиной */}
-        {isChildScreen && childRulesGate && rulesStartFailed && (
+            под закрытыми воротами работы с уроком нет, и отказ не должен быть тишиной.
+            Г27: текст — причина из 409 (code/message), не общий на все причины */}
+        {isChildScreen && childRulesGate && rulesStartInfo && (
           <div data-testid="child-rules-error" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
             <div style={{ flex: 1, minWidth: 0, display: 'flex' }}>
-              <ChildRulesError busy={rulesStarting} onRetry={requestRulesStart} />
+              <ChildRulesError info={rulesStartInfo} busy={rulesStarting} onRetry={requestRulesStart} />
             </div>
           </div>
         )}

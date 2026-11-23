@@ -30,7 +30,6 @@ let adminToken = '';
 let childId = '';
 let child2Id = '';
 let childToken = '';
-let child2Token = '';
 
 async function call(method: string, url: string, token: string, data?: unknown) {
   const r = await (req as any)[method](url, {
@@ -196,7 +195,6 @@ test.beforeAll(async ({ playwright }) => {
   console.log('QA-CHILD-ROUTES', PHASE, routes.status, JSON.stringify(routes.body).slice(0, 400));
 
   childToken = await tokenOf(CHILD_U, CHILD_PW);
-  child2Token = await tokenOf(CHILD2_U, CHILD_PW);
 });
 
 test.afterAll(async () => {

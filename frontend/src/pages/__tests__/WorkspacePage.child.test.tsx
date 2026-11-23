@@ -98,6 +98,12 @@ const kid = vi.hoisted(() => ({
   subjects: [] as unknown[],
   rulesStartCalls: 0,
   rulesStartFail: false,
+  // Г27: отказ с телом 409 ({code, message}) — та форма, что отдаёт бэк (Г23); экран обязан
+  // показать причину, а не общий текст
+  rulesStartReject: null as { status: number; code: string; message: string } | null,
+  // Г27: ответ не приходит, пока его не разрешат — проверка поколения ответа start
+  rulesStartHold: false,
+  rulesStartPend: [] as { resolve: (v: unknown) => void; reject: (e: unknown) => void }[],
   createLessonCalls: 0,
 }));
 // Модуль «Архитектура» подключён — управляемый мок слотов (Х-W4-75): без него раздела
@@ -118,6 +124,16 @@ vi.mock('../../features/childMode/api', () => ({
     spaceChats: () => Promise.resolve({ chats: [] }),
     rulesStart: () => {
       kid.rulesStartCalls += 1;
+      if (kid.rulesStartHold) {
+        return new Promise((resolve, reject) => { kid.rulesStartPend.push({ resolve, reject }); });
+      }
+      if (kid.rulesStartReject) {
+        // Форма отказа lib/offline.ts: httpErr.status + httpErr.body (тело 409 как есть)
+        const e = new Error(kid.rulesStartReject.message) as Error & { status: number; body: { code: string; message: string } };
+        e.status = kid.rulesStartReject.status;
+        e.body = { code: kid.rulesStartReject.code, message: kid.rulesStartReject.message };
+        return Promise.reject(e);
+      }
       return kid.rulesStartFail
         ? Promise.reject(new Error('offline'))
         : Promise.resolve({ sessionId: 'r-rules' });
@@ -337,6 +353,9 @@ const statusBase = {
 const statusOk: ChildStatus = { ...statusBase, state: 'ok', rulesAgreedAt: '2026-11-01T10:00:00Z' } as ChildStatus;
 const statusRules: ChildStatus = { ...statusBase, state: 'rules_pending', rulesAgreedAt: null } as ChildStatus;
 const statusTimeUp: ChildStatus = { ...statusBase, state: 'time_up', minutesLeft: 0 } as ChildStatus;
+// Г24 (контракт) / Г27: rules_pending НЕСЁТ старшую причину — state остаётся rules_pending
+// (так их считает цепь И3), и именно для этого в статусе есть rulesBlockedBy.
+const statusRulesBlocked: ChildStatus = { ...statusRules, rulesBlockedBy: 'out_of_window' } as ChildStatus;
 
 // ── Поиск ──
 type NodeLike = { nodeType: number; nodeName: string; childNodes: NodeLike[]; getAttribute: (a: string) => string | null };
@@ -445,6 +464,9 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
     dwPropsReg.length = 0;
     kid.rulesStartCalls = 0;
     kid.rulesStartFail = false;
+    kid.rulesStartReject = null;
+    kid.rulesStartHold = false;
+    kid.rulesStartPend.length = 0;
     // модуль «Архитектура» по умолчанию выключен — включают его кейсы Х-W4-75
     archSlots.enabled = false;
     // стор defaultPersona — модульный: без сброса me «владелец» протёк бы в следующий кейс
@@ -567,6 +589,61 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
       expect(kid.rulesStartCalls, 'тики статуса подняли новый rules/start').toBe(1);
       expect(docText().join(' ').includes('Кто такой помощник'), 'окно вернулось после тиков').toBe(false);
     } finally { root.unmount(); }
+  });
+
+  // Г27 (контракт Г24): rules_pending может НЕСТИ старшую причину — статус называет её в
+  // rulesBlockedBy, и ворота не открываются: ни окна, ни POST rules/start. Вместо общего
+  // текста ворот — экран причины (инвариант шага: ни одно состояние отказа не показывается
+  // общим текстом). Мутация «условие rulesBlockedBy == null заменить на true» красит кейс:
+  // ворота открываются, запроса и экрана причины нет.
+  it('нет окон при rules_pending: ворота закрыты, экран называет причину', async () => {
+    const { root, container } = await mountChild({ status: statusRulesBlocked });
+    try {
+      expect(kid.rulesStartCalls, 'rules/start запрошен при закрытых воротах').toBe(0);
+      expect(docText().join(' ').includes('Кто такой помощник'), 'окна правил под закрытыми воротами').toBe(false);
+      expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-blocked'), 'экрана причины нет').not.toBeNull();
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Уроки отдыхают'), 'причины «уроки отдыхают» на экране нет').toBe(true);
+      expect(all.includes('Правила пока не открываются'), 'общего текста ворот быть не должно').toBe(false);
+      // Под закрытыми воротами рабочей панели тоже быть не должно
+      expect(all.includes('Как мы учимся'), 'кнопки панели под закрытыми воротами быть не должно').toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Г27 (контракт Г23): отказ первого входа называется телом 409: заглавие — по code,
+  // сама причина — message бэка как есть (ADR-041: «message — текст для ребёнка, фронт
+  // показывает его как есть»). Мутация «показывать общий текст вместо message» красит кейс.
+  it('409 route_unavailable: экран показывает текст маршрута, а не общий текст', async () => {
+    kid.rulesStartReject = { status: 409, code: 'route_unavailable', message: 'Маршрут уроков сейчас не собран — попроси взрослого выбрать модель в настройках.' };
+    const { root, container } = await mountChild({ status: statusRules });
+    try {
+      expect(kid.rulesStartCalls, 'rules/start не запрошен').toBe(1);
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Маршрут уроков сейчас не собран'), 'текста причины из 409 нет').toBe(true);
+      expect(all.includes('Попроси взрослого помочь.'), 'общего текста отказа быть не должно').toBe(false);
+    } finally { root.unmount(); kid.rulesStartReject = null; }
+  });
+
+  // Г27 (конкурентность): результат rules/start применяется только своему поколению.
+  // Первый start в полёте; тик статуса называет причину → ворота закрыты, на экране причина.
+  // Поздний «успех» прошлого старта не поднимает окно и не затрёт экран причины.
+  // Мутация «применять любой ответ» (снять сверку rulesReqRef в .then) красит кейс.
+  it('WorkspacePage_ПозднийОтветПрошлогоСтарта_НеЗатираетНовый', async () => {
+    kid.rulesStartHold = true;
+    const { root, container, tick } = await mountChild({ status: statusRules });
+    try {
+      expect(kid.rulesStartCalls, 'первый start не отправлен').toBe(1);
+      tick({ ...statusRules, rulesBlockedBy: 'out_of_window' } as ChildStatus);
+      await act(async () => { vi.advanceTimersByTime(100); });
+      expect(textNodes(container as any).join(' ').includes('Уроки отдыхают'), 'экрана причины после тика нет').toBe(true);
+      // Поздний ответ прошлого (уже чужого) запроса — успешный
+      act(() => { kid.rulesStartPend.shift()?.resolve({ sessionId: 'r-rules' }); });
+      await act(async () => { vi.advanceTimersByTime(100); });
+      const all = textNodes(container as any).join(' ');
+      expect(docText().join(' ').includes('Кто такой помощник'), 'поздний ответ поднял окно правил').toBe(false);
+      expect(all.includes('Уроки отдыхают'), 'поздний ответ затёр экран причины').toBe(true);
+      expect(kid.rulesStartCalls, 'поздний ответ вызвал новый start').toBe(1);
+    } finally { root.unmount(); kid.rulesStartHold = false; kid.rulesStartPend.length = 0; }
   });
 
   // Г21 (дефект 188ec9ad): оверлей состояния ребёнка (отказ ворота / «время вышло») накрывал

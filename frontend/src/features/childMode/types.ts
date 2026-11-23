@@ -193,11 +193,28 @@ export interface ChildSettingsProfile {
   sharedProjectsInstanceEnabled?: boolean;
 }
 
+// Готовность профиля к первому входу ребёнка (Г26): поле ответа GET child-profile, из тела
+// не читается никогда. routeOk — принят ли ChildRoute маршрут профиля; routeRefusal — его
+// причина, camelCase-имя члена ChildRouteRefusal (noRoute, riskUnacknowledged, …), null —
+// маршрут принят. windowsEmpty — в «Уроках» нет ни одного окна с разбираемыми границами.
+// onboardingBlockedBy — старшая причина, которой закрыт первый вход из проверяемого здесь
+// (route_unavailable / out_of_window — те же wire-токены, что у 409 rules/start);
+// null — из проверяемого ничего не мешает. Отсутствие поля или null — «не проверено»
+// (PUT и галка режима её не считают), и это не «готов».
+export interface ChildSettingsReadiness {
+  routeOk: boolean;
+  routeRefusal: string | null;
+  windowsEmpty: boolean;
+  onboardingBlockedBy: string | null;
+}
+
 // Ответ 200 всех трёх ручек окна. profile — null только когда профиля нет (выключение
-// пользователя, который им и не был); при включении — всегда целый.
+// пользователя, который им и не был); при включении — всегда целый. readiness считает
+// только GET по своему снимку профиля (Г26); в ответе PUT и галки поля нет.
 export interface ChildSettingsResponse {
   profile: ChildSettingsProfile | null;
   tutorPersonaId: string;
+  readiness?: ChildSettingsReadiness | null;
 }
 
 // ── Детская проводка рабочего экрана (Ф1j, ADR-041 ред. 8, решения 76–84) ──────────

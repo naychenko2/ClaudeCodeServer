@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
@@ -7,6 +8,7 @@ using ClaudeHomeServer.Controllers;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
@@ -27,7 +29,9 @@ namespace ClaudeHomeServer.Tests.Controllers;
 /// контроллер конструируется и без него, а Evaluate на null — fail-closed (409), не 500.
 ///
 /// Отдельный файл: ChildRulesControllerTests.cs занят параллельным шагом Г25 — его правки
-/// этим классом не перезаписываются.
+/// этим классом не перезаписываются. Случай chat_mismatch после Г34 — сорванный перенос
+/// транскрипта: свободный чат без сбоя догоняется самим входом (RepinChildRulesAsync),
+/// отказа ему больше нет.
 /// </summary>
 [Trait("Category", "Host")]
 public class ChildRulesRefusalTextTests : IClassFixture<ChildRulesRefusalTextTests.Hosts>
@@ -55,6 +59,14 @@ public class ChildRulesRefusalTextTests : IClassFixture<ChildRulesRefusalTextTes
     {
         _hosts = hosts;
         _hosts.ExtraConfig[$"ClaudeSubscriptions:{KidsKey}:ApiKey"] = "sk-ant-refusal";
+        // Не-Anthropic провайдер с ценой (тот же набор, что у ChildRulesControllerTests/ChildRouteKit):
+        // тесту сорванного переноса нужен живой альтернативный маршрут, резолвящийся в реестре хоста,
+        // — меняться может только то, что ChildRoute принимает.
+        _hosts.ExtraConfig["LlmProviders:deepseek:AnthropicBaseUrl"] = "https://api.deepseek.test/anthropic";
+        _hosts.ExtraConfig["LlmProviders:deepseek:ApiKey"] = "sk-ds";
+        _hosts.ExtraConfig["LlmProviders:deepseek:Models:0:Id"] = "deepseek-v4-pro";
+        _hosts.ExtraConfig["LlmProviders:deepseek:Models:0:PriceInMissPer1M"] = "0.5";
+        _hosts.ExtraConfig["LlmProviders:deepseek:Models:0:PriceOutPer1M"] = "1.0";
         // Ребёнок — container-владелец: корень его чатов лежит в песочнице (CliRoute.ResolveChatRoot);
         // без неё первый же start даёт 503 на «Песочница не настроена» (тот же состав, что у
         // ChildRulesControllerTests).
@@ -104,6 +116,46 @@ public class ChildRulesRefusalTextTests : IClassFixture<ChildRulesRefusalTextTes
         return id;
     }
 
+    /// <summary>
+    /// Админский PUT со сменой маршрута профиля (kids-refusal-text-api/sonnet → providerKey/model):
+    /// окна «сейчас» — как у NewChildWithGuardian, без предметов (тесту них нет). Смена только в
+    /// паре маршрута: валидатор меряет её тем же ChildRoute.Evaluate, что и первая дверь rules/start.
+    /// </summary>
+    private async Task<HttpResponseMessage> ChangeRouteAsync(string childId, string providerKey, string model)
+    {
+        var local = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, Moscow).DateTime;
+        return await _admin.PutAsJsonAsync($"/api/users/{childId}/child-profile", new
+        {
+            enabled = true, acknowledgeRouteRisk = true, providerKey, model,
+            spaces = new Dictionary<string, object>
+            {
+                ["lessons"] = new
+                {
+                    windows = new[] { new { from = local.AddHours(-2).ToString("HH:mm", CultureInfo.InvariantCulture), to = local.AddHours(3).ToString("HH:mm", CultureInfo.InvariantCulture) } },
+                    dailyMinutes = 40,
+                },
+            },
+            dailyBudgetUsd = 2m, monthlyBudgetUsd = 40m,
+        });
+    }
+
+    /// <summary>
+    /// Транскрипт чата в профиле поставщика fromKey: файл по соглашению CLI + ClaudeSessionId на
+    /// чате. Возвращает путь приёмника — куда перенос обязан перенести файл (тот же приём, что у
+    /// SeedTranscript в ChildRulesControllerTests).
+    /// </summary>
+    private string SeedTranscript(string childId, Session chat, string fromKey, string csid, string toKey)
+    {
+        var route = _hosts.Services.GetRequiredService<CliRoute>();
+        var cwd = route.CwdForOwner(childId, route.TryResolveCwd(chat)!);
+        var flat = TranscriptMigrator.FlattenCwd(cwd);
+        var src = Path.Combine(route.ConfigRootFor(childId, fromKey), "projects", flat, csid + ".jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(src)!);
+        File.WriteAllText(src, "{\"type\":\"user\"}\n");
+        Sessions.GetById(chat.Id)!.ClaudeSessionId = csid;
+        return Path.Combine(route.ConfigRootFor(childId, toKey), "projects", flat, csid + ".jsonl");
+    }
+
     private HttpClient ChildClient(string name) => _hosts.CreateAuthenticatedClient(name, ChildPassword);
 
     private static async Task<(HttpStatusCode, JsonElement)> ReadAsync(HttpResponseMessage r)
@@ -142,26 +194,61 @@ public class ChildRulesRefusalTextTests : IClassFixture<ChildRulesRefusalTextTes
     }
 
     [Fact]
-    public async Task Start_ЧатНеСверяется_ОпекунЕсть_409_ТекстБезОбещания()
+    public async Task Start_СорванныйПеренос_ОпекунЕсть_409_ТекстБезОбещания()
     {
-        var id = await NewChildWithGuardian("kid-refusal-stale-chat");
-        var client = ChildClient("kid-refusal-stale-chat");
+        // Г34: после Г32 свободный чат без сбоя законно догоняется самим входом
+        // (RepinChildRulesAsync перед резюмом: нечего переносить — поля приводятся), и ручной мёртвый
+        // Provider на чате больше не доводит до отказа. Отказ chat_mismatch здесь — только по
+        // сорванному переносу: перенос НАЙДЕННОГО транскрипта рвётся на коллизии приёмника
+        // («файл вместо каталога назначения»), чат остаётся на прежних полях, и сверка после
+        // догона называет причину. Чат свободен (HasTurnInFlight == false): текст ожидания был бы
+        // неправдой — ровно RefusedTextNoGuardians, даже при опекуне в профиле. Занятый сценарий
+        // и параллельные входы держит ChildRulesControllerTests (Г32), этот их не подменяет.
+        var id = await NewChildWithGuardian("kid-refusal-torn-move");
+        var client = ChildClient("kid-refusal-torn-move");
 
         var first = await ReadAsync(await client.PostAsync("/api/child/rules/start", null));
         first.Item1.Should().Be(HttpStatusCode.OK, "маршрут жив: первый вход обязан открыть чат — иначе к сверке не дойти");
         var sid = first.Item2.GetProperty("sessionId").GetString()!;
+        var chat = Sessions.GetById(sid)!;
+        var updatedAt = chat.UpdatedAt;
 
-        // Маршрут профиля цел, а полей чата в нём нет: резюм вернул бы чат, который не сможет
-        // ходить (сверка LaunchMismatch по полям профиля).
-        Sessions.GetById(sid)!.Provider = "no-such-provider";
-        Sessions.SaveSessions();
+        // Реальный тестовый транскрипт чата + коллизия приёмника: папка профиля deepseek, куда
+        // обязана лечь копия, — файл; Directory.CreateDirectory в TryMigrate падает сразу
+        // (TranscriptMigrator.cs:188, без ретрая копирования). Временные пути — из фикстуры.
+        var dst = SeedTranscript(id, chat, KidsKey, "csid-refusal-torn-move", "deepseek");
+        var dstDir = Path.GetDirectoryName(dst)!;
+        Directory.CreateDirectory(Path.GetDirectoryName(dstDir)!);
+        File.WriteAllText(dstDir, "");
 
+        // Принятый маршрут меняется PUT'ом: сам он сохраняется (200), а догон PUT спотыкается о
+        // ту же коллизию — чат остаётся на прежних полях, и дотягивать его остаётся входу ребёнка.
+        (await ChangeRouteAsync(id, "deepseek", "deepseek-v4-pro")).StatusCode.Should().Be(HttpStatusCode.OK);
+        chat.Provider.Should().Be(KidsKey, "сбой переноса в PUT — чат на прежних полях");
+        chat.Model.Should().Be(ChildTestSubjects.TutorModel);
+
+        // Путь к инварианту: rules/start → RepinChildRulesAsync (перенос рвётся снова — лог) →
+        // резюм того же чата → сверка LaunchMismatch после догона.
         var (status, body) = await ReadAsync(await client.PostAsync("/api/child/rules/start", null));
         status.Should().Be(HttpStatusCode.Conflict);
         body.GetProperty("code").GetString().Should().Be("chat_mismatch");
         body.GetProperty("message").GetString().Should().Be(ChildRoute.RefusedTextNoGuardians,
-            "чат правил этой точки рассылки не касается никогда: обещать нечего");
-        Sessions.GetById(sid)!.Should().NotBeNull("отказ ничего не тронул: чат на месте");
+            "эта точка не публикует child/route-refusal: «уведомление отправлено» было бы ложным обещанием даже при опекуне");
+        body.GetProperty("message").GetString().Should().NotContain("Дождись окончания ответа",
+            "ход не идёт: текст ожидания был бы неправдой");
+
+        // Факт сорванного переноса — в журнале: он пробовался и оборвался, а не был пропущен
+        // (RepinChildRulesAsync: ProviderMigration.cs:308-312).
+        _hosts.Sink.Snapshot().Should().Contain(
+            e => e.Contains(sid, StringComparison.Ordinal) && e.Contains("не перенесён", StringComparison.Ordinal),
+            "сбой переноса чата правил на новый маршрут обязан попасть в журнал");
+
+        // Конечное состояние: тот же чат, его поля и UpdatedAt не тронуты, нового чата отказ не создал.
+        Sessions.GetProjectlessChats(id).Where(s => s.OnboardingKind == OnboardingKinds.ChildRules).ToList()
+            .Should().ContainSingle().Which.Id.Should().Be(sid, "отказ стоит до всякого нового чата");
+        chat.Provider.Should().Be(KidsKey);
+        chat.Model.Should().Be(ChildTestSubjects.TutorModel);
+        chat.UpdatedAt.Should().Be(updatedAt, "отказ ничего не тронул: чат на месте");
     }
 
     [Fact]

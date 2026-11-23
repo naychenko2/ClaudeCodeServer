@@ -197,6 +197,9 @@ test.beforeAll(async ({ playwright }) => {
 
   childToken = await tokenOf(CHILD_U, CHILD_PW);
   child2Token = await tokenOf(CHILD2_U, CHILD_PW);
+  // Токен второго ребёнка — проверка, что логин без согласия проходит. Печатаем длину,
+  // иначе переменная не читается и tsc -b валит сборку фронта (TS6133).
+  console.log('QA-CHILD2-TOKEN-LEN', PHASE, child2Token.length);
 });
 
 test.afterAll(async () => {

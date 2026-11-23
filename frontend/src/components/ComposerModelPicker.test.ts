@@ -8,9 +8,18 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ComposerMenuGroup } from './ComposerMenu';
 
-const captured = vi.hoisted(() => ({ groups: [] as ComposerMenuGroup[] }));
+const captured = vi.hoisted(() => ({
+  groups: [] as ComposerMenuGroup[],
+  triggerLabel: '',
+  triggerIcon: null as unknown,
+}));
 vi.mock('./ComposerMenu', () => ({
-  ComposerMenu: (props: { groups?: ComposerMenuGroup[] }) => { captured.groups = props.groups ?? []; return null; },
+  ComposerMenu: (props: { groups?: ComposerMenuGroup[]; triggerLabel?: string; triggerIcon?: unknown }) => {
+    captured.groups = props.groups ?? [];
+    captured.triggerLabel = props.triggerLabel ?? '';
+    captured.triggerIcon = props.triggerIcon ?? null;
+    return null;
+  },
 }));
 vi.mock('../lib/api', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../lib/api')>();
@@ -74,5 +83,25 @@ describe('ComposerModelPicker: GPT первым и с подсветкой', () 
     expect(providerGroups[0].key).toBe('gpt');
     expect(providerGroups[0].accent).toBe(true);
     expect(providerGroups.slice(1).every(g => !g.accent)).toBe(true);
+  });
+});
+
+describe('ComposerModelPicker: значок роли и провайдер на кнопке', () => {
+  it('модель по нашему алиасу: в подписи только провайдер, значок — мозг для «Сильной»', async () => {
+    await loadModels();
+    renderToStaticMarkup(createElement(ComposerModelPicker, { value: 'gpt-6.2-sol', onChange: () => {}, started: false }));
+    expect(captured.triggerLabel).toBe('GPT');
+    const icon = renderToStaticMarkup(captured.triggerIcon as React.ReactElement);
+    expect(icon).toContain('lucide-brain');
+  });
+
+  it('модель не по нашему формату: подпись остаётся полной, значок прежний', async () => {
+    await loadModels();
+    renderToStaticMarkup(createElement(ComposerModelPicker, {
+      value: 'qwen3.8-flash-500k', onChange: () => {}, started: false,
+    }));
+    expect(captured.triggerLabel).toBe('Flash-Next · окно 512K');
+    const icon = renderToStaticMarkup(captured.triggerIcon as React.ReactElement);
+    expect(icon).not.toContain('lucide-brain');
   });
 });

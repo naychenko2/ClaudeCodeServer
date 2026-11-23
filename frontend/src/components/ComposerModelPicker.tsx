@@ -67,6 +67,23 @@ export function ModelIcon({ value, size = 14 }: { value?: string | null; size?: 
   return <Cpu {...props} />;                                              // нейтральная
 }
 
+// Имена моделей по нашим алиасам: «Сильная (GPT)», «Универсальная (GLM)», «Лёгкая (Kimi)».
+// На кнопке композера такая модель показывается значком роли и провайдером, без слова-роли;
+// всё, что не подходит под формат, рисуется прежним путём (ModelIcon + полное имя).
+const ALIAS_RE = /^(Сильная|Универсальная|Лёгкая)\s*\((.+)\)$/;
+export function parseModelAlias(label: string): { role: string; provider: string } | null {
+  const m = ALIAS_RE.exec(label.trim());
+  return m ? { role: m[1], provider: m[2].trim() } : null;
+}
+
+// Значок роли: Сильная — мозг, Универсальная — процессор, Лёгкая — перо (выбор Андрея)
+function AliasIcon({ role, size = 14 }: { role: string; size?: number }) {
+  const props = { size, strokeWidth: 2, style: { flexShrink: 0 } as const };
+  if (role === 'Сильная') return <Brain {...props} />;
+  if (role === 'Лёгкая') return <Feather {...props} />;
+  return <Cpu {...props} />;                                              // Универсальная
+}
+
 // Ключ группы композера: все локальные провайдеры — одна группа, остальные — по провайдеру
 const LOCAL_GROUP = '__local';
 function groupKeyOf(provider: string): string {
@@ -159,15 +176,23 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
   const effortValue = effort ?? '';
   const frozen = !!started && (showFreezeNote ?? true);
 
+  // Кнопка композера: модель по нашему алиасу — значок роли + имя провайдера; остальные
+  // модели (Default, локальные с окном в имени и т.п.) — как раньше, значком класса и
+  // полным именем. Тултип в обоих случаях называет модель целиком.
+  const currentLabel = current ? modelLabel(current) : '';
+  const currentAlias = current ? parseModelAlias(currentLabel) : null;
+
   return (
     <ComposerMenu
       value={current}
       groups={[...defaultGroup, ...groups]}
       onChange={onChange}
-      triggerIcon={<ModelIcon value={current} />}
+      triggerIcon={currentAlias
+        ? <AliasIcon role={currentAlias.role} />
+        : <ModelIcon value={current} />}
       // На дефолте пишем «Модель», а не «По умолчанию»: так плашка называет, чем
       // управляет. Точное значение — в тултипе.
-      triggerLabel={current ? modelLabel(current) : 'Модель'}
+      triggerLabel={currentAlias ? currentAlias.provider : (current ? currentLabel : 'Модель')}
       triggerSuffix={onEffortChange && showEffortLabel && <EffortBars value={effortValue} />}
       title={`Модель: ${current ? modelLabel(current) : defaultOption.label}`
         // В compact-форме (узкая полоса) тултип — единственный способ сказать, почему

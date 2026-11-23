@@ -120,13 +120,18 @@ public class ChildRulesRefusalTextTests : IClassFixture<ChildRulesRefusalTextTes
     /// Админский PUT со сменой маршрута профиля (kids-refusal-text-api/sonnet → providerKey/model):
     /// окна «сейчас» — как у NewChildWithGuardian, без предметов (тесту них нет). Смена только в
     /// паре маршрута: валидатор меряет её тем же ChildRoute.Evaluate, что и первая дверь rules/start.
+    /// Опекун переносится как есть: PUT без guardianUserIds переписывает их пустым списком
+    /// (ToChildProfile, UsersController.cs:511) — и тест доходил бы до отказа без опекуна, а сверка
+    /// «даже при опекуне» вырождалась в сверку «без опекуна» (вердикт Р-Г34, находка 1).
     /// </summary>
     private async Task<HttpResponseMessage> ChangeRouteAsync(string childId, string providerKey, string model)
     {
         var local = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, Moscow).DateTime;
+        var guardianIds = _users.GetById(childId)!.ChildMode!.GuardianUserIds;
         return await _admin.PutAsJsonAsync($"/api/users/{childId}/child-profile", new
         {
             enabled = true, acknowledgeRouteRisk = true, providerKey, model,
+            guardianUserIds = guardianIds,
             spaces = new Dictionary<string, object>
             {
                 ["lessons"] = new
@@ -226,6 +231,14 @@ public class ChildRulesRefusalTextTests : IClassFixture<ChildRulesRefusalTextTes
         (await ChangeRouteAsync(id, "deepseek", "deepseek-v4-pro")).StatusCode.Should().Be(HttpStatusCode.OK);
         chat.Provider.Should().Be(KidsKey, "сбой переноса в PUT — чат на прежних полях");
         chat.Model.Should().Be(ChildTestSubjects.TutorModel);
+
+        // Опекун жив к моменту отказа — дальше сверка текста идёт именно «при опекуне». Без этой
+        // фиксации следующий рефакторинг PUT молча сотрёт его (ToChildProfile переписывает список
+        // из запроса), и текст «без обещания» стал бы законен сам по себе: мутация
+        // RefusedTextFor (ChildRoute.cs:97-98 при опекуне даёт текст с обещанием) не краснела бы.
+        _users.GetById(id)!.ChildMode!.GuardianUserIds.Should()
+            .Contain(_users.FindByUsername(TestWebApplicationFactory.TestUsername)!.Id,
+                "отказ должен достигаться с опекунем в профиле: иначе это уже не случай «даже при опекуне»");
 
         // Путь к инварианту: rules/start → RepinChildRulesAsync (перенос рвётся снова — лог) →
         // резюм того же чата → сверка LaunchMismatch после догона.

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Spend;
 using ClaudeHomeServer.Services.Time;
 
@@ -31,7 +32,13 @@ public sealed class ChildLimitsCalculator(
     IOwnerSpendReader? spend,
     IUserStore users,
     IConfiguration config,
-    ILogger<ChildLimitsCalculator>? log = null)
+    ILogger<ChildLimitsCalculator>? log = null,
+    // Маршрут профиля (И2″) — поле статуса routeUnavailable (Г24): его доказывает та же чистая
+    // функция, что у валидатора профиля и сверки запуска (ChildRoute). Оба входа опциональны по
+    // той же причине, что шва Spend: при выключенной вертикали их нет в контейнере, и отсутствие
+    // — не «маршрут жив», а «не проверено» (null).
+    ClaudeSubscriptionPool? pool = null,
+    LlmProviderRegistry? providers = null)
 {
     // Ключи секции "ChildMode" в appsettings.json.
     public const string ConfigTimeZoneKey = "ChildMode:DefaultTimeZone";
@@ -58,6 +65,11 @@ public sealed class ChildLimitsCalculator(
     /// rules_pending для него не вычисляется; окно, дневной лимит и бюджет действуют и на него.
     /// Значение решает вызывающий по свойству чата, не по состоянию: статус ручки и heartbeat
     /// вызывают без него — оболочка ребёнка rules_pending видит всегда, как и раньше.
+    ///
+    /// В ответ всегда идут оба добавочных поля Г24: rulesBlockedBy — то же состояние без
+    /// rules_pending (почему закрыт и первый вход к правилам), routeUnavailable — вердикт
+    /// маршрута профиля (null, если пула/реестра нет). Порядок И3 и существующие поля — без
+    /// изменений; ни одно из них не зависит от rulesExempt вызова.
     /// </summary>
     public ChildStatus? Evaluate(string ownerId, string space, DateTimeOffset now, bool rulesExempt = false)
     {
@@ -137,15 +149,36 @@ public sealed class ChildLimitsCalculator(
 
         var warnMinutes = profile.WarnMinutes; // порог из профиля, по умолчанию 5 (ChildProfile)
 
-        var state =
-            // rulesExempt — чат онбординга правил: отсутствие согласия его не останавливает
-            // (исключение И3, KM-B5d), остальные причины ниже действуют и на него.
-            profile.RulesAgreedAt is null && !rulesExempt ? ChildState.RulesPending :
+        // Порядок И3 ниже rules_pending (порядок не меняется): то, что блокирует ход ребёнка
+        // независимо от согласия с правилами. Считается первым и кормит обе вещи сразу:
+        // состояние вызова (ниже, через единственное исключение) и rulesBlockedBy — второй
+        // точки порядка в калькуляторе нет.
+        var stateBelowRules =
             budgetUncheckable ? ChildState.BudgetExhausted :
             !inWindow ? ChildState.OutOfWindow :
             timeUncheckable || minutesLeft == 0 ? ChildState.TimeUp :
             minutesLeft is { } left && left <= warnMinutes ? ChildState.Warn :
             ChildState.Ok;
+
+        var state =
+            // rulesExempt — чат онбординга правил: отсутствие согласия его не останавливает
+            // (исключение И3, KM-B5d), остальные причины выше действуют и на него.
+            profile.RulesAgreedAt is null && !rulesExempt ? ChildState.RulesPending : stateBelowRules;
+
+        // rulesBlockedBy (Г24): чем блокируется первый вход к правилам — состояние той же цепи
+        // без rules_pending (исключение И3 снимает только его, и статус обязан называть остальное,
+        // а не прятать его под rules_pending). Ok/Warn — «больше ничего не мешает»: null, а не
+        // "ok"; иначе — та же wire-строка причины, что отдаётся 409 первого входа (Г23).
+        var rulesBlockedBy = Blocks(stateBelowRules) ? ChildStateJsonConverter.ToWire(stateBelowRules) : null;
+
+        // Маршрут профиля (И2″): «чем этот чат будет открыт». Пул или реестр отсутствуют —
+        // доказать нечем: null («не проверено»), а не «ок» и не «мертв» (тот же fail-closed
+        // приём, что у «бюджет не проверить», но здесь он честно про неизвестность, а не про
+        // отказ: на бэке запрет держит ChildRoute в точках запуска и валидатора).
+        bool? routeUnavailable = pool is null || providers is null
+            ? null
+            : !ChildRoute.Evaluate(profile.ProviderKey, profile.Model,
+                profile.RouteRiskAcknowledgedAt is not null, pool, providers).Accepted;
 
         return new ChildStatus(
             state,
@@ -162,7 +195,11 @@ public sealed class ChildLimitsCalculator(
             // из журнала. Существующие поля не меняются: старый клиент их игнорирует.
             limits?.DailyMinutes,
             statusWindows,
-            minutesToday);
+            minutesToday,
+            // Добавочные поля Г24: почему ворота не откроются и без правил, и жив ли маршрут.
+            // Существующие поля не менялись: старый клиент их игнорирует.
+            rulesBlockedBy,
+            routeUnavailable);
     }
 
     /// <summary>
@@ -261,8 +298,11 @@ public sealed class ChildStateJsonConverter : JsonConverter<ChildState>
 /// OutOfWindow; время — ISO 8601 с явным смещением таймзоны ребёнка.
 /// DailyMinutes/Windows (KM-B5e2) — дневный лимит и окна профиля как есть (null / пусто —
 /// не заданы), формат окон — тот же, что у ручки №10; MinutesToday — минуты, засчитанные
-/// сегодня по журналу (null — журнал не читается). Три последних поля — добавочные:
-/// существующие не менялись, старый клиент их игнорирует.
+/// сегодня по журналу (null — журнал не читается). RulesBlockedBy/RouteUnavailable (Г24) —
+/// почему первый вход к правилам закрыт и без rules_pending (wire-строка той же причины, что
+/// у 409; null — ничего больше не мешает) и мёртв ли маршрут профиля (null — пула/реестра
+/// нет, «не проверено», а не «ок»). Все добавочные поля — только добавочные: существующие
+/// не менялись, старый клиент их игнорирует.
 /// </summary>
 public sealed record ChildStatus(
     [property: JsonConverter(typeof(ChildStateJsonConverter))] ChildState State,
@@ -276,7 +316,9 @@ public sealed record ChildStatus(
     string? RulesAgreedAt,
     int? DailyMinutes,
     IReadOnlyList<ChildTimeWindowDto> Windows,
-    int? MinutesToday);
+    int? MinutesToday,
+    string? RulesBlockedBy,
+    bool? RouteUnavailable);
 
 /// <summary>
 /// Типизированный отказ «политика не читается» (fail-closed): детский профиль есть, но

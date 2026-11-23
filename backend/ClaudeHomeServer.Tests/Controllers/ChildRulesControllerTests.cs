@@ -629,9 +629,16 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
     [Fact]
     public async Task Start_ParallelnyePutIVhodPosledniyMartBezDvoynogoPereneza()
     {
-        // Г32 (c4): PUT со сменой поставщика и вход ребёнка идут одновременно — порядок держит
-        // ChildRepinGate (общий с PUT). Итог: живой последний маршрут профиля, ровно один переезд
-        // и одна копия транскрипта; оба запроса 200, второй точки отказа нет.
+        // Г32 (c4): PUT со сменой поставщика и вход ребёнка идут одновременно — итог: живой
+        // последний маршрут профиля, ровно один переезд и одна копия транскрипта; оба запроса 200,
+        // второй точки отказа нет. Это проверка ИСХОДА гонки, а не детектор снятия ChildRepinGate:
+        // обе точки целят один живой профиль (LiveRulesRouteFor), и вторая из них — no-op при любом
+        // состоянии гейта (RepinOneChildChatAsync: поля уже цели). Критическая секция репина
+        // (чтение полей → MoveTranscript → запись) синхронная — test-side барьера, способного
+        // развести две точки, в ней нет; без гейта двойной переезд возможен только при реальном
+        // наложении двух потоков, и в этом прогоне оно не случается — тест с мутацией гейта зелёный.
+        // Детерминированно снятие ChildRepinGate ловит PutProfile_ПараллельныеСменыМаршрута_20итераций
+        // (UsersChildProfileTests): там две точки на разные цели — без очереди репина обе двигают.
         var id = await NewChild("kid-rules-catchup-race");
         var client = ChildClient("kid-rules-catchup-race");
         var sid = await StartAs(client);

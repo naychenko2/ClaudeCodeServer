@@ -2909,7 +2909,7 @@ const windowWidth = useWindowWidth();
         {/* Верхняя шапка — только в режиме списка (sidebar). В режиме чата своя
             самодостаточная шапка ChatHeaderBar с кнопкой «назад»; у файла — шапка FileViewer */}
         {!openFile && mobileView === 'sidebar' && (
-          <div ref={projectTabsHeaderRef} style={{ position: 'relative', padding: '10px 14px', borderBottom: `1px solid ${C.border}`, background: C.bgPanel, display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+          <div ref={projectTabsHeaderRef} data-testid="mobile-header" style={{ position: 'relative', padding: '10px 14px', borderBottom: `1px solid ${C.border}`, background: C.bgPanel, display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
             {/* Скрытый эталон: compact-пилюли всех вкладок — по ним меряем, сколько влезает */}
             <div ref={projectTabsProbeRef} aria-hidden style={{ position: 'absolute', visibility: 'hidden', pointerEvents: 'none', top: 0, left: 0, display: 'flex', gap: 3, whiteSpace: 'nowrap' }}>
               {leftTabOptions.map((opt, i) => (
@@ -2980,8 +2980,10 @@ const windowWidth = useWindowWidth();
             что тело десктопа): экраны состояния ребёнка (ниже) — дети этой зоны, а не
             центра: на 360 ребёнок входит в «сайдбар», центр display:none, и оверлей внутри
             центра был невидим нулевым боксом (Г27-д2, дефект f501452f). Шапка остаётся
-            снаружи: «Меню» ребёнка (CHILD_MENU_Z) читается поверх оверлея, как на 1280/768 */}
-        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
+            снаружи: «Меню» ребёнка (CHILD_MENU_Z) читается поверх оверлея, как на 1280/768.
+            data-testid шапки и этой зоны — точки опоры сторожа Г27-хвост3 (WorkspacePage.child.test.tsx):
+            оверлей состояния — дитя зоны и ниже шапки, а не сосед зоны на уровне PageCanvas */}
+        <div data-testid="mobile-content-zone" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
         {/* Sidebar — ВСЕГДА в DOM: FileExplorer не теряет текущий путь при смене вида.
             Ридер, как и файл, занимает контентную зону целиком — сайдбар уступает */}
         <div style={{ flex: 1, display: !openFile && !readerOpenMobile && mobileView === 'sidebar' ? 'flex' : 'none', flexDirection: 'column', overflow: 'hidden' }}>

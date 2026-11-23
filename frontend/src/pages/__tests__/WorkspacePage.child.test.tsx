@@ -400,6 +400,21 @@ function clickByLabel(container: any, label: string): (() => void) | null {
   return hit;
 }
 
+// Позиция элемента в порядке документов. Нужен для порядка соседей: контентная зона
+// телефона лежит во flex-колонке под шапкой — в порядке документов она идёт после неё,
+// и «ниже» в такой раскладке = «позже в порядке документов». -1 — элемента нет в дереве.
+function docOrderIndex(root: any, node: any): number {
+  let i = 0;
+  let hit = -1;
+  const walkNode = (n: any): void => {
+    if (hit >= 0) return;
+    if (n.nodeType === 1) { if (n === node) { hit = i; return; } i += 1; }
+    for (const c of n.childNodes ?? []) walkNode(c);
+  };
+  walkNode(root);
+  return hit;
+}
+
 async function mountChild(over: { childSurface?: ChildSurface | null; status?: ChildStatus | null; project?: Project; width?: number } = {}) {
   kid.status = 'status' in over ? over.status ?? null : statusOk;
   kid.subjects = [subject];
@@ -652,19 +667,32 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
     } finally { root.unmount(); }
   });
 
-  // Г27-д2 (дефект f501452f, вердикт QA-Г31 11664a59): на 360 экран причины был ребёнком
-  // контейнера центра: при входе ребёнка вид «сайдбар», центр display:none — оверлей в DOM,
-  // но нулевого бокса, и ребёнок видел панель уроков вместо причины. Оверлеи состояния —
-  // дети контентной зоны (тот же уровень, что в десктопной ветке), шапка снаружи. Сторож:
-  // на телефоне экран причины есть и он вне центра. Мутация «вернуть оверлеи внутрь
-  // workspace-center-container» красит ровно этот кейс: элемент снова внутри центра.
-  it('Г27-д2: на 360 экран причины — вне контейнера центра (его не прячет display:none)', async () => {
+  // Г27-д2 (дефект f501452f, вердикт QA-Г31 11664a59) + Г27-хвост3 (минор дельта-ревью c684fbf6):
+  // на 360 экран причины был ребёнком контейнера центра: при входе ребёнка вид «сайдбар», центр
+  // display:none — оверлей в DOM, но нулевого бокса, и ребёнок видел панель уроков вместо
+  // причины. Оверлеи состояния — дети контентной зоны (тот же уровень, что в десктопной ветке),
+  // шапка снаружи. Сторож — обе половины инварианта (минор ревью: прежняя проверка держала
+  // только «вне центра»):
+  // 1) оверлей — дитя контентной зоны: не центра и не страницы; его absolute inset:0 якорится
+  //    за зону (позиционированный предок — зона, а не PageCanvas, он тоже position:relative);
+  // 2) геометрия: шапка вне зоны и идёт перед ней в порядке документов (flex-колонка: верх
+  //    зоны = низ шапки) — оверлей внутри зоны лежит строго ниже шапки.
+  // Мутации красят ровно этот кейс: «вернуть оверлеи внутрь workspace-center-container»
+  // (якорь — центр, не зона) и «перенести оверлеи на уровень PageCanvas» (оверлей вне зоны,
+  // якорь — PageCanvas: шапка оказалась бы закрыта).
+  it('Г27-д2: на 360 экран причины — дитя контентной зоны, шапка им не закрыта', async () => {
     const { root, container } = await mountChild({ status: statusRouteDead, width: 360 });
     try {
       const overlay = findNodeByAttr(container as any, 'data-testid', 'child-rules-blocked') as any;
       expect(overlay, 'экрана причины на телефоне нет').not.toBeNull();
       const all = textNodes(container as any).join(' ');
       expect(all.includes('Помощник пока не может начать'), 'заглавия причины на телефоне нет').toBe(true);
+      // Контентная зона и шапка — маркеры в разметке (WorkspacePage.tsx:2912, :2986)
+      const zone = findNodeByAttr(container as any, 'data-testid', 'mobile-content-zone');
+      expect(zone, 'контентной зоны телефона нет').not.toBeNull();
+      const header = findNodeByAttr(container as any, 'data-testid', 'mobile-header');
+      expect(header, 'шапки телефона на 360 нет').not.toBeNull();
+      // 1) Не внутри центра (первая половина, Г27-д2: на 360 центр скрыт display:none)…
       let parent = overlay.parentNode;
       let insideCenter = false;
       while (parent) {
@@ -672,6 +700,20 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
         parent = parent.parentNode;
       }
       expect(insideCenter, 'экран причины снова внутри центра: на 360 он скрыт его display:none').toBe(false);
+      // …и дитя контентной зоны (вторая половина: не её сосед и не дитя страницы)
+      expect((zone as any).contains(overlay), 'экран причины не является ребёнком контентной зоны').toBe(true);
+      // Позиционированный предок оверлея — сама зона: его inset:0 замкнут зоной. PageCanvas
+      // тоже position:relative — оверлей на его уровне закрыл бы шапку целиком
+      const isPositioned = (n: any): boolean => ['relative', 'absolute', 'fixed', 'sticky'].includes(String(n.style?.position ?? ''));
+      let anchor: any = null;
+      for (let p = overlay.parentNode; p && !anchor; p = p.parentNode) { if (p.nodeType === 1 && isPositioned(p)) anchor = p; }
+      expect(anchor, 'ближайший позиционированный предок оверлея — не контентная зона').toBe(zone);
+      // 2) Геометрия: шапка вне зоны и перед ней в порядке документов — в flex-колонке верх
+      //    зоны есть низ шапки, и оверлей, замкнутый зоной, не достаёт до шапки
+      expect((zone as any).contains(header), 'шапка оказалась внутри контентной зоны').toBe(false);
+      const iHeader = docOrderIndex(container, header);
+      const iZone = docOrderIndex(container, zone);
+      expect(iHeader >= 0 && iZone > iHeader, 'контентная зона не следует за шапкой: оверлей закроет её').toBe(true);
     } finally { root.unmount(); }
   });
 

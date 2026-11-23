@@ -50,9 +50,6 @@ public class ChildChatsController(
 {
     private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
 
-    // Состояния калькулятора, при которых новый чат не создаётся (ADR-041, ручка №3)
-    private static bool Blocks(ChildState s) => s is not (ChildState.Ok or ChildState.Warn);
-
     [ChildAllowed]
     [HttpPost("spaces/{space}/chat")]
     public async Task<IActionResult> Create(string space, [FromBody] ChildCreateChatRequest? req)
@@ -79,7 +76,7 @@ public class ChildChatsController(
             return Unavailable();
         }
         if (status is null) return ChildError(403, "not_child", "Эта ручка только для детей.");
-        if (Blocks(status.State))
+        if (ChildLimitsCalculator.Blocks(status.State))
             return new JsonResult(new { code = ChildStateJsonConverter.ToWire(status.State), message = ChildLimitTexts.For(status.State) })
                 { StatusCode = 409 };
 

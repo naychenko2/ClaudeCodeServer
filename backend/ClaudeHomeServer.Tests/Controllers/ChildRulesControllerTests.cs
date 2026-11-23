@@ -125,9 +125,12 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
         _users = _hosts.Services.GetRequiredService<UserStore>();
     }
 
-    // Ребёнок с профилем «lessons», окно которого накрывает сейчас (иначе окно И3
-    // не пустит первый ход тьютора)
-    private async Task<string> NewChild(string name, int dailyMinutes = 40)
+    /// <summary>
+    /// Ребёнок с профилем «lessons»: окном, накрывающим сейчас (иначе окно И3 не пустит первый
+    /// ход тьютора), или без окон вовсе — для тестов отказа первого входа (Г23): «входить некуда»
+    /// законно и для профиля, и для валидатора (пустые окна — не отказ, ChildProfileValidator.cs:85).
+    /// </summary>
+    private async Task<string> NewChild(string name, int dailyMinutes = 40, bool withWindow = true)
     {
         var resp = await _admin.PostAsJsonAsync("/api/users", new
         {
@@ -137,12 +140,14 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
         resp.StatusCode.Should().Be(HttpStatusCode.Created);
         var id = JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync()).GetProperty("id").GetString()!;
         var local = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, Moscow).DateTime;
-        var from = local.AddHours(-2).ToString("HH:mm", CultureInfo.InvariantCulture);
-        var to = local.AddHours(3).ToString("HH:mm", CultureInfo.InvariantCulture);
+        var windows = new List<object>();
+        if (withWindow)
+            windows.Add(new { from = local.AddHours(-2).ToString("HH:mm", CultureInfo.InvariantCulture),
+                to = local.AddHours(3).ToString("HH:mm", CultureInfo.InvariantCulture) });
         var put = await _admin.PutAsJsonAsync($"/api/users/{id}/child-profile", new
         {
             enabled = true, acknowledgeRouteRisk = true, providerKey = KidsKey, model = ChildTestSubjects.TutorModel,
-            spaces = new Dictionary<string, object> { ["lessons"] = new { windows = new[] { new { from, to } }, dailyMinutes } },
+            spaces = new Dictionary<string, object> { ["lessons"] = new { windows, dailyMinutes } },
             dailyBudgetUsd = 2m, monthlyBudgetUsd = 40m,
         });
         put.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -153,6 +158,14 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
         return id;
     }
 
+    /// <summary>
+    /// Мёртвый маршрут профиля: ключ поставщика правится в сторе напрямую (тот же приём, что у
+    /// RacePolicy) — валидность профиля (ChildModePolicy.IsValid) на резолвимость маршрута не
+    /// смотрит, а через PUT такой профиль не завести: валидатор меряет его тем же
+    /// ChildRoute.Evaluate (ChildProfileValidator.cs:56).
+    /// </summary>
+    private void KillRoute(string childId) => _users.GetById(childId)!.ChildMode!.ProviderKey = "no-such-provider";
+
     private HttpClient ChildClient(string name) => _hosts.CreateAuthenticatedClient(name, ChildPassword);
 
     private static async Task<(HttpStatusCode Status, JsonElement Body)> ReadAsync(HttpResponseMessage r)
@@ -160,6 +173,12 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
         var text = await r.Content.ReadAsStringAsync();
         return (r.StatusCode, text.Length > 0 ? JsonSerializer.Deserialize<JsonElement>(text) : default);
     }
+
+    // Перегрузка для тестов гонки: pending не ждётся внутри аргументов Task.WhenAll — иначе
+    // второй запрос стартует только после ответа первого и гонки нет (тот же приём, что у
+    // AgreeAsync в Agree_Parallel_OneWins).
+    private static async Task<(HttpStatusCode, JsonElement)> ReadAsync(Task<HttpResponseMessage> pending) =>
+        await ReadAsync(await pending);
 
     private static string CodeOf(JsonElement b) => b.TryGetProperty("code", out var c) ? c.GetString() ?? "" : "";
 
@@ -173,6 +192,12 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
 
     private async Task<(HttpStatusCode, JsonElement)> AgreeAsync(HttpClient client, string sessionId, string summary) =>
         await ReadAsync(await client.PostAsJsonAsync("/api/child/rules/agree", new { sessionId, summary }));
+
+    // Отказ первого входа не породил чата онбординга: проверяется конечное состояние, а не только
+    // код ответа.
+    private void NoRulesChat(string childId) =>
+        Sessions.GetProjectlessChats(childId).Count(s => s.OnboardingKind == OnboardingKinds.ChildRules)
+            .Should().Be(0, "отказ стоит до всякого создания чата");
 
     // ─── №6: start ───
 
@@ -264,6 +289,78 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
             .Should().Be(1);
         _hosts.LlmAdapters.Adapters[ids[0]].SentMessages.Should().ContainSingle(
             "второй start — резюм, второго kickoff нет");
+    }
+
+    // ─── №6, Г23: коды отказа первого входа (инвариант: ни один отказ не отдаёт общий 503) ───
+
+    [Fact]
+    public async Task Start_НетОкон_409_out_of_window_ЧатНеСоздан()
+    {
+        var id = await NewChild("kid-rules-no-windows", withWindow: false);
+        var (s, b) = await ReadAsync(await ChildClient("kid-rules-no-windows").PostAsync("/api/child/rules/start", null));
+        s.Should().Be(HttpStatusCode.Conflict);
+        CodeOf(b).Should().Be("out_of_window");
+        b.GetProperty("message").GetString().Should().NotBeNullOrWhiteSpace();
+        NoRulesChat(id);
+    }
+
+    [Fact]
+    public async Task Start_МаршрутНеРезолвится_409_route_unavailable_ЧатНеСоздан()
+    {
+        var id = await NewChild("kid-rules-dead-route");
+        KillRoute(id);
+        var (s, b) = await ReadAsync(await ChildClient("kid-rules-dead-route").PostAsync("/api/child/rules/start", null));
+        s.Should().Be(HttpStatusCode.Conflict, "мёртвый маршрут — отказ с причиной, а не общий 503");
+        CodeOf(b).Should().Be("route_unavailable");
+        b.GetProperty("message").GetString().Should().NotBeNullOrWhiteSpace("текст отказа маршрута (ChildRoute.RefusedTextFor)");
+        NoRulesChat(id);
+    }
+
+    [Fact]
+    public async Task Start_ПравилаУжеСогласованы_409_РаньшеЛимитов()
+    {
+        var id = await NewChild("kid-rules-agreed-out-of-window", withWindow: false);
+        // Согласие стоит И ДО лимитов: профиль без окна блокировал бы и без него — ответ обязан
+        // назвать первую по порядку причину (rules_already_agreed), а не состояние И3.
+        _users.GetById(id)!.ChildMode!.RulesAgreedAt = DateTime.UtcNow;
+        var (s, b) = await ReadAsync(await ChildClient("kid-rules-agreed-out-of-window").PostAsync("/api/child/rules/start", null));
+        s.Should().Be(HttpStatusCode.Conflict);
+        CodeOf(b).Should().Be("rules_already_agreed");
+        NoRulesChat(id);
+    }
+
+    [Fact]
+    public async Task Start_ПараллельноМаршрутМёртв_Оба409_ЧатовНоль()
+    {
+        var id = await NewChild("kid-rules-dead-route-race");
+        KillRoute(id);
+        var client = ChildClient("kid-rules-dead-route-race");
+        var results = await Task.WhenAll(
+            ReadAsync(client.PostAsync("/api/child/rules/start", null)),
+            ReadAsync(client.PostAsync("/api/child/rules/start", null)));
+        foreach (var (s, b) in results)
+        {
+            s.Should().Be(HttpStatusCode.Conflict);
+            CodeOf(b).Should().Be("route_unavailable");
+        }
+        NoRulesChat(id);
+    }
+
+    [Fact]
+    public async Task Start_ЧатНеСверяетсяСЖивымМаршрутом_409_chat_mismatch()
+    {
+        var id = await NewChild("kid-rules-stale-chat");
+        var client = ChildClient("kid-rules-stale-chat");
+        var sid = await StartAs(client);
+        // Маршрут профиля цел (иначе отказ встал бы раньше — route_unavailable), а полей чата в
+        // нём нет: резюм вернул бы чат, который не сможет ходить (сверка LaunchMismatch по полям
+        // профиля, ChildModeGate.cs:173-178).
+        Sessions.GetById(sid)!.Provider = "no-such-provider";
+        Sessions.SaveSessions();
+        var (s, b) = await ReadAsync(await client.PostAsync("/api/child/rules/start", null));
+        s.Should().Be(HttpStatusCode.Conflict);
+        CodeOf(b).Should().Be("chat_mismatch");
+        Sessions.GetById(sid)!.Should().NotBeNull("отказ ничего не тронул: чат на месте");
     }
 
     // ─── №7: agree ───

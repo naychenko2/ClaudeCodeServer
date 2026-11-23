@@ -165,6 +165,14 @@ public sealed class ChildLimitsCalculator(
             minutesToday);
     }
 
+    /// <summary>
+    /// Состояния, при которых новый детский чат не создаётся (ADR-041, ручка №3): Ok и Warn идут,
+    /// всё прочее — отказ 409 {code: ToWire(state)}. Единая точка для всех мест создания чатов
+    /// (урок в ChildChatsController, чат правил в ChildRulesController): правило «какое состояние
+    /// блокирует» живёт рядом с тем, что эти состояния считает.
+    /// </summary>
+    public static bool Blocks(ChildState state) => state is not (ChildState.Ok or ChildState.Warn);
+
     // Таймзона (решение Андрея 3): User.TimeZone → ChildMode:DefaultTimeZone → фолбэк инстанса.
     // Пользовательское значение неразборное или стор бросил — не отказ, переход к следующему
     // кандидату: окна продолжат считаться по таймзоне инстанса, а не по UTC.

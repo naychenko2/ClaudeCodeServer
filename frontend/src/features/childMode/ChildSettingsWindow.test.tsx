@@ -417,7 +417,7 @@ describe('ChildSettingsWindow: причина неготовности (readines
     await click(tabs(host)[1]);
     await click(btn(host, 'test-patch'));
     await click(btn(host, 'child-settings-save'));
-    await settle(() => { putPending.get(0)?.resolve(resp(profile())); });
+    await settle(); // PUT отвечает заранее (putAnswers[0]) — ждём его разрешения и старта перечитывания
     expect(getCalls).toEqual(['u-kid', 'u-kid']); // перечитывание началось
     await settle(() => { getPending.get(1)?.reject(httpErr(500, 'server_error', 'стенд: профиль недоступен')); });
     expect(byTestId(host, 'child-settings-load-error'), 'отказ перечитывания подменил окно').toBeNull();

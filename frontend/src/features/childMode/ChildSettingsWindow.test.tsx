@@ -17,7 +17,11 @@
 // (2) закрыть окно при отказе PUT (onClose() вместо текста в тело) → «Не сохранено…» краснеет;
 // (3) не брать имена из userNames (показывать id) → «Опекун без общих проектов…» краснеет;
 // (4) снимать плашку по ответу PUT (setReadiness(r.readiness ?? null) вместо перечитывания) →
-//     «после „Сохранить“ без маршрута плашка остаётся» краснеет (Г28-д1).
+//     «после „Сохранить“ без маршрута плашка остаётся» краснеет (Г28-д1);
+// (5) вернуть сброс состояния перед перечитыванием (setLoaded(false) в эффекте reloadNonce) →
+//     «после „Сохранить» окно не показывает „Загружаю“» краснеет (хвост Г28-5);
+// (6) при отказе перечитывания сбрасывать readiness (или возвращать setLoadFailed) →
+//     «отказ перечитывания после „Сохранить“ оставляет плашку причины» краснеет (хвост Г28-6).
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, createElement } from 'react';
@@ -399,6 +403,30 @@ describe('ChildSettingsWindow: причина неготовности (readines
     expect(byTestId(host, 'child-settings-readiness')).toBeNull();
     expect(byTestId(host, 'child-settings-overview')).not.toBeNull();
   });
+
+  // Хвост Г28-6 (ревью Р-Г28): отказ перечитывания после успешного «Сохранить» не опровергает
+  // причину — плашка остаётся с прежним readiness (меняет её только свежий GET с ответом).
+  // Окно не подменяется «Настройки не загрузились»: черновик и отметка «без изменений» целы.
+  it('отказ перечитывания после «Сохранить» оставляет плашку причины', async () => {
+    const notReady = readiness({ routeOk: false, routeRefusal: 'noRoute', onboardingBlockedBy: 'route_unavailable' });
+    getAnswers[0] = resp(profile(), notReady);
+    putAnswers[0] = resp(profile());
+    // get[1] (перечитывание) оставляем in-flight: на нём и проверяется отказ
+    const { host } = await mount('u-kid', { subjectsSection: editorSlot });
+    expect(byTestId(host, 'child-settings-readiness'), 'плашки нет до сохранения').not.toBeNull();
+    await click(tabs(host)[1]);
+    await click(btn(host, 'test-patch'));
+    await click(btn(host, 'child-settings-save'));
+    await settle(() => { putPending.get(0)?.resolve(resp(profile())); });
+    expect(getCalls).toEqual(['u-kid', 'u-kid']); // перечитывание началось
+    await settle(() => { getPending.get(1)?.reject(httpErr(500, 'server_error', 'стенд: профиль недоступен')); });
+    expect(byTestId(host, 'child-settings-load-error'), 'отказ перечитывания подменил окно').toBeNull();
+    await click(tabs(host)[0]);
+    const notice = byTestId(host, 'child-settings-readiness');
+    expect(notice, 'плашка потеряна при отказе перечитывания').not.toBeNull();
+    expect(notice!.textContent).toContain('Маршрут не разрешается: маршрут не выбран.');
+    expect(byTestId(host, 'child-settings-dirty')?.textContent).toContain('Изменений нет');
+  });
 });
 
 describe('Запись и отказ', () => {
@@ -420,6 +448,27 @@ describe('Запись и отказ', () => {
     expect(byTestId(host, 'child-settings-dirty')?.textContent).toContain('Изменений нет');
     expect(byTestId(host, 'test-patch')!.textContent).toContain('без правок');
     expect(closeCalls).toBe(0);
+  });
+
+  // Хвост Г28-5 (ревью Р-Г28): перечитывание после «Сохранить» не сбрасывает состояние —
+  // до ответа свежего GET окно живёт с сохранённым черновиком: «Загружаю…» только там,
+  // где данных ещё нет.
+  it('после «Сохранить» окно не показывает «Загружаю» во время перечитывания', async () => {
+    getAnswers[0] = resp(profile());
+    putAnswers[0] = resp(profile({ model: 'haiku' })); // сервер возвращает то, что сохранил
+    // get[1] (перечитывание) оставляем in-flight: на нём и проверяется отсутствие мигания
+    const { host } = await mount('u-kid', { subjectsSection: editorSlot });
+    await click(tabs(host)[1]);
+    await click(btn(host, 'test-patch'));
+    await click(btn(host, 'child-settings-save'));
+    await settle();
+    expect(getCalls).toEqual(['u-kid', 'u-kid']); // перечитывание началось
+    expect(byTestId(host, 'child-settings-loading'), 'окно мигнуло «Загружаю…» на живых данных').toBeNull();
+    expect(byTestId(host, 'test-patch')!.textContent).toContain('model: haiku');
+    expect(byTestId(host, 'child-settings-dirty')?.textContent).toContain('Изменений нет');
+    await settle(() => { getPending.get(1)?.resolve(resp(profile({ model: 'haiku' }))); });
+    expect(byTestId(host, 'child-settings-loading')).toBeNull();
+    expect(byTestId(host, 'test-patch')!.textContent).toContain('model: haiku');
   });
 
   it('отказ PUT — серверный текст в открытом окне, черновик и отметка «несохранённое» целы', async () => {

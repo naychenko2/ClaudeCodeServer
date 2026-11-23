@@ -44,6 +44,38 @@ function flipProvider(on: boolean) {
   throw new Error('стенд не поднялся после рестарта');
 }
 
+/** Добавить/убрать второго провайдера «qa2» (тот же мок) — для смены ПОСТАВЩИКА в С8:
+ *  смена модели у того же поставщика переписывает поля чата сразу (намеренно), отложен
+ *  перенос бывает только при смене поставщика. Бэкап — исходный набор, до правок. */
+function flipQa2(on: boolean) {
+  const cfg = JSON.parse(readFileSync(CONFIG, 'utf8'));
+  if (on) {
+    if (!existsSync(BACKUP)) {
+      mkdirSync(resolve(process.cwd(), '.cc-attachments/qa/kids-g31'), { recursive: true });
+      writeFileSync(BACKUP, JSON.stringify(cfg.LlmProviders, null, 2));
+    }
+    cfg.LlmProviders.qa2 = {
+      DisplayName: 'QA-провайдер 2 (заглушка)', Enabled: true, ApiKey: 'qa2-key',
+      AnthropicBaseUrl: 'http://127.0.0.1:18111',
+      Models: [{ Id: 'qa2-model', DisplayName: 'QA2', PriceInMissPer1M: 1000, PriceOutPer1M: 2000 }],
+    };
+  } else {
+    cfg.LlmProviders = JSON.parse(readFileSync(BACKUP, 'utf8'));
+  }
+  writeFileSync(CONFIG, JSON.stringify(cfg, null, 2));
+  execFileSync('systemctl', ['--user', 'restart', 'ccs-qa-g31.service']);
+  const deadline = Date.now() + 90_000;
+  while (Date.now() < deadline) {
+    try {
+      const r = execFileSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}',
+        `${BASE}/api/projects`], { encoding: 'utf8' });
+      if (r.trim() === '401') return;
+    } catch { /* стенд ещё поднимается */ }
+    execFileSync('sleep', ['2']);
+  }
+  throw new Error('стенд не поднялся после рестарта');
+}
+
 const BASE = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:5561';
 const ADMIN_U = 'admin';
 const ADMIN_PW = process.env.E2E_PASS || 'dev-master';
@@ -454,8 +486,10 @@ test('С5: после «Сохранить» плашка остаётся пр�
   expect((prof?.spaces?.lessons?.windows ?? []).length, 'окно записалось на сервере').toBeGreaterThan(0);
 });
 
-// ── Сценарий 7: причина видна ребёнку на телефоне ───────────────────────────────────
-test('С7: на 360 причина видна ребёнку (экран причины, а не панель уроков)', async ({ page }) => {
+// ── Сценарий 7: причина видна ребёнку на телефоне; 768/1280 — без регрессии ─────────
+// Повторная проверка дефекта f501452f (Г31-д1): на 360 экран причины был нулевым боксом
+// внутри скрытого центра. Правка 635b6d2b3 вынесла оверлеи на уровень контентной зоны.
+test('С7: на 360 причина видна ребёнку (ниже шапки, дитя зоны); на 768/1280 — без регрессии', async ({ page }) => {
   await putProfile({
     providerKey: 'qa', model: 'qa-opus', acknowledgeRouteRisk: true,
     spaces: { lessons: { windows: [WINDOW_NOW], dailyMinutes: 60 } },
@@ -466,40 +500,68 @@ test('С7: на 360 причина видна ребёнку (экран при�
     console.log('QA-G31-STATUS-360', JSON.stringify(st).slice(0, 200));
     expect(st.routeUnavailable, 'бэк называет мёртвый маршрут').toBe(true);
 
-    await openChildProject(page, 360);
-    const probe = await page.evaluate(() => {
-      const pick = (id: string) => {
-        const el = document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
-        const box = el?.getBoundingClientRect();
-        return {
-          inDom: !!el,
-          box: box ? { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) } : null,
-          visible: !!el && getComputedStyle(el).display !== 'none' && !!el.offsetParent
-            && (el.getBoundingClientRect().width > 0),
+    for (const w of [360, 768, 1280]) {
+      await openChildProject(page, w);
+      const probe = await page.evaluate(() => {
+        const pick = (id: string) => {
+          const el = document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+          const box = el?.getBoundingClientRect();
+          return {
+            inDom: !!el,
+            box: box ? { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) } : null,
+            visible: !!el && getComputedStyle(el).display !== 'none' && !!el.offsetParent
+              && (el.getBoundingClientRect().width > 0),
+          };
         };
-      };
-      const center = document.querySelector('[data-testid="workspace-center-container"]') as HTMLElement | null;
-      return {
-        blocked: pick('child-rules-blocked'),
-        error: pick('child-rules-error'),
-        timeup: pick('child-timeup-overlay'),
-        centerDisplay: center ? getComputedStyle(center).display : null,
-        visibleText: (document.body.innerText || '').slice(0, 400),
-      };
-    });
-    console.log('QA-G31-PROBE-360', JSON.stringify(probe));
-    await page.screenshot({ path: resolve(SHOTS, 's7-reason-360.png'), fullPage: true });
-    // А если ребёнок сам нажмёт «Новый урок» — причина появится или нет?
-    const newLesson = page.getByRole('button', { name: /Новый урок/i }).first();
-    if (await newLesson.count() > 0) {
-      await newLesson.click({ force: true });
-      await page.waitForTimeout(6000);
-      const after = await page.evaluate(() => (document.body.innerText || '').slice(0, 400));
-      console.log('QA-G31-AFTER-NEW-LESSON-360', JSON.stringify(after));
-      await page.screenshot({ path: resolve(SHOTS, 's7-after-new-lesson-360.png'), fullPage: true });
+        const center = document.querySelector('[data-testid="workspace-center-container"]') as HTMLElement | null;
+        return {
+          blocked: pick('child-rules-blocked'),
+          error: pick('child-rules-error'),
+          timeup: pick('child-timeup-overlay'),
+          centerDisplay: center ? getComputedStyle(center).display : null,
+          visibleText: (document.body.innerText || '').slice(0, 400),
+        };
+      });
+      console.log(`QA-G31-PROBE-${w}`, JSON.stringify(probe));
+      await page.screenshot({ path: resolve(SHOTS, `s7-reason-${w}.png`), fullPage: true });
+      expect(probe.blocked.visible, `на ${w} экран причины измерим и не скрыт`).toBe(true);
+      expect(probe.visibleText, `ребёнок на ${w} видит причину, а не панель уроков`)
+        .toMatch(/Помощник пока не может начать/);
+
+      if (w === 360) {
+        // Структура телефона (Г27-хвост3): оверлей — дитя контентной зоны, а не скрытого
+        // центра, и строго ниже шапки (шапка вне зоны).
+        const structure = await page.evaluate(() => {
+          const overlay = document.querySelector('[data-testid="child-rules-blocked"]') as HTMLElement | null;
+          const zone = document.querySelector('[data-testid="mobile-content-zone"]');
+          const header = document.querySelector('[data-testid="mobile-header"]');
+          const ob = overlay?.getBoundingClientRect();
+          const hb = header?.getBoundingClientRect();
+          return {
+            inZone: !!overlay && !!zone && zone.contains(overlay),
+            inCenter: !!overlay?.closest('[data-testid="workspace-center-container"]'),
+            headerBottom: hb ? Math.round(hb.bottom) : null,
+            overlayTop: ob ? Math.round(ob.top) : null,
+          };
+        });
+        console.log('QA-G31-STRUCT-360', JSON.stringify(structure));
+        expect(structure.inZone, 'оверлей — дитя контентной зоны телефона').toBe(true);
+        expect(structure.inCenter, 'оверлей не внутри скрытого центра').toBe(false);
+        expect(structure.overlayTop, 'оверлей начинается не выше низа шапки')
+          .toBeGreaterThanOrEqual((structure.headerBottom ?? 0) - 1);
+
+        // А если ребёнок сам нажмёт «Новый урок» — под экраном причины кнопки быть не должно.
+        const newLesson = page.getByRole('button', { name: /Новый урок/i }).first();
+        if (await newLesson.count() > 0 && await newLesson.isVisible().catch(() => false)) {
+          await newLesson.click({ force: true });
+          await page.waitForTimeout(6000);
+          const after = await page.evaluate(() => (document.body.innerText || '').slice(0, 400));
+          console.log('QA-G31-AFTER-NEW-LESSON-360', JSON.stringify(after));
+          await page.screenshot({ path: resolve(SHOTS, 's7-after-new-lesson-360.png'), fullPage: true });
+          expect(after, 'и после «Новый урок» причина остаётся названа').toMatch(/Помощник пока не может начать/);
+        }
+      }
     }
-    expect(probe.visibleText, 'ребёнок на телефоне видит причину, а не панель уроков')
-      .toMatch(/Помощник пока не может начать/);
   } finally {
     flipProvider(true);
   }
@@ -540,4 +602,101 @@ test('С6: смена маршрута взрослым — чат правил 
     model: rulesChat?.Model, provider: rulesChat?.ProviderKey ?? rulesChat?.Provider,
   }));
   expect(rulesChat?.Model, 'чат правил переведён на новый маршрут').toBe('qa-opus-2');
+});
+
+// ── Сценарий 8 (Г32): смена маршрута во время ответа — отложена; после конца — вход догоняет сам ──
+// Живой ход тьютора — kickoff первого входа нового тестового ребёнка (prefix qa_g32_): чат
+// правил создаётся «немым», kickoff запускает настоящий ход через провайдера «qa» (мок :18111,
+// ответ задержан /mock/delay — окно «под идущим ходом» измеримо). Чужие данные стенда не
+// трогаются; тестовый ребёнок убирается в finally. Правка cb793905b: rules/start сам зовёт
+// RepinChildRulesAsync; под живым ходом перенос отложен, отказ называет ожидание; после
+// конца — повторный вход без второго сохранения профиля.
+const MOCK = 'http://127.0.0.1:18111';
+const STORE = '/home/an/qa-kids-g31/sessions.json';
+const KID_U = 'qa_g32_child';
+const KID_PW = 'Childqa12345';
+
+test('С8: смена маршрута во время ответа не переносит чат; после конца вход догоняет сам (Г32)', async () => {
+  const dl = await req.post(`${MOCK}/mock/delay`, { data: { ms: 8000 } });
+  console.log('QA-G32-MOCK-DELAY', dl.status(), await dl.text());
+  // Второй поставщик в конфиге — чтобы менять ПОСТАВЩИКА (при смене модели того же
+  // поставщика поля чата пишутся сразу, это намеренное поведение, не перенос).
+  flipQa2(true);
+
+  // Тестовый ребёнок + профиль с живым маршрутом qa/qa-opus и окном «сейчас».
+  const create = await call('post', '/api/users', adminToken, { username: KID_U, password: KID_PW, role: 'user', executionEnvironment: 'container' });
+  console.log('QA-G32-CREATE', create.status, JSON.stringify(create.body)?.slice(0, 160));
+  expect(create.status < 300, 'тестовый ребёнок создан').toBe(true);
+  const users = (await call('get', '/api/users', adminToken)).body as any[];
+  const kidId = users.find(u => u.username === KID_U)?.id ?? '';
+  expect(kidId, 'ребёнок найден').toBeTruthy();
+  const kidToken = await tokenOf(KID_U, KID_PW);
+  const prof0 = await call('put', `/api/users/${kidId}/child-profile`, adminToken, {
+    enabled: true, guardianUserIds: [], providerKey: 'qa', model: 'qa-opus',
+    spaces: { lessons: { windows: [WINDOW_NOW], dailyMinutes: 60 } },
+    subjects: [{ id: 'math', label: 'Математика', glyph: '∑', color: 'info' }],
+    acknowledgeRouteRisk: true,
+  });
+  console.log('QA-G32-PUT-0', prof0.status, JSON.stringify(prof0.body)?.slice(0, 120));
+  expect(prof0.status, 'профиль ребёнка сохранён').toBe(200);
+
+  try {
+    // 1. Первый вход к правилам: новый чат + живой kickoff-ход тьютора.
+    const s1 = await call('post', '/api/child/rules/start', kidToken);
+    console.log('QA-G32-START-1', s1.status, JSON.stringify(s1.body));
+    expect(s1.status, 'первый вход открыл чат правил').toBe(200);
+    const sid = s1.body?.sessionId as string;
+    expect(sid, 'чат назван').toBeTruthy();
+
+    // 2. Взрослый меняет ПОСТАВЩИКА ПОКА тьютор отвечает.
+    const put = await call('put', `/api/users/${kidId}/child-profile`, adminToken, {
+      enabled: true, guardianUserIds: [], providerKey: 'qa2', model: 'qa2-model',
+      spaces: { lessons: { windows: [WINDOW_NOW], dailyMinutes: 60 } },
+      subjects: [{ id: 'math', label: 'Математика', glyph: '∑', color: 'info' }],
+      acknowledgeRouteRisk: true,
+    });
+    expect(put.status, 'профиль с новым маршрутом сохранён').toBe(200);
+    const during = await call('get', `/api/chats/${sid}`, kidToken);
+    console.log('QA-G32-CHAT-DURING', JSON.stringify({ status: during.body?.status, model: during.body?.model, provider: during.body?.provider }));
+    expect(during.body?.model, 'под идущим ходом чат остаётся на прежнем маршруте').toBe('qa-opus');
+    expect(during.body?.provider, 'поставщик чата не изменён под живым ходом').toBe('qa');
+
+    // 3. Следующий вход под живым ответом: отказ с честным текстом ожидания.
+    const s2 = await call('post', '/api/child/rules/start', kidToken);
+    console.log('QA-G32-START-2', s2.status, JSON.stringify(s2.body));
+    expect(s2.status, 'под живым ходом — отказ').toBe(409);
+    expect(s2.body?.code, 'тот же wire-код, нового не заводим').toBe('chat_mismatch');
+    expect(s2.body?.message, 'отказ называет ожидание, а не общее расхождение').toMatch(/Дождись окончания ответа/);
+
+    // 4. Ждём конца хода.
+    const deadline = Date.now() + 180_000;
+    let status = '';
+    while (Date.now() < deadline) {
+      const c = await call('get', `/api/chats/${sid}`, kidToken);
+      status = c.body?.status ?? '';
+      if (status !== 'starting' && status !== 'working') break;
+      await new Promise(r => setTimeout(r, 2000));
+    }
+    console.log('QA-G32-AFTER-TURN-STATUS', status);
+    expect(['waiting', 'finished', 'active', 'error', 'orphaned'].includes(status), `ход завершился (${status})`).toBe(true);
+
+    // 5. Повторный вход БЕЗ второго сохранения профиля: чат догоняется сам.
+    const s3 = await call('post', '/api/child/rules/start', kidToken);
+    console.log('QA-G32-START-3', s3.status, JSON.stringify(s3.body));
+    expect(s3.status, 'после конца хода вход догоняет сам').toBe(200);
+    expect(s3.body?.sessionId, 'тот же чат, не новый').toBe(sid);
+
+    const store = JSON.parse(readFileSync(STORE, 'utf8'));
+    const items = Array.isArray(store) ? store : store.sessions ?? store.Sessions ?? [];
+    const chat = items.find((s: any) => s.Id === sid);
+    console.log('QA-G32-CHAT-AFTER', JSON.stringify({ model: chat?.Model, provider: chat?.Provider }));
+    expect(chat?.Model, 'чат догнан до живого маршрута профиля').toBe('qa2-model');
+    expect(chat?.Provider, 'поставщик — живой из профиля').toBe('qa2');
+  } finally {
+    // Всё на место: конфиг без qa2, мок быстрый; тестовый ребёнок убирается за собой.
+    await req.post(`${MOCK}/mock/delay`, { data: { ms: 0 } }).catch(() => {});
+    const del = await call('delete', `/api/users/${kidId}`, adminToken);
+    console.log('QA-G32-CLEANUP', del.status);
+    flipQa2(false);
+  }
 });

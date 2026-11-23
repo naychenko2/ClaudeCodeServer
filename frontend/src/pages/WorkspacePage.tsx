@@ -2946,6 +2946,12 @@ const windowWidth = useWindowWidth();
             )}
           </div>
         )}
+        {/* Контентная зона телефона — общий контейнер с position:relative (тот же каркас,
+            что тело десктопа): экраны состояния ребёнка (ниже) — дети этой зоны, а не
+            центра: на 360 ребёнок входит в «сайдбар», центр display:none, и оверлей внутри
+            центра был невидим нулевым боксом (Г27-д2, дефект f501452f). Шапка остаётся
+            снаружи: «Меню» ребёнка (CHILD_MENU_Z) читается поверх оверлея, как на 1280/768 */}
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' }}>
         {/* Sidebar — ВСЕГДА в DOM: FileExplorer не теряет текущий путь при смене вида.
             Ридер, как и файл, занимает контентную зону целиком — сайдбар уступает */}
         <div style={{ flex: 1, display: !openFile && !readerOpenMobile && mobileView === 'sidebar' ? 'flex' : 'none', flexDirection: 'column', overflow: 'hidden' }}>
@@ -3054,29 +3060,31 @@ const windowWidth = useWindowWidth();
               : NoSession
             }
           </FeatureCenter>
-          {/* Ребёнку «время вышло» (слот центра прежней оболочки): заставка на всю контентную
-              зону — ни чата, ни поля ввода под ней быть не должно */}
-          {isChildScreen && childTimeUp && childEff && (
-            <div data-testid="child-timeup-overlay" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
-              <ChildTimeUpScreen status={childEff} minutesToday={childEff.minutesToday} />
-            </div>
-          )}
-          {/* Экран причины (Г27): ворота закрыты не отсутствием согласия, а тем, что
-              называет статус — общего текста ворот здесь нет */}
-          {isChildScreen && childRulesBlocked && childEff && (
-            <div data-testid="child-rules-blocked" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
-              <ChildRulesBlocked status={childEff} reason={childRulesBlocked} />
-            </div>
-          )}
-          {/* Отказ ворота правил (доработка ревью 1f80483c): тот же слот — под закрытыми
-              воротами работы с уроком нет, и отказ не должен быть тишиной. Г27: текст —
-              причина из 409 (code/message), не общий на все причины */}
-          {isChildScreen && childRulesGate && rulesStartInfo && (
-            <div data-testid="child-rules-error" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
-              <ChildRulesError info={rulesStartInfo} busy={rulesStarting} onRetry={requestRulesStart} />
-            </div>
-          )}
         </div>
+        {/* Ребёнку «время вышло» (Г27-д2: тот же уровень, что в десктопной ветке — контентная
+            зона, а не центр): заставка на всю контентную зону под шапкой — ни чата, ни панели
+            уроков под ней быть не должно; на 360 при виде «сайдбар» центр скрыт, и оверлей
+            внутри центра был невидим вовсе */}
+        {isChildScreen && childTimeUp && childEff && (
+          <div data-testid="child-timeup-overlay" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
+            <ChildTimeUpScreen status={childEff} minutesToday={childEff.minutesToday} />
+          </div>
+        )}
+        {/* Экран причины (Г27): ворота закрыты не отсутствием согласия, а тем, что
+            называет статус — общего текста ворот здесь нет */}
+        {isChildScreen && childRulesBlocked && childEff && (
+          <div data-testid="child-rules-blocked" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
+            <ChildRulesBlocked status={childEff} reason={childRulesBlocked} />
+          </div>
+        )}
+        {/* Отказ ворота правил (доработка ревью 1f80483c): тот же слот — под закрытыми
+            воротами работы с уроком нет, и отказ не должен быть тишиной. Г27: текст —
+            причина из 409 (code/message), не общий на все причины */}
+        {isChildScreen && childRulesGate && rulesStartInfo && (
+          <div data-testid="child-rules-error" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
+            <ChildRulesError info={rulesStartInfo} busy={rulesStarting} onRetry={requestRulesStart} />
+          </div>
+        )}
         {/* Просмотр файла — FileViewer имеет свою шапку. Файл/ридер — СОСЕДЫ контейнера
             центра (не его дети): при открытой странице прячутся display:none (без
             размонтирования — состояние файла/ридера сохраняется для Esc), иначе на 360
@@ -3094,6 +3102,8 @@ const windowWidth = useWindowWidth();
             <ReaderBody state={reader.state} actions={reader.actions} onClose={closeReaderMobile} />
           </div>
         )}
+        {/* Конец контентной зоны: экраны состояния ребёнка — её дети (Г27-д2) */}
+        </div>
         {/* Просмотр коммита из git-«Истории» */}
         {!openFile && openCommitSha && mobileView === 'chat' && (
           <div style={{ position: 'absolute', inset: 0, zIndex: 800, display: 'flex' }}>

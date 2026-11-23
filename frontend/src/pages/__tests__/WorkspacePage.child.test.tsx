@@ -359,7 +359,10 @@ const statusRulesBlocked: ChildStatus = { ...statusRules, rulesBlockedBy: 'out_o
 // Г27-д1: мёртвый маршрут профиля (routeUnavailable === true, Г24) закрывает ворота сам,
 // без причины статуса; и обе причины сразу — для проверки порядка И3, а не полей ответа
 const statusRouteDead: ChildStatus = { ...statusRules, routeUnavailable: true } as ChildStatus;
-const statusBothReasons: ChildStatus = { ...statusRulesBlocked, routeUnavailable: true } as ChildStatus;
+// Поля объявлены в порядке, ОБРАТНОМ ожидаемому показу: routeUnavailable раньше
+// rulesBlockedBy. Тест порядка И3 обязан падать, если причину выбирают обходом полей
+// снимка (Object.keys), — показ задают ветки кода, а не порядок полей ответа.
+const statusBothReasons: ChildStatus = { ...statusRules, routeUnavailable: true, rulesBlockedBy: 'out_of_window' } as ChildStatus;
 
 // ── Поиск ──
 type NodeLike = { nodeType: number; nodeName: string; childNodes: NodeLike[]; getAttribute: (a: string) => string | null };
@@ -646,6 +649,29 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
       const all = textNodes(container as any).join(' ');
       expect(all.includes('Уроки отдыхают'), 'настоящей причины статуса на экране нет').toBe(true);
       expect(all.includes('Помощник пока не может начать'), 'мёртвый маршрут показался раньше настоящей причины').toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Г27-д2 (дефект f501452f, вердикт QA-Г31 11664a59): на 360 экран причины был ребёнком
+  // контейнера центра: при входе ребёнка вид «сайдбар», центр display:none — оверлей в DOM,
+  // но нулевого бокса, и ребёнок видел панель уроков вместо причины. Оверлеи состояния —
+  // дети контентной зоны (тот же уровень, что в десктопной ветке), шапка снаружи. Сторож:
+  // на телефоне экран причины есть и он вне центра. Мутация «вернуть оверлеи внутрь
+  // workspace-center-container» красит ровно этот кейс: элемент снова внутри центра.
+  it('Г27-д2: на 360 экран причины — вне контейнера центра (его не прячет display:none)', async () => {
+    const { root, container } = await mountChild({ status: statusRouteDead, width: 360 });
+    try {
+      const overlay = findNodeByAttr(container as any, 'data-testid', 'child-rules-blocked') as any;
+      expect(overlay, 'экрана причины на телефоне нет').not.toBeNull();
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Помощник пока не может начать'), 'заглавия причины на телефоне нет').toBe(true);
+      let parent = overlay.parentNode;
+      let insideCenter = false;
+      while (parent) {
+        if (parent.getAttribute && parent.getAttribute('data-testid') === 'workspace-center-container') { insideCenter = true; break; }
+        parent = parent.parentNode;
+      }
+      expect(insideCenter, 'экран причины снова внутри центра: на 360 он скрыт его display:none').toBe(false);
     } finally { root.unmount(); }
   });
 

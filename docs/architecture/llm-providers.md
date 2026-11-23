@@ -72,7 +72,7 @@ Unexpected empty grammar stack after accepting piece: `<think>`»: грамма�
 агентом легален. `CLAUDE_CODE_WORKFLOW_MAX_CONCURRENT_AGENTS`
 (1–256) — потолок параллельных агентов Workflow; ставится только локальным провайдерам
 (vLLM: три prefill по 63k душат decode соседей, выше трёх отдача почти не растёт —
-ключ провайдера машинное значение в appsettings.Local.json, пример: `LlmProviders:<ключ>:WorkflowMaxConcurrentAgents=3`), облачные не трогаем.
+ключ провайдера задаётся в `appsettings.Local.json` (формат: `LlmProviders:<ключ>:WorkflowMaxConcurrentAgents=3`), облачные не трогаем.
 `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` — явная модель субагентов Workflow (пусто — CLI
 применяет `CLAUDE_CODE_SUBAGENT_MODEL`). Все три ключа в `ProviderEnvKeys`: унаследованное
 значение с машины вычищается на каждом запуске.

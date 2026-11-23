@@ -50,7 +50,7 @@ public class ModelsController(ModelCatalogService catalog, LlmProviderRegistry p
             },
         };
         // Признак локальности берётся из конфига провайдера (CapabilitiesOf → p.IsLocal):
-        // фронт по нему узнаёт, что провайдер локальный, даже если его ключ («local-qwen»)
+        // фронт по нему узнаёт, что провайдер локальный, даже если его ключ
         // фронту неизвестен.
         foreach (var p in providers.All)
             caps[p.Key] = LlmProviderRegistry.CapabilitiesOf(p) with { CostTier = catalog.CostTierOf(p) };

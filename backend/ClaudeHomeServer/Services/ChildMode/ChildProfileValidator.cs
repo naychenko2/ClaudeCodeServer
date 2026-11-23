@@ -104,14 +104,26 @@ public static class ChildProfileValidator
             decision.Accepted,
             decision.Refusal is { } refusal ? ToWireReason(refusal) : null,
             windowsEmpty,
-            !decision.Accepted ? "route_unavailable" : windowsEmpty ? "out_of_window" : null);
+            !decision.Accepted ? OnboardingBlockedByRouteUnavailable
+                : windowsEmpty ? ChildStateJsonConverter.ToWire(ChildState.OutOfWindow)
+                : null);
     }
+
+    // «Маршрут профиля не развёрнут» — то же имя, чем называет это 409 первого входа
+    // (ChildRulesController.FirstEntryRefusal; там оно пока литералом — свести его к этой
+    // константе правка той ручки, вне этой задачи). readiness и живой отказ обязаны называть
+    // одну причину одним токеном: два имени одной проблемы фронт (Г28) читал бы как два
+    // разных состояния. Смена токена в 409 краснит
+    // GetProfile_ПричиныReadiness_ТемиЖеЧтоУЖивогоОтказа — он сторож равенства, а не
+    // обещание, что источник один.
+    public const string OnboardingBlockedByRouteUnavailable = "route_unavailable";
 
     // Имя отказа для взрослого — camelCase-имя члена ChildRouteRefusal (тот же словарь, что у
     // самого ChildRoute; нового словаря отказа не заводим). Принятый маршрут не имеет причины:
-    // null. Новый член enum'а без строки в этой таблице наружу не выходит: его имени ещё нет
-    // в контракте, а выдуманное имя было бы обещанием, которое фронт (Г28) не переведёт.
-    private static string? ToWireReason(ChildRouteRefusal refusal) => refusal switch
+    // null. Инвариант: у routeOk=false причина названа всегда — новый член enum'а выходит под
+    // маркером «unmapped:» со своим именем: его ещё нет в контракте, а выдуманное имя было бы
+    // обещанием, которое Г28 не переведёт; пустая строка значила бы «отказ есть, причины нет».
+    internal static string? ToWireReason(ChildRouteRefusal refusal) => refusal switch
     {
         ChildRouteRefusal.NoRoute => "noRoute",
         ChildRouteRefusal.ModelNotConcrete => "modelNotConcrete",
@@ -119,7 +131,7 @@ public static class ChildProfileValidator
         ChildRouteRefusal.ModelNotOnPlan => "modelNotOnPlan",
         ChildRouteRefusal.RiskUnacknowledged => "riskUnacknowledged",
         ChildRouteRefusal.ModelNotOfProvider => "modelNotOfProvider",
-        _ => null,
+        var notInContract => $"unmapped:{notInContract}",
     };
 
     // Окна «Уроков», способные пустить первый вход: запись с разбираемыми обеими границами
@@ -289,9 +301,14 @@ public record ChildProfileResponse(ChildProfileDto? Profile, string TutorPersona
 public record ChildReadinessDto(
     bool RouteOk,
     // Причина отказа — строка с camelCase-именем члена ChildRouteRefusal ("noRoute",
-    // "riskUnacknowledged"): тот же словарь, что у самого ChildRoute, а не новый. Имя вынесено
-    // явно, а не через конвертер: атрибут уровня свойства перекрывает глобальный
+    // "riskUnacknowledged"): тот же словарь, что у самого ChildRoute, а не новый. Пустой она
+    // не бывает при routeOk=false: члена вне этого словаря наружу отдаётся под маркером
+    // "unmapped:<имя>" — «отказ есть, а имени в контракте ещё нет», а не «отказа нет». Имя
+    // вынесено явно, а не через конвертер: атрибут уровня свойства перекрывает глобальный
     // JsonStringEnumConverter (Program.cs:228) и даёт PascalCase — поймано красным.
     string? RouteRefusal,
     bool WindowsEmpty,
+    // Имена — те же, что у живого отказа: "route_unavailable" из OnboardingBlockedByRouteUnavailable
+    // (та же строка, что 409 rules/start) и "out_of_window" из ChildStateJsonConverter.ToWire
+    // (тот же словарь, что rulesBlockedBy статуса), а не литералы этой функции.
     string? OnboardingBlockedBy);

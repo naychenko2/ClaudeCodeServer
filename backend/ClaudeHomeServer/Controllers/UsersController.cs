@@ -229,26 +229,39 @@ public class UsersController(UserStore users, SessionManager sessions,
     [Authorize(Policy = AdminByStoreRequirement.PolicyName)]
     public IActionResult GetChildProfile(string id)
     {
+        // Снимок ОДИН (хвосты Г26): и профиль, и вердикт «нечитаемости» — из одного чтения стора,
+        // того, что делает политика. Прежний порядок (сначала users.GetById, затем childPolicy.For)
+        // читал стор дважды: правка между чтениями давала ответ, где профиль — по одному
+        // состоянию, а readiness — по другому (показанный профиль + null). Для ребёнка единственный
+        // источник — снимок политики: он же и «единственная точка правды» (IChildModePolicy).
+        // ToChildProfileDto копирует поля и списки в новые записи, поэтому параллельная правка
+        // стора в ответ дальше уже не попадает.
+        var snapshot = childPolicy.For(id);
+        if (snapshot is not null)
+        {
+            // Профиль — та же запись, по которой политика вынесла DenyAll; readiness — по ней же
+            // (та же ChildRoute и тот же разбор окон, что на запуске и в валидаторе; ничего не
+            // решает, не пишет и формы не меняет). Сбой проверки — null, не «ок»: нечитаемый
+            // профиль (DenyAll) — ребёнку закрыто всё и rules/start отвечает 503 policy_unavailable
+            // (ChildRulesController.cs:82): вердикт по рваным полям был бы ложью.
+            var profile = ToChildProfileDto(snapshot.Profile);
+            // Пустой профиль снимка — только сорванное чтение политики (ChildModePolicy.cs:27-29),
+            // и оно всегда идёт с DenyAll: оценивать не по чему, вердикта нет.
+            var readiness = snapshot.DenyAll || profile is null
+                ? null
+                : ChildProfileValidator.EvaluateReadiness(profile, subscriptionPool, llmProviders);
+            return Ok(new ChildProfileResponse(profile, snapshot.Profile?.TutorPersonaId ?? "", readiness));
+        }
+
         var user = users.GetById(id);
         if (user is null)
             return NotFound(new { code = "user_not_found", message = "Пользователь не найден." });
 
-        // Снимок, а не живой объект: ToChildProfileDto копирует поля и списки в новые записи,
-        // поэтому параллельная правка стора в ответ уже не попадает. Тьютор — живой ключ из
-        // профиля; у пользователя без профиля — пустая строка (тот же ответ ветки выключения PUT).
-        var profile = ToChildProfileDto(user.ChildMode);
-        // Готовность — по этому же снимку (Г26): та же ChildRoute и тот же разбор окон, что на
-        // запуске и в валидаторе; ничего не решает, не пишет и не меняет формы профиля.
-        // Сбой проверки — null, не «ок»: профиля нет; режим выключен или профиля нет — политика
-        // не видит детского профиля вовсе (ChildModePolicy.cs:19-21), и спрашивать готовности
-        // не о чем; нечитаемый профиль (DenyAll) — по нему ребёнку закрыто всё и rules/start
-        // отвечает 503 policy_unavailable (ChildRulesController.cs:82): вердикт по рваным полям
-        // был бы ложью.
-        var snapshot = childPolicy.For(id);
-        var readiness = profile is null || snapshot is null || snapshot.DenyAll
-            ? null
-            : ChildProfileValidator.EvaluateReadiness(profile, subscriptionPool, llmProviders);
-        return Ok(new ChildProfileResponse(profile, user.ChildMode?.TutorPersonaId ?? "", readiness));
+        // Не-ребёнок: профиля нет или он выключен — политика не видит детского профиля вовсе
+        // (ChildModePolicy.cs:19-21), и спрашивать готовности не о чем: readiness нет (null —
+        // «не проверено»), форма ответа та же, что у ветки выключения PUT; тьютор выключенного
+        // профиля — живой ключ, у пользователя без профиля — пустая строка.
+        return Ok(new ChildProfileResponse(ToChildProfileDto(user.ChildMode), user.ChildMode?.TutorPersonaId ?? ""));
     }
 
     /// <summary>

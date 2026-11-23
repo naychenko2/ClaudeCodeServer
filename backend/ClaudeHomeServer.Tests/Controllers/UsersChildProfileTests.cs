@@ -8,6 +8,7 @@ using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.ChildMode;
 using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Knowledge;
+using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
@@ -55,9 +56,23 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         // «Dify не настроен», достаточно погасить ApiUrl — тот же состояние инстанса без Dify.
         internal readonly DifyOptions Dify = new() { ApiUrl = "http://dify.test/v1", ApiKey = "test-key" };
 
+        // Обёртка политики — стаб на фикстуре (тот же приём, что BroadcasterStub/DifyStub) и
+        // невзведённая по умолчанию: политика зовётся на каждом аутентифицированном запросе
+        // (ChildModeGateMiddleware.cs:46), поэтому любое своё чтение стора в обёртке сдвигало бы
+        // переплетение тестов гонки PUT — их она обязана не трогать вовсе.
+        internal readonly SnapshotRacePolicy PolicyStub = new();
+
         public Hosts() => ExtraServices = services =>
         {
             services.AddSingleton<ISessionBroadcaster>(BroadcasterStub);
+            // Хвосты Г26, тест «правка между чтениями»: боевая политика обёрнута; своего
+            // ребёнка тест взводит сам (PolicyStub.Arm), невзведённая обёртка — делегация.
+            services.AddSingleton<IChildModePolicy>(sp =>
+            {
+                PolicyStub.Inner = new ChildModePolicy(sp.GetRequiredService<IUserStore>());
+                PolicyStub.Users = sp.GetRequiredService<UserStore>();
+                return PolicyStub;
+            });
             services.AddSingleton(sp =>
             {
                 var http = new Mock<IHttpClientFactory>();
@@ -67,6 +82,39 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
                     sp.GetRequiredService<WorkspaceKnowledgeStore>());
             });
         };
+    }
+
+    /// <summary>Обёртка боевой политики для теста одного снимка (хвосты Г26): пока взведена
+    /// (Arm), первое чтение этого id сначала пишет в стор нечитаемый профиль — правка взрослого
+    /// посреди запроса, ровно та, что в прежнем порядке двух чтений ручки попала бы между
+    /// ними, — и отдаёт снимок уже по ней; дальше — как есть. Невзведённая и для всех прочих id
+    /// — точная делегация: своих чтений стора обёртка не делает, чужие сценарии не трогает.</summary>
+    internal sealed class SnapshotRacePolicy : IChildModePolicy
+    {
+        // Боевая проводка — из DI при регистрации (стаб создан раньше контейнера).
+        internal IChildModePolicy Inner = null!;
+        internal UserStore Users = null!;
+        private string? _armed;
+        private bool _written;
+
+        /// <summary>Взвести ребёнка сцены: следующее чтение этого id сначала гасит его профиль
+        /// в сторе. Пустая строка — снять взвод: обёртка не должна переходить на чужие тесты.</summary>
+        internal void Arm(string ownerId)
+        {
+            _armed = ownerId.Length == 0 ? null : ownerId;
+            _written = false;
+        }
+
+        public ChildPolicySnapshot? For(string ownerId)
+        {
+            if (ownerId != _armed) return Inner.For(ownerId);
+            if (!_written)
+            {
+                _written = true;
+                Users.GetById(ownerId)!.ChildMode!.Model = "";
+            }
+            return Inner.For(ownerId);
+        }
     }
 
     private const string KidsKey = "kids-api";
@@ -2226,6 +2274,114 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         status.Should().Be(HttpStatusCode.OK);
         body.GetProperty("profile").ValueKind.Should().NotBe(JsonValueKind.Null, "профиль отдаётся как раньше");
         body.GetProperty("readiness").ValueKind.Should().Be(JsonValueKind.Null, "по нечитаемому профилю проверки нет");
+    }
+
+    // --- хвосты ревью Г26 (a5108e6e): отказ назван всегда · имена живого отказа · один снимок ---
+
+    [Fact]
+    public void Readiness_КаждыйОтказМаршрута_НазванСвоейПричиной()
+    {
+        // Инвариант: у routeOk=false причина названа всегда — пустого routeRefusal при отказе
+        // быть не может («отказ без причины» фронт (Г28) показал бы как «непонятно что»).
+        // Тест проходит по ВСЕМУ enum'у: новый член ChildRouteRefusal проверяется сам, без
+        // правки этого теста, — вне таблицы он обязан выйти под маркером, а не пустотой и не
+        // выдуманным именем. Проверено мутацией: при текущем enum ветка «_ => null» недостижима
+        // и тест остаётся зелёным; добавленный чен + «_ => null» — красный («у отказа маршрута
+        // «ProbeMember» … found <null>»), тот же чен с маркером — зелёный.
+        var known = new Dictionary<ChildRouteRefusal, string>
+        {
+            [ChildRouteRefusal.NoRoute] = "noRoute",
+            [ChildRouteRefusal.ModelNotConcrete] = "modelNotConcrete",
+            [ChildRouteRefusal.ModelUnpriced] = "modelUnpriced",
+            [ChildRouteRefusal.ModelNotOnPlan] = "modelNotOnPlan",
+            [ChildRouteRefusal.RiskUnacknowledged] = "riskUnacknowledged",
+            [ChildRouteRefusal.ModelNotOfProvider] = "modelNotOfProvider",
+        };
+        foreach (var refusal in Enum.GetValues<ChildRouteRefusal>())
+        {
+            var wire = ChildProfileValidator.ToWireReason(refusal);
+            wire.Should().NotBeNullOrEmpty($"у отказа маршрута «{refusal}» readiness обязан назвать причину");
+            if (known.TryGetValue(refusal, out var name))
+                wire.Should().Be(name, $"имя отказа «{refusal}» — часть контракта фронта");
+            else
+                wire.Should().StartWith("unmapped:",
+                    $"члена «{refusal}» в контракте нет: он отмечается маркером со своим именем, а не выдуманным");
+        }
+    }
+
+    [Fact]
+    public async Task GetProfile_ПричиныReadiness_ТемиЖеЧтоУЖивогоОтказа()
+    {
+        // Инвариант: readiness называет теми же токенами, что живой отказ той же причины —
+        // «route_unavailable» у 409 rules/start (ChildRulesController.FirstEntryRefusal) и
+        // «out_of_window» у 409 состояния (ChildStateJsonConverter.ToWire — тот же словарь,
+        // что rulesBlockedBy статуса). Два имени одной проблемы фронт читал бы как два разных
+        // состояния; смена токена в живом отказе краснит этот тест.
+        async Task<(HttpStatusCode Status, JsonElement Body)> StartRules(string name)
+        {
+            var resp = await _hosts.CreateAuthenticatedClient(name, KidsPassword).PostAsync("/api/child/rules/start", null);
+            var text = await resp.Content.ReadAsStringAsync();
+            return (resp.StatusCode, text.Length > 0 ? JsonSerializer.Deserialize<JsonElement>(text) : default);
+        }
+
+        // Маршрут мёртв (ключ гасится в сторе напрямую: PUT такого тела не принял бы) — первая
+        // по порядку причина первого входа.
+        var deadRoute = await EnableChild("kid-readiness-word-route");
+        _users.GetById(deadRoute)!.ChildMode!.ProviderKey = "no-such-provider";
+        var (_, deadGet) = await GetAsync(deadRoute);
+        var deadToken = deadGet.GetProperty("readiness").GetProperty("onboardingBlockedBy").GetString();
+        var (deadStatus, deadRefusal) = await StartRules("kid-readiness-word-route");
+        deadStatus.Should().Be(HttpStatusCode.Conflict, $"мёртвый маршрут закрыл первый вход: {deadRefusal}");
+        CodeOf(deadRefusal).Should().Be(deadToken,
+            "одна причина — один токен у readiness и у 409 rules/start");
+
+        // Окна «Уроков» не выставлены вовсе (законный профиль, «входить некуда») — вторая.
+        var noWindows = await NewContainerUser("kid-readiness-word-windows");
+        var (putStatus, _) = await PutAsync(noWindows, new
+        {
+            enabled = true,
+            acknowledgeRouteRisk = true,
+            providerKey = KidsKey,
+            model = "sonnet",
+            spaces = new Dictionary<string, object>
+            {
+                ["lessons"] = new { windows = Array.Empty<object>(), dailyMinutes = 40 },
+            },
+            dailyBudgetUsd = 2,
+        });
+        putStatus.Should().Be(HttpStatusCode.OK);
+        var (_, windowsGet) = await GetAsync(noWindows);
+        var windowsToken = windowsGet.GetProperty("readiness").GetProperty("onboardingBlockedBy").GetString();
+        var (windowsStatus, windowsRefusal) = await StartRules("kid-readiness-word-windows");
+        windowsStatus.Should().Be(HttpStatusCode.Conflict, $"окон нет — первый вход закрыт: {windowsRefusal}");
+        CodeOf(windowsRefusal).Should().Be(windowsToken,
+            "«входить некуда» — то же имя, что у 409 состояния и rulesBlockedBy статуса");
+    }
+
+    [Fact]
+    public async Task GetProfile_ПравкаМеждуЧтениями_ПрофильИReadinessОднимСнимком()
+    {
+        // Инвариант: профиль и вердикт считаются по ОДНОМУ чтению стора. Здесь правка
+        // взрослого попадает ровно туда, где она ломала прежний порядок: обёртка политики
+        // (SnapshotRacePolicy) пишет нечитаемый профиль в стор на первом своём чтении — ручка
+        // прочла бы живое состояние раньше, а вердикт взяла бы после правки. Ответ обязан быть
+        // целым по одному состоянию: показан тот профиль, по которому оценено, и вердикт по нему
+        // же — «сбой проверки», а не «снимок пополам» (живой профиль + readiness null).
+        // Мутация «читать профиль из users.GetById, а вердикт из childPolicy.For» краснит
+        // первую проверку: model в ответе осталась бы "sonnet".
+        var id = await EnableChild("kid-readiness-one-snapshot");
+        _hosts.PolicyStub.Arm(id);
+        try
+        {
+            var (status, body) = await GetAsync(id);
+            status.Should().Be(HttpStatusCode.OK);
+            body.GetProperty("profile").GetProperty("model").GetString().Should().BeEmpty(
+                "профиль в ответе — тот же снимок, по которому вынесен вердикт");
+            body.GetProperty("readiness").ValueKind.Should().Be(JsonValueKind.Null,
+                "по нечитаемому снимку — сбой проверки, а не вердикт по рваным полям");
+            _users.GetById(id)!.ChildMode!.Model.Should().BeEmpty("стор после ответа — то же состояние, что показано");
+        }
+        finally { _hosts.PolicyStub.Arm(""); }
     }
 
     /// <summary>Подменённый Dify: список датасетов — по слову теста, отказ — по флагу.

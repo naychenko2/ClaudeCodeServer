@@ -361,33 +361,36 @@ public class UsersController(UserStore users, SessionManager sessions,
         // параллельным PUT первым, отказывает 400 route_risk_unacknowledged — до провижна,
         // догона, синка и записи. Приказ тела (acknowledgeRouteRisk=true/false) учитывается
         // тем же трёхзначным правилом; отзыв по-прежнему передан revokeRouteRisk.
-        users.SetChildProfileChecked(id, ToChildProfile(req, callerId ?? "", DateTime.UtcNow),
+        // generation — поколение СОБСТВЕННОЙ записи (Г36): откат ниже применяется только по нему,
+        // а при отказе routeCheck или исчезнувшем пользователе записи нет — откатывать нечего.
+        var recorded = users.SetChildProfileChecked(id, ToChildProfile(req, callerId ?? "", DateTime.UtcNow),
             resetRules: req.ResetRules == true, revokeRouteRisk: req.AcknowledgeRouteRisk == false,
             routeCheck: live => ChildProfileValidator.CheckRoute(req, live, subscriptionPool, llmProviders),
-            out var routeReject);
+            out var routeReject, out var generation);
         if (routeReject is not null)
             return BadRequest(new { code = routeReject.Code, message = routeReject.Message });
 
         // Тьютор провится после записи: EnsureAsync закрепляет id в существующем профиле
         // (SetChildTutorPersona) и идемпотентен — повторное включение возвращает живого тьютора.
-        string? tutorId;
+        (string Id, bool Created)? tutor;
         try
         {
-            tutorId = await childTutorProvisioner.EnsureAsync(id);
+            tutor = await childTutorProvisioner.EnsureAsync(id);
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Детский режим: провижн тьютора не удался для {User}", id);
-            RollbackChildProfile(id, previous);
+            if (recorded) RollbackChildProfile(id, previous, generation, ownTutor: null);
             return StatusCode(500, new { code = "tutor_provision_failed", message = "Не удалось создать персону-тьютора; профиль не изменён." });
         }
         // null — провижн невозможен (пользователь или профиль исчезли на параллельной правке,
         // запрос отменён): ребёнок без тьютора не остаётся — тот же откат и 500.
-        if (tutorId is null)
+        if (tutor is not { } ownTutor)
         {
-            RollbackChildProfile(id, previous);
+            if (recorded) RollbackChildProfile(id, previous, generation, ownTutor: null);
             return StatusCode(500, new { code = "tutor_provision_failed", message = "Не удалось закрепить персону-тьютора; профиль не изменён." });
         }
+        var tutorId = ownTutor.Id;
 
         // Провижнер предмета (Б17a, решения 69–70, разрез §13): после тьютора профиля — по каждому
         // предмету сохранённого профиля: проект предмета (Б8b) → проектная персона → руководитель
@@ -412,8 +415,7 @@ public class UsersController(UserStore users, SessionManager sessions,
                     if (provision is null)
                     {
                         logger.LogWarning("Детский режим: провижн предмета {Subject} не удался для {User}", subject.Id, id);
-                        RollbackSubjectTutors(id, ownCreatedTutors);
-                        RollbackChildProfile(id, previous);
+                        RollbackOwnProvisions(id, previous, generation, recorded, ownTutor, ownCreatedTutors);
                         return StatusCode(500, new { code = "tutor_provision_failed", message = "Не удалось создать репетитора предмета; профиль не изменён." });
                     }
                     if (provision.Value.Created) ownCreatedTutors.Add(provision.Value.Id);
@@ -423,8 +425,7 @@ public class UsersController(UserStore users, SessionManager sessions,
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Детский режим: провижн предмета не удался для {User}", id);
-            RollbackSubjectTutors(id, ownCreatedTutors);
-            RollbackChildProfile(id, previous);
+            RollbackOwnProvisions(id, previous, generation, recorded, ownTutor, ownCreatedTutors);
             return StatusCode(500, new { code = "tutor_provision_failed", message = "Не удалось создать репетитора предмета; профиль не изменён." });
         }
 
@@ -469,15 +470,49 @@ public class UsersController(UserStore users, SessionManager sessions,
 
     // --- вспомогательные методы ---
 
-    // Откат отказанного включения: тьютор, созданный ЭТИМ вызовом (его id в живом профиле
-    // отличается от прежнего), удаляется — иначе сирота в personas.json; профиль
-    // возвращается целиком, с прежними правилами и прежним тьютором.
-    private void RollbackChildProfile(string id, ChildProfile? previous)
+    // Откат отказавшего включения (Г36, И-ОТКАТ): откат — только к СОБСТВЕННОЙ записи профиля,
+    // не запись истины и не путь согласия. Поколение записи (из SetChildProfileChecked) не
+    // совпало — профиль перекрыт чужой записью (отзыв согласия, согласие правил, выключение
+    // режима, параллельный PUT): ни профиль, ни персоны не трогаются (стор уже предупредил
+    // в лог), метод возвращает false. Откат применён — удаляется только персона-тьютор,
+    // созданная ЭТИМ запросом (ownTutor.Created; при упавшем провижне — живой ключ, отличный
+    // от снимка): чужой ключ, закреплённый параллельным запросом, остаётся.
+    private bool RollbackChildProfile(string id, ChildProfile? previous, long generation,
+        (string Id, bool Created)? ownTutor)
     {
+        // Живой ключ читается ДО восстановления снимка: после отката его уже нет.
         var liveTutor = users.GetById(id)?.ChildMode?.TutorPersonaId;
-        if (!string.IsNullOrWhiteSpace(liveTutor) && liveTutor != previous?.TutorPersonaId)
-            personas.Delete(liveTutor, id);
-        users.RestoreChildProfile(id, previous);
+        var snapshotTutor = previous?.TutorPersonaId;
+        var deleteTutor = ownTutor is { } own
+            ? (own.Created ? own.Id : null)
+            : (string.IsNullOrWhiteSpace(liveTutor) || liveTutor == snapshotTutor ? null : liveTutor);
+
+        // В3-а (решение Александра 24.11): тьютор закреплён не нами, а в снимок не попал —
+        // переносим живой ключ в восстанавливаемый снимок. Иначе профиль вернётся без ключа
+        // (ChildModePolicy.IsValid = false → DenyAll), а персона останется сиротой; итог —
+        // «профиль A + T_A», состояние на момент старта этого запроса. Живость персоны
+        // проверяем ДО замка стора (порядок замков persona→store).
+        if (ownTutor is { Created: false } && previous is not null
+            && !string.IsNullOrWhiteSpace(liveTutor) && liveTutor != snapshotTutor
+            && personas.Get(liveTutor, id) is not null)
+            previous.TutorPersonaId = liveTutor;
+
+        if (!users.RestoreChildProfile(id, previous, generation)) return false;
+        if (deleteTutor is not null) personas.Delete(deleteTutor, id);
+        return true;
+    }
+
+    // Откат провижна отказавшего PUT (Г36, В2): профиль откатывается первым — его исход решает,
+    // удалять ли персон вообще. Откат пропущен (запись перекрыта чужой) — не удаляется НИЧЕГО:
+    // у репетитора предмета усыновитель — проект (DefaultPersonaId), у тьютора — живая запись
+    // профиля, и удаление оставило бы висячего руководителя или ключ.
+    private void RollbackOwnProvisions(string id, ChildProfile? previous, long generation, bool recorded,
+        (string Id, bool Created)? ownTutor, List<string> ownCreatedTutors)
+    {
+        // Записи не было (пользователь исчез) — откатывать нечего.
+        if (!recorded) return;
+        if (RollbackChildProfile(id, previous, generation, ownTutor))
+            RollbackSubjectTutors(id, ownCreatedTutors);
     }
 
     // Откат репетиторов предметов, созданных ЭТИМ запросом: ключи, собранные в цикле провижна

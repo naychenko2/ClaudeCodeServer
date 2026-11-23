@@ -100,10 +100,12 @@ public class ChildTutorProvisionerTests : IDisposable
     [Fact]
     public async Task EnsureAsync_СоздаётТьютора_ВладелецРебёнок_БезWeb_ПамятьВыключена()
     {
-        var id = await _sut.EnsureAsync(_childId);
+        var provision = await _sut.EnsureAsync(_childId);
 
-        id.Should().NotBeNull();
-        var persona = _personas.Get(id!, _childId);
+        provision.Should().NotBeNull();
+        provision!.Value.Created.Should().BeTrue("персону создал этот вызов");
+        var id = provision.Value.Id;
+        var persona = _personas.Get(id, _childId);
         persona.Should().NotBeNull();
         persona!.OwnerId.Should().Be(_childId);
         persona.Name.Should().Be("Помощник");
@@ -131,7 +133,9 @@ public class ChildTutorProvisionerTests : IDisposable
         var second = await _sut.EnsureAsync(_childId);
 
         first.Should().NotBeNull();
-        second.Should().Be(first, "повторный вызов не плодит второго тьютора");
+        first!.Value.Created.Should().BeTrue("первый вызов создал тьютора");
+        second!.Value.Created.Should().BeFalse("повторный вызов нашёл живого тьютора");
+        second.Value.Id.Should().Be(first.Value.Id, "повторный вызов не плодит второго тьютора");
         _personas.GetByOwner(_childId).Should().HaveCount(1);
     }
 
@@ -147,8 +151,9 @@ public class ChildTutorProvisionerTests : IDisposable
         var results = await Task.WhenAll(first, second);
 
         results.Should().NotContainNulls();
-        results.Select(id => id!).Distinct().Should().ContainSingle(
+        results.Select(r => r!.Value.Id).Distinct().Should().ContainSingle(
             "два одновременных вызова дают ровно одну персону");
+        results.Count(r => r!.Value.Created).Should().Be(1, "персону создал ровно один из конкурентов");
         _personas.GetByOwner(_childId).Should().HaveCount(1);
         CreatedBroadcastCount().Should().Be(1, "вещание «created» — ровно один раз на двух конкурентов");
     }
@@ -156,9 +161,9 @@ public class ChildTutorProvisionerTests : IDisposable
     [Fact]
     public async Task EnsureAsync_ОбычномуПользователю_НичегоНеСоздаёт()
     {
-        var id = await _sut.EnsureAsync(_adultId);
+        var provision = await _sut.EnsureAsync(_adultId);
 
-        id.Should().BeNull("тьютор — только ребёнку: без профиля нечем закрепить ключ");
+        provision.Should().BeNull("тьютор — только ребёнку: без профиля нечем закрепить ключ");
         _personas.GetByOwner(_adultId).Should().BeEmpty();
     }
 
@@ -169,9 +174,10 @@ public class ChildTutorProvisionerTests : IDisposable
         // тьютор провится заново, ключ перезаписывается живым.
         _users.SetChildTutorPersona(_childId, Guid.NewGuid().ToString());
 
-        var id = await _sut.EnsureAsync(_childId);
+        var provision = await _sut.EnsureAsync(_childId);
 
-        id.Should().NotBeNull();
+        provision.Should().NotBeNull();
+        var id = provision!.Value.Id;
         _users.GetById(_childId)!.ChildMode!.TutorPersonaId.Should().Be(id);
         _personas.GetByOwner(_childId).Should().HaveCount(1);
     }
@@ -230,9 +236,9 @@ public class ChildTutorProvisionerTests : IDisposable
         // коротко замкнулся бы на ранней проверке, не доходя до закрепления.
         _personas.OnPersonaCreated += _ => _users.GetById(_childId)!.ChildMode = null;
 
-        var id = await _sut.EnsureAsync(_childId);
+        var provision = await _sut.EnsureAsync(_childId);
 
-        id.Should().BeNull("ключа нет — провижн невозможен");
+        provision.Should().BeNull("ключа нет — провижн невозможен");
         _personas.GetByOwner(_childId).Should().BeEmpty(
             "полуперсоны не бывает: отказ закрепления ключа не оставляет сироту");
     }

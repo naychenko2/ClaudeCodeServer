@@ -190,10 +190,11 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
 
         public override bool SetChildProfileChecked(string id, ChildProfile? profile, bool resetRules,
             bool revokeRouteRisk, Func<ChildProfile?, ChildProfileValidator.Reject?>? routeCheck,
-            out ChildProfileValidator.Reject? reject)
+            out ChildProfileValidator.Reject? reject, out long generation)
         {
             _fixation.WaitIfArmed(revokeRouteRisk);
-            return base.SetChildProfileChecked(id, profile, resetRules, revokeRouteRisk, routeCheck, out reject);
+            return base.SetChildProfileChecked(id, profile, resetRules, revokeRouteRisk, routeCheck,
+                out reject, out generation);
         }
     }
 
@@ -914,6 +915,196 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         finally
         {
             _hosts.BroadcasterStub.OnFirstCreated = null;
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+    }
+
+    // --- откат отказавшего PUT — только к СВОЕЙ записи профиля (Г36, И-ОТКАТ) ---
+
+    [Fact]
+    public async Task PutProfile_ОтзывМеждуЗаписьюИОткатом_СогласиеНеВоскресает()
+    {
+        // Г36 (находка 4 ревью Г33): откат отказавшего PUT возвращает ТОЛЬКО собственную запись.
+        // Запрос B уже записал профиль и создал тьютора, но упал на вещании; в этом окне отзыв
+        // согласия фиксируется вторым PUT. Безусловный откат положил бы снимок B поверх отзыва:
+        // маршрут снова открыт без текущего согласия, а созданный B тьютор остался бы без ключа
+        // (ключ снят снимком) — то есть сиротой.
+        var id = await NewContainerUser("kid-revoke-between");
+        string? tutorB = null;
+        var arrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _hosts.BroadcasterStub.ArmFirstCreated(() =>
+        {
+            tutorB = _users.GetById(id)!.ChildMode!.TutorPersonaId;
+            arrived.TrySetResult(true);
+            release.Task.GetAwaiter().GetResult();
+        });
+        _hosts.BroadcasterStub.ThrowFor = id;
+        try
+        {
+            var put = PutAsync(id, ValidBody());
+            await arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            // Отзыв — настоящим вторым PUT, телом без маршрутов (маршрут без согласия не годен).
+            var (revokeStatus, _) = await PutAsync(id, new
+            {
+                enabled = true,
+                spaces = new Dictionary<string, object>(),
+                acknowledgeRouteRisk = false,
+            });
+            revokeStatus.Should().Be(HttpStatusCode.OK, "отзыв проходит, пока B стоит в окне отката");
+            release.TrySetResult(true);
+
+            var (status, body) = await put;
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            tutorB.Should().NotBeNullOrEmpty("хук создания не вызвался — гонка не случилась");
+            var live = _users.GetById(id)!.ChildMode!;
+            (live.RouteRiskAcknowledgedAt, live.RouteRiskAcknowledgedBy).Should().Be((null, null),
+                "откат B не воскрешает отозванное согласие");
+            live.ProviderKey.Should().BeEmpty("живой профиль — целая запись отзыва (маршрута в теле не было)");
+            live.Model.Should().BeEmpty();
+            live.TutorPersonaId.Should().Be(tutorB, "отзыв перенёс живой ключ тьютора в свою запись");
+            _hosts.Services.GetRequiredService<PersonaManager>().Get(tutorB!, id).Should().NotBeNull(
+                "тьютор, созданный B и закреплённый живым профилем, откатом не удалён");
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            _hosts.BroadcasterStub.OnFirstCreated = null;
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_ПравилаРебёнкаМеждуЗаписьюИОткатом_СогласиеОстаётся()
+    {
+        // Г36: согласие ребёнка с правилами (AgreeChildRules) — своя запись, и откат чужого PUT
+        // её не перекрывает. Безусловный откат терял бы RulesAgreedAt/RulesSummary.
+        var id = await NewContainerUser("kid-rules-between");
+        var arrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _hosts.BroadcasterStub.ArmFirstCreated(() =>
+        {
+            arrived.TrySetResult(true);
+            release.Task.GetAwaiter().GetResult();
+        });
+        _hosts.BroadcasterStub.ThrowFor = id;
+        try
+        {
+            var put = PutAsync(id, ValidBody());
+            await arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            _users.AgreeChildRules(id, RulesT1, "правила ребёнка").Should().BeTrue(
+                "профиль B без правил — согласие ребёнка пишется в этом окне");
+            release.TrySetResult(true);
+
+            var (status, body) = await put;
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            var live = _users.GetById(id)!.ChildMode!;
+            live.RulesAgreedAt.Should().Be(RulesT1, "откат B не стирает согласие ребёнка с правилами");
+            live.RulesSummary.Should().Be("правила ребёнка");
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            _hosts.BroadcasterStub.OnFirstCreated = null;
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_ВыключениеРежимаМеждуЗаписьюИОткатом_РежимОстаётсяВыключенным()
+    {
+        // Г36: выключение режима (DisableChildMode) в окне отката не отменяется снимком —
+        // иначе откат вернул бы Enabled=true, то есть включил режим вопреки решению.
+        var id = await NewContainerUser("kid-disable-between");
+        var arrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _hosts.BroadcasterStub.ArmFirstCreated(() =>
+        {
+            arrived.TrySetResult(true);
+            release.Task.GetAwaiter().GetResult();
+        });
+        _hosts.BroadcasterStub.ThrowFor = id;
+        try
+        {
+            var put = PutAsync(id, ValidBody());
+            await arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            _users.DisableChildMode(id).Should().BeTrue("профиль B есть — выключение пишется в этом окне");
+            release.TrySetResult(true);
+
+            var (status, body) = await put;
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            _users.GetById(id)!.ChildMode!.Enabled.Should().BeFalse(
+                "откат B не включает режим обратно: выключение — своя запись");
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            _hosts.BroadcasterStub.OnFirstCreated = null;
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_ТьюторСоседаЗакреплёнПослеЗаписи_ОткатНеУдаляет()
+    {
+        // Г36, В3-а (решение Александра 24.11): соседний PUT закрепил СВОЕГО тьютора в живой
+        // профиль после записи B, и B нашёл его живым (Created=false). Откат B не удаляет
+        // чужого тьютора (удалил бы живую запись профиля — висячий ключ) и переносит живой ключ
+        // в восстанавливаемый снимок: иначе профиль вернулся бы без тьютора (DenyAll), а
+        // персона осталась бы сиротой.
+        var id = await NewContainerUser("kid-neighbor-tutor");
+        var personas = _hosts.Services.GetRequiredService<PersonaManager>();
+        // Снимок B — профиль с предметом и БЕЗ тьютора; провижн B начинается с провижна
+        // предмета, а не с создания тьютора: падение всё равно случится (вещание ThrowFor).
+        _users.SetChildProfile(id, new ChildProfile
+        {
+            Enabled = true,
+            ProviderKey = KidsKey,
+            Model = "sonnet",
+            Subjects = [new ChildSubject { Id = "math", Label = "Математика", Glyph = "×÷", Color = "info" }],
+            Spaces = { ["lessons"] = new SpaceLimits { DailyMinutes = 40 } },
+            DailyBudgetUsd = 2m,
+            MonthlyBudgetUsd = 40m,
+        }, resetRules: false).Should().BeTrue();
+        _users.GetById(id)!.ChildMode!.TutorPersonaId.Should().BeEmpty("снимок B без тьютора");
+
+        // Барьер — граница фиксации B: снимок прочитан, записи ещё нет. Сосед закрепляет СВОЕГО
+        // тьютора в живой профиль до записи B — B перенесёт этот ключ из живого, а его провижн
+        // увидит тьютора живым (Created=false). Дальше B падает на вещании репетитора предмета.
+        string? neighborTutor = null;
+        var hold = _hosts.Fixation;
+        hold.Arm();
+        _hosts.BroadcasterStub.ThrowFor = id;
+        try
+        {
+            var put = PutAsync(id, ValidBody());
+            await hold.Arrived!.WaitAsync(TimeSpan.FromSeconds(30));
+            neighborTutor = personas.Create(id, "Репетитор: сосед", null, null, null, null, null,
+                PersonaScope.Global, null, null, null, false).Id;
+            _users.SetChildTutorPersona(id, neighborTutor).Should().BeTrue(
+                "ключ соседа закрепляется в живом профиле до записи B");
+            hold.Open();
+
+            var (status, body) = await put;
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            var live = _users.GetById(id)!.ChildMode!;
+            live.TutorPersonaId.Should().Be(neighborTutor,
+                "живой ключ соседа перенесён в восстановленный снимок");
+            personas.Get(neighborTutor!, id).Should().NotBeNull(
+                "тьютор соседа жив: откат удаляет только собственное создание (Created)");
+        }
+        finally
+        {
+            hold.Open();
+            hold.Clear();
             _hosts.BroadcasterStub.ThrowFor = null;
         }
     }

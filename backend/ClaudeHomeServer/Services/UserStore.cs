@@ -12,6 +12,12 @@ public class UserStore : IForgejoAccountStore, IUserStore
     private readonly string _filePath;
     private readonly PasswordHasher<User> _hasher = new();
     private List<User> _users = [];
+    // Поколения записи детского профиля (Г36): счётчик на владельца, живёт только в памяти и
+    // только под _lock. Откат отказавшего PUT (RestoreChildProfile) применяется лишь к СВОЕЙ
+    // записи — поколение читается и двигается в той же критической секции, что запись профиля.
+    // Формат users.json не меняется; рестарт значения теряет — незавершённых запросов после
+    // рестарта нет. Ключ — id ребёнка (не экземпляр объекта).
+    private readonly Dictionary<string, long> _childProfileGenerations = new();
     // DevPassword работает только когда задан в конфиге (обычно только в Development)
     private readonly string? _devPassword;
     // UserStore — Singleton, шарится между конкурентными HTTP-запросами. Все чтения/мутации
@@ -282,6 +288,8 @@ public class UserStore : IForgejoAccountStore, IUserStore
 
             _users.Remove(user);
             _ntlm?.Remove(user.Username);
+            // Счётчик поколений удалённого владельца не нужен: реестр не растёт мусором (Г36).
+            _childProfileGenerations.Remove(id);
 
             // Каскад (Г13, дефект 6efb3ce6): удалённый пользователь не должен оставаться id-опекуном
             // в профилях детей: после этого валидатор отвергает ЛЮБУЮ правку такого профиля
@@ -619,10 +627,26 @@ public class UserStore : IForgejoAccountStore, IUserStore
         }
     }
 
+    // Поколение записи детского профиля владельца (Г36): 0 — записей ещё не было (ленивый старт),
+    // дальше — номер последней записи профиля. Читается ТОЛЬКО под _lock.
+    private long ChildProfileGeneration(string id) =>
+        _childProfileGenerations.TryGetValue(id, out var generation) ? generation : 0;
+
+    // Новая запись детского профиля — новое поколение (Г36). Зовётся ТОЛЬКО под _lock и только
+    // в ветках, доходящих до Save(): откат с прежним поколением такую запись уже не перекроет.
+    private long NextChildProfileGeneration(string id)
+    {
+        var next = ChildProfileGeneration(id) + 1;
+        _childProfileGenerations[id] = next;
+        return next;
+    }
+
     /// <summary>
     /// Id закреплённой персоны-тьютора ребёнка (ChildProfile.TutorPersonaId, KM-B1d).
     /// Пишет только в существующий профиль ребёнка; возвращает false, если пользователя
     /// или профиля нет.
+    /// Поколение записи профиля НЕ двигает (Г36, решение Александра 24.11 В1/В3): ключ
+    /// закрепляет тот же PUT, и собственный провижн иначе инвалидировал бы собственный откат.
     /// </summary>
     public bool SetChildTutorPersona(string id, string personaId)
     {
@@ -659,7 +683,7 @@ public class UserStore : IForgejoAccountStore, IUserStore
     /// флагом её не переставляет.
     /// </summary>
     public bool SetChildProfile(string id, ChildProfile? profile, bool resetRules, bool revokeRouteRisk = false)
-        => SetChildProfileChecked(id, profile, resetRules, revokeRouteRisk, routeCheck: null, out _);
+        => SetChildProfileChecked(id, profile, resetRules, revokeRouteRisk, routeCheck: null, out _, out _);
 
     /// <summary>
     /// То же, что <see cref="SetChildProfile"/>, плюс проверка на ГРАНИЦЕ ФИКСАЦИИ (Г33, дефект
@@ -668,14 +692,18 @@ public class UserStore : IForgejoAccountStore, IUserStore
     /// запись целиком: Save не зовётся, профиль остаётся прежним, побочных эффектов нет.
     /// Синхронный и без await — замок стора не держится через асинхронное ожидание.
     /// virtual — шов подмены в тестах (тот же приём, что у EnableChildModeIfAbsentOrDisabled).
+    /// generation — поколение СОБСТВЕННОЙ записи (Г36): его передаёт откат отказавшего PUT
+    /// (RestoreChildProfile), и только оно авторизует возврат снимка. Записи не было (false:
+    /// отказал routeCheck или пользователь исчез) — значение не действительно (0).
     /// </summary>
     public virtual bool SetChildProfileChecked(string id, ChildProfile? profile, bool resetRules,
         bool revokeRouteRisk, Func<ChildProfile?, ChildProfileValidator.Reject?>? routeCheck,
-        out ChildProfileValidator.Reject? reject)
+        out ChildProfileValidator.Reject? reject, out long generation)
     {
         lock (_lock)
         {
             reject = null;
+            generation = 0;
             var user = _users.FirstOrDefault(u => u.Id == id);
             if (user is null) return false;
             // Решение по живому согласию — до любой мутации профиля: отказ не оставляет
@@ -754,6 +782,7 @@ public class UserStore : IForgejoAccountStore, IUserStore
             {
                 user.ChildMode = null;
             }
+            generation = NextChildProfileGeneration(id);
             Save();
             return true;
         }
@@ -774,6 +803,7 @@ public class UserStore : IForgejoAccountStore, IUserStore
             var subject = user.ChildMode.Subjects.FirstOrDefault(s => s.Id == subjectId);
             if (subject is null) return false;
             subject.Migrated = true;
+            NextChildProfileGeneration(userId);
             Save();
             return true;
         }
@@ -794,6 +824,7 @@ public class UserStore : IForgejoAccountStore, IUserStore
             var user = _users.FirstOrDefault(u => u.Id == id);
             if (user?.ChildMode is null || user.ChildMode.Subjects.Count > 0) return false;
             user.ChildMode.Subjects = [.. subjects];
+            NextChildProfileGeneration(id);
             Save();
             return true;
         }
@@ -804,7 +835,8 @@ public class UserStore : IForgejoAccountStore, IUserStore
     /// SetChildProfile, пишет ТОЛЬКО RulesAgreedAt/RulesSummary в живой профиль — лимиты и
     /// тьютора не трогает никогда. Уже согласован, пользователя или профиля нет — false;
     /// вызывающий различает по живому состоянию: 409 только если согласовано на самом деле,
-    /// иначе 503 (в гонке двух agree выигрывает первый).
+    /// иначе 503 (в гонке двух agree выигрывает первый). Запись — новая: поколение двигается,
+    /// и откат чужого PUT это согласие уже не перекроет (Г36).
     /// </summary>
     public bool AgreeChildRules(string id, DateTime at, string summary)
     {
@@ -814,23 +846,40 @@ public class UserStore : IForgejoAccountStore, IUserStore
             if (user?.ChildMode is null || user.ChildMode.RulesAgreedAt is not null) return false;
             user.ChildMode.RulesAgreedAt = at;
             user.ChildMode.RulesSummary = summary;
+            NextChildProfileGeneration(id);
             Save();
             return true;
         }
     }
 
     /// <summary>
-    /// Откат детского профиля целиком (KM-B1e): прежний снимок возвращается как есть, без
-    /// переноса правил и тьютора из живого — иначе откат при resetRules=true терял бы
-    /// previous.RulesAgreedAt. null — профиля не было.
+    /// Откат отказавшего PUT детского профиля (KM-B1e; Г36 — CAS по поколению записи).
+    /// Возвращается ТОЛЬКО собственная запись вызывающего: expectedGeneration — поколение,
+    /// которое отдал его SetChildProfileChecked (там же, в той же критической секции). Поколение
+    /// не совпало — запись уже перекрыта чужой (отзыв согласия, согласие правил, выключение
+    /// режима, параллельный PUT): откат НЕ применяется, Save не зовётся, живой профиль остаётся
+    /// как есть, в лог — Warning с ожидаемым и живым поколением. Совпало — previous возвращается
+    /// как есть, без переноса правил и тьютора из живого (иначе откат при resetRules=true терял бы
+    /// previous.RulesAgreedAt), и поколение двигается.
+    /// Откат — не запись истины и не путь согласия: только возврат собственной записи.
+    /// null — профиля не было. Возвращает false и при отсутствии пользователя.
     /// </summary>
-    public bool RestoreChildProfile(string id, ChildProfile? previous)
+    public bool RestoreChildProfile(string id, ChildProfile? previous, long expectedGeneration)
     {
         lock (_lock)
         {
             var user = _users.FirstOrDefault(u => u.Id == id);
             if (user is null) return false;
+            var live = ChildProfileGeneration(id);
+            if (live != expectedGeneration)
+            {
+                _logger.LogWarning(
+                    "Детский профиль {Child}: откат пропущен — запись перекрыта чужой (ожидалось поколение {Expected}, живое {Live})",
+                    id, expectedGeneration, live);
+                return false;
+            }
             user.ChildMode = previous;
+            NextChildProfileGeneration(id);
             Save();
             return true;
         }
@@ -863,6 +912,7 @@ public class UserStore : IForgejoAccountStore, IUserStore
                 ? ReenableBodyOf(disabled)
                 : new ChildProfile { Enabled = true };
             user.ChildMode = body;
+            NextChildProfileGeneration(id);
             Save();
             return body;
         }
@@ -905,7 +955,9 @@ public class UserStore : IForgejoAccountStore, IUserStore
     /// Выключение детского режима (KM-B1e): Enabled=false на существующем профиле, настройки
     /// сохраняются — тело {enabled:false} просит выключить режим, а не стереть выставленные
     /// админом лимиты; «профиль выключен» политика читает как обычного пользователя
-    /// (ChildModePolicy). Профиля нет — выключать нечего: true, состояние уже «не ребёнок».
+    /// (ChildModePolicy). Профиля нет — выключать нечего: true, состояние уже «не ребёнок»
+    /// (записи нет — поколение не двигается). Выключение — запись: откат чужого PUT его
+    /// не перекроет (Г36).
     /// </summary>
     public bool DisableChildMode(string id)
     {
@@ -915,6 +967,7 @@ public class UserStore : IForgejoAccountStore, IUserStore
             if (user is null) return false;
             if (user.ChildMode is null) return true;
             user.ChildMode.Enabled = false;
+            NextChildProfileGeneration(id);
             Save();
             return true;
         }

@@ -81,15 +81,19 @@ public class ChildTutorProvisioner
     /// Возвращает её id — уже существующий или только что созданный; null — только когда провижн
     /// невозможен (пользователя нет, профиля ребёнка нет, запрос отменён). Ошибка записи стора
     /// не глотается: исключение доходит до вызывающего (KM-B1e вернёт 500 с текстом).
+    /// Created — «персону создал ЭТОТ вызов» (Г36, по образцу EnsureSubjectTutorAsync):
+    /// точное «создана мной» знает только провижер под своим замком; откат отказавшего PUT
+    /// удаляет лишь собственное создание (чужой ключ, закреплённый параллельным запросом,
+    /// откат не трогает).
     /// </summary>
-    public async Task<string?> EnsureAsync(string childUserId, CancellationToken ct = default)
+    public async Task<(string Id, bool Created)?> EnsureAsync(string childUserId, CancellationToken ct = default)
     {
         var me = _users.GetById(childUserId);
         if (me is null) return null;
         // Тьютор — только ребёнку: без профиля нечем закрепить персону, идемпотентность
         // не держится; обычному пользователю ассистента провит DefaultAssistantProvisioner.
         if (me.ChildMode is not { } child) return null;
-        if (LiveTutorId(child, childUserId) is { } existingId) return existingId;
+        if (LiveTutorId(child, childUserId) is { } existingId) return (existingId, false);
 
         var gate = LockFor(childUserId);
         try
@@ -107,7 +111,7 @@ public class ChildTutorProvisioner
             // Перечитываем ребёнка под локом: параллельный Ensure мог уже создать тьютора
             me = _users.GetById(childUserId);
             if (me?.ChildMode is not { } freshChild) return null;
-            if (LiveTutorId(freshChild, childUserId) is { } freshId) return freshId;
+            if (LiveTutorId(freshChild, childUserId) is { } freshId) return (freshId, false);
 
             var created = _personas.Create(
                 childUserId,
@@ -170,7 +174,7 @@ public class ChildTutorProvisioner
                 new PersonasChangedMessage("created", createdId));
         }
         catch (OperationCanceledException) { /* клиент ушёл — персона всё равно создана */ }
-        return createdId;
+        return (createdId, true);
     }
 
     /// <summary>

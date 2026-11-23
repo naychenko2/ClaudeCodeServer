@@ -11,14 +11,41 @@ using FluentAssertions;
 namespace ClaudeHomeServer.Tests.Controllers;
 
 // Управление маршрутом фоновых действий (локаль/claude) — эндпоинт только для админов.
+// Хост класса настраивает провайдер с карточкой модели: форма 8 («голое имя модели из каталога»)
+// и «место с картинками на зрячей модели» проверяются на модели, которая в каталоге есть.
+// Прежним примером служил алиас Claude из статического Fallback — с 23.11.2026
+// (ModelCatalog:ShowClaude=false, решение Андрея: аккаунт Claude не используется) группа Claude
+// из выдачи каталога исключена, и алиас больше не член каталога: валидатор маршрута
+// (LocalActionRouteValidator) отклоняет его как «не найдена среди доступных» — согласованно с тем,
+// что его нет и в списке выбора. Форма 8 при этом не отменена: она про любую модель каталога.
 [Trait("Category", "Host")]
-public class LocalActionsAdminControllerTests : IClassFixture<TestWebApplicationFactory>
+public class LocalActionsAdminControllerTests : IClassFixture<LocalActionsAdminControllerTests.Hosts>
 {
+    // Карточка одного облачного провайдера: id для формы 8 и зрячая модель для мест с картинками.
+    // Зрение — на записи модели, провайдерский флаг не задан (слепой): та же форма, что у glm на проде.
+    public sealed class Hosts : TestWebApplicationFactory
+    {
+        public Hosts()
+        {
+            ExtraConfig["LlmProviders:test-model:DisplayName"] = "Тест-модель";
+            ExtraConfig["LlmProviders:test-model:ApiKey"] = "sk-test-model";
+            ExtraConfig["LlmProviders:test-model:AnthropicBaseUrl"] = "https://test-model.invalid";
+            // Флаг провайдера гасится явно: у LlmProviderConfig он true по умолчанию, а здесь
+            // проверяется именно переопределение карточкой модели
+            ExtraConfig["LlmProviders:test-model:SupportsImages"] = "false";
+            ExtraConfig["LlmProviders:test-model:Models:0:Id"] = TestModelId;
+            ExtraConfig["LlmProviders:test-model:Models:0:DisplayName"] = "Тест Модель";
+            ExtraConfig["LlmProviders:test-model:Models:0:SupportsImages"] = "true";
+        }
+    }
+
+    private const string TestModelId = "test-model-1";
+
     private readonly TestWebApplicationFactory _factory;
     private readonly HttpClient _admin;
     private readonly HttpClient _user;
 
-    public LocalActionsAdminControllerTests(TestWebApplicationFactory factory)
+    public LocalActionsAdminControllerTests(Hosts factory)
     {
         _factory = factory;
         _admin = factory.CreateAuthenticatedClient();
@@ -156,14 +183,13 @@ public class LocalActionsAdminControllerTests : IClassFixture<TestWebApplication
     [Fact]
     public async Task Форма_ОбычнаяМодель_Принимается()
     {
-        // Форма 8: голое имя модели из каталога (здесь — алиас Claude из статического
-        // fallback каталога тестового хоста: claude CLI выключен, провайдеры без ApiKey).
-        // ADR-009 §1: обычная модель — допустимое значение; голое имя валидно.
+        // Форма 8: голое имя модели из каталога (здесь — карточка настроенного провайдера хоста,
+        // см. Hosts). ADR-009 §1: обычная модель — допустимое значение; голое имя валидно.
         var put = await _admin.PutAsJsonAsync(
-            $"/api/admin/local-actions/{LocalActionCatalog.NotesTags}", new { route = "haiku" });
+            $"/api/admin/local-actions/{LocalActionCatalog.NotesTags}", new { route = TestModelId });
         put.StatusCode.Should().Be(HttpStatusCode.OK);
         var body = await put.Content.ReadFromJsonAsync<JsonElement>();
-        body.GetProperty("route").GetString().Should().Be("haiku");
+        body.GetProperty("route").GetString().Should().Be(TestModelId);
         body.GetProperty("source").GetString().Should().Be("admin");
         await _admin.DeleteAsync($"/api/admin/local-actions/{LocalActionCatalog.NotesTags}");
     }
@@ -299,7 +325,10 @@ public class LocalActionsAdminControllerTests : IClassFixture<TestWebApplication
     }
 
     [Theory]
-    [InlineData("haiku")]
+    // Зрение по записи модели (провайдер хоста слепой, карточка зрячая — см. Hosts): та же форма,
+    // что на проде у glm-5.3-flash. «haiku» как пример больше не годится: алиас Claude скрыт из
+    // каталога (ShowClaude=false) и отклоняется уже валидатором маршрута, а не проверкой зрения.
+    [InlineData(TestModelId)]
     [InlineData("tier:weak")]
     public async Task МестоСКартинками_МодельСоЗрением_Принимается(string route)
     {
@@ -457,9 +486,11 @@ public class LocalActionsAdminControllerTests : IClassFixture<TestWebApplication
         client.PutAsJsonAsync($"/api/admin/local-actions/{key}/executors", body);
 
     [Theory]
-    // И3, путь 5 на HTTP: каждая чужая форма называется своей причиной. «haiku» — та же
-    // строка, которую соседняя ручка маршрута принимает как обычную модель: здесь она
-    // отвергается как неизвестный движок, а не молча подменяется локалью.
+    // И3, путь 5 на HTTP: каждая чужая форма называется своей причиной. «haiku» — строка, которую
+    // соседняя ручка маршрута принимала как обычную модель (алиас Claude): здесь она отвергается
+    // как неизвестный движок, а не молча подменяется локалью. С 23.11.2026 её отвергает и соседняя
+    // ручка (группа Claude скрыта из каталога) — проверка остаётся на той же строке: список
+    // движков места живёт своим валидатором, независимо от того, что принято маршрутом.
     [InlineData("direct:minimax-m2")]
     [InlineData("tier:strong")]
     [InlineData("preset:11111111-1111-1111-1111-111111111111")]

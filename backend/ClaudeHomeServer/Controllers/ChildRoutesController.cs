@@ -37,11 +37,14 @@ public class ChildRoutesController(ClaudeSubscriptionPool? pool, LlmProviderRegi
         // Пула нет (хост без вертикали llm) — записей пула в списке нет: fail-closed, как отказ ChildRoute.
         if (pool is not null)
         {
-            // Модели — Claude-модели каталога: алиасы семейств. Маркеры/«default»/«claude» отсекает сам
+            // Модели — родная группа Claude: алиасы семейств. Берётся НЕ выдача компоузера
+            // (GetModelsAsync), а сама группа: с 23.11.2026 (ModelCatalog:ShowClaude=false)
+            // Claude скрыт из выбора моделей чата, и на выдаче пикер ребёнка пустел — при живом
+            // детском ключе это расхождение с валидатором и запуском хода (ChildRoute.Evaluate
+            // каталог не читает, путь он принимает), а контракт ручки ровно один: пикер отдаёт то,
+            // что пройдёт при сохранении и запуске. Маркеры/«default»/«claude» отсекает сам
             // Evaluate (ModelNotConcrete), пикер показывает только конкретные модели.
-            var claudeModels = (await catalog.GetModelsAsync(ct))
-                .Where(m => string.Equals(m.Provider, LlmCapabilitiesCatalog.Claude.Provider, StringComparison.Ordinal))
-                .ToList();
+            var claudeModels = await catalog.GetClaudeModelsAsync(ct);
             foreach (var sub in pool.All)
             {
                 var models = claudeModels

@@ -41,15 +41,17 @@ public class GlmCatalogTests
     {
         var ids = RealRegistry().GetByKey("glm")!.Models.Select(m => m.Id).ToList();
 
-        // glm-5.3-flash добавлена 28.08.2026 под weak-слот (фоновые one-shot): в отличие от
-        // 5.2/4.5-air она отвечает сама собой, а не алиасом на 5.3/4.7.
-        // Чистка каталога 21.11.2026: glm-4.7 убрана (вся линейка ниже 5.3 ушла, QueryModelsApi
-        // выключен) — живой id остаётся только как алиас z.ai, кураторски его не держим.
         // 21.11.2026 (40733521d, по решению Андрея) добавлена запись Flash с окном 1M: суффикс
         // [1m] разбирает CLI (тот же механизм, что у glm-5.3[1m], см. #comment-models провайдера),
         // и на неё переведён TierStrong — поэтому она обязана быть в каталоге, а прямой REST её
         // не знает (см. ПрямойREST_СодержитТеЖеМоделиБезСуффикса).
-        ids.Should().Equal("glm-5.3", "glm-5.3[1m]", "glm-5.3-flash", "glm-5.3-flash[1m]");
+        // Чистка 23.11.2026 (005baf4e5): карточки названы ролями («Сильная/Универсальная/Лёгкая»),
+        // базовая запись glm-5.3 (200K) снята — расширенное окно в Coding Plan включает только
+        // суффикс, а без карточки id всё равно рабочий: резолвится провайдером по префиксу, окно
+        // для него считает CLI и это те же 200K, что объявляла снятая карточка (fail-open,
+        // см. LlmProviderRegistry.BuildCliEnv). Зрение разное по моделям — SupportsImages=true
+        // стоит только на записях Flash (см. #comment-images провайдера).
+        ids.Should().Equal("glm-5.3[1m]", "glm-5.3-flash[1m]", "glm-5.3-flash");
     }
 
     // Ради этого всё и затевалось: суффикс окна должен доезжать до CLI числом 1M
@@ -62,12 +64,18 @@ public class GlmCatalogTests
         env["ANTHROPIC_MODEL"].Should().Be("glm-5.3[1m]");
     }
 
-    // Базовая запись намеренно с окном 200K: расширенное окно в Coding Plan включает
-    // только суффикс (см. LlmProviders:glm#comment-models)
+    // Базовой карточки 200K в каталоге нет с 23.11.2026 (снята чисткой 005baf4e5), но голый id
+    // остаётся рабочим: до провайдера его доводит резолв по префиксу, а пина окна нет — CLI сам
+    // считает такому id 200K, то есть окно равно снятому числу карточки и чат не уезжает на чужой
+    // эндпоинт. Это и адресат GlmModelAliasMigration: старые сессии на glm-5.3 живы (см.
+    // КартаМиграции_ИсточникиУшлиАдресатыЖивые).
     [Fact]
-    public void BuildCliEnv_Glm53_БезСуффикса_СтавитОкно200K()
+    public void BuildCliEnv_Glm53_БезКарточки_РезолвитсяПровайдером_ПинаОкнаНет()
     {
-        RealRegistry().BuildCliEnv("glm-5.3")!["CLAUDE_CODE_MAX_CONTEXT_TOKENS"].Should().Be("200000");
+        var env = RealRegistry().BuildCliEnv("glm-5.3")!;
+
+        env["ANTHROPIC_MODEL"].Should().Be("glm-5.3");
+        env.Should().NotContainKey("CLAUDE_CODE_MAX_CONTEXT_TOKENS");
     }
 
     // Уровни каталога обязаны указывать на существующие записи — иначе слот резолвится
@@ -82,17 +90,25 @@ public class GlmCatalogTests
         ids.Should().Contain(glm.MediumModel).And.Contain(glm.SmallModel);
     }
 
-    // Каждый адресат миграции обязан существовать в каталоге, а каждый источник — исчезнуть:
-    // иначе миграция переписала бы пины на такой же мёртвый id
+    // Каждый адресат миграции обязан быть живым id провайдера — его карточкой или его прямой
+    // моделью (тот же файл объявляет и то, и другое), а каждый источник — исчезнуть из карточек:
+    // иначе миграция переписала бы пины на такой же мёртвый id.
+    // 23.11.2026 (005baf4e5): базовая карточка glm-5.3 снята из LlmProviders, но сам id жив —
+    // он остался прямой моделью в CheapHttpSources:glm, и на него смотрит карта. Резолв по
+    // префиксу здесь не доказательство: под него подошёл бы и выдуманный «glm-9x» (проверено
+    // мутацией карты).
     [Fact]
-    public void КартаМиграции_ИсточникиУшлиАдресатыНаМесте()
+    public void КартаМиграции_ИсточникиУшлиАдресатыЖивые()
     {
         var ids = RealRegistry().GetByKey("glm")!.Models.Select(m => m.Id).ToList();
+        var direct = new ConfigurationBuilder().AddJsonFile(AppSettingsPath()).Build()
+            .GetSection("CheapHttpSources:glm:Models").GetChildren().Select(m => m["Id"]).ToList();
 
         foreach (var (from, to) in GlmModelAliasMigration.Map)
         {
             ids.Should().NotContain(from, "алиас z.ai в каталоге держать нельзя");
-            ids.Should().Contain(to);
+            (ids.Contains(to) || direct.Contains(to)).Should().BeTrue(
+                $"адресат «{to}» обязан быть карточкой провайдера или его прямой моделью — иначе это мёртвый id");
         }
     }
 
@@ -107,6 +123,9 @@ public class GlmCatalogTests
 
         // Чистка каталога 21.11.2026: glm-4.7 убрана и отсюда — прямой REST знает только
         // кураторские id, пинов на 4.7 в сторе нет (см. GlmModelAliasMigration).
+        // 23.11.2026: базовая glm-5.3 снята из карточек провайдера (выбор в пикере), но здесь
+        // она остаётся осознанно: прямой путь знает живой id z.ai, и на него же смотрит
+        // адресат миграции (см. КартаМиграции_ИсточникиУшлиАдресатыЖивые).
         ids.Should().Equal("glm-5.3", "glm-5.3-flash");
     }
 }

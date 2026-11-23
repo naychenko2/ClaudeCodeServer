@@ -74,12 +74,28 @@ public class ModelCatalogService(LlmProviderRegistry providers, IHttpClientFacto
 
     public async Task<IReadOnlyList<ModelInfo>> GetModelsAsync(CancellationToken ct = default)
     {
-        List<ModelInfo> claude;
-        if (IsCacheFresh())
-        {
-            claude = _cached!;
-        }
-        else
+        var result = new List<ModelInfo>(await GetClaudeGroupAsync(ct));
+        foreach (var p in providers.Enabled)
+            await AppendProviderModelsAsync(result, p, ct);
+        AppendDirectSources(result);
+        // Группа Claude скрыта конфигом: в компоузере её быть не должно ни из CLI, ни из Fallback
+        if (!_showClaude) result.RemoveAll(m => m.Provider == "claude");
+        return result;
+    }
+
+    // Родная группа Claude (кэш опроса CLI или Fallback) БЕЗ фильтра ShowClaude — для тех, кому
+    // нужен именно список путей Claude, а не выдача компоузера. ShowClaude — фильтр выдачи
+    // (решение Андрея 23.11.2026: аккаунт Claude не используется, его моделей нет в выборе);
+    // он не про отбор маршрутов: пикер детских путей (ChildRoutesController) обязан отдавать
+    // алиасы семейств и при ShowClaude=false — иначе при настроенном детском ключе пикер пуст,
+    // хотя валидатор и запуск хода такой путь принимают (единая точка отбора — ChildRoute.Evaluate,
+    // она каталог не читает). Тот же кэш и та же цена, что у GetModelsAsync.
+    public Task<IReadOnlyList<ModelInfo>> GetClaudeModelsAsync(CancellationToken ct = default) =>
+        GetClaudeGroupAsync(ct);
+
+    private async Task<IReadOnlyList<ModelInfo>> GetClaudeGroupAsync(CancellationToken ct)
+    {
+        if (!IsCacheFresh())
         {
             await _lock.WaitAsync(ct);
             try
@@ -87,6 +103,9 @@ public class ModelCatalogService(LlmProviderRegistry providers, IHttpClientFacto
                 if (!IsCacheFresh())
                 {
                     List<ModelInfo>? fresh = null;
+                    // Опрос CLI выключен вместе с выдачей (ShowClaude): скрытая группа остаётся
+                    // доступной внутренним потребителям через Fallback — алиасы семейств, ровно
+                    // то, что принимает и боевой запуск (ChildRoute.IsConcreteModel)
                     if (_queryCli && _showClaude)
                     {
                         try { fresh = await QueryCliAsync(providers.EnvKeysToClear, ct); }
@@ -103,18 +122,10 @@ public class ModelCatalogService(LlmProviderRegistry providers, IHttpClientFacto
                     _cached ??= Fallback;
                     _cachedAt = DateTime.UtcNow;
                 }
-                claude = _cached!;
             }
             finally { _lock.Release(); }
         }
-
-        var result = new List<ModelInfo>(claude);
-        foreach (var p in providers.Enabled)
-            await AppendProviderModelsAsync(result, p, ct);
-        AppendDirectSources(result);
-        // Группа Claude скрыта конфигом: в компоузере её быть не должно ни из CLI, ни из Fallback
-        if (!_showClaude) result.RemoveAll(m => m.Provider == "claude");
-        return result;
+        return _cached!;
     }
 
     // Прямые (бесплатные) модели всех OpenAI-совместимых источников: legacy openrouter-direct

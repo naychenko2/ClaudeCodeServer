@@ -14,6 +14,11 @@ namespace ClaudeHomeServer.Tests.Controllers;
 /// боевого запуска (ChildRoute.Resolve). Каталог тестового хоста — Fallback без опроса
 /// CLI ("default" + алиасы семейств): "default" в models не попадает, отсутствие маркеров
 /// "tier:"/"preset:" проверяется прямо по ответу (инвариант).
+/// Хост класса наследует отгружаемый appsettings.json, а в нём с 23.11.2026
+/// ModelCatalog:ShowClaude=false (группа Claude скрыта из компоузера). Пикер детских путей при этом
+/// обязан оставаться полным: скрытие — фильтр выдачи моделей чата, а не отбор маршрута ребёнка
+/// (единая точка — ChildRoute.Evaluate, каталог она не читает). Поэтому тесты класса держат
+/// выдачу именно на ShowClaude=false.
 /// </summary>
 [Trait("Category", "Host")]
 public class ChildRoutesControllerTests : IClassFixture<ChildRoutesControllerTests.Hosts>

@@ -105,8 +105,11 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
     if (!byProvider.has(key)) byProvider.set(key, []);
     byProvider.get(key)!.push(m);
   }
+  // GPT — первым: это основной провайдер владельца, его модели должны стоять выше
+  // остальных. Дальше Claude (если показывается), затем по алфавиту подписи.
+  const groupRank = (k: string) => (k === 'gpt' ? 0 : k === 'claude' ? 1 : 2);
   const providerKeys = [...byProvider.keys()].sort((a, b) =>
-    a === 'claude' ? -1 : b === 'claude' ? 1 : groupLabel(a).localeCompare(groupLabel(b)));
+    groupRank(a) !== groupRank(b) ? groupRank(a) - groupRank(b) : groupLabel(a).localeCompare(groupLabel(b)));
   // Заголовки групп нужны, только когда провайдеров больше одного
   const showHeaders = providerKeys.length > 1;
 
@@ -133,6 +136,8 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
   const groups: ComposerMenuGroup[] = providerKeys.map(pk => ({
     key: pk,
     label: showHeaders ? groupLabel(pk) : undefined,
+    // Группа GPT выделяется цветом — основной провайдер владельца
+    accent: pk === 'gpt',
     // Перенос чата: другой провайдер И разговор уже начат. В группе «Локальные» провайдеров
     // несколько — перенос, если хоть одна её модель у другого провайдера, чем текущий чат.
     note: started && byProvider.get(pk)!.some(m => (m.provider ?? 'claude') !== currentProvider)

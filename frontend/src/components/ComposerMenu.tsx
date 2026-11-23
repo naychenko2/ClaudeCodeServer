@@ -34,6 +34,9 @@ export interface ComposerMenuGroup {
   // Отчеркнуть группу снизу: нужно группе-одиночке вне остальных (пункт «По умолчанию»
   // над провайдерами) — при скрытых заголовках она иначе сливается со следующим списком
   divider?: boolean;
+  // Выделить группу цветом: подложка accentLight, рамка accent, заголовок акцентный.
+  // Нужно, когда один провайдер — основной и должен быть заметнее остальных (GPT в компоузере)
+  accent?: boolean;
   items: ComposerMenuItem[];
 }
 
@@ -151,13 +154,22 @@ export function ComposerMenu({
         }}>
           {!children && header}
           {children ? children(() => setOpen(false)) : groups.map(g => (
-            <div key={g.key} style={g.divider ? {
-              paddingBottom: SP.xs, marginBottom: SP.xs,
-              borderBottom: `1px solid ${C.borderLight}`,
-            } : undefined}>
+            <div key={g.key} style={{
+              ...(g.divider ? {
+                paddingBottom: SP.xs, marginBottom: SP.xs,
+                borderBottom: `1px solid ${C.borderLight}`,
+              } : undefined),
+              // Акцентная группа: заметная подложка и рамка, чтобы основной провайдер
+              // читался первым взглядом
+              ...(g.accent ? {
+                background: C.accentLight, border: `1px solid ${C.accentMuted}`,
+                borderRadius: R.md, padding: 3, marginBottom: SP.xs,
+              } : undefined),
+            }}>
               {g.label && (
                 <div style={{
-                  fontFamily: FONT.sans, fontSize: 11, fontWeight: 700, color: C.textMuted,
+                  fontFamily: FONT.sans, fontSize: 11, fontWeight: 700,
+                  color: g.accent ? C.accent : C.textMuted,
                   textTransform: 'uppercase', letterSpacing: 0.4, padding: '7px 9px 3px',
                 }}>
                   {g.label}

@@ -30,11 +30,13 @@ vi.mock('../lib/api', async (importOriginal) => {
             { value: 'qwen3.8-flash-500k', displayName: 'Flash-Next · окно 512K', provider: 'local-qwen' },
             { value: 'gemma-4-26b-a4b', displayName: 'Gemma 4 26B-A4B · окно 256K', provider: 'local-video-gemma' },
             { value: 'MiniMax-M3.1-Flash[1m]', displayName: 'MiniMax M3.1 Flash', provider: 'minimax' },
+            { value: 'gpt-6.2-sol', displayName: 'Сильная (GPT)', provider: 'gpt' },
           ],
           providers: {
             'local-qwen': { provider: 'local-qwen', ...caps('Локальная Flash-Next (Strata)', true) },
             'local-video-gemma': { provider: 'local-video-gemma', ...caps('Локальная Gemma 4 (Video)', true) },
             minimax: { provider: 'minimax', ...caps('MiniMax', false) },
+            gpt: { provider: 'gpt', ...caps('ChatGPT', false) },
           },
         }),
       },
@@ -61,5 +63,16 @@ describe('ComposerModelPicker: группа «Локальные»', () => {
     renderToStaticMarkup(createElement(ComposerModelPicker, { value: 'qwen3.8-flash-500k', onChange: () => {}, started: true }));
     const local = captured.groups.find(g => g.label === 'Локальные')!;
     expect(local.note).toBe('Перенесёт чат к другой модели — контекст сохранится');
+  });
+});
+
+describe('ComposerModelPicker: GPT первым и с подсветкой', () => {
+  it('группа GPT идёт первой среди провайдеров и помечена accent', async () => {
+    await loadModels();
+    renderToStaticMarkup(createElement(ComposerModelPicker, { value: 'gpt-6.2-sol', onChange: () => {}, started: false }));
+    const providerGroups = captured.groups.filter(g => g.key !== '__default' && g.key !== '__local');
+    expect(providerGroups[0].key).toBe('gpt');
+    expect(providerGroups[0].accent).toBe(true);
+    expect(providerGroups.slice(1).every(g => !g.accent)).toBe(true);
   });
 });

@@ -11,8 +11,12 @@ using ClaudeHomeServer.Services.Knowledge;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Tests.Helpers;
+using ClaudeHomeServer.WebDav;
 using FluentAssertions;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Moq;
 
 namespace ClaudeHomeServer.Tests.Controllers;
@@ -46,6 +50,10 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         // менее доступным, чем его тип (CS0052)
         internal readonly ThrowingBroadcaster BroadcasterStub = new();
 
+        // Г33: хук на границе фиксации детского профиля (HookedUserStore). Взводит и отпускает
+        // только тест гонки отзыва; невзведённый — запись не задерживает.
+        internal readonly FixationHold Fixation = new();
+
         // Знания (К1b): настоящий KnowledgeService с подменённым HTTP — тот же приём, что
         // SessionCoreTestHost.cs:136 и KnowledgeServiceNamespaceTests: проверка привязки идёт по
         // настоящему ListDatasetsAsync (обход пагинации, срезание префикса неймспейса), список
@@ -65,6 +73,16 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         public Hosts() => ExtraServices = services =>
         {
             services.AddSingleton<ISessionBroadcaster>(BroadcasterStub);
+            // Г33: единственный экземпляр стора — наследник с хуком «дошёл до границы
+            // фиксации». Регистрация идёт после боевой (CoreRegistration) и перетирает её;
+            // тот же объект получают адаптер IUserStore, политика и контроллер — второго
+            // стора с другим файлом не появляется. Невзведённый хук — поведение базового.
+            services.AddSingleton<UserStore>(sp => new HookedUserStore(Fixation,
+                sp.GetRequiredService<IConfiguration>(),
+                sp.GetRequiredService<IHostEnvironment>(),
+                sp.GetRequiredService<ILogger<UserStore>>(),
+                sp.GetService<LlmProviderRegistry>(),
+                sp.GetService<NtlmUserFile>()));
             // Хвосты Г26, тест «правка между чтениями»: боевая политика обёрнута; своего
             // ребёнка тест взводит сам (PolicyStub.Arm), невзведённая обёртка — делегация.
             services.AddSingleton<IChildModePolicy>(sp =>
@@ -114,6 +132,68 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
                 Users.GetById(ownerId)!.ChildMode!.Model = "";
             }
             return Inner.For(ownerId);
+        }
+    }
+
+    /// <summary>
+    /// Барьер на ГРАНИЦЕ ФИКСАЦИИ детского профиля (Г33): запрос уже прочитал свой снимок
+    /// (users.GetById в контроллере), но в стор ещё не писал. Тест держит здесь правку, пока
+    /// параллельный отзыв фиксируется первым, — порядок задаёт тест, а не планировщик.
+    /// Отзывные записи (revokeRouteRisk=true) не держатся никогда: отзыв обязан пройти первым.
+    /// Держится только первое попадание: у отзыва и правки свои вызовы.
+    /// </summary>
+    internal sealed class FixationHold
+    {
+        private TaskCompletionSource<bool>? _arrived;
+        private TaskCompletionSource<bool>? _open;
+        private int _remaining;
+
+        internal Task? Arrived => _arrived?.Task;
+
+        internal void Arm()
+        {
+            _arrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _open = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref _remaining, 1);
+        }
+
+        internal void Open() => Volatile.Read(ref _open)?.TrySetResult(true);
+
+        internal void Clear()
+        {
+            _arrived = null;
+            _open = null;
+        }
+
+        internal void WaitIfArmed(bool revokeRouteRisk)
+        {
+            if (revokeRouteRisk) return;
+            var arrived = Volatile.Read(ref _arrived);
+            if (arrived is null) return;
+            if (Interlocked.Decrement(ref _remaining) < 0) return;
+            arrived.TrySetResult(true);
+            Volatile.Read(ref _open)!.Task.GetAwaiter().GetResult();
+        }
+    }
+
+    /// <summary>
+    /// Стор с хуком границы фиксации (Г33): тот же единственный экземпляр, что у остальных
+    /// потребителей, — поведение базового класса, пока хук не взведён.
+    /// </summary>
+    internal sealed class HookedUserStore : UserStore
+    {
+        private readonly FixationHold _fixation;
+
+        public HookedUserStore(FixationHold fixation, IConfiguration config, IHostEnvironment env,
+            ILogger<UserStore> logger, LlmProviderRegistry? providers = null, NtlmUserFile? ntlm = null)
+            : base(config, env, logger, providers, ntlm) => _fixation = fixation;
+
+        public override bool SetChildProfileChecked(string id, ChildProfile? profile, bool resetRules,
+            bool revokeRouteRisk, Func<ChildProfile?, ChildProfileValidator.Reject?>? routeCheck,
+            out ChildProfileValidator.Reject? reject)
+        {
+            _fixation.WaitIfArmed(revokeRouteRisk);
+            return base.SetChildProfileChecked(id, profile, resetRules, revokeRouteRisk, routeCheck, out reject);
         }
     }
 
@@ -1497,6 +1577,14 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
     public async Task Put_ДваОдновременно_ЦелыйПрофильНеСмесь()
     {
         var id = await NewContainerUser("kid-race-put");
+        // Пара согласия записана ЗАРАНЕЕ (Г33): оба одновременных PUT идут телом без флага
+        // («не трогать»), и живое согласие — единственное, что делает их маршрут годным.
+        // Без предзасева один из них (тот, чей снимок прочитан до записи согласия) получал бы
+        // 400 route_risk_unacknowledged — это отдельный тест чистого профиля ниже.
+        (await PutAsync(id, BodyWithProfileConsent(true))).Status.Should().Be(HttpStatusCode.OK);
+        var (at0, by0) = StoredConsent(id);
+        at0.Should().NotBeNull("предзасев: согласие стоит до гонки");
+
         var bodyA = ValidBody();
         var bodyB = new
         {
@@ -1521,6 +1609,8 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         var whole = (stored.Model == "sonnet" && stored.Spaces["lessons"].DailyMinutes == 40)
             || (stored.Model == "haiku" && stored.Spaces["lessons"].DailyMinutes == 10);
         whole.Should().BeTrue("одновременные PUT не перемешивают поля");
+        // Согласие — та же пара, что до гонки: тело без флага живую пару не переставляет.
+        (stored.RouteRiskAcknowledgedAt, stored.RouteRiskAcknowledgedBy).Should().Be((at0, by0));
     }
 
     // --- согласие на риск маршрутов (ADR-041 ред. 4, решение 26): ОДНО на профиль ребёнка,
@@ -1634,6 +1724,81 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         var profile = resp.GetProperty("profile");
         profile.GetProperty("acknowledgeRouteRisk").GetBoolean().Should().BeFalse();
         profile.GetProperty("routeRiskAcknowledgedAt").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task PutProfile_ГонкаОтзываИПравки_ОтказПоЖивомуСогласию()
+    {
+        // Г33 (дефект 32138272): согласие проверяется на границе ФИКСАЦИИ, по живому профилю,
+        // а не по снимку запроса. Барьер — хук стора: правка B уже прочитала свой снимок
+        // (в нём согласие стоит), но в стор ещё не писала; тест в этом окне фиксирует отзыв A
+        // и только потом отпускает B. Мутация «брать согласие из снимка контроллера» — B
+        // проходит 200 и записывает рискованный маршрут без согласия: тест красный.
+        var hold = _hosts.Fixation;
+        var revokeBody = new Dictionary<string, object?>
+        {
+            ["enabled"] = true,
+            ["spaces"] = new Dictionary<string, object>(),
+            ["acknowledgeRouteRisk"] = false,
+        };
+        var editBody = new Dictionary<string, object?>
+        {
+            ["enabled"] = true,
+            ["providerKey"] = KidsKey,
+            ["model"] = "haiku",
+            ["spaces"] = new Dictionary<string, object>(),
+        };
+
+        try
+        {
+            // --- Порядок 1: отзыв зафиксирован первым, правка — после него. ---
+            var id = await EnableChild("kid-consent-revoke-race");
+            (StoredConsent(id).At, StoredConsent(id).By).Should().NotBe((null, null),
+                "до гонки согласие стоит (EnableChild — валидное тело с acknowledgeRouteRisk=true)");
+            var tutorId = _users.GetById(id)!.ChildMode!.TutorPersonaId;
+            var personasBefore = PersonasOf(id).Count;
+
+            hold.Arm();
+            var edit = PutAsync(id, editBody);
+            await hold.Arrived!.WaitAsync(TimeSpan.FromSeconds(30));
+            // B стоит на границе фиксации: снимок прочитан, записи ещё нет. Отзыв проходит первым.
+            (await PutAsync(id, revokeBody)).Status.Should().Be(HttpStatusCode.OK);
+            hold.Open();
+
+            var (editStatus, editBodyResp) = await edit;
+            editStatus.Should().Be(HttpStatusCode.BadRequest,
+                "отзыв зафиксирован первым — B обязан отказать по живому согласию, а не по снимку");
+            CodeOf(editBodyResp).Should().Be("route_risk_unacknowledged");
+
+            var refused = _users.GetById(id)!.ChildMode!;
+            refused.ProviderKey.Should().BeEmpty("отказ B не записал свой маршрут");
+            refused.Model.Should().BeEmpty();
+            (refused.RouteRiskAcknowledgedAt, refused.RouteRiskAcknowledgedBy).Should().Be((null, null),
+                "отзыв A применился: пара снята обоими полями");
+            refused.TutorPersonaId.Should().Be(tutorId, "отказ B не тронул тьютора");
+            PersonasOf(id).Should().HaveCount(personasBefore, "отказ B не начал провижн персон");
+
+            // --- Порядок 2: правка зафиксирована первой, отзыв — после неё. ---
+            hold.Clear();
+            var id2 = await EnableChild("kid-consent-revoke-race-2");
+            hold.Arm();
+            var edit2 = PutAsync(id2, editBody);
+            await hold.Arrived!.WaitAsync(TimeSpan.FromSeconds(30));
+            hold.Open();
+            (await edit2).Status.Should().Be(HttpStatusCode.OK, "на момент фиксации B согласие живо");
+            _users.GetById(id2)!.ChildMode!.Model.Should().Be("haiku", "B записал свой маршрут");
+
+            (await PutAsync(id2, revokeBody)).Status.Should().Be(HttpStatusCode.OK);
+            var revoked = _users.GetById(id2)!.ChildMode!;
+            revoked.Model.Should().BeEmpty("отзыв пришёл телом без маршрута — маршрут пуст");
+            (revoked.RouteRiskAcknowledgedAt, revoked.RouteRiskAcknowledgedBy).Should().Be((null, null),
+                "отзыв снимает пару после успешной правки");
+        }
+        finally
+        {
+            hold.Open();
+            hold.Clear();
+        }
     }
 
     [Fact]

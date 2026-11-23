@@ -355,12 +355,18 @@ public class UsersController(UserStore users, SessionManager sessions,
         // Целый новый профиль, мутация — под локом стора: RulesAgreedAt/RulesSummary стор
         // возьмёт из живого профиля, а не из нашего снимка (иначе затёрся бы параллельный
         // agree ребёнка), и два одновременных PUT дают один целый профиль, не смесь полей.
-        // Согласие на риск маршрутов (ADR-041 ред. 4, решение 26) — ОДНО на профиль: здесь только
-        // сигнал «админ отзывает» (acknowledgeRouteRisk=false в теле профиля), решение по живому
-        // профилю — под замком стора (UserStore.SetChildProfile). Флаг в теле предмета больше не
-        // читается: согласия предмета нет, его прежние поля — история.
-        users.SetChildProfile(id, ToChildProfile(req, callerId ?? "", DateTime.UtcNow),
-            resetRules: req.ResetRules == true, revokeRouteRisk: req.AcknowledgeRouteRisk == false);
+        // Проверка согласия на риск маршрутов (ADR-041 ред. 4, решение 26) — на ГРАНИЦЕ ФИКСАЦИИ
+        // (Г33, дефект 32138272): ChildProfileValidator.CheckRoute под тем же локом по ЖИВОМУ
+        // профилю. Снимок user.ChildMode выше фиксацию не авторизует: отзыв, зафиксированный
+        // параллельным PUT первым, отказывает 400 route_risk_unacknowledged — до провижна,
+        // догона, синка и записи. Приказ тела (acknowledgeRouteRisk=true/false) учитывается
+        // тем же трёхзначным правилом; отзыв по-прежнему передан revokeRouteRisk.
+        users.SetChildProfileChecked(id, ToChildProfile(req, callerId ?? "", DateTime.UtcNow),
+            resetRules: req.ResetRules == true, revokeRouteRisk: req.AcknowledgeRouteRisk == false,
+            routeCheck: live => ChildProfileValidator.CheckRoute(req, live, subscriptionPool, llmProviders),
+            out var routeReject);
+        if (routeReject is not null)
+            return BadRequest(new { code = routeReject.Code, message = routeReject.Message });
 
         // Тьютор провится после записи: EnsureAsync закрепляет id в существующем профиле
         // (SetChildTutorPersona) и идемпотентен — повторное включение возвращает живого тьютора.

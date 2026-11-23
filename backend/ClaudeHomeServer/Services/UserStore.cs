@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.ChildMode;
 using ClaudeHomeServer.Services.Git;
 using Microsoft.AspNetCore.Identity;
 
@@ -658,11 +659,28 @@ public class UserStore : IForgejoAccountStore, IUserStore
     /// флагом её не переставляет.
     /// </summary>
     public bool SetChildProfile(string id, ChildProfile? profile, bool resetRules, bool revokeRouteRisk = false)
+        => SetChildProfileChecked(id, profile, resetRules, revokeRouteRisk, routeCheck: null, out _);
+
+    /// <summary>
+    /// То же, что <see cref="SetChildProfile"/>, плюс проверка на ГРАНИЦЕ ФИКСАЦИИ (Г33, дефект
+    /// 32138272): routeCheck вызывается под этим же локом и получает ЖИВОЙ профиль (только чтение) —
+    /// снимок, прочитанный вызывающим до записи, фиксацию не авторизует. Отказ (не null) отменяет
+    /// запись целиком: Save не зовётся, профиль остаётся прежним, побочных эффектов нет.
+    /// Синхронный и без await — замок стора не держится через асинхронное ожидание.
+    /// virtual — шов подмены в тестах (тот же приём, что у EnableChildModeIfAbsentOrDisabled).
+    /// </summary>
+    public virtual bool SetChildProfileChecked(string id, ChildProfile? profile, bool resetRules,
+        bool revokeRouteRisk, Func<ChildProfile?, ChildProfileValidator.Reject?>? routeCheck,
+        out ChildProfileValidator.Reject? reject)
     {
         lock (_lock)
         {
+            reject = null;
             var user = _users.FirstOrDefault(u => u.Id == id);
             if (user is null) return false;
+            // Решение по живому согласию — до любой мутации профиля: отказ не оставляет
+            // ни половины записи, ни начатого провижна у вызывающего.
+            if (routeCheck is not null && (reject = routeCheck(user.ChildMode)) is not null) return false;
             if (profile is not null)
             {
                 if (user.ChildMode is { } live)

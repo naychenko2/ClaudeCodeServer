@@ -34,26 +34,19 @@ public static class ChildProfileValidator
         if (user.ExecutionEnvironment != ExecutionEnvironments.Container)
             return new("not_container", "Детский режим включается только пользователям со средой исполнения container.");
 
-        // Согласие на риск маршрутов — одно на профиль ребёнка (ADR-041 ред. 4, решение 26):
-        // трёхзначный acknowledgeRouteRisk в теле — true «поставить», отсутствие поля «не трогать»,
-        // false «отзывать». Здесь, до записи, действительным считается живое согласие профиля, только
-        // если тело его прямо не отзывает: решение о самой паре (момент и автор) — под замком стора
-        // (UserStore.SetChildProfile), здесь только то, чем проверять маршруты этого тела.
-        var consent = req.AcknowledgeRouteRisk switch
-        {
-            true => true,
-            false => false,
-            _ => user.ChildMode?.RouteRiskAcknowledgedAt is not null,
-        };
-
         // Маршрут профиля — тот, что несёт чат правил (тот же ChildRoute.Evaluate, что на запуске).
         // Профиль без маршрутов («не настроен») допустим: пустые providerKey и model не резолвятся
         // ни в какую запись, а нечитаемый профиль уже закрыт политикой (ChildModePolicy.IsValid →
         // DenyAll, уроки и чат правил не стартуют). Отказывать при включении — значило бы запрещать
         // настройку по частям: админ не смог бы сохранить лимиты, ещё не выбрав поставщика.
+        // Согласие здесь не берётся из снимка user.ChildMode (Г33, дефект 32138272): снимок,
+        // прочитанный до записи, не авторизует фиксацию — параллельный отзыв между чтением и
+        // записью пропустил бы рискованный маршрут. Этот проход отвечает за форму маршрута и за
+        // отзыв самим телом (false); решение по ЖИВОМУ согласию — за операцией записи
+        // (CheckRoute под локом стора, тот же Evaluate и те же коды).
         if (!string.IsNullOrWhiteSpace(req.ProviderKey) || !string.IsNullOrWhiteSpace(req.Model))
         {
-            if (RouteReject(ChildRoute.Evaluate(req.ProviderKey, req.Model, consent, pool, providers),
+            if (RouteReject(ChildRoute.Evaluate(req.ProviderKey, req.Model, req.AcknowledgeRouteRisk != false, pool, providers),
                     "профиля", req.ProviderKey) is { } profileRoute)
                 return profileRoute;
         }
@@ -78,6 +71,32 @@ public static class ChildProfileValidator
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Решение по маршруту профиля на ГРАНИЦЕ ФИКСАЦИИ записи (Г33, дефект 32138272): та же
+    /// ChildRoute.Evaluate и те же коды отказа, что у <see cref="Validate"/>, но согласие — по
+    /// ЖИВОМУ профилю, а не по снимку запроса. Вызывается из операции записи стора под его локом
+    /// (UserStore.SetChildProfileChecked): снимок, прочитанный до записи, фиксацию не авторизует —
+    /// параллельный отзыв, зафиксированный первым, отказывает рискованному маршруту.
+    /// Трёхзначный acknowledgeRouteRisk тела: true — «поставить» (согласие будет), false —
+    /// «отозвать» (его не будет), поле не передано — решение по живому профилю.
+    /// live только читается: мутировать его под локом стора вызывающему нельзя.
+    /// </summary>
+    public static Reject? CheckRoute(ChildProfileDto req, ChildProfile? live, ClaudeSubscriptionPool pool,
+        LlmProviderRegistry providers)
+    {
+        if (string.IsNullOrWhiteSpace(req.ProviderKey) && string.IsNullOrWhiteSpace(req.Model))
+            return null;
+
+        var consent = req.AcknowledgeRouteRisk switch
+        {
+            true => true,
+            false => false,
+            _ => live?.RouteRiskAcknowledgedAt is not null,
+        };
+        return RouteReject(ChildRoute.Evaluate(req.ProviderKey, req.Model, consent, pool, providers),
+            "профиля", req.ProviderKey);
     }
 
     /// <summary>

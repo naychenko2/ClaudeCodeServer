@@ -34,6 +34,10 @@
 //    pending-канал, что у взрослого: названный урок из списка открывается и виден в
 //    списке открытым, сохранённый не показан никогда; чужой/несуществующий чат —
 //    детское пустое состояние центра и детский текст отказа, не взрослый.
+// 11) Г21 (дефект 8b747dfe): «Отмена» окна правил закрывает его на весь вход: тики статуса
+//    той же фазы не поднимают ни окна, ни нового POST rules/start.
+// 12) Г21 (дефект 188ec9ad): оверлей состояния ребёнка не накрывает меню аватара — слой
+//    его обёртки выше слоя оверлея на 1280, 768 и 360.
 // Открытый урок при входе — сохранённое состояние проекта (ws:<id>), когда адрес его не
 // называет: начальный читатель канала у ребёнка общий с взрослым (Х-W4-80) — адрес с
 // другим чатом гасит сохранённый до разрешения.
@@ -381,13 +385,21 @@ async function mountChild(over: { childSurface?: ChildSurface | null; status?: C
   // Созданный «Новым уроком» идёт через pending-канал страницы (п.8): его разрешение —
   // список чатов своего предмета, [ChildAllowed] (e7021183e)
   store.set('ws:' + p.id, JSON.stringify({ activeSession: session, openFile: null, leftTab: 'sessions' }));
-  const { root, container } = mount(createElement(WorkspacePage, {
+  const props = {
     project: p, onGoToProjects: () => {}, onSwitchHub: () => {}, auth, onLogout: () => {},
     onOpenSubjectProject: () => {},
     childSurface: 'childSurface' in over ? over.childSurface : surface,
-  } as any));
+  } as any;
+  const { root, container } = mount(createElement(WorkspacePage, props));
   await act(async () => { vi.advanceTimersByTime(300); }); // детские загрузки отработали
-  return { root, container: container as unknown as NodeLike };
+  // Тик статуса: новый снимок той же фазы + новый рендер. Элемент каждый раз новый:
+  // с тем же элементом React видит oldProps === newProps и выходит через bailout —
+  // дети (и мостик статуса) не переисполняются, и тика в тесте не было бы вовсе.
+  const tick = (next: ChildStatus | null) => {
+    kid.status = next;
+    act(() => { root.render(createElement(WorkspacePage, props)); });
+  };
+  return { root, container: container as unknown as NodeLike, tick };
 }
 
 describe('WorkspacePage: детская поверхность (Ф1f)', () => {
@@ -531,6 +543,53 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
       await act(async () => { vi.advanceTimersByTime(100); });
       expect(kid.rulesStartCalls, 'повтор по кнопке не отправил запрос').toBe(2);
     } finally { root.unmount(); }
+  });
+
+  // Г21 (дефект 8b747dfe): «Отмена» окна правил была незакрываемой: закрытое без согласия
+  // окно поднималось со следующим тиком статуса (прежний смысл ворота), и POST rules/start
+  // уходил на каждый тик (замерено 9 за ~30 с). Сторож: «Отмена» закрывает окно, тики той
+  // же фазы не поднимают ни окна, ни запроса. Мутация «убрать rulesDeclined из условия
+  // эффекта» красит кейс: тик поднимает окно и второй POST.
+  it('отмена окна правил: окно закрыто, тики статуса не поднимают новый start', async () => {
+    const { root, tick } = await mountChild({ status: statusRules });
+    try {
+      expect(kid.rulesStartCalls, 'чат правил не запрошен (rules/start)').toBe(1);
+      expect(docText().join(' ').includes('Кто такой помощник'), 'окна правил нет').toBe(true);
+      const cancel = clickByLabel((globalThis as any).document.body, 'Отмена');
+      expect(cancel, 'кнопки «Отмена» нет').not.toBeNull();
+      act(() => { cancel(); });
+      expect(docText().join(' ').includes('Кто такой помощник'), 'окно не закрылось по «Отмене»').toBe(false);
+      // Три тика той же фазы rules_pending: ни нового окна, ни нового запроса
+      for (let i = 0; i < 3; i += 1) {
+        tick({ ...statusRules });
+        await act(async () => { vi.advanceTimersByTime(100); });
+      }
+      expect(kid.rulesStartCalls, 'тики статуса подняли новый rules/start').toBe(1);
+      expect(docText().join(' ').includes('Кто такой помощник'), 'окно вернулось после тиков').toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Г21 (дефект 188ec9ad): оверлей состояния ребёнка (отказ ворота / «время вышло») накрывал
+  // карточку меню аватара: карточка открывается из шапки ВНИЗ — в тело экрана, то есть в
+  // зону оверлея, — а стояла на слое Menu (Z.dropdown=50). Пункт «Выйти» был некликабелен
+  // на 1280 и 768. Сторож — порядок слоёв на всех ширинах: обёртка кнопки и карточки меню
+  // выше оверлея; сам оверлей остаётся в DOM и блокирует центр (п.4). Мутация «снять
+  // zIndex с обёртки меню» красит кейс: слой падает до auto (0).
+  it('оверлей состояния не накрывает меню аватара: его слой выше на 1280, 768 и 360', async () => {
+    for (const width of [1280, 768, 360]) {
+      kid.rulesStartFail = true; // оверлей отказа ворота — он же CHILD_OVERLAY_Z
+      const { root, container } = await mountChild({ status: statusRules, width });
+      try {
+        const overlay = findNodeByAttr(container as any, 'data-testid', 'child-rules-error');
+        expect(overlay, `на ${width} оверлея отказа нет в DOM`).not.toBeNull();
+        const menuBtn = findNodeByAttr(container as any, 'aria-label', 'Меню');
+        expect(menuBtn, `на ${width} кнопки «Меню» нет`).not.toBeNull();
+        const holder = (menuBtn as any).parentNode; // обёртка кнопки и карточки меню
+        const zMenu = Number(holder?.style?.zIndex ?? 0);
+        const zOverlay = Number((overlay as any).style?.zIndex ?? 0);
+        expect(zMenu, `меню аватара (${zMenu}) не выше оверлея состояния (${zOverlay}) на ${width}`).toBeGreaterThan(zOverlay);
+      } finally { root.unmount(); kid.rulesStartFail = false; }
+    }
   });
 
   // Доработка ревью 1f80483c, п.2 (major): ProjectIntroCard и OwnerSettingsNotice

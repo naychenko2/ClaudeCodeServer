@@ -373,6 +373,17 @@ const CHILD_SPACE = 'lessons';
 // Ширина панели «Как мы учимся» — та же спека, что у прежней оболочки (PANEL_W макета): 300
 const HINTS_PANEL_W = 300;
 
+// Слои детской раскладки — один источник порядка (Г21, дефект 188ec9ad). Оверлеи состояний
+// ребёнка («время вышло», отказ ворота) и панель подсказок держали 800/801 литералами в
+// пяти местах; меню аватара — единственный выход ребёнка с экрана — стояло на слое карточки
+// Menu (Z.dropdown+1 = 51) и под оверлеем было неклибельно: карточка открывается из шапки
+// ВНИЗ, в тело экрана, то есть в зону оверлея. Порядок держится так: оверлей состояния
+// (блокирует центр) < панель подсказок < карточка меню аватара; модалки (Z.modal = 1000)
+// по-прежнему выше всех трёх.
+const CHILD_OVERLAY_Z = 800;
+const CHILD_HINTS_Z = 801;
+const CHILD_MENU_Z = 802;
+
 // Детский опрос времени (Ф1f): useChildStatus монтируется только ребёнку — взрослому этот
 // опрос был бы пустым 403-запросом. Мостик не рисует ничего: он поднимает снимок владельца
 // экрана, а экран сам решает по нему — плашка, заставка «время вышло», ворота правил.
@@ -426,6 +437,15 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   // Согласие снимает rules_pending сразу, не дожидаясь следующего опроса статуса (как в прежней оболочке)
   const [agreedLocal, setAgreedLocal] = useState(false);
   const [rulesBrief, setRulesBrief] = useState<ChildRulesBrief | null>(null);
+  // Г21 (дефект 8b747dfe): «Отмена» окна правил — отказ ребёнка на весь вход в экран.
+  // Прежде закрытое без согласия окно поднималось со следующим тиком статуса (прежний
+  // смысл ворота): окно было незакрываемым, а POST rules/start уходил на каждый тик
+  // (замерено 9 за ~30 с). Снимается отказ только новым входом на экран: смена статуса
+  // его не снимает.
+  const [rulesDeclined, setRulesDeclined] = useState(false);
+  // Номер запроса ворота: ответ ушедшего start не должен открыть окно после отказа или
+  // согласия (тот же приём, что reqRef в ChildRulesOnboarding).
+  const rulesReqRef = useRef(0);
   // Доработка ревью 1f80483c: rulesStarting — флаг «запрос в полёте», эффект его читает,
   // но на него не подписан (ни в deps). Раньше флаг стоял в зависимостях и снимался в
   // .finally(): отказ → флаг снят → эффект прогнан заново → новый POST, по кругу (офлайн —
@@ -466,9 +486,13 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
   const requestRulesStart = useCallback(() => {
     const st = childSnap?.status;
     if (!st) return;
+    // Номер запроса: отказ/согласие снимают его одним инкрементом — поздний ответ
+    // ушедшего start не откроет окно и не поднимет «отказ» после них.
+    const id = (rulesReqRef.current += 1);
     setRulesStarting(true);
     childApi.rulesStart()
       .then(r => {
+        if (rulesReqRef.current !== id) return;
         setRulesBrief({
           childName: displayNameOf(auth),
           dailyMinutes: st.dailyMinutes,
@@ -479,22 +503,24 @@ export function WorkspacePage({ project, onProjectUpdated, onGoToProjects, onSwi
         });
         setRulesStartFailed(false);
       })
-      .catch(() => setRulesStartFailed(true))
-      .finally(() => setRulesStarting(false));
+      .catch(() => { if (rulesReqRef.current === id) setRulesStartFailed(true); })
+      .finally(() => { if (rulesReqRef.current === id) setRulesStarting(false); });
   }, [childSnap?.status, auth]);
 
   // Ворота правил до первого входа (решение 84): rules_pending — открыть чат правил
   // (POST rules/start, идемпотентный) и показать ChildRulesOnboarding вместо работы
-  // с уроком. Закрытые без согласия ворота открываются снова со следующим тиком статуса.
-  // Доработка ревью 1f80483c: rulesStarting убрана из зависимостей — она флаг, а не сигнал:
-  // снятый в .finally() отказ перечуровивал эффект и шлёл новый POST без конца. После отказа
-  // эффект не перезапускается сам: следующая попытка — со следующим тиком статуса или
-  // немедленно по кнопке спокойного текста child-rules-error.
+  // с уроком. Доработка ревью 1f80483c: rulesStarting убрана из зависимостей — она флаг,
+  // а не сигнал: снятый в .finally() отказ перечуровивал эффект и шлёл новый POST без
+  // конца. После отказа эффект не перезапускается сам: следующая попытка — со следующим
+  // тиком статуса или немедленно по кнопке спокойного текста child-rules-error.
+  // Г21 (дефект 8b747dfe): «Отмена» окна (rulesDeclined) гасит авто-старт до конца входа
+  // в экран. Прежний смысл «закрытые без согласия ворота открываются со следующим тиком»
+  // делал окно незакрываемым: на каждый тик — новый POST (замерено 9 за ~30 с).
   useEffect(() => {
-    if (!childRulesGate || rulesBrief || rulesStarting) return;
+    if (!childRulesGate || rulesBrief || rulesStarting || rulesDeclined) return;
     if (!childSnap?.status) return;
     requestRulesStart();
-  }, [childRulesGate, rulesBrief, requestRulesStart]);
+  }, [childRulesGate, rulesBrief, rulesDeclined, requestRulesStart]);
 
   // Живой предмет открытого проекта-предмета: ключ — маркер проекта, список — живая
   // проекция профиля. До ответа списка — null: шапка и плашка предмета живут без него
@@ -2824,7 +2850,9 @@ const windowWidth = useWindowWidth();
               </div>
             )}
             {isChildScreen && (
-              <div ref={projectChildMenuRef} style={{ position: 'relative', flexShrink: 0 }}>
+              // Слой выше оверлеев состояния (CHILD_MENU_Z): карточка «Выйти» остаётся
+              // кликабельной при открытом оверлее (дефект 188ec9ad)
+              <div ref={projectChildMenuRef} style={{ position: 'relative', flexShrink: 0, zIndex: CHILD_MENU_Z }}>
                 {/* Тач-цель 40px (L5 аудита 21.11, макет kids-project-screen.html:345-348):
                     IconButton по умолчанию md=32 — ребёнку мало. */}
                 <IconButton size="lg" ariaLabel="Меню" onClick={() => setChildMenuOpen(v => !v)}>
@@ -2950,14 +2978,14 @@ const windowWidth = useWindowWidth();
           {/* Ребёнку «время вышло» (слот центра прежней оболочки): заставка на всю контентную
               зону — ни чата, ни поля ввода под ней быть не должно */}
           {isChildScreen && childTimeUp && childEff && (
-            <div data-testid="child-timeup-overlay" style={{ position: 'absolute', inset: 0, zIndex: 800, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
+            <div data-testid="child-timeup-overlay" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
               <ChildTimeUpScreen status={childEff} minutesToday={childEff.minutesToday} />
             </div>
           )}
           {/* Отказ ворота правил (доработка ревью 1f80483c): тот же слот — под закрытыми
               воротами работы с уроком нет, и отказ не должен быть тишиной */}
           {isChildScreen && childRulesGate && rulesStartFailed && (
-            <div data-testid="child-rules-error" style={{ position: 'absolute', inset: 0, zIndex: 800, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
+            <div data-testid="child-rules-error" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
               <ChildRulesError busy={rulesStarting} onRetry={requestRulesStart} />
             </div>
           )}
@@ -3029,8 +3057,8 @@ const windowWidth = useWindowWidth();
             open
             mode="agree"
             rules={rulesBrief}
-            onAgreed={() => { setAgreedLocal(true); setRulesBrief(null); }}
-            onClose={() => setRulesBrief(null)}
+            onAgreed={() => { rulesReqRef.current += 1; setAgreedLocal(true); setRulesBrief(null); }}
+            onClose={() => { rulesReqRef.current += 1; setRulesDeclined(true); setRulesBrief(null); }}
           />
         )}
       </PageCanvas>
@@ -3052,7 +3080,9 @@ const windowWidth = useWindowWidth();
               Как мы учимся
             </Button>
           )}
-          <div style={{ position: 'relative', flexShrink: 0 }}>
+          {/* Слой выше оверлеев состояния (CHILD_MENU_Z): карточка «Выйти» остаётся
+              кликабельной при открытом оверлее (дефект 188ec9ad) */}
+          <div style={{ position: 'relative', flexShrink: 0, zIndex: CHILD_MENU_Z }}>
             {/* Тач-цель 40px и здесь (L5 аудита 21.11 → Г11, дефект 034360be): раньше
                 size='lg' был только в мобильной «Меню» (выше), на 768/1280 кнопка
                 оставалась md=32 — та же ошибка в десктопной/планшетной ветке */}
@@ -3238,7 +3268,7 @@ const windowWidth = useWindowWidth();
         {/* Ребёнку «время вышло» (слот центра прежней оболочки): заставка на всё тело экрана —
             ни чата, ни панелей под ней быть не должно; рельсы остаются в DOM под заставкой */}
         {isChildScreen && childTimeUp && childEff && (
-          <div data-testid="child-timeup-overlay" style={{ position: 'absolute', inset: 0, zIndex: 800, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
+          <div data-testid="child-timeup-overlay" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
             <div style={{ flex: 1, minWidth: 0, display: 'flex' }}>
               <ChildTimeUpScreen status={childEff} minutesToday={childEff.minutesToday} />
             </div>
@@ -3247,7 +3277,7 @@ const windowWidth = useWindowWidth();
         {/* Отказ ворота правил (доработка ревью 1f80483c): тот же слот, что у «время вышло» —
             под закрытыми воротами работы с уроком нет, и отказ не должен быть тишиной */}
         {isChildScreen && childRulesGate && rulesStartFailed && (
-          <div data-testid="child-rules-error" style={{ position: 'absolute', inset: 0, zIndex: 800, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
+          <div data-testid="child-rules-error" style={{ position: 'absolute', inset: 0, zIndex: CHILD_OVERLAY_Z, display: 'flex', overflowY: 'auto', background: C.bgMain }}>
             <div style={{ flex: 1, minWidth: 0, display: 'flex' }}>
               <ChildRulesError busy={rulesStarting} onRetry={requestRulesStart} />
             </div>
@@ -3256,7 +3286,7 @@ const windowWidth = useWindowWidth();
         {/* «Как мы учимся» (прежний оверейл-панель оболочки, та же ширина 300): лесенка
             подсказок и «Мне неприятно». На планшете и телефоне — та же панель шторкой Modal */}
         {isChildScreen && childPanelOpen && activeSession && !isTablet && !childTimeUp && (
-          <div style={{ position: 'absolute', top: 0, right: 0, bottom: 0, width: HINTS_PANEL_W, zIndex: 801 }}>
+          <div style={{ position: 'absolute', top: 0, right: 0, bottom: 0, width: HINTS_PANEL_W, zIndex: CHILD_HINTS_Z }}>
             <Island style={{ height: '100%', boxShadow: SHADOW.peek }}>
               <IslandHeader title="Как мы учимся" icon={<Lightbulb size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />} />
               <div style={{ overflowY: 'auto' }}>
@@ -3292,8 +3322,8 @@ const windowWidth = useWindowWidth();
           open
           mode="agree"
           rules={rulesBrief}
-          onAgreed={() => { setAgreedLocal(true); setRulesBrief(null); }}
-          onClose={() => setRulesBrief(null)}
+          onAgreed={() => { rulesReqRef.current += 1; setAgreedLocal(true); setRulesBrief(null); }}
+          onClose={() => { rulesReqRef.current += 1; setRulesDeclined(true); setRulesBrief(null); }}
         />
       )}
     </PageCanvas>

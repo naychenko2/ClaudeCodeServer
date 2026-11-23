@@ -21,14 +21,22 @@ public class ModelCatalogService(LlmProviderRegistry providers, IHttpClientFacto
     // задержки (каждый провайдер × таймаут 10 с при недоступности). Без опроса — только
     // модели из конфига LlmProviders.
     private readonly bool _queryProviderApis = config.GetValue("ModelCatalog:QueryProviderApis", true);
+    // Показывать ли родные модели Claude в каталоге (компоузер). false — убрать группу Claude
+    // из выбора моделей целиком: и ответ CLI, и жёсткий Fallback (opus/fable/sonnet/haiku).
+    // Нужно, когда аккаунт Claude не используется, а CLI на хосте при этом авторизован —
+    // иначе его модели висят в списке (решение Андрея 23.11.2026). Ходы с уже сохранённой
+    // claude-моделью это не ломает: фильтр только на выдачу каталога.
+    private readonly bool _showClaude = config.GetValue("ModelCatalog:ShowClaude", true);
 
     // IsCurated=false — модель обнаружена опросом API провайдера, без ручной карточки
     // (нет описания/цен); UI может свернуть такие в «другие модели».
     // ResolvedVersion — у Claude: во что CLI сейчас резолвит семейство («Opus 5.5»), только
     // для подписи; в Value версии нет никогда (храним семейство). null — CLI не сказал.
+    // SupportsImages — зрение модели, если оно задано записью каталога поверх провайдера
+    // (null — как у провайдера); фронт накладывает его на возможности провайдера.
     public record ModelInfo(string Value, string DisplayName, string? Description,
         string Provider = "claude", int? ContextWindow = null, bool IsCurated = true,
-        string? ResolvedVersion = null);
+        string? ResolvedVersion = null, bool? SupportsImages = null);
 
     private static readonly TimeSpan CacheTtl = TimeSpan.FromHours(6);
     private static readonly TimeSpan RetryTtl = TimeSpan.FromMinutes(5);
@@ -79,7 +87,7 @@ public class ModelCatalogService(LlmProviderRegistry providers, IHttpClientFacto
                 if (!IsCacheFresh())
                 {
                     List<ModelInfo>? fresh = null;
-                    if (_queryCli)
+                    if (_queryCli && _showClaude)
                     {
                         try { fresh = await QueryCliAsync(providers.EnvKeysToClear, ct); }
                         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -104,6 +112,8 @@ public class ModelCatalogService(LlmProviderRegistry providers, IHttpClientFacto
         foreach (var p in providers.Enabled)
             await AppendProviderModelsAsync(result, p, ct);
         AppendDirectSources(result);
+        // Группа Claude скрыта конфигом: в компоузере её быть не должно ни из CLI, ни из Fallback
+        if (!_showClaude) result.RemoveAll(m => m.Provider == "claude");
         return result;
     }
 
@@ -151,7 +161,8 @@ public class ModelCatalogService(LlmProviderRegistry providers, IHttpClientFacto
     private async Task AppendProviderModelsAsync(List<ModelInfo> result, LlmProviderConfig p, CancellationToken ct)
     {
         result.AddRange(p.Models.Select(m =>
-            new ModelInfo(m.Id, m.DisplayName, m.Description, p.Key, m.ContextWindow)));
+            new ModelInfo(m.Id, m.DisplayName, m.Description, p.Key, m.ContextWindow,
+                SupportsImages: m.SupportsImages)));
 
         if (!p.QueryModelsApi || string.IsNullOrWhiteSpace(p.ApiBaseUrl) || !_queryProviderApis) return;
 

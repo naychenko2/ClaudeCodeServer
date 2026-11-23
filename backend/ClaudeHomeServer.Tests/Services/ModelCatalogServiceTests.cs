@@ -66,6 +66,22 @@ public class ModelCatalogServiceTests
         Assert.Contains("direct:auto:fast", byProvider["freellmapi-direct"].Select(m => m.Value));
     }
 
+    // ShowClaude=false — группа Claude не попадает в каталог ни из Fallback (CLI в тестах
+    // выключен), ни из провайдера; остальные модели на месте. Мутация «убрать RemoveAll» → краснеет.
+    [Fact]
+    public async Task ShowClaudeFalse_ClaudeModelsHidden()
+    {
+        var cfg = WithProviders(new());
+        cfg["LlmProviders:openrouter:Models:0:Id"] = "test-model";
+        cfg["LlmProviders:openrouter:Models:0:DisplayName"] = "Test Model";
+        cfg["ModelCatalog:ShowClaude"] = "false";
+
+        var models = await Build(cfg).GetModelsAsync();
+
+        Assert.DoesNotContain(models, m => m.Provider == "claude");
+        Assert.Contains(models, m => m.Provider == "openrouter");
+    }
+
     [Fact]
     public async Task DisabledSource_DirectModelsSkipped()
     {
@@ -103,7 +119,7 @@ public class ModelCatalogServiceTests
         var providers = new LlmProviderRegistry(config);
         var service = new ModelCatalogService(providers, new NullHttpFactory(), config);
 
-        service.CostTierOf(providers.GetByKey("glm")!).Should().Be("cheap", "облачный сторонний → дёшево");
+        service.CostTierOf(providers.GetByKey("glm")!).Should().Be("expensive", "кодинг-план z.ai → дорого, как подписка");
         service.CostTierOf(providers.GetByKey("local-qwen")!).Should().Be("free", "локальный движок → бесплатно");
         service.CostTierOf(new LlmProviderConfig { Key = "claude" }).Should().Be("expensive", "claude → дорого");
         service.CostTierOf(new LlmProviderConfig { Key = "sub-plus" }).Should().Be("expensive",

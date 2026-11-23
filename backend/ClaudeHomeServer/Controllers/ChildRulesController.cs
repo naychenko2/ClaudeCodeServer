@@ -46,6 +46,9 @@ namespace ClaudeHomeServer.Controllers;
 // Причина отказа первого входа — только эти три точки: ChildLimitsCalculator (окно/лимит/бюджет),
 // ChildRoute (маршрут профиля, И2″) и сверка LaunchMismatch у гейта. Пул и реестр — вход только
 // для ChildRoute.Evaluate: та же чистая функция, что у валидатора профиля и у сверки запуска.
+// Реестр опционален (тот же приём, что у ChildModeGate): без него Evaluate — fail-closed
+// (ChildRoute.cs:133: «providers == null — отказ»), т.е. 409 route_unavailable с причиной в
+// журнале, а не 500 на неконструируемом контроллере.
 // Атрибута SubsystemUsage здесь нет: ручка детская (ядро), а не обращение к вертикали llm —
 // приписал бы все эндпоинты онбординга вертикали (тот же порядок, что у ChildChatsController).
 public class ChildRulesController(
@@ -55,8 +58,8 @@ public class ChildRulesController(
     UserStore users,
     SessionManager sessions,
     ClaudeSubscriptionPool? pool,
-    LlmProviderRegistry providers,
-    ILogger<ChildRulesController> logger) : ControllerBase
+    ILogger<ChildRulesController> logger,
+    LlmProviderRegistry? providers = null) : ControllerBase
 {
     private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
 
@@ -101,7 +104,7 @@ public class ChildRulesController(
                 // Профиль под локом живой и читаемый: всё дальше — только по нему
                 // (отказ первого входа, закрепление чата, kickoff тьютора).
                 profile = live;
-                earlyReturn = FirstEntryRefusal(fresh, live);
+                earlyReturn = FirstEntryRefusal(live);
                 if (earlyReturn is null)
                 {
                     // Резюм: живой незавершённый чат онбординга возвращается как есть
@@ -126,11 +129,14 @@ public class ChildRulesController(
                     else if (childGate.LaunchMismatch(UserId, chat) is { } mismatch)
                     {
                         // Существующий чат не сверяется с живым маршрутом (полями профиля): резюм
-                        // вернул бы чат, который не сможет ходить. Внутренняя причина сверки — в
-                        // журнале; ребёнку — тот же текст отказа маршрута, что на ходу (по опекунам).
+                        // вернул бы чат, который не сможет ходить. Внутренняя причина сверки —
+                        // в журнале; ребёнку — текст без обещания уведомления: эта точка события
+                        // child/route-refusal не публикует (единственная публикация —
+                        // ChildModeGate.LogRefusal), обещания здесь не будет никогда — тот же
+                        // выбор, что у TurnRefusalFor для чата правил (ChildModeGate.cs:121-123).
                         logger.LogWarning("Детский режим: чат онбординга правил не сверяется с живым маршрутом (owner {Owner}, chat {Chat}): {Reason}",
                             UserId, chat.Id, mismatch);
-                        earlyReturn = ChildError(409, "chat_mismatch", ChildRoute.RefusedTextFor(fresh));
+                        earlyReturn = ChildError(409, "chat_mismatch", ChildRoute.RefusedTextNoGuardians);
                     }
                 }
             }
@@ -151,17 +157,25 @@ public class ChildRulesController(
     // Отказы первого входа по живому профилю (Г23): null — чат можно открывать. Порядок —
     // контрактный: rules_already_agreed → route_unavailable → <состояние И3>. Каждый называет
     // причину, а не общий 503: 503 остаётся только за нечитаемым профилем и за сбоем расчёта.
-    private IActionResult? FirstEntryRefusal(ChildPolicySnapshot snapshot, ChildProfile profile)
+    private IActionResult? FirstEntryRefusal(ChildProfile profile)
     {
         if (profile.RulesAgreedAt is not null)
             return ChildError(409, "rules_already_agreed", "Правила уже согласованы — уроки открыты.");
 
         // Маршрут профиля (И2″) — то, чем этот чат будет открыт: не резолвится — открыть нечем.
-        // Согласие на риск — поле живого профиля (решение 26), его читает вызывающий; текст —
-        // общий для точек отказа маршрута (по опекунам профиля).
-        if (!ChildRoute.Evaluate(profile.ProviderKey, profile.Model,
-                profile.RouteRiskAcknowledgedAt is not null, pool, providers).Accepted)
-            return ChildError(409, "route_unavailable", ChildRoute.RefusedTextFor(snapshot));
+        // Согласие на риск — поле живого профиля (решение 26), его читает вызывающий. Текст —
+        // без обещания уведомления: эта точка события child/route-refusal не публикует (единственная
+        // публикация — ChildModeGate.LogRefusal), «уведомление отправлено» было бы неправдой даже
+        // при опекунах — тот же выбор, что у ChildRoute.Resolve. Причина отказа (Refusal) — в
+        // журнале: по ней взрослый отличит «нет маршрута» от «модели не той» и от «нет согласия
+        // на риск»; в ответе внутреннего имени причины нет никогда.
+        if (ChildRoute.Evaluate(profile.ProviderKey, profile.Model,
+                profile.RouteRiskAcknowledgedAt is not null, pool, providers) is { Refusal: { } refusal })
+        {
+            logger.LogWarning("Детский режим: маршрут профиля ребёнка {Owner} не развёрнут: {Reason}",
+                UserId, refusal);
+            return ChildError(409, "route_unavailable", ChildRoute.RefusedTextNoGuardians);
+        }
 
         // Окно, дневной лимит и бюджет действуют и на чат правил: исключение И3 снимает только
         // rules_pending (отсюда rulesExempt). Отказ — та же форма, что у создания урока (№3):

@@ -11,6 +11,7 @@ import type { Persona } from '../../types';
 import type {
   ChildAttachmentRejectCode,
   ChildChatListItem,
+  ChildModeResponse,
   ChildRoute,
   ChildSettingsProfile,
   ChildSettingsResponse,
@@ -175,10 +176,12 @@ export const childApi = {
   // ред. 4 решение 30): тела профиля нет. Включение заводит профиль «не настроен» (без предметов,
   // маршрутов и тьютора) и ничего не провит: повторный вызов включённого режима — идемпотентный
   // 200 без записи; выключенный возвращается с сохранёнными настройками. Выключение — профиль
-  // остаётся с enabled: false. Ответ — та же форма, что у child-profile. Отказы: 404 user_not_found,
+  // остаётся с enabled: false. Ответ — ChildModeResponse { profile, tutorPersonaId, readiness }
+  // с readiness ВСЕГДА null: галка готовность не считает (её считает только GET child-profile,
+  // Г26), а поле в JSON присутствует — ред. 10, решение 99. Отказы: 404 user_not_found,
   // 400 not_container (среда исполнения — не песочница), 500 profile_not_saved.
   setChildMode: (userId: string, enabled: boolean) =>
-    request<ChildSettingsResponse>(`/users/${encodeURIComponent(userId)}/child-mode`, {
+    request<ChildModeResponse>(`/users/${encodeURIComponent(userId)}/child-mode`, {
       method: 'PUT',
       body: JSON.stringify({ enabled }),
     }),

@@ -286,9 +286,10 @@ describe('ChildSettingsOverview: что читается из профиля', (
   });
 });
 
-// Г28: Notice причины неготовности на «Обзоре» — по readiness ответа GET (Г26). Порядок
-// причин карточки: routeOk → windowsEmpty → onboardingBlockedBy; «не проверено» плашки
-// не даёт и «готов» из него не следует.
+// Г28: Notice причины неготовности на «Обзоре» — по readiness ответа GET (Г26). Веток ровно
+// две — routeOk → windowsEmpty: onboardingBlockedBy бэка ПРОИЗВОДНЫЙ от них же
+// (EvaluateReadiness), поэтому своей ветки у окна нет. «Не проверено» плашки не даёт и
+// «готов» из него не следует.
 describe('ChildSettingsWindow: причина неготовности (readiness)', () => {
   it('маршрут недоступен: Notice с причиной и переходом в «Безопасность и согласие»', async () => {
     getAnswers[0] = resp(profile(), readiness({
@@ -305,29 +306,42 @@ describe('ChildSettingsWindow: причина неготовности (readines
     expect(byTestId(host, 'child-settings-readiness')).toBeNull();
   });
 
-  it('окон нет: Notice «ребёнок не войдёт» с переходом в «Время и лимиты»', async () => {
+  it('окон нет: Notice про окна с переходом в «Время и лимиты»', async () => {
     getAnswers[0] = resp(profile(), readiness({ windowsEmpty: true, onboardingBlockedBy: 'out_of_window' }));
     const { host } = await mount();
     const notice = byTestId(host, 'child-settings-readiness');
-    expect(notice?.textContent).toContain('Окон нет — ребёнок не войдёт.');
+    expect(notice?.textContent).toContain('Окон нет — ребёнок не пройдёт вход к правилам и не начнёт занятия.');
     await click(btn(host, 'child-settings-readiness-go'));
     expect(selectedTab(host)).toBe('Время и лимиты');
   });
 
-  it('onboardingBlockedBy как третья причина: сказано и без routeOk/windowsEmpty', async () => {
-    getAnswers[0] = resp(profile(), readiness({ onboardingBlockedBy: 'out_of_window' }));
+  // Ревью Р-Г28, п.1: заголовок обещает занятия, а тело раньше говорило только про вход к
+  // правилам. Теперь тело называет и шаг, и следствие. Мутация: вернуть тело без следствия
+  // для занятий — тест краснеет.
+  it('заголовок плашки и тело согласованы: вход к правилам назван вместе с занятиями', async () => {
+    getAnswers[0] = resp(profile(), readiness({ routeOk: false, routeRefusal: 'noRoute' }));
     const { host } = await mount();
-    expect(byTestId(host, 'child-settings-readiness')?.textContent)
-      .toContain('Вход к правилам закрыт: окон нет — ребёнок не войдёт.');
-    await click(btn(host, 'child-settings-readiness-go'));
-    expect(selectedTab(host)).toBe('Время и лимиты');
+    const notice = byTestId(host, 'child-settings-readiness')!;
+    expect(notice.textContent).toContain('Ребёнок не сможет начать занятия');
+    expect(notice.textContent).toContain('Ребёнок не пройдёт вход к правилам и не начнёт занятия.');
   });
 
-  it('неопознанная причина входа: плашка есть (молчание не значит «готов»), перехода нет', async () => {
-    getAnswers[0] = resp(profile(), readiness({ onboardingBlockedBy: 'budget_exhausted' }));
-    const { host } = await mount();
-    expect(byTestId(host, 'child-settings-readiness')?.textContent).toContain('причина не опознана');
-    expect(byTestId(host, 'child-settings-readiness-go')).toBeNull();
+  // Ревью Р-Г28, п.3: словарь причин переводит wire-имена бэка (ToWireReason). Незнакомое имя
+  // и null (так бэк отвечает на новый член ChildRouteRefusal) дают общий текст — сырой токен
+  // в интерфейс не попадает. Мутация: показывать токен как есть — тест краснеет.
+  it('незнакомая причина маршрута и null: общий текст вместо токена', async () => {
+    getAnswers[0] = resp(profile(), readiness({ routeOk: false, routeRefusal: 'somethingNew' }));
+    const first = await mount();
+    const firstNotice = byTestId(first.host, 'child-settings-readiness')!;
+    expect(firstNotice.textContent).toContain('Маршрут не разрешается: маршрут профиля не проходит проверку.');
+    expect(firstNotice.textContent).not.toContain('somethingNew');
+    await first.unmount();
+
+    getAnswers[1] = resp(profile(), readiness({ routeOk: false, routeRefusal: null }));
+    const second = await mount();
+    expect(byTestId(second.host, 'child-settings-readiness')?.textContent)
+      .toContain('Маршрут не разрешается: маршрут профиля не проходит проверку.');
+    await second.unmount();
   });
 
   it('readiness null и отсутствие поля — «не проверено»: плашки нет', async () => {
@@ -456,12 +470,12 @@ describe('Конкурентность', () => {
     expect(byTestId(host, 'tile-time')?.textContent).toContain('30 мин в день');
     expect(byTestId(host, 'tile-subjects')?.textContent).toContain('1 из 1');
     // Готовность — тоже своя: у Бориса окон нет, и это та причина, что видит взрослый.
-    expect(byTestId(host, 'child-settings-readiness')?.textContent).toContain('Окон нет — ребёнок не войдёт.');
+    expect(byTestId(host, 'child-settings-readiness')?.textContent).toContain('Окон нет — ребёнок не пройдёт вход к правилам и не начнёт занятия.');
     await settle(() => { getPending.get(0)?.resolve(resp(profile(), readiness({ routeOk: false, routeRefusal: 'noRoute' }))); }); // устаревший ответ Анны
     expect(byTestId(host, 'tile-time')?.textContent).toContain('30 мин в день');
     expect(byTestId(host, 'tile-subjects')?.textContent).toContain('1 из 1');
     // Плашка прежнего ребёнка не подменила причину нынешнего.
-    expect(byTestId(host, 'child-settings-readiness')?.textContent).toContain('Окон нет — ребёнок не войдёт.');
+    expect(byTestId(host, 'child-settings-readiness')?.textContent).toContain('Окон нет — ребёнок не пройдёт вход к правилам и не начнёт занятия.');
     expect(host.textContent).not.toContain('Маршрут не разрешается');
     expect(host.textContent).not.toContain('45 мин в день');
     expect(host.textContent).not.toContain('2 из 3');

@@ -196,11 +196,16 @@ export interface ChildSettingsProfile {
 // Готовность профиля к первому входу ребёнка (Г26): поле ответа GET child-profile, из тела
 // не читается никогда. routeOk — принят ли ChildRoute маршрут профиля; routeRefusal — его
 // причина, camelCase-имя члена ChildRouteRefusal (noRoute, riskUnacknowledged, …), null —
-// маршрут принят. windowsEmpty — в «Уроках» нет ни одного окна с разбираемыми границами.
+// маршрут принят (и null же — новый член enum'а, для которого у бэка ещё нет wire-имени:
+// ToWireReason отдаёт null, поэтому окно показывает общий текст, а не сырой токен).
+// windowsEmpty — в «Уроках» нет ни одного окна с разбираемыми границами.
 // onboardingBlockedBy — старшая причина, которой закрыт первый вход из проверяемого здесь
 // (route_unavailable / out_of_window — те же wire-токены, что у 409 rules/start);
-// null — из проверяемого ничего не мешает. Отсутствие поля или null — «не проверено»
-// (PUT и галка режима её не считают), и это не «готов».
+// null — из проверяемого ничего не мешает. Сегодня он ПРОИЗВОДНЫЙ от двух предыдущих полей
+// (EvaluateReadiness: routeOk=false → route_unavailable, иначе windowsEmpty → out_of_window),
+// поэтому окно им не ветвит. Поле держим как зеркало ответа: третий токен бэка даст окну
+// самостоятельную ветку, и её заводят вместе с ним.
+// Отсутствие поля или null — «не проверено» (PUT и галка режима её не считают), и это не «готов».
 export interface ChildSettingsReadiness {
   routeOk: boolean;
   routeRefusal: string | null;
@@ -215,6 +220,17 @@ export interface ChildSettingsResponse {
   profile: ChildSettingsProfile | null;
   tutorPersonaId: string;
   readiness?: ChildSettingsReadiness | null;
+}
+
+// Ответ узкой ручки галки PUT /users/{id}/child-mode (ADR-041 ред. 10, решения 30 и 99; api.md):
+// та же пара, что у окна, но готовность галка НЕ считает — поле readiness в ответе присутствует
+// и всегда null («не проверено», не «готов»): ChildProfileResponse.Readiness = null, а null-поля
+// в JSON не отбрасываются. profile — null, когда профиля нет (выключение пользователя, который
+// им и не был).
+export interface ChildModeResponse {
+  profile: ChildSettingsProfile | null;
+  tutorPersonaId: string;
+  readiness: null;
 }
 
 // ── Детская проводка рабочего экрана (Ф1j, ADR-041 ред. 8, решения 76–84) ──────────

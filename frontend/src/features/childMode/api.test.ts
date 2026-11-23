@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { childApi, ChildAttachmentRejectedError, tutorAvatarUrl } from './api';
-import type { ChildSettingsProfile, ChildSettingsResponse, ChildSubjectView, ChildTutorPatch } from './types';
+import type { ChildModeResponse, ChildSettingsProfile, ChildSettingsResponse, ChildSubjectView, ChildTutorPatch } from './types';
 
 // Клиент проверяем по его запросам: моким request (lib/offline) утверждаем URL, метод
 // и тело по таблице «Ручки» ADR-041 («Контракт /api/child/*»). Путь request() строит
@@ -267,7 +267,7 @@ const windowProfile = (): ChildSettingsProfile => ({
 describe('окно: PUT /api/users/{id}/child-mode — узкая ручка галки', () => {
   it('тело — только { enabled: true }, id экранирован; ответ проходит как пришёл', async () => {
     const r = await req();
-    const res: ChildSettingsResponse = { profile: windowProfile(), tutorPersonaId: '' };
+    const res: ChildModeResponse = { profile: windowProfile(), tutorPersonaId: '' };
     r.mockResolvedValueOnce(res);
     const got = await childApi.setChildMode('u 1', true);
     const { url, opts } = await lastCall();

@@ -105,9 +105,12 @@ function subjectIdOfReject(code: string, message: string): string | undefined {
 }
 
 // Причина неготовности профиля к первому входу ребёнка (Г28): взрослый видит, почему ребёнок
-// не начнёт занятия, и куда за этим идти. Порядок — routeOk → windowsEmpty →
-// onboardingBlockedBy (та же старшая причина, что у первого входа). readiness нет или он
-// null — «не проверено»: плашки нет, и «готов» из этого не следует.
+// не начнёт занятия, и куда за этим идти. Ветки — ровно те две, что различает бэк
+// (ChildProfileValidator.EvaluateReadiness): routeOk → windowsEmpty. Его onboardingBlockedBy
+// ПРОИЗВОДНЫЙ от них же (routeOk=false → "route_unavailable", иначе windowsEmpty →
+// "out_of_window"), поэтому своей ветки у него нет: такая ветка ловила бы только данные,
+// которых сервер не выдаёт. readiness нет или он null — «не проверено»: плашки нет, и «готов»
+// из этого не следует.
 // Имена отказов маршрута — camelCase-имена ChildRouteRefusal из ответа Г26; своей копии
 // отбора маршрута здесь нет. «Недоступно: {значение}» пикера отсюда не повторяется: это про
 // значение вне списка сервера, а не про причину отказа.
@@ -117,6 +120,11 @@ interface ReadinessCause {
   action?: string;
 }
 
+// Перевод wire-имён ChildRouteRefusal для взрослого. Источник правды имён —
+// ChildProfileValidator.ToWireReason: бэк второго словаря не заводит, а на новый член enum'а
+// отдаёт null. Поэтому незнакомое имя и null одинаково уходят в GENERIC_ROUTE_CAUSE — сырой
+// токен в интерфейс не попадает никогда. Новое имя из ToWireReason добавляется сюда тем же
+// изменением, что и его проверка в тесте окна.
 const ROUTE_CAUSE: Record<string, string> = {
   noRoute: 'маршрут не выбран',
   modelNotConcrete: 'у модели нет конкретного имени',
@@ -126,28 +134,24 @@ const ROUTE_CAUSE: Record<string, string> = {
   modelNotOfProvider: 'модель не от выбранного поставщика',
 };
 
+const GENERIC_ROUTE_CAUSE = 'маршрут профиля не проходит проверку';
+
 const ROUTE_ACTION = { section: 'safety' as ChildSettingsSection, action: 'Проверить маршрут' };
 const TIME_ACTION = { section: 'time' as ChildSettingsSection, action: 'Настроить время' };
 
-// onboardingBlockedBy — старшая причина первого входа из проверяемого readiness: те же
-// wire-токены, что у 409 rules/start. Ветка работает и когда routeOk/windowsEmpty уже
-// сказали своё: порядок карточки — маршрут, окна, потом эта причина.
-const BLOCKED_CAUSE: Record<string, ReadinessCause> = {
-  route_unavailable: { text: 'Вход к правилам закрыт: маршрут недоступен.', ...ROUTE_ACTION },
-  out_of_window: { text: 'Вход к правилам закрыт: окон нет — ребёнок не войдёт.', ...TIME_ACTION },
-};
-
+// Заголовок плашки обещает занятие, а тело называет, на каком шаге оно встало (вход к
+// правилам — предпосылка уроков), поэтому заголовок и тела говорят об одном и том же.
 function readinessCause(r: ChildSettingsReadiness | null): ReadinessCause | null {
   if (!r) return null;
   if (!r.routeOk) {
-    const reason = (r.routeRefusal && ROUTE_CAUSE[r.routeRefusal]) || 'маршрут профиля не проходит проверку';
-    return { text: `Маршрут не разрешается: ${reason}.`, ...ROUTE_ACTION };
+    const reason = (r.routeRefusal && ROUTE_CAUSE[r.routeRefusal]) || GENERIC_ROUTE_CAUSE;
+    return {
+      text: `Маршрут не разрешается: ${reason}. Ребёнок не пройдёт вход к правилам и не начнёт занятия.`,
+      ...ROUTE_ACTION,
+    };
   }
-  if (r.windowsEmpty) return { text: 'Окон нет — ребёнок не войдёт.', ...TIME_ACTION };
-  if (r.onboardingBlockedBy) {
-    // Неопознанный токен — новый отказ бэка: показать это честнее, чем молчать (молчание
-    // читалось бы как «готов»), а раздел для перехода без словаря не выбираем.
-    return BLOCKED_CAUSE[r.onboardingBlockedBy] ?? { text: 'Вход к занятиям пока закрыт — причина не опознана.' };
+  if (r.windowsEmpty) {
+    return { text: 'Окон нет — ребёнок не пройдёт вход к правилам и не начнёт занятия.', ...TIME_ACTION };
   }
   return null;
 }

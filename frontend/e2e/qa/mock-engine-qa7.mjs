@@ -10,6 +10,9 @@ import http from 'node:http';
 
 const PORT = Number(process.env.QA7_MOCK_PORT || 18111);
 let off = false;
+// Задержка ответа (QA-Г32: смена маршрута ПЕРЕД концом хода — нужен измеримый идущий ход).
+// POST /mock/delay {ms} — задержать ответ /v1/messages на ms; по умолчанию 0.
+let delayMs = 0;
 
 function sse(res, model, text) {
   res.writeHead(200, {
@@ -44,7 +47,17 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === 'GET' && path === '/mock/state') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ off }));
+    res.end(JSON.stringify({ off, delayMs }));
+    return;
+  }
+  if (req.method === 'POST' && path === '/mock/delay') {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      try { delayMs = Math.max(0, Number(JSON.parse(body || '{}').ms) || 0); } catch { /* не важно */ }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ delayMs }));
+    });
     return;
   }
 
@@ -65,6 +78,7 @@ const server = http.createServer((req, res) => {
         res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'mock engine is down (QA-7 switch)' } }));
         return;
       }
+      if (delayMs > 0) { setTimeout(() => sse(res, model, 'Считаем вместе. 2+2=4.'), delayMs); return; }
       sse(res, model, 'Считаем вместе. 2+2=4.');
     });
     return;

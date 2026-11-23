@@ -675,6 +675,85 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
     } finally { root.unmount(); }
   });
 
+  // Р-Г27, п.2: контракт-нарушающий вход — снимок несёт в rulesBlockedBy причину вне цепи И3
+  // (здесь rules_pending: по контракту Г24 её там никогда нет). Фронт причин не додумывает
+  // (ADR-041), но и тишиной не отвечает: прежде ChildRulesBlocked отдавал чужое состояние в
+  // ChildTimeUpScreen, тот при нём молчал — оверлей оставался пустым. Теперь фолбэк — общий
+  // текст ворот. Мутация «вернуть пустой оверлей» (ветку фолбэк-текста заменить на прежний
+  // рендер ChildTimeUpScreen при любом reason ≠ route_unavailable) красит ровно этот кейс.
+  it('контрактное нарушение причины: вместо пустого оверлея — общий текст ворот', async () => {
+    const statusBogusReason = { ...statusRules, rulesBlockedBy: 'rules_pending' } as unknown as ChildStatus;
+    const { root, container } = await mountChild({ status: statusBogusReason });
+    try {
+      expect(kid.rulesStartCalls, 'rules/start запрошен при закрытых воротах').toBe(0);
+      expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-blocked'), 'экрана причины нет').not.toBeNull();
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Правила пока не открываются'), 'общего текста ворот на экране нет').toBe(true);
+      expect(all.includes('Попроси взрослого помочь.'), 'просьбы позвать взрослого нет').toBe(true);
+    } finally { root.unmount(); }
+  });
+
+  // Р-Г27, п.3: одно состояние — одна формулировка. Прежде заглавие 409 для out_of_window /
+  // budget_exhausted было своей второй строкой («Уроки сейчас закрыты»), когда заставка
+  // состояния уже называла день «Уроки отдыхают» (ChildTimeUpScreen). Сторож: экран 409 той
+  // же причины показывает то же заглавие, что заставка состояния, и второй строки нет.
+  // Мутация «вернуть вторую формулировку» (в RULES_REFUSAL_TITLES подставить 'Уроки сейчас
+  // закрыты') красит ровно этот кейс.
+  it('одна формулировка состояния: 409 называет день тем же заглавием, что заставка', async () => {
+    const END_OF_DAY = 'Уроки отдыхают';
+    // Сторонний текст-заглушка: его нет в коде и в макетах — если он появится на экране,
+    // значит, там вторая формулировка того же состояния
+    const SECOND_FORM = 'Уроки сейчас закрыты';
+    for (const code of ['out_of_window', 'budget_exhausted'] as const) {
+      // 1) заставка состояния (state = code): заглавие одной формы
+      const a = await mountChild({ status: { ...statusBase, state: code, rulesAgreedAt: '2026-11-01T10:00:00Z' } as ChildStatus });
+      try {
+        const textA = textNodes(a.container as any).join(' ');
+        expect(textA.includes(END_OF_DAY), `заставка состояния ${code} не названа «${END_OF_DAY}»`).toBe(true);
+        expect(textA.includes(SECOND_FORM), `у заставки ${code} появилась вторая формулировка`).toBe(false);
+      } finally { a.root.unmount(); }
+      // 2) отказ 409 той же причины: то же заглавие, второй строки нет
+      kid.rulesStartReject = { status: 409, code, message: 'Причина из тела бэка.' };
+      const b = await mountChild({ status: statusRules });
+      try {
+        expect(findNodeByAttr(b.container as any, 'data-testid', 'child-rules-error'), `оверлея отказа ${code} нет`).not.toBeNull();
+        const textB = textNodes(b.container as any).join(' ');
+        expect(textB.includes('Причина из тела бэка.'), `message бэка для ${code} не показан`).toBe(true);
+        expect(textB.includes(END_OF_DAY), `заглавие 409 ${code} не совпадает с заставкой`).toBe(true);
+        expect(textB.includes(SECOND_FORM), `409 ${code} вернул вторую формулировку`).toBe(false);
+      } finally { b.root.unmount(); kid.rulesStartReject = null; }
+    }
+  });
+
+  // Р-Г27, п.4: «Попробовать ещё раз» под отказом, который не может увенчаться, — ложное
+  // действие: rules_already_agreed — согласие уже стоит, time_up — день кончился. Кнопка
+  // остаётся только там, где повтор выход есть: сбой без тела (тот же кейс «одна попытка,
+  // повтор по кнопке») и прочие коды (здесь chat_mismatch). Мутация «вернуть кнопку при
+  // этих кодах» (снять ветку canRetry) красит ровно этот кейс.
+  it('бессмысленного повтора нет: под rules_already_agreed и time_up кнопки «Попробовать ещё раз» нет', async () => {
+    for (const code of ['rules_already_agreed', 'time_up'] as const) {
+      kid.rulesStartReject = { status: 409, code, message: 'Причина из тела бэка.' };
+      const { root, container } = await mountChild({ status: statusRules });
+      try {
+        expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-error'), `оверлея отказа ${code} нет`).not.toBeNull();
+        const all = textNodes(container as any).join(' ');
+        expect(all.includes('Причина из тела бэка.'), `текста причины ${code} нет`).toBe(true);
+        expect(clickByLabel(container, 'Попробовать ещё раз'), `под ${code} кнопка бессмысленного повтора`).toBeNull();
+      } finally { root.unmount(); kid.rulesStartReject = null; }
+    }
+    // Контраст: где повтор выход есть — кнопка на месте (сбой без тела — общий текст,
+    // чужий код — свой; тот же путь, что кейс «одна попытка, повтор по кнопке»)
+    for (const cfg of [{ code: null as string | null, msg: null as string | null }, { code: 'chat_mismatch', msg: 'Разговор не совпал.' }] as const) {
+      if (cfg.code) kid.rulesStartReject = { status: 409, code: cfg.code, message: cfg.msg! };
+      else kid.rulesStartFail = true;
+      const { root, container } = await mountChild({ status: statusRules });
+      try {
+        const click = clickByLabel(container, 'Попробовать ещё раз');
+        expect(click, `под ${cfg.code ?? 'сбоем без тела'} кнопки повтора нет`).not.toBeNull();
+      } finally { root.unmount(); kid.rulesStartReject = null; kid.rulesStartFail = false; }
+    }
+  });
+
   // Г27 (контракт Г23): отказ первого входа называется телом 409: заглавие — по code,
   // сама причина — message бэка как есть (ADR-041: «message — текст для ребёнка, фронт
   // показывает его как есть»). Мутация «показывать общий текст вместо message» красит кейс.

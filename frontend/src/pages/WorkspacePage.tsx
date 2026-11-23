@@ -399,6 +399,12 @@ function ChildStatusBridge({ onSnapshot }: { onSnapshot: (snap: { status: ChildS
 // раньше маршрута; «не проверено» (null/отсутствие поля) причиной не считается.
 type ChildRulesBlockKind = ChildRulesBlockReason | 'route_unavailable';
 
+// Заглавие конца дня (out_of_window / budget_exhausted). Формулировка та же, что у HEADLINES
+// ChildTimeUpScreen: у одного состояния в продукте одно заглавие (минор ревью Р-Г27) — экран
+// 409 той же причины берёт эти строки, а не свои. Сторож — тест WorkspacePage.child.test.tsx:
+// смена одной стороны без другой красит его.
+const END_OF_DAY_TITLE = 'Уроки отдыхают';
+
 // Что сказать про мёртвый маршрут. Своего текста трём состояниям И3 здесь нет намеренно:
 // их уже говорит ChildTimeUpScreen (тот же спокойный конец дня, что при открытом
 // состоянии) — второй формулировки того же состояния продукт не заводит. Маршрута ни в
@@ -408,19 +414,32 @@ const ROUTE_UNAVAILABLE_TEXT = {
   lead: 'Ему не на чем работать. Попроси взрослого заглянуть в настройки.',
 } as const;
 
+// Общий текст ворот: когда причины нет (сбой сети, 5xx без тела) или снимок несёт фронт
+// не знает (контрактное нарушение: причина вне цепи И3 — напр. rules_pending в
+// rulesBlockedBy). Фронт причин не считает и не додумывает (ADR-041): чего назвать не
+// может — говорит как есть, спокойную просьбу позвать взрослого, а не тишину.
+const GATE_GENERIC_TEXT = {
+  title: 'Правила пока не открываются',
+  lead: 'Попроси взрослого помочь.',
+} as const;
+
 // Экран причины (Г27): под закрытыми воротами работы с уроком нет, и отказ не должен быть
 // ни тишиной, ни общим текстом ворот (инвариант шага): экран называет то, что закрыло их.
+// Исключение — причина, которой фронт не знает: назвать её нечем, и это общий текст ворот,
+// а не пустой оверлей (минор ревью Р-Г27: прежде ChildTimeUpScreen при чужом состоянии
+// молчал, и ребёнку оставался пустой экран).
 function ChildRulesBlocked({ status, reason }: { status: ChildStatus; reason: ChildRulesBlockKind }) {
-  if (reason !== 'route_unavailable') {
+  if (reason === 'time_up' || reason === 'out_of_window' || reason === 'budget_exhausted') {
     // Время и бюджет — тот же экран конца дня, что при открытом состоянии: меняем только
     // state (данные экран берёт из того же снимка; своего состояния у него нет).
     return <ChildTimeUpScreen status={{ ...status, state: reason }} minutesToday={status.minutesToday} />;
   }
+  const text = reason === 'route_unavailable' ? ROUTE_UNAVAILABLE_TEXT : GATE_GENERIC_TEXT;
   return (
     <EmptyState
       icon={<TriangleAlert size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
-      title={ROUTE_UNAVAILABLE_TEXT.title}
-      subtitle={ROUTE_UNAVAILABLE_TEXT.lead}
+      title={text.title}
+      subtitle={text.lead}
     />
   );
 }
@@ -429,29 +448,40 @@ function ChildRulesBlocked({ status, reason }: { status: ChildStatus; reason: Ch
 // ниже, как есть (ADR-041 §«Тело ошибки {code, message}: message — текст для ребёнка,
 // фронт показывает его как есть»): фронт причин не считает и не додумывает их.
 // Неизвестный code остаётся без заглавия-причины — сообщение при этом показывается.
+// Заглавия конца дня — те же строки, что у заставки состояния (END_OF_DAY_TITLE): одно
+// состояние, одна формулировка (минор ревью Р-Г27).
 const RULES_REFUSAL_TITLES: Record<string, string> = {
   route_unavailable: ROUTE_UNAVAILABLE_TEXT.title,
-  out_of_window: 'Уроки сейчас закрыты',
+  out_of_window: END_OF_DAY_TITLE,
   time_up: 'На сегодня с уроками всё',
-  budget_exhausted: 'Уроки сейчас закрыты',
+  budget_exhausted: END_OF_DAY_TITLE,
   rules_already_agreed: 'Правила уже договорены',
   chat_mismatch: 'Разговор о правилах не совпадает с настройками',
 };
 
+// Отказ, при котором «Попробовать ещё раз» не имеет смысла (минор ревью Р-Г27): причина —
+// само состояние, а не временный сбой. rules_already_agreed — согласие уже стоит, повтор
+// вернёт тот же отказ; time_up — день кончился, его не начать заново. Прочие коды и отказ
+// без тела (сеть, 5xx) — там повтор выход есть, кнопка остаётся.
+const NO_RETRY_REFUSAL_CODES = ['rules_already_agreed', 'time_up'];
+
 // Отказ ворота по ответу 409 (доработка ревью 1f80483c): спокойный экран вместо работы с
 // уроком — тот же слот, что у «время вышло». Г27: текст — по code/message отказа, не общий
 // на все причины. Тон прежней оболочки (ChildWorkspace.startRules): без слова «ошибка»,
-// единственное действие — «Попробовать ещё раз» (отказ мог быть временным: сеть, 503).
+// единственное действие — «Попробовать ещё раз» — только там, где оно может увенчаться
+// (отказ мог быть временным: сеть, 503); под NO_RETRY_REFUSAL_CODES кнопки нет (Р-Г27).
 function ChildRulesError({ info, busy, onRetry }: { info: { code: string | null; message: string | null } | null; busy: boolean; onRetry: () => void }) {
-  const title = (info?.code && RULES_REFUSAL_TITLES[info.code]) || 'Правила пока не открываются';
+  const code = info?.code ?? null;
+  const title = (code && RULES_REFUSAL_TITLES[code]) || GATE_GENERIC_TEXT.title;
+  const canRetry = !code || !NO_RETRY_REFUSAL_CODES.includes(code);
   return (
     <EmptyState
       icon={<ListChecks size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
       title={title}
       // message бэка — основной текст; своего нет только когда тела у отказа нет (сбой сети)
-      subtitle={info?.message || 'Попроси взрослого помочь.'}
+      subtitle={info?.message || GATE_GENERIC_TEXT.lead}
       // disabled на время полёта: второй клик не шлёт второй запрос (тот же гейт, что starting у startLesson)
-      action={<Button variant="secondary" size="md" disabled={busy} onClick={onRetry}>Попробовать ещё раз</Button>}
+      action={canRetry ? <Button variant="secondary" size="md" disabled={busy} onClick={onRetry}>Попробовать ещё раз</Button> : undefined}
     />
   );
 }

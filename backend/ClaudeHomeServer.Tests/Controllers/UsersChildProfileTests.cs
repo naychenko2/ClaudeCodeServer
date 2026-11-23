@@ -1304,6 +1304,45 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
             .Should().Be(1, "догон не создаёт второго чата правил");
     }
 
+    [Fact]
+    public async Task RepinChildRules_МаршрутБезСогласия_ЧатПравилНеТрогается()
+    {
+        // Г25 (п.2 хвоста): ветка «маршрут не принят → чат правил не трогается»
+        // (ProviderMigration.cs:325-327). Непринятый маршрут — намеренное состояние «ждёт
+        // согласия»: его называет rules/start (route_unavailable, п. 97 ADR-041), а догон поля
+        // чата не трогает.
+        // Состояние ставится в стор напрямую: живой PUT непустой непринятый маршрут не оставил бы —
+        // валидатор отбивает тело с такой парой (route_risk_unacknowledged, ChildProfileValidator.cs:54-59),
+        // а тело без строк маршрута обнуляет их (UsersController.cs:504-505) → нечитаемый профиль →
+        // DenyAll (ChildModePolicy.cs:38-39), и до проверки Accepted не доходит. Здесь — ровно то,
+        // что остаётся после отзыва согласия живым PUT (UserStore.cs:714-718): живой маршрут профиля
+        // без RouteRiskAcknowledgedAt. Догон — прямой точкой, чем он и является в PUT-теле
+        // (тот же приём, что у CatchUp_* ниже).
+        // Мутация «снять проверку Accepted» (ProviderMigration.cs:325-327): цель (тьютор, deepseek,
+        // deepseek-v4-pro) ≠ поля чата (kids-api, sonnet) → перенос случился бы → красный ровно этот.
+        var (kid, chat) = await NewKidWithRulesChatAsync("kid-rules-unaccepted-untouched");
+        var tutor = _users.GetById(kid)!.ChildMode!.TutorPersonaId;
+        chat.Provider.Should().Be(KidsKey);
+        chat.Model.Should().Be("sonnet");
+        var updatedAt = chat.UpdatedAt;
+
+        var profile = _users.GetById(kid)!.ChildMode!;
+        profile.ProviderKey = "deepseek";
+        profile.Model = "deepseek-v4-pro";
+        profile.RouteRiskAcknowledgedAt = null; // согласие отозвано: маршрут без согласия (решение 26)
+
+        var before = _hosts.BroadcasterStub.CountSwitches(chat.Id);
+        var changed = await _hosts.Services.GetRequiredService<SessionManager>().RepinChildRulesAsync(kid);
+
+        changed.Should().Be(0, "непринятый маршрут — не цель догона");
+        _hosts.BroadcasterStub.CountSwitches(chat.Id).Should().Be(before, "переноса не было");
+        var live = _hosts.Services.GetRequiredService<SessionManager>().GetById(chat.Id)!;
+        live.Provider.Should().Be(KidsKey, "чат правил ждёт согласия на прежних полях");
+        live.Model.Should().Be("sonnet");
+        live.PersonaId.Should().Be(tutor, "тьютор не менялся");
+        live.UpdatedAt.Should().Be(updatedAt, "догон не двигатель активности");
+    }
+
     // --- правила ребёнка: их не принимает тело, resetRules — единственный сброс ---
 
     [Fact]

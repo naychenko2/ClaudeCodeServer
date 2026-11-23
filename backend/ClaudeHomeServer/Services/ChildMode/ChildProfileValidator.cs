@@ -80,6 +80,60 @@ public static class ChildProfileValidator
         return null;
     }
 
+    /// <summary>
+    /// Готовность профиля к первому входу ребёнка — для взрослого, который его настраивает (Г26):
+    /// чем закрыт путь к чату правил на момент чтения. Чистая функция по СНИМКЮ профиля (тому же,
+    /// что отдаёт ручка): ничего не решает, не пишет и прав не требует; вердикт даёт всегда —
+    /// «сбой проверки» (профиля нет / он не читается политикой) решает ВЫЗЫВАЮЩИЙ, не давая
+    /// функции разбирать то, что она не видит.
+    /// Маршрут — та же чистая ChildRoute.Evaluate, что на запуске и в Validate (правил отбора
+    /// в двух местах нет); согласие — состояние снимка (acknowledgeRouteRisk), поле живого профиля
+    /// здесь не читается (тот же порядок, что у Evaluate). Окна «Уроков» — тот же разбор границы,
+    /// что у ValidateSpaces. Порядок причин — как у первого входа (ChildRulesController.
+    /// FirstEntryRefusal): сначала маршрут, потом окна; имена — те же wire-токены, что отдают
+    /// 409 первого входа и rulesBlockedBy статуса.
+    /// </summary>
+    public static ChildReadinessDto EvaluateReadiness(ChildProfileDto profile, ClaudeSubscriptionPool pool,
+        LlmProviderRegistry providers)
+    {
+        var decision = ChildRoute.Evaluate(profile.ProviderKey, profile.Model,
+            profile.AcknowledgeRouteRisk == true, pool, providers);
+        var windowsEmpty = !HasLessonWindows(profile);
+
+        return new ChildReadinessDto(
+            decision.Accepted,
+            decision.Refusal is { } refusal ? ToWireReason(refusal) : null,
+            windowsEmpty,
+            !decision.Accepted ? "route_unavailable" : windowsEmpty ? "out_of_window" : null);
+    }
+
+    // Имя отказа для взрослого — camelCase-имя члена ChildRouteRefusal (тот же словарь, что у
+    // самого ChildRoute; нового словаря отказа не заводим). Принятый маршрут не имеет причины:
+    // null. Новый член enum'а без строки в этой таблице наружу не выходит: его имени ещё нет
+    // в контракте, а выдуманное имя было бы обещанием, которое фронт (Г28) не переведёт.
+    private static string? ToWireReason(ChildRouteRefusal refusal) => refusal switch
+    {
+        ChildRouteRefusal.NoRoute => "noRoute",
+        ChildRouteRefusal.ModelNotConcrete => "modelNotConcrete",
+        ChildRouteRefusal.ModelUnpriced => "modelUnpriced",
+        ChildRouteRefusal.ModelNotOnPlan => "modelNotOnPlan",
+        ChildRouteRefusal.RiskUnacknowledged => "riskUnacknowledged",
+        ChildRouteRefusal.ModelNotOfProvider => "modelNotOfProvider",
+        _ => null,
+    };
+
+    // Окна «Уроков», способные пустить первый вход: запись с разбираемыми обеими границами
+    // (тот же «HH:mm», что у ValidateSpaces; непарная запись — не окно, как в DailyTimeWindow.
+    // Contains). Пространства нет / словарь null / окон нет — «входить некуда», тот же смысл,
+    // что у out_of_window калькулятора (ChildLimitsCalculator.cs:88). Это НЕ «окно сейчас
+    // закрыто»: readiness момента не судит — динамику (сейчас вне окна, лимит, бюджет)
+    // называет статус ребёнка, здесь — только то, что не выставлено вовсе.
+    private static bool HasLessonWindows(ChildProfileDto profile) =>
+        profile.Spaces?.TryGetValue(ChildSpaces.Lessons, out var lessons) == true &&
+        lessons?.Windows?.Any(w => w is not null
+            && TimeOnly.TryParseExact(w.From, "HH:mm", out _)
+            && TimeOnly.TryParseExact(w.To, "HH:mm", out _)) == true;
+
     // Пространства: ключ — из KnownSpaces (пустой/сторонний — invalid_space), окна — формат
     // «HH:mm» и ISO-дни 1..7 (invalid_window). Пустой список/отсутствие окон — законное
     // значение SpaceLimits («окон нет»), не отказ: отказывать вне окна — дело политики (И3).
@@ -215,6 +269,29 @@ public record ChildTimeWindowDto(string? From, string? To, List<int>? Weekdays);
 // Опекун профиля в ответе (Б4a): sharedProjectsFlag — пользовательский флаг shared-projects
 // без учёта рубильника инстанса (SharedProjectsGate.FlagOn); порядок — как guardianUserIds.
 public record ChildGuardianDto(string UserId, bool SharedProjectsFlag);
-// Ответ 200 ручки №10: { profile, tutorPersonaId }. Profile — null только когда профиля нет
+// Ответ 200 ручки №10: { profile, tutorPersonaId, readiness }. Profile — null только когда профиля нет
 // (выключение пользователя, который им и не был); при включении — всегда целый.
-public record ChildProfileResponse(ChildProfileDto? Profile, string TutorPersonaId);
+// Readiness (Г26) считает только GET по своему снимку профиля; PUT и галка её не считают —
+// в их ответе поля нет (null — «не проверено», не «готов»).
+public record ChildProfileResponse(ChildProfileDto? Profile, string TutorPersonaId,
+    ChildReadinessDto? Readiness = null);
+
+/// <summary>
+/// Готовность профиля к первому входу ребёнка (Г26): поле ответа GET child-profile, из тела
+/// не читается никогда. RouteOk — принят ли ChildRoute маршрут профиля; RouteRefusal — его
+/// причина для взрослого (не текст ребёнка: ребёнку причину называет отказ своей ручки),
+/// null — маршрут принят. WindowsEmpty — в профиле нет ни одного окна «Уроков» с разбираемыми
+/// границами. OnboardingBlockedBy — первая по порядку первого входа причина из проверяемого
+/// здесь ("route_unavailable", "out_of_window" — те же токены, что у 409 rules/start и
+/// rulesBlockedBy статуса), null — из проверяемого здесь ничего не закрыто (про время, лимит
+/// и бюджете readiness не судит: они динамичны и живут в статусе ребёнка).
+/// </summary>
+public record ChildReadinessDto(
+    bool RouteOk,
+    // Причина отказа — строка с camelCase-именем члена ChildRouteRefusal ("noRoute",
+    // "riskUnacknowledged"): тот же словарь, что у самого ChildRoute, а не новый. Имя вынесено
+    // явно, а не через конвертер: атрибут уровня свойства перекрывает глобальный
+    // JsonStringEnumConverter (Program.cs:228) и даёт PascalCase — поймано красным.
+    string? RouteRefusal,
+    bool WindowsEmpty,
+    string? OnboardingBlockedBy);

@@ -2101,6 +2101,92 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         status.Should().Be(HttpStatusCode.OK);
         CodeOf(body).Should().NotBe("not_container");
         body.GetProperty("profile").ValueKind.Should().Be(JsonValueKind.Null);
+        // Профиля нет — проверять нечего: readiness null, а не «ок» (Г26).
+        body.GetProperty("readiness").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    // --- готовность профиля (Г26): взрослый видит причину неготовности; «не проверено» ≠ «готов» ---
+
+    [Fact]
+    public async Task GetProfile_МаршрутНеРезолвится_routeOkFalse()
+    {
+        // Мёртвый маршрут живого профиля: PUT такого тела не принял бы (400 provider_not_api_key),
+        // поэтому ключ гасится в сторе напрямую — ровно так его оставила бы удалённая запись пула.
+        var id = await EnableChild("kid-readiness-dead-route");
+        _users.GetById(id)!.ChildMode!.ProviderKey = "no-such-provider";
+
+        var (status, body) = await GetAsync(id);
+        status.Should().Be(HttpStatusCode.OK);
+        var readiness = body.GetProperty("readiness");
+        readiness.GetProperty("routeOk").GetBoolean().Should().BeFalse();
+        // Причина — внутренний отказ ChildRoute, а не общая «недоступно»: по ней взрослый отличает
+        // «нет записи» от «чужой модели» и «нет согласия на риск» (ребёнку внутренний имени нет).
+        readiness.GetProperty("routeRefusal").GetString().Should().Be("noRoute");
+        readiness.GetProperty("onboardingBlockedBy").GetString().Should().Be("route_unavailable",
+            "первая по порядку первого входа причина — маршрут (тот же порядок, что у 409 rules/start)");
+    }
+
+    [Fact]
+    public async Task GetProfile_НетОкон_windowsEmptyTrue_и_BlockedByOutOfWindow()
+    {
+        // Окна «Уроков» не выставлены вовсе — readiness обязан назвать это и при живом маршруте:
+        // routeOk=true сам по себе не «готов» («входить некуда» — тот же смысл, что out_of_window
+        // калькулятора, ChildLimitsCalculator.cs:88).
+        var id = await NewContainerUser("kid-readiness-no-windows");
+        var (putStatus, _) = await PutAsync(id, new
+        {
+            enabled = true,
+            acknowledgeRouteRisk = true,
+            providerKey = KidsKey,
+            model = "sonnet",
+            spaces = new Dictionary<string, object>
+            {
+                ["lessons"] = new { windows = Array.Empty<object>(), dailyMinutes = 40 },
+            },
+            dailyBudgetUsd = 2,
+        });
+        putStatus.Should().Be(HttpStatusCode.OK, "пустые окна — законное значение профиля (ValidateSpaces)");
+
+        var (status, got) = await GetAsync(id);
+        status.Should().Be(HttpStatusCode.OK);
+        var readiness = got.GetProperty("readiness");
+        readiness.GetProperty("routeOk").GetBoolean().Should().BeTrue("маршрут жив — но это не готовность");
+        readiness.GetProperty("routeRefusal").ValueKind.Should().Be(JsonValueKind.Null, "маршрут принят — причины нет");
+        readiness.GetProperty("windowsEmpty").GetBoolean().Should().BeTrue();
+        readiness.GetProperty("onboardingBlockedBy").GetString().Should().Be("out_of_window");
+    }
+
+    [Fact]
+    public async Task GetProfile_ВсёНастроено_readinessБезПричин()
+    {
+        // Живой маршрут + выставленные окна: из проверяемого здесь ничего не закрыто.
+        // null — именно «ничего из проверенного», а не «не проверено»: различать их обязан фронт (Г28).
+        var id = await EnableChild("kid-readiness-ready");
+        var (status, body) = await GetAsync(id);
+        status.Should().Be(HttpStatusCode.OK);
+        var readiness = body.GetProperty("readiness");
+        readiness.GetProperty("routeOk").GetBoolean().Should().BeTrue();
+        readiness.GetProperty("routeRefusal").ValueKind.Should().Be(JsonValueKind.Null);
+        readiness.GetProperty("windowsEmpty").GetBoolean().Should().BeFalse();
+        readiness.GetProperty("onboardingBlockedBy").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task GetProfile_СбойПроверки_readinessNull()
+    {
+        // Нечитаемый профиль — сбой проверки: пустая модель роняет IsValid политики
+        // (ChildModePolicy.cs:39), ребёнку закрыто всё, и rules/start ответил бы 503
+        // policy_unavailable (ChildRulesController.cs:82). readiness обязан сказать то же самое,
+        // а не вердикт по рваным полям: "modelNotConcrete" звучало бы как «разобрались и не
+        // нашли», а разбора не было.
+        var id = await EnableChild("kid-readiness-unreadable");
+        _users.GetById(id)!.ChildMode!.Model = "";
+        _policy.For(id)!.DenyAll.Should().BeTrue("профиль стал нечитаемым — это и есть сбой проверки");
+
+        var (status, body) = await GetAsync(id);
+        status.Should().Be(HttpStatusCode.OK);
+        body.GetProperty("profile").ValueKind.Should().NotBe(JsonValueKind.Null, "профиль отдаётся как раньше");
+        body.GetProperty("readiness").ValueKind.Should().Be(JsonValueKind.Null, "по нечитаемому профилю проверки нет");
     }
 
     /// <summary>Подменённый Dify: список датасетов — по слову теста, отказ — по флагу.

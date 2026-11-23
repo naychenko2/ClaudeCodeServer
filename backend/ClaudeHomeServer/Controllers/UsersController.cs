@@ -33,6 +33,9 @@ public class UsersController(UserStore users, SessionManager sessions,
     // sharedProjects (Б4a, ADR-041 ред. 6 решение 60): готовность опекунов для окна — флаги
     // читаются только через гейт (его правило: инлайновых GetValue этих ключей не заводим).
     SharedProjectsGate sharedProjects,
+    // Г26: «не читается» для readiness определяет та же политика, что отказывает детские ручки
+    // (DenyAll), — своей копии валидации профиля здесь нет.
+    IChildModePolicy childPolicy,
     ILogger<UsersController> logger) : ControllerBase
 {
     private static readonly Regex UsernameRegex = new(@"^[a-zA-Z0-9_-]+$", RegexOptions.Compiled);
@@ -216,6 +219,11 @@ public class UsersController(UserStore users, SessionManager sessions,
     /// `!req.Enabled` метода `SetChildProfile` ниже), здесь просто нет профиля — 200 с
     /// profile: null (тот же случай, который документирует ChildProfileResponse). Роль — ровно
     /// как у PUT: [Authorize] по claim и AdminByStore по стору; ребёнок свой профиль не читает.
+    /// Г26: ответ дополняется readiness — чем закрыт путь ребёнка к правилам на момент чтения
+    /// (маршрут профиля и окна «Уроков»); считает его ChildProfileValidator.EvaluateReadiness по
+    /// ЭТОМУ же снимку, прав ручке не добавляет и ничего не пишет. Сбой проверки — null, не «ок»:
+    /// профиля нет, режим выключен (политика не видит детского профиля) или он не читается
+    /// (DenyAll) — называть готовность по рваным полям значит врать.
     /// </summary>
     [HttpGet("{id}/child-profile")]
     [Authorize(Policy = AdminByStoreRequirement.PolicyName)]
@@ -228,7 +236,19 @@ public class UsersController(UserStore users, SessionManager sessions,
         // Снимок, а не живой объект: ToChildProfileDto копирует поля и списки в новые записи,
         // поэтому параллельная правка стора в ответ уже не попадает. Тьютор — живой ключ из
         // профиля; у пользователя без профиля — пустая строка (тот же ответ ветки выключения PUT).
-        return Ok(new ChildProfileResponse(ToChildProfileDto(user.ChildMode), user.ChildMode?.TutorPersonaId ?? ""));
+        var profile = ToChildProfileDto(user.ChildMode);
+        // Готовность — по этому же снимку (Г26): та же ChildRoute и тот же разбор окон, что на
+        // запуске и в валидаторе; ничего не решает, не пишет и не меняет формы профиля.
+        // Сбой проверки — null, не «ок»: профиля нет; режим выключен или профиля нет — политика
+        // не видит детского профиля вовсе (ChildModePolicy.cs:19-21), и спрашивать готовности
+        // не о чем; нечитаемый профиль (DenyAll) — по нему ребёнку закрыто всё и rules/start
+        // отвечает 503 policy_unavailable (ChildRulesController.cs:82): вердикт по рваным полям
+        // был бы ложью.
+        var snapshot = childPolicy.For(id);
+        var readiness = profile is null || snapshot is null || snapshot.DenyAll
+            ? null
+            : ChildProfileValidator.EvaluateReadiness(profile, subscriptionPool, llmProviders);
+        return Ok(new ChildProfileResponse(profile, user.ChildMode?.TutorPersonaId ?? "", readiness));
     }
 
     /// <summary>

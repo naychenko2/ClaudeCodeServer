@@ -356,6 +356,10 @@ const statusTimeUp: ChildStatus = { ...statusBase, state: 'time_up', minutesLeft
 // Г24 (контракт) / Г27: rules_pending НЕСЁТ старшую причину — state остаётся rules_pending
 // (так их считает цепь И3), и именно для этого в статусе есть rulesBlockedBy.
 const statusRulesBlocked: ChildStatus = { ...statusRules, rulesBlockedBy: 'out_of_window' } as ChildStatus;
+// Г27-д1: мёртвый маршрут профиля (routeUnavailable === true, Г24) закрывает ворота сам,
+// без причины статуса; и обе причины сразу — для проверки порядка И3, а не полей ответа
+const statusRouteDead: ChildStatus = { ...statusRules, routeUnavailable: true } as ChildStatus;
+const statusBothReasons: ChildStatus = { ...statusRulesBlocked, routeUnavailable: true } as ChildStatus;
 
 // ── Поиск ──
 type NodeLike = { nodeType: number; nodeName: string; childNodes: NodeLike[]; getAttribute: (a: string) => string | null };
@@ -607,6 +611,41 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
       expect(all.includes('Правила пока не открываются'), 'общего текста ворот быть не должно').toBe(false);
       // Под закрытыми воротами рабочей панели тоже быть не должно
       expect(all.includes('Как мы учимся'), 'кнопки панели под закрытыми воротами быть не должно').toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Г27-д1 (доработка вердикта 31e4c21a): мёртвый маршрут профиля (routeUnavailable === true,
+  // Г24) закрывает ворота ОДИН — без причины статуса. Гейт: ни окна, ни POST rules/start;
+  // на экране — причина маршрута (тот же слот child-rules-blocked, текст ROUTE_UNAVAILABLE_TEXT),
+  // а не общий текст ворот. Мутация «снять ветку routeUnavailable из условия :529» красит
+  // кейс: ворота открываются, уходит и экран причины, и закрытый start.
+  it('мёртвый маршрут: ворота закрыты сами, экран называет причину маршрута', async () => {
+    const { root, container } = await mountChild({ status: statusRouteDead });
+    try {
+      expect(kid.rulesStartCalls, 'rules/start запрошен при мёртвом маршруте').toBe(0);
+      expect(docText().join(' ').includes('Кто такой помощник'), 'окна правил под закрытыми воротами').toBe(false);
+      expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-blocked'), 'экрана причины нет').not.toBeNull();
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Помощник пока не может начать'), 'заглавия причины маршрута нет').toBe(true);
+      expect(all.includes('Попроси взрослого заглянуть в настройки'), 'подсказки про настройки нет').toBe(true);
+      expect(all.includes('Правила пока не открываются'), 'общего текста ворот быть не должно').toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Г27-д1 (тот же вердикт): статус может нести ОБЕ причины сразу — порядок показа решает
+  // И3 (WorkspacePage.tsx:528-529), а не порядок полей ответа: настоящая причина
+  // (rulesBlockedBy) раньше мёртвого маршрута. Гейт: на экране «Уроки отдыхают» (экран
+  // состояния из цепи И3), а не текст маршрута. Мутация «поменять местами ветки :528-529»
+  // (маршрут раньше причины) красит ровно этот кейс: кейс мёртвого маршрута одного поля
+  // (выше) при мутации не меняется — там выбирать не из чего.
+  it('обе причины сразу: экран называет настоящую причину, а не мёртвый маршрут (порядок И3)', async () => {
+    const { root, container } = await mountChild({ status: statusBothReasons });
+    try {
+      expect(kid.rulesStartCalls, 'rules/start запрошен при закрытых воротах').toBe(0);
+      expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-blocked'), 'экрана причины нет').not.toBeNull();
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Уроки отдыхают'), 'настоящей причины статуса на экране нет').toBe(true);
+      expect(all.includes('Помощник пока не может начать'), 'мёртвый маршрут показался раньше настоящей причины').toBe(false);
     } finally { root.unmount(); }
   });
 

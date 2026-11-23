@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -6,6 +7,8 @@ using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.ChildMode;
+using ClaudeHomeServer.Services.Composition;
+using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Services.Spend;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
@@ -25,8 +28,13 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
 {
     public sealed class Hosts : TestWebApplicationFactory
     {
+        // Стаб вещания живёт на фикстуре, а не на тест-классе: xunit строит тест-класс на каждый
+        // тест, а хост — один на класс (тот же приём, что у BroadcasterStub в UsersChildProfileTests).
+        internal readonly SwitchCounter BroadcasterStub = new();
+
         public Hosts() => ExtraServices = services =>
         {
+            services.AddSingleton<ISessionBroadcaster>(BroadcasterStub);
             services.AddSingleton<IOwnerSpendReader>(new FixedSpend());
             // Политика — цепочка обёрток (см. ниже): RacePolicy для одного ребёнка по имени роняет
             // профиль после первого чтения (тот же приём, что у ChildStatusControllerTests);
@@ -102,6 +110,37 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
     {
         public decimal TodayUsd(string ownerId, TimeZoneInfo timeZone) => 0.1m;
         public decimal MonthUsd(string ownerId, TimeZoneInfo timeZone) => 0.5m;
+    }
+
+    /// <summary>
+    /// Пассивный стаб вещания со счётчиком «provider-switched» одного чата (Г32): тест читает его
+    /// до и после входа/PUT — на один переезд ровно одно сообщение, повторный вход не добавляет.
+    /// Чужие сообщения и чужие чаты — молчание: в тестовом хосте зрителей нет, доставка не
+    /// проверяется, но подмена ISessionBroadcaster обязана сохранять весь контракт шва.
+    /// </summary>
+    // internal: тип поля фикстуры — private-класс был бы менее доступен, чем его поле (CS0052)
+    internal sealed class SwitchCounter : ISessionBroadcaster
+    {
+        private int _count;
+        private string? _for;
+
+        public int CountSwitches(string sessionId)
+        {
+            Volatile.Write(ref _for, sessionId);
+            return Volatile.Read(ref _count);
+        }
+
+        public Task ToSession(string sessionId, ServerMessage message)
+        {
+            if (message is ProviderSwitchedMessage && sessionId == Volatile.Read(ref _for))
+                Interlocked.Increment(ref _count);
+            return Task.CompletedTask;
+        }
+
+        public Task ToSessionExcept(string sessionId, string exceptConnectionId, ServerMessage message) => Task.CompletedTask;
+        public Task ToOwner(string ownerId, ServerMessage message) => Task.CompletedTask;
+        public Task ToProject(string projectId, ServerMessage message) => Task.CompletedTask;
+        public Task ToPreviewLog(string projectId, string serviceId, ServerMessage message) => Task.CompletedTask;
     }
 
     private const string KidsKey = "kids-api";
@@ -206,6 +245,64 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
     private void NoRulesChat(string childId) =>
         Sessions.GetProjectlessChats(childId).Count(s => s.OnboardingKind == OnboardingKinds.ChildRules)
             .Should().Be(0, "отказ стоит до всякого создания чата");
+
+    /// <summary>
+    /// Админский PUT со сменой маршрута профиля (kids-api/sonnet → providerKey/model): окна
+    /// «сейчас», предметы — как их завёл NewChild. Смена только в паре маршрута: валидатор
+    /// меряет её тем же ChildRoute.Evaluate, что и первая дверь rules/start.
+    /// </summary>
+    private async Task<HttpResponseMessage> ChangeRouteAsync(string childId, string providerKey, string model)
+    {
+        var local = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, Moscow).DateTime;
+        return await _admin.PutAsJsonAsync($"/api/users/{childId}/child-profile", new
+        {
+            enabled = true, acknowledgeRouteRisk = true, providerKey, model,
+            spaces = new Dictionary<string, object>
+            {
+                ["lessons"] = new
+                {
+                    windows = new[] { new { from = local.AddHours(-2).ToString("HH:mm", CultureInfo.InvariantCulture),
+                        to = local.AddHours(3).ToString("HH:mm", CultureInfo.InvariantCulture) } },
+                    dailyMinutes = 40,
+                },
+            },
+            dailyBudgetUsd = 2m, monthlyBudgetUsd = 40m,
+            subjects = new[] { new { id = "russian", label = "Русский язык", glyph = "Аа", color = "info" } },
+        });
+    }
+
+    /// <summary>Помечает чат идущим ходом (признак awaited-хода агента, один из входов HasTurnInFlight).</summary>
+    private void MarkTurnInFlight(string chatId)
+    {
+        var store = _hosts.Services.GetRequiredService<SessionStore>();
+        store.HasTurnInFlight(chatId).Should().BeFalse("чат до пометки свободен");
+        store.Sessions[chatId].TurnWaiter = new TaskCompletionSource<TurnResult>();
+        store.HasTurnInFlight(chatId).Should().BeTrue("пометка сработала");
+    }
+
+    /// <summary>Ход тьютора закончился: пометка снята, чат свободен.</summary>
+    private void ClearTurnInFlight(string chatId) =>
+        _hosts.Services.GetRequiredService<SessionStore>().Sessions[chatId].TurnWaiter = null;
+
+    /// <summary>
+    /// Транскрипт чата в профиле поставщика fromKey: файл по соглашению CLI + ClaudeSessionId на
+    /// чате. Возвращает путь приёмника — куда переезд обязан перенести файл (тот же приём, что у
+    /// SeedTranscript в UsersChildProfileTests).
+    /// </summary>
+    private string SeedTranscript(string childId, Session chat, string fromKey, string csid, string toKey)
+    {
+        var route = _hosts.Services.GetRequiredService<CliRoute>();
+        var cwd = route.CwdForOwner(childId, route.TryResolveCwd(chat)!);
+        var flat = ClaudeHomeServer.Services.Llm.TranscriptMigrator.FlattenCwd(cwd);
+        var src = Path.Combine(route.ConfigRootFor(childId, fromKey), "projects", flat, csid + ".jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(src)!);
+        File.WriteAllText(src, "{\"type\":\"user\"}\n");
+        Sessions.GetById(chat.Id)!.ClaudeSessionId = csid;
+        return Path.Combine(route.ConfigRootFor(childId, toKey), "projects", flat, csid + ".jsonl");
+    }
+
+    /// <summary>Число «provider-switched» конкретного чата: на один переезд — ровно одно.</summary>
+    private int CountSwitches(string sessionId) => _hosts.BroadcasterStub.CountSwitches(sessionId);
 
     // ─── №6: start ───
 
@@ -357,18 +454,27 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
     [Fact]
     public async Task Start_ЧатНеСверяетсяСЖивымМаршрутом_409_chat_mismatch()
     {
+        // Маршрут профиля цел (иначе отказ встал бы раньше — route_unavailable), а полей чата в
+        // нём нет: резюм вернул бы чат, который не сможет ходить (сверка LaunchMismatch по полям
+        // профиля, ChildModeGate.cs:173-178). С Г32 свободный чат дотягивается догом выше резюма,
+        // поэтому красной остаётся ровно сверка под живым ходом: перенос под ним отложен, и отказ
+        // называет ожидание честно (текст с «дождись окончания»), а не молчит про расхождение.
         var id = await NewChild("kid-rules-stale-chat");
         var client = ChildClient("kid-rules-stale-chat");
         var sid = await StartAs(client);
-        // Маршрут профиля цел (иначе отказ встал бы раньше — route_unavailable), а полей чата в
-        // нём нет: резюм вернул бы чат, который не сможет ходить (сверка LaunchMismatch по полям
-        // профиля, ChildModeGate.cs:173-178).
         Sessions.GetById(sid)!.Provider = "no-such-provider";
         Sessions.SaveSessions();
+        MarkTurnInFlight(sid);
+
         var (s, b) = await ReadAsync(await client.PostAsync("/api/child/rules/start", null));
         s.Should().Be(HttpStatusCode.Conflict);
         CodeOf(b).Should().Be("chat_mismatch");
-        Sessions.GetById(sid)!.Should().NotBeNull("отказ ничего не тронул: чат на месте");
+        b.GetProperty("message").GetString().Should().Contain("Дождись окончания ответа",
+            "под живым ходом отказ говорит правду: перенос ждёт конца ответа");
+        var chat = Sessions.GetById(sid)!;
+        chat.Provider.Should().Be("no-such-provider", "отказ ничего не тронул: чат на прежних полях");
+        _hosts.LlmAdapters.Adapters[sid].SentMessages.Should().ContainSingle(
+            "отказ не запускает нового хода тьютора");
     }
 
     [Fact]
@@ -378,7 +484,8 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
         // PUT со сменой маршрута профиля приводит незавершённый чат правил к новым полям
         // (UsersController.SetChildProfile → SessionManager.RepinChildRulesAsync), и повторный
         // вход ребёнка — 200 на том же чате. До правки этот путь давал 409 chat_mismatch
-        // (репродукция — тест выше: она остаётся красной проверкой самой сверки).
+        // (репродукция — тест выше: он остаётся красной проверкой самой сверки, уже под живым
+        // ходом: свободный чат с Г32 дотягивается догом на rules/start).
         var id = await NewChild("kid-rules-repath");
         var client = ChildClient("kid-rules-repath");
         var sid = await StartAs(client);
@@ -415,6 +522,226 @@ public class ChildRulesControllerTests : IClassFixture<ChildRulesControllerTests
         b.GetProperty("sessionId").GetString().Should().Be(sid, "start идемпотентен: тот же чат");
         Sessions.GetProjectlessChats(id).Count(c => c.OnboardingKind == OnboardingKinds.ChildRules)
             .Should().Be(1, "догон не создаёт второго чата правил");
+    }
+
+    // ─── Г32: догон чата правил на rules/start (самовосстановление без второго PUT) ───
+
+    [Fact]
+    public async Task Start_PerenezPodIdushchimHodomOtlozhen_PosleKontsaHoda_200TotZheChatSNovymiPolyami()
+    {
+        // Г32 (c1): PUT со сменой поставщика под идущим ходом пропустил чат правил, а догона на
+        // старте хода (LiveRouteFor / CatchUpChildChatAsync) ему нет — выходом было «сохрани
+        // профиль ещё раз». Теперь следующий rules/start приводит чат сам: 200 на том же чате,
+        // новые поля, транскрипт перенесён, второго чата нет, UpdatedAt не тронут.
+        // Мутация «убрать RepinChildRulesAsync из rules/start» — красный этот тест: после снятия
+        // занятости чат остался бы на прежних полях, и вход дал бы 409 chat_mismatch.
+        var id = await NewChild("kid-rules-catchup-move");
+        var client = ChildClient("kid-rules-catchup-move");
+        var sid = await StartAs(client);
+        var chat = Sessions.GetById(sid)!;
+        var updatedAt = chat.UpdatedAt;
+        var dst = SeedTranscript(id, chat, KidsKey, "csid-rules-catchup-1", "deepseek");
+
+        // Живая смена поставщика под идущим ходом: PUT 200, чат и транскрипт не тронуты.
+        MarkTurnInFlight(sid);
+        (await ChangeRouteAsync(id, "deepseek", "deepseek-v4-pro")).StatusCode.Should().Be(HttpStatusCode.OK);
+        var profile = _users.GetById(id)!.ChildMode!;
+        profile.ProviderKey.Should().Be("deepseek", "профиль живый — дальше решает вход ребёнка");
+        chat.Provider.Should().Be(KidsKey, "идущий ход доживает на прежнем поставщике");
+        chat.Model.Should().Be("sonnet");
+        File.Exists(dst).Should().BeFalse("под идущим ходом транскрипт не копируется");
+
+        // Ход закончился — обычный вход ребёнка, без второго сохранения профиля взрослым.
+        ClearTurnInFlight(sid);
+        var (s, b) = await ReadAsync(await client.PostAsync("/api/child/rules/start", null));
+        s.Should().Be(HttpStatusCode.OK, $"догон на rules/start не состоялся: {b}");
+        b.GetProperty("sessionId").GetString().Should().Be(sid, "start идемпотентен: тот же чат");
+
+        var live = Sessions.GetById(sid)!;
+        live.Provider.Should().Be("deepseek", "поля чата приведены к живому профилю");
+        live.Model.Should().Be("deepseek-v4-pro");
+        live.PersonaId.Should().Be(profile.TutorPersonaId, "тьютор не менялся");
+        live.UpdatedAt.Should().Be(updatedAt, "перезакрепление — настройка чата, не активность");
+        File.Exists(dst).Should().BeTrue("транскрипт перенесён в профиль нового поставщика");
+        _hosts.Services.GetRequiredService<IChildModeGate>().LaunchMismatch(id, live).Should().BeNull();
+        Sessions.GetProjectlessChats(id).Count(c => c.OnboardingKind == OnboardingKinds.ChildRules)
+            .Should().Be(1, "догон не создаёт второго чата правил");
+    }
+
+    [Fact]
+    public async Task Start_PodIdushchimHodom_409_chat_mismatchPrositDozhdatsya_BezNovogoKichoffa()
+    {
+        // Г32 (c2): пока ход тьютора идёт, догон не двигает поля и не запускает новый kickoff.
+        // Wire-код прежний — chat_mismatch, нового не заводим, — но текст называет ожидание честно.
+        // Мутация «убрать guard HasTurnInFlight в RepinOneChildChatAsync» — красный этот тест:
+        // переезд случился бы под живым ходом, и ответ был бы 200.
+        var id = await NewChild("kid-rules-catchup-wait");
+        var client = ChildClient("kid-rules-catchup-wait");
+        var sid = await StartAs(client);
+        var chat = Sessions.GetById(sid)!;
+        var updatedAt = chat.UpdatedAt;
+        var dst = SeedTranscript(id, chat, KidsKey, "csid-rules-catchup-2", "deepseek");
+        MarkTurnInFlight(sid);
+        (await ChangeRouteAsync(id, "deepseek", "deepseek-v4-pro")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var before = CountSwitches(sid);
+        var (s, b) = await ReadAsync(await client.PostAsync("/api/child/rules/start", null));
+        s.Should().Be(HttpStatusCode.Conflict);
+        CodeOf(b).Should().Be("chat_mismatch");
+        b.GetProperty("message").GetString().Should().Contain("Дождись окончания ответа",
+            "отказ под живым ходом говорит причину, а не общий текст");
+        chat.Provider.Should().Be(KidsKey, "под живым ходом поля не двигаются");
+        chat.Model.Should().Be("sonnet");
+        chat.UpdatedAt.Should().Be(updatedAt);
+        File.Exists(dst).Should().BeFalse("транскрипт под живым ходом не копируется");
+        CountSwitches(sid).Should().Be(before, "переезда не было");
+        _hosts.LlmAdapters.Adapters[sid].SentMessages.Should().ContainSingle(
+            "отказ не запускает нового kickoff");
+    }
+
+    [Fact]
+    public async Task Start_DvaVhodaPosleKontsaHoda_OdinPerenezVToroyNoop()
+    {
+        // Г32 (c3): после конца хода первый вход делает ровно один переезд — одно
+        // ProviderSwitchedMessage; второй вход — no-op: ни новых полей, ни второго сообщения,
+        // ни работы репина.
+        var id = await NewChild("kid-rules-catchup-twice");
+        var client = ChildClient("kid-rules-catchup-twice");
+        var sid = await StartAs(client);
+        var chat = Sessions.GetById(sid)!;
+        var dst = SeedTranscript(id, chat, KidsKey, "csid-rules-catchup-3", "deepseek");
+        MarkTurnInFlight(sid);
+        (await ChangeRouteAsync(id, "deepseek", "deepseek-v4-pro")).StatusCode.Should().Be(HttpStatusCode.OK);
+        ClearTurnInFlight(sid);
+
+        var before = CountSwitches(sid);
+        (await StartAs(client)).Should().Be(sid);
+        CountSwitches(sid).Should().Be(before + 1, "один переезд — ровно одно сообщение");
+
+        var updatedAt = Sessions.GetById(sid)!.UpdatedAt;
+        (await StartAs(client)).Should().Be(sid, "второй вход — тот же чат");
+        CountSwitches(sid).Should().Be(before + 1, "второго переезда нет");
+        Sessions.GetById(sid)!.UpdatedAt.Should().Be(updatedAt, "no-op не двигатель активности");
+        (await Sessions.RepinChildRulesAsync(id)).Should().Be(0, "догон нечего делать: поля уже живые");
+        File.Exists(dst).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Start_ParallelnyePutIVhodPosledniyMartBezDvoynogoPereneza()
+    {
+        // Г32 (c4): PUT со сменой поставщика и вход ребёнка идут одновременно — порядок держит
+        // ChildRepinGate (общий с PUT). Итог: живой последний маршрут профиля, ровно один переезд
+        // и одна копия транскрипта; оба запроса 200, второй точки отказа нет.
+        var id = await NewChild("kid-rules-catchup-race");
+        var client = ChildClient("kid-rules-catchup-race");
+        var sid = await StartAs(client);
+        var dst = SeedTranscript(id, Sessions.GetById(sid)!, KidsKey, "csid-rules-catchup-4", "deepseek");
+        var before = CountSwitches(sid);
+
+        var put = ChangeRouteAsync(id, "deepseek", "deepseek-v4-pro");
+        var start = ReadAsync(client.PostAsync("/api/child/rules/start", null));
+        var putStatus = (await put).StatusCode;
+        var (s, b) = await start;
+
+        putStatus.Should().Be(HttpStatusCode.OK);
+        s.Should().Be(HttpStatusCode.OK, $"параллельный вход отказал: {b}");
+        b.GetProperty("sessionId").GetString().Should().Be(sid);
+        var profile = _users.GetById(id)!.ChildMode!;
+        var live = Sessions.GetById(sid)!;
+        live.Provider.Should().Be(profile.ProviderKey, "итог — живой последний маршрут");
+        live.Model.Should().Be(profile.Model);
+        CountSwitches(sid).Should().Be(before + 1, "две параллельные точки догона дали один переезд");
+        File.Exists(dst).Should().BeTrue("копия транскрипта — одна");
+        Sessions.GetProjectlessChats(id).Count(c => c.OnboardingKind == OnboardingKinds.ChildRules)
+            .Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Start_MartNePrinyat_ChatPravilNaPrezhnihPolyah_409_route_unavailable()
+    {
+        // Г32 (c5): непринятый ChildRoute — не цель догона (ProviderMigration.LiveRulesRouteFor):
+        // его называет первая дверь rules/start (route_unavailable, Г23), а чат ждёт согласия на
+        // прежних полях. Состояние — отзывание согласия живым профилем (решение 26), как его
+        // оставляет resetRisk админа; телом PUT такой профиль не завести (валидатор меряет его
+        // тем же ChildRoute.Evaluate).
+        var id = await NewChild("kid-rules-catchup-unaccepted");
+        var client = ChildClient("kid-rules-catchup-unaccepted");
+        var sid = await StartAs(client);
+        var chat = Sessions.GetById(sid)!;
+        var updatedAt = chat.UpdatedAt;
+        var profile = _users.GetById(id)!.ChildMode!;
+        profile.ProviderKey = "deepseek";
+        profile.Model = "deepseek-v4-pro";
+        profile.RouteRiskAcknowledgedAt = null;
+
+        var before = CountSwitches(sid);
+        var (s, b) = await ReadAsync(await client.PostAsync("/api/child/rules/start", null));
+        s.Should().Be(HttpStatusCode.Conflict);
+        CodeOf(b).Should().Be("route_unavailable");
+        CountSwitches(sid).Should().Be(before, "догон не звался: непринятый маршрут — не цель");
+        chat.Provider.Should().Be(KidsKey, "чат ждёт согласия на прежних полях");
+        chat.Model.Should().Be("sonnet");
+        chat.UpdatedAt.Should().Be(updatedAt);
+    }
+
+    [Fact]
+    public async Task Start_SboyPerenosaTranskriptaNeOstavlyaetChastichnyhPolyah()
+    {
+        // Г32 (c5): сорванный перенос НАЙДЕННОГО транскрипта — исключение в MoveTranscript ДО
+        // записи полей: ни частично обновлённых полей, ни сообщения о переезде, ни второго чата.
+        // Коллизия приёмника: папка профиля deepseek, куда обязана лечь копия, — файл,
+        // Directory.CreateDirectory в TryMigrate падает сразу (без ретрая копирования).
+        var id = await NewChild("kid-rules-catchup-move-fails");
+        var client = ChildClient("kid-rules-catchup-move-fails");
+        var sid = await StartAs(client);
+        var chat = Sessions.GetById(sid)!;
+        var updatedAt = chat.UpdatedAt;
+        var dst = SeedTranscript(id, chat, KidsKey, "csid-rules-catchup-5", "deepseek");
+        var dstDir = Path.GetDirectoryName(dst)!;
+        Directory.CreateDirectory(Path.GetDirectoryName(dstDir)!);
+        File.WriteAllText(dstDir, "");
+
+        var before = CountSwitches(sid);
+        (await ChangeRouteAsync(id, "deepseek", "deepseek-v4-pro")).StatusCode.Should().Be(HttpStatusCode.OK);
+        chat.Provider.Should().Be(KidsKey, "сбой переноса — чат на прежних полях");
+        chat.Model.Should().Be("sonnet");
+
+        var (s, b) = await ReadAsync(await client.PostAsync("/api/child/rules/start", null));
+        s.Should().Be(HttpStatusCode.Conflict);
+        CodeOf(b).Should().Be("chat_mismatch");
+        b.GetProperty("message").GetString().Should().NotContain("Дождись окончания ответа",
+            "ход не идёт: текст ожидания был бы неправдой");
+        chat.Provider.Should().Be(KidsKey);
+        chat.Model.Should().Be("sonnet");
+        chat.UpdatedAt.Should().Be(updatedAt);
+        CountSwitches(sid).Should().Be(before, "сообщения о переезде не было");
+    }
+
+    [Fact]
+    public async Task Start_PravilaSoglasovany_DogonIhNeTrogatsya_409_rules_already_agreed()
+    {
+        // Г32 (c5): согласованный чат правил — история: он снимается кандидатом догона
+        // (LiveRulesRouteFor по RulesAgreedAt), а первая дверь называет согласие раньше любого
+        // догона. Смена маршрута его не трогает ни через PUT, ни через вход.
+        var id = await NewChild("kid-rules-catchup-agreed");
+        var client = ChildClient("kid-rules-catchup-agreed");
+        var sid = await StartAs(client);
+        var chat = Sessions.GetById(sid)!;
+        var updatedAt = chat.UpdatedAt;
+        (await AgreeAsync(client, sid, "Уроки по будням, время меряет сердцебиение.")).Item1
+            .Should().Be(HttpStatusCode.OK);
+
+        var before = CountSwitches(sid);
+        (await ChangeRouteAsync(id, "deepseek", "deepseek-v4-pro")).StatusCode.Should().Be(HttpStatusCode.OK);
+        chat.Provider.Should().Be(KidsKey, "согласованный чат не перезакрепляется");
+
+        var (s, b) = await ReadAsync(await client.PostAsync("/api/child/rules/start", null));
+        s.Should().Be(HttpStatusCode.Conflict);
+        CodeOf(b).Should().Be("rules_already_agreed");
+        chat.Provider.Should().Be(KidsKey);
+        chat.Model.Should().Be("sonnet");
+        chat.UpdatedAt.Should().Be(updatedAt);
+        CountSwitches(sid).Should().Be(before, "переезда не было");
     }
 
     // ─── №7: agree ───

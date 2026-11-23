@@ -277,7 +277,10 @@ public sealed class ProviderMigration
     // (тот же ответ LiveRouteOf для чата правил, ChildModeGate.cs:251-252). Без догона PUT со сменой
     // маршрута оставляет его на прежних полях, и следующий rules/start отказывает 409 chat_mismatch:
     // резюм возвращает чат, не сверяющийся с живым маршрутом, а нового не создаёт — start идемпотентен.
-    // Кандидаты — тот же признак, что у резюма rules/start (ChildRulesController.cs:109-110):
+    // Зовётся двумя точками: после провижна (UsersController) и перед резюмом rules/start
+    // (ChildRulesController, Г32) — вторая закрывает пропуск первого под идущим ходом: следующий
+    // вход ребёнка приводит чат сам, второму PUT профиля взрослый не нужен.
+    // Кандидаты — тот же признак, что у резюма rules/start (ChildRulesController.cs:127-128):
     // OnboardingKind = ChildRules с меткой ChildSpace, владелец — этот ребёнок. Согласие правил
     // (RulesAgreedAt живого профиля) снимает кандидата: согласованный чат правил — история, не догон.
     // Живой профиль и вердикт маршрута — на каждый чат внутри ChildRepinGate (та же гарантия, что у
@@ -316,8 +319,10 @@ public sealed class ProviderMigration
     // только принятая ChildRoute — той же чистой функцией, что у валидатора профиля и у первой
     // двери rules/start (своей копии вердикта не заводим). null — не ребёнок, профиль не читается,
     // правила уже согласованы (чат — история), маршрут не принят. Догон на старте хода
-    // (LiveRouteFor/CatchUpChildChatAsync) чату правил не расширяется: он не ходит по урокам,
-    // а его сверка на rules/start после этого догона сходится.
+    // (LiveRouteFor/CatchUpChildChatAsync) чату правил не расширяется: он не ходит по урокам
+    // (отказ от расширения — ADR-041 п. 1170). Его точка догона — сам rules/start перед резюмом
+    // (Г32): расхождение полей чата с живым профилем и есть маркер, отдельного флага «нужен
+    // догон» нет.
     private ChildRepinTarget? LiveRulesRouteFor(string ownerId)
     {
         if (_childGate.PolicyFor(ownerId) is not { DenyAll: false, Profile: { } profile }) return null;

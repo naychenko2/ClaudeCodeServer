@@ -18,8 +18,12 @@ namespace ClaudeHomeServer.Controllers;
 ///
 /// start идемпотентен: незавершённый чат онбординга (тот же поиск, что исключает его из списка
 /// чатов KM-B6a: OnboardingKind = ChildRules) возвращается как есть, нового — новый чат с
-/// закреплёнными полями как у KM-B6a. agree пишет ТОЛЬКО RulesAgreedAt/RulesSummary под тем же
-/// локом UserStore, что и админский PUT: согласие не затирает лимиты, правка лимитов — согласие.
+/// закреплёнными полями как у KM-B6a. Перед резюмом незавершённый чат догоняется к живому профилю
+/// (SessionManager.RepinChildRulesAsync, Г32): смена поставщика, пропущенная PUT'ом под идущим
+/// ходом, дотягивается следующим входом ребёнка, а не вторым сохранением профиля взрослым; под ещё
+/// идущим ходом поля не двигаются, а отказ называет ожидание. agree пишет ТОЛЬКО
+/// RulesAgreedAt/RulesSummary под тем же локом UserStore, что и админский PUT: согласие не затирает
+/// лимиты, правка лимитов — согласие.
 /// Сброс согласия — только админ (resetRules, KM-B1e).
 ///
 /// Первое сообщение — та же процедура, что у OnboardingController.user/start: лок kickoff с
@@ -107,6 +111,17 @@ public class ChildRulesController(
                 earlyReturn = FirstEntryRefusal(live);
                 if (earlyReturn is null)
                 {
+                    // Г32: догон незавершённого чата правил к живому профилю — до резюма и сверки
+                    // запуска. PUT со сменой поставщика пропускает чат с идущим ходом
+                    // (RepinOneChildChatAsync), а догона на старте хода (LiveRouteFor /
+                    // CatchUpChildChatAsync) чату правил не расширяется: он не ходит по урокам.
+                    // Без этой точки следующий вход отказывал 409 chat_mismatch, и выходом был
+                    // неочевидный второй PUT профиля. Догон — тот же RepinChildRulesAsync, что в
+                    // PUT: принятый маршрут профиля (LiveRulesRouteFor), идущий ход не прерывается,
+                    // транскрипт копируется только на свободном чате, сериализация — тем же
+                    // ChildRepinGate (строгий порядок общий с PUT). Согласованный чат правил —
+                    // история, он снимается кандидатом там же.
+                    await sessions.RepinChildRulesAsync(UserId);
                     // Резюм: живой незавершённый чат онбординга возвращается как есть
                     // (GetProjectlessChats уже отдаёт по UpdatedAt убыв. — берём последний).
                     chat = sessions.GetProjectlessChats(UserId)
@@ -136,7 +151,16 @@ public class ChildRulesController(
                         // выбор, что у TurnRefusalFor для чата правил (ChildModeGate.cs:121-123).
                         logger.LogWarning("Детский режим: чат онбординга правил не сверяется с живым маршрутом (owner {Owner}, chat {Chat}): {Reason}",
                             UserId, chat.Id, mismatch);
-                        earlyReturn = ChildError(409, "chat_mismatch", ChildRoute.RefusedTextNoGuardians);
+                        // Догон выше не дотянул чат: под идущим ходом перенос на нового поставщика
+                        // отложен (RepinOneChildChatAsync). Wire-код остаётся прежним —
+                        // chat_mismatch, нового не заводим, — но текст называет причину честно:
+                        // «дождись окончания ответа», а не общий «не совпадает». Ошибки здесь нет:
+                        // для чата правил расхождение полей при живом ходе — ровно этот отложенный
+                        // перенос (тот же пропуск, что у PUT), и после конца хода его дотягивает
+                        // следующий вход.
+                        earlyReturn = sessions.HasTurnInFlight(chat.Id)
+                            ? ChildError(409, "chat_mismatch", "Тьютор ещё отвечает. Дождись окончания ответа и открой разговор ещё раз.")
+                            : ChildError(409, "chat_mismatch", ChildRoute.RefusedTextNoGuardians);
                     }
                 }
             }

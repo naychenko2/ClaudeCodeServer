@@ -372,6 +372,27 @@ public class LocalActionsAdminControllerTests : IClassFixture<TestWebApplication
         LocalActionsAdminController.ValidateImageRoute("haiku", providers).Should().BeNull();
     }
 
+    // Провайдер без зрения, но запись модели его включает (deepseek-flash при слепой deepseek-v4-pro):
+    // маршрут разметки фото годится зрячей модели и отклоняется для слепой того же провайдера
+    [Fact]
+    public void ValidateImageRoute_ЗрениеМодели_ПерекрываетПровайдера()
+    {
+        var cfg = TestConfig.Build(new Dictionary<string, string?>
+        {
+            ["LlmProviders:mixed:DisplayName"] = "Mixed",
+            ["LlmProviders:mixed:ApiKey"] = "k",
+            ["LlmProviders:mixed:AnthropicBaseUrl"] = "https://example.invalid",
+            ["LlmProviders:mixed:SupportsImages"] = "false",
+            ["LlmProviders:mixed:Models:0:Id"] = "mixed-flash",
+            ["LlmProviders:mixed:Models:0:SupportsImages"] = "true",
+            ["LlmProviders:mixed:Models:1:Id"] = "mixed-pro",
+        });
+        var providers = new LlmProviderRegistry(cfg);
+
+        LocalActionsAdminController.ValidateImageRoute("mixed-flash", providers).Should().BeNull();
+        LocalActionsAdminController.ValidateImageRoute("mixed-pro", providers).Should().NotBeNull();
+    }
+
     // --- unit DescribePreset: через HTTP битую ссылку не смоделировать (валидация Set
     //     отсекает несуществующий id), поэтому пробуем логику напрямую. ---
 

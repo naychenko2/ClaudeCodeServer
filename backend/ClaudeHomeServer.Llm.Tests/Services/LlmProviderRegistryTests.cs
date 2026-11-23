@@ -750,6 +750,57 @@ public class LlmProviderRegistryTests
         caps.SupportsCompact.Should().BeTrue();
     }
 
+    // Зрение модели поверх провайдера: в одном провайдере модели видят по-разному (проверка
+    // 22.11.2026: glm-5.3-flash и deepseek-flash видят, glm-5.3 и deepseek-v4-pro — нет).
+    // Провайдер false, у записи модели true → видит только она; соседняя запись наследует false.
+    [Fact]
+    public void CapabilitiesFor_ЗрениеМодели_ВключаетсяПоверхПровайдераБезЗрения()
+    {
+        var registry = Create(new()
+        {
+            ["LlmProviders:deepseek:Models:0:SupportsImages"] = "true",
+            ["LlmProviders:deepseek:Models:1:Id"] = "deepseek-slepaya",
+        });
+
+        registry.CapabilitiesFor("deepseek-v4-pro").SupportsImages.Should().BeTrue();
+        registry.CapabilitiesFor("deepseek-slepaya").SupportsImages.Should().BeFalse("запись без своего флага наследует провайдера");
+        registry.CapabilitiesFor("deepseek-model-iz-opros").SupportsImages.Should().BeFalse("модель вне каталога — флаг провайдера");
+    }
+
+    // Обратное: провайдер видит, а одна его модель — нет (флаг модели строже провайдерского)
+    [Fact]
+    public void CapabilitiesFor_ЗрениеМодели_ВыключаетсяПоверхПровайдераСоЗрением()
+    {
+        var registry = Create(new()
+        {
+            ["LlmProviders:deepseek:SupportsImages"] = "true",
+            ["LlmProviders:deepseek:Models:0:SupportsImages"] = "false",
+            ["LlmProviders:deepseek:Models:1:Id"] = "deepseek-zryachaya",
+        });
+
+        registry.CapabilitiesFor("deepseek-v4-pro").SupportsImages.Should().BeFalse();
+        registry.CapabilitiesFor("deepseek-zryachaya").SupportsImages.Should().BeTrue();
+    }
+
+    // Суффикс окна «[1m]» — не модель: id с суффиксом, которого нет в каталоге, берёт флаг
+    // записи без суффикса (glm-5.3-flash[1m] — то же GLM Flash). Точная запись с суффиксом
+    // (glm-5.3[1m]) своего флага не теряет.
+    [Fact]
+    public void CapabilitiesFor_ЗрениеМодели_СуффиксОкна()
+    {
+        var registry = Create(new()
+        {
+            ["LlmProviders:deepseek:Models:0:SupportsImages"] = "true",
+            ["LlmProviders:deepseek:Models:1:Id"] = "deepseek-v4-pro[1m]",
+            ["LlmProviders:deepseek:Models:1:SupportsImages"] = "false",
+        });
+
+        registry.CapabilitiesFor("deepseek-v4-pro[1m]").SupportsImages.Should().BeFalse("точная запись с суффиксом главнее");
+
+        var bezOtdelnoyZapisi = Create(new() { ["LlmProviders:deepseek:Models:0:SupportsImages"] = "true" });
+        bezOtdelnoyZapisi.CapabilitiesFor("deepseek-v4-pro[1m]").SupportsImages.Should().BeTrue("записи с суффиксом нет — берём без суффикса");
+    }
+
     // Признак локальности в capabilities (/api/models → providers[].isLocal): локальный
     // движок → true, облачный провайдер и родной claude → false. Фронт по нему узнаёт,
     // что провайдер локальный, даже если его ключ («local-qwen») фронту неизвестен.

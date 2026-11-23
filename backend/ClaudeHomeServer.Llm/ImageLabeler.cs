@@ -59,7 +59,7 @@ public sealed class ImageLabeler(
         // Пустая модель — дефолт CLI (слот «средняя»): зрение проверяем у неё
         var effective = model ?? userTiers?.ModelFor(ModelTier.Medium, ownerId)
             ?? appSettings?.TierModel(ModelTier.Medium);
-        var blind = providers.ResolveByModel(effective) is { SupportsImages: false };
+        var blind = providers.ResolveByModel(effective) is { } provider && !provider.SupportsImagesFor(effective);
         return new ImageLabelRoute(
             blind ? ImageLabelRouteKind.None : ImageLabelRouteKind.Vision, explicitRoute, model);
     }

@@ -202,7 +202,7 @@ public class LocalActionsAdminController(
         if (route == LocalActionOverridesStore.LocalRoute
             || CloudCheapClient.IsDirectRoute(route)
             || LocalActionOverridesStore.IsPresetRoute(route)
-            || providers.ResolveByModel(route) is { SupportsImages: false })
+            || providers.ResolveByModel(route) is { } provider && !provider.SupportsImagesFor(route))
             return "Эта модель не видит картинки — для разметки фото не подойдёт.";
         return null;
     }

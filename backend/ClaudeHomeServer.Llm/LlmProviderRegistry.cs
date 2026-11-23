@@ -516,7 +516,9 @@ public class LlmProviderRegistry
         ClaudeContextWindow(cliModel).ToString(CultureInfo.InvariantCulture);
 
     public LlmCapabilities CapabilitiesFor(string? model) =>
-        ResolveByModel(model) is { } p ? CapabilitiesOf(p) : LlmCapabilitiesCatalog.Claude;
+        ResolveByModel(model) is { } p
+            ? CapabilitiesOf(p) with { SupportsImages = p.SupportsImagesFor(model) }
+            : LlmCapabilitiesCatalog.Claude;
 
     // CLI-провайдер наследует весь функционал claude CLI; провайдеро-специфичны
     // только изображения (ограничение API), имя для UI и наличие балансового API.

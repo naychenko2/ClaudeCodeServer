@@ -14,6 +14,7 @@ export interface ModelOption {
   contextWindow?: number;  // точное окно с бэка (модели CLI-провайдеров); иначе regex-фолбэк
   curated?: boolean;       // false — модель из опроса API провайдера (без карточки/описания)
   resolvedVersion?: string; // Claude: какая версия сейчас стоит за семейством («Opus 5.5»)
+  supportsImages?: boolean; // зрение модели поверх провайдера; нет — как у провайдера
 }
 
 // Возможности провайдера (блок providers из /api/models) — UI скрывает недоступное
@@ -128,6 +129,7 @@ export async function loadModels(): Promise<void> {
       contextWindow: m.contextWindow ?? undefined,
       curated: m.isCurated ?? true,
       resolvedVersion: m.resolvedVersion ?? undefined,
+      supportsImages: m.supportsImages ?? undefined,
     }));
     if (opts.length > 0) {
       _models = opts;
@@ -182,9 +184,20 @@ export function modelProvider(value?: string | null, usage: UsageKey = USAGE.cha
   return Object.keys(_providers).find(key => key !== 'claude' && v.startsWith(key)) ?? 'claude';
 }
 
-// Возможности провайдера выбранной модели; неизвестный провайдер = как Claude
+// Зрение модели, если запись каталога задаёт его поверх провайдера. Модель с суффиксом окна
+// («glm-5.3-flash[1m]») отдельной записи не имеет — берём запись без суффикса.
+function modelImagesOverride(value: string): boolean | undefined {
+  const own = (v: string) => _models.find(m => m.value === v)?.supportsImages;
+  return own(value) ?? (value.endsWith('[1m]') ? own(value.slice(0, -4)) : undefined);
+}
+
+// Возможности провайдера выбранной модели (зрение — с поправкой на саму модель);
+// неизвестный провайдер = как Claude
 export function modelCaps(value?: string | null): ProviderCapabilities {
-  return _providers[modelProvider(value)] ?? CLAUDE_CAPS;
+  const caps = _providers[modelProvider(value)] ?? CLAUDE_CAPS;
+  const model = value || assignedModel();
+  const own = model ? modelImagesOverride(model) : undefined;
+  return own === undefined || own === caps.supportsImages ? caps : { ...caps, supportsImages: own };
 }
 
 // Каким запросом менять модель чата: обычным update или миграцией к другому провайдеру.

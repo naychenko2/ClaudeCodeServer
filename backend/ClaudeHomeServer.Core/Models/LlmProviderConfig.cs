@@ -248,6 +248,21 @@ public class LlmProviderConfig
 
     public LlmModelConfig? FindModel(string? id) =>
         id is null ? null : Models.FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    // Запись каталога для флагов модели: точный id, иначе тот же id без суффикса окна «[1m]»
+    // (glm-5.3-flash[1m] — то же GLM Flash с окном 1M, отдельной записи у него нет)
+    public LlmModelConfig? FindModelIgnoringWindow(string? id)
+    {
+        if (FindModel(id) is { } exact) return exact;
+        const string window = "[1m]";
+        return id is not null && id.EndsWith(window, StringComparison.OrdinalIgnoreCase)
+            ? FindModel(id[..^window.Length])
+            : null;
+    }
+
+    // Зрение конкретной модели: своё значение записи каталога, иначе флаг провайдера
+    public bool SupportsImagesFor(string? model) =>
+        FindModelIgnoringWindow(model)?.SupportsImages ?? SupportsImages;
 }
 
 // Запись каталога моделей провайдера. Модели меняются (алиасы deepseek-chat/reasoner
@@ -270,6 +285,11 @@ public class LlmModelConfig
     // (A/B 19.10.2026). Явный выбор человека не перебивает — поэтому поле каталога,
     // а не env CLAUDE_CODE_EFFORT_LEVEL: тот перекрывает и --effort. Читает EffortFor.
     public string? DefaultEffort { get; set; }
+
+    // Зрение модели поверх флага провайдера: true/false — свой ответ, null — как у провайдера.
+    // Нужно, когда в одном провайдере модели с разным зрением (проверено 22.11.2026: glm-5.3-flash
+    // и deepseek-flash видят, glm-5.3 и deepseek-v4-pro — нет, причём glm-5.3 выдумывает ответ)
+    public bool? SupportsImages { get; set; }
 
     // Свой состав MCP у записи модели поверх провайдера (семантика — KeepMcpServers /
     // KeepMcpTools провайдера). Нужен, когда один стенд обслуживает две записи с разным

@@ -353,12 +353,17 @@ public class SpendAnalyticsTests : IDisposable
     [Fact]
     public void CostTier_ПравилоКласса_ПоИсточникуПровайдеруИМодели()
     {
-        // Единственная точка правды правила: claude — дорого, остальное облако — дёшево
+        // Единственная точка правды правила: подписки (claude, glm, kimi, gpt) — дорого,
+        // остальное облако — дёшево
         Assert.Equal(SpendCostTiers.Expensive, SpendCostTiers.Of(SpendSources.ChatTurn, "claude", "opus"));
         // Подписки claude (sub-*) — тот же провайдер claude после NormalizeProvider
         Assert.Equal(SpendCostTiers.Expensive, SpendCostTiers.Of(SpendSources.ChatTurn, "sub-work", "opus"));
         Assert.Equal(SpendCostTiers.Cheap, SpendCostTiers.Of(SpendSources.ChatTurn, "minimax", "minimax-m1"));
-        Assert.Equal(SpendCostTiers.Cheap, SpendCostTiers.Of(SpendSources.ChatTurn, "glm", "glm-4.6"));
+        // Кодинг-планы z.ai, Kimi и подписка ChatGPT — дорого; DeepSeek платится за токен — дёшево
+        Assert.Equal(SpendCostTiers.Expensive, SpendCostTiers.Of(SpendSources.ChatTurn, "glm", "glm-4.6"));
+        Assert.Equal(SpendCostTiers.Expensive, SpendCostTiers.Of(SpendSources.ChatTurn, "kimi", "kimi-k3"));
+        Assert.Equal(SpendCostTiers.Expensive, SpendCostTiers.Of(SpendSources.ChatTurn, "gpt", "gpt-6-luna"));
+        Assert.Equal(SpendCostTiers.Cheap, SpendCostTiers.Of(SpendSources.ChatTurn, "deepseek", "deepseek-flash"));
         // Источник free важнее провайдера: запись о бесплатной модели claude — бесплатная
         Assert.Equal(SpendCostTiers.Free, SpendCostTiers.Of(SpendSources.Free, "claude", "opus"));
         // Бесплатные исполнители: локальный движок, «*:free»

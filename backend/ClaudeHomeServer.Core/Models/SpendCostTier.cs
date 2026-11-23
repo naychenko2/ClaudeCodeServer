@@ -11,11 +11,14 @@ namespace ClaudeHomeServer.Models;
 //      (локальный прокси на свою GPU) → бесплатно; «*-direct» считается по базовому ключу
 //      («minimax-direct» → minimax → дёшево, «freellmapi-direct» → freellmapi → бесплатно);
 //   3. провайдер Claude: «claude», «claude-<N>», «sub-*» → дорого;
-//   4. провайдер НЕИЗВЕСТЕН (пустой ключ) → дорого: цена неизвестна, и занижать её нельзя —
+//   4. провайдер на подписке/кодинг-плане (glm, kimi, gpt) → дорого: платим квотой тарифа,
+//      а не за токен, поэтому цены каталога — не то, что реально уходит со счёта
+//      (решение Андрея 23.11.2026);
+//   5. провайдер НЕИЗВЕСТЕН (пустой ключ) → дорого: цена неизвестна, и занижать её нельзя —
 //      потерянный ключ claude-траты не должен выглядеть «дёшево»;
-//   5. любой другой облачный провайдер (minimax, glm, kimi, deepseek, alibaba…) → дёшево.
+//   6. любой другой облачный провайдер (minimax, deepseek, alibaba…) → дёшево: платим за токен.
 //
-// Словарь «claude → дорого» живёт ТОЛЬКО здесь: дублировать его в коде нельзя.
+// Словарь «дорого» живёт ТОЛЬКО здесь: дублировать его в коде нельзя.
 public static class SpendCostTiers
 {
     public const string Free = "free";
@@ -55,6 +58,19 @@ public static class SpendCostTiers
                && key.AsSpan(prefix.Length).IndexOfAnyExceptInRange('0', '9') < 0;
     }
 
+    // Провайдеры на подписке/кодинг-плане: платим квотой тарифа, а не за токен — класс
+    // «дорого», как у Claude. Разделение по способу оплаты, а не по сумме за токен:
+    //   glm  — Coding Plan z.ai (квота недели/месяца);
+    //   kimi — кодинг-план api.kimi.com/coding;
+    //   gpt  — подписка ChatGPT через Codex OAuth (локальный прокси gpt-proxy).
+    // DeepSeek, MiniMax, AlibabaCloud остаются «дёшево»: они платятся за токен.
+    private static readonly HashSet<string> SubscriptionPlanKeys =
+        new(StringComparer.OrdinalIgnoreCase) { "glm", "kimi", "gpt" };
+
+    // «Дорого»: подписки Claude и провайдеры на кодинг-планах.
+    private static bool IsExpensiveKey(string key) =>
+        IsClaudeKey(key) || SubscriptionPlanKeys.Contains(key);
+
     // Общая часть правила для записи и каталога: по базовому ключу провайдера и модели.
     private static string ByKey(string provider, string? model)
     {
@@ -63,7 +79,7 @@ public static class SpendCostTiers
         if (key is "ollama" or "llama-server" or "local") return Free;
         if (model is not null && model.EndsWith(":free", StringComparison.OrdinalIgnoreCase)) return Free;
         if (IsFreeProviderKey(key)) return Free;
-        if (IsClaudeKey(key)) return Expensive;
+        if (IsExpensiveKey(key)) return Expensive;
         // Провайдер неизвестен → цена неизвестна. «Дёшево» здесь означало бы занижение
         // расхода, поэтому неизвестный провайдер показываем как «дорого».
         if (string.IsNullOrWhiteSpace(key)) return Expensive;

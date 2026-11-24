@@ -159,14 +159,46 @@ const fmtUsd = (v: number): string => {
   return `$${v.toFixed(2)}`;
 };
 
+// Имена моделей судья для строки карточки (S4): список без дублей в порядке DTO — бэк
+// уже собирает его по первому появлению (WikiNightlyService.Pass.cs:485-486), своей
+// сортировки здесь нет. 'unknown' — метка бэка «вердикт вынесен, имени модель не назвала»
+// (WikiJudgeSweep.cs:105): человеку — словами.
+const judgeModelNames = (models: string[]): string[] =>
+  models.map((m) => (m === 'unknown' ? 'движок не сообщил имя' : m));
+
 // Сводка облачного судья этой ночи (J-F3, форма по доработке 12.11): «Судья: принял K,
 // отклонил L; вызовов N, $X» — по полям J-F0 (WikiLastNight, J-J4). Показывается только
-// при judgeCalls>0: без вызова модели судья ничего не делал — строки о нём нет. Кодовые
+// при judgeCalls>0 и когда проход не встал (ниже — warning по judgeFirstFailure вместо
+// сводки): без вызова модели судья ничего не делал — строки о нём нет. Кодовые
 // отказы в неё не входят — их отдельная строка ниже. Та же сводка в бэковом уведомлении
 // собрана в Title (WikiNightlyService.cs:999-1000) — здесь она той же мысли, но по форме
 // этой карточки.
-const judgeSummaryLine = (l: WikiLastNight): string =>
-  `Судья: принял ${l.judgeApplied}, отклонил ${l.judgeRejected}; вызовов ${l.judgeCalls}, ${fmtUsd(l.judgeCostUsd)}`;
+// S4: при диагностике (judgeModels непустой) сводка называет модели: «Судья (qwen, gemma):
+// …». null (старый итог — «диагностики не собирали») и пустой список (поле есть, моделей
+// нет) — прежняя форма без скобок: «не измерено» — не то, что карточка говорит человеку.
+const judgeSummaryLine = (l: WikiLastNight): string => {
+  const models = l.judgeModels;
+  const who = models && models.length > 0 ? ` (${judgeModelNames(models).join(', ')})` : '';
+  return `Судья${who}: принял ${l.judgeApplied}, отклонил ${l.judgeRejected}; вызовов ${l.judgeCalls}, ${fmtUsd(l.judgeCostUsd)}`;
+};
+
+// S4: проход судьи не доведён (judgeFirstFailure непустая) — вместо сводки warning с
+// диагностикой: маршруты, которыми шли обращения, сколько операций ещё ждут решения,
+// первая причина сбоя; при частичном успехе — и фактически ответившие модели. Бэк
+// говорит то же в уведомлении (NotificationBody, WikiNightlyService.cs:834-839) — здесь
+// та же мысль формой строки карточки. Строка «ждут решения» (judgeDeferredLine) при
+// этом остаётся отдельной: она про число и его причину, эта — про то, чем и где проход
+// встал; пустые части не дописываются («маршрутов нет» говорить нечего — тот же приём,
+// что на бэке).
+const judgeFailureLine = (l: WikiLastNight): string => {
+  const parts = [
+    l.judgeRoutes && l.judgeRoutes.length > 0 ? `маршруты: ${l.judgeRoutes.join(', ')}` : '',
+    l.judgeModels && l.judgeModels.length > 0 ? `ответили: ${judgeModelNames(l.judgeModels).join(', ')}` : '',
+    l.judgeDeferred > 0 ? `ждут решения: ${l.judgeDeferred}` : '',
+    `первая причина: ${l.judgeFirstFailure ?? ''}`,
+  ].filter(Boolean);
+  return `Судья не доведён (${parts.join('; ')})`;
+};
 
 // «Отклонено кодом: C» — отдельная строка (доработка J-F3 по приёмке Веры): код отклоняет
 // операции сам, без судья, — в его сводку эти числа не входят. Показывается при
@@ -293,6 +325,18 @@ function LastNightBlock({ last, snapshot, narrow, onOpenInbox, onOpenJournal }: 
             {judgeDeferredLine(last.judgeDeferred, last.judgeDeferredCause)}
           </div>
         )}
+        {/* S4: диагностика несостоявшегося прохода — warning по judgeFirstFailure (маршруты,
+            ждущие операции, первая причина; при частичном успехе — ответившие модели).
+            Сводка при этом не показывается: числа прохода, вставшего на полпути, —
+            не итог. «Ночь упала до судьи» (outcome=error без вызовов) ложного отказа не
+            рисует: бэк там диагностики не ставит (judgeFirstFailure=null,
+            WikiNightlyService.Pass.cs:138), и при null этой строки нет. Длинный текст
+            переносится: ни фиксированных ширин, ни nowrap. */}
+        {last.judgeFirstFailure ? (
+          <div data-testid="wiki-nightly-judge-failure" style={{ fontSize: FS.sm, color: C.warningText, marginTop: SP.md }}>
+            {judgeFailureLine(last)}
+          </div>
+        ) : null}
         {/* J-F3 (доработка по приёмке Веры): сводка судья и кодовые отказы — две независимые
             строки: код отклоняет операции сам, без судья. Порядок — по ходу ночи: сначала
             то, что код отверг без вызова модели, затем — что сделал судья. */}
@@ -301,7 +345,7 @@ function LastNightBlock({ last, snapshot, narrow, onOpenInbox, onOpenJournal }: 
             {codeRejectedLine(last.codeRejected)}
           </div>
         ) : null}
-        {last.judgeCalls > 0 ? (
+        {last.judgeCalls > 0 && !last.judgeFirstFailure ? (
           <div data-testid="wiki-nightly-judge-line" style={{ fontSize: FS.sm, color: C.textSecondary, marginTop: SP.xs }}>
             {judgeSummaryLine(last)}
           </div>
@@ -588,14 +632,23 @@ export function WikiNightlyBlock({ onOpenInbox, onOpenJournal }: {
           исполнителей (W8b) она называет их — подписи из админского списка, в порядке
           списка стора, и то, кто его назначает; общая подсказка о «Поставщиках моделей»
           в этом случае говорит то же самое и её нет. Пустой список или отсутствие поля
-          (старый бэк) — прежняя общая подсказка. */}
+          (старый бэк) — прежняя общая подсказка.
+          S4: третья строка — «Судья спорных правок»: тот же read-only формат, что у двух
+          других; здесь её путь настройки (в «Поставщиках моделей» → «Применение»), а не
+          исполнители. Никаких input/select/button и ни одной записи маршрута PUT'ом этой
+          карточки — редактор маршрута судьи один, в «Поставщиках моделей» (тест
+          «ровно один PUT» и count-проверка блока это держат). */}
       <div data-testid="wiki-nightly-engine" style={{ display: 'grid', gridTemplateColumns: gridCols, gap: SP.sm }}>
-        {['Разбор', 'Отбор спорных чатов'].map((t) => (
+        {['Разбор', 'Отбор спорных чатов', 'Судья спорных правок'].map((t) => (
           <div key={t} style={{ display: 'flex', gap: SP.sm, alignItems: 'center', padding: `${SP.sm}px ${SP.md}px`, background: C.bgInset, borderRadius: R.md, border: `1px solid ${C.borderLight}` }}>
             <Lock size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
             <span style={{ fontSize: FS.sm, color: C.textHeading }}>{t}</span>
           </div>
         ))}
+      </div>
+      <div data-testid="wiki-nightly-judge-route-note" style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs }}>
+        <Lock size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />
+        <span>Настраивается в „Поставщиках моделей“ → „Применение“.</span>
       </div>
       <div data-testid={execTitles.length > 0 ? 'wiki-nightly-executors-note' : undefined} style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: FS.xs, color: C.textMuted, marginTop: SP.xs }}>
         <Lock size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0 }} />

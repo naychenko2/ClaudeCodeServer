@@ -90,7 +90,22 @@
 // ждут решения: M» (та же мысль, что в бэковом уведомлении); без поля и при другой
 // категории — прежняя «Судья недоступен…».
 // (21) всегда прежняя строка в judgeDeferredLine → тест «execution_frozen…» краснеет.
+//
+// S4 (диагностика судьи в карточке и настройках, после бэка S3): четыре состояния —
+// «работы не было» (ни строк, ни warning), «все вызовы отказали» (warning: маршруты,
+// ждущие, первая причина — вместо сводки), «частичный успех» (warning и с моделями),
+// «ночь упала до судьи» (error без вызовов — ложного отказа нет). Сводка без отказа
+// называет модели в порядке DTO; 'unknown' — словами; старый итог с null-полями —
+// прежняя строка. «Чем разбирать» — третья read-only строка «Судья спорных правок» с
+// подписью о «Поставщиках моделей» → «Применение»: ноль контролов, ноль записей маршрута.
+// (22) не рендерить warning по judgeFirstFailure (оставить только прежний judgeDeferred)
+//     → «все вызовы отказали…» и «частичный успех…» краснеют (маршрут и первая причина);
+// (23) не называть модели в judgeSummaryLine → «сводка с моделями…» краснеет;
+// (24) не переводить 'unknown' в judgeModelNames → «unknown…» краснеет;
+// (25) не показывать третью строку и её подпись → «судья спорных правок…» краснеет.
 
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -781,6 +796,160 @@ describe('итог судья и цена ночи (J-F3)', () => {
     await settle();
     expect(has(cOld, 'Судья недоступен — ждут решения: 4')).toBe(true);
     expect(has(cOld, 'была заморожена')).toBe(false);
+  });
+});
+
+// ─── S4: диагностика судьи в карточке и настройках ───
+// Бэк уже записывает диагностику (S3: judgeRoutes/judgeModels/judgeFirstFailure в файле
+// итога и GET, WikiSettingsController.cs:363-365) — новых запросов и записей здесь нет,
+// карточка только рендерит снимок. Состояния: «работы не было» — ни строк, ни warning;
+// «все вызовы отказали» — warning (маршруты, ждущие, первая причина) вместо сводки;
+// «частичный успех» — warning и с фактически ответившими моделями; «ночь упала до
+// судьи» (error без вызовов) — ложного отказа судьи нет. Сводка без отказа называет
+// модели в порядке DTO; 'unknown' — словами; старый итог с null-полями — прежняя строка.
+describe('диагностика судьи в карточке ночи (S4)', () => {
+  it('работы не было: ни строки судья, ни warning', async () => {
+    server = settings({ lastNight: LAST({
+      judgeCalls: 0, judgeApplied: 0, judgeRejected: 0, judgeDeferred: 0, codeRejected: 0, judgeCostUsd: 0,
+      judgeRoutes: [], judgeModels: [], judgeFirstFailure: null,
+    }) });
+    const c = render();
+    await settle();
+    // иглы — формы строк итога («Судья:», «Судья («), а не голое «Судья»: read-only
+    // строка «Судья спорных правок» в «Чем разбирать» есть всегда и не относится к итогу
+    // (мутация (22) здесь же: с живым warning при пустом judgeFirstFailure «не доведён» краснеет)
+    expect(has(c, 'Судья:')).toBe(false);
+    expect(has(c, 'Судья (')).toBe(false);
+    expect(has(c, 'не доведён')).toBe(false);
+  });
+
+  it('все вызовы отказали: warning с маршрутами, ждущими и первой причиной; сводки нет', async () => {
+    // мутация (22) (критерий c4): не рендерить warning по judgeFirstFailure (оставить
+    // только прежний judgeDeferred) — эти две проверки краснеют по маршруту и первой причине
+    server = settings({ lastNight: LAST({
+      judgeCalls: 3, judgeApplied: 0, judgeRejected: 0, judgeDeferred: 3, codeRejected: 0, judgeCostUsd: 0,
+      judgeRoutes: ['local', 'cloud'], judgeModels: [], judgeFirstFailure: 'вызов модели не удался',
+    }) });
+    const c = render();
+    await settle();
+    expect(has(c, 'Судья не доведён (маршруты: local, cloud; ждут решения: 3; первая причина: вызов модели не удался)')).toBe(true);
+    expect(findNodeByAttr(c, 'data-testid', 'wiki-nightly-judge-failure')).not.toBeNull();
+    // сводка не показывается: числа вставшего прохода — не итог
+    expect(has(c, 'Судья:')).toBe(false);
+    expect(has(c, 'Судья (')).toBe(false);
+    // строка об отложенных остаётся отдельной и прежней (S5): она про число, warning — про причину
+    expect(has(c, 'Судья недоступен — ждут решения: 3')).toBe(true);
+  });
+
+  it('частичный успех: warning и с фактически ответившими моделями; сводки нет', async () => {
+    server = settings({ lastNight: LAST({
+      judgeCalls: 4, judgeApplied: 2, judgeRejected: 1, judgeDeferred: 1, codeRejected: 0, judgeCostUsd: 0.12,
+      judgeRoutes: ['cloud'], judgeModels: ['gpt-5', 'unknown'], judgeFirstFailure: 'пустой ответ модели',
+    }) });
+    const c = render();
+    await settle();
+    expect(has(c, 'Судья не доведён (маршруты: cloud; ответили: gpt-5, движок не сообщил имя; ждут решения: 1; первая причина: пустой ответ модели)')).toBe(true);
+    expect(has(c, 'Судья (')).toBe(false);
+    expect(has(c, 'unknown')).toBe(false);
+  });
+
+  it('ночь упала до судьи (error, вызовов не было): ложного отказа судьи нет', async () => {
+    // outcome=error до первого вызова: бэк там диагностики не ставит (judgeFirstFailure=null,
+    // judgeRoutes/judgeModels — пустые списки, Pass.cs:136-138) — карточка не выдумывает отказ
+    server = settings({ lastNight: LAST({
+      outcome: 'error', judgeCalls: 0, judgeApplied: 0, judgeRejected: 0, judgeDeferred: 0, codeRejected: 0, judgeCostUsd: 0,
+      judgeRoutes: [], judgeModels: [], judgeFirstFailure: null,
+    }) });
+    const c = render();
+    await settle();
+    expect(has(c, 'Судья:')).toBe(false);
+    expect(has(c, 'Судья (')).toBe(false);
+    expect(has(c, 'не доведён')).toBe(false);
+    expect(has(c, 'Ночь прервалась из-за сбоя. Повторим следующей ночью.')).toBe(true);
+  });
+
+  it('сводка без отказа: модели в порядке DTO; unknown словами; старый итог — прежняя строка', async () => {
+    server = settings({ lastNight: LAST({
+      judgeCalls: 2, judgeApplied: 1, judgeRejected: 1, codeRejected: 0, judgeCostUsd: 0.04,
+      judgeRoutes: ['cloud'], judgeModels: ['gpt-5', 'glm-4.6'], judgeFirstFailure: null,
+    }) });
+    const c = render();
+    await settle();
+    // мутация (23): без списка моделей в judgeSummaryLine эта проверка краснеет
+    expect(has(c, 'Судья (gpt-5, glm-4.6): принял 1, отклонил 1; вызовов 2, $0.04')).toBe(true);
+
+    // порядок списка — порядок DTO: обратный список даёт обратную строки
+    server = settings({ lastNight: LAST({
+      judgeCalls: 2, judgeApplied: 1, judgeRejected: 1, codeRejected: 0, judgeCostUsd: 0.04,
+      judgeRoutes: ['cloud'], judgeModels: ['glm-4.6', 'gpt-5'], judgeFirstFailure: null,
+    }) });
+    const c2 = render();
+    await settle();
+    expect(has(c2, 'Судья (glm-4.6, gpt-5): принял 1, отклонил 1; вызовов 2, $0.04')).toBe(true);
+    expect(has(c2, 'Судья (gpt-5, glm-4.6)')).toBe(false);
+
+    // 'unknown' — метка бэка («вердикт вынесен, имени модель не назвала», WikiJudgeSweep.cs:105):
+    // человеку — словами. Мутация (24): без перевода в judgeModelNames краснеет
+    server = settings({ lastNight: LAST({
+      judgeCalls: 1, judgeApplied: 1, judgeRejected: 0, codeRejected: 0, judgeCostUsd: 0.01,
+      judgeRoutes: ['local'], judgeModels: ['unknown'], judgeFirstFailure: null,
+    }) });
+    const cU = render();
+    await settle();
+    expect(has(cU, 'Судья (движок не сообщил имя): принял 1, отклонил 0; вызовов 1, $0.01')).toBe(true);
+    expect(has(cU, 'unknown')).toBe(false);
+
+    // старый итог: null-поля («диагностики не собирали») — прежняя строка без скобок,
+    // а не «не измерено»
+    server = settings({ lastNight: LAST({
+      judgeCalls: 1, judgeApplied: 1, judgeRejected: 0, codeRejected: 0, judgeCostUsd: 0.04,
+      judgeRoutes: null, judgeModels: null, judgeFirstFailure: null,
+    }) });
+    const cOld = render();
+    await settle();
+    expect(has(cOld, 'Судья: принял 1, отклонил 0; вызовов 1, $0.04')).toBe(true);
+    expect(has(cOld, 'Судья (')).toBe(false);
+    expect(has(cOld, 'не измерено')).toBe(false);
+
+    // кодовый отказ — и с моделью в сводке остаётся отдельной строкой (J-F3 не сломан)
+    server = settings({ lastNight: LAST({
+      judgeCalls: 2, judgeApplied: 1, judgeRejected: 1, codeRejected: 3, judgeCostUsd: 0.04,
+      judgeRoutes: ['cloud'], judgeModels: ['gpt-5'], judgeFirstFailure: null,
+    }) });
+    const cC = render();
+    await settle();
+    expect(has(cC, 'Судья (gpt-5): принял 1, отклонил 1; вызовов 2, $0.04')).toBe(true);
+    expect(has(cC, 'Отклонено кодом: 3')).toBe(true);
+  });
+
+  it('«Чем разбирать»: строка о судье и её подпись; ноль контролов и ноль записей маршрута', async () => {
+    // мутация (25): без третьей строки и её подписи эти проверки краснеют
+    const c = render();
+    await settle();
+    expect(has(c, 'Судья спорных правок')).toBe(true);
+    expect(has(c, 'Настраивается в „Поставщиках моделей“ → „Применение“')).toBe(true);
+    const eng = findNodeByAttr(c, 'data-testid', 'wiki-nightly-engine')!;
+    expect(eng.querySelectorAll('select,button,input').length).toBe(0);
+    const note = findNodeByAttr(c, 'data-testid', 'wiki-nightly-judge-route-note')!;
+    expect(note.querySelectorAll('select,button,input').length).toBe(0);
+    // ни одной записи настроек (PUT'ов) карточка не делает: редактор маршрута — не здесь
+    expect(putCalls().length).toBe(0);
+  });
+
+  it('узкая раскладка: сетка «Чем разбирать» от narrow, строки диагностики — без nowrap и ширины', () => {
+    // Сетка «Чем разбирать» строится той же nightlyFieldCols(narrow), что поля (М3):
+    // узко — одна колонка, третья строка входит в неё же. Решения «узко» здесь нет —
+    // оно у теста useWikiNarrow (M0); здесь — что новые строки не ломают перенос:
+    // страж по образцу тестов порядка в WikiSettings.test.ts (поиск по исходнику).
+    expect(nightlyFieldCols(true)).toBe('1fr');
+    const src = readFileSync(fileURLToPath(new URL('../WikiNightlyBlock.tsx', import.meta.url)), 'utf8');
+    for (const id of ['wiki-nightly-judge-failure', 'wiki-nightly-judge-route-note']) {
+      const i = src.indexOf(id);
+      expect(i).toBeGreaterThanOrEqual(0);
+      const openTag = src.slice(i, src.indexOf('>', i)); // style элемента — внутри его открывающего тега
+      expect(openTag).not.toContain("whiteSpace: 'nowrap'");
+      expect(openTag).not.toContain('width:');
+    }
   });
 });
 

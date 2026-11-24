@@ -4,6 +4,9 @@
 //   ни PUT/DELETE маршрута, ни перечитки /usage, ни пресета;
 // — успех: эффективный маршрут и фактически ответившая модель рядом (фолбэк виден),
 //   цена форматом чипов баланса этой модалки (BalanceChip: $0.001);
+// — маршрут пробы приходит wire-форматом DescribeRoute («tier=strong», «local:…», «model=…»,
+//   «direct:…», «claude») — подпись переводит его человеческим языком, сырой wire-строки
+//   на экране нет; фейки пробы — в той же форме, что отдаёт бэк (не формата настройки);
 // — ok:false, HTTP 503 и сетевой отказ — понятный текст в строке, кнопка снова активна,
 //   необработанного rejection наружу нет;
 // — подпись говорит прямо: «local» — локальная первым шагом, возможен фолбэк, не «только локально»;
@@ -243,6 +246,30 @@ describe('Ручная проба судьи вики в строке места
     expect(isDisabled(probeBtn(c)!)).toBe(false);
   });
 
+  it('подпись маршрута пробы: wire-формат DescribeRoute переводится, сырым не показывается', async () => {
+    // Бэк отдаёт маршрут пробы как DescribeRoute (CheapTextRunner.cs:103-116), контроллер —
+    // как есть: «tier=strong», «local:engine», «model=…», «direct:…», «claude». Каждая форма
+    // подписывается по-человечески тем же смыслом, что её формат настройки (c1): при дефолтной
+    // настройке судьи видно «Сильная · …», а не «tier=strong». Сырой wire-строки на экране нет.
+    const cases: [string, string][] = [
+      ['tier=strong', 'Сильная · opus-x'],
+      ['local:gemma-4', 'Локальная · gemma-4'],
+      ['model=opus-x', 'opus-x'],
+      ['direct:opus-x', 'opus-x'],
+      ['claude', 'Средняя · sonnet-x'],
+    ];
+    for (const [wire, label] of cases) {
+      // индекс фейка = номер запроса probe: для нового рендера — новый счётчик
+      calls = []; counts = {};
+      answers = { probe: [() => probeOk(wire, 'answered-model', 0.001)] };
+      const { c } = render();
+      clickProbe(c);
+      await settle();
+      expect(resultText(c)).toContain(label);
+      expect(resultText(c)).not.toContain(wire);
+    }
+  });
+
   it('ok:false: причина текстом в строке, кнопка снова активна', async () => {
     answers = { probe: [() => ({ ok: false, route: 'local', model: null, costUsd: null, error: 'модель не ответила за 30 с' })] };
     const { c } = render();
@@ -299,7 +326,8 @@ describe('Ручная проба судьи вики в строке места
   it('смена маршрута во время пробы: устаревший ответ не показывается; новый — по новому маршруту', async () => {
     const probeG = gate(); const putG = gate();
     answers = {
-      probe: [() => probeG.p, () => probeOk('tier:strong', 'opus-x', 0.004)],
+      // wire-форма ответа (DescribeRoute), не формат настройки: бэк её отдаёт как есть
+      probe: [() => probeG.p, () => probeOk('tier=strong', 'opus-x', 0.004)],
       putRoute: [() => putG.p],
     };
     const { c } = render();

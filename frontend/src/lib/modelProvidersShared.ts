@@ -227,3 +227,32 @@ export function routeLabel(route: string | null | undefined, ollamaModel?: strin
   }
   return modelLabel(r);
 }
+
+// Подпись маршрута из wire-формата DescribeRoute (лог-формат бэка — его отдаёт проба судьи:
+// CheapTextRunner.DescribeRoute → LocalActionsAdminController как есть): «tier=strong»,
+// «local», «local:engine», «model=…», «direct:…», «claude(…)». Это НЕ формат настройки
+// («tier:strong», значение модели) — его подписывает routeLabel; путать их нельзя:
+// «tier=strong» в routeLabel проваливается в модельную ветку и показывается сырым.
+// Каждой форме — та же человеческая подпись, что её формату настройки: подпись обязана
+// называть маршрут, по которому вызов реально пошёл.
+export function describeRouteLabel(route: string | null | undefined, ollamaModel?: string,
+  tierModels?: Record<TierKey, string>): string {
+  const r = (route ?? '').trim();
+  if (!r) return 'не задан';
+  if (r === 'local') return routeLabel('local', ollamaModel, tierModels);
+  // «local:engine» — именованный движок места: он важнее модели основного (тот же смысл,
+  // что engine-параметр routeLabel для формата настройки)
+  if (r.startsWith('local:')) return routeLabel('local', ollamaModel, tierModels, r.slice(6));
+  const tier = /^tier=(\w+)$/.exec(r)?.[1];
+  if (tier && (TIER_ORDER as readonly string[]).includes(tier)) {
+    return routeLabel(TIERS[tier as TierKey].route, ollamaModel, tierModels);
+  }
+  // «claude(…)» — дефолтный путь Claude с моделью, которая по нему реально ответила:
+  // та же ветка, что легаси «claude» в формате настройки (бэк: «обычная модель» = средняя)
+  if (r.startsWith('claude(')) return routeLabel('claude', ollamaModel, tierModels);
+  // «model=…» / «direct:…» — явная модель (direct — без префикса адаптера): её собственная подпись
+  if (r.startsWith('model=')) return modelLabel(r.slice(6));
+  if (r.startsWith('direct:')) return modelLabel(r.slice(7));
+  // «claude» и всё незнакомое — как формат настройки: честная подпись дефолта или значение как есть
+  return routeLabel(r, ollamaModel, tierModels);
+}

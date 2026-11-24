@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { RotateCcw, Zap } from 'lucide-react';
 import { Button, IconButton, Toggle } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { routeLabel, type ProviderData, type TierKey } from '../../lib/modelProvidersShared';
+import { describeRouteLabel, routeLabel, type ProviderData, type TierKey } from '../../lib/modelProvidersShared';
 import { RoutePicker } from '../../components/RoutePicker';
 import { EffectiveLine } from '../../components/EffectiveLine';
 import { invalidateEffectiveLines, resolvePlacePreset, stepsWord, usePresets, useSpecialtySettings } from '../../lib/presets';
@@ -466,7 +466,7 @@ function ActionRow({ action: a, first, busy, tierModels, ollamaModel, ollamaProv
               padding: '6px 9px', borderRadius: R.sm, fontSize: FS.sm, lineHeight: 1.45,
               color: C.textSecondary, background: C.bgInset, border: `1px solid ${C.border}`,
             }}>
-              {routeLabel(probeRes.route, ollamaModel, tierModels)} → {probeRes.model ?? 'модель не названа'}
+              {describeRouteLabel(probeRes.route, ollamaModel, tierModels)} → {probeRes.model ?? 'модель не названа'}
               {probeRes.costUsd != null && <> · ≈ ${probeRes.costUsd < 1 ? probeRes.costUsd.toFixed(3) : probeRes.costUsd.toFixed(2)}</>}
             </div>
           ) : (

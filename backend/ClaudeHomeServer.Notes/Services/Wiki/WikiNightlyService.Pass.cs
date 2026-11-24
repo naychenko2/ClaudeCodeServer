@@ -426,7 +426,7 @@ public sealed partial class WikiNightlyService
         // Полный проход судьи не доведён (FirstFailure) — merge не предлагаем вовсе: без вердиктов
         // пакеты упали бы человеку во «Входящие», а добор шёл бы по недоступному судье.
         if (MergeProposalsEnabled() && outcome != OutcomeDisabledMidway && fullSweepFailure is null
-            && !HasMergeBatchThisNight(root, date))
+            && !HasMergeBatchThisNight(root))
         {
             try
             {
@@ -854,21 +854,35 @@ public sealed partial class WikiNightlyService
 
     // Серия merge этой ночи уже была: в текущем окне даты есть пакет op merge в ЛЮБОМ статусе,
     // включая rejected. Признак не кэшируется — повтор после error в том же окне перечитывает
-    // пакеты и видит отказ прошлой серии. Календарную логику не дублируем: CreatedAt (реальные
-    // UTC-часы у WikiPackageStore.Create) переводится в смещение часов прохода и проверяется
-    // теми же InWindow/WindowDate, что у тика и CheckStop.
-    private bool HasMergeBatchThisNight(string root, DateOnly date)
+    // пакеты и видит отказ прошлой серии. Окно берётся по часам, а не по дате прохода (MG2-1):
+    // у ручного «Разобрать сейчас» дата календарная, и в окне через полночь это уже следующий
+    // день — серия той же ночи не находилась. Календарную логику не дублируем: CreatedAt
+    // (реальные UTC-часы у WikiPackageStore.Create) переводится в смещение часов прохода и
+    // проверяется теми же InWindow/WindowDate, что у тика и CheckStop.
+    // Сбой чтения не роняет ночь (MG2-1, п.3): признак считается сработавшим — при нечитаемом
+    // сторе вторую серию не заводим.
+    private bool HasMergeBatchThisNight(string root)
     {
-        var cfg = WikiSettingsStore.Read(root).Settings.NightlyOrDefaults();
-        foreach (var p in WikiPackageStore.List(root).Packages)
+        try
         {
-            if (!p.Operations.Any(o => o is not null && o.Op == WikiPackage.OpMerge)) continue;
-            var created = p.CreatedAt.ToOffset(_clock().Offset);
-            if (InWindow(created.Hour, cfg.WindowStartHour, cfg.WindowEndHour)
-                && WindowDate(created, cfg.WindowStartHour, cfg.WindowEndHour) == date)
-                return true;
+            var cfg = WikiSettingsStore.Read(root).Settings.NightlyOrDefaults();
+            var now = _clock();
+            var windowDate = WindowDate(now, cfg.WindowStartHour, cfg.WindowEndHour);
+            foreach (var p in WikiPackageStore.List(root).Packages)
+            {
+                if (!p.Operations.Any(o => o is not null && o.Op == WikiPackage.OpMerge)) continue;
+                var created = p.CreatedAt.ToOffset(now.Offset);
+                if (InWindow(created.Hour, cfg.WindowStartHour, cfg.WindowEndHour)
+                    && WindowDate(created, cfg.WindowStartHour, cfg.WindowEndHour) == windowDate)
+                    return true;
+            }
+            return false;
         }
-        return false;
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogWarnSafe("Ночной разбор: признак серии merge не прочитан: {Reason}", ex.Message);
+            return true;
+        }
     }
 
     // Подбор пар по снимку pages/ и создание пакетов. Идёт под замком владельца (Running).

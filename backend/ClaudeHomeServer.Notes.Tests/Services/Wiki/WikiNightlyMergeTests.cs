@@ -1,4 +1,6 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
@@ -472,6 +474,83 @@ public class WikiNightlyMergeTests : IDisposable
         MergePackages().Should().ContainSingle("одна серия merge за окно");
         Last().MergeProposed.Should().Be(1);
         WikiNightlyService.IsRunning(Root()).Should().BeFalse("после прохода замок снят");
+    }
+
+    // CreatedAt ставит WikiPackageStore.Create реальными часами, а пробы окна MG2-1 требуют
+    // конкретного часа внутри ночи: правим поле в файле пакета после создания.
+    private void SetCreatedAt(string id, DateTimeOffset at)
+    {
+        var path = Path.Combine(Root(), "keeper", "packages", id + ".json");
+        var node = JsonNode.Parse(File.ReadAllText(path))!;
+        node["createdAt"] = JsonValue.Create(at);
+        File.WriteAllText(path, node.ToJsonString(new JsonSerializerOptions
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
+    }
+
+    [Fact]
+    public async Task РучнойПроходВОкнеЧерезПолночь_ПослеТика_ВторойСерииНет()
+    {
+        // Проба MG2-1, п.1: окно 22–4, серия создана тиком в 23:00 (дата окна 24.11), ручной
+        // «Разобрать сейчас» в 02:30 25.11 стоит в том же окне — второй серии быть не должно.
+        // Мутация: сравнивать окно пакета с датой прохода, а не с окном часов (сейчас
+        // признак серии берёт окно по часам) — пакетов станет 2.
+        Configure(22, 4);
+        WriteDuplicatePair();
+        EnableMerge();
+        _sessions.All.Clear();
+        AddChat("c1");
+        var sut = Sut(judge: Alive());
+
+        _now = new DateTimeOffset(2026, 11, 24, 23, 0, 0, TimeSpan.Zero);
+        await sut.RunNightTickAsync(_now);
+        var series = MergePackages().Should().ContainSingle().Subject;
+        Last().MergeProposed.Should().Be(1, "тик 23:00 заводит серию окна");
+        SetCreatedAt(series.Id, _now);
+
+        // Новая пара: подбор мог бы взять её, но серия этого окна уже была.
+        WritePage("Общее/Журнал-решений.md", "Журнал решений", 1);
+        WritePage("Общее/Содержание-журнала-решений.md", "Содержание журнала решений", 3);
+
+        _now = new DateTimeOffset(2026, 11, 25, 2, 30, 0, TimeSpan.Zero);
+        sut.TryStartManual(User, out var pass).Should().Be(WikiNightlyService.ManualStart.Started);
+        await pass;
+
+        MergePackages().Should().ContainSingle("серия этого окна уже была — вторая не создаётся");
+        Last().MergeProposed.Should().Be(0, "ручной проход в том же окне merge не предлагает");
+    }
+
+    [Fact]
+    public async Task ДваРучныхПроходаВОдномОкнеЧерезПолночь_ОднаСерия()
+    {
+        // Симметричная проба MG2-1, п.1: первый ручной проход в 02:30 создаёт серию окна,
+        // второй в 03:00 той же ночи второй не заводит (у ручного прохода дата календарная).
+        // Мутация: сравнивать окно пакета с календарной датой прохода — пакетов станет 2.
+        Configure(22, 4);
+        WriteDuplicatePair();
+        EnableMerge();
+        _sessions.All.Clear();
+        AddChat("c1");
+        var sut = Sut(judge: Alive());
+
+        _now = new DateTimeOffset(2026, 11, 25, 2, 30, 0, TimeSpan.Zero);
+        sut.TryStartManual(User, out var first).Should().Be(WikiNightlyService.ManualStart.Started);
+        await first;
+        var series = MergePackages().Should().ContainSingle().Subject;
+        Last().MergeProposed.Should().Be(1, "первый ручной проход заводит серию окна");
+        SetCreatedAt(series.Id, _now);
+
+        // Новая пара: подбор мог бы взять её, но серия этого окна уже была.
+        WritePage("Общее/Журнал-решений.md", "Журнал решений", 1);
+        WritePage("Общее/Содержание-журнала-решений.md", "Содержание журнала решений", 3);
+
+        _now = new DateTimeOffset(2026, 11, 25, 3, 0, 0, TimeSpan.Zero);
+        sut.TryStartManual(User, out var second).Should().Be(WikiNightlyService.ManualStart.Started);
+        await second;
+
+        MergePackages().Should().ContainSingle("окно то же — вторая серия не создаётся");
+        Last().MergeProposed.Should().Be(0, "повтор ручного прохода в том же окне merge не предлагает");
     }
 
     [Fact]

@@ -387,7 +387,7 @@ public class WikiNightlyMergeTests : IDisposable
     {
         // CreatedAt ставит WikiPackageStore.Create реальными UTC-часами, не тестовым _now, —
         // окно и _now берём от настоящего времени, иначе предикат серии пакет не увидит.
-        // Мутация: убрать `&& !HasMergeBatchThisNight(root, date)` — вторая серия создаётся.
+        // Мутация: `HasMergeBatchThisNight` всегда возвращает false — вторая серия создаётся.
         _now = DateTimeOffset.Now;
         Configure(_now.Hour, (_now.Hour + 2) % 24);
         WriteDuplicatePair();

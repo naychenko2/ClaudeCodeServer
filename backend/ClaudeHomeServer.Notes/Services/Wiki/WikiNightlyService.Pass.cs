@@ -425,23 +425,33 @@ public sealed partial class WikiNightlyService
         // Сбой подбора итог не роняет: поле остаётся null, как у замера связности.
         // Полный проход судьи не доведён (FirstFailure) — merge не предлагаем вовсе: без вердиктов
         // пакеты упали бы человеку во «Входящие», а добор шёл бы по недоступному судье.
-        if (MergeProposalsEnabled() && outcome != OutcomeDisabledMidway && fullSweepFailure is null
-            && !HasMergeBatchThisNight(root))
+        if (MergeProposalsEnabled() && outcome != OutcomeDisabledMidway && fullSweepFailure is null)
         {
-            try
-            {
-                var mergeIds = await Task.Run(() => ProposeMergesForRoot(root), ct).ConfigureAwait(false);
-                mergeProposed = mergeIds.Count;
-                LogInfoSafe("Ночной разбор {Owner}: предложения merge — создано {Count}", ownerId, mergeProposed);
-                // Добор судьи — ТОЛЬКО по merge-пакетам этой ночи: отложенные операции чатов не получают
-                // второй попытки за ночь (MaxAttempts). После него ночь ничего не пишет, кроме итога.
-                if (_judge is not null && mergeIds.Count > 0)
-                    AddSweep(await _judge(ownerId, root, mergeIds.ToHashSet(StringComparer.Ordinal), ct).ConfigureAwait(false));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            // Признак серии читается безопасным предикатом вне try merge-блока: сбой чтения стора
+            // ночь не роняет, но и не выдаёт себя за «серии нет». null — не прочитан: вторую
+            // серию не заводим, а итог честно «не измерено», не «предлагать нечего».
+            var seriesSeen = HasMergeBatchThisNight(root, ownerId);
+            if (seriesSeen is null)
             {
                 mergeProposed = null;
-                LogWarnSafe("Ночной разбор {Owner}: предложения merge не созданы: {Reason}", ownerId, ex.Message);
+            }
+            else if (!seriesSeen.Value)
+            {
+                try
+                {
+                    var mergeIds = await Task.Run(() => ProposeMergesForRoot(root), ct).ConfigureAwait(false);
+                    mergeProposed = mergeIds.Count;
+                    LogInfoSafe("Ночной разбор {Owner}: предложения merge — создано {Count}", ownerId, mergeProposed);
+                    // Добор судьи — ТОЛЬКО по merge-пакетам этой ночи: отложенные операции чатов не получают
+                    // второй попытки за ночь (MaxAttempts). После него ночь ничего не пишет, кроме итога.
+                    if (_judge is not null && mergeIds.Count > 0)
+                        AddSweep(await _judge(ownerId, root, mergeIds.ToHashSet(StringComparer.Ordinal), ct).ConfigureAwait(false));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    mergeProposed = null;
+                    LogWarnSafe("Ночной разбор {Owner}: предложения merge не созданы: {Reason}", ownerId, ex.Message);
+                }
             }
         }
 
@@ -859,9 +869,9 @@ public sealed partial class WikiNightlyService
     // день — серия той же ночи не находилась. Календарную логику не дублируем: CreatedAt
     // (реальные UTC-часы у WikiPackageStore.Create) переводится в смещение часов прохода и
     // проверяется теми же InWindow/WindowDate, что у тика и CheckStop.
-    // Сбой чтения не роняет ночь (MG2-1, п.3): признак считается сработавшим — при нечитаемом
-    // сторе вторую серию не заводим.
-    private bool HasMergeBatchThisNight(string root)
+    // Сбой чтения не роняет ночь (MG2-1, п.3): признак считается НЕ ПРОЧИТАННЫМ (null) —
+    // вторую серию не заводим, а итог остаётся null («не измерено»), не 0.
+    private bool? HasMergeBatchThisNight(string root, string ownerId)
     {
         try
         {
@@ -880,8 +890,8 @@ public sealed partial class WikiNightlyService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            LogWarnSafe("Ночной разбор: признак серии merge не прочитан: {Reason}", ex.Message);
-            return true;
+            LogWarnSafe("Ночной разбор {Owner}: признак серии merge не прочитан: {Reason}", ownerId, ex.Message);
+            return null;
         }
     }
 

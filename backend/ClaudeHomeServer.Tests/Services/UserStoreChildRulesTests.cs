@@ -34,6 +34,8 @@ public class UserStoreChildRulesTests : IDisposable
         NullLogger<UserStore>.Instance);
 
     // Ребёнок с профилем без согласия — с лимитом и тьютором: согласие их не трогает никогда.
+    // Ключ тьютора — провижн-поле (Г38): SetChildProfile его из тела не пишет, поэтому ключ
+    // закрепляется отдельной дверью, как это делает провижн.
     private static string SeedChild(UserStore store)
     {
         var user = store.Add("kid-store-" + Guid.NewGuid().ToString("N"), "password-1", "user");
@@ -42,10 +44,10 @@ public class UserStoreChildRulesTests : IDisposable
             Enabled = true,
             ProviderKey = "kids-api",
             Model = "sonnet",
-            TutorPersonaId = "tutor-test",
             Spaces = { ["lessons"] = new SpaceLimits { DailyMinutes = 40 } },
             DailyBudgetUsd = 2m,
         }, resetRules: false).Should().BeTrue();
+        store.SetChildTutorPersona(user.Id, "tutor-test", _ => false).Should().BeTrue();
         return user.Id;
     }
 
@@ -142,6 +144,30 @@ public class UserStoreChildRulesTests : IDisposable
     }
 
     [Fact]
+    public void RestoreChildProfile_НеТрогаетПровижнПоле_КлючИзЖивойЗаписи()
+    {
+        // Г38, правило 5: откат по CAS не восстанавливает провижн-поле снимком — ключ берётся
+        // из ЖИВОЙ записи, если живая его имеет. Иначе откат снял бы тьютора, закреплённого
+        // в окне запроса, и оставил сироту. Мутация «откат восстанавливает снимок целиком»
+        // (в том числе TutorPersonaId) — красный здесь.
+        var store = NewStore();
+        var id = SeedChild(store);
+        var previous = store.GetById(id)!.ChildMode!; // ключ "tutor-test"
+        store.SetChildProfileChecked(id, Body(), resetRules: false, revokeRouteRisk: false,
+            routeCheck: null, out _, out var generation).Should().BeTrue("своя запись профиля");
+        // Живой ключ сменился в окне запроса: старый мёртв, новый — живой.
+        store.SetChildTutorPersona(id, "tutor-new", pid => pid != "tutor-test").Should().BeTrue(
+            "CAS по значению: старый ключ мёртв — закрепляем новый");
+
+        store.RestoreChildProfile(id, previous, generation).Should().BeTrue(
+            "поколение своё — откат применяется");
+
+        var live = store.GetById(id)!.ChildMode!;
+        live.TutorPersonaId.Should().Be("tutor-new", "ключ из живой записи, а не из снимка");
+        live.DailyBudgetUsd.Should().Be(2m, "остальные поля — из снимка");
+    }
+
+    [Fact]
     public void Поколение_ДвигаютВсеПисателиКромеSetChildTutorPersona()
     {
         // Г36: поколение двигает каждый писатель детского профиля, доходящий до Save, — иначе
@@ -188,8 +214,8 @@ public class UserStoreChildRulesTests : IDisposable
             store.MarkChildSubjectMigrated(id, "math").Should().BeTrue()).Should().BeTrue("MarkChildSubjectMigrated");
 
         // Единственное исключение: закрепление ключа тьютора поколение НЕ двигает.
-        WriterMovedGeneration(Body(), (id, generation) =>
-            store.SetChildTutorPersona(id, "сосед-тьютор", generation).Should().BeTrue()).Should().BeFalse(
+        WriterMovedGeneration(Body(), (id, _generation) =>
+            store.SetChildTutorPersona(id, "сосед-тьютор", _ => false).Should().BeTrue()).Should().BeFalse(
             "SetChildTutorPersona не двигает поколение: иначе свой провижн инвалидировал бы свой откат");
     }
 }

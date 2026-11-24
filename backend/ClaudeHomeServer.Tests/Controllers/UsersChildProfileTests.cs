@@ -978,14 +978,14 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
     }
 
     [Fact]
-    public async Task PutProfile_ПерекрытаяЗапись_ПровижнНеОтдаётЖивойIdСоседа()
+    public async Task PutProfile_ПерекрытаяЗапись_УсыновляетЖивойКлючСоседа()
     {
-        // Г38: провижн тьютора усыновляет ключ только в СВОЮ запись профиля. Запрос A записал
-        // профиль (поколение A), но персону ещё не закрепил; в окне между созданием персоны и
-        // закреплением ключа сосед B записал свой профиль (поколение B) и закрепил в нём своего
-        // тьютора. Без сверки поколения A увидел бы живого T_B и ответил 200 с его id — а откат
-        // упавшего B удалил бы T_B, и клиент A считал бы мёртвую персону живой. Контракт:
-        // провижн невозможен (null → 500), чужая запись и её персона не тронуты.
+        // Г38 (контракт «владение тьютором»): тьютор — per-child инвариант, усыновление штатно.
+        // Запрос A записал профиль (поколение A), но персону ещё не закрепил; в окне между
+        // созданием персоны и закреплением ключа сосед B записал свой профиль (поколение B)
+        // и закрепил в нём своего тьютора. Сверки поколения больше нет: CAS по значению
+        // возвращает false, A удаляет СВОЮ персону (ключом она не стала) и отвечает 200
+        // с живым id соседа, Created=false. Запись соседа и его персона не тронуты.
         var id = await NewContainerUser("kid-stale-tutor-provision");
         var personas = _hosts.Services.GetRequiredService<PersonaManager>();
         string? neighborTutor = null;
@@ -1007,8 +1007,8 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
             }, resetRules: false).Should().BeTrue("сосед записал свой профиль — поколение сдвинулось");
             neighborTutor = personas.Create(id, "Помощник соседа", "Репетитор: сосед", null,
                 null, null, null, PersonaScope.Global, null, "green", null, false).Id;
-            _users.SetChildTutorPersona(id, neighborTutor, _users.GetChildProfileGeneration(id))
-                .Should().BeTrue("ключ соседа закрепляется в записи соседа");
+            _users.SetChildTutorPersona(id, neighborTutor, pid => personas.Get(pid, id) is not null)
+                .Should().BeTrue("ключ соседа закрепляется в живой записи");
         }
 
         personas.OnPersonaCreated += Neighbor;
@@ -1016,20 +1016,19 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         {
             var (status, body) = await PutAsync(id, ValidBody());
 
-            status.Should().Be(HttpStatusCode.InternalServerError,
-                "запись перекрыта соседом — провижн A невозможен");
-            CodeOf(body).Should().Be("tutor_provision_failed");
-            body.TryGetProperty("tutorPersonaId", out _).Should().BeFalse(
-                "живой id соседа в ответе A не отдаётся");
+            status.Should().Be(HttpStatusCode.OK,
+                "живой тьютор соседа усыновляется, а не отбивается ложным 500");
+            body.GetProperty("tutorPersonaId").GetString().Should().Be(neighborTutor,
+                "наружу отдаётся живой id соседа");
 
             hooked.Should().BeTrue("хук создания персоны A не вызвался — окно не смоделировано");
             neighborTutor.Should().NotBeNullOrEmpty();
             var live = _users.GetById(id)!.ChildMode!;
             live.TutorPersonaId.Should().Be(neighborTutor, "ключ соседа не перезаписан провижном A");
-            live.DailyBudgetUsd.Should().Be(3m, "живая запись соседа не тронута откатом A");
+            live.DailyBudgetUsd.Should().Be(3m, "живая запись соседа не тронута");
             personas.Get(neighborTutor!, id).Should().NotBeNull("персона соседа жива");
             PersonasOf(id).Select(p => p.Id).Should().BeEquivalentTo(new[] { neighborTutor },
-                "персона, созданная отказанным провижном A, удалена — сироты нет");
+                "персона, созданная провижном A, удалена — дубликата и сироты нет");
         }
         finally
         {
@@ -1162,7 +1161,7 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
             }, resetRules: false).Should().BeTrue("сосед записал свой профиль");
             neighborTutor = personas.Create(id, "Репетитор: сосед", null, null, null, null, null,
                 PersonaScope.Global, null, null, null, false).Id;
-            _users.SetChildTutorPersona(id, neighborTutor, _users.GetChildProfileGeneration(id)).Should().BeTrue(
+            _users.SetChildTutorPersona(id, neighborTutor, pid => personas.Get(pid, id) is not null).Should().BeTrue(
                 "ключ соседа закрепляется в живом профиле соседа");
             hold.Open();
 
@@ -1709,6 +1708,88 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         sessions.GetProjectlessChats(kid)
             .Count(s => s.OnboardingKind == OnboardingKinds.ChildRules)
             .Should().Be(1, "догон не создаёт второго чата правил");
+    }
+
+    [Fact]
+    public async Task PutProfile_ДваПараллельныхPUT_Оба200_ОдинТьютор()
+    {
+        // Проба вердикта Р-Г38 (major): сверка поколения в провижне давала 500 на параллельных
+        // PUT одного ребёнка (инвариант Г25 c4). Новый контракт «владение тьютором»: первый
+        // запрос создаёт персону, второй усыновляет её — оба 200, ровно один «Помощник».
+        var id = await NewContainerUser("kid-parallel-puts");
+        var personas = _hosts.Services.GetRequiredService<PersonaManager>();
+        for (var i = 0; i < 10; i++)
+        {
+            var results = await Task.WhenAll(PutAsync(id, ValidBody()), PutAsync(id, ValidBody()));
+            foreach (var (status, _) in results)
+                status.Should().Be(HttpStatusCode.OK,
+                    $"итерация {i}: параллельные PUT одного ребёнка дают оба 200");
+
+            var live = _users.GetById(id)!.ChildMode!;
+            live.TutorPersonaId.Should().NotBeNullOrEmpty($"итерация {i}");
+            personas.Get(live.TutorPersonaId, id).Should().NotBeNull(
+                $"итерация {i}: ключ резолвится в живую персону");
+            personas.GetByOwner(id).Count(p => p.Name == "Помощник").Should().Be(1,
+                $"итерация {i}: ровно одна персона «Помощник»");
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_ОткатПослеУсыновления_ЖивойТьюторНеУдаляется()
+    {
+        // Г38, правило 4: откат удаляет персону только при Created=true. Усыновлённый живой
+        // тьютор (Created=false) переживает откат: он держит профиль, а его удаление оставило
+        // бы висячий ключ. Мутация «удалять усыновлённую персону при откате» — красный здесь.
+        var id = await EnableChild("kid-adopt-rollback");
+        var tutor = _users.GetById(id)!.ChildMode!.TutorPersonaId!;
+        _users.SeedChildSubjectsIfEmpty(id,
+            [new ChildSubject { Id = "math", Label = "Математика", Glyph = "×÷", Color = "info" }])
+            .Should().BeTrue("профиль без предметов — засев проходит");
+        // Вещание «created» падает уже на провижне предмета (тьютор живой — Ensure его
+        // усыновляет), поэтому откат идёт с ownTutor.Created=false.
+        _hosts.BroadcasterStub.ThrowFor = id;
+        try
+        {
+            var (status, body) = await PutAsync(id, ValidBody());
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            _hosts.Services.GetRequiredService<PersonaManager>().Get(tutor, id).Should().NotBeNull(
+                "усыновлённый тьютор откатом не удалён");
+            _users.GetById(id)!.ChildMode!.TutorPersonaId.Should().Be(tutor, "ключ остался живым");
+        }
+        finally
+        {
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_TutorPersonaIdИзТелаНеПринимается()
+    {
+        // Г38, гард 6: TutorPersonaId — поле провижна, не поле запроса. Клиент, приславший
+        // произвольный id в теле, его не закрепит (иначе CAS по значению не спас бы)
+        // — живой ключ ровно тот, что закрепил провижн.
+        var id = await NewContainerUser("kid-tutor-from-body");
+        var personas = _hosts.Services.GetRequiredService<PersonaManager>();
+        var foreign = personas.Create(id, "Подставной", null, null, null, null, null,
+            PersonaScope.Global, null, null, null, false).Id;
+        var body = new
+        {
+            enabled = true,
+            acknowledgeRouteRisk = true,
+            providerKey = KidsKey,
+            model = "sonnet",
+            spaces = new Dictionary<string, object>(),
+            tutorPersonaId = foreign,
+        };
+
+        var (status, _) = await PutAsync(id, body);
+
+        status.Should().Be(HttpStatusCode.OK);
+        var live = _users.GetById(id)!.ChildMode!;
+        live.TutorPersonaId.Should().NotBe(foreign, "провижн-поле из тела не пишется");
+        personas.Get(live.TutorPersonaId, id).Should().NotBeNull("ключ — живой тьютор провижна");
     }
 
     [Fact]
@@ -2508,11 +2589,14 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
     [Fact]
     public async Task Put_ПровижерУпал_ResetRules_ОткатСохраняетПрежниеПравилаИТьютора()
     {
+        // Г38, правило 5: откат профиля не трогает провижн-поле — ключ берётся из живой
+        // записи. Персона, созданная упавшим вызовом, ключом стала, поэтому откат её не удаляет
+        // (иначе ключ остался бы висячим); правила возвращаются прежними.
         var id = await EnableChild("kid-rollback-rules");
         SeedRules(id, RulesT0, "Прежние правила");
         var tutor = _users.GetById(id)!.ChildMode!.TutorPersonaId;
         // ключ тьютора «повис» (персона жива, ключа нет): Ensure создаст новую персону,
-        // вещание упадёт — откат обязан удалить новую и вернуть профиль как был
+        // закрепит её ключом, вещание упадёт — откат вернёт прежние правила
         var live = _users.GetById(id)!.ChildMode!;
         live.TutorPersonaId = "";
         _hosts.BroadcasterStub.ThrowFor = id;
@@ -2523,7 +2607,10 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
             var stored = _users.GetById(id)!.ChildMode!;
             stored.RulesAgreedAt.Should().Be(RulesT0, "откат целиком: правила прежние, а не сброшенные resetRules");
             stored.RulesSummary.Should().Be("Прежние правила");
-            PersonasOf(id).Select(p => p.Id).Should().BeEquivalentTo(new[] { tutor }, "новая персона удалена, прежняя цела");
+            stored.TutorPersonaId.Should().NotBeNullOrEmpty("ключ не снят откатом");
+            _hosts.Services.GetRequiredService<PersonaManager>().Get(stored.TutorPersonaId, id)
+                .Should().NotBeNull("ключ живой: персона, созданная упавшим вызовом, не удалена");
+            PersonasOf(id).Select(p => p.Id).Should().Contain(tutor, "прежняя персона цела");
         }
         finally
         {

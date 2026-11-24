@@ -371,13 +371,13 @@ public class UsersController(UserStore users, SessionManager sessions,
             return BadRequest(new { code = routeReject.Code, message = routeReject.Message });
 
         // Тьютор провится после записи: EnsureAsync закрепляет id в существующем профиле
-        // (SetChildTutorPersona) и идемпотентен — повторное включение возвращает живого тьютора.
-        // Поколение СОБСТВЕННОЙ записи (Г38): провижн усыновляет и закрепляет ключ только в неё;
-        // живое поколение разошлось — запись перекрыта соседом, провижн невозможен (null → 500).
+        // (SetChildTutorPersona, CAS по значению) и идемпотентен — повторное включение
+        // возвращает живого тьютора. Тьютор — per-child инвариант (Г38): параллельный PUT
+        // того же ребёнка даёт усыновление, а не 500 (два PUT — оба 200).
         (string Id, bool Created)? tutor;
         try
         {
-            tutor = await childTutorProvisioner.EnsureAsync(id, generation);
+            tutor = await childTutorProvisioner.EnsureAsync(id);
         }
         catch (Exception ex)
         {
@@ -476,28 +476,24 @@ public class UsersController(UserStore users, SessionManager sessions,
     // не запись истины и не путь согласия. Поколение записи (из SetChildProfileChecked) не
     // совпало — профиль перекрыт чужой записью (отзыв согласия, согласие правил, выключение
     // режима, параллельный PUT): ни профиль, ни персоны не трогаются (стор уже предупредил
-    // в лог), метод возвращает false. Откат применён — удаляется только персона-тьютор,
-    // созданная ЭТИМ запросом (ownTutor.Created; при упавшем провижне — живой ключ, отличный
-    // от снимка): чужой ключ, закреплённый параллельным запросом, остаётся.
+    // в лог), метод возвращает false.
+    // Персону удаляем по правилу владения (Г38, правило 4): только собственное создание
+    // (Created=true) и только если её id НЕ стал ключом живой записи. Став ключом, персона
+    // держит профиль — откат её не трогает (иначе ключ остался бы висячим: откат переносит
+    // ключ из живой записи, правило 5). Упавший провижн ответа Created не несёт: его персона
+    // удаляется, только когда после отката ключа не будет вовсе (снимка не было).
     private bool RollbackChildProfile(string id, ChildProfile? previous, long generation,
         (string Id, bool Created)? ownTutor)
     {
         // Живой ключ читается ДО восстановления снимка: после отката его уже нет.
         var liveTutor = users.GetById(id)?.ChildMode?.TutorPersonaId;
-        var snapshotTutor = previous?.TutorPersonaId;
-        var deleteTutor = ownTutor is { } own
-            ? (own.Created ? own.Id : null)
-            : (string.IsNullOrWhiteSpace(liveTutor) || liveTutor == snapshotTutor ? null : liveTutor);
-
-        // В3-а (решение Александра 24.11): тьютор закреплён не нами, а в снимок не попал —
-        // переносим живой ключ в восстанавливаемый снимок. Иначе профиль вернётся без ключа
-        // (ChildModePolicy.IsValid = false → DenyAll), а персона останется сиротой; итог —
-        // «профиль A + T_A», состояние на момент старта этого запроса. Живость персоны
-        // проверяем ДО замка стора (порядок замков persona→store).
-        if (ownTutor is { Created: false } && previous is not null
-            && !string.IsNullOrWhiteSpace(liveTutor) && liveTutor != snapshotTutor
-            && personas.Get(liveTutor, id) is not null)
-            previous.TutorPersonaId = liveTutor;
+        var deleteTutor = ownTutor switch
+        {
+            { Created: true } own => own.Id != liveTutor ? own.Id : null,
+            { Created: false } => null,
+            null when previous is null && !string.IsNullOrWhiteSpace(liveTutor) => liveTutor,
+            _ => null,
+        };
 
         if (!users.RestoreChildProfile(id, previous, generation)) return false;
         if (deleteTutor is not null) personas.Delete(deleteTutor, id);

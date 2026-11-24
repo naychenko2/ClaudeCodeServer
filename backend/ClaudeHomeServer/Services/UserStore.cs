@@ -632,16 +632,6 @@ public class UserStore : IForgejoAccountStore, IUserStore
     private long ChildProfileGeneration(string id) =>
         _childProfileGenerations.TryGetValue(id, out var generation) ? generation : 0;
 
-    /// <summary>
-    /// Живое поколение записи детского профиля (Г38): по нему провижн тьютора отличает СВОЮ
-    /// запись от перекрытой соседом — усыновлять и закреплять ключ в чужой записи он не вправе.
-    /// Чтение под замком стора: без него значение можно прочитать между чужой записью и Save.
-    /// </summary>
-    public long GetChildProfileGeneration(string id)
-    {
-        lock (_lock) return ChildProfileGeneration(id);
-    }
-
     // Новая запись детского профиля — новое поколение (Г36). Зовётся ТОЛЬКО под _lock и только
     // в ветках, доходящих до Save(): откат с прежним поколением такую запись уже не перекроет.
     private long NextChildProfileGeneration(string id)
@@ -655,24 +645,28 @@ public class UserStore : IForgejoAccountStore, IUserStore
     /// Id закреплённой персоны-тьютора ребёнка (ChildProfile.TutorPersonaId, KM-B1d).
     /// Пишет только в существующий профиль ребёнка; возвращает false, если пользователя
     /// или профиля нет.
+    /// Закрепление — CAS ПО ЗНАЧЕНИЮ (Г38, разрез Александра 24.11): в живой записи уже стоит
+    /// ЖИВОЙ тьютор с другим id — false, Save не зовётся; ключ пуст или мёртв — запись, true.
+    /// Живость персоны стор не знает (о персонах он не ведает) — её сообщает вызывающий
+    /// предикатом isLivePersona; он зовётся под замком стора, поэтому обязан быть без блокировок
+    /// и без обращений к стору (чтение персон — ConcurrentDictionary).
     /// Поколение записи профиля НЕ двигает (Г36, решение Александра 24.11 В1/В3): ключ
     /// закрепляет тот же PUT, и собственный провижн иначе инвалидировал бы собственный откат.
-    /// expectedGeneration — поколение СОБСТВЕННОЙ записи вызывающего (Г38): сверка и закрепление
-    /// идут в одной критической секции (замок стора), поэтому ключ ложится только в свою запись.
-    /// Живое поколение не совпало — запись перекрыта чужой: false, Save не зовётся.
+    /// В этой операции поколение не участвует и не сверяется (Г38): расхождение поколений
+    /// у параллельных PUT — штатная гонка двух записей одного ресурса, не ошибка.
     /// </summary>
-    public bool SetChildTutorPersona(string id, string personaId, long expectedGeneration)
+    public bool SetChildTutorPersona(string id, string personaId, Func<string, bool> isLivePersona)
     {
         lock (_lock)
         {
             var user = _users.FirstOrDefault(u => u.Id == id);
             if (user?.ChildMode is null) return false;
-            var live = ChildProfileGeneration(id);
-            if (live != expectedGeneration)
+            var liveKey = user.ChildMode.TutorPersonaId;
+            if (!string.IsNullOrWhiteSpace(liveKey) && liveKey != personaId && isLivePersona(liveKey))
             {
-                _logger.LogWarning(
-                    "Детский профиль {Child}: закрепление тьютора пропущено — запись перекрыта чужой (ожидалось поколение {Expected}, живое {Live})",
-                    id, expectedGeneration, live);
+                _logger.LogInformation(
+                    "Детский профиль {Child}: закрепление тьютора пропущено — в живой записи уже стоит живой тьютор {Live}",
+                    id, liveKey);
                 return false;
             }
             user.ChildMode.TutorPersonaId = personaId;
@@ -764,6 +758,10 @@ public class UserStore : IForgejoAccountStore, IUserStore
                 }
                 else
                 {
+                    // Провизн-поле из ТЕЛА не принимается (Г38): ключ тьютора закрепляет только
+                    // провижн, а не запрос клиента — иначе клиент закрепил бы произвольный id,
+                    // и CAS по значению в SetChildTutorPersona его бы уже не спас.
+                    profile.TutorPersonaId = "";
                     if (profile.Subjects is null)
                     {
                         profile.Subjects = [];
@@ -880,8 +878,11 @@ public class UserStore : IForgejoAccountStore, IUserStore
     /// не совпало — запись уже перекрыта чужой (отзыв согласия, согласие правил, выключение
     /// режима, параллельный PUT): откат НЕ применяется, Save не зовётся, живой профиль остаётся
     /// как есть, в лог — Warning с ожидаемым и живым поколением. Совпало — previous возвращается
-    /// как есть, без переноса правил и тьютора из живого (иначе откат при resetRules=true терял бы
-    /// previous.RulesAgreedAt), и поколение двигается.
+    /// как есть, без переноса правил из живого (иначе откат при resetRules=true терял бы
+    /// previous.RulesAgreedAt), и поколение двигается. Провизн-поле (TutorPersonaId) снимком
+    /// НЕ восстанавливается: ключ берётся из ЖИВОЙ записи, если живая его имеет (Г38, правило 5) —
+    /// откат не отменяет закрепление тьютора, случившееся в окне запроса, иначе ключ пропал бы,
+    /// а персона осиротела.
     /// Откат — не запись истины и не путь согласия: только возврат собственной записи.
     /// null — профиля не было. Возвращает false и при отсутствии пользователя.
     /// </summary>
@@ -899,6 +900,9 @@ public class UserStore : IForgejoAccountStore, IUserStore
                     id, expectedGeneration, live);
                 return false;
             }
+            // Провижн-поле — не предмет отката: живой ключ остаётся, снимок его не затирает.
+            if (previous is not null)
+                previous.TutorPersonaId = user.ChildMode?.TutorPersonaId ?? previous.TutorPersonaId;
             user.ChildMode = previous;
             NextChildProfileGeneration(id);
             Save();

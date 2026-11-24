@@ -803,6 +803,41 @@ public class SubsystemDisableMatrixTests : IClassFixture<SubsystemDisableMatrixT
     public static IEnumerable<object[]> ReasonBearingRows =>
         ReasonBearingKeys.Select(k => new object[] { k });
 
+    // ─── Ручная проба судьи вики: выключенные заметки дают заявленный 503 ──────────
+    //
+    // Ручка пробы (S1) живёт в Main и маршрутизируется при любом гейте — в отличие от
+    // маршрутов самой вертикали Notes (её ApplicationPart при выключении снимается, и они
+    // дают 404). Зависимость `IWikiJudgeProbe?` опциональна: при выключенной подсистеме
+    // реализации в DI нет, и ручка обязана ответить 503 с причиной, а не упасть резолвом
+    // конструктора (500) и не притвориться ненайденной (404: значит, поломан маршрут).
+    [Fact]
+    public async Task ПробаСудьиВики_ПриВыключеннойNotes_Отвечает503СПричиной()
+    {
+        var client = _hosts.DisabledFor("notes").CreateAuthenticatedClient();
+
+        var response = await client.PostAsJsonAsync(
+            "/api/admin/local-actions/wiki-judge/probe", new { });
+
+        response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable,
+            "подсистема заметок выключена — проба некуда идти, и это состояние инстанса, "
+            + "а не сбой: клиент обязан получить заявленный отказ");
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("error").GetString().Should().Contain("Заметки",
+            "в отказе нужна причина: без неё клиенту нечем отличить выключенную подсистему от поломки");
+    }
+
+    // Контроль рядом: на включённом хосте тот же запрос доходит до ручки (200). Без него
+    // 503 выше мог бы приходить от опечатки в маршруте или от общего гейта.
+    [Fact]
+    public async Task ПробаСудьиВики_ПриВключённойNotes_ДоходитДоРучки()
+    {
+        var response = await Enabled.CreateAuthenticatedClient().PostAsJsonAsync(
+            "/api/admin/local-actions/wiki-judge/probe", new { });
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK,
+            "проба возвращает 200 с ok=false при отказе модели, а не код ошибки");
+    }
+
     // ─── Состав строки: маршруты и тулсеты вертикали, снятые с включённого хоста ───
 
     /// <summary>

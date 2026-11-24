@@ -597,4 +597,55 @@ public class LocalActionsAdminControllerTests : IClassFixture<LocalActionsAdminC
             new { maxTotal = 0, executors = Array.Empty<object>() }))
             .StatusCode.Should().Be(HttpStatusCode.OK);
     }
+
+    // ─── Ручная проба судьи вики (S1) ───────────────────────────────────────────────
+    //
+    // Ручка статическая: POST /api/admin/local-actions/wiki-judge/probe. Общего {key}/probe
+    // нет — проба есть ровно у одного места, и «чужой ключ» в пути не должен ни во что
+    // попадать. Авторизация остаётся admin-only на классе.
+
+    [Fact]
+    public async Task ПробаСудьиВики_ОбычномуПользователюЗапрещена()
+    {
+        var response = await _user.PostAsJsonAsync(
+            "/api/admin/local-actions/wiki-judge/probe", new { });
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task ПробаСудьиВики_ЧужойКлючНеМаршрутизируется()
+    {
+        // Статический маршрут, а не {key}/probe: попытка подставить другое место в путь
+        // не находит action вовсе.
+        var response = await _admin.PostAsJsonAsync(
+            $"/api/admin/local-actions/{LocalActionCatalog.WikiNightly}/probe", new { });
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    // В тестовом хосте шов ICheapTextRunner застаблен и на RunDetailedAsync бросает
+    // NotSupportedException: проба обязана остаться честным 200 с ok=false и причиной
+    // (отказ модели — не 500), а ответ — нести все поля контракта.
+    [Fact]
+    public async Task ПробаСудьиВики_ОтветНесётВсеПоляКонтракта()
+    {
+        var response = await _admin.PostAsJsonAsync(
+            "/api/admin/local-actions/wiki-judge/probe", new { });
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK,
+            "отказ модели внутри пробы — это ok=false и error, а не необработанное 500");
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        body.TryGetProperty("ok", out var ok).Should().BeTrue("поле ok есть всегда");
+        ok.GetBoolean().Should().BeFalse("стаб тестового хоста вызов не поддерживает");
+        body.GetProperty("route").GetString().Should().Be("stub",
+            "route — эффективный маршрут, его называет шов");
+        body.GetProperty("model").GetString().Should().Be("unknown",
+            "ответа не было — фактическая модель неизвестна");
+        body.TryGetProperty("costUsd", out var cost).Should().BeTrue("поле costUsd есть всегда");
+        cost.ValueKind.Should().Be(JsonValueKind.Null, "стоимости без ответа нет");
+        body.GetProperty("error").GetString().Should().NotBeNullOrWhiteSpace(
+            "причина отказа обязана называть себя");
+    }
 }

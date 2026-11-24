@@ -6,6 +6,7 @@ using ClaudeHomeServer.Services.Execution;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Notes;
 using ClaudeHomeServer.Services.Notes.Wiki;
+using ClaudeHomeServer.Services.Prompts;
 using ClaudeHomeServer.Services.Spheres;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
@@ -590,9 +591,167 @@ public class WikiJudgeSweepTests : IDisposable
         Read(id).Operations[0].JudgeDecision.Should().BeNull();
     }
 
+    // ─── S1: ручная проба маршрута судьи ────────────────────────────────────────────
+
+    // Ok только при ровно одном валидном вердикте index=0; Route/Model/CostUsd — из самого
+    // обращения, вход — настоящими промптом и BuildInput судьи.
+    [Fact]
+    public async Task Проба_ВалидныйВердикт_OkИДиагностикаВызова()
+    {
+        var llm = new FakeJudge(VerdictsJson((0, true, "цитаты подтверждают"))) { Route = "tier:strong" };
+
+        var probe = await Sut(llm).ProbeAsync(User);
+
+        probe.Ok.Should().BeTrue();
+        probe.Route.Should().Be("tier:strong", "эффективный маршрут называет шов места");
+        probe.Model.Should().Be("fake-judge", "фактическая модель — из OneShotUsage");
+        probe.CostUsd.Should().Be(0.012m);
+        probe.Error.Should().BeNull();
+        llm.RouteQueries.Should().ContainSingle().Which.Should().Be(LocalActionCatalog.WikiJudge,
+            "маршрут берётся у шва именно для места судьи");
+        llm.Calls.Should().ContainSingle().Which.Method.Should().Be("RunDetailed",
+            "проба идёт через RunDetailedAsync, а не прямой HTTP");
+        llm.Calls[0].Prompt.Should().StartWith(WikiJudgePrompts.System,
+            "вход пробы собран настоящим системным промптом судьи");
+        llm.Calls[0].Prompt.Should().Contain("index: 0",
+            "синтетическая операция — одна, с индексом 0");
+    }
+
+    // Имя модели шов не назвал (usage.Model=null) — потребитель видит ModelUnknown.
+    [Fact]
+    public async Task Проба_МодельБезИмени_ModelUnknown()
+    {
+        var llm = new FakeJudge(VerdictsJson((0, false, "не подтверждено"))) { UsageModel = null };
+
+        var probe = await Sut(llm).ProbeAsync(User);
+
+        probe.Ok.Should().BeTrue("вердикт reject — тоже валидный вердикт пробы");
+        probe.Model.Should().Be(WikiJudgeSweep.ModelUnknown);
+        probe.CostUsd.Should().Be(0.012m);
+    }
+
+    [Fact]
+    public async Task Проба_ПустойОтвет_OkFalseСПричиной()
+    {
+        var probe = await Sut(new FakeJudge("")).ProbeAsync(User);
+
+        probe.Ok.Should().BeFalse();
+        probe.Model.Should().Be("fake-judge", "вызов состоялся — модель известна из usage");
+        probe.Error.Should().Contain("пустой ответ");
+    }
+
+    [Fact]
+    public async Task Проба_БитыйJson_OkFalseСПричиной()
+    {
+        var probe = await Sut(new FakeJudge("{ это не json")).ProbeAsync(User);
+
+        probe.Ok.Should().BeFalse();
+        probe.Error.Should().NotBeNullOrWhiteSpace();
+        probe.Error.Should().NotContain("{ это не json", "причина — короткая, без эха ответа модели");
+    }
+
+    [Fact]
+    public async Task Проба_ВердиктПоЧужомуИндексу_OkFalse()
+    {
+        // Парсер отбрасывает индекс вне allowed={0}; «есть вердикт, но не по нашей операции»
+        // не считается успехом пробы.
+        var probe = await Sut(new FakeJudge(VerdictsJson((1, true, "не наша операция")))).ProbeAsync(User);
+
+        probe.Ok.Should().BeFalse();
+        probe.Error.Should().Contain("индекс");
+    }
+
+    [Fact]
+    public async Task Проба_ОтказВызова_OkFalseБезИсключения()
+    {
+        var llm = new FakeJudge(VerdictsJson((0, true, "не дойдёт")))
+        {
+            Throw = new InvalidOperationException("модель недоступна"),
+        };
+
+        var probe = await Sut(llm).ProbeAsync(User);
+
+        probe.Ok.Should().BeFalse();
+        probe.Model.Should().Be(WikiJudgeSweep.ModelUnknown, "ответа не было — фактической модели нет");
+        probe.CostUsd.Should().BeNull();
+        probe.Error.Should().Contain("вызов судьи не удался");
+        probe.Error.Should().Contain("модель недоступна");
+    }
+
+    [Fact]
+    public async Task Проба_Отмена_OkFalseБезИсключения()
+    {
+        using var cts = new CancellationTokenSource();
+        var llm = new FakeJudge(VerdictsJson((0, true, "не дойдёт"))) { CancelWith = cts };
+
+        var probe = await Sut(llm).ProbeAsync(User, cts.Token);
+
+        probe.Ok.Should().BeFalse();
+        probe.Error.Should().Be("проба отменена");
+    }
+
+    // Проба ничего не пишет: ни пакетов, ни попыток, ни страниц, ни решений. Снимок — весь
+    // каталог данных, а не только корень вики: запись маршрута места (local-actions.json и
+    // его оверрайды) обязана остаться нетронутой так же байт в байт.
+    [Fact]
+    public async Task Проба_НеПишетВВики()
+    {
+        var id = NewPackage([Supersede(0, "Первый план: перенести сборку на Linux")]);
+        var before = SnapshotTree();
+        var llm = new FakeJudge(VerdictsJson((0, true, "подтверждено")));
+
+        var probe = await Sut(llm).ProbeAsync(User);
+
+        probe.Ok.Should().BeTrue();
+        SnapshotTree().Should().BeEquivalentTo(before,
+            "проба не создаёт и не меняет ни одного файла данных — ни вики, ни маршрута");
+        var pkg = Read(id);
+        pkg.Operations[0].JudgeAttempts.Should().Be(0, "попытки прохода пробой не засчитываются");
+        pkg.Operations[0].JudgeDecision.Should().BeNull();
+        pkg.Status.Should().Be(WikiPackage.StatusProposed);
+    }
+
+    // ─── S1: диагностика маршрутов и моделей в итоге прохода ────────────────────────
+
+    [Fact]
+    public async Task Проход_ФиксируетМаршрутИМодельБезДублейПоПорядку()
+    {
+        await WriteViaKeeper(Page2Path, BasePage2);
+        NewPackage([Supersede(0, "Первый план: перенести сборку на Linux")]);
+        NewPackage([SupersedeOnPage2(0, "Второй план: собрать на второй машине")],
+            "session:chat-2#m1-9");
+        var llm = new FakeJudge(VerdictsJson((0, true, "подтверждено"))) { Route = "tier:strong" };
+
+        var res = await Sut(llm).RunAsync(User, Root());
+
+        res.Calls.Should().Be(2, "два пакета на разных страницах — два вызова");
+        res.Routes.Should().Equal(["tier:strong"], because: "маршрут фиксируется без дублей");
+        res.Models.Should().Equal(["fake-judge"], because: "модель берётся из usage, без дублей");
+        llm.RouteQueries.Should().HaveCount(2, "маршрут спрошен у шва у каждого обращения");
+        llm.RouteQueries.Should().OnlyContain(k => k == LocalActionCatalog.WikiJudge);
+    }
+
+    [Fact]
+    public async Task Проход_БезОбращений_ДиагностикаПустая()
+    {
+        // Пакета нет — вызовов нет; списки пусты, а не null: итог ночи (S3) не различает
+        // «не собирали» и «не было обращений» и просто печатает содержимое.
+        var res = await Sut(new FakeJudge(VerdictsJson((0, true, "ничего")))).RunAsync(User, Root());
+
+        res.Calls.Should().Be(0);
+        res.Routes.Should().BeEmpty();
+        res.Models.Should().BeEmpty();
+    }
+
     // ─── Фикстура ─────────────────────────────────────────────────────────────────────
 
     private string Root() => WikiPaths.Root(_dir, User);
+
+    // Снимок файлов каталога данных (путь → содержимое): проба обязана оставить его байт
+    // в байт — и вики, и настройки маршрута (оверрайды места живут в том же data).
+    private Dictionary<string, string> SnapshotTree() =>
+        Directory.EnumerateFiles(_dir, "*", SearchOption.AllDirectories)
+            .ToDictionary(f => Path.GetRelativePath(_dir, f), File.ReadAllText);
 
     private WikiJudgeSweep Sut(ICheapTextRunner llm) => new(llm, _apply, _config);
 
@@ -674,9 +833,16 @@ public class WikiJudgeSweepTests : IDisposable
     private sealed class FakeJudge : ICheapTextRunner
     {
         public List<(string ActionKey, string Method, string Prompt)> Calls { get; } = [];
+        public List<string> RouteQueries { get; } = [];
         public Exception? Throw { get; init; }
         public TaskCompletionSource? Enter { get; init; }
         public TaskCompletionSource? Release { get; init; }
+        /// <summary>Эффективный маршрут, который называет DescribeRoute (по умолчанию «fake»).</summary>
+        public string Route { get; init; } = "fake";
+        /// <summary>Имя модели в usage: null — шов его не назвал (ModelUnknown у потребителя).</summary>
+        public string? UsageModel { get; init; } = "fake-judge";
+        /// <summary>Стоимость в usage; null — метрики нет.</summary>
+        public double? UsageCost { get; init; } = 0.012;
         /// <summary>Отмена прохода во время вызова: в момент обращения к модели его ct
         /// cancel'ится, и вызов заканчивается OperationCanceledException — как у живого шва.</summary>
         public CancellationTokenSource? CancelWith { get; init; }
@@ -688,7 +854,11 @@ public class WikiJudgeSweepTests : IDisposable
         public bool UsesLocal(string actionKey) => false;
         public bool HasFreeRoute(string actionKey) => true;
         public bool HasRoute(string actionKey) => true;
-        public string DescribeRoute(string actionKey, string? fallbackModel) => "fake";
+        public string DescribeRoute(string actionKey, string? fallbackModel)
+        {
+            lock (RouteQueries) RouteQueries.Add(actionKey);
+            return Route;
+        }
 
         public Task<string> RunAsync(string actionKey, string prompt, string? fallbackModel = null,
             string? ownerId = null, object? jsonFormat = null, CancellationToken ct = default)
@@ -722,7 +892,8 @@ public class WikiJudgeSweepTests : IDisposable
             }
             if (Throw is not null)
                 throw Throw;
-            return new OneShotResult(_answer ?? "", new OneShotUsage(10, 0, 0, 5, 0.012, "fake-judge"), 1);
+            return new OneShotResult(_answer ?? "",
+                new OneShotUsage(10, 0, 0, 5, UsageCost, UsageModel), 1);
         }
 
         private void Record(string actionKey, string method, string prompt)

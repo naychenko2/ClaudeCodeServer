@@ -66,8 +66,13 @@ namespace ClaudeHomeServer.Services.Notes.Wiki;
 /// IsSupersedable (WikiPackageStore.cs:461) гасит прежний пакет того же окна новым
 /// разбором, и оплаченный вердикт судьи может уйти в «stale» вместе с пакетом. Гашение
 /// — не этот файл; решение — отдельной задачей.
+///
+/// Ручная проба (S1, ProbeAsync) — тот же маршрут, промпт и разбор, но один синтетический
+/// вход и НИ ОДНОЙ записи: ни пакетов, ни попыток, ни страниц, ни решений. Замок прохода
+/// ей не нужен по той же причине. Итог прохода несёт диагностику маршрута и моделей
+/// (Routes/Models) — её требует ночной итог (S3).
 /// </summary>
-public sealed class WikiJudgeSweep
+public sealed class WikiJudgeSweep : IWikiJudgeProbe
 {
     /// <summary>Потолок утверждения входе судьи — та же мера, что у формы пакета
     /// (WikiPackage.MaxClaimLength): дальше судья не читает.</summary>
@@ -88,6 +93,11 @@ public sealed class WikiJudgeSweep
 
     /// <summary>После стольких неудач по одной операции вердикт выносит код (шаг 5).</summary>
     public const int MaxAttempts = 3;
+
+    // Итог прохода без единого обращения: пустые диагностические списки, а не null — итог
+    // ночи (S3) печатает их содержимое и не различает «не собирали» и «не было обращений».
+    private static JudgeSweepResult EmptyResult(string? failure) =>
+        new(0, 0m, 0, 0, 0, 0, failure, DeferredCause.None, Array.Empty<string>(), Array.Empty<string>());
 
     /// <summary>Метка, когда вердикт вынесла модель, но имени модели шов не назвал (usage=null).
     /// Отказ, который вынес код (по коду причины или после исчерпания попыток), — не вердикт
@@ -149,10 +159,15 @@ public sealed class WikiJudgeSweep
     /// FirstFailure — первая причина
     /// любого сбоя прохода (отказ вызова, отказ стора, чужой корень); null — сбоя не было.
     /// Пропущенное молча (человек решил во время вызова, пакет ушёл в stale) в счётчики
-    /// не идёт: проход считает только своё запись.</summary>
+    /// не идёт: проход считает только своё запись.
+    /// Routes / Models — диагностика прохода (S1): маршруты места wiki-judge, с которыми
+    /// состоялись обращения, и фактически ответившие модели; без дублей, в порядке первого
+    /// появления. null — диагностики не собирали (старые ручные вызовы результата); проход
+    /// всегда отдаёт списки, пустые, если обращений не было.</summary>
     public readonly record struct JudgeSweepResult(
         int Calls, decimal CostUsd, int Applied, int Rejected, int Deferred, int CodeRejected,
-        string? FirstFailure, DeferredCause DeferredCause = DeferredCause.None);
+        string? FirstFailure, DeferredCause DeferredCause = DeferredCause.None,
+        IReadOnlyList<string>? Routes = null, IReadOnlyList<string>? Models = null);
 
     /// <summary>Пройти вики владельца: вердикты по всем допущенным спорным операциям
     /// открытых ИИ-пакетов. ownerId — владелец; root — корень, который называет
@@ -165,9 +180,9 @@ public sealed class WikiJudgeSweep
         IReadOnlySet<string>? onlyPackageIds = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(ownerId))
-            return new JudgeSweepResult(0, 0m, 0, 0, 0, 0, "владелец пустой");
+            return EmptyResult("владелец пустой");
         if (string.IsNullOrWhiteSpace(root))
-            return new JudgeSweepResult(0, 0m, 0, 0, 0, 0, "корень не назван");
+            return EmptyResult("корень не назван");
 
         string ownRoot;
         try
@@ -177,12 +192,12 @@ public sealed class WikiJudgeSweep
             // (недопустимые символы пути), и это — отказ с причиной на входе, а не исключение
             // наружу (ревью J-J3a, Н5).
             if (!string.Equals(Path.GetFullPath(root), Path.GetFullPath(ownRoot), StringComparison.OrdinalIgnoreCase))
-                return new JudgeSweepResult(0, 0m, 0, 0, 0, 0,
+                return EmptyResult(
                     "корень прохода не корень этого владельца: работать можно только по своей вики");
         }
         catch (ArgumentException e)
         {
-            return new JudgeSweepResult(0, 0m, 0, 0, 0, 0, e.Message);
+            return EmptyResult(e.Message);
         }
 
         var sem = _rootLocks.GetOrAdd(Path.GetFullPath(ownRoot), _ => new SemaphoreSlim(1));
@@ -217,7 +232,7 @@ public sealed class WikiJudgeSweep
         // 1. Ручной режим: выключатель «Применять без ревью» выключен — ни одного вызова,
         // ни одной записи (мера 7: всё как раньше, решает человек).
         if (!WikiSettingsStore.Read(root).Settings.AutoApplyEnabled)
-            return new JudgeSweepResult(0, 0m, 0, 0, 0, 0, null);
+            return counters.ToResult();
 
         foreach (var candidate in WikiPackageStore.List(root).Packages)
         {
@@ -233,6 +248,71 @@ public sealed class WikiJudgeSweep
             await ProcessPackageAsync(ownerId, root, candidate, counters, ct).ConfigureAwait(false);
         }
         return counters.ToResult();
+    }
+
+    // Индексы синтетической операции пробы: ровно одна, index=0.
+    private static readonly IReadOnlySet<int> ProbeAllowedIndexes = new HashSet<int> { 0 };
+
+    // Утверждение синтетической операции пробы: обычное по форме, чтобы модель судила
+    // задачу судьи, а не пустой блок данных.
+    private const string ProbeClaim =
+        "Проверочное утверждение ручной пробы: судья вики доступен и выносит вердикт.";
+
+    /// <summary>Ручная проба маршрута судьи (S1): ровно один синтетический вызов места
+    /// wiki-judge настоящими WikiJudgePrompts.System/BuildInput и разбор настоящим
+    /// WikiJudgeVerdict.Parse. Ok=true только при ровно одном валидном вердикте для index=0.
+    /// НИЧЕГО не пишет: ни пакетов, ни попыток, ни страниц, ни решений; маршрут не меняет и
+    /// замок прохода не берёт (писать нечего). Исключений наружу нет: отказ вызова, пустой
+    /// или неразобранный ответ, отмена — результат с Ok=false и короткой русской причиной.
+    /// Прямой HTTP мимо шва ICheapTextRunner здесь не бывает: маршрут и вызов ведёт он.</summary>
+    public async Task<WikiJudgeProbeResult> ProbeAsync(string ownerId, CancellationToken ct = default)
+    {
+        string? route = null;
+        try
+        {
+            // Эффективный маршрут — тот же шов, что ведёт вызов: проба показывает, куда
+            // место отправит судью сейчас, а не то, что записано в настройке.
+            route = _llm.DescribeRoute(LocalActionCatalog.WikiJudge, null);
+            var result = await _llm.RunDetailedAsync(
+                LocalActionCatalog.WikiJudge, BuildProbeInput(), fallbackModel: null, ownerId,
+                jsonFormat: "json", ct: ct).ConfigureAwait(false);
+
+            var model = result.Usage?.Model ?? ModelUnknown;
+            var cost = result.Usage?.CostUsd is { } c ? (decimal)c : (decimal?)null;
+            if (string.IsNullOrWhiteSpace(result.Text))
+                return new WikiJudgeProbeResult(false, route, model, cost, "модель дала пустой ответ");
+
+            var (verdicts, _) = WikiJudgeVerdict.Parse(result.Text, ProbeAllowedIndexes);
+            if (verdicts.Count != 1 || verdicts[0].Index != 0)
+                return new WikiJudgeProbeResult(false, route, model, cost,
+                    "ответ модели не разобран: вердикта по индексу 0 нет");
+            return new WikiJudgeProbeResult(true, route, model, cost, null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Отмена — не отказ модели: у пробы нет попыток и состояния, ей довольно итога.
+            return new WikiJudgeProbeResult(false, route, ModelUnknown, null, "проба отменена");
+        }
+        catch (Exception e)
+        {
+            // Отказ вызова (таймаут, 429, занятый слот, замороженный срез) — итог с причиной.
+            return new WikiJudgeProbeResult(false, route, ModelUnknown, null,
+                "вызов судьи не удался: " + Cut(e.Message, 300));
+        }
+    }
+
+    // Вход пробы: системный промпт судьи и одна операция index=0 — тем же BuildInput, что у
+    // прохода. Страницы и окрестностей нет: проба проверяет маршрут и разбор, а не суждение
+    // по тексту.
+    private static string BuildProbeInput()
+    {
+        WikiJudgePrompts.WikiJudgeItem[] items =
+        [
+            new(0, WikiPackage.OpAppend, ProbeClaim, [ProbeClaim],
+                WikiApplyPolicy.CodeTargetDisputed, "ручная проба маршрута судьи", "Проба/Проверка.md"),
+        ];
+        return WikiJudgePrompts.System + "\n\n"
+            + WikiJudgePrompts.BuildInput(items, pageText: null, MaxPageChars, []);
     }
 
     /// <summary>Один пакет: сначала отказы по коду (без модели, И4′), затем — по одному
@@ -320,6 +400,9 @@ public sealed class WikiJudgeSweep
 
             string? text;
             OneShotUsage? usage;
+            // Маршрут — у КАЖДОГО реального обращения и до него: после вызова настройку
+            // могли сменить, а проба/итог ночи (S1/S3) показывают, куда обращение ушло.
+            counters.AddRoute(_llm.DescribeRoute(LocalActionCatalog.WikiJudge, null));
             // Вызов считался с момента, когда он начат: отказанное обращение к модели —
             // тоже обращение (его стоимость может и не быть, но попытка группы была).
             counters.Calls++;
@@ -330,6 +413,9 @@ public sealed class WikiJudgeSweep
                     jsonFormat: "json", ct: ct).ConfigureAwait(false);
                 text = result.Text;
                 usage = result.Usage;
+                // Фактическая модель ответа — из usage шва; имя не названо — ModelUnknown.
+                // Отказ вызова сюда не доходит: модели не было, и выдумывать её имя незачем.
+                counters.AddModel(usage?.Model ?? ModelUnknown);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -566,10 +652,28 @@ public sealed class WikiJudgeSweep
 
         private readonly HashSet<string> _written = new(StringComparer.Ordinal);
 
+        // Диагностика одного прохода (S1): маршруты и модели без дублей, в порядке первого
+        // появления. Живут только здесь — общий static-набор смешал бы владельцев и проходы.
+        private readonly List<string> _routes = [];
+        private readonly List<string> _models = [];
+
         public void MarkWritten(string packageId) => _written.Add(packageId);
         public bool WroteVerdictFor(string packageId) => _written.Contains(packageId);
 
+        public void AddRoute(string? route)
+        {
+            if (route is not null && !_routes.Contains(route))
+                _routes.Add(route);
+        }
+
+        public void AddModel(string? model)
+        {
+            if (model is not null && !_models.Contains(model))
+                _models.Add(model);
+        }
+
         public JudgeSweepResult ToResult() =>
-            new(Calls, CostUsd, Applied, Rejected, Deferred, CodeRejected, FirstFailure, DeferredCause);
+            new(Calls, CostUsd, Applied, Rejected, Deferred, CodeRejected, FirstFailure, DeferredCause,
+                [.. _routes], [.. _models]);
     }
 }

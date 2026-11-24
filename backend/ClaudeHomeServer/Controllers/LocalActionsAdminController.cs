@@ -1,5 +1,8 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Notes;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -19,8 +22,11 @@ public class LocalActionsAdminController(
     LocalActionOverridesStore store, LocalActionRouter router,
     LlmProviderRegistry providers, ModelCatalogService models,
     LocalActionPresetService presets, SpecialtySettingsStore specialty,
-    LocalActionExecutorsStore executors) : ControllerBase
+    LocalActionExecutorsStore executors, IWikiJudgeProbe? wikiJudgeProbe = null) : ControllerBase
 {
+    // Владелец — из sub JWT (как у соседних контроллеров: DefaultMapInboundClaims=false,
+    // поэтому claim читается по исходному имени, без ремапа в NameIdentifier).
+    private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
     // route: "local" | "tier:strong|medium|weak" (слоты тиров) | id модели провайдера;
     // легаси "claude"/"default" принимаются и трактуются как tier:medium (LocalActionRouter.Parse)
     public record RouteRequest(string Route);
@@ -61,6 +67,37 @@ public class LocalActionsAdminController(
 
         var count = await presets.ApplyAsync(preset.Value, ct);
         return Ok(new { preset = req.Preset, count });
+    }
+
+    // Ручная проба судьи вики (S1): один синтетический вызов места wiki-judge — с текущей
+    // настройкой маршрута, настоящим промптом и разбором, без единой записи в вики. Маршрут
+    // статический, а не общий `{key}/probe`: проба есть ровно у одного места, и общий рубильник
+    // исполнителя тут ни при чём. Авторизация — admin-only на классе.
+    //
+    // Зависимость необязательная, а не обязательный параметр: вертикаль Notes — динамический
+    // модуль, Main её типов не видит и держит Core-шов `IWikiJudgeProbe?`. При выключенной
+    // подсистеме регистрации нет — честный 503 с причиной, а не падение DI в 500. Отказ
+    // модели (ProbeAsync ловит его сам) — тоже 200 с ok=false и error, не 500.
+    [HttpPost("wiki-judge/probe")]
+    public async Task<IActionResult> ProbeWikiJudge(CancellationToken ct)
+    {
+        if (wikiJudgeProbe is null)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new { error = "Подсистема «Заметки» выключена — проба судьи вики недоступна" });
+
+        var ownerId = UserId;
+        if (string.IsNullOrEmpty(ownerId))
+            return Unauthorized(new { error = "Токен не содержит владельца" });
+
+        var probe = await wikiJudgeProbe.ProbeAsync(ownerId, ct);
+        return Ok(new
+        {
+            ok = probe.Ok,
+            route = probe.Route,
+            model = probe.Model,
+            costUsd = probe.CostUsd,
+            error = probe.Error,
+        });
     }
 
     [HttpPut("{key}")]

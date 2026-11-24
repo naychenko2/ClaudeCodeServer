@@ -146,6 +146,12 @@ const GENERIC_ROUTE_CAUSE = 'маршрут профиля не проходит
 const ROUTE_ACTION = { section: 'safety' as ChildSettingsSection, action: 'Проверить маршрут' };
 const TIME_ACTION = { section: 'time' as ChildSettingsSection, action: 'Настроить время' };
 
+// Отложенные правки одним патчем: последняя по полю побеждает — ровно так же, как
+// последовательные patch() ложились бы на черновик.
+function patchesOf(edits: { patch: Partial<ChildSettingsProfile> }[]): Partial<ChildSettingsProfile> {
+  return edits.reduce<Partial<ChildSettingsProfile>>((acc, e) => ({ ...acc, ...e.patch }), {});
+}
+
 // Заголовок плашки обещает занятие, а тело называет, на каком шаге оно встало (вход к
 // правилам — предпосылка уроков), поэтому заголовок и тела говорят об одном и том же.
 function readinessCause(r: ChildSettingsReadiness | null): ReadinessCause | null {
@@ -205,18 +211,27 @@ export function ChildSettingsWindow({
   // черновик и readiness остаются — они не опровергнуты; отказ без данных (первое чтение)
   // по-прежнему ведёт «Повторить». Зеркало loaded для ветки отказа, где loaded ещё нет.
   const hasDataRef = useRef(false);
+  // Правки, ещё не подтверждённые сервером (не попавшие в успешный PUT): ответ чтения —
+  // основа профиля, они накатываются поверх. Иначе ввод, сделанный, пока перечитывание в
+  // полёте, затирался бы ответом (вердикт финала по Г28). seq — граница «что уже ушло в PUT».
+  const pendingEditsRef = useRef<{ seq: number; patch: Partial<ChildSettingsProfile> }[]>([]);
+  const editSeqRef = useRef(0);
 
   const load = useCallback(() => {
     const gen = ++genRef.current;
     childApi.getChildProfile(userId).then(
       (r) => {
         if (genRef.current !== gen) return; // устаревший ответ: пришёл после смены или повтора
-        setProfile(r.profile);
+        // Ответ чтения — всегда основа профиля. Правки, сделанные, пока он был в полёте, ложатся
+        // сверху: свежий ввод не теряется, форма остаётся грязной и «Сохранить» доступна.
+        const pending = patchesOf(pendingEditsRef.current);
+        const hasPending = Object.keys(pending).length > 0;
+        setProfile(r.profile && hasPending ? { ...r.profile, ...pending } : r.profile);
         setReadiness(r.readiness ?? null); // «не проверено» — тоже своё поколение, не чужое
         setLoaded(true);
         hasDataRef.current = true;
         setLoadFailed(null); // ответ есть — прежний отказ чтения больше не про это окно
-        setDirty(false);
+        setDirty(hasPending);
         setSaveError(null);
       },
       // Отказ при уже прочитанных данных (хвост Г28-6): окно остаётся с черновиком и прежней
@@ -235,6 +250,8 @@ export function ChildSettingsWindow({
     setDirty(false);
     setLoadFailed(null);
     setSaveError(null);
+    pendingEditsRef.current = []; // правки прежнего ребёнка смену не переживают
+    editSeqRef.current = 0;
     savingRef.current = false;
     setSaving(false);
     load();
@@ -249,6 +266,8 @@ export function ChildSettingsWindow({
   }, [reloadNonce, load]);
 
   const patch = useCallback((p: Partial<ChildSettingsProfile>) => {
+    editSeqRef.current += 1;
+    pendingEditsRef.current.push({ seq: editSeqRef.current, patch: p });
     setProfile((prev) => (prev ? { ...prev, ...p } : prev));
     setDirty(true);
   }, []);
@@ -256,16 +275,24 @@ export function ChildSettingsWindow({
   const save = useCallback(() => {
     if (!profile || savingRef.current) return; // повтор во время запроса игнорируется
     const gen = genRef.current;
+    // Всё, что к этому моменту в черновике, уйдёт в теле запроса: правки с seq ≤ границы
+    // сервер подтвердит, и из очереди неподтверждённых их можно снять.
+    const seqAtSend = editSeqRef.current;
     savingRef.current = true;
     setSaving(true);
     setSaveError(null);
     childApi.putChildProfile(userId, profile).then(
       (r) => {
         // Ответ прежнего ребёнка или прежней загрузки: черновик текущего не заменяем.
-        // Успех снятия — черновик равен сохранённому: отметка «несохранённое» снимается.
         if (genRef.current !== gen) return;
-        setProfile(r.profile ?? profile);
-        setDirty(false);
+        // Отправленные правки сервер подтвердил — снимаем их с очереди. Оставшиеся сделаны уже
+        // во время PUT (в тело не попали): они остаются в черновике, и «несохранённое» с ними.
+        pendingEditsRef.current = pendingEditsRef.current.filter((e) => e.seq > seqAtSend);
+        const pending = patchesOf(pendingEditsRef.current);
+        const hasPending = Object.keys(pending).length > 0;
+        const base = r.profile ?? profile;
+        setProfile(base && hasPending ? { ...base, ...pending } : base);
+        setDirty(hasPending);
         // PUT готовность не считает (Г26): в его ответе readiness нет, и снимать по нему плашку
         // нельзя — запись не подтверждает, что причина устранена. Причину проверяет только
         // свежее чтение профиля, поэтому перечитываем его (reloadNonce → load ниже): плашка

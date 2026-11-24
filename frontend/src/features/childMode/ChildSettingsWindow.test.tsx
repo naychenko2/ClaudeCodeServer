@@ -5,7 +5,7 @@
 // опекун без флага — его ИМЯ (не id) и текст про shared-projects; пустой профиль — пустое
 // состояние «с чего начать»; отказ PUT — серверный текст в открытом окне, черновик цел;
 // отказ GET — «Повторить» и второй запрос; устаревший ответ (смена ребёнка, закрытое окно)
-// в состояние не входит.
+// в состояние не входит; правка поля во время перечитывания не затирается ответом GET.
 // Окружение — node + linkedom, как в соседних .test.tsx волны; createPortal — pass-through
 // (паттерн Modal.test.ts и UserManagementModal.test.tsx: содержимое окна становится inline);
 // childApi — mock по индексу вызова: без записи в answers запрос висит in-flight — на нём и
@@ -21,7 +21,9 @@
 // (5) вернуть сброс состояния перед перечитыванием (setLoaded(false) в эффекте reloadNonce) →
 //     «после „Сохранить» окно не показывает „Загружаю“» краснеет (хвост Г28-5);
 // (6) при отказе перечитывания сбрасывать readiness (или возвращать setLoadFailed) →
-//     «отказ перечитывания после „Сохранить“ оставляет плашку причины» краснеет (хвост Г28-6).
+//     «отказ перечитывания после „Сохранить“ оставляет плашку причины» краснеет (хвост Г28-6);
+// (7) в ответе GET ставить setProfile(r.profile) и setDirty(false) безусловно →
+//     «правка поля во время перечитывания не затирается» краснеет (доработка по финалу Г28).
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, createElement } from 'react';
@@ -142,6 +144,19 @@ function TestEditor({ draft }: { draft: Draft }) {
   );
 }
 const editorSlot = (d: Draft) => createElement(TestEditor, { draft: d });
+
+// Слот с двумя разными правками одного поля и живым значением черновика: так видно, какая
+// правка в итоге осталась — отправленная в PUT или свежая, сделанная во время перечитывания.
+function TwoStepEditor({ draft }: { draft: Draft }) {
+  return (
+    <div>
+      <button type="button" data-testid="draft-haiku" onClick={() => draft.patch({ model: 'haiku' })}>haiku</button>
+      <button type="button" data-testid="draft-opus" onClick={() => draft.patch({ model: 'opus' })}>opus</button>
+      <span data-testid="draft-model">{draft.profile.model}</span>
+    </div>
+  );
+}
+const twoStepSlot = (d: Draft) => createElement(TwoStepEditor, { draft: d });
 
 async function settle(fn = () => {}) {
   await act(async () => {
@@ -469,6 +484,31 @@ describe('Запись и отказ', () => {
     await settle(() => { getPending.get(1)?.resolve(resp(profile({ model: 'haiku' }))); });
     expect(byTestId(host, 'child-settings-loading')).toBeNull();
     expect(byTestId(host, 'test-patch')!.textContent).toContain('model: haiku');
+  });
+
+  // Доработка по финалу 6e62cc21 (Г28): ответ перечитывания применяется к профилю как основа,
+  // но правку, сделанную, пока GET в полёте, не затирает и «несохранённое» с неё не снимает.
+  it('правка поля во время перечитывания не затирается: ввод в полёте остаётся, профиль обновлён', async () => {
+    getAnswers[0] = resp(profile());
+    putAnswers[0] = resp(profile({ model: 'haiku' })); // сервер вернул сохранённое
+    // get[1] (перечитывание) держим в полёте: на нём и вносится свежая правка
+    const { host } = await mount('u-kid', { subjectsSection: twoStepSlot });
+    await click(tabs(host)[1]);
+    await click(byTestId(host, 'draft-haiku')!);
+    await click(btn(host, 'child-settings-save'));
+    await settle();
+    expect(getCalls).toEqual(['u-kid', 'u-kid']); // перечитывание началось
+    await click(byTestId(host, 'draft-opus')!); // свежая правка, пока GET не ответил
+    expect(byTestId(host, 'draft-model')?.textContent).toBe('opus');
+    // Ответ перечитывания несёт обновлённый сервером лимит времени (поле, которого правка не
+    // касалась) и прежнюю модель: правка моделью должна пережить ответ, лимит — примениться.
+    const refreshed = profile({ model: 'haiku', spaces: { lessons: { windows: [], dailyMinutes: 60 } } });
+    await settle(() => { getPending.get(1)?.resolve(resp(refreshed)); });
+    expect(byTestId(host, 'draft-model')?.textContent).toBe('opus');
+    expect(byTestId(host, 'child-settings-dirty')?.textContent).toContain('Есть несохранённые изменения');
+    expect(btn(host, 'child-settings-save').disabled).toBe(false);
+    await click(tabs(host)[0]);
+    expect(byTestId(host, 'tile-time')?.textContent).toContain('60 мин в день');
   });
 
   it('отказ PUT — серверный текст в открытом окне, черновик и отметка «несохранённое» целы', async () => {

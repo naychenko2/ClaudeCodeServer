@@ -275,7 +275,9 @@ test('С2: разные причины дают разные тексты (route
   // Тексты различаются: не «один на все случаи».
   const values = Object.values(seen);
   expect(new Set(values).size, `тексты различаются: ${JSON.stringify(seen)}`).toBeGreaterThanOrEqual(4);
-  expect(seen['chat_mismatch'], 'для chat_mismatch назван свой заголовок').toMatch(/не совпадает с настройками/);
+  // chat_mismatch — своё нейтральное заглавие (WorkspacePage.tsx:463): оно не называет
+  // причину, причину называет message бэка ниже (ADR-041).
+  expect(seen['chat_mismatch'], 'для chat_mismatch назван свой заголовок').toMatch(/сейчас не выходит/);
   expect(seen['route_unavailable'], 'для route_unavailable назван свой заголовок').toMatch(/Помощник пока не может начать/);
 });
 

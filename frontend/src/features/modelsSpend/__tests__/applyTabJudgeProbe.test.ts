@@ -11,12 +11,17 @@
 //   необработанного rejection наружу нет;
 // — подпись говорит прямо: «local» — локальная первым шагом, возможен фолбэк, не «только локально»;
 // — гонка: двойной клик во время pending — 1 POST; устаревший ответ после смены маршрута
-//   не затирает новый результат; после unmount результат не возвращается.
+//   не затирает новый результат; после unmount припозднившийся ответ не возвращается.
 //   Мутации: снять busy-guard (`if (probeBusy) return;`) — тест двойного клика красный;
 //   снять снимок маршрута (`if (routeNow.current !== routeAtProbe.current) return;`) — красный
 //   тест смены маршрута. Номер запроса (probeSeq) — страховка того же class'а: при живом
 //   busy-guard второй клик невозможен, поэтому отдельным тестом не покрыт (снять его —
 //   красный не даёт ни один: тот же ответ держит снимок маршрута).
+//   Mounted-guard (`!probeMounted.current`) этим прогоном НЕ проверяется: его контракт —
+//   «нет записи state в мёртвый компонент», а наблюдаемого эффекта у него здесь нет
+//   (тест «после unmount…» держит только «припозднившийся ответ не воскрес»): мутация
+//   «снять !probeMounted.current» не краснит ни одной проверки — проверено прогоном в
+//   копии дерева. Это честно, а не доказательство гарда.
 //
 // request() мокаем роутером по адресу (образец: applyTabNightExecutors.test.ts).
 // Секция «Картинки» и loadModels вне задачи — заглушены.
@@ -91,7 +96,7 @@ function kindOf(url: string): string {
   return 'other';
 }
 
-const probeOk = (route: string, model: string, costUsd: number): object =>
+const probeOk = (route: string, model: string | null, costUsd: number): object =>
   ({ ok: true, route, model, costUsd, error: null });
 
 beforeEach(() => {
@@ -246,6 +251,26 @@ describe('Ручная проба судьи вики в строке места
     expect(isDisabled(probeBtn(c)!)).toBe(false);
   });
 
+  it('успех без имени модели: «unknown» и null подписываются словами, сырого «unknown» нет', async () => {
+    // 'unknown' — метка бэка «вердикт вынесен, имени модель не назвала» (WikiJudgeSweep.cs:105):
+    // человеку — та же человеческая подпись, что в карточке ночи (judgeModelNames); null —
+    // ответа модели нет вовсе, прежняя «модель не названа». Мутация: вернуть
+    // `probeRes.model ?? 'модель не названа'` — первая проверка краснеет (сырой «unknown»).
+    const cases: [string | null, string][] = [
+      ['unknown', 'движок не сообщил имя'],
+      [null, 'модель не названа'],
+    ];
+    for (const [model, label] of cases) {
+      calls = []; counts = {};
+      answers = { probe: [() => probeOk('local', model, 0.001)] };
+      const { c } = render();
+      clickProbe(c);
+      await settle();
+      expect(resultText(c)).toContain(label);
+      expect(resultText(c)).not.toContain('unknown');
+    }
+  });
+
   it('подпись маршрута пробы: wire-формат DescribeRoute переводится, сырым не показывается', async () => {
     // Бэк отдаёт маршрут пробы как DescribeRoute (CheapTextRunner.cs:103-116), контроллер —
     // как есть: «tier=strong», «local:engine», «model=…», «direct:…», «claude». Каждая форма
@@ -350,16 +375,18 @@ describe('Ручная проба судьи вики в строке места
     expect(resultText(c)).not.toContain('qwen-stale');
   });
 
-  it('unmount строки: припозднившийся ответ не возвращается', async () => {
+  it('unmount строки: припозднившийся ответ не возвращается (guard здесь не проверяется)', async () => {
     const g = gate();
     answers = { probe: [() => g.p] };
     const { c, root } = render();
     expect(probeBtn(c)).not.toBeNull();
     clickProbe(c);
     act(() => { void root.unmount(); });
-    // ответ приходит, когда строки уже нет на экране: setState не происходит (mutация
-    // «снять mounted-guard» сама по себе не краснит этот тест — guard держит контракт
-    // «нет записи в мёртвый компонент», видимый эффект проверяется здесь)
+    // Ответ приходит, когда строки уже нет на экране. Это проверка «ничего не воскресло»,
+    // а НЕ доказательство mounted-guard: без гарда setState ушёл бы в уже снятый root, и
+    // следующий рендер начался бы с чистого состояния так же. Мутация «снять
+    // !probeMounted.current» не краснит ни одной проверки (проверено в копии дерева,
+    // см. преамбулу) — поэтому на этот тест как на доказательство гарда не ссылаемся.
     g.resolve(probeOk('local', 'late-model', 0.001));
     await settle();
     // свежий рендер — чистое состояние: припозднившийся ответ не воскрес

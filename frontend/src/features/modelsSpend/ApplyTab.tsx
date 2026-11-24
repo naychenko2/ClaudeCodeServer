@@ -25,6 +25,13 @@ const BRIEFING_KEY = 'daily-briefing';
 // /admin/local-actions/wiki-judge/probe) — кнопка «Проверить» принадлежит только его строке.
 const WIKI_JUDGE_KEY = 'wiki-judge';
 
+// Имя модели в ответе пробы — человеческой подписью: 'unknown' — метка бэка «вердикт
+// вынесен, имени модель не назвала» (WikiJudgeSweep.cs:105), человеку — теми же словами,
+// что в карточке ночи (judgeModelNames, WikiNightlyBlock); null — ответа модели нет вовсе,
+// прежняя «модель не названа».
+const probeModelLabel = (m: string | null): string =>
+  m === 'unknown' ? 'движок не сообщил имя' : m ?? 'модель не названа';
+
 interface ApplyTabProps {
   isAdmin: boolean;
   data: ProviderData;
@@ -201,7 +208,9 @@ export function ApplyTab({ isAdmin, data, models, tierModels, savingScope, onSav
                 // Ручная проба судьи (S2): просто вызов probe — без setRoute/reset/пресета,
                 // состояние строки проба не трогает. Отказ не глотается здесь: текст
                 // показывает строка (рядом с кнопкой), а не общий error-баннер вкладки.
-                onProbe={() => api.localActions.probeJudge()}
+                // Прокидовка условная, как у соседних enabled/onToggleEnabled: колбэк живёт
+                // только у строки судьи (ручка пробы статическая, S1).
+                onProbe={a.key === WIKI_JUDGE_KEY ? () => api.localActions.probeJudge() : undefined}
                 enabled={a.key === BRIEFING_KEY ? briefingOn : undefined}
                 onToggleEnabled={a.key === BRIEFING_KEY ? toggleBriefing : undefined}
                 toggleBusy={a.key === BRIEFING_KEY && briefingBusy}
@@ -278,9 +287,10 @@ function ActionRow({ action: a, first, busy, tierModels, ollamaModel, ollamaProv
   localEngines?: OllamaUsageInfo['localEngines'];
   mainLocalEnabled: boolean;
   onSaveExecutors: (body: NightExecutorsBody) => Promise<void>;
-  // Ручная проба судьи вики (S2): один тестовый вызов места без записей в вики. Рисунка
-  // и состояния достаются только строке wiki-judge; назначение маршрута проба не меняет.
-  onProbe: () => Promise<JudgeProbeResponse>;
+  // Ручная проба судьи вики (S2): один тестовый вызов места без записей в вики. Прокидывается
+  // условно — только строке wiki-judge (как enabled/onToggleEnabled выше); рисунка и состояния
+  // достаются ей же; назначение маршрута проба не меняет.
+  onProbe?: () => Promise<JudgeProbeResponse>;
   enabled?: boolean;
   onToggleEnabled?: (v: boolean) => void;
   toggleBusy?: boolean;
@@ -328,6 +338,9 @@ function ActionRow({ action: a, first, busy, tierModels, ollamaModel, ollamaProv
     // Повторный клик, пока запрос этой строки в полёте: второго вызова нет. Гард — по
     // этой строке (своё состояние), а не по глобальному «любая строка занята».
     if (probeBusy) return;
+    // Колбэк прокидован только строке судьи (условно, как у соседей): без него пробы нет —
+    // и быть не может, кнопка рисуется только при isJudge.
+    if (!onProbe) return;
     const my = ++probeSeq.current;
     routeAtProbe.current = route;
     setProbeBusy(true);
@@ -466,7 +479,7 @@ function ActionRow({ action: a, first, busy, tierModels, ollamaModel, ollamaProv
               padding: '6px 9px', borderRadius: R.sm, fontSize: FS.sm, lineHeight: 1.45,
               color: C.textSecondary, background: C.bgInset, border: `1px solid ${C.border}`,
             }}>
-              {describeRouteLabel(probeRes.route, ollamaModel, tierModels)} → {probeRes.model ?? 'модель не названа'}
+              {describeRouteLabel(probeRes.route, ollamaModel, tierModels)} → {probeModelLabel(probeRes.model)}
               {probeRes.costUsd != null && <> · ≈ ${probeRes.costUsd < 1 ? probeRes.costUsd.toFixed(3) : probeRes.costUsd.toFixed(2)}</>}
             </div>
           ) : (

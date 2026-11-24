@@ -325,24 +325,25 @@ function LastNightBlock({ last, snapshot, narrow, onOpenInbox, onOpenJournal }: 
             {judgeDeferredLine(last.judgeDeferred, last.judgeDeferredCause)}
           </div>
         )}
-        {/* S4: диагностика несостоявшегося прохода — warning по judgeFirstFailure (маршруты,
-            ждущие операции, первая причина; при частичном успехе — ответившие модели).
-            Сводка при этом не показывается: числа прохода, вставшего на полпути, —
-            не итог. «Ночь упала до судьи» (outcome=error без вызовов) ложного отказа не
-            рисует: бэк там диагностики не ставит (judgeFirstFailure=null,
-            WikiNightlyService.Pass.cs:138), и при null этой строки нет. Длинный текст
-            переносится: ни фиксированных ширин, ни nowrap. */}
-        {last.judgeFirstFailure ? (
-          <div data-testid="wiki-nightly-judge-failure" style={{ fontSize: FS.sm, color: C.warningText, marginTop: SP.md }}>
-            {judgeFailureLine(last)}
-          </div>
-        ) : null}
-        {/* J-F3 (доработка по приёмке Веры): сводка судья и кодовые отказы — две независимые
-            строки: код отклоняет операции сам, без судья. Порядок — по ходу ночи: сначала
-            то, что код отверг без вызова модели, затем — что сделал судья. */}
+        {/* J-F3 (доработка по приёмке Веры): кодовые отказы и строки судья — независимые:
+            код отклоняет операции сам, без судья. Порядок — по ходу ночи: сначала то, что
+            код отверг без вызова модели, затем — что сделал судья (и его warning). */}
         {last.codeRejected > 0 ? (
           <div data-testid="wiki-nightly-code-rejected" style={{ fontSize: FS.sm, color: C.textSecondary, marginTop: SP.md }}>
             {codeRejectedLine(last.codeRejected)}
+          </div>
+        ) : null}
+        {/* S4: диагностика несостоявшегося прохода — warning по judgeFirstFailure (маршруты,
+            ждущие операции, первая причина; при частичном успехе — ответившие модели).
+            После кодовых отказов: порядок «по ходу ночи» тот же, что у сводки ниже —
+            сначала то, что код отверг без судья, затем сам судья. Сводка при warning не
+            показывается: числа прохода, вставшего на полпути, — не итог. «Ночь упала до
+            судьи» (outcome=error без вызовов) ложного отказа не рисует: бэк там диагностики
+            не ставит (judgeFirstFailure=null, WikiNightlyService.Pass.cs:138), и при null
+            этой строки нет. Длинный текст переносится: ни фиксированных ширин, ни nowrap. */}
+        {last.judgeFirstFailure ? (
+          <div data-testid="wiki-nightly-judge-failure" style={{ fontSize: FS.sm, color: C.warningText, marginTop: SP.md }}>
+            {judgeFailureLine(last)}
           </div>
         ) : null}
         {last.judgeCalls > 0 && !last.judgeFirstFailure ? (

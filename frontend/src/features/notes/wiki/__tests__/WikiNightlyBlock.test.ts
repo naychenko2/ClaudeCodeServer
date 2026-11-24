@@ -940,15 +940,19 @@ describe('диагностика судьи в карточке ночи (S4)', 
     // Сетка «Чем разбирать» строится той же nightlyFieldCols(narrow), что поля (М3):
     // узко — одна колонка, третья строка входит в неё же. Решения «узко» здесь нет —
     // оно у теста useWikiNarrow (M0); здесь — что новые строки не ломают перенос:
-    // страж по образцу тестов порядка в WikiSettings.test.ts (поиск по исходнику).
+    // страж по образцу тестов порядка в WikiSettings.test.ts (поиск по исходнику), но
+    // регулярками: ловит любую запись свойства, а не одну её форму — двойные кавычки
+    // («nowrap»), 'minWidth'/'maxWidth' и отступ после «:» тоже краснеют. По ширине —
+    // любое «*Width:» (и голое «width:»): строке read-only текста фиксированная ширина
+    // не нужна ни в одной форме.
     expect(nightlyFieldCols(true)).toBe('1fr');
     const src = readFileSync(fileURLToPath(new URL('../WikiNightlyBlock.tsx', import.meta.url)), 'utf8');
     for (const id of ['wiki-nightly-judge-failure', 'wiki-nightly-judge-route-note']) {
       const i = src.indexOf(id);
       expect(i).toBeGreaterThanOrEqual(0);
       const openTag = src.slice(i, src.indexOf('>', i)); // style элемента — внутри его открывающего тега
-      expect(openTag).not.toContain("whiteSpace: 'nowrap'");
-      expect(openTag).not.toContain('width:');
+      expect(openTag).not.toMatch(/whiteSpace:\s*['"]nowrap['"]/);
+      expect(openTag).not.toMatch(/[Ww]idth:/);
     }
   });
 });

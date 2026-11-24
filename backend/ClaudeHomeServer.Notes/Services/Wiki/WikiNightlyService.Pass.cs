@@ -419,11 +419,14 @@ public sealed partial class WikiNightlyService
         // Предложения merge (C6, ADR-039 р.13, M1): ПОСЛЕ полного прохода судьи — гейт MergeOpenLimit
         // считает открытые уже после его решений, иначе нерешённый хвост самих чатов запирал merge.
         // Созданные пакеты решает добор судьи только по их id (ниже). За тумблером Wiki:MergeProposals
-        // (по умолчанию выкл); ночь без доверия к итогу (ошибка, выключили посреди) пакетов не создаёт.
+        // (по умолчанию выкл). Ошибка разбора merge не запирает (MG2-1): судья прошёл, предложения
+        // нужны и в такой ночи. Запирают выключение посреди ночи, недоступный судья и уже созданная
+        // в этом окне серия merge — повтор error той же ночи второй серии не плодит.
         // Сбой подбора итог не роняет: поле остаётся null, как у замера связности.
         // Полный проход судьи не доведён (FirstFailure) — merge не предлагаем вовсе: без вердиктов
         // пакеты упали бы человеку во «Входящие», а добор шёл бы по недоступному судье.
-        if (MergeProposalsEnabled() && outcome is not (OutcomeError or OutcomeDisabledMidway) && fullSweepFailure is null)
+        if (MergeProposalsEnabled() && outcome != OutcomeDisabledMidway && fullSweepFailure is null
+            && !HasMergeBatchThisNight(root, date))
         {
             try
             {
@@ -848,6 +851,25 @@ public sealed partial class WikiNightlyService
 
     private bool MergeProposalsEnabled() =>
         string.Equals(_config["Wiki:MergeProposals"], "true", StringComparison.OrdinalIgnoreCase);
+
+    // Серия merge этой ночи уже была: в текущем окне даты есть пакет op merge в ЛЮБОМ статусе,
+    // включая rejected. Признак не кэшируется — повтор после error в том же окне перечитывает
+    // пакеты и видит отказ прошлой серии. Календарную логику не дублируем: CreatedAt (реальные
+    // UTC-часы у WikiPackageStore.Create) переводится в смещение часов прохода и проверяется
+    // теми же InWindow/WindowDate, что у тика и CheckStop.
+    private bool HasMergeBatchThisNight(string root, DateOnly date)
+    {
+        var cfg = WikiSettingsStore.Read(root).Settings.NightlyOrDefaults();
+        foreach (var p in WikiPackageStore.List(root).Packages)
+        {
+            if (!p.Operations.Any(o => o is not null && o.Op == WikiPackage.OpMerge)) continue;
+            var created = p.CreatedAt.ToOffset(_clock().Offset);
+            if (InWindow(created.Hour, cfg.WindowStartHour, cfg.WindowEndHour)
+                && WindowDate(created, cfg.WindowStartHour, cfg.WindowEndHour) == date)
+                return true;
+        }
+        return false;
+    }
 
     // Подбор пар по снимку pages/ и создание пакетов. Идёт под замком владельца (Running).
     private IReadOnlyList<string> ProposeMergesForRoot(string root)

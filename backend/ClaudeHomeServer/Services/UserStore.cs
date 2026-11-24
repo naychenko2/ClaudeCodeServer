@@ -759,8 +759,8 @@ public class UserStore : IForgejoAccountStore, IUserStore
                 else
                 {
                     // Провизн-поле из ТЕЛА не принимается (Г38): ключ тьютора закрепляет только
-                    // провижн, а не запрос клиента — иначе клиент закрепил бы произвольный id,
-                    // и CAS по значению в SetChildTutorPersona его бы уже не спас.
+                    // провижн (и любой внутренний писатель — отдельной дверью SetChildTutorPersona,
+                    // с CAS), а не профиль в теле — иначе произвольный id закрепился бы мимо CAS.
                     profile.TutorPersonaId = "";
                     if (profile.Subjects is null)
                     {

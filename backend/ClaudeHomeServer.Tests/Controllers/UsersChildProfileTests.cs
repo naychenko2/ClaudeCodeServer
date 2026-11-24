@@ -1790,6 +1790,22 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         var live = _users.GetById(id)!.ChildMode!;
         live.TutorPersonaId.Should().NotBe(foreign, "провижн-поле из тела не пишется");
         personas.Get(live.TutorPersonaId, id).Should().NotBeNull("ключ — живой тьютор провижна");
+
+        // Wire-тип (ChildProfileDto) поля не содержит вовсе, поэтому одной HTTP-проверки мало:
+        // правило 6 обязано держаться и в САМОМ сторе, иначе произвольный ключ закрепил бы любой
+        // прямой писатель в обход CAS. Мутация «обнуление TutorPersonaId в ветке без живого
+        // профиля убрано» (UserStore.SetChildProfileChecked) — красный ровно здесь.
+        var raw = _users.Add("kid-tutor-raw-body", "kid-raw-pw-123456", "user");
+        _users.SetChildProfile(raw.Id, new ChildProfile
+        {
+            Enabled = true,
+            ProviderKey = KidsKey,
+            Model = "sonnet",
+            TutorPersonaId = foreign,
+        }, resetRules: false).Should().BeTrue();
+
+        _users.GetById(raw.Id)!.ChildMode!.TutorPersonaId.Should().BeEmpty(
+            "провижн-поле не принимается и прямым писателем стора");
     }
 
     [Fact]

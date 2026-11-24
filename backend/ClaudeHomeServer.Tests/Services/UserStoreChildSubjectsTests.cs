@@ -84,6 +84,7 @@ public class UserStoreChildSubjectsTests : IDisposable
         }).Build());
 
     // Ребёнок с профилем и указанными предметами — прямая запись стора, как сделает её первый PUT.
+    // Ключа тьютора в теле нет: это провижн-поле (Г38, правило 6), SetChildProfile его не принимает.
     private static string SeedChild(UserStore store, params ChildSubject[] subjects)
     {
         var user = store.Add("kid-subj-" + Guid.NewGuid().ToString("N"), "password-1", "user");
@@ -92,7 +93,6 @@ public class UserStoreChildSubjectsTests : IDisposable
             Enabled = true,
             ProviderKey = KidsKey,
             Model = "sonnet",
-            TutorPersonaId = "tutor-profile",
             Subjects = [.. subjects],
         }, resetRules: false).Should().BeTrue();
         return user.Id;

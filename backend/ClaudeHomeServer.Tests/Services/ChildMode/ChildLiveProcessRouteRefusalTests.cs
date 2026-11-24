@@ -117,7 +117,11 @@ public class ChildLiveProcessRouteRefusalTests : IClassFixture<ChildLiveProcessR
         var tutor = Personas.Create(child.Id, "Репетитор-" + tag, null, null, null, ValidModel,
             null, PersonaScope.Project, project.Id, null, null, memoryEnabled: false);
         Projects.SetDefaultPersona(project.Id, tutor.Id);
-        Users.SetChildProfile(child.Id, Profile(tutor.Id, [guardian.Id]), resetRules: false);
+        // Ключ тьютора — провижн-поле (Г38, правило 6): профиль пишется без ключа, а ключ
+        // закрепляет отдельная дверь провижна (SetChildTutorPersona). Ключа ещё нет —
+        // CAS по значению живость не спрашивает.
+        Users.SetChildProfile(child.Id, Profile([guardian.Id]), resetRules: false).Should().BeTrue();
+        Users.SetChildTutorPersona(child.Id, tutor.Id, _ => true).Should().BeTrue();
         return (child.Id, guardian.Id, project.Id, tutor.Id);
     }
 
@@ -125,12 +129,12 @@ public class ChildLiveProcessRouteRefusalTests : IClassFixture<ChildLiveProcessR
     // маршруту, а не по отсутствию согласия. Окно — сутки, лимиты с запасом: И3 этим тестом не
     // задевается (для него — отдельный тест со своим окном).
     // Окно открытое («сейчас + два часа»): И3 этим профилем не задевается, для него — CloseWindow
-    private static ChildProfile Profile(string tutorId, List<string> guardianIds)
+    private static ChildProfile Profile(List<string> guardianIds)
     {
         var w = Window(0, 120);
         return new ChildProfile
         {
-            Enabled = true, TutorPersonaId = tutorId, ProviderKey = "deepseek", Model = ValidModel,
+            Enabled = true, ProviderKey = "deepseek", Model = ValidModel,
             RulesAgreedAt = new DateTime(2026, 11, 16, 10, 0, 0, DateTimeKind.Utc),
             GuardianUserIds = [.. guardianIds],
             RouteRiskAcknowledgedAt = ChildTestSubjects.ConsentAt,

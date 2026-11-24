@@ -113,7 +113,11 @@ public class ChildTurnRouteRefusalTests : IClassFixture<ChildTurnRouteRefusalTes
     private (string ChildId, string GuardianId, string ProjectId, string TutorId) Fixture(string tag)
     {
         var f = FixtureCore(tag);
-        Users.SetChildProfile(f.ChildId, Profile(f.TutorId, [f.GuardianId]), resetRules: false);
+        // Ключ тьютора — провижн-поле (Г38, правило 6): SetChildProfile его из тела не пишет,
+        // поэтому фикстура закрепляет ключ той же дверью, что и провижн (SetChildTutorPersona).
+        // Ключа в записи ещё нет — CAS по значению живость не спрашивает.
+        Users.SetChildProfile(f.ChildId, Profile([f.GuardianId]), resetRules: false).Should().BeTrue();
+        Users.SetChildTutorPersona(f.ChildId, f.TutorId, _ => true).Should().BeTrue();
         return f;
     }
 
@@ -121,9 +125,9 @@ public class ChildTurnRouteRefusalTests : IClassFixture<ChildTurnRouteRefusalTes
     // сломанному маршруту, а не по отсутствию согласия. Опекуны — ради обещания в тексте
     // («взрослым отправлено уведомление») и ради получателя уведомления. Окно — сутки,
     // лимиты с запасом: И3 этим тестом не проверяется, ход обязан дойти до сверки маршрута.
-    private static ChildProfile Profile(string tutorId, List<string> guardianIds) => new()
+    private static ChildProfile Profile(List<string> guardianIds) => new()
     {
-        Enabled = true, TutorPersonaId = tutorId, ProviderKey = "deepseek", Model = ValidModel,
+        Enabled = true, ProviderKey = "deepseek", Model = ValidModel,
         RulesAgreedAt = new DateTime(2026, 11, 16, 10, 0, 0, DateTimeKind.Utc),
         GuardianUserIds = [.. guardianIds],
         RouteRiskAcknowledgedAt = ChildTestSubjects.ConsentAt,
@@ -275,7 +279,8 @@ public class ChildTurnRouteRefusalTests : IClassFixture<ChildTurnRouteRefusalTes
         // Детский режим включается ПОСЛЕ создания чата: при живом профиле такой чат не
         // создать — И3 в Compose старте отказывает пустое пространство («Сейчас уроки
         // отдыхают», проба первой версии теста упала именно здесь).
-        Users.SetChildProfile(childId, Profile(tutorId, [guardianId]), resetRules: false);
+        Users.SetChildProfile(childId, Profile([guardianId]), resetRules: false).Should().BeTrue();
+        Users.SetChildTutorPersona(childId, tutorId, _ => true).Should().BeTrue();
         ClearProcess(chatId);
 
         // Тот же вызов хаба (SessionHub.cs:307-309): до правки Х-W4-74 исключение доезжало

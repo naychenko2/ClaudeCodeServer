@@ -450,13 +450,17 @@ function ChildRulesBlocked({ status, reason }: { status: ChildStatus; reason: Ch
 // Неизвестный code остаётся без заглавия-причины — сообщение при этом показывается.
 // Заглавия конца дня — те же строки, что у заставки состояния (END_OF_DAY_TITLE): одно
 // состояние, одна формулировка (минор ревью Р-Г27).
+// chat_mismatch — нейтральное (доработка финала 6e62cc21): под этим кодом бэк отвечает
+// по-разному — «Тьютор ещё отвечает…» при живом ходе и «Занятие пока недоступно…» иначе
+// (ChildRulesController.cs:161-163); заглавие не выбирает из них причину и не утверждает
+// несовпадение с настройками — причину называет message бэка ниже, как есть (ADR-041).
 const RULES_REFUSAL_TITLES: Record<string, string> = {
   route_unavailable: ROUTE_UNAVAILABLE_TEXT.title,
   out_of_window: END_OF_DAY_TITLE,
   time_up: 'На сегодня с уроками всё',
   budget_exhausted: END_OF_DAY_TITLE,
   rules_already_agreed: 'Правила уже договорены',
-  chat_mismatch: 'Разговор о правилах не совпадает с настройками',
+  chat_mismatch: 'Разговор о правилах сейчас не выходит',
 };
 
 // Отказ, при котором «Попробовать ещё раз» не имеет смысла (минор ревью Р-Г27): причина —

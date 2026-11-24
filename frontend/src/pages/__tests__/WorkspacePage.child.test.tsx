@@ -810,6 +810,23 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
     } finally { root.unmount(); kid.rulesStartReject = null; }
   });
 
+  // Доработка финала 6e62cc21 (оговорка к Г27): заглавие chat_mismatch не смеет утверждать
+  // несовпадение с настройками — под этим кодом бэк отвечает по-разному: «Тьютор ещё
+  // отвечает…» при живом ходе и «Занятие пока недоступно…» иначе (ChildRulesController.cs:
+  // 161-163). Сторож: заглавие — нейтральное (без «не совпадает с настройками»), message
+  // бэка показан как есть. Мутация «вернуть прежний заголовок» красит ровно этот кейс.
+  it('заглавие chat_mismatch нейтральное: не утверждает несовпадения с настройками', async () => {
+    kid.rulesStartReject = { status: 409, code: 'chat_mismatch', message: 'Тьютор ещё отвечает. Дождись окончания ответа и открой разговор ещё раз.' };
+    const { root, container } = await mountChild({ status: statusRules });
+    try {
+      expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-error'), 'оверлея отказа chat_mismatch нет').not.toBeNull();
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Разговор о правилах сейчас не выходит'), 'нейтрального заглавия нет').toBe(true);
+      expect(all.includes('не совпадает с настройками'), 'заглавие утверждает несовпадение с настройками').toBe(false);
+      expect(all.includes('Тьютор ещё отвечает.'), 'message бэка не показан').toBe(true);
+    } finally { root.unmount(); kid.rulesStartReject = null; }
+  });
+
   // Г27 (конкурентность): результат rules/start применяется только своему поколению.
   // Первый start в полёте; тик статуса называет причину → ворота закрыты, на экране причина.
   // Поздний «успех» прошлого старта не поднимает окно и не затрёт экран причины.

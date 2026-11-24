@@ -1,6 +1,6 @@
 import { request } from '../../lib/offline';
 import type { ProviderCapabilities } from '../../lib/models';
-import type { ModelPreviewResponse, PlacePresetRef, PresetUsageResponse, ProviderBalanceInfo } from '../../types';
+import type { JudgeProbeResponse, ModelPreviewResponse, PlacePresetRef, PresetUsageResponse, ProviderBalanceInfo } from '../../types';
 
 // Методы REST провайдеров, моделей и исполнителя фоновых действий; lib/api.ts подмешивает их
 // в объект api spread'ом (адреса api.providers / api.models / api.localActions прежние).
@@ -83,5 +83,12 @@ export const modelsApi = {
       request<{ key: string; maxTotal: number; executors: { engine: string; parallel: number }[] }>(
         `/admin/local-actions/${key}/executors`,
         { method: 'PUT', body: JSON.stringify(body) }),
+    // Ручная проба судьи вики (S2): один синтетический вызов места wiki-judge с текущей
+    // настройкой маршрута, без единой записи в вики. Ручка статическая (S1), не {key}/probe.
+    // Ответ — JudgeProbeResponse: отказ модели приходит 200 с ok=false и причиной; выключенная
+    // подсистема Notes — 503 { error }. HTTP/сетевые ошибки request() бросает как есть —
+    // здесь не глотать: админ обязан видеть причину отказа.
+    probeJudge: () =>
+      request<JudgeProbeResponse>('/admin/local-actions/wiki-judge/probe', { method: 'POST' }),
   },
 };

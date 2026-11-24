@@ -342,6 +342,19 @@ export interface OllamaActionInfo {
   executors?: { maxTotal: number; items: { engine: string; parallel: number }[] } | null;
 }
 
+// Ответ ручной пробы судьи вики (контракт S1: POST /admin/local-actions/wiki-judge/probe).
+// Отказ модели — 200 с ok=false и короткой причиной в error; выключенная подсистема Notes —
+// 503 { error }, который request() бросает как есть. route — эффективный маршрут, по которому
+// реально пошёл вызов; model — фактически ответившая модель: при фолбэке она отличается от
+// маршрута, и именно это проба показывает.
+export interface JudgeProbeResponse {
+  ok: boolean;
+  route: string | null;
+  model: string | null;
+  costUsd: number | null;
+  error: string | null;
+}
+
 export interface SubscriptionUsage {
   snapshots: UsageSnapshot[];
   name?: string;

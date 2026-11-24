@@ -297,6 +297,11 @@ public class WikiNightlyNotifyTests : IDisposable
 
         var empty = WikiNightlyService.NotificationBody(null, 0, 0, 0, 0, 0);
         empty.Should().NotContain("Маршруты судьи").And.NotContain("Первый сбой судьи");
+        // Судья не звался (judgeCalls=0, FirstFailure=null) — строки об отказе судьи нет, и
+        // общая причина исхода остаётся первой: диагностика судьи её не подменяет.
+        const string reason = "Ошибка — повторим в следующую ночь.";
+        var errorBody = WikiNightlyService.NotificationBody(reason, 0, 0, 0, 0, 0);
+        errorBody.Should().StartWith(reason).And.NotContain("судья недоступен").And.NotContain("Первый сбой судьи");
     }
 
     [Fact]
@@ -321,6 +326,55 @@ public class WikiNightlyNotifyTests : IDisposable
         body.Should().Contain("Маршруты судьи: local.")
             .And.Contain("Ответившие модели судьи: qwen.")
             .And.Contain("Первый сбой судьи: сбой судьи.");
+    }
+
+    [Fact]
+    public async Task ДиагностикаСудьи_НеНесётТекстаПакетовИСтраниц()
+    {
+        // S3 (критерий): новые поля — только сводка прохода судьи (маршруты, модели, первая
+        // причина). Claim, цитаты и текст операции пакета в файл итога и тело уведомления не
+        // попадают. Мутация «дописать текст операции рядом с диагностикой» — NotContain красные.
+        const string PageText = "Маркерный-текст-страницы";
+        const string Claim = "Маркерное-утверждение-из-пакета";
+        const string Quote = "Маркерная-цитата-источника";
+        Configure();
+        AddChat("c1", ageMinutes: 0);
+        var pkg = new WikiPackage
+        {
+            Id = WikiPackageStore.NewId(),
+            Section = Section,
+            Sources = [new WikiPackage.SourceRef("note", "note:x")],
+            Operations =
+            [
+                new WikiPackage.Operation
+                {
+                    Op = WikiPackage.OpAppend,
+                    Page = PagePath,
+                    Text = PageText,
+                    Claim = Claim,
+                    Quotes = [Quote],
+                    Class = WikiPackage.ClassKey("note", WikiPackage.OpAppend),
+                    Decision = WikiPackage.DecisionInbox,
+                    Reason = "спорное",
+                    BaseHashes = new Dictionary<string, string>(),
+                },
+            ],
+            Status = WikiPackage.StatusChecking,
+        };
+        WikiPackageStore.Create(Root(), pkg).Ok.Should().BeTrue();
+        WikiPackageStore.Transition(Root(), pkg.Id, WikiPackage.StatusProposed).Ok.Should().BeTrue();
+        var notifier = new Notifier();
+
+        await Tick(Sut(null, notifier, new RecordingLog(), judge: Judge(applied: 1, calls: 1,
+            routes: ["local"], models: ["qwen"], firstFailure: "сбой судьи")));
+
+        Last().JudgeRoutes.Should().Equal(["local"], "диагностика при этом собирается");
+        var json = File.ReadAllText(LastFile());
+        json.Should().Contain("\"judgeRoutes\": [")
+            .And.NotContain(PageText).And.NotContain(Claim).And.NotContain(Quote);
+        var body = notifier.Sent.Single().Body;
+        body.Should().Contain("Маршруты судьи: local.")
+            .And.NotContain(PageText).And.NotContain(Claim).And.NotContain(Quote);
     }
 
     // ─── S4: заморозка среды — итог ночи называет причину и число отложенных ────────────

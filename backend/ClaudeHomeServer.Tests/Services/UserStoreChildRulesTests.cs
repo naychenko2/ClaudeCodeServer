@@ -188,8 +188,8 @@ public class UserStoreChildRulesTests : IDisposable
             store.MarkChildSubjectMigrated(id, "math").Should().BeTrue()).Should().BeTrue("MarkChildSubjectMigrated");
 
         // Единственное исключение: закрепление ключа тьютора поколение НЕ двигает.
-        WriterMovedGeneration(Body(), (id, _generation) =>
-            store.SetChildTutorPersona(id, "сосед-тьютор").Should().BeTrue()).Should().BeFalse(
+        WriterMovedGeneration(Body(), (id, generation) =>
+            store.SetChildTutorPersona(id, "сосед-тьютор", generation).Should().BeTrue()).Should().BeFalse(
             "SetChildTutorPersona не двигает поколение: иначе свой провижн инвалидировал бы свой откат");
     }
 }

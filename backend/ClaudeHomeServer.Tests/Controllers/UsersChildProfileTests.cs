@@ -977,6 +977,66 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
     }
 
     [Fact]
+    public async Task PutProfile_ПерекрытаяЗапись_ПровижнНеОтдаётЖивойIdСоседа()
+    {
+        // Г38: провижн тьютора усыновляет ключ только в СВОЮ запись профиля. Запрос A записал
+        // профиль (поколение A), но персону ещё не закрепил; в окне между созданием персоны и
+        // закреплением ключа сосед B записал свой профиль (поколение B) и закрепил в нём своего
+        // тьютора. Без сверки поколения A увидел бы живого T_B и ответил 200 с его id — а откат
+        // упавшего B удалил бы T_B, и клиент A считал бы мёртвую персону живой. Контракт:
+        // провижн невозможен (null → 500), чужая запись и её персона не тронуты.
+        var id = await NewContainerUser("kid-stale-tutor-provision");
+        var personas = _hosts.Services.GetRequiredService<PersonaManager>();
+        string? neighborTutor = null;
+        var hooked = false;
+        // Хук создания персоны A — единственное окно между её созданием и закреплением ключа
+        // (EnsureAsync: Create → SetChildTutorPersona). Сосед пишет свой профиль прямо в сторе:
+        // второй PUT в этом окне встал бы на per-ключевой семафор провижна.
+        void Neighbor(Persona _)
+        {
+            if (hooked) return;
+            hooked = true;
+            _users.SetChildProfile(id, new ChildProfile
+            {
+                Enabled = true,
+                ProviderKey = KidsKey,
+                Model = "sonnet",
+                DailyBudgetUsd = 3m,
+                MonthlyBudgetUsd = 50m,
+            }, resetRules: false).Should().BeTrue("сосед записал свой профиль — поколение сдвинулось");
+            neighborTutor = personas.Create(id, "Помощник соседа", "Репетитор: сосед", null,
+                null, null, null, PersonaScope.Global, null, "green", null, false).Id;
+            _users.SetChildTutorPersona(id, neighborTutor, _users.GetChildProfileGeneration(id))
+                .Should().BeTrue("ключ соседа закрепляется в записи соседа");
+        }
+
+        personas.OnPersonaCreated += Neighbor;
+        try
+        {
+            var (status, body) = await PutAsync(id, ValidBody());
+
+            status.Should().Be(HttpStatusCode.InternalServerError,
+                "запись перекрыта соседом — провижн A невозможен");
+            CodeOf(body).Should().Be("tutor_provision_failed");
+            body.TryGetProperty("tutorPersonaId", out _).Should().BeFalse(
+                "живой id соседа в ответе A не отдаётся");
+
+            hooked.Should().BeTrue("хук создания персоны A не вызвался — окно не смоделировано");
+            neighborTutor.Should().NotBeNullOrEmpty();
+            var live = _users.GetById(id)!.ChildMode!;
+            live.TutorPersonaId.Should().Be(neighborTutor, "ключ соседа не перезаписан провижном A");
+            live.DailyBudgetUsd.Should().Be(3m, "живая запись соседа не тронута откатом A");
+            personas.Get(neighborTutor!, id).Should().NotBeNull("персона соседа жива");
+            PersonasOf(id).Select(p => p.Id).Should().BeEquivalentTo(new[] { neighborTutor },
+                "персона, созданная отказанным провижном A, удалена — сироты нет");
+        }
+        finally
+        {
+            personas.OnPersonaCreated -= Neighbor;
+        }
+    }
+
+    [Fact]
     public async Task PutProfile_ПравилаРебёнкаМеждуЗаписьюИОткатом_СогласиеОстаётся()
     {
         // Г36: согласие ребёнка с правилами (AgreeChildRules) — своя запись, и откат чужого PUT
@@ -1101,7 +1161,7 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
             }, resetRules: false).Should().BeTrue("сосед записал свой профиль");
             neighborTutor = personas.Create(id, "Репетитор: сосед", null, null, null, null, null,
                 PersonaScope.Global, null, null, null, false).Id;
-            _users.SetChildTutorPersona(id, neighborTutor).Should().BeTrue(
+            _users.SetChildTutorPersona(id, neighborTutor, _users.GetChildProfileGeneration(id)).Should().BeTrue(
                 "ключ соседа закрепляется в живом профиле соседа");
             hold.Open();
 

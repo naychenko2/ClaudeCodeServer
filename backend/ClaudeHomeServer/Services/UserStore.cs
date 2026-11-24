@@ -632,6 +632,16 @@ public class UserStore : IForgejoAccountStore, IUserStore
     private long ChildProfileGeneration(string id) =>
         _childProfileGenerations.TryGetValue(id, out var generation) ? generation : 0;
 
+    /// <summary>
+    /// Живое поколение записи детского профиля (Г38): по нему провижн тьютора отличает СВОЮ
+    /// запись от перекрытой соседом — усыновлять и закреплять ключ в чужой записи он не вправе.
+    /// Чтение под замком стора: без него значение можно прочитать между чужой записью и Save.
+    /// </summary>
+    public long GetChildProfileGeneration(string id)
+    {
+        lock (_lock) return ChildProfileGeneration(id);
+    }
+
     // Новая запись детского профиля — новое поколение (Г36). Зовётся ТОЛЬКО под _lock и только
     // в ветках, доходящих до Save(): откат с прежним поколением такую запись уже не перекроет.
     private long NextChildProfileGeneration(string id)
@@ -647,13 +657,24 @@ public class UserStore : IForgejoAccountStore, IUserStore
     /// или профиля нет.
     /// Поколение записи профиля НЕ двигает (Г36, решение Александра 24.11 В1/В3): ключ
     /// закрепляет тот же PUT, и собственный провижн иначе инвалидировал бы собственный откат.
+    /// expectedGeneration — поколение СОБСТВЕННОЙ записи вызывающего (Г38): сверка и закрепление
+    /// идут в одной критической секции (замок стора), поэтому ключ ложится только в свою запись.
+    /// Живое поколение не совпало — запись перекрыта чужой: false, Save не зовётся.
     /// </summary>
-    public bool SetChildTutorPersona(string id, string personaId)
+    public bool SetChildTutorPersona(string id, string personaId, long expectedGeneration)
     {
         lock (_lock)
         {
             var user = _users.FirstOrDefault(u => u.Id == id);
             if (user?.ChildMode is null) return false;
+            var live = ChildProfileGeneration(id);
+            if (live != expectedGeneration)
+            {
+                _logger.LogWarning(
+                    "Детский профиль {Child}: закрепление тьютора пропущено — запись перекрыта чужой (ожидалось поколение {Expected}, живое {Live})",
+                    id, expectedGeneration, live);
+                return false;
+            }
             user.ChildMode.TutorPersonaId = personaId;
             Save();
             return true;

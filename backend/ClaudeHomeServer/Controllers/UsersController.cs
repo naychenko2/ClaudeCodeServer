@@ -372,10 +372,12 @@ public class UsersController(UserStore users, SessionManager sessions,
 
         // Тьютор провится после записи: EnsureAsync закрепляет id в существующем профиле
         // (SetChildTutorPersona) и идемпотентен — повторное включение возвращает живого тьютора.
+        // Поколение СОБСТВЕННОЙ записи (Г38): провижн усыновляет и закрепляет ключ только в неё;
+        // живое поколение разошлось — запись перекрыта соседом, провижн невозможен (null → 500).
         (string Id, bool Created)? tutor;
         try
         {
-            tutor = await childTutorProvisioner.EnsureAsync(id);
+            tutor = await childTutorProvisioner.EnsureAsync(id, generation);
         }
         catch (Exception ex)
         {

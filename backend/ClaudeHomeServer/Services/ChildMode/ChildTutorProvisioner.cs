@@ -79,20 +79,29 @@ public class ChildTutorProvisioner
     /// <summary>
     /// Гарантирует, что у ребёнка есть персона-тьютор профиля (до Б17c — ведёт чат правил).
     /// Возвращает её id — уже существующий или только что созданный; null — только когда провижн
-    /// невозможен (пользователя нет, профиля ребёнка нет, запрос отменён). Ошибка записи стора
-    /// не глотается: исключение доходит до вызывающего (KM-B1e вернёт 500 с текстом).
+    /// невозможен (пользователя нет, профиля ребёнка нет, запись профиля перекрыта соседом,
+    /// запрос отменён). Ошибка записи стора не глотается: исключение доходит до вызывающего
+    /// (KM-B1e вернёт 500 с текстом).
     /// Created — «персону создал ЭТОТ вызов» (Г36, по образцу EnsureSubjectTutorAsync):
     /// точное «создана мной» знает только провижер под своим замком; откат отказавшего PUT
     /// удаляет лишь собственное создание (чужой ключ, закреплённый параллельным запросом,
     /// откат не трогает).
+    /// expectedGeneration — поколение СОБСТВЕННОЙ записи профиля вызывающего (Г38): ключ
+    /// усыновляется и закрепляется только в свою запись. Живое поколение разошлось с ожидаемым
+    /// (запись перекрыта соседом) — null: чужой ключ не возвращается, персона не создаётся,
+    /// в чужую запись ничего не пишется. Сверка стоит на быстром пути и повторно под семафором
+    /// после перечитывания — второе окно между чтением и локом закрыто.
     /// </summary>
-    public async Task<(string Id, bool Created)?> EnsureAsync(string childUserId, CancellationToken ct = default)
+    public async Task<(string Id, bool Created)?> EnsureAsync(string childUserId, long expectedGeneration,
+        CancellationToken ct = default)
     {
         var me = _users.GetById(childUserId);
         if (me is null) return null;
         // Тьютор — только ребёнку: без профиля нечем закрепить персону, идемпотентность
         // не держится; обычному пользователю ассистента провит DefaultAssistantProvisioner.
         if (me.ChildMode is not { } child) return null;
+        // Г38: запись профиля уже перекрыта соседом — его ключ не наш, усыновлять нельзя.
+        if (Overwritten(childUserId, expectedGeneration)) return null;
         if (LiveTutorId(child, childUserId) is { } existingId) return (existingId, false);
 
         var gate = LockFor(childUserId);
@@ -108,9 +117,12 @@ public class ChildTutorProvisioner
         string createdId;
         try
         {
-            // Перечитываем ребёнка под локом: параллельный Ensure мог уже создать тьютора
+            // Перечитываем ребёнка под локом: параллельный Ensure мог уже создать тьютора.
             me = _users.GetById(childUserId);
             if (me?.ChildMode is not { } freshChild) return null;
+            // Г38: сосед мог записать профиль между быстрой сверкой и локом — усыновлять
+            // его ключ по-прежнему нельзя.
+            if (Overwritten(childUserId, expectedGeneration)) return null;
             if (LiveTutorId(freshChild, childUserId) is { } freshId) return (freshId, false);
 
             var created = _personas.Create(
@@ -134,16 +146,17 @@ public class ChildTutorProvisioner
             // Отказ закрепления компенсируем удалением созданной персоны (доработка KM-B1d,
             // вердикт d4fc053c): иначе она осиротевает в personas.json без ключа и второй
             // Ensure плодит второго «Помощника». false из SetChildTutorPersona — профиль
-            // ребёнка исчез на параллельной правке: это «профиля нет» из контракта метода —
-            // удаляем персону и возвращаем null; исключение стора — удаляем и пробрасываем.
+            // ребёнка исчез или запись перекрыта соседом (Г38: сверка поколения в той же
+            // критической секции стора): это «провижн невозможен» — удаляем персону и
+            // возвращаем null; исключение стора — удаляем и пробрасываем.
             // Исключение здесь способен дать только Save стора: у SetChildTutorPersona нет ct
-            // (UserStore.cs:616), отдельная ветка OperationCanceledException была недостижимой
+            // (UserStore.cs:664), отдельная ветка OperationCanceledException была недостижимой
             // (хвост R-KM-B1d, ddbc7a1c). Сбой самого отката не должен маскировать исходную
             // причину — RollbackDelete глотает его с логом, наружу идёт исключение сохранения.
             bool keyed;
             try
             {
-                keyed = _users.SetChildTutorPersona(childUserId, createdId);
+                keyed = _users.SetChildTutorPersona(childUserId, createdId, expectedGeneration);
             }
             catch
             {
@@ -194,6 +207,11 @@ public class ChildTutorProvisioner
     /// Created — «персону создал ЭТОТ вызов»: точный ответ знает только провижер под своим
     /// замком (минор R-Т2b 3a7f4e3c: сравнение с снимком контроллера ошибается на параллельном
     /// PUT). Вызывающий по нему решает, кого удалять при откате отказавшего запроса.
+    ///
+    /// Г38: поколение записи профиля здесь не сверяется — и это известное ограничение шага.
+    /// Усыновитель репетитора предмета — проект (Project.DefaultPersonaId), а не запись
+    /// профиля ребёнка, поэтому перекрытие профиля соседом его ключа не подделывает.
+    /// Выравнивание репетиторов предметов по поколению — отдельная задача, вне Г38.
     /// </summary>
     public async Task<(string Id, bool Created)?> EnsureSubjectTutorAsync(string childUserId, string subjectId,
         CancellationToken ct = default)
@@ -364,6 +382,12 @@ public class ChildTutorProvisioner
         && _personas.Get(child.TutorPersonaId, childUserId) is not null
             ? child.TutorPersonaId
             : null;
+
+    // Г38: живое поколение записи профиля разошлось с поколением собственной записи
+    // вызывающего — запись перекрыта соседом. Профильный тьютор живёт в записи профиля,
+    // поэтому её ключ усыновлять и в неё писать нельзя: провижн невозможен.
+    private bool Overwritten(string childUserId, long expectedGeneration) =>
+        _users.GetChildProfileGeneration(childUserId) != expectedGeneration;
 }
 
 /// <summary>

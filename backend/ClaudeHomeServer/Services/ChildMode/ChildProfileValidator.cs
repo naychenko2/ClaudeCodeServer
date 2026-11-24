@@ -41,10 +41,15 @@ public static class ChildProfileValidator
         // настройку по частям: админ не смог бы сохранить лимиты, ещё не выбрав поставщика.
         // Согласие здесь не берётся из снимка user.ChildMode (Г33, дефект 32138272): снимок,
         // прочитанный до записи, не авторизует фиксацию — параллельный отзыв между чтением и
-        // записью пропустил бы рискованный маршрут. Этот проход отвечает за форму маршрута и за
-        // отзыв самим телом (false); решение по ЖИВОМУ согласию — за операцией записи
-        // (CheckRoute под локом стора, тот же Evaluate и те же коды).
-        if (!string.IsNullOrWhiteSpace(req.ProviderKey) || !string.IsNullOrWhiteSpace(req.Model))
+        // записью пропустил бы рискованный маршрут. Этот проход отвечает за форму маршрута при
+        // приказе тела «поставить» или «не трогать»; решение по ЖИВОМУ согласию — за операцией
+        // записи (CheckRoute под локом стора, тот же Evaluate и те же коды).
+        // Отзыв галкой (Г37): окно шлёт PUT всем профилем, поэтому снятая галка приходит вместе
+        // с ЖИВЫМ маршрутом — этот проход такое тело пропускает: принятие маршрута здесь не
+        // проверяется. Совпадает ли маршрут тела живому — решает CheckRoute под локом стора
+        // (по живому профилю, не по снимку); другой маршрут без согласия отбивается там же.
+        if (req.AcknowledgeRouteRisk != false
+            && (!string.IsNullOrWhiteSpace(req.ProviderKey) || !string.IsNullOrWhiteSpace(req.Model)))
         {
             if (RouteReject(ChildRoute.Evaluate(req.ProviderKey, req.Model, req.AcknowledgeRouteRisk != false, pool, providers),
                     "профиля", req.ProviderKey) is { } profileRoute)
@@ -87,6 +92,17 @@ public static class ChildProfileValidator
         LlmProviderRegistry providers)
     {
         if (string.IsNullOrWhiteSpace(req.ProviderKey) && string.IsNullOrWhiteSpace(req.Model))
+            return null;
+
+        // Отзыв галкой при живом маршруте (Г37): окно шлёт PUT всем профилем, поэтому false
+        // приходит вместе с тем же маршрутом, что уже стоит. Это снятие согласия, а не фиксация
+        // нового рискованного маршрута — пропускаем. Равенство — по ЖИВОМУ профилю под локом
+        // стора (не по снимку контроллера: доверие снимку — дефект Г33). Другой маршрут без
+        // согласия остаётся прежним громким отказом (route_risk_unacknowledged). Здоровье
+        // живого маршрута отзыв не гейтит: маршрут уже выставлен, его проверки — на запуске.
+        if (req.AcknowledgeRouteRisk == false && live is not null
+            && string.Equals(req.ProviderKey ?? "", live.ProviderKey, StringComparison.Ordinal)
+            && string.Equals(req.Model ?? "", live.Model, StringComparison.Ordinal))
             return null;
 
         var consent = req.AcknowledgeRouteRisk switch

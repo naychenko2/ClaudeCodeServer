@@ -944,7 +944,8 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         {
             var put = PutAsync(id, ValidBody());
             await arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
-            // Отзыв — настоящим вторым PUT, телом без маршрутов (маршрут без согласия не годен).
+            // Отзыв — настоящим вторым PUT, телом без маршрутов (то же снятие галки, что у окна,
+            // но без маршрута — так проверка не зависит от равенства маршрута живому, Г37).
             var (revokeStatus, _) = await PutAsync(id, new
             {
                 enabled = true,
@@ -1399,25 +1400,35 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
     }
 
     [Fact]
-    public async Task PutProfile_SubjectProviderChanged_NoConsent_ChatsUntouched()
+    public async Task PutProfile_ОтзывГалкойСПредметамиВТеле_200_МаршрутПрежний_ЧатыНеТронуты()
     {
-        // Отзыв согласия при живом маршруте (решение 26 + И2″): без согласия не годен ни один
-        // маршрут, поэтому PUT отбивается валидатором — чат и его транскрипт остаются как были.
-        // Флаг в строке предмета здесь null — он бы ничего не изменил: согласия предмета нет.
+        // Г37: окно шлёт PUT всем профилем, поэтому маршрут предмета в тело профиля больше не
+        // входит — строки предметов ChildSubjectDto полей маршрута не имеют вовсе (Б17c), и JSON
+        // их молча игнорирует. Тело с живым маршрутом профиля и acknowledgeRouteRisk=false — это
+        // отзыв согласия: 200, пара снята, маршрут профиля и чаты предметов остаются прежними.
         var kid = await EnableChildWithSubjects("kid-repin-noack", ("russian", KidsKey, "sonnet", null));
         SetLeadModel(kid, "russian", "sonnet");
         var chat = await CreateChildChatAsync("kid-repin-noack", "russian");
-        var dst = SeedTranscript(kid, chat, KidsKey, "csid-repin-2", "deepseek", out _);
+        var updatedAtBefore = chat.UpdatedAt;
+        var dst = SeedTranscript(kid, chat, KidsKey, "csid-repin-2", "deepseek", out var src);
 
         var body = RepinBody(("russian", "deepseek", "deepseek-v4-pro", null));
-        body["acknowledgeRouteRisk"] = false; // адним снимает согласие — и тело становится невалидным
+        body["acknowledgeRouteRisk"] = false; // админ снимает галку — маршрут профиля остаётся живым
         var (status, resp) = await PutAsync(kid, body);
-        status.Should().NotBe(HttpStatusCode.OK);
-        CodeOf(resp).Should().Be("route_risk_unacknowledged");
+        status.Should().Be(HttpStatusCode.OK);
+        resp.GetProperty("profile").GetProperty("acknowledgeRouteRisk").GetBoolean().Should().BeFalse();
 
-        var live = _hosts.Services.GetRequiredService<SessionManager>().GetById(chat.Id)!;
-        live.Provider.Should().Be(KidsKey);
-        File.Exists(dst).Should().BeFalse();
+        var live = _users.GetById(kid)!.ChildMode!;
+        live.ProviderKey.Should().Be(KidsKey, "отзыв согласия маршрут профиля не меняет");
+        live.Model.Should().Be("sonnet");
+        (StoredConsent(kid).At, StoredConsent(kid).By).Should().Be((null, null), "пара снята одной записью");
+
+        var stored = _hosts.Services.GetRequiredService<SessionManager>().GetById(chat.Id)!;
+        stored.Provider.Should().Be(KidsKey, "чат предмета не перезакреплён");
+        stored.Model.Should().Be("sonnet");
+        stored.UpdatedAt.Should().Be(updatedAtBefore, "отзыв не двигает активность чатов");
+        File.Exists(dst).Should().BeFalse("перезакрепление не запускалось");
+        File.Exists(src).Should().BeTrue("транскрипт остаётся на месте");
     }
 
     [Fact]
@@ -1976,9 +1987,8 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         (await PutAsync(id, BodyWithProfileConsent(true))).Status.Should().Be(HttpStatusCode.OK);
         StoredConsent(id).At.Should().NotBeNull();
 
-        // Отзыв — телом без маршрутов: при живом маршруте отозвать нельзя, потому что маршрут
-        // без согласия не годен (И2″) и такое тело отбивается (это отдельный тест
-        // PutProfile_SubjectProviderChanged_NoConsent_ChatsUntouched). Пустой маршрут допустим.
+        // Отзыв — телом без маршрутов: пустой маршрут допустим и без согласия. Тот же отзыв
+        // галкой при ЖИВОМ маршруте — отдельные тесты Г37 ниже (окно шлёт PUT всем профилем).
         var (status, resp) = await PutAsync(id, new
         {
             enabled = true,
@@ -1992,6 +2002,72 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         var profile = resp.GetProperty("profile");
         profile.GetProperty("acknowledgeRouteRisk").GetBoolean().Should().BeFalse();
         profile.GetProperty("routeRiskAcknowledgedAt").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task PutProfile_ОтзывГалкойСЖивымМаршрутом_200_ПараСнята()
+    {
+        // Г37 (дефект: галка отзыва в окне отбивалась 400): окно шлёт PUT ВСЕМ профилем, и при
+        // снятой галке уходят живой маршрут и acknowledgeRouteRisk=false. Это отзыв, а не
+        // фиксация рискованного маршрута: Validate такой маршрут не проверяет, а CheckRoute под
+        // локом стора видит равенство маршрута тела живому и пропускает. Мутация «проверять
+        // маршрут при false как обычно» — красный здесь (400 route_risk_unacknowledged).
+        var kid = await EnableChildWithSubjects("kid-revoke-live-route", ("russian", KidsKey, "sonnet", null));
+        SetLeadModel(kid, "russian", "sonnet");
+        var chat = await CreateChildChatAsync("kid-revoke-live-route", "russian");
+        var updatedAtBefore = chat.UpdatedAt;
+        var dst = SeedTranscript(kid, chat, KidsKey, "csid-revoke-live", "deepseek", out var src);
+        (StoredConsent(kid).At, StoredConsent(kid).By).Should().NotBe((null, null), "до отзыва согласие стоит");
+
+        var body = new Dictionary<string, object?>
+        {
+            ["enabled"] = true,
+            ["guardianUserIds"] = Array.Empty<string>(),
+            ["providerKey"] = KidsKey,   // живой маршрут профиля — окно отправляет его же
+            ["model"] = "sonnet",
+            ["spaces"] = new Dictionary<string, object>(),
+            ["dailyBudgetUsd"] = 2,
+            ["monthlyBudgetUsd"] = 40,
+            ["acknowledgeRouteRisk"] = false,
+        };
+        var (status, resp) = await PutAsync(kid, body);
+        status.Should().Be(HttpStatusCode.OK, "отзыв галкой при живом маршруте — штатный путь окна");
+        var profile = resp.GetProperty("profile");
+        profile.GetProperty("acknowledgeRouteRisk").GetBoolean().Should().BeFalse();
+
+        var live = _users.GetById(kid)!.ChildMode!;
+        live.ProviderKey.Should().Be(KidsKey, "отзыв маршрут не меняет");
+        live.Model.Should().Be("sonnet");
+        (StoredConsent(kid).At, StoredConsent(kid).By).Should().Be((null, null), "пара снята одной записью");
+
+        var stored = _hosts.Services.GetRequiredService<SessionManager>().GetById(chat.Id)!;
+        stored.Provider.Should().Be(KidsKey, "чат не перезакреплён");
+        stored.Model.Should().Be("sonnet");
+        stored.UpdatedAt.Should().Be(updatedAtBefore, "отзыв не двигает активность чатов");
+        File.Exists(dst).Should().BeFalse("перезакрепление не запускалось");
+        File.Exists(src).Should().BeTrue("транскрипт остаётся на месте");
+    }
+
+    [Fact]
+    public async Task PutProfile_СменаМаршрутаБезСогласия_400()
+    {
+        // Сторож после Г37: пропуск проверки в Validate при false не открывает смену маршрута
+        // без согласия. Маршрут тела (haiku) отличается от живого (sonnet) — решение принимает
+        // CheckRoute по ЖИВОМУ профилю под локом стора: прежний 400 route_risk_unacknowledged,
+        // ни маршрут, ни согласие записи не меняются. Мутация «пропускать любой маршрут при
+        // false» — красный здесь (тело сохранило бы haiku и сняло согласие).
+        var kid = await EnableChild("kid-revoke-route-changed");
+        (StoredConsent(kid).At, StoredConsent(kid).By).Should().NotBe((null, null), "до правки согласие стоит");
+
+        var body = BodyWithProfileConsent(false);
+        body["model"] = "haiku"; // маршрут тела ≠ живой
+        var (status, resp) = await PutAsync(kid, body);
+        status.Should().Be(HttpStatusCode.BadRequest);
+        CodeOf(resp).Should().Be("route_risk_unacknowledged");
+
+        var live = _users.GetById(kid)!.ChildMode!;
+        live.Model.Should().Be("sonnet", "отказ не записал маршрут тела");
+        (StoredConsent(kid).At, StoredConsent(kid).By).Should().NotBe((null, null), "и не снял согласие");
     }
 
     [Fact]
@@ -2383,8 +2459,8 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
 
         // Ребёнок с согласием, отзыв под упавшим провижером: откат возвращает прежний профиль
         // как был — пара остаётся обеими полями, «половины» (At без By) после 500 быть не может.
-        // Отзыв — телом без маршрутов (при живом маршруте отозвать нельзя: маршрут без согласия
-        // не годен, такое тело отбивается до стора — это другой тест).
+        // Отзыв — телом без маршрутов (то же снятие галки, что у окна, но без маршрута: так
+        // откат проверяется независимо от равенства маршрута живому — Г37).
         var kid = await EnableChild("kid-consent-rollback-2");
         (await PutAsync(kid, BodyWithProfileConsent(true))).Status.Should().Be(HttpStatusCode.OK);
         var (at0, by0) = StoredConsent(kid);

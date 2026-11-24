@@ -128,6 +128,14 @@ public sealed partial class WikiNightlyService
         // Категория причины отложенных (S4): переносится из прохода судьи одним полем;
         // отдельного счётчика нет — число уже есть (judgeDeferred).
         string? judgeDeferredCause = null;
+        // Диагностика судьи (S3): маршруты и модели обоих проходов ночи без дублей, в порядке
+        // первого появления, и первая по времени причина сбоя. Аккумуляторы принадлежат этому
+        // RunPassAsync (не static): полный проход и добор merge идут последовательно, а второй
+        // владелец или следующий проход начинают со своих пустых списков. Без вызовов судьи
+        // списки уходят в итог пустыми, причина — null.
+        var judgeRoutes = new List<string>();
+        var judgeModels = new List<string>();
+        string? judgeFirstFailure = null;
         var disputedPages = new HashSet<string>(StringComparer.Ordinal);
         long est = 0, inputTokens = 0;
         var outcome = OutcomeCompleted;
@@ -469,6 +477,15 @@ public sealed partial class WikiNightlyService
             // Категория причины отложенных (S4): первый проход, назвавший причину, и держит её
             // (??=) — добор merge без заморозки причину не стирает.
             judgeDeferredCause ??= WikiJudgeSweep.DeferredCauseText(sweep.DeferredCause);
+            // Диагностика (S3): объединение без дублей в порядке первого появления — полный
+            // проход и добор merge наполняют один и тот же список; null-списки старого ручного
+            // вызова результата просто ничего не добавляют.
+            foreach (var route in sweep.Routes ?? Array.Empty<string>())
+                if (!judgeRoutes.Contains(route)) judgeRoutes.Add(route);
+            foreach (var model in sweep.Models ?? Array.Empty<string>())
+                if (!judgeModels.Contains(model)) judgeModels.Add(model);
+            // Первая по времени причина держится (??=): успешный добор merge её не стирает.
+            judgeFirstFailure ??= sweep.FirstFailure;
             if (sweep.FirstFailure is not null)
                 LogWarnSafe("Ночной разбор {Owner}: проход судьи не доведён: {Reason}", ownerId, sweep.FirstFailure);
         }
@@ -478,7 +495,8 @@ public sealed partial class WikiNightlyService
             judgeCalls, judgeCost, judgeApplied, judgeRejected, judgeDeferred, codeRejected,
             stage2Refused, firstStage2Refusal, ExecutorStats(),
             StrippedLinks: strippedLinks, NewConnectivity: newConn, SectionConnectivity: sectionConn, ConnectivityOk: connOk,
-            MergeProposed: mergeProposed, CorpusConnectivity: corpusConn, JudgeDeferredCause: judgeDeferredCause);
+            MergeProposed: mergeProposed, CorpusConnectivity: corpusConn, JudgeDeferredCause: judgeDeferredCause,
+            JudgeRoutes: [.. judgeRoutes], JudgeModels: [.. judgeModels], JudgeFirstFailure: judgeFirstFailure);
 
         // Счётчики итога по исполнителям (W6a): порядок — как список стора. Движок, которому ни
         // одного чата не досталось (не был готов, был занят), в списке есть с нулями: владельцу

@@ -238,7 +238,7 @@ public class WikiSettingsControllerTests : IDisposable
     {
         // J-J4: те же поля, что в файле и в строке журнала. Старый файл (без них) — нули, без
         // исключения и без 500: аддитивность того же чтения, что у inputTokens/rejected.
-        WriteLastNight("""{"date":"2026-11-02","selected":1,"analyzed":1,"applied":0,"toInbox":1,"estTokens":0,"outcome":"completed","judgeCalls":1,"judgeCostUsd":0.02,"judgeApplied":1,"judgeRejected":0,"judgeDeferred":3,"codeRejected":2,"judgeDeferredCause":"execution_frozen"}""");
+        WriteLastNight("""{"date":"2026-11-02","selected":1,"analyzed":1,"applied":0,"toInbox":1,"estTokens":0,"outcome":"completed","judgeCalls":1,"judgeCostUsd":0.02,"judgeApplied":1,"judgeRejected":0,"judgeDeferred":3,"codeRejected":2,"judgeDeferredCause":"execution_frozen","judgeRoutes":["local","cloud"],"judgeModels":["qwen","gemma"],"judgeFirstFailure":"вызов модели не удался"}""");
 
         var dto = (WikiSettingsDto)((OkObjectResult)(await Controller().Get()).Result!).Value!;
         dto.LastNight!.JudgeCalls.Should().Be(1);
@@ -249,6 +249,11 @@ public class WikiSettingsControllerTests : IDisposable
         dto.LastNight!.CodeRejected.Should().Be(2);
         // S4/R-S5: причина отложенных доезжает до DTO — карточка по ней называет заморозку.
         dto.LastNight!.JudgeDeferredCause.Should().Be("execution_frozen");
+        // S3: диагностика судьи — как есть из файла итога (маршруты прошлых вызовов ночи), без
+        // перечитывания текущего роутера при GET.
+        dto.LastNight!.JudgeRoutes.Should().Equal(["local", "cloud"]);
+        dto.LastNight!.JudgeModels.Should().Equal(["qwen", "gemma"]);
+        dto.LastNight!.JudgeFirstFailure.Should().Be("вызов модели не удался");
 
         WriteLastNight(LastNightJson);
         var old = (WikiSettingsDto)((OkObjectResult)(await Controller().Get()).Result!).Value!;
@@ -257,6 +262,10 @@ public class WikiSettingsControllerTests : IDisposable
         old.LastNight!.JudgeDeferred.Should().Be(0);
         // Старый файл без причины — null («обычный отказ»), не пустая строка.
         old.LastNight!.JudgeDeferredCause.Should().BeNull();
+        // …и без полей S3 — null («диагностику не собирали»), а не пустые списки.
+        old.LastNight!.JudgeRoutes.Should().BeNull();
+        old.LastNight!.JudgeModels.Should().BeNull();
+        old.LastNight!.JudgeFirstFailure.Should().BeNull();
     }
 
     [Fact]
@@ -362,9 +371,14 @@ public class WikiSettingsControllerTests : IDisposable
         var old = (WikiSettingsDto)((OkObjectResult)(await Controller().Get()).Result!).Value!;
         old.LastNight!.Executors.Should().BeNull("старый файл: «не измерено», а не «никого не было»");
 
-        WriteLastNight("""{"date":"2026-11-02","selected":0,"analyzed":0,"applied":0,"toInbox":0,"estTokens":0,"outcome":"completed","executors":[]}""");
+        WriteLastNight("""{"date":"2026-11-02","selected":0,"analyzed":0,"applied":0,"toInbox":0,"estTokens":0,"outcome":"completed","executors":[],"judgeRoutes":[],"judgeModels":[],"judgeFirstFailure":null}""");
         var empty = (WikiSettingsDto)((OkObjectResult)(await Controller().Get()).Result!).Value!;
         empty.LastNight!.Executors.Should().BeEmpty("пустой список в файле — путь без названных исполнителей");
+        // S3: пустой массив диагностики в файле — пустой массив в DTO (вызовов не было),
+        // а не null («не собирали», как у старого файла выше).
+        empty.LastNight!.JudgeRoutes.Should().BeEmpty();
+        empty.LastNight!.JudgeModels.Should().BeEmpty();
+        empty.LastNight!.JudgeFirstFailure.Should().BeNull();
     }
 
     [Fact]

@@ -141,9 +141,11 @@ public class WikiNightlyServiceTests : IDisposable
     // модели — числа фикстуры приходят в итог ровно как их вернул проход.
     private static Func<string, string, IReadOnlySet<string>?, CancellationToken, Task<WikiJudgeSweep.JudgeSweepResult>> Judge(
         int applied = 0, int rejected = 0, int deferred = 0, int codeRejected = 0, int calls = 0,
-        decimal cost = 0m, string? firstFailure = null) =>
+        decimal cost = 0m, string? firstFailure = null,
+        IReadOnlyList<string>? routes = null, IReadOnlyList<string>? models = null) =>
         (owner, root, _, ct) => Task.FromResult(new WikiJudgeSweep.JudgeSweepResult(
-            calls, cost, applied, rejected, deferred, codeRejected, firstFailure));
+            calls, cost, applied, rejected, deferred, codeRejected, firstFailure,
+            Routes: routes, Models: models));
 
     private Func<string, string, string?, CancellationToken, Task<WikiChatIngestService.ChatResult>> Done(
         string outcome = WikiChatIngestService.OutcomeNothingNew, int packages = 0) =>
@@ -1443,6 +1445,11 @@ public class WikiNightlyServiceTests : IDisposable
         last.CodeRejected.Should().Be(0);
         last.Stage2Refused.Should().Be(0);
         last.FirstStage2Refusal.Should().BeNull();
+        // S3: диагностики судьи в старом файле нет — null («не собирали»), а не пустые списки:
+        // новый проход без обращений пишет именно пустые, и это разные состояния.
+        last.JudgeRoutes.Should().BeNull();
+        last.JudgeModels.Should().BeNull();
+        last.JudgeFirstFailure.Should().BeNull();
     }
 
     // ─── J-J4: точка (а) — проход судьи в конце прохода, его числа в итоге, файле и строке ───
@@ -1474,6 +1481,53 @@ public class WikiNightlyServiceTests : IDisposable
         var line = log.Rows.Single(r => r.Message.StartsWith("Ночь вики"));
         line.Message.Should().Contain("на судье 1/0/0").And.Contain("судья 1 выз. $0.02");
         line.Level.Should().Be(LogLevel.Information, "отложенных операций нет — обычная ночь");
+    }
+
+    [Fact]
+    public async Task ПроходСудьи_МаршрутыМоделиИПерваяПричинаВИтогеИФайле()
+    {
+        // S3: диагностика прохода судьи — маршруты, фактически ответившие модели и первая
+        // причина сбоя — едет из JudgeSweepResult в итог ночи и в файл. Мутация «не переносить
+        // Routes/Models/FirstFailure в AddSweep» → списки пусты, причина null — красный.
+        Configure();
+        AddChat("c1", ageMinutes: 0);
+
+        await Tick(Sut(judge: Judge(applied: 1, calls: 1,
+            firstFailure: "судья: вызов модели не удался: таймаут",
+            routes: ["local", "cloud"], models: ["qwen", "gemma"])));
+
+        var last = Last();
+        last.JudgeRoutes.Should().Equal(["local", "cloud"], "маршруты — в порядке первого появления");
+        last.JudgeModels.Should().Equal(["qwen", "gemma"], "модели — в порядке первого появления");
+        last.JudgeFirstFailure.Should().Be("судья: вызов модели не удался: таймаут");
+
+        var json = File.ReadAllText(LastFile());
+        // Кириллица в JSON экранируется (\uXXXX) — значение причины уже проверено выше по
+        // прочитанному итогу, здесь важно, что поля в файле есть.
+        json.Should().Contain("\"judgeRoutes\": [").And.Contain("\"local\"")
+            .And.Contain("\"judgeModels\": [").And.Contain("\"gemma\"")
+            .And.Contain("\"judgeFirstFailure\": \"");
+    }
+
+    [Fact]
+    public async Task БезПроходаСудьи_СпискиПустые_ПерваяПричинаNull()
+    {
+        // S3: прохода судьи в составе нет (_judge null) — вызовов не было, и новый файл несёт
+        // пустые списки и null-причину. Это не то же, что старый файл без полей (null): там
+        // диагностику просто не собирали.
+        Configure();
+        AddChat("c1", ageMinutes: 0);
+
+        await Tick(Sut());
+
+        var last = Last();
+        last.JudgeCalls.Should().Be(0);
+        last.JudgeRoutes.Should().BeEmpty();
+        last.JudgeModels.Should().BeEmpty();
+        last.JudgeFirstFailure.Should().BeNull();
+        File.ReadAllText(LastFile()).Should().Contain("\"judgeRoutes\": []")
+            .And.Contain("\"judgeModels\": []")
+            .And.Contain("\"judgeFirstFailure\": null");
     }
 
     [Fact]
@@ -1602,6 +1656,9 @@ public class WikiNightlyServiceTests : IDisposable
     {
         // Мутация (c1): убрать проверку `if (!Running.TryAdd(root, 0))` в StartManual — оба
         // вызова возвращают Started, тест красный на AlreadyRunning.
+        // S3: диагностика судьи не удваивается (один файл итога — одна запись маршрутов), а
+        // уведомление состоявшегося прохода ровно одно; отказ записи итога и отправки наружу
+        // не выходят (ручной проход — 202 уже дан, исход и сбой остаются в журнале).
         Configure();
         AddChat("c1");
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1616,9 +1673,11 @@ public class WikiNightlyServiceTests : IDisposable
 
         // Замок берётся синхронно, до возврата: оба вызова успевают столкнуться с ним, пока
         // первый проход держит его на гейте.
+        var notifier = new Notifier();
+        var judge = Judge(routes: ["local"], models: ["qwen"]);
         Task pass1 = null!, pass2 = null!;
-        var first = Task.Run(() => Sut(Analyze).TryStartManual(User, out pass1));
-        var second = Task.Run(() => Sut(Analyze).TryStartManual(User, out pass2));
+        var first = Task.Run(() => Sut(Analyze, notifier: notifier, judge: judge).TryStartManual(User, out pass1));
+        var second = Task.Run(() => Sut(Analyze, notifier: notifier, judge: judge).TryStartManual(User, out pass2));
         var results = await Task.WhenAll(first, second);
 
         results.Count(r => r == WikiNightlyService.ManualStart.Started).Should().Be(1);
@@ -1632,6 +1691,23 @@ public class WikiNightlyServiceTests : IDisposable
         await (results[0] == WikiNightlyService.ManualStart.Started ? pass1 : pass2);
         _analyzed.Should().ContainSingle("проход был один");
         WikiNightlyService.IsRunning(Root()).Should().BeFalse("после прохода замок снят");
+
+        // Один файл итога состоявшегося прохода: его диагностика — ровно одна запись маршрута
+        // (второй проход в файл не писал), и уведомление тоже одно.
+        var last = Last();
+        last.JudgeRoutes.Should().Equal(["local"], "диагностика прохода не удвоена");
+        last.JudgeModels.Should().Equal(["qwen"]);
+        notifier.Sent.Should().ContainSingle("уведомление — одно на состоявшийся проход");
+
+        // Отказ записи итога и отправки уведомления наружу не выходит: путь файла итога занят
+        // каталогом (атомарный Move откажет), отправитель бросает. Ручной проход уже ответил
+        // Started — исход остаётся в журнале, исключения вызывающему нет.
+        File.Delete(LastFile());
+        Directory.CreateDirectory(LastFile());
+        var third = Sut(Analyze, notifier: new ThrowingNotifier(), judge: judge).TryStartManual(User, out var pass3);
+        third.Should().Be(WikiNightlyService.ManualStart.Started);
+        await pass3;
+        WikiNightlyService.IsRunning(Root()).Should().BeFalse("замок снят и после отказа записи/отправки");
     }
 
     [Fact]
@@ -1975,6 +2051,12 @@ public class WikiNightlyServiceTests : IDisposable
             Sent.Add(req);
             return Task.FromResult("n-" + Sent.Count);
         }
+    }
+
+    private sealed class ThrowingNotifier : ClaudeHomeServer.Services.Composition.INotificationSender
+    {
+        public Task<string> SendAsync(string userId, CreateNotificationRequest req, bool sendPush = false) =>
+            throw new InvalidOperationException("доставка отказала");
     }
 
     private sealed class NoSpheres : ISphereDirectory

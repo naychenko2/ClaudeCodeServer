@@ -126,11 +126,14 @@ public class WikiNightlyNotifyTests : IDisposable
 
     // Фейк прохода судьи (J-J4): сводка в уведомлении проверяется без облачной модели.
     // deferredCause (S4) — категория причины отложенных: по умолчанию обычный отказ.
+    // routes/models/firstFailure (S3) — диагностика прохода для тела уведомления.
     private static Func<string, string, IReadOnlySet<string>?, CancellationToken, Task<WikiJudgeSweep.JudgeSweepResult>> Judge(
         int applied = 0, int rejected = 0, int deferred = 0, int codeRejected = 0, int calls = 0, decimal cost = 0m,
-        WikiJudgeSweep.DeferredCause deferredCause = WikiJudgeSweep.DeferredCause.None) =>
+        WikiJudgeSweep.DeferredCause deferredCause = WikiJudgeSweep.DeferredCause.None,
+        IReadOnlyList<string>? routes = null, IReadOnlyList<string>? models = null, string? firstFailure = null) =>
         (owner, root, _, ct) => Task.FromResult(new WikiJudgeSweep.JudgeSweepResult(
-            calls, cost, applied, rejected, deferred, codeRejected, null, deferredCause));
+            calls, cost, applied, rejected, deferred, codeRejected, firstFailure, deferredCause,
+            Routes: routes, Models: models));
 
     private static Func<string, string, string?, CancellationToken, Task<WikiChatIngestService.ChatResult>> Done() =>
         (owner, chat, _, ct) => Task.FromResult(new WikiChatIngestService.ChatResult(
@@ -275,6 +278,49 @@ public class WikiNightlyNotifyTests : IDisposable
         n.Title.Should().Contain("ждут 3");
         n.Body.Should().Contain("судья недоступен — ждут решения: 3");
         n.Body.Should().NotContain("операций ждут", "старой формы с согласованием числа в тексте нет");
+    }
+
+    // ─── S3: диагностика прохода судьи в теле уведомления ───────────────────────────────
+
+    [Fact]
+    public void NotificationBody_ДиагностикаСудьи_МаршрутыМоделиИПерваяПричина()
+    {
+        // S3: маршруты, фактически ответившие модели и первая причина сбоя — части тела при
+        // наличии; пустые/отсутствующие — частей нет (нечего сказать). Мутация «не писать
+        // новые части» — Contain красные.
+        var body = WikiNightlyService.NotificationBody(null, 0, 0, 0, 0, 0,
+            judgeRoutes: ["local", "cloud"], judgeModels: ["qwen", "gemma"],
+            judgeFirstFailure: "вызов модели не удался: таймаут");
+        body.Should().Contain("Маршруты судьи: local, cloud.")
+            .And.Contain("Ответившие модели судьи: qwen, gemma.")
+            .And.Contain("Первый сбой судьи: вызов модели не удался: таймаут.");
+
+        var empty = WikiNightlyService.NotificationBody(null, 0, 0, 0, 0, 0);
+        empty.Should().NotContain("Маршруты судьи").And.NotContain("Первый сбой судьи");
+    }
+
+    [Fact]
+    public async Task УведомлениеНесётДиагностикуСудьи_ИзТогоЖеИтога()
+    {
+        // S3: поля того же NightResult идут и в файл итога, и в тело уведомления. Мутация
+        // «не передавать JudgeRoutes/JudgeModels/JudgeFirstFailure в NotificationBody» —
+        // Contain-и о теле красные при зелёном файле.
+        Configure();
+        AddChat("c1", ageMinutes: 0);
+        var notifier = new Notifier();
+
+        await Tick(Sut(null, notifier, new RecordingLog(), judge: Judge(applied: 1, calls: 1,
+            routes: ["local"], models: ["qwen"], firstFailure: "сбой судьи")));
+
+        var last = Last();
+        last.JudgeRoutes.Should().Equal(["local"]);
+        last.JudgeModels.Should().Equal(["qwen"]);
+        last.JudgeFirstFailure.Should().Be("сбой судьи");
+
+        var body = notifier.Sent.Single().Body;
+        body.Should().Contain("Маршруты судьи: local.")
+            .And.Contain("Ответившие модели судьи: qwen.")
+            .And.Contain("Первый сбой судьи: сбой судьи.");
     }
 
     // ─── S4: заморозка среды — итог ночи называет причину и число отложенных ────────────

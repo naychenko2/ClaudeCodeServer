@@ -168,8 +168,33 @@ public class WikiPackagesControllerTests : IDisposable
         ((OkObjectResult)Controller().List(null)).Value.Should().BeAssignableTo<WikiPackagesDto>().Which
             .InvalidCount.Should().Be(1);
 
-        // Чужого владельца здесь нет вовсе: u2 видит пустой список.
+        // Чужого владельца нет вовсе: u2 видит пустой список.
         ListOf(Controller("u2").List(null)).Should().BeEmpty();
+    }
+
+    // ─── 4a. Отказ обхода каталога пакетов: «неизвестно», а не «пакетов нет» ──
+
+    [UnixOnlyFact]
+    public void Список_ОтказОбходаКаталога_EnumerationFailed_ИПустойСписок()
+    {
+        // MG2-R, пункт 5: отказ обхода — не «пакетов нет». Каталог остаётся ПИСАТЕЛЬНЫМ
+        // (write+execute без read): List() не обходит его и отдаёт третье состояние.
+        // Мутация «не передать list.EnumerationFailed в DTO» — флаг false, тест краснеет.
+        var packagesDir = Path.Combine(WikiPaths.Keeper(_dir, User), "packages");
+        Directory.CreateDirectory(packagesDir);
+        File.SetUnixFileMode(packagesDir, UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            var dto = ((OkObjectResult)Controller().List(null)).Value
+                .Should().BeAssignableTo<WikiPackagesDto>().Which;
+            dto.EnumerationFailed.Should().BeTrue("отказ обхода — «не прочитано», а не «пакетов нет»");
+            dto.Packages.Should().BeEmpty();
+        }
+        finally
+        {
+            File.SetUnixFileMode(packagesDir,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 
     // ─── 4b. Карточка пакета отдаёт доказательства операции (дефект a9d8d6eb) ───

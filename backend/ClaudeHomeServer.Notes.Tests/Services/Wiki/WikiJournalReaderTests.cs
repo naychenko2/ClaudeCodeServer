@@ -1121,6 +1121,29 @@ public class WikiJournalReaderTests : IDisposable
             .Equal(WikiPackage.StatusApplied, WikiPackage.StatusReverted, WikiPackage.StatusApplyFailed);
     }
 
+    [UnixOnlyFact]
+    public void Ночь_ОтказОбходаКаталога_PackagesUnread_ВместоПустойСводки()
+    {
+        // MG2-R, пункт 5: пустой список пакетов при отказе обхода — «неизвестно», а не
+        // «решений нет». Мутация «вернуть false вместо list.EnumerationFailed» — тест краснеет.
+        var root = Root();
+        var packagesDir = Path.Combine(root, "keeper", "packages");
+        Directory.CreateDirectory(packagesDir);
+        File.SetUnixFileMode(packagesDir, UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            var res = WikiJournalReader.NightDecisions(root, NightFrom, NightTo);
+            res.PackagesUnread.Should().BeTrue("отказ обхода — «неизвестно», а не «решений нет»");
+            res.JudgeAccepted.Should().BeEmpty();
+            res.Waiting.Should().BeEmpty();
+        }
+        finally
+        {
+            File.SetUnixFileMode(packagesDir,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
     [Fact]
     public void Ручка_Night_ОтдаётГруппы_ИОтказыПоВидуИОкну()
     {

@@ -7,14 +7,16 @@
 //         смена маршрута без согласия — по-прежнему громкий отказ;
 //   С2 — свежий ввод взрослого не пропадает, пока приходит ответ сервера (очередь неподтверждённых правок);
 //   С3 — заголовок отказа «чат не тот» нейтральный (360 и 1280), причину называет текст сервера;
-//   С5 — откат неудачного PUT не воскрешает отозванное согласие и не затирает более позднюю запись;
+//   С5 — настоящий откат отказавшего PUT (500 на провижне предмета) возвращает снимок, снятый
+//         ДО записи: отозванное согласие не воскресает, более позднее согласие ребёнка не затирается,
+//         маршрут прежний; отказ валидатора и выключение режима профиль не портят;
 //   С6 — два быстрых сохранения профиля: оба 200, тьютор один и живой.
 //
 // Фикстура: ребёнок qa_g40_child (container), профиль с живым маршрутом qa/qa-opus и предметом math.
 // Уборка — в afterAll (пользователь удаляется).
 
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
-import { mkdirSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, statSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { ADMIN_U, ADMIN_PW, loginViaUi, openUserManagement, openChildSettings, call, tokenOf } from './kids-w5-helpers';
 
@@ -22,6 +24,8 @@ const BASE = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:5561';
 const CHILD_U = 'qa_g40_child';
 const CHILD_PW = 'Childqa12345';
 const SHOTS = resolve(process.cwd(), '.cc-attachments/qa/kids-g40/shots');
+// Конфиг стенда: DataPath указывает на projects.json, рядом лежат users.json и personas.json.
+const STAND_CONFIG = resolve(process.cwd(), '../../../backend/ClaudeHomeServer/appsettings.Local.json');
 
 const ROUTE = { providerKey: 'qa', model: 'qa-opus' };
 const WINDOW_NOW = { from: '00:00', to: '23:59', weekdays: [1, 2, 3, 4, 5, 6, 7] };
@@ -64,7 +68,7 @@ async function childRulesAgreedAt(): Promise<string | null> {
 /** Стор персон стенда (файл в каталоге данных стенда) — единственное место, где видна
  *  персона ребёнка: админ персон чужого ребёнка не читает, ребёнок — не читает вовсе. */
 async function readPersonaStore(): Promise<any[]> {
-  const cfg = JSON.parse(readFileSync(resolve(process.cwd(), '../../../backend/ClaudeHomeServer/appsettings.Local.json'), 'utf8'));
+  const cfg = JSON.parse(readFileSync(STAND_CONFIG, 'utf8'));
   const file = resolve(dirname(String(cfg.DataPath)), 'personas.json');
   for (let i = 0; i < 20; i++) {
     if (existsSync(file)) {
@@ -74,6 +78,25 @@ async function readPersonaStore(): Promise<any[]> {
     await new Promise(r => setTimeout(r, 500));
   }
   throw new Error(`стор персон не прочитан: ${file}`);
+}
+
+/** Папка НОВОГО предмета так, как её соберёт провижн: {дом}/Предметы/{subjectId}.
+ *  Дом берём из живого проекта-предмета (его RootPath = {дом}/Предметы/{живой id}) —
+ *  провижн строит путь единственной точкой сборки, поэтому override'ы дома не дублируем. */
+async function pendingSubjectFolder(liveSubjectId: string, newSubjectId: string): Promise<string> {
+  const cfg = JSON.parse(readFileSync(STAND_CONFIG, 'utf8'));
+  const file = resolve(dirname(String(cfg.DataPath)), 'projects.json');
+  for (let i = 0; i < 20; i++) {
+    if (existsSync(file)) {
+      const list = JSON.parse(readFileSync(file, 'utf8'));
+      const live = Array.isArray(list)
+        ? list.find(p => p?.ChildSubjectId === liveSubjectId && p?.OwnerId === childId)
+        : null;
+      if (live?.RootPath) return resolve(dirname(String(live.RootPath)), newSubjectId);
+    }
+    await new Promise(r => setTimeout(r, 500));
+  }
+  throw new Error(`проект-предмет «${liveSubjectId}» не найден в ${file}`);
 }
 
 /** Собрать коллекцию ошибок консоли и не-2xx ответов. */
@@ -158,9 +181,9 @@ test('С1-API: отзыв согласия галкой при живом мар
   expect((await profile())?.acknowledgeRouteRisk, 'согласие снова стоит').toBe(true);
 });
 
-// ── С5 (API): отзыв согласия, согласие ребёнка, выключение режима; откат неудачного PUT ──
-test('С5-API: откат неудачного PUT не воскрешает отозванное согласие и не затирает более позднюю запись', async () => {
-  // Порядок 1: согласие взрослого → согласие ребёнка на правила → отзыв согласия → неудачный PUT.
+// ── С5 (API): настоящий откат отказавшего PUT ────────────────────────────────────────
+test('С5-API: откат отказавшего PUT (500 на провижне) не воскрешает отозванное согласие и не затирает более позднюю запись', async () => {
+  // Порядок 1: согласие взрослого → согласие ребёнка на правила → отзыв согласия взрослого.
   expect((await profile())?.acknowledgeRouteRisk, 'согласие взрослого стоит').toBe(true);
 
   // Согласие ребёнка на правила (его чат правил открывается тем же маршрутом).
@@ -186,19 +209,61 @@ test('С5-API: откат неудачного PUT не воскрешает о�
   expect(revoked?.routeRiskAcknowledgedAt ?? null, 'момент согласия обнулён').toBeNull();
   expect(await childRulesAgreedAt(), 'согласие ребёнка на месте (более поздняя запись)').toBeTruthy();
 
-  // Неудачный PUT (смена маршрута без согласия) — 400, записи нет.
+  // Порядок 1б — НАСТОЯЩИЙ откат. Запись проходит валидатор и стор (согласие уже отозвано, маршрут
+  // тот же — законный отзыв), доходит до провижна предмета и падает там: на месте папки нового
+  // предмета лежит файл, Directory.CreateDirectory бросает, контроллер откатывает профиль к
+  // снимку, снятому ДО записи (UsersController.SetChildProfile → RollbackChildProfile на 500
+  // tutor_provision_failed). Fail-open — откат, применивший снимок с уже отозванным согласием, —
+  // ровно тот регресс, который ловит этот шаг: он остаётся красным на проверках ниже.
+  const ROLLBACK_SUBJECT = 'rollback';
+  const subjectFolder = await pendingSubjectFolder('math', ROLLBACK_SUBJECT);
+  // Остаток прошлого прогона — файл-заглушка: убираем. Каталог здесь означал бы, что предмет
+  // уже провижен и сценарий не в том состоянии — проверка ниже скажет об этом прямо.
+  if (existsSync(subjectFolder) && !statSync(subjectFolder).isDirectory()) rmSync(subjectFolder, { force: true });
+  expect(existsSync(subjectFolder), 'папки нового предмета ещё нет').toBe(false);
+  mkdirSync(dirname(subjectFolder), { recursive: true });
+  writeFileSync(subjectFolder, 'QA-G40: на месте папки предмета файл — провижн упадёт');
+  let failed;
+  try {
+    failed = await putProfile(profileBody({
+      subjects: [
+        { id: 'math', label: 'Математика', glyph: '∑', color: 'info', enabled: true },
+        { id: ROLLBACK_SUBJECT, label: 'Откат', glyph: '↩', color: 'warning', enabled: true },
+      ],
+      acknowledgeRouteRisk: false,
+    }));
+  } finally {
+    rmSync(subjectFolder, { force: true });
+  }
+  console.log('QA-G40-C5-ROLLBACK', failed.status, JSON.stringify(failed.body)?.slice(0, 250));
+  expect(failed.status, 'запись отказала на провижне предмета').toBe(500);
+  expect(failed.body?.code, 'код отказа — провижн').toBe('tutor_provision_failed');
+
+  // Откат вернул снимок ДО записи: отозванное согласие не воскресло, более позднее согласие
+  // ребёнка не затёрто, маршрут прежний, новый предмет в профиле не остался.
+  const afterRollback = await profile();
+  expect(afterRollback?.acknowledgeRouteRisk, 'откат не воскресил отозванное согласие').toBe(false);
+  expect(afterRollback?.routeRiskAcknowledgedAt ?? null, 'момент согласия не вернулся').toBeNull();
+  expect(afterRollback?.providerKey, 'маршрут прежний').toBe(ROUTE.providerKey);
+  expect(afterRollback?.model, 'модель прежняя').toBe(ROUTE.model);
+  expect((afterRollback?.subjects ?? []).map((s: any) => s?.id), 'профиль целый: только math')
+    .toEqual(['math']);
+  expect(await childRulesAgreedAt(), 'согласие ребёнка не затёрто откатом').toBeTruthy();
+
+  // Порядок 2: отказ валидатора (смена маршрута без согласия) — 400, записи нет и откатывать
+  // нечего: профиль не меняется ни в чём.
   const bad = await putProfile(profileBody({ providerKey: 'qa2', model: 'qa2-model', acknowledgeRouteRisk: false }));
   console.log('QA-G40-C5-BAD', bad.status, JSON.stringify(bad.body)?.slice(0, 250));
   expect(bad.status, 'неудачный PUT отбит').toBe(400);
   expect(bad.body?.code, 'тот же код отказа').toBe('route_risk_unacknowledged');
 
   const afterBad = await profile();
-  expect(afterBad?.acknowledgeRouteRisk, 'откат не воскресил отозванное согласие').toBe(false);
+  expect(afterBad?.acknowledgeRouteRisk, 'отказ валидатора не воскресил согласие').toBe(false);
   expect(afterBad?.routeRiskAcknowledgedAt ?? null, 'момент согласия не вернулся').toBeNull();
   expect(afterBad?.providerKey, 'маршрут не затёрт').toBe(ROUTE.providerKey);
   expect(await childRulesAgreedAt(), 'согласие ребёнка не затёрто').toBeTruthy();
 
-  // Порядок 2: выключение режима — согласие не воскресает.
+  // Порядок 3: выключение режима — согласие не воскресает.
   const off = await putProfile({ enabled: false });
   console.log('QA-G40-C5-OFF', off.status, JSON.stringify(off.body)?.slice(0, 200));
   expect(off.status, 'режим выключен').toBe(200);

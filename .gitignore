@@ -189,3 +189,9 @@ frontend/e2e/qa/.phase-components
 frontend/e2e/qa/.phase-opt-context
 frontend/e2e/qa/.seed-opt-context.json
 frontend/e2e/qa/.phase-lmvllm
+
+# AI Home CLI (cli/) — артефакты npm-пакета: зависимости, dist, упакованный tarball, покрытие тестов
+cli/node_modules/
+cli/dist/
+cli/*.tgz
+cli/coverage/

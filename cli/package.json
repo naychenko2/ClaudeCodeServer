@@ -1,0 +1,28 @@
+{
+  "name": "ai-home-cli",
+  "version": "0.1.0",
+  "description": "AI Home CLI — текстовый клиент AI Home: вход, профиль и построчный REPL",
+  "type": "module",
+  "bin": {
+    "aih": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "lint": "eslint .",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.12.3",
+    "eslint": "^10.3.0",
+    "typescript": "~6.0.2",
+    "typescript-eslint": "^8.59.2"
+  }
+}

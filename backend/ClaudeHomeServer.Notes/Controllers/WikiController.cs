@@ -326,9 +326,12 @@ public class WikiController : ControllerBase
         return drafts;
     }
 
-    // «Ссылки страницы» (B3): по одной записи на каждую [[…]] текста — в порядке появления
-    // (OutboundLinks, WikiPage.cs:272). text — внутренность скобок как написана, вместе с
-    // «|подписью»: фронт сопоставляет по ней; своей разбора «|» ни здесь, ни на фронте нет
+    // «Ссылки страницы» (B3): по одной записи на уникальный ТЕКСТ ссылки — в порядке первого
+    // появления (OutboundLinks, WikiPage.cs:272). Дубль текста схлопывается (как linkIndex
+    // фронта, WikiPageView.tsx:481-487): резолв считается один раз, ответ не раздувается;
+    // [[A]] и [[A|подпись]] — разные тексты, значит разные записи. text — внутренность скобок
+    // как написана, вместе с «|подписью»: фронт сопоставляет по ней; своей разбора «|» ни здесь,
+    // ни на фронте нет
     // (WikiPage.LinkTarget). path — путь цели, если резолв гейта (WikiGate.ResolveLink —
     // единственные правила, WikiGate.cs:395) дошёл до Resolved, иначе null: «вбок» и «нет
     // такой» для показа одинаковы — мёртвая ссылка остаётся текстом. section (B3b) — ключ
@@ -359,7 +362,7 @@ public class WikiController : ControllerBase
             pages.Add((section, other, draft.Path));
         }
         var upChain = WikiSections.UpChain(sectionKey, ownerId, _spheres);
-        return [.. outbound.Select(link => WikiGate.ResolveLink(link.Text, sectionKey, upChain, pages)
+        return [.. outbound.DistinctBy(link => link.Text).Select(link => WikiGate.ResolveLink(link.Text, sectionKey, upChain, pages)
             is { Outcome: WikiGate.LinkOutcome.Resolved } res
             ? new WikiPageLinkDto(link.Text, res.Path, res.Section)
             : new WikiPageLinkDto(link.Text, null, null))];

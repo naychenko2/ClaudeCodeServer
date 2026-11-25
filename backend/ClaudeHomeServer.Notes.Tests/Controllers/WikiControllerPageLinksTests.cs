@@ -268,6 +268,40 @@ public class WikiControllerPageLinksTests : IDisposable
         link.Section.Should().Be(_key, "section — ключ раздела цели");
     }
 
+    // R-B3(2): links[] — по одной записи на уникальный ТЕКСТ ссылки, как linkIndex фронта
+    // (WikiPageView.tsx:481-487: Map по l.text, первое значение). Три одинаковые [[A]] —
+    // одна запись; резолв считается один раз. Мутация «снять DistinctBy» вернёт три записи —
+    // тест краснеет на ContainSingle.
+    [Fact]
+    public void PageLinks_ТриОдинаковыеСсылки_ОднаЗапись()
+    {
+        var neighbourKey = $"{_pageDir}/A.md";
+        var snapshot = new List<WikiGate.Draft> { new(neighbourKey, PageText("A", "Цель ссылки.")) };
+        var links = Controller().PageLinks(PageText("Знание", "См. [[A]], ещё [[A]] и снова [[A]]."),
+            _key, $"{_pageDir}/Знание.md", User, snapshot);
+        var link = links.Should().ContainSingle("дубли текста схлопываются: у фронта одна запись на текст").Subject;
+        link.Text.Should().Be("A");
+        link.Path.Should().Be(neighbourKey, "остаётся первое вхождение — резолв тот же");
+        link.Section.Should().Be(_key, "section — ключ раздела цели");
+    }
+
+    // Ключ дедупа — полный текст как написана: [[A]] и [[A|подпись]] — разные тексты, значит
+    // две записи (иначе фронт потерял бы сопоставление по подписи). Та же цель у обеих.
+    [Fact]
+    public void PageLinks_СсылкаИСПодписью_ДвеЗаписи()
+    {
+        var neighbourKey = $"{_pageDir}/A.md";
+        var snapshot = new List<WikiGate.Draft> { new(neighbourKey, PageText("A", "Цель ссылки.")) };
+        var links = Controller().PageLinks(PageText("Знание", "См. [[A]] и [[A|подпись]]."),
+            _key, $"{_pageDir}/Знание.md", User, snapshot);
+        links.Should().HaveCount(2, "тексты разные — дедуп их не схлопывает");
+        links[0].Text.Should().Be("A");
+        links[0].Path.Should().Be(neighbourKey);
+        links[1].Text.Should().Be("A|подпись");
+        links[1].Path.Should().Be(neighbourKey, "подпись не меняет цель: та же страница");
+        links[1].Section.Should().Be(_key);
+    }
+
     // ─── Помощники ────────────────────────────────────────────────────────────────
 
     private static string PageText(string title, string body) =>

@@ -1,0 +1,1352 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Home CLI — интерактивный прототип терминала</title>
+  <!-- featureId: 1c5a2169-4b83-40d9-8d82-cc6cd5e0675a; stepRef: design -->
+  <style>
+    :root {
+      color-scheme: dark;
+      --page-bg: #121512;
+      --page-text: #d9ded9;
+      --muted: #929c94;
+      --border: #353d36;
+      --panel: #1a1f1b;
+      --panel-active: #28332b;
+      --term-bg: #0f1410;
+      --term-text: #d8e1d9;
+      --term-muted: #89968c;
+      --accent: #a8c5b1;
+      --accent-strong: #d1e4d6;
+      --success: #a9cdb2;
+      --warning: #dec98f;
+      --error: #e8a099;
+      --focus: #c5dfcd;
+      --button-hover: #252c26;
+      --shadow: none;
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --page-bg: #f1f3ef;
+      --page-text: #252a25;
+      --muted: #606a61;
+      --border: #c8cec6;
+      --panel: #ffffff;
+      --panel-active: #e2e9e1;
+      --term-bg: #f8faf6;
+      --term-text: #202920;
+      --term-muted: #647065;
+      --accent: #356b4b;
+      --accent-strong: #234d35;
+      --success: #2e6846;
+      --warning: #765d19;
+      --error: #a13e37;
+      --focus: #2f6848;
+      --button-hover: #e9ede7;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-width: 280px;
+      background: var(--page-bg);
+      color: var(--page-text);
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    button, input, select { font: inherit; }
+    button { color: inherit; touch-action: manipulation; }
+    button:focus-visible, input:focus-visible, .terminal-scroll:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 3px;
+    }
+
+    .page {
+      width: min(1120px, 100%);
+      margin: 0 auto;
+      padding: 24px;
+    }
+
+    .page-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 20px;
+    }
+
+    h1 {
+      margin: 0 0 4px;
+      font-size: 20px;
+      line-height: 1.3;
+      font-weight: 650;
+    }
+
+    .subtitle { margin: 0; color: var(--muted); }
+    .header-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    .button {
+      min-height: 40px;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--panel);
+      cursor: pointer;
+    }
+    .button:hover { background: var(--button-hover); }
+    .button:disabled { opacity: .45; cursor: not-allowed; }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 236px;
+      gap: 20px;
+      align-items: start;
+    }
+
+    .terminal {
+      min-width: 0;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--term-bg);
+      color: var(--term-text);
+      box-shadow: var(--shadow);
+      font-family: "Cascadia Mono", "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    .terminal-title {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      min-height: 42px;
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border);
+      color: var(--term-muted);
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .terminal-title span { overflow: hidden; text-overflow: ellipsis; }
+
+    .terminal-scroll {
+      height: 528px; /* 24 строки по 21 px плюс вертикальные отступы */
+      padding: 12px 0;
+      overflow: auto;
+      overscroll-behavior: contain;
+      scrollbar-color: var(--border) transparent;
+    }
+
+    .terminal-width {
+      width: 80ch;
+      padding: 0 16px;
+    }
+
+    .terminal-output {
+      font-size: 14px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .line { min-height: 1.5em; }
+    .line.command { color: var(--accent-strong); }
+    .line.muted { color: var(--term-muted); }
+    .line.success { color: var(--success); }
+    .line.warning { color: var(--warning); }
+    .line.error { color: var(--error); }
+    .line.speaker { margin-top: .75em; color: var(--accent); font-weight: 700; }
+    .line.interrupt { color: var(--warning); font-weight: 700; }
+
+    .terminal-status-wrap { border-top: 1px solid var(--border); }
+    .terminal-status-wrap .terminal-width { width: auto; }
+
+    .terminal-status {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 44px;
+      padding-top: 8px;
+      padding-bottom: 8px;
+      color: var(--term-muted);
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .status-dot { flex: 0 0 auto; color: var(--accent); }
+    .status-text { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+    .terminal-status[data-kind="error"] .status-dot,
+    .terminal-status[data-kind="error"] .status-text { color: var(--error); }
+    .terminal-status[data-kind="success"] .status-dot,
+    .terminal-status[data-kind="success"] .status-text { color: var(--success); }
+    .terminal-status[data-kind="working"] .status-dot { color: var(--warning); }
+
+    .permission-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+    .permission-actions[hidden] { display: none; }
+    .permission-button {
+      min-height: 32px;
+      padding: 3px 8px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: transparent;
+      color: var(--term-text);
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 12px;
+    }
+    .permission-button:hover { background: var(--button-hover); }
+
+    .terminal-input-shell { position: relative; }
+
+    .command-suggestions {
+      position: absolute;
+      z-index: 3;
+      right: 16px;
+      bottom: calc(100% - 1px);
+      left: 16px;
+      max-height: 264px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+      scrollbar-color: var(--border) transparent;
+    }
+    .command-suggestions[hidden] { display: none; }
+
+    .suggestion-option {
+      display: grid;
+      grid-template-columns: 18ch minmax(0, 1fr);
+      gap: 12px;
+      align-items: center;
+      width: 100%;
+      min-height: 32px;
+      padding: 5px 10px;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      background: transparent;
+      color: var(--term-text);
+      text-align: left;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .suggestion-option:last-child { border-bottom: 0; }
+    .suggestion-option:hover,
+    .suggestion-option[aria-selected="true"] { background: var(--panel-active); }
+    .suggestion-usage { color: var(--accent-strong); white-space: nowrap; }
+    .suggestion-description {
+      overflow: hidden;
+      color: var(--term-muted);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .suggestion-option[aria-selected="true"] .suggestion-description { color: var(--term-text); }
+
+    .terminal-input {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-height: 50px;
+      padding-top: 8px;
+      padding-bottom: 10px;
+      border-top: 1px solid var(--border);
+      font-size: 14px;
+    }
+
+    .prompt { flex: 0 0 auto; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; color: var(--accent); font-weight: 700; }
+    .terminal-input input {
+      min-width: 0;
+      flex: 1;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--term-text);
+      font: inherit;
+    }
+    .terminal-input input::placeholder { color: var(--term-muted); opacity: .75; }
+    .terminal-input input:disabled { color: var(--term-muted); }
+
+    .send-button, .interrupt-button {
+      min-width: 40px;
+      min-height: 36px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: transparent;
+      color: var(--term-text);
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 12px;
+    }
+    .send-button { padding: 5px 10px; }
+    .interrupt-button { padding: 5px 8px; white-space: nowrap; }
+    .send-button:hover, .interrupt-button:hover { background: var(--button-hover); }
+    .send-button:disabled, .interrupt-button:disabled { opacity: .4; cursor: not-allowed; }
+
+    .terminal-hint {
+      padding-top: 0;
+      padding-bottom: 10px;
+      color: var(--term-muted);
+      font-size: 11px;
+    }
+
+    .sidebar { min-width: 0; }
+    .side-section { margin-bottom: 22px; }
+    .side-section h2 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
+    .side-section p { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+    .scenario-list { display: grid; gap: 6px; }
+
+    .scenario-button {
+      width: 100%;
+      min-height: 40px;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+    }
+    .scenario-button:hover { background: var(--button-hover); }
+    .scenario-button[aria-pressed="true"] { background: var(--panel-active); border-color: var(--accent); }
+
+    .command-list { display: flex; flex-wrap: wrap; gap: 6px; }
+    .command-button {
+      min-height: 36px;
+      padding: 6px 9px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: transparent;
+      color: var(--accent-strong);
+      cursor: pointer;
+      font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+      font-size: 12px;
+    }
+    .command-button:hover { background: var(--button-hover); }
+    .command-button:disabled { opacity: .4; cursor: not-allowed; }
+
+    .demo-note {
+      margin: 20px 0 0;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    @media (max-width: 900px) {
+      .workspace { grid-template-columns: 1fr; }
+      .sidebar { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+      .demo-note { grid-column: 1 / -1; margin-top: 0; }
+    }
+
+    @media (max-width: 560px) {
+      .page { padding: 16px 12px; }
+      .page-header { flex-direction: column; gap: 12px; }
+      .sidebar { grid-template-columns: 1fr; gap: 0; }
+      .terminal-title { font-size: 11px; }
+      .permission-actions { flex-wrap: wrap; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="page-header">
+      <div>
+        <h1>AI Home CLI — прототип терминала</h1>
+        <p class="subtitle">Построчный REPL: команды, живой ответ и понятные состояния отказа.</p>
+      </div>
+      <div class="header-actions">
+        <button class="button" id="themeButton" type="button" aria-pressed="false">Светлая тема</button>
+        <button class="button" id="resetButton" type="button">Сбросить</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <section class="terminal" aria-label="Интерактивная имитация терминала AI Home">
+        <div class="terminal-title">
+          <span id="terminalContext">aih · демонстрационный сеанс</span>
+          <span>80 × 24</span>
+        </div>
+        <div class="terminal-scroll" id="terminalScroll" tabindex="0" aria-label="История вывода терминала">
+          <div class="terminal-width terminal-output" id="output" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Вывод команд и сообщений чата"></div>
+        </div>
+        <div class="terminal-status-wrap">
+          <div class="terminal-width terminal-status" id="status" data-kind="ready" role="status" aria-live="polite">
+            <span class="status-dot" id="statusDot" aria-hidden="true">›</span>
+            <span class="status-text" id="statusText">Готов к вводу</span>
+            <div class="permission-actions" id="permissionActions" hidden>
+              <button class="permission-button" id="allowButton" type="button" title="Клик равен вводу y">y — разрешить</button>
+              <button class="permission-button" id="denyButton" type="button" title="Клик равен вводу n или Enter">n — отклонить</button>
+            </div>
+          </div>
+          <div class="terminal-input-shell">
+            <div class="command-suggestions" id="commandSuggestions" role="listbox" aria-label="Подсказки команд" hidden></div>
+            <form class="terminal-width terminal-input" id="inputForm">
+              <label class="prompt" id="promptLabel" for="terminalInput">aih ›</label>
+              <input id="terminalInput" name="command" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="команда или сообщение" role="combobox" aria-autocomplete="list" aria-controls="commandSuggestions" aria-expanded="false" aria-describedby="terminalHint">
+              <button class="interrupt-button" id="interruptButton" type="button" title="Во время хода — прервать; в покое — очистить ввод; повторно — выйти">Ctrl+C</button>
+              <button class="send-button" id="sendButton" type="submit">Enter</button>
+            </form>
+          </div>
+          <div class="terminal-width terminal-hint" id="terminalHint">Enter — отправить · Ctrl+C — прервать ход / очистить ввод · /help — все команды</div>
+        </div>
+      </section>
+
+      <aside class="sidebar" aria-label="Управление прототипом">
+        <section class="side-section">
+          <h2>Сценарий</h2>
+          <div class="scenario-list" id="scenarioList">
+            <button class="scenario-button" type="button" data-scenario="main" aria-pressed="true">Живой чат</button>
+            <button class="scenario-button" type="button" data-scenario="login" aria-pressed="false">Первый запуск</button>
+            <button class="scenario-button" type="button" data-scenario="empty" aria-pressed="false">Пустые данные</button>
+            <button class="scenario-button" type="button" data-scenario="offline" aria-pressed="false">Нет связи</button>
+            <button class="scenario-button" type="button" data-scenario="expired" aria-pressed="false">Токен истёк</button>
+          </div>
+          <p>Кнопки только засевают демо-состояние. Дальше работают обычный ввод и клики по командам.</p>
+        </section>
+
+        <section class="side-section">
+          <h2>Команды</h2>
+          <div class="command-list" id="commandList"></div>
+          <p>В чате напишите обычную строку. Первый ход покажет инструмент и запрос разрешения.</p>
+        </section>
+
+        <p class="demo-note">Данные и ответы демонстрационные. Прототип не обращается к серверу, не сохраняет введённый пароль и не требует сети.</p>
+      </aside>
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      'use strict';
+
+      const output = document.getElementById('output');
+      const scroll = document.getElementById('terminalScroll');
+      const form = document.getElementById('inputForm');
+      const input = document.getElementById('terminalInput');
+      const promptLabel = document.getElementById('promptLabel');
+      const sendButton = document.getElementById('sendButton');
+      const interruptButton = document.getElementById('interruptButton');
+      const status = document.getElementById('status');
+      const statusDot = document.getElementById('statusDot');
+      const statusText = document.getElementById('statusText');
+      const permissionActions = document.getElementById('permissionActions');
+      const terminalContext = document.getElementById('terminalContext');
+      const terminalHint = document.getElementById('terminalHint');
+      const suggestions = document.getElementById('commandSuggestions');
+      const commandList = document.getElementById('commandList');
+      const scenarioButtons = [...document.querySelectorAll('[data-scenario]')];
+      let commandButtons = [];
+
+      const DEFAULT_SERVER = 'http://localhost:5000';
+      const PERSONAS = [
+        { id: 'mayya', name: 'Майя', role: 'UI/UX-дизайнер', scope: 'проект' },
+        { id: 'timur', name: 'Тимур', role: 'Backend-разработчик', scope: 'проект' },
+        { id: 'sofya', name: 'Софья', role: 'Оркестратор и аналитик', scope: 'проект' },
+        { id: 'alisa', name: 'Алиса', role: 'Личный помощник', scope: 'глобальная' }
+      ];
+
+      // Единый реестр: подсказки, справка, кнопки и выполнение берут одни и те же записи.
+      const COMMANDS = [
+        { name: '/projects', usage: '/projects', description: 'список проектов', examples: ['/projects'], run: () => withServer(listProjects) },
+        { name: '/use', usage: '/use <n|id>', description: 'выбрать проект (0 — чаты без проекта)', acceptsArgument: true, examples: ['/use 1', '/use 0'], run: useProject },
+        { name: '/chats', usage: '/chats', description: 'список чатов проекта', examples: ['/chats'], run: () => withServer(listChats) },
+        { name: '/open', usage: '/open <n|id>', description: 'открыть чат по номеру или id', acceptsArgument: true, examples: ['/open 1'], run: argument => withServer(() => openByArgument(argument)) },
+        { name: '/new', usage: '/new [название]', description: 'создать новый чат', acceptsArgument: true, examples: ['/new'], run: argument => withServer(() => newChat(argument)) },
+        { name: '/personas', usage: '/personas', description: 'список персон', examples: ['/personas'], run: () => withServer(listPersonas) },
+        { name: '/talk', usage: '/talk <n|id>', description: 'открыть чат с персоной', acceptsArgument: true, examples: ['/talk 1'], run: argument => withServer(() => talkTo(argument)) },
+        { name: '/history', usage: '/history [N]', description: 'показать последние сообщения', acceptsArgument: true, examples: ['/history 8'], run: showHistory },
+        { name: '/stop', usage: '/stop', description: 'прервать идущий ход', examples: ['/stop'], run: () => {
+          if (state.busy) handleSigint();
+          else print('Активного хода нет.', 'muted');
+        } },
+        { name: '/quit', usage: '/quit', description: 'выйти', examples: ['/quit'], run: () => quitSession('Выход по /quit. Соединение закрыто.') },
+        { name: '/help', usage: '/help', description: 'показать справку по командам', examples: ['/help'], run: () => {
+          showHelp();
+          setStatus('ready', 'Справка · /quit не прерывает серверный ход');
+        } }
+      ];
+
+      const DEFAULT_HINT = 'Enter — отправить · Ctrl+C — прервать ход / очистить ввод · /help — все команды';
+      const SUGGESTION_HINT = 'Tab — дописать · Enter — выполнить · Esc — скрыть · ↑↓ — выбрать';
+      let suggestionItems = [];
+      let suggestionIndex = 0;
+      let suggestionPrefix = null;
+      let suggestionsDismissed = false;
+
+      let runVersion = 0;
+      const pendingTimers = new Set();
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      let db;
+      let state;
+
+      function freshData() {
+        return {
+          projects: [
+            { id: 'ai-home', name: 'AI Home', kind: 'серверный' },
+            { id: 'home-infra', name: 'Домашняя инфраструктура', kind: 'локальный' }
+          ],
+          chats: {
+            'ai-home': [
+              {
+                id: 'cli-design', name: 'Макет терминального клиента', persona: 'Майя', updated: '10:42',
+                messages: [
+                  { role: 'user', text: 'Нужно проверить путь: проект → чат → персона.' },
+                  { role: 'assistant', persona: 'Майя', text: 'Собрала сценарий как построчный REPL: команды остаются в истории, а живой статус не сдвигает текст.' }
+                ]
+              },
+              {
+                id: 'signalr-reconnect', name: 'Разбор SignalR reconnect', persona: 'Тимур', updated: 'вчера',
+                messages: [
+                  { role: 'user', text: 'Что делаем после восстановления связи?' },
+                  { role: 'assistant', persona: 'Тимур', text: 'Повторяем JoinSession, затем перечитываем историю. Пропущенный поток не склеиваем молча.' }
+                ]
+              },
+              { id: 'release-notes', name: 'Что нового в ноябрьской волне', persona: 'Софья', updated: 'пн', messages: [] }
+            ],
+            'home-infra': [
+              { id: 'gpu-queue', name: 'Очередь GPU и локальные модели', persona: 'Тимур', updated: 'ср', messages: [] }
+            ],
+            personal: [
+              { id: 'week-plan', name: 'Планы на неделю', persona: 'Алиса', updated: '09:18', messages: [] }
+            ]
+          }
+        };
+      }
+
+      function initialState(scenario) {
+        return {
+          scenario,
+          auth: false,
+          loginStep: null,
+          loginDraft: { server: DEFAULT_SERVER, username: 'andrey' },
+          currentProject: null,
+          currentChat: null,
+          busy: false,
+          permission: false,
+          permissionResolve: null,
+          permissionShown: false,
+          interrupting: false,
+          lastSigintAt: 0,
+          quitted: false,
+          offline: false,
+          streamElement: null,
+          streamText: '',
+          streamSaved: false
+        };
+      }
+
+      function sleep(ms) {
+        return new Promise(resolve => {
+          const record = { id: null, resolve };
+          record.id = setTimeout(() => {
+            pendingTimers.delete(record);
+            resolve();
+          }, ms);
+          pendingTimers.add(record);
+        });
+      }
+
+      function cancelAsync() {
+        runVersion += 1;
+        for (const record of pendingTimers) {
+          clearTimeout(record.id);
+          record.resolve();
+        }
+        pendingTimers.clear();
+        if (state?.permissionResolve) state.permissionResolve(false);
+        if (state) state.permissionResolve = null;
+      }
+
+      function nearBottom() {
+        return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 44;
+      }
+
+      function scrollToBottom() {
+        scroll.scrollTop = scroll.scrollHeight;
+      }
+
+      function print(text = '', className = '', forceScroll = false) {
+        const stick = nearBottom();
+        const line = document.createElement('div');
+        line.className = `line ${className}`.trim();
+        line.textContent = text || ' ';
+        output.appendChild(line);
+        if (stick || forceScroll) scrollToBottom();
+        return line;
+      }
+
+      function printMessage(message) {
+        const speaker = message.role === 'user' ? 'Вы' : (message.persona || state.currentChat?.persona || 'Ассистент');
+        print(speaker, 'speaker');
+        print(message.text + (message.interrupted ? '\n[ответ прерван]' : ''));
+      }
+
+      function setStatus(kind, text) {
+        status.dataset.kind = kind;
+        statusDot.textContent = kind === 'working' ? '●' : kind === 'success' ? '✓' : kind === 'error' ? '!' : '›';
+        statusText.textContent = text;
+      }
+
+      function currentProjectName() {
+        if (!state.currentProject) return 'Личное · без проекта';
+        return db.projects.find(project => project.id === state.currentProject)?.name || 'Личное · без проекта';
+      }
+
+      function updateUI() {
+        input.disabled = state.quitted;
+        input.readOnly = false;
+        sendButton.disabled = state.quitted;
+        interruptButton.disabled = state.quitted;
+        permissionActions.hidden = !state.permission;
+        commandButtons.forEach(button => {
+          button.disabled = state.quitted || !state.auth || state.busy;
+        });
+
+        if (state.permission) {
+          promptLabel.textContent = 'y/N ›';
+          input.placeholder = 'y — один раз, n или Enter — отклонить';
+        } else if (state.loginStep === 'server') {
+          promptLabel.textContent = 'Сервер ›';
+          input.placeholder = DEFAULT_SERVER;
+        } else if (state.loginStep === 'username') {
+          promptLabel.textContent = 'Логин ›';
+          input.placeholder = 'andrey';
+        } else if (state.loginStep === 'password') {
+          promptLabel.textContent = 'Пароль ›';
+          input.placeholder = 'ввод скрыт, пароль не сохраняется';
+        } else if (state.currentChat) {
+          promptLabel.textContent = `${state.currentChat.persona} ›`;
+          input.placeholder = 'сообщение или /команда';
+        } else {
+          promptLabel.textContent = 'aih ›';
+          input.placeholder = '/help или /projects';
+        }
+
+        input.type = state.loginStep === 'password' ? 'password' : 'text';
+        input.setAttribute('autocomplete', state.loginStep === 'password' ? 'current-password' : 'off');
+
+        if (state.quitted) {
+          terminalContext.textContent = 'aih · сеанс завершён';
+        } else if (state.currentChat) {
+          terminalContext.textContent = `andrey · ${currentProjectName()} / ${state.currentChat.name}`;
+        } else if (state.auth) {
+          terminalContext.textContent = `andrey · ${currentProjectName()}`;
+        } else {
+          terminalContext.textContent = 'aih · вход';
+        }
+        updateSuggestions();
+      }
+
+      function focusInput() {
+        if (!state.quitted && !input.readOnly) input.focus();
+      }
+
+      function clearStream() {
+        state.streamElement = null;
+        state.streamText = '';
+        state.streamSaved = false;
+      }
+
+      function resetScenario(scenario) {
+        cancelAsync();
+        db = freshData();
+        state = initialState(scenario);
+        output.innerHTML = '';
+        input.value = '';
+        suggestionsDismissed = false;
+        suggestionPrefix = null;
+        scenarioButtons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.scenario === scenario)));
+
+        print('AI Home CLI · интерактивный прототип MVP', 'muted', true);
+        print('');
+
+        if (scenario === 'main') {
+          state.auth = true;
+          state.currentProject = 'ai-home';
+          print('$ aih', 'command');
+          print('Вход: andrey · http://localhost:5000', 'success');
+          print('Соединение с сервером установлено.', 'muted');
+          openChat(db.chats['ai-home'][0]);
+          print('Напишите сообщение: первый ход покажет поток, инструмент и разрешение.', 'muted');
+        } else if (scenario === 'login') {
+          print('$ aih', 'command');
+          print('Первый запуск: адрес сервера и учётные данные ещё не заданы.');
+          startLogin();
+        } else if (scenario === 'empty') {
+          db.projects = [];
+          db.chats.personal = [];
+          state.auth = true;
+          print('$ aih', 'command');
+          print('Вход: andrey · http://localhost:5000', 'success');
+          print('$ /projects', 'command');
+          listProjects();
+        } else if (scenario === 'offline') {
+          state.auth = true;
+          state.offline = true;
+          print('$ aih', 'command');
+          print('Вход: andrey · http://localhost:5000', 'success');
+          print('$ /projects', 'command');
+          print('! Нет связи с сервером http://localhost:5000.', 'error');
+          print('Проверьте адрес и сеть. Локальные /help, /history и /quit доступны.', 'muted');
+          print('Любая серверная команда повторит подключение.', 'muted');
+          setStatus('error', 'Нет связи · повторите /projects');
+          updateUI();
+        } else if (scenario === 'expired') {
+          state.auth = true;
+          state.currentProject = 'ai-home';
+          print('$ aih', 'command');
+          print('Вход: andrey · http://localhost:5000', 'success');
+          print('$ /chats', 'command');
+          print('Ошибка 401: токен истёк или был отозван.', 'error');
+          print('Локальный credentials.json удалён. Пароль сервер не запрашивает автоматически.', 'muted');
+          startLogin(true);
+        }
+        updateUI();
+      }
+
+      function startLogin(isRetry = false) {
+        state.auth = false;
+        state.loginStep = 'server';
+        state.loginDraft = { server: DEFAULT_SERVER, username: 'andrey' };
+        if (!isRetry) print('Войдите в AI Home. Пароль будет использован один раз и не сохранится.', 'muted');
+        print('Шаг 1 из 3. Enter оставляет адрес по умолчанию.', 'muted');
+        setStatus('ready', 'Адрес сервера · Enter = http://localhost:5000');
+        updateUI();
+      }
+
+      function handleLogin(raw) {
+        const value = raw.trim();
+        if (state.loginStep === 'server') {
+          const server = value || DEFAULT_SERVER;
+          if (!/^https?:\/\//i.test(server)) {
+            print('Адрес должен начинаться с http:// или https://.', 'error');
+            setStatus('error', 'Проверьте адрес сервера');
+            return;
+          }
+          state.loginDraft.server = server.replace(/\/+$/, '');
+          print(`Сервер: ${state.loginDraft.server}`, 'command');
+          state.loginStep = 'username';
+          print('Шаг 2 из 3. Enter оставляет логин andrey.', 'muted');
+          setStatus('ready', 'Логин · Enter = andrey');
+        } else if (state.loginStep === 'username') {
+          state.loginDraft.username = value || 'andrey';
+          print(`Логин: ${state.loginDraft.username}`, 'command');
+          state.loginStep = 'password';
+          print('Шаг 3 из 3. Введите любой непустой демо-пароль.', 'muted');
+          setStatus('ready', 'Пароль · ввод скрыт и не сохраняется');
+        } else if (state.loginStep === 'password') {
+          if (!raw) {
+            print('Пароль не может быть пустым.', 'error');
+            setStatus('error', 'Введите пароль');
+            return;
+          }
+          print('Пароль: ••••••••', 'command');
+          state.loginStep = null;
+          state.busy = true;
+          setStatus('working', 'Проверяю учётные данные…');
+          updateUI();
+          const version = runVersion;
+          sleep(500).then(() => {
+            if (version !== runVersion) return;
+            state.busy = false;
+            state.auth = true;
+            print(`✓ Вход выполнен: ${state.loginDraft.username} · ${state.loginDraft.server}`, 'success');
+            print('Токен: ~/.config/aih/credentials.json · права 0600. Пароль не сохранён.', 'muted');
+            print('Дальше: /projects — список проектов; /use 0 — чаты без проекта.');
+            setStatus('success', 'Вход выполнен · выберите проект: /projects');
+            updateUI();
+            focusInput();
+          });
+        }
+        updateUI();
+      }
+
+      function listProjects() {
+        if (!db.projects.length) {
+          print('Проектов пока нет.', 'warning');
+          print('Личное пространство доступно без проекта: /use 0.', 'muted');
+          setStatus('ready', 'Проектов нет · доступны личные чаты: /use 0');
+          updateUI();
+          return;
+        }
+        print('Проекты:');
+        db.projects.forEach((project, index) => {
+          const count = db.chats[project.id]?.length || 0;
+          print(`  ${index + 1}  ${project.name} · ${count} чат(ов) · ${project.kind}`);
+        });
+        print(`  0  Личное · чаты без проекта · ${db.chats.personal.length} чат(ов)`);
+        print('Выбор: /use 1 · личные чаты: /use 0', 'muted');
+        setStatus('ready', `${db.projects.length + 1} варианта · /use <номер>`);
+        updateUI();
+      }
+
+      function useProject(argument) {
+        if (!argument) {
+          print('Использование: /use <номер|id>. Список: /projects.', 'warning');
+          return;
+        }
+        let projectId = null;
+        if (argument === '0' || argument === 'personal') {
+          projectId = null;
+        } else {
+          const index = Number(argument) - 1;
+          const project = Number.isInteger(index) && index >= 0 ? db.projects[index] : db.projects.find(item => item.id === argument);
+          if (!project) {
+            print('Проект не найден. Откройте список: /projects.', 'error');
+            return;
+          }
+          projectId = project.id;
+        }
+        state.currentProject = projectId;
+        state.currentChat = null;
+        clearStream();
+        if (projectId) print(`Проект выбран: ${currentProjectName()}.`, 'success');
+        else print('Контекст выбран: Личное — чаты без проекта.', 'success');
+        print('Дальше: /chats — список; /new [название] — новый чат.', 'muted');
+        setStatus('success', `${currentProjectName()} · /chats`);
+        updateUI();
+      }
+
+      function chatsForContext() {
+        return db.chats[state.currentProject || 'personal'];
+      }
+
+      function listChats() {
+        const chats = chatsForContext();
+        print(`Чаты · ${currentProjectName()}:`);
+        if (!chats.length) {
+          print('Чатов пока нет.', 'warning');
+          print('Создайте первый: /new [название].', 'muted');
+          setStatus('ready', 'Чатов нет · /new');
+          updateUI();
+          return;
+        }
+        chats.forEach((chat, index) => {
+          print(`  ${index + 1}  ${chat.name} · ${chat.persona} · ${chat.updated}`);
+        });
+        print('Открыть: /open 1 · создать: /new · персона: /personas', 'muted');
+        setStatus('ready', `${chats.length} чат(ов) · /open <номер>`);
+        updateUI();
+      }
+
+      function openChat(chat) {
+        state.currentChat = chat;
+        clearStream();
+        print(`── ${currentProjectName()} / ${chat.name}`, 'muted');
+        print(`Персона: ${chat.persona}`, 'muted');
+        if (!chat.messages.length) {
+          print('История пуста. Здесь пока ничего не было.', 'warning');
+          print('Напишите первое сообщение — оно начнёт ход.', 'muted');
+        } else {
+          chat.messages.slice(-4).forEach(printMessage);
+        }
+        setStatus('ready', `Чат открыт · ${chat.persona} · /history`);
+        updateUI();
+      }
+
+      function openByArgument(argument) {
+        if (!argument) {
+          print('Использование: /open <номер|id>. Список: /chats.', 'warning');
+          return;
+        }
+        const chats = chatsForContext();
+        const index = Number(argument) - 1;
+        const chat = Number.isInteger(index) && index >= 0 ? chats[index] : chats.find(item => item.id === argument);
+        if (!chat) {
+          print('Чат не найден. Откройте список: /chats.', 'error');
+          return;
+        }
+        openChat(chat);
+      }
+
+      function newChat(name) {
+        const chatName = name || 'Новый чат';
+        const persona = state.currentProject ? 'Софья' : 'Алиса';
+        const chat = {
+          id: `chat-${Date.now()}`,
+          name: chatName,
+          persona,
+          updated: 'сейчас',
+          messages: []
+        };
+        chatsForContext().unshift(chat);
+        print(`✓ Чат создан: ${chatName} · ${persona}`, 'success');
+        openChat(chat);
+      }
+
+      function listPersonas() {
+        print(`Персоны · ${currentProjectName()}:`);
+        PERSONAS.forEach((persona, index) => {
+          print(`  ${index + 1}  ${persona.name} · ${persona.role} · ${persona.scope}`);
+        });
+        print('Новый чат с персоной: /talk 1', 'muted');
+        setStatus('ready', `${PERSONAS.length} персоны · /talk <номер>`);
+        updateUI();
+      }
+
+      function talkTo(argument) {
+        if (!argument) {
+          print('Использование: /talk <номер|id>. Список: /personas.', 'warning');
+          return;
+        }
+        const index = Number(argument) - 1;
+        const persona = Number.isInteger(index) && index >= 0 ? PERSONAS[index] : PERSONAS.find(item => item.id === argument);
+        if (!persona) {
+          print('Персона не найдена. Откройте список: /personas.', 'error');
+          return;
+        }
+        const chat = {
+          id: `persona-${persona.id}-${Date.now()}`,
+          name: `Чат с ${persona.name}`,
+          persona: persona.name,
+          updated: 'сейчас',
+          messages: []
+        };
+        chatsForContext().unshift(chat);
+        print(`✓ Новый чат: ${persona.name} · ${persona.role}`, 'success');
+        openChat(chat);
+      }
+
+      function showHistory(argument) {
+        if (!state.currentChat) {
+          print('Сначала откройте чат: /chats → /open 1 или создайте: /new.', 'warning');
+          return;
+        }
+        const count = argument ? Math.max(1, Math.min(50, Number(argument) || 8)) : 8;
+        const messages = state.currentChat.messages;
+        if (!messages.length) {
+          print('История пуста. Здесь пока ничего не было.', 'warning');
+          return;
+        }
+        print(`История: последние ${Math.min(count, messages.length)} из ${messages.length}.`, 'muted');
+        messages.slice(-count).forEach(printMessage);
+        setStatus('ready', `История · ${messages.length} сообщений`);
+      }
+
+      function showHelp() {
+        print('Команды:');
+        COMMANDS.forEach(command => {
+          print(`  ${command.usage.padEnd(20)} ${command.description}`);
+        });
+        print('Ctrl+C: во время хода — Interrupt; повторно — выход.', 'muted');
+        print('В покое: первый Ctrl+C очищает ввод, второй подряд — выход.', 'muted');
+      }
+
+      function withServer(action) {
+        if (!state.auth) {
+          print('Сначала войдите в AI Home.', 'warning');
+          return;
+        }
+        if (!state.offline) {
+          action();
+          return;
+        }
+        state.busy = true;
+        print('Повторяю соединение…', 'muted');
+        setStatus('working', 'Восстанавливаю связь с сервером…');
+        updateUI();
+        const version = runVersion;
+        sleep(550).then(() => {
+          if (version !== runVersion) return;
+          state.offline = false;
+          state.busy = false;
+          print('✓ Связь восстановлена. Команда выполнена.', 'success');
+          action();
+          updateUI();
+          focusInput();
+        });
+      }
+
+      function chunkText(text, size = 30) {
+        const chunks = [];
+        for (let index = 0; index < text.length; index += size) chunks.push(text.slice(index, index + size));
+        return chunks;
+      }
+
+      async function appendStream(text, version) {
+        for (const chunk of chunkText(text)) {
+          await sleep(reducedMotion ? 0 : 85);
+          if (version !== runVersion) return false;
+          const stick = nearBottom();
+          state.streamElement.textContent += chunk;
+          state.streamText += chunk;
+          if (stick) scrollToBottom();
+        }
+        return true;
+      }
+
+      function waitForPermission() {
+        return new Promise(resolve => {
+          state.permissionResolve = resolve;
+        });
+      }
+
+      function answerPermission(allowed) {
+        if (!state.permission) return;
+        state.permission = false;
+        const resolve = state.permissionResolve;
+        state.permissionResolve = null;
+        print(allowed ? 'y' : 'n', 'command');
+        print(allowed ? 'Разрешено один раз: Bash · git status --short.' : 'Разрешение отклонено. Продолжаю без Bash.', allowed ? 'success' : 'warning');
+        setStatus(allowed ? 'working' : 'ready', allowed ? 'Инструмент: Bash · git status --short' : 'Разрешение отклонено · ответ продолжается');
+        updateUI();
+        focusInput();
+        if (resolve) resolve(allowed);
+      }
+
+      async function startTurn(text) {
+        if (!state.currentChat) {
+          print('Сначала выберите чат: /chats → /open 1 или создайте: /new.', 'warning');
+          return;
+        }
+        const userMessage = { role: 'user', text };
+        state.currentChat.messages.push(userMessage);
+        printMessage(userMessage);
+        state.busy = true;
+        state.interrupting = false;
+        clearStream();
+        const version = runVersion;
+        const persona = state.currentChat.persona;
+        setStatus('working', 'Запускаю ход · Ctrl+C — прервать');
+        updateUI();
+
+        await sleep(350);
+        if (version !== runVersion) return;
+        setStatus('working', 'Инструмент: Read · docs/design/guidelines.md · Ctrl+C — прервать');
+        print(persona, 'speaker');
+        state.streamElement = print('');
+        const firstPart = persona === 'Майя'
+          ? 'Сначала сверю путь пользователя и уже существующие правила. '
+          : 'Сначала проверю контекст и текущее состояние. ';
+        if (!await appendStream(firstPart, version)) return;
+
+        if (!state.permissionShown) {
+          state.permissionShown = true;
+          state.permission = true;
+          print('? Разрешение: Bash «git status --short» · y — один раз, n или Enter — отклонить.', 'warning');
+          setStatus('working', 'Жду разрешения · Enter = отклонить · Ctrl+C = прервать ход');
+          updateUI();
+          focusInput();
+          await waitForPermission();
+          if (version !== runVersion) return;
+        }
+
+        setStatus('working', 'Ответ печатается · инструменты и итог остаются в этой строке');
+        const secondPart = persona === 'Майя'
+          ? '\n\nПредлагаю оставить основной текст в потоке, а служебные события — в одной строке статуса. Пустой чат начинается с понятного следующего действия, а прерванный ответ не исчезает из истории.'
+          : '\n\nГотово: ответ идёт живым потоком, служебные события не разрывают его на отдельные карточки. После обрыва связи клиент сверит историю с сервером.';
+        if (!await appendStream(secondPart, version)) return;
+
+        state.currentChat.messages.push({ role: 'assistant', persona, text: state.streamText });
+        state.busy = false;
+        state.permission = false;
+        clearStream();
+        setStatus('success', 'Готово · 6,4 с · ответ завершён');
+        updateUI();
+        focusInput();
+      }
+
+      function savePartialStream() {
+        if (!state.streamElement || state.streamSaved || !state.streamText) return;
+        state.currentChat?.messages.push({
+          role: 'assistant',
+          persona: state.currentChat?.persona,
+          text: state.streamText,
+          interrupted: true
+        });
+        state.streamSaved = true;
+      }
+
+      function handleSigint() {
+        if (state.quitted) return;
+        print('^C', 'interrupt');
+        if (state.busy) {
+          if (state.interrupting) {
+            quitSession('Второй Ctrl+C: локальный клиент закрыт без повторного Interrupt.');
+            return;
+          }
+          state.interrupting = true;
+          state.permission = false;
+          savePartialStream();
+          setStatus('working', 'Отправляю Interrupt · остановка ещё не подтверждена');
+          cancelAsync();
+          updateUI();
+          const version = runVersion;
+          sleep(500).then(() => {
+            if (version !== runVersion) return;
+            state.busy = false;
+            state.interrupting = false;
+            print('Ход прерван. Напечатанная часть ответа сохранена выше.', 'warning');
+            clearStream();
+            setStatus('ready', 'Ход прерван пользователем');
+            updateUI();
+            focusInput();
+          });
+          return;
+        }
+
+        const now = Date.now();
+        if (now - state.lastSigintAt < 2000) {
+          quitSession('Второй Ctrl+C: выход из локального клиента.');
+          return;
+        }
+        state.lastSigintAt = now;
+        input.value = '';
+        setStatus('ready', 'Ввод очищен · повторный Ctrl+C — выход');
+        updateUI();
+        focusInput();
+      }
+
+      function quitSession(reason) {
+        if (state.quitted) return;
+        cancelAsync();
+        state.quitted = true;
+        state.busy = false;
+        state.permission = false;
+        print(reason || 'Локальный клиент закрыт.', 'muted');
+        print('Если серверный ход ещё шёл, он продолжится. Вернуться: aih → /open.', 'warning');
+        clearStream();
+        setStatus('ready', 'Сеанс завершён · «Сбросить» или сценарий — запустить заново');
+        updateUI();
+      }
+
+      function hideSuggestions() {
+        suggestions.hidden = true;
+        suggestionItems = [];
+        suggestionIndex = 0;
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
+        terminalHint.textContent = DEFAULT_HINT;
+      }
+
+      function selectSuggestion(index) {
+        if (!suggestionItems.length) return;
+        suggestionIndex = (index + suggestionItems.length) % suggestionItems.length;
+        const options = [...suggestions.querySelectorAll('[role="option"]')];
+        options.forEach((option, optionIndex) => {
+          option.setAttribute('aria-selected', String(optionIndex === suggestionIndex));
+        });
+        const selected = options[suggestionIndex];
+        input.setAttribute('aria-activedescendant', selected.id);
+        selected.scrollIntoView({ block: 'nearest' });
+      }
+
+      function updateSuggestions() {
+        const value = input.value;
+        const canSuggest = !suggestionsDismissed && !state.loginStep && !state.permission && !state.quitted
+          && value.startsWith('/') && !/\s/.test(value);
+        if (!canSuggest) {
+          suggestionPrefix = null;
+          hideSuggestions();
+          return;
+        }
+
+        const prefix = value.toLowerCase();
+        if (prefix !== suggestionPrefix) suggestionIndex = 0;
+        suggestionPrefix = prefix;
+        suggestionItems = COMMANDS.filter(command => command.name.startsWith(prefix));
+        if (!suggestionItems.length) {
+          hideSuggestions();
+          return;
+        }
+
+        suggestionIndex = Math.min(suggestionIndex, suggestionItems.length - 1);
+        suggestions.replaceChildren();
+        suggestionItems.forEach((command, index) => {
+          const option = document.createElement('button');
+          option.type = 'button';
+          option.tabIndex = -1;
+          option.className = 'suggestion-option';
+          option.id = `suggestion-${command.name.slice(1)}`;
+          option.dataset.commandName = command.name;
+          option.setAttribute('role', 'option');
+          option.setAttribute('aria-selected', 'false');
+          option.setAttribute('aria-label', `${command.usage} — ${command.description}`);
+
+          const usage = document.createElement('span');
+          usage.className = 'suggestion-usage';
+          usage.textContent = command.usage;
+          const description = document.createElement('span');
+          description.className = 'suggestion-description';
+          description.textContent = command.description;
+          option.append(usage, description);
+
+          option.addEventListener('mousedown', event => event.preventDefault());
+          option.addEventListener('click', () => {
+            suggestionIndex = index;
+            completeSelectedSuggestion();
+          });
+          suggestions.appendChild(option);
+        });
+
+        suggestions.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+        terminalHint.textContent = SUGGESTION_HINT;
+        selectSuggestion(suggestionIndex);
+      }
+
+      function selectedSuggestion() {
+        return suggestions.hidden ? null : suggestionItems[suggestionIndex] || null;
+      }
+
+      function completeSelectedSuggestion() {
+        const command = selectedSuggestion();
+        if (!command) return;
+        input.value = command.name + (command.acceptsArgument ? ' ' : '');
+        suggestionsDismissed = false;
+        suggestionPrefix = null;
+        updateSuggestions();
+        input.setSelectionRange(input.value.length, input.value.length);
+        focusInput();
+      }
+
+      function renderCommandButtons() {
+        const buttons = COMMANDS.flatMap(command => command.examples.map(example => {
+          const button = document.createElement('button');
+          button.className = 'command-button';
+          button.type = 'button';
+          button.dataset.command = example;
+          button.textContent = example;
+          button.addEventListener('click', () => {
+            if (button.disabled) return;
+            execute(example);
+            focusInput();
+          });
+          return button;
+        }));
+        commandList.replaceChildren(...buttons);
+        commandButtons = buttons;
+      }
+
+      function execute(raw) {
+        const text = raw.trim();
+        if (!text && state.loginStep !== 'server' && state.loginStep !== 'username') return;
+        if (state.quitted) return;
+        if (state.permission) {
+          if (text.toLowerCase() === 'y') answerPermission(true);
+          else if (text.toLowerCase() === 'n') answerPermission(false);
+          else {
+            print('Ответьте y или n. Enter без текста тоже отклоняет запрос.', 'warning');
+            setStatus('working', 'Нужен ответ: y / n / Enter');
+          }
+          return;
+        }
+        if (state.loginStep) {
+          handleLogin(raw);
+          return;
+        }
+        if (state.busy) {
+          if (text === '/stop') {
+            print('$ /stop', 'command');
+            handleSigint();
+          } else if (text === '/quit') {
+            print('$ /quit', 'command');
+            quitSession('Выход по /quit. Соединение закрыто.');
+          } else {
+            print('Ход ещё идёт. Доступны /stop, /quit и Ctrl+C.', 'warning');
+          }
+          return;
+        }
+
+        if (!text.startsWith('/')) {
+          withServer(() => startTurn(text));
+          return;
+        }
+
+        print(`$ ${text}`, 'command');
+        const [command, ...args] = text.split(/\s+/);
+        const argument = args.join(' ');
+        const registryEntry = COMMANDS.find(item => item.name === command);
+
+        if (registryEntry) registryEntry.run(argument);
+        else print(`Неизвестная команда: ${command}. Введите /help.`, 'warning');
+        updateUI();
+      }
+
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (state.quitted || input.readOnly) return;
+        const raw = input.value;
+        if (state.permission && !raw.trim()) {
+          input.value = '';
+          answerPermission(false);
+          return;
+        }
+        if (!raw.trim() && state.loginStep !== 'server' && state.loginStep !== 'username') return;
+        const command = selectedSuggestion()?.name || raw;
+        input.value = '';
+        suggestionsDismissed = false;
+        hideSuggestions();
+        execute(command);
+        if (!state.busy) focusInput();
+      });
+
+      interruptButton.addEventListener('click', handleSigint);
+      document.getElementById('allowButton').addEventListener('click', () => answerPermission(true));
+      document.getElementById('denyButton').addEventListener('click', () => answerPermission(false));
+
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && !suggestions.hidden) {
+          event.preventDefault();
+          suggestionsDismissed = true;
+          suggestionPrefix = null;
+          hideSuggestions();
+          return;
+        }
+        if (suggestions.hidden) return;
+        if (event.key === 'Tab') {
+          event.preventDefault();
+          completeSelectedSuggestion();
+        } else if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          selectSuggestion(suggestionIndex + 1);
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          selectSuggestion(suggestionIndex - 1);
+        }
+      });
+
+      scenarioButtons.forEach(button => {
+        button.addEventListener('click', () => {
+          resetScenario(button.dataset.scenario);
+          focusInput();
+        });
+      });
+
+      document.getElementById('resetButton').addEventListener('click', () => {
+        resetScenario(state.scenario);
+        focusInput();
+      });
+
+      document.getElementById('themeButton').addEventListener('click', event => {
+        const light = document.documentElement.dataset.theme !== 'light';
+        document.documentElement.dataset.theme = light ? 'light' : 'dark';
+        event.currentTarget.textContent = light ? 'Тёмная тема' : 'Светлая тема';
+        event.currentTarget.setAttribute('aria-pressed', String(light));
+      });
+
+      document.addEventListener('keydown', event => {
+        if (event.ctrlKey && event.key.toLowerCase() === 'c' && (document.activeElement === input || state.busy)) {
+          event.preventDefault();
+          handleSigint();
+        }
+      });
+
+      input.addEventListener('input', () => {
+        state.lastSigintAt = 0;
+        suggestionsDismissed = false;
+        updateSuggestions();
+      });
+      renderCommandButtons();
+      resetScenario('main');
+    })();
+  </script>
+</body>
+</html>

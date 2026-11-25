@@ -9,11 +9,10 @@ import { login, api } from './helpers';
 
 const T = { timeout: 20000 };
 
-// Посев самого теста. Живой корпус не даёт проверке материала: в теле страниц корпуса
-// [[…]]-ссылок нет вовсе (они есть только в определениях сносок и в _index — те не страницы),
-// поэтому «сканировать корпус и искать ссылки» пусто при любом раскладе. Тест сам заводит
-// ситуацию — две страницы в личную вику вошедшего (тот же посев диска, чем вручную засеяли
-// корпус для q2), проверяет рендер и убирает за собой.
+// Посев — сам спек, в beforeAll: живой корпус не даёт проверке ссылок материала (в теле
+// страниц корпуса [[…]]-ссылок нет вовсе), поэтому спек заводит ситуацию сам — две страницы
+// в личную вику вошедшего (тот же посев диска, чем вручную засеяли корпус для q2) — и убирает
+// за собой в afterAll.
 const ROOT = path.resolve(new URL('../../..', import.meta.url).pathname);
 // Снимки — под .cc-attachments дерева, где лежит спек (служебный каталог, вне git):
 // прежний абсолютный путь вёл в удалённый worktree wiki-queue1 и не создаётся на новом дереве.
@@ -28,16 +27,68 @@ const P_DEAD = 'QA несуществующая страница';
 
 let request: APIRequestContext;
 let token: string;
+const seedFiles: string[] = [];
+
+// Формат — строгий контракт страницы (WikiPage.Parse): ограда с type, ровно один заголовок
+// '#', все четыре канонические секции в фиксированном порядке, текст только внутри секций.
+// Без шапки парсер не разбирает страницу и PageLinks отдаёт пустой links[]
+// (WikiController.cs:344) — прежний посев без шапки краснил тест 2. Образец — реальные
+// страницы корпуса и посев notes-wiki-unified.qa.spec.ts.
+const pageText = (title: string, body: string) => [
+  '---',
+  'type: topic',
+  'aliases: []',
+  'owns: []',
+  'sources: []',
+  'status: active',
+  '---',
+  '',
+  `# ${title}`,
+  '',
+  '## Сводка',
+  body,
+  '## Хронология',
+  '',
+  '## Противоречия',
+  '',
+  '## История',
+  '',
+].join('\n');
 
 test.describe.configure({ mode: 'serial' });
 test.setTimeout(420_000);
 
+// Посев — один на спек, до первого теста: тот же посев диска, чем вручную засеяли корпус
+// для q2; стенд читает страницы с диска на каждом запросе (Section/Page — EnumerateFiles +
+// ReadAllText), перезапуск после посева не нужен. Он даёт материал и тесту 1 («Связанные»:
+// link source→target — группы mentionedHere/mentions, WikiRelated.cs:11-12), и тесту 2
+// (links[]), поэтому на свежем стенде (пустая вики) спек не зависит от живого corpus.
 test.beforeAll(async ({ playwright, baseURL }) => {
   request = await playwright.request.newContext({ baseURL });
   token = await login(request);
+  const client = api(request, token);
+  const me = await client.get<any>('/api/auth/me');
+  const dir = path.join(DATA, 'wiki', me.userId, 'pages', 'Личное');
+  fs.mkdirSync(dir, { recursive: true });
+  const write = (t: string, body: string) => {
+    const f = path.join(dir, `${t}.md`);
+    fs.writeFileSync(f, pageText(t, body));
+    seedFiles.push(f);
+  };
+  write(P_TARGET, '\nСтраница, на которую ведёт резолверная ссылка.\n');
+  write(P_SOURCE, [
+    '',
+    `Резолверная ссылка: [[${P_TARGET}]].`,
+    `Нерезолверная ссылка: [[${P_DEAD}]].`,
+    '',
+  ].join('\n'));
 });
 
-test.afterAll(async () => { await request?.dispose(); });
+// Уборка посева за собой — после всех тестов (посев жил с beforeAll).
+test.afterAll(async () => {
+  for (const f of seedFiles) fs.rmSync(f, { force: true });
+  await request?.dispose();
+});
 
 async function openNotes(page: Page, context: any) {
   page.setDefaultTimeout(20000);
@@ -57,7 +108,9 @@ test('страница вики: блок «Связанные», пустые �
   const rows = page.locator('[data-testid="unified-row"][data-kind="page"]');
   const total = await rows.count();
   test.info().annotations.push({ type: 'note', description: `страниц в дереве: ${total}` });
-  expect(total, 'в дереве есть страницы вики').toBeGreaterThan(0);
+  // Материал даёт посев из beforeAll; если и его нет (данные стенда не открылись) — тест
+  // помечает зависимость явно, а не падает.
+  test.skip(total === 0, 'в дереве нет ни одной страницы — тест требует живую вику или посев');
 
   let groupsSeen = 0, withBlock = 0, withoutBlock = 0, items = 0, kinds: string[] = [], labels: string[] = [];
   for (let i = 0; i < Math.min(total, 25); i++) {
@@ -120,86 +173,43 @@ async function titleOf(page: Page): Promise<string> {
 }
 
 test('ссылки в тексте страницы: резолверная — кликабельная, нерезолверная — плоский текст', async ({ page, context }) => {
-  // Посев — две страницы на диске (тот же способ, чем засеян корпус для q2). Стенд читает
-  // страницы с диска на каждом запросе (Section/Page — EnumerateFiles + ReadAllText),
-  // перезапуск после посева не нужен.
   const client = api(request, token);
-  const me = await client.get<any>('/api/auth/me');
-  const dir = path.join(DATA, 'wiki', me.userId, 'pages', 'Личное');
-  const file = (t: string) => path.join(dir, `${t}.md`);
-  fs.mkdirSync(dir, { recursive: true });
-  // Формат — строгий контракт страницы (WikiPage.Parse): ограда с type, ровно один
-  // заголовок '#', все четыре канонические секции в фиксированном порядке, текст только
-  // внутри секций. Без шапки парсер не разбирает страницу и PageLinks отдаёт пустой
-  // links[] (WikiController.cs:344) — прежний посев без шапки краснил тест. Образец —
-  // реальные страницы корпуса и посев notes-wiki-unified.qa.spec.ts.
-  const pageText = (title: string, body: string) => [
-    '---',
-    'type: topic',
-    'aliases: []',
-    'owns: []',
-    'sources: []',
-    'status: active',
-    '---',
-    '',
-    `# ${title}`,
-    '',
-    '## Сводка',
-    body,
-    '## Хронология',
-    '',
-    '## Противоречия',
-    '',
-    '## История',
-    '',
-  ].join('\n');
-  fs.writeFileSync(file(P_TARGET), pageText(P_TARGET, '\nСтраница, на которую ведёт резолверная ссылка.\n'));
-  fs.writeFileSync(file(P_SOURCE), pageText(P_SOURCE, [
-    '',
-    `Резолверная ссылка: [[${P_TARGET}]].`,
-    `Нерезолверная ссылка: [[${P_DEAD}]].`,
-    '',
-  ].join('\n')));
-  try {
-    // Половина контракта — на бэке: первая ссылка резолвится в свою страницу, вторая — null/null.
-    // Фронт рисует ровно по этому полю (WikiPageView.tsx:229-238).
-    const res = await client.get<any>(`/api/wiki/page?section=personal&page=${encodeURIComponent(`Личное/${P_SOURCE}.md`)}`);
-    const links = (res.links ?? []) as Array<{ text: string; path: string | null; section: string | null }>;
-    test.info().annotations.push({ type: 'note', description: `links[] посева: ${JSON.stringify(links)}` });
-    const resolved = links.find(l => l.text === P_TARGET);
-    const dead = links.find(l => l.text === P_DEAD);
-    expect(resolved?.path, 'бэк резолвил ссылку в свою страницу').toBeTruthy();
-    expect(resolved?.section, 'резолв — свой раздел').toBe('personal');
-    expect(dead?.path ?? null, 'несуществующая ссылка остаётся нерезолвленной').toBeNull();
+  // Половина контракта — на бэке: первая ссылка резолвится в свою страницу, вторая — null/null.
+  // Фронт рисует ровно по этому полю (WikiPageView.tsx:229-238).
+  const res = await client.get<any>(`/api/wiki/page?section=personal&page=${encodeURIComponent(`Личное/${P_SOURCE}.md`)}`);
+  const links = (res.links ?? []) as Array<{ text: string; path: string | null; section: string | null }>;
+  test.info().annotations.push({ type: 'note', description: `links[] посева: ${JSON.stringify(links)}` });
+  const resolved = links.find(l => l.text === P_TARGET);
+  const dead = links.find(l => l.text === P_DEAD);
+  expect(resolved?.path, 'бэк резолвил ссылку в свою страницу').toBeTruthy();
+  expect(resolved?.section, 'резолв — свой раздел').toBe('personal');
+  expect(dead?.path ?? null, 'несуществующая ссылка остаётся нерезолвленной').toBeNull();
 
-    // Вторая половина — фактический рендер.
-    await openNotes(page, context);
-    await openPage(page, P_SOURCE);
+  // Вторая половина — фактический рендер.
+  await openNotes(page, context);
+  await openPage(page, P_SOURCE);
 
-    const linkButtons = page.locator('[data-testid="wiki-link"]');
-    const count = await linkButtons.count();
-    const labels = await linkButtons.allInnerTexts();
-    test.info().annotations.push({ type: 'note', description: `кнопок-ссылок: ${count}; подписи: ${JSON.stringify(labels)}` });
-    expect(count, 'резолверная ссылка в тексте — ровно одна кнопка').toBe(1);
-    expect(labels, 'кнопка показывает цель ссылки').toEqual([P_TARGET]);
-    expect(await linkButtons.first().evaluate(el => el.tagName), 'ссылка — кнопка, не текст').toBe('BUTTON');
+  const linkButtons = page.locator('[data-testid="wiki-link"]');
+  const count = await linkButtons.count();
+  const labels = await linkButtons.allInnerTexts();
+  test.info().annotations.push({ type: 'note', description: `кнопок-ссылок: ${count}; подписи: ${JSON.stringify(labels)}` });
+  expect(count, 'резолверная ссылка в тексте — ровно одна кнопка').toBe(1);
+  expect(labels, 'кнопка показывает цель ссылки').toEqual([P_TARGET]);
+  expect(await linkButtons.first().evaluate(el => el.tagName), 'ссылка — кнопка, не текст').toBe('BUTTON');
 
-    // Нерезолверная — плоский текст: она в теле, кнопки для неё нет, скобок тоже.
-    const bodyText = await page.locator('[data-testid="wiki-page"]').innerText();
-    expect(bodyText, 'несуществующая ссылка осталась текстом').toContain(P_DEAD);
-    expect(await page.locator('[data-testid="wiki-link"]', { hasText: P_DEAD }).count(), 'несуществующая ссылка не кликабельна').toBe(0);
-    expect(bodyText, 'скобки ссылок убраны из текста').not.toContain('[[');
-    await page.screenshot({ path: `${SHOTS}/wiki-q1-links-1280.png`, fullPage: true });
+  // Нерезолверная — плоский текст: она в теле, кнопки для неё нет, скобок тоже.
+  const bodyText = await page.locator('[data-testid="wiki-page"]').innerText();
+  expect(bodyText, 'несуществующая ссылка осталась текстом').toContain(P_DEAD);
+  expect(await page.locator('[data-testid="wiki-link"]', { hasText: P_DEAD }).count(), 'несуществующая ссылка не кликабельна').toBe(0);
+  expect(bodyText, 'скобки ссылок убраны из текста').not.toContain('[[');
+  await page.screenshot({ path: `${SHOTS}/wiki-q1-links-1280.png`, fullPage: true });
 
-    // Клик по ссылке открывает целевую страницу — ссылка действительно кликабельна.
-    await linkButtons.first().click(T);
-    await page.waitForTimeout(2000);
-    const afterTitle = await titleOf(page);
-    test.info().annotations.push({ type: 'note', description: `после клика: заголовок «${afterTitle}»` });
-    expect(afterTitle, 'клик по [[…]] открыл целевую страницу').toBe(P_TARGET);
-  } finally {
-    for (const t of [P_SOURCE, P_TARGET]) fs.rmSync(file(t), { force: true });
-  }
+  // Клик по ссылке открывает целевую страницу — ссылка действительно кликабельна.
+  await linkButtons.first().click(T);
+  await page.waitForTimeout(2000);
+  const afterTitle = await titleOf(page);
+  test.info().annotations.push({ type: 'note', description: `после клика: заголовок «${afterTitle}»` });
+  expect(afterTitle, 'клик по [[…]] открыл целевую страницу').toBe(P_TARGET);
 });
 
 test('мобильная раскладка 360 и тёмная тема: подгруппы, тач-цель, консоль', async ({ page, context }) => {

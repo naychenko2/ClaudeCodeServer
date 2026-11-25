@@ -33,4 +33,12 @@ fs.rmSync = (target, options) => {
 };
 
 const removed = store.removeCredentialsIfToken('http://srv.test', 'andrey', 'old-token');
+
+// Маркер — сигнал окна «прочитал, ещё не удалил»; после удаления он уже неправда,
+// и его чужой след увидел бы следующий тест, ждущий маркер. Снимаем свой маркер
+// в конце работы realRmSync — в обход обёртки: первый вызов fs.rmSync в процессе
+// уже был (снятие профиля/lock внутри removeCredentialsIfToken), но обёртка
+// не должна никогда сработать на уборке маркера.
+realRmSync(path.join(path.dirname(store.credentialsFile), 'read.marker'), { force: true });
+
 process.stdout.write(removed ? 'removed\n' : 'kept\n');

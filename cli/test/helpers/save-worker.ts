@@ -5,12 +5,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConfigStore, type StoredCredentials } from '../../src/config.ts';
-import { profilePaths } from '../../src/paths.ts';
 
-const profile = process.env.AIH_PROFILE;
 const token = process.env.AIH_TOKEN;
-if (!profile || !token) {
-  process.stderr.write('нужны AIH_PROFILE и AIH_TOKEN\n');
+if (!token) {
+  process.stderr.write('нужен AIH_TOKEN\n');
   process.exit(2);
 }
 const delay = Number(process.env.AIH_DELAY ?? '0');
@@ -19,7 +17,8 @@ if (!Number.isFinite(delay) || delay < 0) {
   process.exit(2);
 }
 
-const store = new ConfigStore(profilePaths({ XDG_CONFIG_HOME: profile }, 'linux', profile));
+// Настоящий конструктор: пути из environment процесса (XDG_CONFIG_HOME задаёт тест).
+const store = new ConfigStore();
 const expiresAt = process.env.AIH_EXPIRES ?? '2030-01-01T00:00:00.000Z';
 const creds: StoredCredentials = { token, expiresAt, serverUrl: 'http://srv.test', username: 'andrey' };
 
@@ -37,4 +36,4 @@ try {
 
 // Для теста «чтение во время записи»: оставить след сразу после rename, чтобы родитель
 // знал — запись уже случилась.
-fs.writeFileSync(path.join(profile, 'written.marker'), token);
+fs.writeFileSync(path.join(path.dirname(store.credentialsFile), 'written.marker'), token);

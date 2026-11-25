@@ -131,7 +131,7 @@ public class PregateOptionsTests
 
         var options = PregateOptions.From(ConfigWithLocalOverride(baseChecks));
 
-        options.Checks.Select(c => c.Name).Should().Equal(["tsc", "lint:design", "build", "быстрые тесты", "сторожа границ", OwnCheckName]);
+        options.Checks.Select(c => c.Name).Should().Equal(["tsc", "lint:design", "build:notes", "build", "быстрые тесты", "сторожа границ", OwnCheckName]);
     }
 
     // Быстрый гейт (фича «Ускорение тестов», Э3): набор Fast — исключением категорий, после сборки

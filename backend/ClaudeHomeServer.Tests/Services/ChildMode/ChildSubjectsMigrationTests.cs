@@ -68,7 +68,6 @@ public class ChildSubjectsMigrationTests : IDisposable
         _users.GetById(_childId)!.ChildMode = new ChildProfile
         {
             Enabled = true,
-            TutorPersonaId = "tutor-1",
             ProviderKey = "claude",
             Model = "sonnet",
         };
@@ -175,7 +174,6 @@ public class ChildSubjectsMigrationTests : IDisposable
             var admin = new ChildProfile
             {
                 Enabled = true,
-                TutorPersonaId = "tutor-1",
                 ProviderKey = "claude",
                 Model = "sonnet",
                 Subjects = [CustomSubject()],

@@ -137,6 +137,9 @@ test('S3b: статусы занимают ход и возвращают в idl
   h.hub.emit(status('s1', 'orphaned'));
   assert.equal(h.controller.isBusy(), false);
   assert.ok(h.out().includes('orphaned'));
+  // Про чат без единого хода так не сказать: Orphaned ставится только при загрузке сервера,
+  // и клиент не видел ни оборванного хода, ни его отсутствия.
+  assert.ok(!h.out().includes('Процесса хода нет'), 'о состоянии чата сказано как об оборванном ходе');
   assert.equal(h.hub.count('send:'), before, 'orphaned вызвал авто-перезапуск хода');
 });
 
@@ -454,6 +457,28 @@ test('S4 c4: снимок pending_messages заменяется целиком, 
   // идентичности (timestamp), а не по тексту.
   h.hub.emit(userMessage('первое'));
   assert.equal(h.out().split('Вы: первое').length - 1, 1);
+});
+
+test('R-S4: снимок очереди виден содержимым; доставка оставляет то, что ещё ждёт', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  const item = (id: string, text: string): PendingMessage => ({
+    id, text, senderPersonaId: null, senderOrigin: null, enqueuedAt: '2026-01-01T00:00:00Z',
+    senderChatName: null, kind: 'user', attachedPaths: null, mode: null, waitingForDevice: false, senderUserId: null,
+  });
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [item('m1', 'первое'), item('m2', 'второе')] });
+  const snapshot = h.out();
+  assert.ok(snapshot.includes('Очередь сообщений: 2'), 'размер очереди не сказан');
+  assert.ok(snapshot.includes('в очереди: первое') && snapshot.includes('в очереди: второе'), 'снимок очереди — только счётчик');
+
+  // Доставка из очереди снимает свой элемент: остаток — то, что ещё ждёт.
+  h.hub.emit(userMessage('первое'));
+  const after = h.out().slice(snapshot.length);
+  assert.ok(after.includes('Вы: первое'), 'доставка не напечатана');
+  assert.ok(after.includes('Очередь сообщений: 1') && after.includes('в очереди: второе'), 'остаток очереди не показан');
+  assert.ok(!after.includes('в очереди: первое'), 'снятое сообщение осталось в очереди');
 });
 
 test('R-S4: две одинаковые реплики подряд без timestamp печатаются обе', async () => {

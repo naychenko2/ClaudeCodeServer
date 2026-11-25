@@ -177,15 +177,29 @@ function idKey(message: LiveMessage): string | null {
  * Ключ дедупликации по содержимому — для потоковых кадров, у которых нет id. Снимок
  * истории уже содержит напечатанный текст, поэтому такой кадр не должен напечататься
  * второй раз.
+ *
+ * `user_message` сюда не входит: у реплики человека нет идентификатора доставки, а
+ * совпадение текста не доказывает повтор — две настоящие реплики «да» неотличимы от
+ * одной, доставленной дважды. Дедуп реплик живёт в markUserMessage и только по
+ * идентичности доставки.
  */
 function contentKey(message: LiveMessage): string | null {
   switch (message.type) {
     case 'text_delta': return `text:${message.text}`;
     case 'thinking_delta': return `thinking:${message.text}`;
-    case 'user_message': return `user:${message.text}`;
     case 'guest_text': return `guest:${message.text}`;
     default: return idKey(message);
   }
+}
+
+/**
+ * Идентичность доставки user_message. Отметку времени присылают только доклады задач
+ * и решения команды; у обычной реплики человека её нет, и тогда идентификатора
+ * доставки не существует — такой кадр не дедуплицируется вовсе.
+ */
+function userMessageKey(message: UserMessageLiveMessage): string | null {
+  if (message.timestamp === null) return null;
+  return `user:${message.timestamp}:${message.text}`;
 }
 
 /**
@@ -208,7 +222,13 @@ export function historyDedupKeys(history: readonly StoredMessage[]): Set<string>
     if (!isRecord(item)) continue;
     const inLastTurn = index >= lastTurnStart;
     switch (item.kind) {
-      case 'user_message': if (inLastTurn) keys.add(`user:${textOf(item.text)}`); break;
+      case 'user_message': {
+        if (!inLastTurn) break;
+        // Реплика без отметки времени не даёт идентификатора доставки: текстовый ключ
+        // глушил бы настоящую повторную реплику. Ключ есть только у докладов.
+        if (item.timestamp !== null) keys.add(`user:${item.timestamp}:${textOf(item.text)}`);
+        break;
+      }
       case 'text': if (inLastTurn) keys.add(`text:${textOf(item.text)}`); break;
       case 'thinking': if (inLastTurn) keys.add(`thinking:${textOf(item.text)}`); break;
       case 'tool_use': keys.add(`tool:${textOf(item.id)}`); break;
@@ -245,7 +265,7 @@ export class ChatSessionController implements LiveSession {
   private buffer: LiveMessage[] = [];
   private seen = new Set<string>();
   private seenIds = new Set<string>();
-  /** Ключи уже напечатанных user_message: повтор из очереди или replay не печатается. */
+  /** Идентичности уже напечатанных user_message: повтор той же доставки не печатается. */
   private seenUsers = new Set<string>();
   /** Снимок очереди сообщений: заменяется целиком на каждый pending_messages. */
   private pendingItems: PendingMessage[] = [];
@@ -587,14 +607,15 @@ export class ChatSessionController implements LiveSession {
   }
 
   /**
-   * true — реплику нужно напечатать. Отдельного id у live-сообщения нет, поэтому ключ
-   * собирается из отметки времени и текста; без отметки остаётся текст. Доставка из
-   * очереди и replay после reconnect опознаются этим ключом и не печатаются дважды.
+   * true — реплику нужно напечатать. Дедуп идёт только по идентичности доставки
+   * (отметке времени доклада): у обычной реплики человека её нет, поэтому совпадение
+   * текста повтором не считается. Сверка со снимком истории — та же идентичность:
+   * replay уже сохранённого доклада после reconnect не печатается второй раз.
    */
   private markUserMessage(message: UserMessageLiveMessage): boolean {
-    const stamp = message.timestamp === null ? '' : String(message.timestamp);
-    const key = `user:${stamp}:${message.text}`;
-    if (this.seenUsers.has(key)) return false;
+    const key = userMessageKey(message);
+    if (key === null) return true;
+    if (this.seen.has(key) || this.seenUsers.has(key)) return false;
     this.seenUsers.add(key);
     return true;
   }
@@ -655,7 +676,8 @@ export class ChatSessionController implements LiveSession {
         this.permissions.resolve(message.kind, message.id);
         break;
       case 'user_message':
-        // Доставка из очереди и replay после reconnect не должны печатать реплику дважды.
+        // Повтор доставки (доклад, replay после reconnect) отсекается по идентичности;
+        // реплика без неё печатается всегда.
         if (this.markUserMessage(message)) {
           this.dropPending(message.text);
           this.renderer.print(message.auto ? `Авто: ${message.text}` : `Вы: ${message.text}`);

@@ -82,12 +82,12 @@ test('S3b: open — JoinSession ДО history, затем буфер примен
   await tick();
   // JoinSession уже ушёл, GET history ещё ждёт — live-события в этом окне буферизуются.
   assert.equal(h.hub.calls[0], 'join:s1', 'JoinSession должен идти до history');
-  h.hub.emit({ type: 'user_message', sessionId: 's1', text: 'вопрос', attachedPaths: null, senderPersonaId: null, auto: false, senderOrigin: null, senderChatName: null, staffNote: null, timestamp: null, delegationTaskId: null, senderUserId: null });
+  h.hub.emit({ type: 'user_message', sessionId: 's1', text: 'вопрос', attachedPaths: null, senderPersonaId: null, auto: false, senderOrigin: null, senderChatName: null, staffNote: null, timestamp: 111, delegationTaskId: null, senderUserId: null });
   h.hub.emit({ type: 'text_delta', sessionId: 's1', text: 'ответ' });
   h.hub.emit({ type: 'permission_request', sessionId: 's1', requestId: 'req-1', toolName: 'Bash', toolInput: { command: 'ls' } });
   assert.equal(h.out(), '', 'live-события до history не печатаются');
 
-  release(json([{ kind: 'user_message', text: 'вопрос' }, { kind: 'text', text: 'ответ' }]));
+  release(json([{ kind: 'user_message', text: 'вопрос', timestamp: 111 }, { kind: 'text', text: 'ответ' }]));
   const opened = await opening;
   assert.ok(opened !== null);
   assert.equal(opened.history.length, 2);
@@ -351,10 +351,11 @@ test('S4 c4: started рисует реплику сразу; queued-вариан
   assert.ok(!after.includes('Вы: три'), 'queued-preempted нарисовал оптимистичную реплику');
   assert.ok(after.includes('идущий ход прерван'));
 
-  // Реплика появляется только доставкой из очереди и ровно один раз.
+  // Реплика появляется только доставкой из очереди. Без идентификатора доставки
+  // одинаковый текст — это две реплики, а не повтор одной.
   h.hub.emit(userMessage('два'));
   h.hub.emit(userMessage('два'));
-  assert.equal(h.out().split('Вы: два').length - 1, 1, 'user_message напечатан повторно');
+  assert.equal(h.out().split('Вы: два').length - 1, 2, 'доставка реплики потеряна или склеена по тексту');
 });
 
 test('S4 c4: снимок pending_messages заменяется целиком, доставка снимает свой элемент', async () => {
@@ -372,10 +373,56 @@ test('S4 c4: снимок pending_messages заменяется целиком, 
   h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [] });
   assert.ok(h.out().includes('Очередь сообщений пуста'));
 
-  // Доставленное из очереди печатается один раз, повтор той же доставки — нет.
-  h.hub.emit(userMessage('первое'));
+  // Доставленное из очереди печатается; повтор той же доставки отсекается по
+  // идентичности (timestamp), а не по тексту.
   h.hub.emit(userMessage('первое'));
   assert.equal(h.out().split('Вы: первое').length - 1, 1);
+});
+
+test('R-S4: две одинаковые реплики подряд без timestamp печатаются обе', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emit(userMessage('да'));
+  h.hub.emit(userMessage('да'));
+  assert.equal(h.out().split('Вы: да').length - 1, 2, 'вторая настоящая реплика съедена дедупом по тексту');
+});
+
+test('R-S4: повтор доставки с той же отметкой времени печатается один раз', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emit(userMessage('доклад', 500));
+  h.hub.emit(userMessage('доклад', 500));
+  assert.equal(h.out().split('Вы: доклад').length - 1, 1, 'повтор той же доставки напечатан дважды');
+});
+
+test('R-S4: повтор доставки в одном буфере сверки печатается один раз', async () => {
+  let release: (response: Response) => void = () => {};
+  const gate = new Promise<Response>((resolve) => { release = resolve; });
+  const h = makeHarness({ historyGate: gate });
+
+  const opening = h.controller.open(SESSION);
+  await tick();
+  h.hub.emit(userMessage('доклад', 600));
+  h.hub.emit(userMessage('доклад', 600));
+  release(json([]));
+  await opening;
+  h.controller.flushBuffered();
+
+  assert.equal(h.out().split('Вы: доклад').length - 1, 1, 'повтор доставки в одном resync напечатан дважды');
+});
+
+test('R-S4: доставка, уже вошедшая в снимок истории, не печатается повторно', async () => {
+  const h = makeHarness({ history: [{ kind: 'user_message', text: 'доклад', timestamp: 700 }] });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  // Тот же доклад приходит live после сверки — идентичность доставки уже в снимке.
+  h.hub.emit(userMessage('доклад', 700));
+  assert.ok(!h.out().includes('Вы: доклад'), 'replay доклада из снимка напечатан повторно');
 });
 
 test('S4 c4: неизвестный исход SendMessage — одна попытка и без автоповтора', async () => {

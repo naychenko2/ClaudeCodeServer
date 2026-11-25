@@ -1583,3 +1583,70 @@ describe('Ссылки [[…]] в тексте страницы (очередь 
     expect(st.overflowWrap).toBe('break-word');
   });
 });
+
+// ─── Хвост R-B4: ссылки в «О чём» хроник и в строках вне разделов ───
+// Эти два пути раньше шли мимо renderLine и печатали [[…]] сырым текстом со скобками.
+// Теперь — тот же разбор, что у секций: разрешённая — кликабельная (тот же канал стора),
+// неразрешённая — текст без скобок; обычный текст и «- » маркеры строк — без изменений.
+// Мутации этого прогона (вывод — в отчёте задачи): «aboutText и strayLines рисовать
+// plain-текстом, как было» → «в «О чём»… резолвится» и «вне разделов…» краснеют.
+
+const PAGE_CHRONICLE_LINKS = `---
+type: chronicle
+summary: Кто берёт ревью звука
+sources: [карточка-1]
+updated: 2026-11-20
+status: active
+---
+
+Вне разделов: боковая [[Вбок]] и своя [[Конвейер сборки|конвейер]].
+
+# Ревью звука · 20.11.2026
+
+## О чём
+Глеб ведёт [[Конвейер сборки|конвейер]] и боковое [[Вбок]].
+
+## Что решили
+- Глеб закрывает ревью.
+`;
+
+const CHRONICLE_LINKS: WikiPageLinkDto[] = [
+  { text: 'Конвейер сборки|конвейер', path: 'Проекты/p1/Конвейер.md', section: 'projects/p1' },
+  { text: 'Вбок', path: null, section: null },
+];
+
+describe('Ссылки в «О чём» и вне разделов (хвост R-B4)', () => {
+  it('«О чём» и строки вне разделов резолвятся общим разбором: ссылки кликабельны, скобок нет', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_CHRONICLE_LINKS, links: CHRONICLE_LINKS });
+    const c = renderPage();
+    await settle();
+    // одна цель названа в обоих блоках — обе подстановки резолвятся в неё
+    const links = linkNodes(c);
+    expect(links.map(n => n.getAttribute('data-page-key')))
+      .toEqual(['Проекты/p1/Конвейер.md', 'Проекты/p1/Конвейер.md']);
+    for (const l of links) expect(linkText(l)).toBe('конвейер');
+    click(links[0], 'ссылка «конвейер» в «О чём»');
+    expect(consumeOpenWikiPage()).toEqual({ section: 'projects/p1', path: 'Проекты/p1/Конвейер.md' });
+    // неразрешённая — текст без скобок, не ссылка (в обоих блоках)
+    expect(has(c, 'Вбок')).toBe(true);
+    expect(links.some(n => linkText(n) === 'Вбок')).toBe(false);
+    // вики-разметки на экране нет нигде
+    expect(has(c, '[[')).toBe(false);
+    expect(has(c, 'Глеб ведёт')).toBe(true);
+    expect(has(c, 'Вне разделов: боковая')).toBe(true);
+  });
+
+  // Мутация «aboutText и strayLines оставить plain-текстом» краснит ровно этот кейс:
+  // без поля links прежний вид — цель текстом без скобок, ссылок нет
+  it('без поля links (старый бэк): «О чём» и строки вне разделов — прежний текст без скобок', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_CHRONICLE_LINKS });
+    const c = renderPage();
+    await settle();
+    expect(linkNodes(c)).toHaveLength(0);
+    expect(has(c, '[[')).toBe(false);
+    expect(has(c, 'Глеб ведёт')).toBe(true);
+    expect(has(c, 'Конвейер сборки|конвейер')).toBe(true);
+    expect(has(c, 'Вбок')).toBe(true);
+    expect(has(c, 'Вне разделов: боковая')).toBe(true);
+  });
+});

@@ -1,0 +1,68 @@
+name: CLI
+
+# Отдельный path-scoped гейт пакета cli/ (S5). ci.yml его не покрывает: пакет вне
+# ClaudeHomeServer.slnx, frontend/tsconfig.json его не видит. Матрица Windows/Linux здесь —
+# единственное доказательство кроссплатформенности: локально прогоняется одна ОС.
+# Порядок шагов жёсткий: полный build до pack (иначе в tarball попадает неполный dist),
+# установка и smoke после pack; отказ любого шага завершает job красным — continue-on-error
+# здесь нет нигде. Contract-smoke (test:contract) в этом job нет: он требует живого стенда
+# и остаётся opt-in (см. cli/README.md); npm test его не запускает — runner берёт только
+# test/*.test.ts верхнего уровня.
+on:
+  push:
+    paths:
+      - 'cli/**'
+      - '.github/workflows/cli.yml'
+  pull_request:
+    paths:
+      - 'cli/**'
+      - '.github/workflows/cli.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    name: CLI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      # Отказ на одной ОС не снимает проверку другой: обе строки матрицы нужны в отчёте.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          # Кэш именно пакета cli/, а не frontend/: это отдельный lock.
+          cache-dependency-path: cli/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Build
+        run: npm run build
+      - name: Unit tests
+        run: npm test
+      # Pack — после завершённого build. Имя tarball идёт в output и дальше в smoke.
+      - name: Pack
+        id: pack
+        run: |
+          npm pack --json > pack.json
+          node -e "const p=JSON.parse(require('fs').readFileSync('pack.json','utf8'));const e=Array.isArray(p)?p[0]:p;require('fs').appendFileSync(process.env.GITHUB_OUTPUT,'tarball='+e.filename+'\n')"
+      - name: Проверка состава пакета
+        run: node scripts/pack-smoke.mjs --mode pack pack.json
+      # Два отдельных вызова = два отдельных temp-каталога со своими HOME/XDG/LocalAppData
+      # и npm-кэшем: профили и учётные данные между smoke не пересекаются.
+      - name: Smoke — глобальная установка tarball
+        run: node scripts/pack-smoke.mjs --mode global "${{ steps.pack.outputs.tarball }}"
+      - name: Smoke — npx по tarball
+        run: node scripts/pack-smoke.mjs --mode npx "${{ steps.pack.outputs.tarball }}"

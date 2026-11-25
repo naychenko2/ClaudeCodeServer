@@ -3,7 +3,7 @@
 // Локальное состояние — `idle`; серверные состояния (`starting/working/waiting/active/
 // finished/error/orphaned`) приходят `status_changed`. `working/waiting` занимают
 // ход, `active/finished/error` возвращают в idle (текст ошибки остаётся в статусе),
-// `orphaned` показывается без перезапуска.
+// `orphaned` показывается без перезапуска — как состояние чата, а не как рассказ о его ходе.
 //
 // `starting` — значение по умолчанию новорождённого чата (Session.cs:419): сервер никогда
 // не переводит статус в Starting (переходы — только Working/Active/… через ApplyStatusAsync),
@@ -20,8 +20,11 @@
 // повторяет статус, ожидающий интерактив и очередь сообщений), полный GET history, замена
 // снимка и разбор накопленного live-буфера. Сверка single-flight на пару sessionId + epoch:
 // два запуска для одного поколения дают одно чтение, поздняя history старого поколения
-// отбрасывается. Если разрыв пришёлся на незавершённый поток, печатается предупреждение о
-// возможном пропуске, а на ближайшем result/exited история сверяется ещё раз.
+// отбрасывается. Если разрыв пришёлся на незавершённый поток, предупреждение о возможном
+// пропуске печатается один раз на поколение (SignalR зовёт onReconnecting несколько раз
+// подряд), а на ближайшем result/exited история сверяется ещё раз. Неудачная сверка не
+// съедает live-буфер: его кадры разбираются против прежнего снимка — они могли прийти
+// во время чтения истории.
 //
 // Разрешения — очередь PermissionQueue (FIFO, dedup по requestId). Ответы переживают
 // reconnect: снимок истории меняет ключи истории, но не состав отвеченных запросов, а
@@ -285,6 +288,8 @@ export class ChatSessionController implements LiveSession {
    * он снимается с честным «пуста».
    */
   private pendingSnapshotEpoch = 0;
+  /** true — последний снимок очереди прислал сервер, а не остался от прежней сверки. */
+  private pendingFresh = false;
 
   /** Номер поколения восстановления: каждый reconnect (и open/close) увеличивает его. */
   private connectionEpoch = 0;
@@ -292,6 +297,8 @@ export class ChatSessionController implements LiveSession {
   private resync: { key: string; promise: Promise<void> } | null = null;
   /** Разрыв случился при незавершённом потоке: текст мог потеряться. */
   private deltaSinceTurnEnd = false;
+  /** Поколение, для которого пропуск уже напечатан: onReconnecting повторяется попытками. */
+  private warnedMissFor = -1;
   /** После показа предупреждения о пропуске ближайший result/exited сверяет историю ещё раз. */
   private verifyAfterTurn = false;
 
@@ -354,12 +361,14 @@ export class ChatSessionController implements LiveSession {
     this.connectionEpoch += 1;
     this.buffering = true;
     this.buffer = [];
+    this.pendingFresh = false;
     this.seen.clear();
     this.seenIds.clear();
     this.seenUsers.clear();
     this.pendingItems = [];
     this.pendingSnapshotEpoch = 0;
     this.deltaSinceTurnEnd = false;
+    this.warnedMissFor = -1;
     this.verifyAfterTurn = false;
     this.state = 'idle';
     this.permissions.clear();
@@ -532,7 +541,12 @@ export class ChatSessionController implements LiveSession {
     this.renderer.status('Связь с сервером потеряна; восстанавливаю…');
     if (this.deltaSinceTurnEnd) {
       this.verifyAfterTurn = true;
-      this.renderer.print('Часть потока могла быть пропущена; лента будет сверена с историей.', 'muted');
+      // Одна и та же потеря связи даёт несколько попыток reconnect: строка о пропуске —
+      // один раз на поколение, иначе лента заполняется повтором одного и того же.
+      if (this.warnedMissFor !== this.connectionEpoch) {
+        this.warnedMissFor = this.connectionEpoch;
+        this.renderer.print('Часть потока могла быть пропущена; лента будет сверена с историей.', 'muted');
+      }
     }
   }
 
@@ -583,6 +597,8 @@ export class ChatSessionController implements LiveSession {
     if (session === null || session.id !== sessionId) return;
     this.buffering = true;
     this.buffer = [];
+    // С этой сверки снимок очереди ещё не приходил: всё, что есть сейчас, — прежний.
+    this.pendingFresh = false;
     try {
       await this.hub.joinSession(sessionId);
       if (!this.isLiveResync(sessionId, epoch)) return;
@@ -601,8 +617,16 @@ export class ChatSessionController implements LiveSession {
       this.renderer.print(`Лента сверена с историей: ${history.length} записей.`, 'muted');
     } catch (err) {
       if (this.isLiveResync(sessionId, epoch)) {
-        this.buffering = false;
-        this.buffer = [];
+        // Снимок не заменился, но кадры, пришедшие во время неудачной сверки, — живые:
+        // их разбор против прежних ключей дедупликации честен. Молча их выбросить —
+        // значит потерять то, что клиент уже получил.
+        this.flushBuffered();
+        // Очередь сообщений приходит с JoinSession этой сверки; раз она не состоялась,
+        // прежний снимок — не последние сведения о ней, а «призрак».
+        if (!this.pendingFresh && this.pendingItems.length > 0) {
+          this.pendingItems = [];
+          this.renderer.print('Очередь сообщений: состояние неизвестно (сверка не удалась).', 'muted');
+        }
       }
       throw err;
     }
@@ -611,7 +635,9 @@ export class ChatSessionController implements LiveSession {
   /**
    * Снимок истории становится ключами дедупликации. seenIds очищается: replay разрешения
    * после reconnect должен дойти до очереди (уже решённые отсекаются её собственным
-   * множеством отвеченных), а seenUsers и очередь сообщений живут дольше сверки.
+   * множеством отвеченных). seenUsers и очередь сообщений здесь не трогаются: их снимок
+   * приходит отдельно (user_message с отметкой доставки, pending_messages целиком), и
+   * несогласованный снимок снимает сама сверка — applySnapshot к нему не обращается.
    */
   private applySnapshot(history: StoredMessage[]): void {
     this.seen = historyDedupKeys(history);
@@ -645,16 +671,60 @@ export class ChatSessionController implements LiveSession {
     return true;
   }
 
-  /** Доставленное из очереди сообщение снимает свой элемент снимка pending_messages. */
-  private dropPending(text: string): void {
+  /** Доставленное из очереди сообщение снимает свой элемент; true — элемент был в снимке. */
+  private dropPending(text: string): boolean {
     const index = this.pendingItems.findIndex((item) => item.text === text);
-    if (index >= 0) this.pendingItems.splice(index, 1);
+    if (index < 0) return false;
+    this.pendingItems.splice(index, 1);
+    return true;
+  }
+
+  /**
+   * Снимок очереди печатается содержимым, а не только размером: «в очереди 2» без того,
+   * что в ней, — состояние, которое человек не может ни проверить, ни снять.
+   */
+  private renderPendingQueue(): void {
+    const items = this.pendingItems;
+    if (items.length === 0) {
+      this.renderer.print('Очередь сообщений пуста.', 'muted');
+      return;
+    }
+    this.renderer.print(`Очередь сообщений: ${items.length}.`, 'muted');
+    for (const item of items) {
+      const from = item.senderChatName !== null && item.senderChatName !== '' ? ` из «${item.senderChatName}»` : '';
+      this.renderer.print(`  в очереди${from}: ${item.text}`, 'muted');
+    }
   }
 
   private reportResyncFailure(error: unknown): void {
     if (this.closed) return;
     this.renderer.error(`Сверка ленты не удалась: ${hubFailureText(error)}`);
     this.renderer.print('Лента может быть неполной; /history покажет сохранённое.', 'muted');
+  }
+
+  /**
+   * Список чатов после удаления: те же ручки, что у /chats (projectSessions / chats).
+   * Формат строки свой — терминальные метки времени и метки чата здесь не нужны.
+   */
+  private async showChatList(projectId: string | null): Promise<void> {
+    try {
+      const chats = projectId === null
+        ? await this.api.chats(this.token)
+        : await this.api.projectSessions(this.token, projectId);
+      // Пока шло чтение, выбор мог смениться (/open, /new) — список прежнего контекста не нужен.
+      if (this.sessionId !== null) return;
+      if (chats.length === 0) {
+        this.renderer.print('Чатов больше нет. Новый: /new [название].', 'muted');
+        return;
+      }
+      for (const [index, chat] of chats.entries()) {
+        this.renderer.print(`  ${index + 1}  ${chat.name ?? chat.id} · ${chat.status ?? '—'}`);
+      }
+      this.renderer.print('Открыть: /open 1 · создать: /new', 'muted');
+    } catch (err) {
+      this.reportFailure(err);
+      this.renderer.print('Список чатов не получился; он доступен через /chats.', 'muted');
+    }
   }
 
   private dispatch(message: LiveMessage): void {
@@ -704,8 +774,10 @@ export class ChatSessionController implements LiveSession {
         // Повтор доставки (доклад, replay после reconnect) отсекается по идентичности;
         // реплика без неё печатается всегда.
         if (this.markUserMessage(message)) {
-          this.dropPending(message.text);
+          const wasQueued = this.dropPending(message.text);
           this.renderer.print(message.auto ? `Авто: ${message.text}` : `Вы: ${message.text}`);
+          // Сообщение снялось из снимка очереди: остаток очереди — то, что ещё ждёт.
+          if (wasQueued) this.renderPendingQueue();
         }
         break;
       case 'guest_text':
@@ -716,12 +788,8 @@ export class ChatSessionController implements LiveSession {
         // и подтверждает его для текущей сверки.
         this.pendingItems = [...message.items];
         this.pendingSnapshotEpoch = this.connectionEpoch;
-        this.renderer.print(
-          message.items.length === 0
-            ? 'Очередь сообщений пуста.'
-            : `Очередь сообщений: ${message.items.length}.`,
-          'muted',
-        );
+        this.pendingFresh = true;
+        this.renderPendingQueue();
         break;
       case 'result':
         this.renderer.endStream();
@@ -736,6 +804,9 @@ export class ChatSessionController implements LiveSession {
       case 'error':
         this.renderer.endStream();
         this.renderer.error(message.text);
+        // Поток оборван ошибкой — это конец попытки, а не висящий посередине поток.
+        // Следующий обрыв не должен за это выдавать ложный пропуск.
+        this.deltaSinceTurnEnd = false;
         if (message.action !== null && WEB_ACTIONS.has(message.action)) {
           this.renderer.print('Действие по этой ошибке доступно в веб-морде.', 'muted');
         }
@@ -754,7 +825,8 @@ export class ChatSessionController implements LiveSession {
         this.scheduleVerify();
         break;
       }
-      case 'chat_deleted':
+      case 'chat_deleted': {
+        const projectId = this.sessionDto?.projectId ?? null;
         this.permissions.clear();
         this.turns.forget(message.sessionId);
         this.sessionId = null;
@@ -764,8 +836,11 @@ export class ChatSessionController implements LiveSession {
         this.seenUsers.clear();
         this.state = 'idle';
         this.events.chatClosed?.(message.sessionId);
-        this.renderer.print('Чат удалён. Откройте другой: /chats.', 'muted');
+        this.renderer.print('Чат удалён.', 'muted');
+        // «Возвращает к списку» буквально: тот же список, что даёт /chats, а не подсказка о нём.
+        void this.showChatList(projectId);
         break;
+      }
       case 'chat_renamed':
         if (this.sessionDto !== null && this.sessionDto.id === message.sessionId) {
           this.sessionDto = { ...this.sessionDto, name: message.name };
@@ -823,8 +898,15 @@ export class ChatSessionController implements LiveSession {
         break;
       case 'orphaned':
         this.state = 'orphaned';
-        // Без авто-перезапуска: процесса нет, это состояние сервера, а не повод начать ход.
-        this.renderer.status('Процесса хода нет (orphaned). Автоматически он не перезапускается.', 'muted');
+        // Без авто-перезапуска: это состояние сервера, а не повод начать ход.
+        // О том, был ли перед этим ход, клиент не знает ничего: Orphaned ставится только
+        // при загрузке сервера (SessionStore.cs:237) из живого статуса — и это одинаково
+        // и оборванный ход, и чат, который никогда не использовался. Поэтому сказано то,
+        // что клиент видел честно: состояние чата, а не его прошлое.
+        this.renderer.status(
+          'Состояние чата — orphaned: хода сейчас нет, и автоматически он не начинается. Статус виден в /chats.',
+          'muted',
+        );
         break;
       default:
         this.state = 'idle';

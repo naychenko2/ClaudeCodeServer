@@ -10,7 +10,7 @@ import type { Writable } from 'node:stream';
 
 import { ApiClient, type FetchImpl } from '../src/api/client.ts';
 import type { SessionDto } from '../src/api/types.ts';
-import type { LiveMessage } from '../src/protocol/serverMessages.ts';
+import type { LiveMessage, PendingMessage } from '../src/protocol/serverMessages.ts';
 import type { StoredMessage } from '../src/protocol/storedMessages.ts';
 import { ChatSessionController, type LiveSessionEvents } from '../src/session/controller.ts';
 import { ContextStore } from '../src/terminal/commands.ts';
@@ -70,6 +70,17 @@ function textMessage(text: string): StoredMessage {
     kind: 'text', text, personaId: null, parentToolUseId: null,
     timestamp: null, delegationTaskId: null, model: null,
   };
+}
+
+function queuedItem(id: string, text: string): PendingMessage {
+  return {
+    id, text, senderPersonaId: null, senderOrigin: null, enqueuedAt: '2026-01-01T00:00:00Z',
+    senderChatName: null, kind: 'user', attachedPaths: null, mode: null, waitingForDevice: false, senderUserId: null,
+  };
+}
+
+function errorMessage(): LiveMessage {
+  return { type: 'error', sessionId: 's1', text: 'Ход завершился ошибкой', expectResultFollows: false, details: null, action: null };
 }
 
 function resultMessage(): LiveMessage {
@@ -396,6 +407,135 @@ test('S4 c5: chat_renamed меняет заголовок, chat_deleted возв
   assert.equal(ctx.current.chat, null, 'удалённый чат остался выбранным');
   assert.deepEqual(ctx.current.history, []);
   assert.equal(h.controller.session, null);
+});
+
+test('R-S4: неудачная сверка не теряет живые кадры, пришедшие во время неё', async () => {
+  let failHistory: (reason: Error) => void = () => {};
+  const failGate = new Promise<Response>((_resolve, reject) => { failHistory = reject; });
+  let historyCalls = 0;
+  const h = makeHarness(async (input) => {
+    if (!isHistoryRequest(input)) return json([]);
+    historyCalls += 1;
+    if (historyCalls === 2) return await failGate;
+    return json([{ kind: 'text', text: 'прежний снимок' }]);
+  });
+
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emitReconnected();
+  await settle(3);
+  // Кадр приходит, пока чтение истории висит: он дошёл до клиента и не должен быть выброшен.
+  h.hub.emit({ type: 'text_delta', sessionId: 's1', text: 'живой кадр' });
+  failHistory(new Error('Сервер не ответил'));
+  await settle();
+
+  assert.ok(h.errs().includes('Сверка ленты не удалась'), 'ошибка сверки скрыта');
+  assert.ok(h.out().includes('живой кадр'), 'кадр, пришедший во время неудачной сверки, потерян');
+});
+
+test('R-S4: свежий снимок очереди, пришедший во время неудачной сверки, не выбрасывается', async () => {
+  let failHistory: (reason: Error) => void = () => {};
+  const failGate = new Promise<Response>((_resolve, reject) => { failHistory = reject; });
+  let historyCalls = 0;
+  const h = makeHarness(async (input) => {
+    if (!isHistoryRequest(input)) return json([]);
+    historyCalls += 1;
+    if (historyCalls === 2) return await failGate;
+    return json([]);
+  });
+
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emitReconnected();
+  await settle(3);
+  // JoinSession прошёл: актуальный снимок очереди пришёл, и только после него история не удалась.
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [queuedItem('m1', 'актуальное')] });
+  failHistory(new Error('Сервер не ответил'));
+  await settle();
+
+  const text = h.out();
+  assert.ok(text.includes('Очередь сообщений: 1') && text.includes('в очереди: актуальное'), 'свежий снимок очереди выброшен');
+  assert.ok(!text.includes('состояние неизвестно'), 'о очереди сказано «неизвестно», хотя сервер её прислал');
+});
+
+test('R-S4: предупреждение о пропуске — один раз на поколение reconnect', async () => {
+  const h = makeHarness(async () => json([]));
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emit({ type: 'text_delta', sessionId: 's1', text: 'поток' });
+  // Одна и та же потеря связи: несколько попыток reconnect подряд.
+  h.hub.emitReconnecting();
+  h.hub.emitReconnecting();
+  h.hub.emitReconnecting();
+  const count = h.out().split('Часть потока могла быть пропущена').length - 1;
+  assert.equal(count, 1, `строка о пропуске повторена ${count} раза по числу попыток reconnect`);
+
+  // Новое поколение с новым незавершённым потоком — новое предупреждение.
+  h.hub.emitReconnected();
+  await settle();
+  h.hub.emit({ type: 'text_delta', sessionId: 's1', text: 'ещё поток' });
+  h.hub.emitReconnecting();
+  const after = h.out().split('Часть потока могла быть пропущена').length - 1;
+  assert.equal(after, 2, 'пропуск во втором поколении не предупреждён');
+});
+
+test('R-S4: обрыв после error не выдаёт ложного пропуска потока', async () => {
+  const h = makeHarness(async () => json([]));
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emit({ type: 'text_delta', sessionId: 's1', text: 'поток' });
+  h.hub.emit(errorMessage());
+  h.hub.emitReconnecting();
+  assert.ok(!h.out().includes('Часть потока могла быть пропущена'), 'после error следующий обрыв выдал ложный пропуск');
+
+  // Тот же порядок после result остаётся без предупреждения.
+  h.hub.emit({ type: 'text_delta', sessionId: 's1', text: 'ещё поток' });
+  h.hub.emit(resultMessage());
+  h.hub.emitReconnecting();
+  assert.ok(!h.out().includes('Часть потока могла быть пропущена'), 'после result следующий обрыв выдал ложный пропуск');
+});
+
+test('R-S4: неудачная сверка не оставляет старый снимок очереди последним словом о ней', async () => {
+  let historyCalls = 0;
+  const h = makeHarness(async (input) => {
+    if (!isHistoryRequest(input)) return json([]);
+    historyCalls += 1;
+    if (historyCalls === 2) throw new Error('Сервер не ответил');
+    return json([]);
+  });
+
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [queuedItem('m1', 'в очереди')] });
+  assert.ok(h.out().includes('Очередь сообщений: 1'), 'снимок очереди не показан');
+
+  h.hub.emitReconnected();
+  await settle();
+  assert.ok(h.errs().includes('Сверка ленты не удалась'), 'ошибка сверки скрыта');
+  assert.ok(h.out().includes('Очередь сообщений: состояние неизвестно'), 'несогласованный снимок очереди остался последним словом о ней');
+});
+
+test('R-S4: chat_deleted показывает список чатов, а не подсказку о нём', async () => {
+  const h = makeHarness(async (input) => {
+    if (isHistoryRequest(input)) return json([]);
+    return json([{ id: 's2', name: 'Другой чат', projectId: null, status: 'active' }]);
+  });
+
+  const opened = await h.controller.open(SESSION);
+  assert.ok(opened !== null);
+  h.controller.flushBuffered();
+
+  h.hub.emit({ type: 'chat_deleted', sessionId: 's1' });
+  await settle();
+  const text = h.out();
+  assert.ok(text.includes('Чат удалён.'), 'удаление не сказано');
+  assert.ok(text.includes('Другой чат'), 'список чатов не показан');
+  assert.ok(text.includes('/open'), 'список не говорит, как открыть чат');
+  assert.equal(h.controller.session, null, 'удалённый чат остался выбранным');
 });
 
 test('S4: обрыв не роняет REPL — окончательное закрытие сообщается, локальные команды живы', async () => {

@@ -10,13 +10,29 @@
 //   2. без JWT сервер отклоняет и negotiate, и соединение SignalR;
 //   3. с JWT клиент проходит negotiate/connect, входит в существующий чат через JoinSession
 //      и штатно закрывает соединение.
+//   4. Сценарий `--scenario turn` дополнительно отправляет настоящий ход и проверяет, что
+//      первый `text_delta` пришёл РАНЬШЕ `result`, а завершающий статус — не `error`.
 //
-// Запуск:  AIH_TEST_URL=… AIH_TEST_USER=… AIH_TEST_PASSWORD=… npm run test:contract
-// Успех — код 0 и строка `login=ok negotiate=ok JoinSession=ok`.
+// Запуск:  AIH_TEST_URL=… AIH_TEST_USER=… AIH_TEST_PASSWORD=… npm run test:contract [-- --scenario turn]
+// Успех — код 0 и строка `login=ok negotiate=ok JoinSession=ok` (у хода — плюс `turn=ok`).
 
 import { SessionHubClient } from '../../src/hub/client.ts';
 
 const TIMEOUT_MS = 20_000;
+/** Живой ход идёт через настоящую модель: ожидание длиннее обычных REST-проверок. */
+const TURN_TIMEOUT_MS = 180_000;
+
+const TURN_PROMPT = 'Проверка CLI: ответь одним коротким словом «ок».';
+
+type Scenario = 'join' | 'turn';
+
+function readScenario(argv: string[]): Scenario {
+  const index = argv.indexOf('--scenario');
+  if (index < 0) return 'join';
+  const value = argv[index + 1];
+  if (value === 'turn') return 'turn';
+  throw new SkipError(`contract smoke: неизвестный сценарий «${value ?? ''}»; доступен только turn.`);
+}
 
 class SkipError extends Error {}
 class ContractError extends Error {}
@@ -107,8 +123,89 @@ async function findExistingSession(base: string, token: string): Promise<string>
   throw new ContractError('у тестовой учётки нет ни одного чата: JoinSession проверить не на чем');
 }
 
+/**
+ * Сценарий turn: настоящий SendMessage и проверка порядка живого потока. Первый
+ * `text_delta` обязан прийти раньше `result`, а завершающий статус — не `error`.
+ * Отказ права/ошибка хода печатаются текстом сервера (без секретов — их вычистит redact).
+ */
+async function runTurn(client: SessionHubClient, sessionId: string, report: (line: string) => void): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    let firstDelta: number | null = null;
+    let resultAt: number | null = null;
+    let errorText: string | null = null;
+    let finished = false;
+    let unsubscribe: () => void = () => {};
+
+    const finish = (error: Error | null): void => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      unsubscribe();
+      if (error !== null) {
+        reject(error);
+        return;
+      }
+      resolve();
+    };
+
+    const timer = setTimeout(() => {
+      finish(new ContractError(
+        `за ${Math.round(TURN_TIMEOUT_MS / 1000)} с ход не завершился `
+        + `(первый text_delta: ${firstDelta === null ? 'не было' : 'был'})`,
+      ));
+    }, TURN_TIMEOUT_MS);
+
+    unsubscribe = client.onMessage((message) => {
+      if (message.type === 'unknown' || message.sessionId !== sessionId) return;
+      switch (message.type) {
+        case 'text_delta':
+          if (firstDelta === null) firstDelta = Date.now();
+          break;
+        case 'status_changed':
+          if (message.status === 'error') {
+            finish(new ContractError(`завершающий статус хода — error${message.lastMessage ? `: ${message.lastMessage}` : ''}`));
+          }
+          break;
+        case 'error':
+          errorText = message.text;
+          break;
+        case 'result':
+          resultAt = Date.now();
+          if (firstDelta === null) {
+            finish(new ContractError('result пришёл без единого text_delta: поток не проверен'));
+            return;
+          }
+          if (resultAt < firstDelta) {
+            finish(new ContractError('result пришёл раньше первого text_delta'));
+            return;
+          }
+          finish(null);
+          break;
+        case 'exited':
+          // После ручного Interrupt result не приходит, но здесь перерыв не заказывали.
+          if (!finished) finish(new ContractError(`ход завершился без result${errorText ? `: ${errorText}` : ''}`));
+          break;
+        default:
+          break;
+      }
+    });
+
+    void client.sendMessage(sessionId, TURN_PROMPT).then(
+      (outcome) => {
+        if (outcome !== 'started') report(`SendMessage=${outcome}`);
+      },
+      (err) => {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+  report('turn=ok text_delta_before_result=ok');
+}
+
 async function main(): Promise<number> {
   const config = readConfig();
+  // Аргумент сценария разбирается до try: неизвестный сценарий — SkipError (код 2), а не отказ.
+  const scenario = readScenario(process.argv.slice(2));
   const secrets = [config.url, config.username, config.password];
   const redact = redactor(secrets);
   const report = (line: string): void => {
@@ -165,6 +262,7 @@ async function main(): Promise<number> {
       report('negotiate=ok');
       await client.joinSession(sessionId);
       report('JoinSession=ok');
+      if (scenario === 'turn') await runTurn(client, sessionId, report);
     } finally {
       try {
         await client.stop();
@@ -173,7 +271,9 @@ async function main(): Promise<number> {
       }
     }
 
-    report('login=ok negotiate=ok JoinSession=ok');
+    report(scenario === 'turn'
+      ? 'login=ok negotiate=ok JoinSession=ok turn=ok'
+      : 'login=ok negotiate=ok JoinSession=ok');
     return 0;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

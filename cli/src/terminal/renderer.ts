@@ -41,6 +41,8 @@ export class TerminalRenderer {
   // один раз как обычная строка — cursor-escape там не нужен и только шумел бы в логе.
   private redrawStatus: boolean;
   private statusLine: string | null = null;
+  // Поток ответа: text_delta пишется без перевода строки до result/ошибки/выхода.
+  private streamOpen = false;
 
   constructor(out: Writable = process.stdout, err: Writable = process.stderr) {
     this.out = out;
@@ -49,6 +51,7 @@ export class TerminalRenderer {
   }
 
   print(text: string, style: RendererStyle = 'plain'): void {
+    this.closeStreamLine();
     const line = this.decorate(sanitizeForTerminal(text), style);
     this.clearStatus();
     this.out.write(line + '\n');
@@ -56,10 +59,45 @@ export class TerminalRenderer {
   }
 
   error(text: string): void {
+    this.closeStreamLine();
     const line = this.decorate(sanitizeForTerminal(text), 'error');
     this.clearStatus();
     this.err.write(line + '\n');
     this.restoreStatus();
+  }
+
+  /**
+   * Потоковая печать text_delta: без перевода строки и без перерисовки статуса внутри
+   * ответа. На TTY первый кусок уходит с новой строки — иначе он прилипнет к приглашению
+   * ввода; на не-TTY лишних пустых строк нет.
+   */
+  stream(text: string): void {
+    const clean = sanitizeForTerminal(text);
+    if (clean === '') return;
+    if (!this.streamOpen) {
+      this.clearStatus();
+      this.statusLine = null;
+      if (this.redrawStatus) this.out.write('\n');
+      this.streamOpen = true;
+    }
+    this.out.write(clean);
+  }
+
+  /** Закрыть строку потока, если она открыта: ответ закончился. */
+  endStream(): void {
+    if (!this.streamOpen) return;
+    this.out.write('\n');
+    this.streamOpen = false;
+  }
+
+  get streaming(): boolean {
+    return this.streamOpen;
+  }
+
+  private closeStreamLine(): void {
+    if (!this.streamOpen) return;
+    this.out.write('\n');
+    this.streamOpen = false;
   }
 
   /**
@@ -73,8 +111,8 @@ export class TerminalRenderer {
     });
   }
 
-  status(text: string): void {
-    const line = this.decorate(sanitizeForTerminal(text), 'muted');
+  status(text: string, kind: RendererStyle = 'muted'): void {
+    const line = this.decorate(sanitizeForTerminal(text), kind);
     this.clearStatus();
     this.statusLine = line;
     this.out.write(line + '\n');

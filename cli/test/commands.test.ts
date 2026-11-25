@@ -5,6 +5,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { Writable } from 'node:stream';
 
@@ -17,6 +19,7 @@ import {
 } from '../src/terminal/commands.ts';
 import { startRepl } from '../src/terminal/repl.ts';
 import { sanitizeForTerminal, TerminalRenderer } from '../src/terminal/renderer.ts';
+import type { LiveSession } from '../src/session/controller.ts';
 
 test('args: --help/-h/help и версия', () => {
   assert.deepEqual(parseArgs(['--help']), { kind: 'help' });
@@ -170,10 +173,15 @@ function settle(): Promise<void> {
  * done() закрывает ввод (EOF) и возвращает код выхода; send() добавляет жёст позже —
  * так один прогон проверяет и состояние после каждого шага.
  */
-function openRepl(c: CommandContext, registry: CommandRegistry): { send: (line: string) => void; done: () => Promise<number> } {
+function openRepl(
+  c: CommandContext,
+  registry: CommandRegistry,
+  session?: LiveSession,
+): { send: (line: string) => void; done: () => Promise<number> } {
   const input = new PassThrough();
   const result = startRepl(c.renderer, {
     registry,
+    session,
     onCommand: async (name, args) => {
       const spec = registry.find((item) => item.name === `/${name}`);
       if (spec === undefined) {
@@ -594,4 +602,113 @@ test('history: /history берёт последние N из уже выбран
 
   await run('/history', ['99']);
   assert.ok(out().slice(out().length - 200).includes('1..50'));
+});
+
+// --- S3b: живой REPL — Ctrl+C, /stop, /quit, разрешение и EOF ---
+
+function fakeLiveSession(initialBusy: boolean): {
+  live: LiveSession;
+  calls: string[];
+  setBusy: (value: boolean) => void;
+  setPending: (value: boolean) => void;
+} {
+  const calls: string[] = [];
+  let busy = initialBusy;
+  let pending = false;
+  const live: LiveSession = {
+    async open() { return { history: [] }; },
+    flushBuffered() {},
+    async send(text: string) { calls.push(`send:${text}`); },
+    async interrupt() { calls.push('interrupt'); return true; },
+    isBusy: () => busy,
+    hasPendingPermission: () => pending,
+    async answerPermission(line: string) { calls.push(`perm:${line}`); return true; },
+    async denyPendingOnEof() { calls.push('deny-eof'); },
+    async close() { calls.push('close'); },
+  };
+  return { live, calls, setBusy: (value) => { busy = value; }, setPending: (value) => { pending = value; } };
+}
+
+test('S3b c4: Ctrl+C во время хода — один Interrupt, второй Ctrl+C — выход без Interrupt', async () => {
+  const { live, calls } = fakeLiveSession(true);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('\x03');
+  await settle();
+  assert.deepEqual(calls, ['interrupt'], 'первый Ctrl+C должен дать ровно один Interrupt');
+  assert.ok(!calls.includes('close'), 'первый Ctrl+C уже вышел');
+
+  repl.send('\x03');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 1, 'второй Ctrl+C отправил второй Interrupt');
+  assert.ok(calls.includes('close'), 'выход не закрыл живой канал');
+});
+
+test('S3b c4: Ctrl+C в покое — очистка и только второй подряд выход', async () => {
+  const { live, calls } = fakeLiveSession(false);
+  const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('\x03');
+  await settle();
+  assert.ok(!calls.includes('interrupt'), 'Idle Ctrl+C отправил Interrupt');
+  assert.ok(!calls.includes('close'), 'первый Idle Ctrl+C уже вышел');
+  assert.ok(out().includes('Ввод очищен'));
+
+  repl.send('\x03');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 0);
+  assert.ok(calls.includes('close'));
+});
+
+test('S3b c4: /stop равен первому Ctrl+C, /quit вызывает 0 Interrupt', async () => {
+  const { live, calls } = fakeLiveSession(true);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  c.session = live;
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('/stop');
+  await settle();
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 1, '/stop не прервал ход');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 1, '/quit отправил Interrupt');
+  assert.ok(calls.includes('close'), '/quit не закрыл канал');
+});
+
+test('S3b c3: ожидающее разрешение перехватывает строку — она не уходит ходом', async () => {
+  const { live, calls, setPending } = fakeLiveSession(false);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  setPending(true);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('y');
+  await settle();
+  assert.deepEqual(calls, ['perm:y'], 'строка разрешения ушла в чат как ход');
+});
+
+test('S3b c3: EOF при живом соединении отклоняет ожидающие разрешения', async () => {
+  const { live, calls } = fakeLiveSession(false);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+  assert.equal(await repl.done(), 0);
+  assert.deepEqual(calls, ['deny-eof', 'close'], 'EOF не отклонил разрешения или не закрыл канал');
+});
+
+test('S3b c5: в пакете нет allow_always, AnswerQuestion и RespondPlan', () => {
+  const files: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith('.ts')) files.push(path);
+    }
+  };
+  walk('src');
+  const text = files.map((file) => readFileSync(file, 'utf8')).join('\n');
+  for (const needle of ['allow_always', 'AnswerQuestion', 'RespondPlan']) {
+    assert.ok(!text.includes(needle), `в пакете появился ${needle}`);
+  }
 });

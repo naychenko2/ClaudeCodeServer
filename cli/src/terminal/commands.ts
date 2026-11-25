@@ -15,6 +15,7 @@
 import { ApiClient } from '../api/client.ts';
 import type { PersonaDto, ProjectDto, SessionDto } from '../api/types.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
+import type { LiveSession } from '../session/controller.ts';
 import { TerminalRenderer } from './renderer.ts';
 
 /** Личное пространство в списках и статусе: чаты без проекта (§4.3). */
@@ -70,6 +71,8 @@ export type CommandContext = {
   token: string;
   ctx: ContextStore;
   renderer: TerminalRenderer;
+  /** Живой канал (S3b): если он есть, открытие чата идёт через JoinSession → history. */
+  session?: LiveSession | null;
 };
 
 export type CommandSpec = {
@@ -107,7 +110,9 @@ export function helpLines(registry: CommandRegistry): string[] {
     'Команды:',
     ...formatCommandLines(registry, registry),
     'Подсказка при вводе «/»: префикс фильтрует список, Tab дописывает, Enter выполняет, Esc скрывает.',
-    'Живой ход, прерывание и разрешения подключаются следующим шагом (S3).',
+    'Ctrl+C во время хода — Interrupt; повторно — выход. В покое: очистить ввод, затем выход.',
+    'Разрешение инструмента: y — один раз, n или Enter — отклонить.',
+    'Выход из терминала не останавливает серверный ход.',
   ];
 }
 
@@ -152,13 +157,34 @@ function chatLabel(session: SessionDto): string {
   return `${nameOf(session)} · ${session.id}`;
 }
 
+/**
+ * Открытие чата при живом канале: JoinSession идёт ДО history (окна потери live-событий
+ * нет), затем печатается снимок, затем — буфер, накопленный за время загрузки.
+ * Возвращает false, если канала нет: тогда работает прежний путь S2.
+ */
+async function openThroughLive(
+  c: CommandContext,
+  session: SessionDto,
+  generation: number,
+): Promise<boolean> {
+  const live = c.session;
+  if (live === undefined || live === null) return false;
+  const opened = await live.open(session);
+  // null — выбор перебит более поздним open: печатать старый чат нельзя.
+  if (opened === null) return true;
+  if (!c.ctx.apply(generation, { chat: session, history: opened.history })) return true;
+  printOpened(c, session, opened.history);
+  live.flushBuffered();
+  return true;
+}
+
 /** Печать открытого чата и его снимка; история пустая — empty-state, а не молчание. */
 function printOpened(c: CommandContext, session: SessionDto, history: StoredMessage[]): void {
   const { ctx, renderer } = c;
   renderer.print(`── ${ctx.current.projectName} / ${chatLabel(session)}`, 'muted');
   if (history.length === 0) {
     renderer.print('История пуста. Здесь пока ничего не было.', 'muted');
-    renderer.print('Напишите первое сообщение — оно начнёт ход (S3).', 'muted');
+    renderer.print('Напишите первое сообщение — оно начнёт ход.', 'muted');
     return;
   }
   printHistory(c, history, OPEN_HISTORY_COUNT);
@@ -292,6 +318,7 @@ async function runOpen(c: CommandContext, args: string[]): Promise<void> {
     renderer.error('Чат не найден. Откройте список: /chats.');
     return;
   }
+  if (await openThroughLive(c, session, generation)) return;
   const history = await readHistoryOf(api, token, session);
   // Поздний ответ older выбора не затирает новый: проверка перед печатью и перед apply().
   if (!ctx.apply(generation, { chat: session, history })) return;
@@ -308,9 +335,10 @@ async function runNew(c: CommandContext, args: string[]): Promise<void> {
     ? await api.createChat(token, name.length > 0 ? name : undefined)
     : await api.createProjectSession(token, context.projectId, name.length > 0 ? name : undefined);
   if (!ctx.isCurrent(generation)) return;
+  renderer.print(`Чат создан: ${chatLabel(created)}.`, 'success');
+  if (await openThroughLive(c, created, generation)) return;
   const history = await readHistoryOf(api, token, created);
   if (!ctx.apply(generation, { chat: created, history })) return;
-  renderer.print(`Чат создан: ${chatLabel(created)}.`, 'success');
   printOpened(c, created, history);
 }
 
@@ -351,9 +379,10 @@ async function runTalk(c: CommandContext, args: string[]): Promise<void> {
   // Ровно одна попытка POST: отказанное создание не повторяется без человека.
   const created = await api.createPersonaChat(token, personaId, ctx.current.projectId ?? undefined);
   if (!ctx.isCurrent(generation)) return;
+  renderer.print('Новый чат с персоной создан.', 'success');
+  if (await openThroughLive(c, created, generation)) return;
   const history = await readHistoryOf(api, token, created);
   if (!ctx.apply(generation, { chat: created, history })) return;
-  renderer.print('Новый чат с персоной создан.', 'success');
   printOpened(c, created, history);
 }
 
@@ -382,7 +411,12 @@ async function runHistory(c: CommandContext, args: string[]): Promise<void> {
 }
 
 async function runStop(c: CommandContext): Promise<void> {
-  c.renderer.print('Живой ход и прерывание подключаются следующим шагом (S3).', 'muted');
+  if (c.session === undefined || c.session === null) {
+    c.renderer.print('Живой ход не подключён: /stop работает в запущенном REPL.', 'muted');
+    return;
+  }
+  // /stop — то же, что первый Ctrl+C во время хода: ровно один Interrupt за серверный ход.
+  await c.session.interrupt();
 }
 
 /** Реестр S2: каталоги, выбор контекста, создание чата, история и справка. */
@@ -396,7 +430,7 @@ export function createCommandRegistry(): CommandRegistry {
     { name: '/personas', usage: '/personas', description: 'список персон текущего контекста', acceptsArgument: false, run: (c) => runPersonas(c) },
     { name: '/talk', usage: '/talk <n|id>', description: 'открыть новый чат с персоной', acceptsArgument: true, run: (c, a) => runTalk(c, a) },
     { name: '/history', usage: '/history [N]', description: 'показать последние сообщения открытого чата', acceptsArgument: true, run: (c, a) => runHistory(c, a) },
-    { name: '/stop', usage: '/stop', description: 'прервать идущий ход (S3)', acceptsArgument: false, run: (c) => runStop(c) },
+    { name: '/stop', usage: '/stop', description: 'прервать идущий ход', acceptsArgument: false, run: (c) => runStop(c) },
     // /quit и /help выполняет REPL (выход и справка из этого же реестра); handler'а нет.
     { name: '/quit', usage: '/quit', description: 'выйти; серверный ход не останавливается', acceptsArgument: false, run: async () => {} },
     { name: '/help', usage: '/help', description: 'показать справку по командам', acceptsArgument: false, run: async () => {} },

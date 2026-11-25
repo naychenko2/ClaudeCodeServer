@@ -17,7 +17,7 @@ import {
   type CommandContext, type CommandRegistry, completionInput, createCommandRegistry, ContextStore,
   filterByPrefix, formatCommandLines, helpLines, reportCommandError,
 } from '../src/terminal/commands.ts';
-import { startRepl } from '../src/terminal/repl.ts';
+import { ReplTerminal, startRepl } from '../src/terminal/repl.ts';
 import { sanitizeForTerminal, TerminalRenderer } from '../src/terminal/renderer.ts';
 import { ChatSessionController, type LiveSession } from '../src/session/controller.ts';
 import { FakeHub } from './helpers/fake-hub.ts';
@@ -724,6 +724,113 @@ test('S3b c3: EOF при живом соединении отклоняет ож
   const repl = openRepl(c, createCommandRegistry(), live);
   assert.equal(await repl.done(), 0);
   assert.deepEqual(calls, ['deny-eof', 'close'], 'EOF не отклонил разрешения или не закрыл канал');
+});
+
+test('S3b c3: пустой Enter при висящем разрешении отклоняет его, без запроса — no-op', async () => {
+  // Первый прогон: карточка висит, пустая строка — это ответ «отклонить», а не тишина.
+  {
+    const { live, calls, setPending } = fakeLiveSession(false);
+    setPending(true);
+    const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+    const repl = openRepl(c, createCommandRegistry(), live);
+    repl.send('');
+    await settle();
+    assert.deepEqual(calls, ['perm:'], 'пустой Enter не отклонил ожидающее разрешение');
+    assert.equal(await repl.done(), 0);
+  }
+  // Второй прогон: запроса нет — пустая строка не уходит ни ходом, ни ответом.
+  {
+    const { live, calls } = fakeLiveSession(false);
+    const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+    const repl = openRepl(c, createCommandRegistry(), live);
+    repl.send('');
+    await settle();
+    assert.deepEqual(calls, [], 'пустая строка без разрешения что-то отправила');
+    repl.send('/quit');
+    assert.equal(await repl.done(), 0);
+  }
+});
+
+/** Терминал raw-ввода на трубах: те же клавиши, что с настоящего TTY (обработчик один). */
+function rawTerminal(registry: CommandRegistry): {
+  terminal: ReplTerminal;
+  input: PassThrough;
+  out: () => string;
+} {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let text = '';
+  output.setEncoding('utf8');
+  output.on('data', (chunk: string) => { text += chunk; });
+  const renderer = new TerminalRenderer(output as unknown as Writable, output as unknown as Writable);
+  const terminal = new ReplTerminal(
+    renderer,
+    registry,
+    input as unknown as NodeJS.ReadStream,
+    output as unknown as Writable,
+  );
+  return { terminal, input, out: () => text };
+}
+
+test('S3b c2: raw-терминал — Tab дописывает команду и не выполняет её', async () => {
+  const registry = createCommandRegistry();
+  const { terminal, input, out } = rawTerminal(registry);
+  const pending = terminal.line('› ');
+  input.write('/op');
+  await settle();
+  input.write('\t');
+  await settle();
+  assert.ok(out().includes('/open '), 'Tab не дописал команду в строку ввода');
+  let resolved = false;
+  void pending.then(() => { resolved = true; });
+  await settle();
+  assert.equal(resolved, false, 'Tab выполнил команду');
+  input.write('\r');
+  assert.deepEqual(await pending, { value: '/open ', cancelled: false });
+  terminal.close();
+});
+
+test('S3b c2: raw-терминал — Esc скрывает список, Enter отдаёт набранное, стрелки водят выбор', async () => {
+  const registry = createCommandRegistry();
+  {
+    const { terminal, input } = rawTerminal(registry);
+    const pending = terminal.line('› ');
+    input.write('/pr');
+    await settle();
+    input.write('\x1b');
+    await new Promise((resolve) => { setTimeout(resolve, 60); });
+    input.write('\r');
+    // Без Esc список отдал бы выбранную запись реестра — /projects.
+    assert.deepEqual(await pending, { value: '/pr', cancelled: false });
+    terminal.close();
+  }
+  {
+    const { terminal, input } = rawTerminal(registry);
+    const pending = terminal.line('› ');
+    input.write('/');
+    await settle();
+    input.write('\x1b[B'); // стрелка вниз: второй пункт списка
+    await settle();
+    input.write('\r');
+    const result = await pending;
+    assert.equal(result.value, '/use ', 'стрелка вниз не перевела выбор на вторую команду');
+    terminal.close();
+  }
+});
+
+test('S3b c2: raw-терминал — Ctrl+C отдаётся REPL, Ctrl+D и close закрывают ввод', async () => {
+  const registry = createCommandRegistry();
+  const { terminal, input } = rawTerminal(registry);
+  let sigints = 0;
+  terminal.onSigint = () => { sigints += 1; };
+  const pending = terminal.line('› ');
+  input.write('\x03');
+  await settle();
+  assert.equal(sigints, 1, 'Ctrl+C не дошёл до обработчика REPL');
+  // Выход закрывает терминал на любом пути: ожидающий вопрос получает EOF, а не висит.
+  terminal.close();
+  assert.deepEqual(await pending, { value: '', cancelled: true, reason: 'eof' });
+  assert.equal((await terminal.line('› ')).reason, 'eof');
 });
 
 test('S4 c4: обрыв на каждом из трёх POST создания — ровно одна попытка', async () => {

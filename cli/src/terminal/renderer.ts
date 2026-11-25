@@ -24,6 +24,13 @@ export function sanitizeForTerminal(text: string): string {
 
 export type RendererStyle = 'plain' | 'muted' | 'error' | 'success' | 'command' | 'selected';
 
+/**
+ * Зона ввода raw-REPL: подсказка и строка живут на экране между нажатиями. Внешняя
+ * запись (ответ сервера, статус) убирает зону на время своей строки и возвращает после —
+ * иначе строка ввода перемешалась бы с выводом.
+ */
+export type InputZone = { hide(): void; show(): void };
+
 const PREFIX: Record<RendererStyle, string> = {
   plain: '',
   muted: '',
@@ -43,6 +50,9 @@ export class TerminalRenderer {
   private statusLine: string | null = null;
   // Поток ответа: text_delta пишется без перевода строки до result/ошибки/выхода.
   private streamOpen = false;
+  /** Зона ввода raw-REPL: на время внешней строки она уступает место и возвращается после. */
+  inputZone: InputZone | null = null;
+  private zoneHidden = false;
 
   constructor(out: Writable = process.stdout, err: Writable = process.stderr) {
     this.out = out;
@@ -51,19 +61,23 @@ export class TerminalRenderer {
   }
 
   print(text: string, style: RendererStyle = 'plain'): void {
-    this.closeStreamLine();
-    const line = this.decorate(sanitizeForTerminal(text), style);
-    this.clearStatus();
-    this.out.write(line + '\n');
-    this.restoreStatus();
+    this.external(() => {
+      this.closeStreamLine();
+      const line = this.decorate(sanitizeForTerminal(text), style);
+      this.clearStatus();
+      this.out.write(line + '\n');
+      this.restoreStatus();
+    });
   }
 
   error(text: string): void {
-    this.closeStreamLine();
-    const line = this.decorate(sanitizeForTerminal(text), 'error');
-    this.clearStatus();
-    this.err.write(line + '\n');
-    this.restoreStatus();
+    this.external(() => {
+      this.closeStreamLine();
+      const line = this.decorate(sanitizeForTerminal(text), 'error');
+      this.clearStatus();
+      this.err.write(line + '\n');
+      this.restoreStatus();
+    });
   }
 
   /**
@@ -75,6 +89,7 @@ export class TerminalRenderer {
     const clean = sanitizeForTerminal(text);
     if (clean === '') return;
     if (!this.streamOpen) {
+      this.hideZone();
       this.clearStatus();
       this.statusLine = null;
       if (this.redrawStatus) this.out.write('\n');
@@ -88,6 +103,7 @@ export class TerminalRenderer {
     if (!this.streamOpen) return;
     this.out.write('\n');
     this.streamOpen = false;
+    this.showZone();
   }
 
   get streaming(): boolean {
@@ -112,15 +128,51 @@ export class TerminalRenderer {
   }
 
   status(text: string, kind: RendererStyle = 'muted'): void {
-    const line = this.decorate(sanitizeForTerminal(text), kind);
-    this.clearStatus();
-    this.statusLine = line;
-    this.out.write(line + '\n');
+    this.external(() => {
+      const line = this.decorate(sanitizeForTerminal(text), kind);
+      this.clearStatus();
+      this.statusLine = line;
+      this.out.write(line + '\n');
+    });
   }
 
   clearStatusLine(): void {
-    this.clearStatus();
-    this.statusLine = null;
+    this.external(() => {
+      this.clearStatus();
+      this.statusLine = null;
+    });
+  }
+
+  /**
+   * Внешняя строка поверх зоны ввода: зона сначала убирается, после записи возвращается.
+   * Вложенные вызовы (зона сама пишет через renderer) второго скрытия не делают.
+   */
+  private external(write: () => void): void {
+    const zone = this.inputZone;
+    if (zone === null || this.zoneHidden) {
+      write();
+      return;
+    }
+    this.hideZone();
+    try {
+      write();
+    } finally {
+      this.showZone();
+    }
+  }
+
+  private hideZone(): void {
+    const zone = this.inputZone;
+    if (zone === null || this.zoneHidden) return;
+    this.zoneHidden = true;
+    zone.hide();
+  }
+
+  private showZone(): void {
+    const zone = this.inputZone;
+    if (zone === null || !this.zoneHidden) return;
+    this.zoneHidden = false;
+    zone.show();
   }
 
   private decorate(text: string, style: RendererStyle): string {

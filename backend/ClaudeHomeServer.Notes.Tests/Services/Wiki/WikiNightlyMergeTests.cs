@@ -414,6 +414,53 @@ public class WikiNightlyMergeTests : IDisposable
     }
 
     [Fact]
+    public async Task НечитаемыйФайлПакета_ПризнакСерииНеПрочитан_СерияНеЗаводится_ИтогNull()
+    {
+        // MG2 доработка по финалу: нечитаемый файл пакета — не «серии нет». Пустой хвост
+        // списка не выдаётся за здоровый стор: вторая серия в окне не заводится, итог «не измерено».
+        // Мутация: убрать проверку `list.InvalidFiles.Count > 0` — предикат вернёт false,
+        // серия создастся, MergeProposed станет 1.
+        WriteDuplicatePair();
+        EnableMerge();
+        var packagesDir = Path.Combine(Root(), "keeper", "packages");
+        Directory.CreateDirectory(packagesDir);
+        File.WriteAllText(Path.Combine(packagesDir, "битый.json"), "{ не json");
+
+        await Sut().RunNightTickAsync(_now);
+
+        MergePackages().Should().BeEmpty("неполный список пакетов не разрешает завести серию");
+        Last().MergeProposed.Should().BeNull("нечитаемый файл пакета — «не измерено», а не «предлагать нечего»");
+    }
+
+    [Fact]
+    public async Task ОтказОбходаКаталогаПакетов_ПризнакСерииНеПрочитан_СерияНеЗаводится_ИтогNull()
+    {
+        // MG2 доработка по финалу: отказ обхода каталога пакетов — не «пустой стор». Каталог
+        // остаётся ПИСАТЕЛЬНЫМ (write+execute без read): список не обходится (EACCES на opendir),
+        // но при мутации «сбой обхода не замечен» серия успешно создалась бы — тест краснеет
+        // именно на решении предиката, а не на отказе записи.
+        // Мутация: убрать проверку `list.EnumerationFailed` — предикат вернёт false, пакет создастся.
+        if (OperatingSystem.IsWindows()) return; // отказ обхода — правами Unix; CI и дев-машины — Linux
+        WriteDuplicatePair();
+        EnableMerge();
+        var packagesDir = Path.Combine(Root(), "keeper", "packages");
+        Directory.CreateDirectory(packagesDir);
+        File.SetUnixFileMode(packagesDir, UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            await Sut().RunNightTickAsync(_now);
+        }
+        finally
+        {
+            File.SetUnixFileMode(packagesDir,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        MergePackages().Should().BeEmpty("деградировавший стор не разрешает повторную серию");
+        Last().MergeProposed.Should().BeNull("отказ обхода каталога — «не измерено»");
+    }
+
+    [Fact]
     public async Task ПерваяОшибкаБезMerge_ПовторСЖивойСудьёй_MergeСоздаётся()
     {
         // Первая ночь серии не создала (судья упала); повтор той же ночи с живой судьёй серии

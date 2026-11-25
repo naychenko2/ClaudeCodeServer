@@ -146,10 +146,14 @@ export class TerminalRenderer {
   /**
    * Внешняя строка поверх зоны ввода: зона сначала убирается, после записи возвращается.
    * Вложенные вызовы (зона сама пишет через renderer) второго скрытия не делают.
+   *
+   * Зону может держать скрытой открытый поток ответа. Если эта запись поток закрывает
+   * (`closeStreamLine`), зону надо вернуть здесь же: `endStream` после неё уже no-op,
+   * и без этого строка ввода осталась бы скрытой навсегда.
    */
   private external(write: () => void): void {
     const zone = this.inputZone;
-    if (zone === null || this.zoneHidden) {
+    if (zone === null || (this.zoneHidden && !this.streamOpen)) {
       write();
       return;
     }

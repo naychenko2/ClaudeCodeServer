@@ -1,0 +1,409 @@
+// Транспорт хаба без сети: конкурентность connect/stop, отписки, эпохи и закрытая
+// поверхность. Настоящий `@microsoft/signalr` здесь заменён фейком через шов
+// `createConnection` — проверяется именно поведение SessionHubClient, а не библиотеки.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  SessionHubClient,
+  type ConnectionFactory,
+  type HubConnectionLike,
+  type SessionHubOptions,
+} from '../src/hub/client.ts';
+import type { LiveMessage } from '../src/protocol/serverMessages.ts';
+
+type Listener = (...args: unknown[]) => void;
+
+class FakeConnection implements HubConnectionLike {
+  state = 'Disconnected';
+  startCalls = 0;
+  stopCalls = 0;
+  invocations: unknown[][] = [];
+  events: string[] = [];
+
+  startImpl: () => Promise<void> = async () => {};
+  stopImpl: () => Promise<void> = async () => {};
+  invokeImpl: (method: string, args: unknown[]) => Promise<unknown> = async () => 'started';
+
+  #messageListeners = new Set<Listener>();
+  #reconnecting: Array<(error?: Error) => void> = [];
+  #reconnected: Array<(connectionId?: string) => void> = [];
+  #close: Array<(error?: Error) => void> = [];
+
+  async start(): Promise<void> {
+    this.startCalls++;
+    this.events.push('start:begin');
+    this.state = 'Connecting';
+    try {
+      await this.startImpl();
+      this.state = 'Connected';
+      this.events.push('start:end');
+    } catch (err) {
+      this.state = 'Disconnected';
+      this.events.push('start:fail');
+      throw err;
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.stopCalls++;
+    this.events.push('stop:begin');
+    this.state = 'Disconnecting';
+    try {
+      await this.stopImpl();
+    } finally {
+      this.state = 'Disconnected';
+      this.events.push('stop:end');
+    }
+  }
+
+  invoke<T = void>(method: string, ...args: unknown[]): Promise<T> {
+    this.invocations.push([method, ...args]);
+    return this.invokeImpl(method, args) as Promise<T>;
+  }
+
+  on(methodName: string, handler: Listener): void {
+    assert.equal(methodName, 'message', 'клиент подписывается только на событие message');
+    this.#messageListeners.add(handler);
+  }
+
+  off(_methodName: string, handler?: Listener): void {
+    if (handler) this.#messageListeners.delete(handler);
+    else this.#messageListeners.clear();
+  }
+
+  onreconnecting(handler: (error?: Error) => void): void {
+    this.#reconnecting.push(handler);
+  }
+
+  onreconnected(handler: (connectionId?: string) => void): void {
+    this.#reconnected.push(handler);
+  }
+
+  onclose(handler: (error?: Error) => void): void {
+    this.#close.push(handler);
+  }
+
+  emitMessage(payload: unknown): void {
+    for (const listener of [...this.#messageListeners]) listener(payload);
+  }
+
+  emitReconnected(connectionId?: string): void {
+    for (const handler of [...this.#reconnected]) handler(connectionId);
+  }
+
+  emitClose(error?: Error): void {
+    for (const handler of [...this.#close]) handler(error);
+  }
+}
+
+type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (reason: unknown) => void };
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const tick = (): Promise<void> => new Promise<void>((resolve) => setImmediate(resolve));
+
+function makeClient(configure?: (conn: FakeConnection, index: number) => void): {
+  client: SessionHubClient;
+  created: FakeConnection[];
+  urls: string[];
+} {
+  const created: FakeConnection[] = [];
+  const urls: string[] = [];
+  const factory: ConnectionFactory = (url) => {
+    urls.push(url);
+    const conn = new FakeConnection();
+    configure?.(conn, created.length);
+    created.push(conn);
+    return conn;
+  };
+  const options: SessionHubOptions = {
+    // Хвостовой слэш проверяется заодно: адрес хаба не должен дать двойной «//».
+    serverUrl: 'http://srv.test/',
+    getAccessToken: () => 'token-1',
+    createConnection: factory,
+  };
+  return { client: new SessionHubClient(options), created, urls };
+}
+
+test('2 одновременных connect дают ровно один HubConnection.start', async () => {
+  const gate = deferred<void>();
+  const { client, created, urls } = makeClient((conn) => {
+    conn.startImpl = () => gate.promise;
+  });
+
+  const first = client.connect();
+  const second = client.connect();
+  assert.equal(first, second, 'одновременные connect делят один startPromise');
+
+  await tick();
+  assert.equal(created.length, 1);
+  assert.equal(created[0]!.startCalls, 1);
+  assert.deepEqual(urls, ['http://srv.test/hubs/session']);
+
+  gate.resolve();
+  await Promise.all([first, second]);
+  assert.equal(created[0]!.startCalls, 1);
+
+  // Соединение уже поднято: следующий connect не запускает start заново.
+  await client.connect();
+  assert.equal(created[0]!.startCalls, 1);
+});
+
+test('stop во время start ждёт start и не порождает unhandled rejection', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown): void => {
+    unhandled.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const gate = deferred<void>();
+    const { client, created } = makeClient((conn) => {
+      conn.startImpl = () => gate.promise;
+    });
+    const connectP = client.connect();
+    const stopP = client.stop();
+    gate.reject(new Error('нет связи'));
+
+    await assert.rejects(connectP, /нет связи/);
+    await stopP;
+    await tick();
+    assert.deepEqual(unhandled, []);
+
+    const conn = created[0]!;
+    assert.equal(conn.startCalls, 1);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('stop во время start: stop начинается после завершения start', async () => {
+  const gate = deferred<void>();
+  const { client, created } = makeClient((conn) => {
+    conn.startImpl = () => gate.promise;
+  });
+  const connectP = client.connect();
+  const stopP = client.stop();
+
+  await tick();
+  const conn = created[0]!;
+  assert.deepEqual(conn.events, ['start:begin'], 'stop не должен начаться раньше конца start');
+
+  gate.resolve();
+  await connectP;
+  await stopP;
+  assert.deepEqual(conn.events, ['start:begin', 'start:end', 'stop:begin', 'stop:end']);
+});
+
+test('новый start не начинается раньше завершения stop', async () => {
+  const { client, created } = makeClient();
+  await client.connect();
+
+  const stopGate = deferred<void>();
+  created[0]!.stopImpl = () => stopGate.promise;
+
+  const stopP = client.stop();
+  const connectP = client.connect();
+  let connectSettled = false;
+  void connectP.then(
+    () => {
+      connectSettled = true;
+    },
+    () => {
+      connectSettled = true;
+    },
+  );
+
+  await tick();
+  assert.equal(connectSettled, false, 'connect обязан ждать завершения stop');
+  assert.equal(created.length, 1, 'новое соединение не создаётся, пока stop не завершён');
+
+  stopGate.resolve();
+  await stopP;
+  await connectP;
+  assert.equal(created.length, 2);
+  assert.equal(created[1]!.startCalls, 1);
+});
+
+test('повторная подписка on не множит доставку, off снимает именно свой handler', async () => {
+  const { client, created } = makeClient();
+  await client.connect();
+  const conn = created[0]!;
+
+  const seenA: string[] = [];
+  const seenB: string[] = [];
+  const handlerA = (message: LiveMessage): void => {
+    if (message.type === 'text_delta') seenA.push(message.text);
+  };
+  const handlerB = (message: LiveMessage): void => {
+    if (message.type === 'text_delta') seenB.push(message.text);
+  };
+
+  const offA1 = client.onMessage(handlerA);
+  client.onMessage(handlerA);
+  const offB = client.onMessage(handlerB);
+
+  conn.emitMessage({ type: 'text_delta', sessionId: 's-1', text: 'раз' });
+  assert.equal(seenA.length, 1, 'повторная подписка не должна множить доставку');
+  assert.equal(seenB.length, 1);
+
+  offA1();
+  conn.emitMessage({ type: 'text_delta', sessionId: 's-1', text: 'два' });
+  assert.equal(seenA.length, 1, 'off снял ровно handler A');
+  assert.equal(seenB.length, 2, 'handler B остался подписан');
+
+  offB();
+  conn.emitMessage({ type: 'text_delta', sessionId: 's-1', text: 'три' });
+  assert.equal(seenA.length, 1);
+  assert.equal(seenB.length, 2);
+});
+
+test('события старой эпохи не доходят до подписчиков нового соединения', async () => {
+  const { client, created } = makeClient();
+  await client.connect();
+  const first = created[0]!;
+
+  const oldSeen: string[] = [];
+  client.onMessage((message) => {
+    if (message.type === 'text_delta') oldSeen.push(message.text);
+  });
+  first.emitMessage({ type: 'text_delta', sessionId: 's-1', text: 'до stop' });
+  assert.deepEqual(oldSeen, ['до stop']);
+
+  await client.stop();
+  await client.connect();
+  const second = created[1]!;
+  assert.notEqual(first, second);
+
+  const newSeen: string[] = [];
+  client.onMessage((message) => {
+    if (message.type === 'text_delta') newSeen.push(message.text);
+  });
+
+  first.emitMessage({ type: 'text_delta', sessionId: 's-1', text: 'старая эпоха' });
+  assert.deepEqual(newSeen, [], 'старое событие не должно попасть новому подписчику');
+  assert.deepEqual(oldSeen, ['до stop'], 'и давнему подписчику тоже');
+
+  second.emitMessage({ type: 'text_delta', sessionId: 's-1', text: 'новая эпоха' });
+  assert.deepEqual(newSeen, ['новая эпоха']);
+  assert.deepEqual(oldSeen, ['до stop', 'новая эпоха']);
+});
+
+test('публичная поверхность закрыта: только операции и подписки, generic invoke отсутствует', () => {
+  const publicMethods = Object.getOwnPropertyNames(SessionHubClient.prototype)
+    .filter((name) => name !== 'constructor')
+    .sort();
+  assert.deepEqual(
+    publicMethods,
+    [
+      'connect',
+      'interrupt',
+      'joinSession',
+      'leaveSession',
+      'onClose',
+      'onMessage',
+      'onReconnected',
+      'onReconnecting',
+      'respondPermission',
+      'sendMessage',
+      'stop',
+    ].sort(),
+  );
+
+  const { client } = makeClient();
+  const forbidden = [
+    'invoke',
+    'allowAlways',
+    'allow_always',
+    'AnswerQuestion',
+    'answerQuestion',
+    'RespondPlan',
+    'respondPlan',
+    'JoinProject',
+    'joinProject',
+    'JoinUser',
+    'joinUser',
+    'SetMode',
+    'setMode',
+  ];
+  for (const name of forbidden) {
+    assert.equal((client as unknown as Record<string, unknown>)[name], undefined, `метод ${name}`);
+  }
+});
+
+test('sendMessage передаёт attachedPaths=[], mode=null, auto=false; разрешение — только allow|deny', async () => {
+  const { client, created } = makeClient();
+  const outcome = await client.sendMessage('s-1', 'привет');
+  assert.equal(outcome, 'started');
+
+  await client.joinSession('s-1');
+  await client.interrupt('s-1');
+  await client.respondPermission('s-1', 'rq-1', 'allow');
+  await client.respondPermission('s-1', 'rq-2', 'deny');
+  await client.leaveSession('s-1');
+
+  const conn = created[0]!;
+  assert.deepEqual(conn.invocations, [
+    ['SendMessage', 's-1', 'привет', [], null, false],
+    ['JoinSession', 's-1'],
+    ['Interrupt', 's-1'],
+    ['RespondPermission', 's-1', 'rq-1', 'allow'],
+    ['RespondPermission', 's-1', 'rq-2', 'deny'],
+    ['LeaveSession', 's-1'],
+  ]);
+});
+
+test('ошибки invoke возвращаются вызывающему и не несут токен', async () => {
+  const token = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1LTEifQ.abcdefgh';
+  const client = new SessionHubClient({
+    serverUrl: 'http://srv.test',
+    getAccessToken: () => token,
+    createConnection: () => {
+      const conn = new FakeConnection();
+      conn.invokeImpl = async () => {
+        throw new Error(`HubException: not_chat_author: только автор хода (attempt ws://srv.test/hubs/session?access_token=${token})`);
+      };
+      return conn;
+    },
+  });
+
+  await assert.rejects(client.joinSession('s-1'), (err: unknown) => {
+    assert.ok(err instanceof Error);
+    assert.match(err.message, /not_chat_author/);
+    assert.equal(err.message.includes(token), false, 'JWT не должен попасть в текст ошибки');
+    assert.equal(/access_token=ey/.test(err.message), false, 'access_token вычищен');
+    return true;
+  });
+});
+
+test('подписки на reconnected/close доставляются только из живого соединения', async () => {
+  const { client, created } = makeClient();
+  await client.connect();
+  const first = created[0]!;
+
+  const events: string[] = [];
+  client.onReconnecting(() => events.push('reconnecting'));
+  client.onReconnected((connectionId) => events.push(`reconnected:${connectionId ?? ''}`));
+  client.onClose(() => events.push('close'));
+
+  first.emitReconnected('c-1');
+  first.emitClose();
+  assert.deepEqual(events, ['reconnected:c-1', 'close']);
+
+  await client.stop();
+  await client.connect();
+  events.length = 0;
+
+  first.emitReconnected('c-old');
+  first.emitClose();
+  assert.deepEqual(events, [], 'старая эпоха не доставляет события');
+});

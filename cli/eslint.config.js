@@ -3,9 +3,9 @@ import tseslint from 'typescript-eslint';
 
 // Граница независимого пакета (см. заметку «AI Home CLI — архитектурный разрез MVP», §7.5):
 // cli/ не импортирует frontend/, backend/, чужие вертикали и не тянет библиотеки,
-// которые появятся позже (SignalR — S3a, prompt-библиотеки — не нужны вовсе).
+// которых в MVP быть не должно. SignalR разрешён с шага S3a: он и есть транспорт хаба.
 const FOREIGN_IMPORTS = ['**/frontend/**', '**/backend/**', '**/mcp/**', '**/mcp-dify/**'];
-const NOT_YET = ['@microsoft/signalr', '@inquirer/*', 'react', 'react-dom', 'ink'];
+const NOT_YET = ['@inquirer/*', 'react', 'react-dom', 'ink'];
 
 export default tseslint.config(
   { ignores: ['dist/**'] },
@@ -37,7 +37,7 @@ export default tseslint.config(
     rules: {
       'no-restricted-imports': ['error', { patterns: [
         { group: FOREIGN_IMPORTS, message: 'Тесты cli/ тоже не берут frontend/ и backend/.' },
-        { group: NOT_YET, message: 'Тесты S1 не тянут SignalR/React/Ink.' },
+        { group: NOT_YET, message: 'Тесты cli/ не тянут React/Ink и prompt-библиотеки (SignalR разрешён с S3a).' },
       ] }],
     },
   },

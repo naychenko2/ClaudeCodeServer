@@ -1,0 +1,283 @@
+// Wire-протокол CLI: живой канал (дискриминатор type) и история (дискриминатор kind).
+// Фикстуры повторяют форму backend/ClaudeHomeServer.Core/Protocol/ServerMessage.cs и
+// StoredMessage.cs; проверяется и то, что неизвестное/веб-специфичное не роняет разбор,
+// и то, что два union не смешиваются.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  isUnknownLiveMessage,
+  parseLiveMessage,
+  type LiveMessage,
+  type LiveMessageType,
+} from '../src/protocol/serverMessages.ts';
+import {
+  isUnknownStoredMessage,
+  parseStoredHistory,
+  parseStoredMessage,
+  ProtocolError,
+} from '../src/protocol/storedMessages.ts';
+
+type LiveFixture = { type: LiveMessageType; payload: Record<string, unknown> };
+
+// Полный перечень событий, которые CLI обязан разбирать (§4.2 разреза).
+const LIVE_FIXTURES: LiveFixture[] = [
+  {
+    type: 'session_started',
+    payload: {
+      claudeSessionId: 'cs-1',
+      isResume: false,
+      model: 'claude-sonnet-5-5',
+      mode: 'acceptEdits',
+      cwd: '/home/user/project',
+      toolCount: 12,
+      mcpServers: [{ name: 'tasks', status: 'connected' }],
+      provider: 'claude',
+      capabilities: { vision: true },
+      turnWorktree: null,
+    },
+  },
+  { type: 'turn_start_phase', payload: { phase: 'launching' } },
+  { type: 'status_changed', payload: { status: 'working', lastMessage: 'Пишу ответ', messageCount: 7 } },
+  { type: 'text_delta', payload: { text: 'привет' } },
+  { type: 'thinking_delta', payload: { text: 'размышляю' } },
+  {
+    type: 'tool_use',
+    payload: { id: 'tu-1', name: 'Bash', input: { command: 'ls' }, parentToolUseId: null, startedAt: 1700000000000 },
+  },
+  { type: 'tool_started', payload: { toolUseId: 'tu-1', startedAt: 1700000000001 } },
+  {
+    type: 'tool_progress',
+    payload: {
+      toolUseId: 'tu-1',
+      stage: 'running',
+      label: 'шаг 1 из 3',
+      percent: 42,
+      queuePosition: 1,
+      etaSeconds: 5,
+      lastTool: 'Bash',
+      toolUses: 2,
+      durationMs: 1200,
+      exact: true,
+      stages: [],
+      totals: null,
+    },
+  },
+  {
+    type: 'tool_result',
+    payload: { toolUseId: 'tu-1', content: 'ok', isError: false, finishedAt: 1700000000002 },
+  },
+  {
+    type: 'permission_request',
+    payload: { requestId: 'rq-1', toolName: 'Bash', toolInput: { command: 'rm -rf build' } },
+  },
+  { type: 'interaction_resolved', payload: { kind: 'permission', id: 'rq-1', decision: 'denied' } },
+  {
+    type: 'user_message',
+    payload: {
+      text: 'вопрос',
+      attachedPaths: [],
+      senderPersonaId: null,
+      auto: false,
+      senderOrigin: null,
+      senderChatName: null,
+      staffNote: null,
+      timestamp: 1700000000003,
+      delegationTaskId: null,
+      senderUserId: 'u-1',
+    },
+  },
+  { type: 'guest_text', payload: { text: 'доклад о задаче', personaId: 'p-1', timestamp: 1700000000004 } },
+  {
+    type: 'pending_messages',
+    payload: {
+      items: [
+        {
+          id: 'm-1',
+          text: 'ждёт окончания хода',
+          senderPersonaId: null,
+          senderOrigin: null,
+          enqueuedAt: '2026-11-25T12:00:00Z',
+          senderChatName: null,
+          kind: 'user',
+          attachedPaths: [],
+          mode: null,
+          waitingForDevice: false,
+          senderUserId: null,
+        },
+      ],
+    },
+  },
+  {
+    type: 'result',
+    payload: {
+      subtype: 'success',
+      durationMs: 1234,
+      numTurns: 3,
+      usage: { inputTokens: 10, outputTokens: 20, cacheReadTokens: 0, cacheCreationTokens: 5 },
+      totalCostUsd: 0.02,
+      apiErrorStatus: null,
+      permissionDenials: [],
+      contextTokens: 5000,
+      durationApiMs: 900,
+      promptCache: null,
+      upstreamProvider: 'claude',
+      upstreamModel: null,
+    },
+  },
+  {
+    type: 'error',
+    payload: { text: 'Ход сорвался', expectResultFollows: true, details: 'raw text', action: 'window-1m-drop' },
+  },
+  { type: 'exited', payload: {} },
+  { type: 'chat_deleted', payload: {} },
+  { type: 'chat_renamed', payload: { name: 'Новое имя', topic: 'MessageSquare' } },
+];
+
+test('живой протокол: каждое событие §4.2 разбирается с типом и sessionId', () => {
+  for (const fixture of LIVE_FIXTURES) {
+    const message = parseLiveMessage({ type: fixture.type, sessionId: 's-1', ...fixture.payload });
+    assert.equal(message.type, fixture.type, `тип ${fixture.type}`);
+    assert.equal(isUnknownLiveMessage(message), false, `${fixture.type} не должен уходить в unknown`);
+    assert.equal((message as { sessionId?: string }).sessionId, 's-1', `sessionId ${fixture.type}`);
+  }
+});
+
+test('живой протокол: веб-специфичные типы безопасно становятся unknown без payload', () => {
+  const webOnly = [
+    'terminal_output',
+    'preview_status',
+    'local_model_live',
+    'local_model_turn_stats',
+    'plugin_draft_changed',
+    'plugins_changed',
+    'notification',
+    'task_changed',
+    'notes_changed',
+    'knowledge_changed',
+    'git_status_changed',
+  ];
+  for (const type of webOnly) {
+    const message = parseLiveMessage({ type, sessionId: 's-1', data: 'не должно протечь' });
+    assert.deepEqual(message, { type: 'unknown', originalType: type }, `веб-тип ${type}`);
+  }
+});
+
+test('живой протокол: незнакомый тип и мусор не роняют разбор', () => {
+  assert.deepEqual(parseLiveMessage({ type: 'future_event', text: 'x' }), {
+    type: 'unknown',
+    originalType: 'future_event',
+  });
+  // Payload незнакомого сообщения наружу не отдаётся вовсе.
+  const unknown = parseLiveMessage({ type: 'future_event', secret: 'значение' });
+  assert.deepEqual(Object.keys(unknown).sort(), ['originalType', 'type']);
+
+  for (const raw of [null, undefined, 42, 'text', [], {}, { sessionId: 's', kind: 'text' }]) {
+    const message: LiveMessage = parseLiveMessage(raw);
+    assert.deepEqual(message, { type: 'unknown', originalType: '' }, `мусор ${String(raw)}`);
+  }
+
+  // Известный тип с кривым payload — тоже unknown, а не исключение.
+  assert.deepEqual(parseLiveMessage({ type: 'text_delta', sessionId: 's' }), {
+    type: 'unknown',
+    originalType: 'text_delta',
+  });
+});
+
+test('живой протокол: интерактивные типы распознаются отдельно', () => {
+  const interactive = [
+    { type: 'ask_question', payload: { toolUseId: 'tu-2', input: { question: 'Как?' } } },
+    { type: 'plan_review', payload: { requestId: 'rq-2', plan: 'план' } },
+    {
+      type: 'team_plan',
+      payload: { planId: 'pl-1', plan: { steps: [] }, resolved: false, approved: null, supersededBy: null },
+    },
+    {
+      type: 'team_escalation',
+      payload: {
+        escalationId: 'es-1',
+        kind: 'blocker',
+        title: 'Стоп',
+        details: 'нет доступа',
+        actions: [],
+        taskId: null,
+        wave: 1,
+        resolved: false,
+        chosenActionId: null,
+      },
+    },
+    {
+      type: 'provider_limit',
+      payload: {
+        resetsAt: '2026-11-26T00:00:00Z',
+        providers: [{ key: 'glm', displayName: 'GLM', model: 'glm-5.3', kind: 'provider' }],
+      },
+    },
+  ];
+  for (const { type, payload } of interactive) {
+    const message = parseLiveMessage({ type, sessionId: 's-1', ...payload });
+    assert.equal(message.type, type, `интерактивный тип ${type}`);
+  }
+});
+
+test('история: запись с kind разбирается, контекстная карточка читает pruneKind', () => {
+  const text = parseStoredMessage({ kind: 'text', text: 'ответ модели', personaId: 'p-1', timestamp: 1 });
+  assert.equal(text.kind, 'text');
+  assert.equal((text as { text?: string }).text, 'ответ модели');
+
+  const user = parseStoredMessage({
+    kind: 'user_message',
+    text: 'вопрос',
+    attachedPaths: ['a.md'],
+    timestamp: 1700000000000,
+    senderUserId: 'u-1',
+  });
+  assert.equal(user.kind, 'user_message');
+  assert.deepEqual((user as { attachedPaths?: string[] | null }).attachedPaths, ['a.md']);
+
+  const pruned = parseStoredMessage({
+    kind: 'context_pruned',
+    pruneKind: 'prune',
+    tokensBefore: 900,
+    tokensAfter: 400,
+    blocks: 3,
+    resultBlocks: 1,
+    inputBlocks: 2,
+    thinkingBlocks: 0,
+  });
+  assert.equal(pruned.kind, 'context_pruned');
+  assert.equal((pruned as { pruneKind?: string }).pruneKind, 'prune');
+
+  const interrupted = parseStoredMessage({ kind: 'interrupted', timestamp: 5 });
+  assert.equal(interrupted.kind, 'interrupted');
+});
+
+test('история: смешение с живым type отклоняется явной ошибкой', () => {
+  assert.throws(
+    () => parseStoredMessage({ type: 'text_delta', sessionId: 's-1', text: 'x' }),
+    (err: unknown) => err instanceof ProtocolError && /kind/.test(err.message),
+  );
+  assert.throws(
+    () => parseStoredMessage({ kind: 'text', type: 'text_delta', text: 'x' }),
+    (err: unknown) => err instanceof ProtocolError && /type/.test(err.message),
+  );
+  assert.throws(() => parseStoredMessage({ text: 'без дискриминатора' }), ProtocolError);
+  assert.throws(() => parseStoredHistory({ kind: 'text' }), ProtocolError);
+});
+
+test('история: незнакомый kind и кривой payload деградируют в unknown, не роняя разбор', () => {
+  assert.deepEqual(parseStoredMessage({ kind: 'future_record', data: 1 }), {
+    kind: 'unknown',
+    originalKind: 'future_record',
+  });
+  assert.deepEqual(parseStoredMessage({ kind: 'text' }), { kind: 'unknown', originalKind: 'text' });
+
+  const history = parseStoredHistory([
+    { kind: 'text', text: 'первая' },
+    { kind: 'future_record', x: 1 },
+    { kind: 'interrupted', timestamp: null },
+  ]);
+  assert.equal(history.length, 3);
+  assert.equal(isUnknownStoredMessage(history[1]!), true);
+});

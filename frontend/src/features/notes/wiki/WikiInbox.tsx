@@ -396,7 +396,7 @@ export function WikiInbox({ sectionScope }: { sectionScope?: string | null | 'al
   // экран (пункт 5 дельта-ревью R-MG2; тот же флаг, что у предиката серии merge).
   // Тон danger здесь осознанно отличается от warning в «Решениях за ночь» (WikiJournal):
   // в «Входящих» это сбой чтения с действием «Повторить» — человек должен видеть сбой, а не
-  // «спорного нет». Тоны не сводить к одному (решение по тонА, дельта-ревью 34389b7c).
+  // «спорного нет». Тоны не сводить к одному (решение по тону, дельта-ревью 34389b7c).
   if (data.enumerationFailed) {
     return (
       <div data-testid="wiki-inbox-unread" style={{ padding: SP.sm }}>

@@ -385,6 +385,86 @@ test('ошибки invoke возвращаются вызывающему и н�
   });
 });
 
+test('команда после явного stop поднимает новое соединение: автоподъём — норма транспорта', async () => {
+  const { client, created } = makeClient();
+  await client.connect();
+  await client.joinSession('s-1');
+  await client.stop();
+  assert.equal(created[0]!.stopCalls, 1);
+
+  // После stop следующая команда не «теряет связь», а поднимает её заново — это
+  // ожидаемое поведение, а не исключение (оно же нужно пути восстановления: resync зовёт
+  // joinSession). Отдельного состояния «закрыто пользователем» транспорт не держит.
+  await client.joinSession('s-2');
+  assert.equal(created.length, 2, 'новое соединение, а не прежнее');
+  assert.equal(created[1]!.state, 'Connected');
+  assert.deepEqual(created[1]!.invocations, [['JoinSession', 's-2']]);
+  assert.equal(created[0]!.invocations.length, 1, 'старому соединению больше ничего не ушло');
+});
+
+test('connect, запрошенный пока идёт stop, не получает промис прежнего start', async () => {
+  const startGate = deferred<void>();
+  const stopGate = deferred<void>();
+  const { client, created } = makeClient((conn) => {
+    conn.startImpl = () => startGate.promise;
+    conn.stopImpl = () => stopGate.promise;
+  });
+
+  const first = client.connect();
+  const stopP = client.stop();
+  const second = client.connect();
+  assert.notEqual(second, first, 'прежний start не может быть ответом на connect после stop');
+
+  let settled = false;
+  void second.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+
+  startGate.resolve();
+  await first;
+  await tick();
+  // Соединение первого start вот-вот опущено этим stop: называть его поднятым нельзя —
+  // иначе вызывающий отправит ход в соединение, которого больше нет.
+  assert.equal(settled, false, 'connect не разрешается соединением, которое опускают');
+  assert.equal(created.length, 1, 'нового соединения ещё нет: сначала завершается stop');
+
+  stopGate.resolve();
+  await stopP;
+  await second;
+  assert.equal(created.length, 2, 'после stop поднимается своё соединение');
+  assert.equal(created[1]!.state, 'Connected');
+});
+
+test('ошибка транспорта не несёт ни JWT, ни значения password в тексте', async () => {
+  const token = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1LTEifQ.abcdefgh';
+  const client = new SessionHubClient({
+    serverUrl: 'http://srv.test',
+    getAccessToken: () => token,
+    createConnection: () => {
+      const conn = new FakeConnection();
+      // Форма, которую может дать сервер: тело запроса в тексте ошибки — JSON и form.
+      conn.invokeImpl = async () => {
+        throw new Error('HubException: bad_request: {"username":"andrey","password":"sekr3t"} password=sekr3t form=ok');
+      };
+      return conn;
+    },
+  });
+
+  await assert.rejects(client.joinSession('s-1'), (err: unknown) => {
+    assert.ok(err instanceof Error);
+    assert.match(err.message, /bad_request/);
+    assert.ok(!err.message.includes('sekr3t'), 'значение password вычищено');
+    assert.ok(!err.message.includes(token), 'JWT не попал в текст ошибки');
+    assert.match(err.message, /password":"\*\*\*"/, 'форма текста сохранена, скрыто только значение');
+    return true;
+  });
+});
+
 test('подписки на reconnected/close доставляются только из живого соединения', async () => {
   const { client, created } = makeClient();
   await client.connect();

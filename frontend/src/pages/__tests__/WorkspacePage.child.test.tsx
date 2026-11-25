@@ -813,17 +813,24 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
   // Доработка финала 6e62cc21 (оговорка к Г27): заглавие chat_mismatch не смеет утверждать
   // несовпадение с настройками — под этим кодом бэк отвечает по-разному: «Тьютор ещё
   // отвечает…» при живом ходе и «Занятие пока недоступно…» иначе (ChildRulesController.cs:
-  // 161-163). Сторож: заглавие — нейтральное (без «не совпадает с настройками»), message
-  // бэка показан как есть. Мутация «вернуть прежний заголовок» красит ровно этот кейс.
+  // 161-163). Сторож: message бэка показан как есть, а заглавие нейтрально ПО ПРИЗНАКУ —
+  // не утверждает настройки/несовпадение. Точную формулировку не фиксируем: смена текста
+  // не дефект, дефект — утверждение причины. Мутация «вернуть заголовок про несовпадение»
+  // красит ровно этот кейс, правка формулировки — нет.
   it('заглавие chat_mismatch нейтральное: не утверждает несовпадения с настройками', async () => {
-    kid.rulesStartReject = { status: 409, code: 'chat_mismatch', message: 'Тьютор ещё отвечает. Дождись окончания ответа и открой разговор ещё раз.' };
+    const SERVER_MSG = 'Тьютор ещё отвечает. Дождись окончания ответа и открой разговор ещё раз.';
+    kid.rulesStartReject = { status: 409, code: 'chat_mismatch', message: SERVER_MSG };
     const { root, container } = await mountChild({ status: statusRules });
     try {
       expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-error'), 'оверлея отказа chat_mismatch нет').not.toBeNull();
-      const all = textNodes(container as any).join(' ');
-      expect(all.includes('Разговор о правилах сейчас не выходит'), 'нейтрального заглавия нет').toBe(true);
-      expect(all.includes('не совпадает с настройками'), 'заглавие утверждает несовпадение с настройками').toBe(false);
-      expect(all.includes('Тьютор ещё отвечает.'), 'message бэка не показан').toBe(true);
+      // Пузыри текста оверлея: причина сервера — отдельным узлом (EmptyState.subtitle),
+      // заглавие — своим. Проверяем каждый по отдельности, не склеивая весь экран.
+      const nodes = textNodes(container as any).map(t => t.trim()).filter(Boolean);
+      expect(nodes.includes(SERVER_MSG), 'message бэка не показан как есть').toBe(true);
+      const heading = nodes.filter(t => t !== SERVER_MSG && t !== 'Попробовать ещё раз');
+      expect(heading.length, 'заглавия отказа нет').toBeGreaterThan(0);
+      const claims = heading.filter(t => /настройк|не\s*совпад|несовпад|несоответств/i.test(t));
+      expect(claims, 'заглавие утверждает несовпадение с настройками').toEqual([]);
     } finally { root.unmount(); kid.rulesStartReject = null; }
   });
 

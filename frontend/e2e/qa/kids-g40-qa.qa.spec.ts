@@ -24,8 +24,19 @@ const BASE = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:5561';
 const CHILD_U = 'qa_g40_child';
 const CHILD_PW = 'Childqa12345';
 const SHOTS = resolve(process.cwd(), '.cc-attachments/qa/kids-g40/shots');
-// Конфиг стенда: DataPath указывает на projects.json, рядом лежат users.json и personas.json.
+// Конфиг этого дерева — запасной источник каталога данных стенда: DataPath указывает на
+// projects.json, рядом лежат users.json и personas.json.
 const STAND_CONFIG = resolve(process.cwd(), '../../../backend/ClaudeHomeServer/appsettings.Local.json');
+
+// Каталог данных стенда. Стенд может быть поднят не на этом дереве и с чужим appsettings,
+// поэтому каталог называет окружение (QA_DATA_PATH — тот каталог, где лежит его projects.json);
+// конфиг этого дерева — только запасной путь для прогона «стенд рядом».
+function standDataDir(): string {
+  const fromEnv = process.env.QA_DATA_PATH;
+  if (fromEnv) return resolve(fromEnv);
+  const cfg = JSON.parse(readFileSync(STAND_CONFIG, 'utf8'));
+  return dirname(String(cfg.DataPath));
+}
 
 const ROUTE = { providerKey: 'qa', model: 'qa-opus' };
 const WINDOW_NOW = { from: '00:00', to: '23:59', weekdays: [1, 2, 3, 4, 5, 6, 7] };
@@ -68,8 +79,7 @@ async function childRulesAgreedAt(): Promise<string | null> {
 /** Стор персон стенда (файл в каталоге данных стенда) — единственное место, где видна
  *  персона ребёнка: админ персон чужого ребёнка не читает, ребёнок — не читает вовсе. */
 async function readPersonaStore(): Promise<any[]> {
-  const cfg = JSON.parse(readFileSync(STAND_CONFIG, 'utf8'));
-  const file = resolve(dirname(String(cfg.DataPath)), 'personas.json');
+  const file = resolve(standDataDir(), 'personas.json');
   for (let i = 0; i < 20; i++) {
     if (existsSync(file)) {
       const list = JSON.parse(readFileSync(file, 'utf8'));
@@ -84,8 +94,7 @@ async function readPersonaStore(): Promise<any[]> {
  *  Дом берём из живого проекта-предмета (его RootPath = {дом}/Предметы/{живой id}) —
  *  провижн строит путь единственной точкой сборки, поэтому override'ы дома не дублируем. */
 async function pendingSubjectFolder(liveSubjectId: string, newSubjectId: string): Promise<string> {
-  const cfg = JSON.parse(readFileSync(STAND_CONFIG, 'utf8'));
-  const file = resolve(dirname(String(cfg.DataPath)), 'projects.json');
+  const file = resolve(standDataDir(), 'projects.json');
   for (let i = 0; i < 20; i++) {
     if (existsSync(file)) {
       const list = JSON.parse(readFileSync(file, 'utf8'));
@@ -284,13 +293,34 @@ test('С6-API: два быстрых сохранения профиля — о�
   console.log('QA-G40-C6-BEFORE', JSON.stringify({ tutor: tutorBefore, ack: before?.acknowledgeRouteRisk }));
 
   // Два сохранения подряд, параллельно (новый контракт владения тьютором: оба — 200).
+  // Тела РАЗНЫЕ по составу предметов: с одинаковыми телами итог «смесь полей» не отличить
+  // от целого профиля — любой из двух ответов совпадёт с обоими телами. Запись идёт под
+  // замком стора и заменяет профиль целиком, поэтому итог обязан быть ровно одним из двух
+  // наборов, а не склейкой предметов из обоих запросов.
+  const SET_A = [{ id: 'math', label: 'Математика', glyph: '∑', color: 'info', enabled: true }];
+  const SET_B = [
+    { id: 'physics', label: 'Физика', glyph: '⚛', color: 'warning', enabled: true },
+    { id: 'chemistry', label: 'Химия', glyph: '⚗', color: 'accent', enabled: true },
+  ];
   const [r1, r2] = await Promise.all([
-    putProfile(profileBody({ subjects: [{ id: 'math', label: 'Математика', glyph: '∑', color: 'info', enabled: true }] })),
-    putProfile(profileBody({ subjects: [{ id: 'math', label: 'Математика', glyph: '∑', color: 'info', enabled: true }] })),
+    putProfile(profileBody({ subjects: SET_A })),
+    putProfile(profileBody({ subjects: SET_B })),
   ]);
   console.log('QA-G40-C6-PARALLEL', r1.status, r2.status, JSON.stringify(r1.body)?.slice(0, 150), JSON.stringify(r2.body)?.slice(0, 150));
   expect(r1.status, 'первое сохранение — 200').toBe(200);
   expect(r2.status, 'второе сохранение — 200').toBe(200);
+
+  // Профиль после гонки целый: набор предметов совпадает с одним из тел целиком — и id, и
+  // подписи, и значки из того же набора. Склейка (math из A рядом с physics/chemistry из B,
+  // или предмет с подписью от одного тела и значком от другого) — красный.
+  const raced = await profile();
+  const racedSubjects = (raced?.subjects ?? []).map((s: any) => ({ id: s?.id, label: s?.label, glyph: s?.glyph }));
+  const pick = (set: typeof SET_A) => set.map(s => ({ id: s.id, label: s.label, glyph: s.glyph }));
+  console.log('QA-G40-C6-SUBJECTS', JSON.stringify(racedSubjects));
+  expect(
+    [JSON.stringify(pick(SET_A)), JSON.stringify(pick(SET_B))],
+    `профиль после гонки — не смесь, а целый один из наборов: ${JSON.stringify(racedSubjects)}`,
+  ).toContain(JSON.stringify(racedSubjects));
 
   const t1 = r1.body?.tutorPersonaId ?? '';
   const t2 = r2.body?.tutorPersonaId ?? '';
@@ -314,6 +344,13 @@ test('С6-API: два быстрых сохранения профиля — о�
   console.log('QA-G40-C6-HELPERS', JSON.stringify(helpers.map(p => ({ id: p.Id, name: p.Name }))));
   expect(helpers.length, 'у ребёнка ровно один тьютор-персона').toBe(1);
   expect(helpers[0]?.Id, 'это тот же ключ, что в профиле').toBe(t1);
+
+  // Фикстура для UI-сценариев: гонка оставила один из двух наборов, а дальше окно настроек
+  // и экран ребёнка ищут предмет math. Возвращаем исходный профиль.
+  const back = await putProfile(profileBody());
+  expect(back.status, 'фикстура после гонки восстановлена').toBe(200);
+  const restored = (await profile())?.subjects ?? [];
+  expect(restored.map((s: any) => s?.id), 'в профиле снова math').toEqual(['math']);
 });
 
 // ── С1 (UI): снятая галка при живом маршруте сохраняется без 400 ──────────────────────
@@ -339,15 +376,23 @@ test('С1-UI: снятие галки согласия в окне настро�
   await box.click({ force: true });
   await page.waitForTimeout(400);
   expect(await box.isChecked(), 'галка снята в черновике').toBe(false);
+  // Ждём именно ответ сохранения профиля, а не фиксированную паузу: после него окно уже
+  // перечитало профиль, и проверки ниже смотрят состоявшийся результат.
+  const saved = page.waitForResponse(
+    r => r.url().includes('/child-profile') && r.request().method() === 'PUT', { timeout: 30000 },
+  );
   await page.locator('[data-testid="child-settings-save"]').click({ force: true });
-  await page.waitForTimeout(4000);
+  const savedResp = await saved;
+  expect(savedResp.status(), 'сохранение профиля принято').toBe(200);
   await page.screenshot({ path: resolve(SHOTS, 'c1-consent-off.png'), fullPage: true });
 
   const saveError = page.locator('[data-testid="child-settings-save-error"]');
-  expect(await saveError.count(), 'плашки отказа сохранения нет').toBe(0);
-  const bad = errs.filter(e => e.startsWith('400') || e.startsWith('500'));
+  expect(await saveError.count(), 'плашка отказа сохранения нет').toBe(0);
+  // Считаем только отказы самой ручки профиля: посторонний 400/500 другого эндпоинта
+  // (фоновый опрос, чужой виджет) — не дефект этого сценария и обрушить его не должен.
+  const bad = errs.filter(e => /^(400|500)\b/.test(e) && e.includes('/child-profile'));
   console.log('QA-G40-C1UI-ERRS', JSON.stringify(errs.slice(0, 10)));
-  expect(bad, 'ни одного 400/500 на профиле').toEqual([]);
+  expect(bad, 'ни одного 400/500 на ручке профиля').toEqual([]);
 
   const after = await profile();
   expect(after?.acknowledgeRouteRisk, 'отзыв сохранён в живом профиле').toBe(false);
@@ -380,7 +425,14 @@ test('С2-UI: ввод, сделанный под идущим сохранен�
     await route.continue();
   });
 
-  // Правка 1 — уходит в сохранение.
+  // Правка 1 — уходит в сохранение. Ответы PUT и следующего за ним перечитывания (GET)
+  // ловим подпиской ДО клика, иначе ожидание может пропустить уже ушедший ответ.
+  const putDone = page.waitForResponse(
+    r => r.url().includes('/child-profile') && r.request().method() === 'PUT', { timeout: 30000 },
+  );
+  const rereadDone = page.waitForResponse(
+    r => r.url().includes('/child-profile') && r.request().method() === 'GET', { timeout: 30000 },
+  );
   await nameField.fill('Математика — QA');
   await page.waitForTimeout(600);
   await page.locator('[data-testid="child-settings-save"]').click({ force: true });
@@ -390,8 +442,10 @@ test('С2-UI: ввод, сделанный под идущим сохранен�
   await nameField.fill('Математика — QA 2');
   await page.waitForTimeout(600);
 
-  // Ждём, пока придёт ответ сервера и перечитывание применится.
-  await page.waitForTimeout(9000);
+  // Ждём состоявшегося обмена: ответ сохранения и ответ перечитывания (его роут держит
+  // 4 с) — а не фиксированную паузу «на глазок».
+  await putDone;
+  await rereadDone;
   await page.screenshot({ path: resolve(SHOTS, 'c2-fresh-input.png'), fullPage: true });
 
   const value = await nameField.inputValue();
@@ -403,11 +457,19 @@ test('С2-UI: ввод, сделанный под идущим сохранен�
   console.log('QA-G40-C2-DIRTY', JSON.stringify(dirtyText));
   expect(dirtyText, 'форма осталась грязной (правка не подтверждена сервером)').toContain('несохранённые');
 
-  // Уборка: возвращаю исходное название и сохраняю.
+  // Уборка: возвращаю исходное название и сохраняю — ждём ответа обеих ручек (PUT и
+  // перечитывания под задержкой), чтобы роут не снять посреди обмена.
+  const cleanupPut = page.waitForResponse(
+    r => r.url().includes('/child-profile') && r.request().method() === 'PUT', { timeout: 30000 },
+  );
+  const cleanupGet = page.waitForResponse(
+    r => r.url().includes('/child-profile') && r.request().method() === 'GET', { timeout: 30000 },
+  );
   await nameField.fill('Математика');
   await page.waitForTimeout(400);
   await page.locator('[data-testid="child-settings-save"]').click({ force: true });
-  await page.waitForTimeout(4000);
+  await cleanupPut;
+  await cleanupGet;
   await page.unroute('**/api/users/*/child-profile');
 });
 
@@ -458,8 +520,13 @@ test('С3-UI: заголовок отказа «чат не тот» нейтр�
     await page.screenshot({ path: resolve(SHOTS, `c3-chatmismatch-${width}.png`), fullPage: true });
 
     expect(text, 'текст сервера показан как есть').toContain(SERVER_MSG);
-    expect(text, 'старое заглавие про несовпадение с настройками убрано').not.toContain('не совпадает с настройками');
-    expect(text, 'нейтральное заглавие на месте').toContain('Разговор о правилах сейчас не выходит');
+    // Нейтральность заголовка — по признаку, а не по точной формулировке: смена текста не
+    // должна быть падением, падать должно утверждение о настройках/несовпадении. Остаток
+    // после вычитания причины сервера — это заголовок (и, возможно, кнопка повтора).
+    const heading = text.replace(SERVER_MSG, '').trim();
+    expect(heading, 'заголовок отказа на месте (не пустой)').not.toBe('');
+    expect(heading, 'заголовок утверждает несовпадение с настройками')
+      .not.toMatch(/настройк|не\s*совпад|несовпад|несоответств/i);
 
     await page.unroute('**/api/child/status*');
     await page.unroute('**/api/child/rules/start');

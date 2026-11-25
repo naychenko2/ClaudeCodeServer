@@ -18,6 +18,18 @@ using Xunit;
 
 namespace ClaudeHomeServer.Tests.Services;
 
+// Пуск теста только на Unix: отказ обхода каталога здесь даётся правами (EACCES на opendir),
+// на Windows такого механизма нет. Пропуск явный, с причиной: молчаливый return в xUnit v2/v3
+// выглядит как passed и скрывает, что тест не выполнялся.
+public sealed class UnixOnlyFactAttribute : FactAttribute
+{
+    public UnixOnlyFactAttribute()
+    {
+        if (OperatingSystem.IsWindows())
+            Skip = "Отказ обхода каталога — правами Unix: на Windows механизма нет";
+    }
+}
+
 // C6 (очередь 2, выкат 2): предложения merge в ночи за тумблером Wiki:MergeProposals.
 // Разбор и судья подменены фейками (образец WikiNightlyConnectivityTests); пакеты и страницы —
 // настоящие, на диске. Пара «дубль»: заголовок «Каталог исходных» вложен в «Содержание каталога
@@ -432,7 +444,7 @@ public class WikiNightlyMergeTests : IDisposable
         Last().MergeProposed.Should().BeNull("нечитаемый файл пакета — «не измерено», а не «предлагать нечего»");
     }
 
-    [Fact]
+    [UnixOnlyFact]
     public async Task ОтказОбходаКаталогаПакетов_ПризнакСерииНеПрочитан_СерияНеЗаводится_ИтогNull()
     {
         // MG2 доработка по финалу: отказ обхода каталога пакетов — не «пустой стор». Каталог
@@ -440,7 +452,6 @@ public class WikiNightlyMergeTests : IDisposable
         // но при мутации «сбой обхода не замечен» серия успешно создалась бы — тест краснеет
         // именно на решении предиката, а не на отказе записи.
         // Мутация: убрать проверку `list.EnumerationFailed` — предикат вернёт false, пакет создастся.
-        if (OperatingSystem.IsWindows()) return; // отказ обхода — правами Unix; CI и дев-машины — Linux
         WriteDuplicatePair();
         EnableMerge();
         var packagesDir = Path.Combine(Root(), "keeper", "packages");

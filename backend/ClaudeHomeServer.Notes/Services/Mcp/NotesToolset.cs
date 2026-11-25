@@ -1211,6 +1211,9 @@ public sealed class NotesToolset(
                     .Where(p => WikiPackage.IsOpen(p.Status) && visible.Contains(p.Section))
                     .Select(BriefPackage).ToList(),
                 unreadableFiles = list.InvalidFiles,
+                // Каталог пакетов не обойдён: пустой packages значит «неизвестно», а не
+                // «пакетов нет» (тот же смысл, что у предиката серии merge).
+                enumerationFailed = list.EnumerationFailed,
             });
         }
         catch (Exception e)

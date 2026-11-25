@@ -377,7 +377,8 @@ export function shortVerdictWindow(from: string, to: string, queueText: string):
   return `Окно: ${dayNum(from.slice(0, 10))}–${dayNum(to.slice(0, 10))} · очередь — ${queueText}`;
 }
 
-type NightGroupKey = keyof WikiNightDecisionsDto;
+// packagesUnread — не группа, а признак «не прочитано»: ключи групп перечислены явно.
+type NightGroupKey = Exclude<keyof WikiNightDecisionsDto, 'packagesUnread'>;
 
 // Группа = поле ответа бэка + её заголовок. В «Отклонено кодом» входят и операции, по которым
 // судья не вынес решения за 3 попытки: бэк метит их JudgeModelCode (WikiJudgeSweep.cs:368-374),
@@ -740,7 +741,18 @@ export function WikiJournal(
             <Notice tone="danger" icon={AlertTriangle} title={nightError} />
           </div>
         )}
-        {groups.length === 0 ? (
+        {night.data.packagesUnread === true ? (
+          // Каталог пакетов не обойдён: пустая сводка здесь — «неизвестно», а не «решений нет».
+          // Тот же Notice с «Повторить», что у отказа загрузки: пустой экран скрыл бы проблему.
+          <div style={{ marginTop: SP.sm, padding: `0 ${SP.md}px` }}>
+            <Notice
+              tone="warning" icon={AlertTriangle} title="Решения за ночь неизвестны"
+              action={<Button variant="ghost" size="sm" onClick={load}>Повторить</Button>}
+            >
+              Каталог пакетов не удалось обойти — что решил судья и что ждёт решения, неизвестно, а не пусто.
+            </Notice>
+          </div>
+        ) : groups.length === 0 ? (
           <EmptyState
             icon={<Moon size={ICON_SIZE.xl} strokeWidth={ICON_STROKE} />}
             title="За ночь решений нет"

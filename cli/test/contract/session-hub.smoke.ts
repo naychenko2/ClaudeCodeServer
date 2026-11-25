@@ -16,7 +16,7 @@
 // Запуск:  AIH_TEST_URL=… AIH_TEST_USER=… AIH_TEST_PASSWORD=… npm run test:contract [-- --scenario turn]
 // Успех — код 0 и строка `login=ok negotiate=ok JoinSession=ok` (у хода — плюс `turn=ok`).
 
-import { SessionHubClient } from '../../src/hub/client.ts';
+import { redactSecrets, SessionHubClient } from '../../src/hub/client.ts';
 
 const TIMEOUT_MS = 20_000;
 /** Живой ход идёт через настоящую модель: ожидание длиннее обычных REST-проверок. */
@@ -64,15 +64,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// Формы секретов (access_token, JWT, password) — redactSecrets из транспорта: одна функция
+// на весь CLI. Здесь к ней добавляется только точное значение этого запуска (url/логин/
+// пароль/JWT), которого функция по форме не знает.
 function redactor(values: string[]): (text: string) => string {
   return (text) => {
     let out = text;
     for (const value of values) {
       if (value.length > 0) out = out.split(value).join('***');
     }
-    return out
-      .replace(/access_token=[^&\s"'#]+/gi, 'access_token=***')
-      .replace(/eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, '***');
+    return redactSecrets(out);
   };
 }
 

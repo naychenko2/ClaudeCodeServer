@@ -186,6 +186,22 @@ public class WikiPlanValidatorSynthTests
     }
 
     [Fact]
+    public void ValidateSynth_МодельнаяОперацияMerge_Отброшена_ОстальнаяПринята()
+    {
+        // Прод-путь — ValidateSynth (WikiIngestService.cs:507,537): отсев модельного merge
+        // описан и здесь, не только на Validate (тот же общий Run: проверка до synth-ветки).
+        // Мутация: снять `op.Op == WikiPackage.OpMerge` в Run (WikiPlanValidator.cs:242) —
+        // merge уйдёт в SynthFormError с причиной «не входит в синтез», а не «код подбора».
+        var r = Run(
+            Op(WikiPackage.OpMerge, "Сущность", "Сборка уходит на Linux", [QLinux], target: "Другая"),
+            Op(WikiPackage.OpAppend, "Сущность", "Сборка уходит на Linux", [QLinux]));
+
+        r.Accepted.Should().ContainSingle(op => op.Op == WikiPackage.OpAppend);
+        r.Rejected.Should().ContainSingle()
+            .Which.Reason.Should().Contain("merge").And.Contain("код подбора");
+    }
+
+    [Fact]
     public void RenderApply_ДвеЦитаты_СтрокаСДвумяСноскамиПоПорядку()
     {
         var op = new WikiPackage.Operation

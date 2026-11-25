@@ -25,14 +25,19 @@ class FakeHub implements SessionHub {
   calls: string[] = [];
   sendOutcome: SendOutcome = 'started';
   interruptError: Error | null = null;
+  /** Задержки транспорта по id чата: тест держит вход/выход открытым, пока идёт второй open. */
+  readonly joinGates = new Map<string, Promise<void>>();
+  readonly leaveGates = new Map<string, Promise<void>>();
   private readonly listeners = new Set<Listener>();
 
   async joinSession(sessionId: string): Promise<void> {
     this.calls.push(`join:${sessionId}`);
+    await this.joinGates.get(sessionId);
   }
 
   async leaveSession(sessionId: string): Promise<void> {
     this.calls.push(`leave:${sessionId}`);
+    await this.leaveGates.get(sessionId);
   }
 
   async sendMessage(sessionId: string, text: string): Promise<SendOutcome> {
@@ -91,9 +96,19 @@ function json(payload: unknown): Response {
   return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } });
 }
 
+/** id чата из history-ручки: /api/chats/{id}/history либо /api/projects/{p}/sessions/{id}/history. */
+function chatIdOf(url: string): string {
+  const match = /\/(?:chats|sessions)\/([^/]+)\/history$/.exec(url);
+  return match?.[1] ?? '';
+}
+
 function makeHarness(options: {
   history?: unknown;
   historyGate?: Promise<Response>;
+  /** История по id чата: у каждого открытия свой снимок. */
+  histories?: Map<string, unknown>;
+  /** Задержка GET history по id чата. */
+  historyGates?: Map<string, Promise<Response>>;
   turns?: TurnRegistry;
   verbose?: boolean;
 } = {}): Harness {
@@ -102,9 +117,12 @@ function makeHarness(options: {
   const fetchCalls: string[] = [];
   const history = options.history ?? [];
   const fetchImpl: FetchImpl = async (input) => {
-    fetchCalls.push(String(input));
+    const url = String(input);
+    fetchCalls.push(url);
+    const gate = options.historyGates?.get(chatIdOf(url));
+    if (gate !== undefined) return await gate;
     if (options.historyGate !== undefined) return await options.historyGate;
-    return json(history);
+    return json(options.histories?.get(chatIdOf(url)) ?? history);
   };
   const api = new ApiClient('http://srv.test', fetchImpl);
   const turns = options.turns ?? new TurnRegistry();
@@ -231,6 +249,70 @@ test('S3b: позднее событие прежнего чата не меня
   assert.ok(!after.includes('ХВОСТ-СТАРОГО'), 'событие прежнего чата попало в текущий');
   assert.ok(after.includes('новый'));
   assert.ok(h.hub.calls.includes('leave:s1'), 'прежний чат не покинут');
+});
+
+// epoch: каждый open нумерует намерение, и ответ прежнего номера к текущему чату не
+// применяется. Проверяется по шагам каждой из трёх точек, где open уступает более позднему.
+
+test('S3b epoch: поздний снимок перебитого open не применяется к текущему чату', async () => {
+  let releaseA: (response: Response) => void = () => {};
+  const gateA = new Promise<Response>((resolve) => { releaseA = resolve; });
+  const h = makeHarness({
+    historyGates: new Map([['a1', gateA]]),
+    histories: new Map([['b2', []]]),
+  });
+
+  // A открывается первым и застревает на GET history.
+  const openA = h.controller.open({ id: 'a1', projectId: null });
+  await tick();
+  // B открывается вторым и становится текущим; его буфер ещё не применён к ленте.
+  const openedB = await h.controller.open({ id: 'b2', projectId: null });
+  assert.ok(openedB !== null);
+  h.hub.emit({ type: 'text_delta', sessionId: 'b2', text: 'совпало' });
+
+  releaseA(json([{ kind: 'user_message', text: 'вопрос A' }, { kind: 'text', text: 'совпало' }]));
+  assert.equal(await openA, null, 'поздний open вернул снимок перебитого чата');
+
+  h.controller.flushBuffered();
+  assert.ok(h.out().includes('совпало'), 'dedup-ключи перебитого чата заглушили ответ текущего');
+});
+
+test('S3b epoch: перебитый на JoinSession open не выходит из прежнего чата', async () => {
+  let releaseJoin: () => void = () => {};
+  const joinGate = new Promise<void>((resolve) => { releaseJoin = resolve; });
+  const h = makeHarness({ history: [] });
+  await h.controller.open({ id: 'a1', projectId: null });
+  h.controller.flushBuffered();
+
+  // B входит в чат, вход висит; C тем временем становится текущим выбором.
+  h.hub.joinGates.set('b2', joinGate);
+  const openB = h.controller.open({ id: 'b2', projectId: null });
+  await tick();
+  assert.ok(await h.controller.open({ id: 'c3', projectId: null }) !== null);
+
+  releaseJoin();
+  assert.equal(await openB, null, 'open, перебитый во время JoinSession, вернул снимок');
+  assert.ok(!h.hub.calls.includes('leave:a1'), 'устаревший open вышел из прежнего чата');
+});
+
+test('S3b epoch: перебитый на LeaveSession open не забывает реестр ходов прежнего чата', async () => {
+  let releaseLeave: () => void = () => {};
+  const leaveGate = new Promise<void>((resolve) => { releaseLeave = resolve; });
+  const h = makeHarness({ history: [] });
+  await h.controller.open({ id: 'a1', projectId: null });
+  h.controller.flushBuffered();
+  h.hub.emit(status('a1', 'working'));
+  assert.equal(h.turns.isBusy('a1'), true);
+
+  // B уже вошёл и висит на выходе из A; C становится текущим выбором.
+  h.hub.leaveGates.set('a1', leaveGate);
+  const openB = h.controller.open({ id: 'b2', projectId: null });
+  await tick();
+  assert.ok(await h.controller.open({ id: 'c3', projectId: null }) !== null);
+
+  releaseLeave();
+  assert.equal(await openB, null, 'open, перебитый на LeaveSession, вернул снимок');
+  assert.equal(h.turns.isBusy('a1'), true, 'устаревший open забыл реестр ходов прежнего чата');
 });
 
 test('S3b: разрешение — FIFO, replay одного requestId не даёт второго ответа', async () => {

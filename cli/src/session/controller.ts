@@ -10,13 +10,23 @@
 // один раз к своему epoch, затем буфер дедуплицируется по id/содержимому. Событие прежнего
 // чата (или прежнего epoch) текущий чат не меняет.
 //
-// Разрешения — очередь PermissionQueue (FIFO, dedup по requestId). Interrupt — один на
+// S4: разрыв связи не роняет REPL и не скрывает возможный пропуск. Каждый reconnect
+// увеличивает connectionEpoch и запускает сверку — JoinSession текущего чата (сервер сам
+// повторяет статус, ожидающий интерактив и очередь сообщений), полный GET history, замена
+// снимка и разбор накопленного live-буфера. Сверка single-flight на пару sessionId + epoch:
+// два запуска для одного поколения дают одно чтение, поздняя history старого поколения
+// отбрасывается. Если разрыв пришёлся на незавершённый поток, печатается предупреждение о
+// возможном пропуске, а на ближайшем result/exited история сверяется ещё раз.
+//
+// Разрешения — очередь PermissionQueue (FIFO, dedup по requestId). Ответы переживают
+// reconnect: снимок истории меняет ключи истории, но не состав отвеченных запросов, а
+// replay уже решённого запроса не даёт второго RespondPermission. Interrupt — один на
 // серверный ход: маркер живёт в общем TurnRegistry, а не в экземпляре контроллера.
 
 import type { ApiClient } from '../api/client.ts';
 import type { SessionDto } from '../api/types.ts';
 import type { SendOutcome, SessionHubClient } from '../hub/client.ts';
-import type { LiveMessage } from '../protocol/serverMessages.ts';
+import type { LiveMessage, PendingMessage, UserMessageLiveMessage } from '../protocol/serverMessages.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
 import { PermissionQueue, hubDenialCode } from '../terminal/permissions.ts';
 import { TerminalRenderer } from '../terminal/renderer.ts';
@@ -98,8 +108,20 @@ export class TurnRegistry {
 /** Поверхность хаба, которой пользуется контроллер (в тестах подставляется фейк). */
 export type SessionHub = Pick<
   SessionHubClient,
-  'joinSession' | 'leaveSession' | 'sendMessage' | 'interrupt' | 'respondPermission' | 'onMessage' | 'stop'
+  | 'joinSession' | 'leaveSession' | 'sendMessage' | 'interrupt' | 'respondPermission'
+  | 'onMessage' | 'onReconnecting' | 'onReconnected' | 'onClose' | 'stop'
 >;
+
+/**
+ * События для внешнего хранилища (ContextStore). Контроллер — источник правды о ленте:
+ * после сверки он отдаёт полный снимок, а переименование и удаление чата на сервере
+ * доносит до выбранного контекста, чтобы заголовок и /history не жили старым.
+ */
+export type LiveSessionEvents = {
+  historyReplaced?: (sessionId: string, history: StoredMessage[]) => void;
+  chatRenamed?: (sessionId: string, name: string) => void;
+  chatClosed?: (sessionId: string) => void;
+};
 
 /** Шов контроллера для REPL: всё, что нужно построчному вводу. */
 export type LiveSession = {
@@ -125,6 +147,8 @@ export type ChatSessionControllerOptions = {
   turns?: TurnRegistry;
   /** Очередь разрешений; по умолчанию создаётся поверх Hub.RespondPermission. */
   permissions?: PermissionQueue;
+  /** Шов к внешнему контексту: сверенная история, переименование и удаление чата. */
+  events?: LiveSessionEvents;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -212,17 +236,32 @@ export class ChatSessionController implements LiveSession {
   private readonly verbose: boolean;
   private readonly turns: TurnRegistry;
   private readonly permissions: PermissionQueue;
+  private readonly events: LiveSessionEvents;
 
   private epoch = 0;
   private sessionId: string | null = null;
+  private sessionDto: SessionDto | null = null;
   private buffering = false;
   private buffer: LiveMessage[] = [];
   private seen = new Set<string>();
   private seenIds = new Set<string>();
+  /** Ключи уже напечатанных user_message: повтор из очереди или replay не печатается. */
+  private seenUsers = new Set<string>();
+  /** Снимок очереди сообщений: заменяется целиком на каждый pending_messages. */
+  private pendingItems: PendingMessage[] = [];
+
+  /** Номер поколения восстановления: каждый reconnect (и open/close) увеличивает его. */
+  private connectionEpoch = 0;
+  /** Идущая сверка: ключ sessionId + epoch, чтобы не запускать вторую параллельно. */
+  private resync: { key: string; promise: Promise<void> } | null = null;
+  /** Разрыв случился при незавершённом потоке: текст мог потеряться. */
+  private deltaSinceTurnEnd = false;
+  /** После показа предупреждения о пропуске ближайший result/exited сверяет историю ещё раз. */
+  private verifyAfterTurn = false;
 
   private state: TurnState = 'idle';
   private closed = false;
-  private unsubscribe: () => void;
+  private unsubscribes: Array<() => void> = [];
 
   constructor(options: ChatSessionControllerOptions) {
     this.api = options.api;
@@ -231,11 +270,17 @@ export class ChatSessionController implements LiveSession {
     this.renderer = options.renderer;
     this.verbose = options.verbose ?? false;
     this.turns = options.turns ?? new TurnRegistry();
+    this.events = options.events ?? {};
     this.permissions = options.permissions ?? new PermissionQueue(
       this.renderer,
       (sessionId, requestId, behavior) => this.hub.respondPermission(sessionId, requestId, behavior),
     );
-    this.unsubscribe = this.hub.onMessage((message) => { this.handleLive(message); });
+    this.unsubscribes = [
+      this.hub.onMessage((message) => { this.handleLive(message); }),
+      this.hub.onReconnecting(() => { this.handleReconnecting(); }),
+      this.hub.onReconnected(() => { this.handleReconnected(); }),
+      this.hub.onClose(() => { this.handleClose(); }),
+    ];
   }
 
   get session(): string | null {
@@ -267,10 +312,18 @@ export class ChatSessionController implements LiveSession {
     const epoch = ++this.epoch;
     const previous = this.sessionId;
     this.sessionId = session.id;
+    this.sessionDto = session;
+    // Открытие — тоже смена поколения: незавершённая сверка прежнего чата не должна
+    // применить свой снимок поверх только что выбранного.
+    this.connectionEpoch += 1;
     this.buffering = true;
     this.buffer = [];
     this.seen.clear();
     this.seenIds.clear();
+    this.seenUsers.clear();
+    this.pendingItems = [];
+    this.deltaSinceTurnEnd = false;
+    this.verifyAfterTurn = false;
     this.state = 'idle';
     this.permissions.clear();
 
@@ -330,6 +383,12 @@ export class ChatSessionController implements LiveSession {
       outcome = await this.hub.sendMessage(sessionId, trimmed);
     } catch (err) {
       this.reportFailure(err);
+      // Idempotency key у SendMessage нет: автоповтор мог бы отправить ход дважды.
+      // Исход неизвестен — человек повторит сам, а лента сверяется после reconnect.
+      this.renderer.print(
+        'Исход отправки неизвестен: сообщение могло не дойти. Автоповтора нет; сверьтесь с лентой (/history).',
+        'muted',
+      );
       return;
     }
     if (outcome === 'started') {
@@ -386,12 +445,15 @@ export class ChatSessionController implements LiveSession {
     this.closed = true;
     const sessionId = this.sessionId;
     this.epoch += 1;
+    this.connectionEpoch += 1;
     this.sessionId = null;
+    this.sessionDto = null;
     this.buffering = false;
     this.buffer = [];
+    this.pendingItems = [];
     this.state = 'idle';
     this.permissions.clear();
-    this.unsubscribe();
+    for (const unsubscribe of this.unsubscribes.splice(0)) unsubscribe();
     try {
       if (sessionId !== null) await this.hub.leaveSession(sessionId);
     } catch {
@@ -423,6 +485,132 @@ export class ChatSessionController implements LiveSession {
     this.dispatch(message);
   }
 
+  /**
+   * Транспорт сообщает о разрыве. Ход на сервере продолжается — клиент только честно
+   * сообщает об этом и запоминает, что поток мог оборваться посередине.
+   */
+  private handleReconnecting(): void {
+    if (this.closed || this.sessionId === null) return;
+    this.renderer.status('Связь с сервером потеряна; восстанавливаю…');
+    if (this.deltaSinceTurnEnd) {
+      this.verifyAfterTurn = true;
+      this.renderer.print('Часть потока могла быть пропущена; лента будет сверена с историей.', 'muted');
+    }
+  }
+
+  /** Связь вернулась: новое поколение и одна сверка ленты на это поколение. */
+  private handleReconnected(): void {
+    const sessionId = this.sessionId;
+    if (this.closed || sessionId === null) return;
+    this.connectionEpoch += 1;
+    this.renderer.status('Связь восстановлена; сверяю ленту с историей…', 'muted');
+    this.startResync(sessionId).catch((err: unknown) => { this.reportResyncFailure(err); });
+  }
+
+  /** Соединение закрыто окончательно (stop или исчерпан reconnect): REPL продолжает жить. */
+  private handleClose(): void {
+    if (this.closed || this.sessionId === null) return;
+    this.renderer.error('Соединение с сервером закрыто. Ход на сервере не остановлен.');
+    this.renderer.print('Локальные /help, /history и /quit работают; любая серверная команда сообщит об обрыве.', 'muted');
+  }
+
+  /**
+   * Сверка ленты: single-flight на пару sessionId + epoch. Повторный запуск в том же
+   * поколении (например, когда result приходит вслед за reconnect) получает тот же промис,
+   * поэтому второго чтения истории нет.
+   */
+  private startResync(sessionId: string): Promise<void> {
+    const epoch = this.connectionEpoch;
+    const key = `${sessionId}:${epoch}`;
+    if (this.resync !== null && this.resync.key === key) return this.resync.promise;
+    const promise = this.resyncNow(sessionId, epoch);
+    const record = { key, promise };
+    this.resync = record;
+    const clear = (): void => {
+      if (this.resync === record) this.resync = null;
+    };
+    void promise.then(clear, clear);
+    return promise;
+  }
+
+  /**
+   * Последовательность восстановления: JoinSession (сервер сам повторяет статус,
+   * ожидающий интерактив и очередь сообщений) → полный GET history → замена снимка →
+   * разбор live-буфера с дедупликацией. Результат поколения, которое уже перебито
+   * следующим reconnect или сменой чата, отбрасывается: к своему epoch применяется
+   * только свой снимок.
+   */
+  private async resyncNow(sessionId: string, epoch: number): Promise<void> {
+    const session = this.sessionDto;
+    if (session === null || session.id !== sessionId) return;
+    this.buffering = true;
+    this.buffer = [];
+    try {
+      await this.hub.joinSession(sessionId);
+      if (!this.isLiveResync(sessionId, epoch)) return;
+      const history = await this.readHistory(session);
+      if (!this.isLiveResync(sessionId, epoch)) return;
+      this.applySnapshot(history);
+      this.flushBuffered();
+      this.events.historyReplaced?.(sessionId, history);
+      this.renderer.print(`Лента сверена с историей: ${history.length} записей.`, 'muted');
+    } catch (err) {
+      if (this.isLiveResync(sessionId, epoch)) {
+        this.buffering = false;
+        this.buffer = [];
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Снимок истории становится ключами дедупликации. seenIds очищается: replay разрешения
+   * после reconnect должен дойти до очереди (уже решённые отсекаются её собственным
+   * множеством отвеченных), а seenUsers и очередь сообщений живут дольше сверки.
+   */
+  private applySnapshot(history: StoredMessage[]): void {
+    this.seen = historyDedupKeys(history);
+    this.seenIds.clear();
+  }
+
+  private isLiveResync(sessionId: string, epoch: number): boolean {
+    return !this.closed && this.sessionId === sessionId && this.connectionEpoch === epoch;
+  }
+
+  /** Ближайшие result/exited после предупреждения о пропуске: сверка ещё раз. */
+  private scheduleVerify(): void {
+    const sessionId = this.sessionId;
+    if (!this.verifyAfterTurn || sessionId === null) return;
+    this.verifyAfterTurn = false;
+    this.renderer.print('Сверяю ленту с историей после восстановления связи…', 'muted');
+    this.startResync(sessionId).catch((err: unknown) => { this.reportResyncFailure(err); });
+  }
+
+  /**
+   * true — реплику нужно напечатать. Отдельного id у live-сообщения нет, поэтому ключ
+   * собирается из отметки времени и текста; без отметки остаётся текст. Доставка из
+   * очереди и replay после reconnect опознаются этим ключом и не печатаются дважды.
+   */
+  private markUserMessage(message: UserMessageLiveMessage): boolean {
+    const stamp = message.timestamp === null ? '' : String(message.timestamp);
+    const key = `user:${stamp}:${message.text}`;
+    if (this.seenUsers.has(key)) return false;
+    this.seenUsers.add(key);
+    return true;
+  }
+
+  /** Доставленное из очереди сообщение снимает свой элемент снимка pending_messages. */
+  private dropPending(text: string): void {
+    const index = this.pendingItems.findIndex((item) => item.text === text);
+    if (index >= 0) this.pendingItems.splice(index, 1);
+  }
+
+  private reportResyncFailure(error: unknown): void {
+    if (this.closed) return;
+    this.renderer.error(`Сверка ленты не удалась: ${hubFailureText(error)}`);
+    this.renderer.print('Лента может быть неполной; /history покажет сохранённое.', 'muted');
+  }
+
   private dispatch(message: LiveMessage): void {
     switch (message.type) {
       case 'status_changed': this.applyStatus(message.status, message.lastMessage); break;
@@ -433,6 +621,7 @@ export class ChatSessionController implements LiveSession {
         this.renderer.status(`Ход · ${message.model} · ${message.mode}`, 'muted');
         break;
       case 'text_delta':
+        this.deltaSinceTurnEnd = true;
         this.renderer.stream(message.text);
         break;
       case 'thinking_delta':
@@ -466,12 +655,18 @@ export class ChatSessionController implements LiveSession {
         this.permissions.resolve(message.kind, message.id);
         break;
       case 'user_message':
-        this.renderer.print(message.auto ? `Авто: ${message.text}` : `Вы: ${message.text}`);
+        // Доставка из очереди и replay после reconnect не должны печатать реплику дважды.
+        if (this.markUserMessage(message)) {
+          this.dropPending(message.text);
+          this.renderer.print(message.auto ? `Авто: ${message.text}` : `Вы: ${message.text}`);
+        }
         break;
       case 'guest_text':
         this.renderer.print(`Гость: ${message.text}`);
         break;
       case 'pending_messages':
+        // Сервер присылает полный снимок очереди: он заменяет локальный целиком.
+        this.pendingItems = [...message.items];
         this.renderer.print(
           message.items.length === 0
             ? 'Очередь сообщений пуста.'
@@ -481,11 +676,13 @@ export class ChatSessionController implements LiveSession {
         break;
       case 'result':
         this.renderer.endStream();
+        this.deltaSinceTurnEnd = false;
         this.finishTurn();
         this.renderer.status(
           `Итог: ${message.subtype} · ${(message.durationMs / 1000).toFixed(1)} с`,
           message.subtype === 'success' ? 'success' : 'muted',
         );
+        this.scheduleVerify();
         break;
       case 'error':
         this.renderer.endStream();
@@ -498,22 +695,32 @@ export class ChatSessionController implements LiveSession {
       case 'exited': {
         const interrupted = this.turns.wasInterrupted(message.sessionId);
         this.renderer.endStream();
+        this.deltaSinceTurnEnd = false;
         this.permissions.clear();
         this.finishTurn();
         this.renderer.print(
           interrupted ? 'Ход прерван.' : 'Процесс хода завершился; итога нет.',
           interrupted ? 'muted' : 'error',
         );
+        this.scheduleVerify();
         break;
       }
       case 'chat_deleted':
         this.permissions.clear();
         this.turns.forget(message.sessionId);
         this.sessionId = null;
+        this.sessionDto = null;
+        this.pendingItems = [];
+        this.seenUsers.clear();
         this.state = 'idle';
+        this.events.chatClosed?.(message.sessionId);
         this.renderer.print('Чат удалён. Откройте другой: /chats.', 'muted');
         break;
       case 'chat_renamed':
+        if (this.sessionDto !== null && this.sessionDto.id === message.sessionId) {
+          this.sessionDto = { ...this.sessionDto, name: message.name };
+        }
+        this.events.chatRenamed?.(message.sessionId, message.name);
         this.renderer.print(`Чат переименован: ${message.name}`, 'muted');
         break;
       case 'ask_question':

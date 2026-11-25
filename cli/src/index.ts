@@ -53,8 +53,18 @@ function createContext(
   verbose: boolean,
 ): CommandContext {
   const api = new ApiClient(session.serverUrl);
-  const controller = new ChatSessionController({ api, token: session.token, hub, renderer, verbose });
-  return { api, token: session.token, ctx: new ContextStore(), renderer, session: controller };
+  const ctx = new ContextStore();
+  const controller = new ChatSessionController({
+    api, token: session.token, hub, renderer, verbose,
+    // Сверка после reconnect, переименование и удаление чата меняют выбранный контекст:
+    // заголовок и /history не должны жить старым снимком.
+    events: {
+      historyReplaced: (sessionId, history) => { ctx.replaceHistory(sessionId, history); },
+      chatRenamed: (sessionId, name) => { ctx.renameChat(sessionId, name); },
+      chatClosed: (sessionId) => { ctx.closeChat(sessionId); },
+    },
+  });
+  return { api, token: session.token, ctx, renderer, session: controller };
 }
 
 /** Флаги запуска выбирают контекст как обычный выбор: тот же реестр, тот же generation. */

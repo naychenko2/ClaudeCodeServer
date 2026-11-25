@@ -1705,3 +1705,118 @@ describe('Ссылки в «О чём» и вне разделов (хвост R
     expect(linkNodes(c)).toHaveLength(0);
   });
 });
+
+// ─── Хвост R-B4 (продолжение 2): сноска в «О чём», в строке вне разделов и в summary шапки ───
+// Эти три пути идут через общий renderLine (ad24f6c3, 8b19f078), и сноска в них получает тот
+// же рендер, что у секций: без авторства — надстрочник, с ним — плашка. Раньше все три
+// печатали [^sN] сырым текстом. Маркеры в фикстурах нарочно РАЗНЫЕ («О чём» — s1, строка вне
+// разделов — s2) и в теле страницы их нет: найденный надстрочник или плашка принадлежит
+// именно названному месту, а не секции. Сноски и footnotes[] — из PAGE_PLAIN/FOOTNOTES выше.
+// Мутации этого прогона (вывод — в отчёте задачи): «aboutText / summary рисовать
+// plain-текстом» → соответствующие кейсы краснеют.
+
+const PAGE_CHRONICLE_FN = `---
+type: chronicle
+summary: Кто берёт ревью звука
+sources: [карточка-1]
+updated: 2026-11-20
+status: active
+---
+
+Вне разделов: Глеб закрыл ревью звука.[^s2]
+
+# Ревью звука · 20.11.2026
+
+## О чём
+Кто берёт ревью звука сейчас.[^s1]
+
+## Что решили
+- Глеб закрывает ревью.
+
+[^s1]: [[Чат «Ревью фронта»]] — «Глеб ведёт код-ревью фронта с августа»
+[^s2]: [[Чат «Ревью звука»]] — «закрываю ревью фронта и звука до пятницы»`;
+
+// Summary с маркером сноски (frontmatter пишет модель при синтезе и человек при правке):
+// в теле маркеров нет — найденная сноска принадлежит шапке
+const PAGE_SUMMARY_FN = `---
+type: entity
+summary: Ревьюер AI Home: ведёт ревью фронта.[^s1]
+status: active
+---
+
+# Глеб (ревьюер)
+
+## Сводка
+- Ревью ведётся по соглашению.
+
+[^s1]: [[Чат «Ревью фронта»]] — «Глеб ведёт код-ревью фронта с августа»`;
+
+// Надстрочники страницы (сноски без авторства) — по узлу sup, не по тексту: id сноски
+// печатает и блок «Источники», текстовая проверка приписала бы ему чужое
+const supTexts = (c: Cont) => allNodes(c).filter(n => n.nodeName === 'SUP').map(n => textNodes(n).join(''));
+
+describe('Сноски в «О чём», вне разделов и в summary (хвост R-B4, продолжение 2)', () => {
+  it('без авторства: сноска в «О чём» и в строке вне разделов — надстрочник, как в секциях', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_CHRONICLE_FN });
+    const c = renderPage();
+    await settle();
+    // сырой маркер не остаётся ни в одном из двух мест
+    expect(has(c, '[^s1]')).toBe(false);
+    expect(has(c, '[^s2]')).toBe(false);
+    // порядок — порядок страницы: сначала «О чём», затем строка вне разделов
+    expect(supTexts(c)).toEqual(['s1', 's2']);
+    expect(plates(c)).toHaveLength(0);
+    expect(has(c, 'Кто берёт ревью звука сейчас.')).toBe(true);
+    expect(has(c, 'Вне разделов: Глеб закрыл ревью звука.')).toBe(true);
+  });
+
+  it('с авторством: те же места — плашки, как в секциях (ИИ — номер, человек — «✎ имя, дата»)', async () => {
+    unifiedOn();
+    await seedPage(authored({ content: PAGE_CHRONICLE_FN }));
+    const c = renderPage();
+    await settle();
+    expect(has(c, '[^s1]')).toBe(false);
+    expect(has(c, '[^s2]')).toBe(false);
+    // s1 — сессия (прежний номер), s2 — правка человека: та же форма плашки, что у секций
+    expect(plates(c).map(n => textNodes(n).join(''))).toEqual(['s1', '✎ Андрей, 02.11']);
+    expect(supTexts(c)).toHaveLength(0);
+  });
+
+  it('summary шапки без авторства: сноска — надстрочник, как в теле', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_SUMMARY_FN });
+    const c = renderPage();
+    await settle();
+    expect(has(c, '[^s1]')).toBe(false);
+    expect(supTexts(c)).toEqual(['s1']);
+    expect(plates(c)).toHaveLength(0);
+    expect(has(c, 'Ревьюер AI Home: ведёт ревью фронта.')).toBe(true);
+  });
+
+  it('summary шапки с авторством: сноска — плашка, как в теле', async () => {
+    unifiedOn();
+    await seedPage(authored({ content: PAGE_SUMMARY_FN }));
+    const c = renderPage();
+    await settle();
+    expect(has(c, '[^s1]')).toBe(false);
+    expect(plates(c).map(n => textNodes(n).join(''))).toEqual(['s1']);
+    expect(supTexts(c)).toHaveLength(0);
+  });
+
+  // Регрессия (c3): в тех же трёх местах текста без маркеров разбор не оставляет следа —
+  // ни надстрочников, ни плашек, даже когда footnotes[] страницы есть (с авторством)
+  it('обычный текст без сносок в этих местах: ни надстрочников, ни плашек', async () => {
+    unifiedOn();
+    for (const [content, about] of [
+      [PAGE_CHRONICLE_LINKS, 'Глеб ведёт'],
+      [PAGE_SUMMARY_LINKS, 'Ревьюер: ведёт'],
+    ] as const) {
+      await seedPage(authored({ content }));
+      const c = renderPage();
+      await settle();
+      expect(supTexts(c)).toHaveLength(0);
+      expect(plates(c)).toHaveLength(0);
+      expect(has(c, '[^')).toBe(false);
+      expect(has(c, about)).toBe(true);
+    }
+  });
+});

@@ -318,24 +318,25 @@ function LastNightBlock({ last, snapshot, narrow, onOpenInbox, onOpenJournal }: 
             ))}
           </div>
         ) : null}
-        {/* J-F3: предупреждение об отложенных операциях — над сводкой: оно о том, чего
-            судья не сделал; цвет — warning-токен дизайн-системы */}
-        {last.judgeDeferred > 0 && (
-          <div data-testid="wiki-nightly-judge-deferred" style={{ fontSize: FS.sm, color: C.warningText, marginTop: SP.md }}>
-            {judgeDeferredLine(last.judgeDeferred, last.judgeDeferredCause)}
-          </div>
-        )}
         {/* J-F3 (доработка по приёмке Веры): кодовые отказы и строки судья — независимые:
             код отклоняет операции сам, без судья. Порядок — по ходу ночи: сначала то, что
-            код отверг без вызова модели, затем — что сделал судья (и его warning). */}
+            код отверг без вызова модели, затем — что осталось у судья (отложенные и его
+            warning). Строка кодовых отказов — первой из judge-строк: это факт разбора. */}
         {last.codeRejected > 0 ? (
           <div data-testid="wiki-nightly-code-rejected" style={{ fontSize: FS.sm, color: C.textSecondary, marginTop: SP.md }}>
             {codeRejectedLine(last.codeRejected)}
           </div>
         ) : null}
+        {/* J-F3: предупреждение об отложенных операциях — после кодовых отказов и над
+            сводкой: оно о том, чего судья не сделал; цвет — warning-токен дизайн-системы */}
+        {last.judgeDeferred > 0 && (
+          <div data-testid="wiki-nightly-judge-deferred" style={{ fontSize: FS.sm, color: C.warningText, marginTop: SP.md }}>
+            {judgeDeferredLine(last.judgeDeferred, last.judgeDeferredCause)}
+          </div>
+        )}
         {/* S4: диагностика несостоявшегося прохода — warning по judgeFirstFailure (маршруты,
             ждущие операции, первая причина; при частичном успехе — ответившие модели).
-            После кодовых отказов: порядок «по ходу ночи» тот же, что у сводки ниже —
+            После кодовых отказов и строки отложенных — тот же порядок «по ходу ночи»:
             сначала то, что код отверг без судья, затем сам судья. Сводка при warning не
             показывается: числа прохода, вставшего на полпути, — не итог. «Ночь упала до
             судьи» (outcome=error без вызовов) ложного отказа не рисует: бэк там диагностики

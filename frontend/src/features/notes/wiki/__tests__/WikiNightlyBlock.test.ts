@@ -103,6 +103,12 @@
 // (23) не называть модели в judgeSummaryLine → «сводка с моделями…» краснеет;
 // (24) не переводить 'unknown' в judgeModelNames → «unknown…» краснеет;
 // (25) не показывать третью строку и её подпись → «судья спорных правок…» краснеет.
+//
+// R-S2/S4 (дельта-ревью 79be632e): порядок judge-строк карточки «по ходу ночи» — кодовые
+// отказы → отложенные → отказ судьи — зафиксирован тестом DOM-порядка, а не наличием
+// строк (прежние тесты перестановку не ловили).
+// (26) вернуть кодовые отказы под строку отложенных (прежний порядок) → «порядок строк…»
+//     краснеет (iCode > iDef).
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -839,6 +845,37 @@ describe('диагностика судьи в карточке ночи (S4)', 
     expect(has(c, 'Судья (')).toBe(false);
     // строка об отложенных остаётся отдельной и прежней (S5): она про число, warning — про причину
     expect(has(c, 'Судья недоступен — ждут решения: 3')).toBe(true);
+  });
+
+  it('порядок строк «по ходу ночи»: кодовые отказы — над отложенными и отказом судьи', async () => {
+    // R-S2/S4 (дельта-ревью 79be632e): все три строки сразу — порядок меряется по DOM
+    // (индексы детей карточки по data-testid), а не наличием строк: перестановка любых
+    // двух соседних блоков краснеет. Состояние — «все вызовы отказали» плюс кодовые
+    // отказы: код отверг 2 сам, у судья 3 ждут решения, первая причина названа. Сводки
+    // при warning нет — в порядке она не участвует.
+    server = settings({ lastNight: LAST({
+      judgeCalls: 3, judgeApplied: 0, judgeRejected: 0, judgeDeferred: 3, codeRejected: 2, judgeCostUsd: 0,
+      judgeRoutes: ['local', 'cloud'], judgeModels: [], judgeFirstFailure: 'вызов модели не удался',
+    }) });
+    const c = render();
+    await settle();
+    // мутация (26): вернуть кодовые отказы под строку отложенных (прежний порядок) —
+    // iCode > iDef, эти проверки краснеют; перестановка отложенных и warning судьи — iDef > iFail
+    const card = findNodeByAttr(c, 'data-testid', 'wiki-nightly-card')!;
+    const idx = (testid: string) => card.children.findIndex(ch => ch.getAttribute('data-testid') === testid);
+    const iCode = idx('wiki-nightly-code-rejected');
+    const iDef = idx('wiki-nightly-judge-deferred');
+    const iFail = idx('wiki-nightly-judge-failure');
+    // все три строки на месте: без этого порядок ниже тривиален на отсутствующих
+    expect(iCode).toBeGreaterThanOrEqual(0);
+    expect(iDef).toBeGreaterThanOrEqual(0);
+    expect(iFail).toBeGreaterThanOrEqual(0);
+    expect(iCode).toBeLessThan(iDef);
+    expect(iDef).toBeLessThan(iFail);
+    // сами строки — прежние форм (порядок их не меняет)
+    expect(has(c, 'Отклонено кодом: 2')).toBe(true);
+    expect(has(c, 'Судья недоступен — ждут решения: 3')).toBe(true);
+    expect(has(c, 'Судья не доведён (маршруты: local, cloud; ждут решения: 3; первая причина: вызов модели не удался)')).toBe(true);
   });
 
   it('частичный успех: warning и с фактически ответившими моделями; сводки нет', async () => {

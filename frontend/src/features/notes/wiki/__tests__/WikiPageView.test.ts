@@ -1615,6 +1615,20 @@ const CHRONICLE_LINKS: WikiPageLinkDto[] = [
   { text: 'Вбок', path: null, section: null },
 ];
 
+// Summary в шапке обычной страницы (продолжение хвоста R-B4): frontmatter пишет модель при
+// синтезе и человек при правке — [[…]] в нём не исключение: тот же разбор, что у тела и «О чём»
+const PAGE_SUMMARY_LINKS = `---
+type: entity
+summary: Ревьюер: ведёт [[Конвейер сборки|конвейер]] и боковое [[Вбок]]
+status: active
+---
+
+# Глеб (ревьюер)
+
+## Сводка
+- Ревью ведётся по соглашению.
+`;
+
 describe('Ссылки в «О чём» и вне разделов (хвост R-B4)', () => {
   it('«О чём» и строки вне разделов резолвятся общим разбором: ссылки кликабельны, скобок нет', async () => {
     await seedPage({ pageKey: PAGE_KEY, content: PAGE_CHRONICLE_LINKS, links: CHRONICLE_LINKS });
@@ -1648,5 +1662,46 @@ describe('Ссылки в «О чём» и вне разделов (хвост R
     expect(has(c, 'Конвейер сборки|конвейер')).toBe(true);
     expect(has(c, 'Вбок')).toBe(true);
     expect(has(c, 'Вне разделов: боковая')).toBe(true);
+  });
+
+  // Мутация «summary в шапке оставить plain-текстом» краснит ровно этот кейс:
+  // шапка разбирается тем же путём, что тело и «О чём»
+  it('summary в шапке резолвится общим разбором: ссылка кликабельна, скобок нет', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_SUMMARY_LINKS, links: CHRONICLE_LINKS });
+    const c = renderPage();
+    await settle();
+    const links = linkNodes(c);
+    expect(links.map(n => n.getAttribute('data-page-key'))).toEqual(['Проекты/p1/Конвейер.md']);
+    expect(linkText(links[0])).toBe('конвейер');
+    click(links[0], 'ссылка «конвейер» в summary');
+    expect(consumeOpenWikiPage()).toEqual({ section: 'projects/p1', path: 'Проекты/p1/Конвейер.md' });
+    // неразрешённая — текст без скобок, не ссылка и не кнопка
+    expect(has(c, 'Вбок')).toBe(true);
+    expect(links.some(n => linkText(n) === 'Вбок')).toBe(false);
+    expect(has(c, '[[')).toBe(false);
+    expect(has(c, 'Ревьюер: ведёт')).toBe(true);
+  });
+
+  // Мутация «summary оставить plain-текстом» краснит ровно этот кейс: без поля links —
+  // прежний вид, цель текстом без скобок, ссылок нет
+  it('без поля links (старый бэк): summary в шапке — прежний текст без скобок', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_SUMMARY_LINKS });
+    const c = renderPage();
+    await settle();
+    expect(linkNodes(c)).toHaveLength(0);
+    expect(has(c, '[[')).toBe(false);
+    expect(has(c, 'Ревьюер: ведёт')).toBe(true);
+    expect(has(c, 'Конвейер сборки|конвейер')).toBe(true);
+    expect(has(c, 'Вбок')).toBe(true);
+  });
+
+  // Обычный summary (без вики-разметки) — без изменений, даже когда поле links есть:
+  // в его тексте резолвить нечего (тот же случай, что S5b :417, здесь — с links)
+  it('обычный summary без изменений: ссылок и следов разбора нет', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_PLAIN, links: CHRONICLE_LINKS });
+    const c = renderPage();
+    await settle();
+    expect(has(c, 'Ревьюер AI Home: находки по severity, фронт и звук')).toBe(true);
+    expect(linkNodes(c)).toHaveLength(0);
   });
 });

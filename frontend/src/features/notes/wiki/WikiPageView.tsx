@@ -702,13 +702,17 @@ export function WikiPageView({ section, pageKey, onBack }: Props) {
         {page.title ?? pageKey}
       </h2>
 
+      {/* Строка-описание под заголовком: хроника — «О чём», обычная страница — summary.
+          Оба пути — через общий разбор строки (хвост R-B4 и продолжение): разрешённая
+          [[…]] кликабельна, неразрешённая — текст без скобок; обычный текст — как был.
+          Summary — не исключение: frontmatter пишет модель при синтезе и человек при правке */}
       {isChronicle && aboutNodes ? (
         <p style={{ margin: `${SP.xs}px 0 0`, fontSize: FS.md, color: C.textSecondary, lineHeight: 1.5 }}>
           <b style={{ color: C.textHeading, fontWeight: 600 }}>О чём:</b> {aboutNodes}
         </p>
       ) : !isChronicle && page.summary ? (
         <p style={{ margin: `${SP.xs}px 0 0`, fontSize: FS.md, color: C.textSecondary, lineHeight: 1.5 }}>
-          {page.summary}
+          {renderLine(page.summary, quotes, 'summary', footnoteUi, linkIndex)}
         </p>
       ) : null}
 

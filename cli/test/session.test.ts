@@ -10,7 +10,7 @@ import type { Writable } from 'node:stream';
 
 import { ApiClient, type FetchImpl } from '../src/api/client.ts';
 import type { SessionDto } from '../src/api/types.ts';
-import type { LiveMessage, PendingMessage } from '../src/protocol/serverMessages.ts';
+import { parseLiveMessage, type LiveMessage, type PendingMessage } from '../src/protocol/serverMessages.ts';
 import { ChatSessionController, TurnRegistry } from '../src/session/controller.ts';
 import { TerminalRenderer } from '../src/terminal/renderer.ts';
 import { FakeHub } from './helpers/fake-hub.ts';
@@ -528,6 +528,42 @@ test('R-S4: доставка, уже вошедшая в снимок истор
   // Тот же доклад приходит live после сверки — идентичность доставки уже в снимке.
   h.hub.emit(userMessage('доклад', 700));
   assert.ok(!h.out().includes('Вы: доклад'), 'replay доклада из снимка напечатан повторно');
+});
+
+test('R-Tail: live-доставка с маркером печатается без маркера и без «Авто:»', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  // Кадр с живого стенда: после упавшего хода очередь отдала реплику человека размеченным
+  // текстом с флагом auto. Путь — тот же, что у клиента: raw JSON через разбор.
+  h.hub.emit(parseLiveMessage({
+    type: 'user_message', sessionId: 's1',
+    text: '<!-- ccs:human-text chars=16 sha=12b1b370 -->\nдоставка после упавшего хода',
+    attachedPaths: null, senderPersonaId: null, auto: true, senderOrigin: null,
+    senderChatName: null, staffNote: null, timestamp: null, delegationTaskId: null, senderUserId: null,
+  }));
+  const out = h.out();
+  assert.ok(!out.includes('ccs:human-text'), 'служебный маркер напечатан в ленте');
+  assert.ok(!out.includes('Авто:'), 'реплика человека подписана «Авто:»');
+  assert.ok(out.includes('Вы: доставка после упавшего хода'), 'текст после маркера потерян');
+});
+
+test('R-Tail: размеченная доставка того же доклада не печатается второй раз', async () => {
+  // Ключ идентичности строится по чистому тексту: он обязан совпасть с сырой записью снимка,
+  // иначе replay после resync напечатается повторно.
+  const h = makeHarness({ history: [{ kind: 'user_message', text: 'доклад', timestamp: 700 }] });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emit(parseLiveMessage({
+    type: 'user_message', sessionId: 's1',
+    text: '<!-- ccs:human-text chars=6 sha=12b1b370 -->\nдоклад',
+    attachedPaths: null, senderPersonaId: null, auto: true, senderOrigin: null,
+    senderChatName: null, staffNote: null, timestamp: 700, delegationTaskId: null, senderUserId: null,
+  }));
+  // Снимок истории сам не печатается: любое «доклад» в ленте — это повторный replay.
+  assert.ok(!h.out().includes('доклад'), 'размеченный replay из снимка напечатан повторно');
 });
 
 test('S4 c4: неизвестный исход SendMessage — одна попытка и без автоповтора', async () => {

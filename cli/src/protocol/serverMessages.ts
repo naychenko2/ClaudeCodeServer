@@ -468,6 +468,17 @@ function implementPlan(value: unknown): TeamImplementPlan {
   };
 }
 
+// Служебный маркер реплики человека: бэкенд (ClaudeSession.WithHumanTextMarker, шаг 1 сжатия)
+// ставит его первой строкой перед СЫРЫМ текстом — он нужен модели для дословной защиты реплики,
+// человеку в ленте не нужен. По контракту бэкенда (ShouldMarkHumanText) маркер бывает только на
+// прозе человека: ни auto-доклады, ни директивы, ни реплики персон его не несут. На живом стенде
+// наблюдался путь, где размеченный текст приходит живым user_message (доставка из очереди после
+// упавшего хода): здесь, на единственном входе живого канала (hub/client.ts зовёт parseLiveMessage
+// для каждого кадра), маркер и снимается — дальше по слоям идёт чистый текст, без размазывания по
+// печати, дедупу и очереди. Форма — формат маркера бэкенда (HumanTextMarkerFormat) с допуском
+// пробелов и регистра hex; произвольное HTML-комментирование в тексте реплики не трогается.
+const HUMAN_TEXT_MARKER = /^<!--\s*ccs:human-text\s+chars=\d+\s+sha=[0-9a-f]{8}\s*-->\r?\n?/;
+
 // Разбор одного кадра события `message`. Никогда не бросает: незнакомый тип и кривой
 // payload одинаково безопасны — UnknownLiveMessage без содержимого.
 export function parseLiveMessage(raw: unknown): LiveMessage {
@@ -572,14 +583,21 @@ export function parseLiveMessage(raw: unknown): LiveMessage {
           approved: f.optBool('approved'),
           feedback: f.optStr('feedback'),
         };
-      case 'user_message':
+      case 'user_message': {
+        // Маркер реплики снимается здесь (см. HUMAN_TEXT_MARKER выше), а не в печати: текст
+        // дальше используется и для дедупа доставки, и для снятия элемента очереди — везде
+        // нужен чистым. Маркер по контракту несёт только прозу человека (см. HUMAN_TEXT_MARKER):
+        // пришедший с ним флаг auto (доставка из очереди после упавшего хода) противоречит
+        // самому маркеру — автором такой реплики человек и остаётся.
+        const rawText = f.str('text');
+        const marked = HUMAN_TEXT_MARKER.test(rawText);
         return {
           type,
           sessionId,
-          text: f.str('text'),
+          text: marked ? rawText.replace(HUMAN_TEXT_MARKER, '') : rawText,
           attachedPaths: f.optStringArray('attachedPaths'),
           senderPersonaId: f.optStr('senderPersonaId'),
-          auto: f.optBool('auto') ?? false,
+          auto: marked ? false : f.optBool('auto') ?? false,
           senderOrigin: f.optStr('senderOrigin'),
           senderChatName: f.optStr('senderChatName'),
           staffNote: f.optStr('staffNote'),
@@ -587,6 +605,7 @@ export function parseLiveMessage(raw: unknown): LiveMessage {
           delegationTaskId: f.optStr('delegationTaskId'),
           senderUserId: f.optStr('senderUserId'),
         };
+      }
       case 'guest_text':
         return {
           type,

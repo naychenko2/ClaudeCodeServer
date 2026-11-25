@@ -13,6 +13,7 @@ import {
   type LiveMessageType,
   type TeamEscalationLiveMessage,
   type TeamPlanLiveMessage,
+  type UserMessageLiveMessage,
 } from '../src/protocol/serverMessages.ts';
 import {
   isUnknownStoredMessage,
@@ -312,6 +313,41 @@ test('живой протокол: team_escalation даёт кнопки, team_p
     parseLiveMessage({ type: 'team_plan', sessionId: 's-1', planId: 'pl-2', plan: { subtasks: [] }, resolved: false }),
     { type: 'unknown', originalType: 'team_plan' },
   );
+});
+
+test('живой протокол: служебный маркер реплики человека снимается из текста', () => {
+  // Форма маркера — формат бэкенда (ClaudeSession.HumanTextMarkerFormat): первой строкой
+  // перед сырым текстом. На живом стенде такой текст приходил живым user_message (доставка из
+  // очереди после упавшего хода): в ленте маркера быть не должно, а текст после него — должен.
+  const marked = parseLiveMessage({
+    type: 'user_message',
+    sessionId: 's-1',
+    text: '<!-- ccs:human-text chars=16 sha=12b1b370 -->\nдоставка после упавшего хода',
+    auto: true,
+    timestamp: 1700000000006,
+  }) as UserMessageLiveMessage;
+  assert.equal(marked.type, 'user_message');
+  assert.equal(marked.text, 'доставка после упавшего хода', 'маркер остался в тексте');
+  // Маркер по контракту бэкенда несёт только прозу человека: флаг auto ему противоречит.
+  assert.equal(marked.auto, false, 'размеченная реплика осталась помечена авто');
+
+  // Сообщение без маркера — без изменений: ни текст, ни флаг.
+  const plain = parseLiveMessage({
+    type: 'user_message', sessionId: 's-1', text: 'обычная реплика', auto: true,
+  }) as UserMessageLiveMessage;
+  assert.equal(plain.text, 'обычная реплика');
+  assert.equal(plain.auto, true, 'флаг авто-доклада без маркера изменён');
+
+  // Маркер не в начале строки — не служебная вставка, а текст реплики: не трогается.
+  const quoted = 'смотри: <!-- ccs:human-text chars=3 sha=00000000 --> вот';
+  const middle = parseLiveMessage({ type: 'user_message', sessionId: 's-1', text: quoted }) as UserMessageLiveMessage;
+  assert.equal(middle.text, quoted, 'маркер внутри реплики съеден');
+
+  // Голый маркер без текста — пустая строка: печать её пропускает.
+  const only = parseLiveMessage({
+    type: 'user_message', sessionId: 's-1', text: '<!-- ccs:human-text chars=0 sha=00000000 -->',
+  }) as UserMessageLiveMessage;
+  assert.equal(only.text, '');
 });
 
 test('история: запись с kind разбирается, контекстная карточка читает pruneKind', () => {

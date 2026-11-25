@@ -126,7 +126,13 @@ function modeGlobal(tarball) {
   if (install.status !== 0) fail(`глобальная установка tarball: ${install.stderr || install.stdout}`);
   const bin = findInstalledBin(prefix);
   if (bin === undefined) fail(`bin «aih» не создан установкой tarball (prefix ${prefix})`);
-  const help = spawnSync(bin, ['--help'], { encoding: 'utf8', env, cwd: sandbox });
+  // На Windows установленный bin — aih.cmd: Node 22 (после security-фикса .bat/.cmd)
+  // не исполняет .cmd/.bat без шелла → ENOENT. Запускаем через ComSpec с аргументами:
+  // сам путь бина — из нашего temp-каталога (внешних данных нет), Node сам экранирует
+  // аргументы с пробелами, отдельного шелла для подстановки нет. На Unix — как было.
+  const help = isWindows
+    ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', bin, '--help'], { encoding: 'utf8', env, cwd: sandbox })
+    : spawnSync(bin, ['--help'], { encoding: 'utf8', env, cwd: sandbox });
   if (help.error) fail(`запуск bin: ${help.error.message}`);
   if (help.status !== 0) fail(`aih --help вернул код ${help.status}: ${help.stderr}`);
   checkHelpText(help.stdout);

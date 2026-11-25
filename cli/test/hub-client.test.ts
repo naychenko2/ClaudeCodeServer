@@ -487,3 +487,47 @@ test('подписки на reconnected/close доставляются толь�
   first.emitClose();
   assert.deepEqual(events, [], 'старая эпоха не доставляет события');
 });
+
+test('гонка: окончательное закрытие между разрешением connect() и продолжением команды не оставляет команду без соединения', async () => {
+  const { client, created } = makeClient();
+  await client.connect();
+  const first = created[0]!;
+
+  // Команда берёт уже идущий connect(): его промис разрешается, но до продолжения
+  // команды успевает прийти окончательное закрытие соединения (исчерпан reconnect).
+  // Это единственное окно, где #connection может опуститься после разрешения connect().
+  const connectP = client.connect();
+  void connectP.then(() => first.emitClose(new Error('closed for good')));
+  const command = client.joinSession('s-1');
+
+  await assert.rejects(command, /Соединение опустилось сразу после подъёма/);
+  assert.deepEqual(first.invocations, [], 'закрытому соединению команда не отправлена');
+
+  // Следующая команда восстанавливает связь новым соединением: автоподъём — норма транспорта.
+  await client.joinSession('s-2');
+  assert.equal(created.length, 2);
+  assert.deepEqual(created[1]!.invocations, [['JoinSession', 's-2']]);
+});
+
+test('после окончательного закрытия следующий start поднимает новое соединение, а не оживляет закрытое', async () => {
+  const { client, created } = makeClient();
+  await client.connect();
+  const first = created[0]!;
+
+  const closes: Array<Error | undefined> = [];
+  client.onClose((error) => closes.push(error));
+
+  // automatic reconnect исчерпан: библиотека переводит соединение в Disconnected и зовёт onclose.
+  first.state = 'Disconnected';
+  first.emitClose(new Error('reconnect exhausted'));
+  assert.equal(closes.length, 1);
+  assert.match(closes[0]!.message, /reconnect exhausted/);
+
+  // Прежний start() на закрытом объекте не зовётся: поднимается новое соединение.
+  await client.joinSession('s-1');
+  assert.equal(created.length, 2, 'поднято новое соединение');
+  assert.notEqual(created[1], first);
+  assert.equal(first.startCalls, 1, 'закрытому соединению start больше не зовётся');
+  assert.equal(created[1]!.startCalls, 1);
+  assert.deepEqual(created[1]!.invocations, [['JoinSession', 's-1']]);
+});

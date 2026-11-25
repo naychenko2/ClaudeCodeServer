@@ -24,9 +24,10 @@ export function normalizeServerUrl(raw: string): string {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new ArgumentError(`Адрес сервера должен быть http:// или https://: ${raw}`);
   }
-  // Пара serverUrl + username — ключ профиля: несущий слэш не должен делать из одного
-  // адреса два разных профиля.
-  return raw.replace(/\/+$/, '');
+  // Пара serverUrl + username — ключ профиля: берём origin, чтобы из одного адреса
+  // получился один ключ. В нём не остаются регистр хоста, путь, userinfo и порт по
+  // умолчанию (http://host:80 ≡ http://host) — то есть и хвостовой слэш тоже.
+  return url.origin;
 }
 
 export function parseArgs(argv: string[]): ParsedArgs {

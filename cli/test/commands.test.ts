@@ -41,6 +41,21 @@ test('args: --server нормализуется, чужой протокол и 
   assert.throws(() => parseArgs(['чаты']), ArgumentError);
 });
 
+test('args: ключ профиля канонический — один адрес через origin', () => {
+  // Регистр хоста, путь, userinfo и порт по умолчанию не делают из одного адреса второй профиль.
+  assert.equal(normalizeServerUrl('http://LocalHost:5000'), 'http://localhost:5000');
+  assert.equal(normalizeServerUrl('http://a.test/proxy/'), 'http://a.test');
+  assert.equal(normalizeServerUrl('http://user:pass@a.test:80/'), 'http://a.test');
+  assert.equal(normalizeServerUrl('https://Home.Test:443'), 'https://home.test');
+  // Канонизация идемпотентна: повторный прогон по каноническому ключу его не меняет.
+  assert.equal(normalizeServerUrl(normalizeServerUrl('http://a.test///')), 'http://a.test');
+  // Тот же адрес, записанный по-разному, — один ключ: флаг и сохранённый профиль совпадают.
+  assert.equal(normalizeServerUrl('http://LOCALHOST:5000/app/'), DEFAULT_SERVER_URL);
+  assert.deepEqual(parseArgs(['run', '--server', 'http://LOCALHOST:5000/app/']), {
+    kind: 'run', serverUrl: DEFAULT_SERVER_URL, projectId: null, chatId: null, personaId: null,
+  });
+});
+
 test('args: пароль и JWT не имеют места в argv — ни флага, ни поля для них', () => {
   // Скрытый prompt и тело POST живут в auth.ts; args.ts знает только команды и --server.
   assert.throws(() => parseArgs(['login', '--password', 'секрет']), ArgumentError);

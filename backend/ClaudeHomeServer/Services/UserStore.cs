@@ -698,7 +698,7 @@ public class UserStore : IForgejoAccountStore, IUserStore
     /// флагом её не переставляет.
     /// </summary>
     public bool SetChildProfile(string id, ChildProfile? profile, bool resetRules, bool revokeRouteRisk = false)
-        => SetChildProfileChecked(id, profile, resetRules, revokeRouteRisk, routeCheck: null, out _, out _);
+        => SetChildProfileChecked(id, profile, resetRules, revokeRouteRisk, routeCheck: null, out _, out _, out _);
 
     /// <summary>
     /// То же, что <see cref="SetChildProfile"/>, плюс проверка на ГРАНИЦЕ ФИКСАЦИИ (Г33, дефект
@@ -710,20 +710,29 @@ public class UserStore : IForgejoAccountStore, IUserStore
     /// generation — поколение СОБСТВЕННОЙ записи (Г36): его передаёт откат отказавшего PUT
     /// (RestoreChildProfile), и только оно авторизует возврат снимка. Записи не было (false:
     /// отказал routeCheck или пользователь исчез) — значение не действительно (0).
+    /// previous — предшественник записи для отката (доработка Г38 по финалу-2): ЖИВОЙ профиль на
+    /// момент записи, захваченный в ТОЙ ЖЕ критической секции. Читать его в вызывающем до вызова
+    /// нельзя: окно «снимок → запись» не замечает чужую запись в нём (отзыв согласия), и откат
+    /// вернул бы снимок с уже отозванным согласием — fail-open и нарушение И-ОТКАТ.
+    /// null — профиля до записи не было (или записи не было: false).
     /// </summary>
     public virtual bool SetChildProfileChecked(string id, ChildProfile? profile, bool resetRules,
         bool revokeRouteRisk, Func<ChildProfile?, ChildProfileValidator.Reject?>? routeCheck,
-        out ChildProfileValidator.Reject? reject, out long generation)
+        out ChildProfileValidator.Reject? reject, out long generation, out ChildProfile? previous)
     {
         lock (_lock)
         {
             reject = null;
             generation = 0;
+            previous = null;
             var user = _users.FirstOrDefault(u => u.Id == id);
             if (user is null) return false;
             // Решение по живому согласию — до любой мутации профиля: отказ не оставляет
             // ни половины записи, ни начатого провижна у вызывающего.
             if (routeCheck is not null && (reject = routeCheck(user.ChildMode)) is not null) return false;
+            // Предшественник — ровно та живая запись, которую перекрывает эта (под тем же локом).
+            // Объект дальше не мутируется: живой профиль заменяется новым целиком.
+            previous = user.ChildMode;
             if (profile is not null)
             {
                 if (user.ChildMode is { } live)

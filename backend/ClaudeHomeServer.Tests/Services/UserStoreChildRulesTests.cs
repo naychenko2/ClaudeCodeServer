@@ -131,7 +131,7 @@ public class UserStoreChildRulesTests : IDisposable
         var previous = store.GetById(id)!.ChildMode!;
 
         store.SetChildProfileChecked(id, Body(), resetRules: false, revokeRouteRisk: false,
-            routeCheck: null, out _, out var generation).Should().BeTrue("своя запись профиля");
+            routeCheck: null, out _, out var generation, out _).Should().BeTrue("своя запись профиля");
         var at = new DateTime(2026, 11, 17, 12, 0, 0, DateTimeKind.Utc);
         store.AgreeChildRules(id, at, "чужое согласие").Should().BeTrue();
 
@@ -154,7 +154,7 @@ public class UserStoreChildRulesTests : IDisposable
         var id = SeedChild(store);
         var previous = store.GetById(id)!.ChildMode!; // ключ "tutor-test"
         store.SetChildProfileChecked(id, Body(), resetRules: false, revokeRouteRisk: false,
-            routeCheck: null, out _, out var generation).Should().BeTrue("своя запись профиля");
+            routeCheck: null, out _, out var generation, out _).Should().BeTrue("своя запись профиля");
         // Живой ключ сменился в окне запроса: старый мёртв, новый — живой.
         store.SetChildTutorPersona(id, "tutor-new", pid => pid != "tutor-test").Should().BeTrue(
             "CAS по значению: старый ключ мёртв — закрепляем новый");
@@ -184,13 +184,13 @@ public class UserStoreChildRulesTests : IDisposable
         {
             var id = SeedChild(store);
             store.SetChildProfileChecked(id, before, resetRules: false, revokeRouteRisk: false,
-                routeCheck: null, out _, out var generation).Should().BeTrue("подготовительная запись");
+                routeCheck: null, out _, out var generation, out _).Should().BeTrue("подготовительная запись");
             write(id, generation);
             return !store.RestoreChildProfile(id, Body(), generation);
         }
 
         WriterMovedGeneration(Body(), (id, _generation) => store
-            .SetChildProfileChecked(id, Body(), false, false, null, out var _, out var _)
+            .SetChildProfileChecked(id, Body(), false, false, null, out var _, out var _, out var _)
             .Should().BeTrue()).Should().BeTrue("SetChildProfileChecked");
 
         WriterMovedGeneration(Body(enabled: false), (id, _generation) =>

@@ -350,23 +350,25 @@ public class UsersController(UserStore users, SessionManager sessions,
         if (ChildProfileValidator.Validate(req, user, users, subscriptionPool, llmProviders) is { } reject)
             return BadRequest(new { code = reject.Code, message = reject.Message });
 
-        // Снимок прежнего профиля — ради отката при отказе провижнера («профиль не сохранён»).
-        var previous = user.ChildMode;
         // Целый новый профиль, мутация — под локом стора: RulesAgreedAt/RulesSummary стор
         // возьмёт из живого профиля, а не из нашего снимка (иначе затёрся бы параллельный
         // agree ребёнка), и два одновременных PUT дают один целый профиль, не смесь полей.
         // Проверка согласия на риск маршрутов (ADR-041 ред. 4, решение 26) — на ГРАНИЦЕ ФИКСАЦИИ
         // (Г33, дефект 32138272): ChildProfileValidator.CheckRoute под тем же локом по ЖИВОМУ
-        // профилю. Снимок user.ChildMode выше фиксацию не авторизует: отзыв, зафиксированный
-        // параллельным PUT первым, отказывает 400 route_risk_unacknowledged — до провижна,
-        // догона, синка и записи. Приказ тела (acknowledgeRouteRisk=true/false) учитывается
-        // тем же трёхзначным правилом; отзыв по-прежнему передан revokeRouteRisk.
+        // профилю. Отзыв, зафиксированный параллельным PUT первым, отказывает 400
+        // route_risk_unacknowledged — до провижна, догона, синка и записи. Приказ тела
+        // (acknowledgeRouteRisk=true/false) учитывается тем же трёхзначным правилом; отзыв
+        // по-прежнему передан revokeRouteRisk.
         // generation — поколение СОБСТВЕННОЙ записи (Г36): откат ниже применяется только по нему,
         // а при отказе routeCheck или исчезнувшем пользователе записи нет — откатывать нечего.
+        // previous — предшественник для отката (доработка Г38 по финалу-2, п.1): захватывается
+        // ТОЙ ЖЕ атомарной операцией, что поколение. Снимок user.ChildMode, прочитанный до
+        // вызова, оставлял окно «снимок → запись»: отзыв согласия соседом в нём не замечался,
+        // и откат возвращал снимок с уже отозванным согласием — fail-open (нарушение И-ОТКАТ).
         var recorded = users.SetChildProfileChecked(id, ToChildProfile(req, callerId ?? "", DateTime.UtcNow),
             resetRules: req.ResetRules == true, revokeRouteRisk: req.AcknowledgeRouteRisk == false,
             routeCheck: live => ChildProfileValidator.CheckRoute(req, live, subscriptionPool, llmProviders),
-            out var routeReject, out var generation);
+            out var routeReject, out var generation, out var previous);
         if (routeReject is not null)
             return BadRequest(new { code = routeReject.Code, message = routeReject.Message });
 
@@ -480,8 +482,11 @@ public class UsersController(UserStore users, SessionManager sessions,
     // Персону удаляем по правилу владения (Г38, правило 4): только собственное создание
     // (Created=true) и только если её id НЕ стал ключом живой записи. Став ключом, персона
     // держит профиль — откат её не трогает (иначе ключ остался бы висячим: откат переносит
-    // ключ из живой записи, правило 5). Упавший провижн ответа Created не несёт: его персона
-    // удаляется, только когда после отката ключа не будет вовсе (снимка не было).
+    // ключ из живой записи, правило 5). Исключение — снимка не было (previous is null): откат
+    // уносит профиль целиком, ключу жить негде, и собственная персона удаляется даже живым
+    // ключом (доработка Г38 по финалу-2, п.2: иначе сирота, а следующий PUT создаёт второго
+    // «Помощника»). Упавший провижн ответа Created не несёт: его персона удаляется, только
+    // когда после отката ключа не будет вовсе (снимка не было).
     private bool RollbackChildProfile(string id, ChildProfile? previous, long generation,
         (string Id, bool Created)? ownTutor)
     {
@@ -489,6 +494,7 @@ public class UsersController(UserStore users, SessionManager sessions,
         var liveTutor = users.GetById(id)?.ChildMode?.TutorPersonaId;
         var deleteTutor = ownTutor switch
         {
+            { Created: true } own when previous is null => own.Id,
             { Created: true } own => own.Id != liveTutor ? own.Id : null,
             { Created: false } => null,
             null when previous is null && !string.IsNullOrWhiteSpace(liveTutor) => liveTutor,

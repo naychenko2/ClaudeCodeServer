@@ -190,11 +190,11 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
 
         public override bool SetChildProfileChecked(string id, ChildProfile? profile, bool resetRules,
             bool revokeRouteRisk, Func<ChildProfile?, ChildProfileValidator.Reject?>? routeCheck,
-            out ChildProfileValidator.Reject? reject, out long generation)
+            out ChildProfileValidator.Reject? reject, out long generation, out ChildProfile? previous)
         {
             _fixation.WaitIfArmed(revokeRouteRisk);
             return base.SetChildProfileChecked(id, profile, resetRules, revokeRouteRisk, routeCheck,
-                out reject, out generation);
+                out reject, out generation, out previous);
         }
     }
 
@@ -787,6 +787,52 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
     }
 
     [Fact]
+    public async Task PutProfile_ПервыйPut_СбойПредмета_СвоегоТьютораНеОставляетСиротой()
+    {
+        // Доработка Г38 по финалу-2, п.2: первый PUT — снимка не было. Тьютор создан этим
+        // запросом и закреплён живым ключом, затем падает провижн предмета. Откат уносит профиль
+        // целиком: ключу жить негде, поэтому собственная персона-тьютор обязана быть удалена,
+        // а не остаться сиротой. Иначе следующий PUT создаёт второго «Помощника».
+        var id = await NewContainerUser("kid-first-put-orphan-tutor");
+        _hosts.BroadcasterStub.SkipCreated = 1; // тьютор профиля создаётся первым — вещание проходит
+        _hosts.BroadcasterStub.ThrowFor = id;   // отказ — на провижне предмета
+        try
+        {
+            var (status, body) = await PutAsync(id, new
+            {
+                enabled = true,
+                acknowledgeRouteRisk = true,
+                providerKey = KidsKey,
+                model = "sonnet",
+                spaces = new Dictionary<string, object>(),
+                dailyBudgetUsd = 2,
+                monthlyBudgetUsd = 40,
+                subjects = new[]
+                {
+                    new { id = "math", label = "Математика", glyph = "×÷", color = "info" },
+                },
+            });
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            _users.GetById(id)!.ChildMode.Should().BeNull("первый PUT откатился целиком — профиля нет");
+            PersonasOf(id).Should().BeEmpty(
+                "персона-тьютор, созданная этим запросом, удалена вместе с профилем — сироты нет");
+        }
+        finally
+        {
+            _hosts.BroadcasterStub.SkipCreated = 0;
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+
+        // Следующий PUT создаёт ровно одного тьютора, а не второго.
+        var (nextStatus, nextBody) = await PutAsync(id, ValidBody());
+        nextStatus.Should().Be(HttpStatusCode.OK);
+        nextBody.GetProperty("tutorPersonaId").GetString().Should().NotBeNullOrEmpty();
+        PersonasOf(id).Should().ContainSingle("второго «Помощника» после откатившегося первого PUT нет");
+    }
+
+    [Fact]
     public async Task PutProfile_SubjectRemoved_LeadersKept_ChatKept()
     {
         // PUT убрал предмет списком тела: репетиторы-руководители проектов (ни удалённого, ни оставшегося
@@ -973,6 +1019,67 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         {
             release.TrySetResult(true);
             _hosts.BroadcasterStub.OnFirstCreated = null;
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_ОтзывМеждуСнимкомИЗаписью_СогласиеНеВоскресает()
+    {
+        // Доработка Г38 по финалу-2, п.1: предшественник для отката захватывается ТОЙ ЖЕ
+        // операцией записи, что поколение. Снимок user.ChildMode, прочитанный контроллером до
+        // вызова стора, оставлял окно «снимок → запись»: отзыв согласия, зафиксированный
+        // соседом в этом окне, откат не замечал и возвращал снимок С СОГЛАСИЕМ — fail-open.
+        // Барьер — граница фиксации: B прочитал свой снимок (с согласием), но в стор не писал.
+        var hold = _hosts.Fixation;
+        var id = await EnableChild("kid-revoke-before-write");
+        (StoredConsent(id).At, StoredConsent(id).By).Should().NotBe((null, null),
+            "до гонки согласие стоит (EnableChild — валидное тело с acknowledgeRouteRisk=true)");
+
+        var revokeBody = new Dictionary<string, object?>
+        {
+            ["enabled"] = true,
+            ["spaces"] = new Dictionary<string, object>(),
+            ["acknowledgeRouteRisk"] = false,
+        };
+        // Тело B без маршрута профиля: CheckRoute такой запрос не гейтит (маршрута в теле нет),
+        // согласие сохранится из ЖИВОГО профиля — то есть уже отозванное. Предмет даёт падение
+        // провижна (вещание репетитора), после которого срабатывает откат.
+        var bodyWithSubject = new Dictionary<string, object?>
+        {
+            ["enabled"] = true,
+            ["spaces"] = new Dictionary<string, object>(),
+            ["subjects"] = new[]
+            {
+                new { id = "math", label = "Математика", glyph = "×÷", color = "info" },
+            },
+        };
+
+        hold.Arm();
+        _hosts.BroadcasterStub.ThrowFor = id;
+        try
+        {
+            var put = PutAsync(id, bodyWithSubject);
+            await hold.Arrived!.WaitAsync(TimeSpan.FromSeconds(30));
+            // B стоит на границе фиксации: снимок прочитан, записи ещё нет. Отзыв фиксируется
+            // здесь же — между снимком и записью B.
+            (await PutAsync(id, revokeBody)).Status.Should().Be(HttpStatusCode.OK);
+            hold.Open();
+
+            var (status, body) = await put;
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            var live = _users.GetById(id)!.ChildMode!;
+            (live.RouteRiskAcknowledgedAt, live.RouteRiskAcknowledgedBy).Should().Be((null, null),
+                "откат B не воскрешает согласие, отозванное между снимком и записью");
+            live.ProviderKey.Should().BeEmpty("живой профиль — целая запись отзыва (маршрута в теле не было)");
+            live.Model.Should().BeEmpty();
+        }
+        finally
+        {
+            hold.Open();
+            hold.Clear();
             _hosts.BroadcasterStub.ThrowFor = null;
         }
     }
@@ -3068,6 +3175,12 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         // нарастили его на своих creation, и «первая» этого теста не стала бы первой.
         // Чужие тесты хука не ставят — поведение стаба прежнее.
         public Action? OnFirstCreated;
+
+        // Сколько первых «created» владельца пропустить до отказа (сторож сироты первого PUT):
+        // тьютор профиля создаётся первым, репетитор предмета — вторым; тесту нужно падение
+        // на втором, чтобы откат случился ПОСЛЕ закрепления собственного тьютора.
+        public int SkipCreated { get; set; }
+
         private int _createdCount;
         public void ArmFirstCreated(Action hook)
         {
@@ -3145,10 +3258,15 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         public Task ToSessionExcept(string sessionId, string exceptConnectionId, ServerMessage message) => Task.CompletedTask;
         public Task ToOwner(string ownerId, ServerMessage message)
         {
-            if (ownerId == ThrowFor && message is PersonasChangedMessage { Action: "created" } && ++_createdCount == 1)
+            if (ownerId == ThrowFor && message is PersonasChangedMessage { Action: "created" })
             {
-                OnFirstCreated?.Invoke();
-                throw new InvalidOperationException("вещание создания отклонено тестом (вклинивание сделано)");
+                var created = Interlocked.Increment(ref _createdCount);
+                if (created == 1 && OnFirstCreated is not null)
+                {
+                    OnFirstCreated.Invoke();
+                    throw new InvalidOperationException("вещание создания отклонено тестом (вклинивание сделано)");
+                }
+                if (created <= SkipCreated) return Task.CompletedTask;
             }
             if (ownerId == _holdFor && message is PersonasChangedMessage { Action: "created" } && ++_holdCount == 1)
             {

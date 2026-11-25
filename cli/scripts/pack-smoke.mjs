@@ -77,7 +77,13 @@ function npmCommand() {
 }
 
 function runNpm(args, env, cwd) {
-  const run = spawnSync(npmCommand(), args, { encoding: 'utf8', env, cwd, shell: isWindows });
+  // На Windows — через ComSpec с аргументами по отдельности (тот же рецепт, что в modeGlobal):
+  // shell:true передаёт команду целиком одной строкой, путь с пробелом внутри неё не кавычится,
+  // а cmd ещё и снимает внешние кавычки строки — путь temp-каталога разъезжается по пробелам.
+  // На Unix — как было.
+  const run = isWindows
+    ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', npmCommand(), ...args], { encoding: 'utf8', env, cwd })
+    : spawnSync(npmCommand(), args, { encoding: 'utf8', env, cwd });
   if (run.error) fail(`npm ${args.join(' ')}: ${run.error.message}`);
   return run;
 }

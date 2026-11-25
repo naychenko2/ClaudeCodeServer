@@ -115,7 +115,6 @@ public class UserStoreChildRulesTests : IDisposable
         Enabled = enabled,
         ProviderKey = "kids-api",
         Model = "sonnet",
-        TutorPersonaId = "tutor-test",
         Subjects = subjects ?? [],
         Spaces = { ["lessons"] = new SpaceLimits { DailyMinutes = 40 } },
         DailyBudgetUsd = 2m,

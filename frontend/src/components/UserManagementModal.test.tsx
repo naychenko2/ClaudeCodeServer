@@ -9,7 +9,9 @@
 // разделами, куда дошёл живой профиль (предмет, окно времени, опекун по имени — не id).
 // Окружение — node + linkedom, как в соседних .test.tsx волны. Modal — портал в document.body:
 // createPortal подменён pass-through (паттерн Modal.test.ts). childApi — mock: GET child-profile
-// по id (fixed — немедленный ответ, prepared — отложенный: тест сам решает, когда придёт),
+// по id из состояния сервера (fixed — немедленный ответ; успешный PUT child-profile пишет в
+// него сохранённое: перечитывание окна после записи (Г28) обязано вернуть его, а не прежнее;
+// prepared — отложенный: тест сам решает, когда придёт),
 // PUT child-mode по индексу вызова (modeAnswers — отказ или ответ следующей попытки),
 // getRoutes — один список маршрутов для пикера раздела «Безопасность».
 
@@ -65,8 +67,9 @@ vi.mock('../lib/api', () => ({
 }));
 
 // GET child-profile (модалка снимает состояние при открытии, окно читает черновик при открытии):
-// fixed — немедленный ответ id (по умолчанию «профиля нет»), prepared — отложенный: тест сам
-// решает, когда он придёт (состояние загрузки, отказ, конкурентность).
+// fixed — состояние сервера: немедленный ответ id (по умолчанию «профиля нет»), и то, что
+// пишет в него успешный PUT child-profile; prepared — отложенный: тест сам решает, когда он
+// придёт (состояние загрузки, отказ, конкурентность).
 type Resp = ChildSettingsResponse;
 let getCalls: string[] = [];
 const fixed = new Map<string, Resp>();
@@ -113,12 +116,16 @@ vi.mock('../features/childMode/api', () => ({
       },
     ]),
     // PUT child-profile (окно «Сохранить»): по индексу вызова, та же форма, что у мока окна.
+    // Успешный ответ — то, что сервер сохранил: он пишется в fixed (Г40: после записи окно
+    // перечитывает профиль, и следующий GET обязан отдавать сохранённое, а не прежнее). Отказ
+    // ничего не сохраняет: состояние сервера остаётся прежним.
     putChildProfile: (id: string, body: unknown) => {
       putCalls.push({ id, body });
       const a = putAnswers.shift();
       if (a instanceof Error) return Promise.reject(a);
-      if (a !== undefined) return Promise.resolve(a);
-      return Promise.resolve({ profile: body as ChildSettingsProfile, tutorPersonaId: '' });
+      const r: Resp = a ?? { profile: body as ChildSettingsProfile, tutorPersonaId: '' };
+      fixed.set(id, r);
+      return Promise.resolve(r);
     },
   },
 }));

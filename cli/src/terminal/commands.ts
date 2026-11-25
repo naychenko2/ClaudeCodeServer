@@ -12,7 +12,7 @@
 // /personas → GET personas scope=context; /talk → POST persona chats; /open и --chat →
 // GET chat + соответствующая history; /history → только уже выбранная history-ручка.
 
-import { ApiClient } from '../api/client.ts';
+import { ApiClient, ConnectionError } from '../api/client.ts';
 import type { PersonaDto, ProjectDto, SessionDto } from '../api/types.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
 import type { LiveSession } from '../session/controller.ts';
@@ -468,7 +468,9 @@ export function createCommandRegistry(): CommandRegistry {
 export function reportCommandError(renderer: TerminalRenderer, err: unknown): void {
   const text = err instanceof Error ? err.message : String(err);
   renderer.error(text);
-  if (err instanceof Error && /Нет связи с сервером/.test(err.message)) {
+  // Обрыв опознаётся по типу ошибки, а не по подстроке своего же сообщения:
+  // правка текста ConnectionError не роняет молча эту подсказку.
+  if (err instanceof ConnectionError) {
     renderer.print('Локальные /help, /history и /quit доступны; любая серверная команда повторит запрос.', 'muted');
   }
 }

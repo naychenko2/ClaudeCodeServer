@@ -45,7 +45,6 @@ export type SessionDto = {
   projectId?: string | null;
   status?: SessionStatusDto;
   updatedAt?: string;
-  personaId?: string | null;
 };
 
 /** Persona (PersonasController.List): id, имя и handle для строки списка. */

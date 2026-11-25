@@ -797,6 +797,16 @@ class RunFastTests(unittest.TestCase):
             flt = args[args.index("--filter") + 1]
             self.assertTrue(flt == "F" or flt.endswith("&(F)"), flt)  # rest — фильтр как есть, шард — «(классы)&(F)»
 
+    def test_rest_процесс_ограничен_по_параллельности(self):
+        # `dotnet test` на решении передаёт MSBuild голый -maxcpucount (все ядра), и без -m rest
+        # поднимает сразу все свои проекты: 36 testhost'ов, пик 16,4 ГиБ суммы RSS (замер 25.11).
+        # Шарду по классам ограничение не нужно — там один проект.
+        code, launched, _ = self._run()
+        self.assertEqual(0, code)
+        rest = next(a for a in launched if a[0].endswith("FastRest.slnx"))
+        self.assertIn(ts.REST_MAX_CPUS, rest)
+        self.assertRegex(ts.REST_MAX_CPUS, r"^-m:\d+$")
+
     def test_каждый_прогон_пишет_в_свою_подпапку_а_старые_чистятся(self):
         with tempfile.TemporaryDirectory() as tmp:
             results = os.path.join(tmp, "r")

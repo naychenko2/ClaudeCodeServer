@@ -132,6 +132,12 @@ PARALLEL = 5.0
 # CPU забит, и стена шарда следует за суммой его длительностей, а не за «сумма / 5». Замер R5 (30.10, load1 ≈ 20):
 # при 5 в шард Llm.Tests-2 легло 39 с суммы против 18 с в соседнем, и он держал стену 73–105 с.
 LOCAL_PARALLEL = 3.0
+# Параллельность rest-процесса предгейта. `dotnet test` на решении передаёт MSBuild голый `-maxcpucount`
+# (все ядра), и rest стартовал веером: 37 тестовых проектов разом — дерево до 36–43 процессов, пик
+# 16,4–17,8 ГиБ суммы RSS и 9,2 ГиБ реальной памяти cgroup (замер 25.11, load1 13–28). `-m:6` держит
+# в работе шесть проектов: 3,8–4,0 ГиБ / 2,9 ГиБ при той же стене (67–73 против 64–82 с — разброс
+# от фоновой нагрузки).
+REST_MAX_CPUS = "-m:6"
 
 
 def pass_cost(total, longest):
@@ -1089,7 +1095,8 @@ def run_fast(slnx, split, results, timings, extra_filter, fast=None, rerun_max=R
                 f.write(shard_slnx(text, rest_projects, exclude))
             rest_at = time.time()
             rest_log = os.path.join(results, "rest.log")
-            procs.append(launch([rest_path, "--no-build"] + (["--filter", extra_filter] if extra_filter else [])
+            procs.append(launch([rest_path, REST_MAX_CPUS, "--no-build"]
+                                + (["--filter", extra_filter] if extra_filter else [])
                                 + ["--logger", "trx;LogFilePrefix=fast-rest", "--results-directory", results],
                                 rest_log))
             proofs.append(None)  # состав rest не листается — доказать полноту нечем, сигнальный код остаётся красным

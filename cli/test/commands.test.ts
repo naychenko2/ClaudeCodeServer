@@ -606,7 +606,7 @@ test('history: /history берёт последние N из уже выбран
 
 // --- S3b: живой REPL — Ctrl+C, /stop, /quit, разрешение и EOF ---
 
-function fakeLiveSession(initialBusy: boolean): {
+function fakeLiveSession(initialBusy: boolean, interruptGate?: Promise<void>): {
   live: LiveSession;
   calls: string[];
   setBusy: (value: boolean) => void;
@@ -619,7 +619,12 @@ function fakeLiveSession(initialBusy: boolean): {
     async open() { return { history: [] }; },
     flushBuffered() {},
     async send(text: string) { calls.push(`send:${text}`); },
-    async interrupt() { calls.push('interrupt'); return true; },
+    async interrupt() {
+      calls.push('interrupt');
+      // Задержка ответа сервера: на ней проверяется порядок «дождаться Interrupt → close».
+      if (interruptGate !== undefined) await interruptGate;
+      return true;
+    },
     isBusy: () => busy,
     hasPendingPermission: () => pending,
     async answerPermission(line: string) { calls.push(`perm:${line}`); return true; },
@@ -643,6 +648,29 @@ test('S3b c4: Ctrl+C во время хода — один Interrupt, второ
   assert.equal(await repl.done(), 0);
   assert.equal(calls.filter((call) => call === 'interrupt').length, 1, 'второй Ctrl+C отправил второй Interrupt');
   assert.ok(calls.includes('close'), 'выход не закрыл живой канал');
+});
+
+test('S3b c4: выход дожидается отправленного Interrupt и только потом закрывает канал', async () => {
+  let releaseInterrupt: () => void = () => {};
+  const interruptGate = new Promise<void>((resolve) => { releaseInterrupt = resolve; });
+  const { live, calls } = fakeLiveSession(true, interruptGate);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('\x03');
+  await settle();
+  assert.deepEqual(calls, ['interrupt'], 'первый Ctrl+C не отправил Interrupt');
+
+  // Второй Ctrl+C — выход, но ответ на Interrupt ещё не пришёл: канал закрывать рано.
+  repl.send('\x03');
+  await settle();
+  await settle();
+  assert.ok(!calls.includes('close'), 'выход закрыл канал, не дождавшись ответа на Interrupt');
+
+  releaseInterrupt();
+  await settle();
+  assert.equal(await repl.done(), 0);
+  assert.deepEqual(calls, ['interrupt', 'close'], 'закрытие канала не после завершения Interrupt');
 });
 
 test('S3b c4: Ctrl+C в покое — очистка и только второй подряд выход', async () => {

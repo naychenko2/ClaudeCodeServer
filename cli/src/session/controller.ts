@@ -1,9 +1,14 @@
 // ChatSessionController — конечный автомат живого хода (§3–§5 разреза MVP).
 //
 // Локальное состояние — `idle`; серверные состояния (`starting/working/waiting/active/
-// finished/error/orphaned`) приходят `status_changed`. `starting/working/waiting` занимают
+// finished/error/orphaned`) приходят `status_changed`. `working/waiting` занимают
 // ход, `active/finished/error` возвращают в idle (текст ошибки остаётся в статусе),
 // `orphaned` показывается без перезапуска.
+//
+// `starting` — значение по умолчанию новорождённого чата (Session.cs:419): сервер никогда
+// не переводит статус в Starting (переходы — только Working/Active/… через ApplyStatusAsync),
+// живой ход на проводе всегда `working`. Поэтому `starting` не занимает ход: это покой,
+// а не обещание хода (дефект 49453b08: «Запускаю ход…» в покое и Ctrl+C в Interrupt).
 //
 // Конкурентность версионируется парой sessionId + epoch: каждый open увеличивает epoch и
 // начинает буферизацию live-событий. JoinSession идёт ДО GET history; снимок применяется
@@ -34,7 +39,9 @@ import { TerminalRenderer } from '../terminal/renderer.ts';
 /** Локальное состояние хода: idle плюс серверные статусы. */
 export type TurnState = 'idle' | 'starting' | 'working' | 'waiting' | 'active' | 'finished' | 'error' | 'orphaned';
 
-const BUSY_STATES: ReadonlySet<string> = new Set(['starting', 'working', 'waiting']);
+// Живой ход на проводе — только эти статусы. `starting` здесь нет сознательно:
+// это дефолт новорождённого чата, а не фаза хода (см. преамбулу).
+const BUSY_STATES: ReadonlySet<string> = new Set(['working', 'waiting']);
 
 // error.action, при которых действие доступно только в веб-морде (§4.2 разреза).
 const WEB_ACTIONS: ReadonlySet<string> = new Set(['window-1m-drop', 'change-companion', 'child-route-refusal']);
@@ -269,6 +276,15 @@ export class ChatSessionController implements LiveSession {
   private seenUsers = new Set<string>();
   /** Снимок очереди сообщений: заменяется целиком на каждый pending_messages. */
   private pendingItems: PendingMessage[] = [];
+  /**
+   * Поколение восстановления, подтвердившее снимок очереди (434b495c). Снимок переживает
+   * сверку (сервер повторяет его в JoinSession), но только снимок текущего поколения
+   * подтверждает его: очередь — состояние текущего процесса сервера, и что именно он
+   * держит после перезапуска, говорит только его собственный снимок. После заведённой
+   * сверки без pending_messages старый снимок не подтверждён ничем — это призрак,
+   * он снимается с честным «пуста».
+   */
+  private pendingSnapshotEpoch = 0;
 
   /** Номер поколения восстановления: каждый reconnect (и open/close) увеличивает его. */
   private connectionEpoch = 0;
@@ -342,6 +358,7 @@ export class ChatSessionController implements LiveSession {
     this.seenIds.clear();
     this.seenUsers.clear();
     this.pendingItems = [];
+    this.pendingSnapshotEpoch = 0;
     this.deltaSinceTurnEnd = false;
     this.verifyAfterTurn = false;
     this.state = 'idle';
@@ -471,6 +488,7 @@ export class ChatSessionController implements LiveSession {
     this.buffering = false;
     this.buffer = [];
     this.pendingItems = [];
+    this.pendingSnapshotEpoch = 0;
     this.state = 'idle';
     this.permissions.clear();
     for (const unsubscribe of this.unsubscribes.splice(0)) unsubscribe();
@@ -572,6 +590,13 @@ export class ChatSessionController implements LiveSession {
       if (!this.isLiveResync(sessionId, epoch)) return;
       this.applySnapshot(history);
       this.flushBuffered();
+      // Снимок очереди подтверждён этим же поколением (сервер прислал его в JoinSession
+      // или позже) — оставляем его. Не подтверждён — старый снимок не показываем: он мог
+      // описывать очередь, которой уже нет (434b495c).
+      if (this.pendingSnapshotEpoch !== epoch) {
+        this.pendingItems = [];
+        this.renderer.print('Очередь сообщений пуста.', 'muted');
+      }
       this.events.historyReplaced?.(sessionId, history);
       this.renderer.print(`Лента сверена с историей: ${history.length} записей.`, 'muted');
     } catch (err) {
@@ -687,8 +712,10 @@ export class ChatSessionController implements LiveSession {
         this.renderer.print(`Гость: ${message.text}`);
         break;
       case 'pending_messages':
-        // Сервер присылает полный снимок очереди: он заменяет локальный целиком.
+        // Сервер присылает полный снимок очереди: он заменяет локальный целиком
+        // и подтверждает его для текущей сверки.
         this.pendingItems = [...message.items];
+        this.pendingSnapshotEpoch = this.connectionEpoch;
         this.renderer.print(
           message.items.length === 0
             ? 'Очередь сообщений пуста.'
@@ -733,6 +760,7 @@ export class ChatSessionController implements LiveSession {
         this.sessionId = null;
         this.sessionDto = null;
         this.pendingItems = [];
+        this.pendingSnapshotEpoch = 0;
         this.seenUsers.clear();
         this.state = 'idle';
         this.events.chatClosed?.(message.sessionId);
@@ -769,9 +797,7 @@ export class ChatSessionController implements LiveSession {
       this.renderer.status(
         status === 'waiting'
           ? 'Жду решения сервера… · Ctrl+C — прервать ход'
-          : status === 'starting'
-            ? 'Запускаю ход… · Ctrl+C — прервать'
-            : 'Ход идёт… · Ctrl+C — прервать',
+          : 'Ход идёт… · Ctrl+C — прервать',
       );
       return;
     }
@@ -779,6 +805,12 @@ export class ChatSessionController implements LiveSession {
     switch (status) {
       case 'active':
         this.state = 'active';
+        this.renderer.status('Готов к вводу.', 'muted');
+        break;
+      case 'starting':
+        // Дефолт новорождённого чата, а не фаза хода: в покое не утверждаем, что ход
+        // идёт, и не занимаем реестр ходов — Ctrl+C в покое очищает ввод (49453b08).
+        this.state = 'idle';
         this.renderer.status('Готов к вводу.', 'muted');
         break;
       case 'finished':

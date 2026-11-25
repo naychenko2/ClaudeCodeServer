@@ -264,11 +264,14 @@ public class AuthControllerTests : IClassFixture<TestWebApplicationFactory>
         users.SetChildProfile(kid.Id, new ChildProfile
         {
             Enabled = true,
-            TutorPersonaId = "tutor-1",
             ProviderKey = "pool-key",
             Model = "sonnet",
             Spaces = { ["lessons"] = new SpaceLimits { Windows = [new TimeWindow { From = "16:00", To = "19:00" }], DailyMinutes = 60 } },
         }, resetRules: false).Should().BeTrue();
+        // Ключ тьютора — провижн-поле (Г38, правило 6): тело профиля его не пишет,
+        // поэтому фикстура закрепляет ключ той же дверью, что и провижн.
+        users.SetChildTutorPersona(kid.Id, "tutor-1", _ => true)
+            .Should().BeTrue("ключ тьютора закрепляет провижн, а не тело профиля");
         return username;
     }
 

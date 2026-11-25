@@ -84,13 +84,17 @@ public class ChildFilesUploadTests : IClassFixture<ChildFilesUploadTests.Hosts>
         var subject = new ChildSubject { Id = tag, Label = "Предмет " + tag, Glyph = "Аа", Color = "info" };
         Users.SetChildProfile(kid.Id, new ChildProfile
         {
-            Enabled = true, TutorPersonaId = "tutor-1", ProviderKey = "pool-key", Model = "sonnet",
+            Enabled = true, ProviderKey = "pool-key", Model = "sonnet",
             Spaces = { [ChildSpaces.Lessons] = new SpaceLimits
             {
                 Windows = [new TimeWindow { From = "00:00", To = "23:59" }], DailyMinutes = 600,
             } },
             Subjects = [subject],
         }, resetRules: false).Should().BeTrue("профиль ребёнка пишется публичным путём стора");
+        // Ключ тьютора — провижн-поле (Г38, правило 6): тело профиля его не пишет,
+        // поэтому фикстура закрепляет ключ той же дверью, что и провижн.
+        Users.SetChildTutorPersona(kid.Id, "tutor-1", _ => true)
+            .Should().BeTrue("ключ тьютора закрепляет провижн, а не тело профиля");
 
         var provided = _host.Services.GetRequiredService<ChildSubjectProjectProvisioner>()
             .EnsureSubjectProjectAsync(kid.Id, subject).GetAwaiter().GetResult();

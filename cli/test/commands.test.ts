@@ -19,7 +19,8 @@ import {
 } from '../src/terminal/commands.ts';
 import { startRepl } from '../src/terminal/repl.ts';
 import { sanitizeForTerminal, TerminalRenderer } from '../src/terminal/renderer.ts';
-import type { LiveSession } from '../src/session/controller.ts';
+import { ChatSessionController, type LiveSession } from '../src/session/controller.ts';
+import { FakeHub } from './helpers/fake-hub.ts';
 
 test('args: --help/-h/help и версия', () => {
   assert.deepEqual(parseArgs(['--help']), { kind: 'help' });
@@ -695,6 +696,80 @@ test('S3b c3: EOF при живом соединении отклоняет ож
   const repl = openRepl(c, createCommandRegistry(), live);
   assert.equal(await repl.done(), 0);
   assert.deepEqual(calls, ['deny-eof', 'close'], 'EOF не отклонил разрешения или не закрыл канал');
+});
+
+test('S4 c4: обрыв на каждом из трёх POST создания — ровно одна попытка', async () => {
+  const runCase = async (
+    prepare: (c: CommandContext) => Promise<void>,
+    name: string,
+    args: string[],
+  ): Promise<void> => {
+    let posts = 0;
+    const impl: FetchImpl = async (_input, init) => {
+      if ((init?.method ?? 'GET') === 'POST') {
+        posts += 1;
+        throw new TypeError('fetch failed'); // исход неизвестен: ответа не было
+      }
+      return jsonResponse([]);
+    };
+    const registry = createCommandRegistry();
+    const { c, errs } = makeCtx(impl);
+    await prepare(c);
+    await quietRunner(registry, c)(name, args);
+    assert.equal(posts, 1, `после неизвестного исхода POST ${name} был автоповтор`);
+    assert.ok(errs().includes('исход неизвестен'), `обрыв POST ${name} не сообщён`);
+  };
+
+  // Личный /new.
+  await runCase(async (c) => { await c.ctx.apply(c.ctx.nextGeneration(), { projectId: null }); }, '/new', ['Чат']);
+  // Проектный /new.
+  await runCase(async (c) => { await c.ctx.apply(c.ctx.nextGeneration(), { projectId: 'p1' }); }, '/new', ['Чат']);
+  // /talk с персоной по прямому id.
+  await runCase(async () => {}, '/talk', ['per9']);
+});
+
+test('S4 c5: /quit при живом соединении — LeaveSession и stop, 0 Interrupt', async () => {
+  const { fetch } = makeFetch([{ match: /.*/, body: [] }]);
+  const { renderer } = makeRenderer();
+  const hub = new FakeHub();
+  const api = new ApiClient('http://srv.test', fetch);
+  const controller = new ChatSessionController({ api, token: 'Т', hub, renderer });
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  hub.emit({ type: 'status_changed', sessionId: 's1', status: 'working', lastMessage: null, messageCount: 0 });
+  assert.equal(controller.isBusy(), true);
+
+  const c: CommandContext = { api, token: 'Т', ctx: new ContextStore(), renderer, session: controller };
+  const repl = openRepl(c, createCommandRegistry(), controller);
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+
+  assert.equal(hub.count('leave:'), 1, '/quit не покинул чат');
+  assert.equal(hub.count('stop'), 1, '/quit не остановил соединение');
+  assert.equal(hub.count('interrupt:'), 0, '/quit прервал серверный ход');
+  assert.equal(controller.session, null);
+});
+
+test('S4 c5: второй Ctrl+C — LeaveSession и stop, Interrupt остаётся один', async () => {
+  const { fetch } = makeFetch([{ match: /.*/, body: [] }]);
+  const { renderer } = makeRenderer();
+  const hub = new FakeHub();
+  const api = new ApiClient('http://srv.test', fetch);
+  const controller = new ChatSessionController({ api, token: 'Т', hub, renderer });
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  hub.emit({ type: 'status_changed', sessionId: 's1', status: 'working', lastMessage: null, messageCount: 0 });
+
+  const c: CommandContext = { api, token: 'Т', ctx: new ContextStore(), renderer, session: controller };
+  const repl = openRepl(c, createCommandRegistry(), controller);
+  repl.send('\x03');
+  await settle();
+  repl.send('\x03');
+  assert.equal(await repl.done(), 0);
+
+  assert.equal(hub.count('interrupt:'), 1, 'выход отправил второй Interrupt');
+  assert.equal(hub.count('leave:'), 1, 'выход не покинул чат');
+  assert.equal(hub.count('stop'), 1, 'выход не остановил соединение');
 });
 
 test('S3b c5: в пакете нет allow_always, AnswerQuestion и RespondPlan', () => {

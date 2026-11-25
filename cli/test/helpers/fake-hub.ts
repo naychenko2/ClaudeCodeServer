@@ -1,0 +1,99 @@
+// Фейк живого канала для тестов контроллера: вызовы, исходы и доставка событий без сети.
+// Общий для session.test.ts и reconnect.test.ts, чтобы оба набора проверяли одну и ту же
+// поверхность SessionHub (join/leave/send/interrupt/respond + подписки на события).
+
+import type { SendOutcome } from '../../src/hub/client.ts';
+import type { LiveMessage } from '../../src/protocol/serverMessages.ts';
+import type { SessionHub } from '../../src/session/controller.ts';
+
+type Listener = (message: LiveMessage) => void;
+
+export class FakeHub implements SessionHub {
+  calls: string[] = [];
+  sendOutcome: SendOutcome = 'started';
+  sendError: Error | null = null;
+  interruptError: Error | null = null;
+
+  private readonly listeners = new Set<Listener>();
+  private readonly reconnectingHandlers: Array<() => void> = [];
+  private readonly reconnectedHandlers: Array<() => void> = [];
+  private readonly closeHandlers: Array<() => void> = [];
+
+  async joinSession(sessionId: string): Promise<void> {
+    this.calls.push(`join:${sessionId}`);
+  }
+
+  async leaveSession(sessionId: string): Promise<void> {
+    this.calls.push(`leave:${sessionId}`);
+  }
+
+  async sendMessage(sessionId: string, text: string): Promise<SendOutcome> {
+    this.calls.push(`send:${sessionId}:${text}`);
+    if (this.sendError !== null) throw this.sendError;
+    return this.sendOutcome;
+  }
+
+  async interrupt(sessionId: string): Promise<void> {
+    this.calls.push(`interrupt:${sessionId}`);
+    if (this.interruptError !== null) throw this.interruptError;
+  }
+
+  async respondPermission(sessionId: string, requestId: string, behavior: string): Promise<void> {
+    this.calls.push(`perm:${requestId}:${behavior}`);
+  }
+
+  onMessage(handler: Listener): () => void {
+    this.listeners.add(handler);
+    return () => {
+      this.listeners.delete(handler);
+    };
+  }
+
+  onReconnecting(handler: () => void): () => void {
+    this.reconnectingHandlers.push(handler);
+    return () => {
+      const index = this.reconnectingHandlers.indexOf(handler);
+      if (index >= 0) this.reconnectingHandlers.splice(index, 1);
+    };
+  }
+
+  onReconnected(handler: () => void): () => void {
+    this.reconnectedHandlers.push(handler);
+    return () => {
+      const index = this.reconnectedHandlers.indexOf(handler);
+      if (index >= 0) this.reconnectedHandlers.splice(index, 1);
+    };
+  }
+
+  onClose(handler: () => void): () => void {
+    this.closeHandlers.push(handler);
+    return () => {
+      const index = this.closeHandlers.indexOf(handler);
+      if (index >= 0) this.closeHandlers.splice(index, 1);
+    };
+  }
+
+  async stop(): Promise<void> {
+    this.calls.push('stop');
+  }
+
+  emit(message: LiveMessage): void {
+    for (const listener of [...this.listeners]) listener(message);
+  }
+
+  emitReconnecting(): void {
+    for (const handler of [...this.reconnectingHandlers]) handler();
+  }
+
+  emitReconnected(): void {
+    for (const handler of [...this.reconnectedHandlers]) handler();
+  }
+
+  emitClose(): void {
+    for (const handler of [...this.closeHandlers]) handler();
+  }
+
+  count(prefix: string): number {
+    return this.calls.filter((call) => call.startsWith(prefix)).length;
+  }
+}

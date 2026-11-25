@@ -10,64 +10,10 @@ import type { Writable } from 'node:stream';
 
 import { ApiClient, type FetchImpl } from '../src/api/client.ts';
 import type { SessionDto } from '../src/api/types.ts';
-import type { LiveMessage } from '../src/protocol/serverMessages.ts';
-import type { SendOutcome } from '../src/hub/client.ts';
-import {
-  ChatSessionController,
-  type SessionHub,
-  TurnRegistry,
-} from '../src/session/controller.ts';
+import type { LiveMessage, PendingMessage } from '../src/protocol/serverMessages.ts';
+import { ChatSessionController, TurnRegistry } from '../src/session/controller.ts';
 import { TerminalRenderer } from '../src/terminal/renderer.ts';
-
-type Listener = (message: LiveMessage) => void;
-
-class FakeHub implements SessionHub {
-  calls: string[] = [];
-  sendOutcome: SendOutcome = 'started';
-  interruptError: Error | null = null;
-  private readonly listeners = new Set<Listener>();
-
-  async joinSession(sessionId: string): Promise<void> {
-    this.calls.push(`join:${sessionId}`);
-  }
-
-  async leaveSession(sessionId: string): Promise<void> {
-    this.calls.push(`leave:${sessionId}`);
-  }
-
-  async sendMessage(sessionId: string, text: string): Promise<SendOutcome> {
-    this.calls.push(`send:${sessionId}:${text}`);
-    return this.sendOutcome;
-  }
-
-  async interrupt(sessionId: string): Promise<void> {
-    this.calls.push(`interrupt:${sessionId}`);
-    if (this.interruptError !== null) throw this.interruptError;
-  }
-
-  async respondPermission(sessionId: string, requestId: string, behavior: string): Promise<void> {
-    this.calls.push(`perm:${requestId}:${behavior}`);
-  }
-
-  onMessage(handler: Listener): () => void {
-    this.listeners.add(handler);
-    return () => {
-      this.listeners.delete(handler);
-    };
-  }
-
-  async stop(): Promise<void> {
-    this.calls.push('stop');
-  }
-
-  emit(message: LiveMessage): void {
-    for (const listener of [...this.listeners]) listener(message);
-  }
-
-  count(prefix: string): number {
-    return this.calls.filter((call) => call.startsWith(prefix)).length;
-  }
-}
+import { FakeHub } from './helpers/fake-hub.ts';
 
 type Harness = {
   controller: ChatSessionController;
@@ -373,6 +319,75 @@ test('S3b: unknown игнорируется, в --verbose печатается �
   verbose.controller.flushBuffered();
   verbose.hub.emit({ type: 'unknown', originalType: 'terminal_output' });
   assert.ok(verbose.out().includes('terminal_output'));
+});
+
+function userMessage(text: string, timestamp: number | null = null): LiveMessage {
+  return {
+    type: 'user_message', sessionId: 's1', text, attachedPaths: null, senderPersonaId: null,
+    auto: false, senderOrigin: null, senderChatName: null, staffNote: null, timestamp,
+    delegationTaskId: null, senderUserId: null,
+  };
+}
+
+test('S4 c4: started рисует реплику сразу; queued-варианты ждут user_message', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  await h.controller.send('раз');
+  assert.ok(h.out().includes('Вы: раз'), 'started не показал локальную реплику');
+
+  h.hub.sendOutcome = 'queued';
+  let before = h.out().length;
+  await h.controller.send('два');
+  let after = h.out().slice(before);
+  assert.ok(!after.includes('Вы: два'), 'queued нарисовал оптимистичную реплику');
+  assert.ok(after.includes('Сообщение в очереди'));
+
+  h.hub.sendOutcome = 'queued-preempted';
+  before = h.out().length;
+  await h.controller.send('три');
+  after = h.out().slice(before);
+  assert.ok(!after.includes('Вы: три'), 'queued-preempted нарисовал оптимистичную реплику');
+  assert.ok(after.includes('идущий ход прерван'));
+
+  // Реплика появляется только доставкой из очереди и ровно один раз.
+  h.hub.emit(userMessage('два'));
+  h.hub.emit(userMessage('два'));
+  assert.equal(h.out().split('Вы: два').length - 1, 1, 'user_message напечатан повторно');
+});
+
+test('S4 c4: снимок pending_messages заменяется целиком, доставка снимает свой элемент', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  const item = (id: string, text: string): PendingMessage => ({
+    id, text, senderPersonaId: null, senderOrigin: null, enqueuedAt: '2026-01-01T00:00:00Z',
+    senderChatName: null, kind: 'user', attachedPaths: null, mode: null, waitingForDevice: false, senderUserId: null,
+  });
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [item('m1', 'первое'), item('m2', 'второе')] });
+  assert.ok(h.out().includes('Очередь сообщений: 2'));
+  // Полный снимок заменяет очередь, а не дополняет её.
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [] });
+  assert.ok(h.out().includes('Очередь сообщений пуста'));
+
+  // Доставленное из очереди печатается один раз, повтор той же доставки — нет.
+  h.hub.emit(userMessage('первое'));
+  h.hub.emit(userMessage('первое'));
+  assert.equal(h.out().split('Вы: первое').length - 1, 1);
+});
+
+test('S4 c4: неизвестный исход SendMessage — одна попытка и без автоповтора', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.sendError = new Error('Нет связи с сервером: исход неизвестен.');
+
+  await h.controller.send('проверка');
+  assert.equal(h.hub.count('send:'), 1, 'после неизвестного исхода был автоповтор SendMessage');
+  assert.ok(h.errs().includes('Нет связи'));
+  assert.ok(h.out().includes('Исход отправки неизвестен'), 'человек не предупреждён об неизвестном исходе');
 });
 
 test('S3b: pending_messages заменяет снимок, chat_deleted закрывает чат', async () => {

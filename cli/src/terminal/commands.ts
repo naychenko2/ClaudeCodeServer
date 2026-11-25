@@ -64,6 +64,28 @@ export class ContextStore {
     this.state = { ...this.state, ...patch };
     return true;
   }
+
+  /**
+   * Сверенная с сервером история открытого чата (S4). Чат сверяет контроллер, поэтому
+   * проверяется только совпадение id: снимок чужого чата выбранный контекст не меняет.
+   */
+  replaceHistory(sessionId: string, history: StoredMessage[]): void {
+    if (this.state.chat?.id !== sessionId) return;
+    this.state = { ...this.state, history };
+  }
+
+  /** Переименование на сервере меняет заголовок открытого чата. */
+  renameChat(sessionId: string, name: string): void {
+    const chat = this.state.chat;
+    if (chat === null || chat.id !== sessionId) return;
+    this.state = { ...this.state, chat: { ...chat, name } };
+  }
+
+  /** Удалённый на сервере чат перестаёт быть выбранным: /history больше не показывает его. */
+  closeChat(sessionId: string): void {
+    if (this.state.chat?.id !== sessionId) return;
+    this.state = { ...this.state, chat: null, history: [] };
+  }
 }
 
 export type CommandContext = {
@@ -112,6 +134,7 @@ export function helpLines(registry: CommandRegistry): string[] {
     'Подсказка при вводе «/»: префикс фильтрует список, Tab дописывает, Enter выполняет, Esc скрывает.',
     'Ctrl+C во время хода — Interrupt; повторно — выход. В покое: очистить ввод, затем выход.',
     'Разрешение инструмента: y — один раз, n или Enter — отклонить.',
+    'Обрыв связи: лента сверяется с историей, ход на сервере не останавливается.',
     'Выход из терминала не останавливает серверный ход.',
   ];
 }

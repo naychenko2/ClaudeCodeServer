@@ -37,10 +37,18 @@ function json(payload: unknown): Response {
   return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } });
 }
 
-/** id чата из history-ручки: /api/chats/{id}/history либо /api/projects/{p}/sessions/{id}/history. */
-function chatIdOf(url: string): string {
-  const match = /\/(?:chats|sessions)\/([^/]+)\/history$/.exec(url);
-  return match?.[1] ?? '';
+/**
+ * Ключ запроса history — id чата из DTO (тот же, что ключи histories и historyGates),
+ * найденный сегментом пути. Форма ручки (/chats/… или /projects/…/sessions/…) и кодирование
+ * id в ключ не входят: при смене пути или кодировании id гейт продолжает действовать.
+ * null — ни к одному из известных чатов запрос не относится.
+ */
+function chatKeyOf(url: string, known: readonly string[]): string | null {
+  const segments = new Set(new URL(url).pathname.split('/'));
+  for (const key of known) {
+    if (segments.has(key) || segments.has(encodeURIComponent(key))) return key;
+  }
+  return null;
 }
 
 function makeHarness(options: {
@@ -57,13 +65,25 @@ function makeHarness(options: {
   const { renderer, out, errs } = makeRenderer();
   const fetchCalls: string[] = [];
   const history = options.history ?? [];
+  // Чаты, о которых тест сказал явно (снимком или гейтом): по ним и опознаётся запрос.
+  const knownChats = [...new Set([...(options.historyGates?.keys() ?? []), ...(options.histories?.keys() ?? [])])];
   const fetchImpl: FetchImpl = async (input) => {
     const url = String(input);
     fetchCalls.push(url);
-    const gate = options.historyGates?.get(chatIdOf(url));
-    if (gate !== undefined) return await gate;
+    if (knownChats.length > 0) {
+      const key = chatKeyOf(url, knownChats);
+      if (key === null) {
+        // Неопознанный запрос — отказ с текстом причины: молчаливый обход без гейта оставил
+        // бы тест зелёным без сценария. Текст берёт сервер в ошибку ApiClient, не обёртка.
+        const reason = JSON.stringify({ error: `history-запрос не относится ни к одному из известных чатов: ${url}` });
+        return new Response(reason, { status: 500, headers: { 'content-type': 'application/json' } });
+      }
+      const gate = options.historyGates?.get(key);
+      if (gate !== undefined) return await gate;
+      return json(options.histories?.get(key) ?? history);
+    }
     if (options.historyGate !== undefined) return await options.historyGate;
-    return json(options.histories?.get(chatIdOf(url)) ?? history);
+    return json(history);
   };
   const api = new ApiClient('http://srv.test', fetchImpl);
   const turns = options.turns ?? new TurnRegistry();
@@ -284,6 +304,71 @@ test('S3b epoch: перебитый на LeaveSession open не забывает
   assert.equal(h.turns.isBusy('a1'), true, 'устаревший open забыл реестр ходов прежнего чата');
 });
 
+// Занятость хода по факту отправки (R-S3b, п.5): серверный status_changed приходит
+// позже SendMessage; в этом окне Ctrl+C не должен говорить «Ход не идёт».
+
+test('R-S3b (5): принятая отправка занимает ход сразу — Ctrl+C прерывает, а не «Ход не идёт»', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  assert.equal(h.controller.currentState, 'idle', 'открытый чат сразу занят');
+  await h.controller.send('начни');
+  assert.equal(h.controller.isBusy(), true, 'принятая отправка не сделала ход занятым');
+  assert.equal(await h.controller.interrupt(), true, 'Ctrl+C сразу после отправки не прервал ход');
+  assert.equal(h.hub.count('interrupt:'), 1, 'Interrupt после отправки не ушёл на сервер');
+  assert.ok(!h.out().includes('Ход не идёт'), 'после отправки сказано «Ход не идёт»');
+
+  // Конец хода снимает занятость: следующий Ctrl+C — снова честный покой.
+  h.hub.emit({ type: 'result', sessionId: 's1', subtype: 'success', durationMs: 1000, numTurns: 1, usage: null, totalCostUsd: null, apiErrorStatus: null, permissionDenials: null, contextTokens: null, usageModel: null, durationApiMs: null, promptCache: null, upstreamProvider: null, upstreamModel: null });
+  assert.equal(h.controller.isBusy(), false, 'после result отправка держит ход занятым');
+  assert.equal(await h.controller.interrupt(), false, 'после конца хода Ctrl+C дал Interrupt');
+  assert.equal(h.hub.count('interrupt:'), 1, 'после конца хода ушёл второй Interrupt');
+});
+
+test('R-S3b (5): queued — чат занят на сервере, и это отражено локально; отказ отправки — нет', async () => {
+  const q = makeHarness();
+  await q.controller.open(SESSION);
+  q.controller.flushBuffered();
+  q.hub.sendOutcome = 'queued';
+  await q.controller.send('в очередь');
+  assert.equal(q.controller.isBusy(), true, 'очередь возможна только при занятом чате, но локально он пуст');
+
+  // Отказ отправки: хода нет, занятость не выдумывается.
+  const f = makeHarness();
+  await f.controller.open(SESSION);
+  f.controller.flushBuffered();
+  f.hub.sendError = new Error('HubException: not_chat_author: Только автор хода');
+  await f.controller.send('нет права');
+  assert.equal(f.controller.isBusy(), false, 'непринятая отправка сделала ход занятым');
+});
+
+test('R-S3b (11): поздний отказ history у перебитого open не откатывает чат и состояние', async () => {
+  let answerA: (response: Response) => void = () => {};
+  const gateA = new Promise<Response>((resolve) => { answerA = resolve; });
+  const h = makeHarness({
+    historyGates: new Map([['a1', gateA]]),
+    histories: new Map([['b2', [{ kind: 'text', text: 'лента B' }]]]),
+  });
+
+  // A открывается первым и его GET history висит; B становится текущим выбором.
+  const openA = h.controller.open({ id: 'a1', projectId: null });
+  await tick();
+  const openedB = await h.controller.open({ id: 'b2', projectId: null });
+  assert.ok(openedB !== null);
+  assert.equal(openedB.history.length, 1, 'снимок текущего чата потерян');
+  h.controller.flushBuffered();
+
+  // Поздний отказ относится к прежнему намерению, а не к текущему выбору.
+  answerA(new Response(JSON.stringify({ error: 'нет такой истории' }), { status: 404 }));
+  await assert.rejects(openA, /нет такой истории/);
+
+  assert.equal(h.controller.session, 'b2', 'отказ перебитого open откатил текущий чат');
+  assert.equal(h.controller.currentState, 'idle', 'отказ перебитого open изменил состояние');
+  assert.equal(h.controller.isBusy(), false);
+  assert.ok(!h.errs().includes('нет такой истории'), 'отказ перебитого open напечатан как ошибка текущего');
+});
+
 test('S3b: разрешение — FIFO, replay одного requestId не даёт второго ответа', async () => {
   const h = makeHarness();
   await h.controller.open(SESSION);
@@ -309,6 +394,65 @@ test('S3b: разрешение — FIFO, replay одного requestId не д�
   // FIFO: следующий — req-2, Enter означает отказ.
   assert.equal(await h.controller.answerPermission(''), true);
   assert.deepEqual(h.hub.calls.filter((call) => call.startsWith('perm:')), ['perm:req-1:allow', 'perm:req-2:deny']);
+  assert.equal(h.controller.hasPendingPermission(), false);
+});
+
+// Ожидающие разрешения не остаются висеть, когда клиент уходит (R-S3b, п.3): и при смене
+// чата, и при выходе они отклоняются — как при EOF (repl.ts), а не снимаются молча.
+
+test('R-S3b (3): смена чата отклоняет ожидающие разрешения прежнего, а не снимает их молча', async () => {
+  const h = makeHarness();
+  await h.controller.open({ id: 's1', projectId: null });
+  h.controller.flushBuffered();
+  h.hub.emit({ type: 'permission_request', sessionId: 's1', requestId: 'req-1', toolName: 'Bash', toolInput: {} });
+  h.hub.emit({ type: 'permission_request', sessionId: 's1', requestId: 'req-2', toolName: 'Write', toolInput: {} });
+  assert.equal(h.controller.hasPendingPermission(), true);
+
+  await h.controller.open({ id: 's2', projectId: null });
+  h.controller.flushBuffered();
+
+  assert.equal(h.controller.hasPendingPermission(), false, 'ожидающие разрешения остались в очереди');
+  assert.deepEqual(
+    h.hub.calls.filter((call) => call.startsWith('perm:')),
+    ['perm:req-1:deny', 'perm:req-2:deny'],
+    'ушедший клиент оставил запросы прежнего чата открытыми',
+  );
+});
+
+test('R-S3b (3): повторное открытие того же чата живые запросы не отклоняет', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit({ type: 'permission_request', sessionId: 's1', requestId: 'req-5', toolName: 'Bash', toolInput: {} });
+
+  // Это не смена чата: ход остаётся открытым, и его ожидающий интерактив остаётся.
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  assert.equal(h.hub.count('perm:'), 0, 'повторное открытие того же чата отклонила живой запрос');
+  assert.equal(h.controller.hasPendingPermission(), true, 'запрос снят локально без ответа');
+  const dialogsBefore = h.out().split('? Разрешение').length;
+  h.hub.emit({ type: 'permission_request', sessionId: 's1', requestId: 'req-5', toolName: 'Bash', toolInput: {} });
+  assert.equal(h.out().split('? Разрешение').length, dialogsBefore, 'replay того же requestId дал второй диалог');
+});
+
+test('R-S3b (3): выход отклоняет ожидающие разрешения, пока соединение ещё живо', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit({ type: 'permission_request', sessionId: 's1', requestId: 'req-7', toolName: 'Bash', toolInput: {} });
+
+  await h.controller.close();
+
+  assert.deepEqual(
+    h.hub.calls.filter((call) => call.startsWith('perm:')),
+    ['perm:req-7:deny'],
+    'выход оставил запрос на сервере до его таймаута',
+  );
+  assert.ok(
+    h.hub.calls.indexOf('perm:req-7:deny') < h.hub.calls.indexOf('stop'),
+    'deny ушёл после stop: до закрытого соединения он уже не дойдёт',
+  );
   assert.equal(h.controller.hasPendingPermission(), false);
 });
 

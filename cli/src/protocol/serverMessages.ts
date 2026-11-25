@@ -204,11 +204,42 @@ export type PlanReviewLiveMessage = {
   plan: string;
 };
 
+// Кнопка карточки остановки: id — wire-токен решения (порядок задаёт бэкенд,
+// TeamEscalationActions.For), label — подпись для человека. Свой текст CLI не придумывает.
+export type TeamEscalationAction = { id: string; label: string };
+
+// Под-задача плана — единица раздачи (по ней S3b показывает состав и правит исполнителя).
+export type TeamImplementSubtask = {
+  id: string;
+  title: string;
+  goal: string;
+  executorPersonaId: string | null;
+  executorRationale: string;
+  files: string[];
+  wave: number;
+  doneCriteria: string;
+};
+
+// Структурный план командной реализации (TeamImplementPlan на бэке). Разбирается то, чем
+// карточка говорит «что делаем и в каком порядке»; вычисляемые на бэке waveCount/
+// executorCount и решение человека (approved — уже в самом событии) здесь не дублируются.
+export type TeamImplementPlan = {
+  id: string;
+  request: string;
+  summary: string;
+  version: number;
+  assumptions: string[];
+  changes: string[];
+  intent: string;
+  planFilePath: string | null;
+  subtasks: TeamImplementSubtask[];
+};
+
 export type TeamPlanLiveMessage = {
   type: 'team_plan';
   sessionId: string;
   planId: string;
-  plan: unknown;
+  plan: TeamImplementPlan;
   resolved: boolean;
   approved: boolean | null;
   supersededBy: number | null;
@@ -221,7 +252,7 @@ export type TeamEscalationLiveMessage = {
   kind: string;
   title: string;
   details: string;
-  actions: unknown[];
+  actions: TeamEscalationAction[];
   taskId: string | null;
   wave: number;
   resolved: boolean;
@@ -397,6 +428,46 @@ function turnWorktree(value: unknown): TurnWorktreeInfo | null {
   return { path: f.str('path'), name: f.str('name') };
 }
 
+function escalationAction(value: unknown): TeamEscalationAction {
+  if (!isRecord(value)) throw new MalformedPayload('team_escalation.actions');
+  const f = new Fields(value);
+  return { id: f.str('id'), label: f.str('label') };
+}
+
+function planSubtask(value: unknown): TeamImplementSubtask {
+  if (!isRecord(value)) throw new MalformedPayload('team_plan.plan.subtasks');
+  const f = new Fields(value);
+  return {
+    id: f.str('id'),
+    title: f.optStr('title') ?? '',
+    goal: f.optStr('goal') ?? '',
+    executorPersonaId: f.optStr('executorPersonaId'),
+    executorRationale: f.optStr('executorRationale') ?? '',
+    files: f.optStringArray('files') ?? [],
+    wave: f.optNum('wave') ?? 1,
+    doneCriteria: f.optStr('doneCriteria') ?? '',
+  };
+}
+
+// Состав плана читается по умолчаниюм самого TeamImplementPlan (пустые строки и списки
+// вместо null): отсутствующее поле — не поломка карточки, а старая или пустая версия.
+// Обязательны только id плана и форма под-задачи: без id не на что отвечать.
+function implementPlan(value: unknown): TeamImplementPlan {
+  if (!isRecord(value)) throw new MalformedPayload('team_plan.plan');
+  const f = new Fields(value);
+  return {
+    id: f.str('id'),
+    request: f.optStr('request') ?? '',
+    summary: f.optStr('summary') ?? '',
+    version: f.optNum('version') ?? 1,
+    assumptions: f.optStringArray('assumptions') ?? [],
+    changes: f.optStringArray('changes') ?? [],
+    intent: f.optStr('intent') ?? '',
+    planFilePath: f.optStr('planFilePath'),
+    subtasks: (f.optArray('subtasks') ?? []).map(planSubtask),
+  };
+}
+
 // Разбор одного кадра события `message`. Никогда не бросает: незнакомый тип и кривой
 // payload одинаково безопасны — UnknownLiveMessage без содержимого.
 export function parseLiveMessage(raw: unknown): LiveMessage {
@@ -404,6 +475,12 @@ export function parseLiveMessage(raw: unknown): LiveMessage {
     return { type: 'unknown', originalType: '' };
   }
   const type = raw.type;
+  // SessionId — общее поле базового ServerMessage, и сервер отдаёт его всегда; у событий
+  // конкретного чата оно заполнено (SessionStore.cs:925-964, SessionHub.cs:182-201), у
+  // групповых рассылок (project_/user_-группы) — пустая строка по контракту
+  // (ServerMessage.cs:9, комментарий к нему же: «у копий для project/user-групп SessionId
+  // пуст»). Поэтому '' здесь — не потеря контекста чата, а отметка «это не про чат»:
+  // читатель обязан сравнивать его со своим id, а не считать '' своим.
   const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId : '';
   const f = new Fields(raw);
 
@@ -563,7 +640,7 @@ export function parseLiveMessage(raw: unknown): LiveMessage {
           type,
           sessionId,
           planId: f.str('planId'),
-          plan: f.any('plan'),
+          plan: implementPlan(f.any('plan')),
           resolved: f.bool('resolved'),
           approved: f.optBool('approved'),
           supersededBy: f.optNum('supersededBy'),
@@ -576,7 +653,7 @@ export function parseLiveMessage(raw: unknown): LiveMessage {
           kind: f.str('kind'),
           title: f.str('title'),
           details: f.str('details'),
-          actions: f.array('actions'),
+          actions: f.array('actions').map(escalationAction),
           taskId: f.optStr('taskId'),
           wave: f.num('wave'),
           resolved: f.bool('resolved'),

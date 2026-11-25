@@ -594,7 +594,13 @@ export function parseStoredHistory(raw: unknown): StoredMessage[] {
 /**
  * Ответ history-ручки без параметров пагинации — полный плоский массив
  * (SessionsController.GetHistory:345-347, ChatsController.GetHistory:778).
- * Ответ с after/before/limit — объект-страница; CLI его не запрашивает (§4.4: полный снимок).
+ * Ответ с after/before/limit — объект-страница { reset, messages, anchorIndex, anchorFp }
+ * (ChatsController.GetHistory:780-788, ChatHistoryTail), а не массив. CLI её не запрашивает
+ * (§4.4: полный снимок — api/client.ts:83-104 без параметров пагинации), поэтому разбора
+ * конверта здесь нет. Если страница всё же придёт — это явная ошибка, а не молчаливая
+ * потеря записей: ApiClient.readHistory (api/client.ts:128-131) отказывает «не списком»,
+ * parseStoredHistory — ProtocolError «не массив». Разбор конверта заведётся вместе с
+ * выборкой истории, а не заранее.
  */
 export function isStoredMessageArray(payload: unknown): payload is StoredMessage[] {
   return Array.isArray(payload);

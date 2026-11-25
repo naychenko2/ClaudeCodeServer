@@ -6,10 +6,18 @@
 // `attachedPaths=[]`, `mode=null`, `auto=false`; разрешение — только `allow`/`deny`
 // (постоянное разрешение на инструмент в MVP отсутствует).
 //
-// Соединение живёт в трёх состояниях: нет объекта, идёт start, идёт stop. Одновременные
+// Порядок операций держат три guard'а: нет объекта, идёт start, идёт stop. Одновременные
 // connect делят один startPromise; stop и следующий start сериализуются очередью
 // (#serial), поэтому новый start не может начаться раньше завершения stop. Ошибки
 // start/stop/invoke возвращаются ожидающему, внутренние цепочки всегда «погашены».
+//
+// Поднять соединение идемпотентно, и автоподъём — норма этого транспорта: после явного
+// stop() следующая команда (#invokeHub → connect) сама поднимает новое соединение.
+// Отдельного состояния «закрыто пользователем» здесь нет: различие «выход» / «обрыв»
+// ведёт вызывающий (ChatSessionController: выход закрыт для своего чата, обрыв связи —
+// для восстановления лентой). Явный stop() снимает обещание прежнего start: connect(),
+// запрошенный после него, тем промисом воспользоваться не может — иначе «поднято»
+// вернулось бы соединению, которое вот-вот опущено.
 //
 // Каждое соединение получает номер эпохи. События, пришедшие от отброшенного соединения
 // (после stop или пересоздания), до подписчиков не доходят: старый epoch не перетекает
@@ -85,12 +93,24 @@ const defaultConnectionFactory: ConnectionFactory = (url, options) =>
 
 const ACCESS_TOKEN_IN_URL = /access_token=[^&\s"'#]+/gi;
 const JWT_SHAPE = /eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g;
+// Пароль в транспорт не входит (логин — REST), но правило «секретов нет в выводе» одно на
+// весь CLI: форма `password: …` / `password=…` чистится здесь же, а не только в redactor
+// контрактного smoke. Скрывается только значение — форма текста ошибки остаётся читаемой.
+const PASSWORD_VALUE = /(password["']?\s*[:=]\s*["']?)[^,\s"'&}]+/gi;
+
+/** Секреты транспорта наружу: access_token в URL, JWT-подобные строки, значения `password`. */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(ACCESS_TOKEN_IN_URL, 'access_token=***')
+    .replace(JWT_SHAPE, '***')
+    .replace(PASSWORD_VALUE, '$1***');
+}
 
 // Ошибка транспорта наружу — с вычищенным текстом и без вложенной причины: сырой объект
 // может нести URL с access_token в message/stack.
 function safeError(error: unknown): Error {
   const raw = error instanceof Error ? error.message : String(error);
-  const message = raw.replace(ACCESS_TOKEN_IN_URL, 'access_token=***').replace(JWT_SHAPE, '***');
+  const message = redactSecrets(raw);
   const safe = new Error(message);
   safe.name = 'HubTransportError';
   return safe;
@@ -141,6 +161,9 @@ export class SessionHubClient {
    */
   stop(): Promise<void> {
     if (this.#stopPromise) return this.#stopPromise;
+    // Запрос stop снимает обещание ещё идущего start: он закончится и будет опущен
+    // следом, поэтому не может считаться ответом на connect() после этого stop.
+    this.#startPromise = null;
     const run = this.#serial(() => this.#stopOnce());
     this.#stopPromise = run;
     const clear = (): void => {
@@ -215,10 +238,15 @@ export class SessionHubClient {
     };
   }
 
+  /**
+   * Команда хаба: при отсутствии связи она сначала поднимает её (автоподъём — норма,
+   * см. начало файла), поэтому «соединения нет» здесь возможно только в одной гонке:
+   * чужой stop завершился между разрешением connect() и этим продолжением.
+   */
   async #invokeHub<T = void>(method: string, ...args: unknown[]): Promise<T> {
     await this.connect();
     const conn = this.#connection;
-    if (!conn) throw new Error('Соединение закрыто до вызова хаба.');
+    if (!conn) throw new Error('Соединение опустилось сразу после подъёма: команда не отправлена.');
     try {
       return await conn.invoke<T>(method, ...args);
     } catch (err) {

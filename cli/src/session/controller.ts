@@ -28,8 +28,16 @@
 //
 // Разрешения — очередь PermissionQueue (FIFO, dedup по requestId). Ответы переживают
 // reconnect: снимок истории меняет ключи истории, но не состав отвеченных запросов, а
-// replay уже решённого запроса не даёт второго RespondPermission. Interrupt — один на
-// серверный ход: маркер живёт в общем TurnRegistry, а не в экземпляре контроллера.
+// replay уже решённого запроса не даёт второго RespondPermission. При смене чата и при
+// выходе ожидающие запросы отклоняются (denyAll), а не снимаются молча: сервер не должен
+// ждать ответа клиента, который ушёл. Interrupt — один на серверный ход: маркер живёт в
+// общем TurnRegistry, а не в экземпляре контроллера.
+//
+// Занятость хода: `acceptedSend` — принятая сервером отправка (любой исход SendMessage:
+// «started» начал ход, «queued» возможен только пока чат занят). Она занимает ход сразу,
+// не дожидаясь серверного status_changed: Ctrl+C сразу после отправки должен прерывать,
+// а не сообщать «Ход не идёт». Снимается она вместе с концом хода (result/exited) и при
+// смене чата/выходе; обрыв связи её не снимает — ход на сервере продолжается.
 
 import type { ApiClient } from '../api/client.ts';
 import type { SessionDto } from '../api/types.ts';
@@ -303,6 +311,8 @@ export class ChatSessionController implements LiveSession {
   private verifyAfterTurn = false;
 
   private state: TurnState = 'idle';
+  /** Отправка принята сервером: ход занят, пока не закончился (см. преамбулу). */
+  private acceptedSend = false;
   private closed = false;
   private unsubscribes: Array<() => void> = [];
 
@@ -334,8 +344,9 @@ export class ChatSessionController implements LiveSession {
     return this.state;
   }
 
+  /** Занятый ход: серверный статус или принятая сервером отправка (см. `acceptedSend`). */
   isBusy(): boolean {
-    return BUSY_STATES.has(this.state);
+    return BUSY_STATES.has(this.state) || this.acceptedSend;
   }
 
   hasPendingPermission(): boolean {
@@ -371,7 +382,7 @@ export class ChatSessionController implements LiveSession {
     this.warnedMissFor = -1;
     this.verifyAfterTurn = false;
     this.state = 'idle';
-    this.permissions.clear();
+    this.acceptedSend = false;
 
     try {
       await this.hub.joinSession(session.id);
@@ -379,6 +390,11 @@ export class ChatSessionController implements LiveSession {
       if (previous !== null && previous !== session.id) {
         // Выходим из прежнего чата ПОСЛЕ удачного входа в новый: отказ JoinSession не
         // оставляет нас без ленты старого чата. События обоих фильтруются по sessionId.
+        // Здесь же и смена: ожидающие разрешения прежнего чата отклоняются, а не снимаются
+        // молча — ушедший клиент не должен держать серверный запрос до его таймаута.
+        // Повторное открытие того же чата их не трогает: они относятся к оставшемуся
+        // открытым хода, а не к ушедшему клиенту.
+        await this.permissions.denyAll();
         try {
           await this.hub.leaveSession(previous);
         } catch {
@@ -437,6 +453,12 @@ export class ChatSessionController implements LiveSession {
       );
       return;
     }
+    // Сервер принял сообщение: ход занят сразу, не дожидаясь status_changed — Ctrl+C
+    // сразу после отправки должен прерывать ход, а не сообщать «Ход не идёт».
+    // Тот же факт входит и в общий реестр: без него первый Ctrl+C в этом окне получил бы
+    // «Interrupt уже отправлен за этот ход», хотя за этот ход ещё ничего не уходило.
+    this.acceptedSend = true;
+    this.turns.enter(sessionId);
     if (outcome === 'started') {
       // Отправитель своей реплики с сервера не получает (senderConnectionId) — печатаем сами.
       this.renderer.print(`Вы: ${trimmed}`);
@@ -499,7 +521,10 @@ export class ChatSessionController implements LiveSession {
     this.pendingItems = [];
     this.pendingSnapshotEpoch = 0;
     this.state = 'idle';
-    this.permissions.clear();
+    this.acceptedSend = false;
+    // Тот же смысл, что при смене чата: ожидающие запросы отклоняются, пока соединение
+    // ещё живо, — иначе сервер держит их до своего таймаута.
+    await this.permissions.denyAll();
     for (const unsubscribe of this.unsubscribes.splice(0)) unsubscribe();
     try {
       if (sessionId !== null) await this.hub.leaveSession(sessionId);
@@ -834,6 +859,7 @@ export class ChatSessionController implements LiveSession {
         this.pendingItems = [];
         this.pendingSnapshotEpoch = 0;
         this.seenUsers.clear();
+        this.acceptedSend = false;
         this.state = 'idle';
         this.events.chatClosed?.(message.sessionId);
         this.renderer.print('Чат удалён.', 'muted');
@@ -909,6 +935,9 @@ export class ChatSessionController implements LiveSession {
         );
         break;
       default:
+        // Неизвестный статус: о ходе ничего не утверждаем — и снятая отправка не должна
+        // держать занятость, которой больше нет.
+        this.acceptedSend = false;
         this.state = 'idle';
         this.renderer.status(`Статус: ${status}`, 'muted');
         break;
@@ -918,6 +947,7 @@ export class ChatSessionController implements LiveSession {
   private finishTurn(): void {
     const sessionId = this.sessionId;
     if (sessionId !== null) this.turns.leave(sessionId);
+    this.acceptedSend = false;
     this.state = 'idle';
   }
 

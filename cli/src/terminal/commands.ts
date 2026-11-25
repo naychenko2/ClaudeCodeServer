@@ -14,10 +14,7 @@
 
 import { ApiClient } from '../api/client.ts';
 import type { PersonaDto, ProjectDto, SessionDto } from '../api/types.ts';
-import type {
-  StoredErrorMessage, StoredMessageDto, StoredResultMessage, StoredSessionStartedMessage,
-  StoredTextMessage, StoredToolUseMessage, StoredUserMessage,
-} from '../protocol/storedMessages.ts';
+import type { StoredMessage } from '../protocol/storedMessages.ts';
 import { TerminalRenderer } from './renderer.ts';
 
 /** Личное пространство в списках и статусе: чаты без проекта (§4.3). */
@@ -35,7 +32,7 @@ export type ContextState = {
   projectName: string;
   chat: SessionDto | null;
   /** Полный снимок истории открытого чата; /history показывает его локально (§4.4). */
-  history: StoredMessageDto[];
+  history: StoredMessage[];
 };
 
 /**
@@ -144,7 +141,7 @@ function shortTime(iso: string | undefined): string {
 }
 
 /** История открытого чата — по projectId самого чата, а не по текущему контексту. */
-async function readHistoryOf(api: ApiClient, token: string, session: SessionDto): Promise<StoredMessageDto[]> {
+async function readHistoryOf(api: ApiClient, token: string, session: SessionDto): Promise<StoredMessage[]> {
   return session.projectId
     ? await api.projectSessionHistory(token, session.projectId, session.id)
     : await api.chatHistory(token, session.id);
@@ -156,7 +153,7 @@ function chatLabel(session: SessionDto): string {
 }
 
 /** Печать открытого чата и его снимка; история пустая — empty-state, а не молчание. */
-function printOpened(c: CommandContext, session: SessionDto, history: StoredMessageDto[]): void {
+function printOpened(c: CommandContext, session: SessionDto, history: StoredMessage[]): void {
   const { ctx, renderer } = c;
   renderer.print(`── ${ctx.current.projectName} / ${chatLabel(session)}`, 'muted');
   if (history.length === 0) {
@@ -167,37 +164,35 @@ function printOpened(c: CommandContext, session: SessionDto, history: StoredMess
   printHistory(c, history, OPEN_HISTORY_COUNT);
 }
 
-function printHistory(c: CommandContext, history: StoredMessageDto[], count: number): void {
+function printHistory(c: CommandContext, history: StoredMessage[], count: number): void {
   const { renderer } = c;
   const shown = history.slice(Math.max(0, history.length - count));
   renderer.print(`История: последние ${shown.length} из ${history.length}.`, 'muted');
   for (const item of shown) {
-    // Narrowing по kind здесь не работает: UnknownStoredMessage покрывает любой kind,
-    // поэтому известная форма берётся явным приведением после case.
+    // История приходит из REST без разбора (S2), поэтому поля читаются с запасным
+    // значением: форма записи проверена только типом, но не рантаймом.
     switch (item.kind) {
       case 'user_message':
-        renderer.print(`Вы: ${(item as StoredUserMessage).text ?? ''}`);
+        renderer.print(`Вы: ${item.text ?? ''}`);
         break;
       case 'text':
-        renderer.print(`Ответ: ${(item as StoredTextMessage).text ?? ''}`);
+        renderer.print(`Ответ: ${item.text ?? ''}`);
         break;
       case 'tool_use':
-        renderer.print(`· инструмент: ${(item as StoredToolUseMessage).name ?? '—'}`);
+        renderer.print(`· инструмент: ${item.name ?? '—'}`);
         break;
       case 'result':
-        renderer.print(`· итог: ${(item as StoredResultMessage).subtype ?? '—'}`);
+        renderer.print(`· итог: ${item.subtype ?? '—'}`);
         break;
       case 'error':
-        renderer.error(`Ошибка хода: ${(item as StoredErrorMessage).text ?? ''}`);
+        renderer.error(`Ошибка хода: ${item.text ?? ''}`);
         break;
       case 'interrupted':
         renderer.print('· ход остановлен пользователем');
         break;
-      case 'session_started': {
-        const m = item as StoredSessionStartedMessage;
-        renderer.print(`· ход: ${m.model ?? '—'} · ${m.mode ?? '—'}`, 'muted');
+      case 'session_started':
+        renderer.print(`· ход: ${item.model ?? '—'} · ${item.mode ?? '—'}`, 'muted');
         break;
-      }
       case 'thinking':
         renderer.print('· размышление (свёрнуто)', 'muted');
         break;

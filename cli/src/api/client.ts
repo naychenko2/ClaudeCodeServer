@@ -7,7 +7,7 @@
 // model/agentName/effort: их значения выбирает сервер. После неизвестного исхода POST не
 // повторяется: idempotency key у этих ручек нет (автоповтор дал бы второй чат).
 
-import type { StoredMessageDto } from '../protocol/storedMessages.ts';
+import type { StoredMessage } from '../protocol/storedMessages.ts';
 import type { LoginResponse, MeResponse, PersonaDto, ProjectDto, SessionDto } from './types.ts';
 
 export class ApiError extends Error {
@@ -80,7 +80,7 @@ export class ApiClient {
   }
 
   /** GET /api/projects/{id}/sessions/{sid}/history — полный снимок истории проектного чата. */
-  async projectSessionHistory(token: string, projectId: string, sessionId: string): Promise<StoredMessageDto[]> {
+  async projectSessionHistory(token: string, projectId: string, sessionId: string): Promise<StoredMessage[]> {
     return await this.readHistory('GET', `/projects/${enc(projectId)}/sessions/${enc(sessionId)}/history`, token);
   }
 
@@ -100,7 +100,7 @@ export class ApiClient {
   }
 
   /** GET /api/chats/{id}/history — полный снимок истории чата вне проекта. */
-  async chatHistory(token: string, id: string): Promise<StoredMessageDto[]> {
+  async chatHistory(token: string, id: string): Promise<StoredMessage[]> {
     return await this.readHistory('GET', `/chats/${enc(id)}/history`, token);
   }
 
@@ -123,13 +123,13 @@ export class ApiClient {
   }
 
   /** История: без параметров пагинации сервер отдаёт полный плоский массив. */
-  private async readHistory(method: 'GET', path: string, token: string): Promise<StoredMessageDto[]> {
+  private async readHistory(method: 'GET', path: string, token: string): Promise<StoredMessage[]> {
     const payload = await this.request<unknown>(method, path, undefined, token);
     if (!Array.isArray(payload)) {
       // Не плоский массив — сервер ответил страницу или что-то иное: полный снимок не читается.
       throw new ApiError(0, 'Сервер вернул историю не списком записей.');
     }
-    return payload as StoredMessageDto[];
+    return payload as StoredMessage[];
   }
 
   private async request<T>(method: string, path: string, body?: unknown, token?: string): Promise<T> {

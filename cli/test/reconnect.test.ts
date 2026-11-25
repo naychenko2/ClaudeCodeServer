@@ -283,6 +283,79 @@ test('S4 c3: replay после reconnect восстанавливает диал
   assert.ok(h.out().includes('ответ дан в другом клиенте'));
 });
 
+test('R-S4 (434b495c): после реконнекта снимок очереди — по серверу, потерянные реплики исчезают', async () => {
+  // Живой сценарий: две реплики в очереди → обрыв (перезапуск стенда) → сервер очередь потерял.
+  // JoinSession при сверке шлёт пустой снимок (SessionHub.cs:200); он обязан заменить старый.
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let historyCalls = 0;
+  const h = makeHarness(async (input) => {
+    if (!isHistoryRequest(input)) return json([]);
+    historyCalls += 1;
+    if (historyCalls === 2) {
+      // Сервер во время JoinSession сверки: статус после рестарта + пустой снимок очереди.
+      h.hub.emit(status('s1', 'orphaned'));
+      h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [] });
+      await gate;
+    }
+    return json([]);
+  });
+
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  const item = (id: string, text: string) => ({
+    id, text, senderPersonaId: null, senderOrigin: null, enqueuedAt: '2026-01-01T00:00:00Z',
+    senderChatName: null, kind: 'user', attachedPaths: null, mode: null, waitingForDevice: false, senderUserId: null,
+  });
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [item('m1', 'первое'), item('m2', 'второе')] });
+  assert.ok(h.out().includes('Очередь сообщений: 2.'));
+
+  h.hub.emitReconnecting();
+  h.hub.emitReconnected();
+  await settle(3);
+  release();
+  await settle();
+
+  const text = h.out();
+  assert.ok(text.includes('Лента сверена с историей'), 'сверка не завершилась');
+  const afterResync = text.slice(text.indexOf('Связь восстановлена'));
+  assert.ok(afterResync.includes('Очередь сообщений пуста.'), 'пустой снимок очереди не показан');
+  assert.ok(!afterResync.includes('Очередь сообщений: 2.'), 'устаревший снимок очереди остался в виде');
+});
+
+test('R-S4 (434b495c): сверка без снимка очереди — старый снимок не остаётся призраком', async () => {
+  // Тот же живой сценарий, но снимок очереди до клиента не дошёл (обрыв/старый сервер):
+  // после заведённой сверки подтверждённого снимка нет — показываем реальное известное
+  // состояние: пусто. Потерянные реплики честно исчезают из вида.
+  let historyCalls = 0;
+  const h = makeHarness(async (input) => {
+    if (isHistoryRequest(input)) historyCalls += 1;
+    return json([]);
+  });
+
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  const item = (id: string, text: string) => ({
+    id, text, senderPersonaId: null, senderOrigin: null, enqueuedAt: '2026-01-01T00:00:00Z',
+    senderChatName: null, kind: 'user', attachedPaths: null, mode: null, waitingForDevice: false, senderUserId: null,
+  });
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [item('m1', 'первое'), item('m2', 'второе')] });
+  assert.ok(h.out().includes('Очередь сообщений: 2.'));
+
+  h.hub.emitReconnecting();
+  h.hub.emitReconnected();
+  await settle();
+
+  assert.equal(historyCalls, 2);
+  const text = h.out();
+  const afterResync = text.slice(text.indexOf('Связь восстановлена'));
+  assert.ok(afterResync.includes('Лента сверена с историей'));
+  assert.ok(afterResync.includes('Очередь сообщений пуста.'), 'несогласованный снимок не снят честно');
+  assert.ok(!afterResync.includes('Очередь сообщений: 2.'), 'устаревший снимок остался в виде');
+});
+
 test('S4 c5: выход — LeaveSession и stop при живом соединении, 0 Interrupt', async () => {
   const h = makeHarness(async () => json([]));
 

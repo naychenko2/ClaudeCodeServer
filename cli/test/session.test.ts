@@ -122,8 +122,10 @@ test('S3b: статусы занимают ход и возвращают в idl
   assert.equal(h.controller.isBusy(), true);
   h.hub.emit(status('s1', 'waiting'));
   assert.equal(h.controller.isBusy(), true);
+  // starting — дефолт новорождённого чата, не фаза хода: живого хода на проводе он
+  // не описывает (переходы сервера — только Working/Active/…), поэтому не занимает.
   h.hub.emit(status('s1', 'starting'));
-  assert.equal(h.controller.isBusy(), true);
+  assert.equal(h.controller.isBusy(), false, 'starting считается занятым ходом');
 
   h.hub.emit(status('s1', 'active'));
   assert.equal(h.controller.isBusy(), false);
@@ -138,6 +140,32 @@ test('S3b: статусы занимают ход и возвращают в idl
   assert.equal(h.controller.isBusy(), false);
   assert.ok(h.out().includes('orphaned'));
   assert.equal(h.hub.count('send:'), before, 'orphaned вызвал авто-перезапуск хода');
+});
+
+test('R-S4 (49453b08): снимок starting при открытии — покой, а не «Запускаю ход…»', async () => {
+  // Живой сценарий: /new или открытие чата без хода. JoinSession присылает снимок текущего
+  // статуса (SessionHub.cs:174), а статус новорождённого чата — Starting (Session.cs:419).
+  let release: (response: Response) => void = () => {};
+  const gate = new Promise<Response>((resolve) => { release = resolve; });
+  const h = makeHarness({ historyGate: gate });
+
+  const opening = h.controller.open(SESSION);
+  await tick();
+  // Снимок JoinSession приходит во время открытия (до history) — как на живом стенде.
+  h.hub.emit(status('s1', 'starting'));
+  release(json([]));
+  const opened = await opening;
+  assert.ok(opened !== null);
+  h.controller.flushBuffered();
+
+  const text = h.out();
+  assert.ok(!text.includes('Запускаю ход'), 'покой описан как идущий ход');
+  assert.ok(text.includes('Готов к вводу.'), 'нет нейтральной строки состояния');
+  assert.equal(h.controller.isBusy(), false, 'starting сделал сессию занятой');
+  // Ctrl+C в покое (путь REPL читает isBusy/interrupt): не Interrupt.
+  assert.equal(await h.controller.interrupt(), false, 'Interrupt ушёл в покое');
+  assert.ok(h.out().includes('Ход не идёт'), 'Ctrl+C в покое не сказал, что прерывать нечего');
+  assert.equal(h.hub.count('interrupt:'), 0, 'покой отправил Interrupt на сервер');
 });
 
 test('S3b: text_delta печатается до result, tool-события — строкой статуса без ввода', async () => {

@@ -8,10 +8,15 @@ using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.ChildMode;
 using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Knowledge;
+using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Tests.Helpers;
+using ClaudeHomeServer.WebDav;
 using FluentAssertions;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Moq;
 
 namespace ClaudeHomeServer.Tests.Controllers;
@@ -45,6 +50,10 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         // менее доступным, чем его тип (CS0052)
         internal readonly ThrowingBroadcaster BroadcasterStub = new();
 
+        // Г33: хук на границе фиксации детского профиля (HookedUserStore). Взводит и отпускает
+        // только тест гонки отзыва; невзведённый — запись не задерживает.
+        internal readonly FixationHold Fixation = new();
+
         // Знания (К1b): настоящий KnowledgeService с подменённым HTTP — тот же приём, что
         // SessionCoreTestHost.cs:136 и KnowledgeServiceNamespaceTests: проверка привязки идёт по
         // настоящему ListDatasetsAsync (обход пагинации, срезание префикса неймспейса), список
@@ -55,9 +64,33 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         // «Dify не настроен», достаточно погасить ApiUrl — тот же состояние инстанса без Dify.
         internal readonly DifyOptions Dify = new() { ApiUrl = "http://dify.test/v1", ApiKey = "test-key" };
 
+        // Обёртка политики — стаб на фикстуре (тот же приём, что BroadcasterStub/DifyStub) и
+        // невзведённая по умолчанию: политика зовётся на каждом аутентифицированном запросе
+        // (ChildModeGateMiddleware.cs:46), поэтому любое своё чтение стора в обёртке сдвигало бы
+        // переплетение тестов гонки PUT — их она обязана не трогать вовсе.
+        internal readonly SnapshotRacePolicy PolicyStub = new();
+
         public Hosts() => ExtraServices = services =>
         {
             services.AddSingleton<ISessionBroadcaster>(BroadcasterStub);
+            // Г33: единственный экземпляр стора — наследник с хуком «дошёл до границы
+            // фиксации». Регистрация идёт после боевой (CoreRegistration) и перетирает её;
+            // тот же объект получают адаптер IUserStore, политика и контроллер — второго
+            // стора с другим файлом не появляется. Невзведённый хук — поведение базового.
+            services.AddSingleton<UserStore>(sp => new HookedUserStore(Fixation,
+                sp.GetRequiredService<IConfiguration>(),
+                sp.GetRequiredService<IHostEnvironment>(),
+                sp.GetRequiredService<ILogger<UserStore>>(),
+                sp.GetService<LlmProviderRegistry>(),
+                sp.GetService<NtlmUserFile>()));
+            // Хвосты Г26, тест «правка между чтениями»: боевая политика обёрнута; своего
+            // ребёнка тест взводит сам (PolicyStub.Arm), невзведённая обёртка — делегация.
+            services.AddSingleton<IChildModePolicy>(sp =>
+            {
+                PolicyStub.Inner = new ChildModePolicy(sp.GetRequiredService<IUserStore>());
+                PolicyStub.Users = sp.GetRequiredService<UserStore>();
+                return PolicyStub;
+            });
             services.AddSingleton(sp =>
             {
                 var http = new Mock<IHttpClientFactory>();
@@ -67,6 +100,102 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
                     sp.GetRequiredService<WorkspaceKnowledgeStore>());
             });
         };
+    }
+
+    /// <summary>Обёртка боевой политики для теста одного снимка (хвосты Г26): пока взведена
+    /// (Arm), первое чтение этого id сначала пишет в стор нечитаемый профиль — правка взрослого
+    /// посреди запроса, ровно та, что в прежнем порядке двух чтений ручки попала бы между
+    /// ними, — и отдаёт снимок уже по ней; дальше — как есть. Невзведённая и для всех прочих id
+    /// — точная делегация: своих чтений стора обёртка не делает, чужие сценарии не трогает.</summary>
+    internal sealed class SnapshotRacePolicy : IChildModePolicy
+    {
+        // Боевая проводка — из DI при регистрации (стаб создан раньше контейнера).
+        internal IChildModePolicy Inner = null!;
+        internal UserStore Users = null!;
+        private string? _armed;
+        private bool _written;
+
+        /// <summary>Взвести ребёнка сцены: следующее чтение этого id сначала гасит его профиль
+        /// в сторе. Пустая строка — снять взвод: обёртка не должна переходить на чужие тесты.</summary>
+        internal void Arm(string ownerId)
+        {
+            _armed = ownerId.Length == 0 ? null : ownerId;
+            _written = false;
+        }
+
+        public ChildPolicySnapshot? For(string ownerId)
+        {
+            if (ownerId != _armed) return Inner.For(ownerId);
+            if (!_written)
+            {
+                _written = true;
+                Users.GetById(ownerId)!.ChildMode!.Model = "";
+            }
+            return Inner.For(ownerId);
+        }
+    }
+
+    /// <summary>
+    /// Барьер на ГРАНИЦЕ ФИКСАЦИИ детского профиля (Г33): запрос уже прочитал свой снимок
+    /// (users.GetById в контроллере), но в стор ещё не писал. Тест держит здесь правку, пока
+    /// параллельный отзыв фиксируется первым, — порядок задаёт тест, а не планировщик.
+    /// Отзывные записи (revokeRouteRisk=true) не держатся никогда: отзыв обязан пройти первым.
+    /// Держится только первое попадание: у отзыва и правки свои вызовы.
+    /// </summary>
+    internal sealed class FixationHold
+    {
+        private TaskCompletionSource<bool>? _arrived;
+        private TaskCompletionSource<bool>? _open;
+        private int _remaining;
+
+        internal Task? Arrived => _arrived?.Task;
+
+        internal void Arm()
+        {
+            _arrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _open = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref _remaining, 1);
+        }
+
+        internal void Open() => Volatile.Read(ref _open)?.TrySetResult(true);
+
+        internal void Clear()
+        {
+            _arrived = null;
+            _open = null;
+        }
+
+        internal void WaitIfArmed(bool revokeRouteRisk)
+        {
+            if (revokeRouteRisk) return;
+            var arrived = Volatile.Read(ref _arrived);
+            if (arrived is null) return;
+            if (Interlocked.Decrement(ref _remaining) < 0) return;
+            arrived.TrySetResult(true);
+            Volatile.Read(ref _open)!.Task.GetAwaiter().GetResult();
+        }
+    }
+
+    /// <summary>
+    /// Стор с хуком границы фиксации (Г33): тот же единственный экземпляр, что у остальных
+    /// потребителей, — поведение базового класса, пока хук не взведён.
+    /// </summary>
+    internal sealed class HookedUserStore : UserStore
+    {
+        private readonly FixationHold _fixation;
+
+        public HookedUserStore(FixationHold fixation, IConfiguration config, IHostEnvironment env,
+            ILogger<UserStore> logger, LlmProviderRegistry? providers = null, NtlmUserFile? ntlm = null)
+            : base(config, env, logger, providers, ntlm) => _fixation = fixation;
+
+        public override bool SetChildProfileChecked(string id, ChildProfile? profile, bool resetRules,
+            bool revokeRouteRisk, Func<ChildProfile?, ChildProfileValidator.Reject?>? routeCheck,
+            out ChildProfileValidator.Reject? reject, out long generation, out ChildProfile? previous)
+        {
+            _fixation.WaitIfArmed(revokeRouteRisk);
+            return base.SetChildProfileChecked(id, profile, resetRules, revokeRouteRisk, routeCheck,
+                out reject, out generation, out previous);
+        }
     }
 
     private const string KidsKey = "kids-api";
@@ -658,6 +787,52 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
     }
 
     [Fact]
+    public async Task PutProfile_ПервыйPut_СбойПредмета_СвоегоТьютораНеОставляетСиротой()
+    {
+        // Доработка Г38 по финалу-2, п.2: первый PUT — снимка не было. Тьютор создан этим
+        // запросом и закреплён живым ключом, затем падает провижн предмета. Откат уносит профиль
+        // целиком: ключу жить негде, поэтому собственная персона-тьютор обязана быть удалена,
+        // а не остаться сиротой. Иначе следующий PUT создаёт второго «Помощника».
+        var id = await NewContainerUser("kid-first-put-orphan-tutor");
+        _hosts.BroadcasterStub.SkipCreated = 1; // тьютор профиля создаётся первым — вещание проходит
+        _hosts.BroadcasterStub.ThrowFor = id;   // отказ — на провижне предмета
+        try
+        {
+            var (status, body) = await PutAsync(id, new
+            {
+                enabled = true,
+                acknowledgeRouteRisk = true,
+                providerKey = KidsKey,
+                model = "sonnet",
+                spaces = new Dictionary<string, object>(),
+                dailyBudgetUsd = 2,
+                monthlyBudgetUsd = 40,
+                subjects = new[]
+                {
+                    new { id = "math", label = "Математика", glyph = "×÷", color = "info" },
+                },
+            });
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            _users.GetById(id)!.ChildMode.Should().BeNull("первый PUT откатился целиком — профиля нет");
+            PersonasOf(id).Should().BeEmpty(
+                "персона-тьютор, созданная этим запросом, удалена вместе с профилем — сироты нет");
+        }
+        finally
+        {
+            _hosts.BroadcasterStub.SkipCreated = 0;
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+
+        // Следующий PUT создаёт ровно одного тьютора, а не второго.
+        var (nextStatus, nextBody) = await PutAsync(id, ValidBody());
+        nextStatus.Should().Be(HttpStatusCode.OK);
+        nextBody.GetProperty("tutorPersonaId").GetString().Should().NotBeNullOrEmpty();
+        PersonasOf(id).Should().ContainSingle("второго «Помощника» после откатившегося первого PUT нет");
+    }
+
+    [Fact]
     public async Task PutProfile_SubjectRemoved_LeadersKept_ChatKept()
     {
         // PUT убрал предмет списком тела: репетиторы-руководители проектов (ни удалённого, ни оставшегося
@@ -790,6 +965,334 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         }
     }
 
+    // --- откат отказавшего PUT — только к СВОЕЙ записи профиля (Г36, И-ОТКАТ) ---
+
+    [Fact]
+    public async Task PutProfile_ОтзывМеждуЗаписьюИОткатом_СогласиеНеВоскресает()
+    {
+        // Г36 (находка 4 ревью Г33): откат отказавшего PUT возвращает ТОЛЬКО собственную запись.
+        // Запрос B уже записал профиль и создал тьютора, но упал на вещании; в этом окне отзыв
+        // согласия фиксируется вторым PUT. Безусловный откат положил бы снимок B поверх отзыва:
+        // маршрут снова открыт без текущего согласия, а созданный B тьютор остался бы без ключа
+        // (ключ снят снимком) — то есть сиротой.
+        var id = await NewContainerUser("kid-revoke-between");
+        string? tutorB = null;
+        var arrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _hosts.BroadcasterStub.ArmFirstCreated(() =>
+        {
+            tutorB = _users.GetById(id)!.ChildMode!.TutorPersonaId;
+            arrived.TrySetResult(true);
+            release.Task.GetAwaiter().GetResult();
+        });
+        _hosts.BroadcasterStub.ThrowFor = id;
+        try
+        {
+            var put = PutAsync(id, ValidBody());
+            await arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            // Отзыв — настоящим вторым PUT, телом без маршрутов (то же снятие галки, что у окна,
+            // но без маршрута — так проверка не зависит от равенства маршрута живому, Г37).
+            var (revokeStatus, _) = await PutAsync(id, new
+            {
+                enabled = true,
+                spaces = new Dictionary<string, object>(),
+                acknowledgeRouteRisk = false,
+            });
+            revokeStatus.Should().Be(HttpStatusCode.OK, "отзыв проходит, пока B стоит в окне отката");
+            release.TrySetResult(true);
+
+            var (status, body) = await put;
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            tutorB.Should().NotBeNullOrEmpty("хук создания не вызвался — гонка не случилась");
+            var live = _users.GetById(id)!.ChildMode!;
+            (live.RouteRiskAcknowledgedAt, live.RouteRiskAcknowledgedBy).Should().Be((null, null),
+                "откат B не воскрешает отозванное согласие");
+            live.ProviderKey.Should().BeEmpty("живой профиль — целая запись отзыва (маршрута в теле не было)");
+            live.Model.Should().BeEmpty();
+            live.TutorPersonaId.Should().Be(tutorB, "отзыв перенёс живой ключ тьютора в свою запись");
+            _hosts.Services.GetRequiredService<PersonaManager>().Get(tutorB!, id).Should().NotBeNull(
+                "тьютор, созданный B и закреплённый живым профилем, откатом не удалён");
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            _hosts.BroadcasterStub.OnFirstCreated = null;
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_ОтзывМеждуСнимкомИЗаписью_СогласиеНеВоскресает()
+    {
+        // Доработка Г38 по финалу-2, п.1: предшественник для отката захватывается ТОЙ ЖЕ
+        // операцией записи, что поколение. Снимок user.ChildMode, прочитанный контроллером до
+        // вызова стора, оставлял окно «снимок → запись»: отзыв согласия, зафиксированный
+        // соседом в этом окне, откат не замечал и возвращал снимок С СОГЛАСИЕМ — fail-open.
+        // Барьер — граница фиксации: B прочитал свой снимок (с согласием), но в стор не писал.
+        var hold = _hosts.Fixation;
+        var id = await EnableChild("kid-revoke-before-write");
+        (StoredConsent(id).At, StoredConsent(id).By).Should().NotBe((null, null),
+            "до гонки согласие стоит (EnableChild — валидное тело с acknowledgeRouteRisk=true)");
+
+        var revokeBody = new Dictionary<string, object?>
+        {
+            ["enabled"] = true,
+            ["spaces"] = new Dictionary<string, object>(),
+            ["acknowledgeRouteRisk"] = false,
+        };
+        // Тело B без маршрута профиля: CheckRoute такой запрос не гейтит (маршрута в теле нет),
+        // согласие сохранится из ЖИВОГО профиля — то есть уже отозванное. Предмет даёт падение
+        // провижна (вещание репетитора), после которого срабатывает откат.
+        var bodyWithSubject = new Dictionary<string, object?>
+        {
+            ["enabled"] = true,
+            ["spaces"] = new Dictionary<string, object>(),
+            ["subjects"] = new[]
+            {
+                new { id = "math", label = "Математика", glyph = "×÷", color = "info" },
+            },
+        };
+
+        hold.Arm();
+        _hosts.BroadcasterStub.ThrowFor = id;
+        try
+        {
+            var put = PutAsync(id, bodyWithSubject);
+            await hold.Arrived!.WaitAsync(TimeSpan.FromSeconds(30));
+            // B стоит на границе фиксации: снимок прочитан, записи ещё нет. Отзыв фиксируется
+            // здесь же — между снимком и записью B.
+            (await PutAsync(id, revokeBody)).Status.Should().Be(HttpStatusCode.OK);
+            hold.Open();
+
+            var (status, body) = await put;
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            var live = _users.GetById(id)!.ChildMode!;
+            (live.RouteRiskAcknowledgedAt, live.RouteRiskAcknowledgedBy).Should().Be((null, null),
+                "откат B не воскрешает согласие, отозванное между снимком и записью");
+            live.ProviderKey.Should().BeEmpty("живой профиль — целая запись отзыва (маршрута в теле не было)");
+            live.Model.Should().BeEmpty();
+        }
+        finally
+        {
+            hold.Open();
+            hold.Clear();
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_ПерекрытаяЗапись_УсыновляетЖивойКлючСоседа()
+    {
+        // Г38 (контракт «владение тьютором»): тьютор — per-child инвариант, усыновление штатно.
+        // Запрос A записал профиль (поколение A), но персону ещё не закрепил; в окне между
+        // созданием персоны и закреплением ключа сосед B записал свой профиль (поколение B)
+        // и закрепил в нём своего тьютора. Сверки поколения больше нет: CAS по значению
+        // возвращает false, A удаляет СВОЮ персону (ключом она не стала) и отвечает 200
+        // с живым id соседа, Created=false. Запись соседа и его персона не тронуты.
+        var id = await NewContainerUser("kid-stale-tutor-provision");
+        var personas = _hosts.Services.GetRequiredService<PersonaManager>();
+        string? neighborTutor = null;
+        var hooked = false;
+        // Хук создания персоны A — единственное окно между её созданием и закреплением ключа
+        // (EnsureAsync: Create → SetChildTutorPersona). Сосед пишет свой профиль прямо в сторе:
+        // второй PUT в этом окне встал бы на per-ключевой семафор провижна.
+        void Neighbor(Persona _)
+        {
+            if (hooked) return;
+            hooked = true;
+            _users.SetChildProfile(id, new ChildProfile
+            {
+                Enabled = true,
+                ProviderKey = KidsKey,
+                Model = "sonnet",
+                DailyBudgetUsd = 3m,
+                MonthlyBudgetUsd = 50m,
+            }, resetRules: false).Should().BeTrue("сосед записал свой профиль — поколение сдвинулось");
+            neighborTutor = personas.Create(id, "Помощник соседа", "Репетитор: сосед", null,
+                null, null, null, PersonaScope.Global, null, "green", null, false).Id;
+            _users.SetChildTutorPersona(id, neighborTutor, pid => personas.Get(pid, id) is not null)
+                .Should().BeTrue("ключ соседа закрепляется в живой записи");
+        }
+
+        personas.OnPersonaCreated += Neighbor;
+        try
+        {
+            var (status, body) = await PutAsync(id, ValidBody());
+
+            status.Should().Be(HttpStatusCode.OK,
+                "живой тьютор соседа усыновляется, а не отбивается ложным 500");
+            body.GetProperty("tutorPersonaId").GetString().Should().Be(neighborTutor,
+                "наружу отдаётся живой id соседа");
+
+            hooked.Should().BeTrue("хук создания персоны A не вызвался — окно не смоделировано");
+            neighborTutor.Should().NotBeNullOrEmpty();
+            var live = _users.GetById(id)!.ChildMode!;
+            live.TutorPersonaId.Should().Be(neighborTutor, "ключ соседа не перезаписан провижном A");
+            live.DailyBudgetUsd.Should().Be(3m, "живая запись соседа не тронута");
+            personas.Get(neighborTutor!, id).Should().NotBeNull("персона соседа жива");
+            PersonasOf(id).Select(p => p.Id).Should().BeEquivalentTo(new[] { neighborTutor },
+                "персона, созданная провижном A, удалена — дубликата и сироты нет");
+        }
+        finally
+        {
+            personas.OnPersonaCreated -= Neighbor;
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_ПравилаРебёнкаМеждуЗаписьюИОткатом_СогласиеОстаётся()
+    {
+        // Г36: согласие ребёнка с правилами (AgreeChildRules) — своя запись, и откат чужого PUT
+        // её не перекрывает. Безусловный откат терял бы RulesAgreedAt/RulesSummary.
+        var id = await NewContainerUser("kid-rules-between");
+        var arrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _hosts.BroadcasterStub.ArmFirstCreated(() =>
+        {
+            arrived.TrySetResult(true);
+            release.Task.GetAwaiter().GetResult();
+        });
+        _hosts.BroadcasterStub.ThrowFor = id;
+        try
+        {
+            var put = PutAsync(id, ValidBody());
+            await arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            _users.AgreeChildRules(id, RulesT1, "правила ребёнка").Should().BeTrue(
+                "профиль B без правил — согласие ребёнка пишется в этом окне");
+            release.TrySetResult(true);
+
+            var (status, body) = await put;
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            var live = _users.GetById(id)!.ChildMode!;
+            live.RulesAgreedAt.Should().Be(RulesT1, "откат B не стирает согласие ребёнка с правилами");
+            live.RulesSummary.Should().Be("правила ребёнка");
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            _hosts.BroadcasterStub.OnFirstCreated = null;
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_ВыключениеРежимаМеждуЗаписьюИОткатом_РежимОстаётсяВыключенным()
+    {
+        // Г36: выключение режима (DisableChildMode) в окне отката не отменяется снимком —
+        // иначе откат вернул бы Enabled=true, то есть включил режим вопреки решению.
+        var id = await NewContainerUser("kid-disable-between");
+        var arrived = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _hosts.BroadcasterStub.ArmFirstCreated(() =>
+        {
+            arrived.TrySetResult(true);
+            release.Task.GetAwaiter().GetResult();
+        });
+        _hosts.BroadcasterStub.ThrowFor = id;
+        try
+        {
+            var put = PutAsync(id, ValidBody());
+            await arrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            _users.DisableChildMode(id).Should().BeTrue("профиль B есть — выключение пишется в этом окне");
+            release.TrySetResult(true);
+
+            var (status, body) = await put;
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            _users.GetById(id)!.ChildMode!.Enabled.Should().BeFalse(
+                "откат B не включает режим обратно: выключение — своя запись");
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            _hosts.BroadcasterStub.OnFirstCreated = null;
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_ТьюторСоседаЗакреплёнПослеЗаписи_ОткатНеУдаляет()
+    {
+        // Г36, В3-а (решение Александра 24.11): соседний PUT закрепил СВОЕГО тьютора в живой
+        // профиль после записи B, и B нашёл его живым (Created=false). Откат B не удаляет
+        // чужого тьютора (удалил бы живую запись профиля — висячий ключ) и переносит живой ключ
+        // в восстанавливаемый снимок: иначе профиль вернулся бы без тьютора (DenyAll), а
+        // персона осталась бы сиротой.
+        var id = await NewContainerUser("kid-neighbor-tutor");
+        var personas = _hosts.Services.GetRequiredService<PersonaManager>();
+        // Снимок B — профиль с предметом и БЕЗ тьютора; провижн B начинается с провижна
+        // предмета, а не с создания тьютора: падение всё равно случится (вещание ThrowFor).
+        _users.SetChildProfile(id, new ChildProfile
+        {
+            Enabled = true,
+            ProviderKey = KidsKey,
+            Model = "sonnet",
+            Subjects = [new ChildSubject { Id = "math", Label = "Математика", Glyph = "×÷", Color = "info" }],
+            Spaces = { ["lessons"] = new SpaceLimits { DailyMinutes = 40 } },
+            DailyBudgetUsd = 2m,
+            MonthlyBudgetUsd = 40m,
+        }, resetRules: false).Should().BeTrue();
+        _users.GetById(id)!.ChildMode!.TutorPersonaId.Should().BeEmpty("снимок B без тьютора");
+
+        // Барьер — граница фиксации B: снимок B уже прочитан (профиль засева), записи ещё нет.
+        // В окне сосед (свой PUT A) записывает СВОЙ профиль — новый объект, а затем закрепляет
+        // в нём СВОЕГО тьютора: снимок B при этом остаётся прежним (объект засева без ключа).
+        // B переносит живой ключ соседа и находит тьютора живым (Created=false); падает B на
+        // вещании репетитора предмета.
+        string? neighborTutor = null;
+        var hold = _hosts.Fixation;
+        hold.Arm();
+        _hosts.BroadcasterStub.ThrowFor = id;
+        try
+        {
+            var put = PutAsync(id, ValidBody());
+            await hold.Arrived!.WaitAsync(TimeSpan.FromSeconds(30));
+            // PUT A: запись профиля новым объектом; Subjects=null — живой список сохраняется
+            // (как в теле PUT без предметов: явный [] стёр бы их).
+            _users.SetChildProfile(id, new ChildProfile
+            {
+                Enabled = true,
+                ProviderKey = KidsKey,
+                Model = "sonnet",
+                Subjects = null!,
+                Spaces = { ["lessons"] = new SpaceLimits { DailyMinutes = 40 } },
+                DailyBudgetUsd = 2m,
+                MonthlyBudgetUsd = 40m,
+            }, resetRules: false).Should().BeTrue("сосед записал свой профиль");
+            neighborTutor = personas.Create(id, "Репетитор: сосед", null, null, null, null, null,
+                PersonaScope.Global, null, null, null, false).Id;
+            _users.SetChildTutorPersona(id, neighborTutor, pid => personas.Get(pid, id) is not null).Should().BeTrue(
+                "ключ соседа закрепляется в живом профиле соседа");
+            hold.Open();
+
+            var (status, body) = await put;
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            var live = _users.GetById(id)!.ChildMode!;
+            live.Should().NotBeNull("живая запись профиля не затёрта откатом");
+            live.Spaces["lessons"].Windows.Should().BeEmpty(
+                "откат вернул снимок засева: окон «Уроков» в нём не было");
+            live.TutorPersonaId.Should().Be(neighborTutor,
+                "живой ключ соседа перенесён в восстановленный снимок");
+            personas.Get(neighborTutor!, id).Should().NotBeNull(
+                "тьютор соседа жив: откат удаляет только собственное создание (Created)");
+        }
+        finally
+        {
+            hold.Open();
+            hold.Clear();
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+    }
+
     // --- перезакрепление маршрута предмета (Т2e, решение Андрея 18.11) ---
 
     /// <summary>Тело формы с предметами заданных пар (id, поставщик, модель, согласие):
@@ -874,6 +1377,48 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         _hosts.Services.GetRequiredService<PersonaManager>().Update(leadId!, childId,
             null, null, null, null, model, null, null, null, null, null, null);
         return leadId!;
+    }
+
+    /// <summary>Тело включения с действительным «сейчас» окном и заданным маршрутом профиля (Г25):
+    /// предметов нет — ребёнок для правил; окно живое, чтобы первый вход rules/start прошёл И3
+    /// на любой час теста (тот же приём, что у RepinBody).</summary>
+    private static Dictionary<string, object?> LiveWindowBody(string providerKey, string model)
+    {
+        var local = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, Moscow).DateTime;
+        return new Dictionary<string, object?>
+        {
+            ["enabled"] = true,
+            ["acknowledgeRouteRisk"] = true,
+            ["providerKey"] = providerKey,
+            ["model"] = model,
+            ["spaces"] = new Dictionary<string, object>
+            {
+                ["lessons"] = new
+                {
+                    windows = new[] { new { from = local.AddHours(-2).ToString("HH:mm", CultureInfo.InvariantCulture), to = local.AddHours(2).ToString("HH:mm", CultureInfo.InvariantCulture) } },
+                    dailyMinutes = 40,
+                },
+            },
+            ["dailyBudgetUsd"] = 2,
+            ["monthlyBudgetUsd"] = 40,
+        };
+    }
+
+    /// <summary>Ребёнок с открытыми правилами через живые ручки (Г25): включение с живым окном →
+    /// POST rules/start → живой чат правил (создан ручкой, не рукописной сессией). Согласие правил
+    /// не ставится: чат незавершён — он и есть кандидат догона.</summary>
+    private async Task<(string Kid, Session Chat)> NewKidWithRulesChatAsync(string name,
+        string providerKey = KidsKey, string model = "sonnet")
+    {
+        var kid = await NewContainerUser(name);
+        var (status, _) = await PutAsync(kid, LiveWindowBody(providerKey, model));
+        status.Should().Be(HttpStatusCode.OK);
+        var client = _hosts.CreateAuthenticatedClient(name, KidsPassword);
+        var resp = await client.PostAsync("/api/child/rules/start", null);
+        var text = await resp.Content.ReadAsStringAsync();
+        resp.StatusCode.Should().Be(HttpStatusCode.OK, $"чат правил не открыт: {text}");
+        var id = JsonSerializer.Deserialize<JsonElement>(text).GetProperty("sessionId").GetString()!;
+        return (kid, _hosts.Services.GetRequiredService<SessionManager>().GetById(id)!);
     }
 
     [Fact]
@@ -961,25 +1506,35 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
     }
 
     [Fact]
-    public async Task PutProfile_SubjectProviderChanged_NoConsent_ChatsUntouched()
+    public async Task PutProfile_ОтзывГалкойСПредметамиВТеле_200_МаршрутПрежний_ЧатыНеТронуты()
     {
-        // Отзыв согласия при живом маршруте (решение 26 + И2″): без согласия не годен ни один
-        // маршрут, поэтому PUT отбивается валидатором — чат и его транскрипт остаются как были.
-        // Флаг в строке предмета здесь null — он бы ничего не изменил: согласия предмета нет.
+        // Г37: окно шлёт PUT всем профилем, поэтому маршрут предмета в тело профиля больше не
+        // входит — строки предметов ChildSubjectDto полей маршрута не имеют вовсе (Б17c), и JSON
+        // их молча игнорирует. Тело с живым маршрутом профиля и acknowledgeRouteRisk=false — это
+        // отзыв согласия: 200, пара снята, маршрут профиля и чаты предметов остаются прежними.
         var kid = await EnableChildWithSubjects("kid-repin-noack", ("russian", KidsKey, "sonnet", null));
         SetLeadModel(kid, "russian", "sonnet");
         var chat = await CreateChildChatAsync("kid-repin-noack", "russian");
-        var dst = SeedTranscript(kid, chat, KidsKey, "csid-repin-2", "deepseek", out _);
+        var updatedAtBefore = chat.UpdatedAt;
+        var dst = SeedTranscript(kid, chat, KidsKey, "csid-repin-2", "deepseek", out var src);
 
         var body = RepinBody(("russian", "deepseek", "deepseek-v4-pro", null));
-        body["acknowledgeRouteRisk"] = false; // адним снимает согласие — и тело становится невалидным
+        body["acknowledgeRouteRisk"] = false; // админ снимает галку — маршрут профиля остаётся живым
         var (status, resp) = await PutAsync(kid, body);
-        status.Should().NotBe(HttpStatusCode.OK);
-        CodeOf(resp).Should().Be("route_risk_unacknowledged");
+        status.Should().Be(HttpStatusCode.OK);
+        resp.GetProperty("profile").GetProperty("acknowledgeRouteRisk").GetBoolean().Should().BeFalse();
 
-        var live = _hosts.Services.GetRequiredService<SessionManager>().GetById(chat.Id)!;
-        live.Provider.Should().Be(KidsKey);
-        File.Exists(dst).Should().BeFalse();
+        var live = _users.GetById(kid)!.ChildMode!;
+        live.ProviderKey.Should().Be(KidsKey, "отзыв согласия маршрут профиля не меняет");
+        live.Model.Should().Be("sonnet");
+        (StoredConsent(kid).At, StoredConsent(kid).By).Should().Be((null, null), "пара снята одной записью");
+
+        var stored = _hosts.Services.GetRequiredService<SessionManager>().GetById(chat.Id)!;
+        stored.Provider.Should().Be(KidsKey, "чат предмета не перезакреплён");
+        stored.Model.Should().Be("sonnet");
+        stored.UpdatedAt.Should().Be(updatedAtBefore, "отзыв не двигает активность чатов");
+        File.Exists(dst).Should().BeFalse("перезакрепление не запускалось");
+        File.Exists(src).Should().BeTrue("транскрипт остаётся на месте");
     }
 
     [Fact]
@@ -1173,6 +1728,232 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         File.Exists(dst).Should().BeTrue();
     }
 
+    // --- догон чата правил при смене маршрута (Г25) ---
+
+    [Fact]
+    public async Task PutProfile_СменаМаршрута_ЧатПравилПерезакреплён()
+    {
+        // Г25 (c1): чат правил несёт маршрут ПОЛЯМИ ПРОФИЛЯ. PUT со сменой маршрута (→ deepseek)
+        // приводит его поля к новому профилю (RepinChildRulesAsync после провижна). До правки
+        // второй rules/start был 409 chat_mismatch — репродукция дефекта держит
+        // ChildRulesControllerTests.Start_ЧатНеСверяетсяСЖивымМаршрутом; здесь тот же путь
+        // закрыт со стороны вызывающего.
+        var (kid, chat) = await NewKidWithRulesChatAsync("kid-rules-repin");
+        var tutor = _users.GetById(kid)!.ChildMode!.TutorPersonaId;
+        chat.PersonaId.Should().Be(tutor);
+        chat.Provider.Should().Be(KidsKey);
+        chat.Model.Should().Be("sonnet");
+        var updatedAt = chat.UpdatedAt;
+
+        var (status, _) = await PutAsync(kid, LiveWindowBody("deepseek", "deepseek-v4-pro"));
+        status.Should().Be(HttpStatusCode.OK);
+
+        var sessions = _hosts.Services.GetRequiredService<SessionManager>();
+        var live = sessions.GetById(chat.Id)!;
+        live.Provider.Should().Be("deepseek", "чат правил продолжает на новом маршруте профиля");
+        live.Model.Should().Be("deepseek-v4-pro");
+        live.PersonaId.Should().Be(tutor, "тьютор не менялся");
+        live.UpdatedAt.Should().Be(updatedAt, "перезакрепление не двигатель активности");
+        _hosts.Services.GetRequiredService<IChildModeGate>().LaunchMismatch(kid, live)
+            .Should().BeNull("после догона чат правил сверяется с живым профилем");
+
+        // Повторный вход: 200 на том же чате — догон не создаёт второго чата правил.
+        var client = _hosts.CreateAuthenticatedClient("kid-rules-repin", KidsPassword);
+        var resp = await client.PostAsync("/api/child/rules/start", null);
+        var text = await resp.Content.ReadAsStringAsync();
+        resp.StatusCode.Should().Be(HttpStatusCode.OK, text);
+        JsonSerializer.Deserialize<JsonElement>(text).GetProperty("sessionId").GetString().Should().Be(chat.Id);
+    }
+
+    [Fact]
+    public async Task PutProfile_ПравилаУжеСогласованы_ЧатПравилНеТрогается()
+    {
+        // Г25 (c2): согласие правил снимает кандидата (RulesAgreedAt живого профиля):
+        // согласованный чат правил — история, смена маршрута его не трогает.
+        var (kid, chat) = await NewKidWithRulesChatAsync("kid-rules-agreed-untouched");
+        SeedRules(kid, RulesT1, "правила согласованы");
+
+        var (status, _) = await PutAsync(kid, LiveWindowBody("deepseek", "deepseek-v4-pro"));
+        status.Should().Be(HttpStatusCode.OK);
+
+        var live = _hosts.Services.GetRequiredService<SessionManager>().GetById(chat.Id)!;
+        live.Provider.Should().Be(KidsKey, "согласованный чат правил не перезакрепляется");
+        live.Model.Should().Be("sonnet");
+    }
+
+    [Fact]
+    public async Task PutProfile_ПараллельныеСменыМаршрута_20итераций()
+    {
+        // Г25 (c4, конкурентность): на итерации — два PUT к одному ребёнку на чередующиеся маршруты
+        // (ключ пула ↔ deepseek). Перезакрепление чата правил — строго по одному (ChildRepinGate):
+        // второй репина видит чат уже на цели первого и есть no-op — на каждый переезд ровно один
+        // ProviderSwitchedMessage. Мутация «снять ChildRepinGate» краснеет счётчиком ниже:
+        // параллельные репины одного чата видят старый его состояние и двигают дважды (двойная
+        // смена на итерацию). Конечное состояние — последний профиль, сверка нулевая; на любой
+        // итерации.
+        var (kid, chat) = await NewKidWithRulesChatAsync("kid-rules-race");
+        var sessions = _hosts.Services.GetRequiredService<SessionManager>();
+        var gate = _hosts.Services.GetRequiredService<IChildModeGate>();
+        for (var i = 0; i < 20; i++)
+        {
+            var (key, model) = i % 2 == 0 ? ("deepseek", "deepseek-v4-pro") : (KidsKey, "sonnet");
+            var pending = Enumerable.Range(0, 2)
+                .Select(_ => PutAsync(kid, LiveWindowBody(key, model)))
+                .ToList();
+            var before = _hosts.BroadcasterStub.CountSwitches(chat.Id);
+            foreach (var put in pending)
+                (await put).Status.Should().Be(HttpStatusCode.OK, $"итерация {i}");
+
+            _hosts.BroadcasterStub.CountSwitches(chat.Id).Should().BeLessOrEqualTo(before + 1,
+                $"итерация {i}: две параллельные смены дали двойной переезд одного чата — очередь репина снята");
+            var live = sessions.GetById(chat.Id)!;
+            var profile = _users.GetById(kid)!.ChildMode!;
+            live.Provider.Should().Be(profile.ProviderKey, $"итерация {i}: чат на последнем маршруте");
+            live.Model.Should().Be(profile.Model);
+            gate.LaunchMismatch(kid, live).Should().BeNull($"итерация {i}: сверка после параллельных PUT нулевая");
+        }
+        sessions.GetProjectlessChats(kid)
+            .Count(s => s.OnboardingKind == OnboardingKinds.ChildRules)
+            .Should().Be(1, "догон не создаёт второго чата правил");
+    }
+
+    [Fact]
+    public async Task PutProfile_ДваПараллельныхPUT_Оба200_ОдинТьютор()
+    {
+        // Проба вердикта Р-Г38 (major): сверка поколения в провижне давала 500 на параллельных
+        // PUT одного ребёнка (инвариант Г25 c4). Новый контракт «владение тьютором»: первый
+        // запрос создаёт персону, второй усыновляет её — оба 200, ровно один «Помощник».
+        var id = await NewContainerUser("kid-parallel-puts");
+        var personas = _hosts.Services.GetRequiredService<PersonaManager>();
+        for (var i = 0; i < 10; i++)
+        {
+            var results = await Task.WhenAll(PutAsync(id, ValidBody()), PutAsync(id, ValidBody()));
+            foreach (var (status, _) in results)
+                status.Should().Be(HttpStatusCode.OK,
+                    $"итерация {i}: параллельные PUT одного ребёнка дают оба 200");
+
+            var live = _users.GetById(id)!.ChildMode!;
+            live.TutorPersonaId.Should().NotBeNullOrEmpty($"итерация {i}");
+            personas.Get(live.TutorPersonaId, id).Should().NotBeNull(
+                $"итерация {i}: ключ резолвится в живую персону");
+            personas.GetByOwner(id).Count(p => p.Name == "Помощник").Should().Be(1,
+                $"итерация {i}: ровно одна персона «Помощник»");
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_ОткатПослеУсыновления_ЖивойТьюторНеУдаляется()
+    {
+        // Г38, правило 4: откат удаляет персону только при Created=true. Усыновлённый живой
+        // тьютор (Created=false) переживает откат: он держит профиль, а его удаление оставило
+        // бы висячий ключ. Мутация «удалять усыновлённую персону при откате» — красный здесь.
+        var id = await EnableChild("kid-adopt-rollback");
+        var tutor = _users.GetById(id)!.ChildMode!.TutorPersonaId!;
+        _users.SeedChildSubjectsIfEmpty(id,
+            [new ChildSubject { Id = "math", Label = "Математика", Glyph = "×÷", Color = "info" }])
+            .Should().BeTrue("профиль без предметов — засев проходит");
+        // Вещание «created» падает уже на провижне предмета (тьютор живой — Ensure его
+        // усыновляет), поэтому откат идёт с ownTutor.Created=false.
+        _hosts.BroadcasterStub.ThrowFor = id;
+        try
+        {
+            var (status, body) = await PutAsync(id, ValidBody());
+            status.Should().Be(HttpStatusCode.InternalServerError);
+            CodeOf(body).Should().Be("tutor_provision_failed");
+
+            _hosts.Services.GetRequiredService<PersonaManager>().Get(tutor, id).Should().NotBeNull(
+                "усыновлённый тьютор откатом не удалён");
+            _users.GetById(id)!.ChildMode!.TutorPersonaId.Should().Be(tutor, "ключ остался живым");
+        }
+        finally
+        {
+            _hosts.BroadcasterStub.ThrowFor = null;
+        }
+    }
+
+    [Fact]
+    public async Task PutProfile_TutorPersonaIdИзТелаНеПринимается()
+    {
+        // Г38, гард 6: TutorPersonaId — поле провижна, не поле запроса. Клиент, приславший
+        // произвольный id в теле, его не закрепит (иначе CAS по значению не спас бы)
+        // — живой ключ ровно тот, что закрепил провижн.
+        var id = await NewContainerUser("kid-tutor-from-body");
+        var personas = _hosts.Services.GetRequiredService<PersonaManager>();
+        var foreign = personas.Create(id, "Подставной", null, null, null, null, null,
+            PersonaScope.Global, null, null, null, false).Id;
+        var body = new
+        {
+            enabled = true,
+            acknowledgeRouteRisk = true,
+            providerKey = KidsKey,
+            model = "sonnet",
+            spaces = new Dictionary<string, object>(),
+            tutorPersonaId = foreign,
+        };
+
+        var (status, _) = await PutAsync(id, body);
+
+        status.Should().Be(HttpStatusCode.OK);
+        var live = _users.GetById(id)!.ChildMode!;
+        live.TutorPersonaId.Should().NotBe(foreign, "провижн-поле из тела не пишется");
+        personas.Get(live.TutorPersonaId, id).Should().NotBeNull("ключ — живой тьютор провижна");
+
+        // Wire-тип (ChildProfileDto) поля не содержит вовсе, поэтому одной HTTP-проверки мало:
+        // правило 6 обязано держаться и в САМОМ сторе, иначе произвольный ключ закрепил бы любой
+        // прямой писатель в обход CAS. Мутация «обнуление TutorPersonaId в ветке без живого
+        // профиля убрано» (UserStore.SetChildProfileChecked) — красный ровно здесь.
+        var raw = _users.Add("kid-tutor-raw-body", "kid-raw-pw-123456", "user");
+        _users.SetChildProfile(raw.Id, new ChildProfile
+        {
+            Enabled = true,
+            ProviderKey = KidsKey,
+            Model = "sonnet",
+            TutorPersonaId = foreign,
+        }, resetRules: false).Should().BeTrue();
+
+        _users.GetById(raw.Id)!.ChildMode!.TutorPersonaId.Should().BeEmpty(
+            "провижн-поле не принимается и прямым писателем стора");
+    }
+
+    [Fact]
+    public async Task RepinChildRules_МаршрутБезСогласия_ЧатПравилНеТрогается()
+    {
+        // Г25 (п.2 хвоста): ветка «маршрут не принят → чат правил не трогается»
+        // (ProviderMigration.cs:325-327). Непринятый маршрут — намеренное состояние «ждёт
+        // согласия»: его называет rules/start (route_unavailable, п. 97 ADR-041), а догон поля
+        // чата не трогает.
+        // Состояние ставится в стор напрямую: живой PUT непустой непринятый маршрут не оставил бы —
+        // валидатор отбивает тело с такой парой (route_risk_unacknowledged, ChildProfileValidator.cs:54-59),
+        // а тело без строк маршрута обнуляет их (UsersController.cs:504-505) → нечитаемый профиль →
+        // DenyAll (ChildModePolicy.cs:38-39), и до проверки Accepted не доходит. Здесь — ровно то,
+        // что остаётся после отзыва согласия живым PUT (UserStore.cs:714-718): живой маршрут профиля
+        // без RouteRiskAcknowledgedAt. Догон — прямой точкой, чем он и является в PUT-теле
+        // (тот же приём, что у CatchUp_* ниже).
+        // Мутация «снять проверку Accepted» (ProviderMigration.cs:325-327): цель (тьютор, deepseek,
+        // deepseek-v4-pro) ≠ поля чата (kids-api, sonnet) → перенос случился бы → красный ровно этот.
+        var (kid, chat) = await NewKidWithRulesChatAsync("kid-rules-unaccepted-untouched");
+        var tutor = _users.GetById(kid)!.ChildMode!.TutorPersonaId;
+        chat.Provider.Should().Be(KidsKey);
+        chat.Model.Should().Be("sonnet");
+        var updatedAt = chat.UpdatedAt;
+
+        var profile = _users.GetById(kid)!.ChildMode!;
+        profile.ProviderKey = "deepseek";
+        profile.Model = "deepseek-v4-pro";
+        profile.RouteRiskAcknowledgedAt = null; // согласие отозвано: маршрут без согласия (решение 26)
+
+        var before = _hosts.BroadcasterStub.CountSwitches(chat.Id);
+        var changed = await _hosts.Services.GetRequiredService<SessionManager>().RepinChildRulesAsync(kid);
+
+        changed.Should().Be(0, "непринятый маршрут — не цель догона");
+        _hosts.BroadcasterStub.CountSwitches(chat.Id).Should().Be(before, "переноса не было");
+        var live = _hosts.Services.GetRequiredService<SessionManager>().GetById(chat.Id)!;
+        live.Provider.Should().Be(KidsKey, "чат правил ждёт согласия на прежних полях");
+        live.Model.Should().Be("sonnet");
+        live.PersonaId.Should().Be(tutor, "тьютор не менялся");
+        live.UpdatedAt.Should().Be(updatedAt, "догон не двигатель активности");
+    }
+
     // --- правила ребёнка: их не принимает тело, resetRules — единственный сброс ---
 
     [Fact]
@@ -1279,6 +2060,14 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
     public async Task Put_ДваОдновременно_ЦелыйПрофильНеСмесь()
     {
         var id = await NewContainerUser("kid-race-put");
+        // Пара согласия записана ЗАРАНЕЕ (Г33): оба одновременных PUT идут телом без флага
+        // («не трогать»), и живое согласие — единственное, что делает их маршрут годным.
+        // Без предзасева один из них (тот, чей снимок прочитан до записи согласия) получал бы
+        // 400 route_risk_unacknowledged — это отдельный тест чистого профиля ниже.
+        (await PutAsync(id, BodyWithProfileConsent(true))).Status.Should().Be(HttpStatusCode.OK);
+        var (at0, by0) = StoredConsent(id);
+        at0.Should().NotBeNull("предзасев: согласие стоит до гонки");
+
         var bodyA = ValidBody();
         var bodyB = new
         {
@@ -1303,6 +2092,8 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         var whole = (stored.Model == "sonnet" && stored.Spaces["lessons"].DailyMinutes == 40)
             || (stored.Model == "haiku" && stored.Spaces["lessons"].DailyMinutes == 10);
         whole.Should().BeTrue("одновременные PUT не перемешивают поля");
+        // Согласие — та же пара, что до гонки: тело без флага живую пару не переставляет.
+        (stored.RouteRiskAcknowledgedAt, stored.RouteRiskAcknowledgedBy).Should().Be((at0, by0));
     }
 
     // --- согласие на риск маршрутов (ADR-041 ред. 4, решение 26): ОДНО на профиль ребёнка,
@@ -1400,9 +2191,8 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         (await PutAsync(id, BodyWithProfileConsent(true))).Status.Should().Be(HttpStatusCode.OK);
         StoredConsent(id).At.Should().NotBeNull();
 
-        // Отзыв — телом без маршрутов: при живом маршруте отозвать нельзя, потому что маршрут
-        // без согласия не годен (И2″) и такое тело отбивается (это отдельный тест
-        // PutProfile_SubjectProviderChanged_NoConsent_ChatsUntouched). Пустой маршрут допустим.
+        // Отзыв — телом без маршрутов: пустой маршрут допустим и без согласия. Тот же отзыв
+        // галкой при ЖИВОМ маршруте — отдельные тесты Г37 ниже (окно шлёт PUT всем профилем).
         var (status, resp) = await PutAsync(id, new
         {
             enabled = true,
@@ -1416,6 +2206,147 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         var profile = resp.GetProperty("profile");
         profile.GetProperty("acknowledgeRouteRisk").GetBoolean().Should().BeFalse();
         profile.GetProperty("routeRiskAcknowledgedAt").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task PutProfile_ОтзывГалкойСЖивымМаршрутом_200_ПараСнята()
+    {
+        // Г37 (дефект: галка отзыва в окне отбивалась 400): окно шлёт PUT ВСЕМ профилем, и при
+        // снятой галке уходят живой маршрут и acknowledgeRouteRisk=false. Это отзыв, а не
+        // фиксация рискованного маршрута: Validate такой маршрут не проверяет, а CheckRoute под
+        // локом стора видит равенство маршрута тела живому и пропускает. Мутация «проверять
+        // маршрут при false как обычно» — красный здесь (400 route_risk_unacknowledged).
+        var kid = await EnableChildWithSubjects("kid-revoke-live-route", ("russian", KidsKey, "sonnet", null));
+        SetLeadModel(kid, "russian", "sonnet");
+        var chat = await CreateChildChatAsync("kid-revoke-live-route", "russian");
+        var updatedAtBefore = chat.UpdatedAt;
+        var dst = SeedTranscript(kid, chat, KidsKey, "csid-revoke-live", "deepseek", out var src);
+        (StoredConsent(kid).At, StoredConsent(kid).By).Should().NotBe((null, null), "до отзыва согласие стоит");
+
+        var body = new Dictionary<string, object?>
+        {
+            ["enabled"] = true,
+            ["guardianUserIds"] = Array.Empty<string>(),
+            ["providerKey"] = KidsKey,   // живой маршрут профиля — окно отправляет его же
+            ["model"] = "sonnet",
+            ["spaces"] = new Dictionary<string, object>(),
+            ["dailyBudgetUsd"] = 2,
+            ["monthlyBudgetUsd"] = 40,
+            ["acknowledgeRouteRisk"] = false,
+        };
+        var (status, resp) = await PutAsync(kid, body);
+        status.Should().Be(HttpStatusCode.OK, "отзыв галкой при живом маршруте — штатный путь окна");
+        var profile = resp.GetProperty("profile");
+        profile.GetProperty("acknowledgeRouteRisk").GetBoolean().Should().BeFalse();
+
+        var live = _users.GetById(kid)!.ChildMode!;
+        live.ProviderKey.Should().Be(KidsKey, "отзыв маршрут не меняет");
+        live.Model.Should().Be("sonnet");
+        (StoredConsent(kid).At, StoredConsent(kid).By).Should().Be((null, null), "пара снята одной записью");
+
+        var stored = _hosts.Services.GetRequiredService<SessionManager>().GetById(chat.Id)!;
+        stored.Provider.Should().Be(KidsKey, "чат не перезакреплён");
+        stored.Model.Should().Be("sonnet");
+        stored.UpdatedAt.Should().Be(updatedAtBefore, "отзыв не двигает активность чатов");
+        File.Exists(dst).Should().BeFalse("перезакрепление не запускалось");
+        File.Exists(src).Should().BeTrue("транскрипт остаётся на месте");
+    }
+
+    [Fact]
+    public async Task PutProfile_СменаМаршрутаБезСогласия_400()
+    {
+        // Сторож после Г37: пропуск проверки в Validate при false не открывает смену маршрута
+        // без согласия. Маршрут тела (haiku) отличается от живого (sonnet) — решение принимает
+        // CheckRoute по ЖИВОМУ профилю под локом стора: прежний 400 route_risk_unacknowledged,
+        // ни маршрут, ни согласие записи не меняются. Мутация «пропускать любой маршрут при
+        // false» — красный здесь (тело сохранило бы haiku и сняло согласие).
+        var kid = await EnableChild("kid-revoke-route-changed");
+        (StoredConsent(kid).At, StoredConsent(kid).By).Should().NotBe((null, null), "до правки согласие стоит");
+
+        var body = BodyWithProfileConsent(false);
+        body["model"] = "haiku"; // маршрут тела ≠ живой
+        var (status, resp) = await PutAsync(kid, body);
+        status.Should().Be(HttpStatusCode.BadRequest);
+        CodeOf(resp).Should().Be("route_risk_unacknowledged");
+
+        var live = _users.GetById(kid)!.ChildMode!;
+        live.Model.Should().Be("sonnet", "отказ не записал маршрут тела");
+        (StoredConsent(kid).At, StoredConsent(kid).By).Should().NotBe((null, null), "и не снял согласие");
+    }
+
+    [Fact]
+    public async Task PutProfile_ГонкаОтзываИПравки_ОтказПоЖивомуСогласию()
+    {
+        // Г33 (дефект 32138272): согласие проверяется на границе ФИКСАЦИИ, по живому профилю,
+        // а не по снимку запроса. Барьер — хук стора: правка B уже прочитала свой снимок
+        // (в нём согласие стоит), но в стор ещё не писала; тест в этом окне фиксирует отзыв A
+        // и только потом отпускает B. Мутация «брать согласие из снимка контроллера» — B
+        // проходит 200 и записывает рискованный маршрут без согласия: тест красный.
+        var hold = _hosts.Fixation;
+        var revokeBody = new Dictionary<string, object?>
+        {
+            ["enabled"] = true,
+            ["spaces"] = new Dictionary<string, object>(),
+            ["acknowledgeRouteRisk"] = false,
+        };
+        var editBody = new Dictionary<string, object?>
+        {
+            ["enabled"] = true,
+            ["providerKey"] = KidsKey,
+            ["model"] = "haiku",
+            ["spaces"] = new Dictionary<string, object>(),
+        };
+
+        try
+        {
+            // --- Порядок 1: отзыв зафиксирован первым, правка — после него. ---
+            var id = await EnableChild("kid-consent-revoke-race");
+            (StoredConsent(id).At, StoredConsent(id).By).Should().NotBe((null, null),
+                "до гонки согласие стоит (EnableChild — валидное тело с acknowledgeRouteRisk=true)");
+            var tutorId = _users.GetById(id)!.ChildMode!.TutorPersonaId;
+            var personasBefore = PersonasOf(id).Count;
+
+            hold.Arm();
+            var edit = PutAsync(id, editBody);
+            await hold.Arrived!.WaitAsync(TimeSpan.FromSeconds(30));
+            // B стоит на границе фиксации: снимок прочитан, записи ещё нет. Отзыв проходит первым.
+            (await PutAsync(id, revokeBody)).Status.Should().Be(HttpStatusCode.OK);
+            hold.Open();
+
+            var (editStatus, editBodyResp) = await edit;
+            editStatus.Should().Be(HttpStatusCode.BadRequest,
+                "отзыв зафиксирован первым — B обязан отказать по живому согласию, а не по снимку");
+            CodeOf(editBodyResp).Should().Be("route_risk_unacknowledged");
+
+            var refused = _users.GetById(id)!.ChildMode!;
+            refused.ProviderKey.Should().BeEmpty("отказ B не записал свой маршрут");
+            refused.Model.Should().BeEmpty();
+            (refused.RouteRiskAcknowledgedAt, refused.RouteRiskAcknowledgedBy).Should().Be((null, null),
+                "отзыв A применился: пара снята обоими полями");
+            refused.TutorPersonaId.Should().Be(tutorId, "отказ B не тронул тьютора");
+            PersonasOf(id).Should().HaveCount(personasBefore, "отказ B не начал провижн персон");
+
+            // --- Порядок 2: правка зафиксирована первой, отзыв — после неё. ---
+            hold.Clear();
+            var id2 = await EnableChild("kid-consent-revoke-race-2");
+            hold.Arm();
+            var edit2 = PutAsync(id2, editBody);
+            await hold.Arrived!.WaitAsync(TimeSpan.FromSeconds(30));
+            hold.Open();
+            (await edit2).Status.Should().Be(HttpStatusCode.OK, "на момент фиксации B согласие живо");
+            _users.GetById(id2)!.ChildMode!.Model.Should().Be("haiku", "B записал свой маршрут");
+
+            (await PutAsync(id2, revokeBody)).Status.Should().Be(HttpStatusCode.OK);
+            var revoked = _users.GetById(id2)!.ChildMode!;
+            revoked.Model.Should().BeEmpty("отзыв пришёл телом без маршрута — маршрут пуст");
+            (revoked.RouteRiskAcknowledgedAt, revoked.RouteRiskAcknowledgedBy).Should().Be((null, null),
+                "отзыв снимает пару после успешной правки");
+        }
+        finally
+        {
+            hold.Open();
+            hold.Clear();
+        }
     }
 
     [Fact]
@@ -1732,8 +2663,8 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
 
         // Ребёнок с согласием, отзыв под упавшим провижером: откат возвращает прежний профиль
         // как был — пара остаётся обеими полями, «половины» (At без By) после 500 быть не может.
-        // Отзыв — телом без маршрутов (при живом маршруте отозвать нельзя: маршрут без согласия
-        // не годен, такое тело отбивается до стора — это другой тест).
+        // Отзыв — телом без маршрутов (то же снятие галки, что у окна, но без маршрута: так
+        // откат проверяется независимо от равенства маршрута живому — Г37).
         var kid = await EnableChild("kid-consent-rollback-2");
         (await PutAsync(kid, BodyWithProfileConsent(true))).Status.Should().Be(HttpStatusCode.OK);
         var (at0, by0) = StoredConsent(kid);
@@ -1781,11 +2712,14 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
     [Fact]
     public async Task Put_ПровижерУпал_ResetRules_ОткатСохраняетПрежниеПравилаИТьютора()
     {
+        // Г38, правило 5: откат профиля не трогает провижн-поле — ключ берётся из живой
+        // записи. Персона, созданная упавшим вызовом, ключом стала, поэтому откат её не удаляет
+        // (иначе ключ остался бы висячим); правила возвращаются прежними.
         var id = await EnableChild("kid-rollback-rules");
         SeedRules(id, RulesT0, "Прежние правила");
         var tutor = _users.GetById(id)!.ChildMode!.TutorPersonaId;
         // ключ тьютора «повис» (персона жива, ключа нет): Ensure создаст новую персону,
-        // вещание упадёт — откат обязан удалить новую и вернуть профиль как был
+        // закрепит её ключом, вещание упадёт — откат вернёт прежние правила
         var live = _users.GetById(id)!.ChildMode!;
         live.TutorPersonaId = "";
         _hosts.BroadcasterStub.ThrowFor = id;
@@ -1796,7 +2730,10 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
             var stored = _users.GetById(id)!.ChildMode!;
             stored.RulesAgreedAt.Should().Be(RulesT0, "откат целиком: правила прежние, а не сброшенные resetRules");
             stored.RulesSummary.Should().Be("Прежние правила");
-            PersonasOf(id).Select(p => p.Id).Should().BeEquivalentTo(new[] { tutor }, "новая персона удалена, прежняя цела");
+            stored.TutorPersonaId.Should().NotBeNullOrEmpty("ключ не снят откатом");
+            _hosts.Services.GetRequiredService<PersonaManager>().Get(stored.TutorPersonaId, id)
+                .Should().NotBeNull("ключ живой: персона, созданная упавшим вызовом, не удалена");
+            PersonasOf(id).Select(p => p.Id).Should().Contain(tutor, "прежняя персона цела");
         }
         finally
         {
@@ -1970,6 +2907,200 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         status.Should().Be(HttpStatusCode.OK);
         CodeOf(body).Should().NotBe("not_container");
         body.GetProperty("profile").ValueKind.Should().Be(JsonValueKind.Null);
+        // Профиля нет — проверять нечего: readiness null, а не «ок» (Г26).
+        body.GetProperty("readiness").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    // --- готовность профиля (Г26): взрослый видит причину неготовности; «не проверено» ≠ «готов» ---
+
+    [Fact]
+    public async Task GetProfile_МаршрутНеРезолвится_routeOkFalse()
+    {
+        // Мёртвый маршрут живого профиля: PUT такого тела не принял бы (400 provider_not_api_key),
+        // поэтому ключ гасится в сторе напрямую — ровно так его оставила бы удалённая запись пула.
+        var id = await EnableChild("kid-readiness-dead-route");
+        _users.GetById(id)!.ChildMode!.ProviderKey = "no-such-provider";
+
+        var (status, body) = await GetAsync(id);
+        status.Should().Be(HttpStatusCode.OK);
+        var readiness = body.GetProperty("readiness");
+        readiness.GetProperty("routeOk").GetBoolean().Should().BeFalse();
+        // Причина — внутренний отказ ChildRoute, а не общая «недоступно»: по ней взрослый отличает
+        // «нет записи» от «чужой модели» и «нет согласия на риск» (ребёнку внутренний имени нет).
+        readiness.GetProperty("routeRefusal").GetString().Should().Be("noRoute");
+        readiness.GetProperty("onboardingBlockedBy").GetString().Should().Be("route_unavailable",
+            "первая по порядку первого входа причина — маршрут (тот же порядок, что у 409 rules/start)");
+    }
+
+    [Fact]
+    public async Task GetProfile_НетОкон_windowsEmptyTrue_и_BlockedByOutOfWindow()
+    {
+        // Окна «Уроков» не выставлены вовсе — readiness обязан назвать это и при живом маршруте:
+        // routeOk=true сам по себе не «готов» («входить некуда» — тот же смысл, что out_of_window
+        // калькулятора, ChildLimitsCalculator.cs:88).
+        var id = await NewContainerUser("kid-readiness-no-windows");
+        var (putStatus, _) = await PutAsync(id, new
+        {
+            enabled = true,
+            acknowledgeRouteRisk = true,
+            providerKey = KidsKey,
+            model = "sonnet",
+            spaces = new Dictionary<string, object>
+            {
+                ["lessons"] = new { windows = Array.Empty<object>(), dailyMinutes = 40 },
+            },
+            dailyBudgetUsd = 2,
+        });
+        putStatus.Should().Be(HttpStatusCode.OK, "пустые окна — законное значение профиля (ValidateSpaces)");
+
+        var (status, got) = await GetAsync(id);
+        status.Should().Be(HttpStatusCode.OK);
+        var readiness = got.GetProperty("readiness");
+        readiness.GetProperty("routeOk").GetBoolean().Should().BeTrue("маршрут жив — но это не готовность");
+        readiness.GetProperty("routeRefusal").ValueKind.Should().Be(JsonValueKind.Null, "маршрут принят — причины нет");
+        readiness.GetProperty("windowsEmpty").GetBoolean().Should().BeTrue();
+        readiness.GetProperty("onboardingBlockedBy").GetString().Should().Be("out_of_window");
+    }
+
+    [Fact]
+    public async Task GetProfile_ВсёНастроено_readinessБезПричин()
+    {
+        // Живой маршрут + выставленные окна: из проверяемого здесь ничего не закрыто.
+        // null — именно «ничего из проверенного», а не «не проверено»: различать их обязан фронт (Г28).
+        var id = await EnableChild("kid-readiness-ready");
+        var (status, body) = await GetAsync(id);
+        status.Should().Be(HttpStatusCode.OK);
+        var readiness = body.GetProperty("readiness");
+        readiness.GetProperty("routeOk").GetBoolean().Should().BeTrue();
+        readiness.GetProperty("routeRefusal").ValueKind.Should().Be(JsonValueKind.Null);
+        readiness.GetProperty("windowsEmpty").GetBoolean().Should().BeFalse();
+        readiness.GetProperty("onboardingBlockedBy").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task GetProfile_СбойПроверки_readinessNull()
+    {
+        // Нечитаемый профиль — сбой проверки: пустая модель роняет IsValid политики
+        // (ChildModePolicy.cs:39), ребёнку закрыто всё, и rules/start ответил бы 503
+        // policy_unavailable (ChildRulesController.cs:82). readiness обязан сказать то же самое,
+        // а не вердикт по рваным полям: "modelNotConcrete" звучало бы как «разобрались и не
+        // нашли», а разбора не было.
+        var id = await EnableChild("kid-readiness-unreadable");
+        _users.GetById(id)!.ChildMode!.Model = "";
+        _policy.For(id)!.DenyAll.Should().BeTrue("профиль стал нечитаемым — это и есть сбой проверки");
+
+        var (status, body) = await GetAsync(id);
+        status.Should().Be(HttpStatusCode.OK);
+        body.GetProperty("profile").ValueKind.Should().NotBe(JsonValueKind.Null, "профиль отдаётся как раньше");
+        body.GetProperty("readiness").ValueKind.Should().Be(JsonValueKind.Null, "по нечитаемому профилю проверки нет");
+    }
+
+    // --- хвосты ревью Г26 (a5108e6e): отказ назван всегда · имена живого отказа · один снимок ---
+
+    [Fact]
+    public void Readiness_КаждыйОтказМаршрута_НазванСвоейПричиной()
+    {
+        // Инвариант: у routeOk=false причина названа всегда — пустого routeRefusal при отказе
+        // быть не может («отказ без причины» фронт (Г28) показал бы как «непонятно что»).
+        // Тест проходит по ВСЕМУ enum'у: новый член ChildRouteRefusal проверяется сам, без
+        // правки этого теста, — вне таблицы он обязан выйти под маркером, а не пустотой и не
+        // выдуманным именем. Проверено мутацией: при текущем enum ветка «_ => null» недостижима
+        // и тест остаётся зелёным; добавленный чен + «_ => null» — красный («у отказа маршрута
+        // «ProbeMember» … found <null>»), тот же чен с маркером — зелёный.
+        var known = new Dictionary<ChildRouteRefusal, string>
+        {
+            [ChildRouteRefusal.NoRoute] = "noRoute",
+            [ChildRouteRefusal.ModelNotConcrete] = "modelNotConcrete",
+            [ChildRouteRefusal.ModelUnpriced] = "modelUnpriced",
+            [ChildRouteRefusal.ModelNotOnPlan] = "modelNotOnPlan",
+            [ChildRouteRefusal.RiskUnacknowledged] = "riskUnacknowledged",
+            [ChildRouteRefusal.ModelNotOfProvider] = "modelNotOfProvider",
+        };
+        foreach (var refusal in Enum.GetValues<ChildRouteRefusal>())
+        {
+            var wire = ChildProfileValidator.ToWireReason(refusal);
+            wire.Should().NotBeNullOrEmpty($"у отказа маршрута «{refusal}» readiness обязан назвать причину");
+            if (known.TryGetValue(refusal, out var name))
+                wire.Should().Be(name, $"имя отказа «{refusal}» — часть контракта фронта");
+            else
+                wire.Should().StartWith("unmapped:",
+                    $"члена «{refusal}» в контракте нет: он отмечается маркером со своим именем, а не выдуманным");
+        }
+    }
+
+    [Fact]
+    public async Task GetProfile_ПричиныReadiness_ТемиЖеЧтоУЖивогоОтказа()
+    {
+        // Инвариант: readiness называет теми же токенами, что живой отказ той же причины —
+        // «route_unavailable» у 409 rules/start (ChildRulesController.FirstEntryRefusal) и
+        // «out_of_window» у 409 состояния (ChildStateJsonConverter.ToWire — тот же словарь,
+        // что rulesBlockedBy статуса). Два имени одной проблемы фронт читал бы как два разных
+        // состояния; смена токена в живом отказе краснит этот тест.
+        async Task<(HttpStatusCode Status, JsonElement Body)> StartRules(string name)
+        {
+            var resp = await _hosts.CreateAuthenticatedClient(name, KidsPassword).PostAsync("/api/child/rules/start", null);
+            var text = await resp.Content.ReadAsStringAsync();
+            return (resp.StatusCode, text.Length > 0 ? JsonSerializer.Deserialize<JsonElement>(text) : default);
+        }
+
+        // Маршрут мёртв (ключ гасится в сторе напрямую: PUT такого тела не принял бы) — первая
+        // по порядку причина первого входа.
+        var deadRoute = await EnableChild("kid-readiness-word-route");
+        _users.GetById(deadRoute)!.ChildMode!.ProviderKey = "no-such-provider";
+        var (_, deadGet) = await GetAsync(deadRoute);
+        var deadToken = deadGet.GetProperty("readiness").GetProperty("onboardingBlockedBy").GetString();
+        var (deadStatus, deadRefusal) = await StartRules("kid-readiness-word-route");
+        deadStatus.Should().Be(HttpStatusCode.Conflict, $"мёртвый маршрут закрыл первый вход: {deadRefusal}");
+        CodeOf(deadRefusal).Should().Be(deadToken,
+            "одна причина — один токен у readiness и у 409 rules/start");
+
+        // Окна «Уроков» не выставлены вовсе (законный профиль, «входить некуда») — вторая.
+        var noWindows = await NewContainerUser("kid-readiness-word-windows");
+        var (putStatus, _) = await PutAsync(noWindows, new
+        {
+            enabled = true,
+            acknowledgeRouteRisk = true,
+            providerKey = KidsKey,
+            model = "sonnet",
+            spaces = new Dictionary<string, object>
+            {
+                ["lessons"] = new { windows = Array.Empty<object>(), dailyMinutes = 40 },
+            },
+            dailyBudgetUsd = 2,
+        });
+        putStatus.Should().Be(HttpStatusCode.OK);
+        var (_, windowsGet) = await GetAsync(noWindows);
+        var windowsToken = windowsGet.GetProperty("readiness").GetProperty("onboardingBlockedBy").GetString();
+        var (windowsStatus, windowsRefusal) = await StartRules("kid-readiness-word-windows");
+        windowsStatus.Should().Be(HttpStatusCode.Conflict, $"окон нет — первый вход закрыт: {windowsRefusal}");
+        CodeOf(windowsRefusal).Should().Be(windowsToken,
+            "«входить некуда» — то же имя, что у 409 состояния и rulesBlockedBy статуса");
+    }
+
+    [Fact]
+    public async Task GetProfile_ПравкаМеждуЧтениями_ПрофильИReadinessОднимСнимком()
+    {
+        // Инвариант: профиль и вердикт считаются по ОДНОМУ чтению стора. Здесь правка
+        // взрослого попадает ровно туда, где она ломала прежний порядок: обёртка политики
+        // (SnapshotRacePolicy) пишет нечитаемый профиль в стор на первом своём чтении — ручка
+        // прочла бы живое состояние раньше, а вердикт взяла бы после правки. Ответ обязан быть
+        // целым по одному состоянию: показан тот профиль, по которому оценено, и вердикт по нему
+        // же — «сбой проверки», а не «снимок пополам» (живой профиль + readiness null).
+        // Мутация «читать профиль из users.GetById, а вердикт из childPolicy.For» краснит
+        // первую проверку: model в ответе осталась бы "sonnet".
+        var id = await EnableChild("kid-readiness-one-snapshot");
+        _hosts.PolicyStub.Arm(id);
+        try
+        {
+            var (status, body) = await GetAsync(id);
+            status.Should().Be(HttpStatusCode.OK);
+            body.GetProperty("profile").GetProperty("model").GetString().Should().BeEmpty(
+                "профиль в ответе — тот же снимок, по которому вынесен вердикт");
+            body.GetProperty("readiness").ValueKind.Should().Be(JsonValueKind.Null,
+                "по нечитаемому снимку — сбой проверки, а не вердикт по рваным полям");
+            _users.GetById(id)!.ChildMode!.Model.Should().BeEmpty("стор после ответа — то же состояние, что показано");
+        }
+        finally { _hosts.PolicyStub.Arm(""); }
     }
 
     /// <summary>Подменённый Dify: список датасетов — по слову теста, отказ — по флагу.
@@ -2044,6 +3175,12 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
         // нарастили его на своих creation, и «первая» этого теста не стала бы первой.
         // Чужие тесты хука не ставят — поведение стаба прежнее.
         public Action? OnFirstCreated;
+
+        // Сколько первых «created» владельца пропустить до отказа (сторож сироты первого PUT):
+        // тьютор профиля создаётся первым, репетитор предмета — вторым; тесту нужно падение
+        // на втором, чтобы откат случился ПОСЛЕ закрепления собственного тьютора.
+        public int SkipCreated { get; set; }
+
         private int _createdCount;
         public void ArmFirstCreated(Action hook)
         {
@@ -2101,14 +3238,35 @@ public class UsersChildProfileTests : IClassFixture<UsersChildProfileTests.Hosts
             if (ownerId == ThrowFor) throw new InvalidOperationException("вещание тьютора не удалось");
         }
 
-        public Task ToSession(string sessionId, ServerMessage message) => Task.CompletedTask;
+        // Счётчик «provider-switched» конкретного чата (Г25, тест гонки репина): тест читает его
+        // до и после итерации — на параллельные смены у одного чата должна быть ровно одна
+        // настоящая смена. Счётчик пассивен: чужие тесты его не читают.
+        private int _switchCount;
+        private string? _switchFor;
+        public int CountSwitches(string sessionId)
+        {
+            Volatile.Write(ref _switchFor, sessionId);
+            return Volatile.Read(ref _switchCount);
+        }
+
+        public Task ToSession(string sessionId, ServerMessage message)
+        {
+            if (message is ProviderSwitchedMessage && sessionId == Volatile.Read(ref _switchFor))
+                Interlocked.Increment(ref _switchCount);
+            return Task.CompletedTask;
+        }
         public Task ToSessionExcept(string sessionId, string exceptConnectionId, ServerMessage message) => Task.CompletedTask;
         public Task ToOwner(string ownerId, ServerMessage message)
         {
-            if (ownerId == ThrowFor && message is PersonasChangedMessage { Action: "created" } && ++_createdCount == 1)
+            if (ownerId == ThrowFor && message is PersonasChangedMessage { Action: "created" })
             {
-                OnFirstCreated?.Invoke();
-                throw new InvalidOperationException("вещание создания отклонено тестом (вклинивание сделано)");
+                var created = Interlocked.Increment(ref _createdCount);
+                if (created == 1 && OnFirstCreated is not null)
+                {
+                    OnFirstCreated.Invoke();
+                    throw new InvalidOperationException("вещание создания отклонено тестом (вклинивание сделано)");
+                }
+                if (created <= SkipCreated) return Task.CompletedTask;
             }
             if (ownerId == _holdFor && message is PersonasChangedMessage { Action: "created" } && ++_holdCount == 1)
             {

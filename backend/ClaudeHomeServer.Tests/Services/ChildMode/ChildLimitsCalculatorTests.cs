@@ -29,12 +29,19 @@ namespace ClaudeHomeServer.Tests.Services.ChildMode;
 /// 7. сериализация DTO — дословно контракт фронта (snake_case состояния, camelCase поля);
 /// 8. журнала не прочитать (стор бросает) — time_up с minutesLeft null, без исключения наружу;
 /// 9. пользовательской таймзоны нет или она неразборная — берётся зона из конфигурации
-///    (Asia/Yekaterinburg — смещение +05:00), не фолбэк инстанса.
+///    (Asia/Yekaterinburg — смещение +05:00), не фолбэк инстанса;
+/// 10. поля Г24: rulesBlockedBy — состояние той же цепи без rules_pending (та же wire-строка,
+///     что 409 первого входа; null при ok/warn — «больше ничего не мешает»), и оно не зависит
+///     от rulesExempt вызова; routeUnavailable — вердикт маршрута профиля, null без пула/реестра
+///     («не проверено», не false).
 /// Мутации: «spend is null → не проверять бюджет» краснеет НетШвыSpend_...;
 /// «фолбэк таймзоны на UTC» краснеет Таймзона_БезПользовательской_...;
 /// «nextWindowAt при любом state» краснеет ПравилаПорядка_... и НетОкон_...;
 /// «поменять местами budget и out_of_window» краснеет ПорядокПричин_БюджетСтаршеВнеОкна...;
-/// «не читать конфиг, сразу Moscow» краснеет ТаймзонаИзКонфигурации_....
+/// «не читать конфиг, сразу Moscow» краснеет ТаймзонаИзКонфигурации_...;
+/// «rulesBlockedBy = состояние вызова» краснеет rulesBlockedBy_НетОкон… (rules_pending старшее);
+/// «при отсутствии пула/реестра — false» краснеет Status_БезПула_routeUnavailableNull;
+/// «поле не считается вовсе» краснеет тесты ручки (живой и мёртвый маршрут).
 /// Платформонезависимо: Path.GetTempPath(), фиксированные смещения в моментах;
 /// Europe/Moscow — IANA-зона без DST (всегда +03:00), есть и на Linux, и на Windows.
 /// </summary>
@@ -383,6 +390,78 @@ public sealed class ChildLimitsCalculatorTests : IDisposable
         Calc().Evaluate("нет-такого-владельца", "lessons", InWindow).Should().BeNull();
     }
 
+    // ─── добавочные поля статуса (Г24): rulesBlockedBy, routeUnavailable ───
+
+    [Fact]
+    public void rulesBlockedBy_НетОкон_OutOfWindow()
+    {
+        // Правила не согласованы: старшая причина статуса — rules_pending (порядок И3 не меняется),
+        // но статус обязан назвать и то, что закрыло бы первый вход к правилам без единственного
+        // исключения И3. Здесь — отсутствие окон: та же wire-строка, что 409 первого входа (Г23).
+        var pendingProfile = Profile(rulesAgreed: false);
+        pendingProfile.Spaces["lessons"].Windows.Clear();
+        var pending = Calc().Evaluate(AddChild(pendingProfile), "lessons", InWindow)!;
+        pending.State.Should().Be(ChildState.RulesPending, "rules_pending остаётся старшей причиной");
+        pending.RulesBlockedBy.Should().Be("out_of_window", "и без правил вход закрыт — отсутствие окна");
+
+        // Согласованные правила: то же состояние той же цепью. rulesBlockedBy не «переставляет»
+        // state и не является его копией по построению — он называет ровно то, что ниже rules_pending.
+        var agreedProfile = Profile();
+        agreedProfile.Spaces["lessons"].Windows.Clear();
+        var agreed = Calc().Evaluate(AddChild(agreedProfile), "lessons", InWindow)!;
+        agreed.State.Should().Be(ChildState.OutOfWindow);
+        agreed.RulesBlockedBy.Should().Be("out_of_window");
+
+        // Ok и Warn ничего не блокируют (Blocks): называть нечего — null, а не "ok".
+        Calc().Evaluate(AddChild(Profile()), "lessons", InWindow)!.RulesBlockedBy.Should().BeNull();
+
+        var warnId = AddChild(Profile(dailyMinutes: 40));
+        RecordMinutes(warnId, 36);
+        var warn = Calc().Evaluate(warnId, "lessons", InWindow)!;
+        warn.State.Should().Be(ChildState.Warn);
+        warn.RulesBlockedBy.Should().BeNull("warn чат не блокирует — поле говорит только о запрете");
+    }
+
+    [Fact]
+    public void rulesExempt_ПоПрежнему_СнимаетТолькоRulesPending()
+    {
+        // Единственное исключение И3 (чат онбординга правил, KM-B5d) снимает ровно rules_pending:
+        // окно, дневной лимит и бюджет достаются и ему, и rulesBlockedBy называет их тем же именем,
+        // что отдаётся 409 первого входа.
+        var noWindow = Profile(rulesAgreed: false);
+        noWindow.Spaces["lessons"].Windows.Clear();
+        var noWindowStatus = Calc().Evaluate(AddChild(noWindow), "lessons", InWindow, rulesExempt: true)!;
+        noWindowStatus.State.Should().Be(ChildState.OutOfWindow, "без согласия правил окно действует и на чат правил");
+        noWindowStatus.RulesBlockedBy.Should().Be("out_of_window");
+
+        var timeUpId = AddChild(Profile(dailyMinutes: 40));
+        RecordMinutes(timeUpId, 40);
+        var timeUp = Calc().Evaluate(timeUpId, "lessons", InWindow, rulesExempt: true)!;
+        timeUp.State.Should().Be(ChildState.TimeUp);
+        timeUp.RulesBlockedBy.Should().Be("time_up");
+
+        var budgetId = AddChild(Profile(dailyBudgetUsd: 10m));
+        var budget = Calc(new FixedSpend(10m, 0m)).Evaluate(budgetId, "lessons", InWindow, rulesExempt: true)!;
+        budget.State.Should().Be(ChildState.BudgetExhausted);
+        budget.RulesBlockedBy.Should().Be("budget_exhausted");
+
+        // И ровно обратное: с окном, лимитом и бюджетом чат правил открыт.
+        var ok = Calc().Evaluate(AddChild(Profile()), "lessons", InWindow, rulesExempt: true)!;
+        ok.State.Should().Be(ChildState.Ok);
+        ok.RulesBlockedBy.Should().BeNull();
+    }
+
+    [Fact]
+    public void Status_БезПула_routeUnavailableNull()
+    {
+        // Маршрута нет ни в пуле, ни в реестре — их вообще не спросишь: «не проверено» — null,
+        // а не false («маршрут жив») и не true («маршрут мёртв»). Тот же приём, что «бюджет не
+        // проверить», но здесь отсутствие честнее отказа: запрет на бэке держат точки ChildRoute
+        // (валидатор профиля, запуск хода, rules/start), а не это поле.
+        var id = AddChild(Profile());
+        Calc().Evaluate(id, "lessons", InWindow)!.RouteUnavailable.Should().BeNull();
+    }
+
     [Fact]
     public void КонтрактСериализуетсяДословноКакНаФронте()
     {
@@ -395,7 +474,10 @@ public sealed class ChildLimitsCalculatorTests : IDisposable
             10_485_760, ChildLimitsCalculator.AttachmentTypesAllowList, null,
             // Добавочные поля KM-B5e2: здесь — «не заданы» (null / пусто), их содержательные
             // значения проверяет Status_ПрофильСУстановками (тест ручки).
-            null, [], null);
+            null, [], null,
+            // Добавочные поля Г24: здесь — непустые, чтобы проверить сам тип wire-значения
+            // (строка / bool); содержательные — rulesBlockedBy_НетОкон… и тесты ручки.
+            "out_of_window", true);
         var json = JsonSerializer.Serialize(status, new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -420,6 +502,9 @@ public sealed class ChildLimitsCalculatorTests : IDisposable
         root.GetProperty("dailyMinutes").ValueKind.Should().Be(JsonValueKind.Null);
         root.GetProperty("windows").GetArrayLength().Should().Be(0);
         root.GetProperty("minutesToday").ValueKind.Should().Be(JsonValueKind.Null);
+        // Добавочные поля Г24 — те же camelCase-имена контракта: строка причины и bool.
+        root.GetProperty("rulesBlockedBy").GetString().Should().Be("out_of_window");
+        root.GetProperty("routeUnavailable").GetBoolean().Should().BeTrue();
     }
 
     private sealed class FixedSpend(decimal todayUsd, decimal monthUsd) : IOwnerSpendReader

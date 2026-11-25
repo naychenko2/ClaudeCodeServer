@@ -6,6 +6,7 @@ using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.ChildMode;
+using ClaudeHomeServer.Services.Llm;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -17,8 +18,12 @@ namespace ClaudeHomeServer.Controllers;
 ///
 /// start идемпотентен: незавершённый чат онбординга (тот же поиск, что исключает его из списка
 /// чатов KM-B6a: OnboardingKind = ChildRules) возвращается как есть, нового — новый чат с
-/// закреплёнными полями как у KM-B6a. agree пишет ТОЛЬКО RulesAgreedAt/RulesSummary под тем же
-/// локом UserStore, что и админский PUT: согласие не затирает лимиты, правка лимитов — согласие.
+/// закреплёнными полями как у KM-B6a. Перед резюмом незавершённый чат догоняется к живому профилю
+/// (SessionManager.RepinChildRulesAsync, Г32): смена поставщика, пропущенная PUT'ом под идущим
+/// ходом, дотягивается следующим входом ребёнка, а не вторым сохранением профиля взрослым; под ещё
+/// идущим ходом поля не двигаются, а отказ называет ожидание. agree пишет ТОЛЬКО
+/// RulesAgreedAt/RulesSummary под тем же локом UserStore, что и админский PUT: согласие не затирает
+/// лимиты, правка лимитов — согласие.
 /// Сброс согласия — только админ (resetRules, KM-B1e).
 ///
 /// Первое сообщение — та же процедура, что у OnboardingController.user/start: лок kickoff с
@@ -30,16 +35,35 @@ namespace ClaudeHomeServer.Controllers;
 /// Порядок отказов: start — 403 not_child → 503 policy_unavailable → 409 rules_already_agreed;
 /// agree — 403 not_child → 400 summary_empty → 400 summary_too_long → 404 not_rules_chat →
 /// 409 rules_already_agreed; если профиль пропал между проверкой согласия и записью —
-/// 503 policy_unavailable. Необработанного исключения наружу нет: сбой чтения или создания — 503.
+/// 503 policy_unavailable. Необработанного исключения наружу нет: сбой чтения, расчёта или
+/// создания — 503.
+///
+/// Г23: отказ первого входа называет причину, а не прячет её под общим 503. Порядок после
+/// rules_already_agreed: маршрут профиля не резолвится (ChildRoute.Evaluate, И2″) → 409
+/// route_unavailable; окно/дневный лимит/бюджет (ChildLimitsCalculator, И3; rulesExempt снимает
+/// только rules_pending) → 409 {code: состояние через ToWire}; существующий чат не сверяется с
+/// живым маршрутом (IChildModeGate.LaunchMismatch) → 409 chat_mismatch.
 /// </summary>
 [ApiController]
 [Authorize]
 [Route("api/child")]
+// Причина отказа первого входа — только эти три точки: ChildLimitsCalculator (окно/лимит/бюджет),
+// ChildRoute (маршрут профиля, И2″) и сверка LaunchMismatch у гейта. Пул и реестр — вход только
+// для ChildRoute.Evaluate: та же чистая функция, что у валидатора профиля и у сверки запуска.
+// Реестр опционален (тот же приём, что у ChildModeGate): без него Evaluate — fail-closed
+// (ChildRoute.cs:133: «providers == null — отказ»), т.е. 409 route_unavailable с причиной в
+// журнале, а не 500 на неконструируемом контроллере.
+// Атрибута SubsystemUsage здесь нет: ручка детская (ядро), а не обращение к вертикали llm —
+// приписал бы все эндпоинты онбординга вертикали (тот же порядок, что у ChildChatsController).
 public class ChildRulesController(
     IChildModePolicy policy,
+    IChildModeGate childGate,
+    ChildLimitsCalculator limits,
     UserStore users,
     SessionManager sessions,
-    ILogger<ChildRulesController> logger) : ControllerBase
+    ClaudeSubscriptionPool? pool,
+    ILogger<ChildRulesController> logger,
+    LlmProviderRegistry? providers = null) : ControllerBase
 {
     private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
 
@@ -74,31 +98,69 @@ public class ChildRulesController(
         try
         {
             // Перечитываем профиль под локом: параллельный start или resetRules админа могли
-            // сменить состояние, пока этот запрос стоял в очереди.
-            profile = policy.For(UserId)?.Profile;
-            if (profile is null)
+            // сменить состояние, пока этот запрос стоял в очереди. Нечитаемый под локом профиль
+            // (DenyAll) — тот же 503, что и до лока: отказ обязан стоять до всякого создания чата.
+            var fresh = policy.For(UserId);
+            if (fresh is not { DenyAll: false, Profile: { } live })
                 earlyReturn = Unavailable();
-            else if (profile.RulesAgreedAt is not null)
-                earlyReturn = ChildError(409, "rules_already_agreed", "Правила уже согласованы — уроки открыты.");
             else
             {
-                // Резюм: живой незавершённый чат онбординга возвращается как есть
-                // (GetProjectlessChats уже отдаёт по UpdatedAt убыв. — берём последний).
-                chat = sessions.GetProjectlessChats(UserId)
-                    .FirstOrDefault(s => s.OnboardingKind == OnboardingKinds.ChildRules && s.ChildSpace != null);
-                if (chat is null)
+                // Профиль под локом живой и читаемый: всё дальше — только по нему
+                // (отказ первого входа, закрепление чата, kickoff тьютора).
+                profile = live;
+                earlyReturn = FirstEntryRefusal(live);
+                if (earlyReturn is null)
                 {
-                    // Закреплённые поля — как у чата «Уроки» (KM-B6a): сверка И1-бис и лимиты И3
-                    // идут внутри старта хода; чат правил — единственное исключение И3 (ChildModeGate).
-                    chat = await sessions.CreateChatAsync(UserId, ChildModeLaunch.RequiredMode,
-                        model: profile.Model, personaId: profile.TutorPersonaId,
-                        onboardingKind: OnboardingKinds.ChildRules, childSpace: ChildSpaces.Lessons,
-                        providerKey: profile.ProviderKey);
-                    // CanonicalizeModel мог переписать модель — закрепляем ровно профильную
-                    if (chat.Model != profile.Model)
+                    // Г32: догон незавершённого чата правил к живому профилю — до резюма и сверки
+                    // запуска. PUT со сменой поставщика пропускает чат с идущим ходом
+                    // (RepinOneChildChatAsync), а догона на старте хода (LiveRouteFor /
+                    // CatchUpChildChatAsync) чату правил не расширяется: он не ходит по урокам.
+                    // Без этой точки следующий вход отказывал 409 chat_mismatch, и выходом был
+                    // неочевидный второй PUT профиля. Догон — тот же RepinChildRulesAsync, что в
+                    // PUT: принятый маршрут профиля (LiveRulesRouteFor), идущий ход не прерывается,
+                    // транскрипт копируется только на свободном чате, сериализация — тем же
+                    // ChildRepinGate (строгий порядок общий с PUT). Согласованный чат правил —
+                    // история, он снимается кандидатом там же.
+                    await sessions.RepinChildRulesAsync(UserId);
+                    // Резюм: живой незавершённый чат онбординга возвращается как есть
+                    // (GetProjectlessChats уже отдаёт по UpdatedAt убыв. — берём последний).
+                    chat = sessions.GetProjectlessChats(UserId)
+                        .FirstOrDefault(s => s.OnboardingKind == OnboardingKinds.ChildRules && s.ChildSpace != null);
+                    if (chat is null)
                     {
-                        chat.Model = profile.Model;
-                        sessions.SaveSessions();
+                        // Закреплённые поля — как у чата «Уроки» (KM-B6a): сверка И1-бис и лимиты И3
+                        // идут внутри старта хода; чат правил — единственное исключение И3 (ChildModeGate).
+                        chat = await sessions.CreateChatAsync(UserId, ChildModeLaunch.RequiredMode,
+                            model: live.Model, personaId: live.TutorPersonaId,
+                            onboardingKind: OnboardingKinds.ChildRules, childSpace: ChildSpaces.Lessons,
+                            providerKey: live.ProviderKey);
+                        // CanonicalizeModel мог переписать модель — закрепляем ровно профильную
+                        if (chat.Model != live.Model)
+                        {
+                            chat.Model = live.Model;
+                            sessions.SaveSessions();
+                        }
+                    }
+                    else if (childGate.LaunchMismatch(UserId, chat) is { } mismatch)
+                    {
+                        // Существующий чат не сверяется с живым маршрутом (полями профиля): резюм
+                        // вернул бы чат, который не сможет ходить. Внутренняя причина сверки —
+                        // в журнале; ребёнку — текст без обещания уведомления: эта точка события
+                        // child/route-refusal не публикует (единственная публикация —
+                        // ChildModeGate.LogRefusal), обещания здесь не будет никогда — тот же
+                        // выбор, что у TurnRefusalFor для чата правил (ChildModeGate.cs:121-123).
+                        logger.LogWarning("Детский режим: чат онбординга правил не сверяется с живым маршрутом (owner {Owner}, chat {Chat}): {Reason}",
+                            UserId, chat.Id, mismatch);
+                        // Догон выше не дотянул чат: под идущим ходом перенос на нового поставщика
+                        // отложен (RepinOneChildChatAsync). Wire-код остаётся прежним —
+                        // chat_mismatch, нового не заводим, — но текст называет причину честно:
+                        // «дождись окончания ответа», а не общий «не совпадает». Ошибки здесь нет:
+                        // для чата правил расхождение полей при живом ходе — ровно этот отложенный
+                        // перенос (тот же пропуск, что у PUT), и после конца хода его дотягивает
+                        // следующий вход.
+                        earlyReturn = sessions.HasTurnInFlight(chat.Id)
+                            ? ChildError(409, "chat_mismatch", "Тьютор ещё отвечает. Дождись окончания ответа и открой разговор ещё раз.")
+                            : ChildError(409, "chat_mismatch", ChildRoute.RefusedTextNoGuardians);
                     }
                 }
             }
@@ -114,6 +176,47 @@ public class ChildRulesController(
 
         await EnsureKickoffAsync(chat!, profile!);
         return Ok(new { sessionId = chat!.Id });
+    }
+
+    // Отказы первого входа по живому профилю (Г23): null — чат можно открывать. Порядок —
+    // контрактный: rules_already_agreed → route_unavailable → <состояние И3>. Каждый называет
+    // причину, а не общий 503: 503 остаётся только за нечитаемым профилем и за сбоем расчёта.
+    private IActionResult? FirstEntryRefusal(ChildProfile profile)
+    {
+        if (profile.RulesAgreedAt is not null)
+            return ChildError(409, "rules_already_agreed", "Правила уже согласованы — уроки открыты.");
+
+        // Маршрут профиля (И2″) — то, чем этот чат будет открыт: не резолвится — открыть нечем.
+        // Согласие на риск — поле живого профиля (решение 26), его читает вызывающий. Текст —
+        // без обещания уведомления: эта точка события child/route-refusal не публикует (единственная
+        // публикация — ChildModeGate.LogRefusal), «уведомление отправлено» было бы неправдой даже
+        // при опекунах — тот же выбор, что у ChildRoute.Resolve. Причина отказа (Refusal) — в
+        // журнале: по ней взрослый отличит «нет маршрута» от «модели не той» и от «нет согласия
+        // на риск»; в ответе внутреннего имени причины нет никогда.
+        if (ChildRoute.Evaluate(profile.ProviderKey, profile.Model,
+                profile.RouteRiskAcknowledgedAt is not null, pool, providers) is { Refusal: { } refusal })
+        {
+            logger.LogWarning("Детский режим: маршрут профиля ребёнка {Owner} не развёрнут: {Reason}",
+                UserId, refusal);
+            return ChildError(409, "route_unavailable", ChildRoute.RefusedTextNoGuardians);
+        }
+
+        // Окно, дневной лимит и бюджет действуют и на чат правил: исключение И3 снимает только
+        // rules_pending (отсюда rulesExempt). Отказ — та же форма, что у создания урока (№3):
+        // {code: состояние через ToWire} + текст И3.
+        try
+        {
+            if (limits.Evaluate(UserId, ChildSpaces.Lessons, DateTimeOffset.UtcNow, rulesExempt: true) is { } status
+                && ChildLimitsCalculator.Blocks(status.State))
+                return new JsonResult(new { code = ChildStateJsonConverter.ToWire(status.State), message = ChildLimitTexts.For(status.State) })
+                    { StatusCode = 409 };
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Детский режим: лимиты не посчитались при старте онбординга правил (owner {Owner})", UserId);
+            return Unavailable();
+        }
+        return null;
     }
 
     // Запись согласия в профиль (RulesAgreedAt/RulesSummary): DenyAll-ребёнку закрыта гейтом до тела
@@ -230,8 +333,7 @@ public class ChildRulesController(
     private static readonly string[] WeekdayNames = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
     private static JsonResult Unavailable() =>
-        new(new { code = "policy_unavailable", message = "Настройки режима не читаются — попросите взрослого проверить." })
-        { StatusCode = 503 };
+        ChildError(503, "policy_unavailable", "Настройки режима не читаются — попросите взрослого проверить.");
 
     private static JsonResult ChildError(int status, string code, string message) =>
         new(new { code, message }) { StatusCode = status };

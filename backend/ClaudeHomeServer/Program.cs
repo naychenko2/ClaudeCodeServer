@@ -16,6 +16,7 @@ using ClaudeHomeServer.Services.Docs;
 using ClaudeHomeServer.Services.Execution;
 using ClaudeHomeServer.Services.Git;
 using ClaudeHomeServer.Services.Images.Editing.Raster;
+using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Llm.Claude;
 using ClaudeHomeServer.Services.Llm.Gateway;
 using ClaudeHomeServer.Services.Team;
@@ -617,7 +618,13 @@ builder.Services.AddSingleton(sp => new ChildLimitsCalculator(
     sp.GetService<ClaudeHomeServer.Services.Spend.IOwnerSpendReader>(),
     sp.GetRequiredService<IUserStore>(),
     sp.GetRequiredService<IConfiguration>(),
-    sp.GetRequiredService<ILogger<ChildLimitsCalculator>>()));
+    sp.GetRequiredService<ILogger<ChildLimitsCalculator>>(),
+    // Маршрут профиля для поля status routeUnavailable (Г24): GetService, как шва Spend — при
+    // выключенной вертикали llm их в контейнере нет, и калькулятор отдаёт «не проверено» (null),
+    // а не «маршрут жив». В боевом составе оба есть (их регистрирует LlmSubsystem), и контрольные
+    // тесты ручки (живой/мёртвый маршрут) проходят через эту же проводку.
+    sp.GetService<ClaudeSubscriptionPool>(),
+    sp.GetService<LlmProviderRegistry>()));
 // Провижн проекта-предмета ребёнка (Б8b, ADR-041 ред. 5, разрез §11.1): папка
 // {дом}/{Предметы}/{subjectId}, связь — маркер ChildSubjectId. Зовёт его провижер предмета
 // (Б17a) и будущая миграция (Б17b).

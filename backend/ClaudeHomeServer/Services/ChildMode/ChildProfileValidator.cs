@@ -34,26 +34,24 @@ public static class ChildProfileValidator
         if (user.ExecutionEnvironment != ExecutionEnvironments.Container)
             return new("not_container", "Детский режим включается только пользователям со средой исполнения container.");
 
-        // Согласие на риск маршрутов — одно на профиль ребёнка (ADR-041 ред. 4, решение 26):
-        // трёхзначный acknowledgeRouteRisk в теле — true «поставить», отсутствие поля «не трогать»,
-        // false «отзывать». Здесь, до записи, действительным считается живое согласие профиля, только
-        // если тело его прямо не отзывает: решение о самой паре (момент и автор) — под замком стора
-        // (UserStore.SetChildProfile), здесь только то, чем проверять маршруты этого тела.
-        var consent = req.AcknowledgeRouteRisk switch
-        {
-            true => true,
-            false => false,
-            _ => user.ChildMode?.RouteRiskAcknowledgedAt is not null,
-        };
-
         // Маршрут профиля — тот, что несёт чат правил (тот же ChildRoute.Evaluate, что на запуске).
         // Профиль без маршрутов («не настроен») допустим: пустые providerKey и model не резолвятся
         // ни в какую запись, а нечитаемый профиль уже закрыт политикой (ChildModePolicy.IsValid →
         // DenyAll, уроки и чат правил не стартуют). Отказывать при включении — значило бы запрещать
         // настройку по частям: админ не смог бы сохранить лимиты, ещё не выбрав поставщика.
-        if (!string.IsNullOrWhiteSpace(req.ProviderKey) || !string.IsNullOrWhiteSpace(req.Model))
+        // Согласие здесь не берётся из снимка user.ChildMode (Г33, дефект 32138272): снимок,
+        // прочитанный до записи, не авторизует фиксацию — параллельный отзыв между чтением и
+        // записью пропустил бы рискованный маршрут. Этот проход отвечает за форму маршрута при
+        // приказе тела «поставить» или «не трогать»; решение по ЖИВОМУ согласию — за операцией
+        // записи (CheckRoute под локом стора, тот же Evaluate и те же коды).
+        // Отзыв галкой (Г37): окно шлёт PUT всем профилем, поэтому снятая галка приходит вместе
+        // с ЖИВЫМ маршрутом — этот проход такое тело пропускает: принятие маршрута здесь не
+        // проверяется. Совпадает ли маршрут тела живому — решает CheckRoute под локом стора
+        // (по живому профилю, не по снимку); другой маршрут без согласия отбивается там же.
+        if (req.AcknowledgeRouteRisk != false
+            && (!string.IsNullOrWhiteSpace(req.ProviderKey) || !string.IsNullOrWhiteSpace(req.Model)))
         {
-            if (RouteReject(ChildRoute.Evaluate(req.ProviderKey, req.Model, consent, pool, providers),
+            if (RouteReject(ChildRoute.Evaluate(req.ProviderKey, req.Model, req.AcknowledgeRouteRisk != false, pool, providers),
                     "профиля", req.ProviderKey) is { } profileRoute)
                 return profileRoute;
         }
@@ -79,6 +77,109 @@ public static class ChildProfileValidator
 
         return null;
     }
+
+    /// <summary>
+    /// Решение по маршруту профиля на ГРАНИЦЕ ФИКСАЦИИ записи (Г33, дефект 32138272): та же
+    /// ChildRoute.Evaluate и те же коды отказа, что у <see cref="Validate"/>, но согласие — по
+    /// ЖИВОМУ профилю, а не по снимку запроса. Вызывается из операции записи стора под его локом
+    /// (UserStore.SetChildProfileChecked): снимок, прочитанный до записи, фиксацию не авторизует —
+    /// параллельный отзыв, зафиксированный первым, отказывает рискованному маршруту.
+    /// Трёхзначный acknowledgeRouteRisk тела: true — «поставить» (согласие будет), false —
+    /// «отозвать» (его не будет), поле не передано — решение по живому профилю.
+    /// live только читается: мутировать его под локом стора вызывающему нельзя.
+    /// </summary>
+    public static Reject? CheckRoute(ChildProfileDto req, ChildProfile? live, ClaudeSubscriptionPool pool,
+        LlmProviderRegistry providers)
+    {
+        if (string.IsNullOrWhiteSpace(req.ProviderKey) && string.IsNullOrWhiteSpace(req.Model))
+            return null;
+
+        // Отзыв галкой при живом маршруте (Г37): окно шлёт PUT всем профилем, поэтому false
+        // приходит вместе с тем же маршрутом, что уже стоит. Это снятие согласия, а не фиксация
+        // нового рискованного маршрута — пропускаем. Равенство — по ЖИВОМУ профилю под локом
+        // стора (не по снимку контроллера: доверие снимку — дефект Г33). Другой маршрут без
+        // согласия остаётся прежним громким отказом (route_risk_unacknowledged). Здоровье
+        // живого маршрута отзыв не гейтит: маршрут уже выставлен, его проверки — на запуске.
+        if (req.AcknowledgeRouteRisk == false && live is not null
+            && string.Equals(req.ProviderKey ?? "", live.ProviderKey, StringComparison.Ordinal)
+            && string.Equals(req.Model ?? "", live.Model, StringComparison.Ordinal))
+            return null;
+
+        var consent = req.AcknowledgeRouteRisk switch
+        {
+            true => true,
+            false => false,
+            _ => live?.RouteRiskAcknowledgedAt is not null,
+        };
+        return RouteReject(ChildRoute.Evaluate(req.ProviderKey, req.Model, consent, pool, providers),
+            "профиля", req.ProviderKey);
+    }
+
+    /// <summary>
+    /// Готовность профиля к первому входу ребёнка — для взрослого, который его настраивает (Г26):
+    /// чем закрыт путь к чату правил на момент чтения. Чистая функция по СНИМКЮ профиля (тому же,
+    /// что отдаёт ручка): ничего не решает, не пишет и прав не требует; вердикт даёт всегда —
+    /// «сбой проверки» (профиля нет / он не читается политикой) решает ВЫЗЫВАЮЩИЙ, не давая
+    /// функции разбирать то, что она не видит.
+    /// Маршрут — та же чистая ChildRoute.Evaluate, что на запуске и в Validate (правил отбора
+    /// в двух местах нет); согласие — состояние снимка (acknowledgeRouteRisk), поле живого профиля
+    /// здесь не читается (тот же порядок, что у Evaluate). Окна «Уроков» — тот же разбор границы,
+    /// что у ValidateSpaces. Порядок причин — как у первого входа (ChildRulesController.
+    /// FirstEntryRefusal): сначала маршрут, потом окна; имена — те же wire-токены, что отдают
+    /// 409 первого входа и rulesBlockedBy статуса.
+    /// </summary>
+    public static ChildReadinessDto EvaluateReadiness(ChildProfileDto profile, ClaudeSubscriptionPool pool,
+        LlmProviderRegistry providers)
+    {
+        var decision = ChildRoute.Evaluate(profile.ProviderKey, profile.Model,
+            profile.AcknowledgeRouteRisk == true, pool, providers);
+        var windowsEmpty = !HasLessonWindows(profile);
+
+        return new ChildReadinessDto(
+            decision.Accepted,
+            decision.Refusal is { } refusal ? ToWireReason(refusal) : null,
+            windowsEmpty,
+            !decision.Accepted ? OnboardingBlockedByRouteUnavailable
+                : windowsEmpty ? ChildStateJsonConverter.ToWire(ChildState.OutOfWindow)
+                : null);
+    }
+
+    // «Маршрут профиля не развёрнут» — то же имя, чем называет это 409 первого входа
+    // (ChildRulesController.FirstEntryRefusal; там оно пока литералом — свести его к этой
+    // константе правка той ручки, вне этой задачи). readiness и живой отказ обязаны называть
+    // одну причину одним токеном: два имени одной проблемы фронт (Г28) читал бы как два
+    // разных состояния. Смена токена в 409 краснит
+    // GetProfile_ПричиныReadiness_ТемиЖеЧтоУЖивогоОтказа — он сторож равенства, а не
+    // обещание, что источник один.
+    public const string OnboardingBlockedByRouteUnavailable = "route_unavailable";
+
+    // Имя отказа для взрослого — camelCase-имя члена ChildRouteRefusal (тот же словарь, что у
+    // самого ChildRoute; нового словаря отказа не заводим). Принятый маршрут не имеет причины:
+    // null. Инвариант: у routeOk=false причина названа всегда — новый член enum'а выходит под
+    // маркером «unmapped:» со своим именем: его ещё нет в контракте, а выдуманное имя было бы
+    // обещанием, которое Г28 не переведёт; пустая строка значила бы «отказ есть, причины нет».
+    internal static string? ToWireReason(ChildRouteRefusal refusal) => refusal switch
+    {
+        ChildRouteRefusal.NoRoute => "noRoute",
+        ChildRouteRefusal.ModelNotConcrete => "modelNotConcrete",
+        ChildRouteRefusal.ModelUnpriced => "modelUnpriced",
+        ChildRouteRefusal.ModelNotOnPlan => "modelNotOnPlan",
+        ChildRouteRefusal.RiskUnacknowledged => "riskUnacknowledged",
+        ChildRouteRefusal.ModelNotOfProvider => "modelNotOfProvider",
+        var notInContract => $"unmapped:{notInContract}",
+    };
+
+    // Окна «Уроков», способные пустить первый вход: запись с разбираемыми обеими границами
+    // (тот же «HH:mm», что у ValidateSpaces; непарная запись — не окно, как в DailyTimeWindow.
+    // Contains). Пространства нет / словарь null / окон нет — «входить некуда», тот же смысл,
+    // что у out_of_window калькулятора (ChildLimitsCalculator.cs:88). Это НЕ «окно сейчас
+    // закрыто»: readiness момента не судит — динамику (сейчас вне окна, лимит, бюджет)
+    // называет статус ребёнка, здесь — только то, что не выставлено вовсе.
+    private static bool HasLessonWindows(ChildProfileDto profile) =>
+        profile.Spaces?.TryGetValue(ChildSpaces.Lessons, out var lessons) == true &&
+        lessons?.Windows?.Any(w => w is not null
+            && TimeOnly.TryParseExact(w.From, "HH:mm", out _)
+            && TimeOnly.TryParseExact(w.To, "HH:mm", out _)) == true;
 
     // Пространства: ключ — из KnownSpaces (пустой/сторонний — invalid_space), окна — формат
     // «HH:mm» и ISO-дни 1..7 (invalid_window). Пустой список/отсутствие окон — законное
@@ -215,6 +316,34 @@ public record ChildTimeWindowDto(string? From, string? To, List<int>? Weekdays);
 // Опекун профиля в ответе (Б4a): sharedProjectsFlag — пользовательский флаг shared-projects
 // без учёта рубильника инстанса (SharedProjectsGate.FlagOn); порядок — как guardianUserIds.
 public record ChildGuardianDto(string UserId, bool SharedProjectsFlag);
-// Ответ 200 ручки №10: { profile, tutorPersonaId }. Profile — null только когда профиля нет
+// Ответ 200 ручки №10: { profile, tutorPersonaId, readiness }. Profile — null только когда профиля нет
 // (выключение пользователя, который им и не был); при включении — всегда целый.
-public record ChildProfileResponse(ChildProfileDto? Profile, string TutorPersonaId);
+// Readiness (Г26) считает только GET по своему снимку профиля; PUT и галка её не считают —
+// в их ответе поля нет (null — «не проверено», не «готов»).
+public record ChildProfileResponse(ChildProfileDto? Profile, string TutorPersonaId,
+    ChildReadinessDto? Readiness = null);
+
+/// <summary>
+/// Готовность профиля к первому входу ребёнка (Г26): поле ответа GET child-profile, из тела
+/// не читается никогда. RouteOk — принят ли ChildRoute маршрут профиля; RouteRefusal — его
+/// причина для взрослого (не текст ребёнка: ребёнку причину называет отказ своей ручки),
+/// null — маршрут принят. WindowsEmpty — в профиле нет ни одного окна «Уроков» с разбираемыми
+/// границами. OnboardingBlockedBy — первая по порядку первого входа причина из проверяемого
+/// здесь ("route_unavailable", "out_of_window" — те же токены, что у 409 rules/start и
+/// rulesBlockedBy статуса), null — из проверяемого здесь ничего не закрыто (про время, лимит
+/// и бюджете readiness не судит: они динамичны и живут в статусе ребёнка).
+/// </summary>
+public record ChildReadinessDto(
+    bool RouteOk,
+    // Причина отказа — строка с camelCase-именем члена ChildRouteRefusal ("noRoute",
+    // "riskUnacknowledged"): тот же словарь, что у самого ChildRoute, а не новый. Пустой она
+    // не бывает при routeOk=false: члена вне этого словаря наружу отдаётся под маркером
+    // "unmapped:<имя>" — «отказ есть, а имени в контракте ещё нет», а не «отказа нет». Имя
+    // вынесено явно, а не через конвертер: атрибут уровня свойства перекрывает глобальный
+    // JsonStringEnumConverter (Program.cs:228) и даёт PascalCase — поймано красным.
+    string? RouteRefusal,
+    bool WindowsEmpty,
+    // Имена — те же, что у живого отказа: "route_unavailable" из OnboardingBlockedByRouteUnavailable
+    // (та же строка, что 409 rules/start) и "out_of_window" из ChildStateJsonConverter.ToWire
+    // (тот же словарь, что rulesBlockedBy статуса), а не литералы этой функции.
+    string? OnboardingBlockedBy);

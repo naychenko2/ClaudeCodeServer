@@ -78,7 +78,7 @@ public class ChildTutorProvisionerTests : IDisposable
         if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, recursive: true);
     }
 
-    // Предмет в профиль — тот же формат записи, что у контроллера Т2a: ключ пустой или живой.
+    // Предмет в профиль — тот же формат записи, что у контроллера Т2а: ключ пустой или живой.
     private void SeedSubject(string id, string label) =>
         _users.GetById(_childId)!.ChildMode!.Subjects.Add(new ChildSubject
         {
@@ -100,10 +100,12 @@ public class ChildTutorProvisionerTests : IDisposable
     [Fact]
     public async Task EnsureAsync_СоздаётТьютора_ВладелецРебёнок_БезWeb_ПамятьВыключена()
     {
-        var id = await _sut.EnsureAsync(_childId);
+        var provision = await _sut.EnsureAsync(_childId);
 
-        id.Should().NotBeNull();
-        var persona = _personas.Get(id!, _childId);
+        provision.Should().NotBeNull();
+        provision!.Value.Created.Should().BeTrue("персону создал этот вызов");
+        var id = provision.Value.Id;
+        var persona = _personas.Get(id, _childId);
         persona.Should().NotBeNull();
         persona!.OwnerId.Should().Be(_childId);
         persona.Name.Should().Be("Помощник");
@@ -131,7 +133,9 @@ public class ChildTutorProvisionerTests : IDisposable
         var second = await _sut.EnsureAsync(_childId);
 
         first.Should().NotBeNull();
-        second.Should().Be(first, "повторный вызов не плодит второго тьютора");
+        first!.Value.Created.Should().BeTrue("первый вызов создал тьютора");
+        second!.Value.Created.Should().BeFalse("повторный вызов нашёл живого тьютора");
+        second.Value.Id.Should().Be(first.Value.Id, "повторный вызов не плодит второго тьютора");
         _personas.GetByOwner(_childId).Should().HaveCount(1);
     }
 
@@ -147,8 +151,9 @@ public class ChildTutorProvisionerTests : IDisposable
         var results = await Task.WhenAll(first, second);
 
         results.Should().NotContainNulls();
-        results.Select(id => id!).Distinct().Should().ContainSingle(
+        results.Select(r => r!.Value.Id).Distinct().Should().ContainSingle(
             "два одновременных вызова дают ровно одну персону");
+        results.Count(r => r!.Value.Created).Should().Be(1, "персону создал ровно один из конкурентов");
         _personas.GetByOwner(_childId).Should().HaveCount(1);
         CreatedBroadcastCount().Should().Be(1, "вещание «created» — ровно один раз на двух конкурентов");
     }
@@ -156,22 +161,86 @@ public class ChildTutorProvisionerTests : IDisposable
     [Fact]
     public async Task EnsureAsync_ОбычномуПользователю_НичегоНеСоздаёт()
     {
-        var id = await _sut.EnsureAsync(_adultId);
+        var provision = await _sut.EnsureAsync(_adultId);
 
-        id.Should().BeNull("тьютор — только ребёнку: без профиля нечем закрепить ключ");
+        provision.Should().BeNull("тьютор — только ребёнку: без профиля нечем закрепить ключ");
         _personas.GetByOwner(_adultId).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task EnsureAsync_ЖивойТьюторСоседа_Усыновляется_БезСоздания()
+    {
+        // Г38 (разрез Александра 24.11): тьютор — per-child инвариант, персона принадлежит
+        // ребёнку, а не запросу. Сосед уже создал и закрепил живого тьютора: провижн
+        // усыновляет его (Created=false) и НЕ создаёт второго «Помощника». Поколение записи
+        // здесь не сверяется — расхождение поколений у параллельных PUT штатно.
+        var foreign = _personas.Create(_childId, "Помощник соседа",
+            role: "Репетитор 4–5 класс: математика, русский, английский", description: null,
+            systemPrompt: null, model: null, effort: null, scope: PersonaScope.Global,
+            projectId: null, color: "green", greeting: null, memoryEnabled: false);
+        _users.SetChildProfile(_childId, new ChildProfile { Enabled = true }, resetRules: false)
+            .Should().BeTrue("сосед записал свой профиль — поколение сдвинулось");
+        _users.SetChildTutorPersona(_childId, foreign.Id, _ => true).Should().BeTrue(
+            "ключ соседа закреплён в живой записи");
+
+        var created = 0;
+        _personas.OnPersonaCreated += _ => created++;
+
+        var provision = await _sut.EnsureAsync(_childId);
+
+        provision.Should().NotBeNull("живой тьютор усыновляется");
+        provision!.Value.Id.Should().Be(foreign.Id);
+        provision.Value.Created.Should().BeFalse("персону создал сосед, а не этот вызов");
+        created.Should().Be(0, "второго «Помощника» не создаём");
+        _personas.Get(foreign.Id, _childId).Should().NotBeNull("чужая персона не тронута");
+        _personas.GetByOwner(_childId).Should().ContainSingle();
+        _users.GetById(_childId)!.ChildMode!.TutorPersonaId.Should().Be(foreign.Id,
+            "ключ соседа не перезаписан");
+    }
+
+    [Fact]
+    public async Task EnsureAsync_ГонкаСозданияИЗакрепления_СвояУдаляется_СоседУсыновляется()
+    {
+        // Г38: между созданием своей персоны и закреплением ключа сосед закрепил живого
+        // тьютора (вклиниваемся в синхронный хук Create). CAS по значению возвращает false,
+        // ничего не записав: своя персона удаляется (ключом не стала), наружу идёт живой
+        // сосед с Created=false, 200. Дубликатов и мёртвых id не остаётся.
+        // Мутация «SetChildTutorPersona пишет без проверки живости» — ключ перезаписывается
+        // на свою персону, наружу (createdId, true), сосед остаётся сиротой → красный здесь.
+        var foreign = _personas.Create(_childId, "Помощник соседа",
+            role: "Репетитор 4–5 класс: математика, русский, английский", description: null,
+            systemPrompt: null, model: null, effort: null, scope: PersonaScope.Global,
+            projectId: null, color: "green", greeting: null, memoryEnabled: false);
+        var hooked = false;
+        _personas.OnPersonaCreated += _ =>
+        {
+            if (hooked) return;
+            hooked = true;
+            _users.GetById(_childId)!.ChildMode!.TutorPersonaId = foreign.Id;
+        };
+
+        var provision = await _sut.EnsureAsync(_childId);
+
+        provision.Should().NotBeNull();
+        provision!.Value.Id.Should().Be(foreign.Id, "усыновлён живой сосед");
+        provision.Value.Created.Should().BeFalse("своя персона ключом не стала");
+        hooked.Should().BeTrue("окно между созданием и закреплением не смоделировано");
+        _personas.GetByOwner(_childId).Select(p => p.Id).Should().BeEquivalentTo(new[] { foreign.Id },
+            "своя персона удалена — дубликатов и сирот нет");
+        _users.GetById(_childId)!.ChildMode!.TutorPersonaId.Should().Be(foreign.Id);
     }
 
     [Fact]
     public async Task EnsureAsync_ВисящийКлюч_ПровитсяЗаново_ИПерезакрепляется()
     {
         // Ключ указывает на удалённую руками персону: он не возвращается —
-        // тьютор провится заново, ключ перезаписывается живым.
-        _users.SetChildTutorPersona(_childId, Guid.NewGuid().ToString());
+        // тьютор провится заново, ключ перезаписывается живым (CAS по значению: ключ мёртв).
+        _users.SetChildTutorPersona(_childId, Guid.NewGuid().ToString(), _ => false);
 
-        var id = await _sut.EnsureAsync(_childId);
+        var provision = await _sut.EnsureAsync(_childId);
 
-        id.Should().NotBeNull();
+        provision.Should().NotBeNull();
+        var id = provision!.Value.Id;
         _users.GetById(_childId)!.ChildMode!.TutorPersonaId.Should().Be(id);
         _personas.GetByOwner(_childId).Should().HaveCount(1);
     }
@@ -221,7 +290,7 @@ public class ChildTutorProvisionerTests : IDisposable
     public async Task EnsureAsync_ПрофильИсчезПриЗакреплении_УдаляетПерсону_ВозвращаетNull()
     {
         // Профиль ребёнка исчез между перечитыванием под локом и закреплением ключа
-        // (параллельная правка админа): SetChildTutorPersona (UserStore.cs:616-621)
+        // (параллельная правка админа): SetChildTutorPersona (UserStore.cs:664-682)
         // возвращает false. Это «профиля нет» из контракта EnsureAsync — провижер удаляет
         // созданную персону и возвращает null, сирота в personas.json не остаётся.
         // Исчезновение моделируем на единственной точке между проверкой и записью — событии
@@ -230,9 +299,9 @@ public class ChildTutorProvisionerTests : IDisposable
         // коротко замкнулся бы на ранней проверке, не доходя до закрепления.
         _personas.OnPersonaCreated += _ => _users.GetById(_childId)!.ChildMode = null;
 
-        var id = await _sut.EnsureAsync(_childId);
+        var provision = await _sut.EnsureAsync(_childId);
 
-        id.Should().BeNull("ключа нет — провижн невозможен");
+        provision.Should().BeNull("ключа нет — провижн невозможен");
         _personas.GetByOwner(_childId).Should().BeEmpty(
             "полуперсоны не бывает: отказ закрепления ключа не оставляет сироту");
     }

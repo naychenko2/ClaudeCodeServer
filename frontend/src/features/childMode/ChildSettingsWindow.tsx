@@ -14,6 +14,13 @@
 // после закрытия окна, в состояние не входит
 // (сверки по id недостаточно: A→B→A даёт совпадающий ключ).
 //
+// Перечитывание после «Сохранить» (хвосты Г28 5-6): оно НЕ сбрасывает состояние — полный
+// сброс на перечитывании мигал «Загружаю…» там, где данные уже в руках, а при отказе
+// перечитывания терял плашку причины (она не опровергнута: PUT её не пересчитывает).
+// Сброс — только при смене ребёнка; перечитывание применяет ответ под genRef, как любое
+// другое чтение. Отказ перечитывания при уже прочитанных данных не подменяет собой окно:
+// черновик, readiness и плашка остаются — «Ничего не потеряно» здесь было бы ложью.
+//
 // Имена (ребёнка и опекунов) даёт вызывающий: у него список пользователей уже есть
 // (components/UserManagementModal.tsx:206); вторая копия того же запроса внутри окна была
 // бы второй точкой правды и вторым отказом. Без имени строка показывает id.
@@ -36,7 +43,7 @@ import { useIsMobileModal } from '../../components/ui/useIsMobileModal';
 import { C, FONT, FS, MODAL_W, R, SP } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { childApi } from './api';
-import type { ChildSettingsProfile } from './types';
+import type { ChildSettingsProfile, ChildSettingsReadiness } from './types';
 import { ChildSettingsOverview } from './ChildSettingsOverview';
 
 // Порядок и подписи разделов — по макету (SECS, строки 554–556): сначала видно, как сейчас
@@ -104,6 +111,64 @@ function subjectIdOfReject(code: string, message: string): string | undefined {
   return message.match(/«([^»]+)»/)?.[1];
 }
 
+// Причина неготовности профиля к первому входу ребёнка (Г28): взрослый видит, почему ребёнок
+// не начнёт занятия, и куда за этим идти. Ветки — ровно те две, что различает бэк
+// (ChildProfileValidator.EvaluateReadiness): routeOk → windowsEmpty. Его onboardingBlockedBy
+// ПРОИЗВОДНЫЙ от них же (routeOk=false → "route_unavailable", иначе windowsEmpty →
+// "out_of_window"), поэтому своей ветки у него нет: такая ветка ловила бы только данные,
+// которых сервер не выдаёт. readiness нет или он null — «не проверено»: плашки нет, и «готов»
+// из этого не следует.
+// Имена отказов маршрута — camelCase-имена ChildRouteRefusal из ответа Г26; своей копии
+// отбора маршрута здесь нет. «Недоступно: {значение}» пикера отсюда не повторяется: это про
+// значение вне списка сервера, а не про причину отказа.
+interface ReadinessCause {
+  text: string;
+  section?: ChildSettingsSection;
+  action?: string;
+}
+
+// Перевод wire-имён ChildRouteRefusal для взрослого. Источник правды имён —
+// ChildProfileValidator.ToWireReason: бэк второго словаря не заводит, а на новый член enum'а
+// отдаёт null. Поэтому незнакомое имя и null одинаково уходят в GENERIC_ROUTE_CAUSE — сырой
+// токен в интерфейс не попадает никогда. Новое имя из ToWireReason добавляется сюда тем же
+// изменением, что и его проверка в тесте окна.
+const ROUTE_CAUSE: Record<string, string> = {
+  noRoute: 'маршрут не выбран',
+  modelNotConcrete: 'у модели нет конкретного имени',
+  modelUnpriced: 'у модели нет цены — бюджет ребёнка не посчитать',
+  modelNotOnPlan: 'модели нет в тарифе',
+  riskUnacknowledged: 'на риск маршрута не дано согласие',
+  modelNotOfProvider: 'модель не от выбранного поставщика',
+};
+
+const GENERIC_ROUTE_CAUSE = 'маршрут профиля не проходит проверку';
+
+const ROUTE_ACTION = { section: 'safety' as ChildSettingsSection, action: 'Проверить маршрут' };
+const TIME_ACTION = { section: 'time' as ChildSettingsSection, action: 'Настроить время' };
+
+// Отложенные правки одним патчем: последняя по полю побеждает — ровно так же, как
+// последовательные patch() ложились бы на черновик.
+function patchesOf(edits: { patch: Partial<ChildSettingsProfile> }[]): Partial<ChildSettingsProfile> {
+  return edits.reduce<Partial<ChildSettingsProfile>>((acc, e) => ({ ...acc, ...e.patch }), {});
+}
+
+// Заголовок плашки обещает занятие, а тело называет, на каком шаге оно встало (вход к
+// правилам — предпосылка уроков), поэтому заголовок и тела говорят об одном и том же.
+function readinessCause(r: ChildSettingsReadiness | null): ReadinessCause | null {
+  if (!r) return null;
+  if (!r.routeOk) {
+    const reason = (r.routeRefusal && ROUTE_CAUSE[r.routeRefusal]) || GENERIC_ROUTE_CAUSE;
+    return {
+      text: `Маршрут не разрешается: ${reason}. Ребёнок не пройдёт вход к правилам и не начнёт занятия.`,
+      ...ROUTE_ACTION,
+    };
+  }
+  if (r.windowsEmpty) {
+    return { text: 'Окон нет — ребёнок не пройдёт вход к правилам и не начнёт занятия.', ...TIME_ACTION };
+  }
+  return null;
+}
+
 export function ChildSettingsWindow({
   userId, userLabel, userNames, onClose, subjectsSection, timeSection, safetySection,
 }: Props) {
@@ -123,6 +188,9 @@ export function ChildSettingsWindow({
   // «←» экрана раздела: только мобильное состояние, десктопное section не трогаем.
   const backToList = useCallback(() => setMobileSection(null), []);
   const [profile, setProfile] = useState<ChildSettingsProfile | null>(null);
+  // Готовность профиля к первому входу (Г28): поле readiness ответа GET (Г26). null —
+  // «не проверено»: плашки нет. Живёт вне черновика: правкой профиля она не пересчитывается.
+  const [readiness, setReadiness] = useState<ChildSettingsReadiness | null>(null);
   // Ответ чтения пришёл (профиль может быть и null — «профиля нет»). Без этого «Загружаю…»
   // оставалось бы и при пустом профиле: интерфейс врал бы о состоянии, которое уже известно.
   const [loaded, setLoaded] = useState(false);
@@ -139,18 +207,36 @@ export function ChildSettingsWindow({
   // если его поколение текущее.
   const genRef = useRef(0);
   const savingRef = useRef(false);
+  // Данные прочитаны (ответ GET применён): при отказе ПЕРЕЧИТЫВАНИЯ (после «Сохранить»)
+  // черновик и readiness остаются — они не опровергнуты; отказ без данных (первое чтение)
+  // по-прежнему ведёт «Повторить». Зеркало loaded для ветки отказа, где loaded ещё нет.
+  const hasDataRef = useRef(false);
+  // Правки, ещё не подтверждённые сервером (не попавшие в успешный PUT): ответ чтения —
+  // основа профиля, они накатываются поверх. Иначе ввод, сделанный, пока перечитывание в
+  // полёте, затирался бы ответом (вердикт финала по Г28). seq — граница «что уже ушло в PUT».
+  const pendingEditsRef = useRef<{ seq: number; patch: Partial<ChildSettingsProfile> }[]>([]);
+  const editSeqRef = useRef(0);
 
   const load = useCallback(() => {
     const gen = ++genRef.current;
     childApi.getChildProfile(userId).then(
       (r) => {
         if (genRef.current !== gen) return; // устаревший ответ: пришёл после смены или повтора
-        setProfile(r.profile);
+        // Ответ чтения — всегда основа профиля. Правки, сделанные, пока он был в полёте, ложатся
+        // сверху: свежий ввод не теряется, форма остаётся грязной и «Сохранить» доступна.
+        const pending = patchesOf(pendingEditsRef.current);
+        const hasPending = Object.keys(pending).length > 0;
+        setProfile(r.profile && hasPending ? { ...r.profile, ...pending } : r.profile);
+        setReadiness(r.readiness ?? null); // «не проверено» — тоже своё поколение, не чужое
         setLoaded(true);
-        setDirty(false);
+        hasDataRef.current = true;
+        setLoadFailed(null); // ответ есть — прежний отказ чтения больше не про это окно
+        setDirty(hasPending);
         setSaveError(null);
       },
-      (e) => { if (genRef.current === gen) setLoadFailed(rejectText(e)); },
+      // Отказ при уже прочитанных данных (хвост Г28-6): окно остаётся с черновиком и прежней
+      // плашкой — она не опровергнута, а «Ничего не потеряно» про живые данные было бы ложью.
+      (e) => { if (genRef.current === gen && !hasDataRef.current) setLoadFailed(rejectText(e)); },
     );
   }, [userId]);
 
@@ -158,16 +244,30 @@ export function ChildSettingsWindow({
   // новый (состояние прежнего ребёнка не переживает смену).
   useEffect(() => {
     setProfile(null);
+    setReadiness(null);
     setLoaded(false);
+    hasDataRef.current = false;
     setDirty(false);
     setLoadFailed(null);
     setSaveError(null);
+    pendingEditsRef.current = []; // правки прежнего ребёнка смену не переживают
+    editSeqRef.current = 0;
     savingRef.current = false;
     setSaving(false);
     load();
-  }, [userId, load, reloadNonce]);
+  }, [userId, load]);
+
+  // Перечитывание после «Сохранить» (хвост Г28-5): БЕЗ сброса — данные и плашка прежние,
+  // ответ применится под genRef; «Загружаю…» на живых данных не мигает. 0 — ещё не было
+  // повтора: первое чтение делает эффект выше.
+  useEffect(() => {
+    if (reloadNonce === 0) return;
+    load();
+  }, [reloadNonce, load]);
 
   const patch = useCallback((p: Partial<ChildSettingsProfile>) => {
+    editSeqRef.current += 1;
+    pendingEditsRef.current.push({ seq: editSeqRef.current, patch: p });
     setProfile((prev) => (prev ? { ...prev, ...p } : prev));
     setDirty(true);
   }, []);
@@ -175,16 +275,30 @@ export function ChildSettingsWindow({
   const save = useCallback(() => {
     if (!profile || savingRef.current) return; // повтор во время запроса игнорируется
     const gen = genRef.current;
+    // Всё, что к этому моменту в черновике, уйдёт в теле запроса: правки с seq ≤ границы
+    // сервер подтвердит, и из очереди неподтверждённых их можно снять.
+    const seqAtSend = editSeqRef.current;
     savingRef.current = true;
     setSaving(true);
     setSaveError(null);
     childApi.putChildProfile(userId, profile).then(
       (r) => {
         // Ответ прежнего ребёнка или прежней загрузки: черновик текущего не заменяем.
-        // Успех снятия — черновик равен сохранённому: отметка «несохранённое» снимается.
         if (genRef.current !== gen) return;
-        setProfile(r.profile ?? profile);
-        setDirty(false);
+        // Отправленные правки сервер подтвердил — снимаем их с очереди. Оставшиеся сделаны уже
+        // во время PUT (в тело не попали): они остаются в черновике, и «несохранённое» с ними.
+        pendingEditsRef.current = pendingEditsRef.current.filter((e) => e.seq > seqAtSend);
+        const pending = patchesOf(pendingEditsRef.current);
+        const hasPending = Object.keys(pending).length > 0;
+        const base = r.profile ?? profile;
+        setProfile(base && hasPending ? { ...base, ...pending } : base);
+        setDirty(hasPending);
+        // PUT готовность не считает (Г26): в его ответе readiness нет, и снимать по нему плашку
+        // нельзя — запись не подтверждает, что причина устранена. Причину проверяет только
+        // свежее чтение профиля, поэтому перечитываем его (reloadNonce → load ниже): плашка
+        // либо исчезнет вместе с устранённой причиной, либо останется с верной. Перечитывание
+        // не сбрасывает состояние (хвост Г28-5): до ответа окно живёт с прежним черновиком.
+        setReloadNonce((n) => n + 1);
       },
       // Отказ — целый: текст в тело окна, код и опознанный id предмета — в черновик разделам.
       (e) => {
@@ -247,9 +361,38 @@ export function ChildSettingsWindow({
         </Button>
       }
     >
-      {loadFailed} Ничего не потеряно — попробуй ещё раз.
+      {/* Плашка показывается только когда loadFailed задан, а он ставится лишь при отказе
+      ПЕРВОГО чтения (данных ещё нет) — терять нечего, фраза верна. Отказ перечитывания при
+      прочитанных данных сюда не доходит: плашка не ставится, окно остаётся с черновиком
+      (хвост Г28-6). */}
+      {loadFailed}{' Ничего не потеряно — попробуй ещё раз.'}
     </Notice>
   );
+
+  // Плашка причины неготовности (Г28) — только на «Обзоре» (спека: всё, что требует
+  // внимания, — сверху) и только когда готовность проверена и не «готов». Кнопка ведёт в тот
+  // раздел, где причина правится; тач-цель — sm-кнопки мало (32px), берём md (40px).
+  const blocked = readinessCause(readiness);
+  const readinessNotice = blocked ? (
+    <Notice
+      data-testid="child-settings-readiness"
+      tone="warning"
+      icon={AlertTriangle}
+      title="Ребёнок не сможет начать занятия"
+      action={blocked.section && (
+        <Button
+          variant="ghost"
+          size="md"
+          dataTestId="child-settings-readiness-go"
+          onClick={() => openSection(blocked.section!)}
+        >
+          {blocked.action}
+        </Button>
+      )}
+    >
+      {blocked.text}
+    </Notice>
+  ) : null;
 
   const body = loadFailed ? loadReject : !loaded ? (
     <p data-testid="child-settings-loading" style={{ fontSize: FS.sm, color: C.textMuted, margin: 0 }}>
@@ -268,6 +411,7 @@ export function ChildSettingsWindow({
           {saveError.message}
         </Notice>
       )}
+      {section === 'overview' && readinessNotice}
       {section === 'overview' && (
         <ChildSettingsOverview profile={profile} userNames={userNames} openSection={openSection} />
       )}

@@ -34,6 +34,10 @@
 //    pending-канал, что у взрослого: названный урок из списка открывается и виден в
 //    списке открытым, сохранённый не показан никогда; чужой/несуществующий чат —
 //    детское пустое состояние центра и детский текст отказа, не взрослый.
+// 11) Г21 (дефект 8b747dfe): «Отмена» окна правил закрывает его на весь вход: тики статуса
+//    той же фазы не поднимают ни окна, ни нового POST rules/start.
+// 12) Г21 (дефект 188ec9ad): оверлей состояния ребёнка не накрывает меню аватара — слой
+//    его обёртки выше слоя оверлея на 1280, 768 и 360.
 // Открытый урок при входе — сохранённое состояние проекта (ws:<id>), когда адрес его не
 // называет: начальный читатель канала у ребёнка общий с взрослым (Х-W4-80) — адрес с
 // другим чатом гасит сохранённый до разрешения.
@@ -94,6 +98,12 @@ const kid = vi.hoisted(() => ({
   subjects: [] as unknown[],
   rulesStartCalls: 0,
   rulesStartFail: false,
+  // Г27: отказ с телом 409 ({code, message}) — та форма, что отдаёт бэк (Г23); экран обязан
+  // показать причину, а не общий текст
+  rulesStartReject: null as { status: number; code: string; message: string } | null,
+  // Г27: ответ не приходит, пока его не разрешат — проверка поколения ответа start
+  rulesStartHold: false,
+  rulesStartPend: [] as { resolve: (v: unknown) => void; reject: (e: unknown) => void }[],
   createLessonCalls: 0,
 }));
 // Модуль «Архитектура» подключён — управляемый мок слотов (Х-W4-75): без него раздела
@@ -114,6 +124,16 @@ vi.mock('../../features/childMode/api', () => ({
     spaceChats: () => Promise.resolve({ chats: [] }),
     rulesStart: () => {
       kid.rulesStartCalls += 1;
+      if (kid.rulesStartHold) {
+        return new Promise((resolve, reject) => { kid.rulesStartPend.push({ resolve, reject }); });
+      }
+      if (kid.rulesStartReject) {
+        // Форма отказа lib/offline.ts: httpErr.status + httpErr.body (тело 409 как есть)
+        const e = new Error(kid.rulesStartReject.message) as Error & { status: number; body: { code: string; message: string } };
+        e.status = kid.rulesStartReject.status;
+        e.body = { code: kid.rulesStartReject.code, message: kid.rulesStartReject.message };
+        return Promise.reject(e);
+      }
       return kid.rulesStartFail
         ? Promise.reject(new Error('offline'))
         : Promise.resolve({ sessionId: 'r-rules' });
@@ -333,6 +353,16 @@ const statusBase = {
 const statusOk: ChildStatus = { ...statusBase, state: 'ok', rulesAgreedAt: '2026-11-01T10:00:00Z' } as ChildStatus;
 const statusRules: ChildStatus = { ...statusBase, state: 'rules_pending', rulesAgreedAt: null } as ChildStatus;
 const statusTimeUp: ChildStatus = { ...statusBase, state: 'time_up', minutesLeft: 0 } as ChildStatus;
+// Г24 (контракт) / Г27: rules_pending НЕСЁТ старшую причину — state остаётся rules_pending
+// (так их считает цепь И3), и именно для этого в статусе есть rulesBlockedBy.
+const statusRulesBlocked: ChildStatus = { ...statusRules, rulesBlockedBy: 'out_of_window' } as ChildStatus;
+// Г27-д1: мёртвый маршрут профиля (routeUnavailable === true, Г24) закрывает ворота сам,
+// без причины статуса; и обе причины сразу — для проверки порядка И3, а не полей ответа
+const statusRouteDead: ChildStatus = { ...statusRules, routeUnavailable: true } as ChildStatus;
+// Поля объявлены в порядке, ОБРАТНОМ ожидаемому показу: routeUnavailable раньше
+// rulesBlockedBy. Тест порядка И3 обязан падать, если причину выбирают обходом полей
+// снимка (Object.keys), — показ задают ветки кода, а не порядок полей ответа.
+const statusBothReasons: ChildStatus = { ...statusRules, routeUnavailable: true, rulesBlockedBy: 'out_of_window' } as ChildStatus;
 
 // ── Поиск ──
 type NodeLike = { nodeType: number; nodeName: string; childNodes: NodeLike[]; getAttribute: (a: string) => string | null };
@@ -370,6 +400,21 @@ function clickByLabel(container: any, label: string): (() => void) | null {
   return hit;
 }
 
+// Позиция элемента в порядке документов. Нужен для порядка соседей: контентная зона
+// телефона лежит во flex-колонке под шапкой — в порядке документов она идёт после неё,
+// и «ниже» в такой раскладке = «позже в порядке документов». -1 — элемента нет в дереве.
+function docOrderIndex(root: any, node: any): number {
+  let i = 0;
+  let hit = -1;
+  const walkNode = (n: any): void => {
+    if (hit >= 0) return;
+    if (n.nodeType === 1) { if (n === node) { hit = i; return; } i += 1; }
+    for (const c of n.childNodes ?? []) walkNode(c);
+  };
+  walkNode(root);
+  return hit;
+}
+
 async function mountChild(over: { childSurface?: ChildSurface | null; status?: ChildStatus | null; project?: Project; width?: number } = {}) {
   kid.status = 'status' in over ? over.status ?? null : statusOk;
   kid.subjects = [subject];
@@ -381,13 +426,21 @@ async function mountChild(over: { childSurface?: ChildSurface | null; status?: C
   // Созданный «Новым уроком» идёт через pending-канал страницы (п.8): его разрешение —
   // список чатов своего предмета, [ChildAllowed] (e7021183e)
   store.set('ws:' + p.id, JSON.stringify({ activeSession: session, openFile: null, leftTab: 'sessions' }));
-  const { root, container } = mount(createElement(WorkspacePage, {
+  const props = {
     project: p, onGoToProjects: () => {}, onSwitchHub: () => {}, auth, onLogout: () => {},
     onOpenSubjectProject: () => {},
     childSurface: 'childSurface' in over ? over.childSurface : surface,
-  } as any));
+  } as any;
+  const { root, container } = mount(createElement(WorkspacePage, props));
   await act(async () => { vi.advanceTimersByTime(300); }); // детские загрузки отработали
-  return { root, container: container as unknown as NodeLike };
+  // Тик статуса: новый снимок той же фазы + новый рендер. Элемент каждый раз новый:
+  // с тем же элементом React видит oldProps === newProps и выходит через bailout —
+  // дети (и мостик статуса) не переисполняются, и тика в тесте не было бы вовсе.
+  const tick = (next: ChildStatus | null) => {
+    kid.status = next;
+    act(() => { root.render(createElement(WorkspacePage, props)); });
+  };
+  return { root, container: container as unknown as NodeLike, tick };
 }
 
 describe('WorkspacePage: детская поверхность (Ф1f)', () => {
@@ -433,6 +486,9 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
     dwPropsReg.length = 0;
     kid.rulesStartCalls = 0;
     kid.rulesStartFail = false;
+    kid.rulesStartReject = null;
+    kid.rulesStartHold = false;
+    kid.rulesStartPend.length = 0;
     // модуль «Архитектура» по умолчанию выключен — включают его кейсы Х-W4-75
     archSlots.enabled = false;
     // стор defaultPersona — модульный: без сброса me «владелец» протёк бы в следующий кейс
@@ -531,6 +587,289 @@ describe('WorkspacePage: детская поверхность (Ф1f)', () => {
       await act(async () => { vi.advanceTimersByTime(100); });
       expect(kid.rulesStartCalls, 'повтор по кнопке не отправил запрос').toBe(2);
     } finally { root.unmount(); }
+  });
+
+  // Г21 (дефект 8b747dfe): «Отмена» окна правил была незакрываемой: закрытое без согласия
+  // окно поднималось со следующим тиком статуса (прежний смысл ворота), и POST rules/start
+  // уходил на каждый тик (замерено 9 за ~30 с). Сторож: «Отмена» закрывает окно, тики той
+  // же фазы не поднимают ни окна, ни запроса. Мутация «убрать rulesDeclined из условия
+  // эффекта» красит кейс: тик поднимает окно и второй POST.
+  it('отмена окна правил: окно закрыто, тики статуса не поднимают новый start', async () => {
+    const { root, tick } = await mountChild({ status: statusRules });
+    try {
+      expect(kid.rulesStartCalls, 'чат правил не запрошен (rules/start)').toBe(1);
+      expect(docText().join(' ').includes('Кто такой помощник'), 'окна правил нет').toBe(true);
+      const cancel = clickByLabel((globalThis as any).document.body, 'Отмена');
+      expect(cancel, 'кнопки «Отмена» нет').not.toBeNull();
+      act(() => { cancel(); });
+      expect(docText().join(' ').includes('Кто такой помощник'), 'окно не закрылось по «Отмене»').toBe(false);
+      // Три тика той же фазы rules_pending: ни нового окна, ни нового запроса
+      for (let i = 0; i < 3; i += 1) {
+        tick({ ...statusRules });
+        await act(async () => { vi.advanceTimersByTime(100); });
+      }
+      expect(kid.rulesStartCalls, 'тики статуса подняли новый rules/start').toBe(1);
+      expect(docText().join(' ').includes('Кто такой помощник'), 'окно вернулось после тиков').toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Г27 (контракт Г24): rules_pending может НЕСТИ старшую причину — статус называет её в
+  // rulesBlockedBy, и ворота не открываются: ни окна, ни POST rules/start. Вместо общего
+  // текста ворот — экран причины (инвариант шага: ни одно состояние отказа не показывается
+  // общим текстом). Мутация «условие rulesBlockedBy == null заменить на true» красит кейс:
+  // ворота открываются, запроса и экрана причины нет.
+  it('нет окон при rules_pending: ворота закрыты, экран называет причину', async () => {
+    const { root, container } = await mountChild({ status: statusRulesBlocked });
+    try {
+      expect(kid.rulesStartCalls, 'rules/start запрошен при закрытых воротах').toBe(0);
+      expect(docText().join(' ').includes('Кто такой помощник'), 'окна правил под закрытыми воротами').toBe(false);
+      expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-blocked'), 'экрана причины нет').not.toBeNull();
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Уроки отдыхают'), 'причины «уроки отдыхают» на экране нет').toBe(true);
+      expect(all.includes('Правила пока не открываются'), 'общего текста ворот быть не должно').toBe(false);
+      // Под закрытыми воротами рабочей панели тоже быть не должно
+      expect(all.includes('Как мы учимся'), 'кнопки панели под закрытыми воротами быть не должно').toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Г27-д1 (доработка вердикта 31e4c21a): мёртвый маршрут профиля (routeUnavailable === true,
+  // Г24) закрывает ворота ОДИН — без причины статуса. Гейт: ни окна, ни POST rules/start;
+  // на экране — причина маршрута (тот же слот child-rules-blocked, текст ROUTE_UNAVAILABLE_TEXT),
+  // а не общий текст ворот. Мутация «снять ветку routeUnavailable из условия :529» красит
+  // кейс: ворота открываются, уходит и экран причины, и закрытый start.
+  it('мёртвый маршрут: ворота закрыты сами, экран называет причину маршрута', async () => {
+    const { root, container } = await mountChild({ status: statusRouteDead });
+    try {
+      expect(kid.rulesStartCalls, 'rules/start запрошен при мёртвом маршруте').toBe(0);
+      expect(docText().join(' ').includes('Кто такой помощник'), 'окна правил под закрытыми воротами').toBe(false);
+      expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-blocked'), 'экрана причины нет').not.toBeNull();
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Помощник пока не может начать'), 'заглавия причины маршрута нет').toBe(true);
+      expect(all.includes('Попроси взрослого заглянуть в настройки'), 'подсказки про настройки нет').toBe(true);
+      expect(all.includes('Правила пока не открываются'), 'общего текста ворот быть не должно').toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Г27-д1 (тот же вердикт): статус может нести ОБЕ причины сразу — порядок показа решает
+  // И3 (WorkspacePage.tsx:528-529), а не порядок полей ответа: настоящая причина
+  // (rulesBlockedBy) раньше мёртвого маршрута. Гейт: на экране «Уроки отдыхают» (экран
+  // состояния из цепи И3), а не текст маршрута. Мутация «поменять местами ветки :528-529»
+  // (маршрут раньше причины) красит ровно этот кейс: кейс мёртвого маршрута одного поля
+  // (выше) при мутации не меняется — там выбирать не из чего.
+  it('обе причины сразу: экран называет настоящую причину, а не мёртвый маршрут (порядок И3)', async () => {
+    const { root, container } = await mountChild({ status: statusBothReasons });
+    try {
+      expect(kid.rulesStartCalls, 'rules/start запрошен при закрытых воротах').toBe(0);
+      expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-blocked'), 'экрана причины нет').not.toBeNull();
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Уроки отдыхают'), 'настоящей причины статуса на экране нет').toBe(true);
+      expect(all.includes('Помощник пока не может начать'), 'мёртвый маршрут показался раньше настоящей причины').toBe(false);
+    } finally { root.unmount(); }
+  });
+
+  // Г27-д2 (дефект f501452f, вердикт QA-Г31 11664a59) + Г27-хвост3 (минор дельта-ревью c684fbf6):
+  // на 360 экран причины был ребёнком контейнера центра: при входе ребёнка вид «сайдбар», центр
+  // display:none — оверлей в DOM, но нулевого бокса, и ребёнок видел панель уроков вместо
+  // причины. Оверлеи состояния — дети контентной зоны (тот же уровень, что в десктопной ветке),
+  // шапка снаружи. Сторож — обе половины инварианта (минор ревью: прежняя проверка держала
+  // только «вне центра»):
+  // 1) оверлей — дитя контентной зоны: не центра и не страницы; его absolute inset:0 якорится
+  //    за зону (позиционированный предок — зона, а не PageCanvas, он тоже position:relative);
+  // 2) геометрия: шапка вне зоны и идёт перед ней в порядке документов (flex-колонка: верх
+  //    зоны = низ шапки) — оверлей внутри зоны лежит строго ниже шапки.
+  // Мутации красят ровно этот кейс: «вернуть оверлеи внутрь workspace-center-container»
+  // (якорь — центр, не зона) и «перенести оверлеи на уровень PageCanvas» (оверлей вне зоны,
+  // якорь — PageCanvas: шапка оказалась бы закрыта).
+  it('Г27-д2: на 360 экран причины — дитя контентной зоны, шапка им не закрыта', async () => {
+    const { root, container } = await mountChild({ status: statusRouteDead, width: 360 });
+    try {
+      const overlay = findNodeByAttr(container as any, 'data-testid', 'child-rules-blocked') as any;
+      expect(overlay, 'экрана причины на телефоне нет').not.toBeNull();
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Помощник пока не может начать'), 'заглавия причины на телефоне нет').toBe(true);
+      // Контентная зона и шапка — маркеры в разметке (WorkspacePage.tsx:2912, :2986)
+      const zone = findNodeByAttr(container as any, 'data-testid', 'mobile-content-zone');
+      expect(zone, 'контентной зоны телефона нет').not.toBeNull();
+      const header = findNodeByAttr(container as any, 'data-testid', 'mobile-header');
+      expect(header, 'шапки телефона на 360 нет').not.toBeNull();
+      // 1) Не внутри центра (первая половина, Г27-д2: на 360 центр скрыт display:none)…
+      let parent = overlay.parentNode;
+      let insideCenter = false;
+      while (parent) {
+        if (parent.getAttribute && parent.getAttribute('data-testid') === 'workspace-center-container') { insideCenter = true; break; }
+        parent = parent.parentNode;
+      }
+      expect(insideCenter, 'экран причины снова внутри центра: на 360 он скрыт его display:none').toBe(false);
+      // …и дитя контентной зоны (вторая половина: не её сосед и не дитя страницы)
+      expect((zone as any).contains(overlay), 'экран причины не является ребёнком контентной зоны').toBe(true);
+      // Позиционированный предок оверлея — сама зона: его inset:0 замкнут зоной. PageCanvas
+      // тоже position:relative — оверлей на его уровне закрыл бы шапку целиком
+      const isPositioned = (n: any): boolean => ['relative', 'absolute', 'fixed', 'sticky'].includes(String(n.style?.position ?? ''));
+      let anchor: any = null;
+      for (let p = overlay.parentNode; p && !anchor; p = p.parentNode) { if (p.nodeType === 1 && isPositioned(p)) anchor = p; }
+      expect(anchor, 'ближайший позиционированный предок оверлея — не контентная зона').toBe(zone);
+      // 2) Геометрия: шапка вне зоны и перед ней в порядке документов — в flex-колонке верх
+      //    зоны есть низ шапки, и оверлей, замкнутый зоной, не достаёт до шапки
+      expect((zone as any).contains(header), 'шапка оказалась внутри контентной зоны').toBe(false);
+      const iHeader = docOrderIndex(container, header);
+      const iZone = docOrderIndex(container, zone);
+      expect(iHeader >= 0 && iZone > iHeader, 'контентная зона не следует за шапкой: оверлей закроет её').toBe(true);
+    } finally { root.unmount(); }
+  });
+
+  // Р-Г27, п.2: контракт-нарушающий вход — снимок несёт в rulesBlockedBy причину вне цепи И3
+  // (здесь rules_pending: по контракту Г24 её там никогда нет). Фронт причин не додумывает
+  // (ADR-041), но и тишиной не отвечает: прежде ChildRulesBlocked отдавал чужое состояние в
+  // ChildTimeUpScreen, тот при нём молчал — оверлей оставался пустым. Теперь фолбэк — общий
+  // текст ворот. Мутация «вернуть пустой оверлей» (ветку фолбэк-текста заменить на прежний
+  // рендер ChildTimeUpScreen при любом reason ≠ route_unavailable) красит ровно этот кейс.
+  it('контрактное нарушение причины: вместо пустого оверлея — общий текст ворот', async () => {
+    const statusBogusReason = { ...statusRules, rulesBlockedBy: 'rules_pending' } as unknown as ChildStatus;
+    const { root, container } = await mountChild({ status: statusBogusReason });
+    try {
+      expect(kid.rulesStartCalls, 'rules/start запрошен при закрытых воротах').toBe(0);
+      expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-blocked'), 'экрана причины нет').not.toBeNull();
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Правила пока не открываются'), 'общего текста ворот на экране нет').toBe(true);
+      expect(all.includes('Попроси взрослого помочь.'), 'просьбы позвать взрослого нет').toBe(true);
+    } finally { root.unmount(); }
+  });
+
+  // Р-Г27, п.3: одно состояние — одна формулировка. Прежде заглавие 409 для out_of_window /
+  // budget_exhausted было своей второй строкой («Уроки сейчас закрыты»), когда заставка
+  // состояния уже называла день «Уроки отдыхают» (ChildTimeUpScreen). Сторож: экран 409 той
+  // же причины показывает то же заглавие, что заставка состояния, и второй строки нет.
+  // Мутация «вернуть вторую формулировку» (в RULES_REFUSAL_TITLES подставить 'Уроки сейчас
+  // закрыты') красит ровно этот кейс.
+  it('одна формулировка состояния: 409 называет день тем же заглавием, что заставка', async () => {
+    const END_OF_DAY = 'Уроки отдыхают';
+    // Сторонний текст-заглушка: его нет в коде и в макетах — если он появится на экране,
+    // значит, там вторая формулировка того же состояния
+    const SECOND_FORM = 'Уроки сейчас закрыты';
+    for (const code of ['out_of_window', 'budget_exhausted'] as const) {
+      // 1) заставка состояния (state = code): заглавие одной формы
+      const a = await mountChild({ status: { ...statusBase, state: code, rulesAgreedAt: '2026-11-01T10:00:00Z' } as ChildStatus });
+      try {
+        const textA = textNodes(a.container as any).join(' ');
+        expect(textA.includes(END_OF_DAY), `заставка состояния ${code} не названа «${END_OF_DAY}»`).toBe(true);
+        expect(textA.includes(SECOND_FORM), `у заставки ${code} появилась вторая формулировка`).toBe(false);
+      } finally { a.root.unmount(); }
+      // 2) отказ 409 той же причины: то же заглавие, второй строки нет
+      kid.rulesStartReject = { status: 409, code, message: 'Причина из тела бэка.' };
+      const b = await mountChild({ status: statusRules });
+      try {
+        expect(findNodeByAttr(b.container as any, 'data-testid', 'child-rules-error'), `оверлея отказа ${code} нет`).not.toBeNull();
+        const textB = textNodes(b.container as any).join(' ');
+        expect(textB.includes('Причина из тела бэка.'), `message бэка для ${code} не показан`).toBe(true);
+        expect(textB.includes(END_OF_DAY), `заглавие 409 ${code} не совпадает с заставкой`).toBe(true);
+        expect(textB.includes(SECOND_FORM), `409 ${code} вернул вторую формулировку`).toBe(false);
+      } finally { b.root.unmount(); kid.rulesStartReject = null; }
+    }
+  });
+
+  // Р-Г27, п.4: «Попробовать ещё раз» под отказом, который не может увенчаться, — ложное
+  // действие: rules_already_agreed — согласие уже стоит, time_up — день кончился. Кнопка
+  // остаётся только там, где повтор выход есть: сбой без тела (тот же кейс «одна попытка,
+  // повтор по кнопке») и прочие коды (здесь chat_mismatch). Мутация «вернуть кнопку при
+  // этих кодах» (снять ветку canRetry) красит ровно этот кейс.
+  it('бессмысленного повтора нет: под rules_already_agreed и time_up кнопки «Попробовать ещё раз» нет', async () => {
+    for (const code of ['rules_already_agreed', 'time_up'] as const) {
+      kid.rulesStartReject = { status: 409, code, message: 'Причина из тела бэка.' };
+      const { root, container } = await mountChild({ status: statusRules });
+      try {
+        expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-error'), `оверлея отказа ${code} нет`).not.toBeNull();
+        const all = textNodes(container as any).join(' ');
+        expect(all.includes('Причина из тела бэка.'), `текста причины ${code} нет`).toBe(true);
+        expect(clickByLabel(container, 'Попробовать ещё раз'), `под ${code} кнопка бессмысленного повтора`).toBeNull();
+      } finally { root.unmount(); kid.rulesStartReject = null; }
+    }
+    // Контраст: где повтор выход есть — кнопка на месте (сбой без тела — общий текст,
+    // чужий код — свой; тот же путь, что кейс «одна попытка, повтор по кнопке»)
+    for (const cfg of [{ code: null as string | null, msg: null as string | null }, { code: 'chat_mismatch', msg: 'Разговор не совпал.' }] as const) {
+      if (cfg.code) kid.rulesStartReject = { status: 409, code: cfg.code, message: cfg.msg! };
+      else kid.rulesStartFail = true;
+      const { root, container } = await mountChild({ status: statusRules });
+      try {
+        const click = clickByLabel(container, 'Попробовать ещё раз');
+        expect(click, `под ${cfg.code ?? 'сбоем без тела'} кнопки повтора нет`).not.toBeNull();
+      } finally { root.unmount(); kid.rulesStartReject = null; kid.rulesStartFail = false; }
+    }
+  });
+
+  // Г27 (контракт Г23): отказ первого входа называется телом 409: заглавие — по code,
+  // сама причина — message бэка как есть (ADR-041: «message — текст для ребёнка, фронт
+  // показывает его как есть»). Мутация «показывать общий текст вместо message» красит кейс.
+  it('409 route_unavailable: экран показывает текст маршрута, а не общий текст', async () => {
+    kid.rulesStartReject = { status: 409, code: 'route_unavailable', message: 'Маршрут уроков сейчас не собран — попроси взрослого выбрать модель в настройках.' };
+    const { root, container } = await mountChild({ status: statusRules });
+    try {
+      expect(kid.rulesStartCalls, 'rules/start не запрошен').toBe(1);
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Маршрут уроков сейчас не собран'), 'текста причины из 409 нет').toBe(true);
+      expect(all.includes('Попроси взрослого помочь.'), 'общего текста отказа быть не должно').toBe(false);
+    } finally { root.unmount(); kid.rulesStartReject = null; }
+  });
+
+  // Доработка финала 6e62cc21 (оговорка к Г27): заглавие chat_mismatch не смеет утверждать
+  // несовпадение с настройками — под этим кодом бэк отвечает по-разному: «Тьютор ещё
+  // отвечает…» при живом ходе и «Занятие пока недоступно…» иначе (ChildRulesController.cs:
+  // 161-163). Сторож: заглавие — нейтральное (без «не совпадает с настройками»), message
+  // бэка показан как есть. Мутация «вернуть прежний заголовок» красит ровно этот кейс.
+  it('заглавие chat_mismatch нейтральное: не утверждает несовпадения с настройками', async () => {
+    kid.rulesStartReject = { status: 409, code: 'chat_mismatch', message: 'Тьютор ещё отвечает. Дождись окончания ответа и открой разговор ещё раз.' };
+    const { root, container } = await mountChild({ status: statusRules });
+    try {
+      expect(findNodeByAttr(container as any, 'data-testid', 'child-rules-error'), 'оверлея отказа chat_mismatch нет').not.toBeNull();
+      const all = textNodes(container as any).join(' ');
+      expect(all.includes('Разговор о правилах сейчас не выходит'), 'нейтрального заглавия нет').toBe(true);
+      expect(all.includes('не совпадает с настройками'), 'заглавие утверждает несовпадение с настройками').toBe(false);
+      expect(all.includes('Тьютор ещё отвечает.'), 'message бэка не показан').toBe(true);
+    } finally { root.unmount(); kid.rulesStartReject = null; }
+  });
+
+  // Г27 (конкурентность): результат rules/start применяется только своему поколению.
+  // Первый start в полёте; тик статуса называет причину → ворота закрыты, на экране причина.
+  // Поздний «успех» прошлого старта не поднимает окно и не затрёт экран причины.
+  // Мутация «применять любой ответ» (снять сверку rulesReqRef в .then) красит кейс.
+  it('WorkspacePage_ПозднийОтветПрошлогоСтарта_НеЗатираетНовый', async () => {
+    kid.rulesStartHold = true;
+    const { root, container, tick } = await mountChild({ status: statusRules });
+    try {
+      expect(kid.rulesStartCalls, 'первый start не отправлен').toBe(1);
+      tick({ ...statusRules, rulesBlockedBy: 'out_of_window' } as ChildStatus);
+      await act(async () => { vi.advanceTimersByTime(100); });
+      expect(textNodes(container as any).join(' ').includes('Уроки отдыхают'), 'экрана причины после тика нет').toBe(true);
+      // Поздний ответ прошлого (уже чужого) запроса — успешный
+      act(() => { kid.rulesStartPend.shift()?.resolve({ sessionId: 'r-rules' }); });
+      await act(async () => { vi.advanceTimersByTime(100); });
+      const all = textNodes(container as any).join(' ');
+      expect(docText().join(' ').includes('Кто такой помощник'), 'поздний ответ поднял окно правил').toBe(false);
+      expect(all.includes('Уроки отдыхают'), 'поздний ответ затёр экран причины').toBe(true);
+      expect(kid.rulesStartCalls, 'поздний ответ вызвал новый start').toBe(1);
+    } finally { root.unmount(); kid.rulesStartHold = false; kid.rulesStartPend.length = 0; }
+  });
+
+  // Г21 (дефект 188ec9ad): оверлей состояния ребёнка (отказ ворота / «время вышло») накрывал
+  // карточку меню аватара: карточка открывается из шапки ВНИЗ — в тело экрана, то есть в
+  // зону оверлея, — а стояла на слое Menu (Z.dropdown=50). Пункт «Выйти» был некликабелен
+  // на 1280 и 768. Сторож — порядок слоёв на всех ширинах: обёртка кнопки и карточки меню
+  // выше оверлея; сам оверлей остаётся в DOM и блокирует центр (п.4). Мутация «снять
+  // zIndex с обёртки меню» красит кейс: слой падает до auto (0).
+  it('оверлей состояния не накрывает меню аватара: его слой выше на 1280, 768 и 360', async () => {
+    for (const width of [1280, 768, 360]) {
+      kid.rulesStartFail = true; // оверлей отказа ворота — он же CHILD_OVERLAY_Z
+      const { root, container } = await mountChild({ status: statusRules, width });
+      try {
+        const overlay = findNodeByAttr(container as any, 'data-testid', 'child-rules-error');
+        expect(overlay, `на ${width} оверлея отказа нет в DOM`).not.toBeNull();
+        const menuBtn = findNodeByAttr(container as any, 'aria-label', 'Меню');
+        expect(menuBtn, `на ${width} кнопки «Меню» нет`).not.toBeNull();
+        const holder = (menuBtn as any).parentNode; // обёртка кнопки и карточки меню
+        const zMenu = Number(holder?.style?.zIndex ?? 0);
+        const zOverlay = Number((overlay as any).style?.zIndex ?? 0);
+        expect(zMenu, `меню аватара (${zMenu}) не выше оверлея состояния (${zOverlay}) на ${width}`).toBeGreaterThan(zOverlay);
+      } finally { root.unmount(); kid.rulesStartFail = false; }
+    }
   });
 
   // Доработка ревью 1f80483c, п.2 (major): ProjectIntroCard и OwnerSettingsNotice

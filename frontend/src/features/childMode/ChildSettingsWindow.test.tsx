@@ -5,7 +5,7 @@
 // опекун без флага — его ИМЯ (не id) и текст про shared-projects; пустой профиль — пустое
 // состояние «с чего начать»; отказ PUT — серверный текст в открытом окне, черновик цел;
 // отказ GET — «Повторить» и второй запрос; устаревший ответ (смена ребёнка, закрытое окно)
-// в состояние не входит.
+// в состояние не входит; правка поля во время перечитывания не затирается ответом GET.
 // Окружение — node + linkedom, как в соседних .test.tsx волны; createPortal — pass-through
 // (паттерн Modal.test.ts и UserManagementModal.test.tsx: содержимое окна становится inline);
 // childApi — mock по индексу вызова: без записи в answers запрос висит in-flight — на нём и
@@ -15,13 +15,21 @@
 // (1) снять проверку поколения в getChildProfile (if (genRef.current !== gen) return) →
 //     «ответ прежнего ребёнка…» краснеет;
 // (2) закрыть окно при отказе PUT (onClose() вместо текста в тело) → «Не сохранено…» краснеет;
-// (3) не брать имена из userNames (показывать id) → «Опекун без общих проектов…» краснеет.
+// (3) не брать имена из userNames (показывать id) → «Опекун без общих проектов…» краснеет;
+// (4) снимать плашку по ответу PUT (setReadiness(r.readiness ?? null) вместо перечитывания) →
+//     «после „Сохранить“ без маршрута плашка остаётся» краснеет (Г28-д1);
+// (5) вернуть сброс состояния перед перечитыванием (setLoaded(false) в эффекте reloadNonce) →
+//     «после „Сохранить» окно не показывает „Загружаю“» краснеет (хвост Г28-5);
+// (6) при отказе перечитывания сбрасывать readiness (или возвращать setLoadFailed) →
+//     «отказ перечитывания после „Сохранить“ оставляет плашку причины» краснеет (хвост Г28-6);
+// (7) в ответе GET ставить setProfile(r.profile) и setDirty(false) безусловно →
+//     «правка поля во время перечитывания не затирается» краснеет (доработка по финалу Г28).
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
-import type { ChildSettingsProfile, ChildSettingsResponse } from './types';
+import type { ChildSettingsProfile, ChildSettingsReadiness, ChildSettingsResponse } from './types';
 
 const { window: win, document: doc } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
 // Мобильная ветка: Modal и Overview читают window.matchMedia при mount.
@@ -79,7 +87,21 @@ vi.mock('./api', () => ({
 const { ChildSettingsWindow } = await import('./ChildSettingsWindow');
 type Draft = import('./ChildSettingsWindow').ChildSettingsDraftState;
 
-const resp = (profile: ChildSettingsProfile | null): ChildSettingsResponse => ({ profile, tutorPersonaId: 'p-tutor' });
+// Ответ ручки: profile + tutorPersonaId (как прежде) и readiness — только у GET (Г26);
+// третий аргумент не передан — поля в ответе нет, это «не проверено».
+const resp = (profile: ChildSettingsProfile | null, readiness?: ChildSettingsReadiness | null): ChildSettingsResponse =>
+  readiness === undefined
+    ? { profile, tutorPersonaId: 'p-tutor' }
+    : { profile, tutorPersonaId: 'p-tutor', readiness };
+
+// Готовность профиля (Г26): по умолчанию «всё настроено, ничего не мешает».
+const readiness = (over: Partial<ChildSettingsReadiness> = {}): ChildSettingsReadiness => ({
+  routeOk: true,
+  routeRefusal: null,
+  windowsEmpty: false,
+  onboardingBlockedBy: null,
+  ...over,
+});
 
 const profile = (over: Partial<ChildSettingsProfile> = {}): ChildSettingsProfile => ({
   enabled: true,
@@ -122,6 +144,19 @@ function TestEditor({ draft }: { draft: Draft }) {
   );
 }
 const editorSlot = (d: Draft) => createElement(TestEditor, { draft: d });
+
+// Слот с двумя разными правками одного поля и живым значением черновика: так видно, какая
+// правка в итоге осталась — отправленная в PUT или свежая, сделанная во время перечитывания.
+function TwoStepEditor({ draft }: { draft: Draft }) {
+  return (
+    <div>
+      <button type="button" data-testid="draft-haiku" onClick={() => draft.patch({ model: 'haiku' })}>haiku</button>
+      <button type="button" data-testid="draft-opus" onClick={() => draft.patch({ model: 'opus' })}>opus</button>
+      <span data-testid="draft-model">{draft.profile.model}</span>
+    </div>
+  );
+}
+const twoStepSlot = (d: Draft) => createElement(TwoStepEditor, { draft: d });
 
 async function settle(fn = () => {}) {
   await act(async () => {
@@ -270,10 +305,151 @@ describe('ChildSettingsOverview: что читается из профиля', (
   });
 });
 
+// Г28: Notice причины неготовности на «Обзоре» — по readiness ответа GET (Г26). Веток ровно
+// две — routeOk → windowsEmpty: onboardingBlockedBy бэка ПРОИЗВОДНЫЙ от них же
+// (EvaluateReadiness), поэтому своей ветки у окна нет. «Не проверено» плашки не даёт и
+// «готов» из него не следует.
+describe('ChildSettingsWindow: причина неготовности (readiness)', () => {
+  it('маршрут недоступен: Notice с причиной и переходом в «Безопасность и согласие»', async () => {
+    getAnswers[0] = resp(profile(), readiness({
+      routeOk: false, routeRefusal: 'noRoute', onboardingBlockedBy: 'route_unavailable',
+    }));
+    const { host } = await mount();
+    const notice = byTestId(host, 'child-settings-readiness');
+    expect(notice, 'плашки причины нет').not.toBeNull();
+    expect(notice!.textContent).toContain('Ребёнок не сможет начать занятия');
+    expect(notice!.textContent).toContain('Маршрут не разрешается: маршрут не выбран.');
+    await click(btn(host, 'child-settings-readiness-go'));
+    expect(selectedTab(host)).toBe('Безопасность и согласие');
+    // Плашка живёт на «Обзоре»: в разделе, куда увели, её нет.
+    expect(byTestId(host, 'child-settings-readiness')).toBeNull();
+  });
+
+  it('окон нет: Notice про окна с переходом в «Время и лимиты»', async () => {
+    getAnswers[0] = resp(profile(), readiness({ windowsEmpty: true, onboardingBlockedBy: 'out_of_window' }));
+    const { host } = await mount();
+    const notice = byTestId(host, 'child-settings-readiness');
+    expect(notice?.textContent).toContain('Окон нет — ребёнок не пройдёт вход к правилам и не начнёт занятия.');
+    await click(btn(host, 'child-settings-readiness-go'));
+    expect(selectedTab(host)).toBe('Время и лимиты');
+  });
+
+  // Ревью Р-Г28, п.1: заголовок обещает занятия, а тело раньше говорило только про вход к
+  // правилам. Теперь тело называет и шаг, и следствие. Мутация: вернуть тело без следствия
+  // для занятий — тест краснеет.
+  it('заголовок плашки и тело согласованы: вход к правилам назван вместе с занятиями', async () => {
+    getAnswers[0] = resp(profile(), readiness({ routeOk: false, routeRefusal: 'noRoute' }));
+    const { host } = await mount();
+    const notice = byTestId(host, 'child-settings-readiness')!;
+    expect(notice.textContent).toContain('Ребёнок не сможет начать занятия');
+    expect(notice.textContent).toContain('Ребёнок не пройдёт вход к правилам и не начнёт занятия.');
+  });
+
+  // Ревью Р-Г28, п.3: словарь причин переводит wire-имена бэка (ToWireReason). Незнакомое имя
+  // и null (так бэк отвечает на новый член ChildRouteRefusal) дают общий текст — сырой токен
+  // в интерфейс не попадает. Мутация: показывать токен как есть — тест краснеет.
+  it('незнакомая причина маршрута и null: общий текст вместо токена', async () => {
+    getAnswers[0] = resp(profile(), readiness({ routeOk: false, routeRefusal: 'somethingNew' }));
+    const first = await mount();
+    const firstNotice = byTestId(first.host, 'child-settings-readiness')!;
+    expect(firstNotice.textContent).toContain('Маршрут не разрешается: маршрут профиля не проходит проверку.');
+    expect(firstNotice.textContent).not.toContain('somethingNew');
+    await first.unmount();
+
+    getAnswers[1] = resp(profile(), readiness({ routeOk: false, routeRefusal: null }));
+    const second = await mount();
+    expect(byTestId(second.host, 'child-settings-readiness')?.textContent)
+      .toContain('Маршрут не разрешается: маршрут профиля не проходит проверку.');
+    await second.unmount();
+  });
+
+  it('readiness null и отсутствие поля — «не проверено»: плашки нет', async () => {
+    getAnswers[0] = resp(profile(), null);
+    const first = await mount();
+    expect(byTestId(first.host, 'child-settings-readiness')).toBeNull();
+    await first.unmount();
+    getAnswers[1] = resp(profile()); // поля readiness в ответе нет вовсе
+    const second = await mount();
+    expect(byTestId(second.host, 'child-settings-readiness')).toBeNull();
+    expect(byTestId(second.host, 'child-settings-overview')).not.toBeNull();
+    await second.unmount();
+  });
+
+  it('всё настроено — плашки нет, обзор на месте', async () => {
+    getAnswers[0] = resp(profile(), readiness());
+    const { host } = await mount();
+    expect(byTestId(host, 'child-settings-readiness')).toBeNull();
+    expect(byTestId(host, 'child-settings-overview')).not.toBeNull();
+  });
+
+  // Г28-д1 (ревью Р-Г28): «Сохранить» — это PUT, а PUT готовность не считает, и подтверждения,
+  // что причина устранена, у него нет. Плашку снимает только свежее чтение профиля: причина
+  // на месте — плашка остаётся с ней же; причина ушла — плашка исчезает.
+  it('после «Сохранить» без маршрута плашка остаётся: причина берётся из свежего чтения', async () => {
+    const notReady = readiness({ routeOk: false, routeRefusal: 'noRoute', onboardingBlockedBy: 'route_unavailable' });
+    getAnswers[0] = resp(profile(), notReady);
+    putAnswers[0] = resp(profile()); // ответ PUT без readiness — как у настоящей ручки (Г26)
+    getAnswers[1] = resp(profile(), notReady); // перечитывание: маршрута по-прежнему нет
+    const { host } = await mount('u-kid', { subjectsSection: editorSlot });
+    expect(byTestId(host, 'child-settings-readiness'), 'плашки нет до сохранения').not.toBeNull();
+    await click(tabs(host)[1]);
+    await click(btn(host, 'test-patch'));
+    await click(btn(host, 'child-settings-save'));
+    await settle();
+    await click(tabs(host)[0]);
+    const notice = byTestId(host, 'child-settings-readiness');
+    expect(notice, 'плашка исчезла после «Сохранить», хотя маршрута нет').not.toBeNull();
+    expect(notice!.textContent).toContain('Маршрут не разрешается: маршрут не выбран.');
+    expect(getCalls).toEqual(['u-kid', 'u-kid']); // после записи профиль перечитан
+  });
+
+  it('после «Сохранить» причина устранена — свежее чтение снимает плашку', async () => {
+    getAnswers[0] = resp(profile(), readiness({ routeOk: false, routeRefusal: 'noRoute', onboardingBlockedBy: 'route_unavailable' }));
+    putAnswers[0] = resp(profile());
+    getAnswers[1] = resp(profile(), readiness()); // маршрут настроен при правке
+    const { host } = await mount('u-kid', { subjectsSection: editorSlot });
+    expect(byTestId(host, 'child-settings-readiness')).not.toBeNull();
+    await click(tabs(host)[1]);
+    await click(btn(host, 'test-patch'));
+    await click(btn(host, 'child-settings-save'));
+    await settle();
+    expect(getCalls).toEqual(['u-kid', 'u-kid']);
+    await click(tabs(host)[0]);
+    expect(byTestId(host, 'child-settings-readiness')).toBeNull();
+    expect(byTestId(host, 'child-settings-overview')).not.toBeNull();
+  });
+
+  // Хвост Г28-6 (ревью Р-Г28): отказ перечитывания после успешного «Сохранить» не опровергает
+  // причину — плашка остаётся с прежним readiness (меняет её только свежий GET с ответом).
+  // Окно не подменяется «Настройки не загрузились»: черновик и отметка «без изменений» целы.
+  it('отказ перечитывания после «Сохранить» оставляет плашку причины', async () => {
+    const notReady = readiness({ routeOk: false, routeRefusal: 'noRoute', onboardingBlockedBy: 'route_unavailable' });
+    getAnswers[0] = resp(profile(), notReady);
+    putAnswers[0] = resp(profile());
+    // get[1] (перечитывание) оставляем in-flight: на нём и проверяется отказ
+    const { host } = await mount('u-kid', { subjectsSection: editorSlot });
+    expect(byTestId(host, 'child-settings-readiness'), 'плашки нет до сохранения').not.toBeNull();
+    await click(tabs(host)[1]);
+    await click(btn(host, 'test-patch'));
+    await click(btn(host, 'child-settings-save'));
+    await settle(); // PUT отвечает заранее (putAnswers[0]) — ждём его разрешения и старта перечитывания
+    expect(getCalls).toEqual(['u-kid', 'u-kid']); // перечитывание началось
+    await settle(() => { getPending.get(1)?.reject(httpErr(500, 'server_error', 'стенд: профиль недоступен')); });
+    expect(byTestId(host, 'child-settings-load-error'), 'отказ перечитывания подменил окно').toBeNull();
+    await click(tabs(host)[0]);
+    const notice = byTestId(host, 'child-settings-readiness');
+    expect(notice, 'плашка потеряна при отказе перечитывания').not.toBeNull();
+    expect(notice!.textContent).toContain('Маршрут не разрешается: маршрут не выбран.');
+    expect(byTestId(host, 'child-settings-dirty')?.textContent).toContain('Изменений нет');
+  });
+});
+
 describe('Запись и отказ', () => {
   it('правок нет — «Сохранить» недоступен; патч → PUT с изменённым телом → черновик чист', async () => {
     getAnswers[0] = resp(profile());
     putAnswers[0] = resp(profile({ model: 'haiku' })); // сервер возвращает то, что сохранил
+    // После успешной записи окно перечитывает профиль (Г28): второй GET отдаёт сохранённое.
+    getAnswers[1] = resp(profile({ model: 'haiku' }));
     const { host } = await mount('u-kid', { subjectsSection: editorSlot });
     await click(tabs(host)[1]);
     expect(btn(host, 'child-settings-save').disabled).toBe(true);
@@ -287,6 +463,52 @@ describe('Запись и отказ', () => {
     expect(byTestId(host, 'child-settings-dirty')?.textContent).toContain('Изменений нет');
     expect(byTestId(host, 'test-patch')!.textContent).toContain('без правок');
     expect(closeCalls).toBe(0);
+  });
+
+  // Хвост Г28-5 (ревью Р-Г28): перечитывание после «Сохранить» не сбрасывает состояние —
+  // до ответа свежего GET окно живёт с сохранённым черновиком: «Загружаю…» только там,
+  // где данных ещё нет.
+  it('после «Сохранить» окно не показывает «Загружаю» во время перечитывания', async () => {
+    getAnswers[0] = resp(profile());
+    putAnswers[0] = resp(profile({ model: 'haiku' })); // сервер возвращает то, что сохранил
+    // get[1] (перечитывание) оставляем in-flight: на нём и проверяется отсутствие мигания
+    const { host } = await mount('u-kid', { subjectsSection: editorSlot });
+    await click(tabs(host)[1]);
+    await click(btn(host, 'test-patch'));
+    await click(btn(host, 'child-settings-save'));
+    await settle();
+    expect(getCalls).toEqual(['u-kid', 'u-kid']); // перечитывание началось
+    expect(byTestId(host, 'child-settings-loading'), 'окно мигнуло «Загружаю…» на живых данных').toBeNull();
+    expect(byTestId(host, 'test-patch')!.textContent).toContain('model: haiku');
+    expect(byTestId(host, 'child-settings-dirty')?.textContent).toContain('Изменений нет');
+    await settle(() => { getPending.get(1)?.resolve(resp(profile({ model: 'haiku' }))); });
+    expect(byTestId(host, 'child-settings-loading')).toBeNull();
+    expect(byTestId(host, 'test-patch')!.textContent).toContain('model: haiku');
+  });
+
+  // Доработка по финалу 6e62cc21 (Г28): ответ перечитывания применяется к профилю как основа,
+  // но правку, сделанную, пока GET в полёте, не затирает и «несохранённое» с неё не снимает.
+  it('правка поля во время перечитывания не затирается: ввод в полёте остаётся, профиль обновлён', async () => {
+    getAnswers[0] = resp(profile());
+    putAnswers[0] = resp(profile({ model: 'haiku' })); // сервер вернул сохранённое
+    // get[1] (перечитывание) держим в полёте: на нём и вносится свежая правка
+    const { host } = await mount('u-kid', { subjectsSection: twoStepSlot });
+    await click(tabs(host)[1]);
+    await click(byTestId(host, 'draft-haiku')!);
+    await click(btn(host, 'child-settings-save'));
+    await settle();
+    expect(getCalls).toEqual(['u-kid', 'u-kid']); // перечитывание началось
+    await click(byTestId(host, 'draft-opus')!); // свежая правка, пока GET не ответил
+    expect(byTestId(host, 'draft-model')?.textContent).toBe('opus');
+    // Ответ перечитывания несёт обновлённый сервером лимит времени (поле, которого правка не
+    // касалась) и прежнюю модель: правка моделью должна пережить ответ, лимит — примениться.
+    const refreshed = profile({ model: 'haiku', spaces: { lessons: { windows: [], dailyMinutes: 60 } } });
+    await settle(() => { getPending.get(1)?.resolve(resp(refreshed)); });
+    expect(byTestId(host, 'draft-model')?.textContent).toBe('opus');
+    expect(byTestId(host, 'child-settings-dirty')?.textContent).toContain('Есть несохранённые изменения');
+    expect(btn(host, 'child-settings-save').disabled).toBe(false);
+    await click(tabs(host)[0]);
+    expect(byTestId(host, 'tile-time')?.textContent).toContain('60 мин в день');
   });
 
   it('отказ PUT — серверный текст в открытом окне, черновик и отметка «несохранённое» целы', async () => {
@@ -332,13 +554,18 @@ describe('Конкурентность', () => {
     const { host, setUserId } = await mount('u-ann'); // его запрос висит (индекс 0)
     await setUserId('u-boris'); // его ответ — индекс 1
     expect(getCalls).toEqual(['u-ann', 'u-boris']);
-    await settle(() => { getPending.get(1)?.resolve(resp(otherProfile)); });
+    await settle(() => { getPending.get(1)?.resolve(resp(otherProfile, readiness({ windowsEmpty: true }))); });
     expect(byTestId(host, 'child-settings-overview')).not.toBeNull();
     expect(byTestId(host, 'tile-time')?.textContent).toContain('30 мин в день');
     expect(byTestId(host, 'tile-subjects')?.textContent).toContain('1 из 1');
-    await settle(() => { getPending.get(0)?.resolve(resp(profile())); }); // устаревший ответ Анны
+    // Готовность — тоже своя: у Бориса окон нет, и это та причина, что видит взрослый.
+    expect(byTestId(host, 'child-settings-readiness')?.textContent).toContain('Окон нет — ребёнок не пройдёт вход к правилам и не начнёт занятия.');
+    await settle(() => { getPending.get(0)?.resolve(resp(profile(), readiness({ routeOk: false, routeRefusal: 'noRoute' }))); }); // устаревший ответ Анны
     expect(byTestId(host, 'tile-time')?.textContent).toContain('30 мин в день');
     expect(byTestId(host, 'tile-subjects')?.textContent).toContain('1 из 1');
+    // Плашка прежнего ребёнка не подменила причину нынешнего.
+    expect(byTestId(host, 'child-settings-readiness')?.textContent).toContain('Окон нет — ребёнок не пройдёт вход к правилам и не начнёт занятия.');
+    expect(host.textContent).not.toContain('Маршрут не разрешается');
     expect(host.textContent).not.toContain('45 мин в день');
     expect(host.textContent).not.toContain('2 из 3');
     expect(host.textContent).not.toContain('Ольга');

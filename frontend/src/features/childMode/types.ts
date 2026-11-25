@@ -11,6 +11,12 @@ import type { ChildSubjectsDock } from '../projects/ProjectRail';
 // out_of_window → time_up → warn → ok (ADR-041, «Инвариант И3»).
 export type ChildLimitsStateKind = 'ok' | 'warn' | 'time_up' | 'out_of_window' | 'rules_pending' | 'budget_exhausted';
 
+// Причина, которая держит первый вход к правилам закрытым независимо от согласия (Г24):
+// та же wire-строка цепи И3 без rules_pending, что отдаёт 409 rules/start (Г23). Её здесь
+// нет никогда: rules_pending — не причина, а отсутствие согласия; ok/warn — «больше ничего
+// не мешает» (в статусе это null, а не "ok").
+export type ChildRulesBlockReason = 'time_up' | 'out_of_window' | 'budget_exhausted';
+
 // Ответ GET /api/child/status и POST /api/child/heartbeat — один и тот же DTO.
 export interface ChildStatus {
   state: ChildLimitsStateKind; // старшая причина по порядку И3
@@ -25,6 +31,15 @@ export interface ChildStatus {
   dailyMinutes: number | null; // дневной лимит из профиля; null — лимита нет
   windows: { from: string; to: string }[]; // окна доступа «HH:mm»; [] — окон нет
   minutesToday: number | null; // минуты с уроками за сегодня; null — журнал не прочитать
+  // Г24: чем первый вход к правилам закрыт сверх отсутствия согласия — та же цепь И3 без
+  // rules_pending (состояние, которое отдал бы 409 первого входа). null — «больше ничего не
+  // мешает». Отсутствующее поле (снимок до Г24, кэш офлайн) — то же «не проверено»: не «ок»
+  // и не отказ. Прочие поля и их порядок не тронуты: state этим не переставляется.
+  rulesBlockedBy?: ChildRulesBlockReason | null;
+  // Г24: жив ли маршрут профиля (И2″): true — мёртв (ворот не будет, пока его не настроили),
+  // false — жив, null или отсутствие поля — «не проверено» (пула/реестра на бэке нет):
+  // на фронте это не отказ — запрет держит бэк в точках запуска.
+  routeUnavailable?: boolean | null;
 }
 
 // Окно времени пространства: from/to — «HH:mm», to < from — окно через полночь;
@@ -178,11 +193,44 @@ export interface ChildSettingsProfile {
   sharedProjectsInstanceEnabled?: boolean;
 }
 
+// Готовность профиля к первому входу ребёнка (Г26): поле ответа GET child-profile, из тела
+// не читается никогда. routeOk — принят ли ChildRoute маршрут профиля; routeRefusal — его
+// причина, camelCase-имя члена ChildRouteRefusal (noRoute, riskUnacknowledged, …), null —
+// маршрут принят (и null же — новый член enum'а, для которого у бэка ещё нет wire-имени:
+// ToWireReason отдаёт null, поэтому окно показывает общий текст, а не сырой токен).
+// windowsEmpty — в «Уроках» нет ни одного окна с разбираемыми границами.
+// onboardingBlockedBy — старшая причина, которой закрыт первый вход из проверяемого здесь
+// (route_unavailable / out_of_window — те же wire-токены, что у 409 rules/start);
+// null — из проверяемого ничего не мешает. Сегодня он ПРОИЗВОДНЫЙ от двух предыдущих полей
+// (EvaluateReadiness: routeOk=false → route_unavailable, иначе windowsEmpty → out_of_window),
+// поэтому окно им не ветвит. Поле держим как зеркало ответа: третий токен бэка даст окну
+// самостоятельную ветку, и её заводят вместе с ним.
+// Отсутствие поля или null — «не проверено» (PUT и галка режима её не считают), и это не «готов».
+export interface ChildSettingsReadiness {
+  routeOk: boolean;
+  routeRefusal: string | null;
+  windowsEmpty: boolean;
+  onboardingBlockedBy: string | null;
+}
+
 // Ответ 200 всех трёх ручек окна. profile — null только когда профиля нет (выключение
-// пользователя, который им и не был); при включении — всегда целый.
+// пользователя, который им и не был); при включении — всегда целый. readiness считает
+// только GET по своему снимку профиля (Г26); в ответе PUT и галки поля нет.
 export interface ChildSettingsResponse {
   profile: ChildSettingsProfile | null;
   tutorPersonaId: string;
+  readiness?: ChildSettingsReadiness | null;
+}
+
+// Ответ узкой ручки галки PUT /users/{id}/child-mode (ADR-041 ред. 10, решения 30 и 99; api.md):
+// та же пара, что у окна, но готовность галка НЕ считает — поле readiness в ответе присутствует
+// и всегда null («не проверено», не «готов»): ChildProfileResponse.Readiness = null, а null-поля
+// в JSON не отбрасываются. profile — null, когда профиля нет (выключение пользователя, который
+// им и не был).
+export interface ChildModeResponse {
+  profile: ChildSettingsProfile | null;
+  tutorPersonaId: string;
+  readiness: null;
 }
 
 // ── Детская проводка рабочего экрана (Ф1j, ADR-041 ред. 8, решения 76–84) ──────────

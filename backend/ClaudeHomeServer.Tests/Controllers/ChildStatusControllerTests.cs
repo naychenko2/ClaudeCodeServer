@@ -27,6 +27,11 @@ namespace ClaudeHomeServer.Tests.Controllers;
 /// Андрея 3), а «ok» требует быть в окне в момент запроса. «HH:mm» оборачивает циферблат —
 /// окно через полночь законно (ADR, ChildProfileValidator.cs:70).
 ///
+/// Г24: добавочные поля rulesBlockedBy (чем первый вход к правилам закрыт и без rules_pending) и
+/// routeUnavailable (мёртв ли маршрут профиля) считает только калькулятор — здесь проверяется,
+/// что они доезжают до wire обеими ручками и что их отсутствие («не проверено») не становится
+/// «ок». Живой/мёртвый маршрут — на боевой проводке хоста (пул из конфигурации, реестр Llm).
+///
 /// 503 policy_unavailable (хвосты R-KM-B5e2): сбой записи журнала — настоящим store'ом, у
 /// которого путь журнала этого ребёнка занят каталогом (Heartbeat_СбойЗаписиЖурнала…);
 /// нечитаемый профиль — через гонку гейта и контроллера (Status_ГонкаСГатом…): гейт читает
@@ -308,6 +313,69 @@ public class ChildStatusControllerTests : IClassFixture<ChildStatusControllerTes
         body.GetProperty("minutesLeft").ValueKind.Should().Be(JsonValueKind.Null, "без лимита остатка нет");
     }
 
+    // ─── добавочные поля статуса (Г24): rulesBlockedBy, routeUnavailable ───
+
+    [Fact]
+    public async Task Status_НетОкон_state_out_of_window_и_rulesBlockedBy()
+    {
+        // Согласие правил есть, окон нет: «входить некуда» — и статус обязан назвать это оба раза,
+        // state и rulesBlockedBy (первый вход к правилам закрыт тем же: исключение И3 снимает
+        // только rules_pending).
+        var id = await NewChild("kid-status-rulesblocked", noWindows: true);
+        AgreeRules(id);
+        var client = ChildClient("kid-status-rulesblocked");
+
+        var (status, body) = await ReadAsync(await client.GetAsync("/api/child/status"));
+
+        status.Should().Be(HttpStatusCode.OK);
+        body.GetProperty("state").GetString().Should().Be("out_of_window");
+        body.GetProperty("rulesBlockedBy").GetString().Should().Be("out_of_window",
+            "и без правил вход закрыт отсутствием окна — та же строка, что 409 первого входа");
+
+        // Мутация «rulesBlockedBy = ToWire(состояния) всегда, без условия ok/warn» краснит эту
+        // пару: у ребёнка в окне и с остатком ничего, кроме правил, не закрыто — поле обязано
+        // быть null, а не "ok".
+        var okId = await NewChild("kid-status-rulesblocked-ok");
+        AgreeRules(okId);
+        var (_, okBody) = await ReadAsync(await ChildClient("kid-status-rulesblocked-ok").GetAsync("/api/child/status"));
+        okBody.GetProperty("state").GetString().Should().Be("ok");
+        okBody.GetProperty("rulesBlockedBy").ValueKind.Should().Be(JsonValueKind.Null, "ничего не мешает — null");
+    }
+
+    [Fact]
+    public async Task Status_200_ПоляКонтрактаЦелы()
+    {
+        // Полный состав полей контракта на живой ручке (12 существующих + 2 новых Г24):
+        // GetProperty бросает на отсутствующем имени, поэтому отсутствие поля в ответе падает
+        // этим тестом, а не молчанием остальных. Существующие поля — теми же значениями, что
+        // проверяют Status_Ребёнок_200_Базовые9ПолейChildStatus и Status_ПрофильСУстановками.
+        var id = await NewChild("kid-status-contract"); // окно ±2 ч от «сейчас»: состояние ok, а не out_of_window
+        AgreeRules(id);
+        var client = ChildClient("kid-status-contract");
+
+        var (status, body) = await ReadAsync(await client.GetAsync("/api/child/status"));
+
+        status.Should().Be(HttpStatusCode.OK);
+        var keys = body.EnumerateObject().Select(p => p.Name).ToList();
+        keys.Should().BeEquivalentTo("state", "space", "minutesLeft", "windowEndsAt", "nextWindowAt",
+            "warnMinutes", "maxAttachmentBytes", "attachmentTypes", "rulesAgreedAt",
+            "dailyMinutes", "windows", "minutesToday", "rulesBlockedBy", "routeUnavailable");
+
+        // Живой ребёнок с живым маршрутом: ни одной причины нет — rulesBlockedBy null;
+        // маршрут профиля (ключ пула + конкретная модель + согласие риска) резолвится — false.
+        // Мутация «поле не считается вовсе (always null)» краснит эту строку: в боевом составе
+        // пул и реестр есть, и поле считается (тот же смысл, что сторож «гейт держит непустой
+        // калькулятор»).
+        body.GetProperty("state").GetString().Should().Be("ok");
+        body.GetProperty("rulesBlockedBy").ValueKind.Should().Be(JsonValueKind.Null);
+        body.GetProperty("routeUnavailable").GetBoolean().Should().BeFalse("маршрут профиля живой");
+        // Существующие поля не тронуты этим шагом: их имена и значения — прежние.
+        body.GetProperty("minutesLeft").GetInt32().Should().Be(40);
+        body.GetProperty("dailyMinutes").GetInt32().Should().Be(40);
+        body.GetProperty("windows").GetArrayLength().Should().Be(1);
+        body.GetProperty("minutesToday").GetInt32().Should().Be(0);
+    }
+
     // ─── ручка №2: heartbeat ───
 
     [Fact]
@@ -363,6 +431,31 @@ public class ChildStatusControllerTests : IClassFixture<ChildStatusControllerTes
         var (_, after) = await ReadAsync(await client.GetAsync("/api/child/status"));
         after.GetProperty("minutesLeft").GetInt32().Should().Be(39,
             "одновременные вызовы засчитывают одну минуту: read-modify-write под общим локом по пути файла");
+    }
+
+    [Fact]
+    public async Task Heartbeat_МаршрутМёртв_routeUnavailable_true()
+    {
+        var id = await NewChild("kid-hb-dead-route");
+        AgreeRules(id);
+        // Мёртвый маршрут профиля: ключ поставщика правится в сторе напрямую (тот же приём, что
+        // KillRoute у ChildRulesControllerTests) — валидность профиля (ChildModePolicy.IsValid) на
+        // резолвимость маршрута не смотрит, а через PUT такой профиль не завести: его меряет
+        // валидатор тем же ChildRoute.
+        _users.GetById(id)!.ChildMode!.ProviderKey = "no-such-provider";
+        var client = ChildClient("kid-hb-dead-route");
+
+        var (status, hb) = await ReadAsync(await client.PostAsJsonAsync("/api/child/heartbeat", new { space = "lessons" }));
+
+        // Маршрут — не причина И3: состояние (окно, лимит, бюджет) не меняется, он отдельное поле.
+        status.Should().Be(HttpStatusCode.OK);
+        hb.GetProperty("state").GetString().Should().Be("ok");
+        hb.GetProperty("routeUnavailable").GetBoolean().Should().BeTrue("ключа нет ни в пуле, ни в реестре");
+
+        // Та же правка видна и ручкой status: поле считает калькулятор, обе ручки отдают снимок
+        // как есть (своей трактовки маршрута в контроллере нет).
+        var (_, after) = await ReadAsync(await client.GetAsync("/api/child/status"));
+        after.GetProperty("routeUnavailable").GetBoolean().Should().BeTrue();
     }
 
     [Fact]

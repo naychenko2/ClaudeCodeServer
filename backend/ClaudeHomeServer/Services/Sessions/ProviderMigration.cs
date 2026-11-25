@@ -232,7 +232,7 @@ public sealed class ProviderMigration
     // Живой профиль читается на каждый чат внутри очереди: два PUT подряд оставляют чаты при
     // итоговом маршруте, а не при значении старого запроса; null — маршрут не принят ChildRoute,
     // репетитора нет или предмета нет (чат не трогаем, ход ему и так откажет).
-    // Цель — РОВНО ProviderKey предмета (И2′): _subscriptionPool.Pick здесь не зовётся никогда,
+    // Цель — РОВНО ProviderKey предмета (И2″): _subscriptionPool.Pick здесь не зовётся никогда,
     // подмена аккаунта пула у ребёнка недопустима. Сменился поставщик — транскрипт копируется в
     // профиль нового (MoveTranscript, то же правило, что у MigrateProviderAsync): иначе --resume
     // не найдёт его после рестарта. Идущий ход доживает: при СМЕНЕ ПОСТАВЩИКА чат с ходом в полёте
@@ -273,10 +273,70 @@ public sealed class ProviderMigration
         return changed;
     }
 
+    // Перезакрепление чата правил (Г25): незавершённый чат правил несёт маршрут ПОЛЯМИ ПРОФИЛЯ
+    // (тот же ответ LiveRouteOf для чата правил, ChildModeGate.cs:251-252). Без догона PUT со сменой
+    // маршрута оставляет его на прежних полях, и следующий rules/start отказывает 409 chat_mismatch:
+    // резюм возвращает чат, не сверяющийся с живым маршрутом, а нового не создаёт — start идемпотентен.
+    // Зовётся двумя точками: после провижна (UsersController) и перед резюмом rules/start
+    // (ChildRulesController, Г32) — вторая закрывает пропуск первого под идущим ходом: следующий
+    // вход ребёнка приводит чат сам, второму PUT профиля взрослый не нужен.
+    // Кандидаты — тот же признак, что у резюма rules/start (ChildRulesController.cs:127-128):
+    // OnboardingKind = ChildRules с меткой ChildSpace, владелец — этот ребёнок. Согласие правил
+    // (RulesAgreedAt живого профиля) снимает кандидата: согласованный чат правил — история, не догон.
+    // Живой профиль и вердикт маршрута — на каждый чат внутри ChildRepinGate (та же гарантия, что у
+    // RepinChildSubjectAsync: значения параллельного PUT не затираются, побеждает последний маршрут).
+    // Маршрут не принят ChildRoute (нет согласия, мёртвый ключ) — чат не трогаем: это намеренное
+    // состояние «ждёт согласия», и rules/start называет его сам (route_unavailable, Г23). Идущий ход
+    // при смене поставщика — пропуск тем же кодом (RepinOneChildChatAsync); сбой одного чата — лог,
+    // остальные догоняются. Возвращает число перезакреплённых чатов.
+    public async Task<int> RepinChildRulesAsync(string ownerId)
+    {
+        var candidates = _store.Sessions.Values.Select(e => e.Info)
+            .Where(i => i.OnboardingKind == OnboardingKinds.ChildRules
+                && i.ChildSpace is not null
+                && _store.ResolveOwnerId(i) == ownerId)
+            .Select(i => i.Id).ToList();
+        var changed = 0;
+        foreach (var sessionId in candidates)
+        {
+            await ChildRepinGate.WaitAsync();
+            try
+            {
+                if (await RepinOneChildChatAsync(sessionId, ownerId, () => LiveRulesRouteFor(ownerId)))
+                    changed++;
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "Детский режим: чат правил {Session} не перенесён на новый маршрут (ребёнок {Owner})",
+                    sessionId, ownerId);
+            }
+            finally { ChildRepinGate.Release(); }
+        }
+        return changed;
+    }
+
+    // Живая цель чата правил — поля профиля (та же развёртка, что у LiveRouteOf для чата правил),
+    // только принятая ChildRoute — той же чистой функцией, что у валидатора профиля и у первой
+    // двери rules/start (своей копии вердикта не заводим). null — не ребёнок, профиль не читается,
+    // правила уже согласованы (чат — история), маршрут не принят. Догон на старте хода
+    // (LiveRouteFor/CatchUpChildChatAsync) чату правил не расширяется: он не ходит по урокам
+    // (отказ от расширения — ADR-041 п. 1170). Его точка догона — сам rules/start перед резюмом
+    // (Г32): расхождение полей чата с живым профилем и есть маркер, отдельного флага «нужен
+    // догон» нет.
+    private ChildRepinTarget? LiveRulesRouteFor(string ownerId)
+    {
+        if (_childGate.PolicyFor(ownerId) is not { DenyAll: false, Profile: { } profile }) return null;
+        if (profile.RulesAgreedAt is not null) return null;
+        if (!ChildRoute.Evaluate(profile.ProviderKey, profile.Model,
+                profile.RouteRiskAcknowledgedAt is not null, _subscriptionPool, _llmProviders).Accepted)
+            return null;
+        return new ChildRepinTarget(profile.TutorPersonaId, profile.ProviderKey, profile.Model);
+    }
+
     // Догон отложенного перезакрепления на старте хода: PUT со сменой поставщика пропустил чат с
     // идущим ходом, а ход кончился — чат расходится с живым маршрутом предмета и отказал бы по
     // LaunchMismatch. Цель — гейт (LiveRouteFor: то же решение, что у сверки), ровно ProviderKey
-    // предмета, Pick не зовётся (И2′). Зовётся ДО EnsureProcessAsync и снаружи его EnsureLock.
+    // предмета, Pick не зовётся (И2″). Зовётся ДО EnsureProcessAsync и снаружи его EnsureLock.
     // Идущий ход (сам старт) — пропуск как у PUT; сбой переноса — лог, ход пойдёт и откажет сверкой.
     // Строгий порядок общий с PUT: тот же ChildRepinGate.
     public async Task<bool> CatchUpChildChatAsync(string sessionId, string ownerId)

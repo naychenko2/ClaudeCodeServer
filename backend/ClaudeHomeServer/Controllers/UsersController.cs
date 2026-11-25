@@ -33,6 +33,9 @@ public class UsersController(UserStore users, SessionManager sessions,
     // sharedProjects (Б4a, ADR-041 ред. 6 решение 60): готовность опекунов для окна — флаги
     // читаются только через гейт (его правило: инлайновых GetValue этих ключей не заводим).
     SharedProjectsGate sharedProjects,
+    // Г26: «не читается» для readiness определяет та же политика, что отказывает детские ручки
+    // (DenyAll), — своей копии валидации профиля здесь нет.
+    IChildModePolicy childPolicy,
     ILogger<UsersController> logger) : ControllerBase
 {
     private static readonly Regex UsernameRegex = new(@"^[a-zA-Z0-9_-]+$", RegexOptions.Compiled);
@@ -216,18 +219,48 @@ public class UsersController(UserStore users, SessionManager sessions,
     /// `!req.Enabled` метода `SetChildProfile` ниже), здесь просто нет профиля — 200 с
     /// profile: null (тот же случай, который документирует ChildProfileResponse). Роль — ровно
     /// как у PUT: [Authorize] по claim и AdminByStore по стору; ребёнок свой профиль не читает.
+    /// Г26: ответ дополняется readiness — чем закрыт путь ребёнка к правилам на момент чтения
+    /// (маршрут профиля и окна «Уроков»); считает его ChildProfileValidator.EvaluateReadiness по
+    /// ЭТОМУ же снимку, прав ручке не добавляет и ничего не пишет. Сбой проверки — null, не «ок»:
+    /// профиля нет, режим выключен (политика не видит детского профиля) или он не читается
+    /// (DenyAll) — называть готовность по рваным полям значит врать.
     /// </summary>
     [HttpGet("{id}/child-profile")]
     [Authorize(Policy = AdminByStoreRequirement.PolicyName)]
     public IActionResult GetChildProfile(string id)
     {
+        // Снимок ОДИН (хвосты Г26): и профиль, и вердикт «нечитаемости» — из одного чтения стора,
+        // того, что делает политика. Прежний порядок (сначала users.GetById, затем childPolicy.For)
+        // читал стор дважды: правка между чтениями давала ответ, где профиль — по одному
+        // состоянию, а readiness — по другому (показанный профиль + null). Для ребёнка единственный
+        // источник — снимок политики: он же и «единственная точка правды» (IChildModePolicy).
+        // ToChildProfileDto копирует поля и списки в новые записи, поэтому параллельная правка
+        // стора в ответ дальше уже не попадает.
+        var snapshot = childPolicy.For(id);
+        if (snapshot is not null)
+        {
+            // Профиль — та же запись, по которой политика вынесла DenyAll; readiness — по ней же
+            // (та же ChildRoute и тот же разбор окон, что на запуске и в валидаторе; ничего не
+            // решает, не пишет и формы не меняет). Сбой проверки — null, не «ок»: нечитаемый
+            // профиль (DenyAll) — ребёнку закрыто всё и rules/start отвечает 503 policy_unavailable
+            // (ChildRulesController.cs:82): вердикт по рваным полям был бы ложью.
+            var profile = ToChildProfileDto(snapshot.Profile);
+            // Пустой профиль снимка — только сорванное чтение политики (ChildModePolicy.cs:27-29),
+            // и оно всегда идёт с DenyAll: оценивать не по чему, вердикта нет.
+            var readiness = snapshot.DenyAll || profile is null
+                ? null
+                : ChildProfileValidator.EvaluateReadiness(profile, subscriptionPool, llmProviders);
+            return Ok(new ChildProfileResponse(profile, snapshot.Profile?.TutorPersonaId ?? "", readiness));
+        }
+
         var user = users.GetById(id);
         if (user is null)
             return NotFound(new { code = "user_not_found", message = "Пользователь не найден." });
 
-        // Снимок, а не живой объект: ToChildProfileDto копирует поля и списки в новые записи,
-        // поэтому параллельная правка стора в ответ уже не попадает. Тьютор — живой ключ из
-        // профиля; у пользователя без профиля — пустая строка (тот же ответ ветки выключения PUT).
+        // Не-ребёнок: профиля нет или он выключен — политика не видит детского профиля вовсе
+        // (ChildModePolicy.cs:19-21), и спрашивать готовности не о чем: readiness нет (null —
+        // «не проверено»), форма ответа та же, что у ветки выключения PUT; тьютор выключенного
+        // профиля — живой ключ, у пользователя без профиля — пустая строка.
         return Ok(new ChildProfileResponse(ToChildProfileDto(user.ChildMode), user.ChildMode?.TutorPersonaId ?? ""));
     }
 
@@ -317,38 +350,51 @@ public class UsersController(UserStore users, SessionManager sessions,
         if (ChildProfileValidator.Validate(req, user, users, subscriptionPool, llmProviders) is { } reject)
             return BadRequest(new { code = reject.Code, message = reject.Message });
 
-        // Снимок прежнего профиля — ради отката при отказе провижнера («профиль не сохранён»).
-        var previous = user.ChildMode;
         // Целый новый профиль, мутация — под локом стора: RulesAgreedAt/RulesSummary стор
         // возьмёт из живого профиля, а не из нашего снимка (иначе затёрся бы параллельный
         // agree ребёнка), и два одновременных PUT дают один целый профиль, не смесь полей.
-        // Согласие на риск маршрутов (ADR-041 ред. 4, решение 26) — ОДНО на профиль: здесь только
-        // сигнал «админ отзывает» (acknowledgeRouteRisk=false в теле профиля), решение по живому
-        // профилю — под замком стора (UserStore.SetChildProfile). Флаг в теле предмета больше не
-        // читается: согласия предмета нет, его прежние поля — история.
-        users.SetChildProfile(id, ToChildProfile(req, callerId ?? "", DateTime.UtcNow),
-            resetRules: req.ResetRules == true, revokeRouteRisk: req.AcknowledgeRouteRisk == false);
+        // Проверка согласия на риск маршрутов (ADR-041 ред. 4, решение 26) — на ГРАНИЦЕ ФИКСАЦИИ
+        // (Г33, дефект 32138272): ChildProfileValidator.CheckRoute под тем же локом по ЖИВОМУ
+        // профилю. Отзыв, зафиксированный параллельным PUT первым, отказывает 400
+        // route_risk_unacknowledged — до провижна, догона, синка и записи. Приказ тела
+        // (acknowledgeRouteRisk=true/false) учитывается тем же трёхзначным правилом; отзыв
+        // по-прежнему передан revokeRouteRisk.
+        // generation — поколение СОБСТВЕННОЙ записи (Г36): откат ниже применяется только по нему,
+        // а при отказе routeCheck или исчезнувшем пользователе записи нет — откатывать нечего.
+        // previous — предшественник для отката (доработка Г38 по финалу-2, п.1): захватывается
+        // ТОЙ ЖЕ атомарной операцией, что поколение. Снимок user.ChildMode, прочитанный до
+        // вызова, оставлял окно «снимок → запись»: отзыв согласия соседом в нём не замечался,
+        // и откат возвращал снимок с уже отозванным согласием — fail-open (нарушение И-ОТКАТ).
+        var recorded = users.SetChildProfileChecked(id, ToChildProfile(req, callerId ?? "", DateTime.UtcNow),
+            resetRules: req.ResetRules == true, revokeRouteRisk: req.AcknowledgeRouteRisk == false,
+            routeCheck: live => ChildProfileValidator.CheckRoute(req, live, subscriptionPool, llmProviders),
+            out var routeReject, out var generation, out var previous);
+        if (routeReject is not null)
+            return BadRequest(new { code = routeReject.Code, message = routeReject.Message });
 
         // Тьютор провится после записи: EnsureAsync закрепляет id в существующем профиле
-        // (SetChildTutorPersona) и идемпотентен — повторное включение возвращает живого тьютора.
-        string? tutorId;
+        // (SetChildTutorPersona, CAS по значению) и идемпотентен — повторное включение
+        // возвращает живого тьютора. Тьютор — per-child инвариант (Г38): параллельный PUT
+        // того же ребёнка даёт усыновление, а не 500 (два PUT — оба 200).
+        (string Id, bool Created)? tutor;
         try
         {
-            tutorId = await childTutorProvisioner.EnsureAsync(id);
+            tutor = await childTutorProvisioner.EnsureAsync(id);
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Детский режим: провижн тьютора не удался для {User}", id);
-            RollbackChildProfile(id, previous);
+            if (recorded) RollbackChildProfile(id, previous, generation, ownTutor: null);
             return StatusCode(500, new { code = "tutor_provision_failed", message = "Не удалось создать персону-тьютора; профиль не изменён." });
         }
         // null — провижн невозможен (пользователь или профиль исчезли на параллельной правке,
         // запрос отменён): ребёнок без тьютора не остаётся — тот же откат и 500.
-        if (tutorId is null)
+        if (tutor is not { } ownTutor)
         {
-            RollbackChildProfile(id, previous);
+            if (recorded) RollbackChildProfile(id, previous, generation, ownTutor: null);
             return StatusCode(500, new { code = "tutor_provision_failed", message = "Не удалось закрепить персону-тьютора; профиль не изменён." });
         }
+        var tutorId = ownTutor.Id;
 
         // Провижнер предмета (Б17a, решения 69–70, разрез §13): после тьютора профиля — по каждому
         // предмету сохранённого профиля: проект предмета (Б8b) → проектная персона → руководитель
@@ -373,8 +419,7 @@ public class UsersController(UserStore users, SessionManager sessions,
                     if (provision is null)
                     {
                         logger.LogWarning("Детский режим: провижн предмета {Subject} не удался для {User}", subject.Id, id);
-                        RollbackSubjectTutors(id, ownCreatedTutors);
-                        RollbackChildProfile(id, previous);
+                        RollbackOwnProvisions(id, previous, generation, recorded, ownTutor, ownCreatedTutors);
                         return StatusCode(500, new { code = "tutor_provision_failed", message = "Не удалось создать репетитора предмета; профиль не изменён." });
                     }
                     if (provision.Value.Created) ownCreatedTutors.Add(provision.Value.Id);
@@ -384,8 +429,7 @@ public class UsersController(UserStore users, SessionManager sessions,
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Детский режим: провижн предмета не удался для {User}", id);
-            RollbackSubjectTutors(id, ownCreatedTutors);
-            RollbackChildProfile(id, previous);
+            RollbackOwnProvisions(id, previous, generation, recorded, ownTutor, ownCreatedTutors);
             return StatusCode(500, new { code = "tutor_provision_failed", message = "Не удалось создать репетитора предмета; профиль не изменён." });
         }
 
@@ -412,6 +456,13 @@ public class UsersController(UserStore users, SessionManager sessions,
             await sessions.RepinChildSubjectAsync(id, subject.Id);
         }
 
+        // Перезакрепление незавершённого чата правил (Г25): он несёт маршрут полями профиля, и без
+        // догона следующий rules/start отказал бы ему 409 chat_mismatch — резюм идемпотентен, нового
+        // чата не было бы. Кандидаты (без согласия правил) и цель (принятый ChildRoute.Evaluate по
+        // живому профилю) — внутри ProviderMigration, под тем же ChildRepinGate; согласованный чат
+        // правил — история, не трогается. Сбой отдельного чата — лог внутри, ответ остаётся 200.
+        await sessions.RepinChildRulesAsync(id);
+
         // Кураторы = опекуны (Б14a, решение 61): после записи профиля — полный обход
         // Members проектов-предметов (desired читается из ЖИВОГО профиля под замком синка,
         // не из снимка). Сбой отдельного проекта — лог внутри синка, ответ остаётся 200:
@@ -423,15 +474,49 @@ public class UsersController(UserStore users, SessionManager sessions,
 
     // --- вспомогательные методы ---
 
-    // Откат отказанного включения: тьютор, созданный ЭТИМ вызовом (его id в живом профиле
-    // отличается от прежнего), удаляется — иначе сирота в personas.json; профиль
-    // возвращается целиком, с прежними правилами и прежним тьютором.
-    private void RollbackChildProfile(string id, ChildProfile? previous)
+    // Откат отказавшего включения (Г36, И-ОТКАТ): откат — только к СОБСТВЕННОЙ записи профиля,
+    // не запись истины и не путь согласия. Поколение записи (из SetChildProfileChecked) не
+    // совпало — профиль перекрыт чужой записью (отзыв согласия, согласие правил, выключение
+    // режима, параллельный PUT): ни профиль, ни персоны не трогаются (стор уже предупредил
+    // в лог), метод возвращает false.
+    // Персону удаляем по правилу владения (Г38, правило 4): только собственное создание
+    // (Created=true) и только если её id НЕ стал ключом живой записи. Став ключом, персона
+    // держит профиль — откат её не трогает (иначе ключ остался бы висячим: откат переносит
+    // ключ из живой записи, правило 5). Исключение — снимка не было (previous is null): откат
+    // уносит профиль целиком, ключу жить негде, и собственная персона удаляется даже живым
+    // ключом (доработка Г38 по финалу-2, п.2: иначе сирота, а следующий PUT создаёт второго
+    // «Помощника»). Упавший провижн ответа Created не несёт: его персона удаляется, только
+    // когда после отката ключа не будет вовсе (снимка не было).
+    private bool RollbackChildProfile(string id, ChildProfile? previous, long generation,
+        (string Id, bool Created)? ownTutor)
     {
+        // Живой ключ читается ДО восстановления снимка: после отката его уже нет.
         var liveTutor = users.GetById(id)?.ChildMode?.TutorPersonaId;
-        if (!string.IsNullOrWhiteSpace(liveTutor) && liveTutor != previous?.TutorPersonaId)
-            personas.Delete(liveTutor, id);
-        users.RestoreChildProfile(id, previous);
+        var deleteTutor = ownTutor switch
+        {
+            { Created: true } own when previous is null => own.Id,
+            { Created: true } own => own.Id != liveTutor ? own.Id : null,
+            { Created: false } => null,
+            null when previous is null && !string.IsNullOrWhiteSpace(liveTutor) => liveTutor,
+            _ => null,
+        };
+
+        if (!users.RestoreChildProfile(id, previous, generation)) return false;
+        if (deleteTutor is not null) personas.Delete(deleteTutor, id);
+        return true;
+    }
+
+    // Откат провижна отказавшего PUT (Г36, В2): профиль откатывается первым — его исход решает,
+    // удалять ли персон вообще. Откат пропущен (запись перекрыта чужой) — не удаляется НИЧЕГО:
+    // у репетитора предмета усыновитель — проект (DefaultPersonaId), у тьютора — живая запись
+    // профиля, и удаление оставило бы висячего руководителя или ключ.
+    private void RollbackOwnProvisions(string id, ChildProfile? previous, long generation, bool recorded,
+        (string Id, bool Created)? ownTutor, List<string> ownCreatedTutors)
+    {
+        // Записи не было (пользователь исчез) — откатывать нечего.
+        if (!recorded) return;
+        if (RollbackChildProfile(id, previous, generation, ownTutor))
+            RollbackSubjectTutors(id, ownCreatedTutors);
     }
 
     // Откат репетиторов предметов, созданных ЭТИМ запросом: ключи, собранные в цикле провижна

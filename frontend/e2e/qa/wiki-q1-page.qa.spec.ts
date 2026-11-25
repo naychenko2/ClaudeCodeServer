@@ -128,16 +128,38 @@ test('ссылки в тексте страницы: резолверная — 
   const dir = path.join(DATA, 'wiki', me.userId, 'pages', 'Личное');
   const file = (t: string) => path.join(dir, `${t}.md`);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(file(P_TARGET), `# ${P_TARGET}\n\n## Назначение\n\nСтраница, на которую ведёт резолверная ссылка.\n`);
-  fs.writeFileSync(file(P_SOURCE), [
-    `# ${P_SOURCE}`,
+  // Формат — строгий контракт страницы (WikiPage.Parse): ограда с type, ровно один
+  // заголовок '#', все четыре канонические секции в фиксированном порядке, текст только
+  // внутри секций. Без шапки парсер не разбирает страницу и PageLinks отдаёт пустой
+  // links[] (WikiController.cs:344) — прежний посев без шапки краснил тест. Образец —
+  // реальные страницы корпуса и посев notes-wiki-unified.qa.spec.ts.
+  const pageText = (title: string, body: string) => [
+    '---',
+    'type: topic',
+    'aliases: []',
+    'owns: []',
+    'sources: []',
+    'status: active',
+    '---',
     '',
-    '## Проверка',
+    `# ${title}`,
+    '',
+    '## Сводка',
+    body,
+    '## Хронология',
+    '',
+    '## Противоречия',
+    '',
+    '## История',
+    '',
+  ].join('\n');
+  fs.writeFileSync(file(P_TARGET), pageText(P_TARGET, '\nСтраница, на которую ведёт резолверная ссылка.\n'));
+  fs.writeFileSync(file(P_SOURCE), pageText(P_SOURCE, [
     '',
     `Резолверная ссылка: [[${P_TARGET}]].`,
     `Нерезолверная ссылка: [[${P_DEAD}]].`,
     '',
-  ].join('\n'));
+  ].join('\n')));
   try {
     // Половина контракта — на бэке: первая ссылка резолвится в свою страницу, вторая — null/null.
     // Фронт рисует ровно по этому полю (WikiPageView.tsx:229-238).

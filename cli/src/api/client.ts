@@ -110,11 +110,6 @@ export class ApiClient {
     return await this.request<PersonaDto[]>('GET', `/personas${query}`, undefined, token);
   }
 
-  /** GET /api/personas/{id}/chats — существующие чаты выбранной персоны. */
-  async personaChats(token: string, personaId: string): Promise<SessionDto[]> {
-    return await this.request<SessionDto[]>('GET', `/personas/${enc(personaId)}/chats`, undefined, token);
-  }
-
   /** POST /api/personas/{id}/chats — /talk; проектную/глобальную рамку решает сервер. */
   async createPersonaChat(token: string, personaId: string, projectId?: string, name?: string): Promise<SessionDto> {
     const body: CreateChatBody = chatBody(name);

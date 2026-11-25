@@ -283,7 +283,7 @@ public sealed class WikiJudgeSweep : IWikiJudgeProbe
                 return new WikiJudgeProbeResult(false, route, model, cost, "модель дала пустой ответ");
 
             var (verdicts, _) = WikiJudgeVerdict.Parse(result.Text, ProbeAllowedIndexes);
-            if (verdicts.Count != 1 || verdicts[0].Index != 0)
+            if (verdicts.Count == 0)
                 return new WikiJudgeProbeResult(false, route, model, cost,
                     "ответ модели не разобран: вердикта по индексу 0 нет");
             return new WikiJudgeProbeResult(true, route, model, cost, null);

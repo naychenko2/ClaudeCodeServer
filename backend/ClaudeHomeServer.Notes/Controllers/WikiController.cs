@@ -338,11 +338,17 @@ public class WikiController : ControllerBase
     // страницы, та же, что у «Связанных» (её раздел и цепочка вверх), плюс сама страница:
     // ссылка на себя — тоже ссылка. Неразобранный сосед выпадает той же мерой, что там;
     // неразобранная страница — без ссылок: показывать нечего.
-    private List<WikiPageLinkDto> PageLinks(string content, string sectionKey, string pageKey,
+    // internal, а не private: сторож раннего выхода — тест зовёт метод напрямую (InternalsVisibleTo
+    // у Notes.Tests) и кладёт в снимок соседа, разбор которого бросил бы: так видно, что при пустых
+    // ссылках соседи не читаются, а не только что итог совпадает.
+    internal List<WikiPageLinkDto> PageLinks(string content, string sectionKey, string pageKey,
         string ownerId, List<WikiGate.Draft> snapshot)
     {
         if (WikiPage.Parse(content).Model is not { } model)
             return [];
+        var outbound = model.OutboundLinks();
+        if (outbound.Count == 0)
+            return []; // ссылок нет — результат пуст при любом снимке: соседей не разбираем
         var pages = new List<(string Section, WikiPage Page, string Path)> { (sectionKey, model, pageKey) };
         foreach (var draft in snapshot)
         {
@@ -353,7 +359,7 @@ public class WikiController : ControllerBase
             pages.Add((section, other, draft.Path));
         }
         var upChain = WikiSections.UpChain(sectionKey, ownerId, _spheres);
-        return [.. model.OutboundLinks().Select(link => WikiGate.ResolveLink(link.Text, sectionKey, upChain, pages)
+        return [.. outbound.Select(link => WikiGate.ResolveLink(link.Text, sectionKey, upChain, pages)
             is { Outcome: WikiGate.LinkOutcome.Resolved } res
             ? new WikiPageLinkDto(link.Text, res.Path, res.Section)
             : new WikiPageLinkDto(link.Text, null, null))];

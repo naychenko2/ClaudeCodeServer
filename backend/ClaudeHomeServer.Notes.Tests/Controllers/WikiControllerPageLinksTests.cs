@@ -51,7 +51,9 @@ public class WikiControllerPageLinksTests : IDisposable
     private readonly WikiKeeper _keeper;
     private readonly WikiJournalReader _journal;
     private readonly string _key;
+    private readonly string _pageDir; // папка страниц своего раздела: Проекты/{id}
     private readonly string _pageKey;
+    private readonly string _emptyKey; // страница без исходящих ссылок (ранний выход PageLinks)
     private readonly string _sideKey;
     private readonly string _sideLink;
     private readonly string _sideSectionKey;
@@ -80,7 +82,9 @@ public class WikiControllerPageLinksTests : IDisposable
         Directory.CreateDirectory(root);
         var project = _projects.Create("Проект", root, User, User);
         _key = "projects/" + project.Id;
-        _pageKey = $"Проекты/{project.Id}/Знание.md";
+        _pageDir = $"Проекты/{project.Id}";
+        _pageKey = $"{_pageDir}/Знание.md";
+        _emptyKey = $"{_pageDir}/БезСсылок.md";
         // Боковой проект того же владельца: его страница — «вбок» (не в цепочке вверх), резолв
         // голой ссылки в неё — Sideways. Путь — через папку-имя раздела, как его держит диск.
         var sideRoot = Path.Combine(_dir, "repo", User, "Соседний");
@@ -108,7 +112,7 @@ public class WikiControllerPageLinksTests : IDisposable
     [Fact]
     public async Task Page_Links_ResolvedAndNot()
     {
-        var links = Json(PageResult()).GetProperty("links");
+        var links = Json(PageResult(_pageKey)).GetProperty("links");
         // Десять [[…]] тела (голые и префиксные) + цель сноски = одиннадцать записей; порядок
         // детерминирован: сначала тело, затем сноски (OutboundLinks, WikiPage.cs:272-282).
         links.GetArrayLength().Should().Be(11, "десять [[…]] тела и цель сноски — одиннадцать записей, порядка текста это касается");
@@ -214,7 +218,7 @@ public class WikiControllerPageLinksTests : IDisposable
     [Fact]
     public async Task Page_RelatedItems_Section_КлючРазделаPageKey()
     {
-        var body = Json(PageResult());
+        var body = Json(PageResult(_pageKey));
         var items = body.GetProperty("related").EnumerateArray()
             .SelectMany(g => g.GetProperty("items").EnumerateArray()).ToList();
         items.Should().NotBeEmpty("без пункта проверка была бы вакуумной");
@@ -226,13 +230,56 @@ public class WikiControllerPageLinksTests : IDisposable
         }
     }
 
+    // ─── R-B3(1): страница без ссылок — links пуст, соседей не разбираем ─────────
+
+    [Fact]
+    public async Task Page_Links_СтраницаБезСсылок_ПустойМассив()
+    {
+        var links = Json(PageResult(_emptyKey)).GetProperty("links");
+        links.ValueKind.Should().Be(JsonValueKind.Array);
+        links.GetArrayLength().Should().Be(0, "у страницы нет [[…]] и целей сносок — ссылок нет");
+    }
+
+    // Ранний выход доказывается не итогом (он при пустых ссылках пуст в любом случае), а тем,
+    // что соседи не разбираются вовсе: в снимке лежит сосед с содержимым, разбор которого бросил
+    // бы (null в WikiFrontmatter.SplitLines). Есть ранний выход — возврат [] и никакого разбора;
+    // убрать его — тест падает исключением на первом же соседе.
+    [Fact]
+    public void PageLinks_СтраницаБезСсылок_СоседейНеРазбирает()
+    {
+        var snapshot = new List<WikiGate.Draft> { new($"{_pageDir}/Сосед.md", null!) };
+        var links = Controller().PageLinks(PageText("Без ссылок", "Просто текст."), _key,
+            $"{_pageDir}/БезСсылок.md", User, snapshot);
+        links.Should().BeEmpty("ссылок нет — снимок для резолва не нужен");
+    }
+
+    // Та же точка, ветка со ссылками: ранний выход не съел резолв — цель находится по снимку,
+    // пара {path, section} заполнена.
+    [Fact]
+    public void PageLinks_СтраницаСоСсылкой_РезолвитПоСнимку()
+    {
+        var neighbourKey = $"{_pageDir}/Сосед.md";
+        var snapshot = new List<WikiGate.Draft> { new(neighbourKey, PageText("Сосед", "Цель ссылки.")) };
+        var links = Controller().PageLinks(PageText("Ссылается", "См. [[Сосед]]."), _key,
+            $"{_pageDir}/Ссылается.md", User, snapshot);
+        var link = links.Should().ContainSingle().Subject;
+        link.Text.Should().Be("Сосед");
+        link.Path.Should().Be(neighbourKey, "ссылка резолвится по снимку — путь найденной страницы");
+        link.Section.Should().Be(_key, "section — ключ раздела цели");
+    }
+
     // ─── Помощники ────────────────────────────────────────────────────────────────
 
-    private IActionResult PageResult() =>
-        new WikiController(_keeper, _projects, new NoSpheres(), null!, _journal, new Flags(true), _config, null!, null!, null!, null!)
+    private static string PageText(string title, string body) =>
+        $"---\ntype: topic\naliases: []\nowns: []\nsources: []\nstatus: active\n---\n\n# {title}\n\n## Сводка\n{body}\n\n## Хронология\n\n## Противоречия\n\n## История\n";
+
+    private WikiController Controller() =>
+        new(_keeper, _projects, new NoSpheres(), null!, _journal, new Flags(true), _config, null!, null!, null!, null!)
         {
             ControllerContext = Ctx(),
-        }.Page(_key, _pageKey);
+        };
+
+    private IActionResult PageResult(string pageKey) => Controller().Page(_key, pageKey);
 
     private async Task SeedAsync()
     {
@@ -244,6 +291,10 @@ public class WikiControllerPageLinksTests : IDisposable
 
         var target = "---\ntype: topic\naliases: []\nowns: []\nsources: []\nstatus: active\n---\n\n# A\n\n## Сводка\nСтраница-цель ссылок.\n\n## Хронология\n\n## Противоречия\n\n## История\n";
         (await _keeper.WritePageAsync(User, _key, _pageKey.Replace("Знание.md", "A.md"), target)).Status.Should().Be(WikiOpStatus.Applied);
+
+        // Страница без единой исходящей ссылки — кейс раннего выхода PageLinks (R-B3(1)).
+        var empty = "---\ntype: topic\naliases: []\nowns: []\nsources: []\nstatus: active\n---\n\n# БезСсылок\n\n## Сводка\nПросто текст, ссылок нет.\n\n## Хронология\n\n## Противоречия\n\n## История\n";
+        (await _keeper.WritePageAsync(User, _key, _emptyKey, empty)).Status.Should().Be(WikiOpStatus.Applied);
 
         var side = "---\ntype: topic\naliases: []\nowns: []\nsources: []\nstatus: active\n---\n\n# Вбок\n\n## Сводка\nБоковая страница.\n\n## Хронология\n\n## Противоречия\n\n## История\n";
         (await _keeper.WritePageAsync(User, _sideSectionKey, _sideKey, side)).Status.Should().Be(WikiOpStatus.Applied);

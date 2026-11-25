@@ -332,10 +332,12 @@ test('auth: сквозной прогон реального процесса �
     assert.equal(stored.token, 'jwt-e2e');
     assert.equal(fs.statSync(storeIn(dir).credentialsFile).mode & 0o777, 0o600);
 
-    // Повторный запуск: только me(), без login.
+    // Повторный запуск: только me(), без login. Живой REPL требует TTY (S3b),
+    // поэтому запуск с pipe заранее отклоняется — профиль при этом уже проверен.
     const run = await runCli([INDEX_TS], '/quit\n', { XDG_CONFIG_HOME: dir });
-    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.status, 1, run.stderr);
     assert.ok(run.stdout.includes('Вход: andrey'));
+    assert.ok(run.stderr.includes('интерактивного терминала'));
     assert.ok(!run.stdout.includes('jwt-e2e'));
     assert.ok(seen.some((u) => u === '/api/auth/me'));
     assert.ok(!seen.some((u) => u === '/api/auth/login' && seen.lastIndexOf(u) > seen.lastIndexOf('/api/auth/me')));

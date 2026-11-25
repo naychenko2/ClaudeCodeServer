@@ -10,7 +10,15 @@ export type ParsedArgs =
   | { kind: 'version' }
   | { kind: 'login'; serverUrl: string | null }
   | { kind: 'logout' }
-  | { kind: 'run'; serverUrl: string | null; projectId: string | null; chatId: string | null; personaId: string | null };
+  | {
+    kind: 'run';
+    serverUrl: string | null;
+    projectId: string | null;
+    chatId: string | null;
+    personaId: string | null;
+    /** Печатать типы неизвестных событий и детали ошибок; в JSON профиля не входит. */
+    verbose?: boolean;
+  };
 
 export class ArgumentError extends Error {}
 
@@ -65,13 +73,18 @@ function parseServerFlag(rest: string[]): string | null {
 
 // Флаги запуска: --server плюс выбор контекста. Значение флага — id, каким его дал
 // человек; ничего похожего на путь, модель или режим здесь нет и быть не должно.
-function parseRunFlags(rest: string[]): { serverUrl: string | null; projectId: string | null; chatId: string | null; personaId: string | null } {
+function parseRunFlags(rest: string[]): { serverUrl: string | null; projectId: string | null; chatId: string | null; personaId: string | null; verbose?: boolean } {
   let serverUrl: string | null = null;
   let projectId: string | null = null;
   let chatId: string | null = null;
   let personaId: string | null = null;
+  let verbose = false;
   for (let i = 0; i < rest.length; i++) {
     const token = rest[i]!;
+    if (token === '--verbose') {
+      verbose = true;
+      continue;
+    }
     if (token === '--server') {
       const value = rest[i + 1];
       if (value === undefined) throw new ArgumentError('Флаг --server требует адрес сервера.');
@@ -88,5 +101,9 @@ function parseRunFlags(rest: string[]): { serverUrl: string | null; projectId: s
     else personaId = value;
     i++;
   }
-  return { serverUrl, projectId, chatId, personaId };
+  const parsed: { serverUrl: string | null; projectId: string | null; chatId: string | null; personaId: string | null; verbose?: boolean } = {
+    serverUrl, projectId, chatId, personaId,
+  };
+  if (verbose) parsed.verbose = true;
+  return parsed;
 }

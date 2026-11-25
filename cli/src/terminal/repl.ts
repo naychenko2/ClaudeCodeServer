@@ -12,10 +12,15 @@
 import { Writable } from 'node:stream';
 import type { Readable } from 'node:stream';
 import readline from 'node:readline';
-import { type CommandRegistry, type CommandSpec, completionInput, filterByPrefix, formatCommandLines, helpLines } from './commands.ts';
+import { type CommandRegistry, type CommandSpec, completionInput, filterByPrefix, formatCommandLines, helpLines, reportCommandError } from './commands.ts';
+import type { LiveSession } from '../session/controller.ts';
 import { TerminalRenderer } from './renderer.ts';
 
-export type PromptResult = { value: string; cancelled: boolean };
+/**
+ * Итог ожидания строки. `cleared` — строку снял Ctrl+C в покое (REPL продолжается),
+ * `eof` — ввод закрыт (Ctrl+D, конец потока, закрытие stdin): это выход.
+ */
+export type PromptResult = { value: string; cancelled: boolean; reason?: 'eof' | 'cleared' };
 
 // «Глухой» поток для скрытого ввода: readline эхо-ит набранное в свой output (на TTY
 // он держит raw mode и печатает сам), поэтому молчание вместо эха — и есть сокрытие.
@@ -59,7 +64,7 @@ export class Prompter {
    */
   closeInput(): void {
     const waiter = this.waiters.shift();
-    if (waiter !== undefined) waiter({ value: '', cancelled: true });
+    if (waiter !== undefined) waiter({ value: '', cancelled: true, reason: 'cleared' });
   }
 
   /**
@@ -97,7 +102,7 @@ export class Prompter {
       });
       rl.on('close', () => {
         this.ended = true;
-        for (const waiter of this.waiters.splice(0)) waiter({ value: '', cancelled: true });
+        for (const waiter of this.waiters.splice(0)) waiter({ value: '', cancelled: true, reason: 'eof' });
       });
       this.rl = rl;
     }
@@ -115,7 +120,7 @@ export class Prompter {
   private async ask(prompt: string, hidden: boolean): Promise<PromptResult> {
     this.ensure();
     this.renderer.print(prompt, 'muted');
-    if (this.ended) return { value: '', cancelled: true };
+    if (this.ended) return { value: '', cancelled: true, reason: 'eof' };
     const buffered = this.queue.shift();
     if (buffered !== undefined) return { value: buffered, cancelled: false };
 
@@ -282,8 +287,10 @@ export type ReplOptions = {
   registry: CommandRegistry;
   /** Выполнить slash-команду. Возвращает null (REPL продолжается) или код выхода процесса. */
   onCommand: (name: string, args: string[]) => Promise<number | null> | number | null;
-  /** Текст без slash-префикса — сообщение хода (живой ход подключает S3). */
+  /** Текст без slash-префикса — сообщение хода, если живого канала нет. */
   onText?: (text: string) => void | Promise<void>;
+  /** Живой ход: сообщения, разрешения, Interrupt и выход. */
+  session?: LiveSession;
   /** Источник строк для неинтерактивного ввода и тестов; на TTY не используется. */
   input?: Readable;
 };
@@ -298,19 +305,40 @@ function splitCommand(text: string): { name: string; args: string[] } {
  * Ошибка команды не роняет REPL: rejection ловит этот цикл и печатает renderer.
  */
 export async function startRepl(renderer: TerminalRenderer, options: ReplOptions): Promise<number> {
-  const { registry } = options;
+  const { registry, session } = options;
   const editor = new CompletionEditor(registry, renderer);
   // Явно переданный источник — всегда путь строк и ключей: он и есть форма теста и pipe.
   const isTty = options.input === undefined && Boolean((process.stdin as NodeJS.ReadStream).isTTY);
 
   /** Одна строка в разборе: повторный Enter после выполнения не запускает её второй раз. */
   let inFlight = false;
+  /** Interrupt, отправленный первым Ctrl+C: на выходе дожидаемся его завершения. */
+  let interruptInFlight: Promise<unknown> | null = null;
+
+  /** Выход: дождаться Interrupt и закрыть живой канал; LeaveSession не прерывает ход. */
+  const finish = async (code: number): Promise<number> => {
+    if (interruptInFlight !== null) {
+      try {
+        await interruptInFlight;
+      } catch {
+        // Отказ Interrupt уже напечатан контроллером.
+      }
+    }
+    if (session !== undefined && code === 0) {
+      try {
+        await session.close();
+      } catch {
+        // Закрытие канала не должно менять код выхода.
+      }
+    }
+    return code;
+  };
 
   const runLine = async (raw: string): Promise<number | null> => {
     if (inFlight) return null; // строка уже разбирается: второго выполнения нет
     const text = raw.trim();
     if (text === '') return null;
-    if (text === '/quit') return 0; // серверный ход не останавливается: это говорит /help
+    if (text === '/quit') return 0; // ход остаётся на сервере: это прямо говорит /help
     inFlight = true;
     try {
       if (text.startsWith('/')) {
@@ -327,8 +355,14 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
         }
         return await options.onCommand(name, args);
       }
-      if (options.onText !== undefined) await options.onText(text);
-      else renderer.print('Живой ход в чате подключается следующим шагом (S3).', 'muted');
+      // Ожидающее разрешение перехватывает обычную строку: y/n/Enter — ответ, а не ход.
+      if (session !== undefined && session.hasPendingPermission()) {
+        await session.answerPermission(text);
+        return null;
+      }
+      if (session !== undefined) await session.send(text);
+      else if (options.onText !== undefined) await options.onText(text);
+      else renderer.print('Живой ход не подключён в этом режиме.', 'muted');
       return null;
     } finally {
       inFlight = false;
@@ -336,11 +370,34 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     }
   };
 
+  /**
+   * Ctrl+C. Во время хода: первый — один Interrupt, второй подряд — выход (без второго
+   * Interrupt). В покое: первый очищает ввод, второй подряд — выход (§5 разреза).
+   */
+  let ctrlC = 0;
+  let exiting = false;
+  const handleSigint = (): { exit: boolean; clear: boolean } => {
+    ctrlC += 1;
+    if (session !== undefined && session.isBusy()) {
+      if (ctrlC === 1) {
+        renderer.print('^C — прерываю ход…', 'muted');
+        interruptInFlight = session.interrupt().catch((err) => { reportCommandError(renderer, err); });
+        return { exit: false, clear: false };
+      }
+      exiting = true;
+      return { exit: true, clear: true };
+    }
+    if (ctrlC === 1) {
+      renderer.print('Ввод очищен. Второй Ctrl+C подряд — выход.', 'muted');
+      return { exit: false, clear: true };
+    }
+    exiting = true;
+    return { exit: true, clear: true };
+  };
+
   if (isTty) {
-    // TTY: readline остаётся единственным читателем stdin.
+    // TTY: readline остаётся единственным читателем stdin — и для REPL, и для разрешений.
     const prompter = new Prompter(renderer);
-    let ctrlC = 0;
-    let exiting = false;
     prompter.onLine = (text: string) => {
       if (CompletionEditor.showsCompletion(text)) {
         // Живая подсказка: список по префиксу до нажатия Enter.
@@ -350,22 +407,29 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
         prompter.resume();
       }
     };
-    // В покое первый Ctrl+C очищает текущий ввод, второй подряд — выход (§5 разреза).
-    // Прерывание живого хода (Interrupt) — S3: здесь хода ещё нет.
     prompter.onSigint = () => {
-      ctrlC += 1;
-      if (ctrlC === 1) renderer.print('Ввод очищен. Второй Ctrl+C подряд — выход.', 'muted');
-      else exiting = true;
-      prompter.closeInput();
+      const action = handleSigint();
+      if (action.clear) prompter.closeInput();
     };
     renderer.status('aih · вход выполнен · /help — справка, /quit — выход');
     for (;;) {
-      const { value, cancelled } = await prompter.line('› ');
-      if (exiting) return 0;
-      if (cancelled) return 0; // EOF (Ctrl+D): локальный клиент закрывается
+      const { value, cancelled, reason } = await prompter.line('› ');
+      if (exiting) return await finish(0);
+      if (cancelled) {
+        if (reason === 'cleared') continue; // Ctrl+C в покое: строка снята, REPL живёт
+        // EOF (Ctrl+D) при живом соединении: ожидающие разрешения отклоняются.
+        if (session !== undefined) {
+          try {
+            await session.denyPendingOnEof();
+          } catch {
+            // Отклонение — best effort: связи могло уже не быть.
+          }
+        }
+        return await finish(0);
+      }
       ctrlC = 0;
       const code = await runLine(value);
-      if (code !== null) return code;
+      if (code !== null) return await finish(code);
     }
   }
 
@@ -374,13 +438,28 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
   renderer.status('aih · вход выполнен · /help — справка, /quit — выход');
   for (;;) {
     const raw = await lineInput.next();
-    if (raw === null) return 0;
+    if (raw === null) {
+      if (session !== undefined) {
+        try {
+          await session.denyPendingOnEof();
+        } catch {
+          // Связи нет — сервер закроет запрос по таймауту.
+        }
+      }
+      return await finish(0);
+    }
     // Одна строка потока = один клавишный жест. \r — Enter по текущему буферу, \x1e —
     // набор текста без выполнения (им держится тест: «набранное видно, команда не ушла»),
-    // \x1b — Esc, \t — Tab, \x1b[A / \x1b[B — выбор в списке.
+    // \x1b — Esc, \t — Tab, \x1b[A / \x1b[B — выбор в списке, \x03 — Ctrl+C.
+    if (raw === '\x03') {
+      const action = handleSigint();
+      if (action.exit) return await finish(0);
+      continue;
+    }
     if (raw === '\r') {
+      ctrlC = 0;
       const code = await runLine(editor.submitLine()); // Enter: выбранная запись или как набрано
-      if (code !== null) return code;
+      if (code !== null) return await finish(code);
       continue;
     }
     if (raw === '\t') { editor.tab(); editor.draw(); continue; }
@@ -391,7 +470,8 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     editor.type(typed);
     editor.draw(); // список показывается сразу при наборе «/» и фильтруется по префиксу
     if (raw.startsWith('\x1e')) continue; // набрано без выполнения
+    ctrlC = 0;
     const code = await runLine(editor.submitLine()); // Enter по набранной строке
-    if (code !== null) return code;
+    if (code !== null) return await finish(code);
   }
 }

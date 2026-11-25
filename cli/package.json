@@ -16,7 +16,7 @@
     "build": "tsc",
     "typecheck": "tsc -p tsconfig.test.json",
     "lint": "eslint .",
-    "test": "node --test \"test/*.test.ts\""
+    "test": "node scripts/test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

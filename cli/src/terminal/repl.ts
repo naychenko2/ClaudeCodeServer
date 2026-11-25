@@ -1,10 +1,18 @@
-// Repl и Prompter — единственный владелец stdin (§3 разреза). Скрытый ввод (пароль) —
-// здесь же: auth.ts просит строки через Prompter и сам к stdin не прикасается.
-// Минимальный построчный REPL S1: служебные команды и передача текста обработчику;
-// каталоги проектов/чатов и живой ход подключает S2.
+// Repl и ввод — единственный владелец stdin (§3 разреза). Одна очередь строк и один
+// редактор подсказки: второй readline для popup не создаётся, и ни фильтр, ни Tab, ни Esc
+// команду не запускают — выполняет только Enter, ровно один раз.
+//
+// Две дороги ввода, один владелец:
+//  • Prompter — readline на реальном TTY (скрытый пароль входа и построчный REPL).
+//    readline отдаёт целые строки: Tab и Esc как отдельные ключи на этой дороге появятся
+//    вместе с raw-mode вводом (permission-диалог и Ctrl+C — S3), на том же редакторе.
+//  • LineInput — чтение байтов из переданного потока (тесты, pipe): те же строки плюс
+//    Tab/Esc как ключи; на них держится проверка поведения реестра и клавиш.
 
 import { Writable } from 'node:stream';
+import type { Readable } from 'node:stream';
 import readline from 'node:readline';
+import { type CommandRegistry, type CommandSpec, completionInput, filterByPrefix, formatCommandLines, helpLines } from './commands.ts';
 import { TerminalRenderer } from './renderer.ts';
 
 export type PromptResult = { value: string; cancelled: boolean };
@@ -22,7 +30,12 @@ export class Prompter {
   private rl: readline.Interface | null = null;
   private queue: string[] = [];
   private waiters: Array<(result: PromptResult) => void> = [];
+  private paused = false;
   private ended = false;
+  /** Наблюдатель каждой строки ввода: первый, до ожидающего вопроса. */
+  onLine: ((text: string) => void) | null = null;
+  /** Наблюдатель Ctrl+C: пока он есть, readline не закрывается — очередь строки остаётся. */
+  onSigint: (() => void) | null = null;
 
   constructor(renderer: TerminalRenderer) {
     this.renderer = renderer;
@@ -40,6 +53,32 @@ export class Prompter {
     return result;
   }
 
+  /**
+   * Закрыть строку ввода как пользовательский конец строки (Ctrl+C в покое):
+   * ждущий вопрос получает cancelled. Сам readline остаётся — следующая строка возможна.
+   */
+  closeInput(): void {
+    const waiter = this.waiters.shift();
+    if (waiter !== undefined) waiter({ value: '', cancelled: true });
+  }
+
+  /**
+   * Отдать строки наблюдателю, а не ожидающему вопросу: так REPL читает свою очередь
+   * раньше, чем авторизация прочитает строку как ответ на свой prompt.
+   */
+  pause(): void { this.paused = true; }
+
+  /** Вернуть очередь ожидающим вопросам (REPL закончил разбор своей строки). */
+  resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    for (const text of this.queue.splice(0)) {
+      const waiter = this.waiters.shift();
+      if (waiter !== undefined) waiter({ value: text, cancelled: false });
+      else this.queue.push(text);
+    }
+  }
+
   close(): void {
     if (this.rl !== null) {
       this.rl.close();
@@ -50,10 +89,11 @@ export class Prompter {
   private ensure(): readline.Interface {
     if (this.rl === null) {
       const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-      rl.on('line', (text: string) => {
-        const waiter = this.waiters.shift();
-        if (waiter !== undefined) waiter({ value: text, cancelled: false });
-        else this.queue.push(text); // строка раньше вопроса: ждёт своего вопроса
+      rl.on('line', (text: string) => this.deliver(text));
+      rl.on('SIGINT', () => {
+        // Без слушателя readline закрылся бы сам и второй Ctrl+C уже не было бы.
+        if (this.onSigint !== null) this.onSigint();
+        else this.close();
       });
       rl.on('close', () => {
         this.ended = true;
@@ -62,6 +102,14 @@ export class Prompter {
       this.rl = rl;
     }
     return this.rl;
+  }
+
+  private deliver(text: string): void {
+    if (this.onLine !== null) this.onLine(text);
+    if (this.paused) return;
+    const waiter = this.waiters.shift();
+    if (waiter !== undefined) waiter({ value: text, cancelled: false });
+    else this.queue.push(text);
   }
 
   private async ask(prompt: string, hidden: boolean): Promise<PromptResult> {
@@ -82,42 +130,268 @@ export class Prompter {
   }
 }
 
-export type ReplHandler = {
+/** Построчный читатель байтового потока: \n кончает строку, прочие байты — её содержимое. */
+export class LineInput {
+  private pending = '';
+  private lines: string[] = [];
+  private waiters: Array<(line: string | null) => void> = [];
+  private ended = false;
+
+  constructor(stream: Readable) {
+    stream.on('data', (chunk: Buffer | string) => this.push(String(chunk)));
+    stream.on('end', () => this.finish());
+    stream.on('close', () => this.finish());
+  }
+
+  /** Следующая строка; null — ввод закончен (EOF). */
+  async next(): Promise<string | null> {
+    const buffered = this.lines.shift();
+    if (buffered !== undefined) return buffered;
+    if (this.ended) return null;
+    return await new Promise<string | null>((resolve) => { this.waiters.push(resolve); });
+  }
+
+  private push(text: string): void {
+    this.pending += text;
+    for (;;) {
+      const at = this.pending.indexOf('\n');
+      if (at < 0) break;
+      const line = this.pending.slice(0, at);
+      this.pending = this.pending.slice(at + 1);
+      this.deliver(line);
+    }
+  }
+
+  private finish(): void {
+    if (this.ended) return;
+    this.ended = true;
+    if (this.pending.length > 0) {
+      const line = this.pending;
+      this.pending = '';
+      this.deliver(line);
+    }
+    for (const waiter of this.waiters.splice(0)) waiter(null);
+  }
+
+  private deliver(line: string): void {
+    const waiter = this.waiters.shift();
+    if (waiter !== undefined) waiter(line);
+    else this.lines.push(line);
+  }
+}
+
+/**
+ * Редактор одной строки ввода с подсказкой: состояние одно на REPL.
+ * Подсказка открыта, пока в начале «/» и в набранном нет пробела (тот же признак, что в
+ * макете); после пробела начинаются аргументы — список закрывается, текст остаётся.
+ */
+class CompletionEditor {
+  private buffer = '';
+  private candidates: CommandSpec[] = [];
+  private index = 0;
+  private lastPrefix: string | null = null;
+
+  private readonly registry: CommandRegistry;
+  private readonly renderer: TerminalRenderer;
+
+  // Параметр-свойство класса здесь нельзя: тесты исполняются strip-only mode Node,
+  // который его не поддерживает.
+  constructor(registry: CommandRegistry, renderer: TerminalRenderer) {
+    this.registry = registry;
+    this.renderer = renderer;
+  }
+
+  static showsCompletion(text: string): boolean {
+    return text.startsWith('/') && !/\s/.test(text);
+  }
+
+  get open(): boolean { return this.candidates.length > 0; }
+
+  /** Начать новую строку: префикс и выбор не переносятся из предыдущей. */
+  reset(): void {
+    this.buffer = '';
+    this.candidates = [];
+    this.index = 0;
+    this.lastPrefix = null;
+  }
+
+  /** Набрать текст (строка пайпа или обычная строка TTY): список обновляется по префиксу. */
+  type(text: string): void {
+    this.buffer = text;
+    this.lastPrefix = null;
+    this.refresh();
+  }
+
+  private refresh(): void {
+    if (!CompletionEditor.showsCompletion(this.buffer)) {
+      this.candidates = [];
+      this.index = 0;
+      this.lastPrefix = null;
+      return;
+    }
+    this.candidates = filterByPrefix(this.registry, this.buffer);
+    if (this.candidates.length === 0) { this.index = 0; return; }
+    if (this.lastPrefix !== this.buffer) {
+      this.lastPrefix = this.buffer;
+      this.index = 0; // первый результат выбран сразу
+    }
+    if (this.index >= this.candidates.length) this.index = this.candidates.length - 1;
+  }
+
+  draw(): void {
+    if (this.candidates.length === 0) return;
+    this.renderer.suggestions(formatCommandLines(this.registry, this.candidates), this.index);
+  }
+
+  /** Tab дописывает выбранную команду и НЕ выполняет её. */
+  tab(): void {
+    const spec = this.candidates[this.index];
+    if (spec === undefined) return;
+    this.buffer = completionInput(this.buffer, spec);
+    this.refresh(); // после пробела подсказка закрывается
+  }
+
+  /** Esc скрывает список, ничего не стирая и не выполняя. */
+  dismiss(): void {
+    this.candidates = [];
+    this.index = 0;
+  }
+
+  move(delta: number): void {
+    if (this.candidates.length === 0) return;
+    const next = this.index + delta;
+    if (next < 0 || next >= this.candidates.length) return;
+    this.index = next;
+  }
+
+  /**
+   * Готовая строка для выполнения: если список открыт — выбранная запись реестра
+   * (Enter выполняет её, а не набранный префикс), иначе — как набрано.
+   */
+  submitLine(): string {
+    const spec = this.candidates[this.index];
+    if (this.candidates.length > 0 && spec !== undefined) {
+      return spec.acceptsArgument ? `${spec.name} ` : spec.name;
+    }
+    return this.buffer;
+  }
+}
+
+export type ReplOptions = {
+  /** Единый реестр slash-команд: из него же строятся подсказка и /help. */
+  registry: CommandRegistry;
+  /** Выполнить slash-команду. Возвращает null (REPL продолжается) или код выхода процесса. */
+  onCommand: (name: string, args: string[]) => Promise<number | null> | number | null;
   /** Текст без slash-префикса — сообщение хода (живой ход подключает S3). */
-  onText: (text: string) => void;
-  /** Slash-команда с аргументами. */
-  onCommand: (name: string, args: string[]) => void;
+  onText?: (text: string) => void | Promise<void>;
+  /** Источник строк для неинтерактивного ввода и тестов; на TTY не используется. */
+  input?: Readable;
 };
 
-export const HELP_LINES = [
-  'Команды S1: /help — эта справка, /quit — выйти.',
-  'Каталоги проектов и чатов (/projects, /chats, /open, /new) — следующий шаг (S2).',
-  'Выход из терминала не останавливает серверный ход.',
-];
+function splitCommand(text: string): { name: string; args: string[] } {
+  const parts = text.trim().slice(1).split(/\s+/);
+  return { name: parts[0] ?? '', args: parts.slice(1) };
+}
 
-/** Построчный REPL: единственный читатель stdin после входа. Возвращает код выхода процесса. */
-export async function startRepl(renderer: TerminalRenderer, handler: ReplHandler): Promise<number> {
-  const prompter = new Prompter(renderer);
-  renderer.status('aih · вход выполнен · /help — справка, /quit — выход');
-  try {
+/**
+ * Построчный REPL: единственный читатель stdin после входа. Возвращает код выхода процесса.
+ * Ошибка команды не роняет REPL: rejection ловит этот цикл и печатает renderer.
+ */
+export async function startRepl(renderer: TerminalRenderer, options: ReplOptions): Promise<number> {
+  const { registry } = options;
+  const editor = new CompletionEditor(registry, renderer);
+  // Явно переданный источник — всегда путь строк и ключей: он и есть форма теста и pipe.
+  const isTty = options.input === undefined && Boolean((process.stdin as NodeJS.ReadStream).isTTY);
+
+  /** Одна строка в разборе: повторный Enter после выполнения не запускает её второй раз. */
+  let inFlight = false;
+
+  const runLine = async (raw: string): Promise<number | null> => {
+    if (inFlight) return null; // строка уже разбирается: второго выполнения нет
+    const text = raw.trim();
+    if (text === '') return null;
+    if (text === '/quit') return 0; // серверный ход не останавливается: это говорит /help
+    inFlight = true;
+    try {
+      if (text.startsWith('/')) {
+        const { name, args } = splitCommand(text);
+        const known = registry.some((spec) => spec.name === `/${name}`);
+        if (!known) {
+          // Неизвестная команда — подсказка и 0 сетевых вызовов (§7.3).
+          renderer.error(`Неизвестная команда: /${name} — /help перечисляет доступное.`);
+          return null;
+        }
+        if (name === 'help') {
+          for (const line of helpLines(registry)) renderer.print(line, 'muted');
+          return null;
+        }
+        return await options.onCommand(name, args);
+      }
+      if (options.onText !== undefined) await options.onText(text);
+      else renderer.print('Живой ход в чате подключается следующим шагом (S3).', 'muted');
+      return null;
+    } finally {
+      inFlight = false;
+      editor.reset();
+    }
+  };
+
+  if (isTty) {
+    // TTY: readline остаётся единственным читателем stdin.
+    const prompter = new Prompter(renderer);
+    let ctrlC = 0;
+    let exiting = false;
+    prompter.onLine = (text: string) => {
+      if (CompletionEditor.showsCompletion(text)) {
+        // Живая подсказка: список по префиксу до нажатия Enter.
+        prompter.pause();
+        editor.type(text);
+        editor.draw();
+        prompter.resume();
+      }
+    };
+    // В покое первый Ctrl+C очищает текущий ввод, второй подряд — выход (§5 разреза).
+    // Прерывание живого хода (Interrupt) — S3: здесь хода ещё нет.
+    prompter.onSigint = () => {
+      ctrlC += 1;
+      if (ctrlC === 1) renderer.print('Ввод очищен. Второй Ctrl+C подряд — выход.', 'muted');
+      else exiting = true;
+      prompter.closeInput();
+    };
+    renderer.status('aih · вход выполнен · /help — справка, /quit — выход');
     for (;;) {
       const { value, cancelled } = await prompter.line('› ');
-      if (cancelled) return 0; // EOF/Ctrl+C в покое: локальный клиент закрывается
-      const text = value.trim();
-      if (text === '') continue;
-      if (text === '/quit') return 0;
-      if (text === '/help') {
-        for (const line of HELP_LINES) renderer.print(line, 'muted');
-        continue;
-      }
-      if (text.startsWith('/')) {
-        const [name, ...args] = text.slice(1).split(/\s+/);
-        handler.onCommand(name ?? '', args);
-        continue;
-      }
-      handler.onText(text);
+      if (exiting) return 0;
+      if (cancelled) return 0; // EOF (Ctrl+D): локальный клиент закрывается
+      ctrlC = 0;
+      const code = await runLine(value);
+      if (code !== null) return code;
     }
-  } finally {
-    prompter.close();
+  }
+
+  // Не-TTY (тесты, pipe): строки и ключи приходят из переданного потока.
+  const lineInput = new LineInput(options.input ?? process.stdin);
+  renderer.status('aih · вход выполнен · /help — справка, /quit — выход');
+  for (;;) {
+    const raw = await lineInput.next();
+    if (raw === null) return 0;
+    // Одна строка потока = один клавишный жест. \r — Enter по текущему буферу, \x1e —
+    // набор текста без выполнения (им держится тест: «набранное видно, команда не ушла»),
+    // \x1b — Esc, \t — Tab, \x1b[A / \x1b[B — выбор в списке.
+    if (raw === '\r') {
+      const code = await runLine(editor.submitLine()); // Enter: выбранная запись или как набрано
+      if (code !== null) return code;
+      continue;
+    }
+    if (raw === '\t') { editor.tab(); editor.draw(); continue; }
+    if (raw === '\x1b') { editor.dismiss(); continue; }
+    if (raw === '\x1b[A') { editor.move(-1); editor.draw(); continue; }
+    if (raw === '\x1b[B') { editor.move(1); editor.draw(); continue; }
+    const typed = raw.startsWith('\x1e') ? raw.slice(1) : raw;
+    editor.type(typed);
+    editor.draw(); // список показывается сразу при наборе «/» и фильтруется по префиксу
+    if (raw.startsWith('\x1e')) continue; // набрано без выполнения
+    const code = await runLine(editor.submitLine()); // Enter по набранной строке
+    if (code !== null) return code;
   }
 }

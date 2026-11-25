@@ -1,11 +1,22 @@
-// Каркас S1: границы argv и санитизации вывода. Разбор slash-команд каталогов
-// (/projects, /chats…) и маппинг событий появятся в S2/S3.
+// Каркас S1: границы argv и санитизации вывода.
+// S2: единый реестр команд и его контракты — точные пути и тела REST, выбор контекста и
+// его гонка, неизвестный исход создания, пустые списки и серверные отказы, поведение
+// подсказки (префикс, Tab, Enter, Esc) и то, что вывод не исполняет ANSI/OSC.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
+import type { Writable } from 'node:stream';
 
 import { ArgumentError, DEFAULT_SERVER_URL, normalizeServerUrl, parseArgs } from '../src/args.ts';
-import { sanitizeForTerminal } from '../src/terminal/renderer.ts';
+import { ApiClient, type FetchImpl } from '../src/api/client.ts';
+import { isStoredMessageArray } from '../src/protocol/storedMessages.ts';
+import {
+  type CommandContext, type CommandRegistry, completionInput, createCommandRegistry, ContextStore,
+  filterByPrefix, formatCommandLines, helpLines, reportCommandError,
+} from '../src/terminal/commands.ts';
+import { startRepl } from '../src/terminal/repl.ts';
+import { sanitizeForTerminal, TerminalRenderer } from '../src/terminal/renderer.ts';
 
 test('args: --help/-h/help и версия', () => {
   assert.deepEqual(parseArgs(['--help']), { kind: 'help' });
@@ -15,7 +26,7 @@ test('args: --help/-h/help и версия', () => {
 });
 
 test('args: пустые argv — обычный запуск, login/logout — свои команды', () => {
-  assert.deepEqual(parseArgs([]), { kind: 'run', serverUrl: null });
+  assert.deepEqual(parseArgs([]), { kind: 'run', serverUrl: null, projectId: null, chatId: null, personaId: null });
   assert.deepEqual(parseArgs(['login']), { kind: 'login', serverUrl: null });
   assert.deepEqual(parseArgs(['logout']), { kind: 'logout' });
 });
@@ -38,6 +49,20 @@ test('args: пароль и JWT не имеют места в argv — ни фл
   assert.equal(DEFAULT_SERVER_URL, 'http://localhost:5000');
 });
 
+test('args: флаги выбора контекста берут id, не текст и не настройки', () => {
+  assert.deepEqual(parseArgs(['--project', 'p1', '--chat', 'c1', '--persona', 'per1']), {
+    kind: 'run', serverUrl: null, projectId: 'p1', chatId: 'c1', personaId: 'per1',
+  });
+  assert.deepEqual(parseArgs(['run', '--server', 'http://a.test', '--chat', 'c1']), {
+    kind: 'run', serverUrl: 'http://a.test', projectId: null, chatId: 'c1', personaId: null,
+  });
+  // Флаг без значения и неизвестный флаг — тот же отказ, что в S1.
+  assert.throws(() => parseArgs(['--project']), ArgumentError);
+  assert.throws(() => parseArgs(['--chat', '']), ArgumentError);
+  assert.throws(() => parseArgs(['--model', 'opus']), ArgumentError);
+  assert.throws(() => parseArgs(['--private']), ArgumentError);
+});
+
 test('renderer: ANSI/OSC/DCS вырезаются, текст и перевод строк остаются', () => {
   assert.equal(sanitizeForTerminal('\x1b[31mкрасный\x1b[0m текст'), 'красный текст');
   assert.equal(sanitizeForTerminal('\x1b]0;заголовок\x07метка'), 'метка');
@@ -47,4 +72,511 @@ test('renderer: ANSI/OSC/DCS вырезаются, текст и перевод 
   assert.equal(sanitizeForTerminal('x\x00y\x0bz\x1f\x7fw'), 'xyzw');
   // Одиночный ESC без последовательности не остаётся в выводе.
   assert.equal(sanitizeForTerminal('a\x1bb'), 'ab');
+});
+
+// --- фикстуры и помощники S2 ---
+
+const PROJECTS = [
+  { id: 'p1', name: 'AI Home', sessionCount: 2 },
+  { id: 'p2', name: 'Домашняя инфраструктура', sessionCount: 0 },
+];
+const PROJECT_SESSIONS = [{ id: 's1', name: 'Макет терминала', projectId: 'p1', status: 'active', updatedAt: '2026-11-25T10:00:00Z' }];
+const PERSONAL_CHATS = [{ id: 'c1', name: 'Планы на неделю', projectId: null, status: 'active', updatedAt: '2026-11-25T09:00:00Z' }];
+const PERSONAS = [{ id: 'per1', name: 'Софья', handle: 'sofya', projectId: 'p1' }, { id: 'per2', name: 'Алиса', handle: 'alisa' }];
+
+/** Тело POST создания: mode и имя; ничего про приватность, resume, модель и режим в нём нет. */
+const FORBIDDEN_CREATE_KEYS = ['private', 'resumeSessionId', 'model', 'agentName', 'effort'];
+
+type Call = { method: string; url: string; body: Record<string, unknown> | undefined };
+type Rule = { match: RegExp; method?: string; status?: number; body?: unknown };
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } });
+}
+
+function makeFetch(rules: Rule[]): { fetch: FetchImpl; calls: Call[] } {
+  const calls: Call[] = [];
+  const impl: FetchImpl = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+    calls.push({ method, url, body });
+    const rule = rules.find((r) => r.match.test(url) && (r.method === undefined || r.method === method));
+    return jsonResponse(rule?.body ?? [], rule?.status ?? 200);
+  };
+  return { fetch: impl, calls };
+}
+
+function makeRenderer(): { renderer: TerminalRenderer; out: () => string; errs: () => string } {
+  const outLines: string[] = [];
+  const errLines: string[] = [];
+  const to = { write: (chunk: string) => { outLines.push(String(chunk)); } } as unknown as Writable;
+  const te = { write: (chunk: string) => { errLines.push(String(chunk)); } } as unknown as Writable;
+  const renderer = new TerminalRenderer(to, te);
+  return { renderer, out: () => outLines.join(''), errs: () => errLines.join('') };
+}
+
+function makeCtx(fetchImpl: FetchImpl): { c: CommandContext; ctx: ContextStore; out: () => string; errs: () => string } {
+  const { renderer, out, errs } = makeRenderer();
+  const ctx = new ContextStore();
+  const c: CommandContext = { api: new ApiClient('http://srv.test', fetchImpl), token: 'Т', ctx, renderer };
+  return { c, ctx, out, errs };
+}
+
+function runner(registry: CommandRegistry, c: CommandContext) {
+  return async (name: string, args: string[] = []): Promise<void> => {
+    const spec = registry.find((item) => item.name === name);
+    if (spec === undefined) throw new Error(`в реестре нет команды ${name}`);
+    await spec.run(c, args);
+  };
+}
+
+/** Тот же путь отказа, что в index.ts: rejection ловит вызывающий и печатает renderer. */
+function quietRunner(registry: CommandRegistry, c: CommandContext) {
+  const run = runner(registry, c);
+  return async (name: string, args: string[] = []): Promise<void> => {
+    try {
+      await run(name, args);
+    } catch (err) {
+      reportCommandError(c.renderer, err);
+    }
+  };
+}
+
+/** Дать событиям ввода и цепочкам промисов завершиться до следующей проверки. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => { setImmediate(resolve); });
+}
+
+/**
+ * Прогнать REPL на переданных строках: одна строка = один клавишный жест.
+ * \x1e в начале — набрать текст без выполнения, \r — Enter по текущему буферу,
+ * \t — Tab, \x1b — Esc, \x1b[A/B — выбор в списке.
+ * done() закрывает ввод (EOF) и возвращает код выхода; send() добавляет жёст позже —
+ * так один прогон проверяет и состояние после каждого шага.
+ */
+function openRepl(c: CommandContext, registry: CommandRegistry): { send: (line: string) => void; done: () => Promise<number> } {
+  const input = new PassThrough();
+  const result = startRepl(c.renderer, {
+    registry,
+    onCommand: async (name, args) => {
+      const spec = registry.find((item) => item.name === `/${name}`);
+      if (spec === undefined) {
+        c.renderer.error(`Неизвестная команда: /${name}`);
+        return null;
+      }
+      try {
+        await spec.run(c, args);
+      } catch (err) {
+        reportCommandError(c.renderer, err);
+      }
+      return null;
+    },
+    input,
+  });
+  return {
+    send: (line: string) => { input.write(`${line}\n`); },
+    done: async () => { input.end(); return await result; },
+  };
+}
+
+async function driveRepl(lines: string[], c: CommandContext, registry: CommandRegistry): Promise<number> {
+  const repl = openRepl(c, registry);
+  for (const line of lines) repl.send(line);
+  return await repl.done();
+}
+
+test('реестр: в нём есть каждая команда S2; /help и подсказка печатают одни описания', () => {
+  const registry = createCommandRegistry();
+  const names = registry.map((spec) => spec.name);
+  for (const name of ['/projects', '/use', '/chats', '/open', '/new', '/personas', '/talk', '/history', '/help', '/quit']) {
+    assert.ok(names.includes(name), `в реестре нет ${name}`);
+  }
+  const help = helpLines(registry);
+  const popup = formatCommandLines(registry, registry);
+  for (const spec of registry) {
+    // Одна и та же запись реестра в обоих списках: расхождения описаний быть не может.
+    assert.ok(help.some((line) => line.includes(`${spec.usage} `) && line.includes(spec.description)), `/help не печатает ${spec.name}`);
+    assert.ok(popup.some((line) => line.includes(`${spec.usage} `) && line.includes(spec.description)), `подсказка не печатает ${spec.name}`);
+  }
+});
+
+test('реестр: префикс оставляет только совпадения; дописывание даёт пробел только с аргументом', () => {
+  const registry = createCommandRegistry();
+  assert.deepEqual(filterByPrefix(registry, '/p').map((spec) => spec.name), ['/projects', '/personas']);
+  assert.deepEqual(filterByPrefix(registry, '/pr').map((spec) => spec.name), ['/projects']);
+  assert.equal(filterByPrefix(registry, '/zz').length, 0);
+  // С аргументом — дописывание с пробелом (сразу продолжается ввод), без аргумента — без него.
+  assert.equal(completionInput('/o', filterByPrefix(registry, '/o')[0]!), '/open ');
+  assert.equal(completionInput('/qu', filterByPrefix(registry, '/qu')[0]!), '/quit');
+});
+
+test('S2 /c1: каталоги проектного пути — точные пути и тела создания', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: PROJECT_SESSIONS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'POST', body: { id: 'n1', name: 'Мой чат', projectId: 'p1', status: 'starting' } },
+    { match: /\/api\/projects\/p1\/sessions\/n1\/history$/, method: 'GET', body: [] },
+    { match: /\/api\/personas\?scope=context/, method: 'GET', body: PERSONAS },
+    { match: /\/api\/personas\/per1\/chats$/, method: 'POST', body: { id: 'n2', name: 'Чат с Софьей', projectId: 'p1', status: 'starting' } },
+    { match: /\/api\/projects\/p1\/sessions\/n2\/history$/, method: 'GET', body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const run = runner(registry, c);
+
+  await run('/projects');
+  assert.equal(calls[0]!.method, 'GET');
+  assert.equal(calls[0]!.url, 'http://srv.test/api/projects');
+  assert.match(out(), /1 {2}AI Home/);
+
+  await run('/use', ['1']);
+  assert.equal(calls[1]!.url, 'http://srv.test/api/projects');
+  assert.match(out(), /Проект выбран: AI Home/);
+
+  await run('/chats');
+  assert.equal(calls[2]!.method, 'GET');
+  assert.equal(calls[2]!.url, 'http://srv.test/api/projects/p1/sessions');
+
+  await run('/new', ['Мой чат']);
+  assert.equal(calls[3]!.method, 'POST');
+  assert.equal(calls[3]!.url, 'http://srv.test/api/projects/p1/sessions');
+  assert.deepEqual(calls[3]!.body, { mode: 'acceptEdits', name: 'Мой чат' });
+  for (const key of FORBIDDEN_CREATE_KEYS) assert.ok(!(key in (calls[3]!.body as object)), `в теле POST есть ${key}`);
+  // Открытый чат читается своей history-ручкой: проектный — через проект.
+  assert.equal(calls[4]!.url, 'http://srv.test/api/projects/p1/sessions/n1/history');
+
+  await run('/personas');
+  assert.equal(calls[5]!.url, 'http://srv.test/api/personas?scope=context&projectId=p1');
+
+  // Номер персоны резолвится по её списку: сначала GET персон текущего контекста,
+  // затем ровно один POST создания.
+  await run('/talk', ['1']);
+  assert.equal(calls[6]!.url, 'http://srv.test/api/personas?scope=context&projectId=p1');
+  assert.equal(calls[7]!.method, 'POST');
+  assert.equal(calls[7]!.url, 'http://srv.test/api/personas/per1/chats');
+  const talkBody = calls[7]!.body as Record<string, unknown>;
+  assert.equal(talkBody.mode, 'acceptEdits');
+  assert.equal(talkBody.projectId, 'p1');
+  for (const key of FORBIDDEN_CREATE_KEYS) assert.ok(!(key in talkBody), `в теле POST есть ${key}`);
+  assert.equal(calls[8]!.url, 'http://srv.test/api/projects/p1/sessions/n2/history');
+});
+
+test('S2 /c1: личный путь — /api/chats без проектной приставки', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/chats$/, method: 'GET', body: PERSONAL_CHATS },
+    { match: /\/api\/chats$/, method: 'POST', body: { id: 'n3', name: 'Личный чат', projectId: null, status: 'starting' } },
+    { match: /\/api\/chats\/n3\/history$/, method: 'GET', body: [] },
+    { match: /\/api\/personas\?scope=context$/, method: 'GET', body: [PERSONAS[1]] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const run = runner(registry, c);
+
+  await run('/use', ['0']);
+  assert.match(out(), /Контекст выбран: Личное/);
+  assert.equal(c.ctx.current.projectId, null);
+
+  await run('/chats');
+  assert.equal(calls[0]!.method, 'GET');
+  assert.equal(calls[0]!.url, 'http://srv.test/api/chats');
+
+  await run('/new');
+  assert.equal(calls[1]!.method, 'POST');
+  assert.equal(calls[1]!.url, 'http://srv.test/api/chats');
+  assert.deepEqual(calls[1]!.body, { mode: 'acceptEdits' });
+  assert.equal(calls[2]!.url, 'http://srv.test/api/chats/n3/history');
+
+  // Без проекта scope=context идёт без projectId: арендатор — сам вызывающий.
+  await run('/personas');
+  assert.equal(calls[3]!.url, 'http://srv.test/api/personas?scope=context');
+});
+
+test('S2 /c2: --chat резолвит чат и выбирает history-ручку по его projectId', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/chats\/s1$/, method: 'GET', body: { id: 's1', name: 'Макет терминала', projectId: 'p1', status: 'active' } },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, method: 'GET', body: [{ kind: 'text', text: 'готово' }] },
+    { match: /\/api\/chats\/c1$/, method: 'GET', body: { id: 'c1', name: 'Планы на неделю', projectId: null, status: 'active' } },
+    { match: /\/api\/chats\/c1\/history$/, method: 'GET', body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c } = makeCtx(fetch);
+  const run = runner(registry, c);
+
+  await run('/open', ['s1']);
+  assert.equal(calls[0]!.url, 'http://srv.test/api/chats/s1');
+  assert.equal(calls[1]!.url, 'http://srv.test/api/projects/p1/sessions/s1/history');
+
+  await run('/open', ['c1']);
+  assert.equal(calls[2]!.url, 'http://srv.test/api/chats/c1');
+  assert.equal(calls[3]!.url, 'http://srv.test/api/chats/c1/history');
+});
+
+test('S2 /c2: чужой или удалённый id — серверный отказ и 0 дополнительных вызовов', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/chats\/zz$/, method: 'GET', status: 404, body: { error: 'Чат не найден' } },
+    { match: /\/api\/personas\/per9\/chats$/, method: 'POST', status: 403, body: { error: 'Недостаточно прав для хода в этом проекте' } },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, errs } = makeCtx(fetch);
+  const run = quietRunner(registry, c);
+
+  await run('/open', ['zz']);
+  assert.match(errs(), /Чат не найден/);
+  await run('/talk', ['per9']);
+  assert.match(errs(), /Недостаточно прав/);
+
+  // Ни одного лишнего вызова после отказа: локального обхода прав нет.
+  assert.equal(calls.length, 2);
+});
+
+test('S2 /c3: поздний успешный /open A не возвращает A поверх B', async () => {
+  const gates = new Map<string, () => void>();
+  const impl: FetchImpl = async (input) => {
+    const url = String(input);
+    const id = /(?:chats|sessions)\/([^/?]+)/.exec(url)?.[1] ?? '';
+    if (url.endsWith('/history')) {
+      if (id === 'A') await new Promise<void>((resolve) => { gates.set(id, resolve); });
+      return jsonResponse([{ kind: 'text', text: `лента ${id}` }]);
+    }
+    return jsonResponse({ id, name: `Чат ${id}`, projectId: 'p1', status: 'active' });
+  };
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(impl);
+  const run = runner(registry, c);
+
+  const openA = run('/open', ['A']);
+  const openB = run('/open', ['B']);
+  await openB;
+  assert.equal(c.ctx.current.chat?.id, 'B');
+  assert.ok(!out().includes('Чат A'), 'A напечатан как текущий');
+
+  gates.get('A')?.();
+  await openA;
+  assert.equal(c.ctx.current.chat?.id, 'B');
+  assert.ok(!out().includes('Чат A'), 'поздний A изменил выбранный чат');
+});
+
+test('S2 /c3: ошибка older запроса не затирает новый выбор', async () => {
+  const gates = new Map<string, () => void>();
+  const impl: FetchImpl = async (input) => {
+    const url = String(input);
+    const id = /(?:chats|sessions)\/([^/?]+)/.exec(url)?.[1] ?? '';
+    if (url.endsWith('/history')) {
+      if (id === 'A') await new Promise<void>((resolve) => { gates.set(id, resolve); });
+      if (id === 'A') return jsonResponse({ error: 'Чат не найден' }, 404);
+      return jsonResponse([]);
+    }
+    return jsonResponse({ id, name: `Чат ${id}`, projectId: 'p1', status: 'active' });
+  };
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(impl);
+  const run = runner(registry, c);
+
+  const openA = run('/open', ['A']);
+  await run('/open', ['B']);
+  gates.get('A')?.();
+  await openA.catch(() => undefined); // rejection печатает вызывающий (index.ts), не сам выбор
+
+  assert.equal(c.ctx.current.chat?.id, 'B');
+  assert.ok(!out().includes('Чат A'));
+});
+
+test('S2 /c4: неизвестный исход POST — ровно одна попытка и «исход неизвестен»', async () => {
+  let posts = 0;
+  const impl: FetchImpl = async (input, init) => {
+    if ((init?.method ?? 'GET') === 'POST') {
+      posts += 1;
+      if (posts === 1) throw new TypeError('fetch failed'); // обрыв до ответа: исхода нет
+      return jsonResponse({ id: 'x1', projectId: null });
+    }
+    return jsonResponse([]);
+  };
+  const registry = createCommandRegistry();
+  const { c, out, errs } = makeCtx(impl);
+  const run = quietRunner(registry, c);
+
+  await run('/new', ['Мой чат']);
+  assert.equal(posts, 1, 'после неизвестного исхода был автоповтор POST');
+  assert.ok(errs().includes('исход неизвестен'));
+  assert.ok(out().includes('повторит запрос'), 'нет подсказки, что повтор делает только человек');
+  assert.equal(c.ctx.current.chat, null, 'отказанное создание не открыло чат');
+
+  // Вторая попытка — только потому, что человек дал новую команду.
+  await run('/new', ['Второй']);
+  assert.equal(posts, 2);
+});
+
+test('S2 /c4: отказанный POST тоже не повторяется сам', async () => {
+  let posts = 0;
+  const impl: FetchImpl = async (_input, init) => {
+    if ((init?.method ?? 'GET') === 'POST') {
+      posts += 1;
+      return jsonResponse({ error: 'Новый чат создаётся только с персоной' }, 400);
+    }
+    return jsonResponse([]);
+  };
+  const registry = createCommandRegistry();
+  const { c, errs } = makeCtx(impl);
+  await quietRunner(registry, c)('/new', []);
+  assert.equal(posts, 1);
+  assert.ok(errs().includes('только с персоной'));
+});
+
+test('S2 /c5: «/» показывает команды с описаниями реестра; префикс оставляет совпадения', async () => {
+  const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const repl = openRepl(c, registry);
+
+  repl.send('\x1e/');
+  await settle();
+  const all = out();
+  for (const spec of registry) {
+    assert.ok(all.includes(spec.usage), `в подсказке нет ${spec.usage}`);
+    assert.ok(all.includes(spec.description), `в подсказке нет описания ${spec.name}`);
+  }
+
+  // Дальнейший префикс оставляет только совпадения.
+  repl.send('\x1e/pr');
+  await settle();
+  const after = out().slice(all.length);
+  assert.ok(after.includes('/projects'));
+  assert.ok(!after.includes('/personas'), 'список не отфильтрован по префиксу');
+
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.length, 0, 'навигация по подсказке сделала сетевой вызов');
+});
+
+test('S2 /c5: Tab дописывает выбранную команду, Enter выполняет её ровно один раз', async () => {
+  const { fetch, calls } = makeFetch([{ match: /\/api\/projects$/, body: PROJECTS }]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const repl = openRepl(c, registry);
+  repl.send('\x1e/p');
+  repl.send('\x1e/pr');
+  await settle();
+  repl.send('\t');
+  await settle();
+  assert.ok(!out().includes('Проекты:'), 'Tab выполнил команду');
+  repl.send('\r');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call.url === 'http://srv.test/api/projects').length, 1, 'Enter выполнил не один раз');
+  assert.ok(out().includes('Проекты:'));
+  assert.ok(!out().includes('Неизвестная команда'));
+});
+
+test('S2 /c5: Esc скрывает список и ничего не выполняет; повторный Enter — обычная ошибка', async () => {
+  const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
+  const registry = createCommandRegistry();
+  const { c, out, errs } = makeCtx(fetch);
+  const repl = openRepl(c, registry);
+  repl.send('\x1e/p');
+  await settle();
+  repl.send('\x1b');
+  await settle();
+  assert.ok(!out().includes('Проекты:'), 'Esc выполнил команду');
+  // Исходный текст остался: неизвестный префикс получает обычную ошибку, 0 сетевых вызовов.
+  repl.send('\r');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.length, 0, 'после Esc был сетевой вызов');
+  assert.ok(errs().includes('Неизвестная команда'));
+});
+
+test('S2 /c5: вывод названий и истории не содержит управляющих последовательностей', async () => {
+  const { fetch } = makeFetch([
+    { match: /\/api\/projects$/, body: [{ id: 'p1', name: 'AI\x1b[31m Home\x1b]0;хедер\x07', sessionCount: 1 }] },
+    { match: /\/api\/projects\/p1\/sessions$/, body: [{ id: 's1', name: 'Чат\x1b[1m\x1b]52;c;YQ==\x1b\\', projectId: 'p1', status: 'active' }] },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, body: [{ kind: 'text', text: 'ответ\x1b[32m\x00' }] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const code = await driveRepl(['/projects', '/use 1', '/chats', '/open 1', '/history'], c, registry);
+  assert.equal(code, 0);
+  const text = out();
+  // Управляющие байты ищутся кодом, а не литералом в regex: тест по определению
+  // работает ими, и держать их в шаблоне — тот же шум, что в правиле no-control-regex.
+  const hasControl = [...text].some((ch) => {
+    const code = ch.charCodeAt(0);
+    return (code < 0x20 && ch !== '\n' && ch !== '\t') || code === 0x7f;
+  });
+  assert.ok(!hasControl, 'в выводе остались ESC/OSC/control-байты');
+  assert.ok(text.includes('AI Home'));
+  assert.ok(text.includes('ответ'));
+});
+
+test('S2: пустые списки, пустая история и серверный отказ не ломают REPL', async () => {
+  const { fetch } = makeFetch([
+    { match: /\/api\/projects$/, body: [] },
+    { match: /\/api\/chats$/, method: 'GET', body: [] },
+    { match: /\/api\/chats$/, method: 'POST', body: { id: 'n9', name: 'Первый чат', projectId: null, status: 'starting' } },
+    { match: /\/api\/chats\/n9\/history$/, body: [] },
+    { match: /\/api\/chats\/zz$/, status: 404, body: { error: 'Чат не найден' } },
+    { match: /\/api\/personas\?scope=context$/, body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out, errs } = makeCtx(fetch);
+  const code = await driveRepl(
+    ['/projects', '/use 0', '/history', '/chats', '/open zz', '/new Первый чат', '/history', '/personas', '/help', '/quit'],
+    c, registry,
+  );
+  assert.equal(code, 0);
+  const text = out() + errs();
+  assert.ok(text.includes('Проектов пока нет.'), 'пустой список проектов без empty-state');
+  assert.ok(text.includes('Чатов пока нет.'), 'пустой список чатов без empty-state');
+  assert.ok(text.includes('Персон в этом контексте нет.'), 'пустой список персон без empty-state');
+  assert.ok(text.includes('Сначала откройте чат'), '/history до открытия чата');
+  assert.ok(text.includes('История пуста'), 'пустая история нового чата');
+  assert.ok(text.includes('Чат не найден'), 'серверный 404 не напечатан');
+  assert.ok(text.includes('Команды:'), 'REPL не продолжился после отказов');
+});
+
+test('S2: неизвестная slash-команда — 0 сетевых вызовов', async () => {
+  const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
+  const registry = createCommandRegistry();
+  const { c, errs } = makeCtx(fetch);
+  const code = await driveRepl(['/zzz', '/quit'], c, registry);
+  assert.equal(code, 0);
+  assert.equal(calls.length, 0);
+  assert.ok(errs().includes('Неизвестная команда'));
+});
+
+test('history: плоский массив — полный снимок, страница — не снимок', () => {
+  assert.equal(isStoredMessageArray([{ kind: 'text', text: 'a' }]), true);
+  assert.equal(isStoredMessageArray([]), true);
+  // Ответ с after/before — объект { messages, ... }: CLI его не запрашивает (§4.4).
+  assert.equal(isStoredMessageArray({ messages: [], hasMore: false, cursor: 3 }), false);
+});
+
+test('history: /history берёт последние N из уже выбранного снимка, неизвестный kind не мешает', async () => {
+  const history = [
+    { kind: 'user_message', text: 'вопрос' },
+    { kind: 'text', text: 'первый ответ' },
+    { kind: 'module_record', module: 'imageeditor' },
+    { kind: 'text', text: 'второй ответ' },
+    { kind: 'result', subtype: 'success' },
+  ];
+  const { fetch } = makeFetch([
+    { match: /\/api\/chats\/c1$/, body: { id: 'c1', name: 'Планы', projectId: null, status: 'active' } },
+    { match: /\/api\/chats\/c1\/history$/, body: history },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const run = runner(registry, c);
+  await run('/open', ['c1']);
+  const opened = out();
+  // При открытии показывается короткий хвост полного снимка, а не весь снимок.
+  assert.ok(opened.includes('последние 4 из 5'));
+  assert.ok(!opened.includes('вопрос'), 'при открытии показан не хвост снимка');
+
+  const before = out().length;
+  await run('/history', ['2']);
+  const shown = out().slice(before);
+  assert.ok(shown.includes('последние 2 из 5'));
+  assert.ok(shown.includes('второй ответ'));
+  assert.ok(shown.includes('итог: success'));
+  assert.ok(!shown.includes('первый ответ'));
+
+  await run('/history', ['99']);
+  assert.ok(out().slice(out().length - 200).includes('1..50'));
 });

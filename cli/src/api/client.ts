@@ -1,8 +1,14 @@
-// ApiClient — закрытый набор REST-методов S1 (см. §4.3 разреза): login и me.
-// Не универсальный fetch для команд: пути зафиксированы. 400/401/429 разбираются в
-// типизированные ошибки; в текстах ошибок fetch нет ни пароля, ни токена.
+// ApiClient — закрытый набор REST-методов MVP (§4.3 разреза): вход, профиль, каталоги
+// проектов/чатов/персон, создание чата и история. Не универсальный fetch для команд:
+// пути зафиксированы, другого none нет. 400/401/429 разбираются в типизированные ошибки;
+// в текстах ошибок fetch нет ни пароля, ни токена.
+//
+// Создание чата (§4.4): только {mode:"acceptEdits", name?} — без private/resumeSessionId/
+// model/agentName/effort: их значения выбирает сервер. После неизвестного исхода POST не
+// повторяется: idempotency key у этих ручек нет (автоповтор дал бы второй чат).
 
-import type { LoginResponse, MeResponse } from './types.ts';
+import type { StoredMessageDto } from '../protocol/storedMessages.ts';
+import type { LoginResponse, MeResponse, PersonaDto, ProjectDto, SessionDto } from './types.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -26,6 +32,12 @@ export class ConnectionError extends ApiError {
 }
 
 export type FetchImpl = typeof fetch;
+
+/** mode нового чата — единственный, который просит CLI (§4.3). */
+const NEW_CHAT_MODE = 'acceptEdits';
+
+/** Тело POST создания: mode и необязательное имя; undefined выпадает из JSON. */
+type CreateChatBody = { mode: string; name?: string; projectId?: string };
 
 export class ApiClient {
   private serverUrl: string;
@@ -52,6 +64,74 @@ export class ApiClient {
     return data;
   }
 
+  /** GET /api/projects — список доступных проектов (счётчик чатов берётся из ответа). */
+  async projects(token: string): Promise<ProjectDto[]> {
+    return await this.request<ProjectDto[]>('GET', '/projects', undefined, token);
+  }
+
+  /** GET /api/projects/{id}/sessions — чаты выбранного проекта (видимость — на сервере). */
+  async projectSessions(token: string, projectId: string): Promise<SessionDto[]> {
+    return await this.request<SessionDto[]>('GET', `/projects/${enc(projectId)}/sessions`, undefined, token);
+  }
+
+  /** POST /api/projects/{id}/sessions — /new в проекте; персону по умолчанию выбирает сервер. */
+  async createProjectSession(token: string, projectId: string, name?: string): Promise<SessionDto> {
+    return await this.request<SessionDto>('POST', `/projects/${enc(projectId)}/sessions`, chatBody(name), token);
+  }
+
+  /** GET /api/projects/{id}/sessions/{sid}/history — полный снимок истории проектного чата. */
+  async projectSessionHistory(token: string, projectId: string, sessionId: string): Promise<StoredMessageDto[]> {
+    return await this.readHistory('GET', `/projects/${enc(projectId)}/sessions/${enc(sessionId)}/history`, token);
+  }
+
+  /** GET /api/chats — чаты вне проекта («личное пространство»). */
+  async chats(token: string): Promise<SessionDto[]> {
+    return await this.request<SessionDto[]>('GET', '/chats', undefined, token);
+  }
+
+  /** POST /api/chats — /new вне проекта; собеседника провижит сервер. */
+  async createChat(token: string, name?: string): Promise<SessionDto> {
+    return await this.request<SessionDto>('POST', '/chats', chatBody(name), token);
+  }
+
+  /** GET /api/chats/{id} — прямой --chat: чат любого типа; чужой/удалённый — 404 от сервера. */
+  async chat(token: string, id: string): Promise<SessionDto> {
+    return await this.request<SessionDto>('GET', `/chats/${enc(id)}`, undefined, token);
+  }
+
+  /** GET /api/chats/{id}/history — полный снимок истории чата вне проекта. */
+  async chatHistory(token: string, id: string): Promise<StoredMessageDto[]> {
+    return await this.readHistory('GET', `/chats/${enc(id)}/history`, token);
+  }
+
+  /** GET /api/personas?scope=context[&projectId=…] — персоны текущего контекста. */
+  async personas(token: string, projectId?: string): Promise<PersonaDto[]> {
+    const query = projectId !== undefined ? `?scope=context&projectId=${enc(projectId)}` : '?scope=context';
+    return await this.request<PersonaDto[]>('GET', `/personas${query}`, undefined, token);
+  }
+
+  /** GET /api/personas/{id}/chats — существующие чаты выбранной персоны. */
+  async personaChats(token: string, personaId: string): Promise<SessionDto[]> {
+    return await this.request<SessionDto[]>('GET', `/personas/${enc(personaId)}/chats`, undefined, token);
+  }
+
+  /** POST /api/personas/{id}/chats — /talk; проектную/глобальную рамку решает сервер. */
+  async createPersonaChat(token: string, personaId: string, projectId?: string, name?: string): Promise<SessionDto> {
+    const body: CreateChatBody = chatBody(name);
+    if (projectId !== undefined) body.projectId = projectId;
+    return await this.request<SessionDto>('POST', `/personas/${enc(personaId)}/chats`, body, token);
+  }
+
+  /** История: без параметров пагинации сервер отдаёт полный плоский массив. */
+  private async readHistory(method: 'GET', path: string, token: string): Promise<StoredMessageDto[]> {
+    const payload = await this.request<unknown>(method, path, undefined, token);
+    if (!Array.isArray(payload)) {
+      // Не плоский массив — сервер ответил страницу или что-то иное: полный снимок не читается.
+      throw new ApiError(0, 'Сервер вернул историю не списком записей.');
+    }
+    return payload as StoredMessageDto[];
+  }
+
   private async request<T>(method: string, path: string, body?: unknown, token?: string): Promise<T> {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (body !== undefined) headers['content-type'] = 'application/json';
@@ -66,7 +146,9 @@ export class ApiClient {
       });
     } catch {
       // Текст сетевой ошибки fetch не содержит тела запроса — ни пароля, ни токена.
-      throw new ConnectionError(`Нет связи с сервером ${this.serverUrl}.`);
+      // «Исход неизвестен» — часть смысла: после обрыва непонятно, дошёл ли запрос,
+      // и сам он не повторяется (§4.4).
+      throw new ConnectionError(`Нет связи с сервером ${this.serverUrl}: исход неизвестен.`);
     }
 
     const status = response.status;
@@ -92,6 +174,7 @@ export class ApiClient {
       throw new RateLimitedError(429, serverError ?? 'Слишком много попыток входа.', retryAfter);
     }
     if (status >= 400) {
+      // 403/404/409 — отказ права или «нет такого»: текст берётся у сервера, локального обхода нет.
       throw new ApiError(status, serverError ?? `Сервер ответил ${status}.`);
     }
     if (payload === null) {
@@ -99,6 +182,16 @@ export class ApiClient {
     }
     return payload as T;
   }
+}
+
+function enc(id: string): string {
+  return encodeURIComponent(id);
+}
+
+function chatBody(name?: string): CreateChatBody {
+  const body: CreateChatBody = { mode: NEW_CHAT_MODE };
+  if (name !== undefined) body.name = name;
+  return body;
 }
 
 function serverMessage(payload: unknown): string | null {

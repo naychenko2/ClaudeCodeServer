@@ -22,7 +22,7 @@ export function sanitizeForTerminal(text: string): string {
     .replace(CONTROL_OTHER, '');
 }
 
-export type RendererStyle = 'plain' | 'muted' | 'error' | 'success' | 'command';
+export type RendererStyle = 'plain' | 'muted' | 'error' | 'success' | 'command' | 'selected';
 
 const PREFIX: Record<RendererStyle, string> = {
   plain: '',
@@ -30,6 +30,8 @@ const PREFIX: Record<RendererStyle, string> = {
   error: '! ',
   success: '✓ ',
   command: '',
+  // Выбранная строка всплывающей подсказки: знак, а не цвет — вывод остаётся текстом.
+  selected: '> ',
 };
 
 export class TerminalRenderer {
@@ -58,6 +60,17 @@ export class TerminalRenderer {
     this.clearStatus();
     this.err.write(line + '\n');
     this.restoreStatus();
+  }
+
+  /**
+   * Всплывающая подсказка: строки над вводом, выбранная помечена «>».
+   * Содержимое — те же строки, что печатает /help (один реестр), и оно так же
+   * проходит санитизацию: описание команды не может поменять раскладку вывода.
+   */
+  suggestions(lines: readonly string[], selectedIndex: number): void {
+    lines.forEach((line, index) => {
+      this.print(line, index === selectedIndex ? 'selected' : 'muted');
+    });
   }
 
   status(text: string): void {

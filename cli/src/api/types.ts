@@ -1,6 +1,11 @@
 // DTO REST-ответов, нужные CLI (образец формы — frontend/src/features/account/types.ts,
-// но не импорт: здесь только поля S1). Имена полей — camelCase JSON сервера
-// (AuthController.Login / AuthController.Me).
+// но не импорт: здесь только поля S1–S2). Имена полей — camelCase JSON сервера
+// (AuthController.Login / AuthController.Me, ProjectsController.WithCount,
+// SessionsController, ChatsController, PersonasController).
+//
+// Типы намеренно неполные: в них входят ровно поля, которые читает клиент.
+// Полные модели сервера (Models/Session.cs, Models/Project.cs, Models/Persona.cs) шире —
+// лишние поля ответа просто не описаны здесь.
 
 export type LoginResponse = {
   token: string;
@@ -15,4 +20,39 @@ export type MeResponse = {
   username: string;
   displayName?: string | null;
   role?: string;
+};
+
+/** GET /api/projects (ProjectsController.WithCount): id, имя и счётчик чатов. */
+export type ProjectDto = {
+  id: string;
+  name: string;
+  /** Чатов проекта в списке (SessionCount из WithCount); может не прийти на других руках. */
+  sessionCount?: number;
+};
+
+/**
+ * Состояние чата — строковое имя enum SessionStatus (Starting|Working|Active|Waiting|
+ * Finished|Error|Orphaned): именованные enum в System.Text.Json сериализуются строкой.
+ * Неизвестное значение — «неизвестное», не падение REPL.
+ */
+export type SessionStatusDto = 'starting' | 'working' | 'active' | 'waiting' | 'finished' | 'error' | 'orphaned';
+
+/** Session на границе сериализации (SessionJsonConverter): поля, которые читает CLI. */
+export type SessionDto = {
+  id: string;
+  name?: string | null;
+  /** null — чат вне проекта (личное пространство). */
+  projectId?: string | null;
+  status?: SessionStatusDto;
+  updatedAt?: string;
+  personaId?: string | null;
+};
+
+/** Persona (PersonasController.List): id, имя и handle для строки списка. */
+export type PersonaDto = {
+  id: string;
+  name: string;
+  handle?: string;
+  /** null/отсутствует — глобальная персона; иначе — персона проекта. */
+  projectId?: string | null;
 };

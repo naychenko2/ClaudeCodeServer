@@ -2,32 +2,100 @@
 // Точка входа aih. Инвариант S1: пароль и JWT не проходят через argv и args.ts —
 // их носит только auth.ts (скрытый prompt и тело POST).
 
-import { ArgumentError, DEFAULT_SERVER_URL, parseArgs } from './args.ts';
-import { AuthService } from './auth.ts';
+import { ApiClient } from './api/client.ts';
+import { ArgumentError, DEFAULT_SERVER_URL, parseArgs, type ParsedArgs } from './args.ts';
+import { AuthService, type Session } from './auth.ts';
 import { ConfigError, ConfigStore } from './config.ts';
 import { ConfigPathError } from './paths.ts';
+import { createCommandRegistry, ContextStore, type CommandContext, reportCommandError } from './terminal/commands.ts';
 import { Prompter, startRepl } from './terminal/repl.ts';
 import { TerminalRenderer } from './terminal/renderer.ts';
 
 const VERSION = '0.1.0';
 
 const HELP_LINES = [
-  'aih — текстовый клиент AI Home (S1: вход, профиль, каркас REPL)',
+  'aih — текстовый клиент AI Home (S2: проекты, чаты, персоны, история)',
   '',
   'Использование:',
   '  aih                        вход по сохранённому профилю, иначе приглашение входа',
   '  aih login [--server URL]   явный вход; пароль спрашивается скрыто и не сохраняется',
   '  aih logout                 удалить локальные учётные данные этого профиля',
+  '  aih [--server URL] [--project id] [--chat id] [--persona id]',
   '  aih --help | --version',
+  '',
+  'Команды: /projects, /use <n|id> (0 — чаты без проекта), /chats, /open <n|id>,',
+  '/new [название], /personas, /talk <n|id>, /history [N], /help, /quit.',
+  'При вводе «/» список команд фильтруется по префиксу; в тестовом вводе Tab дописывает,',
+  'Enter выполняет, Esc скрывает.',
   '',
   `Адрес сервера по умолчанию: ${DEFAULT_SERVER_URL}`,
   'Профиль: $XDG_CONFIG_HOME/aih или ~/.config/aih (Windows: %LOCALAPPDATA%\\aih);',
   'каталог 0700, credentials.json 0600.',
+  'Живой ход, прерывание и разрешения — следующий шаг (S3).',
   'Выход из терминала не останавливает серверный ход.',
-  'Каталоги проектов/чатов (/projects, /chats…) и живой ход — следующие шаги (S2, S3).',
 ];
 
-const S2_COMMANDS = ['projects', 'use', 'chats', 'open', 'new', 'personas', 'talk', 'history', 'stop'];
+/**
+ * Контекст команд: один ApiClient на профиль, один ContextStore и один реестр.
+ * Флаги выбора и команды идут через один и тот же реестр — разных путей к одним
+ * и тем же ручкам нет.
+ */
+function createContext(session: Session, renderer: TerminalRenderer): CommandContext {
+  return { api: new ApiClient(session.serverUrl), token: session.token, ctx: new ContextStore(), renderer };
+}
+
+/** Флаги запуска выбирают контекст как обычный выбор: тот же реестр, тот же generation. */
+async function applyStartupFlags(
+  context: CommandContext,
+  registry: ReturnType<typeof createCommandRegistry>,
+  args: Extract<ParsedArgs, { kind: 'run' }>,
+  renderer: TerminalRenderer,
+): Promise<void> {
+  const choices: Array<[string, string | null]> = [
+    ['/use', args.projectId],
+    ['/open', args.chatId],
+    ['/talk', args.personaId],
+  ];
+  for (const [name, value] of choices) {
+    if (value === null) continue;
+    const spec = registry.find((item) => item.name === name);
+    if (spec === undefined) continue;
+    try {
+      await spec.run(context, [value]);
+    } catch (err) {
+      // Отказ флага — та же строка, что отказ команды: REPL не роняется и не обходит права локально.
+      reportCommandError(renderer, err);
+    }
+  }
+}
+
+async function runRepl(
+  renderer: TerminalRenderer,
+  session: Session,
+  args: Extract<ParsedArgs, { kind: 'run' }>,
+): Promise<number> {
+  const registry = createCommandRegistry();
+  const context = createContext(session, renderer);
+  await applyStartupFlags(context, registry, args, renderer);
+
+  return await startRepl(renderer, {
+    registry,
+    onCommand: async (name, cmdArgs) => {
+      const spec = registry.find((item) => item.name === `/${name}`);
+      if (spec === undefined) {
+        renderer.error(`Неизвестная команда: /${name} — /help перечисляет доступное.`);
+        return null;
+      }
+      try {
+        await spec.run(context, cmdArgs);
+      } catch (err) {
+        // Все rejection команд ловятся здесь и печатаются renderer'ом: REPL продолжается.
+        reportCommandError(renderer, err);
+      }
+      return null;
+    },
+  });
+}
 
 async function main(): Promise<number> {
   const renderer = new TerminalRenderer();
@@ -82,16 +150,7 @@ async function main(): Promise<number> {
   const resume = await auth.resume();
   if (resume.kind === 'session') {
     renderer.print(`Вход: ${resume.session.username} · ${resume.session.serverUrl}`, 'success');
-    return await startRepl(renderer, {
-      onText: () => renderer.print('Живой ход в чате подключается следующим шагом (S3).', 'muted'),
-      onCommand: (name) => {
-        if (S2_COMMANDS.includes(name)) {
-          renderer.print(`/${name} появится следующим шагом (S2).`, 'muted');
-          return;
-        }
-        renderer.print(`Неизвестная команда: /${name} — /help перечисляет доступное в S1.`, 'muted');
-      },
-    });
+    return await runRepl(renderer, resume.session, args);
   }
 
   if (resume.kind === 'offline') {
@@ -108,14 +167,15 @@ async function main(): Promise<number> {
   }
 
   const prompter = new Prompter(renderer);
+  let session: Session | null;
   try {
-    const session = await auth.loginInteractive(prompter, renderer, null);
-    if (session === null) return 1;
+    session = await auth.loginInteractive(prompter, renderer, null);
   } finally {
     prompter.close();
   }
-  renderer.print('Вход выполнен. Выберите проект: /projects (S2).', 'success');
-  return 0;
+  if (session === null) return 1;
+  // После входа тот же путь, что при запуске по профилю: флаги и команды одного реестра.
+  return await runRepl(renderer, session, args);
 }
 
 main().then(

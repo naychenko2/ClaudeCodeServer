@@ -220,8 +220,10 @@ test('Config: межпроцессная гонка — поздний 401 по 
     assert.equal(after.token, 'new-token');
   }
 
-  // После гонки lock снят, временных файлов не остаётся.
-  const leftovers = fs.readdirSync(path.join(dir, 'aih')).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock'));
+  // После гонки lock снят, временных файлов и маркеров не остаётся: ребёнок снимает
+  // свой read.marker в конце работы (remove-worker.ts) — чужой след не должен
+  // доживать до следующего теста, ждущий маркер.
+  const leftovers = fs.readdirSync(path.join(dir, 'aih')).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock') || name.endsWith('.marker'));
   assert.deepEqual(leftovers, []);
 });
 
@@ -242,9 +244,10 @@ test('Config: чтение во время живой записи видит с
   let reads = 0;
   let sawFirst = false;
   let sawSecond = false;
-  let childDone = false;
-  void child.then(() => { childDone = true; });
-  while (!childDone && Date.now() - started < 30_000) {
+  // Окно живой гонки ловим, пока новый файл не увиден: дальше ловить нечего.
+  // Привязка к close ребёнка здесь не нужна: «виден новый файл» засвидетельствован
+  // чтением после выхода ребёнка ниже, а не этим окном (см. конец теста).
+  while (!sawSecond && Date.now() - started < 30_000) {
     for (let i = 0; i < 10; i++) {
       const value = tryLoad(store);
       if (value === 'busy') break; // профиль занят писателем — штатный исход блокировки
@@ -268,13 +271,20 @@ test('Config: чтение во время живой записи видит с
   assert.equal(result.status, 0, result.stderr);
   assert.ok(fs.existsSync(marker), 'писатель не оставил сигнал записи');
   assert.equal(fs.readFileSync(marker, 'utf8'), 'second-token');
+  // «Виден новый файл» — это чтение после выхода ребёнка, а не окно цикла: ребёнок
+  // снимает lock до своего маркера и выхода, и если close попал в паузу читателя
+  // между итерациями, цикл мог его не успеть — на правильном коде.
   const after = store.loadCredentials();
   assert.ok(after !== null);
   assert.equal(after.token, 'second-token');
 
-  // Окно живой гонки зафиксировано: виден старый файл, затем новый — всегда целый.
+  // Окно живой гонки зафиксировано: в цикле виден старый файл, а новый — целый,
+  // засвидетельствованный чтением после записи выше.
   assert.ok(sawFirst, 'читатель не видел старый файл до конца записи');
-  assert.ok(sawSecond, 'читатель не видел новый файл после записи');
+
+  // Маркер — сигнал живой записи; после подтверждения он лишнее: его чужой след
+  // увидел бы следующий тест, ждущий маркер.
+  fs.rmSync(marker, { force: true });
 });
 
 test('Config: поздний 401 по старому токену не удаляет более свежий профиль', () => {

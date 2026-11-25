@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { ConfigError, ConfigStore, type StoredCredentials } from '../src/config.ts';
 import { ConfigPathError, profilePaths } from '../src/paths.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const WORKER = path.join(HERE, 'helpers', 'save-worker.ts');
+const SAVE_WORKER = path.join(HERE, 'helpers', 'save-worker.ts');
+const REMOVE_WORKER = path.join(HERE, 'helpers', 'remove-worker.ts');
 
 function tempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -21,12 +22,56 @@ function storeIn(dir: string): ConfigStore {
   return new ConfigStore(profilePaths({ XDG_CONFIG_HOME: dir }, 'linux', dir));
 }
 
+// Настоящий конструктор ConfigStore: пути из environment процесса, как в реальном запуске;
+// тест подсовывает в environment только XDG_CONFIG_HOME временного каталога.
+function realStoreIn(dir: string): ConfigStore {
+  return new ConfigStore(profilePaths({ ...process.env, XDG_CONFIG_HOME: dir }));
+}
+
 function credsOf(token: string, expiresAt = '2030-01-01T00:00:00.000Z'): StoredCredentials {
   return { token, expiresAt, serverUrl: 'http://srv.test', username: 'andrey' };
 }
 
 function modeOf(target: string): number {
   return fs.statSync(target).mode & 0o777;
+}
+
+// Асинхронный запуск рабочего процесса: spawn, не spawnSync — spawnSync блокирует
+// родителя до выхода ребёнка, и межпроцессной гонки не выходит вовсе. Тот же приём,
+// что в auth.test.ts:286-301: ребёнок живёт, пока родитель ждёт его событий.
+function runWorker(worker: string, env: Record<string, string>): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [worker], { env: { ...process.env, ...env } });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.on('data', (chunk: string) => { stderr += chunk; });
+    const timer = setTimeout(() => { child.kill('SIGKILL'); }, 20_000);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ status: code, stdout, stderr }); });
+  });
+}
+
+// Чтение без исключения: 'busy' — профиль занят чужой операцией (ConfigError по
+// дедлайну блокировки), это штатный исход живой гонки, а не сбой читателя.
+function tryLoad(s: ConfigStore): StoredCredentials | null | 'busy' {
+  try {
+    return s.loadCredentials();
+  } catch (err) {
+    if (err instanceof ConfigError) return 'busy';
+    throw err;
+  }
+}
+
+// Ждать, пока чужой процесс занял lock-каталог профиля: сам факт его существования.
+async function waitLockHeld(lockDir: string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(lockDir)) return true;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return false;
 }
 
 test('Config: каталог 0700 и credentials 0600 после создания и после перезаписи', () => {
@@ -81,55 +126,155 @@ test('Config: временный файл уникален на каждую з�
   assert.match(tmpLine, /randomBytes/);
 });
 
-test('Config: две одновременные записи одного профиля дают целый JSON и один итоговый токен', () => {
-  const dir = tempDir('aih-cfg-race-');
+test('Config: при занятом чужим процессом lock запись не оставляет временных файлов', async () => {
+  // Поведение, а не сторож по строке исходника: пока чужой процесс держит lock,
+  // попытка записи доходит до управляемого ConfigError по дедлайну — и не оставляет
+  // после себя *.tmp.
+  const dir = tempDir('aih-cfg-busy-');
+  const store = realStoreIn(dir);
+  store.saveCredentials(credsOf('old-token'));
+
+  // Ребёнок держит lock дольше дедлайна блокировки родителя (6 с > LOCK_TIMEOUT_MS):
+  // его задержка — внутри removeCredentialsIfToken, т.е. внутри владения lock.
+  const child = runWorker(REMOVE_WORKER, { XDG_CONFIG_HOME: dir, AIH_DELAY: '6000' });
+  assert.ok(await waitLockHeld(`${store.credentialsFile}.lock`, 20_000), 'чужой процесс не занял lock-каталог');
+
+  assert.throws(() => store.saveCredentials(credsOf('local-token')), ConfigError);
+  const leftovers = fs.readdirSync(path.join(dir, 'aih')).filter((name) => name.endsWith('.tmp'));
+  assert.deepEqual(leftovers, [], 'неудачная запись оставила временный файл');
+
+  const result = await child;
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('Config: висящий lock мёртвого процесса снимается, запись проходит сразу', () => {
+  // lock старше STALE_LOCK_MS (config.ts:21,116-118) оставил умерший процесс — его
+  // снимаем, а не ждём до дедлайна блокировки (5 с).
+  const dir = tempDir('aih-cfg-stale-');
   const store = storeIn(dir);
-  const env = { ...process.env, AIH_PROFILE: dir, AIH_TOKEN: 'late-token', AIH_DELAY: '120' };
-  const other = spawnSync(process.execPath, [WORKER], { env, encoding: 'utf8' });
-  assert.equal(other.status, 0, other.stderr);
+  const lockDir = `${store.credentialsFile}.lock`;
+  fs.mkdirSync(path.dirname(store.credentialsFile), { mode: 0o700 });
+  fs.mkdirSync(lockDir, { mode: 0o700 });
+  const stale = (Date.now() - 40_000) / 1000;
+  fs.utimesSync(lockDir, stale, stale);
 
-  // Параллельная запись из этого процесса — в тот же профиль, пока ребёнок в задержке.
-  store.saveConfig({ serverUrl: 'http://srv.test', username: 'andrey' });
-  store.saveCredentials(credsOf('local-token'));
+  // Сам факт успешной записи — доказательство: с неразобранным висящим lock запись
+  // упёрлась бы в дедлайн блокировки (5 с) и дала ConfigError. Значит stale-снятие
+  // сработало и не ждало дедлайна.
+  store.saveCredentials(credsOf('token-1'));
 
-  const raw = fs.readFileSync(store.credentialsFile, 'utf8');
-  const parsed = JSON.parse(raw) as StoredCredentials;
-  assert.ok(['local-token', 'late-token'].includes(parsed.token));
-  assert.equal(parsed.serverUrl, 'http://srv.test');
-  assert.equal(parsed.username, 'andrey');
-  assert.equal(modeOf(store.credentialsFile), 0o600);
-
-  // Частичных и временных файлов после гонки не остаётся.
+  const after = store.loadCredentials();
+  assert.ok(after !== null);
+  assert.equal(after.token, 'token-1');
   const leftovers = fs.readdirSync(path.join(dir, 'aih')).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock'));
   assert.deepEqual(leftovers, []);
 });
 
-test('Config: чтение во время записи видит старый или новый файл целиком', () => {
+test('Config: межпроцессная гонка — поздний 401 по старому токену не сносит свежий профиль', async () => {
+  // Реальный межпроцессный порядок: ребёнок внутри removeCredentialsIfToken держит
+  // lock-каталог профиля и задерживается ровно между чтением и удалением; родитель
+  // в это время пишет новый токен. Без withPathLock (снимаем блокировку в config.ts)
+  // ребёнок прочитал бы old-token, родитель записал бы new-token, и ребёнок удалил
+  // бы уже свежий профиль — тест краснеет (проверено мутацией).
+  const dir = tempDir('aih-cfg-lock-');
+  const store = realStoreIn(dir);
+  store.saveConfig({ serverUrl: 'http://srv.test', username: 'andrey' });
+  store.saveCredentials(credsOf('old-token'));
+
+  const readMarker = path.join(path.dirname(store.credentialsFile), 'read.marker');
+  const child = runWorker(REMOVE_WORKER, { XDG_CONFIG_HOME: dir, AIH_DELAY: '4000' });
+  // Сигнал ребёнка: «прочитал old-token, ещё не удалил» — окно [чтение..удаление] открыто.
+  assert.ok(await waitLockHeld(readMarker, 20_000), 'ребёнок не вошёл в окно между чтением и удалением');
+
+  // Запись родителя попадает ровно в это окно. Её исход — только один из двух, и оба
+  // означают живую блокировку: либо она ждала чужой lock и прошла после снятия, либо
+  // не прошла за дедлайн (5 с). Без withPathLock ни того, ни другого нет: запись
+  // прошла бы мгновенно (несколько мс), а ребёнок затем удалил бы уже свежий профиль.
+  let waitedMs: number;
+  let blockedByDeadline = false;
+  const started = Date.now();
+  try {
+    store.saveCredentials(credsOf('new-token'));
+    waitedMs = Date.now() - started;
+    assert.ok(waitedMs >= 300, `запись родителя не ждала чужой lock (${waitedMs} мс)`);
+  } catch (err) {
+    assert.ok(err instanceof ConfigError, `запись родителя дала не ConfigError: ${err}`);
+    waitedMs = Date.now() - started;
+    assert.ok(waitedMs >= 5_000, `ConfigError раньше дедлайна блокировки (${waitedMs} мс)`);
+    blockedByDeadline = true;
+  }
+
+  const result = await child;
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'removed', 'ребёнок не удалил свой old-token');
+
+  // Инвариант: поздний 401 по старому токену оставил свежий профиль.
+  const after = store.loadCredentials();
+  if (blockedByDeadline) {
+    // Родительское login не прошло из-за занятого профиля (диск был занят поздним 401
+    // дольше дедлайна) — в этом исходе ребёнок удалил ровно свой old-token, и это тоже
+    // соблюдение инварианта: чужой записи не стало.
+    assert.ok(after === null, 'при дедлайне блокировки профиль не должен был остаться');
+  } else {
+    assert.ok(after !== null, 'свежий профиль был удалён поздним 401');
+    assert.equal(after.token, 'new-token');
+  }
+
+  // После гонки lock снят, временных файлов не остаётся.
+  const leftovers = fs.readdirSync(path.join(dir, 'aih')).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock'));
+  assert.deepEqual(leftovers, []);
+});
+
+test('Config: чтение во время живой записи видит старый или новый файл целиком', async () => {
   const dir = tempDir('aih-cfg-read-');
-  const store = storeIn(dir);
+  const store = realStoreIn(dir);
   store.saveConfig({ serverUrl: 'http://srv.test', username: 'andrey' });
   store.saveCredentials(credsOf('first-token'));
 
-  const env = { ...process.env, AIH_PROFILE: dir, AIH_TOKEN: 'second-token', AIH_DELAY: '150' };
-  const writer = spawnSync(process.execPath, [WORKER], { env, encoding: 'utf8' });
-  assert.equal(writer.status, 0, writer.stderr);
+  const marker = path.join(path.dirname(store.credentialsFile), 'written.marker');
+  const child = runWorker(SAVE_WORKER, { XDG_CONFIG_HOME: dir, AIH_TOKEN: 'second-token', AIH_DELAY: '150' });
 
   // Читатель идёт всё время, пока ребёнок пишет: ни одного частичного/битого JSON.
+  // Первое чтение — до lock ребёнка (виден старый файл); дальше чтения сериализуются
+  // за withPathLock: либо целый старый/новый файл, либо «профиль занят» — и то и другое
+  // допустимо, частичного JSON быть не может.
   const started = Date.now();
   let reads = 0;
-  while (Date.now() - started < 400) {
-    const value = store.loadCredentials();
-    if (value !== null) {
-      assert.ok(['first-token', 'second-token'].includes(value.token));
-      assert.equal(value.serverUrl, 'http://srv.test');
-      assert.equal(value.username, 'andrey');
-      assert.equal(typeof value.expiresAt, 'string');
+  let sawFirst = false;
+  let sawSecond = false;
+  let childDone = false;
+  void child.then(() => { childDone = true; });
+  while (!childDone && Date.now() - started < 30_000) {
+    for (let i = 0; i < 10; i++) {
+      const value = tryLoad(store);
+      if (value === 'busy') break; // профиль занят писателем — штатный исход блокировки
+      if (value !== null) {
+        if (value.token === 'first-token') sawFirst = true;
+        if (value.token === 'second-token') sawSecond = true;
+        assert.ok(['first-token', 'second-token'].includes(value.token));
+        assert.equal(value.serverUrl, 'http://srv.test');
+        assert.equal(value.username, 'andrey');
+        assert.equal(typeof value.expiresAt, 'string');
+      }
+      reads++;
     }
-    reads++;
+    await new Promise((r) => setTimeout(r, 10));
   }
-  assert.ok(reads > 10, 'читатель не успел сделать несколько чтений во время записи');
+  assert.ok(reads > 10, `читатель не сделал несколько целых чтений (${reads})`);
+
+  // Запись действительно случилась в ребёнке: маркер written.marker — его сигнал
+  // сразу после rename (save-worker.ts), и он же подтверждает итог на диске.
+  const result = await child;
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(fs.existsSync(marker), 'писатель не оставил сигнал записи');
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'second-token');
   const after = store.loadCredentials();
-  assert.ok(after !== null && ['first-token', 'second-token'].includes(after.token));
+  assert.ok(after !== null);
+  assert.equal(after.token, 'second-token');
+
+  // Окно живой гонки зафиксировано: виден старый файл, затем новый — всегда целый.
+  assert.ok(sawFirst, 'читатель не видел старый файл до конца записи');
+  assert.ok(sawSecond, 'читатель не видел новый файл после записи');
 });
 
 test('Config: поздний 401 по старому токену не удаляет более свежий профиль', () => {

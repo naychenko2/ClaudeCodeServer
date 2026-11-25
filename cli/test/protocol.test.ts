@@ -11,6 +11,8 @@ import {
   parseLiveMessage,
   type LiveMessage,
   type LiveMessageType,
+  type TeamEscalationLiveMessage,
+  type TeamPlanLiveMessage,
 } from '../src/protocol/serverMessages.ts';
 import {
   isUnknownStoredMessage,
@@ -190,8 +192,9 @@ test('живой протокол: интерактивные типы расп�
     { type: 'ask_question', payload: { toolUseId: 'tu-2', input: { question: 'Как?' } } },
     { type: 'plan_review', payload: { requestId: 'rq-2', plan: 'план' } },
     {
+      // Форма плана — состав TeamImplementPlan (id обязателен: по нему и отвечают на карточку).
       type: 'team_plan',
-      payload: { planId: 'pl-1', plan: { steps: [] }, resolved: false, approved: null, supersededBy: null },
+      payload: { planId: 'pl-1', plan: { id: 'pl-1', subtasks: [] }, resolved: false, approved: null, supersededBy: null },
     },
     {
       type: 'team_escalation',
@@ -219,6 +222,96 @@ test('живой протокол: интерактивные типы расп�
     const message = parseLiveMessage({ type, sessionId: 's-1', ...payload });
     assert.equal(message.type, type, `интерактивный тип ${type}`);
   }
+});
+
+test('живой протокол: team_escalation даёт кнопки, team_plan — состав плана', () => {
+  // С3b отвечает на карточку: по id кнопки (тот же токен, что уходит в ответ хаба) и по
+  // составу плана. Поэтому обе части — типом, а не unknown.
+  const escalation = parseLiveMessage({
+    type: 'team_escalation',
+    sessionId: 's-1',
+    escalationId: 'es-1',
+    kind: 'blocker',
+    title: 'Исполнитель застрял',
+    details: 'нет доступа',
+    actions: [{ id: 'retry', label: 'Перевыдать' }, { id: 'resolvedByStaff', label: 'Снять штабом' }],
+    taskId: 't-1',
+    wave: 2,
+    resolved: false,
+    chosenActionId: null,
+  }) as TeamEscalationLiveMessage;
+  assert.equal(escalation.type, 'team_escalation');
+  assert.deepEqual(escalation.actions, [
+    { id: 'retry', label: 'Перевыдать' },
+    { id: 'resolvedByStaff', label: 'Снять штабом' },
+  ]);
+
+  const plan = parseLiveMessage({
+    type: 'team_plan',
+    sessionId: 's-1',
+    planId: 'pl-1',
+    plan: {
+      id: 'pl-1',
+      request: 'сделать X',
+      summary: 'X в две волны',
+      version: 2,
+      assumptions: ['путь ясен, додумали состав'],
+      changes: ['добавлена волна 2'],
+      intent: 'к чему идём',
+      planFilePath: 'docs/plan.md',
+      subtasks: [
+        {
+          id: 'st-1',
+          title: 'часть',
+          goal: 'цель',
+          executorPersonaId: 'p-1',
+          executorRationale: 'почему именно он',
+          files: ['a.ts'],
+          wave: 1,
+          doneCriteria: 'готово',
+        },
+        // Под-задача без необязательных полей читается по умолчаниюм бэка: wave 1, пустые строки.
+        { id: 'st-2' },
+      ],
+    },
+    resolved: false,
+    approved: null,
+    supersededBy: null,
+  }) as TeamPlanLiveMessage;
+  assert.equal(plan.type, 'team_plan');
+  assert.equal(plan.plan.id, 'pl-1');
+  assert.equal(plan.plan.version, 2);
+  assert.deepEqual(plan.plan.subtasks[0]?.files, ['a.ts']);
+  assert.deepEqual(plan.plan.subtasks[1], {
+    id: 'st-2',
+    title: '',
+    goal: '',
+    executorPersonaId: null,
+    executorRationale: '',
+    files: [],
+    wave: 1,
+    doneCriteria: '',
+  });
+
+  // Кнопка без id и план без id — не то, на что можно ответить: карточка деградирует до unknown.
+  assert.deepEqual(
+    parseLiveMessage({
+      type: 'team_escalation',
+      sessionId: 's-1',
+      escalationId: 'es-2',
+      kind: 'blocker',
+      title: 'т',
+      details: 'д',
+      actions: [{ label: 'без id' }],
+      wave: 1,
+      resolved: false,
+    }),
+    { type: 'unknown', originalType: 'team_escalation' },
+  );
+  assert.deepEqual(
+    parseLiveMessage({ type: 'team_plan', sessionId: 's-1', planId: 'pl-2', plan: { subtasks: [] }, resolved: false }),
+    { type: 'unknown', originalType: 'team_plan' },
+  );
 });
 
 test('история: запись с kind разбирается, контекстная карточка читает pruneKind', () => {

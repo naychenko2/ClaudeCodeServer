@@ -371,7 +371,7 @@ test('S3b: веб-интерактивные типы и error.action печат
   const webOnly: LiveMessage[] = [
     { type: 'ask_question', sessionId: 's1', toolUseId: 'q1', input: {} },
     { type: 'plan_review', sessionId: 's1', requestId: 'p1', plan: 'план' },
-    { type: 'team_plan', sessionId: 's1', planId: 'tp1', plan: {}, resolved: false, approved: null, supersededBy: null },
+    { type: 'team_plan', sessionId: 's1', planId: 'tp1', plan: { id: 'tp1', request: '', summary: '', version: 1, assumptions: [], changes: [], intent: '', planFilePath: null, subtasks: [] }, resolved: false, approved: null, supersededBy: null },
     { type: 'team_escalation', sessionId: 's1', escalationId: 'e1', kind: 'stop', title: 'Стоп', details: '', actions: [], taskId: null, wave: 1, resolved: false, chosenActionId: null, personaId: null, resolutionNote: null, taskTitle: null },
     { type: 'provider_limit', sessionId: 's1', resetsAt: null, providers: [] },
   ];

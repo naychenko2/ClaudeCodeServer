@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 const CLI_ROOT = path.resolve(import.meta.dirname, '..');
 const SCRIPT = path.join(CLI_ROOT, 'scripts', 'pack-smoke.mjs');
@@ -64,4 +65,36 @@ test('allow-list tarball: посторонний файл вне dist — про
   const foreign = runPack(['package.json', 'README.md', 'dist/index.js', 'src/index.ts']);
   assert.equal(foreign.status, 1);
   assert.match(foreign.stderr, /вне allow-list: src\/index\.ts/);
+});
+
+// Windows-ветку запуска на Linux исполнить нечем, поэтому проверяется ФОРМА команды,
+// которую получит cmd: `/d /s /c` снимает ПЕРВУЮ и ПОСЛЕДНЮЮ кавычки строки, и путь
+// бина обязан идти двойной парой — внешнюю снимает cmd, внутренняя держит путь одним
+// токеном. Одной пары хватает только при пути без пробела; с пробелом — разъезд.
+type WindowsSpawnSpec = {
+  command: string;
+  args: string[];
+  options: { windowsVerbatimArguments?: boolean };
+};
+
+test('Windows: путь бина с пробелом держится двойной парой кавычек и verbatim-флагом', async () => {
+  // Спецификатор — не строковый литерал: tsc не требует декларации для .mjs, а Node
+  // резолвит модуль в рантайме (скрипт при импорте не исполняется — сторож isEntryPoint).
+  const moduleUrl = pathToFileURL(SCRIPT).href;
+  const smoke = (await import(moduleUrl)) as {
+    windowsBinSpawn: (command: string, args: string[]) => WindowsSpawnSpec;
+  };
+
+  const plain = smoke.windowsBinSpawn('C:\\tmp\\prefix\\aih.cmd', ['--help']);
+  assert.equal(plain.command, process.env.ComSpec ?? 'cmd.exe');
+  assert.deepEqual(plain.args, ['/d', '/s', '/c', '""C:\\tmp\\prefix\\aih.cmd" --help"']);
+  assert.equal(plain.options.windowsVerbatimArguments, true);
+
+  // Пробел в пути — штатный случай: temp-каталог пользователя Windows.
+  const spaced = smoke.windowsBinSpawn('C:\\Users\\John Doe\\Temp\\prefix\\aih.cmd', ['--help']);
+  assert.deepEqual(spaced.args, ['/d', '/s', '/c', '""C:\\Users\\John Doe\\Temp\\prefix\\aih.cmd" --help"']);
+
+  // Аргумент с пробелом кавычится сам: после снятия внешней пары он иначе разъедется.
+  const withArg = smoke.windowsBinSpawn('C:\\tmp\\aih.cmd', ['--project', 'my project']);
+  assert.deepEqual(withArg.args, ['/d', '/s', '/c', '""C:\\tmp\\aih.cmd" --project "my project""']);
 });

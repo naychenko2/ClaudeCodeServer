@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 const isWindows = process.platform === 'win32';
 /** Префикс temp-каталога: по нему видно в логе, что запуски не пересекаются. */
@@ -100,9 +101,10 @@ function npmCommand() {
 }
 
 function runNpm(args, env, cwd) {
-  // На Windows — через ComSpec с аргументами по отдельности (тот же рецепт, что в modeGlobal):
-  // shell:true передаёт команду целиком одной строкой, путь с пробелом внутри неё не кавычится,
-  // а cmd ещё и снимает внешние кавычки строки — путь temp-каталога разъезжается по пробелам.
+  // На Windows — через ComSpec с аргументами по отдельности: первый токен (npm.cmd) идёт
+  // БЕЗ кавычек, поэтому правило `/s /c` «снять первую и последнюю кавычки» не срабатывает,
+  // а Node кавычит пути с пробелами сам. shell:true, наоборот, отдаёт команду одной строкой
+  // в одних кавычках — cmd их снимает, и путь temp-каталога разъезжается по пробелам.
   // На Unix — как было.
   const run = isWindows
     ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', npmCommand(), ...args], { encoding: 'utf8', env, cwd })
@@ -148,6 +150,41 @@ function checkHelpText(stdout) {
   if (missing.length > 0) fail(`в выводе --help нет «${missing.join('», «')}»`);
 }
 
+/**
+ * Командная строка для запуска установленного бина на Windows.
+ *
+ * Установка tarball создаёт `prefix/aih.cmd`, а Node 22 (после security-фикса
+ * `.bat`/`.cmd`) не исполняет его без шелла → ENOENT. Запускаем через ComSpec.
+ *
+ * `cmd /d /s /c` снимает ПЕРВУЮ и ПОСЛЕДНЮЮ кавычки строки всегда (исключение
+ * «кавычки вокруг имени исполняемого файла сохраняются» со `/s` не действует),
+ * поэтому путь бина оборачивается ДВОЙНОЙ парой: внешнюю снимает cmd, внутренняя
+ * держит путь одним токеном. Без этого путь с пробелом — а temp-каталог
+ * пользователя Windows вполне может его содержать — разъезжается по пробелам.
+ * Обычное экранирование Node здесь не годится: оно
+ * экранирует вложенные кавычки обратной косой, которой cmd не понимает,
+ * поэтому флаг `windowsVerbatimArguments` выключает его и строку собираем сами.
+ *
+ * Экспорт — ради теста формы команды: на Linux ветку cmd исполнить нечем.
+ */
+export function windowsBinSpawn(command, args) {
+  const inner = args
+    .map((arg) => (/[\s"&|<>^()%!]/.test(arg) ? `"${arg.replaceAll('"', '""')}"` : arg))
+    .join(' ');
+  return {
+    command: process.env.ComSpec || 'cmd.exe',
+    args: ['/d', '/s', '/c', `""${command}"${inner ? ` ${inner}` : ''}"`],
+    options: { windowsVerbatimArguments: true },
+  };
+}
+
+/** Запуск бина: Windows — через ComSpec (см. windowsBinSpawn), Unix — напрямую. */
+function runBin(bin, args, env, cwd) {
+  if (!isWindows) return spawnSync(bin, args, { encoding: 'utf8', env, cwd });
+  const spec = windowsBinSpawn(bin, args);
+  return spawnSync(spec.command, spec.args, { ...spec.options, encoding: 'utf8', env, cwd });
+}
+
 function modeGlobal(tarball) {
   const { sandbox, env, prefix } = makeSandbox();
   if (!existsSync(tarball)) fail(`tarball не найден: ${tarball}`);
@@ -155,13 +192,7 @@ function modeGlobal(tarball) {
   if (install.status !== 0) fail(`глобальная установка tarball: ${install.stderr || install.stdout}`);
   const bin = findInstalledBin(prefix);
   if (bin === undefined) fail(`bin «aih» не создан установкой tarball (prefix ${prefix})`);
-  // На Windows установленный bin — aih.cmd: Node 22 (после security-фикса .bat/.cmd)
-  // не исполняет .cmd/.bat без шелла → ENOENT. Запускаем через ComSpec с аргументами:
-  // сам путь бина — из нашего temp-каталога (внешних данных нет), Node сам экранирует
-  // аргументы с пробелами, отдельного шелла для подстановки нет. На Unix — как было.
-  const help = isWindows
-    ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', bin, '--help'], { encoding: 'utf8', env, cwd: sandbox })
-    : spawnSync(bin, ['--help'], { encoding: 'utf8', env, cwd: sandbox });
+  const help = runBin(bin, ['--help'], env, sandbox);
   if (help.error) fail(`запуск bin: ${help.error.message}`);
   if (help.status !== 0) fail(`aih --help вернул код ${help.status}: ${help.stderr}`);
   checkHelpText(help.stdout);
@@ -177,7 +208,12 @@ function modeNpx(tarball) {
   console.log(`smoke npx=ok sandbox=${sandbox}`);
 }
 
-const { mode, arg } = readArgs(process.argv.slice(2));
-if (mode === 'pack') modePack(arg);
-else if (mode === 'global') modeGlobal(arg);
-else modeNpx(arg);
+// Запуск только при прямом вызове: модуль импортируется тестом формы Windows-команды.
+const isEntryPoint =
+  process.argv[1] !== undefined && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+if (isEntryPoint) {
+  const { mode, arg } = readArgs(process.argv.slice(2));
+  if (mode === 'pack') modePack(arg);
+  else if (mode === 'global') modeGlobal(arg);
+  else modeNpx(arg);
+}

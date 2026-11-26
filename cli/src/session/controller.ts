@@ -839,6 +839,8 @@ export class ChatSessionController implements LiveSession {
   private async readHistoryNow(session: SessionDto, sessionId: string, epoch: number): Promise<void> {
     this.buffering = true;
     this.buffer = [];
+    // Буфер очищен: прежний признак «в буфере начался новый ход» к нему уже не относится.
+    this.bufferNewTurn = false;
     try {
       const history = await this.readHistory(session);
       if (!this.isLiveResync(sessionId, epoch)) return;

@@ -1,0 +1,1435 @@
+// Каркас S1: границы argv и санитизации вывода.
+// S2: единый реестр команд и его контракты — точные пути и тела REST, выбор контекста и
+// его гонка, неизвестный исход создания, пустые списки и серверные отказы, поведение
+// подсказки (префикс, Tab, Enter, Esc) и то, что вывод не исполняет ANSI/OSC.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import type { Writable } from 'node:stream';
+
+import { ArgumentError, DEFAULT_SERVER_URL, normalizeServerUrl, parseArgs } from '../src/args.ts';
+import { ApiClient, type FetchImpl } from '../src/api/client.ts';
+import { isStoredMessageArray } from '../src/protocol/storedMessages.ts';
+import {
+  type CommandContext, type CommandRegistry, completionInput, createCommandRegistry, ContextStore,
+  filterByPrefix, formatCommandLines, helpLines, reportCommandError,
+} from '../src/terminal/commands.ts';
+import { lineIntent, releaseRawMode, ReplTerminal, startRepl } from '../src/terminal/repl.ts';
+import { sanitizeForTerminal, TerminalRenderer } from '../src/terminal/renderer.ts';
+import { ChatSessionController, type LiveSession } from '../src/session/controller.ts';
+import { FakeHub } from './helpers/fake-hub.ts';
+
+test('args: --help/-h/help и версия', () => {
+  assert.deepEqual(parseArgs(['--help']), { kind: 'help' });
+  assert.deepEqual(parseArgs(['-h']), { kind: 'help' });
+  assert.deepEqual(parseArgs(['help']), { kind: 'help' });
+  assert.deepEqual(parseArgs(['--version']), { kind: 'version' });
+});
+
+test('args: пустые argv — обычный запуск, login/logout — свои команды', () => {
+  assert.deepEqual(parseArgs([]), { kind: 'run', serverUrl: null, projectId: null, chatId: null, personaId: null });
+  assert.deepEqual(parseArgs(['login']), { kind: 'login', serverUrl: null });
+  assert.deepEqual(parseArgs(['logout']), { kind: 'logout' });
+});
+
+test('args: --server нормализуется, чужой протокол и висящий флаг — ArgumentError', () => {
+  assert.deepEqual(parseArgs(['login', '--server', 'https://home.test/']), { kind: 'login', serverUrl: 'https://home.test' });
+  assert.equal(normalizeServerUrl('http://a.test///'), 'http://a.test');
+  assert.throws(() => normalizeServerUrl('ftp://a.test'), ArgumentError);
+  assert.throws(() => normalizeServerUrl('не url'), ArgumentError);
+  assert.throws(() => parseArgs(['login', '--server']), ArgumentError);
+  assert.throws(() => parseArgs(['logout', '--server', 'http://a.test']), ArgumentError);
+  assert.throws(() => parseArgs(['чаты']), ArgumentError);
+});
+
+test('args: ключ профиля канонический — один адрес через origin', () => {
+  // Регистр хоста, путь, userinfo и порт по умолчанию не делают из одного адреса второй профиль.
+  assert.equal(normalizeServerUrl('http://LocalHost:5000'), 'http://localhost:5000');
+  assert.equal(normalizeServerUrl('http://a.test/proxy/'), 'http://a.test');
+  assert.equal(normalizeServerUrl('http://user:pass@a.test:80/'), 'http://a.test');
+  assert.equal(normalizeServerUrl('https://Home.Test:443'), 'https://home.test');
+  // Канонизация идемпотентна: повторный прогон по каноническому ключу его не меняет.
+  assert.equal(normalizeServerUrl(normalizeServerUrl('http://a.test///')), 'http://a.test');
+  // Тот же адрес, записанный по-разному, — один ключ: флаг и сохранённый профиль совпадают.
+  assert.equal(normalizeServerUrl('http://LOCALHOST:5000/app/'), DEFAULT_SERVER_URL);
+  assert.deepEqual(parseArgs(['run', '--server', 'http://LOCALHOST:5000/app/']), {
+    kind: 'run', serverUrl: DEFAULT_SERVER_URL, projectId: null, chatId: null, personaId: null,
+  });
+});
+
+test('args: пароль и JWT не имеют места в argv — ни флага, ни поля для них', () => {
+  // Скрытый prompt и тело POST живут в auth.ts; args.ts знает только команды и --server.
+  assert.throws(() => parseArgs(['login', '--password', 'секрет']), ArgumentError);
+  assert.throws(() => parseArgs(['login', '--token', 'jwt']), ArgumentError);
+  assert.throws(() => parseArgs(['run', '-p', 'секрет']), ArgumentError);
+  assert.equal(DEFAULT_SERVER_URL, 'http://localhost:5000');
+});
+
+test('args: флаги выбора контекста берут id, не текст и не настройки', () => {
+  assert.deepEqual(parseArgs(['--project', 'p1', '--chat', 'c1', '--persona', 'per1']), {
+    kind: 'run', serverUrl: null, projectId: 'p1', chatId: 'c1', personaId: 'per1',
+  });
+  assert.deepEqual(parseArgs(['run', '--server', 'http://a.test', '--chat', 'c1']), {
+    kind: 'run', serverUrl: 'http://a.test', projectId: null, chatId: 'c1', personaId: null,
+  });
+  // Флаг без значения и неизвестный флаг — тот же отказ, что в S1.
+  assert.throws(() => parseArgs(['--project']), ArgumentError);
+  assert.throws(() => parseArgs(['--chat', '']), ArgumentError);
+  assert.throws(() => parseArgs(['--model', 'opus']), ArgumentError);
+  assert.throws(() => parseArgs(['--private']), ArgumentError);
+});
+
+test('renderer: ANSI/OSC/DCS вырезаются, текст и перевод строк остаются', () => {
+  assert.equal(sanitizeForTerminal('\x1b[31mкрасный\x1b[0m текст'), 'красный текст');
+  assert.equal(sanitizeForTerminal('\x1b]0;заголовок\x07метка'), 'метка');
+  assert.equal(sanitizeForTerminal('\x1b]52;c;YQ==\x1b\\буфер'), 'буфер');
+  assert.equal(sanitizeForTerminal('\x1bP1;данные\x1b\\остаток'), 'остаток');
+  assert.equal(sanitizeForTerminal('строка\nвторая\tтаб'), 'строка\nвторая\tтаб');
+  assert.equal(sanitizeForTerminal('x\x00y\x0bz\x1f\x7fw'), 'xyzw');
+  // Одиночный ESC без последовательности не остаётся в выводе.
+  assert.equal(sanitizeForTerminal('a\x1bb'), 'ab');
+});
+
+// --- фикстуры и помощники S2 ---
+
+const PROJECTS = [
+  { id: 'p1', name: 'AI Home', sessionCount: 2 },
+  { id: 'p2', name: 'Домашняя инфраструктура', sessionCount: 0 },
+];
+const PROJECT_SESSIONS = [{ id: 's1', name: 'Макет терминала', projectId: 'p1', status: 'active', updatedAt: '2026-11-25T10:00:00Z' }];
+const PERSONAL_CHATS = [{ id: 'c1', name: 'Планы на неделю', projectId: null, status: 'active', updatedAt: '2026-11-25T09:00:00Z' }];
+const PERSONAS = [{ id: 'per1', name: 'Софья', handle: 'sofya', projectId: 'p1' }, { id: 'per2', name: 'Алиса', handle: 'alisa' }];
+
+/** Тело POST создания: mode и имя; ничего про приватность, resume, модель и режим в нём нет. */
+const FORBIDDEN_CREATE_KEYS = ['private', 'resumeSessionId', 'model', 'agentName', 'effort'];
+
+type Call = { method: string; url: string; body: Record<string, unknown> | undefined };
+type Rule = { match: RegExp; method?: string; status?: number; body?: unknown };
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } });
+}
+
+function makeFetch(rules: Rule[]): { fetch: FetchImpl; calls: Call[] } {
+  const calls: Call[] = [];
+  const impl: FetchImpl = async (input, init) => {
+    const url = String(input);
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+    calls.push({ method, url, body });
+    const rule = rules.find((r) => r.match.test(url) && (r.method === undefined || r.method === method));
+    return jsonResponse(rule?.body ?? [], rule?.status ?? 200);
+  };
+  return { fetch: impl, calls };
+}
+
+function makeRenderer(): { renderer: TerminalRenderer; out: () => string; errs: () => string } {
+  const outLines: string[] = [];
+  const errLines: string[] = [];
+  const to = { write: (chunk: string) => { outLines.push(String(chunk)); } } as unknown as Writable;
+  const te = { write: (chunk: string) => { errLines.push(String(chunk)); } } as unknown as Writable;
+  const renderer = new TerminalRenderer(to, te);
+  return { renderer, out: () => outLines.join(''), errs: () => errLines.join('') };
+}
+
+function makeCtx(fetchImpl: FetchImpl): { c: CommandContext; ctx: ContextStore; out: () => string; errs: () => string } {
+  const { renderer, out, errs } = makeRenderer();
+  const ctx = new ContextStore();
+  const c: CommandContext = { api: new ApiClient('http://srv.test', fetchImpl), token: 'Т', ctx, renderer };
+  return { c, ctx, out, errs };
+}
+
+function runner(registry: CommandRegistry, c: CommandContext) {
+  return async (name: string, args: string[] = []): Promise<void> => {
+    const spec = registry.find((item) => item.name === name);
+    if (spec === undefined) throw new Error(`в реестре нет команды ${name}`);
+    await spec.run(c, args);
+  };
+}
+
+/** Тот же путь отказа, что в index.ts: rejection ловит вызывающий и печатает renderer. */
+function quietRunner(registry: CommandRegistry, c: CommandContext) {
+  const run = runner(registry, c);
+  return async (name: string, args: string[] = []): Promise<void> => {
+    try {
+      await run(name, args);
+    } catch (err) {
+      reportCommandError(c.renderer, err);
+    }
+  };
+}
+
+/** Дать событиям ввода и цепочкам промисов завершиться до следующей проверки. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => { setImmediate(resolve); });
+}
+
+/**
+ * Дождаться клавишного события на вводе терминала — а не паузы: одиночный Esc
+ * распознаётся только по истечении escapeCodeTimeout (repl.ts), и «подождать 60 мс»
+ * держит тест на скорости машины, а не на самом событии. Не дождёмся за потолок —
+ * false: тест краснеет сам, а не висит.
+ */
+function waitKey(input: PassThrough, name: string, timeoutMs = 2_000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const finish = (ok: boolean): void => {
+      clearTimeout(timer);
+      input.removeListener('keypress', onKey);
+      resolve(ok);
+    };
+    const onKey = (_str: string | undefined, key: { name?: string }): void => {
+      if ((key?.name ?? '') === name) finish(true);
+    };
+    const timer = setTimeout(() => { finish(false); }, timeoutMs);
+    input.on('keypress', onKey);
+  });
+}
+
+/**
+ * Прогнать REPL на переданных строках: одна строка = один клавишный жест.
+ * \x1e в начале — набрать текст без выполнения, \r — Enter по текущему буферу,
+ * \t — Tab, \x1b — Esc, \x1b[A/B — выбор в списке.
+ * done() закрывает ввод (EOF) и возвращает код выхода; send() добавляет жёст позже —
+ * так один прогон проверяет и состояние после каждого шага.
+ */
+function openRepl(
+  c: CommandContext,
+  registry: CommandRegistry,
+  session?: LiveSession,
+  interruptExitTimeoutMs?: number,
+): { send: (line: string) => void; done: () => Promise<number> } {
+  const input = new PassThrough();
+  const result = startRepl(c.renderer, {
+    registry,
+    session,
+    interruptExitTimeoutMs,
+    onCommand: async (name, args) => {
+      const spec = registry.find((item) => item.name === `/${name}`);
+      if (spec === undefined) {
+        c.renderer.error(`Неизвестная команда: /${name}`);
+        return null;
+      }
+      try {
+        await spec.run(c, args);
+      } catch (err) {
+        reportCommandError(c.renderer, err);
+      }
+      return null;
+    },
+    input,
+  });
+  return {
+    send: (line: string) => { input.write(`${line}\n`); },
+    done: async () => { input.end(); return await result; },
+  };
+}
+
+async function driveRepl(lines: string[], c: CommandContext, registry: CommandRegistry): Promise<number> {
+  const repl = openRepl(c, registry);
+  for (const line of lines) repl.send(line);
+  return await repl.done();
+}
+
+test('реестр: в нём есть каждая команда S2; /help и подсказка печатают одни описания', () => {
+  const registry = createCommandRegistry();
+  const names = registry.map((spec) => spec.name);
+  for (const name of ['/projects', '/use', '/chats', '/open', '/new', '/personas', '/talk', '/history', '/help', '/quit']) {
+    assert.ok(names.includes(name), `в реестре нет ${name}`);
+  }
+  const help = helpLines(registry);
+  const popup = formatCommandLines(registry, registry);
+  for (const spec of registry) {
+    // Одна и та же запись реестра в обоих списках: расхождения описаний быть не может.
+    assert.ok(help.some((line) => line.includes(`${spec.usage} `) && line.includes(spec.description)), `/help не печатает ${spec.name}`);
+    assert.ok(popup.some((line) => line.includes(`${spec.usage} `) && line.includes(spec.description)), `подсказка не печатает ${spec.name}`);
+  }
+});
+
+test('реестр: префикс оставляет только совпадения; дописывание даёт пробел только с аргументом', () => {
+  const registry = createCommandRegistry();
+  assert.deepEqual(filterByPrefix(registry, '/p').map((spec) => spec.name), ['/projects', '/personas']);
+  assert.deepEqual(filterByPrefix(registry, '/pr').map((spec) => spec.name), ['/projects']);
+  assert.equal(filterByPrefix(registry, '/zz').length, 0);
+  // С аргументом — дописывание с пробелом (сразу продолжается ввод), без аргумента — без него.
+  assert.equal(completionInput('/o', filterByPrefix(registry, '/o')[0]!), '/open ');
+  assert.equal(completionInput('/qu', filterByPrefix(registry, '/qu')[0]!), '/quit');
+});
+
+test('S2 /c1: каталоги проектного пути — точные пути и тела создания', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: PROJECT_SESSIONS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'POST', body: { id: 'n1', name: 'Мой чат', projectId: 'p1', status: 'starting' } },
+    { match: /\/api\/projects\/p1\/sessions\/n1\/history$/, method: 'GET', body: [] },
+    { match: /\/api\/personas\?scope=context/, method: 'GET', body: PERSONAS },
+    { match: /\/api\/personas\/per1\/chats$/, method: 'POST', body: { id: 'n2', name: 'Чат с Софьей', projectId: 'p1', status: 'starting' } },
+    { match: /\/api\/projects\/p1\/sessions\/n2\/history$/, method: 'GET', body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const run = runner(registry, c);
+
+  await run('/projects');
+  assert.equal(calls[0]!.method, 'GET');
+  assert.equal(calls[0]!.url, 'http://srv.test/api/projects');
+  assert.match(out(), /1 {2}AI Home/);
+
+  await run('/use', ['1']);
+  assert.equal(calls[1]!.url, 'http://srv.test/api/projects');
+  assert.match(out(), /Проект выбран: AI Home/);
+
+  await run('/chats');
+  assert.equal(calls[2]!.method, 'GET');
+  assert.equal(calls[2]!.url, 'http://srv.test/api/projects/p1/sessions');
+
+  await run('/new', ['Мой чат']);
+  assert.equal(calls[3]!.method, 'POST');
+  assert.equal(calls[3]!.url, 'http://srv.test/api/projects/p1/sessions');
+  assert.deepEqual(calls[3]!.body, { mode: 'acceptEdits', name: 'Мой чат' });
+  for (const key of FORBIDDEN_CREATE_KEYS) assert.ok(!(key in (calls[3]!.body as object)), `в теле POST есть ${key}`);
+  // Открытый чат читается своей history-ручкой: проектный — через проект.
+  assert.equal(calls[4]!.url, 'http://srv.test/api/projects/p1/sessions/n1/history');
+
+  await run('/personas');
+  assert.equal(calls[5]!.url, 'http://srv.test/api/personas?scope=context&projectId=p1');
+
+  // Номер персоны резолвится по её списку: сначала GET персон текущего контекста,
+  // затем ровно один POST создания.
+  await run('/talk', ['1']);
+  assert.equal(calls[6]!.url, 'http://srv.test/api/personas?scope=context&projectId=p1');
+  assert.equal(calls[7]!.method, 'POST');
+  assert.equal(calls[7]!.url, 'http://srv.test/api/personas/per1/chats');
+  const talkBody = calls[7]!.body as Record<string, unknown>;
+  assert.equal(talkBody.mode, 'acceptEdits');
+  assert.equal(talkBody.projectId, 'p1');
+  for (const key of FORBIDDEN_CREATE_KEYS) assert.ok(!(key in talkBody), `в теле POST есть ${key}`);
+  assert.equal(calls[8]!.url, 'http://srv.test/api/projects/p1/sessions/n2/history');
+});
+
+test('S2 /c1: личный путь — /api/chats без проектной приставки', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/chats$/, method: 'GET', body: PERSONAL_CHATS },
+    { match: /\/api\/chats$/, method: 'POST', body: { id: 'n3', name: 'Личный чат', projectId: null, status: 'starting' } },
+    { match: /\/api\/chats\/n3\/history$/, method: 'GET', body: [] },
+    { match: /\/api\/personas\?scope=context$/, method: 'GET', body: [PERSONAS[1]] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const run = runner(registry, c);
+
+  await run('/use', ['0']);
+  assert.match(out(), /Контекст выбран: Личное/);
+  assert.equal(c.ctx.current.projectId, null);
+
+  await run('/chats');
+  assert.equal(calls[0]!.method, 'GET');
+  assert.equal(calls[0]!.url, 'http://srv.test/api/chats');
+
+  await run('/new');
+  assert.equal(calls[1]!.method, 'POST');
+  assert.equal(calls[1]!.url, 'http://srv.test/api/chats');
+  assert.deepEqual(calls[1]!.body, { mode: 'acceptEdits' });
+  assert.equal(calls[2]!.url, 'http://srv.test/api/chats/n3/history');
+
+  // Без проекта scope=context идёт без projectId: арендатор — сам вызывающий.
+  await run('/personas');
+  assert.equal(calls[3]!.url, 'http://srv.test/api/personas?scope=context');
+});
+
+test('S2 /c2: --chat резолвит чат и выбирает history-ручку по его projectId', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/chats\/s1$/, method: 'GET', body: { id: 's1', name: 'Макет терминала', projectId: 'p1', status: 'active' } },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, method: 'GET', body: [{ kind: 'text', text: 'готово' }] },
+    { match: /\/api\/chats\/c1$/, method: 'GET', body: { id: 'c1', name: 'Планы на неделю', projectId: null, status: 'active' } },
+    { match: /\/api\/chats\/c1\/history$/, method: 'GET', body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c } = makeCtx(fetch);
+  const run = runner(registry, c);
+
+  await run('/open', ['s1']);
+  assert.equal(calls[0]!.url, 'http://srv.test/api/chats/s1');
+  assert.equal(calls[1]!.url, 'http://srv.test/api/projects/p1/sessions/s1/history');
+
+  await run('/open', ['c1']);
+  assert.equal(calls[2]!.url, 'http://srv.test/api/chats/c1');
+  assert.equal(calls[3]!.url, 'http://srv.test/api/chats/c1/history');
+});
+
+test('S2 /c2: чужой или удалённый id — серверный отказ и 0 дополнительных вызовов', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/chats\/zz$/, method: 'GET', status: 404, body: { error: 'Чат не найден' } },
+    { match: /\/api\/personas\/per9\/chats$/, method: 'POST', status: 403, body: { error: 'Недостаточно прав для хода в этом проекте' } },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, errs } = makeCtx(fetch);
+  const run = quietRunner(registry, c);
+
+  await run('/open', ['zz']);
+  assert.match(errs(), /Чат не найден/);
+  await run('/talk', ['per9']);
+  assert.match(errs(), /Недостаточно прав/);
+
+  // Ни одного лишнего вызова после отказа: локального обхода прав нет.
+  assert.equal(calls.length, 2);
+});
+
+test('S2 /c3: поздний успешный /open A не возвращает A поверх B', async () => {
+  const gates = new Map<string, () => void>();
+  const impl: FetchImpl = async (input) => {
+    const url = String(input);
+    const id = /(?:chats|sessions)\/([^/?]+)/.exec(url)?.[1] ?? '';
+    if (url.endsWith('/history')) {
+      if (id === 'A') await new Promise<void>((resolve) => { gates.set(id, resolve); });
+      return jsonResponse([{ kind: 'text', text: `лента ${id}` }]);
+    }
+    return jsonResponse({ id, name: `Чат ${id}`, projectId: 'p1', status: 'active' });
+  };
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(impl);
+  const run = runner(registry, c);
+
+  const openA = run('/open', ['A']);
+  const openB = run('/open', ['B']);
+  await openB;
+  assert.equal(c.ctx.current.chat?.id, 'B');
+  assert.ok(!out().includes('Чат A'), 'A напечатан как текущий');
+
+  gates.get('A')?.();
+  await openA;
+  assert.equal(c.ctx.current.chat?.id, 'B');
+  assert.ok(!out().includes('Чат A'), 'поздний A изменил выбранный чат');
+});
+
+test('S2 /c3: ошибка older запроса не затирает новый выбор', async () => {
+  const gates = new Map<string, () => void>();
+  const impl: FetchImpl = async (input) => {
+    const url = String(input);
+    const id = /(?:chats|sessions)\/([^/?]+)/.exec(url)?.[1] ?? '';
+    if (url.endsWith('/history')) {
+      if (id === 'A') await new Promise<void>((resolve) => { gates.set(id, resolve); });
+      if (id === 'A') return jsonResponse({ error: 'Чат не найден' }, 404);
+      return jsonResponse([]);
+    }
+    return jsonResponse({ id, name: `Чат ${id}`, projectId: 'p1', status: 'active' });
+  };
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(impl);
+  const run = runner(registry, c);
+
+  const openA = run('/open', ['A']);
+  await run('/open', ['B']);
+  gates.get('A')?.();
+  await openA.catch(() => undefined); // rejection печатает вызывающий (index.ts), не сам выбор
+
+  assert.equal(c.ctx.current.chat?.id, 'B');
+  assert.ok(!out().includes('Чат A'));
+});
+
+test('S2 /c4: неизвестный исход POST — ровно одна попытка и «исход неизвестен»', async () => {
+  let posts = 0;
+  const impl: FetchImpl = async (input, init) => {
+    if ((init?.method ?? 'GET') === 'POST') {
+      posts += 1;
+      if (posts === 1) throw new TypeError('fetch failed'); // обрыв до ответа: исхода нет
+      return jsonResponse({ id: 'x1', projectId: null });
+    }
+    return jsonResponse([]);
+  };
+  const registry = createCommandRegistry();
+  const { c, out, errs } = makeCtx(impl);
+  const run = quietRunner(registry, c);
+
+  await run('/new', ['Мой чат']);
+  assert.equal(posts, 1, 'после неизвестного исхода был автоповтор POST');
+  assert.ok(errs().includes('исход неизвестен'));
+  assert.ok(out().includes('повторит запрос'), 'нет подсказки, что повтор делает только человек');
+  assert.equal(c.ctx.current.chat, null, 'отказанное создание не открыло чат');
+
+  // Вторая попытка — только потому, что человек дал новую команду.
+  await run('/new', ['Второй']);
+  assert.equal(posts, 2);
+});
+
+test('S2 /c4: отказанный POST тоже не повторяется сам', async () => {
+  let posts = 0;
+  const impl: FetchImpl = async (_input, init) => {
+    if ((init?.method ?? 'GET') === 'POST') {
+      posts += 1;
+      return jsonResponse({ error: 'Новый чат создаётся только с персоной' }, 400);
+    }
+    return jsonResponse([]);
+  };
+  const registry = createCommandRegistry();
+  const { c, errs } = makeCtx(impl);
+  await quietRunner(registry, c)('/new', []);
+  assert.equal(posts, 1);
+  assert.ok(errs().includes('только с персоной'));
+});
+
+test('S2 /c5: «/» показывает команды с описаниями реестра; префикс оставляет совпадения', async () => {
+  const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const repl = openRepl(c, registry);
+
+  repl.send('\x1e/');
+  await settle();
+  const all = out();
+  for (const spec of registry) {
+    assert.ok(all.includes(spec.usage), `в подсказке нет ${spec.usage}`);
+    assert.ok(all.includes(spec.description), `в подсказке нет описания ${spec.name}`);
+  }
+
+  // Дальнейший префикс оставляет только совпадения.
+  repl.send('\x1e/pr');
+  await settle();
+  const after = out().slice(all.length);
+  assert.ok(after.includes('/projects'));
+  assert.ok(!after.includes('/personas'), 'список не отфильтрован по префиксу');
+
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.length, 0, 'навигация по подсказке сделала сетевой вызов');
+});
+
+test('S2 /c5: Tab дописывает выбранную команду, Enter выполняет её ровно один раз', async () => {
+  const { fetch, calls } = makeFetch([{ match: /\/api\/projects$/, body: PROJECTS }]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const repl = openRepl(c, registry);
+  repl.send('\x1e/p');
+  repl.send('\x1e/pr');
+  await settle();
+  repl.send('\t');
+  await settle();
+  assert.ok(!out().includes('Проекты:'), 'Tab выполнил команду');
+  repl.send('\r');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call.url === 'http://srv.test/api/projects').length, 1, 'Enter выполнил не один раз');
+  assert.ok(out().includes('Проекты:'));
+  assert.ok(!out().includes('Неизвестная команда'));
+});
+
+test('S2 /c5: Esc скрывает список и ничего не выполняет; повторный Enter — обычная ошибка', async () => {
+  const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
+  const registry = createCommandRegistry();
+  const { c, out, errs } = makeCtx(fetch);
+  const repl = openRepl(c, registry);
+  repl.send('\x1e/p');
+  await settle();
+  repl.send('\x1b');
+  await settle();
+  assert.ok(!out().includes('Проекты:'), 'Esc выполнил команду');
+  // Исходный текст остался: неизвестный префикс получает обычную ошибку, 0 сетевых вызовов.
+  repl.send('\r');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.length, 0, 'после Esc был сетевой вызов');
+  assert.ok(errs().includes('Неизвестная команда'));
+});
+
+test('S2 /c5: вывод названий и истории не содержит управляющих последовательностей', async () => {
+  const { fetch } = makeFetch([
+    { match: /\/api\/projects$/, body: [{ id: 'p1', name: 'AI\x1b[31m Home\x1b]0;хедер\x07', sessionCount: 1 }] },
+    { match: /\/api\/projects\/p1\/sessions$/, body: [{ id: 's1', name: 'Чат\x1b[1m\x1b]52;c;YQ==\x1b\\', projectId: 'p1', status: 'active' }] },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, body: [{ kind: 'text', text: 'ответ\x1b[32m\x00' }] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const code = await driveRepl(['/projects', '/use 1', '/chats', '/open 1', '/history'], c, registry);
+  assert.equal(code, 0);
+  const text = out();
+  // Управляющие байты ищутся кодом, а не литералом в regex: тест по определению
+  // работает ими, и держать их в шаблоне — тот же шум, что в правиле no-control-regex.
+  const hasControl = [...text].some((ch) => {
+    const code = ch.charCodeAt(0);
+    return (code < 0x20 && ch !== '\n' && ch !== '\t') || code === 0x7f;
+  });
+  assert.ok(!hasControl, 'в выводе остались ESC/OSC/control-байты');
+  assert.ok(text.includes('AI Home'));
+  assert.ok(text.includes('ответ'));
+});
+
+test('S2: пустые списки, пустая история и серверный отказ не ломают REPL', async () => {
+  const { fetch } = makeFetch([
+    { match: /\/api\/projects$/, body: [] },
+    { match: /\/api\/chats$/, method: 'GET', body: [] },
+    { match: /\/api\/chats$/, method: 'POST', body: { id: 'n9', name: 'Первый чат', projectId: null, status: 'starting' } },
+    { match: /\/api\/chats\/n9\/history$/, body: [] },
+    { match: /\/api\/chats\/zz$/, status: 404, body: { error: 'Чат не найден' } },
+    { match: /\/api\/personas\?scope=context$/, body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out, errs } = makeCtx(fetch);
+  const code = await driveRepl(
+    ['/projects', '/use 0', '/history', '/chats', '/open zz', '/new Первый чат', '/history', '/personas', '/help', '/quit'],
+    c, registry,
+  );
+  assert.equal(code, 0);
+  const text = out() + errs();
+  assert.ok(text.includes('Проектов пока нет.'), 'пустой список проектов без empty-state');
+  assert.ok(text.includes('Чатов пока нет.'), 'пустой список чатов без empty-state');
+  assert.ok(text.includes('Персон в этом контексте нет.'), 'пустой список персон без empty-state');
+  assert.ok(text.includes('Сначала откройте чат'), '/history до открытия чата');
+  assert.ok(text.includes('История пуста'), 'пустая история нового чата');
+  assert.ok(text.includes('Чат не найден'), 'серверный 404 не напечатан');
+  assert.ok(text.includes('Команды:'), 'REPL не продолжился после отказов');
+});
+
+test('S2: неизвестная slash-команда — 0 сетевых вызовов', async () => {
+  const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
+  const registry = createCommandRegistry();
+  const { c, errs } = makeCtx(fetch);
+  const code = await driveRepl(['/zzz', '/quit'], c, registry);
+  assert.equal(code, 0);
+  assert.equal(calls.length, 0);
+  assert.ok(errs().includes('Неизвестная команда'));
+});
+
+test('history: плоский массив — полный снимок, страница — не снимок', () => {
+  assert.equal(isStoredMessageArray([{ kind: 'text', text: 'a' }]), true);
+  assert.equal(isStoredMessageArray([]), true);
+  // Ответ с after/before — объект { messages, ... }: CLI его не запрашивает (§4.4).
+  assert.equal(isStoredMessageArray({ messages: [], hasMore: false, cursor: 3 }), false);
+});
+
+test('history: /history берёт последние N из уже выбранного снимка, неизвестный kind не мешает', async () => {
+  const history = [
+    { kind: 'user_message', text: 'вопрос' },
+    { kind: 'text', text: 'первый ответ' },
+    { kind: 'module_record', module: 'imageeditor' },
+    { kind: 'text', text: 'второй ответ' },
+    { kind: 'result', subtype: 'success' },
+  ];
+  const { fetch } = makeFetch([
+    { match: /\/api\/chats\/c1$/, body: { id: 'c1', name: 'Планы', projectId: null, status: 'active' } },
+    { match: /\/api\/chats\/c1\/history$/, body: history },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const run = runner(registry, c);
+  await run('/open', ['c1']);
+  const opened = out();
+  // При открытии показывается короткий хвост полного снимка, а не весь снимок.
+  assert.ok(opened.includes('последние 4 из 5'));
+  assert.ok(!opened.includes('вопрос'), 'при открытии показан не хвост снимка');
+
+  const before = out().length;
+  await run('/history', ['2']);
+  const shown = out().slice(before);
+  assert.ok(shown.includes('последние 2 из 5'));
+  assert.ok(shown.includes('второй ответ'));
+  assert.ok(shown.includes('итог: success'));
+  assert.ok(!shown.includes('первый ответ'));
+
+  await run('/history', ['99']);
+  assert.ok(out().slice(out().length - 200).includes('1..50'));
+});
+
+test('history: /history подписывает доклад докладом, а реплику человека — репликой (та же логика, что в живой ленте)', async () => {
+  const history = [
+    { kind: 'user_message', text: 'вопрос' },
+    { kind: 'user_message', text: 'доклад', senderChatName: 'Задача: собрать' },
+    { kind: 'user_message', text: 'авто-доклад', auto: true },
+  ];
+  const { fetch } = makeFetch([
+    { match: /\/api\/chats\/c1$/, body: { id: 'c1', name: 'Планы', projectId: null, status: 'active' } },
+    { match: /\/api\/chats\/c1\/history$/, body: history },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const run = runner(registry, c);
+  await run('/open', ['c1']);
+  await run('/history');
+  const shown = out();
+  assert.ok(shown.includes('Вы: вопрос'), 'реплика человека не подписана как реплика');
+  assert.ok(shown.includes('Из «Задача: собрать»: доклад'), 'доклад по имени чата не подписан как доклад');
+  assert.ok(shown.includes('Авто: авто-доклад'), 'авто-доклад не подписан как авто-доклад');
+  assert.ok(!shown.includes('Вы: доклад'), 'доклад печатается как реплика человека');
+  assert.ok(!shown.includes('Вы: авто-доклад'), 'авто-доклад печатается как реплика человека');
+});
+
+// --- S3b: живой REPL — Ctrl+C, /stop, /quit, разрешение и EOF ---
+
+function fakeLiveSession(initialBusy: boolean, interruptGate?: Promise<void>): {
+  live: LiveSession;
+  calls: string[];
+  setBusy: (value: boolean) => void;
+  setPending: (value: boolean) => void;
+  setTurnSeq: (value: number) => void;
+} {
+  const calls: string[] = [];
+  let busy = initialBusy;
+  let pending = false;
+  let turnSeq = initialBusy ? 1 : 0;
+  const live: LiveSession = {
+    async open() { return { history: [] }; },
+    flushBuffered() {},
+    async send(text: string) { calls.push(`send:${text}`); },
+    async interrupt() {
+      calls.push('interrupt');
+      // Задержка ответа сервера: на ней проверяется порядок «дождаться Interrupt → close».
+      if (interruptGate !== undefined) await interruptGate;
+      return true;
+    },
+    isBusy: () => busy,
+    // Номер хода стаб держит отдельно от занятости: тест «цепочка не переживает смену
+    // хода» меняет его вручную, не трогая isBusy.
+    turnSeq: () => turnSeq,
+    hasPendingPermission: () => pending,
+    async answerPermission(line: string) { calls.push(`perm:${line}`); return true; },
+    async denyPendingOnEof() { calls.push('deny-eof'); },
+    async close() { calls.push('close'); },
+  };
+  return {
+    live,
+    calls,
+    setBusy: (value) => { busy = value; },
+    setPending: (value) => { pending = value; },
+    setTurnSeq: (value) => { turnSeq = value; },
+  };
+}
+
+test('S3b c4: Ctrl+C во время хода — один Interrupt, второй Ctrl+C — выход без Interrupt', async () => {
+  const { live, calls } = fakeLiveSession(true);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('\x03');
+  await settle();
+  assert.deepEqual(calls, ['interrupt'], 'первый Ctrl+C должен дать ровно один Interrupt');
+  assert.ok(!calls.includes('close'), 'первый Ctrl+C уже вышел');
+
+  repl.send('\x03');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 1, 'второй Ctrl+C отправил второй Interrupt');
+  assert.ok(calls.includes('close'), 'выход не закрыл живой канал');
+});
+
+test('S3b c4: выход дожидается отправленного Interrupt и только потом закрывает канал', async () => {
+  let releaseInterrupt: () => void = () => {};
+  const interruptGate = new Promise<void>((resolve) => { releaseInterrupt = resolve; });
+  const { live, calls } = fakeLiveSession(true, interruptGate);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('\x03');
+  await settle();
+  assert.deepEqual(calls, ['interrupt'], 'первый Ctrl+C не отправил Interrupt');
+
+  // Второй Ctrl+C — выход, но ответ на Interrupt ещё не пришёл: канал закрывать рано.
+  repl.send('\x03');
+  await settle();
+  await settle();
+  assert.ok(!calls.includes('close'), 'выход закрыл канал, не дождавшись ответа на Interrupt');
+
+  releaseInterrupt();
+  await settle();
+  assert.equal(await repl.done(), 0);
+  assert.deepEqual(calls, ['interrupt', 'close'], 'закрытие канала не после завершения Interrupt');
+});
+
+test('S3b c4: Ctrl+C в покое — очистка и только второй подряд выход', async () => {
+  const { live, calls } = fakeLiveSession(false);
+  const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('\x03');
+  await settle();
+  assert.ok(!calls.includes('interrupt'), 'Idle Ctrl+C отправил Interrupt');
+  assert.ok(!calls.includes('close'), 'первый Idle Ctrl+C уже вышел');
+  assert.ok(out().includes('Ввод очищен'));
+
+  repl.send('\x03');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 0);
+  assert.ok(calls.includes('close'));
+});
+
+test('S3b c4: Ctrl+C в покое не засчитывается ходу, начатому не пользователем', async () => {
+  // Очередь от другого клиента начинает ход, пока пользователь ничего не вводил: строка
+  // сброса не приходит, и прежний общий счётчик давал выход вместо Interrupt.
+  const { live, calls, setBusy } = fakeLiveSession(false);
+  const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('\x03');
+  await settle();
+  assert.ok(out().includes('Ввод очищен'), 'Ctrl+C в покое не снял строку');
+  assert.equal(calls.length, 0, 'Ctrl+C в покое что-то отправил');
+
+  setBusy(true); // ход начал другой клиент — пользователь строки не вводил
+  repl.send('\x03');
+  await settle();
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 1, 'Ctrl+C в чужом ходе не прервал ход');
+  assert.ok(!calls.includes('close'), 'Ctrl+C в чужом ходе вышел вместо прерывания');
+
+  // И только второй Ctrl+C подряд уже в этом ходе — выход, как и в своём ходе.
+  repl.send('\x03');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 1, 'второй Ctrl+C отправил второй Interrupt');
+  assert.ok(calls.includes('close'), 'второй Ctrl+C в ходе не закрыл живой канал');
+});
+
+test('S3b c4: цепочка Ctrl+C не переживает смену хода без нажатий', async () => {
+  // Ход 1 прерван и закончился; ход 2 начал другой клиент — пользователь не нажимал
+  // ничего, кроме того Ctrl+C. Цепочка прежнего хода в новый переходить не должна:
+  // первый Ctrl+C в ходе 2 обязан прервать его, а не выйти.
+  const { live, calls, setBusy, setTurnSeq } = fakeLiveSession(true);
+  const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('\x03'); // ход 1: Interrupt
+  await settle();
+  assert.deepEqual(calls, ['interrupt'], 'первый Ctrl+C не прервал ход 1');
+
+  setBusy(false);
+  setTurnSeq(2); // ход 1 закончился, очередь другого клиента начала ход 2
+  setBusy(true);
+  const before = out().length;
+  repl.send('\x03');
+  await settle();
+  assert.equal(
+    calls.filter((call) => call === 'interrupt').length,
+    2,
+    'Ctrl+C в новом ходе не прервал его — цепочка прежнего хода перешла в новый',
+  );
+  assert.ok(!calls.includes('close'), 'Ctrl+C в новом ходе вышел вместо Interrupt');
+  assert.ok(out().slice(before).includes('прерываю ход'), 'Ctrl+C в новом ходе не показал прерывание');
+
+  repl.send('\x03'); // и только второй подряд уже в ходе 2 — выход
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 2, 'второй Ctrl+C отправил второй Interrupt');
+  assert.ok(calls.includes('close'), 'второй Ctrl+C в ходе не закрыл живой канал');
+});
+
+test('S3b c4: /stop равен первому Ctrl+C, /quit вызывает 0 Interrupt', async () => {
+  const { live, calls } = fakeLiveSession(true);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  c.session = live;
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('/stop');
+  await settle();
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 1, '/stop не прервал ход');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 1, '/quit отправил Interrupt');
+  assert.ok(calls.includes('close'), '/quit не закрыл канал');
+});
+
+test('S3b c4: /quit с аргументом завершает клиент, а не уходит в реестр', async () => {
+  const { live, calls } = fakeLiveSession(false);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  let registryCalls = 0;
+  // Заглушка реестра считает попадания: при выходе по «/quit …» её быть не должно.
+  const registry: CommandRegistry = createCommandRegistry().map((spec) => (
+    spec.name === '/quit' ? { ...spec, run: async () => { registryCalls += 1; } } : spec
+  ));
+  const repl = openRepl(c, registry, live);
+
+  repl.send('/quit сейчас');
+  assert.equal(await repl.done(), 0);
+  assert.equal(registryCalls, 0, '/quit с аргументом ушёл в реестр вместо выхода');
+  assert.ok(calls.includes('close'), '/quit с аргументом не закрыл живой канал');
+});
+
+test('S3b c4: /quit во время выполнения команды не теряется', () => {
+  // Строка выхода, пришедшая поверх выполняющейся команды, не отбрасывается: она
+  // выполнится сразу после текущей. Обычные строки в это время по-прежнему пропускаются.
+  assert.equal(lineIntent('/help', false), 'run');
+  assert.equal(lineIntent('/help', true), 'skip-busy');
+  assert.equal(lineIntent('/quit', false), 'quit');
+  assert.equal(lineIntent('/quit сейчас', false), 'quit');
+  assert.equal(lineIntent('/quit', true), 'quit-after-current');
+  assert.equal(lineIntent('/quit сейчас', true), 'quit-after-current');
+  // /quitfoo — не выход: имя команды другое, его разберёт обычный путь.
+  assert.equal(lineIntent('/quitfoo', true), 'skip-busy');
+});
+
+test('S3b c4: молчащий сервер не держит выход дольше потолка ожидания Interrupt', async () => {
+  // Interrupt ушёл, ответа не будет никогда (обрыв между Interrupt и ответом).
+  const mute = new Promise<void>(() => {});
+  const { live, calls } = fakeLiveSession(true, mute);
+  const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live, 20);
+
+  repl.send('\x03');
+  await settle();
+  repl.send('\x03');
+  const started = Date.now();
+  const result = await Promise.race([
+    repl.done(),
+    new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('выход ждёт ответ на Interrupt без потолка')), 2_000);
+    }),
+  ]);
+  const waited = Date.now() - started;
+
+  assert.equal(result, 0);
+  assert.ok(waited < 2_000, `выход не уложился в потолок: ${waited} мс`);
+  assert.ok(calls.includes('close'), 'выход по потолку не закрыл живой канал');
+  assert.ok(
+    out().includes('не подтвердил прерывание'),
+    'выход по потолку не сообщил, что сервер не подтвердил прерывание',
+  );
+});
+
+test('S3b c4: печать внутри открытого потока возвращает зону ввода', () => {
+  const log: string[] = [];
+  const out = {
+    isTTY: true,
+    write: (chunk: string) => { log.push(String(chunk)); return true; },
+  } as unknown as Writable;
+  const renderer = new TerminalRenderer(out, out);
+  renderer.inputZone = {
+    hide: () => { log.push('<hide>'); },
+    show: () => { log.push('<show>'); },
+  };
+
+  // Обычная строка: зона убирается до записи и возвращается после.
+  renderer.status('Ход · strong · ask');
+  const text = log.join('');
+  assert.ok(text.indexOf('<hide>') < text.indexOf('Ход · strong'), 'статус напечатан поверх строки ввода');
+  assert.ok(text.lastIndexOf('<show>') > text.indexOf('Ход · strong'), 'строка ввода не вернулась после статуса');
+
+  // Поток ответа: зона снимается на весь ответ. Печать внутри потока закрывает его
+  // строку и обязана вернуть зону сама — endStream после этого уже no-op.
+  log.length = 0;
+  renderer.stream('текст ответа');
+  assert.equal(log.filter((chunk) => chunk === '<hide>').length, 1, 'зона не скрылась на потоке ответа');
+  renderer.print('готово');
+  assert.ok(
+    log.lastIndexOf('<show>') > log.indexOf('готово'),
+    'печать внутри открытого потока оставила зону ввода скрытой',
+  );
+  renderer.endStream();
+  assert.equal(log.filter((chunk) => chunk === '<show>').length, 1, 'зона возвращалась повторно');
+});
+
+test('renderer: статус при открытом потоке встаёт отдельной строкой', () => {
+  const log: string[] = [];
+  const zoneLog: string[] = [];
+  const out = {
+    isTTY: false,
+    write: (chunk: string) => { log.push(String(chunk)); return true; },
+  } as unknown as Writable;
+  const renderer = new TerminalRenderer(out, out);
+  renderer.inputZone = {
+    hide: () => { zoneLog.push('hide'); },
+    show: () => { zoneLog.push('show'); },
+  };
+
+  renderer.stream('Стрим: первая часть ответа.');
+  renderer.stream(' Вторая часть.');
+  renderer.status('Готов к вводу.');
+
+  // Статус не прилипает к строке ответа: перед ним перевод строки.
+  const expected = 'Стрим: первая часть ответа. Вторая часть.\nГотов к вводу.\n';
+  assert.equal(log.join(''), expected, 'статус склеился с последней строкой потокового ответа');
+  // Поток закрыт самим статусом: endStream после него уже no-op, лишней пустой строки нет.
+  renderer.endStream();
+  assert.equal(log.join(''), expected, 'endStream после статуса добавил лишнюю строку');
+  // Зона ввода вернулась: статус закрыл поток и показал её сам.
+  assert.deepEqual(zoneLog, ['hide', 'show'], 'зона ввода не вернулась после статуса в потоке');
+});
+
+test('S3b t4: внешняя печать при открытой зоне ввода не перемешивает её', async () => {
+  const { terminal, input, out, renderer } = rawTerminal(createCommandRegistry());
+  const pending = terminal.line('› ');
+  input.write('abc');
+  await settle();
+
+  renderer.print('ответ сервера');
+  await settle();
+  const text = out();
+  // Строка ответа отделена переводом строки и не прилипла к строке ввода.
+  assert.ok(text.includes('ответ сервера\n'), 'внешняя строка не отделена переводом строки');
+  assert.ok(!/ответ сервера› /.test(text), 'внешняя печать склеена со строкой ввода');
+  // Зона вернулась после внешней строки — с прежним набранным текстом.
+  assert.ok(
+    text.lastIndexOf('› abc') > text.indexOf('ответ сервера'),
+    'зона ввода не вернулась после внешней строки',
+  );
+
+  terminal.close();
+  await pending;
+});
+
+test('S3b t1: набор во время потока ответа не рисует зону поверх ответа', async () => {
+  const { terminal, input, out, renderer } = rawTerminal(createCommandRegistry());
+  const pending = terminal.line('› ');
+  input.write('a');
+  await settle();
+  assert.ok(out().includes('› a'), 'зона ввода не отрисована до потока');
+
+  renderer.stream('ответ сервера');
+  input.write('b');
+  await settle();
+  // До конца потока строка ввода не печатается: иначе «…текст› b» осталось бы в ленте.
+  const during = out().slice(out().indexOf('ответ сервера'));
+  assert.ok(!during.includes('› '), 'во время потока зона ввода легла в строку ответа');
+
+  renderer.endStream();
+  await settle();
+  assert.ok(out().includes('› ab'), 'после потока зона ввода не вернулась с набранным текстом');
+
+  terminal.close();
+  await pending;
+});
+
+test('S3b t8: печать во время потока возвращает строку ввода живому REPL', async () => {
+  const { terminal, input, out, renderer } = rawTerminal(createCommandRegistry());
+  const pending = terminal.line('› ');
+  input.write('y');
+  await settle();
+  assert.ok(out().includes('› y'), 'зона ввода не отрисована до потока');
+
+  // Жизненный сценарий: ответ печатается → сервер просит разрешение → карточка
+  // закрывает поток. После карточки человек обязан видеть, где набирать ответ.
+  renderer.stream('Разрешить ход? [y/N]');
+  input.write('n');
+  await settle();
+  renderer.print('карточка разрешения');
+  await settle();
+  const afterCard = out().slice(out().indexOf('карточка разрешения'));
+  assert.ok(afterCard.includes('› yn'), 'после печати во время потока строки ввода нет');
+
+  // Поток закрыт самой печатью: endStream после неё — no-op и не должен терять зону.
+  renderer.endStream();
+  await settle();
+  assert.ok(out().includes('› yn'), 'endStream потерял возвращённую строку ввода');
+
+  input.write('\r');
+  assert.deepEqual(await pending, { value: 'yn', cancelled: false });
+  terminal.close();
+});
+
+test('S3b t6: Enter во время потока — эхо команды уходит отдельной строкой', async () => {
+  const { terminal, input, out, renderer } = rawTerminal(createCommandRegistry());
+  const pending = terminal.line('› ');
+  // Поток уже открыт: его строка на экране ещё не закрыта.
+  renderer.stream('Стрим: первая часть ответа.');
+  await settle();
+  input.write('/stop');
+  await settle();
+  input.write('\r');
+  assert.deepEqual(await pending, { value: '/stop', cancelled: false });
+
+  const text = out();
+  assert.ok(
+    text.includes('Стрим: первая часть ответа.\n› /stop\n'),
+    `эхо команды приклеилось к строке ответа: ${JSON.stringify(text)}`,
+  );
+
+  terminal.close();
+});
+
+test('S3b t7: после эха во время потока следующий вывод не отделяется пустой строкой', async () => {
+  const { terminal, input, out, renderer } = rawTerminal(createCommandRegistry());
+  const pending = terminal.line('› ');
+  renderer.stream('Стрим: первая часть ответа.');
+  await settle();
+  input.write('/stop');
+  await settle();
+  input.write('\r');
+  assert.deepEqual(await pending, { value: '/stop', cancelled: false });
+
+  // Следующая внешняя строка — как «Отправляю Interrupt…» после /stop. Строка потока
+  // уже закрыта эхом, поэтому renderer не должен добавлять ещё один перевод.
+  renderer.print('Отправляю Interrupt…');
+  await settle();
+
+  const text = out();
+  assert.ok(
+    text.includes('Стрим: первая часть ответа.\n› /stop\nОтправляю Interrupt…\n'),
+    `между эхом и следующим выводом лишняя пустая строка: ${JSON.stringify(text)}`,
+  );
+
+  terminal.close();
+});
+
+test('S3b t5: сбой точки входа снимает raw-режим', () => {
+  const modes: boolean[] = [];
+  const input = {
+    setRawMode: (mode: boolean) => { modes.push(mode); },
+  } as unknown as NodeJS.ReadStream;
+  releaseRawMode(input);
+  assert.deepEqual(modes, [false], 'после сбоя raw-режим остался включённым');
+
+  // Не-TTY: setRawMode нет — выход без исключения.
+  releaseRawMode({} as NodeJS.ReadStream);
+  // Терминал закрылся раньше: ошибка возврата режима не выходит наружу.
+  releaseRawMode({
+    setRawMode: () => { throw new Error('терминал уже закрыт'); },
+  } as unknown as NodeJS.ReadStream);
+});
+
+test('S3b t6: второй Ctrl+C во время команды выходит, не дожидаясь следующей строки', async () => {
+  let releaseHistory: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { releaseHistory = resolve; });
+  let markHistoryStarted: () => void = () => {};
+  const historyStarted = new Promise<boolean>((resolve) => { markHistoryStarted = () => { resolve(true); }; });
+  const impl: FetchImpl = async (request) => {
+    const url = String(request);
+    // История висит: команда /open ещё выполняется, когда приходят два Ctrl+C.
+    if (url.endsWith('/history')) { markHistoryStarted(); await gate; return jsonResponse([]); }
+    return jsonResponse({ id: 'c1', name: 'Чат', projectId: null, status: 'active' });
+  };
+  const { c } = makeCtx(impl);
+  const repl = openTtyRepl(c, createCommandRegistry());
+
+  repl.send('/open c1\r');
+  // Ждём события, а не паузы: команда дошла до history-запроса. Только тогда Ctrl+C
+  // приходят «во время команды»: без этой границы тест зелён и на том, что команды нет.
+  const inFlight = await Promise.race([
+    historyStarted,
+    new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false); }, 1_500); }),
+  ]);
+  assert.equal(inFlight, true, 'команда не дошла до history-запроса: Ctrl+C пришли не «во время команды»');
+
+  repl.send('\x03');
+  await settle();
+  repl.send('\x03'); // второй подряд — выход
+  await settle();
+  // Порядок зафиксирован: оба Ctrl+C приходят, пока команда висит; после releaseHistory()
+  // новых клавиш тест не посылает вовсе. Выход, отложенный до следующей строки,
+  // до вердикта не доходит и краснеет по таймауту race.
+  releaseHistory();
+
+  const result = await Promise.race([
+    repl.done(),
+    new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('выход отложен до следующей строки')), 1_500);
+    }),
+  ]);
+  assert.equal(result, 0, 'второй Ctrl+C не завершил REPL');
+});
+
+test('S3b c3: ожидающее разрешение перехватывает строку — она не уходит ходом', async () => {
+  const { live, calls, setPending } = fakeLiveSession(false);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  setPending(true);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('y');
+  await settle();
+  assert.deepEqual(calls, ['perm:y'], 'строка разрешения ушла в чат как ход');
+});
+
+test('S3b c3: EOF при живом соединении отклоняет ожидающие разрешения', async () => {
+  const { live, calls } = fakeLiveSession(false);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+  assert.equal(await repl.done(), 0);
+  assert.deepEqual(calls, ['deny-eof', 'close'], 'EOF не отклонил разрешения или не закрыл канал');
+});
+
+test('S3b c3: пустой Enter при висящем разрешении отклоняет его, без запроса — no-op', async () => {
+  // Первый прогон: карточка висит, пустая строка — это ответ «отклонить», а не тишина.
+  {
+    const { live, calls, setPending } = fakeLiveSession(false);
+    setPending(true);
+    const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+    const repl = openRepl(c, createCommandRegistry(), live);
+    repl.send('');
+    await settle();
+    assert.deepEqual(calls, ['perm:'], 'пустой Enter не отклонил ожидающее разрешение');
+    assert.equal(await repl.done(), 0);
+  }
+  // Второй прогон: запроса нет — пустая строка не уходит ни ходом, ни ответом.
+  {
+    const { live, calls } = fakeLiveSession(false);
+    const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+    const repl = openRepl(c, createCommandRegistry(), live);
+    repl.send('');
+    await settle();
+    assert.deepEqual(calls, [], 'пустая строка без разрешения что-то отправила');
+    repl.send('/quit');
+    assert.equal(await repl.done(), 0);
+  }
+});
+
+/** Терминал raw-ввода на трубах: те же клавиши, что с настоящего TTY (обработчик один). */
+function rawTerminal(registry: CommandRegistry): {
+  terminal: ReplTerminal;
+  input: PassThrough;
+  out: () => string;
+  renderer: TerminalRenderer;
+} {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let text = '';
+  output.setEncoding('utf8');
+  output.on('data', (chunk: string) => { text += chunk; });
+  const renderer = new TerminalRenderer(output as unknown as Writable, output as unknown as Writable);
+  const terminal = new ReplTerminal(
+    renderer,
+    registry,
+    input as unknown as NodeJS.ReadStream,
+    output as unknown as Writable,
+  );
+  return { terminal, input, out: () => text, renderer };
+}
+
+/**
+ * TTY-форма REPL на трубах: raw-цикл целиком. Потоки передаются явно — тем же путём,
+ * что настоящий терминал, иначе выход из raw-формы нечем проверить.
+ */
+function openTtyRepl(
+  c: CommandContext,
+  registry: CommandRegistry,
+  session?: LiveSession,
+): { send: (keys: string) => void; done: () => Promise<number> } {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  output.resume(); // вывод не читается, но и не должен придерживать цикл
+  const result = startRepl(c.renderer, {
+    registry,
+    session,
+    input,
+    output: output as unknown as Writable,
+    tty: true,
+    onCommand: async (name, args) => {
+      const spec = registry.find((item) => item.name === `/${name}`);
+      if (spec === undefined) {
+        c.renderer.error(`Неизвестная команда: /${name}`);
+        return null;
+      }
+      try {
+        await spec.run(c, args);
+      } catch (err) {
+        reportCommandError(c.renderer, err);
+      }
+      return null;
+    },
+  });
+  return {
+    send: (keys: string) => { input.write(keys); },
+    done: async () => await result,
+  };
+}
+
+test('S3b c2: raw-терминал — Tab дописывает команду и не выполняет её', async () => {
+  const registry = createCommandRegistry();
+  const { terminal, input, out } = rawTerminal(registry);
+  const pending = terminal.line('› ');
+  input.write('/op');
+  await settle();
+  input.write('\t');
+  await settle();
+  assert.ok(out().includes('/open '), 'Tab не дописал команду в строку ввода');
+  let resolved = false;
+  void pending.then(() => { resolved = true; });
+  await settle();
+  assert.equal(resolved, false, 'Tab выполнил команду');
+  input.write('\r');
+  assert.deepEqual(await pending, { value: '/open ', cancelled: false });
+  terminal.close();
+});
+
+test('S3b c2: raw-терминал — Esc скрывает список, Enter отдаёт набранное, стрелки водят выбор', async () => {
+  const registry = createCommandRegistry();
+  {
+    const { terminal, input, out } = rawTerminal(registry);
+    const pending = terminal.line('› ');
+    input.write('/pr');
+    await settle();
+    // Граница «до»: список открыт — его строки в выводе.
+    const shown = out();
+    assert.ok(shown.includes('/projects'), 'при наборе /pr список подсказок не появился');
+    input.write('\x1b');
+    // Ждём события: распознавания одиночного Esc (escapeCodeTimeout, repl.ts), а не паузы в 60 мс.
+    assert.ok(await waitKey(input, 'escape'), 'одиночный Esc не был распознан терминалом');
+    // Скрытие списка — то, что заявлено именем: зона после Esc перечеркнута без строк списка.
+    // Если зону не перечеркать, список остаётся на экране, а Enter всё равно отдаёт
+    // набранное — раньше этот случай проходил незамеченным.
+    const after = out().slice(shown.length);
+    assert.ok(after.includes('› /pr'), 'после Esc строка ввода не вернулась');
+    assert.ok(!after.includes('/projects'), 'Esc не скрыл список подсказок');
+    input.write('\r');
+    // Без Esc список отдал бы выбранную запись реестра — /projects.
+    assert.deepEqual(await pending, { value: '/pr', cancelled: false });
+    terminal.close();
+  }
+  {
+    const { terminal, input } = rawTerminal(registry);
+    const pending = terminal.line('› ');
+    input.write('/');
+    await settle();
+    input.write('\x1b[B'); // стрелка вниз: второй пункт списка
+    await settle();
+    input.write('\r');
+    const result = await pending;
+    assert.equal(result.value, '/use ', 'стрелка вниз не перевела выбор на вторую команду');
+    terminal.close();
+  }
+});
+
+test('S3b c2: raw-терминал — Ctrl+C отдаётся REPL, Ctrl+D и close закрывают ввод', async () => {
+  const registry = createCommandRegistry();
+  const { terminal, input } = rawTerminal(registry);
+  let sigints = 0;
+  terminal.onSigint = () => { sigints += 1; };
+  const pending = terminal.line('› ');
+  input.write('\x03');
+  await settle();
+  assert.equal(sigints, 1, 'Ctrl+C не дошёл до обработчика REPL');
+  // Выход закрывает терминал на любом пути: ожидающий вопрос получает EOF, а не висит.
+  terminal.close();
+  assert.deepEqual(await pending, { value: '', cancelled: true, reason: 'eof' });
+  assert.equal((await terminal.line('› ')).reason, 'eof');
+});
+
+// --- R-COMPOSER-RESTORE: терминал защищает набранный черновик (дефект 0c656e7a) ---
+// Предзаполнение строки (composer_restore) проходит через один шов — renderer.inputZone.prefill:
+// на raw-форме его держит ReplTerminal (repl.ts), на строчной — редактор за startRepl.
+// Тот же приоритет, что на вебе: текст ставится только в ПУСТУЮ строку.
+
+test('R-COMPOSER-RESTORE: raw-терминал — prefill заполняет пустую строку; набранный черновик сохраняется', async () => {
+  const registry = createCommandRegistry();
+  {
+    // Пустой буфер: текст лёг в строку — он виден в строке ввода и уходит по Enter.
+    const { terminal, input, out, renderer } = rawTerminal(registry);
+    const pending = terminal.line('› ');
+    assert.ok(renderer.inputZone?.prefill !== undefined, 'терминал не связал prefill с зоной ввода');
+    assert.equal(renderer.inputZone!.prefill!('реплика в очереди'), true, 'prefill не принял текст в пустую строку');
+    assert.ok(out().includes('› реплика в очереди'), 'предзаполненный текст не виден в строке ввода');
+    input.write('\r');
+    assert.deepEqual(await pending, { value: 'реплика в очереди', cancelled: false }, 'Enter отдал не предзаполненный текст');
+    terminal.close();
+  }
+  {
+    // Занятый буфер: серверный текст не затирает черновик — он остаётся нетронутым.
+    const { terminal, input, out, renderer } = rawTerminal(registry);
+    const pending = terminal.line('› ');
+    input.write('мой черновик');
+    await settle();
+    assert.equal(renderer.inputZone!.prefill!('текст сервера'), false, 'prefill затёр набранный черновик');
+    assert.ok(!out().includes('текст сервера'), 'серверный текст попал в строку с набранным черновиком');
+    input.write('\r');
+    assert.deepEqual(await pending, { value: 'мой черновик', cancelled: false }, 'Enter отдал серверный текст, а не набранный');
+    terminal.close();
+  }
+});
+
+test('R-COMPOSER-RESTORE: строчная форма startRepl — тот же приоритет черновика', async () => {
+  const { live, calls } = fakeLiveSession(false);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const registry = createCommandRegistry();
+  const repl = openRepl(c, registry, live);
+  await settle(); // startRepl дошёл до строчного цикла: он связал зону ввода с редактором
+  const zone = c.renderer.inputZone;
+  assert.ok(zone?.prefill !== undefined, 'startRepl не связал prefill с зоной ввода');
+
+  // Пустой буфер: текст принят и уходит по Enter.
+  assert.equal(zone!.prefill!('реплика в очереди'), true, 'prefill не принял текст в пустую строку');
+  repl.send('\r');
+  await settle();
+  assert.ok(calls.includes('send:реплика в очереди'), 'предзаполненный текст не ушёл по Enter');
+
+  // Занятый буфер: prefill вернул false, по Enter уходит набранное, а не серверный текст.
+  repl.send('\x1eмой черновик');
+  await settle();
+  assert.equal(zone!.prefill!('текст сервера'), false, 'prefill затёр набранный черновик');
+  repl.send('\r');
+  await settle();
+  assert.ok(calls.includes('send:мой черновик'), 'по Enter ушло не набранное');
+  assert.ok(!calls.includes('send:текст сервера'), 'отклонённый серверный текст всё же ушёл ходом');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('S4 c4: обрыв на каждом из трёх POST создания — ровно одна попытка', async () => {
+  const runCase = async (
+    prepare: (c: CommandContext) => Promise<void>,
+    name: string,
+    args: string[],
+  ): Promise<void> => {
+    let posts = 0;
+    const impl: FetchImpl = async (_input, init) => {
+      if ((init?.method ?? 'GET') === 'POST') {
+        posts += 1;
+        throw new TypeError('fetch failed'); // исход неизвестен: ответа не было
+      }
+      return jsonResponse([]);
+    };
+    const registry = createCommandRegistry();
+    const { c, errs } = makeCtx(impl);
+    await prepare(c);
+    await quietRunner(registry, c)(name, args);
+    assert.equal(posts, 1, `после неизвестного исхода POST ${name} был автоповтор`);
+    assert.ok(errs().includes('исход неизвестен'), `обрыв POST ${name} не сообщён`);
+  };
+
+  // Личный /new.
+  await runCase(async (c) => { await c.ctx.apply(c.ctx.nextGeneration(), { projectId: null }); }, '/new', ['Чат']);
+  // Проектный /new.
+  await runCase(async (c) => { await c.ctx.apply(c.ctx.nextGeneration(), { projectId: 'p1' }); }, '/new', ['Чат']);
+  // /talk с персоной по прямому id.
+  await runCase(async () => {}, '/talk', ['per9']);
+});
+
+test('S4 c5: /quit при живом соединении — LeaveSession и stop, 0 Interrupt', async () => {
+  const { fetch } = makeFetch([{ match: /.*/, body: [] }]);
+  const { renderer } = makeRenderer();
+  const hub = new FakeHub();
+  const api = new ApiClient('http://srv.test', fetch);
+  const controller = new ChatSessionController({ api, token: 'Т', hub, renderer });
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  hub.emit({ type: 'status_changed', sessionId: 's1', status: 'working', lastMessage: null, messageCount: 0 });
+  assert.equal(controller.isBusy(), true);
+
+  const c: CommandContext = { api, token: 'Т', ctx: new ContextStore(), renderer, session: controller };
+  const repl = openRepl(c, createCommandRegistry(), controller);
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+
+  assert.equal(hub.count('leave:'), 1, '/quit не покинул чат');
+  assert.equal(hub.count('stop'), 1, '/quit не остановил соединение');
+  assert.equal(hub.count('interrupt:'), 0, '/quit прервал серверный ход');
+  assert.equal(controller.session, null);
+});
+
+test('S4 c5: второй Ctrl+C — LeaveSession и stop, Interrupt остаётся один', async () => {
+  const { fetch } = makeFetch([{ match: /.*/, body: [] }]);
+  const { renderer } = makeRenderer();
+  const hub = new FakeHub();
+  const api = new ApiClient('http://srv.test', fetch);
+  const controller = new ChatSessionController({ api, token: 'Т', hub, renderer });
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  hub.emit({ type: 'status_changed', sessionId: 's1', status: 'working', lastMessage: null, messageCount: 0 });
+
+  const c: CommandContext = { api, token: 'Т', ctx: new ContextStore(), renderer, session: controller };
+  const repl = openRepl(c, createCommandRegistry(), controller);
+  repl.send('\x03');
+  await settle();
+  repl.send('\x03');
+  assert.equal(await repl.done(), 0);
+
+  assert.equal(hub.count('interrupt:'), 1, 'выход отправил второй Interrupt');
+  assert.equal(hub.count('leave:'), 1, 'выход не покинул чат');
+  assert.equal(hub.count('stop'), 1, 'выход не остановил соединение');
+});
+
+test('S3b c5: в пакете нет allow_always, AnswerQuestion и RespondPlan', () => {
+  const files: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith('.ts')) files.push(path);
+    }
+  };
+  walk('src');
+  const text = files.map((file) => readFileSync(file, 'utf8')).join('\n');
+  for (const needle of ['allow_always', 'AnswerQuestion', 'RespondPlan']) {
+    assert.ok(!text.includes(needle), `в пакете появился ${needle}`);
+  }
+});

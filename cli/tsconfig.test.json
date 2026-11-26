@@ -1,0 +1,10 @@
+{
+  "//": "Тот же строгий профиль, что и у сборки, но без вывода: проверяет и src, и test. Тесты исполняются напрямую (node --test, type stripping Node 22), поэтому относительные импорты здесь остаются с расширением .ts.",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    "rewriteRelativeImportExtensions": false
+  },
+  "include": ["src", "test"]
+}

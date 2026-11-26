@@ -20,7 +20,9 @@
 #     (fix_obj_paths), а *.CoreCompileInputs.cache пересчитывается (prime_compile_cache) —
 #     иначе хеш входов компиляции, куда входят абсолютные пути ссылок на проекты, расходится
 #     и CoreCompile идёт заново во ВСЕХ проектах с ProjectReference;
-#   * frontend/node_modules — symlink на node_modules источника, как в worktree-setup.sh.
+#   * node_modules пакетов вне backend (frontend, cli, mcp-*) — symlink на каталоги
+#     источника, как в worktree-setup.sh: в git они не лежат, и без ссылки сборка и тесты
+#     пакета в копии не стартуют.
 #
 # Использование:
 #   scripts/mutation-copy.sh create [--from <дерево>]   путь копии — последней строкой stdout;
@@ -141,6 +143,22 @@ warn_stale_obj() {
   esac
 }
 
+# node_modules пакетов вне backend (frontend, cli, mcp-*) — symlink на каталоги источника,
+# как в worktree-setup.sh: в git они не лежат, копия их не несёт, и без ссылки сборка и
+# тесты пакета в копии не стартуют. Обход идёт по дереву, а не по списку пакетов: новый
+# пакет с node_modules подхватится сам. Копируются только отслеживаемые файлы, поэтому
+# служебных каталогов (data/, .claude/) в копии нет — там линковать некуда.
+link_node_modules() {
+  local src="$1" dst="$2" nm rel
+  while IFS= read -r -d '' nm; do
+    rel="${nm#"$src"/}"
+    if [ ! -d "$dst/$(dirname "$rel")" ]; then continue; fi
+    if [ -e "$dst/$rel" ]; then continue; fi
+    ln -s "$(readlink -f "$nm")" "$dst/$rel"
+  done < <(find "$src" \( -name .git -o -name .claude -o -name data \) -prune -o \
+             -name node_modules \( -type d -o -type l \) -prune -print0 2>/dev/null)
+}
+
 # Недоделанная копия create: путь лежит здесь от mktemp до успешного конца, а ловушка EXIT
 # убирает её при любом выходе раньше (die, сбой под set -e, сигнал). FAIL_AT — первая
 # упавшая команда, её пишет ловушка ERR.
@@ -212,11 +230,7 @@ cmd_create() {
     prime_compile_cache "$src" "$dst"
   fi
 
-  local nm
-  if [ -e "$src/frontend/node_modules" ] && [ -d "$dst/frontend" ]; then
-    nm="$(readlink -f "$src/frontend/node_modules")"
-    ln -s "$nm" "$dst/frontend/node_modules"
-  fi
+  link_node_modules "$src" "$dst"
 
   CREATE_DST=""
   echo "$dst"

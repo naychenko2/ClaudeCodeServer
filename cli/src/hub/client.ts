@@ -1,0 +1,356 @@
+// SessionHubClient — закрытый транспорт живого канала AI Home (`/hubs/session`).
+//
+// Только этот модуль знает `@microsoft/signalr`. Наружу — семь операций и подписки;
+// универсального `invoke(method, …)` нет по построению: команды REPL не получают
+// произвольный вызов хаба (§7.3 разреза). Текстовый ход всегда уходит с
+// `attachedPaths=[]`, `mode=null`, `auto=false`; разрешение — только `allow`/`deny`
+// (постоянное разрешение на инструмент в MVP отсутствует).
+//
+// Порядок операций держат три guard'а: нет объекта, идёт start, идёт stop. Одновременные
+// connect делят один startPromise; stop и следующий start сериализуются очередью
+// (#serial), поэтому новый start не может начаться раньше завершения stop. Ошибки
+// start/stop/invoke возвращаются ожидающему, внутренние цепочки всегда «погашены».
+//
+// Поднять соединение идемпотентно, и автоподъём — норма этого транспорта: после явного
+// stop() следующая команда (#invokeHub → connect) сама поднимает новое соединение.
+// Отдельного состояния «закрыто пользователем» здесь нет: различие «выход» / «обрыв»
+// ведёт вызывающий (ChatSessionController: выход закрыт для своего чата, обрыв связи —
+// для восстановления лентой). Явный stop() снимает обещание прежнего start: connect(),
+// запрошенный после него, тем промисом воспользоваться не может — иначе «поднято»
+// вернулось бы соединению, которое вот-вот опущено.
+//
+// Каждое соединение получает номер эпохи. События, пришедшие от отброшенного соединения
+// (после stop или пересоздания), до подписчиков не доходят: старый epoch не перетекает
+// в новый. Автоматический reconnect — свойство транспорта (`withAutomaticReconnect`);
+// восстановление состояния и истории после разрыва сюда не входит: транспорт только
+// сообщает событиями onReconnecting/onReconnected, а сверку ленты ведёт
+// ChatSessionController (S4).
+//
+// Логи библиотеки выключены (`LogLevel.None`), а тексты ошибок чистятся от `access_token`
+// и JWT-подобных строк: токен не должен попасть ни в журнал, ни в вывод REPL.
+
+import { HubConnectionBuilder, LogLevel } from '@microsoft/signalr';
+import { parseLiveMessage, type LiveMessage } from '../protocol/serverMessages.ts';
+
+const STATE_CONNECTED = 'Connected';
+const STATE_DISCONNECTED = 'Disconnected';
+
+const SERVER_TIMEOUT_MS = 60_000;
+const KEEP_ALIVE_MS = 15_000;
+const MAX_RETRY_DELAY_MS = 30_000;
+
+// Минимальная поверхность HubConnection, которой пользуется клиент. Отдельный тип, а не
+// HubConnection: тесты подставляют фейк и проверяют конкурентность без сети.
+export type HubConnectionLike = {
+  state: string;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  invoke<T = void>(methodName: string, ...args: unknown[]): Promise<T>;
+  on(methodName: string, handler: (...args: unknown[]) => void): void;
+  off(methodName: string, handler?: (...args: unknown[]) => void): void;
+  onreconnecting(handler: (error?: Error) => void): void;
+  onreconnected(handler: (connectionId?: string) => void): void;
+  onclose(handler: (error?: Error) => void): void;
+};
+
+export type ConnectionFactory = (
+  url: string,
+  options: { accessTokenFactory: () => string | Promise<string> },
+) => HubConnectionLike;
+
+export type SessionHubOptions = {
+  /** Базовый адрес сервера, например `http://localhost:5000` (без хвостового слэша). */
+  serverUrl: string;
+  /** Текущий JWT профиля; вызывается на каждый start/reconnect. */
+  getAccessToken: () => string | Promise<string>;
+  /** Шов для тестов: по умолчанию настоящее соединение SignalR. */
+  createConnection?: ConnectionFactory;
+};
+
+/**
+ * Исход постановки сообщения в занятый чат — контракт хаба `SendMessage`.
+ * Список единственный: тип выводится из него, рантайм-проверка читает его же —
+ * новый исход появляется здесь, а не в двух местах.
+ * 'refused' — реплика НЕ принята: ни баллона, ни записи в историю; в ленте только
+ * карточка отказа от самого сервера (error-кадр с canRetry=false).
+ */
+export const SEND_OUTCOMES = ['started', 'queued', 'queued-preempted', 'refused'] as const;
+export type SendOutcome = (typeof SEND_OUTCOMES)[number];
+export type LiveMessageHandler = (message: LiveMessage) => void;
+export type Unsubscribe = () => void;
+
+const defaultConnectionFactory: ConnectionFactory = (url, options) =>
+  new HubConnectionBuilder()
+    .withUrl(url, { accessTokenFactory: options.accessTokenFactory })
+    // Согласовано с серверными ClientTimeoutInterval=60 / KeepAliveInterval=15: дрожащий
+    // канал не рвётся на короткой тишине.
+    .withServerTimeout(SERVER_TIMEOUT_MS)
+    .withKeepAliveInterval(KEEP_ALIVE_MS)
+    .withAutomaticReconnect({
+      // Первый повтор мгновенный, дальше экспоненциальный откат до 30 с.
+      nextRetryDelayInMilliseconds: (ctx) =>
+        ctx.previousRetryCount === 0
+          ? 0
+          : Math.min(1000 * 2 ** (ctx.previousRetryCount - 1), MAX_RETRY_DELAY_MS),
+    })
+    // Своих сообщений библиотека не печатает: её логи содержат адрес соединения, а в нём
+    // браузерном режиме бывает access_token. Диагностика — дело CLI, не библиотеки.
+    .configureLogging(LogLevel.None)
+    .build();
+
+const ACCESS_TOKEN_IN_URL = /access_token=[^&\s"'#]+/gi;
+const JWT_SHAPE = /eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g;
+// Пароль в транспорт не входит (логин — REST), но правило «секретов нет в выводе» одно на
+// весь CLI: форма `password: …` / `password=…` чистится здесь же, а не только в redactor
+// контрактного smoke. Скрывается только значение — форма текста ошибки остаётся читаемой.
+const PASSWORD_VALUE = /(password["']?\s*[:=]\s*["']?)[^,\s"'&}]+/gi;
+
+/** Секреты транспорта наружу: access_token в URL, JWT-подобные строки, значения `password`. */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(ACCESS_TOKEN_IN_URL, 'access_token=***')
+    .replace(JWT_SHAPE, '***')
+    .replace(PASSWORD_VALUE, '$1***');
+}
+
+// Ошибка транспорта наружу — с вычищенным текстом и без вложенной причины: сырой объект
+// может нести URL с access_token в message/stack.
+function safeError(error: unknown): Error {
+  const raw = error instanceof Error ? error.message : String(error);
+  const message = redactSecrets(raw);
+  const safe = new Error(message);
+  safe.name = 'HubTransportError';
+  return safe;
+}
+
+export class SessionHubClient {
+  #hubUrl: string;
+  #getAccessToken: () => string | Promise<string>;
+  #createConnection: ConnectionFactory;
+
+  #connection: HubConnectionLike | null = null;
+  #epoch = 0;
+
+  #startPromise: Promise<void> | null = null;
+  #stopPromise: Promise<void> | null = null;
+  // Очередь операций соединения: stop и следующий start не пересекаются.
+  #tail: Promise<void> = Promise.resolve();
+
+  #messageHandlers = new Set<LiveMessageHandler>();
+  #reconnectingHandlers = new Set<(error?: Error) => void>();
+  #reconnectedHandlers = new Set<(connectionId?: string) => void>();
+  #closeHandlers = new Set<(error?: Error) => void>();
+
+  constructor(options: SessionHubOptions) {
+    this.#hubUrl = `${options.serverUrl.replace(/\/+$/, '')}/hubs/session`;
+    this.#getAccessToken = options.getAccessToken;
+    this.#createConnection = options.createConnection ?? defaultConnectionFactory;
+  }
+
+  /**
+   * Поднять соединение. Повторный вызов, пока идёт start, возвращает тот же промис —
+   * второго `HubConnection.start()` не будет.
+   */
+  connect(): Promise<void> {
+    if (this.#startPromise) return this.#startPromise;
+    const run = this.#serial(() => this.#startOnce());
+    this.#startPromise = run;
+    const clear = (): void => {
+      if (this.#startPromise === run) this.#startPromise = null;
+    };
+    void run.then(clear, clear);
+    return run;
+  }
+
+  /**
+   * Опустить соединение. Вызов во время start ждёт его завершения, а не обрывает;
+   * следующий connect встанет в очередь после stop.
+   */
+  stop(): Promise<void> {
+    if (this.#stopPromise) return this.#stopPromise;
+    // Запрос stop снимает обещание ещё идущего start: он закончится и будет опущен
+    // следом, поэтому не может считаться ответом на connect() после этого stop.
+    this.#startPromise = null;
+    const run = this.#serial(() => this.#stopOnce());
+    this.#stopPromise = run;
+    const clear = (): void => {
+      if (this.#stopPromise === run) this.#stopPromise = null;
+    };
+    void run.then(clear, clear);
+    return run;
+  }
+
+  async joinSession(sessionId: string): Promise<void> {
+    await this.#invokeHub('JoinSession', sessionId);
+  }
+
+  async leaveSession(sessionId: string): Promise<void> {
+    await this.#invokeHub('LeaveSession', sessionId);
+  }
+
+  /** Единственная сигнатура хода: пути вложений, режим и auto клиент не выставляет. */
+  async sendMessage(sessionId: string, text: string): Promise<SendOutcome> {
+    const outcome = await this.#invokeHub<string>('SendMessage', sessionId, text, [], null, false);
+    if (!(SEND_OUTCOMES as readonly string[]).includes(outcome)) {
+      throw new Error(`Сервер вернул неизвестный исход отправки: ${String(outcome)}`);
+    }
+    return outcome as SendOutcome;
+  }
+
+  async interrupt(sessionId: string): Promise<void> {
+    await this.#invokeHub('Interrupt', sessionId);
+  }
+
+  /** Ответ на запрос разрешения: постоянное разрешение на инструмент в MVP отсутствует. */
+  async respondPermission(
+    sessionId: string,
+    requestId: string,
+    behavior: 'allow' | 'deny',
+  ): Promise<void> {
+    await this.#invokeHub('RespondPermission', sessionId, requestId, behavior);
+  }
+
+  /**
+   * Подписка на разобранные живые события. Один обработчик регистрируется один раз,
+   * независимо от числа вызовов on — транспортный слушатель тоже один на соединение.
+   */
+  onMessage(handler: LiveMessageHandler): Unsubscribe {
+    this.#messageHandlers.add(handler);
+    return () => {
+      this.#messageHandlers.delete(handler);
+    };
+  }
+
+  /** Сигнал транспорта «связь рвётся» — восстановление состояния не здесь (S4). */
+  onReconnecting(handler: (error?: Error) => void): Unsubscribe {
+    this.#reconnectingHandlers.add(handler);
+    return () => {
+      this.#reconnectingHandlers.delete(handler);
+    };
+  }
+
+  /** Сигнал «связь вернулась»; повторный JoinSession и сверку истории ведёт контроллер. */
+  onReconnected(handler: (connectionId?: string) => void): Unsubscribe {
+    this.#reconnectedHandlers.add(handler);
+    return () => {
+      this.#reconnectedHandlers.delete(handler);
+    };
+  }
+
+  /** Соединение закрыто окончательно (stop или исчерпан reconnect). */
+  onClose(handler: (error?: Error) => void): Unsubscribe {
+    this.#closeHandlers.add(handler);
+    return () => {
+      this.#closeHandlers.delete(handler);
+    };
+  }
+
+  /**
+   * Команда хаба: при отсутствии связи она сначала поднимает её (автоподъём — норма,
+   * см. начало файла), поэтому «соединения нет» здесь возможно только в одной гонке:
+   * чужой stop завершился между разрешением connect() и этим продолжением.
+   */
+  async #invokeHub<T = void>(method: string, ...args: unknown[]): Promise<T> {
+    await this.connect();
+    const conn = this.#connection;
+    if (!conn) throw new Error('Соединение опустилось сразу после подъёма: команда не отправлена.');
+    try {
+      return await conn.invoke<T>(method, ...args);
+    } catch (err) {
+      throw safeError(err);
+    }
+  }
+
+  async #startOnce(): Promise<void> {
+    const conn = this.#ensureConnection();
+    if (conn.state === STATE_CONNECTED) return;
+    // Connecting/Reconnecting — не наш start (свой мы уже сериализовали): честно сообщаем
+    // вызывающему, а не запускаем второй. Восстановление после reconnect — S4.
+    if (conn.state !== STATE_DISCONNECTED) {
+      throw new Error(`Соединение не готово к старту: ${conn.state}`);
+    }
+    try {
+      await conn.start();
+    } catch (err) {
+      throw safeError(err);
+    }
+  }
+
+  async #stopOnce(): Promise<void> {
+    const conn = this.#connection;
+    if (!conn) return;
+    // Колбэки этого соединения перестают действовать немедленно: события, пришедшие между
+    // stop() и его завершением, не должны попасть в следующую эпоху.
+    this.#epoch++;
+    try {
+      if (conn.state !== STATE_DISCONNECTED) await conn.stop();
+    } catch (err) {
+      throw safeError(err);
+    } finally {
+      if (this.#connection === conn) this.#connection = null;
+    }
+  }
+
+  #ensureConnection(): HubConnectionLike {
+    if (this.#connection) return this.#connection;
+    const epoch = ++this.#epoch;
+    const conn = this.#createConnection(this.#hubUrl, {
+      accessTokenFactory: () => this.#resolveToken(),
+    });
+    this.#connection = conn;
+    // Один транспортный обработчик на соединение, сколько бы подписчиков ни было.
+    conn.on('message', (...args: unknown[]) => {
+      if (epoch !== this.#epoch) return; // событие отброшенного соединения
+      const first = args.length > 0 ? args[0] : undefined;
+      this.#dispatchMessage(first);
+    });
+    conn.onreconnecting((error?: Error) => {
+      if (epoch === this.#epoch) this.#dispatch(this.#reconnectingHandlers, error);
+    });
+    conn.onreconnected((connectionId?: string) => {
+      if (epoch === this.#epoch) this.#dispatch(this.#reconnectedHandlers, connectionId);
+    });
+    conn.onclose((error?: Error) => {
+      // Соединение закрыто окончательно (stop или исчерпан automatic reconnect).
+      // Библиотека допускает повторный start() на том же объекте (после закрытия её
+      // состояние Disconnected), но это уже другой жизненный цикл: следующий start
+      // обязан поднять НОВОЕ соединение, а не оживлять закрытое. Ссылку сбрасываем,
+      // эпоху двигаем — события закрытого соединения больше не доставляются.
+      if (this.#connection === conn) this.#connection = null;
+      if (epoch !== this.#epoch) return;
+      this.#epoch++;
+      this.#dispatch(this.#closeHandlers, error);
+    });
+    return conn;
+  }
+
+  #dispatchMessage(raw: unknown): void {
+    this.#dispatch(this.#messageHandlers, parseLiveMessage(raw));
+  }
+
+  #dispatch<T>(handlers: Set<(value: T) => void>, value: T): void {
+    // Снимок множества: подписчик вправе отписаться прямо из обработчика.
+    for (const handler of [...handlers]) {
+      try {
+        handler(value);
+      } catch {
+        // Один упавший подписчик не должен ломать доставку остальным.
+      }
+    }
+  }
+
+  async #resolveToken(): Promise<string> {
+    return await this.#getAccessToken();
+  }
+
+  #serial<T>(work: () => Promise<T>): Promise<T> {
+    // work выполняется и после отказа предыдущей операции: одна упавшая команда не
+    // блокирует соединение навсегда.
+    const run = this.#tail.then(work, work);
+    this.#tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+}

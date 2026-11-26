@@ -1,0 +1,1380 @@
+// ChatSessionController — конечный автомат живого хода (§3–§5 разреза MVP).
+//
+// Локальное состояние — `idle`; серверные состояния (`starting/working/waiting/active/
+// finished/error/orphaned`) приходят `status_changed`. `working/waiting` занимают
+// ход, `active/finished/error` возвращают в idle (текст ошибки остаётся в статусе),
+// `orphaned` показывается без перезапуска — как состояние чата, а не как рассказ о его ходе.
+//
+// `starting` — значение по умолчанию новорождённого чата (Session.cs:419): сервер никогда
+// не переводит статус в Starting (переходы — только Working/Active/… через ApplyStatusAsync),
+// живой ход на проводе всегда `working`. Поэтому `starting` не занимает ход: это покой,
+// а не обещание хода (дефект 49453b08: «Запускаю ход…» в покое и Ctrl+C в Interrupt).
+//
+// Конкурентность версионируется парой sessionId + epoch: каждый open увеличивает epoch и
+// начинает буферизацию live-событий. JoinSession идёт ДО GET history; снимок применяется
+// один раз к своему epoch, затем буфер дедуплицируется: по id — и текст по продолжению
+// снимка (история хранит текст хода блоком, живая лента — дельтами; сравнение целых
+// строк здесь не работает, см. consumeTextTail). Номер хода из TurnRegistry проброшен
+// через LiveSession.turnSeq(): по нему потребитель шва видит смену хода. Событие
+// прежнего чата (или прежнего epoch) текущий чат не меняет.
+//
+// S4: разрыв связи не роняет REPL и не скрывает возможный пропуск. Каждый reconnect
+// увеличивает connectionEpoch и запускает сверку — JoinSession текущего чата (сервер сам
+// повторяет статус, ожидающий интерактив и очередь сообщений), полный GET history, замена
+// снимка и разбор накопленного live-буфера. Сверка single-flight на пару sessionId + epoch:
+// два запуска для одного поколения дают одно чтение, поздняя history старого поколения
+// отбрасывается. Если разрыв пришёлся на незавершённый поток, предупреждение о возможном
+// пропуске печатается один раз на поколение (SignalR зовёт onReconnecting несколько раз
+// подряд), а на ближайшем result/exited история сверяется ещё раз. Неудачная сверка не
+// съедает live-буфер: его кадры разбираются против прежнего снимка — они могли прийти
+// во время чтения истории.
+//
+// Конец хода (result/exited) перечитывает историю и заменяет снимок: /history читает
+// локальный снимок, и он обязан отражать текущую сессию, а не момент открытия чата
+// (a2fafa19). Это не сверка после обрыва: соединения не менялось, поэтому JoinSession
+// и снимок очереди здесь не участвуют. Одна перечитка на ход.
+
+// Разрешения — очередь PermissionQueue (FIFO, dedup по requestId). Ответы переживают
+// reconnect: снимок истории меняет ключи истории, но не состав отвеченных запросов, а
+// replay уже решённого запроса не даёт второго RespondPermission. При смене чата и при
+// выходе ожидающие запросы отклоняются (denyAll), а не снимаются молча: сервер не должен
+// ждать ответа клиента, который ушёл. Interrupt — один на серверный ход: и попытка, и
+// исход её вызова живут в общем TurnRegistry, привязанные к sessionId + seq, а не в
+// экземпляре контроллера и не в REPL. Поэтому exited, пришедший раньше ответа хаба,
+// ждёт settle этого вызова: итоговая строка хода печатается одна и только по
+// доказательству — result или подтверждённому Interrupt.
+//
+// Занятость хода: `acceptedSend` — принятая сервером отправка (любой исход SendMessage:
+// «started» начал ход, «queued» возможен только пока чат занят). Она занимает ход сразу,
+// не дожидаясь серверного status_changed: Ctrl+C сразу после отправки должен прерывать,
+// а не сообщать «Ход не идёт». Снимается она вместе с концом хода (result/exited) и при
+// смене чата/выходе; обрыв связи её не снимает — ход на сервере продолжается.
+
+import type { ApiClient } from '../api/client.ts';
+import type { SessionDto } from '../api/types.ts';
+import type { SendOutcome, SessionHubClient } from '../hub/client.ts';
+import type { LiveMessage, PendingMessage, UserMessageLiveMessage } from '../protocol/serverMessages.ts';
+import type { StoredMessage } from '../protocol/storedMessages.ts';
+import { PermissionQueue, hubDenialCode } from '../terminal/permissions.ts';
+import { TerminalRenderer } from '../terminal/renderer.ts';
+
+/** Локальное состояние хода: idle плюс серверные статусы. */
+export type TurnState = 'idle' | 'starting' | 'working' | 'waiting' | 'active' | 'finished' | 'error' | 'orphaned';
+
+// Живой ход на проводе — только эти статусы. `starting` здесь нет сознательно:
+// это дефолт новорождённого чата, а не фаза хода (см. преамбулу).
+const BUSY_STATES: ReadonlySet<string> = new Set(['working', 'waiting']);
+
+// error.action, при которых действие доступно только в веб-морде (§4.2 разреза).
+const WEB_ACTIONS: ReadonlySet<string> = new Set(['window-1m-drop', 'change-companion', 'child-route-refusal']);
+
+/**
+ * Исход вызова Interrupt: accepted — хаб подтвердил; denied — сервер отказал
+ * (права/владелец), это не остановка; unknown — ответа нет (таймаут или обрыв).
+ * Неизвестность не выдаётся ни за прерывание, ни за самостоятельное падение.
+ */
+export type InterruptOutcome = 'accepted' | 'denied' | 'unknown';
+
+/** Вызов хаба за конкретный ход: его Promise — общий для всех потребителей реестра. */
+type InterruptCall = {
+  readonly seq: number;
+  readonly promise: Promise<InterruptOutcome>;
+  settled: boolean;
+  outcome: InterruptOutcome | null;
+};
+
+/**
+ * Общий реестр ходов: один маркер Interrupt на СЕРВЕРНЫЙ ход. Живёт вне контроллера,
+ * поэтому второй экземпляр (например, после переоткрытия чата) не отправит второй
+ * Interrupt за тот же ход и увидит ожидание уже отправленного. `enter` не двигает номер,
+ * пока ход уже занят.
+ */
+export class TurnRegistry {
+  private readonly sessions = new Map<string, {
+    busy: boolean;
+    seq: number;
+    attemptedSeq: number;
+    acceptedSeq: number;
+    /** Вызов Interrupt текущего (или последнего) хода с его исходом. */
+    interrupt: InterruptCall | null;
+  }>();
+
+  /** Отметить начатый/идущий ход; возвращает номер хода. */
+  enter(sessionId: string): number {
+    let state = this.sessions.get(sessionId);
+    if (state === undefined) {
+      state = { busy: false, seq: 0, attemptedSeq: 0, acceptedSeq: 0, interrupt: null };
+      this.sessions.set(sessionId, state);
+    }
+    if (!state.busy) {
+      state.busy = true;
+      state.seq += 1;
+    }
+    return state.seq;
+  }
+
+  leave(sessionId: string): void {
+    const state = this.sessions.get(sessionId);
+    if (state !== undefined) state.busy = false;
+  }
+
+  isBusy(sessionId: string): boolean {
+    return this.sessions.get(sessionId)?.busy ?? false;
+  }
+
+  /** Номер текущего хода; 0 — записи нет (чат ещё никогда не был занят). */
+  currentSeq(sessionId: string): number {
+    return this.sessions.get(sessionId)?.seq ?? 0;
+  }
+
+  /**
+   * Начать попытку Interrupt: возвращает seq попытки, а не только «можно/нельзя» —
+   * вызов хаба и его исход регистрируются за ЭТИМ номером. 0 — прерывать нечего или
+   * за текущий ход Interrupt уже уходил.
+   */
+  tryInterrupt(sessionId: string): number {
+    const state = this.sessions.get(sessionId);
+    if (state === undefined || !state.busy) return 0;
+    if (state.attemptedSeq === state.seq) return 0;
+    state.attemptedSeq = state.seq;
+    return state.seq;
+  }
+
+  /**
+   * Зарегистрировать вызов хаба за попытку `seq`. Promise резолвится исходом и живёт в
+   * общем состоянии хода: его дожидаются и exited, и выход REPL, не владея им.
+   */
+  registerInterrupt(sessionId: string, seq: number, promise: Promise<InterruptOutcome>): void {
+    const state = this.sessions.get(sessionId);
+    if (state === undefined || state.seq !== seq) return;
+    const call: InterruptCall = { seq, promise, settled: false, outcome: null };
+    state.interrupt = call;
+    const settle = (outcome: InterruptOutcome): void => {
+      call.settled = true;
+      call.outcome = outcome;
+    };
+    void promise.then(settle, () => { settle('unknown'); });
+  }
+
+  /**
+   * Сервер принял Interrupt **этого** хода. busy не проверяется: подтверждение приходит
+   * и после конца хода (exited уже пришёл), и именно оно делает поздний итог «прерванным».
+   * Ответ прежнего seq после начала нового хода игнорируется: реестр уже на другом номере.
+   */
+  acceptInterrupt(sessionId: string, seq: number): void {
+    const state = this.sessions.get(sessionId);
+    if (state !== undefined && state.seq === seq) state.acceptedSeq = seq;
+  }
+
+  /** Незавершённый вызов Interrupt этого seq; null — вызова нет или он уже завершён. */
+  pendingInterrupt(sessionId: string, seq: number): Promise<InterruptOutcome> | null {
+    const call = this.sessions.get(sessionId)?.interrupt;
+    if (call === undefined || call === null) return null;
+    if (call.seq !== seq || call.settled) return null;
+    return call.promise;
+  }
+
+  /** Завершённый исход вызова этого seq; null — вызова не было или он ещё идёт. */
+  interruptOutcome(sessionId: string, seq: number): InterruptOutcome | null {
+    const call = this.sessions.get(sessionId)?.interrupt;
+    if (call === undefined || call === null || call.seq !== seq) return null;
+    return call.outcome;
+  }
+
+  // Отметка прерывания живёт до конца ТОГО хода: номер seq сменится только на следующем
+  // входе в busy, поэтому поздний exited того же хода остаётся «прерванным».
+  wasInterrupted(sessionId: string, seq: number = this.currentSeq(sessionId)): boolean {
+    const state = this.sessions.get(sessionId);
+    return state !== undefined && state.seq === seq && state.acceptedSeq === seq;
+  }
+
+  forget(sessionId: string): void {
+    this.sessions.delete(sessionId);
+  }
+}
+
+/** Поверхность хаба, которой пользуется контроллер (в тестах подставляется фейк). */
+export type SessionHub = Pick<
+  SessionHubClient,
+  | 'joinSession' | 'leaveSession' | 'sendMessage' | 'interrupt' | 'respondPermission'
+  | 'onMessage' | 'onReconnecting' | 'onReconnected' | 'onClose' | 'stop'
+>;
+
+/**
+ * События для внешнего хранилища (ContextStore). Контроллер — источник правды о ленте:
+ * после сверки он отдаёт полный снимок, а переименование и удаление чата на сервере
+ * доносит до выбранного контекста, чтобы заголовок и /history не жили старым.
+ */
+export type LiveSessionEvents = {
+  historyReplaced?: (sessionId: string, history: StoredMessage[]) => void;
+  chatRenamed?: (sessionId: string, name: string) => void;
+  chatClosed?: (sessionId: string) => void;
+};
+
+/** Шов контроллера для REPL: всё, что нужно построчному вводу. */
+export type LiveSession = {
+  open(session: SessionDto): Promise<{ history: StoredMessage[] } | null>;
+  flushBuffered(): void;
+  send(text: string): Promise<void>;
+  interrupt(): Promise<boolean>;
+  isBusy(): boolean;
+  /**
+   * Номер текущего хода в общем реестре; 0 — чат не открыт или ещё никогда не был занят.
+   * Номер меняется только на начале нового хода: потребитель (цепочка Ctrl+C в REPL)
+   * обязан сбрасывать свою цепочку при его смене — цепочка прерванного хода не должна
+   * переходить на ход, начатый другим клиентом без единого нажатия.
+   */
+  turnSeq(): number;
+  hasPendingPermission(): boolean;
+  answerPermission(line: string): Promise<boolean>;
+  denyPendingOnEof(): Promise<void>;
+  close(): Promise<void>;
+};
+
+export type ChatSessionControllerOptions = {
+  api: ApiClient;
+  token: string;
+  hub: SessionHub;
+  renderer: TerminalRenderer;
+  /** Печатать ли детали ошибок и типы неизвестных событий. */
+  verbose?: boolean;
+  /** Общий реестр ходов; по умолчанию свой (один контроллер — один реестр). */
+  turns?: TurnRegistry;
+  /** Очередь разрешений; по умолчанию создаётся поверх Hub.RespondPermission. */
+  permissions?: PermissionQueue;
+  /** Шов к внешнему контексту: сверенная история, переименование и удаление чата. */
+  events?: LiveSessionEvents;
+  /** Потолок ожидания ответа на Interrupt (мс); по умолчанию — константа модуля. */
+  interruptAckTimeoutMs?: number;
+};
+
+/**
+ * Потолок ожидания ответа хаба на Interrupt: молчащий сервер не должен превращать
+ * неизвестность в выдуманный исход, но и держать ход вечно тоже не должен.
+ */
+const DEFAULT_INTERRUPT_ACK_TIMEOUT_MS = 15_000;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function textOf(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+/** Ключ дедупликации по id: один и тот же инструмент/запрос не печатается дважды. */
+function idKey(message: LiveMessage): string | null {
+  switch (message.type) {
+    case 'tool_use': return `tool:${message.id}`;
+    case 'tool_result': return `tool:${message.toolUseId}`;
+    case 'permission_request': return `perm:${message.requestId}`;
+    case 'plan_review': return `perm:${message.requestId}`;
+    case 'ask_question': return `tool:${message.toolUseId}`;
+    case 'team_plan': return `team:${message.planId}`;
+    case 'interaction_resolved': return `resolved:${message.kind}:${message.id}`;
+    default: return null;
+  }
+}
+
+/** Ключи дедупликации снимка: id, идентичности доставки и хвосты текста последнего хода. */
+type SnapshotKeys = {
+  ids: Set<string>;
+  users: Set<string>;
+  /** Полный текст последнего хода по виду ('text' | 'thinking' | 'guest'). */
+  tails: Map<string, string>;
+};
+
+/**
+ * Ключи дедупликации снимка — с теми же префиксами, что у live-кадров.
+ *
+ * Содержимое (текст, реплики) берётся только из ПОСЛЕДНЕГО хода — от последней
+ * user_message до конца: снимок прошлых ходов не должен глушить новый ответ, случайно
+ * совпавший по тексту. Идентификаторы (инструменты, запросы) уникальны и берутся целиком.
+ * `result` в дедупликацию не входит: это граница хода, а не повторяемое содержимое.
+ *
+ * Текст не становится ключом целой строки: история хранит текст хода блоками
+ * (TurnAccumulator → StoredTextMessage), а живая лента даёт тот же текст дельтами —
+ * точковое совпадение дельты с блоком не случается никогда, и текст печатается дважды.
+ * Поэтому текст — хвост последнего хода по виду (text/thinking/guest), и дельта
+ * опознаётся как его продолжение (см. consumeTextTail).
+ */
+function historyDedupKeys(history: readonly StoredMessage[]): SnapshotKeys {
+  const ids = new Set<string>();
+  const users = new Set<string>();
+  const tails = new Map<string, string>();
+  let lastTurnStart = 0;
+  for (let index = 0; index < history.length; index++) {
+    const item = history[index];
+    if (isRecord(item) && item.kind === 'user_message') lastTurnStart = index;
+  }
+  for (let index = 0; index < history.length; index++) {
+    const item = history[index];
+    if (!isRecord(item)) continue;
+    const inLastTurn = index >= lastTurnStart;
+    switch (item.kind) {
+      case 'user_message': {
+        if (!inLastTurn) break;
+        // Реплика без отметки времени не даёт идентификатора доставки: текстовый ключ
+        // глушил бы настоящую повторную реплику. Ключ — у любой реплики с отметкой:
+        // с 4ffef4a1f сервер метку обычной реплики ставит в точке приёма, одним числом
+        // с live-баллоном (дефект 2b9a5252). Метка здесь — только идентичность доставки
+        // для дедупа; признак служебного сообщения — auto/senderChatName (см. isServiceMessage).
+        if (item.timestamp !== null) users.add(`user:${item.timestamp}:${textOf(item.text)}`);
+        break;
+      }
+      // Текст — не целые строки, а хвост последнего хода по виду: дельты живой ленты
+      // опознаются как его продолжение (см. consumeTextTail).
+      case 'text': if (inLastTurn) tails.set('text', (tails.get('text') ?? '') + textOf(item.text)); break;
+      case 'thinking': if (inLastTurn) tails.set('thinking', (tails.get('thinking') ?? '') + textOf(item.text)); break;
+      case 'tool_use': ids.add(`tool:${textOf(item.id)}`); break;
+      case 'ask_question': ids.add(`tool:${textOf(item.toolUseId)}`); break;
+      case 'plan_review': ids.add(`perm:${textOf(item.requestId)}`); break;
+      case 'team_plan': ids.add(`team:${textOf(item.planId)}`); break;
+      default: break;
+    }
+  }
+  return { ids, users, tails };
+}
+
+/**
+ * Идентичность доставки user_message. Метку несёт и обычная реплика человека: сервер
+ * ставит её в точке приёма и отдаёт одним числом в live-баллон и в запись истории
+ * (4ffef4a1f, дефект 2b9a5252) — поэтому ключ из живого кадра и из снимка совпадают.
+ * Кадр без метки (сервер до этой правки) идентификатора не даёт — он не дедуплицируется
+ * вовсе. Наличие метки — не признак служебного сообщения, а только идентичность доставки
+ * для дедупа: признак служебного — auto/senderChatName (см. isServiceMessage).
+ */
+function userMessageKey(message: UserMessageLiveMessage): string | null {
+  if (message.timestamp === null) return null;
+  return `user:${message.timestamp}:${message.text}`;
+}
+
+/**
+ * Признак отправителя user_message — минимальная форма, которую несут и live-сообщение
+ * (serverMessages.ts:109), и сохранённая запись истории (storedMessages.ts:23).
+ * В снимке истории поля может не быть вовсе (readHistory не разбирает записи,
+ * api/client.ts:121-128) — поэтому форма опциональна и проверка ниже на это рассчитана.
+ */
+export type UserMessageOrigin = { auto?: boolean | null; senderChatName?: string | null };
+
+/**
+ * Служебное сообщение, а не реплика человека: доклад задачи или решение команды.
+ * Признак — `auto` либо имя чата-отправителя (`senderChatName`), как в веб-морде
+ * (chatReducer.ts:567). Отметка времени (`timestamp`) признаком служебного НЕ является:
+ * с 4ffef4a1f её несёт и обычная реплика человека, и метка нужна только для дедупа
+ * доставки — иначе реплика человека уезжала бы в ветку докладов.
+ */
+function isServiceMessage(message: UserMessageOrigin): boolean {
+  return message.auto === true || (typeof message.senderChatName === 'string' && message.senderChatName !== '');
+}
+
+/**
+ * Подпись user_message — одна для живой ленты и снимка /history: служебный доклад
+ * не выдаётся за реплику человека. Разъезжание подписей ленты и истории — дефект,
+ * который эта функция и закрывает (хвост ревью a25ba32c7).
+ */
+export function userMessageLabel(message: UserMessageOrigin): string {
+  if (!isServiceMessage(message)) return 'Вы: ';
+  const from = message.senderChatName;
+  return typeof from === 'string' && from !== '' ? `Из «${from}»: ` : 'Авто: ';
+}
+
+/** Текст отказа хаба без обёртки SignalR: код отказа остаётся в строке. */
+export function hubFailureText(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const marker = raw.lastIndexOf('HubException: ');
+  return marker >= 0 ? raw.slice(marker + 'HubException: '.length) : raw;
+}
+
+export class ChatSessionController implements LiveSession {
+  private readonly api: ApiClient;
+  private readonly token: string;
+  private readonly hub: SessionHub;
+  private readonly renderer: TerminalRenderer;
+  private readonly verbose: boolean;
+  private readonly turns: TurnRegistry;
+  private readonly permissions: PermissionQueue;
+  private readonly events: LiveSessionEvents;
+  private readonly interruptAckTimeoutMs: number;
+
+  private epoch = 0;
+  private sessionId: string | null = null;
+  private sessionDto: SessionDto | null = null;
+  private buffering = false;
+  private buffer: LiveMessage[] = [];
+  /** Идентичности доставки снимка (user_message с отметкой). */
+  private seen = new Set<string>();
+  /** Id-ключи живых кадров этого поколения: тот же кадр не печатается дважды. */
+  private seenIds = new Set<string>();
+  /** Id-ключи снимка истории: реплей сохранённого кадра не печатается из буфера. */
+  private snapshotIds = new Set<string>();
+  /** Идентичности уже напечатанных user_message: повтор той же доставки не печатается. */
+  private seenUsers = new Set<string>();
+  /**
+   * Хвост текста последнего хода снимка по виду ('text' | 'thinking' | 'guest'):
+   * дельта живой ленты опознаётся как его продолжение, а не как целая строка
+   * (см. consumeTextTail). Пустой хвост, начало нового хода в буфере и первый не
+   * подходящий кадр цепочку закрывают.
+   */
+  private textTails = new Map<string, string>();
+  /** В буфере этого окна начался новый ход: его текст не продолжение снимка. */
+  private bufferNewTurn = false;
+  /** Снимок очереди сообщений: заменяется целиком на каждый pending_messages. */
+  private pendingItems: PendingMessage[] = [];
+  /**
+   * Запросы разрешения, на которые ответ ушёл от ЭТОГО клиента. Вердикт разрешения
+   * сервер рассылает во всю группу чата, включая того, кто ответил (TurnProcessHost.cs:662),
+   * и на живом стенде этот кадр приходит раньше, чем RespondPermission вернётся: без
+   * различения свой ответ читается как чужой (b76df024). Свой запрос очередь снимет сама.
+   */
+  private ownAnswers = new Set<string>();
+  /**
+   * Поколение восстановления, подтвердившее снимок очереди (434b495c). Снимок переживает
+   * сверку (сервер повторяет его в JoinSession), но только снимок текущего поколения
+   * подтверждает его: очередь — состояние текущего процесса сервера, и что именно он
+   * держит после перезапуска, говорит только его собственный снимок. После заведённой
+   * сверки без pending_messages старый снимок не подтверждён ничем — это призрак,
+   * он снимается с честным «пуста».
+   */
+  private pendingSnapshotEpoch = 0;
+  /** true — последний снимок очереди прислал сервер, а не остался от прежней сверки. */
+  private pendingFresh = false;
+
+  /** Номер поколения восстановления: каждый reconnect (и open/close) увеличивает его. */
+  private connectionEpoch = 0;
+  /** Идущая сверка: ключ sessionId + epoch, чтобы не запускать вторую параллельно. */
+  private resync: { key: string; promise: Promise<void> } | null = null;
+  /** Идущая послеходовая перечитка истории: одной на ход, параллельной второй не бывает. */
+  private historyRefresh: { key: string; promise: Promise<void> } | null = null;
+  /** true — снимок этого хода уже перечитан: догнавший его result/exited не даёт второго чтения. */
+  private historyRefreshedForTurn = false;
+  /** Разрыв случился при незавершённом потоке: текст мог потеряться. */
+  private deltaSinceTurnEnd = false;
+  /** Поколение, для которого пропуск уже напечатан: onReconnecting повторяется попытками. */
+  private warnedMissFor = -1;
+  /** После показа предупреждения о пропуске ближайший result/exited сверяет историю ещё раз. */
+  private verifyAfterTurn = false;
+
+  private state: TurnState = 'idle';
+  /** Отправка принята сервером: ход занят, пока не закончился (см. преамбулу). */
+  private acceptedSend = false;
+  /** seq хода, чей итог уже напечатан: повторный терминальный кадр не даёт второй строки. */
+  private finalizedSeq: number | null = null;
+  /** seq хода, чей exited ждёт ответа на отправленный Interrupt. */
+  private pendingExit: number | null = null;
+  private closed = false;
+  private unsubscribes: Array<() => void> = [];
+
+  constructor(options: ChatSessionControllerOptions) {
+    this.api = options.api;
+    this.token = options.token;
+    this.hub = options.hub;
+    this.renderer = options.renderer;
+    this.verbose = options.verbose ?? false;
+    this.turns = options.turns ?? new TurnRegistry();
+    this.events = options.events ?? {};
+    this.interruptAckTimeoutMs = options.interruptAckTimeoutMs ?? DEFAULT_INTERRUPT_ACK_TIMEOUT_MS;
+    this.permissions = options.permissions ?? new PermissionQueue(
+      this.renderer,
+      async (sessionId, requestId, behavior) => {
+        // Ответ считается своим с момента отправки: разрешение снимется им же, и печатать
+        // его «ответом другого клиента» нельзя. Отказанная отправка своей не остаётся.
+        this.ownAnswers.add(requestId);
+        try {
+          await this.hub.respondPermission(sessionId, requestId, behavior);
+        } catch (err) {
+          this.ownAnswers.delete(requestId);
+          throw err;
+        }
+      },
+    );
+    this.unsubscribes = [
+      this.hub.onMessage((message) => { this.handleLive(message); }),
+      this.hub.onReconnecting(() => { this.handleReconnecting(); }),
+      this.hub.onReconnected(() => { this.handleReconnected(); }),
+      this.hub.onClose(() => { this.handleClose(); }),
+    ];
+  }
+
+  get session(): string | null {
+    return this.sessionId;
+  }
+
+  get currentState(): TurnState {
+    return this.state;
+  }
+
+  /** Занятый ход: серверный статус или принятая сервером отправка (см. `acceptedSend`). */
+  isBusy(): boolean {
+    return BUSY_STATES.has(this.state) || this.acceptedSend;
+  }
+
+  /**
+   * Номер текущего хода в общем реестре; 0 — чат не открыт или ещё никогда не был занят.
+   * Меняется только на начале нового хода (TurnRegistry.enter поднимает номер, когда ход
+   * не занят) — по нему потребитель шва отличает новый ход от продолжения прежнего.
+   */
+  turnSeq(): number {
+    const sessionId = this.sessionId;
+    return sessionId === null ? 0 : this.turns.currentSeq(sessionId);
+  }
+
+  hasPendingPermission(): boolean {
+    return this.permissions.size > 0;
+  }
+
+  answerPermission(line: string): Promise<boolean> {
+    return this.permissions.handleLine(line);
+  }
+
+  /**
+   * Открыть чат: JoinSession ДО GET history, live-события во время загрузки буферизуются.
+   * Возвращает снимок для печати вызывающим; после печати вызывающий зовёт flushBuffered(),
+   * чтобы буфер лёг в ленту уже с дедупликацией. null — выбор перебит более поздним open.
+   */
+  async open(session: SessionDto): Promise<{ history: StoredMessage[] } | null> {
+    const epoch = ++this.epoch;
+    const previous = this.sessionId;
+    this.sessionId = session.id;
+    this.sessionDto = session;
+    // Открытие — тоже смена поколения: незавершённая сверка прежнего чата не должна
+    // применить свой снимок поверх только что выбранного.
+    this.connectionEpoch += 1;
+    this.buffering = true;
+    this.buffer = [];
+    this.pendingFresh = false;
+    this.seen.clear();
+    this.seenIds.clear();
+    this.snapshotIds.clear();
+    this.seenUsers.clear();
+    this.textTails.clear();
+    this.bufferNewTurn = false;
+    this.pendingItems = [];
+    this.pendingSnapshotEpoch = 0;
+    this.deltaSinceTurnEnd = false;
+    this.warnedMissFor = -1;
+    this.verifyAfterTurn = false;
+    this.historyRefreshedForTurn = false;
+    this.state = 'idle';
+    this.acceptedSend = false;
+    // Лента нового чата начинается с чистого листа: итог прежнего хода к ней не относится,
+    // а seq у другого чата может совпасть числом.
+    this.finalizedSeq = null;
+    this.pendingExit = null;
+
+    try {
+      await this.hub.joinSession(session.id);
+      if (epoch !== this.epoch) return null;
+      if (previous !== null && previous !== session.id) {
+        // Выходим из прежнего чата ПОСЛЕ удачного входа в новый: отказ JoinSession не
+        // оставляет нас без ленты старого чата. События обоих фильтруются по sessionId.
+        // Здесь же и смена: ожидающие разрешения прежнего чата отклоняются, а не снимаются
+        // молча — ушедший клиент не должен держать серверный запрос до его таймаута.
+        // Повторное открытие того же чата их не трогает: они относятся к оставшемуся
+        // открытым хода, а не к ушедшему клиенту.
+        await this.permissions.denyAll();
+        try {
+          await this.hub.leaveSession(previous);
+        } catch {
+          // Не ушли со старого — новый уже открыт, лента прежнего просто не нужна.
+        }
+        if (epoch !== this.epoch) return null;
+        this.turns.forget(previous);
+      }
+      const history = await this.readHistory(session);
+      if (epoch !== this.epoch) return null;
+      this.applySnapshotKeys(history);
+      return { history };
+    } catch (err) {
+      if (epoch === this.epoch) {
+        this.buffering = false;
+        this.buffer = [];
+        this.sessionId = previous;
+        this.state = 'idle';
+      }
+      throw err;
+    }
+  }
+
+  /** Применить буфер, накопленный во время history, и продолжить живую ленту. */
+  flushBuffered(): void {
+    if (!this.buffering) return;
+    this.buffering = false;
+    const pending = this.buffer.splice(0);
+    for (const message of pending) {
+      if (this.isBufferedDuplicate(message)) continue;
+      this.dispatch(message);
+    }
+  }
+
+  /** Строка хода: тот же SendMessage, что у веб-морды (пути/режим/auto клиент не выставляет). */
+  async send(text: string): Promise<void> {
+    const sessionId = this.sessionId;
+    if (sessionId === null) {
+      this.renderer.print('Сначала откройте чат: /chats → /open 1 или создайте: /new.', 'muted');
+      return;
+    }
+    const trimmed = text.trim();
+    if (trimmed === '') return;
+    let outcome: SendOutcome;
+    try {
+      outcome = await this.hub.sendMessage(sessionId, trimmed);
+    } catch (err) {
+      this.reportFailure(err);
+      // Idempotency key у SendMessage нет: автоповтор мог бы отправить ход дважды.
+      // Исход неизвестен — человек повторит сам, а лента сверяется после reconnect.
+      this.renderer.print(
+        'Исход отправки неизвестен: сообщение могло не дойти. Автоповтора нет; сверьтесь с лентой (/history).',
+        'muted',
+      );
+      return;
+    }
+    if (outcome === 'refused') {
+      // Реплика отклонена ДО принятия: ход не начинался — ни баллона, ни занятости хода,
+      // ни автоповтора. Причина отказа — в серверном error-кадре: он и есть единственная
+      // строка клиента об этом отказе (та же одна точка правды, что в веб-морде — b49bb364).
+      return;
+    }
+    // Сервер принял сообщение: ход занят сразу, не дожидаясь status_changed — Ctrl+C
+    // сразу после отправки должен прерывать ход, а не сообщать «Ход не идёт».
+    // Тот же факт входит и в общий реестр: без него первый Ctrl+C в этом окне получил бы
+    // «Interrupt уже отправлен за этот ход», хотя за этот ход ещё ничего не уходило.
+    this.acceptedSend = true;
+    this.turns.enter(sessionId);
+    if (outcome === 'started') {
+      // Отправитель своей реплики с сервера не получает (senderConnectionId) — печатаем сами.
+      this.renderer.print(`Вы: ${trimmed}`);
+      return;
+    }
+    this.renderer.print(
+      outcome === 'queued-preempted'
+        ? 'Сообщение в очереди: идущий ход прерван ради него.'
+        : 'Сообщение в очереди: чат занят, отправлю после завершения хода.',
+      'muted',
+    );
+  }
+
+  /**
+   * Прерывание хода. Не более одного Interrupt за серверный ход (TurnRegistry), отказ права
+   * не выдаётся за остановку: «Ход прерван.» печатается только по серверному терминальному
+   * кадру и только если вызов этого seq подтверждён. Результат вызова живёт в реестре, а
+   * возвращённый Promise — тот же, что ждёт REPL при выходе (потребитель, не владелец).
+   */
+  async interrupt(): Promise<boolean> {
+    const sessionId = this.sessionId;
+    if (sessionId === null) {
+      this.renderer.print('Чат не открыт: прерывать нечего.', 'muted');
+      return false;
+    }
+    if (!this.isBusy()) {
+      this.renderer.print('Ход не идёт: прерывать нечего.', 'muted');
+      return false;
+    }
+    const seq = this.turns.tryInterrupt(sessionId);
+    if (seq === 0) {
+      this.renderer.print('Interrupt уже отправлен за этот ход: Второй Ctrl+C — выход.', 'muted');
+      return false;
+    }
+    this.renderer.print('Отправляю Interrupt…', 'muted');
+    const promise = this.requestInterrupt(sessionId, seq);
+    this.turns.registerInterrupt(sessionId, seq, promise);
+    return (await promise) === 'accepted';
+  }
+
+  /**
+   * Вызов хаба и его исход за конкретный seq. Ответа ждём не дольше потолка: молчащий
+   * сервер даёт исход unknown, а не выдуманное «прервано» или «упало». Отказ права
+   * печатается сразу и остаётся отдельной строкой; обрыв транспорта — тоже unknown.
+   */
+  private requestInterrupt(sessionId: string, seq: number): Promise<InterruptOutcome> {
+    const attempt = this.hub.interrupt(sessionId).then(
+      (): InterruptOutcome => 'accepted',
+      (err: unknown): InterruptOutcome => {
+        if (hubDenialCode(err) === null) return 'unknown';
+        this.reportFailure(err);
+        return 'denied';
+      },
+    );
+    let timer: NodeJS.Timeout | null = null;
+    const timeout = new Promise<InterruptOutcome>((resolve) => {
+      timer = setTimeout(() => { resolve('unknown'); }, this.interruptAckTimeoutMs);
+      timer.unref(); // ожидание ответа не держит процесс живым само по себе
+    });
+    return Promise.race([attempt, timeout])
+      .finally(() => { if (timer !== null) clearTimeout(timer); })
+      .then((outcome) => {
+        this.onInterruptSettled(sessionId, seq, outcome);
+        return outcome;
+      });
+  }
+
+  /**
+   * Ответ на Interrupt получен. Подтверждение ставится только за свой seq (реестр сам
+   * отбросит ответ прежнего хода). Строка «жду завершения» — до итоговой: после result
+   * или после смены хода её уже не печатаем.
+   */
+  private onInterruptSettled(sessionId: string, seq: number, outcome: InterruptOutcome): void {
+    if (outcome === 'accepted') this.turns.acceptInterrupt(sessionId, seq);
+    if (this.finalizedSeq === seq) return;
+    if (this.closed || this.sessionId !== sessionId) return;
+    if (this.turns.currentSeq(sessionId) !== seq) return;
+    if (outcome === 'accepted') {
+      this.renderer.print('Сервер принял Interrupt; жду завершения хода.', 'muted');
+    }
+  }
+
+  /** EOF/не-TTY при живом соединении: ожидающие разрешения отклоняются. */
+  async denyPendingOnEof(): Promise<void> {
+    await this.permissions.denyAll();
+  }
+
+  /** Выход: LeaveSession и stop. Ход на сервере при этом продолжается. */
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    const sessionId = this.sessionId;
+    this.epoch += 1;
+    this.connectionEpoch += 1;
+    this.sessionId = null;
+    this.sessionDto = null;
+    this.buffering = false;
+    this.buffer = [];
+    this.pendingItems = [];
+    this.pendingSnapshotEpoch = 0;
+    this.state = 'idle';
+    this.acceptedSend = false;
+    this.finalizedSeq = null;
+    this.pendingExit = null;
+    // Тот же смысл, что при смене чата: ожидающие запросы отклоняются, пока соединение
+    // ещё живо, — иначе сервер держит их до своего таймаута.
+    await this.permissions.denyAll();
+    for (const unsubscribe of this.unsubscribes.splice(0)) unsubscribe();
+    try {
+      if (sessionId !== null) await this.hub.leaveSession(sessionId);
+    } catch {
+      // Соединение уже могло закрыться.
+    }
+    try {
+      await this.hub.stop();
+    } catch {
+      // Остановка не должна шуметь при выходе.
+    }
+  }
+
+  /** Единственный вход live-событий: публичный ради тестов, подписка уже стоит. */
+  handleLive(message: LiveMessage): void {
+    if (message.type === 'unknown') {
+      if (this.verbose) {
+        this.renderer.print(`Неизвестное событие: ${message.originalType || '—'}`, 'muted');
+      }
+      return;
+    }
+    if (this.sessionId === null || message.sessionId !== this.sessionId) return;
+    if (this.buffering) {
+      // Начало нового хода в буфере — граница: текст после неё не продолжение снимка,
+      // даже если совпал с ним дословно. turn_start_phase приходит только с началом
+      // хода (status_changed — нет: сервер повторяет и текущий статус в JoinSession).
+      if (message.type === 'turn_start_phase') this.bufferNewTurn = true;
+      this.buffer.push(message);
+      return;
+    }
+    const key = idKey(message);
+    if (key !== null && this.seenIds.has(key)) return;
+    if (key !== null) this.seenIds.add(key);
+    this.dispatch(message);
+  }
+
+  /**
+   * Транспорт сообщает о разрыве. Ход на сервере продолжается — клиент только честно
+   * сообщает об этом и запоминает, что поток мог оборваться посередине.
+   */
+  private handleReconnecting(): void {
+    if (this.closed || this.sessionId === null) return;
+    this.renderer.status('Связь с сервером потеряна; восстанавливаю…');
+    if (this.deltaSinceTurnEnd) {
+      this.verifyAfterTurn = true;
+      // Одна и та же потеря связи даёт несколько попыток reconnect: строка о пропуске —
+      // один раз на поколение, иначе лента заполняется повтором одного и того же.
+      if (this.warnedMissFor !== this.connectionEpoch) {
+        this.warnedMissFor = this.connectionEpoch;
+        this.renderer.print('Часть потока могла быть пропущена; лента будет сверена с историей.', 'muted');
+      }
+    }
+  }
+
+  /** Связь вернулась: новое поколение и одна сверка ленты на это поколение. */
+  private handleReconnected(): void {
+    const sessionId = this.sessionId;
+    if (this.closed || sessionId === null) return;
+    this.connectionEpoch += 1;
+    this.renderer.status('Связь восстановлена; сверяю ленту с историей…', 'muted');
+    this.startResync(sessionId).catch((err: unknown) => { this.reportResyncFailure(err); });
+  }
+
+  /** Соединение закрыто окончательно (stop или исчерпан reconnect): REPL продолжает жить. */
+  private handleClose(): void {
+    if (this.closed || this.sessionId === null) return;
+    this.renderer.error('Соединение с сервером закрыто. Ход на сервере не остановлен.');
+    this.renderer.print('Локальные /help, /history и /quit работают; любая серверная команда сообщит об обрыве.', 'muted');
+  }
+
+  /**
+   * Сверка ленты: single-flight на пару sessionId + epoch. Повторный запуск в том же
+   * поколении (например, когда result приходит вслед за reconnect) получает тот же промис,
+   * поэтому второго чтения истории нет.
+   */
+  private startResync(sessionId: string): Promise<void> {
+    const epoch = this.connectionEpoch;
+    const key = `${sessionId}:${epoch}`;
+    if (this.resync !== null && this.resync.key === key) return this.resync.promise;
+    const promise = this.resyncNow(sessionId, epoch);
+    const record = { key, promise };
+    this.resync = record;
+    const clear = (): void => {
+      if (this.resync === record) this.resync = null;
+    };
+    void promise.then(clear, clear);
+    return promise;
+  }
+
+  /**
+   * Последовательность восстановления: JoinSession (сервер сам повторяет статус,
+   * ожидающий интерактив и очередь сообщений) → полный GET history → замена снимка →
+   * разбор live-буфера с дедупликацией. Результат поколения, которое уже перебито
+   * следующим reconnect или сменой чата, отбрасывается: к своему epoch применяется
+   * только свой снимок.
+   */
+  private async resyncNow(sessionId: string, epoch: number): Promise<void> {
+    const session = this.sessionDto;
+    if (session === null || session.id !== sessionId) return;
+    this.buffering = true;
+    this.buffer = [];
+    this.bufferNewTurn = false;
+    // С этой сверки снимок очереди ещё не приходил: всё, что есть сейчас, — прежний.
+    this.pendingFresh = false;
+    try {
+      await this.hub.joinSession(sessionId);
+      if (!this.isLiveResync(sessionId, epoch)) return;
+      const history = await this.readHistory(session);
+      if (!this.isLiveResync(sessionId, epoch)) return;
+      this.applySnapshot(history);
+      this.flushBuffered();
+      // Снимок очереди подтверждён этим же поколением (сервер прислал его в JoinSession
+      // или позже) — оставляем его. Не подтверждён — старый снимок не показываем: он мог
+      // описывать очередь, которой уже нет (434b495c).
+      if (this.pendingSnapshotEpoch !== epoch) {
+        this.pendingItems = [];
+        this.renderer.print('Очередь сообщений пуста.', 'muted');
+      }
+      this.events.historyReplaced?.(sessionId, history);
+      this.renderer.print(`Лента сверена с историей: ${history.length} записей.`, 'muted');
+    } catch (err) {
+      if (this.isLiveResync(sessionId, epoch)) {
+        // Снимок не заменился, но кадры, пришедшие во время неудачной сверки, — живые:
+        // их разбор против прежних ключей дедупликации честен. Молча их выбросить —
+        // значит потерять то, что клиент уже получил.
+        this.flushBuffered();
+        // Очередь сообщений приходит с JoinSession этой сверки; раз она не состоялась,
+        // прежний снимок — не последние сведения о ней, а «призрак».
+        if (!this.pendingFresh && this.pendingItems.length > 0) {
+          this.pendingItems = [];
+          this.renderer.print('Очередь сообщений: состояние неизвестно (сверка не удалась).', 'muted');
+        }
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Снимок истории становится ключами дедупликации. seenIds очищается: replay разрешения
+   * после reconnect должен дойти до очереди (уже решённые отсекаются её собственным
+   * множеством отвеченных). seenUsers и очередь сообщений здесь не трогаются: их снимок
+   * приходит отдельно (user_message с отметкой доставки, pending_messages целиком), и
+   * несогласованный снимок снимает сама сверка — applySnapshot к нему не обращается.
+   */
+  private applySnapshot(history: StoredMessage[]): void {
+    this.applySnapshotKeys(history);
+    this.seenIds.clear();
+  }
+
+  /** Снимок становится своими ключами: id, идентичностями доставки и хвостами текста. */
+  private applySnapshotKeys(history: StoredMessage[]): void {
+    const keys = historyDedupKeys(history);
+    this.seen = keys.users;
+    this.snapshotIds = keys.ids;
+    this.textTails = keys.tails;
+  }
+
+  /**
+   * true — буферный кадр уже представлен снимком: по id, а текстовый кадр без id —
+   * как продолжение текста снимка (разная гранулярность: блок истории против дельт ленты).
+   * Id-ключ записывается в seenIds: тот же кадр не должен пройти дважды в одном поколении.
+   */
+  private isBufferedDuplicate(message: LiveMessage): boolean {
+    const id = idKey(message);
+    if (id !== null) {
+      if (this.seenIds.has(id) || this.snapshotIds.has(id)) return true;
+      this.seenIds.add(id);
+      return false;
+    }
+    switch (message.type) {
+      case 'text_delta': return this.consumeTextTail('text', message.text);
+      case 'thinking_delta': return this.consumeTextTail('thinking', message.text);
+      case 'guest_text': return this.consumeTextTail('guest', message.text);
+      default: return false;
+    }
+  }
+
+  /**
+   * true — текстовый кадр является продолжением снимка, а не новым текстом. История
+   * хранит текст хода блоками, живая лента даёт тот же текст дельтами: точковое
+   * сравнение целых строк печатало бы снятый ход второй раз. Кадр — продолжение, пока
+   * он входит в остаток хвоста с его начала; хвост сдвигается на кадр. Первый не
+   * подошедший кадр закрывает цепочку вида: дальше текст считается новым и со снимком
+   * не сверяется — настоящий новый ответ не должен быть проглочен совпадением.
+   */
+  private consumeTextTail(kind: string, text: string): boolean {
+    if (this.bufferNewTurn) {
+      this.textTails.delete(kind);
+      return false;
+    }
+    const rest = this.textTails.get(kind);
+    if (rest === undefined) return false;
+    if (!rest.startsWith(text)) {
+      this.textTails.delete(kind);
+      return false;
+    }
+    if (rest.length === text.length) this.textTails.delete(kind);
+    else this.textTails.set(kind, rest.slice(text.length));
+    return true;
+  }
+
+  private isLiveResync(sessionId: string, epoch: number): boolean {
+    return !this.closed && this.sessionId === sessionId && this.connectionEpoch === epoch;
+  }
+
+  /** Ближайшие result/exited после предупреждения о пропуске: сверка ещё раз. */
+  private scheduleVerify(): void {
+    const sessionId = this.sessionId;
+    if (!this.verifyAfterTurn || sessionId === null) return;
+    this.verifyAfterTurn = false;
+    this.renderer.print('Сверяю ленту с историей после восстановления связи…', 'muted');
+    this.startResync(sessionId).catch((err: unknown) => { this.reportResyncFailure(err); });
+  }
+
+  /**
+   * Конец хода: снимок ленты перечитывается с сервера. /history показывает локальный
+   * снимок (terminal/commands.ts), и без этой перечитки он остаётся тем, что было на
+   * момент открытия чата: реплики и ответы текущей сессии в нём отсутствуют (a2fafa19).
+   * Здесь не нужно то, что нужно после обрыва: соединения не менялось — очередь сообщений
+   * и ожидающий интерактив сервер уже знает своё состояние, и JoinSession ради него не
+   * зовётся. Окно чтения — буфер, как при сверке после обрыва: кадры, пришедшие во время
+   * чтения, не теряются и не печатаются вторым разом. Одна перечитка на ход: догнавший
+   * этот же ход result или exited второго чтения не дают, следующий ход — получает свою.
+   */
+  private refreshHistoryAfterTurn(): void {
+    const sessionId = this.sessionId;
+    const session = this.sessionDto;
+    if (this.closed || sessionId === null || session === null) return;
+    const epoch = this.connectionEpoch;
+    const key = `${sessionId}:${epoch}`;
+    // Та же сверка этого поколения уже идёт (или идёт перечитка) — второе чтение не нужно.
+    if (this.resync !== null && this.resync.key === key) return;
+    if (this.historyRefresh !== null && this.historyRefresh.key === key) return;
+    // Содержимое этого хода уже перечитано: догнавший result или exited второй цели не даёт.
+    if (this.historyRefreshedForTurn) return;
+    this.historyRefreshedForTurn = true;
+    const promise = this.readHistoryNow(session, sessionId, epoch);
+    const record = { key, promise };
+    this.historyRefresh = record;
+    const clear = (): void => {
+      if (this.historyRefresh === record) this.historyRefresh = null;
+    };
+    void promise.then(clear, clear);
+  }
+
+  /** Перечитать историю и заменить снимок; результат чужого поколения отбрасывается. */
+  private async readHistoryNow(session: SessionDto, sessionId: string, epoch: number): Promise<void> {
+    this.buffering = true;
+    this.buffer = [];
+    // Буфер очищен: прежний признак «в буфере начался новый ход» к нему уже не относится.
+    this.bufferNewTurn = false;
+    try {
+      const history = await this.readHistory(session);
+      if (!this.isLiveResync(sessionId, epoch)) return;
+      this.applySnapshot(history);
+      this.flushBuffered();
+      this.events.historyReplaced?.(sessionId, history);
+    } catch {
+      // Снимок не заменился: вид остаётся прежним, а кадры, дошедшие во время чтения,
+      // разбираются против прежних ключей — они живые.
+      this.flushBuffered();
+    }
+  }
+
+  /**
+   * true — реплику нужно напечатать. Дедуп идёт только по идентичности доставки
+   * (отметке времени): с 4ffef4a1f её несёт и обычная реплика человека — тем же
+   * числом, что её запись истории, поэтому живой кадр опознаётся снимком. Без метки
+   * (сервер до этой правки) совпадение текста повтором не считается. Сверка со снимком
+   * истории — та же идентичность: replay уже сохранённого сообщения после reconnect
+   * не печатается второй раз. Служебность здесь не участвует: метка — не признак
+   * доклада (он — auto/senderChatName, см. isServiceMessage).
+   */
+  private markUserMessage(message: UserMessageLiveMessage): boolean {
+    const key = userMessageKey(message);
+    if (key === null) return true;
+    if (this.seen.has(key) || this.seenUsers.has(key)) return false;
+    this.seenUsers.add(key);
+    return true;
+  }
+
+  /** Доставленное из очереди сообщение снимает свой элемент; true — элемент был в снимке. */
+  private dropPending(text: string): boolean {
+    const index = this.pendingItems.findIndex((item) => item.text === text);
+    if (index < 0) return false;
+    this.pendingItems.splice(index, 1);
+    return true;
+  }
+
+  /**
+   * Снимок очереди печатается содержимым, а не только размером: «в очереди 2» без того,
+   * что в ней, — состояние, которое человек не может ни проверить, ни снять.
+   */
+  private renderPendingQueue(): void {
+    const items = this.pendingItems;
+    if (items.length === 0) {
+      this.renderer.print('Очередь сообщений пуста.', 'muted');
+      return;
+    }
+    this.renderer.print(`Очередь сообщений: ${items.length}.`, 'muted');
+    for (const item of items) {
+      const from = item.senderChatName !== null && item.senderChatName !== '' ? ` из «${item.senderChatName}»` : '';
+      this.renderer.print(`  в очереди${from}: ${item.text}`, 'muted');
+    }
+  }
+
+  private reportResyncFailure(error: unknown): void {
+    if (this.closed) return;
+    this.renderer.error(`Сверка ленты не удалась: ${hubFailureText(error)}`);
+    this.renderer.print('Лента может быть неполной; /history покажет сохранённое.', 'muted');
+  }
+
+  /**
+   * Список чатов после удаления: те же ручки, что у /chats (projectSessions / chats).
+   * Формат строки свой — терминальные метки времени и метки чата здесь не нужны.
+   */
+  private async showChatList(projectId: string | null): Promise<void> {
+    try {
+      const chats = projectId === null
+        ? await this.api.chats(this.token)
+        : await this.api.projectSessions(this.token, projectId);
+      // Пока шло чтение, выбор мог смениться (/open, /new) — список прежнего контекста не нужен.
+      if (this.sessionId !== null) return;
+      if (chats.length === 0) {
+        this.renderer.print('Чатов больше нет. Новый: /new [название].', 'muted');
+        return;
+      }
+      for (const [index, chat] of chats.entries()) {
+        this.renderer.print(`  ${index + 1}  ${chat.name ?? chat.id} · ${chat.status ?? '—'}`);
+      }
+      this.renderer.print('Открыть: /open 1 · создать: /new', 'muted');
+    } catch (err) {
+      this.reportFailure(err);
+      this.renderer.print('Список чатов не получился; он доступен через /chats.', 'muted');
+    }
+  }
+
+  private dispatch(message: LiveMessage): void {
+    switch (message.type) {
+      case 'status_changed': this.applyStatus(message.status, message.lastMessage); break;
+      case 'turn_start_phase':
+        this.renderer.status(message.phase === 'queued' ? 'Ход в очереди на запуск…' : 'Запускаю ход…');
+        break;
+      case 'session_started':
+        this.renderer.status(`Ход · ${message.model} · ${message.mode}`, 'muted');
+        break;
+      case 'text_delta':
+        this.deltaSinceTurnEnd = true;
+        this.renderer.stream(message.text);
+        break;
+      case 'thinking_delta':
+        // Сырое reasoning не печатаем: только свёрнутый статус.
+        this.renderer.status('Размышление…');
+        break;
+      case 'tool_use':
+        this.renderer.status(`Инструмент: ${message.name}…`);
+        break;
+      case 'tool_started':
+        this.renderer.status('Инструмент выполняется…');
+        break;
+      case 'tool_progress':
+        this.renderer.status(`Инструмент${message.lastTool ? `: ${message.lastTool}` : ''}${message.label ? ` · ${message.label}` : ''}`);
+        break;
+      case 'tool_result':
+        this.renderer.status(
+          message.isError ? `Инструмент завершился ошибкой: ${message.content}` : 'Инструмент завершён.',
+          message.isError ? 'error' : 'muted',
+        );
+        break;
+      case 'permission_request':
+        this.permissions.offer({
+          sessionId: message.sessionId,
+          requestId: message.requestId,
+          toolName: message.toolName,
+          toolInput: message.toolInput,
+        });
+        break;
+      case 'interaction_resolved':
+        // Свой ответ: тот же кадр приходит и отправителю. Очередь снимет запрос своим
+        // ответом — называть его «ответом другого клиента» нельзя (b76df024).
+        if (message.kind === 'permission' && this.ownAnswers.has(message.id)) break;
+        this.permissions.resolve(message.kind, message.id);
+        break;
+      case 'user_message':
+        // Повтор доставки (доклад, replay после reconnect) отсекается по идентичности;
+        // реплика без неё печатается всегда. Служебное сообщение различается по
+        // auto/senderChatName, а не по наличию метки времени (см. isServiceMessage).
+        if (this.markUserMessage(message)) {
+          const wasQueued = this.dropPending(message.text);
+          this.renderer.print(`${userMessageLabel(message)}${message.text}`);
+          // Сообщение снялось из снимка очереди: остаток очереди — то, что ещё ждёт.
+          if (wasQueued) this.renderPendingQueue();
+        }
+        break;
+      case 'guest_text':
+        this.renderer.print(`Гость: ${message.text}`);
+        break;
+      case 'pending_messages':
+        // Сервер присылает полный снимок очереди: он заменяет локальный целиком
+        // и подтверждает его для текущей сверки.
+        this.pendingItems = [...message.items];
+        this.pendingSnapshotEpoch = this.connectionEpoch;
+        this.pendingFresh = true;
+        this.renderPendingQueue();
+        break;
+      case 'composer_restore': {
+        // «Стоп» вернул прерванное пользовательское сообщение (фича «честная очередь»):
+        // сервер изъял его из очереди и отдал обратно клиенту — без этой ветки текст
+        // терялся для человека (дефект 0c656e7a). Путь один — предзаполнение строки ввода:
+        // текст ставится в ПУСТОЙ буфер, человек правит и жмёт Enter. text=null — нечего
+        // возвращать (прерван авто/агентский ход, своих в очереди не было): ни подстановки,
+        // ни строки. Набранный черновик важнее серверного restore: prefill вернёт false,
+        // и строки не будет (тот же приоритет, что на вебе — Composer.tsx).
+        if (message.text === null) break;
+        if (this.renderer.inputZone?.prefill?.(message.text) === true) {
+          this.renderer.print('Сообщение вернулось в строку ввода: отредактируй и отправь.', 'muted');
+        }
+        break;
+      }
+      case 'result': {
+        // result — терминальный кадр и доказательство штатного конца: он побеждает
+        // отложенный exited и поздний ответ Interrupt, второй строки уже не будет.
+        const seq = this.turns.currentSeq(message.sessionId);
+        // «Итог:» — исход хода, который клиент действительно наблюдал: занятый реестр или
+        // принятая отправка. result-кадр с subtype 'error' без наблюдаемого хода — серверное
+        // закрытие отказанной реплики (его error+result+exited идут раньше ответа хаба
+        // 'refused'): карточка отказа уже в ленте, исход несуществовавшего хода не заявляется.
+        const observedTurn = this.turns.isBusy(message.sessionId) || this.acceptedSend;
+        this.renderer.endStream();
+        this.deltaSinceTurnEnd = false;
+        this.pendingExit = null;
+        this.finishTurn();
+        this.finalizedSeq = seq;
+        if (message.subtype !== 'error' || observedTurn) {
+          this.renderer.status(
+            `Итог: ${message.subtype} · ${(message.durationMs / 1000).toFixed(1)} с`,
+            message.subtype === 'success' ? 'success' : 'muted',
+          );
+        }
+        this.scheduleVerify();
+        // Ход закончен: его содержимое уже в истории сервера. Снимок перечитывается,
+        // чтобы /history показывал текущую сессию, а не момент открытия чата.
+        this.refreshHistoryAfterTurn();
+        break;
+      }
+      case 'error':
+        this.renderer.endStream();
+        this.renderer.error(message.text);
+        // Поток оборван ошибкой — это конец попытки, а не висящий посередине поток.
+        // Следующий обрыв не должен за это выдавать ложный пропуск.
+        this.deltaSinceTurnEnd = false;
+        if (message.action !== null && WEB_ACTIONS.has(message.action)) {
+          this.renderer.print('Действие по этой ошибке доступно в веб-морде.', 'muted');
+        }
+        if (this.verbose && message.details !== null) this.renderer.print(`Детали: ${message.details}`, 'muted');
+        break;
+      case 'exited': {
+        // exited — второй терминальный кадр хода. Если ответ на отправленный Interrupt
+        // этого seq ещё не пришёл, исход откладывается до его settle: иначе клиент
+        // закрывал бы ход ошибкой, хотя сервер уже подтверждает прерывание. Сам
+        // handleLive не блокируется — result того же хода по-прежнему побеждает.
+        const seq = this.turns.currentSeq(message.sessionId);
+        this.renderer.endStream();
+        this.deltaSinceTurnEnd = false;
+        this.permissions.clear();
+        this.finishTurn();
+        if (this.finalizedSeq !== seq) {
+          const pending = this.turns.pendingInterrupt(message.sessionId, seq);
+          if (pending !== null) {
+            if (this.pendingExit !== seq) {
+              this.pendingExit = seq;
+              void pending.then((outcome) => {
+                if (this.pendingExit !== seq || this.finalizedSeq === seq) return;
+                this.pendingExit = null;
+                this.finalizedSeq = seq;
+                this.renderInterruptOutcome(outcome);
+              });
+            }
+          } else {
+            this.finalizedSeq = seq;
+            this.renderInterruptOutcome(this.turns.interruptOutcome(message.sessionId, seq));
+          }
+        }
+        this.scheduleVerify();
+        this.refreshHistoryAfterTurn();
+        break;
+      }
+      case 'chat_deleted': {
+        const projectId = this.sessionDto?.projectId ?? null;
+        this.permissions.clear();
+        this.turns.forget(message.sessionId);
+        this.sessionId = null;
+        this.sessionDto = null;
+        this.pendingItems = [];
+        this.pendingSnapshotEpoch = 0;
+        this.seenUsers.clear();
+        this.textTails.clear();
+        this.acceptedSend = false;
+        this.finalizedSeq = null;
+        this.pendingExit = null;
+        this.state = 'idle';
+        this.events.chatClosed?.(message.sessionId);
+        this.renderer.print('Чат удалён.', 'muted');
+        // «Возвращает к списку» буквально: тот же список, что даёт /chats, а не подсказка о нём.
+        void this.showChatList(projectId);
+        break;
+      }
+      case 'chat_renamed':
+        if (this.sessionDto !== null && this.sessionDto.id === message.sessionId) {
+          this.sessionDto = { ...this.sessionDto, name: message.name };
+        }
+        this.events.chatRenamed?.(message.sessionId, message.name);
+        this.renderer.print(`Чат переименован: ${message.name}`, 'muted');
+        break;
+      case 'ask_question':
+      case 'plan_review':
+      case 'team_plan':
+      case 'team_escalation':
+      case 'provider_limit':
+        // В MVP ответить нельзя: честная деградация вместо молчаливого зависания.
+        this.renderer.print(
+          'Сервер ждёт решения, которое в MVP доступно в веб-морде; здесь можно прервать ход (/stop или Ctrl+C).',
+          'muted',
+        );
+        break;
+      default:
+        break;
+    }
+  }
+
+  private applyStatus(status: string, lastMessage: string | null): void {
+    const sessionId = this.sessionId;
+    if (BUSY_STATES.has(status)) {
+      if (sessionId !== null) this.turns.enter(sessionId);
+      // Новый ход: его содержимое ещё не перечитано.
+      this.historyRefreshedForTurn = false;
+      this.state = status as TurnState;
+      this.renderer.status(
+        status === 'waiting'
+          ? 'Жду решения сервера… · Ctrl+C — прервать ход'
+          : 'Ход идёт… · Ctrl+C — прервать',
+      );
+      return;
+    }
+    if (sessionId !== null) this.turns.leave(sessionId);
+    switch (status) {
+      case 'active':
+        this.state = 'active';
+        this.renderer.status('Готов к вводу.', 'muted');
+        break;
+      case 'starting':
+        // Дефолт новорождённого чата, а не фаза хода: в покое не утверждаем, что ход
+        // идёт, и не занимаем реестр ходов — Ctrl+C в покое очищает ввод (49453b08).
+        this.state = 'idle';
+        this.renderer.status('Готов к вводу.', 'muted');
+        break;
+      case 'finished':
+        // Изменение жизненного цикла, а не доказательство успеха: ✓ даёт только result.
+        this.state = 'finished';
+        this.renderer.status('Ход завершён.', 'muted');
+        break;
+      case 'error':
+        this.state = 'error';
+        this.renderer.status(`Ошибка хода${lastMessage !== null && lastMessage !== '' ? `: ${lastMessage}` : '.'}`, 'error');
+        break;
+      case 'orphaned':
+        this.state = 'orphaned';
+        // Без авто-перезапуска: это состояние сервера, а не повод начать ход.
+        // О том, был ли перед этим ход, клиент не знает ничего: Orphaned ставится только
+        // при загрузке сервера (SessionStore.cs:237) из живого статуса — и это одинаково
+        // и оборванный ход, и чат, который никогда не использовался. Поэтому сказано то,
+        // что клиент видел честно: состояние чата, а не его прошлое.
+        this.renderer.status(
+          'Состояние чата — orphaned: хода сейчас нет, и автоматически он не начинается. Статус виден в /chats.',
+          'muted',
+        );
+        break;
+      default:
+        // Неизвестный статус: о ходе ничего не утверждаем — и снятая отправка не должна
+        // держать занятость, которой больше нет.
+        this.acceptedSend = false;
+        this.state = 'idle';
+        this.renderer.status(`Статус: ${status}`, 'muted');
+        break;
+    }
+  }
+
+  private finishTurn(): void {
+    const sessionId = this.sessionId;
+    if (sessionId !== null) this.turns.leave(sessionId);
+    this.acceptedSend = false;
+    this.state = 'idle';
+  }
+
+  /**
+   * Итоговая строка хода, закрытого exited. Ровно один из четырёх исходов:
+   * подтверждённый Interrupt — «прерван»; отказ или отсутствие Interrupt — «итога нет»;
+   * неизвестный ответ — предупреждение, а не утверждение о падении или остановке.
+   */
+  private renderInterruptOutcome(outcome: InterruptOutcome | null): void {
+    if (outcome === 'accepted') {
+      this.renderer.print('Ход прерван.', 'muted');
+      return;
+    }
+    if (outcome === 'unknown') {
+      this.renderer.print('Процесс хода завершился; ответ на Interrupt не получен.', 'muted');
+      return;
+    }
+    this.renderer.print('Процесс хода завершился; итога нет.', 'error');
+  }
+
+  private async readHistory(session: SessionDto): Promise<StoredMessage[]> {
+    return session.projectId
+      ? await this.api.projectSessionHistory(this.token, session.projectId, session.id)
+      : await this.api.chatHistory(this.token, session.id);
+  }
+
+  private reportFailure(error: unknown): void {
+    const code = hubDenialCode(error);
+    if (code === 'not_chat_author') {
+      this.renderer.error('Сервер отказал: это может сделать только автор хода или владелец проекта.');
+      return;
+    }
+    if (code === 'owner_settings') {
+      this.renderer.error('Сервер отказал: действие доступно только владельцу чата.');
+      return;
+    }
+    this.renderer.error(hubFailureText(error));
+  }
+}

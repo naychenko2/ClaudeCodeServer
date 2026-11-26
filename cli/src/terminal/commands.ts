@@ -1,0 +1,479 @@
+// CommandRegistry — единый реестр slash-команд (§7.3 разреза; макет cli-terminal-v1.html):
+// имя, синтаксис, описание, acceptsArgument и handler. /help, всплывающая подсказка и
+// выполнение читают только эти записи — отдельного списка описаний нет.
+//
+// Конкурентность (§4.4): каждый выбор контекста получает generation и применяется только
+// последний. Два одновременных /open A и /open B не могут вернуть A поверх B; ошибка
+// старого запроса не затирает новый. POST создания после неизвестного исхода не повторяется:
+// idempotency key у этих ручек нет, автоповтор дал бы второй чат.
+//
+// Путь каждой команды к инварианту (§4.3): /projects → GET projects; /use → GET projects;
+// /chats → GET project sessions или GET chats; /new → POST project sessions или POST chats;
+// /personas → GET personas scope=context; /talk → POST persona chats; /open и --chat →
+// GET chat + соответствующая history; /history → только уже выбранная history-ручка.
+
+import { ApiClient, ConnectionError } from '../api/client.ts';
+import type { PersonaDto, ProjectDto, SessionDto } from '../api/types.ts';
+import type { StoredMessage } from '../protocol/storedMessages.ts';
+import { userMessageLabel, type LiveSession } from '../session/controller.ts';
+import { TerminalRenderer } from './renderer.ts';
+
+/** Личное пространство в списках и статусе: чаты без проекта (§4.3). */
+export const PERSONAL_LABEL = 'Личное · чаты без проекта';
+
+/** /history без числа — столько же записей, что в демо макета. */
+export const DEFAULT_HISTORY_COUNT = 8;
+/** При открытии чата показывается короткий хвост, а не весь снимок (тот же порядок, что в макете). */
+const OPEN_HISTORY_COUNT = 4;
+const MAX_HISTORY_COUNT = 50;
+
+export type ContextState = {
+  /** null — личное пространство (чаты без проекта). */
+  projectId: string | null;
+  projectName: string;
+  chat: SessionDto | null;
+  /** Полный снимок истории открытого чата; /history показывает его локально (§4.4). */
+  history: StoredMessage[];
+};
+
+/**
+ * Выбранный контекст с номером выбора. apply() принимает результат только своего
+ * поколения: поздний ответ older выбора молча отбрасывается, а не возвращает older.
+ */
+export class ContextStore {
+  private generation = 0;
+  private state: ContextState = { projectId: null, projectName: PERSONAL_LABEL, chat: null, history: [] };
+
+  get current(): ContextState {
+    return this.state;
+  }
+
+  /** Новый выбор контекста: следующий номер и есть «последний намерение». */
+  nextGeneration(): number {
+    this.generation += 1;
+    return this.generation;
+  }
+
+  isCurrent(generation: number): boolean {
+    return generation === this.generation;
+  }
+
+  /** Применить патч своего поколения. false — выбор уже сделал более поздний запрос. */
+  apply(generation: number, patch: Partial<ContextState>): boolean {
+    if (!this.isCurrent(generation)) return false;
+    this.state = { ...this.state, ...patch };
+    return true;
+  }
+
+  /**
+   * Сверенная с сервером история открытого чата (S4). Чат сверяет контроллер, поэтому
+   * проверяется только совпадение id: снимок чужого чата выбранный контекст не меняет.
+   */
+  replaceHistory(sessionId: string, history: StoredMessage[]): void {
+    if (this.state.chat?.id !== sessionId) return;
+    this.state = { ...this.state, history };
+  }
+
+  /** Переименование на сервере меняет заголовок открытого чата. */
+  renameChat(sessionId: string, name: string): void {
+    const chat = this.state.chat;
+    if (chat === null || chat.id !== sessionId) return;
+    this.state = { ...this.state, chat: { ...chat, name } };
+  }
+
+  /** Удалённый на сервере чат перестаёт быть выбранным: /history больше не показывает его. */
+  closeChat(sessionId: string): void {
+    if (this.state.chat?.id !== sessionId) return;
+    this.state = { ...this.state, chat: null, history: [] };
+  }
+}
+
+export type CommandContext = {
+  api: ApiClient;
+  token: string;
+  ctx: ContextStore;
+  renderer: TerminalRenderer;
+  /** Живой канал (S3b): если он есть, открытие чата идёт через JoinSession → history. */
+  session?: LiveSession | null;
+};
+
+export type CommandSpec = {
+  name: string;
+  /** Строка синтаксиса для /help и подсказки. */
+  usage: string;
+  /** Однострочное описание: тот же текст идёт в popup и в /help. */
+  description: string;
+  acceptsArgument: boolean;
+  run: (c: CommandContext, args: string[]) => Promise<void>;
+};
+
+export type CommandRegistry = readonly CommandSpec[];
+
+/** Фильтр подсказки по префиксу без учёта регистра (тот же, что в макете). */
+export function filterByPrefix(registry: CommandRegistry, prefix: string): CommandSpec[] {
+  const needle = prefix.toLowerCase();
+  return registry.filter((spec) => spec.name.toLowerCase().startsWith(needle));
+}
+
+/** Дописать к набранному префиксу выбранную команду; с аргументом — сразу с пробелом. */
+export function completionInput(prefix: string, spec: CommandSpec): string {
+  return spec.acceptsArgument ? `${spec.name} ` : spec.name;
+}
+
+/** Строки списка команд: usage колонкой, описание — из той же записи реестра. */
+export function formatCommandLines(registry: CommandRegistry, specs: readonly CommandSpec[]): string[] {
+  const width = Math.max(...registry.map((spec) => spec.usage.length));
+  return specs.map((spec) => `  ${spec.usage.padEnd(width + 2)}${spec.description}`);
+}
+
+/** Строки /help: тот же формат и те же описания, что у всплывающей подсказки. */
+export function helpLines(registry: CommandRegistry): string[] {
+  return [
+    'Команды:',
+    ...formatCommandLines(registry, registry),
+    'Подсказка при вводе «/»: префикс фильтрует список, Tab дописывает, Enter выполняет, Esc скрывает.',
+    'Ctrl+C во время хода — Interrupt; повторно — выход. В покое: очистить ввод, затем выход.',
+    'Разрешение инструмента: y — один раз, n или Enter — отклонить.',
+    'Обрыв связи: лента сверяется с историей, ход на сервере не останавливается.',
+    'Выход из терминала не останавливает серверный ход.',
+  ];
+}
+
+/** Аргумент вида «номер в последнем списке» (тот же разбор, что в макете). */
+function indexOf(arg: string): number {
+  return /^\d+$/.test(arg) ? Number(arg) - 1 : -1;
+}
+
+function resolveTarget<T extends { id: string }>(list: T[], arg: string): T | null {
+  const index = indexOf(arg);
+  if (index >= 0 && index < list.length) return list[index]!;
+  return list.find((item) => item.id === arg) ?? null;
+}
+
+function nameOf(session: SessionDto): string {
+  const name = typeof session.name === 'string' ? session.name.trim() : '';
+  return name !== '' ? name : 'без названия';
+}
+
+function shortTime(iso: string | undefined): string {
+  if (!iso) return '—';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '—';
+  const date = new Date(ms);
+  const sameDay = new Date().toISOString().slice(0, 10) === date.toISOString().slice(0, 10);
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mi = String(date.getMinutes()).padStart(2, '0');
+  return sameDay ? `${hh}:${mi}` : `${dd}.${mm}`;
+}
+
+/** История открытого чата — по projectId самого чата, а не по текущему контексту. */
+async function readHistoryOf(api: ApiClient, token: string, session: SessionDto): Promise<StoredMessage[]> {
+  return session.projectId
+    ? await api.projectSessionHistory(token, session.projectId, session.id)
+    : await api.chatHistory(token, session.id);
+}
+
+/** Имя чата для строк статуса и заголовка: с id — его не перепутать с другим чатом. */
+function chatLabel(session: SessionDto): string {
+  return `${nameOf(session)} · ${session.id}`;
+}
+
+/**
+ * Открытие чата при живом канале: JoinSession идёт ДО history (окна потери live-событий
+ * нет), затем печатается снимок, затем — буфер, накопленный за время загрузки.
+ * Возвращает false, если канала нет: тогда работает прежний путь S2.
+ */
+async function openThroughLive(
+  c: CommandContext,
+  session: SessionDto,
+  generation: number,
+): Promise<boolean> {
+  const live = c.session;
+  if (live === undefined || live === null) return false;
+  const opened = await live.open(session);
+  // null — выбор перебит более поздним open: печатать старый чат нельзя.
+  if (opened === null) return true;
+  if (!c.ctx.apply(generation, { chat: session, history: opened.history })) return true;
+  printOpened(c, session, opened.history);
+  live.flushBuffered();
+  return true;
+}
+
+/** Печать открытого чата и его снимка; история пустая — empty-state, а не молчание. */
+function printOpened(c: CommandContext, session: SessionDto, history: StoredMessage[]): void {
+  const { ctx, renderer } = c;
+  renderer.print(`── ${ctx.current.projectName} / ${chatLabel(session)}`, 'muted');
+  if (history.length === 0) {
+    renderer.print('История пуста. Здесь пока ничего не было.', 'muted');
+    renderer.print('Напишите первое сообщение — оно начнёт ход.', 'muted');
+    return;
+  }
+  printHistory(c, history, OPEN_HISTORY_COUNT);
+}
+
+function printHistory(c: CommandContext, history: StoredMessage[], count: number): void {
+  const { renderer } = c;
+  const shown = history.slice(Math.max(0, history.length - count));
+  renderer.print(`История: последние ${shown.length} из ${history.length}.`, 'muted');
+  for (const item of shown) {
+    // История приходит из REST без разбора (S2), поэтому поля читаются с запасным
+    // значением: форма записи проверена только типом, но не рантаймом.
+    switch (item.kind) {
+      case 'user_message':
+        // Та же подпись, что в живой ленте: реплика — «Вы: », доклад по имени чата —
+        // «Из «…»: », авто-доклад — «Авто: » (общая userMessageLabel, не дублируем).
+        renderer.print(`${userMessageLabel(item)}${item.text ?? ''}`);
+        break;
+      case 'text':
+        renderer.print(`Ответ: ${item.text ?? ''}`);
+        break;
+      case 'tool_use':
+        renderer.print(`· инструмент: ${item.name ?? '—'}`);
+        break;
+      case 'result':
+        renderer.print(`· итог: ${item.subtype ?? '—'}`);
+        break;
+      case 'error':
+        renderer.error(`Ошибка хода: ${item.text ?? ''}`);
+        break;
+      case 'interrupted':
+        renderer.print('· ход остановлен пользователем');
+        break;
+      case 'session_started':
+        renderer.print(`· ход: ${item.model ?? '—'} · ${item.mode ?? '—'}`, 'muted');
+        break;
+      case 'thinking':
+        renderer.print('· размышление (свёрнуто)', 'muted');
+        break;
+      default:
+        // Неизвестный kind — не ошибка и не падение REPL (§4.2).
+        break;
+    }
+  }
+}
+
+async function listChatsOfContext(c: CommandContext): Promise<SessionDto[]> {
+  const { api, token, ctx } = c;
+  const context = ctx.current;
+  return context.projectId === null
+    ? await api.chats(token)
+    : await api.projectSessions(token, context.projectId);
+}
+
+async function runProjects(c: CommandContext): Promise<void> {
+  const { api, token, renderer } = c;
+  const list = await api.projects(token);
+  if (list.length === 0) {
+    renderer.print('Проектов пока нет.', 'muted');
+    renderer.print('Личное пространство доступно без проекта: /use 0.', 'muted');
+    return;
+  }
+  renderer.print('Проекты:');
+  list.forEach((project: ProjectDto, index: number) => {
+    const count = typeof project.sessionCount === 'number' ? project.sessionCount : 0;
+    renderer.print(`  ${index + 1}  ${project.name} · ${count} чат(ов)`);
+  });
+  renderer.print(`  0  ${PERSONAL_LABEL}`);
+  renderer.print('Выбор: /use 1 · личные чаты: /use 0', 'muted');
+}
+
+async function runUse(c: CommandContext, args: string[]): Promise<void> {
+  const { api, token, ctx, renderer } = c;
+  const arg = args[0];
+  if (arg === undefined) {
+    renderer.print('Использование: /use <номер|id>. Список: /projects.', 'muted');
+    return;
+  }
+  if (arg === '0' || arg === 'personal') {
+    const generation = ctx.nextGeneration();
+    ctx.apply(generation, { projectId: null, projectName: PERSONAL_LABEL, chat: null, history: [] });
+    renderer.print('Контекст выбран: Личное — чаты без проекта.', 'success');
+    renderer.print('Дальше: /chats — список; /new [название] — новый чат.', 'muted');
+    return;
+  }
+  const generation = ctx.nextGeneration();
+  const list = await api.projects(token);
+  if (!ctx.isCurrent(generation)) return; // более поздний выбор уже сделал своё
+  const project = resolveTarget(list, arg);
+  if (!project) {
+    renderer.error('Проект не найден. Откройте список: /projects.');
+    return;
+  }
+  ctx.apply(generation, { projectId: project.id, projectName: project.name, chat: null, history: [] });
+  renderer.print(`Проект выбран: ${project.name}.`, 'success');
+  renderer.print('Дальше: /chats — список; /new [название] — новый чат.', 'muted');
+}
+
+async function runChats(c: CommandContext): Promise<void> {
+  const { ctx, renderer } = c;
+  const list = await listChatsOfContext(c);
+  renderer.print(`Чаты · ${ctx.current.projectName}:`);
+  if (list.length === 0) {
+    renderer.print('Чатов пока нет.', 'muted');
+    renderer.print('Создайте первый: /new [название].', 'muted');
+    return;
+  }
+  list.forEach((session: SessionDto, index: number) => {
+    renderer.print(`  ${index + 1}  ${chatLabel(session)} · ${session.status ?? '—'} · ${shortTime(session.updatedAt)}`);
+  });
+  renderer.print('Открыть: /open 1 · создать: /new · персона: /personas', 'muted');
+}
+
+async function runOpen(c: CommandContext, args: string[]): Promise<void> {
+  const { api, token, ctx, renderer } = c;
+  const arg = args[0];
+  if (arg === undefined) {
+    renderer.print('Использование: /open <номер|id>. Список: /chats.', 'muted');
+    return;
+  }
+  const generation = ctx.nextGeneration();
+  let session: SessionDto | null;
+  if (indexOf(arg) >= 0) {
+    const list = await listChatsOfContext(c);
+    if (!ctx.isCurrent(generation)) return;
+    session = list[indexOf(arg)] ?? null;
+  } else {
+    // Прямой id: сначала GET чата — он же даёт projectId для правильной history-ручки.
+    session = await api.chat(token, arg);
+  }
+  if (!ctx.isCurrent(generation)) return;
+  if (!session) {
+    renderer.error('Чат не найден. Откройте список: /chats.');
+    return;
+  }
+  if (await openThroughLive(c, session, generation)) return;
+  const history = await readHistoryOf(api, token, session);
+  // Поздний ответ older выбора не затирает новый: проверка перед печатью и перед apply().
+  if (!ctx.apply(generation, { chat: session, history })) return;
+  printOpened(c, session, history);
+}
+
+async function runNew(c: CommandContext, args: string[]): Promise<void> {
+  const { api, token, ctx, renderer } = c;
+  const name = args.join(' ').trim();
+  const generation = ctx.nextGeneration();
+  const context = ctx.current;
+  // Ровно одна попытка POST: после неизвестного исхода автоповтора нет (§4.4).
+  const created = context.projectId === null
+    ? await api.createChat(token, name.length > 0 ? name : undefined)
+    : await api.createProjectSession(token, context.projectId, name.length > 0 ? name : undefined);
+  if (!ctx.isCurrent(generation)) return;
+  renderer.print(`Чат создан: ${chatLabel(created)}.`, 'success');
+  if (await openThroughLive(c, created, generation)) return;
+  const history = await readHistoryOf(api, token, created);
+  if (!ctx.apply(generation, { chat: created, history })) return;
+  printOpened(c, created, history);
+}
+
+async function runPersonas(c: CommandContext): Promise<void> {
+  const { api, token, ctx, renderer } = c;
+  const list = await api.personas(token, ctx.current.projectId ?? undefined);
+  renderer.print(`Персоны · ${ctx.current.projectName}:`);
+  if (list.length === 0) {
+    renderer.print('Персон в этом контексте нет.', 'muted');
+    return;
+  }
+  list.forEach((persona: PersonaDto, index: number) => {
+    const scope = persona.projectId ? 'проект' : 'глобальная';
+    renderer.print(`  ${index + 1}  ${persona.name} · ${persona.handle ?? '—'} · ${scope}`);
+  });
+  renderer.print('Новый чат с персоной: /talk 1', 'muted');
+}
+
+async function runTalk(c: CommandContext, args: string[]): Promise<void> {
+  const { api, token, ctx, renderer } = c;
+  const arg = args[0];
+  if (arg === undefined) {
+    renderer.print('Использование: /talk <номер|id>. Список: /personas.', 'muted');
+    return;
+  }
+  const generation = ctx.nextGeneration();
+  let personaId = arg;
+  if (indexOf(arg) >= 0) {
+    const list = await api.personas(token, ctx.current.projectId ?? undefined);
+    if (!ctx.isCurrent(generation)) return;
+    const persona = resolveTarget(list, arg);
+    if (!persona) {
+      renderer.error('Персона не найдена. Откройте список: /personas.');
+      return;
+    }
+    personaId = persona.id;
+  }
+  // Ровно одна попытка POST: отказанное создание не повторяется без человека.
+  const created = await api.createPersonaChat(token, personaId, ctx.current.projectId ?? undefined);
+  if (!ctx.isCurrent(generation)) return;
+  renderer.print('Новый чат с персоной создан.', 'success');
+  if (await openThroughLive(c, created, generation)) return;
+  const history = await readHistoryOf(api, token, created);
+  if (!ctx.apply(generation, { chat: created, history })) return;
+  printOpened(c, created, history);
+}
+
+async function runHistory(c: CommandContext, args: string[]): Promise<void> {
+  const { ctx, renderer } = c;
+  if (ctx.current.chat === null) {
+    renderer.print('Сначала откройте чат: /chats → /open 1 или создайте: /new.', 'muted');
+    return;
+  }
+  const arg = args[0];
+  let count = DEFAULT_HISTORY_COUNT;
+  if (arg !== undefined) {
+    const parsed = Number(arg);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_HISTORY_COUNT) {
+      renderer.print(`Использование: /history [1..${MAX_HISTORY_COUNT}].`, 'muted');
+      return;
+    }
+    count = parsed;
+  }
+  const history = ctx.current.history;
+  if (history.length === 0) {
+    renderer.print('История пуста. Здесь пока ничего не было.', 'muted');
+    return;
+  }
+  printHistory(c, history, count);
+}
+
+async function runStop(c: CommandContext): Promise<void> {
+  if (c.session === undefined || c.session === null) {
+    c.renderer.print('Живой ход не подключён: /stop работает в запущенном REPL.', 'muted');
+    return;
+  }
+  // /stop — то же, что первый Ctrl+C во время хода: ровно один Interrupt за серверный ход.
+  await c.session.interrupt();
+}
+
+/** Реестр S2: каталоги, выбор контекста, создание чата, история и справка. */
+export function createCommandRegistry(): CommandRegistry {
+  return [
+    { name: '/projects', usage: '/projects', description: 'список проектов', acceptsArgument: false, run: (c) => runProjects(c) },
+    { name: '/use', usage: '/use <n|id>', description: 'выбрать проект (0 — чаты без проекта)', acceptsArgument: true, run: (c, a) => runUse(c, a) },
+    { name: '/chats', usage: '/chats', description: 'список чатов выбранного контекста', acceptsArgument: false, run: (c) => runChats(c) },
+    { name: '/open', usage: '/open <n|id>', description: 'открыть чат по номеру или id', acceptsArgument: true, run: (c, a) => runOpen(c, a) },
+    { name: '/new', usage: '/new [название]', description: 'создать новый чат', acceptsArgument: true, run: (c, a) => runNew(c, a) },
+    { name: '/personas', usage: '/personas', description: 'список персон текущего контекста', acceptsArgument: false, run: (c) => runPersonas(c) },
+    { name: '/talk', usage: '/talk <n|id>', description: 'открыть новый чат с персоной', acceptsArgument: true, run: (c, a) => runTalk(c, a) },
+    { name: '/history', usage: '/history [N]', description: 'показать последние сообщения открытого чата', acceptsArgument: true, run: (c, a) => runHistory(c, a) },
+    { name: '/stop', usage: '/stop', description: 'прервать идущий ход', acceptsArgument: false, run: (c) => runStop(c) },
+    // /quit (в любой записи, в том числе с аргументом) и /help выполняет REPL: здесь
+    // запись живёт только для справки и подсказки, handler'а нет.
+    { name: '/quit', usage: '/quit', description: 'выйти; серверный ход не останавливается', acceptsArgument: false, run: async () => {} },
+    { name: '/help', usage: '/help', description: 'показать справку по командам', acceptsArgument: false, run: async () => {} },
+  ];
+}
+
+/**
+ * Отказ команды — одна строка renderer'ом, без стек-трейса и без повтора:
+ * 403/404/409 печатаются как есть (локального обхода прав нет), сетевой обрыв
+ * объясняет, что локальные /help, /history и /quit по-прежнему доступны.
+ */
+export function reportCommandError(renderer: TerminalRenderer, err: unknown): void {
+  const text = err instanceof Error ? err.message : String(err);
+  renderer.error(text);
+  // Обрыв опознаётся по типу ошибки, а не по подстроке своего же сообщения:
+  // правка текста ConnectionError не роняет молча эту подсказку.
+  if (err instanceof ConnectionError) {
+    renderer.print('Локальные /help, /history и /quit доступны; любая серверная команда повторит запрос.', 'muted');
+  }
+}

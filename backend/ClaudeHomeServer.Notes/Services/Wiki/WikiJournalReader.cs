@@ -273,12 +273,15 @@ public sealed class WikiJournalReader
 
     /// <summary>Четыре группы утренней сводки: что принял судья, что отклонил, что отклонено
     /// кодом без вызова модели (И4′: это не вердикт судьи, в «отклонено судьёй» ему не место),
-    /// и что всё ещё ждёт решения. Пустая группа — пустой список, не отказ.</summary>
+    /// и что всё ещё ждёт решения. Пустая группа — пустой список, не отказ. PackagesUnread —
+    /// каталог пакетов не обойдён: пустые группы тогда значат «неизвестно», а не «решений нет»
+    /// (тот же смысл, что у предиката серии merge).</summary>
     public sealed record NightResult(
         IReadOnlyList<DecisionEntry> JudgeAccepted,
         IReadOnlyList<DecisionEntry> JudgeRejected,
         IReadOnlyList<DecisionEntry> CodeRejected,
-        IReadOnlyList<DecisionEntry> Waiting);
+        IReadOnlyList<DecisionEntry> Waiting,
+        bool PackagesUnread = false);
 
     /// <summary>«Решения за ночь» (J-J5): сводка вердиктов по окну [from, to) и очередь
     /// нерешённого. Только чтение пакетов: ни одной записи на диск, ни одного вызова модели —
@@ -296,7 +299,10 @@ public sealed class WikiJournalReader
         var byCode = new List<(DateTimeOffset At, string Id, int Index, DecisionEntry Row)>();
         var waiting = new List<(DateTimeOffset At, string Id, int Index, DecisionEntry Row)>();
 
-        foreach (var p in WikiPackageStore.List(root).Packages)
+        // Пустой список при отказе обхода — не «решений нет»: признак уезжает в результат,
+        // человек видит «неизвестно» вместо пустой сводки.
+        var list = WikiPackageStore.List(root);
+        foreach (var p in list.Packages)
         {
             // «Ждёт» — только открытый пакет (тот же признак, что у лимита 20): закрытый
             // (отказанный, применённый, устаревший, откатанный) своей операции уже не ждёт.
@@ -322,7 +328,7 @@ public sealed class WikiJournalReader
         }
 
         return new NightResult(
-            Sorted(accepted), Sorted(rejected), Sorted(byCode), Sorted(waiting));
+            Sorted(accepted), Sorted(rejected), Sorted(byCode), Sorted(waiting), list.EnumerationFailed);
     }
 
     private static DecisionEntry RowOf(WikiPackage p, WikiPackage.Operation op) =>

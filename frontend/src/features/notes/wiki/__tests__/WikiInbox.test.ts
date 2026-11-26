@@ -102,7 +102,7 @@ const decidedPkg = (status: string, human: Record<string, unknown>) => ({
 const roots: Root[] = [];
 let lastRoot: Root | null = null;
 
-function seedList(data: { packages: unknown[]; invalidCount: number }) {
+function seedList(data: { packages: unknown[]; invalidCount: number; enumerationFailed?: boolean }) {
   req.mockImplementation((url: string) => {
     if (url.startsWith('/wiki/packages')) return Promise.resolve(data);
     return Promise.resolve(null);
@@ -322,6 +322,16 @@ describe('«Входящие» (S7a)', () => {
     // текст (T2): журнал есть — обещания «он придёт следующим шагом» в нём нет
     expect(has(c, 'Всё, что Хранитель сделал, применилось само. Что именно — в «Журнале».')).toBe(true);
     expect(opRows(c)).toHaveLength(0);
+  });
+
+  it('отказ обхода каталога — «Пакеты не прочитаны», а не «Спорного нет» (MG2-R, п.5)', async () => {
+    // Мутация «снять ветку data.enumerationFailed» — пустой список снова выдаёт себя за
+    // «Спорного нет», тест краснеет.
+    seedList({ packages: [], invalidCount: 0, enumerationFailed: true });
+    const c = render();
+    await settle();
+    expect(has(c, 'Пакеты не прочитаны')).toBe(true);
+    expect(has(c, 'Спорного нет')).toBe(false);
   });
 
   it('нечитаемые файлы — названы числом, а не пустотой', async () => {

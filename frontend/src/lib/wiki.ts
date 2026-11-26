@@ -651,7 +651,14 @@ export interface WikiApplyOutcomeDto {
 
 export interface WikiDecisionDto { package: WikiPackageDto; apply: WikiApplyOutcomeDto | null }
 
-export interface WikiPackagesDto { packages: WikiPackageDto[]; invalidCount: number }
+// enumerationFailed — каталог пакетов не обойдён: пустой packages значит «неизвестно», а не
+// «пакетов нет» (WikiPackageStore.List; тот же смысл, что у предиката серии merge). Ответ без
+// поля (старый транспорт) читается как false.
+export interface WikiPackagesDto {
+  packages: WikiPackageDto[];
+  invalidCount: number;
+  enumerationFailed?: boolean;
+}
 
 export async function listWikiPackages(): Promise<WikiPackagesDto> {
   return wikiHttp<WikiPackagesDto>('/wiki/packages?inbox=true');
@@ -769,6 +776,9 @@ export interface WikiNightDecisionsDto {
   codeRejected: WikiNightDecisionDto[];
   // Ещё не решил ни человек, ни судья
   waiting: WikiNightDecisionDto[];
+  // Каталог пакетов не обойдён: пустые группы значат «неизвестно», а не «решений нет»
+  // (поле аддитивное; ответ без него читается как false).
+  packagesUnread?: boolean;
 }
 
 // from/to — даты окна [from, to) в ISO-8601 (YYYY-MM-DD): их валидирует бэк.

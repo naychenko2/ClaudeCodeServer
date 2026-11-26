@@ -90,7 +90,8 @@ public class WikiPackagesController : ControllerBase
         var shown = inbox == true ? mine.Where(p => p.Status == WikiPackage.StatusProposed) : mine;
         return Ok(new WikiPackagesDto(
             [.. shown.OrderByDescending(p => p.CreatedAt).ThenBy(p => p.Id, StringComparer.Ordinal).Select(Dto)],
-            list.InvalidFiles.Count));
+            list.InvalidFiles.Count,
+            list.EnumerationFailed));
     }
 
     /// <summary>GET /api/wiki/packages/{id} — карточка пакета с операциями и их решениями.</summary>
@@ -370,9 +371,12 @@ public class WikiPackagesController : ControllerBase
 
 // ─── DTO контракта (S7a — по ним работает Кира) ─────────────────────────────
 
-/// <summary>Список пакетов. invalidCount — число нечитаемых файлов в каталоге пакетов:
-/// их надо показать как сломанные, а не как пустоту.</summary>
-public sealed record WikiPackagesDto(IReadOnlyList<WikiPackageDto> Packages, int InvalidCount);
+/// <summary>Список пакетов («Входящих»): invalidCount — число нечитаемых файлов каталога пакетов
+/// (их надо показать как сломанные, а не как пустоту); EnumerationFailed=true — каталог не обойдён:
+/// пустой Packages значит «неизвестно», а не «пакетов нет» (WikiPackageStore.List; тот же смысл,
+/// что у предиката серии merge).</summary>
+public sealed record WikiPackagesDto(
+    IReadOnlyList<WikiPackageDto> Packages, int InvalidCount, bool EnumerationFailed = false);
 
 /// <summary>Пакет: id, раздел, статус (checking/proposed/…/stale), причина отказа или
 /// устаревания, времена, источники и операции. Операции — в порядке индексов: они

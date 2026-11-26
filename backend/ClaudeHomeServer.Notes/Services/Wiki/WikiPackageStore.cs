@@ -189,7 +189,9 @@ public static class WikiPackageStore
 
     /// <summary>Список пакетов вики: валидные — свежие первыми (дальше по id, чтобы порядок
     /// не зависел от обхода ФС); нечитаемые файлы — отдельным списком имён: они видны
-    /// человеку как сломанные, но не притворяются пакетами и не пустым списком.</summary>
+    /// человеку как сломанные, но не притворяются пакетами и не пустым списком. Отказ обхода
+    /// каталога — третье состояние (`EnumerationFailed`): пустой список пакетов тогда значит
+    /// «не прочитано», а не «пакетов нет».</summary>
     public static WikiPackageListResult List(string root)
     {
         var dir = SafePath.Join(root, PackagesDir);
@@ -197,7 +199,10 @@ public static class WikiPackageStore
         var invalid = new List<string>();
         if (!System.IO.Directory.Exists(dir))
             return new WikiPackageListResult([], []);
-        foreach (var full in SafeEnumerateFiles(dir))
+        var files = SafeEnumerateFiles(dir);
+        if (files is null)
+            return new WikiPackageListResult([], [], EnumerationFailed: true);
+        foreach (var full in files)
         {
             var name = Path.GetFileName(full);
             var id = Path.GetFileNameWithoutExtension(name);
@@ -542,12 +547,13 @@ public static class WikiPackageStore
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    // Каталог недоступен на середине обхода — список с тем, что уже прочитано: список
-    // «Входящих» не должен падать из-за одного сбоя ФС.
-    private static IEnumerable<string> SafeEnumerateFiles(string dir)
+    // Каталог недоступен — не исключение наружу, а null: список «Входящих» не должен падать
+    // из-за сбоя ФС, но и молча отдать пустой список не должен — вызывающий обязан отличить
+    // «пакетов нет» от «каталог не прочитан» (fail-closed у ночного признака серии merge).
+    private static List<string>? SafeEnumerateFiles(string dir)
     {
         try { return System.IO.Directory.EnumerateFiles(dir, "*.json").ToList(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     private static WikiPackageOpResult Ok(WikiPackage pkg) => new(true, "", null, pkg);
@@ -569,10 +575,13 @@ public enum WikiPackageFileState
 /// <summary>Результат чтения файла пакета.</summary>
 public readonly record struct WikiPackageReadResult(WikiPackageFileState State, WikiPackage? Package);
 
-/// <summary>Результат списка: валидные пакеты + имена нечитаемых файлов.</summary>
+/// <summary>Результат списка: валидные пакеты + имена нечитаемых файлов. `EnumerationFailed` —
+/// каталог пакетов не удалось обойти: списки пусты не потому, что пакетов нет, а потому, что
+/// содержимое неизвестно (fail-closed: пустой список не выдаётся за здоровый стор).</summary>
 public readonly record struct WikiPackageListResult(
     IReadOnlyList<WikiPackage> Packages,
-    IReadOnlyList<string> InvalidFiles);
+    IReadOnlyList<string> InvalidFiles,
+    bool EnumerationFailed = false);
 
 /// <summary>Результат операции над пакетом: Ok + карточка после записи, либо код отказа и
 /// текст для человека. Карточка возвращается и при Ok со unchanged статусом (решение по

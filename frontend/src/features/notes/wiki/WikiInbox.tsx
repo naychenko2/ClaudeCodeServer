@@ -318,7 +318,7 @@ function JudgeRow({ pkg, narrow }: { pkg: WikiPackageDto; narrow: boolean }) {
 // подвкладок (WikiTab передаёт его всем, wikiTabs.tsx:41): компонент его не читает —
 // область «Входящих» задаёт sectionScope, не выбор в дереве.
 export function WikiInbox({ sectionScope }: { sectionScope?: string | null | 'all'; selectedKey?: string | null }) {
-  const [data, setData] = useState<{ packages: WikiPackageDto[]; invalidCount: number } | null>(null);
+  const [data, setData] = useState<{ packages: WikiPackageDto[]; invalidCount: number; enumerationFailed?: boolean } | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [opened, setOpened] = useState<WikiPackageDto | null>(null);
   // Дерево нужно только имени пустого состояния области — тот же источник, что у строк списка
@@ -390,6 +390,25 @@ export function WikiInbox({ sectionScope }: { sectionScope?: string | null | 'al
     );
   }
   if (!data) return <LoadingSkeleton />;
+
+  // Каталог пакетов не обойдён: пустой список — «неизвестно», а не «спорного нет». Показываем
+  // сбой тем же Notice с «Повторить», что и отказ загрузки: человеку нужен сигнал, а не пустой
+  // экран (пункт 5 дельта-ревью R-MG2; тот же флаг, что у предиката серии merge).
+  // Тон danger здесь осознанно отличается от warning в «Решениях за ночь» (WikiJournal):
+  // в «Входящих» это сбой чтения с действием «Повторить» — человек должен видеть сбой, а не
+  // «спорного нет». Тоны не сводить к одному (решение по тону, дельта-ревью 34389b7c).
+  if (data.enumerationFailed) {
+    return (
+      <div data-testid="wiki-inbox-unread" style={{ padding: SP.sm }}>
+        <Notice
+          tone="danger" icon={AlertTriangle} title="Пакеты не прочитаны"
+          action={<Button variant="ghost" size="sm" onClick={load}>Повторить</Button>}
+        >
+          Каталог пакетов не удалось обойти — пустой список здесь значит «неизвестно», а не «спорного нет».
+        </Notice>
+      </div>
+    );
+  }
 
   // Область раздела (W9a): 'all'/null/пустая строка/undefined — области нет (все пакеты,
   // прежнее поведение); строка раздела — только его пакеты. Фильтр поверх data: запроса нет

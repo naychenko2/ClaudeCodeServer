@@ -1119,6 +1119,17 @@ describe('«Журнал»: вид «Решения за ночь» (J-F2)', () 
     expect(nightRows(c)).toHaveLength(0);
   });
 
+  it('отказ обхода каталога — «Решения за ночь неизвестны», а не «За ночь решений нет» (MG2-R, п.5)', async () => {
+    // Мутация «снять ветку packagesUnread» — пустая сводка снова выдаёт себя за «решений нет»,
+    // тест краснеет.
+    await seedNight({ ...NIGHT_EMPTY, packagesUnread: true });
+    const c = render();
+    await settle();
+    await toNightView(c);
+    expect(has(c, 'Решения за ночь неизвестны')).toBe(true);
+    expect(has(c, 'За ночь решений нет')).toBe(false);
+  });
+
   it('содержимое строки: claim, «почему» судьи и причина спора; ссылка открывает страницу', async () => {
     await seedNight(NIGHT_2110);
     const c = render();

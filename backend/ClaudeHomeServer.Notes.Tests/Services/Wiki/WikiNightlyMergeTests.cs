@@ -1,4 +1,6 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
@@ -85,11 +87,50 @@ public class WikiNightlyMergeTests : IDisposable
 
     private void EnableMerge() => _config["Wiki:MergeProposals"] = "true";
 
+    private void Configure(int start, int end, bool enabled = true) =>
+        WikiSettingsStore.Mutate(_dir, User, s => s with
+        {
+            Nightly = new WikiSettingsStore.NightlyConfig(enabled, start, end, 20, 6, 10, 700_000),
+        });
+
+    private static List<StoredMessage> Hist(int humans)
+    {
+        var h = new List<StoredMessage>();
+        for (var i = 0; i < humans; i++)
+        {
+            h.Add(new StoredUserMessage($"Реплика {i}: решили перенести сборку"));
+            h.Add(new StoredTextMessage("Принято."));
+        }
+        return h;
+    }
+
+    private void AddChat(string id, int humans = 3)
+    {
+        _sessions.All.Add(new Session
+        {
+            Id = id, OwnerId = User, ProjectId = "p1", Name = id,
+            WikiMark = WikiMarks.Important, UpdatedAt = DateTime.UtcNow,
+        });
+        _sessions.History[id] = Hist(humans);
+    }
+
+    // Два чата с реальной дельтой и итогом error (WN-2): один разбор бросает, другой отказан
+    // «локальная модель недоступна» с нулевым входом. Одно исключение (analyzed=0) дало бы completed.
+    private static Func<string, string, string?, CancellationToken, Task<WikiChatIngestService.ChatResult>> ErrorAnalysis() =>
+        (owner, chat, engine, ct) => chat == "c1"
+            ? throw new InvalidOperationException("сбой разбора")
+            : Task.FromResult(new WikiChatIngestService.ChatResult(
+                WikiChatIngestService.OutcomeRejected, WikiIngestService.ReasonLocalUnavailable, [], InputTokens: 0));
+
+    private static Func<string, string, IReadOnlySet<string>?, CancellationToken, Task<WikiJudgeSweep.JudgeSweepResult>> Alive() =>
+        (owner, root, only, ct) => Task.FromResult(new WikiJudgeSweep.JudgeSweepResult(0, 0m, 0, 0, 0, 0, null));
+
     private WikiNightlyService Sut(ILogger<WikiNightlyService>? log = null,
-        Func<string, string, IReadOnlySet<string>?, CancellationToken, Task<WikiJudgeSweep.JudgeSweepResult>>? judge = null) =>
+        Func<string, string, IReadOnlySet<string>?, CancellationToken, Task<WikiJudgeSweep.JudgeSweepResult>>? judge = null,
+        Func<string, string, string?, CancellationToken, Task<WikiChatIngestService.ChatResult>>? analyze = null) =>
         new(_sessions, new WikiChatRecalc(_sessions, _config), new WikiChatStage2(_llm, _sessions, _config),
-            (o, c, e, ct) => Task.FromResult(new WikiChatIngestService.ChatResult(
-                WikiChatIngestService.OutcomeNothingNew, null, [])),
+            analyze ?? ((o, c, e, ct) => Task.FromResult(new WikiChatIngestService.ChatResult(
+                WikiChatIngestService.OutcomeNothingNew, null, []))),
             _llm, _config, log ?? NullLogger<WikiNightlyService>.Instance, _flag,
             () => _now, null, _keeper, judge);
 
@@ -255,12 +296,17 @@ public class WikiNightlyMergeTests : IDisposable
     }
 
     [Fact]
-    public async Task СудьяЛежит_ОткрытыхМало_MergeНеПредлагается_ДобораНет_ИтогНеПадает()
+    public async Task ОшибкаРазбора_СудьяУпала_MergeНет()
     {
-        // Открытых 5 < MergeOpenLimit: счёт merge не закрывает — отличает гейт по FirstFailure.
+        // Регрессия FirstFailure (MG2-1): сама по себе ошибка разбора merge не запирает (см.
+        // соседний тест), а недоведённый проход судьи запирает. Открытых 5 < MergeOpenLimit:
+        // счёт merge не закрывает — отличает гейт по FirstFailure.
         // Мутация: убрать `&& fullSweepFailure is null` в блоке merge — пакет создаётся, добор идёт.
         WriteDuplicatePair();
         EnableMerge();
+        _sessions.All.Clear();
+        AddChat("c1");
+        AddChat("c2");
         for (var i = 0; i < 5; i++)
             AddOpenPackage("o" + i);
         var calls = 0;
@@ -268,13 +314,289 @@ public class WikiNightlyMergeTests : IDisposable
         {
             calls++;
             return Task.FromResult(new WikiJudgeSweep.JudgeSweepResult(0, 0m, 0, 0, 0, 0, "судья недоступен"));
-        });
+        }, analyze: ErrorAnalysis());
 
         await sut.RunNightTickAsync(_now);
 
+        Last().Outcome.Should().Be(WikiNightlyService.OutcomeError, "разбор отказан с нулевым входом");
         calls.Should().Be(1, "merge 0 — добора нет");
         MergePackages().Should().BeEmpty();
         Last().MergeProposed.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task РазборОшибка_СудьяЖива_MergeПредлагается_ДоборПоId()
+    {
+        // MG2-1: outcome=error сам по себе merge больше не запирает — судья прошла, предложения
+        // нужны. Мутация: вернуть `outcome is not (OutcomeError or OutcomeDisabledMidway)` — пакета нет.
+        WriteDuplicatePair();
+        EnableMerge();
+        _sessions.All.Clear();
+        AddChat("c1");
+        AddChat("c2");
+        var calls = new List<IReadOnlySet<string>?>();
+        var sut = Sut(judge: (o, root, only, ct) =>
+        {
+            calls.Add(only);
+            return Task.FromResult(new WikiJudgeSweep.JudgeSweepResult(0, 0m, 0, 0, 0, 0, null));
+        }, analyze: ErrorAnalysis());
+
+        await sut.RunNightTickAsync(_now);
+
+        Last().Outcome.Should().Be(WikiNightlyService.OutcomeError, "один разбор бросил, второй отказан");
+        var pkg = MergePackages().Should().ContainSingle().Subject;
+        Last().MergeProposed.Should().Be(1);
+        calls.Should().HaveCount(2, "полный проход судьи и добор по merge-пакетам");
+        calls[0].Should().BeNull("первый проход — полный");
+        calls[1].Should().BeEquivalentTo(new[] { pkg.Id }, "добор — ровно по id этой серии");
+    }
+
+    [Fact]
+    public async Task DisabledMidway_СудьяЖива_MergeНет()
+    {
+        // Выключили ночь посреди прохода — серия не открывается, даже если судья жива и итог
+        // не error. Мутация: убрать `outcome != OutcomeDisabledMidway` — пакет создаётся.
+        WriteDuplicatePair();
+        EnableMerge();
+        _sessions.All.Clear();
+        AddChat("c1");
+        AddChat("c2");
+        Task<WikiChatIngestService.ChatResult> Analyze(string o, string c, string? e, CancellationToken ct)
+        {
+            Configure(3, 6, enabled: false); // PUT enabled=false посреди ночи
+            return Task.FromResult(new WikiChatIngestService.ChatResult(
+                WikiChatIngestService.OutcomeNothingNew, null, []));
+        }
+        var calls = 0;
+        var sut = Sut(judge: (o, root, only, ct) =>
+        {
+            calls++;
+            return Task.FromResult(new WikiJudgeSweep.JudgeSweepResult(0, 0m, 0, 0, 0, 0, null));
+        }, analyze: Analyze);
+
+        await sut.RunNightTickAsync(_now);
+
+        Last().Outcome.Should().Be(WikiNightlyService.OutcomeDisabledMidway);
+        MergePackages().Should().BeEmpty();
+        Last().MergeProposed.Should().Be(0);
+        calls.Should().Be(1, "разбор прошёл хотя бы частично — судья звалась один раз");
+    }
+
+    [Fact]
+    public async Task ПовторОшибкиВТоЖеОкно_ВтораяСерияНеСоздаётся()
+    {
+        // CreatedAt ставит WikiPackageStore.Create реальными UTC-часами, не тестовым _now, —
+        // окно и _now берём от настоящего времени, иначе предикат серии пакет не увидит.
+        // Мутация: `HasMergeBatchThisNight` всегда возвращает false — вторая серия создаётся.
+        _now = DateTimeOffset.Now;
+        Configure(_now.Hour, (_now.Hour + 2) % 24);
+        WriteDuplicatePair();
+        EnableMerge();
+        _sessions.All.Clear();
+        AddChat("c1");
+        AddChat("c2");
+        var sut = Sut(judge: Alive(), analyze: ErrorAnalysis());
+
+        await sut.RunNightTickAsync(_now);
+        var first = MergePackages().Should().ContainSingle().Subject;
+        Last().Outcome.Should().Be(WikiNightlyService.OutcomeError);
+        WikiPackageStore.Transition(Root(), first.Id, WikiPackage.StatusRejected).Ok.Should().BeTrue();
+
+        // Новая пара: подбор мог бы взять её, но серия этой ночи уже была.
+        WritePage("Общее/Журнал-решений.md", "Журнал решений", 1);
+        WritePage("Общее/Содержание-журнала-решений.md", "Содержание журнала решений", 3);
+
+        await sut.RunNightTickAsync(_now);
+
+        Last().Outcome.Should().Be(WikiNightlyService.OutcomeError, "повтор того же окна после error");
+        Last().MergeProposed.Should().Be(0, "серия merge этой ночи уже была — второй нет");
+        MergePackages().Should().ContainSingle("закрытая rejected серия остаётся единственной");
+    }
+
+    [Fact]
+    public async Task НечитаемыйФайлПакета_ПризнакСерииНеПрочитан_СерияНеЗаводится_ИтогNull()
+    {
+        // MG2 доработка по финалу: нечитаемый файл пакета — не «серии нет». Пустой хвост
+        // списка не выдаётся за здоровый стор: вторая серия в окне не заводится, итог «не измерено».
+        // Мутация: убрать проверку `list.InvalidFiles.Count > 0` — предикат вернёт false,
+        // серия создастся, MergeProposed станет 1.
+        WriteDuplicatePair();
+        EnableMerge();
+        var packagesDir = Path.Combine(Root(), "keeper", "packages");
+        Directory.CreateDirectory(packagesDir);
+        File.WriteAllText(Path.Combine(packagesDir, "битый.json"), "{ не json");
+
+        await Sut().RunNightTickAsync(_now);
+
+        MergePackages().Should().BeEmpty("неполный список пакетов не разрешает завести серию");
+        Last().MergeProposed.Should().BeNull("нечитаемый файл пакета — «не измерено», а не «предлагать нечего»");
+    }
+
+    [UnixOnlyFact]
+    public async Task ОтказОбходаКаталогаПакетов_ПризнакСерииНеПрочитан_СерияНеЗаводится_ИтогNull()
+    {
+        // MG2 доработка по финалу: отказ обхода каталога пакетов — не «пустой стор». Каталог
+        // остаётся ПИСАТЕЛЬНЫМ (write+execute без read): список не обходится (EACCES на opendir),
+        // но при мутации «сбой обхода не замечен» серия успешно создалась бы — тест краснеет
+        // именно на решении предиката, а не на отказе записи.
+        // Мутация: убрать проверку `list.EnumerationFailed` — предикат вернёт false, пакет создастся.
+        WriteDuplicatePair();
+        EnableMerge();
+        var packagesDir = Path.Combine(Root(), "keeper", "packages");
+        Directory.CreateDirectory(packagesDir);
+        File.SetUnixFileMode(packagesDir, UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            await Sut().RunNightTickAsync(_now);
+        }
+        finally
+        {
+            File.SetUnixFileMode(packagesDir,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        MergePackages().Should().BeEmpty("деградировавший стор не разрешает повторную серию");
+        Last().MergeProposed.Should().BeNull("отказ обхода каталога — «не измерено»");
+    }
+
+    [Fact]
+    public async Task ПерваяОшибкаБезMerge_ПовторСЖивойСудьёй_MergeСоздаётся()
+    {
+        // Первая ночь серии не создала (судья упала); повтор той же ночи с живой судьёй серии
+        // ещё не видит — merge создаётся, хотя итог снова error.
+        // Мутация: вернуть `outcome is not (OutcomeError or ...)` — на повторе пакета не будет.
+        _now = DateTimeOffset.Now;
+        Configure(_now.Hour, (_now.Hour + 2) % 24);
+        WriteDuplicatePair();
+        EnableMerge();
+        _sessions.All.Clear();
+        AddChat("c1");
+        AddChat("c2");
+        var calls = 0;
+        var sut = Sut(judge: (o, root, only, ct) => Task.FromResult(new WikiJudgeSweep.JudgeSweepResult(
+            0, 0m, 0, 0, 0, 0, ++calls == 1 ? "судья недоступен" : null)), analyze: ErrorAnalysis());
+
+        await sut.RunNightTickAsync(_now);
+        Last().Outcome.Should().Be(WikiNightlyService.OutcomeError);
+        MergePackages().Should().BeEmpty("первый проход: судья не доведена, серии нет");
+        Last().MergeProposed.Should().Be(0);
+
+        await sut.RunNightTickAsync(_now);
+
+        Last().Outcome.Should().Be(WikiNightlyService.OutcomeError);
+        Last().MergeProposed.Should().Be(1, "серии этой ночи ещё не было — повтор её создаёт");
+        MergePackages().Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task ДваПараллельныхПрохода_ОднаMergeСерияЗаОкно()
+    {
+        // Мутация: убрать `if (!Running.TryAdd(root, 0)) return ManualStart.AlreadyRunning;` в
+        // StartManual — второй вызов вернёт Started (красный на AlreadyRunning), и merge-серия
+        // может создаться дважды.
+        WriteDuplicatePair();
+        EnableMerge();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sut = Sut(judge: async (o, root, only, ct) =>
+        {
+            entered.TrySetResult();
+            await gate.Task;
+            return new WikiJudgeSweep.JudgeSweepResult(0, 0m, 0, 0, 0, 0, null);
+        });
+
+        var first = sut.TryStartManual(User, out var pass1);
+        first.Should().Be(WikiNightlyService.ManualStart.Started);
+        var reached = await Task.WhenAny(entered.Task, Task.Delay(TimeSpan.FromSeconds(5)));
+        reached.Should().BeSameAs(entered.Task, "первый проход обязан дойти до шва судьи");
+
+        var second = sut.TryStartManual(User, out var pass2);
+        second.Should().Be(WikiNightlyService.ManualStart.AlreadyRunning,
+            "замок общий на процесс: второй проход не стартует, пока первый держит Running");
+
+        gate.SetResult();
+        await Task.WhenAll(pass1, pass2);
+
+        MergePackages().Should().ContainSingle("одна серия merge за окно");
+        Last().MergeProposed.Should().Be(1);
+        WikiNightlyService.IsRunning(Root()).Should().BeFalse("после прохода замок снят");
+    }
+
+    // CreatedAt ставит WikiPackageStore.Create реальными часами, а пробы окна MG2-1 требуют
+    // конкретного часа внутри ночи: правим поле в файле пакета после создания.
+    private void SetCreatedAt(string id, DateTimeOffset at)
+    {
+        var path = Path.Combine(Root(), "keeper", "packages", id + ".json");
+        var node = JsonNode.Parse(File.ReadAllText(path))!;
+        node["createdAt"] = JsonValue.Create(at);
+        File.WriteAllText(path, node.ToJsonString(new JsonSerializerOptions
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
+    }
+
+    [Fact]
+    public async Task РучнойПроходВОкнеЧерезПолночь_ПослеТика_ВторойСерииНет()
+    {
+        // Проба MG2-1, п.1: окно 22–4, серия создана тиком в 23:00 (дата окна 24.11), ручной
+        // «Разобрать сейчас» в 02:30 25.11 стоит в том же окне — второй серии быть не должно.
+        // Мутация: сравнивать окно пакета с датой прохода, а не с окном часов (сейчас
+        // признак серии берёт окно по часам) — пакетов станет 2.
+        Configure(22, 4);
+        WriteDuplicatePair();
+        EnableMerge();
+        _sessions.All.Clear();
+        AddChat("c1");
+        var sut = Sut(judge: Alive());
+
+        _now = new DateTimeOffset(2026, 11, 24, 23, 0, 0, TimeSpan.Zero);
+        await sut.RunNightTickAsync(_now);
+        var series = MergePackages().Should().ContainSingle().Subject;
+        Last().MergeProposed.Should().Be(1, "тик 23:00 заводит серию окна");
+        SetCreatedAt(series.Id, _now);
+
+        // Новая пара: подбор мог бы взять её, но серия этого окна уже была.
+        WritePage("Общее/Журнал-решений.md", "Журнал решений", 1);
+        WritePage("Общее/Содержание-журнала-решений.md", "Содержание журнала решений", 3);
+
+        _now = new DateTimeOffset(2026, 11, 25, 2, 30, 0, TimeSpan.Zero);
+        sut.TryStartManual(User, out var pass).Should().Be(WikiNightlyService.ManualStart.Started);
+        await pass;
+
+        MergePackages().Should().ContainSingle("серия этого окна уже была — вторая не создаётся");
+        Last().MergeProposed.Should().Be(0, "ручной проход в том же окне merge не предлагает");
+    }
+
+    [Fact]
+    public async Task ДваРучныхПроходаВОдномОкнеЧерезПолночь_ОднаСерия()
+    {
+        // Симметричная проба MG2-1, п.1: первый ручной проход в 02:30 создаёт серию окна,
+        // второй в 03:00 той же ночи второй не заводит (у ручного прохода дата календарная).
+        // Мутация: сравнивать окно пакета с календарной датой прохода — пакетов станет 2.
+        Configure(22, 4);
+        WriteDuplicatePair();
+        EnableMerge();
+        _sessions.All.Clear();
+        AddChat("c1");
+        var sut = Sut(judge: Alive());
+
+        _now = new DateTimeOffset(2026, 11, 25, 2, 30, 0, TimeSpan.Zero);
+        sut.TryStartManual(User, out var first).Should().Be(WikiNightlyService.ManualStart.Started);
+        await first;
+        var series = MergePackages().Should().ContainSingle().Subject;
+        Last().MergeProposed.Should().Be(1, "первый ручной проход заводит серию окна");
+        SetCreatedAt(series.Id, _now);
+
+        // Новая пара: подбор мог бы взять её, но серия этого окна уже была.
+        WritePage("Общее/Журнал-решений.md", "Журнал решений", 1);
+        WritePage("Общее/Содержание-журнала-решений.md", "Содержание журнала решений", 3);
+
+        _now = new DateTimeOffset(2026, 11, 25, 3, 0, 0, TimeSpan.Zero);
+        sut.TryStartManual(User, out var second).Should().Be(WikiNightlyService.ManualStart.Started);
+        await second;
+
+        MergePackages().Should().ContainSingle("окно то же — вторая серия не создаётся");
+        Last().MergeProposed.Should().Be(0, "повтор ручного прохода в том же окне merge не предлагает");
     }
 
     [Fact]

@@ -723,7 +723,8 @@ public class WikiController : ControllerBase
                 [.. night.JudgeAccepted.Select(NightDto)],
                 [.. night.JudgeRejected.Select(NightDto)],
                 [.. night.CodeRejected.Select(NightDto)],
-                [.. night.Waiting.Select(NightDto)]));
+                [.. night.Waiting.Select(NightDto)],
+                night.PackagesUnread));
         }
 
         string? key = null;
@@ -1045,12 +1046,15 @@ public sealed record WikiNightDecisionDto(
 /// <summary>Сводка «Решений за ночь» (J-J5): вердикты судьи по окну [from, to) — принятые,
 /// отклонённые, и отклонённые кодом (не вердикт модели, И4′) — плюс очередь того, что ещё
 /// не решил ни человек, ни судья (без фильтра по времени). Порядок: судейские группы —
-/// хронологический, waiting — по давности пакета. Пустая группа — пустой список.</summary>
+/// хронологический, waiting — по давности пакета. Пустая группа — пустой список.
+/// PackagesUnread — каталог пакетов не обойдён: пустые группы значат «неизвестно», а не
+/// «решений нет» (поле аддитивное; ответ без него читается как false).</summary>
 public sealed record WikiNightDto(
     IReadOnlyList<WikiNightDecisionDto> JudgeAccepted,
     IReadOnlyList<WikiNightDecisionDto> JudgeRejected,
     IReadOnlyList<WikiNightDecisionDto> CodeRejected,
-    IReadOnlyList<WikiNightDecisionDto> Waiting);
+    IReadOnlyList<WikiNightDecisionDto> Waiting,
+    bool PackagesUnread = false);
 
 /// <summary>Одна страница состава чистки (предпросмотр J-P2): pageKey — путь относительно
 /// pages/, section — ключ раздела, class — класс предиката («ai» | «together» | «chronicle» |

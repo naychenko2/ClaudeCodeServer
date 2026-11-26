@@ -310,6 +310,31 @@ public class NotesToolsetWikiTests : IDisposable
         AssertDenied(res, "открытых пакетов уже 20: судья не успевает или недоступен — повтори заявку позже.");
     }
 
+    // ── MG2-R, пункт 5: отказ обхода каталога — честный признак в ответе ──
+
+    [UnixOnlyFact]
+    public void WikiStatus_ОтказОбходаКаталога_EnumerationFailed()
+    {
+        SeedWiki();
+        var (toolset, ctx) = McpEnv("p1");
+        var packagesDir = Path.Combine(Root, "keeper", "packages");
+        Directory.CreateDirectory(packagesDir);
+        File.SetUnixFileMode(packagesDir, UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            var status = Call(toolset, ctx, "wiki_status", Args());
+            status.IsError.Should().BeFalse(status.Text);
+            // Мутация «не отдавать list.EnumerationFailed» — поля нет, GetProperty бросает, тест краснеет.
+            JsonDocument.Parse(status.Text).RootElement.GetProperty("enumerationFailed").GetBoolean()
+                .Should().BeTrue("отказ обхода — «неизвестно», а не «пакетов нет»");
+        }
+        finally
+        {
+            File.SetUnixFileMode(packagesDir,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
     // ── S7b0a: «разобрать этот чат» (session:{id} без диапазона) — только свой чат ──
     // Путь идёт через WikiChatIngestService.AnalyzeAsync (тот же, что у REST analyze).
     // Инвариант «разбор только по требованию владельца и только своих чатов» держится на

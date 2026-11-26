@@ -137,6 +137,22 @@ class SyntheticTests(Base):
         status = sorted(git(dst, "status", "--porcelain").splitlines())
         self.assertEqual([" D backend/App/Tracked.cs", " M backend/App/App.cs", "?? backend/App/New.cs"], status)
 
+    def test_create_линкует_node_modules_пакетов_вне_backend(self):
+        # node_modules в gitignore: копия их не несёт, а сборке и тестам пакета они нужны.
+        # Раньше линковался только frontend/node_modules — пакет cli в копии не собирался.
+        self.write(".gitignore", "bin/\nobj/\nignored.log\nnode_modules/\n")
+        for rel in ("frontend/package.json", "cli/package.json"):
+            self.write(rel, "{}\n")
+        for rel in ("frontend/node_modules/pkg/index.js", "cli/node_modules/pkg/index.js"):
+            self.write(rel, "// пакет\n")
+        dst = self.create(self.src)
+        for rel in ("frontend/node_modules", "cli/node_modules"):
+            self.assertTrue(os.path.islink(os.path.join(dst, rel)), "%s не симлинк" % rel)
+            self.assertEqual(os.path.realpath(os.path.join(self.src, rel)),
+                             os.path.realpath(os.path.join(dst, rel)))
+        # Каталог, которого нет в источнике, линковать не пытается — create не падает.
+        self.assertFalse(os.path.lexists(os.path.join(dst, "mcp-dify/node_modules")))
+
     def stub(self, name, body):
         """Заглушка команды в PATH на время теста."""
         d = os.path.join(self.tmp, "stub-bin")

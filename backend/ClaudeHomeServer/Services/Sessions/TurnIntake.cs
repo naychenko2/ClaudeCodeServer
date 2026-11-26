@@ -464,10 +464,15 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         //    нет ни у кого — рассылаем всем.
         // ТОЛЬКО в session-группу: клиент открытого чата состоит и в user_/project_-группе,
         // широкая рассылка дублировала сообщение в ленте (см. комментарий у внутриходовых событий).
+        // Метка доставки: одно число для live-баллона и записи истории (ниже, OnUserMessage).
+        // Без неё live-реплика не опознаётся снимком истории и печатается дважды (дефект
+        // 2b9a5252): клиент строит идентичность доставки из этого числа и сверяет с ним же
+        // запись истории. Ставится в точке приёма — до рассылки и до тяжёлого старта хода.
+        var userTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         if (!systemDirective)
         {
             var userMsg = new UserMessageMessage(text, attachedPaths.Count > 0 ? attachedPaths : null,
-                senderPersonaId, auto, senderOrigin, StaffNote: staffNote,
+                senderPersonaId, auto, senderOrigin, StaffNote: staffNote, Timestamp: userTs,
                 SenderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
             if (!auto && !fromQueue && senderConnectionId is not null)
                 await _store.BroadcastExceptAsync(sessionId, senderConnectionId, userMsg);
@@ -543,7 +548,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Working);
 
         entry.Accumulator?.OnUserMessage(text, attachedPaths, viaAgent: agentDepth >= 1, systemDirective: systemDirective, auto: auto, senderPersonaId: senderPersonaId, senderOrigin: senderOrigin, staffNote: staffNote,
-            senderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
+            senderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId),
+            timestamp: userTs); // та же метка, что у live-баллона выше: по ней снимок опознаёт реплику
         // Сообщение пользователя = начало нового хода в основном дереве (зеркало
         // сброса skippingWorktreeTurn в SessionChangedPaths.Extract)
         entry.TurnInWorktree = false;

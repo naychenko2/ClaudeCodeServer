@@ -872,6 +872,25 @@ public class SessionManagerQueueTests : SessionManagerTestBase
     }
 
     [Fact]
+    public async Task SendMessage_User_ЖиваяРепликаНесётТуЖеМеткуЧтоИстория()
+    {
+        // Дефект 2b9a5252: у live-реплики без метки доставки нет идентичности — попавшая
+        // в окно открытия чата она печатается и из снимка истории, и из живого буфера.
+        // Метка одна на оба канала, рождается в точке приёма: по ней клиент строит
+        // идентичность доставки и сверяет с ней же запись истории (одним числом).
+        var session = await MkFreeSessionWithStubAsync("live-ts");
+        ClearSent();
+
+        await _sut.SendMessageAsync(session.Id, "привет с другого устройства", []);
+
+        var live = Sent<UserMessageMessage>().Should().ContainSingle().Subject;
+        live.Timestamp.Should().NotBeNull("живая реплика обязана нести идентичность доставки");
+        var stored = GetAccumulator(GetEntry(session.Id)).GetAll().OfType<StoredUserMessage>().Single();
+        stored.Timestamp.Should().Be(live.Timestamp!.Value,
+            "запись истории и live-баллон несут одно число — иначе снимок не опознаёт ту же реплику");
+    }
+
+    [Fact]
     public async Task CancelPending_СнимаетПользовательскоеСообщение()
     {
         var session = await MkBusySessionAsync("uqcancel");

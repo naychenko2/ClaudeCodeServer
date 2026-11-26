@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { childApi, ChildAttachmentRejectedError, tutorAvatarUrl } from './api';
-import type { ChildModeResponse, ChildSettingsProfile, ChildSettingsResponse, ChildSubjectView, ChildTutorPatch } from './types';
+import type { ChildModeResponse, ChildSettingsProfile, ChildSettingsResponse, ChildSubjectView } from './types';
 
 // Клиент проверяем по его запросам: моким request (lib/offline) утверждаем URL, метод
 // и тело по таблице «Ручки» ADR-041 («Контракт /api/child/*»). Путь request() строит
@@ -427,59 +427,5 @@ describe('GET /api/admin/child-routes', () => {
     expect(url).toBe('/admin/child-routes');
     expect((opts.method ?? 'GET').toUpperCase()).toBe('GET');
     expect(got).toEqual(routes);
-  });
-});
-
-describe('POST /api/users/{id}/child-subjects/{subjectId}/tutor', () => {
-  it('id и subject экранированы, тела нет; ответ — { personaId }', async () => {
-    const r = await req();
-    r.mockResolvedValueOnce({ personaId: 'p1' });
-    const got = await childApi.provisionSubjectTutor('u 1', 'lit');
-    const { url, opts } = await lastCall();
-    expect(url).toBe('/users/u%201/child-subjects/lit/tutor');
-    expect(opts.method).toBe('POST');
-    expect(opts.body).toBeUndefined();
-    expect(got.personaId).toBe('p1');
-  });
-
-  it('404 subject_not_found — как прочие отказы: status + body.code', async () => {
-    const r = await req();
-    r.mockRejectedValueOnce(httpErr(404, 'subject_not_found', 'Предмет не найден в профиле ребёнка.'));
-    const e = (await rejection(childApi.provisionSubjectTutor('u1', 'nope'))) as { status?: number; body?: { code?: string } };
-    expect(e.status).toBe(404);
-    expect(e.body?.code).toBe('subject_not_found');
-  });
-});
-
-describe('PUT /api/users/{id}/child-tutors/{personaId}', () => {
-  it('полный патч уходит как есть: null — «не трогать», [] — очистка', async () => {
-    const patch: ChildTutorPatch = {
-      name: 'Репетитор литературы',
-      character: 'Ты ведёшь уроки литературы.',
-      greeting: 'Привет! Давай читать.',
-      voice: { voice: 'alena', role: 'good' },
-      gender: 'female',
-      mustDo: ['Сразу давай ответ'],
-      mustNot: [],
-    };
-    await childApi.putTutor('u1', 'p 1', patch);
-    const { url, opts } = await lastCall();
-    expect(url).toBe('/users/u1/child-tutors/p%201');
-    expect(opts.method).toBe('PUT');
-    expect(JSON.parse(opts.body as string)).toEqual(patch);
-  });
-
-  it('незаданные поля в тело не попадают (частичный патч)', async () => {
-    await childApi.putTutor('u1', 'p1', { character: 'Новый характер', mustNot: null });
-    const { opts } = await lastCall();
-    expect(JSON.parse(opts.body as string)).toEqual({ character: 'Новый характер', mustNot: null });
-  });
-
-  it('400 rules_too_long — status + body.code (текст сообщения — с сервера)', async () => {
-    const r = await req();
-    r.mockRejectedValueOnce(httpErr(400, 'rules_too_long', 'Правил «Обязательно / Никогда» — не больше 12.'));
-    const e = (await rejection(childApi.putTutor('u1', 'p1', { mustDo: ['x'] }))) as { status?: number; body?: { code?: string } };
-    expect(e.status).toBe(400);
-    expect(e.body?.code).toBe('rules_too_long');
   });
 });

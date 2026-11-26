@@ -1284,6 +1284,66 @@ test('S3b c2: raw-терминал — Ctrl+C отдаётся REPL, Ctrl+D и c
   assert.equal((await terminal.line('› ')).reason, 'eof');
 });
 
+// --- R-COMPOSER-RESTORE: терминал защищает набранный черновик (дефект 0c656e7a) ---
+// Предзаполнение строки (composer_restore) проходит через один шов — renderer.inputZone.prefill:
+// на raw-форме его держит ReplTerminal (repl.ts), на строчной — редактор за startRepl.
+// Тот же приоритет, что на вебе: текст ставится только в ПУСТУЮ строку.
+
+test('R-COMPOSER-RESTORE: raw-терминал — prefill заполняет пустую строку; набранный черновик сохраняется', async () => {
+  const registry = createCommandRegistry();
+  {
+    // Пустой буфер: текст лёг в строку — он виден в строке ввода и уходит по Enter.
+    const { terminal, input, out, renderer } = rawTerminal(registry);
+    const pending = terminal.line('› ');
+    assert.ok(renderer.inputZone?.prefill !== undefined, 'терминал не связал prefill с зоной ввода');
+    assert.equal(renderer.inputZone!.prefill!('реплика в очереди'), true, 'prefill не принял текст в пустую строку');
+    assert.ok(out().includes('› реплика в очереди'), 'предзаполненный текст не виден в строке ввода');
+    input.write('\r');
+    assert.deepEqual(await pending, { value: 'реплика в очереди', cancelled: false }, 'Enter отдал не предзаполненный текст');
+    terminal.close();
+  }
+  {
+    // Занятый буфер: серверный текст не затирает черновик — он остаётся нетронутым.
+    const { terminal, input, out, renderer } = rawTerminal(registry);
+    const pending = terminal.line('› ');
+    input.write('мой черновик');
+    await settle();
+    assert.equal(renderer.inputZone!.prefill!('текст сервера'), false, 'prefill затёр набранный черновик');
+    assert.ok(!out().includes('текст сервера'), 'серверный текст попал в строку с набранным черновиком');
+    input.write('\r');
+    assert.deepEqual(await pending, { value: 'мой черновик', cancelled: false }, 'Enter отдал серверный текст, а не набранный');
+    terminal.close();
+  }
+});
+
+test('R-COMPOSER-RESTORE: строчная форма startRepl — тот же приоритет черновика', async () => {
+  const { live, calls } = fakeLiveSession(false);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const registry = createCommandRegistry();
+  const repl = openRepl(c, registry, live);
+  await settle(); // startRepl дошёл до строчного цикла: он связал зону ввода с редактором
+  const zone = c.renderer.inputZone;
+  assert.ok(zone?.prefill !== undefined, 'startRepl не связал prefill с зоной ввода');
+
+  // Пустой буфер: текст принят и уходит по Enter.
+  assert.equal(zone!.prefill!('реплика в очереди'), true, 'prefill не принял текст в пустую строку');
+  repl.send('\r');
+  await settle();
+  assert.ok(calls.includes('send:реплика в очереди'), 'предзаполненный текст не ушёл по Enter');
+
+  // Занятый буфер: prefill вернул false, по Enter уходит набранное, а не серверный текст.
+  repl.send('\x1eмой черновик');
+  await settle();
+  assert.equal(zone!.prefill!('текст сервера'), false, 'prefill затёр набранный черновик');
+  repl.send('\r');
+  await settle();
+  assert.ok(calls.includes('send:мой черновик'), 'по Enter ушло не набранное');
+  assert.ok(!calls.includes('send:текст сервера'), 'отклонённый серверный текст всё же ушёл ходом');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
 test('S4 c4: обрыв на каждом из трёх POST создания — ровно одна попытка', async () => {
   const runCase = async (
     prepare: (c: CommandContext) => Promise<void>,

@@ -27,6 +27,13 @@ namespace ClaudeHomeServer.Tests.Services.Sessions;
 /// В историю поле не идёт (StoredErrorMessage его не несёт, снимок истории всегда canRetry=false
 /// — chatReducer.ts:233), поэтому здесь оно проверяется на живом канале.
 ///
+/// S-SRV-8 (дефект d9757dfd): отказ не переводит чат в Error и не рассылает статус.
+/// Прежний порядок: RefuseTurnAsync пишет error/result/exited в текущий прогон, и обработчик
+/// сообщений ставил статус по тем же кадрам, что и в ленту (ErrorMessage→Error,
+/// ResultMessage subtype=error→Error) — ДВЕ рассылки status_changed('error') на один отказ,
+/// чат в Error и «Ошибка хода.» у клиента о ходе, которого не было. Теперь отказанный прогон
+/// помечен своим id (SessionEntry.RefusedRun), и его терминалы статуса не касаются.
+///
 /// Мутации (каждая краснит ровно названное, проба — в копии scripts/mutation-copy.sh):
 /// • вернуть безусловный `return SendUserOutcome.Started` в SendMessageCoreAsync — краснеет
 ///   РаннийОтказ… (исход снова «принято» при непринятой реплике);
@@ -36,7 +43,12 @@ namespace ClaudeHomeServer.Tests.Services.Sessions;
 ///   на отказе);
 /// • вернуть `return true` в ветке ChildTurnRefusal и `return false` в ветке вердикта
 ///   ЖивойПроцессНедопустимыйМаршрут… — краснеет контроль ХодВладельца_Принят (отказом
-///   становился бы любой детский ход).
+///   становился бы любой детский ход);
+/// • снять `entry.RefusedRun = runId` в RefuseTurnAsync ИЛИ `newStatus = null` на refusedRun
+///   в TurnCompletion (защита без метки / метка без защиты) — краснеет
+///   РаннийОтказ_НеМеняетСтатусЧата… (тот же чат снова в Error и с двумя status_changed);
+/// • привязать защиту к типу сообщения, а не к id прогона (убрать `runId == entry.RefusedRun`) —
+///   краснеет контроль ОшибкаИдущегоХода… (молчал бы любой error, в т.ч. реального хода).
 /// </summary>
 public class TurnIntakeRefusedOutcomeTests : SessionManagerTestBase
 {
@@ -87,6 +99,52 @@ public class TurnIntakeRefusedOutcomeTests : SessionManagerTestBase
         history.OfType<StoredUserMessage>().Should().BeEmpty("реплика в переписку не принята");
         history.OfType<StoredErrorMessage>().Should().ContainSingle(
             "в истории — только причина отказа (та же одна карточка, что в ленте)");
+    }
+
+    // ── S-SRV-8 (дефект d9757dfd): отказ не трогает состояние чата ────────────────────
+
+    // Отказ — про реплику, а не про ход: ход не начинался, ломать нечего. Прежний порядок
+    // вёл чат в Error по тем же кадрам, что пишет в ленту (ErrorMessage→Error и
+    // ResultMessage subtype=error→Error), и на каждый уходил status_changed('error') —
+    // клиент печатал «Ошибка хода.», а веб-морда показывала ошибку чата, которого не было.
+    [Fact]
+    public async Task РаннийОтказ_НеМеняетСтатусЧата_НиОднойРассылкиStatusChanged()
+    {
+        var (session, _) = await MkChildLessonAsync("status");
+        var stranger = _userStore.Add("refused-status-stranger", "refused-status-pw-123456", "user");
+        // Мерим только отказ: всё, что дала до него фикстура (создание чата), — вне замера.
+        ClearSent();
+
+        var outcome = await _sut.SendMessageAsync(session.Id, "чужая реплика", [],
+            senderUserId: stranger.Id);
+
+        outcome.Should().Be(SendUserOutcome.Refused);
+        // Снята не «правда об отказе», а только её ложное продолжение: карточка остаётся
+        // единственной точкой отказа (b49bb364).
+        Sent<ErrorMessage>().Should().ContainSingle("отказ по-прежнему одна карточка в ленте");
+
+        _sut.GetById(session.Id)!.Status.Should().Be(SessionStatus.Active,
+            "хода не было — чату не из чего быть в Error; отказанные error/result/exited статуса не двигают");
+        Sent<StatusChangedMessage>().Should().BeEmpty(
+            "прежний порядок давал две рассылки status_changed('error') на один отказ; теперь — ни одной");
+    }
+
+    // Контроль границы: защита привязана к id отказанного прогона, а не к типу сообщения.
+    // Без неё «не менять статус по отказу» съехало бы в «молчать на любом error»: ошибка
+    // реального хода (тот же runId, что у процесса) по-прежнему ведёт чат в Error — ровно
+    // одной рассылкой.
+    [Fact]
+    public async Task ОшибкаИдущегоХода_ВедётЧатВError_РовноОднойРассылкой()
+    {
+        var (session, _) = await MkChildLessonAsync("realerror");
+        ClearSent();
+
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            new ErrorMessage("сбой хода", ExpectResultFollows: true), TestRunId);
+
+        _sut.GetById(session.Id)!.Status.Should().Be(SessionStatus.Error,
+            "здесь ход был и оборвался: переход в Error — своё, он не под защитой отказа");
+        Sent<StatusChangedMessage>().Should().ContainSingle().Which.Status.Should().Be("error");
     }
 
     // ── контроль границы: та же фикстура, отправитель — владелец → реплика принята ────

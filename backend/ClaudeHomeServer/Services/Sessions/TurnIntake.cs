@@ -330,6 +330,10 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         _log.LogWarning("Ход чата {Session} отклонён: {Reason}", sessionId, reason);
         var runId = TurnProcessHost.NextRunId(); // сквозной счётчик прогонов живёт в хосте (S3-5)
         entry.RunId = runId;
+        // Отказанный прогон помечается своим id: его error/result/exited — карточка отказа,
+        // а не терминал хода, и обработчик сообщений по этой метке не переводит чат в Error
+        // и не рассылает status_changed (см. SessionEntry.RefusedRun, TurnCompletion).
+        entry.RefusedRun = runId;
         var acc = entry.Accumulator!;
         await _completion.OnMessageQueuedAsync(sessionId, acc, new ErrorMessage(reason, ExpectResultFollows: true, Action: action, CanRetry: false), runId);
         await _completion.OnMessageQueuedAsync(sessionId, acc, new ResultMessage(

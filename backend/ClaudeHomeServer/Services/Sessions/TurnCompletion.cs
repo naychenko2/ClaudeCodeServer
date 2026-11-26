@@ -571,8 +571,20 @@ public sealed class TurnCompletion : ITurnMessageSink
             if (_turnStarter.Value.IsStopping && msg is ErrorMessage or ExitedMessage)
                 newStatus = null;
 
-            // Конец хода/обрыв — ожидающей карточки больше нет
-            if (msg is ResultMessage or ErrorMessage or ExitedMessage)
+            // Отказ реплики ДО принятия в переписку (RefuseTurnAsync): его error/result/exited —
+            // карточка отказа, а не терминал хода. Статус чата они не двигают: хода не было,
+            // менять нечего. Прежде один отказ давал ДВЕ рассылки status_changed('error')
+            // (ErrorMessage→Error здесь же и ResultMessage subtype=error→Error выше) — и клиент
+            // на каждый печатал «Ошибка хода.», утверждая ход, которого не было (дефект d9757dfd).
+            // Привязка по id прогона, а не по типу сообщения: error/id и result/id доживающего
+            // прогона по этой защите не проходят (та же причина, что у DrainOnExitedRun).
+            var refusedRun = runId != 0 && runId == entry.RefusedRun;
+            if (refusedRun)
+                newStatus = null;
+
+            // Конец хода/обрыв — ожидающей карточки больше нет. Отказанная реплика — не конец
+            // хода: висящую карточку она не снимает (ответа на неё человек не дал).
+            if (!refusedRun && msg is ResultMessage or ErrorMessage or ExitedMessage)
                 entry.PendingInteraction = null;
 
             if (newStatus.HasValue)

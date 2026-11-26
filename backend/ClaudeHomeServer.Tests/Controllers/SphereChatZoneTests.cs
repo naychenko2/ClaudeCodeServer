@@ -106,9 +106,11 @@ public class SphereChatZoneTests : IClassFixture<SphereChatZoneTests.Hosts>
         sessions.PersonaVisibleIn(persona, outside).Should().BeFalse();
     }
 
-    // B5: проект вышел из сферы после начала чата — следующий ход не стартует, а завершается error
+    // B5: проект вышел из сферы после начала чата — следующий ход не стартует: в ленте карточка
+    // отказа с текстом причины, состояние чата не меняется (S-SRV-8: отказа-хода нет, Error —
+    // про ход, которого не было)
     [Fact]
-    public async Task ХодВПроектеВышедшемИзСферы_Отказ_ErrorСТекстом_ПерсонаНеПодменяется()
+    public async Task ХодВПроектеВышедшемИзСферы_Отказ_КарточкаСТекстом_ПерсонаНеПодменяется()
     {
         var (inside, _, persona) = await ArrangeAsync();
         var chatId = await IdOf(await _client.PostAsJsonAsync($"/api/personas/{persona.Id}/chats", new { projectId = inside }));
@@ -122,7 +124,11 @@ public class SphereChatZoneTests : IClassFixture<SphereChatZoneTests.Hosts>
         outcome.Should().Be(SendUserOutcome.Refused, "реплика не принята в переписку");
 
         var session = sessions.GetById(chatId)!;
-        session.Status.Should().Be(SessionStatus.Error);
+        // S-SRV-8 (дефект d9757dfd): отказ — про реплику, а не про ход: чат не переводится в Error
+        // по кадрам карточки отказа. Прежний assertion держал именно это состояние и заставлял
+        // клиента утверждать «Ошибка хода.» о ходе, которого не было.
+        session.Status.Should().NotBe(SessionStatus.Error,
+            "хода не было — ломать нечего: состояние чата остаётся тем, чем было до отказа");
         session.PersonaId.Should().Be(persona.Id, "собеседника молча не меняем");
         var history = await sessions.GetHistoryAsync(chatId);
         history.OfType<ClaudeHomeServer.Protocol.StoredUserMessage>().Should().BeEmpty(

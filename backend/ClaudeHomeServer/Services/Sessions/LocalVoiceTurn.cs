@@ -88,8 +88,9 @@ internal sealed class LocalVoiceTurn
     // messages[] для разговорного вызова Ollama: system-промпт собеседника (+ характер
     // персоны при чате с персоной — дёшево, без полного слоя персоны: инструменты, память
     // и привязки локальному ходу всё равно недоступны) + хвост истории. Текущая реплика
-    // уже лежит в аккумуляторе (OnUserMessage общего хвоста SendDirectAsync) — отдельно
-    // не добавляется, иначе продублировалась бы. GetAll() сам берёт лок аккумулятора.
+    // уже лежит в аккумуляторе: её записал RecordAcceptedUserMessageAsync в начале приёма
+    // (TurnIntake), до live-баллона и до этого голосового гейта — отдельно не добавляется,
+    // иначе продублировалась бы. GetAll() сам берёт лок аккумулятора.
     private List<ChatMsg> BuildVoiceMessages(SessionEntry entry, TurnAccumulator acc)
     {
         var system = Prompts.VoicePrompts.LocalCompanionSection;

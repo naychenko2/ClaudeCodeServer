@@ -225,7 +225,7 @@ public class VoiceLocalTurnTests : IDisposable
         var doc = JsonDocument.Parse(_ollamaHttp.LastBody!);
         var roles = doc.RootElement.GetProperty("messages").EnumerateArray()
             .Select(m => m.GetProperty("role").GetString()).ToList();
-        // Текущая реплика уже в аккумуляторе (OnUserMessage до диспетчеризации) —
+        // Текущая реплика уже в аккумуляторе (RecordAcceptedUserMessageAsync в начале приёма) —
         // отдельно в messages не добавляется, дубля нет
         roles.Should().Equal("system", "user");
         doc.RootElement.GetProperty("model").GetString().Should().Be("qwen-test");

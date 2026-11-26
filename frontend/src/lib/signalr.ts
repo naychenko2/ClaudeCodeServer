@@ -165,9 +165,12 @@ export async function leaveSession(sessionId: string): Promise<void> {
 // очередь (баллон НЕ рисуем: карточку даст снимок pending_messages, доставленное —
 // событием user_message); 'queued-preempted' — то же, но идущий ход ради этого сообщения
 // пришлось прервать (ждал ответа человека либо шёл цикл «до готово»): убитый ход пришлёт
-// голый exited, и лента обязана отметить прерывание, иначе нарисует ложную аварию.
+// голый exited, и лента обязана отметить прерывание, иначе нарисует ложную аварию;
+// 'refused' — реплика отклонена ДО приёма в переписку (отказ сферы персоны, не-владельцу
+// детского чата): ни баллона, ни очереди нет, и своего текста ошибки здесь тоже нет —
+// отказ уже несёт событие error в этой же ленте (контракт b49bb364).
 // Контракт «честной очереди».
-export type SendOutcome = 'started' | 'queued' | 'queued-preempted';
+export type SendOutcome = 'started' | 'queued' | 'queued-preempted' | 'refused';
 
 export async function sendMessage(sessionId: string, text: string, attachedPaths: string[] = [], mode?: string, auto = false): Promise<SendOutcome> {
   const conn = await ensureConnected();

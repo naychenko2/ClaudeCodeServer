@@ -148,6 +148,10 @@ public class WikiPlanValidatorTests
     [Fact]
     public void Validate_МодельнаяОперацияMerge_Отброшена_ОстальнаяОперацияПринята()
     {
+        // Прод-путь — ValidateSynth (WikiIngestService.cs:507,537): тот же отсев на synth-входе
+        // описан пробой ValidateSynth_МодельнаяОперацияMerge_Отброшена_ОстальнаяПринята
+        // (WikiPlanValidatorSynthTests.cs). Этот тест — старая форма плана: отсев стоит в
+        // общем Run (WikiPlanValidator.cs:242), до обеих веток.
         var r = Run(Plan(
             Op(WikiPackage.OpMerge, "Сущность", 0, "Сущность"),
             Op(WikiPackage.OpAppend, "Сущность", 0)));

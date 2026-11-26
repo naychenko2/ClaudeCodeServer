@@ -91,7 +91,13 @@ public static class WikiRelated
 
     /// <summary>Кеш индексов «По теме» для замера связности: снимок разбирается один раз, индекс —
     /// один на каждый набор видимых разделов (ключ — сам набор allowed), а не на страницу и не
-    /// один на весь снимок.</summary>
+    /// один на весь снимок.
+    /// <para><b>Не потокобезопасен</b>: живёт внутри одного однопоточного
+    /// <c>WikiConnectivity.MeasurePages</c> и наружу не отдаётся. При параллелизации цикла
+    /// измерения <see cref="_byAllowed"/> (обычный <see cref="Dictionary{TKey,TValue}"/>: чтение и
+    /// запись в <see cref="For"/> не атомарны) обязательно заменить на
+    /// <see cref="System.Collections.Concurrent.ConcurrentDictionary{TKey,TValue}"/> либо взять
+    /// lock — иначе гонка и лишние построения индекса.</para></summary>
     internal sealed class TopicIndexCache(IReadOnlyList<WikiGate.Draft> pages, NormCounter? counter = null)
     {
         private readonly List<Cand> _all = ParseSnapshot(pages);

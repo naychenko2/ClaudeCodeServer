@@ -28,7 +28,7 @@
 // остаётся текстом. Сирота: имени и даты удаления проекта бэк не отдаёт
 // (хвост S2f) — плашка общая, как в каталоге (WikiTab.OrphanNotice).
 
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import type { MouseEvent, KeyboardEvent } from 'react';
 import type { ReactNode } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronLeft, Lock, Pencil, Quote, ScrollText, Sparkles, Undo2 } from 'lucide-react';
@@ -514,6 +514,14 @@ export function WikiPageView({ section, pageKey, onBack }: Props) {
   // С единым режимом «Заметки» — своя секция (последняя, со своими состояниями); без него — как все
   const bodySections = page.sections.filter(s => !(isChronicle && s.name === 'О чём') && !(unified && s.name === NOTES_TEXT.section));
   const aboutText = aboutSection?.lines.map(l => l.replace(BULLET_RX, '')).join(' ') || page.summary;
+  // «О чём» и строки вне разделов — через тот же разбор строки, что и секции (хвост R-B4):
+  // разрешённая [[…]] — кликабельная, неразрешённая — текст без скобок; обычный текст —
+  // как был. Пустой aboutText — null: тот же пропуск блока, что был у isChronicle && aboutText
+  const aboutNodes = aboutText ? renderLine(aboutText, quotes, 'about', footnoteUi, linkIndex) : null;
+  // Строка без вики-разметки остаётся строкой: renderLine её не меняет, а тест длинной
+  // строки читает один текстовый узел. Разделитель строк — тот же '\n' (whiteSpace pre-wrap)
+  const hasInlineRx = (l: string) => { INLINE_RX.lastIndex = 0; return INLINE_RX.test(l); };
+  const strayNodes = page.strayLines.map((l, i) => (hasInlineRx(l) ? renderLine(l, quotes, `x${i}`, footnoteUi, linkIndex) : l));
 
   // Правка (F4a): состояние привязано к странице — со сменой страницы оно сбрасывается само
   const [editUi, setEditUi] = useState<{ id: string; editing: boolean; off: boolean; flash: 'saved' | 'unchanged' | 'restored' | null }>(
@@ -694,13 +702,17 @@ export function WikiPageView({ section, pageKey, onBack }: Props) {
         {page.title ?? pageKey}
       </h2>
 
-      {isChronicle && aboutText ? (
+      {/* Строка-описание под заголовком: хроника — «О чём», обычная страница — summary.
+          Оба пути — через общий разбор строки (хвост R-B4 и продолжение): разрешённая
+          [[…]] кликабельна, неразрешённая — текст без скобок; обычный текст — как был.
+          Summary — не исключение: frontmatter пишет модель при синтезе и человек при правке */}
+      {isChronicle && aboutNodes ? (
         <p style={{ margin: `${SP.xs}px 0 0`, fontSize: FS.md, color: C.textSecondary, lineHeight: 1.5 }}>
-          <b style={{ color: C.textHeading, fontWeight: 600 }}>О чём:</b> {aboutText}
+          <b style={{ color: C.textHeading, fontWeight: 600 }}>О чём:</b> {aboutNodes}
         </p>
       ) : !isChronicle && page.summary ? (
         <p style={{ margin: `${SP.xs}px 0 0`, fontSize: FS.md, color: C.textSecondary, lineHeight: 1.5 }}>
-          {page.summary}
+          {renderLine(page.summary, quotes, 'summary', footnoteUi, linkIndex)}
         </p>
       ) : null}
 
@@ -782,7 +794,9 @@ export function WikiPageView({ section, pageKey, onBack }: Props) {
 
       {page.strayLines.length > 0 && (
         <div style={{ marginTop: SP.md, fontSize: FS.md, color: C.textPrimary, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-          {page.strayLines.join('\n')}
+          {strayNodes.map((n, i) => (
+            <Fragment key={i}>{n}{i < strayNodes.length - 1 ? '\n' : ''}</Fragment>
+          ))}
         </div>
       )}
 

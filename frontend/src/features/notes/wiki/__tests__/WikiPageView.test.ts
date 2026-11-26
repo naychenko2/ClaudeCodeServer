@@ -1583,3 +1583,240 @@ describe('Ссылки [[…]] в тексте страницы (очередь 
     expect(st.overflowWrap).toBe('break-word');
   });
 });
+
+// ─── Хвост R-B4: ссылки в «О чём» хроник и в строках вне разделов ───
+// Эти два пути раньше шли мимо renderLine и печатали [[…]] сырым текстом со скобками.
+// Теперь — тот же разбор, что у секций: разрешённая — кликабельная (тот же канал стора),
+// неразрешённая — текст без скобок; обычный текст и «- » маркеры строк — без изменений.
+// Мутации этого прогона (вывод — в отчёте задачи): «aboutText и strayLines рисовать
+// plain-текстом, как было» → «в «О чём»… резолвится» и «вне разделов…» краснеют.
+
+const PAGE_CHRONICLE_LINKS = `---
+type: chronicle
+summary: Кто берёт ревью звука
+sources: [карточка-1]
+updated: 2026-11-20
+status: active
+---
+
+Вне разделов: боковая [[Вбок]] и своя [[Конвейер сборки|конвейер]].
+
+# Ревью звука · 20.11.2026
+
+## О чём
+Глеб ведёт [[Конвейер сборки|конвейер]] и боковое [[Вбок]].
+
+## Что решили
+- Глеб закрывает ревью.
+`;
+
+const CHRONICLE_LINKS: WikiPageLinkDto[] = [
+  { text: 'Конвейер сборки|конвейер', path: 'Проекты/p1/Конвейер.md', section: 'projects/p1' },
+  { text: 'Вбок', path: null, section: null },
+];
+
+// Summary в шапке обычной страницы (продолжение хвоста R-B4): frontmatter пишет модель при
+// синтезе и человек при правке — [[…]] в нём не исключение: тот же разбор, что у тела и «О чём»
+const PAGE_SUMMARY_LINKS = `---
+type: entity
+summary: Ревьюер: ведёт [[Конвейер сборки|конвейер]] и боковое [[Вбок]]
+status: active
+---
+
+# Глеб (ревьюер)
+
+## Сводка
+- Ревью ведётся по соглашению.
+`;
+
+describe('Ссылки в «О чём» и вне разделов (хвост R-B4)', () => {
+  it('«О чём» и строки вне разделов резолвятся общим разбором: ссылки кликабельны, скобок нет', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_CHRONICLE_LINKS, links: CHRONICLE_LINKS });
+    const c = renderPage();
+    await settle();
+    // одна цель названа в обоих блоках — обе подстановки резолвятся в неё
+    const links = linkNodes(c);
+    expect(links.map(n => n.getAttribute('data-page-key')))
+      .toEqual(['Проекты/p1/Конвейер.md', 'Проекты/p1/Конвейер.md']);
+    for (const l of links) expect(linkText(l)).toBe('конвейер');
+    click(links[0], 'ссылка «конвейер» в «О чём»');
+    expect(consumeOpenWikiPage()).toEqual({ section: 'projects/p1', path: 'Проекты/p1/Конвейер.md' });
+    // неразрешённая — текст без скобок, не ссылка (в обоих блоках)
+    expect(has(c, 'Вбок')).toBe(true);
+    expect(links.some(n => linkText(n) === 'Вбок')).toBe(false);
+    // вики-разметки на экране нет нигде
+    expect(has(c, '[[')).toBe(false);
+    expect(has(c, 'Глеб ведёт')).toBe(true);
+    expect(has(c, 'Вне разделов: боковая')).toBe(true);
+  });
+
+  // Мутация «aboutText и strayLines оставить plain-текстом» краснит ровно этот кейс:
+  // без поля links прежний вид — цель текстом без скобок, ссылок нет
+  it('без поля links (старый бэк): «О чём» и строки вне разделов — прежний текст без скобок', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_CHRONICLE_LINKS });
+    const c = renderPage();
+    await settle();
+    expect(linkNodes(c)).toHaveLength(0);
+    expect(has(c, '[[')).toBe(false);
+    expect(has(c, 'Глеб ведёт')).toBe(true);
+    expect(has(c, 'Конвейер сборки|конвейер')).toBe(true);
+    expect(has(c, 'Вбок')).toBe(true);
+    expect(has(c, 'Вне разделов: боковая')).toBe(true);
+  });
+
+  // Мутация «summary в шапке оставить plain-текстом» краснит ровно этот кейс:
+  // шапка разбирается тем же путём, что тело и «О чём»
+  it('summary в шапке резолвится общим разбором: ссылка кликабельна, скобок нет', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_SUMMARY_LINKS, links: CHRONICLE_LINKS });
+    const c = renderPage();
+    await settle();
+    const links = linkNodes(c);
+    expect(links.map(n => n.getAttribute('data-page-key'))).toEqual(['Проекты/p1/Конвейер.md']);
+    expect(linkText(links[0])).toBe('конвейер');
+    click(links[0], 'ссылка «конвейер» в summary');
+    expect(consumeOpenWikiPage()).toEqual({ section: 'projects/p1', path: 'Проекты/p1/Конвейер.md' });
+    // неразрешённая — текст без скобок, не ссылка и не кнопка
+    expect(has(c, 'Вбок')).toBe(true);
+    expect(links.some(n => linkText(n) === 'Вбок')).toBe(false);
+    expect(has(c, '[[')).toBe(false);
+    expect(has(c, 'Ревьюер: ведёт')).toBe(true);
+  });
+
+  // Мутация «summary оставить plain-текстом» краснит ровно этот кейс: без поля links —
+  // прежний вид, цель текстом без скобок, ссылок нет
+  it('без поля links (старый бэк): summary в шапке — прежний текст без скобок', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_SUMMARY_LINKS });
+    const c = renderPage();
+    await settle();
+    expect(linkNodes(c)).toHaveLength(0);
+    expect(has(c, '[[')).toBe(false);
+    expect(has(c, 'Ревьюер: ведёт')).toBe(true);
+    expect(has(c, 'Конвейер сборки|конвейер')).toBe(true);
+    expect(has(c, 'Вбок')).toBe(true);
+  });
+
+  // Обычный summary (без вики-разметки) — без изменений, даже когда поле links есть:
+  // в его тексте резолвить нечего (тот же случай, что S5b :417, здесь — с links)
+  it('обычный summary без изменений: ссылок и следов разбора нет', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_PLAIN, links: CHRONICLE_LINKS });
+    const c = renderPage();
+    await settle();
+    expect(has(c, 'Ревьюер AI Home: находки по severity, фронт и звук')).toBe(true);
+    expect(linkNodes(c)).toHaveLength(0);
+  });
+});
+
+// ─── Хвост R-B4 (продолжение 2): сноска в «О чём», в строке вне разделов и в summary шапки ───
+// Эти три пути идут через общий renderLine (ad24f6c3, 8b19f078), и сноска в них получает тот
+// же рендер, что у секций: без авторства — надстрочник, с ним — плашка. Раньше все три
+// печатали [^sN] сырым текстом. Маркеры в фикстурах нарочно РАЗНЫЕ («О чём» — s1, строка вне
+// разделов — s2) и в теле страницы их нет: найденный надстрочник или плашка принадлежит
+// именно названному месту, а не секции. Сноски и footnotes[] — из PAGE_PLAIN/FOOTNOTES выше.
+// Мутации этого прогона (вывод — в отчёте задачи): «aboutText / summary рисовать
+// plain-текстом» → соответствующие кейсы краснеют.
+
+const PAGE_CHRONICLE_FN = `---
+type: chronicle
+summary: Кто берёт ревью звука
+sources: [карточка-1]
+updated: 2026-11-20
+status: active
+---
+
+Вне разделов: Глеб закрыл ревью звука.[^s2]
+
+# Ревью звука · 20.11.2026
+
+## О чём
+Кто берёт ревью звука сейчас.[^s1]
+
+## Что решили
+- Глеб закрывает ревью.
+
+[^s1]: [[Чат «Ревью фронта»]] — «Глеб ведёт код-ревью фронта с августа»
+[^s2]: [[Чат «Ревью звука»]] — «закрываю ревью фронта и звука до пятницы»`;
+
+// Summary с маркером сноски (frontmatter пишет модель при синтезе и человек при правке):
+// в теле маркеров нет — найденная сноска принадлежит шапке
+const PAGE_SUMMARY_FN = `---
+type: entity
+summary: Ревьюер AI Home: ведёт ревью фронта.[^s1]
+status: active
+---
+
+# Глеб (ревьюер)
+
+## Сводка
+- Ревью ведётся по соглашению.
+
+[^s1]: [[Чат «Ревью фронта»]] — «Глеб ведёт код-ревью фронта с августа»`;
+
+// Надстрочники страницы (сноски без авторства) — по узлу sup, не по тексту: id сноски
+// печатает и блок «Источники», текстовая проверка приписала бы ему чужое
+const supTexts = (c: Cont) => allNodes(c).filter(n => n.nodeName === 'SUP').map(n => textNodes(n).join(''));
+
+describe('Сноски в «О чём», вне разделов и в summary (хвост R-B4, продолжение 2)', () => {
+  it('без авторства: сноска в «О чём» и в строке вне разделов — надстрочник, как в секциях', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_CHRONICLE_FN });
+    const c = renderPage();
+    await settle();
+    // сырой маркер не остаётся ни в одном из двух мест
+    expect(has(c, '[^s1]')).toBe(false);
+    expect(has(c, '[^s2]')).toBe(false);
+    // порядок — порядок страницы: сначала «О чём», затем строка вне разделов
+    expect(supTexts(c)).toEqual(['s1', 's2']);
+    expect(plates(c)).toHaveLength(0);
+    expect(has(c, 'Кто берёт ревью звука сейчас.')).toBe(true);
+    expect(has(c, 'Вне разделов: Глеб закрыл ревью звука.')).toBe(true);
+  });
+
+  it('с авторством: те же места — плашки, как в секциях (ИИ — номер, человек — «✎ имя, дата»)', async () => {
+    unifiedOn();
+    await seedPage(authored({ content: PAGE_CHRONICLE_FN }));
+    const c = renderPage();
+    await settle();
+    expect(has(c, '[^s1]')).toBe(false);
+    expect(has(c, '[^s2]')).toBe(false);
+    // s1 — сессия (прежний номер), s2 — правка человека: та же форма плашки, что у секций
+    expect(plates(c).map(n => textNodes(n).join(''))).toEqual(['s1', '✎ Андрей, 02.11']);
+    expect(supTexts(c)).toHaveLength(0);
+  });
+
+  it('summary шапки без авторства: сноска — надстрочник, как в теле', async () => {
+    await seedPage({ pageKey: PAGE_KEY, content: PAGE_SUMMARY_FN });
+    const c = renderPage();
+    await settle();
+    expect(has(c, '[^s1]')).toBe(false);
+    expect(supTexts(c)).toEqual(['s1']);
+    expect(plates(c)).toHaveLength(0);
+    expect(has(c, 'Ревьюер AI Home: ведёт ревью фронта.')).toBe(true);
+  });
+
+  it('summary шапки с авторством: сноска — плашка, как в теле', async () => {
+    unifiedOn();
+    await seedPage(authored({ content: PAGE_SUMMARY_FN }));
+    const c = renderPage();
+    await settle();
+    expect(has(c, '[^s1]')).toBe(false);
+    expect(plates(c).map(n => textNodes(n).join(''))).toEqual(['s1']);
+    expect(supTexts(c)).toHaveLength(0);
+  });
+
+  // Регрессия (c3): в тех же трёх местах текста без маркеров разбор не оставляет следа —
+  // ни надстрочников, ни плашек, даже когда footnotes[] страницы есть (с авторством)
+  it('обычный текст без сносок в этих местах: ни надстрочников, ни плашек', async () => {
+    unifiedOn();
+    for (const [content, about] of [
+      [PAGE_CHRONICLE_LINKS, 'Глеб ведёт'],
+      [PAGE_SUMMARY_LINKS, 'Ревьюер: ведёт'],
+    ] as const) {
+      await seedPage(authored({ content }));
+      const c = renderPage();
+      await settle();
+      expect(supTexts(c)).toHaveLength(0);
+      expect(plates(c)).toHaveLength(0);
+      expect(has(c, '[^')).toBe(false);
+      expect(has(c, about)).toBe(true);
+    }
+  });
+});

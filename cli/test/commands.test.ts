@@ -17,7 +17,7 @@ import {
   type CommandContext, type CommandRegistry, completionInput, createCommandRegistry, ContextStore,
   filterByPrefix, formatCommandLines, helpLines, reportCommandError,
 } from '../src/terminal/commands.ts';
-import { lineIntent, ReplTerminal, startRepl } from '../src/terminal/repl.ts';
+import { lineIntent, releaseRawMode, ReplTerminal, startRepl } from '../src/terminal/repl.ts';
 import { sanitizeForTerminal, TerminalRenderer } from '../src/terminal/renderer.ts';
 import { ChatSessionController, type LiveSession } from '../src/session/controller.ts';
 import { FakeHub } from './helpers/fake-hub.ts';
@@ -823,6 +823,95 @@ test('S3b c4: печать внутри открытого потока возв
   assert.equal(log.filter((chunk) => chunk === '<show>').length, 1, 'зона возвращалась повторно');
 });
 
+test('S3b t4: внешняя печать при открытой зоне ввода не перемешивает её', async () => {
+  const { terminal, input, out, renderer } = rawTerminal(createCommandRegistry());
+  const pending = terminal.line('› ');
+  input.write('abc');
+  await settle();
+
+  renderer.print('ответ сервера');
+  await settle();
+  const text = out();
+  // Строка ответа отделена переводом строки и не прилипла к строке ввода.
+  assert.ok(text.includes('ответ сервера\n'), 'внешняя строка не отделена переводом строки');
+  assert.ok(!/ответ сервера› /.test(text), 'внешняя печать склеена со строкой ввода');
+  // Зона вернулась после внешней строки — с прежним набранным текстом.
+  assert.ok(
+    text.lastIndexOf('› abc') > text.indexOf('ответ сервера'),
+    'зона ввода не вернулась после внешней строки',
+  );
+
+  terminal.close();
+  await pending;
+});
+
+test('S3b t1: набор во время потока ответа не рисует зону поверх ответа', async () => {
+  const { terminal, input, out, renderer } = rawTerminal(createCommandRegistry());
+  const pending = terminal.line('› ');
+  input.write('a');
+  await settle();
+  assert.ok(out().includes('› a'), 'зона ввода не отрисована до потока');
+
+  renderer.stream('ответ сервера');
+  input.write('b');
+  await settle();
+  // До конца потока строка ввода не печатается: иначе «…текст› b» осталось бы в ленте.
+  const during = out().slice(out().indexOf('ответ сервера'));
+  assert.ok(!during.includes('› '), 'во время потока зона ввода легла в строку ответа');
+
+  renderer.endStream();
+  await settle();
+  assert.ok(out().includes('› ab'), 'после потока зона ввода не вернулась с набранным текстом');
+
+  terminal.close();
+  await pending;
+});
+
+test('S3b t5: сбой точки входа снимает raw-режим', () => {
+  const modes: boolean[] = [];
+  const input = {
+    setRawMode: (mode: boolean) => { modes.push(mode); },
+  } as unknown as NodeJS.ReadStream;
+  releaseRawMode(input);
+  assert.deepEqual(modes, [false], 'после сбоя raw-режим остался включённым');
+
+  // Не-TTY: setRawMode нет — выход без исключения.
+  releaseRawMode({} as NodeJS.ReadStream);
+  // Терминал закрылся раньше: ошибка возврата режима не выходит наружу.
+  releaseRawMode({
+    setRawMode: () => { throw new Error('терминал уже закрыт'); },
+  } as unknown as NodeJS.ReadStream);
+});
+
+test('S3b t6: второй Ctrl+C во время команды выходит, не дожидаясь следующей строки', async () => {
+  let releaseHistory: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { releaseHistory = resolve; });
+  const impl: FetchImpl = async (request) => {
+    const url = String(request);
+    // История висит: команда /open ещё выполняется, когда приходят два Ctrl+C.
+    if (url.endsWith('/history')) { await gate; return jsonResponse([]); }
+    return jsonResponse({ id: 'c1', name: 'Чат', projectId: null, status: 'active' });
+  };
+  const { c } = makeCtx(impl);
+  const repl = openTtyRepl(c, createCommandRegistry());
+
+  repl.send('/open c1\r');
+  await settle();
+  repl.send('\x03');
+  await settle();
+  repl.send('\x03'); // второй подряд — выход
+  await settle();
+  releaseHistory();
+
+  const result = await Promise.race([
+    repl.done(),
+    new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('выход отложен до следующей строки')), 1_500);
+    }),
+  ]);
+  assert.equal(result, 0, 'второй Ctrl+C не завершил REPL');
+});
+
 test('S3b c3: ожидающее разрешение перехватывает строку — она не уходит ходом', async () => {
   const { live, calls, setPending } = fakeLiveSession(false);
   const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
@@ -872,6 +961,7 @@ function rawTerminal(registry: CommandRegistry): {
   terminal: ReplTerminal;
   input: PassThrough;
   out: () => string;
+  renderer: TerminalRenderer;
 } {
   const input = new PassThrough();
   const output = new PassThrough();
@@ -885,7 +975,45 @@ function rawTerminal(registry: CommandRegistry): {
     input as unknown as NodeJS.ReadStream,
     output as unknown as Writable,
   );
-  return { terminal, input, out: () => text };
+  return { terminal, input, out: () => text, renderer };
+}
+
+/**
+ * TTY-форма REPL на трубах: raw-цикл целиком. Потоки передаются явно — тем же путём,
+ * что настоящий терминал, иначе выход из raw-формы нечем проверить.
+ */
+function openTtyRepl(
+  c: CommandContext,
+  registry: CommandRegistry,
+  session?: LiveSession,
+): { send: (keys: string) => void; done: () => Promise<number> } {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  output.resume(); // вывод не читается, но и не должен придерживать цикл
+  const result = startRepl(c.renderer, {
+    registry,
+    session,
+    input,
+    output: output as unknown as Writable,
+    tty: true,
+    onCommand: async (name, args) => {
+      const spec = registry.find((item) => item.name === `/${name}`);
+      if (spec === undefined) {
+        c.renderer.error(`Неизвестная команда: /${name}`);
+        return null;
+      }
+      try {
+        await spec.run(c, args);
+      } catch (err) {
+        reportCommandError(c.renderer, err);
+      }
+      return null;
+    },
+  });
+  return {
+    send: (keys: string) => { input.write(keys); },
+    done: async () => await result,
+  };
 }
 
 test('S3b c2: raw-терминал — Tab дописывает команду и не выполняет её', async () => {

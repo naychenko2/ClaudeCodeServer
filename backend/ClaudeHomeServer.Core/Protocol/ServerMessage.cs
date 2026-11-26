@@ -336,7 +336,13 @@ public record RedactedThinkingMessage() : ServerMessage("redacted_thinking");
 // ребёнку текст отказа как есть, не подменяя его общей плашкой.
 // null — действия нет, карточка остаётся обычной ошибкой. Сравнение по строке, а не по
 // тексту ошибки: формулировка в TurnFailureText может меняться, а признак — нет.
-public record ErrorMessage(string Text, bool ExpectResultFollows = false, string? Details = null, string? Action = null)
+// CanRetry — можно ли повторить ход этой же отправкой, только живой карточке (в историю поле
+// не идёт: StoredErrorMessage его не несёт, снимок истории всегда canRetry=false — chatReducer.ts:233).
+// false — повтор бессмысленен: отклонённый ход (отказ сферы, не-владелец детского чата) упирается
+// в тот же отказ, а отправлять «Повторить» предыдущую реплику вместо отклонённой — ложное действие.
+// null — сервер не высказывает мнения: решает клиент, как и до этого поля (useSession.ts).
+public record ErrorMessage(string Text, bool ExpectResultFollows = false, string? Details = null, string? Action = null,
+    bool? CanRetry = null)
     : ServerMessage("error");
 
 // Телеметрия лимитов подписки (rate_limit_event, ~каждый ход). Utilization (0..1) — доля

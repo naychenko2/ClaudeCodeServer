@@ -306,7 +306,14 @@ public class ChildLiveProcessRouteRefusalTests : IClassFixture<ChildLiveProcessR
 
         // Ровно тот вызов, который делает хаб SendMessage (SessionHub.cs:307-309): при живом
         // процессе прежний путь проходил его молча — с1 проверяется самим этим фактом
-        await Sessions.SendMessageAsync(lessonId, "объясни мне дроби", [], senderUserId: childId);
+        var outcome = await Sessions.SendMessageAsync(lessonId, "объясни мне дроби", [], senderUserId: childId);
+
+        // S-SRV-3 (c2): вердикт маршрута стоит ПОСЛЕ live-рассылки реплики (TurnIntake.cs:489-498
+        // раньше этой точки) — реплика принята в переписку, исход «принято». «refused» здесь
+        // отнял бы у клиента баллон реплики, которую он уже увидел: до перезагрузки её не было бы,
+        // после — она вернулась бы из истории. Отказ живёт своей карточкой в ленте (ниже),
+        // это не меняет исход постановки.
+        outcome.Should().Be(SendUserOutcome.Started, "поздний отказ не отзывает принятую реплику");
 
         var history = await Sessions.GetHistoryAsync(lessonId);
         history.OfType<StoredErrorMessage>().Should()

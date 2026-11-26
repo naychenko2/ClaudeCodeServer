@@ -293,8 +293,10 @@ public class SessionHub : Hub
         return base.OnDisconnectedAsync(exception);
     }
 
-    // Возвращает исход постановки: "started" — ход запущен (рисуем оптимистичный баллон);
-    // "queued" — чат занят, сообщение встало в серверную очередь (баллон НЕ рисуем: карточка
+    // Возвращает исход постановки: "started" — реплика ПРИНЯТА в переписку (рисуем
+    // оптимистичный баллон; сам ход может быть отклонён позже — его карточка в ленте);
+    // "refused" — реплика НЕ принята: ни баллона, ни записи в историю, в ленте одна карточка
+    // отказа; "queued" — чат занят, сообщение встало в серверную очередь (баллон НЕ рисуем: карточка
     // придёт снимком pending_messages, а доставленное — событием user_message).
     public async Task<string> SendMessage(string sessionId, string text, List<string>? attachedPaths = null, string? mode = null, bool auto = false)
     {
@@ -310,9 +312,13 @@ public class SessionHub : Hub
         return outcome switch
         {
             SendUserOutcome.Started => "started",
+            // Реплика отклонена ДО принятия в переписку (отказ сферы, не-владелец детского чата):
+            // клиент не рисует баллона — её нет ни в ленте, ни в истории, остаётся карточка отказа
+            SendUserOutcome.Refused => "refused",
             // Ход пришлось прервать ради этого сообщения — клиент отметит это в ленте, иначе
             // голый exited убитого хода прочитается как авария
             SendUserOutcome.QueuedPreempted => "queued-preempted",
+            // Queued и всё неожиданное: сообщение ждёт своей доставки
             _ => "queued",
         };
     }

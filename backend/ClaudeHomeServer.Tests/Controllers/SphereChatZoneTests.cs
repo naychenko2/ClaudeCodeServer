@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
@@ -114,12 +115,18 @@ public class SphereChatZoneTests : IClassFixture<SphereChatZoneTests.Hosts>
         var sessions = Svc<SessionManager>();
         (await _client.PutAsJsonAsync($"/api/projects/{inside}", new { groupId = "" })).EnsureSuccessStatusCode();
 
-        await sessions.SendMessageAsync(chatId, "привет", []);
+        var outcome = await sessions.SendMessageAsync(chatId, "привет", []);
+
+        // S-SRV-3: отказ ДО принятия реплики (live-рассылки и записи нет) — исход «refused».
+        // По «started» клиент нарисовал бы баллон реплики, которой нет ни в ленте, ни в истории.
+        outcome.Should().Be(SendUserOutcome.Refused, "реплика не принята в переписку");
 
         var session = sessions.GetById(chatId)!;
         session.Status.Should().Be(SessionStatus.Error);
         session.PersonaId.Should().Be(persona.Id, "собеседника молча не меняем");
         var history = await sessions.GetHistoryAsync(chatId);
+        history.OfType<ClaudeHomeServer.Protocol.StoredUserMessage>().Should().BeEmpty(
+            "отклонённая реплика в переписку не принята: в ленте — только карточка отказа");
         history.OfType<ClaudeHomeServer.Protocol.StoredErrorMessage>().Should()
             .ContainSingle(e => e.Text == $"{persona.Name} работает только в проектах сферы «чаты». Смените собеседника."
                 && e.Action == "change-companion");

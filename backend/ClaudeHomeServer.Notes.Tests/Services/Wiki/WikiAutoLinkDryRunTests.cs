@@ -10,10 +10,13 @@ namespace ClaudeHomeServer.Tests.Services;
 // Факт сухого прогона: без переменной WIKI_DRYRUN_DIR тест ПРОПУСКАЕТСЯ, а не падает.
 // Пропуск решается на этапе discovery (конструктор атрибута читает окружение), поэтому
 // обычный прогон CI/гейта показывает «пропущено», а не «красный» (динамический SkipException
-// адаптер xunit v2 считает провалом).
+// адаптер xunit v2 считает провалом). Сторож «это копия» — в EnsureLooksLikeCopy: он
+// отказывает уже внутри прогона, когда каталог задан, но на копию не похож.
 public sealed class DryRunFactAttribute : FactAttribute
 {
     public const string DirVariable = "WIKI_DRYRUN_DIR";
+    public const string CopyVariable = "WIKI_DRYRUN_COPY";
+    public const string OutVariable = "WIKI_DRYRUN_OUT";
 
     public DryRunFactAttribute()
     {
@@ -24,10 +27,18 @@ public sealed class DryRunFactAttribute : FactAttribute
 }
 
 // A0 (очередь 2, волна A): сухой прогон автосвязывателя на КОПИИ боевой вики — только чтение.
-// Каталог копии — переменная окружения WIKI_DRYRUN_DIR (ожидается <корень>/data, внутри
-// pages/ и keeper/); без неё прогон пропускается: обычный прогон CI/гейта не должен ходить
-// в боевые данные. Артефакт — JSON в WIKI_DRYRUN_OUT; по умолчанию путь ВНУТРИ каталога
-// копии (dryrun-metrics.json): рядом с боевым каталогом ничего не пишется.
+// Каталог копии — переменная окружения WIKI_DRYRUN_DIR (внутри pages/ и keeper/); без неё
+// прогон пропускается: обычный прогон CI/гейта не должен ходить в боевые данные.
+// Сторож «это копия» (EnsureLooksLikeCopy): копия отличается от боя только местом —
+// содержимое на момент снимка идентично, признака по содержимому нет. Поэтому прогон
+// отказывается от каталога, рядом с которым лежит projects.json (корень боевых данных —
+// ProjectManager.cs:48; боевая вики — data/wiki/<userId>/, WikiPaths.cs:39), и принимает
+// остальное только с явным WIKI_DRYRUN_COPY=1 — подтверждением запускающего.
+// Артефакт — JSON: явный WIKI_DRYRUN_OUT или по умолчанию <корень>/.cc-attachments/
+// wiki-dryrun/dryrun-metrics.json (каталог артефактов прогонов, вне git и вне боевых
+// данных). Пишем ВНЕ каталога, который читаем: явный путь внутри копии — отказ
+// (ResolveOutputPath), чтобы запись не могла попасть в боевые данные даже при неверной
+// переменной.
 //
 // Что считает:
 // - для каждой страницы знаний — WikiAutoLink.Apply к её тексту (снимок раздела и цепочки
@@ -48,9 +59,11 @@ public class WikiAutoLinkDryRunTests
     [DryRunFact]
     public void СухойПрогон_СчитаетСтепеньДоПосле_ИПишетАртефакт()
     {
-        var dir = Environment.GetEnvironmentVariable("WIKI_DRYRUN_DIR");
+        var dir = Environment.GetEnvironmentVariable(DryRunFactAttribute.DirVariable);
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
             return; // пропуск: без каталога копии считать нечего (см. DryRunFactAttribute)
+
+        EnsureLooksLikeCopy(dir); // не молчаливая работа с боевыми данными: см. сторож ниже
 
         var pagesRoot = Path.Combine(dir, "pages");
         Directory.Exists(pagesRoot).Should().BeTrue("в каталоге копии должен быть pages/");
@@ -184,17 +197,17 @@ public class WikiAutoLinkDryRunTests
         var candidates = Candidates(pages, knowledge);
 
 
-        // Артефакт: явный путь WIKI_DRYRUN_OUT. По умолчанию — ВНУТРИ каталога копии:
-        // рядом с боевым каталогом (или его родителем) ничего не пишется.
-        var outPath = Environment.GetEnvironmentVariable("WIKI_DRYRUN_OUT");
-        if (string.IsNullOrWhiteSpace(outPath))
-            outPath = Path.Combine(Path.GetFullPath(dir), "dryrun-metrics.json");
+        // Артефакт: явный WIKI_DRYRUN_OUT или по умолчанию — каталог артефактов дерева
+        // (.cc-attachments/wiki-dryrun): ВНЕ каталога, который читаем. Явный путь внутри
+        // копии — отказ (ResolveOutputPath).
+        var (outPath, outPathSource) = ResolveOutputPath(dir);
 
         var payload = new
         {
             generatedAt = DateTime.UtcNow.ToString("o"),
             copyDir = Path.GetFullPath(dir),
-            outPath = Path.GetFullPath(outPath),
+            outPath = outPath,
+            outPathSource = outPathSource,
             pagesTotal = pages.Count,
             pagesParsed = pages.Count(p => p.Model is not null),
             pagesUnparsed = pages.Count(p => p.Model is null),
@@ -223,6 +236,8 @@ public class WikiAutoLinkDryRunTests
             addedByPath = addedByPath.Where(kv => kv.Value > 0)
                 .ToDictionary(kv => kv.Key, kv => kv.Value),
         };
+        // Каталог артефактов может ещё не существовать (первый прогон в свежем дереве).
+        Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
         File.WriteAllText(outPath, JsonSerializer.Serialize(payload, new JsonSerializerOptions
         {
             WriteIndented = true,
@@ -232,6 +247,223 @@ public class WikiAutoLinkDryRunTests
         // Sanity: прогон обязан что-то посчитать, иначе «нули» — не замер, а пустой вход.
         slices.Should().NotBeEmpty();
         slices.Should().OnlyContain(s => s.Count > 0, "в каждом срезе есть страницы: иначе замер пуст");
+    }
+
+    // ─── хвост R-A0: артефакт вне читаемого каталога, сторож «это копия» ───
+    // Обычные [Fact]: работают без боевой копии, на временных каталогах; уборка — finally.
+
+    [Fact]
+    public void СухойПрогон_ДефолтныйАртефактВнеКаталогаКопии_ИПишетсяВКаталогАртефактов()
+    {
+        var copyDir = CreateCopyDir();
+        var artifact = (string?)null;
+        var prevOut = Environment.GetEnvironmentVariable(DryRunFactAttribute.OutVariable);
+        var prevCopy = Environment.GetEnvironmentVariable(DryRunFactAttribute.CopyVariable);
+        try
+        {
+            // Дефолт проверяется без явного WIKI_DRYRUN_OUT — даже если он задан в окружении прогона.
+            Environment.SetEnvironmentVariable(DryRunFactAttribute.OutVariable, null);
+            Environment.SetEnvironmentVariable(DryRunFactAttribute.CopyVariable, "1");
+            try
+            {
+                var (outPath, source) = ResolveOutputPath(copyDir);
+                source.Should().Be("default", "дефолт без явного WIKI_DRYRUN_OUT");
+                outPath.Should().EndWith(Path.Combine("wiki-dryrun", "dryrun-metrics.json"));
+                IsInside(copyDir, outPath).Should().BeFalse("дефолтный путь не может лежать внутри читаемого каталога");
+                // Конечное состояние после записи: артефакт — вне копии, в самой копии — чисто.
+                Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+                var prevText = File.Exists(outPath) ? File.ReadAllText(outPath) : null; // чужой артефакт не портим
+                File.WriteAllText(outPath, "{}");
+                artifact = prevText is null ? outPath : null;
+                File.Exists(outPath).Should().BeTrue();
+                File.Exists(Path.Combine(copyDir, "dryrun-metrics.json")).Should().BeFalse("в копии ничего не пишется");
+                if (prevText is not null)
+                    File.WriteAllText(outPath, prevText);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(DryRunFactAttribute.OutVariable, prevOut);
+                Environment.SetEnvironmentVariable(DryRunFactAttribute.CopyVariable, prevCopy);
+            }
+        }
+        finally
+        {
+            Directory.Delete(copyDir, recursive: true);
+            if (artifact is not null)
+                File.Delete(artifact); // артефакт, написанный тестом, убирается
+        }
+    }
+
+    [Fact]
+    public void СухойПрогон_ОтказываетсяОтЯвногоПутиАртефактаВнутриКаталогаКопии()
+    {
+        var copyDir = CreateCopyDir();
+        try
+        {
+            var prevOut = Environment.GetEnvironmentVariable(DryRunFactAttribute.OutVariable);
+            var prevCopy = Environment.GetEnvironmentVariable(DryRunFactAttribute.CopyVariable);
+            Environment.SetEnvironmentVariable(DryRunFactAttribute.OutVariable, Path.Combine(copyDir, "x.json"));
+            Environment.SetEnvironmentVariable(DryRunFactAttribute.CopyVariable, "1");
+            try
+            {
+                var ex = Assert.Throws<InvalidOperationException>(() => ResolveOutputPath(copyDir));
+                ex.Message.Should().Contain("внутрь каталога копии", "отказ с понятным текстом, а не запись молча");
+                // Явный путь ВНЕ копии — принимается как задан.
+                var outside = Path.Combine(Path.GetTempPath(), "wiki-dryrun-out-test", "x.json");
+                Environment.SetEnvironmentVariable(DryRunFactAttribute.OutVariable, outside);
+                var (outPath, source) = ResolveOutputPath(copyDir);
+                outPath.Should().Be(Path.GetFullPath(outside));
+                source.Should().Be("explicit");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(DryRunFactAttribute.OutVariable, prevOut);
+                Environment.SetEnvironmentVariable(DryRunFactAttribute.CopyVariable, prevCopy);
+            }
+        }
+        finally
+        {
+            Directory.Delete(copyDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void СухойПрогон_ОтказываетсяОтКаталогаПохожегоНаБоевой()
+    {
+        // Форма боевого каталога: <data>/wiki/<userId> с pages/, рядом с корнем данных
+        // (projects.json — ProjectManager.cs:48). Это не копия — прогон обязан отказать.
+        var root = Path.Combine(Path.GetTempPath(), "wiki-dryrun-live-" + Guid.NewGuid().ToString("N"));
+        var dataDir = Path.Combine(root, "data");
+        var liveDir = Path.Combine(dataDir, "wiki", "u1");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(liveDir, "pages"));
+            File.WriteAllText(Path.Combine(dataDir, "projects.json"), "{}");
+            var ex = Assert.Throws<InvalidOperationException>(() => EnsureLooksLikeCopy(liveDir));
+            // Отказ именно по боевому признаку (projects.json рядом), а не по отсутствию маркера.
+            ex.Message.Should().Contain("рядом с корнем боевых данных", "отказ называет причину: каталог похож на боевой");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void СухойПрогон_ТребуетЯвногоПризнакаКопии_WIKI_DRYRUN_COPY()
+    {
+        var copyDir = CreateCopyDir();
+        try
+        {
+            var prev = Environment.GetEnvironmentVariable(DryRunFactAttribute.CopyVariable);
+            Environment.SetEnvironmentVariable(DryRunFactAttribute.CopyVariable, null);
+            try
+            {
+                // Без подтверждения — отказ, а не молчаливая работа с неизвестным каталогом.
+                var ex = Assert.Throws<InvalidOperationException>(() => EnsureLooksLikeCopy(copyDir));
+                ex.Message.Should().Contain(DryRunFactAttribute.CopyVariable, "отказ подсказывает, как подтвердить копию");
+                // С подтверждением — принимается.
+                Environment.SetEnvironmentVariable(DryRunFactAttribute.CopyVariable, "1");
+                var act = () => EnsureLooksLikeCopy(copyDir);
+                act.Should().NotThrow();
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(DryRunFactAttribute.CopyVariable, prev);
+            }
+        }
+        finally
+        {
+            Directory.Delete(copyDir, recursive: true);
+        }
+    }
+
+    // ─── хвост R-A0: сторож и путь артефакта ───
+
+    // Сторож «это копия»: копия боевой вики отличается от боя только местом — содержимое
+    // на момент снимка идентично, надёжного признака по содержимому нет. Поэтому:
+    // - каталог, рядом с которым (в себе, родителе или деде) лежит projects.json — это
+    //   корень боевых данных или его обход (боевая вики — data/wiki/<userId>/,
+    //   WikiPaths.cs:39): отказ как «похожий на боевой», даже с явным WIKI_DRYRUN_COPY;
+    // - остальное принимается только с явным WIKI_DRYRUN_COPY=1 — подтверждением
+    //   запускающего, что это копия; без него — отказ, а не молчаливая работа.
+    private static void EnsureLooksLikeCopy(string dir)
+    {
+        var full = Path.GetFullPath(dir);
+        var dataFile = FindNearbyDataRoot(full);
+        if (dataFile is not null)
+            throw new InvalidOperationException(
+                $"каталог не похож на копию боевой вики: {full} лежит рядом с корнем боевых данных " +
+                $"({dataFile}) — похоже на боевую вики (data/wiki/<userId>). Сухой прогон читает только копию.");
+        if (Environment.GetEnvironmentVariable(DryRunFactAttribute.CopyVariable) != "1")
+            throw new InvalidOperationException(
+                $"каталог не похож на копию боевой вики: {full}. Если это копия — подтвердите её явно: " +
+                $"{DryRunFactAttribute.CopyVariable}=1.");
+    }
+
+    // projects.json в самом каталоге, родителе или деде — признак корня боевых данных.
+    private static string? FindNearbyDataRoot(string dir)
+    {
+        var current = new DirectoryInfo(dir);
+        for (var i = 0; i < 3 && current is not null; i++, current = current.Parent)
+        {
+            var candidate = Path.Combine(current.FullName, "projects.json");
+            if (File.Exists(candidate))
+                return candidate;
+        }
+        return null;
+    }
+
+    // Путь артефакта: явный WIKI_DRYRUN_OUT или по умолчанию — каталог артефактов дерева
+    // (.cc-attachments/wiki-dryrun, вне git и вне боевых данных). Пишем ВНЕ каталога,
+    // который читаем: явный путь внутри копии — отказ (молча писать в читаемый каталог
+    // нельзя), источник пути пишется в артефакт (outPathSource).
+    private static (string OutPath, string Source) ResolveOutputPath(string dir)
+    {
+        var explicitOut = Environment.GetEnvironmentVariable(DryRunFactAttribute.OutVariable);
+        if (!string.IsNullOrWhiteSpace(explicitOut))
+        {
+            var full = Path.GetFullPath(explicitOut);
+            if (IsInside(dir, full))
+                throw new InvalidOperationException(
+                    $"{DryRunFactAttribute.OutVariable} указывает внутрь каталога копии ({full}): " +
+                    "сухой прогон пишет артефакт вне каталога, который читает. Укажите путь вне копии " +
+                    $"или уберите {DryRunFactAttribute.OutVariable} — тогда путь дефолтный.");
+            return (full, "explicit");
+        }
+        var defaultPath = Path.Combine(RepoRoot(), ".cc-attachments", "wiki-dryrun", "dryrun-metrics.json");
+        if (IsInside(dir, defaultPath))
+            throw new InvalidOperationException(
+                $"дефолтный путь артефакта ({defaultPath}) оказался внутри каталога копии {dir}: " +
+                $"укажите {DryRunFactAttribute.OutVariable} вне него.");
+        return (defaultPath, "default");
+    }
+
+    // Корень дерева: подняться от каталога тестов до backend/ + frontend/ — как в
+    // WikiConnectivityBenchTests.cs:33.
+    private static string RepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !(Directory.Exists(Path.Combine(dir.FullName, "backend")) &&
+                                   Directory.Exists(Path.Combine(dir.FullName, "frontend"))))
+            dir = dir.Parent;
+        return dir?.FullName ?? AppContext.BaseDirectory;
+    }
+
+    // Строго внутри dir (сам dir — не «внутри»).
+    private static bool IsInside(string dir, string path)
+    {
+        var rel = Path.GetRelativePath(Path.GetFullPath(dir), Path.GetFullPath(path));
+        return rel != "." && !rel.StartsWith("..") && !Path.IsPathRooted(rel);
+    }
+
+    // Каталог-копия для тестов: pages/ + keeper/, без корня данных рядом.
+    private static string CreateCopyDir()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wiki-dryrun-copy-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(dir, "pages"));
+        Directory.CreateDirectory(Path.Combine(dir, "keeper", "packages"));
+        return dir;
     }
 
     // ─── диагностика: кандидаты в ссылку ───

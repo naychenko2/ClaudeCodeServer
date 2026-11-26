@@ -3,7 +3,6 @@
 // (бэк пишется параллельно по тому же разделу). Имена типов — по плану шага KM-F1,
 // поля JSON — буквально как в ADR.
 
-import type { PersonaGender, PersonaVoice } from '../../types';
 import type { ChildLessonHeaderData } from './ChildLessonHeader';
 import type { ChildSubjectsDock } from '../projects/ProjectRail';
 
@@ -89,20 +88,6 @@ export interface ChildRoute {
   // Согласие на не-Anthropic маршрут (И2′): нужно для cloud и local, никогда для пула.
   requiresAck: boolean;
   models: { id: string; label: string }[];
-}
-
-// Тело PUT /api/users/{id}/child-tutors/{personaId} (редакция 2 §12, редакция 3 §22): отсутствие
-// или null поля — «не трогать»; mustDo/mustNot: [] — явная очистка (до 12 пунктов по 300 символов,
-// иначе 400 rules_too_long). Прочие слоты персоны (model, tone, outputFormat…) в контракта нет:
-// сервер их игнорирует, Persona.Model репетитора остаётся пустым (ChildTutorsController.cs:26-31).
-export interface ChildTutorPatch {
-  name?: string;
-  character?: string;
-  greeting?: string;
-  voice?: PersonaVoice;
-  gender?: PersonaGender;
-  mustDo?: string[] | null;
-  mustNot?: string[] | null;
 }
 
 // Элемент GET /api/child/spaces/{space}/chats (ADR-041, ручка 4). subject — с сервера, не из

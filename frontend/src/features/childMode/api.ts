@@ -1,5 +1,5 @@
 // Детский режим: тонкий клиент ручек /api/child/* и админских ручек профиля, предметов и
-// репетиторов (PUT child-profile, child-subjects/{id}/tutor, PUT child-tutors/{id}, child-routes).
+// репетиторов (PUT child-profile, child-subjects/{id}/tutor, child-routes).
 // Контракт — docs/adr/ADR-041-child-mode.md, раздел «Контракт /api/child/*» (бэк обязан
 // совпасть с тем же разделом). В lib/api.ts НЕ подключается (у файла бюджет строк,
 // apiFileBudget.test.ts): потребители импортируют childApi напрямую.
@@ -7,7 +7,6 @@
 // пробрасывается в request (lib/offline).
 
 import { request } from '../../lib/offline';
-import type { Persona } from '../../types';
 import type {
   ChildAttachmentRejectCode,
   ChildChatListItem,
@@ -17,7 +16,6 @@ import type {
   ChildSettingsResponse,
   ChildStatus,
   ChildSubjectView,
-  ChildTutorPatch,
 } from './types';
 
 // Отказ вложения (413/415/422 с code) — типизированная ошибка вызывающему:
@@ -229,17 +227,6 @@ export const childApi = {
       `/users/${encodeURIComponent(userId)}/child-subjects/${encodeURIComponent(subjectId)}/tutor`,
       { method: 'POST' },
     ),
-
-  // PUT /api/users/{id}/child-tutors/{personaId} — правка характера репетитора и списков
-  // «Обязательно / Никогда» (редакция 2 §12, редакция 3 §22): частичный патч, null-поле не трогает.
-  // Ответ — обновлённая персона. Отказы 404 tutor_not_found / 400 rules_too_long, voice_invalid /
-  // 500 tutor_update_failed — на status и error.body.code (персона проверяется как
-  // репетитор ЭТОГО ребёнка, включая репетитора выключенного предмета).
-  putTutor: (userId: string, personaId: string, patch: ChildTutorPatch) =>
-    request<Persona>(`/users/${encodeURIComponent(userId)}/child-tutors/${encodeURIComponent(personaId)}`, {
-      method: 'PUT',
-      body: JSON.stringify(patch),
-    }),
 };
 
 // URL аватара репетитора — одна точка построения (И5: GET /api/personas/{id}/avatar, [ChildAllowed],

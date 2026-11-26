@@ -620,16 +620,25 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     }
   };
 
-  /**
-   * Ctrl+C. Во время хода: первый — один Interrupt, второй подряд — выход (без второго
-   * Interrupt). В покое: первый очищает ввод, второй подряд — выход (§5 разреза).
-   */
-  let ctrlC = 0;
+  // «Подряд» считается отдельно в покое и в ходе: Ctrl+C в покое не засчитывается ходу,
+  // который начал не пользователь (очередь от другого клиента), — иначе первый же Ctrl+C
+  // в этом ходе вышел бы вместо Interrupt. Ввод строки рвёт цепочку в обоих состояниях.
+  let idleCtrlC = 0;
+  let turnCtrlC = 0;
+  const resetSigintChain = (): void => {
+    idleCtrlC = 0;
+    turnCtrlC = 0;
+  };
   let exiting = false;
+  /**
+   * Ctrl+C. Во время хода: первый подряд — один Interrupt, второй подряд — выход (без
+   * второго Interrupt). В покое: первый очищает ввод, второй подряд — выход (§5 разреза).
+   */
   const handleSigint = (): { exit: boolean; clear: boolean } => {
-    ctrlC += 1;
     if (session !== undefined && session.isBusy()) {
-      if (ctrlC === 1) {
+      idleCtrlC = 0; // Ctrl+C в покое не продолжает цепочку хода
+      turnCtrlC += 1;
+      if (turnCtrlC === 1) {
         renderer.print('^C — прерываю ход…', 'muted');
         interruptInFlight = session.interrupt().catch((err) => { reportCommandError(renderer, err); });
         return { exit: false, clear: false };
@@ -637,7 +646,9 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
       exiting = true;
       return { exit: true, clear: true };
     }
-    if (ctrlC === 1) {
+    turnCtrlC = 0; // цепочка хода не продолжается в покое
+    idleCtrlC += 1;
+    if (idleCtrlC === 1) {
       renderer.print('Ввод очищен. Второй Ctrl+C подряд — выход.', 'muted');
       return { exit: false, clear: true };
     }
@@ -674,7 +685,7 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
         }
         return await exit(0);
       }
-      ctrlC = 0;
+      resetSigintChain();
       const code = await runLine(value);
       if (code !== null) return await exit(code);
       if (quitRequested) return await exit(0); // /quit пришёл во время выполнения: выходим после неё
@@ -705,7 +716,7 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
       continue;
     }
     if (raw === '\r') {
-      ctrlC = 0;
+      resetSigintChain();
       const code = await runLine(editor.submitLine()); // Enter: выбранная запись или как набрано
       if (code !== null) return await finish(code);
       if (quitRequested) return await finish(0); // /quit пришёл во время выполнения: выходим после неё
@@ -719,7 +730,7 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     editor.type(typed);
     editor.draw(); // список показывается сразу при наборе «/» и фильтруется по префиксу
     if (raw.startsWith('\x1e')) continue; // набрано без выполнения
-    ctrlC = 0;
+    resetSigintChain();
     const code = await runLine(editor.submitLine()); // Enter по набранной строке
     if (code !== null) return await finish(code);
     if (quitRequested) return await finish(0); // /quit пришёл во время выполнения: выходим после неё

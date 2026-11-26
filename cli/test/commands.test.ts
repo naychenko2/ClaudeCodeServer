@@ -693,6 +693,31 @@ test('S3b c4: Ctrl+C в покое — очистка и только второ
   assert.ok(calls.includes('close'));
 });
 
+test('S3b c4: Ctrl+C в покое не засчитывается ходу, начатому не пользователем', async () => {
+  // Очередь от другого клиента начинает ход, пока пользователь ничего не вводил: строка
+  // сброса не приходит, и прежний общий счётчик давал выход вместо Interrupt.
+  const { live, calls, setBusy } = fakeLiveSession(false);
+  const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('\x03');
+  await settle();
+  assert.ok(out().includes('Ввод очищен'), 'Ctrl+C в покое не снял строку');
+  assert.equal(calls.length, 0, 'Ctrl+C в покое что-то отправил');
+
+  setBusy(true); // ход начал другой клиент — пользователь строки не вводил
+  repl.send('\x03');
+  await settle();
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 1, 'Ctrl+C в чужом ходе не прервал ход');
+  assert.ok(!calls.includes('close'), 'Ctrl+C в чужом ходе вышел вместо прерывания');
+
+  // И только второй Ctrl+C подряд уже в этом ходе — выход, как и в своём ходе.
+  repl.send('\x03');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 1, 'второй Ctrl+C отправил второй Interrupt');
+  assert.ok(calls.includes('close'), 'второй Ctrl+C в ходе не закрыл живой канал');
+});
+
 test('S3b c4: /stop равен первому Ctrl+C, /quit вызывает 0 Interrupt', async () => {
   const { live, calls } = fakeLiveSession(true);
   const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);

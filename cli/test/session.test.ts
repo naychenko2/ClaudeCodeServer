@@ -19,6 +19,7 @@ import { FakeHub } from './helpers/fake-hub.ts';
 type Harness = {
   controller: ChatSessionController;
   hub: FakeHub;
+  renderer: TerminalRenderer;
   out: () => string;
   errs: () => string;
   fetchCalls: string[];
@@ -114,7 +115,7 @@ function makeHarness(options: {
     api, token: 'Т', hub, renderer, turns, events: options.events, verbose: options.verbose ?? false,
     interruptAckTimeoutMs: options.interruptAckTimeoutMs,
   });
-  return { controller, hub, out, errs, fetchCalls, historyReads: () => reads, turns };
+  return { controller, hub, renderer, out, errs, fetchCalls, historyReads: () => reads, turns };
 }
 
 const SESSION: SessionDto = { id: 's1', name: 'Чат', projectId: null, status: 'active' };
@@ -1262,4 +1263,55 @@ test('R-Tail: turnSeq меняется только на начале новог
 
   h.hub.emit(status('s1', 'working'));
   assert.equal(h.controller.turnSeq(), first + 1, 'новый ход не изменил номер');
+});
+
+// --- composer_restore: «Стоп» возвращает очередьную реплику в строку ввода (дефект 0c656e7a) ---
+
+test('R-CR: «Стоп» при стоящей в очереди реплике — текст в строке ввода, ровно одна строка', async () => {
+  const h = makeHarness();
+  const prefilled: string[] = [];
+  h.renderer.inputZone = { hide: () => {}, show: () => {}, prefill: (text) => { prefilled.push(text); return true; } };
+
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+  h.hub.sendOutcome = 'queued';
+  await h.controller.send('реплика в очередь при своём ходе'); // реплика встала в очередь занятого чата
+  await h.controller.interrupt(); // «Стоп»
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+
+  const before = h.out().length;
+  h.hub.emit({ type: 'composer_restore', sessionId: 's1', text: 'реплика в очередь при своём ходе', attachedPaths: null, mode: null });
+  // exited запустил послеходовую перечитку истории: она держит окно буфера и закрывает его
+  // flushBuffered. Кадр дождётся до этого конца — текстовый кадр без id не дедуплицируется.
+  await tick();
+
+  assert.deepEqual(prefilled, ['реплика в очередь при своём ходе'], 'текст не лёг в строку ввода');
+  const after = h.out().slice(before);
+  assert.equal(after.split('вернулось в строку ввода').length - 1, 1, 'строка о возврате текста не одна');
+  // Не сломать закрытый исход прерванного хода: ложной ошибки или «итога нет» здесь быть не должно.
+  assert.ok(!h.out().includes('итога нет'), 'появилась «итога нет»');
+  assert.ok(!h.out().includes('Ошибка хода'), 'появилась «Ошибка хода»');
+});
+
+test('R-CR: пустой кадр и занятый черновик — ни подстановки, ни лишней строки', async () => {
+  const h = makeHarness();
+  const calls: string[] = [];
+  // Черновик пользователя занят: терминал отказывает предзаполнение (return false).
+  h.renderer.inputZone = { hide: () => {}, show: () => {}, prefill: (text) => { calls.push(text); return false; } };
+
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  // Пустой кадр (прерван чужой ход, своих в очереди нет): ни подстановки, ни строки.
+  let before = h.out().length;
+  h.hub.emit({ type: 'composer_restore', sessionId: 's1', text: null, attachedPaths: null, mode: null });
+  assert.equal(calls.length, 0, 'пустой кадр позвал предзаполнение');
+  assert.equal(h.out().slice(before), '', 'пустой кадр напечатал лишнее');
+
+  // Непустой кадр, но черновик занят: предзаполнение позвано, текста в буфере нет → строки нет.
+  before = h.out().length;
+  h.hub.emit({ type: 'composer_restore', sessionId: 's1', text: 'реплика', attachedPaths: null, mode: null });
+  assert.deepEqual(calls, ['реплика'], 'предзаполнение не позвано');
+  assert.equal(h.out().slice(before), '', 'при занятом черновике появилась лишняя строка');
 });

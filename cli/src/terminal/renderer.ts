@@ -28,8 +28,13 @@ export type RendererStyle = 'plain' | 'muted' | 'error' | 'success' | 'command' 
  * Зона ввода raw-REPL: подсказка и строка живут на экране между нажатиями. Внешняя
  * запись (ответ сервера, статус) убирает зону на время своей строки и возвращает после —
  * иначе строка ввода перемешалась бы с выводом.
+ *
+ * prefill — предзаполнение строки текстом, который вернул сервер (composer_restore):
+ * ставит его в ПУСТОЙ буфер и возвращает true; набранный черновик пользователя не
+ * затирается — false. Операция над зоной, а не над выводом: её выполняет только владелец
+ * буфера (ReplTerminal), поэтому она опциональна — на не-TTY зоны нет.
  */
-export type InputZone = { hide(): void; show(): void };
+export type InputZone = { hide(): void; show(): void; prefill?(text: string): boolean };
 
 const PREFIX: Record<RendererStyle, string> = {
   plain: '',

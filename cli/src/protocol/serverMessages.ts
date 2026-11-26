@@ -150,6 +150,19 @@ export type PendingMessagesLiveMessage = {
   items: PendingMessage[];
 };
 
+// «Стоп» вернул прерванное пользовательское сообщение в композер (фича «честная очередь»,
+// ServerMessage.cs:71 ComposerRestoreMessage). text=null — восстанавливать нечего (прерван
+// авто/агентский ход, своих в очереди не было): клиент ничего не подставляет и не печатает.
+// attachedPaths/mode — то же, что у сообщения очереди; в терминальном предзаполнении строки
+// участвует только text (вложения и режим — состояние веб-композера, терминал их не держит).
+export type ComposerRestoreLiveMessage = {
+  type: 'composer_restore';
+  sessionId: string;
+  text: string | null;
+  attachedPaths: string[] | null;
+  mode: string | null;
+};
+
 export type ResultLiveMessage = {
   type: 'result';
   sessionId: string;
@@ -293,6 +306,7 @@ export type LiveMessage =
   | UserMessageLiveMessage
   | GuestTextLiveMessage
   | PendingMessagesLiveMessage
+  | ComposerRestoreLiveMessage
   | ResultLiveMessage
   | ErrorLiveMessage
   | ExitedLiveMessage
@@ -617,6 +631,8 @@ export function parseLiveMessage(raw: unknown): LiveMessage {
         };
       case 'pending_messages':
         return { type, sessionId, items: f.array('items').map(pendingItem) };
+      case 'composer_restore':
+        return { type, sessionId, text: f.optStr('text'), attachedPaths: f.optStringArray('attachedPaths'), mode: f.optStr('mode') };
       case 'result':
         return {
           type,

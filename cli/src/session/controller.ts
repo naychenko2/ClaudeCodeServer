@@ -1153,6 +1153,20 @@ export class ChatSessionController implements LiveSession {
         this.pendingFresh = true;
         this.renderPendingQueue();
         break;
+      case 'composer_restore': {
+        // «Стоп» вернул прерванное пользовательское сообщение (фича «честная очередь»):
+        // сервер изъял его из очереди и отдал обратно клиенту — без этой ветки текст
+        // терялся для человека (дефект 0c656e7a). Путь один — предзаполнение строки ввода:
+        // текст ставится в ПУСТОЙ буфер, человек правит и жмёт Enter. text=null — нечего
+        // возвращать (прерван авто/агентский ход, своих в очереди не было): ни подстановки,
+        // ни строки. Набранный черновик важнее серверного restore: prefill вернёт false,
+        // и строки не будет (тот же приоритет, что на вебе — Composer.tsx).
+        if (message.text === null) break;
+        if (this.renderer.inputZone?.prefill?.(message.text) === true) {
+          this.renderer.print('Сообщение вернулось в строку ввода: отредактируй и отправь.', 'muted');
+        }
+        break;
+      }
       case 'result': {
         // result — терминальный кадр и доказательство штатного конца: он побеждает
         // отложенный exited и поздний ответ Interrupt, второй строки уже не будет.

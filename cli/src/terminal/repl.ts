@@ -205,6 +205,13 @@ class CompletionEditor {
     this.refresh();
   }
 
+  /** Предзаполнить ПУСТУЮ строку (composer_restore); набранный черновик не затирается. */
+  prefill(text: string): boolean {
+    if (this.buffer !== '') return false;
+    this.type(text);
+    return true;
+  }
+
   private refresh(): void {
     if (!CompletionEditor.showsCompletion(this.buffer)) {
       this.candidates = [];
@@ -323,7 +330,7 @@ export class ReplTerminal {
     // Таймаут разбора одиночного Esc: без него список скрывался бы через полсекунды.
     readline.emitKeypressEvents(input, { escapeCodeTimeout: ESCAPE_TIMEOUT_MS } as unknown as readline.Interface);
     input.on('keypress', this.onKey);
-    this.zone = { hide: () => { this.erase(); }, show: () => { this.restore(); } };
+    this.zone = { hide: () => { this.erase(); }, show: () => { this.restore(); }, prefill: (text: string) => this.prefill(text) };
     renderer.inputZone = this.zone;
   }
 
@@ -345,6 +352,21 @@ export class ReplTerminal {
     const waiter = this.waiters.shift();
     if (waiter !== undefined) waiter({ value: '', cancelled: true, reason: 'cleared' });
     else this.draw();
+  }
+
+  /**
+   * Предзаполнить строку ввода текстом, который вернул сервер (composer_restore): он
+   * ставится в ПУСТОЙ буфер, человек правит и жмёт Enter. Набранный черновик важнее
+   * (тот же приоритет, что на вебе) — тогда буфер не трогается. true — текст лёг в буфер
+   * и виден; false — буфер занят или терминал закрыт, ничего не изменилось.
+   */
+  prefill(text: string): boolean {
+    if (this.closed || this.buffer !== '') return false;
+    this.buffer = text;
+    this.cursor = text.length;
+    this.refresh();
+    this.draw();
+    return true;
   }
 
   /** Выход: снять зону ввода, вернуть терминал в построчный режим и разбудить ждущих. */
@@ -608,6 +630,8 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
 
   /** Выход: дождаться Interrupt и закрыть живой канал; LeaveSession не прерывает ход. */
   const finish = async (code: number): Promise<number> => {
+    // Предзаполнение строки больше не нужно: REPL заканчивается.
+    if (renderer.inputZone !== null) renderer.inputZone = null;
     await settleInterrupt();
     if (session !== undefined && code === 0) {
       try {
@@ -757,6 +781,9 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
 
   // Не-TTY (тесты, pipe): строки и ключи приходят из переданного потока.
   const lineInput = new LineInput(options.input ?? process.stdin);
+  // Предзаполнение строки (composer_restore) идёт через тот же редактор: он владеет буфером
+  // и здесь. hide/show — no-op: живой зоны на экране в этой форме нет.
+  renderer.inputZone = { hide: () => {}, show: () => {}, prefill: (text: string) => editor.prefill(text) };
   renderer.status('aih · вход выполнен · /help — справка, /quit — выход');
   for (;;) {
     const raw = await lineInput.next();

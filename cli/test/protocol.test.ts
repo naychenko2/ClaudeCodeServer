@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import {
   isUnknownLiveMessage,
   parseLiveMessage,
+  type ComposerRestoreLiveMessage,
   type LiveMessage,
   type LiveMessageType,
   type TeamEscalationLiveMessage,
@@ -136,6 +137,7 @@ const LIVE_FIXTURES: LiveFixture[] = [
   { type: 'exited', payload: {} },
   { type: 'chat_deleted', payload: {} },
   { type: 'chat_renamed', payload: { name: 'Новое имя', topic: 'MessageSquare' } },
+  { type: 'composer_restore', payload: { text: 'реплика из очереди', attachedPaths: [], mode: null } },
 ];
 
 test('живой протокол: каждое событие §4.2 разбирается с типом и sessionId', () => {
@@ -145,6 +147,19 @@ test('живой протокол: каждое событие §4.2 разби�
     assert.equal(isUnknownLiveMessage(message), false, `${fixture.type} не должен уходить в unknown`);
     assert.equal((message as { sessionId?: string }).sessionId, 's-1', `sessionId ${fixture.type}`);
   }
+});
+
+test('живой протокол: composer_restore с пустым текстом остаётся известным (нечего возвращать)', () => {
+  // text=null — прерван авто/агентский ход, своих в очереди не было: кадр остаётся
+  // разобранным (не unknown), но с null — клиент по нему ничего не подставляет.
+  const empty = parseLiveMessage({ type: 'composer_restore', sessionId: 's-1' }) as ComposerRestoreLiveMessage;
+  assert.equal(empty.type, 'composer_restore');
+  assert.equal(empty.text, null);
+  assert.equal(empty.attachedPaths, null);
+  assert.equal(empty.mode, null);
+
+  const withText = parseLiveMessage({ type: 'composer_restore', sessionId: 's-1', text: 'реплика' }) as ComposerRestoreLiveMessage;
+  assert.equal(withText.text, 'реплика');
 });
 
 test('живой протокол: веб-специфичные типы безопасно становятся unknown без payload', () => {

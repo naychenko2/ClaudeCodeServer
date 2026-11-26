@@ -48,7 +48,12 @@ namespace ClaudeHomeServer.Tests.Services.Sessions;
 ///   в TurnCompletion (защита без метки / метка без защиты) — краснеет
 ///   РаннийОтказ_НеМеняетСтатусЧата… (тот же чат снова в Error и с двумя status_changed);
 /// • привязать защиту к типу сообщения, а не к id прогона (убрать `runId == entry.RefusedRun`) —
-///   краснеет контроль ОшибкаИдущегоХода… (молчал бы любой error, в т.ч. реального хода).
+///   краснеет контроль ОшибкаИдущегоХода… (молчал бы любой error, в т.ч. реального хода);
+/// • привязать защиту к факту отказа вместо id прогона (`runId == entry.RefusedRun` →
+///   `entry.RefusedRun != 0`) — опаснее всех: RefusedRun после первого отказа не обнуляется,
+///   и молчали бы все будущие error/result/exited этого чата, включая реальный сбой хода;
+///   краснеет контроль ПослеОтказа_ЧестнаяОшибка… (тот же чат, где отказ был, а ошибка —
+///   следующего прогона).
 /// </summary>
 public class TurnIntakeRefusedOutcomeTests : SessionManagerTestBase
 {
@@ -145,6 +150,49 @@ public class TurnIntakeRefusedOutcomeTests : SessionManagerTestBase
         _sut.GetById(session.Id)!.Status.Should().Be(SessionStatus.Error,
             "здесь ход был и оборвался: переход в Error — своё, он не под защитой отказа");
         Sent<StatusChangedMessage>().Should().ContainSingle().Which.Status.Should().Be("error");
+    }
+
+    // Граница «защита по id прогона», а не «по факту отказа» (возврат ревью R-S-SRV-8):
+    // RefusedRun после первого отказа не обнуляется, и если привязать защиту к нему как к
+    // факту (`entry.RefusedRun != 0`), все будущие error/result/exited этого чата молчали
+    // бы — реальный сбой хода больше не вёл бы чат в Error и не слал status_changed.
+    // Тот же чат, где отказ УЖЕ был (метка ненулевая), а ошибка принадлежит СЛЕДУЮЩЕМУ
+    // прогону (id из того же сквозного счётчика, отличный от метки): чат уходит в Error
+    // ровно одной рассылкой. Карточка отказа при этом остаётся единственной правдой об
+    // отказе: ни в ленте, ни в истории ошибка следующего прогона не добавила второй.
+    [Fact]
+    public async Task ПослеОтказа_ЧестнаяОшибкаСледующегоПрогона_ВедётЧатВError_РовноОднойРассылкой()
+    {
+        var (session, _) = await MkChildLessonAsync("refusedthen");
+        var stranger = _userStore.Add("refused-then-stranger", "refused-then-pw-123456", "user");
+        // Мерим весь путь после создания чата: отказ и следующий прогон вместе.
+        ClearSent();
+
+        // 1) Отказ: чат получает метку отказанного прогона.
+        var outcome = await _sut.SendMessageAsync(session.Id, "чужая реплика", [],
+            senderUserId: stranger.Id);
+        outcome.Should().Be(SendUserOutcome.Refused);
+        var entry = GetEntry(session.Id);
+        var refusedRun = (long)entry.GetType().GetField("RefusedRun")!.GetValue(entry)!;
+        refusedRun.Should().NotBe(0L, "отказ обязан оставить метку своего прогона — на ней держится защита");
+
+        // 2) Честная ошибка СЛЕДУЮЩЕГО прогона: id из того же счётчика прогонов
+        //    (TurnProcessHost.NextRunId), отличный от метки — не отказанный прогон.
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            new ErrorMessage("сбой хода", ExpectResultFollows: true), refusedRun + 1);
+
+        _sut.GetById(session.Id)!.Status.Should().Be(SessionStatus.Error,
+            "ход был и оборвался: отказ прошлого прогона не снимает защиту с будущего — тот же чат не должен молчать на своей реальной ошибке");
+        Sent<StatusChangedMessage>().Should().ContainSingle().Which.Status.Should().Be("error",
+            "один сбой хода — одна рассылка; отказ её не добавил, защита по id его не касается");
+
+        // Единственная правда об отказе — та же одна карточка (b49bb364): и в ленте, и в
+        // истории она ровно одна; «сбой хода» — про другой прогон, а не про отказ.
+        Sent<ErrorMessage>().Count(m => m.Text.Contains("владелец-ребёнок")).Should().Be(1,
+            "отказ назван ровно один раз и не удваивается ошибкой следующего прогона");
+        var history = await _sut.GetHistoryAsync(session.Id);
+        history.OfType<StoredErrorMessage>().Count(m => m.Text.Contains("владелец-ребёнок")).Should().Be(1,
+            "карточка отказа в истории остаётся единственной правдой об отказе");
     }
 
     // ── контроль границы: та же фикстура, отправитель — владелец → реплика принята ────

@@ -330,6 +330,9 @@ public class ChildLiveProcessRouteRefusalTests : IClassFixture<ChildLiveProcessR
     // ── чистый случай дефекта: процесс не тронут ничем, кроме недопустимости маршрута ──
     // Снятие согласия (И2″, решение 26) не касается персоны и не гасит адаптер: без правки этого
     // шага ход дошёл бы до мокадтера на прежней модели — ровно то, что видел QA-4.
+    // Плюс инвариант 46a86c5f: отказанный ход не оставляет реплику «видимой только в ленте» —
+    // она в истории перед своей карточкой отказа (без записи в точке приёма краснеет ровно этот
+    // тест: реплики в снимке нет, при живом баллоне клиента и текучем отказе).
     [Fact]
     public async Task ЖивойНетронутыйПроцессМаршрутНеПринят_ХодНеДоходитДоПроцесса()
     {
@@ -341,10 +344,15 @@ public class ChildLiveProcessRouteRefusalTests : IClassFixture<ChildLiveProcessR
         await Sessions.SendMessageAsync(lessonId, "объясни мне дроби", [], senderUserId: childId);
 
         AssertTurnNotSent(adapter, "ход на непринятом маршруте не дошёл до процесса");
-        var history = await Sessions.GetHistoryAsync(lessonId);
+        var history = (await Sessions.GetHistoryAsync(lessonId)).ToList();
         history.OfType<StoredErrorMessage>().Should()
             .Contain(m => m.Text == ChildRoute.RefusedText && m.Action == ChildRoute.RefusalAction,
                 "тот же детский текст отказа с меткой, что на сломанной модели: причина в текст не выходит");
+        var userAt = history.FindIndex(m => m is StoredUserMessage u && u.Text == "объясни мне дроби");
+        userAt.Should().BeGreaterThanOrEqualTo(0,
+            "реплика ребёнка принята и опубликована живьём — она обязана быть в истории, а не только в ленте");
+        userAt.Should().BeLessThan(history.FindIndex(m => m is StoredErrorMessage),
+            "в истории реплика стоит перед отказом, который ей отвечает, — как в живой ленте");
         ProcessOf(lessonId).Should().BeSameAs(adapter.Object,
             "процесс не пересобран и не поднят ради проверки");
     }

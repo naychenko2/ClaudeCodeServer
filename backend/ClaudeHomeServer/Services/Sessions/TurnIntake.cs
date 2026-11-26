@@ -273,6 +273,39 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         return SendUserOutcome.Started;
     }
 
+    // Дефект 46a86c5f: реплика, дошедшая до live-рассылки, записывается в историю ПЕРЕД неё.
+    // Прежний порядок был обратным: OnUserMessage стоял в конце приёма, а пути отказа ниже
+    // (вердикт детского маршрута и лимитов, EnsureProcessOrRefuse) выходили раньше записи —
+    // реплика оставалась «видимой только в ленте»: хаб вернул Started (клиент нарисовал баллон),
+    // карточка отказа в истории есть, самой реплики — нет, и после перезагрузки исчезает и баллон.
+    // Порядок «запись → её live-копия» — тот же инвариант, что у метки доставки 4ffef4a1f:
+    // live-реплика опознаётся снимком истории по одной метке; рождается она в точке приёма
+    // (параметр timestamp ниже) и первым носителем становится запись.
+    // Отказанный ход остаётся НЕ закрытым (RefuseTurnAsync не даёт result-закрытия: он пишет
+    // error/result/exited в текущий прогон): реплика держится в текущем ходе аккумулятора и
+    // дойдёт до диска вместе с этим же отказом (error-flush) — отдельного снимка не нужно.
+    // Одна точка вызова — перед live-рассылкой. Она закрывает все пути отказа после неё.
+    // До DeviceWaitGate запись не ставится: при офлайн-устройстве сообщение остаётся в
+    // DeviceWaitQueue и будет доставлено повторно (ParkForDeviceAsync) — дубль. Ранние точки
+    // отказа (сфера персоны, «пиши сюда только владельцу-ребёнку») записи не получают: до них
+    // live-рассылки не было вовсе, а отказ автора — сознательный контракт (см. ChildTurnRefusal).
+    // timestamp — метка доставки, рождённая в точке приёма (userTs в SendDirectAsync): она
+    // параметр, а не опция. Здесь нет молчаливого фолбэка «время записи»: если бы запись
+    // ставила себе метку сама, у live-баллона и снимка истории было бы по числу, и клиент
+    // не опознал бы реплику по метке (дефект 2b9a5252) — ровно то, что держит OnAcceptedUserMessage.
+    private async Task RecordAcceptedUserMessageAsync(SessionEntry entry, string text,
+        IReadOnlyList<string> attachedPaths, bool systemDirective, bool auto, string? senderPersonaId,
+        string? senderOrigin, string? staffNote, string? senderUserId, int agentDepth, long timestamp)
+    {
+        // Аккумулятор — до записи: его штатное место (EnsureProcessCoreAsync) на отказанных путях
+        // не достигается; тот же приём, что у RefuseTurnAsync-веток выше.
+        await _process.EnsureAccumulatorAsync(entry);
+        entry.Accumulator!.OnAcceptedUserMessage(text, attachedPaths, timestamp, viaAgent: agentDepth >= 1,
+            systemDirective: systemDirective, auto: auto, senderPersonaId: senderPersonaId,
+            senderOrigin: senderOrigin, staffNote: staffNote,
+            senderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
+    }
+
     // Ход, не начатый по причине отказа: сообщение об ошибке в ленте, статус Error, процесс не трогаем.
     // action — метка на карточке отказа: по «change-companion» фронт узнаёт отказ сферы персоны
     // (personaZone.ts isZoneRefusal) и предлагает сменить собеседника; отказу маршрута ребёнка
@@ -357,6 +390,10 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // EnsureProcessCoreAsync, куда эта ветка не доходит).
         if (ChildTurnRefusal(entry, senderUserId) is { } childRefusal)
         {
+            // Здесь реплика НЕ записывается — и это не пропущенный случай дефекта: до этой точки
+            // live-рассылки ещё не было, а сам отказ — «не пиши сюда» (B8d, ADR-041 И9′): реплика
+            // не-участника не входит в переписку ребёнка (КураторСообщениеВУроке в
+            // ChildSubjectProjectTurnsTests.cs:193 держит именно этот контракт).
             await _process.EnsureAccumulatorAsync(entry);
             await RefuseTurnAsync(sessionId, entry, childRefusal);
             await CloseQueuedPhaseAsync(sessionId, queuedShown);
@@ -451,6 +488,23 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // тихо перевозим его на здоровую подписку пула (та же модель и эндпоинт)
         _process.TryPoolFailover(sessionId, entry);
 
+        // Дефект 46a86c5f: запись реплики в историю — ПЕРЕД её live-баллоном. Живая реплика —
+        // копия записи, а не самостоятельное событие (тот же инвариант, что у метки доставки
+        // 4ffef4a1f: live-реплика опознаётся снимком истории по одной метке). Прежний порядок
+        // был обратным: баллон шёл до записи, а пути отказа ниже (вердикт детского маршрута,
+        // EnsureProcessOrRefuse) выходили раньше записи — реплика оставалась «видимой только в
+        // ленте»: после перезагрузки её нет ни в снимке, ни в ленте, при том что карточка отказа
+        // в истории есть (RefuseTurnAsync). Здесь, а не выше DeviceWaitGate: при офлайн-устройстве
+        // сообщение остаётся в DeviceWaitQueue и будет доставлено повторно (ParkForDeviceAsync) —
+        // запись до парковки дала бы дубль.
+        // Метка доставки: ОДНО число для записи истории и её live-баллона ниже. Оно рождается
+        // здесь, до обеих точек: ни запись, ни баллон сами себе время не ставят (фолбэка в
+        // аккумуляторе на этом пути нет — OnAcceptedUserMessage), поэтому второй метки, по
+        // которой снимок не опознал бы живую реплику, в этом пути быть не может (дефект 2b9a5252).
+        var userTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        await RecordAcceptedUserMessageAsync(entry, text, attachedPaths, systemDirective, auto,
+            senderPersonaId, senderOrigin, staffNote, senderUserId, agentDepth, userTs);
+
         // Live-баллон пользовательского сообщения — в session-группу, до тяжёлого старта
         // CLI-процесса. Адресация зависит от того, кто рисовал реплику оптимистично:
         //  • авто-отправка (командный ход, автоматизация, задача) и доставка из очереди
@@ -464,10 +518,14 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         //    нет ни у кого — рассылаем всем.
         // ТОЛЬКО в session-группу: клиент открытого чата состоит и в user_/project_-группе,
         // широкая рассылка дублировала сообщение в ленте (см. комментарий у внутриходовых событий).
+        // Метка доставки: тот же userTs, что ушёл в запись выше (RecordAcceptedUserMessageAsync),
+        // — одно число на оба. Без него live-реплика не опознаётся снимком истории и печатается
+        // дважды (дефект 2b9a5252): клиент строит идентичность доставки из этого числа и сверяет
+        // с ним же запись истории.
         if (!systemDirective)
         {
             var userMsg = new UserMessageMessage(text, attachedPaths.Count > 0 ? attachedPaths : null,
-                senderPersonaId, auto, senderOrigin, StaffNote: staffNote,
+                senderPersonaId, auto, senderOrigin, StaffNote: staffNote, Timestamp: userTs,
                 SenderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
             if (!auto && !fromQueue && senderConnectionId is not null)
                 await _store.BroadcastExceptAsync(sessionId, senderConnectionId, userMsg);
@@ -542,8 +600,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
 
         await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Working);
 
-        entry.Accumulator?.OnUserMessage(text, attachedPaths, viaAgent: agentDepth >= 1, systemDirective: systemDirective, auto: auto, senderPersonaId: senderPersonaId, senderOrigin: senderOrigin, staffNote: staffNote,
-            senderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
+        // Реплика записана выше, до live-рассылки и до любой точки отказа (RecordAcceptedUserMessageAsync).
         // Сообщение пользователя = начало нового хода в основном дереве (зеркало
         // сброса skippingWorktreeTurn в SessionChangedPaths.Extract)
         entry.TurnInWorktree = false;
@@ -592,7 +649,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     entry.Info.ProjectId)));
         // Диспетчеризация: локальный голосовой ход идёт мимо CLI (fire-and-forget — как
         // CLI-ветка, где SendMessageAsync лишь ставит ход в процесс; ответ приходит
-        // событиями через OnMessageAsync). Реплика уже в аккумуляторе (OnUserMessage выше).
+        // событиями через OnMessageAsync). Реплика уже в аккумуляторе: её записал в начале
+        // приёма RecordAcceptedUserMessageAsync — до live-баллона и до этого места.
         if (localVoice)
         {
             // Отметка активности: у CLI-ветки её ставит адаптер (SendMessageAsync), а

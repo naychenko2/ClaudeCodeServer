@@ -4,28 +4,37 @@
 `<репо>-<имя>`). Дерево чистое: `frontend/node_modules` в .gitignore, npm-зависимости
 и собранный `frontend/dist` — только в основном (primary) checkout.
 
-## node_modules: symlink, не npm ci
+## node_modules: frontend — symlink, cli — свои зависимости
 
-Node-экстрактор кодеграфа (`frontend/scripts/codegraph-extractor.mjs`) грузит
-`typescript` через `createRequire` и резолвит пакет вверх по дереву. Без
-`frontend/node_modules` в worktree он его не находит, TS-снапшот пуст, и
-`CodeGraph.Tests` падает (`Frontend_AvatarMenu_References_SegmentedControl_…`).
+Способ зависит от пакета, и это не симметрия ради симметрии.
 
-`npm ci` в worktree — медленный путь (lock-файла в ветке нет, установка с нуля).
-Быстрый — symlink на node_modules основного дерева:
+**frontend — symlink на node_modules основного дерева.** Node-экстрактор кодеграфа
+(`frontend/scripts/codegraph-extractor.mjs`) грузит `typescript` через
+`createRequire` и резолвит пакет вверх по дереву. Без `frontend/node_modules` в
+worktree он его не находит, TS-снапшот пуст, и `CodeGraph.Tests` падает
+(`Frontend_AvatarMenu_References_SegmentedControl_…`). `npm ci` в worktree —
+медленный путь, быстрый — symlink.
+
+**cli — свои зависимости (`npm ci` в самом worktree).** Общий каталог здесь опасен:
+симлинк на `node_modules` соседнего дерева, где параллельно идёт `npm ci`, роняет
+прогон с `ERR_MODULE_NOT_FOUND` на `@microsoft/signalr` (инцидент 26.11.2026).
+Пакетов со своими зависимостями немного, поэтому список явный —
+`LOCAL_NPM_PACKAGES` в скрипте; новая запись добавляется осознанно.
 
 ```bash
 scripts/worktree-setup.sh [путь к worktree]   # без аргумента — текущий каталог
 ```
 
-Скрипт идемпотентен: существующий корректный symlink не трогает, реальную папку
-(`npm ci` уже прогоняли) не затирает. Путь основного дерева берёт из
-`git worktree list` (первая запись — primary checkout), хардкода нет.
+Скрипт идемпотентен: корректный symlink frontend и реальную папку `node_modules`
+не трогает; чужой symlink у пакета из `LOCAL_NPM_PACKAGES` заменяет локальной
+установкой. Путь основного дерева берёт из `git worktree list` (первая запись —
+primary checkout), хардкода нет.
 
 ## Чек-лист нового worktree
 
 1. `git worktree add <каталог> <ветка>` (или задача трекера с `worktreePath`).
-2. `scripts/worktree-setup.sh <каталог>` — symlink `frontend/node_modules`.
+2. `scripts/worktree-setup.sh <каталог>` — symlink `frontend/node_modules` и
+   `npm ci` для `cli` (если пакет есть в этой ветке).
 3. Бэкенд: `cd backend && dotnet build ClaudeHomeServer.slnx`.
 4. Фронт (только если трогается): `cd frontend && npm ci` — либо полагаться на
    symlink из п. 2, если достаточно `typescript`/экстрактора.
@@ -35,6 +44,7 @@ scripts/worktree-setup.sh [путь к worktree]   # без аргумента �
 - Тесты, не поднимающие TS-граф (большинство `*.Tests`) — node_modules не нужен.
 - `CodeGraph.Tests` — symlink обязателен (тест `…Through_Index_Reexport` —
   «Node», в CI Linux без npm-зависимостей он исключён фильтром `Category!=Node`).
+- Тестам `cli` нужен свой `cli/node_modules` — его ставит скрипт (п. 2 чек-листа).
 
 ## Диск: артефакты worktree, уборка и тревога
 

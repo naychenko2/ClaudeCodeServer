@@ -728,6 +728,28 @@ test('R-S4: доставка, уже вошедшая в снимок истор
   assert.ok(!h.out().includes('Вы: доклад'), 'replay доклада из снимка напечатан повторно');
 });
 
+test('R-UserTs: обычная реплика с меткой опознаётся снимком той же сверки', async () => {
+  // Факт серверной правки 4ffef4a1f (дефект 2b9a5252): метка обычной реплики ставится
+  // в точке приёма и одним числом уходит в live-баллон и в запись истории. Клиент
+  // строит ключ `user:${ts}:${text}` одинаково с обеих сторон — живой кадр, дошедший
+  // во время чтения истории, опознаётся этим же снимком и не печатается вторым разом:
+  // единственный источник реплики — история, её печатает вызывающий.
+  let release: (response: Response) => void = () => {};
+  const gate = new Promise<Response>((resolve) => { release = resolve; });
+  const h = makeHarness({ historyGate: gate });
+
+  const opening = h.controller.open(SESSION);
+  await tick();
+  // Живой кадр доходит, пока история читается, — попадает в буфер.
+  h.hub.emit(userMessage('привет с другого устройства', 800));
+  // Снимок той же сверки содержит ту же реплику: тот же текст, то же число.
+  release(json([{ kind: 'user_message', text: 'привет с другого устройства', timestamp: 800 }]));
+  await opening;
+  h.controller.flushBuffered();
+
+  assert.ok(!h.out().includes('Вы: привет'), 'живая реплика с идентичностью из снимка напечатана вторым разом');
+});
+
 test('R-Tail: live-доставка с маркером печатается без маркера и без «Авто:»', async () => {
   const h = makeHarness();
   await h.controller.open(SESSION);

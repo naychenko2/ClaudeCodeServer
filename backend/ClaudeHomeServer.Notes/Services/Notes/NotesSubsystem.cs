@@ -106,6 +106,12 @@ public sealed class NotesSubsystem : IAppSubsystem
         // операциям ИИ-пакетов. Vertical-внутренний тип, как остальные Services/Wiki:
         // точки запуска — J-J4; сам по себе ничего не зовёт (проход зовёт вызывающий).
         services.AddSingleton<WikiJudgeSweep>();
+        // Шов ручной пробы судьи (S1): админская ручка Main живёт в сборке, которая типов
+        // вертикали не видит, и держит Core-контракт `IWikiJudgeProbe?`. Форвардер на уже
+        // зарегистрированный синглтон, а не вторая регистрация типа: иначе у пробы был бы
+        // свой экземпляр рядом с проходом. Гейт подсистемы структурный — при
+        // `Subsystems:Notes:Enabled=false` реализации в DI нет, потребитель отвечает 503.
+        services.AddSingleton<IWikiJudgeProbe>(sp => sp.GetRequiredService<WikiJudgeSweep>());
         // Захват источников (S6h) и разбор чатов «сейчас» (S6e-2): vertical-внутренние типы,
         // как Хранитель; захват раньше в DI не стоял — без него не резолвится его потребитель.
         services.AddSingleton<WikiSourceCapture>();

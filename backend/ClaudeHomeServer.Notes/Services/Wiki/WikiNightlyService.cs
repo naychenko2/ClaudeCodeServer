@@ -177,7 +177,15 @@ public sealed partial class WikiNightlyService : BackgroundService
     /// исполнителя не было» (читать его пустым нельзя — это разные вещи). JudgeDeferredCause (S4) —
     /// строковая категория причины JudgeDeferred ("execution_frozen" — среда исполнения была
     /// заморожена); null/отсутствие поля — обычный отказ, старый итог читается как прежде.
-    /// Число остаётся в JudgeDeferred, отдельного счётчика нет.</summary>
+    /// Число остаётся в JudgeDeferred, отдельного счётчика нет.
+    /// JudgeRoutes / JudgeModels / JudgeFirstFailure (S3) — диагностика обоих проходов судьи за
+    /// ночь: маршруты места wiki-judge, с которыми состоялись обращения, фактически ответившие
+    /// модели (объединение полного прохода и добора merge без дублей, в порядке первого появления)
+    /// и первая по времени причина сбоя судьи (та же JudgeSweepResult.FirstFailure). Новый проход
+    /// без обращений пишет пустые списки и null-причину; старый файл без этих полей читается
+    /// null — «диагностики не собирали», а не «вызовов не было» (аддитивность, как у Executors).
+    /// Источник правды «какая модель вынесла вердикт» остаётся у самого пакета
+    /// (WikiPackage.Operation.JudgeModel), эти поля — лишь сводка прохода.</summary>
     public sealed record NightResult(
         string Date, int Selected, int Analyzed, int Applied, int ToInbox, long EstTokens, string Outcome,
         int OverrodeHuman = 0, int DisputedPages = 0, long InputTokens = 0,
@@ -189,7 +197,9 @@ public sealed partial class WikiNightlyService : BackgroundService
         IReadOnlyList<NightExecutorStat>? Executors = null,
         int? StrippedLinks = null, ConnectivityStat? NewConnectivity = null,
         ConnectivityStat? SectionConnectivity = null, bool? ConnectivityOk = null, int? MergeProposed = null,
-        ConnectivityStat? CorpusConnectivity = null, string? JudgeDeferredCause = null);
+        ConnectivityStat? CorpusConnectivity = null, string? JudgeDeferredCause = null,
+        IReadOnlyList<string>? JudgeRoutes = null, IReadOnlyList<string>? JudgeModels = null,
+        string? JudgeFirstFailure = null);
 
     /// <summary>Связность среза страниц знаний (A6, ADR-039 р.13): Pages — сколько страниц измерено,
     /// K0 — прежняя средняя степень (mentions + mentionedHere + backlinks), K1 — доля со связью
@@ -786,11 +796,14 @@ public sealed partial class WikiNightlyService : BackgroundService
     /// «судья недоступен — ждут решения: N» (при категории execution_frozen — «среда исполнения
     /// была заморожена — ждут решения: N», S4: причина отложенных названа, число то же),
     /// «отклонено кодом: N»; нулевая строка не пишется,
-    /// строки на каждую замену нет), по одному предложению о каждом выбывшем исполнителе (W6a)
+    /// строки на каждую замену нет), по одному предложению о каждом выбывшем исполнителе (W6a),
+    /// диагностика судьи — маршруты, ответившие модели и первая причина сбоя (S3, при наличии) —
     /// и путь к «Журналу». Второго уведомления нет.</summary>
     internal static string NotificationBody(string? reason, int overrodeHuman, int disputedPages,
         int toInbox, int judgeDeferred, int codeRejected, string? judgeDeferredCause = null,
-        IReadOnlyList<NightExecutorStat>? executors = null, Func<string, string>? engineTitle = null)
+        IReadOnlyList<NightExecutorStat>? executors = null, Func<string, string>? engineTitle = null,
+        IReadOnlyList<string>? judgeRoutes = null, IReadOnlyList<string>? judgeModels = null,
+        string? judgeFirstFailure = null)
     {
         var parts = new List<string>();
         if (reason is not null) parts.Add(reason);
@@ -815,6 +828,15 @@ public sealed partial class WikiNightlyService : BackgroundService
         // закрыта не судьёй.
         if (codeRejected > 0)
             parts.Add($"отклонено кодом: {codeRejected}.");
+        // S3: диагностика прохода судьи — какими маршрутами он шёл, какие модели фактически
+        // ответили и первая причина сбоя. Пустой список — часть не пишется: список приходит
+        // пустым, когда обращений не было, и «маршрутов нет» говорить нечего.
+        if (judgeRoutes is { Count: > 0 })
+            parts.Add($"Маршруты судьи: {string.Join(", ", judgeRoutes)}.");
+        if (judgeModels is { Count: > 0 })
+            parts.Add($"Ответившие модели судьи: {string.Join(", ", judgeModels)}.");
+        if (!string.IsNullOrWhiteSpace(judgeFirstFailure))
+            parts.Add($"Первый сбой судьи: {judgeFirstFailure.TrimEnd(' ', '.')}.");
         // W6a: часть ночи могла делаться не одной моделью — владельцу видно, какая выбыла и на
         // какой разбор дошёл до конца. Одно предложение на каждого выбывшего.
         foreach (var s in ExecutorSentences(executors, engineTitle)) parts.Add(s);
@@ -893,7 +915,8 @@ public sealed partial class WikiNightlyService : BackgroundService
                     + $"отклонил {result.JudgeRejected}; ждут {result.JudgeDeferred}; {NoticeCostText(result.JudgeCostUsd)}",
                 Body = NotificationBody(reason, result.OverrodeHuman, result.DisputedPages,
                     result.ToInbox, result.JudgeDeferred, result.CodeRejected, result.JudgeDeferredCause,
-                    result.Executors, EngineTitle),
+                    result.Executors, EngineTitle,
+                    result.JudgeRoutes, result.JudgeModels, result.JudgeFirstFailure),
                 // Url открывает вкладку «Вики» на её подкладке по умолчанию («Страницы»): deep-link на
                 // подвкладку «Журнал» во фронте не предусмотрен (WikiTab держит подвкладку локально),
                 // поэтому текст называет путь, а не обещает переход.

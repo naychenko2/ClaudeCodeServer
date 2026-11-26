@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RotateCcw, Zap } from 'lucide-react';
-import { IconButton, Toggle } from '../../components/ui';
+import { Button, IconButton, Toggle } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { routeLabel, type ProviderData, type TierKey } from '../../lib/modelProvidersShared';
+import { describeRouteLabel, routeLabel, type ProviderData, type TierKey } from '../../lib/modelProvidersShared';
 import { RoutePicker } from '../../components/RoutePicker';
 import { EffectiveLine } from '../../components/EffectiveLine';
 import { invalidateEffectiveLines, resolvePlacePreset, stepsWord, usePresets, useSpecialtySettings } from '../../lib/presets';
@@ -13,7 +13,7 @@ import { ImageGenSection } from './ImageGenSection';
 import { NightExecutorsEditor, type NightExecutorsBody } from './NightExecutorsEditor';
 import { api } from '../../lib/api';
 import { loadModels, type ModelOption } from '../../lib/models';
-import type { AppSettings, OllamaActionInfo, OllamaUsageInfo } from '../../types';
+import type { AppSettings, JudgeProbeResponse, OllamaActionInfo, OllamaUsageInfo } from '../../types';
 
 // Вкладка «Применение» (макет models-spend-v3.html §3): стратегия («Автоматически» /
 // «Бесплатно · локальная») + таблица «Кто что выполняет» — группы мест, выбор маршрута
@@ -21,6 +21,16 @@ import type { AppSettings, OllamaActionInfo, OllamaUsageInfo } from '../../types
 // Переписанный ApplySection/ActionRow из прежнего ModelProvidersSections.tsx — теперь на едином RoutePicker.
 
 const BRIEFING_KEY = 'daily-briefing';
+// Ручная проба маршрута есть ровно у одного места каталога (S1: статическая ручка
+// /admin/local-actions/wiki-judge/probe) — кнопка «Проверить» принадлежит только его строке.
+const WIKI_JUDGE_KEY = 'wiki-judge';
+
+// Имя модели в ответе пробы — человеческой подписью: 'unknown' — метка бэка «вердикт
+// вынесен, имени модель не назвала» (WikiJudgeSweep.cs:105), человеку — теми же словами,
+// что в карточке ночи (judgeModelNames, WikiNightlyBlock); null — ответа модели нет вовсе,
+// прежняя «модель не названа».
+const probeModelLabel = (m: string | null): string =>
+  m === 'unknown' ? 'движок не сообщил имя' : m ?? 'модель не названа';
 
 interface ApplyTabProps {
   isAdmin: boolean;
@@ -195,6 +205,12 @@ export function ApplyTab({ isAdmin, data, models, tierModels, savingScope, onSav
                 localEngines={info.localEngines}
                 mainLocalEnabled={ollamaOn}
                 onSaveExecutors={(body) => saveExecutors(a, body)}
+                // Ручная проба судьи (S2): просто вызов probe — без setRoute/reset/пресета,
+                // состояние строки проба не трогает. Отказ не глотается здесь: текст
+                // показывает строка (рядом с кнопкой), а не общий error-баннер вкладки.
+                // Прокидовка условная, как у соседних enabled/onToggleEnabled: колбэк живёт
+                // только у строки судьи (ручка пробы статическая, S1).
+                onProbe={a.key === WIKI_JUDGE_KEY ? () => api.localActions.probeJudge() : undefined}
                 enabled={a.key === BRIEFING_KEY ? briefingOn : undefined}
                 onToggleEnabled={a.key === BRIEFING_KEY ? toggleBriefing : undefined}
                 toggleBusy={a.key === BRIEFING_KEY && briefingBusy}
@@ -249,7 +265,7 @@ function StrategyCard({ active, disabled, loading, title, desc, onClick }: {
 
 // === Строка места каталога ===
 function ActionRow({ action: a, first, busy, tierModels, ollamaModel, ollamaProvider, models, savingScope,
-  onSaveLayer, onPick, onReset, localEngines, mainLocalEnabled, onSaveExecutors, enabled, onToggleEnabled, toggleBusy }: {
+  onSaveLayer, onPick, onReset, localEngines, mainLocalEnabled, onSaveExecutors, onProbe, enabled, onToggleEnabled, toggleBusy }: {
   action: OllamaActionInfo;
   first: boolean;
   busy: boolean;
@@ -271,6 +287,10 @@ function ActionRow({ action: a, first, busy, tierModels, ollamaModel, ollamaProv
   localEngines?: OllamaUsageInfo['localEngines'];
   mainLocalEnabled: boolean;
   onSaveExecutors: (body: NightExecutorsBody) => Promise<void>;
+  // Ручная проба судьи вики (S2): один тестовый вызов места без записей в вики. Прокидывается
+  // условно — только строке wiki-judge (как enabled/onToggleEnabled выше); рисунка и состояния
+  // достаются ей же; назначение маршрута проба не меняет.
+  onProbe?: () => Promise<JudgeProbeResponse>;
   enabled?: boolean;
   onToggleEnabled?: (v: boolean) => void;
   toggleBusy?: boolean;
@@ -297,6 +317,50 @@ function ActionRow({ action: a, first, busy, tierModels, ollamaModel, ollamaProv
   // чтобы админ не выбирал маршрут, который ничего не делает.
   const nightExec = a.parallelExecutors === true;
   const nightRunners = a.executors?.items ?? [];
+
+  // Ручная проба судьи (S2): состояние живёт в строке — при её unmount состояние и гарды
+  // умирают вместе с ней. probeSeq — номер запроса: ответ устаревшего запроса не затирает
+  // более новый; routeAtProbe — снимок маршрута строки на момент запуска: ответ, описывающий
+  // уже не ту настройку, не показывается. routeNow обновляется каждым рендером — это
+  // фактический маршрут строки в момент, когда приходит ответ.
+  const isJudge = a.key === WIKI_JUDGE_KEY;
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeRes, setProbeRes] = useState<JudgeProbeResponse | null>(null);
+  const probeSeq = useRef(0);
+  const probeMounted = useRef(true);
+  const routeAtProbe = useRef('');
+  const routeNow = useRef(route);
+  // после каждого commit — фактический маршрут строки на момент, когда может прийти ответ
+  useEffect(() => { routeNow.current = route; });
+  useEffect(() => () => { probeMounted.current = false; }, []);
+
+  async function runProbe() {
+    // Повторный клик, пока запрос этой строки в полёте: второго вызова нет. Гард — по
+    // этой строке (своё состояние), а не по глобальному «любая строка занята».
+    if (probeBusy) return;
+    // Колбэк прокидован только строке судьи (условно, как у соседей): без него пробы нет —
+    // и быть не может, кнопка рисуется только при isJudge.
+    if (!onProbe) return;
+    const my = ++probeSeq.current;
+    routeAtProbe.current = route;
+    setProbeBusy(true);
+    try {
+      const res = await onProbe();
+      // Устаревший ответ: запущен более новый запрос, строка сменила маршрут с момента
+      // запуска, или строки уже нет на экране — он не затирает новый результат
+      if (probeSeq.current !== my || !probeMounted.current) return;
+      if (routeNow.current !== routeAtProbe.current) return;
+      setProbeRes(res);
+    } catch (e) {
+      // HTTP/сетевой отказ: понятный текстом в строке, кнопка снова доступна. Rejection
+      // ловится здесь — наружу React-обработчика ничего не уходит.
+      if (probeSeq.current === my && probeMounted.current) {
+        setProbeRes({ ok: false, route: null, model: null, costUsd: null, error: e instanceof Error ? e.message : 'Проба не прошла' });
+      }
+    } finally {
+      if (probeSeq.current === my && probeMounted.current) setProbeBusy(false);
+    }
+  }
 
   return (
     // Строка места — сетка «описание | выбор маршрута» (как была flex), а подпись и блок
@@ -389,6 +453,43 @@ function ActionRow({ action: a, first, busy, tierModels, ollamaModel, ollamaProv
             mainLocalEnabled={mainLocalEnabled}
             onSave={(body) => onSaveExecutors(body)}
           />
+        </div>
+      )}
+
+      {/* Ручная проба судьи (S2): только строка wiki-judge, на всю ширину под строкой.
+          Подпись называет смысл маршрута «local» честно: локальная — первый шаг, возможен
+          фолбэк на облако, это НЕ «только локально». */}
+      {isJudge && (
+        <div style={{ gridColumn: '1 / -1', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ fontSize: FS.xs, color: C.textMuted, lineHeight: 1.4 }}>
+            Проба — один пробный вызов по текущему маршруту: «local» — локальная первым шагом,
+            возможен фолбэк, не «только локально». Ничего в вики не записывается.
+          </div>
+          <Button variant="secondary" size="xs" loading={probeBusy} dataTestId="judge-probe"
+            title="Один синтетический вызов судьи по текущему маршруту, без записей в вики"
+            ariaLabel="Проверить маршрут судьи вики"
+            onClick={() => { void runProbe(); }}>
+            {probeBusy ? 'Проверяю…' : 'Проверить'}
+          </Button>
+          {probeRes && (probeRes.ok ? (
+            // Успех: эффективный маршрут и фактически ответившая модель рядом — при фолбэке
+            // они различаются, и это видно сразу. Цена — тем же форматом, что чипы баланса
+            // этой модалки (BalanceChip).
+            <div data-testid="judge-probe-result" style={{
+              padding: '6px 9px', borderRadius: R.sm, fontSize: FS.sm, lineHeight: 1.45,
+              color: C.textSecondary, background: C.bgInset, border: `1px solid ${C.border}`,
+            }}>
+              {describeRouteLabel(probeRes.route, ollamaModel, tierModels)} → {probeModelLabel(probeRes.model)}
+              {probeRes.costUsd != null && <> · ≈ ${probeRes.costUsd < 1 ? probeRes.costUsd.toFixed(3) : probeRes.costUsd.toFixed(2)}</>}
+            </div>
+          ) : (
+            <div data-testid="judge-probe-result" style={{
+              padding: '6px 9px', borderRadius: R.sm, fontSize: FS.sm, lineHeight: 1.45,
+              color: C.dangerText, background: C.dangerBg, border: `1px solid ${C.dangerBorder}`,
+            }}>
+              {`Судья отказал: ${probeRes.error ?? 'без причины'}`}
+            </div>
+          ))}
         </div>
       )}
     </div>

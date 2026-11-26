@@ -296,6 +296,79 @@ public class WikiNightlyMergeTests : IDisposable
     }
 
     [Fact]
+    public async Task Добор_ДополняетМаршрутыИМоделиБезДублей_ВПорядкеПервогоПоявления()
+    {
+        // S3: полный проход и добор merge наполняют ОДНУ диагностику итога: объединение без
+        // дублей, порядок — первого появления. Мутация «перезаписывать списки добором» →
+        // Красный на Equal (останется только второй проход); «брать статический аккумулятор» —
+        // на порядке и дублях соседних тестов.
+        WriteDuplicatePair();
+        EnableMerge();
+        var sut = Sut(judge: (o, root, only, ct) => Task.FromResult(only is null
+            ? new WikiJudgeSweep.JudgeSweepResult(1, 0.01m, 1, 0, 0, 0, null,
+                Routes: ["local"], Models: ["qwen"])
+            : new WikiJudgeSweep.JudgeSweepResult(1, 0.01m, 1, 0, 0, 0, null,
+                Routes: ["local", "cloud"], Models: ["gemma", "qwen"])));
+
+        await sut.RunNightTickAsync(_now);
+
+        var r = Last();
+        r.JudgeRoutes.Should().Equal(["local", "cloud"], "маршруты объединены без дублей, порядок первого появления");
+        r.JudgeModels.Should().Equal(["qwen", "gemma"], "модели — так же");
+        r.JudgeFirstFailure.Should().BeNull("сбоев не было");
+    }
+
+    [Fact]
+    public async Task ДоборОтказал_ПерваяПричинаДобораВИтогеНочи()
+    {
+        // S3: причина берётся из того же JudgeSweepResult.FirstFailure; полный проход был без
+        // сбоя — причина добора становится первой (и единственной) в итоге.
+        WriteDuplicatePair();
+        EnableMerge();
+        var sut = Sut(judge: (o, root, only, ct) => Task.FromResult(only is null
+            ? new WikiJudgeSweep.JudgeSweepResult(0, 0m, 0, 0, 0, 0, null)
+            : new WikiJudgeSweep.JudgeSweepResult(0, 0m, 0, 0, 0, 0, "добор-сбой")));
+
+        await sut.RunNightTickAsync(_now);
+
+        Last().JudgeFirstFailure.Should().Be("добор-сбой");
+    }
+
+    [Fact]
+    public async Task СудьяЛежит_ОткрытыхМало_MergeНеПредлагается_ДобораНет_ИтогНеПадает()
+    {
+        // Регрессия FirstFailure (MG2-1): сама по себе ошибка разбора merge не запирает (см.
+        // соседний тест), а недоведённый проход судьи запирает. Открытых 5 < MergeOpenLimit:
+        // счёт merge не закрывает — отличает гейт по FirstFailure.
+        // Мутация: убрать `&& fullSweepFailure is null` в блоке merge — пакет создаётся, добор идёт.
+        WriteDuplicatePair();
+        EnableMerge();
+        _sessions.All.Clear();
+        AddChat("c1");
+        AddChat("c2");
+        for (var i = 0; i < 5; i++)
+            AddOpenPackage("o" + i);
+        var calls = 0;
+        var sut = Sut(judge: (o, root, only, ct) =>
+        {
+            calls++;
+            return Task.FromResult(new WikiJudgeSweep.JudgeSweepResult(0, 0m, 0, 0, 0, 0, "судья недоступен"));
+        }, analyze: ErrorAnalysis());
+
+        await sut.RunNightTickAsync(_now);
+
+        Last().Outcome.Should().Be(WikiNightlyService.OutcomeError, "разбор отказан с нулевым входом");
+        calls.Should().Be(1, "merge 0 — добора нет");
+        MergePackages().Should().BeEmpty();
+        var last = Last();
+        last.MergeProposed.Should().Be(0);
+        // S3: причина сбоя полного прохода — в итоге, диагностики маршрутов/моделей нет.
+        last.JudgeFirstFailure.Should().Be("судья недоступен", "первая причина прохода едет в итог");
+        last.JudgeRoutes.Should().BeEmpty("вызовов не было — списки пустые, а не null");
+        last.JudgeModels.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task ОшибкаРазбора_СудьяУпала_MergeНет()
     {
         // Регрессия FirstFailure (MG2-1): сама по себе ошибка разбора merge не запирает (см.

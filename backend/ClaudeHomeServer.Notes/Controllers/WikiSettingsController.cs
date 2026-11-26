@@ -357,6 +357,12 @@ public class WikiSettingsController : ControllerBase
                 CodeRejected = lastNight.CodeRejected,
                 // S4: причина отложенных — из того же файла итога, карточке нужны слова, а не только число.
                 JudgeDeferredCause = lastNight.JudgeDeferredCause,
+                // S3: диагностика прохода судьи — как есть из файла итога: маршруты и модели
+                // прошлых вызовов ночи, не текущий роутер. null у старого файла («не собирали»),
+                // пустой массив — вызовов не было.
+                JudgeRoutes = lastNight.JudgeRoutes is null ? null : [.. lastNight.JudgeRoutes],
+                JudgeModels = lastNight.JudgeModels is null ? null : [.. lastNight.JudgeModels],
+                JudgeFirstFailure = lastNight.JudgeFirstFailure,
                 // Разбивка итога по названным исполнителям (W6a → W6b): те же счётчики, что в
                 // файле, плюс подпись движка из текущего списка (тот же приём, что EngineTitle
                 // в журнале службы). null — «не измерено» (старый файл без поля), пустой
@@ -437,6 +443,13 @@ public sealed class WikiLastNightDto
     // была заморожена); карточка по ней называет заморозку вместо «Судья недоступен». null —
     // обычный отказ без категории (старый файл без поля читается null, та же аддитивность).
     public string? JudgeDeferredCause { get; set; }
+    // S3: диагностика прохода судьи из того же файла итога — маршруты места wiki-judge, фактически
+    // ответившие модели и первая причина сбоя. Старый файл без полей читается null («не
+    // собирали»), новый проход без обращений — пустыми массивами и null-причиной. Значения —
+    // прошлых вызовов ночи; текущий роутер при GET не перечитывается.
+    public List<string>? JudgeRoutes { get; set; }
+    public List<string>? JudgeModels { get; set; }
+    public string? JudgeFirstFailure { get; set; }
     // W6b: разбивка прохода по названным исполнителям — те же счётчики, что в файле итога
     // (NightExecutorStat), плюс подпись движка из текущего списка. Старый файл без поля
     // читается null («не измерено»), а не пустым списком (W6a: разные состояния).

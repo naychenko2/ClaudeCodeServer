@@ -304,7 +304,15 @@ export class SessionHubClient {
       if (epoch === this.#epoch) this.#dispatch(this.#reconnectedHandlers, connectionId);
     });
     conn.onclose((error?: Error) => {
-      if (epoch === this.#epoch) this.#dispatch(this.#closeHandlers, error);
+      // Соединение закрыто окончательно (stop или исчерпан automatic reconnect).
+      // Библиотека допускает повторный start() на том же объекте (после закрытия её
+      // состояние Disconnected), но это уже другой жизненный цикл: следующий start
+      // обязан поднять НОВОЕ соединение, а не оживлять закрытое. Ссылку сбрасываем,
+      // эпоху двигаем — события закрытого соединения больше не доставляются.
+      if (this.#connection === conn) this.#connection = null;
+      if (epoch !== this.#epoch) return;
+      this.#epoch++;
+      this.#dispatch(this.#closeHandlers, error);
     });
     return conn;
   }

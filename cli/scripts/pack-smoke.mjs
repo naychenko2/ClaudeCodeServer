@@ -43,13 +43,34 @@ function readArgs(argv) {
   return { mode, arg: path.resolve(arg) };
 }
 
-/** Allow-list пакета (c2): всё остальное в tarball — провал. */
+/**
+ * Скрытый сегмент пути: имя файла или каталога начинается с точки.
+ * tsc такого не порождает, значит `dist/.hidden.js` и `dist/api/.hidden.js` в
+ * tarball — мусор, а не вывод сборки.
+ */
+function isHiddenSegment(p) {
+  return p.split('/').some((segment) => segment.startsWith('.'));
+}
+
+/**
+ * Allow-list пакета (c2): всё остальное в tarball — провал.
+ *
+ * Под `dist` лежит дерево вывода tsc КАК ЕСТЬ: `src` раскладывается по подкаталогам,
+ * поэтому штатный tarball содержит `dist/api/client.js`, `dist/hub/client.js`,
+ * `dist/terminal/*.js` и т.д. Вложенность поэтому разрешена — запрещать её значило бы
+ * выкинуть из пакета почти все модули. Отсекаются только скрытые сегменты пути.
+ */
 const ALLOWED = [
-  /^dist\/[^/].*\.js$/,
+  /^dist\/.*\.js$/,
   /^package\.json$/,
   /^README\.md$/,
   /^(LICENSE|LICENCE|LICENSE\.md)$/,
 ];
+
+/** Путь допустим в tarball: входит в allow-list и не содержит скрытых сегментов. */
+function isAllowedPackagePath(p) {
+  return ALLOWED.some((rule) => rule.test(p)) && !isHiddenSegment(p);
+}
 
 function modePack(jsonPath) {
   let info;
@@ -64,10 +85,12 @@ function modePack(jsonPath) {
   }
   const files = (info.files ?? []).map((file) => file.path);
   if (files.length === 0) fail('в пакете нет ни одного файла');
-  const foreign = files.filter((p) => !ALLOWED.some((rule) => rule.test(p)));
+  const foreign = files.filter((p) => !isAllowedPackagePath(p));
   if (foreign.length > 0) fail(`вне allow-list: ${foreign.join(', ')}`);
   if (!files.includes('package.json')) fail('в пакете нет package.json');
-  if (!files.some((p) => p.startsWith('dist/') && p.endsWith('.js'))) fail('в пакете нет dist/*.js');
+  if (!files.some((p) => isAllowedPackagePath(p) && p.startsWith('dist/') && p.endsWith('.js'))) {
+    fail('в пакете нет dist/**/*.js');
+  }
   console.log(`smoke pack=ok files=${files.length} tarball=${info.filename ?? ''}`);
 }
 

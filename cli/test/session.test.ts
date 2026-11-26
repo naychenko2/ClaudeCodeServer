@@ -678,6 +678,9 @@ test('CLI: result → exited — один успешный итог, без ош
   h.hub.emit(status('s1', 'working'));
   h.hub.emit(resultFrame());
   h.hub.emit({ type: 'exited', sessionId: 's1' });
+  // result запускает перечитку истории: exited ложится в буфер и разбирается после неё.
+  // Без ожидания утверждения проверили бы ленту до обработки догнавшего кадра.
+  await tick();
 
   const text = h.out();
   assert.equal(text.split('Итог: success').length - 1, 1, 'успешный итог напечатан не один раз');

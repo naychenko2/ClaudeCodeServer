@@ -36,6 +36,14 @@ export type RendererStyle = 'plain' | 'muted' | 'error' | 'success' | 'command' 
  */
 export type InputZone = { hide(): void; show(): void; prefill?(text: string): boolean };
 
+/**
+ * Фирменный оранжевый: C.accent из lib/design.ts (#D97757 — --c-accent светлой темы theme.css).
+ * Единственный цвет, который renderer сам добавляет к выводу: акцентная кромка стартовой
+ * шапки. Точного слота в 256-палитре xterm нет; ближайший в цветовом кубе — 173 (215,135,95).
+ */
+const ACCENT_RGB = { r: 217, g: 119, b: 87, x256: 173 };
+const COLOR_RESET = '\x1b[0m';
+
 const PREFIX: Record<RendererStyle, string> = {
   plain: '',
   muted: '',
@@ -160,6 +168,33 @@ export class TerminalRenderer {
     });
   }
 
+  /**
+   * Рамка стартовой шапки: бокс из box-drawing символов заданной ширины с акцентной кромкой,
+   * если терминар принимает цвет. Рамка — собственная разметка renderer'а, не содержимое
+   * ответа: санитизации она не проходит; внутренний текст санитизируется как обычно и
+   * обрезается по ширине рамки — бокс не должен разъезжаться.
+   */
+  frame(text: string, width: number): void {
+    this.external(() => {
+      this.closeStreamLine();
+      this.clearStatus();
+      const inner = Math.max(1, width - 4);
+      const shown = sanitizeForTerminal(text).slice(0, inner);
+      const pad = ' '.repeat(inner - shown.length);
+      const horizontal = '─'.repeat(Math.max(0, width - 2));
+      const paint = this.colorPaint();
+      const lines = paint === null
+        ? [`╭${horizontal}╮`, `│ ${shown}${pad} │`, `╰${horizontal}╯`]
+        : [
+          `${paint}╭${horizontal}╮${COLOR_RESET}`,
+          `${paint}│${COLOR_RESET} ${shown}${pad} ${paint}│${COLOR_RESET}`,
+          `${paint}╰${horizontal}╯${COLOR_RESET}`,
+        ];
+      for (const line of lines) this.out.write(line + '\n');
+      this.restoreStatus();
+    });
+  }
+
   status(text: string, kind: RendererStyle = 'muted'): void {
     this.external(() => {
       // Статус — отдельная строка: открытую строку потока закрываем, иначе статус
@@ -213,6 +248,23 @@ export class TerminalRenderer {
     if (zone === null || !this.zoneHidden) return;
     this.zoneHidden = false;
     zone.show();
+  }
+
+  /**
+   * Краска рамки стартовой шапки: не-TTY и NO_COLOR — без цвета (пайповый вывод обязан
+   * оставаться машинно читаемым); truecolor и 256-цветный терминар — ближайший к фирменному
+   * оранжевому; 16-цветному терминару фирменный оранжевый не доступен — та же шапка без окраски.
+   */
+  private colorPaint(): string | null {
+    if (!this.redrawStatus) return null;
+    const noColor = process.env.NO_COLOR;
+    if (noColor !== undefined && noColor !== '') return null;
+    const colorterm = process.env.COLORTERM;
+    if (colorterm === 'truecolor' || colorterm === '24bit') {
+      return `\x1b[38;2;${ACCENT_RGB.r};${ACCENT_RGB.g};${ACCENT_RGB.b}m`;
+    }
+    if ((process.env.TERM ?? '').includes('256color')) return `\x1b[38;5;${ACCENT_RGB.x256}m`;
+    return null;
   }
 
   private decorate(text: string, style: RendererStyle): string {

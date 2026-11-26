@@ -15,6 +15,7 @@ import { createElement } from 'react';
 import { StrictMode } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { WorkspacePage } from './WorkspacePage';
+import { __test as sessionsListTest } from '../lib/sessionsList';
 import type { Project, Session } from '../types';
 import {
   mount, installFakeDom, uninstallFakeDom, findNodeByAttr,
@@ -166,34 +167,49 @@ vi.mock('../lib/git', async (importOriginal) => {
 //     формальным: список открыл бы первый чат, пока диплинк ещё разрешается. ──
 const mockSessionList = vi.hoisted(() => [] as Session[]);
 // Порядок разрешения на стенде: ответ списка и разрешение pending-канала — продолжения
-// одной сети. Если канал разрешается ПЕРВЫМ, автовыбор прилетает ПОЗЖЕ и читает СТАЛОЕ
-// ref-зеркало активного чата (re-render ещё не случился). Режим 'micro' даёт тот же
-// порядок: цепочка микрозадач, которая прилетает после разрешения канала, но до ре-рендера.
+// одной сети (общий listProjectSessions с in-flight-дедом: тот же промис). Продукт
+// ждёт её по-разному: pending-эффект — прямым await на промисе (WorkspacePage.tsx:2107),
+// автовыбор списка — await на выведенном промисе .catch (SessionList.tsx:490), на один
+// hop позже. Поэтому «канал раньше автовыбора»: когда выигрывает канал, его
+// handleSelectSession отработал и СРАЗУ снял прежний перехват, а холодный автовыбор
+// прилетает следом и читает ещё старое ref-зеркало (re-render не дошёл) — открыл бы
+// свой первый чат (дефект 61a9f94f). 'micro' воспроизводит ровно эти две формы await;
+// 'sync' — штатный порядок монтирования, автовыбор до ответа сети (c1e).
 const autoSelectMode = vi.hoisted(() => ({ mode: 'sync' as 'sync' | 'micro' }));
 vi.mock('../components/SessionList', async () => {
   const { createElement, useEffect, useRef } = await import('react');
+  const { listProjectSessions } = await import('../lib/sessionsList');
   return {
-    SessionList: ({ activeSession, onSessionsListChanged, onSelect }: { activeSession?: Session | null; onSessionsListChanged?: (s: Session[]) => void; onSelect?: (s: Session, first?: string, autoSelect?: boolean) => void }) => {
+    SessionList: ({ project, activeSession, onSessionsListChanged, onSelect }: { project?: { id: string }; activeSession?: Session | null; onSessionsListChanged?: (s: Session[]) => void; onSelect?: (s: Session, first?: string, autoSelect?: boolean) => void }) => {
       const activeRef = useRef<Session | null>(null);
       const initializedRef = useRef(false);
       // Как в продукте: ref-зеркало активного чата (автовыбор читает его, а не проп)
       useEffect(() => { activeRef.current = activeSession ?? null; }, [activeSession]);
+      const tryAutoSelect = () => {
+        if (initializedRef.current) return;
+        if (!mockSessionList.length) return;
+        initializedRef.current = true;
+        if (onSessionsListChanged) onSessionsListChanged(mockSessionList);
+        const live = mockSessionList.filter(s => !s.archivedAt);
+        if (!activeRef.current && live.length > 0) onSelect?.(live[0], undefined, true);
+      };
       useEffect(() => {
-        if (onSessionsListChanged && mockSessionList.length) onSessionsListChanged(mockSessionList);
-        const tryAutoSelect = () => {
-          if (initializedRef.current) return;
-          if (!mockSessionList.length) return;
-          initializedRef.current = true;
-          const live = mockSessionList.filter(s => !s.archivedAt);
-          if (!activeRef.current && live.length > 0) onSelect?.(live[0], undefined, true);
-        };
         if (autoSelectMode.mode === 'micro') {
-          // Цепочка микрозадач: автовыбор прилетает ПОСЛЕ разрешения pending-канала
-          // (его продолжение короче), но ДО ре-рендера — тот же порядок, что в браузере,
-          // где continuation'ы сети идут раньше планировщика React
-          Promise.resolve().then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => tryAutoSelect());
-        } else tryAutoSelect();
-      }, [onSessionsListChanged, onSelect, mockSessionList.length]);
+          // Та же форма, что у продукта (SessionList.tsx:490): await на ВЫВЕДЕННОМ
+          // промисе (.catch) — на один hop позже, чем прямой await pending-эффекта
+          // (WorkspacePage.tsx:2107) на том же in-flight-промисе. Поэтому порядок
+          // стенда — «канал раньше автовыбора»: ветка handleSelectSession отработала,
+          // а re-render ещё не дошёл — activeRef ещё старое, как в дефекте 61a9f94f.
+          (async () => {
+            const list = await listProjectSessions(project?.id ?? 'p1').catch(() => null);
+            if (!list) return;
+            tryAutoSelect();
+          })();
+        } else {
+          if (onSessionsListChanged && mockSessionList.length) onSessionsListChanged(mockSessionList);
+          tryAutoSelect();
+        }
+      }, [project?.id, onSessionsListChanged, onSelect, mockSessionList.length]);
       return createElement('div', { 'data-testid': 'sessionlist-stub' });
     },
   };
@@ -288,6 +304,10 @@ describe('WorkspacePage: диплинк на чат против сохранё�
     autoSelectMode.mode = 'sync';
     mockSessionList.length = 0;
     mockData.chats.length = 0;
+    // Общий список чатов (sessionsList) кэширует ответ и дедупит in-flight: без сброса
+    // кэш прошлого кейса вернул бы список без обращения к сети — порядок continuation'ов
+    // в 'micro' строится именно на живом промисе ответа.
+    sessionsListTest.reset();
     chatPanelMock.sessionId = null;
     chatPanelMock.seen.length = 0;
     toastMock.calls.length = 0;
@@ -357,9 +377,14 @@ describe('WorkspacePage: диплинк на чат против сохранё�
   // продолжения одной сети, и в браузере continuation'ы сети идут раньше ре-рендера
   // React. Если канал выигрывает, холодный автовыбор списка прилетает ПОЗЖЕ и читает
   // ещё старое ref-зеркало активного чата → открывал свой первый чат вместо названного.
+  // 'micro' моделирует ровно этот порядок: мок SessionList ждёт ТОЙ ЖЕ listProjectSessions
+  // (in-flight-дедуп даёт общий промис), но через .catch — её continuation на один hop
+  // позже continuation'а pending: автовыбор прилетает после разрешения канала, но до
+  // ре-рендера. Без держания (откат к b41ba1cd9^) — красный: поздний автовыбор
+  // открывает самый свежий чат.
   it('c1d: канал разрешается раньше автовыбора — названный чат остаётся активным', async () => {
     const win = globalThis as any;
-    autoSelectMode.mode = 'micro'; // автовыбор — сразу за разрешением канала, до ре-рендера
+    autoSelectMode.mode = 'micro'; // автовыбор — по ответу общей сети, после разрешения канала, до ре-рендера
     wsState.activeSession = null;
     mockSessionList.push(chatGen, chatPriv);
     mockData.chats.push(chatGen, chatPriv);

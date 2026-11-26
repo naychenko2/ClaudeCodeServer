@@ -362,6 +362,20 @@ test('sendMessage передаёт attachedPaths=[], mode=null, auto=false; ра
   ]);
 });
 
+test('клиент знает весь список исходов SendMessage; новое значение сервера остаётся неизвестным', async () => {
+  // 'refused' — серверный исход отказа ДО принятия (TurnIntake: RefuseTurnAsync): он не должен
+  // читаться сбоем отправки. Значение вне списка — по-прежнему неизвестный исход: предупреждение
+  // о нём живёт на стороне контроллера, клиент только поднимает ошибку.
+  let outcomeValue = 'refused';
+  const { client } = makeClient((conn) => {
+    conn.invokeImpl = async () => outcomeValue;
+  });
+  assert.equal(await client.sendMessage('s-1', 'привет'), 'refused', 'refused не принят известным исходом');
+
+  outcomeValue = 'paused';
+  await assert.rejects(client.sendMessage('s-1', 'ещё'), /неизвестный исход отправки: paused/);
+});
+
 test('ошибки invoke возвращаются вызывающему и не несут токен', async () => {
   const token = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1LTEifQ.abcdefgh';
   const client = new SessionHubClient({

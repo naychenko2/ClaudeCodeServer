@@ -629,6 +629,12 @@ export class ChatSessionController implements LiveSession {
       );
       return;
     }
+    if (outcome === 'refused') {
+      // Реплика отклонена ДО принятия: ход не начинался — ни баллона, ни занятости хода,
+      // ни автоповтора. Причина отказа — в серверном error-кадре: он и есть единственная
+      // строка клиента об этом отказе (та же одна точка правды, что в веб-морде — b49bb364).
+      return;
+    }
     // Сервер принял сообщение: ход занят сразу, не дожидаясь status_changed — Ctrl+C
     // сразу после отправки должен прерывать ход, а не сообщать «Ход не идёт».
     // Тот же факт входит и в общий реестр: без него первый Ctrl+C в этом окне получил бы
@@ -1151,15 +1157,22 @@ export class ChatSessionController implements LiveSession {
         // result — терминальный кадр и доказательство штатного конца: он побеждает
         // отложенный exited и поздний ответ Interrupt, второй строки уже не будет.
         const seq = this.turns.currentSeq(message.sessionId);
+        // «Итог:» — исход хода, который клиент действительно наблюдал: занятый реестр или
+        // принятая отправка. result-кадр с subtype 'error' без наблюдаемого хода — серверное
+        // закрытие отказанной реплики (его error+result+exited идут раньше ответа хаба
+        // 'refused'): карточка отказа уже в ленте, исход несуществовавшего хода не заявляется.
+        const observedTurn = this.turns.isBusy(message.sessionId) || this.acceptedSend;
         this.renderer.endStream();
         this.deltaSinceTurnEnd = false;
         this.pendingExit = null;
         this.finishTurn();
         this.finalizedSeq = seq;
-        this.renderer.status(
-          `Итог: ${message.subtype} · ${(message.durationMs / 1000).toFixed(1)} с`,
-          message.subtype === 'success' ? 'success' : 'muted',
-        );
+        if (message.subtype !== 'error' || observedTurn) {
+          this.renderer.status(
+            `Итог: ${message.subtype} · ${(message.durationMs / 1000).toFixed(1)} с`,
+            message.subtype === 'success' ? 'success' : 'muted',
+          );
+        }
         this.scheduleVerify();
         // Ход закончен: его содержимое уже в истории сервера. Снимок перечитывается,
         // чтобы /history показывал текущую сессию, а не момент открытия чата.

@@ -67,8 +67,15 @@ export type SessionHubOptions = {
   createConnection?: ConnectionFactory;
 };
 
-/** Исход постановки сообщения в занятый чат — контракт хаба `SendMessage`. */
-export type SendOutcome = 'started' | 'queued' | 'queued-preempted';
+/**
+ * Исход постановки сообщения в занятый чат — контракт хаба `SendMessage`.
+ * Список единственный: тип выводится из него, рантайм-проверка читает его же —
+ * новый исход появляется здесь, а не в двух местах.
+ * 'refused' — реплика НЕ принята: ни баллона, ни записи в историю; в ленте только
+ * карточка отказа от самого сервера (error-кадр с canRetry=false).
+ */
+export const SEND_OUTCOMES = ['started', 'queued', 'queued-preempted', 'refused'] as const;
+export type SendOutcome = (typeof SEND_OUTCOMES)[number];
 export type LiveMessageHandler = (message: LiveMessage) => void;
 export type Unsubscribe = () => void;
 
@@ -184,10 +191,10 @@ export class SessionHubClient {
   /** Единственная сигнатура хода: пути вложений, режим и auto клиент не выставляет. */
   async sendMessage(sessionId: string, text: string): Promise<SendOutcome> {
     const outcome = await this.#invokeHub<string>('SendMessage', sessionId, text, [], null, false);
-    if (outcome !== 'started' && outcome !== 'queued' && outcome !== 'queued-preempted') {
+    if (!(SEND_OUTCOMES as readonly string[]).includes(outcome)) {
       throw new Error(`Сервер вернул неизвестный исход отправки: ${String(outcome)}`);
     }
-    return outcome;
+    return outcome as SendOutcome;
   }
 
   async interrupt(sessionId: string): Promise<void> {

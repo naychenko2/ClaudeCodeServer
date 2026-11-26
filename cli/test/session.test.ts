@@ -1063,6 +1063,35 @@ test('S4 c4: неизвестный исход SendMessage — одна попы
   assert.ok(h.out().includes('Исход отправки неизвестен'), 'человек не предупреждён об неизвестном исходе');
 });
 
+test('S-CLI-REFUSED-1: refused — известный исход: только карточка отказа, без ложной диагностики отправки', async () => {
+  // Живой стенд (дефект приёмки 8f81255e, пункт 15): реплика в чат персоны вне её сферы.
+  // Сервер закрывает отказ своими кадрами (error+result+exited), они приходят раньше ответа
+  // хаба 'refused' — клиент знает исход и не добавляет к карточке отказа ничего своего.
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.sendOutcome = 'refused';
+
+  const sending = h.controller.send('привет');
+  h.hub.emit({ type: 'error', sessionId: 's1', text: 'qa-sphere-persona работает только в проектах сферы «qa-sphere». Смените собеседника.', expectResultFollows: true, details: null, action: 'change-companion' });
+  h.hub.emit({ type: 'result', sessionId: 's1', subtype: 'error', durationMs: 0, numTurns: 0, usage: null, totalCostUsd: null, apiErrorStatus: null, permissionDenials: null, contextTokens: null, usageModel: null, durationApiMs: null, promptCache: null, upstreamProvider: null, upstreamModel: null });
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  await sending;
+  await tick();
+
+  // Карточка отказа — на потоке ошибок (renderer.error), остальная лента — на выводе.
+  const text = h.out() + h.errs();
+  assert.ok(text.includes('работает только в проектах сферы'), 'карточка отказа не напечатана');
+  assert.ok(h.out().includes('доступно в веб-морде'), 'отказ не показал веб-действие');
+  assert.ok(!text.includes('Вы: привет'), 'refused нарисовал оптимистичный баллон');
+  assert.ok(!text.includes('неизвестный исход'), 'refused прочитан как неизвестный исход');
+  assert.ok(!text.includes('могло не дойти'), 'refused обещает «могло не дойти»');
+  assert.ok(!text.includes('Итог:'), 'закрытие отказанной реплики напечатано итогом хода');
+  assert.ok(!text.includes('Процесс хода завершился'), 'exited отказанной реплики стал ошибкой процесса');
+  assert.equal(h.hub.count('send:'), 1, 'refused повторил отправку автоповтором');
+  assert.equal(h.controller.isBusy(), false, 'refused оставил чат занятым');
+});
+
 test('R-QA (b76df024): свой ответ на разрешение не называется ответом другого клиента', async () => {
   // Живой стенд, единственный клиент на чате. Сервер рассылает interaction_resolved и
   // отправителю ответа, и этот кадр приходит раньше, чем RespondPermission вернётся:

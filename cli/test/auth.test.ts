@@ -322,12 +322,16 @@ test('auth: сквозной прогон реального процесса �
   const url = `http://127.0.0.1:${port}`;
 
   try {
-    const login = await runCli([INDEX_TS, 'login', '--server', url], `andrey\n${PASSWORD}\n`, { XDG_CONFIG_HOME: dir });
+    // Путь пароля — только stdin (скрытый prompt): argv ребёнка его не несёт.
+    // «Вход выполнен» ниже доказывает, что пароль дошёл; этот ассерт — что не через argv
+    // запущенного клиента (аргументы spawn), а не процесса теста, как было раньше.
+    const loginArgs = [INDEX_TS, 'login', '--server', url];
+    assert.ok(!loginArgs.some((arg) => arg.includes(PASSWORD)), 'пароль попал в argv запущенного клиента');
+    const login = await runCli(loginArgs, `andrey\n${PASSWORD}\n`, { XDG_CONFIG_HOME: dir });
     assert.equal(login.status, 0, login.stderr);
     assert.ok(login.stdout.includes('Вход выполнен'));
     assert.ok(!login.stdout.includes(PASSWORD), 'пароль попал в stdout');
     assert.ok(!(login.stdout + login.stderr).includes('jwt-e2e'), 'JWT попал в вывод');
-    assert.ok(!login.stdout.includes(PASSWORD) || !process.argv.includes(PASSWORD));
     const stored = JSON.parse(fs.readFileSync(storeIn(dir).credentialsFile, 'utf8')) as StoredCredentials;
     assert.equal(stored.token, 'jwt-e2e');
     assert.equal(fs.statSync(storeIn(dir).credentialsFile).mode & 0o777, 0o600);

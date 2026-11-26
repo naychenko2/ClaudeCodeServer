@@ -168,6 +168,27 @@ function settle(): Promise<void> {
 }
 
 /**
+ * Дождаться клавишного события на вводе терминала — а не паузы: одиночный Esc
+ * распознаётся только по истечении escapeCodeTimeout (repl.ts), и «подождать 60 мс»
+ * держит тест на скорости машины, а не на самом событии. Не дождёмся за потолок —
+ * false: тест краснеет сам, а не висит.
+ */
+function waitKey(input: PassThrough, name: string, timeoutMs = 2_000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const finish = (ok: boolean): void => {
+      clearTimeout(timer);
+      input.removeListener('keypress', onKey);
+      resolve(ok);
+    };
+    const onKey = (_str: string | undefined, key: { name?: string }): void => {
+      if ((key?.name ?? '') === name) finish(true);
+    };
+    const timer = setTimeout(() => { finish(false); }, timeoutMs);
+    input.on('keypress', onKey);
+  });
+}
+
+/**
  * Прогнать REPL на переданных строках: одна строка = один клавишный жест.
  * \x1e в начале — набрать текст без выполнения, \r — Enter по текущему буферу,
  * \t — Tab, \x1b — Esc, \x1b[A/B — выбор в списке.
@@ -976,21 +997,33 @@ test('S3b t5: сбой точки входа снимает raw-режим', () 
 test('S3b t6: второй Ctrl+C во время команды выходит, не дожидаясь следующей строки', async () => {
   let releaseHistory: () => void = () => {};
   const gate = new Promise<void>((resolve) => { releaseHistory = resolve; });
+  let markHistoryStarted: () => void = () => {};
+  const historyStarted = new Promise<boolean>((resolve) => { markHistoryStarted = () => { resolve(true); }; });
   const impl: FetchImpl = async (request) => {
     const url = String(request);
     // История висит: команда /open ещё выполняется, когда приходят два Ctrl+C.
-    if (url.endsWith('/history')) { await gate; return jsonResponse([]); }
+    if (url.endsWith('/history')) { markHistoryStarted(); await gate; return jsonResponse([]); }
     return jsonResponse({ id: 'c1', name: 'Чат', projectId: null, status: 'active' });
   };
   const { c } = makeCtx(impl);
   const repl = openTtyRepl(c, createCommandRegistry());
 
   repl.send('/open c1\r');
-  await settle();
+  // Ждём события, а не паузы: команда дошла до history-запроса. Только тогда Ctrl+C
+  // приходят «во время команды»: без этой границы тест зелён и на том, что команды нет.
+  const inFlight = await Promise.race([
+    historyStarted,
+    new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false); }, 1_500); }),
+  ]);
+  assert.equal(inFlight, true, 'команда не дошла до history-запроса: Ctrl+C пришли не «во время команды»');
+
   repl.send('\x03');
   await settle();
   repl.send('\x03'); // второй подряд — выход
   await settle();
+  // Порядок зафиксирован: оба Ctrl+C приходят, пока команда висит; после releaseHistory()
+  // новых клавиш тест не посылает вовсе. Выход, отложенный до следующей строки,
+  // до вердикта не доходит и краснеет по таймауту race.
   releaseHistory();
 
   const result = await Promise.race([
@@ -1127,12 +1160,22 @@ test('S3b c2: raw-терминал — Tab дописывает команду �
 test('S3b c2: raw-терминал — Esc скрывает список, Enter отдаёт набранное, стрелки водят выбор', async () => {
   const registry = createCommandRegistry();
   {
-    const { terminal, input } = rawTerminal(registry);
+    const { terminal, input, out } = rawTerminal(registry);
     const pending = terminal.line('› ');
     input.write('/pr');
     await settle();
+    // Граница «до»: список открыт — его строки в выводе.
+    const shown = out();
+    assert.ok(shown.includes('/projects'), 'при наборе /pr список подсказок не появился');
     input.write('\x1b');
-    await new Promise((resolve) => { setTimeout(resolve, 60); });
+    // Ждём события: распознавания одиночного Esc (escapeCodeTimeout, repl.ts), а не паузы в 60 мс.
+    assert.ok(await waitKey(input, 'escape'), 'одиночный Esc не был распознан терминалом');
+    // Скрытие списка — то, что заявлено именем: зона после Esc перечеркнута без строк списка.
+    // Если зону не перечеркать, список остаётся на экране, а Enter всё равно отдаёт
+    // набранное — раньше этот случай проходил незамеченным.
+    const after = out().slice(shown.length);
+    assert.ok(after.includes('› /pr'), 'после Esc строка ввода не вернулась');
+    assert.ok(!after.includes('/projects'), 'Esc не скрыл список подсказок');
     input.write('\r');
     // Без Esc список отдал бы выбранную запись реестра — /projects.
     assert.deepEqual(await pending, { value: '/pr', cancelled: false });

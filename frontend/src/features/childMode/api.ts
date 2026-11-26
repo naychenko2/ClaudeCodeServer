@@ -1,5 +1,5 @@
 // Детский режим: тонкий клиент ручек /api/child/* и админских ручек профиля, предметов и
-// репетиторов (PUT child-profile, child-subjects/{id}/tutor, child-routes).
+// репетиторов (PUT child-profile, child-routes).
 // Контракт — docs/adr/ADR-041-child-mode.md, раздел «Контракт /api/child/*» (бэк обязан
 // совпасть с тем же разделом). В lib/api.ts НЕ подключается (у файла бюджет строк,
 // apiFileBudget.test.ts): потребители импортируют childApi напрямую.
@@ -217,16 +217,6 @@ export const childApi = {
     const r = await request<{ routes: ChildRoute[] }>('/admin/child-routes', { signal: opts?.signal });
     return r.routes;
   },
-
-  // POST /api/users/{id}/child-subjects/{subjectId}/tutor — провижн персоны-репетитора предмета
-  // (Т2c): идемпотенен, живой ключ возвращает тот же personaId. Тела нет. Отказы 404
-  // subject_not_found (ни пользователя, ни предмета в его профиле) / 500 tutor_provision_failed —
-  // на error.body.code (ChildTutorsController.cs:58-81).
-  provisionSubjectTutor: (userId: string, subjectId: string) =>
-    request<{ personaId: string }>(
-      `/users/${encodeURIComponent(userId)}/child-subjects/${encodeURIComponent(subjectId)}/tutor`,
-      { method: 'POST' },
-    ),
 };
 
 // URL аватара репетитора — одна точка построения (И5: GET /api/personas/{id}/avatar, [ChildAllowed],

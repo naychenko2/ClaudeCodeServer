@@ -429,24 +429,3 @@ describe('GET /api/admin/child-routes', () => {
     expect(got).toEqual(routes);
   });
 });
-
-describe('POST /api/users/{id}/child-subjects/{subjectId}/tutor', () => {
-  it('id и subject экранированы, тела нет; ответ — { personaId }', async () => {
-    const r = await req();
-    r.mockResolvedValueOnce({ personaId: 'p1' });
-    const got = await childApi.provisionSubjectTutor('u 1', 'lit');
-    const { url, opts } = await lastCall();
-    expect(url).toBe('/users/u%201/child-subjects/lit/tutor');
-    expect(opts.method).toBe('POST');
-    expect(opts.body).toBeUndefined();
-    expect(got.personaId).toBe('p1');
-  });
-
-  it('404 subject_not_found — как прочие отказы: status + body.code', async () => {
-    const r = await req();
-    r.mockRejectedValueOnce(httpErr(404, 'subject_not_found', 'Предмет не найден в профиле ребёнка.'));
-    const e = (await rejection(childApi.provisionSubjectTutor('u1', 'nope'))) as { status?: number; body?: { code?: string } };
-    expect(e.status).toBe(404);
-    expect(e.body?.code).toBe('subject_not_found');
-  });
-});

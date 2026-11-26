@@ -981,6 +981,33 @@ test('S3b t1: набор во время потока ответа не рису
   await pending;
 });
 
+test('S3b t8: печать во время потока возвращает строку ввода живому REPL', async () => {
+  const { terminal, input, out, renderer } = rawTerminal(createCommandRegistry());
+  const pending = terminal.line('› ');
+  input.write('y');
+  await settle();
+  assert.ok(out().includes('› y'), 'зона ввода не отрисована до потока');
+
+  // Жизненный сценарий: ответ печатается → сервер просит разрешение → карточка
+  // закрывает поток. После карточки человек обязан видеть, где набирать ответ.
+  renderer.stream('Разрешить ход? [y/N]');
+  input.write('n');
+  await settle();
+  renderer.print('карточка разрешения');
+  await settle();
+  const afterCard = out().slice(out().indexOf('карточка разрешения'));
+  assert.ok(afterCard.includes('› yn'), 'после печати во время потока строки ввода нет');
+
+  // Поток закрыт самой печатью: endStream после неё — no-op и не должен терять зону.
+  renderer.endStream();
+  await settle();
+  assert.ok(out().includes('› yn'), 'endStream потерял возвращённую строку ввода');
+
+  input.write('\r');
+  assert.deepEqual(await pending, { value: 'yn', cancelled: false });
+  terminal.close();
+});
+
 test('S3b t6: Enter во время потока — эхо команды уходит отдельной строкой', async () => {
   const { terminal, input, out, renderer } = rawTerminal(createCommandRegistry());
   const pending = terminal.line('› ');

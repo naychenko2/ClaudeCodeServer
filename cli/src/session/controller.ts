@@ -38,8 +38,11 @@
 // reconnect: снимок истории меняет ключи истории, но не состав отвеченных запросов, а
 // replay уже решённого запроса не даёт второго RespondPermission. При смене чата и при
 // выходе ожидающие запросы отклоняются (denyAll), а не снимаются молча: сервер не должен
-// ждать ответа клиента, который ушёл. Interrupt — один на серверный ход: маркер живёт в
-// общем TurnRegistry, а не в экземпляре контроллера.
+// ждать ответа клиента, который ушёл. Interrupt — один на серверный ход: и попытка, и
+// исход её вызова живут в общем TurnRegistry, привязанные к sessionId + seq, а не в
+// экземпляре контроллера и не в REPL. Поэтому exited, пришедший раньше ответа хаба,
+// ждёт settle этого вызова: итоговая строка хода печатается одна и только по
+// доказательству — result или подтверждённому Interrupt.
 //
 // Занятость хода: `acceptedSend` — принятая сервером отправка (любой исход SendMessage:
 // «started» начал ход, «queued» возможен только пока чат занят). Она занимает ход сразу,
@@ -66,9 +69,25 @@ const BUSY_STATES: ReadonlySet<string> = new Set(['working', 'waiting']);
 const WEB_ACTIONS: ReadonlySet<string> = new Set(['window-1m-drop', 'change-companion', 'child-route-refusal']);
 
 /**
+ * Исход вызова Interrupt: accepted — хаб подтвердил; denied — сервер отказал
+ * (права/владелец), это не остановка; unknown — ответа нет (таймаут или обрыв).
+ * Неизвестность не выдаётся ни за прерывание, ни за самостоятельное падение.
+ */
+export type InterruptOutcome = 'accepted' | 'denied' | 'unknown';
+
+/** Вызов хаба за конкретный ход: его Promise — общий для всех потребителей реестра. */
+type InterruptCall = {
+  readonly seq: number;
+  readonly promise: Promise<InterruptOutcome>;
+  settled: boolean;
+  outcome: InterruptOutcome | null;
+};
+
+/**
  * Общий реестр ходов: один маркер Interrupt на СЕРВЕРНЫЙ ход. Живёт вне контроллера,
  * поэтому второй экземпляр (например, после переоткрытия чата) не отправит второй
- * Interrupt за тот же ход. `enter` не двигает номер, пока ход уже занят.
+ * Interrupt за тот же ход и увидит ожидание уже отправленного. `enter` не двигает номер,
+ * пока ход уже занят.
  */
 export class TurnRegistry {
   private readonly sessions = new Map<string, {
@@ -76,13 +95,15 @@ export class TurnRegistry {
     seq: number;
     attemptedSeq: number;
     acceptedSeq: number;
+    /** Вызов Interrupt текущего (или последнего) хода с его исходом. */
+    interrupt: InterruptCall | null;
   }>();
 
   /** Отметить начатый/идущий ход; возвращает номер хода. */
   enter(sessionId: string): number {
     let state = this.sessions.get(sessionId);
     if (state === undefined) {
-      state = { busy: false, seq: 0, attemptedSeq: 0, acceptedSeq: 0 };
+      state = { busy: false, seq: 0, attemptedSeq: 0, acceptedSeq: 0, interrupt: null };
       this.sessions.set(sessionId, state);
     }
     if (!state.busy) {
@@ -106,29 +127,65 @@ export class TurnRegistry {
     return this.sessions.get(sessionId)?.seq ?? 0;
   }
 
-  /** true — этот ход ещё не прерывали; false — Interrupt за него уже уходил. */
-  tryInterrupt(sessionId: string): boolean {
+  /**
+   * Начать попытку Interrupt: возвращает seq попытки, а не только «можно/нельзя» —
+   * вызов хаба и его исход регистрируются за ЭТИМ номером. 0 — прерывать нечего или
+   * за текущий ход Interrupt уже уходил.
+   */
+  tryInterrupt(sessionId: string): number {
     const state = this.sessions.get(sessionId);
-    if (state === undefined || !state.busy) return false;
-    if (state.attemptedSeq === state.seq) return false;
+    if (state === undefined || !state.busy) return 0;
+    if (state.attemptedSeq === state.seq) return 0;
     state.attemptedSeq = state.seq;
-    return true;
+    return state.seq;
   }
 
   /**
-   * Сервер принял Interrupt. Только это и делает ход «прерванным»: отказ права
-   * (not_chat_author/owner_settings) и обрыв оставляют его обычным ходом.
+   * Зарегистрировать вызов хаба за попытку `seq`. Promise резолвится исходом и живёт в
+   * общем состоянии хода: его дожидаются и exited, и выход REPL, не владея им.
    */
-  acceptInterrupt(sessionId: string): void {
+  registerInterrupt(sessionId: string, seq: number, promise: Promise<InterruptOutcome>): void {
     const state = this.sessions.get(sessionId);
-    if (state !== undefined && state.busy) state.acceptedSeq = state.seq;
+    if (state === undefined || state.seq !== seq) return;
+    const call: InterruptCall = { seq, promise, settled: false, outcome: null };
+    state.interrupt = call;
+    const settle = (outcome: InterruptOutcome): void => {
+      call.settled = true;
+      call.outcome = outcome;
+    };
+    void promise.then(settle, () => { settle('unknown'); });
+  }
+
+  /**
+   * Сервер принял Interrupt **этого** хода. busy не проверяется: подтверждение приходит
+   * и после конца хода (exited уже пришёл), и именно оно делает поздний итог «прерванным».
+   * Ответ прежнего seq после начала нового хода игнорируется: реестр уже на другом номере.
+   */
+  acceptInterrupt(sessionId: string, seq: number): void {
+    const state = this.sessions.get(sessionId);
+    if (state !== undefined && state.seq === seq) state.acceptedSeq = seq;
+  }
+
+  /** Незавершённый вызов Interrupt этого seq; null — вызова нет или он уже завершён. */
+  pendingInterrupt(sessionId: string, seq: number): Promise<InterruptOutcome> | null {
+    const call = this.sessions.get(sessionId)?.interrupt;
+    if (call === undefined || call === null) return null;
+    if (call.seq !== seq || call.settled) return null;
+    return call.promise;
+  }
+
+  /** Завершённый исход вызова этого seq; null — вызова не было или он ещё идёт. */
+  interruptOutcome(sessionId: string, seq: number): InterruptOutcome | null {
+    const call = this.sessions.get(sessionId)?.interrupt;
+    if (call === undefined || call === null || call.seq !== seq) return null;
+    return call.outcome;
   }
 
   // Отметка прерывания живёт до конца ТОГО хода: номер seq сменится только на следующем
   // входе в busy, поэтому поздний exited того же хода остаётся «прерванным».
-  wasInterrupted(sessionId: string): boolean {
+  wasInterrupted(sessionId: string, seq: number = this.currentSeq(sessionId)): boolean {
     const state = this.sessions.get(sessionId);
-    return state !== undefined && state.acceptedSeq === state.seq;
+    return state !== undefined && state.seq === seq && state.acceptedSeq === seq;
   }
 
   forget(sessionId: string): void {
@@ -187,7 +244,15 @@ export type ChatSessionControllerOptions = {
   permissions?: PermissionQueue;
   /** Шов к внешнему контексту: сверенная история, переименование и удаление чата. */
   events?: LiveSessionEvents;
+  /** Потолок ожидания ответа на Interrupt (мс); по умолчанию — константа модуля. */
+  interruptAckTimeoutMs?: number;
 };
+
+/**
+ * Потолок ожидания ответа хаба на Interrupt: молчащий сервер не должен превращать
+ * неизвестность в выдуманный исход, но и держать ход вечно тоже не должен.
+ */
+const DEFAULT_INTERRUPT_ACK_TIMEOUT_MS = 15_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -330,6 +395,7 @@ export class ChatSessionController implements LiveSession {
   private readonly turns: TurnRegistry;
   private readonly permissions: PermissionQueue;
   private readonly events: LiveSessionEvents;
+  private readonly interruptAckTimeoutMs: number;
 
   private epoch = 0;
   private sessionId: string | null = null;
@@ -392,6 +458,10 @@ export class ChatSessionController implements LiveSession {
   private state: TurnState = 'idle';
   /** Отправка принята сервером: ход занят, пока не закончился (см. преамбулу). */
   private acceptedSend = false;
+  /** seq хода, чей итог уже напечатан: повторный терминальный кадр не даёт второй строки. */
+  private finalizedSeq: number | null = null;
+  /** seq хода, чей exited ждёт ответа на отправленный Interrupt. */
+  private pendingExit: number | null = null;
   private closed = false;
   private unsubscribes: Array<() => void> = [];
 
@@ -403,6 +473,7 @@ export class ChatSessionController implements LiveSession {
     this.verbose = options.verbose ?? false;
     this.turns = options.turns ?? new TurnRegistry();
     this.events = options.events ?? {};
+    this.interruptAckTimeoutMs = options.interruptAckTimeoutMs ?? DEFAULT_INTERRUPT_ACK_TIMEOUT_MS;
     this.permissions = options.permissions ?? new PermissionQueue(
       this.renderer,
       async (sessionId, requestId, behavior) => {
@@ -486,6 +557,10 @@ export class ChatSessionController implements LiveSession {
     this.historyRefreshedForTurn = false;
     this.state = 'idle';
     this.acceptedSend = false;
+    // Лента нового чата начинается с чистого листа: итог прежнего хода к ней не относится,
+    // а seq у другого чата может совпасть числом.
+    this.finalizedSeq = null;
+    this.pendingExit = null;
 
     try {
       await this.hub.joinSession(session.id);
@@ -575,7 +650,9 @@ export class ChatSessionController implements LiveSession {
 
   /**
    * Прерывание хода. Не более одного Interrupt за серверный ход (TurnRegistry), отказ права
-   * не выдаётся за остановку: «остановлено» печатается только по серверному exited/result.
+   * не выдаётся за остановку: «Ход прерван.» печатается только по серверному терминальному
+   * кадру и только если вызов этого seq подтверждён. Результат вызова живёт в реестре, а
+   * возвращённый Promise — тот же, что ждёт REPL при выходе (потребитель, не владелец).
    */
   async interrupt(): Promise<boolean> {
     const sessionId = this.sessionId;
@@ -587,20 +664,57 @@ export class ChatSessionController implements LiveSession {
       this.renderer.print('Ход не идёт: прерывать нечего.', 'muted');
       return false;
     }
-    if (!this.turns.tryInterrupt(sessionId)) {
+    const seq = this.turns.tryInterrupt(sessionId);
+    if (seq === 0) {
       this.renderer.print('Interrupt уже отправлен за этот ход: Второй Ctrl+C — выход.', 'muted');
       return false;
     }
     this.renderer.print('Отправляю Interrupt…', 'muted');
-    try {
-      await this.hub.interrupt(sessionId);
-    } catch (err) {
-      this.reportFailure(err);
-      return false;
+    const promise = this.requestInterrupt(sessionId, seq);
+    this.turns.registerInterrupt(sessionId, seq, promise);
+    return (await promise) === 'accepted';
+  }
+
+  /**
+   * Вызов хаба и его исход за конкретный seq. Ответа ждём не дольше потолка: молчащий
+   * сервер даёт исход unknown, а не выдуманное «прервано» или «упало». Отказ права
+   * печатается сразу и остаётся отдельной строкой; обрыв транспорта — тоже unknown.
+   */
+  private requestInterrupt(sessionId: string, seq: number): Promise<InterruptOutcome> {
+    const attempt = this.hub.interrupt(sessionId).then(
+      (): InterruptOutcome => 'accepted',
+      (err: unknown): InterruptOutcome => {
+        if (hubDenialCode(err) === null) return 'unknown';
+        this.reportFailure(err);
+        return 'denied';
+      },
+    );
+    let timer: NodeJS.Timeout | null = null;
+    const timeout = new Promise<InterruptOutcome>((resolve) => {
+      timer = setTimeout(() => { resolve('unknown'); }, this.interruptAckTimeoutMs);
+      timer.unref(); // ожидание ответа не держит процесс живым само по себе
+    });
+    return Promise.race([attempt, timeout])
+      .finally(() => { if (timer !== null) clearTimeout(timer); })
+      .then((outcome) => {
+        this.onInterruptSettled(sessionId, seq, outcome);
+        return outcome;
+      });
+  }
+
+  /**
+   * Ответ на Interrupt получен. Подтверждение ставится только за свой seq (реестр сам
+   * отбросит ответ прежнего хода). Строка «жду завершения» — до итоговой: после result
+   * или после смены хода её уже не печатаем.
+   */
+  private onInterruptSettled(sessionId: string, seq: number, outcome: InterruptOutcome): void {
+    if (outcome === 'accepted') this.turns.acceptInterrupt(sessionId, seq);
+    if (this.finalizedSeq === seq) return;
+    if (this.closed || this.sessionId !== sessionId) return;
+    if (this.turns.currentSeq(sessionId) !== seq) return;
+    if (outcome === 'accepted') {
+      this.renderer.print('Сервер принял Interrupt; жду завершения хода.', 'muted');
     }
-    this.turns.acceptInterrupt(sessionId);
-    this.renderer.print('Сервер принял Interrupt; жду завершения хода.', 'muted');
-    return true;
   }
 
   /** EOF/не-TTY при живом соединении: ожидающие разрешения отклоняются. */
@@ -623,6 +737,8 @@ export class ChatSessionController implements LiveSession {
     this.pendingSnapshotEpoch = 0;
     this.state = 'idle';
     this.acceptedSend = false;
+    this.finalizedSeq = null;
+    this.pendingExit = null;
     // Тот же смысл, что при смене чата: ожидающие запросы отклоняются, пока соединение
     // ещё живо, — иначе сервер держит их до своего таймаута.
     await this.permissions.denyAll();
@@ -1031,10 +1147,15 @@ export class ChatSessionController implements LiveSession {
         this.pendingFresh = true;
         this.renderPendingQueue();
         break;
-      case 'result':
+      case 'result': {
+        // result — терминальный кадр и доказательство штатного конца: он побеждает
+        // отложенный exited и поздний ответ Interrupt, второй строки уже не будет.
+        const seq = this.turns.currentSeq(message.sessionId);
         this.renderer.endStream();
         this.deltaSinceTurnEnd = false;
+        this.pendingExit = null;
         this.finishTurn();
+        this.finalizedSeq = seq;
         this.renderer.status(
           `Итог: ${message.subtype} · ${(message.durationMs / 1000).toFixed(1)} с`,
           message.subtype === 'success' ? 'success' : 'muted',
@@ -1044,6 +1165,7 @@ export class ChatSessionController implements LiveSession {
         // чтобы /history показывал текущую сессию, а не момент открытия чата.
         this.refreshHistoryAfterTurn();
         break;
+      }
       case 'error':
         this.renderer.endStream();
         this.renderer.error(message.text);
@@ -1056,15 +1178,32 @@ export class ChatSessionController implements LiveSession {
         if (this.verbose && message.details !== null) this.renderer.print(`Детали: ${message.details}`, 'muted');
         break;
       case 'exited': {
-        const interrupted = this.turns.wasInterrupted(message.sessionId);
+        // exited — второй терминальный кадр хода. Если ответ на отправленный Interrupt
+        // этого seq ещё не пришёл, исход откладывается до его settle: иначе клиент
+        // закрывал бы ход ошибкой, хотя сервер уже подтверждает прерывание. Сам
+        // handleLive не блокируется — result того же хода по-прежнему побеждает.
+        const seq = this.turns.currentSeq(message.sessionId);
         this.renderer.endStream();
         this.deltaSinceTurnEnd = false;
         this.permissions.clear();
         this.finishTurn();
-        this.renderer.print(
-          interrupted ? 'Ход прерван.' : 'Процесс хода завершился; итога нет.',
-          interrupted ? 'muted' : 'error',
-        );
+        if (this.finalizedSeq !== seq) {
+          const pending = this.turns.pendingInterrupt(message.sessionId, seq);
+          if (pending !== null) {
+            if (this.pendingExit !== seq) {
+              this.pendingExit = seq;
+              void pending.then((outcome) => {
+                if (this.pendingExit !== seq || this.finalizedSeq === seq) return;
+                this.pendingExit = null;
+                this.finalizedSeq = seq;
+                this.renderInterruptOutcome(outcome);
+              });
+            }
+          } else {
+            this.finalizedSeq = seq;
+            this.renderInterruptOutcome(this.turns.interruptOutcome(message.sessionId, seq));
+          }
+        }
         this.scheduleVerify();
         this.refreshHistoryAfterTurn();
         break;
@@ -1080,6 +1219,8 @@ export class ChatSessionController implements LiveSession {
         this.seenUsers.clear();
         this.textTails.clear();
         this.acceptedSend = false;
+        this.finalizedSeq = null;
+        this.pendingExit = null;
         this.state = 'idle';
         this.events.chatClosed?.(message.sessionId);
         this.renderer.print('Чат удалён.', 'muted');
@@ -1137,8 +1278,9 @@ export class ChatSessionController implements LiveSession {
         this.renderer.status('Готов к вводу.', 'muted');
         break;
       case 'finished':
+        // Изменение жизненного цикла, а не доказательство успеха: ✓ даёт только result.
         this.state = 'finished';
-        this.renderer.status('Ход завершён.', 'success');
+        this.renderer.status('Ход завершён.', 'muted');
         break;
       case 'error':
         this.state = 'error';
@@ -1171,6 +1313,23 @@ export class ChatSessionController implements LiveSession {
     if (sessionId !== null) this.turns.leave(sessionId);
     this.acceptedSend = false;
     this.state = 'idle';
+  }
+
+  /**
+   * Итоговая строка хода, закрытого exited. Ровно один из четырёх исходов:
+   * подтверждённый Interrupt — «прерван»; отказ или отсутствие Interrupt — «итога нет»;
+   * неизвестный ответ — предупреждение, а не утверждение о падении или остановке.
+   */
+  private renderInterruptOutcome(outcome: InterruptOutcome | null): void {
+    if (outcome === 'accepted') {
+      this.renderer.print('Ход прерван.', 'muted');
+      return;
+    }
+    if (outcome === 'unknown') {
+      this.renderer.print('Процесс хода завершился; ответ на Interrupt не получен.', 'muted');
+      return;
+    }
+    this.renderer.print('Процесс хода завершился; итога нет.', 'error');
   }
 
   private async readHistory(session: SessionDto): Promise<StoredMessage[]> {

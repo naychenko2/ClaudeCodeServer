@@ -569,7 +569,12 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
   let inFlight = false;
   /** Выход, запрошенный поверх выполняющейся команды: выполнится сразу после неё. */
   let quitRequested = false;
-  /** Interrupt, отправленный первым Ctrl+C: на выходе дожидаемся его завершения. */
+  /**
+   * Interrupt, отправленный первым Ctrl+C: на выходе дожидаемся его завершения.
+   * Это тот же Promise, что ждёт контроллер: исход хода и его печать — там, в общем
+   * реестре по seq; REPL лишь не выпускает процесс раньше ответа (с потолком в
+   * settleInterrupt) и не владеет этим Promise.
+   */
   let interruptInFlight: Promise<unknown> | null = null;
 
   /**

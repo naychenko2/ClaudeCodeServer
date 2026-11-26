@@ -72,6 +72,8 @@ function makeHarness(options: {
   events?: LiveSessionEvents;
   turns?: TurnRegistry;
   verbose?: boolean;
+  /** Потолок ожидания ответа на Interrupt: короткий в сценариях таймаута. */
+  interruptAckTimeoutMs?: number;
 } = {}): Harness {
   const hub = new FakeHub();
   const { renderer, out, errs } = makeRenderer();
@@ -110,6 +112,7 @@ function makeHarness(options: {
   const turns = options.turns ?? new TurnRegistry();
   const controller = new ChatSessionController({
     api, token: 'Т', hub, renderer, turns, events: options.events, verbose: options.verbose ?? false,
+    interruptAckTimeoutMs: options.interruptAckTimeoutMs,
   });
   return { controller, hub, out, errs, fetchCalls, historyReads: () => reads, turns };
 }
@@ -557,6 +560,226 @@ test('S3b: exited без Interrupt — итога нет, это не успех
   h.hub.emit({ type: 'exited', sessionId: 's1' });
   assert.ok(h.out().includes('итога нет'));
   assert.ok(!h.out().includes('Ход прерван'));
+});
+
+// --- Исход прерванного хода привязан к seq: exited ждёт ответа на Interrupt ---
+//
+// Контракт: успешный ответ хаба подтверждает Interrupt только для того seq, с которым
+// отправлен; result и exited — терминальные кадры, один ход даёт одну итоговую строку;
+// status_changed=finished — жизненный цикл, а не доказательство успеха.
+
+/** Задержка ответа: `resolve` отпускает висящий вызов FakeHub.interrupt. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => {};
+  const promise = new Promise<void>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => { setTimeout(resolve, ms); });
+}
+
+test('CLI: exited до ответа Interrupt — до settle нет итога, после — «Ход прерван.»', async () => {
+  const h = makeHarness({ interruptAckTimeoutMs: 1_000 });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+
+  const ack = deferred();
+  h.hub.interruptGates.push(ack.promise);
+  const interrupting = h.controller.interrupt(); // Ctrl+C: REPL не ждёт ответа
+  await tick();
+
+  // Терминальные кадры хода приходят раньше ответа хаба.
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  h.hub.emit(status('s1', 'finished'));
+  await tick();
+
+  const beforeSettle = h.out();
+  assert.ok(!beforeSettle.includes('Ход прерван'), 'итог напечатан до ответа на Interrupt');
+  assert.ok(!beforeSettle.includes('итога нет'), 'хватились падения до ответа на Interrupt');
+  assert.ok(!beforeSettle.includes('Итог:'), 'успешный итог напечатан до ответа на Interrupt');
+  assert.ok(!beforeSettle.includes('✓'), 'status_changed=finished подан как успех');
+
+  ack.resolve();
+  assert.equal(await interrupting, true, 'подтверждённый Interrupt вернул false');
+  await tick();
+
+  const text = h.out();
+  assert.ok(text.includes('Сервер принял Interrupt; жду завершения хода.'), 'нет строки ожидания');
+  assert.ok(text.includes('Ход прерван.'), 'подтверждённый Interrupt не дал итог «Ход прерван.»');
+  assert.ok(
+    text.indexOf('Сервер принял Interrupt') < text.indexOf('Ход прерван.'),
+    '«жду завершения» напечатано после итоговой строки',
+  );
+  assert.ok(!text.includes('! Процесс'), 'прерванный ход закрыт стилем ошибки');
+  assert.ok(!text.includes('Итог:'), 'прерванный ход закрыт как успех');
+});
+
+test('CLI: /stop — тот же порядок, что и Ctrl+C, при exited до ответа', async () => {
+  const h = makeHarness({ interruptAckTimeoutMs: 1_000 });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+
+  const ack = deferred();
+  h.hub.interruptGates.push(ack.promise);
+  // /stop зовёт тот же session.interrupt(); отличается лишь тем, что REPL дожидается ответа.
+  const stopping = h.controller.interrupt();
+  await tick();
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  await tick();
+  assert.ok(!h.out().includes('Ход прерван'), '/stop напечатал итог до ответа на Interrupt');
+
+  ack.resolve();
+  assert.equal(await stopping, true, '/stop: подтверждённый Interrupt вернул false');
+  await tick();
+
+  const text = h.out();
+  assert.ok(text.includes('Сервер принял Interrupt; жду завершения хода.'));
+  assert.ok(text.includes('Ход прерван.'));
+  assert.ok(
+    text.indexOf('Сервер принял Interrupt') < text.indexOf('Ход прерван.'),
+    '/stop: «жду завершения» после итоговой строки',
+  );
+  assert.ok(!text.includes('итога нет'), '/stop: подтверждённый Interrupt закрыт как падение');
+});
+
+test('CLI: ранний exited и отказ Interrupt — отказ остаётся, итога нет', async () => {
+  const h = makeHarness({ interruptAckTimeoutMs: 1_000 });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+  h.hub.interruptError = new Error(
+    "An unexpected error occurred invoking 'Interrupt' on the server. HubException: not_chat_author: Только автор хода или владелец проекта",
+  );
+
+  const ack = deferred();
+  h.hub.interruptGates.push(ack.promise);
+  const interrupting = h.controller.interrupt();
+  await tick();
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  await tick();
+
+  ack.resolve();
+  assert.equal(await interrupting, false, 'отказ Interrupt выдан за подтверждение');
+  await tick();
+
+  const text = h.out();
+  assert.ok(h.errs().includes('автор хода'), 'сообщение об отказе потеряно');
+  assert.ok(text.includes('Процесс хода завершился; итога нет.'), 'отказ закрыт не как «итога нет»');
+  assert.ok(!text.includes('Ход прерван.'), 'отказ выдан за пользовательское прерывание');
+});
+
+test('CLI: result → exited — один успешный итог, без ошибки процесса', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+  h.hub.emit(resultFrame());
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+
+  const text = h.out();
+  assert.equal(text.split('Итог: success').length - 1, 1, 'успешный итог напечатан не один раз');
+  assert.ok(!text.includes('Процесс хода завершился'), 'догнавший exited напечатал ошибку процесса');
+  assert.ok(!text.includes('Ход прерван'), 'догнавший exited напечатал прерывание');
+});
+
+test('CLI: result во время ожидания Interrupt — успех побеждает, позднего «принял» нет', async () => {
+  const h = makeHarness({ interruptAckTimeoutMs: 1_000 });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+
+  const ack = deferred();
+  h.hub.interruptGates.push(ack.promise);
+  const interrupting = h.controller.interrupt();
+  await tick();
+
+  h.hub.emit(resultFrame());
+  ack.resolve();
+  assert.equal(await interrupting, true);
+  await tick();
+
+  const text = h.out();
+  assert.equal(text.split('Итог: success').length - 1, 1, 'успешный итог потерян или удвоен');
+  assert.ok(!text.includes('Сервер принял Interrupt'), 'запоздалое «принял» после итога');
+  assert.ok(!text.includes('Ход прерван.'), 'успешный итог заменён прерыванием');
+});
+
+test('CLI: поздний ответ прежнего seq после нового хода новый ход не помечает', async () => {
+  const h = makeHarness({ interruptAckTimeoutMs: 1_000 });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  await h.controller.send('ход 1');
+  assert.equal(h.controller.turnSeq(), 1);
+
+  const ack = deferred();
+  h.hub.interruptGates.push(ack.promise);
+  const interrupting = h.controller.interrupt();
+  await tick();
+
+  // Ход 1 закончился, другой клиент начал ход 2 — ответ на прежний Interrupt приходит позже.
+  h.hub.emit(status('s1', 'active'));
+  await h.controller.send('ход 2');
+  assert.equal(h.controller.turnSeq(), 2, 'новый ход не получил свой номер');
+  ack.resolve();
+  assert.equal(await interrupting, true);
+  await tick();
+
+  assert.equal(h.turns.wasInterrupted('s1'), false, 'ответ прежнего seq пометил новый ход прерванным');
+  assert.ok(!h.out().includes('Сервер принял Interrupt'), 'запоздалое «принял» после начала нового хода');
+
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  assert.ok(h.out().includes('итога нет'), 'новый ход закрыт не своим исходом');
+  assert.ok(!h.out().includes('Ход прерван.'), 'новый ход помечен прерыванием прежнего');
+});
+
+test('CLI: таймаут ответа на Interrupt — неопределённый исход, а не прерывание', async () => {
+  const h = makeHarness({ interruptAckTimeoutMs: 25 });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+
+  // Ответ не придёт вовсе: вызов висит до потолка ожидания.
+  h.hub.interruptGates.push(new Promise<void>(() => {}));
+  const interrupting = h.controller.interrupt();
+  await tick();
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  await tick();
+  assert.ok(!h.out().includes('ответ на Interrupt не получен'), 'исход выдан до истечения потолка');
+
+  await delay(60);
+  assert.equal(await interrupting, false, 'неизвестный ответ выдан за подтверждение');
+  await tick();
+
+  const text = h.out();
+  assert.ok(
+    text.includes('Процесс хода завершился; ответ на Interrupt не получен.'),
+    'таймаут не дал неопределённого исхода',
+  );
+  assert.ok(!text.includes('Ход прерван.'), 'неизвестный ответ выдан за пользовательское прерывание');
+  assert.ok(!text.includes('итога нет'), 'неизвестный ответ выдан за самостоятельное падение');
+});
+
+test('CLI: обрыв ответа на Interrupt — тоже неопределённый исход', async () => {
+  const h = makeHarness({ interruptAckTimeoutMs: 1_000 });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+  h.hub.interruptError = new Error('fetch failed');
+
+  const interrupting = h.controller.interrupt();
+  assert.equal(await interrupting, false, 'обрыв ответа выдан за подтверждение');
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+
+  const text = h.out();
+  assert.ok(
+    text.includes('Процесс хода завершился; ответ на Interrupt не получен.'),
+    'обрыв ответа не дал неопределённого исхода',
+  );
+  assert.ok(!text.includes('Ход прерван.'), 'обрыв ответа выдан за прерывание');
+  assert.ok(!text.includes('итога нет'), 'обрыв ответа выдан за самостоятельное падение');
 });
 
 test('S3b: веб-интерактивные типы и error.action печатают путь в веб-морду', async () => {

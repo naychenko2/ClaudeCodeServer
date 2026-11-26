@@ -966,9 +966,23 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         entry.TurnWaiterBaseline = entry.Accumulator?.GetAll().Count ?? 0;
 
         await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Working);
-        entry.Accumulator?.OnUserMessage(text, [], viaAgent: agentDepth >= 1, senderPersonaId: senderPersonaId,
+        // Дефект приёмки 10e7114b: на этом канале (chats_send / POST /api/sessions/{id}/messages)
+        // реплика писалась в историю, но её live-копии не было вовсе — открытый чат получал
+        // только ответ хода («Стрим: …» + «✓ Итог»), а саму реплику человек видел лишь по
+        // /history. Порядок здесь тот же, что на хаб-пути (SendDirectAsync): запись → её
+        // live-баллон, и одна метка на оба канала (дефект 2b9a5252): по ней клиент опознаёт
+        // живую реплику снимком истории и не печатает её дважды. Имя чата-отправителя — то же
+        // поле, что у записи (S-SRV-5): без персоны отправителя подпись «Из «<имя>»» несёт оно.
+        // Системные директивы в ленту не пишутся — та же отсечка, что в SendDirectAsync.
+        var authorId = SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId);
+        var userTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        entry.Accumulator?.OnAcceptedUserMessage(text, [], userTs, viaAgent: agentDepth >= 1, senderPersonaId: senderPersonaId,
             systemDirective: systemDirective, senderOrigin: senderOrigin, senderChatName: senderChatName,
-            senderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
+            senderUserId: authorId);
+        if (!systemDirective)
+            await _store.BroadcastAsync(sessionId, new UserMessageMessage(text, null, senderPersonaId,
+                Auto: false, senderOrigin, SenderChatName: senderChatName, Timestamp: userTs,
+                SenderUserId: authorId));
         entry.TurnInWorktree = false; // сообщение = новый ход в основном дереве (зеркало Extract)
         entry.CurrentTurnSnapshot = null; // ход агента — по «Стоп» в композер не возвращается
         entry.TeamTurnFromHuman = false; // ход поднят агентом (chats_send), не человеком (M7)

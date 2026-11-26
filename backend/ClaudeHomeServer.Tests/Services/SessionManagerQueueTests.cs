@@ -926,6 +926,34 @@ public class SessionManagerQueueTests : SessionManagerTestBase
     }
 
     [Fact]
+    public async Task SendMessageAndWait_ПрямойРестХод_РепликаРассылаетсяВЛентуСПодписьюОтправителя()
+    {
+        // Дефект приёмки 10e7114b: доклад по POST /api/sessions/{id}/messages доходил до
+        // открытого чата только как ответ хода («Стрим: …» + «✓ Итог: success»). На этом пути
+        // (SendMessageAndWaitAsync, прямая ветка) реплика писалась в историю, но её live-копии
+        // не было вовсе: в живой ленте её не видел никто, а по /history она есть и подписана.
+        var session = await MkFreeSessionWithStubAsync("rest-live-balcony");
+        var entry = (SessionEntry)GetEntry(session.Id);
+        entry.Accumulator = new TurnAccumulator(new List<StoredMessage>());
+        ClearSent();
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, "доклад по имени чата", TimeSpan.Zero,
+            senderChatName: "Чат: починить билд");
+
+        result.Should().BeOfType<SendAndWaitResult.Running>("таймаут нулевой — ход не ждём");
+        var live = Sent<UserMessageMessage>().Should().ContainSingle(
+            "live-баллон реплики обязан уйти в session-группу получателя").Subject;
+        live.Text.Should().Be("доклад по имени чата");
+        live.SenderChatName.Should().Be("Чат: починить билд",
+            "живая лента подписывает отправителя тем же именем, что и запись истории (S-SRV-5)");
+        var stored = GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Should().ContainSingle().Subject;
+        stored.SenderChatName.Should().Be("Чат: починить билд",
+            "запись истории несёт ту же подпись, что живой баллон");
+        stored.Timestamp.Should().Be(live.Timestamp!.Value,
+            "запись и live-баллон несут одно число — иначе снимок не опознаёт живую реплику и печатает её дважды");
+    }
+
+    [Fact]
     public async Task CancelPending_СнимаетПользовательскоеСообщение()
     {
         var session = await MkBusySessionAsync("uqcancel");

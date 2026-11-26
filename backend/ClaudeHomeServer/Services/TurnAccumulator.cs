@@ -75,14 +75,17 @@ internal class TurnAccumulator
 
     // senderUserId (S2a-6a) — человек-автор сообщения: пишется в StoredUserMessage как есть,
     // что донёс вызывающий (по образцу senderPersonaId); без него — null, поле в JSON не встаёт.
+    // senderChatName — имя чата-отправителя (подпись карточки, когда персоны нет): запись
+    // хранит его, как живая лента и карточка очереди — иначе после перезагрузки тот же пост
+    // терял подпись.
     public void OnUserMessage(string text, IReadOnlyList<string> attachedPaths, bool viaAgent = false,
         string? senderPersonaId = null, bool systemDirective = false, bool auto = false,
-        string? senderOrigin = null, string? staffNote = null, string? senderUserId = null)
+        string? senderOrigin = null, string? senderChatName = null, string? staffNote = null, string? senderUserId = null)
     {
         lock (_lock)
             _currentTurn.Add(new StoredUserMessage(text, attachedPaths.Count > 0 ? [.. attachedPaths] : null,
                 viaAgent ? true : null, senderPersonaId, systemDirective ? true : null, auto ? true : null,
-                senderOrigin, staffNote: staffNote, timestamp: NowMs(), senderUserId: senderUserId));
+                senderOrigin, senderChatName: senderChatName, staffNote: staffNote, timestamp: NowMs(), senderUserId: senderUserId));
     }
 
     // Снимок промпта хода записан — привязываем его к сообщению, которым ход начался

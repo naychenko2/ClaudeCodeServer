@@ -629,6 +629,9 @@ function fakeLiveSession(initialBusy: boolean, interruptGate?: Promise<void>): {
       return true;
     },
     isBusy: () => busy,
+    // Номер хода стаб держит по занятости: тесты терминала читают isBusy/interrupt,
+    // turnSeq добавлен в шов ради цепочки Ctrl+C и здесь не проверяется.
+    turnSeq: () => (busy ? 1 : 0),
     hasPendingPermission: () => pending,
     async answerPermission(line: string) { calls.push(`perm:${line}`); return true; },
     async denyPendingOnEof() { calls.push('deny-eof'); },

@@ -1001,6 +1001,30 @@ test('S3b t6: Enter во время потока — эхо команды ух�
   terminal.close();
 });
 
+test('S3b t7: после эха во время потока следующий вывод не отделяется пустой строкой', async () => {
+  const { terminal, input, out, renderer } = rawTerminal(createCommandRegistry());
+  const pending = terminal.line('› ');
+  renderer.stream('Стрим: первая часть ответа.');
+  await settle();
+  input.write('/stop');
+  await settle();
+  input.write('\r');
+  assert.deepEqual(await pending, { value: '/stop', cancelled: false });
+
+  // Следующая внешняя строка — как «Отправляю Interrupt…» после /stop. Строка потока
+  // уже закрыта эхом, поэтому renderer не должен добавлять ещё один перевод.
+  renderer.print('Отправляю Interrupt…');
+  await settle();
+
+  const text = out();
+  assert.ok(
+    text.includes('Стрим: первая часть ответа.\n› /stop\nОтправляю Interrupt…\n'),
+    `между эхом и следующим выводом лишняя пустая строка: ${JSON.stringify(text)}`,
+  );
+
+  terminal.close();
+});
+
 test('S3b t5: сбой точки входа снимает raw-режим', () => {
   const modes: boolean[] = [];
   const input = {

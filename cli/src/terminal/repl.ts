@@ -433,7 +433,10 @@ export class ReplTerminal {
     this.erase();
     // Пока идёт поток ответа, его строка ещё открыта: эхо, написанное сразу, приклеилось бы
     // к ответу («…текст› /stop»). Сначала закрываем строку потока — эхо встаёт отдельной.
-    if (this.streaming) this.out.write('\n');
+    // Закрывает renderer: ручной '\n' оставлял строку потока открытой, и следующий вывод
+    // добавлял ещё один перевод — лишняя пустая строка после эха. Поток при этом остаётся
+    // открытым: если ответ продолжится, его куски лягут без нового перевода.
+    if (this.streaming) this.renderer.breakStreamLine();
     this.out.write(`${this.prompt}${typed}\n`);
     this.resetEditing();
     const waiter = this.waiters.shift();
@@ -465,6 +468,9 @@ export class ReplTerminal {
     const back = this.buffer.length - this.cursor;
     if (back > 0) this.out.write(`\x1b[${back}D`);
     this.rendered = lines.length;
+    // Зона снова на экране: renderer опять управляет ею вокруг внешних строк (до этого
+    // момента он считал её скрытой — например, после эха команды, набранной во время потока).
+    this.renderer.inputZoneDrawn();
   }
 
   private erase(): void {

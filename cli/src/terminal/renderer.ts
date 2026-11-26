@@ -50,6 +50,9 @@ export class TerminalRenderer {
   private statusLine: string | null = null;
   // Поток ответа: text_delta пишется без перевода строки до result/ошибки/выхода.
   private streamOpen = false;
+  // Строка открытого потока уже переведена (эхо команды, набранной во время ответа):
+  // следующий вывод и закрытие потока не добавляют второй перевод — иначе пустая строка.
+  private streamLineBroken = false;
   /** Зона ввода raw-REPL: на время внешней строки она уступает место и возвращается после. */
   inputZone: InputZone | null = null;
   private zoneHidden = false;
@@ -96,14 +99,38 @@ export class TerminalRenderer {
       this.streamOpen = true;
     }
     this.out.write(clean);
+    // Текст снова занимает строку: закрытие потока обязано её перевести.
+    this.streamLineBroken = false;
   }
 
   /** Закрыть строку потока, если она открыта: ответ закончился. */
   endStream(): void {
     if (!this.streamOpen) return;
-    this.out.write('\n');
+    if (!this.streamLineBroken) this.out.write('\n');
     this.streamOpen = false;
+    this.streamLineBroken = false;
     this.showZone();
+  }
+
+  /**
+   * Перевести строку открытого потока, оставив поток открытым: эхо команды, набранной
+   * во время ответа (её печатает владелец зоны ввода). Ручной '\n' в обход renderer
+   * оставлял строку потока незакрытой, и ближайший `print`/`endStream` добавлял второй
+   * перевод — пустую строку между эхом и следующим выводом.
+   */
+  breakStreamLine(): void {
+    if (!this.streamOpen || this.streamLineBroken) return;
+    this.out.write('\n');
+    this.streamLineBroken = true;
+  }
+
+  /**
+   * Владелец зоны снова её нарисовал (raw-REPL `draw`): зона на экране, курсор в её
+   * строке. Renderer опять управляет скрытием и возвратом зоны вокруг внешних строк.
+   */
+  inputZoneDrawn(): void {
+    this.zoneHidden = false;
+    this.streamLineBroken = false;
   }
 
   get streaming(): boolean {
@@ -112,7 +139,8 @@ export class TerminalRenderer {
 
   private closeStreamLine(): void {
     if (!this.streamOpen) return;
-    this.out.write('\n');
+    if (!this.streamLineBroken) this.out.write('\n');
+    this.streamLineBroken = true;
     this.streamOpen = false;
   }
 

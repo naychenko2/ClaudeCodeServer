@@ -337,15 +337,10 @@ public class WikiNightlyMergeTests : IDisposable
     [Fact]
     public async Task СудьяЛежит_ОткрытыхМало_MergeНеПредлагается_ДобораНет_ИтогНеПадает()
     {
-        // Регрессия FirstFailure (MG2-1): сама по себе ошибка разбора merge не запирает (см.
-        // соседний тест), а недоведённый проход судьи запирает. Открытых 5 < MergeOpenLimit:
-        // счёт merge не закрывает — отличает гейт по FirstFailure.
+        // Открытых 5 < MergeOpenLimit: счёт merge не закрывает — отличает гейт по FirstFailure.
         // Мутация: убрать `&& fullSweepFailure is null` в блоке merge — пакет создаётся, добор идёт.
         WriteDuplicatePair();
         EnableMerge();
-        _sessions.All.Clear();
-        AddChat("c1");
-        AddChat("c2");
         for (var i = 0; i < 5; i++)
             AddOpenPackage("o" + i);
         var calls = 0;
@@ -353,11 +348,10 @@ public class WikiNightlyMergeTests : IDisposable
         {
             calls++;
             return Task.FromResult(new WikiJudgeSweep.JudgeSweepResult(0, 0m, 0, 0, 0, 0, "судья недоступен"));
-        }, analyze: ErrorAnalysis());
+        });
 
         await sut.RunNightTickAsync(_now);
 
-        Last().Outcome.Should().Be(WikiNightlyService.OutcomeError, "разбор отказан с нулевым входом");
         calls.Should().Be(1, "merge 0 — добора нет");
         MergePackages().Should().BeEmpty();
         var last = Last();

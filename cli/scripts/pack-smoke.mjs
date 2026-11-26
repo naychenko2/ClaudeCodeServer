@@ -95,20 +95,55 @@ function modePack(jsonPath) {
   console.log(`smoke pack=ok files=${files.length} tarball=${info.filename ?? ''}`);
 }
 
-/** npm на Windows — npm.cmd; на Unix — npm из PATH. */
-function npmCommand() {
-  return isWindows ? 'npm.cmd' : 'npm';
+/**
+ * Путь к npm-cli.js установленного npm.
+ *
+ * На Windows `npm.cmd` исполняется только через ComSpec, а тот разбирает строку и
+ * ломает аргументы с cmd-метасимволами: `&`, `|`, `<`, `>` рвут команду, `%` раскрывается
+ * как переменная, а `^` теряется внутри кавычек, которые Node добавляет к путям с
+ * пробелами. Поэтому npm на Windows запускается node-процессом напрямую.
+ *
+ * Путь не хардкодим: сначала `npm_execpath`, который npm сам ставит запущенному скрипту,
+ * затем штатные места установки рядом с текущим node — `<node>/node_modules/npm/bin`
+ * (официальный установщик Windows) и `<node>/lib/node_modules/npm/bin` (Unix/архив).
+ */
+export function resolveNpmCli(env = process.env, execPath = process.execPath) {
+  const candidates = [];
+  if (typeof env.npm_execpath === 'string' && /npm-cli\.js$/i.test(env.npm_execpath)) {
+    candidates.push(env.npm_execpath);
+  }
+  const nodeDir = path.dirname(execPath);
+  candidates.push(path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+  candidates.push(path.join(nodeDir, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+  return candidates.find((candidate) => existsSync(candidate));
+}
+
+/**
+ * Спецификация запуска npm. Windows — `node <npm-cli.js> …`: cmd и его метасимволы
+ * не участвуют, аргументы доходят до npm как есть. Unix — npm из PATH.
+ *
+ * Экспорт — ради теста: ветку Windows на Linux исполнить нечем, проверяется форма команды.
+ */
+export function npmSpawnSpec(args, env = process.env, platform = process.platform, execPath = process.execPath) {
+  if (platform !== 'win32') return { command: 'npm', args: [...args] };
+  const cli = resolveNpmCli(env, execPath);
+  if (cli === undefined) {
+    throw new Error(
+      `не найден npm-cli.js (npm_execpath=${env.npm_execpath ?? 'не задан'}, ` +
+        `искали рядом с ${path.dirname(execPath)})`,
+    );
+  }
+  return { command: execPath, args: [cli, ...args] };
 }
 
 function runNpm(args, env, cwd) {
-  // На Windows — через ComSpec с аргументами по отдельности: первый токен (npm.cmd) идёт
-  // БЕЗ кавычек, поэтому правило `/s /c` «снять первую и последнюю кавычки» не срабатывает,
-  // а Node кавычит пути с пробелами сам. shell:true, наоборот, отдаёт команду одной строкой
-  // в одних кавычках — cmd их снимает, и путь temp-каталога разъезжается по пробелам.
-  // На Unix — как было.
-  const run = isWindows
-    ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', npmCommand(), ...args], { encoding: 'utf8', env, cwd })
-    : spawnSync(npmCommand(), args, { encoding: 'utf8', env, cwd });
+  let spec;
+  try {
+    spec = npmSpawnSpec(args, env);
+  } catch (err) {
+    fail(err.message);
+  }
+  const run = spawnSync(spec.command, spec.args, { encoding: 'utf8', env, cwd });
   if (run.error) fail(`npm ${args.join(' ')}: ${run.error.message}`);
   return run;
 }

@@ -20,4 +20,16 @@ public static class SessionLiveness
     public static bool IsLive(this Session s) =>
         s.Status is SessionStatus.Working or SessionStatus.Waiting
         || (s.Status is SessionStatus.Starting && s.MessageCount > 0);
+
+    /// <summary>
+    /// Есть ли в записи чата персистентные признаки содержания: хоть одно сообщение
+    /// человека, директива процесса, карточка ленты или отметка «чат занят». Пустой
+    /// новорождённый чат (их нет) — не «оборванный ход»: процесса никогда не было.
+    /// Тот же ряд признаков, что «пусто» в <c>ChatVisibility</c>; там дополнительно
+    /// живая лента <c>Accumulator</c> — при загрузке реестра сессий её ещё нет, поэтому
+    /// здесь только то, что лежит на диске в самом <c>Session</c>.
+    /// </summary>
+    public static bool HasContentEvidence(this Session s) =>
+        s.MessageClaimed == true || s.MessageCount > 0
+        || s.LastMessage is not null || s.LastUserMessageAt is not null;
 }

@@ -218,23 +218,30 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
         if (list is null) return new SessionLoadResult([], []);
         List<string> abortedMidTurn = [];
         List<string> restartResumeCandidates = [];
-        // Залипший Working (замечание Веры, ADR-033): живой статус (Working/Starting/Waiting)
-        // переводим в Orphaned только в памяти; на диск это попадёт лишь при следующем
+        // Залипший Working (замечание Веры, ADR-033): живой статус (Working/Waiting и Starting
+        // с признаками содержания) переводим в Orphaned только в памяти; на диск это попадёт лишь при следующем
         // SaveSessions. Если активности по чату нет, файл держит Working, и при следующем
         // старте с включённым флагом этот давно оборванный ход снова станет кандидатом — ломает
         // правило «только ходы последнего рестарта». Помечаем, чтобы сохранить один раз.
         var anyLiveOrphaned = false;
         foreach (var session in list)
         {
-            // Процесс умер при рестарте — "живые" статусы переводим в orphaned
+            // Процесс умер при рестарте — "живые" статусы переводим в orphaned.
+            // Одно исключение: пустой новорождённый чат (Starting без признаков содержания,
+            // SessionLiveness.HasContentEvidence) — хода никогда не было, обрывать нечего.
+            // Он остаётся Starting: то же состояние, что было до рестарта, и та же граница,
+            // что «не активность» в SessionLiveness и «пусто» в ChatVisibility. В orphaned
+            // уходит только Starting с признаками содержания — там попытка хода действительно
+            // оборвалась (иначе «никогда не использованный» чат не отличить от оборванного).
             var originalStatus = session.Status;
             var wasLive = originalStatus is SessionStatus.Working or SessionStatus.Waiting;
-            if (originalStatus is SessionStatus.Working or SessionStatus.Starting or SessionStatus.Waiting)
+            var emptyNewborn = originalStatus == SessionStatus.Starting && !session.HasContentEvidence();
+            if (!emptyNewborn && originalStatus is SessionStatus.Working or SessionStatus.Starting or SessionStatus.Waiting)
                 anyLiveOrphaned = true;
             session.Status = originalStatus switch
             {
-                SessionStatus.Working or SessionStatus.Starting or SessionStatus.Waiting
-                    => SessionStatus.Orphaned,
+                SessionStatus.Working or SessionStatus.Waiting => SessionStatus.Orphaned,
+                SessionStatus.Starting when !emptyNewborn => SessionStatus.Orphaned,
                 SessionStatus.Active => SessionStatus.Finished,
                 _ => originalStatus,
             };

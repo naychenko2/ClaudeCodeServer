@@ -128,7 +128,6 @@ public class SessionStatusTests : IDisposable
 
     [Theory]
     [InlineData(SessionStatus.Working)]
-    [InlineData(SessionStatus.Starting)]
     [InlineData(SessionStatus.Waiting)]
     public void LoadSessions_ActiveProcessStatuses_BecomeOrphaned(SessionStatus status)
     {
@@ -190,6 +189,92 @@ public class SessionStatusTests : IDisposable
             because: "уже помеченная прерванной сессия не меняет статус при следующем рестарте");
     }
 
+    // --- Пустой новорождённый чат vs оборванный ход (дефект приёмки fb1bbc7e, п.7) ---
+
+    [Fact]
+    public void LoadSessions_StartingПустогоЧата_НеСтановитсяOrphaned()
+    {
+        // Чат создан, в него ничего не отправляли: хода не было — обрывать нечего.
+        var session = MakeSession(SessionStatus.Starting);
+        WriteSessions([session]);
+
+        var sut = CreateSessionManager();
+
+        var loaded = sut.GetById(session.Id);
+        loaded.Should().NotBeNull();
+        loaded!.Status.Should().Be(SessionStatus.Starting,
+            because: "пустой чат — не оборванный ход: он остаётся тем же покоем, что был до рестарта");
+        loaded.IsLive().Should().BeFalse("пустой новорождённый чат — не активность (SessionLiveness)");
+    }
+
+    public static IEnumerable<object[]> ContentEvidenceMarks() =>
+        new object[][]
+        {
+            new object[] { new Action<Session>(s => s.MessageCount = 1) },
+            new object[] { new Action<Session>(s => s.LastMessage = "привет") },
+            new object[] { new Action<Session>(s => s.MessageClaimed = true) },
+            new object[] { new Action<Session>(s => s.LastUserMessageAt = DateTime.UtcNow) },
+        };
+
+    [Theory]
+    [MemberData(nameof(ContentEvidenceMarks))]
+    public void LoadSessions_StartingСПризнакомСодержания_СтановитсяOrphaned(Action<Session> markContent)
+    {
+        // Любой признак содержания (тот же ряд, что «пусто» в ChatVisibility) — попытка хода
+        // была: после рестарта такой чат честно orphaned, иначе его не отличить от пустого.
+        var session = MakeSession(SessionStatus.Starting);
+        markContent(session);
+        WriteSessions([session]);
+
+        var sut = CreateSessionManager();
+
+        sut.GetById(session.Id)!.Status.Should().Be(SessionStatus.Orphaned);
+    }
+
+    [Fact]
+    public void LoadSessions_ПустойЧатРядомСОборванным_РазличаютсяИНаДиске()
+    {
+        // Рядом с реальным оборванным ходом: конверсия в Orphaned сохраняется на диск одним
+        // SaveSessions (anyLiveOrphaned). Пустой чат не должен уехать в Orphaned вместе с ним.
+        var empty = MakeSession(SessionStatus.Starting);
+        var interrupted = MakeSession(SessionStatus.Working);
+        WriteSessions([empty, interrupted]);
+
+        var first = CreateSessionManager();
+        first.GetById(interrupted.Id)!.Status.Should().Be(SessionStatus.Orphaned,
+            "обязательный критерий: оборванный ход остаётся orphaned");
+        first.GetById(empty.Id)!.Status.Should().Be(SessionStatus.Starting);
+        var firstCandidates = first.TakeRestartResumeCandidates();
+        firstCandidates.Should().Contain(interrupted.Id, "исходный Working — ход оборван, кандидат");
+        firstCandidates.Should().NotContain(empty.Id, "хода не было — возобновлять нечего");
+
+        // Файл перезаписан (Status стал строкой вместо числа) — и пустой чат на нём не orphaned.
+        var statuses = JsonDocument.Parse(File.ReadAllText(_sessionsJsonPath)).RootElement.EnumerateArray()
+            .ToDictionary(e => e.GetProperty("Id").GetString()!, e => e.GetProperty("Status").ToString());
+        statuses[interrupted.Id].Should().Be("Orphaned", "орванный ход сохранён на диск");
+        statuses[empty.Id].Should().Be("Starting",
+            "на диске пустой чат — Starting, а не вводящий в заблуждение Orphaned");
+
+        // Второй рестарт поверх записанного файла: состояние стабильно, орфаненга нет.
+        // Кандидатов нет: на диске уже Orphaned, а правило — «только ходы последнего рестарта».
+        var second = CreateSessionManager();
+        second.GetById(empty.Id)!.Status.Should().Be(SessionStatus.Starting);
+        second.GetById(interrupted.Id)!.Status.Should().Be(SessionStatus.Orphaned);
+        second.TakeRestartResumeCandidates().Should().BeEmpty(
+            "на диске Orphaned, не Working — давно оборванный ход не возобновляется");
+    }
+
+    [Fact]
+    public void TakeRestartResumeCandidates_StartingПустогоЧата_НеКандидат()
+    {
+        var empty = MakeSession(SessionStatus.Starting);
+        WriteSessions([empty]);
+
+        var sut = CreateSessionManager();
+
+        sut.TakeRestartResumeCandidates().Should().BeEmpty("хода не было — возобновлять нечего");
+    }
+
     // --- Все статусы сразу ---
 
     [Fact]
@@ -197,18 +282,22 @@ public class SessionStatusTests : IDisposable
     {
         var working = MakeSession(SessionStatus.Working);
         var starting = MakeSession(SessionStatus.Starting);
+        var startingUsed = MakeSession(SessionStatus.Starting);
+        startingUsed.MessageCount = 1; // в чат отправляли сообщение — попытка хода была
         var waiting = MakeSession(SessionStatus.Waiting);
         var active = MakeSession(SessionStatus.Active);
         var finished = MakeSession(SessionStatus.Finished);
         var error = MakeSession(SessionStatus.Error);
         var orphaned = MakeSession(SessionStatus.Orphaned);
 
-        WriteSessions([working, starting, waiting, active, finished, error, orphaned]);
+        WriteSessions([working, starting, startingUsed, waiting, active, finished, error, orphaned]);
 
         var sut = CreateSessionManager();
 
         sut.GetById(working.Id)!.Status.Should().Be(SessionStatus.Orphaned);
-        sut.GetById(starting.Id)!.Status.Should().Be(SessionStatus.Orphaned);
+        sut.GetById(starting.Id)!.Status.Should().Be(SessionStatus.Starting,
+            because: "пустой новорождённый чат — не оборванный ход");
+        sut.GetById(startingUsed.Id)!.Status.Should().Be(SessionStatus.Orphaned);
         sut.GetById(waiting.Id)!.Status.Should().Be(SessionStatus.Orphaned);
         sut.GetById(active.Id)!.Status.Should().Be(SessionStatus.Finished);
         sut.GetById(finished.Id)!.Status.Should().Be(SessionStatus.Finished);

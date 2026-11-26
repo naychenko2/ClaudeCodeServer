@@ -252,7 +252,8 @@ function historyDedupKeys(history: readonly StoredMessage[]): SnapshotKeys {
         // Реплика без отметки времени не даёт идентификатора доставки: текстовый ключ
         // глушил бы настоящую повторную реплику. Ключ — у любой реплики с отметкой:
         // с 4ffef4a1f сервер метку обычной реплики ставит в точке приёма, одним числом
-        // с live-баллоном (дефект 2b9a5252).
+        // с live-баллоном (дефект 2b9a5252). Метка здесь — только идентичность доставки
+        // для дедупа; признак служебного сообщения — auto/senderChatName (см. isServiceMessage).
         if (item.timestamp !== null) users.add(`user:${item.timestamp}:${textOf(item.text)}`);
         break;
       }
@@ -275,11 +276,30 @@ function historyDedupKeys(history: readonly StoredMessage[]): SnapshotKeys {
  * ставит её в точке приёма и отдаёт одним числом в live-баллон и в запись истории
  * (4ffef4a1f, дефект 2b9a5252) — поэтому ключ из живого кадра и из снимка совпадают.
  * Кадр без метки (сервер до этой правки) идентификатора не даёт — он не дедуплицируется
- * вовсе.
+ * вовсе. Наличие метки — не признак служебного сообщения, а только идентичность доставки
+ * для дедупа: признак служебного — auto/senderChatName (см. isServiceMessage).
  */
 function userMessageKey(message: UserMessageLiveMessage): string | null {
   if (message.timestamp === null) return null;
   return `user:${message.timestamp}:${message.text}`;
+}
+
+/**
+ * Служебное сообщение, а не реплика человека: доклад задачи или решение команды.
+ * Признак — `auto` либо имя чата-отправителя (`senderChatName`), как в веб-морде
+ * (chatReducer.ts:567). Отметка времени (`timestamp`) признаком служебного НЕ является:
+ * с 4ffef4a1f её несёт и обычная реплика человека, и метка нужна только для дедупа
+ * доставки — иначе реплика человека уезжала бы в ветку докладов.
+ */
+function isServiceMessage(message: UserMessageLiveMessage): boolean {
+  return message.auto || (message.senderChatName !== null && message.senderChatName !== '');
+}
+
+/** Подпись живого user_message: служебный доклад не выдаётся за реплику человека. */
+function userMessageLabel(message: UserMessageLiveMessage): string {
+  if (!isServiceMessage(message)) return 'Вы: ';
+  const from = message.senderChatName;
+  return from !== null && from !== '' ? `Из «${from}»: ` : 'Авто: ';
 }
 
 /** Текст отказа хаба без обёртки SignalR: код отказа остаётся в строке. */
@@ -864,7 +884,8 @@ export class ChatSessionController implements LiveSession {
    * числом, что её запись истории, поэтому живой кадр опознаётся снимком. Без метки
    * (сервер до этой правки) совпадение текста повтором не считается. Сверка со снимком
    * истории — та же идентичность: replay уже сохранённого сообщения после reconnect
-   * не печатается второй раз.
+   * не печатается второй раз. Служебность здесь не участвует: метка — не признак
+   * доклада (он — auto/senderChatName, см. isServiceMessage).
    */
   private markUserMessage(message: UserMessageLiveMessage): boolean {
     const key = userMessageKey(message);
@@ -978,10 +999,11 @@ export class ChatSessionController implements LiveSession {
         break;
       case 'user_message':
         // Повтор доставки (доклад, replay после reconnect) отсекается по идентичности;
-        // реплика без неё печатается всегда.
+        // реплика без неё печатается всегда. Служебное сообщение различается по
+        // auto/senderChatName, а не по наличию метки времени (см. isServiceMessage).
         if (this.markUserMessage(message)) {
           const wasQueued = this.dropPending(message.text);
-          this.renderer.print(message.auto ? `Авто: ${message.text}` : `Вы: ${message.text}`);
+          this.renderer.print(`${userMessageLabel(message)}${message.text}`);
           // Сообщение снялось из снимка очереди: остаток очереди — то, что ещё ждёт.
           if (wasQueued) this.renderPendingQueue();
         }

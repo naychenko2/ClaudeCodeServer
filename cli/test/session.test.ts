@@ -602,10 +602,14 @@ function resultFrame(): LiveMessage {
   };
 }
 
-function userMessage(text: string, timestamp: number | null = null): LiveMessage {
+function userMessage(
+  text: string,
+  timestamp: number | null = null,
+  extra: { auto?: boolean; senderChatName?: string | null } = {},
+): LiveMessage {
   return {
     type: 'user_message', sessionId: 's1', text, attachedPaths: null, senderPersonaId: null,
-    auto: false, senderOrigin: null, senderChatName: null, staffNote: null, timestamp,
+    auto: extra.auto ?? false, senderOrigin: null, senderChatName: extra.senderChatName ?? null, staffNote: null, timestamp,
     delegationTaskId: null, senderUserId: null,
   };
 }
@@ -748,6 +752,41 @@ test('R-UserTs: обычная реплика с меткой опознаётс
   h.controller.flushBuffered();
 
   assert.ok(!h.out().includes('Вы: привет'), 'живая реплика с идентичностью из снимка напечатана вторым разом');
+});
+
+test('R-SRV-1: обычная реплика с меткой видна как реплика, а не как доклад', async () => {
+  // Серверная правка 4ffef4a1f ставит метку доставки и обычной реплике человека.
+  // Признак служебного — auto/senderChatName, а не наличие метки: иначе реплика
+  // человека уезжала бы в ветку докладов и не показывалась как реплика.
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emit(userMessage('привет', 900));
+  const out = h.out();
+  assert.ok(out.includes('Вы: привет'), 'реплика человека с меткой не показана репликой');
+  assert.ok(!out.includes('Авто: привет'), 'реплика человека с меткой подписана как доклад');
+});
+
+test('R-SRV-1: служебный доклад с меткой отсекается по паре (метка, текст)', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emit(userMessage('доклад', 901, { auto: true, senderChatName: 'Задача: собрать' }));
+  h.hub.emit(userMessage('доклад', 901, { auto: true, senderChatName: 'Задача: собрать' }));
+  assert.equal(h.out().split('Из «Задача: собрать»: доклад').length - 1, 1, 'повтор доклада с той же меткой напечатан дважды');
+});
+
+test('R-SRV-1: доклад по имени чата-отправителя не выдан за реплику человека', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emit(userMessage('готово', null, { senderChatName: 'Задача: собрать' }));
+  const out = h.out();
+  assert.ok(out.includes('Из «Задача: собрать»: готово'), 'доклад не показан докладом');
+  assert.ok(!out.includes('Вы: готово'), 'доклад выдан за реплику человека');
 });
 
 test('R-Tail: live-доставка с маркером печатается без маркера и без «Авто:»', async () => {

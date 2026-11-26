@@ -866,6 +866,33 @@ test('S3b c4: печать внутри открытого потока возв
   assert.equal(log.filter((chunk) => chunk === '<show>').length, 1, 'зона возвращалась повторно');
 });
 
+test('renderer: статус при открытом потоке встаёт отдельной строкой', () => {
+  const log: string[] = [];
+  const zoneLog: string[] = [];
+  const out = {
+    isTTY: false,
+    write: (chunk: string) => { log.push(String(chunk)); return true; },
+  } as unknown as Writable;
+  const renderer = new TerminalRenderer(out, out);
+  renderer.inputZone = {
+    hide: () => { zoneLog.push('hide'); },
+    show: () => { zoneLog.push('show'); },
+  };
+
+  renderer.stream('Стрим: первая часть ответа.');
+  renderer.stream(' Вторая часть.');
+  renderer.status('Готов к вводу.');
+
+  // Статус не прилипает к строке ответа: перед ним перевод строки.
+  const expected = 'Стрим: первая часть ответа. Вторая часть.\nГотов к вводу.\n';
+  assert.equal(log.join(''), expected, 'статус склеился с последней строкой потокового ответа');
+  // Поток закрыт самим статусом: endStream после него уже no-op, лишней пустой строки нет.
+  renderer.endStream();
+  assert.equal(log.join(''), expected, 'endStream после статуса добавил лишнюю строку');
+  // Зона ввода вернулась: статус закрыл поток и показал её сам.
+  assert.deepEqual(zoneLog, ['hide', 'show'], 'зона ввода не вернулась после статуса в потоке');
+});
+
 test('S3b t4: внешняя печать при открытой зоне ввода не перемешивает её', async () => {
   const { terminal, input, out, renderer } = rawTerminal(createCommandRegistry());
   const pending = terminal.line('› ');

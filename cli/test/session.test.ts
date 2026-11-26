@@ -603,6 +603,27 @@ test('S4 c4: неизвестный исход SendMessage — одна попы
   assert.ok(h.out().includes('Исход отправки неизвестен'), 'человек не предупреждён об неизвестном исходе');
 });
 
+test('R-QA (b76df024): свой ответ на разрешение не называется ответом другого клиента', async () => {
+  // Живой стенд, единственный клиент на чате. Сервер рассылает interaction_resolved и
+  // отправителю ответа, и этот кадр приходит раньше, чем RespondPermission вернётся:
+  // пока ответ в пути, запрос ещё в очереди.
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emit({ type: 'permission_request', sessionId: 's1', requestId: 'req-own', toolName: 'Bash', toolInput: { command: 'ls' } });
+  const answering = h.controller.answerPermission('n');
+  // Ответ ещё в пути: разрешение снято тем же ответом, который уже ушёл на сервер.
+  h.hub.emit({ type: 'interaction_resolved', sessionId: 's1', kind: 'permission', id: 'req-own', answers: null, decision: 'deny', approved: false, feedback: null });
+  assert.equal(await answering, true);
+
+  const text = h.out();
+  assert.ok(text.includes('Разрешение отклонено.'), 'свой ответ не напечатан');
+  assert.ok(!text.includes('ответ дан в другом клиенте'), 'свой ответ назван ответом другого клиента');
+  assert.equal(h.controller.hasPendingPermission(), false, 'отвеченный запрос остался в очереди');
+  assert.equal(h.hub.count('perm:'), 1, 'свой ответ ушёл на сервер дважды');
+});
+
 test('S3b: pending_messages заменяет снимок, chat_deleted закрывает чат', async () => {
   const h = makeHarness();
   await h.controller.open(SESSION);

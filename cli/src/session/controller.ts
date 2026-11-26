@@ -280,6 +280,13 @@ export class ChatSessionController implements LiveSession {
   /** Снимок очереди сообщений: заменяется целиком на каждый pending_messages. */
   private pendingItems: PendingMessage[] = [];
   /**
+   * Запросы разрешения, на которые ответ ушёл от ЭТОГО клиента. Вердикт разрешения
+   * сервер рассылает во всю группу чата, включая того, кто ответил (TurnProcessHost.cs:662),
+   * и на живом стенде этот кадр приходит раньше, чем RespondPermission вернётся: без
+   * различения свой ответ читается как чужой (b76df024). Свой запрос очередь снимет сама.
+   */
+  private ownAnswers = new Set<string>();
+  /**
    * Поколение восстановления, подтвердившее снимок очереди (434b495c). Снимок переживает
    * сверку (сервер повторяет его в JoinSession), но только снимок текущего поколения
    * подтверждает его: очередь — состояние текущего процесса сервера, и что именно он
@@ -316,7 +323,17 @@ export class ChatSessionController implements LiveSession {
     this.events = options.events ?? {};
     this.permissions = options.permissions ?? new PermissionQueue(
       this.renderer,
-      (sessionId, requestId, behavior) => this.hub.respondPermission(sessionId, requestId, behavior),
+      async (sessionId, requestId, behavior) => {
+        // Ответ считается своим с момента отправки: разрешение снимется им же, и печатать
+        // его «ответом другого клиента» нельзя. Отказанная отправка своей не остаётся.
+        this.ownAnswers.add(requestId);
+        try {
+          await this.hub.respondPermission(sessionId, requestId, behavior);
+        } catch (err) {
+          this.ownAnswers.delete(requestId);
+          throw err;
+        }
+      },
     );
     this.unsubscribes = [
       this.hub.onMessage((message) => { this.handleLive(message); }),
@@ -768,6 +785,9 @@ export class ChatSessionController implements LiveSession {
         });
         break;
       case 'interaction_resolved':
+        // Свой ответ: тот же кадр приходит и отправителю. Очередь снимет запрос своим
+        // ответом — называть его «ответом другого клиента» нельзя (b76df024).
+        if (message.kind === 'permission' && this.ownAnswers.has(message.id)) break;
         this.permissions.resolve(message.kind, message.id);
         break;
       case 'user_message':

@@ -75,14 +75,19 @@ internal class TurnAccumulator
 
     // senderUserId (S2a-6a) — человек-автор сообщения: пишется в StoredUserMessage как есть,
     // что донёс вызывающий (по образцу senderPersonaId); без него — null, поле в JSON не встаёт.
+    // timestamp — метка доставки, рождённая в точке приёма сообщения (TurnIntake): тем же
+    // числом уходит и live-баллон, поэтому снимок истории опознаёт живую реплику как тот же
+    // факт, а не как второй (дефект 2b9a5252). null — вызов без live-пары (директива, ход
+    // агента): метка ставится здесь, по моменту записи.
     public void OnUserMessage(string text, IReadOnlyList<string> attachedPaths, bool viaAgent = false,
         string? senderPersonaId = null, bool systemDirective = false, bool auto = false,
-        string? senderOrigin = null, string? staffNote = null, string? senderUserId = null)
+        string? senderOrigin = null, string? staffNote = null, string? senderUserId = null,
+        long? timestamp = null)
     {
         lock (_lock)
             _currentTurn.Add(new StoredUserMessage(text, attachedPaths.Count > 0 ? [.. attachedPaths] : null,
                 viaAgent ? true : null, senderPersonaId, systemDirective ? true : null, auto ? true : null,
-                senderOrigin, staffNote: staffNote, timestamp: NowMs(), senderUserId: senderUserId));
+                senderOrigin, staffNote: staffNote, timestamp: timestamp ?? NowMs(), senderUserId: senderUserId));
     }
 
     // Снимок промпта хода записан — привязываем его к сообщению, которым ход начался

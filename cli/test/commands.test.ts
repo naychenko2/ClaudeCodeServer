@@ -5,18 +5,25 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { Writable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 
 import { ArgumentError, DEFAULT_SERVER_URL, normalizeServerUrl, parseArgs } from '../src/args.ts';
 import { ApiClient, type FetchImpl } from '../src/api/client.ts';
+import { ConfigStore } from '../src/config.ts';
 import { isStoredMessageArray } from '../src/protocol/storedMessages.ts';
+import { profilePaths } from '../src/paths.ts';
 import {
   type CommandContext, type CommandRegistry, completionInput, createCommandRegistry, ContextStore,
   filterByPrefix, formatCommandLines, helpLines, reportCommandError,
 } from '../src/terminal/commands.ts';
+import { printStartupBanner, STARTUP_HINT } from '../src/terminal/greeting.ts';
 import { lineIntent, releaseRawMode, ReplTerminal, startRepl } from '../src/terminal/repl.ts';
 import { sanitizeForTerminal, TerminalRenderer } from '../src/terminal/renderer.ts';
 import { ChatSessionController, type LiveSession } from '../src/session/controller.ts';
@@ -1431,5 +1438,137 @@ test('S3b c5: в пакете нет allow_always, AnswerQuestion и RespondPlan
   const text = files.map((file) => readFileSync(file, 'utf8')).join('\n');
   for (const needle of ['allow_always', 'AnswerQuestion', 'RespondPlan']) {
     assert.ok(!text.includes(needle), `в пакете появился ${needle}`);
+  }
+});
+
+// ─── Стартовая шапка (CLI-GREETING): заголовок в рамке, вход, подсказка ───
+
+const INDEX_TS = fileURLToPath(new URL('../src/index.ts', import.meta.url));
+const STARTUP_INFO = { version: '0.1.0', username: 'andrey', serverUrl: 'http://srv.test' };
+
+/**
+ * Псевдо-TTY writer: is-TTY объявлен явно — краска и опускание рамки решаются им и
+ * шириной из аргумента, без настоящего терминала в тесте.
+ */
+function fakeTty(): { renderer: TerminalRenderer; text: () => string } {
+  const stream = new PassThrough();
+  stream.setEncoding('utf8');
+  let text = '';
+  stream.on('data', (chunk: string) => { text += chunk; });
+  Object.defineProperty(stream, 'isTTY', { value: true });
+  const renderer = new TerminalRenderer(stream as unknown as Writable, stream as unknown as Writable);
+  return { renderer, text: () => text };
+}
+
+/** Переменные цвета на время теста и возврат: тесты не оставляют NO_COLOR/COLORTERM друг другу. */
+function withEnv<T>(vars: Record<string, string | undefined>, fn: () => T): T {
+  const saved = new Map(Object.keys(vars).map((key) => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(vars)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test('GREETING c1: шапка — заголовок в рамке, строка входа и подсказка до приглашения', () => {
+  const { renderer, text } = fakeTty();
+  withEnv({ NO_COLOR: '1' }, () => printStartupBanner(renderer, STARTUP_INFO, 60));
+  const [topLine = '', titleLine = '', bottomLine = '', blankLine = '', entryLine = '', hintLine = ''] = text().split('\n');
+  assert.equal(topLine, `╭${'─'.repeat(58)}╮`, 'рамка не по заданной ширине');
+  assert.ok(titleLine.includes('AI Home CLI · 0.1.0'), 'заголовок с версией не в рамке');
+  assert.equal(bottomLine, `╰${'─'.repeat(58)}╯`, 'низ рамки не на месте');
+  assert.equal(blankLine, '', 'после рамки нет пустой строки');
+  assert.ok(entryLine.startsWith('✓ Вход: andrey · http://srv.test'), 'строка входа не оставлена как была');
+  assert.ok(hintLine.includes(STARTUP_HINT), 'подсказка /help и /quit не одной строкой');
+});
+
+test('GREETING c2: ширина шапки — не шире 80 и не шире терминала; узкий терминар — без рамки', () => {
+  // Широкий терминал: шапка не растягивается дальше ширины макета.
+  const wide = fakeTty();
+  withEnv({ NO_COLOR: '1' }, () => printStartupBanner(wide.renderer, STARTUP_INFO, 120));
+  const [wideTop = ''] = wide.text().split('\n');
+  assert.equal(wideTop.length, 80, 'шапка шире 80 колонок');
+
+  // Ширина меньше рамки: простая строка заголовка, box-drawing не появляется.
+  const narrow = fakeTty();
+  withEnv({ NO_COLOR: '1' }, () => printStartupBanner(narrow.renderer, STARTUP_INFO, 30));
+  const narrowText = narrow.text();
+  assert.ok(narrowText.includes('AI Home CLI · 0.1.0'), 'заголовок пропал на узком терминале');
+  assert.ok(!narrowText.includes('╭') && !narrowText.includes('─'), 'рамка не опущена на узком терминале');
+
+  // Ширина неизвестна: потолок — ширина макета, не догадка шире.
+  const unknown = fakeTty();
+  withEnv({ NO_COLOR: '1' }, () => printStartupBanner(unknown.renderer, STARTUP_INFO, undefined));
+  const [unknownTop = ''] = unknown.text().split('\n');
+  assert.equal(unknownTop.length, 80, 'без columns шапка шире потолка');
+});
+
+test('GREETING c2: NO_COLOR и не-TTY — без ANSI-цвета; truecolor и 256 — ближайший к фирменному оранжевому', () => {
+  const truecolor = fakeTty();
+  withEnv({ NO_COLOR: undefined, COLORTERM: 'truecolor' }, () => printStartupBanner(truecolor.renderer, STARTUP_INFO, 60));
+  assert.ok(truecolor.text().includes('\x1b[38;2;217;119;87m'), 'truecolor-терминал не получил C.accent #D97757');
+
+  const x256 = fakeTty();
+  withEnv({ NO_COLOR: undefined, COLORTERM: undefined, TERM: 'xterm-256color' }, () => printStartupBanner(x256.renderer, STARTUP_INFO, 60));
+  assert.ok(x256.text().includes('\x1b[38;5;173m'), '256-цветному терминалу не дан ближайший оранжевый');
+
+  const noColor = fakeTty();
+  withEnv({ NO_COLOR: '1', COLORTERM: 'truecolor' }, () => printStartupBanner(noColor.renderer, STARTUP_INFO, 60));
+  assert.ok(!noColor.text().includes('\x1b['), 'NO_COLOR не снял краску');
+
+  // 16-цветному терминару фирменный оранжевый не доступен — та же шапка без окраски.
+  const plain16 = fakeTty();
+  withEnv({ NO_COLOR: undefined, COLORTERM: undefined, TERM: 'xterm' }, () => printStartupBanner(plain16.renderer, STARTUP_INFO, 60));
+  assert.ok(!plain16.text().includes('\x1b['), '16-цветный терминар получил ANSI-escape');
+});
+
+test('GREETING c1: реальный процесс под pipe — шапки нет, строка входа и отказ не-TTY остались', async () => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'aih-greeting-'));
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/auth/me') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ userId: 'u-1', username: 'andrey', role: 'admin' }));
+      return;
+    }
+    res.writeHead(404).end('{}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const store = new ConfigStore(profilePaths({ XDG_CONFIG_HOME: dir }));
+  store.saveConfig({ serverUrl: url, username: 'andrey' });
+  store.saveCredentials({ token: 'jwt-greet', expiresAt: '2030-01-01T00:00:00.000Z', serverUrl: url, username: 'andrey' });
+
+  try {
+    // Пайп без is-TTY и columns: шапка не строится вовсе, вывод остаётся машинно читаемым.
+    // COLORTERM стоит выставить: без него «без ANSI» доказывал бы и отсутствие цвета в среде.
+    const child = spawn(process.execPath, [INDEX_TS], {
+      env: { ...process.env, XDG_CONFIG_HOME: dir, COLORTERM: 'truecolor' },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.on('data', (chunk: string) => { stderr += chunk; });
+    const timer = setTimeout(() => { child.kill('SIGKILL'); }, 20_000);
+    child.stdin.end();
+    const status = await new Promise<number | null>((resolve) => {
+      child.on('close', (code) => { clearTimeout(timer); resolve(code); });
+    });
+    assert.equal(status, 1, stderr);
+    assert.ok(stdout.includes('Вход: andrey'), 'под пайп пропала строка входа');
+    assert.ok(!stdout.includes('AI Home CLI'), 'шапка печатается в pipe');
+    assert.ok(!stdout.includes(STARTUP_HINT), 'подсказка шапки печатается в pipe');
+    assert.ok(!stdout.includes('\x1b[') && !stderr.includes('\x1b['), 'в pipe появился ANSI-цвет');
+    assert.ok(stderr.includes('интерактивного терминала'), 'отказ не-TTY изменился');
+  } finally {
+    server.close();
   }
 });

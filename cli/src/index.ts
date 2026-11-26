@@ -10,6 +10,7 @@ import { SessionHubClient } from './hub/client.ts';
 import { ConfigPathError } from './paths.ts';
 import { ChatSessionController } from './session/controller.ts';
 import { createCommandRegistry, ContextStore, type CommandContext, reportCommandError } from './terminal/commands.ts';
+import { printStartupBanner } from './terminal/greeting.ts';
 import { Prompter, releaseRawMode, startRepl } from './terminal/repl.ts';
 import { TerminalRenderer } from './terminal/renderer.ts';
 
@@ -101,10 +102,17 @@ async function runRepl(
   const interactive = Boolean((process.stdin as NodeJS.ReadStream).isTTY)
     && Boolean((process.stdout as NodeJS.WriteStream).isTTY);
   if (!interactive) {
+    // Без шапки pipe сохраняет строку входа: профиль проверен, вывод говорит, кто и куда идёт.
+    renderer.print(`Вход: ${session.username} · ${session.serverUrl}`, 'success');
     renderer.error('Живой режим требует интерактивного терминала: stdin и stdout должны быть TTY.');
     renderer.print('Вход и выход из профиля без REPL: aih login / aih logout.', 'muted');
     return 1;
   }
+
+  // Шапка — до первого приглашения и до эха флагов: первым идёт заголовок, а не результат флагов.
+  printStartupBanner(renderer, {
+    version: VERSION, username: session.username, serverUrl: session.serverUrl,
+  }, process.stdout.columns);
 
   const hub = new SessionHubClient({ serverUrl: session.serverUrl, getAccessToken: () => session.token });
   const registry = createCommandRegistry();
@@ -192,7 +200,7 @@ async function main(): Promise<number> {
   // run: тихий старт по сохранённому профилю; login при каждом запуске нет.
   const resume = await auth.resume();
   if (resume.kind === 'session') {
-    renderer.print(`Вход: ${resume.session.username} · ${resume.session.serverUrl}`, 'success');
+    // Строку входа печатает runRepl: в шапке (интерактив) или отдельной строкой (pipe).
     return await runRepl(renderer, resume.session, args);
   }
 

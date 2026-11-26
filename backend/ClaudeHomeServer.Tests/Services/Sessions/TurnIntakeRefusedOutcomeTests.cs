@@ -34,6 +34,18 @@ namespace ClaudeHomeServer.Tests.Services.Sessions;
 /// чат в Error и «Ошибка хода.» у клиента о ходе, которого не было. Теперь отказанный прогон
 /// помечен своим id (SessionEntry.RefusedRun), и его терминалы статуса не касаются.
 ///
+/// S-SRV-9 (дефект 49464d80): у отказа нет result-кадра — карточка отказа остаётся единственной
+/// правдой об отказе (контракт b49bb364). Прежний порядок писал рядом с карточкой и
+/// ResultMessage(subtype:"error"), а он обрабатывался как обычный терминал хода: OnResultAsync
+/// клал StoredResultMessage("error") в историю, живая лента рисовала по нему плашку «ход
+/// завершился с ошибкой» с кнопкой «Повторить» (ChatItemView.tsx) и вторую общую плашку в детской
+/// ленте (childFeedFilter.ts: case 'result' → plate при subtype ≠ success), а по «Повторить»
+/// ушла бы предыдущая реплика — ровно то, что CanRetry=false закрыл на самой карточке. Хода не
+/// было — завершать нечего. Кадр завершения прогона (exited) при этом остаётся: он закрывает
+/// прогон (снятие занятости, разбор очереди) и на клиенте не рисует ничего поверх карточки —
+/// «аварийный выход» там ставится только по живому ожиданию (chatReducer.ts: prev.isWaiting),
+/// а его сняла сама карточка отказа.
+///
 /// Мутации (каждая краснит ровно названное, проба — в копии scripts/mutation-copy.sh):
 /// • вернуть безусловный `return SendUserOutcome.Started` в SendMessageCoreAsync — краснеет
 ///   РаннийОтказ… (исход снова «принято» при непринятой реплике);
@@ -89,6 +101,10 @@ public class TurnIntakeRefusedOutcomeTests : SessionManagerTestBase
 
         outcome.Should().Be(SendUserOutcome.Refused,
             "реплика не дошла до live-рассылки: «started» обещал бы баллон, которого нет нигде");
+        // Кадры отказа уходят в ленту через очередь сессии (TurnCompletion.GetPipeline) и к
+        // возврату SendMessageAsync могут ещё не быть доставлены: без разбора «ни чего нет»
+        // означало бы «ещё не доехало», а не «не было» (тот же шов, что у SessionManagerQueueTests).
+        await _sut.DrainPipelineAsync(session.Id).WaitAsync(TimeSpan.FromSeconds(10));
         AssertTurnNotSent(adapter, "отказанный ход не дошёл до процесса");
 
         // Живая лента: ни баллона реплики, ни второй ошибки — ровно одна карточка отказа.
@@ -104,6 +120,14 @@ public class TurnIntakeRefusedOutcomeTests : SessionManagerTestBase
         history.OfType<StoredUserMessage>().Should().BeEmpty("реплика в переписку не принята");
         history.OfType<StoredErrorMessage>().Should().ContainSingle(
             "в истории — только причина отказа (та же одна карточка, что в ленте)");
+        // S-SRV-9 (дефект 49464d80): второй правды об отказе нет ни в ленте, ни на диске —
+        // result-кадра «subtype error» и его записи в истории. Кадр завершения прогона остаётся:
+        // без него чат не закрыл бы прогон и остался бы занятым (он ничего не рисует поверх
+        // карточки — см. шапку класса).
+        Sent<ResultMessage>().Should().BeEmpty("хода не было — нечего завершать");
+        history.OfType<StoredResultMessage>().Should().BeEmpty(
+            "после F5 та же ложь вернулась бы плашкой «ход завершился с ошибкой»");
+        Sent<ExitedMessage>().Should().ContainSingle("прогон закрыт — это своё exited несёт");
     }
 
     // ── S-SRV-8 (дефект d9757dfd): отказ не трогает состояние чата ────────────────────
@@ -124,12 +148,15 @@ public class TurnIntakeRefusedOutcomeTests : SessionManagerTestBase
             senderUserId: stranger.Id);
 
         outcome.Should().Be(SendUserOutcome.Refused);
+        // Разбор очереди сессии перед проверкой живой ленты обязателен: без него пустой
+        // Sent<StatusChangedMessage>() значал бы «ещё не доехало», а не «не рассылалось».
+        await _sut.DrainPipelineAsync(session.Id).WaitAsync(TimeSpan.FromSeconds(10));
         // Снята не «правда об отказе», а только её ложное продолжение: карточка остаётся
         // единственной точкой отказа (b49bb364).
         Sent<ErrorMessage>().Should().ContainSingle("отказ по-прежнему одна карточка в ленте");
 
         _sut.GetById(session.Id)!.Status.Should().Be(SessionStatus.Active,
-            "хода не было — чату не из чего быть в Error; отказанные error/result/exited статуса не двигают");
+            "хода не было — чату не из чего быть в Error; отказанные карточка отказа и exited статуса не двигают");
         Sent<StatusChangedMessage>().Should().BeEmpty(
             "прежний порядок давал две рассылки status_changed('error') на один отказ; теперь — ни одной");
     }
@@ -172,6 +199,8 @@ public class TurnIntakeRefusedOutcomeTests : SessionManagerTestBase
         var outcome = await _sut.SendMessageAsync(session.Id, "чужая реплика", [],
             senderUserId: stranger.Id);
         outcome.Should().Be(SendUserOutcome.Refused);
+        // Та же дисциплина, что выше: живая лента меряется после разбора очереди сессии.
+        await _sut.DrainPipelineAsync(session.Id).WaitAsync(TimeSpan.FromSeconds(10));
         var entry = GetEntry(session.Id);
         var refusedRun = (long)entry.GetType().GetField("RefusedRun")!.GetValue(entry)!;
         refusedRun.Should().NotBe(0L, "отказ обязан оставить метку своего прогона — на ней держится защита");
@@ -193,6 +222,31 @@ public class TurnIntakeRefusedOutcomeTests : SessionManagerTestBase
         var history = await _sut.GetHistoryAsync(session.Id);
         history.OfType<StoredErrorMessage>().Count(m => m.Text.Contains("владелец-ребёнок")).Should().Be(1,
             "карточка отказа в истории остаётся единственной правдой об отказе");
+    }
+
+    // ── «не сломай exited»: отказ не оставляет чат занятым, следующий ход идёт ─────────
+    // Тот же чат, что с отказом выше, и тот же мокадтер. Если бы отказ оставил прогон
+    // незакрытым (или снял бы защиту со следующего), своя реплика ребёнка дальше не прошла
+    // бы: «refused» — про одну постановку, а не про чат.
+    [Fact]
+    public async Task ПослеОтказаСледующийХодВладельца_ИдётОбычнымПутём()
+    {
+        var (session, adapter) = await MkChildLessonAsync("nextturn");
+        var stranger = _userStore.Add("refused-next-stranger", "refused-next-pw-123456", "user");
+
+        var refused = await _sut.SendMessageAsync(session.Id, "чужая реплика", [], senderUserId: stranger.Id);
+        refused.Should().Be(SendUserOutcome.Refused, "первая постановка — отказ не-владельца");
+        AssertTurnNotSent(adapter, "отказанный ход не дошёл до процесса");
+
+        var outcome = await _sut.SendMessageAsync(session.Id, "свой урок", []);
+
+        outcome.Should().Be(SendUserOutcome.Started,
+            "отказ не оставил чат занятым: следующий ход своего ребёнка идёт обычным путём");
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>?>(),
+            It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<string?>()), Times.AtLeastOnce,
+            "свой ход дошёл до процесса");
+        _sut.GetById(session.Id)!.Status.Should().NotBe(SessionStatus.Error,
+            "отказ прошлого прогона не перевёл чат в Error: следующий старт не начинается из «ошибки»");
     }
 
     // ── контроль границы: та же фикстура, отправитель — владелец → реплика принята ────

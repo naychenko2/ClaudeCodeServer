@@ -136,6 +136,11 @@ public class SphereChatZoneTests : IClassFixture<SphereChatZoneTests.Hosts>
         history.OfType<ClaudeHomeServer.Protocol.StoredErrorMessage>().Should()
             .ContainSingle(e => e.Text == $"{persona.Name} работает только в проектах сферы «чаты». Смените собеседника."
                 && e.Action == "change-companion");
+        // S-SRV-9 (дефект 49464d80): и здесь хода не было — result-записи «error» в истории нет:
+        // по ней веб-морда после F5 показала бы вторую правду об отказе (плашку «ход завершился
+        // с ошибкой» с «Повторить») рядом с этой карточкой.
+        history.OfType<ClaudeHomeServer.Protocol.StoredResultMessage>().Should().BeEmpty(
+            "карточка отказа — единственная правда об отказе");
         _factory.LlmAdapters.Adapters[chatId].SentMessages.Should().BeEmpty("ход в процесс не уходил");
     }
 

@@ -286,9 +286,10 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // Порядок «запись → её live-копия» — тот же инвариант, что у метки доставки 4ffef4a1f:
     // live-реплика опознаётся снимком истории по одной метке; рождается она в точке приёма
     // (параметр timestamp ниже) и первым носителем становится запись.
-    // Отказанный ход остаётся НЕ закрытым (RefuseTurnAsync не даёт result-закрытия: он пишет
-    // error/result/exited в текущий прогон): реплика держится в текущем ходе аккумулятора и
-    // дойдёт до диска вместе с этим же отказом (error-flush) — отдельного снимка не нужно.
+    // Отказанный ход остаётся НЕ закрытым (RefuseTurnAsync не даёт result-закрытия: в текущий
+    // прогон идут только карточка отказа и её exited): реплика держится в текущем ходе
+    // аккумулятора и дойдёт до диска вместе с этим же отказом (error-flush) — отдельного
+    // снимка не нужно.
     // Одна точка вызова — перед live-рассылкой. Она закрывает все пути отказа после неё.
     // До DeviceWaitGate запись не ставится: при офлайн-устройстве сообщение остаётся в
     // DeviceWaitQueue и будет доставлено повторно (ParkForDeviceAsync) — дубль. Ранние точки
@@ -312,7 +313,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             senderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
     }
 
-    // Ход, не начатый по причине отказа: сообщение об ошибке в ленте, статус Error, процесс не трогаем.
+    // Ход, не начатый по причине отказа: ОДНА карточка отказа (error) и кадр завершения прогона
+    // (exited); процесса не трогаем, статуса чата тоже (S-SRV-8, дефект d9757dfd).
     // action — метка на карточке отказа, её задаёт ТОЛЬКО точка отказа, значения различны по смыслу:
     // «change-companion» — отказ сферы персоны (personaZone.ts isZoneRefusal), фронт предлагает
     // сменить собеседника; «child-route-refusal» — отказ маршрута ребёнка (константа в ChildRoute),
@@ -330,14 +332,28 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         _log.LogWarning("Ход чата {Session} отклонён: {Reason}", sessionId, reason);
         var runId = TurnProcessHost.NextRunId(); // сквозной счётчик прогонов живёт в хосте (S3-5)
         entry.RunId = runId;
-        // Отказанный прогон помечается своим id: его error/result/exited — карточка отказа,
-        // а не терминал хода, и обработчик сообщений по этой метке не переводит чат в Error
-        // и не рассылает status_changed (см. SessionEntry.RefusedRun, TurnCompletion).
+        // Отказанный прогон помечается своим id: его карточка отказа и exited — не терминал
+        // хода, и обработчик сообщений по этой метке не переводит чат в Error и не рассылает
+        // status_changed (см. SessionEntry.RefusedRun, TurnCompletion).
         entry.RefusedRun = runId;
         var acc = entry.Accumulator!;
-        await _completion.OnMessageQueuedAsync(sessionId, acc, new ErrorMessage(reason, ExpectResultFollows: true, Action: action, CanRetry: false), runId);
-        await _completion.OnMessageQueuedAsync(sessionId, acc, new ResultMessage(
-            Subtype: "error", DurationMs: 0, NumTurns: 0, Usage: null, TotalCostUsd: null), runId);
+        // Result-кадра здесь нет (S-SRV-9, дефект 49464d80): он завершал ход, которого не было.
+        // По нему OnResultAsync клал StoredResultMessage(subtype "error") в историю, а живая
+        // лента рисовала вторую правду об отказе поверх карточки: плашку «ход завершился с
+        // ошибкой» с кнопкой «Повторить» (ChatItemView.tsx) и общую плашку в детской ленте
+        // (childFeedFilter.ts); на нём же PersonaAutomationService (.cs:355) уведомлял владельца
+        // автоматизированного чата «Новое сообщение» о ходе, которого не было. «Повторить» по
+        // этому кадру отправила бы предыдущую реплику — ровно то, что CanRetry=false закрыл
+        // на самой карточке.
+        // ExpectResultFollows — false: следующий result не обещан; флаг читает только
+        // FallbackLlmSessionAdapter (:382) на ошибках СВОЕГО прогона, ни веб-морда, ни CLI его
+        // не читают вовсе.
+        await _completion.OnMessageQueuedAsync(sessionId, acc, new ErrorMessage(reason, Action: action, CanRetry: false), runId);
+        // exited остаётся: он закрывает прогон на сервере (метки прогона и разбор очереди по
+        // нему в TurnCompletion) и доводит терминал на клиенте (открытые карточки фоновых
+        // агентов). Статуса он не даёт — по метке выше; занятость клиента снимает сама карточка
+        // отказа (chatReducer.ts: case 'error' → isWaiting=false), следующий ход после отказа
+        // идёт обычным путём.
         await _completion.OnMessageQueuedAsync(sessionId, acc, new ExitedMessage(), runId);
     }
 

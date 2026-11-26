@@ -431,6 +431,9 @@ export class ReplTerminal {
     const line = this.editor.submitLine();
     const typed = this.buffer;
     this.erase();
+    // Пока идёт поток ответа, его строка ещё открыта: эхо, написанное сразу, приклеилось бы
+    // к ответу («…текст› /stop»). Сначала закрываем строку потока — эхо встаёт отдельной.
+    if (this.streaming) this.out.write('\n');
     this.out.write(`${this.prompt}${typed}\n`);
     this.resetEditing();
     const waiter = this.waiters.shift();
@@ -454,7 +457,7 @@ export class ReplTerminal {
     // Пока идёт поток ответа, зона не рисуется: иначе набранный символ лёг бы в строку
     // ответа, и после endStream в ленте осталось бы «…текст› x». Буфер копится, зону
     // возвращает restore() по концу потока.
-    if (this.renderer.streaming) return;
+    if (this.streaming) return;
     const suggestions = this.editor.renderLines();
     const lines = [...suggestions, `${this.prompt}${this.buffer}`];
     this.erase();
@@ -473,8 +476,16 @@ export class ReplTerminal {
 
   /** Вернуть зону после внешней строки. Пока идёт поток ответа, зона не рисуется. */
   private restore(): void {
-    if (this.closed || this.renderer.streaming) return;
+    if (this.closed || this.streaming) return;
     this.draw();
+  }
+
+  /**
+   * Единый гейт «идёт поток ответа»: по нему зона ввода не рисуется поверх ответа
+   * и эхо Enter не приклеивается к его строке.
+   */
+  private get streaming(): boolean {
+    return this.renderer.streaming;
   }
 }
 

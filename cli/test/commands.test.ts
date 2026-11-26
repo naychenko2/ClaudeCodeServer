@@ -910,6 +910,26 @@ test('S3b t1: набор во время потока ответа не рису
   await pending;
 });
 
+test('S3b t6: Enter во время потока — эхо команды уходит отдельной строкой', async () => {
+  const { terminal, input, out, renderer } = rawTerminal(createCommandRegistry());
+  const pending = terminal.line('› ');
+  // Поток уже открыт: его строка на экране ещё не закрыта.
+  renderer.stream('Стрим: первая часть ответа.');
+  await settle();
+  input.write('/stop');
+  await settle();
+  input.write('\r');
+  assert.deepEqual(await pending, { value: '/stop', cancelled: false });
+
+  const text = out();
+  assert.ok(
+    text.includes('Стрим: первая часть ответа.\n› /stop\n'),
+    `эхо команды приклеилось к строке ответа: ${JSON.stringify(text)}`,
+  );
+
+  terminal.close();
+});
+
 test('S3b t5: сбой точки входа снимает raw-режим', () => {
   const modes: boolean[] = [];
   const input = {

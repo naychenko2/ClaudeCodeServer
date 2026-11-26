@@ -98,6 +98,41 @@ public class SessionManagerQueueTests : SessionManagerTestBase
     }
 
     [Fact]
+    public async Task ДоставкаИзОчереди_СохраняетИмяЧатаОтправителя_ВЖивомБаллонеИИстории()
+    {
+        // Имя чата-отправителя — подпись карточки очереди (PendingMessageDto). Стоявшее
+        // в очереди сообщение доставляется с той же подписью: иначе межчатовый доклад
+        // приходит в живую ленту «Авто: » без имени, а после перезагрузки теряет его
+        // и в истории.
+        var session = await MkBusySessionAsync("delivered-name", SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = (SessionEntry)GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        entry.Accumulator = new TurnAccumulator(new List<StoredMessage>());
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, "доклад из соседнего чата", TimeSpan.Zero,
+            senderChatName: "Чат: починить билд");
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>();
+        _sut.GetPending(session.Id).Should().ContainSingle()
+            .Which.SenderChatName.Should().Be("Чат: починить билд", "очередь хранит имя, как раньше");
+
+        // Ход дожил до конца сам — очередь разбирает штатный result, сообщение доставляется
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            new ResultMessage("success", 10, 1, null, null), TestRunId);
+        await WaitForSendAsync(adapter, TimeSpan.FromSeconds(2));
+
+        var balloon = _broadcaster.Inner.Session.Select(t => t.Message).OfType<UserMessageMessage>()
+            .Should().ContainSingle().Subject;
+        balloon.Text.Should().Be("доклад из соседнего чата");
+        balloon.SenderChatName.Should().Be("Чат: починить билд");
+        GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Should().ContainSingle()
+            .Which.SenderChatName.Should().Be("Чат: починить билд",
+                "запись истории несёт ту же подпись, что живой баллон");
+    }
+
+    [Fact]
     public async Task CancelPending_СнимаетСообщениеИзОчереди()
     {
         var session = await MkBusySessionAsync("cancel");

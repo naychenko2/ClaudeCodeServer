@@ -131,10 +131,10 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // Возвращаемый исход (Started/Queued) говорит клиенту, рисовать ли оптимистичный баллон.
     public Task<SendUserOutcome> SendMessageAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode = null, bool systemDirective = false, bool auto = false, string? senderPersonaId = null, bool suppressTasksExecute = false, string? senderOrigin = null, string? senderConnectionId = null, string? staffNote = null, DeliveryCause cause = DeliveryCause.Unknown, int agentDepth = 0, string? senderUserId = null)
         => SendMessageCoreAsync(sessionId, text, attachedPaths, mode, systemDirective, auto, senderPersonaId, suppressTasksExecute,
-            senderOrigin, senderConnectionId, staffNote, cause, agentDepth, senderUserId, queuedShown: false);
+            senderOrigin, senderChatName: null, senderConnectionId, staffNote, cause, agentDepth, senderUserId, queuedShown: false);
 
     // queuedShown — доставка из очереди уже показала «В очереди»: выходы без старта хода обязаны её закрыть
-    private async Task<SendUserOutcome> SendMessageCoreAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode, bool systemDirective, bool auto, string? senderPersonaId, bool suppressTasksExecute, string? senderOrigin, string? senderConnectionId, string? staffNote, DeliveryCause cause, int agentDepth, string? senderUserId, bool queuedShown)
+    private async Task<SendUserOutcome> SendMessageCoreAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode, bool systemDirective, bool auto, string? senderPersonaId, bool suppressTasksExecute, string? senderOrigin, string? senderChatName, string? senderConnectionId, string? staffNote, DeliveryCause cause, int agentDepth, string? senderUserId, bool queuedShown)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
@@ -268,7 +268,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         }
 
         var refusedBeforeAccept = await SendDirectAsync(sessionId, entry, text, attachedPaths, mode, systemDirective, auto,
-            senderPersonaId, suppressTasksExecute, senderOrigin, senderConnectionId: senderConnectionId, staffNote: staffNote, cause: cause, agentDepth: agentDepth,
+            senderPersonaId, suppressTasksExecute, senderOrigin, senderChatName: senderChatName, senderConnectionId: senderConnectionId, staffNote: staffNote, cause: cause, agentDepth: agentDepth,
             senderUserId: senderUserId, queuedShown: queuedShown);
         // Исход для клиента — про реплику, а не про ход: «refused» только там, где реплика не
         // дошла до live-рассылки (отказ сферы, отказ не-владельца детского чата) — её нет ни в
@@ -300,14 +300,15 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // не опознал бы реплику по метке (дефект 2b9a5252) — ровно то, что держит OnAcceptedUserMessage.
     private async Task RecordAcceptedUserMessageAsync(SessionEntry entry, string text,
         IReadOnlyList<string> attachedPaths, bool systemDirective, bool auto, string? senderPersonaId,
-        string? senderOrigin, string? staffNote, string? senderUserId, int agentDepth, long timestamp)
+        string? senderOrigin, string? senderChatName, string? staffNote, string? senderUserId,
+        int agentDepth, long timestamp)
     {
         // Аккумулятор — до записи: его штатное место (EnsureProcessCoreAsync) на отказанных путях
         // не достигается; тот же приём, что у RefuseTurnAsync-веток выше.
         await _process.EnsureAccumulatorAsync(entry);
         entry.Accumulator!.OnAcceptedUserMessage(text, attachedPaths, timestamp, viaAgent: agentDepth >= 1,
             systemDirective: systemDirective, auto: auto, senderPersonaId: senderPersonaId,
-            senderOrigin: senderOrigin, staffNote: staffNote,
+            senderOrigin: senderOrigin, senderChatName: senderChatName, staffNote: staffNote,
             senderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
     }
 
@@ -383,7 +384,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // и остаётся в переписке; парковка DeviceWait — сообщение будет доставлено повторно.
     private async Task<bool> SendDirectAsync(string sessionId, SessionEntry entry, string text,
         IReadOnlyList<string> attachedPaths, string? mode, bool systemDirective, bool auto,
-        string? senderPersonaId, bool suppressTasksExecute, string? senderOrigin, string? senderConnectionId = null,
+        string? senderPersonaId, bool suppressTasksExecute, string? senderOrigin, string? senderChatName = null,
+        string? senderConnectionId = null,
         bool fromQueue = false, string? staffNote = null, DeliveryCause cause = DeliveryCause.Unknown,
         int agentDepth = 0, string? senderUserId = null, bool queuedShown = false)
     {
@@ -439,6 +441,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                 DateTime.UtcNow, senderPersonaId, senderOrigin, agentDepth,
                 SuppressTasksExecute: suppressTasksExecute, StaffNote: staffNote,
                 AttachedPaths: attachedPaths.Count > 0 ? attachedPaths : null, Mode: mode,
+                // имя едет и в парковку: ReleaseDeviceWaitAsync переносит его в очередь (TurnProcessHost.cs:340)
+                SenderChatName: senderChatName,
                 SenderUserId: senderUserId));
             await CloseQueuedPhaseAsync(sessionId, queuedShown);
             // Не отказ: сообщение ждёт устройство и будет доставлено (ParkForDeviceAsync) —
@@ -525,7 +529,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // которой снимок не опознал бы живую реплику, в этом пути быть не может (дефект 2b9a5252).
         var userTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         await RecordAcceptedUserMessageAsync(entry, text, attachedPaths, systemDirective, auto,
-            senderPersonaId, senderOrigin, staffNote, senderUserId, agentDepth, userTs);
+            senderPersonaId, senderOrigin, senderChatName, staffNote, senderUserId, agentDepth, userTs);
 
         // Live-баллон пользовательского сообщения — в session-группу, до тяжёлого старта
         // CLI-процесса. Адресация зависит от того, кто рисовал реплику оптимистично:
@@ -546,8 +550,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // с ним же запись истории.
         if (!systemDirective)
         {
+            // Имя чата-отправителя — та же подпись, что на карточке очереди (PendingMessageDto):
+            // стоявшее в очереди сообщение доставляется подписанным тем же именем, что и
+            // ждало в очереди, — иначе «Авто: » без имени теряло ответ «кто пишет».
             var userMsg = new UserMessageMessage(text, attachedPaths.Count > 0 ? attachedPaths : null,
-                senderPersonaId, auto, senderOrigin, StaffNote: staffNote, Timestamp: userTs,
+                senderPersonaId, auto, senderOrigin, SenderChatName: senderChatName, StaffNote: staffNote,
+                Timestamp: userTs,
                 SenderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
             if (!auto && !fromQueue && senderConnectionId is not null)
                 await _store.BroadcastExceptAsync(sessionId, senderConnectionId, userMsg);
@@ -959,7 +967,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
 
         await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Working);
         entry.Accumulator?.OnUserMessage(text, [], viaAgent: agentDepth >= 1, senderPersonaId: senderPersonaId,
-            systemDirective: systemDirective, senderOrigin: senderOrigin,
+            systemDirective: systemDirective, senderOrigin: senderOrigin, senderChatName: senderChatName,
             senderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
         entry.TurnInWorktree = false; // сообщение = новый ход в основном дереве (зеркало Extract)
         entry.CurrentTurnSnapshot = null; // ход агента — по «Стоп» в композер не возвращается
@@ -1397,10 +1405,14 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                 // fromQueue: true — клиент рисовал призраком, бродкастим live-баллон (как auto).
                 // Режим уже применён при постановке, повторно не передаём, чтобы не сбросить
                 // возможную смену режима после (SetMode) — Info.Mode источник правды.
+                // Имя чата-отправителя не теряется при доставке: карточка очереди показывала
+                // его (PendingMessageDto), живая лента и история обязаны показать то же.
+                // У пользовательских элементов его никогда нет (постановка из хаба имени не
+                // несёт) — поле передаётся единообразно.
                 await SendDirectAsync(sessionId, entry, next.Text,
                     next.AttachedPaths ?? [], mode: next.Mode, systemDirective: false, auto: false,
                     senderPersonaId: next.SenderPersonaId, suppressTasksExecute: next.SuppressTasksExecute,
-                    senderOrigin: next.SenderOrigin, fromQueue: true, cause: DeliveryCause.QueueUser,
+                    senderOrigin: next.SenderOrigin, senderChatName: next.SenderChatName, fromQueue: true, cause: DeliveryCause.QueueUser,
                     senderUserId: next.SenderUserId, queuedShown: queuedShown);
             else
                 // Глубина сообщения едет в ход: агентское из очереди так же делегированное,
@@ -1408,7 +1420,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                 // возможности хода человека)
                 await SendMessageCoreAsync(sessionId, next.Text, [], mode: null, systemDirective: false, auto: true,
                     senderPersonaId: next.SenderPersonaId, suppressTasksExecute: next.SuppressTasksExecute,
-                    senderOrigin: next.SenderOrigin, senderConnectionId: null, staffNote: next.StaffNote,
+                    senderOrigin: next.SenderOrigin, senderChatName: next.SenderChatName, senderConnectionId: null, staffNote: next.StaffNote,
                     cause: DeliveryCause.QueueAgent, agentDepth: next.AgentDepth,
                     senderUserId: next.SenderUserId, queuedShown: queuedShown);
             return true;

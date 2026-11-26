@@ -75,6 +75,9 @@ internal class TurnAccumulator
 
     // senderUserId (S2a-6a) — человек-автор сообщения: пишется в StoredUserMessage как есть,
     // что донёс вызывающий (по образцу senderPersonaId); без него — null, поле в JSON не встаёт.
+    // senderChatName — имя чата-отправителя (подпись карточки, когда персоны нет): запись
+    // хранит его, как живая лента и карточка очереди — иначе после перезагрузки тот же пост
+    // терял подпись.
     // Два пути — два источника метки, и ни один из них не молчит:
     //  • OnAcceptedUserMessage — приём реплики человека: метка доставки приходит СНАРУКИ
     //    обязательным параметром (единственный источник числа и для записи истории, и для
@@ -83,26 +86,30 @@ internal class TurnAccumulator
     //    2b9a5252), из этого вызова появиться не может.
     //  • OnUserMessage — вызов без live-пары (ход агента через chats_send, тесты): метки
     //    доставки нет ни у вызывающего, ни у этой пары; время ставится здесь, по моменту записи.
+    // Подпись чата-отправителя в обеих сигнатурах стоит на одном месте (после senderOrigin,
+    // перед staffNote) — позиционные вызовы получают одно и то же поле.
     public void OnAcceptedUserMessage(string text, IReadOnlyList<string> attachedPaths, long timestamp,
         bool viaAgent = false, string? senderPersonaId = null, bool systemDirective = false,
-        bool auto = false, string? senderOrigin = null, string? staffNote = null, string? senderUserId = null)
+        bool auto = false, string? senderOrigin = null, string? senderChatName = null,
+        string? staffNote = null, string? senderUserId = null)
         => AddUserMessage(text, attachedPaths, timestamp, viaAgent, senderPersonaId, systemDirective,
-            auto, senderOrigin, staffNote, senderUserId);
+            auto, senderOrigin, senderChatName, staffNote, senderUserId);
 
     public void OnUserMessage(string text, IReadOnlyList<string> attachedPaths, bool viaAgent = false,
         string? senderPersonaId = null, bool systemDirective = false, bool auto = false,
-        string? senderOrigin = null, string? staffNote = null, string? senderUserId = null)
+        string? senderOrigin = null, string? senderChatName = null, string? staffNote = null,
+        string? senderUserId = null)
         => AddUserMessage(text, attachedPaths, NowMs(), viaAgent, senderPersonaId, systemDirective,
-            auto, senderOrigin, staffNote, senderUserId);
+            auto, senderOrigin, senderChatName, staffNote, senderUserId);
 
     private void AddUserMessage(string text, IReadOnlyList<string> attachedPaths, long timestamp,
         bool viaAgent, string? senderPersonaId, bool systemDirective, bool auto,
-        string? senderOrigin, string? staffNote, string? senderUserId)
+        string? senderOrigin, string? senderChatName, string? staffNote, string? senderUserId)
     {
         lock (_lock)
             _currentTurn.Add(new StoredUserMessage(text, attachedPaths.Count > 0 ? [.. attachedPaths] : null,
                 viaAgent ? true : null, senderPersonaId, systemDirective ? true : null, auto ? true : null,
-                senderOrigin, staffNote: staffNote, timestamp: timestamp, senderUserId: senderUserId));
+                senderOrigin, senderChatName: senderChatName, staffNote: staffNote, timestamp: timestamp, senderUserId: senderUserId));
     }
 
     // Снимок промпта хода записан — привязываем его к сообщению, которым ход начался

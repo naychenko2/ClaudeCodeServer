@@ -614,10 +614,12 @@ function fakeLiveSession(initialBusy: boolean, interruptGate?: Promise<void>): {
   calls: string[];
   setBusy: (value: boolean) => void;
   setPending: (value: boolean) => void;
+  setTurnSeq: (value: number) => void;
 } {
   const calls: string[] = [];
   let busy = initialBusy;
   let pending = false;
+  let turnSeq = initialBusy ? 1 : 0;
   const live: LiveSession = {
     async open() { return { history: [] }; },
     flushBuffered() {},
@@ -629,15 +631,21 @@ function fakeLiveSession(initialBusy: boolean, interruptGate?: Promise<void>): {
       return true;
     },
     isBusy: () => busy,
-    // Номер хода стаб держит по занятости: тесты терминала читают isBusy/interrupt,
-    // turnSeq добавлен в шов ради цепочки Ctrl+C и здесь не проверяется.
-    turnSeq: () => (busy ? 1 : 0),
+    // Номер хода стаб держит отдельно от занятости: тест «цепочка не переживает смену
+    // хода» меняет его вручную, не трогая isBusy.
+    turnSeq: () => turnSeq,
     hasPendingPermission: () => pending,
     async answerPermission(line: string) { calls.push(`perm:${line}`); return true; },
     async denyPendingOnEof() { calls.push('deny-eof'); },
     async close() { calls.push('close'); },
   };
-  return { live, calls, setBusy: (value) => { busy = value; }, setPending: (value) => { pending = value; } };
+  return {
+    live,
+    calls,
+    setBusy: (value) => { busy = value; },
+    setPending: (value) => { pending = value; },
+    setTurnSeq: (value) => { turnSeq = value; },
+  };
 }
 
 test('S3b c4: Ctrl+C во время хода — один Interrupt, второй Ctrl+C — выход без Interrupt', async () => {
@@ -718,6 +726,38 @@ test('S3b c4: Ctrl+C в покое не засчитывается ходу, н�
   repl.send('\x03');
   assert.equal(await repl.done(), 0);
   assert.equal(calls.filter((call) => call === 'interrupt').length, 1, 'второй Ctrl+C отправил второй Interrupt');
+  assert.ok(calls.includes('close'), 'второй Ctrl+C в ходе не закрыл живой канал');
+});
+
+test('S3b c4: цепочка Ctrl+C не переживает смену хода без нажатий', async () => {
+  // Ход 1 прерван и закончился; ход 2 начал другой клиент — пользователь не нажимал
+  // ничего, кроме того Ctrl+C. Цепочка прежнего хода в новый переходить не должна:
+  // первый Ctrl+C в ходе 2 обязан прервать его, а не выйти.
+  const { live, calls, setBusy, setTurnSeq } = fakeLiveSession(true);
+  const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('\x03'); // ход 1: Interrupt
+  await settle();
+  assert.deepEqual(calls, ['interrupt'], 'первый Ctrl+C не прервал ход 1');
+
+  setBusy(false);
+  setTurnSeq(2); // ход 1 закончился, очередь другого клиента начала ход 2
+  setBusy(true);
+  const before = out().length;
+  repl.send('\x03');
+  await settle();
+  assert.equal(
+    calls.filter((call) => call === 'interrupt').length,
+    2,
+    'Ctrl+C в новом ходе не прервал его — цепочка прежнего хода перешла в новый',
+  );
+  assert.ok(!calls.includes('close'), 'Ctrl+C в новом ходе вышел вместо Interrupt');
+  assert.ok(out().slice(before).includes('прерываю ход'), 'Ctrl+C в новом ходе не показал прерывание');
+
+  repl.send('\x03'); // и только второй подряд уже в ходе 2 — выход
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 2, 'второй Ctrl+C отправил второй Interrupt');
   assert.ok(calls.includes('close'), 'второй Ctrl+C в ходе не закрыл живой канал');
 });
 

@@ -368,6 +368,8 @@ public class ModelCatalogService(LlmProviderRegistry providers, IHttpClientFacto
         var match = VersionPattern.Match(head);
         if (!match.Success) return null;
         var family = ClaudeModelFamily.FromAlias(match.Groups["name"].Value);
-        return family is null ? null : $"{family.DisplayName} {match.Groups["ver"].Value}";
+        // FamilyName, не DisplayName: у семейства подпись — человеческий тир («Сильная»),
+        // а в версии нужна техническая модель («Opus 5.5»), иначе пункт теряет смысл.
+        return family is null ? null : $"{family.FamilyName} {match.Groups["ver"].Value}";
     }
 }

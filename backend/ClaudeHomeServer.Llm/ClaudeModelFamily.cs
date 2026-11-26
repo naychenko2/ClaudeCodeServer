@@ -22,16 +22,25 @@ public sealed record ClaudeModelFamily(string Alias, string DisplayName, bool Su
 {
     public const string WindowSuffix = "[1m]";
 
+    // DisplayName — человеческий тир, а не имя семейства (решение Андрея 26.11.2026:
+    // в компоузере единый вид имён у всех провайдеров — Ультра/Сильная/Универсальная/Лёгкая).
+    // Порядок списка — по убыванию мощности, так пункты и стоят в выборе моделей.
+    // Alias менять нельзя: он уходит в CLI и хранится в чатах.
     public static readonly IReadOnlyList<ClaudeModelFamily> All =
     [
-        new("opus", "Opus", Supports1M: true),
-        new("fable", "Fable", Supports1M: true),
-        new("sonnet", "Sonnet", Supports1M: true),
-        new("haiku", "Haiku", Supports1M: false),
+        new("fable", "Ультра", Supports1M: true),
+        new("opus", "Сильная", Supports1M: true),
+        new("sonnet", "Универсальная", Supports1M: true),
+        new("haiku", "Лёгкая", Supports1M: false),
     ];
 
     // Алиас с окном: «opus[1m]».
     public string WindowAlias => Alias + WindowSuffix;
+
+    // Техническое имя семейства («Opus») — для подписи версии («Opus 5.5») и логов:
+    // DisplayName теперь человеческий тир («Сильная»), и без этого пользователь потерял бы,
+    // какая именно модель реально стоит под пунктом.
+    public string FamilyName => char.ToUpperInvariant(Alias[0]) + Alias[1..];
 
     // Полный id Anthropic: claude-opus-4-8, claude-3-5-sonnet-20241022, claude-fable-5-1[1m].
     private static readonly Regex FullId = new(

@@ -54,7 +54,7 @@ public class ModelCatalogParseTests
         var models = ModelCatalogService.TryParseModels(Line(Cli283), RequestId)!;
 
         models.Select(m => m.Value).Should().Equal("default", "opus", "fable", "sonnet", "haiku");
-        models.Select(m => m.DisplayName).Should().Equal("Default (recommended)", "Opus", "Fable", "Sonnet", "Haiku");
+        models.Select(m => m.DisplayName).Should().Equal("Default (recommended)", "Сильная", "Ультра", "Универсальная", "Лёгкая");
         models.Select(m => m.ResolvedVersion).Should().Equal("Opus 5.5", "Opus 5.5", "Fable 5.1", "Sonnet 5", "Haiku 4.5");
     }
 

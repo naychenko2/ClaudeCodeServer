@@ -710,8 +710,9 @@ public class TasksControllerTests : IClassFixture<TasksControllerTests.Host>
             .Single(s => s.GetProperty("key").GetString() == "prod")
             .GetProperty("executors").EnumerateArray()
             .Single(e => e.GetProperty("taskId").GetString() == stepId);
-        exec.GetProperty("modelLabel").GetString().Should().Be("Opus");
-        exec.GetProperty("modelFull").GetString().Should().Be("Claude Opus");
+        // DisplayName семейства — человеческий тир (решение Андрея 26.11): opus → «Сильная».
+        exec.GetProperty("modelLabel").GetString().Should().Be("Сильная");
+        exec.GetProperty("modelFull").GetString().Should().Be("Claude Сильная");
     }
 
     // Список (features?sessionId=) и страница (features/{id}) дают одинаковые modelLabel/modelFull.
@@ -794,8 +795,8 @@ public class TasksControllerTests : IClassFixture<TasksControllerTests.Host>
             .Single(e => e.GetProperty("taskId").GetString() == stepId);
         exec.GetProperty("modelFull").GetString().Should().Be(expectedFull,
             "«Авто» = боевой резолвер (модель персоны), не своя цепочка слота");
-        // Конкретно: явная модель персоны → "Claude Opus", не Medium-слот ("test-sonnet").
-        exec.GetProperty("modelFull").GetString().Should().Be("Авто → Claude Opus");
+        // Конкретно: явная модель персоны → "Claude Сильная" (человеческий тир), не Medium-слот ("test-sonnet").
+        exec.GetProperty("modelFull").GetString().Should().Be("Авто → Claude Сильная");
     }
 
     // Минор 8: «Авто» = боевой резолвер (ExecutorModel) — сверка по кейсам «слот задачи» и

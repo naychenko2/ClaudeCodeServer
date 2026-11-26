@@ -60,7 +60,7 @@ public class ClaudeModelFamilyTests : IDisposable
     [Fact]
     public void Supports1M_TриСемействаС1M_HaikuБезОкна()
     {
-        ClaudeModelFamily.All.Select(f => f.Alias).Should().Equal("opus", "fable", "sonnet", "haiku");
+        ClaudeModelFamily.All.Select(f => f.Alias).Should().Equal("fable", "opus", "sonnet", "haiku");
         ClaudeModelFamily.All.Where(f => f.Supports1M).Select(f => f.Alias)
             .Should().BeEquivalentTo("opus", "fable", "sonnet");
         ClaudeModelFamily.FromAlias("haiku")!.Supports1M.Should().BeFalse(

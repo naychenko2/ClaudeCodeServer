@@ -12,8 +12,11 @@
 //
 // Конкурентность версионируется парой sessionId + epoch: каждый open увеличивает epoch и
 // начинает буферизацию live-событий. JoinSession идёт ДО GET history; снимок применяется
-// один раз к своему epoch, затем буфер дедуплицируется по id/содержимому. Событие прежнего
-// чата (или прежнего epoch) текущий чат не меняет.
+// один раз к своему epoch, затем буфер дедуплицируется: по id — и текст по продолжению
+// снимка (история хранит текст хода блоком, живая лента — дельтами; сравнение целых
+// строк здесь не работает, см. consumeTextTail). Номер хода из TurnRegistry проброшен
+// через LiveSession.turnSeq(): по нему потребитель шва видит смену хода. Событие
+// прежнего чата (или прежнего epoch) текущий чат не меняет.
 //
 // S4: разрыв связи не роняет REPL и не скрывает возможный пропуск. Каждый reconnect
 // увеличивает connectionEpoch и запускает сверку — JoinSession текущего чата (сервер сам
@@ -93,6 +96,11 @@ export class TurnRegistry {
     return this.sessions.get(sessionId)?.busy ?? false;
   }
 
+  /** Номер текущего хода; 0 — записи нет (чат ещё никогда не был занят). */
+  currentSeq(sessionId: string): number {
+    return this.sessions.get(sessionId)?.seq ?? 0;
+  }
+
   /** true — этот ход ещё не прерывали; false — Interrupt за него уже уходил. */
   tryInterrupt(sessionId: string): boolean {
     const state = this.sessions.get(sessionId);
@@ -148,6 +156,13 @@ export type LiveSession = {
   send(text: string): Promise<void>;
   interrupt(): Promise<boolean>;
   isBusy(): boolean;
+  /**
+   * Номер текущего хода в общем реестре; 0 — чат не открыт или ещё никогда не был занят.
+   * Номер меняется только на начале нового хода: потребитель (цепочка Ctrl+C в REPL)
+   * обязан сбрасывать свою цепочку при его смене — цепочка прерванного хода не должна
+   * переходить на ход, начатый другим клиентом без единого нажатия.
+   */
+  turnSeq(): number;
   hasPendingPermission(): boolean;
   answerPermission(line: string): Promise<boolean>;
   denyPendingOnEof(): Promise<void>;
@@ -191,45 +206,32 @@ function idKey(message: LiveMessage): string | null {
   }
 }
 
-/**
- * Ключ дедупликации по содержимому — для потоковых кадров, у которых нет id. Снимок
- * истории уже содержит напечатанный текст, поэтому такой кадр не должен напечататься
- * второй раз.
- *
- * `user_message` сюда не входит: у реплики человека нет идентификатора доставки, а
- * совпадение текста не доказывает повтор — две настоящие реплики «да» неотличимы от
- * одной, доставленной дважды. Дедуп реплик живёт в markUserMessage и только по
- * идентичности доставки.
- */
-function contentKey(message: LiveMessage): string | null {
-  switch (message.type) {
-    case 'text_delta': return `text:${message.text}`;
-    case 'thinking_delta': return `thinking:${message.text}`;
-    case 'guest_text': return `guest:${message.text}`;
-    default: return idKey(message);
-  }
-}
+/** Ключи дедупликации снимка: id, идентичности доставки и хвосты текста последнего хода. */
+type SnapshotKeys = {
+  ids: Set<string>;
+  users: Set<string>;
+  /** Полный текст последнего хода по виду ('text' | 'thinking' | 'guest'). */
+  tails: Map<string, string>;
+};
 
 /**
- * Идентичность доставки user_message. Отметку времени присылают только доклады задач
- * и решения команды; у обычной реплики человека её нет, и тогда идентификатора
- * доставки не существует — такой кадр не дедуплицируется вовсе.
- */
-function userMessageKey(message: UserMessageLiveMessage): string | null {
-  if (message.timestamp === null) return null;
-  return `user:${message.timestamp}:${message.text}`;
-}
-
-/**
- * Ключи уже сохранённого снимка истории — с теми же префиксами, что у live-кадров.
+ * Ключи дедупликации снимка — с теми же префиксами, что у live-кадров.
  *
  * Содержимое (текст, реплики) берётся только из ПОСЛЕДНЕГО хода — от последней
  * user_message до конца: снимок прошлых ходов не должен глушить новый ответ, случайно
  * совпавший по тексту. Идентификаторы (инструменты, запросы) уникальны и берутся целиком.
  * `result` в дедупликацию не входит: это граница хода, а не повторяемое содержимое.
+ *
+ * Текст не становится ключом целой строки: история хранит текст хода блоками
+ * (TurnAccumulator → StoredTextMessage), а живая лента даёт тот же текст дельтами —
+ * точковое совпадение дельты с блоком не случается никогда, и текст печатается дважды.
+ * Поэтому текст — хвост последнего хода по виду (text/thinking/guest), и дельта
+ * опознаётся как его продолжение (см. consumeTextTail).
  */
-export function historyDedupKeys(history: readonly StoredMessage[]): Set<string> {
-  const keys = new Set<string>();
+function historyDedupKeys(history: readonly StoredMessage[]): SnapshotKeys {
+  const ids = new Set<string>();
+  const users = new Set<string>();
+  const tails = new Map<string, string>();
   let lastTurnStart = 0;
   for (let index = 0; index < history.length; index++) {
     const item = history[index];
@@ -244,19 +246,31 @@ export function historyDedupKeys(history: readonly StoredMessage[]): Set<string>
         if (!inLastTurn) break;
         // Реплика без отметки времени не даёт идентификатора доставки: текстовый ключ
         // глушил бы настоящую повторную реплику. Ключ есть только у докладов.
-        if (item.timestamp !== null) keys.add(`user:${item.timestamp}:${textOf(item.text)}`);
+        if (item.timestamp !== null) users.add(`user:${item.timestamp}:${textOf(item.text)}`);
         break;
       }
-      case 'text': if (inLastTurn) keys.add(`text:${textOf(item.text)}`); break;
-      case 'thinking': if (inLastTurn) keys.add(`thinking:${textOf(item.text)}`); break;
-      case 'tool_use': keys.add(`tool:${textOf(item.id)}`); break;
-      case 'ask_question': keys.add(`tool:${textOf(item.toolUseId)}`); break;
-      case 'plan_review': keys.add(`perm:${textOf(item.requestId)}`); break;
-      case 'team_plan': keys.add(`team:${textOf(item.planId)}`); break;
+      // Текст — не целые строки, а хвост последнего хода по виду: дельты живой ленты
+      // опознаются как его продолжение (см. consumeTextTail).
+      case 'text': if (inLastTurn) tails.set('text', (tails.get('text') ?? '') + textOf(item.text)); break;
+      case 'thinking': if (inLastTurn) tails.set('thinking', (tails.get('thinking') ?? '') + textOf(item.text)); break;
+      case 'tool_use': ids.add(`tool:${textOf(item.id)}`); break;
+      case 'ask_question': ids.add(`tool:${textOf(item.toolUseId)}`); break;
+      case 'plan_review': ids.add(`perm:${textOf(item.requestId)}`); break;
+      case 'team_plan': ids.add(`team:${textOf(item.planId)}`); break;
       default: break;
     }
   }
-  return keys;
+  return { ids, users, tails };
+}
+
+/**
+ * Идентичность доставки user_message. Отметку времени присылают только доклады задач
+ * и решения команды; у обычной реплики человека её нет, и тогда идентификатора
+ * доставки не существует — такой кадр не дедуплицируется вовсе.
+ */
+function userMessageKey(message: UserMessageLiveMessage): string | null {
+  if (message.timestamp === null) return null;
+  return `user:${message.timestamp}:${message.text}`;
 }
 
 /** Текст отказа хаба без обёртки SignalR: код отказа остаётся в строке. */
@@ -281,10 +295,23 @@ export class ChatSessionController implements LiveSession {
   private sessionDto: SessionDto | null = null;
   private buffering = false;
   private buffer: LiveMessage[] = [];
+  /** Идентичности доставки снимка (user_message с отметкой). */
   private seen = new Set<string>();
+  /** Id-ключи живых кадров этого поколения: тот же кадр не печатается дважды. */
   private seenIds = new Set<string>();
+  /** Id-ключи снимка истории: реплей сохранённого кадра не печатается из буфера. */
+  private snapshotIds = new Set<string>();
   /** Идентичности уже напечатанных user_message: повтор той же доставки не печатается. */
   private seenUsers = new Set<string>();
+  /**
+   * Хвост текста последнего хода снимка по виду ('text' | 'thinking' | 'guest'):
+   * дельта живой ленты опознаётся как его продолжение, а не как целая строка
+   * (см. consumeTextTail). Пустой хвост, начало нового хода в буфере и первый не
+   * подходящий кадр цепочку закрывают.
+   */
+  private textTails = new Map<string, string>();
+  /** В буфере этого окна начался новый ход: его текст не продолжение снимка. */
+  private bufferNewTurn = false;
   /** Снимок очереди сообщений: заменяется целиком на каждый pending_messages. */
   private pendingItems: PendingMessage[] = [];
   /**
@@ -349,6 +376,16 @@ export class ChatSessionController implements LiveSession {
     return BUSY_STATES.has(this.state) || this.acceptedSend;
   }
 
+  /**
+   * Номер текущего хода в общем реестре; 0 — чат не открыт или ещё никогда не был занят.
+   * Меняется только на начале нового хода (TurnRegistry.enter поднимает номер, когда ход
+   * не занят) — по нему потребитель шва отличает новый ход от продолжения прежнего.
+   */
+  turnSeq(): number {
+    const sessionId = this.sessionId;
+    return sessionId === null ? 0 : this.turns.currentSeq(sessionId);
+  }
+
   hasPendingPermission(): boolean {
     return this.permissions.size > 0;
   }
@@ -375,7 +412,10 @@ export class ChatSessionController implements LiveSession {
     this.pendingFresh = false;
     this.seen.clear();
     this.seenIds.clear();
+    this.snapshotIds.clear();
     this.seenUsers.clear();
+    this.textTails.clear();
+    this.bufferNewTurn = false;
     this.pendingItems = [];
     this.pendingSnapshotEpoch = 0;
     this.deltaSinceTurnEnd = false;
@@ -405,7 +445,7 @@ export class ChatSessionController implements LiveSession {
       }
       const history = await this.readHistory(session);
       if (epoch !== this.epoch) return null;
-      this.seen = historyDedupKeys(history);
+      this.applySnapshotKeys(history);
       return { history };
     } catch (err) {
       if (epoch === this.epoch) {
@@ -424,9 +464,7 @@ export class ChatSessionController implements LiveSession {
     this.buffering = false;
     const pending = this.buffer.splice(0);
     for (const message of pending) {
-      const key = contentKey(message);
-      if (key !== null && (this.seen.has(key) || this.seenIds.has(key))) continue;
-      if (key !== null) this.seenIds.add(key);
+      if (this.isBufferedDuplicate(message)) continue;
       this.dispatch(message);
     }
   }
@@ -548,6 +586,10 @@ export class ChatSessionController implements LiveSession {
     }
     if (this.sessionId === null || message.sessionId !== this.sessionId) return;
     if (this.buffering) {
+      // Начало нового хода в буфере — граница: текст после неё не продолжение снимка,
+      // даже если совпал с ним дословно. turn_start_phase приходит только с началом
+      // хода (status_changed — нет: сервер повторяет и текущий статус в JoinSession).
+      if (message.type === 'turn_start_phase') this.bufferNewTurn = true;
       this.buffer.push(message);
       return;
     }
@@ -622,6 +664,7 @@ export class ChatSessionController implements LiveSession {
     if (session === null || session.id !== sessionId) return;
     this.buffering = true;
     this.buffer = [];
+    this.bufferNewTurn = false;
     // С этой сверки снимок очереди ещё не приходил: всё, что есть сейчас, — прежний.
     this.pendingFresh = false;
     try {
@@ -665,8 +708,60 @@ export class ChatSessionController implements LiveSession {
    * несогласованный снимок снимает сама сверка — applySnapshot к нему не обращается.
    */
   private applySnapshot(history: StoredMessage[]): void {
-    this.seen = historyDedupKeys(history);
+    this.applySnapshotKeys(history);
     this.seenIds.clear();
+  }
+
+  /** Снимок становится своими ключами: id, идентичностями доставки и хвостами текста. */
+  private applySnapshotKeys(history: StoredMessage[]): void {
+    const keys = historyDedupKeys(history);
+    this.seen = keys.users;
+    this.snapshotIds = keys.ids;
+    this.textTails = keys.tails;
+  }
+
+  /**
+   * true — буферный кадр уже представлен снимком: по id, а текстовый кадр без id —
+   * как продолжение текста снимка (разная гранулярность: блок истории против дельт ленты).
+   * Id-ключ записывается в seenIds: тот же кадр не должен пройти дважды в одном поколении.
+   */
+  private isBufferedDuplicate(message: LiveMessage): boolean {
+    const id = idKey(message);
+    if (id !== null) {
+      if (this.seenIds.has(id) || this.snapshotIds.has(id)) return true;
+      this.seenIds.add(id);
+      return false;
+    }
+    switch (message.type) {
+      case 'text_delta': return this.consumeTextTail('text', message.text);
+      case 'thinking_delta': return this.consumeTextTail('thinking', message.text);
+      case 'guest_text': return this.consumeTextTail('guest', message.text);
+      default: return false;
+    }
+  }
+
+  /**
+   * true — текстовый кадр является продолжением снимка, а не новым текстом. История
+   * хранит текст хода блоками, живая лента даёт тот же текст дельтами: точковое
+   * сравнение целых строк печатало бы снятый ход второй раз. Кадр — продолжение, пока
+   * он входит в остаток хвоста с его начала; хвост сдвигается на кадр. Первый не
+   * подошедший кадр закрывает цепочку вида: дальше текст считается новым и со снимком
+   * не сверяется — настоящий новый ответ не должен быть проглочен совпадением.
+   */
+  private consumeTextTail(kind: string, text: string): boolean {
+    if (this.bufferNewTurn) {
+      this.textTails.delete(kind);
+      return false;
+    }
+    const rest = this.textTails.get(kind);
+    if (rest === undefined) return false;
+    if (!rest.startsWith(text)) {
+      this.textTails.delete(kind);
+      return false;
+    }
+    if (rest.length === text.length) this.textTails.delete(kind);
+    else this.textTails.set(kind, rest.slice(text.length));
+    return true;
   }
 
   private isLiveResync(sessionId: string, epoch: number): boolean {
@@ -859,6 +954,7 @@ export class ChatSessionController implements LiveSession {
         this.pendingItems = [];
         this.pendingSnapshotEpoch = 0;
         this.seenUsers.clear();
+        this.textTails.clear();
         this.acceptedSend = false;
         this.state = 'idle';
         this.events.chatClosed?.(message.sessionId);

@@ -766,3 +766,78 @@ test('S3b: pending_messages заменяет снимок, chat_deleted закр
   assert.ok(h.out().includes('Чат удалён'));
   assert.equal(h.controller.session, null);
 });
+
+test('R-Tail: блок истории и live-дельты того же хода — текст не печатается вторым', async () => {
+  // Окно «ход завершился между JoinSession и GET history»: в буфере дельты и result
+  // этого хода, в истории — тот же текст блоком. Снимок печатает вызывающий; буфер
+  // не должен добавить тот же текст дельтами — точковое сравнение с блоком не сработало бы.
+  let release: (response: Response) => void = () => {};
+  const gate = new Promise<Response>((resolve) => { release = resolve; });
+  const h = makeHarness({
+    historyGate: gate,
+    history: [{ kind: 'user_message', text: 'вопрос', timestamp: 111 }, { kind: 'text', text: 'привет мир' }],
+  });
+
+  const opening = h.controller.open(SESSION);
+  await tick();
+  // turn_start_phase здесь нет: этот ход начался до JoinSession, сервер его начало
+  // не повторяет — в буфере только статус-реплей, реплика с идентичностью и дельты.
+  h.hub.emit(status('s1', 'working'));
+  h.hub.emit({ type: 'user_message', sessionId: 's1', text: 'вопрос', attachedPaths: null, senderPersonaId: null, auto: false, senderOrigin: null, senderChatName: null, staffNote: null, timestamp: 111, delegationTaskId: null, senderUserId: null });
+  h.hub.emit({ type: 'text_delta', sessionId: 's1', text: 'при' });
+  h.hub.emit({ type: 'text_delta', sessionId: 's1', text: 'вет ' });
+  h.hub.emit({ type: 'text_delta', sessionId: 's1', text: 'мир' });
+  h.hub.emit({ type: 'result', sessionId: 's1', subtype: 'success', durationMs: 1000, numTurns: 1, usage: null, totalCostUsd: null, apiErrorStatus: null, permissionDenials: null, contextTokens: null, usageModel: null, durationApiMs: null, promptCache: null, upstreamProvider: null, upstreamModel: null });
+  release(json([{ kind: 'user_message', text: 'вопрос', timestamp: 111 }, { kind: 'text', text: 'привет мир' }]));
+  const opened = await opening;
+  assert.ok(opened !== null);
+  h.controller.flushBuffered();
+
+  const text = h.out();
+  assert.ok(!text.includes('при'), 'фрагмент текста, уже лежащий в снимке блоком, напечатан');
+  assert.ok(!text.includes('вет '), 'второй фрагмент того же блока напечатан');
+  assert.ok(!text.includes('мир'), 'последний фрагмент напечатан');
+  assert.ok(!text.includes('Вы: вопрос'), 'реплика с той же идентичностью доставки напечатана второй раз');
+});
+
+test('R-Tail: дельта нового хода, совпавшая с текстом прошлого, не проглочена', async () => {
+  // Ответ прошлого хода — «да». Новый ход начался после JoinSession (его начало —
+  // turn_start_phase), и его первый фрагмент совпадает дословно. Дословное совпадение
+  // с прошлым ходом не должно проглотить настоящий новый текст.
+  let release: (response: Response) => void = () => {};
+  const gate = new Promise<Response>((resolve) => { release = resolve; });
+  const h = makeHarness({
+    historyGate: gate,
+    history: [{ kind: 'user_message', text: 'прошлый вопрос' }, { kind: 'text', text: 'да' }],
+  });
+
+  const opening = h.controller.open(SESSION);
+  await tick();
+  h.hub.emit({ type: 'turn_start_phase', sessionId: 's1', phase: 'started' });
+  h.hub.emit({ type: 'text_delta', sessionId: 's1', text: 'да' });
+  release(json([{ kind: 'user_message', text: 'прошлый вопрос' }, { kind: 'text', text: 'да' }]));
+  const opened = await opening;
+  assert.ok(opened !== null);
+  h.controller.flushBuffered();
+
+  assert.ok(h.out().includes('да'), 'новый текст проглочен дословным совпадением с прошлым ходом');
+});
+
+test('R-Tail: turnSeq меняется только на начале нового хода', async () => {
+  // Число — сигнал смены хода для потребителя шва (цепочка Ctrl+C в терминале):
+  // 0 — хода не было; номер двигается только когда начинается следующий ход.
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  assert.equal(h.controller.turnSeq(), 0, 'несостоявшийся ход получил номер');
+
+  h.hub.emit(status('s1', 'working'));
+  const first = h.controller.turnSeq();
+  assert.equal(first, 1, 'первый ход не получил номер');
+
+  h.hub.emit(status('s1', 'active'));
+  assert.equal(h.controller.turnSeq(), first, 'номер сдвинулся, пока ход не идёт');
+
+  h.hub.emit(status('s1', 'working'));
+  assert.equal(h.controller.turnSeq(), first + 1, 'новый ход не изменил номер');
+});

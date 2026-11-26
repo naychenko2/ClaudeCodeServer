@@ -26,6 +26,11 @@
 // съедает live-буфер: его кадры разбираются против прежнего снимка — они могли прийти
 // во время чтения истории.
 //
+// Конец хода (result/exited) перечитывает историю и заменяет снимок: /history читает
+// локальный снимок, и он обязан отражать текущую сессию, а не момент открытия чата
+// (a2fafa19). Это не сверка после обрыва: соединения не менялось, поэтому JoinSession
+// и снимок очереди здесь не участвуют. Одна перечитка на ход.
+
 // Разрешения — очередь PermissionQueue (FIFO, dedup по requestId). Ответы переживают
 // reconnect: снимок истории меняет ключи истории, но не состав отвеченных запросов, а
 // replay уже решённого запроса не даёт второго RespondPermission. Interrupt — один на
@@ -302,6 +307,10 @@ export class ChatSessionController implements LiveSession {
   private connectionEpoch = 0;
   /** Идущая сверка: ключ sessionId + epoch, чтобы не запускать вторую параллельно. */
   private resync: { key: string; promise: Promise<void> } | null = null;
+  /** Идущая послеходовая перечитка истории: одной на ход, параллельной второй не бывает. */
+  private historyRefresh: { key: string; promise: Promise<void> } | null = null;
+  /** true — снимок этого хода уже перечитан: догнавший его result/exited не даёт второго чтения. */
+  private historyRefreshedForTurn = false;
   /** Разрыв случился при незавершённом потоке: текст мог потеряться. */
   private deltaSinceTurnEnd = false;
   /** Поколение, для которого пропуск уже напечатан: onReconnecting повторяется попытками. */
@@ -387,6 +396,7 @@ export class ChatSessionController implements LiveSession {
     this.deltaSinceTurnEnd = false;
     this.warnedMissFor = -1;
     this.verifyAfterTurn = false;
+    this.historyRefreshedForTurn = false;
     this.state = 'idle';
     this.permissions.clear();
 
@@ -675,6 +685,54 @@ export class ChatSessionController implements LiveSession {
   }
 
   /**
+   * Конец хода: снимок ленты перечитывается с сервера. /history показывает локальный
+   * снимок (terminal/commands.ts), и без этой перечитки он остаётся тем, что было на
+   * момент открытия чата: реплики и ответы текущей сессии в нём отсутствуют (a2fafa19).
+   * Здесь не нужно то, что нужно после обрыва: соединения не менялось — очередь сообщений
+   * и ожидающий интерактив сервер уже знает своё состояние, и JoinSession ради него не
+   * зовётся. Окно чтения — буфер, как при сверке после обрыва: кадры, пришедшие во время
+   * чтения, не теряются и не печатаются вторым разом. Одна перечитка на ход: догнавший
+   * этот же ход result или exited второго чтения не дают, следующий ход — получает свою.
+   */
+  private refreshHistoryAfterTurn(): void {
+    const sessionId = this.sessionId;
+    const session = this.sessionDto;
+    if (this.closed || sessionId === null || session === null) return;
+    const epoch = this.connectionEpoch;
+    const key = `${sessionId}:${epoch}`;
+    // Та же сверка этого поколения уже идёт (или идёт перечитка) — второе чтение не нужно.
+    if (this.resync !== null && this.resync.key === key) return;
+    if (this.historyRefresh !== null && this.historyRefresh.key === key) return;
+    // Содержимое этого хода уже перечитано: догнавший result или exited второй цели не даёт.
+    if (this.historyRefreshedForTurn) return;
+    this.historyRefreshedForTurn = true;
+    const promise = this.readHistoryNow(session, sessionId, epoch);
+    const record = { key, promise };
+    this.historyRefresh = record;
+    const clear = (): void => {
+      if (this.historyRefresh === record) this.historyRefresh = null;
+    };
+    void promise.then(clear, clear);
+  }
+
+  /** Перечитать историю и заменить снимок; результат чужого поколения отбрасывается. */
+  private async readHistoryNow(session: SessionDto, sessionId: string, epoch: number): Promise<void> {
+    this.buffering = true;
+    this.buffer = [];
+    try {
+      const history = await this.readHistory(session);
+      if (!this.isLiveResync(sessionId, epoch)) return;
+      this.applySnapshot(history);
+      this.flushBuffered();
+      this.events.historyReplaced?.(sessionId, history);
+    } catch {
+      // Снимок не заменился: вид остаётся прежним, а кадры, дошедшие во время чтения,
+      // разбираются против прежних ключей — они живые.
+      this.flushBuffered();
+    }
+  }
+
+  /**
    * true — реплику нужно напечатать. Дедуп идёт только по идентичности доставки
    * (отметке времени доклада): у обычной реплики человека её нет, поэтому совпадение
    * текста повтором не считается. Сверка со снимком истории — та же идентичность:
@@ -820,6 +878,9 @@ export class ChatSessionController implements LiveSession {
           message.subtype === 'success' ? 'success' : 'muted',
         );
         this.scheduleVerify();
+        // Ход закончен: его содержимое уже в истории сервера. Снимок перечитывается,
+        // чтобы /history показывал текущую сессию, а не момент открытия чата.
+        this.refreshHistoryAfterTurn();
         break;
       case 'error':
         this.renderer.endStream();
@@ -843,6 +904,7 @@ export class ChatSessionController implements LiveSession {
           interrupted ? 'muted' : 'error',
         );
         this.scheduleVerify();
+        this.refreshHistoryAfterTurn();
         break;
       }
       case 'chat_deleted': {
@@ -888,6 +950,8 @@ export class ChatSessionController implements LiveSession {
     const sessionId = this.sessionId;
     if (BUSY_STATES.has(status)) {
       if (sessionId !== null) this.turns.enter(sessionId);
+      // Новый ход: его содержимое ещё не перечитано.
+      this.historyRefreshedForTurn = false;
       this.state = status as TurnState;
       this.renderer.status(
         status === 'waiting'

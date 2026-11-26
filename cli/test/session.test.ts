@@ -11,7 +11,8 @@ import type { Writable } from 'node:stream';
 import { ApiClient, type FetchImpl } from '../src/api/client.ts';
 import type { SessionDto } from '../src/api/types.ts';
 import { parseLiveMessage, type LiveMessage, type PendingMessage } from '../src/protocol/serverMessages.ts';
-import { ChatSessionController, TurnRegistry } from '../src/session/controller.ts';
+import type { StoredMessage } from '../src/protocol/storedMessages.ts';
+import { ChatSessionController, type LiveSessionEvents, TurnRegistry } from '../src/session/controller.ts';
 import { TerminalRenderer } from '../src/terminal/renderer.ts';
 import { FakeHub } from './helpers/fake-hub.ts';
 
@@ -21,6 +22,8 @@ type Harness = {
   out: () => string;
   errs: () => string;
   fetchCalls: string[];
+  /** Сколько раз читался history-эндпоинт. */
+  historyReads: () => number;
   turns: TurnRegistry;
 };
 
@@ -50,27 +53,37 @@ function makeHarness(options: {
   histories?: Map<string, unknown>;
   /** Задержка GET history по id чата. */
   historyGates?: Map<string, Promise<Response>>;
+  /** Ответы на каждое чтение истории по порядку; дальше повторяется последний. */
+  historyResponses?: unknown[];
+  events?: LiveSessionEvents;
   turns?: TurnRegistry;
   verbose?: boolean;
 } = {}): Harness {
   const hub = new FakeHub();
   const { renderer, out, errs } = makeRenderer();
   const fetchCalls: string[] = [];
+  let reads = 0;
   const history = options.history ?? [];
   const fetchImpl: FetchImpl = async (input) => {
     const url = String(input);
     fetchCalls.push(url);
-    const gate = options.historyGates?.get(chatIdOf(url));
+    const id = chatIdOf(url);
+    if (id !== '') reads += 1;
+    const gate = options.historyGates?.get(id);
     if (gate !== undefined) return await gate;
     if (options.historyGate !== undefined) return await options.historyGate;
-    return json(options.histories?.get(chatIdOf(url)) ?? history);
+    if (options.historyResponses !== undefined && id !== '') {
+      const responses = options.historyResponses;
+      return json(responses[Math.min(reads - 1, responses.length - 1)]);
+    }
+    return json(options.histories?.get(id) ?? history);
   };
   const api = new ApiClient('http://srv.test', fetchImpl);
   const turns = options.turns ?? new TurnRegistry();
   const controller = new ChatSessionController({
-    api, token: 'Т', hub, renderer, turns, verbose: options.verbose ?? false,
+    api, token: 'Т', hub, renderer, turns, events: options.events, verbose: options.verbose ?? false,
   });
-  return { controller, hub, out, errs, fetchCalls, turns };
+  return { controller, hub, out, errs, fetchCalls, historyReads: () => reads, turns };
 }
 
 const SESSION: SessionDto = { id: 's1', name: 'Чат', projectId: null, status: 'active' };
@@ -429,6 +442,14 @@ test('S3b: unknown игнорируется, в --verbose печатается �
   assert.ok(verbose.out().includes('terminal_output'));
 });
 
+function resultFrame(): LiveMessage {
+  return {
+    type: 'result', sessionId: 's1', subtype: 'success', durationMs: 1000, numTurns: 1, usage: null,
+    totalCostUsd: null, apiErrorStatus: null, permissionDenials: null, contextTokens: null, usageModel: null,
+    durationApiMs: null, promptCache: null, upstreamProvider: null, upstreamModel: null,
+  };
+}
+
 function userMessage(text: string, timestamp: number | null = null): LiveMessage {
   return {
     type: 'user_message', sessionId: 's1', text, attachedPaths: null, senderPersonaId: null,
@@ -622,6 +643,62 @@ test('R-QA (b76df024): свой ответ на разрешение не наз
   assert.ok(!text.includes('ответ дан в другом клиенте'), 'свой ответ назван ответом другого клиента');
   assert.equal(h.controller.hasPendingPermission(), false, 'отвеченный запрос остался в очереди');
   assert.equal(h.hub.count('perm:'), 1, 'свой ответ ушёл на сервер дважды');
+});
+
+test('R-QA (a2fafa19): конец хода перечитывает снимок — /history видит текущую сессию', async () => {
+  // Живой стенд: чат открыт (снимок пуст), человек отправил реплику, сервер ответил.
+  // /history читает локальный снимок, поэтому он обязан быть перечитан после конца хода.
+  const applied: StoredMessage[][] = [];
+  const h = makeHarness({
+    historyResponses: [
+      [],
+      [{ kind: 'user_message', text: 'раз' }, { kind: 'text', text: 'ответ' }],
+    ],
+    events: { historyReplaced: (_sessionId, history) => { applied.push(history); } },
+  });
+
+  const opened = await h.controller.open(SESSION);
+  assert.ok(opened !== null);
+  h.controller.flushBuffered();
+  assert.equal(applied.length, 0, 'открытие заменило снимок, которого ещё нет');
+
+  await h.controller.send('раз');
+  h.hub.emit({ type: 'text_delta', sessionId: 's1', text: 'ответ' });
+  h.hub.emit(resultFrame());
+  await tick();
+  await tick();
+
+  assert.equal(h.historyReads(), 2, 'после конца хода история не перечитана');
+  assert.deepEqual(
+    applied,
+    [[{ kind: 'user_message', text: 'раз' }, { kind: 'text', text: 'ответ' }]],
+    'снимок остался моментом открытия — /history не показал бы текущую сессию',
+  );
+  // Живая лента не меняется: перечитка заменяет снимок, а не печатает его содержимое.
+  assert.equal(h.out().split('ответ').length - 1, 1, 'содержимое снимка напечатано вторым разом в живой ленте');
+});
+
+test('R-QA (a2fafa19): result и догнавший его exited одного хода дают одну перечитку', async () => {
+  const h = makeHarness({ historyResponses: [[]] });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  const atOpen = h.historyReads();
+
+  h.hub.emit(status('s1', 'working'));
+  h.hub.emit(resultFrame());
+  await tick();
+  assert.equal(h.historyReads(), atOpen + 1, 'result не перечитал историю');
+
+  // Тот же ход догоняет exited: его содержимое уже перечитано, второй цели нет.
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  await tick();
+  assert.equal(h.historyReads(), atOpen + 1, 'exited того же хода дал вторую перечитку');
+
+  // Новый ход — новая перечитка: без неё /history отстаёт от текущего содержания чата.
+  h.hub.emit(status('s1', 'working'));
+  h.hub.emit(resultFrame());
+  await tick();
+  assert.equal(h.historyReads(), atOpen + 2, 'второй ход не перечитал историю');
 });
 
 test('S3b: pending_messages заменяет снимок, chat_deleted закрывает чат', async () => {

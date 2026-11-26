@@ -165,6 +165,11 @@ vi.mock('../lib/git', async (importOriginal) => {
 //     «нет активного чата → выбираем live[0]». Без неё «приоритет адреса» оставался бы
 //     формальным: список открыл бы первый чат, пока диплинк ещё разрешается. ──
 const mockSessionList = vi.hoisted(() => [] as Session[]);
+// Порядок разрешения на стенде: ответ списка и разрешение pending-канала — продолжения
+// одной сети. Если канал разрешается ПЕРВЫМ, автовыбор прилетает ПОЗЖЕ и читает СТАЛОЕ
+// ref-зеркало активного чата (re-render ещё не случился). Режим 'micro' даёт тот же
+// порядок: цепочка микрозадач, которая прилетает после разрешения канала, но до ре-рендера.
+const autoSelectMode = vi.hoisted(() => ({ mode: 'sync' as 'sync' | 'micro' }));
 vi.mock('../components/SessionList', async () => {
   const { createElement, useEffect, useRef } = await import('react');
   return {
@@ -175,11 +180,19 @@ vi.mock('../components/SessionList', async () => {
       useEffect(() => { activeRef.current = activeSession ?? null; }, [activeSession]);
       useEffect(() => {
         if (onSessionsListChanged && mockSessionList.length) onSessionsListChanged(mockSessionList);
-        if (!initializedRef.current && mockSessionList.length) {
+        const tryAutoSelect = () => {
+          if (initializedRef.current) return;
+          if (!mockSessionList.length) return;
           initializedRef.current = true;
           const live = mockSessionList.filter(s => !s.archivedAt);
           if (!activeRef.current && live.length > 0) onSelect?.(live[0], undefined, true);
-        }
+        };
+        if (autoSelectMode.mode === 'micro') {
+          // Цепочка микрозадач: автовыбор прилетает ПОСЛЕ разрешения pending-канала
+          // (его продолжение короче), но ДО ре-рендера — тот же порядок, что в браузере,
+          // где continuation'ы сети идут раньше планировщика React
+          Promise.resolve().then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => tryAutoSelect());
+        } else tryAutoSelect();
       }, [onSessionsListChanged, onSelect, mockSessionList.length]);
       return createElement('div', { 'data-testid': 'sessionlist-stub' });
     },
@@ -272,6 +285,7 @@ describe('WorkspacePage: диплинк на чат против сохранё�
     win.MutationObserver = class { observe() {} disconnect() {} takeRecords() { return []; } };
     win.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
     store.clear(); sstore.clear();
+    autoSelectMode.mode = 'sync';
     mockSessionList.length = 0;
     mockData.chats.length = 0;
     chatPanelMock.sessionId = null;
@@ -314,6 +328,65 @@ describe('WorkspacePage: диплинк на чат против сохранё�
     expect(chatPanelMock.sessionId, `открыт не чат из адреса (открыт: ${chatPanelMock.sessionId})`).toBe('chatGen');
     // Адрес не потерял чат из ссылки
     expect(win.window.location.hash, `адрес потерял chatId (${win.window.location.hash})`).toContain('/chat/chatGen');
+  });
+
+  // 61a9f94f (дефект, QA-фикстуры 0e77ab13): новый профиль браузера — сохранённого состояния
+  // нет, в списке несколько чатов, самый свежий (первый) — НЕ названный в адресе.
+  // Ожидание: открыт названный; факт на стенде: активным становился самый свежий (автовыбор).
+  it('c1b: новый профиль (сохранённого нет), в адресе не самый свежий чат — открывается названный', async () => {
+    const win = globalThis as any;
+    // Сохранённого состояния нет (новый профиль); самый свежий чат — control2 (первый в
+    // списке), в адресе назван zone — не первый
+    wsState.activeSession = null;
+    mockSessionList.push(chatGen, chatPriv);
+    mockData.chats.push(chatGen, chatPriv);
+    win.sessionStorage.setItem('cc_pending_project_chat', 'p1|chatPriv');
+    win.window.location.hash = '#/project/p1/chat/chatPriv';
+    win.window.history.state = null;
+    const { container } = mountWorkspace();
+    await act(async () => { vi.advanceTimersByTime(100); });
+    for (let i = 0; i < 20 && !findNodeByAttr(container, 'data-testid', 'chat-panel-stub'); i++) {
+      await act(async () => { vi.advanceTimersByTime(100); });
+    }
+    expect(chatPanelMock.seen, `самый свежий чат показался в центре (${JSON.stringify(chatPanelMock.seen)})`).not.toContain('chatGen');
+    expect(chatPanelMock.sessionId, `открыт не чат из адреса (открыт: ${chatPanelMock.sessionId})`).toBe('chatPriv');
+    expect(win.window.location.hash, `адрес потерял chatId (${win.window.location.hash})`).toContain('/chat/chatPriv');
+  });
+
+  // 61a9f94f: порядок разрешения на стенде — ответ списка и разрешение канала это
+  // продолжения одной сети, и в браузере continuation'ы сети идут раньше ре-рендера
+  // React. Если канал выигрывает, холодный автовыбор списка прилетает ПОЗЖЕ и читает
+  // ещё старое ref-зеркало активного чата → открывал свой первый чат вместо названного.
+  it('c1d: канал разрешается раньше автовыбора — названный чат остаётся активным', async () => {
+    const win = globalThis as any;
+    autoSelectMode.mode = 'micro'; // автовыбор — сразу за разрешением канала, до ре-рендера
+    wsState.activeSession = null;
+    mockSessionList.push(chatGen, chatPriv);
+    mockData.chats.push(chatGen, chatPriv);
+    win.sessionStorage.setItem('cc_pending_project_chat', 'p1|chatPriv');
+    win.window.location.hash = '#/project/p1/chat/chatPriv';
+    win.window.history.state = null;
+    mountWorkspace();
+    await act(async () => { vi.advanceTimersByTime(100); });
+    expect(chatPanelMock.sessionId, `автовыбор перебил разрешённый диплинк (открыт: ${chatPanelMock.sessionId})`).toBe('chatPriv');
+    expect(chatPanelMock.seen, `в центре показывался самый свежий (${JSON.stringify(chatPanelMock.seen)})`).not.toContain('chatGen');
+  });
+
+  // Тот же сценарий в обычном порядке (автовыбор раньше разрешения канала — он перехвачен):
+  // контроль, что починка не меняет штатный порядок.
+  it('c1e: обычный порядок (автовыбор первым) — названный чат открывается после разрешения', async () => {
+    const win = globalThis as any;
+    autoSelectMode.mode = 'sync';
+    wsState.activeSession = null;
+    mockSessionList.push(chatGen, chatPriv);
+    mockData.chats.push(chatGen, chatPriv);
+    win.sessionStorage.setItem('cc_pending_project_chat', 'p1|chatPriv');
+    win.window.location.hash = '#/project/p1/chat/chatPriv';
+    win.window.history.state = null;
+    mountWorkspace();
+    await act(async () => { vi.advanceTimersByTime(100); });
+    expect(chatPanelMock.sessionId, `открыт не чат из адреса (открыт: ${chatPanelMock.sessionId})`).toBe('chatPriv');
+    expect(chatPanelMock.seen, `в центре показывался самый свежий (${JSON.stringify(chatPanelMock.seen)})`).not.toContain('chatGen');
   });
 
   it('c2: чата из адреса нет в списке — «чат недоступен», другой чат НЕ открыт', async () => {

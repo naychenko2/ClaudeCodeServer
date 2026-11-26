@@ -648,11 +648,15 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
   // «Подряд» считается отдельно в покое и в ходе: Ctrl+C в покое не засчитывается ходу,
   // который начал не пользователь (очередь от другого клиента), — иначе первый же Ctrl+C
   // в этом ходе вышел бы вместо Interrupt. Ввод строки рвёт цепочку в обоих состояниях.
+  // Цепочка хода привязана к номеру хода: ход, начатый без единого нажатия после
+  // закончившегося, — новый, и его первый Ctrl+C обязан прервать, а не выйти.
   let idleCtrlC = 0;
   let turnCtrlC = 0;
+  let lastTurnSeq: number | null = null;
   const resetSigintChain = (): void => {
     idleCtrlC = 0;
     turnCtrlC = 0;
+    lastTurnSeq = null;
   };
   let exiting = false;
   /**
@@ -662,6 +666,11 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
   const handleSigint = (): { exit: boolean; clear: boolean } => {
     if (session !== undefined && session.isBusy()) {
       idleCtrlC = 0; // Ctrl+C в покое не продолжает цепочку хода
+      const turnSeq = session.turnSeq();
+      if (turnSeq !== lastTurnSeq) {
+        turnCtrlC = 0; // цепочка прошлого хода в новый не переходит
+        lastTurnSeq = turnSeq;
+      }
       turnCtrlC += 1;
       if (turnCtrlC === 1) {
         renderer.print('^C — прерываю ход…', 'muted');

@@ -273,6 +273,34 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         return SendUserOutcome.Started;
     }
 
+    // Дефект 46a86c5f: реплика, дошедшая до live-рассылки, записывается в историю ПЕРЕД неё.
+    // Прежний порядок был обратным: OnUserMessage стоял в конце приёма, а пути отказа ниже
+    // (вердикт детского маршрута и лимитов, EnsureProcessOrRefuse) выходили раньше записи —
+    // реплика оставалась «видимой только в ленте»: хаб вернул Started (клиент нарисовал баллон),
+    // карточка отказа в истории есть, самой реплики — нет, и после перезагрузки исчезает и баллон.
+    // Порядок «запись → её live-копия» — тот же инвариант, что у метки доставки 4ffef4a1f:
+    // live-реплика опознаётся снимком истории по одной метке, то есть запись и есть источник.
+    // Отказанный ход остаётся НЕ закрытым (RefuseTurnAsync не даёт result-закрытия: он пишет
+    // error/result/exited в текущий прогон): реплика держится в текущем ходе аккумулятора и
+    // дойдёт до диска вместе с этим же отказом (error-flush) — отдельного снимка не нужно.
+    // Одна точка вызова — перед live-рассылкой. Она закрывает все пути отказа после неё.
+    // До DeviceWaitGate запись не ставится: при офлайн-устройстве сообщение остаётся в
+    // DeviceWaitQueue и будет доставлено повторно (ParkForDeviceAsync) — дубль. Ранние точки
+    // отказа (сфера персоны, «пиши сюда только владельцу-ребёнку») записи не получают: до них
+    // live-рассылки не было вовсе, а отказ автора — сознательный контракт (см. ChildTurnRefusal).
+    private async Task RecordAcceptedUserMessageAsync(SessionEntry entry, string text,
+        IReadOnlyList<string> attachedPaths, bool systemDirective, bool auto, string? senderPersonaId,
+        string? senderOrigin, string? staffNote, string? senderUserId, int agentDepth)
+    {
+        // Аккумулятор — до записи: его штатное место (EnsureProcessCoreAsync) на отказанных путях
+        // не достигается; тот же приём, что у RefuseTurnAsync-веток выше.
+        await _process.EnsureAccumulatorAsync(entry);
+        entry.Accumulator!.OnUserMessage(text, attachedPaths, viaAgent: agentDepth >= 1,
+            systemDirective: systemDirective, auto: auto, senderPersonaId: senderPersonaId,
+            senderOrigin: senderOrigin, staffNote: staffNote,
+            senderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
+    }
+
     // Ход, не начатый по причине отказа: сообщение об ошибке в ленте, статус Error, процесс не трогаем.
     // action — метка на карточке отказа: по «change-companion» фронт узнаёт отказ сферы персоны
     // (personaZone.ts isZoneRefusal) и предлагает сменить собеседника; отказу маршрута ребёнка
@@ -357,6 +385,10 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // EnsureProcessCoreAsync, куда эта ветка не доходит).
         if (ChildTurnRefusal(entry, senderUserId) is { } childRefusal)
         {
+            // Здесь реплика НЕ записывается — и это не пропущенный случай дефекта: до этой точки
+            // live-рассылки ещё не было, а сам отказ — «не пиши сюда» (B8d, ADR-041 И9′): реплика
+            // не-участника не входит в переписку ребёнка (КураторСообщениеВУроке в
+            // ChildSubjectProjectTurnsTests.cs:193 держит именно этот контракт).
             await _process.EnsureAccumulatorAsync(entry);
             await RefuseTurnAsync(sessionId, entry, childRefusal);
             await CloseQueuedPhaseAsync(sessionId, queuedShown);
@@ -451,6 +483,18 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // тихо перевозим его на здоровую подписку пула (та же модель и эндпоинт)
         _process.TryPoolFailover(sessionId, entry);
 
+        // Дефект 46a86c5f: запись реплики в историю — ПЕРЕД её live-баллоном. Живая реплика —
+        // копия записи, а не самостоятельное событие (тот же инвариант, что у метки доставки
+        // 4ffef4a1f: live-реплика опознаётся снимком истории по одной метке). Прежний порядок
+        // был обратным: баллон шёл до записи, а пути отказа ниже (вердикт детского маршрута,
+        // EnsureProcessOrRefuse) выходили раньше записи — реплика оставалась «видимой только в
+        // ленте»: после перезагрузки её нет ни в снимке, ни в ленте, при том что карточка отказа
+        // в истории есть (RefuseTurnAsync). Здесь, а не выше DeviceWaitGate: при офлайн-устройстве
+        // сообщение остаётся в DeviceWaitQueue и будет доставлено повторно (ParkForDeviceAsync) —
+        // запись до парковки дала бы дубль.
+        await RecordAcceptedUserMessageAsync(entry, text, attachedPaths, systemDirective, auto,
+            senderPersonaId, senderOrigin, staffNote, senderUserId, agentDepth);
+
         // Live-баллон пользовательского сообщения — в session-группу, до тяжёлого старта
         // CLI-процесса. Адресация зависит от того, кто рисовал реплику оптимистично:
         //  • авто-отправка (командный ход, автоматизация, задача) и доставка из очереди
@@ -542,8 +586,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
 
         await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Working);
 
-        entry.Accumulator?.OnUserMessage(text, attachedPaths, viaAgent: agentDepth >= 1, systemDirective: systemDirective, auto: auto, senderPersonaId: senderPersonaId, senderOrigin: senderOrigin, staffNote: staffNote,
-            senderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
+        // Реплика записана выше, до live-рассылки и до любой точки отказа (RecordAcceptedUserMessageAsync).
         // Сообщение пользователя = начало нового хода в основном дереве (зеркало
         // сброса skippingWorktreeTurn в SessionChangedPaths.Extract)
         entry.TurnInWorktree = false;

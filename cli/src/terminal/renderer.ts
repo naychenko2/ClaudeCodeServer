@@ -129,6 +129,9 @@ export class TerminalRenderer {
 
   status(text: string, kind: RendererStyle = 'muted'): void {
     this.external(() => {
+      // Статус — отдельная строка: открытую строку потока закрываем, иначе статус
+      // прилипнет к последнему куску ответа («…текст.Готов к вводу.»).
+      this.closeStreamLine();
       const line = this.decorate(sanitizeForTerminal(text), kind);
       this.clearStatus();
       this.statusLine = line;

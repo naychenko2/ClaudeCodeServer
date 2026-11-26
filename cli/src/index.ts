@@ -10,7 +10,7 @@ import { SessionHubClient } from './hub/client.ts';
 import { ConfigPathError } from './paths.ts';
 import { ChatSessionController } from './session/controller.ts';
 import { createCommandRegistry, ContextStore, type CommandContext, reportCommandError } from './terminal/commands.ts';
-import { Prompter, startRepl } from './terminal/repl.ts';
+import { Prompter, releaseRawMode, startRepl } from './terminal/repl.ts';
 import { TerminalRenderer } from './terminal/renderer.ts';
 
 const VERSION = '0.1.0';
@@ -224,7 +224,9 @@ async function main(): Promise<number> {
 main().then(
   (code) => { process.exitCode = code; },
   (err) => {
-    // Управляемый конец вместо unhandled rejection: одна строка и код выхода.
+    // Сбой за пределами обёрнутых путей: снять raw-режим, иначе процесс останется на
+    // живом raw-stdin и не ответит на Ctrl+C. Затем — одна строка и код выхода.
+    releaseRawMode();
     const text = err instanceof ConfigError || err instanceof Error ? err.message : String(err);
     process.stderr.write(`! ${text}\n`);
     process.exitCode = 1;

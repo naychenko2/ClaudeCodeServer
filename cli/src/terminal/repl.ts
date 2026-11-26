@@ -451,6 +451,10 @@ export class ReplTerminal {
   /** Зона ввода: строки подсказки, под ними строка «prompt + набранное». */
   private draw(): void {
     if (this.closed) return;
+    // Пока идёт поток ответа, зона не рисуется: иначе набранный символ лёг бы в строку
+    // ответа, и после endStream в ленте осталось бы «…текст› x». Буфер копится, зону
+    // возвращает restore() по концу потока.
+    if (this.renderer.streaming) return;
     const suggestions = this.editor.renderLines();
     const lines = [...suggestions, `${this.prompt}${this.buffer}`];
     this.erase();
@@ -474,6 +478,22 @@ export class ReplTerminal {
   }
 }
 
+/**
+ * Снять raw-режим, если он остался включённым после сбоя. Точка входа зовёт это из
+ * обработчика reject: исключение за границами обёрнутых путей иначе оставило бы raw-stdin
+ * живым, и процесс повис бы, не отвечая на Ctrl+C. Ошибка возврата режима не подменяет
+ * исходную — терминал мог закрыться раньше нас.
+ */
+export function releaseRawMode(input: NodeJS.ReadStream = process.stdin): void {
+  const stream = input as RawCapable;
+  if (typeof stream.setRawMode !== 'function') return;
+  try {
+    stream.setRawMode(false);
+  } catch {
+    // Возвращать режим уже некому: терминал закрыт раньше нас.
+  }
+}
+
 export type ReplOptions = {
   /** Единый реестр slash-команд: из него же строятся подсказка и /help. */
   registry: CommandRegistry;
@@ -485,6 +505,10 @@ export type ReplOptions = {
   session?: LiveSession;
   /** Источник строк для неинтерактивного ввода и тестов; на TTY не используется. */
   input?: Readable;
+  /** Приёмник вывода TTY-формы; по умолчанию process.stdout. Нужен тестам raw-цикла. */
+  output?: Writable;
+  /** Форма ввода: true — TTY-цикл на переданных потоках (проверка выхода из raw-формы). */
+  tty?: boolean;
   /** Потолок ожидания ответа на Interrupt при выходе (мс); молчащий сервер не держит Ctrl+C. */
   interruptExitTimeoutMs?: number;
 };
@@ -521,7 +545,8 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
   const interruptExitTimeoutMs = options.interruptExitTimeoutMs ?? DEFAULT_INTERRUPT_EXIT_TIMEOUT_MS;
   const editor = new CompletionEditor(registry, renderer);
   // Явно переданный источник — всегда путь строк и ключей: он и есть форма теста и pipe.
-  const isTty = options.input === undefined && Boolean((process.stdin as NodeJS.ReadStream).isTTY);
+  // Явный `tty` — та же форма TTY на переданных потоках: на ней проверяется raw-цикл.
+  const isTty = options.tty ?? (options.input === undefined && Boolean((process.stdin as NodeJS.ReadStream).isTTY));
 
   /** Одна строка в разборе: повторный Enter после выполнения не запускает её второй раз. */
   let inFlight = false;
@@ -658,7 +683,12 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
 
   if (isTty) {
     // TTY: raw-режим — Tab/Esc/стрелки живут здесь, а не только в тестовой ветке ниже.
-    const terminal = new ReplTerminal(renderer, registry);
+    const terminal = new ReplTerminal(
+      renderer,
+      registry,
+      (options.input ?? process.stdin) as NodeJS.ReadStream,
+      options.output ?? process.stdout,
+    );
     // Выход закрывает терминал на всех путях: /quit, EOF, второй Ctrl+C. Иначе raw-stdin
     // держит цикл событий и процесс клиента висит до таймаута.
     const exit = async (code: number): Promise<number> => {
@@ -688,6 +718,8 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
       resetSigintChain();
       const code = await runLine(value);
       if (code !== null) return await exit(code);
+      // Второй Ctrl+C мог прийти, пока команда ещё выполнялась: выход не ждёт следующей строки.
+      if (exiting) return await exit(0);
       if (quitRequested) return await exit(0); // /quit пришёл во время выполнения: выходим после неё
     }
   }

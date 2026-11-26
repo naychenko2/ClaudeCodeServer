@@ -1033,6 +1033,14 @@ public abstract class SessionManagerTestBase : IDisposable
     protected static void SetQueueFrozen(object entry, bool value) =>
         entry.GetType().GetField("QueueFrozen")!.SetValue(entry, value);
 
+    // Живой ожидатель awaited-хода агента (REST SendMessageAndWaitAsync / chats_send).
+    // Подставляем напрямую: гонять настоящий chats_send ради одного поля незачем.
+    protected static void SetTurnWaiter(object entry, TaskCompletionSource<TurnResult>? waiter) =>
+        entry.GetType().GetField("TurnWaiter")!.SetValue(entry, waiter);
+
+    protected static TaskCompletionSource<TurnResult>? GetTurnWaiter(object entry) =>
+        (TaskCompletionSource<TurnResult>?)entry.GetType().GetField("TurnWaiter")!.GetValue(entry);
+
     protected async Task<SendAndWaitResult> InvokeEnqueuePendingAsync(string sessionId, object entry, string text)
     {
         var method = typeof(SessionManager).GetMethod("EnqueuePendingAsync",

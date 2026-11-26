@@ -143,19 +143,6 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
 
         if (!auto && !systemDirective)
         {
-            // Идёт awaited-ход агента (REST SendMessageAndWaitAsync выставил TurnWaiter): не
-            // запускаем параллельный пользовательский ход — иначе его result ошибочно разрезолвил
-            // бы чужой ожидатель (agentDepth). Авто-ходы (work-loop/automation) не в счёт: они
-            // не выставляют TurnWaiter и идут строго после result предыдущего.
-            //
-            // Осознанное исключение из «честной очереди»: здесь пользователь получает отказ, а
-            // не enqueue + interrupt. Прерывание такого хода отдало бы ждущему агенту огрызок
-            // (exited резолвит ожидателя тем, что успело написаться) — а сообщение пользователя
-            // всё равно легло бы в очередь. Окно узкое: awaited-ход живёт до таймаута chats_send,
-            // после которого ожидатель снимается и следующая попытка идёт обычным путём.
-            if (entry.TurnWaiter is not null)
-                throw new InvalidOperationException("Сессия занята другим ходом");
-
             // Человек написал в чат — цепочка автоотчётов оборвана: дальше это уже новый разговор,
             // и накопленная глубина не должна запрещать отчёты по нему
             entry.ReportChainDepth = 0;
@@ -185,7 +172,18 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // уже статус собственной доставки (см. про Dispatched)
             var statusSnapshot = entry.Info.Status;
             var turnInFlight = statusSnapshot is SessionStatus.Working or SessionStatus.Waiting;
-            if (loopActive || turnInFlight)
+            // Живой ожидатель awaited-хода агента (REST SendMessageAndWaitAsync / chats_send) —
+            // такая же занятость, как идущий ход. Прежний throw «Сессия занята другим ходом»
+            // доезжал до хаба общей ошибкой «An unexpected error occurred invoking 'SendMessage'»
+            // (дефект 583b48ae, 26.11.2026 12:09:54), пока в чате шёл awaited-ход агента. Без этой
+            // проверки хуже: в окне между взятием ожидателя (Interlocked) и ApplyStatusAsync(Working)
+            // статус ещё прежний (Active/Finished) — реплика человека запустила бы ПАРАЛЛЕЛЬНЫЙ ход,
+            // и result awaited-хода разрешил бы чужого ожидателя. Awaited-ход при этом НЕ прерываем:
+            // прерывание отдало бы ждущему агенту огрызок (exited резолвит ожидателя тем, что успело
+            // написаться). Реплика встаёт в очередь и доедет штатным drain по result/error/exited —
+            // TurnCompletion снимает ожидателя ДО запуска разбора.
+            var waiterAlive = Volatile.Read(ref entry.TurnWaiter) is not null;
+            if (loopActive || turnInFlight || waiterAlive)
             {
                 // Потолок очереди проверяем ДО побочных эффектов: разморозка очереди на отказе
                 // QueueFull не откатывается, и пользователь получил бы исключение при уже
@@ -228,9 +226,14 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                 // kill сверяемся с текущим состоянием: ждущий ход всё ещё ждёт, а очередь
                 // ещё не разобрана. Для цикла «до готово» такой сверки нет — там прерывание
                 // не привязано к Waiting и ход в любом случае продолжится нашей итерацией.
+                // Живого ожидателя awaited-хода агента не прерываем ни в каком статусе, включая
+                // Waiting: человек может ответить на карточку, ожидатель разрешится штатно, и
+                // очередь доиграется. Прерывание же вернуло бы chats_send обрубок, а реплика
+                // человека всё равно ждала бы своей очереди.
                 var stillPreemptable = loopActive
                     || (entry.Info.Status is SessionStatus.Waiting && HasPending(entry));
-                if (turnInFlight
+                if (!waiterAlive
+                    && turnInFlight
                     && (loopActive || statusSnapshot is SessionStatus.Waiting)
                     && stillPreemptable
                     && enqueued is not SendAndWaitResult.Queued { Dispatched: true })
@@ -1180,6 +1183,13 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         lock (entry.PendingLock)
         {
             if (entry.QueueFrozen) return;
+            // Живой ожидатель awaited-хода агента (chats_send): ход не закончен, и второй
+            // параллельный ход разрешил бы его result чужому ожидателю. Fail-fast под тем же
+            // замком, что изъятие сообщения; снимает ожидателя TurnCompletion — ДО запуска drain
+            // по result/error/exited, поэтому второй точки правды не заводим. Гонка
+            // Active + TurnWaiter (ожидатель взят, статус ещё не успел стать Working, либо уже
+            // вернулся в Active) закрыта той же проверкой: статус здесь не читается вовсе.
+            if (Volatile.Read(ref entry.TurnWaiter) is not null) return;
             if (entry.Info.WorkLoop is not null)
             {
                 // Цикл «до готово» активен: пользовательские сообщения продолжают цикл как

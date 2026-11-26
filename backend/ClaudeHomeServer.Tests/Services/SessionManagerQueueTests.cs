@@ -1120,6 +1120,143 @@ public class SessionManagerQueueTests : SessionManagerTestBase
         _sut.GetPending(session.Id).Should().BeEmpty("очередь разобрана по exited убитого хода");
     }
 
+    // --- Живой ожидатель awaited-хода агента (TurnWaiter, дефект 583b48ae) ---
+    // Прод-дефект: человек писал в чат, пока шёл awaited-ход агента через chats_send, и получал
+    // общую «Ошибка отправки: An unexpected error occurred invoking 'SendMessage' on the server»:
+    // ядро приёма бросало «Сессия занята другим ходом» вместо постановки в очередь.
+
+    [Theory]
+    [InlineData(SessionStatus.Working)]
+    [InlineData(SessionStatus.Waiting)]
+    [InlineData(SessionStatus.Active)]
+    public async Task SendMessage_ЖивойTurnWaiter_РепликаВОчередьБезПрерыванияИВторогоХода(SessionStatus status)
+    {
+        // Живой ожидатель awaited-хода — такая же занятость, как идущий ход, при любом статусе:
+        // Active — окно между взятием ожидателя и ApplyStatusAsync(Working), и без проверки
+        // реплика человека запустила бы параллельный ход (его result разрешил бы чужого ожидателя).
+        var session = await MkBusySessionAsync("waiter-" + status, status);
+        session.Name = "есть имя";
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        var waiter = new TaskCompletionSource<TurnResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        SetTurnWaiter(entry, waiter);
+
+        var outcome = await _sut.SendMessageAsync(session.Id, "Ну как?", []);
+
+        outcome.Should().Be(SendUserOutcome.Queued, "ожидатель awaited-хода — занятость, а не отказ хаба");
+        adapter.Verify(a => a.Interrupt(), Times.Never(), "awaited-ход агента не прерываем — chats_send ждёт не обрубок");
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Text.Should().Be("Ну как?");
+        ((object?)GetTurnWaiter(entry)).Should().BeSameAs(waiter, "ожидатель жив и не разрешён");
+
+        // В статусе Active постановка форсирует drain — гейт ожидателя обязан его отбить.
+        // В Working/Waiting тот же инвариант держит штатный разбор по терминалу (следующий тест).
+        await (Task)InvokePrivate("DrainNextPendingAsync", session.Id)!;
+        await WaitForSendAsync(adapter, TimeSpan.FromMilliseconds(300));
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Never(), "параллельный ход не запускается");
+        _sut.GetPending(session.Id).Should().ContainSingle("drain не изымает сообщение при живом ожидателе");
+    }
+
+    [Fact]
+    public async Task DrainNextPending_ЖивойTurnWaiter_НеИзымаетСообщение_АПослеСнятияДоставляет()
+    {
+        // Гонка Active + TurnWaiter: чат по статусу свободен, а awaited-ход агента ещё жив.
+        // Drain обязан уступить ПОД PendingLock (fail-fast), не изымая сообщение; снятие
+        // ожидателя (то же Interlocked-снятие, что делает TurnCompletion) открывает разбор.
+        var session = await MkBusySessionAsync("drain-waiter", SessionStatus.Active);
+        session.Name = "есть имя";
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        EnqueueUser(entry, "ждала ожидателя");
+        var waiter = new TaskCompletionSource<TurnResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        SetTurnWaiter(entry, waiter);
+
+        await (Task)InvokePrivate("DrainNextPendingAsync", session.Id)!;
+        await WaitForSendAsync(adapter, TimeSpan.FromMilliseconds(300));
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Never());
+        _sut.GetPending(session.Id).Should().ContainSingle("сообщение не изъято, пока ожидатель жив");
+
+        SetTurnWaiter(entry, null);
+
+        await (Task)InvokePrivate("DrainNextPendingAsync", session.Id)!;
+        adapter.Verify(a => a.SendMessageAsync(It.Is<string>(t => t.Contains("ждала ожидателя")),
+            It.IsAny<IReadOnlyList<string>>(), It.IsAny<int>(), It.IsAny<bool>()), Times.Once(),
+            "после снятия ожидателя очередь доигрывается");
+        _sut.GetPending(session.Id).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("result")]
+    [InlineData("error")]
+    [InlineData("exited")]
+    public async Task TurnWaiter_Терминал_СнимаетОжидателяИДоставляетОчередьПоФИФО(string kind)
+    {
+        // Ожидатель живёт до терминала прогона и снимается TurnCompletion ДО запуска drain —
+        // на этом порядке держится доставка накопленного. Ровно один ход за терминал и прежний
+        // FIFO: второй drain не запускается (после первой доставки статус снова Working), голова
+        // очереди уходит первой, хвост ждёт конца уже этого хода.
+        var session = await MkBusySessionAsync("waiter-end-" + kind, SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        // exited без result: разбор по мёртвому прогону (drainOnDeadRun) видит HasLiveTurn=false
+        if (kind == "exited")
+            adapter.SetupGet(a => a.HasLiveTurn).Returns(false);
+        var waiter = new TaskCompletionSource<TurnResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        SetTurnWaiter(entry, waiter);
+
+        (await _sut.SendMessageAsync(session.Id, "первая реплика", [])).Should().Be(SendUserOutcome.Queued);
+        (await _sut.SendMessageAsync(session.Id, "вторая реплика", [])).Should().Be(SendUserOutcome.Queued);
+        _sut.GetPending(session.Id).Should().HaveCount(2);
+
+        ServerMessage terminal = kind switch
+        {
+            "result" => new ResultMessage("success", 10, 1, null, null),
+            "error" => new ErrorMessage("провайдер недоступен"),
+            _ => new ExitedMessage(),
+        };
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            terminal, TestRunId);
+
+        ((object?)GetTurnWaiter(entry)).Should().BeNull("терминал снимает ожидателя");
+        waiter.Task.IsCompleted.Should().BeTrue("ожидатель chats_send разрешён, а не брошен");
+        await WaitForSendAsync(adapter, TimeSpan.FromSeconds(2));
+        adapter.Verify(a => a.SendMessageAsync(It.Is<string>(t => t.Contains("первая реплика")),
+            It.IsAny<IReadOnlyList<string>>(), It.IsAny<int>(), It.IsAny<bool>()), Times.Once(),
+            "голова очереди доставлена ровно один раз");
+        adapter.Verify(a => a.SendMessageAsync(It.Is<string>(t => t.Contains("вторая реплика")),
+            It.IsAny<IReadOnlyList<string>>(), It.IsAny<int>(), It.IsAny<bool>()), Times.Never(),
+            "второе сообщение ждёт конца уже доставленного хода");
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Text.Should().Be("вторая реплика");
+    }
+
+    [Fact]
+    public async Task SendMessage_ЖивойTurnWaiter_ПереполненнаяОчередь_ОтказПрежний()
+    {
+        // Потолок очереди и QueueFull не менялись: реплика сверх десяти не добавляется,
+        // вызывающий получает тот же понятный отказ, а ожидатель не трогается.
+        var session = await MkBusySessionAsync("waiter-full", SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        var waiter = new TaskCompletionSource<TurnResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        SetTurnWaiter(entry, waiter);
+        for (var i = 0; i < 10; i++) EnqueueUser(entry, "ждёт " + i);
+
+        var act = async () => await _sut.SendMessageAsync(session.Id, "сверх потолка", []);
+
+        (await act.Should().ThrowAsync<InvalidOperationException>())
+            .Which.Message.Should().Contain("10 сообщений");
+        _sut.GetPending(session.Id).Should().HaveCount(10, "реплика сверх потолка не добавлена");
+        ((object?)GetTurnWaiter(entry)).Should().BeSameAs(waiter);
+        adapter.Verify(a => a.Interrupt(), Times.Never());
+    }
+
     // --- Непрочитанность: доводка статуса не воскрешает точку у прочитанного чата ---
 
     [Fact]

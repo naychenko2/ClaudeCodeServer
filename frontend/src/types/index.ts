@@ -583,8 +583,11 @@ export type ServerMessage = { sessionId: string } & (
   // action — признак предлагаемого действия под карточкой: единственное значение
   // "window-1m-drop" рисует кнопку «Продолжить в стандартном окне» (POST /api/chats/{id}/window-1m/drop).
   // null/undefined — обычная ошибка, кнопки нет. Сравнение по строке, а не по тексту —
-  // формулировка ошибки живёт на сервере и может меняться
-  | { type: 'error'; text: string; details?: string; action?: string | null }
+  // формулировка ошибки живёт на сервере и может меняться.
+  // canRetry=false — «повторить этот текст нельзя»: отказ ДО приёма реплики (исход хаба
+  // refused), повтор которого вызвал бы уже другую реплику. null/undefined — прежнее
+  // поведение (карточка с «Повторить»); признак несёт сервер, выводить его из текста нельзя
+  | { type: 'error'; text: string; details?: string; action?: string | null; canRetry?: boolean | null }
   | { type: 'rate_limit'; limitType: string; resetsAt?: string; status?: string; utilization?: number; isUsingOverage?: boolean; overageStatus?: string; overageResetsAt?: string }
   | { type: 'compact_boundary'; trigger: string; preTokens?: number; postTokens?: number }
   // Прокси локальной модели обрезал историю хода (kind='prune'), увёл сжатие в облако

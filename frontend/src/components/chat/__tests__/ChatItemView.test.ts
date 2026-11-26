@@ -644,6 +644,54 @@ describe('ChatItemView — миниатюры вложений в пузыре (
   });
 });
 
+// Контракт отказа «refused» (b49bb364): реплика отклонена ДО приёма в переписку — своего
+// баллона в ленте нет, поэтому «Повторить» под такой карточкой отправил бы ПРЕДЫДУЩУЮ
+// реплику (ChatPanel.tsx:1375 берёт последний user_message). Сервер несёт canRetry=false,
+// карточка не рисует кнопку. Мутация: `item.canRetry &&` → `online &&` — красный первый
+// тест; убрать кнопку или её onClick — красный второй.
+type FNodeRef = NonNullable<ReturnType<typeof findNodeByAttr>>;
+function buttonByText(root: FNodeRef, text: string): FNodeRef | null {
+  let hit: FNodeRef | null = null;
+  const walk = (x: FNodeRef) => {
+    if (hit) return;
+    if (x.nodeType === 3 && x.nodeValue === text) { hit = x.parentElement; return; }
+    for (const c of x.childNodes) walk(c);
+  };
+  walk(root);
+  return hit;
+}
+
+describe('ChatItemView: карточка не повторяемого отказа', () => {
+  const REFUSAL = 'Ход детского чата запускает только его владелец-ребёнок';
+  const refusalItem = (canRetry: boolean): ChatItem => ({ kind: 'error', text: REFUSAL, canRetry });
+
+  it('canRetry=false: текст отказа на месте, кнопки «Повторить» нет', () => {
+    const html = renderItem(refusalItem(false));
+    expect(html).toContain(REFUSAL);
+    expect(html, 'под не повторяемым отказом выросла кнопка повтора').not.toContain('Повторить');
+  });
+
+  it('canRetry=true: «Повторить» есть и зовёт onRetry (якорь мутации)', () => {
+    installFakeDom();
+    try {
+      const onRetry = vi.fn();
+      const noop = () => {};
+      const { root, container } = mount(createElement(ChatItemView, {
+        item: refusalItem(true), index: 0, online: true,
+        onToggleThinking: noop, onAllowPermission: noop, onDenyPermission: noop, onAllowAlways: noop,
+        onAnswerQuestion: noop, onRespondPlan: noop, onSwitchMode: noop, onRetry, onInterrupt: noop,
+      }));
+      const btn = buttonByText(container, 'Повторить');
+      expect(btn, 'кнопки «Повторить» под повторяемой ошибкой нет').not.toBeNull();
+      act(() => (reactProps(btn!)!.onClick as (e: unknown) => void)({ stopPropagation: noop }));
+      expect(onRetry).toHaveBeenCalledTimes(1);
+      act(() => root.unmount());
+    } finally {
+      uninstallFakeDom();
+    }
+  });
+});
+
 // Строка статуса старта хода (turn_start_phase): тексты фаз без таймера.
 describe('ChatItemView: turn_start_phase', () => {
   it.each([

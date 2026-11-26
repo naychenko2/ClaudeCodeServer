@@ -682,6 +682,21 @@ describe('applyServerMessage: завершение хода', () => {
     expect(next.items).toEqual([{ kind: 'error', text: 'упало', canRetry: true }]);
   });
 
+  // Отказ ДО приёма реплики (исход хаба refused, контракт b49bb364): своего баллона в ленте
+  // нет, и «Повторить» отправил бы предыдущую реплику — сервер несёт canRetry=false, live-
+  // карточка с ним сходится с историей после F5 (normalizeHistory даёт false)
+  it('error с серверным canRetry=false — карточка без повтора', () => {
+    const next = run([{ type: 'error', text: 'не принято', canRetry: false }], state({ isWaiting: true }));
+    expect(next.isWaiting).toBe(false);
+    expect(next.items).toEqual([{ kind: 'error', text: 'не принято', canRetry: false }]);
+  });
+
+  // null — сервер признак не выставил: обычные сбои провайдера на новый контракт не переводим
+  it('error с canRetry=null — прежнее поведение: карточка с повтором', () => {
+    const next = run([{ type: 'error', text: 'сбой', canRetry: null }]);
+    expect(next.items).toEqual([{ kind: 'error', text: 'сбой', canRetry: true }]);
+  });
+
   it('file_changed добавляется в ленту', () => {
     const next = run([{ type: 'file_changed', path: 'src/a.ts', added: 3, removed: 1 }]);
     expect(next.items).toEqual([{ kind: 'file_changed', path: 'src/a.ts', added: 3, removed: 1 }]);

@@ -971,9 +971,15 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
         // придёт подмена модели, элемент схлопнется в её маркер (appendModelSwitched).
         // action — признак предлагаемого действия под карточкой (window-1m-drop): проброс
         // без сравнения с текстом, чтобы смена формулировки на бэке не сломала UI молча
+        // canRetry — серверный признак «этот текст можно отправить снова». Отказ ДО приёма
+        // реплики (исход хаба refused) несёт false: своего баллона в ленте нет, и «Повторить»
+        // отправил бы предыдущую реплику (ChatPanel.tsx:1375) вместо отклонённой. Без поля —
+        // прежнее поведение (true): обычные сбои провайдера на новый контракт не переводим.
+        // С false live-карточка совпадает с историей после F5 (normalizeHistory даёт false);
+        // без поля — как до правки.
         // Отказ после ожидания (в т.ч. «движок не отвечает») — финальная красная карточка;
         // её собственный индикатор ожидания (если был) снят: красный исход его перебивает
-        items: [...dropLocalTurnQueue(prev.items), { kind: 'error', text: msg.text, canRetry: true, ...(msg.details ? { details: msg.details } : {}), ...(msg.action ? { action: msg.action } : {}) }],
+        items: [...dropLocalTurnQueue(prev.items), { kind: 'error', text: msg.text, canRetry: msg.canRetry ?? true, ...(msg.details ? { details: msg.details } : {}), ...(msg.action ? { action: msg.action } : {}) }],
       };
 
     case 'exited': {

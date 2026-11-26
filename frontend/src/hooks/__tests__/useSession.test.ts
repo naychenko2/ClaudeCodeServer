@@ -58,7 +58,7 @@ const m = vi.hoisted(() => ({
     (_projectId: string, sid: string, q: { after: number; fp?: string }, onBytes?: (n: number) => void) => m.getHistoryTail(sid, q, onBytes)),
   joinSession: vi.fn<(sid: string) => Promise<void>>(async () => { }),
   leaveSession: vi.fn<(sid: string) => Promise<void>>(async () => { }),
-  sendMessage: vi.fn<() => Promise<'started' | 'queued' | 'queued-preempted'>>(async () => 'started'),
+  sendMessage: vi.fn<() => Promise<'started' | 'queued' | 'queued-preempted' | 'refused'>>(async () => 'started'),
   preemptForPending: vi.fn<(sid: string) => Promise<void>>(async () => { }),
   // Обработчики сообщений хаба — через них тест играет роль сервера
   messageHandlers: [] as Array<(msg: unknown) => void>,
@@ -675,6 +675,89 @@ describe('useSession: прерывание хода ради очереди', ()
     await chat.first.preemptForPending();
 
     expect(chat.render().items.some(i => i.kind === 'interrupted')).toBe(false);
+
+    chat.unmount();
+  });
+});
+
+describe('useSession: отказ ДО приёма реплики (исход refused, контракт b49bb364)', () => {
+  // Карточка отказа — то же событие error, что ляжет в историю: текст и canRetry несёт сервер
+  const REFUSAL_TEXT = 'Ход детского чата запускает только его владелец-ребёнок';
+  const emitRefusal = (sid: string) =>
+    m.messageHandlers.forEach(h => h({ type: 'error', sessionId: sid, text: REFUSAL_TEXT, canRetry: false }));
+
+  // Ровно одна серверная карточка и ни одного пользовательского баллона: отклонённой
+  // реплики нет ни в ленте, ни в истории (ADR-041 И9′), и второй карточки об одном нет
+  const expectOnlyRefusalCard = (items: ChatItem[]) => {
+    expect(items.filter(i => i.kind === 'error')).toHaveLength(1);
+    expect(items.at(-1)).toMatchObject({ kind: 'error', text: REFUSAL_TEXT, canRetry: false });
+    expect(items.some(i => i.kind === 'user_message')).toBe(false);
+  };
+
+  it('ответ хаба раньше live-ошибки: ни баллона, ни своей ошибки — одна карточка', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    m.sendMessage.mockResolvedValueOnce('refused');
+    await chat.first.send('пиши сюда');
+    // До карточки сервера лента пуста: useSession не рисует оптимистичный баллон и не
+    // добавляет локальную error поверх уже идущего отказа
+    expect(chat.render().items.filter(i => i.kind === 'error' || i.kind === 'user_message')).toHaveLength(0);
+
+    emitRefusal(sid);
+    expectOnlyRefusalCard(chat.render().items);
+    expect(chat.render().isWaiting).toBe(false); // флаг снимает редьюсер на этом же событии
+
+    chat.unmount();
+  });
+
+  it('live-ошибка, обогнавшая ответ хаба: та же одна карточка, без баллона', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    // Гонка: сервер разослал отказ раньше, чем вернул исход отправки
+    m.sendMessage.mockImplementationOnce(async () => { emitRefusal(sid); return 'refused'; });
+    await chat.first.send('пиши сюда');
+
+    expectOnlyRefusalCard(chat.render().items);
+    expect(chat.render().isWaiting).toBe(false);
+
+    chat.unmount();
+  });
+
+  it('после refused нечего повторять: баллона нет, а карточка — canRetry=false', async () => {
+    const sid = nextSid();
+    // Чат с завершённым ходом: в ленте ЕСТЬ предыдущая реплика. Именно её взял бы
+    // «Повторить» (ChatPanel.tsx:1375 ищет последний user_message) вместо отклонённой —
+    // поэтому отказ несёт canRetry=false, и кнопки под карточкой нет (см. ChatItemView.test)
+    m.getHistory.mockResolvedValue([...DONE_TURN]);
+    const chat = openChat(sid);
+    await flush();
+
+    m.sendMessage.mockResolvedValueOnce('refused');
+    await chat.first.send('пиши сюда');
+    emitRefusal(sid);
+
+    const items = chat.render().items;
+    expect(items.filter(i => i.kind === 'user_message')).toHaveLength(1); // только прежняя, из истории
+    expect(items.at(-1)).toMatchObject({ kind: 'error', text: REFUSAL_TEXT, canRetry: false });
+    expect(items.some(i => i.kind === 'error' && i.canRetry === true)).toBe(false);
+
+    chat.unmount();
+  });
+
+  it('исход started по-прежнему рисует ровно один баллон (регрессия c3)', async () => {
+    const sid = nextSid();
+    const chat = openChat(sid);
+    await flush();
+
+    await chat.first.send('обычное'); // 'started' по умолчанию — ход идёт
+    const items = chat.render().items;
+    expect(items.filter(i => i.kind === 'user_message')).toHaveLength(1);
+    expect(items.at(-1)).toMatchObject({ kind: 'user_message', text: 'обычное' });
+    expect(chat.render().isWaiting).toBe(true);
 
     chat.unmount();
   });

@@ -325,6 +325,12 @@ public class ChildLiveProcessRouteRefusalTests : IClassFixture<ChildLiveProcessR
         history.OfType<StoredUserMessage>().Should()
             .Contain(m => m.Text == "объясни мне дроби",
                 "реплика принята до отказа вердикта — она обязана быть в истории, а не только в ленте");
+        // S-SRV-9 (дефект 49464d80): поздний отказ тоже не завершает ход — в истории ровно
+        // карточка отказа, без StoredResultMessage(subtype "error"): по ней детская лента
+        // добавила бы вторую общую плашку поверх обещания точки отказа (childFeedFilter.ts:
+        // case 'result' → plate при subtype ≠ success).
+        history.OfType<StoredResultMessage>().Should().BeEmpty(
+            "хода не было — нечего завершать: второй правды об отказе на диске нет");
 
         // Ход не дошёл до процесса: мокадтер — тот же живой процесс, что был до правки
         AssertTurnNotSent(adapter, "отказанный ход не дошёл до процесса");

@@ -285,21 +285,33 @@ function userMessageKey(message: UserMessageLiveMessage): string | null {
 }
 
 /**
+ * Признак отправителя user_message — минимальная форма, которую несут и live-сообщение
+ * (serverMessages.ts:109), и сохранённая запись истории (storedMessages.ts:23).
+ * В снимке истории поля может не быть вовсе (readHistory не разбирает записи,
+ * api/client.ts:121-128) — поэтому форма опциональна и проверка ниже на это рассчитана.
+ */
+export type UserMessageOrigin = { auto?: boolean | null; senderChatName?: string | null };
+
+/**
  * Служебное сообщение, а не реплика человека: доклад задачи или решение команды.
  * Признак — `auto` либо имя чата-отправителя (`senderChatName`), как в веб-морде
  * (chatReducer.ts:567). Отметка времени (`timestamp`) признаком служебного НЕ является:
  * с 4ffef4a1f её несёт и обычная реплика человека, и метка нужна только для дедупа
  * доставки — иначе реплика человека уезжала бы в ветку докладов.
  */
-function isServiceMessage(message: UserMessageLiveMessage): boolean {
-  return message.auto || (message.senderChatName !== null && message.senderChatName !== '');
+function isServiceMessage(message: UserMessageOrigin): boolean {
+  return message.auto === true || (typeof message.senderChatName === 'string' && message.senderChatName !== '');
 }
 
-/** Подпись живого user_message: служебный доклад не выдаётся за реплику человека. */
-function userMessageLabel(message: UserMessageLiveMessage): string {
+/**
+ * Подпись user_message — одна для живой ленты и снимка /history: служебный доклад
+ * не выдаётся за реплику человека. Разъезжание подписей ленты и истории — дефект,
+ * который эта функция и закрывает (хвост ревью a25ba32c7).
+ */
+export function userMessageLabel(message: UserMessageOrigin): string {
   if (!isServiceMessage(message)) return 'Вы: ';
   const from = message.senderChatName;
-  return from !== null && from !== '' ? `Из «${from}»: ` : 'Авто: ';
+  return typeof from === 'string' && from !== '' ? `Из «${from}»: ` : 'Авто: ';
 }
 
 /** Текст отказа хаба без обёртки SignalR: код отказа остаётся в строке. */

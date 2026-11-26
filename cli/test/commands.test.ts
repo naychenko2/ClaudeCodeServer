@@ -628,6 +628,29 @@ test('history: /history берёт последние N из уже выбран
   assert.ok(out().slice(out().length - 200).includes('1..50'));
 });
 
+test('history: /history подписывает доклад докладом, а реплику человека — репликой (та же логика, что в живой ленте)', async () => {
+  const history = [
+    { kind: 'user_message', text: 'вопрос' },
+    { kind: 'user_message', text: 'доклад', senderChatName: 'Задача: собрать' },
+    { kind: 'user_message', text: 'авто-доклад', auto: true },
+  ];
+  const { fetch } = makeFetch([
+    { match: /\/api\/chats\/c1$/, body: { id: 'c1', name: 'Планы', projectId: null, status: 'active' } },
+    { match: /\/api\/chats\/c1\/history$/, body: history },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const run = runner(registry, c);
+  await run('/open', ['c1']);
+  await run('/history');
+  const shown = out();
+  assert.ok(shown.includes('Вы: вопрос'), 'реплика человека не подписана как реплика');
+  assert.ok(shown.includes('Из «Задача: собрать»: доклад'), 'доклад по имени чата не подписан как доклад');
+  assert.ok(shown.includes('Авто: авто-доклад'), 'авто-доклад не подписан как авто-доклад');
+  assert.ok(!shown.includes('Вы: доклад'), 'доклад печатается как реплика человека');
+  assert.ok(!shown.includes('Вы: авто-доклад'), 'авто-доклад печатается как реплика человека');
+});
+
 // --- S3b: живой REPL — Ctrl+C, /stop, /quit, разрешение и EOF ---
 
 function fakeLiveSession(initialBusy: boolean, interruptGate?: Promise<void>): {

@@ -15,7 +15,7 @@
 import { ApiClient, ConnectionError } from '../api/client.ts';
 import type { PersonaDto, ProjectDto, SessionDto } from '../api/types.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
-import type { LiveSession } from '../session/controller.ts';
+import { userMessageLabel, type LiveSession } from '../session/controller.ts';
 import { TerminalRenderer } from './renderer.ts';
 
 /** Личное пространство в списках и статусе: чаты без проекта (§4.3). */
@@ -222,7 +222,9 @@ function printHistory(c: CommandContext, history: StoredMessage[], count: number
     // значением: форма записи проверена только типом, но не рантаймом.
     switch (item.kind) {
       case 'user_message':
-        renderer.print(`Вы: ${item.text ?? ''}`);
+        // Та же подпись, что в живой ленте: реплика — «Вы: », доклад по имени чата —
+        // «Из «…»: », авто-доклад — «Авто: » (общая userMessageLabel, не дублируем).
+        renderer.print(`${userMessageLabel(item)}${item.text ?? ''}`);
         break;
       case 'text':
         renderer.print(`Ответ: ${item.text ?? ''}`);

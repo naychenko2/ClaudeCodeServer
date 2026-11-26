@@ -306,15 +306,25 @@ public class ChildLiveProcessRouteRefusalTests : IClassFixture<ChildLiveProcessR
 
         // Ровно тот вызов, который делает хаб SendMessage (SessionHub.cs:307-309): при живом
         // процессе прежний путь проходил его молча — с1 проверяется самим этим фактом
-        await Sessions.SendMessageAsync(lessonId, "объясни мне дроби", [], senderUserId: childId);
+        var outcome = await Sessions.SendMessageAsync(lessonId, "объясни мне дроби", [], senderUserId: childId);
 
-        var history = await Sessions.GetHistoryAsync(lessonId);
+        // S-SRV-3 (c2): вердикт маршрута стоит ПОСЛЕ live-рассылки реплики (TurnIntake.cs:489-498
+        // раньше этой точки) — реплика принята в переписку, исход «принято». «refused» здесь
+        // отнял бы у клиента баллон реплики, которую он уже увидел: до перезагрузки её не было бы,
+        // после — она вернулась бы из истории. Отказ живёт своей карточкой в ленте (ниже),
+        // это не меняет исход постановки.
+        outcome.Should().Be(SendUserOutcome.Started, "поздний отказ не отзывает принятую реплику");
+
+        var history = (await Sessions.GetHistoryAsync(lessonId)).ToList();
+        // Вердикт маршрута — одна точка RefuseTurnAsync: в истории ровно одна карточка отказа
         history.OfType<StoredErrorMessage>().Should()
-            .Contain(m => m.Text == ChildRoute.RefusedText,
-                "в ленте урока — детский текст точки отказа (опекуны в профиле, отказ опубликован)");
-        history.OfType<StoredErrorMessage>().Should()
-            .Contain(m => m.Text == ChildRoute.RefusedText && m.Action == ChildRoute.RefusalAction,
-                "детский отказ в ленте несёт метку «child-route-refusal»");
+            .ContainSingle(m => m.Text == ChildRoute.RefusedText && m.Action == ChildRoute.RefusalAction,
+                "в ленте урока — детский отказ с меткой «child-route-refusal» и ровно одна карточка");
+        // Реплика записана до live-рассылки (RecordAcceptedUserMessageAsync): поздний отказ
+        // не отменяет её запись — она остаётся в истории, как и увиденный клиентом баллон
+        history.OfType<StoredUserMessage>().Should()
+            .Contain(m => m.Text == "объясни мне дроби",
+                "реплика принята до отказа вердикта — она обязана быть в истории, а не только в ленте");
 
         // Ход не дошёл до процесса: мокадтер — тот же живой процесс, что был до правки
         AssertTurnNotSent(adapter, "отказанный ход не дошёл до процесса");

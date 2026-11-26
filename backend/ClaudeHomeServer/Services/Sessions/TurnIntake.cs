@@ -267,10 +267,15 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             }
         }
 
-        await SendDirectAsync(sessionId, entry, text, attachedPaths, mode, systemDirective, auto,
+        var refusedBeforeAccept = await SendDirectAsync(sessionId, entry, text, attachedPaths, mode, systemDirective, auto,
             senderPersonaId, suppressTasksExecute, senderOrigin, senderConnectionId: senderConnectionId, staffNote: staffNote, cause: cause, agentDepth: agentDepth,
             senderUserId: senderUserId, queuedShown: queuedShown);
-        return SendUserOutcome.Started;
+        // Исход для клиента — про реплику, а не про ход: «refused» только там, где реплика не
+        // дошла до live-рассылки (отказ сферы, отказ не-владельца детского чата) — её нет ни в
+        // ленте, ни в истории, и оптимистичный баллон рисовать нечем. Всё, что дошло до
+        // рассылки, принято: поздний отказ маршрута/лимитов и парковка DeviceWait — другой
+        // исход (карточка отказа в ленте), а не «реплики нет».
+        return refusedBeforeAccept ? SendUserOutcome.Refused : SendUserOutcome.Started;
     }
 
     // Дефект 46a86c5f: реплика, дошедшая до live-рассылки, записывается в историю ПЕРЕД неё.
@@ -307,20 +312,25 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     }
 
     // Ход, не начатый по причине отказа: сообщение об ошибке в ленте, статус Error, процесс не трогаем.
-    // action — метка на карточке отказа: по «change-companion» фронт узнаёт отказ сферы персоны
-    // (personaZone.ts isZoneRefusal) и предлагает сменить собеседника; отказу маршрута ребёнка
-    // даётся своя метка «child-route-refusal» (константа в ChildRoute) — фронт показывает ребёнку
-    // текст точки отказа как есть (без неё childFeedFilter.ts подменяет любой error общей плашкой,
-    // дефект 5f7854e7). Отказу маршрута «сменить собеседника» не даётся: собеседник урока —
-    // репетитор предмета, ребёнку менять нечего.
+    // action — метка на карточке отказа, её задаёт ТОЛЬКО точка отказа, значения различны по смыслу:
+    // «change-companion» — отказ сферы персоны (personaZone.ts isZoneRefusal), фронт предлагает
+    // сменить собеседника; «child-route-refusal» — отказ маршрута ребёнка (константа в ChildRoute),
+    // фронт показывает ребёнку текст точки отказа как есть (без неё childFeedFilter.ts подменяет
+    // любой error общей плашкой, дефект 5f7854e7); null — действия нет (отказ не-владельца детского
+    // чата: собеседник урока при ребёнке остаётся, менять нечего; default на «change-companion»
+    // предлагал бы смену там, где это не отказ сферы).
+    // CanRetry=false: отказанный ход не повторяется тем же сообщением — «Повторить» на живой
+    // карточке отправило бы предыдущую реплику вместо отклонённой (повтор упирается в тот же
+    // отказ). Флаг только живой: карточка из истории его не несёт и не нужна — chatReducer
+    // (.ts:233) ставит canRetry=false всем ошибкам снимка истории.
     private async Task RefuseTurnAsync(string sessionId, SessionEntry entry, string reason,
-        string? action = PersonaZone.ChangeCompanionAction)
+        string? action)
     {
         _log.LogWarning("Ход чата {Session} отклонён: {Reason}", sessionId, reason);
         var runId = TurnProcessHost.NextRunId(); // сквозной счётчик прогонов живёт в хосте (S3-5)
         entry.RunId = runId;
         var acc = entry.Accumulator!;
-        await _completion.OnMessageQueuedAsync(sessionId, acc, new ErrorMessage(reason, ExpectResultFollows: true, Action: action), runId);
+        await _completion.OnMessageQueuedAsync(sessionId, acc, new ErrorMessage(reason, ExpectResultFollows: true, Action: action, CanRetry: false), runId);
         await _completion.OnMessageQueuedAsync(sessionId, acc, new ResultMessage(
             Subtype: "error", DurationMs: 0, NumTurns: 0, Usage: null, TotalCostUsd: null), runId);
         await _completion.OnMessageQueuedAsync(sessionId, acc, new ExitedMessage(), runId);
@@ -366,7 +376,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // Непосредственный запуск хода в процесс (гейты очереди уже пройдены либо не требуются).
     // fromQueue — доставка пользовательского сообщения из очереди: клиент рисовал его
     // призраком, поэтому live-баллон бродкастим так же, как для сервер-инициированных отправок.
-    private async Task SendDirectAsync(string sessionId, SessionEntry entry, string text,
+    // Возвращает «отказано до принятия реплики»: true — реплика не дошла до live-рассылки
+    // (ранние точки отказа: сфера персоны, не-владелец детского чата); её нет ни в ленте, ни в
+    // истории, и исход для клиента — Refused. Всё остальное — false: поздние отказы (вердикт
+    // детского маршрута и лимитов, пересборка процесса) идут ПОСЛЕ live-баллона, реплика принята
+    // и остаётся в переписке; парковка DeviceWait — сообщение будет доставлено повторно.
+    private async Task<bool> SendDirectAsync(string sessionId, SessionEntry entry, string text,
         IReadOnlyList<string> attachedPaths, string? mode, bool systemDirective, bool auto,
         string? senderPersonaId, bool suppressTasksExecute, string? senderOrigin, string? senderConnectionId = null,
         bool fromQueue = false, string? staffNote = null, DeliveryCause cause = DeliveryCause.Unknown,
@@ -379,9 +394,11 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // (S3-7: проверка опущена к владельцу зоны — ChatSettings.ZoneRefusalForTurn).
         if (_settings.ZoneRefusalForTurn(entry) is { } refusal)
         {
-            await RefuseTurnAsync(sessionId, entry, refusal);
+            // Метка сферы — единственная, где фронт предлагает «сменить собеседника»: отказ именно
+            // сферы, и смена собеседника его снимает.
+            await RefuseTurnAsync(sessionId, entry, refusal, action: PersonaZone.ChangeCompanionAction);
             await CloseQueuedPhaseAsync(sessionId, queuedShown);
-            return;
+            return true;
         }
 
         // Б8d (ADR-041 И9′, решение 85): ход в детском чате — только его владельца-ребёнка.
@@ -395,9 +412,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // не-участника не входит в переписку ребёнка (КураторСообщениеВУроке в
             // ChildSubjectProjectTurnsTests.cs:193 держит именно этот контракт).
             await _process.EnsureAccumulatorAsync(entry);
-            await RefuseTurnAsync(sessionId, entry, childRefusal);
+            // Без метки: это не отказ сферы — собеседник урока (репетитор предмета) при ребёнке
+            // остаётся, предлагать «сменить собеседника» здесь нечего (метка была по default
+            // параметра — чужое предложение на чужом отказе).
+            await RefuseTurnAsync(sessionId, entry, childRefusal, action: null);
             await CloseQueuedPhaseAsync(sessionId, queuedShown);
-            return;
+            return true;
         }
 
         // ДИАГНОСТИКА повторных доставок (инцидент 2026-08-10): каждая доставка хода в
@@ -421,7 +441,9 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                 AttachedPaths: attachedPaths.Count > 0 ? attachedPaths : null, Mode: mode,
                 SenderUserId: senderUserId));
             await CloseQueuedPhaseAsync(sessionId, queuedShown);
-            return;
+            // Не отказ: сообщение ждёт устройство и будет доставлено (ParkForDeviceAsync) —
+            // «refused» здесь отнял бы у клиента то, что всё равно придёт.
+            return false;
         }
 
         var deliverySrc = fromQueue ? "fromQueue" : auto ? "auto" : "hub";
@@ -563,17 +585,22 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     await _process.EnsureAccumulatorAsync(entry);
                     await RefuseTurnAsync(sessionId, entry, routeRefusal, action: ChildRoute.RefusalAction);
                     await CloseQueuedPhaseAsync(sessionId, queuedShown);
-                    return;
+                    // Не «refused»: live-баллон этой реплики уже ушёл выше — отказ вердикта
+                    // приходит ПОСЛЕ принятия реплики в переписку, исход остаётся «принято».
+                    return false;
                 }
             }
             // Х-W4-74 (дефект f974e03f): отказ живого маршрута — тот же исход приёма, что отказ
             // сферы/автора выше: текст в ленту, вызов завершён штатно, а не падает исключением.
+            // Для клиента — НЕ тот же: реплика этих путей уже дошла до live-рассылки, поэтому её
+            // исход «принято», а не «refused» (см. конец метода).
             // Тот же исход, что сразу выше, но на другой точке: здесь refusal даёт пересборка
             // процесса (мёртвый процесс, рестарт сервера) — до Compose доходит только на этом пути
             if (!await EnsureProcessOrRefuseAsync(sessionId, entry))
             {
                 await CloseQueuedPhaseAsync(sessionId, queuedShown);
-                return;
+                // И здесь реплика уже принята (live-рассылка прошла выше) — не «refused».
+                return false;
             }
         }
 
@@ -698,6 +725,9 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             await entry.Process!.SendMessageAsync(BuildCliTurnText(entry, text, auto, systemDirective, senderPersonaId), attachedPaths,
                 agentDepth, suppressTasksExecute: suppressTasksExecute, turnModelOverride: voiceModel);
         }
+        // Ход подан в процесс: реплика дошла до live-рассылки и записана в аккумулятор —
+        // исход для клиента «принято» (что дальше случится с ходом — его карточка в ленте).
+        return false;
     }
 
     // Превью чата для карточки списка: первые 100 символов сообщения

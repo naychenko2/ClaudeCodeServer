@@ -6,6 +6,7 @@ using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Access;
 using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
@@ -176,7 +177,12 @@ public class ChildSubjectProjectTurnsTests : IClassFixture<ChildSubjectProjectTu
         var adapter = SetCountingAdapter(lessonId);
 
         // Тот же вызов, что делает хаб SendMessage (SessionHub.cs:307-309) с sub куратора
-        await Sessions.SendMessageAsync(lessonId, "проверю-ка я этот урок", [], senderUserId: curatorId);
+        var outcome = await Sessions.SendMessageAsync(lessonId, "проверю-ка я этот урок", [], senderUserId: curatorId);
+
+        // S-SRV-3: реплика куратора не дошла до live-рассылки — исход «refused», а не «started»:
+        // по «started» клиент рисовал бы баллон реплики, которой нет нигде (тот же дефект, что у
+        // отказа сферы: после перезагрузки она исчезала)
+        outcome.Should().Be(SendUserOutcome.Refused, "отказ до принятия реплики в переписку");
 
         AssertTurnNotSent(adapter, "отказанный ход не дошёл до процесса");
         Sessions.GetById(lessonId)!.Status.Should().NotBe(SessionStatus.Working,
@@ -189,6 +195,12 @@ public class ChildSubjectProjectTurnsTests : IClassFixture<ChildSubjectProjectTu
         // а предикат простой (тот же приём, что SessionManagerBranchTests.cs:446)
         history.OfType<StoredErrorMessage>().Should()
             .Contain(m => m.Text.Contains("владелец-ребёнок"), "отказ назван в ленте");
+        // S-SRV-3 (c5): метки действия у этого отказа нет. Раньше её давал default параметра
+        // RefuseTurnAsync («change-companion»): куратору предлагалась смена собеседника там, где
+        // отказ не сферы — репетитор предмета при ребёнке остаётся, менять нечего.
+        history.OfType<StoredErrorMessage>().Should()
+            .NotContain(m => m.Action == PersonaZone.ChangeCompanionAction,
+                "отказ не-владельца — не отказ сферы: действия «сменить собеседника» здесь нет");
         // Реплика куратора в историю урока не легла: он не участник переписки
         history.OfType<StoredUserMessage>().Should().NotContain(m => m.Text == "проверю-ка я этот урок");
     }

@@ -17,7 +17,7 @@ import {
   type CommandContext, type CommandRegistry, completionInput, createCommandRegistry, ContextStore,
   filterByPrefix, formatCommandLines, helpLines, reportCommandError,
 } from '../src/terminal/commands.ts';
-import { startRepl } from '../src/terminal/repl.ts';
+import { lineIntent, ReplTerminal, startRepl } from '../src/terminal/repl.ts';
 import { sanitizeForTerminal, TerminalRenderer } from '../src/terminal/renderer.ts';
 import { ChatSessionController, type LiveSession } from '../src/session/controller.ts';
 import { FakeHub } from './helpers/fake-hub.ts';
@@ -178,11 +178,13 @@ function openRepl(
   c: CommandContext,
   registry: CommandRegistry,
   session?: LiveSession,
+  interruptExitTimeoutMs?: number,
 ): { send: (line: string) => void; done: () => Promise<number> } {
   const input = new PassThrough();
   const result = startRepl(c.renderer, {
     registry,
     session,
+    interruptExitTimeoutMs,
     onCommand: async (name, args) => {
       const spec = registry.find((item) => item.name === `/${name}`);
       if (spec === undefined) {
@@ -691,6 +693,31 @@ test('S3b c4: Ctrl+C в покое — очистка и только второ
   assert.ok(calls.includes('close'));
 });
 
+test('S3b c4: Ctrl+C в покое не засчитывается ходу, начатому не пользователем', async () => {
+  // Очередь от другого клиента начинает ход, пока пользователь ничего не вводил: строка
+  // сброса не приходит, и прежний общий счётчик давал выход вместо Interrupt.
+  const { live, calls, setBusy } = fakeLiveSession(false);
+  const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live);
+
+  repl.send('\x03');
+  await settle();
+  assert.ok(out().includes('Ввод очищен'), 'Ctrl+C в покое не снял строку');
+  assert.equal(calls.length, 0, 'Ctrl+C в покое что-то отправил');
+
+  setBusy(true); // ход начал другой клиент — пользователь строки не вводил
+  repl.send('\x03');
+  await settle();
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 1, 'Ctrl+C в чужом ходе не прервал ход');
+  assert.ok(!calls.includes('close'), 'Ctrl+C в чужом ходе вышел вместо прерывания');
+
+  // И только второй Ctrl+C подряд уже в этом ходе — выход, как и в своём ходе.
+  repl.send('\x03');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.filter((call) => call === 'interrupt').length, 1, 'второй Ctrl+C отправил второй Interrupt');
+  assert.ok(calls.includes('close'), 'второй Ctrl+C в ходе не закрыл живой канал');
+});
+
 test('S3b c4: /stop равен первому Ctrl+C, /quit вызывает 0 Interrupt', async () => {
   const { live, calls } = fakeLiveSession(true);
   const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
@@ -705,6 +732,95 @@ test('S3b c4: /stop равен первому Ctrl+C, /quit вызывает 0 I
   assert.equal(await repl.done(), 0);
   assert.equal(calls.filter((call) => call === 'interrupt').length, 1, '/quit отправил Interrupt');
   assert.ok(calls.includes('close'), '/quit не закрыл канал');
+});
+
+test('S3b c4: /quit с аргументом завершает клиент, а не уходит в реестр', async () => {
+  const { live, calls } = fakeLiveSession(false);
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  let registryCalls = 0;
+  // Заглушка реестра считает попадания: при выходе по «/quit …» её быть не должно.
+  const registry: CommandRegistry = createCommandRegistry().map((spec) => (
+    spec.name === '/quit' ? { ...spec, run: async () => { registryCalls += 1; } } : spec
+  ));
+  const repl = openRepl(c, registry, live);
+
+  repl.send('/quit сейчас');
+  assert.equal(await repl.done(), 0);
+  assert.equal(registryCalls, 0, '/quit с аргументом ушёл в реестр вместо выхода');
+  assert.ok(calls.includes('close'), '/quit с аргументом не закрыл живой канал');
+});
+
+test('S3b c4: /quit во время выполнения команды не теряется', () => {
+  // Строка выхода, пришедшая поверх выполняющейся команды, не отбрасывается: она
+  // выполнится сразу после текущей. Обычные строки в это время по-прежнему пропускаются.
+  assert.equal(lineIntent('/help', false), 'run');
+  assert.equal(lineIntent('/help', true), 'skip-busy');
+  assert.equal(lineIntent('/quit', false), 'quit');
+  assert.equal(lineIntent('/quit сейчас', false), 'quit');
+  assert.equal(lineIntent('/quit', true), 'quit-after-current');
+  assert.equal(lineIntent('/quit сейчас', true), 'quit-after-current');
+  // /quitfoo — не выход: имя команды другое, его разберёт обычный путь.
+  assert.equal(lineIntent('/quitfoo', true), 'skip-busy');
+});
+
+test('S3b c4: молчащий сервер не держит выход дольше потолка ожидания Interrupt', async () => {
+  // Interrupt ушёл, ответа не будет никогда (обрыв между Interrupt и ответом).
+  const mute = new Promise<void>(() => {});
+  const { live, calls } = fakeLiveSession(true, mute);
+  const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const repl = openRepl(c, createCommandRegistry(), live, 20);
+
+  repl.send('\x03');
+  await settle();
+  repl.send('\x03');
+  const started = Date.now();
+  const result = await Promise.race([
+    repl.done(),
+    new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('выход ждёт ответ на Interrupt без потолка')), 2_000);
+    }),
+  ]);
+  const waited = Date.now() - started;
+
+  assert.equal(result, 0);
+  assert.ok(waited < 2_000, `выход не уложился в потолок: ${waited} мс`);
+  assert.ok(calls.includes('close'), 'выход по потолку не закрыл живой канал');
+  assert.ok(
+    out().includes('не подтвердил прерывание'),
+    'выход по потолку не сообщил, что сервер не подтвердил прерывание',
+  );
+});
+
+test('S3b c4: печать внутри открытого потока возвращает зону ввода', () => {
+  const log: string[] = [];
+  const out = {
+    isTTY: true,
+    write: (chunk: string) => { log.push(String(chunk)); return true; },
+  } as unknown as Writable;
+  const renderer = new TerminalRenderer(out, out);
+  renderer.inputZone = {
+    hide: () => { log.push('<hide>'); },
+    show: () => { log.push('<show>'); },
+  };
+
+  // Обычная строка: зона убирается до записи и возвращается после.
+  renderer.status('Ход · strong · ask');
+  const text = log.join('');
+  assert.ok(text.indexOf('<hide>') < text.indexOf('Ход · strong'), 'статус напечатан поверх строки ввода');
+  assert.ok(text.lastIndexOf('<show>') > text.indexOf('Ход · strong'), 'строка ввода не вернулась после статуса');
+
+  // Поток ответа: зона снимается на весь ответ. Печать внутри потока закрывает его
+  // строку и обязана вернуть зону сама — endStream после этого уже no-op.
+  log.length = 0;
+  renderer.stream('текст ответа');
+  assert.equal(log.filter((chunk) => chunk === '<hide>').length, 1, 'зона не скрылась на потоке ответа');
+  renderer.print('готово');
+  assert.ok(
+    log.lastIndexOf('<show>') > log.indexOf('готово'),
+    'печать внутри открытого потока оставила зону ввода скрытой',
+  );
+  renderer.endStream();
+  assert.equal(log.filter((chunk) => chunk === '<show>').length, 1, 'зона возвращалась повторно');
 });
 
 test('S3b c3: ожидающее разрешение перехватывает строку — она не уходит ходом', async () => {
@@ -724,6 +840,113 @@ test('S3b c3: EOF при живом соединении отклоняет ож
   const repl = openRepl(c, createCommandRegistry(), live);
   assert.equal(await repl.done(), 0);
   assert.deepEqual(calls, ['deny-eof', 'close'], 'EOF не отклонил разрешения или не закрыл канал');
+});
+
+test('S3b c3: пустой Enter при висящем разрешении отклоняет его, без запроса — no-op', async () => {
+  // Первый прогон: карточка висит, пустая строка — это ответ «отклонить», а не тишина.
+  {
+    const { live, calls, setPending } = fakeLiveSession(false);
+    setPending(true);
+    const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+    const repl = openRepl(c, createCommandRegistry(), live);
+    repl.send('');
+    await settle();
+    assert.deepEqual(calls, ['perm:'], 'пустой Enter не отклонил ожидающее разрешение');
+    assert.equal(await repl.done(), 0);
+  }
+  // Второй прогон: запроса нет — пустая строка не уходит ни ходом, ни ответом.
+  {
+    const { live, calls } = fakeLiveSession(false);
+    const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+    const repl = openRepl(c, createCommandRegistry(), live);
+    repl.send('');
+    await settle();
+    assert.deepEqual(calls, [], 'пустая строка без разрешения что-то отправила');
+    repl.send('/quit');
+    assert.equal(await repl.done(), 0);
+  }
+});
+
+/** Терминал raw-ввода на трубах: те же клавиши, что с настоящего TTY (обработчик один). */
+function rawTerminal(registry: CommandRegistry): {
+  terminal: ReplTerminal;
+  input: PassThrough;
+  out: () => string;
+} {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let text = '';
+  output.setEncoding('utf8');
+  output.on('data', (chunk: string) => { text += chunk; });
+  const renderer = new TerminalRenderer(output as unknown as Writable, output as unknown as Writable);
+  const terminal = new ReplTerminal(
+    renderer,
+    registry,
+    input as unknown as NodeJS.ReadStream,
+    output as unknown as Writable,
+  );
+  return { terminal, input, out: () => text };
+}
+
+test('S3b c2: raw-терминал — Tab дописывает команду и не выполняет её', async () => {
+  const registry = createCommandRegistry();
+  const { terminal, input, out } = rawTerminal(registry);
+  const pending = terminal.line('› ');
+  input.write('/op');
+  await settle();
+  input.write('\t');
+  await settle();
+  assert.ok(out().includes('/open '), 'Tab не дописал команду в строку ввода');
+  let resolved = false;
+  void pending.then(() => { resolved = true; });
+  await settle();
+  assert.equal(resolved, false, 'Tab выполнил команду');
+  input.write('\r');
+  assert.deepEqual(await pending, { value: '/open ', cancelled: false });
+  terminal.close();
+});
+
+test('S3b c2: raw-терминал — Esc скрывает список, Enter отдаёт набранное, стрелки водят выбор', async () => {
+  const registry = createCommandRegistry();
+  {
+    const { terminal, input } = rawTerminal(registry);
+    const pending = terminal.line('› ');
+    input.write('/pr');
+    await settle();
+    input.write('\x1b');
+    await new Promise((resolve) => { setTimeout(resolve, 60); });
+    input.write('\r');
+    // Без Esc список отдал бы выбранную запись реестра — /projects.
+    assert.deepEqual(await pending, { value: '/pr', cancelled: false });
+    terminal.close();
+  }
+  {
+    const { terminal, input } = rawTerminal(registry);
+    const pending = terminal.line('› ');
+    input.write('/');
+    await settle();
+    input.write('\x1b[B'); // стрелка вниз: второй пункт списка
+    await settle();
+    input.write('\r');
+    const result = await pending;
+    assert.equal(result.value, '/use ', 'стрелка вниз не перевела выбор на вторую команду');
+    terminal.close();
+  }
+});
+
+test('S3b c2: raw-терминал — Ctrl+C отдаётся REPL, Ctrl+D и close закрывают ввод', async () => {
+  const registry = createCommandRegistry();
+  const { terminal, input } = rawTerminal(registry);
+  let sigints = 0;
+  terminal.onSigint = () => { sigints += 1; };
+  const pending = terminal.line('› ');
+  input.write('\x03');
+  await settle();
+  assert.equal(sigints, 1, 'Ctrl+C не дошёл до обработчика REPL');
+  // Выход закрывает терминал на любом пути: ожидающий вопрос получает EOF, а не висит.
+  terminal.close();
+  assert.deepEqual(await pending, { value: '', cancelled: true, reason: 'eof' });
+  assert.equal((await terminal.line('› ')).reason, 'eof');
 });
 
 test('S4 c4: обрыв на каждом из трёх POST создания — ровно одна попытка', async () => {

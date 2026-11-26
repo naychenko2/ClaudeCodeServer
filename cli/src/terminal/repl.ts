@@ -2,19 +2,19 @@
 // редактор подсказки: второй readline для popup не создаётся, и ни фильтр, ни Tab, ни Esc
 // команду не запускают — выполняет только Enter, ровно один раз.
 //
-// Две дороги ввода, один владелец:
-//  • Prompter — readline на реальном TTY (скрытый пароль входа и построчный REPL).
-//    readline отдаёт целые строки: Tab и Esc как отдельные ключи на этой дороге появятся
-//    вместе с raw-mode вводом (permission-диалог и Ctrl+C — S3), на том же редакторе.
-//  • LineInput — чтение байтов из переданного потока (тесты, pipe): те же строки плюс
-//    Tab/Esc как ключи; на них держится проверка поведения реестра и клавиш.
+// Три дороги ввода, один владелец:
+//  • ReplTerminal — raw-режим на реальном TTY: подсказка по префиксу обновляется на каждом
+//    нажатии, Tab дописывает, Esc скрывает, стрелки водят выбор и курсор.
+//  • Prompter — readline для входа: скрытый пароль и ввод адреса/логина (подсказок там нет).
+//  • LineInput — чтение байтов из переданного потока (тесты, pipe): те же строки и ключи;
+//    на них держится проверка поведения реестра и клавиш без терминала.
 
 import { Writable } from 'node:stream';
 import type { Readable } from 'node:stream';
 import readline from 'node:readline';
 import { type CommandRegistry, type CommandSpec, completionInput, filterByPrefix, formatCommandLines, helpLines, reportCommandError } from './commands.ts';
 import type { LiveSession } from '../session/controller.ts';
-import { TerminalRenderer } from './renderer.ts';
+import { TerminalRenderer, type InputZone } from './renderer.ts';
 
 /**
  * Итог ожидания строки. `cleared` — строку снял Ctrl+C в покое (REPL продолжается),
@@ -35,10 +35,7 @@ export class Prompter {
   private rl: readline.Interface | null = null;
   private queue: string[] = [];
   private waiters: Array<(result: PromptResult) => void> = [];
-  private paused = false;
   private ended = false;
-  /** Наблюдатель каждой строки ввода: первый, до ожидающего вопроса. */
-  onLine: ((text: string) => void) | null = null;
   /** Наблюдатель Ctrl+C: пока он есть, readline не закрывается — очередь строки остаётся. */
   onSigint: (() => void) | null = null;
 
@@ -67,23 +64,6 @@ export class Prompter {
     if (waiter !== undefined) waiter({ value: '', cancelled: true, reason: 'cleared' });
   }
 
-  /**
-   * Отдать строки наблюдателю, а не ожидающему вопросу: так REPL читает свою очередь
-   * раньше, чем авторизация прочитает строку как ответ на свой prompt.
-   */
-  pause(): void { this.paused = true; }
-
-  /** Вернуть очередь ожидающим вопросам (REPL закончил разбор своей строки). */
-  resume(): void {
-    if (!this.paused) return;
-    this.paused = false;
-    for (const text of this.queue.splice(0)) {
-      const waiter = this.waiters.shift();
-      if (waiter !== undefined) waiter({ value: text, cancelled: false });
-      else this.queue.push(text);
-    }
-  }
-
   close(): void {
     if (this.rl !== null) {
       this.rl.close();
@@ -110,8 +90,6 @@ export class Prompter {
   }
 
   private deliver(text: string): void {
-    if (this.onLine !== null) this.onLine(text);
-    if (this.paused) return;
     const waiter = this.waiters.shift();
     if (waiter !== undefined) waiter({ value: text, cancelled: false });
     else this.queue.push(text);
@@ -256,6 +234,16 @@ class CompletionEditor {
     this.refresh(); // после пробела подсказка закрывается
   }
 
+  /** Текущий текст редактора: raw-ввод забирает его после Tab. */
+  get text(): string { return this.buffer; }
+
+  /** Строки подсказки для зоны raw-ввода: выбранная запись помечена «>». */
+  renderLines(): string[] {
+    if (this.candidates.length === 0) return [];
+    return formatCommandLines(this.registry, this.candidates)
+      .map((line, index) => (index === this.index ? `> ${line.trimStart()}` : line));
+  }
+
   /** Esc скрывает список, ничего не стирая и не выполняя. */
   dismiss(): void {
     this.candidates = [];
@@ -282,6 +270,210 @@ class CompletionEditor {
   }
 }
 
+/**
+ * Одиночный Esc ждёт не дольше этого: иначе скрытие списка приходит с задержкой в полсекунды.
+ * `escapeCodeTimeout` во втором аргументе `emitKeypressEvents` читается внутренним API Node
+ * (проверено фактически: 30 мс — Esc распознаётся через 30 мс, без ключа — через ~500 мс),
+ * поэтому значение ниже действительно сокращает задержку, а не создаёт видимость настройки.
+ */
+const ESCAPE_TIMEOUT_MS = 30;
+
+type KeypressKey = { name?: string; ctrl?: boolean; meta?: boolean; shift?: boolean };
+type RawCapable = NodeJS.ReadStream & { setRawMode?: (mode: boolean) => void };
+
+/**
+ * Строка ввода на настоящем терминале: raw-режим и посимвольные ключи.
+ * Tab дописывает выбранную команду, Esc скрывает список, стрелки водят выбор и курсор,
+ * Enter отдаёт строку ровно один раз. Зона ввода (подсказка и строка) уступает место
+ * внешней печати через `renderer.inputZone`, поэтому ответ сервера её не перемешивает.
+ */
+export class ReplTerminal {
+  private readonly renderer: TerminalRenderer;
+  private readonly editor: CompletionEditor;
+  private readonly input: NodeJS.ReadStream;
+  private readonly out: NodeJS.WritableStream;
+  private readonly zone: InputZone;
+  private readonly queue: string[] = [];
+  private waiters: Array<(result: PromptResult) => void> = [];
+  private buffer = '';
+  private cursor = 0;
+  private rendered = 0;
+  private prompt = '› ';
+  private closed = false;
+  private rawMode = false;
+  /** Наблюдатель Ctrl+C: пока он есть, терминал закрывает REPL, а не сам ввод. */
+  onSigint: (() => void) | null = null;
+
+  constructor(
+    renderer: TerminalRenderer,
+    registry: CommandRegistry,
+    input: NodeJS.ReadStream = process.stdin,
+    out: NodeJS.WritableStream = process.stdout,
+  ) {
+    this.renderer = renderer;
+    this.editor = new CompletionEditor(registry, renderer);
+    this.input = input;
+    this.out = out;
+    const stream = input as RawCapable;
+    if (typeof stream.setRawMode === 'function') {
+      stream.setRawMode(true);
+      this.rawMode = true;
+    }
+    stream.resume();
+    // Таймаут разбора одиночного Esc: без него список скрывался бы через полсекунды.
+    readline.emitKeypressEvents(input, { escapeCodeTimeout: ESCAPE_TIMEOUT_MS } as unknown as readline.Interface);
+    input.on('keypress', this.onKey);
+    this.zone = { hide: () => { this.erase(); }, show: () => { this.restore(); } };
+    renderer.inputZone = this.zone;
+  }
+
+  /** Следующая строка. Отмена — EOF (Ctrl+D, закрытие ввода) или снятие Ctrl+C в покое. */
+  async line(prompt: string): Promise<PromptResult> {
+    if (this.closed) return { value: '', cancelled: true, reason: 'eof' };
+    this.prompt = prompt;
+    const buffered = this.queue.shift();
+    if (buffered !== undefined) return { value: buffered, cancelled: false };
+    if (this.buffer === '') this.editor.reset();
+    this.draw();
+    return await new Promise<PromptResult>((resolve) => { this.waiters.push(resolve); });
+  }
+
+  /** Ctrl+C в покое: строка снята, REPL живёт. Ждущий вопрос получает cancelled. */
+  closeInput(): void {
+    if (this.closed) return;
+    this.resetEditing();
+    const waiter = this.waiters.shift();
+    if (waiter !== undefined) waiter({ value: '', cancelled: true, reason: 'cleared' });
+    else this.draw();
+  }
+
+  /** Выход: снять зону ввода, вернуть терминал в построчный режим и разбудить ждущих. */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.erase();
+    this.input.removeListener('keypress', this.onKey);
+    if (this.renderer.inputZone === this.zone) this.renderer.inputZone = null;
+    if (this.rawMode) {
+      try {
+        (this.input as RawCapable).setRawMode?.(false);
+      } catch {
+        // Терминал мог закрыться раньше — возвращать режим уже некому.
+      }
+      this.rawMode = false;
+    }
+    this.input.pause();
+    for (const waiter of this.waiters.splice(0)) waiter({ value: '', cancelled: true, reason: 'eof' });
+    this.queue.splice(0);
+  }
+
+  private readonly onKey = (str: string | undefined, key: KeypressKey): void => {
+    if (this.closed) return;
+    const name = key?.name ?? '';
+    if (key?.ctrl === true) {
+      if (name === 'c') { this.sigint(); return; }
+      if (name === 'd') { this.close(); return; }
+      return;
+    }
+    if (name === 'return' || name === 'enter') { this.submit(); return; }
+    if (name === 'tab') {
+      this.editor.tab();
+      this.buffer = this.editor.text;
+      this.cursor = this.buffer.length;
+      this.draw();
+      return;
+    }
+    if (name === 'escape') { this.editor.dismiss(); this.draw(); return; }
+    if (name === 'up') { this.editor.move(-1); this.draw(); return; }
+    if (name === 'down') { this.editor.move(1); this.draw(); return; }
+    if (name === 'left') {
+      if (this.cursor > 0) { this.cursor -= 1; this.draw(); }
+      return;
+    }
+    if (name === 'right') {
+      if (this.cursor < this.buffer.length) { this.cursor += 1; this.draw(); }
+      return;
+    }
+    if (name === 'home') { this.cursor = 0; this.draw(); return; }
+    if (name === 'end') { this.cursor = this.buffer.length; this.draw(); return; }
+    if (name === 'backspace') {
+      if (this.cursor > 0) {
+        this.buffer = this.buffer.slice(0, this.cursor - 1) + this.buffer.slice(this.cursor);
+        this.cursor -= 1;
+        this.refresh();
+        this.draw();
+      }
+      return;
+    }
+    if (name === 'delete') {
+      if (this.cursor < this.buffer.length) {
+        this.buffer = this.buffer.slice(0, this.cursor) + this.buffer.slice(this.cursor + 1);
+        this.refresh();
+        this.draw();
+      }
+      return;
+    }
+    if (key?.meta === true) return;
+    if (str === undefined || str === '') return;
+    this.buffer = this.buffer.slice(0, this.cursor) + str + this.buffer.slice(this.cursor);
+    this.cursor += str.length;
+    this.refresh();
+    this.draw();
+  };
+
+  private sigint(): void {
+    if (this.onSigint !== null) this.onSigint();
+    else this.close();
+  }
+
+  /** Enter: строка уходит ровно один раз; открытый список отдаёт выбранную запись. */
+  private submit(): void {
+    const line = this.editor.submitLine();
+    const typed = this.buffer;
+    this.erase();
+    this.out.write(`${this.prompt}${typed}\n`);
+    this.resetEditing();
+    const waiter = this.waiters.shift();
+    if (waiter !== undefined) waiter({ value: line, cancelled: false });
+    else this.queue.push(line);
+  }
+
+  private resetEditing(): void {
+    this.buffer = '';
+    this.cursor = 0;
+    this.editor.reset();
+  }
+
+  private refresh(): void {
+    this.editor.type(this.buffer);
+  }
+
+  /** Зона ввода: строки подсказки, под ними строка «prompt + набранное». */
+  private draw(): void {
+    if (this.closed) return;
+    const suggestions = this.editor.renderLines();
+    const lines = [...suggestions, `${this.prompt}${this.buffer}`];
+    this.erase();
+    this.out.write(lines.join('\n'));
+    const back = this.buffer.length - this.cursor;
+    if (back > 0) this.out.write(`\x1b[${back}D`);
+    this.rendered = lines.length;
+  }
+
+  private erase(): void {
+    if (this.rendered === 0) return;
+    this.out.write('\r\x1b[2K');
+    for (let line = 1; line < this.rendered; line += 1) this.out.write('\x1b[1A\x1b[2K');
+    this.rendered = 0;
+  }
+
+  /** Вернуть зону после внешней строки. Пока идёт поток ответа, зона не рисуется. */
+  private restore(): void {
+    if (this.closed || this.renderer.streaming) return;
+    this.draw();
+  }
+}
+
 export type ReplOptions = {
   /** Единый реестр slash-команд: из него же строятся подсказка и /help. */
   registry: CommandRegistry;
@@ -293,7 +485,27 @@ export type ReplOptions = {
   session?: LiveSession;
   /** Источник строк для неинтерактивного ввода и тестов; на TTY не используется. */
   input?: Readable;
+  /** Потолок ожидания ответа на Interrupt при выходе (мс); молчащий сервер не держит Ctrl+C. */
+  interruptExitTimeoutMs?: number;
 };
+
+/** Любая форма записи «/quit» — и без аргументов, и с ними — это выход. */
+const QUIT_LINE = /^\/quit(?:\s|$)/;
+
+/** Потолок ожидания Interrupt на выходе: дольше сервер держать Ctrl+C не должен. */
+const DEFAULT_INTERRUPT_EXIT_TIMEOUT_MS = 5_000;
+
+/**
+ * Что REPL делает со строкой. Выход не теряется даже тогда, когда строка пришла поверх
+ * выполняющейся команды: он выполнится сразу после неё (`quit-after-current`), а не будет
+ * отброшен, как прочие строки в этот момент (`skip-busy`).
+ */
+export type LineIntent = 'quit' | 'quit-after-current' | 'skip-busy' | 'run';
+
+export function lineIntent(raw: string, inFlight: boolean): LineIntent {
+  if (QUIT_LINE.test(raw.trim())) return inFlight ? 'quit-after-current' : 'quit';
+  return inFlight ? 'skip-busy' : 'run';
+}
 
 function splitCommand(text: string): { name: string; args: string[] } {
   const parts = text.trim().slice(1).split(/\s+/);
@@ -306,24 +518,50 @@ function splitCommand(text: string): { name: string; args: string[] } {
  */
 export async function startRepl(renderer: TerminalRenderer, options: ReplOptions): Promise<number> {
   const { registry, session } = options;
+  const interruptExitTimeoutMs = options.interruptExitTimeoutMs ?? DEFAULT_INTERRUPT_EXIT_TIMEOUT_MS;
   const editor = new CompletionEditor(registry, renderer);
   // Явно переданный источник — всегда путь строк и ключей: он и есть форма теста и pipe.
   const isTty = options.input === undefined && Boolean((process.stdin as NodeJS.ReadStream).isTTY);
 
   /** Одна строка в разборе: повторный Enter после выполнения не запускает её второй раз. */
   let inFlight = false;
+  /** Выход, запрошенный поверх выполняющейся команды: выполнится сразу после неё. */
+  let quitRequested = false;
   /** Interrupt, отправленный первым Ctrl+C: на выходе дожидаемся его завершения. */
   let interruptInFlight: Promise<unknown> | null = null;
 
+  /**
+   * Дождаться ответа на отправленный Interrupt, но не дольше потолка: молчащий сервер
+   * (обрыв между Interrupt и ответом) не должен держать Ctrl+C-выход, пока транспорт
+   * не сдастся сам. Сработавший потолок виден пользователю: иначе выход по Ctrl+C
+   * выглядел бы обычным, а серверный ход остался бы идти.
+   */
+  const settleInterrupt = async (): Promise<void> => {
+    const pending = interruptInFlight;
+    if (pending === null) return;
+    let timer: NodeJS.Timeout | null = null;
+    let timedOut = false;
+    try {
+      await Promise.race([
+        pending,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => { timedOut = true; resolve(); }, interruptExitTimeoutMs);
+          timer.unref(); // ожидание не держит процесс живым само по себе
+        }),
+      ]);
+    } catch {
+      // Отказ Interrupt уже напечатан контроллером.
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+    if (timedOut) {
+      renderer.print('Сервер не подтвердил прерывание — выхожу, не дожидаясь ответа.', 'muted');
+    }
+  };
+
   /** Выход: дождаться Interrupt и закрыть живой канал; LeaveSession не прерывает ход. */
   const finish = async (code: number): Promise<number> => {
-    if (interruptInFlight !== null) {
-      try {
-        await interruptInFlight;
-      } catch {
-        // Отказ Interrupt уже напечатан контроллером.
-      }
-    }
+    await settleInterrupt();
     if (session !== undefined && code === 0) {
       try {
         await session.close();
@@ -335,10 +573,22 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
   };
 
   const runLine = async (raw: string): Promise<number | null> => {
-    if (inFlight) return null; // строка уже разбирается: второго выполнения нет
+    // Выход проверяется до занятости: пришедший во время команды «/quit» не теряется —
+    // он выполнится сразу после текущей строки (флаг проверяют оба цикла ввода).
+    const intent = lineIntent(raw, inFlight);
+    if (intent === 'quit-after-current') {
+      quitRequested = true;
+      return null;
+    }
+    if (intent === 'quit') return 0; // ход остаётся на сервере: это прямо говорит /help
+    if (intent === 'skip-busy') return null; // строка уже разбирается: второго выполнения нет
     const text = raw.trim();
-    if (text === '') return null;
-    if (text === '/quit') return 0; // ход остаётся на сервере: это прямо говорит /help
+    if (text === '') {
+      // Пустой Enter при висящем разрешении — отказ: ровно это обещает подсказка диалога.
+      // Без ожидающего запроса пустая строка остаётся no-op.
+      if (session !== undefined && session.hasPendingPermission()) await session.answerPermission('');
+      return null;
+    }
     inFlight = true;
     try {
       if (text.startsWith('/')) {
@@ -370,16 +620,25 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     }
   };
 
-  /**
-   * Ctrl+C. Во время хода: первый — один Interrupt, второй подряд — выход (без второго
-   * Interrupt). В покое: первый очищает ввод, второй подряд — выход (§5 разреза).
-   */
-  let ctrlC = 0;
+  // «Подряд» считается отдельно в покое и в ходе: Ctrl+C в покое не засчитывается ходу,
+  // который начал не пользователь (очередь от другого клиента), — иначе первый же Ctrl+C
+  // в этом ходе вышел бы вместо Interrupt. Ввод строки рвёт цепочку в обоих состояниях.
+  let idleCtrlC = 0;
+  let turnCtrlC = 0;
+  const resetSigintChain = (): void => {
+    idleCtrlC = 0;
+    turnCtrlC = 0;
+  };
   let exiting = false;
+  /**
+   * Ctrl+C. Во время хода: первый подряд — один Interrupt, второй подряд — выход (без
+   * второго Interrupt). В покое: первый очищает ввод, второй подряд — выход (§5 разреза).
+   */
   const handleSigint = (): { exit: boolean; clear: boolean } => {
-    ctrlC += 1;
     if (session !== undefined && session.isBusy()) {
-      if (ctrlC === 1) {
+      idleCtrlC = 0; // Ctrl+C в покое не продолжает цепочку хода
+      turnCtrlC += 1;
+      if (turnCtrlC === 1) {
         renderer.print('^C — прерываю ход…', 'muted');
         interruptInFlight = session.interrupt().catch((err) => { reportCommandError(renderer, err); });
         return { exit: false, clear: false };
@@ -387,7 +646,9 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
       exiting = true;
       return { exit: true, clear: true };
     }
-    if (ctrlC === 1) {
+    turnCtrlC = 0; // цепочка хода не продолжается в покое
+    idleCtrlC += 1;
+    if (idleCtrlC === 1) {
       renderer.print('Ввод очищен. Второй Ctrl+C подряд — выход.', 'muted');
       return { exit: false, clear: true };
     }
@@ -396,25 +657,22 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
   };
 
   if (isTty) {
-    // TTY: readline остаётся единственным читателем stdin — и для REPL, и для разрешений.
-    const prompter = new Prompter(renderer);
-    prompter.onLine = (text: string) => {
-      if (CompletionEditor.showsCompletion(text)) {
-        // Живая подсказка: список по префиксу до нажатия Enter.
-        prompter.pause();
-        editor.type(text);
-        editor.draw();
-        prompter.resume();
-      }
+    // TTY: raw-режим — Tab/Esc/стрелки живут здесь, а не только в тестовой ветке ниже.
+    const terminal = new ReplTerminal(renderer, registry);
+    // Выход закрывает терминал на всех путях: /quit, EOF, второй Ctrl+C. Иначе raw-stdin
+    // держит цикл событий и процесс клиента висит до таймаута.
+    const exit = async (code: number): Promise<number> => {
+      terminal.close();
+      return await finish(code);
     };
-    prompter.onSigint = () => {
+    terminal.onSigint = () => {
       const action = handleSigint();
-      if (action.clear) prompter.closeInput();
+      if (action.clear) terminal.closeInput();
     };
     renderer.status('aih · вход выполнен · /help — справка, /quit — выход');
     for (;;) {
-      const { value, cancelled, reason } = await prompter.line('› ');
-      if (exiting) return await finish(0);
+      const { value, cancelled, reason } = await terminal.line('› ');
+      if (exiting) return await exit(0);
       if (cancelled) {
         if (reason === 'cleared') continue; // Ctrl+C в покое: строка снята, REPL живёт
         // EOF (Ctrl+D) при живом соединении: ожидающие разрешения отклоняются.
@@ -425,11 +683,12 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
             // Отклонение — best effort: связи могло уже не быть.
           }
         }
-        return await finish(0);
+        return await exit(0);
       }
-      ctrlC = 0;
+      resetSigintChain();
       const code = await runLine(value);
-      if (code !== null) return await finish(code);
+      if (code !== null) return await exit(code);
+      if (quitRequested) return await exit(0); // /quit пришёл во время выполнения: выходим после неё
     }
   }
 
@@ -457,9 +716,10 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
       continue;
     }
     if (raw === '\r') {
-      ctrlC = 0;
+      resetSigintChain();
       const code = await runLine(editor.submitLine()); // Enter: выбранная запись или как набрано
       if (code !== null) return await finish(code);
+      if (quitRequested) return await finish(0); // /quit пришёл во время выполнения: выходим после неё
       continue;
     }
     if (raw === '\t') { editor.tab(); editor.draw(); continue; }
@@ -470,8 +730,9 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     editor.type(typed);
     editor.draw(); // список показывается сразу при наборе «/» и фильтруется по префиксу
     if (raw.startsWith('\x1e')) continue; // набрано без выполнения
-    ctrlC = 0;
+    resetSigintChain();
     const code = await runLine(editor.submitLine()); // Enter по набранной строке
     if (code !== null) return await finish(code);
+    if (quitRequested) return await finish(0); // /quit пришёл во время выполнения: выходим после неё
   }
 }

@@ -454,7 +454,8 @@ export function createCommandRegistry(): CommandRegistry {
     { name: '/talk', usage: '/talk <n|id>', description: 'открыть новый чат с персоной', acceptsArgument: true, run: (c, a) => runTalk(c, a) },
     { name: '/history', usage: '/history [N]', description: 'показать последние сообщения открытого чата', acceptsArgument: true, run: (c, a) => runHistory(c, a) },
     { name: '/stop', usage: '/stop', description: 'прервать идущий ход', acceptsArgument: false, run: (c) => runStop(c) },
-    // /quit и /help выполняет REPL (выход и справка из этого же реестра); handler'а нет.
+    // /quit (в любой записи, в том числе с аргументом) и /help выполняет REPL: здесь
+    // запись живёт только для справки и подсказки, handler'а нет.
     { name: '/quit', usage: '/quit', description: 'выйти; серверный ход не останавливается', acceptsArgument: false, run: async () => {} },
     { name: '/help', usage: '/help', description: 'показать справку по командам', acceptsArgument: false, run: async () => {} },
   ];

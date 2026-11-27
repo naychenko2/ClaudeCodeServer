@@ -121,6 +121,15 @@ public sealed record TurnRunPassport(
     public IReadOnlyDictionary<string, long>? SlowSections { get; init; }
 
     /// <summary>
+    /// Длительность контрибьютора <c>recall-memory</c> (подбор личной памяти персоны по вопросу), мс.
+    /// Отдельное поле к <see cref="SlowSections"/>: тот держит только значения строго выше порога
+    /// <see cref="TurnStartTimings.SlowSectionThresholdMs"/>, и распределение фазы по нему не
+    /// строится вовсе — медиана recall считается отсюда, при любом значении.
+    /// null — контрибьютор на этом ходу не работал или замеры не собраны (не 0).
+    /// </summary>
+    public long? RecallMemoryMs { get; init; }
+
+    /// <summary>
     /// Остановка несовместимого живого прогона прошлого хода (kill и ожидание его читателя, до 15 с), мс.
     /// Входит в <see cref="PromptAssemblyMs"/>: «PromptAssemblyMs − PrevRunStopWaitMs − сумма SlowSections» —
     /// невидимая часть сборки. null — останавливать было нечего.
@@ -171,6 +180,9 @@ public sealed record TurnStartTimings(
     /// <summary>Число MCP-серверов в собранном конфиге этого хода (см. TurnRunPassport.McpServerCount); null — не замерено.</summary>
     public int? McpServerCount { get; init; }
 
+    /// <summary>Длительность контрибьютора recall-memory этого хода (см. TurnRunPassport.RecallMemoryMs); null — вклада не было.</summary>
+    public long? RecallMemoryMs { get; init; }
+
     /// <summary>Порог (строго больше), с которого секция промпта попадает в паспорт.</summary>
     public const long SlowSectionThresholdMs = 500;
 
@@ -184,6 +196,16 @@ public sealed record TurnStartTimings(
             .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
         return slow.Count == 0 ? null : slow;
     }
+
+    /// <summary>
+    /// Замер контрибьютора <c>recall-memory</c> из снимка таймингов — отдельный от
+    /// <see cref="SelectSlow"/>: берётся при любом значении (SelectSlow оставляет только выше
+    /// порога, и распределения фазы по нему не собрать). Ключа нет — null, не 0; 0 — настоящий замер.
+    /// Ключ — <c>PersonaRecallContributor.Key</c> (собрать ключ из другого слоя нельзя:
+    /// Core не зависит от Turn).
+    /// </summary>
+    public static long? SelectMemory(IReadOnlyDictionary<string, long> timingsMs) =>
+        timingsMs.TryGetValue("recall-memory", out var ms) ? ms : null;
 }
 
 /// <summary>

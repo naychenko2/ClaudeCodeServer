@@ -1423,6 +1423,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                         Spawned = startTimings?.Spawned ?? false,
                         SlowSections = startTimings?.SlowSections,
                         PrevRunStopWaitMs = startTimings?.PrevRunStopWaitMs,
+                        // CP-M1: замер подбора личной памяти хода (пишется мимо порога медленных
+                        // секций); null — контрибьютора на этом ходу не было (не 0)
+                        RecallMemoryMs = startTimings?.RecallMemoryMs,
                         // TS-20: от спавна до первого байта stdout и число MCP-серверов собранного
                         // конфига хода; null — фаза/состав не наблюдались (не 0)
                         SpawnToFirstByteMs = startTimings?.SpawnToFirstByteMs,

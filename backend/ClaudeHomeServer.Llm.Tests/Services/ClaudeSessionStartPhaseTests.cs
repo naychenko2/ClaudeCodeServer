@@ -456,6 +456,61 @@ public class ClaudeSessionStartPhaseTests : IDisposable
         }
     }
 
+    // ——— CP-M1: замер подбора личной памяти (recall-memory) из снимка контрибьюторов ———
+
+    [Fact]
+    public async Task RecallMemory_БерётсяИзСнимкаКонтрибьюторов_НовыйХодСбрасывает()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ccs-recallms-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var launcher = new McpConfigCapturingLauncher(started);
+        // Контрибьютор, пишущий замер recall-memory в снимок таймингов — тот же словарь и та же
+        // форма, что отдаёт обёртка реестра (PromptSectionContributorsRegistration) после BuildAsync.
+        var bus = new ClaudeHomeServer.Services.Turn.TurnEventBus();
+        bus.OnFilter<ClaudeHomeServer.Services.Turn.PromptAssembling>(100, (e, next) =>
+        {
+            e.ContributorTimingsMs["recall-memory"] = 320;
+            return next();
+        }, "Test.RecallMemory");
+        var context = new LlmSessionContext(
+            RootPath: root,
+            OnMessage: m =>
+            {
+                if (m is ExitedMessage) exited.TrySetResult();
+                return Task.CompletedTask;
+            },
+            RawSystemPrompt: null, BuiltInSystemPrompt: ClaudeHomeServer.Services.ProjectManager.BuiltInSystemPrompt,
+            PermissionRules: null,
+            TasksMcp: new TasksMcpContext("http://localhost:5000", () => "tok", null, UseHttp: true),
+            Launcher: launcher,
+            Events: bus);
+        var session = new ClaudeSession(new Session(), context);
+        try
+        {
+            await session.SendMessageAsync("тестовый ход");
+            var done = await Task.WhenAny(started.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+            done.Should().Be(started.Task, "процесс хода обязан стартовать (сборка промпта предшествует спавну)");
+
+            // Мутация «не переносить ContributorTimingsMs["recall-memory"] в снимок фаз» краснит
+            // эту строку: поле остаётся -1 → null. Значение выбрано ниже порога SlowSections —
+            // именно такие значения туда не попадают вовсе, а в паспорт обязаны доезжать все.
+            session.GetStartTimings().RecallMemoryMs.Should().Be(320,
+                "замер берётся из снимка контрибьюторов при любом значении, мимо порога медленных секций");
+
+            // Следующий ход без контрибьюторов: замер принадлежит ходу, а не сессии.
+            Begin(session);
+            session.GetStartTimings().RecallMemoryMs.Should().BeNull("BeginStartTimings сбрасывает замер recall");
+        }
+        finally
+        {
+            if (launcher.Started is { } cli) { try { cli.Kill(entireProcessTree: true); } catch { } }
+            await Task.WhenAny(exited.Task, Task.Delay(TimeSpan.FromSeconds(30)));
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     // ——— Остановка несовместимого прогона (PrevRunStopWaitMs) ———
 
     private static ClaudeSession NewSessionWithStubLauncher()

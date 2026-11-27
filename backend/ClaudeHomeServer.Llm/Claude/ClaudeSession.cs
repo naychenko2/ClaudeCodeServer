@@ -936,6 +936,7 @@ public class ClaudeSession : ILlmSessionAdapter
     private long _turnFirstByteMs = -1;
     private int _turnMcpServerCount = -1;
     private long _turnPrevRunStopMs = -1;
+    private long _turnRecallMemoryMs = -1;
     private volatile IReadOnlyDictionary<string, long>? _turnSlowSections;
 
     private static long ElapsedMs(long fromTs) => (long)System.Diagnostics.Stopwatch.GetElapsedTime(fromTs).TotalMilliseconds;
@@ -954,6 +955,7 @@ public class ClaudeSession : ILlmSessionAdapter
         Volatile.Write(ref _turnFirstByteMs, -1);
         Volatile.Write(ref _turnMcpServerCount, -1);
         Volatile.Write(ref _turnPrevRunStopMs, -1);
+        Volatile.Write(ref _turnRecallMemoryMs, -1);
         _turnSlowSections = null;
     }
 
@@ -970,6 +972,9 @@ public class ClaudeSession : ILlmSessionAdapter
             FirstContentMs = N(Volatile.Read(ref _turnFirstContentMs)),
             SpawnToFirstByteMs = N(Volatile.Read(ref _turnFirstByteMs)),
             McpServerCount = mcpCount < 0 ? null : mcpCount,
+            // CP-M1: замер подбора личной памяти (пишется при сборке промпта из снимка
+            // ContributorTimingsMs); -1 — вклада не было, null в паспорте, а не 0.
+            RecallMemoryMs = N(Volatile.Read(ref _turnRecallMemoryMs)),
             // Явный факт спавна этого хода: _turnSpawnTs ставит только NoteSpawn (единственный путь
             // запуска процесса), BeginStartTimings обнуляет. Не путать с SpawnToInitMs == null —
             // там «не спавняли» и «init не дошёл» смешаны в одно.
@@ -4381,6 +4386,11 @@ public class ClaudeSession : ILlmSessionAdapter
                 {
                     await _events.ApplyAsync(assembling);
                     _turnSlowSections = TurnStartTimings.SelectSlow(assembling.ContributorTimingsMs);
+                    // CP-M1: замер подбора личной памяти — в снимок фаз отдельно от SlowSections:
+                    // те держат только значения выше порога, распределение фазы по ним не собрать;
+                    // медиана строится по этому замеру, при любом значении. -1 — вклада нет (null).
+                    Volatile.Write(ref _turnRecallMemoryMs,
+                        TurnStartTimings.SelectMemory(assembling.ContributorTimingsMs) ?? -1);
                 }
                 catch
                 {

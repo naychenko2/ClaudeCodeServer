@@ -281,6 +281,38 @@ public class FallbackLlmSessionAdapterTests
         captured.Spawned.Should().BeTrue("явный факт спавна доезжает до паспорта");
     }
 
+    // CP-M1: замер recall-memory проводится в паспорт хода в finally адаптера — тем же путём,
+    // что остальные замеры старта. Убрать присвоение RecallMemoryMs в finally — краснеет он;
+    // без фабрики замеров поле остаётся null (не 0).
+    [Fact]
+    public async Task ПаспортНесётRecallMemoryИзТайминговСтарта()
+    {
+        var pool = BuildPool("acc-a");
+        var bus = new TurnEventBus();
+        TurnRunPassport? captured = null;
+        bus.OnNotification<TurnCompleted>(e => { captured = e.Passport; return Task.CompletedTask; });
+        var (sut, inner) = BuildSut(pool, events: bus, startTimings: () =>
+            new TurnStartTimings(null, null, null, null, null) { RecallMemoryMs = 640 });
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => captured is not null, "turn/completed с паспортом");
+
+        captured!.RecallMemoryMs.Should().Be(640, "замер подбора личной памяти доезжает до паспорта хода");
+
+        // Вторая половина: без фабрики замеров — null, а не 0.
+        var bus2 = new TurnEventBus();
+        TurnRunPassport? plain = null;
+        bus2.OnNotification<TurnCompleted>(e => { plain = e.Passport; return Task.CompletedTask; });
+        var (sut2, inner2) = BuildSut(pool, events: bus2);
+        inner2.Scripts.Enqueue(() => inner2.Emit(Success()));
+
+        await sut2.SendMessageAsync("сделай что-нибудь");
+        await WaitForAsync(() => plain is not null, "turn/completed без замеров");
+
+        plain!.RecallMemoryMs.Should().BeNull("замеров нет — null, не 0");
+    }
+
     [Fact]
     public async Task Ошибка429_РотацияПодписки_ПовторУспешен()
     {

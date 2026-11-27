@@ -78,14 +78,17 @@ internal class TurnAccumulator
     // senderChatName — имя чата-отправителя (подпись карточки, когда персоны нет): запись
     // хранит его, как живая лента и карточка очереди — иначе после перезагрузки тот же пост
     // терял подпись.
-    // Два пути — два источника метки, и ни один из них не молчит:
-    //  • OnAcceptedUserMessage — приём реплики человека: метка доставки приходит СНАРУКИ
-    //    обязательным параметром (единственный источник числа и для записи истории, и для
-    //    live-баллона — TurnIntake.RecordAcceptedUserMessageAsync). Фолбэка «время записи»
-    //    здесь нет: второй метки, по которой снимок не опознал бы живую реплику (дефект
-    //    2b9a5252), из этого вызова появиться не может.
-    //  • OnUserMessage — вызов без live-пары (ход агента через chats_send, тесты): метки
-    //    доставки нет ни у вызывающего, ни у этой пары; время ставится здесь, по моменту записи.
+    // Две точки входа в AddUserMessage — и только одна из них производственная:
+    //  • OnAcceptedUserMessage — приём реплики любого канала (хаб, прямой REST, ход агента
+    //    через chats_send): метка доставки приходит СНАРУКИ обязательным параметром (единственный
+    //    источник числа и для записи истории, и для live-баллона). Единственный производственный
+    //    вызов — TurnIntake.RecordAcceptedUserMessageAsync, через него идут обе ветки приёма.
+    //    Фолбэка «время записи» здесь нет: второй метки, по которой снимок не опознал бы живую
+    //    реплику (дефект 2b9a5252), из этого вызова появиться не может.
+    //  • OnUserMessage — internal, зовётся только из тестов (готовка состояния
+    //    аккумулятора): из производственного кода вызова нет ни одного. Метку он ставит
+    //    сам, по моменту записи, — тем и не пригоден для проде: это ровно тот второй
+    //    источник метки, который закрывал дефект 2b9a5252.
     // Подпись чата-отправителя в обеих сигнатурах стоит на одном месте (после senderOrigin,
     // перед staffNote) — позиционные вызовы получают одно и то же поле.
     public void OnAcceptedUserMessage(string text, IReadOnlyList<string> attachedPaths, long timestamp,
@@ -95,7 +98,7 @@ internal class TurnAccumulator
         => AddUserMessage(text, attachedPaths, timestamp, viaAgent, senderPersonaId, systemDirective,
             auto, senderOrigin, senderChatName, staffNote, senderUserId);
 
-    public void OnUserMessage(string text, IReadOnlyList<string> attachedPaths, bool viaAgent = false,
+    internal void OnUserMessage(string text, IReadOnlyList<string> attachedPaths, bool viaAgent = false,
         string? senderPersonaId = null, bool systemDirective = false, bool auto = false,
         string? senderOrigin = null, string? senderChatName = null, string? staffNote = null,
         string? senderUserId = null)

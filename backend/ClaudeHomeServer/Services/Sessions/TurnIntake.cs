@@ -129,12 +129,29 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // дописывает уточнение, а не просит остановиться. Для «перебить сейчас» есть явные
     // действия: кнопка «Стоп» и PreemptForPending (кнопка на карточке очереди).
     // Возвращаемый исход (Started/Queued) говорит клиенту, рисовать ли оптимистичный баллон.
-    public Task<SendUserOutcome> SendMessageAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode = null, bool systemDirective = false, bool auto = false, string? senderPersonaId = null, bool suppressTasksExecute = false, string? senderOrigin = null, string? senderConnectionId = null, string? staffNote = null, DeliveryCause cause = DeliveryCause.Unknown, int agentDepth = 0, string? senderUserId = null)
+    public Task<SendUserOutcome> SendMessageAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode = null, bool systemDirective = false, bool auto = false, string? senderPersonaId = null, bool suppressTasksExecute = false, string? senderOrigin = null, string? senderConnectionId = null, string? staffNote = null, DeliveryCause cause = DeliveryCause.Unknown, int agentDepth = 0, string? senderUserId = null, bool allowMidTurnSteering = false)
         => SendMessageCoreAsync(sessionId, text, attachedPaths, mode, systemDirective, auto, senderPersonaId, suppressTasksExecute,
-            senderOrigin, senderConnectionId, staffNote, cause, agentDepth, senderUserId, queuedShown: false);
+            senderOrigin, senderConnectionId, staffNote, cause, agentDepth, senderUserId, queuedShown: false,
+            allowMidTurnSteering: allowMidTurnSteering);
 
-    // queuedShown — доставка из очереди уже показала «В очереди»: выходы без старта хода обязаны её закрыть
-    private async Task<SendUserOutcome> SendMessageCoreAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode, bool systemDirective, bool auto, string? senderPersonaId, bool suppressTasksExecute, string? senderOrigin, string? senderConnectionId, string? staffNote, DeliveryCause cause, int agentDepth, string? senderUserId, bool queuedShown)
+    // Реализация шва ITurnStarter (очередь при постановке, PendingQueueService): сигнатура шва
+    // без значений по умолчанию (оговорка в SessionCoreSeams) и без allowMidTurnSteering —
+    // mid-turn решается только ручному вводу хаба, очередь и прочие пути шва сохраняют
+    // прежнюю семантику (таблица путей разреза 19ca5ac6). Делегирование подставляет false.
+    Task<SendUserOutcome> ITurnStarter.SendMessageAsync(string sessionId, string text,
+        IReadOnlyList<string> attachedPaths, string? mode, bool systemDirective, bool auto,
+        string? senderPersonaId, bool suppressTasksExecute, string? senderOrigin,
+        string? senderConnectionId, string? staffNote, DeliveryCause cause,
+        int agentDepth, string? senderUserId)
+        => SendMessageAsync(sessionId, text, attachedPaths, mode, systemDirective, auto,
+            senderPersonaId, suppressTasksExecute, senderOrigin, senderConnectionId, staffNote,
+            cause, agentDepth, senderUserId);
+
+    // queuedShown — доставка из очереди уже показала «В очереди»: выходы без старта хода обязаны её закрыть.
+    // allowMidTurnSteering — вердикт флага владельца, посчитанный хабом (W1-FLAG): ядро его ещё не
+    // читает (его читает приём W2-INTAKE), поведение не меняется; параметр доезжает заранее,
+    // чтобы W2-INTAKE не менял сигнатуру всей цепочки.
+    private async Task<SendUserOutcome> SendMessageCoreAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode, bool systemDirective, bool auto, string? senderPersonaId, bool suppressTasksExecute, string? senderOrigin, string? senderConnectionId, string? staffNote, DeliveryCause cause, int agentDepth, string? senderUserId, bool queuedShown, bool allowMidTurnSteering = false)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");

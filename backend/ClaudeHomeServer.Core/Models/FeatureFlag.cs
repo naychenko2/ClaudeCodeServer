@@ -52,6 +52,12 @@ public static class FeatureFlagKeys
     // в «Пользователях». Ограничения ребёнка зависят только от профиля: выключенный флаг не
     // снимает ни одного запрета. Dark launch, выключено по умолчанию.
     public const string ChildMode = "child-mode";
+
+    // Mid-turn steering (разрез 19ca5ac6, п. 8): уточнение в идущий ход — запись в stdin живого
+    // CLI-прогона (priority=next) без прерывания и второго хода. Флаг — ось владельца чата,
+    // возможность адаптера — отдельная ось (LlmCapabilities.SupportsMidTurnInput).
+    // Dark launch, выключено по умолчанию: поведение меняет основной чат.
+    public const string MidTurnSteering = "mid-turn-steering";
 }
 
 /// <summary>
@@ -127,6 +133,16 @@ public static class FeatureFlagCatalog
             Key: FeatureFlagKeys.ChildMode,
             Title: "Детский режим",
             Description: "Включать детям режим «Уроков»: окна времени и дневные минуты, дневный и месячный бюджет, только закреплённая модель по API-ключу. Режим включает админ в «Пользователях»; ограничения действуют независимо от этого переключателя.",
+            Default: false,
+            Stage: "dev"),
+
+        // Mid-turn steering (разрез 19ca5ac6, п. 8): поведение меняет основной чат, поэтому
+        // dark launch до smoke на Claude и стороннем провайдере. Выключенный флаг — прежняя
+        // очередь: сообщение в занятом чате ждёт конца хода.
+        new FeatureFlagDefinition(
+            Key: FeatureFlagKeys.MidTurnSteering,
+            Title: "Уточнение в идущий ход",
+            Description: "Можно дописать мысль, пока ассистент ещё работает: уточнение попадёт в текущий ответ, а не в конец очереди. Работает только в обычном ходе и только у поддерживающих это моделей; при отказе — прежняя очередь.",
             Default: false,
             Stage: "dev"),
     ];

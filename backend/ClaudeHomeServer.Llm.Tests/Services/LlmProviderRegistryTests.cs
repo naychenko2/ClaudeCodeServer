@@ -761,6 +761,20 @@ public class LlmProviderRegistryTests
         LlmCapabilitiesCatalog.Claude.IsLocal.Should().BeFalse("у claude своего GPU нет");
     }
 
+    // Mid-turn input — возможность CLI-транспорта, а не модели (разрез 19ca5ac6 п. 1:
+    // «не заводить per-model таблицу»): профиль Claude ставит её, а все, кто идёт через
+    // Claude CLI (сторонний провайдер, CLI-локаль), наследуют её в CapabilitiesOf.
+    [Fact]
+    public void CapabilitiesFor_MidTurnInput_НаследуютВсеCLIПровайдеры()
+    {
+        LlmCapabilitiesCatalog.Claude.SupportsMidTurnInput.Should().BeTrue(
+            "Claude CLI читает stdin во время хода (stream-json priority=next)");
+        Create().CapabilitiesFor("deepseek-v4-pro").SupportsMidTurnInput.Should().BeTrue(
+            "сторонний CLI-провайдер наследует её от Claude — таблица по моделям не заведена");
+        CreateLocal().CapabilitiesFor("qwen38-27b").SupportsMidTurnInput.Should().BeTrue(
+            "CLI-локаль тоже идёт через CLI");
+    }
+
     // Резолв дефолтной модели для spend-аналитики: SpendRecord.Model никогда не должен
     // оставаться пустым — иначе в группировке копилась «Модель по умолчанию».
     [Theory]

@@ -1180,9 +1180,9 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // очередь, слот «занят» и пин там же одной атомарной операцией. Фасад держит прежнюю
     // публичную сигнатуру и переадресует; поведение (очередь/прерывание/снимок статуса) —
     // в комментарии ядра приёма.
-    public Task<SendUserOutcome> SendMessageAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode = null, bool systemDirective = false, bool auto = false, string? senderPersonaId = null, bool suppressTasksExecute = false, string? senderOrigin = null, string? senderConnectionId = null, string? staffNote = null, DeliveryCause cause = DeliveryCause.Unknown, int agentDepth = 0, string? senderUserId = null)
+    public Task<SendUserOutcome> SendMessageAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode = null, bool systemDirective = false, bool auto = false, string? senderPersonaId = null, bool suppressTasksExecute = false, string? senderOrigin = null, string? senderConnectionId = null, string? staffNote = null, DeliveryCause cause = DeliveryCause.Unknown, int agentDepth = 0, string? senderUserId = null, bool allowMidTurnSteering = false)
         => _intake.SendMessageAsync(sessionId, text, attachedPaths, mode, systemDirective, auto,
-            senderPersonaId, suppressTasksExecute, senderOrigin, senderConnectionId, staffNote, cause, agentDepth, senderUserId);
+            senderPersonaId, suppressTasksExecute, senderOrigin, senderConnectionId, staffNote, cause, agentDepth, senderUserId, allowMidTurnSteering);
 
     // Превью чата и сигнал после «Стоп» (S3-7): владелец — ядро приёма; фасад держит имена
     // для потребителей (карточка списка и тесты зовут их по типу фасада).

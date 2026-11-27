@@ -25,6 +25,10 @@ export const FLAGS = {
   // в «Пользователях». Ограничения ребёнка зависят только от профиля, не от флага.
   // Dark launch, выключено по умолчанию.
   childMode: 'child-mode',
+  // Mid-turn steering (разрез 19ca5ac6 п. 8): уточнение в идущий ход. Флаг — ось владельца
+  // чата, возможность адаптера — отдельная ось. Dark launch, выключено по умолчанию.
+  // Ключ дублирует бэковый FeatureFlagCatalog.
+  midTurnSteering: 'mid-turn-steering',
 } as const;
 
 export type FlagKey = (typeof FLAGS)[keyof typeof FLAGS];

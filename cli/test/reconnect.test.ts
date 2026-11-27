@@ -367,6 +367,34 @@ test('R-S4 (434b495c): сверка без снимка очереди — ст�
   assert.ok(!afterResync.includes('Очередь сообщений: 2.'), 'устаревший снимок остался в виде');
 });
 
+test('R-CLI-UI-3c: reconnect не снимает сохранённый текст /restore; смена чата — снимает', async () => {
+  // Сохранённый после отказа prefill текст — локальное состояние клиента: обрыв связи
+  // его не стирает (он не серверный снимок), но чужой чат его не уносит.
+  const h = makeHarness(async () => json([]));
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emit({ type: 'composer_restore', sessionId: 's1', text: 'сохранённое', attachedPaths: null, mode: null });
+  assert.equal(h.controller.canRestore, true, 'сохранение не появилось при занятой строке');
+
+  h.hub.emitReconnecting();
+  h.hub.emitReconnected();
+  await settle();
+  assert.equal(h.controller.canRestore, true, 'reconnect снял сохранённый текст');
+
+  // Повторянный сервером снимок очереди его не отменяет: он не был вставлен.
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [] });
+  assert.equal(h.controller.canRestore, true, 'снимок очереди снял сохранённый текст');
+
+  // Повторное открытие того же чата — текст на месте; открытие другого — чужой текст снимается.
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  assert.equal(h.controller.canRestore, true, 'повторный open того же чата снял текст');
+  await h.controller.open({ id: 's2', name: 'Другой', projectId: null, status: 'active' });
+  h.controller.flushBuffered();
+  assert.equal(h.controller.canRestore, false, 'текст прежнего чата переехал в новый');
+});
+
 test('S4 c5: выход — LeaveSession и stop при живом соединении, 0 Interrupt', async () => {
   const h = makeHarness(async () => json([]));
 

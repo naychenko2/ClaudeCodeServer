@@ -14,8 +14,9 @@
 
 import { ApiClient, ConnectionError } from '../api/client.ts';
 import type { PersonaDto, ProjectDto, SessionDto } from '../api/types.ts';
+import type { PendingMessage } from '../protocol/serverMessages.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
-import { userMessageLabel, type LiveSession } from '../session/controller.ts';
+import { formatQueueLines, userMessageLabel, type LiveSession } from '../session/controller.ts';
 import { cellWidth, truncateToCells } from './context-line.ts';
 import { TerminalRenderer } from './renderer.ts';
 import { TextPicker } from './text-picker.ts';
@@ -97,6 +98,14 @@ export type CommandContext = {
   renderer: TerminalRenderer;
   /** Живой канал (S3b): если он есть, открытие чата идёт через JoinSession → history. */
   session?: LiveSession | null;
+  /**
+   * Открыть picker очереди в редакторе ввода (CLI-UI-3c): его ставит REPL — тот же
+   * порядок, что с prefill через renderer.inputZone: владелец строки подключает
+   * свой шов, команда им пользуется. Источник — getter снимка и getter занятости:
+   * открытый picker следует за живым состоянием, а не за копией момента вызова.
+   * Без REPL'а (тест команды напрямую) шва нет: /queue остаётся печатью списка.
+   */
+  openQueue?: (source: () => readonly PendingMessage[], isBusy: () => boolean) => void;
 };
 
 export type CommandSpec = {
@@ -510,6 +519,11 @@ function stopAvailable(c: CommandContext): boolean {
   return c.session !== undefined && c.session !== null && c.session.isBusy();
 }
 
+/** Живой канал открыт: очередь и её снимок существуют только при нём. */
+function hasLiveSession(c: CommandContext): boolean {
+  return c.session !== undefined && c.session !== null;
+}
+
 async function runStop(c: CommandContext): Promise<void> {
   if (c.session === undefined || c.session === null) {
     c.renderer.print('Живой ход не подключён: /stop работает в запущенном REPL.', 'muted');
@@ -517,6 +531,86 @@ async function runStop(c: CommandContext): Promise<void> {
   }
   // /stop — то же, что первый Ctrl+C во время хода: ровно один Interrupt за серверный ход.
   await c.session.interrupt();
+}
+
+/**
+ * Строки очереди для /queue и для быстрого пути `/queue N`: тот же форматтер, что
+ * печатает автомат изменений (одна форма о одном снимке — две разные ленты о очереди
+ * были бы дефектом). Печать — read-only: ничего не изымается и не отправляется.
+ */
+function queueLinesOf(c: CommandContext): string[] {
+  const live = c.session;
+  if (live === undefined || live === null) return [];
+  return formatQueueLines(live.pendingSnapshot, live.isBusy());
+}
+
+/**
+ * /queue [N] (CLI-UI-3c): снимок очереди строками scrollback, без постоянной панели.
+ * Без аргумента — весь список с номерами [1]..[N]; при занятом ходе форматтер
+ * отделяет queued от активного хода. С номером — быстрый путь к ПОЛНОМУ тексту
+ * одной реплики: тот же текст, что дал бы Enter в picker'е.
+ */
+async function runQueue(c: CommandContext, args: string[]): Promise<void> {
+  const live = c.session;
+  if (live === undefined || live === null) {
+    c.renderer.print('Живого канала нет: очередь сообщений есть только в открытом чате.', 'muted');
+    return;
+  }
+  const items = live.pendingSnapshot;
+  const arg = args[0];
+  if (arg !== undefined) {
+    const index = indexOf(arg);
+    if (index < 0 || index >= items.length) {
+      c.renderer.print(`В очереди нет реплики ${arg}. Список: /queue.`, 'muted');
+      return;
+    }
+    printQueuedText(c.renderer, items[index]!);
+    return;
+  }
+  for (const line of queueLinesOf(c)) c.renderer.print(line, 'muted');
+  if (items.length > 0) {
+    // Строки живут в picker'е ровно в этой команде: постоянной панели очереди нет.
+    c.renderer.print('Выбор: /queue — ↑/↓ и Enter (полный текст), ←/→ — страницы, Esc — закрыть.', 'muted');
+    // Источник — снимок и занятость как getters: открытый picker следует за новым
+    // снимком, а не держит копию момента вызова.
+    c.openQueue?.(() => live.pendingSnapshot, () => live.isBusy());
+  }
+}
+
+/**
+ * Полный текст выбранной реплики — новым блоком scrollback (read-only просмотр):
+ * сообщение остаётся на сервере и не отправляется повторно.
+ */
+export function printQueuedText(renderer: TerminalRenderer, item: PendingMessage): void {
+  const from = item.senderChatName !== null && item.senderChatName !== '' ? ` · из «${item.senderChatName}»` : '';
+  renderer.print(`Полная реплика из очереди${from}:`, 'muted');
+  renderer.print(item.text);
+  renderer.print('Сообщение остаётся в очереди: оно не отправлено повторно.', 'muted');
+}
+
+/**
+ * Доступность /restore (CLI-UI-3c): ровно когда есть сохранённый текст «Стопа»,
+ * который не удалось вставить в занятый буфер. Того же правила видит фильтр, /help
+ * и выполнение (одна запись реестра, как у /stop).
+ */
+function restoreAvailable(c: CommandContext): boolean {
+  return c.session !== undefined && c.session !== null && c.session.canRestore;
+}
+
+/**
+ * /restore: только повторяет локальный prefill — вставляет сохранённый текст в пустой
+ * буфер. После успеха сохранение снимается (второй /restore второй вставки не даёт);
+ * при занятом буфере текст остаётся и человек сам решает, когда освободить строку.
+ * Новых серверных вызовов нет: текст уже у клиента.
+ */
+async function runRestore(c: CommandContext): Promise<void> {
+  const live = c.session;
+  if (live === undefined || live === null) return;
+  if (live.restoreComposer()) {
+    c.renderer.print('Сохранённое сообщение возвращено в строку ввода: отредактируй и отправь.', 'muted');
+  } else {
+    c.renderer.print('Строка ввода занята: набранный черновик не затёрт. Очисти её и повтори /restore.', 'muted');
+  }
 }
 
 /** Реестр S2: каталоги, выбор контекста, создание чата, история и справка. */
@@ -536,6 +630,14 @@ export function createCommandRegistry(): CommandRegistry {
     // /quit (в любой записи, в том числе с аргументом) и /help выполняет REPL: здесь
     // запись живёт только для справки и подсказки, handler'а нет.
     { name: '/quit', usage: '/quit', description: 'выйти; серверный ход не останавливается', acceptsArgument: false, run: async () => {} },
+    // /queue — read-only снимок очереди (CLI-UI-3c): ничего не изымает и не отправляет,
+    // потому доступен при живом канале, а не только при занятом ходе. Порядок после
+    // /quit держит и префиксный путь: '/qu' дописывает /quit (тот же, что был), '/que'
+    // ведёт к /queue.
+    { name: '/queue', usage: '/queue [N]', description: 'показать очередь сообщений или полный текст реплики N', acceptsArgument: true, available: hasLiveSession, run: (c, a) => runQueue(c, a) },
+    // /restore доступен только при сохранённом тексте «Стопа» (тот же порядок, что в
+    // макете): в покое без сохранения его нет ни в подсказке, ни в /help.
+    { name: '/restore', usage: '/restore', description: 'вернуть сохранённый текст в строку ввода', acceptsArgument: false, available: restoreAvailable, run: (c) => runRestore(c) },
     { name: '/help', usage: '/help', description: 'показать справку по командам', acceptsArgument: false, run: async () => {} },
   ];
 }
@@ -553,6 +655,35 @@ export function openCommandPicker(
   const lines = formatCommandLines(specs, columns);
   return new TextPicker<CommandSpec>(specs, {
     render: (spec) => lines[specs.indexOf(spec)] ?? spec.usage,
+  });
+}
+
+/**
+ * Открыть picker над снимком очереди (CLI-UI-3c): тот же TextPicker, что у реестра
+ * команд, — отдельной state machine под очередь нет. Источник — getter снимка, а не
+ * копия: пока picker открыт, сервер может прислать новый снимок (доставка, отмена),
+ * и выбор переоценивается по нему — невалидного индекса не остаётся. Строки — тот же
+ * форматтер автоматической печати (с номерами [N]), обрезка по ширине — как у
+ * формата команд. submit() даёт саму реплику: её полный текст печатается новым
+ * блоком scrollback — это просмотр, не изъятие: сообщение остаётся на сервере.
+ */
+export function openQueuePicker(
+  source: () => readonly PendingMessage[],
+  isBusy: () => boolean,
+  columns?: number,
+): TextPicker<PendingMessage> {
+  return new TextPicker<PendingMessage>(source, {
+    render: (item) => {
+      const items = source();
+      const lines = formatQueueLines(items, isBusy());
+      // Номер строки формата — позиция элемента в текущем снимке: заголовок и
+      // отделитель сдвигают индекс строки на их число, элемент остаётся на своём.
+      const offset = lines.length - items.length;
+      const index = items.indexOf(item);
+      const line = (lines[index + offset] ?? `[${index + 1}] ${item.text}`).trimStart();
+      // И маркер представляющей стороны — часть строки: граница считается с ним.
+      return columns === undefined ? line : truncateToCells(line, Math.max(0, columns - 2));
+    },
   });
 }
 

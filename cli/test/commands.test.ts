@@ -16,12 +16,14 @@ import { fileURLToPath } from 'node:url';
 
 import { ArgumentError, DEFAULT_SERVER_URL, normalizeServerUrl, parseArgs } from '../src/args.ts';
 import { ApiClient, type FetchImpl } from '../src/api/client.ts';
+import type { SessionDto } from '../src/api/types.ts';
 import { ConfigStore } from '../src/config.ts';
+import type { PendingMessage } from '../src/protocol/serverMessages.ts';
 import { isStoredMessageArray } from '../src/protocol/storedMessages.ts';
 import { profilePaths } from '../src/paths.ts';
 import {
   type CommandContext, type CommandRegistry, availableSpecs, completionInput, createCommandRegistry,
-  ContextStore, filterByPrefix, formatCommandLines, helpLines, isCommandAvailable,
+  ContextStore, filterByPrefix, formatCommandLines, helpLines, isCommandAvailable, openQueuePicker,
   reportCommandError,
 } from '../src/terminal/commands.ts';
 import { type ContextFacts, cellWidth, formatContextLine, truncateToCells } from '../src/terminal/context-line.ts';
@@ -149,6 +151,27 @@ function makeCtx(fetchImpl: FetchImpl): { c: CommandContext; ctx: ContextStore; 
   const ctx = new ContextStore();
   const c: CommandContext = { api: new ApiClient('http://srv.test', fetchImpl), token: 'Т', ctx, renderer };
   return { c, ctx, out, errs };
+}
+
+/** Живой контроллер поверх тех же фикстур: /queue и /restore читают настоящий снимок. */
+function makeLiveHarness(): {
+  c: CommandContext; controller: ChatSessionController; hub: FakeHub; out: () => string; errs: () => string;
+} {
+  const { fetch } = makeFetch([{ match: /.*/, body: [] }]);
+  const { renderer, out, errs } = makeRenderer();
+  const hub = new FakeHub();
+  const api = new ApiClient('http://srv.test', fetch);
+  const controller = new ChatSessionController({ api, token: 'Т', hub, renderer });
+  const c: CommandContext = { api, token: 'Т', ctx: new ContextStore(), renderer, session: controller };
+  return { c, controller, hub, out, errs };
+}
+
+/** Элемент снимка очереди — та же форма, что даёт парсер pending_messages. */
+function queuedItem(id: string, text: string, senderChatName: string | null = null): PendingMessage {
+  return {
+    id, text, senderPersonaId: null, senderOrigin: null, enqueuedAt: '2026-11-27T10:00:00Z',
+    senderChatName, kind: 'user', attachedPaths: null, mode: null, waitingForDevice: false, senderUserId: null,
+  };
 }
 
 function runner(registry: CommandRegistry, c: CommandContext) {
@@ -703,6 +726,11 @@ function fakeLiveSession(initialBusy: boolean, interruptGate?: Promise<void>): {
     async answerPermission(line: string) { calls.push(`perm:${line}`); return true; },
     async denyPendingOnEof() { calls.push('deny-eof'); },
     async close() { calls.push('close'); },
+    // Очередь и сохранённый текст у стаба пустые всегда: сценарии /queue и /restore
+    // проверяются на живом контроллере с FakeHub — там снимок настоящий.
+    pendingSnapshot: [],
+    canRestore: false,
+    restoreComposer: () => false,
   };
   return {
     live,
@@ -1370,6 +1398,184 @@ test('R-COMPOSER-RESTORE: строчная форма startRepl — тот же 
 
   repl.send('/quit');
   assert.equal(await repl.done(), 0);
+});
+
+// --- CLI-UI-3c: /queue со стрелочным выбором и /restore ---
+// Снимок очереди и сохранённый текст читаются на живом контроллере с FakeHub:
+// /queue и /restore проверяются на настоящом снимке, не на стабе.
+
+test('CLI-UI-3c /queue c1: два элемента — [1], [2], пометка queued; ↓ и Enter — полный текст, 0 отправок', async () => {
+  const { c, controller, hub, out } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  hub.emit({ type: 'status_changed', sessionId: 's1', status: 'working', lastMessage: null, messageCount: 0 });
+  hub.emit({ type: 'pending_messages', sessionId: 's1', items: [queuedItem('m1', 'первое'), queuedItem('m2', 'второе')] });
+  const before = out().length;
+
+  const repl = openRepl(c, createCommandRegistry(), controller);
+  repl.send('/queue');
+  await settle();
+  const shown = out().slice(before);
+  assert.ok(shown.includes('Очередь сообщений: 2'), 'размер очереди не сказан');
+  assert.ok(shown.includes('[1] в очереди: первое'), 'первый элемент без номера [1]');
+  assert.ok(shown.includes('[2] в очереди: второе'), 'второй элемент без номера [2]');
+  assert.ok(shown.includes('ещё не запущены (queued)'), 'queued не отделён от активного хода');
+
+  // ↓ — тот же общий picker, что у реестра команд: маркер «>» у второго элемента.
+  repl.send('\x1b[B');
+  await settle();
+  assert.ok(out().includes('> [2] в очереди: второе'), 'маркер выбора не у второго элемента');
+
+  // Enter — ПОЛНЫЙ текст выбранного новым блоком scrollback: не изъятие, не отправка.
+  repl.send('\r');
+  await settle();
+  const at = out().indexOf('Полная реплика из очереди');
+  assert.ok(at >= 0, 'полный текст не напечатан');
+  const block = out().slice(at);
+  assert.ok(block.includes('второе'), 'в блоке нет текста выбранной реплики');
+  assert.ok(block.includes('не отправлено повторно'), 'read-only просмотр не назван');
+  assert.ok(!block.includes('Вы: '), 'реплика напечатана как отправленная');
+  assert.equal(controller.pendingSnapshot.length, 2, 'элемент изъят из очереди');
+  assert.equal(hub.calls.filter((call) => call.startsWith('send:')).length, 0, 'Enter или /queue что-то отправили');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3c /queue c1: быстрый путь /queue 2 даёт тот же полный текст; несуществующего номера нет', async () => {
+  const { c, controller, hub, out } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  hub.emit({ type: 'pending_messages', sessionId: 's1', items: [queuedItem('m1', 'первое'), queuedItem('m2', 'второе')] });
+
+  const run = runner(createCommandRegistry(), c);
+  await run('/queue', ['2']);
+  const at = out().indexOf('Полная реплика из очереди');
+  assert.ok(at >= 0, '/queue N не напечатал полный текст');
+  assert.ok(out().slice(at).includes('второе'), 'в блоке нет текста реплики 2');
+  assert.equal(controller.pendingSnapshot.length, 2, '/queue N изъял элемент');
+  assert.equal(hub.calls.filter((call) => call.startsWith('send:')).length, 0, '/queue N что-то отправил');
+
+  const before = out().length;
+  await run('/queue', ['5']);
+  assert.ok(out().slice(before).includes('В очереди нет реплики 5'), 'несуществующий номер не назван честно');
+});
+
+test('CLI-UI-3c c2: пустая очередь — «Очередь пуста · 0 реплик»; занятый черновик сохраняется и /restore его возвращает', async () => {
+  const { c, controller, hub, out } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+
+  const registry = createCommandRegistry();
+  const repl = openRepl(c, registry, controller);
+  await settle(); // startRepl дошёл до строчного цикла: связал зону ввода и openQueue
+
+  // Пустой снимок — empty-state, а не молчание.
+  repl.send('/queue');
+  await settle();
+  assert.ok(out().includes('Очередь пуста · 0 реплик'), 'пустая очередь не названа');
+
+  // «Стоп» вернул текст при занятом черновике: черновик не затёрт, текст сохранён,
+  // /restore появился в реестре доступных.
+  hub.emit({ type: 'status_changed', sessionId: 's1', status: 'working', lastMessage: null, messageCount: 0 });
+  repl.send('\x1eмой черновик');
+  await settle();
+  hub.emit({ type: 'composer_restore', sessionId: 's1', text: 'реплика из очереди', attachedPaths: null, mode: null });
+  await settle();
+  assert.ok(out().includes('сохранено: /restore'), 'сохранение не сообщено');
+  assert.ok(filterByPrefix(registry, '/res', c).some((spec) => spec.name === '/restore'), '/restore не в списке доступных');
+
+  // Черновик уходит первым (приоритет человека), и только потом /restore: строка
+  // свободна — текст предзаполняется, сохранение снимается.
+  repl.send('\r');
+  await settle();
+  assert.ok(hub.calls.includes('send:s1:мой черновик'), 'по Enter ушло не набранное');
+  assert.ok(!hub.calls.some((call) => call.includes('реплика из очереди')), 'сохранённый текст ушёл без человека');
+
+  repl.send('/restore');
+  await settle();
+  assert.ok(out().includes('возвращено в строку ввода'), '/restore не предзаполнил строку');
+  assert.equal(controller.canRestore, false, 'успешный /restore не снял сохранение');
+
+  // Повторный /restore: сохранения нет — команда недоступна, это и есть ответ об отсутствии.
+  const before = out().length;
+  repl.send('/restore');
+  await settle();
+  assert.ok(out().slice(before).includes('Команда сейчас недоступна'), 'повторный /restore не ответил об отсутствии');
+  assert.ok(!out().slice(before).includes('реплика из очереди'), 'текст вставился второй раз');
+
+  // Выход: несказанный предзаполненный текст не уходит ходом сам.
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+  assert.ok(!hub.calls.some((call) => call.includes('реплика из очереди')), 'несказанный текст всё же отправился');
+});
+
+test('CLI-UI-3c c4: строки списка очереди при 40 колонках не шире 40 ячеек', () => {
+  const items = [
+    queuedItem('m1', 'очень длинная реплика, которая на сорока колонках должна сжиматься в списке, а не разъезжать'),
+    queuedItem('m2', 'вторая'),
+  ];
+  const picker = openQueuePicker(() => items, () => true, 40);
+  const lines = picker.visibleLines();
+  assert.ok(lines.length > 0);
+  for (const line of lines) {
+    assert.ok(cellWidth(line) <= 40, `строка picker занимает ${cellWidth(line)} ячеек: ${line}`);
+  }
+  // И при живой ширине меньше колонки — сжимается, а не разъезжается.
+  for (const width of [30, 24]) {
+    for (const line of openQueuePicker(() => items, () => false, width).visibleLines()) {
+      assert.ok(cellWidth(line) <= width, `при ${width} строка занимает ${cellWidth(line)} ячеек`);
+    }
+  }
+});
+
+test('CLI-UI-3c c3: гонки — смена чата снимает restore, два /restore не дают двойной вставки, доставка снимает свой элемент', async () => {
+  const { c, controller, hub, out } = makeLiveHarness();
+  const other: SessionDto = { id: 's2', name: 'Другой чат', projectId: null, status: 'active' };
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+
+  // Черновик занят → сохранение. Открытие другого чата снимает чужой текст: /restore
+  // больше нет, и в новый чат он не переезжает.
+  hub.emit({ type: 'composer_restore', sessionId: 's1', text: 'текст прежнего чата', attachedPaths: null, mode: null });
+  assert.equal(controller.canRestore, true, 'сохранение не появилось при занятом черновике');
+  await controller.open(other);
+  controller.flushBuffered();
+  assert.equal(controller.canRestore, false, 'старый кадр выжил после open другого чата');
+  // Та же запись реестра, что читают фильтр и выполнение: restore прежнего чата
+  // недоступен и не может быть выполнен.
+  const spec = createCommandRegistry().find((entry) => entry.name === '/restore')!;
+  assert.ok(!isCommandAvailable(spec, c), 'restore прежнего чата считается доступным');
+  assert.ok(!out().includes('текст прежнего чата'), 'чужой текст всё же предзаполнен');
+
+  // Две попытки в занятый буфер: текст сохраняется один (последний), и одна успешная
+  // вставка его снимает — второй /restore второй вставки не даёт.
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const zoneCalls: string[] = [];
+  let zoneBusy = true;
+  c.renderer.inputZone = { hide: () => {}, show: () => {}, prefill: (text: string) => { zoneCalls.push(text); return !zoneBusy; } };
+  hub.emit({ type: 'composer_restore', sessionId: 's1', text: 'первый текст', attachedPaths: null, mode: null });
+  hub.emit({ type: 'composer_restore', sessionId: 's1', text: 'второй текст', attachedPaths: null, mode: null });
+  assert.equal(controller.canRestore, true, 'сохранение после отказа prefill пропало');
+  zoneBusy = false;
+  assert.equal(controller.restoreComposer(), true, 'первый /restore не вставил текст');
+  assert.equal(controller.canRestore, false, 'успешный /restore не снял сохранение');
+  assert.equal(controller.restoreComposer(), false, 'второй /restore дал вторую вставку');
+  assert.deepEqual(zoneCalls, ['первый текст', 'второй текст', 'второй текст'], 'вставки были не теми текстами');
+
+  // Доставка из очереди снимает ровно свой элемент: второй остаётся в снимке и в /queue.
+  hub.emit({ type: 'pending_messages', sessionId: 's1', items: [queuedItem('m1', 'доставляемое'), queuedItem('m2', 'остающееся')] });
+  hub.emit({
+    type: 'user_message', sessionId: 's1', text: 'доставляемое', attachedPaths: null, senderPersonaId: null,
+    auto: false, senderOrigin: null, senderChatName: null, staffNote: null, timestamp: 123, delegationTaskId: null, senderUserId: null,
+  });
+  assert.deepEqual(controller.pendingSnapshot.map((item) => item.text), ['остающееся'], 'доставка сняла не свой элемент');
+  const at = out().length;
+  await runner(createCommandRegistry(), c)('/queue');
+  const shown = out().slice(at);
+  assert.ok(shown.includes('[1] в очереди: остающееся'), 'остаток очереди не показан под номером [1]');
+  assert.ok(!shown.includes('в очереди: доставляемое'), 'доставленный элемент всё ещё в списке');
 });
 
 test('S4 c4: обрыв на каждом из трёх POST создания — ровно одна попытка', async () => {

@@ -1358,11 +1358,17 @@ test('R-CR: пустой кадр и занятый черновик — ни п
   assert.equal(calls.length, 0, 'пустой кадр позвал предзаполнение');
   assert.equal(h.out().slice(before), '', 'пустой кадр напечатал лишнее');
 
-  // Непустой кадр, но черновик занят: предзаполнение позвано, текста в буфере нет → строки нет.
+  // Непустой кадр, но черновик занят: предзаполнение позвано, текста в буфере нет.
+  // CLI-UI-3c: текст не теряется — он сохраняется, это сообщается одной строкой,
+  // и /restore становится доступным. Черновик при этом остаётся нетронутым.
   before = h.out().length;
   h.hub.emit({ type: 'composer_restore', sessionId: 's1', text: 'реплика', attachedPaths: null, mode: null });
   assert.deepEqual(calls, ['реплика'], 'предзаполнение не позвано');
-  assert.equal(h.out().slice(before), '', 'при занятом черновике появилась лишняя строка');
+  const after = h.out().slice(before);
+  assert.equal(after.split('сохранено: /restore').length - 1, 1, 'строка о сохранении не одна');
+  assert.equal(h.controller.canRestore, true, 'сохранённый текст не сделал /restore доступным');
+  assert.equal(h.controller.restoreComposer(), false, 'в занятый черновик текст вставлен');
+  assert.equal(h.controller.canRestore, true, 'отказ prefill снял сохранение');
 });
 
 // ─── CLI-UI-3b: доступность при выполнении — та же запись, что читал фильтр ───
@@ -1421,6 +1427,72 @@ test('CLI-UI-3b: смена busy между показом «/stop» и Enter �
   await tick();
   assert.ok(h.out().slice(before).includes('Команда сейчас недоступна'), 'нет строки о недоступности команды');
   assert.equal(h.hub.count('interrupt:'), 0, 'недоступная /stop отправила Interrupt');
+
+  input.write('/quit\n');
+  assert.equal(await repl, 0);
+});
+
+// --- CLI-UI-3c: picker очереди следует за живым снимком ---
+
+test('CLI-UI-3c c3: новый снимок при открытом picker не оставляет невалидного индекса; Enter после Esc — ничего', async () => {
+  const h = makeHarness();
+  const ctx = new ContextStore();
+  const c: CommandContext = {
+    api: new ApiClient('http://srv.test', async () => json([])),
+    token: 'Т', ctx, renderer: h.renderer, session: h.controller,
+  };
+  const registry = createCommandRegistry();
+  const item = (id: string, text: string): PendingMessage => ({
+    id, text, senderPersonaId: null, senderOrigin: null, enqueuedAt: '2026-01-01T00:00:00Z',
+    senderChatName: null, kind: 'user', attachedPaths: null, mode: null, waitingForDevice: false, senderUserId: null,
+  });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [item('m1', 'первое'), item('m2', 'второе')] });
+
+  const input = new PassThrough();
+  const repl = startRepl(h.renderer, {
+    registry, context: c, session: h.controller,
+    onCommand: async (name, args) => {
+      const spec = registry.find((entry) => entry.name === `/${name}`);
+      if (spec === undefined) return null;
+      try {
+        await spec.run(c, args);
+      } catch (err) {
+        reportCommandError(h.renderer, err);
+      }
+      return null;
+    },
+    input,
+  });
+  input.write('/queue\n');
+  await tick();
+
+  // ↓ — выбор у второго; затем сервер присылает снимок, где второго больше нет.
+  input.write('\x1b[B\n');
+  await tick();
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [item('m1', 'первое')] });
+  await tick();
+
+  // Enter по живому источнику: выбор пересчитан к новому списку — печатается его
+  // первый пункт, а прежний (снятый) текст не печатается вовсе.
+  const before = h.out().length;
+  input.write('\r\n');
+  await tick();
+  const block = h.out().slice(before);
+  assert.ok(block.includes('Полная реплика из очереди'), 'полный текст нового выбора не напечатан');
+  assert.ok(block.includes('первое'), 'в блоке нет текста нового первого пункта');
+  assert.ok(!block.includes('второе'), 'прежний выбор напечатан после смены снимка');
+
+  // Тот же picker снова открыт, Esc — закрыт; поздний Enter ничего не печатает.
+  input.write('/queue\n');
+  await tick();
+  input.write('\x1b\n');
+  await tick();
+  const afterEsc = h.out().length;
+  input.write('\r\n');
+  await tick();
+  assert.ok(!h.out().slice(afterEsc).includes('Полная реплика'), 'Enter после Esc напечатал реплику');
 
   input.write('/quit\n');
   assert.equal(await repl, 0);

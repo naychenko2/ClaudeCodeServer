@@ -226,6 +226,19 @@ describe('applyServerMessage: дедуп эха «доклада» о делег
     expect(twice).toBe(once);
   });
 
+  // Реплика REST-канала без имени чата-отправителя (будильник сторожа, авто-сообщение):
+  // метку несёт, имени не несёт — дедуп по «метка + текст» обязан работать и без него,
+  // иначе живой кадр и снимок истории печатаются дважды (хвост ревью S-SRV-7, п.3)
+  it('повторный user_message с timestamp без senderChatName не добавляет второй элемент', () => {
+    const once = feed(initialChatState(),
+      { type: 'user_message', text: 'сторож: сборка дождана', timestamp: 2500 });
+    expect(once.items).toHaveLength(1);
+
+    const twice = applyServerMessage(once, { sessionId: SID, type: 'user_message', text: 'сторож: сборка дождана', timestamp: 2500 } as ServerMessage);
+    expect(twice.items).toHaveLength(1);
+    expect(twice).toBe(once); // та же ссылка — подписчики не будятся
+  });
+
   it('два guest_text с одинаковым текстом, но разными timestamp — добавляются оба', () => {
     const state = feed(initialChatState(),
       { type: 'guest_text', text: 'Отчёт готов', personaId: 'p1', timestamp: 1000 },

@@ -418,49 +418,50 @@ function ensureHandler() {
   // После переподключения: сбрасываем зависшие isWaiting, перезаходим в группы,
   // подтягиваем историю чтобы показать сообщения пропущенные во время разрыва
   onReconnected(async () => {
-    // Запоминаем какие сессии ждали ДО сброса, затем немедленно снимаем ожидание
-    const wasWaiting = new Set<string>();
+    // Немедленно снимаем ожидание: после разрыва клиентский флаг не заслуживает доверия
+    // (сервер мог завершить ход в наше отсутствие). Авторитетный статус принесёт replay
+    // повторного join ниже. Снимаем у ВСЕХ записей, включая без зрителя: запись обязана
+    // знать, что её ход кончился (статусные поля живут и у холодной записи).
     for (const [sid, s] of _store) {
-      if (s.isWaiting) {
-        wasWaiting.add(sid);
-        setState(sid, prev => ({ ...prev, isWaiting: false }));
-      }
+      if (s.isWaiting) setState(sid, prev => ({ ...prev, isWaiting: false }));
     }
     // Project-группы здесь не переподключаем: их ведёт счётчиком signalr.ts и сам
     // перезаходит в держимые после реконнекта. Здесь остаются только session-группы
     // (joinTracked ниже) — их держит этот стор.
 
-    for (const [sid, s] of _store) {
-      // Перезаходим и в сессии, которые считают себя вне группы, но их кто-то смотрит:
-      // ровно так выглядит чат с упавшим первым join — по isJoined он пропускался навсегда
-      if (!s.isJoined && !isWatched(sid)) continue;
+    // Перезаходим и подтягиваем историю ТОЛЬКО у сессий, на которые сейчас смотрят
+    // (видимая вкладка). Фоновому чату без зрителя история на реконнекте не нужна:
+    // полная лента придёт его обычным открытием (after=-1), а мегабайты на каждый
+    // реконнект — ровно то, чего аудит не разрешает («скрытые чаты не загружают историю»).
+    // Ключи снимаем снимком: за время await стор может измениться (выселение, закрытие).
+    for (const sid of [..._store.keys()]) {
+      if (!isWatched(sid)) continue;
+      const s = _store.get(sid);
+      if (!s) continue;
       try {
+        // Перезаходим и в сессии, которые считают себя вне группы: ровно так выглядит
+        // чат с упавшим первым join — по isJoined он пропускался навсегда
         await joinTracked(sid);
-        // Историю подтягиваем для сессий с живой активностью на момент разрыва
-        // (working/waiting → isWaiting) И для открытых сейчас (есть подписчики-компоненты) —
-        // открыта одна-две, дёшево; иначе завершённый в офлайне ход не доехал бы до ленты
-        const isOpen = (_listeners.get(sid)?.size ?? 0) > 0;
-        if (wasWaiting.has(sid) || isOpen) {
-          try {
-            // loadHistoryOnce, а не loadHistory напрямую: реконнект не плодит параллельный
-            // fetch, если снимок уже летит (склейка по _historyInFlight)
-            const raw = await loadHistoryOnce(sid, s.projectId);
-            const items = normalizeFor(sid, raw);
-            if (items.length > 0) {
-              setState(sid, prev => ({
-                ...prev,
-                // Разрыв — ровно тот случай, когда ответ с другого устройства прошёл мимо:
-                // историей не обгоняет (ответ элемента не добавляет), поэтому гасим точечно
-                items: serverHistoryNewer(items, prev.items)
-                  // Карточки разрешения, реплеянные при повторном join, в истории нет — переносим
-                  ? adoptServerHistory(items, prev.items)
-                  : (resolveCardsFromHistory(items, prev.items) ?? prev.items),
-              }));
-            }
-          } catch { /* история недоступна — не блокируем */ }
-          // Состояние режима «Командная реализация» не реплеится — освежаем REST'ом
-          await refreshTeamImplement(sid);
-        }
+        try {
+          // Снимок FRESH: resync начался после разрыва, но запрос, летящий с до-разрывных
+          // времён, мог быть снят раньше дыры — её закрывает только новый снимок.
+          // Склейка loadHistoryOnce сохранена: летящий ждём, параллельного fetch не плодим.
+          const raw = await loadHistoryOnce(sid, s.projectId, true);
+          const items = normalizeFor(sid, raw);
+          if (items.length > 0) {
+            setState(sid, prev => ({
+              ...prev,
+              // Разрыв — ровно тот случай, когда ответ с другого устройства прошёл мимо:
+              // историей не обгоняет (ответ элемента не добавляет), поэтому гасим точечно
+              items: serverHistoryNewer(items, prev.items)
+                // Карточки разрешения, реплеянные при повторном join, в истории нет — переносим
+                ? adoptServerHistory(items, prev.items)
+                : (resolveCardsFromHistory(items, prev.items) ?? prev.items),
+            }));
+          }
+        } catch { /* история недоступна — не блокируем */ }
+        // Состояние режима «Командная реализация» не реплеится — освежаем REST'ом
+        await refreshTeamImplement(sid);
       } catch { /* пропускаем — не блокируем остальные */ }
     }
   });
@@ -590,7 +591,10 @@ async function joinAndLoadHistory(sid: string, projectId?: string) {
   const joinedBeforeHistory = joinDone;
 
   try {
-    const raw = await loadHistoryOnce(sid, projectId);
+    // Начальный снимок — FRESH (CP-P0): запрос, начатый ДО открытия (hover-warm), мог быть
+    // снят до входа в группу — его снимок не покрывает дыру между ним и живой подпиской.
+    // fresh ждёт летящий и берёт следующий; если летящего нет — это обычный одиночный запрос.
+    const raw = await loadHistoryOnce(sid, projectId, true);
     const items = normalizeFor(sid, raw);
     setState(sid, prev => {
       // Сервер — источник истины: используем его данные, если история новее

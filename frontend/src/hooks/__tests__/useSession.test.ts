@@ -1964,3 +1964,79 @@ describe('useSession: ручка истории ребёнка (дефект 30a
     }
   });
 });
+
+// --- CP-P0: resync мобильной ленты и fresh-снимки ---
+// Возврат на вкладку чинится волной signalr.resync (её тесты — в signalr.test.ts); здесь —
+// то, что волна делает с лентой: история только у смотримых чатов, снимок после разрыва —
+// свежее летящего с до-разрывных времён, начальный снимок открытия — свежее hover-прогрева.
+//
+// Мутации:
+//  • снять fresh в onReconnected (loadHistoryOnce без true) → тест «летящий с до-разрыва»
+//    красный (снимок схлопнулся бы с устаревшим и дыра не закрылась);
+//  • вернуть условие !isJoined && !isWatched в onReconnected → тест «без зрителя» красный
+//    (холодный чат без зрителя получил бы загрузку);
+//  • снять fresh в joinAndLoadHistory → тест «открытие во время hover-прогрева» красный
+//    (начальный снимок схлопнулся бы с прогревом, снятым до входа в группу).
+describe('useSession: CP-P0 resync и fresh-снимки', () => {
+  const callsFor = (sid: string) => m.getHistory.mock.calls.filter(c => c[0] === sid).length;
+
+  it('открытие во время hover-прогрева: начальный снимок FRESH, не схлопывается с прогревом', async () => {
+    const sid = nextSid();
+    // Прогрев начался раньше открытия и ещё в полёте: его снимок снят ДО входа в группу —
+    // дыра между ним и живой подпиской не закрыта ничем, кроме нового снимка
+    const gate = deferred<unknown[]>();
+    m.getHistory.mockReturnValueOnce(gate.promise);
+    warmSession(sid);
+    await flush();
+    expect(callsFor(sid)).toBe(1); // прогрев в полёте
+
+    m.getHistory.mockResolvedValue([...DONE_TURN]);
+    const chat = openChat(sid);
+    await flush();
+    expect(callsFor(sid)).toBe(1); // fresh ждёт летящий, своего запроса ещё нет
+
+    gate.resolve([...DONE_TURN]);
+    await flush();
+    expect(callsFor(sid)).toBe(2); // прогрева + ровно один fresh после него
+    expect(chat.render().items).toHaveLength(3);
+    chat.unmount();
+  });
+
+  it('реконнект не грузит историю у чата без зрителя', async () => {
+    const sid = nextSid();
+    m.getHistory.mockResolvedValue([...DONE_TURN]);
+    const chat = openChat(sid);
+    await flush();
+    chat.unmount(); // ушли: запись осталась в сторе холодной, зрителя нет
+    const before = callsFor(sid); // 1: при открытии
+
+    await m.reconnectHandlers[0]!();
+    await flush();
+
+    expect(callsFor(sid)).toBe(before); // «скрытые чаты не загружают историю»: нового запроса нет
+  });
+
+  it('реконнект: летящий с до-разрыва снимок ждётся, после него берётся fresh', async () => {
+    const sid = nextSid();
+    m.getHistory.mockResolvedValue([...DONE_TURN]);
+    const chat = openChat(sid);
+    await flush();
+    const before = callsFor(sid); // 1: начальный снимок
+
+    // Запрос «с до-разрывных времён» в полёте: его ответ снят раньше дыры и её не покрывает
+    const gate = deferred<unknown[]>();
+    m.getHistory.mockReturnValueOnce(gate.promise);
+    emitStatus(sid, 'active'); // смотримый простаивающий чат: не-fresh, обычный хвост
+    await flush();
+    expect(callsFor(sid)).toBe(before + 1); // летящий начался
+
+    void m.reconnectHandlers[0]!();
+    await flush();
+    expect(callsFor(sid)).toBe(before + 1); // fresh ждёт летящий, параллельного не плодит
+
+    gate.resolve([...DONE_TURN]);
+    await flush();
+    expect(callsFor(sid)).toBe(before + 2); // после летящего — ровно один fresh-снимок
+    chat.unmount();
+  });
+});

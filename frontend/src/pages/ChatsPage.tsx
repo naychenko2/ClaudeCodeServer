@@ -5,7 +5,7 @@ import { api } from '../lib/api';
 import { forgetChatContextOnDeleted } from '../lib/chatContext/forget';
 import { archiveApi } from '../api/chats';
 import { chatNeighborForArchive } from '../lib/chatUpdate';
-import { joinUser, onMessage } from '../lib/signalr';
+import { joinUser, onMessage, onReconnected } from '../lib/signalr';
 import { startVisiblePoll, throttleRefetch } from '../lib/visiblePoll';
 import { navPush, navReplace, getNav, type NavSnapshot } from '../lib/nav';
 import { showToast } from '../lib/toast';
@@ -152,9 +152,19 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
           .catch(() => { /* чат ушёл из набора или офлайн — ignore */ });
       }
     });
+    // Реалтай списка после восстановления связи: при разрыве сервер забывает группу
+    // user_{id} — подписку надо обновить (тот же паттерн, что NotificationToasts:93),
+    // и один раз перечитать список: status_changed/task_changed, прошедшие за время дыры,
+    // до нас не дошли, а без перечитки статусы чинились бы только поллингом (5 с).
+    // Отписка в cleanup обязательна: подписка живёт ровно столько, сколько экран.
+    const offReconnected = onReconnected(() => {
+      if (auth.id) joinUser(auth.id).catch(() => {});
+      refresh();
+    });
     return () => {
       stop();
       off();
+      offReconnected();
       disposeThrottle();
       // Группу user_{id} НЕ покидаем: она сессионная и общая (её держат
       // NotificationToasts и стор задач). Ранний LeaveUser выкидывал всё

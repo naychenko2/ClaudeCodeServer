@@ -78,6 +78,8 @@ Thumbs.db
 !frontend/public/maskable-icon-*.png
 !frontend/public/apple-touch-icon-*.png
 !docs/assets/screenshots/*.png
+# Снимки аудита экрана чата — предмет разбора, нужны в репозитории
+!docs/research/chat-audit-2026-11/screens/*.png
 # Макеты фичи «Плагины» — эталонные экраны, нужны в репозитории (Кира, шаги 2.3/4.4)
 !docs/mockups/plugins/*.png
 !docs/mockups/wave3-acceptance/*.png

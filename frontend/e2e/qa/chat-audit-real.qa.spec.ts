@@ -1,6 +1,6 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
-import { api, collectConsoleErrors, login, type Api } from './helpers';
+import { api, login, type Api } from './helpers';
 
 // А1-реал · снимки страницы фичи и чата на РЕАЛЬНЫХ данных заказчика.
 //

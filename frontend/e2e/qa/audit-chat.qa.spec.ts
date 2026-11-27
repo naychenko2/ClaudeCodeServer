@@ -25,6 +25,7 @@ let client: Api;
 let seeded: ReturnType<typeof seed>;
 let liveChat: string;
 let fixtureChat: string;
+let emptyChat: string;
 let projectId: string;
 let rootPath: string;
 
@@ -42,8 +43,24 @@ async function closeToasts(page: Page) {
 
 async function openChat(page: Page, chatId: string) {
   await page.goto(`/#/project/${projectId}/chat/${chatId}`);
+  // На мобиле вид переключается со списка чатов на чат НЕ сразу: пока грузятся
+  // данные, на экране панель списка. Без ожидания панели чата снимок 02 снимал
+  // список чатов вместо пустого чата.
+  await page.locator('[data-testid="chat-panel"]').waitFor({ state: 'visible', timeout: 60_000 });
   await page.waitForTimeout(2500);
   await closeToasts(page);
+}
+
+// Область прокрутки ленты — ВНУТРЕННИЙ div (overflowY:auto), а не внешний
+// [data-testid=chat-panel]: он flex-контейнер, его scrollTop всегда 0, и потому
+// прокрутка «в начало/в середину» не сдвигала ленту — снимки выходили одинаковыми.
+const FEED = '[data-testid="chat-panel"] [data-selection-scope="chat"]';
+
+// Позиция прокрутки — чтобы отличать «прокрутилось» от «не сдвинулось».
+async function feedState(page: Page): Promise<{ scrollTop: number; scrollHeight: number; clientHeight: number }> {
+  return page.locator(FEED).evaluate(el => ({
+    scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
+  }));
 }
 
 // История-фикстура: длинный разговор с карточками инструментов, ошибкой и прерыванием.
@@ -120,6 +137,12 @@ test.beforeAll(async ({ playwright, baseURL }) => {
   const live = await client.post<{ id: string }>(`/api/projects/${projectId}/sessions`, { name: `${PREFIX}live-${stamp}`, model: 'aud-opus' });
   liveChat = live.id;
 
+  // Пустой чат — ОТДЕЛЬНЫЙ, без хода: снимки «пустого состояния» 01/02 обязаны
+  // показывать ленту ДО первого сообщения. Раньше они снимались с того же живого
+  // чата, где ход уже прошёл, — в кадре оказывались «перечисли 2 файла» и «План хода 2/2».
+  const empty = await client.post<{ id: string }>(`/api/projects/${projectId}/sessions`, { name: `${PREFIX}empty-${stamp}` });
+  emptyChat = empty.id;
+
   // Чат-фикстура: свою csid; историю кладём на диск ДО создания чата — иначе аккумулятор
   // сессии поднимается пустым и диск не перечитывается (SessionHistory.GetHistoryAsync).
   const csid = `${PREFIX}fixture-${stamp}`;
@@ -133,6 +156,7 @@ test.beforeAll(async ({ playwright, baseURL }) => {
 test.afterAll(async () => {
   if (fixtureChat) await client.del(`/api/projects/${projectId}/sessions/${fixtureChat}`);
   if (liveChat) await client.del(`/api/projects/${projectId}/sessions/${liveChat}`);
+  if (emptyChat) await client.del(`/api/projects/${projectId}/sessions/${emptyChat}`);
   await seeded?.cleanup();
   await request?.dispose();
 });
@@ -197,13 +221,31 @@ test('состояния ленты из истории-фикстуры', async
   await openChat(page, fixtureChat);
   await page.waitForTimeout(1500);
 
-  const feed = page.locator('[data-testid=chat-panel]');
+  const feed = page.locator('[data-testid="chat-panel"]');
+  const scroller = page.locator(FEED);
+
+  // Начало ленты: scrollTop = 0. Проверяем, что прокрутка реально встала в ноль,
+  // — иначе «верх» и «середина» выходят одинаковыми (хвост фикстуры).
+  await scroller.evaluate(el => { el.scrollTop = 0; });
+  await page.waitForTimeout(800);
+  const top = await feedState(page);
+  expect(top.scrollTop, 'лента прокручена в начало').toBe(0);
   await shot(page, '15-long-history-top');
-  await feed.evaluate(el => { el.scrollTop = Math.round(el.scrollHeight * 0.45); });
+
+  // Середина: 45% высоты прокрутки. Проверяем, что позиция ИЗМЕНИЛАСЬ относительно
+  // верха и не совпала с хвостом.
+  await scroller.evaluate(el => { el.scrollTop = Math.round(el.scrollHeight * 0.45); });
   await page.waitForTimeout(800);
+  const mid = await feedState(page);
+  expect(mid.scrollTop, 'позиция прокрутки в середине отличается от верха').toBeGreaterThan(top.scrollTop);
+  expect(mid.scrollTop, 'середина ленты не совпала с хвостом').toBeLessThan(mid.scrollHeight - mid.clientHeight);
   await shot(page, '15-long-history-middle');
-  await feed.evaluate(el => { el.scrollTop = el.scrollHeight; });
+
+  // Хвост: до конца.
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await page.waitForTimeout(800);
+  const bottom = await feedState(page);
+  expect(bottom.scrollTop, 'лента прокручена в хвост').toBeGreaterThan(mid.scrollTop);
   await shot(page, '15-long-history-bottom');
 
   const text = await feed.innerText();
@@ -211,13 +253,43 @@ test('состояния ленты из истории-фикстуры', async
   expect(text, 'в фикстуре есть ошибка хода').toContain('Ход завершился с ошибкой');
 });
 
+test('пустой чат: состояния ДО первого хода', async ({ page, context }) => {
+  collectConsoleErrors(page);
+  await context.addInitScript(tk => localStorage.setItem('cc_token', tk as string), token);
+
+  // Свежая сессия БЕЗ хода: лента обязана быть пустой. Раньше снимки 01/02 снимались
+  // с живого чата ПОСЛЕ хода — в кадре оказывались «перечисли 2 файла» и «План хода 2/2».
+  const panel = page.locator('[data-testid="chat-panel"]');
+  const replies = () => panel.locator('.cc-msg').count();
+
+  await page.setViewportSize(DESKTOP);
+  await openChat(page, emptyChat);
+  await page.waitForTimeout(1500);
+
+  expect(await replies(), 'в пустом чате нет ни одной реплики').toBe(0);
+  const text = await panel.innerText();
+  expect(text, 'в пустом чате нет текста прошедшего хода').not.toContain('перечисли 2 файла');
+  expect(text, 'в пустом чате нет карточки плана хода').not.toContain('План хода');
+  expect(text, 'в пустом чате видно пустое состояние').toContain('Чем помочь?');
+  await shot(page, '01-chat-empty-desktop');
+
+  // То же на мобиле. Перезагрузка нужна: смена ширины сама по себе не перечитывает
+  // адрес, и на мобиле вид остаётся «список чатов» — чат в кадр не попадал.
+  await page.setViewportSize(MOBILE);
+  await page.reload();
+  await openChat(page, emptyChat);
+  await page.waitForTimeout(1500);
+  expect(await replies(), 'в пустом чате на мобиле нет ни одной реплики').toBe(0);
+  // Композер виден → на экране именно чат, а не панель списка чатов
+  await page.getByPlaceholder(/Написать/).first().waitFor({ state: 'visible', timeout: 30_000 });
+  await shot(page, '02-chat-empty-mobile');
+});
+
 test('композер, меню и контекст', async ({ page, context }) => {
   collectConsoleErrors(page);
   await context.addInitScript(tk => localStorage.setItem('cc_token', tk as string), token);
   await page.setViewportSize(DESKTOP);
   await openChat(page, liveChat);
-
-  await shot(page, '01-chat-empty-desktop');
 
   // крупный план композера
   const box = page.getByPlaceholder('Написать Ассистенту…');
@@ -287,7 +359,6 @@ test('мобильные состояния', async ({ page, context }) => {
   await context.addInitScript(tk => localStorage.setItem('cc_token', tk as string), token);
   await page.setViewportSize(MOBILE);
   await openChat(page, liveChat);
-  await shot(page, '02-chat-empty-mobile');
 
   // мобильная лента с сообщениями
   await openChat(page, fixtureChat);

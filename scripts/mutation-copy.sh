@@ -187,9 +187,17 @@ cmd_create() {
     esac
   done
   [ -n "$from" ] || from="$(cd "$SCRIPT_DIR/.." && pwd)"
-  local src
+  local src def
   src="$(git -C "$from" rev-parse --show-toplevel 2>/dev/null)" || die "$from — не git-дерево"
   src="$(cd "$src" && pwd -P)"
+  # Копия принадлежит дереву-источнику: MCP-инструменты (build/run_tests tree=) принимают её
+  # только из чата этого дерева — сверка по .meta source (MutationCopyTree). Когда источник —
+  # не то дерево, где лежит скрипт (рабочий worktree задачи), прогон из чата другого дерева
+  # будет отклонён; предупреждаем до того, как это случится молча.
+  def="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+  if [ "$src" != "$def" ]; then
+    log "предупреждение: копия принадлежит дереву $src — build/run_tests примут её только из чата этого дерева"
+  fi
 
   local root name dst head
   root="$(mutation_root)"
@@ -231,6 +239,12 @@ cmd_create() {
   fi
 
   link_node_modules "$src" "$dst"
+
+  # Копия печатается вызывающему только когда она видна ФС и опознаётся git: иначе вызывающий
+  # получил бы путь, который «есть в stdout, но No such file» (наблюдавалось в этом окружении),
+  # и искал бы причину не там. Не видна — убираем и отказываемся честно (ловушка).
+  [ -d "$dst" ] || die "ФС не видит созданную копию $dst"
+  git -C "$dst" rev-parse --quiet --git-dir >/dev/null 2>&1 || die "git не опознаёт копию $dst"
 
   CREATE_DST=""
   echo "$dst"
@@ -305,6 +319,19 @@ cmd_gc() {
     remove_copy "$d"
     echo "удалено: $d"
   done
+  # Осиротевшие метаданные: каталога копии нет (прерванный remove, ручной rm), а .meta<имя>
+  # остался — сам gc его не чистил (обход идёт по каталогам), и он вечно выглядел бы как
+  # след несуществующей копии.
+  if [ -d "$root/$META_DIR" ]; then
+    local mf
+    for mf in "$root/$META_DIR"/*; do
+      [ -f "$mf" ] || continue
+      if [ ! -d "$root/$(basename "$mf")" ]; then
+        rm -f "$mf"
+        echo "удалено: осиротевшие метаданные $mf"
+      fi
+    done
+  fi
 }
 
 case "${1:-}" in

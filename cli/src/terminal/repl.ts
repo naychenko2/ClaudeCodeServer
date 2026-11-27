@@ -16,8 +16,9 @@ import type { Readable } from 'node:stream';
 import readline from 'node:readline';
 import {
   type CommandContext, type CommandRegistry, type CommandSpec, completionInput, filterByPrefix,
-  helpLines, isCommandAvailable, openCommandPicker, reportCommandError,
+  helpLines, isCommandAvailable, openCommandPicker, openQueuePicker, printQueuedText, reportCommandError,
 } from './commands.ts';
+import type { PendingMessage } from '../protocol/serverMessages.ts';
 import type { LiveSession } from '../session/controller.ts';
 import { TerminalRenderer, type InputZone } from './renderer.ts';
 import { TextPicker } from './text-picker.ts';
@@ -189,6 +190,11 @@ export function emptyFilterLine(prefix: string): string {
 class CompletionEditor {
   private buffer = '';
   private picker: TextPicker<CommandSpec> | null = null;
+  /**
+   * Picker снимка очереди (CLI-UI-3c /queue): активен только между /queue и её
+   * Enter/Esc — постоянной панели очереди нет. Любой новый набор текста её снимает.
+   */
+  private queue: TextPicker<PendingMessage> | null = null;
   /** true с Esc и до следующей правки буфера: «подсказка закрыта» — отдельное состояние. */
   private dismissed = false;
   private lastPrefix: string | null = null;
@@ -215,9 +221,44 @@ class CompletionEditor {
     return !this.dismissed && CompletionEditor.showsCompletion(this.buffer);
   }
 
-  get open(): boolean { return this.picker !== null && this.picker.count > 0; }
+  /** Открыт любой picker: список команд или очередь — ←/→ листают тот, что открыт. */
+  get open(): boolean {
+    return (this.picker !== null && this.picker.count > 0) || (this.queue !== null && this.queue.isOpen);
+  }
 
-  /** Начать новую строку: префикс, выбор и скрытие не переносятся из предыдущей. */
+  /** Открыт picker очереди: Enter по нему — просмотр реплики, не выполнение строки. */
+  get isQueueOpen(): boolean {
+    return this.queue !== null && this.queue.isOpen;
+  }
+
+  /**
+   * Открыть picker снимка очереди (CLI-UI-3c /queue): строки — тот же форматтер,
+   * что печатает автомат изменений, источник — живой снимок. Пустого списка нет:
+   * нечего выбирать.
+   */
+  openQueue(source: () => readonly PendingMessage[], isBusy: () => boolean): void {
+    this.queue = source().length === 0 ? null : openQueuePicker(source, isBusy, this.width());
+  }
+
+  /**
+   * Enter по открытому picker'у очереди: полный текст выбранной реплики печатается
+   * новым блоком scrollback (read-only просмотр, не изъятие). Picker закрывается
+   * своим submit(): повторный Enter после него ничего не печатает.
+   */
+  submitQueued(): PendingMessage | null {
+    const item = this.queue?.submit() ?? null;
+    if (item === null) return null;
+    this.queue = null;
+    printQueuedText(this.renderer, item);
+    return item;
+  }
+
+  /**
+   * Начать новую строку: префикс, выбор и скрытие не переносятся из предыдущей.
+   * Picker очереди здесь не снимается: он живёт между строками — от /queue до её
+   * Enter/Esc или нового набора текста (type). Это активный выбор, не панель: без
+   * такой стойкости стрелки не имели бы адресата после печати списка.
+   */
   reset(): void {
     this.buffer = '';
     this.picker = null;
@@ -228,6 +269,7 @@ class CompletionEditor {
   /** Набрать текст (строка пайпа или обычная строка TTY): список обновляется по префиксу. */
   type(text: string): void {
     this.buffer = text;
+    this.queue = null; // новый набор текста — новая строка: выбор очереди снят
     this.dismissed = false; // любая правка буфера продолжает фильтр
     this.lastPrefix = null;
     this.refresh();
@@ -267,9 +309,14 @@ class CompletionEditor {
 
   /**
    * Печать списка в строчной форме (не-TTY): строки через renderer.suggestions,
-   * пустой результат — одной строкой без маркера.
+   * пустой результат — одной строкой без маркера. Открытый picker очереди печатается
+   * вместо фильтра: их вместе быть не может (набор текста снимает очередь).
    */
   draw(): void {
+    if (this.isQueueOpen) {
+      this.renderer.suggestions(this.queue!.visibleLines(), -1);
+      return;
+    }
     if (!this.filterActive()) return;
     if (this.picker === null) {
       this.renderer.print(emptyFilterLine(this.buffer), 'muted');
@@ -291,25 +338,30 @@ class CompletionEditor {
 
   /** Строки подсказки для зоны raw-ввода: выбор помечен «>» самим picker'ом. */
   renderLines(): string[] {
+    if (this.isQueueOpen) return this.queue!.visibleLines();
     if (!this.filterActive()) return [];
     if (this.picker === null) return [emptyFilterLine(this.buffer)];
     return this.picker.visibleLines();
   }
 
-  /** Esc скрывает список, ничего не стирая и не выполняя. */
+  /** Esc скрывает любой открытый список (подсказку и очередь), ничего не стирая и не выполняя. */
   dismiss(): void {
     if (this.picker !== null) this.picker.close();
     this.picker = null;
+    if (this.queue !== null) this.queue.close();
+    this.queue = null;
     this.dismissed = true;
   }
 
-  /** ↑/↓ — выбор в picker'е (окно следует за выбором). */
+  /** ↑/↓ — выбор в открытом picker'е (окно следует за выбором). */
   move(delta: number): void {
+    if (this.isQueueOpen) { this.queue!.move(delta); return; }
     this.picker?.move(delta);
   }
 
   /** ←/→ — страницы списка (тот же жест, что дадут следующие списки). */
   page(delta: number): void {
+    if (this.isQueueOpen) { this.queue!.page(delta); return; }
     this.picker?.page(delta);
   }
 
@@ -403,6 +455,12 @@ export class ReplTerminal {
     const waiter = this.waiters.shift();
     if (waiter !== undefined) waiter({ value: '', cancelled: true, reason: 'cleared' });
     else this.draw();
+  }
+
+  /** Открыть picker очереди в редакторе этой зоны (CLI-UI-3c /queue). */
+  openQueue(source: () => readonly PendingMessage[], isBusy: () => boolean): void {
+    this.editor.openQueue(source, isBusy);
+    this.draw();
   }
 
   /**
@@ -509,6 +567,15 @@ export class ReplTerminal {
    * дописанная выбранная команда, а не набранный префикс.
    */
   private submit(): void {
+    if (this.editor.isQueueOpen) {
+      // Enter по picker'у очереди: команда не выполняется и не эхоится — полный текст
+      // выбранной реплики печатается отдельным блоком (read-only просмотр). Picker
+      // закрывается своим submit(): поздний Enter после него ничего не печатает.
+      this.erase();
+      this.editor.submitQueued();
+      this.draw();
+      return;
+    }
     const line = this.editor.submitLine();
     const typed = line;
     this.erase();
@@ -717,6 +784,10 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     }
     if (intent === 'quit') return 0; // ход остаётся на сервере: это прямо говорит /help
     if (intent === 'skip-busy') return null; // строка уже разбирается: второго выполнения нет
+    // Строка уже подана: буфер снимается до выполнения — тот же момент, что в raw-форме
+    // (submit → resetEditing). Команда, читающая строку ввода (/restore), не должна
+    // видеть её собственный текст: для него строка не «занята».
+    editor.reset();
     const text = raw.trim();
     if (text === '') {
       // Пустой Enter при висящем разрешении — отказ: ровно это обещает подсказка диалога.
@@ -827,6 +898,11 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
         // Терминал закрылся раньше строки.
       }
     };
+    // Связь команд с редактором: /queue открывает выбор строк в том же редакторе,
+    // что держит буфер (тот же порядок, что с prefill через renderer.inputZone).
+    if (context !== undefined) {
+      context.openQueue = (source, isBusy) => { terminal.openQueue(source, isBusy); };
+    }
     if (typeof outStream.on === 'function') outStream.on('resize', onResize);
     try {
       renderer.refreshContext(outStream.columns);
@@ -875,6 +951,10 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
   // Предзаполнение строки (composer_restore) идёт через тот же редактор: он владеет буфером
   // и здесь. hide/show — no-op: живой зоны на экране в этой форме нет.
   renderer.inputZone = { hide: () => {}, show: () => {}, prefill: (text: string) => editor.prefill(text) };
+  // Тот же шов выбора, что в raw-форме: /queue открывает picker очереди в этом редакторе.
+  if (context !== undefined) {
+    context.openQueue = (source, isBusy) => { editor.openQueue(source, isBusy); };
+  }
   // Та же замена, что в TTY-ветке: статичной строки входа нет; при живом контексте
   // его строка говорит сама себя.
   for (;;) {
@@ -899,6 +979,12 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     }
     if (raw === '\r') {
       resetSigintChain();
+      if (editor.isQueueOpen) {
+        // Enter по picker'у очереди: полный текст реплики — новым блоком, команда
+        // не выполняется и ничего не отправляется (read-only просмотр).
+        editor.submitQueued();
+        continue;
+      }
       const code = await runLine(editor.submitLine()); // Enter: выбранная запись или как набрано
       if (code !== null) return await finish(code);
       if (quitRequested) return await finish(0); // /quit пришёл во время выполнения: выходим после неё

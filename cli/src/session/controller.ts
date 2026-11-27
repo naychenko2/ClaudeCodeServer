@@ -243,6 +243,22 @@ export type LiveSession = {
   answerPermission(line: string): Promise<boolean>;
   denyPendingOnEof(): Promise<void>;
   close(): Promise<void>;
+  /**
+   * Read-only снимок очереди сообщений (CLI-UI-3c /queue): порядок — серверный,
+   * потребитель ничего в нём не меняет и ничего не изымает.
+   */
+  readonly pendingSnapshot: readonly PendingMessage[];
+  /**
+   * Есть ли сохранённый текст после «Стоп», который не удалось вставить в занятый
+   * буфер: по этому правилу живёт доступность /restore (та же запись, что у /stop).
+   */
+  readonly canRestore: boolean;
+  /**
+   * /restore: повторить сохранённый текст в строке ввода. true — текст вставлен
+   * в ПУСТОЙ буфер и сохранение снято; false — сохранения нет или буфер занят
+   * (черновик человека не затирается, текст остаётся).
+   */
+  restoreComposer(): boolean;
 };
 
 export type ChatSessionControllerOptions = {
@@ -396,6 +412,24 @@ export function userMessageLabel(message: UserMessageOrigin): string {
 }
 
 /**
+ * Строки снимка очереди сообщений (CLI-UI-3c): ОДНОТ форматтер для /queue и для
+ * автоматической печати изменений. Номер `[N]` даёт реплике адрес — по нему идёт
+ * `/queue N` и выбор в picker'е; прежняя метка «в очереди» сохранена: новый формат
+ * не ослабляет существующий контракт печати. При занятом ходе отделитель говорит,
+ * что эти реплики ещё не запущены: queued и активный ход — разные состояния.
+ */
+export function formatQueueLines(items: readonly PendingMessage[], busy: boolean): string[] {
+  if (items.length === 0) return ['Очередь пуста · 0 реплик.', 'Очередь сообщений пуста.'];
+  const lines = [`Очередь сообщений: ${items.length}.`];
+  if (busy) lines.push('Идущий ход отделён: эти реплики ещё не запущены (queued).');
+  for (const [index, item] of items.entries()) {
+    const from = item.senderChatName !== null && item.senderChatName !== '' ? ` из «${item.senderChatName}»` : '';
+    lines.push(`  [${index + 1}] в очереди${from}: ${item.text}`);
+  }
+  return lines;
+}
+
+/**
  * Состояние живого хода → вид состояния строки контекста. `starting` — покой
  * (дефолт новорождённого чата, не фаза хода), `orphaned` — состояние чата без обещания
  * хода: в строке это «…», а не «ход идёт»/«готов» — ни того, ни другого нет.
@@ -487,6 +521,12 @@ export class ChatSessionController implements LiveSession {
   private pendingSnapshotEpoch = 0;
   /** true — последний снимок очереди прислал сервер, а не остался от прежней сверки. */
   private pendingFresh = false;
+  /**
+   * Текст composer_restore, который не удалось вставить в занятый буфер (CLI-UI-3c):
+   * он не теряется — ждёт /restore. Снимается после успешной вставки и очищается при
+   * text=null, смене чата и выходе: чужой текст не может вернуться в другой чат.
+   */
+  private restoreText: string | null = null;
 
   /** Номер поколения восстановления: каждый reconnect (и open/close) увеличивает его. */
   private connectionEpoch = 0;
@@ -552,6 +592,28 @@ export class ChatSessionController implements LiveSession {
 
   get session(): string | null {
     return this.sessionId;
+  }
+
+  /** Read-only снимок очереди: тот же массив, что держит автомат; потребитель его не меняет. */
+  get pendingSnapshot(): readonly PendingMessage[] {
+    return this.pendingItems;
+  }
+
+  get canRestore(): boolean {
+    return this.restoreText !== null;
+  }
+
+  /**
+   * /restore: вставляет сохранённый текст через тот же шов prefill (пустой буфер —
+   * право человека на черновик сильнее). При отказе текст остаётся: повтор возможен,
+   * когда строка освободится.
+   */
+  restoreComposer(): boolean {
+    const text = this.restoreText;
+    if (text === null) return false;
+    if (this.renderer.inputZone?.prefill?.(text) !== true) return false;
+    this.restoreText = null;
+    return true;
   }
 
   get currentState(): TurnState {
@@ -691,6 +753,9 @@ export class ChatSessionController implements LiveSession {
         }
         if (epoch !== this.epoch) return null;
         this.turns.forget(previous);
+        // Смена чата снимает и сохранённый текст прежнего: /restore другого чата —
+        // чужая реплика в новой ленте.
+        this.restoreText = null;
       }
       const history = await this.readHistory(session);
       if (epoch !== this.epoch) return null;
@@ -854,6 +919,7 @@ export class ChatSessionController implements LiveSession {
     this.buffer = [];
     this.pendingItems = [];
     this.pendingSnapshotEpoch = 0;
+    this.restoreText = null;
     this.state = 'idle';
     this.model = null;
     this.acceptedSend = false;
@@ -983,7 +1049,9 @@ export class ChatSessionController implements LiveSession {
       // описывать очередь, которой уже нет (434b495c).
       if (this.pendingSnapshotEpoch !== epoch) {
         this.pendingItems = [];
-        this.renderer.print('Очередь сообщений пуста.', 'muted');
+        for (const line of formatQueueLines(this.pendingItems, false)) {
+          this.renderer.print(line, 'muted');
+        }
       }
       this.events.historyReplaced?.(sessionId, history);
       this.renderer.print(`Лента сверена с историей: ${history.length} записей.`, 'muted');
@@ -1159,17 +1227,12 @@ export class ChatSessionController implements LiveSession {
   /**
    * Снимок очереди печатается содержимым, а не только размером: «в очереди 2» без того,
    * что в ней, — состояние, которое человек не может ни проверить, ни снять.
+   * Формат — общий с /queue (formatQueueLines): автомат изменений и команда говорят
+   * одно и то же о том же снимке.
    */
   private renderPendingQueue(): void {
-    const items = this.pendingItems;
-    if (items.length === 0) {
-      this.renderer.print('Очередь сообщений пуста.', 'muted');
-      return;
-    }
-    this.renderer.print(`Очередь сообщений: ${items.length}.`, 'muted');
-    for (const item of items) {
-      const from = item.senderChatName !== null && item.senderChatName !== '' ? ` из «${item.senderChatName}»` : '';
-      this.renderer.print(`  в очереди${from}: ${item.text}`, 'muted');
+    for (const line of formatQueueLines(this.pendingItems, this.isBusy())) {
+      this.renderer.print(line, 'muted');
     }
   }
 
@@ -1286,11 +1349,20 @@ export class ChatSessionController implements LiveSession {
         // терялся для человека (дефект 0c656e7a). Путь один — предзаполнение строки ввода:
         // текст ставится в ПУСТОЙ буфер, человек правит и жмёт Enter. text=null — нечего
         // возвращать (прерван авто/агентский ход, своих в очереди не было): ни подстановки,
-        // ни строки. Набранный черновик важнее серверного restore: prefill вернёт false,
-        // и строки не будет (тот же приоритет, что на вебе — Composer.tsx).
-        if (message.text === null) break;
+        // ни строки; и прежде сохранённый текст при этом снимается — он больше не ждёт.
+        // Набранный черновик важнее серверного restore: prefill вернёт false (тот же
+        // приоритет, что на вебе — Composer.tsx), но текст не теряется: он сохраняется
+        // для /restore (CLI-UI-3c) и становится доступным в реестре, когда строка освободится.
+        if (message.text === null) {
+          this.restoreText = null;
+          break;
+        }
         if (this.renderer.inputZone?.prefill?.(message.text) === true) {
+          this.restoreText = null;
           this.renderer.print('Сообщение вернулось в строку ввода: отредактируй и отправь.', 'muted');
+        } else {
+          this.restoreText = message.text;
+          this.renderer.print('Набранный черновик сохранён; возвращённое сообщение сохранено: /restore.', 'muted');
         }
         break;
       }
@@ -1371,6 +1443,7 @@ export class ChatSessionController implements LiveSession {
         this.sessionDto = null;
         this.pendingItems = [];
         this.pendingSnapshotEpoch = 0;
+        this.restoreText = null;
         this.seenUsers.clear();
         this.textTails.clear();
         this.acceptedSend = false;

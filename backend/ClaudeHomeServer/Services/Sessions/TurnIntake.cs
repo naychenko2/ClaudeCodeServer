@@ -999,9 +999,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // Системные директивы в ленту не пишутся — та же отсечка, что в SendDirectAsync.
         var authorId = SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId);
         var userTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        entry.Accumulator?.OnAcceptedUserMessage(text, [], userTs, viaAgent: agentDepth >= 1, senderPersonaId: senderPersonaId,
-            systemDirective: systemDirective, senderOrigin: senderOrigin, senderChatName: senderChatName,
-            senderUserId: authorId);
+        // Запись — через ту же точку, что у хаб-пути: RecordAcceptedUserMessageAsync обеспечивает
+        // аккумулятор (EnsureAccumulatorAsync) и пишет под `Accumulator!`. Прямой вызов на
+        // `Accumulator?.` при null-аккумуляторе молча пропускал запись: live-баллон ниже уходил
+        // один, и после перезагрузки реплика исчезала из снимка.
+        await RecordAcceptedUserMessageAsync(entry, text, [], systemDirective, auto: false,
+            senderPersonaId, senderOrigin, senderChatName, staffNote: null, senderUserId, agentDepth, userTs);
         if (!systemDirective)
             await _store.BroadcastAsync(sessionId, new UserMessageMessage(text, null, senderPersonaId,
                 Auto: false, senderOrigin, SenderChatName: senderChatName, Timestamp: userTs,

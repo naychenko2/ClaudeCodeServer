@@ -563,10 +563,14 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
       // «Доклад» без персоны (senderChatName) сервер иногда шлёт эхом дважды — см.
       // hasTailDuplicate. Дедуп только когда сервер прислал timestamp явно (общий
       // reportTs для обоих проходов) — на fallback Date.now() полагаться нельзя.
+      // Имя чата-отправителя в сравнение не входит: явную метку несёт и реплика REST-канала
+      // без имени (сторож, авто-сообщение) — без такой защиты её живой кадр и снимок
+      // истории печатились бы дважды. Реплика самого пользователя без метки (opt-ввод)
+      // под дедуп не попадает: у неё нет общей метки с эхом, и два повтора подряд легитимны.
       const ts = msg.timestamp ?? Date.now();
-      if (msg.timestamp !== undefined && msg.senderChatName
+      if (msg.timestamp !== undefined
         && hasTailDuplicate(prev.items, it =>
-          it.kind === 'user_message' && it.ts === ts && it.text === msg.text && it.senderChatName === msg.senderChatName))
+          it.kind === 'user_message' && it.ts === ts && it.text === msg.text))
         return prev;
       return withItems([...prev.items, {
         kind: 'user_message', text: msg.text,

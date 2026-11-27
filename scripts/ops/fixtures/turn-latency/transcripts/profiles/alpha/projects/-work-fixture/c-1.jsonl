@@ -1,0 +1,10 @@
+{"type":"api-request","sessionId":"c-1","id":"r1","timestamp":"2026-11-21T09:00:00.000Z","version":"2.1.330","querySource":"sdk","requestDigest":"d1","params":{"model":"model-a"}}
+{"type":"api-request-shape","sessionId":"c-1","shapeHash":"sha-aaa","timestamp":"2026-11-21T09:00:00.000Z","version":"2.1.330","shape":{"system":[{"type":"text","text":"fixture"}],"tools":[{"name":"mcp__tasks__tasks_get"},{"name":"mcp__memory__memory_list"},{"name":"Bash"}]}}
+{"type":"assistant","sessionId":"c-1","uuid":"u-a1","parentUuid":null,"timestamp":"2026-11-21T09:00:03.000Z","isSidechain":false,"requestRef":"r1","message":{"role":"assistant","model":"model-a","content":[{"type":"text","text":"ok"}]}}
+{"type":"user","sessionId":"c-1","uuid":"u-a2","parentUuid":"u-a1","timestamp":"2026-11-21T09:00:05.000Z","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"done"}]}}
+{"type":"api-request","sessionId":"c-1","id":"r2","timestamp":"2026-11-21T09:00:05.050Z","version":"2.1.330","querySource":"sdk","requestDigest":"d2","params":{"model":"model-a"}}
+{"type":"assistant","sessionId":"c-1","uuid":"u-a3","parentUuid":"u-a2","timestamp":"2026-11-21T09:00:10.000Z","isSidechain":false,"requestRef":"r2","message":{"role":"assistant","model":"model-a","content":[{"type":"text","text":"ok"}]}}
+{"type":"user","sessionId":"c-1","uuid":"u-a4","parentUuid":"u-a3","timestamp":"2026-11-21T09:00:12.000Z","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"done"}]}}
+{"type":"user","sessionId":"c-1","uuid":"u-a5","parentUuid":"u-a4","timestamp":"2026-11-21T09:00:30.000Z","isSidechain":false,"message":{"role":"user","content":"продолжай"}}
+{"type":"api-request","sessionId":"c-1","id":"r3","timestamp":"2026-11-21T09:00:40.000Z","version":"2.1.330","querySource":"sdk","requestDigest":"d3","params":{"model":"model-a"}}
+{"type":"assistant","sessionId":"c-1","uuid":"u-a6","parentUuid":"u-a5","timestamp":"2026-11-21T09:00:45.000Z","isSidechain":false,"requestRef":"r3","message":{"role":"assistant","model":"model-a","content":[{"type":"text","text":"ok"}]}}

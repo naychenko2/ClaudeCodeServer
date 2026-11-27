@@ -1,0 +1,10 @@
+{"type":"assistant","sessionId":"c-2","uuid":"u-b0","parentUuid":null,"timestamp":"2026-11-21T09:59:59.000Z","isSidechain":true,"requestRef":"r4","message":{"role":"assistant","model":"model-b","content":[{"type":"text","text":"subagent"}]}}
+{"type":"api-request","sessionId":"c-2","id":"r4","timestamp":"2026-11-21T10:00:00.000Z","version":"2.1.330","querySource":"sdk","requestDigest":"d4","params":{"model":"model-b"}}
+{"type":"api-request-shape","sessionId":"c-2","shapeHash":"sha-bbb","timestamp":"2026-11-21T10:00:00.000Z","version":"2.1.330","shape":{"system":[{"type":"text","text":"fixture"}],"tools":[{"name":"mcp__fal-ai__run_model"},{"name":"mcp__glif__compose_project"}]}}
+{"type":"assistant","sessionId":"c-2","uuid":"u-b1","parentUuid":"u-b0","timestamp":"2026-11-21T10:00:02.000Z","isSidechain":false,"requestRef":"r4","message":{"role":"assistant","model":"model-b","content":[{"type":"text","text":"ok"}]}}
+{"type":"api-request","sessionId":"c-2","id":"r5","timestamp":"2026-11-21T10:00:03.000Z","version":"2.1.330","querySource":"sdk","requestDigest":"d4","params":{"model":"model-b"}}
+{"type":"assistant","sessionId":"c-2","uuid":"u-b2","parentUuid":"u-b1","timestamp":"2026-11-21T10:00:03.500Z","isSidechain":false,"requestRef":"r5","message":{"role":"assistant","model":"model-b","content":[{"type":"text","text":"retry"}]}}
+{"type":"user","sessionId":"c-2","uuid":"u-b3","parentUuid":"u-b2","timestamp":"2026-11-21T10:00:04.000Z","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t3","content":"done"}]}}
+{"type":"api-request","sessionId":"c-2","id":"r6","timestamp":"2026-11-21T10:00:04.100Z","version":"2.1.330","querySource":"sdk","requestDigest":"d6","params":{"model":"model-b"}}
+{"type":"api-request","sessionId":"c-2","id":"r7","timestamp":"2026-11-21T10:00:20.000Z","version":"2.1.330","querySource":"sdk","requestDigest":"d7","params":{"model":"model-b"}}
+{"type":"assistant","sessionId":"c-2","uuid":"u-b4","parentUuid":"u-b3","timestamp":"2026-11-21T10:00:23.000Z","isSidechain":false,"requestRef":"r7","message":{"role":"assistant","model":"model-b","content":[{"type":"text","text":"ok"}]}}

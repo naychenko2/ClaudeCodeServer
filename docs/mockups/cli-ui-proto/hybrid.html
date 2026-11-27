@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="ru" data-theme="dark" data-mono="false">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CLI-UI-2 · Промежуточный inline REPL</title>
+  <!-- featureId: 1c5a2169-4b83-40d9-8d82-cc6cd5e0675a; stepRef: CLI-UI-2 -->
+  <style>
+    /* Значения токенов дословно повторяют frontend/src/lib/theme.css. */
+    :root {
+      color-scheme: light;
+      --c-bg-main: #F4F0E8; --c-bg-panel: #EDE7DC; --c-bg-card: #FBF8F2;
+      --c-bg-white: #FFFFFF; --c-bg-selected: #E8E1D4; --c-bg-inset: #E7E0D2;
+      --c-text-heading: #2A251F; --c-text-primary: #39332B; --c-text-secondary: #756B5E;
+      --c-text-muted: #9A8F7E; --c-accent: #D97757; --c-accent-light: #F4ECE1;
+      --c-accent-muted: #EAD3C5; --c-border: #E0D7C8; --c-border-light: #E8E1D4;
+      --c-divider: #DDD4C4; --c-success-text: #3F7A4F; --c-warning-text: #8A6A28;
+      --c-danger-text: #B4452F; --c-danger-bg: #FBF1EC; --c-danger-border: #F5C6BF;
+      --shadow-focus: 0 0 0 3px rgba(217, 119, 87, 0.14);
+      --page: var(--c-bg-main); --surface: var(--c-bg-card); --term: var(--c-bg-white);
+      --ink: var(--c-text-primary); --heading: var(--c-text-heading); --muted: var(--c-text-secondary);
+      --accent-ink: var(--c-text-heading); --accent-line: var(--c-accent); --selected: var(--c-accent-light);
+      --success: var(--c-success-text); --warning: var(--c-warning-text); --error: var(--c-danger-text);
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --c-bg-main: #201C18; --c-bg-panel: #272320; --c-bg-card: #2E2A25;
+      --c-bg-white: #2E2A25; --c-bg-selected: #38332D; --c-bg-inset: #1B1815;
+      --c-text-heading: #F2ECE1; --c-text-primary: #EDE6DB; --c-text-secondary: #B3A897;
+      --c-text-muted: #8A8072; --c-accent: #E38A6A; --c-accent-light: #3A2E27;
+      --c-accent-muted: #4A362C; --c-border: #3D3830; --c-border-light: #34302A;
+      --c-divider: #454037; --c-success-text: #8FCB79; --c-warning-text: #E7B96E;
+      --c-danger-text: #EE8A72; --c-danger-bg: #331F1B; --c-danger-border: #5A302A;
+      --shadow-focus: 0 0 0 3px rgba(227, 138, 106, 0.24);
+      --accent-ink: var(--c-accent);
+    }
+    :root[data-mono="true"] {
+      --accent-ink: var(--c-text-heading); --accent-line: var(--c-text-secondary);
+      --selected: transparent; --success: var(--c-text-primary);
+      --warning: var(--c-text-primary); --error: var(--c-text-heading);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 280px; background: var(--page); color: var(--ink); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    button, input { font: inherit; }
+    button, a { touch-action: manipulation; }
+    button:focus-visible, input:focus-visible, a:focus-visible, .terminal-scroll:focus-visible {
+      outline: 2px solid var(--accent-line); outline-offset: 3px; box-shadow: var(--shadow-focus);
+    }
+    .page { width: min(1120px, 100%); margin: 0 auto; padding: 24px; }
+    .page-header { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; margin-bottom: 18px; }
+    .eyebrow { margin: 0 0 4px; color: var(--muted); font-size: 12px; }
+    h1 { margin: 0 0 5px; color: var(--heading); font-size: 22px; line-height: 1.25; }
+    .subtitle { max-width: 680px; margin: 0; color: var(--muted); }
+    .variant-links { display: flex; flex-wrap: wrap; gap: 6px; }
+    .variant-links a { min-height: 40px; display: inline-flex; align-items: center; padding: 7px 10px; border: 1px solid var(--c-border); border-radius: 6px; color: var(--heading); text-decoration: none; }
+    .variant-links a[aria-current="page"] { background: var(--selected); border-color: var(--accent-line); }
+    .demo-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .control-group { display: flex; }
+    .control, .scenario { min-height: 40px; border: 1px solid var(--c-border); background: var(--surface); color: var(--heading); cursor: pointer; }
+    .control { padding: 7px 11px; }
+    .control-group .control:first-child { border-radius: 6px 0 0 6px; }
+    .control-group .control:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+    .control.standalone { border-radius: 6px; }
+    .control:hover, .scenario:hover { background: var(--c-bg-selected); }
+    .control[aria-pressed="true"] { background: var(--selected); border-color: var(--accent-line); }
+    :root[data-mono="true"] .control[aria-pressed="true"]::before { content: "[x] "; }
+    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 20px; align-items: start; }
+    .terminal {
+      --terminal-cols: 80;
+      width: min(100%, calc(var(--terminal-cols) * 1ch + 34px)); min-width: 0; overflow: hidden;
+      border: 1px solid var(--c-border); border-radius: 8px; background: var(--term); color: var(--ink);
+      font-family: "Cascadia Mono", "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    .terminal[data-cols="40"] { --terminal-cols: 40; }
+    .terminal-title { display: flex; justify-content: space-between; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--c-border-light); color: var(--muted); font-size: 12px; }
+    .terminal-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .context-line { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 8px 16px; border-bottom: 1px solid var(--c-border); color: var(--muted); font-size: 13px; line-height: 1.4; }
+    .context-mark { flex: 0 0 auto; color: var(--accent-ink); font-weight: 700; }
+    .context-text { min-width: 0; overflow-wrap: anywhere; }
+    .context-line[data-kind="working"] .context-mark, .context-line[data-kind="working"] .context-state { color: var(--warning); }
+    .context-line[data-kind="permission"] .context-mark, .context-line[data-kind="permission"] .context-state { color: var(--error); }
+    .context-line[data-kind="ready"] .context-state { color: var(--success); }
+    .context-narrow { display: none; }
+    .terminal[data-cols="40"] .context-wide { display: none; }
+    .terminal[data-cols="40"] .context-narrow { display: inline; }
+    .terminal-scroll { height: 420px; overflow: auto; overscroll-behavior: contain; scrollbar-color: var(--c-border) transparent; }
+    .output { padding: 12px 16px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .line { min-height: 21px; }
+    .line.command { color: var(--accent-ink); font-weight: 700; }
+    .line.muted { color: var(--muted); }
+    .line.success { color: var(--success); }
+    .line.warning { color: var(--warning); }
+    .line.error { color: var(--error); font-weight: 700; }
+    .line.speaker { margin-top: 12px; color: var(--heading); font-weight: 700; }
+    .line.queue { padding-left: 2ch; }
+    .assist-zone { padding: 6px 16px 8px; border-top: 1px solid var(--c-border-light); color: var(--ink); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .assist-zone[hidden] { display: none; }
+    .assist-title { color: var(--muted); margin-bottom: 3px; }
+    .assist-option { min-height: 24px; color: var(--muted); }
+    .assist-option[aria-selected="true"] { color: var(--heading); background: var(--selected); box-shadow: inset 2px 0 0 var(--accent-line); }
+    .assist-option[aria-selected="true"] .assist-marker { color: var(--accent-ink); font-weight: 700; }
+    :root[data-mono="true"] .assist-option[aria-selected="true"] { box-shadow: none; }
+    .assist-marker { display: inline-block; width: 2ch; color: var(--accent-ink); }
+    .assist-empty { color: var(--warning); }
+    .help-row { display: grid; grid-template-columns: 14ch minmax(0, 1fr); gap: 8px; min-height: 24px; }
+    .help-key { color: var(--accent-ink); font-weight: 700; }
+    .help-text { color: var(--muted); }
+    .terminal[data-cols="40"] .help-row { grid-template-columns: 10ch minmax(0, 1fr); }
+    .composer { display: flex; align-items: center; gap: 8px; padding: 8px 16px 10px; border-top: 1px solid var(--c-border-light); }
+    .prompt { flex: 0 0 auto; max-width: 15ch; overflow: hidden; text-overflow: ellipsis; color: var(--accent-ink); font-weight: 700; }
+    .composer input { min-width: 0; flex: 1; min-height: 40px; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; }
+    .composer input::placeholder { color: var(--muted); opacity: 1; }
+    .composer-key { flex: 0 0 auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .hint { padding: 0 16px 10px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    .scenarios { min-width: 0; }
+    .scenarios h2 { margin: 0 0 8px; color: var(--heading); font-size: 16px; }
+    .scenario-list { display: grid; gap: 6px; }
+    .scenario { width: 100%; min-height: 40px; padding: 8px 10px; border-radius: 6px; background: transparent; text-align: left; }
+    .scenario[aria-pressed="true"] { background: var(--selected); border-color: var(--accent-line); }
+    :root[data-mono="true"] .scenario[aria-pressed="true"]::before { content: "> "; font-weight: 700; }
+    .note { margin: 12px 0 0; color: var(--muted); font-size: 12px; }
+    .demo-foot { margin: 18px 0 0; padding-top: 12px; border-top: 1px solid var(--c-border); color: var(--muted); font-size: 12px; }
+    @media (max-width: 900px) {
+      .workspace { grid-template-columns: 1fr; }
+      .scenario-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 620px) {
+      .page { padding: 16px 12px; }
+      .page-header { flex-direction: column; }
+      .scenario-list { grid-template-columns: 1fr 1fr; }
+      .terminal-scroll { height: 390px; }
+      .composer { flex-wrap: wrap; }
+      .composer input { flex-basis: calc(100% - 12ch); }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; } }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="page-header">
+      <div>
+        <p class="eyebrow">CLI-UI-2 · вариант 3 из 3</p>
+        <h1>Промежуточный inline REPL</h1>
+        <p class="subtitle">Тот же текстовый поток, плюс единая зона подсказок: `/` фильтрует команды, `?` объясняет клавиши именно текущего состояния.</p>
+      </div>
+      <nav class="variant-links" aria-label="Варианты прототипа">
+        <a href="minimal.html">Минимализм</a>
+        <a href="pannels.html">Панели</a>
+        <a href="hybrid.html" aria-current="page">Промежуточный</a>
+      </nav>
+    </header>
+
+    <section class="demo-controls" aria-label="Параметры отображения">
+      <div class="control-group" role="group" aria-label="Ширина терминала">
+        <button class="control" type="button" data-cols="80" aria-pressed="true">80 колонок</button>
+        <button class="control" type="button" data-cols="40" aria-pressed="false">40 колонок</button>
+      </div>
+      <button class="control standalone" id="themeButton" type="button" aria-pressed="false">Светлая тема</button>
+      <button class="control standalone" id="monoButton" type="button" aria-pressed="false">NO_COLOR / mono</button>
+    </section>
+
+    <div class="workspace">
+      <section class="terminal" id="terminal" data-cols="80" aria-label="Терминальный клиент AI Home с текстовыми подсказками">
+        <div class="terminal-title"><span>aih · AI Home</span><span id="dimensions">80 × 24</span></div>
+        <div class="context-line" id="context" data-kind="ready" role="status" aria-live="polite">
+          <span class="context-mark" id="contextMark" aria-hidden="true">›</span>
+          <span class="context-text">
+            <span class="context-wide">AI Home / Макет CLI · Майя · Sonnet 4.5 · связь ✓ · <span class="context-state" id="contextStateWide">готов</span></span>
+            <span class="context-narrow">AI Home/CLI · Майя · ✓ · <span class="context-state" id="contextStateNarrow">готов</span></span>
+          </span>
+        </div>
+        <div class="terminal-scroll" id="scroll" tabindex="0" aria-label="Естественная история терминала">
+          <div class="output" id="output" role="log" aria-live="polite" aria-relevant="additions text"></div>
+        </div>
+        <div class="assist-zone" id="assistZone" hidden></div>
+        <form class="composer" id="composer">
+          <label class="prompt" id="prompt" for="input">Майя ›</label>
+          <input id="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="сообщение, /команда или ?" role="combobox" aria-autocomplete="list" aria-controls="assistZone" aria-expanded="false" aria-describedby="hint">
+          <span class="composer-key" aria-hidden="true">Enter ↵</span>
+        </form>
+        <div class="hint" id="hint">/ — команды · ? — клавиши · Enter — отправить</div>
+      </section>
+
+      <aside class="scenarios" aria-label="Состояния прототипа">
+        <h2>Состояние</h2>
+        <div class="scenario-list">
+          <button class="scenario" type="button" data-scenario="start" aria-pressed="true">Старт</button>
+          <button class="scenario" type="button" data-scenario="stream" aria-pressed="false">Поток</button>
+          <button class="scenario" type="button" data-scenario="permission" aria-pressed="false">Разрешение</button>
+          <button class="scenario" type="button" data-scenario="queue" aria-pressed="false">Очередь · 2</button>
+          <button class="scenario" type="button" data-scenario="stop" aria-pressed="false">Стоп · занятый черновик</button>
+          <button class="scenario" type="button" data-scenario="empty" aria-pressed="false">Пустая очередь</button>
+        </div>
+        <p class="note">В пустом поле нажмите <strong>?</strong> — справка сменится вместе с состоянием. Введите <strong>/st</strong>: стрелки выбирают, Tab дописывает, Enter выполняет. Введите <strong>/zzz</strong> — пустой результат.</p>
+        <p class="note">Внутри терминала нет кнопок и мышевых действий. Список справа только засевает демо; сети и внешних ресурсов нет.</p>
+      </aside>
+    </div>
+    <p class="demo-foot">Один реестр команд питает фильтр, справку и выполнение. Выбор обозначен символом `&gt;`, поэтому не зависит от цвета. `/compact` относится к контексту модели, а не к плотности интерфейса.</p>
+  </main>
+
+  <script>
+    (() => {
+      'use strict';
+      const root = document.documentElement;
+      const terminal = document.getElementById('terminal');
+      const output = document.getElementById('output');
+      const scroll = document.getElementById('scroll');
+      const input = document.getElementById('input');
+      const prompt = document.getElementById('prompt');
+      const hint = document.getElementById('hint');
+      const context = document.getElementById('context');
+      const contextMark = document.getElementById('contextMark');
+      const contextStateWide = document.getElementById('contextStateWide');
+      const contextStateNarrow = document.getElementById('contextStateNarrow');
+      const assistZone = document.getElementById('assistZone');
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      let timer = null;
+      let suggestionItems = [];
+      let suggestionIndex = 0;
+      let suggestionPrefix = '';
+      let suggestionsDismissed = false;
+      let assistMode = null;
+      let state = { scenario: 'start', busy: false, queue: [], restored: '' };
+
+      const COMMANDS = [
+        { name: '/status', description: 'проект, модель, связь и ход', visible: () => true },
+        { name: '/queue', description: 'показать очередь с содержимым', visible: () => true },
+        { name: '/stop', description: 'прервать активный ход', visible: () => state.busy || state.scenario === 'permission' },
+        { name: '/restore', description: 'вернуть текст после Стоп', visible: () => Boolean(state.restored) },
+        { name: '/compact', description: 'сжать контекст модели, не UI', visible: () => true },
+        { name: '/help', description: 'клавиши текущего состояния', visible: () => true }
+      ];
+
+      const escapeHtml = value => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+      const line = (text = '', className = '') => `<div class="line ${className}">${text || ' '}</div>`;
+      const queueLines = () => state.queue.map((text, index) => line(`[${index + 1}] ${escapeHtml(text)}`, 'queue')).join('');
+
+      function baseStart() {
+        return line('$ aih', 'command') +
+          line('✓ andrey · связь с AI Home установлена', 'success') +
+          line('AI Home / Макет терминального клиента · Майя', 'muted') +
+          line('История пуста. Первое сообщение начнёт ход.') +
+          line('Подсказка: / — команды · ? — клавиши.', 'muted');
+      }
+
+      function scenarioHtml(name) {
+        if (name === 'start') return baseStart();
+        if (name === 'stream') {
+          return line('Вы', 'speaker') + line('Объясни клавиши, пока идёт ответ.') +
+            line('Майя', 'speaker') + line('Во время потока Enter ставит реплику в очередь. ') +
+            '<div class="line" id="streamText"></div>';
+        }
+        if (name === 'permission') {
+          return line('Майя', 'speaker') + line('Проверю состояние рабочего дерева.') +
+            line('? Разрешение 1 из 1', 'warning') +
+            line('Bash: git status --short', 'command') +
+            line('cwd: /home/an/AIHome', 'muted') +
+            line('1 — once · один раз') +
+            line('2 — always · точная команда, проект AI Home') +
+            line('3 / Enter — reject · 3 <текст> — отказ с комментарием', 'warning') +
+            line('? — справка по этому состоянию', 'muted');
+        }
+        if (name === 'queue') {
+          return line('Майя', 'speaker') + line('Текущий ход ещё выполняется; queued не запущен.') +
+            line('Очередь · 2 реплики · /queue — показать снова', 'warning') + queueLines() +
+            line('Enter — queue · Ctrl+Enter — steer · ? — клавиши', 'muted');
+        }
+        if (name === 'stop') {
+          return line('Майя', 'speaker') + line('Частичный ответ сохранён в scrollback.') +
+            line('[поток остановлен]', 'warning') + line('^C', 'command') +
+            line('✓ Стоп подтверждён сервером', 'success') +
+            line(`composer_restore: «${state.restored}».`) +
+            line('! Локальный черновик занят: возвращённый текст не вставлен.', 'error') +
+            line('Текст сохранён. Очистите поле: /restore станет доступен в /-подсказках.', 'muted');
+        }
+        if (name === 'empty') {
+          return baseStart() + line('Очередь пуста · 0 реплик', 'success') +
+            line('Enter отправит следующее сообщение сразу.', 'muted');
+        }
+        return '';
+      }
+
+      function setContext(kind, text) {
+        context.dataset.kind = kind;
+        contextMark.textContent = kind === 'working' ? '●' : kind === 'permission' ? '!' : kind === 'ready' ? '✓' : '›';
+        contextStateWide.textContent = text;
+        contextStateNarrow.textContent = text;
+      }
+
+      function hideAssist() {
+        assistZone.hidden = true;
+        assistZone.replaceChildren();
+        assistMode = null;
+        suggestionItems = [];
+        suggestionPrefix = '';
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
+      }
+
+      function helpRows() {
+        if (state.scenario === 'permission') return [
+          ['1 + Enter', 'once: один раз'],
+          ['2 + Enter', 'always: только эта команда и проект'],
+          ['3 / Enter', 'reject: безопасный default'],
+          ['3 причина', 'reject с комментарием'],
+          ['Esc', 'прервать весь ход'],
+          ['?', 'закрыть справку']
+        ];
+        if (state.busy) return [
+          ['Enter', 'добавить реплику в очередь'],
+          ['Ctrl+Enter', 'steer в активный ход'],
+          ['Esc / Ctrl+C', 'Стоп с подтверждением'],
+          ['/stop', 'то же действие командой'],
+          ['↑ ↓ Tab', 'выбор и дописывание в /-списке'],
+          ['?', 'закрыть справку']
+        ];
+        if (state.scenario === 'stop') return [
+          ['/restore', 'вернуть сохранённый текст'],
+          ['Enter', 'отправить локальный черновик'],
+          ['/', 'фильтр доступных команд'],
+          ['?', 'закрыть справку']
+        ];
+        return [
+          ['Enter', 'отправить сообщение или команду'],
+          ['/', 'открыть фильтр команд'],
+          ['Tab', 'дописать выбранную команду'],
+          ['↑ ↓', 'переместить маркер >'],
+          ['Esc', 'сначала скрыть подсказки'],
+          ['?', 'закрыть справку']
+        ];
+      }
+
+      function showHelp() {
+        assistMode = 'help';
+        suggestionItems = [];
+        assistZone.setAttribute('role', 'region');
+        assistZone.setAttribute('aria-label', 'Клавиши текущего состояния');
+        assistZone.innerHTML = '<div class="assist-title">? Клавиши · ' + (state.scenario === 'permission' ? 'разрешение' : state.busy ? 'поток и очередь' : state.scenario === 'stop' ? 'после Стоп' : 'готов к вводу') + '</div>' +
+          helpRows().map(([key, text]) => `<div class="help-row"><span class="help-key">${key}</span><span class="help-text">${text}</span></div>`).join('');
+        assistZone.hidden = false;
+        input.setAttribute('aria-expanded', 'false');
+      }
+
+      function selectSuggestion(index) {
+        if (!suggestionItems.length) return;
+        suggestionIndex = (index + suggestionItems.length) % suggestionItems.length;
+        const options = [...assistZone.querySelectorAll('[role="option"]')];
+        options.forEach((option, optionIndex) => {
+          option.setAttribute('aria-selected', String(optionIndex === suggestionIndex));
+          option.querySelector('.assist-marker').textContent = optionIndex === suggestionIndex ? '>' : ' ';
+        });
+        const selected = options[suggestionIndex];
+        input.setAttribute('aria-activedescendant', selected.id);
+      }
+
+      function updateSuggestions() {
+        const value = input.value;
+        const canSuggest = state.scenario !== 'permission' && !suggestionsDismissed && value.startsWith('/') && !/\s/.test(value);
+        if (!canSuggest) {
+          if (assistMode === 'suggestions') hideAssist();
+          return;
+        }
+        const prefix = value.toLowerCase();
+        if (prefix !== suggestionPrefix) suggestionIndex = 0;
+        suggestionPrefix = prefix;
+        suggestionItems = COMMANDS.filter(command => command.visible() && command.name.startsWith(prefix));
+        assistMode = 'suggestions';
+        assistZone.setAttribute('role', 'listbox');
+        assistZone.setAttribute('aria-label', 'Подсказки команд');
+        assistZone.innerHTML = '<div class="assist-title">/ команды · ↑↓ выбрать · Tab дописать · Enter выполнить · Esc скрыть</div>' +
+          (suggestionItems.length
+            ? suggestionItems.map((command, index) => `<div class="assist-option" id="command-${command.name.slice(1)}" role="option" aria-selected="${index === suggestionIndex}"><span class="assist-marker">${index === suggestionIndex ? '&gt;' : ' '}</span>${command.name.padEnd(10)} ${command.description}</div>`).join('')
+            : `<div class="assist-empty">Нет команд для «${escapeHtml(value)}». Esc — скрыть, Backspace — изменить фильтр.</div>`);
+        assistZone.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
+        if (suggestionItems.length) selectSuggestion(suggestionIndex);
+        else input.removeAttribute('aria-activedescendant');
+      }
+
+      function completeSuggestion() {
+        const command = suggestionItems[suggestionIndex];
+        if (!command) return;
+        input.value = command.name + ' ';
+        suggestionsDismissed = true;
+        hideAssist();
+        input.setSelectionRange(input.value.length, input.value.length);
+        input.focus();
+      }
+
+      function append(text, className = 'muted') {
+        output.insertAdjacentHTML('beforeend', line(text, className));
+        scroll.scrollTop = scroll.scrollHeight;
+      }
+
+      function executeCommand(name) {
+        hideAssist();
+        input.value = '';
+        if (name === '/status') {
+          append(`AI Home / Макет CLI · Майя · Sonnet 4.5 · связь ✓ · ${state.busy ? 'ход идёт' : 'готов'}.`);
+        } else if (name === '/queue') {
+          append(state.queue.length ? `Очередь · ${state.queue.length}\n${state.queue.map((text, index) => `[${index + 1}] ${text}`).join('\n')}` : 'Очередь пуста · 0 реплик.', state.queue.length ? 'warning' : 'success');
+        } else if (name === '/stop') {
+          stopCurrent();
+        } else if (name === '/restore') {
+          if (state.restored) input.value = state.restored;
+        } else if (name === '/compact') {
+          append('/compact сжимает контекст модели. Плотность строк и видимость подсказок не меняются.');
+        } else if (name === '/help') {
+          showHelp();
+        } else {
+          append(`Неизвестная или недоступная команда: ${escapeHtml(name)}. Введите / для списка.`, 'warning');
+        }
+      }
+
+      function render(name, preserveDraft = false) {
+        clearInterval(timer);
+        timer = null;
+        hideAssist();
+        suggestionsDismissed = false;
+        state.scenario = name;
+        state.busy = ['stream', 'queue'].includes(name);
+        if (name === 'queue') state.queue = ['Покажи, что изменится на 40 колонках.', 'После этого сравни светлую тему.'];
+        if (name === 'stop') state.restored = state.restored || 'Добавь проверку NO_COLOR перед выкаткой.';
+        if (name === 'empty') state.queue = [];
+        output.innerHTML = scenarioHtml(name);
+        document.querySelectorAll('[data-scenario]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.scenario === name)));
+        prompt.textContent = name === 'permission' ? '1/2/3 ›' : 'Майя ›';
+        input.placeholder = name === 'permission' ? 'Enter = отказ' : 'сообщение, /команда или ?';
+        if (!preserveDraft) input.value = name === 'stop' ? 'Мой локальный черновик — не затирать.' : '';
+
+        if (name === 'stream') {
+          setContext('working', 'ход идёт · Esc = Стоп');
+          hint.textContent = 'Enter — queue · Ctrl+Enter — steer · ? — клавиши';
+          runStream();
+        } else if (name === 'queue') {
+          setContext('working', 'ход идёт · очередь 2');
+          hint.textContent = 'Enter — queue · Ctrl+Enter — steer · ? — клавиши';
+        } else if (name === 'permission') {
+          setContext('permission', 'ждёт решения · Enter = отказ');
+          hint.textContent = '1/2/3 + Enter · пустой Enter = reject · ? — помощь';
+        } else if (name === 'stop') {
+          setContext('ready', 'остановлен · черновик сохранён');
+          hint.textContent = 'Очистите поле · /restore появится в списке / · ? — клавиши';
+        } else if (name === 'empty') {
+          setContext('ready', 'готов · очередь 0');
+          hint.textContent = 'Enter — отправить сразу · /queue — пустая очередь';
+        } else {
+          setContext('ready', 'готов к вводу');
+          hint.textContent = '/ — команды · ? — клавиши · Enter — отправить';
+        }
+        scroll.scrollTop = scroll.scrollHeight;
+        input.focus();
+      }
+
+      function runStream() {
+        const target = document.getElementById('streamText');
+        const text = 'Ctrl+Enter направит уточнение в активный ход, а ? покажет только доступные сейчас клавиши.';
+        if (reducedMotion) {
+          target.textContent = text;
+          state.busy = false;
+          setContext('ready', 'готово · 4,2 с');
+          return;
+        }
+        let index = 0;
+        timer = setInterval(() => {
+          target.textContent = text.slice(0, index += 3);
+          scroll.scrollTop = scroll.scrollHeight;
+          if (index >= text.length) {
+            clearInterval(timer);
+            state.busy = false;
+            setContext('ready', 'готово · очередь 0');
+            hint.textContent = '/ — команды · ? — клавиши · Enter — отправить';
+          }
+        }, 55);
+      }
+
+      function stopCurrent() {
+        if (state.scenario === 'stop') return;
+        const draft = input.value;
+        clearInterval(timer);
+        hideAssist();
+        state.restored = 'Добавь проверку NO_COLOR перед выкаткой.';
+        render('stop', true);
+        if (draft.trim()) {
+          input.value = draft;
+        } else {
+          input.value = state.restored;
+          append('Поле было пустым: composer_restore вставлен без потери текста.', 'success');
+          setContext('ready', 'остановлен · текст возвращён');
+        }
+        scroll.scrollTop = scroll.scrollHeight;
+      }
+
+      document.getElementById('composer').addEventListener('submit', event => {
+        event.preventDefault();
+        const raw = input.value;
+        const text = raw.trim();
+        if (state.scenario === 'permission') {
+          if (text === '/stop') stopCurrent();
+          else if (text === '?') showHelp();
+          else if (text === '1') {
+            append('✓ Once: git status --short · правило не сохранено.', 'success');
+            state.scenario = 'resolved';
+            setContext('ready', 'once · ход продолжается');
+          } else if (text === '2') {
+            append('✓ Always: git status --short · только AI Home.', 'success');
+            state.scenario = 'resolved';
+            setContext('ready', 'always · область ограничена');
+          } else {
+            const comment = text.startsWith('3 ') ? text.slice(1).trim() : '';
+            if (text && text !== '3' && !text.startsWith('3 ')) {
+              append('Ответ: 1, 2, 3 или пустой Enter. ? — справка.', 'warning');
+            } else {
+              append(comment ? `Отклонено. Комментарий: ${escapeHtml(comment)}` : 'Отклонено. Команда не выполнялась.', 'warning');
+              state.scenario = 'resolved';
+              setContext('ready', 'reject · команда не выполнялась');
+            }
+          }
+          input.value = '';
+          prompt.textContent = state.scenario === 'resolved' ? 'Майя ›' : '1/2/3 ›';
+          input.placeholder = state.scenario === 'resolved' ? 'сообщение, /команда или ?' : 'Enter = отказ';
+          return;
+        }
+        if (assistMode === 'suggestions' && suggestionItems.length) {
+          executeCommand(suggestionItems[suggestionIndex].name);
+          return;
+        }
+        if (!text) return;
+        if (text === '?') {
+          if (assistMode === 'help') hideAssist(); else showHelp();
+          input.value = '';
+          return;
+        }
+        if (text.startsWith('/')) {
+          executeCommand(text.split(/\s+/)[0]);
+          return;
+        }
+        if (state.busy) {
+          state.queue.push(text);
+          input.value = '';
+          append(`[очередь ${state.queue.length}] ${escapeHtml(text)}`, 'queue');
+          setContext('working', `ход идёт · очередь ${state.queue.length}`);
+          return;
+        }
+        append(`Вы: ${escapeHtml(text)}`, 'speaker');
+        append('Принято. Демонстрационный ответ не обращается к серверу.');
+        input.value = '';
+      });
+
+      input.addEventListener('keydown', event => {
+        if (event.key === '?' && !input.value && state.scenario !== 'permission') {
+          event.preventDefault();
+          if (assistMode === 'help') hideAssist(); else showHelp();
+          return;
+        }
+        if (event.key === 'Escape') {
+          if (assistMode) {
+            event.preventDefault();
+            suggestionsDismissed = true;
+            hideAssist();
+          } else if (state.busy || state.scenario === 'permission') {
+            event.preventDefault();
+            stopCurrent();
+          }
+          return;
+        }
+        if (event.ctrlKey && event.key.toLowerCase() === 'c' && (state.busy || state.scenario === 'permission')) {
+          event.preventDefault();
+          stopCurrent();
+          return;
+        }
+        if (event.key === 'Enter' && event.ctrlKey && state.busy) {
+          event.preventDefault();
+          const text = input.value.trim();
+          if (text) append(`Steer: ${escapeHtml(text)}`, 'success');
+          input.value = '';
+          hideAssist();
+          return;
+        }
+        if (assistMode !== 'suggestions') return;
+        if (event.key === 'Tab') {
+          event.preventDefault();
+          completeSuggestion();
+        } else if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          selectSuggestion(suggestionIndex + 1);
+        } else if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          selectSuggestion(suggestionIndex - 1);
+        }
+      });
+      input.addEventListener('input', () => {
+        suggestionsDismissed = false;
+        if (assistMode === 'help') hideAssist();
+        updateSuggestions();
+      });
+      document.querySelectorAll('[data-scenario]').forEach(button => button.addEventListener('click', () => {
+        state.queue = [];
+        state.restored = '';
+        render(button.dataset.scenario);
+      }));
+      document.querySelectorAll('.control[data-cols]').forEach(button => button.addEventListener('click', () => {
+        terminal.dataset.cols = button.dataset.cols;
+        document.getElementById('dimensions').textContent = `${button.dataset.cols} × 24`;
+        document.querySelectorAll('.control[data-cols]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+      }));
+      document.getElementById('themeButton').addEventListener('click', event => {
+        const light = root.dataset.theme !== 'light';
+        root.dataset.theme = light ? 'light' : 'dark';
+        event.currentTarget.textContent = light ? 'Тёмная тема' : 'Светлая тема';
+        event.currentTarget.setAttribute('aria-pressed', String(light));
+      });
+      document.getElementById('monoButton').addEventListener('click', event => {
+        const mono = root.dataset.mono !== 'true';
+        root.dataset.mono = String(mono);
+        event.currentTarget.setAttribute('aria-pressed', String(mono));
+      });
+      render('start');
+    })();
+  </script>
+</body>
+</html>

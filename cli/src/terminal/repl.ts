@@ -738,15 +738,33 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
 
   if (isTty) {
     // TTY: raw-режим — Tab/Esc/стрелки живут здесь, а не только в тестовой ветке ниже.
+    const outStream = (options.output ?? process.stdout) as NodeJS.WritableStream & Partial<NodeJS.WriteStream>;
     const terminal = new ReplTerminal(
       renderer,
       registry,
       (options.input ?? process.stdin) as NodeJS.ReadStream,
       options.output ?? process.stdout,
     );
+    // Строка контекста живёт по ширине output: на resize она пересобирается по новой
+    // ширине. Отказ пересборки (поток мог закрыться раньше) не роняет REPL: строка —
+    // служебная, её отсутствие не меняет ни одной команды.
+    const onResize = (): void => {
+      try {
+        renderer.refreshContext(outStream.columns);
+      } catch {
+        // Терминал закрылся раньше строки.
+      }
+    };
+    if (typeof outStream.on === 'function') outStream.on('resize', onResize);
+    try {
+      renderer.refreshContext(outStream.columns);
+    } catch {
+      // Та же граница: сбой первой строки не отменяет вход.
+    }
     // Выход закрывает терминал на всех путях: /quit, EOF, второй Ctrl+C. Иначе raw-stdin
     // держит цикл событий и процесс клиента висит до таймаута.
     const exit = async (code: number): Promise<number> => {
+      if (typeof outStream.off === 'function') outStream.off('resize', onResize);
       terminal.close();
       return await finish(code);
     };
@@ -754,7 +772,8 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
       const action = handleSigint();
       if (action.clear) terminal.closeInput();
     };
-    renderer.status('aih · вход выполнен · /help — справка, /quit — выход');
+    // Статичная строка «вход выполнен» опущена: её говорит стартовая строка контекста
+    // (её ставит точка входа через тот же форматтер; /help и /quit перечисляет /help).
     for (;;) {
       const { value, cancelled, reason } = await terminal.line('› ');
       if (exiting) return await exit(0);
@@ -784,7 +803,8 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
   // Предзаполнение строки (composer_restore) идёт через тот же редактор: он владеет буфером
   // и здесь. hide/show — no-op: живой зоны на экране в этой форме нет.
   renderer.inputZone = { hide: () => {}, show: () => {}, prefill: (text: string) => editor.prefill(text) };
-  renderer.status('aih · вход выполнен · /help — справка, /quit — выход');
+  // Та же замена, что в TTY-ветке: статичной строки входа нет; при живом контексте
+  // его строка говорит сама себя.
   for (;;) {
     const raw = await lineInput.next();
     if (raw === null) {

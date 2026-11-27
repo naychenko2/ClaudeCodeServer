@@ -57,6 +57,16 @@ function createContext(
   const ctx = new ContextStore();
   const controller = new ChatSessionController({
     api, token: session.token, hub, renderer, verbose,
+    // Строка контекста читает выбранный контекст из ContextStore: тот же источник
+    // правды, что у заголовка и /history, а не отдельная копия выбора.
+    contextSource: () => {
+      const current = ctx.current;
+      return {
+        projectId: current.projectId,
+        projectName: current.projectName,
+        chatName: current.chat === null ? null : (typeof current.chat.name === 'string' ? current.chat.name.trim() : ''),
+      };
+    },
     // Сверка после reconnect, переименование и удаление чата меняют выбранный контекст:
     // заголовок и /history не должны жить старым снимком.
     events: {
@@ -113,6 +123,20 @@ async function runRepl(
   printStartupBanner(renderer, {
     version: VERSION, username: session.username, serverUrl: session.serverUrl,
   }, process.stdout.columns);
+
+  // Стартовая строка контекста — тот же форматтер, что живой (CLI-UI-3a), и она же
+  // заменяет статичную строку «вход выполнен»: после входа известны имя, связь и
+  // состояние «готов к вводу»; проект/чат ещё не выбраны, модели ещё нет — строка
+  // опускает их честно и заполнится с первыми фактами.
+  renderer.setContext(
+    {
+      projectName: `вход: ${session.username}`,
+      connection: 'online',
+      kind: 'ready',
+      stateText: 'готов к вводу',
+    },
+    process.stdout.columns,
+  );
 
   const hub = new SessionHubClient({ serverUrl: session.serverUrl, getAccessToken: () => session.token });
   const registry = createCommandRegistry();

@@ -23,6 +23,7 @@ import {
   type CommandContext, type CommandRegistry, completionInput, createCommandRegistry, ContextStore,
   filterByPrefix, formatCommandLines, helpLines, reportCommandError,
 } from '../src/terminal/commands.ts';
+import { type ContextFacts, cellWidth, formatContextLine, truncateToCells } from '../src/terminal/context-line.ts';
 import { printStartupBanner, STARTUP_HINT } from '../src/terminal/greeting.ts';
 import { lineIntent, releaseRawMode, ReplTerminal, startRepl } from '../src/terminal/repl.ts';
 import { sanitizeForTerminal, TerminalRenderer } from '../src/terminal/renderer.ts';
@@ -1527,6 +1528,325 @@ test('GREETING c2: NO_COLOR и не-TTY — без ANSI-цвета; truecolor и
   const plain16 = fakeTty();
   withEnv({ NO_COLOR: undefined, COLORTERM: undefined, TERM: 'xterm' }, () => printStartupBanner(plain16.renderer, STARTUP_INFO, 60));
   assert.ok(!plain16.text().includes('\x1b['), '16-цветный терминар получил ANSI-escape');
+});
+
+// ─── CLI-UI-3a: адаптивная строка контекста (форматтер) ───
+
+const CONTEXT_FACTS: ContextFacts = {
+  projectId: 'p1',
+  projectName: 'AI Home',
+  chatName: 'Макет терминала 🎨',
+  model: 'Sonnet 4.5',
+  connection: 'online',
+  kind: 'working',
+  stateText: 'ход идёт',
+};
+
+test('context-line c1: при 80 видны проект/чат, известная модель, связь и состояние', () => {
+  const line = formatContextLine(CONTEXT_FACTS, 80);
+  assert.ok(line.startsWith('❯ ●'), 'маркер состояния не в начале строки');
+  assert.ok(line.includes('AI Home / Макет терминала 🎨'), 'контекст не полный');
+  assert.ok(line.includes('Sonnet 4.5'), 'модель не показана');
+  assert.ok(line.includes('связь ✓'), 'связь не показана');
+  assert.ok(line.includes('ход идёт'), 'состояние не показано');
+  assert.ok(cellWidth(line) <= 80, `строка шире 80 ячеек: ${cellWidth(line)}`);
+});
+
+test('context-line c1: при 40 модель и длинное имя чата выпадают; связь и словесное состояние остаются', () => {
+  const line = formatContextLine(CONTEXT_FACTS, 40);
+  assert.ok(cellWidth(line) <= 40, `строка шире 40 ячеек: ${cellWidth(line)}`);
+  assert.ok(!line.includes('Sonnet'), 'модель не выпала при 40');
+  assert.ok(!line.includes('терминала'), 'длинное имя чата не сокращено при 40');
+  assert.ok(!line.includes('🎨'), 'emoji из длинного имени не остался в сокращённой строке');
+  // Сокращение — до короткого имени, а не выбрасывание чата совсем (тот же narrow, что в макете).
+  assert.ok(line.includes('AI Home / Макет'), 'короткое имя чата не осталось при 40');
+  assert.ok(line.includes('связь ✓'), 'связь не осталась при 40');
+  assert.ok(line.includes('ход идёт'), 'словесное состояние не осталось при 40');
+});
+
+test('context-line c1: кириллица и emoji в имени чата считаются по ячейкам, строка не выходит за ширину', () => {
+  // Широкие символы стоят 2 ячейки: строка обязана умещаться по ячейкам, а не по code unit'ам.
+  const wideName: ContextFacts = { ...CONTEXT_FACTS, chatName: 'Макет 日本語 🎨 терминала' };
+  for (const width of [80, 40, 30]) {
+    const line = formatContextLine(wideName, width);
+    assert.ok(cellWidth(line) <= width, `при ${width} строка занимает ${cellWidth(line)} ячеек`);
+  }
+});
+
+test('context-line: без модели поле честно опущено, без чата строка говорит только проект', () => {
+  const noModel = formatContextLine({ ...CONTEXT_FACTS, model: null }, 80);
+  assert.ok(!noModel.includes('Sonnet'));
+  assert.ok(noModel.includes('AI Home / Макет терминала 🎨'));
+  assert.ok(noModel.includes('связь ✓'));
+
+  const noChat = formatContextLine({ ...CONTEXT_FACTS, chatName: null }, 80);
+  assert.ok(noChat.includes('AI Home'));
+  assert.ok(!noChat.includes('Макет'));
+  // Известное поле не прячется из-за отсутствия соседнего: широкая форма показывает
+  // всё, что известно (в живом потоке модели без открытого чата не бывает).
+  assert.ok(noChat.includes('Sonnet 4.5'));
+  assert.ok(noChat.includes('связь ✓'));
+  assert.ok(noChat.includes('ход идёт'));
+});
+
+test('context-line: метки состояний и связи — текстовые знаки, не цвет', () => {
+  const working = formatContextLine({ ...CONTEXT_FACTS, kind: 'working' }, 80);
+  const permission = formatContextLine({ ...CONTEXT_FACTS, kind: 'permission', stateText: 'ждёт решения' }, 80);
+  const offline = formatContextLine({ ...CONTEXT_FACTS, connection: 'offline', stateText: 'связь потеряна' }, 80);
+  assert.ok(working.startsWith('❯ ●'), 'маркер хода не в начале строки');
+  assert.ok(permission.startsWith('❯ !'), 'маркер разрешения не в начале строки');
+  assert.ok(offline.includes('связь ✗'), 'маркер потерянной связи не показан');
+  assert.ok(offline.includes('связь потеряна'), 'словесное состояние связи отсутствует');
+});
+
+test('context-line: при любой живой ширине строка умещается и сохраняет маркер состояния и связь', () => {
+  // 12 ячеек — минимальная ширина, при которой «маркер + связь» умещается физически;
+  // ниже неё живого терминала нет (в них не умещается даже приглашение ввода).
+  for (let width = 12; width <= 90; width += 1) {
+    const line = formatContextLine(CONTEXT_FACTS, width);
+    assert.ok(cellWidth(line) <= width, `при ${width} строка занимает ${cellWidth(line)} ячеек`);
+    assert.ok(line.startsWith('❯ ●'), `при ${width} потерян маркер состояния`);
+    assert.ok(line.includes('связь'), `при ${width} потеряна связь`);
+  }
+  // За пределом — самая короткая честная строка: она не выходит за ширину и не молчит.
+  const tiny = formatContextLine(CONTEXT_FACTS, 8);
+  assert.ok(cellWidth(tiny) <= 8);
+  assert.ok(tiny.startsWith('❯ ●'));
+});
+
+test('cell-width/truncate: кириллица 1, combining 0, emoji 2; surrogate pair не рвётся', () => {
+  assert.equal(cellWidth('привет'), 6);
+  assert.equal(cellWidth('🎨'), 2);
+  // Подсчёт по code point'ам: сам ZWJ своей ячейки не занимает, а эмодзи последовательности
+  // считаются каждый — это запас в безопасную сторону (переоценка ширины укорачивает строку,
+  // но никогда не выпускает её за границу).
+  assert.equal(cellWidth('‍'), 0);
+  assert.equal(cellWidth('👩‍💻'), 4);
+  assert.equal(cellWidth('é'), 1);
+  // Сокращение по code point'ам: половина surrogate pair в результате не остаётся никогда.
+  const cut = truncateToCells('a🎨b', 3);
+  assert.equal(cut, 'a…');
+  for (const ch of cut) {
+    const cp = ch.codePointAt(0)!;
+    assert.ok(cp < 0xd800 || cp > 0xdfff, 'в результате одинокий surrogate');
+  }
+  assert.equal(truncateToCells('абвгд', 3), 'аб…');
+  assert.equal(truncateToCells('аб', 5), 'аб');
+});
+
+// ─── CLI-UI-3a c2: живой REPL — строка контекста при открытом потоке ───
+
+test('CLI-UI-3a c2: обновление контекста во время text_delta не вклеивается в ответ; перерисовывается только слот статуса', async () => {
+  const registry = createCommandRegistry();
+  const { fetch } = makeFetch([{ match: /.*/, body: [] }]);
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let text = '';
+  output.setEncoding('utf8');
+  output.on('data', (chunk: string) => { text += chunk; });
+  // Псевдо-TTY с известной шириной: на ней строка собирается полной формой.
+  Object.defineProperty(output, 'isTTY', { value: true });
+  Object.defineProperty(output, 'columns', { value: 80 });
+  const renderer = new TerminalRenderer(output as unknown as Writable, output as unknown as Writable);
+  const hub = new FakeHub();
+  const controller = new ChatSessionController({
+    api: new ApiClient('http://srv.test', fetch),
+    token: 'Т',
+    hub,
+    renderer,
+    contextSource: () => ({ projectId: 'p1', projectName: 'AI Home', chatName: 'Речевой чат' }),
+  });
+  await controller.open({ id: 's1', name: 'Речевой чат', projectId: 'p1', status: 'active' });
+  controller.flushBuffered();
+  const replResult = startRepl(renderer, {
+    registry,
+    session: controller,
+    input,
+    output: output as unknown as Writable,
+    tty: true,
+    onCommand: async () => null,
+  });
+  await settle();
+
+  hub.emit({ type: 'status_changed', sessionId: 's1', status: 'working', lastMessage: null, messageCount: 0 });
+  await settle();
+  assert.ok(
+    text.split('\n').some((line) => line.startsWith('❯ ●') && line.includes('Речевой чат')),
+    'строка контекста открытого чата не нарисована',
+  );
+
+  // Поток ответа: дельта, смена фактов (модель), ещё одна дельта, конец хода.
+  hub.emit({ type: 'text_delta', sessionId: 's1', text: 'Первая часть ответа.' });
+  await settle();
+  hub.emit({
+    type: 'session_started', sessionId: 's1', claudeSessionId: 'c1', isResume: false,
+    model: 'Sonnet 4.5', mode: 'default', cwd: null, toolCount: 0, mcpServers: null,
+    provider: 'claude', capabilities: null, turnWorktree: null,
+  });
+  await settle();
+  hub.emit({ type: 'text_delta', sessionId: 's1', text: ' Вторая часть.' });
+  await settle();
+
+  // Текст ответа цел и не прерван служебной строкой внутри строки.
+  assert.ok(text.includes('Первая часть ответа.'), 'первая дельта потеряна');
+  assert.ok(text.includes('Вторая часть.'), 'вторая дельта потеряна');
+  assert.ok(
+    !text.split('\n').some((line) => line.includes('часть') && line.includes('❯')),
+    'строка контекста вклеилась в текст ответа',
+  );
+  // Новая строка контекста с моделью — отдельная строка.
+  assert.ok(
+    text.split('\n').some((line) => line.startsWith('❯') && line.includes('Sonnet 4.5')),
+    'строка контекста с новой моделью не нарисована',
+  );
+  // Ответ не перепечатан: перерисовывается только слот, не scrollback.
+  assert.equal(text.split('Первая часть ответа.').length, 2, 'текст ответа перепечатан');
+  // Alternate screen не включается: лента остаётся обычной (вне шага CLI-UI-3a).
+  assert.ok(!text.includes('\x1b[?1049h'), 'включён alternate screen');
+  // Перерисовка слота — курсорные управления, их ровно столько, сколько смен строки.
+  assert.ok(text.includes('\x1b[1A\x1b[2K'), 'нет перерисовки строки статуса');
+
+  hub.emit({
+    type: 'result', sessionId: 's1', subtype: 'success', durationMs: 1200, numTurns: 1, usage: null,
+    totalCostUsd: null, apiErrorStatus: null, permissionDenials: null, contextTokens: null, usageModel: null,
+    durationApiMs: null, promptCache: null, upstreamProvider: null, upstreamModel: null,
+  });
+  await settle();
+  // Выход по Ctrl+D: на raw-форме EOF — клавиша, а не конец потока (тот же путь, что
+  // в существующих TTY-тестах); после него поток ввода закрывается.
+  input.write('\x04');
+  input.end();
+  assert.equal(await replResult, 0);
+});
+
+// ─── CLI-UI-3a c3: не-TTY и NO_COLOR — текстовые маркеры без escape и рамок ───
+
+test('CLI-UI-3a c3: не-TTY снимок — ни ESC, ни box-drawing; маркеры связи и состояния текстовые', async () => {
+  const registry = createCommandRegistry();
+  const { fetch } = makeFetch([{ match: /.*/, body: [] }]);
+  const { renderer, out } = makeRenderer();
+  const hub = new FakeHub();
+  const api = new ApiClient('http://srv.test', fetch);
+  const ctx = new ContextStore();
+  const controller = new ChatSessionController({
+    api, token: 'Т', hub, renderer,
+    contextSource: () => ({ projectId: 'p1', projectName: 'AI Home', chatName: 'Пайп' }),
+  });
+  const c: CommandContext = { api, token: 'Т', ctx, renderer, session: controller };
+  await controller.open({ id: 's1', name: 'Пайп', projectId: 'p1', status: 'active' });
+  controller.flushBuffered();
+  const repl = openRepl(c, registry, controller);
+  await settle();
+
+  // Не-TY-поток не сообщает ширину; вызывающий, который её знает, передаёт её явно.
+  renderer.setContext({ connection: 'online', kind: 'ready', stateText: 'готов к вводу' }, 40);
+  hub.emit({ type: 'status_changed', sessionId: 's1', status: 'working', lastMessage: null, messageCount: 0 });
+  await settle();
+
+  const text = out();
+  assert.ok(!text.includes('\x1b'), 'в не-TTY выводе появился ESC');
+  for (const box of ['╭', '│', '╰']) assert.ok(!text.includes(box), `в не-TTY выводе появился ${box}`);
+  assert.ok(text.includes('связь ✓'), 'текстовый маркер связи отсутствует');
+  assert.ok(text.includes('ход идёт'), 'словесное состояние отсутствует');
+  assert.ok(text.includes('AI Home / Пайп'), 'контекст открытого чата отсутствует');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3a c3: NO_COLOR — та же строка без escape', () => {
+  withEnv({ NO_COLOR: '1', COLORTERM: 'truecolor' }, () => {
+    const { renderer, text: readText } = fakeTty();
+    renderer.setContext({ ...CONTEXT_FACTS, connection: 'reconnecting', stateText: 'связь потеряна' }, 80);
+    const text = readText();
+    assert.ok(!text.includes('\x1b'), 'NO_COLOR не снял escape');
+    assert.ok(text.includes('связь ~'), 'маркер восстанавливаемой связи отсутствует');
+    assert.ok(text.includes('связь потеряна'), 'словесное состояние связи отсутствует');
+  });
+});
+
+// ─── CLI-UI-3a rework (071ad844): /use обязан обновлять строку контекста ───
+
+/** Тот же источник фактов, что в живом REPL (index.ts): строка читает выбранный ContextStore. */
+function contextSourceOf(ctx: ContextStore) {
+  return (): { projectId: string | null; projectName: string; chatName: string | null } => {
+    const current = ctx.current;
+    return {
+      projectId: current.projectId,
+      projectName: current.projectName,
+      chatName: current.chat === null ? null : (typeof current.chat.name === 'string' ? current.chat.name.trim() : ''),
+    };
+  };
+}
+
+test('CLI-UI-3a: /use без открытого чата обновляет строку; модель прежнего чата к выбору без чата не переходит', async () => {
+  const { fetch } = makeFetch([
+    { match: /\/api\/chats\/c1$/, body: { id: 'c1', name: 'Прежний чат', projectId: null, status: 'active' } },
+    { match: /\/api\/chats\/c1\/history$/, body: [] },
+    { match: /\/api\/projects$/, body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, body: PROJECT_SESSIONS },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { renderer, out } = makeRenderer();
+  const api = new ApiClient('http://srv.test', fetch);
+  const ctx = new ContextStore();
+  const hub = new FakeHub();
+  const controller = new ChatSessionController({ api, token: 'Т', hub, renderer, contextSource: contextSourceOf(ctx) });
+  const c: CommandContext = { api, token: 'Т', ctx, renderer, session: controller };
+  const run = runner(registry, c);
+  // Стартовая строка с известной шириной: на ней полная форма (в тесте нет терминала).
+  renderer.setContext({ connection: 'online', kind: 'ready', stateText: 'готов к вводу' }, 80);
+  const lastLine = (): string => out().split('\n').filter((line) => line.startsWith('❯')).at(-1) ?? '';
+
+  // Прежний контекст: личный чат, у его хода известна модель.
+  await run('/open', ['c1']);
+  hub.emit({
+    type: 'session_started', sessionId: 'c1', claudeSessionId: 'c-1', isResume: false,
+    model: 'Sonnet 4.5', mode: 'default', cwd: null, toolCount: 0, mcpServers: null,
+    provider: 'claude', capabilities: null, turnWorktree: null,
+  });
+  await settle();
+  const openedLine = lastLine();
+  assert.ok(openedLine.includes('Прежний чат'), 'строка открытого чата не нарисована');
+  assert.ok(openedLine.includes('Sonnet 4.5'), 'модель открытого чата не в строке контекста');
+
+  // Выбор проекта без открытия чата: строка обязана перейти на новый контекст сама.
+  await run('/use', ['1']);
+  await settle();
+  const chosenLine = lastLine();
+  assert.ok(chosenLine.includes('AI Home'), 'после /use строка не показала выбранный проект');
+  assert.ok(!chosenLine.includes('Прежний'), 'прежний чат остался в строке после выбора');
+  assert.ok(!chosenLine.includes('Sonnet'), 'модель прежнего чата перешла к контексту без чата');
+
+  // Список после выбора — уже нового контекста: прежний не всплывает ни в чём.
+  await run('/chats');
+  assert.ok(out().includes('Чаты · AI Home'), 'список после /use не относится к выбранному проекту');
+
+  // Открытие чата нового проекта: строка говорит новый чат, прежняя модель не вернулась.
+  await run('/open', ['1']);
+  await settle();
+  const newLine = lastLine();
+  assert.ok(newLine.includes('AI Home / Макет терминала'), 'после /open строка не показала новый чат');
+  assert.ok(!newLine.includes('Прежний'), 'прежний чат вернулся в строку контекста');
+  assert.ok(!newLine.includes('Sonnet'), 'модель прежнего чата осталась у нового чата');
+});
+
+test('CLI-UI-3a: первый выбор при никогда не открытом чате тоже обновляет строку', async () => {
+  const { fetch } = makeFetch([{ match: /\/api\/projects$/, body: PROJECTS }]);
+  const registry = createCommandRegistry();
+  const { renderer, out } = makeRenderer();
+  const api = new ApiClient('http://srv.test', fetch);
+  const ctx = new ContextStore();
+  const controller = new ChatSessionController({ api, token: 'Т', hub: new FakeHub(), renderer, contextSource: contextSourceOf(ctx) });
+  const c: CommandContext = { api, token: 'Т', ctx, renderer, session: controller };
+  renderer.setContext({ connection: 'online', kind: 'ready', stateText: 'готов к вводу' }, 80);
+
+  await runner(registry, c)('/use', ['2']);
+  await settle();
+  const line = out().split('\n').filter((line) => line.startsWith('❯')).at(-1) ?? '';
+  assert.ok(line.includes('Домашняя инфраструктура'), 'выбор без открытого чата оставил прежнюю строку');
+  assert.ok(line.includes('связь ✓'), 'строка потеряла связь при обновлении');
 });
 
 test('GREETING c1: реальный процесс под pipe — шапки нет, строка входа и отказ не-TTY остались', async () => {

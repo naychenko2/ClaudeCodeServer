@@ -56,6 +56,25 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
     }
 
     [Fact]
+    public async Task ReportUp_ЗанятыйРодитель_РеакцияВОчередиСохраняетИмяЧатаОтправителя()
+    {
+        // Хвост S-SRV-5: карточку доклада путь без очереди подписывает именем чата-отправителя,
+        // а ход-реакция при занятом родителе вставал в очередь без него (SendOrEnqueueAsync
+        // жёстко клал senderChatName: null) и при доставке терял подпись. Проброс имени через
+        // всю цепочку постановки: очередь хранит его, доставка отдаёт.
+        var (parent, child) = await MkParentChildAsync("rep-name");
+        parent.ClaudeSessionId = "cli-" + Guid.NewGuid().ToString("N");
+        parent.Status = SessionStatus.Working; // занят своим ходом — реакция встаёт в очередь
+
+        var r = await _sut.ReportUpAsync(child.Id, "сделано наполовину", TestUserId, withTurn: true);
+
+        r.Should().Be(ReportUpResult.Queued);
+        _sut.GetPending(parent.Id).Should().ContainSingle()
+            .Which.SenderChatName.Should().Be("Задача: починить билд",
+                "реакция-доклад в очереди подписана тем же чатом-отправителем, что и карточка");
+    }
+
+    [Fact]
     public async Task ReportBlocker_КладётДокладСПометкойИПоднимаетКарточкуВШтабе()
     {
         // Штаб в режиме практики + дочерний чат исполнителя под ним

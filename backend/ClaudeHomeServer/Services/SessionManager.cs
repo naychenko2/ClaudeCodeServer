@@ -1265,13 +1265,14 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // ReportToDelegatorAsync): должен будить ждущий цикл, иначе координатор и исполнитель
     // зависают во взаимном ожидании. User отсюда не шлётся.
     // Отправить либо поставить в очередь (S3-7): тело — в ядре приёма; фасад — точка
-    // переадресации серверных отправок (доклады, будильники) с прежней сигнатурой.
+    // переадресации серверных отправок (доклады, будильники) с прежней сигнатурой плюс
+    // подпись чата-отправителя (хвост S-SRV-5).
     public Task<bool> SendOrEnqueueAsync(string sessionId, string text,
         string? senderPersonaId = null, string? senderOrigin = null,
         bool silent = false, bool suppressTasksExecute = false, string? staffNote = null,
-        PendingKind kind = PendingKind.Agent, string? senderUserId = null)
+        PendingKind kind = PendingKind.Agent, string? senderUserId = null, string? senderChatName = null)
         => _intake.SendOrEnqueueAsync(sessionId, text, senderPersonaId, senderOrigin, silent,
-            suppressTasksExecute, staffNote, kind, senderUserId);
+            suppressTasksExecute, staffNote, kind, senderUserId, senderChatName);
 
     // === Отчёт «наверх»: в родительский чат ===
 
@@ -1315,8 +1316,13 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
 
         if (!withTurn) return ReportUpResult.Delivered;
 
+        // Ход-реакция того же автора, что и карточка выше: занятый родитель держит её в
+        // очереди, и при доставке она обязана быть подписана тем же именем, что и карточка
+        // (тот же класс дефекта, что чинил S-SRV-5 на не-очередном пути). Имя, не персона:
+        // карточка персоны — гостевая реплика, она уже в ленте; реакция — служебный ход,
+        // его лицо — чат-отправитель (persona здесь и раньше передавался null).
         var queued = await SendOrEnqueueAsync(parentId, reactionPrompt ?? text,
-            senderPersonaId: null, silent: true, suppressTasksExecute: true);
+            senderPersonaId: null, silent: true, suppressTasksExecute: true, senderChatName: chat.Name);
         return queued ? ReportUpResult.Queued : ReportUpResult.Delivered;
     }
 

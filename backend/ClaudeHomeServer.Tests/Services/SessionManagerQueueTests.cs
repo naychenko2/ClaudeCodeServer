@@ -133,6 +133,42 @@ public class SessionManagerQueueTests : SessionManagerTestBase
     }
 
     [Fact]
+    public async Task SendOrEnqueue_ЗанятыйЧат_ДокладДоезжаетСИменемЧатаОтправителя()
+    {
+        // Хвост S-SRV-5: реакция-доклад, поставленная в очередь серверной отправкой
+        // (SendOrEnqueueAsync с занятым родителем), доезжала без подписи: карточка доклада
+        // имя несла, а доставленный ход-реакция — нет. Тот же класс дефекта, что чинил шаг,
+        // на другом пути постановки. Проброс имени через очередь обязывает доставить его
+        // той же подписью, что хранила очередь.
+        var session = await MkBusySessionAsync("enqueue-name", SessionStatus.Working);
+        session.Name = "родитель";
+        var entry = (SessionEntry)GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        entry.Accumulator = new TurnAccumulator(new List<StoredMessage>());
+
+        var deferred = await _sut.SendOrEnqueueAsync(session.Id, "отреагируй на отчёт",
+            silent: true, suppressTasksExecute: true, senderChatName: "Чат: починить билд");
+
+        deferred.Should().BeTrue();
+        _sut.GetPending(session.Id).Should().ContainSingle()
+            .Which.SenderChatName.Should().Be("Чат: починить билд", "очередь хранит имя");
+
+        // Ход дожил до конца сам — очередь разбирает штатный result, сообщение доставляется
+        await InvokeOnMessageAsync(session.Id, new TurnAccumulator(new List<StoredMessage>()),
+            new ResultMessage("success", 10, 1, null, null), TestRunId);
+        await WaitForSendAsync(adapter, TimeSpan.FromSeconds(2));
+
+        var balloon = _broadcaster.Inner.Session.Select(t => t.Message).OfType<UserMessageMessage>()
+            .Should().ContainSingle().Subject;
+        balloon.Text.Should().Be("отреагируй на отчёт");
+        balloon.SenderChatName.Should().Be("Чат: починить билд");
+        GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Should().ContainSingle()
+            .Which.SenderChatName.Should().Be("Чат: починить билд",
+                "запись истории несёт ту же подпись, что живой баллон");
+    }
+
+    [Fact]
     public async Task CancelPending_СнимаетСообщениеИзОчереди()
     {
         var session = await MkBusySessionAsync("cancel");

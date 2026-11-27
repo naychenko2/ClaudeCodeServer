@@ -680,6 +680,39 @@ describe('useSession: прерывание хода ради очереди', ()
   });
 });
 
+describe('useSession: уточнение в идущий ход (mid-turn steering)', () => {
+  it('уточнение в идущий ход не даёт pending-призрака', async () => {
+    const sid = nextSid();
+    // Сервер в середине хода: хвост истории — незавершённый tool_use (без result),
+    // т.е. ход ещё идёт
+    m.getHistory.mockResolvedValue([
+      user('задание'), text('работаю…'), { kind: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } },
+    ]);
+
+    const chat = openChat(sid);
+    await flush();
+
+    // Статусный реплей сервера для занятой сессии — как SessionHub отвечает на Join
+    emitStatus(sid, 'working');
+    expect(chat.render().isWaiting).toBe(true);
+
+    // Пользователь уточняет посреди хода. Сервер — и для steering, и для обычного
+    // старта — отвечает существующим 'started' (контракт W1-FLAG); клиент рисует
+    // ровно один оптимистичный баллон (useSession.send, ветка outcome === 'started').
+    await chat.first.send('уточнение');
+
+    const st = chat.render();
+    // Ровно один баллон с текстом уточнения — второго с тем же текстом нет
+    expect(st.items.filter(i => i.kind === 'user_message' && i.text === 'уточнение')).toHaveLength(1);
+    // pending-призрака нет: 'started' не ставит сообщение в очередь
+    expect(st.pending).toHaveLength(0);
+    // Ход продолжается — isWaiting держится
+    expect(st.isWaiting).toBe(true);
+
+    chat.unmount();
+  });
+});
+
 describe('useSession: «Стоп» на глазах', () => {
   it('живая отметка «прервано» несёт время — у оборванной карточки есть длительность', async () => {
     const sid = nextSid();

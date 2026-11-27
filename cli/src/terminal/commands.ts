@@ -16,7 +16,9 @@ import { ApiClient, ConnectionError } from '../api/client.ts';
 import type { PersonaDto, ProjectDto, SessionDto } from '../api/types.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
 import { userMessageLabel, type LiveSession } from '../session/controller.ts';
+import { cellWidth, truncateToCells } from './context-line.ts';
 import { TerminalRenderer } from './renderer.ts';
+import { TextPicker } from './text-picker.ts';
 
 /** Личное пространство в списках и статусе: чаты без проекта (§4.3). */
 export const PERSONAL_LABEL = 'Личное · чаты без проекта';
@@ -104,15 +106,36 @@ export type CommandSpec = {
   /** Однострочное описание: тот же текст идёт в popup и в /help. */
   description: string;
   acceptsArgument: boolean;
+  /**
+   * Правило доступности от текущего контекста (CLI-UI-3b): его читают фильтр, /help
+   * и выполнение — одной и той же записью, отдельного «списка доступного» нет.
+   * Опущено — команда доступна всегда. Недоступная не показывается в подсказке и не
+   * выполняется: прямой ввод отвечает строкой о недоступности, без обращения к hub.
+   */
+  available?: (c: CommandContext) => boolean;
   run: (c: CommandContext, args: string[]) => Promise<void>;
 };
 
 export type CommandRegistry = readonly CommandSpec[];
 
-/** Фильтр подсказки по префиксу без учёта регистра (тот же, что в макете). */
-export function filterByPrefix(registry: CommandRegistry, prefix: string): CommandSpec[] {
+/** Единственное место, где правило доступности читается. */
+export function isCommandAvailable(spec: CommandSpec, c: CommandContext): boolean {
+  return spec.available === undefined || spec.available(c);
+}
+
+/** Записи реестра, доступные сейчас: тем же списком живут /help и фильтр. */
+export function availableSpecs(registry: CommandRegistry, c: CommandContext): CommandSpec[] {
+  return registry.filter((spec) => isCommandAvailable(spec, c));
+}
+
+/**
+ * Фильтр подсказки по префиксу без учёта регистра (тот же, что в макете).
+ * С контекстом — только записи, доступные сейчас: /stop в покое не попадает в список.
+ */
+export function filterByPrefix(registry: CommandRegistry, prefix: string, c?: CommandContext): CommandSpec[] {
   const needle = prefix.toLowerCase();
-  return registry.filter((spec) => spec.name.toLowerCase().startsWith(needle));
+  return registry.filter((spec) =>
+    spec.name.toLowerCase().startsWith(needle) && (c === undefined || isCommandAvailable(spec, c)));
 }
 
 /** Дописать к набранному префиксу выбранную команду; с аргументом — сразу с пробелом. */
@@ -120,17 +143,49 @@ export function completionInput(prefix: string, spec: CommandSpec): string {
   return spec.acceptsArgument ? `${spec.name} ` : spec.name;
 }
 
-/** Строки списка команд: usage колонкой, описание — из той же записи реестра. */
-export function formatCommandLines(registry: CommandRegistry, specs: readonly CommandSpec[]): string[] {
-  const width = Math.max(...registry.map((spec) => spec.usage.length));
-  return specs.map((spec) => `  ${spec.usage.padEnd(width + 2)}${spec.description}`);
+/**
+ * Ширина колонки usage: самая широкая из показанных строк, но не шире терминала —
+ * на 40 колонках колонка сжимается, а не разъезжает (запас 4: маркер «>»/отступ и пробелы).
+ */
+function usageColumnWidth(specs: readonly CommandSpec[], columns: number | undefined): number {
+  const widest = Math.max(...specs.map((spec) => cellWidth(spec.usage)));
+  return columns === undefined ? widest : Math.max(4, Math.min(widest, Math.max(0, columns - 4)));
 }
 
-/** Строки /help: тот же формат и те же описания, что у всплывающей подсказки. */
-export function helpLines(registry: CommandRegistry): string[] {
+/**
+ * Строки списка команд: usage колонкой, описание — из той же записи реестра.
+ * Отступа строки здесь нет: маркер/отступ — дело представляющей стороны (picker
+ * ставит «> » или два пробела, /help — свой отступ), и один и тот же текст строки
+ * не получает двойной отбивки.
+ * С `columns` каждая строка обрезается по ширине терминала форматтером CLI-UI-3a
+ * (cellWidth/truncateToCells): при 40 колонках ни одна строка не выходит за них.
+ */
+export function formatCommandLines(
+  specs: readonly CommandSpec[],
+  columns?: number,
+): string[] {
+  if (specs.length === 0) return [];
+  const column = usageColumnWidth(specs, columns);
+  return specs.map((spec) => {
+    const usage = truncateToCells(spec.usage, column);
+    const line = `${usage.padEnd(column + 2)}${spec.description}`;
+    if (columns === undefined) return line;
+    // И маркер представляющей стороны — часть строки: граница считается с ним,
+    // иначе строка под «> » или отступом выезжала бы за терминал на 2 ячейки.
+    return truncateToCells(line, Math.max(0, columns - 2));
+  });
+}
+
+/**
+ * Строки /help: тот же формат, те же описания и то же правило доступности, что у
+ * всплывающей подсказки (одна запись реестра на все три пути). С контекстом — только
+ * доступные сейчас команды; без него — весь реестр (сравка и справка о всём).
+ */
+export function helpLines(registry: CommandRegistry, c?: CommandContext): string[] {
+  const specs = c === undefined ? registry : availableSpecs(registry, c);
   return [
     'Команды:',
-    ...formatCommandLines(registry, registry),
+    ...formatCommandLines(specs).map((line) => `  ${line}`),
     'Подсказка при вводе «/»: префикс фильтрует список, Tab дописывает, Enter выполняет, Esc скрывает.',
     'Ctrl+C во время хода — Interrupt; повторно — выход. В покое: очистить ввод, затем выход.',
     'Разрешение инструмента: y — один раз, n или Enter — отклонить.',
@@ -445,6 +500,16 @@ async function runHistory(c: CommandContext, args: string[]): Promise<void> {
   printHistory(c, history, count);
 }
 
+/**
+ * Доступность /stop: только при живом занятом ходе. Единственная проверка этой
+ * доступности живёт в REPL (runLine): фильтр, /help и выполнение читают одно правило
+ * и одно состояние — смена busy между показом списка и Enter не доходит до handler'а.
+ * read-only чтение контроллера (isBusy), состояния он не меняет.
+ */
+function stopAvailable(c: CommandContext): boolean {
+  return c.session !== undefined && c.session !== null && c.session.isBusy();
+}
+
 async function runStop(c: CommandContext): Promise<void> {
   if (c.session === undefined || c.session === null) {
     c.renderer.print('Живой ход не подключён: /stop работает в запущенном REPL.', 'muted');
@@ -465,12 +530,30 @@ export function createCommandRegistry(): CommandRegistry {
     { name: '/personas', usage: '/personas', description: 'список персон текущего контекста', acceptsArgument: false, run: (c) => runPersonas(c) },
     { name: '/talk', usage: '/talk <n|id>', description: 'открыть новый чат с персоной', acceptsArgument: true, run: (c, a) => runTalk(c, a) },
     { name: '/history', usage: '/history [N]', description: 'показать последние сообщения открытого чата', acceptsArgument: true, run: (c, a) => runHistory(c, a) },
-    { name: '/stop', usage: '/stop', description: 'прервать идущий ход', acceptsArgument: false, run: (c) => runStop(c) },
+    // /stop живёт в реестре всегда, но доступен только при занятом ходе: в покое его
+    // нет ни в подсказке, ни в /help, а прямой ввод отвечает строкой без hub.
+    { name: '/stop', usage: '/stop', description: 'прервать идущий ход', acceptsArgument: false, available: stopAvailable, run: (c) => runStop(c) },
     // /quit (в любой записи, в том числе с аргументом) и /help выполняет REPL: здесь
     // запись живёт только для справки и подсказки, handler'а нет.
     { name: '/quit', usage: '/quit', description: 'выйти; серверный ход не останавливается', acceptsArgument: false, run: async () => {} },
     { name: '/help', usage: '/help', description: 'показать справку по командам', acceptsArgument: false, run: async () => {} },
   ];
+}
+
+/**
+ * Открыть picker над записями реестра (CLI-UI-3b): тот же TextPicker, что подключат
+ * следующие интерактивные вопросы, — отдельного состояния под «/-список» нет. Пункты
+ * уже отфильтрованы вызывающим; строки — formatCommandLines всем списоком (колонка
+ * usage одинакова для всех строк окна), выбор — «>» из picker.
+ */
+export function openCommandPicker(
+  specs: readonly CommandSpec[],
+  columns?: number,
+): TextPicker<CommandSpec> {
+  const lines = formatCommandLines(specs, columns);
+  return new TextPicker<CommandSpec>(specs, {
+    render: (spec) => lines[specs.indexOf(spec)] ?? spec.usage,
+  });
 }
 
 /**

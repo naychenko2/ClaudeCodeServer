@@ -36,6 +36,13 @@ public class LlmProviderConfig
     // консоли и авторизуется ЭТИМ cookie, а НЕ ApiKey. Секрет — только в appsettings.Local.json;
     // в отслеживаемом appsettings.json пусто. Источник Balance="alibaba".
     public string ConsoleCookie { get; set; } = "";
+    // Полномочие чтения квоты у ЛОКАЛЬНОГО прокси (gpt-proxy): отдельный секрет, который
+    // бэкенд несёт заголовком X-Quota-Token. Им НЕ является ApiKey: «dummy»-ключ gpt известен
+    // песочнице и чатам — он уходит в env процесса CLI (LlmProviderRegistry.BuildCliEnv),
+    // и квоту не защищает. Секрет — только в appsettings.Local.json (0600) и в конфиге
+    // прокси; в env хода, в песочницу и браузер не отдаётся. Пустой — запроса квоты нет вовсе
+    // (fail closed). Источник Balance="chatgpt".
+    public string BalanceSecret { get; set; } = "";
     // Префикс id моделей провайдера — по нему резолвится провайдер для моделей
     // не из конфига (напр. пришедших из GET /models); пусто — используется Key
     public string ModelPrefix { get; set; } = "";

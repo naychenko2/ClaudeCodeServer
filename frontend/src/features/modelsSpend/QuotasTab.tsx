@@ -65,6 +65,7 @@ const CABINET_URL: Record<string, string> = {
   glm: 'https://z.ai/manage-apikey/rate-limits',
   deepseek: 'https://platform.deepseek.com/usage',
   openrouter: 'https://openrouter.ai/activity',
+  gpt: 'https://chatgpt.com/codex/settings/usage',
 };
 
 // Цвет точки провайдера — детерминированный из палитры групп (как на экране «Использование»)

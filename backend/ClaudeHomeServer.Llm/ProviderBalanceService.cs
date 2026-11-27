@@ -85,7 +85,14 @@ public interface IProviderBalanceService
 // (неделя) в %; "kimi" — GET {ApiBaseUrl}/usages (квота подписки
 // Kimi for Coding: 5-часовое окно + недельное, оба в Windows); "minimax" — GET {BalanceUrl}
 // с фолбэком на https://www.minimax.io/v1/token_plan/remains (квота Token Plan: интервальное
-// окно + недельное, оба в Windows). Провайдер без источника — баланс недоступен (UI скрывает блок). Кэш 5 мин;
+// окно + недельное, оба в Windows); "chatgpt" — GET {BalanceUrl} локального gpt-proxy
+// (/v1/subscription-usage → chatgpt.com/backend-api/wham/usage) с полномочием BalanceSecret
+// в заголовке X-Quota-Token, а НЕ с ApiKey: окна primary/secondary в % (длительности
+// фактические — у Pro primary недельный, secondary=null), plan_type в PlanLabel; кредиты
+// не разбираем, без BalanceSecret запроса нет вовсе (fail closed); "opencode-go" —
+// GET {BalanceUrl} (/inference/go/v1/usage) с Bearer ApiKey: три окна rolling/weekly/monthly
+// в % израсходованного, resetsAt приходит ISO-строкой.
+// Провайдер без источника — баланс недоступен (UI скрывает блок). Кэш 5 мин;
 // каждое успешное обновление пишет снапшот в data/provider-usage-{key}.json (история для графика,
 // по основному — самому короткому — окну).
 public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderRegistry providers,
@@ -148,6 +155,8 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
                 "alibaba" => await FetchAlibabaAsync(p, ct),
                 "kimi" => await FetchKimiAsync(p, ct),
                 "minimax" => await FetchMiniMaxAsync(p, ct),
+                "chatgpt" => await FetchChatGptAsync(p, ct),
+                "opencode-go" => await FetchOpenCodeAsync(p, ct),
                 "freellm" => await FetchFreeLlmAsync(p, ct),
                 _ => null,
             };
@@ -806,6 +815,200 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
         // отдал одно недельное) в один ряд легли бы проценты разных окон
         return new ProviderBalance(true, "%", primary.Value, ResetsAt: primary.ResetsAt, Windows: windows,
             TrackHistory: !double.IsNaN(fiveHourPct));
+    }
+
+    // Формат ChatGPT/Codex (подписка ChatGPT через локальный gpt-proxy):
+    // GET {BalanceUrl} (gpt-proxy /v1/subscription-usage → chatgpt.com/backend-api/wham/usage) →
+    // { plan_type, rate_limit: { primary_window: { used_percent, limit_window_seconds,
+    //     reset_after_seconds, reset_at }, secondary_window: { ... } } }
+    // Прокси отдаёт ровно эти поля: credits, account id, email и сырой upstream наружу не
+    // проходят (src/routes/subscription-usage/route.ts). used_percent — израсходовано,
+    // показываем остаток (100 − used_percent). reset_at — unix-секунды. Длительность окон в
+    // контракт не зашита и зависит от тарифа: у Plus primary пятичасовой, у Pro — недельный
+    // (secondary_window=null). Подписи — по фактической длительности окна, история — только
+    // по пятичасовому primary (см. ParseChatGptUsage). credits сознательно не разбираем.
+    // Заголовок, которым бэкенд подтверждает своё полномочие читать квоту. Отдельный от
+    // Authorization: ключ ходов (ApiKey) квоту не открывает — он известен песочнице и чатам
+    internal const string ChatGptQuotaHeader = "X-Quota-Token";
+
+    // Запрос чтения квоты (internal — под тестами). null — полномочия нет: без BalanceSecret
+    // запроса не бывает вовсе, а не «ушёл с пустым заголовком» (fail closed)
+    internal static HttpRequestMessage? BuildChatGptQuotaRequest(LlmProviderConfig p)
+    {
+        if (string.IsNullOrWhiteSpace(p.BalanceUrl) || string.IsNullOrWhiteSpace(p.BalanceSecret))
+            return null;
+        var req = new HttpRequestMessage(HttpMethod.Get, p.BalanceUrl);
+        req.Headers.TryAddWithoutValidation(ChatGptQuotaHeader, p.BalanceSecret);
+        return req;
+    }
+
+    private async Task<ProviderBalance?> FetchChatGptAsync(LlmProviderConfig p, CancellationToken ct)
+    {
+        HttpRequestMessage? req = BuildChatGptQuotaRequest(p);
+        if (req is null) return null;
+        using (req)
+        {
+            try
+            {
+                var client = httpFactory.CreateClient("llm-provider");
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+                using var resp = await client.SendAsync(req, timeoutCts.Token);
+                resp.EnsureSuccessStatusCode();
+
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(timeoutCts.Token));
+                return ParseChatGptUsage(doc.RootElement);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[ProviderBalance] Не удалось получить баланс {p.Key}: {ex.Message}");
+                return null;
+            }
+        }
+    }
+
+    // Разбор ответа /v1/subscription-usage gpt-proxy (internal — под тестами).
+    // null — обоих окон нет либо ни одно не разобралось. Primary основное: из него TotalBalance
+    // и ResetsAt; без primary живём на secondary. Историю ведём ТОЛЬКО по пятичасовому primary:
+    // длительность primary зависит от тарифа (у Plus — 5 ч, у Pro — неделя), и при смене
+    // подписки точки разных окон легли бы в один ряд графика (та же причина, что у GLM/Kimi)
+    internal static ProviderBalance? ParseChatGptUsage(JsonElement root)
+    {
+        if (!root.TryGetProperty("rate_limit", out var rateLimit) || rateLimit.ValueKind != JsonValueKind.Object)
+            return null;
+        var primary = rateLimit.TryGetProperty("primary_window", out var pw) && pw.ValueKind == JsonValueKind.Object
+            ? ParseChatGptWindow(pw) : null;
+        var secondary = rateLimit.TryGetProperty("secondary_window", out var sw) && sw.ValueKind == JsonValueKind.Object
+            ? ParseChatGptWindow(sw) : null;
+
+        var main = (primary ?? secondary)?.Window;
+        if (main is null) return null;
+
+        var windows = new List<ProviderQuotaWindow> { main };
+        // Вторым окном отдаём то, что не стало основным (обычно — неделю)
+        var extra = primary is not null ? secondary?.Window : null;
+        if (extra is not null) windows.Add(extra);
+
+        // Уровень подписки из plan_type как есть, лишь humanize регистра и подчёркиваний
+        // («plus» → «Plus», «pro_tier» → «Pro tier»); названия не выдумываем
+        string? plan = null;
+        if (root.TryGetProperty("plan_type", out var pt) && pt.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(pt.GetString()))
+        {
+            var name = pt.GetString()!.Replace('_', ' ').Trim();
+            plan = char.ToUpperInvariant(name[0]) + name[1..];
+        }
+
+        return new ProviderBalance(true, "%", main.Value, ResetsAt: main.ResetsAt, Windows: windows,
+            TrackHistory: IsChatGptHourlyPrimary(primary), PlanLabel: plan);
+    }
+
+    // Точка в историю — только от пятичасового primary (допуск ±1 мин — как у WindowLabel
+    // с её минутной точностью). Недельный primary (Pro) и фолбэк на secondary показываем,
+    // но в ряд графика не пишем — шкала окна другая
+    private static bool IsChatGptHourlyPrimary((ProviderQuotaWindow Window, double? Minutes)? primary) =>
+        primary is { Minutes: { } m } && Math.Abs(m - 5 * 60) <= 1;
+
+    // Одно окно wham/usage: остаток = clamp(100 − used_percent), подпись из limit_window_seconds,
+    // сброс из reset_at; длительность в минутах возвращаем рядом — по ней решаем про историю.
+    // null — used_percent не разобрать: окна без значения не бывает
+    private static (ProviderQuotaWindow Window, double? Minutes)? ParseChatGptWindow(JsonElement window)
+    {
+        var used = ReadNumber(window, "used_percent");
+        if (double.IsNaN(used)) return null;
+        var remaining = Math.Clamp(100 - used, 0, 100)
+            .ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        var seconds = ReadNumber(window, "limit_window_seconds");
+        var minutes = double.IsNaN(seconds) || seconds <= 0 ? (double?)null : seconds / 60;
+        return (new ProviderQuotaWindow(WindowLabel(minutes), remaining,
+            ReadUnixTime(window, "reset_at"), "percent"), minutes);
+    }
+
+    // Формат OpenCode Go (подписка Go Plus): GET {BalanceUrl} →
+    // { usage: { rolling: {status, percent, resetsAt}, weekly: {...}, monthly: {...} } }
+    // percent — израсходовано (0..100), показываем остаток. resetsAt — ISO 8601 строкой
+    // (не unix), поэтому читается ReadIsoTime. Три окна: 5 часов, неделя, месяц — как
+    // описано в конфиге провайдера (лимиты $40/5ч, $100/нед, $200/мес).
+    private async Task<ProviderBalance?> FetchOpenCodeAsync(LlmProviderConfig p, CancellationToken ct)
+    {
+        // URL задаётся явно: у Go базы путей моделей (/inference/go/openai/v1) и usage
+        // (/inference/go/v1/usage) разные, поэтому из ApiBaseUrl путь квоты не выводится —
+        // без BalanceUrl запроса нет (fail closed), а не запрос на чужой путь
+        if (string.IsNullOrWhiteSpace(p.BalanceUrl)) return null;
+        try
+        {
+            var client = httpFactory.CreateClient("llm-provider");
+            using var req = new HttpRequestMessage(HttpMethod.Get, p.BalanceUrl);
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", p.ApiKey);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+            using var resp = await client.SendAsync(req, timeoutCts.Token);
+            resp.EnsureSuccessStatusCode();
+
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(timeoutCts.Token));
+            return ParseOpenCodeUsage(doc.RootElement);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ProviderBalance] Не удалось получить баланс {p.Key}: {ex.Message}");
+            return null;
+        }
+    }
+
+    // Разбор ответа /inference/go/v1/usage OpenCode (internal — под тестами).
+    // null — блока usage нет либо ни одно окно не разобралось. Порядок окон фиксирован
+    // контрактом (rolling → weekly → monthly): основное — первое живое (самое короткое),
+    // история — только по пятичасовому
+    internal static ProviderBalance? ParseOpenCodeUsage(JsonElement root)
+    {
+        if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+            return null;
+
+        // (имя окна в ответе, подпись) — порядок задаёт и порядок выдачи, и выбор основного окна
+        (string Key, string Label)[] map =
+        [
+            ("rolling", "5 часов"),
+            ("weekly", "Неделя"),
+            ("monthly", "Месяц"),
+        ];
+
+        var windows = new List<ProviderQuotaWindow>();
+        string? primaryKey = null;
+        foreach (var (key, label) in map)
+        {
+            if (!usage.TryGetProperty(key, out var w) || w.ValueKind != JsonValueKind.Object) continue;
+            // status != "ok" — окно недействительно: значение не выдумываем, окно пропускаем
+            if (w.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String
+                && !string.Equals(st.GetString(), "ok", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var pct = ReadNumber(w, "percent");
+            if (double.IsNaN(pct)) continue;
+            // percent — израсходовано; показываем остаток, как у GLM/ChatGPT
+            var remaining = Math.Clamp(100 - pct, 0, 100)
+                .ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+            windows.Add(new ProviderQuotaWindow(label, remaining, ReadIsoTime(w, "resetsAt"), "percent"));
+            primaryKey ??= key;
+        }
+
+        if (windows.Count == 0) return null;
+        var primary = windows[0];
+        // История — только по пятичасовому окну: если rolling недоступен, основным становится
+        // недельное или месячное, и точки другой шкалы смешали бы ряд графика (как у ChatGPT)
+        return new ProviderBalance(true, "%", primary.Value, ResetsAt: primary.ResetsAt,
+            Windows: windows, TrackHistory: primaryKey == "rolling");
+    }
+
+    // ISO-8601 время из строкового поля (OpenCode присылает resetsAt строкой, а не unix-числом).
+    // Отсутствует/не разобрать — null: гасим только срок сброса, а не всё окно
+    private static DateTime? ReadIsoTime(JsonElement obj, string name)
+    {
+        if (!obj.TryGetProperty(name, out var el) || el.ValueKind != JsonValueKind.String) return null;
+        return DateTimeOffset.TryParse(el.GetString(), System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AssumeUniversal
+            | System.Globalization.DateTimeStyles.AdjustToUniversal, out var parsed)
+            ? parsed.UtcDateTime : null;
     }
 
     // Формат FreeLLM (локальный роутер бесплатных моделей, нет квот/денег): состояние пула и

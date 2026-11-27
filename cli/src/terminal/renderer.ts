@@ -34,8 +34,12 @@ export type RendererStyle = 'plain' | 'muted' | 'error' | 'success' | 'command' 
  * ставит его в ПУСТОЙ буфер и возвращает true; набранный черновик пользователя не
  * затирается — false. Операция над зоной, а не над выводом: её выполняет только владелец
  * буфера (ReplTerminal), поэтому она опциональна — на не-TTY зоны нет.
+ *
+ * openPermission — подключить диалог разрешения к строке ввода (CLI-UI-3d): тот же
+ * характер, что prefill: операция над зоной (её выполняет только владелец буфера),
+ * черновик не трогается. Контроллер зовёт её при приходе permission_request.
  */
-export type InputZone = { hide(): void; show(): void; prefill?(text: string): boolean };
+export type InputZone = { hide(): void; show(): void; prefill?(text: string): boolean; openPermission?(): void };
 
 /**
  * Фирменный оранжевый: C.accent из lib/design.ts (#D97757 — --c-accent светлой темы theme.css).

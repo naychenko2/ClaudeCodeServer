@@ -20,6 +20,7 @@ import {
 } from './commands.ts';
 import type { PendingMessage } from '../protocol/serverMessages.ts';
 import type { LiveSession } from '../session/controller.ts';
+import type { PermissionChoice } from './permissions.ts';
 import { TerminalRenderer, type InputZone } from './renderer.ts';
 import { TextPicker } from './text-picker.ts';
 
@@ -34,6 +35,13 @@ export type PromptResult = { value: string; cancelled: boolean; reason?: 'eof' |
 const SILENT = new Writable({ write(_chunk: unknown, _encoding: unknown, callback: () => void) { callback(); } });
 
 type Output = NodeJS.WritableStream;
+
+/**
+ * Результат «Enter по выбору»: строку израсходовал сам выбор (ответ уже ушёл через
+ * submitSelectedPermission). Это не строка и не ход: runLine обязан не видеть в
+ * ней ни текста, ни команды.
+ */
+export const NO_LINE = '\x1e';
 
 export class Prompter {
   private renderer: TerminalRenderer;
@@ -195,6 +203,14 @@ class CompletionEditor {
    * Enter/Esc — постоянной панели очереди нет. Любой новый набор текста её снимает.
    */
   private queue: TextPicker<PendingMessage> | null = null;
+  /**
+   * Picker выбора разрешения (CLI-UI-3d): НЕ копия состояния — это тот же TextPicker,
+   * который держит очередь разрешений. Здесь он только подключён к клавишам строки:
+   * второй машины выбора и второго readline нет. Снимается Enter'ом (ответ ушёл),
+   * Esc'ом (видимый отказ от выбора — быстрые пути остаются) или самой очередью
+   * (ответ/снятие запроса) — закрытый picker не рисуется и не принимает клавиш.
+   */
+  private permission: TextPicker<PermissionChoice> | null = null;
   /** true с Esc и до следующей правки буфера: «подсказка закрыта» — отдельное состояние. */
   private dismissed = false;
   private lastPrefix: string | null = null;
@@ -203,13 +219,21 @@ class CompletionEditor {
   private readonly renderer: TerminalRenderer;
   /** Контекст для правила доступности; без него фильтр не знает, что недоступно. */
   private readonly context: CommandContext | undefined;
+  /** Живой ход: по нему редактор знает о запросе разрешения и подтверждает выбор. */
+  private readonly session: LiveSession | undefined;
 
   // Параметр-свойство класса здесь нельзя: тесты исполняются strip-only mode Node,
   // который его не поддерживает.
-  constructor(registry: CommandRegistry, renderer: TerminalRenderer, context?: CommandContext) {
+  constructor(
+    registry: CommandRegistry,
+    renderer: TerminalRenderer,
+    context?: CommandContext,
+    session?: LiveSession,
+  ) {
     this.registry = registry;
     this.renderer = renderer;
     this.context = context;
+    this.session = session;
   }
 
   static showsCompletion(text: string): boolean {
@@ -221,14 +245,38 @@ class CompletionEditor {
     return !this.dismissed && CompletionEditor.showsCompletion(this.buffer);
   }
 
-  /** Открыт любой picker: список команд или очередь — ←/→ листают тот, что открыт. */
+  /** Открыт любой picker: список команд, очередь или разрешение — ←/→ листают тот, что открыт. */
   get open(): boolean {
-    return (this.picker !== null && this.picker.count > 0) || (this.queue !== null && this.queue.isOpen);
+    return (this.picker !== null && this.picker.count > 0)
+      || (this.queue !== null && this.queue.isOpen)
+      || this.isPermissionOpen;
   }
 
   /** Открыт picker очереди: Enter по нему — просмотр реплики, не выполнение строки. */
   get isQueueOpen(): boolean {
     return this.queue !== null && this.queue.isOpen;
+  }
+
+  /** Открыт picker разрешения: Enter по нему — ответ, а не строка и не черновик. */
+  get isPermissionOpen(): boolean {
+    return this.permission !== null && this.permission.isOpen;
+  }
+
+  /**
+   * Есть живой запрос разрешения: даже когда выбор закрыт Esc'ом, ↑/↓ возвращают
+   * его и быстрые пути (1/3, y/n, пустой Enter) остаются ответом, а не ходом.
+   */
+  get hasPending(): boolean {
+    return this.session !== undefined && this.session.hasPendingPermission();
+  }
+
+  /**
+   * Открыть выбор разрешения в этом редакторе (пришёл запрос): набранный черновик
+   * не затирается — picker встаёт над строкой. Выбор держит очередь; редактор только
+   * направляет к ней клавиши (тот же порядок подключения, что openQueue/prefill).
+   */
+  openPermission(): void {
+    this.permission = this.session?.permissionSelection?.() ?? null;
   }
 
   /**
@@ -313,6 +361,10 @@ class CompletionEditor {
    * вместо фильтра: их вместе быть не может (набор текста снимает очередь).
    */
   draw(): void {
+    if (this.isPermissionOpen) {
+      this.renderer.suggestions(this.permission!.visibleLines(), -1);
+      return;
+    }
     if (this.isQueueOpen) {
       this.renderer.suggestions(this.queue!.visibleLines(), -1);
       return;
@@ -338,29 +390,49 @@ class CompletionEditor {
 
   /** Строки подсказки для зоны raw-ввода: выбор помечен «>» самим picker'ом. */
   renderLines(): string[] {
+    if (this.isPermissionOpen) return this.permission!.visibleLines();
     if (this.isQueueOpen) return this.queue!.visibleLines();
     if (!this.filterActive()) return [];
     if (this.picker === null) return [emptyFilterLine(this.buffer)];
     return this.picker.visibleLines();
   }
 
-  /** Esc скрывает любой открытый список (подсказку и очередь), ничего не стирая и не выполняя. */
+  /**
+   * Esc скрывает любой открытый список (подсказку, очередь, выбор разрешения),
+   * ничего не стирая и не выполняя. Для разрешения это видимый отказ от выбора:
+   * запрос остаётся, ↑/↓ возвращают закрытый выбор, быстрые пути не отменены.
+   */
   dismiss(): void {
     if (this.picker !== null) this.picker.close();
     this.picker = null;
     if (this.queue !== null) this.queue.close();
     this.queue = null;
+    if (this.permission !== null) {
+      this.permission.close();
+      this.permission = null;
+    }
     this.dismissed = true;
   }
 
-  /** ↑/↓ — выбор в открытом picker'е (окно следует за выбором). */
+  /**
+   * ↑/↓ — выбор в открытом picker'е (окно следует за выбором). Если разрешение
+   * живо, но его выбор был закрыт (Esc), явная стрелка возвращает открытый выбор:
+   * быстрые пути — не единственный способ ответить.
+   */
   move(delta: number): void {
+    if (this.isPermissionOpen) { this.permission!.move(delta); return; }
+    if (this.hasPending && this.session?.restorePermissionSelection?.() === true) {
+      this.permission = this.session.permissionSelection?.() ?? null;
+      this.permission?.move(delta);
+      return;
+    }
     if (this.isQueueOpen) { this.queue!.move(delta); return; }
     this.picker?.move(delta);
   }
 
   /** ←/→ — страницы списка (тот же жест, что дадут следующие списки). */
   page(delta: number): void {
+    if (this.isPermissionOpen) { this.permission!.page(delta); return; }
     if (this.isQueueOpen) { this.queue!.page(delta); return; }
     this.picker?.page(delta);
   }
@@ -368,9 +440,22 @@ class CompletionEditor {
   /**
    * Готовая строка для выполнения: если список открыт — выбранная запись реестра
    * (Enter выполняет её, а не набранный префикс; закрытый picker не даёт пункта),
-   * иначе — как набрано.
+   * иначе — как набрано. Открытый выбор разрешения имеет приоритет: Enter подтверждает
+   * ровно выбранный пункт (ответ уходит здесь же), строка не выполняется, а набранный
+   * черновик остаётся в буфере — для него возвращают NO_LINE.
    */
   submitLine(): string {
+    if (this.isPermissionOpen && this.buffer === '') {
+      // Пустой Enter при открытом выборе: подтверждается выбранный пункт. Выбор
+      // читается, но не закрывается отсюда — закрывает и отвечает очередь
+      // (submitSelectedPermission): один владелец действия, второй Enter после
+      // закрытого выбора второго ответа не даст.
+      const choice = this.permission!.selected;
+      if (choice !== null) {
+        void this.session?.submitSelectedPermission();
+        return NO_LINE;
+      }
+    }
     const spec = this.picker?.submit() ?? null;
     if (spec !== null) {
       return spec.acceptsArgument ? `${spec.name} ` : spec.name;
@@ -419,9 +504,10 @@ export class ReplTerminal {
     input: NodeJS.ReadStream = process.stdin,
     out: NodeJS.WritableStream = process.stdout,
     context?: CommandContext,
+    session?: LiveSession,
   ) {
     this.renderer = renderer;
-    this.editor = new CompletionEditor(registry, renderer, context);
+    this.editor = new CompletionEditor(registry, renderer, context, session);
     this.input = input;
     this.out = out;
     const stream = input as RawCapable;
@@ -433,7 +519,14 @@ export class ReplTerminal {
     // Таймаут разбора одиночного Esc: без него список скрывался бы через полсекунды.
     readline.emitKeypressEvents(input, { escapeCodeTimeout: ESCAPE_TIMEOUT_MS } as unknown as readline.Interface);
     input.on('keypress', this.onKey);
-    this.zone = { hide: () => { this.erase(); }, show: () => { this.restore(); }, prefill: (text: string) => this.prefill(text) };
+    this.zone = {
+      hide: () => { this.erase(); },
+      show: () => { this.restore(); },
+      prefill: (text: string) => this.prefill(text),
+      // Выбор разрешения (CLI-UI-3d): тот же шов inputZone, что prefill — контроллер
+      // подключает диалог к строке, не печатая его в ленту вторично.
+      openPermission: () => { this.openPermission(); },
+    };
     renderer.inputZone = this.zone;
   }
 
@@ -462,6 +555,17 @@ export class ReplTerminal {
     this.editor.openQueue(source, isBusy);
     this.draw();
   }
+
+  /**
+   * Открыть выбор разрешения в редакторе этой зоны (CLI-UI-3d): тот же шов, что
+   * openQueue/prefill — владелец строки подключает свой шов, контроллер пользуется
+   * им при приходе запроса. Черновик при этом не трогается.
+   */
+  openPermission(): void {
+    this.editor.openPermission();
+    this.draw();
+  }
+
 
   /**
    * Предзаполнить строку ввода текстом, который вернул сервер (composer_restore): он
@@ -567,6 +671,16 @@ export class ReplTerminal {
    * дописанная выбранная команда, а не набранный префикс.
    */
   private submit(): void {
+    if (this.editor.isPermissionOpen && this.buffer === '') {
+      // Пустой Enter по выбору разрешения: ответ отправляет сам выбор (submitLine),
+      // команда не выполняется, черновика нет — эха нет: ответ не строка пользователя.
+      // При набранном тексте Enter остаётся обычным: строка уходит в быстрый путь
+      // разрешения (1/3/y/n) или в обычный разбор.
+      this.erase();
+      this.editor.submitLine();
+      this.draw();
+      return;
+    }
     if (this.editor.isQueueOpen) {
       // Enter по picker'у очереди: команда не выполняется и не эхоится — полный текст
       // выбранной реплики печатается отдельным блоком (read-only просмотр). Picker
@@ -713,7 +827,7 @@ function splitCommand(text: string): { name: string; args: string[] } {
 export async function startRepl(renderer: TerminalRenderer, options: ReplOptions): Promise<number> {
   const { registry, session, context } = options;
   const interruptExitTimeoutMs = options.interruptExitTimeoutMs ?? DEFAULT_INTERRUPT_EXIT_TIMEOUT_MS;
-  const editor = new CompletionEditor(registry, renderer, context);
+  const editor = new CompletionEditor(registry, renderer, context, session);
   // Явно переданный источник — всегда путь строк и ключей: он и есть форма теста и pipe.
   // Явный `tty` — та же форма TTY на переданных потоках: на ней проверяется raw-цикл.
   const isTty = options.tty ?? (options.input === undefined && Boolean((process.stdin as NodeJS.ReadStream).isTTY));
@@ -775,6 +889,9 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
   };
 
   const runLine = async (raw: string): Promise<number | null> => {
+    // Enter по выбору разрешения: ответ уже отправлен самим выбором (submitLine).
+    // Это не строка: ни команда, ни ход, ни пустой Enter — второй ответы не будет.
+    if (raw === NO_LINE) return null;
     // Выход проверяется до занятости: пришедший во время команды «/quit» не теряется —
     // он выполнится сразу после текущей строки (флаг проверяют оба цикла ввода).
     const intent = lineIntent(raw, inFlight);
@@ -790,8 +907,9 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     editor.reset();
     const text = raw.trim();
     if (text === '') {
-      // Пустой Enter при висящем разрешении — отказ: ровно это обещает подсказка диалога.
-      // Без ожидающего запроса пустая строка остаётся no-op.
+      // Пустой Enter при висящем разрешении подтверждает выбранный пункт — при
+      // начальном состоянии это «отклонить» (тот же смысл, что Enter по стрелочному
+      // выбору). Без ожидающего запроса пустая строка остаётся no-op.
       if (session !== undefined && session.hasPendingPermission()) await session.answerPermission('');
       return null;
     }
@@ -887,6 +1005,7 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
       (options.input ?? process.stdin) as NodeJS.ReadStream,
       options.output ?? process.stdout,
       context,
+      session,
     );
     // Строка контекста живёт по ширине output: на resize она пересобирается по новой
     // ширине. Отказ пересборки (поток мог закрыться раньше) не роняет REPL: строка —
@@ -950,7 +1069,14 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
   const lineInput = new LineInput(options.input ?? process.stdin);
   // Предзаполнение строки (composer_restore) идёт через тот же редактор: он владеет буфером
   // и здесь. hide/show — no-op: живой зоны на экране в этой форме нет.
-  renderer.inputZone = { hide: () => {}, show: () => {}, prefill: (text: string) => editor.prefill(text) };
+  // Выбор разрешения (CLI-UI-3d) — тот же шов inputZone, что prefill: контроллер зовёт
+  // его при приходе permission_request, клавиши строки доходят до общего picker'а.
+  renderer.inputZone = {
+    hide: () => {},
+    show: () => {},
+    prefill: (text: string) => editor.prefill(text),
+    openPermission: () => { editor.openPermission(); },
+  };
   // Тот же шов выбора, что в raw-форме: /queue открывает picker очереди в этом редакторе.
   if (context !== undefined) {
     context.openQueue = (source, isBusy) => { editor.openQueue(source, isBusy); };

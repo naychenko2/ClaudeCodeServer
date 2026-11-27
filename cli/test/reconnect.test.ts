@@ -282,7 +282,7 @@ test('S4 c3: replay после reconnect восстанавливает диал
   // Ожидающий интерактив сервер повторяет после JoinSession — диалог возвращается.
   h.hub.emit(permission('rq-2'));
   assert.equal(h.controller.hasPendingPermission(), true);
-  assert.ok(h.out().includes('? Разрешение: Bash'));
+  assert.ok(h.out().includes('? Разрешение 1 из 1'));
 
   // Решение принято в другом клиенте: запрос снимается без ответа из CLI.
   h.hub.emit({

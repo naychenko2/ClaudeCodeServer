@@ -15,6 +15,7 @@ import { parseLiveMessage, type LiveMessage, type PendingMessage } from '../src/
 import type { StoredMessage } from '../src/protocol/storedMessages.ts';
 import { ChatSessionController, type LiveSessionEvents, TurnRegistry } from '../src/session/controller.ts';
 import { type CommandContext, ContextStore, createCommandRegistry, reportCommandError } from '../src/terminal/commands.ts';
+import { DEFAULT_CHOICE_INDEX } from '../src/terminal/permissions.ts';
 import { TerminalRenderer } from '../src/terminal/renderer.ts';
 import { startRepl } from '../src/terminal/repl.ts';
 import { FakeHub } from './helpers/fake-hub.ts';
@@ -159,7 +160,7 @@ test('S3b: open — JoinSession ДО history, затем буфер примен
   h.controller.flushBuffered();
   assert.ok(!h.out().includes('Вы: вопрос'), 'запись из истории напечатана второй раз');
   assert.ok(!h.out().includes('ответ'), 'text_delta, уже вошедший в историю, напечатан повторно');
-  assert.ok(h.out().includes('? Разрешение: Bash'), 'ожидающий permission потерян при дедупликации');
+  assert.ok(h.out().includes('? Разрешение 1 из 1'), 'ожидающий permission потерян при дедупликации');
   assert.equal(h.controller.hasPendingPermission(), true);
 });
 
@@ -454,7 +455,7 @@ test('S3b: разрешение — FIFO, replay одного requestId не д�
   h.hub.emit(request('req-1')); // replay после JoinSession
   h.hub.emit(request('req-2', 'Write'));
   assert.equal(h.hub.count('perm:'), 0, 'разрешение отвечено автоматически');
-  assert.ok(h.out().includes('? Разрешение: Bash'));
+  assert.ok(h.out().includes('? Разрешение 1 из 1'));
 
   assert.equal(await h.controller.answerPermission('y'), true);
   assert.deepEqual(h.hub.calls.filter((call) => call.startsWith('perm:')), ['perm:req-1:allow']);
@@ -468,6 +469,37 @@ test('S3b: разрешение — FIFO, replay одного requestId не д�
   assert.equal(await h.controller.answerPermission(''), true);
   assert.deepEqual(h.hub.calls.filter((call) => call.startsWith('perm:')), ['perm:req-1:allow', 'perm:req-2:deny']);
   assert.equal(h.controller.hasPendingPermission(), false);
+});
+
+test('CLI-UI-3d: смена запроса сбрасывает выбор на «отклонить»', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  const request = (requestId: string, toolName = 'Bash'): LiveMessage => ({
+    type: 'permission_request', sessionId: 's1', requestId, toolName, toolInput: { command: 'echo' },
+  });
+  h.hub.emit(request('q-1'));
+  const picker = h.controller.permissionSelection();
+  assert.ok(picker !== null, 'для первого запроса нет живого выбора');
+  assert.equal(picker.selectedIndex, DEFAULT_CHOICE_INDEX, 'начальный выбор не на «отклонить»');
+
+  // Человек выбрал allow — и ответил быстрым путём.
+  picker.move(-1);
+  assert.equal(await h.controller.answerPermission('y'), true);
+  assert.deepEqual(h.hub.calls.filter((call) => call.startsWith('perm:')), ['perm:q-1:allow']);
+
+  // Новый запрос — новый выбор: он не наследует выбор прежнего, он снова на reject.
+  h.hub.emit(request('q-2', 'Write'));
+  const next = h.controller.permissionSelection();
+  assert.ok(next !== null, 'для второго запроса нет выбора');
+  assert.notEqual(next, picker, 'выбор не пересоздан для нового запроса');
+  assert.equal(next.selectedIndex, DEFAULT_CHOICE_INDEX, 'смена запроса не сбросила выбор на «отклонить»');
+  assert.ok(h.out().includes('? Разрешение 1 из 1'), 'второй диалог без своего заголовка');
+
+  // И пустой Enter по новому выбору — deny: безопасный default не зависит от прежнего выбора.
+  assert.equal(await h.controller.answerPermission(''), true);
+  assert.deepEqual(h.hub.calls.filter((call) => call.startsWith('perm:')), ['perm:q-1:allow', 'perm:q-2:deny']);
 });
 
 // Ожидающие разрешения не остаются висеть, когда клиент уходит (R-S3b, п.3): и при смене

@@ -56,8 +56,9 @@ import type { SendOutcome, SessionHubClient } from '../hub/client.ts';
 import type { LiveMessage, PendingMessage, UserMessageLiveMessage } from '../protocol/serverMessages.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
 import { type ContextFacts, type ContextKind } from '../terminal/context-line.ts';
-import { PermissionQueue, hubDenialCode } from '../terminal/permissions.ts';
+import { type PermissionChoice, PermissionQueue, hubDenialCode } from '../terminal/permissions.ts';
 import { TerminalRenderer } from '../terminal/renderer.ts';
+import { type TextPicker } from '../terminal/text-picker.ts';
 
 /** Локальное состояние хода: idle плюс серверные статусы. */
 export type TurnState = 'idle' | 'starting' | 'working' | 'waiting' | 'active' | 'finished' | 'error' | 'orphaned';
@@ -241,6 +242,21 @@ export type LiveSession = {
   turnSeq(): number;
   hasPendingPermission(): boolean;
   answerPermission(line: string): Promise<boolean>;
+  /**
+   * Enter по стрелочному выбору разрешения (CLI-UI-3d): подтверждает ровно выбранный
+   * пункт, ровно один раз. false — выбирать нечего (запроса нет или выбор уже закрыт).
+   */
+  submitSelectedPermission(): Promise<boolean>;
+  /**
+   * Живой picker выбора разрешения (CLI-UI-3d): зона ввода направляет в него ↑/↓ и
+   * Enter вместо списка команд — второго readline и второй машины выбора нет.
+   * null — выбирать нечего: ожидающих нет или выбор закрыт.
+   */
+  permissionSelection?(): TextPicker<PermissionChoice> | null;
+  /**
+   * Вернуть закрытый выбор (явный ↑/↓ после Esc): true — выбор снова открыт.
+   */
+  restorePermissionSelection?(): boolean;
   denyPendingOnEof(): Promise<void>;
   close(): Promise<void>;
   /**
@@ -687,14 +703,43 @@ export class ChatSessionController implements LiveSession {
   }
 
   answerPermission(line: string): Promise<boolean> {
-    return this.permissions.handleLine(line).then((answered) => {
-      // Свой ответ: серверный interaction_resolved своего requestId не печатается
-      // (b76df024), поэтому состояние строки возвращает сам ответивший: очередь пуста —
-      // строка говорит текущий ход.
-      if (answered && this.permissions.size === 0) {
+    return this.afterAnswer(this.permissions.handleLine(line));
+  }
+
+  /**
+   * Enter по стрелочному выбору: подтверждает ровно выбранный пункт очереди
+   * (начальный выбор — «отклонить»). Состояние строки возвращает тот же шов, что
+   * обычный ответ.
+   */
+  submitSelectedPermission(): Promise<boolean> {
+    const picker = this.permissions.selectionPicker;
+    if (picker === null) return Promise.resolve(false);
+    const choice = picker.submit();
+    if (choice === null) return Promise.resolve(false);
+    return this.afterAnswer(this.permissions.answerSelected(choice));
+  }
+
+  /** Текущий picker выбора разрешения для зоны ввода (repl.ts). */
+  permissionSelection(): TextPicker<PermissionChoice> | null {
+    return this.permissions.selectionPicker;
+  }
+
+  /** Вернуть закрытый выбор разрешения: явный ↑/↓ после Esc открывает его заново. */
+  restorePermissionSelection(): boolean {
+    return this.permissions.restoreSelection();
+  }
+
+  /**
+   * Общий хвост любого ответа: свой ответ серверный interaction_resolved своего
+   * requestId не печатает (b76df024), поэтому состояние строки возвращает сам
+   * ответивший: очередь пуста — строка говорит текущий ход.
+   */
+  private afterAnswer(answered: Promise<boolean>): Promise<boolean> {
+    return answered.then((done) => {
+      if (done && this.permissions.size === 0) {
         this.pushContext({ kind: contextKindForState(this.state), stateText: contextStateText(this.state) });
       }
-      return answered;
+      return done;
     });
   }
 

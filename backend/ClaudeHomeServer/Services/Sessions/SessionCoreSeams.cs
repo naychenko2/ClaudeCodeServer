@@ -39,9 +39,11 @@ public interface ITurnStarter
         string? senderConnectionId, string? staffNote, DeliveryCause cause,
         int agentDepth, string? senderUserId);
 
+    // senderChatName (хвост S-SRV-5): подпись чата-отправителя — тот же контракт, что у
+    // SendMessageAsync-пути и карточек доклада; new-параметр в конце списка.
     Task<bool> SendOrEnqueueAsync(string sessionId, string text, string? senderPersonaId,
         string? senderOrigin, bool silent, bool suppressTasksExecute, string? staffNote,
-        PendingKind kind, string? senderUserId);
+        PendingKind kind, string? senderUserId, string? senderChatName);
 
     Task DrainNextPendingAsync(string sessionId);
 }

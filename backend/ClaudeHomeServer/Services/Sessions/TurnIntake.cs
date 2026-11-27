@@ -1053,10 +1053,14 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // прежнему ждут конца ВСЕГО цикла. Report — доклад исполнителя (TaskExecutionService.
     // ReportToDelegatorAsync): должен будить ждущий цикл, иначе координатор и исполнитель
     // зависают во взаимном ожидании. User отсюда не шлётся.
+    // senderChatName (хвост S-SRV-5): подпись чата-отправителя, тот же контракт, что у
+    // не-очередного пути доклада (карточка ReportUpAsync её несёт): стоявшее в очереди
+    // сообщение доезжает подписанным тем же именем, что и ждало в очереди. new-параметр —
+    // в конце списка (правило порядка полей, ревью S-SRV-5 п.3).
     public async Task<bool> SendOrEnqueueAsync(string sessionId, string text,
         string? senderPersonaId = null, string? senderOrigin = null,
         bool silent = false, bool suppressTasksExecute = false, string? staffNote = null,
-        PendingKind kind = PendingKind.Agent, string? senderUserId = null)
+        PendingKind kind = PendingKind.Agent, string? senderUserId = null, string? senderChatName = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
@@ -1064,14 +1068,19 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         if (entry.Info.Status is SessionStatus.Working or SessionStatus.Waiting)
         {
             await _pending.EnqueuePendingAsync(sessionId, entry, text, senderPersonaId, senderOrigin,
-                agentDepth: 0, silent, suppressTasksExecute, senderChatName: null, kind: kind,
+                agentDepth: 0, silent, suppressTasksExecute, senderChatName: senderChatName, kind: kind,
                 staffNote: staffNote, senderUserId: senderUserId);
             return true;
         }
 
-        await SendMessageAsync(sessionId, text, [], auto: true, senderPersonaId: senderPersonaId,
-            suppressTasksExecute: suppressTasksExecute, senderOrigin: senderOrigin, staffNote: staffNote,
-            cause: DeliveryCause.Direct, senderUserId: senderUserId);
+        // Прямый путь — тот же проброс, что очередь: без него один и тот же доклад был бы
+        // подписан при занятом родителе и безымян при свободном. SendMessageCoreAsync напрямую
+        // (не SendMessageAsync): у хаб-обёртки имени нет, она всегда несёт null.
+        await SendMessageCoreAsync(sessionId, text, [], mode: null, systemDirective: false, auto: true,
+            senderPersonaId: senderPersonaId, suppressTasksExecute: suppressTasksExecute,
+            senderOrigin: senderOrigin, senderChatName: senderChatName, senderConnectionId: null,
+            staffNote: staffNote, cause: DeliveryCause.Direct, agentDepth: 0,
+            senderUserId: senderUserId, queuedShown: false);
         return false;
     }
 

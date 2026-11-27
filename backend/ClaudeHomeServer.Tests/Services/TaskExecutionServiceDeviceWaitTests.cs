@@ -303,4 +303,83 @@ public class TaskExecutionServiceDeviceWaitTests : IDisposable
 
         _sessions.GetById(chat.Id)!.DeviceWaitQueue.Should().BeNullOrEmpty();
     }
+
+    // --- Имя чата-отправителя в парковке (хвост S-SRV-5, п.4) -------------------------------
+    // Проба мутации ревью: убрать SenderChatName из парковки — тесты оставались зелёными,
+    // имя терялось незаметно. Оба места парковки (прямой путь SendMessageAndWaitAsync и
+    // повторная парковка в SendDirectAsync при офлайне в момент доставки) закрыты тестами
+    // до конечного состояния: имя в истории доставленного сообщения.
+
+    // White-box: запись чата и ядро приёма (реестр приватный — тот же приём, что StubProcess).
+    private SessionEntry EntryOf(string sessionId)
+    {
+        var field = typeof(SessionManager).GetProperty("_sessions",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        return (SessionEntry)((System.Collections.IDictionary)field.GetValue(_sessions)!)[sessionId]!;
+    }
+
+    private TurnIntake IntakeOf() =>
+        (TurnIntake)typeof(SessionManager).GetField("_intake",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(_sessions)!;
+
+    [Fact]
+    public async Task ОчередьЧата_ПарковкаПриОфлайне_СохраняетИмяЧатаОтправителяДоИстории()
+    {
+        // Цепочка длинная: парковка → выпуск в очередь → доставка → запись истории. Имя
+        // нужно на каждом звене, иначе доклад после возвращения устройства приходит
+        // безымянным, хотя карточка очереди его несла.
+        var (owner, project) = LocalProject();
+        var (chat, delivered) = await LocalChatAsync(project);
+
+        var result = await _sessions.SendMessageAndWaitAsync(chat.Id, "отчёт из соседнего чата",
+            TimeSpan.Zero, agentDepth: 1, senderChatName: "Чат: починить билд");
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>();
+        _sessions.GetById(chat.Id)!.DeviceWaitQueue.Should().ContainSingle()
+            .Which.SenderChatName.Should().Be("Чат: починить билд", "парковка хранит имя");
+
+        var handler = new ChatDeviceWaitHandler(_sessions, _projectSeam, _gate, _notif,
+            NullLogger<ChatDeviceWaitHandler>.Instance);
+        _gate.GoOnline();
+        await handler.OnDeviceOnlineAsync(owner.Id, "dev-1");
+
+        (await delivered.Task.WaitAsync(TimeSpan.FromSeconds(10))).Should().Contain("отчёт из соседнего чата");
+        _sessions.GetById(chat.Id)!.DeviceWaitQueue.Should().BeNullOrEmpty();
+        EntryOf(chat.Id).Accumulator!.GetAll().OfType<StoredUserMessage>().Should().ContainSingle()
+            .Which.SenderChatName.Should().Be("Чат: починить билд",
+                "доставленное сообщение подписано тем же именем, что хранила парковка");
+    }
+
+    [Fact]
+    public async Task ОчередьЧата_ОфлайнВМоментДоставки_ИмяСохраняетсяВПовторнойПарковке()
+    {
+        // Другое место парковки: сообщение выпущено из парковки в очередь, но к моменту
+        // доставки устройство снова офлайн — доставка паркует его повторно (гейт в
+        // SendDirectAsync). Именно это место в пробе мутации ревью оставалось зелёным.
+        var (owner, project) = LocalProject();
+        var (chat, _) = await LocalChatAsync(project);
+        var entry = EntryOf(chat.Id);
+
+        await _sessions.SendMessageAndWaitAsync(chat.Id, "отчёт из соседнего чата",
+            TimeSpan.Zero, agentDepth: 1, senderChatName: "Чат: починить билд");
+
+        // Выпуск без самопроизвольного разбора (QueueFrozen гасит dispatchNow): доставка —
+        // за тестом, в момент когда устройство уже снова офлайн.
+        entry.QueueFrozen = true;
+        _gate.GoOnline();
+        (await _sessions.ReleaseDeviceWaitAsync(chat.Id)).Should().Be(1);
+        _sessions.GetPending(chat.Id).Should().ContainSingle()
+            .Which.SenderChatName.Should().Be("Чат: починить билд", "выпуск переносит имя в очередь");
+
+        _gate.GoOffline();
+        entry.QueueFrozen = false;
+        await IntakeOf().DrainNextPendingAsync(chat.Id);
+
+        _sessions.GetById(chat.Id)!.DeviceWaitQueue.Should().ContainSingle()
+            .Which.Text.Should().Be("отчёт из соседнего чата");
+        _sessions.GetById(chat.Id)!.DeviceWaitQueue!.Single().SenderChatName
+            .Should().Be("Чат: починить билд",
+                "повторная парковка хранит имя — доставка после возвращения устройства обязана быть подписана");
+    }
 }

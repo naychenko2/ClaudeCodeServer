@@ -5,6 +5,7 @@
 // renderer emits сам — их он из вывода не убирает.
 
 import { Writable } from 'node:stream';
+import { type ContextFacts, formatContextLine } from './context-line.ts';
 
 // Порядок снятия: сначала составные последовательности (OSC/DCS/CSI), затем оставшиеся
 // одиночные ESC, затем прочие управляющие байты. \n и \t остаются: это разметка, не инъекция.
@@ -60,7 +61,19 @@ export class TerminalRenderer {
   // Строка статуса живёт одной строкой над вводом; на не-TTY (CI, pipe) она печатается
   // один раз как обычная строка — cursor-escape там не нужен и только шумел бы в логе.
   private redrawStatus: boolean;
+  /** Последняя повествовательная строка статуса (тот же смысл, что до CLI-UI-3a). */
   private statusLine: string | null = null;
+  /**
+   * Известные факты контекста (проект/чат, модель, связь, состояние). Их наполняет
+   * контроллер живого хода и точка входа; renderer держит их, чтобы пересобирать
+   * строку при смене фактов и ширины и возвращать её после своей строки.
+   * Пусто до первого факта — строки контекста нет, слот занимает повествование.
+   */
+  private contextFacts: ContextFacts | null = null;
+  /** Ширина, на которую строка собрана последний раз: на ней же её перерисовываем. */
+  private contextWidth = 0;
+  /** true — строка слота (контекст либо повествование) сейчас последняя на экране. */
+  private slotShown = false;
   // Поток ответа: text_delta пишется без перевода строки до result/ошибки/выхода.
   private streamOpen = false;
   // Строка открытого потока уже переведена (эхо команды, набранной во время ответа):
@@ -122,6 +135,9 @@ export class TerminalRenderer {
     if (!this.streamLineBroken) this.out.write('\n');
     this.streamOpen = false;
     this.streamLineBroken = false;
+    // Строка контекста снималась на время потока — после его конца она возвращается
+    // до строки ввода: слот пустой, а факты живы.
+    if (this.redrawStatus && this.contextFacts !== null && !this.slotShown) this.writeContextLine();
     this.showZone();
   }
 
@@ -202,9 +218,62 @@ export class TerminalRenderer {
       this.closeStreamLine();
       const line = this.decorate(sanitizeForTerminal(text), kind);
       this.clearStatus();
-      this.statusLine = line;
       this.out.write(line + '\n');
+      if (this.contextFacts === null) {
+        this.statusLine = line;
+        this.slotShown = this.redrawStatus;
+      } else if (this.redrawStatus) {
+        // Живой контекст: повествование заняло место строки слота и сразу возвращает
+        // её — строка контекста остаётся последней над вводом, повествование уходит выше.
+        this.writeContextLine();
+      }
     });
+  }
+
+  /**
+   * Наполнить факты контекста и пересобрать строку. Пустое поле patch — «ещё не знаю»:
+   * прежнего значения оно не трогает (до `session_started` модель честно опущена).
+   * `width` — ширина терминала; без неё строка остаётся на прежней ширине.
+   */
+  setContext(patch: Partial<ContextFacts>, width?: number): void {
+    if (typeof width === 'number' && width > 0) this.contextWidth = width;
+    this.contextFacts = this.contextFacts === null ? { ...patch } : { ...this.contextFacts, ...patch };
+    this.refreshContext();
+  }
+
+  /**
+   * Пересобрать и перерисовать строку контекста: по новой ширине (resize) или после
+   * смены фактов. На TTY строка живёт там же, где строка статуса, — одна строка над
+   * вводом; при открытом потоке она не вклеивается в текст ответа: строка потока
+   * переводится, строка пишется после неё, поток остаётся открытым.
+   * Сбой записи (закрытый терминал) не роняет вызывающего: строка — служебная.
+   */
+  refreshContext(width?: number): void {
+    if (typeof width === 'number' && width > 0) this.contextWidth = width;
+    if (this.contextFacts === null) return;
+    try {
+      this.external(() => {
+        // Открытая строка потока — не место для служебной строки: сначала переводим её
+        // (сам поток остаётся открытым — следующие дельты лягут с новой строки).
+        this.breakStreamLine();
+        this.clearStatus();
+        this.writeContextLine();
+      });
+    } catch {
+      // Терминал мог закрыться раньше строки — это не повод ронять REPL.
+    }
+  }
+
+  /**
+   * Печать строки контекста в слот: на TTY она становится последней строкой над вводом
+   * (и снимается следующим clearStatus), на не-TTY — обычная строка журнала, одна на
+   * каждую смену фактов.
+   */
+  private writeContextLine(): void {
+    const facts = this.contextFacts;
+    if (facts === null) return;
+    this.out.write(formatContextLine(facts, this.contextWidth) + '\n');
+    if (this.redrawStatus) this.slotShown = true;
   }
 
   clearStatusLine(): void {
@@ -272,14 +341,25 @@ export class TerminalRenderer {
   }
 
   private clearStatus(): void {
-    if (this.statusLine !== null && this.redrawStatus) {
+    if (this.slotShown && this.redrawStatus) {
       this.out.write('\x1b[1A\x1b[2K');
+      this.slotShown = false;
     }
   }
 
+  /**
+   * Вернуть строку слота после своей записи: при живом контексте — строку контекста
+   * (она пересобирается из фактов), иначе — повествовательный статус, как раньше.
+   */
   private restoreStatus(): void {
-    if (this.statusLine !== null && this.redrawStatus) {
+    if (!this.redrawStatus) return;
+    if (this.contextFacts !== null) {
+      this.writeContextLine();
+      return;
+    }
+    if (this.statusLine !== null) {
       this.out.write(this.statusLine + '\n');
+      this.slotShown = true;
     }
   }
 }

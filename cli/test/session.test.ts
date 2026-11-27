@@ -75,6 +75,8 @@ function makeHarness(options: {
   verbose?: boolean;
   /** Потолок ожидания ответа на Interrupt: короткий в сценариях таймаута. */
   interruptAckTimeoutMs?: number;
+  /** Текущий выбранный контекст для строки контекста (CLI-UI-3a). */
+  contextSource?: () => { projectId: string | null; projectName: string; chatName: string | null } | null;
 } = {}): Harness {
   const hub = new FakeHub();
   const { renderer, out, errs } = makeRenderer();
@@ -113,7 +115,7 @@ function makeHarness(options: {
   const turns = options.turns ?? new TurnRegistry();
   const controller = new ChatSessionController({
     api, token: 'Т', hub, renderer, turns, events: options.events, verbose: options.verbose ?? false,
-    interruptAckTimeoutMs: options.interruptAckTimeoutMs,
+    interruptAckTimeoutMs: options.interruptAckTimeoutMs, contextSource: options.contextSource,
   });
   return { controller, hub, renderer, out, errs, fetchCalls, historyReads: () => reads, turns };
 }
@@ -266,6 +268,46 @@ test('S3b: позднее событие прежнего чата не меня
   assert.ok(!after.includes('ХВОСТ-СТАРОГО'), 'событие прежнего чата попало в текущий');
   assert.ok(after.includes('новый'));
   assert.ok(h.hub.calls.includes('leave:s1'), 'прежний чат не покинут');
+});
+
+test('CLI-UI-3a: поздние status/reconnect прежнего чата не перезаписывают контекст нового', async () => {
+  let current: { projectId: string | null; projectName: string; chatName: string | null } | null = null;
+  const h = makeHarness({
+    histories: new Map([['s1', []], ['s2', []]]),
+    contextSource: () => current,
+  });
+  // Ширина задана явно: на ней строка собирается полной формой (в тесте нет терминала).
+  h.renderer.refreshContext(80);
+
+  current = { projectId: null, projectName: 'Личное', chatName: 'Прежний' };
+  await h.controller.open({ id: 's1', name: 'Прежний', projectId: null, status: 'active' });
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+  assert.ok(h.out().includes('Прежний'), 'контекст прежнего чата не нарисован');
+  assert.ok(h.out().includes('ход идёт'), 'состояние не отражено в строке контекста');
+
+  current = { projectId: null, projectName: 'Личное', chatName: 'Новый' };
+  await h.controller.open({ id: 's2', name: 'Новый', projectId: null, status: 'active' });
+  h.controller.flushBuffered();
+  h.controller.contextChanged();
+  const atSwitch = h.out().length;
+
+  // Поздние кадры прежнего чата: статус и текст.
+  h.hub.emit(status('s1', 'working'));
+  h.hub.emit({ type: 'text_delta', sessionId: 's1', text: 'ХВОСТ-СТАРОГО' });
+  const after = h.out().slice(atSwitch);
+  assert.ok(!after.includes('ход идёт'), 'состояние прежнего чата перезаписало новый');
+  assert.ok(!after.includes('ХВОСТ-СТАРОГО'), 'текст прежнего чата попал в новую строку');
+  assert.ok(!after.includes('Прежний'), 'прежний чат вернулся в строку контекста');
+  const lastLine = h.out().split('\n').filter((line) => line.startsWith('❯')).at(-1) ?? '';
+  assert.ok(lastLine.includes('Новый'), 'текущий чат пропал из строки контекста');
+
+  // Связь — свойство транспорта: она отмечается независимо от чата, чат при этом остаётся.
+  h.hub.emitReconnecting();
+  const afterConn = h.out().slice(atSwitch);
+  assert.ok(afterConn.includes('связь ~'), 'разрыв связи не отражён в строке контекста');
+  assert.ok(afterConn.split('\n').some((line) => line.startsWith('❯') && line.includes('Новый')),
+    'разрыв связи сбросил текущий чат из строки');
 });
 
 // epoch: каждый open нумерует намерение, и ответ прежнего номера к текущему чату не
@@ -549,7 +591,10 @@ test('S3b: exited после принятого Interrupt — «Ход прер�
   await h.controller.interrupt();
   h.hub.emit({ type: 'exited', sessionId: 's1' });
   assert.ok(h.out().includes('Ход прерван.'));
-  assert.ok(!h.out().includes('✓'), 'exited напечатан как успех');
+  // Успех — строка с префиксом «✓ » (success-стиль renderer'а). Строка контекста
+  // начинается с маркера состояния «❯» и содержит знак связи — она не исход хода,
+  // поэтому проверяется именно префикс успеха, а не символ в любом месте вывода.
+  assert.ok(!h.out().split('\n').some((line) => line.startsWith('✓ ')), 'exited напечатан как успех');
   assert.equal(h.controller.isBusy(), false);
 });
 
@@ -600,7 +645,8 @@ test('CLI: exited до ответа Interrupt — до settle нет итога,
   assert.ok(!beforeSettle.includes('Ход прерван'), 'итог напечатан до ответа на Interrupt');
   assert.ok(!beforeSettle.includes('итога нет'), 'хватились падения до ответа на Interrupt');
   assert.ok(!beforeSettle.includes('Итог:'), 'успешный итог напечатан до ответа на Interrupt');
-  assert.ok(!beforeSettle.includes('✓'), 'status_changed=finished подан как успех');
+  // Та же граница, что выше: успех — строка с префиксом «✓ », строка контекста — нет.
+  assert.ok(!beforeSettle.split('\n').some((line) => line.startsWith('✓ ')), 'status_changed=finished подан как успех');
 
   ack.resolve();
   assert.equal(await interrupting, true, 'подтверждённый Interrupt вернул false');

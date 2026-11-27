@@ -55,6 +55,7 @@ import type { SessionDto } from '../api/types.ts';
 import type { SendOutcome, SessionHubClient } from '../hub/client.ts';
 import type { LiveMessage, PendingMessage, UserMessageLiveMessage } from '../protocol/serverMessages.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
+import { type ContextFacts, type ContextKind } from '../terminal/context-line.ts';
 import { PermissionQueue, hubDenialCode } from '../terminal/permissions.ts';
 import { TerminalRenderer } from '../terminal/renderer.ts';
 
@@ -211,10 +212,23 @@ export type LiveSessionEvents = {
   chatClosed?: (sessionId: string) => void;
 };
 
+/**
+ * Текущий выбранный контекст для строки контекста (CLI-UI-3a). Его держит ContextStore
+ * (выбор делает реестр команд), а не контроллер — поэтому он читается, а не приходит
+ * событием. null — контекста сейчас нет: строка не меняется по чужому выбору.
+ */
+export type LiveContextSource = () => { projectId: string | null; projectName: string; chatName: string | null } | null;
+
 /** Шов контроллера для REPL: всё, что нужно построчному вводу. */
 export type LiveSession = {
   open(session: SessionDto): Promise<{ history: StoredMessage[] } | null>;
   flushBuffered(): void;
+  /**
+   * Выбранный контекст сменился (CLI-UI-3a): перечитать его и обновить строку.
+   * Зовёт реестр команд после apply() своего выбора; без вызова строка обновится
+   * на ближайшем событии чата.
+   */
+  contextChanged?(): void;
   send(text: string): Promise<void>;
   interrupt(): Promise<boolean>;
   isBusy(): boolean;
@@ -244,6 +258,8 @@ export type ChatSessionControllerOptions = {
   permissions?: PermissionQueue;
   /** Шов к внешнему контексту: сверенная история, переименование и удаление чата. */
   events?: LiveSessionEvents;
+  /** Источник выбранного контекста для строки контекста (проект/чат). */
+  contextSource?: LiveContextSource;
   /** Потолок ожидания ответа на Interrupt (мс); по умолчанию — константа модуля. */
   interruptAckTimeoutMs?: number;
 };
@@ -379,6 +395,37 @@ export function userMessageLabel(message: UserMessageOrigin): string {
   return typeof from === 'string' && from !== '' ? `Из «${from}»: ` : 'Авто: ';
 }
 
+/**
+ * Состояние живого хода → вид состояния строки контекста. `starting` — покой
+ * (дефолт новорождённого чата, не фаза хода), `orphaned` — состояние чата без обещания
+ * хода: в строке это «…», а не «ход идёт»/«готов» — ни того, ни другого нет.
+ */
+function contextKindForState(state: TurnState): ContextKind {
+  switch (state) {
+    case 'working': case 'waiting': return 'working';
+    case 'error': return 'error';
+    // 'finished' — жизненный цикл, а не доказательство успеха (тот же смысл, что в
+    // строке статуса): маркер «✓» («готов») ему не ставится.
+    case 'active': return 'ready';
+    case 'finished': return 'idle';
+    case 'orphaned': return 'idle';
+    default: return 'idle';
+  }
+}
+
+/** Текст состояния для строки контекста: словесный и короткий, тот же смысл, что у строки статуса. */
+function contextStateText(state: TurnState): string {
+  switch (state) {
+    case 'working': return 'ход идёт';
+    case 'waiting': return 'ждёт решения';
+    case 'active': return 'готов к вводу';
+    case 'finished': return 'ход завершён';
+    case 'error': return 'ошибка хода';
+    case 'orphaned': return 'состояние orphaned';
+    default: return 'ожидание';
+  }
+}
+
 /** Текст отказа хаба без обёртки SignalR: код отказа остаётся в строке. */
 export function hubFailureText(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
@@ -395,6 +442,7 @@ export class ChatSessionController implements LiveSession {
   private readonly turns: TurnRegistry;
   private readonly permissions: PermissionQueue;
   private readonly events: LiveSessionEvents;
+  private readonly contextSource: LiveContextSource | null;
   private readonly interruptAckTimeoutMs: number;
 
   private epoch = 0;
@@ -456,6 +504,11 @@ export class ChatSessionController implements LiveSession {
   private verifyAfterTurn = false;
 
   private state: TurnState = 'idle';
+  /**
+   * Модель текущего чата: приходит `session_started`, гасится при смене чата/выходе.
+   * До прихода — null: в строке контекста поле честно опущено.
+   */
+  private model: string | null = null;
   /** Отправка принята сервером: ход занят, пока не закончился (см. преамбулу). */
   private acceptedSend = false;
   /** seq хода, чей итог уже напечатан: повторный терминальный кадр не даёт второй строки. */
@@ -473,6 +526,7 @@ export class ChatSessionController implements LiveSession {
     this.verbose = options.verbose ?? false;
     this.turns = options.turns ?? new TurnRegistry();
     this.events = options.events ?? {};
+    this.contextSource = options.contextSource ?? null;
     this.interruptAckTimeoutMs = options.interruptAckTimeoutMs ?? DEFAULT_INTERRUPT_ACK_TIMEOUT_MS;
     this.permissions = options.permissions ?? new PermissionQueue(
       this.renderer,
@@ -519,12 +573,62 @@ export class ChatSessionController implements LiveSession {
     return sessionId === null ? 0 : this.turns.currentSeq(sessionId);
   }
 
+  /**
+   * Отдать известные факты контекста в строку (CLI-UI-3a).
+   *
+   * Гейт поколения — тот же, что у ленты: событие чата, который больше не выбран,
+   * не меняет строку нового чата — поздний status/reconnect прежнего не перезаписывает
+   * текущий (событие прежнего чата отсекается и раньше, по sessionId в handleLive;
+   * здесь тот же гейт держит асинхронные продолжения — сверку и перечитку истории).
+   * `connection` — свойство транспорта, а не чата: оно применяется независимо от выбора.
+   * Модель и проект/чат подставляются из текущего состояния контроллера и ContextStore:
+   * строка всегда говорит то, что выбрано сейчас, а не то, что было при событии.
+   */
+  private pushContext(patch: Partial<ContextFacts>): void {
+    if (this.closed) return;
+    const scoped = Object.keys(patch).some((key) => key !== 'connection');
+    if (scoped && this.sessionId === null) return;
+    const facts: Partial<ContextFacts> = { ...patch };
+    if (scoped) {
+      facts.model = this.model;
+      const context = this.contextSource?.() ?? null;
+      if (context !== null) {
+        facts.projectId = context.projectId;
+        facts.projectName = context.projectName;
+        facts.chatName = context.chatName;
+      }
+    }
+    this.renderer.setContext(facts);
+  }
+
+  /**
+   * Выбор контекста сменился (openThroughLive, /use): перечитать текущий ContextStore
+   * и обновить строку полным состоянием открытого чата. Модель и состояние — свои:
+   * после смены чата модели ещё нет (до session_started — честно опущена), а состояние
+   * нового чата — его текущий статус, а не прежнее состояние прежнего.
+   */
+  contextChanged(): void {
+    // Зовёт тот, кто только что применил выбор: его поколение всегда последнее —
+    // гейт один: чат открыт. Буфер ещё не разобран — это не мешает: буферные кадры
+    // относятся к этому же чату и допишут строку своим состоянием при flush.
+    if (this.closed || this.sessionId === null) return;
+    this.pushContext({ kind: contextKindForState(this.state), stateText: contextStateText(this.state) });
+  }
+
   hasPendingPermission(): boolean {
     return this.permissions.size > 0;
   }
 
   answerPermission(line: string): Promise<boolean> {
-    return this.permissions.handleLine(line);
+    return this.permissions.handleLine(line).then((answered) => {
+      // Свой ответ: серверный interaction_resolved своего requestId не печатается
+      // (b76df024), поэтому состояние строки возвращает сам ответивший: очередь пуста —
+      // строка говорит текущий ход.
+      if (answered && this.permissions.size === 0) {
+        this.pushContext({ kind: contextKindForState(this.state), stateText: contextStateText(this.state) });
+      }
+      return answered;
+    });
   }
 
   /**
@@ -556,6 +660,8 @@ export class ChatSessionController implements LiveSession {
     this.verifyAfterTurn = false;
     this.historyRefreshedForTurn = false;
     this.state = 'idle';
+    // Модель — свойство конкретного чата: до его session_started поле честно опущено.
+    this.model = null;
     this.acceptedSend = false;
     // Лента нового чата начинается с чистого листа: итог прежнего хода к ней не относится,
     // а seq у другого чата может совпасть числом.
@@ -584,6 +690,8 @@ export class ChatSessionController implements LiveSession {
       const history = await this.readHistory(session);
       if (epoch !== this.epoch) return null;
       this.applySnapshotKeys(history);
+      // Строку открытого чата печатает вызывающий (openThroughLive → contextChanged):
+      // сам open остаётся без вывода — снимок печатается один раз и в своём порядке.
       return { history };
     } catch (err) {
       if (epoch === this.epoch) {
@@ -742,6 +850,7 @@ export class ChatSessionController implements LiveSession {
     this.pendingItems = [];
     this.pendingSnapshotEpoch = 0;
     this.state = 'idle';
+    this.model = null;
     this.acceptedSend = false;
     this.finalizedSeq = null;
     this.pendingExit = null;
@@ -790,6 +899,8 @@ export class ChatSessionController implements LiveSession {
    */
   private handleReconnecting(): void {
     if (this.closed || this.sessionId === null) return;
+    // Связь — свойство транспорта: строка контекста отмечает разрыв независимо от чата.
+    this.pushContext({ connection: 'reconnecting' });
     this.renderer.status('Связь с сервером потеряна; восстанавливаю…');
     if (this.deltaSinceTurnEnd) {
       this.verifyAfterTurn = true;
@@ -807,6 +918,7 @@ export class ChatSessionController implements LiveSession {
     const sessionId = this.sessionId;
     if (this.closed || sessionId === null) return;
     this.connectionEpoch += 1;
+    this.pushContext({ connection: 'online' });
     this.renderer.status('Связь восстановлена; сверяю ленту с историей…', 'muted');
     this.startResync(sessionId).catch((err: unknown) => { this.reportResyncFailure(err); });
   }
@@ -814,6 +926,8 @@ export class ChatSessionController implements LiveSession {
   /** Соединение закрыто окончательно (stop или исчерпан reconnect): REPL продолжает жить. */
   private handleClose(): void {
     if (this.closed || this.sessionId === null) return;
+    // Соединение закрыто окончательно: строка говорит это честно, пока REPL жив.
+    this.pushContext({ connection: 'offline', kind: 'idle', stateText: 'соединение закрыто' });
     this.renderer.error('Соединение с сервером закрыто. Ход на сервере не остановлен.');
     this.renderer.print('Локальные /help, /history и /quit работают; любая серверная команда сообщит об обрыве.', 'muted');
   }
@@ -1092,6 +1206,9 @@ export class ChatSessionController implements LiveSession {
         this.renderer.status(message.phase === 'queued' ? 'Ход в очереди на запуск…' : 'Запускаю ход…');
         break;
       case 'session_started':
+        // Модель текущего чата: с этого кадра она известна и входит в строку контекста.
+        this.model = message.model;
+        this.pushContext({ kind: contextKindForState(this.state), stateText: contextStateText(this.state) });
         this.renderer.status(`Ход · ${message.model} · ${message.mode}`, 'muted');
         break;
       case 'text_delta':
@@ -1124,12 +1241,17 @@ export class ChatSessionController implements LiveSession {
           toolName: message.toolName,
           toolInput: message.toolInput,
         });
+        this.pushContext({ kind: 'permission', stateText: 'ждёт решения' });
         break;
       case 'interaction_resolved':
         // Свой ответ: тот же кадр приходит и отправителю. Очередь снимет запрос своим
         // ответом — называть его «ответом другого клиента» нельзя (b76df024).
         if (message.kind === 'permission' && this.ownAnswers.has(message.id)) break;
         this.permissions.resolve(message.kind, message.id);
+        // Разрешение снято чужим ответом: состояние возвращается текущему ходу.
+        if (this.permissions.size === 0) {
+          this.pushContext({ kind: contextKindForState(this.state), stateText: contextStateText(this.state) });
+        }
         break;
       case 'user_message':
         // Повтор доставки (доклад, replay после reconnect) отсекается по идентичности;
@@ -1196,6 +1318,7 @@ export class ChatSessionController implements LiveSession {
       case 'error':
         this.renderer.endStream();
         this.renderer.error(message.text);
+        this.pushContext({ kind: 'error', stateText: 'ошибка хода' });
         // Поток оборван ошибкой — это конец попытки, а не висящий посередине поток.
         // Следующий обрыв не должен за это выдавать ложный пропуск.
         this.deltaSinceTurnEnd = false;
@@ -1249,7 +1372,10 @@ export class ChatSessionController implements LiveSession {
         this.finalizedSeq = null;
         this.pendingExit = null;
         this.state = 'idle';
+        this.model = null;
         this.events.chatClosed?.(message.sessionId);
+        // Чата больше нет: строка говорит то, что осталось — контекст без чата.
+        this.pushContext({ kind: 'idle', stateText: 'чат удалён' });
         this.renderer.print('Чат удалён.', 'muted');
         // «Возвращает к списку» буквально: тот же список, что даёт /chats, а не подсказка о нём.
         void this.showChatList(projectId);
@@ -1285,6 +1411,7 @@ export class ChatSessionController implements LiveSession {
       // Новый ход: его содержимое ещё не перечитано.
       this.historyRefreshedForTurn = false;
       this.state = status as TurnState;
+      this.pushContext({ kind: contextKindForState(this.state), stateText: contextStateText(this.state) });
       this.renderer.status(
         status === 'waiting'
           ? 'Жду решения сервера… · Ctrl+C — прервать ход'
@@ -1333,6 +1460,8 @@ export class ChatSessionController implements LiveSession {
         this.renderer.status(`Статус: ${status}`, 'muted');
         break;
     }
+    // Не-занятый статус: строка контекста следует за ним (busy-ветка сделала это выше).
+    this.pushContext({ kind: contextKindForState(this.state), stateText: contextStateText(this.state) });
   }
 
   private finishTurn(): void {
@@ -1340,6 +1469,9 @@ export class ChatSessionController implements LiveSession {
     if (sessionId !== null) this.turns.leave(sessionId);
     this.acceptedSend = false;
     this.state = 'idle';
+    // Ход закончен: строка выходит из «ход идёт». «Готов» (маркер ✓) заявит только
+    // status=active или result — их здесь нет; «ожидание» — то, что действительно известно.
+    this.pushContext({ kind: 'idle', stateText: 'ожидание' });
   }
 
   /**

@@ -196,6 +196,10 @@ async function openThroughLive(
   // null — выбор перебит более поздним open: печатать старый чат нельзя.
   if (opened === null) return true;
   if (!c.ctx.apply(generation, { chat: session, history: opened.history })) return true;
+  // Строка контекста — про выбранный чат: её обновляет контроллер (он знает модель),
+  // после того как выбор применён. До следующего события это единственный честный
+  // момент, когда строка говорит именно этот чат.
+  live.contextChanged?.();
   printOpened(c, session, opened.history);
   live.flushBuffered();
   return true;
@@ -289,6 +293,9 @@ async function runUse(c: CommandContext, args: string[]): Promise<void> {
   if (arg === '0' || arg === 'personal') {
     const generation = ctx.nextGeneration();
     ctx.apply(generation, { projectId: null, projectName: PERSONAL_LABEL, chat: null, history: [] });
+    // Строка контекста (если её держит живой контроллер) следует за выбором: тот же
+    // источник правды, что и заголовок.
+    c.session?.contextChanged?.();
     renderer.print('Контекст выбран: Личное — чаты без проекта.', 'success');
     renderer.print('Дальше: /chats — список; /new [название] — новый чат.', 'muted');
     return;

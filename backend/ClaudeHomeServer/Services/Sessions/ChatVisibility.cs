@@ -100,11 +100,16 @@ public sealed class ChatVisibility
                 // Уже приватный — идемпотентно: повторный true не должен падать на «сообщениях»
                 if (info.PrivateToUserId != userId)
                 {
-                    // «Пусто» = нет записей ленты (карточки модулей и штаба шлются мимо LastMessage и
-                    // MessageCount) и нет прежних признаков хода; Accumulator null — лента не загружена,
-                    // тогда её следы ловит персистентная отметка MessageClaimed (ставит AppendStoredAsync).
-                    if (info.MessageClaimed == true || info.MessageCount > 0 || info.LastMessage is not null
-                        || info.LastUserMessageAt is not null || entry.Accumulator?.GetAll().Count > 0)
+                    // «Пусто» = нет ни персистентных следов хода, ни записей живой ленты.
+                    // Персистентный ряд — не своя копия признаков, а SessionLiveness.HasContentEvidence
+                    // из Core: здесь поверх него живая лента Accumulator — состояние в памяти
+                    // записи, а не в Session (Accumulator null — лента не загружена, тогда её
+                    // следы ловит персистентная отметка MessageClaimed, ставит AppendStoredAsync).
+                    // Вопросы у предикатов
+                    // разные — ChatVisibility: «есть ли сообщения» (ворота приватности),
+                    // HasContentEvidence: «были ли следы хода»; но набор держится в одном месте,
+                    // иначе новый признак разъедет правило «пусто» по двум файлам.
+                    if (info.HasContentEvidence() || entry.Accumulator?.GetAll().Count > 0)
                         return new(ChatVisibilityOutcome.HasMessages, null);
                     // Вложения, загруженные до перевода, переезжают в закрытое поддерево автора ДО флага
                     // и под тем же замком, что Upload: файла в неверной раскладке не остаётся.

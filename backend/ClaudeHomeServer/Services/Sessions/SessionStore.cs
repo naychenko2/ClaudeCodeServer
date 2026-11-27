@@ -227,12 +227,14 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
         foreach (var session in list)
         {
             // Процесс умер при рестарте — "живые" статусы переводим в orphaned.
-            // Одно исключение: пустой новорождённый чат (Starting без признаков содержания,
+            // Одно исключение: пустой новорождённый чат (Starting без следов активности,
             // SessionLiveness.HasContentEvidence) — хода никогда не было, обрывать нечего.
-            // Он остаётся Starting: то же состояние, что было до рестарта, и та же граница,
-            // что «не активность» в SessionLiveness и «пусто» в ChatVisibility. В orphaned
-            // уходит только Starting с признаками содержания — там попытка хода действительно
-            // оборвалась (иначе «никогда не использованный» чат не отличить от оборванного).
+            // Он остаётся Starting: то же состояние, что было до рестарта. Здесь работает
+            // вопрос HasContentEvidence — «были ли персистентные следы активности на диске»;
+            // SessionLiveness.IsLive спрашивает другое — «активность сейчас», — разные
+            // предикаты, к одному они не сводятся. В orphaned уходит только Starting со
+            // следами хода — там попытка хода действительно оборвалась (иначе «никогда не
+            // использованный» чат не отличить от оборванного).
             var originalStatus = session.Status;
             var wasLive = originalStatus is SessionStatus.Working or SessionStatus.Waiting;
             var emptyNewborn = originalStatus == SessionStatus.Starting && !session.HasContentEvidence();
@@ -242,6 +244,9 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
             {
                 SessionStatus.Working or SessionStatus.Waiting => SessionStatus.Orphaned,
                 SessionStatus.Starting when !emptyNewborn => SessionStatus.Orphaned,
+                // явная ветка: пустой новорождённый остаётся Starting — не через отсутствие
+                // трёх названных случаев выше, чтобы будущая ветка не задела его случайно
+                SessionStatus.Starting => originalStatus,
                 SessionStatus.Active => SessionStatus.Finished,
                 _ => originalStatus,
             };

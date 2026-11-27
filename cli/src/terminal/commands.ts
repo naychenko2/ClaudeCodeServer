@@ -309,6 +309,9 @@ async function runUse(c: CommandContext, args: string[]): Promise<void> {
     return;
   }
   ctx.apply(generation, { projectId: project.id, projectName: project.name, chat: null, history: [] });
+  // Строка контекста следует за выбором и без открытого чата: тот же источник правды,
+  // что и заголовок (ContextStore.apply пассивен — сам он не уведомляет).
+  c.session?.contextChanged?.();
   renderer.print(`Проект выбран: ${project.name}.`, 'success');
   renderer.print('Дальше: /chats — список; /new [название] — новый чат.', 'muted');
 }

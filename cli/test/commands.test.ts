@@ -1765,6 +1765,90 @@ test('CLI-UI-3a c3: NO_COLOR — та же строка без escape', () => {
   });
 });
 
+// ─── CLI-UI-3a rework (071ad844): /use обязан обновлять строку контекста ───
+
+/** Тот же источник фактов, что в живом REPL (index.ts): строка читает выбранный ContextStore. */
+function contextSourceOf(ctx: ContextStore) {
+  return (): { projectId: string | null; projectName: string; chatName: string | null } => {
+    const current = ctx.current;
+    return {
+      projectId: current.projectId,
+      projectName: current.projectName,
+      chatName: current.chat === null ? null : (typeof current.chat.name === 'string' ? current.chat.name.trim() : ''),
+    };
+  };
+}
+
+test('CLI-UI-3a: /use без открытого чата обновляет строку; модель прежнего чата к выбору без чата не переходит', async () => {
+  const { fetch } = makeFetch([
+    { match: /\/api\/chats\/c1$/, body: { id: 'c1', name: 'Прежний чат', projectId: null, status: 'active' } },
+    { match: /\/api\/chats\/c1\/history$/, body: [] },
+    { match: /\/api\/projects$/, body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, body: PROJECT_SESSIONS },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { renderer, out } = makeRenderer();
+  const api = new ApiClient('http://srv.test', fetch);
+  const ctx = new ContextStore();
+  const hub = new FakeHub();
+  const controller = new ChatSessionController({ api, token: 'Т', hub, renderer, contextSource: contextSourceOf(ctx) });
+  const c: CommandContext = { api, token: 'Т', ctx, renderer, session: controller };
+  const run = runner(registry, c);
+  // Стартовая строка с известной шириной: на ней полная форма (в тесте нет терминала).
+  renderer.setContext({ connection: 'online', kind: 'ready', stateText: 'готов к вводу' }, 80);
+  const lastLine = (): string => out().split('\n').filter((line) => line.startsWith('❯')).at(-1) ?? '';
+
+  // Прежний контекст: личный чат, у его хода известна модель.
+  await run('/open', ['c1']);
+  hub.emit({
+    type: 'session_started', sessionId: 'c1', claudeSessionId: 'c-1', isResume: false,
+    model: 'Sonnet 4.5', mode: 'default', cwd: null, toolCount: 0, mcpServers: null,
+    provider: 'claude', capabilities: null, turnWorktree: null,
+  });
+  await settle();
+  const openedLine = lastLine();
+  assert.ok(openedLine.includes('Прежний чат'), 'строка открытого чата не нарисована');
+  assert.ok(openedLine.includes('Sonnet 4.5'), 'модель открытого чата не в строке контекста');
+
+  // Выбор проекта без открытия чата: строка обязана перейти на новый контекст сама.
+  await run('/use', ['1']);
+  await settle();
+  const chosenLine = lastLine();
+  assert.ok(chosenLine.includes('AI Home'), 'после /use строка не показала выбранный проект');
+  assert.ok(!chosenLine.includes('Прежний'), 'прежний чат остался в строке после выбора');
+  assert.ok(!chosenLine.includes('Sonnet'), 'модель прежнего чата перешла к контексту без чата');
+
+  // Список после выбора — уже нового контекста: прежний не всплывает ни в чём.
+  await run('/chats');
+  assert.ok(out().includes('Чаты · AI Home'), 'список после /use не относится к выбранному проекту');
+
+  // Открытие чата нового проекта: строка говорит новый чат, прежняя модель не вернулась.
+  await run('/open', ['1']);
+  await settle();
+  const newLine = lastLine();
+  assert.ok(newLine.includes('AI Home / Макет терминала'), 'после /open строка не показала новый чат');
+  assert.ok(!newLine.includes('Прежний'), 'прежний чат вернулся в строку контекста');
+  assert.ok(!newLine.includes('Sonnet'), 'модель прежнего чата осталась у нового чата');
+});
+
+test('CLI-UI-3a: первый выбор при никогда не открытом чате тоже обновляет строку', async () => {
+  const { fetch } = makeFetch([{ match: /\/api\/projects$/, body: PROJECTS }]);
+  const registry = createCommandRegistry();
+  const { renderer, out } = makeRenderer();
+  const api = new ApiClient('http://srv.test', fetch);
+  const ctx = new ContextStore();
+  const controller = new ChatSessionController({ api, token: 'Т', hub: new FakeHub(), renderer, contextSource: contextSourceOf(ctx) });
+  const c: CommandContext = { api, token: 'Т', ctx, renderer, session: controller };
+  renderer.setContext({ connection: 'online', kind: 'ready', stateText: 'готов к вводу' }, 80);
+
+  await runner(registry, c)('/use', ['2']);
+  await settle();
+  const line = out().split('\n').filter((line) => line.startsWith('❯')).at(-1) ?? '';
+  assert.ok(line.includes('Домашняя инфраструктура'), 'выбор без открытого чата оставил прежнюю строку');
+  assert.ok(line.includes('связь ✓'), 'строка потеряла связь при обновлении');
+});
+
 test('GREETING c1: реальный процесс под pipe — шапки нет, строка входа и отказ не-TTY остались', async () => {
   const dir = mkdtempSync(join(os.tmpdir(), 'aih-greeting-'));
   const server = http.createServer((req, res) => {

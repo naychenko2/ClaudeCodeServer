@@ -166,6 +166,15 @@ export class TerminalRenderer {
     return this.streamOpen;
   }
 
+  /**
+   * Ширина, на которой последний раз собрана строка контекста (0 — неизвестна).
+   * Её читают служебные списки (подсказка команд), чтобы не мерить ширину дважды:
+   * тот же источник, что у строки контекста.
+   */
+  get width(): number {
+    return this.contextWidth;
+  }
+
   private closeStreamLine(): void {
     if (!this.streamOpen) return;
     if (!this.streamLineBroken) this.out.write('\n');

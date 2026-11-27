@@ -146,6 +146,9 @@ async function runRepl(
 
     return await startRepl(renderer, {
       registry,
+      // Тот же контекст команд, что читают команды: его читает и правило доступности
+      // (фильтр, /help и выполнение — одна запись реестра).
+      context,
       session: context.session ?? undefined,
       onCommand: async (name, cmdArgs) => {
         const spec = registry.find((item) => item.name === `/${name}`);

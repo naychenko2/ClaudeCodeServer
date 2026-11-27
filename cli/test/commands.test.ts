@@ -20,8 +20,9 @@ import { ConfigStore } from '../src/config.ts';
 import { isStoredMessageArray } from '../src/protocol/storedMessages.ts';
 import { profilePaths } from '../src/paths.ts';
 import {
-  type CommandContext, type CommandRegistry, completionInput, createCommandRegistry, ContextStore,
-  filterByPrefix, formatCommandLines, helpLines, reportCommandError,
+  type CommandContext, type CommandRegistry, availableSpecs, completionInput, createCommandRegistry,
+  ContextStore, filterByPrefix, formatCommandLines, helpLines, isCommandAvailable,
+  reportCommandError,
 } from '../src/terminal/commands.ts';
 import { type ContextFacts, cellWidth, formatContextLine, truncateToCells } from '../src/terminal/context-line.ts';
 import { printStartupBanner, STARTUP_HINT } from '../src/terminal/greeting.ts';
@@ -212,6 +213,7 @@ function openRepl(
   const input = new PassThrough();
   const result = startRepl(c.renderer, {
     registry,
+    context: c,
     session,
     interruptExitTimeoutMs,
     onCommand: async (name, args) => {
@@ -248,7 +250,7 @@ test('реестр: в нём есть каждая команда S2; /help и 
     assert.ok(names.includes(name), `в реестре нет ${name}`);
   }
   const help = helpLines(registry);
-  const popup = formatCommandLines(registry, registry);
+  const popup = formatCommandLines(registry);
   for (const spec of registry) {
     // Одна и та же запись реестра в обоих списках: расхождения описаний быть не может.
     assert.ok(help.some((line) => line.includes(`${spec.usage} `) && line.includes(spec.description)), `/help не печатает ${spec.name}`);
@@ -478,7 +480,7 @@ test('S2 /c4: отказанный POST тоже не повторяется с�
   assert.ok(errs().includes('только с персоной'));
 });
 
-test('S2 /c5: «/» показывает команды с описаниями реестра; префикс оставляет совпадения', async () => {
+test('S2 /c5: «/» показывает доступные команды окном 8 строк; префикс оставляет совпадения', async () => {
   const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
   const registry = createCommandRegistry();
   const { c, out } = makeCtx(fetch);
@@ -487,10 +489,21 @@ test('S2 /c5: «/» показывает команды с описаниями 
   repl.send('\x1e/');
   await settle();
   const all = out();
-  for (const spec of registry) {
+  // Окно видимого списка — 8 строк (CLI-UI-3b): первые 8 доступных записей.
+  // /stop в покое недоступен вовсе (нет живого занятого хода) — его нет ни в окне,
+  // ни на странице дальше: фильтр читает правило доступности той же записи.
+  const first = availableSpecs(registry, c).slice(0, 8);
+  for (const spec of first) {
     assert.ok(all.includes(spec.usage), `в подсказке нет ${spec.usage}`);
     assert.ok(all.includes(spec.description), `в подсказке нет описания ${spec.name}`);
   }
+  assert.ok(!all.includes('/stop'), 'недоступная в покое /stop попала в подсказку');
+  // Строки списка: «> » (выбранная) или два отступа — и сразу имя команды.
+  assert.equal(
+    all.split('\n').filter((line) => /^(?:> | {2})\/\S+/.test(line)).length,
+    8,
+    'видимое окно списка не равна 8 строкам',
+  );
 
   // Дальнейший префикс оставляет только совпадения.
   repl.send('\x1e/pr');
@@ -1162,7 +1175,7 @@ test('S3b c3: пустой Enter при висящем разрешении от
 });
 
 /** Терминал raw-ввода на трубах: те же клавиши, что с настоящего TTY (обработчик один). */
-function rawTerminal(registry: CommandRegistry): {
+function rawTerminal(registry: CommandRegistry, context?: CommandContext): {
   terminal: ReplTerminal;
   input: PassThrough;
   out: () => string;
@@ -1179,6 +1192,7 @@ function rawTerminal(registry: CommandRegistry): {
     registry,
     input as unknown as NodeJS.ReadStream,
     output as unknown as Writable,
+    context,
   );
   return { terminal, input, out: () => text, renderer };
 }
@@ -1191,12 +1205,16 @@ function openTtyRepl(
   c: CommandContext,
   registry: CommandRegistry,
   session?: LiveSession,
-): { send: (keys: string) => void; done: () => Promise<number> } {
+): { input: PassThrough; send: (keys: string) => void; done: () => Promise<number>; out: () => string } {
   const input = new PassThrough();
   const output = new PassThrough();
-  output.resume(); // вывод не читается, но и не должен придерживать цикл
+  let text = '';
+  output.setEncoding('utf8');
+  // Вывод читается: на нём проверяются кадры raw-зоны; поток не придерживает цикл.
+  output.on('data', (chunk: string) => { text += chunk; });
   const result = startRepl(c.renderer, {
     registry,
+    context: c,
     session,
     input,
     output: output as unknown as Writable,
@@ -1216,8 +1234,10 @@ function openTtyRepl(
     },
   });
   return {
+    input, // открыт для waitKey: одиночный Esc ждёт recognition по таймауту, а не по паузе
     send: (keys: string) => { input.write(keys); },
     done: async () => await result,
+    out: () => text,
   };
 }
 
@@ -1891,4 +1911,292 @@ test('GREETING c1: реальный процесс под pipe — шапки н
   } finally {
     server.close();
   }
+});
+
+// ─── CLI-UI-3b: общий picker и единый реестр «/» ───
+
+/**
+ * Последний кадр зоны raw-ввода: после последней перерисовки (erase — '\x1b[2K' на
+ * каждой строке старой кадра) новый кадр — до конца вывода.
+ */
+function lastFrame(text: string): string[] {
+  const at = text.lastIndexOf('\x1b[2K');
+  return (at < 0 ? text : text.slice(at + '\x1b[2K'.length)).split('\n');
+}
+
+test('CLI-UI-3b c1: «/zzz» — честный пустой результат; Esc скрывает, Backspace продолжает фильтр, 0 сетевых вызовов', async () => {
+  const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
+  const registry = createCommandRegistry();
+  const { c, out, errs } = makeCtx(fetch);
+  const repl = openRepl(c, registry);
+
+  // «фильтр открыт, совпадений 0» — не «подсказка закрыта»: пустой результат виден
+  // сразу при наборе, с подсказкой Esc/Backspace (тот же текст, что в макете).
+  repl.send('\x1e/zzz');
+  await settle();
+  assert.ok(out().includes('Нет команд для «/zzz»'), 'пустой результат фильтра не показан');
+  assert.ok(out().includes('Esc — скрыть'), 'нет подсказки Esc');
+  assert.ok(out().includes('Backspace — изменить фильтр'), 'нет подсказки Backspace');
+
+  // Backspace продолжает фильтр: '/zz' — тоже честный пустой результат.
+  repl.send('\x1e/zz');
+  await settle();
+  assert.ok(out().includes('Нет команд для «/zz»'), 'Backspace не продолжил фильтр');
+
+  // Esc скрывает подсказку: после него строк пустого результата в выводе нет.
+  const before = out().length;
+  repl.send('\x1b');
+  await settle();
+  assert.ok(!out().slice(before).includes('Нет команд для'), 'Esc не скрыл пустой результат');
+
+  // Enter по закрытой подсказке: набранное — неизвестная команда, 0 сетевых вызовов.
+  repl.send('\r');
+  await settle();
+  assert.ok(errs().includes('Неизвестная команда'), 'Enter не завершил набранное');
+  assert.equal(calls.length, 0, 'пустой фильтр или неизвестная команда сделали сетевой вызов');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3b c1: после Esc любая правка продолжает фильтр: стереть — пустой результат, набрать «/» — список', async () => {
+  const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const repl = openRepl(c, registry);
+
+  // Инвариант: «Esc — скрыть, Backspace — изменить фильтр». Скрытие переживает один
+  // жест, но не границу между ними: следующая правка открывает фильтр заново
+  // (type() снимает dismissed) — иначе «скрыть» было бы «закрыть до конца строки».
+  repl.send('\x1e/zzz');
+  await settle();
+  assert.ok(out().includes('Нет команд для «/zzz»'), 'пустой результат не показан');
+
+  const afterEsc = out().length;
+  repl.send('\x1b'); // Esc — скрыть, ничего не стирая
+  await settle();
+  assert.ok(!out().slice(afterEsc).includes('Нет команд для'), 'Esc не скрыл пустой результат');
+
+  // Правка после Esc (та же форма, что в c1): пустой результат вернулся.
+  repl.send('\x1e/zz');
+  await settle();
+  assert.ok(out().slice(afterEsc).includes('Нет команд для «/zz»'), 'правка после Esc не продолжила фильтр');
+
+  // Та же граница на второй половине инварианта: не только пустой результат, но и список.
+  const afterList = out().length;
+  repl.send('\x1e/');
+  await settle();
+  assert.ok(out().slice(afterList).includes('/projects'), 'набор «/» после Esc не вернул список');
+
+  repl.send('/quit\r');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.length, 0, 'навигация скрытого фильтра сделала сетевой вызов');
+});
+
+test('CLI-UI-3b c2: raw-TTY — «>» реально двигается стрелками; Tab дописывает, Enter выполняет ровно один раз, Esc закрывает без выполнения', async () => {
+  const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
+  const registry = createCommandRegistry();
+  // Кадр зоны читается из output терминала (repl.out()), строки команд — из renderer
+  // контекста (out()): в тесте это два потока, в живом REPL — один.
+  const { c, out } = makeCtx(fetch);
+  const repl = openTtyRepl(c, registry);
+
+  repl.send('/');
+  await settle();
+  // Граница «до»: маркер на первом пункте.
+  let frame = lastFrame(repl.out());
+  assert.ok(frame.some((line) => line.startsWith('> /projects')), 'маркер не на первом пункте');
+
+  repl.send('\x1b[B'); // ↓
+  await settle();
+  frame = lastFrame(repl.out());
+  const markedLine = frame.find((line) => line.startsWith('> ')) ?? '';
+  assert.ok(markedLine.startsWith('> /use'), 'после ↓ маркер не перешёл на вторую запись');
+  assert.ok(!frame.some((line) => line.startsWith('> /projects')), 'старый выбор остался помеченным');
+
+  repl.send('\t'); // Tab дописывает выбранное и не выполняет
+  await settle();
+  assert.ok(repl.out().includes('› /use '), 'Tab не дописал выбранную команду в строку');
+  assert.ok(!out().includes('Использование:'), 'Tab выполнил команду');
+
+  repl.send('\r'); // Enter — ровно одно выполнение
+  await settle();
+  assert.ok(out().includes('Использование: /use'), 'Enter не выполнил дописанную команду');
+  assert.equal(out().split('Использование: /use').length - 1, 1, 'Enter выполнил команду не один раз');
+
+  // Быстрый повторный Enter после выполнения: второго выполнения той же команды нет.
+  repl.send('\r');
+  await settle();
+  assert.equal(out().split('Использование: /use').length - 1, 1, 'повторный Enter выполнил команду второй раз');
+
+  repl.send('/quit\r');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.length, 0, 'навигация picker сделала сетевой вызов');
+
+  // Esc закрывает picker без выполнения: Enter после него отдаёт набранное, а не выбор.
+  {
+    const secondCtx = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+    const second = openTtyRepl(secondCtx.c, registry);
+    second.send('/u');
+    await settle();
+    second.send('\x1b[B'); // выбор на /use
+    await settle();
+    second.send('\x1b'); // Esc — закрыть без действия
+    // Ждём события (распознавания одиночного Esc), а не паузы: тот же порядок, что в
+    // существующем raw-тесте с waitKey.
+    assert.ok(await waitKey(second.input, 'escape'), 'одиночный Esc не был распознан');
+    assert.ok(!secondCtx.out().includes('Использование:'), 'Esc выполнил выбранную команду');
+    second.send('\r');
+    await settle();
+    assert.ok(secondCtx.errs().includes('Неизвестная команда: /u'), 'Enter после Esc отдал не набранное');
+    second.send('/quit\r');
+    assert.equal(await second.done(), 0);
+  }
+});
+
+test('CLI-UI-3b c4: /stop показывается только при busy; прямой ввод недоступной — строка без hub и 0 вызовов', async () => {
+  const registry = createCommandRegistry();
+  const stopSpec = registry.find((spec) => spec.name === '/stop')!;
+  {
+    // Покой (живого канала нет): /stop нет в подсказке; прямой ввод — строка о
+    // недоступности, 0 сетевых вызовов. /help по доступности проверяет свой тест ниже.
+    const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
+    const { c, out } = makeCtx(fetch);
+    // То же правило, что читает фильтр и выполнение, читается и здесь напрямую.
+    assert.equal(isCommandAvailable(stopSpec, c), false, 'в покое /stop считается доступной');
+    assert.ok(!availableSpecs(registry, c).includes(stopSpec), 'недоступный /stop в списке доступных');
+    const repl = openRepl(c, registry);
+    repl.send('\x1e/');
+    await settle();
+    assert.ok(out().includes('/projects'), 'подсказка не открылась');
+    assert.ok(!out().includes('/stop'), 'недоступная в покое /stop показалась в подсказке');
+
+    // Строка «/stop» в покое: фильтр честно говорит, что команд нет, а выполнение —
+    // что команда недоступна. Оба — без обращения к сети.
+    repl.send('/stop');
+    await settle();
+    const after = out().slice(out().length - 400);
+    assert.ok(after.includes('Нет команд для «/stop»'), 'нет честного пустого результата для /stop');
+    assert.ok(after.includes('Команда сейчас недоступна'), 'нет строки о недоступности команды');
+    assert.equal(calls.length, 0, 'недоступная команда сделала сетевой вызов');
+    assert.equal(await repl.done(), 0);
+  }
+  {
+    // Тот же покой, но строка команды без набора префикса: тот же отказ без hub.
+    const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
+    const { c, out } = makeCtx(fetch);
+    const code = await driveRepl(['/stop', '/quit'], c, registry);
+    assert.equal(code, 0);
+    assert.ok(out().includes('Команда сейчас недоступна'), 'нет строки о недоступности команды');
+    assert.equal(calls.length, 0, 'недоступная команда сделала сетевой вызов');
+  }
+  {
+    // Занятый ход: /stop видим в фильтре (тот же «/st» из макета) и выполняется ровно
+    // один раз. В полном списке он на второй странице окна — тот же picker, что и для
+    // остальных списков.
+    const { live, calls } = fakeLiveSession(true);
+    const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+    c.session = live;
+    assert.equal(isCommandAvailable(stopSpec, c), true, 'при busy /stop считается недоступной');
+    const repl = openRepl(c, registry, live);
+    repl.send('\x1e/st');
+    await settle();
+    assert.ok(out().includes('/stop'), 'доступный при busy /stop не показан в фильтре');
+    repl.send('\r');
+    await settle();
+    assert.equal(calls.filter((call) => call === 'interrupt').length, 1, '/stop не прервал ровно один раз');
+    assert.equal(await repl.done(), 0);
+  }
+});
+
+test('CLI-UI-3b c4: /help печатает только доступные: в покое без /stop, при busy — с /stop', async () => {
+  const registry = createCommandRegistry();
+  {
+    // Покой: /help читает то же правило доступности, что фильтр и выполнение
+    // (availableSpecs), — и напрямую, и по строке REPL с переданным контекстом.
+    const { fetch } = makeFetch([{ match: /.*/, body: [] }]);
+    const { c, out } = makeCtx(fetch);
+    const help = helpLines(registry, c);
+    assert.ok(help.some((line) => line.includes('/projects')), '/help потерял доступную команду');
+    assert.ok(!help.some((line) => line.includes('/stop')), 'недоступная в покое /stop в /help');
+
+    const repl = openRepl(c, registry);
+    repl.send('/help\r');
+    await settle();
+    assert.ok(out().includes('/projects'), '/help не напечатал доступную команду');
+    assert.ok(!out().includes('/stop'), 'недоступная в покое /stop в выводе /help');
+    repl.send('/quit\r');
+    assert.equal(await repl.done(), 0);
+  }
+  {
+    // Занятый ход: /stop доступна и появляется в /help. Без этой половины теста
+    // «фильтровать всё всегда» прошёл бы зелёным.
+    const { live } = fakeLiveSession(true);
+    const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+    c.session = live;
+    assert.ok(helpLines(registry, c).some((line) => line.includes('/stop')), 'доступная при busy /stop не в /help');
+    const repl = openRepl(c, registry, live);
+    repl.send('/help\r');
+    await settle();
+    assert.ok(out().includes('/stop'), 'при busy /help не напечатал /stop');
+    repl.send('/quit\r');
+    assert.equal(await repl.done(), 0);
+  }
+});
+
+test('CLI-UI-3b c4: список при 40 колонках — каждая строка ≤40 ячеек; NO_COLOR сохраняет маркер «>» без ANSI-цвета', () => {
+  const registry = createCommandRegistry();
+  // Формат одной записи реестра при известной ширине: ни строка не выходит за 40.
+  const lines = formatCommandLines(registry, 40);
+  assert.equal(lines.length, registry.length);
+  for (const line of lines) {
+    assert.ok(cellWidth(line) <= 40, `строка списка шире 40 ячеек (${cellWidth(line)}): ${line}`);
+  }
+  // И при живой ширине меньше самой колонки — строка сжимается, а не разъезжается.
+  for (const width of [40, 30, 24]) {
+    for (const line of formatCommandLines(registry, width)) {
+      assert.ok(cellWidth(line) <= width, `при ${width} строка занимает ${cellWidth(line)} ячеек`);
+    }
+  }
+});
+
+test('CLI-UI-3b c4: raw-терминал при 40 колонках и NO_COLOR — маркер «>» без ANSI-цвета', async () => {
+  const registry = createCommandRegistry();
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let text = '';
+  output.setEncoding('utf8');
+  output.on('data', (chunk: string) => { text += chunk; });
+  Object.defineProperty(output, 'isTTY', { value: true });
+  Object.defineProperty(output, 'columns', { value: 40 });
+  const renderer = new TerminalRenderer(output as unknown as Writable, output as unknown as Writable);
+  const terminal = new ReplTerminal(
+    renderer,
+    registry,
+    input as unknown as NodeJS.ReadStream,
+    output as unknown as Writable,
+    c,
+  );
+  // Ширина терминала известна — как в живом REPL (startRepl зовёт refreshContext).
+  renderer.refreshContext(40);
+
+  const pending = terminal.line('› ');
+  withEnv({ NO_COLOR: '1', COLORTERM: 'truecolor' }, () => {
+    input.write('/');
+  });
+  await settle();
+  const frame = lastFrame(text);
+  const marked = frame.filter((line) => line.startsWith('> '));
+  assert.equal(marked.length, 1, 'в кадре нет ровно одного маркера «>»');
+  for (const line of frame) {
+    if (line.trim() === '') continue;
+    assert.ok(cellWidth(line) <= 40, `при 40 колонках строка занимает ${cellWidth(line)} ячеек: ${line}`);
+  }
+  // Маркер — текстовый: при NO_COLOR (и truecolor в среде) в кадре нет SGR-краски.
+  // SGR ищется кодом, а не regex с управляющим символом: та же граница, что в тесте
+  // «вывод названий не содержит управляющих последовательностей».
+  const ESC = String.fromCharCode(0x1b);
+  const hasSgr = text.split(ESC + '[').some((tail) => /^[0-9;]*m/.test(tail));
+  assert.ok(!hasSgr, 'в выводе появился ANSI-цвет при NO_COLOR');
+  terminal.close();
+  await pending;
 });

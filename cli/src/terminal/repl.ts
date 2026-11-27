@@ -1,6 +1,8 @@
-// Repl и ввод — единственный владелец stdin (§3 разреза). Одна очередь строк и один
-// редактор подсказки: второй readline для popup не создаётся, и ни фильтр, ни Tab, ни Esc
-// команду не запускают — выполняет только Enter, ровно один раз.
+// Repl и ввод — единственный владелец stdin (§3 разреза). Одна очередь строк, один
+// буфер и один редактор подсказки: второй readline для popup не создаётся, и ни фильтр,
+// ни Tab, ни Esc команду не запускают — выполняет только Enter, ровно один раз.
+// «/-список» — не отдельный механизм ввода: его держит общий TextPicker
+// (text-picker.ts), тот же, к которому подключаются следующие интерактивные вопросы.
 //
 // Три дороги ввода, один владелец:
 //  • ReplTerminal — raw-режим на реальном TTY: подсказка по префиксу обновляется на каждом
@@ -12,9 +14,13 @@
 import { Writable } from 'node:stream';
 import type { Readable } from 'node:stream';
 import readline from 'node:readline';
-import { type CommandRegistry, type CommandSpec, completionInput, filterByPrefix, formatCommandLines, helpLines, reportCommandError } from './commands.ts';
+import {
+  type CommandContext, type CommandRegistry, type CommandSpec, completionInput, filterByPrefix,
+  helpLines, isCommandAvailable, openCommandPicker, reportCommandError,
+} from './commands.ts';
 import type { LiveSession } from '../session/controller.ts';
 import { TerminalRenderer, type InputZone } from './renderer.ts';
+import { TextPicker } from './text-picker.ts';
 
 /**
  * Итог ожидания строки. `cleared` — строку снял Ctrl+C в покое (REPL продолжается),
@@ -164,43 +170,65 @@ export class LineInput {
 }
 
 /**
- * Редактор одной строки ввода с подсказкой: состояние одно на REPL.
+ * Строка пустого результата фильтра («фильтр открыт, совпадений 0») — не то же, что
+ * «подсказка закрыта»: при «/zzz» список открыт и честно говорит, что ничего не нашёл.
+ * Подсказка та же, что в макете: Esc — скрыть, Backspace — изменить фильтр.
+ */
+export function emptyFilterLine(prefix: string): string {
+  return `Нет команд для «${prefix}». Esc — скрыть, Backspace — изменить фильтр.`;
+}
+
+/**
+ * Редактор одной строки ввода с подсказкой: состояние одно на REPL — один буфер,
+ * одна input zone и один picker (TextPicker из text-picker.ts) для «/-списка».
+ * Второго readline и отдельной state machine под список нет; следующие интерактивные
+ * вопросы подключаются к тому же picker.
  * Подсказка открыта, пока в начале «/» и в набранном нет пробела (тот же признак, что в
  * макете); после пробела начинаются аргументы — список закрывается, текст остаётся.
  */
 class CompletionEditor {
   private buffer = '';
-  private candidates: CommandSpec[] = [];
-  private index = 0;
+  private picker: TextPicker<CommandSpec> | null = null;
+  /** true с Esc и до следующей правки буфера: «подсказка закрыта» — отдельное состояние. */
+  private dismissed = false;
   private lastPrefix: string | null = null;
 
   private readonly registry: CommandRegistry;
   private readonly renderer: TerminalRenderer;
+  /** Контекст для правила доступности; без него фильтр не знает, что недоступно. */
+  private readonly context: CommandContext | undefined;
 
   // Параметр-свойство класса здесь нельзя: тесты исполняются strip-only mode Node,
   // который его не поддерживает.
-  constructor(registry: CommandRegistry, renderer: TerminalRenderer) {
+  constructor(registry: CommandRegistry, renderer: TerminalRenderer, context?: CommandContext) {
     this.registry = registry;
     this.renderer = renderer;
+    this.context = context;
   }
 
   static showsCompletion(text: string): boolean {
     return text.startsWith('/') && !/\s/.test(text);
   }
 
-  get open(): boolean { return this.candidates.length > 0; }
+  /** Фильтр открыт и не скрыт Esc'ом — при 0 совпадений он показывает пустой результат. */
+  private filterActive(): boolean {
+    return !this.dismissed && CompletionEditor.showsCompletion(this.buffer);
+  }
 
-  /** Начать новую строку: префикс и выбор не переносятся из предыдущей. */
+  get open(): boolean { return this.picker !== null && this.picker.count > 0; }
+
+  /** Начать новую строку: префикс, выбор и скрытие не переносятся из предыдущей. */
   reset(): void {
     this.buffer = '';
-    this.candidates = [];
-    this.index = 0;
+    this.picker = null;
+    this.dismissed = false;
     this.lastPrefix = null;
   }
 
   /** Набрать текст (строка пайпа или обычная строка TTY): список обновляется по префиксу. */
   type(text: string): void {
     this.buffer = text;
+    this.dismissed = false; // любая правка буфера продолжает фильтр
     this.lastPrefix = null;
     this.refresh();
   }
@@ -213,30 +241,47 @@ class CompletionEditor {
   }
 
   private refresh(): void {
-    if (!CompletionEditor.showsCompletion(this.buffer)) {
-      this.candidates = [];
-      this.index = 0;
+    if (!this.filterActive()) {
+      this.picker = null;
       this.lastPrefix = null;
       return;
     }
-    this.candidates = filterByPrefix(this.registry, this.buffer);
-    if (this.candidates.length === 0) { this.index = 0; return; }
-    if (this.lastPrefix !== this.buffer) {
+    const candidates = filterByPrefix(this.registry, this.buffer, this.context);
+    if (candidates.length === 0) {
+      this.picker = null; // фильтр открыт, совпадений нет — пустой результат, не закрытая подсказка
       this.lastPrefix = this.buffer;
-      this.index = 0; // первый результат выбран сразу
+      return;
     }
-    if (this.index >= this.candidates.length) this.index = this.candidates.length - 1;
+    if (this.lastPrefix === this.buffer && this.picker !== null && this.picker.count === candidates.length) {
+      return; // тот же префикс и тот же набор совпадений: выбор остаётся
+    }
+    this.lastPrefix = this.buffer;
+    this.picker = openCommandPicker(candidates, this.width()); // первый результат выбран сразу
   }
 
+  /** Ширина вывода для формата списка: тот же источник, что у строки контекста. */
+  private width(): number | undefined {
+    const width = this.renderer.width;
+    return width > 0 ? width : undefined;
+  }
+
+  /**
+   * Печать списка в строчной форме (не-TTY): строки через renderer.suggestions,
+   * пустой результат — одной строкой без маркера.
+   */
   draw(): void {
-    if (this.candidates.length === 0) return;
-    this.renderer.suggestions(formatCommandLines(this.registry, this.candidates), this.index);
+    if (!this.filterActive()) return;
+    if (this.picker === null) {
+      this.renderer.print(emptyFilterLine(this.buffer), 'muted');
+      return;
+    }
+    this.renderer.suggestions(this.picker.visibleLines(), -1);
   }
 
   /** Tab дописывает выбранную команду и НЕ выполняет её. */
   tab(): void {
-    const spec = this.candidates[this.index];
-    if (spec === undefined) return;
+    const spec = this.picker?.selected ?? null;
+    if (spec === null) return;
     this.buffer = completionInput(this.buffer, spec);
     this.refresh(); // после пробела подсказка закрывается
   }
@@ -244,33 +289,38 @@ class CompletionEditor {
   /** Текущий текст редактора: raw-ввод забирает его после Tab. */
   get text(): string { return this.buffer; }
 
-  /** Строки подсказки для зоны raw-ввода: выбранная запись помечена «>». */
+  /** Строки подсказки для зоны raw-ввода: выбор помечен «>» самим picker'ом. */
   renderLines(): string[] {
-    if (this.candidates.length === 0) return [];
-    return formatCommandLines(this.registry, this.candidates)
-      .map((line, index) => (index === this.index ? `> ${line.trimStart()}` : line));
+    if (!this.filterActive()) return [];
+    if (this.picker === null) return [emptyFilterLine(this.buffer)];
+    return this.picker.visibleLines();
   }
 
   /** Esc скрывает список, ничего не стирая и не выполняя. */
   dismiss(): void {
-    this.candidates = [];
-    this.index = 0;
+    if (this.picker !== null) this.picker.close();
+    this.picker = null;
+    this.dismissed = true;
   }
 
+  /** ↑/↓ — выбор в picker'е (окно следует за выбором). */
   move(delta: number): void {
-    if (this.candidates.length === 0) return;
-    const next = this.index + delta;
-    if (next < 0 || next >= this.candidates.length) return;
-    this.index = next;
+    this.picker?.move(delta);
+  }
+
+  /** ←/→ — страницы списка (тот же жест, что дадут следующие списки). */
+  page(delta: number): void {
+    this.picker?.page(delta);
   }
 
   /**
    * Готовая строка для выполнения: если список открыт — выбранная запись реестра
-   * (Enter выполняет её, а не набранный префикс), иначе — как набрано.
+   * (Enter выполняет её, а не набранный префикс; закрытый picker не даёт пункта),
+   * иначе — как набрано.
    */
   submitLine(): string {
-    const spec = this.candidates[this.index];
-    if (this.candidates.length > 0 && spec !== undefined) {
+    const spec = this.picker?.submit() ?? null;
+    if (spec !== null) {
       return spec.acceptsArgument ? `${spec.name} ` : spec.name;
     }
     return this.buffer;
@@ -316,9 +366,10 @@ export class ReplTerminal {
     registry: CommandRegistry,
     input: NodeJS.ReadStream = process.stdin,
     out: NodeJS.WritableStream = process.stdout,
+    context?: CommandContext,
   ) {
     this.renderer = renderer;
-    this.editor = new CompletionEditor(registry, renderer);
+    this.editor = new CompletionEditor(registry, renderer, context);
     this.input = input;
     this.out = out;
     const stream = input as RawCapable;
@@ -408,11 +459,15 @@ export class ReplTerminal {
     if (name === 'escape') { this.editor.dismiss(); this.draw(); return; }
     if (name === 'up') { this.editor.move(-1); this.draw(); return; }
     if (name === 'down') { this.editor.move(1); this.draw(); return; }
+    // ←/→ — общий жест списков: при открытом picker'е они листают страницы, при
+    // закрытом (или в обычном тексте) — водят курсор строки.
     if (name === 'left') {
+      if (this.editor.open) { this.editor.page(-1); this.draw(); return; }
       if (this.cursor > 0) { this.cursor -= 1; this.draw(); }
       return;
     }
     if (name === 'right') {
+      if (this.editor.open) { this.editor.page(1); this.draw(); return; }
       if (this.cursor < this.buffer.length) { this.cursor += 1; this.draw(); }
       return;
     }
@@ -448,10 +503,14 @@ export class ReplTerminal {
     else this.close();
   }
 
-  /** Enter: строка уходит ровно один раз; открытый список отдаёт выбранную запись. */
+  /**
+   * Enter: строка уходит ровно один раз; открытый список отдаёт выбранную запись.
+   * Эхо — именно та строка, которая будет выполнена: при открытом списке это
+   * дописанная выбранная команда, а не набранный префикс.
+   */
   private submit(): void {
     const line = this.editor.submitLine();
-    const typed = this.buffer;
+    const typed = line;
     this.erase();
     // Пока идёт поток ответа, его строка ещё открыта: эхо, написанное сразу, приклеилось бы
     // к ответу («…текст› /stop»). Сначала закрываем строку потока — эхо встаёт отдельной.
@@ -536,6 +595,11 @@ export function releaseRawMode(input: NodeJS.ReadStream = process.stdin): void {
 export type ReplOptions = {
   /** Единый реестр slash-команд: из него же строятся подсказка и /help. */
   registry: CommandRegistry;
+  /**
+   * Контекст команд: его читает правило доступности (фильтр и выполнение — одна
+   * запись). Без него REPL не знает, что недоступно, и показывает весь реестр.
+   */
+  context?: CommandContext;
   /** Выполнить slash-команду. Возвращает null (REPL продолжается) или код выхода процесса. */
   onCommand: (name: string, args: string[]) => Promise<number | null> | number | null;
   /** Текст без slash-префикса — сообщение хода, если живого канала нет. */
@@ -580,9 +644,9 @@ function splitCommand(text: string): { name: string; args: string[] } {
  * Ошибка команды не роняет REPL: rejection ловит этот цикл и печатает renderer.
  */
 export async function startRepl(renderer: TerminalRenderer, options: ReplOptions): Promise<number> {
-  const { registry, session } = options;
+  const { registry, session, context } = options;
   const interruptExitTimeoutMs = options.interruptExitTimeoutMs ?? DEFAULT_INTERRUPT_EXIT_TIMEOUT_MS;
-  const editor = new CompletionEditor(registry, renderer);
+  const editor = new CompletionEditor(registry, renderer, context);
   // Явно переданный источник — всегда путь строк и ключей: он и есть форма теста и pipe.
   // Явный `tty` — та же форма TTY на переданных потоках: на ней проверяется raw-цикл.
   const isTty = options.tty ?? (options.input === undefined && Boolean((process.stdin as NodeJS.ReadStream).isTTY));
@@ -664,14 +728,21 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     try {
       if (text.startsWith('/')) {
         const { name, args } = splitCommand(text);
-        const known = registry.some((spec) => spec.name === `/${name}`);
-        if (!known) {
+        const spec = registry.find((item) => item.name === `/${name}`);
+        if (spec === undefined) {
           // Неизвестная команда — подсказка и 0 сетевых вызовов (§7.3).
           renderer.error(`Неизвестная команда: /${name} — /help перечисляет доступное.`);
           return null;
         }
+        // Доступность проверяется здесь же, где её читал фильтр (одна запись реестра):
+        // смена busy между показом списка и Enter не пропустит недоступную команду —
+        // её handler не зовётся вовсе, ответ — строка без обращения к hub.
+        if (context !== undefined && !isCommandAvailable(spec, context)) {
+          renderer.print('Команда сейчас недоступна. / — список доступного.', 'muted');
+          return null;
+        }
         if (name === 'help') {
-          for (const line of helpLines(registry)) renderer.print(line, 'muted');
+          for (const line of helpLines(registry, context)) renderer.print(line, 'muted');
           return null;
         }
         return await options.onCommand(name, args);
@@ -744,6 +815,7 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
       registry,
       (options.input ?? process.stdin) as NodeJS.ReadStream,
       options.output ?? process.stdout,
+      context,
     );
     // Строка контекста живёт по ширине output: на resize она пересобирается по новой
     // ширине. Отказ пересборки (поток мог закрыться раньше) не роняет REPL: строка —
@@ -836,6 +908,9 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     if (raw === '\x1b') { editor.dismiss(); continue; }
     if (raw === '\x1b[A') { editor.move(-1); editor.draw(); continue; }
     if (raw === '\x1b[B') { editor.move(1); editor.draw(); continue; }
+    // ←/→ — те же страницы списка, что в raw-форме: тот же picker, тот же жест.
+    if (raw === '\x1b[D') { editor.page(-1); editor.draw(); continue; }
+    if (raw === '\x1b[C') { editor.page(1); editor.draw(); continue; }
     const typed = raw.startsWith('\x1e') ? raw.slice(1) : raw;
     editor.type(typed);
     editor.draw(); // список показывается сразу при наборе «/» и фильтруется по префиксу

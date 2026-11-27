@@ -6,6 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
 import type { Writable } from 'node:stream';
 
 import { ApiClient, type FetchImpl } from '../src/api/client.ts';
@@ -13,7 +14,9 @@ import type { SessionDto } from '../src/api/types.ts';
 import { parseLiveMessage, type LiveMessage, type PendingMessage } from '../src/protocol/serverMessages.ts';
 import type { StoredMessage } from '../src/protocol/storedMessages.ts';
 import { ChatSessionController, type LiveSessionEvents, TurnRegistry } from '../src/session/controller.ts';
+import { type CommandContext, ContextStore, createCommandRegistry, reportCommandError } from '../src/terminal/commands.ts';
 import { TerminalRenderer } from '../src/terminal/renderer.ts';
+import { startRepl } from '../src/terminal/repl.ts';
 import { FakeHub } from './helpers/fake-hub.ts';
 
 type Harness = {
@@ -1360,4 +1363,65 @@ test('R-CR: пустой кадр и занятый черновик — ни п
   h.hub.emit({ type: 'composer_restore', sessionId: 's1', text: 'реплика', attachedPaths: null, mode: null });
   assert.deepEqual(calls, ['реплика'], 'предзаполнение не позвано');
   assert.equal(h.out().slice(before), '', 'при занятом черновике появилась лишняя строка');
+});
+
+// ─── CLI-UI-3b: доступность при выполнении — та же запись, что читал фильтр ───
+
+test('CLI-UI-3b: смена busy между показом «/stop» и Enter — недоступная команда не выполняется, 0 Interrupt', async () => {
+  const h = makeHarness();
+  const ctx = new ContextStore();
+  const c: CommandContext = {
+    api: new ApiClient('http://srv.test', async () => json([])),
+    token: 'Т',
+    ctx,
+    renderer: h.renderer,
+    session: h.controller,
+  };
+  const registry = createCommandRegistry();
+
+  // Живой занятый ход.
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+  await tick();
+  assert.equal(h.controller.isBusy(), true, 'ход не стал занятым');
+
+  // REPL на пайповых строках: тот же путь, что у живого клиента.
+  const input = new PassThrough();
+  const repl = startRepl(h.renderer, {
+    registry,
+    context: c,
+    session: h.controller,
+    onCommand: async (name, args) => {
+      const spec = registry.find((item) => item.name === `/${name}`);
+      if (spec === undefined) return null;
+      try {
+        await spec.run(c, args);
+      } catch (err) {
+        reportCommandError(h.renderer, err);
+      }
+      return null;
+    },
+    input,
+  });
+
+  // Показ списка при busy: «/st» — /stop видим (тот же пример, что в макете).
+  input.write('\x1e/st\n');
+  await tick();
+  assert.ok(h.out().includes('/stop'), 'при busy /stop не показан в фильтре');
+
+  // Ход закончился, пока список открыт: сервер сказал idle.
+  h.hub.emit(status('s1', 'idle'));
+  await tick();
+
+  // Enter по выбору, который перестал быть доступным: handler не позван, ответ —
+  // строка REPL о недоступности, 0 Interrupt за уже чужой ход.
+  const before = h.out().length;
+  input.write('\r\n');
+  await tick();
+  assert.ok(h.out().slice(before).includes('Команда сейчас недоступна'), 'нет строки о недоступности команды');
+  assert.equal(h.hub.count('interrupt:'), 0, 'недоступная /stop отправила Interrupt');
+
+  input.write('/quit\n');
+  assert.equal(await repl, 0);
 });

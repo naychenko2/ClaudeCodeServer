@@ -1957,6 +1957,40 @@ test('CLI-UI-3b c1: «/zzz» — честный пустой результат;
   assert.equal(await repl.done(), 0);
 });
 
+test('CLI-UI-3b c1: после Esc любая правка продолжает фильтр: стереть — пустой результат, набрать «/» — список', async () => {
+  const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const repl = openRepl(c, registry);
+
+  // Инвариант: «Esc — скрыть, Backspace — изменить фильтр». Скрытие переживает один
+  // жест, но не границу между ними: следующая правка открывает фильтр заново
+  // (type() снимает dismissed) — иначе «скрыть» было бы «закрыть до конца строки».
+  repl.send('\x1e/zzz');
+  await settle();
+  assert.ok(out().includes('Нет команд для «/zzz»'), 'пустой результат не показан');
+
+  const afterEsc = out().length;
+  repl.send('\x1b'); // Esc — скрыть, ничего не стирая
+  await settle();
+  assert.ok(!out().slice(afterEsc).includes('Нет команд для'), 'Esc не скрыл пустой результат');
+
+  // Правка после Esc (та же форма, что в c1): пустой результат вернулся.
+  repl.send('\x1e/zz');
+  await settle();
+  assert.ok(out().slice(afterEsc).includes('Нет команд для «/zz»'), 'правка после Esc не продолжила фильтр');
+
+  // Та же граница на второй половине инварианта: не только пустой результат, но и список.
+  const afterList = out().length;
+  repl.send('\x1e/');
+  await settle();
+  assert.ok(out().slice(afterList).includes('/projects'), 'набор «/» после Esc не вернул список');
+
+  repl.send('/quit\r');
+  assert.equal(await repl.done(), 0);
+  assert.equal(calls.length, 0, 'навигация скрытого фильтра сделала сетевой вызов');
+});
+
 test('CLI-UI-3b c2: raw-TTY — «>» реально двигается стрелками; Tab дописывает, Enter выполняет ровно один раз, Esc закрывает без выполнения', async () => {
   const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
   const registry = createCommandRegistry();
@@ -2022,8 +2056,8 @@ test('CLI-UI-3b c4: /stop показывается только при busy; п�
   const registry = createCommandRegistry();
   const stopSpec = registry.find((spec) => spec.name === '/stop')!;
   {
-    // Покой (живого канала нет): /stop нет ни в подсказке, ни в /help; прямой ввод —
-    // строка о недоступности, 0 сетевых вызовов.
+    // Покой (живого канала нет): /stop нет в подсказке; прямой ввод — строка о
+    // недоступности, 0 сетевых вызовов. /help по доступности проверяет свой тест ниже.
     const { fetch, calls } = makeFetch([{ match: /.*/, body: [] }]);
     const { c, out } = makeCtx(fetch);
     // То же правило, что читает фильтр и выполнение, читается и здесь напрямую.
@@ -2069,6 +2103,41 @@ test('CLI-UI-3b c4: /stop показывается только при busy; п�
     repl.send('\r');
     await settle();
     assert.equal(calls.filter((call) => call === 'interrupt').length, 1, '/stop не прервал ровно один раз');
+    assert.equal(await repl.done(), 0);
+  }
+});
+
+test('CLI-UI-3b c4: /help печатает только доступные: в покое без /stop, при busy — с /stop', async () => {
+  const registry = createCommandRegistry();
+  {
+    // Покой: /help читает то же правило доступности, что фильтр и выполнение
+    // (availableSpecs), — и напрямую, и по строке REPL с переданным контекстом.
+    const { fetch } = makeFetch([{ match: /.*/, body: [] }]);
+    const { c, out } = makeCtx(fetch);
+    const help = helpLines(registry, c);
+    assert.ok(help.some((line) => line.includes('/projects')), '/help потерял доступную команду');
+    assert.ok(!help.some((line) => line.includes('/stop')), 'недоступная в покое /stop в /help');
+
+    const repl = openRepl(c, registry);
+    repl.send('/help\r');
+    await settle();
+    assert.ok(out().includes('/projects'), '/help не напечатал доступную команду');
+    assert.ok(!out().includes('/stop'), 'недоступная в покое /stop в выводе /help');
+    repl.send('/quit\r');
+    assert.equal(await repl.done(), 0);
+  }
+  {
+    // Занятый ход: /stop доступна и появляется в /help. Без этой половины теста
+    // «фильтровать всё всегда» прошёл бы зелёным.
+    const { live } = fakeLiveSession(true);
+    const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+    c.session = live;
+    assert.ok(helpLines(registry, c).some((line) => line.includes('/stop')), 'доступная при busy /stop не в /help');
+    const repl = openRepl(c, registry, live);
+    repl.send('/help\r');
+    await settle();
+    assert.ok(out().includes('/stop'), 'при busy /help не напечатал /stop');
+    repl.send('/quit\r');
     assert.equal(await repl.done(), 0);
   }
 });

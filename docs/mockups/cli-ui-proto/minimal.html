@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="ru" data-theme="dark" data-mono="false">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CLI-UI-2 · Минимальный inline REPL</title>
+  <!-- featureId: 1c5a2169-4b83-40d9-8d82-cc6cd5e0675a; stepRef: CLI-UI-2 -->
+  <style>
+    /* Значения токенов дословно повторяют frontend/src/lib/theme.css. */
+    :root {
+      color-scheme: light;
+      --c-bg-main: #F4F0E8; --c-bg-panel: #EDE7DC; --c-bg-card: #FBF8F2;
+      --c-bg-white: #FFFFFF; --c-bg-selected: #E8E1D4; --c-bg-inset: #E7E0D2;
+      --c-text-heading: #2A251F; --c-text-primary: #39332B; --c-text-secondary: #756B5E;
+      --c-text-muted: #9A8F7E; --c-accent: #D97757; --c-accent-light: #F4ECE1;
+      --c-accent-muted: #EAD3C5; --c-border: #E0D7C8; --c-border-light: #E8E1D4;
+      --c-divider: #DDD4C4; --c-success-text: #3F7A4F; --c-warning-text: #8A6A28;
+      --c-danger-text: #B4452F; --c-danger-bg: #FBF1EC; --c-danger-border: #F5C6BF;
+      --shadow-focus: 0 0 0 3px rgba(217, 119, 87, 0.14);
+      --page: var(--c-bg-main); --surface: var(--c-bg-card); --term: var(--c-bg-white);
+      --ink: var(--c-text-primary); --heading: var(--c-text-heading); --muted: var(--c-text-secondary);
+      --accent-ink: var(--c-text-heading); --accent-line: var(--c-accent); --selected: var(--c-accent-light);
+      --success: var(--c-success-text); --warning: var(--c-warning-text); --error: var(--c-danger-text);
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --c-bg-main: #201C18; --c-bg-panel: #272320; --c-bg-card: #2E2A25;
+      --c-bg-white: #2E2A25; --c-bg-selected: #38332D; --c-bg-inset: #1B1815;
+      --c-text-heading: #F2ECE1; --c-text-primary: #EDE6DB; --c-text-secondary: #B3A897;
+      --c-text-muted: #8A8072; --c-accent: #E38A6A; --c-accent-light: #3A2E27;
+      --c-accent-muted: #4A362C; --c-border: #3D3830; --c-border-light: #34302A;
+      --c-divider: #454037; --c-success-text: #8FCB79; --c-warning-text: #E7B96E;
+      --c-danger-text: #EE8A72; --c-danger-bg: #331F1B; --c-danger-border: #5A302A;
+      --shadow-focus: 0 0 0 3px rgba(227, 138, 106, 0.24);
+      --accent-ink: var(--c-accent);
+    }
+    :root[data-mono="true"] {
+      --accent-ink: var(--c-text-heading); --accent-line: var(--c-text-secondary);
+      --selected: transparent; --success: var(--c-text-primary);
+      --warning: var(--c-text-primary); --error: var(--c-text-heading);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 280px; background: var(--page); color: var(--ink); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    button, input { font: inherit; }
+    button, a { touch-action: manipulation; }
+    button:focus-visible, input:focus-visible, a:focus-visible, .terminal-scroll:focus-visible {
+      outline: 2px solid var(--accent-line); outline-offset: 3px; box-shadow: var(--shadow-focus);
+    }
+    .page { width: min(1120px, 100%); margin: 0 auto; padding: 24px; }
+    .page-header { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; margin-bottom: 18px; }
+    .eyebrow { margin: 0 0 4px; color: var(--muted); font-size: 12px; }
+    h1 { margin: 0 0 5px; color: var(--heading); font-size: 22px; line-height: 1.25; }
+    .subtitle { max-width: 660px; margin: 0; color: var(--muted); }
+    .variant-links { display: flex; flex-wrap: wrap; gap: 6px; }
+    .variant-links a { min-height: 40px; display: inline-flex; align-items: center; padding: 7px 10px; border: 1px solid var(--c-border); border-radius: 6px; color: var(--heading); text-decoration: none; }
+    .variant-links a[aria-current="page"] { background: var(--selected); border-color: var(--accent-line); }
+    .demo-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .control-group { display: flex; gap: 0; }
+    .control, .scenario, .send, .stop {
+      min-height: 40px; border: 1px solid var(--c-border); background: var(--surface); color: var(--heading); cursor: pointer;
+    }
+    .control { padding: 7px 11px; }
+    .control-group .control:first-child { border-radius: 6px 0 0 6px; }
+    .control-group .control:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+    .control.standalone { border-radius: 6px; }
+    .control:hover, .scenario:hover, .send:hover, .stop:hover { background: var(--c-bg-selected); }
+    .control[aria-pressed="true"] { background: var(--selected); border-color: var(--accent-line); }
+    :root[data-mono="true"] .control[aria-pressed="true"]::before { content: "[x] "; }
+    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 20px; align-items: start; }
+    .terminal {
+      --terminal-cols: 80;
+      width: min(100%, calc(var(--terminal-cols) * 1ch + 34px)); min-width: 0; overflow: hidden;
+      border: 1px solid var(--c-border); border-radius: 8px; background: var(--term); color: var(--ink);
+      font-family: "Cascadia Mono", "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    .terminal[data-cols="40"] { --terminal-cols: 40; }
+    .terminal-title { display: flex; justify-content: space-between; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--c-border-light); color: var(--muted); font-size: 12px; }
+    .terminal-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .terminal-scroll { height: 474px; overflow: auto; overscroll-behavior: contain; scrollbar-color: var(--c-border) transparent; }
+    .output { padding: 12px 16px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .line { min-height: 21px; }
+    .line.command { color: var(--accent-ink); font-weight: 700; }
+    .line.muted { color: var(--muted); }
+    .line.success { color: var(--success); }
+    .line.warning { color: var(--warning); }
+    .line.error { color: var(--error); font-weight: 700; }
+    .line.speaker { margin-top: 12px; color: var(--heading); font-weight: 700; }
+    .line.queue { padding-left: 2ch; }
+    .context-wrap { border-top: 1px solid var(--c-border); }
+    .context-line { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 8px 16px; color: var(--muted); font-size: 13px; line-height: 1.4; }
+    .context-mark { flex: 0 0 auto; color: var(--accent-ink); font-weight: 700; }
+    .context-text { min-width: 0; overflow-wrap: anywhere; }
+    .context-line[data-kind="working"] .context-mark, .context-line[data-kind="working"] .context-state { color: var(--warning); }
+    .context-line[data-kind="permission"] .context-mark, .context-line[data-kind="permission"] .context-state { color: var(--error); }
+    .context-line[data-kind="ready"] .context-state { color: var(--success); }
+    .context-narrow { display: none; }
+    .terminal[data-cols="40"] .context-wide { display: none; }
+    .terminal[data-cols="40"] .context-narrow { display: inline; }
+    .composer { display: flex; align-items: center; gap: 8px; padding: 8px 16px 10px; border-top: 1px solid var(--c-border-light); }
+    .prompt { flex: 0 0 auto; max-width: 15ch; overflow: hidden; text-overflow: ellipsis; color: var(--accent-ink); font-weight: 700; }
+    .composer input { min-width: 0; flex: 1; min-height: 40px; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; }
+    .composer input::placeholder { color: var(--muted); opacity: 1; }
+    .composer-key { flex: 0 0 auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .send, .stop { flex: 0 0 auto; min-height: 40px; padding: 6px 9px; border-radius: 6px; background: transparent; font-family: inherit; font-size: 12px; }
+    .send { border-color: var(--accent-line); }
+    .stop { color: var(--warning); white-space: nowrap; }
+    .stop:disabled { color: var(--muted); opacity: .55; cursor: not-allowed; }
+    .hint { padding: 0 16px 10px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    .scenarios { min-width: 0; }
+    .scenarios h2 { margin: 0 0 8px; color: var(--heading); font-size: 16px; }
+    .scenario-list { display: grid; gap: 6px; }
+    .scenario { position: relative; width: 100%; min-height: 40px; padding: 8px 10px; border-radius: 6px; background: transparent; text-align: left; }
+    .scenario[aria-pressed="true"] { background: var(--selected); border-color: var(--accent-line); }
+    :root[data-mono="true"] .scenario[aria-pressed="true"]::before { content: "> "; font-weight: 700; }
+    .note { margin: 12px 0 0; color: var(--muted); font-size: 12px; }
+    .demo-foot { margin: 18px 0 0; padding-top: 12px; border-top: 1px solid var(--c-border); color: var(--muted); font-size: 12px; }
+    @media (max-width: 900px) {
+      .workspace { grid-template-columns: 1fr; }
+      .scenario-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 620px) {
+      .page { padding: 16px 12px; }
+      .page-header { flex-direction: column; }
+      .scenario-list { grid-template-columns: 1fr 1fr; }
+      .terminal-scroll { height: 430px; }
+      .composer { flex-wrap: wrap; }
+      .composer input { flex-basis: calc(100% - 12ch); }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; } }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="page-header">
+      <div>
+        <p class="eyebrow">CLI-UI-2 · вариант 1 из 3</p>
+        <h1>Минимальный inline REPL</h1>
+        <p class="subtitle">Естественный scrollback и одна постоянная строка: где я, что происходит и какое действие доступно сейчас.</p>
+      </div>
+      <nav class="variant-links" aria-label="Варианты прототипа">
+        <a href="minimal.html" aria-current="page">Минимализм</a>
+        <a href="pannels.html">Панели</a>
+        <a href="hybrid.html">Промежуточный</a>
+      </nav>
+    </header>
+
+    <section class="demo-controls" aria-label="Параметры отображения">
+      <div class="control-group" role="group" aria-label="Ширина терминала">
+        <button class="control" type="button" data-cols="80" aria-pressed="true">80 колонок</button>
+        <button class="control" type="button" data-cols="40" aria-pressed="false">40 колонок</button>
+      </div>
+      <button class="control standalone" id="themeButton" type="button" aria-pressed="false">Светлая тема</button>
+      <button class="control standalone" id="monoButton" type="button" aria-pressed="false">NO_COLOR / mono</button>
+    </section>
+
+    <div class="workspace">
+      <section class="terminal" id="terminal" data-cols="80" aria-label="Минимальный терминальный клиент AI Home">
+        <div class="terminal-title"><span>aih · AI Home</span><span id="dimensions">80 × 24</span></div>
+        <div class="terminal-scroll" id="scroll" tabindex="0" aria-label="Естественная история терминала">
+          <div class="output" id="output" role="log" aria-live="polite" aria-relevant="additions text"></div>
+        </div>
+        <div class="context-wrap">
+          <div class="context-line" id="context" data-kind="ready" role="status" aria-live="polite">
+            <span class="context-mark" id="contextMark" aria-hidden="true">›</span>
+            <span class="context-text">
+              <span class="context-wide" id="contextWide">AI Home / Макет CLI · Майя · Sonnet 4.5 · связь ✓ · <span class="context-state" id="contextStateWide">готов</span></span>
+              <span class="context-narrow" id="contextNarrow">AI Home/CLI · Майя · ✓ · <span class="context-state" id="contextStateNarrow">готов</span></span>
+            </span>
+          </div>
+          <form class="composer" id="composer">
+            <label class="prompt" id="prompt" for="input">Майя ›</label>
+            <input id="input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="сообщение или /help" aria-describedby="hint">
+            <span class="composer-key" aria-hidden="true">Enter ↵</span>
+          </form>
+          <div class="hint" id="hint">Enter — отправить · /help — команды · ? — клавиши</div>
+        </div>
+      </section>
+
+      <aside class="scenarios" aria-label="Состояния прототипа">
+        <h2>Состояние</h2>
+        <div class="scenario-list">
+          <button class="scenario" type="button" data-scenario="start" aria-pressed="true">Старт</button>
+          <button class="scenario" type="button" data-scenario="stream" aria-pressed="false">Поток</button>
+          <button class="scenario" type="button" data-scenario="permission" aria-pressed="false">Разрешение</button>
+          <button class="scenario" type="button" data-scenario="queue" aria-pressed="false">Очередь · 2</button>
+          <button class="scenario" type="button" data-scenario="stop" aria-pressed="false">Стоп · занятый черновик</button>
+          <button class="scenario" type="button" data-scenario="empty" aria-pressed="false">Пустая очередь</button>
+        </div>
+        <p class="note">В разрешении ответьте <strong>1</strong>, <strong>2</strong> или <strong>3</strong>. Пустой Enter отклоняет. В состоянии «Стоп» очистите черновик и введите <strong>/restore</strong> — возврат произойдёт только в пустое поле.</p>
+        <p class="note">Список справа — управление макетом, не часть терминального UI. Никаких сетевых запросов и внешних ресурсов.</p>
+      </aside>
+    </div>
+    <p class="demo-foot">Приёмы: адаптивная строка контекста (кандидат 1), честные queued-сообщения и безопасный numbered fallback. В узкой ширине сначала скрываются модель и длинное имя чата, затем сокращается проект — состояние и связь остаются всегда.</p>
+  </main>
+
+  <script>
+    (() => {
+      'use strict';
+      const root = document.documentElement;
+      const terminal = document.getElementById('terminal');
+      const output = document.getElementById('output');
+      const scroll = document.getElementById('scroll');
+      const input = document.getElementById('input');
+      const prompt = document.getElementById('prompt');
+      const hint = document.getElementById('hint');
+      const stopButton = { disabled: true };
+      const context = document.getElementById('context');
+      const contextMark = document.getElementById('contextMark');
+      const contextStateWide = document.getElementById('contextStateWide');
+      const contextStateNarrow = document.getElementById('contextStateNarrow');
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      let timer = null;
+      let state = { scenario: 'start', busy: false, queue: [], restored: '', streamDone: false };
+
+      const escapeHtml = value => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+      const line = (text = '', className = '') => `<div class="line ${className}">${text || ' '}</div>`;
+      const queueLines = () => state.queue.map((text, index) => line(`[${index + 1}] ${escapeHtml(text)}`, 'queue')).join('');
+
+      function baseStart() {
+        return line('$ aih', 'command') +
+          line('✓ andrey · связь с AI Home установлена', 'success') +
+          line('AI Home / Макет терминального клиента · Майя', 'muted') +
+          line('История пуста. Первое сообщение начнёт ход.') +
+          line('Дальше: напишите запрос или /help.', 'muted');
+      }
+
+      function scenarioHtml(name) {
+        if (name === 'start') return baseStart();
+        if (name === 'stream') {
+          return line('Вы', 'speaker') + line('Оставь в статусе только нужное на 40 колонках.') +
+            line('✓ Read docs/design/guidelines.md · сверка токенов', 'muted') +
+            line('Майя', 'speaker') + line('Сначала уберу из строки модель и длинное имя чата. ') +
+            '<div class="line" id="streamText"></div>';
+        }
+        if (name === 'permission') {
+          return line('Майя', 'speaker') + line('Проверю состояние рабочего дерева.') +
+            line('? Разрешение 1 из 1', 'warning') +
+            line('Инструмент: Bash') +
+            line('Команда: git status --short', 'command') +
+            line('Каталог: /home/an/AIHome', 'muted') +
+            line('1 — разрешить один раз') +
+            line('2 — всегда: только git status --short в AI Home') +
+            line('3 — отклонить · Enter = 3 · 3 <текст> = отказ с комментарием', 'warning');
+        }
+        if (name === 'queue') {
+          return line('Майя', 'speaker') + line('Текущий ход ещё выполняется; queued не считается запущенным.') +
+            line('Очередь · 2 реплики', 'warning') + queueLines() +
+            line('Enter — добавить в очередь · /steer <текст> — направить текущий ход', 'muted');
+        }
+        if (name === 'stop') {
+          return line('Майя', 'speaker') + line('Сохраняю частичный ответ: он уже напечатан выше.') +
+            line('[поток остановлен]', 'warning') + line('^C', 'command') +
+            line('✓ Стоп подтверждён сервером', 'success') +
+            line(`Сервер вернул текст: «${state.restored}».`) +
+            line('! Локальный черновик занят: возврат НЕ вставлен.', 'error') +
+            line('Возвращённый текст сохранён. Очистите поле и введите /restore.', 'muted');
+        }
+        if (name === 'empty') {
+          return baseStart() + line('Очередь пуста · 0 реплик', 'success') +
+            line('Следующее сообщение начнёт ход сразу.', 'muted');
+        }
+        return '';
+      }
+
+      function setContext(kind, text) {
+        context.dataset.kind = kind;
+        contextMark.textContent = kind === 'working' ? '●' : kind === 'permission' ? '!' : kind === 'ready' ? '✓' : '›';
+        contextStateWide.textContent = text;
+        contextStateNarrow.textContent = text;
+      }
+
+      function render(name, preserveDraft = false) {
+        clearInterval(timer);
+        timer = null;
+        state.scenario = name;
+        state.busy = ['stream', 'queue'].includes(name);
+        state.streamDone = false;
+        if (name === 'queue' && !state.queue.length) state.queue = ['Покажи, что изменится на 40 колонках.', 'После этого сравни светлую тему.'];
+        if (name === 'stop') state.restored = state.restored || 'Добавь проверку NO_COLOR перед выкаткой.';
+        output.innerHTML = scenarioHtml(name);
+        document.querySelectorAll('[data-scenario]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.scenario === name)));
+        stopButton.disabled = !state.busy && name !== 'permission';
+        prompt.textContent = name === 'permission' ? '1/2/3 ›' : 'Майя ›';
+        input.placeholder = name === 'permission' ? 'Enter = отказ' : 'сообщение или /help';
+        if (!preserveDraft) input.value = name === 'stop' ? 'Мой локальный черновик — не затирать.' : '';
+
+        if (name === 'stream') {
+          setContext('working', 'ход идёт · Esc = Стоп');
+          hint.textContent = 'Ввод остаётся локальным · Enter — в очередь · Esc — Стоп';
+          runStream();
+        } else if (name === 'queue') {
+          setContext('working', 'ход идёт · очередь 2');
+          hint.textContent = 'Enter — в очередь · /steer — направить ход · Esc — Стоп';
+        } else if (name === 'permission') {
+          setContext('permission', 'ждёт решения · Enter = отказ');
+          hint.textContent = '1 — once · 2 — always с областью · 3 / Enter — reject';
+        } else if (name === 'stop') {
+          setContext('ready', 'остановлен · черновик сохранён');
+          hint.textContent = 'Занятый черновик не перезаписан · /restore — только в пустое поле';
+        } else if (name === 'empty') {
+          setContext('ready', 'готов · очередь 0');
+          hint.textContent = 'Enter — отправить сразу · очередь пуста';
+        } else {
+          setContext('ready', 'готов к вводу');
+          hint.textContent = 'Enter — отправить · /help — команды · ? — клавиши';
+        }
+        scroll.scrollTop = scroll.scrollHeight;
+        input.focus();
+      }
+
+      function runStream() {
+        const target = document.getElementById('streamText');
+        const text = 'Связь и состояние не скрываю: они нужны для следующего действия. Проект сокращается последним.';
+        if (reducedMotion) {
+          target.textContent = text;
+          state.streamDone = true;
+          state.busy = false;
+          stopButton.disabled = true;
+          setContext('ready', 'готово · 4,2 с');
+          return;
+        }
+        let index = 0;
+        timer = setInterval(() => {
+          target.textContent = text.slice(0, index += 3);
+          scroll.scrollTop = scroll.scrollHeight;
+          if (index >= text.length) {
+            clearInterval(timer);
+            state.streamDone = true;
+            state.busy = false;
+            stopButton.disabled = true;
+            setContext('ready', 'готово · 4,2 с');
+            hint.textContent = 'Enter — отправить · очередь пуста';
+          }
+        }, 55);
+      }
+
+      function stopCurrent() {
+        const draft = input.value;
+        const restored = 'Добавь проверку NO_COLOR перед выкаткой.';
+        clearInterval(timer);
+        state.restored = restored;
+        if (state.scenario === 'stop') return;
+        if (draft.trim()) {
+          render('stop', true);
+          input.value = draft;
+          return;
+        }
+        render('stop');
+        input.value = restored;
+        output.insertAdjacentHTML('beforeend', line('Поле было пустым: возвращённый текст вставлен в composer.', 'success'));
+        setContext('ready', 'остановлен · текст возвращён');
+        scroll.scrollTop = scroll.scrollHeight;
+      }
+
+      function appendUserMessage(text, queued = false) {
+        output.insertAdjacentHTML('beforeend', line(queued ? `[очередь ${state.queue.length}] ${escapeHtml(text)}` : `Вы: ${escapeHtml(text)}`, queued ? 'queue' : 'speaker'));
+        if (!queued) output.insertAdjacentHTML('beforeend', line('Принято. Демонстрационный ответ не обращается к серверу.', 'muted'));
+        scroll.scrollTop = scroll.scrollHeight;
+      }
+
+      document.getElementById('composer').addEventListener('submit', event => {
+        event.preventDefault();
+        const raw = input.value;
+        const text = raw.trim();
+        if (state.scenario === 'permission') {
+          if (text === '1') {
+            output.insertAdjacentHTML('beforeend', line('✓ Разрешено один раз: git status --short.', 'success'));
+            setContext('ready', 'разрешено один раз');
+          } else if (text === '2') {
+            output.insertAdjacentHTML('beforeend', line('✓ Always: git status --short · только проект AI Home.', 'success'));
+            setContext('ready', 'правило сохранено для проекта');
+          } else {
+            const comment = text.startsWith('3 ') ? text.slice(2).trim() : '';
+            output.insertAdjacentHTML('beforeend', line(comment ? `Отклонено. Комментарий: ${escapeHtml(comment)}` : 'Отклонено без выполнения команды.', 'warning'));
+            setContext('ready', 'отклонено · команда не выполнялась');
+          }
+          state.scenario = 'resolved';
+          input.value = '';
+          prompt.textContent = 'Майя ›';
+          input.placeholder = 'сообщение или /help';
+          stopButton.disabled = true;
+          scroll.scrollTop = scroll.scrollHeight;
+          return;
+        }
+        if (!text) return;
+        if (text === '/stop' || text === '?') {
+          if (text === '/stop' && (state.busy || state.scenario === 'permission')) stopCurrent();
+          else if (text === '?') {
+            output.insertAdjacentHTML('beforeend', line('Клавиши: Enter — отправить/в очередь · Esc — Стоп · /restore — вернуть текст в пустое поле.', 'muted'));
+            input.value = '';
+            scroll.scrollTop = scroll.scrollHeight;
+          }
+          return;
+        }
+        if (text === '/help') {
+          output.insertAdjacentHTML('beforeend', line('/help — эта справка · /stop — прервать · /steer <текст> — направить ход · /restore — вернуть после Стоп.', 'muted'));
+          input.value = '';
+          scroll.scrollTop = scroll.scrollHeight;
+          return;
+        }
+        if (text === '/restore') {
+          if (state.restored) input.value = state.restored;
+          return;
+        }
+        if (text.startsWith('/steer')) {
+          output.insertAdjacentHTML('beforeend', line('Steer отправлен в активный ход, очередь не изменилась.', 'success'));
+          input.value = '';
+          scroll.scrollTop = scroll.scrollHeight;
+          return;
+        }
+        if (state.busy) {
+          state.queue.push(text);
+          appendUserMessage(text, true);
+          input.value = '';
+          setContext('working', `ход идёт · очередь ${state.queue.length}`);
+          return;
+        }
+        appendUserMessage(text);
+        input.value = '';
+      });
+
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && (state.busy || state.scenario === 'permission')) {
+          event.preventDefault();
+          stopCurrent();
+        }
+        if (event.ctrlKey && event.key.toLowerCase() === 'c' && (state.busy || state.scenario === 'permission')) {
+          event.preventDefault();
+          stopCurrent();
+        }
+      });
+      document.querySelectorAll('[data-scenario]').forEach(button => button.addEventListener('click', () => {
+        state.queue = [];
+        state.restored = '';
+        render(button.dataset.scenario);
+      }));
+      document.querySelectorAll('.control[data-cols]').forEach(button => button.addEventListener('click', () => {
+        terminal.dataset.cols = button.dataset.cols;
+        document.getElementById('dimensions').textContent = `${button.dataset.cols} × 24`;
+        document.querySelectorAll('.control[data-cols]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+      }));
+      document.getElementById('themeButton').addEventListener('click', event => {
+        const light = root.dataset.theme !== 'light';
+        root.dataset.theme = light ? 'light' : 'dark';
+        event.currentTarget.textContent = light ? 'Тёмная тема' : 'Светлая тема';
+        event.currentTarget.setAttribute('aria-pressed', String(light));
+      });
+      document.getElementById('monoButton').addEventListener('click', event => {
+        const mono = root.dataset.mono !== 'true';
+        root.dataset.mono = String(mono);
+        event.currentTarget.setAttribute('aria-pressed', String(mono));
+      });
+      render('start');
+    })();
+  </script>
+</body>
+</html>

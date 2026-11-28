@@ -39,21 +39,19 @@ public static class TranscriptProbe
         return null;
     }
 
-    // ТОЧНЫЙ путь главного транскрипта этой сессии: только соглашение <flat-cwd>/<csid>.jsonl,
-    // без обхода соседних папок (в отличие от FindMainTranscript выше). Нужен доказательству
-    // доставки уточнения (W2-STDIN/W3-JOURNAL): обход чужих папок дал бы ложное «доказано» по
-    // копии другой сессии или другого профиля — а чужой профиль/чужой cwd не говорит ничего о
-    // том, дошёл ли текст до ЭТОЙ сессии. null — файла по соглашению нет.
-    public static string? FindMainTranscriptExact(string cwd, string claudeSessionId)
+    // ТОЧНЫЙ путь главного транскрипта этой сессии: только соглашение
+    // {profileRoot}/projects/<flat-cwd>/<csid>.jsonl, где profileRoot — фактический профиль
+    // прогона (CLAUDE_CONFIG_DIR того хода). Никакого обхода чужих корней и фолбэк-перебора
+    // папок (в отличие от FindMainTranscript выше): нужен доказательству доставки уточнения
+    // (W2-STDIN/W3-JOURNAL), а оно действительно только в профиле, где этот прогон реально запущен —
+    // копия в чужом профиле (тот же csid) не говорит ничего о том, дошёл ли текст до ЭТОЙ
+    // сессии. null профиль / нет файла по соглашению — null: недоказанное не считается доставленным.
+    public static string? FindMainTranscriptExact(string? profileRoot, string cwd, string claudeSessionId)
     {
-        if (string.IsNullOrEmpty(cwd) || string.IsNullOrEmpty(claudeSessionId)) return null;
+        if (string.IsNullOrEmpty(profileRoot) || string.IsNullOrEmpty(cwd) || string.IsNullOrEmpty(claudeSessionId)) return null;
         var flat = string.Concat(cwd.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-'));
-        foreach (var root in TranscriptRoots.AllowedRoots)
-        {
-            var byConvention = Path.Combine(root, flat, claudeSessionId + ".jsonl");
-            if (File.Exists(byConvention)) return byConvention;
-        }
-        return null;
+        var byConvention = Path.Combine(profileRoot!, "projects", flat, claudeSessionId + ".jsonl");
+        return File.Exists(byConvention) ? byConvention : null;
     }
 
     // Есть ли в транскрипте user-запись с этим uuid — доказательство, что строку ЧИТАЛ процесс

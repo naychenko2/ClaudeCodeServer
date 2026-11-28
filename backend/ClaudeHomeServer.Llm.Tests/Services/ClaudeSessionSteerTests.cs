@@ -205,10 +205,11 @@ public class ClaudeSessionSteerTests : IDisposable
     private Harness NewHarness(bool transcriptOnServer = true, TimeSpan? continuationStartGrace = null)
     {
         var h = new Harness();
-        // Корень транскриптов — временный, зарегистрированный как разрешённый: тест не пишет
-        // в живой ~/.claude/projects и не зависит от того, есть ли он на машине CI.
+        // Корень профиля прогона — временный: он же корень транскриптов этого теста.
+        // Доказательство доставки смотрит ТОЛЬКО его (FindMainTranscriptExact по фактическому
+        // профилю хода), поэтому тест не пишет в живой ~/.claude/projects и не зависит от того,
+        // есть ли он на машине CI.
         var root = NewTempDir();
-        TranscriptRoots.AddAllowedRoot(root);
         var cwd = Path.Combine(root, "cwd-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(cwd);
         h.Cwd = cwd;
@@ -231,6 +232,8 @@ public class ClaudeSessionSteerTests : IDisposable
         h.Run = NewRun(h.Cli.Process);
         SessionField(session, "_run", h.Run);
         SessionField(session, "_runCwd", cwd);
+        // Профиль этого прогона (CLAUDE_CONFIG_DIR): доказательство ищет транскрипт только в нём
+        SessionField(session, "_turnConfigRoot", root);
 
         var verdicts = h.Verdicts;
         session.OnSteerDelivered = v => { lock (verdicts) verdicts.Add(v); return Task.CompletedTask; };
@@ -244,11 +247,11 @@ public class ClaudeSessionSteerTests : IDisposable
     }
 
     // Транскрипт этого прогона — по тому же соглашению, что резолвит FindMainTranscriptExact:
-    // <разрешённый корень>/<flatten(абсолютный cwd)>/<csid>.jsonl.
+    // <корень профиля прогона>/projects/<flatten(абсолютный cwd)>/<csid>.jsonl.
     private static void WriteTranscript(Harness h, string userUuid)
     {
         var root = Path.GetDirectoryName(h.Cwd)!;
-        var path = Path.Combine(root, Flatten(h.Cwd), CsId + ".jsonl");
+        var path = Path.Combine(root, "projects", Flatten(h.Cwd), CsId + ".jsonl");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.AppendAllText(path,
             "{\"type\":\"user\",\"uuid\":\"" + userUuid + "\",\"message\":{\"role\":\"user\",\"content\":\"ход\"}}\n");
@@ -475,6 +478,44 @@ public class ClaudeSessionSteerTests : IDisposable
         // Повторный хвост того же эпизода — no-op: второго вердикта нет
         await Drive(h.Session, h.Run, TailResultLine);
         lock (h.Verdicts) h.Verdicts.Should().ContainSingle();
+    }
+
+    // ── Сценарий 6b. Тот же csid в чужом профиле: не доказательство, usage сохранён ─────
+
+    [Fact]
+    public async Task TailResult_TranscriptInForeignProfile_IsUnprovenButKeepsUsage()
+    {
+        var h = NewHarness();
+        var id = NewSteerId();
+        (await h.Session.TrySteerAsync("уточнение при чужом профиле", id)).Should().Be(SteerOutcome.Accepted);
+        await Drive(h.Session, h.Run, PrimaryResult);
+
+        // Копия той же сессии в ЧУЖОМ профиле: тот же csid, тот же uuid добавки, та же раскладка
+        // projects/<flat-cwd>/ — и зарегистрирована как разрешённый корень (её нашёл бы обход
+        // AllowedRoots). В собственном профиле прогона файла нет — он ничего не доказывает.
+        var foreignProjects = Path.Combine(NewTempDir(), "projects");
+        var foreignPath = Path.Combine(foreignProjects, Flatten(h.Cwd), CsId + ".jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(foreignPath)!);
+        TranscriptRoots.AddAllowedRoot(foreignProjects);
+        File.AppendAllText(foreignPath,
+            "{\"type\":\"user\",\"uuid\":\"" + id + "\",\"message\":{\"role\":\"user\",\"content\":\"ход\"}}\n");
+
+        await Drive(h.Session, h.Run, MainStreamEvent);
+        await Drive(h.Session, h.Run, TailResultLine);
+
+        lock (h.Verdicts)
+        {
+            h.Verdicts.Should().ContainSingle();
+            var v = h.Verdicts[0];
+            v.CompletedIds.Should().BeEmpty("чужой профиль с тем же csid доставку не доказывает");
+            v.UnprovenIds.Should().Equal(id);
+            // Недоказанное не теряет расход: он уже случился и должен быть учтён
+            v.TailResult.Should().NotBeNull();
+            v.TailResult!.Usage!.InputTokens.Should().Be(50);
+            v.TailResult!.TotalCostUsd.Should().Be(1.0);
+        }
+        h.Session.Info.LastCostState!.TotalCostUsd.Should().Be(2.0);
+        h.RestoreSteerCalls.Should().Be(0);
     }
 
     // ── Сценарий 7. Окно/смерть прогона: Unproven ровно один раз ───────────────────────

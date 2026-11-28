@@ -7150,7 +7150,8 @@ public class ClaudeSession : ILlmSessionAdapter
         }
         finally { _stdinLock.Release(); }
 
-        var transcriptPath = TranscriptProbe.FindMainTranscriptExact(_runCwd ?? _rootPath, Info.ClaudeSessionId ?? "");
+        var transcriptPath = TranscriptProbe.FindMainTranscriptExact(
+            HostProfileRootOfRun(), _runCwd ?? _rootPath, Info.ClaudeSessionId ?? "");
         var completed = new List<string>();
         var unproven = new List<string>();
         foreach (var id in ids)
@@ -7175,6 +7176,23 @@ public class ClaudeSession : ILlmSessionAdapter
                     $"[ClaudeSession] Подписчик вердикта доставки уточнения упал (session {Info.Id}): {ex.Message}");
             }
         }
+    }
+
+    // Хостовая сторона профиля этого прогона — единственное место, где доказательство доставки
+    // ищет транскрипт: {profileRoot}/projects/<flat-cwd>/<csid>.jsonl. Для container-владельца
+    // CLAUDE_CONFIG_DIR хода — путь внутри контейнера, его хостовая сторона — соседний
+    // _cliConfigRoot (та же выводка, что у CopyTranscriptToTurnRoot и SandboxAwareRoot адаптера).
+    // Неизвестный корень — null: доставка остаётся недоказанной (сторона Unproven), чужие
+    // профили не перебираются — копия с тем же csid в чужом профиле не говорит ничего.
+    private string? HostProfileRootOfRun()
+    {
+        var turn = _turnConfigRoot;
+        if (turn is not { Length: > 0 }) return null;
+        if (!_launcher.IsSandboxed) return turn;
+        if (_cliConfigRoot is not { Length: > 0 } ownRoot) return null;
+        var parent = Path.GetDirectoryName(TrimTrailing(ownRoot));
+        var folder = Path.GetFileName(TrimTrailing(turn));
+        return string.IsNullOrEmpty(parent) || string.IsNullOrEmpty(folder) ? null : SafePath.Join(parent, folder);
     }
 
     // Ожидание хвоста после первичного result: окно старта продолжения (тот же

@@ -8,6 +8,15 @@ namespace ClaudeHomeServer.Services.Llm;
 // прошлого делегированного хода), а сам текущий ход — человека или авто глубины 0.
 public readonly record struct TurnDelegationState(int AgentDepth, bool ExecutorSuppressed, bool RunOnly = false);
 
+// Исход попытки уточнения идущего хода (TrySteerAsync): Unsupported — провайдер/адаптер не
+// умеет уточнение либо транскрипта нет на сервере; Accepted — строка записана в stdin живого
+// прогона; TurnEnded — хода уже нет (result пришёл, stdin закрыт); WriteFailed — запись в
+// stdin сорвалась.
+// Unsupported — ПЕРВЫЙ член намеренно: default(SteerOutcome) = первый член, а Moq без Setup
+// возвращает именно default — fail-closed обязан держать и в моках (замер 2026-11-28: при
+// Accepted первым мок без Setup отвечал Accepted).
+public enum SteerOutcome { Unsupported, Accepted, TurnEnded, WriteFailed }
+
 // Адаптер LLM-провайдера для одной сессии. Контракт — калька публичного API ClaudeSession:
 // SessionManager владеет жизненным циклом и статусами, адаптер — только общением с моделью.
 // Все события наружу адаптер шлёт через callback Func<ServerMessage, Task> (LlmSessionContext.OnMessage).
@@ -107,6 +116,21 @@ public interface ILlmSessionAdapter : IAsyncDisposable
     // сильнее Info.Model и места, действует ровно на ход (сброс в finally). null — штатный резолв.
     Task SendMessageAsync(string text, IReadOnlyList<string>? attachedPaths = null, int agentDepth = 0,
         bool suppressTasksExecute = false, string? turnModelOverride = null);
+
+    // Уточнение ИДУЩЕГО хода: строка подаётся в stdin живого прогона, НЕ через SendMessageAsync
+    // (тот запускает новый ход). Успех — по исходу SteerOutcome, не по исключению.
+    // steerId — ключ идемпотентности и повтора (uuid попытки). Эхо (--replay-user-messages) —
+    // только быстрый сигнал; доказательство доставки — строка с этим uuid в точном пути
+    // транскрипта (W3-JOURNAL), а не сам факт эха.
+    // DIM fail-closed: адаптер без поддержки уточнения отвечает Unsupported — вызывающий
+    // уходит на прежний путь (отправка в очередь следующего хода).
+    Task<SteerOutcome> TrySteerAsync(string text, string steerId) => Task.FromResult(SteerOutcome.Unsupported);
+
+    // Есть ли в потоке прогона эхо этой попытки (--replay-user-messages с этим steerId).
+    // Быстрый сигнал «CLI принял строку»; не доказательство доставки: исход SteerOutcome
+    // решают запись в stdin и строка с uuid в пути транскрипта (W3-JOURNAL), а не эхо.
+    // DIM false: адаптер без поддержки уточнения не видел никакого эха.
+    bool HasSteerEcho(string steerId) => false;
 
     // Сворачивание контекста; при !Capabilities.SupportsCompact — no-op
     Task CompactAsync();

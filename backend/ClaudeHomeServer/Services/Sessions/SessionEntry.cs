@@ -211,6 +211,16 @@ internal sealed class SessionEntry
     public List<QueuedMessage>? ExpiredOnRestore;
     // Очередь поднята с диска — чат кандидат на автодренаж после старта.
     public bool PendingRestored;
+    // --- W2-INTAKE: уточнение идущего хода (mid-turn steering) ---
+    // Занятые steerId восстановления: CAS «проверить + занять» выполняется вместе с постановкой
+    // SteerRestore в Pending (под PendingLock), запись НЕ снимается при RemoveAt(0), отмене или
+    // «Стоп». Реестр живёт с SessionEntry — поздний вердикт старого прогона не создаст вторую
+    // доставку, даже если очередь к тому моменту уже разобрана.
+    public readonly HashSet<string> ClaimedSteerIds = new(StringComparer.Ordinal);
+    // Состояния приёма по steerId: приём хода (TurnIntake) заводит запись до TrySteerAsync,
+    // TurnProcessHost завершает её (CompleteSteerIntakeAsync); restore, пришедший раньше конца
+    // приёма, ждёт Completed — до этого он не публикует ни Pending, ни pending_messages.
+    public readonly Dictionary<string, SteerIntakeState> SteerIntakes = new(StringComparer.Ordinal);
     // Делегированность ПРОГОНА: глубина и «ход доклада» подач, чьи фоновые агенты ещё
     // живы. Признак хода у адаптера гаснет вместе с _turnLock, а фоновые агенты
     // делегированного хода (Agent run_in_background, Workflow) живут после result и ходят
@@ -373,10 +383,44 @@ public record QueuedMessage(
     int AgentDepth, DateTime EnqueuedAt, bool Silent = false, bool SuppressTasksExecute = false,
     string? SenderChatName = null, PendingKind Kind = PendingKind.Agent,
     IReadOnlyList<string>? AttachedPaths = null, string? Mode = null, string? StaffNote = null,
-    string? SenderUserId = null);
+    string? SenderUserId = null,
+    // W2-INTAKE: ключ идемпотентности восстановления уточнения (SteerRestore) и признак
+    // «продуктовая история этого текста уже записана при приёме» — replay тогда только
+    // доставляет текст модели, без второй записи истории и второго live-баллона.
+    string? SteerId = null, bool AlreadyRecorded = false);
 
 // Вид ожидающего сообщения. Report отделён от Agent: при активном цикле «до готово» Report
 // будит ждущий цикл (как User), а обычные Agent-сообщения посторонних агентов продолжают
 // ждать конца ВСЕГО цикла — иначе координатор сбивался бы посреди итерации. Решение
 // владельца 2026-09-01: посторонний агент не должен сбивать координатора.
-public enum PendingKind { Agent, User, Report }
+// SteerRestore (W2-INTAKE) — восстановление недоставленного уточнения идущего хода: для
+// человека это его же реплика (kind="user"), для доставки — обычный новый ход, но с признаком
+// AlreadyRecorded. Прежние значения не сдвигаются — дописан в конец.
+public enum PendingKind { Agent, User, Report, SteerRestore }
+
+// Состояние приёма одного уточнения (W2-INTAKE), живёт на SessionEntry по steerId.
+// Completed публикуется, когда приём ЗАКОНЧИЛСЯ: история и live записаны (Recorded=true) либо
+// запись сорвалась (Recorded=false — replay запишет её сам), либо адаптер отказал (Failed=true —
+// сообщение уходит прежней очередью, поздний restore не дублирует его). Ожидание TCS — ВСЕГДА
+// вне PendingLock; поля состояния меняются под ним.
+public sealed class SteerIntakeState
+{
+    public SteerIntakeState(string steerId) => SteerId = steerId;
+
+    public string SteerId { get; }
+
+    // RunContinuationsAsynchronously: ожидающий restore не должен продолжать внутри замка/потока
+    // завершившего приём.
+    public TaskCompletionSource<bool> Completed { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public bool Finished { get; set; }
+    public bool Recorded { get; set; }
+    // Приём не принят: адаптер вернул Unsupported/TurnEnded/WriteFailed либо детский/зонный
+    // вердикт отправил текст прежней очередью.
+    public bool Failed { get; set; }
+    // Restore пришёл до конца приёма: текст и сам факт потребности; постановку сделает
+    // CompleteSteerIntakeAsync уже после IntakeCompleted.
+    public string? RestoreText { get; set; }
+    public bool RestoreRequested { get; set; }
+}

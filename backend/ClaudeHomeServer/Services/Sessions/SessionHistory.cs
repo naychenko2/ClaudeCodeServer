@@ -115,6 +115,12 @@ public sealed class SessionHistory
         DeferredRun.FireAndForget(acc.SaveSnapshotAsync(_history), what);
     }
 
+    // Awaitable-вариант снимка (W2-INTAKE): приёму уточнения идущего хода нужен факт «снимок уже
+    // на диске», а не fire-and-forget — только после него restore этого steerId вправе считать
+    // историю записанной (AlreadyRecorded=true). Аккумулятора нет — писать нечего.
+    internal Task SaveAccumulatorSnapshotAsync(SessionEntry entry) =>
+        entry.Accumulator is { } acc ? acc.SaveSnapshotAsync(_history) : Task.CompletedTask;
+
     // Карточка «Цикл работы остановлён» (причина и текст) — в ленту и в рассылку. Молча
     // выходит при null-аккумуляторе (в отличие от AppendServerRestartCardAsync ниже, которая
     // создаёт его явно). S3-5: тело переехало из фасада; S3-7: карточки больше не проходят

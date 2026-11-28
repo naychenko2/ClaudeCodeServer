@@ -1,11 +1,15 @@
+using System.Collections;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Security.Claims;
 using System.Text.Json;
 using ClaudeHomeServer.Hubs;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Access;
+using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.AspNetCore.SignalR;
@@ -25,10 +29,10 @@ namespace ClaudeHomeServer.Tests.Services;
 /// MakeHubFor в SessionManagerHierarchyTests.MessageAuthor. Единственная подмена — логгер:
 /// записывающий стоик, чтобы видеть фактический вердикт резолва (allow и id владельца)
 /// внутри боевого SendMessage; в проде это обычный логгер хоста.
-/// Исход отправки — прежний ("started"): ядро параметр allowMidTurnSteering ещё не читает
-/// (его читает W2-INTAKE), поведение не меняется. Тесты краснеют на подмене резолва:
-/// override вызывающего во всех тестах противоположен override владельца, поэтому
-/// «по вызывающему» дало бы обратный allow в обоих.
+/// С W2-INTAKE ядро флаг читает: свободный чат в обоих тестах выше идёт прежним путём
+/// ("started"), а выбор вердикта владельца доказывает сквозной тест ниже — на идущем ходе
+/// owner=true даёт уточнение (steer), owner=false — прежнюю очередь. Тесты краснеют на
+/// подмене резолва: override вызывающего во всех тестах противоположен override владельца.
 /// </summary>
 [Trait("Category", "Host")]
 public class SessionHubSteeringGateTests : IClassFixture<SessionHubSteeringGateTests.Hosts>
@@ -153,6 +157,78 @@ public class SessionHubSteeringGateTests : IClassFixture<SessionHubSteeringGateT
         line.Should().Contain($"owner={ownerId}", "резолв — по владельцу, даже когда зовёт участник с включённым флагом");
         line.Should().Contain("allow=False", "override участника не решает о чате владельца");
     }
+
+    // ─── Сквозной путь: настоящий SignalR → TurnIntake → предикат допуска ───────────
+    // Чат в Working с живым адаптером: вердикт владельца решает исход. owner=true — уточнение
+    // (одна попытка TrySteerAsync, "started"); owner=false — прежняя очередь ("queued"),
+    // уточнения нет. Автоввод и доставка из очереди при включённом флаге steering не зовут:
+    // предикат живёт только в ручном приёме хаба.
+    [Fact]
+    public async Task SessionHub_SendMessage_ConsumesOwnerVerdict()
+    {
+        var chatId = await SharedChatAsync();
+        var ownerId = IdOf(TestWebApplicationFactory.TestUsername);
+        var users = _hosts.Services.GetRequiredService<UserStore>();
+        var sessions = _hosts.Services.GetRequiredService<SessionManager>();
+        var secondId = IdOf(TestWebApplicationFactory.SecondUsername);
+
+        var info = sessions.GetById(chatId)!;
+        info.Status = SessionStatus.Working;
+        var adapter = new Mock<ILlmSessionAdapter>();
+        adapter.SetupGet(a => a.Info).Returns(info);
+        adapter.SetupGet(a => a.HasLiveTurn).Returns(true);
+        adapter.SetupGet(a => a.OrchestrationActive).Returns(false);
+        adapter.Setup(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<string?>())).Returns(Task.CompletedTask);
+        adapter.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync(SteerOutcome.Accepted);
+        SetField(EntryOf(sessions, chatId), "Process", adapter.Object);
+
+        // owner=true (override владельца) — участник пишет в идущий ход и получает уточнение.
+        users.SetFeatureFlag(ownerId, FeatureFlagKeys.MidTurnSteering, true);
+        var hub = MakeHubFor(secondId);
+
+        (await hub.SendMessage(chatId, "уточнение в идущий ход")).Should().Be("started");
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once,
+            "вердикт владельца включён — ровно одно уточнение");
+
+        // owner=false при тех же условиях — прежняя очередь, уточнения нет.
+        users.SetFeatureFlag(ownerId, FeatureFlagKeys.MidTurnSteering, false);
+        (await hub.SendMessage(chatId, "ещё уточнение")).Should().Be("queued");
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once,
+            "вердикт выключен — прежний путь очереди");
+
+        // Автоввод при включённом флаге — прежний прямой ход (авто-подачи очередью не идут),
+        // но уточнения нет: он не входит в предикат допуска.
+        users.SetFeatureFlag(ownerId, FeatureFlagKeys.MidTurnSteering, true);
+        (await hub.SendMessage(chatId, "авто-ход", auto: true)).Should().Be("started");
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once,
+            "автоввод не входит в предикат допуска");
+
+        // Доставка из очереди — новый ход, а не уточнение.
+        info.Status = SessionStatus.Active;
+        var drain = typeof(SessionManager)
+            .GetMethod("DrainNextPendingAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        await (Task)drain.Invoke(sessions, [chatId])!;
+        await (Task)drain.Invoke(sessions, [chatId])!;
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once,
+            "drain запускает новый обычный ход, steering не зовётся");
+
+        // Хост один на класс: флаг владельца не должен протечь в соседние тесты.
+        users.SetFeatureFlag(ownerId, FeatureFlagKeys.MidTurnSteering, false);
+    }
+
+    private static object EntryOf(SessionManager sessions, string chatId)
+    {
+        var dict = (IDictionary)typeof(SessionManager)
+            .GetProperty("_sessions", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(sessions)!;
+        return dict[chatId]!;
+    }
+
+    private static void SetField(object target, string name, object? value) =>
+        target.GetType().GetField(name, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(target, value);
 
     // Стоик журнала хаба: читает все уровни (вердикт пишется Debug), форматированные строки
     // оставляет как их печатает хост.

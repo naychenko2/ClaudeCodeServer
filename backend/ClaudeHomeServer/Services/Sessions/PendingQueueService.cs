@@ -126,7 +126,8 @@ public sealed class PendingQueueService
         string text, string? senderPersonaId, string? senderOrigin, int agentDepth,
         bool silent = false, bool suppressTasksExecute = false, string? senderChatName = null,
         PendingKind kind = PendingKind.Agent, IReadOnlyList<string>? attachedPaths = null,
-        string? mode = null, string? staffNote = null, string? senderUserId = null)
+        string? mode = null, string? staffNote = null, string? senderUserId = null,
+        string? steerId = null, bool alreadyRecorded = false)
     {
         _store.ClaimFirstMessage(entry);
         bool dispatchNow;
@@ -136,12 +137,20 @@ public sealed class PendingQueueService
             if (kind == PendingKind.Agent
                 && entry.Pending.Any(p => p.Kind == PendingKind.Agent && p.Text == text && p.SenderPersonaId == senderPersonaId))
                 return new SendAndWaitResult.Queued(entry.Pending.Count, Duplicate: true);
+            // Потолок — ДО занятия steerId: отказ постановки (QueueFull) не должен оставлять
+            // ключ занятым, иначе повтор с тем же ключом молча потерял бы сообщение.
             if (entry.Pending.Count >= MaxPendingPerSession)
                 return new SendAndWaitResult.QueueFull(MaxPendingPerSession);
+            // W2-INTAKE: дедуп восстановления уточнения — CAS «проверить + занять» ровно вместе
+            // с постановкой: поздний вердикт старого прогона после RemoveAt(0)/отмены/«Стоп»
+            // не создаёт вторую доставку (запись реестра не снимается). Одной проверки
+            // Pending.Any для этого мало — очередь к моменту повтора уже разобрана.
+            if (steerId is not null && !entry.ClaimedSteerIds.Add(steerId))
+                return new SendAndWaitResult.Queued(entry.Pending.Count, Duplicate: true);
 
             entry.Pending.Add(new QueuedMessage(Guid.NewGuid().ToString("N"), text, senderPersonaId,
                 senderOrigin, agentDepth, DateTime.UtcNow, silent, suppressTasksExecute, senderChatName,
-                kind, attachedPaths, mode, staffNote, senderUserId));
+                kind, attachedPaths, mode, staffNote, senderUserId, steerId, alreadyRecorded));
             position = entry.Pending.Count;
 
             // Защита от гонки TOCTOU: статус занятости читается БЕЗ лока выше (в SendMessageAsync/
@@ -156,10 +165,12 @@ public sealed class PendingQueueService
             // ждать конца ВСЕГО цикла (посторонний агент не сбивает координатора, решение владельца
             // 2026-09-01). User и Report — наоборот, продолжают цикл как следующая итерация / ход-реакция
             // постановщика, поэтому при живом цикле dispatchNow форсируется.
+            // SteerRestore для гейта цикла — пользовательское продолжение (W2-INTAKE): это
+            // реплика человека, недоставленная в идущий ход, а не посторонний агент.
             dispatchNow = position == 1
                 && !entry.QueueFrozen
                 && (entry.Info.WorkLoop is null
-                    || kind is PendingKind.User or PendingKind.Report)
+                    || kind is PendingKind.User or PendingKind.Report or PendingKind.SteerRestore)
                 && entry.Info.Status is not (SessionStatus.Working or SessionStatus.Waiting)
                 // Адаптер ведёт оркестрацию хода (фолбэк) — НЕ форсируем разбор очереди: ход,
                 // вернувшийся из-под оркестрации через EnqueueBypass, должен дождаться её конца
@@ -218,11 +229,13 @@ public sealed class PendingQueueService
                     m.AttachedPaths, m.Route == DeviceWaitMessage.RouteUser ? m.Mode : null,
                     WaitingForDevice: true,
                     SenderUserId: m.Route == DeviceWaitMessage.RouteUser ? m.SenderUserId : null)),
+                // SteerRestore человеку — его же реплика (W2-INTAKE): kind="user" и его поля;
+                // SteerId/AlreadyRecorded наружу не едут — это серверные ключи идемпотентности.
                 .. entry.Pending.Where(p => !p.Silent).Select(p => new PendingMessageDto(
                     p.Id, p.Text, p.SenderPersonaId, p.SenderOrigin, p.EnqueuedAt, p.SenderChatName,
-                    p.Kind == PendingKind.User ? "user" : "agent",
-                    p.AttachedPaths, p.Kind == PendingKind.User ? p.Mode : null,
-                    SenderUserId: p.Kind == PendingKind.User ? p.SenderUserId : null)),
+                    p.Kind is PendingKind.User or PendingKind.SteerRestore ? "user" : "agent",
+                    p.AttachedPaths, p.Kind is PendingKind.User or PendingKind.SteerRestore ? p.Mode : null,
+                    SenderUserId: p.Kind is PendingKind.User or PendingKind.SteerRestore ? p.SenderUserId : null)),
             ];
     }
 
@@ -235,7 +248,9 @@ public sealed class PendingQueueService
     internal static bool HasContinuingPending(SessionEntry entry)
     {
         lock (entry.PendingLock)
-            return entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report);
+            // SteerRestore — тоже пользовательское продолжение (W2-INTAKE): восстановленная
+            // реплика человека продолжает цикл так же, как обычное его сообщение.
+            return entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report or PendingKind.SteerRestore);
     }
 
     internal static bool HasPending(SessionEntry entry)

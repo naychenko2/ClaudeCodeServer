@@ -124,10 +124,13 @@ public abstract class SessionManagerTestBase : IDisposable
 
         // Except-канал — тот же единый поток чтения (Sent<T>): ручной ввод теперь
         // приходит через него, тесты «в ленте есть user_message» не должны различать адрес
-        public Task ToSessionExcept(string sessionId, string exceptConnectionId, Protocol.ServerMessage message)
+        public async Task ToSessionExcept(string sessionId, string exceptConnectionId, Protocol.ServerMessage message)
         {
+            // Тот же гейт, что у ToSession: ручной ввод идёт Except-каналом, и тесту,
+            // который держит live-баллон уточнения, нужна ровно эта точка.
+            if (Gate is { } gate) await gate(message);
             lock (sentLock) sentMessages.Add(message);
-            return inner.ToSessionExcept(sessionId, exceptConnectionId, message);
+            await inner.ToSessionExcept(sessionId, exceptConnectionId, message);
         }
 
         public Task ToOwner(string ownerId, Protocol.ServerMessage message) =>

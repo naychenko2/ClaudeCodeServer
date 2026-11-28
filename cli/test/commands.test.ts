@@ -3430,3 +3430,89 @@ test('CLI-UI-3f c4: не-TTY справка — плоский блок без �
   repl.send('/quit');
   assert.equal(await repl.done(), 0);
 });
+
+// ─── Стык CLI-UI-3d × CLI-UI-3f: «?»-справка и выбор разрешения ───
+// Одно правило для обеих форм: повторный «?» при открытой справке — жест закрытия
+// справки, и он проверяется раньше подтверждения выбранного пункта. При живой справке
+// человек спрашивает о состоянии, а не отвечает на запрос: 0 ответов, живой запрос,
+// закрытая справка; выбор за справкой жив и подтверждается обычным Enter.
+
+test('CLI-UI-3d/3f стык (строчная форма): повторный «?» при касанном выборе закрывает справку: 0 ответов, запрос жив', async () => {
+  const { c, controller, hub, out } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const repl = openRepl(c, createCommandRegistry(), controller);
+  await settle();
+
+  // В покое открыта «?»-справка.
+  repl.send('?');
+  await settle();
+  assert.ok(lastHelpBlock(out()).includes('Клавиши · готов к вводу'), 'справка не открылась');
+
+  // Пришло разрешение: справка остаётся (её снимает только её жест), диалог открыт под ней.
+  hub.emit(permissionRequestMsg('p-9'));
+  await settle();
+  assert.ok(out().includes('> отклонить'), 'диалог разрешения не открылся');
+  assert.ok(lastHelpBlock(out()).includes('Клавиши ·'), 'справка исчезла при приходе разрешения');
+
+  // ↑ касает выбор: поднимает его на «разрешить один раз».
+  repl.send('\x1b[A');
+  await settle();
+
+  // Повторный «?» — жест закрытия, а не ответ: 0 отправок, запрос жив, справка не печатается снова.
+  const at = out().length;
+  repl.send('?');
+  await settle();
+  assert.equal(hub.calls.filter((call) => call.startsWith('perm:')).length, 0, '«?» ответил на запрос разрешения');
+  assert.equal(controller.hasPendingPermission(), true, '«?» снял запрос разрешения');
+  assert.ok(!out().slice(at).includes('Клавиши ·'), 'после закрытия справка напечатана снова');
+
+  // Выбор за справкой жив и не тронут: пустой Enter подтверждает ровно выбранный allow.
+  repl.send('\r');
+  await settle();
+  assert.deepEqual(hub.calls.filter((call) => call.startsWith('perm:')), ['perm:p-9:allow'], 'Enter за справкой подтвердил не выбранный allow');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3d/3f стык (raw-форма): «?» при касанном выборе закрывает справку: 0 ответов, запрос жив, выбор подтверждается следующим Enter', async () => {
+  const { c, controller, hub } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const repl = openTtyRepl(c, createCommandRegistry(), controller);
+  await settle();
+
+  // В покое открыта «?»-справка: она в кадре зоны ввода.
+  repl.send('?\r');
+  await settle();
+  assert.ok(lastFrame(repl.out()).some((line) => line.startsWith('Клавиши ·')), 'справка не открылась в кадре');
+
+  // Пришло разрешение: справка остаётся, её снимает только её жест.
+  hub.emit(permissionRequestMsg('p-10'));
+  await settle();
+  assert.ok(lastFrame(repl.out()).some((line) => line.startsWith('Клавиши ·')), 'справка исчезла при приходе разрешения');
+
+  // ↑ касает выбор: поднимает его на «разрешить один раз».
+  repl.send('\x1b[A');
+  await settle();
+
+  // «?» + Enter: закрывает справку, не отвечает: 0 отправок, запрос жив, буфер потреблён.
+  const before = repl.out().length;
+  repl.send('?\r');
+  await settle();
+  assert.equal(hub.calls.filter((call) => call.startsWith('perm:')).length, 0, '«?» ответил на запрос разрешения');
+  assert.equal(controller.hasPendingPermission(), true, '«?» снял запрос разрешения');
+  const frame = lastFrame(repl.out().slice(before));
+  assert.ok(!frame.some((line) => line.startsWith('Клавиши ·')), 'после закрытия справка осталась в кадре');
+  assert.ok(!frame.some((line) => line.includes('› ?')), 'буфер «?» остался в кадре: жест не потреблён');
+  assert.ok(frame.some((line) => line.startsWith('> разрешить один раз')), 'закрытая справка не вернула выбор в кадр');
+
+  // Выбор за справкой жив и не тронут: Enter подтверждает ровно выбранный allow.
+  repl.send('\r');
+  await settle();
+  assert.deepEqual(hub.calls.filter((call) => call.startsWith('perm:')), ['perm:p-10:allow'], 'Enter за справкой подтвердил не выбранный allow');
+
+  repl.send('/quit\r');
+  assert.equal(await repl.done(), 0);
+});

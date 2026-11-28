@@ -38,8 +38,18 @@ export type RendererStyle = 'plain' | 'muted' | 'error' | 'success' | 'command' 
  * openPermission — подключить диалог разрешения к строке ввода (CLI-UI-3d): тот же
  * характер, что prefill: операция над зоной (её выполняет только владелец буфера),
  * черновик не трогается. Контроллер зовёт её при приходе permission_request.
+ *
+ * returnPendingDraft — вернуть на строку черновик, съеденный разрешением (CLI-UI-3d
+ * rework): операция над зоной после снятия запроса; занятый новой правкой буфер не
+ * затирается. Очередь зовёт её, когда очередь пуста.
  */
-export type InputZone = { hide(): void; show(): void; prefill?(text: string): boolean; openPermission?(): void };
+export type InputZone = {
+  hide(): void;
+  show(): void;
+  prefill?(text: string): boolean;
+  openPermission?(): void;
+  returnPendingDraft?(): void;
+};
 
 /**
  * Фирменный оранжевый: C.accent из lib/design.ts (#D97757 — --c-accent светлой темы theme.css).

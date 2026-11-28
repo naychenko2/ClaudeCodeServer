@@ -1214,7 +1214,7 @@ const permissionRequestMsg = (requestId: string, toolName = 'Bash'): LiveMessage
   type: 'permission_request', sessionId: 's1', requestId, toolName, toolInput: { command: 'git status --short' },
 });
 
-test('CLI-UI-3d c1: запрос открывает выбор на строке; ↑ и пустой Enter — ровно один выбранный allow; Enter по черновику — попытка ответа', async () => {
+test('CLI-UI-3d c1: запрос открывает выбор на строке; ↑+Enter при черновике — ровно один allow и тот же черновик без повторного набора', async () => {
   const { c, controller, hub, out } = makeLiveHarness();
   await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
   controller.flushBuffered();
@@ -1238,24 +1238,54 @@ test('CLI-UI-3d c1: запрос открывает выбор на строке
   await settle();
   assert.ok(out().includes('> разрешить один раз'), '↑ не передвинул выбор на «разрешить один раз»');
 
-  // Enter по набранному черновику — это попытка ответа, а не подтверждение выбора:
-  // неизвестный текст съедается (тот же контракт, что до 3d), запрос остаётся.
+  // Enter по набранному черновику после ↑ — подтверждение выбора, а не попытка ответа:
+  // ровно один allow, черновик не съеден и не ушёл ходом.
+  repl.send('\r');
+  await settle();
+  assert.deepEqual(hub.calls.filter((call) => call.startsWith('perm:')), ['perm:p-1:allow'], 'Enter отправил не выбранный allow или не ровно один');
+  assert.ok(out().includes('Разрешено один раз.'), 'нет подтверждения ответа');
+  assert.equal(controller.hasPendingPermission(), false, 'ответ не закрыл запрос');
+  assert.ok(!hub.calls.some((call) => call.includes('мой черновик')), 'черновик ушёл ходом или ответом при подтверждении');
+
+  // Тот же черновик без повторного набора: Enter после ответа отправляет его ходом.
+  // Раньше здесь набиралось «мой черновик» заново — потеря буфера не ловилась.
+  repl.send('\r');
+  await settle();
+  assert.ok(hub.calls.some((call) => call.includes('мой черновик')), 'после ответа черновик не ушёл ходом — он потерян');
+  assert.equal(hub.calls.filter((call) => call.startsWith('perm:')).length, 1, 'после ответа черновик отвеченное разрешение');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3d c1: Enter по черновику без касания выбора — попытка ответа, черновик остаётся; пустой Enter — выбранный пункт', async () => {
+  const { c, controller, hub } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const repl = openRepl(c, createCommandRegistry(), controller);
+  await settle();
+
+  hub.emit(permissionRequestMsg('p-1a'));
+  await settle();
+
+  // Черновик + Enter без стрелок: текст — попытка быстрого пути, неизвестный съедается
+  // (тот же контракт, что до 3d), запрос остаётся — и черновик остаётся на строке.
+  repl.send('\x1eмой черновик');
+  await settle();
   repl.send('\r');
   await settle();
   assert.equal(controller.hasPendingPermission(), true, 'Enter по черновику снял запрос');
   assert.equal(hub.calls.filter((call) => call.startsWith('perm:')).length, 0, 'черновик ответил на разрешение');
 
-  // Пустой Enter при открытом выборе — подтверждение: ровно один выбранный allow.
+  // Пустой Enter при неизменном выборе — подтверждение: ровно один выбранный deny.
   repl.send('\r');
   await settle();
-  assert.deepEqual(hub.calls.filter((call) => call.startsWith('perm:')), ['perm:p-1:allow'], 'Enter отправил не выбранный allow или не ровно один');
-  assert.ok(out().includes('Разрешено один раз.'), 'нет подтверждения ответа');
+  assert.deepEqual(hub.calls.filter((call) => call.startsWith('perm:')), ['perm:p-1a:deny'], 'пустой Enter не подтвердил выбранный пункт');
 
-  // После ответа строка работает как раньше: набранное уходит ходом, не ответом.
-  repl.send('мой черновик');
+  // Черновик пережил весь цикл: после ответа он уходит ходом, без повторного набора.
+  repl.send('\r');
   await settle();
-  assert.ok(hub.calls.some((call) => call.includes('мой черновик')), 'после ответа набранное не ушло ходом');
-  assert.equal(hub.calls.filter((call) => call.startsWith('perm:')).length, 1, 'после ответа набранное отвеченное разрешение');
+  assert.ok(hub.calls.some((call) => call.includes('мой черновик')), 'после ответа черновик не вернулся строкой');
 
   repl.send('/quit');
   assert.equal(await repl.done(), 0);
@@ -1371,6 +1401,111 @@ test('CLI-UI-3d c1: raw-форма — те же клавиши: ↑/↓ вод�
   assert.deepEqual(hub.calls.filter((call) => call.startsWith('perm:')), ['perm:p-5:deny', 'perm:p-6:allow'], 'Enter не отправил выбранный allow');
 
   repl.send('/quit\r');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3d c1: raw-форма — ↑+Enter при черновике: ровно один allow, эха нет, тот же черновик на строке', async () => {
+  const { c, controller, hub, out } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const repl = openTtyRepl(c, createCommandRegistry(), controller);
+  await settle();
+
+  hub.emit(permissionRequestMsg('p-7'));
+  await settle();
+  assert.ok(out().includes('? Разрешение 1 из 1'), 'raw-форма не показала диалог');
+
+  // Черновик набран на raw-строке (без Enter): приход диалога его не затёр — он в кадре.
+  repl.send('мой черновик');
+  await settle();
+  assert.ok(lastFrame(repl.out()).some((line) => line.includes('› мой черновик')), 'черновика нет в кадре при диалоге');
+
+  repl.send('\x1b[A');
+  await settle();
+  assert.ok(lastFrame(repl.out()).some((line) => line.startsWith('> разрешить один раз')), '↑ не передвинул выбор');
+
+  // Enter по черновику после ↑: подтверждение выбора. Эха нет (ответ — не строка
+  // пользователя), черновик остаётся в кадре — тот же текст, без повторного набора.
+  const before = repl.out().length;
+  repl.send('\r');
+  await settle();
+  assert.deepEqual(hub.calls.filter((call) => call.startsWith('perm:')), ['perm:p-7:allow'], 'Enter не отправил выбранный allow');
+  assert.equal(controller.hasPendingPermission(), false, 'ответ не закрыл запрос');
+  const after = repl.out().slice(before);
+  assert.ok(!after.includes('мой черновик\n'), 'ответ эхоился как строка пользователя');
+  assert.ok(lastFrame(after).some((line) => line.includes('› мой черновик')), 'после ответа черновика нет на строке');
+
+  // Тот же черновик без повторного набора: Enter отправляет его ходом.
+  repl.send('\r');
+  await settle();
+  assert.ok(hub.calls.some((call) => call.includes('мой черновик')), 'после ответа черновик не ушёл ходом');
+
+  repl.send('/quit\r');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3d c1: открытый список команд при висящем запросе — ↑/Enter подтверждают выбор запроса, не команду', async () => {
+  const { c, controller, hub, out } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const repl = openRepl(c, createCommandRegistry(), controller);
+  await settle();
+
+  hub.emit(permissionRequestMsg('p-8'));
+  await settle();
+
+  // Черновик «/open» открывает и фильтр команд: стрелки при висящем запросе водят
+  // выбор запроса (тот же приоритет, что без черновика).
+  repl.send('\x1e/open');
+  await settle();
+  repl.send('\x1b[A');
+  await settle();
+  assert.ok(out().includes('> разрешить один раз'), '↑ не передвинул выбор запроса');
+
+  // Enter подтверждает выбранный пункт: ровно один allow, /open не выполнена.
+  // (После 3e выполнение «/open» без аргумента — список чатов: его пустой список
+  // виден по empty-state; при подтверждённом выборе его быть не может.)
+  repl.send('\r');
+  await settle();
+  assert.deepEqual(hub.calls.filter((call) => call.startsWith('perm:')), ['perm:p-8:allow'], 'Enter ответил не на выбор запроса');
+  assert.ok(!out().includes('Чатов пока нет.'), 'команда выполнена при подтверждённом выборе');
+
+  // Черновик «/open» цел: следующий Enter выполняет его как команду (тот же путь,
+  // что без разрешения: выбранный пункт реестра → список чатов).
+  repl.send('\r');
+  await settle();
+  assert.ok(out().includes('Чатов пока нет.'), 'черновик команды не выполнен после ответа');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3d c3: снятие другим клиентом после съеденного черновика возвращает его на строку', async () => {
+  const { c, controller, hub } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const repl = openRepl(c, createCommandRegistry(), controller);
+  await settle();
+
+  hub.emit(permissionRequestMsg('p-9'));
+  await settle();
+
+  // Черновик + Enter без касания: текст съеден как неизвестный ответ, его копия
+  // держится у редактора.
+  repl.send('\x1eмой черновик');
+  await settle();
+  repl.send('\r');
+  await settle();
+  assert.equal(controller.hasPendingPermission(), true, 'съеденный текст снял запрос');
+
+  // Запрос решён в другом клиенте: копия возвращается на строку без повторного набора.
+  hub.emit({ type: 'interaction_resolved', sessionId: 's1', kind: 'permission', id: 'p-9', answers: null, decision: 'allow', approved: null, feedback: null });
+  await settle();
+  repl.send('\r');
+  await settle();
+  assert.ok(hub.calls.some((call) => call.includes('мой черновик')), 'после снятия черновик не вернулся строкой');
+
+  repl.send('/quit');
   assert.equal(await repl.done(), 0);
 });
 
@@ -3293,5 +3428,91 @@ test('CLI-UI-3f c4: не-TTY справка — плоский блок без �
   assert.equal(shown.split('Клавиши ·').length - 1, 1, 'блок справки напечатан более одного раза');
 
   repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+// ─── Стык CLI-UI-3d × CLI-UI-3f: «?»-справка и выбор разрешения ───
+// Одно правило для обеих форм: повторный «?» при открытой справке — жест закрытия
+// справки, и он проверяется раньше подтверждения выбранного пункта. При живой справке
+// человек спрашивает о состоянии, а не отвечает на запрос: 0 ответов, живой запрос,
+// закрытая справка; выбор за справкой жив и подтверждается обычным Enter.
+
+test('CLI-UI-3d/3f стык (строчная форма): повторный «?» при касанном выборе закрывает справку: 0 ответов, запрос жив', async () => {
+  const { c, controller, hub, out } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const repl = openRepl(c, createCommandRegistry(), controller);
+  await settle();
+
+  // В покое открыта «?»-справка.
+  repl.send('?');
+  await settle();
+  assert.ok(lastHelpBlock(out()).includes('Клавиши · готов к вводу'), 'справка не открылась');
+
+  // Пришло разрешение: справка остаётся (её снимает только её жест), диалог открыт под ней.
+  hub.emit(permissionRequestMsg('p-9'));
+  await settle();
+  assert.ok(out().includes('> отклонить'), 'диалог разрешения не открылся');
+  assert.ok(lastHelpBlock(out()).includes('Клавиши ·'), 'справка исчезла при приходе разрешения');
+
+  // ↑ касает выбор: поднимает его на «разрешить один раз».
+  repl.send('\x1b[A');
+  await settle();
+
+  // Повторный «?» — жест закрытия, а не ответ: 0 отправок, запрос жив, справка не печатается снова.
+  const at = out().length;
+  repl.send('?');
+  await settle();
+  assert.equal(hub.calls.filter((call) => call.startsWith('perm:')).length, 0, '«?» ответил на запрос разрешения');
+  assert.equal(controller.hasPendingPermission(), true, '«?» снял запрос разрешения');
+  assert.ok(!out().slice(at).includes('Клавиши ·'), 'после закрытия справка напечатана снова');
+
+  // Выбор за справкой жив и не тронут: пустой Enter подтверждает ровно выбранный allow.
+  repl.send('\r');
+  await settle();
+  assert.deepEqual(hub.calls.filter((call) => call.startsWith('perm:')), ['perm:p-9:allow'], 'Enter за справкой подтвердил не выбранный allow');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3d/3f стык (raw-форма): «?» при касанном выборе закрывает справку: 0 ответов, запрос жив, выбор подтверждается следующим Enter', async () => {
+  const { c, controller, hub } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const repl = openTtyRepl(c, createCommandRegistry(), controller);
+  await settle();
+
+  // В покое открыта «?»-справка: она в кадре зоны ввода.
+  repl.send('?\r');
+  await settle();
+  assert.ok(lastFrame(repl.out()).some((line) => line.startsWith('Клавиши ·')), 'справка не открылась в кадре');
+
+  // Пришло разрешение: справка остаётся, её снимает только её жест.
+  hub.emit(permissionRequestMsg('p-10'));
+  await settle();
+  assert.ok(lastFrame(repl.out()).some((line) => line.startsWith('Клавиши ·')), 'справка исчезла при приходе разрешения');
+
+  // ↑ касает выбор: поднимает его на «разрешить один раз».
+  repl.send('\x1b[A');
+  await settle();
+
+  // «?» + Enter: закрывает справку, не отвечает: 0 отправок, запрос жив, буфер потреблён.
+  const before = repl.out().length;
+  repl.send('?\r');
+  await settle();
+  assert.equal(hub.calls.filter((call) => call.startsWith('perm:')).length, 0, '«?» ответил на запрос разрешения');
+  assert.equal(controller.hasPendingPermission(), true, '«?» снял запрос разрешения');
+  const frame = lastFrame(repl.out().slice(before));
+  assert.ok(!frame.some((line) => line.startsWith('Клавиши ·')), 'после закрытия справка осталась в кадре');
+  assert.ok(!frame.some((line) => line.includes('› ?')), 'буфер «?» остался в кадре: жест не потреблён');
+  assert.ok(frame.some((line) => line.startsWith('> разрешить один раз')), 'закрытая справка не вернула выбор в кадр');
+
+  // Выбор за справкой жив и не тронут: Enter подтверждает ровно выбранный allow.
+  repl.send('\r');
+  await settle();
+  assert.deepEqual(hub.calls.filter((call) => call.startsWith('perm:')), ['perm:p-10:allow'], 'Enter за справкой подтвердил не выбранный allow');
+
+  repl.send('/quit\r');
   assert.equal(await repl.done(), 0);
 });

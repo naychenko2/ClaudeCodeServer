@@ -49,6 +49,15 @@ export const PERMISSION_CHOICES: readonly PermissionChoice[] = [
 /** Безопасный default: начальный `>` всегда на «отклонить». */
 export const DEFAULT_CHOICE_INDEX = PERMISSION_CHOICES.findIndex((choice) => choice.behavior === 'deny');
 
+/**
+ * Слова быстрого пути ответа (тот же разбор, что в handleLine). По ним редактор
+ * различает строку-ответ и набранный черновик: черновик, съеденный запросом,
+ * возвращается на строку после его снятия (repl.ts, pendingDraft).
+ */
+export const PERMISSION_ANSWER_WORDS: ReadonlySet<string> = new Set([
+  '1', 'y', 'yes', 'да', '3', 'n', 'no', 'нет',
+]);
+
 /** Подсказка клавиш состояния разрешения: выбор первичен, цифры — быстрый путь. */
 const CHOICE_HINT = '↑/↓ + Enter — выбор · быстрый путь: 1 или y — разрешить, 3, n или Enter — отклонить';
 
@@ -284,6 +293,7 @@ export class PermissionQueue {
         this.selection = null;
       }
       this.showNext();
+      this.returnDraftIfIdle();
     }
     return true;
   }
@@ -311,6 +321,7 @@ export class PermissionQueue {
     if (waiting.length > 0) {
       this.renderer.print(`Ввод закрыт: отклонено запросов разрешения — ${denied} из ${waiting.length}.`, 'muted');
     }
+    this.returnDraftIfIdle();
     return denied;
   }
 
@@ -321,6 +332,8 @@ export class PermissionQueue {
       this.selection.close();
       this.selection = null;
     }
+    // Снятый ход — снятие запроса: съеденный им черновик возвращается на строку.
+    this.returnDraftIfIdle();
   }
 
   private async answer(request: PermissionRequest, behavior: PermissionBehavior): Promise<void> {
@@ -362,6 +375,17 @@ export class PermissionQueue {
       behavior === 'allow' ? 'success' : 'muted',
     );
     this.showNext();
+    this.returnDraftIfIdle();
+  }
+
+  /**
+   * Очередь пуста: черновик, который этот запрос съел как неизвестный ответ,
+   * возвращается на строку ввода (repl.ts держит его копию). Пока в очереди есть
+   * следующий запрос — строка остаётся в состоянии разрешения: копия ждёт его конца.
+   */
+  private returnDraftIfIdle(): void {
+    if (this.pending.length > 0) return;
+    this.renderer.inputZone?.returnPendingDraft?.();
   }
 
   private showNext(): void {

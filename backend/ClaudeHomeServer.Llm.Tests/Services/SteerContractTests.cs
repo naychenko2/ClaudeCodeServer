@@ -1,5 +1,6 @@
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Llm.Claude;
 using FluentAssertions;
 using Moq;
 
@@ -64,5 +65,46 @@ public class SteerContractTests
         var adapter = new Mock<ILlmSessionAdapter>().Object;
         (await adapter.TrySteerAsync("уточнение", "steer-2")).Should().Be(SteerOutcome.Unsupported);
         adapter.HasSteerEcho("steer-2").Should().BeFalse();
+    }
+
+    // Порядок членов enum — часть контракта, а не деталь реализации: на нём держится
+    // fail-closed моков выше. Перестановка молча сделала бы «неподдерживающий» адаптер
+    // поддерживающим, и вызывающий перестал бы ставить текст в очередь следующего хода.
+    [Fact]
+    public void Unsupported_ПервыйЧлен_Ноль()
+    {
+        ((int)SteerOutcome.Unsupported).Should().Be(0);
+        default(SteerOutcome).Should().Be(SteerOutcome.Unsupported);
+    }
+
+    // Реальный ClaudeSession (W2-STDIN, хвост 7231d060): unsupported-вход — Unsupported, а не
+    // Accepted и не исключение. Ветка здесь — транскрипт не на сервере (локальный проект: своего
+    // файла транскрипта мы не видим, доказать доставку нельзя никогда). Живого прогона здесь нет,
+    // но отказ именно Unsupported, а не TurnEnded: «хода нет» — про очередь следующего хода,
+    // «не чем доказать» — про то, что и следующий путь с этим провайдером не даст доказательства.
+    // Вторая ветка отказа (provider без возможности) сейчас не достижима боевым конфигом: все,
+    // кто идёт через Claude CLI, наследуют SupportsMidTurnInput (LlmProviderRegistry.cs:524) —
+    // она закрыта DIM-умолчанием интерфейса (мок/заглушка выше).
+    private static ClaudeSession NewClaudeSession(bool transcriptOnServer)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ccs-steer-contract-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return new ClaudeSession(new Session(), new LlmSessionContext(
+            RootPath: dir,
+            OnMessage: _ => Task.CompletedTask,
+            RawSystemPrompt: null, BuiltInSystemPrompt: "",
+            PermissionRules: null,
+            TasksMcp: null,
+            TranscriptOnServer: transcriptOnServer));
+    }
+
+    [Fact]
+    public async Task РеальныйClaudeSession_БезТранскриптаНаСервере_Unsupported()
+    {
+        var session = NewClaudeSession(transcriptOnServer: false);
+        session.Capabilities.SupportsMidTurnInput.Should().BeTrue(
+            "родной Claude умеет mid-turn input — отказ здесь только по транскрипту");
+        (await session.TrySteerAsync("уточнение", "steer-3")).Should().Be(SteerOutcome.Unsupported);
+        session.HasSteerEcho("steer-3").Should().BeFalse();
     }
 }

@@ -39,6 +39,67 @@ public static class TranscriptProbe
         return null;
     }
 
+    // ТОЧНЫЙ путь главного транскрипта этой сессии: только соглашение <flat-cwd>/<csid>.jsonl,
+    // без обхода соседних папок (в отличие от FindMainTranscript выше). Нужен доказательству
+    // доставки уточнения (W2-STDIN/W3-JOURNAL): обход чужих папок дал бы ложное «доказано» по
+    // копии другой сессии или другого профиля — а чужой профиль/чужой cwd не говорит ничего о
+    // том, дошёл ли текст до ЭТОЙ сессии. null — файла по соглашению нет.
+    public static string? FindMainTranscriptExact(string cwd, string claudeSessionId)
+    {
+        if (string.IsNullOrEmpty(cwd) || string.IsNullOrEmpty(claudeSessionId)) return null;
+        var flat = string.Concat(cwd.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-'));
+        foreach (var root in TranscriptRoots.AllowedRoots)
+        {
+            var byConvention = Path.Combine(root, flat, claudeSessionId + ".jsonl");
+            if (File.Exists(byConvention)) return byConvention;
+        }
+        return null;
+    }
+
+    // Есть ли в транскрипте user-запись с этим uuid — доказательство, что строку ЧИТАЛ процесс
+    // этой сессии (CLI пишет user-сообщение в .jsonl при приёме из stdin; тот же вывод, на котором
+    // держится durability сабмита — см. LastUserText). Отличие от эха: эхо — сигнал stdout, его
+    // может не быть вовсе или не быть у другой сессии; запись в своём транскрипте — факт этой сессии.
+    // false — файла нет, uuid не найден в хвосте, любая ошибка ФС: недоказанное не считается
+    // доставленным (в сторону потери, а не ложного «дошло»).
+    // Окно — хвост файла (дефолт тот же, что у соседних методов): проверка идёт сразу за
+    // хвостовым result, добавка лежала перед ним.
+    public static bool ContainsUserUuid(string? transcriptPath, string uuid, int tailBytes = 256 * 1024)
+    {
+        if (transcriptPath is null || string.IsNullOrEmpty(uuid)) return false;
+        try
+        {
+            using var fs = new FileStream(transcriptPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var tail = new byte[Math.Min(tailBytes, fs.Length)];
+            fs.Seek(-tail.Length, SeekOrigin.End);
+            fs.ReadExactly(tail);
+
+            // Быстрый отсев без парсинга: строки без этого uuid не смотрим вовсе. Битые края
+            // хвоста (разрезанные пополам) отсеиваются JsonException'ом.
+            foreach (var rawLine in System.Text.Encoding.UTF8.GetString(tail).Split('\n'))
+            {
+                var line = rawLine.TrimEnd('\r');
+                if (line.Length == 0 || !line.Contains(uuid, StringComparison.Ordinal)) continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var root = doc.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object) continue;
+                    if (!root.TryGetProperty("type", out var t) || t.GetString() != "user") continue;
+                    if (root.TryGetProperty("uuid", out var u) && u.ValueKind == JsonValueKind.String
+                        && u.GetString() == uuid) return true;
+                }
+                catch (JsonException) { /* обрезанная строка хвоста — идём дальше */ }
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[TranscriptProbe] Не удалось прочитать хвост транскрипта {transcriptPath}: {ex.Message}");
+            return false;
+        }
+    }
+
     // Целостность хвоста транскрипта (КР-наблюдаемость, этап 3): последняя непустая строка
     // JSONL обязана парситься и быть непустым объектом. Оборванная запись (kill посреди
     // записи файла) даёт недописанную строку — такой транскрипт нельзя продолжать через

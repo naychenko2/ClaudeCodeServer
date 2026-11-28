@@ -25,6 +25,8 @@ internal sealed class MainTranscriptTailer : IDisposable
     private readonly object _scanGate = new();
     // Доставки основному агенту, поставленные в очередь CLI и ещё не впитанные ходом
     private readonly List<string> _queuedDeliveries = [];
+    // Познаватель «это наше mid-turn уточнение» — ставит ClaudeSession (см. SetOwnMidTurnInputSource)
+    private Func<string, bool>? _isOwnMidTurnInput;
     private string? _path;
     private long _offset;
 
@@ -54,11 +56,29 @@ internal sealed class MainTranscriptTailer : IDisposable
         lock (_scanGate) return _queuedDeliveries.Count > 0;
     }
 
-    // Ход-продолжение начался (или CLI принял наш ход) — поставленное до него доставлено
+    // Познаватель наших mid-turn добавок (W2-STDIN): его ставит ClaudeSession при создании
+    // ридера. Без него наша строка считалась бы «собственным сообщением, не считаем», а для
+    // mid-turn input очередь CLI и есть путь доставки: не впитанный ходом enqueue держит
+    // живой stdin продолжения, которое её доставит.
+    public void SetOwnMidTurnInputSource(Func<string, bool> isOwnMidTurnInput) =>
+        _isOwnMidTurnInput = isOwnMidTurnInput;
+
+    // Ход-продолжение начался (или CLI принял наш ход) — поставленное до него доставлено.
+    // Наши mid-turn-добавки снимаются тем же правилом: их впитывает тот ход, который сейчас
+    // начался; конец эпизода всё равно заберёт их у себя (RemoveOwnQueuedDeliveries).
     public void ClearQueuedDeliveries()
     {
         lock (_scanGate) _queuedDeliveries.Clear();
     }
+
+    // Эпизод закрыт (вердикт вынесен): наши добавки больше не ждут доставки ЭТИМ прогоном.
+    // Без этого неснятая строка держала бы закрытие stdin на каждом следующем result.
+    public void RemoveOwnQueuedDeliveries()
+    {
+        lock (_scanGate) _queuedDeliveries.RemoveAll(c => IsOwnMidTurn(c));
+    }
+
+    private bool IsOwnMidTurn(string content) => _isOwnMidTurnInput?.Invoke(content) == true;
 
     public void Start()
     {
@@ -143,7 +163,10 @@ internal sealed class MainTranscriptTailer : IDisposable
                 if (!root.TryGetProperty("type", out var t)) continue;
                 if (t.GetString() == "queue-operation")
                 {
-                    ApplyQueueOperation(_queuedDeliveries, root);
+                    // Познаватель зовёт `_stdinLock` ClaudeSession — порядок локов один:
+                    // `_scanGate` → `_stdinLock`. Написатель stdin никогда не держит `_stdinLock`,
+                    // глядя в ридер, поэтому обратного порядка нет и цикла не возникает.
+                    ApplyQueueOperation(_queuedDeliveries, root, _isOwnMidTurnInput);
                     continue;
                 }
                 if (t.GetString() != "user") continue;
@@ -160,13 +183,17 @@ internal sealed class MainTranscriptTailer : IDisposable
     // enqueue доставки — в учёт, remove — впитана ходом (вложением между вызовами инструментов).
     // dequeue не учитываем: он несёт пустой content, и CLI снимает им из очереди сразу пачку —
     // ровно в момент старта хода-продолжения, который и есть доставка (учёт чистит ClaudeSession).
-    // Наши собственные сообщения тоже идут через очередь — их не считаем.
-    internal static void ApplyQueueOperation(List<string> queue, JsonElement root)
+    // Обычные наши сообщения (подача хода) через очередь тоже идут, но не считаются: их
+    // доставляет тот же ход, который их позвал. Mid-turn добавка — другое дело (W2-STDIN):
+    // её впитывает НЕ идущий ход, а продолжение после его result, поэтому она считается
+    // наравне с notification'ами — по content принятого реестра (познаватель от ClaudeSession).
+    internal static void ApplyQueueOperation(List<string> queue, JsonElement root,
+        Func<string, bool>? isOwnMidTurnInput = null)
     {
         if (!root.TryGetProperty("operation", out var op) || op.ValueKind != JsonValueKind.String) return;
         if (!root.TryGetProperty("content", out var c) || c.ValueKind != JsonValueKind.String) return;
         var content = c.GetString()!;
-        if (!IsDeliveryToMainAgent(content)) return;
+        if (!IsDeliveryToMainAgent(content, isOwnMidTurnInput)) return;
         switch (op.GetString())
         {
             case "enqueue": queue.Add(content); break;
@@ -174,9 +201,10 @@ internal sealed class MainTranscriptTailer : IDisposable
         }
     }
 
-    internal static bool IsDeliveryToMainAgent(string content) =>
+    internal static bool IsDeliveryToMainAgent(string content, Func<string, bool>? isOwnMidTurnInput = null) =>
         content.StartsWith("<task-notification>", StringComparison.Ordinal)
-        || content.StartsWith("<agent-message", StringComparison.Ordinal);
+        || content.StartsWith("<agent-message", StringComparison.Ordinal)
+        || isOwnMidTurnInput?.Invoke(content) == true;
 
     // Путь главного транскрипта — единый поиск с TranscriptProbe (те же корни и уплощение cwd)
     private string? ResolvePath() => TranscriptProbe.FindMainTranscript(_cwd, _claudeSessionId);

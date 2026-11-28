@@ -22,8 +22,8 @@ import type { LiveMessage, PendingMessage } from '../src/protocol/serverMessages
 import { isStoredMessageArray } from '../src/protocol/storedMessages.ts';
 import { profilePaths } from '../src/paths.ts';
 import {
-  type CommandContext, type CommandRegistry, type ListChoice, availableSpecs, chatLine, completionInput, createCommandRegistry,
-  ContextStore, filterByPrefix, formatCommandLines, helpLines, isCommandAvailable, openListPicker,
+  type CommandContext, type CommandRegistry, type HelpState, type ListChoice, availableSpecs, chatLine, completionInput, createCommandRegistry,
+  ContextStore, filterByPrefix, formatCommandLines, formatHelpLines, helpLines, isCommandAvailable, openListPicker,
   openQueuePicker, personaLine, PERSONAL_LABEL, projectChoiceLine, reportCommandError,
 } from '../src/terminal/commands.ts';
 import { type ContextFacts, cellWidth, formatContextLine, truncateToCells } from '../src/terminal/context-line.ts';
@@ -272,7 +272,7 @@ test('реестр: в нём есть каждая команда S2; /help и 
   for (const name of ['/projects', '/use', '/chats', '/open', '/new', '/personas', '/talk', '/history', '/help', '/quit']) {
     assert.ok(names.includes(name), `в реестре нет ${name}`);
   }
-  const help = helpLines(registry);
+  const help = helpLines(registry, 'idle');
   const popup = formatCommandLines(registry);
   for (const spec of registry) {
     // Одна и та же запись реестра в обоих списках: расхождения описаний быть не может.
@@ -2498,7 +2498,7 @@ test('CLI-UI-3b c4: /help печатает только доступные: в �
     // (availableSpecs), — и напрямую, и по строке REPL с переданным контекстом.
     const { fetch } = makeFetch([{ match: /.*/, body: [] }]);
     const { c, out } = makeCtx(fetch);
-    const help = helpLines(registry, c);
+    const help = helpLines(registry, 'idle', c);
     assert.ok(help.some((line) => line.includes('/projects')), '/help потерял доступную команду');
     assert.ok(!help.some((line) => line.includes('/stop')), 'недоступная в покое /stop в /help');
 
@@ -2516,7 +2516,7 @@ test('CLI-UI-3b c4: /help печатает только доступные: в �
     const { live } = fakeLiveSession(true);
     const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
     c.session = live;
-    assert.ok(helpLines(registry, c).some((line) => line.includes('/stop')), 'доступная при busy /stop не в /help');
+    assert.ok(helpLines(registry, 'busy', c).some((line) => line.includes('/stop')), 'доступная при busy /stop не в /help');
     const repl = openRepl(c, registry, live);
     repl.send('/help\r');
     await settle();
@@ -2948,4 +2948,350 @@ test('CLI-UI-3e c5: строки выбора проектов, чатов и п
   const marked = openListPicker(projects, projectChoiceLine, 40).visibleLines();
   assert.ok(marked[0]!.startsWith('> '), 'после сжатия маркер не на строке пункта');
   assert.ok(marked[0]!.length > 2, 'после сжатия от строки пункта ничего не осталось');
+});
+
+// ─── CLI-UI-3f: контекстная «?»-справка ───
+// «?» на пустом вводе — временная текстовая справка перед строкой ввода: режим той же
+// зоны ввода, не второй readline и не overlay поверх истории. Состояние выбирается по
+// фактам LiveSession и активного picker'а: разрешение ближе выбора, выбор ближе возврата
+// текста «Стопа», возврат ближе занятого хода; иначе покой. /help и «?» печатают один
+// набор строк: команды из реестра по правилу доступности и клавиши текущего состояния.
+
+/** Строки блока клавиш: от заголовка «Клавиши · …» до конца справки. */
+function helpKeyLines(lines: string[]): string[] {
+  const at = lines.findIndex((line) => line.startsWith('Клавиши ·'));
+  return at < 0 ? [] : lines.slice(at);
+}
+
+/** Последний блок справки в выводе: от последнего заголовка до конца текста. */
+function lastHelpBlock(text: string): string {
+  const at = text.lastIndexOf('Клавиши ·');
+  return at < 0 ? '' : text.slice(at);
+}
+
+test('CLI-UI-3f c1: состояния справки описывают только реальные клавиши; Ctrl+Enter, Стоп по Esc и always не рекламируются', () => {
+  const registry = createCommandRegistry();
+  const states: Array<[HelpState, string[]]> = [
+    ['idle', ['Enter', '/', 'Tab', '↑/↓', 'Esc']],
+    ['busy', ['Enter', 'очередь', '/stop', 'Ctrl+C']],
+    ['permission', ['↑/↓ + Enter', '1 или y', '3, n или Enter']],
+    ['picker', ['↑/↓', '←/→', 'Enter', 'Esc']],
+    ['afterStop', ['/restore', 'Enter']],
+  ];
+  const allKeys: string[] = [];
+  for (const [state, needles] of states) {
+    const keys = helpKeyLines(helpLines(registry, state));
+    assert.ok(keys.length > 0, `для состояния «${state}» справка без блока клавиш`);
+    for (const needle of needles) {
+      assert.ok(keys.some((line) => line.includes(needle)), `для состояния «${state}» не названа клавиша «${needle}»`);
+    }
+    allKeys.push(keys.join('\n'));
+  }
+  const joined = allKeys.join('\n');
+  // Только реальные клавиши: steer в активный ход в CLI нет, ход по Esc не останавливается,
+  // постоянное разрешение снимается только в веб-морде.
+  assert.ok(!joined.includes('Ctrl+Enter'), 'справка рекламирует Ctrl+Enter: steer в CLI нет');
+  assert.ok(!joined.toLowerCase().includes('always'), 'справка рекламирует always: постоянного разрешения в CLI нет');
+  assert.ok(!/Esc[^\n]*Стоп|Стоп[^\n]*Esc/.test(joined), 'справка рекламирует Стоп по Esc: Esc скрывает список');
+  // /restore — только в состоянии с сохранённым текстом: в покое и в занятом ходе его строки нет.
+  assert.ok(!helpKeyLines(helpLines(registry, 'idle')).join('\n').includes('/restore'), 'в покое справка обещала /restore без сохранения');
+  assert.ok(!helpKeyLines(helpLines(registry, 'busy')).join('\n').includes('/restore'), 'в занятом ходе справка обещала /restore');
+});
+
+test('CLI-UI-3f c2: «?» на пустом буфере открывает и повторно закрывает справку: 0 SendMessage и 0 RespondPermission; «?» в непустом буфере остаётся текстом', async () => {
+  const { live, calls } = fakeLiveSession(false);
+  const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const registry = createCommandRegistry();
+  const repl = openRepl(c, registry, live);
+  await settle();
+
+  // Первый «?» открывает справку: плоский блок перед строкой ввода, ровно один.
+  repl.send('?');
+  await settle();
+  const opened = out();
+  assert.ok(opened.includes('Клавиши · готов к вводу'), '«?» не открыл справку');
+  assert.ok(opened.includes('Команды:'), 'справка потеряла список команд');
+  assert.equal(opened.split('Клавиши ·').length - 1, 1, 'блок справки напечатан более одного раза');
+  assert.equal(calls.length, 0, '«?» отправил сообщение или ответил на запрос');
+
+  // Повторный «?» закрывает её: ничего не печатается заново и ничего не отправляется.
+  const at = out().length;
+  repl.send('?');
+  await settle();
+  assert.equal(out().slice(at), '', 'повторный «?» не закрыл справку или напечатал что-то снова');
+  assert.equal(calls.length, 0, 'повторный «?» отправил сообщение или ответил на запрос');
+
+  // Esc закрывает справку тем же жестом — молча.
+  repl.send('?');
+  await settle();
+  const at2 = out().length;
+  repl.send('\x1b');
+  await settle();
+  assert.equal(out().slice(at2), '', 'Esc не закрыл справку молча');
+
+  // «?» в непустом буфере — символ текста: строка идёт обычным путём, справка не открывается.
+  const at3 = out().length;
+  repl.send('что?');
+  await settle();
+  assert.ok(calls.includes('send:что?'), '«?» в тексте не остался частью сообщения');
+  assert.ok(!out().slice(at3).includes('Клавиши ·'), '«?» в тексте открыл справку');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3f c2: /help и «?» — один набор строк текущего состояния', async () => {
+  const { fetch } = makeFetch([{ match: /.*/, body: [] }]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const repl = openRepl(c, registry);
+  await settle();
+
+  repl.send('?');
+  await settle();
+  const viaHelp = out();
+  assert.ok(viaHelp.includes('Клавиши · готов к вводу'), '«?» не открыл справку');
+  const expected = helpLines(registry, 'idle', c);
+  for (const line of expected) {
+    assert.ok(viaHelp.includes(line), `справка «?» без строки: ${line}`);
+  }
+
+  const at = viaHelp.length;
+  repl.send('/help');
+  await settle();
+  const printed = out().slice(at);
+  for (const line of expected) {
+    assert.ok(printed.includes(line), '/help без той же строки: ' + line);
+  }
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3f c1/c3: «?» в открытом выборе не выбирает пункт: справка состояния «выбор» показана, ↑ продолжает водить тот же выбор', async () => {
+  const { fetch, calls } = makeFetch([{ match: /\/api\/projects$/, method: 'GET', body: PROJECTS }]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const repl = openRepl(c, registry);
+  await settle();
+
+  // Стрелочный выбор проектов (CLI-UI-3e): окно открыто.
+  repl.send('/use');
+  await settle();
+  assert.ok(out().includes('> AI Home · 2 чат(ов)'), 'окно выбора не открылось');
+
+  // «?» — жест зоны ввода: не «Enter по пункту», не сетевой вызов; вместо окна — справка выбора
+  // (тот же assist-слот, что в макете: helpRows вместо списка, не overlay поверх истории).
+  const before = calls.length;
+  repl.send('?');
+  await settle();
+  assert.ok(lastHelpBlock(out()).includes('Клавиши · выбор'), '«?» не открыл справку состояния «выбор»');
+  assert.ok(lastHelpBlock(out()).includes('←/→'), 'в справке выбора нет страниц ←/→');
+  assert.equal(calls.length, before, '«?» в picker сделал сетевой вызов');
+  assert.equal(c.ctx.current.projectId, null, '«?» выбрал пункт');
+
+  // Выбор жив за справкой: ↑ ведёт его по-прежнему (виден не маркер, а результат),
+  // Enter выбирает ровно тот же путь, что с аргументом, — и второй «?» закрывает справку.
+  repl.send('\x1b[B');
+  await settle();
+  repl.send('\r');
+  await settle();
+  assert.equal(c.ctx.current.projectId, 'p2', 'Enter за справкой выбрал не второй пункт');
+  assert.equal(calls.filter((call) => call.url.includes('/api/projects')).length, 1, 'выбор за справкой повторил GET projects');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3f c1: в состоянии разрешения «?» не отвечает на запрос и не открывает справку: её роль говорит сам диалог', async () => {
+  const { c, controller, hub, out } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const registry = createCommandRegistry();
+  const repl = openRepl(c, registry, controller);
+  await settle();
+
+  hub.emit(permissionRequestMsg('p-7'));
+  await settle();
+  assert.ok(out().includes('> отклонить'), 'выбор разрешения не открылся');
+
+  // «?» — не ответ: запрос жив, 0 отправок; справка не открывается — диалог уже сказал клавиши.
+  const at = out().length;
+  repl.send('?');
+  await settle();
+  assert.equal(controller.hasPendingPermission(), true, '«?» ответил на запрос разрешения');
+  assert.equal(hub.calls.filter((call) => call.startsWith('perm:')).length, 0, '«?» отправил ответ разрешения');
+  assert.ok(!out().slice(at).includes('Клавиши ·'), 'в состоянии разрешения «?» открыл справку вместо диалога');
+
+  // Быстрые пути и выбор работают как раньше: «1» — ровно один allow.
+  repl.send('1');
+  await settle();
+  assert.deepEqual(hub.calls.filter((call) => call.startsWith('perm:')), ['perm:p-7:allow'], 'быстрый путь 1 не дал allow');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3f c1: после Стоп справка говорит /restore ровно когда есть сохранённый текст', async () => {
+  const { c, controller, hub, out } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const registry = createCommandRegistry();
+  const repl = openRepl(c, registry, controller);
+  await settle();
+
+  // В покое без сохранения /restore нет ни в списке команд, ни в клавишах.
+  repl.send('?');
+  await settle();
+  assert.ok(lastHelpBlock(out()).includes('Клавиши · готов к вводу'), 'справка в покое не открылась');
+  assert.ok(!out().includes('/restore'), 'без сохранения справка обещала /restore');
+  repl.send('?');
+  await settle();
+
+  // «Стоп» вернул текст при занятом черновике: сохранение есть — справка после Стоп.
+  hub.emit({ type: 'status_changed', sessionId: 's1', status: 'working', lastMessage: null, messageCount: 0 });
+  repl.send('\x1eмой черновик');
+  await settle();
+  hub.emit({ type: 'composer_restore', sessionId: 's1', text: 'реплика из очереди', attachedPaths: null, mode: null });
+  await settle();
+  assert.equal(controller.canRestore, true, 'сохранение не появилось');
+
+  // Черновик снят (пустая \x1e-строка) — «?» на пустом буфере: состояние «после Стоп».
+  repl.send('\x1e');
+  await settle();
+  repl.send('?');
+  await settle();
+  assert.ok(lastHelpBlock(out()).includes('Клавиши · после Стоп'), 'справка не перешла в состояние после Стоп');
+  assert.ok(lastHelpBlock(out()).includes('/restore'), 'в справке после Стоп нет /restore');
+
+  // Успешный /restore снимает сохранение: следующая справка — снова покой без обещаний.
+  // (Предзаполненный текст перед новым «?» снят пустой \x1e-строкой: человек решил не говорить его.)
+  repl.send('?');
+  await settle();
+  repl.send('/restore');
+  await settle();
+  assert.equal(controller.canRestore, false, 'успешный /restore не снял сохранение');
+  hub.emit({ type: 'status_changed', sessionId: 's1', status: 'idle', lastMessage: null, messageCount: 1 });
+  repl.send('\x1e');
+  await settle();
+  repl.send('?');
+  await settle();
+  assert.ok(lastHelpBlock(out()).includes('Клавиши · готов к вводу'), 'после /restore справка осталась после Стоп');
+  assert.ok(!lastHelpBlock(out()).includes('/restore'), 'после /restore справка всё ещё обещает /restore');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3f c3: смена состояния при открытой справке — следующий кадр о новом состоянии; поздний permission/result не возвращает устаревшую', async () => {
+  const { c, controller, hub, out } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const registry = createCommandRegistry();
+  const repl = openTtyRepl(c, registry, controller);
+  await settle();
+
+  // Открытая справка: покой. Кадр зоны — на потоке терминала (repl.out), лента — на out().
+  repl.send('?\r');
+  await settle();
+  assert.ok(repl.out().includes('Клавиши · готов к вводу'), 'в TTY-форме «?» не открыл справку');
+
+  // Начался ход: следующий кадр — о занятом состоянии, не устаревший.
+  hub.emit({ type: 'status_changed', sessionId: 's1', status: 'working', lastMessage: null, messageCount: 0 });
+  await settle();
+  assert.ok(lastHelpBlock(repl.out()).includes('Клавиши · поток и очередь'), 'кадр после смены статуса не о занятом ходе');
+
+  // Пришло разрешение: следующий кадр — о разрешении; лента (заголовок диалога) не перерисовывается.
+  hub.emit(permissionRequestMsg('p-8'));
+  await settle();
+  assert.ok(out().includes('? Разрешение 1 из 1'), 'диалог разрешения не напечатан');
+  assert.equal(out().split('? Разрешение 1 из 1').length - 1, 1, 'заголовок диалога перерисован — это перерисовка scrollback');
+  assert.ok(lastHelpBlock(repl.out()).includes('Клавиши · разрешение'), 'кадр после пришедшего разрешения не о состоянии «разрешение»');
+  assert.ok(lastHelpBlock(repl.out()).includes('1 или y'), 'в справке разрешения нет быстрого пути');
+
+  // Ответ выбранным allow: кадр возвращает справку — о теперешнем состоянии (ход ещё занят).
+  repl.send('\x1b[A');
+  await settle();
+  repl.send('\r');
+  await settle();
+  assert.deepEqual(hub.calls.filter((call) => call.startsWith('perm:')), ['perm:p-8:allow'], 'Enter не отправил выбранный allow');
+  assert.ok(lastHelpBlock(repl.out()).includes('Клавиши · поток и очередь'), 'после ответа справка не вернулась о текущем состоянии');
+
+  // Ход закончился: последний кадр — о покое; первый кадр не вернулся.
+  hub.emit({ type: 'status_changed', sessionId: 's1', status: 'idle', lastMessage: null, messageCount: 1 });
+  await settle();
+  assert.ok(lastHelpBlock(repl.out()).includes('Клавиши · готов к вводу'), 'кадр после конца хода не о покое');
+
+  repl.send('/quit\r');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3f c4: справка при 40 колонках не шире 40 ячеек; не-TTY печатает плоский блок один раз и без ANSI при NO_COLOR', () => {
+  const registry = createCommandRegistry();
+  for (const state of ['idle', 'busy', 'permission', 'picker', 'afterStop'] as const) {
+    for (const width of [40, 30, 24]) {
+      for (const line of formatHelpLines(helpLines(registry, state), width)) {
+        assert.ok(cellWidth(line) <= width, `при ${width} строка справки занимает ${cellWidth(line)} ячеек: ${line}`);
+      }
+    }
+    // Без ширины строки остаются целыми.
+    assert.deepEqual(formatHelpLines(helpLines(registry, state)), helpLines(registry, state));
+  }
+});
+
+test('CLI-UI-3f c4: снимок при 40 колонках — ни одна строка кадра со справкой не шире 40 ячеек', async () => {
+  const registry = createCommandRegistry();
+  const { c } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let text = '';
+  output.setEncoding('utf8');
+  output.on('data', (chunk: string) => { text += chunk; });
+  Object.defineProperty(output, 'isTTY', { value: true });
+  Object.defineProperty(output, 'columns', { value: 40 });
+  const renderer = new TerminalRenderer(output as unknown as Writable, output as unknown as Writable);
+  const terminal = new ReplTerminal(
+    renderer,
+    registry,
+    input as unknown as NodeJS.ReadStream,
+    output as unknown as Writable,
+    c,
+  );
+  // Ширина терминала известна — как в живом REPL (startRepl зовёт refreshContext).
+  renderer.refreshContext(40);
+  const pending = terminal.line('› ');
+  input.write('?\r');
+  await settle();
+  const frame = lastFrame(text);
+  assert.ok(frame.some((line) => line.startsWith('Клавиши ·')), 'справка не в кадре зоны ввода');
+  for (const line of frame) {
+    if (line.trim() === '') continue;
+    assert.ok(cellWidth(line) <= 40, `при 40 колонках строка кадра занимает ${cellWidth(line)} ячеек: ${line}`);
+  }
+  terminal.close();
+  await pending;
+});
+
+test('CLI-UI-3f c4: не-TTY справка — плоский блок без управляющих последовательностей; NO_COLOR не меняет вывод', async () => {
+  const { live } = fakeLiveSession(false);
+  const { c, out } = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+  const registry = createCommandRegistry();
+  const repl = openRepl(c, registry, live);
+  await settle();
+
+  withEnv({ NO_COLOR: '1' }, () => { repl.send('?'); });
+  await settle();
+  const shown = out();
+  assert.ok(shown.includes('Клавиши · готов к вводу'), 'плоская справка не напечатана');
+  // Плоский блок: ни ESC, ни маркера выбора, ни cursor-escape — на не-TTY это шум в логе.
+  const hasControl = [...shown].some((ch) => {
+    const code = ch.charCodeAt(0);
+    return (code < 0x20 && ch !== '\n' && ch !== '\t') || code === 0x7f;
+  });
+  assert.ok(!hasControl, 'в не-TTY выводе справки остались ESC/escape-последовательности');
+  assert.ok(!shown.split('\n').some((line) => line.startsWith('> ')), 'в справке появился маркер выбора');
+  assert.equal(shown.split('Клавиши ·').length - 1, 1, 'блок справки напечатан более одного раза');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
 });

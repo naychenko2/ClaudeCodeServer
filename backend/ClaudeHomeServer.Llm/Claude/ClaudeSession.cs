@@ -750,13 +750,20 @@ public class ClaudeSession : ILlmSessionAdapter
 
     // ── Уточнение ИДУЩЕГО хода (W2-STDIN) ──────────────────────────────────────────────
     // Принятые уточнения этого прогона: строка записана в stdin, доставка ещё не доказана.
-    // Реестр и запись в stdin держит один `_stdinLock` — тот же ресурс одного прогона, поэтому
-    // «принято» всегда соответствует целой JSON-строке, ушедшей в ЭТОТ процесс, а две
-    // параллельные попытки никогда не перемешиваются в две частичные.
+    // Запись в stdin держит `_stdinLock` — тот же ресурс одного прогона, поэтому «принято»
+    // всегда соответствует целой JSON-строке, ушедшей в ЭТОТ процесс, а две параллельные
+    // попытки никогда не перемешиваются в две частичные. Сам реестр — concurrent: читатель
+    // stdout (эхо-познаватель, HasUnprovenSteers, познаватель ридера) смотрит его БЕЗ лока —
+    // иначе писатель, висящий под `_stdinLock` на записи в полный stdin-pipe, и читатель,
+    // ждущий этот лок, чтобы дренировать stdout, замкнули бы цикл pipe'ов (ревью R-W2-STDIN §1).
     // Снимается весь реестр при финализации прогона: сигналы эха и ожидания мёртвого прогона
     // больше ничего не решают, поздний ответ — no-op.
-    private readonly Dictionary<string, AcceptedSteer> _acceptedSteers = [];
+    private readonly ConcurrentDictionary<string, AcceptedSteer> _acceptedSteers = [];
     private sealed record AcceptedSteer(string Text);
+    // Конец эпизода — «разобрать хвост и снять реестр» — одна критическая секция по СВОЕМУ
+    // короткому локу (не `_stdinLock`): внутри нет IO и await, а гонка «таймер окна вклинился
+    // между разбором хвоста и снятием реестра» теряла расход хвоста (ревью R-W2-STDIN §3).
+    private readonly object _steerEpisodeLock = new();
 
     // Подписчик вердиктов доставки — его подключает владелец журнала (W3-JOURNAL). Сам
     // ClaudeSession Pending не ставит и RestoreSteer не зовёт: решение «что делать с
@@ -769,7 +776,8 @@ public class ClaudeSession : ILlmSessionAdapter
     private string? _runCwd;
     // Эхо принятых добавок: «CLI взял строку» — только быстрый сигнал, НЕ доказательство
     // доставки и НЕ завершение хода. Живёт на прогоне; снимается по TTL в IsSteerEchoSeen.
-    private readonly Dictionary<string, long> _steerEchoSeen = [];
+    // Concurrent: пишет читатель stdout, читает внешний HasSteerEcho — без общего лока.
+    private readonly ConcurrentDictionary<string, long> _steerEchoSeen = [];
     private static readonly TimeSpan SteerEchoTtl = TimeSpan.FromMinutes(10);
 
     // Коннекторы аккаунта claude.ai (Calendar, Drive, Gamma, Miro и др.) вливаются в каждую
@@ -3827,7 +3835,7 @@ public class ClaudeSession : ILlmSessionAdapter
         {
             // Половина строки могла уже уйти в pipe — запись снимаем обязательно: иначе
             // «принятая» добавка осталась бы без строки, а её текст ушёл бы в очередь вторым разом.
-            _acceptedSteers.Remove(steerId);
+            _acceptedSteers.TryRemove(steerId, out _);
             Console.Error.WriteLine(
                 $"[ClaudeSession] Уточнение хода не записалось в stdin (session {Info.Id}, steer {steerId}): {ex.Message}");
             return SteerOutcome.WriteFailed;
@@ -3846,7 +3854,7 @@ public class ClaudeSession : ILlmSessionAdapter
         // относится к уже закрытому эпизоду и ничего не решает.
         if (Environment.TickCount64 - seenAt > (long)SteerEchoTtl.TotalMilliseconds)
         {
-            _steerEchoSeen.Remove(steerId);
+            _steerEchoSeen.TryRemove(steerId, out _);
             return false;
         }
         return true;
@@ -6002,8 +6010,8 @@ public class ClaudeSession : ILlmSessionAdapter
 
         // Смерть прогона — конец эпизода уточнения: непрощённые id закрываются Unproven ОДИН
         // раз (вердикт без tail), сигналы эха больше ничего не решают. При уже вынесенном
-        // вердикте (tail или таймер окна) реестр пуст — здесь no-op, второго вердикта нет.
-        if (_acceptedSteers.Count > 0) await TryCompleteSteerDeliveryAsync(run, tail: null);
+        // вердикте (tail или таймер окна) реестр пуст — метод выходит no-op, второго вердикта нет.
+        await TryCompleteSteerDeliveryAsync(run, tailRoot: null);
         _steerEchoSeen.Clear();
 
         // Фоновые задачи, не успевшие завершиться, умерли вместе с процессом —
@@ -7042,113 +7050,100 @@ public class ClaudeSession : ILlmSessionAdapter
         if (!root.TryGetProperty("uuid", out var u) || u.ValueKind != JsonValueKind.String) return false;
         var steerId = u.GetString();
         if (string.IsNullOrEmpty(steerId)) return false;
-        _stdinLock.Wait();
-        try
-        {
-            if (!_acceptedSteers.ContainsKey(steerId)) return false;   // не наша добавка
-            if (!IsOurEcho(root, steerId)) return false;              // не isReplay-строка этой строки
-            _steerEchoSeen[steerId] = Environment.TickCount64;
-            return true;
-        }
-        finally { _stdinLock.Release(); }
+        // Без `_stdinLock`: это горячая путь читателя stdout на каждую user-строку. Писатель
+        // под тем локом может висеть на записи в полный stdin-pipe, CLI — упёрнуться в полный
+        // stdout-pipe, а читатель, ждущий лок, не дренировал бы stdout — цикл pipe'ов
+        // (ревью R-W2-STDIN §1). Concurrent-реестр даёт ровно тот снимок, что нужен познавателю.
+        if (!_acceptedSteers.ContainsKey(steerId)) return false;      // не наша добавка
+        if (!IsOurEcho(root, steerId)) return false;                 // не isReplay-строка этой строки
+        _steerEchoSeen[steerId] = Environment.TickCount64;
+        return true;
     }
 
     // Есть принятые и ещё не доказанные добавки этого прогона. Первичный result по этому
     // признаку НЕ закрывает stdin: не впитанную добавку CLI доставит ходом-продолжением,
     // а ему нужен живой permission-канал (тот же смысл, что у HeldForQueuedDelivery для
     // недоставленного task-notification).
-    private bool HasUnprovenSteers()
-    {
-        _stdinLock.Wait();
-        try { return _acceptedSteers.Count > 0; }
-        finally { _stdinLock.Release(); }
-    }
+    private bool HasUnprovenSteers() => !_acceptedSteers.IsEmpty;
 
     // Познаватель для ридера очереди CLI: строка очереди — наша mid-turn добавка.
-    // Порядок локов один: `_scanGate` ридера → `_stdinLock` сессии. Обратного порядка нигде
-    // нет (ни одна точка записи stdin не смотрит в ридер, держа `_stdinLock`), цикла нет.
-    private bool IsAcceptedSteerText(string content)
-    {
-        _stdinLock.Wait();
-        try { return _acceptedSteers.Values.Any(s => s.Text == content); }
-        finally { _stdinLock.Release(); }
-    }
+    // Без `_stdinLock`: ридер вызывает его, держа свой `_scanGate`, а писатель stdin держит
+    // `_stdinLock` и может висеть на pipe'е — прежний порядок «_scanGate → _stdinLock» держал
+    // цикл, когда писатель в локе, а ридер за ним (ревью R-W2-STDIN §1). Снимок concurrent-
+    // реестра достаточен: «наша строка» — факт принятой записи, а не согласованный снимок.
+    private bool IsAcceptedSteerText(string content) =>
+        _acceptedSteers.Values.Any(s => s.Text == content);
 
-    // Хвостовой result эпизода — result при TurnDone, пришедший после того, как мы подсадили
-    // строку в живой ход. Разбираем его КАК результат (usage, дельта накопленного cost-state,
-    // приращение duration_api_ms — ровно один раз), наружу НЕ отдаём: свой ResultMessage
-    // primary ход уже получил, второй был бы дублем хода в ленте и двойным учётом расхода.
-    // Наружу от этой точки идёт только вердикт — и только подписчику журнала (W3).
-    private async Task HandleTailResultAsync(CliRun run, JsonElement root)
-    {
-        SteerTailResult? tail = null;
-        _stdinLock.Wait();
-        try
-        {
-            if (_acceptedSteers.Count == 0) return;   // обычное ход-продолжение CLI — как раньше
-
-            var subtype = root.TryGetProperty("subtype", out var st) ? st.GetString() ?? "success" : "success";
-            var durationMs = LongProp(root, "duration_ms");
-            var apiMsRaw = LongProp(root, "duration_api_ms");
-            var numTurns = IntProp(root, "num_turns");
-            var apiErr = StatusProp(root, "api_error_status");
-            // Отказ в правах — не «пустой результат» (тот же фильтр, что у обычного result'а)
-            var hasDenials = root.TryGetProperty("permission_denials", out var pd)
-                && pd.ValueKind == JsonValueKind.Array && pd.GetArrayLength() > 0;
-            var currentCostState = BuildCostState(root);
-            UsageInfo? usage;
-            double? totalCost;
-            string? usageModel;
-            if (currentCostState.Models.Count > 0)
-                (usage, totalCost, usageModel) = ComputeTurnDelta(currentCostState, PrevCostStateForDelta(currentCostState));
-            else
-            {
-                usage = ParseUsage(root);
-                totalCost = DoubleProp(root, "total_cost_usd");
-                usageModel = ParseUsageModel(root);
-            }
-            // Пустой result (микро-ход без вызова модели) — не ответ и не расход: его не считаем
-            // ни вердиктом, ни учётом (тот же фильтр, что у обычного result'а).
-            if (IsEmptyNoopResult(numTurns, subtype, apiErr, hasDenials ? new[] { "" } : null, usage)) return;
-
-            // Учёт хвоста — один раз на эпизод: накопленный снимок и база duration_api_ms
-            // двигаются тем же порядком, что у обычного result'а (no-op выше уже отфильтрован).
-            if (currentCostState.Models.Count > 0) Info.LastCostState = currentCostState;
-            var turnApiMs = TurnApiDelta(apiMsRaw, run.LastApiMs);
-            if (apiMsRaw > 0) run.LastApiMs = apiMsRaw;
-            if (_providers is not null && _providers.ResolveByModel(EffectiveModel) is not null)
-                totalCost = _providers.ComputeCost(EffectiveModel, usage);
-
-            var (upstreamProvider, upstreamModel) = UpstreamOfRun(run);
-            tail = new SteerTailResult(subtype, durationMs, numTurns, usage, totalCost, usageModel, apiErr,
-                turnApiMs, _lastContextTokens > 0 ? _lastContextTokens : null, upstreamProvider, upstreamModel);
-        }
-        finally { _stdinLock.Release(); }
-
-        await TryCompleteSteerDeliveryAsync(run, tail);
-    }
-
-    // Вынести вердикт эпизода: с хвостовым result (id, чей uuid есть в ТОЧНОМ resume-транскрипте
-    // этой сессии → Completed; остальные → Unproven) или без него (истечение окна
-    // ContinuationStartGrace, смерть прогона → все Unproven).
+    // Конец эпизода уточнения — одна точка на все три пути: хвостовой result (tailRoot есть),
+    // истечение окна ContinuationStartGrace и смерть прогона (tailRoot null).
     //
-    // «Снять реестр и вынести» — атомарно под `_stdinLock`: второй tail, опоздавший tail после
-    // таймера и поздний tail после смерти прогона находят реестр пустым — no-op, второго
-    // вердикта нет. Файловый поиск и вызов подписчика — ВНЕ лока (лок держит stdin, а не диск).
-    private async Task TryCompleteSteerDeliveryAsync(CliRun run, SteerTailResult? tail)
+    // С хвостовым result: id, чей uuid есть в ТОЧНОМ resume-транскрипте этой сессии → Completed;
+    // остальные → Unproven. Без него: все Unproven. Хвост разбирается КАК результат (usage,
+    // дельта накопленного cost-state, приращение duration_api_ms — ровно один раз), наружу НЕ
+    // отдаётся: свой ResultMessage primary ход уже получил, второй был бы дублем хода в ленте
+    // и двойным учётом расхода. Наружу от этой точки идёт только вердикт — и только подписчику
+    // журнала (W3).
+    //
+    // «Разобрать хвост и снять реестр» — ОДНА критическая секция (`_steerEpisodeLock`,
+    // ревью R-W2-STDIN §3): раньше разбор и снятие были двумя захватами `_stdinLock`, и
+    // вклинившийся таймер окна выносил вердикт с TailResult=null при уже применённом расходе
+    // хвоста — расход терялся. Теперь второй tail, опоздавший tail после таймера и поздний tail
+    // после смерти прогона находят реестр пустым — no-op, второго вердикта и второго учёта нет.
+    // Лок короткий и свой (не `_stdinLock` — читатель не ждёт писателя, §1): внутри нет IO и
+    // await. Файловый поиск и вызов подписчика — ВНЕ лока (лок держит учёт, а не диск).
+    private async Task TryCompleteSteerDeliveryAsync(CliRun run, JsonElement? tailRoot)
     {
         // Снять учёт ридера ДО очистки своего реестра: его познаватель читает именно его.
         _transcriptTailer?.RemoveOwnQueuedDeliveries();
 
+        SteerTailResult? tail = null;
         List<string> ids;
-        _stdinLock.Wait();
-        try
+        lock (_steerEpisodeLock)
         {
-            if (_acceptedSteers.Count == 0) return;
+            if (_acceptedSteers.IsEmpty) return;   // эпизода нет (обычное продолжение) или вердикт уже вынесен
+
+            if (tailRoot is { } root)
+            {
+                var subtype = root.TryGetProperty("subtype", out var st) ? st.GetString() ?? "success" : "success";
+                var durationMs = LongProp(root, "duration_ms");
+                var apiMsRaw = LongProp(root, "duration_api_ms");
+                var numTurns = IntProp(root, "num_turns");
+                var apiErr = StatusProp(root, "api_error_status");
+                // Отказ в правах — не «пустой результат» (тот же фильтр, что у обычного result'а)
+                var hasDenials = root.TryGetProperty("permission_denials", out var pd)
+                    && pd.ValueKind == JsonValueKind.Array && pd.GetArrayLength() > 0;
+                var currentCostState = BuildCostState(root);
+                UsageInfo? usage;
+                double? totalCost;
+                string? usageModel;
+                if (currentCostState.Models.Count > 0)
+                    (usage, totalCost, usageModel) = ComputeTurnDelta(currentCostState, PrevCostStateForDelta(currentCostState));
+                else
+                {
+                    usage = ParseUsage(root);
+                    totalCost = DoubleProp(root, "total_cost_usd");
+                    usageModel = ParseUsageModel(root);
+                }
+                // Пустой result (микро-ход без вызова модели) — не ответ и не расход: его не считаем
+                // ни вердиктом, ни учётом (тот же фильтр, что у обычного result'а).
+                if (IsEmptyNoopResult(numTurns, subtype, apiErr, hasDenials ? new[] { "" } : null, usage)) return;
+
+                // Учёт хвоста — один раз на эпизод: накопленный снимок и база duration_api_ms
+                // двигаются тем же порядком, что у обычного result'а (no-op выше уже отфильтрован).
+                if (currentCostState.Models.Count > 0) Info.LastCostState = currentCostState;
+                var turnApiMs = TurnApiDelta(apiMsRaw, run.LastApiMs);
+                if (apiMsRaw > 0) run.LastApiMs = apiMsRaw;
+                if (_providers is not null && _providers.ResolveByModel(EffectiveModel) is not null)
+                    totalCost = _providers.ComputeCost(EffectiveModel, usage);
+
+                var (upstreamProvider, upstreamModel) = UpstreamOfRun(run);
+                tail = new SteerTailResult(subtype, durationMs, numTurns, usage, totalCost, usageModel, apiErr,
+                    turnApiMs, _lastContextTokens > 0 ? _lastContextTokens : null, upstreamProvider, upstreamModel);
+            }
+
             ids = [.. _acceptedSteers.Keys];
-            _acceptedSteers.Clear();
+            foreach (var id in ids) _acceptedSteers.TryRemove(id, out _);
         }
-        finally { _stdinLock.Release(); }
 
         var transcriptPath = TranscriptProbe.FindMainTranscriptExact(
             HostProfileRootOfRun(), _runCwd ?? _rootPath, Info.ClaudeSessionId ?? "");
@@ -7205,7 +7200,7 @@ public class ClaudeSession : ILlmSessionAdapter
         catch (OperationCanceledException) { return; }
         // Смерть прогона за это время — тоже конец эпизода: реестр уже снял FinalizeRunAsync,
         // здесь выйдет no-op.
-        await TryCompleteSteerDeliveryAsync(run, tail: null);
+        await TryCompleteSteerDeliveryAsync(run, tailRoot: null);
     }
 
     // Диагностика промаха IsEmptyNoopResult (инцидент 03.10.2026): result с numTurns=0, который
@@ -7502,8 +7497,9 @@ public class ClaudeSession : ILlmSessionAdapter
                         // ответ на то, что мы подсадили в живой ход. Он НЕ идёт в _onMessage
                         // (второй ResultMessage был бы дублем хода в ленте и двойным учётом),
                         // но его usage/duration_apiMs считаются ровно один раз и идут в вердикт.
-                        // Без принятых уточнений — обычное ход-продолжение CLI, как раньше.
-                        await HandleTailResultAsync(contRun, root);
+                        // Без принятых уточнений — обычное ход-продолжение CLI, как раньше
+                        // (метод сам видит пустой реестр и выходит no-op).
+                        await TryCompleteSteerDeliveryAsync(contRun, root);
                         Console.WriteLine("[ClaudeSession] Result хода-продолжения CLI между ходами — пропущен");
                         CloseStdinIfIdle(contRun);
                         break;

@@ -583,6 +583,92 @@ public class ClaudeSessionSteerTests : IDisposable
             "отказ не пишет в stdin ничего");
     }
 
+    // ── Хвост ревью R-W2-STDIN §2: вердикт с несколькими id ─────────────────────────────
+
+    // Реестр допускает несколько id и разбор идёт по каждому — случай «часть Completed,
+    // часть Unproven в одном вердикте» был непокрыт (многоid-тест останавливался на записи
+    // строк). Здесь: доказан один, второй нет — один вердикт, списки не пересекаются.
+    [Fact]
+    public async Task MultiSteer_OneVerdict_SplitsCompletedAndUnproven()
+    {
+        var h = NewHarness();
+        var idDone = NewSteerId();
+        var idMiss = NewSteerId();
+        (await h.Session.TrySteerAsync("первая добавка", idDone)).Should().Be(SteerOutcome.Accepted);
+        (await h.Session.TrySteerAsync("вторая добавка", idMiss)).Should().Be(SteerOutcome.Accepted);
+
+        await Drive(h.Session, h.Run, PrimaryResult);
+        WriteTranscript(h, idDone); // uuid в своём транскрипте есть только у первой
+
+        await Drive(h.Session, h.Run, MainStreamEvent);
+        await Drive(h.Session, h.Run, TailResultLine);
+
+        lock (h.Verdicts)
+        {
+            h.Verdicts.Should().ContainSingle("вердикт на эпизод один — на оба id");
+            var v = h.Verdicts[0];
+            v.CompletedIds.Should().Equal(idDone);
+            v.UnprovenIds.Should().Equal(idMiss);
+            v.TailResult.Should().NotBeNull();
+        }
+        // Учёт хвоста при этом один раз: накопленный снимок сдвинут одним шагом
+        h.Session.Info.LastCostState!.TotalCostUsd.Should().Be(2.0);
+        h.RestoreSteerCalls.Should().Be(0);
+    }
+
+    // ── Хвост ревью R-W2-STDIN §4: отдельная проба «эхо не пишет историю» ───────────────
+
+    // Прежние проверки («ни UserMessageMessage, ни баллона») не ловили мутацию «эхо уходит в
+    // HandleUserMessageAsync»: обычный строковый user-текст там ничего не публикует. Здесь —
+    // эхо нашей добавки в форме content, которую HandleUserMessageAsync ТРАНСЛИРУЕТ в ленту
+    // (массив с tool_result): если эхо-гейт снят — в ленте появляется ToolResultMessage,
+    // т.е. эхо порождает трансляцию, которой не должно быть (историю пишет приём, не эхо).
+    [Fact]
+    public async Task SteerEcho_IsNotTranslatedAsUserMessage()
+    {
+        var h = NewHarness();
+        var id = NewSteerId();
+        const string text = "уточнение с tool_result-эхом";
+        (await h.Session.TrySteerAsync(text, id)).Should().Be(SteerOutcome.Accepted);
+
+        await Drive(h.Session, h.Run,
+            $$"""{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu-echo","content":"done"}]},"uuid":"{{id}}","isReplay":true}""");
+
+        h.Session.HasSteerEcho(id).Should().BeTrue("эхо нашей добавки опознано");
+        h.Sent.Should().NotContain(m => m is ToolResultMessage,
+            "эхо не идёт путём user-сообщения: ни трансляции, ни истории эха");
+        h.Sent.Should().BeEmpty();
+    }
+
+    // ── Хвост ревью R-W2-STDIN §1: читатель не ждёт `_stdinLock` ────────────────────────
+
+    // Писатель держит `_stdinLock` и не отпускает его: цикл чтения stdout (эхо-познаватель,
+    // primary result) обязан пройти и не зависнуть — раньше эти пути брали лок синхронно, и
+    // писатель на полном pipe + читатель за локом давали цикл (ревью R-W2-STDIN §1).
+    [Fact]
+    public async Task ReaderPaths_ProceedWhileStdinLockHeld()
+    {
+        var h = NewHarness();
+        var id = NewSteerId();
+        (await h.Session.TrySteerAsync("уточнение под занятым локом", id)).Should().Be(SteerOutcome.Accepted);
+
+        var stdinLock = (SemaphoreSlim)typeof(ClaudeSession)
+            .GetField("_stdinLock", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(h.Session)!;
+        await stdinLock.WaitAsync(); // писатель занял лок и держит его
+        try
+        {
+            await Drive(h.Session, h.Run, EchoOf(id, "уточнение под занятым локом"))
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            h.Session.HasSteerEcho(id).Should().BeTrue("эхо опознано и при занятом локе писателя");
+
+            await Drive(h.Session, h.Run, PrimaryResult).WaitAsync(TimeSpan.FromSeconds(5));
+            Field<bool>(h.Run, "TurnDone").Should().BeTrue("primary разобран: reader не ждал лок");
+            Field<bool>(h.Run, "StdinClosed").Should().BeFalse(
+                "недоказанная добавка держит stdin — это решение не требует лока");
+        }
+        finally { stdinLock.Release(); }
+    }
+
     // ── Очередь CLI: наша добавка — доставка основному агенту ───────────────────────────
 
     [Fact]

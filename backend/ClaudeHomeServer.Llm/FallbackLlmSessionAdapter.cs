@@ -1,5 +1,6 @@
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services.Llm.Claude;
 using ClaudeHomeServer.Services.Turn;
 
 namespace ClaudeHomeServer.Services.Llm;
@@ -115,6 +116,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     private readonly string? _initialProfileRoot;
     // Корень профиля ТЕКУЩЕЙ подписки/провайдера — обновляется каждой подменой
     private string? _profileRoot;
+    // Шов восстановления уточнения (W2-INTAKE, ставит TurnProcessHost): текст уходит в очередь
+    // следующего хода. Единственный вызов — финализатор журнала (W3-JOURNAL): ни ClaudeSession,
+    // ни TurnIntake сами восстановления не зовут. true — поставлено или уже было (дедуп по
+    // steerId); false — отказ постановки (QueueFull): id считается Lost. null (тесты без
+    // SessionManager) — восстановления нет, недоказанные id считаются Lost без попытки.
+    private readonly Func<string, string, Task<bool>>? _restoreSteer;
     // Транскрипт чата на диске сервера. false — локальный проект (ADR-016): транскрипт на
     // устройстве в единственном профиле CLI, провайдера выбирает шлюз — переносить нечего
     private readonly bool _transcriptOnServer;
@@ -161,7 +168,8 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         bool transcriptOnServer = true,
         string? turnOwnerId = null,
         LocalEngineBusyTracker? localGate = null,
-        Func<TurnStartTimings>? startTimings = null)
+        Func<TurnStartTimings>? startTimings = null,
+        Func<string, string, Task<bool>>? restoreSteer = null)
     {
         _isChildTurn = isChildTurn;
         _startTimings = startTimings;
@@ -190,6 +198,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         _localProbe = localProbe;
         _transcriptOnServer = transcriptOnServer;
         _turnOwnerId = turnOwnerId ?? Info.OwnerId;
+        _restoreSteer = restoreSteer;
         _egressRetryDelay = egressRetryDelay ?? EgressRetryDelay;
         _profileRoot = initialProfileRoot ?? ResolveRootFor(CurrentProviderKey(Info.Model));
     }
@@ -281,6 +290,70 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     public void RespondPlan(string requestId, bool approve, string? feedback) => _inner.RespondPlan(requestId, approve, feedback);
     public bool TrySetPermissionModeLive(ClaudeMode mode) => _inner.TrySetPermissionModeLive(mode);
     public bool TrySetModelLive(string model) => _inner.TrySetModelLive(model);
+
+    // ── Журнал добавок идущего хода (W3-JOURNAL) ────────────────────────────────────────
+    // Единственный владелец журнала и единственный вызов RestoreSteer в продукте. Обёрнутый
+    // ClaudeSession считает доставку и публикует вердикт (OnSteerDelivered, шов ставит фабрика);
+    // журнал решает, что с ней делать. Доказательство доставки — uuid в точном resume текущего
+    // профиля (CompletedIds вердикта); эхо, Result и события хода доказательством не являются.
+    // Недоказанное доезжает до_model двумя путями, взаимоисключающими на одну попытку
+    // (суффикс XOR restore): в тексте следующей попытки (Carried) или через RestoreSteer на
+    // финальной ветке — ровно один раз на id. Журнал и его переходы под `turn.Sync`; файловые
+    // операции и await RestoreSteer — вне лока, после ожидания состояние перечитывается.
+
+    public bool HasSteerEcho(string steerId) => _inner.HasSteerEcho(steerId);
+
+    public async Task<SteerOutcome> TrySteerAsync(string text, string steerId)
+    {
+        // Транскрипта нет на сервере (локальный проект): доказать доставку нечем никогда —
+        // Unsupported БЕЗ записи в журнал: добавка не входит в историю хода, вызывающий идёт
+        // прежним путём (очередь следующего хода). Тот же вердикт, что у обёрнутого
+        // ClaudeSession, проверяется ДО делегирования: реальный фолбэк обязан отвечать
+        // Unsupported, даже когда inner о транскрипте не знает (7231d060).
+        if (!_transcriptOnServer || string.IsNullOrEmpty(text) || string.IsNullOrEmpty(steerId))
+            return SteerOutcome.Unsupported;
+
+        var turn = _turn;
+        // Оркестрации нет — хода, которому уточняют, нет: TurnEnded (тот же путь очереди).
+        if (turn is null) return SteerOutcome.TurnEnded;
+
+        // Идемпотентность по id — до делегирования: повторная строка ушла бы в stdin вторым
+        // разом (после конца эпизода реестр inner пуст и записал бы id заново).
+        lock (turn.Sync)
+        {
+            if (turn.HasSteer(steerId)) return SteerOutcome.Accepted;
+        }
+
+        var outcome = await _inner.TrySteerAsync(text, steerId);
+        if (outcome != SteerOutcome.Accepted) return outcome;
+
+        lock (turn.Sync)
+        {
+            turn.NoteSteerAccepted(steerId, text);
+            LogInfo($"Журнал: уточнение принято (sid={Info.Id}, steer={steerId}, записей {turn.Steers.Count})");
+        }
+        return SteerOutcome.Accepted;
+    }
+
+    // Вердикт доставки эпизода — от подписчика OnSteerDelivered (ставит фабрика). Поздний
+    // вердикт завершённой оркестрации — no-op: журнала уже нет, как и позднего вердикта мёртвой
+    // попытки. Пустой вердикт (ничего не принималось) не трогает журнал.
+    internal async Task OnSteerVerdictAsync(SteerDeliveryVerdict verdict)
+    {
+        var turn = _turn;
+        if (turn is null || verdict.IsEmpty) return;
+
+        lock (turn.Sync)
+        {
+            if (turn.Settled) return;
+            // Completed → Durable; Unproven — остаются как есть (Accepted/Carried): Unproven —
+            // не отдельное состояние, а отсутствие доказательства. Хвост — один на эпизод.
+            turn.ApplyVerdict(verdict);
+            // Primary задержан под живым журналом — вердикт разрешает ожидание попытки:
+            // цикл дальше решает исход (обычная классификация отказа или стир-финализатор).
+            if (turn.PrimaryHeld) turn.ResolveHeldAttempt();
+        }
+    }
 
     public void Interrupt()
     {
@@ -374,7 +447,18 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                     if (turn.Settled) return _downstream(msg);
                     // Result попытки задерживаем: при повторе он не должен завершить ход
                     // в SessionManager (статус/аккумулятор/наблюдатели задач), а при
-                    // финале уйдёт наружу решением оркестратора
+                    // финале уйдёт наружу решением оркестратора.
+                    // W3-JOURNAL: при живом (недоказанном) журнале primary НЕ разрешает
+                    // попытку — её исход решает вердикт доставки: хвост ещё может прийти,
+                    // окно ещё идёт. Primary лежит в Held, AttemptTcs ждёт, терминал/drain/
+                    // паспорт не тронуты; вердикт разбудит ожидание ResolveHeldAttempt.
+                    if (!turn.AttemptResolved && turn.HasUnprovenSteers())
+                    {
+                        turn.Hold(res);
+                        turn.PrimaryResult = res;
+                        turn.PrimaryHeld = true;
+                        return Task.CompletedTask;
+                    }
                     turn.NoteResult(res);
                     return Task.CompletedTask;
                 }
@@ -878,7 +962,25 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                     attemptTcs = turn.AttemptTcs;
                 }
 
-                await _inner.SendMessageAsync(text, attachedPaths, agentDepth, suppressTasksExecute, turnModelOverride);
+                // Недоказанные добавки предыдущего эпизода (W3-JOURNAL): перед новой попыткой
+                // их доставка проверяется в ТОЧНОМ профиле текущей пары (после TryMigrateTranscript
+                // он уже перенесён). uuid есть — добавка дошла, Durable без повтора текста; нет —
+                // текст этой попытки дописывается суффиксом от ПЕРВОЙ недоказанной добавки в
+                // исходном порядке, а выбранные записи становятся Carried(номер попытки).
+                // Файловая проверка — вне лока, переходы — под turn.Sync. Суффикс XOR restore:
+                // на пути ротации RestoreSteer не зовётся никогда.
+                var attemptText = text;
+                if (turn.HasUnprovenSteers())
+                {
+                    var suffix = BuildCarriedSuffix(turn, text);
+                    if (suffix is not null)
+                    {
+                        attemptText = text + "\n\n" + suffix;
+                        LogInfo($"Журнал: недоказанные добавки перенесены в текст попытки (sid={Info.Id}, суффикс {suffix.Length} симв.)");
+                    }
+                }
+
+                await _inner.SendMessageAsync(attemptText, attachedPaths, agentDepth, suppressTasksExecute, turnModelOverride);
 
                 // Ждём терминал попытки через ЛИНКОВАННЫЙ токен: иначе «Стоп» будит только паузу
                 // egress-ретрая (turn.Interrupted.Cancel), а ожидание attemptTcs живёт до DisposeAsync —
@@ -943,6 +1045,29 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                     // немедленно (как Reset снимает исчерпание): TTL — верхняя граница «скорее
                     // всего ещё недоступна», а прямой успех — факт «уже доступна».
                     _pool.ClearModelUnavailable(currentKey, currentModel);
+                    // Журнал с записями: финализация стир-осведомлённая (ветки плана (а)/(б)/(в)):
+                    // все Durable → наружу агрегированный primary+tail; недоказанные → ротация с
+                    // суффиксом (primary не выпускается) либо, ротации нет, restore каждого
+                    // ровно один раз. Без записей — обычный немедленный Settle: стир-финализатор
+                    // вызывается только при непустом журнале, обычный ход не задерживается.
+                    if (turn.HasSteers())
+                    {
+                        var (fin, ci, steerNext) = await FinalizeWithSteersAsync(turn, attempted,
+                            substitutions, end, currentModel, currentKey, chain, chainIndex);
+                        if (fin == SteerFinalization.Rotated)
+                        {
+                            // Та же смена пары, что и при обычной ротации: фактическая пара,
+                            // накопленный флаг поставщика, потолок — только на смену типа.
+                            chainIndex = ci;
+                            currentModel = steerNext!.Model ?? currentModel;
+                            currentKey = steerNext.Key;
+                            anyProviderSwitch |= steerNext.IsProviderSwitch;
+                            if (steerNext.IsProviderSwitch) substitutions++;
+                            continue;
+                        }
+                        turnOutcome = fin == SteerFinalization.Completed ? "success" : "failed";
+                        return;
+                    }
                     turnOutcome = "success";
                     await SettleAsync(turn);
                     return;
@@ -1383,6 +1508,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                     // фабрики/тесты, CLI не дотягивал (нули в паспорте).
                     var cliRetry = _cliRetryStats?.Invoke();
                     var startTimings = _startTimings?.Invoke();
+                    // Счётчики журнала добавок (W3-JOURNAL) — с текущего состояния журнала на
+                    // момент конца оркестрации; журнал пуст (обычный ход) → нули.
+                    var steerCounts = CountSteers(turn);
                     passport = new TurnRunPassport(
                         SessionId: Info.Id,
                         StartedAt: startedAt,
@@ -1427,6 +1555,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                         // конфига хода; null — фаза/состав не наблюдались (не 0)
                         SpawnToFirstByteMs = startTimings?.SpawnToFirstByteMs,
                         McpServerCount = startTimings?.McpServerCount,
+                        // Журнал добавок идущего хода (W3-JOURNAL): уникальные id по состояниям.
+                        // Все нули — ход без уточнений (обычный путь ничем не обременён).
+                        SteersAccepted = steerCounts.Accepted,
+                        SteersReplayed = steerCounts.Replayed,
+                        SteersRestored = steerCounts.Restored,
+                        SteersLost = steerCounts.Lost,
                     };
                 }
                 catch (Exception ex)
@@ -1920,6 +2054,223 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         return string.IsNullOrEmpty(parent) ? null : Path.Combine(parent, folder);
     }
 
+    // ── Журнал добавок: хелперы и стир-финализатор (W3-JOURNAL) ─────────────────────────
+
+    private enum SteerFinalization { Completed, Failed, Rotated }
+
+    // Точный путь транскрипта ТЕКУЩЕЙ пары: {profileRoot}/projects/<flat-cwd>/<csid>.jsonl —
+    // TranscriptProbe.FindMainTranscriptExact. Никакого обхода AllowedRoots/чужих cwd: копия
+    // того же csid в чужом профиле не говорит ничего о том, дошёл ли текст до ЭТОЙ сессии.
+    // null — путь нерезолвим (нет профиля/csid, папка вне монтирований): доказательство
+    // невозможно, всё на стороне Unproven (в сторону потери, не ложного «дошло»).
+    private string? SteerProofPath()
+    {
+        if (Info.ClaudeSessionId is not { Length: > 0 } csid) return null;
+        if (_profileRoot is not { Length: > 0 } root) return null;
+        if (ResolveCwd() is not { } cwd) return null;
+        return TranscriptProbe.FindMainTranscriptExact(root, cwd, csid);
+    }
+
+    // Доказательство доставки id: uuid в точном транскрипте текущего профиля. Эхо
+    // (HasSteerEcho), Result попытки, TurnGotEvent — не доказательства (контракт W2-STDIN).
+    private static bool SteerHasProof(string? transcriptPath, string steerId) =>
+        transcriptPath is not null && TranscriptProbe.ContainsUserUuid(transcriptPath, steerId);
+
+    // Перенос недоказанных добавок в текст следующей попытки: сначала проверка ТОЧНОГО
+    // транскрипта текущей пары (профиль уже перенесён TryMigrateTranscript перед этим местом
+    // цикла): uuid есть → добавка дошла, Durable без переноса текста; нет → суффикс от ПЕРВОЙ
+    // недоказанной в исходном порядке (записи становятся Carried). Файл — вне лока, переходы —
+    // под turn.Sync. null — нести нечего (или суффикс совпал бы с базовым текстом).
+    private string? BuildCarriedSuffix(FallbackTurn turn, string baseText)
+    {
+        var proofPath = SteerProofPath();
+        if (proofPath is not null)
+            lock (turn.Sync) turn.MarkUnprovenDurable(id => SteerHasProof(proofPath, id));
+        lock (turn.Sync) return turn.BuildCarriedSuffix(baseText);
+    }
+
+    // Restore каждого недоказанного ровно один раз — финальная ветка (restore-половина
+    // «суффикс XOR restore»; на пути ротации этот метод не вызывается никогда).
+    // true (включая дедуп сервера — текст уже в очереди) → Restored; false или шва нет →
+    // Lost (терминально): текст потерян честно. Отказ — enum, не исключение: исключение
+    // финализации наружу не уходит. WARN — только когда попытка была (отказ шва или бросок);
+    // WARN без попытки (шва нет — тесты/старый контракт) запрещён. Возврат: были ли потери.
+    // Единая точка стир-restore перед терминалом каждого Fail*-финализатора: ошибка попытки
+    // (смерть без primary, локальная причина, тупик) — тоже конец хода, и недоказанные добавки
+    // обязаны доехать до следующего хода ДО терминала (текст ставится в Pending раньше, чем
+    // очередь разберётся по result). Для хода без добавок — no-op: обычный путь не меняется.
+    // Успешная ветка — в FinalizeWithSteersAsync: там restore часть решения об исходе.
+    private async Task RestoreUnprovenBeforeTerminalAsync(FallbackTurn turn)
+    {
+        if (!turn.HasUnprovenSteers()) return;
+        var lost = await RestoreUnprovenAsync(turn);
+        if (lost) LogWarn($"Журнал: часть добавок потеряна к финалу хода (sid={Info.Id})");
+    }
+
+    private async Task<bool> RestoreUnprovenAsync(FallbackTurn turn)
+    {
+        List<(string Id, string Text)> targets;
+        lock (turn.Sync)
+            targets = turn.Steers
+                .Where(s => s.State is SteerState.Accepted or SteerState.Carried)
+                .Select(s => (s.SteerId, s.Text))
+                .ToList();
+
+        var lost = false;
+        foreach (var (id, text) in targets)
+        {
+            var ok = false;
+            if (_restoreSteer is not null)
+            {
+                try { ok = await _restoreSteer(text, id); }
+                catch (Exception ex)
+                {
+                    LogWarn($"Журнал: RestoreSteer бросил исключение (sid={Info.Id}, steer={id}): {ex.Message}");
+                    ok = false;
+                }
+            }
+            lock (turn.Sync)
+            {
+                var r = turn.Steers.FirstOrDefault(s => s.SteerId == id);
+                if (r is not null && r.State is SteerState.Accepted or SteerState.Carried)
+                    r.State = ok ? SteerState.Restored : SteerState.Lost;
+            }
+            if (!ok && _restoreSteer is not null)
+                LogWarn($"Журнал: уточнение не возвращено в следующий ход (sid={Info.Id}, steer={id})");
+            lost |= !ok;
+        }
+        return lost;
+    }
+
+    // Один агрегированный ResultMessage: primary + хвост. UsageInfo/TotalCostUsd/DurationMs/
+    // NumTurns/DurationApiMs — null-safe сумма (хвостовой расход реален и не отбрасывается,
+    // даже когда доставка не доказана). ContextTokens/UsageModel/upstream — из последнего
+    // фактического результата (хвоста) с фолбэком на primary. Subtype/ApiErrorStatus —
+    // первичные: хвост не маскирует ошибку primary. Хвост не умножается на число id: он один
+    // на попытку. primary без хвоста — как есть (обычный исход).
+    private static ResultMessage AggregateWithTail(ResultMessage? primary, SteerTailResult? tail)
+    {
+        if (primary is null)
+            return tail is null
+                ? new ResultMessage("error", 0, 0, null, null)
+                : new ResultMessage(tail.Subtype, tail.DurationMs, tail.NumTurns, tail.Usage,
+                    tail.TotalCostUsd, tail.ApiErrorStatus, null, tail.ContextTokens, tail.UsageModel,
+                    tail.DurationApiMs, null, tail.UpstreamProvider, tail.UpstreamModel);
+        if (tail is null) return primary;
+        return new ResultMessage(
+            primary.Subtype,
+            primary.DurationMs + tail.DurationMs,
+            primary.NumTurns + tail.NumTurns,
+            AddUsage(primary.Usage, tail.Usage),
+            AddCost(primary.TotalCostUsd, tail.TotalCostUsd),
+            primary.ApiErrorStatus,
+            primary.PermissionDenials,
+            tail.ContextTokens ?? primary.ContextTokens,
+            tail.UsageModel ?? primary.UsageModel,
+            AddApiMs(primary.DurationApiMs, tail.DurationApiMs),
+            primary.PromptCache,
+            tail.UpstreamProvider ?? primary.UpstreamProvider,
+            tail.UpstreamModel ?? primary.UpstreamModel);
+    }
+
+    private static UsageInfo? AddUsage(UsageInfo? a, UsageInfo? b)
+    {
+        if (a is null) return b;
+        if (b is null) return a;
+        return new UsageInfo(a.InputTokens + b.InputTokens, a.OutputTokens + b.OutputTokens,
+            a.CacheReadTokens + b.CacheReadTokens, a.CacheCreationTokens + b.CacheCreationTokens);
+    }
+
+    private static double? AddCost(double? a, double? b) => a is null ? b : a.Value + (b ?? 0);
+
+    private static long? AddApiMs(long? a, long? b) => a is null ? b : a.Value + (b ?? 0);
+
+    // Счётчики журнала для паспорта: уникальные id по состояниям. SteersReplayed — все
+    // когда-либо Carried (переживает переход в Restored/Lost через EverCarried), а не только
+    // текущие Carried: «сколько добавок доезжали текстом попытки» — вопрос на весь ход.
+    private static (int Accepted, int Replayed, int Restored, int Lost) CountSteers(FallbackTurn turn)
+    {
+        lock (turn.Sync)
+        {
+            return (
+                turn.Steers.Count,
+                turn.Steers.Count(s => s.EverCarried),
+                turn.Steers.Count(s => s.State == SteerState.Restored),
+                turn.Steers.Count(s => s.State == SteerState.Lost));
+        }
+    }
+
+    /// <summary>
+    /// Стир-осведомлённая финализация успешного primary (ветки (а)/(б)/(в) контракта).
+    /// Вызывается только при непустом журнале: ход без добавок финалируется обычным немедленным
+    /// SettleAsync (обычный ход не задерживается). Решения — под turn.Sync; файловые проверки,
+    /// await RestoreSteer и downstream — вне лока, после ожидания состояние перечитывается.
+    ///   (б) есть недоказанные и ротация возможна → следующая попытка несёт тексты суффиксом;
+    ///       primary не выпускается (его снимает следующий BeginAttempt), restore не зовётся;
+    ///   (а) всё доказано → наружу один агрегированный primary+tail;
+    ///   (в) ротации нет → сначала restore каждого недоказанного ровно один раз, затем один
+    ///       терминал: без потерь — агрегированный success, с потерями — error.
+    /// </summary>
+    // chainIndex возвращается обновлённым: async-метод не может иметь ref-параметр (CS1988),
+    // а сдвиг цепочки при ротации обязан доехать до цикла.
+    private async Task<(SteerFinalization Outcome, int ChainIndex, FallbackTarget? Next)> FinalizeWithSteersAsync(FallbackTurn turn,
+        HashSet<(string Model, string Key)> attempted, int substitutions,
+        AttemptEnd end, string currentModel, string currentKey, IReadOnlyList<string> chain,
+        int chainIndex)
+    {
+        bool unproven;
+        lock (turn.Sync) unproven = turn.HasUnprovenSteers();
+
+        // (б) Ротация при недоказанных: причина — недоказанная добавка, а не ошибка доставки
+        // (класс None: фильтр ёмкости по нему не работает, остальной отбор обычный — пул,
+        // цепочка). Потолок подмен тот же: стир-ротация тратит его как обычная подмена.
+        if (unproven && substitutions < EffectiveMaxSubstitutions())
+        {
+            var ci = chainIndex;
+            var next = ResolveNextTarget(FallbackErrorClass.None, end, attempted, currentModel,
+                currentKey, chain, ref ci, ContextEstimate());
+            if (next is not null)
+            {
+                ApplyTarget(next);
+                if (next.Label is not null)
+                    await _downstream(new ProviderSwitchedMessage(next.Key, next.Model, next.Label,
+                        Auto: true, Reason: TurnErrorClassifier.WireName(FallbackErrorClass.ModelNoAccess)));
+                LogInfo($"Журнал: ротация с недоказанными добавками (sid={Info.Id}) → "
+                        + $"«{KeyLabel(next.Key)}» / «{next.Model ?? currentModel}»; суффикс следующей попытки вместо restore");
+                return (SteerFinalization.Rotated, ci, next);
+            }
+        }
+
+        // (а)/(в): ход завершается. Restore — ДО терминала: текст стоит в Pending раньше, чем
+        // SessionManager разберёт очередь по result. После ожидания состояние журнала
+        // перечитывается (оно под turn.Sync).
+        var lost = unproven && await RestoreUnprovenAsync(turn);
+
+        List<ServerMessage> held;
+        lock (turn.Sync)
+        {
+            var primary = turn.PrimaryResult
+                ?? turn.Held.OfType<ResultMessage>().FirstOrDefault()
+                ?? end.Result;
+            var aggregated = AggregateWithTail(primary, turn.SteerTail);
+            if (lost)
+            {
+                // Часть добавок честно потеряна (restore отказал или шва нет): ход не может
+                // выглядеть полностью успешным — хотя ответ модели реален, его агрегируют и
+                // выпускают (терминал ровно один), а потеря названа в логе и в паспорте
+                // (SteersLost).
+                aggregated = aggregated with { Subtype = "error" };
+            }
+            // Единственный терминал: задержанные сообщения попытки (кроме их Result'ов) идут
+            // за агрегированным result — тот же порядок, что у SettleAsync/Fail* финалов.
+            held = [aggregated, .. turn.Held.Where(m => m is not ResultMessage)];
+            turn.Held.Clear();
+            turn.Settled = true;
+        }
+        foreach (var m in held) await _downstream(m);
+        return (lost ? SteerFinalization.Failed : SteerFinalization.Completed, chainIndex, null);
+    }
+
     // Финал ошибки, когда запасных вариантов не нашлось с первой попытки (нет пула и цепочки —
     // одиночная подписка/провайдер): задержанный result уходит как error, а не как есть. Иначе
     // провал маскируется finished: CLI при API-ошибке отдаёт subtype=success + is_error, и
@@ -1930,6 +2281,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     // result — отказный запрос мог потратить токены (биллинг).
     private async Task FailClosedAsync(FallbackTurn turn, AttemptEnd end)
     {
+        await RestoreUnprovenBeforeTerminalAsync(turn);
         List<ServerMessage> held;
         lock (turn.Sync)
         {
@@ -1970,6 +2322,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     /// </summary>
     private async Task FailLocalDownAsync(FallbackTurn turn, AttemptEnd end)
     {
+        await RestoreUnprovenBeforeTerminalAsync(turn);
         List<ServerMessage> held;
         lock (turn.Sync)
         {
@@ -2034,6 +2387,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     // цепочки, ход не запускался, повтор безопасен.
     private async Task FailLocalPausedAsync(FallbackTurn turn)
     {
+        await RestoreUnprovenBeforeTerminalAsync(turn);
         List<ServerMessage> held;
         lock (turn.Sync)
         {
@@ -2050,6 +2404,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
 
     private async Task FailLocalBusyAsync(FallbackTurn turn, int running, LocalTurnRefusal refusal)
     {
+        await RestoreUnprovenBeforeTerminalAsync(turn);
         List<ServerMessage> held;
         lock (turn.Sync)
         {
@@ -2072,6 +2427,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     /// </summary>
     private async Task FailWindow1MUnavailableAsync(FallbackTurn turn)
     {
+        await RestoreUnprovenBeforeTerminalAsync(turn);
         List<ServerMessage> held;
         lock (turn.Sync)
         {
@@ -2103,6 +2459,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     /// </summary>
     private async Task FailLocalCauseAsync(FallbackTurn turn, AttemptEnd end, string humanText)
     {
+        await RestoreUnprovenBeforeTerminalAsync(turn);
         List<ServerMessage> held;
         lock (turn.Sync)
         {
@@ -2141,6 +2498,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     /// </summary>
     private async Task FailEgressAsync(FallbackTurn turn, AttemptEnd end)
     {
+        await RestoreUnprovenBeforeTerminalAsync(turn);
         List<ServerMessage> held;
         lock (turn.Sync)
         {
@@ -2176,6 +2534,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     private async Task FailExhaustedAsync(FallbackTurn turn, IReadOnlyList<AttemptTrace> trace,
         int substitutions, AttemptEnd lastEnd)
     {
+        await RestoreUnprovenBeforeTerminalAsync(turn);
         // Переполнение контекста: перепробованы все шаги цепочки, и ни одна модель не вместила
         // текущий разговор. Текст — про окно и действия (/compact / смена модели), а не общая
         // «модели не ответили»: причина иная (контекст слишком велик, а не эндпоинты лежат).
@@ -2332,6 +2691,27 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         // не идёт, но нужен для разбора — какая подписка на какую сменилась.
         string? LogDetail = null);
 
+    // Состояние журнала добавок идущего хода (W3-JOURNAL). Одно на запись, переходы — под
+    // turn.Sync вызывающего:
+    //  Accepted — строка записана в stdin живого прогона, доставка ещё не доказана;
+    //  Durable  — доказана: uuid в точном resume текущего профиля (CompletedIds вердикта или
+    //            проверка перед новой попыткой); повторный текст не нужен;
+    //  Carried  — текст доезжает до_model в тексте попытки номер Carrier (суффикс);
+    //  Restored — RestoreSteer принял (или текст уже в очереди — дедуп по id): возвращён наружу;
+    //  Lost     — терминальный отказ: restore сказал false или шва нет; текст потерян честно.
+    // Unproven — НЕ состояние: это Accepted или Carried без доказательства. EverCarried
+    // переживает «когда-либо переносилась» после смены состояния — по нему паспорт считает
+    // SteersReplayed (уникальные id, когда-либо Carried).
+    private enum SteerState { Accepted, Durable, Carried, Restored, Lost }
+
+    private sealed record SteerRecord(string SteerId, string Text)
+    {
+        public SteerState State { get; set; } = SteerState.Accepted;
+        // Номер попытки, в текст которой перенесён текст записи (для Carried).
+        public int Carrier { get; set; }
+        public bool EverCarried { get; set; }
+    }
+
     // Состояние хода под фолбэком: задержанные терминальные сообщения, исход текущей
     // попытки и флаг «оркестрация завершена» (после него события идут насквозь)
     private sealed class FallbackTurn
@@ -2360,8 +2740,78 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         public static TaskCompletionSource<AttemptEnd> NewTcs() =>
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        // ── Журнал добавок (W3-JOURNAL) ──────────────────────────────────────────────
+        // Порядок записей = порядок принятия — по нему строится суффикс («от первой
+        // недоказанной в исходном порядке»). BeginAttempt журнал НЕ очищает: добавки
+        // переживают ротацию и доезжают до_model суффиксом или restore'ом.
+        public readonly List<SteerRecord> Steers = [];
+        // Primary текущей попытки, задержанный под живым журналом (исход решает вердикт).
+        public ResultMessage? PrimaryResult;
+        public bool PrimaryHeld;
+        // Хвостовой result последнего эпизода этой попытки — вход в агрегацию (один на попытку:
+        // новый вердикт заменяет, а не накапливает: TailResult не умножается на id).
+        public SteerTailResult? SteerTail;
+        // Номер попытки (Carrier для записей Carried).
+        public int AttemptSeq;
+
+        public bool HasSteers() => Steers.Count > 0;
+        public bool HasUnprovenSteers() => Steers.Any(s => s.State is SteerState.Accepted or SteerState.Carried);
+        public bool HasSteer(string steerId) => Steers.Any(s => s.SteerId == steerId);
+        private SteerRecord? FindSteer(string steerId) => Steers.FirstOrDefault(s => s.SteerId == steerId);
+
+        public void NoteSteerAccepted(string steerId, string text)
+        {
+            if (HasSteer(steerId)) return; // повтор id — одна запись (идемпотентность)
+            Steers.Add(new SteerRecord(steerId, text));
+        }
+
+        // Применить вердикт эпизода: Completed → Durable (повтор вердикта идемпотентен);
+        // Unproven — остаются Accepted/Carried (Unproven — отсутствие доказательства, не
+        // состояние). Хвост — один на попытку: новый tail заменяет старый, а не складывается.
+        public void ApplyVerdict(SteerDeliveryVerdict verdict)
+        {
+            foreach (var id in verdict.CompletedIds)
+            {
+                var r = FindSteer(id);
+                if (r is not null && r.State is SteerState.Accepted or SteerState.Carried)
+                    r.State = SteerState.Durable;
+            }
+            if (verdict.TailResult is not null) SteerTail = verdict.TailResult;
+        }
+
+        // Доказательство перед новой попыткой: uuid уже в точном транскрипте текущей пары —
+        // добавка дошла (CLI дописал её в хвост), Durable без переноса текста.
+        public void MarkUnprovenDurable(Func<string, bool> hasProof)
+        {
+            foreach (var r in Steers)
+                if (r.State is SteerState.Accepted or SteerState.Carried && hasProof(r.SteerId))
+                    r.State = SteerState.Durable;
+        }
+
+        // Суффикс от ПЕРВОЙ недоказанной добавки в исходном порядке; выбранные записи
+        // становятся Carried(номер попытки). null — недоказанных нет (или все уже в базовом
+        // тексте: суффикс, равный исходному тексту, — дубль самого себя).
+        public string? BuildCarriedSuffix(string baseText)
+        {
+            var unproven = Steers.Where(s => s.State is SteerState.Accepted or SteerState.Carried).ToList();
+            var suffix = string.Join("\n\n", unproven.Select(s => s.Text));
+            if (suffix == baseText) return null;
+            foreach (var s in unproven)
+            {
+                s.State = SteerState.Carried;
+                s.Carrier = AttemptSeq;
+                s.EverCarried = true;
+            }
+            return suffix;
+        }
+
+        // Primary задержан и вердикт вынесен — исход попытки решён: он в её primary-результате
+        // (классификация и финализация — у цикла). Повторный вердикт — no-op (ResolveAttempt
+        // идемпотентен).
+        public void ResolveHeldAttempt() => ResolveAttempt(AttemptEndKind.Result, PrimaryResult);
+
         // Новая попытка: чистый TCS и сброшенные признаки (задержанное предыдущей
-        // попыткой уже решено оркестратором)
+        // попыткой уже решено оркестратором). Журнал — НЕ трогается.
         public void BeginAttempt(long submittedTurnSeq = 0)
         {
             AttemptTcs = NewTcs();
@@ -2372,6 +2822,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
             ErrorText = null;
             RateLimitResetsAt = null;
             Win32ErrorCode = null;
+            PrimaryResult = null;
+            PrimaryHeld = false;
+            SteerTail = null;
+            AttemptSeq++;
         }
 
         public void NoteResult(ResultMessage res)

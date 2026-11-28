@@ -20,7 +20,7 @@ import {
 } from './commands.ts';
 import type { PendingMessage } from '../protocol/serverMessages.ts';
 import type { LiveSession } from '../session/controller.ts';
-import type { PermissionChoice } from './permissions.ts';
+import { PERMISSION_ANSWER_WORDS, type PermissionChoice } from './permissions.ts';
 import { TerminalRenderer, type InputZone } from './renderer.ts';
 import { TextPicker } from './text-picker.ts';
 
@@ -211,9 +211,24 @@ class CompletionEditor {
    * (ответ/снятие запроса) — закрытый picker не рисуется и не принимает клавиш.
    */
   private permission: TextPicker<PermissionChoice> | null = null;
+  /**
+   * Пользователь двигал выбор запроса ↑/↓/←/→: Enter подтверждает выбранный пункт
+   * даже при набранном черновике — черновик не ответ и не строка, он остаётся на
+   * строке ввода. Снимается на новом запросе (openPermission): новый выбор не касан.
+   */
+  private permissionTouched = false;
   /** true с Esc и до следующей правки буфера: «подсказка закрыта» — отдельное состояние. */
   private dismissed = false;
   private lastPrefix: string | null = null;
+  /**
+   * Черновик, съеденный быстрым путём разрешения: текст ушёл в answerPermission и не
+   * стал ответом (запрос остался) — копия держится здесь и возвращается на строку
+   * при снятии запроса (ответ, решение другого клиента, конец хода). Новый набор
+   * текста или явное снятие (Ctrl+C, выход) перечёркивают копию: человек сказал, что
+   * черновика нет. Явный ответ (1/3/y/n) черновиком не был — копию не берёт: при
+   * строчном наборе черновик и есть та строка, что стала ответом.
+   */
+  private pendingDraft: string | null = null;
 
   private readonly registry: CommandRegistry;
   private readonly renderer: TerminalRenderer;
@@ -277,6 +292,7 @@ class CompletionEditor {
    */
   openPermission(): void {
     this.permission = this.session?.permissionSelection?.() ?? null;
+    this.permissionTouched = false; // новый выбор не касан: Enter по нему — как раньше
   }
 
   /**
@@ -320,6 +336,7 @@ class CompletionEditor {
     this.queue = null; // новый набор текста — новая строка: выбор очереди снят
     this.dismissed = false; // любая правка буфера продолжает фильтр
     this.lastPrefix = null;
+    this.pendingDraft = null; // новый набор перечёркивает сохранённую копию: человек сказал строку
     this.refresh();
   }
 
@@ -328,6 +345,36 @@ class CompletionEditor {
     if (this.buffer !== '') return false;
     this.type(text);
     return true;
+  }
+
+  /**
+   * Текст был набран как черновик (не как ответ быстрого пути): его копия держится,
+   * пока разрешение не снято. Явный ответ (1/3/y/n/пустой Enter) черновиком не был —
+   * копии нет: при строчном наборе черновик и есть та строка, что стала ответом.
+   */
+  noteDraftCandidate(text: string): void {
+    if (text !== '' && !PERMISSION_ANSWER_WORDS.has(text.trim().toLowerCase())) {
+      this.pendingDraft = text;
+    }
+  }
+
+  /**
+   * Разрешение снято (ответ, решение другого клиента, конец хода): сохранённый черновик
+   * возвращается на строку. Занятый новой правкой буфер копия не затирает (тот же
+   * приоритет, что у prefill). false — возвращать нечего или буфер занят.
+   */
+  returnPendingDraft(): boolean {
+    const draft = this.pendingDraft;
+    if (draft === null) return false;
+    this.pendingDraft = null;
+    if (this.buffer !== '') return false;
+    this.type(draft);
+    return true;
+  }
+
+  /** Человек сказал, что черновика нет: копия снимается вместе со строкой. */
+  clearPendingDraft(): void {
+    this.pendingDraft = null;
   }
 
   private refresh(): void {
@@ -420,10 +467,10 @@ class CompletionEditor {
    * быстрые пути — не единственный способ ответить.
    */
   move(delta: number): void {
-    if (this.isPermissionOpen) { this.permission!.move(delta); return; }
+    if (this.isPermissionOpen) { this.permission!.move(delta); this.permissionTouched = true; return; }
     if (this.hasPending && this.session?.restorePermissionSelection?.() === true) {
       this.permission = this.session.permissionSelection?.() ?? null;
-      this.permission?.move(delta);
+      if (this.permission !== null) { this.permission.move(delta); this.permissionTouched = true; }
       return;
     }
     if (this.isQueueOpen) { this.queue!.move(delta); return; }
@@ -432,24 +479,33 @@ class CompletionEditor {
 
   /** ←/→ — страницы списка (тот же жест, что дадут следующие списки). */
   page(delta: number): void {
-    if (this.isPermissionOpen) { this.permission!.page(delta); return; }
+    if (this.isPermissionOpen) { this.permission!.page(delta); this.permissionTouched = true; return; }
     if (this.isQueueOpen) { this.queue!.page(delta); return; }
     this.picker?.page(delta);
   }
 
   /**
-   * Готовая строка для выполнения: если список открыт — выбранная запись реестра
-   * (Enter выполняет её, а не набранный префикс; закрытый picker не даёт пункта),
-   * иначе — как набрано. Открытый выбор разрешения имеет приоритет: Enter подтверждает
-   * ровно выбранный пункт (ответ уходит здесь же), строка не выполняется, а набранный
-   * черновик остаётся в буфере — для него возвращают NO_LINE.
+   * Enter по текущему буферу подтверждает выбор запроса, а не строку: пустой Enter
+   * (тот же контракт, что до 3d) или Enter после ↑/↓ по выбору — при набранном
+   * черновике. Черновик после касания выбора не ответ и не ход: он не уходит в
+   * answerPermission и не очищается — тот же текст возвращается на строку ввода.
+   */
+  get confirmsSelectedLine(): boolean {
+    return this.isPermissionOpen && (this.buffer === '' || this.permissionTouched);
+  }
+
+  /**
+   * Готовая строка для выполнения: открытый выбор разрешения имеет приоритет — Enter
+   * подтверждает ровно выбранный пункт (ответ уходит здесь же), строка не выполняется,
+   * а набранный черновик остаётся в буфере — для него возвращают NO_LINE. Иначе: если
+   * список открыт — выбранная запись реестра (Enter выполняет её, а не набранный
+   * префикс; закрытый picker не даёт пункта), иначе — как набрано.
    */
   submitLine(): string {
-    if (this.isPermissionOpen && this.buffer === '') {
-      // Пустой Enter при открытом выборе: подтверждается выбранный пункт. Выбор
-      // читается, но не закрывается отсюда — закрывает и отвечает очередь
-      // (submitSelectedPermission): один владелец действия, второй Enter после
-      // закрытого выбора второго ответа не даст.
+    if (this.confirmsSelectedLine) {
+      // Подтверждается выбранный пункт. Выбор читается, но не закрывается отсюда —
+      // закрывает и отвечает очередь (submitSelectedPermission): один владелец
+      // действия, второй Enter после закрытого выбора второго ответа не даст.
       const choice = this.permission!.selected;
       if (choice !== null) {
         void this.session?.submitSelectedPermission();
@@ -526,6 +582,8 @@ export class ReplTerminal {
       // Выбор разрешения (CLI-UI-3d): тот же шов inputZone, что prefill — контроллер
       // подключает диалог к строке, не печатая его в ленту вторично.
       openPermission: () => { this.openPermission(); },
+      // Снятие запроса вернуло черновик, который он съел: тот же шов, что prefill.
+      returnPendingDraft: () => { this.returnPendingDraft(); },
     };
     renderer.inputZone = this.zone;
   }
@@ -566,6 +624,18 @@ export class ReplTerminal {
     this.draw();
   }
 
+  /**
+   * Вернуть на строку черновик, съеденный разрешением (его снятие): тот же приоритет,
+   * что у prefill — занятый новой правкой буфер не затирается. Кадр после возврата —
+   * обычный: строка с текстом, никакого эха (это не выполненная строка).
+   */
+  returnPendingDraft(): void {
+    if (this.closed || this.buffer !== '') return;
+    if (!this.editor.returnPendingDraft()) return;
+    this.buffer = this.editor.text;
+    this.cursor = this.buffer.length;
+    this.draw();
+  }
 
   /**
    * Предзаполнить строку ввода текстом, который вернул сервер (composer_restore): он
@@ -671,11 +741,11 @@ export class ReplTerminal {
    * дописанная выбранная команда, а не набранный префикс.
    */
   private submit(): void {
-    if (this.editor.isPermissionOpen && this.buffer === '') {
-      // Пустой Enter по выбору разрешения: ответ отправляет сам выбор (submitLine),
-      // команда не выполняется, черновика нет — эха нет: ответ не строка пользователя.
-      // При набранном тексте Enter остаётся обычным: строка уходит в быстрый путь
-      // разрешения (1/3/y/n) или в обычный разбор.
+    if (this.editor.confirmsSelectedLine) {
+      // Enter по выбору разрешения: ответ отправляет сам выбор (submitLine), команда
+      // не выполняется — эха нет: ответ не строка пользователя. Набранный черновик
+      // (после ↑/↓ по выбору) не трогается: тот же кадр возвращает его на строку —
+      // черновик не теряется и не уходит ходом.
       this.erase();
       this.editor.submitLine();
       this.draw();
@@ -710,6 +780,9 @@ export class ReplTerminal {
     this.buffer = '';
     this.cursor = 0;
     this.editor.reset();
+    // Строка снята явно (Ctrl+C) или выполнена: сохранённая копия черновика ей больше
+    // не принадлежит — её возвращать некуда.
+    this.editor.clearPendingDraft();
   }
 
   private refresh(): void {
@@ -937,7 +1010,10 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
         return await options.onCommand(name, args);
       }
       // Ожидающее разрешение перехватывает обычную строку: y/n/Enter — ответ, а не ход.
+      // Текст, который не стал ответом (запрос остался), — набранный черновик: его
+      // копия остаётся у редактора и вернётся на строку при снятии запроса.
       if (session !== undefined && session.hasPendingPermission()) {
+        editor.noteDraftCandidate(text);
         await session.answerPermission(text);
         return null;
       }
@@ -1076,6 +1152,7 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     show: () => {},
     prefill: (text: string) => editor.prefill(text),
     openPermission: () => { editor.openPermission(); },
+    returnPendingDraft: () => { editor.returnPendingDraft(); },
   };
   // Тот же шов выбора, что в raw-форме: /queue открывает picker очереди в этом редакторе.
   if (context !== undefined) {

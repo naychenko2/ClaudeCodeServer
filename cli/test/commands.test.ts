@@ -3516,3 +3516,84 @@ test('CLI-UI-3d/3f стык (raw-форма): «?» при касанном вы
   repl.send('/quit\r');
   assert.equal(await repl.done(), 0);
 });
+
+// Релизная доработка (вердикт 74335646): «?» — жест, а не набор. При уже сохранённой
+// копии съеденного черновика набранный «?» не снимает её в type() и не становится
+// ею в noteDraftCandidate: при снятии запроса на строку возвращается исходный текст,
+// а не одинокий «?». Регрессия — обе формы ввода.
+
+test('CLI-UI-3d/3f стык (строчная форма): набранный «?» не снимает сохранённую копию и не становится ею: после снятия на строке исходный черновик', async () => {
+  const { c, controller, hub } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const repl = openRepl(c, createCommandRegistry(), controller);
+  await settle();
+
+  hub.emit(permissionRequestMsg('p-11'));
+  await settle();
+
+  // Черновик + Enter без касания: текст съеден как неизвестный ответ, копия держится.
+  repl.send('\x1eмой черновик');
+  await settle();
+  repl.send('\r');
+  await settle();
+  assert.equal(controller.hasPendingPermission(), true, 'съеденный текст снял запрос');
+
+  // Набор «?» — жест, а не новый набор: он не снимает сохранённую копию (type()).
+  repl.send('\x1e?');
+  await settle();
+  // Enter по «?» при живом запросе — не ответ и не черновик: он не становится копией (noteDraftCandidate).
+  repl.send('\r');
+  await settle();
+  assert.equal(controller.hasPendingPermission(), true, '«?» снял запрос разрешения');
+  assert.equal(hub.calls.filter((call) => call.startsWith('perm:')).length, 0, '«?» ответил на запрос разрешения');
+
+  // Запрос снят в другом клиенте: на строку возвращается исходный черновик, не одинокий «?».
+  hub.emit({ type: 'interaction_resolved', sessionId: 's1', kind: 'permission', id: 'p-11', answers: null, decision: 'allow', approved: null, feedback: null });
+  await settle();
+  repl.send('\r');
+  await settle();
+  assert.ok(hub.calls.some((call) => call === 'send:s1:мой черновик'), 'после снятия черновик не вернулся строкой — «?» его съел');
+  assert.ok(!hub.calls.some((call) => call === 'send:s1:?'), 'одинокий «?» ушёл строкой вместо черновика');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3d/3f стык (raw-форма): набранный «?» не снимает сохранённую копию: после снятия черновик возвращается в кадр строки', async () => {
+  const { c, controller, hub } = makeLiveHarness();
+  await controller.open({ id: 's1', name: 'Чат', projectId: null, status: 'active' });
+  controller.flushBuffered();
+  const repl = openTtyRepl(c, createCommandRegistry(), controller);
+  await settle();
+
+  hub.emit(permissionRequestMsg('p-12'));
+  await settle();
+
+  // Черновик набран на raw-строке и выполнен Enter'ом: текст съеден, копия держится.
+  repl.send('мой черновик');
+  await settle();
+  repl.send('\r');
+  await settle();
+  assert.equal(controller.hasPendingPermission(), true, 'съеденный текст снял запрос');
+
+  // Набор «?» — жест, а не новый набор: копия не снимается (type()). Человек передумал — снял «?».
+  repl.send('?');
+  await settle();
+  repl.send('\x7f');
+  await settle();
+
+  // Запрос снят в другом клиенте: черновик возвращается в кадр строки, а не одинокий «?».
+  hub.emit({ type: 'interaction_resolved', sessionId: 's1', kind: 'permission', id: 'p-12', answers: null, decision: 'allow', approved: null, feedback: null });
+  await settle();
+  assert.ok(lastFrame(repl.out()).some((line) => line.includes('мой черновик')), 'после снятия черновика нет в кадре — «?» его съел');
+
+  // Тот же черновик без повторного набора: Enter отправляет его ходом.
+  repl.send('\r');
+  await settle();
+  assert.ok(hub.calls.some((call) => call === 'send:s1:мой черновик'), 'по Enter ушло не сохранённое');
+  assert.ok(!hub.calls.some((call) => call === 'send:s1:?'), 'одинокий «?» ушёл строкой вместо черновика');
+
+  repl.send('/quit\r');
+  assert.equal(await repl.done(), 0);
+});

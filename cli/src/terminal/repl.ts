@@ -438,17 +438,18 @@ class CompletionEditor {
   type(text: string): void {
     this.buffer = text;
     // Одиночный «?» — жест зоны ввода (справка), а не новый набор: он не снимает открытый
-    // выбор и саму справку. Пустая строка — тоже не набор: она ничего не меняет. Любой
-    // другой текст — новое намерение: выбор и справка снимаются, фильтр продолжается.
+    // выбор и саму справку и не трогает сохранённую копию черновика. Пустая строка — тоже
+    // не набор: она ничего не меняет. Любой другой текст — новое намерение: выбор и
+    // справка снимаются, фильтр продолжается, копия перечёркивается — человек сказал строку.
     if (text !== '' && text !== '?') {
       this.queue = null; // новый набор текста — новая строка: выбор очереди снят
       this.list = null; // как и стрелочный выбор списка: новый набор — новое намерение
       this.onChoose = null;
       this.helpOpen = false;
+      this.pendingDraft = null; // новый набор перечёркивает сохранённую копию: человек сказал строку
     }
     this.dismissed = false; // любая правка буфера продолжает фильтр
     this.lastPrefix = null;
-    this.pendingDraft = null; // новый набор перечёркивает сохранённую копию: человек сказал строку
     this.refresh();
   }
 
@@ -463,9 +464,11 @@ class CompletionEditor {
    * Текст был набран как черновик (не как ответ быстрого пути): его копия держится,
    * пока разрешение не снято. Явный ответ (1/3/y/n/пустой Enter) черновиком не был —
    * копии нет: при строчном наборе черновик и есть та строка, что стала ответом.
+   * Одиночный «?» — тоже не черновик: это жест зоны, он не становится копией и не
+   * подменяет уже сохранённую.
    */
   noteDraftCandidate(text: string): void {
-    if (text !== '' && !PERMISSION_ANSWER_WORDS.has(text.trim().toLowerCase())) {
+    if (text !== '' && text !== '?' && !PERMISSION_ANSWER_WORDS.has(text.trim().toLowerCase())) {
       this.pendingDraft = text;
     }
   }
@@ -702,7 +705,8 @@ type RawCapable = NodeJS.ReadStream & { setRawMode?: (mode: boolean) => void };
  */
 export class ReplTerminal {
   private readonly renderer: TerminalRenderer;
-  private readonly editor: CompletionEditor;
+  /** Владелец строки и сохранённой копии черновика в TTY-форме (его спрашивает returnPendingDraft). */
+  readonly editor: CompletionEditor;
   private readonly input: NodeJS.ReadStream;
   private readonly out: NodeJS.WritableStream;
   private readonly zone: InputZone;
@@ -1172,6 +1176,8 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
    * TTY-форме — редактор терминала, он подключается ниже, вместе с швами openQueue/openList.
    */
   let helpStateOf: () => HelpState = () => editor.helpState();
+  /** Владелец строки в этой форме: в TTY — редактор терминала, в строчной — этот. */
+  let draftOwner: () => CompletionEditor = () => editor;
 
   const runLine = async (raw: string): Promise<number | null> => {
     // Enter по выбору разрешения: ответ уже отправлен самим выбором (submitLine).
@@ -1229,7 +1235,9 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
       // Текст, который не стал ответом (запрос остался), — набранный черновик: его
       // копия остаётся у редактора и вернётся на строку при снятии запроса.
       if (session !== undefined && session.hasPendingPermission()) {
-        editor.noteDraftCandidate(text);
+        // Копию держит владелец строки этой формы: в TTY — редактор терминала, у него же
+        // её спрашивает returnPendingDraft. На строчной форме владелец — этот редактор.
+        draftOwner().noteDraftCandidate(text);
         await session.answerPermission(text);
         return null;
       }
@@ -1318,7 +1326,10 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
       context.openList = <T,>(request: ListChoice<T>) => { terminal.openList(request); };
     }
     // В TTY-форме буфер и picker'ы держит редактор терминала: /help читает состояние него.
+    // Тот же редактор — владелец и сохранённой копии черновика: runLine отмечает её там,
+    // где её потом спрашивает returnPendingDraft (шов терминала), а не у строчного.
     helpStateOf = () => terminal.helpState();
+    draftOwner = () => terminal.editor;
     if (typeof outStream.on === 'function') outStream.on('resize', onResize);
     try {
       renderer.refreshContext(outStream.columns);

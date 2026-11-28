@@ -242,7 +242,8 @@ public class FallbackSteerJournalTests
         Downstream().OfType<ResultMessage>().Should().BeEmpty("primary под живым журналом держится");
 
         // Вторая попытка: её primary тест отдаст сам (скрипт на момент подачи).
-        h.Inner.Scripts.Enqueue(() => h.Inner.Emit(Primary()));
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
         await h.Sut.OnSteerVerdictAsync(new SteerDeliveryVerdict([idProven], [idMissing], Tail()));
         await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
 
@@ -253,6 +254,7 @@ public class FallbackSteerJournalTests
         h.Inner.Attempts[1].Provider.Should().Be("acc-b", "тихая ротация пула: та же модель, другая подписка");
 
         // Вторая попытка успешна и доказана — наружу один результат, restore нет.
+        await WaitForAsync(() => secondEmitted, "второй primary обработан");
         await h.Sut.OnSteerVerdictAsync(VerdictCompleted(idMissing));
         await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
         SingleResult().Subtype.Should().Be("success");
@@ -329,7 +331,8 @@ public class FallbackSteerJournalTests
         Downstream().OfType<ResultMessage>().Should().BeEmpty();
         Events().Should().BeEmpty();
 
-        h.Inner.Scripts.Enqueue(() => h.Inner.Emit(Primary()));
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
         await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
         await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
 
@@ -338,6 +341,9 @@ public class FallbackSteerJournalTests
         h.Inner.Attempts[1].Provider.Should().Be("acc-b");
 
         // Финал после второй попытки: Carried осталась недоказанной → restore ровно один.
+        // Вердик второго эпизода — после того, как второй primary прошёл HandleMessageAsync
+        // (держится): раньше — был бы поздним для ещё не держанной попытки.
+        await WaitForAsync(() => secondEmitted, "второй primary обработан");
         await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
         await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
         Restores().Should().ContainSingle().Which.Id.Should().Be(id);
@@ -483,12 +489,14 @@ public class FallbackSteerJournalTests
 
         h.Inner.Emit(Primary());
         await QuietAsync();
-        h.Inner.Scripts.Enqueue(() => h.Inner.Emit(Primary()));
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
         await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
         await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
         h.Inner.TurnTexts[1].Should().Be("база\n\nдобавка при чужом cwd",
             "чужой cwd не доказательство: id остался недоказанным и перенесён суффиксом");
 
+        await WaitForAsync(() => secondEmitted, "второй primary обработан");
         await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
         await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
         Restores().Should().ContainSingle().Which.Id.Should().Be(id);
@@ -511,13 +519,15 @@ public class FallbackSteerJournalTests
         // id1 доказан (Durable), id2 — нет: суффикс следующей попытки — от первой
         // недоказанной (id2) и не включает доказанную.
         WriteProof(h, id1);
-        h.Inner.Scripts.Enqueue(() => h.Inner.Emit(Primary()));
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
         await h.Sut.OnSteerVerdictAsync(new SteerDeliveryVerdict([id1], [id2], Tail()));
         await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
 
         h.Inner.TurnTexts[1].Should().Be("база\n\nвторая добавка",
             "суффикс от первой недоказанной в исходном порядке; доказанное не переносится");
 
+        await WaitForAsync(() => secondEmitted, "второй primary обработан");
         await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id2));
         await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
         Restores().Should().ContainSingle().Which.Id.Should().Be(id2);

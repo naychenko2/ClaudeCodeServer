@@ -75,6 +75,37 @@ public partial class SessionManagerHierarchyTests : SessionManagerTestBase
     }
 
     [Fact]
+    public async Task ReportUp_СвободныйРодитель_ПрямаяВеткаПодписываетРеакциюИменемЧата()
+    {
+        // S-SRV-5 (пункт ревью 88422234): прямая ветка SendOrEnqueueAsync (TurnIntake.cs:1076-1080)
+        // — путь доклада к свободному родителю, самый частый случай withTurn:true — тестом не
+        // держалась: очередь держалась тестом выше, прямая ветка нет. Мутация
+        // senderChatName: senderChatName → null именно в этой ветке обязана краснить этот тест.
+        var (parent, child) = await MkParentChildAsync("rep-name-direct");
+        parent.ClaudeSessionId = "cli-" + Guid.NewGuid().ToString("N");
+        var entry = (SessionEntry)GetEntry(parent.Id);
+        // Один аккумулятор на обе записи: без него карточка ушла бы на диск, реакция — в новый
+        // in-memory, и снимок истории вернул бы только реакцию (GetHistoryAsync, SessionHistory.cs:211)
+        entry.Accumulator = new TurnAccumulator(new List<StoredMessage>());
+        SetProcess(entry, StubAdapter(entry).Object); // подставной процесс: прямой ход идёт в него, живой CLI не поднимается
+        ClearSent();
+
+        var r = await _sut.ReportUpAsync(child.Id, "сделано наполовину", TestUserId, withTurn: true);
+
+        r.Should().Be(ReportUpResult.Delivered, "родитель свободен — реакция идёт прямой веткой, не в очередь");
+        // В ленте родителя два баллона: карточка доклада и реакция. Число — guard от вакуумности:
+        // проверка «все подписаны» на одном баллоне карточки не заметила бы безымянную реакцию.
+        var live = Sent<UserMessageMessage>();
+        live.Should().HaveCount(2, "родитель получает карточку и реакцию отдельными баллонами");
+        live.Should().OnlyContain(m => m.SenderChatName == "Задача: починить билд",
+            "прямая ветка подписывает реакцию именем чата-отправителя, как очередь (S-SRV-5)");
+        var stored = (await _sut.GetHistoryAsync(parent.Id)).OfType<Protocol.StoredUserMessage>().ToList();
+        stored.Should().HaveCount(2, "и карточка, и реакция записаны в историю родителя");
+        stored.Should().OnlyContain(m => m.SenderChatName == "Задача: починить билд",
+            "запись истории несёт ту же подпись, что живой баллон");
+    }
+
+    [Fact]
     public async Task ReportBlocker_КладётДокладСПометкойИПоднимаетКарточкуВШтабе()
     {
         // Штаб в режиме практики + дочерний чат исполнителя под ним

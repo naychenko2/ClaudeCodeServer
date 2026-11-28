@@ -22,9 +22,9 @@ import type { LiveMessage, PendingMessage } from '../src/protocol/serverMessages
 import { isStoredMessageArray } from '../src/protocol/storedMessages.ts';
 import { profilePaths } from '../src/paths.ts';
 import {
-  type CommandContext, type CommandRegistry, availableSpecs, completionInput, createCommandRegistry,
-  ContextStore, filterByPrefix, formatCommandLines, helpLines, isCommandAvailable, openQueuePicker,
-  reportCommandError,
+  type CommandContext, type CommandRegistry, type ListChoice, availableSpecs, chatLine, completionInput, createCommandRegistry,
+  ContextStore, filterByPrefix, formatCommandLines, helpLines, isCommandAvailable, openListPicker,
+  openQueuePicker, personaLine, PERSONAL_LABEL, projectChoiceLine, reportCommandError,
 } from '../src/terminal/commands.ts';
 import { type ContextFacts, cellWidth, formatContextLine, truncateToCells } from '../src/terminal/context-line.ts';
 import { printStartupBanner, STARTUP_HINT } from '../src/terminal/greeting.ts';
@@ -2393,25 +2393,31 @@ test('CLI-UI-3b c2: raw-TTY — «>» реально двигается стре
   repl.send('\t'); // Tab дописывает выбранное и не выполняет
   await settle();
   assert.ok(repl.out().includes('› /use '), 'Tab не дописал выбранную команду в строку');
-  assert.ok(!out().includes('Использование:'), 'Tab выполнил команду');
+  assert.equal(calls.length, 0, 'навигация и Tab сделали сетевой вызов');
 
-  repl.send('\r'); // Enter — ровно одно выполнение
-  await settle();
-  assert.ok(out().includes('Использование: /use'), 'Enter не выполнил дописанную команду');
-  assert.equal(out().split('Использование: /use').length - 1, 1, 'Enter выполнил команду не один раз');
-
-  // Быстрый повторный Enter после выполнения: второго выполнения той же команды нет.
+  // Enter — ровно одно выполнение: один GET projects и окно стрелочного выбора вместо
+  // строки «использование» (CLI-UI-3e: /use без аргумента выбирает тем же списком).
   repl.send('\r');
   await settle();
-  assert.equal(out().split('Использование: /use').length - 1, 1, 'повторный Enter выполнил команду второй раз');
+  assert.equal(calls.length, 1, 'Enter выполнил команду не один раз');
+  frame = lastFrame(repl.out());
+  assert.ok(frame.some((line) => line.startsWith('> Личное')), 'Enter не открыл стрелочный выбор списка');
+
+  // Быстрый повторный Enter после выполнения: выбор пункта, а не второе выполнение той
+  // же команды — сетевой вызов остаётся одним, контекст применён.
+  repl.send('\r');
+  await settle();
+  assert.equal(calls.length, 1, 'повторный Enter выполнил команду второй раз');
+  assert.equal(c.ctx.current.projectId, null, 'выбранный пункт не применён');
+  assert.ok(out().includes('Контекст выбран: Личное'), 'итог выбора не сказан');
 
   repl.send('/quit\r');
   assert.equal(await repl.done(), 0);
-  assert.equal(calls.length, 0, 'навигация picker сделала сетевой вызов');
 
   // Esc закрывает picker без выполнения: Enter после него отдаёт набранное, а не выбор.
   {
-    const secondCtx = makeCtx(makeFetch([{ match: /.*/, body: [] }]).fetch);
+    const secondFetch = makeFetch([{ match: /.*/, body: [] }]);
+    const secondCtx = makeCtx(secondFetch.fetch);
     const second = openTtyRepl(secondCtx.c, registry);
     second.send('/u');
     await settle();
@@ -2421,7 +2427,7 @@ test('CLI-UI-3b c2: raw-TTY — «>» реально двигается стре
     // Ждём события (распознавания одиночного Esc), а не паузы: тот же порядок, что в
     // существующем raw-тесте с waitKey.
     assert.ok(await waitKey(second.input, 'escape'), 'одиночный Esc не был распознан');
-    assert.ok(!secondCtx.out().includes('Использование:'), 'Esc выполнил выбранную команду');
+    assert.equal(secondFetch.calls.length, 0, 'Esc выполнил выбранную команду');
     second.send('\r');
     await settle();
     assert.ok(secondCtx.errs().includes('Неизвестная команда: /u'), 'Enter после Esc отдал не набранное');
@@ -2577,4 +2583,369 @@ test('CLI-UI-3b c4: raw-терминал при 40 колонках и NO_COLOR 
   assert.ok(!hasSgr, 'в выводе появился ANSI-цвет при NO_COLOR');
   terminal.close();
   await pending;
+});
+
+// --- CLI-UI-3e: стрелочный выбор проектов, чатов и персон ---
+// /use, /open и /talk без аргумента открывают тот же общий picker, что реестр команд и
+// очередь: окно не больше 8 строк длинного списка, ←/→ листают страницы, Enter делает
+// ровно тот же выбор, что та же команда с аргументом, и ровно один раз; Esc закрывает
+// без действия. Быстрые пути с номером или id остаются теми же.
+
+const MANY_PROJECTS = Array.from({ length: 12 }, (_, index) => ({
+  id: `p${index + 1}`, name: `Проект ${index + 1}`, sessionCount: index,
+}));
+const MANY_SESSIONS: SessionDto[] = Array.from({ length: 12 }, (_, index) => ({
+  id: `s${index + 1}`, name: `Чат ${index + 1}`, projectId: 'p1', status: 'active', updatedAt: '2026-11-27T10:00:00Z',
+}));
+const MANY_PERSONAS = Array.from({ length: 12 }, (_, index) => ({
+  id: `per${index + 1}`, name: `Персона ${index + 1}`, handle: `per${index + 1}`, projectId: 'p1',
+}));
+
+/**
+ * Строки окна выбора в кадре зоны: строка пункта — маркер «>» или отступ и сам текст
+ * пункта. Текстовый список тех же данных (`/projects`) отличается: у его строк после
+ * отступа стоит номер, поэтому в окно он не попадает.
+ */
+function windowLines(frame: string[], prefixes: string[]): string[] {
+  return frame.filter((line) =>
+    (line.startsWith('> ') || line.startsWith('  ')) && prefixes.some((prefix) => line.slice(2).startsWith(prefix)));
+}
+
+/** Индекс строки с маркером в окне. */
+function markedIndex(lines: string[]): number {
+  return lines.findIndex((line) => line.startsWith('> '));
+}
+
+test('CLI-UI-3e c1: /use без аргумента — окно проектов с «Личное»; ↓ и Enter выбирают ровно один проект', async () => {
+  const { fetch, calls } = makeFetch([{ match: /\/api\/projects$/, method: 'GET', body: PROJECTS }]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const repl = openRepl(c, registry);
+  await settle();
+
+  repl.send('/use');
+  await settle();
+  const shown = out();
+  assert.ok(shown.includes('> AI Home · 2 чат(ов)'), 'первый пункт не выбран и не помечен');
+  assert.ok(shown.includes('  Домашняя инфраструктура · 0 чат(ов)'), 'второй пункт не в окне');
+  assert.ok(shown.includes(`  ${PERSONAL_LABEL}`), '«Личное» не в списке выбора');
+  assert.equal(calls.filter((call) => call.url.includes('/api/projects')).length, 1, '/use без аргумента сделал не один GET projects');
+
+  // ↓ — тот же общий picker, что у реестра команд: маркер переходит на второй пункт.
+  repl.send('\x1b[B');
+  await settle();
+  assert.ok(out().includes('> Домашняя инфраструктура'), 'маркер не перешёл на второй пункт');
+
+  // Enter — ровно тот же выбор, что `/use 1`: тот же итог, та же применённая запись.
+  repl.send('\r');
+  await settle();
+  assert.equal(c.ctx.current.projectId, 'p2', 'выбран не второй проект');
+  assert.ok(out().includes('Проект выбран: Домашняя инфраструктура · p2'), 'итог выбора не назван полным текстом пункта');
+  // Повторный Enter после закрытого выбора: второго выполнения той же команды нет.
+  repl.send('\r');
+  await settle();
+  assert.equal(calls.filter((call) => call.url.includes('/api/projects')).length, 1, 'повторный Enter повторил выбор');
+  assert.equal(c.ctx.current.projectId, 'p2', 'повторный Enter выбрал другой пункт');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3e c1: /open без аргумента — чаты текущего контекста; Enter открывает ровно один чат', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: PROJECT_SESSIONS },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, method: 'GET', body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  await runner(registry, c)('/use', ['1']);
+
+  const repl = openRepl(c, registry);
+  repl.send('/open');
+  await settle();
+  assert.ok(out().includes('> Макет терминала · active'), 'чат текущего контекста не в окне выбора');
+
+  repl.send('\r');
+  await settle();
+  assert.equal(c.ctx.current.chat?.id, 's1', 'Enter открыл не выбранный чат');
+  assert.ok(out().includes('── AI Home / Макет терминала · s1'), 'открытый чат не назван полным текстом');
+  const historyCalls = () => calls.filter((call) => call.url.includes('/history')).length;
+  assert.equal(historyCalls(), 1, 'Enter открыл чат не один раз');
+
+  // Второй Enter: выбор закрыт своим submit(), второй history-запрос и второй чат — нет.
+  repl.send('\r');
+  await settle();
+  assert.equal(historyCalls(), 1, 'повторный Enter открыл чат второй раз');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3e c1 c4: /talk без аргумента — персоны контекста; Enter создаёт ровно один чат', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/personas\?scope=context&projectId=p1$/, method: 'GET', body: PERSONAS },
+    { match: /\/api\/personas\/per1\/chats$/, method: 'POST', body: { id: 'n2', name: 'Чат с Софьей', projectId: 'p1', status: 'starting' } },
+    { match: /\/api\/projects\/p1\/sessions\/n2\/history$/, method: 'GET', body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  await runner(registry, c)('/use', ['1']);
+
+  const repl = openRepl(c, registry);
+  repl.send('/talk');
+  await settle();
+  assert.ok(out().includes('> Софья · sofya · проект'), 'персона не в окне выбора');
+
+  repl.send('\r');
+  await settle();
+  assert.equal(calls.filter((call) => call.method === 'POST').length, 1, 'Enter создал не один чат');
+  assert.equal(c.ctx.current.chat?.id, 'n2', 'созданный чат не стал открытым');
+  assert.ok(out().includes('Новый чат с персоной создан.'), 'создание не сказано');
+
+  // Двойной Enter: выбор закрыт первым Enter'ом — второго POST создания нет никогда.
+  repl.send('\r');
+  await settle();
+  assert.equal(calls.filter((call) => call.method === 'POST').length, 1, 'двойной Enter создал второй чат');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3e c2: 12 проектов и «Личное» — окно не больше 8 строк; ↓ ведёт окно за выбором, ←/→ листают страницы, маркер всегда видим; Esc — 0 вызовов', async () => {
+  const { fetch, calls } = makeFetch([{ match: /\/api\/projects$/, body: MANY_PROJECTS }]);
+  const registry = createCommandRegistry();
+  const { c } = makeCtx(fetch);
+  const repl = openTtyRepl(c, registry);
+  // Пункты выбора проектов: 12 проектов сервера + «Личное» последним — тот же состав,
+  // что у текстового /projects.
+  const POINTS = ['Проект ', 'Личное '];
+  await settle();
+
+  repl.send('/use');
+  repl.send('\r'); // Enter по дописанной команде: выполнить — и открыть окно выбора
+  await settle();
+  let lines = windowLines(lastFrame(repl.out()), POINTS);
+  assert.equal(lines.length, 8, 'окно показывает не 8 пунктов из 13');
+  assert.ok(lines[0]!.startsWith('> Проект 1'), 'первый пункт не выбран и не помечен');
+  assert.ok(!lines.some((line) => line.includes('Проект 9')), 'девятый пункт виден в окне');
+
+  // ↓ до нижнего края окна: окно подтягивается за выбором, маркер остаётся видимым.
+  for (let step = 0; step < 7; step += 1) repl.send('\x1b[B');
+  await settle();
+  lines = windowLines(lastFrame(repl.out()), POINTS);
+  assert.equal(markedIndex(lines), 7, 'маркер не у выбранного пункта окна');
+  assert.ok(lines[7]!.startsWith('> Проект 8'), 'выбран не восьмой пункт');
+
+  // Ещё один ↓: окно прокручивается, первого пункта уже нет — маркер всё ещё виден.
+  repl.send('\x1b[B');
+  await settle();
+  lines = windowLines(lastFrame(repl.out()), POINTS);
+  assert.equal(lines.length, 8, 'после прокрутки окно шире 8 строк');
+  assert.ok(!lines.some((line) => line.includes('Проект 1 ')), 'окно не прокрутилось за выбором');
+  assert.equal(markedIndex(lines), 7, 'после прокрутки маркер не виден');
+  assert.ok(lines[7]!.startsWith('> Проект 9'), 'выбран не девятый пункт');
+
+  // → — следующая страница; за границей списка — последний пункт («Личное»), он видим.
+  repl.send('\x1b[C');
+  await settle();
+  lines = windowLines(lastFrame(repl.out()), POINTS);
+  assert.equal(lines.length, 8, 'на последней странице окно шире 8 строк');
+  assert.equal(markedIndex(lines), 7, 'последний пункт не виден в окне');
+  assert.ok(lines[7]!.startsWith('> Личное'), '→ не довёл до последнего пункта');
+
+  // ← — назад на страницу: выбор на пункте пятом по счёту, маркер снова виден.
+  repl.send('\x1b[D');
+  await settle();
+  lines = windowLines(lastFrame(repl.out()), POINTS);
+  assert.equal(markedIndex(lines), 0, 'после ← маркер не виден');
+  assert.ok(lines[0]!.startsWith('> Проект 5'), '← не вернул на прежнюю страницу');
+
+  // Esc закрывает выбор без действия: поздние ↓ и Enter не выбирают старый пункт.
+  repl.send('\x1b');
+  assert.ok(await waitKey(repl.input, 'escape'), 'одиночный Esc не был распознан');
+  assert.equal(windowLines(lastFrame(repl.out()), POINTS).length, 0, 'Esc не закрыл окно выбора');
+  const before = calls.length;
+  repl.send('\x1b[B');
+  repl.send('\r');
+  await settle();
+  assert.equal(c.ctx.current.projectId, null, 'после Esc старый пункт всё же выбран');
+  assert.equal(calls.length, before, 'после Esc был ещё один сетевой вызов');
+
+  repl.send('/quit\r'); // raw-форма: строка выполняется только Enter'ом
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3e c2: 12 чатов и 12 персон — то же окно 8 и те же страницы: отдельной машины под каждый список нет', () => {
+  const chats = openListPicker(MANY_SESSIONS, chatLine);
+  assert.equal(chats.count, 12);
+  assert.equal(chats.visibleLines().length, 8, 'окно чатов шире 8 строк');
+  assert.ok(chats.visibleLines()[0]!.startsWith('> Чат 1 ·'), 'первый чат не выбран');
+  chats.page(1);
+  const chatLines = chats.visibleLines();
+  assert.equal(chatLines.length, 8, 'после страницы окно чатов шире 8 строк');
+  assert.equal(markedIndex(chatLines), 7, 'после страницы маркер не виден');
+  assert.ok(chatLines[7]!.startsWith('> Чат 9 ·'), '→ не перенес чаты на следующую страницу');
+
+  const personas = openListPicker(MANY_PERSONAS, personaLine);
+  assert.equal(personas.visibleLines().length, 8, 'окно персон шире 8 строк');
+  personas.move(1);
+  assert.ok(personas.visibleLines()[1]!.startsWith('> Персона 2 ·'), '↓ не двигает выбор в списке персон');
+  personas.close();
+  assert.equal(personas.submit(), null, 'Esc вернул пункт персоны');
+});
+
+test('CLI-UI-3e c3: быстрые пути не сломаны: /use 0, /use N, /open N, /open id, /talk N', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: PROJECT_SESSIONS },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, method: 'GET', body: [] },
+    { match: /\/api\/chats\/s1$/, method: 'GET', body: PROJECT_SESSIONS[0] },
+    { match: /\/api\/personas\?scope=context&projectId=p1$/, method: 'GET', body: PERSONAS },
+    { match: /\/api\/personas\/per1\/chats$/, method: 'POST', body: { id: 'n4', name: 'Чат с Софьей', projectId: 'p1', status: 'starting' } },
+    { match: /\/api\/projects\/p1\/sessions\/n4\/history$/, method: 'GET', body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, errs } = makeCtx(fetch);
+  const run = runner(registry, c);
+
+  await run('/use', ['0']);
+  assert.equal(c.ctx.current.projectId, null, '/use 0 не выбрал личное пространство');
+
+  await run('/open', ['s1']);
+  assert.equal(c.ctx.current.chat?.id, 's1', '/open <id> не открыл чат');
+
+  await run('/use', ['2']);
+  assert.equal(c.ctx.current.projectId, 'p2', '/use <номер> не выбрал проект');
+
+  await run('/use', ['1']);
+  assert.equal(c.ctx.current.projectId, 'p1', '/use <номер> не выбрал первый проект');
+
+  // Номер за списком и «последний номер» (позиция «Личного» в стрелочном списке) —
+  // прежний ответ об отсутствии: быстрый путь резолвится по проектам, «Личное» в нём
+  // остаётся строкой 0, а не последним номером.
+  await run('/use', ['3']);
+  await run('/use', ['99']);
+  assert.equal(errs().split('Проект не найден').length - 1, 2, 'несуществующий номер не назван честно');
+  assert.equal(c.ctx.current.projectId, 'p1', 'несуществующий номер изменил контекст');
+
+  await run('/open', ['1']);
+  assert.equal(c.ctx.current.chat?.id, 's1', '/open <номер> не открыл чат текущего контекста');
+
+  await run('/talk', ['1']);
+  assert.equal(calls.filter((call) => call.method === 'POST').length, 1, '/talk <номер> создал не один чат');
+  assert.equal(c.ctx.current.chat?.id, 'n4', '/talk <номер> не открыл созданный чат');
+});
+
+test('CLI-UI-3e c3: /projects, /chats и /personas остаются текстовыми списками и печатают подсказку о стрелочном входе', async () => {
+  const { fetch } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: PROJECT_SESSIONS },
+    { match: /\/api\/personas\?scope=context&projectId=p1$/, method: 'GET', body: PERSONAS },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const run = runner(registry, c);
+
+  await run('/projects');
+  assert.ok(out().includes('1  AI Home · 2 чат(ов)'), 'список проектов изменил формат');
+  assert.ok(out().includes('стрелками: /use без аргумента'), '/projects не сказал про стрелочный вход');
+
+  await run('/use', ['1']);
+  await run('/chats');
+  assert.ok(out().includes('1  Макет терминала · s1 · active'), 'список чатов изменил формат');
+  assert.ok(out().includes('стрелками: /open без аргумента'), '/chats не сказал про стрелочный вход');
+
+  await run('/personas');
+  assert.ok(out().includes('1  Софья · sofya · проект'), 'список персон изменил формат');
+  assert.ok(out().includes('стрелками: /talk без аргумента'), '/personas не сказал про стрелочный вход');
+
+  // Без шва REPL'а (тест команды напрямую) стрелочного выбора нет: /use печатает тот же
+  // список текстом и ту же подсказку — пустого ответа не бывает.
+  await run('/use', []);
+  assert.ok(out().includes('0  Личное · чаты без проекта'), '/use без REPL не напечатал список');
+  assert.ok(out().includes('стрелками: /use без аргумента'), '/use без REPL не сказал про стрелочный вход');
+});
+
+test('CLI-UI-3e c4: поздний ответ старого /use не открывает picker поверх нового выбора и не меняет контекст', async () => {
+  const calls: Call[] = [];
+  let releaseLate: (() => void) | null = null;
+  let slowUsed = false;
+  const impl: FetchImpl = async (input, init) => {
+    const url = String(input);
+    calls.push({ method: (init?.method ?? 'GET').toUpperCase(), url, body: undefined });
+    if (url.includes('/api/projects') && !slowUsed) {
+      slowUsed = true; // первый список идёт медленно: это и есть older выбор
+      await new Promise<void>((resolve) => { releaseLate = resolve; });
+    }
+    return jsonResponse(url.includes('/api/projects') ? PROJECTS : []);
+  };
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(impl);
+  const opened: number[] = [];
+  c.openList = <T,>(request: ListChoice<T>) => { opened.push(request.items.length); };
+  const run = runner(registry, c);
+
+  const late = run('/use', []); // older: медленный список
+  await run('/use', ['2']); // newer: применён сразу
+  assert.equal(c.ctx.current.projectId, 'p2', 'новый выбор не применён');
+  releaseLate!();
+  await late;
+  assert.deepEqual(opened, [], 'поздний список открыл picker поверх нового контекста');
+  assert.ok(!out().includes('Проект выбран: AI Home'), 'поздний ответ всё же применил older выбор');
+});
+
+test('CLI-UI-3e c4: отказ API на пути выбора — строка renderer’а, живой REPL и ровно одна попытка POST', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/personas\?scope=context&projectId=p1$/, method: 'GET', body: PERSONAS },
+    { match: /\/api\/personas\/per1\/chats$/, method: 'POST', status: 403, body: { error: 'Недостаточно прав для хода в этом проекте' } },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out, errs } = makeCtx(fetch);
+  await runner(registry, c)('/use', ['1']);
+
+  const repl = openRepl(c, registry);
+  repl.send('/talk');
+  await settle();
+  assert.ok(out().includes('> Софья · sofya · проект'), 'персона не в окне выбора');
+
+  repl.send('\r');
+  await settle();
+  assert.ok(errs().includes('Недостаточно прав'), 'отказ выбора не напечатан строкой renderer’а');
+  assert.equal(calls.filter((call) => call.method === 'POST').length, 1, 'отказанный POST повторился сам');
+  assert.equal(c.ctx.current.chat, null, 'отказанный чат стал открытым');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+test('CLI-UI-3e c5: строки выбора проектов, чатов и персон при 40 колонках не шире 40 ячеек; на узкой ширине сжимаются, а не разъезжаются', () => {
+  const projects = [
+    { id: 'p1', name: 'Длинное имя проекта домашней инфраструктуры и медиа', meta: '12 чат(ов)' },
+    { id: 'p2', name: 'Проект', meta: '0 чат(ов)' },
+  ];
+  const chats: SessionDto[] = [
+    { id: 's1', name: 'Длинное имя чата, которое на сорока колонках должно сжиматься, а не разъезжать', projectId: 'p1', status: 'active', updatedAt: '2026-11-27T10:00:00Z' },
+  ];
+  const personas = [
+    { id: 'per1', name: 'Длинное имя персоны для проверки ширины строки выбора', handle: 'long-handle-name', projectId: 'p1' },
+  ];
+  const check = (width: number): void => {
+    for (const line of openListPicker(projects, projectChoiceLine, width).visibleLines()) {
+      assert.ok(cellWidth(line) <= width, `при ${width} строка проекта занимает ${cellWidth(line)} ячеек: ${line}`);
+    }
+    for (const line of openListPicker(chats, chatLine, width).visibleLines()) {
+      assert.ok(cellWidth(line) <= width, `при ${width} строка чата занимает ${cellWidth(line)} ячеек: ${line}`);
+    }
+    for (const line of openListPicker(personas, personaLine, width).visibleLines()) {
+      assert.ok(cellWidth(line) <= width, `при ${width} строка персоны занимает ${cellWidth(line)} ячеек: ${line}`);
+    }
+  };
+  for (const width of [40, 30, 24]) check(width);
+  // Маркер и текст остаются: сжатие не убирает «>» и не оставляет пустую строку.
+  const marked = openListPicker(projects, projectChoiceLine, 40).visibleLines();
+  assert.ok(marked[0]!.startsWith('> '), 'после сжатия маркер не на строке пункта');
+  assert.ok(marked[0]!.length > 2, 'после сжатия от строки пункта ничего не осталось');
 });

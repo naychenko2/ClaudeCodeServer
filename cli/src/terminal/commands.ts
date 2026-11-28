@@ -11,6 +11,10 @@
 // /chats → GET project sessions или GET chats; /new → POST project sessions или POST chats;
 // /personas → GET personas scope=context; /talk → POST persona chats; /open и --chat →
 // GET chat + соответствующая history; /history → только уже выбранная history-ручка.
+//
+// /use, /open и /talk без аргумента (CLI-UI-3e) читают ровно те же ручки, что их путь с
+// аргументом, и открывают тот же общий picker, что реестр команд и очередь: отдельного
+// списка, отдельной машины выбора и отдельного выбора «не как с аргументом» нет.
 
 import { ApiClient, ConnectionError } from '../api/client.ts';
 import type { PersonaDto, ProjectDto, SessionDto } from '../api/types.ts';
@@ -22,7 +26,8 @@ import { TerminalRenderer } from './renderer.ts';
 import { TextPicker } from './text-picker.ts';
 
 /** Личное пространство в списках и статусе: чаты без проекта (§4.3). */
-export const PERSONAL_LABEL = 'Личное · чаты без проекта';
+export const PERSONAL_NAME = 'Личное';
+export const PERSONAL_LABEL = `${PERSONAL_NAME} · чаты без проекта`;
 
 /** /history без числа — столько же записей, что в демо макета. */
 export const DEFAULT_HISTORY_COUNT = 8;
@@ -91,6 +96,19 @@ export class ContextStore {
   }
 }
 
+/**
+ * Просьба открыть стрелочный выбор списка (CLI-UI-3e): команда отдаёт пункты и их
+ * строки, REPL держит клавиши. `choose` вызывается только для пункта, выбранного
+ * Enter'ом, — это ровно тот же путь, что та же команда с аргументом.
+ */
+export type ListChoice<T> = {
+  items: readonly T[];
+  /** Текст строки пункта без маркера: «> » и отступ ставит picker. */
+  render: (item: T) => string;
+  /** Действо выбора — тот же путь, что команда с аргументом; синхронное или асинхронное. */
+  choose: (item: T) => void | Promise<void>;
+};
+
 export type CommandContext = {
   api: ApiClient;
   token: string;
@@ -106,6 +124,14 @@ export type CommandContext = {
    * Без REPL'а (тест команды напрямую) шва нет: /queue остаётся печатью списка.
    */
   openQueue?: (source: () => readonly PendingMessage[], isBusy: () => boolean) => void;
+  /**
+   * Открыть стрелочный выбор списка (CLI-UI-3e): шов ставит REPL — тот же порядок, что
+   * openQueue (владелец строки подключает свой шов, команда им пользуется). Пункты и их
+   * строки даёт команда; ↑/↓, ←/→, Enter и Esc читает REPL, Enter зовёт `choose` ровно для
+   * выбранного пункта. Без REPL'а (тест команды напрямую) шва нет: команда печатает тот же
+   * список текстом и подсказку о стрелочном входе.
+   */
+  openList?: <T>(request: ListChoice<T>) => void;
 };
 
 export type CommandSpec = {
@@ -198,6 +224,7 @@ export function helpLines(registry: CommandRegistry, c?: CommandContext): string
     'Подсказка при вводе «/»: префикс фильтрует список, Tab дописывает, Enter выполняет, Esc скрывает.',
     'Ctrl+C во время хода — Interrupt; повторно — выход. В покое: очистить ввод, затем выход.',
     'Разрешение инструмента: ↑/↓ и Enter — выбор (начальный — «отклонить»); быстрый путь: 1 или y — один раз, 3, n или Enter — отклонить.',
+    'Списки: /use, /open, /talk без аргумента — выбор стрелками (↑/↓ — пункт, ←/→ — страницы, Enter — выбрать, Esc — закрыть); быстрый путь с номером или id остаётся.',
     'Обрыв связи: лента сверяется с историей, ход на сервере не останавливается.',
     'Выход из терминала не останавливает серверный ход.',
   ];
@@ -330,59 +357,148 @@ async function listChatsOfContext(c: CommandContext): Promise<SessionDto[]> {
     : await api.projectSessions(token, context.projectId);
 }
 
-async function runProjects(c: CommandContext): Promise<void> {
-  const { api, token, renderer } = c;
-  const list = await api.projects(token);
-  if (list.length === 0) {
+/**
+ * Строка пункта списка: маркер представляющей стороны — часть строки (тот же учёт, что
+ * у формата команд), поэтому при живой ширине ни одна строка picker'а не выходит за неё.
+ */
+function itemLine(text: string, columns: number | undefined): string {
+  return columns === undefined ? text : truncateToCells(text, Math.max(0, columns - 2));
+}
+
+/** Номер в списке или id — тот же разбор, что у существующих быстрых путей. */
+function resolveChoice<T extends { id: string | null }>(list: T[], arg: string): T | null {
+  const index = indexOf(arg);
+  if (index >= 0 && index < list.length) return list[index]!;
+  return list.find((item) => item.id === arg) ?? null;
+}
+
+/** Число чатов проекта: поле читается с запасным значением (его форма проверена только типом). */
+function sessionCountOf(project: ProjectDto): number {
+  return typeof project.sessionCount === 'number' ? project.sessionCount : 0;
+}
+
+/** Пункт стрелочного выбора проекта: id === null — «Личное» (тот же выбор, что `/use 0`). */
+type ProjectChoice = { id: string | null; name: string; meta: string };
+
+/** Пункт «Личное»: всегда последний, как строка `0` в списке /projects. */
+const PERSONAL_CHOICE: ProjectChoice = { id: null, name: PERSONAL_NAME, meta: 'чаты без проекта' };
+
+/** Пункты выбора проектов: проекты сервера + «Личное» — тот же состав, что у текстового /projects. */
+async function projectChoices(c: CommandContext): Promise<ProjectChoice[]> {
+  const list = await c.api.projects(c.token);
+  return [...list.map((project: ProjectDto) => ({
+    id: project.id,
+    name: project.name,
+    meta: `${sessionCountOf(project)} чат(ов)`,
+  })), PERSONAL_CHOICE];
+}
+
+/** Строка пункта: имя и число чатов. id — в полном тексте выбранного, не в каждой строке. */
+export function projectChoiceLine(choice: ProjectChoice): string {
+  return `${choice.name} · ${choice.meta}`;
+}
+
+/** Текстовый список проектов (тот же формат, что /projects) с подсказкой о стрелочном входе. */
+function printProjectChoices(c: CommandContext, items: ProjectChoice[]): void {
+  const { renderer } = c;
+  if (items.length === 1) {
     renderer.print('Проектов пока нет.', 'muted');
     renderer.print('Личное пространство доступно без проекта: /use 0.', 'muted');
     return;
   }
   renderer.print('Проекты:');
-  list.forEach((project: ProjectDto, index: number) => {
-    const count = typeof project.sessionCount === 'number' ? project.sessionCount : 0;
-    renderer.print(`  ${index + 1}  ${project.name} · ${count} чат(ов)`);
+  items.slice(0, -1).forEach((choice: ProjectChoice, index: number) => {
+    renderer.print(`  ${index + 1}  ${projectChoiceLine(choice)}`);
   });
   renderer.print(`  0  ${PERSONAL_LABEL}`);
-  renderer.print('Выбор: /use 1 · личные чаты: /use 0', 'muted');
+  renderer.print('Выбор: /use 1 · личные чаты: /use 0 · стрелками: /use без аргумента', 'muted');
 }
 
-async function runUse(c: CommandContext, args: string[]): Promise<void> {
-  const { api, token, ctx, renderer } = c;
-  const arg = args[0];
-  if (arg === undefined) {
-    renderer.print('Использование: /use <номер|id>. Список: /projects.', 'muted');
-    return;
-  }
-  if (arg === '0' || arg === 'personal') {
-    const generation = ctx.nextGeneration();
-    ctx.apply(generation, { projectId: null, projectName: PERSONAL_LABEL, chat: null, history: [] });
-    // Строка контекста (если её держит живой контроллер) следует за выбором: тот же
-    // источник правды, что и заголовок.
-    c.session?.contextChanged?.();
-    renderer.print('Контекст выбран: Личное — чаты без проекта.', 'success');
-    renderer.print('Дальше: /chats — список; /new [название] — новый чат.', 'muted');
-    return;
-  }
+async function runProjects(c: CommandContext): Promise<void> {
+  printProjectChoices(c, await projectChoices(c));
+}
+
+/** Выбор «Личного» (тот же путь, что `/use 0`): без серверного списка — он всегда доступен. */
+function applyPersonalChoice(c: CommandContext): void {
+  const { ctx, renderer } = c;
   const generation = ctx.nextGeneration();
-  const list = await api.projects(token);
-  if (!ctx.isCurrent(generation)) return; // более поздний выбор уже сделал своё
-  const project = resolveTarget(list, arg);
-  if (!project) {
-    renderer.error('Проект не найден. Откройте список: /projects.');
-    return;
-  }
-  ctx.apply(generation, { projectId: project.id, projectName: project.name, chat: null, history: [] });
-  // Строка контекста следует за выбором и без открытого чата: тот же источник правды,
-  // что и заголовок (ContextStore.apply пассивен — сам он не уведомляет).
+  ctx.apply(generation, { projectId: null, projectName: PERSONAL_LABEL, chat: null, history: [] });
+  // Строка контекста (если её держит живой контроллер) следует за выбором: тот же
+  // источник правды, что и заголовок.
   c.session?.contextChanged?.();
-  renderer.print(`Проект выбран: ${project.name}.`, 'success');
+  renderer.print(`Контекст выбран: ${PERSONAL_NAME} — чаты без проекта.`, 'success');
   renderer.print('Дальше: /chats — список; /new [название] — новый чат.', 'muted');
 }
 
-async function runChats(c: CommandContext): Promise<void> {
+/**
+ * Применить выбор проекта своим generation: поздний ответ older выбора молча отбрасывается.
+ * Строка контекста следует за выбором и без открытого чата (ContextStore.apply пассивен —
+ * сам он не уведомляет).
+ */
+function applyProjectChoice(c: CommandContext, generation: number, choice: ProjectChoice): void {
   const { ctx, renderer } = c;
-  const list = await listChatsOfContext(c);
+  if (!ctx.apply(generation, { projectId: choice.id, projectName: choice.name, chat: null, history: [] })) return;
+  c.session?.contextChanged?.();
+  // Полный текст выбранного пункта — с id: в списке строк он не нужен, в итоге выбора — да.
+  renderer.print(`Проект выбран: ${choice.name} · ${choice.id}.`, 'success');
+  renderer.print('Дальше: /chats — список; /new [название] — новый чат.', 'muted');
+}
+
+/** Enter в picker'е — новый выбор контекста: свой generation, тот же путь, что `/use <номер|id>`. */
+function chooseProject(c: CommandContext, choice: ProjectChoice): void {
+  if (choice.id === null) {
+    applyPersonalChoice(c);
+    return;
+  }
+  applyProjectChoice(c, c.ctx.nextGeneration(), choice);
+}
+
+async function runUse(c: CommandContext, args: string[]): Promise<void> {
+  const { ctx, renderer } = c;
+  const arg = args[0];
+  if (arg === undefined) {
+    // Без аргумента — стрелочный выбор того же списка, что печатает /projects.
+    const generation = ctx.nextGeneration();
+    const items = await projectChoices(c);
+    // Поздний ответ не открывает picker поверх нового контекста: выбор уже сделал более
+    // поздний запрос, и его список был бы списком не о том контексте.
+    if (!ctx.isCurrent(generation)) return;
+    if (c.openList === undefined) {
+      // Без шва REPL'а стрелочного выбора нет: тот же список текстом и подсказкой.
+      printProjectChoices(c, items);
+      return;
+    }
+    c.openList({ items, render: projectChoiceLine, choose: (choice) => { chooseProject(c, choice); } });
+    return;
+  }
+  if (arg === '0' || arg === 'personal') {
+    applyPersonalChoice(c);
+    return;
+  }
+  const generation = ctx.nextGeneration();
+  const items = await projectChoices(c);
+  if (!ctx.isCurrent(generation)) return; // более поздний выбор уже сделал своё
+  // Быстрый путь резолвится по проектам сервера, как раньше: «Личное» в нём — строка 0,
+  // а не последний номер списка.
+  const choice = resolveChoice(items.slice(0, -1), arg);
+  if (choice === null) {
+    renderer.error('Проект не найден. Откройте список: /projects.');
+    return;
+  }
+  applyProjectChoice(c, generation, choice);
+}
+
+/**
+ * Строка пункта чата в стрелочном списке: имя, состояние и время. id — в заголовке
+ * открытого чата (полный текст выбранного), а не в каждой строке окна: на 40 колонках
+ * id съедал бы половину ширины.
+ */
+export function chatLine(session: SessionDto): string {
+  return `${nameOf(session)} · ${session.status ?? '—'} · ${shortTime(session.updatedAt)}`;
+}
+
+function printChatsList(c: CommandContext, list: SessionDto[]): void {
+  const { ctx, renderer } = c;
   renderer.print(`Чаты · ${ctx.current.projectName}:`);
   if (list.length === 0) {
     renderer.print('Чатов пока нет.', 'muted');
@@ -392,14 +508,45 @@ async function runChats(c: CommandContext): Promise<void> {
   list.forEach((session: SessionDto, index: number) => {
     renderer.print(`  ${index + 1}  ${chatLabel(session)} · ${session.status ?? '—'} · ${shortTime(session.updatedAt)}`);
   });
-  renderer.print('Открыть: /open 1 · создать: /new · персона: /personas', 'muted');
+  renderer.print('Открыть: /open 1 · стрелками: /open без аргумента · создать: /new · персона: /personas', 'muted');
+}
+
+async function runChats(c: CommandContext): Promise<void> {
+  printChatsList(c, await listChatsOfContext(c));
+}
+
+/**
+ * Открыть выбранный чат — тот же путь, что `/open <номер|id>` по найденному чату:
+ * при живом канале через JoinSession, иначе через history-ручку своего контекста.
+ */
+async function openChosenChat(c: CommandContext, generation: number, session: SessionDto): Promise<void> {
+  const { api, token, ctx } = c;
+  if (await openThroughLive(c, session, generation)) return;
+  const history = await readHistoryOf(api, token, session);
+  // Поздний ответ older выбора не затирает новый: проверка перед печатью и перед apply().
+  if (!ctx.apply(generation, { chat: session, history })) return;
+  printOpened(c, session, history);
 }
 
 async function runOpen(c: CommandContext, args: string[]): Promise<void> {
   const { api, token, ctx, renderer } = c;
   const arg = args[0];
   if (arg === undefined) {
-    renderer.print('Использование: /open <номер|id>. Список: /chats.', 'muted');
+    // Без аргумента — стрелочный выбор чатов текущего контекста (тот же список, что /chats).
+    const generation = ctx.nextGeneration();
+    const list = await listChatsOfContext(c);
+    if (!ctx.isCurrent(generation)) return; // поздний ответ не открывает picker поверх нового контекста
+    // Пустой список или нет шва REPL'а — тот же текстовый список с подсказкой: пустого
+    // ответа о выборе не бывает.
+    if (list.length === 0 || c.openList === undefined) {
+      printChatsList(c, list);
+      return;
+    }
+    c.openList({
+      items: list,
+      render: chatLine,
+      choose: (session) => openChosenChat(c, ctx.nextGeneration(), session),
+    });
     return;
   }
   const generation = ctx.nextGeneration();
@@ -417,11 +564,7 @@ async function runOpen(c: CommandContext, args: string[]): Promise<void> {
     renderer.error('Чат не найден. Откройте список: /chats.');
     return;
   }
-  if (await openThroughLive(c, session, generation)) return;
-  const history = await readHistoryOf(api, token, session);
-  // Поздний ответ older выбора не затирает новый: проверка перед печатью и перед apply().
-  if (!ctx.apply(generation, { chat: session, history })) return;
-  printOpened(c, session, history);
+  await openChosenChat(c, generation, session);
 }
 
 async function runNew(c: CommandContext, args: string[]): Promise<void> {
@@ -441,26 +584,62 @@ async function runNew(c: CommandContext, args: string[]): Promise<void> {
   printOpened(c, created, history);
 }
 
-async function runPersonas(c: CommandContext): Promise<void> {
-  const { api, token, ctx, renderer } = c;
-  const list = await api.personas(token, ctx.current.projectId ?? undefined);
+/** Строка пункта персоны: имя, handle и область. id — в итоге выбора, не в каждой строке окна. */
+export function personaLine(persona: PersonaDto): string {
+  const scope = persona.projectId ? 'проект' : 'глобальная';
+  return `${persona.name} · ${persona.handle ?? '—'} · ${scope}`;
+}
+
+function printPersonasList(c: CommandContext, list: PersonaDto[]): void {
+  const { ctx, renderer } = c;
   renderer.print(`Персоны · ${ctx.current.projectName}:`);
   if (list.length === 0) {
     renderer.print('Персон в этом контексте нет.', 'muted');
     return;
   }
   list.forEach((persona: PersonaDto, index: number) => {
-    const scope = persona.projectId ? 'проект' : 'глобальная';
-    renderer.print(`  ${index + 1}  ${persona.name} · ${persona.handle ?? '—'} · ${scope}`);
+    renderer.print(`  ${index + 1}  ${personaLine(persona)}`);
   });
-  renderer.print('Новый чат с персоной: /talk 1', 'muted');
+  renderer.print('Новый чат с персоной: /talk 1 · стрелками: /talk без аргумента', 'muted');
+}
+
+/**
+ * Ровно одна попытка POST создания — тот же путь, что `/talk <номер|id>`: отказанное
+ * или неизвестное создание не повторяется без человека.
+ */
+async function talkWithPersona(c: CommandContext, generation: number, personaId: string): Promise<void> {
+  const { api, token, ctx, renderer } = c;
+  const created = await api.createPersonaChat(token, personaId, ctx.current.projectId ?? undefined);
+  if (!ctx.isCurrent(generation)) return;
+  renderer.print('Новый чат с персоной создан.', 'success');
+  if (await openThroughLive(c, created, generation)) return;
+  const history = await readHistoryOf(api, token, created);
+  if (!ctx.apply(generation, { chat: created, history })) return;
+  printOpened(c, created, history);
+}
+
+async function runPersonas(c: CommandContext): Promise<void> {
+  const { api, token, ctx } = c;
+  printPersonasList(c, await api.personas(token, ctx.current.projectId ?? undefined));
 }
 
 async function runTalk(c: CommandContext, args: string[]): Promise<void> {
   const { api, token, ctx, renderer } = c;
   const arg = args[0];
   if (arg === undefined) {
-    renderer.print('Использование: /talk <номер|id>. Список: /personas.', 'muted');
+    // Без аргумента — стрелочный выбор персон текущего контекста (тот же список, что /personas).
+    const generation = ctx.nextGeneration();
+    const list = await api.personas(token, ctx.current.projectId ?? undefined);
+    if (!ctx.isCurrent(generation)) return; // поздний ответ не открывает picker поверх нового контекста
+    if (list.length === 0 || c.openList === undefined) {
+      printPersonasList(c, list);
+      return;
+    }
+    c.openList({
+      items: list,
+      render: personaLine,
+      choose: (persona) => talkWithPersona(c, ctx.nextGeneration(), persona.id),
+    });
     return;
   }
   const generation = ctx.nextGeneration();
@@ -475,14 +654,7 @@ async function runTalk(c: CommandContext, args: string[]): Promise<void> {
     }
     personaId = persona.id;
   }
-  // Ровно одна попытка POST: отказанное создание не повторяется без человека.
-  const created = await api.createPersonaChat(token, personaId, ctx.current.projectId ?? undefined);
-  if (!ctx.isCurrent(generation)) return;
-  renderer.print('Новый чат с персоной создан.', 'success');
-  if (await openThroughLive(c, created, generation)) return;
-  const history = await readHistoryOf(api, token, created);
-  if (!ctx.apply(generation, { chat: created, history })) return;
-  printOpened(c, created, history);
+  await talkWithPersona(c, generation, personaId);
 }
 
 async function runHistory(c: CommandContext, args: string[]): Promise<void> {
@@ -617,12 +789,12 @@ async function runRestore(c: CommandContext): Promise<void> {
 export function createCommandRegistry(): CommandRegistry {
   return [
     { name: '/projects', usage: '/projects', description: 'список проектов', acceptsArgument: false, run: (c) => runProjects(c) },
-    { name: '/use', usage: '/use <n|id>', description: 'выбрать проект (0 — чаты без проекта)', acceptsArgument: true, run: (c, a) => runUse(c, a) },
+    { name: '/use', usage: '/use [n|id]', description: 'выбрать проект: стрелками или номером (0 — чаты без проекта)', acceptsArgument: true, run: (c, a) => runUse(c, a) },
     { name: '/chats', usage: '/chats', description: 'список чатов выбранного контекста', acceptsArgument: false, run: (c) => runChats(c) },
-    { name: '/open', usage: '/open <n|id>', description: 'открыть чат по номеру или id', acceptsArgument: true, run: (c, a) => runOpen(c, a) },
+    { name: '/open', usage: '/open [n|id]', description: 'открыть чат текущего контекста: стрелками или по номеру/id', acceptsArgument: true, run: (c, a) => runOpen(c, a) },
     { name: '/new', usage: '/new [название]', description: 'создать новый чат', acceptsArgument: true, run: (c, a) => runNew(c, a) },
     { name: '/personas', usage: '/personas', description: 'список персон текущего контекста', acceptsArgument: false, run: (c) => runPersonas(c) },
-    { name: '/talk', usage: '/talk <n|id>', description: 'открыть новый чат с персоной', acceptsArgument: true, run: (c, a) => runTalk(c, a) },
+    { name: '/talk', usage: '/talk [n|id]', description: 'новый чат с персоной: стрелками или по номеру/id', acceptsArgument: true, run: (c, a) => runTalk(c, a) },
     { name: '/history', usage: '/history [N]', description: 'показать последние сообщения открытого чата', acceptsArgument: true, run: (c, a) => runHistory(c, a) },
     // /stop живёт в реестре всегда, но доступен только при занятом ходе: в покое его
     // нет ни в подсказке, ни в /help, а прямой ввод отвечает строкой без hub.
@@ -656,6 +828,23 @@ export function openCommandPicker(
   return new TextPicker<CommandSpec>(specs, {
     render: (spec) => lines[specs.indexOf(spec)] ?? spec.usage,
   });
+}
+
+/**
+ * Открыть picker над списком (CLI-UI-3e /use, /open, /talk без аргумента): тот же
+ * TextPicker, что у реестра команд и очереди, — отдельной state machine под «выбрать
+ * проект/чат/персону» нет. Пункты и их строки даёт вызывающий (тот же формат, что
+ * печатает /projects, /chats, /personas); здесь только окно и его ширина: строка
+ * сжимается по живой ширине терминала с тем же учётом маркера, что у формата команд,
+ * поэтому при 40 колонках ни одна строка окна не выходит за них. submit() отдаёт сам
+ * пункт — его выбор делает `choose` вызывающей команды.
+ */
+export function openListPicker<T>(
+  items: readonly T[],
+  render: (item: T) => string,
+  columns?: number,
+): TextPicker<T> {
+  return new TextPicker<T>(items, { render: (item: T) => itemLine(render(item), columns) });
 }
 
 /**

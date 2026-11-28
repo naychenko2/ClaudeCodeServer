@@ -3,6 +3,9 @@
 // ни Tab, ни Esc команду не запускают — выполняет только Enter, ровно один раз.
 // «/-список» — не отдельный механизм ввода: его держит общий TextPicker
 // (text-picker.ts), тот же, к которому подключаются следующие интерактивные вопросы.
+// «?»-справка (CLI-UI-3f) — тоже не отдельный механизм: тот же input mode с режимом
+// help, та же зона ввода, тот же буфер. Второй readline для неё нет; текст «?» в
+// непустом буфере остаётся текстом, как любой другой символ.
 //
 // Три дороги ввода, один владелец:
 //  • ReplTerminal — raw-режим на реальном TTY: подсказка по префиксу обновляется на каждом
@@ -15,8 +18,9 @@ import { Writable } from 'node:stream';
 import type { Readable } from 'node:stream';
 import readline from 'node:readline';
 import {
-  type CommandContext, type CommandRegistry, type CommandSpec, completionInput, filterByPrefix,
-  helpLines, isCommandAvailable, openCommandPicker, openQueuePicker, printQueuedText, reportCommandError,
+  type CommandContext, type CommandRegistry, type CommandSpec, type HelpState, type ListChoice, completionInput,
+  filterByPrefix, formatHelpLines, helpLines, isCommandAvailable, openCommandPicker, openListPicker, openQueuePicker,
+  printQueuedText, reportCommandError,
 } from './commands.ts';
 import type { PendingMessage } from '../protocol/serverMessages.ts';
 import type { LiveSession } from '../session/controller.ts';
@@ -217,6 +221,14 @@ class CompletionEditor {
    * строке ввода. Снимается на новом запросе (openPermission): новый выбор не касан.
    */
   private permissionTouched = false;
+  /**
+   * Открытый стрелочный выбор списка (CLI-UI-3e /use, /open, /talk без аргумента):
+   * пункты и их строки дала команда, здесь — тот же TextPicker и его клавиши. Тип
+   * пункта остаётся у команды: здесь список держится как «то, что выбирается», а
+   * choose зовётся ровно для пункта, который вернул submit().
+   */
+  private list: TextPicker<unknown> | null = null;
+  private onChoose: ((item: never) => void | Promise<void>) | null = null;
   /** true с Esc и до следующей правки буфера: «подсказка закрыта» — отдельное состояние. */
   private dismissed = false;
   private lastPrefix: string | null = null;
@@ -229,6 +241,13 @@ class CompletionEditor {
    * строчном наборе черновик и есть та строка, что стала ответом.
    */
   private pendingDraft: string | null = null;
+  /**
+   * Открыта «?»-справка (CLI-UI-3f): временная текстовая справка о текущем состоянии
+   * перед строкой ввода. Это режим той же зоны ввода, не второй readline и не overlay
+   * поверх истории: её возвращает тот же renderLines(), когда ни один picker не открыт.
+   * Закрывается повторным «?» (на выполнении строки), Esc'ом или новым набором текста.
+   */
+  private helpOpen = false;
 
   private readonly registry: CommandRegistry;
   private readonly renderer: TerminalRenderer;
@@ -260,11 +279,12 @@ class CompletionEditor {
     return !this.dismissed && CompletionEditor.showsCompletion(this.buffer);
   }
 
-  /** Открыт любой picker: список команд, очередь или разрешение — ←/→ листают тот, что открыт. */
+  /** Открыт любой picker: список команд, очередь, разрешение или список выбора — ←/→ листают тот, что открыт. */
   get open(): boolean {
     return (this.picker !== null && this.picker.count > 0)
       || (this.queue !== null && this.queue.isOpen)
-      || this.isPermissionOpen;
+      || this.isPermissionOpen
+      || this.isListOpen;
   }
 
   /** Открыт picker очереди: Enter по нему — просмотр реплики, не выполнение строки. */
@@ -272,9 +292,28 @@ class CompletionEditor {
     return this.queue !== null && this.queue.isOpen;
   }
 
+  /** Открыт стрелочный выбор списка: Enter по нему — выбор пункта командой, не выполнение строки. */
+  get isListOpen(): boolean {
+    return this.list !== null && this.list.isOpen;
+  }
+
   /** Открыт picker разрешения: Enter по нему — ответ, а не строка и не черновик. */
   get isPermissionOpen(): boolean {
     return this.permission !== null && this.permission.isOpen;
+  }
+
+  /** Открыта «?»-справка: «?» на пустом буфере — жест этой зоны, а не строка. */
+  get isHelpOpen(): boolean {
+    return this.helpOpen;
+  }
+
+  /**
+   * «?» на буфере — жест справки (открыть/закрыть), а не строка и не «Enter по пункту»:
+   * он не трогает открытый выбор. В состоянии разрешения справка не открывается —
+   * там клавиши говорит сам диалог; закрытую справку жест снимает и там.
+   */
+  isHelpGesture(): boolean {
+    return this.buffer === '?' && (this.helpOpen || !this.hasPending);
   }
 
   /**
@@ -283,6 +322,34 @@ class CompletionEditor {
    */
   get hasPending(): boolean {
     return this.session !== undefined && this.session.hasPendingPermission();
+  }
+
+  /**
+   * Открыть/закрыть «?»-справку (на выполнении строки «?»): она предлагается только
+   * на пустом буфере — символ в набранном тексте остаётся символом, как любой другой.
+   */
+  toggleHelp(): void {
+    this.helpOpen = !this.helpOpen;
+  }
+
+  /**
+   * Состояние, о котором говорит справка: по фактам живого хода и picker'ов этого
+   * редактора, в порядке реальных возможностей — живой запрос разрешения ближе выбора,
+   * выбор ближе возврата текста «Стопа», возврат ближе занятого хода; иначе покой.
+   * Состояние не хранится: каждый кадр пересчитывается по теперешним фактам — поздний
+   * permission или result не возвращает устаревшую справку.
+   */
+  helpState(): HelpState {
+    if (this.isPermissionOpen || this.hasPending) return 'permission';
+    if (this.open) return 'picker';
+    if (this.session?.canRestore === true) return 'afterStop';
+    if ((this.session?.isBusy() ?? false) || this.renderer.streaming) return 'busy';
+    return 'idle';
+  }
+
+  /** Строки справки текущего состояния, обрезанные по живой ширине — как строки списков. */
+  private helpRows(): string[] {
+    return formatHelpLines(helpLines(this.registry, this.helpState(), this.context), this.width());
   }
 
   /**
@@ -318,6 +385,43 @@ class CompletionEditor {
   }
 
   /**
+   * Открыть стрелочный выбор списка (CLI-UI-3e /use, /open, /talk без аргумента):
+   * тот же TextPicker, что у реестра команд и очереди, — отдельной state machine под
+   * «выбрать проект/чат/персону» нет. Пустой список не открывается: нечего выбирать.
+   * Открытым остаётся до Enter/Esc или нового набора текста — тот же срок, что у
+   * выбора очереди: стрелки должны иметь адресата после печати списка.
+   */
+  openList<T>(request: ListChoice<T>): void {
+    if (request.items.length === 0) {
+      this.list = null;
+      this.onChoose = null;
+      return;
+    }
+    this.list = openListPicker<unknown>(
+      request.items as readonly unknown[],
+      (item: unknown) => request.render(item as never),
+      this.width(),
+    );
+    this.onChoose = request.choose as (item: never) => void | Promise<void>;
+  }
+
+  /**
+   * Enter по открытому списку: выбор делает `choose` команды — ровно для пункта,
+   * который вернул submit(). Picker снимается до действия: поздний Enter после
+   * закрытого списка второго выбора не даёт (тот же порядок, что submitQueued).
+   */
+  async submitList(): Promise<void> {
+    const picker = this.list;
+    const choose = this.onChoose;
+    this.list = null;
+    this.onChoose = null;
+    if (picker === null || choose === null) return;
+    const item = picker.submit();
+    if (item === null) return;
+    await choose(item as never);
+  }
+
+  /**
    * Начать новую строку: префикс, выбор и скрытие не переносятся из предыдущей.
    * Picker очереди здесь не снимается: он живёт между строками — от /queue до её
    * Enter/Esc или нового набора текста (type). Это активный выбор, не панель: без
@@ -333,7 +437,15 @@ class CompletionEditor {
   /** Набрать текст (строка пайпа или обычная строка TTY): список обновляется по префиксу. */
   type(text: string): void {
     this.buffer = text;
-    this.queue = null; // новый набор текста — новая строка: выбор очереди снят
+    // Одиночный «?» — жест зоны ввода (справка), а не новый набор: он не снимает открытый
+    // выбор и саму справку. Пустая строка — тоже не набор: она ничего не меняет. Любой
+    // другой текст — новое намерение: выбор и справка снимаются, фильтр продолжается.
+    if (text !== '' && text !== '?') {
+      this.queue = null; // новый набор текста — новая строка: выбор очереди снят
+      this.list = null; // как и стрелочный выбор списка: новый набор — новое намерение
+      this.onChoose = null;
+      this.helpOpen = false;
+    }
     this.dismissed = false; // любая правка буфера продолжает фильтр
     this.lastPrefix = null;
     this.pendingDraft = null; // новый набор перечёркивает сохранённую копию: человек сказал строку
@@ -406,14 +518,24 @@ class CompletionEditor {
    * Печать списка в строчной форме (не-TTY): строки через renderer.suggestions,
    * пустой результат — одной строкой без маркера. Открытый picker очереди печатается
    * вместо фильтра: их вместе быть не может (набор текста снимает очередь).
+   * Открытая «?»-справка — плоский блок вместо окна: без маркера выбора и без
+   * cursor-escape — на не-TTY их и так нет.
    */
   draw(): void {
+    if (this.helpOpen) {
+      for (const line of this.helpRows()) this.renderer.print(line, 'muted');
+      return;
+    }
     if (this.isPermissionOpen) {
       this.renderer.suggestions(this.permission!.visibleLines(), -1);
       return;
     }
     if (this.isQueueOpen) {
       this.renderer.suggestions(this.queue!.visibleLines(), -1);
+      return;
+    }
+    if (this.isListOpen) {
+      this.renderer.suggestions(this.list!.visibleLines(), -1);
       return;
     }
     if (!this.filterActive()) return;
@@ -435,10 +557,16 @@ class CompletionEditor {
   /** Текущий текст редактора: raw-ввод забирает его после Tab. */
   get text(): string { return this.buffer; }
 
-  /** Строки подсказки для зоны raw-ввода: выбор помечен «>» самим picker'ом. */
+  /** Строки подсказки для зоны raw-ввода: выбор помечен «>» самим picker'ом.
+   * Открытая «?»-справка занимает тот же slot вместо окна: тот же assist-слот, что в
+   * макете (helpRows вместо списка), не overlay поверх истории. Открытый выбор при этом
+   * остаётся живым — ↑/↓, ←/→ и Enter действуют по нему, а не по строке.
+   */
   renderLines(): string[] {
+    if (this.helpOpen) return this.helpRows();
     if (this.isPermissionOpen) return this.permission!.visibleLines();
     if (this.isQueueOpen) return this.queue!.visibleLines();
+    if (this.isListOpen) return this.list!.visibleLines();
     if (!this.filterActive()) return [];
     if (this.picker === null) return [emptyFilterLine(this.buffer)];
     return this.picker.visibleLines();
@@ -454,10 +582,16 @@ class CompletionEditor {
     this.picker = null;
     if (this.queue !== null) this.queue.close();
     this.queue = null;
+    // Стрелочный выбор списка: Esc закрывает его без действия — старый пункт после
+    // этого недоступен, и поздний Enter его не вернёт.
+    if (this.list !== null) this.list.close();
+    this.list = null;
+    this.onChoose = null;
     if (this.permission !== null) {
       this.permission.close();
       this.permission = null;
     }
+    this.helpOpen = false; // Esc закрывает и справку: это тот же жест «скрыть служебное»
     this.dismissed = true;
   }
 
@@ -474,6 +608,7 @@ class CompletionEditor {
       return;
     }
     if (this.isQueueOpen) { this.queue!.move(delta); return; }
+    if (this.isListOpen) { this.list!.move(delta); return; }
     this.picker?.move(delta);
   }
 
@@ -481,6 +616,7 @@ class CompletionEditor {
   page(delta: number): void {
     if (this.isPermissionOpen) { this.permission!.page(delta); this.permissionTouched = true; return; }
     if (this.isQueueOpen) { this.queue!.page(delta); return; }
+    if (this.isListOpen) { this.list!.page(delta); return; }
     this.picker?.page(delta);
   }
 
@@ -511,6 +647,19 @@ class CompletionEditor {
         void this.session?.submitSelectedPermission();
         return NO_LINE;
       }
+    }
+    if (this.buffer === '?' && this.helpOpen) {
+      // Повторный «?» при открытой справке: закрывает её и не становится строкой —
+      // ни сообщения, ни команды (тот же контракт, что Enter по выбору разрешения).
+      this.helpOpen = false;
+      return '';
+    }
+    // Первый «?» — жест, а не набор текста: он не снимает открытый выбор (в отличие от
+    // любого другого символа) и не становится строкой. В состоянии разрешения справка не
+    // открывается: её роль выполняет сам диалог со своей подсказкой клавиш.
+    if (this.buffer === '?' && !this.hasPending) {
+      this.helpOpen = true;
+      return '';
     }
     const spec = this.picker?.submit() ?? null;
     if (spec !== null) {
@@ -615,6 +764,16 @@ export class ReplTerminal {
   }
 
   /**
+   * Открыть стрелочный выбор списка в редакторе этой зоны (CLI-UI-3e /use, /open,
+   * /talk без аргумента): тот же шов, что openQueue/prefill — команда даёт пункты и
+   * их строки, редактор держит клавиши и рисует окно над строкой ввода.
+   */
+  openList<T>(request: ListChoice<T>): void {
+    this.editor.openList(request);
+    this.draw();
+  }
+
+  /**
    * Открыть выбор разрешения в редакторе этой зоны (CLI-UI-3d): тот же шов, что
    * openQueue/prefill — владелец строки подключает свой шов, контроллер пользуется
    * им при приходе запроса. Черновик при этом не трогается.
@@ -635,6 +794,11 @@ export class ReplTerminal {
     this.buffer = this.editor.text;
     this.cursor = this.buffer.length;
     this.draw();
+  }
+
+  /** Состояние для /help-справки: те же факты, что у «?»-справки этого редактора. */
+  helpState(): HelpState {
+    return this.editor.helpState();
   }
 
   /**
@@ -751,12 +915,36 @@ export class ReplTerminal {
       this.draw();
       return;
     }
+    if (this.editor.isHelpGesture()) {
+      // «?» на пустом буфере — жест зоны ввода: он открывает или закрывает справку,
+      // но не становится строкой и не трогает открытый выбор (не «Enter по пункту»).
+      // Эха нет: справка — не сообщение и не команда; ждущий вопрос получает пустую
+      // строку — no-op для runLine. «?» потребляется самим жестом: буфер очищается
+      // здесь же — иначе он остался бы в строке и следующий Enter читался бы как «?».
+      this.erase();
+      this.editor.toggleHelp();
+      this.resetEditing();
+      this.draw();
+      const waiter = this.waiters.shift();
+      if (waiter !== undefined) waiter({ value: '', cancelled: false });
+      else this.queue.push('');
+      return;
+    }
     if (this.editor.isQueueOpen) {
       // Enter по picker'у очереди: команда не выполняется и не эхоится — полный текст
       // выбранной реплики печатается отдельным блоком (read-only просмотр). Picker
       // закрывается своим submit(): поздний Enter после него ничего не печатает.
       this.erase();
       this.editor.submitQueued();
+      this.draw();
+      return;
+    }
+    if (this.editor.isListOpen) {
+      // Enter по стрелочному выбору списка: команда не выполняется и не эхоится —
+      // выбор делает сама команда (тот же путь, что с аргументом). Отказ выбора —
+      // та же строка renderer'а, что отказ любой другой команды: REPL не роняется.
+      this.erase();
+      void this.editor.submitList().catch((err: unknown) => { reportCommandError(this.renderer, err); });
       this.draw();
       return;
     }
@@ -961,6 +1149,13 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     return code;
   };
 
+  /**
+   * Состояние для /help-справки: те же факты, что у «?»-справки (одна справка о одном
+   * состоянии). В строчной форме это этот редактор — он держит буфер и picker'ы; в
+   * TTY-форме — редактор терминала, он подключается ниже, вместе с швами openQueue/openList.
+   */
+  let helpStateOf: () => HelpState = () => editor.helpState();
+
   const runLine = async (raw: string): Promise<number | null> => {
     // Enter по выбору разрешения: ответ уже отправлен самим выбором (submitLine).
     // Это не строка: ни команда, ни ход, ни пустой Enter — второй ответы не будет.
@@ -1004,7 +1199,11 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
           return null;
         }
         if (name === 'help') {
-          for (const line of helpLines(registry, context)) renderer.print(line, 'muted');
+          // /help и «?» — один набор строк: команды из реестра по правилу доступности
+          // и клавиши текущего состояния; при известной ширине — та же обрезка, что у списков.
+          const width = renderer.width;
+          const lines = formatHelpLines(helpLines(registry, helpStateOf(), context), width > 0 ? width : undefined);
+          for (const line of lines) renderer.print(line, 'muted');
           return null;
         }
         return await options.onCommand(name, args);
@@ -1097,7 +1296,12 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     // что держит буфер (тот же порядок, что с prefill через renderer.inputZone).
     if (context !== undefined) {
       context.openQueue = (source, isBusy) => { terminal.openQueue(source, isBusy); };
+      // Тот же шов для стрелочного выбора списков (CLI-UI-3e): /use, /open, /talk без
+      // аргумента открывают окно в том же редакторе, что держит буфер.
+      context.openList = <T,>(request: ListChoice<T>) => { terminal.openList(request); };
     }
+    // В TTY-форме буфер и picker'ы держит редактор терминала: /help читает состояние него.
+    helpStateOf = () => terminal.helpState();
     if (typeof outStream.on === 'function') outStream.on('resize', onResize);
     try {
       renderer.refreshContext(outStream.columns);
@@ -1157,6 +1361,9 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
   // Тот же шов выбора, что в raw-форме: /queue открывает picker очереди в этом редакторе.
   if (context !== undefined) {
     context.openQueue = (source, isBusy) => { editor.openQueue(source, isBusy); };
+    // Тот же шов выбора, что в raw-форме: /use, /open, /talk без аргумента открывают
+    // стрелочный выбор в этом же редакторе (тот же TextPicker, та же клавиатура).
+    context.openList = <T,>(request: ListChoice<T>) => { editor.openList(request); };
   }
   // Та же замена, что в TTY-ветке: статичной строки входа нет; при живом контексте
   // его строка говорит сама себя.
@@ -1182,31 +1389,60 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     }
     if (raw === '\r') {
       resetSigintChain();
+      if (editor.isHelpGesture()) {
+        // «?» на буфере — жест справки (открыть/закрыть), а не «Enter по пункту»:
+        // открытый выбор им не трогается. Строка не выполняется — она пустая, и «?»
+        // потребляется жестом: буфер очищается здесь же.
+        editor.submitLine();
+        editor.reset();
+        editor.draw();
+        continue;
+      }
       if (editor.isQueueOpen) {
         // Enter по picker'у очереди: полный текст реплики — новым блоком, команда
         // не выполняется и ничего не отправляется (read-only просмотр).
         editor.submitQueued();
         continue;
       }
+      if (editor.isListOpen) {
+        // Enter по стрелочному выбору списка: команда не выполняется и не эхоится —
+        // выбор делает сама команда, ровно для выбранного пункта и ровно один раз.
+        // Ждём его действия: следующая строка не должна идти раньше выбора. Отказ
+        // выбора — та же строка renderer'а, что отказ любой другой команды: REPL живой.
+        try {
+          await editor.submitList();
+        } catch (err) {
+          reportCommandError(renderer, err);
+        }
+        continue;
+      }
       const code = await runLine(editor.submitLine()); // Enter: выбранная запись или как набрано
       if (code !== null) return await finish(code);
+      // Команда могла открыть стрелочный выбор (openList): его окно видно сразу, до
+      // первой клавиши — как в raw-форме. Без открытого списка и префикса draw() не
+      // печатает ничего.
+      editor.draw();
       if (quitRequested) return await finish(0); // /quit пришёл во время выполнения: выходим после неё
       continue;
     }
     if (raw === '\t') { editor.tab(); editor.draw(); continue; }
-    if (raw === '\x1b') { editor.dismiss(); continue; }
+    // Esc снимает любой открытый список, в том числе стрелочный выбор: после него
+    // старый пункт недоступен. draw() возвращает строку — в этой форме она и есть экран.
+    if (raw === '\x1b') { editor.dismiss(); editor.draw(); continue; }
     if (raw === '\x1b[A') { editor.move(-1); editor.draw(); continue; }
     if (raw === '\x1b[B') { editor.move(1); editor.draw(); continue; }
     // ←/→ — те же страницы списка, что в raw-форме: тот же picker, тот же жест.
     if (raw === '\x1b[D') { editor.page(-1); editor.draw(); continue; }
     if (raw === '\x1b[C') { editor.page(1); editor.draw(); continue; }
     const typed = raw.startsWith('\x1e') ? raw.slice(1) : raw;
+    const pendingHelpGesture = typed === '?' && editor.isHelpOpen; // повторный «?»: закроется на выполнении
     editor.type(typed);
-    editor.draw(); // список показывается сразу при наборе «/» и фильтруется по префиксу
+    if (!pendingHelpGesture) editor.draw(); // список показывается сразу при наборе «/» и фильтруется по префиксу
     if (raw.startsWith('\x1e')) continue; // набрано без выполнения
     resetSigintChain();
     const code = await runLine(editor.submitLine()); // Enter по набранной строке
     if (code !== null) return await finish(code);
+    editor.draw(); // тот же порядок, что выше: окно выбора видно сразу после команды
     if (quitRequested) return await finish(0); // /quit пришёл во время выполнения: выходим после неё
   }
 }

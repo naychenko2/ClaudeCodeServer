@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Writable } from 'node:stream';
 
+import { createCommandRegistry, helpLines } from '../src/terminal/commands.ts';
 import { cellWidth } from '../src/terminal/context-line.ts';
 import {
   DEFAULT_CHOICE_INDEX,
@@ -287,6 +288,22 @@ test('CLI-UI-3d c4: при 40 колонках ни одна строка диа
       assert.ok(cellWidth(line) <= width, `при ${width} строка занимает ${cellWidth(line)} ячеек`);
     }
   }
+});
+
+test('CLI-UI-3f c1: «?»-справка состояния разрешения и подсказка диалога говорят одни клавиши', () => {
+  const { queue, out } = makeQueue();
+  queue.offer(request('r-hint'));
+  const dialog = out();
+  const all = helpLines(createCommandRegistry(), 'permission');
+  const help = all.slice(all.findIndex((line) => line.startsWith('Клавиши ·'))).join('\n');
+  // Одни и те же клавиши в двух местах: выбор и быстрые пути.
+  for (const key of ['↑/↓ + Enter', '1 или y', '3, n или Enter']) {
+    assert.ok(dialog.includes(key), `диалог не подсказывает «${key}»`);
+    assert.ok(help.includes(key), `справка состояния не называет «${key}»`);
+  }
+  // Ни там, ни другой не обещается того, чего в CLI нет.
+  assert.ok(!help.includes('Ctrl+Enter') && !dialog.includes('Ctrl+Enter'), 'Ctrl+Enter рекламируется в состоянии разрешения');
+  assert.ok(!help.toLowerCase().includes('always'), 'в справке разрешения появился always');
 });
 
 test('CLI-UI-3d c4: wrapToCells режет по ячейкам, не ломая многобайтовые и широкие символы', () => {

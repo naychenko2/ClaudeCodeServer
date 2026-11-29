@@ -268,7 +268,7 @@ public class ChildNotesTests : IDisposable
         Ok200((await Ctl(_kid).Update(note.Id, new UpdateNoteRequest(Content: KidEdit))).Result!, "правка ребёнка");
 
         // Победила последняя запись; версия, которую перезаписал ребёнок, — в корзине.
-        File.ReadAllText(NoteFile(note.Path)).Should().Be(KidEdit);
+        File.ReadAllText(NoteFile(note.Path)).Should().Be(KidEdit, $"итерация {iter}");
         ChildTrash.List(_subjectRoot).Select(StoredOf).Should().Equal([CuratorEdit],
             "версия, которую перезаписал ребёнок, сохранена в корзине");
     }
@@ -321,7 +321,7 @@ public class ChildNotesTests : IDisposable
         }
 
         // Удаление состоялось в обоих порядках; последнее содержимое заметки — в корзине.
-        File.Exists(NoteFile(note.Path)).Should().BeFalse();
+        File.Exists(NoteFile(note.Path)).Should().BeFalse($"итерация {iter}");
         ChildTrash.List(_subjectRoot).Select(StoredOf).Should().Equal([lastOnDisk],
             "последнее содержимое заметки сохранено");
     }

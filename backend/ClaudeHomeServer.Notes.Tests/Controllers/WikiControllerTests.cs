@@ -386,7 +386,7 @@ public class WikiControllerTests : IDisposable
     [Fact]
     public async Task Чистка_СервисныйТокен_403_ВикаПобайтноЦела()
     {
-        BuildPurgeFixture();
+        await BuildPurgeFixture();
         var before = SnapshotWiki();
 
         var res = await Controller(serviceToken: true).Purge(dryRun: false);
@@ -398,7 +398,7 @@ public class WikiControllerTests : IDisposable
     [Fact]
     public async Task Чистка_Предпросмотр_ЧислаПоКлассамИПути_ДискПобайтноЦел_БезАрхива()
     {
-        BuildPurgeFixture();
+        await BuildPurgeFixture();
         var before = SnapshotWiki();
 
         var body = ((OkObjectResult)await Controller().Purge(dryRun: true)).Value
@@ -437,7 +437,7 @@ public class WikiControllerTests : IDisposable
     [Fact]
     public async Task Чистка_БезЯвногоDryRun_Предпросмотр_НичегоНеУдалено()
     {
-        BuildPurgeFixture();
+        await BuildPurgeFixture();
         var body = ((OkObjectResult)await Controller().Purge(dryRun: null)).Value
             .Should().BeAssignableTo<WikiPurgeDto>().Which;
         // Мутация «dryRun ?? false»: разрушающее действие без явного решения удалило бы
@@ -450,7 +450,7 @@ public class WikiControllerTests : IDisposable
     [Fact]
     public async Task Чистка_Запуск_УдаляетСоставПредпросмотра_АрхивОтКорняВики_ЧеловеческоеЦело()
     {
-        BuildPurgeFixture();
+        await BuildPurgeFixture();
         var kept = new Dictionary<string, string>
         {
             [PurgeHumanPage] = File.ReadAllText(Path.Combine(_pages, PurgeHumanPage)),
@@ -485,7 +485,7 @@ public class WikiControllerTests : IDisposable
     [Fact]
     public async Task Чистка_НевалидныйМанифестРаздела_409_СПричиной_СтраницыЦелы()
     {
-        BuildPurgeFixture();
+        await BuildPurgeFixture();
         File.WriteAllText(ManifestFile("common"), "{ не json", new UTF8Encoding(false));
 
         var res = await Controller().Purge(dryRun: false);
@@ -499,7 +499,7 @@ public class WikiControllerTests : IDisposable
     [Fact]
     public async Task Чистка_ДваОдновременныхЗапуска_Оба200_ВторойНичего_СуммаРовнаСоставу()
     {
-        BuildPurgeFixture();
+        await BuildPurgeFixture();
         // Два POST одного владельца через один WikiKeeper: замок разделов (J-P1a) держит всю
         // операцию, второй входит после первого и своих файлов под замком уже не читает —
         // вторично не удаляет. Мутация «без замка»: File.Delete чужих файлов молча проходит,
@@ -528,7 +528,7 @@ public class WikiControllerTests : IDisposable
         // без права записи — temp-файл флага не создаётся (EACCES). Всё, что идёт до флага,
         // остаётся писательным: каталог архива и файл журнала готовятся заранее — журнал
         // дописывается, а не создаётся, и под заблокированным каталогом это удалось бы ему.
-        BuildPurgeFixture();
+        await BuildPurgeFixture();
         var keeperDir = WikiPaths.Keeper(_dir, User);
         var flagFull = Path.Combine(keeperDir, "backlog-until.json");
         File.WriteAllText(Path.Combine(keeperDir, "log.jsonl"), "", new UTF8Encoding(false));

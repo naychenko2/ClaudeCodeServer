@@ -12,7 +12,6 @@ using ClaudeHomeServer.Services.Prompts;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Services.Spend;
-using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;

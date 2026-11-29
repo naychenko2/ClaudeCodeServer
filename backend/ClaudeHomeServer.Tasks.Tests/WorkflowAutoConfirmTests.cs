@@ -41,8 +41,8 @@ public class WorkflowAutoConfirmTests : IDisposable
     {
         public int Calls;
         public string Text = "";
-        public Exception? Failure;
-        public bool GateMode;
+        public Exception? Failure = null;
+        public bool GateMode = false;
         public readonly List<TaskCompletionSource<string>> Gates = [];
         public string LastPrompt = "";
         public string? LastActionKey;

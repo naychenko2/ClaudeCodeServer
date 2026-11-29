@@ -196,7 +196,7 @@ public sealed class FilesControllerPrivateAttachmentsWriteTests : IDisposable
         public string FileName { get; } = fileName;
         public string Name => "file";
         public string ContentType => "application/octet-stream";
-        public string ContentDisposition => $"form-data; name=\"file\"; filename=\"{fileName}\"";
+        public string ContentDisposition => $"form-data; name=\"file\"; filename=\"{FileName}\"";
         public IHeaderDictionary Headers { get; } = new HeaderDictionary();
         public long Length => _bytes.Length;
         public Stream OpenReadStream() => new MemoryStream(_bytes);

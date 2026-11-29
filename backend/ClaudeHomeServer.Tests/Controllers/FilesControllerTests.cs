@@ -1184,6 +1184,7 @@ public class FilesControllerTests : IClassFixture<TestWebApplicationFactory>
     public async Task SaveContent_IfMatch_PreservesUnixModeAndExecBit()
     {
         Skip.If(OperatingSystem.IsWindows(), "unix-права (0600 + бит исполнения) — вне Windows");
+        if (OperatingSystem.IsWindows()) return;
         var (id, dir) = await SetupProjectWithFileAsync("keep_mode.sh", "#!/bin/sh\necho old");
         var abs = Path.Combine(dir, "keep_mode.sh");
         var mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute; // 0700

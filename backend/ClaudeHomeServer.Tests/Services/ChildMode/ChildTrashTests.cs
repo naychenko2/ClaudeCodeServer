@@ -265,6 +265,7 @@ public class ChildTrashTests : IDisposable
     /// <summary>Unix-права на каталоге; false — платформа не Unix (Windows: ACL, не chmod).</summary>
     private static bool TryLock(string dir, UnixFileMode mode)
     {
+        if (OperatingSystem.IsWindows()) return false;
         try { File.SetUnixFileMode(dir, mode); return true; }
         catch (Exception e) when (e is PlatformNotSupportedException or UnauthorizedAccessException or NotSupportedException)
         {

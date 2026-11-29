@@ -505,4 +505,10 @@ public sealed record LlmSessionContext(
     // Политика ребёнка владельца хода (И2, ADR-041): вычисляется на КАЖДЫЙ ход, без кэша.
     // null — не ребёнок или политика не подана (тесты). Не-null — ход идёт только по API-ключу
     // записи пула из профиля, без подписки и без фолбэка (ChildRoute).
-    Func<Services.ChildMode.ChildPolicySnapshot?>? ChildPolicyProvider = null);
+    Func<Services.ChildMode.ChildPolicySnapshot?>? ChildPolicyProvider = null,
+    // Шов восстановления уточнения (W2-INTAKE): сервер сам ставит недоставленный текст в очередь
+    // следующего хода — сессия замыкается в TurnProcessHost, признак «история уже записана»
+    // сервер тоже держит сам (адаптер его не передаёт). Аргументы — (text, steerId).
+    // true — поставлено либо уже было (дедуп по steerId); false — отказ постановки (QueueFull).
+    // null — шов не подан (тесты/старый контракт): адаптер восстановление не предлагает.
+    Func<string, string, Task<bool>>? RestoreSteer = null);

@@ -30,7 +30,7 @@ namespace ClaudeHomeServer.Services.Sessions;
 // это ровно та же склейка (session-группа + project_/user_-группа по адресату чата), что
 // была в BroadcastChatArchivedAsync/SetContextAsync напрямую через broadcaster — отдельная
 // зависимость от вещателя роли не требует.
-public sealed class ChatSettings
+public class ChatSettings
 {
     private readonly SessionStore _store;
     private readonly SessionHistory _history;
@@ -741,7 +741,7 @@ public sealed class ChatSettings
     // Гейт приёма хода: чат остался без персоны или проект вышел из её сферы — ход не стартует
     // (S3-7: проверка опущена к владельцу зоны; приём хода — только точка вызова. Резолв
     // владельца и персоны — тот же путь, что у SetParticipants выше).
-    internal string? ZoneRefusalForTurn(SessionEntry entry) =>
+    internal virtual string? ZoneRefusalForTurn(SessionEntry entry) =>
         entry.Info.PersonaId is { } personaId && _store.ResolveOwnerId(entry.Info) is { } ownerId
         && _personas.Get(personaId, ownerId) is { } persona
             ? OutOfZoneRefusal(persona, entry.Info.ProjectId)
@@ -893,13 +893,15 @@ public sealed class ChatSettings
     // точка вызова — приём хода (фасадная обёртка и приватные форвардеры в SessionManager сняты).
     // Догон перезакрепления детского чата на старте хода — тонкий делегат к ProviderMigration
     // (TurnIntake держит _settings, своих зависимостей на миграцию у него нет).
-    internal Task<bool> CatchUpChildChatAsync(string sessionId, string ownerId)
+    // virtual — точка подмены в тестах гейтов приёма уточнения (W2-INTAKE): зонный и детский
+    // вердикты обязаны проверяться до записи в stdin, а собрать живую сферу/ребёнка в юните дорого.
+    internal virtual Task<bool> CatchUpChildChatAsync(string sessionId, string ownerId)
         => _providerMigration.CatchUpChildChatAsync(sessionId, ownerId);
 
     // Вердикт запуска хода ребёнка (И10, дефект a771ca12): тонкий делегат к роли, которая уже
     // держит догон на старте хода, — как сам догон выше. Прямой зависимости от гейта у этой роли
     // нет (их ровно десять по таблице S3-0 §1), и своей копии сверки здесь заводить нечего.
-    internal string? ChildTurnRefusalFor(string ownerId, Session session)
+    internal virtual string? ChildTurnRefusalFor(string ownerId, Session session)
         => _providerMigration.ChildTurnRefusalFor(ownerId, session);
 
     internal async Task RouteGroupSpeakerAsync(string sessionId, SessionEntry entry, string text)

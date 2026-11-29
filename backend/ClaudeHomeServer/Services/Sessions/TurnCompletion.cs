@@ -765,6 +765,16 @@ public sealed class TurnCompletion : ITurnMessageSink
             if (msg is ResultMessage or ErrorMessage or ExitedMessage && runId != 0 && entry.CompactRun == runId)
                 entry.CompactRun = 0;
 
+            // Уборка состояний приёма уточнения на финале хода (W5-BLOCKERS п.4): поздний вердикт
+            // адаптера (его RestoreSteer-вызов) всегда предшествует терминалу — restore ставится
+            // до выпуска result, — поэтому к этой точке флаги завершённых состояний уже
+            // прочитаны и дальше никем не читаются. Незавершённые метод не трогает; ожедающий
+            // restore держит ссылку на свой экземляр и не зависнется. Снимается на терминале
+            // любого прогона: поздний терминал доживающего не задевает незавершённых, а
+            // завершённые к тому моменту уже убраны своим путём (CompleteSteerIntakeAsync).
+            if (msg is ResultMessage or ErrorMessage or ExitedMessage)
+                entry.ClearFinishedSteerIntakes();
+
             var drainOnExited = msg is ExitedMessage && runId != 0 && entry.DrainOnExitedRun == runId;
             if (msg is ResultMessage or ErrorMessage or ExitedMessage && entry.DrainOnExitedRun == runId)
                 entry.DrainOnExitedRun = 0;

@@ -137,7 +137,8 @@ public sealed class TurnProcessHost
                 BuildEnqueueBypass(session.Id), _turnEvents,
                 _route.ConfigRootFor(ownerId, session.Provider),
                 // ADR-016: правило «транскрипт на диске сервера» — одна запись, в CliRoute
-                _route.TranscriptOnServer(session));
+                _route.TranscriptOnServer(session),
+                BuildRestoreSteer(session.Id));
             var adapter = _adapters.Create(session, context);
             entry.Process = adapter;
             entry.RunId = runId;
@@ -211,7 +212,8 @@ public sealed class TurnProcessHost
             context = _factory.BuildForReconnect(entry, null, rootPath, accumulator, runId,
                 permissionRules: null, BuildEnqueueBypass(sessionId), _turnEvents,
                 _route.ConfigRootFor(entry.Info.OwnerId, entry.Info.Provider),
-                _route.TranscriptOnServer(entry.Info));
+                _route.TranscriptOnServer(entry.Info),
+                BuildRestoreSteer(sessionId));
         }
         else
         {
@@ -228,7 +230,8 @@ public sealed class TurnProcessHost
                     ?? (IReadOnlyList<PermissionRule>)Array.Empty<PermissionRule>(),
                 BuildEnqueueBypass(sessionId), _turnEvents,
                 _route.ConfigRootFor(project.OwnerId, entry.Info.Provider),
-                _route.TranscriptOnServer(entry.Info));
+                _route.TranscriptOnServer(entry.Info),
+                BuildRestoreSteer(sessionId));
         }
         var adapter = _adapters.Create(entry.Info, context);
         entry.Process = adapter;
@@ -279,6 +282,219 @@ public sealed class TurnProcessHost
             agentDepth, silent: false, suppressTasksExecute,
             kind: PendingKind.Agent, attachedPaths: attachedPaths);
     }
+
+    // === Восстановление уточнения идущего хода (W2-INTAKE) ===
+
+    // Шов в серверный приём: адаптер отдаёт недоставленный текст, а признак «история уже
+    // записана» держит сервер (не вызывающий адаптер). Сессию замыкаем здесь — адаптер её
+    // не передаёт и о состоянии приёма не знает.
+    private Func<string, string, Task<bool>> BuildRestoreSteer(string sessionId)
+        => (text, steerId) => RestoreSteerCoreAsync(sessionId, text, steerId);
+
+    // Общая операция постановки восстановленного уточнения: «поставить или поднять до replay».
+    // Проверка «ключ занят» и подъём стоящей записи — под одним захватом PendingLock ДО
+    // постановки (ревью W5-BLOCKERS, Major 1–2):
+    //  • занятый ключ означает «текст уже в очереди или уже ушёл drain» — это не отказ и не
+    //    потеря, даже когда очередь полна: прежний порядок (проверка жила в результате
+    //    EnqueuePendingAsync, т.е. ПОСЛЕ потолка очереди) на полной очереди возвращал
+    //    QueueFull вызову, чей текст уже стоял, — и адаптер писал потерянное;
+    //  • один захват закрывает окно между «увидели запись» и «подняли её»: drain не может
+    //    изъять запись между проверкой и подъёмом (журнал Restored при ушедшем тексте).
+    // Ключ ещё не занят — CAS по ClaimedSteerIds и сама постановка остаются в
+    // EnqueuePendingAsync: первый пришедший ставит запись, поздний второй записи той же
+    // пары не заводит. Если поздний требует модель (modelReplay=true), а стоящая запись
+    // поставлена без требования модели (поздний вердик после собственной постановки
+    // CompleteSteerIntakeAsync) — она поднимается до полной replay-доставки (W5-BLOCKERS
+    // п.1). false — только QueueFull первой постановки: состояние приёма держится,
+    // повторный restore обязан прочитать настоящие флаги.
+    // Подъём нужен и поздней ветке Duplicate (ревью 2500323f, Major): CAS живёт в
+    // EnqueuePendingAsync, вне первого замка этой операции, — окно «Contains прошли оба,
+    // Add не сделал никто» остаётся: тот, кто проиграл в нём, обязан поднять только что
+    // поставленную запись, а не уходить с true и SteerModelReplay=false (текст модели
+    // не ушёл бы; прежний код до 72a2a0b0c поднимал именно здесь).
+    private async Task<bool> EnqueueOrUpgradeSteerAsync(string sessionId, SessionEntry entry, string text,
+        string steerId, bool historyRecorded, bool livePublished, string? senderConnectionId,
+        bool modelReplay, long intakeTimestampMs)
+    {
+        lock (entry.PendingLock)
+        {
+            if (entry.ClaimedSteerIds.Contains(steerId))
+            {
+                // Ключ занят: текст уже поставлен или уже ушёл drain. Если этот вызов требует
+                // модель, а стоящая запись поставлена без её требования — поднимаем стоящую
+                // до полной replay-доставки; записи уже нет — она либо уже ушла drain со
+                // своими флагами (судить о доставке по этому вызову нельзя), либо её не
+                // ставили вовсе (отказ приёма занимает ключ без записи).
+                UpgradeStandingSteerLocked(entry, steerId, modelReplay, intakeTimestampMs);
+                return true;
+            }
+        }
+        var result = await _queue.EnqueuePendingAsync(sessionId, entry, text,
+            senderPersonaId: null, senderOrigin: null, agentDepth: 0,
+            kind: PendingKind.SteerRestore, steerId: steerId,
+            historyRecorded: historyRecorded, livePublished: livePublished,
+            senderConnectionId: senderConnectionId, steerModelReplay: modelReplay,
+            intakeTimestampMs: intakeTimestampMs);
+        if (result is SendAndWaitResult.QueueFull) return false;
+        if (result is SendAndWaitResult.Queued { Duplicate: true })
+        {
+            // Ключ занял другой вызов: его запись стоит (или уже ушла). Тот же PendingLock,
+            // что и у проверки выше — без него между «увидели запись» и «подняли» всталось бы
+            // новое окно (drain изъяс бы её между чтением и записью).
+            lock (entry.PendingLock)
+                UpgradeStandingSteerLocked(entry, steerId, modelReplay, intakeTimestampMs);
+        }
+        return true;
+    }
+
+    // Подъём стоящей стир-записи до полной replay-доставки. ТОЛЬКО под entry.PendingLock
+    // (оба вызова — из-под замка этой операции): метку приёма не переписывает (W6-REPAIR,
+    // дефект 51114522) — у стоящей записи она уже есть, подставляется только записям
+    // прежнего формата (0). modelReplay=false — нечего поднимать.
+    private static void UpgradeStandingSteerLocked(SessionEntry entry, string steerId,
+        bool modelReplay, long intakeTimestampMs)
+    {
+        if (!modelReplay) return;
+        for (var i = 0; i < entry.Pending.Count; i++)
+        {
+            var q = entry.Pending[i];
+            if (q.Kind == PendingKind.SteerRestore && q.SteerId == steerId && !q.SteerModelReplay)
+            {
+                entry.Pending[i] = q with
+                {
+                    SteerModelReplay = true,
+                    IntakeTimestampMs = q.IntakeTimestampMs != 0 ? q.IntakeTimestampMs : intakeTimestampMs,
+                };
+                break;
+            }
+        }
+    }
+
+    // Постановка восстановленного уточнения в очередь следующего хода. До завершения приёма
+    // (IntakeCompleted) restore ничего не публикует: он лишь отмечает потребность, а постановку
+    // сделает CompleteSteerIntakeAsync — иначе drain увидел бы SteerRestore раньше, чем приём
+    // дописал историю и live. Ожидание завершения — ВНЕ PendingLock.
+    internal async Task<bool> RestoreSteerCoreAsync(string sessionId, string text, string steerId)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var entry)) return false;
+
+        SteerIntakeState? state;
+        Task? wait = null;
+        lock (entry.PendingLock)
+        {
+            state = entry.SteerIntakes.GetValueOrDefault(steerId);
+            if (state is { Finished: false })
+            {
+                state.RestoreRequested = true;
+                wait = state.Completed.Task;
+            }
+        }
+        if (wait is not null) await wait.ConfigureAwait(false);
+        // Приём не принял текст — он уже уходит прежней очередью, вторую доставку не заводим.
+        if (state is { Failed: true }) return false;
+
+        // Флаги разделены (W3-REGRESS): replay пропускает историю по HistoryRecorded, а
+        // live/наблюдателя — по LivePublished; исходное соединение отправителя переносится,
+        // чтобы повторный live не дублировал его оптимистичный баллон.
+        // Здесь текст требует модели всегда: до этого места доходит только вызов адаптера
+        // (его журнал сказал «не доказано») — modelReplay=true. Стоит уже поставленная запись
+        // (сервер опередил в гонке) — общая операция поднимет её до полной replay-доставки.
+        var ok = await EnqueueOrUpgradeSteerAsync(sessionId, entry, text, steerId,
+            historyRecorded: state?.Recorded ?? false, livePublished: state?.LivePublished ?? false,
+            senderConnectionId: state?.SenderConnectionId, modelReplay: true,
+            intakeTimestampMs: state?.UserTs ?? 0);
+        // Состояние приёма прочитано — из реестра оно убирается (ClaimedSteerIds остаётся:
+        // дедуп поздних вердиктов держит он, а не состояние). На QueueFull постановка не
+        // удалась — состояние держится: повторный restore обязан прочитать настоящие флаги.
+        if (state is not null && ok)
+            lock (entry.PendingLock) entry.SteerIntakes.Remove(steerId);
+        return ok;
+    }
+
+    // «IntakeCompleted»: приём уточнения закончился — история записана (recorded) и live
+    // реально доставлен (livePublished — только после успешного await рассылки), либо что-то
+    // из этого сорвалось (restore допишет недостающее по флагам), либо приём не принят
+    // (accepted=false). Будим ждущий restore и, если он пришёл раньше, ставим его в очередь
+    // уже видимой — drain увидит её штатным путём.
+    // W3-REGRESS (дефект b585f956): триггер восстановления — не только «доставка не доказана»
+    // (вызов адаптера), но и «история/live не дописаны»: приём закончился с дырой, и сервер
+    // ставит restore сам, НЕ зная, доказана ли доставка. Чем будет эта доставка, решает тот,
+    // кто знает о доставке: SteerModelReplay=true только когда адаптер уже звал restore (его
+    // журнал — владелец доказательства); наш собственный случай — дописывающая доставка без
+    // нового прогона модели, а поздний вызов адаптера поднимет стоящую запись до полной.
+    internal async Task CompleteSteerIntakeAsync(string sessionId, SessionEntry entry, string steerId,
+        bool recorded, bool livePublished, bool accepted)
+    {
+        SteerIntakeState? state;
+        string? restoreText = null;
+        var modelReplay = false;
+        lock (entry.PendingLock)
+        {
+            if (!entry.SteerIntakes.TryGetValue(steerId, out state)) return;
+            state.Recorded = recorded;
+            state.LivePublished = livePublished;
+            state.Failed = !accepted;
+            state.Finished = true;
+            if (accepted && (state.RestoreRequested || !recorded || !livePublished))
+            {
+                restoreText = state.Text;
+                modelReplay = state.RestoreRequested;
+            }
+            // Отказ приёма: поздний restore не должен создать вторую доставку — текст уже
+            // уходит прежней очередью, а ключ занят навсегда (реестр живёт с SessionEntry).
+            // Состояние приёма после отказа больше не нужно — оно убирается здесь же.
+            if (!accepted)
+            {
+                entry.ClaimedSteerIds.Add(steerId);
+                entry.SteerIntakes.Remove(steerId);
+            }
+        }
+        try
+        {
+            if (restoreText is not null)
+            {
+                var ok = await EnqueueOrUpgradeSteerAsync(sessionId, entry, restoreText, steerId,
+                    historyRecorded: recorded, livePublished: livePublished,
+                    senderConnectionId: state.SenderConnectionId, modelReplay: modelReplay,
+                    // Метка приёма (W6-REPAIR, дефект 51114522): Accepted-ветка приёма оставила
+                    // её в состоянии — та же, что уже ушла в историю, доедет и до дописки.
+                    intakeTimestampMs: state.UserTs);
+                // Restore прочитан этой постановкой — состояние убирается; на QueueFull оно
+                // держится: ожидающий restore проснётся и повторит постановку с настоящими
+                // флагами (дедуп по ClaimedSteerIds не даст второго сообщения).
+                if (ok)
+                    lock (entry.PendingLock) entry.SteerIntakes.Remove(steerId);
+            }
+            // Полный успешный приём (restore не ставился) здесь НЕ чистит состояние: пока ход
+            // жив, оно — единственный носитель настоящих Recorded/LivePublished для позднего
+            // вызова адаптера («не доказано» при целой истории/live). Уборка — на терминале
+            // хода (SessionEntry.ClearFinishedSteerIntakes), всегда после этого вызова.
+        }
+        catch (Exception ex)
+        {
+            // Рассылка очереди упала — ожидающий restore не должен зависнуть: он проснётся
+            // и повторит постановку сам (дедуп по steerId не даст второго сообщения).
+            _log.LogWarning(ex, "Постановка восстановленного уточнения {Session} (steer {Steer}) не удалась",
+                sessionId, steerId);
+        }
+        finally
+        {
+            state.Completed.TrySetResult(true);
+        }
+    }
+
+    // Awaitable-снимок истории (W2-INTAKE): приёму уточнения нужен факт «уже на диске» —
+    // только после него restore вправе считать историю записанной.
+    internal Task SaveAccumulatorSnapshotAsync(SessionEntry entry)
+        => _sessionHistory.SaveAccumulatorSnapshotAsync(entry);
+
+    // Системная карточка в ленту и историю (W5-BLOCKERS п.6): та же делегация роли истории,
+    // что у аккумулятора, — приём не получает одиннадцатую зависимость. Сбой сохранения
+    // гасит сама роль истории: предупреждение доставляется и при сломанном хранилище
+    // (Durable-гарантии самому предупреждению нет — оно и есть сигнал того, что хранилище
+    // не сработало).
+    internal Task AppendStoredAsync(string sessionId, StoredMessage stored, ServerMessage broadcast)
+        => _sessionHistory.AppendStoredAsync(sessionId, stored, broadcast);
 
     // === Ожидание устройства локального проекта (ADR-016, вариант А плана §5) ===
 
@@ -561,9 +777,10 @@ public sealed class TurnProcessHost
             hadAny = entry.Pending.Count > 0;
             // Последнее пользовательское изымаем — оно вернётся в композер для правки/повтора.
             // Агентские и более ранние пользовательские остаются ждать возобновления.
+            // SteerRestore (W2-INTAKE) — та же реплика человека: тоже возвращается в композер.
             for (var i = entry.Pending.Count - 1; i >= 0; i--)
             {
-                if (entry.Pending[i].Kind == PendingKind.User)
+                if (entry.Pending[i].Kind is PendingKind.User or PendingKind.SteerRestore)
                 {
                     lastUser = entry.Pending[i];
                     entry.Pending.RemoveAt(i);

@@ -126,9 +126,10 @@ internal sealed class TurnLaunchContextFactory
         string rootPath, string mainRootPath, string? rawSystemPrompt,
         Func<IReadOnlyList<PermissionRule>>? permissionRules, TurnAccumulator accumulator, long runId,
         Func<string, string, IReadOnlyList<string>?, int, bool, Task> enqueueBypass,
-        ITurnEventBus? events, string cliConfigRoot, bool transcriptOnServer)
+        ITurnEventBus? events, string cliConfigRoot, bool transcriptOnServer,
+        Func<string, string, Task<bool>>? restoreSteer = null)
         => Compose(session, ownerId, project, rootPath, mainRootPath, rawSystemPrompt, permissionRules,
-            accumulator, runId, enqueueBypass, events, cliConfigRoot, transcriptOnServer);
+            accumulator, runId, enqueueBypass, events, cliConfigRoot, transcriptOnServer, restoreSteer);
 
     // Переподключение: project — найден и проверен вызывающим (отказ «Проект не найден»
     // остаётся у хоста); rootPath — EffectiveRoot/ResolveChatRoot, посчитанные хостом
@@ -139,10 +140,11 @@ internal sealed class TurnLaunchContextFactory
         // (правил разрешения проекта нет)
         Func<IReadOnlyList<PermissionRule>>? permissionRules,
         Func<string, string, IReadOnlyList<string>?, int, bool, Task> enqueueBypass,
-        ITurnEventBus? events, string cliConfigRoot, bool transcriptOnServer)
+        ITurnEventBus? events, string cliConfigRoot, bool transcriptOnServer,
+        Func<string, string, Task<bool>>? restoreSteer = null)
         => Compose(entry.Info, project?.OwnerId ?? entry.Info.OwnerId, project, rootPath,
             project?.RootPath, project?.SystemPrompt, permissionRules,
-            accumulator, runId, enqueueBypass, events, cliConfigRoot, transcriptOnServer);
+            accumulator, runId, enqueueBypass, events, cliConfigRoot, transcriptOnServer, restoreSteer);
 
     // Вердикт запуска хода ребёнка вне сборки контекста (И10, дефект a771ca12): ровно тот состав,
     // что проверяет Compose ниже, — для вызывающих, которым он нужен ДО прикосновения к процессу.
@@ -155,7 +157,8 @@ internal sealed class TurnLaunchContextFactory
         string rootPath, string? mainRootPath, string? rawSystemPrompt,
         Func<IReadOnlyList<PermissionRule>>? permissionRules, TurnAccumulator accumulator, long runId,
         Func<string, string, IReadOnlyList<string>?, int, bool, Task> enqueueBypass,
-        ITurnEventBus? events, string cliConfigRoot, bool transcriptOnServer)
+        ITurnEventBus? events, string cliConfigRoot, bool transcriptOnServer,
+        Func<string, string, Task<bool>>? restoreSteer)
     {
         // И1-бис (ADR-041): последний рубеж детского режима. Поля чата ребёнка сверяются с профилем
         // ДО сборки любого контекста; расхождение — ход не стартует, тихой подстановки нет.
@@ -301,6 +304,9 @@ internal sealed class TurnLaunchContextFactory
             // Политика берётся из гейта билдера (он обязателен), а не отдельной опциональной зависимостью
             ChildPolicyProvider: !string.IsNullOrEmpty(ownerId)
                 ? () => childGate.PolicyFor(ownerId)
-                : null);
+                : null,
+            // Шов восстановления уточнения (W2-INTAKE): сессию замыкает хост процесса —
+            // здесь только проброс готового колбэка.
+            RestoreSteer: restoreSteer);
     }
 }

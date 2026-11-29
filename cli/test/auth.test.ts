@@ -105,7 +105,7 @@ test('auth: успешный вход сохраняет только токен
   const stored = JSON.parse(raw) as Record<string, unknown>;
   assert.deepEqual(Object.keys(stored).sort(), ['expiresAt', 'serverUrl', 'token', 'username']);
   assert.equal(stored.token, 'jwt-1');
-  assert.equal(fs.statSync(store.credentialsFile).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(store.credentialsFile).mode & 0o777, 0o600);
 
   const cfgPath = path.join(path.join(dir, 'aih'), 'config.json');
   assert.deepEqual(JSON.parse(fs.readFileSync(cfgPath, 'utf8')), { serverUrl: 'http://srv.test', username: 'andrey' });
@@ -287,7 +287,11 @@ test('auth: logout удаляет только соответствующий cr
 // и синхронное ожидание ребёнка заблокировало бы его event loop: ребёнок ждал бы ответа ввек.
 function runCli(args: string[], input: string, env: Record<string, string>): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, args, { env: { ...process.env, ...env } });
+    const child = spawn(process.execPath, args, { env: {
+      ...process.env,
+      ...(env.XDG_CONFIG_HOME ? { LOCALAPPDATA: env.XDG_CONFIG_HOME } : {}),
+      ...env,
+    } });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8');
@@ -334,7 +338,7 @@ test('auth: сквозной прогон реального процесса �
     assert.ok(!(login.stdout + login.stderr).includes('jwt-e2e'), 'JWT попал в вывод');
     const stored = JSON.parse(fs.readFileSync(storeIn(dir).credentialsFile, 'utf8')) as StoredCredentials;
     assert.equal(stored.token, 'jwt-e2e');
-    assert.equal(fs.statSync(storeIn(dir).credentialsFile).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(storeIn(dir).credentialsFile).mode & 0o777, 0o600);
 
     // Повторный запуск: только me(), без login. Живой REPL требует TTY (S3b),
     // поэтому запуск с pipe заранее отклоняется — профиль при этом уже проверен.

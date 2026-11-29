@@ -22,10 +22,10 @@ function storeIn(dir: string): ConfigStore {
   return new ConfigStore(profilePaths({ XDG_CONFIG_HOME: dir }, 'linux', dir));
 }
 
-// Настоящий конструктор ConfigStore: пути из environment процесса, как в реальном запуске;
-// тест подсовывает в environment только XDG_CONFIG_HOME временного каталога.
+// Настоящий конструктор ConfigStore: пути из environment процесса, как в реальном запуске.
+// Обе переменные ведут во временный каталог: XDG на POSIX, LOCALAPPDATA на Windows.
 function realStoreIn(dir: string): ConfigStore {
-  return new ConfigStore(profilePaths({ ...process.env, XDG_CONFIG_HOME: dir }));
+  return new ConfigStore(profilePaths({ ...process.env, XDG_CONFIG_HOME: dir, LOCALAPPDATA: dir }));
 }
 
 function credsOf(token: string, expiresAt = '2030-01-01T00:00:00.000Z'): StoredCredentials {
@@ -41,7 +41,11 @@ function modeOf(target: string): number {
 // что в auth.test.ts:286-301: ребёнок живёт, пока родитель ждёт его событий.
 function runWorker(worker: string, env: Record<string, string>): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [worker], { env: { ...process.env, ...env } });
+    const child = spawn(process.execPath, [worker], { env: {
+      ...process.env,
+      ...(env.XDG_CONFIG_HOME ? { LOCALAPPDATA: env.XDG_CONFIG_HOME } : {}),
+      ...env,
+    } });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8');
@@ -74,7 +78,9 @@ async function waitLockHeld(lockDir: string, timeoutMs: number): Promise<boolean
   return false;
 }
 
-test('Config: каталог 0700 и credentials 0600 после создания и после перезаписи', () => {
+test('Config: каталог 0700 и credentials 0600 после создания и после перезаписи', {
+  skip: process.platform === 'win32' ? 'На Windows права задаёт ACL профиля, а не POSIX mode bits' : false,
+}, () => {
   const dir = tempDir('aih-cfg-mode-');
   const store = storeIn(dir);
   const profileDir = path.join(dir, 'aih');

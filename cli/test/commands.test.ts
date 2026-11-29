@@ -2394,7 +2394,7 @@ test('GREETING c1: реальный процесс под pipe — шапки н
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  const store = new ConfigStore(profilePaths({ XDG_CONFIG_HOME: dir }));
+  const store = new ConfigStore(profilePaths({ XDG_CONFIG_HOME: dir, LOCALAPPDATA: dir }));
   store.saveConfig({ serverUrl: url, username: 'andrey' });
   store.saveCredentials({ token: 'jwt-greet', expiresAt: '2030-01-01T00:00:00.000Z', serverUrl: url, username: 'andrey' });
 
@@ -2402,7 +2402,7 @@ test('GREETING c1: реальный процесс под pipe — шапки н
     // Пайп без is-TTY и columns: шапка не строится вовсе, вывод остаётся машинно читаемым.
     // COLORTERM стоит выставить: без него «без ANSI» доказывал бы и отсутствие цвета в среде.
     const child = spawn(process.execPath, [INDEX_TS], {
-      env: { ...process.env, XDG_CONFIG_HOME: dir, COLORTERM: 'truecolor' },
+      env: { ...process.env, XDG_CONFIG_HOME: dir, LOCALAPPDATA: dir, COLORTERM: 'truecolor' },
     });
     let stdout = '';
     let stderr = '';

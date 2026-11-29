@@ -30,6 +30,9 @@ public class AudioEditorController(
     IVideoSceneSound? videoScenes = null)
     : AudioEditorEndpoints(engines, jobs, threads, prefs, workspace, dsp, concat, context, videoScenes)
 {
+    // Копия в поле: параметр, переданный и в базу, и использованный в методах, иначе даёт CS9107.
+    private readonly AudioEditJobService _jobs = jobs;
+
     [HttpGet("catalog")]
     public IActionResult Catalog(string projectId) =>
         Gate(projectId, out var scope, out var denied) ? CatalogIn(scope) : denied;
@@ -136,7 +139,7 @@ public class AudioEditorController(
     // Задача по id (находка 4.3): привязка к чату проекта — зритель обязан его видеть
     private bool JobVisible(AudioEditScope scope, string jobId)
     {
-        var chat = jobs.Get(Owner(scope), scope.Key, jobId)?.ChatSessionId;
+        var chat = _jobs.Get(Owner(scope), scope.Key, jobId)?.ChatSessionId;
         return gate.TryArtifactChat(UserId, scope.Key, chat);
     }
 

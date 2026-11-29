@@ -1003,7 +1003,7 @@ public sealed class WikiIngestService
                 diag.Append($" начало ответа: «{SafeCut(head, UnparsedAnswerHeadChars, 0)}»");
                 var tail = SafeCut(text, text.Length, text.Length - UnparsedAnswerTailChars);
                 foreach (var ch in new[] { ' ', '\n', '\r', '\t' })
-                    tail = tail.Replace(ch, ch switch { ' ' => '·', '\n' => '⏎', '\r' => '\0', '\t' => '→' });
+                    tail = tail.Replace(ch, ch switch { ' ' => '·', '\n' => '⏎', '\r' => '\0', '\t' => '→', _ => ch });
                 diag.Append($" хвост ответа: «{tail.Replace("\0", "")}»");
             }
             else

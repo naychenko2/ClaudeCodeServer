@@ -624,12 +624,14 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
 
     // Тот же инвариант без реконструкции порядка: приём держится в TrySteerAsync, очередь набита
     // до потолка (девятерыми), поздний вызов адаптера ждёт IntakeCompleted. Отпущенный приём
-    // заканчивается с дырой: его собственная постановка проходит последней свободной (CAS,
-    // modelReplay=false); ожидающий вызов просыпается сразу за ней — и в починенном коде
-    // проверяет занятый ключ до постановки: потолок до него не доходит, true и подъём. Прежний
-    // порядок на этом месте давал QueueFull → false → журнал писал lost о тексте, который уже
-    // стоял в очереди и доедет. Мутация «вернуть проверку в результат постановки» краснит ровно
-    // этот тест: false вместо true.
+    // заканчивается с дырой: его собственная постановка проходит последней свободной (CAS);
+    // ожидающий вызов к этому моменту уже отметил RestoreRequested — поэтому модель в запись
+    // несёт сама постановка приёма (modelReplay = RestoreRequested = true). Ожидающий просыпается
+    // сразу за ней — и в починенном коде проверяет занятый ключ до постановки: потолок до него
+    // не доходит, true без второй записи. Прежний порядок на этом месте давал QueueFull → false
+    // → журнал писал lost о тексте, который уже стоял в очереди и доедет. Мутация «вернуть
+    // проверку в результат постановки» краснит ровно этот тест: false вместо true.
+    // Подъём стоящей записи здесь не проверяется (она поставлена сразу с true) — он в 15b и 15f.
     [Fact]
     public async Task RaceAtFullQueue_LateCallUpgradesStandingRecordNotLost()
     {
@@ -667,7 +669,7 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         (await restoreTask).Should().BeTrue(
             "ключ занят и текст стоит в очереди — полная очередь не отказ и не потеря");
         var pending = _sut.GetPending(session.Id).Should().ContainSingle(p => p.Kind == PendingKind.SteerRestore).Subject;
-        pending.SteerModelReplay.Should().BeTrue("стоящая запись поднята до полной replay");
+        pending.SteerModelReplay.Should().BeTrue("постановка приёма прочитала RestoreRequested: запись несёт модель");
         entry.SteerIntakes.Should().BeEmpty();
         AssertModelNotCalledStatic(adapter);
     }
@@ -706,6 +708,83 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         lock (entry.PendingLock) entry.Pending.RemoveAt(0);
         await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, placed);
 
+        await WaitForConditionAsync(() => UserMessagesInHistoryStatic(entry) == 1, TimeSpan.FromSeconds(5));
+        UserMessagesInHistory(entry).Should().Be(1, "история ровно одна");
+        AssertModelSent(adapter, 1); // одна полная replay-доставка
+        _sut.GetPending(session.Id).Should().BeEmpty("второй записи той же пары нет");
+    }
+
+    // ─── 15f. Оба прошли проверку ключа до любой постановки: поздний с моделью поднимает ─────
+
+    // Ревью 2500323f (Major): проверка «ключ занят» живёт в хосте (TurnProcessHost),
+    // CAS-занятие ключа — в EnqueuePendingAsync, в отдельном захвате того же PendingLock.
+    // Между ними окно: оба вызова той же пары проходят Contains (ключ не занят), затем
+    // CAS решает порядок. Если раньше занял вызов без требования модели (собственная
+    // постановка приёма), поздний «не доказано» получает Duplicate и в прежнем коде
+    // оставлял запись SteerModelReplay=false: журнал считал id Restored, а текст модели
+    // не уходил. Барьер держит вызов с modelReplay=true ровно в этом окне — переплетение
+    // детерминированно, без надежды на планировщик. Мутация «не поднимать на Duplicate»:
+    // краснеет SteerModelReplay (запись остаётся false).
+    [Fact]
+    public async Task RaceBothPassedKeyCheckBeforeAnyAdd_LateModelCallUpgradesPlacedRecord()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("w5-race-both-checked");
+        var barrier = new BarrierHistory(SteerConfig()) { ThrowOnSave = true };
+        SwapHistory(barrier);
+        // Роль очереди берётся полем фасада: OwnerOf вернёт SessionManager — в нём есть
+        // своя фасадная обёртка того же имени.
+        var queue = (PendingQueueService)typeof(SessionManager)
+            .GetField("_pending", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(_sut)!;
+
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        queue.TestBarrierBeforeClaimAsync = (kind, _, modelReplay) =>
+        {
+            if (kind != PendingKind.SteerRestore || !modelReplay) return Task.CompletedTask;
+            enter.TrySetResult(true);
+            return gate.Task;
+        };
+
+        // Те же флаги, что у реальных вызовов этой гонки: собственная постановка приёма
+        // (CompleteSteerIntakeAsync при RestoreRequested=false → modelReplay=false) и поздний
+        // вердик адаптера (RestoreSteerCoreAsync → modelReplay=true).
+        var method = typeof(TurnProcessHost)
+            .GetMethod("EnqueueOrUpgradeSteerAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        async Task<bool> CallAsync(bool modelReplay)
+        {
+            var task = (Task<bool>)method.Invoke(ProcessHost,
+                [session.Id, entry, SteerText, "w5-both-checked", false, false, "conn-1", modelReplay, 0L])!;
+            await task;
+            return task.Result;
+        }
+        var serverCall = Task.Run(() => CallAsync(false));
+        var lateCall = Task.Run(() => CallAsync(true));
+
+        // Порядок фиксируется барьером: поздний прошёл Contains и стоит до CAS — первый
+        // проходит всю постановку (занял ключ, поставил запись) до подъёма.
+        await WaitForConditionAsync(() => enter.Task.IsCompleted, TimeSpan.FromSeconds(5));
+        (await serverCall).Should().BeTrue("первая постановка удалась");
+        var placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        placed.Kind.Should().Be(PendingKind.SteerRestore);
+        placed.SteerModelReplay.Should().BeFalse("поздний вызов ещё не поднимал");
+        gate.TrySetResult(true);
+        var both = Task.WhenAll(serverCall, lateCall);
+        if (await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(10))) != both)
+            throw new TimeoutException("гонка не завершилась");
+        await both;
+        queue.TestBarrierBeforeClaimAsync = null;
+
+        (await lateCall).Should().BeTrue(
+            "ключ занят и текст стоит в очереди — Duplicate не отказ и не потеря");
+        placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        placed.SteerModelReplay.Should().BeTrue(
+            "поздний «не доказано» поднял поставленную запись до полной replay");
+
+        // Конечное состояние полного цикла: поднятая запись доезжает одной replay-доставкой
+        // (тот же порядок, что в 15e) — одна запись, один вызов модели.
+        session.Status = SessionStatus.Active;
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0);
+        await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, placed);
         await WaitForConditionAsync(() => UserMessagesInHistoryStatic(entry) == 1, TimeSpan.FromSeconds(5));
         UserMessagesInHistory(entry).Should().Be(1, "история ровно одна");
         AssertModelSent(adapter, 1); // одна полная replay-доставка

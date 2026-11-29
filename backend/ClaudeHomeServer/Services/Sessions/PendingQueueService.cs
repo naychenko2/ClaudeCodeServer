@@ -48,6 +48,14 @@ public sealed class PendingQueueService
     // Переполнение — честный отказ вызывающему, а не молчаливая потеря.
     internal const int MaxPendingPerSession = 10;
 
+    // Тестовый барьер гонки постановки (ревью 2500323f): awaited ДО замка CAS по ClaimedSteerIds
+    // — единственный await пути EnqueuePendingAsync до этого замка, то есть точка, где тест
+    // может детерминированно держать вызов в окне «проверка ключа пройдена, CAS ещё не сделан».
+    // Аргументы — kind/steerId/steerModelReplay: чтобы тест выбрал, какой из двух вызовов той
+    // же пары держать. internal только для белого теста MidTurnSteeringPathTests (15f);
+    // в проде не ставится.
+    internal Func<PendingKind, string?, bool, Task>? TestBarrierBeforeClaimAsync;
+
     // --- Персистентность очереди отложенных сообщений (pending.json) ---
 
     // Срок годности восстановленного сообщения: старше — не оживляем, чтобы не будить чаты
@@ -132,6 +140,12 @@ public sealed class PendingQueueService
         long intakeTimestampMs = 0)
     {
         _store.ClaimFirstMessage(entry);
+        // Тестовый барьер (ревью 2500323f, тест 15f): точка остановки ровно в окне
+        // «проверка ключа пройдена, CAS ещё не сделан» — для теста гонки «оба прошли
+        // Contains до любой постановки». Аргументы — чтобы тест выбрал, какой из двух
+        // вызовов той же пары держать. В проде null: при null await нет.
+        if (TestBarrierBeforeClaimAsync is { } testBarrier)
+            await testBarrier(kind, steerId, steerModelReplay).ConfigureAwait(false);
         bool dispatchNow;
         int position;
         lock (entry.PendingLock)

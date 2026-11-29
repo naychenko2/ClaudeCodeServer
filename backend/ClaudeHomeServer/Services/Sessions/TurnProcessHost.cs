@@ -307,6 +307,11 @@ public sealed class TurnProcessHost
     // CompleteSteerIntakeAsync) — она поднимается до полной replay-доставки (W5-BLOCKERS
     // п.1). false — только QueueFull первой постановки: состояние приёма держится,
     // повторный restore обязан прочитать настоящие флаги.
+    // Подъём нужен и поздней ветке Duplicate (ревью 2500323f, Major): CAS живёт в
+    // EnqueuePendingAsync, вне первого замка этой операции, — окно «Contains прошли оба,
+    // Add не сделал никто» остаётся: тот, кто проиграл в нём, обязан поднять только что
+    // поставленную запись, а не уходить с true и SteerModelReplay=false (текст модели
+    // не ушёл бы; прежний код до 72a2a0b0c поднимал именно здесь).
     private async Task<bool> EnqueueOrUpgradeSteerAsync(string sessionId, SessionEntry entry, string text,
         string steerId, bool historyRecorded, bool livePublished, string? senderConnectionId,
         bool modelReplay, long intakeTimestampMs)
@@ -317,23 +322,10 @@ public sealed class TurnProcessHost
             {
                 // Ключ занят: текст уже поставлен или уже ушёл drain. Если этот вызов требует
                 // модель, а стоящая запись поставлена без её требования — поднимаем стоящую
-                // до полной replay-доставки; записи уже нет (ушла) — доставка состоялась.
-                // Подъём метку приёма не переписывает (W6-REPAIR, дефект 51114522): у стоящей
-                // записи она уже есть; подставляется только у записей прежнего формата (0).
-                if (modelReplay)
-                    for (var i = 0; i < entry.Pending.Count; i++)
-                    {
-                        var q = entry.Pending[i];
-                        if (q.Kind == PendingKind.SteerRestore && q.SteerId == steerId && !q.SteerModelReplay)
-                        {
-                            entry.Pending[i] = q with
-                            {
-                                SteerModelReplay = true,
-                                IntakeTimestampMs = q.IntakeTimestampMs != 0 ? q.IntakeTimestampMs : intakeTimestampMs,
-                            };
-                            break;
-                        }
-                    }
+                // до полной replay-доставки; записи уже нет — она либо уже ушла drain со
+                // своими флагами (судить о доставке по этому вызову нельзя), либо её не
+                // ставили вовсе (отказ приёма занимает ключ без записи).
+                UpgradeStandingSteerLocked(entry, steerId, modelReplay, intakeTimestampMs);
                 return true;
             }
         }
@@ -343,7 +335,39 @@ public sealed class TurnProcessHost
             historyRecorded: historyRecorded, livePublished: livePublished,
             senderConnectionId: senderConnectionId, steerModelReplay: modelReplay,
             intakeTimestampMs: intakeTimestampMs);
-        return result is not SendAndWaitResult.QueueFull;
+        if (result is SendAndWaitResult.QueueFull) return false;
+        if (result is SendAndWaitResult.Queued { Duplicate: true })
+        {
+            // Ключ занял другой вызов: его запись стоит (или уже ушла). Тот же PendingLock,
+            // что и у проверки выше — без него между «увидели запись» и «подняли» всталось бы
+            // новое окно (drain изъяс бы её между чтением и записью).
+            lock (entry.PendingLock)
+                UpgradeStandingSteerLocked(entry, steerId, modelReplay, intakeTimestampMs);
+        }
+        return true;
+    }
+
+    // Подъём стоящей стир-записи до полной replay-доставки. ТОЛЬКО под entry.PendingLock
+    // (оба вызова — из-под замка этой операции): метку приёма не переписывает (W6-REPAIR,
+    // дефект 51114522) — у стоящей записи она уже есть, подставляется только записям
+    // прежнего формата (0). modelReplay=false — нечего поднимать.
+    private static void UpgradeStandingSteerLocked(SessionEntry entry, string steerId,
+        bool modelReplay, long intakeTimestampMs)
+    {
+        if (!modelReplay) return;
+        for (var i = 0; i < entry.Pending.Count; i++)
+        {
+            var q = entry.Pending[i];
+            if (q.Kind == PendingKind.SteerRestore && q.SteerId == steerId && !q.SteerModelReplay)
+            {
+                entry.Pending[i] = q with
+                {
+                    SteerModelReplay = true,
+                    IntakeTimestampMs = q.IntakeTimestampMs != 0 ? q.IntakeTimestampMs : intakeTimestampMs,
+                };
+                break;
+            }
+        }
     }
 
     // Постановка восстановленного уточнения в очередь следующего хода. До завершения приёма

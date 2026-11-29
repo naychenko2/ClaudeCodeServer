@@ -646,53 +646,27 @@ public class TurnErrorClassifierTests
     // 429: более узкий маркер (код + фраза) решает раньше кода. До правки этот текст давал
     // RateLimit (по статусу) или None (при пустом) — провайдер долбился каждый ход.
 
-    // Боевой обезличенный текст (форма — из границы вывода GLM-E1: «[1310][Weekly/Monthly
-    // Limit Exhausted…]»; имя аккаунта вымышлено, структура — прод).
-    private const string GlmWeeklyQuotaText =
-        "API Error: Request rejected (429) · [1310] Weekly Limit Exhausted. Your weekly limit has been exhausted. It will reset at 12-05 00:00:00 UTC.";
-    private const string GlmMonthlyQuotaText =
-        "API Error: Request rejected (429) · [1310] Monthly Limit Exhausted. Your monthly limit has been exhausted. It will reset at 12-01 00:00:00 UTC.";
+    // Обезличенная строка из паспортов прода (ревью 4e42c8d5): Weekly/Monthly — буквально.
+    private const string GlmQuotaText =
+        "API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at <дата>]";
 
     [Theory]
-    [InlineData("429", GlmWeeklyQuotaText)]
-    [InlineData("429", GlmMonthlyQuotaText)]
-    [InlineData(null, GlmWeeklyQuotaText)]
-    [InlineData(null, GlmMonthlyQuotaText)]
-    public void GlmQuotaExhausted_1310ИФразаОкна_КлассUsageLimit(string? status, string text)
-        => TurnErrorClassifier.Classify(Result(status, text)).Should().Be(FallbackErrorClass.UsageLimit,
-            "код [1310] + фраза об исчерпанном окне — биллинговая квота GLM (UsageLimit), а не RateLimit");
+    [InlineData("429", GlmQuotaText, FallbackErrorClass.UsageLimit)]
+    [InlineData(null, GlmQuotaText, FallbackErrorClass.UsageLimit)]
+    [InlineData(null, "[1310] weekly limit exhausted.", FallbackErrorClass.UsageLimit)]
+    [InlineData(null, "API Error: [1310] MONTHLY LIMIT EXHAUSTED.", FallbackErrorClass.UsageLimit)]
+    // Без кода, без фразы окна и код не на своём месте — три независимых отказа.
+    [InlineData(null, "API Error: Request rejected (429) · [Weekly/Monthly Limit Exhausted. Your limit will reset at <дата>]", FallbackErrorClass.RateLimit)]
+    [InlineData(null, "API Error: Request rejected (429) · [1310][Your limit will reset at <дата>]", FallbackErrorClass.RateLimit)]
+    [InlineData("429", "API Error: Request rejected (429) · Предыдущая ошибка: [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at <дата>]", FallbackErrorClass.RateLimit)]
+    [InlineData(null, "Предыдущая ошибка: " + GlmQuotaText, FallbackErrorClass.RateLimit)]
+    public void GlmQuotaExhausted_ТребуетКодВНачалеИФразуОкна(string? status, string text, FallbackErrorClass expected)
+        => TurnErrorClassifier.Classify(Result(status, text)).Should().Be(expected);
 
-    // Без учёта регистра — провайдер пишет фразу по-разному.
-    [Theory]
-    [InlineData("API Error: [1310] weekly limit exhausted.")]
-    [InlineData("API Error: [1310] MONTHLY LIMIT EXHAUSTED.")]
-    public void GlmQuotaExhausted_БезРегистра_КлассUsageLimit(string text)
-        => TurnErrorClassifier.Classify(Result(null, text)).Should().Be(FallbackErrorClass.UsageLimit);
-
-    // Негативные пары:recognizer'а — оба признака обязательны. Обычный 429 (без [1310] и
-    // без фразы окна) остаётся RateLimit: его лечит ожидание секундного окна, а не кулдаун.
+    // Обычный 429 (без кода и фразы) остаётся RateLimit: его лечит ожидание, а не кулдаун.
     [Theory]
     [InlineData("429", "Request rejected (429) · rate limit exceeded.")]
     [InlineData(null, "Request rejected (429) · rate limit exceeded.")]
     public void Обычный429RateLimit_ОстаётсяRateLimit(string? status, string text)
-        => TurnErrorClassifier.Classify(Result(status, text)).Should().Be(FallbackErrorClass.RateLimit,
-            "обычный 429 без кода [1310] и фразы окна — окно запросов (RateLimit), не квота");
-
-    // [1310] БЕЗ фразы окна — другой отказ GLM: остаётся RateLimit (по статусу/маркеру 429),
-    // в кулдаун квоты не уходит.
-    [Theory]
-    [InlineData("429", "API Error: Request rejected (429) · [1310] request parameters are invalid.")]
-    [InlineData(null, "API Error: Request rejected (429) · [1310] request parameters are invalid.")]
-    public void Glm1310БезФразыОкна_ОстаётсяRateLimit(string? status, string text)
-        => TurnErrorClassifier.Classify(Result(status, text)).Should().Be(FallbackErrorClass.RateLimit,
-            "один код [1310] без фразы об окне — не исчерпание квоты");
-
-    // Фраза окна БЕЗ [1310] — цитата или чужой провайдер без кода: остаётся RateLimit
-    // (решает статус/маркер 429), recognizer без кода не срабатывает.
-    [Theory]
-    [InlineData("429", "Request rejected (429) · Weekly Limit Exhausted.")]
-    [InlineData(null, "Request rejected (429) · Weekly Limit Exhausted.")]
-    public void ФразаОкнаБез1310_ОстаётсяRateLimit(string? status, string text)
-        => TurnErrorClassifier.Classify(Result(status, text)).Should().Be(FallbackErrorClass.RateLimit,
-            "фраза без кода [1310] — не боевой GLM-отказ, решает обычный путь 429");
+        => TurnErrorClassifier.Classify(Result(status, text)).Should().Be(FallbackErrorClass.RateLimit);
 }

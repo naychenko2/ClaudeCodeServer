@@ -586,7 +586,15 @@ public static class TurnErrorClassifier
     private static bool LooksGlmQuotaExhausted(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
-        if (!text.Contains("[1310]", StringComparison.Ordinal)) return false;
+
+        // Код должен открывать сырой текст или идти сразу после известной обёртки CLI:
+        // цитата в середине не должна ставить кулдаун. ApiErrorStatus может не прийти.
+        const string code = "[1310]";
+        if (!text.StartsWith(code, StringComparison.Ordinal)
+            && !text.StartsWith("API Error: Request rejected (429) · " + code, StringComparison.Ordinal)
+            && !text.StartsWith("API Error: " + code, StringComparison.Ordinal))
+            return false;
+
         foreach (var phrase in GlmQuotaWindowPhrases)
             if (text.Contains(phrase, StringComparison.OrdinalIgnoreCase)) return true;
         return false;

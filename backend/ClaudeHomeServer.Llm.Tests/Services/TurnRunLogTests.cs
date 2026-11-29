@@ -147,6 +147,42 @@ public class TurnRunLogTests
         p.Spawned.Should().BeFalse();
         p.SpawnToFirstByteMs.Should().BeNull();
         p.McpServerCount.Should().BeNull();
+        // CP-M1: замер recall-памяти в старой строке — тоже null.
+        p.RecallMemoryMs.Should().BeNull();
+    }
+
+    // CP-M1: замер подбора личной памяти (recall-memory) — отдельное поле паспорта, пишется мимо
+    // порога SlowSections: тот оставляет только значения строго выше 500 мс, и распределение
+    // фазы по нему не собрать — медиану считают отсюда. Извлечение — production-ное
+    // (TurnStartTimings.SelectMemory — тот же вызов, что делает ClaudeSession при сборке фаз):
+    // с вкладом — равен таймингу (и настоящий 0 остаётся 0), без ключа — null, и в файл не пишется.
+    [Fact]
+    public void Паспорт_НесётRecallMemoryMs_РавенТаймингуИNullБезВклада()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ccs-turn-runs-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // Снимок таймингов контрибьюторов — как его отдаёт ClaudeSession после ApplyAsync
+            var withRecall = new Dictionary<string, long> { ["recall-notes"] = 120, ["recall-memory"] = 640 };
+            var withoutRecall = new Dictionary<string, long> { ["recall-notes"] = 120 };
+
+            TurnStartTimings.SelectMemory(withRecall).Should().Be(640, "с вкладом — равен таймингу контрибьютора");
+            TurnStartTimings.SelectMemory(withoutRecall).Should().BeNull("ключа нет — null, не 0");
+            TurnStartTimings.SelectMemory(new Dictionary<string, long> { ["recall-memory"] = 0 })
+                .Should().Be(0, "0 — настоящий замер, а не «не замерено»");
+
+            var log = new TurnRunLog(dir, retainDays: 14);
+            log.Record(Passport("with-recall", "success") with { RecallMemoryMs = TurnStartTimings.SelectMemory(withRecall) });
+            log.Record(Passport("without-recall", "success") with { RecallMemoryMs = TurnStartTimings.SelectMemory(withoutRecall) });
+
+            var lines = File.ReadAllLines(Path.Combine(dir, $"turn-runs-{DateTime.UtcNow:yyyyMMdd}.jsonl"));
+            lines[0].Should().Contain("\"recallMemoryMs\":640", "замер доезжает до дневного файла");
+            lines[1].Should().NotContain("recallMemoryMs", "без вклада поле не пишется (null не превращается в 0)");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* временный каталог */ }
+        }
     }
 
     // Порог медленной секции — строго больше 500 мс: ровно на границе не пишем; пусто → null.

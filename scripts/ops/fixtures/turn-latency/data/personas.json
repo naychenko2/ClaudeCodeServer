@@ -1,0 +1,4 @@
+[
+  {"Id": "pe-light", "LightContext": true},
+  {"Id": "pe-full", "LightContext": false}
+]

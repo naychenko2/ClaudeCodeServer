@@ -52,9 +52,21 @@ internal sealed class HandsTurnHarness : IDisposable
 
     public HandsTurnHarness(bool handsEnabled,
         ClaudeMode mode = ClaudeMode.Default, string? model = null, LlmProviderRegistry? providers = null,
-        Func<ExternalMcpContext?>? external = null, DeviceExecRefusedException? refuse = null)
+        Func<ExternalMcpContext?>? external = null, DeviceExecRefusedException? refuse = null,
+        // CP-MCP: персона и tasks-узел нужны сторожу пилотного профиля (LightProfileFor
+        // резолвится по персоне сессии; без tasks-контекста когорта не имеет tasks_complete).
+        // ChatContextProvider — живой, как на проде: что в нём к моменту хода, то и читается.
+        ClaudeHomeServer.Models.Persona? persona = null, TasksMcpContext? tasksMcp = null,
+        Func<IReadOnlyList<ClaudeHomeServer.Models.SessionContextEntry>>? chatContext = null,
+        string? baseMcpJson = null)
     {
         Directory.CreateDirectory(_root);
+        string? mcpConfigPath = null;
+        if (baseMcpJson is not null)
+        {
+            mcpConfigPath = Path.Combine(_root, ".mcp.json");
+            File.WriteAllText(mcpConfigPath, baseMcpJson);
+        }
         // Штатный ход CLI: init, ответ, result — и выход. Убитый без result процесс ClaudeSession
         // перезапускает сам (DiedEmpty-ретрай), и следующий ход встал бы за ним в очередь
         var transcript = Path.Combine(_root, "turn.jsonl");
@@ -75,13 +87,16 @@ internal sealed class HandsTurnHarness : IDisposable
             },
             RawSystemPrompt: null, BuiltInSystemPrompt: ClaudeHomeServer.Services.ProjectManager.BuiltInSystemPrompt,
             PermissionRules: null,
-            TasksMcp: null,
+            TasksMcp: tasksMcp,
             // Продуктовый http-узел — должен пережить отсев stdio в ходе с руками
             WidgetsMcp: new WidgetsMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
             ExternalMcpProvider: external,
+            PersonaProvider: persona is null ? null : () => persona,
+            ChatContextProvider: chatContext,
             Launcher: _launcher,
             HandsEnabled: handsEnabled);
-        Session = new ClaudeSession(new Session { Model = model, Mode = mode }, context, providers: providers);
+        Session = new ClaudeSession(new Session { Model = model, Mode = mode }, context,
+            mcpConfigPath: mcpConfigPath, providers: providers);
     }
 
     private static TaskCompletionSource NewTcs() => new(TaskCreationOptions.RunContinuationsAsynchronously);

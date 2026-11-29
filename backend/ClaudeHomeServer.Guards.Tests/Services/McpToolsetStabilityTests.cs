@@ -1,6 +1,8 @@
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using ClaudeHomeServer.Services.Llm;
 using FluentAssertions;
+using Microsoft.Extensions.Configuration;
 using Xunit;
 
 namespace ClaudeHomeServer.Tests.Services;
@@ -1223,6 +1225,85 @@ public class McpToolsetStabilityTests
         first.Signature.Should().NotBeNullOrEmpty();
         second.Signature.Should().Be(first.Signature,
             "руки — свойство чата, а не хода: сигнатура запуска между ходами не мерцает");
+    }
+
+    private static LlmProviderRegistry PilotProviders() => new(new ConfigurationBuilder()
+        .AddJsonFile(FindSource("appsettings.json") ?? throw new FileNotFoundException("Не найден отгружаемый appsettings.json"))
+        .AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["LlmProviders:LightProfile:McpPilot:Enabled"] = "true",
+        }).Build());
+
+    private const string PilotBaseMcp = """
+        { "mcpServers": {
+            "wsp": { "type": "http", "url": "http://localhost:5999/legacy-wsp" },
+            "external-test": { "type": "http", "url": "http://localhost:5999/external-test" }
+        } }
+        """;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task БазовыйMcpConfig_НедоступенТолькоПилоту(bool light)
+    {
+        using var h = new HandsTurnHarness(false, providers: PilotProviders(), baseMcpJson: PilotBaseMcp,
+            persona: new ClaudeHomeServer.Models.Persona { Name = "Когорта", LightContext = light });
+        var turn = await h.RunTurnAsync();
+
+        if (light)
+        {
+            // У сессии только widgets (отрезан). Пустой итог не возвращает сырой файл.
+            turn.Args.Should().Contain("--strict-mcp-config").And.NotContain("--mcp-config");
+            turn.McpServers.Should().BeNull();
+        }
+        else
+        {
+            turn.Args.Should().NotContain("--strict-mcp-config").And.Contain("--mcp-config");
+            turn.McpServers!.Select(kv => kv.Key).Should().BeEquivalentTo("widgets", "wsp", "external-test");
+        }
+    }
+
+    /// <summary>
+    /// CP-MCP (пилотный профиль обычных чатов): два запуска при ОДНОЙ LightContext-сессии
+    /// дают идентичные ServerKeys/shapes (часть «mcp=» сигнатуры) и тот же состав инструментов.
+    /// Текст, фокус чата (материалы «в контекст чата») и глубина делегирования — свойства ХОДА:
+    /// состав обязан от них не зависеть, иначе сигнатура мерцает между ходами и процесс
+    /// перезапускает CLI со всеми серверами — ровно те грабли, ради которых этот сторож есть.
+    /// Точный набор пилота (7 ключей) держит KeepMcpServersTests; здесь — стабильность
+    /// внутри одной сессии на пилотском профиле.
+    /// </summary>
+    [Fact]
+    public async Task ПилотныйПрофиль_ДваЗапускаОднойСессии_СоставИСигнатураОдинаковы()
+    {
+        var providers = PilotProviders();
+        var persona = new ClaudeHomeServer.Models.Persona { Name = "Пилот", LightContext = true };
+
+        // Фокус чата — живой, как на проде: между запусками его содержимое меняется,
+        // состав инструментов обязан остаться прежним.
+        var focus = new List<ClaudeHomeServer.Models.SessionContextEntry>();
+
+        using var h = new HandsTurnHarness(false, providers: providers, persona: persona,
+            tasksMcp: new TasksMcpContext("http://localhost:5999", () => "tok", ProjectId: "proj1", UseHttp: true),
+            chatContext: () => focus, baseMcpJson: PilotBaseMcp);
+
+        var first = await h.RunTurnAsync("первый ход, про задачи");
+        first.McpServers.Should().NotBeNull("у пилотской сессии есть tasks — конфиг хода пишется");
+        // Ключи конфига — перечисление пар JsonObject (тот же идиом, что в KeepMcpServersTests)
+        var firstKeys = first.McpServers!.Select(kv => kv.Key).ToList();
+        firstKeys.Should().Equal(new[] { "tasks" },
+            "widgets не входит в пилот, а одноимённый внешний wsp не заменяет продуктовый");
+        first.Args.Should().Contain("--strict-mcp-config");
+
+        // Между запусками: другой текст, агентная глубина 1 (делегированный ход),
+        // фокус пополнился материалом.
+        focus = [new ClaudeHomeServer.Models.SessionContextEntry
+        { Type = ClaudeHomeServer.Models.SessionContextTypes.File, Id = "docs/x.md", Title = "фокус" }];
+        var second = await h.RunTurnAsync("второй ход, совсем другой текст", agentDepth: 1);
+
+        second.McpServers!.Select(kv => kv.Key).Should().BeEquivalentTo(firstKeys,
+            "текст, фокус и глубина делегирования — свойства хода: состав серверов инвариантен");
+        second.Signature.Should().Be(first.Signature,
+            "ServerKeys/shapes — часть сигнатуры запуска: в пределах одной сессии не мерцают");
     }
 
     /// <summary>

@@ -1,0 +1,2 @@
+{"sessionId":"s-4","startedAt":"2026-11-22T09:00:00.000Z","endedAt":"2026-11-22T09:00:20.000Z","durationSeconds":20,"outcome":"success","startProvider":"prov-a","startModel":"model-a","finalProvider":"prov-a","finalModel":"model-a","attempts":1,"substitutions":0,"egressRetries":0,"chain":["model-a"],"contextTokens":1000,"recordedAt":"2026-11-22T09:00:20.000Z","spawned":true,"promptAssemblyMs":700,"spawnToInitMs":600,"firstContentMs":1500,"recallMemoryMs":null,"mcpServerCount":null}
+{"sessionId":"s-broken","startedAt":"2026

@@ -1,0 +1,4 @@
+[
+  {"Id": "p-server", "DeviceId": null},
+  {"Id": "p-local", "DeviceId": "dev-1"}
+]

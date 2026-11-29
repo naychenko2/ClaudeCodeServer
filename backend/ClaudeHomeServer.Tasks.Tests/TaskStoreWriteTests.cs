@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Tasks;
@@ -282,6 +283,33 @@ public class TaskStoreWriteTests : IDisposable
 
     // ─── Дебаунс записи ──────────────────────────────────────────────────────
 
+    // Проверяем выбранное конструктором окно, а не объявленную константу:
+    // так обход дефолта в конфигурации виден без ожидания таймера.
+    [Fact]
+    public void Дефолт_ОкноЗаписиРавноПятиСекундам()
+    {
+        var sut = NewManager(debounceMs: null);
+        var field = typeof(TaskManager).GetField("_saveDebounce",
+            BindingFlags.NonPublic | BindingFlags.Instance);
+
+        field.Should().NotBeNull();
+        ((TimeSpan)field!.GetValue(sut)!).Should().Be(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public void Дефолт_ПравкаНеПишетсяСразуНоСохраняетсяПриFlush()
+    {
+        var sut = NewManager(debounceMs: null);
+
+        var task = sut.Create("proj-1", "user-1", new CreateTaskRequest("Отложенная запись"));
+
+        File.Exists(StorePath).Should().BeFalse("без явной настройки правка должна отложить запись");
+
+        sut.Flush();
+
+        ReadStore().Should().ContainSingle(t => t.Id == task.Id && t.Title == "Отложенная запись");
+    }
+
     [Fact]
     public void Дебаунс_ПачкаИзмененийДаётОднуЗапись()
     {
@@ -340,6 +368,38 @@ public class TaskStoreWriteTests : IDisposable
         sut.Create("proj-1", "user-1", new CreateTaskRequest("Синхронно"));
 
         ReadStore().Should().ContainSingle(t => t.Title == "Синхронно");
+    }
+
+    // Проверяем итоговый снимок, а не атомарность записи: Flush сериализует записи,
+    // а конкурентные правки меняют разные поля одной задачи.
+    [Fact]
+    public async Task КонкурентныеПравкиИFlush_ФайлВалиденИСодержитВсеПравки()
+    {
+        // Длинное окно оставляет запись явным вызовам Flush.
+        var sut = NewManager(60_000);
+        var task = sut.Create("proj-1", "user-1", new CreateTaskRequest("Исходная задача"));
+
+        var work = new[]
+        {
+            Task.Run(() => sut.Update(task.Id, new UpdateTaskRequest(Title: "заголовок"))),
+            Task.Run(() => sut.Update(task.Id, new UpdateTaskRequest(Description: "описание"))),
+            Task.Run(() => sut.Update(task.Id, new UpdateTaskRequest(Priority: TaskItemPriority.High))),
+            Task.Run(() => sut.Update(task.Id, new UpdateTaskRequest(ResultMarkdown: "итог"))),
+            Task.Run(() => sut.Update(task.Id, new UpdateTaskRequest(DueDate: "2026-12-01"))),
+        }.Concat(Enumerable.Range(0, 10).Select(_ => Task.Run(() => sut.Flush()))).ToArray();
+
+        await Task.WhenAll(work);
+
+        // Финальный сброс после всех правок: на диске обязано быть то же состояние.
+        sut.Flush();
+
+        var saved = ReadStore();
+        saved.Should().ContainSingle();
+        saved[0].Title.Should().Be("заголовок");
+        saved[0].Description.Should().Be("описание");
+        saved[0].Priority.Should().Be(TaskItemPriority.High);
+        saved[0].ResultMarkdown.Should().Be("итог");
+        saved[0].DueDate.Should().Be("2026-12-01");
     }
 
     // ─── Сброс при остановке ─────────────────────────────────────────────────

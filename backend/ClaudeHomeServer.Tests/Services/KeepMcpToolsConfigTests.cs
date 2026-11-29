@@ -36,6 +36,7 @@ public class KeepMcpToolsConfigTests
         ["tests"] = Names(TestsToolset.Tools),
         ["dev"] = Names(DevToolset.Tools),
         ["notes"] = Names(NotesToolset.CoreTools, NotesToolset.AnnotationTools),
+        ["wsp"] = Names(WorkspaceToolset.AllTools),
     };
 
     private static HashSet<string> Names(params IReadOnlyList<McpToolSchema>[] sets) =>
@@ -45,7 +46,9 @@ public class KeepMcpToolsConfigTests
     public void ВсеИменаВБелыхСписках_СуществуютВНастоящихТулсетах()
     {
         var checkedLists = 0;
-        foreach (var provider in Real().GetSection("LlmProviders").GetChildren())
+        var providers = Real().GetSection("LlmProviders");
+        var pilot = providers.GetSection("LightProfile:McpPilot");
+        foreach (var provider in providers.GetChildren().Append(pilot))
         {
             var keep = provider.GetSection("KeepMcpTools");
             var keepServers = provider.GetSection("KeepMcpServers").Get<string[]>() ?? [];

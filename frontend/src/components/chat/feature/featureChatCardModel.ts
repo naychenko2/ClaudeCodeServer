@@ -89,7 +89,7 @@ export function featureChatCardModel(
   // индекса (holdReason/queue), своей копии слов нет.
   const tag = isMobile
     ? null
-    : featurePageStatusTag(feature.state, null, { holdReason: feature.holdReason, queue: feature.queue });
+    : featurePageStatusTag(feature.state, { holdReason: feature.holdReason, queue: feature.queue });
 
   // Счёт и срок. Закрытая с итогом — «N шагов · длительность» (run.summary, как «Итоги»
   // страницы); иначе — корзины бэка (run.stepProgress, фолбэк индекс); нет чисел — строки

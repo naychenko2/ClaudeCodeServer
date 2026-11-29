@@ -881,9 +881,10 @@ describe('featureRunStatusTag: подпись очереди (Q5A)', () => {
 describe('Ш9a: тег статуса на 360', () => {
   it('короткая подпись на каждом состоянии: одно слово («в работе»/«в очереди» — исключения), без «·»', () => {
     const states = ['not_started', 'idle', 'running', 'waiting', 'stopped', 'paused', 'draft', 'merge_pending', 'merging', 'merged', 'closed'] as const;
+    // Ш4б: у тега страницы параметра stageName больше нет — он только состояние.
     const labels = states.flatMap(s => [
       featureRunStatusTag(s, 'Производство').label,
-      featurePageStatusTag(s, 'Производство').label,
+      featurePageStatusTag(s).label,
     ]);
     labels.push(featureRunStatusTag('paused', null, { holdReason: 'queue', queue: { position: 2, total: 5 } as never }).label, 'в очереди', featureRunStatusTag('bogus' as never).label);
     for (const label of labels) {

@@ -1,16 +1,19 @@
-// Модель шапки страницы фичи (Ш4а, макет chat-redesign-2026-11/01 «стало»): один счётчик
-// шагов, число этапов без оценки срока, одна полоса по шагам и ОДНО число срока из brief.eta.
+// Модель шапки страницы фичи (Ш4а + Ш4б, макет chat-redesign-2026-11/01 «стало»): один
+// счётчик шагов, число этапов без оценки срока, одна полоса по шагам, ОДНО число срока из
+// brief.eta и имя активной стадии (Ш4б — этап в метастроке, не в теге). Для завершённой —
+// строка состояния («26 ноября · шла 9 дн 8 ч»), строка счётчиков и доработки (Ш4б).
 // Отдельно — инвариант «один форматтер на страницу»: buildFeatureHeaderModel зовёт
 // formatDuration ровно один раз и отдаёт готовую строку обоим потребителям.
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   epicMetaLine, stagesMetaLine, stepsCountLine, stepsProgressWidth, featureEtaText, buildFeatureHeaderModel,
+  closedStateLine, closedCountersLine,
 } from './FeaturePageHeroModel';
 import { formatDuration } from '../../lib/chatGroups';
 import type { FeatureEta } from '../../lib/featurePage';
 import type { StepProgress } from '../../lib/featureProgress';
-import type { FeatureRunMeta } from '../../types/featureRun';
+import type { FeatureRunMeta, FeatureSummary } from '../../types/featureRun';
 
 // formatDuration под наблюдением: мок обёртывает настоящий (поведение то же), счётчик
 // вызовов нужен для доказательства «один раз».
@@ -100,13 +103,17 @@ describe('featureEtaText — единственный форматтер сро�
 });
 
 describe('buildFeatureHeaderModel — одна сборка на страницу', () => {
-  it('собирает строку шагов, число этапов, полосу по шагам и текст срока', () => {
-    const m = buildFeatureHeaderModel(meta(), sp(), eta({ minutes: 150 }));
+  it('собирает строку шагов, число этапов, полосу по шагам и текст срока; этап — отдельным полем (Ш4б)', () => {
+    const m = buildFeatureHeaderModel(meta(), sp(), eta({ minutes: 150 }), 'Производство');
     expect(m).toEqual({
       stepsLine: '22 из 32 шагов',
       stagesLine: '4 из 10 этапов · 2 ветки идут параллельно',
+      activeStageLine: 'Производство',
       progressPct: 69,
       etaText: '≈ 2 ч 30 мин',
+      closedStateLine: null,
+      countersLine: null,
+      followUpLine: null,
     });
   });
   it('formatDuration для срока — ровно один вызов (шапка и карточка читают одно значение)', () => {
@@ -119,7 +126,69 @@ describe('buildFeatureHeaderModel — одна сборка на страниц�
   });
   it('без данных — пустая модель: ни строк, ни полосы, ни числа', () => {
     expect(buildFeatureHeaderModel(undefined, undefined, null)).toEqual({
-      stepsLine: null, stagesLine: null, progressPct: null, etaText: null,
+      stepsLine: null, stagesLine: null, activeStageLine: null, progressPct: null, etaText: null,
+      closedStateLine: null, countersLine: null, followUpLine: null,
     });
+  });
+  // Ш4б: завершённая фича — модель собрана по summary: работающих полей нет, есть строка
+  // состояния, строка счётчиков и доработки. Мутация «оставить работающие поля и у
+  // завершённой» краснит этот тест.
+  it('завершённая: только строка состояния, счётчики и доработки — ни шагов, ни срока, ни полосы', () => {
+    const m = buildFeatureHeaderModel(meta(), sp(), eta({ minutes: 150 }), 'Производство', {
+      summary: { mergedAt: '2026-11-26T12:00:00Z', durationMinutes: 13440, tasks: 40, steps: 319, loops: 63 },
+      verdicts: { accepted: 319, acceptedWithRemarks: 0, returned: 63, withdrawn: 0, loops: 63 },
+      tailsCount: 22,
+      followUp: { total: 2, accepted: 2 },
+    });
+    expect(m).toEqual({
+      stepsLine: null, stagesLine: null, activeStageLine: null, progressPct: null, etaText: null,
+      closedStateLine: '26 ноября · шла 9 дн 8 ч',
+      countersLine: '319 шагов · 63 возврата · 22 открыто после мержа',
+      followUpLine: 'доработки: 2 из 2',
+    });
+  });
+});
+
+// Ш4б: чистые форматтеры завершённой шапки. Дата мержа — в местном поясе (пояма пиним,
+// как в FeatureClosedSummary.test).
+describe('closedStateLine / closedCountersLine — строки завершённой шапки (Ш4б)', () => {
+  const ORIGINAL_TZ = process.env.TZ;
+  beforeEach(() => { process.env.TZ = 'Europe/Moscow'; });
+  afterEach(() => { if (ORIGINAL_TZ === undefined) delete process.env.TZ; else process.env.TZ = ORIGINAL_TZ; });
+
+  const sum = (o: Partial<FeatureSummary> = {}): FeatureSummary =>
+    ({ mergedAt: null, durationMinutes: 12600, tasks: 10, steps: 28, loops: 8, ...o });
+
+  it('смерженной: «26 ноября · шла 9 дн 8 ч» — без слова состояния (его говорит тег)', () => {
+    expect(closedStateLine(sum({ mergedAt: '2026-11-26T12:00:00Z', durationMinutes: 13440 })))
+      .toBe('26 ноября · шла 9 дн 8 ч');
+  });
+  it('закрытой без мержа: только «шла 8 дн 18 ч» — «без мержа» уже в теге', () => {
+    expect(closedStateLine(sum())).toBe('шла 8 дн 18 ч');
+  });
+  it('нет summary или нет длительности («шла 0 мин» не пишем) — строки нет', () => {
+    expect(closedStateLine(undefined)).toBeNull();
+    expect(closedStateLine(sum({ durationMinutes: 0 }))).toBeNull();
+  });
+  it('смерженной: «28 шагов · 8 возвратов · 0 открыто после мержа» — склонение по числу, подпись неизменяемая (FP-R3)', () => {
+    expect(closedCountersLine(
+      sum({ mergedAt: '2026-11-26T12:00:00Z' }),
+      { accepted: 28, acceptedWithRemarks: 0, returned: 8, withdrawn: 0, loops: 8 },
+      0,
+    )).toBe('28 шагов · 8 возвратов · 0 открыто после мержа');
+  });
+  it('закрытой без мержа: «открыто», без ложного «после мержа»', () => {
+    expect(closedCountersLine(sum(), { accepted: 28, acceptedWithRemarks: 0, returned: 8, withdrawn: 0, loops: 8 }, 0))
+      .toBe('28 шагов · 8 возвратов · 0 открыто');
+  });
+  it('«возвраты» — только verdicts.returned (FP-H1): нет verdicts (старый ответ) — сегмента нет, не падаем', () => {
+    expect(closedCountersLine(sum(), null, 0)).toBe('28 шагов · 0 открыто');
+    expect(closedCountersLine(undefined, null, 0)).toBeNull();
+  });
+  it('склонение по числу: 1 шаг, 2 возврата, 5 возвратов', () => {
+    const v = (returned: number) => ({ accepted: 1, acceptedWithRemarks: 0, returned, withdrawn: 0, loops: returned });
+    expect(closedCountersLine(sum({ steps: 1 }), v(1), 0)).toBe('1 шаг · 1 возврат · 0 открыто');
+    expect(closedCountersLine(sum({ steps: 2 }), v(2), 0)).toBe('2 шага · 2 возврата · 0 открыто');
+    expect(closedCountersLine(sum({ steps: 5 }), v(5), 0)).toBe('5 шагов · 5 возвратов · 0 открыто');
   });
 });

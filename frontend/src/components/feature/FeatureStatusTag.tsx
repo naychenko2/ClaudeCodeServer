@@ -39,12 +39,14 @@ export interface FeatureHoldInfo {
   queue?: FeatureQueue | null;
 }
 
-// Тег шапки страницы фичи: слово «ждёт вас» говорит одна тревога страницы (Ш4), поэтому при
-// waiting тег называет стадию (или нейтральное «в работе»). Остальные потребители тега
-// (индекс, рельса, сводка, герой статистики) зовут featureRunStatusTag как раньше.
-export function featurePageStatusTag(state: FeatureState, stageName?: string | null, hold?: FeatureHoldInfo): FeatureRunTag {
-  const tag = featureRunStatusTag(state, stageName, hold);
-  return state === 'waiting' ? { ...tag, label: stageName ? `в работе · ${stageName}` : 'в работе' } : tag;
+// Тег шапки страницы фичи: только состояние, без имени этапа (Ш4б, макет 01-feature-header
+// «стало»): имя этапа говорит один раз метастрока шапки, тег его не повторяет. Слово
+// «ждёт вас» говорит одна тревога страницы (Ш4), поэтому при waiting тег остаётся
+// нейтральным «в работе». Остальные потребители тега (индекс, рельса, сводка, герой
+// статистики) зовут featureRunStatusTag с stageName как раньше — их строки не меняются.
+export function featurePageStatusTag(state: FeatureState, hold?: FeatureHoldInfo): FeatureRunTag {
+  const tag = featureRunStatusTag(state, null, hold);
+  return state === 'waiting' ? { ...tag, label: 'в работе' } : tag;
 }
 
 export function featureRunStatusTag(state: FeatureState, stageName?: string | null, hold?: FeatureHoldInfo): FeatureRunTag {

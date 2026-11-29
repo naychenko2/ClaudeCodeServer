@@ -91,12 +91,15 @@ describe('закрытие фичи', () => {
   });
 });
 
-describe('featurePageStatusTag: тег страницы без «ждёт вас» (Ш4)', () => {
-  it('waiting — стадия или «в работе», тон wait; остальные состояния как у featureRunStatusTag; общий тег прежний', () => {
-    expect(featurePageStatusTag('waiting', 'ревью').label).toBe('в работе · ревью');
+describe('featurePageStatusTag: тег страницы — только состояние (Ш4, Ш4б)', () => {
+  it('waiting — «в работе», тон wait; running — «идёт» без этапа; остальные состояния как у featureRunStatusTag; общий тег прежний', () => {
     expect(featurePageStatusTag('waiting').label).toBe('в работе');
     expect(featurePageStatusTag('waiting').tone).toBe('wait');
+    // Ш4б: имени этапа в теге нет — его говорит один раз метастрока шапки; параметра
+    // stageName у тега страницы больше нет (у индекса/рельсы — featureRunStatusTag — он остаётся).
+    expect(featurePageStatusTag('running')).toEqual({ label: 'идёт', tone: 'run' });
     expect(featurePageStatusTag('stopped')).toEqual(featureRunStatusTag('stopped'));
     expect(featureRunStatusTag('waiting').label).toBe('ждёт вас');
+    expect(featureRunStatusTag('running', 'Производство').label).toBe('идёт · Производство');
   });
 });

@@ -1,7 +1,8 @@
-// Первый экран страницы фичи (FS-FS, макет v4 §1 сц. 2 и 2′): плашка «от тебя»,
-// «Объём | Срок» (только на «Ходе») или «Итоги» закрытой фичи; на загрузке — скелет,
-// на сбое — «Не загрузилось · Повторить». Только раскладка и состояния: данные —
-// из brief/run как есть, переходы приходят пропами от страницы.
+// Первый экран страницы фичи (FS-FS, макет v4 §1 сц. 2 и 2′): плашка «от тебя» и
+// «Объём | Срок» (только на «Ходе»); на загрузке — скелет, на сбое — «Не загрузилось ·
+// Повторить». Только раскладка и состояния: данные — из brief/run как есть, переходы
+// приходят пропами от страницы. У смерженной/закрытой экран пуст (Ш4б): её состояние и
+// счётчики показывает шапка (FeaturePageHero), «Итог» с карточками из первого экрана убран.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertTriangle, RotateCw } from 'lucide-react';
@@ -14,7 +15,6 @@ import { Notice } from '../ui/Notice';
 import { FeatureAskBlock } from './FeatureAskBlock';
 import { FeatureVolumeCard } from './FeatureVolumeCard';
 import { FeatureEtaCard } from './FeatureEtaCard';
-import { FeatureClosedSummary } from './FeatureClosedSummary';
 import type { FeatureRun } from '../../types/featureRun';
 
 export interface FeatureFirstScreenProps {
@@ -30,8 +30,6 @@ export interface FeatureFirstScreenProps {
   // Число срока из общей модели шапки (buildFeatureHeaderModel): карточка «Срок» и шапка
   // показывают одно значение (Ш4а), сама карточка срок не форматирует.
   etaText?: string | null;
-  // «Разбор ›» у «Итогов».
-  onOpenReview?: () => void;
   onRetry: () => void;
   // Блок состояния «пауза / черновик / очередь» (со своими действиями) — вместо плашки «от тебя».
   stateBlock?: ReactNode;
@@ -52,7 +50,7 @@ function Skeleton({ isMobile }: { isMobile: boolean }) {
 }
 
 export function FeatureFirstScreen({
-  status, brief, run, mainTab, isMobile, onAnswer, onOpenSteps, onOpenReview, onRetry, etaText, stateBlock,
+  status, brief, run, mainTab, isMobile, onAnswer, onOpenSteps, onRetry, etaText, stateBlock,
 }: FeatureFirstScreenProps) {
   // getPersonaById не реактивен — подписка на версию стора, как у FeatureBriefWithNames.
   usePersonasVersion();
@@ -93,20 +91,10 @@ export function FeatureFirstScreen({
   // Старый ответ без brief: плашку и карточки строить не из чего — только блок состояния.
   if (!brief) return <>{stateBlock}</>;
 
-  if (brief.kind === 'closed' || brief.kind === 'merged') {
-    return run.summary ? (
-      <FeatureClosedSummary
-        summary={run.summary}
-        verdicts={run.verdicts}
-        initialEtaMinutes={brief.initialEtaMinutes}
-        tailsCount={run.postMergeTails?.length ?? 0}
-        showCloseHint={brief.kind === 'merged'}
-        followUp={run.stepProgress?.followUpTotal ? { total: run.stepProgress.followUpTotal, accepted: run.stepProgress.followUpAccepted ?? 0 } : null}
-        isMobile={isMobile}
-        onOpenReview={onOpenReview}
-      />
-    ) : null;
-  }
+  // Смерженной/закрытой первый экран пуст (Ш4б, макет 01 «стало»): состояние, доработки
+  // и строка счётчиков со ссылкой на «Разбор» живут в шапке (FeaturePageHero), а не отдельным
+  // «Итогом» с карточками (прежний «Итог» рисовался над вкладками при любой вкладке).
+  if (brief.kind === 'closed' || brief.kind === 'merged') return null;
 
   const nameOf = (id: string) => getPersonaById(id)?.name ?? '';
   const gap = isMobile ? SP.sm : SP.md;

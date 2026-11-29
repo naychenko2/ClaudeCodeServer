@@ -1,7 +1,8 @@
-// Тесты плашки «Нужно от тебя / Что мешает» (FS-FY): три вида по ask.source,
+// Тесты блока «Нужно от тебя / Что мешает» (FS-FY, Ш4б): три вида по ask.source,
 // порядок строк, кнопки по видам, отсутствие кнопки без onAnswer, подстрока только
 // при personaId, мобильная кнопка (100 % ширины, minHeight 40) и ровно один вызов
-// onAnswer по клику. Окружение node: разметка — renderToStaticMarkup, клик — fakeDom.
+// onAnswer по клику. Пустое «От тебя» (Ш4б) — тихая строка: без рамки, фона и role=status;
+// тревожный вид — плашка с рамкой. Окружение node: разметка — renderToStaticMarkup, клик — fakeDom.
 
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -34,14 +35,18 @@ describe('FeatureAskBlock', () => {
     expect(h).not.toContain('**');
   });
 
-  it('ask = null: спокойный вид — «От тебя», «Ничего не нужно — работа идёт», 0 кнопок', () => {
+  // Ш4б (c4): тихий вид — одна строка без рамки, фона и role=status; мутация
+  // «вернуть рамку тихому» (background/border в стиле calm) краснит этот тест.
+  it('ask = null: тихая строка «От тебя: ничего не нужно — работа идёт», без рамки/фона/role=status, 0 кнопок', () => {
     const h = html(null);
-    expect(h).toContain('От тебя');
-    expect(h).toContain('Ничего не нужно — работа идёт');
+    expect(h).toContain('От тебя: ничего не нужно — работа идёт');
     expect(h).not.toContain(ASK_LABEL.need);
     expect(h).not.toContain(ASK_LABEL.blocker);
     expect(buttonCount(h)).toBe(0);
     expect(h).toContain('data-tone="calm"');
+    expect(h).not.toContain('background:');
+    expect(h).not.toContain('border:');
+    expect(h).not.toContain('role="status"');
   });
 
   it('source = wait: «Нужно от тебя», фраза, «Александр ждёт 25 мин», «Ответить Александру»', () => {
@@ -51,6 +56,9 @@ describe('FeatureAskBlock', () => {
     expect(h).toContain('Александр ждёт 25 мин');
     expect(h).toContain('Ответить Александру');
     expect(h).toContain('data-tone="warning"');
+    // Ш4б: тревожный вид остаётся плашкой — рамка и фон на месте.
+    expect(h).toContain('border:1px solid');
+    expect(h).toContain('background:');
   });
 
   it('source = merge: «Нужно от тебя» и «Решить по мержу»', () => {

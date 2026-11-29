@@ -1,12 +1,13 @@
-// «Нужно от тебя / Что мешает / От тебя ничего не нужно» (FS-FY): презентационная
-// плашка над вкладками страницы фичи (макет feature-page-simplify-v4-clickable, §2
-// «Плашка «Нужно от тебя / Что мешает»», §7 FS-FS/FS-FY).
+// «Нужно от тебя / Что мешает / От тебя ничего не нужно» (FS-FY): блок над вкладками
+// страницы фичи (макет feature-page-simplify-v4-clickable, §2, §7; Ш4б — макет
+// chat-redesign-2026-11/01-feature-header «стало», .quiet-ask).
 //
-// Геометрия — как у FeaturePageAlert (FeaturePageHeader.tsx): поля 8×12 (SP.sm SP.md),
-// R.lg, текст FS.base; спокойный вид — фон/рамка как у его neutral-тона
-// (bgSelected + borderLight). Тон тревоги — ровно токены Notice (components/ui/Notice.tsx):
+// Геометрия тревожного вида — как у FeaturePageAlert (FeaturePageHeader.tsx): поля 8×12
+// (SP.sm SP.md), R.lg, текст FS.base. Тон тревоги — ровно токены Notice (components/ui/Notice.tsx):
 // warning — warningBg/warning/warningText, danger — dangerBg/dangerBorder/dangerText.
 // Стиль строк (подпись/фраза/подстрока) — по CSS .alert в макете v4.
+// Пустое «От тебя» (Ш4б) — тихая строка без рамки, фона и role=status: живой регион
+// ничего не анонсирует, когда анонсировать нечего; фон/рамка были его лишними.
 //
 // Вид выбирается ТОЛЬКО по ask.source (контракт бэка, FeatureBrief.BriefAsk):
 // null — спокойный, wait/merge — «Нужно от тебя», stopped — «Что мешает».
@@ -55,14 +56,25 @@ export function FeatureAskBlock({ ask, nameOf, isMobile, onAnswer }: FeatureAskB
   const sinceMin = ask?.since ? minutesSince(ask.since, live) : null;
   const dur = sinceMin != null ? formatDuration(sinceMin) : null;
 
-  // Тон — по виду: спокойный — neutral FeaturePageAlert, тревожный — TONE Notice.
-  const tone = calm ? 'calm' : stopped ? 'danger' : 'warning';
-  const bg = calm ? C.bgSelected : stopped ? C.dangerBg : C.warningBg;
-  const border = calm ? C.borderLight : stopped ? C.dangerBorder : C.warning;
-  const labelColor = calm ? C.textMuted : stopped ? C.dangerText : C.warningText;
+  if (calm) {
+    // Пустое «От тебя» (Ш4б, макет 01 «стало», .quiet-ask): тихая строка без рамки,
+    // фона и role=status — живой регион ничего не анонсирует, когда анонсировать нечего.
+    // Подпись и фраза — одна строка textSecondary. Тревожный вид остаётся плашкой ниже.
+    return (
+      <div data-testid="feature-ask" data-tone="calm" style={{ fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary }}>
+        {'От тебя: ничего не нужно — работа идёт'}
+      </div>
+    );
+  }
 
-  const label = calm ? 'От тебя' : stopped ? ASK_LABEL.blocker : ASK_LABEL.need;
-  const phrase = ask ? markdownToPlain(ask.text) : 'Ничего не нужно — работа идёт';
+  // Тревожный тон — ровно токены Notice: warning / danger.
+  const tone = stopped ? 'danger' : 'warning';
+  const bg = stopped ? C.dangerBg : C.warningBg;
+  const border = stopped ? C.dangerBorder : C.warning;
+  const labelColor = stopped ? C.dangerText : C.warningText;
+
+  const label = stopped ? ASK_LABEL.blocker : ASK_LABEL.need;
+  const phrase = markdownToPlain(ask!.text);
   // Подстрока — только когда есть имя (контракт: нет personaId — подстроки нет);
   // давность добавляется, только когда есть от чего считать.
   const who = name ? `${name} ${stopped ? 'стоит' : 'ждёт'}${dur ? ` ${dur}` : ''}` : null;
@@ -89,7 +101,7 @@ export function FeatureAskBlock({ ask, nameOf, isMobile, onAnswer }: FeatureAskB
     >
       <div style={{ flex: '1 1 220px', minWidth: 0 }}>
         <div style={{ fontSize: FS.xs, fontWeight: 600, lineHeight: 1.4, color: labelColor }}>{label}</div>
-        <div style={{ marginTop: SP.xxs, fontWeight: calm ? 500 : 600, color: calm ? C.textSecondary : C.textHeading }}>{phrase}</div>
+        <div style={{ marginTop: SP.xxs, fontWeight: 600, color: C.textHeading }}>{phrase}</div>
         {who && <div style={{ marginTop: SP.xxs, fontSize: FS.sm, color: C.textSecondary }}>{who}</div>}
       </div>
       {ask && onAnswer && (

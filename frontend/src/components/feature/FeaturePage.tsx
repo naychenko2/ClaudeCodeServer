@@ -78,10 +78,10 @@ if (typeof document !== 'undefined' && !document.getElementById('cc-feature-page
   document.head.appendChild(el);
 }
 
-// Имя активной стадии для тега «идёт · {этап}»: brief.now.stage — тот же источник,
-// что у сводки (FeatureBriefBlock.tsx:75), а не первая active-стадия run: тег тулбара
+// Имя активной стадии для метастроки шапки (Ш4б): brief.now.stage — тот же источник,
+// что у сводки (FeatureBriefBlock.tsx:75), а не первая active-стадия run: метастрока
 // и сводка не должны показывать разные этапы (Ш2). Пустой/отсутствующий stage — null
-// (тега этапа нет); неизвестный ключ — как есть (stageLabel).
+// (строки этапа нет); неизвестный ключ — как есть (stageLabel).
 function activeStageName(brief: FeatureBrief | null | undefined): string | null {
   const stage = brief?.now?.stage;
   return stage ? stageLabel(stage) : null;
@@ -142,14 +142,18 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
   // глиф — как раньше (из индекса, display state).
   const display = feature ? featureDisplayState(feature) : null;
   const glyph: GlyphKind = display ? display.kind : 'run';
+  // Тег — только состояние (Ш4б): имя этапа в него не подмешивается — метастрока шапки
+  // скажет его один раз (activeStage ниже, тот же источник brief.now.stage).
   let tag: FeatureRunTag | null = null;
   if (page.status === 'ok' && page.page.run.state) {
-    tag = featurePageStatusTag(page.page.run.state, activeStageName(page.page.brief), {
+    tag = featurePageStatusTag(page.page.run.state, {
       holdReason: page.page.run.hold?.reason, queue: page.page.run.queue,
     });
   } else if (feature) {
     tag = toRunTag(featureStatusTag(feature));
   }
+  // Имя активной стадии для метастроки — из brief.now.stage (тот же источник, что сводка).
+  const activeStage = page.status === 'ok' ? activeStageName(page.page.brief) : null;
 
   // Вкладка: из стора страницы (сохраняется при скрытии/возврате).
   const mainTab = useFeatureMainTab();
@@ -303,6 +307,15 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
     run?.meta,
     run?.stepProgress,
     page.status === 'ok' ? page.page.brief?.eta ?? null : null,
+    activeStage,
+    // Завершённая фича (Ш4б): строка состояния и счётчики — из полей run как есть;
+    // «доработки» — из followUp-полен stepProgress (тот же источник, что прежний герой).
+    run?.summary ? {
+      summary: run.summary,
+      verdicts: run.verdicts,
+      tailsCount: run.postMergeTails?.length ?? 0,
+      followUp: run.stepProgress?.followUpTotal ? { total: run.stepProgress.followUpTotal, accepted: run.stepProgress.followUpAccepted ?? 0 } : null,
+    } : null,
   );
 
   // Тело: одно из пяти состояний (макет §5.7). В ok — каркас: мета, тревога,
@@ -387,7 +400,6 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
           isMobile={isMobile}
           onAnswer={onAnswerAsk}
           onOpenSteps={() => setFeatureMainTab('progress')}
-          onOpenReview={() => setFeatureMainTab('review')}
           onRetry={() => refetchFeaturePage(featureId)}
           etaText={headerModel.etaText}
           // Пауза, черновик и очередь несут свои действия («Запустить», «Возобновить»), ответ
@@ -529,7 +541,9 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
         {/* Тело: прокрутка, поля 16 16 24 (макет §5.4; 16 сверху — как у файла, Майя m2). */}
         <div style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: `${SP.lg}px ${SP.lg}px ${SP.xl}px` }}>
           {stageView ?? (<>
-            <FeaturePageHero title={title} tag={tag} model={headerModel} />
+            {/* Шапка в теле: тег, название, мета (Ш4б: этап — здесь, один раз; у завершённой —
+               строка состояния и счётчики со ссылкой на «Разбор»). */}
+            <FeaturePageHero title={title} tag={tag} model={headerModel} onOpenReview={() => setFeatureMainTab('review')} />
             {body}
           </>)}
         </div>

@@ -10,8 +10,17 @@ import type { FeatureHeaderModel } from './FeaturePageHeroModel';
 // форматтер срока на страницу один, здесь его нет.
 // Нет данных — нет и строки: meta/stepProgress/eta отсутствуют или пусты (легаси, пустая
 // фича, старый ответ) — шапка остаётся тегом и названием.
-export function FeaturePageHero({ title, tag, model }: { title: string; tag: FeatureRunTag | null; model: FeatureHeaderModel }) {
-  const hasMeta = model.stepsLine != null || model.stagesLine != null;
+// Смерженной/закрытой (Ш4б, макет 01 «стало»): мета = строка состояния («26 ноября · шла
+// 9 дн 8 ч» — без слова состояния, его говорит тег) + доработки; ниже — ОДНА строка
+// счётчиков со ссылкой на «Разбор» вместо трёх карточек героя. Полосы и срока у них нет.
+export function FeaturePageHero({ title, tag, model, onOpenReview }: {
+  title: string;
+  tag: FeatureRunTag | null;
+  model: FeatureHeaderModel;
+  onOpenReview?: () => void;
+}) {
+  const hasMeta = model.stepsLine != null || model.stagesLine != null || model.activeStageLine != null
+    || model.closedStateLine != null || model.followUpLine != null;
   return (
     <div data-testid="feature-page-hero" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, marginBottom: SP.md }}>
       {tag && <div style={{ display: 'flex' }}><StatusTag tag={tag} testId="feature-page-status" /></div>}
@@ -22,7 +31,23 @@ export function FeaturePageHero({ title, tag, model }: { title: string; tag: Fea
         <div data-testid="feature-page-meta-line" style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: SP.sm, fontSize: FS.sm, color: C.textSecondary }}>
           {model.stepsLine && <span data-testid="feature-page-steps-count" style={{ color: C.textHeading, fontWeight: 700 }}>{model.stepsLine}</span>}
           {model.stagesLine && <span data-testid="feature-page-stages-meta">{model.stagesLine}</span>}
+          {model.activeStageLine && <span data-testid="feature-page-stage-name">{model.activeStageLine}</span>}
+          {model.closedStateLine && <span data-testid="feature-page-state-line">{model.closedStateLine}</span>}
+          {model.followUpLine && <span data-testid="feature-page-followup">{model.followUpLine}</span>}
         </div>
+      )}
+      {model.countersLine && (
+        <button
+          type="button"
+          data-testid="feature-counters-line"
+          onClick={onOpenReview}
+          style={{
+            alignSelf: 'flex-start', textAlign: 'left', cursor: 'pointer',
+            padding: `${SP.xxs}px 0`, fontFamily: FONT.sans, fontSize: FS.sm, color: C.textHeading,
+          }}
+        >
+          {`${model.countersLine} ›`}
+        </button>
       )}
       {model.etaText && (
         <div data-testid="feature-page-eta" style={{ display: 'flex', alignItems: 'baseline', gap: SP.sm, flexWrap: 'wrap' }}>

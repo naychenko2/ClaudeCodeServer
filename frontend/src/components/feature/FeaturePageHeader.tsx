@@ -1205,17 +1205,21 @@ function RouteHeaderRow({ testId, tone, tag, children, actionLabel, onAction, is
 // подтверждено, или режим маршрута без предложения), строка с рамкой и есть путь к
 // подтверждению. Легаси-эпик (ни маршрута, ни предложения) сказать про маршрут не может:
 // строки нет, остаётся прежняя строка «старая фича» с «Выбрать шаблон».
-function RouteLinkRow({ label, awaiting, open, onOpen, isMobile }: {
-  label: string; awaiting: boolean; open: boolean; onOpen: () => void; isMobile: boolean;
+function RouteLinkRow({ label, awaiting, collapsed, open, onOpen, isMobile }: {
+  label: string; awaiting: boolean; collapsed: boolean; open: boolean; onOpen: () => void; isMobile: boolean;
 }) {
   // В строке — только «Маршрут: {имя} ›» (имя уже несёт короткую правку состояния, её
   // собирает вызывающий). Длинных служебных строк («снято: … · подтвердил человек») здесь
   // нет: они в раскрытом блоке.
+  // На паузе (Ш4б, макет 01 «пауза»): строка свёрнута — data-collapsed="true", и имя
+  // несёт «сейчас не действует» вместо служебных деталей: при паузе маршрут не работает,
+  // подробностей о нём в шапке нет.
   return (
     <button
       type="button"
       data-testid="feature-route-row"
       data-tone={awaiting ? 'action' : 'calm'}
+      data-collapsed={collapsed ? 'true' : undefined}
       aria-expanded={open}
       onClick={onOpen}
       style={{
@@ -1300,11 +1304,16 @@ export function FeaturePageWorkflowConfirm({ run, featureId, projectId, isMobile
   const nameText = confirmed
     ? routeNameText(confirmed, null)
     : shownProposal ? (name || shownProposal.templateId) : null;
+  // На паузе (Ш4б, макет 01 «пауза»): строка свёрнута, имя несёт «сейчас не действует» —
+  // маршрут при паузе не работает, его служебные подробности в шапке не звучат.
+  const paused = run.state === 'paused';
   // Ждущая строка называет и состояние коротко (тот же приём, что «· сейчас не действует»
   // в макете паузы): «Маршрут: t v1 · ждёт подтверждения ›». Подтверждённый — только имя.
-  const label = awaiting
-    ? (nameText ? `${nameText} · ждёт подтверждения` : 'не предложен')
-    : (nameText ?? 'не предложен');
+  const label = paused
+    ? (nameText ? `${nameText} · сейчас не действует` : 'не предложен')
+    : awaiting
+      ? (nameText ? `${nameText} · ждёт подтверждения` : 'не предложен')
+      : (nameText ?? 'не предложен');
 
   // Мобила предложения (F05): открытый блок — шторка, её не оборачивать в строку.
   if (proposalAwaitsConfirm(run) && open && isMobile) {
@@ -1312,7 +1321,7 @@ export function FeaturePageWorkflowConfirm({ run, featureId, projectId, isMobile
   }
   return (
     <div data-testid="feature-page-workflow-confirm" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, marginBottom: SP.md }}>
-      <RouteLinkRow label={label} awaiting={awaiting} open={open} onOpen={() => onOpen?.()} isMobile={isMobile} />
+      <RouteLinkRow label={label} awaiting={awaiting} collapsed={paused} open={open} onOpen={() => onOpen?.()} isMobile={isMobile} />
       {open && block(awaiting)}
     </div>
   );

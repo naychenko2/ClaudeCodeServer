@@ -109,11 +109,14 @@ class TurnLatencyReportTests(unittest.TestCase):
         reasons = step["missing_reasons"]
         self.assertEqual(1, reasons["duplicate_attempt"])
         self.assertEqual(1, reasons["blocked_by_human"])
-        self.assertEqual(1, reasons["blocked_by_another_request"])
-        self.assertEqual(2, reasons["no_previous_tool_result"])
+        # Ретрай d4 засчитан: пауза его шага заблокирована первой попыткой того же запроса.
+        self.assertEqual(2, reasons["blocked_by_another_request"])
+        self.assertEqual(1, reasons["no_previous_tool_result"])
 
         api = d["metrics_transcripts"]["apiRequestToFirstAssistantBlockMs"]
-        self.assertEqual(5, api["n"])  # 3000, 5000, 5000, 2000, 3000
+        # Значения: 500 (ретрай d4), 3000, 3000, 5000, 5000 — ретрай вошёл,
+        # безответная первая попытка отброшена как duplicate.
+        self.assertEqual(5, api["n"])
         self.assertEqual(3000.0, api["p50"])
         self.assertEqual(1, api["missing_reasons"]["without_answer"])
         self.assertEqual(1, api["missing_reasons"]["duplicate_attempt"])
@@ -133,14 +136,19 @@ class TurnLatencyReportTests(unittest.TestCase):
 
     def test_группы_содержат_нужные_размерности(self):
         d = self.data()
-        for dim in ("date", "provider_model", "commit", "cli_version", "commit_cli",
-                    "mcp_count_bucket", "route", "media", "actor", "spawned",
+        for dim in ("date", "provider_model", "cli_version", "mcp_count_bucket",
+                    "route", "light_profile", "actor", "spawned",
                     "attempts", "fallback", "outcome"):
             self.assertIn(dim, d["groups_passports"])
-        for dim in ("cli_version", "provider_model", "commit", "commit_cli",
-                    "mcp_fingerprint", "mcp_count_bucket", "mcp_profile",
-                    "route", "media", "actor"):
+        for dim in ("cli_version", "provider_model", "mcp_fingerprint",
+                    "mcp_count_bucket", "mcp_profile",
+                    "route", "light_profile", "actor"):
             self.assertIn(dim, d["groups_transcripts"])
+        # Подставленный из мета commit не публикуется как измеренная размерность (ревью M3),
+        # а прежняя размерность media переименована в light_profile (ревью M4).
+        for dim in ("commit", "commit_cli", "media"):
+            self.assertNotIn(dim, d["groups_passports"])
+            self.assertNotIn(dim, d["groups_transcripts"])
 
     def test_группы_n_меньше_десяти_помечены(self):
         d = self.data()
@@ -157,8 +165,8 @@ class TurnLatencyReportTests(unittest.TestCase):
         self.assertEqual({"server", "local-device", "unknown"}, routes)
         actors = {r["value"] for r in d["groups_passports"]["actor"]}
         self.assertEqual({"manual", "executor", "background", "unknown"}, actors)
-        media = {r["value"] for r in d["groups_passports"]["media"]}
-        self.assertEqual({"ordinary/light", "full/media", "unknown"}, media)
+        lp = {r["value"] for r in d["groups_passports"]["light_profile"]}
+        self.assertEqual({"ordinary/light", "full/media", "unknown"}, lp)
 
         tr_routes = {r["value"] for r in d["groups_transcripts"]["route"]}
         self.assertEqual({"server", "local-device"}, tr_routes)
@@ -166,6 +174,46 @@ class TurnLatencyReportTests(unittest.TestCase):
         self.assertEqual({"sha-aaa", "sha-bbb"}, fingerprints)
         profiles = {r["value"] for r in d["groups_transcripts"]["mcp_profile"]}
         self.assertEqual({"memory,tasks", "fal-ai,glif"}, profiles)
+
+    # ------------------------------------------------------------ дедуп попыток и подписи
+
+    def run_mini(self, lines):
+        """Мини-прогон одной CLI-сессии: фикстура пишется во временный каталог."""
+        tr = os.path.join(self.tmp.name, "tr")
+        proj = os.path.join(tr, "projects", "p")
+        os.makedirs(proj)
+        with open(os.path.join(proj, "x.jsonl"), "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        out = os.path.join(self.tmp.name, "mini.json")
+        code = report_mod.main([
+            "--passports", os.path.join(self.tmp.name, "нет-такого"),
+            "--transcripts", tr,
+            "--since", "2026-11-21", "--until", "2026-11-21",
+            "--format", "json", "--out", out,
+        ])
+        self.assertEqual(0, code)
+        with open(out, encoding="utf-8") as f:
+            return json.loads(f.read())
+
+    def test_ретрай_оставляет_попытку_с_ответом(self):
+        """Две попытки одного запроса, ответ только на второй (ревью M2)."""
+        lines = [
+            '{"type":"api-request","id":"r1","timestamp":"2026-11-21T09:00:00.000Z","requestDigest":"d1","params":{"model":"m"}}',
+            '{"type":"api-request","id":"r2","timestamp":"2026-11-21T09:00:01.000Z","requestDigest":"d1","params":{"model":"m"}}',
+            '{"type":"assistant","requestRef":"r2","timestamp":"2026-11-21T09:00:01.500Z","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}',
+        ]
+        d = self.run_mini(lines)
+        api = d["metrics_transcripts"]["apiRequestToFirstAssistantBlockMs"]
+        self.assertEqual(1, api["n"])                      # одна попытка засчитана
+        self.assertEqual(500.0, api["p50"])                # интервал второй попытки
+        self.assertEqual(0, api["missing_reasons"]["without_answer"])
+        self.assertEqual(1, api["missing_reasons"]["duplicate_attempt"])
+
+    def test_md_подписи_размерностей_и_шапка(self):
+        """Заголовок light_profile с пометкой, commit в шапке помечен (ревью M3/M4)."""
+        text = self.run_report("md-check", "md")
+        self.assertIn("light_profile (признак LightContext", text)
+        self.assertIn("не измеренный признак", text)
 
     # ------------------------------------------------------------ обезличенность и повтор
 

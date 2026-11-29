@@ -1,0 +1,5 @@
+[
+  {"Id": "s-1", "ClaudeSessionId": "c-1", "ProjectId": "p-server", "PersonaId": "pe-light", "TaskExecution": false, "Origin": "Manual"},
+  {"Id": "s-2", "ClaudeSessionId": "c-2", "ProjectId": "p-local", "PersonaId": "pe-full", "TaskExecution": true, "Origin": "Task"},
+  {"Id": "s-3", "ClaudeSessionId": null, "ProjectId": "p-server", "PersonaId": null, "TaskExecution": false, "Origin": "Automation"}
+]

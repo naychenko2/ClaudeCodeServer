@@ -23,7 +23,7 @@ Read-only анализатор: читает входы, пишет один о�
 
 Межшаговые фазы считаются по тем же CLI-транскриптам и тому же алгоритму, что в
 аудите от 27.11.2026: только основной агент (isSidechain != true), одна попытка на
-запрос (дедуп по requestDigest), а пауза шага берётся лишь между tool_result и
+запрос — та, у которой есть ответ (дедуп по requestDigest), а пауза шага берётся лишь между tool_result и
 СЛЕДУЮЩИМ api-request этого же шага — без реплики человека и без assistant между ними.
 """
 
@@ -67,8 +67,8 @@ def parse_args(argv=None):
                    help="Каталог data (sessions.json/projects.json/personas.json) для атрибуции групп")
     p.add_argument("--since", required=True, help="Начало окна, YYYY-MM-DD (UTC, включительно)")
     p.add_argument("--until", required=True, help="Конец окна, YYYY-MM-DD (UTC, включительно)")
-    p.add_argument("--commit", default=None, help="Коммит кода CCS для групп (commit + версия CLI)")
-    p.add_argument("--meta", default=None, help="JSON с полями commit/note; --commit важнее")
+    p.add_argument("--commit", default=None, help="Коммит кода CCS для шапки отчёта (атрибутика сборки, не измеренный признак)")
+    p.add_argument("--meta", default=None, help="JSON с полями commit/note для шапки; --commit важнее")
     p.add_argument("--format", choices=["json", "md"], default="json")
     p.add_argument("--out", default=None, help="Файл отчёта; без него — stdout")
     return p.parse_args(argv)
@@ -221,7 +221,7 @@ class Directory:
             return "manual"
         return "unknown"
 
-    def media_of(self, session):
+    def light_profile_of(self, session):
         if not session:
             return "unknown"
         peid = session.get("PersonaId") or session.get("personaId")
@@ -236,14 +236,14 @@ class Directory:
         return {
             "route": self.route_of(session),
             "actor": self.actor_of(session),
-            "media": self.media_of(session),
+            "light_profile": self.light_profile_of(session),
         }
 
     def attributes_for_csid(self, csid):
         """Атрибуты по CLI-сессии: однозначное значение или unknown."""
         sessions = self.sessions_by_csid.get(csid) or []
         out = {}
-        for key in ("route", "actor", "media"):
+        for key in ("route", "actor", "light_profile"):
             values = {self.attributes_for_session(s)[key] for s in sessions}
             out[key] = values.pop() if len(values) == 1 else "unknown"
         return out
@@ -341,9 +341,8 @@ def _passport_row(d, started_ms, directory):
         "mcp_server_count": _int_or_none(d.get("mcpServerCount")),
         "route": attrs["route"],
         "actor": attrs["actor"],
-        "media": attrs["media"],
+        "light_profile": attrs["light_profile"],
         "cli_version": "unknown",
-        "commit": None,  # подставится из мета
         "values": {
             "promptAssemblyMs": prompt,
             "spawnToInitMs": spawn,
@@ -503,7 +502,24 @@ def _parse_transcript_file(path, start_ms, end_ms, cov):
         "blocked_by_assistant": 0,
         "blocked_by_request": 0,
     }
-    seen_digest = set()
+    # Дедуп попыток одного запроса (одинаковый requestDigest): ретрай того же запроса
+    # не должен терять измерение (ревью M2): из нескольких попыток оставляем ту, у
+    # которой есть ответ; если у обеих есть или ни у одной — первую. Отброшенные идут
+    # в coverage как duplicate_attempt.
+    best_attempt = {}
+    for idx, (ts, kind, payload) in enumerate(events):
+        if kind != "req" or not (start_ms <= ts < end_ms):
+            continue
+        key = payload.get("digest") or payload.get("id")
+        if key in best_attempt:
+            first_idx = best_attempt[key]
+            if (events[first_idx][2].get("id") not in assistants
+                    and payload.get("id") in assistants):
+                best_attempt[key] = idx  # первая без ответа, эта с ответом
+            continue
+        best_attempt[key] = idx
+
+    chosen = set(best_attempt.values())
 
     for idx, (ts, kind, payload) in enumerate(events):
         if kind != "req":
@@ -512,12 +528,10 @@ def _parse_transcript_file(path, start_ms, end_ms, cov):
             cov["requests_out_of_window"] += 1
             continue
         local["requests_in_window"] += 1
-        digest = payload.get("digest")
-        key = digest or payload.get("id")
-        if key in seen_digest:
+        key = payload.get("digest") or payload.get("id")
+        if best_attempt.get(key) != idx:
             local["duplicate"] += 1
             continue
-        seen_digest.add(key)
 
         ref = payload.get("id")
         if ref in assistants:
@@ -581,7 +595,7 @@ def _parse_transcript_file(path, start_ms, end_ms, cov):
         "counters": local,
         "route": "unknown",
         "actor": "unknown",
-        "media": "unknown",
+        "light_profile": "unknown",
         "values": {
             "toolResultToNextApiMs": step_pauses,
             "apiRequestToFirstAssistantBlockMs": latencies,
@@ -660,18 +674,16 @@ def summarize_transcripts(sessions, cov):
     }
 
 
-def passport_dimensions(record, commit):
+def passport_dimensions(record):
     provider_model = f"{record['provider']}/{record['model']}"
     cli_version = record["cli_version"]
     return {
         "date": record["date"],
         "provider_model": provider_model,
-        "commit": commit or "unknown",
         "cli_version": cli_version,
-        "commit_cli": f"{commit or 'unknown'} / cli {cli_version}",
         "mcp_count_bucket": mcp_bucket(record["mcp_server_count"]),
         "route": record["route"],
-        "media": record["media"],
+        "light_profile": record["light_profile"],
         "actor": record["actor"],
         "spawned": "true" if record["spawned"] else ("false" if record["spawned"] is False else "unknown"),
         "attempts": "1" if record["attempts"] == 1 else (">1" if record["attempts"] > 1 else "unknown"),
@@ -680,38 +692,41 @@ def passport_dimensions(record, commit):
     }
 
 
-def transcript_dimensions(session, commit):
+def transcript_dimensions(session):
     return {
         "cli_version": session["cli_version"],
         "provider_model": f"{session['provider']}/{session['model']}",
-        "commit": commit or "unknown",
-        "commit_cli": f"{commit or 'unknown'} / cli {session['cli_version']}",
         "mcp_fingerprint": session["mcp_fingerprint"],
         "mcp_count_bucket": mcp_bucket(session["mcp_server_count"]),
         "mcp_profile": session["mcp_profile"],
         "route": session["route"],
-        "media": session["media"],
+        "light_profile": session["light_profile"],
         "actor": session["actor"],
     }
 
 
 PASSPORT_DIMENSION_ORDER = [
-    "date", "provider_model", "commit", "cli_version", "commit_cli",
-    "mcp_count_bucket", "route", "media", "actor", "spawned", "attempts",
-    "fallback", "outcome",
+    "date", "provider_model", "cli_version", "mcp_count_bucket", "route",
+    "light_profile", "actor", "spawned", "attempts", "fallback", "outcome",
 ]
 
 TRANSCRIPT_DIMENSION_ORDER = [
-    "cli_version", "provider_model", "commit", "commit_cli", "mcp_fingerprint",
-    "mcp_count_bucket", "mcp_profile", "route", "media", "actor",
+    "cli_version", "provider_model", "mcp_fingerprint", "mcp_count_bucket",
+    "mcp_profile", "route", "light_profile", "actor",
 ]
 
+# Подписи размерностей для md-заголовков: light_profile — это признак LightContext
+# персоны, а не измеренный признак «медиа»-нагрузки (ревью M4).
+DIMENSION_TITLES = {
+    "light_profile": "light_profile (признак LightContext персоны — не «медиа»-нагрузка)",
+}
 
-def group_passports(records, commit):
+
+def group_passports(records):
     dims = PASSPORT_DIMENSION_ORDER
     buckets = {d: defaultdict(list) for d in dims}
     for r in records:
-        key = passport_dimensions(r, commit)
+        key = passport_dimensions(r)
         for d in dims:
             buckets[d][key[d]].append(r)
     result = {}
@@ -729,11 +744,11 @@ def group_passports(records, commit):
     return result
 
 
-def group_transcripts(sessions, commit, cov):
+def group_transcripts(sessions, cov):
     dims = TRANSCRIPT_DIMENSION_ORDER
     buckets = {d: defaultdict(list) for d in dims}
     for s in sessions:
-        key = transcript_dimensions(s, commit)
+        key = transcript_dimensions(s)
         for d in dims:
             buckets[d][key[d]].append(s)
     result = {}
@@ -825,8 +840,8 @@ def build_report(args):
         },
         "metrics_passports": summarize_passports(passports),
         "metrics_transcripts": summarize_transcripts(transcripts, transcript_cov),
-        "groups_passports": group_passports(passports, commit),
-        "groups_transcripts": group_transcripts(transcripts, commit, transcript_cov),
+        "groups_passports": group_passports(passports),
+        "groups_transcripts": group_transcripts(transcripts, transcript_cov),
         "outcomes": outcome_block(passports),
         "notes": [],
     }
@@ -872,7 +887,8 @@ def render_md(report):
     w = report["window"]
     out.append(f"# Замер задержек хода — {w['since']}..{w['until']} (UTC)")
     out.append("")
-    out.append(f"Коммит: `{report['build']['commit']}`. Схема отчёта: `{report['schema']}`.")
+    out.append(f"Коммит: `{report['build']['commit']}` (из мета прогона, не измеренный признак). "
+               f"Схема отчёта: `{report['schema']}`.")
     out.append("")
     out.append("Только агрегаты: ни идентификаторов чатов, ни путей, ни имён владельцев.")
     out.append("")
@@ -928,7 +944,7 @@ def render_md(report):
         rows = report["groups_passports"].get(dim) or []
         if not rows:
             continue
-        out.append(f"### {dim}")
+        out.append(f"### {DIMENSION_TITLES.get(dim, dim)}")
         out.append("")
         out.append("| Значение | Ходов | prompt p50 | prompt p90 | spawn p50 | spawn p90 "
                    "| content p50 | recall p50 | recall n | missing spawn | n<10 |")
@@ -949,7 +965,7 @@ def render_md(report):
         rows = report["groups_transcripts"].get(dim) or []
         if not rows:
             continue
-        out.append(f"### {dim}")
+        out.append(f"### {DIMENSION_TITLES.get(dim, dim)}")
         out.append("")
         out.append("| Значение | Запросов | step p50 | step p90 | api p50 | api p90 | n<10 |")
         out.append("|---|---:|---:|---:|---:|---:|:--:|")

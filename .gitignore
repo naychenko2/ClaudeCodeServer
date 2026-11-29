@@ -8,6 +8,8 @@ client/**/obj/
 *.user
 .vs/
 data/
+# Фикстура анализатора задержек: data-каталог фикстуры реинклюдим, общий паттерн data/ выше его глотает
+!scripts/ops/fixtures/**/data/
 # Отчёты dotnet test (--logger trx и т.п.) — локальный прогон, не артефакт репозитория
 TestResults/
 

@@ -10,6 +10,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { parseHTML } from 'linkedom';
 
 vi.hoisted(() => {
@@ -153,6 +154,7 @@ vi.mock('../chat/ChatHeaderBar', async () => {
 
 // Импорт после глобалов и моков: граф ChatPanel не должен читать DOM/сторы до подстановки
 const { ChatPanel } = await import('../ChatPanel');
+const { ListDateDivider } = await import('../ListDateDivider');
 
 const chatSession = { id: 's1', name: 'Лента', projectId: null, mode: 'default', createdAt: '', updatedAt: '' } as never;
 
@@ -230,5 +232,114 @@ describe('Ш2: контейнер ленты и разделители дней'
     const feed = feedEl();
     expect(feed, 'ленты нет').not.toBeNull();
     expect((feed!.textContent ?? ''), 'сегодняшнему дню поставлен разделитель').not.toContain('Сегодня');
+  });
+});
+
+// R-Ш2 1: окно рендера (WINDOW_FIRST=50) отрезало сам узел начала дня — в стартовом
+// виде ленты с чужими днями подписи не было вовсе. Теперь границу считает
+// feedVisibleDayDividers по видимому срезу: «Вчера» стоит на первом ВИДИМОМ элементе
+// дня, а расширение окна пересчитывает карту и не дублирует границу.
+describe('R-Ш2: разделитель в окне рендера', () => {
+  // 60 реплик вчера + 20 сегодня = 80 узлов (каждый user_message — свой узел);
+  // окно по умолчанию скрывает первые 30 — начало вчера остаётся за окном,
+  // в окне только хвост вчерашнего дня. Тексты без слова «Вчера»: иначе
+  // счёт входждений считал бы и их (приём верхнего кейса)
+  const longFeed = () => {
+    const items: any[] = [];
+    for (let k = 0; k < 60; k++) items.push({ kind: 'user_message', text: `Вопрос A${String(k).padStart(2, '0')}`, ts: atDay(1, 9) });
+    for (let k = 0; k < 20; k++) items.push({ kind: 'user_message', text: `Вопрос B${String(k).padStart(2, '0')}`, ts: atDay(0, 9) });
+    return items;
+  };
+
+  const marksIn = (text: string) => (text.match(/Вчера/g) ?? []).length;
+
+  // Соседний кейс мог оставить живой root (unmount вне act в linkedom не гарантирован):
+  // рендерим в уникальный host и читаем только его ленту, не весь документ
+  let hostSeq = 0;
+  const renderInUniqueHost = async () => {
+    const host = doc.createElement('div');
+    host.id = `root-${(hostSeq += 1)}`;
+    doc.body.appendChild(host);
+    const root = createRoot(host);
+    liveRoot = root;
+    await act(async () => {
+      root.render(createElement(ChatPanel, {
+        session: chatSession,
+        attachedFiles: [],
+        onAttachedFilesChange: () => {},
+      }));
+    });
+    await act(async () => { await new Promise(r => setTimeout(r, 60)); });
+    const feed = host.querySelector('[data-testid="chat-feed"]');
+    expect(feed, 'ленты нет — проверка несерьёзна').toBeTruthy();
+    return feed as Element;
+  };
+  const yesterdaySpanIn = (root: Element) =>
+    Array.from(root.querySelectorAll('span')).find(s => (s.textContent ?? '').trim() === 'Вчера');
+
+  async function clickShowEarlier(feed: Element) {
+    const btn = Array.from(feed.querySelectorAll('button'))
+      .find(b => (b.textContent ?? '').includes('Показать предыдущие'));
+    expect(btn, 'кнопки «Показать предыдущие» нет — окна не было').toBeTruthy();
+    await act(async () => { (btn as HTMLElement).click(); });
+  }
+
+  it('окно отрезает начало дня: «Вчера» ровно один, на первом видимом элементе дня', async () => {
+    itemsRef.v = longFeed();
+    const feed = await renderInUniqueHost();
+    const text = feed.textContent ?? '';
+    expect(marksIn(text), `разделителей «Вчера» в окне не ровно один: ${marksIn(text)}`).toBe(1);
+    // Окно: первые 30 узлов скрыты — ранний хвост вчерашнего дня в DOM отсутствует
+    expect(text, 'скрытый окном элемент всё же отрендерен').not.toContain('Вопрос A29');
+    // …а плашка стоит перед первым видимым элементом вчерашнего дня (узел 30)
+    expect(text.indexOf('Вчера'), 'разделитель не перед первым видимым элементом дня')
+      .toBeLessThan(text.indexOf('Вопрос A30'));
+    // today's elements are not labeled
+    expect(text.indexOf('Вчера'), 'разделитель уехал за сегодняшние элементы')
+      .toBeLessThan(text.indexOf('Вопрос B00'));
+  });
+
+  it('расширение окна не дублирует разделитель и не меняет порядок реплик', async () => {
+    itemsRef.v = longFeed();
+    const feed = await renderInUniqueHost();
+    await clickShowEarlier(feed);
+    const text = feed.textContent ?? '';
+    expect(marksIn(text), `после подгрузки разделителей «Вчера» не ровно один: ${marksIn(text)}`).toBe(1);
+    // Все 80 реплик на месте и в порядке ленты: плашка — перед первым элементом дня
+    const order = ['Вопрос A00', 'Вопрос A29', 'Вопрос A30', 'Вопрос A59', 'Вопрос B00', 'Вопрос B19'];
+    let prev = text.indexOf('Вчера');
+    expect(prev, 'после подгрузки разделителя нет вовсе').toBeGreaterThanOrEqual(0);
+    for (const t of order) {
+      const at = text.indexOf(t);
+      expect(at, `реплики ${t} нет в ленте`).toBeGreaterThanOrEqual(0);
+      expect(at, `порядок нарушен: ${t} идёт раньше предыдущей`).toBeGreaterThan(prev);
+      prev = at;
+    }
+  });
+
+  it('разделитель ленты не липкий: над чужим днём он не висит (R-Ш2 2)', async () => {
+    // Тот же срез окна: плашка «Вчера» ищется по её тексту, стиль — у её корневого div
+    itemsRef.v = longFeed();
+    const feed = await renderInUniqueHost();
+    const span = yesterdaySpanIn(feed);
+    expect(span, 'плашки «Вчера» в окне нет — проверка несерьёзна').toBeTruthy();
+    const style = (span!.parentElement as Element).getAttribute('style') ?? '';
+    expect(style, 'у разделителя ленты есть липкость').not.toContain('sticky');
+    expect(style, 'у разделителя ленты нет явного position:static (применённый вариант)').toContain('position:static');
+  });
+});
+
+// R-Ш2 2: липкость остаётся там, где она была: в списках чатов (plain) — со своей
+// групповой обёрткой; для ленты — plainStatic без позиции вовсе.
+describe('R-Ш2: варианты ListDateDivider', () => {
+  it('plain (списки чатов) — липкий, как был', () => {
+    const html = renderToStaticMarkup(createElement(ListDateDivider, { title: 'Вчера', plain: true }));
+    expect(html, 'plain-разделитель потерял липкость').toContain('position:sticky');
+  });
+
+  it('plainStatic (лента) — та же типографика, без липкости', () => {
+    const html = renderToStaticMarkup(createElement(ListDateDivider, { title: 'Вчера', plainStatic: true }));
+    expect(html, 'plainStatic получил липкость').not.toContain('sticky');
+    expect(html, 'plainStatic потерял разрядку прописной подписи').toContain('text-transform:uppercase');
   });
 });

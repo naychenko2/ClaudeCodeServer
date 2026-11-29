@@ -36,10 +36,39 @@ export function feedDayLabel(dayStart: number): string {
   return d.getFullYear() === new Date().getFullYear() ? base : `${base} ${d.getFullYear()}`;
 }
 
+// Для среза окна рендера: карта «позиция узла в видимом срезе → подпись».
+// Вход — item-индексы start каждого видимого узла (порядок ленты). Граница — первый
+// ВИДИМЫЙ элемент прошлого дня: когда начало дня отрезано окном (его элемент скрыт),
+// плашка встаёт на первом видимом элементе того же дня — день внутри окна не должен
+// оставаться без подписи (находка R-Ш2 1). Одна плашка на день: повторные элементы
+// того же дня второй границы не дают.
+export function feedVisibleDayDividers(starts: readonly number[], items: readonly object[]): Map<number, string> {
+  const todayStart = startOfToday();
+  const dayAt = (idx: number): number | null => {
+    const ts = (items[idx] as { ts?: unknown } | undefined)?.ts;
+    if (typeof ts !== 'number' || Number.isNaN(ts)) return null;
+    return dayKeyOf(ts);
+  };
+  const out = new Map<number, string>();
+  const placed = new Set<number>(); // дни, чья плашка уже в срезе
+  starts.forEach((idx, pos) => {
+    const day = dayAt(idx);
+    if (day === null) return; // элемент без ts: к какому он дню — неизвестно
+    if (day >= todayStart) return; // сегодняшний день разделителя не требует
+    if (placed.has(day)) return; // этот день в срезе уже подписан
+    placed.add(day);
+    out.set(pos, feedDayLabel(day));
+  });
+  return out;
+}
+
 // Карта ленты «индекс первого элемента прошлого дня → подпись разделителя». Элементы без
 // ts (старая история) пропускаются: без времени нельзя сказать, к какому дню они относятся.
 // Тип параметра — object, а не { ts }: у половины вариантов ChatItem поля ts нет вовсе,
 // и строгий тип отбрасывал бы весь union; здесь читается только ts, остальное не нужно.
+// Для ленты больше не используется: окно рендера отрезало бы узел границы (R-Ш2 1) —
+// лента читает feedVisibleDayDividers. Держится как описание правила по всей истории
+// и покрыт lib/feedDays.test.ts.
 export function feedDayDividers(items: readonly object[]): Map<number, string> {
   const todayStart = startOfToday();
   const seen = new Set<number>();

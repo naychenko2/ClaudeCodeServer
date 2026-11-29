@@ -73,7 +73,7 @@ import { ChatProjectContext, ToolLivenessContext, ChatTreePathContext, ChatSessi
 import { WaitingIndicator } from './ui/WaitingIndicator';
 import { TurnPlanPill } from './chat/TurnPlanPill';
 import { ListDateDivider } from './ListDateDivider';
-import { feedDayDividers } from '../lib/feedDays';
+import { feedVisibleDayDividers } from '../lib/feedDays';
 import { useFeatureRuns } from '../lib/featureRuns';
 import { useFeaturesIndex, featureOf } from '../lib/featuresIndex';
 import { Modal, ModalActions, ConfirmDialog, Button, Notice } from './ui';
@@ -197,7 +197,7 @@ interface Props {
 }
 
 // Предел одной загрузки — совпадает с RequestSizeLimit эндпоинта загрузки вложений
-// Окно рендера ленты (см. hiddenCount/visibleNodes): в DOM живут только последние
+// Окно рендера ленты (см. hiddenCount/feedNodes): в DOM живут только последние
 // WINDOW_FIRST узлов — длинные чаты (тысячи элементов, десятки тысяч узлов DOM)
 // больше не держат главный поток секундами при открытии. Более ранняя история
 // догружается пачками по WINDOW_STEP: кнопкой «Показать предыдущие» или
@@ -2234,12 +2234,6 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     return { at, suppressed };
   }, [items]);
 
-  // Разделители дней ленты (находка 1.6 п.1): plain-подпись на ПЕРВОМ элементе каждого
-  // прошлого дня («Вчера», «25 ноября»). Сегодняшний день разделителя не получает —
-  // текущий день известен без подписи. Дни считает lib/feedDays по календарному дню,
-  // а не по timestamp: два сообщения одного дня дают один разделитель
-  const dayDividers = useMemo(() => feedDayDividers(items), [items]);
-
   // «Командная реализация»: ход координатора — ход самого чата (он же персона чата),
   // поэтому он показывается обычной репликой этой персоны, как любой её ответ.
   // Свёртка в CoordinatorTurnCard была нужна, пока автор выглядел чужим — теперь,
@@ -2390,11 +2384,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     let i = 0;
     let prevNodeWasBlock = false;
     while (i < display.length) {
-      // Разделитель дня — до любой ветки цикла: даже если сам граничный элемент
-      // подавлен или пустой, его позиция — начало строки этого дня, и разделитель
-      // обязан встать перед первым видимым элементом дня
-      const dayLabel = dayDividers.get(i);
-      if (dayLabel) pushNode(<ListDateDivider key={`day-${i}`} plain title={dayLabel} />, i);
+      // Разделителей дня здесь нет намеренно: окно рендера может отрезать сам узел
+      // границы, и день внутри окна остался бы без подписи вовсе (находка R-Ш2 1).
+      // Плашку строит feedNodes ниже — после среза окна, на первом видимом элементе дня
       // Ошибки прошлых дней: все ошибки одного дня рисуются одной группой на месте
       // первой из них, остальные пропускаем (индексы при этом не съезжают)
       if (errorGroups.suppressed.has(i)) { i++; continue; }
@@ -2681,7 +2673,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     // personasVersion: findConsultedPersona матчит по стору персон — после его загрузки
     // карточки консультаций пересобираются с активностью внутри
     // eslint-disable-next-line react-hooks/exhaustive-deps -- personasVersion — намеренный cache-bust: пересборка карточек после загрузки стора персон
-  }, [items, renderItem, childFeedKinds, batchByIndex, execZone, online, onOpenFile, project, handleRevert, personasVersion, sphereOf, sessionBusy, toolLivenessCtx, turnBoundaries, mediaVisibility, errorGroups, dayDividers, teamImplementState, session.id]);
+  }, [items, renderItem, childFeedKinds, batchByIndex, execZone, online, onOpenFile, project, handleRevert, personasVersion, sphereOf, sessionBusy, toolLivenessCtx, turnBoundaries, mediaVisibility, errorGroups, teamImplementState, session.id]);
 
   // Прыжок из баннера к карточке: лента режется окном (WINDOW_FIRST=50), и нужный
   // узел за пределами видимой области физически отсутствует в DOM — простой
@@ -2725,13 +2717,37 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     hiddenCount ?? Math.max(0, renderedItems.length - WINDOW_FIRST),
     Math.max(0, renderedItems.length - 1),
   );
-  const visibleNodes = useMemo(
-    // map в ReactNode[]: всё, что ниже (Provider-цепочка → {visibleNodes}), ждёт
-    // рендер-детей, а не структуру {node, start}. После смены типа renderedItems
-    // единая точка правды: hidden/visibleNodes/jumpToEscalation смотрят на один массив
-    () => (hidden > 0 ? renderedItems.slice(hidden) : renderedItems).map(n => n.node),
+  const visibleSlice = useMemo(
+    // Срез окна остаётся на индексах renderedItems: hidden/jumpToEscalation смотрят
+    // на тот же массив (одна координата, рассинхронить нельзя)
+    () => (hidden > 0 ? renderedItems.slice(hidden) : renderedItems),
     [renderedItems, hidden],
   );
+  const feedNodes = useMemo(() => {
+    // Разделители дней (находка 1.6 п.1 + R-Ш2 1): их нет в renderedItems и их не
+    // режет окно — плашку ставит здесь feedVisibleDayDividers на ПЕРВОМ ВИДИМОМ
+    // элементе каждого прошлого дня: когда начало дня отрезано окном, подпись встаёт
+    // на первом видимом элементе того же дня, а не исчезает вместе с узлом границы.
+    // Дни считает lib/feedDays по календарному дню: два сообщения одного дня — одна
+    // плашка; сегодняшний день разделителя не получает; расширение окна пересчитывает
+    // карту по новому срезу и не дублирует границу. Порядок узлов не меняется:
+    // плашка — отдельный элемент перед своим первым элементом, map в ReactNode[]
+    // (Provider-цепочка ниже ждёт рендер-детей, а не структуру {node, start}).
+    // Детская лента (childFeedKinds) разделителей не получает — как прежде: её виды
+    // вне взрослой хронологии.
+    if (childFeedKinds) return visibleSlice.map(n => n.node);
+    const labels = feedVisibleDayDividers(visibleSlice.map(n => n.start), items);
+    const nodes: React.ReactNode[] = [];
+    visibleSlice.forEach((n, pos) => {
+      const label = labels.get(pos);
+      // plainStatic — без sticky: в ленте нет групповой обёртки дня, и липкая плашка
+      // при прокрутке повисала бы над чужим днём, утвервая о нём ложное (R-Ш2 2;
+      // в макете 04 .day без sticky). Липкость остаётся в списках чатов (plain)
+      if (label) nodes.push(<ListDateDivider key={`day-${n.start}`} plainStatic title={label} />);
+      nodes.push(n.node);
+    });
+    return nodes;
+  }, [visibleSlice, items, childFeedKinds]);
 
   // Подгрузка более ранних сообщений. Компенсация scrollTop на высоту вставленного
   // блока — layout-эффектом до кадра, чтобы видимая часть ленты не сдвигалась
@@ -2997,7 +3013,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           </>
         )}
 
-        <FalCostContext.Provider value={falCostByRequest}><GlifCostContext.Provider value={glifCostByJob}><MediaVisibilityContext.Provider value={mediaVisibility}><ChatProjectContext.Provider value={projectCtx}><ChatTreePathContext.Provider value={treePathCtx}><ChatSessionContext.Provider value={session.id}><ChatOpenFileContext.Provider value={onOpenFile ?? null}><ChatOpenReaderContext.Provider value={onOpenReader ?? null}><ChatOpenTaskContext.Provider value={onOpenTaskAside ?? null}><TeamPlanContext.Provider value={teamPlanCtx}><TeamEscalationContext.Provider value={teamEscalationCtx}><SpeakingItemContext.Provider value={speakingItem}><ToolLivenessContext.Provider value={toolLivenessCtx}><ChildFeedContext.Provider value={!!childFeedKinds}>{visibleNodes}</ChildFeedContext.Provider></ToolLivenessContext.Provider></SpeakingItemContext.Provider></TeamEscalationContext.Provider></TeamPlanContext.Provider></ChatOpenTaskContext.Provider></ChatOpenReaderContext.Provider></ChatOpenFileContext.Provider></ChatSessionContext.Provider></ChatTreePathContext.Provider></ChatProjectContext.Provider></MediaVisibilityContext.Provider></GlifCostContext.Provider></FalCostContext.Provider>
+        <FalCostContext.Provider value={falCostByRequest}><GlifCostContext.Provider value={glifCostByJob}><MediaVisibilityContext.Provider value={mediaVisibility}><ChatProjectContext.Provider value={projectCtx}><ChatTreePathContext.Provider value={treePathCtx}><ChatSessionContext.Provider value={session.id}><ChatOpenFileContext.Provider value={onOpenFile ?? null}><ChatOpenReaderContext.Provider value={onOpenReader ?? null}><ChatOpenTaskContext.Provider value={onOpenTaskAside ?? null}><TeamPlanContext.Provider value={teamPlanCtx}><TeamEscalationContext.Provider value={teamEscalationCtx}><SpeakingItemContext.Provider value={speakingItem}><ToolLivenessContext.Provider value={toolLivenessCtx}><ChildFeedContext.Provider value={!!childFeedKinds}>{feedNodes}</ChildFeedContext.Provider></ToolLivenessContext.Provider></SpeakingItemContext.Provider></TeamEscalationContext.Provider></TeamPlanContext.Provider></ChatOpenTaskContext.Provider></ChatOpenReaderContext.Provider></ChatOpenFileContext.Provider></ChatSessionContext.Provider></ChatTreePathContext.Provider></ChatProjectContext.Provider></MediaVisibilityContext.Provider></GlifCostContext.Provider></FalCostContext.Provider>
 
         {/* Карточка «Готовит план…»: стадия планирования идёт минутами (потолок
             планировщика 300с), и молчащая лента читалась как «всё встало» (прод 2026-08-04).

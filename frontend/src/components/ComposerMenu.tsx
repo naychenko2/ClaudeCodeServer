@@ -17,6 +17,8 @@ const MENU_MAX_H = 420;
 export interface ComposerMenuItem {
   value: string;
   label: string;
+  // Вторичная подпись перед бейджем (напр. ценовой класс модели) — короткая, служебная
+  price?: string;
   description?: string;
   hint?: string;       // вторичный текст рядом с подписью (напр. текущая версия семейства модели)
   icon?: ReactNode;
@@ -225,6 +227,15 @@ export function ComposerMenu({
                             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                           }}>
                             {it.hint}
+                          </span>
+                        )}
+                        {/* Служебная короткая подпись (цена модели): глуше имени, перед
+                            бейджем окна — строка читается «имя · цена · окно» */}
+                        {it.price && (
+                          <span style={{
+                            flexShrink: 0, fontSize: FS.xs, color: C.textMuted, whiteSpace: 'nowrap',
+                          }}>
+                            {it.price}
                           </span>
                         )}
                         {it.badge}

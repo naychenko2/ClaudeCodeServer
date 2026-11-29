@@ -504,18 +504,11 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
       mobileTitle={label}
       closeTitle="Закрыть"
       closeTestId="feature-page-close"
-      name={
-        // Название — один раз на странице (Ш4а, аудит 2.3 п.1): H1 в теле (FeaturePageHero).
-        // В тулбаре его нет: ряд остаётся глифом, состоянием и действиями, а пустой
-        // flex-контейнер CenterViewShell держит действия у правого края. На 360 верхняя
-        // часть тела может не попасть в видимую прокрутку — там название остаётся в тулбаре
-        // (flex-item с ellipsis, как имя файла: m1 Майи).
-        isMobile
-          ? <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
-          : null
-      }
-      nameTitle={isMobile ? title : undefined}
-      nameTestId={isMobile ? 'feature-page-title' : undefined}
+      // Название — один раз на странице (Ш4а, аудит 2.3 п.1; доработка Ш4а): только H1
+      // в теле (FeaturePageHero), на любой ширине — в тулбаре его нет ни на десктопе, ни
+      // на мобиле. Ряд остаётся глифом, состоянием и действиями; пустой flex-контейнер
+      // CenterViewShell держит действия у правого края (как десктопная ветка).
+      name={null}
       leading={
         // Глиф состояния — аналог плитки типа файла (14 px).
         <span data-testid="feature-page-glyph" style={{ display: 'flex', flexShrink: 0 }}>

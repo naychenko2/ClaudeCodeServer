@@ -441,16 +441,19 @@ describe('FeaturePage: пять состояний + шапка-«файл» + �
     expect(findNodeByAttr(c, 'data-testid', 'feature-page-body')).not.toBeNull();
   });
 
-  // п.1: тултип имени фичи = название (nameTitle={title}), а не label «К чату «…»».
-  // Ш4а: на десктопе имени в тулбаре нет вовсе (следующий тест), имя с тултипом живёт
-  // только в мобильной шапке. Мутация (в отчёте): вернуть nameTitle={label} → title ≠
-  // название → тест краснеет.
-  it('п.1: title имени фичи = название (не «К чату «…»»)', async () => {
+  // п.1 (доработка Ш4а): имени фичи в мобильной шапке тоже нет — название произнесено
+  // ровно один раз, только H1 в теле (как на десктопе). Мутация (в отчёте): вернуть
+  // isMobile-исключение в name → feature-page-title появится и «Моя фича» прозвучит
+  // дважды → тест краснеет.
+  it('п.1: имени в мобильной шапке нет — название только H1 в теле', async () => {
     const c = render({ isMobile: true });
     await settle();
-    const name = findNodeByAttr(c, 'data-testid', 'feature-page-title')!;
-    const title = (name as unknown as { attributes: Record<string, string> }).attributes?.title;
-    expect(title, 'title имени = название фичи (не label возврата)').toBe('Моя фича');
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-title'), 'имени в мобильной шапке нет').toBeNull();
+    const h1 = findNodeByAttr(c, 'data-testid', 'feature-page-hero-title');
+    expect(h1, 'H1 с названием в теле нет').not.toBeNull();
+    expect(textNodes(h1!).join('')).toBe('Моя фича');
+    const said = textNodes(c).filter(t => t.includes('Моя фича'));
+    expect(said.length, 'название на странице произнесено один раз').toBe(1);
   });
 
   // === 2b. «как файл»: белый фон C.bgCard, Toolbar-шапка, убранных блоков нет в DOM ===
@@ -3069,27 +3072,30 @@ describe('Ш4а: структура шапки', () => {
     return d;
   };
 
-  // c1: во всех четырёх состояниях ровно один H1 с названием, и в DOM название звучит один
-  // раз (тулбар десктопа его не повторяет). Мутация «вернуть название в тулбар» краснеет
-  // на второй строке: текст появления станет двумя.
+  // c1 (доработка Ш4а): во всех четырёх состояниях и на обеих ширинах ровно один H1 с
+  // названием, и в DOM название звучит один раз — тулбар не повторяет его ни на десктопе,
+  // ни на мобиле. Мутация «вернуть isMobile-исключение в тулбар» (e6b5fdc47) краснеет на
+  // мобильном прогоне: feature-page-title появится и «Моя фича» прозвучит дважды.
   for (const state of ['running', 'paused', 'merged', 'closed'] as const) {
-    it(`${state}: название — один H1 в теле, в тулбаре его нет`, async () => {
-      mockGetFeature.result = withRun({ state });
-      const c = render({});
-      await settle();
-      const h1 = findNodeByAttr(c, 'data-testid', 'feature-page-hero-title');
-      expect(h1, 'H1 с названием нет').not.toBeNull();
-      expect((h1 as unknown as { nodeName: string }).nodeName).toBe('H1');
-      expect(textNodes(h1!).join('')).toBe('Моя фича');
-      expect(countByTestId(c, 'feature-page-hero-title'), 'дубля H1 нет').toBe(1);
-      expect(countH1(c), 'второго заголовка страницы нет').toBe(1);
-      const said = textNodes(c).filter(t => t.includes('Моя фича'));
-      expect(said.length, 'название на странице произнесено один раз').toBe(1);
-      expect(has(c, 'feature-page-title'), 'имени в тулбаре десктопа нет').toBe(false);
-      // Глиф, состояние и действия тулбара остаются (их правка — не этот шаг).
-      expect(has(c, 'feature-page-glyph')).toBe(true);
-      expect(has(c, 'feature-page-status')).toBe(true);
-    });
+    for (const isMobile of [false, true] as const) {
+      it(`${state}: название — один H1 в теле, в тулбаре его нет (${isMobile ? 'мобильная' : 'десктопная'} ширина)`, async () => {
+        mockGetFeature.result = withRun({ state });
+        const c = render({ isMobile });
+        await settle();
+        const h1 = findNodeByAttr(c, 'data-testid', 'feature-page-hero-title');
+        expect(h1, 'H1 с названием нет').not.toBeNull();
+        expect((h1 as unknown as { nodeName: string }).nodeName).toBe('H1');
+        expect(textNodes(h1!).join('')).toBe('Моя фича');
+        expect(countByTestId(c, 'feature-page-hero-title'), 'дубля H1 нет').toBe(1);
+        expect(countH1(c), 'второго заголовка страницы нет').toBe(1);
+        const said = textNodes(c).filter(t => t.includes('Моя фича'));
+        expect(said.length, 'название на странице произнесено один раз').toBe(1);
+        expect(countByTestId(c, 'feature-page-title'), 'имени в тулбаре нет').toBe(0);
+        // Глиф, состояние и действия тулбара остаются (их правка — не этот шаг).
+        expect(has(c, 'feature-page-glyph')).toBe(true);
+        expect(has(c, 'feature-page-status')).toBe(true);
+      });
+    }
   }
 
   // c3: меты «эпик …» в шапке нет; она — в «⋯» → «О фиче» (id и дата).

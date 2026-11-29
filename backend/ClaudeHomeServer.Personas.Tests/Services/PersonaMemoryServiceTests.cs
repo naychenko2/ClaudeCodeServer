@@ -1,7 +1,9 @@
+using System.Text.Json;
 using ClaudeHomeServer.Core.Telemetry;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Composition;
+using ClaudeHomeServer.Services.Dossiers;
 using ClaudeHomeServer.Services.Knowledge;
 using ClaudeHomeServer.Services.Memory;
 using ClaudeHomeServer.Tests.Helpers;
@@ -372,5 +374,455 @@ public class PersonaMemoryServiceSphereRecallTests : IDisposable
 
         outside!.Text.Should().BeNull();
         noProject!.Text.Should().BeNull();
+    }
+}
+
+// --- CP-RC: параллельные read-only ветки recall ---
+// Личная память, память команды, память сферы и паспорта изменений должны входить в работу
+// одновременно: по очереди их задержки складывались. Барьер fake-источников доказывает вход
+// всех веток до release любой; разные задержки полок — что порядок склейки блока от порядка
+// завершения не зависит; отказ одной ветки не теряет остальные; узкая рамка
+// (personalMemory=false) читает только досье.
+public class PersonaMemoryServiceRecallBranchesTests : IDisposable
+{
+    private const string OwnerId = "owner-branches";
+    private const string ProjectId = "p1";
+    private const string SphereKey = "S1";
+    private const string AnchorFile = "backend/A.cs";
+    private const string PersonalText = "пользователь любит краткие ответы про релиз";
+    private const string TeamText = "команда проекта первого катит релиз по средам";
+    private const string SphereText = "релизы сферы первой идут по четвергам";
+    private const string DossierText = "## Паспорты изменений\n- паспорт aaaa1111";
+
+    // Барьер входа: участник сообщает о входе и ждёт, пока придут все expected; release — всем
+    // сразу. Собранный барьер = все ветки были в работе одновременно: последовательный
+    // вызывающий завис бы на первом.
+    private sealed class Rendezvous(int expected)
+    {
+        private readonly SemaphoreSlim _gate = new(0, expected);
+        private int _arrivals;
+        public void Arrive()
+        {
+            if (Interlocked.Increment(ref _arrivals) == expected)
+                for (var i = 0; i < expected; i++) _gate.Release();
+        }
+        public async Task WaitAsync()
+        {
+            if (!await _gate.WaitAsync(TimeSpan.FromSeconds(3)))
+                throw new TimeoutException($"барьер {expected}: ветки не вошли в работу одновременно");
+        }
+    }
+
+    // Блокирующий fake Dify-клиента: на нём стоят все три полки recall — личная, командная и
+    // сферная (MemoryShelf зовёт тот же контракт). Приход в RetrieveAsync = вход ветки в работу;
+    // Delays задают порядок завершения, FailParts — отказ полки. Ответ пустой: семантического
+    // сигнала нет, relevance строится keyword-сигналом (тексты записей под подобраны под запрос).
+    private sealed class FakeKnowledge : IKnowledgeIndex
+    {
+        public Rendezvous? Barrier;
+        public readonly Dictionary<string, int> Delays = new();
+        public readonly HashSet<string> FailParts = new();
+        public readonly Dictionary<string, int> Calls = new();
+
+        // Какая полка обратилась — по части имени датасета («{user}:persona:…», «…:team:…», «…:sphere:…»).
+        private static string Part(string datasetId) =>
+            datasetId.Contains(":persona:", StringComparison.Ordinal) ? "persona"
+            : datasetId.Contains(":team:", StringComparison.Ordinal) ? "team"
+            : "sphere";
+
+        public bool IsConfigured => true;
+        public Task<string> CreateDatasetAsync(string name, string permission = "only_me",
+            string? description = null, string? indexingTechnique = null) => Task.FromResult("ds-" + name);
+        public Task DeleteDocumentAsync(string datasetId, string documentId) => Task.CompletedTask;
+        public Task DeleteDatasetAsync(string datasetId) => Task.CompletedTask;
+        public Task RenameDatasetAsync(string datasetId, string newName) => Task.CompletedTask;
+        public Task<DifyDocumentInfo> IndexFileByTextAsync(string datasetId, string fileName, string content,
+            List<string>? tags = null, IReadOnlyDictionary<string, string>? metadata = null) =>
+            Task.FromResult(new DifyDocumentInfo("doc-" + fileName, fileName, "completed"));
+
+        public async Task<IReadOnlyList<DifyRetrieveChunk>> RetrieveAsync(string datasetId, string query,
+            int topK = 8, IReadOnlyList<KnowledgeMetadataFilter>? filters = null, string logic = "and")
+        {
+            var part = Part(datasetId);
+            lock (Calls) Calls[part] = Calls.GetValueOrDefault(part) + 1;
+            if (Barrier is not null) { Barrier.Arrive(); await Barrier.WaitAsync(); }
+            if (FailParts.Contains(part)) throw new InvalidOperationException("отказ полки " + part);
+            if (Delays.TryGetValue(part, out var ms)) await Task.Delay(ms);
+            return [];
+        }
+    }
+
+    // Четвёртая ветка того же recall — канал паспортов (ровно один метод шва).
+    private sealed class FakeDossier : IDossierRecallSource
+    {
+        public Rendezvous? Barrier;
+        public int DelayMs;
+        public Exception? FailWith;
+        public int Calls;
+
+        public async Task<DossierRecallResult> BuildRecallBlockAsync(string ownerId, DossierRecallRequest req)
+        {
+            Calls++;
+            if (Barrier is not null) { Barrier.Arrive(); await Barrier.WaitAsync(); }
+            if (DelayMs > 0) await Task.Delay(DelayMs);
+            if (FailWith is not null) throw FailWith;
+            return new DossierRecallResult(DossierText, [new ChangeDossier
+            {
+                OwnerId = ownerId, ProjectId = req.ProjectId, CommitSha = "aaaa1111",
+                CommitSubject = "subj aaaa1111", CommittedAt = DateTimeOffset.UnixEpoch,
+                Why = "зачем aaaa1111", Decisions = ["решение aaaa1111"], Files = [AnchorFile],
+            }]);
+        }
+    }
+
+    private sealed class FakeSpheres : ClaudeHomeServer.Services.Spheres.ISphereDirectory
+    {
+        public readonly Dictionary<string, List<string>> Spheres = new() { [SphereKey] = [ProjectId] };
+        public bool Enabled(string ownerId) => true;
+        public string? SphereOf(string ownerId, string projectId) =>
+            Spheres.FirstOrDefault(s => s.Value.Contains(projectId)).Key;
+        public IReadOnlyList<string> ProjectsOf(string ownerId, string sphereId) =>
+            Spheres.TryGetValue(sphereId, out var l) ? l.ToList() : [];
+        public string? SphereName(string ownerId, string sphereId) => "Сфера " + sphereId;
+        public string? CharterOf(string ownerId, string sphereId) => null;
+    }
+
+    private readonly string _dir;
+    private readonly PersonaManager _personas;
+    private readonly UserStore _users;
+    private readonly FakeKnowledge _knowledge = new();
+    private readonly FakeDossier _dossier = new();
+    private readonly FakeSpheres _spheres = new();
+    private readonly TeamMemoryService _team;
+    private readonly SphereMemoryService _sphere;
+    private readonly PersonaMemoryService _sut;
+    private readonly Persona _persona;
+
+    public PersonaMemoryServiceRecallBranchesTests()
+    {
+        _dir = Path.Combine(Path.GetTempPath(), "pmem_branches_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_dir);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DataPath"] = Path.Combine(_dir, "projects.json"),
+        }).Build();
+
+        _users = new UserStore(config, new FakeHostEnvironment(), NullLogger<UserStore>.Instance);
+        _personas = new PersonaManager(config);
+        // Полки команды и сферы — на том же fake-клиенте: их recall идёт семантическим путём
+        // и блокируется там же, где личная память.
+        _team = new TeamMemoryService(config, null, knowledge: _knowledge, users: _users);
+        _sphere = new SphereMemoryService(config, null, knowledge: _knowledge, users: _users);
+        _sut = new PersonaMemoryService(_knowledge, _personas, _personas,
+            new PersonaDirectoryAdapter(_personas), new NoopPersonaEvents(), new NoopDifyMetrics(),
+            _users, config, NullLogger<PersonaMemoryService>.Instance,
+            teamMemory: _team, dossierRecall: _dossier, sphereMemory: _sphere, spheres: _spheres);
+
+        // Персона сферы в проекте своей сферы: у неё есть и полка проекта (team), и полка сферы.
+        _persona = _personas.Create(OwnerId, "Ада", "Аналитик", null, null, null, null,
+            PersonaScope.Global, null, null, null, memoryEnabled: true);
+        _persona.Scope = PersonaScope.Sphere;
+        _persona.SphereId = SphereKey;
+
+        _sut.Remember(OwnerId, _persona.Id, PersonaMemoryType.Semantic, PersonalText, null, null);
+        _team.Add(OwnerId, ProjectId, TeamText);
+        _sphere.Add(OwnerId, SphereKey, SphereText);
+    }
+
+    public void Dispose()
+    {
+        _sut.Dispose();
+        _team.Dispose();
+        _sphere.Dispose();
+        try { Directory.Delete(_dir, recursive: true); } catch { /* временный каталог */ }
+    }
+
+    // Датасеты всех трёх полок: без них полки идут полнотекстовым путём и в барьер не входят.
+    private async Task PrepareDatasetsAsync()
+    {
+        await _sut.SyncAsync(OwnerId, _persona.Id);
+        await _team.SyncAsync(OwnerId, ProjectId);
+        await _sphere.SyncAsync(OwnerId, SphereKey);
+    }
+
+    private static DossierRecallRequest Request() =>
+        new(ProjectId, "/repo", null, [AnchorFile], "текст хода");
+
+    private Task<PersonaMemoryService.PersonaRecallResult?> Recall() =>
+        _sut.BuildRecallAsync(OwnerId, _persona.Id, "релиз катит краткие ответы", 5, 0.1,
+            Request(), sessionProjectId: ProjectId);
+
+    [Fact]
+    public async Task Recall_ВсеЧетыреВеткиВходятВРаботуОдновременно()
+    {
+        await PrepareDatasetsAsync();
+        var barrier = new Rendezvous(4);
+        _knowledge.Barrier = barrier;
+        _dossier.Barrier = barrier;
+
+        var recall = await Recall();
+
+        // Барьер собрался бы только при одновременном входе, и все четыре части должны быть
+        // на месте: при последовательном прогоне первая ветка не дождётся барьера, её блок
+        // (и следующие) отпадёт — этот тест на том и краснеет.
+        recall!.Text.Should().NotBeNull();
+        recall.Text.Should().Contain(PersonalText).And.Contain(TeamText)
+            .And.Contain(SphereText).And.Contain("паспорт aaaa1111");
+        _knowledge.Calls.Should().ContainKeys("persona", "team", "sphere");
+        _knowledge.Calls["persona"].Should().Be(1);
+        _knowledge.Calls["team"].Should().Be(1);
+        _knowledge.Calls["sphere"].Should().Be(1);
+        _dossier.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Recall_ПорядокЗавершенияВетокНеМеняетТекстИManifest()
+    {
+        await PrepareDatasetsAsync();
+
+        _knowledge.Delays["persona"] = 300; _knowledge.Delays["team"] = 50; _knowledge.Delays["sphere"] = 150;
+        _dossier.DelayMs = 200;
+        var first = await Recall();
+        var firstOrder = SectionOrder(first!.Text!);
+
+        // Обратные задержки — другой порядок завершения тех же веток.
+        _knowledge.Delays.Clear();
+        _knowledge.Delays["persona"] = 50; _knowledge.Delays["team"] = 200; _knowledge.Delays["sphere"] = 150;
+        _dossier.DelayMs = 300;
+        var second = await Recall();
+
+        second!.Text.Should().Be(first.Text);
+        second.Hits.Select(h => h.Id).Should().Equal(first.Hits.Select(h => h.Id));
+        second.TeamHits.Select(h => h.Id).Should().Equal(first.TeamHits.Select(h => h.Id));
+        second.SphereHits.Select(h => h.Id).Should().Equal(first.SphereHits.Select(h => h.Id));
+        second.DossierHits.Select(h => h.CommitSha).Should().Equal(first.DossierHits.Select(h => h.CommitSha));
+        SectionOrder(second.Text!).Should().Equal(firstOrder);
+    }
+
+    // Порядок секций блока — по маркерам секций (текст секций равняется целиком отдельно).
+    private static List<string> SectionOrder(string text) =>
+        new[] { "Из твоей долгой памяти", "## Память команды проекта", "## Память сферы", "## Паспорты изменений" }
+            .Select(m => (marker: m, at: text.IndexOf(m, StringComparison.Ordinal)))
+            .Where(x => x.at >= 0).OrderBy(x => x.at).Select(x => x.marker).ToList();
+
+    [Fact]
+    public async Task Recall_УзкаяРамкаНеКасаетсяЛичнойКоманднойИСфернойПамяти()
+    {
+        await PrepareDatasetsAsync();
+
+        var recall = await _sut.BuildRecallAsync(OwnerId, _persona.Id, "релиз катит краткие ответы",
+            5, 0.1, Request(), splitDossier: true, sessionProjectId: ProjectId, personalMemory: false);
+
+        recall.Should().NotBeNull();
+        recall!.Text.Should().BeNull("личная, командная и сферная память не читается");
+        recall.DossierText.Should().Contain("паспорт aaaa1111");
+        _knowledge.Calls.Should().BeEmpty("ни одна полка не спрошена");
+        _dossier.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Recall_ОтказЛичнойПолкиНеТеряетКомандуСферуИДосье()
+    {
+        await PrepareDatasetsAsync();
+        _knowledge.FailParts.Add("persona");
+
+        var recall = await Recall();
+
+        recall!.Text.Should().NotContain("долгой памяти", "личная часть отказала");
+        recall.Text.Should().Contain(TeamText).And.Contain(SphereText).And.Contain("паспорт aaaa1111");
+        recall.TeamHits.Should().ContainSingle();
+        recall.SphereHits.Should().ContainSingle();
+        recall.DossierHits.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Recall_ОтказДосьеНеТеряетПамятьПерсоныКомандыИСферы()
+    {
+        await PrepareDatasetsAsync();
+        _dossier.FailWith = new InvalidOperationException("канал паспортов недоступен");
+
+        var recall = await Recall();
+
+        recall!.Text.Should().Contain(PersonalText).And.Contain(TeamText).And.Contain(SphereText);
+        recall.DossierText.Should().BeNull();
+        recall.DossierHits.Should().BeEmpty();
+    }
+}
+
+// --- CP-RC: отложенная запись touch-меток ---
+// Recall не пишет стор: метки LastAccessedAt ставятся в память сразу, на диск уходят одним
+// flush'ом по закрытии окна. Окно one-shot — непрерывные обращения его не переводят;
+// немедленная запись (Remember/Forget) пишет тот же стор и метки не откатывает; Dispose
+// докатывает незакрытое окно.
+public class PersonaMemoryServiceTouchTests
+{
+    private const string OwnerId = "owner-touch";
+
+    // Фикстура на тест: свой временный каталог (стор не перетекает между тестами), Dify не
+    // настроен (полнотекстовый путь), окно flush — из конфига (в проде — 10 минут).
+    private sealed class Fixture : IDisposable
+    {
+        public readonly string Dir = Path.Combine(Path.GetTempPath(), "pmem_touch_" + Guid.NewGuid().ToString("N"));
+        public readonly PersonaMemoryService Sut;
+        public readonly Persona Persona;
+        public readonly string StorePath;
+
+        public Fixture(int touchSeconds = 600)
+        {
+            Directory.CreateDirectory(Dir);
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DataPath"] = Path.Combine(Dir, "projects.json"),
+                ["Persona:TouchFlushSeconds"] = touchSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            }).Build();
+            var users = new UserStore(config, new FakeHostEnvironment(), NullLogger<UserStore>.Instance);
+            var knowledge = new KnowledgeService(new Mock<IHttpClientFactory>().Object,
+                Microsoft.Extensions.Options.Options.Create(new DifyOptions()), new WorkspaceKnowledgeStore(config));
+            var personas = new PersonaManager(config);
+            Sut = new PersonaMemoryService(knowledge, personas, personas, new PersonaDirectoryAdapter(personas),
+                new NoopPersonaEvents(), new NoopDifyMetrics(), users, config,
+                NullLogger<PersonaMemoryService>.Instance);
+            Persona = personas.Create(OwnerId, "Ада", "Аналитик", null, null, null, null,
+                PersonaScope.Global, null, null, null, memoryEnabled: true);
+            StorePath = Path.Combine(Dir, "persona-memory.json");
+        }
+
+        public string StoreText() => File.ReadAllText(StorePath);
+
+        public void Dispose()
+        {
+            Sut.Dispose();
+            try { Directory.Delete(Dir, recursive: true); } catch { /* временный каталог */ }
+        }
+    }
+
+    private const string Fact = "пользователь любит краткие ответы";
+    private const string Query = "пользователь краткие ответы";
+
+    // Путь, который поднимает запись и отмечает обращение к ней (Touch).
+    private static async Task RecallTouchingAsync(Fixture f)
+    {
+        var recall = await f.Sut.BuildRecallAsync(OwnerId, f.Persona.Id, Query, 5, 0.1);
+        recall!.Hits.Should().NotBeEmpty("иначе обращения к записи не было бы");
+    }
+
+    // Максимальная touch-метка в памяти и та, что реально лежит на диске. Сравниваем даты,
+    // а не подстроки: System.Text.Json пишет DateTime shortest-roundtrippable (хвостовые нули
+    // дроби отбрасывает), ToString("O") печатает все семь цифр — подстрока не совпадёт.
+    private static DateTime InMemoryMaxMark(Fixture f) =>
+        f.Sut.List(OwnerId, f.Persona.Id, null).Max(e => e.LastAccessedAt);
+
+    private static DateTime PersistedMaxMark(Fixture f) =>
+        JsonDocument.Parse(f.StoreText()).RootElement.GetProperty(f.Persona.Id).GetProperty("Entries")
+            .EnumerateArray()
+            .Select(e => DateTime.Parse(e.GetProperty("LastAccessedAt").GetString()!,
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind))
+            .Max();
+
+    [Fact]
+    public async Task RecallНеПишетСтор_СерияTouchДаётРовноОдинFlush()
+    {
+        using var f = new Fixture(touchSeconds: 1);
+        var entry = f.Sut.Remember(OwnerId, f.Persona.Id, PersonaMemoryType.Semantic, Fact, null, null)!;
+        var afterWrite = f.StoreText();
+
+        for (var i = 0; i < 3; i++) await RecallTouchingAsync(f);
+
+        // Открытое окно: ни одной записи стора, файл ровно тот, что оставила запись памяти.
+        f.Sut.TestTouchFlushCount.Should().Be(0);
+        f.StoreText().Should().Be(afterWrite);
+        var mark = InMemoryMaxMark(f);
+        mark.Should().BeAfter(entry.CreatedAt, "метка в памяти стоит сразу, не после flush");
+
+        await Task.Delay(1600);   // окно в 1 с закрылось своим таймером
+
+        f.Sut.TestTouchFlushCount.Should().Be(1, "серия обращений — один flush, не по записи на recall");
+        PersistedMaxMark(f).Should().Be(mark, "flush дописывает ровно те метки, что стоят в памяти");
+    }
+
+    [Fact]
+    public async Task ПовторныйFlushБезDirty_NoOp()
+    {
+        using var f = new Fixture();   // окно 10 минут: за время теста само не закроется
+        f.Sut.Remember(OwnerId, f.Persona.Id, PersonaMemoryType.Semantic, Fact, null, null);
+        await RecallTouchingAsync(f);
+
+        f.Sut.Dispose();              // первое закрытие окна — запись
+        f.Sut.TestTouchFlushCount.Should().Be(1);
+        var written = f.StoreText();
+
+        f.Sut.Dispose();              // повторный flush без dirty ничего не пишет
+        f.Sut.TestTouchFlushCount.Should().Be(1);
+        f.StoreText().Should().Be(written);
+    }
+
+    [Fact]
+    public async Task НепрерывныеTouchНеОткладываютFlush_ОдноОкноOneShot()
+    {
+        using var f = new Fixture(touchSeconds: 1);
+        f.Sut.Remember(OwnerId, f.Persona.Id, PersonaMemoryType.Semantic, Fact, null, null);
+
+        // Обращения идут всё время (1,5 с при окне 1 с), окно при этом не скользит вперёд:
+        // первое закрылось через секунду после первого touch. Перевод таймера на каждом
+        // touch дал бы ноль записей — на этом мутация и краснеет.
+        for (var i = 0; i < 10; i++)
+        {
+            await RecallTouchingAsync(f);
+            await Task.Delay(150);
+        }
+
+        f.Sut.TestTouchFlushCount.Should().BeGreaterThan(0,
+            "окно one-shot: непрерывные обращения не откладывают запись");
+    }
+
+    [Fact]
+    public async Task ГонкаTouchИЗаписейОставляетВалидныйСторСНовымиМетками()
+    {
+        using var f = new Fixture(touchSeconds: 1);
+        var first = f.Sut.Remember(OwnerId, f.Persona.Id, PersonaMemoryType.Semantic, Fact, null, null)!;
+
+        var work = new List<Task>();
+        for (var i = 0; i < 6; i++) work.Add(RecallTouchingAsync(f));
+        var adds = new List<Task<PersonaMemoryEntry?>>();
+        for (var i = 0; i < 4; i++)
+        {
+            var n = i;   // текст записи — по индексу этого запуска
+            adds.Add(Task.Run(() => f.Sut.Remember(OwnerId, f.Persona.Id,
+                PersonaMemoryType.Semantic, Fact + " " + n, null, null)));
+        }
+        work.AddRange(adds);
+        work.Add(Task.Run(() => f.Sut.Forget(OwnerId, f.Persona.Id, first.Id)));
+        await Task.WhenAll(work);
+        var addedCount = (await Task.WhenAll(adds)).Count(e => e is not null);
+        addedCount.Should().Be(4, "немедленная запись под конкурентными touch'ами принимается");
+
+        // Вторая волна обращений — уже к добавленным записям: их метки тоже должны дойти до диска.
+        await RecallTouchingAsync(f);
+        // Окно закрывается после гонки: к моменту проверки все поднятые до неё окна закрыты,
+        // на диске — итоговое состояние стора.
+        await Task.Delay(1600);
+
+        // Стор читается, в нём ровно те записи, что остались (первая вытеснена Forget'ом,
+        // добавлены четыре новых), и touch-метка та же, что стоит в памяти: немедленная запись
+        // и отложенный flush пишут один и тот же стор.
+        var json = JsonDocument.Parse(f.StoreText());
+        json.RootElement.GetProperty(f.Persona.Id).GetProperty("Entries").GetArrayLength().Should().Be(4);
+        PersistedMaxMark(f).Should().Be(InMemoryMaxMark(f),
+            "немедленная запись и отложенный flush пишут один стор: метки на диске — те, что в памяти");
+    }
+
+    [Fact]
+    public async Task DisposeДокатываетНезакрытоеОкно()
+    {
+        using var f = new Fixture();   // окно 10 минут
+        f.Sut.Remember(OwnerId, f.Persona.Id, PersonaMemoryType.Semantic, Fact, null, null);
+        await RecallTouchingAsync(f);
+        var mark = InMemoryMaxMark(f);
+        PersistedMaxMark(f).Should().BeBefore(mark, "пока окно открыто, меток на диске нет");
+
+        f.Sut.Dispose();
+
+        f.Sut.TestTouchFlushCount.Should().Be(1);
+        PersistedMaxMark(f).Should().Be(mark);
     }
 }

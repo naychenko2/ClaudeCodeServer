@@ -27,6 +27,10 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
     }
 
     private static readonly TimeSpan SyncDebounce = TimeSpan.FromSeconds(15);
+    // Окно отложенной записи touch-меток (см. Touch/FlushTouches): одно на все метки,
+    // one-shot — последовательные обращения его не переводят. Редкий прогон (тесты)
+    // ставит окно короче через Persona:TouchFlushSeconds; поведение то же.
+    private const int TouchFlushWindowSeconds = 600;
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
@@ -68,6 +72,15 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
     private readonly Lock _saveLock = new();
     private readonly SemaphoreSlim _syncLock = new(1, 1);
     private readonly MemoryDifyDebouncer _debounce = new(SyncDebounce);
+    // Отложенная запись touch-меток (см. Touch/FlushTouches): метки стора под тем же _saveLock,
+    // таймер — one-shot на одно окно. С дебаунсом Dify-синка (_debounce) не смешивается:
+    // у него своя причина (частота обращений к Dify), здесь — размер записи стора на каждый recall.
+    private readonly TimeSpan _touchWindow;
+    private Timer? _touchTimer;
+    private bool _touchesDirty;
+    // Наблюдение для тестов: сколько раз окно закрылось реальной записью (no-op без dirty
+    // не считается). Ровно один flush на окно — и есть смысл отложенной записи.
+    internal int TestTouchFlushCount;
 
     public PersonaMemoryService(IKnowledgeIndex knowledge, IPersonaResolver personas,
         IPersonaLookup personaLookup, IPersonaDirectory personaDirectory,
@@ -109,6 +122,8 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
         _dedupThreshold = ReadDouble(config, "Persona:DedupThreshold", 0.85);
         _dedupBoost = ReadDouble(config, "Persona:DedupSalienceBoost", 0.1);
         _conflictThreshold = ReadDouble(config, "Memory:ConflictThreshold", 0.6);
+        _touchWindow = int.TryParse(config["Persona:TouchFlushSeconds"], out var tfw) && tfw > 0
+            ? TimeSpan.FromSeconds(tfw) : TimeSpan.FromSeconds(TouchFlushWindowSeconds);
         _store = JsonFileStore.Load<Dictionary<string, MemState>>(_storePath, JsonOpts) ?? new();
         // Смена handle: best-effort освежить имя Dify-датасета «{user}:persona:{handle}»
         // Параметр `oldHandle` именованный — иначе `_` параметра перекрывает discard
@@ -517,59 +532,63 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
         if (persona is null || !persona.MemoryEnabled) return null;
 
         PersonaWorkingFocus? focus = null;
+        // Read-only ветки recall (CP-RC): личная память, память команды, память сферы и паспорта
+        // изменений независимы и считаются параллельно — по очереди их задержки складывались.
+        // Каждая ветка пишет результат в свою локальную переменную и не трогает _store; ошибка
+        // гасится внутри ветки (упавшая не теряет остальные). Порядок склейки блока задаётся
+        // сборкой ниже и от порядка завершения веток не зависит.
         IReadOnlyList<PersonaMemoryHit> hits = [];
-        if (personalMemory)
-        {
-            lock (_saveLock) focus = GetState(personaId).Focus;
+        string? teamBlock = null;
+        IReadOnlyList<TeamMemoryEntry> teamHits = [];
+        string? sphereBlock = null;
+        IReadOnlyList<TeamMemoryEntry> sphereHits = [];
+        string? dossierBlock = null;
+        IReadOnlyList<ChangeDossier> dossierHits = [];
 
-            // Пустой запрос Dify отбивает 400, длинный — тоже (потолок 250 символов)
-            var q = KnowledgeQueryUtilities.TrimQuery(query);
-            if (q.Length > 0)
-                try { hits = await SearchAsync(ownerId, personaId, q, Math.Max(topK, 6)); }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Persona memory recall {Persona}", personaId);
-                    hits = [];
-                }
-        }
-
-        var top = hits.Where(h => h.Score >= minScore).Take(topK).ToList();
-
+        // Ключи веток — синхронные обращения к справочнику сфер — считаем до запуска: в
+        // параллельную часть уходит только чтение самих полок.
         // Память команды проекта (③-3.4): проектная персона recall'ит общую память команды своего
         // проекта; персона сферы — команды проекта ЧАТА, но только там, где она работает (видна зоне).
         // Ключ полки сферы и полки проекта у персоны сферы один — проект сессии.
-        string? teamBlock = null;
-        IReadOnlyList<TeamMemoryEntry> teamHits = [];
         var teamProjectId = PersonaZone.OwnProjectId(persona)
             ?? (PersonaZone.IsSpherePersona(persona) && sessionProjectId is not null && _spheres is not null
                 && PersonaZone.VisibleIn(persona, sessionProjectId, _spheres)
                 ? sessionProjectId
                 : null);
-        if (personalMemory && _teamMemory is not null && teamProjectId is not null)
+        // Память сферы: ключ — сфера ПРОЕКТА ЧАТА (справочник сам отдаёт null при выключенном
+        // флаге / чужом проекте). Не из persona.SphereId: полку сферы вспоминают все персоны чата,
+        // включая глобальных, а персона сферы S1 в проекте сферы S2 не должна получить полку S1.
+        var sphereId = personalMemory && _sphereMemory is not null && _spheres is not null && sessionProjectId is not null
+            ? _spheres.SphereOf(ownerId, sessionProjectId)
+            : null;
+        // Пустой запрос Dify отбивает 400, длинный — тоже (потолок 250 символов)
+        var q = KnowledgeQueryUtilities.TrimQuery(query);
+
+        if (personalMemory) lock (_saveLock) focus = GetState(personaId).Focus;
+
+        async Task PersonalBranchAsync()
+        {
+            try { hits = await SearchAsync(ownerId, personaId, q, Math.Max(topK, 6)); }
+            catch (Exception ex) { _logger.LogWarning(ex, "Persona memory recall {Persona}", personaId); }
+        }
+        async Task TeamBranchAsync()
         {
             try
             {
-                var teamRecall = await _teamMemory.BuildRecallBlockAsync(ownerId, teamProjectId, query);
+                var teamRecall = await _teamMemory!.BuildRecallBlockAsync(ownerId, teamProjectId!, query);
                 teamBlock = teamRecall.Text;
                 teamHits = teamRecall.Used;
             }
             catch (Exception ex) { _logger.LogDebug(ex, "team-memory recall {Project}", teamProjectId); }
         }
-
-        // Память сферы: ключ — сфера ПРОЕКТА ЧАТА (справочник сам отдаёт null при выключенном
-        // флаге / чужом проекте). Не из persona.SphereId: полку сферы вспоминают все персоны чата,
-        // включая глобальных, а персона сферы S1 в проекте сферы S2 не должна получить полку S1.
-        string? sphereBlock = null;
-        IReadOnlyList<TeamMemoryEntry> sphereHits = [];
-        if (personalMemory && _sphereMemory is not null && _spheres is not null && sessionProjectId is not null
-            && _spheres.SphereOf(ownerId, sessionProjectId) is { } sphereId)
+        async Task SphereBranchAsync()
         {
             try
             {
-                var sphereRecall = await _sphereMemory.BuildRecallBlockAsync(ownerId, sphereId, query);
+                var sphereRecall = await _sphereMemory!.BuildRecallBlockAsync(ownerId, sphereId!, query);
                 if (sphereRecall.Text is not null)
                 {
-                    var name = _spheres.SphereName(ownerId, sphereId);
+                    var name = _spheres!.SphereName(ownerId, sphereId!);
                     const string header = "## Память сферы";
                     sphereBlock = !string.IsNullOrWhiteSpace(name) && sphereRecall.Text.StartsWith(header, StringComparison.Ordinal)
                         ? $"{header} «{name}»" + sphereRecall.Text[header.Length..]
@@ -579,23 +598,31 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
             }
             catch (Exception ex) { _logger.LogDebug(ex, "sphere-memory recall {Sphere}", sphereId); }
         }
-
         // Паспорта изменений (этап 2, ADR-004 §5): третья секция того же блока — по якорям
         // хода (файлы задачи/текста/прошлого хода), в рамках проекта ТЕКУЩЕГО чата (как
         // team-memory — не по scope персоны: любая персона в проектном чате видит историю
         // решений по коду, который правит). Ошибка не роняет recall памяти.
-        string? dossierBlock = null;
-        IReadOnlyList<ChangeDossier> dossierHits = [];
-        if (_dossierRecall is not null && dossierRequest is not null)
+        async Task DossierBranchAsync()
         {
             try
             {
-                var dossierRecall = await _dossierRecall.BuildRecallBlockAsync(ownerId, dossierRequest);
+                var dossierRecall = await _dossierRecall!.BuildRecallBlockAsync(ownerId, dossierRequest!);
                 dossierBlock = dossierRecall.Text;
                 dossierHits = dossierRecall.Used;
             }
-            catch (Exception ex) { _logger.LogDebug(ex, "dossiers recall {Project}", dossierRequest.ProjectId); }
+            catch (Exception ex) { _logger.LogDebug(ex, "dossiers recall {Project}", dossierRequest!.ProjectId); }
         }
+
+        // Узкая рамка общего хода (S2a-4): при personalMemory=false личные, командные и
+        // сферические задачи не создаются вовсе — из recall остаётся только досье проекта.
+        var branches = new List<Task>();
+        if (personalMemory && q.Length > 0) branches.Add(PersonalBranchAsync());
+        if (personalMemory && _teamMemory is not null && teamProjectId is not null) branches.Add(TeamBranchAsync());
+        if (personalMemory && _sphereMemory is not null && sphereId is not null) branches.Add(SphereBranchAsync());
+        if (_dossierRecall is not null && dossierRequest is not null) branches.Add(DossierBranchAsync());
+        if (branches.Count > 0) await Task.WhenAll(branches);
+
+        var top = hits.Where(h => h.Score >= minScore).Take(topK).ToList();
 
         if (top.Count == 0 && focus is null && teamBlock is null && sphereBlock is null && dossierBlock is null)
             return new PersonaRecallResult(null, [], [], []);
@@ -640,6 +667,12 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
 
     // Reinforcement: отметить обращение к записям (LastAccessedAt = now). Dify не трогаем —
     // хеш документа (Type/Text/Tags) не включает LastAccessedAt, дифф-синк не сработает.
+    // Метки ставятся в память сразу, на диск уходят отложенно (CP-RC): один flush на окно
+    // вместо записи всего стора на каждый recall. Таймер one-shot: окно открывает первый Touch,
+    // последующие обращения его не переводят — иначе непрерывный поток recall'ов никогда не
+    // дал бы записи. Немедленные Remember/Forget пишут тот же _store под тем же _saveLock,
+    // поэтому уже поставленные метки в файл попадают и не откатываются. Компромисс: при
+    // падении процесса теряются touch-метки текущего окна — сами записи уже на диске.
     private void Touch(string personaId, IReadOnlySet<string> entryIds)
     {
         if (entryIds.Count == 0) return;
@@ -650,7 +683,24 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
             var changed = false;
             foreach (var e in state.Entries)
                 if (entryIds.Contains(e.Id)) { e.LastAccessedAt = now; changed = true; }
-            if (changed) JsonFileStore.Save(_storePath, _store, JsonOpts);
+            if (!changed) return;
+            _touchesDirty = true;
+            _touchTimer ??= new Timer(_ => FlushTouches(), null, _touchWindow, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    // Сбросить накопленные touch-метки на диск. Без dirty — no-op (повторный flush ничего не
+    // пишет). Окно закрывается здесь же: следующий Touch откроет новое.
+    private void FlushTouches()
+    {
+        lock (_saveLock)
+        {
+            if (!_touchesDirty) return;
+            _touchesDirty = false;
+            TestTouchFlushCount++;
+            _touchTimer?.Dispose();
+            _touchTimer = null;
+            JsonFileStore.Save(_storePath, _store, JsonOpts);   // та же сериализация, что у Remember/Forget
         }
     }
 
@@ -1010,8 +1060,14 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
     }
 
     // Уборка при остановке хоста (DI dispose'ит синглтон): таймеры дебаунса Dify-синка
-    // не должны переживать остановку и запускать синк по мёртвому приложению
-    public void Dispose() => _debounce.Dispose();
+    // не должны переживать остановку и запускать синк по мёртвому приложению. Незакрытое
+    // окно touch-меток дописывается на диск здесь же: без этого последние метки теряются
+    // молча — таймер вместе с процессом уже не сработает.
+    public void Dispose()
+    {
+        _debounce.Dispose();
+        FlushTouches();   // закрывает окно и снимает его таймер
+    }
 }
 
 // Результат поиска по памяти персоны

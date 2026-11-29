@@ -2126,10 +2126,15 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     // Cancelled + событие метрики на каждый id; исход — в паспорте (SteersCancelled), отдельно
     // от Lost: отказа восстановления не было, и автоматического восстановления новым ходом
     // после «Стоп» нет по прежней семантике. Вызывается на каждом пути turnOutcome=interrupted.
+    // Ревью W5-BLOCKERS (Minor 5): та же сверка с доказательством, что у BuildCarriedSuffix
+    // (MarkUnprovenDurable ДО суффикса): uuid уже в точном транскрипте — доставка доказана,
+    // запись Durable, а не Cancelled (доставленное уточнение не может числиться снятым «Стоп»).
     private void MarkUnprovenCancelled(FallbackTurn turn)
     {
+        var proofPath = SteerProofPath();
         int n;
-        lock (turn.Sync) n = turn.MarkUnprovenCancelled();
+        // proofPath null → SteerHasProof всегда false → ни один id не доказан, прежний путь.
+        lock (turn.Sync) n = turn.MarkUnprovenCancelled(id => SteerHasProof(proofPath, id));
         for (var i = 0; i < n; i++)
             ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.Cancelled);
         if (n > 0) LogInfo($"Журнал: {n} недоказанных добавок сняты «Стоп» (sid={Info.Id}) — терминальный Cancelled");
@@ -2727,7 +2732,15 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
             turn.Held.Clear();
             turn.Settled = true;
         }
-        foreach (var m in held) await _downstream(m);
+        // Ревью W5-BLOCKERS (Minor 4): расход сгоревших стир-ротаций на пути «Стоп».
+        // После ротации Unemitted держит расход предыдущих попыток, а LastCostState уже
+        // сдвинут — не сложить его в единственный внешний result — ход недосчитан.
+        // Та же сумма, что в Fail*: исход (subtype) задержанного result не трогается;
+        // обычный успех без журнала (Unemitted/tail пустые) проходит как есть; в held нет
+        // result («Стоп» без терминала) — складывать не во что, протокол пути не меняется.
+        var (unemitted, tail) = UnemittedOf(turn);
+        foreach (var m in held)
+            await _downstream(m is ResultMessage r ? WithUnemittedCost(r, unemitted, tail) : m);
     }
 
     private async Task ForwardThenAsync(ServerMessage msg, Action after)
@@ -2927,10 +2940,13 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
 
         // «Стоп» человека — терминальный исход недоказанных записей (W5-BLOCKERS п.3):
         // ни Durable (доказательства больше не будет), ни restore (после «Стоп» никто сам не
-        // начинает — прежняя семантика). Возвращает число переведённых (под turn.Sync
-        // вызывающего; метрику и лог пишет вызывающий).
-        public int MarkUnprovenCancelled()
+        // начинает — прежняя семантика). Сначала та же сверка с доказательством, что у
+        // суффикса (MarkUnprovenDurable ДО BuildCarriedSuffix, ревью п.5): uuid уже в точном
+        // транскрипте — доставка доказана, запись Durable, «Стоп» её не снимает. Возвращает
+        // число переведённых (под turn.Sync вызывающего; метрику и лог пишет вызывающий).
+        public int MarkUnprovenCancelled(Func<string, bool>? hasProof = null)
         {
+            if (hasProof is not null) MarkUnprovenDurable(hasProof);
             var n = 0;
             foreach (var r in Steers)
             {

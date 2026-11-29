@@ -837,4 +837,79 @@ public class FallbackSteerJournalTests
         p.SteersRestored.Should().Be(0, "после «Стоп» никто не начинает восстановление сам");
         Restores().Should().BeEmpty("шов восстановления на этом пути не зовётся");
     }
+
+    // ── 20. «Стоп» после ротации: расход сгоревшей попытки в внешнем result (ревью п.4) ───
+
+    // Ревью W5-BLOCKERS (Minor 4): SettleAsync отдавал задержанный result как есть. После
+    // стир-ротации Unemitted держит расход предыдущей попытки, а LastCostState уже сдвинут —
+    // на пути «Стоп» ход выходил недосчитанным. Та же сумма, что в Fail*: исход задержанного
+    // result не трогается. Мутация «убрать сложение в SettleAsync» краснит ровно этот тест:
+    // 100/50 вместо 250/150.
+    [Fact]
+    public async Task Journal_SteerRotationThenUserStop_RotatedCostFoldedIntoSettledResult()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка, которой не везёт", id)).Should().Be(SteerOutcome.Accepted);
+
+        // Первая попытка: primary + хвост, вердикт недоказан → ротация: их расход (150/100,
+        // 2.0, 200 мс, api 40) идёт в Unemitted.
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        h.Inner.Scripts.Enqueue(() => h.Inner.Emit(Primary()));
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        // Primary второй попытки задержан под живым журналом; «Стоп» посреди ожидания —
+        // SettleAsync выпускает задержанный терминал.
+        h.Sut.Interrupt();
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "result прерванного хода");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        // Единственный внешний result: primary второй попытки (100/50, 1.0, 120, api 10)
+        // + сгоревшая попытка (150/100, 2.0, 200, api 40).
+        Downstream().OfType<ResultMessage>().Should().ContainSingle("один внешний result на ход");
+        var res = SingleResult();
+        res.Subtype.Should().Be("success", "чужой расход не маскирует исход");
+        res.Usage!.InputTokens.Should().Be(250);
+        res.Usage.OutputTokens.Should().Be(150);
+        res.TotalCostUsd.Should().Be(3.0);
+        res.DurationMs.Should().Be(320);
+        res.DurationApiMs.Should().Be(50);
+
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted");
+        p.SteersCancelled.Should().Be(1);
+    }
+
+    // ── 21. «Стоп» не снимает доказанное: uuid в транскрипте → Durable (ревью п.5) ────────
+
+    // Ревью W5-BLOCKERS (Minor 5): MarkUnprovenCancelled не сверялся с доказательством —
+    // доставленное (uuid в точном транскрипте) уточнение попадало в SteersCancelled, хотя
+    // та же сверка (MarkUnprovenDurable) стоит перед суффиксом в BuildCarriedSuffix.
+    // Мутация «убрать сверку в MarkUnprovenCancelled» краснит ровно этот тест: 1 вместо 0.
+    [Fact]
+    public async Task Journal_UserStopWithProofInTranscript_DurableNotCancelled()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("доставленная добавка", id)).Should().Be(SteerOutcome.Accepted);
+
+        // Доказательство на диске ДО «Стопа»: user-запись с этим uuid в точном пути профиля.
+        WriteProof(h, id);
+
+        h.Sut.Interrupt();
+        await WaitForAsync(() => Downstream().OfType<ExitedMessage>().Any(), "терминал прерванного хода");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted");
+        p.SteersAccepted.Should().Be(1);
+        p.SteersCancelled.Should().Be(0, "доставленное уточнение не может быть снято «Стоп»");
+        p.SteersLost.Should().Be(0);
+        p.SteersRestored.Should().Be(0);
+        Restores().Should().BeEmpty("шов восстановления на этом пути не зовётся");
+    }
 }

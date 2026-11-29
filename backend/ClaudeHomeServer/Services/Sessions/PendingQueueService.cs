@@ -139,13 +139,18 @@ public sealed class PendingQueueService
                 && entry.Pending.Any(p => p.Kind == PendingKind.Agent && p.Text == text && p.SenderPersonaId == senderPersonaId))
                 return new SendAndWaitResult.Queued(entry.Pending.Count, Duplicate: true);
             // Потолок — ДО занятия steerId: отказ постановки (QueueFull) не должен оставлять
-            // ключ занятым, иначе повтор с тем же ключом молча потерял бы сообщение.
+            // ключ занятым, иначе повтор с тем же ключом молча потерял бы сообщение. Здесь
+            // потолок касается только ПЕРВОЙ постановки steer-записи: случай «ключ уже занят»
+            // решает вызывающий (TurnProcessHost.EnqueueOrUpgradeSteerAsync) до этого метода
+            // и под своим PendingLock — для уже стоящего текста полная очередь не отказ и
+            // не потеря (ревью W5-BLOCKERS, Major 1).
             if (entry.Pending.Count >= MaxPendingPerSession)
                 return new SendAndWaitResult.QueueFull(MaxPendingPerSession);
             // W2-INTAKE: дедуп восстановления уточнения — CAS «проверить + занять» ровно вместе
             // с постановкой: поздний вердикт старого прогона после RemoveAt(0)/отмены/«Стоп»
             // не создаёт вторую доставку (запись реестра не снимается). Одной проверки
             // Pending.Any для этого мало — очередь к моменту повтора уже разобрана.
+            // Сюда доходит только первая постановка: «ключ занят» снимает вызывающий выше.
             if (steerId is not null && !entry.ClaimedSteerIds.Add(steerId))
                 return new SendAndWaitResult.Queued(entry.Pending.Count, Duplicate: true);
 

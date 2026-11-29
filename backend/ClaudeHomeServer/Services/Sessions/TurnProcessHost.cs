@@ -292,41 +292,51 @@ public sealed class TurnProcessHost
         => (text, steerId) => RestoreSteerCoreAsync(sessionId, text, steerId);
 
     // Общая операция постановки восстановленного уточнения: «поставить или поднять до replay».
-    // CAS по ClaimedSteerIds живёт в EnqueuePendingAsync: первый пришедший ставит запись,
-    // поздний второй записи той же пары не заводит. Если поздний требует модель (modelReplay=true),
-    // а стоящая запись поставлена без требования модели (поздний вердик после собственной
-    // постановки CompleteSteerIntakeAsync) — она поднимается до полной replay-доставки под
-    // PendingLock (W5-BLOCKERS п.1: раньше подъём был только на явном знании «ключ занят», и
-    // вызов, столкнувшийся с постановкой в гонке, получал Duplicate и оставлял запись
-    // SteerModelReplay=false — журнал считал id Restored, а текст модели не уходил).
-    // false — QueueFull: состояние приёма держится, повторный restore обязан прочитать
-    // настоящие флаги.
+    // Проверка «ключ занят» и подъём стоящей записи — под одним захватом PendingLock ДО
+    // постановки (ревью W5-BLOCKERS, Major 1–2):
+    //  • занятый ключ означает «текст уже в очереди или уже ушёл drain» — это не отказ и не
+    //    потеря, даже когда очередь полна: прежний порядок (проверка жила в результате
+    //    EnqueuePendingAsync, т.е. ПОСЛЕ потолка очереди) на полной очереди возвращал
+    //    QueueFull вызову, чей текст уже стоял, — и адаптер писал потерянное;
+    //  • один захват закрывает окно между «увидели запись» и «подняли её»: drain не может
+    //    изъять запись между проверкой и подъёмом (журнал Restored при ушедшем тексте).
+    // Ключ ещё не занят — CAS по ClaimedSteerIds и сама постановка остаются в
+    // EnqueuePendingAsync: первый пришедший ставит запись, поздний второй записи той же
+    // пары не заводит. Если поздний требует модель (modelReplay=true), а стоящая запись
+    // поставлена без требования модели (поздний вердик после собственной постановки
+    // CompleteSteerIntakeAsync) — она поднимается до полной replay-доставки (W5-BLOCKERS
+    // п.1). false — только QueueFull первой постановки: состояние приёма держится,
+    // повторный restore обязан прочитать настоящие флаги.
     private async Task<bool> EnqueueOrUpgradeSteerAsync(string sessionId, SessionEntry entry, string text,
         string steerId, bool historyRecorded, bool livePublished, string? senderConnectionId,
         bool modelReplay)
     {
+        lock (entry.PendingLock)
+        {
+            if (entry.ClaimedSteerIds.Contains(steerId))
+            {
+                // Ключ занят: текст уже поставлен или уже ушёл drain. Если этот вызов требует
+                // модель, а стоящая запись поставлена без её требования — поднимаем стоящую
+                // до полной replay-доставки; записи уже нет (ушла) — доставка состоялась.
+                if (modelReplay)
+                    for (var i = 0; i < entry.Pending.Count; i++)
+                    {
+                        var q = entry.Pending[i];
+                        if (q.Kind == PendingKind.SteerRestore && q.SteerId == steerId && !q.SteerModelReplay)
+                        {
+                            entry.Pending[i] = q with { SteerModelReplay = true };
+                            break;
+                        }
+                    }
+                return true;
+            }
+        }
         var result = await _queue.EnqueuePendingAsync(sessionId, entry, text,
             senderPersonaId: null, senderOrigin: null, agentDepth: 0,
             kind: PendingKind.SteerRestore, steerId: steerId,
             historyRecorded: historyRecorded, livePublished: livePublished,
             senderConnectionId: senderConnectionId, steerModelReplay: modelReplay);
-        if (result is SendAndWaitResult.QueueFull) return false;
-        if (modelReplay && result is SendAndWaitResult.Queued { Duplicate: true })
-        {
-            lock (entry.PendingLock)
-            {
-                for (var i = 0; i < entry.Pending.Count; i++)
-                {
-                    var q = entry.Pending[i];
-                    if (q.Kind == PendingKind.SteerRestore && q.SteerId == steerId && !q.SteerModelReplay)
-                    {
-                        entry.Pending[i] = q with { SteerModelReplay = true };
-                        break;
-                    }
-                }
-            }
-        }
-        return true;
+        return result is not SendAndWaitResult.QueueFull;
     }
 
     // Постановка восстановленного уточнения в очередь следующего хода. До завершения приёма

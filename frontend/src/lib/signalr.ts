@@ -188,7 +188,17 @@ async function _resyncOnce(): Promise<void> {
     // не поднимаем наружу: она — сигнал к restart'у ниже, не провал вызывающего.
     const userId = readStoredUserId();
     if (!userId) return; // пробовать нечем и доказательства смерти нет — волна не нужна
-    const answered = conn.invoke('JoinUser', userId).then(() => true as boolean, () => false as boolean);
+    // Сигнал смерти — отсутствие ответа, а не его содержание. Отказ, при котором соединение
+    // ещё Connected, — это ответ сервера (метод хаба бросил: на провод Completion.error,
+    // клиент реджектит Error с текстом сервера): сокет живой, restart не нужен. Отказ на
+    // закрывающемся или закрытом соединении — ответа не было вовсе: библиотека при close отклоняет
+    // незавершённые вызовы и синхронно переводит состояние в Reconnecting/Disconnected до
+    // нашего обработчика, локальный «не могу отправить» сам говорит что транспорт не жив.
+    // Такие отказы — то же молчание, что и таймаут.
+    const answered = conn.invoke('JoinUser', userId).then(
+      () => true as boolean,
+      () => conn.state === signalR.HubConnectionState.Connected,
+    );
     const timedOut = new Promise<boolean>(r => setTimeout(() => r(false), RESYNC_PROBE_MS));
     if (await Promise.race([answered, timedOut])) {
       // Сокет живой — ничего не нужно. Кроме случая, когда во время пробы пришёл полный

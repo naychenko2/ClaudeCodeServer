@@ -494,6 +494,8 @@ describe('resetConnection: перезапуск хаба при смене ак�
 //  • снять single-flight (_resyncPromise) → тест «пачка триггеров» красный (несколько проб/волн);
 //  • убрать join-пробу с timeout и controlled restart → тест «проба зависла» красный
 //    (stop/start не вызваны, мёртвый сокет не поднят);
+//  • считать молчанием и отказ пробы (reject → всегда false, без проверки состояния) →
+//    тест «отказ с ошибкой сервера» красный (живой сокет перезапущен);
 //  • убрать полный досев после успешного старта (_resyncOnNextStart) → тесты
 //    «зависшая проба» и «Disconnected» красные (подписчики не получили досев).
 describe('resync: single-flight восстановление', () => {
@@ -549,6 +551,23 @@ describe('resync: single-flight восстановление', () => {
     // Намеренный stop не роняет индикатор; живой старт его поднимает
     expect(h.setConnectionState).not.toHaveBeenCalledWith('offline');
     expect(h.setConnectionState).toHaveBeenCalledWith('online');
+  });
+
+  it('отказ с ошибкой сервера: сокет живой, перезапуска и волны нет', async () => {
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    // Сервер ОТВЕТИЛ на пробу — методом хаба брошено (на провод Completion.error, клиент
+    // реджектит Error с текстом сервера): соединение остаётся Connected. Сигнал смерти —
+    // отсутствие ответа, а не его содержание: живой сокет перезапускать нельзя.
+    h.fake.invoke.mockImplementationOnce(() => Promise.reject(new Error('HubException: access denied')));
+
+    await signalr.resyncConnection();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.fake.invoke, 'проба должна быть сделана').toHaveBeenCalledWith('JoinUser', 'u1');
+    expect(h.fake.stop, 'ответ сервера — не сигнал смерти').not.toHaveBeenCalled();
+    expect(h.fake.start, 'живой сокет нельзя перезапускать').not.toHaveBeenCalled();
+    expect(cb, 'на живом соединении волны нет').not.toHaveBeenCalled();
   });
 
   it('timeout пробы не выпускает исключение наружу', async () => {

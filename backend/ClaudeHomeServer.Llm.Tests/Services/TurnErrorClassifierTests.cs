@@ -637,4 +637,38 @@ public class TurnErrorClassifierTests
     [Fact]
     public void LocalFileMissing_WireName()
         => TurnErrorClassifier.WireName(FallbackErrorClass.LocalFileMissing).Should().Be("local_file_missing");
+
+    // ===== GLM-Q1: исчерпание квоты GLM «[1310] Weekly/Monthly Limit Exhausted» =====
+    // Боевая прод-формулировка GLM (z.ai): код [1310] + фраза об исчерпанном окне. Это
+    // биллинговое окно (неделя/месяц), а не секундное окно запросов: класс UsageLimit —
+    // провайдер уходит в кулдаун (MarkQuotaExhausted), цепочка пропускает остывший шаг.
+    // GLM кладёт 429 в api_error_status, поэтому recognizer обязан спрашиваться ДО статуса
+    // 429: более узкий маркер (код + фраза) решает раньше кода. До правки этот текст давал
+    // RateLimit (по статусу) или None (при пустом) — провайдер долбился каждый ход.
+
+    [Theory]
+    [InlineData("429", GlmQuotaSamples.ProductionError, FallbackErrorClass.UsageLimit)]
+    [InlineData(null, GlmQuotaSamples.ProductionError, FallbackErrorClass.UsageLimit)]
+    [InlineData(null, GlmQuotaSamples.Payload, FallbackErrorClass.UsageLimit)]
+    [InlineData(null, "[1310] weekly limit exhausted.", FallbackErrorClass.UsageLimit)]
+    [InlineData(null, "API Error: [1310] MONTHLY LIMIT EXHAUSTED.", FallbackErrorClass.UsageLimit)]
+    [InlineData(null, "\tAPI  Error :\tRequest rejected(429)—" + GlmQuotaSamples.Payload, FallbackErrorClass.UsageLimit)]
+    [InlineData(null, "API Error: Request rejected (429)" + GlmQuotaSamples.Payload, FallbackErrorClass.UsageLimit)]
+    [InlineData(null, "Предшествующая диагностика CLI\r\n" + GlmQuotaSamples.ProductionError, FallbackErrorClass.UsageLimit)]
+    // Без кода, без фразы окна и код не на своём месте — независимые отказы.
+    [InlineData(null, "API Error: Request rejected (429) · [Weekly/Monthly Limit Exhausted. Your limit will reset at <дата>]", FallbackErrorClass.RateLimit)]
+    [InlineData(null, "API Error: Request rejected (429) · [1310][Your limit will reset at <дата>]", FallbackErrorClass.RateLimit)]
+    [InlineData("429", "API Error: Request rejected (429) · Предыдущая ошибка: " + GlmQuotaSamples.Payload, FallbackErrorClass.RateLimit)]
+    [InlineData(null, "Предыдущая ошибка: " + GlmQuotaSamples.ProductionError, FallbackErrorClass.RateLimit)]
+    [InlineData("429", "Предыдущая ошибка:\n" + GlmQuotaSamples.Payload, FallbackErrorClass.RateLimit)]
+    [InlineData(null, "API Error: Request rejected (429) · [1310][Другой отказ]\nWeekly/Monthly Limit Exhausted", FallbackErrorClass.RateLimit)]
+    public void GlmQuotaExhausted_ТребуетКодВНачалеИФразуОкна(string? status, string text, FallbackErrorClass expected)
+        => TurnErrorClassifier.Classify(Result(status, text)).Should().Be(expected);
+
+    // Обычный 429 (без кода и фразы) остаётся RateLimit: его лечит ожидание, а не кулдаун.
+    [Theory]
+    [InlineData("429", "Request rejected (429) · rate limit exceeded.")]
+    [InlineData(null, "Request rejected (429) · rate limit exceeded.")]
+    public void Обычный429RateLimit_ОстаётсяRateLimit(string? status, string text)
+        => TurnErrorClassifier.Classify(Result(status, text)).Should().Be(FallbackErrorClass.RateLimit);
 }

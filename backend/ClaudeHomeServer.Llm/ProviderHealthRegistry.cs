@@ -33,10 +33,18 @@ public sealed class ProviderHealthRegistry
     // берём остывшего» сохраняется, а Clear по успешному ходу снимает, если ключ починили.
     public const int AuthCooldownMinutes = 360;
 
+    // Источник времени TTL: опциональные часы (по образцу HiggsfieldVideoEngine — TimeProvider,
+    // боевой вызывающий их не передаёт, дефолт — системный UTC). Единая точка отсчёта остаётся:
+    // их не задаёт вызывающий; тест шагает часами и проверяет истечение без sleep.
+    // Семантика при этом не меняется: ключи, fail-open, значения TTL.
+    private readonly TimeProvider _time;
+
+    public ProviderHealthRegistry(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
+
     // (дедлайн кулдауна, его причина). Причина хранится, чтобы стартовая подмена показала
     // пользователю каноническую формулировку («Исчерпан лимит» вместо «Эндпоинт недоступен»),
     // а не универсальную — исчерпанная квота и мёртвый эндпоинт лечатся по-разному.
-    private readonly ConcurrentDictionary<string, (DateTime Until, FallbackErrorClass Reason)> _entries = new();
+    private readonly ConcurrentDictionary<string, (DateTimeOffset Until, FallbackErrorClass Reason)> _entries = new();
 
     // Ошибка доставки (Unreachable/ProviderError) — короткий кулдаун. reason хранится для
     // стартовой подмены: фронт отличит «Эндпоинт недоступен» от «Провайдер выключен».
@@ -61,7 +69,7 @@ public sealed class ProviderHealthRegistry
     private void MarkUntil(string? key, int minutes, FallbackErrorClass reason)
     {
         if (string.IsNullOrWhiteSpace(key)) return;
-        var until = DateTime.UtcNow.AddMinutes(minutes);
+        var until = _time.GetUtcNow().AddMinutes(minutes);
         _entries.AddOrUpdate(key, (until, reason), (_, prev) => prev.Until > until ? prev : (until, reason));
     }
 
@@ -75,8 +83,8 @@ public sealed class ProviderHealthRegistry
         _entries.TryRemove(key, out _);
     }
 
-    // true — провайдер в кулдауне (недоступен до T). Источник времени — UTC, вызывающий
-    // его не задаёт: единая точка отсчёта, иначе тесты и прод разошлись бы по часам.
+    // true — провайдер в кулдауне (недоступен до T). Источник времени — часы реестра
+    // (дефолт — системный UTC), вызывающий их не задаёт: единая точка отсчёта.
     public bool IsUnavailable(string? key) => UnavailableUntil(key) is not null;
 
     // Дедлайн кулдауна (UTC) либо null, если ключ не в кулдауне (отметки нет или уже истекла).
@@ -87,8 +95,8 @@ public sealed class ProviderHealthRegistry
     {
         if (string.IsNullOrWhiteSpace(key)) return null;
         if (!_entries.TryGetValue(key, out var e)) return null;
-        if (e.Until <= DateTime.UtcNow) return null;
-        return new DateTimeOffset(e.Until, TimeSpan.Zero);
+        if (e.Until <= _time.GetUtcNow()) return null;
+        return e.Until;
     }
 
     // Причина кулдауна wire-именем класса — для Reason стартовой подмены. null, если ключ
@@ -97,7 +105,7 @@ public sealed class ProviderHealthRegistry
     {
         if (string.IsNullOrWhiteSpace(key)) return null;
         if (!_entries.TryGetValue(key, out var e)) return null;
-        if (e.Until <= DateTime.UtcNow) return null;
+        if (e.Until <= _time.GetUtcNow()) return null;
         return TurnErrorClassifier.WireName(e.Reason);
     }
 }

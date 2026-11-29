@@ -3154,6 +3154,125 @@ public class FallbackLlmSessionAdapterTests
         finally { if (Directory.Exists(baseDir)) Directory.Delete(baseDir, recursive: true); }
     }
 
+    // Управляемые часы для кулдауна реестра (тот же приём, что MutableTime в AudioEditJobServiceTests):
+    // тест шагает TTL без sleep; боевой путь — системный UTC (конструктор без часов).
+    private sealed class MutableTime : TimeProvider
+    {
+        private DateTimeOffset _now = DateTimeOffset.UtcNow;
+        public void Advance(TimeSpan by) => _now += by;
+        public override DateTimeOffset GetUtcNow() => _now;
+    }
+
+    // ===== GLM-Q1: [1310] Weekly/Monthly Limit Exhausted → UsageLimit → общий кулдаун GLM =====
+    // Цепочка: glm-a → glm-b (ОДНА ключевая запись «glm», одна квота) → deepseek. Первая попытка
+    // на GLM — боевой обезличенный [1310]… с статусом 429: класс UsageLimit → штатный
+    // MarkQuotaExhausted(currentKey) → шаг glm-b остывший (тот же ключ) и пропускается —
+    // подмена сразу на DeepSeek: ровно две попытки, второй GLM не вызывается. Следующий ход
+    // внутри TTL стартует сразу с DeepSeek (стартовая подмена, Substitutions=0); после шага
+    // часов за TTL первая попытка снова GLM.
+    // До исправления (baseline): [1310] с 429 классифицировался как RateLimit, ключ GLM не
+    // помечался — три попытки (glm-a, glm-b, deepseek), Substitutions=2, Reason маркера
+    // «rate_limit», а не «usage_limit».
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GlmQuotaExhausted1310_ОбщийКулдаунДвухGlm_ВторойНеВызывается(bool withPriorDiagnostic)
+    {
+        var dict = new Dictionary<string, string?>
+        {
+            ["LlmProviders:glm:ApiKey"] = "sk-glm",
+            ["LlmProviders:glm:AnthropicBaseUrl"] = "https://glm.example.com",
+            ["LlmProviders:glm:Models:0:Id"] = "glm-a",
+            ["LlmProviders:glm:Models:1:Id"] = "glm-b",
+            ["LlmProviders:deepseek:ApiKey"] = "sk-test",
+            ["LlmProviders:deepseek:AnthropicBaseUrl"] = "https://api.example.com",
+            ["LlmProviders:deepseek:Models:0:Id"] = "deepseek-chat",
+        };
+        var providers = new LlmProviderRegistry(new ConfigurationBuilder().AddInMemoryCollection(dict).Build());
+        var pool = BuildPool("acc-a");
+        var clock = new MutableTime();
+        var health = new ProviderHealthRegistry(clock);
+
+        var bus = new TurnEventBus();
+        var passports = new List<TurnRunPassport>();
+        bus.OnNotification<TurnCompleted>(e =>
+        {
+            if (e.Passport is null) return Task.CompletedTask;
+            lock (passports) passports.Add(e.Passport);
+            return Task.CompletedTask;
+        });
+
+        var (sut, inner) = BuildSut(pool, providers, model: "glm-a", provider: "glm",
+            chain: ["glm-a", "glm-b", "deepseek-chat"], health: health, events: bus);
+
+        void EnqueueGlmFailure() => inner.Scripts.Enqueue(() =>
+        {
+            // Два сообщения проверяют склейку самим адаптером, а не только готовый ErrorText.
+            if (withPriorDiagnostic)
+                inner.Emit(new ErrorMessage("Предшествующая диагностика CLI", ExpectResultFollows: true));
+            inner.Emit(new ErrorMessage("Квота исчерпана", ExpectResultFollows: true,
+                Details: GlmQuotaSamples.ProductionError));
+            inner.Emit(ApiError("429"));
+        });
+        void EnqueueSuccess() => inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        // Ход 1: GLM-A падает [1310] → остывший GLM-B пропущен → DeepSeek отвечает.
+        // Скрипт ровно два: на исправленном коде их хватает; на baseline (до исправления)
+        // второй GLM вызывался и забирал Success себе — тест краснеет на NotContain(glm-b).
+        EnqueueGlmFailure();
+        EnqueueSuccess();
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        await WaitForAsync(() => !sut.FallbackTurnActive, "завершение оркестрации");
+
+        inner.Attempts.Should().HaveCount(2, "ровно две попытки: GLM-A → DeepSeek");
+        inner.Attempts[0].Should().Be(("glm", "glm-a"));
+        inner.Attempts.Should().NotContain(a => a.Model == "glm-b",
+            "второй GLM той же квоты не вызывается: шаг остывшего ключа пропускается");
+        inner.Attempts[1].Should().Be(("deepseek", "deepseek-chat"));
+
+        Downstream().OfType<ProviderSwitchedMessage>().Should().ContainSingle()
+            .Which.Reason.Should().Be("usage_limit", "причина подмены — исчерпание квоты, а не rate limit");
+
+        var p1 = passports.Should().ContainSingle().Which;
+        p1.Substitutions.Should().Be(1, "одна подмена по ошибке: GLM-A → DeepSeek");
+        p1.LastErrorClass.Should().Be("usage_limit");
+
+        // Ключ GLM помечен полным TTL; чужие ключи чистые: deepseek — другой провайдер,
+        // подписка пула Claude — её здоровье ведёт пул, не реестр (ADR-007 §4.3).
+        health.IsUnavailable("glm").Should().BeTrue();
+        health.UnavailableReason("glm").Should().Be("usage_limit");
+        health.IsUnavailable("deepseek").Should().BeFalse("независимый сторонний ключ не помечен");
+        pool.IsExhausted("acc-a").Should().BeFalse("подписка пула Claude остаётся вне кулдауна");
+
+        // Ход 2 внутри TTL: стартовая подмена — старт сразу с живого DeepSeek, ни одной
+        // попытки на GLM; Substitutions=0 — стартовая подмена не тратит бюджет подмен.
+        EnqueueSuccess();
+        await sut.SendMessageAsync("сделай ещё");
+        await WaitForAsync(() => passports.Count >= 2, "второй паспорт");
+        await WaitForAsync(() => !sut.FallbackTurnActive, "завершение оркестрации");
+
+        inner.Attempts.Should().HaveCount(3, "ход 2 — одна попытка");
+        inner.Attempts[2].Should().Be(("deepseek", "deepseek-chat"), "старт внутри TTL — с живого шага");
+        passports[1].Substitutions.Should().Be(0, "стартовая подмена — выбор стартовой точки, не подмена по ошибке");
+        passports[1].Attempts.Should().Be(1);
+
+        // Часы за TTL+1с: кулдаун истёк (half-open) — следующая попытка снова GLM.
+        clock.Advance(TimeSpan.FromMinutes(ProviderHealthRegistry.QuotaCooldownMinutes) + TimeSpan.FromSeconds(1));
+        health.IsUnavailable("glm").Should().BeFalse("после шага за TTL ключ остыл");
+
+        EnqueueSuccess();
+        await sut.SendMessageAsync("третий");
+        await WaitForAsync(() => passports.Count >= 3, "третий паспорт");
+        await WaitForAsync(() => !sut.FallbackTurnActive, "завершение оркестрации");
+
+        inner.Attempts.Should().HaveCount(4, "ход 3 — одна попытка");
+        inner.Attempts[3].Should().Be(("glm", "glm-a"), "после истечения TTL первая попытка снова GLM");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().HaveCount(2,
+            "третий ход — без подмены (стартовая подмена была только во втором)");
+    }
+
     // Несколько подмен подряд (шаг → шаг → шаг): обратный перенос в finally идёт из ПОСЛЕДНЕГО
     // профиля цепочки (где прошёл ход и записан свежий ответ), а не из первого/промежуточного.
     // Цепочка m1(p1) → m2(p2) → m3(p3); ответ CLI пишется только в профиль p3; после хода он

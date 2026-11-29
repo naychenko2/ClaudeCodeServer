@@ -214,7 +214,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                 && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null)
             {
                 var steerId = Guid.NewGuid().ToString("N");
-                var state = new SteerIntakeState(steerId, senderConnectionId);
+                var state = new SteerIntakeState(steerId, text, senderConnectionId);
                 lock (entry.PendingLock) entry.SteerIntakes[steerId] = state;
 
                 // Исход решает адаптер (контракт — исход, не исключение). Исключение из записи
@@ -1523,6 +1523,17 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         try
         {
             if (next.Kind is PendingKind.User or PendingKind.SteerRestore)
+            {
+                // W3-REGRESS (дефект b585f956): дописывающая доставка. Текст восстановил сам
+                // сервер, потому что приём не дописал историю/live, а о доставке тогда ничего не
+                // было известно; если адаптер (владелец доказательства) так и не сказал «не
+                // доказано» — новый прогон модели этому тексту не должен: он уже в разговоре.
+                // Дописывается ровно недостающее; ход, статус и очередь остаются теми, что есть.
+                if (next.Kind == PendingKind.SteerRestore && !next.SteerModelReplay)
+                {
+                    await RepairSteerAsync(sessionId, entry, next, queuedShown);
+                    return true;
+                }
                 // fromQueue: true — клиент рисовал призраком, бродкастим live-баллон (как auto).
                 // Режим уже применён при постановке, повторно не передаём, чтобы не сбросить
                 // возможную смену режима после (SetMode) — Info.Mode источник правды.
@@ -1537,6 +1548,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     replay: next.Kind == PendingKind.SteerRestore,
                     historyRecorded: next.HistoryRecorded, livePublished: next.LivePublished,
                     replaySenderConnectionId: next.SenderConnectionId);
+            }
             else
                 // Глубина сообщения едет в ход: агентское из очереди так же делегированное,
                 // как поданное сразу (иначе chats_send, отстоявший очередь, получил бы
@@ -1562,6 +1574,64 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             await CloseQueuedPhaseAsync(sessionId, queuedShown);
             return false;
         }
+    }
+
+    // W3-REGRESS (дефект b585f956): дописывающая доставка восстановленного уточнения.
+    // Ставится, когда приём закончился с незаписанной историей или недоставленным live, а
+    // владелец доказательства (адаптер) не сказал, что доставка не доказана: текст уже в
+    // разговоре, и новый прогон модели ему не должен — иначе уточнение стало бы вторым ходом.
+    // Здесь дописывается ровно недостающее, каждый признак по своему флагу: запись в историю —
+    // когда HistoryRecorded=false (тот же путь приёма, что RecordAcceptedUserMessageAsync),
+    // live-баллон и наблюдатель — когда LivePublished=false и история на диске (тот же порядок,
+    // что при приёме: баллон, которого нет в history.json, разъехался бы с лентой на F5),
+    // КРОМЕ исходного отправителя: он уже нарисовал оптимистичный баллон. Ход не поднимается:
+    // статус, процесс, очередь и
+    // обвязки хода не трогаются; «В очереди» закрывается фазой done. Один steerId — одна такая
+    // доставка: ключ держит ClaimedSteerIds, повторного сообщения тот же стир не получит.
+    private async Task RepairSteerAsync(string sessionId, SessionEntry entry, QueuedMessage next,
+        bool queuedShown)
+    {
+        // Порядок тот же, что при приёме: сначала история, live — только когда она на диске.
+        // Баллон, которого нет в history.json, разъехался бы с лентой на первом же F5.
+        var historyOk = next.HistoryRecorded;
+        if (!historyOk)
+        {
+            // Тот же путь, что при приёме: аккумулятор поднимает хост, реплика идёт в историю,
+            // снимок ждём. Не удалось и здесь — реплика честно потеряна: второй попытки та же
+            // причина не лечит, а третий стир того же id очередь бы не пустила.
+            historyOk = await RecordAcceptedUserMessageAsync(entry, next.Text, next.AttachedPaths ?? [],
+                next.SenderOrigin, next.StaffNote, next.SenderUserId);
+            if (!historyOk)
+                _log.LogWarning("Дописывающая запись уточнения {Session} (steer {Steer}) не удалась — реплика потеряна",
+                    sessionId, next.SteerId);
+        }
+
+        if (!next.LivePublished && historyOk)
+        {
+            var userMsg = new UserMessageMessage(next.Text,
+                next.AttachedPaths is { Count: > 0 } paths ? paths : null, next.SenderPersonaId,
+                Auto: false, next.SenderOrigin, StaffNote: next.StaffNote,
+                Timestamp: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                SenderUserId: SessionStore.HumanAuthorOf(next.SenderUserId, 0, next.SenderPersonaId));
+            if (next.SenderConnectionId is not null)
+                await _store.BroadcastExceptAsync(sessionId, next.SenderConnectionId, userMsg);
+            else
+                await _store.BroadcastAsync(sessionId, userMsg);
+            // Push-источники — ровно на этот дописанный live (при приёме они не сработали).
+            if (OnUserMessage is { } observers)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { await observers(entry.Info, next.Text, next.SenderPersonaId); }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine($"[SessionManager] Ошибка OnUserMessage ({sessionId}): {ex.Message}");
+                    }
+                });
+            }
+        }
+
+        await CloseQueuedPhaseAsync(sessionId, queuedShown);
     }
 
     // F2-O3 доработка 2: автор приватного чата больше не участник проекта (или проекта нет).

@@ -303,12 +303,28 @@ public sealed class TurnProcessHost
         Task? wait = null;
         lock (entry.PendingLock)
         {
-            // Уже поставлено либо ключ занят отказом приёма — повтор ничего не делает.
-            if (entry.ClaimedSteerIds.Contains(steerId)) return true;
+            // Уже поставлено либо ключ занят отказом приёма.
+            if (entry.ClaimedSteerIds.Contains(steerId))
+            {
+                // W3-REGRESS (дефект b585f956): поставил сам сервер — приём закончился с
+                // незаписанной историей/недоставленным live, а о доставке в тот момент ничего
+                // не было известно. Этот вызов — слова владельца доказательства: доставка НЕ
+                // доказана, значит текст ещё должен модели. Стоящую в очереди запись поднимаем
+                // до полной replay-доставки; второй записи той же пары нет (дедуп по ключу).
+                for (var i = 0; i < entry.Pending.Count; i++)
+                {
+                    var q = entry.Pending[i];
+                    if (q.Kind == PendingKind.SteerRestore && q.SteerId == steerId && !q.SteerModelReplay)
+                    {
+                        entry.Pending[i] = q with { SteerModelReplay = true };
+                        break;
+                    }
+                }
+                return true;
+            }
             state = entry.SteerIntakes.GetValueOrDefault(steerId);
             if (state is { Finished: false })
             {
-                state.RestoreText = text;
                 state.RestoreRequested = true;
                 wait = state.Completed.Task;
             }
@@ -320,11 +336,13 @@ public sealed class TurnProcessHost
         // Флаги разделены (W3-REGRESS): replay пропускает историю по HistoryRecorded, а
         // live/наблюдателя — по LivePublished; исходное соединение отправителя переносится,
         // чтобы повторный live не дублировал его оптимистичный баллон.
+        // Здесь текст требует модели всегда: до этого места доходит только вызов адаптера
+        // (его журнал сказал «не доказано») — SteerModelReplay=true.
         var result = await _queue.EnqueuePendingAsync(sessionId, entry, text,
             senderPersonaId: null, senderOrigin: null, agentDepth: 0,
             kind: PendingKind.SteerRestore, steerId: steerId,
             historyRecorded: state?.Recorded ?? false, livePublished: state?.LivePublished ?? false,
-            senderConnectionId: state?.SenderConnectionId);
+            senderConnectionId: state?.SenderConnectionId, steerModelReplay: true);
         // Состояние приёма прочитано — из реестра оно убирается (ClaimedSteerIds остаётся:
         // дедуп поздних вердиктов держит он, а не состояние). На QueueFull постановка не
         // удалась — состояние держится: повторный restore обязан прочитать настоящие флаги.
@@ -335,14 +353,21 @@ public sealed class TurnProcessHost
 
     // «IntakeCompleted»: приём уточнения закончился — история записана (recorded) и live
     // реально доставлен (livePublished — только после успешного await рассылки), либо что-то
-    // из этого сорвалось (replay допишет недостающее по флагам), либо приём не принят
+    // из этого сорвалось (restore допишет недостающее по флагам), либо приём не принят
     // (accepted=false). Будим ждущий restore и, если он пришёл раньше, ставим его в очередь
     // уже видимой — drain увидит её штатным путём.
+    // W3-REGRESS (дефект b585f956): триггер восстановления — не только «доставка не доказана»
+    // (вызов адаптера), но и «история/live не дописаны»: приём закончился с дырой, и сервер
+    // ставит restore сам, НЕ зная, доказана ли доставка. Чем будет эта доставка, решает тот,
+    // кто знает о доставке: SteerModelReplay=true только когда адаптер уже звал restore (его
+    // журнал — владелец доказательства); наш собственный случай — дописывающая доставка без
+    // нового прогона модели, а поздний вызов адаптера поднимет стоящую запись до полной.
     internal async Task CompleteSteerIntakeAsync(string sessionId, SessionEntry entry, string steerId,
         bool recorded, bool livePublished, bool accepted)
     {
         SteerIntakeState? state;
         string? restoreText = null;
+        var modelReplay = false;
         lock (entry.PendingLock)
         {
             if (!entry.SteerIntakes.TryGetValue(steerId, out state)) return;
@@ -350,7 +375,11 @@ public sealed class TurnProcessHost
             state.LivePublished = livePublished;
             state.Failed = !accepted;
             state.Finished = true;
-            if (accepted && state.RestoreRequested) restoreText = state.RestoreText;
+            if (accepted && (state.RestoreRequested || !recorded || !livePublished))
+            {
+                restoreText = state.Text;
+                modelReplay = state.RestoreRequested;
+            }
             // Отказ приёма: поздний restore не должен создать вторую доставку — текст уже
             // уходит прежней очередью, а ключ занят навсегда (реестр живёт с SessionEntry).
             // Состояние приёма после отказа больше не нужно — оно убирается здесь же.
@@ -368,7 +397,7 @@ public sealed class TurnProcessHost
                     senderPersonaId: null, senderOrigin: null, agentDepth: 0,
                     kind: PendingKind.SteerRestore, steerId: steerId,
                     historyRecorded: recorded, livePublished: livePublished,
-                    senderConnectionId: state.SenderConnectionId);
+                    senderConnectionId: state.SenderConnectionId, steerModelReplay: modelReplay);
                 // Restore прочитан этой постановкой — состояние убирается; на QueueFull оно
                 // держится: ожидающий restore проснётся и повторит постановку с настоящими
                 // флагами (дедуп по ClaimedSteerIds не даст второго сообщения).

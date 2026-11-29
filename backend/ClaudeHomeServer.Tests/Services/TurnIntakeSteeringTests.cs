@@ -21,7 +21,10 @@ namespace ClaudeHomeServer.Tests.Services;
 //  • восстановление идёт новой обычной доставкой, HistoryRecorded/LivePublished пропускают
 //    только то, что уже реально сделано (историю — по HistoryRecorded, live/наблюдателя — по
 //    LivePublished), а реестр занятых steerId живёт с SessionEntry, поэтому поздние вердикты
-//    старого прогона не создают вторую доставку.
+//    старого прогона не создают вторую доставку;
+//  • (W3-REGRESS, дефект b585f956) дыру приёма — незаписанную историю или недоставленный live —
+//    закрывает сервер сам, без слова адаптера о доставке: такая дописывающая доставка модель
+//    не трогает, а поздний вызов адаптера («не доказано») поднимает её до полной replay.
 public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 {
     private const string SteerText = "уточнение в идущий ход";
@@ -306,7 +309,7 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         Sent<UserMessageMessage>().Should().ContainSingle();
     }
 
-    // ─── Сбой записи истории: ожидание завершается recorded=false, replay пишет сам ──
+    // ─── Сбой записи истории: сервер ставит restore сам, replay пишет сам ─────────────
 
     [Fact]
     public async Task RestoreFailureOfHistory_ReplayRecordsNormally()
@@ -321,12 +324,20 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         UserMessagesInHistory(entry).Should().Be(0);
         Sent<UserMessageMessage>().Should().BeEmpty("live не шёл: запись истории сорвалась");
 
-        var steerId = entry.SteerIntakes.Keys.Should().ContainSingle().Subject;
-        (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue();
+        // Дыру приёма закрывает сервер сам (W3-REGRESS): standing в очереди уже есть, слова
+        // адаптера о доставке для этого не нужно.
         var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
         pending.Kind.Should().Be(PendingKind.SteerRestore);
-        pending.HistoryRecorded.Should().BeFalse("запись не удалась — replay обязан записать историю сам");
+        pending.HistoryRecorded.Should().BeFalse("запись не удалась — доставка обязана записать историю сама");
         pending.LivePublished.Should().BeFalse("live не пытался: он идёт только после записанной истории");
+        pending.SteerModelReplay.Should().BeFalse("о доставке ничего не известно — новый прогон модели не ставится");
+
+        pending.SteerId.Should().NotBeNull("ключ идемпотентности носит саму запись");
+
+        // Поздний вызов адаптера («не доказано») поднимает стоящую запись до полной replay.
+        (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, pending.SteerId!)).Should().BeTrue();
+        pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        pending.SteerModelReplay.Should().BeTrue("доставка не доказана — текст должен модели");
 
         // Replay обычной доставкой: история и live появляются ровно один раз.
         session.Status = SessionStatus.Active;

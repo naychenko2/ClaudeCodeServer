@@ -128,7 +128,7 @@ public sealed class PendingQueueService
         PendingKind kind = PendingKind.Agent, IReadOnlyList<string>? attachedPaths = null,
         string? mode = null, string? staffNote = null, string? senderUserId = null,
         string? steerId = null, bool historyRecorded = false, bool livePublished = false,
-        string? senderConnectionId = null)
+        string? senderConnectionId = null, bool steerModelReplay = false)
     {
         _store.ClaimFirstMessage(entry);
         bool dispatchNow;
@@ -152,7 +152,7 @@ public sealed class PendingQueueService
             entry.Pending.Add(new QueuedMessage(Guid.NewGuid().ToString("N"), text, senderPersonaId,
                 senderOrigin, agentDepth, DateTime.UtcNow, silent, suppressTasksExecute, senderChatName,
                 kind, attachedPaths, mode, staffNote, senderUserId, steerId, historyRecorded,
-                livePublished, senderConnectionId));
+                livePublished, senderConnectionId, steerModelReplay));
             position = entry.Pending.Count;
 
             // Защита от гонки TOCTOU: статус занятости читается БЕЗ лока выше (в SendMessageAsync/

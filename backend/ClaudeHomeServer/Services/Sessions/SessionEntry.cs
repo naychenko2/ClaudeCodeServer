@@ -392,7 +392,15 @@ public record QueuedMessage(
     // исходного отправителя: повторный live идёт ему ИСКЛЮЧАЯ, чтобы не дублировать его
     // оптимистичный баллон. Прежние значения не сдвигаются — новые поля дописаны в конец.
     string? SteerId = null, bool HistoryRecorded = false, bool LivePublished = false,
-    string? SenderConnectionId = null);
+    string? SenderConnectionId = null,
+    // W3-REGRESS (дефект b585f956): должен ли этот restore дать ходу новый прогон модели.
+    // true — владелец доказательства (адаптер) сказал, что доставка не доказана: replay несёт
+    // текст модели новым обычным ходом. false — restore поставил сам сервер, потому что приём
+    // закончился с незаписанной историей/недоставленным live, а о доставке ничего не известно:
+    // модель не трогается, доставка лишь дописывает то, чего приём не дописал (дефект был именно
+    // здесь: доказанная доставка оставляла дыру в истории навсегда). Поздний restore адаптера
+    // поднимает такую запись до true — под PendingLock, второй записи той же пары нет.
+    bool SteerModelReplay = false);
 
 // Вид ожидающего сообщения. Report отделён от Agent: при активном цикле «до готово» Report
 // будит ждущий цикл (как User), а обычные Agent-сообщения посторонних агентов продолжают
@@ -413,13 +421,18 @@ public enum PendingKind { Agent, User, Report, SteerRestore }
 // держит именно он.
 public sealed class SteerIntakeState
 {
-    public SteerIntakeState(string steerId, string? senderConnectionId = null)
+    public SteerIntakeState(string steerId, string text, string? senderConnectionId = null)
     {
         SteerId = steerId;
+        Text = text;
         SenderConnectionId = senderConnectionId;
     }
 
     public string SteerId { get; }
+    // Текст принятого уточнения (W3-REGRESS): собственный restore сервера (приём закончился с
+    // незаписанной историей/недоставленным live) ставится этим текстом — он известен с момента
+    // приёма и не ждёт вызова адаптера. Текст той же строки в журнале адаптера — тот же самый.
+    public string Text { get; }
     // Соединение исходного отправителя (W3-REGRESS): переносится в SteerRestore, чтобы
     // повторный live не дублировал его оптимистичный баллон.
     public string? SenderConnectionId { get; }
@@ -437,8 +450,9 @@ public sealed class SteerIntakeState
     // Приём не принят: адаптер вернул Unsupported/TurnEnded/WriteFailed либо детский/зонный
     // вердикт отправил текст прежней очередью.
     public bool Failed { get; set; }
-    // Restore пришёл до конца приёма: текст и сам факт потребности; постановку сделает
-    // CompleteSteerIntakeAsync уже после IntakeCompleted.
-    public string? RestoreText { get; set; }
+    // Restore адаптера пришёл до конца приёма: сам факт «доставка не доказана». Постановку
+    // сделает CompleteSteerIntakeAsync уже после IntakeCompleted — текстом Text.
+    // W3-REGRESS: RestoreRequested — единственный признак, что текст ещё должен модели:
+    // его ставит только её владелец (RestoreSteerCoreAsync из журнала адаптера).
     public bool RestoreRequested { get; set; }
 }

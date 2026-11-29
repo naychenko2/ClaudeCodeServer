@@ -19,7 +19,11 @@ namespace ClaudeHomeServer.Tests.Services;
 //  • флаг allow=true работает ровно на одном пути: ручной ввод хаба в обычный Working;
 //  • HistoryRecorded и LivePublished разделены: replay пропускает историю только по
 //    HistoryRecorded, а live/OnUserMessage — только по LivePublished; недостающее
-//    дописывается ровно один раз, повторный live — КРОМЕ исходного отправителя.
+//    дописывается ровно один раз, повторный live — КРОМЕ исходного отправителя;
+//  • (W3-REGRESS, дефект b585f956) восстановление ставится и по «история/live не дописаны» —
+//    без слова адаптера о доставке. Такая дописывающая доставка модель не трогает; поздний
+//    вызов адаптера («не доказано») поднимает стоящую в очереди запись до полной replay.
+//    Один steerId — одна запись в очереди и один переход: второго баллона отправителю нет.
 public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
 {
     private const string SteerText = "уточнение в идущий ход";
@@ -341,13 +345,21 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         (await HookCountAsync(hookCalls, 1, TimeSpan.FromSeconds(1))).Should().Be(0,
             "наблюдатель ждёт реально доставленного live");
 
-        var steerId = entry.SteerIntakes.Keys.Should().ContainSingle().Subject;
-        (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue();
+        // Приём закончился с дырой — сервер поставил restore сам, не зная о доставке
+        // (W3-REGRESS, дефект b585f956): раньше на этом месте восстановление не появилось бы вовсе.
         var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
         pending.Kind.Should().Be(PendingKind.SteerRestore);
         pending.HistoryRecorded.Should().BeFalse();
         pending.LivePublished.Should().BeFalse();
         pending.SenderConnectionId.Should().Be("conn-1", "исходное отправительское соединение перенесено");
+        pending.SteerModelReplay.Should().BeFalse("о доставке ничего не известно — новый прогон модели не ставится");
+        pending.SteerId.Should().NotBeNull("ключ идемпотентности носит саму запись");
+
+        // Поздний вызов адаптера («не доказано») поднимает стоящую запись до полной replay-доставки:
+        // текст ещё должен модели. Второй записи той же пары нет.
+        (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, pending.SteerId!)).Should().BeTrue();
+        pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        pending.SteerModelReplay.Should().BeTrue("доставка не доказана — текст должен модели");
 
         // Конец хода и обычная доставка replay.
         session.Status = SessionStatus.Active;
@@ -392,11 +404,16 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         (await HookCountAsync(hookCalls, 1, TimeSpan.FromSeconds(1))).Should().Be(0,
             "наблюдатель не будится несостоявшейся рассылкой");
 
-        var steerId = entry.SteerIntakes.Keys.Should().ContainSingle().Subject;
-        (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue();
+        // Тот же новый порядок, что в 11: дыру приёма закрывает сервер сам.
         var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
         pending.HistoryRecorded.Should().BeTrue("история уже на диске");
         pending.LivePublished.Should().BeFalse("рассылка сорвалась — live не доставлен");
+        pending.SteerModelReplay.Should().BeFalse("о доставке ничего не известно — новый прогон модели не ставится");
+        pending.SteerId.Should().NotBeNull();
+
+        (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, pending.SteerId!)).Should().BeTrue();
+        pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        pending.SteerModelReplay.Should().BeTrue("доставка не доказана — текст должен модели");
 
         session.Status = SessionStatus.Active;
         lock (entry.PendingLock) entry.Pending.RemoveAt(0);
@@ -412,6 +429,82 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         AssertModelSent(adapter, 1);
         (await HookCountAsync(hookCalls, 1, TimeSpan.FromSeconds(2))).Should().Be(1,
             "OnUserMessage ровно один раз — на дописанном live");
+    }
+
+    // ─── 13. Доказанная доставка при сбое истории: дописка пишет историю и live, хода не даёт ──
+
+    [Fact]
+    public async Task HistorySaveFailsDeliveryProved_RepairWritesHistoryAndLiveWithoutModel()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p13-repair");
+        // Сбой ровно на первой записи (та же природа, что в дефекте: сбой transient, к концу
+        // хода диск здоров) — иначе сама дописка уп бы на той же причине и проверка была бы
+        // про повтор попытки, а не про восстановление.
+        var barrier = new BarrierHistory(SteerConfig()) { FailFirstSaves = 1 };
+        SwapHistory(barrier);
+        var hookCalls = SubscribeUserMessageHook();
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+        outcome.Should().Be(SendUserOutcome.Started, "строка в stdin — приём состоялся без истории");
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty();
+
+        // Адаптер — владелец доказательства — этого стира не звал: доставка доказана, RestoreSteer
+        // к нему не приходит. До W3-REGRESS на этом месте всё и кончалось: запись терялась навсегда.
+        var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        pending.Kind.Should().Be(PendingKind.SteerRestore);
+        pending.HistoryRecorded.Should().BeFalse();
+        pending.LivePublished.Should().BeFalse();
+        pending.SteerModelReplay.Should().BeFalse("доказанная доставка не даёт права на новый прогон модели");
+
+        // Конец хода и обычная drain-доставка восстановленного текста.
+        session.Status = SessionStatus.Active;
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0);
+        await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, pending);
+
+        UserMessagesInHistory(entry).Should().Be(1, "дописка записала историю ровно один раз");
+        // Живая публикация не дублируется: один баллон другим устройствам, отправителю — ничего.
+        Sent<UserMessageMessage>().Should().ContainSingle("live ровно один");
+        _broadcaster.Inner.SessionExcept.Should()
+            .ContainSingle(e => e.ExceptConnectionId == "conn-1" && e.Message is UserMessageMessage);
+        _broadcaster.Inner.Session.Should().NotContain(e => e.Message is UserMessageMessage,
+            "отправителю повторного баллона нет");
+        AssertModelNotCalledStatic(adapter);
+        (await HookCountAsync(hookCalls, 1, TimeSpan.FromSeconds(2))).Should().Be(1,
+            "наблюдатель ровно один раз — на дописанном live");
+        _sut.GetPending(session.Id).Should().BeEmpty("второй записи того же steerId нет");
+    }
+
+    // ─── 14. Дописка упала на той же причине: live не идёт, дублей нет ни в каком виде ──
+
+    [Fact]
+    public async Task HistorySaveFailsDeliveryProved_RepairFailsAgain_NoLiveNoDuplicate()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p14-repair-fails");
+        // Диск остаётся сломанным и к моменту дописки: та же причина второй попытки не лечится.
+        var barrier = new BarrierHistory(SteerConfig()) { ThrowOnSave = true };
+        SwapHistory(barrier);
+        var hookCalls = SubscribeUserMessageHook();
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+        outcome.Should().Be(SendUserOutcome.Started);
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty();
+
+        var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        session.Status = SessionStatus.Active;
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0);
+        await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, pending);
+
+        // Реплика честно потеряна: ни записи в истории, ни баллона, которого нет в ленте
+        // (он разъехался бы с F5), ни хода модели.
+        UserMessagesInHistory(entry).Should().Be(0, "запись не удалась и здесь — реплики в истории нет");
+        Sent<UserMessageMessage>().Should().BeEmpty("live за незаписанной историей не идёт");
+        (await HookCountAsync(hookCalls, 1, TimeSpan.FromSeconds(1))).Should().Be(0);
+        AssertModelNotCalledStatic(adapter);
+        _sut.GetPending(session.Id).Should().BeEmpty("второй попытки того же steerId нет");
     }
 
     // ─── Вспомогательное (образцы TurnIntakeSteeringTests) ───────────────────────────
@@ -463,13 +556,17 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
     }
 
     // ChatHistoryService с боем/сбоем записи: сбой ровно в снимке приёма.
+    // FailFirstSaves — падают первые N записей, дальше диск здоров (та же форма, что у
+    // transient-сбоя на стенде: к концу хода запись проходит).
     private sealed class BarrierHistory(IConfiguration config) : ChatHistoryService(config)
     {
         public bool ThrowOnSave { get; init; }
+        public int FailFirstSaves { get; init; }
+        private int _saves;
 
         public override async Task SaveAsync(string id, List<StoredMessage> messages)
         {
-            if (ThrowOnSave) throw new IOException("сбой записи истории (тест)");
+            if (ThrowOnSave || ++_saves <= FailFirstSaves) throw new IOException("сбой записи истории (тест)");
             await base.SaveAsync(id, messages);
         }
     }

@@ -1227,6 +1227,42 @@ public class McpToolsetStabilityTests
             "руки — свойство чата, а не хода: сигнатура запуска между ходами не мерцает");
     }
 
+    private static LlmProviderRegistry PilotProviders() => new(new ConfigurationBuilder()
+        .AddJsonFile(FindSource("appsettings.json") ?? throw new FileNotFoundException("Не найден отгружаемый appsettings.json"))
+        .AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["LlmProviders:LightProfile:McpPilot:Enabled"] = "true",
+        }).Build());
+
+    private const string PilotBaseMcp = """
+        { "mcpServers": {
+            "wsp": { "type": "http", "url": "http://localhost:5999/legacy-wsp" },
+            "external-test": { "type": "http", "url": "http://localhost:5999/external-test" }
+        } }
+        """;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task БазовыйMcpConfig_НедоступенТолькоПилоту(bool light)
+    {
+        using var h = new HandsTurnHarness(false, providers: PilotProviders(), baseMcpJson: PilotBaseMcp,
+            persona: new ClaudeHomeServer.Models.Persona { Name = "Когорта", LightContext = light });
+        var turn = await h.RunTurnAsync();
+
+        if (light)
+        {
+            // У сессии только widgets (отрезан). Пустой итог не возвращает сырой файл.
+            turn.Args.Should().Contain("--strict-mcp-config").And.NotContain("--mcp-config");
+            turn.McpServers.Should().BeNull();
+        }
+        else
+        {
+            turn.Args.Should().NotContain("--strict-mcp-config").And.Contain("--mcp-config");
+            turn.McpServers!.Select(kv => kv.Key).Should().BeEquivalentTo("widgets", "wsp", "external-test");
+        }
+    }
+
     /// <summary>
     /// CP-MCP (пилотный профиль обычных чатов): два запуска при ОДНОЙ LightContext-сессии
     /// дают идентичные ServerKeys/shapes (часть «mcp=» сигнатуры) и тот же состав инструментов.
@@ -1239,12 +1275,7 @@ public class McpToolsetStabilityTests
     [Fact]
     public async Task ПилотныйПрофиль_ДваЗапускаОднойСессии_СоставИСигнатураОдинаковы()
     {
-        var keep = new[] { "tasks", "tests", "dev", "wsp", "notes", "memory", "codegraph" };
-        var dict = new Dictionary<string, string?>();
-        for (var i = 0; i < keep.Length; i++)
-            dict[$"LlmProviders:LightProfile:KeepMcpServers:{i}"] = keep[i];
-        var providers = new ClaudeHomeServer.Services.Llm.LlmProviderRegistry(
-            new ConfigurationBuilder().AddInMemoryCollection(dict).Build());
+        var providers = PilotProviders();
         var persona = new ClaudeHomeServer.Models.Persona { Name = "Пилот", LightContext = true };
 
         // Фокус чата — живой, как на проде: между запусками его содержимое меняется,
@@ -1253,15 +1284,15 @@ public class McpToolsetStabilityTests
 
         using var h = new HandsTurnHarness(false, providers: providers, persona: persona,
             tasksMcp: new TasksMcpContext("http://localhost:5999", () => "tok", ProjectId: "proj1", UseHttp: true),
-            chatContext: () => focus);
+            chatContext: () => focus, baseMcpJson: PilotBaseMcp);
 
         var first = await h.RunTurnAsync("первый ход, про задачи");
         first.McpServers.Should().NotBeNull("у пилотской сессии есть tasks — конфиг хода пишется");
         // Ключи конфига — перечисление пар JsonObject (тот же идиом, что в KeepMcpServersTests)
         var firstKeys = first.McpServers!.Select(kv => kv.Key).ToList();
-        firstKeys.Should().Contain("tasks", "tasks — ядро когорты: без него исполнитель не закрывает задачу");
-        firstKeys.Should().NotContain("widgets",
-            "widgets нет в пилотском списке — он срезан, хотя контекст сессии его имеет");
+        firstKeys.Should().Equal(new[] { "tasks" },
+            "widgets не входит в пилот, а одноимённый внешний wsp не заменяет продуктовый");
+        first.Args.Should().Contain("--strict-mcp-config");
 
         // Между запусками: другой текст, агентная глубина 1 (делегированный ход),
         // фокус пополнился материалом.

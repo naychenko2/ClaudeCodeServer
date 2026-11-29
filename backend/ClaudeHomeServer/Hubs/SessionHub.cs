@@ -26,10 +26,16 @@ public class SessionHub : Hub
     private readonly DevServerService _devServer;
     private readonly UserConnectionRegistry _userConnections;
     private readonly ILogger<SessionHub> _logger;
+    // Флаг mid-turn-steering — ось ВЛАДЕЛЬЦА чата (W1-FLAG, разрез 19ca5ac6 п. 8): хаб —
+    // единственная точка ручного ввода, поэтому резолв флага здесь, а не в ядре приёма
+    // (в ядре 10 зависимостей без ILogger — сторож SessionCoreShapeGuardTests). null —
+    // флаг недоступен (явного резолва нет): allow=false, поведение прежнее (fail-closed).
+    private readonly FeatureFlagService? _flags;
 
     public SessionHub(SessionManager sessions, ProjectManager projects, IProjectAccess access,
         FileWatcherService watcher, ConnectionDiagnostics diag, DevServerService devServer,
-        UserConnectionRegistry userConnections, ILogger<SessionHub> logger)
+        UserConnectionRegistry userConnections, ILogger<SessionHub> logger,
+        FeatureFlagService? flags = null)
     {
         _sessions = sessions;
         _projects = projects;
@@ -39,6 +45,7 @@ public class SessionHub : Hub
         _devServer = devServer;
         _userConnections = userConnections;
         _logger = logger;
+        _flags = flags;
     }
 
     // DefaultMapInboundClaims = false → sub не ремапится в NameIdentifier, читаем напрямую
@@ -306,9 +313,17 @@ public class SessionHub : Hub
         // cause=User: ход, прерванный ради этого сообщения, помечается в истории как
         // остановленный человеком — так же, как его помечает клиент в живой ленте.
         // senderConnectionId: реплику получают остальные устройства, а отправитель её уже показал.
+        // Флаг mid-turn-steering резолвится по ВЛАДЕЛЬЦУ чата, а не по вызывающему: в общем
+        // проекте о чате владельца решает его override, а не override участника (W1-FLAG).
+        // Ядро параметр ещё не читает (его читает W2-INTAKE): поведение не меняется, флаг dark.
+        var chatOwnerId = _sessions.GetById(sessionId) is { } info ? _sessions.ResolveOwnerId(info) : null;
+        var allowMidTurnSteering = chatOwnerId is not null
+            && _flags?.IsEnabled(chatOwnerId, FeatureFlagKeys.MidTurnSteering) == true;
+        _logger.LogDebug("mid-turn-steering: chat={SessionId} owner={OwnerId} allow={Allow}",
+            sessionId, chatOwnerId, allowMidTurnSteering);
         var outcome = await _sessions.SendMessageAsync(sessionId, text, attachedPaths ?? [], mode, auto: auto,
             senderConnectionId: Context.ConnectionId, cause: DeliveryCause.User,
-            senderUserId: UserId);
+            senderUserId: UserId, allowMidTurnSteering: allowMidTurnSteering);
         return outcome switch
         {
             SendUserOutcome.Started => "started",

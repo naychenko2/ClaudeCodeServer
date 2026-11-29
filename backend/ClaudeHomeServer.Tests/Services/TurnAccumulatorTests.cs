@@ -104,6 +104,25 @@ public class TurnAccumulatorTests : IDisposable
         all.OfType<StoredUserMessage>().Single().Text.Should().Be("hello");
     }
 
+    // W6-TIMESTAMP: метка приёма — одна на историю и live-баллон. Явная метка — контракт
+    // производственной точки OnAcceptedUserMessage (метка — параметр, а не опция, дефект 2b9a5252);
+    // метка момента записи — контракт internal-точки тестов OnUserMessage.
+    [Fact]
+    public void OnAcceptedUserMessage_ЯвнаяМеткаПриёма_Сохраняется()
+    {
+        var acc = new TurnAccumulator([]);
+        const long pinned = 1_700_000_000_000; // метка из прошлого — не спутаешь с NowMs
+
+        var pinnedMsg = acc.OnAcceptedUserMessage("уточнение", [], pinned);
+        pinnedMsg.Timestamp.Should().Be(pinned, "история несёт ту же метку, что ушла в live-баллон");
+
+        var nowBefore = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var fallbackMsg = acc.OnUserMessage("обычное", []);
+        var nowAfter = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        fallbackMsg.Timestamp.Should().BeGreaterOrEqualTo(nowBefore, "метка момента записи");
+        fallbackMsg.Timestamp.Should().BeLessOrEqualTo(nowAfter);
+    }
+
     [Fact]
     public void OnUserMessage_WithAttachments_StoresAttachments()
     {

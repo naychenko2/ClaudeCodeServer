@@ -279,9 +279,13 @@ public class SessionMessagesController(SessionManager sessions, SessionMessaging
             senderOrigin = p.SenderOrigin,
             enqueuedAt = p.EnqueuedAt,
             senderChatName = p.SenderChatName,
-            kind = p.Kind == ClaudeHomeServer.Services.Sessions.PendingKind.User ? "user" : "agent",
+            // SteerRestore (W2-INTAKE) — та же пользовательская реплика, не агентская подача:
+            // REST-представление совпадает с SignalR (VisiblePending).
+            kind = p.Kind is ClaudeHomeServer.Services.Sessions.PendingKind.User
+                or ClaudeHomeServer.Services.Sessions.PendingKind.SteerRestore ? "user" : "agent",
             attachedPaths = p.AttachedPaths,
-            mode = p.Kind == ClaudeHomeServer.Services.Sessions.PendingKind.User ? p.Mode : null,
+            mode = p.Kind is ClaudeHomeServer.Services.Sessions.PendingKind.User
+                or ClaudeHomeServer.Services.Sessions.PendingKind.SteerRestore ? p.Mode : null,
         }));
     }
 

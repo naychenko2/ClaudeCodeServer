@@ -80,9 +80,10 @@ internal class TurnAccumulator
     // терял подпись.
     // Две точки входа в AddUserMessage — и только одна из них производственная:
     //  • OnAcceptedUserMessage — приём реплики любого канала (хаб, прямой REST, ход агента
-    //    через chats_send): метка доставки приходит СНАРУКИ обязательным параметром (единственный
-    //    источник числа и для записи истории, и для live-баллона). Единственный производственный
-    //    вызов — TurnIntake.RecordAcceptedUserMessageAsync, через него идут обе ветки приёма.
+    //    через chats_send, уточнение идущего хода): метка доставки приходит СНАРУКИ обязательным
+    //    параметром (единственный источник числа и для записи истории, и для live-баллона).
+    //    Производственные вызовы — TurnIntake.RecordAcceptedUserMessageAsync (обычный приём)
+    //    и TurnIntake.RecordSteerUserMessageAsync (уточнение идущего хода, mid-turn steering).
     //    Фолбэка «время записи» здесь нет: второй метки, по которой снимок не опознал бы живую
     //    реплику (дефект 2b9a5252), из этого вызова появиться не может.
     //  • OnUserMessage — internal, зовётся только из тестов (готовка состояния
@@ -91,28 +92,49 @@ internal class TurnAccumulator
     //    источник метки, который закрывал дефект 2b9a5252.
     // Подпись чата-отправителя в обеих сигнатурах стоит на одном месте (после senderOrigin,
     // перед staffNote) — позиционные вызовы получают одно и то же поле.
-    public void OnAcceptedUserMessage(string text, IReadOnlyList<string> attachedPaths, long timestamp,
+    // Возврат добавленной записи — для отката RemoveUserMessage: caller (точка приёма
+    // уточнения) снимает её из памяти, если снимок не записался (W2-INTAKE/W3-REGRESS).
+    public StoredUserMessage OnAcceptedUserMessage(string text, IReadOnlyList<string> attachedPaths, long timestamp,
         bool viaAgent = false, string? senderPersonaId = null, bool systemDirective = false,
         bool auto = false, string? senderOrigin = null, string? senderChatName = null,
         string? staffNote = null, string? senderUserId = null)
         => AddUserMessage(text, attachedPaths, timestamp, viaAgent, senderPersonaId, systemDirective,
             auto, senderOrigin, senderChatName, staffNote, senderUserId);
 
-    internal void OnUserMessage(string text, IReadOnlyList<string> attachedPaths, bool viaAgent = false,
+    internal StoredUserMessage OnUserMessage(string text, IReadOnlyList<string> attachedPaths, bool viaAgent = false,
         string? senderPersonaId = null, bool systemDirective = false, bool auto = false,
         string? senderOrigin = null, string? senderChatName = null, string? staffNote = null,
         string? senderUserId = null)
         => AddUserMessage(text, attachedPaths, NowMs(), viaAgent, senderPersonaId, systemDirective,
             auto, senderOrigin, senderChatName, staffNote, senderUserId);
 
-    private void AddUserMessage(string text, IReadOnlyList<string> attachedPaths, long timestamp,
+    private StoredUserMessage AddUserMessage(string text, IReadOnlyList<string> attachedPaths, long timestamp,
         bool viaAgent, string? senderPersonaId, bool systemDirective, bool auto,
         string? senderOrigin, string? senderChatName, string? staffNote, string? senderUserId)
     {
         lock (_lock)
-            _currentTurn.Add(new StoredUserMessage(text, attachedPaths.Count > 0 ? [.. attachedPaths] : null,
+        {
+            var stored = new StoredUserMessage(text, attachedPaths.Count > 0 ? [.. attachedPaths] : null,
                 viaAgent ? true : null, senderPersonaId, systemDirective ? true : null, auto ? true : null,
-                senderOrigin, senderChatName: senderChatName, staffNote: staffNote, timestamp: timestamp, senderUserId: senderUserId));
+                senderOrigin, senderChatName: senderChatName, staffNote: staffNote, timestamp: timestamp, senderUserId: senderUserId);
+            _currentTurn.Add(stored);
+            return stored;
+        }
+    }
+
+    // Откат реплики, чей снимок не записался (W2-INTAKE): приём уточнения пишет её в текущий
+    // ход ДО снимка, а replay потом запишет заново — без отката в памяти остался бы дубль.
+    // Удаление по экземпляру, не по равенству: две одинаковые реплики (два одновременных
+    // уточнения одним текстом) не должны снимать одна другую.
+    public bool RemoveUserMessage(StoredUserMessage message)
+    {
+        lock (_lock)
+        {
+            var idx = _currentTurn.FindIndex(m => ReferenceEquals(m, message));
+            if (idx < 0) return false;
+            _currentTurn.RemoveAt(idx);
+            return true;
+        }
     }
 
     // Снимок промпта хода записан — привязываем его к сообщению, которым ход начался

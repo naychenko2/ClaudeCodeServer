@@ -223,7 +223,14 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
             localProbe: _localProbe,
             transcriptOnServer: context.TranscriptOnServer,
             turnOwnerId: claudeSession.TurnOwnerId,
-            localGate: context.LocalEngineBusy ?? LocalEngineBusyTracker.Instance);
+            localGate: context.LocalEngineBusy ?? LocalEngineBusyTracker.Instance,
+            // Шов восстановления — как есть, от поставившего его TurnProcessHost: сам адаптер
+            // его не составляет и не обходит; зовёт его единственный владелец журнала.
+            restoreSteer: context.RestoreSteer);
+        // Вердикты доставки обёрнутого прогона — подписчику-журналу (W3-JOURNAL): ClaudeSession
+        // только считает доставку (она ни Pending, ни RestoreSteer не зовёт), решение «что делать
+        // с недоставленным» — у журнала фолбэка.
+        claudeSession.OnSteerDelivered = fallback.OnSteerVerdictAsync;
         return fallback;
     }
 

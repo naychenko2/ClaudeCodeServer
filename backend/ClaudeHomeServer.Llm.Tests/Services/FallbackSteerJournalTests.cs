@@ -1,0 +1,918 @@
+using System.Diagnostics;
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Llm.Claude;
+using ClaudeHomeServer.Services.Turn;
+using FluentAssertions;
+using Microsoft.Extensions.Configuration;
+
+namespace ClaudeHomeServer.Tests.Services;
+
+// W3-JOURNAL: единственный журнал добавок фолбэка (Accepted/Durable/Carried/Restored/Lost)
+// и единственный вызов RestoreSteer. Доказательство доставки — uuid в ТОЧНОМ resume текущего
+// профиля (тот же шов, что у вердикта W2: FindMainTranscriptExact + ContainsUserUuid), не эхо,
+// не result, не события хода. На ротации суффикс от первой недоказанной добавки XOR restore;
+// в финале каждый недоказанный восстановлен ровно один раз. Primary при живых steer держит
+// AttemptTcs, терминал, drain, Settle и паспорт; наружу — один агрегированный primary+tail
+// Result и один паспорт. Обычный ход (без добавок) не задерживается.
+//
+// Обёрнутый прогон — фейковый адаптер с контрактом стира: тексты подаваемых попыток и записи
+// «stdin» видны тесту (суффикс наблюдаем прямо). Вердикты, которые вынес бы настоящий
+// ClaudeSession (по хвосту/окну/смерти), тест подаёт подписчику журнала напрямую: время и
+// порядок вердиктов здесь детерминированы, их генерация покрыта ClaudeSessionSteerTests (W2).
+public class FallbackSteerJournalTests
+{
+    private static readonly string CsId = "csid-journal-test";
+
+    private readonly List<ServerMessage> _downstream = [];
+    private readonly List<(string Text, string Id)> _restoreCalls = [];
+    private readonly List<string> _restoreFails = [];
+    private readonly List<TurnCompleted> _events = [];
+
+    private bool _restoreEnabled = true; // false — шва нет (тесты без SessionManager)
+
+    // Фейковый внутренний адаптер: скрипты событий на каждую попытку + журнал-зеркало стира.
+    // TrySteerAsync — калька контракта ClaudeSession: живой ход → Accepted с записью строки;
+    // нет хода → TurnEnded. Идемпотентности по id здесь НЕТ сознательно: журнал обязан держать
+    // её сам, даже когда inner принимает тот же id повторно.
+    private sealed class FakeSteerInner(Session info) : ILlmSessionAdapter
+    {
+        public Session Info { get; } = info;
+        public Func<ServerMessage, Task>? Sink;
+        public Queue<Action> Scripts { get; } = new();
+        public List<(string Provider, string? Model)> Attempts { get; } = [];
+        // Текст каждой поданой попытки — по нему наблюдаем суффикс («база\n\nдобавка»).
+        public List<string> TurnTexts { get; } = [];
+        // Конкурентная коллекция: TrySteerAsync зовётся из десяти Task.Run одновременно
+        // (Journal_TenConcurrentAccepted) — Add в обычный List терял элементы (гонка мока,
+        // не SUT: на слитом дереве падало как 9 из 10).
+        public System.Collections.Concurrent.ConcurrentBag<(string Text, string Id)> Steers { get; } = new();
+        public bool LiveTurn = true;
+
+        public LlmCapabilities Capabilities => LlmCapabilitiesCatalog.Claude;
+        public int CurrentTurnAgentDepth => 0;
+        public bool CurrentTurnSuppressTasksExecute => false;
+        public bool HasLiveTurn => false;
+        public bool HasQueuedTurn => false;
+        public bool OrchestrationActive => false;
+        public bool HasPendingBg => false;
+        public bool HasTrackedBg => false;
+        public bool HasTrackedCommandBg => false;
+        public bool IsContinuationInFlight => false;
+        public long SubmittedTurnSeq { get; private set; }
+
+        public Task SendMessageAsync(string text, IReadOnlyList<string>? attachedPaths = null,
+            int agentDepth = 0, bool suppressTasksExecute = false, string? turnModelOverride = null)
+        {
+            SubmittedTurnSeq++;
+            Attempts.Add((Info.Provider ?? "", Info.Model));
+            TurnTexts.Add(text);
+            if (Scripts.Count > 0) Scripts.Dequeue()();
+            return Task.CompletedTask;
+        }
+
+        public void Emit(ServerMessage msg) => Sink?.Invoke(msg).GetAwaiter().GetResult();
+
+        public Task<SteerOutcome> TrySteerAsync(string text, string steerId)
+        {
+            if (!LiveTurn) return Task.FromResult(SteerOutcome.TurnEnded);
+            Steers.Add((text, steerId));
+            return Task.FromResult(SteerOutcome.Accepted);
+        }
+
+        public bool HasSteerEcho(string steerId) => false;
+
+        public Task StartAsync() => Task.CompletedTask;
+        public Task CompactAsync() => Task.CompletedTask;
+        public void RespondPermission(string requestId, string behavior) { }
+        public void AnswerQuestion(string toolUseId, string updatedInputJson) { }
+        public void RespondPlan(string requestId, bool approve, string? feedback) { }
+        public bool TrySetPermissionModeLive(ClaudeMode mode) => false;
+        public bool TrySetModelLive(string model) => false;
+        public void Interrupt() { }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class Harness
+    {
+        public FallbackLlmSessionAdapter Sut = null!;
+        public FakeSteerInner Inner = null!;
+        public string ProfileRoot = "";
+        public string Cwd = "";
+    }
+
+    private static ClaudeSubscriptionPool BuildPool(params string[] keys)
+    {
+        var dict = new Dictionary<string, string?>();
+        foreach (var key in keys)
+            dict[$"ClaudeSubscriptions:{key}:OAuthToken"] = $"token-{key}";
+        return new ClaudeSubscriptionPool(new ConfigurationBuilder().AddInMemoryCollection(dict).Build());
+    }
+
+    // Реестр провайдеров нужен каркасу как в боевом конфиге: ResolveRootFor по ключу пула
+    // даёт профиль подписки (sub-*), и TryMigrateTranscript не отклоняет кандидата из-за
+    // несуществующего dstRoot. «sonnet» в реестре нет — остаётся нативной моделью пула.
+    private static LlmProviderRegistry BuildProviders()
+    {
+        var dict = new Dictionary<string, string?>
+        {
+            ["LlmProviders:deepseek:ApiKey"] = "sk-test",
+            ["LlmProviders:deepseek:AnthropicBaseUrl"] = "https://api.example.com",
+            ["LlmProviders:deepseek:Models:0:Id"] = "deepseek-chat",
+        };
+        return new LlmProviderRegistry(new ConfigurationBuilder().AddInMemoryCollection(dict).Build());
+    }
+
+    private static string NewTempDir()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ccs_jrn_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static string Flatten(string cwd) =>
+        string.Concat(cwd.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-'));
+
+    private Harness BuildSut(ClaudeSubscriptionPool pool, bool transcriptOnServer = true)
+    {
+        var h = new Harness();
+        // Профиль прогона и cwd — временные: точный путь транскрипта резолвится по ним
+        // (_profileRoot + ResolveCwd), тест ничего не пишет в живой ~/.claude.
+        h.ProfileRoot = NewTempDir();
+        h.Cwd = Path.Combine(h.ProfileRoot, "cwd-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(h.Cwd);
+
+        var session = new Session { Model = "sonnet", Provider = "acc-a", ClaudeSessionId = CsId };
+        h.Inner = new FakeSteerInner(session);
+        var bus = new TurnEventBus();
+        bus.OnNotification<TurnCompleted>(e => { lock (_events) _events.Add(e); return Task.CompletedTask; });
+
+        var downstream = _downstream;
+        var restoreCalls = _restoreCalls;
+        var restoreFails = _restoreFails;
+        h.Sut = new FallbackLlmSessionAdapter(h.Inner,
+            () => session.Model,
+            msg => { lock (downstream) downstream.Add(msg); return Task.CompletedTask; },
+            pool, BuildProviders(), h.Cwd, launcher: null, initialProfileRoot: h.ProfileRoot,
+            isChildTurn: () => false,
+            transcriptOnServer: transcriptOnServer,
+            events: bus,
+            egressRetryDelay: TimeSpan.FromMilliseconds(10),
+            restoreSteer: _restoreEnabled
+                ? (text, id) =>
+                {
+                    lock (restoreCalls) restoreCalls.Add((text, id));
+                    var failed = false;
+                    lock (restoreFails) failed = restoreFails.Contains(id);
+                    return Task.FromResult(!failed);
+                }
+                : null);
+        h.Inner.Sink = h.Sut.HandleMessageAsync;
+        return h;
+    }
+
+    // ── Каркас сценариев ────────────────────────────────────────────────────────────────
+
+    private static string NewId() => Guid.NewGuid().ToString("N");
+
+    private static ResultMessage Primary() => new("success", 120, 1,
+        new UsageInfo(100, 50, 0, 0), 1.0, DurationApiMs: 10);
+    private static ResultMessage ApiErr(string status) =>
+        new("success", 120, 1, new UsageInfo(100, 50, 0, 0), 1.0, ApiErrorStatus: status, DurationApiMs: 10);
+
+    // Состав хвоста — как у боевого эпизода W2: дельта своего эпизода (usage +50/+50, +1.0, +30мс).
+    private static SteerTailResult Tail() => new("success", 80, 0,
+        new UsageInfo(50, 50, 0, 0), 1.0, null, null, 30, null, null, null);
+
+    // Доказательство доставки — user-запись с этим uuid в ТОЧНОМ пути текущего профиля.
+    private static void WriteProof(Harness h, string uuid)
+    {
+        var path = Path.Combine(h.ProfileRoot, "projects", Flatten(h.Cwd), CsId + ".jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.AppendAllText(path,
+            "{\"type\":\"user\",\"uuid\":\"" + uuid + "\",\"message\":{\"role\":\"user\",\"content\":\"ход\"}}\n");
+    }
+
+    private List<ServerMessage> Downstream() { lock (_downstream) return [.. _downstream]; }
+    private List<(string Text, string Id)> Restores() { lock (_restoreCalls) return [.. _restoreCalls]; }
+    private List<TurnCompleted> Events() { lock (_events) return [.. _events]; }
+
+    private static async Task WaitForAsync(Func<bool> condition, string what, int timeoutMs = 10000)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (condition()) return;
+            await Task.Delay(20);
+        }
+        throw new TimeoutException($"Не дождался: {what}");
+    }
+
+    // Короткое окно тишины: «терминала нет» как наблюдаемый факт (держание primary).
+    private static async Task QuietAsync() => await Task.Delay(200);
+
+    private static SteerDeliveryVerdict VerdictCompleted(string id) => new([id], [], Tail());
+    private static SteerDeliveryVerdict VerdictUnproven(string id) => new([], [id], Tail());
+    private static SteerDeliveryVerdict VerdictUnprovenNoTail(params string[] ids) => new([], [.. ids], null);
+
+    // Ход запущен, первая попытка подана (без скрипта: события подаёт сам тест).
+    private async Task StartedAsync(Harness h)
+    {
+        await h.Sut.SendMessageAsync("база");
+        await WaitForAsync(() => h.Inner.Attempts.Count >= 1, "подача первой попытки");
+    }
+
+    private ResultMessage SingleResult() => Downstream().OfType<ResultMessage>().Single();
+
+    // ── 1. Result-ротация: точный uuid без суффикса, недоказанный переносится ───────────
+
+    [Fact]
+    public async Task Journal_ResultRotation_ExactUuidSkipsSuffix_MissingUuidCarries()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var idProven = NewId();
+        var idMissing = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("доказанная добавка", idProven)).Should().Be(SteerOutcome.Accepted);
+        (await h.Sut.TrySteerAsync("недоказанная добавка", idMissing)).Should().Be(SteerOutcome.Accepted);
+
+        // Primary с ошибкой доставки + вердикт: один id доказан, второй нет.
+        WriteProof(h, idProven);
+        h.Inner.Emit(ApiErr("500"));
+        await QuietAsync();
+        Downstream().OfType<ResultMessage>().Should().BeEmpty("primary под живым журналом держится");
+
+        // Вторая попытка: её primary тест отдаст сам (скрипт на момент подачи).
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
+        await h.Sut.OnSteerVerdictAsync(new SteerDeliveryVerdict([idProven], [idMissing], Tail()));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        // Суффикс — от первой недоказанной и только из недоказанных: доказанный не переносится.
+        h.Inner.TurnTexts[1].Should().Be("база\n\nнедоказанная добавка");
+        h.Inner.Steers.Should().HaveCount(2, "записи inner — только исходные принятия, вторичных нет");
+        Restores().Should().BeEmpty("суффикс XOR restore: на ротации RestoreSteer не зовётся");
+        h.Inner.Attempts[1].Provider.Should().Be("acc-b", "тихая ротация пула: та же модель, другая подписка");
+
+        // Вторая попытка успешна и доказана — наружу один результат, restore нет.
+        await WaitForAsync(() => secondEmitted, "второй primary обработан");
+        await h.Sut.OnSteerVerdictAsync(VerdictCompleted(idMissing));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        SingleResult().Subtype.Should().Be("success");
+        Restores().Should().BeEmpty();
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events().Should().ContainSingle();
+        var p = Events()[0].Passport!;
+        p.SteersAccepted.Should().Be(2);
+        p.SteersReplayed.Should().Be(1, "idMissing когда-либо переносилась суффиксом");
+        p.SteersRestored.Should().Be(0);
+        p.SteersLost.Should().Be(0);
+    }
+
+    // ── 2. Primary до вердикта держит терминал, drain и паспорт; потом — один результат ─
+
+    [Fact]
+    public async Task Journal_PrimaryResultBeforeConfirmation_HoldsTerminalAndPassport()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка до вердикта", id)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(Primary());
+        // До вердикта: ни Result'а, ни Exited'а, ни drain, ни паспорта — ничего терминального.
+        await QuietAsync();
+        Downstream().OfType<ResultMessage>().Should().BeEmpty("primary задержан: SessionManager не видел конца хода");
+        Downstream().OfType<ExitedMessage>().Should().BeEmpty();
+        Events().Should().BeEmpty("паспорт — в finally оркестрации, она ещё идёт");
+        h.Sut.OrchestrationActive.Should().BeTrue();
+        Restores().Should().BeEmpty();
+
+        // Вердикт: доставлен + хвост. Финализация: ровно один агрегированный result и паспорт.
+        await h.Sut.OnSteerVerdictAsync(VerdictCompleted(id));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "агрегированный result");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        var res = SingleResult();
+        res.Subtype.Should().Be("success");
+        // Null-safe сумма primary+tail: usage (100+50, 50+50), cost 1.0+1.0, duration 120+80,
+        // numTurns 1+0, apiMs 10+30.
+        res.Usage!.InputTokens.Should().Be(150);
+        res.Usage.OutputTokens.Should().Be(100);
+        res.TotalCostUsd.Should().Be(2.0);
+        res.DurationMs.Should().Be(200);
+        res.NumTurns.Should().Be(1);
+        res.DurationApiMs.Should().Be(40);
+
+        // Паспорт ровно один; хвост не умножается на id.
+        Events().Should().ContainSingle();
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("success");
+        p.SteersAccepted.Should().Be(1);
+        p.SteersReplayed.Should().Be(0);
+        p.SteersRestored.Should().Be(0);
+        p.SteersLost.Should().Be(0);
+        Downstream().OfType<ExitedMessage>().Should().BeEmpty();
+    }
+
+    // ── 3. Ротация при недоказанном: суффикс один, restore ноль ─────────────────────────
+
+    [Fact]
+    public async Task Journal_RotationUnproven_UsesSuffixXorRestore()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("уточнение без доказательства", id)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(Primary());
+        // AttemptTcs ждёт вердикта: второй попытки и терминала нет.
+        await QuietAsync();
+        h.Inner.Attempts.Should().HaveCount(1, "AttemptTcs ждёт: подготовка Carried — после вердикта");
+        Downstream().OfType<ResultMessage>().Should().BeEmpty();
+        Events().Should().BeEmpty();
+
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        h.Inner.TurnTexts[1].Should().Be("база\n\nуточнение без доказательства", "суффикс один");
+        Restores().Should().BeEmpty("суффикс XOR restore: RestoreSteer на ротации не зовётся");
+        h.Inner.Attempts[1].Provider.Should().Be("acc-b");
+
+        // Финал после второй попытки: Carried осталась недоказанной → restore ровно один.
+        // Вердик второго эпизода — после того, как второй primary прошёл HandleMessageAsync
+        // (держится): раньше — был бы поздним для ещё не держанной попытки.
+        await WaitForAsync(() => secondEmitted, "второй primary обработан");
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        Restores().Should().ContainSingle().Which.Id.Should().Be(id);
+        SingleResult().Subtype.Should().Be("success", "restore принят — потеря нет");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events()[0].Passport!.SteersReplayed.Should().Be(1);
+        Events()[0].Passport!.SteersRestored.Should().Be(1);
+    }
+
+    // ── 4. Вторая попытка умерла до впитывания — Carried restore'ится на исчерпании ─────
+
+    [Fact]
+    public async Task Journal_SecondAttemptDiesBeforeConsumption_RestoresCarriedOnExhaustion()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("уточнение, которое не впитали", id)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        // Смерть второй попытки до consumption: Exited без result (смерть без primary —
+        // прежняя ветка ProcessGone, за ней финальный restore).
+        h.Inner.Scripts.Enqueue(() => h.Inner.Emit(new ExitedMessage(h.Inner.SubmittedTurnSeq)));
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail(id));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+        h.Inner.TurnTexts[1].Should().Be("база\n\nуточнение, которое не впитали");
+
+        // Вторая попытка умерла; ротировать нечем (обе подписки tried) → исчерпание.
+        // Carried при пустой смерти попытки остаётся недоказанной → restore ровно один.
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал исчерпания");
+        Restores().Should().ContainSingle().Which.Id.Should().Be(id);
+        Restores().Should().ContainSingle("ровно один restore на id");
+        SingleResult().Subtype.Should().Be("error", "исчерпание фолбэка — честный error");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events().Should().ContainSingle("паспорт один, даже через стир-исчерпание");
+        Events()[0].Passport!.SteersReplayed.Should().Be(1);
+        Events()[0].Passport!.SteersRestored.Should().Be(1);
+    }
+
+    // ── 5. Доказанное до смерти не реплеится ────────────────────────────────────────────
+
+    [Fact]
+    public async Task Journal_ConfirmedBeforeDeath_IsNotReplayed()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("доказанная до конца", id)).Should().Be(SteerOutcome.Accepted);
+        WriteProof(h, id); // uuid уже в точном транскрипте
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        await h.Sut.OnSteerVerdictAsync(VerdictCompleted(id));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "агрегированный result");
+
+        Restores().Should().BeEmpty("доказанное не восстанавливается");
+        var res = SingleResult();
+        res.Subtype.Should().Be("success");
+        res.Usage!.InputTokens.Should().Be(150, "агрегация primary+tail");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events().Should().ContainSingle();
+        Events()[0].Passport!.SteersReplayed.Should().Be(0);
+        Events()[0].Passport!.SteersRestored.Should().Be(0);
+    }
+
+    // ── 6. Эхо — не доказательство: чужой/отсутствующий resume → Unproven ───────────────
+
+    [Fact]
+    public async Task Journal_WrongOrMissingResume_DoesNotUseEchoAsProof()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка без uuid в транскрипте", id)).Should().Be(SteerOutcome.Accepted);
+        WriteProof(h, NewId()); // транскрипт есть, но с ЧУЖИМ uuid
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        // Вердикт Unproven (так его вынес бы настоящий ClaudeSession: чужой uuid).
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        // Сигнал эха (HasSteerEcho) ничего не доказывал бы и в проде: журнал id не сделал
+        // Durable — путь один, restore (ровно один), а не «доказано».
+        Restores().Should().ContainSingle().Which.Id.Should().Be(id);
+        h.Sut.HasSteerEcho(id).Should().BeFalse("фейковый inner не эхает; эхо не меняло бы исход");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events()[0].Passport!.SteersRestored.Should().Be(1);
+        Events()[0].Passport!.SteersLost.Should().Be(0);
+    }
+
+    // ── 7. Исчерпание: каждого недоказанного — ровно один restore ───────────────────────
+
+    [Fact]
+    public async Task Journal_Exhaustion_RestoresEveryUnprovenOnce()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var id1 = NewId();
+        var id2 = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("первая", id1)).Should().Be(SteerOutcome.Accepted);
+        (await h.Sut.TrySteerAsync("вторая", id2)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail(id1, id2));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        Restores().Should().HaveCount(2, "по одному restore на id, в исходном порядке");
+        Restores().Select(r => r.Id).Should().Equal(id1, id2);
+        Downstream().OfType<ResultMessage>().Should().ContainSingle();
+
+        // Повторный вердикт тех же id — no-op: ни второго restore, ни второго терминала.
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail(id1, id2));
+        await QuietAsync();
+        Restores().Should().HaveCount(2, "повторный вердикт не увеличивает историю/live");
+        Downstream().OfType<ResultMessage>().Should().ContainSingle();
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events()[0].Passport!.SteersAccepted.Should().Be(2);
+        Events()[0].Passport!.SteersRestored.Should().Be(2);
+    }
+
+    // ── 8. Старый транскрипт в чужом cwd — не доказательство ────────────────────────────
+
+    [Fact]
+    public async Task Journal_StaleTranscriptInOtherCwd_IsNotProof()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка при чужом cwd", id)).Should().Be(SteerOutcome.Accepted);
+
+        // Копия той же сессии в чужом cwd (тот же csid, тот же uuid) — её нашёл бы обход
+        // AllowedRoots/FindTranscript. В ТОЧНОМ пути текущего профиля файла нет — доказатель-
+        // ния нет, и это наблюдаемо: id переносится суффиксом (был бы найден чужой копией —
+        // стал бы Durable без суффикса).
+        var otherCwd = NewTempDir();
+        var foreign = Path.Combine(h.ProfileRoot, "projects", Flatten(otherCwd), CsId + ".jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(foreign)!);
+        File.AppendAllText(foreign,
+            "{\"type\":\"user\",\"uuid\":\"" + id + "\",\"message\":{\"role\":\"user\",\"content\":\"ход\"}}\n");
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+        h.Inner.TurnTexts[1].Should().Be("база\n\nдобавка при чужом cwd",
+            "чужой cwd не доказательство: id остался недоказанным и перенесён суффиксом");
+
+        await WaitForAsync(() => secondEmitted, "второй primary обработан");
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        Restores().Should().ContainSingle().Which.Id.Should().Be(id);
+    }
+
+    // ── 9. Две добавки: суффикс начинается с первой недоказанной ────────────────────────
+
+    [Fact]
+    public async Task Journal_TwoSteers_SuffixStartsAtFirstUnproven()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id1 = NewId();
+        var id2 = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("первая добавка", id1)).Should().Be(SteerOutcome.Accepted);
+        (await h.Sut.TrySteerAsync("вторая добавка", id2)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        // id1 доказан (Durable), id2 — нет: суффикс следующей попытки — от первой
+        // недоказанной (id2) и не включает доказанную.
+        WriteProof(h, id1);
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
+        await h.Sut.OnSteerVerdictAsync(new SteerDeliveryVerdict([id1], [id2], Tail()));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        h.Inner.TurnTexts[1].Should().Be("база\n\nвторая добавка",
+            "суффикс от первой недоказанной в исходном порядке; доказанное не переносится");
+
+        await WaitForAsync(() => secondEmitted, "второй primary обработан");
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id2));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        Restores().Should().ContainSingle().Which.Id.Should().Be(id2);
+        Restores()[0].Text.Should().Be("вторая добавка");
+    }
+
+    // ── 10. Десять одновременных Accepted — десять разных записей ───────────────────────
+
+    [Fact]
+    public async Task Journal_TenConcurrentAccepted_HasTenDistinctRecords()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var ids = Enumerable.Range(0, 10).Select(_ => NewId()).ToList();
+        var texts = Enumerable.Range(0, 10).Select(i => $"уточнение {i}").ToList();
+
+        await StartedAsync(h);
+        var outcomes = await Task.WhenAll(Enumerable.Range(0, 10)
+            .Select(i => Task.Run(() => h.Sut.TrySteerAsync(texts[i], ids[i]))));
+        outcomes.Should().AllBeEquivalentTo(SteerOutcome.Accepted);
+
+        h.Inner.Steers.Should().HaveCount(10, "десять принятий — десять разных id без потерь");
+        h.Inner.Steers.Select(s => s.Id).Distinct().Should().HaveCount(10);
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail([.. ids]));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        // Порядок принятия десяти конкурентных TrySteer не детерминирован (Task.Run), поэтому
+        // проверяется множество и отсутствие дублей: «ровно один на id, без потерь и дублей».
+        Restores().Should().HaveCount(10, "каждого — ровно один restore, без потерь и дублей");
+        Restores().Select(r => r.Id).Distinct().Should().HaveCount(10);
+        Restores().Select(r => r.Id).Should().BeEquivalentTo(ids);
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events().Should().ContainSingle();
+        var p = Events()[0].Passport!;
+        p.SteersAccepted.Should().Be(10);
+        p.SteersRestored.Should().Be(10);
+        p.SteersLost.Should().Be(0);
+    }
+
+    // ── 11. Транскрипт не на сервере: Unsupported без записи (реальный Fallback) ─────────
+
+    [Fact]
+    public async Task Journal_TranscriptNotOnServer_IsUnsupportedWithoutRecord()
+    {
+        var h = BuildSut(BuildPool("acc-a"), transcriptOnServer: false);
+        var id = NewId();
+        await StartedAsync(h);
+
+        (await h.Sut.TrySteerAsync("добавка локального проекта", id)).Should().Be(SteerOutcome.Unsupported,
+            "доказать доставку нечем никогда — отказ Unsupported, не TurnEnded");
+        h.Inner.Steers.Should().BeEmpty("без записи: inner не получил строку, которой нет в журнале");
+
+        // Обычный ход идёт как раньше: result немедленно, без стир-держания и агрегации.
+        h.Inner.Emit(Primary());
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "обычный result");
+        SingleResult().Usage!.InputTokens.Should().Be(100, "без агрегации: хвоста не было");
+        Restores().Should().BeEmpty();
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events().Should().ContainSingle();
+        Events()[0].Passport!.SteersAccepted.Should().Be(0);
+    }
+
+    // ── 12. Повторные вердикты inner/внешний — один Restored, один TailResult ───────────
+
+    [Fact]
+    public async Task Journal_RepeatedInnerOuterVerdicts_RestoreOnce()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка с повторным вердиктом", id)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => Restores().Count == 1, "первый restore");
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id)); // поздний повтор — no-op
+        await h.Sut.OnSteerVerdictAsync(VerdictCompleted(id)); // поздний «доказан» — тоже no-op
+        await QuietAsync();
+        Restores().Should().ContainSingle("повторный вердикт не добавляет restore");
+        Downstream().OfType<ResultMessage>().Should().ContainSingle();
+
+        // Один TailResult на попытку: агрегат = primary + один хвост (не два).
+        var res = SingleResult();
+        res.Usage!.InputTokens.Should().Be(150);
+        res.TotalCostUsd.Should().Be(2.0);
+        res.DurationMs.Should().Be(200);
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events().Should().ContainSingle();
+        Events()[0].Passport!.SteersRestored.Should().Be(1);
+    }
+
+    // ── 13. Restore вернул false: один Lost, одна финализация, исключения нет ───────────
+
+    [Fact]
+    public async Task Journal_RestoreReturnsFalse_CountsOneLostAndFinalizesOnce()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var id = NewId();
+        lock (_restoreFails) _restoreFails.Add(id); // сервер отказал (QueueFull)
+
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка, которую не приняли", id)).Should().Be(SteerOutcome.Accepted);
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+
+        // Финализация не бросает: один терминал error (потеря названа), один паспорт со Lost.
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        SingleResult().Subtype.Should().Be("error", "restore отказал — добавка потеряна честно");
+        Downstream().OfType<ResultMessage>().Should().ContainSingle();
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events().Should().ContainSingle();
+        Events()[0].Passport!.SteersLost.Should().Be(1);
+        Events()[0].Passport!.Outcome.Should().Be("failed");
+    }
+
+    // ── 14. Без стиринга: primary финализуется немедленно ───────────────────────────────
+
+    [Fact]
+    public async Task Journal_WithoutSteering_PrimaryResultSettlesImmediately()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        // Скрипт ДО подачи: первая попытка обязана отдать result в момент своего submit.
+        h.Inner.Scripts.Enqueue(() => h.Inner.Emit(Primary()));
+        var sw = Stopwatch.StartNew();
+        await h.Sut.SendMessageAsync("база");
+
+        // Никакого стир-держания: result и паспорт приходят сразу (без окна вердикта).
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "result");
+        sw.ElapsedMilliseconds.Should().BeLessThan(2000, "обычный ход не задерживается");
+        await WaitForAsync(() => Events().Count > 0, "паспорт");
+
+        SingleResult().Usage!.InputTokens.Should().Be(100, "без агрегации");
+        Events().Should().ContainSingle();
+        Events()[0].Passport!.Outcome.Should().Be("success");
+        Events()[0].Passport!.SteersAccepted.Should().Be(0);
+        Restores().Should().BeEmpty();
+    }
+
+    // ── 15. Две НЕдоказанные добавки: суффикс — в исходном порядке принятия ─────────────
+
+    // Из ревью 4f2e85df (а): тест 9 держал порядок «доказанная+недоказанная» (в суффиксе одна
+    // добавка — порядок в нём не наблюдаем). Здесь обе НЕдоказанные: суффикс второй попытки
+    // обязан нести обе в порядке принятия («первая» раньше «второй»). Мутация «обратный порядок»
+    // в BuildCarriedSuffix (unproven.Reverse()) краснит ровно этот тест.
+    [Fact]
+    public async Task Journal_TwoUnprovenSteers_SuffixKeepsAcceptanceOrder()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id1 = NewId();
+        var id2 = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("первая добавка", id1)).Should().Be(SteerOutcome.Accepted);
+        (await h.Sut.TrySteerAsync("вторая добавка", id2)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail(id1, id2));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        h.Inner.TurnTexts[1].Should().Be("база\n\nпервая добавка\n\nвторая добавка",
+            "суффикс из обеих недоказанных в исходном порядке принятия");
+
+        await WaitForAsync(() => secondEmitted, "второй primary обработан");
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail(id1, id2));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        Restores().Should().HaveCount(2, "каждой недоказанной — ровно один restore");
+        Restores().Select(r => r.Text).Should().BeEquivalentTo(["первая добавка", "вторая добавка"]);
+    }
+
+    // ── 16. Хвост не умножается на число добавок: один TailResult на попытку ───────────
+
+    // Из ревью 4f2e85df (б) / PLAN-мутация ④ «TailResult на каждый id»: вердикт с двумя
+    // недоказанными id и ОДНИМ хвостом. Агрегат финала — primary + ровно один хвост,
+    // а не хвост на каждый id. Мутация «хвост на каждый id» в ApplyVerdict (накапливать
+    // SteerTail по id вердикта) краснит ровно этот тест.
+    [Fact]
+    public async Task Journal_TwoUnprovenSteersWithTail_TailCountedOnceNotPerId()
+    {
+        var h = BuildSut(BuildPool("acc-a")); // одна подписка: ротации нет → финал с restore
+        var id1 = NewId();
+        var id2 = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("первая добавка", id1)).Should().Be(SteerOutcome.Accepted);
+        (await h.Sut.TrySteerAsync("вторая добавка", id2)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        await h.Sut.OnSteerVerdictAsync(new SteerDeliveryVerdict([], [id1, id2], Tail()));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        // Один хвост на попытку: usage (100+50, 50+50), cost 1.0+1.0, duration 120+80 —
+        // при двух id никакой кратности.
+        var res = SingleResult();
+        res.Usage!.InputTokens.Should().Be(150, "хвост применён ровно один раз, не на каждый id");
+        res.Usage.OutputTokens.Should().Be(100);
+        res.TotalCostUsd.Should().Be(2.0);
+        res.DurationMs.Should().Be(200);
+
+        Restores().Should().HaveCount(2, "каждой недоказанной — ровно один restore");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events().Should().ContainSingle("финализация одна");
+        var p = Events()[0].Passport!;
+        p.SteersAccepted.Should().Be(2);
+        p.SteersRestored.Should().Be(2);
+    }
+
+    // ── 17. Ротация не теряет расход: primary+tail сгоревшей попытки в итоговом result ──
+
+    // W5-BLOCKERS п.2: до правки FinalizeWithSteersAsync возвращался до агрегирования, а
+    // BeginAttempt обнулял PrimaryResult/SteerTail — расход первой попытки терялся (LastCostState
+    // уже сдвинут, восстановить его нечем). Мутация «убрать NoteUnemitted в ветке (б)» краснит
+    // ровно этот тест: итоговая сумма становится 150/100 вместо 300/200.
+    [Fact]
+    public async Task Journal_SteerRotation_RotatedAttemptCostFoldedIntoFinalResult()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка без доказательства", id)).Should().Be(SteerOutcome.Accepted);
+
+        // Первая попытка: primary + хвост (реальный расход эпизода), вердикт недоказан → ротация.
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        // Финал: второй вердикт тоже недоказан, ротировать нечем → restore принят → success.
+        await WaitForAsync(() => secondEmitted, "второй primary обработан");
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        // Внешний result ровно один, и в нём обе попытки: primary+tail первой (150/100, 2.0,
+        // 200 мс, api 40) + primary+tail второй (те же).
+        Downstream().OfType<ResultMessage>().Should().ContainSingle("один внешний result на ход");
+        var res = SingleResult();
+        res.Subtype.Should().Be("success");
+        res.Usage!.InputTokens.Should().Be(300);
+        res.Usage.OutputTokens.Should().Be(200);
+        res.TotalCostUsd.Should().Be(4.0);
+        res.DurationMs.Should().Be(400);
+        res.NumTurns.Should().Be(2);
+        res.DurationApiMs.Should().Be(80);
+    }
+
+    // ── 18. Тот же расход доживает до Fail*-финала: исчерпание после ротации ────────────
+
+    // Вторая попытка умирает без result → FailExhausted. Его синтетический error раньше нёс
+    // нули: расход сгоревшей стир-ротации терялся вовсе. Мутация «убрать складывание в
+    // FailExhausted» краснит ровно этот тест.
+    [Fact]
+    public async Task Journal_SteerRotationThenExhaustion_RotatedCostFoldedIntoErrorResult()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка, которой не везёт", id)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        h.Inner.Scripts.Enqueue(() => h.Inner.Emit(new ExitedMessage(h.Inner.SubmittedTurnSeq)));
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id)); // с хвостом: он тоже часть расхода
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал исчерпания");
+        var res = SingleResult();
+        res.Subtype.Should().Be("error", "исчерпание — честный error");
+        res.Usage!.InputTokens.Should().Be(150, "primary+tail ротированной попытки");
+        res.Usage.OutputTokens.Should().Be(100);
+        res.TotalCostUsd.Should().Be(2.0);
+        Restores().Should().ContainSingle().Which.Id.Should().Be(id, "restore до терминала — прежний порядок");
+    }
+
+    // ── 19. «Стоп» — терминальный Cancelled недоказанных, отдельно от Lost ──────────────
+
+    // W5-BLOCKERS п.3: раньше «Стоп» оставлял журнал с Accepted без исхода (Accepted=N,
+    // Restored=0, Lost=0) — инвариант «без потерь» на прерванном ходу был неразличим.
+    // Автоматического восстановления новым ходом нет по-прежнему (прежняя семантика).
+    // Мутация «убрать MarkUnprovenCancelled» краснит ровно этот тест.
+    [Fact]
+    public async Task Journal_UserStop_MarksUnprovenSteersCancelledNotLost()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка, прерванная стопом", id)).Should().Be(SteerOutcome.Accepted);
+
+        // «Стоп» посреди ожидания терминала попытки: linked-токен рвёт ожидание,
+        // терминальный Exited отдаёт сам фолбэк (прежний контракт interrupt).
+        h.Sut.Interrupt();
+        await WaitForAsync(() => Downstream().OfType<ExitedMessage>().Any(), "терминал прерванного хода");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        Events().Should().ContainSingle();
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted");
+        p.SteersAccepted.Should().Be(1);
+        p.SteersCancelled.Should().Be(1, "терминальный исход недоказанного — отдельно от Lost");
+        p.SteersLost.Should().Be(0, "отказа восстановления не было");
+        p.SteersRestored.Should().Be(0, "после «Стоп» никто не начинает восстановление сам");
+        Restores().Should().BeEmpty("шов восстановления на этом пути не зовётся");
+    }
+
+    // ── 20. «Стоп» после ротации: расход сгоревшей попытки в внешнем result (ревью п.4) ───
+
+    // Ревью W5-BLOCKERS (Minor 4): SettleAsync отдавал задержанный result как есть. После
+    // стир-ротации Unemitted держит расход предыдущей попытки, а LastCostState уже сдвинут —
+    // на пути «Стоп» ход выходил недосчитанным. Та же сумма, что в Fail*: исход задержанного
+    // result не трогается. Мутация «убрать сложение в SettleAsync» краснит ровно этот тест:
+    // 100/50 вместо 250/150.
+    [Fact]
+    public async Task Journal_SteerRotationThenUserStop_RotatedCostFoldedIntoSettledResult()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка, которой не везёт", id)).Should().Be(SteerOutcome.Accepted);
+
+        // Первая попытка: primary + хвост, вердикт недоказан → ротация: их расход (150/100,
+        // 2.0, 200 мс, api 40) идёт в Unemitted.
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        h.Inner.Scripts.Enqueue(() => h.Inner.Emit(Primary()));
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        // Primary второй попытки задержан под живым журналом; «Стоп» посреди ожидания —
+        // SettleAsync выпускает задержанный терминал.
+        h.Sut.Interrupt();
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "result прерванного хода");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        // Единственный внешний result: primary второй попытки (100/50, 1.0, 120, api 10)
+        // + сгоревшая попытка (150/100, 2.0, 200, api 40).
+        Downstream().OfType<ResultMessage>().Should().ContainSingle("один внешний result на ход");
+        var res = SingleResult();
+        res.Subtype.Should().Be("success", "чужой расход не маскирует исход");
+        res.Usage!.InputTokens.Should().Be(250);
+        res.Usage.OutputTokens.Should().Be(150);
+        res.TotalCostUsd.Should().Be(3.0);
+        res.DurationMs.Should().Be(320);
+        res.DurationApiMs.Should().Be(50);
+
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted");
+        p.SteersCancelled.Should().Be(1);
+    }
+
+    // ── 21. «Стоп» не снимает доказанное: uuid в транскрипте → Durable (ревью п.5) ────────
+
+    // Ревью W5-BLOCKERS (Minor 5): MarkUnprovenCancelled не сверялся с доказательством —
+    // доставленное (uuid в точном транскрипте) уточнение попадало в SteersCancelled, хотя
+    // та же сверка (MarkUnprovenDurable) стоит перед суффиксом в BuildCarriedSuffix.
+    // Мутация «убрать сверку в MarkUnprovenCancelled» краснит ровно этот тест: 1 вместо 0.
+    [Fact]
+    public async Task Journal_UserStopWithProofInTranscript_DurableNotCancelled()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("доставленная добавка", id)).Should().Be(SteerOutcome.Accepted);
+
+        // Доказательство на диске ДО «Стопа»: user-запись с этим uuid в точном пути профиля.
+        WriteProof(h, id);
+
+        h.Sut.Interrupt();
+        await WaitForAsync(() => Downstream().OfType<ExitedMessage>().Any(), "терминал прерванного хода");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted");
+        p.SteersAccepted.Should().Be(1);
+        p.SteersCancelled.Should().Be(0, "доставленное уточнение не может быть снято «Стоп»");
+        p.SteersLost.Should().Be(0);
+        p.SteersRestored.Should().Be(0);
+        Restores().Should().BeEmpty("шов восстановления на этом пути не зовётся");
+    }
+}

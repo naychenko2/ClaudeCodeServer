@@ -1560,6 +1560,18 @@ public class SessionManagerQueueTests : SessionManagerTestBase
     private static QueuedMessage UserQueued(string text) =>
         new(Guid.NewGuid().ToString("N"), text, null, null, 0, DateTime.UtcNow, Kind: PendingKind.User);
 
+    // Поздний restore адаптера («доставка не доказана») — SteerModelReplay=true: реплика едет
+    // модели новым ходом (replay-ветка SendDirectAsync), как в сценарии W5-BLOCKERS п.5.
+    private static QueuedMessage SteerRestoreQueued(string text) =>
+        new(Guid.NewGuid().ToString("N"), text, null, null, 0, DateTime.UtcNow, Kind: PendingKind.SteerRestore,
+            SteerModelReplay: true);
+
+    // White-box: кладёт готовое QueuedMessage в очередь — для видов, у которых нет хелпера в базе
+    // (SteerRestore). Та же мотивация, что у EnqueueUser: моделирует «запись встала в очередь, пока
+    // ход стримился» без побочных эффектов реальной постановки (interrupt/dispatchNow).
+    private static void EnqueuePending(object entry, QueuedMessage msg) =>
+        ((System.Collections.IList)entry.GetType().GetField("Pending")!.GetValue(entry)!).Add(msg);
+
     // TS-5: очередь живёт в TurnIntake, и пока доживает прогон предыдущего хода, у человека
     // нет ни карточки очереди (уже снята), ни баллона (ещё не показан) — «queued» закрывает дыру.
     [Fact]
@@ -1847,6 +1859,57 @@ public class SessionManagerQueueTests : SessionManagerTestBase
             It.Is<string>(t => t.Contains("СИСТЕМНАЯ ДИРЕКТИВА — ЦИКЛ")), It.IsAny<IReadOnlyList<string>>(),
             It.IsAny<int>(), It.IsAny<bool>()), Times.Never());
         _sut.GetById(session.Id)!.WorkLoop.Should().NotBeNull("цикл продолжается на сообщении пользователя");
+    }
+
+    // W5-BLOCKERS п.5 (rework cfd8f405, Major 1): прицельный тест гейта ContinueWorkLoopAsync
+    // по составу продолжения. Страховка маркера (SetLoopTurnInFlight) из сценария убрана:
+    // в боевом потоке TurnCompletion по result гасит маркер ДО запуска ContinueWorkLoopAsync
+    // в фоне, поэтому при мутации гейта соседний if по маркеру не спасает — единственная
+    // защита в этом сценарии состав гейта. Прямой белый вызов ContinueWorkLoopAsync делает
+    // проверку детерминированной: при мутации директива реально уходит в адаптер (см.
+    // ContinueWorkLoop_ВзводитМаркерДоОтправки_ОчередьНеДублируетХод), при верном гейте —
+    // уступка до взведения маркера. Позитивный контроль отдельно доигрывает штатный путь:
+    // drain по result доставляет реплику как следующую итерацию цикла.
+    [Fact]
+    public async Task ContinueWorkLoop_ВосстановлениеУточненияВОчереди_НеШлётДирективуПродолжения()
+    {
+        var session = await MkBusySessionAsync("loop-steer-restore-race", SessionStatus.Working);
+        await _sut.SetWorkLoopAsync(session.Id, enabled: true, userId: TestUserId);
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        EnqueuePending(entry, SteerRestoreQueued("восстановленная реплика человека"));
+        // Страховки маркера нет: маркер свободен — единственная защита от директивы здесь гейт.
+
+        // Белый вызов — ровно путь «result хода-итерации → ContinueWorkLoopAsync», но без
+        // гонки с drain'ом: TurnCompletion по result ниже ещё не запускал разбор очереди.
+        var method = typeof(SessionManager).GetMethod("ContinueWorkLoopAsync",
+            BindingFlags.NonPublic | BindingFlags.Instance)!;
+        await (Task)method.Invoke(_sut, [session.Id])!;
+
+        // Гейт уступил: ни директивы, ни доставок, маркер не взведён, очередь не тронута —
+        // реплика дожидается штатного drain'а по result.
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Never(),
+            "директива продолжения ушла бы в тот же процесс, где drain достанет реплику как итерацию");
+        GetLoopTurnInFlight(entry).Should().BeFalse("гейт уступает до взведения маркера итерации");
+        _sut.GetPending(session.Id).Should().ContainSingle("реплика ждёт штатного drain по result");
+
+        // Позитивный контроль: доигрываем штатный путь — drain по result подхватывает реплику
+        // как следующую итерацию цикла (ход модели по ней поднимается, директива не нужна).
+        await InvokeOnMessageAsync(session.Id, GetAccumulator(entry),
+            new ResultMessage("success", 10, 1, null, null), TestRunId);
+        await WaitForSendAsync(adapter, TimeSpan.FromSeconds(2));
+
+        adapter.Verify(a => a.SendMessageAsync(
+            It.Is<string>(t => t.Contains("восстановленная реплика человека")), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Once(),
+            "уступка гейта реальна: drain по result доставляет реплику как итерацию");
+        adapter.Verify(a => a.SendMessageAsync(
+            It.Is<string>(t => t.Contains("СИСТЕМНАЯ ДИРЕКТИВА — ЦИКЛ")), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Never(),
+            "системной директивы продолжения не было — иначе два хода подряд в один процесс");
+        _sut.GetById(session.Id)!.WorkLoop.Should().NotBeNull("цикл продолжается на восстановленной реплике");
     }
 
     [Fact]

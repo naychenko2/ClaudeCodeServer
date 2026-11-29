@@ -154,6 +154,36 @@ public sealed record TurnRunPassport(
     /// или замеры не собраны. 0 — настоящий ноль: конфиг собран пустым.
     /// </summary>
     public int? McpServerCount { get; init; }
+
+    /// <summary>
+    /// Журнал добавок идущего хода (W3-JOURNAL): сколько уникальных id принято в этот ход
+    /// (Accepted). 0 — ход без уточнений (обычный путь).
+    /// </summary>
+    public int SteersAccepted { get; init; }
+
+    /// <summary>
+    /// Из них когда-либо перенесённых в текст следующей попытки суффиксом (Carried) —
+    /// все id с этим прошлым, включая перешедшие дальше в Restored/Lost.
+    /// </summary>
+    public int SteersReplayed { get; init; }
+
+    /// <summary>
+    /// Возвращённых в очередь следующего хода через RestoreSteer (принятых сервером или
+    /// уже стоявших там — дедуп по id считается возвращённым). </summary>
+    public int SteersRestored { get; init; }
+
+    /// <summary>
+    /// Честно потерянных: RestoreSteer отказал или шва восстановления нет. Прямая метрика
+    /// инварианта «без потерь»: nonzero — была причина смотреть лог журнала.
+    /// </summary>
+    public int SteersLost { get; init; }
+
+    /// <summary>
+    /// Снятых «Стоп» человека (W5-BLOCKERS п.3): недоказанные на момент прерывания — их исход
+    /// больше не ни доказывается, ни восстанавливается автоматически. Отдельно от Lost: отказа
+    /// восстановления не было, ход оборван человеком.
+    /// </summary>
+    public int SteersCancelled { get; init; }
 }
 
 /// <summary>

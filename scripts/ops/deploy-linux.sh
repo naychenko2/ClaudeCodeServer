@@ -28,7 +28,8 @@
 #   - skipSandbox из заявки уважается: true — не пересобирать образ (шаг sandbox-image)
 #     и не сносить/пересоздавать контейнер (stop-sandbox/sandbox-container в switch-release.sh).
 #     На проде контейнер cc-sandbox-prod жив, поэтому по умолчанию (false) образ
-#     claude-sandbox:latest пересобирается, а контейнер сносится и поднимается заново
+#     образ собирается тегом claude-sandbox:candidate (в latest его переводит switch-release.sh
+#     после остановки, откат возвращает прежний), а контейнер сносится и поднимается заново
 #     сервером (SandboxManager.EnsureRunningAsync) из свежего образа.
 #   - setsid/nohup не используются. Процесс уже вне ccs-agents.slice (его поднял systemd-run),
 #     и смерть сервера на stop его не задевает (инцидент 2026-09-28 08:59, лог 085902).
@@ -257,6 +258,9 @@ journal_step build ok "$(( $(date +%s%N) / 1000000 - build_t0 ))"
 # права по uid, поэтому --build-arg APP_UID=$(id -u) (инцидент 02.10). skipSandbox из
 # заявки — не пересобирать; docker отсутствует — не валить выкатку (сервер подскажет
 # при первом container-ходе, что образ не найден).
+# Собираем под тегом-кандидатом: боевой claude-sandbox:latest переводит switch-release.sh
+# после остановки сервера и возвращает при откате (HA-хук сверяет ID образа, прод 2026-11-29).
+sandbox_candidate=""
 if [ "$skipSandbox" = "true" ]; then
   journal_step sandbox-image skipped
 elif ! command -v docker >/dev/null 2>&1; then
@@ -266,7 +270,8 @@ else
   log "deploy $deploy_id: docker build --target sandbox (APP_UID=$(id -u))"
   sb_t0=$(( $(date +%s%N) / 1000000 ))
   if docker build --target sandbox --build-arg APP_UID="$(id -u)" \
-        -t claude-sandbox -f "$REPO/backend/ClaudeHomeServer/Dockerfile" "$REPO" 2>&1; then
+        -t claude-sandbox:candidate -f "$REPO/backend/ClaudeHomeServer/Dockerfile" "$REPO" 2>&1; then
+    sandbox_candidate="claude-sandbox:candidate"
     journal_step sandbox-image ok "$(( $(date +%s%N) / 1000000 - sb_t0 ))"
   else
     journal_step sandbox-image fail "$(( $(date +%s%N) / 1000000 - sb_t0 ))"
@@ -283,6 +288,7 @@ CCS_DEPLOY_JOURNAL="$JOURNAL_HELPER" \
 CCS_DEPLOY_STATE_PATH="$STATE_PATH" \
 APP="$APP" STAGING="$STAGING" RELEASES="$RELEASES_DIR" \
 SKIP_SANDBOX="$skip_sandbox_flag" \
+SANDBOX_CANDIDATE="$sandbox_candidate" \
 LOG="$RELEASES_DIR/deploy-$deploy_id.log" \
 "$AGENT_DIR/scripts/ops/switch-release.sh"
 switch_rc=$?

@@ -27,6 +27,9 @@
 #     бинарником в тестах).
 #   - HEALTH_URL — адрес health-гейта (по умолчанию http://127.0.0.1/api/health).
 #   - HEALTH_TRIES / HEALTH_SLEEP — параметры health-гейта (по умолчанию 18×5 с).
+#   - SANDBOX_CANDIDATE — тег свежесобранного образа песочницы; переводится в SANDBOX_IMAGE
+#     (claude-sandbox:latest) после остановки, при откате тег возвращается на прежний образ.
+#   - CCS_HA_HOOK / CCS_HA_SUDO — HA-хук машины (begin/confirm/end/rollback); нет файла — no-op.
 #
 # Контракт с оркестратором deploy-linux.sh: скрипт НЕ закрывает result журнала
 # сам — он только пишет шаги и переключает фазу (switching → verifying). Финальный
@@ -174,6 +177,37 @@ remove_sandbox_container() {
 journal_phase() {
   journal set-phase "$1"
 }
+
+# Вызов HA-хука. На машине без HA — успех без действий. CCS_HA_SUDO="" в тестах
+# зовёт подставной хук без sudo.
+ha_release() {
+  [ -e "$HA_HOOK" ] || return 0
+  # Системный хук стережёт только боевой /opt/ccs/app: прогон на временном каталоге
+  # (тесты, ручная проверка) не должен открывать/закрывать выкатки живого прода.
+  if [ -z "${CCS_HA_HOOK:-}" ] && [ "$(readlink -f "$APP")" != /opt/ccs/app ]; then return 0; fi
+  log "HA: ccs-sync-deploy-hook $1"
+  ${CCS_HA_SUDO-/usr/bin/sudo -n --} "$HA_HOOK" "$1" >>"$LOG" 2>&1
+}
+
+# ID образа по тегу; пусто — образа нет или нет docker.
+image_id() {
+  command -v docker >/dev/null 2>&1 || return 0
+  docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true
+}
+
+# Health-гейт: true, если сервер ответил 200/204/401 за HEALTH_TRIES попыток.
+# 204 отдаёт /api/health, 401 — любая ручка под [Authorize]: живость доказывают оба.
+# Host обязателен: без него Kestrel по AllowedHosts отвечает 400 и живой сервер выглядит мёртвым.
+wait_health() {
+  local i code
+  for i in $(seq 1 "$HEALTH_TRIES"); do
+    sleep "$HEALTH_SLEEP"
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 -H "Host: $HEALTH_HOST" "$HEALTH_URL" || echo 000)
+    log "health $1 $i/$HEALTH_TRIES: $code"
+    case "$code" in 200|204|401) return 0 ;; esac
+  done
+  return 1
+}
 # step <name> <status>. Тот же name переписывается, а не плодит дубль — удобно,
 # если шаг временно выставил промежуточный статус (например, stop ok, потом health fail).
 # Длительность шага (мс) — время с прошлой отметки __mark, её же и сдвигаем: шаги
@@ -215,6 +249,19 @@ BACKUP_MODE="${BACKUP_MODE:-snapshot}"
 # дев-контейнер cc-sandbox не трогаем. SKIP_SANDBOX=1 — заявка не пересобирает/не пересоздаёт.
 SANDBOX_CONTAINER="$(sandbox_container_name)"
 SKIP_SANDBOX="${SKIP_SANDBOX:-0}"
+# Образ песочницы: оркестратор собирает новый образ под тегом-кандидатом (SANDBOX_CANDIDATE),
+# а боевой тег SANDBOX_IMAGE двигаем только после остановки сервера и возвращаем при откате.
+# Иначе откат возвращал файлы, но не образ: HA-хук сверяет ID образа с релизом и не пускал
+# старт даже старой сборки (прод 2026-11-29, 15 мин простоя). Пустой кандидат — образ не трогаем.
+SANDBOX_IMAGE="${SANDBOX_IMAGE:-claude-sandbox:latest}"
+SANDBOX_CANDIDATE="${SANDBOX_CANDIDATE:-}"
+# Тег, которым держим прежний образ живым до конца выкатки: без него docker build уводит
+# тег, образ становится висячим и пропадает из хранилища — откатываться не на что.
+SANDBOX_ROLLBACK_TAG="${SANDBOX_ROLLBACK_TAG:-${SANDBOX_IMAGE%%:*}:rollback}"
+# HA-обвязка машины (worker с синхронным томом): ExecStartPre ccs.service пускает старт
+# только сборки, объявленной этим хуком (begin → prepare → confirm → end / rollback).
+# Нет хука на машине — обычный прод без HA, вызовы no-op. Путь переопределяется в тестах.
+HA_HOOK="${CCS_HA_HOOK:-/usr/local/sbin/ccs-sync-deploy-hook}"
 
 # Лок на тот же файл, что держит deploy-linux.sh. Ручной запуск не должен пересечься
 # с выкаткой из чата: тогда либо этот скрипт не возьмёт лок (exit 4), либо оркестратор
@@ -296,6 +343,23 @@ else
   log "бэкап: первый деплой (ClaudeHomeServer.dll ещё нет) — пропускаю"
 fi
 
+# Прежний образ песочницы: запоминаем ID и держим отдельным тегом — это точка отката образа.
+PREV_SANDBOX_ID=""
+if [ -n "$SANDBOX_CANDIDATE" ]; then
+  [ -n "$(image_id "$SANDBOX_CANDIDATE")" ] || { log "ОТКАЗ: образа-кандидата $SANDBOX_CANDIDATE нет — прод не трогаем"; exit 3; }
+  PREV_SANDBOX_ID=$(image_id "$SANDBOX_IMAGE")
+  if [ -n "$PREV_SANDBOX_ID" ]; then
+    docker tag "$PREV_SANDBOX_ID" "$SANDBOX_ROLLBACK_TAG" \
+      || { log "ОТКАЗ: не удалось закрепить прежний образ тегом $SANDBOX_ROLLBACK_TAG — прод не трогаем"; exit 3; }
+    log "песочница: прежний образ $PREV_SANDBOX_ID закреплён тегом $SANDBOX_ROLLBACK_TAG"
+  fi
+fi
+
+# HA: объявляем выкатку ДО остановки — begin сверяет живую сборку с подтверждённым релизом
+# и запоминает текущий процесс. Без begin ExecStartPre сочтёт старт обычным перезапуском и
+# не пустит новую сборку (прод 2026-11-29). Отказ здесь — прод не тронут.
+ha_release begin || { log "ОТКАЗ: HA-хук begin не прошёл (см. выше) — прод не трогаем"; exit 3; }
+
 log "останавливаю ccs.service (здесь умирает вызывающий агент)"
 $SYSTEMCTL_CMD stop ccs.service
 sleep 2
@@ -342,21 +406,31 @@ if copy_build_over "$STAGING" "$APP"; then
     step sandbox-container ok
   fi
 
-  log "поднимаю ccs.service"
-  $SYSTEMCTL_CMD start ccs.service
-  step start ok
+  # Кандидат становится боевым образом только сейчас: сервер остановлен, begin уже сверил
+  # прежнюю пару «сборка + образ». Провал — в откат, как недокопированный app.
+  promoted=1
+  if [ -n "$SANDBOX_CANDIDATE" ]; then
+    if docker tag "$SANDBOX_CANDIDATE" "$SANDBOX_IMAGE"; then
+      log "песочница: $SANDBOX_IMAGE → $(image_id "$SANDBOX_IMAGE")"
+    else
+      promoted=0
+      log "!!! не удалось перевести $SANDBOX_CANDIDATE в $SANDBOX_IMAGE"
+    fi
+  fi
 
-  # Health-гейт: юнит может подняться, а приложение упасть на старте —
-  # поэтому спрашиваем именно HTTP, а не systemctl is-active.
-  journal_phase verifying
+  if [ "$promoted" = 1 ]; then
+    log "поднимаю ccs.service"
+    if $SYSTEMCTL_CMD start ccs.service; then step start ok; else step start fail; log "!!! systemctl start вернул ошибку"; fi
 
-  for i in $(seq 1 $HEALTH_TRIES); do
-    sleep $HEALTH_SLEEP
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 -H "Host: $HEALTH_HOST" "$HEALTH_URL" || echo 000)
-    log "health $i/$HEALTH_TRIES: $code"
-    # 204 отдаёт /api/health, 401 — любая ручка под [Authorize]: живость доказывают оба
-    if [ "$code" = "200" ] || [ "$code" = "204" ] || [ "$code" = "401" ]; then ok=1; break; fi
-  done
+    # Health-гейт: юнит может подняться, а приложение упасть на старте (или ExecStartPre
+    # не пустить сборку) — поэтому спрашиваем именно HTTP, а не код systemctl start.
+    journal_phase verifying
+    if wait_health new; then
+      # HA: confirm сверяет, что отвечает именно новый процесс с опубликованной сборкой,
+      # end закрывает выкатку. Не прошли — это провал выкатки, идём в откат.
+      if ha_release confirm && ha_release end; then ok=1; else log "!!! HA-хук confirm/end не прошёл"; fi
+    fi
+  fi
 else
   # Недокопированный app со старым бинарником поднимать нельзя — идём сразу в откат.
   log "!!! rsync завершился с ошибкой — app недокопирован"
@@ -378,12 +452,25 @@ step health fail
 # прочитает state.rollbackTarget и передаст его в finalize как result.releaseId.
 journal set-rollback-target "$STAMP"
 log "!!! выкатка не удалась (health за ${HEALTH_TRIES}×${HEALTH_SLEEP} с или копирование) — возвращаю предыдущую сборку"
+# HA: переводим выкатку в режим отката — ExecStartPre будет ждать прежнюю пару.
+ha_release rollback || log "!!! HA-хук rollback не прошёл — старт, вероятно, не пустит ExecStartPre"
 $SYSTEMCTL_CMD stop ccs.service
 sleep 2
 rm -rf -- "${APP:?}"
-cp -a "$PREV" "$APP"
-$SYSTEMCTL_CMD start ccs.service
-sleep $HEALTH_SLEEP
-code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 4 "$HEALTH_URL" || echo 000)
-log "=== ОТКАЧЕНО на $STAMP, health после отката: $code ==="
+cp -a "$PREV" "$APP" || log "!!! не удалось вернуть $PREV в $APP"
+# Откат образа: файлы без образа HA-хук не пустит, а контейнер из нового образа — не та среда.
+if [ -n "$PREV_SANDBOX_ID" ]; then
+  if docker tag "$PREV_SANDBOX_ID" "$SANDBOX_IMAGE"; then
+    log "песочница: $SANDBOX_IMAGE возвращён на $PREV_SANDBOX_ID"
+  else
+    log "!!! не удалось вернуть $SANDBOX_IMAGE на $PREV_SANDBOX_ID"
+  fi
+  [ "$SKIP_SANDBOX" = "1" ] || remove_sandbox_container "$SANDBOX_CONTAINER"
+fi
+$SYSTEMCTL_CMD start ccs.service || log "!!! systemctl start после отката вернул ошибку"
+if wait_health rollback && ha_release confirm && ha_release end; then
+  log "=== ОТКАЧЕНО на $STAMP, прод отвечает ==="
+else
+  log "=== ОТКАЧЕНО на $STAMP, но прод НЕ ПОДНЯЛСЯ — нужен человек (journalctl --user -u ccs.service) ==="
+fi
 exit 1

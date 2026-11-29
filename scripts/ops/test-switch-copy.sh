@@ -5,6 +5,9 @@
 # Аргумент: путь к проверяемому switch-release.sh (по умолчанию — соседний).
 set -u
 S=${1:-$(dirname "$(readlink -f "$0")")/switch-release.sh}
+# HA-хук машины тест не трогает НИКОГДА: на боевом worker он открыл бы выкатку живого прода
+# (так и случилось 2026-11-29). HA проверяется отдельным кейсом с подставным хуком.
+export CCS_HA_HOOK=/nonexistent/ccs-sync-deploy-hook
 T=$(mktemp -d /tmp/switchtest-XXXXXX)
 mkdir -p $T/app/{logs,data,wwwroot,mcp-dify} $T/staging/{wwwroot,modules/notes,modules/spend,logs,data} $T/releases $T/srv/api $T/shim
 echo OLD > $T/app/ClaudeHomeServer.dll; echo old-build > $T/app/build-id.txt
@@ -111,6 +114,42 @@ echo OLD5 > $T/app5/ClaudeHomeServer.dll; echo NEW5 > $T/staging5/ClaudeHomeServ
 CCS_SWITCH_DETACHED=1 BACKUP_MODE=zip PATH="$T/shim:$PATH" APP=$T/app5 STAGING=$T/staging5 RELEASES=$T/releases5 LOG=$T/deploy5.log STAMP=20261014-777777 \
  CCS_SYSTEMCTL="$T/shim/systemctl" HEALTH_URL=http://127.0.0.1:1/h HEALTH_TRIES=1 HEALTH_SLEEP=1 bash "$S" >/dev/null; echo "case5 rc=$?"
 if [ "$(cat $T/backup-flag 2>/dev/null)" = "--backup" ]; then echo "OK   BACKUP_MODE=zip: вызван dotnet --backup"; else echo "FAIL BACKUP_MODE=zip: получили '$(cat $T/backup-flag 2>/dev/null)'"; bad=1; fi
+
+# --- Кейс 7: HA-хук и образ песочницы — удачная выкатка и откат ---
+# Подставной хук пишет глаголы; подставной docker отвечает ID по тегу и пишет tag-вызовы.
+ha_case() { # $1 — имя, $2 — URL health
+  local d=$T/ha-$1
+  mkdir -p $d/app $d/staging/{wwwroot,modules/notes,modules/spend} $d/releases $d/bin
+  echo OLD > $d/app/ClaudeHomeServer.dll; echo NEW > $d/staging/ClaudeHomeServer.dll
+  printf '#!/bin/sh\necho "$1" >> %s/hook\n' "$d" > $d/hook.sh; chmod +x $d/hook.sh
+  cat > $d/bin/docker <<EOS
+#!/bin/sh
+echo "\$@" >> $d/docker
+case "\$1 \$2" in
+  "image inspect") case "\$5" in *candidate) echo sha256:new;; *latest) echo sha256:old;; *) exit 1;; esac;;
+esac
+exit 0
+EOS
+  chmod +x $d/bin/docker
+  printf '#!/bin/sh\nexit 0\n' > $d/bin/dotnet; chmod +x $d/bin/dotnet
+  CCS_SWITCH_DETACHED=1 PATH="$d/bin:$T/shim:$PATH" APP=$d/app STAGING=$d/staging RELEASES=$d/releases LOG=$d/deploy.log STAMP=20261129-00000$3 \
+   CCS_SYSTEMCTL="$T/shim/systemctl" CCS_HA_HOOK=$d/hook.sh CCS_HA_SUDO= SANDBOX_CANDIDATE=claude-sandbox:candidate \
+   HEALTH_URL=$2 HEALTH_TRIES=2 HEALTH_SLEEP=1 bash "$S" >/dev/null; echo $? > $d/rc
+}
+same(){ if [ "$1" = "$2" ]; then echo "OK   $3"; else echo "FAIL $3: '$1' (ждали '$2')"; bad=1; fi; }
+python3 -m http.server $PORT --bind 127.0.0.1 --directory $T/srv >/dev/null 2>&1 & SPID=$!
+sleep 1
+ha_case ok http://127.0.0.1:$PORT/api/health 1
+kill $SPID
+ha_case fail http://127.0.0.1:1/h 2
+same "$(cat $T/ha-ok/rc)" 0 "HA удача: rc=0"
+same "$(tr '\n' ' ' < $T/ha-ok/hook)" "begin confirm end " "HA удача: begin → confirm → end"
+same "$(grep '^tag' $T/ha-ok/docker | tr '\n' ';')" "tag sha256:old claude-sandbox:rollback;tag claude-sandbox:candidate claude-sandbox:latest;" "HA удача: прежний образ закреплён, кандидат стал latest"
+same "$(cat $T/ha-fail/rc)" 1 "HA откат: rc=1"
+same "$(tr '\n' ' ' < $T/ha-fail/hook)" "begin rollback " "HA откат: begin → rollback, без confirm у мёртвого прода"
+same "$(grep '^tag' $T/ha-fail/docker | tail -1)" "tag sha256:old claude-sandbox:latest" "HA откат: latest возвращён на прежний образ"
+same "$(cat $T/ha-fail/app/ClaudeHomeServer.dll)" OLD "HA откат: прежняя сборка на месте"
+if grep -q "НЕ ПОДНЯЛСЯ" $T/ha-fail/deploy.log; then echo "OK   HA откат: неподнявшийся откат назван в логе"; else echo "FAIL HA откат: нет пометки о неподнявшемся откате"; bad=1; fi
 
 # --- Кейс 6: неизвестный BACKUP_MODE — отказ кодом 3 ДО остановки, бэкап не вызван, прод не тронут ---
 rm -f $T/backup-flag

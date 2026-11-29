@@ -309,7 +309,7 @@ public sealed class TurnProcessHost
     // повторный restore обязан прочитать настоящие флаги.
     private async Task<bool> EnqueueOrUpgradeSteerAsync(string sessionId, SessionEntry entry, string text,
         string steerId, bool historyRecorded, bool livePublished, string? senderConnectionId,
-        bool modelReplay)
+        bool modelReplay, long intakeTimestampMs)
     {
         lock (entry.PendingLock)
         {
@@ -318,13 +318,19 @@ public sealed class TurnProcessHost
                 // Ключ занят: текст уже поставлен или уже ушёл drain. Если этот вызов требует
                 // модель, а стоящая запись поставлена без её требования — поднимаем стоящую
                 // до полной replay-доставки; записи уже нет (ушла) — доставка состоялась.
+                // Подъём метку приёма не переписывает (W6-REPAIR, дефект 51114522): у стоящей
+                // записи она уже есть; подставляется только у записей прежнего формата (0).
                 if (modelReplay)
                     for (var i = 0; i < entry.Pending.Count; i++)
                     {
                         var q = entry.Pending[i];
                         if (q.Kind == PendingKind.SteerRestore && q.SteerId == steerId && !q.SteerModelReplay)
                         {
-                            entry.Pending[i] = q with { SteerModelReplay = true };
+                            entry.Pending[i] = q with
+                            {
+                                SteerModelReplay = true,
+                                IntakeTimestampMs = q.IntakeTimestampMs != 0 ? q.IntakeTimestampMs : intakeTimestampMs,
+                            };
                             break;
                         }
                     }
@@ -335,7 +341,8 @@ public sealed class TurnProcessHost
             senderPersonaId: null, senderOrigin: null, agentDepth: 0,
             kind: PendingKind.SteerRestore, steerId: steerId,
             historyRecorded: historyRecorded, livePublished: livePublished,
-            senderConnectionId: senderConnectionId, steerModelReplay: modelReplay);
+            senderConnectionId: senderConnectionId, steerModelReplay: modelReplay,
+            intakeTimestampMs: intakeTimestampMs);
         return result is not SendAndWaitResult.QueueFull;
     }
 
@@ -370,7 +377,8 @@ public sealed class TurnProcessHost
         // (сервер опередил в гонке) — общая операция поднимет её до полной replay-доставки.
         var ok = await EnqueueOrUpgradeSteerAsync(sessionId, entry, text, steerId,
             historyRecorded: state?.Recorded ?? false, livePublished: state?.LivePublished ?? false,
-            senderConnectionId: state?.SenderConnectionId, modelReplay: true);
+            senderConnectionId: state?.SenderConnectionId, modelReplay: true,
+            intakeTimestampMs: state?.UserTs ?? 0);
         // Состояние приёма прочитано — из реестра оно убирается (ClaimedSteerIds остаётся:
         // дедуп поздних вердиктов держит он, а не состояние). На QueueFull постановка не
         // удалась — состояние держится: повторный restore обязан прочитать настоящие флаги.
@@ -423,7 +431,10 @@ public sealed class TurnProcessHost
             {
                 var ok = await EnqueueOrUpgradeSteerAsync(sessionId, entry, restoreText, steerId,
                     historyRecorded: recorded, livePublished: livePublished,
-                    senderConnectionId: state.SenderConnectionId, modelReplay: modelReplay);
+                    senderConnectionId: state.SenderConnectionId, modelReplay: modelReplay,
+                    // Метка приёма (W6-REPAIR, дефект 51114522): Accepted-ветка приёма оставила
+                    // её в состоянии — та же, что уже ушла в историю, доедет и до дописки.
+                    intakeTimestampMs: state.UserTs);
                 // Restore прочитан этой постановкой — состояние убирается; на QueueFull оно
                 // держится: ожидающий restore проснётся и повторит постановку с настоящими
                 // флагами (дедуп по ClaimedSteerIds не даст второго сообщения).

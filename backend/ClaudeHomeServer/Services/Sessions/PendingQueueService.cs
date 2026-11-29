@@ -128,7 +128,8 @@ public sealed class PendingQueueService
         PendingKind kind = PendingKind.Agent, IReadOnlyList<string>? attachedPaths = null,
         string? mode = null, string? staffNote = null, string? senderUserId = null,
         string? steerId = null, bool historyRecorded = false, bool livePublished = false,
-        string? senderConnectionId = null, bool steerModelReplay = false)
+        string? senderConnectionId = null, bool steerModelReplay = false,
+        long intakeTimestampMs = 0)
     {
         _store.ClaimFirstMessage(entry);
         bool dispatchNow;
@@ -157,7 +158,7 @@ public sealed class PendingQueueService
             entry.Pending.Add(new QueuedMessage(Guid.NewGuid().ToString("N"), text, senderPersonaId,
                 senderOrigin, agentDepth, DateTime.UtcNow, silent, suppressTasksExecute, senderChatName,
                 kind, attachedPaths, mode, staffNote, senderUserId, steerId, historyRecorded,
-                livePublished, senderConnectionId, steerModelReplay));
+                livePublished, senderConnectionId, steerModelReplay, intakeTimestampMs));
             position = entry.Pending.Count;
 
             // Защита от гонки TOCTOU: статус занятости читается БЕЗ лока выше (в SendMessageAsync/
@@ -172,12 +173,20 @@ public sealed class PendingQueueService
             // ждать конца ВСЕГО цикла (посторонний агент не сбивает координатора, решение владельца
             // 2026-09-01). User и Report — наоборот, продолжают цикл как следующая итерация / ход-реакция
             // постановщика, поэтому при живом цикле dispatchNow форсируется.
-            // SteerRestore для гейта цикла — пользовательское продолжение (W2-INTAKE): это
-            // реплика человека, недоставленная в идущий ход, а не посторонний агент.
+            // SteerRestore для цикла — пользовательское продолжение (W2-INTAKE) ТОЛЬКО в виде,
+            // который поднимет ход модели (SteerModelReplay=true): это реплика человека,
+            // недоставленная в идущий ход. Ремонтная запись (false, серверный ремонт 426c0e470)
+            // цикл не форсирует: её дописка хода не поднимает, а форсированный по ней drain
+            // при живом цикле взведёт маркер итерации, который нечем будет погасить, — цикл
+            // встанет (дефект 001bea6d). Она ждёт конца цикла и доставляется штатным разбором
+            // после стопа. Тот же состав, что у гейта ContinueWorkLoopAsync (SessionManager)
+            // и у drain'а (TurnIntake.DrainNextPendingAsync): правило в одно место не сведено
+            // намеренно — здесь «что форсит разбор», там «что держит директиву».
             dispatchNow = position == 1
                 && !entry.QueueFrozen
                 && (entry.Info.WorkLoop is null
-                    || kind is PendingKind.User or PendingKind.Report or PendingKind.SteerRestore)
+                    || kind is PendingKind.User or PendingKind.Report
+                    || (kind == PendingKind.SteerRestore && steerModelReplay))
                 && entry.Info.Status is not (SessionStatus.Working or SessionStatus.Waiting)
                 // Адаптер ведёт оркестрацию хода (фолбэк) — НЕ форсируем разбор очереди: ход,
                 // вернувшийся из-под оркестрации через EnqueueBypass, должен дождаться её конца
@@ -256,9 +265,14 @@ public sealed class PendingQueueService
     internal static bool HasContinuingPending(SessionEntry entry)
     {
         lock (entry.PendingLock)
-            // SteerRestore — тоже пользовательское продолжение (W2-INTAKE): восстановленная
-            // реплика человека продолжает цикл так же, как обычное его сообщение.
-            return entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report or PendingKind.SteerRestore);
+            // SteerRestore — тоже пользовательское продолжение (W2-INTAKE), но только в виде,
+            // который поднимет ход модели (SteerModelReplay=true): его result погасит маркер
+            // итерации. Ремонтная запись (false) доставляется без хода (RepairSteerAsync) —
+            // в счёт продолжений она пустила бы по result разбор, который при живом цикле
+            // извлёк бы её и взвёл маркер, нечем не гасимый: цикл встал бы (дефект 001bea6d).
+            // Тот же состав, что у гейта ContinueWorkLoopAsync и у drain'а (TurnIntake).
+            return entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report
+                || p is { Kind: PendingKind.SteerRestore, SteerModelReplay: true });
     }
 
     internal static bool HasPending(SessionEntry entry)

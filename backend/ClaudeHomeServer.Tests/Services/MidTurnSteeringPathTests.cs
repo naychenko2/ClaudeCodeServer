@@ -869,6 +869,130 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         session.Status.Should().Be(SessionStatus.Active, "предупреждение — не ошибка хода");
     }
 
+    // ─── 19. Живой цикл не перехватывает ремонтную запись (дефект 001bea6d) ────────────
+
+    // Цепочка дефекта: result хода цикла видит ремонтную запись в очереди как «продолжение»
+    // (HasContinuingPending шире, чем нужно) → drain по ней стартует, извлекает запись и
+    // взводит маркер итерации → дописка (RepairSteerAsync) хода не поднимает, а маркер гасится
+    // только result этого хода или стопом цикла — их нет, цикл встаёт до следующего сообщения
+    // человека. Сузванный состав (в счёт только SteerRestore с SteerModelReplay=true, как в
+    // гейте ContinueWorkLoopAsync): директива продолжения идёт как обычно, запись ждёт конца
+    // цикла и доставляется допиской. Мутация «вернуть широкий состав» во всех трёх местах
+    // краснит первую половину: директивы нет вовсе (гейт уступил записи), запись изъята
+    // дописка-посреди-цикла, маркер остался взведённым.
+    [Fact]
+    public async Task ResultDuringLiveLoop_RepairSteerNotIntercepted_LoopContinues_RepairedAfterStop()
+    {
+        var session = await MkBusySessionAsync("w6-loop-stall", SessionStatus.Working);
+        await _sut.SetWorkLoopAsync(session.Id, enabled: true, userId: TestUserId);
+        var entry = EntryOf(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        lock (entry.PendingLock)
+            entry.Pending.Add(new QueuedMessage(Guid.NewGuid().ToString("N"), "ремонтная реплика",
+                null, null, 0, DateTime.UtcNow, Kind: PendingKind.SteerRestore,
+                SteerId: "w6-repair-intercept")); // SteerModelReplay=false — дефолт
+
+        // Счётчик директив модели: продолжение цикла — его собственный ход.
+        var sentDirective = 0;
+        adapter.Setup(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+                It.IsAny<int>(), It.IsAny<bool>()))
+            .Callback<string, IReadOnlyList<string>?, int, bool, string?>((t, _, _, _, _) =>
+            { if (t.Contains("СИСТЕМНАЯ ДИРЕКТИВА — ЦИКЛ")) sentDirective++; })
+            .Returns(Task.CompletedTask);
+
+        // Кончается живой ход цикла: маркер взведён (этот ход и был директивой), result гасит
+        // его и передаёт продолжение самому циклу.
+        entry.GetType().GetField("LoopTurnInFlight")!.SetValue(entry, true);
+        await InvokeOnMessageAsync(session.Id, GetAccumulator(entry),
+            new ResultMessage("success", 10, 1, null, null), TestRunId);
+
+        // Цикл продолжается своей директивой (при широком составе гейт уступил бы записи, а
+        // drain'а интересовала бы только дописка — хода не было бы вовсе).
+        await WaitForConditionAsync(() => sentDirective >= 1, TimeSpan.FromSeconds(5));
+        // Запись не изъята и дописки посреди цикла нет; маркер принадлежит директиве, а не
+        // доставке (при широком составе запись была бы изъята, а маркер остался взведённым).
+        _sut.GetPending(session.Id).Should().ContainSingle(
+            "ремонтная запись не подхватывается drain'ом при живом цикле");
+        Sent<UserMessageMessage>().Should().BeEmpty("дописка не идёт посреди цикла: запись ждёт его конца");
+        GetLoopTurnInFlight(entry).Should().BeTrue("маркер взведён директивой продолжения, а не доставкой записи");
+
+        // Конец цикла (стоп при свободном чате): штатный разбор доставляет запись допиской,
+        // без хода модели. Очередь убирается до доставки — ждём сначала её опустение.
+        session.Status = SessionStatus.Active;
+        ClearSent();
+        var repairInHistory = () => GetAccumulator(entry).GetAll().OfType<StoredUserMessage>()
+            .Count(m => m.Text == "ремонтная реплика");
+        await _sut.SetWorkLoopAsync(session.Id, enabled: false, userId: TestUserId);
+        await WaitForConditionAsync(() => _sut.GetPending(session.Id).Count == 0, TimeSpan.FromSeconds(5));
+        await WaitForConditionAsync(() => repairInHistory() == 1, TimeSpan.FromSeconds(5));
+        await WaitForConditionAsync(() => Sent<UserMessageMessage>().Count == 1, TimeSpan.FromSeconds(5));
+
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Once,
+            "repair ход модели не поднимает — директива была единственной отправкой");
+        GetLoopTurnInFlight(entry).Should().BeFalse("стоп цикла погасил маркер итерации");
+        _sut.GetById(session.Id)!.WorkLoop.Should().BeNull("цикл снят стопом");
+    }
+
+    // ─── 20. Дописанный баллон несёт метку приёма (дефект 51114522) ───────────────────
+
+    // Суб-путь «история записана при приёме, live сорвался»: запись с HistoryRecorded=true.
+    // Дописка историю не пишет (она на диске), но обязана взять ту же метку, что у неё уже
+    // лежит: метка приёма перенесена в запись (QueuedMessage.IntakeTimestampMs) из состояния
+    // приёма. Новая метка при дописке = баллон, разъехавшийся с history.json на первом F5.
+    [Fact]
+    public async Task AcceptedLiveBroadcastFails_RepairCarriesIntakeTimestamp()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("w6-ts-repair");
+        // Первая попытка live-баллона бросает (упавший клиент, как SignalR при полном буфере);
+        // остальные рассылки проходят — дописке свой баллон должен дойти.
+        var liveAttempts = 0;
+        _broadcaster.Gate = msg =>
+        {
+            if (msg is UserMessageMessage && Interlocked.Increment(ref liveAttempts) == 1)
+                throw new IOException("сбой live-рассылки (тест)");
+            return Task.CompletedTask;
+        };
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+        outcome.Should().Be(SendUserOutcome.Started, "строка в stdin — приём состоялся");
+        UserMessagesInHistory(entry).Should().Be(1, "история записана до рассылки");
+        var stored = GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Should().ContainSingle().Subject;
+        stored.Timestamp.Should().BeGreaterThan(0);
+        Sent<UserMessageMessage>().Should().BeEmpty("упавшая попытка — не доставка");
+
+        // Дыру приёма закрыл сервер сам: ремонтная запись несёт метку приёма — ту же,
+        // что уже ушла в историю (заполнена при постановке из состояния приёма).
+        var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        pending.Kind.Should().Be(PendingKind.SteerRestore);
+        pending.HistoryRecorded.Should().BeTrue("история уже на диске");
+        pending.LivePublished.Should().BeFalse("рассылка сорвалась — live не доставлен");
+        pending.SteerModelReplay.Should().BeFalse("адаптер этого стира не звал — модель не требуется");
+        pending.IntakeTimestampMs.Should().Be(stored.Timestamp,
+            "запись несёт ровно метку приёма, уже лежащую в истории");
+
+        // Конец хода и дописывающая доставка (без подъёма адаптером — repair-путь).
+        // Пауза — чтобы новая метка, снятая при дописке, была различима с меткой приёма
+        // (без хранения метки тест краснеет на сравнении, а не на тайминге среды).
+        session.Status = SessionStatus.Active;
+        await Task.Delay(5);
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0);
+        await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, pending);
+
+        UserMessagesInHistory(entry).Should().Be(1, "повторной истории нет: HistoryRecorded пропущен");
+        var live = Sent<UserMessageMessage>().Should().ContainSingle("live дописан").Subject;
+        live.Timestamp.Should().Be(stored.Timestamp,
+            "дописанный баллон и история несут одну метку приёма");
+        // F5: перечитанная история отдаёт ту же метку — баллон и запись не разъехались.
+        var reloaded = await _sut.GetHistoryAsync(session.Id);
+        reloaded.OfType<StoredUserMessage>().Should().ContainSingle()
+            .Which.Timestamp.Should().Be(live.Timestamp);
+        AssertModelNotCalledStatic(adapter);
+        _sut.GetPending(session.Id).Should().BeEmpty("второй записи того же steerId нет");
+    }
+
     // ─── Вспомогательное (образцы TurnIntakeSteeringTests) ───────────────────────────
 
     private IConfiguration SteerConfig() => new ConfigurationBuilder()

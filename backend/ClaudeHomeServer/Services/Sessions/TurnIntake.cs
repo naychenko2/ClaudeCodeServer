@@ -251,6 +251,10 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     // успешного await рассылки: упавшая попытка доставкой не считается, и
                     // replay допублит live сам (W3-REGRESS, разделение флагов).
                     var userTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    // W6-REPAIR (дефект 51114522): метка приёма переживает приём в состоянии —
+                    // из него она попадёт в QueuedMessage и дописывающая доставка несёт ровно
+                    // её: при записанной истории новая метка баллона разъехалась бы с историей.
+                    lock (entry.PendingLock) state.UserTs = userTs;
                     var recorded = false;
                     var livePublished = false;
                     try
@@ -1283,10 +1287,16 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                 // иначе доклад пролежит до конца ВСЕГО цикла, а цикл тем временем жжёт итерации в
                 // фазе waiting. Посторонние Agent-сообщения по-прежнему ждут (решение владельца
                 // 2026-09-01: посторонний агент не сбивает координатора).
-                // SteerRestore — пользовательское продолжение (W2-INTAKE): восстановленная реплика
-                // человека подхватывается циклом так же, как обычное его сообщение.
+                // SteerRestore — пользовательское продолжение (W2-INTAKE) только в виде, который
+                // поднимет ход модели (SteerModelReplay=true). Ремонтную запись (false) при живом
+                // цикле не подхватываем: её доставка (RepairSteerAsync) хода не поднимает, а
+                // взведённый при извлечении маркер погасил бы только result этого хода — его нет,
+                // и цикл встал бы до следующего сообщения человека (дефект 001bea6d). Ремонтная
+                // запись ждёт конца цикла: её доставит штатный разбор после стопа (там цикла уже
+                // нет). Тот же состав, что у гейта ContinueWorkLoopAsync и HasContinuingPending.
                 next = entry.Pending.FirstOrDefault(
-                    p => p.Kind is PendingKind.User or PendingKind.Report or PendingKind.SteerRestore);
+                    p => p.Kind is PendingKind.User or PendingKind.Report
+                        || p is { Kind: PendingKind.SteerRestore, SteerModelReplay: true });
                 if (next is null)
                 {
                     // Minor 6: при активном цикле, свободном маркере и пустой user-очереди
@@ -1606,12 +1616,15 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     {
         // Порядок тот же, что при приёме: сначала история, live — только когда она на диске.
         // Баллон, которого нет в history.json, разъехался бы с лентой на первом же F5.
-        // Метка (W6-TIMESTAMP) — одна на историю и баллон и здесь: снимается один раз на всю
-        // дописывающую доставку. Исходная userTs приёма в pending не сохранялась (она жила
-        // только в момент приёма), поэтому при дописке живёт метка этой доставки; суб-путь
-        // «история записана при приёме, live сорвался» не согласовывается без хранения метки
-        // приёма в pending — вне рамки шага.
-        var userTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        // Метка — одна на историю и баллон и здесь (W6-TIMESTAMP), и это метка ПРИЁМА
+        // (W6-REPAIR, дефект 51114522): она перенесена в записи (QueuedMessage.IntakeTimestampMs)
+        // из состояния приёма. Суб-путь «история записана при приёме, live сорвался» без неё
+        // не согласовывался: дописка при готовой истории снимала бы новую метку, и баллон
+        // разъехался бы с историей на F5. Метки нет только у записей прежнего формата —
+        // для них прежнее поведение: время самой дописки.
+        var userTs = next.IntakeTimestampMs != 0
+            ? next.IntakeTimestampMs
+            : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var historyOk = next.HistoryRecorded;
         if (!historyOk)
         {

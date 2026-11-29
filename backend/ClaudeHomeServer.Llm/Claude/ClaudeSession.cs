@@ -1657,7 +1657,12 @@ public class ClaudeSession : ILlmSessionAdapter
             if (!Keep("user")) userServers = null;
             if (!Keep("external")) { externalMcp = null; hasExternal = false; }
         }
-        if (!hasTasks && !hasNotes && !hasMemory && !hasPersonas && !hasWorkspace && !hasNotifications
+        // В пилоте даже одноимённый внешний сервер не заменяет продуктовый: его тулсет
+        // не проходит через наш KeepMcpTools. Другие trim-профили фильтруют базовый файл
+        // тем же финальным рубежом, в том числе если иных серверов ходу не выдали.
+        var hasBaseMcp = light is not { McpPilotActive: true } && File.Exists(_mcpConfigPath);
+        if (!(trimMcp && hasBaseMcp)
+            && !hasTasks && !hasNotes && !hasMemory && !hasPersonas && !hasWorkspace && !hasNotifications
             && !hasWidgets && !hasCodeGraph && !hasDify && !hasDataset && !hasModules && !hasFalAi && !hasGlif
             && !hasHiggsfield && !hasImageEditor && !hasAudioEditor && !hasVideoEditor && !hasPlugins && !hasTurnContext && !hasLocalMedia && !hasTests && !hasDev && userServers is null
             && !hasExternal && !hasWatch && !hasTutor && !hasWebSearch && !hasArchitecture && !hands
@@ -1687,9 +1692,9 @@ public class ClaudeSession : ILlmSessionAdapter
             // не настроена, он живёт только здесь (с инжекцией dataset id ниже); настроена —
             // продуктовый узел волны 4 ниже его перекрывает, и запись здесь пропускается
             // с логом, чтобы хозяин инстанса видел, что внешний узел больше не действует
-            if (!string.IsNullOrEmpty(_mcpConfigPath) && File.Exists(_mcpConfigPath))
+            if (hasBaseMcp)
             {
-                var baseDoc = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(_mcpConfigPath));
+                var baseDoc = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(_mcpConfigPath!));
                 if (baseDoc?["mcpServers"] is System.Text.Json.Nodes.JsonObject baseServers)
                 {
                     foreach (var (key, val) in baseServers)
@@ -2731,8 +2736,7 @@ public class ClaudeSession : ILlmSessionAdapter
         }
         catch (Exception ex)
         {
-            // Без лога сессия молча пойдёт без MCP-серверов (tasks/dify) — обязательно сообщаем
-            Console.Error.WriteLine($"[ClaudeSession] Не удалось собрать MCP-конфиг хода, используется базовый конфиг: {ex.Message}");
+            Console.Error.WriteLine($"[ClaudeSession] Не удалось собрать MCP-конфиг хода: {ex.Message}");
             return (null, "", []);
         }
     }
@@ -4083,8 +4087,11 @@ public class ClaudeSession : ILlmSessionAdapter
         if (childTurn)
         {
             ForceChildBuiltinTools(args);
-            args.AddRange(["--setting-sources", "user", "--strict-mcp-config"]);
+            args.AddRange(["--setting-sources", "user"]);
         }
+        // В пилоте CLI не должен неявно догружать MCP из настроек пользователя или cwd.
+        if (childTurn || bareLight is { McpPilotActive: true })
+            args.Add("--strict-mcp-config");
 
         // Подсказка следующего сообщения: CLI после result испускает prompt_suggestion
         // (генерация фоном с переиспользованием prompt cache хода; при холодном кэше CLI
@@ -4121,11 +4128,12 @@ public class ClaudeSession : ILlmSessionAdapter
         var (turnMcpPath, mcpServerKeys, mcpServerNames) = BuildTurnMcpConfig(currentDatasetId, personaAgents, handsActive);
         // Число MCP-серверов в конфиге этого запуска: ключи собранного temp-конфига — ровно то,
         // что поехало в --mcp-config (тот же источник правды, что у deliveredMcp ниже). При откате
-        // к базовому внешнему конфигу (turnMcpPath == null) состав его здесь не известен без
-        // дополнительного разбора файла — замер остаёт null, не 0: отсутствие замера не ноль.
+        // к базовому внешнему конфигу (вне trim-профиля) его состав неизвестен — замер
+        // остаётся null. В пилоте strict без файла означает ровно ноль MCP-серверов.
         // Повторный спавн в ретрае берёт тот же конфиг — счётчик относится к ходу, не к попытке,
         // и в NoteSpawn не сбрасывается.
-        if (turnMcpPath is not null) Volatile.Write(ref _turnMcpServerCount, mcpServerNames.Count);
+        if (turnMcpPath is not null || bareLight is { McpPilotActive: true })
+            Volatile.Write(ref _turnMcpServerCount, mcpServerNames.Count);
         // Секции промпта про MCP-серверы вешаются на ФАКТ доставки сервера в конфиг ЭТОГО хода,
         // а не на «контекст сервера есть у сессии»: TrimMcpServers/KeepMcpServers гасят сервер
         // (у локального провайдера из всего набора остаются tasks/codegraph/memory), а руководство к нему
@@ -4135,8 +4143,8 @@ public class ClaudeSession : ILlmSessionAdapter
         //
         // Источник правды — mcpServerNames (ключи собранного temp-конфига), а не пересчёт
         // флагов Keep(...) рядом: имена переживают ВСЕ ранние возвраты BuildTurnMcpConfig
-        // (пустой набор, servers.Count == 0, сбой записи файла) — там ход идёт по базовому
-        // конфигу без продуктовых серверов, и секции обязаны пропасть вместе с ними.
+        // (пустой набор, servers.Count == 0, сбой записи файла) — там продуктовые серверы
+        // не доставлены, и секции обязаны пропасть вместе с ними.
         // Флаг, посчитанный до этих возвратов, разошёлся бы с фактом.
         var deliveredMcp = new HashSet<string>(mcpServerNames, StringComparer.OrdinalIgnoreCase);
         bool McpDelivered(string key) => deliveredMcp.Contains(key);
@@ -4162,7 +4170,8 @@ public class ClaudeSession : ILlmSessionAdapter
         // выставлен блоком BareMode выше по методу, до сборки секций.
         var taskToolAvailable = !_lastBareModeApplied
             && !disallowed.Contains("Task", StringComparer.Ordinal);
-        var effectiveMcpConfig = turnMcpPath ?? _mcpConfigPath;
+        // Пустой результат фильтрации и сбой сборки не разрешают сырой базовый файл.
+        var effectiveMcpConfig = turnMcpPath ?? (bareLight is { TrimMcpServers: true } ? null : _mcpConfigPath);
         if (!string.IsNullOrWhiteSpace(effectiveMcpConfig) && File.Exists(effectiveMcpConfig))
         {
             // Аргумент — путь В СРЕДЕ исполнения (temp хода лежит на bind-mount песочницы);

@@ -19,7 +19,17 @@ public class LightProfile
     // Гасить MCP-серверы, которых нет в KeepMcpServers
     public bool TrimMcpServers { get; set; } = true;
 
-    public string[] KeepMcpServers { get; set; } = [];
+    // Конфигурационные провайдеры сливают массивы по индексам. Нормализуем здесь,
+    // чтобы и сборщик MCP, и описание инструментов исполнителя видели один состав.
+    private string[] _keepMcpServers = [];
+    public string[] KeepMcpServers
+    {
+        get => _keepMcpServers;
+        set => _keepMcpServers = value.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    // Пилот измеряет только продуктовые MCP; внешние настройки CLI не должны менять состав.
+    public bool McpPilotActive { get; set; }
 
     // Белый список инструментов внутри оставленного сервера (семантика — LlmProviderConfig.KeepMcpTools)
     public Dictionary<string, string[]> KeepMcpTools { get; set; } = [];

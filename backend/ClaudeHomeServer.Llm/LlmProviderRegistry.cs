@@ -84,11 +84,28 @@ public class LlmProviderRegistry
         // RetryCeilings/RetryWatchdogMaxWaitMs подставят встроенные дефолты (см. константы выше).
         _retry = config.GetSection($"{Section}:{RetryKey}").Get<LlmRetryPolicy>();
 
-        _lightProfile = config.GetSection($"{Section}:{LightProfileKey}").Get<LightProfile>()
+        var lightSection = config.GetSection($"{Section}:{LightProfileKey}");
+        _lightProfile = lightSection.Get<LightProfile>()
             ?? new LightProfile { KeepMcpServers = ["tasks", "memory", "codegraph", "websearch", "watch"] };
         _lightProfile.Source = "light";
         _lightProfile.BareMode = true;
         _lightProfile.TrimMcpServers = true;
+
+        // Нижний уровень — отдельный пресет, а не overlay массивов общего профиля:
+        // оба списка заменяются целиком, поэтому правки общих списков не меняют пилот.
+        var pilot = lightSection.GetSection("McpPilot");
+        _lightProfile.McpPilotActive = pilot.GetValue("Enabled", false);
+        if (_lightProfile.McpPilotActive)
+        {
+            _lightProfile.KeepMcpServers = pilot.GetSection("KeepMcpServers").Get<string[]>() ?? [];
+            _lightProfile.KeepMcpTools = pilot.GetSection("KeepMcpTools").Get<Dictionary<string, string[]>>() ?? [];
+            if (_lightProfile.KeepMcpServers.Length == 0 || _lightProfile.KeepMcpServers.Any(key =>
+                    !_lightProfile.KeepMcpTools.TryGetValue(key, out var tools) || tools.Length == 0))
+            {
+                throw new InvalidOperationException(
+                    "LlmProviders:LightProfile:McpPilot: для каждого сервера нужен непустой KeepMcpTools.");
+            }
+        }
 
         var dataDir = Path.GetDirectoryName(
             config["DataPath"] ?? Path.Combine(AppContext.BaseDirectory, "data", "projects.json"))

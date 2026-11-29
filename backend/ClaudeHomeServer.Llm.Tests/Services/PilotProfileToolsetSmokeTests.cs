@@ -16,9 +16,8 @@ namespace ClaudeHomeServer.Tests.Services;
 /// в конфиге хода и держится KeepMcpServersTests на настоящем конфиге дерева; здесь —
 /// уровень инструментов: тулсеты оставленных серверов отдают ровно то, что зовёт когорта.
 ///
-/// В среде Testing appsettings.Local.json не грузится (Program.cs:71), поэтому пилотский
-/// KeepMcpServers подаётся конфигом стенда (ExtraConfig) — тем же списком, что в файле
-/// дерева волны; его сверку с эталоном держит KeepMcpServersTests.
+/// Хост включает отгружаемый пресет той же ручкой, что и стенд волны. Машинный
+/// appsettings.Local.json в среде Testing не загружается.
 /// </summary>
 [Trait("Category", "Host")]
 public class PilotProfileToolsetSmokeTests : IClassFixture<PilotProfileToolsetSmokeTests.PilotHost>
@@ -33,10 +32,7 @@ public class PilotProfileToolsetSmokeTests : IClassFixture<PilotProfileToolsetSm
 
         public PilotHost()
         {
-            // Тот же пилотский список, что в машинном конфиге дерева волны
-            var keep = new[] { "tasks", "tests", "dev", "wsp", "notes", "memory", "codegraph" };
-            for (var i = 0; i < keep.Length; i++)
-                Factory.ExtraConfig[$"LlmProviders:LightProfile:KeepMcpServers:{i}"] = keep[i];
+            Factory.ExtraConfig["LlmProviders:LightProfile:McpPilot:Enabled"] = "true";
         }
 
         public void Dispose() => Factory.Dispose();
@@ -100,6 +96,19 @@ public class PilotProfileToolsetSmokeTests : IClassFixture<PilotProfileToolsetSm
         (await ToolsAsync(client, "tests", sessionId)).Should().Contain("run_tests", "тесты — только через tests");
         (await ToolsAsync(client, "dev", sessionId)).Should().Contain("build", "сборки — только через dev");
         (await ToolsAsync(client, "codegraph", sessionId)).Should().Contain("codegraph_find", "поиск типов");
+        (await ToolsAsync(client, "wsp", sessionId)).Should().BeEquivalentTo(
+            "context_list", "files_tree", "files_read", "files_search");
+        using var denied = await client.PostAsJsonAsync($"/mcp/wsp/{sessionId}", new
+        {
+            jsonrpc = "2.0", id = 2, method = "tools/call",
+            @params = new { name = "files_write", arguments = new { } },
+        });
+        denied.EnsureSuccessStatusCode();
+        using var response = JsonDocument.Parse(await denied.Content.ReadAsStringAsync());
+        var result = response.RootElement.GetProperty("result");
+        result.GetProperty("isError").GetBoolean().Should().BeTrue();
+        result.GetProperty("content")[0].GetProperty("text").GetString()
+            .Should().Contain("недоступен в этом чате");
         // notes/memory — присутствие серверов в конфиге хода держит KeepMcpServersTests
         // (состав сервера — не уровень тулсета); здесь — ровно ядро сценария c5.
     }
@@ -112,5 +121,6 @@ public class PilotProfileToolsetSmokeTests : IClassFixture<PilotProfileToolsetSm
         var tasks = await ToolsAsync(client, "tasks", sessionId);
         tasks.Should().Contain("tasks_complete").And.Contain("tasks_run_executor").And.Contain("tasks_delete",
             "контроль когорты не фильтруется общей секцией вовсе — полный состав сервера");
+        (await ToolsAsync(client, "wsp", sessionId)).Should().Contain("files_write");
     }
 }

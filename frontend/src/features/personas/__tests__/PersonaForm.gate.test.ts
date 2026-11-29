@@ -8,6 +8,11 @@
 // объясняются одной плашкой «Права, модели и специальность меняет владелец проекта»
 // в начале секции, а не hint у каждого поля; «Удалить» нет.
 // Владелец и обычный проект (myRole нет) — всё, как раньше.
+// Пятая ось (КП-Ф1, дефект 43930d3d): редактор проекта-предмета (myRole='editor' +
+// project.childSubjectId) — куратор репетитора: карточка и модель/уровни открыты
+// (ADR-041 ред. 7/72), зона, профиль доступа и специальность — выключены (бэк держит их
+// за владельцем), «Удалить» нет (409 child_subject_persona). Плашка Notice на этом проекте
+// не упоминает модель: она куратору доступна.
 //
 // Окружение node (без jsdom), SSR renderToStaticMarkup — образец ProjectPersonasPanel.gate.test.ts
 // и components/SessionList.test.ts: effects не идут (аватар-caps, память, фокус, превью
@@ -50,19 +55,20 @@ const PERSONA: Persona = {
   scope: 'project', projectId: 'proj1', memoryEnabled: false, tierStrong: 'preset:1',
 } as Persona;
 
-function projectWith(myRole?: ProjectRoleView): Project {
+function projectWith(myRole?: ProjectRoleView, childSubjectId?: string): Project {
   return {
     id: 'proj1', name: 'Росмарафон', rootPath: '/p',
     createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
-    myRole,
+    myRole, childSubjectId,
   } as Project;
 }
 
-// Форма редактирования этой персоны в проекте с ролью myRole
-function renderForm(myRole?: ProjectRoleView): string {
+// Форма редактирования этой персоны в проекте с ролью myRole (childSubjectId —
+// проект-предмет, пятая ось матрицы)
+function renderForm(myRole?: ProjectRoleView, childSubjectId?: string): string {
   setAllFlags({ spheres: true }); // главный путь выбора зоны — PersonaZoneSelect
   return renderToStaticMarkup(createElement(PersonaForm, {
-    persona: PERSONA, projects: [projectWith(myRole)],
+    persona: PERSONA, projects: [projectWith(myRole, childSubjectId)],
     onSaved: () => {}, onDelete: () => {},
   }));
 }
@@ -181,6 +187,42 @@ describe('PersonaForm: гейт по роли (W3-F1e)', () => {
   it('редактор: одна плашка «Права, модели и специальность меняет владелец проекта», полевых hint нет', () => {
     const html = renderForm('editor');
     expect(html, 'плашки в начале секции нет').toContain('Права, модели и специальность меняет владелец проекта');
+    expect(html, 'прежняя полевая подсказка осталась в разметке').not.toContain(`>${HINT_TEXT}<`);
+  });
+
+  // КП-Ф1 (дефект 43930d3d): куратор проекта-предмета правит репетитора штатно —
+  // карточка и модель/уровни открыты; зона и права — по-прежнему за владельцем
+  it('куратор проекта-предмета: имя и модельные контролы открыты; зона, специальность и «Удалить» — нет', () => {
+    const html = renderForm('editor', 'subj-1');
+    const nameTag = openTagWith(html, '<input', NAME_MARK);
+    expect(nameTag, 'поля имени нет').not.toBeNull();
+    // editCard — ConfigurePersonas проекта-предмета (ADR-041 ред. 7): форма не read-only
+    expect(nameTag!, 'поле имени куратору выключено (editCard — право куратора)').not.toContain('disabled');
+    const resetTag = buttonTagWithText(html, 'Сбросить');
+    expect(resetTag, 'контрола модели («Сбросить» ячейки) нет').not.toBeNull();
+    // модель и уровни — право куратора (КП-Б1, ADR-041 ред. 72)
+    expect(resetTag!, 'контроль модели куратору выключен (editModelTier — право куратора)').not.toContain('disabled');
+    const modelsHtml = html.slice(html.indexOf('data-testid="models-group"'));
+    const segTag = buttonTagWithText(modelsHtml, 'Как у специальности');
+    expect(segTag, 'переключателя «Как у специальности» в группе моделей нет').not.toBeNull();
+    expect(segTag!, 'переключатель моделей куратору выключен').not.toContain('disabled');
+    // зона и профиль доступа — только владелец: и в детском проекте (провижн предмета,
+    // 409 child_subject_persona на смену Scope/ProjectId)
+    const zoneTag = openTagWith(html, '<select', ZONE_MARK);
+    expect(zoneTag, 'выбора зоны нет').not.toBeNull();
+    expect(zoneTag!, 'выбор зоны куратору не выключен').toContain('disabled');
+    const specTag = openTagWith(html, '<select', SPEC_MARK);
+    expect(specTag, 'выбора специальности нет').not.toBeNull();
+    expect(specTag!, 'выбор специальности куратору не выключен').toContain('disabled');
+    // удаление репетитора — 409 (решение 69): «Удалить» не рисуется
+    expect(countOf(html, 'Удалить персону'), '«Удалить» куратору').toBe(0);
+  });
+
+  // Плашка на детском проекте не должна врать: модель куратору доступна — в тексте её нет
+  it('куратор проекта-предмета: плашка «Зона, профиль доступа и специальность…», без вранья про модель', () => {
+    const html = renderForm('editor', 'subj-1');
+    expect(html, 'плашки в начале секции нет').toContain('Зона, профиль доступа и специальность меняет владелец проекта');
+    expect(html, 'плашка утверждает, что модели тоже за владельцем').not.toContain('Права, модели и специальность меняет владелец проекта');
     expect(html, 'прежняя полевая подсказка осталась в разметке').not.toContain(`>${HINT_TEXT}<`);
   });
 });

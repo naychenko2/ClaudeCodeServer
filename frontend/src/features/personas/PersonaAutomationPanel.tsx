@@ -30,7 +30,7 @@ import { bumpPersonas } from '../../lib/personas';
 import { showToast } from '../../lib/toast';
 import { Button, Field, Menu, MenuItem, SegmentedControl, TextArea, TextField, Toggle } from '../../components/ui';
 import { SectionLabel } from '../tasks/bits';
-import { personaRole, canPersona } from './personaRights';
+import { personaRole, personaProject, canPersona } from './personaRights';
 import { TRIGGER_META, ACTION_META, triggerDetails, rulesCounter } from './automationMeta';
 import { Stepper, Crumb } from './stepperUi';
 import type { FormState } from './automationForm';
@@ -84,7 +84,7 @@ export function PersonaAutomationPanel({ persona, projects, accent, isMobile }: 
   // W3-F1g: роль — только через personaRights по persona.projectId (матрица §2):
   // автоматика — Configure, её меняет только владелец; нет роли (обычный проект /
   // старый бэк) — как владелец, всё открыто.
-  const mayAutomate = canPersona(personaRole(persona, projects), 'automation');
+  const mayAutomate = canPersona(personaRole(persona, projects), 'automation', personaProject(persona, projects));
 
   // Редактирование раскрытой карточки — черновик локален, PUT только по «Сохранить»
   const [expandedId, setExpandedId] = useState<string | null>(null);

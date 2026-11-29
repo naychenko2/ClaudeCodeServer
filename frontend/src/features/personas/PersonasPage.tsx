@@ -448,9 +448,9 @@ export function PersonaStudio({ persona, projects, talking, initialView, onDelet
   // участнику. Нет роли (своя персона / обычный проект / старый бэк) и владелец — всё, как раньше.
   const project = isProjectScope ? projects.find(p => p.id === persona.projectId) : undefined;
   const role = personaRole(persona, projects);
-  const mayChat = canPersona(role, 'chat');
-  const mayDelete = canPersona(role, 'delete');
-  const mayLead = canPersona(role, 'makeLead');
+  const mayChat = canPersona(role, 'chat', project);
+  const mayDelete = canPersona(role, 'delete', project);
+  const mayLead = canPersona(role, 'makeLead', project);
   const zoneName = isProjectScope ? (project?.name ?? persona.projectId ?? 'Проект') : null;
   const zoneLabel = isProjectScope ? `Проект · ${zoneName}`
     : isSpherePersona(persona) ? zoneLabelOf(persona, { sphereName: id => spheres.find(x => x.id === id)?.name }, true)
@@ -498,7 +498,7 @@ export function PersonaStudio({ persona, projects, talking, initialView, onDelet
     // Память — под тулбаром, свой заголовок не нужен (идентичность уже в тулбаре).
     // Роль — из personaRole выше (хвост ревью 7efb03bd): без неё панель считает роль null
     // («как раньше, всё открыто») и показывает читателю все кнопки записи.
-    ? <div style={{ flex: 1, minHeight: 0 }}><PersonaMemoryPanel persona={persona} isMobile={isMobile} embedded role={role} /></div>
+    ? <div style={{ flex: 1, minHeight: 0 }}><PersonaMemoryPanel persona={persona} isMobile={isMobile} embedded role={role} project={project ?? null} /></div>
     : view === 'tasks'
     // Задачи — отфильтрованный вид реальных задач, где персона исполнитель
     ? <div style={{ flex: 1, minHeight: 0 }}><PersonaTasksPanel persona={persona} isMobile={isMobile} /></div>

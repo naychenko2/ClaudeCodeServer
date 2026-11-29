@@ -87,10 +87,12 @@ export function TeamCommandCenter({
   // (createPersona — WriteContent, §2: читателю отказ, все три входа «Новая персона»
   // прячутся целиком). Ключ — только project.myRole через personaRights (W3-F1a), своей
   // логики не заводим. Закрытое прячем целиком, а не выключаем контролы (образец contentRights.ts).
-  const mayLead = canPersona(project.myRole ?? null, 'makeLead');
-  const mayAiTeam = canPersona(project.myRole ?? null, 'aiTeam');
-  const mayChat = canPersona(project.myRole ?? null, 'chat');
-  const mayCreatePersona = canPersona(project.myRole ?? null, 'createPersona');
+  // Контекст — этот же проект: в проекте-предмета эти четыре права держит владелец
+  // (матрица personaRights), куратору открыты действия над самой персоной.
+  const mayLead = canPersona(project.myRole ?? null, 'makeLead', project);
+  const mayAiTeam = canPersona(project.myRole ?? null, 'aiTeam', project);
+  const mayChat = canPersona(project.myRole ?? null, 'chat', project);
+  const mayCreatePersona = canPersona(project.myRole ?? null, 'createPersona', project);
 
   useEffect(() => { sessionStorage.setItem('cc_team_tab', tab); }, [tab]);
 

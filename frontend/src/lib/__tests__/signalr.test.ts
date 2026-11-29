@@ -47,6 +47,27 @@ const h = vi.hoisted(() => {
     setConnectionState: vi.fn((v: string) => { h.isOnline = v === 'online'; }),
     // Копия контракта offline.confirmOffline: флаг роняем только если пинг молчит
     confirmOffline: vi.fn(async () => { if (!h.serverAlive) h.setConnectionState('offline'); }),
+    // Владелец вкладки для join-пробы resync (readStoredUserId): тест даёт стабильный id
+    readStoredUserId: vi.fn<() => string | null>(() => 'u1'),
+    // Токен для запасного источника пробы (signalr.userIdFromStoredToken читает sub).
+    // По умолчанию — нет токена; тест запасного пути даёт реальный JWT (jwtWithSub ниже).
+    readStoredToken: vi.fn<() => string | null>(() => null),
+  };
+});
+
+// Стабы document/window: signalr.ts регистрирует триггеры resync (visibilitychange,
+// pageshow, online) при импорте. Ставим ДО импорта; тест зовёт их как «события браузера».
+const dom = vi.hoisted(() => {
+  const mk = () => new Map<string, Set<(e: any) => void>>();
+  const doc = { visibilityState: 'visible', listeners: mk(), addEventListener: (t: string, hnd: (e: any) => void) => { const s = doc.listeners.get(t) ?? new Set(); s.add(hnd); doc.listeners.set(t, s); } };
+  const win = { listeners: mk(), addEventListener: (t: string, hnd: (e: any) => void) => { const s = win.listeners.get(t) ?? new Set(); s.add(hnd); win.listeners.set(t, s); } };
+  const fire = (m: Map<string, Set<(e: any) => void>>, t: string, e: any = {}) => { (m.get(t) ?? new Set()).forEach(hnd => hnd(e)); };
+  return {
+    doc, win, fire,
+    visibility: () => { dom.doc.visibilityState = 'visible'; dom.fire(dom.doc.listeners, 'visibilitychange'); },
+    hidden: () => { dom.doc.visibilityState = 'hidden'; dom.fire(dom.doc.listeners, 'visibilitychange'); },
+    pageshow: (e: any = {}) => dom.fire(dom.win.listeners, 'pageshow', e),
+    online: () => dom.fire(dom.win.listeners, 'online'),
   };
 });
 
@@ -64,7 +85,19 @@ vi.mock('@microsoft/signalr', () => ({
 vi.mock('../offline', () => ({
   setConnectionState: h.setConnectionState,
   confirmOffline: h.confirmOffline,
+  readStoredUserId: h.readStoredUserId,
+  readStoredToken: h.readStoredToken,
 }));
+
+// Настоящий неподписанный JWT (header.payload.sig, base64url) — та же форма, что выдаёт
+// сервер (JwtService.Issue: sub = user.Id). Запасный источник в signalr.ts декодирует
+// payload как есть, поэтому тест даёт настоящий токен, а не его имитацию.
+const jwtWithSub = (sub: string | null): string => {
+  const b64u = (o: object) => btoa(JSON.stringify(o)).replace(/\+/g, '-').replace(/\//g, '/').replace(/=+$/, '');
+  const payload: Record<string, string> = { iss: 'ClaudeHomeServer', aud: 'ClaudeHomeServer' };
+  if (sub !== null) payload.sub = sub;
+  return `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u(payload)}.sig`;
+};
 
 let signalr: typeof import('../signalr');
 
@@ -92,6 +125,15 @@ beforeEach(async () => {
   h.serverAlive = false;
   h.setConnectionState.mockClear();
   h.confirmOffline.mockClear();
+  h.readStoredUserId.mockReset().mockReturnValue('u1');
+  h.readStoredToken.mockReset().mockReturnValue(null);
+
+  // Триггеры resync регистрируются при импорте модуля — стабы должны стоять ДО него
+  dom.doc.visibilityState = 'visible';
+  dom.doc.listeners.clear();
+  dom.win.listeners.clear();
+  (globalThis as unknown as { document: unknown }).document = dom.doc;
+  (globalThis as unknown as { window: unknown }).window = dom.win;
 
   signalr = await import('../signalr');
   // Создаёт connection и регистрирует onreconnecting/onreconnected/onclose
@@ -100,6 +142,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.useRealTimers();
+  delete (globalThis as unknown as { document?: unknown }).document;
+  delete (globalThis as unknown as { window?: unknown }).window;
 });
 
 describe('события соединения → глобальный online/offline', () => {
@@ -268,29 +312,34 @@ describe('вызовы хаба', () => {
 });
 
 describe('onReconnected-подписки', () => {
-  it('колбэки вызываются при реконнекте, отписка работает', () => {
+  // Реконнект теперь ведёт через resyncConnection: досев (группы + волна) асинхронный —
+  // после fireReconnected нужно дать микрозадачам завершиться, как в бою
+  it('колбэки вызываются при реконнекте, отписка работает', async () => {
     const a = vi.fn();
     const b = vi.fn();
     const unsubA = signalr.onReconnected(a);
     signalr.onReconnected(b);
 
     fireReconnected();
+    await vi.advanceTimersByTimeAsync(0);
     expect(a).toHaveBeenCalledTimes(1);
     expect(b).toHaveBeenCalledTimes(1);
 
     unsubA();
     fireReconnected();
+    await vi.advanceTimersByTimeAsync(0);
     expect(a).toHaveBeenCalledTimes(1);
     expect(b).toHaveBeenCalledTimes(2);
   });
 
-  it('упавший колбэк не блокирует остальных', () => {
+  it('упавший колбэк не блокирует остальных', async () => {
     const bad = vi.fn(() => { throw new Error('boom'); });
     const good = vi.fn();
     signalr.onReconnected(bad);
     signalr.onReconnected(good);
 
     expect(() => fireReconnected()).not.toThrow();
+    await vi.advanceTimersByTimeAsync(0);
     expect(good).toHaveBeenCalledTimes(1);
   });
 });
@@ -447,5 +496,275 @@ describe('resetConnection: перезапуск хаба при смене ак�
     await reset;
     await ensured;
     expect(h.fake.start).toHaveBeenCalledTimes(1);
+  });
+});
+
+// --- CP-P0: single-flight resync на возврат вкладки / сети / реконнект ---
+// Мобильный браузер оставляет вкладку с формально Connected-сокетом, который мёртв:
+// onreconnected не наступает, лента живёт старыми данными до F5. Точки входа (visible,
+// pageshow, online, onreconnected) сведены в одну волну: одна проба, один controlled
+// restart, один досев подписчиков.
+//
+// Мутации:
+//  • снять single-flight (_resyncPromise) → тест «пачка триггеров» красный (несколько проб/волн);
+//  • убрать join-пробу с timeout и controlled restart → тест «проба зависла» красный
+//    (stop/start не вызваны, мёртвый сокет не поднят);
+//  • считать молчанием и отказ пробы (reject → всегда false, без проверки состояния) →
+//    тест «отказ с ошибкой сервера» красный (живой сокет перезапущен);
+//  • считать ответом любой отказ (reject → всегда true) → тест «отказ транспорта строкой»
+//    красный (мёртвый транспорт оставлен без restart'а);
+//  • оставить только `reason instanceof Error` → тест «отмена пробы при Reconnecting»
+//    красный (отмена принята за ответ сервера, перезапуска нет);
+//  • убрать полный досев после успешного старта (_resyncOnNextStart) → тесты
+//    «зависшая проба» и «Disconnected» красные (подписчики не получили досев);
+//  • убрать запасной источник id (readStoredUserId() без sub из JWT) → тест
+//    «нет cc_user_id» красный (пробы нет, мёртвый сокет не поднят);
+//  • поменять порядок источников (сначала токен) → тест «id в хранилище» красный
+//    (проба ушла по чужому sub);
+//  • вернуть тихий выход при пустом id (без console.warn) → тест «id нет нигде» красный.
+describe('resync: single-flight восстановление', () => {
+  it('пачка триггеров (visible+pageshow+online+reconnected) даёт одну пробу и одну волну', async () => {
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    h.fake.invoke.mockClear();
+
+    dom.visibility();
+    dom.pageshow({ persisted: true });
+    dom.online();
+    fireReconnected(); // собственный реконнект SignalR: полный запрос, но та же волна
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.fake.invoke, 'пачка триггеров не должна дать несколько проб').toHaveBeenCalledTimes(1);
+    expect(h.fake.invoke).toHaveBeenCalledWith('JoinUser', 'u1');
+    expect(cb, 'пачка триггеров не должна дать несколько волн').toHaveBeenCalledTimes(1);
+    // Проба дошла до живого сокета: healthy соединение не перезапускается
+    expect(h.fake.stop).not.toHaveBeenCalled();
+    expect(h.fake.start).not.toHaveBeenCalled();
+  });
+
+  it('повторный триггер во время первого возвращает тот же Promise; после завершения — новый полёт', async () => {
+    let finish!: () => void;
+    h.fake.invoke.mockImplementationOnce(() => new Promise<void>(r => { finish = r; }));
+
+    const p1 = signalr.resyncConnection();
+    const p2 = signalr.resyncConnection();
+    expect(p2, 'single-flight — модульный, повторный зов даёт тот же полёт').toBe(p1);
+    expect(h.fake.invoke).toHaveBeenCalledTimes(1); // второй зов не добавил пробы
+
+    finish();
+    await p1;
+
+    const p3 = signalr.resyncConnection();
+    expect(p3, 'после завершения следующий запрос обязан получить новый полёт').not.toBe(p1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.fake.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('формально Connected, проба зависла: один controlled restart и один досев', async () => {
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    h.fake.invoke.mockImplementationOnce(() => new Promise<void>(() => { /* никогда не вернётся */ }));
+
+    const p = signalr.resyncConnection();
+    await vi.advanceTimersByTimeAsync(3000); // grace пробы истёк — это и есть сигнал мёртвого сокета
+    await p;
+
+    expect(h.fake.stop).toHaveBeenCalledTimes(1);
+    expect(h.fake.start, 'restart идёт через ensureConnected').toHaveBeenCalledTimes(1);
+    expect(cb, 'после успешного старта подписчикам нужен тот же досев, что и после реконнекта').toHaveBeenCalledTimes(1);
+    // Намеренный stop не роняет индикатор; живой старт его поднимает
+    expect(h.setConnectionState).not.toHaveBeenCalledWith('offline');
+    expect(h.setConnectionState).toHaveBeenCalledWith('online');
+  });
+
+  it('отказ с ошибкой сервера: сокет живой, перезапуска и волны нет', async () => {
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    // Сервер ОТВЕТИЛ на пробу — методом хаба брошено (на провод Completion.error, клиент
+    // реджектит Error с текстом сервера): соединение остаётся Connected. Сигнал смерти —
+    // отсутствие ответа, а не его содержание: живой сокет перезапускать нельзя.
+    h.fake.invoke.mockImplementationOnce(() => Promise.reject(new Error('HubException: access denied')));
+
+    await signalr.resyncConnection();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.fake.invoke, 'проба должна быть сделана').toHaveBeenCalledWith('JoinUser', 'u1');
+    expect(h.fake.stop, 'ответ сервера — не сигнал смерти').not.toHaveBeenCalled();
+    expect(h.fake.start, 'живой сокет нельзя перезапускать').not.toHaveBeenCalled();
+    expect(cb, 'на живом соединении волны нет').not.toHaveBeenCalled();
+  });
+
+  it('отмена пробы при Reconnecting с Error: один controlled restart и волна', async () => {
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    let rejectProbe!: (reason: Error) => void;
+    h.fake.invoke.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectProbe = reject; }));
+
+    const resync = signalr.resyncConnection();
+    expect(h.fake.invoke).toHaveBeenCalledWith('JoinUser', 'u1');
+    // Проба началась при Connected. Обрыв отменяет её с Error, но это не ответ сервера.
+    h.fake.state = h.HubConnectionState.Reconnecting;
+    rejectProbe(new Error('Invocation canceled due to the underlying connection being closed.'));
+    await vi.advanceTimersByTimeAsync(0); // обработать отказ, не дожидаясь таймаута пробы
+
+    expect(h.fake.stop).toHaveBeenCalledTimes(1);
+    expect(h.fake.start).toHaveBeenCalledTimes(1);
+    expect(cb).toHaveBeenCalledTimes(1);
+    await resync;
+  });
+
+  it('отказ транспорта строкой при формальном Connected: это молчание — один controlled restart и волна', async () => {
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    // Обрыв за фоновой вкладкой: транспорт мёртв (readyState CLOSED), close не доставлен,
+    // хаб ещё Connected (лаг onclose 18+ с). Без stateful-reconnect MessageBuffer нет и
+    // send идёт прямо в WebSocketTransport, который реджектится СТРОКОЙ (SignalR 10.0.0,
+    // WebSocketTransport.js:121) — не Error, ответа сервера не было. Состояние при таком
+    // отказе — не свежий факт: это тот же сигнал смерти, что таймаут.
+    h.fake.invoke.mockImplementationOnce(() => Promise.reject('WebSocket is not in the OPEN state'));
+
+    await signalr.resyncConnection();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.fake.invoke, 'проба должна быть сделана').toHaveBeenCalledWith('JoinUser', 'u1');
+    expect(h.fake.stop, 'отказ транспорта — сигнал смерти, как молчание').toHaveBeenCalledTimes(1);
+    expect(h.fake.start, 'restart идёт через ensureConnected').toHaveBeenCalledTimes(1);
+    expect(cb, 'после успешного старта подписчикам нужен досев').toHaveBeenCalledTimes(1);
+    // Намеренный stop не роняет индикатор; живой старт его поднимает
+    expect(h.setConnectionState).not.toHaveBeenCalledWith('offline');
+    expect(h.setConnectionState).toHaveBeenCalledWith('online');
+  });
+
+  it('нет cc_user_id: проба идёт по sub из JWT, зависший join — один controlled restart', async () => {
+    // Дефект приёмки CP-P0: без cc_user_id проба не выполнялась вовсе и путь
+    // восстановления молча выключался. Запасной источник — sub токена, которым
+    // авторизуется этот же хаб: тот же владелец, per-owner изоляция не трогается.
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    h.readStoredUserId.mockReturnValue(null);
+    h.readStoredToken.mockReturnValue(jwtWithSub('u-jwt'));
+    h.fake.invoke.mockImplementationOnce(() => new Promise<void>(() => { /* никогда не вернётся */ }));
+
+    const p = signalr.resyncConnection();
+    await vi.advanceTimersByTimeAsync(3000); // grace пробы истёк — сигнал мёртвого сокета
+    await p;
+
+    expect(h.fake.invoke, 'отсутствие cc_user_id не должно выключать пробу').toHaveBeenCalledWith('JoinUser', 'u-jwt');
+    expect(h.fake.stop).toHaveBeenCalledTimes(1);
+    expect(h.fake.start, 'restart идёт через ensureConnected').toHaveBeenCalledTimes(1);
+    expect(cb, 'после успешного старта подписчикам нужен тот же досев').toHaveBeenCalledTimes(1);
+  });
+
+  it('id в хранилище есть — проба идёт по нему, токен остаётся запасным', async () => {
+    // Порядок источников не меняется: пара «токен+id» из хранилища — первый источник
+    // (инвариант входа offline.ts), sub JWT подставляется только когда пары нет.
+    h.readStoredToken.mockReturnValue(jwtWithSub('u-other')); // токен другого владельца — проба берётся не из него
+
+    dom.visibility();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.fake.invoke).toHaveBeenCalledWith('JoinUser', 'u1');
+    expect(h.fake.stop).not.toHaveBeenCalled();
+  });
+
+  it('id нет нигде: проба не молчит бесследно', async () => {
+    // Ни хранилища, ни токена (и токена без sub / неразбираемого) — путь восстановления
+    // всё равно не делается, но это видно: console.warn, а не тихий выход.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      h.readStoredUserId.mockReturnValue(null);
+
+      await signalr.resyncConnection(); // ни токена, ни id
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(h.fake.invoke, 'пробовать нечем — invoke не зовётся').not.toHaveBeenCalled();
+      expect(h.fake.stop).not.toHaveBeenCalled();
+      expect(h.fake.start).not.toHaveBeenCalled();
+      expect(warn, 'отсутствие id не должно проходить бесследно').toHaveBeenCalledTimes(1);
+
+      h.readStoredToken.mockReturnValue(jwtWithSub(null)); // токен есть, sub в нём нет — тот же случай
+      await signalr.resyncConnection();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(h.fake.invoke).not.toHaveBeenCalled();
+      expect(warn, 'вторая волна тоже не должна молчать').toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('timeout пробы не выпускает исключение наружу', async () => {
+    h.fake.invoke.mockImplementationOnce(() => new Promise<void>(() => { /* никогда не вернётся */ }));
+
+    const outcome = await Promise.race([
+      signalr.resyncConnection().then(() => 'resolved' as string, (e: unknown) => e),
+      vi.advanceTimersByTimeAsync(10_000).then(() => 'hung' as string),
+    ]);
+    expect(outcome, 'resync не должен висеть вечно и не должен реджектиться').toBe('resolved');
+  });
+
+  it('живой сокет на возврат вкладки: проба дошла, перезапуска и волны нет', async () => {
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    h.fake.invoke.mockClear();
+
+    dom.visibility();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.fake.invoke).toHaveBeenCalledWith('JoinUser', 'u1'); // сама проба — идемпотентный JoinUser
+    expect(h.fake.stop).not.toHaveBeenCalled();
+    expect(h.fake.start).not.toHaveBeenCalled();
+    expect(cb, 'живое соединение нельзя оживлять волной').not.toHaveBeenCalled();
+  });
+
+  it('уход в hidden и pageshow без bfcache — не триггеры', async () => {
+    h.fake.invoke.mockClear();
+
+    dom.hidden();
+    dom.pageshow({ persisted: false });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.fake.invoke).not.toHaveBeenCalled();
+  });
+
+  it('полный запрос во время чужой пробы не удваивается: её же волна делает досев', async () => {
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    let finish!: () => void;
+    h.fake.invoke.mockImplementationOnce(() => new Promise<void>(r => { finish = () => r(); }));
+
+    dom.visibility(); // проба в полёте
+    await vi.advanceTimersByTimeAsync(0);
+    fireReconnected(); // реконнект SignalR пришёл во время пробы
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(cb, 'досев обязан быть одним').toHaveBeenCalledTimes(1);
+    expect(h.fake.stop, 'транспорт живой — restart не нужен').not.toHaveBeenCalled();
+  });
+
+  it('Disconnected на возврат: старт хаба и досев подписчикам', async () => {
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    h.fake.state = h.HubConnectionState.Disconnected;
+
+    dom.visibility();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.fake.start).toHaveBeenCalledTimes(1);
+    expect(cb, 'после успешного старта подписчики получают досев').toHaveBeenCalledTimes(1);
+  });
+
+  it('полный досев перезаходит в держимые project-группы, счётчик не трогает', async () => {
+    await signalr.joinProject('p1');
+    h.fake.invoke.mockClear();
+
+    fireReconnected(); // полный запрос без пробы
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.fake.invoke).toHaveBeenCalledWith('JoinProject', 'p1');
+    expect(h.fake.invoke).not.toHaveBeenCalledWith('JoinUser', 'u1'); // полный путь не пробует
+
+    h.fake.invoke.mockClear();
+    await signalr.leaveProject('p1'); // счётчик жив после resync: выход считается как обычно
+    expect(h.fake.invoke).toHaveBeenCalledWith('LeaveProject', 'p1');
   });
 });

@@ -1,6 +1,6 @@
 import * as signalR from '@microsoft/signalr';
 import type { ServerMessage, TeamPlanDecision } from '../types';
-import { confirmOffline, readStoredToken, setConnectionState } from './offline';
+import { confirmOffline, readStoredToken, readStoredUserId, setConnectionState } from './offline';
 import { projectRouteOf } from './deviceAgent';
 import { agentHub, agentHubIfConnected, onAgentHubMessage } from './agentHub';
 
@@ -57,13 +57,10 @@ export function getConnection(): signalR.HubConnection {
     // приходит через ветки reject в ensureConnected ниже — таймаут ожидания
     // (8с) и переход в Disconnected, — где и поднимается offline.
     connection.onclose(() => { if (!_intentionalStop) setConnectionState('offline'); });
-    // onreconnected — онлайн + возврат в держимые project-группы + диспатч подписчикам
-    connection.onreconnected(() => {
-      setConnectionState('online');
-      // после разрыва сервер не помнит групп — перезаходим в те, что держит счётчик (_projectGroups)
-      void rejoinProjectGroups();
-      fireReconnected();
-    });
+    // onreconnected — собственный реконнект SignalR: сервер забыл группы, поэтому запрос
+    // здесь полный (без пробой). Сам resync однократный на уровне модуля: пачка триггеров
+    // (реконнект + возврат на вкладку) даёт одну волну, а не несколько (см. resyncConnection)
+    connection.onreconnected(() => { void resyncConnection(true); });
   }
   return connection;
 }
@@ -146,6 +143,155 @@ export async function ensureConnected(): Promise<signalR.HubConnection> {
     });
   }
   return conn;
+}
+
+// === Single-flight resync: возврат на вкладку, возврат сети, реконнект — одно восстановление ===
+// Мобильный браузер оставляет вкладку с формально Connected-сокетом, который фактически
+// мёртв: onreconnected не наступает, и лента живёт старыми данными до ручного F5 (аудит P0-4).
+// Точка входа одна: visibilitychange, pageshow, window online и onreconnected SignalR зовут
+// resyncConnection — повторный триггер во время первого возвращает тот же Promise: пачка
+// событий даёт одну пробу, один controlled restart и одну волну подписчиков, а не несколько.
+// Запрос, начатый до resync, его результатом не считается: после завершения следующий
+// триггер получает новый полёт. Наружу исключение не уходит — вызывающие зовут fire-and-forget.
+const RESYNC_PROBE_MS = 3_000; // grace периода join-пробы: на живом соединении join — десятки миллисекунд
+
+// Запасной источник id владельца для join-пробы: sub из JWT, с которым хаб авторизуется
+// (серверный JwtService.Issue кладёт sub = user.Id). Если cc_user_id в хранилище нет
+// (сбой записи, чистка storage), проба не должна выключаться молча: sub связан с тем же
+// токеном, которым открыт сокет, — это тот же владелец (per-owner изоляция сохраняется).
+// Разбор без проверки подписи: нам нужен claim, а не вердикт валидности — подпись проверяет
+// сервер на самом JoinUser. Всё, что не читается как {sub: string}, — null, как и мусор в storage.
+function userIdFromStoredToken(): string | null {
+  const token = readStoredToken();
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)));
+    const sub = payload?.sub;
+    return typeof sub === 'string' && sub.trim() ? sub.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+let _resyncPromise: Promise<void> | null = null;
+// Полный запрос (собственный реконнект SignalR: сервер забыл группы), пришедший во время
+// чужой пробы, не теряется: летящая волна делает полную часть вместо новой.
+let _resyncFullRequested = false;
+
+export function resyncConnection(full = false): Promise<void> {
+  if (full) _resyncFullRequested = true;
+  if (!_resyncPromise) {
+    // Наружу resync никогда не реджектится: неудачная волна — это «пока не восстановили»,
+    // а не провал вызывающего (триггеры зовут его fire-and-forget, без catch-а)
+    _resyncPromise = _resyncOnce()
+      .catch(() => { /* исходы start/stop разбирает ensureConnected; здесь — тишина */ })
+      .finally(() => { _resyncPromise = null; _resyncFullRequested = false; });
+  }
+  return _resyncPromise;
+}
+
+async function _resyncOnce(): Promise<void> {
+  const conn = connection;
+  if (!conn) return; // хаба ещё нет — resync'ить нечего (первый запрос создаст его сам)
+
+  if (conn.state === signalR.HubConnectionState.Connected) {
+    if (_resyncFullRequested) {
+      // Собственный реконнект SignalR: транспорт живой, но сервер забыл группы.
+      // Restart не нужен — только досев: группы и волна подписчикам.
+      await fullCatchUp();
+      return;
+    }
+    // Join-проба: на живом соединении JoinUser идемпотентен и дёшев (сервер возвращает
+    // соединение в свою же группу и отдаёт void), на мёртвом — не возвращается вовсе:
+    // 3 с молчания и есть сигнал «формально Connected, фактически мёртв». Ошибку пробы
+    // не поднимаем наружу: она — сигнал к restart'у ниже, не провал вызывающего.
+    // Хранилище — первый источник (пара «токен+id», инвариант входа), sub JWT — запасной:
+    // без него отсутствие cc_user_id молча выключало весь путь восстановления (дефект
+    // приёмки CP-P0). Ни одного, ни другого — не тихий выход: это видно в консоли.
+    const userId = readStoredUserId() ?? userIdFromStoredToken();
+    if (!userId) {
+      console.warn('[resync] id владельца не найден (ни в хранилище, ни в JWT) — проба не сделана');
+      return; // пробовать нечем и доказательства смерти нет — волна не нужна
+    }
+    // Сигнал смерти — отсутствие ответа, а не его содержание. Отказ-ответ — только
+    // серверский: метод хаба бросил, на провод пришёл Completion.error, клиент реджектит
+    // Error с текстом сервера (HubConnection.js:353) — значит раунд дошёл до живого
+    // транспорта, restart не нужен. Строковый отказ — транспорт не принял кадр: без
+    // stateful-reconnect MessageBuffer нет и send идёт прямо в WebSocketTransport
+    // («WebSocket is not in the OPEN state», WebSocketTransport.js:121). Состояние при
+    // строковом отказе — не свежий факт: при обрыве за фоновой вкладкой close может не
+    // прийти вовсе и хаб стоит Connected при мёртвом транспорте (лаг onclose 18+ с),
+    // так что строковый отказ при любом состоянии = мёртвый транспорт — та же ветка,
+    // что молчание. Error при уже не-Connected — не ответ сервера, а close-отмена
+    // библиотеки (HubConnection.js:649,697: отмена предшествует смене состояния, но
+    // _reconnect ставит Reconnecting синхронно, до нашего обработчика) — тоже не ответ,
+    // та же ветка.
+    const answered = conn.invoke('JoinUser', userId).then(
+      () => true as boolean,
+      (reason: unknown) =>
+        reason instanceof Error && conn.state === signalR.HubConnectionState.Connected,
+    );
+    const timedOut = new Promise<boolean>(r => setTimeout(() => r(false), RESYNC_PROBE_MS));
+    if (await Promise.race([answered, timedOut])) {
+      // Сокет живой — ничего не нужно. Кроме случая, когда во время пробы пришёл полный
+      // запрос (собственный реконнект SignalR: сервер забыл группы): он не теряется,
+      // его досев делает эта же волна, а не новая.
+      if (_resyncFullRequested) await fullCatchUp();
+      return;
+    }
+    // Проба промолчала: сокет формально Connected, фактически мёртв. Один controlled
+    // restart — stop намеренный (onclose в этот момент не роняет индикатор, та же
+    // оговорка, что в resetConnection); после stop хаб Disconnected и ensureConnected
+    // поднимет его заново.
+    _intentionalStop = true;
+    try { await conn.stop(); } catch { /* stop мёртвого сокета может бросить — важен старт ниже */ }
+    finally { _intentionalStop = false; }
+    // После успешного старта подписчикам нужен тот же досев, что и после реконнекта
+    // (session-группы и история): отметим здесь, start внутри ensureConnected отстрелит один раз.
+    _resyncOnNextStart = true;
+    await ensureConnected();
+    return;
+  }
+
+  if (conn.state === signalR.HubConnectionState.Disconnected) {
+    _resyncOnNextStart = true;
+    await ensureConnected();
+    return;
+  }
+
+  // Connecting/Reconnecting: собственную попытку SignalR не обрываем — ждём её исхода
+  // (тот же ожидатель, что у ensureConnected). Успешный старт/реконнект сам поднимает флаг
+  // и группы (ветка start в ensureConnected / onreconnected выше) — дополнительной волны
+  // здесь нет. Полный досев нужен только если он был запрошен явно (onreconnected во время
+  // нашего ожидания): он пришёл в ЭТУ же волну и делается здесь, ровно один раз.
+  await ensureConnected();
+  if (_resyncFullRequested) await fullCatchUp();
+}
+
+// Полный досев после восстановления связи: флаг online, повторный вход в держимые
+// project-группы (счётчик — здесь) и волна подписчикам (session-группы и история — их дело).
+async function fullCatchUp(): Promise<void> {
+  setConnectionState('online');
+  await rejoinProjectGroups();
+  fireReconnected();
+}
+
+// Триггеры одного resync. Возврат на вкладку (visibilitychange), возврат из bfcache
+// (pageshow, iOS Safari) и весть ОС о возврате сети (online) — та же просьба, что и у
+// реконнекта: проверить сокет и, если он мёртв, поднять его. Все идут через resyncConnection.
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void resyncConnection();
+  });
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('pageshow', (e: PageTransitionEvent) => {
+    if (e.persisted) void resyncConnection();
+  });
+  window.addEventListener('online', () => { void resyncConnection(); });
 }
 
 export async function joinSession(sessionId: string): Promise<void> {

@@ -1,3 +1,4 @@
+using ClaudeHomeServer.Core.Telemetry;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Llm.Claude;
@@ -977,6 +978,15 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                     {
                         attemptText = text + "\n\n" + suffix;
                         LogInfo($"Журнал: недоказанные добавки перенесены в текст попытки (sid={Info.Id}, суффикс {suffix.Length} симв.)");
+                        // W4-DOCS: replayed — фактическое включение id в суффикс попытки:
+                        // по событию на каждый id, перенесённый ЭТОЙ попыткой (Carrier — её
+                        // AttemptSeq). Повторный replay того же id — повторное событие;
+                        // уникальные id — в паспорте (EverCarried), здесь — события (п. 9).
+                        int carried;
+                        lock (turn.Sync)
+                            carried = turn.Steers.Count(s => s.State == SteerState.Carried && s.Carrier == turn.AttemptSeq);
+                        for (var i = 0; i < carried; i++)
+                            ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.Replayed);
                     }
                 }
 
@@ -2129,12 +2139,25 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                     ok = false;
                 }
             }
+            var counted = false;
             lock (turn.Sync)
             {
                 var r = turn.Steers.FirstOrDefault(s => s.SteerId == id);
                 if (r is not null && r.State is SteerState.Accepted or SteerState.Carried)
+                {
                     r.State = ok ? SteerState.Restored : SteerState.Lost;
+                    counted = true;
+                }
             }
+            // W4-DOCS: restored/lost — по переходу состояния после ответа RestoreSteer:
+            // true (в т.ч. серверный дедуп/no-op) → restored; false, шва нет или исключение
+            // шва → lost. AlreadyDurable (поздний вердик доказал id) перехода не даёт и не
+            // считается. Это единственная точка restored/lost в продукте: ни ClaudeSession,
+            // ни PendingQueueService второй не заводят (п. 9).
+            if (counted)
+                ServerMetrics.RecordMidTurnSteer(ok
+                    ? ServerMetrics.MidTurnSteerOutcome.Restored
+                    : ServerMetrics.MidTurnSteerOutcome.Lost);
             if (!ok && _restoreSteer is not null)
                 LogWarn($"Журнал: уточнение не возвращено в следующий ход (sid={Info.Id}, steer={id})");
             lost |= !ok;

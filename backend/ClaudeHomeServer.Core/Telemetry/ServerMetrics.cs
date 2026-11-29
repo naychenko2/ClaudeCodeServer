@@ -180,6 +180,18 @@ public static class ServerMetrics
         unit: "{frame}",
         description: "Кадры-дельты, слитые с предыдущим при переполнении очереди сессии (текст не теряется)");
 
+    /// <summary>
+    /// Исходы уточнения в идущий ход (mid-turn steering, разрез 19ca5ac6 п. 9). Считает СОБЫТИЯ,
+    /// а не id: повторный replay того же уточнения — отдельное событие; уникальные id хода —
+    /// в паспорте прогона (SteersAccepted/Replayed/Restored/Lost, W3-JOURNAL), и с этим счётчиком
+    /// не смешиваются. Смысл несёт только разрез по тегу <c>outcome</c> (закрытый набор
+    /// <see cref="MidTurnSteerOutcome"/>, см. <see cref="RecordMidTurnSteer"/>).
+    /// </summary>
+    public static readonly Counter<long> MidTurnSteers = _meter.CreateCounter<long>(
+        "ccs.mid_turn_steers",
+        unit: "{event}",
+        description: "Уточнение в идущий ход по исходу (outcome: accepted | fallback_queue | replayed | restored | lost)");
+
     public static readonly Counter<long> TelemetryHeartbeat = _meter.CreateCounter<long>(
         "ccs.telemetry.heartbeat",
         unit: "{tick}",
@@ -260,6 +272,44 @@ public static class ServerMetrics
         DeliveryAwaitExit.Record(waitedMs,
             new KeyValuePair<string, object?>("ceiling_hit", ceilingHit),
             new KeyValuePair<string, object?>("orchestration", orchestration));
+
+    /// <summary>
+    /// Закрытый набор исходов уточнения в идущий ход — значения тега <c>outcome</c> счётчика
+    /// <see cref="MidTurnSteers"/> (разрез 19ca5ac6 п. 9). Enum и есть граница: ни вызывающий,
+    /// ни тест не могут привнести шестое значение; вызывающие держат ровно свои исходы
+    /// (TurnIntake — accepted/fallback_queue, FallbackLlmSessionAdapter — replayed/restored/lost).
+    /// </summary>
+    public enum MidTurnSteerOutcome
+    {
+        /// <summary>Текст принят адаптером в stdin живого прогона. Это НЕ запись в продуктовую историю.</summary>
+        Accepted,
+        /// <summary>Попытка сорвалась (Unsupported/TurnEnded/WriteFailed) — сообщение ушло в прежнюю очередь.</summary>
+        FallbackQueue,
+        /// <summary>Id фактически включён в текст следующей попытки (суффикс).</summary>
+        Replayed,
+        /// <summary>Координатор вернул текст в следующий ход: RestoreSteer=true (дедуп сервера — тоже успех).</summary>
+        Restored,
+        /// <summary>Restore вернул false, шва нет или само восстановление сорвалось. Штатно — 0.</summary>
+        Lost,
+    }
+
+    /// <summary>
+    /// Событие уточнения в идущий ход. Тег — существующий <c>outcome</c> (AllowedTags не расширять);
+    /// значения берутся из кода (закрытый enum), MetricTagGuard им не нужен.
+    /// </summary>
+    public static void RecordMidTurnSteer(MidTurnSteerOutcome outcome)
+    {
+        var tag = outcome switch
+        {
+            MidTurnSteerOutcome.Accepted => "accepted",
+            MidTurnSteerOutcome.FallbackQueue => "fallback_queue",
+            MidTurnSteerOutcome.Replayed => "replayed",
+            MidTurnSteerOutcome.Restored => "restored",
+            MidTurnSteerOutcome.Lost => "lost",
+            _ => throw new ArgumentOutOfRangeException(nameof(outcome), outcome, null),
+        };
+        MidTurnSteers.Add(1, new KeyValuePair<string, object?>("outcome", tag));
+    }
 
     public static void RecordLlmError(string provider, string errorType, string execution = "local")
     {

@@ -233,11 +233,18 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                 {
                     // Адаптер отказал (Unsupported/TurnEnded/WriteFailed) — прежний путь: приём
                     // не принят, а сообщение уходит в очередь ниже как обычное пользовательское.
+                    // W4-DOCS: fallback_queue — именно сорвавшаяся попытка (TrySteerAsync был).
+                    // Обычная очередь без попытки не считается: на том пути этот вызов не стоит
+                    // вовсе (разрез 19ca5ac6 п. 9).
+                    ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.FallbackQueue);
                     await _process.CompleteSteerIntakeAsync(sessionId, entry, steerId,
                         recorded: false, accepted: false);
                 }
                 else
                 {
+                    // W4-DOCS: accepted — исход попытки: текст принят адаптером. Это НЕ запись
+                    // в продуктовую историю (её пишет следующий блок) — метрика считает принятие.
+                    ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.Accepted);
                     // Accepted — это ТОЛЬКО запись JSON в stdin: продуктовой истории ещё нет,
                     // её пишем здесь и ждём снимок. Restore этого steerId узнает recorded=true
                     // лишь после того, как история легла на диск.

@@ -16,8 +16,10 @@ import { existsSync } from 'node:fs';
 //       один баллон, очередь пуста, после хода чат свободен);
 //   2 — сбой записи истории: файл истории подменён на непустой каталог в момент приёма
 //       уточнения → запись не удалась → по контракту сообщение не теряется: после F5 одна
-//       история и один баллон. Сейчас падает — дефект b585f956;
+//       история и один баллон. Дефект b585f956 починен (426c0e470), маркер test.fail снят;
 //   2б — то же плюс следующий обычный ход: уточнение не возвращается в историю;
+//   2ц — неизлечимый сбой (каталог не возвращаем): реплика потеряна честно — ни записи,
+//       ни лишнего баллона, ни дубля;
 //   3 — сбой live-рассылки: обрыв SignalR-соединения получателя в момент рассылки →
 //       после восстановления и F5 один баллон у отправителя и у второго устройства;
 //   доп — «Стоп» возвращает текст в композер, сообщение с вложением уходит в очередь.
@@ -193,15 +195,10 @@ test('сценарий 1 — уточнение в идущий ход: не в 
   expect(errors.filter((e) => e.includes('invoke')), 'хаб-вызовы без ошибок').toEqual([]);
 });
 
-// Ожидаемое падение: дефект b585f956 — при сбое записи истории уточнение теряется.
-// Пока дефект жив, Playwright ждёт падения и считает прогон зелёным; когда починят —
-// прогон станет красным («unexpected pass») и маркер надо будет снять.
+// Проверка контракта после починки 426c0e470 (дефект b585f956): маркер test.fail снят,
+// прогон зелёный = уточнение выживает; красный = дефект вернулся.
 test('сценарий 2 — сбой записи истории: сообщение не теряется, после F5 одна история и один баллон',
   async ({ page }) => {
-    // Дефект b585f956: при сбое записи истории уточнение теряется. Тест проверяет КОНТРАКТ
-    // (уточнение обязано выжить), а test.fail помечает падение ожидаемым: пока дефект жив,
-    // прогон зелёный; после починки станет «unexpected pass» — маркер снимем.
-    test.fail(true, 'дефект b585f956: уточнение теряется при сбое записи истории');
   await setFlag(request, token, true);
   const { projectId, chatId } = await makeChat(request, token, 's2');
 
@@ -301,6 +298,76 @@ test('сценарий 2 — сбой записи истории: сообще�
   expect(afterReload.includes('Принято уточнение'), 'ответ учитывает уточнение и после F5').toBeTruthy();
 });
 
+test('сценарий 2ц — неизлечимый сбой: реплика потеряна честно, без дубля и лишнего баллона', async ({ page }) => {
+  // Контракт дописывающей доставки (426c0e470): если история не пишется и после restore,
+  // реплика честно потеряна: записи в истории нет, дописывающего баллона observers'ам нет,
+  // и своего ложного баллона в ленте тоже не остаётся — того же сообщения дважды не будет.
+  await setFlag(request, token, true);
+  const { projectId, chatId } = await makeChat(request, token, 's2c');
+
+  await mockPost('/mock/hold', { next: 1, marker: 'ПЕРВЫЙ-ХОД' });
+  await mockPost('/mock/text', { text: 'Ответ по первому ходу.' });
+
+  await openChat(page, token, projectId, chatId);
+  const composer = page.locator('[data-composer-input] textarea').first();
+  await composer.fill('ПЕРВЫЙ-ХОД: посчитай что-нибудь');
+  await composer.press('Enter');
+  await page.waitForTimeout(6000);
+
+  const { execFile } = await import('node:child_process');
+  const sessionsRoot = '/home/an/Sources/ClaudeCodeServer-mid-turn-steering/.cc-attachments/steer-stand/data/sessions';
+  let csid = '';
+  for (let i = 0; i < 20 && !csid; i++) {
+    const list = await (await request.get(`${BASE}/api/projects/${projectId}/sessions`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })).json() as Array<{ id: string; claudeSessionId?: string }>;
+    csid = list.find((s) => s.id === chatId)?.claudeSessionId ?? '';
+    if (!csid) await page.waitForTimeout(1000);
+  }
+  const histDirs = [chatId, csid].filter(Boolean).map((k) => `${sessionsRoot}/${k}`);
+  for (const dir of histDirs) {
+    const file = `${dir}/history.json`;
+    if (!existsSyncSafe(dir)) await execFile('mkdir', ['-p', dir]);
+    await execFile('rm', ['-rf', file]);
+    await execFile('mkdir', [file]);
+    await execFile('sh', ['-c', `echo blocker > ${file}/blocker`]);
+  }
+  console.log('S2C-BROKEN-KEPT', JSON.stringify(histDirs));
+
+  await composer.fill('УТОЧНЕНИЕ-ТЕСТ: считай только чётные числа');
+  await composer.press('Enter');
+  await page.waitForTimeout(6000);
+
+  const feedDuring = await page.locator('body').innerText();
+  console.log('S2C-STEER-VISIBLE-DURING', feedDuring.includes('УТОЧНЕНИЕ-ТЕСТ'));
+
+  await mockPost('/mock/release', {});
+  await page.waitForTimeout(12000);
+
+  // Конец хода при живом сломанном сторе: несписанная оптимистичная реплика честно уходит
+  // из ленты при сверке с серверной историей (useSession.reloadHistory: «сервер — источник
+  // истины»). Ни лишнего баллона, ни дубля, ни ложной записи: реплика потеряна — и это видно.
+  const bubblesAfter = await steerBubbles(page, 'УТОЧНЕНИЕ-ТЕСТ: считай только чётные числа').count();
+  console.log('S2C-AFTER-BUBBLES', bubblesAfter);
+  await page.screenshot({ path: `${SHOTS}/s2c-after.png`, fullPage: true });
+
+  const hist = await history(request, token, chatId);
+  const steerEntries = hist.filter((h) => h.kind === 'user' && String(h.text ?? '').includes('УТОЧНЕНИЕ-ТЕСТ'));
+  console.log('S2C-HISTORY-STEER-ENTRIES', steerEntries.length);
+  console.log('S2C-HISTORY-KINDS', JSON.stringify(hist.map((h) => h.kind)));
+
+  // F5: незаписанное в ленту не возвращается — баллона нет вовсе, не два и не один лишним.
+  await page.reload();
+  await page.waitForTimeout(8000);
+  const bubblesReload = await steerBubbles(page, 'УТОЧНЕНИЕ-ТЕСТ: считай только чётные числа').count();
+  console.log('S2C-AFTER-RELOAD-BUBBLES', bubblesReload);
+  await page.screenshot({ path: `${SHOTS}/s2c-after-reload.png`, fullPage: true });
+
+  expect(bubblesAfter, 'в живой ленте нет ни лишнего баллона, ни дубля').toBe(0);
+  expect(steerEntries.length, 'незаписанная реплика честно отсутствует в истории').toBe(0);
+  expect(bubblesReload, 'после F5 баллона незаписанного уточнения нет').toBe(0);
+});
+
 test('сценарий 3 — сбой live-рассылки: после восстановления и F5 один баллон у обоих', async ({ page, browser }) => {
   await setFlag(request, token, true);
   const { projectId, chatId } = await makeChat(request, token, 's3');
@@ -360,8 +427,7 @@ test('сценарий 3 — сбой live-рассылки: после восс
 });
 
 test('сценарий 2б — после сбоя записи уточнение восстанавливается следующим ходом', async ({ page }) => {
-  // Дефект b585f956: не восстанавливается. Проверяем контракт, падение ожидаемое.
-  test.fail(true, 'дефект b585f956: уточнение не возвращается в историю следующим ходом');
+  // Проверка контракта после починки 426c0e470 (дефект b585f956): маркер test.fail снят.
   await setFlag(request, token, true);
   const { projectId, chatId } = await makeChat(request, token, 's2b');
 

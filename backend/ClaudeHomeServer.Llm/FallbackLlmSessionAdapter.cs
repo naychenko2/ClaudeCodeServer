@@ -82,6 +82,8 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     private readonly Func<CliRetryStats>? _cliRetryStats;
     // Замеры фаз старта хода (ClaudeSession.TurnStartTimings). null (тесты/без фабрики) — полей в паспорте нет.
     private readonly Func<TurnStartTimings>? _startTimings;
+    // Счётчики drain сабагент-ватчера (CP2-00). null (тесты/без фабрики) — полей в паспорте нет.
+    private readonly Func<(int Calls, long MsTotal)>? _drainTimings;
     // Колбэк персиста сессий (SessionManager.SaveSessions через фабрику/контекст): нужен,
     // чтобы переписать sessions.json ВОССТАНОВЛЕННЫМИ значениями после restore в finally —
     // иначе финальный result успевает сохранить подменённую модель (ApplyStatusAsync →
@@ -170,10 +172,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         string? turnOwnerId = null,
         LocalEngineBusyTracker? localGate = null,
         Func<TurnStartTimings>? startTimings = null,
+        Func<(int Calls, long MsTotal)>? drainTimings = null,
         Func<string, string, Task<bool>>? restoreSteer = null)
     {
         _isChildTurn = isChildTurn;
         _startTimings = startTimings;
+        _drainTimings = drainTimings;
         _localGate = localGate;
         _inner = inner;
         _effectiveModel = effectiveModel;
@@ -1579,6 +1583,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                         // W5-BLOCKERS п.3: «Стоп» — терминальный исход недоказанных добавок,
                         // отдельно от Lost (отказа восстановления не было)
                         SteersCancelled = steerCounts.Cancelled,
+                        // Счётчики drain (CP2-00): входы в DrainAsync и суммарное время
+                        // немедленных сканов транскрипта сабагентов. null — замеры не собраны
+                        // (тесты/без фабрики), в jsonl не пишутся.
+                        DrainCalls = _drainTimings?.Invoke().Calls,
+                        DrainMsTotal = _drainTimings?.Invoke().MsTotal,
                     };
                 }
                 catch (Exception ex)

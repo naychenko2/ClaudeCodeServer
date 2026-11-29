@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Turn;
@@ -67,6 +68,11 @@ internal sealed class SubagentStreamWatcher : IDisposable
     private readonly Dictionary<string, (DateTime At, bool Truncated, string FinishedBy)> _reported = [];
     // Скан зовётся из цикла поллинга и из DrainAsync (перед tool_result) — не параллелим
     private readonly SemaphoreSlim _scanLock = new(1, 1);
+
+    // Счётчики drain (CP2-00): входы в DrainAsync и суммарное время немедленных сканов.
+    // Interlocked — DrainAsync зовут разные потоки read-loop'а хода.
+    private long _drainCalls;
+    private long _drainMsTotal;
     // Файлы с назначенной перепроверкой обрыва (защита от второй эмиссии тем же bg_done);
     // читается/пишется только под _scanLock
     private readonly HashSet<string> _bgRechecks = [];
@@ -180,12 +186,24 @@ internal sealed class SubagentStreamWatcher : IDisposable
     public async Task DrainAsync()
     {
         if (IsDisposed) return;
+        // Замер drain (CP2-00): каждый вход в DrainAsync с длительностью немедленного скана.
+        // Считается даже при сбое скана — сбой тоже стоит времени read-loop'а.
+        Interlocked.Increment(ref _drainCalls);
+        var sw = Stopwatch.StartNew();
         try { await ScanAsync(); }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[SubagentWatcher] Drain не удался: {ex.Message}");
         }
+        finally
+        {
+            Interlocked.Add(ref _drainMsTotal, sw.ElapsedMilliseconds);
+        }
     }
+
+    // Счётчики drain за жизнь ватчера (CP2-00): читает ClaudeSession для паспорта хода.
+    internal (int Calls, long MsTotal) GetDrainStats() =>
+        ((int)Interlocked.Read(ref _drainCalls), Interlocked.Read(ref _drainMsTotal));
 
     /// <summary>
     /// Прогон агента(ов) объявлен завершённым: дочитываем хвост транскрипта и отдаём паспорта

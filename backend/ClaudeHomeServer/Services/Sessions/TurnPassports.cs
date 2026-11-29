@@ -199,7 +199,23 @@ public sealed class TurnPassports
         // но try всё равно — запись НЕ бросает даже при сбое файла (см. TurnRunLog), try тут
         // для понятного журнала, если в сторе что-то поломается.
         if (e.Passport is null) return Task.CompletedTask;
-        try { _turnRuns?.Record(e.Passport); }
+        // Метрики фаз записи (CP2-00): дельта с последнего снятия — с аккумулятора сессии.
+        // Аккумулятора нет (сессия удалена, записи нет) — поля не трогаем (null, «не замерено»).
+        var passport = e.Passport;
+        if (_store.Sessions.TryGetValue(e.Turn.SessionId, out var wpEntry)
+            && wpEntry.Accumulator is { } wpAcc)
+        {
+            var wp = wpAcc.TakeWritePhaseDelta();
+            passport = passport with
+            {
+                HistorySaveCount = wp.SaveCount,
+                HistorySaveMsTotal = wp.SaveMsTotal,
+                ToolResultCount = wp.ToolResultCount,
+                ToolResultHandlingMsTotal = wp.ToolResultHandlingMsTotal,
+                ReadLoopBusyMsTotal = wp.ReadLoopBusyMsTotal
+            };
+        }
+        try { _turnRuns?.Record(passport); }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[SessionManager] Паспорт хода не записан ({e.Turn.SessionId}): {ex.Message}");

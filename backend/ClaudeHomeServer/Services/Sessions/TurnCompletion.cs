@@ -118,6 +118,13 @@ public sealed class TurnCompletion : ITurnMessageSink
 
         // Аккумулятор — отдельный try, чтобы ошибка сохранения истории
         // не заблокировала обновление статуса и широковещания.
+        // Замер занятости read-loop (CP2-00): от входа сообщения до конца его синхронной
+        // обработки (мутации аккумулятора, статусы, гейты очереди) — это время, которое цикл
+        // чтения stdout CLI не читает stdout. В базовой точке включает await промежуточных
+        // записей history.json (SaveSnapshotAsync); после H1 разность «readLoopBusyMs −
+        // historySaveMs» покажет, что очередь записи выигрывает. Засекаю после TryGetValue:
+        // поиск в словаре — не работа read-loop'а.
+        var phaseSw = Stopwatch.StartNew();
         try
         {
             switch (msg)
@@ -824,6 +831,11 @@ public sealed class TurnCompletion : ITurnMessageSink
         ToolStartedMessage? earlyStarted = msg is ToolUseMessage announced
             && acc.OnToolAnnounced(announced.Id) is { } earlyStart
             ? new ToolStartedMessage(announced.Id, earlyStart) : null;
+
+        // Учёт занятости read-loop (CP2-00): здесь синхронная обработка сообщения уже
+        // закончилась, рассылку дальше ведёт очередь сессии. toolResult — учёт отдельной
+        // фазы ToolResultMessage (его синхронная часть включает await промежуточной записи).
+        acc?.RecordReadLoopMessage(phaseSw.ElapsedMilliseconds, msg is ToolResultMessage);
 
         if (entry is null)
         {

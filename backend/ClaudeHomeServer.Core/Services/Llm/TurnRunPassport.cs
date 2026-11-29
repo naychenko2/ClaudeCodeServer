@@ -184,6 +184,38 @@ public sealed record TurnRunPassport(
     /// восстановления не было, ход оборван человеком.
     /// </summary>
     public int SteersCancelled { get; init; }
+
+    /// <summary>
+    /// Волна 2 (CP2-00): физических записей history.json за ход (снапшоты SaveSnapshotAsync).
+    /// 0 — настоящий ноль: ход был, записей не было. null — замеры не собраны (адаптер/тесты
+    /// без ядра сессий, ранний сбой до первой записи).
+    /// </summary>
+    public int? HistorySaveCount { get; init; }
+
+    /// <summary>Суммарное время всех записей history.json этого хода (мс); null — не замерено.</summary>
+    public long? HistorySaveMsTotal { get; init; }
+
+    /// <summary>Число tool_result за ход; null — замеры не собраны.</summary>
+    public int? ToolResultCount { get; init; }
+
+    /// <summary>
+    /// Суммарное время обработки tool_result в read-loop этого хода (мс): от входа сообщения
+    /// до конца его разбора (мутации аккумулятора + промежуточная запись). null — не замерено.
+    /// </summary>
+    public long? ToolResultHandlingMsTotal { get; init; }
+
+    /// <summary>
+    /// Суммарная занятость read-loop этого хода (мс) — время синхронной части обработки всех
+    /// сообщений хода. В базовой точке включает промежуточные записи history.json; после H1
+    /// расхождение с суммой фаз покажет, где очередь записи выигрывает. null — не замерено.
+    /// </summary>
+    public long? ReadLoopBusyMsTotal { get; init; }
+
+    /// <summary>Входов в DrainAsync сабагент-ватчера за ход; null — замеры не собраны.</summary>
+    public int? DrainCalls { get; init; }
+
+    /// <summary>Суммарное время DrainAsync (немедленный скан транскрипта сабагента), мс; null — не замерено.</summary>
+    public long? DrainMsTotal { get; init; }
 }
 
 /// <summary>
@@ -245,6 +277,19 @@ public sealed record TurnStartTimings(
 /// CliRetryWaitMs/CliRetryLastStatus). 0/null — повторов не было.
 /// </summary>
 public record CliRetryStats(int Count, long WaitMs, string? LastStatus);
+
+/// <summary>
+/// Метрики фаз записи истории за ход (волна 2, CP2-00): собирают TurnAccumulator (записи
+/// снапшотов) и TurnCompletion (занятость read-loop), читает подписчик паспортов
+/// (TurnPassports) перед записью в TurnRunLog. Все счётчики — дельта с последнего снятия:
+/// TakeWritePhaseDelta у аккумулятора. null-поля в паспорт не пишутся — «не замерено».
+/// </summary>
+public sealed record TurnWritePhaseStats(
+    int SaveCount,
+    long SaveMsTotal,
+    int ToolResultCount,
+    long ToolResultHandlingMsTotal,
+    long ReadLoopBusyMsTotal);
 
 /// <summary>
 /// Сводка по паспортам ходов: сколько ходов и с какой причиной встали.

@@ -219,6 +219,9 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
             contextSource: BuildContextSource(claudeSession),
             cliRetryStats: () => claudeSession.CliRetryStats(),
             startTimings: () => claudeSession.GetStartTimings(),
+            // Счётчики drain ватчера (CP2-00): у хода без ватчера кладём (0,0) — «ход без
+            // сабагентов» — и отличаем это от «не замерено» (поля null в паспорте).
+            drainTimings: () => claudeSession.GetTurnDrainStats() ?? (0, 0),
             egress: _egress, events: context.Events,
             localProbe: _localProbe,
             transcriptOnServer: context.TranscriptOnServer,

@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text;
 using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services.Llm;
 
 namespace ClaudeHomeServer.Services;
 
@@ -36,6 +38,57 @@ internal class TurnAccumulator
     // Сериализует запись history.json: снапшоты сохраняются и из пампа (awaited),
     // и fire-and-forget из SessionManager — без семафора записи конкурируют за файл
     private readonly SemaphoreSlim _saveLock = new(1, 1);
+
+    // Метрики фаз записи хода (CP2-00, телеметрия без смены поведения): счётчики идут под
+    // _lock как состояние аккумулятора, живут с сессией. Дельта — через TakeWritePhaseDelta:
+    // подписчик паспортов снимает её в turn/completed, остаток уезжает в следующий ход.
+    private long _phaseSaveCount;
+    private long _phaseSaveMsTotal;
+    private long _phaseToolResultCount;
+    private long _phaseToolResultHandlingMsTotal;
+    private long _phaseReadLoopBusyMsTotal;
+    // Снапшот последнего снятия дельты (тоже под _lock)
+    private long _phaseTakenSaveCount;
+    private long _phaseTakenSaveMs;
+    private long _phaseTakenToolResultCount;
+    private long _phaseTakenToolResultMs;
+    private long _phaseTakenReadLoopMs;
+
+    // Учёт одной обработки сообщения read-loop'ом (CP2-00): ms — синхронная часть разбора,
+    // toolResult — было ли сообщение ToolResultMessage. Зовёт TurnCompletion.
+    internal void RecordReadLoopMessage(long ms, bool toolResult)
+    {
+        lock (_lock)
+        {
+            _phaseReadLoopBusyMsTotal += ms;
+            if (toolResult)
+            {
+                _phaseToolResultCount++;
+                _phaseToolResultHandlingMsTotal += ms;
+            }
+        }
+    }
+
+    // Дельта метрик записи с последнего снятия (CP2-00): снимается в turn/completed,
+    // снапшот для следующего снятия — под тем же локом.
+    internal TurnWritePhaseStats TakeWritePhaseDelta()
+    {
+        lock (_lock)
+        {
+            var stats = new TurnWritePhaseStats(
+                SaveCount: checked((int)(_phaseSaveCount - _phaseTakenSaveCount)),
+                SaveMsTotal: _phaseSaveMsTotal - _phaseTakenSaveMs,
+                ToolResultCount: checked((int)(_phaseToolResultCount - _phaseTakenToolResultCount)),
+                ToolResultHandlingMsTotal: _phaseToolResultHandlingMsTotal - _phaseTakenToolResultMs,
+                ReadLoopBusyMsTotal: _phaseReadLoopBusyMsTotal - _phaseTakenReadLoopMs);
+            _phaseTakenSaveCount = _phaseSaveCount;
+            _phaseTakenSaveMs = _phaseSaveMsTotal;
+            _phaseTakenToolResultCount = _phaseToolResultCount;
+            _phaseTakenToolResultMs = _phaseToolResultHandlingMsTotal;
+            _phaseTakenReadLoopMs = _phaseReadLoopBusyMsTotal;
+            return stats;
+        }
+    }
 
     public TurnAccumulator(List<StoredMessage> history, string? saveKey = null)
     {
@@ -806,8 +859,20 @@ internal class TurnAccumulator
         // Семафор на инстанс (= одна сессия): параллельные сохранения не должны
         // писать один history.json одновременно
         await _saveLock.WaitAsync();
+        var sw = Stopwatch.StartNew();
         try { await svc.SaveAsync(key, GetAll()); }
-        finally { _saveLock.Release(); }
+        finally
+        {
+            _saveLock.Release();
+            // Замер физической записи снапшота (CP2-00): от начала записи (после взятия
+            // семафора) до её конца, включая сериализацию и rename. Счётчик — каждая
+            // попытка записи, не только успешная: сбой записи тоже стоит времени.
+            lock (_lock)
+            {
+                _phaseSaveCount++;
+                _phaseSaveMsTotal += sw.ElapsedMilliseconds;
+            }
+        }
     }
 
     // Вызывать только под _lock. final=true — конец хода (OnResultAsync/OnErrorAsync):

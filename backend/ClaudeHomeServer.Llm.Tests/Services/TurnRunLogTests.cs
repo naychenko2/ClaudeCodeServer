@@ -121,6 +121,40 @@ public class TurnRunLogTests
         }
     }
 
+    [Fact]
+    public void Паспорт_МетрикиЗаписи_CP2_00_ПишутсяТолькоЗаполненные()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ccs-turn-runs-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var log = new TurnRunLog(dir, retainDays: 14);
+            // Без замеров — поля null и в jsonl не пишутся («не замерено», не ноль)
+            log.Record(Passport("plain", "success") with { });
+            log.Record(Passport("timed", "success") with
+            {
+                HistorySaveCount = 9,
+                HistorySaveMsTotal = 4210,
+                ToolResultCount = 9,
+                ToolResultHandlingMsTotal = 890,
+                ReadLoopBusyMsTotal = 1240,
+                DrainCalls = 3,
+                DrainMsTotal = 96,
+            });
+
+            var lines = File.ReadAllLines(Path.Combine(dir, $"turn-runs-{DateTime.UtcNow:yyyyMMdd}.jsonl"));
+            lines[0].Should().NotContain("historySaveCount").And.NotContain("readLoopBusyMsTotal")
+                .And.NotContain("drainCalls", "без замеров — null, не ноль");
+            lines[1].Should().Contain("\"historySaveCount\":9").And.Contain("\"historySaveMsTotal\":4210")
+                .And.Contain("\"toolResultCount\":9").And.Contain("\"toolResultHandlingMsTotal\":890")
+                .And.Contain("\"readLoopBusyMsTotal\":1240").And.Contain("\"drainCalls\":3")
+                .And.Contain("\"drainMsTotal\":96");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* временный каталог */ }
+        }
+    }
+
     // Запись прежнего формата (без замеров старта) читается без ошибок: новые поля — null.
     [Fact]
     public void СтарыйПаспортБезЗамеровСтарта_ЧитаетсяБезОшибок()

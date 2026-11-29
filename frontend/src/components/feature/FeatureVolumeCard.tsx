@@ -1,8 +1,13 @@
 // Карточка «Объём» страницы фичи (FS-FV): «N из M шагов приняты», полоса по корзинам
 // трекера и честность плана. Презентационный компонент: все числа — из `stepProgress`
 // бэка как есть, фронт ничего не досчитывает (процентов нет). Встраивание — шаг FS-FS.
+//
+// Ш4а (аудит 2.3 п.6): в первом экране карточки — крупное число и полоса; служебные
+// пояснения («план расширен…», «ещё N в работе…», «план разрезан не весь») — под раскрытием
+// «подробнее». Переход в список шагов назван целью («Все 32 шага ›», аудит 2.6 п.2), а не
+// «из чего 32 ›».
 
-import type { CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { Button } from '../ui/Button';
 import { C, FONT, FS, R, SP, TB } from '../../lib/design';
 import { plural } from '../../lib/plural';
@@ -11,7 +16,7 @@ import type { StepProgress } from '../../lib/featureProgress';
 export interface FeatureVolumeCardProps {
   progress: StepProgress;
   isMobile: boolean;
-  // Задан — рядом с полосой ссылка «из чего N ›» (вкладка «Шаги»).
+  // Задан — под полосой переход «Все N шагов ›» (вкладка «Ход»).
   onOpenSteps?: () => void;
 }
 
@@ -30,6 +35,8 @@ const CARD: CSSProperties = {
 
 export function FeatureVolumeCard({ progress, isMobile, onOpenSteps }: FeatureVolumeCardProps) {
   const { total, accepted, review, work, notCreated, planState, baselineTotal, followUpTotal, followUpAccepted } = progress;
+  // Пояснения свёрнуты (Ш4а): раскрытие — локальное предпочтение читателя, не состояние фичи.
+  const [notesOpen, setNotesOpen] = useState(false);
   // «Разрезан» — cut или done; pending/partial — знаменатель может вырасти.
   const planUncut = planState === 'pending' || planState === 'partial';
   const inFlight = work + review;
@@ -45,6 +52,8 @@ export function FeatureVolumeCard({ progress, isMobile, onOpenSteps }: FeatureVo
   const tailParts: string[] = [];
   if (inFlight > 0) tailParts.push(`${inFlight} в работе`);
   if (notCreated > 0) tailParts.push(`${notCreated} ${plural(notCreated, 'не заведён', 'не заведено', 'не заведено')}`);
+  // Что вообще есть раскрывать: раскрывать нечего — контрола «подробнее» нет.
+  const hasNotes = planGrew || planUncut || tailParts.length > 0;
 
   return (
     <div data-testid="volume-card" style={CARD}>
@@ -66,17 +75,32 @@ export function FeatureVolumeCard({ progress, isMobile, onOpenSteps }: FeatureVo
               />
             ))}
           </div>
-          {planGrew && (
+          {/* Порядок строк — как был (FS-FVp): число → «план расширен» → «Доработки» → хвост →
+             предупреждение плана. Всё это — служебное (Ш4а, аудит 2.3 п.6): под раскрытием
+             «подробнее», порядок внутри блока тот же. */}
+          {notesOpen && planGrew && (
             <div data-testid="volume-plan-grew" style={{ fontSize: FS.sm, color: C.textMuted }}>
               {`план расширен: было ${baselineTotal}, стало ${total}`}
             </div>
           )}
-          {hasFollowUps && (
+          {notesOpen && hasFollowUps && (
             <div data-testid="volume-followups" style={{ fontSize: FS.sm, color: C.textMuted }}>
               {`Доработки: ${followUpAccepted ?? 0} из ${followUpTotal}`}
             </div>
           )}
-          {tailParts.length > 0 && (
+          {hasNotes && (
+            <Button
+              variant="ghost"
+              size="xs"
+              dataTestId="volume-more"
+              ariaExpanded={notesOpen}
+              onClick={() => setNotesOpen(v => !v)}
+              style={{ alignSelf: 'flex-start', border: 'none', padding: '4px 8px' }}
+            >
+              {notesOpen ? 'меньше' : 'подробнее'}
+            </Button>
+          )}
+          {notesOpen && tailParts.length > 0 && (
             <div data-testid="volume-caption" style={{ fontSize: FS.sm, color: C.textSecondary }}>
               {`ещё ${tailParts.join(', ')}`}
             </div>
@@ -85,7 +109,7 @@ export function FeatureVolumeCard({ progress, isMobile, onOpenSteps }: FeatureVo
       ) : (
         <div data-testid="volume-empty" style={{ fontSize: FS.md, color: C.textSecondary }}>шагов пока нет</div>
       )}
-      {planUncut && (
+      {notesOpen && planUncut && (
         <div data-testid="volume-plan-warning" style={{ fontSize: FS.sm, color: C.warningText }}>
           план разрезан не весь — шагов может стать больше
         </div>
@@ -102,7 +126,7 @@ export function FeatureVolumeCard({ progress, isMobile, onOpenSteps }: FeatureVo
               minHeight: isMobile ? TB.iconHitMobile : undefined, display: 'inline-flex',
             }}
           >
-            {`из чего ${total} ›`}
+            {`Все ${total} ${plural(total, 'шаг', 'шага', 'шагов')} ›`}
           </Button>
         </div>
       )}

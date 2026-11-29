@@ -1,10 +1,14 @@
 // Карточка «Срок» страницы фичи (FS-FE): один срок из `brief.eta` — остаток словами, дата
 // готовности, источник оценки и состояния часов («часы стоят» / «оценка до остановки»).
 // Презентационный компонент: ничего не выбирает и не досчитывает — выбор срока сделал бэк
-// (FS-V2), фолбэков на note.estimate/estimate.remainingMinutes здесь нет. Форматтеры общие:
-// длительность — formatDuration (lib/chatGroups), дата — readyAtText и давность — agoText
-// (FeatureBriefModel: те же, чем строка «Срок» сводки выводит etaEndsAt). Полоса времени и
-// строка «из ≈ 3 д» — величины «Б», не рисуются (записка §8). Встраивание — шаг FS-FS.
+// (FS-V2), фолбэков на note.estimate/estimate.remainingMinutes здесь нет.
+//
+// Ш4а (аудит 2.3 п.2): крупное число карточки НЕ форматирует срок само — оно приходит
+// готовым из buildFeatureHeaderModel (featureEtaText), та же строка, что в шапке. Один
+// форматтер на страницу, одно значение у двух потребителей. Форматтеры подписи (дата —
+// readyAtText, давность — agoText) и «прошло» (elapsedMinutes — не срок, а прошедшее) —
+// другие величины, они здесь как были. Полоса времени и строка «из ≈ 3 д» — величины «Б»,
+// не рисуются (записка §8).
 
 import { useEffect, useState, type CSSProperties } from 'react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
@@ -15,6 +19,9 @@ import { agoText, genitiveName, readyAtText, type PersonaNameResolver } from './
 export interface FeatureEtaCardProps {
   // Единственный источник срока (бэк FeatureBrief.BriefEta); null — ни одной оценки нет.
   eta: FeatureEta | null;
+  // Число срока из общей модели шапки (featureEtaText): карточка и шапка показывают одно.
+  // Нет строки при живом eta — числа нет (карточка в пустом состоянии).
+  etaText?: string | null;
   // Давность и автор оценки — из brief.note как есть; карточка их не выводит из eta.
   noteAt?: string | null;
   noteByPersonaId?: string | null;
@@ -40,7 +47,7 @@ const CLOCK_WAIT_TEXT = 'часы стоят, пока ждём тебя · да
 type CaptionPart = { text: string; warn?: boolean };
 
 export function FeatureEtaCard({
-  eta, noteAt, noteByPersonaId, noteStale, elapsedMinutes, nameOf, isMobile,
+  eta, etaText, noteAt, noteByPersonaId, noteStale, elapsedMinutes, nameOf, isMobile,
 }: FeatureEtaCardProps) {
   // Одно «сейчас» на ответ (R-F8): дата «к HH:ММ» и давность «оценка … N ч назад» считаются от
   // одного момента, привязанного к данным, а не от часов в каждом рендере: перерисовка тех же
@@ -53,8 +60,9 @@ export function FeatureEtaCard({
   // eslint-disable-next-line react-hooks/set-state-in-effect -- часы живут вне React (тот же приём, что FeatureBriefBlock.tsx:437)
   useEffect(() => { setNowMs(Date.now()); }, [eta, noteAt]);
 
-  if (!eta) {
-    // Оценки нет вовсе: пустое состояние вместо числа (тот же язык, что «Оценки пока нет» сводки).
+  if (!eta || !etaText) {
+    // Оценки нет вовсе (или её не посчитала общая модель): пустое состояние вместо числа
+    // (тот же язык, что «Оценки пока нет» сводки).
     return (
       <div data-testid="eta-card" style={CARD}>
         <span data-testid="eta-main" title="мало похожих фич" style={{ ...MAIN, fontSize: isMobile ? FS.xl : FS.h2, color: C.textSecondary }}>
@@ -65,7 +73,8 @@ export function FeatureEtaCard({
   }
 
   // Порядок строки: крупное число → дата/источник → «прошло» (записка §2, столбец «Срок»).
-  const main = eta.minutes < 1 ? 'меньше минуты' : `≈ ${formatDuration(eta.minutes)}`;
+  // Число — из общей модели шапки, здесь он один экземпляр на страницу.
+  const main = etaText;
 
   const parts: CaptionPart[] = [];
   if (eta.clockStopped === 'wait') {

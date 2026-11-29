@@ -25,8 +25,11 @@ export interface FeatureFirstScreenProps {
   isMobile: boolean;
   // «Ответить …»; не передан — кнопки на плашке нет.
   onAnswer?: () => void;
-  // «из чего N ›» у «Объёма» → вкладка «Ход».
+  // «Все N шагов ›» у «Объёма» → вкладка «Ход».
   onOpenSteps?: () => void;
+  // Число срока из общей модели шапки (buildFeatureHeaderModel): карточка «Срок» и шапка
+  // показывают одно значение (Ш4а), сама карточка срок не форматирует.
+  etaText?: string | null;
   // «Разбор ›» у «Итогов».
   onOpenReview?: () => void;
   onRetry: () => void;
@@ -49,7 +52,7 @@ function Skeleton({ isMobile }: { isMobile: boolean }) {
 }
 
 export function FeatureFirstScreen({
-  status, brief, run, mainTab, isMobile, onAnswer, onOpenSteps, onOpenReview, onRetry, stateBlock,
+  status, brief, run, mainTab, isMobile, onAnswer, onOpenSteps, onOpenReview, onRetry, etaText, stateBlock,
 }: FeatureFirstScreenProps) {
   // getPersonaById не реактивен — подписка на версию стора, как у FeatureBriefWithNames.
   usePersonasVersion();
@@ -118,6 +121,7 @@ export function FeatureFirstScreen({
           {run.stepProgress && <FeatureVolumeCard progress={run.stepProgress} isMobile={isMobile} onOpenSteps={onOpenSteps} />}
           <FeatureEtaCard
             eta={brief.eta ?? null}
+            etaText={etaText ?? null}
             noteAt={brief.note?.at}
             noteByPersonaId={brief.note?.byPersonaId}
             noteStale={brief.note?.stale}

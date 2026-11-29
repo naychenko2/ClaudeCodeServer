@@ -32,6 +32,7 @@ import {
 } from './FeaturePageHeader';
 import { FeaturePageTabs } from './FeaturePageTabs';
 import { FeaturePageHero } from './FeaturePageHero';
+import { buildFeatureHeaderModel } from './FeaturePageHeroModel';
 import { FeatureFirstScreen } from './FeatureFirstScreen';
 import { FeatureProcessGraphSection } from './FeatureProcessGraphSection';
 import { FeatureStageArea, resolveSelectedStage, stageTasksOf, type StageSelection } from './FeatureStageArea';
@@ -294,6 +295,16 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
   // run для тела: null вне ok (loading/error/…) — мета строится по индексу.
   const run: FeatureRun | null = page.status === 'ok' ? page.page.run : null;
 
+  // Общая модель шапки (Ш4а): собирается ОДИН раз на страницу и отдаётся обоим
+  // потребителям — шапке в теле (FeaturePageHero) и карточке «Срок» на «Ходе»
+  // (FeatureFirstScreen → FeatureEtaCard). Форматтер срока один: метастрока больше
+  // не считает «до финала» по run.meta.etaMinutes.
+  const headerModel = buildFeatureHeaderModel(
+    run?.meta,
+    run?.stepProgress,
+    page.status === 'ok' ? page.page.brief?.eta ?? null : null,
+  );
+
   // Тело: одно из пяти состояний (макет §5.7). В ok — каркас: мета, тревога,
   // вкладки, содержимое вкладки.
   let body: ReactNode;
@@ -368,7 +379,6 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
     const selectedStageId = resolveSelectedStage(stageSel, featureId, okRun);
     body = (
       <>
-        <FeaturePageWorkflowConfirm run={okRun} featureId={featureId} projectId={okRun.epic?.projectId ?? projectId ?? undefined} isMobile={isMobile} open={confirmOpen} onOpen={openConfirm} onSheetClosed={closeConfirmSheet} />
         <FeatureFirstScreen
           status="ok"
           brief={page.page.brief ?? null}
@@ -379,11 +389,15 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
           onOpenSteps={() => setFeatureMainTab('progress')}
           onOpenReview={() => setFeatureMainTab('review')}
           onRetry={() => refetchFeaturePage(featureId)}
+          etaText={headerModel.etaText}
           // Пауза, черновик и очередь несут свои действия («Запустить», «Возобновить»), ответ
           // без brief плашку строить не из чего, а тревога сторожа и «не начата» плашкой «от
           // тебя» не покрыты: во всех этих случаях блок состояния остаётся на её месте.
           stateBlock={holdLike || !page.page.brief || watchdogOrIdle ? <FeaturePageAlert run={okRun} feature={feature} isMobile={isMobile} onMerge={openMergeDialog} marks={marks} /> : undefined}
         />
+        {/* Строка «Маршрут» — под первым экраном, перед вкладками (макет 01-feature-header
+           «стало»): она служебная и ниже того, что требует ответа или показывает ход. */}
+        <FeaturePageWorkflowConfirm run={okRun} featureId={featureId} projectId={okRun.epic?.projectId ?? projectId ?? undefined} isMobile={isMobile} open={confirmOpen} onOpen={openConfirm} onSheetClosed={closeConfirmSheet} />
         <FeaturePageTabs
           value={mainTab}
           onChange={setFeatureMainTab}
@@ -491,12 +505,17 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
       closeTitle="Закрыть"
       closeTestId="feature-page-close"
       name={
-        // Название — единственный гибкий элемент (как имя файла): flex-item с ellipsis
-        // (сжимается «…»). У страницы расширения нет — длинное название обрезается «…» (m1 Майи).
-        <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+        // Название — один раз на странице (Ш4а, аудит 2.3 п.1): H1 в теле (FeaturePageHero).
+        // В тулбаре его нет: ряд остаётся глифом, состоянием и действиями, а пустой
+        // flex-контейнер CenterViewShell держит действия у правого края. На 360 верхняя
+        // часть тела может не попасть в видимую прокрутку — там название остаётся в тулбаре
+        // (flex-item с ellipsis, как имя файла: m1 Майи).
+        isMobile
+          ? <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+          : null
       }
-      nameTitle={title}
-      nameTestId="feature-page-title"
+      nameTitle={isMobile ? title : undefined}
+      nameTestId={isMobile ? 'feature-page-title' : undefined}
       leading={
         // Глиф состояния — аналог плитки типа файла (14 px).
         <span data-testid="feature-page-glyph" style={{ display: 'flex', flexShrink: 0 }}>
@@ -517,7 +536,7 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
         {/* Тело: прокрутка, поля 16 16 24 (макет §5.4; 16 сверху — как у файла, Майя m2). */}
         <div style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: `${SP.lg}px ${SP.lg}px ${SP.xl}px` }}>
           {stageView ?? (<>
-            <FeaturePageHero title={title} tag={tag} run={run} />
+            <FeaturePageHero title={title} tag={tag} model={headerModel} />
             {body}
           </>)}
         </div>

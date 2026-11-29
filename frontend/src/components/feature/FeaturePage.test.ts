@@ -413,8 +413,10 @@ describe('FeaturePage: пять состояний + шапка-«файл» + �
     await settle();
     // Тело: скелет.
     expect(findNodeByAttr(c, 'data-testid', 'feature-page-skeleton')).not.toBeNull();
-    // Шапка-«файл»: название (из индекса), тег, глиф, «Закрыть» — на месте (как у файла).
-    expect(textNodes(findNodeByAttr(c, 'data-testid', 'feature-page-title')!).join('')).toContain('Моя фича');
+    // Шапка-«файл»: глиф, тег, «Закрыть» — на месте (как у файла). Название — H1 в теле
+    // (Ш4а), в тулбаре его нет ни в каком состоянии — и на загрузке тоже.
+    expect(textNodes(findNodeByAttr(c, 'data-testid', 'feature-page-hero-title')!).join('')).toContain('Моя фича');
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-title')).toBeNull();
     expect(findNodeByAttr(c, 'data-testid', 'feature-page-status')).not.toBeNull();
     expect(findNodeByAttr(c, 'data-testid', 'feature-page-glyph')).not.toBeNull();
     expect(findNodeByAttr(c, 'data-testid', 'feature-page-close')).not.toBeNull();
@@ -425,8 +427,9 @@ describe('FeaturePage: пять состояний + шапка-«файл» + �
     const c = render({});
     await settle();
     expect(findNodeByAttr(c, 'data-testid', 'feature-page')).not.toBeNull();
-    // Название (mono, как «имя файла»).
-    expect(textNodes(findNodeByAttr(c, 'data-testid', 'feature-page-title')!).join('')).toContain('Моя фича');
+    // Название — H1 в теле (Ш4а, аудит 2.3 п.1); в тулбаре десктопа его нет.
+    expect(textNodes(findNodeByAttr(c, 'data-testid', 'feature-page-hero-title')!).join('')).toContain('Моя фича');
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-title')).toBeNull();
     // Тег статуса: «Идёт» (активная стадия run, без тревоги).
     const tag = findNodeByAttr(c, 'data-testid', 'feature-page-status');
     expect(tag).not.toBeNull();
@@ -438,10 +441,12 @@ describe('FeaturePage: пять состояний + шапка-«файл» + �
     expect(findNodeByAttr(c, 'data-testid', 'feature-page-body')).not.toBeNull();
   });
 
-  // п.1: тултип НАЗВАНИЯ фичи = title (nameTitle={title}), а не label «К чату «…»».
-  // Мутация (в отчёте): вернуть nameTitle={label} → title ≠ название → тест краснеет.
+  // п.1: тултип имени фичи = название (nameTitle={title}), а не label «К чату «…»».
+  // Ш4а: на десктопе имени в тулбаре нет вовсе (следующий тест), имя с тултипом живёт
+  // только в мобильной шапке. Мутация (в отчёте): вернуть nameTitle={label} → title ≠
+  // название → тест краснеет.
   it('п.1: title имени фичи = название (не «К чату «…»»)', async () => {
-    const c = render({});
+    const c = render({ isMobile: true });
     await settle();
     const name = findNodeByAttr(c, 'data-testid', 'feature-page-title')!;
     const title = (name as unknown as { attributes: Record<string, string> }).attributes?.title;
@@ -855,7 +860,7 @@ describe('FeaturePage: пять состояний + шапка-«файл» + �
     // Страница на месте: run без epic не роняет (название — из индекса, run.epic?.title — safe).
     // Мутация «убрать ?. у run.epic» красит: TypeError → белый экран (feature-page null).
     expect(findNodeByAttr(c, 'data-testid', 'feature-page'), 'страница упала (epic: run без epic)').not.toBeNull();
-    expect(findNodeByAttr(c, 'data-testid', 'feature-page-title'), 'название не на месте (epic: run без epic)').not.toBeNull();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-hero-title'), 'название не на месте (epic: run без epic)').not.toBeNull();
   });
 
 
@@ -2784,9 +2789,10 @@ describe('FeaturePage: вариант A — граф и этап внутри «
     routed({ workflow: null, workflowProposal: { templateId: 't', scope: 'global', skipped: [], rationale: 'потому что' } });
     const c = render({});
     await settle();
-    // Предложение свёрнуто в строку шапки (F08): блок с обоснованием — после «Посмотреть и подтвердить».
+    // Ш4а: предложение — одна строка «Маршрут: … ›» с рамкой (ждёт решения); блок с
+    // обоснованием — после клика по строке.
     expect(findNodeByAttr(c, 'data-testid', 'feature-workflow-confirm')).toBeNull();
-    await act(async () => { (reactProps(findNodeByAttr(c, 'data-testid', 'feature-page-route-proposal-action')!)!.onClick as () => void)(); });
+    await act(async () => { (reactProps(findNodeByAttr(c, 'data-testid', 'feature-route-row')!)!.onClick as () => void)(); });
     expect(findNodeByAttr(c, 'data-testid', 'feature-workflow-confirm')).not.toBeNull();
     expect(textNodes(findNodeByAttr(c, 'data-testid', 'feature-workflow-confirm')!).join('')).toContain('потому что');
   });
@@ -2849,14 +2855,16 @@ describe('FeaturePage: состояния без подтверждённого 
     const edge = findNodeByAttr(c, 'data-testid', 'pgraph-edge-a-b')!;
     expect(edge.getAttribute('stroke')).toBe(C.planBorder);
     expect(edge.getAttribute('stroke-dasharray')).toBe('5 4');
-    const row = textNodes(findNodeByAttr(c, 'data-testid', 'feature-page-route-proposal')!).join('');
-    expect(row).toContain('ждёт вас');
-    expect(row).toContain('Модель предлагает «t»');
-    expect(row).toContain('исполнители не стартуют');
+    // Ш4а (аудит 2.3 п.5): вместо строки с тегом «ждёт вас» и кнопкой — одна строка-ссылка
+    // «Маршрут: {имя} ›»; ждущая решения — с тоном action (рамка держит её обёртка).
+    const row = findNodeByAttr(c, 'data-testid', 'feature-route-row')!;
+    expect(row, 'строки маршрута нет').not.toBeNull();
+    expect(textNodes(row).join('')).toContain('Маршрут: t · ждёт подтверждения');
+    expect(row.getAttribute('data-tone'), 'ждёт решения — tone=action').toBe('action');
     expect(has(c, 'feature-workflow-confirm'), 'блок свёрнут').toBe(false);
-    await click(c, 'feature-page-route-proposal-action');
+    await click(c, 'feature-route-row');
     expect(has(c, 'feature-workflow-confirm'), 'блок раскрыт').toBe(true);
-    expect(has(c, 'feature-page-route-proposal'), 'строка заменена блоком').toBe(false);
+    expect(has(c, 'feature-page-route-proposal'), 'старой строки «ждёт вас» нет').toBe(false);
   });
 
   it('предложение: вместо области этапа — Notice «Разрез готов…» и подсказка; «Подтвердить» раскрывает блок', async () => {
@@ -2900,6 +2908,14 @@ describe('FeaturePage: состояния без подтверждённого 
     expect(has(c, 'feature-page-unconfirmed')).toBe(false);
     expect(has(c, 'feature-page-route-proposal')).toBe(false);
     expect(has(c, 'feature-stage-area')).toBe(true);
+    // Ш4а: подтверждённый маршрут — тихая строка «Маршрут: {имя} ›» без рамки и фона.
+    const row = findNodeByAttr(c, 'data-testid', 'feature-route-row')!;
+    expect(row, 'строки маршрута нет').not.toBeNull();
+    expect(row.getAttribute('data-tone')).toBe('calm');
+    expect(textNodes(row).join('')).toBe('Маршрут: t v1 ›');
+    const st = (row as unknown as { style: Record<string, string> }).style;
+    expect(st.border, 'спокойный тон — рамки нет').toBeUndefined();
+    expect(st.background, 'спокойный тон — фона нет').toBeUndefined();
   });
 
   it('легаси: строка «старая фича» + «Выбрать шаблон», графа нет, каталог не грузится до клика', async () => {
@@ -2973,5 +2989,173 @@ describe('hasWorkflowRoute: монтирование блока маршрута
     expect(hasWorkflowRoute(run({}))).toBe(false);
     expect(hasWorkflowRoute(run({ routeRequired: false }))).toBe(false);
     expect(hasWorkflowRoute(null)).toBe(false);
+  });
+});
+
+// ═══ Ш4а · структура шапки (аудит 2.3 п.1, п.5, п.6, п.8; макет 01-feature-header «стало») ═══
+// Название — один раз (H1 в теле), тулбар без названия; мета «эпик …» — в «⋯» → «О фиче»;
+// маршрут — одна строка-ссылка; карточки «Объём»/«Срок» — на «Ходе», пояснения под
+// раскрытием «подробнее», переход назван целью.
+describe('Ш4а: структура шапки', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    pageTest.reset();
+    indexTest.reset();
+    backNavTest.reset();
+    personaMap.clear();
+    mockIndex.features = [feat()];
+    mockIndex.chats = {};
+    mockChats.clear();
+    openChatCalls.length = 0;
+    mockGetFeature.pending = false;
+    mockGetFeature.error = null;
+    mockGetFeature.calls = [];
+    mockGetFeature.perCall = [];
+    mockTemplates.calls = 0;
+    indexTest.setIndex('p1', mockIndex as FeaturesIndex);
+  });
+  afterEach(() => { vi.useRealTimers(); uninstallFakeDom(); vi.restoreAllMocks(); });
+
+  const has = (c: ReturnType<typeof render>, id: string) => findNodeByAttr(c, 'data-testid', id) !== null;
+  const click = async (c: ReturnType<typeof render>, id: string) => {
+    await act(async () => { (reactProps(findNodeByAttr(c, 'data-testid', id)!)!.onClick as () => void)(); });
+  };
+  const countByTestId = (c: ReturnType<typeof render>, id: string): number => {
+    let n = 0;
+    const walk = (x: unknown) => {
+      const node = x as { nodeType?: number; getAttribute?: (a: string) => string | null; childNodes?: unknown[] };
+      if (node.nodeType === 1 && node.getAttribute?.('data-testid') === id) n += 1;
+      for (const ch of node.childNodes ?? []) walk(ch);
+    };
+    walk(c as unknown);
+    return n;
+  };
+  const countH1 = (c: ReturnType<typeof render>): number => {
+    let n = 0;
+    const walk = (x: unknown) => {
+      const node = x as { nodeType?: number; nodeName?: string; childNodes?: unknown[] };
+      if (node.nodeType === 1 && node.nodeName === 'H1') n += 1;
+      for (const ch of node.childNodes ?? []) walk(ch);
+    };
+    walk(c as unknown);
+    return n;
+  };
+  // Фикстура с полем run: pageData мержит over на уровне FeaturePageData, а state/epic —
+  // поля run, поэтому они подставляются сюда.
+  const withRun = (runOver: Record<string, unknown>): FeaturePageData => {
+    const d = pageData();
+    d.run = { ...d.run, ...runOver } as never;
+    return d;
+  };
+  // Фикстура с числом шагов и планом: «22 из 32», план расширен (было 6) и не разрезан весь.
+  const withVolume = (over: Partial<FeaturePageData> = {}): FeaturePageData => {
+    const d = pageData(over);
+    d.run = {
+      ...d.run,
+      state: 'running',
+      stepProgress: {
+        planState: 'partial', total: 32, accepted: 22, review: 3, work: 6, notCreated: 1,
+        withdrawn: 0, unlinkedReworks: 0, baselineTotal: 6,
+      } as never,
+    };
+    d.brief = {
+      kind: 'running', now: null, reason: null,
+      done: { stepsAccepted: 22, stepsTotal: 32, loops: 0, planState: 'partial' },
+      next: [], elapsedMinutes: null, estimate: null, queue: null, note: null,
+      ask: null, eta: { minutes: 150, endsAt: null, source: 'history', clockStopped: null },
+      computedAt: new Date(NOW).toISOString(),
+    } as never;
+    return d;
+  };
+
+  // c1: во всех четырёх состояниях ровно один H1 с названием, и в DOM название звучит один
+  // раз (тулбар десктопа его не повторяет). Мутация «вернуть название в тулбар» краснеет
+  // на второй строке: текст появления станет двумя.
+  for (const state of ['running', 'paused', 'merged', 'closed'] as const) {
+    it(`${state}: название — один H1 в теле, в тулбаре его нет`, async () => {
+      mockGetFeature.result = withRun({ state });
+      const c = render({});
+      await settle();
+      const h1 = findNodeByAttr(c, 'data-testid', 'feature-page-hero-title');
+      expect(h1, 'H1 с названием нет').not.toBeNull();
+      expect((h1 as unknown as { nodeName: string }).nodeName).toBe('H1');
+      expect(textNodes(h1!).join('')).toBe('Моя фича');
+      expect(countByTestId(c, 'feature-page-hero-title'), 'дубля H1 нет').toBe(1);
+      expect(countH1(c), 'второго заголовка страницы нет').toBe(1);
+      const said = textNodes(c).filter(t => t.includes('Моя фича'));
+      expect(said.length, 'название на странице произнесено один раз').toBe(1);
+      expect(has(c, 'feature-page-title'), 'имени в тулбаре десктопа нет').toBe(false);
+      // Глиф, состояние и действия тулбара остаются (их правка — не этот шаг).
+      expect(has(c, 'feature-page-glyph')).toBe(true);
+      expect(has(c, 'feature-page-status')).toBe(true);
+    });
+  }
+
+  // c3: меты «эпик …» в шапке нет; она — в «⋯» → «О фиче» (id и дата).
+  it('меты «эпик …» в шапке нет; в «⋯» — «О фиче» с id эпика и датой', async () => {
+    mockGetFeature.result = withRun({
+      state: 'running',
+      epic: { id: 'f1', title: 'Моя фича', createdAt: '2026-10-18T12:00:00Z' },
+    });
+    const c = render({});
+    await settle();
+    expect(has(c, 'feature-page-epic-meta'), 'меты в шапке нет').toBe(false);
+    expect(textNodes(findNodeByAttr(c, 'data-testid', 'feature-page-hero')!).join('')).not.toContain('эпик');
+    const trigger = findNodeByAttr(c, 'aria-label', 'Ещё');
+    expect(trigger, 'триггера «⋯» нет').not.toBeNull();
+    await act(async () => { (reactProps(trigger!)!.onClick as () => void)(); });
+    const body = (globalThis as { document: { body: unknown } }).document.body;
+    const text = textNodes(body as never).join(' ');
+    expect(text, 'пункта «О фиче» в меню нет').toContain('О фиче');
+    expect(text, 'id и даты эпика в пункте нет').toContain('эпик f1 · 18.10');
+  });
+
+  // c3: маршрут — одна строка-ссылка.
+  it('маршрут — одна строка «Маршрут: {имя} ›», без рамки при подтверждённом', async () => {
+    mockGetFeature.result = withRun({
+      state: 'running',
+      epic: {
+        id: 'f1', title: 'Моя фича',
+        workflow: { templateId: 'full-cycle', scope: 'global', stages: [], skipped: [], confirmedVersion: 1 },
+      },
+    });
+    const c = render({});
+    await settle();
+    expect(countByTestId(c, 'feature-route-row'), 'строка маршрута одна').toBe(1);
+    const row = findNodeByAttr(c, 'data-testid', 'feature-route-row')!;
+    expect(row.getAttribute('data-tone')).toBe('calm');
+    expect(textNodes(row).join('')).toContain('Маршрут: full-cycle v1');
+  });
+
+  // c4: «Объём» и «Срок» — на «Ходе»; крупно «22 из 32», «из чего» нет; пояснения — под
+  // «подробнее»; переход назван целью и ведёт на «Ход».
+  it('«Объём»: крупно «22 из 32», пояснений до раскрытия нет, «подробнее» их показывает', async () => {
+    mockGetFeature.result = withVolume();
+    const c = render({});
+    await settle();
+    expect(has(c, 'volume-card'), 'карточки «Объём» на «Ходе» нет').toBe(true);
+    expect(has(c, 'eta-card'), 'карточки «Срок» на «Ходе» нет').toBe(true);
+    const card = () => textNodes(findNodeByAttr(c, 'data-testid', 'volume-card')!).join('');
+    expect(card()).toContain('22 из 32');
+    expect(card(), 'до раскрытия пояснений нет').not.toContain('план расширен: было 6, стало 32');
+    expect(card()).not.toContain('план разрезан не весь');
+    await click(c, 'volume-more');
+    expect(card()).toContain('план расширен: было 6, стало 32');
+    expect(card()).toContain('план разрезан не весь');
+  });
+
+  it('переход в шаги назван целью («Все 32 шага ›»), «из чего» нет; клик ведёт на «Ход»', async () => {
+    mockGetFeature.result = withVolume();
+    const c = render({});
+    await settle();
+    const link = findNodeByAttr(c, 'data-testid', 'volume-open-steps')!;
+    expect(link, 'перехода в шаги нет').not.toBeNull();
+    expect(textNodes(link).join('')).toBe('Все 32 шага ›');
+    expect(textNodes(findNodeByAttr(c, 'data-testid', 'volume-card')!).join('')).not.toContain('из чего');
+    // Карточка живёт только на «Ходе» (это проверяет блок FS-FS), поэтому переход
+    // проверяется так: клик по ссылке не уводит никуда, кроме «Хода».
+    await click(c, 'volume-open-steps');
+    expect(getFeatureMainTab(), 'клик ведёт на «Ход»').toBe('progress');
   });
 });

@@ -1,46 +1,46 @@
 import { C, R, FS, SP, FONT } from '../../lib/design';
-import type { FeatureRun } from '../../types/featureRun';
 import { StatusTag, type FeatureRunTag } from './FeatureStatusTag';
-import { epicMetaLine, stagesMetaLine, progressWidth } from './FeaturePageHeroModel';
+import type { FeatureHeaderModel } from './FeaturePageHeroModel';
 
-// «Шапка в теле» страницы фичи (F09, макет feature-page P1–P8): тег состояния + мета
-// «эпик {id} · дд.мм», заголовок serif 22, метастрока этапов и полоса прогресса.
-// Метастрока и полоса — на всех вкладках (живут над ними); данные — run.meta (B02):
-// нет meta или этапов 0 (легаси) — строки/полосы нет.
-export function FeaturePageHero({ title, tag, run }: { title: string; tag: FeatureRunTag | null; run: FeatureRun | null }) {
-  const meta = run?.meta;
-  const epicLine = epicMetaLine(run?.epic?.id, run?.epic?.createdAt);
-  const stagesLine = stagesMetaLine(meta);
-  const pct = stagesLine ? progressWidth(meta) : null;
+// «Шапка в теле» страницы фичи (Ш4а, макет chat-redesign-2026-11/01-feature-header «стало»):
+// тег состояния, название H1 (единственное на странице), мета «N из M шагов · X из Y этапов»,
+// одно крупное число срока и ОДНА полоса — по шагам.
+// Что ушло из шапки: мета «эпик … · дд.мм» (в «⋯» → «О фиче»), вторая полоса по этапам,
+// «≈ N до финала» из метастроки. Данные приходят готовыми из buildFeatureHeaderModel —
+// форматтер срока на страницу один, здесь его нет.
+// Нет данных — нет и строки: meta/stepProgress/eta отсутствуют или пусты (легаси, пустая
+// фича, старый ответ) — шапка остаётся тегом и названием.
+export function FeaturePageHero({ title, tag, model }: { title: string; tag: FeatureRunTag | null; model: FeatureHeaderModel }) {
+  const hasMeta = model.stepsLine != null || model.stagesLine != null;
   return (
     <div data-testid="feature-page-hero" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, marginBottom: SP.md }}>
-      {(tag || epicLine) && (
-        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: SP.sm }}>
-          {tag && <StatusTag tag={tag} testId="feature-page-status" />}
-          {epicLine && (
-            <span data-testid="feature-page-epic-meta" style={{ fontFamily: FONT.mono, fontSize: FS.sm, color: C.textMuted }}>
-              {epicLine}
-            </span>
-          )}
-        </div>
-      )}
+      {tag && <div style={{ display: 'flex' }}><StatusTag tag={tag} testId="feature-page-status" /></div>}
       <h1 data-testid="feature-page-hero-title" style={{ margin: 0, fontFamily: FONT.serif, fontSize: 22, fontWeight: 700, lineHeight: 1.25, color: C.textHeading, overflowWrap: 'anywhere' }}>
         {title}
       </h1>
-      {stagesLine && (
-        <div data-testid="feature-page-stages-meta" style={{ fontSize: FS.sm, color: C.textSecondary }}>{stagesLine}</div>
+      {hasMeta && (
+        <div data-testid="feature-page-meta-line" style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: SP.sm, fontSize: FS.sm, color: C.textSecondary }}>
+          {model.stepsLine && <span data-testid="feature-page-steps-count" style={{ color: C.textHeading, fontWeight: 700 }}>{model.stepsLine}</span>}
+          {model.stagesLine && <span data-testid="feature-page-stages-meta">{model.stagesLine}</span>}
+        </div>
       )}
-      {pct != null && (
+      {model.etaText && (
+        <div data-testid="feature-page-eta" style={{ display: 'flex', alignItems: 'baseline', gap: SP.sm, flexWrap: 'wrap' }}>
+          <strong style={{ fontFamily: FONT.serif, fontSize: FS.display, fontWeight: 500, lineHeight: 1.1, color: C.textHeading }}>{model.etaText}</strong>
+          <span style={{ fontSize: FS.sm, color: C.textSecondary }}>осталось</span>
+        </div>
+      )}
+      {model.progressPct != null && model.stepsLine && (
         <div
           data-testid="feature-page-progress"
           role="progressbar"
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={pct}
-          aria-label="Прогресс фичи"
+          aria-valuenow={model.progressPct}
+          aria-label={`Принято ${model.stepsLine}`}
           style={{ height: 4, borderRadius: R.sm, background: C.bgInset, overflow: 'hidden' }}
         >
-          <div style={{ width: `${pct}%`, height: '100%', background: C.accent }} />
+          <div style={{ width: `${model.progressPct}%`, height: '100%', background: C.accent }} />
         </div>
       )}
     </div>

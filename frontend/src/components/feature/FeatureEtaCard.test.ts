@@ -10,6 +10,7 @@ import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { FeatureEtaCard, type FeatureEtaCardProps } from './FeatureEtaCard';
+import { featureEtaText } from './FeaturePageHeroModel';
 import { installFakeDom, uninstallFakeDom, mount, findNodeByAttr, textNodes } from '../chat/__tests__/fakeDom';
 import type { FeatureEta } from '../../lib/featurePage';
 
@@ -20,8 +21,10 @@ const DATE_RE = /к \d{2}:\d{2}/;
 
 const nameOf = (id: string): string | null => (id === 'gleb' ? 'Глеб' : null);
 
+// Число срока карточке отдаёт общая модель шапки (Ш4а) — здесь та же связка, что на
+// странице: buildFeatureHeaderModel → FeatureFirstScreen → карточка.
 const html = (p: Pick<FeatureEtaCardProps, 'eta'> & Partial<FeatureEtaCardProps>): string =>
-  renderToStaticMarkup(createElement(FeatureEtaCard, { nameOf, isMobile: false, ...p }));
+  renderToStaticMarkup(createElement(FeatureEtaCard, { nameOf, isMobile: false, etaText: featureEtaText(p.eta ?? null), ...p }));
 
 const eta = (over: Partial<FeatureEta> = {}): FeatureEta => ({
   minutes: 240, endsAt: null, source: 'history', clockStopped: null, ...over,
@@ -94,6 +97,18 @@ describe('FeatureEtaCard', () => {
     expect(html({ eta: eta(), isMobile: true })).toContain('font-size:18px');
     expect(html({ eta: eta(), isMobile: false })).toContain('font-size:22px');
   });
+
+  // Ш4а (аудит 2.3 п.2): один срок на страницу. Карточка его не форматирует: число
+  // приходит из общей модели. Мутация «вернуть форматирование в карточку» — при пустом
+  // etaText карточка снова вывела бы «≈ 4 ч», и этот тест краснеет.
+  it('число — только из общей модели: карточка срок не форматирует', () => {
+    // Живое eta, но числа нет (модела его не дала) → пустое состояние, не выдуманное «≈ 4 ч».
+    const h = html({ eta: eta(), etaText: null });
+    expect(h).toContain('срок —');
+    expect(h).not.toContain('≈ 4 ч');
+    // Что карточка показывает — ровно то, что дала модель.
+    expect(html({ eta: eta(), etaText: '≈ 3 ч 20 мин' })).toContain('≈ 3 ч 20 мин');
+  });
 });
 
 // ── Одно «сейчас» на ответ (R-F8, доработка по ревью c77c3985) ──────────────────────────
@@ -113,6 +128,7 @@ describe('FeatureEtaCard: одно «сейчас» на ответ (R-F8)', () 
   // подписи (дата и давность) зависят от nowMs.
   const liveProps = (): FeatureEtaCardProps => ({
     eta: eta({ endsAt: iso(-60), source: 'note' }),
+    etaText: featureEtaText(eta({ endsAt: iso(-60), source: 'note' })),
     noteAt: iso(-120), noteByPersonaId: 'gleb', nameOf, isMobile: false,
   });
   const caption = (c: ReturnType<typeof mount>['container']): string =>

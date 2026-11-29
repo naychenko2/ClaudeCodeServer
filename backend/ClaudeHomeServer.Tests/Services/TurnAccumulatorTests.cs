@@ -79,6 +79,49 @@ public class TurnAccumulatorTests : IDisposable
         act.Should().NotThrow();
     }
 
+    // --- Метрики фаз записи и дельта drain (CP2-00, вердикт a2026082/M5) ---
+
+    // Дельта — ДЕЛЬТЫ, а не накопительные значения: снятие отдаёт прирост с последнего
+    // снятия, второй вызов подряд — нули. Сломать вычитание снапшота в TakeWritePhaseDelta —
+    // краснеет он (мутационная проверка, вывод — в отчёте задачи).
+    [Fact]
+    public async Task TakeWritePhaseDelta_ДельтыАНеНакопительные_ВторойВызовНули()
+    {
+        var acc = new TurnAccumulator([], "cp2-delta-tests");
+        await acc.SaveSnapshotAsync(_histSvc);            // save: 1 запись снапшота
+        acc.RecordReadLoopMessage(10, toolResult: true);   // tool_result: 1, handling 10, read-loop 10
+        acc.RecordReadLoopMessage(5, toolResult: false);   // read-loop 5 без tool_result
+        acc.RecordReadLoopMessage(3, toolResult: true);    // tool_result: 2, handling 13, read-loop 18
+
+        var d1 = acc.TakeWritePhaseDelta();
+        d1.SaveCount.Should().Be(1);
+        d1.SaveMsTotal.Should().BeGreaterThanOrEqualTo(0);
+        d1.ToolResultCount.Should().Be(2);
+        d1.ToolResultHandlingMsTotal.Should().Be(13);
+        d1.ReadLoopBusyMsTotal.Should().Be(18);
+
+        // Второе снятие — нули: same-process ходы получают дельту за ход, а не копились вместе со счётчиками
+        var d2 = acc.TakeWritePhaseDelta();
+        d2.SaveCount.Should().Be(0);
+        d2.ToolResultCount.Should().Be(0);
+        d2.ReadLoopBusyMsTotal.Should().Be(0);
+    }
+
+    // Read-loop считает ВСЕ сообщения синхронной части, tool_result — отдельно: счётчик
+    // toolResultCount и handling засчитывает только сообщения tool_result.
+    [Fact]
+    public void RecordReadLoopMessage_УчитываетToolResultОтдельно()
+    {
+        var acc = new TurnAccumulator([]);
+        acc.RecordReadLoopMessage(7, toolResult: false);
+        acc.RecordReadLoopMessage(9, toolResult: true);
+
+        var d = acc.TakeWritePhaseDelta();
+        d.ReadLoopBusyMsTotal.Should().Be(16, "занятость read-loop'а — все сообщения, не только tool_result");
+        d.ToolResultCount.Should().Be(1);
+        d.ToolResultHandlingMsTotal.Should().Be(9);
+    }
+
     [Fact]
     public void GetAll_EmptyAccumulator_ReturnsEmpty()
     {

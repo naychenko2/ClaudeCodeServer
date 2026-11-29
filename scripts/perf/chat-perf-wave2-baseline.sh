@@ -34,19 +34,43 @@ USER_PASS="${CPW2_PASS:-}"
 WORKTREE="${CPW2_WORKTREE:-$ROOT}"
 HISTORY_IDS="${CPW2_HISTORY_IDS:-}"
 
+# Конфиг стенда и его бэкап (M1): прогон перезаписывает appsettings.Local.json worktree,
+# поэтому исходник сохраняется и восстанавливается на выходе (restore_local_config по trap)
+LOCAL_CFG="$WORKTREE/backend/ClaudeHomeServer/appsettings.Local.json"
+CFG_BAK=""
+
 log() { echo "CPW2: $*" >&2; }
 
 # ── Стенд ─────────────────────────────────────────────────────────────────────
 SERVER_PID=""
 ensure_stand() {
   if [ -n "$BASE_URL" ]; then log "стенд внешний: $BASE_URL"; return; fi
+  # M1 (вердикт a2026082): DataPath — путь к projects.json ВНУТРИ каталога данных (потребители
+  # DataPath — AppSettingsService/TurnRunLog/InstanceLock — берут dirname как каталог данных).
+  # Чужой каталог в существующем конфиге → отказ ДО сборки: не перезаписываем пользовательский
+  # конфиг и не даём прогону писать персональные данные мимо CPW2_DATA_DIR (дефект 29.11 — следы в $HOME).
+  if [ -f "$LOCAL_CFG" ]; then
+    local cur_data_path
+    cur_data_path=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("DataPath",""))' "$LOCAL_CFG" 2>/dev/null || true)
+    if [ -n "$cur_data_path" ] && [ "$(dirname "$cur_data_path" )" != "$DATA_DIR" ]; then
+      log "ОШИБКА: appsettings.Local.json указывает каталог данных «$(dirname "$cur_data_path")» вместо $DATA_DIR."
+      log "Прогон отменён: задай CPW2_DATA_DIR=$(dirname "$cur_data_path") либо верни конфиг стенда."
+      exit 2
+    fi
+    # Исходник сохраняется и восстанавливается на выходе: прогон не оставляет свои значения
+    # в пользовательском appsettings.Local.json (критерий c1)
+    CFG_BAK="$OUT/appsettings.Local.json.bak"
+    cp "$LOCAL_CFG" "$CFG_BAK"
+    trap restore_local_config EXIT INT TERM
+  fi
   log "собираю бэк и фронт worktree $WORKTREE"
   (cd "$WORKTREE/backend" && dotnet build ClaudeHomeServer.slnx -v q -clp:ErrorsOnly >/dev/null 2>&1)
   (cd "$WORKTREE/frontend" && npm run build >/dev/null 2>&1)
   log "стартую сервер (dataDir=$DATA_DIR)"
-  cat > "$WORKTREE/backend/ClaudeHomeServer/appsettings.Local.json" <<EOF
+  cat > "$LOCAL_CFG" <<EOF
 {
-  "DataPath": "$DATA_DIR",
+  "DataPath": "$DATA_DIR/projects.json",
+  "DefaultProjectsPath": "$DATA_DIR/projects",
   "Urls": "http://127.0.0.1:$PORT",
   "LlmProviders": {
     "qa-perf": {
@@ -62,6 +86,20 @@ EOF
    echo $! > "$OUT/stand.pid")
   SERVER_PID=$(cat "$OUT/stand.pid")
   BASE_URL="http://127.0.0.1:$PORT"
+}
+
+# Восстановление исходного appsettings.Local.json по выходе прогона (M1): исходник
+# из бэкапа, а если его не было — наш временный конфиг удаляется (состояние «файла нет»)
+restore_local_config() {
+  if [ -n "$CFG_BAK" ] && [ -f "$CFG_BAK" ]; then
+    cp "$CFG_BAK" "$LOCAL_CFG"
+    rm -f "$CFG_BAK"
+  elif [ -f "$LOCAL_CFG" ]; then
+    # Бэкапа нет (конфига до прогона не существовало) — снимаем наш временный
+    if grep -q '"DefaultProjectsPath"' "$LOCAL_CFG" 2>/dev/null; then
+      rm -f "$LOCAL_CFG"
+    fi
+  fi
 }
 
 token_of() {
@@ -134,6 +172,11 @@ PYEOF
 # ── Фаза write: пачка tool_result через perf-mock-engine ─────────────────────
 write_phase() {
   local turns="$1"
+  # Окно выборки паспортов — от старта фазы по UTC (M2): дневное имя журнала turn-runs-YYYYMMDD
+  # — UTC (TurnRunLog), локальная date.today() на границе суток промахивалась мимо файла
+  # и давала write-summary.json со всеми n=0/missing=0 при успешных ходах
+  local write_start
+  write_start=$(date -u '+%Y-%m-%dT%H:%M:%S')
   log "фаза write: $turns ходов через мок-движок"
   node "$WORKTREE/scripts/perf/perf-mock-engine.mjs" > "$OUT/mock.log" 2>&1 &
   local mockpid=$!
@@ -154,30 +197,48 @@ write_phase() {
   node "$WORKTREE/scripts/perf/send-turns.mjs" "$BASE_URL" "$TOKEN" "$chat_id" "$turns" > "$OUT/write.log" 2>&1 || true
   kill $mockpid 2>/dev/null || true
   sleep 1
-  # Паспорта ходов: дневной jsonl data/logs/turn-runs-YYYYMMDD.jsonl — новые ходы в хвосте
-  python3 - "$DATA_DIR/logs" "$OUT" <<'PYEOF'
-import json, sys, statistics as st
-from datetime import date
+  # Паспорта ходов: дневные jsonl data/logs/turn-runs-YYYYMMDD.jsonl (имя дня — UTC).
+  # M2 (вердикт a2026082): выборка — ВСЕ журналы с фильтром по времени записи (UTC) от
+  # старта фазы; локальная дата на границе суток промахивалась мимо файла (все n=0 при
+  # успешных ходах). Пустая выборка — error и missing = ожидаемое число ходов, не нули.
+  python3 - "$DATA_DIR/logs" "$OUT" "$turns" "$write_start" <<'PYEOF'
+import glob, json, sys
+from datetime import datetime, timezone
 
-logs, out = sys.argv[1], sys.argv[2]
-today = date.today().strftime('%Y%m%d')
+logs, out, expected_turns, write_start = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+window_start = datetime.strptime(write_start, '%Y-%m-%dT%H:%M:%S').replace(tzinfo=timezone.utc)
+
 passports = []
-try:
-    for line in open(f"{logs}/turn-runs-{today}.jsonl"):
-        try: passports.append(json.loads(line))
-        except Exception: pass
-except FileNotFoundError:
-    print("PASSPORTS: нет файла паспортов за сегодня — ходы не дошли до журнала")
-    passports = []
+for path in sorted(glob.glob(f"{logs}/turn-runs-*.jsonl")):
+    try:
+        for line in open(path):
+            try: passports.append(json.loads(line))
+            except Exception: pass
+    except OSError:
+        pass
 
-# Берём только ходы провайдера perf-mock (наш замер, не чужие ходы стенда)
-ours = [p for p in passports if (p.get("startProvider") or "") == "qa-perf"
-        or (p.get("finalProvider") or "") == "qa-perf" or "perf" in (p.get("startModel") or "")]
+def parse_utc(s):
+    if not s: return None
+    try: return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except Exception: return None
+
+# Берём только ходы ЭТОГО прогона (recordedAt в окне) и провайдера замера qa-perf
+ours = [p for p in passports
+        if (parse_utc(p.get("recordedAt")) or datetime.min.replace(tzinfo=timezone.utc)) >= window_start
+        and ((p.get("startProvider") or "") == "qa-perf"
+             or (p.get("finalProvider") or "") == "qa-perf"
+             or "perf" in (p.get("startModel") or ""))]
+
+FIELDS = ["toolResultCount", "historySaveCount", "historySaveMsTotal",
+          "toolResultHandlingMsTotal", "readLoopBusyMsTotal", "drainCalls", "drainMsTotal"]
 
 def stats(field):
     vals = sorted(p.get(field) for p in ours if isinstance(p.get(field), (int, float)))
     if not vals:
-        return {"n": 0, "missing": len(ours)}
+        # Пустая выборка — не нули: error и missing = ожидавшиеся ходы (M2)
+        entry = {"n": 0, "missing": len(ours) or expected_turns}
+        if not ours: entry["error"] = "нет паспортов прогона"
+        return entry
     return {"n": len(vals), "missing": len(ours) - len(vals),
             "p50": round(vals[len(vals)//2], 1),
             "p90": round(vals[min(len(vals)-1, round(len(vals)*0.9))], 1),
@@ -185,17 +246,30 @@ def stats(field):
 
 write_report = {
     "turns": len(ours),
+    "expectedTurns": expected_turns,
     "toolResultCount": stats("toolResultCount"),
     "historySaveCount": stats("historySaveCount"),
-    "historySaveMsTotal": stats("historySaveMsTotal"),
-    "toolResultHandlingMsTotal": stats("toolResultHandlingMsTotal"),
-    "readLoopBusyMsTotal": stats("readLoopBusyMsTotal"),
-    "drainCalls": stats("drainCalls"),
-    "drainMsTotal": stats("drainMsTotal"),
-    "queueLag": "missing: очередь записи в базовой точке отсутствует (приходит в H1)",
 }
+# Пустая выборка — честная ошибка в сводке, а не тихие нули
+if not ours:
+    write_report["error"] = ("паспортов замера в turn-runs-*.jsonl не найдено "
+                             f"(окно от {write_start} UTC) — ходы не дошли до журнала")
+    for f in FIELDS:
+        write_report[f] = {"n": 0, "missing": expected_turns, "error": "нет паспортов прогона"}
+    json.dump(write_report, open(out + '/write-summary.json', 'w'), ensure_ascii=False, indent=1)
+    print("WRITE: ОШИБКА:", write_report["error"])
+    sys.exit(0)
+
+write_report["toolResultCount"] = stats("toolResultCount")
+write_report["historySaveCount"] = stats("historySaveCount")
+write_report["historySaveMsTotal"] = stats("historySaveMsTotal")
+write_report["toolResultHandlingMsTotal"] = stats("toolResultHandlingMsTotal")
+write_report["readLoopBusyMsTotal"] = stats("readLoopBusyMsTotal")
+write_report["drainCalls"] = stats("drainCalls")
+write_report["drainMsTotal"] = stats("drainMsTotal")
+write_report["queueLag"] = "missing: очередь записи в базовой точке отсутствует (приходит в H1)"
 json.dump(write_report, open(out + '/write-summary.json', 'w'), ensure_ascii=False, indent=1)
-print("WRITE: ходов =", len(ours))
+print("WRITE: ходов =", len(ours), "из ожидавшихся", expected_turns)
 PYEOF
 }
 

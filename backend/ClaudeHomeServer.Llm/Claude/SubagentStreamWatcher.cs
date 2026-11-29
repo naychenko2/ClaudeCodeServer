@@ -201,9 +201,15 @@ internal sealed class SubagentStreamWatcher : IDisposable
         }
     }
 
-    // Счётчики drain за жизнь ватчера (CP2-00): читает ClaudeSession для паспорта хода.
-    internal (int Calls, long MsTotal) GetDrainStats() =>
-        ((int)Interlocked.Read(ref _drainCalls), Interlocked.Read(ref _drainMsTotal));
+    // Дельта drain с последнего снятия (CP2-00, вердикт a2026082/M4): снимается на финализации
+    // паспорта хода, снятые значения обнуляются — иначе same-process ходы (ватчер
+    // переиспользуется, счётчики копятся) получали бы НАКОПИТЕЛЬНЫЕ числа и метрика
+    // удваивалась с каждым ходом пачки. Остаток параллельного drain после снятия уезжает
+    // в следующий ход — как у write-фаз (TurnAccumulator.TakeWritePhaseDelta).
+    // 0 вызовов — настоящий ноль: ход был без drain'а.
+    internal (int Calls, long MsTotal) TakeDrainDelta() =>
+        ((int)Interlocked.Exchange(ref _drainCalls, 0),
+         Interlocked.Exchange(ref _drainMsTotal, 0));
 
     /// <summary>
     /// Прогон агента(ов) объявлен завершённым: дочитываем хвост транскрипта и отдаём паспорта

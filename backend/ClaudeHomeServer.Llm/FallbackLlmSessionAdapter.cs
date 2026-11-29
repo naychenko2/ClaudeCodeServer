@@ -82,8 +82,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     private readonly Func<CliRetryStats>? _cliRetryStats;
     // Замеры фаз старта хода (ClaudeSession.TurnStartTimings). null (тесты/без фабрики) — полей в паспорте нет.
     private readonly Func<TurnStartTimings>? _startTimings;
-    // Счётчики drain сабагент-ватчера (CP2-00). null (тесты/без фабрики) — полей в паспорте нет.
-    private readonly Func<(int Calls, long MsTotal)>? _drainTimings;
+    // Счётчики drain сабагент-ватчера дельтой за ход (CP2-00, вердикт a2026082/M4). null
+    // («ватчера не было», тесты/без фабрики) — полей в паспорте нет; (0, 0) — настоящий ноль.
+    private readonly Func<(int Calls, long MsTotal)?>? _drainTimings;
     // Колбэк персиста сессий (SessionManager.SaveSessions через фабрику/контекст): нужен,
     // чтобы переписать sessions.json ВОССТАНОВЛЕННЫМИ значениями после restore в finally —
     // иначе финальный result успевает сохранить подменённую модель (ApplyStatusAsync →
@@ -172,7 +173,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         string? turnOwnerId = null,
         LocalEngineBusyTracker? localGate = null,
         Func<TurnStartTimings>? startTimings = null,
-        Func<(int Calls, long MsTotal)>? drainTimings = null,
+        Func<(int Calls, long MsTotal)?>? drainTimings = null,
         Func<string, string, Task<bool>>? restoreSteer = null)
     {
         _isChildTurn = isChildTurn;
@@ -1524,6 +1525,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                     // фабрики/тесты, CLI не дотягивал (нули в паспорте).
                     var cliRetry = _cliRetryStats?.Invoke();
                     var startTimings = _startTimings?.Invoke();
+                    // Дельта drain снимается ОДНИМ вызовом до инициализатора паспорта (M4):
+                    // замыкание обнуляет счётчики ватчера — второй вызов вернул бы нули.
+                    var drain = _drainTimings?.Invoke();
                     // Счётчики журнала добавок (W3-JOURNAL) — с текущего состояния журнала на
                     // момент конца оркестрации; журнал пуст (обычный ход) → нули.
                     var steerCounts = CountSteers(turn);
@@ -1583,11 +1587,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                         // W5-BLOCKERS п.3: «Стоп» — терминальный исход недоказанных добавок,
                         // отдельно от Lost (отказа восстановления не было)
                         SteersCancelled = steerCounts.Cancelled,
-                        // Счётчики drain (CP2-00): входы в DrainAsync и суммарное время
-                        // немедленных сканов транскрипта сабагентов. null — замеры не собраны
-                        // (тесты/без фабрики), в jsonl не пишутся.
-                        DrainCalls = _drainTimings?.Invoke().Calls,
-                        DrainMsTotal = _drainTimings?.Invoke().MsTotal,
+                        // Счётчики drain (CP2-00): дельта за ход — входы в DrainAsync и суммарное
+                        // время немедленных сканов. null («ватчера не было») в jsonl не пишется,
+                        // (0, 0) — настоящий ноль ход без drain'а, доезжает в паспорт.
+                        DrainCalls = drain?.Calls,
+                        DrainMsTotal = drain?.MsTotal,
                     };
                 }
                 catch (Exception ex)

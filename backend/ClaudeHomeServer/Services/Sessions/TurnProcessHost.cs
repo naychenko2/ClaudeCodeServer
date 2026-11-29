@@ -291,6 +291,44 @@ public sealed class TurnProcessHost
     private Func<string, string, Task<bool>> BuildRestoreSteer(string sessionId)
         => (text, steerId) => RestoreSteerCoreAsync(sessionId, text, steerId);
 
+    // Общая операция постановки восстановленного уточнения: «поставить или поднять до replay».
+    // CAS по ClaimedSteerIds живёт в EnqueuePendingAsync: первый пришедший ставит запись,
+    // поздний второй записи той же пары не заводит. Если поздний требует модель (modelReplay=true),
+    // а стоящая запись поставлена без требования модели (поздний вердик после собственной
+    // постановки CompleteSteerIntakeAsync) — она поднимается до полной replay-доставки под
+    // PendingLock (W5-BLOCKERS п.1: раньше подъём был только на явном знании «ключ занят», и
+    // вызов, столкнувшийся с постановкой в гонке, получал Duplicate и оставлял запись
+    // SteerModelReplay=false — журнал считал id Restored, а текст модели не уходил).
+    // false — QueueFull: состояние приёма держится, повторный restore обязан прочитать
+    // настоящие флаги.
+    private async Task<bool> EnqueueOrUpgradeSteerAsync(string sessionId, SessionEntry entry, string text,
+        string steerId, bool historyRecorded, bool livePublished, string? senderConnectionId,
+        bool modelReplay)
+    {
+        var result = await _queue.EnqueuePendingAsync(sessionId, entry, text,
+            senderPersonaId: null, senderOrigin: null, agentDepth: 0,
+            kind: PendingKind.SteerRestore, steerId: steerId,
+            historyRecorded: historyRecorded, livePublished: livePublished,
+            senderConnectionId: senderConnectionId, steerModelReplay: modelReplay);
+        if (result is SendAndWaitResult.QueueFull) return false;
+        if (modelReplay && result is SendAndWaitResult.Queued { Duplicate: true })
+        {
+            lock (entry.PendingLock)
+            {
+                for (var i = 0; i < entry.Pending.Count; i++)
+                {
+                    var q = entry.Pending[i];
+                    if (q.Kind == PendingKind.SteerRestore && q.SteerId == steerId && !q.SteerModelReplay)
+                    {
+                        entry.Pending[i] = q with { SteerModelReplay = true };
+                        break;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
     // Постановка восстановленного уточнения в очередь следующего хода. До завершения приёма
     // (IntakeCompleted) restore ничего не публикует: он лишь отмечает потребность, а постановку
     // сделает CompleteSteerIntakeAsync — иначе drain увидел бы SteerRestore раньше, чем приём
@@ -303,25 +341,6 @@ public sealed class TurnProcessHost
         Task? wait = null;
         lock (entry.PendingLock)
         {
-            // Уже поставлено либо ключ занят отказом приёма.
-            if (entry.ClaimedSteerIds.Contains(steerId))
-            {
-                // W3-REGRESS (дефект b585f956): поставил сам сервер — приём закончился с
-                // незаписанной историей/недоставленным live, а о доставке в тот момент ничего
-                // не было известно. Этот вызов — слова владельца доказательства: доставка НЕ
-                // доказана, значит текст ещё должен модели. Стоящую в очереди запись поднимаем
-                // до полной replay-доставки; второй записи той же пары нет (дедуп по ключу).
-                for (var i = 0; i < entry.Pending.Count; i++)
-                {
-                    var q = entry.Pending[i];
-                    if (q.Kind == PendingKind.SteerRestore && q.SteerId == steerId && !q.SteerModelReplay)
-                    {
-                        entry.Pending[i] = q with { SteerModelReplay = true };
-                        break;
-                    }
-                }
-                return true;
-            }
             state = entry.SteerIntakes.GetValueOrDefault(steerId);
             if (state is { Finished: false })
             {
@@ -337,18 +356,17 @@ public sealed class TurnProcessHost
         // live/наблюдателя — по LivePublished; исходное соединение отправителя переносится,
         // чтобы повторный live не дублировал его оптимистичный баллон.
         // Здесь текст требует модели всегда: до этого места доходит только вызов адаптера
-        // (его журнал сказал «не доказано») — SteerModelReplay=true.
-        var result = await _queue.EnqueuePendingAsync(sessionId, entry, text,
-            senderPersonaId: null, senderOrigin: null, agentDepth: 0,
-            kind: PendingKind.SteerRestore, steerId: steerId,
+        // (его журнал сказал «не доказано») — modelReplay=true. Стоит уже поставленная запись
+        // (сервер опередил в гонке) — общая операция поднимет её до полной replay-доставки.
+        var ok = await EnqueueOrUpgradeSteerAsync(sessionId, entry, text, steerId,
             historyRecorded: state?.Recorded ?? false, livePublished: state?.LivePublished ?? false,
-            senderConnectionId: state?.SenderConnectionId, steerModelReplay: true);
+            senderConnectionId: state?.SenderConnectionId, modelReplay: true);
         // Состояние приёма прочитано — из реестра оно убирается (ClaimedSteerIds остаётся:
         // дедуп поздних вердиктов держит он, а не состояние). На QueueFull постановка не
         // удалась — состояние держится: повторный restore обязан прочитать настоящие флаги.
-        if (state is not null && result is not SendAndWaitResult.QueueFull)
+        if (state is not null && ok)
             lock (entry.PendingLock) entry.SteerIntakes.Remove(steerId);
-        return result is not SendAndWaitResult.QueueFull;
+        return ok;
     }
 
     // «IntakeCompleted»: приём уточнения закончился — история записана (recorded) и live
@@ -393,17 +411,19 @@ public sealed class TurnProcessHost
         {
             if (restoreText is not null)
             {
-                var result = await _queue.EnqueuePendingAsync(sessionId, entry, restoreText,
-                    senderPersonaId: null, senderOrigin: null, agentDepth: 0,
-                    kind: PendingKind.SteerRestore, steerId: steerId,
+                var ok = await EnqueueOrUpgradeSteerAsync(sessionId, entry, restoreText, steerId,
                     historyRecorded: recorded, livePublished: livePublished,
-                    senderConnectionId: state.SenderConnectionId, steerModelReplay: modelReplay);
+                    senderConnectionId: state.SenderConnectionId, modelReplay: modelReplay);
                 // Restore прочитан этой постановкой — состояние убирается; на QueueFull оно
                 // держится: ожидающий restore проснётся и повторит постановку с настоящими
                 // флагами (дедуп по ClaimedSteerIds не даст второго сообщения).
-                if (result is not SendAndWaitResult.QueueFull)
+                if (ok)
                     lock (entry.PendingLock) entry.SteerIntakes.Remove(steerId);
             }
+            // Полный успешный приём (restore не ставился) здесь НЕ чистит состояние: пока ход
+            // жив, оно — единственный носитель настоящих Recorded/LivePublished для позднего
+            // вызова адаптера («не доказано» при целой истории/live). Уборка — на терминале
+            // хода (SessionEntry.ClearFinishedSteerIntakes), всегда после этого вызова.
         }
         catch (Exception ex)
         {
@@ -422,6 +442,14 @@ public sealed class TurnProcessHost
     // только после него restore вправе считать историю записанной.
     internal Task SaveAccumulatorSnapshotAsync(SessionEntry entry)
         => _sessionHistory.SaveAccumulatorSnapshotAsync(entry);
+
+    // Системная карточка в ленту и историю (W5-BLOCKERS п.6): та же делегация роли истории,
+    // что у аккумулятора, — приём не получает одиннадцатую зависимость. Сбой сохранения
+    // гасит сама роль истории: предупреждение доставляется и при сломанном хранилище
+    // (Durable-гарантии самому предупреждению нет — оно и есть сигнал того, что хранилище
+    // не сработало).
+    internal Task AppendStoredAsync(string sessionId, StoredMessage stored, ServerMessage broadcast)
+        => _sessionHistory.AppendStoredAsync(sessionId, stored, broadcast);
 
     // === Ожидание устройства локального проекта (ADR-016, вариант А плана §5) ===
 

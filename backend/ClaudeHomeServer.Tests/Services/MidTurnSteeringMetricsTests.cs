@@ -89,15 +89,17 @@ public class MidTurnSteeringMetricsTests
     // ── 1. Закрытый набор и инструмент ────────────────────────────────────────────────────
 
     [Fact]
-    public async Task MidTurnSteers_FiveOutcomes_InstrumentIsInCoreMeter()
+    public async Task MidTurnSteers_SixOutcomes_InstrumentIsInCoreMeter()
     {
-        // Закрытый набор — сам enum: шестого значения привнести нельзя.
+        // Закрытый набор — сам enum. Седьмого значения привнести нельзя; Cancelled добавлен
+        // W5-BLOCKERS п.3: «Стоп» — терминальный исход недоказанного, отдельно от Lost.
         Enum.GetNames<ServerMetrics.MidTurnSteerOutcome>().Should().BeEquivalentTo(
             nameof(ServerMetrics.MidTurnSteerOutcome.Accepted),
             nameof(ServerMetrics.MidTurnSteerOutcome.FallbackQueue),
             nameof(ServerMetrics.MidTurnSteerOutcome.Replayed),
             nameof(ServerMetrics.MidTurnSteerOutcome.Restored),
-            nameof(ServerMetrics.MidTurnSteerOutcome.Lost));
+            nameof(ServerMetrics.MidTurnSteerOutcome.Lost),
+            nameof(ServerMetrics.MidTurnSteerOutcome.Cancelled));
 
         var samples = await CaptureSteersAsync(async () =>
         {
@@ -106,7 +108,7 @@ public class MidTurnSteeringMetricsTests
             await Task.CompletedTask;
         });
 
-        samples.Should().HaveCount(5, "ровно по одному событию на каждое значение");
+        samples.Should().HaveCount(6, "ровно по одному событию на каждое значение");
         samples.Should().OnlyContain(s => s.Meter == ServerMetrics.MeterName,
             "инструмент зарегистрирован в Meter ClaudeHomeServer.Core");
         samples.Should().OnlyContain(s => s.Instrument == "ccs.mid_turn_steers");
@@ -114,7 +116,7 @@ public class MidTurnSteeringMetricsTests
         // Тег — существующий outcome, нового в записях нет (AllowedTags не расширен).
         samples.Should().OnlyContain(s => s.Tags.Keys.SequenceEqual(new[] { "outcome" }));
         samples.Select(s => s.Tags["outcome"] as string).ToList().Should().BeEquivalentTo(
-            new[] { "accepted", "fallback_queue", "replayed", "restored", "lost" });
+            new[] { "accepted", "fallback_queue", "replayed", "restored", "lost", "cancelled" });
         ServerMetrics.AllowedTags.Should().Contain("outcome");
     }
 
@@ -131,6 +133,7 @@ public class MidTurnSteeringMetricsTests
             ("replayed", "MidTurnSteerOutcome.Replayed"),
             ("restored", "MidTurnSteerOutcome.Restored"),
             ("lost", "MidTurnSteerOutcome.Lost"),
+            ("cancelled", "MidTurnSteerOutcome.Cancelled"),
         };
 
         var owners = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -154,7 +157,7 @@ public class MidTurnSteeringMetricsTests
         owners["ClaudeHomeServer/Services/Sessions/TurnIntake.cs"]
             .Should().BeEquivalentTo("accepted", "fallback_queue");
         owners["ClaudeHomeServer.Llm/FallbackLlmSessionAdapter.cs"]
-            .Should().BeEquivalentTo("replayed", "restored", "lost");
+            .Should().BeEquivalentTo("replayed", "restored", "lost", "cancelled");
 
         // Явный запрет второй точки: ни ClaudeSession, ни PendingQueueService.
         owners.Should().NotContainKey("ClaudeHomeServer.Llm/Claude/ClaudeSession.cs");

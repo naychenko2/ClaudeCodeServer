@@ -1588,6 +1588,14 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // статус, процесс, очередь и
     // обвязки хода не трогаются; «В очереди» закрывается фазой done. Один steerId — одна такая
     // доставка: ключ держит ClaimedSteerIds, повторного сообщения тот же стир не получит.
+    // W5-BLOCKERS п.6: если и дописка не удалась — реплика потеряна честно, и человек видит
+    // ответ без своей реплики и без причины: к этому финалу идёт видимая плашка. Предупреждение
+    // остаётся сигналом, а не ошибкой: ход, статус и доставка не меняются; Durable-гарантии
+    // самому предупреждению нет (хранилище именно сломано) — сбой сохранения гасит роль
+    // истории, live-карточка уходит и так.
+    private const string SteerLostReason = "steer_lost";
+    private const string SteerLostText = "Уточнение не удалось сохранить, оно могло быть учтено в ответе.";
+
     private async Task RepairSteerAsync(string sessionId, SessionEntry entry, QueuedMessage next,
         bool queuedShown)
     {
@@ -1602,8 +1610,13 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             historyOk = await RecordAcceptedUserMessageAsync(entry, next.Text, next.AttachedPaths ?? [],
                 next.SenderOrigin, next.StaffNote, next.SenderUserId);
             if (!historyOk)
+            {
                 _log.LogWarning("Дописывающая запись уточнения {Session} (steer {Steer}) не удалась — реплика потеряна",
                     sessionId, next.SteerId);
+                await _process.AppendStoredAsync(sessionId,
+                    new StoredWorkLoopStoppedMessage(SteerLostReason, SteerLostText),
+                    new WorkLoopStoppedMessage(SteerLostReason, SteerLostText));
+            }
         }
 
         if (!next.LivePublished && historyOk)

@@ -739,4 +739,102 @@ public class FallbackSteerJournalTests
         p.SteersAccepted.Should().Be(2);
         p.SteersRestored.Should().Be(2);
     }
+
+    // ── 17. Ротация не теряет расход: primary+tail сгоревшей попытки в итоговом result ──
+
+    // W5-BLOCKERS п.2: до правки FinalizeWithSteersAsync возвращался до агрегирования, а
+    // BeginAttempt обнулял PrimaryResult/SteerTail — расход первой попытки терялся (LastCostState
+    // уже сдвинут, восстановить его нечем). Мутация «убрать NoteUnemitted в ветке (б)» краснит
+    // ровно этот тест: итоговая сумма становится 150/100 вместо 300/200.
+    [Fact]
+    public async Task Journal_SteerRotation_RotatedAttemptCostFoldedIntoFinalResult()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка без доказательства", id)).Should().Be(SteerOutcome.Accepted);
+
+        // Первая попытка: primary + хвост (реальный расход эпизода), вердикт недоказан → ротация.
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        // Финал: второй вердикт тоже недоказан, ротировать нечем → restore принят → success.
+        await WaitForAsync(() => secondEmitted, "второй primary обработан");
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        // Внешний result ровно один, и в нём обе попытки: primary+tail первой (150/100, 2.0,
+        // 200 мс, api 40) + primary+tail второй (те же).
+        Downstream().OfType<ResultMessage>().Should().ContainSingle("один внешний result на ход");
+        var res = SingleResult();
+        res.Subtype.Should().Be("success");
+        res.Usage!.InputTokens.Should().Be(300);
+        res.Usage.OutputTokens.Should().Be(200);
+        res.TotalCostUsd.Should().Be(4.0);
+        res.DurationMs.Should().Be(400);
+        res.NumTurns.Should().Be(2);
+        res.DurationApiMs.Should().Be(80);
+    }
+
+    // ── 18. Тот же расход доживает до Fail*-финала: исчерпание после ротации ────────────
+
+    // Вторая попытка умирает без result → FailExhausted. Его синтетический error раньше нёс
+    // нули: расход сгоревшей стир-ротации терялся вовсе. Мутация «убрать складывание в
+    // FailExhausted» краснит ровно этот тест.
+    [Fact]
+    public async Task Journal_SteerRotationThenExhaustion_RotatedCostFoldedIntoErrorResult()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка, которой не везёт", id)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        h.Inner.Scripts.Enqueue(() => h.Inner.Emit(new ExitedMessage(h.Inner.SubmittedTurnSeq)));
+        await h.Sut.OnSteerVerdictAsync(VerdictUnproven(id)); // с хвостом: он тоже часть расхода
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал исчерпания");
+        var res = SingleResult();
+        res.Subtype.Should().Be("error", "исчерпание — честный error");
+        res.Usage!.InputTokens.Should().Be(150, "primary+tail ротированной попытки");
+        res.Usage.OutputTokens.Should().Be(100);
+        res.TotalCostUsd.Should().Be(2.0);
+        Restores().Should().ContainSingle().Which.Id.Should().Be(id, "restore до терминала — прежний порядок");
+    }
+
+    // ── 19. «Стоп» — терминальный Cancelled недоказанных, отдельно от Lost ──────────────
+
+    // W5-BLOCKERS п.3: раньше «Стоп» оставлял журнал с Accepted без исхода (Accepted=N,
+    // Restored=0, Lost=0) — инвариант «без потерь» на прерванном ходу был неразличим.
+    // Автоматического восстановления новым ходом нет по-прежнему (прежняя семантика).
+    // Мутация «убрать MarkUnprovenCancelled» краснит ровно этот тест.
+    [Fact]
+    public async Task Journal_UserStop_MarksUnprovenSteersCancelledNotLost()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("добавка, прерванная стопом", id)).Should().Be(SteerOutcome.Accepted);
+
+        // «Стоп» посреди ожидания терминала попытки: linked-токен рвёт ожидание,
+        // терминальный Exited отдаёт сам фолбэк (прежний контракт interrupt).
+        h.Sut.Interrupt();
+        await WaitForAsync(() => Downstream().OfType<ExitedMessage>().Any(), "терминал прерванного хода");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        Events().Should().ContainSingle();
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted");
+        p.SteersAccepted.Should().Be(1);
+        p.SteersCancelled.Should().Be(1, "терминальный исход недоказанного — отдельно от Lost");
+        p.SteersLost.Should().Be(0, "отказа восстановления не было");
+        p.SteersRestored.Should().Be(0, "после «Стоп» никто не начинает восстановление сам");
+        Restores().Should().BeEmpty("шов восстановления на этом пути не зовётся");
+    }
 }

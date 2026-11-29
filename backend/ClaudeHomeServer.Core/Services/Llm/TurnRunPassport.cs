@@ -168,6 +168,13 @@ public sealed record TurnRunPassport(
     /// инварианта «без потерь»: nonzero — была причина смотреть лог журнала.
     /// </summary>
     public int SteersLost { get; init; }
+
+    /// <summary>
+    /// Снятых «Стоп» человека (W5-BLOCKERS п.3): недоказанные на момент прерывания — их исход
+    /// больше не ни доказывается, ни восстанавливается автоматически. Отдельно от Lost: отказа
+    /// восстановления не было, ход оборван человеком.
+    /// </summary>
+    public int SteersCancelled { get; init; }
 }
 
 /// <summary>

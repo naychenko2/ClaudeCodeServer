@@ -881,7 +881,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
 
             while (!_cts.IsCancellationRequested)
             {
-                if (_userInterrupted) { turnOutcome = "interrupted"; await SettleAsync(turn); return; }
+                if (_userInterrupted) { turnOutcome = "interrupted"; MarkUnprovenCancelled(turn); await SettleAsync(turn); return; }
 
                 attempted.Add((currentModel, currentKey));
 
@@ -925,6 +925,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                         if (_userInterrupted)
                         {
                             turnOutcome = "interrupted";
+                            MarkUnprovenCancelled(turn);
                             lock (turn.Sync)
                             {
                                 if (!turn.Settled)
@@ -1014,6 +1015,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                         if (_userInterrupted)
                         {
                             turnOutcome = "interrupted";
+                            MarkUnprovenCancelled(turn);
                             // inner не успел прислать ExitedMessage (race на стенде 2026-09-05:
                             // CLI убит, финализация застряла на pipe, drain не дошёл) — downstream
                             // (SessionManager, редуктор ленты) без ExitedMessage считает ход
@@ -1040,7 +1042,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                 attemptSlot?.Dispose();
                 attemptSlot = null;
 
-                if (_userInterrupted) { turnOutcome = "interrupted"; await SettleAsync(turn); return; }
+                if (_userInterrupted) { turnOutcome = "interrupted"; MarkUnprovenCancelled(turn); await SettleAsync(turn); return; }
 
                 // Успех (нет ошибки доставки) — задержанный result уходит наружу, ход окончен.
                 // Снимаем кулдаун с провайдера ФАКТИЧЕСКОЙ попытки (currentKey): успешный ход —
@@ -1108,7 +1110,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                 lastClass = cls;
                 // Прерывание пользователем — нейтральный финал: без ошибки, без ротации (даже если
                 // обрыв успел классифицироваться как None по InterruptedByUser).
-                if (outcome.InterruptedByUser) { turnOutcome = "interrupted"; await SettleAsync(turn); return; }
+                if (outcome.InterruptedByUser) { turnOutcome = "interrupted"; MarkUnprovenCancelled(turn); await SettleAsync(turn); return; }
                 // None — неопознанная/содержательная ошибка: фолбэк НЕ запускаем (ADR fail-closed —
                 // не жечь лимиты других аккаунтов о неопознанную проблему). Но «не запускаем» ≠
                 // «всё в порядке»: ход обязан завершиться error, а не штатным finished (исходная
@@ -1571,6 +1573,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                         SteersReplayed = steerCounts.Replayed,
                         SteersRestored = steerCounts.Restored,
                         SteersLost = steerCounts.Lost,
+                        // W5-BLOCKERS п.3: «Стоп» — терминальный исход недоказанных добавок,
+                        // отдельно от Lost (отказа восстановления не было)
+                        SteersCancelled = steerCounts.Cancelled,
                     };
                 }
                 catch (Exception ex)
@@ -2117,6 +2122,19 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         if (lost) LogWarn($"Журнал: часть добавок потеряна к финалу хода (sid={Info.Id})");
     }
 
+    // W5-BLOCKERS п.3: «Стоп» человека — терминальный учёт недоказанных добавок: состояние
+    // Cancelled + событие метрики на каждый id; исход — в паспорте (SteersCancelled), отдельно
+    // от Lost: отказа восстановления не было, и автоматического восстановления новым ходом
+    // после «Стоп» нет по прежней семантике. Вызывается на каждом пути turnOutcome=interrupted.
+    private void MarkUnprovenCancelled(FallbackTurn turn)
+    {
+        int n;
+        lock (turn.Sync) n = turn.MarkUnprovenCancelled();
+        for (var i = 0; i < n; i++)
+            ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.Cancelled);
+        if (n > 0) LogInfo($"Журнал: {n} недоказанных добавок сняты «Стоп» (sid={Info.Id}) — терминальный Cancelled");
+    }
+
     private async Task<bool> RestoreUnprovenAsync(FallbackTurn turn)
     {
         List<(string Id, string Text)> targets;
@@ -2208,10 +2226,52 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
 
     private static long? AddApiMs(long? a, long? b) => a is null ? b : a.Value + (b ?? 0);
 
+    // Сумма двух готовых ResultMessage (состав накопителя Unemitted): те же null-safe поля,
+    // что у AggregateWithTail. Subtype/ApiErrorStatus/фолбэк-поля — от a: сумма остаётся
+    // «расходной частью», исход называет финальный result.
+    private static ResultMessage SumResults(ResultMessage a, ResultMessage b) => new(
+        a.Subtype,
+        a.DurationMs + b.DurationMs,
+        a.NumTurns + b.NumTurns,
+        AddUsage(a.Usage, b.Usage),
+        AddCost(a.TotalCostUsd, b.TotalCostUsd),
+        a.ApiErrorStatus ?? b.ApiErrorStatus,
+        a.PermissionDenials ?? b.PermissionDenials,
+        b.ContextTokens ?? a.ContextTokens,
+        b.UsageModel ?? a.UsageModel,
+        AddApiMs(a.DurationApiMs, b.DurationApiMs),
+        a.PromptCache ?? b.PromptCache,
+        b.UpstreamProvider ?? a.UpstreamProvider,
+        b.UpstreamModel ?? a.UpstreamModel);
+
+    // W5-BLOCKERS п.2: в_final внешнего result хода складывается невыпущенный расход —
+    // накопитель ротированных попыток (turn.Unemitted) и хвост текущей попытки (tail, его
+    // own-агрегация через AggregateWithTail(null, tail)). Исход final'а (Subtype,
+    // ApiErrorStatus) не трогается: чужой расход не маскирует отказ. Пусто — тот же final.
+    private static ResultMessage WithUnemittedCost(ResultMessage final, ResultMessage? unemitted, SteerTailResult? tail)
+    {
+        if (unemitted is null && tail is null) return final;
+        ResultMessage extra;
+        if (tail is null) extra = unemitted!;
+        else
+        {
+            var tailPart = AggregateWithTail(null, tail);
+            extra = unemitted is null ? tailPart : SumResults(unemitted, tailPart);
+        }
+        return SumResults(final, extra) with { Subtype = final.Subtype, ApiErrorStatus = final.ApiErrorStatus };
+    }
+
+    // Чтение невыпущенного расхода для финализаторов — под turn.Sync: поздний вердикт ещё
+    // может дописать SteerTail после того, как held уже скопирован.
+    private static (ResultMessage? Unemitted, SteerTailResult? Tail) UnemittedOf(FallbackTurn turn)
+    {
+        lock (turn.Sync) return (turn.Unemitted, turn.SteerTail);
+    }
+
     // Счётчики журнала для паспорта: уникальные id по состояниям. SteersReplayed — все
     // когда-либо Carried (переживает переход в Restored/Lost через EverCarried), а не только
     // текущие Carried: «сколько добавок доезжали текстом попытки» — вопрос на весь ход.
-    private static (int Accepted, int Replayed, int Restored, int Lost) CountSteers(FallbackTurn turn)
+    private static (int Accepted, int Replayed, int Restored, int Lost, int Cancelled) CountSteers(FallbackTurn turn)
     {
         lock (turn.Sync)
         {
@@ -2219,7 +2279,8 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                 turn.Steers.Count,
                 turn.Steers.Count(s => s.EverCarried),
                 turn.Steers.Count(s => s.State == SteerState.Restored),
-                turn.Steers.Count(s => s.State == SteerState.Lost));
+                turn.Steers.Count(s => s.State == SteerState.Lost),
+                turn.Steers.Count(s => s.State == SteerState.Cancelled));
         }
     }
 
@@ -2254,6 +2315,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                 currentKey, chain, ref ci, ContextEstimate());
             if (next is not null)
             {
+                // Расход этой попытки не будет выпущен (следующий BeginAttempt обнуляет
+                // PrimaryResult/SteerTail) — он идёт в накопитель и доедет до внешнего result
+                // хода (W5-BLOCKERS п.2).
+                lock (turn.Sync) turn.NoteUnemitted(turn.PrimaryResult, turn.SteerTail);
                 ApplyTarget(next);
                 if (next.Label is not null)
                     await _downstream(new ProviderSwitchedMessage(next.Key, next.Model, next.Label,
@@ -2284,6 +2349,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
                 // (SteersLost).
                 aggregated = aggregated with { Subtype = "error" };
             }
+            // Расход ротированных попыток (если они были) доезжает до единственного внешнего
+            // result (W5-BLOCKERS п.2): без этого он терялся — LastCostState уже сдвинут.
+            aggregated = WithUnemittedCost(aggregated, turn.Unemitted, null);
             // Единственный терминал: задержанные сообщения попытки (кроме их Result'ов) идут
             // за агрегированным result — тот же порядок, что у SettleAsync/Fail* финалов.
             held = [aggregated, .. turn.Held.Where(m => m is not ResultMessage)];
@@ -2318,6 +2386,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
             : new ResultMessage("error", orig?.DurationMs ?? 0, orig?.NumTurns ?? 0,
                 orig?.Usage, orig?.TotalCostUsd,
                 ApiErrorStatus: orig?.ApiErrorStatus ?? end.Result?.ApiErrorStatus);
+        // W5-BLOCKERS п.2: хвост этой попытки и расход ротированных — реальный, он сдвинул
+        // cost-state и нигде больше не учтётся: складывается в единственный внешний result.
+        var (unemitted, tail) = UnemittedOf(turn);
+        result = WithUnemittedCost(result, unemitted, tail);
         // Ход реально не состоялся — задержанную ошибку показываем, и строго ПЕРЕД финальным
         // result. Порядок инвариантен: SessionManager по паре ErrorMessage{ExpectResultFollows}
         // → ResultMessage разбирает конец хода ровно один раз (SessionEntry.SkipNextTeamTurnEnd
@@ -2358,11 +2430,15 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         await _downstream(new ErrorMessage(TurnFailureText.LocalModelDown, ExpectResultFollows: true, Details: raw));
 
         var orig = held.OfType<ResultMessage>().FirstOrDefault();
-        await _downstream(orig is { Subtype: "error" }
+        var failed = orig is { Subtype: "error" }
             ? orig
             : new ResultMessage("error", orig?.DurationMs ?? 0, orig?.NumTurns ?? 0,
                 orig?.Usage, orig?.TotalCostUsd,
-                ApiErrorStatus: orig?.ApiErrorStatus ?? end.Result?.ApiErrorStatus));
+                ApiErrorStatus: orig?.ApiErrorStatus ?? end.Result?.ApiErrorStatus);
+        // W5-BLOCKERS п.2: хвост этой попытки и расход ротированных — реальный, он сдвинул
+        // cost-state и нигде больше не учтётся: складывается в единственный внешний result.
+        var (unemitted, tail) = UnemittedOf(turn);
+        await _downstream(WithUnemittedCost(failed, unemitted, tail));
         foreach (var m in held.Where(m => m is not ResultMessage and not ErrorMessage))
             await _downstream(m);
     }
@@ -2420,7 +2496,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         }
 
         await _downstream(new ErrorMessage(TurnFailureText.LocalModelsPaused, ExpectResultFollows: true));
-        await _downstream(new ResultMessage("error", 0, 0, null, null));
+        // W5-BLOCKERS п.2: ход мог дойти до этого гейта после стир-ротации на локальную пару —
+        // её расход уже сдвинул cost-state и учтётся только здесь.
+        var (unemitted, tail) = UnemittedOf(turn);
+        await _downstream(WithUnemittedCost(new ResultMessage("error", 0, 0, null, null), unemitted, tail));
         foreach (var m in held.Where(m => m is not ResultMessage and not ErrorMessage))
             await _downstream(m);
     }
@@ -2437,7 +2516,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         }
 
         await _downstream(new ErrorMessage(TurnFailureText.LocalEngineBusy(running, refusal), ExpectResultFollows: true));
-        await _downstream(new ResultMessage("error", 0, 0, null, null));
+        // W5-BLOCKERS п.2: тот же случай, что у LocalModelsPaused: ротация на локальную пару
+        // могла предшествовать этому гейту — её невыпущенный расход учитывается здесь.
+        var (unemitted, tail) = UnemittedOf(turn);
+        await _downstream(WithUnemittedCost(new ResultMessage("error", 0, 0, null, null), unemitted, tail));
         foreach (var m in held.Where(m => m is not ResultMessage and not ErrorMessage))
             await _downstream(m);
     }
@@ -2462,10 +2544,13 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         await _downstream(new ErrorMessage(TurnFailureText.Window1MUnavailable, ExpectResultFollows: true, Action: "window-1m-drop"));
 
         var orig = held.OfType<ResultMessage>().FirstOrDefault();
-        await _downstream(orig is { Subtype: "error" }
+        var failed = orig is { Subtype: "error" }
             ? orig
             : new ResultMessage("error", orig?.DurationMs ?? 0, orig?.NumTurns ?? 0,
-                orig?.Usage, orig?.TotalCostUsd));
+                orig?.Usage, orig?.TotalCostUsd);
+        // W5-BLOCKERS п.2: тот же складываемый невыпущенный расход, что у остальных Fail*-финалов.
+        var (unemitted, tail) = UnemittedOf(turn);
+        await _downstream(WithUnemittedCost(failed, unemitted, tail));
         foreach (var m in held.Where(m => m is not ResultMessage and not ErrorMessage))
             await _downstream(m);
     }
@@ -2505,11 +2590,15 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         // Финальный result — ошибочный: ход не состоялся, и статус чата обязан это показать
         // (иначе провал маскируется штатным finished — та же половина P29, что у FailClosed).
         var orig = held.OfType<ResultMessage>().FirstOrDefault();
-        await _downstream(orig is { Subtype: "error" }
+        var failed = orig is { Subtype: "error" }
             ? orig
             : new ResultMessage("error", orig?.DurationMs ?? 0, orig?.NumTurns ?? 0,
                 orig?.Usage, orig?.TotalCostUsd,
-                ApiErrorStatus: orig?.ApiErrorStatus ?? end.Result?.ApiErrorStatus));
+                ApiErrorStatus: orig?.ApiErrorStatus ?? end.Result?.ApiErrorStatus);
+        // W5-BLOCKERS п.2: хвост этой попытки и расход ротированных — реальный, он сдвинул
+        // cost-state и нигде больше не учтётся: складывается в единственный внешний result.
+        var (unemitted, tail) = UnemittedOf(turn);
+        await _downstream(WithUnemittedCost(failed, unemitted, tail));
         foreach (var m in held.Where(m => m is not ResultMessage and not ErrorMessage))
             await _downstream(m);
     }
@@ -2540,11 +2629,15 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         // Финальный result — ошибочный: ход не состоялся, и статус чата обязан это показать
         // (иначе провал маскируется штатным finished — та же половина P29, что у FailClosed).
         var orig = held.OfType<ResultMessage>().FirstOrDefault();
-        await _downstream(orig is { Subtype: "error" }
+        var failed = orig is { Subtype: "error" }
             ? orig
             : new ResultMessage("error", orig?.DurationMs ?? 0, orig?.NumTurns ?? 0,
                 orig?.Usage, orig?.TotalCostUsd,
-                ApiErrorStatus: orig?.ApiErrorStatus ?? end.Result?.ApiErrorStatus));
+                ApiErrorStatus: orig?.ApiErrorStatus ?? end.Result?.ApiErrorStatus);
+        // W5-BLOCKERS п.2: хвост этой попытки и расход ротированных — реальный, он сдвинул
+        // cost-state и нигде больше не учтётся: складывается в единственный внешний result.
+        var (unemitted, tail) = UnemittedOf(turn);
+        await _downstream(WithUnemittedCost(failed, unemitted, tail));
         // Ошибку попытки уже заменили своей — наружу идёт только прочее (exited и т.п.)
         foreach (var m in held.Where(m => m is not ResultMessage and not ErrorMessage))
             await _downstream(m);
@@ -2614,7 +2707,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         // success-с-API-ошибкой заменяем ошибочным — иначе сбой выглядел бы успехом
         var result = held.OfType<ResultMessage>().FirstOrDefault(r => r.Subtype == "error")
             ?? new ResultMessage("error", 0, 0, null, null, ApiErrorStatus: lastEnd.Result?.ApiErrorStatus);
-        await _downstream(result);
+        // W5-BLOCKERS п.2: расход ротированных стир-попыток и хвост последней — нигде больше
+        // не учтётся (исчерпание — последний финал), складывается в этот единственный result.
+        var (unemitted, tail) = UnemittedOf(turn);
+        await _downstream(WithUnemittedCost(result, unemitted, tail));
         // Ошибки попытки уже ушли выше — здесь только остальные терминалы (exited и т.п.)
         foreach (var m in held.Where(m => m is not ResultMessage and not ErrorMessage { ExpectResultFollows: true }))
             await _downstream(m);
@@ -2722,10 +2818,13 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     //  Carried  — текст доезжает до_model в тексте попытки номер Carrier (суффикс);
     //  Restored — RestoreSteer принял (или текст уже в очереди — дедуп по id): возвращён наружу;
     //  Lost     — терминальный отказ: restore сказал false или шва нет; текст потерян честно.
+    //  Cancelled— W5-BLOCKERS п.3: «Стоп» человека. Отдельно от Lost: отказа восстановления не
+    //            было — ход оборван, и его исход больше не ни доказывается, ни восстанавливается
+    //            автоматически (прежняя семантика: после «Стоп» никто сам не начинает).
     // Unproven — НЕ состояние: это Accepted или Carried без доказательства. EverCarried
     // переживает «когда-либо переносилась» после смены состояния — по нему паспорт считает
     // SteersReplayed (уникальные id, когда-либо Carried).
-    private enum SteerState { Accepted, Durable, Carried, Restored, Lost }
+    private enum SteerState { Accepted, Durable, Carried, Restored, Lost, Cancelled }
 
     private sealed record SteerRecord(string SteerId, string Text)
     {
@@ -2777,6 +2876,21 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         // Номер попытки (Carrier для записей Carried).
         public int AttemptSeq;
 
+        // W5-BLOCKERS п.2: накопитель расхода попыток, чей result не был выпущен. Стир-ротация
+        // (ветка (б)) не агрегирует primary+tail и следующий BeginAttempt их обнуляет; хвост
+        // каждого эпизода реален и в cost-state уже сдвинул LastCostState — назад не восстановить.
+        // Единственный способ их учесть — сложить в единственный внешний result хода
+        // (NoteUnemitted под turn.Sync, потребитель — финализаторы).
+        public ResultMessage? Unemitted;
+
+        public void NoteUnemitted(ResultMessage? primary, SteerTailResult? tail)
+        {
+            if (primary is null && tail is null) return;
+            var part = AggregateWithTail(primary, tail);
+            var prev = Unemitted;
+            Unemitted = prev is null ? part : SumResults(prev, part);
+        }
+
         public bool HasSteers() => Steers.Count > 0;
         public bool HasUnprovenSteers() => Steers.Any(s => s.State is SteerState.Accepted or SteerState.Carried);
         public bool HasSteer(string steerId) => Steers.Any(s => s.SteerId == steerId);
@@ -2809,6 +2923,22 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
             foreach (var r in Steers)
                 if (r.State is SteerState.Accepted or SteerState.Carried && hasProof(r.SteerId))
                     r.State = SteerState.Durable;
+        }
+
+        // «Стоп» человека — терминальный исход недоказанных записей (W5-BLOCKERS п.3):
+        // ни Durable (доказательства больше не будет), ни restore (после «Стоп» никто сам не
+        // начинает — прежняя семантика). Возвращает число переведённых (под turn.Sync
+        // вызывающего; метрику и лог пишет вызывающий).
+        public int MarkUnprovenCancelled()
+        {
+            var n = 0;
+            foreach (var r in Steers)
+            {
+                if (r.State is not (SteerState.Accepted or SteerState.Carried)) continue;
+                r.State = SteerState.Cancelled;
+                n++;
+            }
+            return n;
         }
 
         // Суффикс от ПЕРВОЙ недоказанной добавки в исходном порядке; выбранные записи

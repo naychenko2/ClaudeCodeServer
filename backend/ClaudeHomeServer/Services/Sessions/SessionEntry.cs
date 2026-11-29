@@ -221,6 +221,28 @@ internal sealed class SessionEntry
     // TurnProcessHost завершает её (CompleteSteerIntakeAsync); restore, пришедший раньше конца
     // приёма, ждёт Completed — до этого он не публикует ни Pending, ни pending_messages.
     public readonly Dictionary<string, SteerIntakeState> SteerIntakes = new(StringComparer.Ordinal);
+
+    // Уборка ЗАВЕРШЁННЫХ состояний приёма на финале хода (W5-BLOCKERS п.4, c988c208 §2-3):
+    // к терминалу флаги завершённого состояния уже прочитаны участниками — поздний вердикт
+    // адаптера (его RestoreSteer-вызов) всегда предшествует выпуску result, а ожедающий restore
+    // держит ссылку на свой экземляр, — дальше такое состояние никем не читается и жило бы в
+    // словаре сессии вечно. Незавершённые не трогаем: их CompleteSteerIntakeAsync ещё допишет,
+    // и ожедающий restore не должен зависнуться на снятом состоянии. ClaimedSteerIds не
+    // трогается: дедуп поздних вердиктов держит он, а не состояние.
+    public void ClearFinishedSteerIntakes()
+    {
+        lock (PendingLock)
+        {
+            if (SteerIntakes.Count == 0) return;
+            List<string>? done = null;
+            foreach (var (id, state) in SteerIntakes)
+                if (state.Finished)
+                    (done ??= []).Add(id);
+            if (done is null) return;
+            foreach (var id in done) SteerIntakes.Remove(id);
+        }
+    }
+
     // Делегированность ПРОГОНА: глубина и «ход доклада» подач, чьи фоновые агенты ещё
     // живы. Признак хода у адаптера гаснет вместе с _turnLock, а фоновые агенты
     // делегированного хода (Agent run_in_background, Workflow) живут после result и ходят
@@ -385,7 +407,7 @@ public record QueuedMessage(
     IReadOnlyList<string>? AttachedPaths = null, string? Mode = null, string? StaffNote = null,
     string? SenderUserId = null,
     // W2-INTAKE: ключ идемпотентности восстановления уточнения (SteerRestore) и два независимых
-    // признаёма его приёма: HistoryRecorded — «продуктовая история уже записана при приёме»,
+    // признака его приёма: HistoryRecorded — «продуктовая история уже записана при приёме»,
     // LivePublished — «live-баллон реально доставлен (успешный await рассылки)». Replay
     // пропускает историю только по HistoryRecorded, а live/OnUserMessage — только по
     // LivePublished: попытка рассылки доставкой не считается. SenderConnectionId — соединение

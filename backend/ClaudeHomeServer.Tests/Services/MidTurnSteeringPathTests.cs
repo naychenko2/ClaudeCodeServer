@@ -507,6 +507,183 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         _sut.GetPending(session.Id).Should().BeEmpty("второй попытки того же steerId нет");
     }
 
+    // ─── 15a. Гонка claim/upgrade, порядок «сначала адаптер»: его требование модели доезжает ──
+
+    // W5-BLOCKERS п.1: вызов адаптера («не доказано») приходит ДО конца приёма — он лишь
+    // отмечает потребность. Приём заканчивается с дырой: собственная постановка сервера
+    // обязана нести признак модели (modelReplay = RestoreRequested), второй записи нет.
+    [Fact]
+    public async Task RaceAdapterFirst_OwnPlacementCarriesModelRequirement()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("w5-race-adapter-first");
+        var barrier = new BarrierHistory(SteerConfig()) { ThrowOnSave = true };
+        SwapHistory(barrier);
+
+        // Приём держится в TrySteerAsync ровно пока тест не отпустит — окно гонки управляемо.
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        adapter.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .Returns(async (string _, string __) => { await gate.Task; return SteerOutcome.Accepted; });
+        var intakeTask = Task.Run(() => _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true));
+        await WaitForConditionAsync(() => entry.SteerIntakes.Count == 1, TimeSpan.FromSeconds(5));
+        var steerId = entry.SteerIntakes.Keys.Single();
+
+        var restoreTask = Task.Run(() => ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId));
+        await WaitForConditionAsync(
+            () => { lock (entry.PendingLock) return entry.SteerIntakes[steerId].RestoreRequested; },
+            TimeSpan.FromSeconds(5));
+        _sut.GetPending(session.Id).Should().BeEmpty("до конца приёма restore невиден drain");
+
+        gate.TrySetResult(true);
+        var both = Task.WhenAll(intakeTask, restoreTask);
+        if (await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(10))) != both)
+            throw new TimeoutException("гонка не завершилась");
+        await both;
+
+        var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        pending.Kind.Should().Be(PendingKind.SteerRestore);
+        pending.SteerModelReplay.Should().BeTrue("владелец доказательства уже требовал модели");
+        entry.SteerIntakes.Should().BeEmpty("состояние прочитано постановкой");
+        AssertModelNotCalledStatic(adapter);
+    }
+
+    // ─── 15b. Гонка claim/upgrade, порядок «сначала сервер»: поздний вызов поднимает запись ────
+
+    // Тот же инвариант с другой стороны: поздний «не доказано» не создаёт второй записи и
+    // поднимает стоящую — в том числе когда он столкнулся с постановкой приёма (окно между
+    // завершением состояния и занятием ключа: состояние Finished, ключ ещё не занят).
+    [Fact]
+    public async Task RaceServerFirst_LateCallUpgradesStandingRecord()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("w5-race-server-first");
+        var barrier = new BarrierHistory(SteerConfig()) { ThrowOnSave = true };
+        SwapHistory(barrier);
+
+        var started = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+        started.Should().Be(SendUserOutcome.Started);
+        var placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        placed.SteerModelReplay.Should().BeFalse("о доставке при постановке ничего не известно");
+        var steerId = placed.SteerId!;
+
+        // Состояние воссоздано таким, каким его застал бы поздний вызов в окне гонки:
+        // Finished=true (приём прошёл lock), ключ занят постановкой.
+        lock (entry.PendingLock)
+            entry.SteerIntakes[steerId] = new SteerIntakeState(steerId, SteerText, "conn-1") { Finished = true };
+
+        (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue();
+
+        placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        placed.SteerModelReplay.Should().BeTrue("поздний вердик поднимает стоящую запись до полной replay");
+        entry.SteerIntakes.Should().BeEmpty();
+        AssertModelNotCalledStatic(adapter);
+    }
+
+    // ─── 16. Состояние приёма не переживает свой финал (W5-BLOCKERS п.4) ────────────────
+
+    [Fact]
+    public async Task IntakeStateNoLeak_AfterRefusalAfterRestoreAfterFullIntake()
+    {
+        // (а) Отказ приёма: состояние убиралось и раньше — держим как инвариант.
+        var (refusedSession, refusedEntry, _) = await MkSteerChatAsync("w5-state-refused",
+            outcome: SteerOutcome.Unsupported);
+        var refused = await _sut.SendMessageAsync(refusedSession.Id, SteerText, [],
+            senderUserId: TestUserId, allowMidTurnSteering: true);
+        refused.Should().Be(SendUserOutcome.Queued, "отказ — прежняя очередь");
+        refusedEntry.SteerIntakes.Should().BeEmpty("после отказа состояние не нужно");
+
+        // (б) Чтение restore: состояние убрано после постановки (прежний инвариант).
+        var (readSession, readEntry, _) = await MkSteerChatAsync("w5-state-read");
+        var readStart = await _sut.SendMessageAsync(readSession.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+        readStart.Should().Be(SendUserOutcome.Started);
+        var readId = readEntry.SteerIntakes.Keys.Single();
+        (await ProcessHost.RestoreSteerCoreAsync(readSession.Id, SteerText, readId)).Should().BeTrue();
+        readEntry.SteerIntakes.Should().BeEmpty("после чтения restore состояние не нужно");
+
+        // (в) Полный успешный приём без restore: раньше состояние живело вечно. До конца хода
+        // оно — носитель настоящих Recorded/LivePublished для позднего вызова адаптера
+        // (тот же контракт, что в 6b/10), на терминале — убирается.
+        var (fullSession, fullEntry, _) = await MkSteerChatAsync("w5-state-full");
+        var fullStart = await _sut.SendMessageAsync(fullSession.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+        fullStart.Should().Be(SendUserOutcome.Started);
+        fullEntry.SteerIntakes.Should().ContainSingle("до терминала состояния — носитель флагов");
+        await InvokeOnMessageAsync(fullSession.Id, GetAccumulator(fullEntry),
+            new ResultMessage("success", 10, 1, null, null), TestRunId);
+        fullEntry.SteerIntakes.Should().BeEmpty("убрано на финале хода");
+
+        // (г) Остаточный случай: Finish без собственной постановки (QueueFull) — убирается
+        // на терминале хода, незавершённое состояние терминал не трогает.
+        var (leftSession, leftEntry, _) = await MkSteerChatAsync("w5-state-left");
+        var leftId = "left-" + Guid.NewGuid().ToString("N");
+        var openId = "open-" + Guid.NewGuid().ToString("N");
+        lock (leftEntry.PendingLock)
+        {
+            leftEntry.SteerIntakes[leftId] = new SteerIntakeState(leftId, "остаточное") { Finished = true };
+            leftEntry.SteerIntakes[openId] = new SteerIntakeState(openId, "незавершённое");
+        }
+        await InvokeOnMessageAsync(leftSession.Id, GetAccumulator(leftEntry),
+            new ResultMessage("success", 10, 1, null, null), TestRunId);
+        leftEntry.SteerIntakes.Should().NotContainKey(leftId, "завершённое снимается на финале хода");
+        leftEntry.SteerIntakes.Should().ContainKey(openId,
+            "незавершённое не трогается: его ещё допишет CompleteSteerIntakeAsync");
+    }
+
+    // ─── 17. WorkLoop-гейт различает SteerRestore (W5-BLOCKERS п.5) ─────────────────────
+
+    // Восстановленная реплика — пользовательское продолжение: директива продолжения не должна
+    // уходить в тот же процесс, где drain тащит её. Тот же состав, что у HasContinuingPending.
+    [Fact]
+    public async Task WorkLoopGate_SteerRestoreInQueue_NoContinuationDirective()
+    {
+        var session = await MkBusySessionAsync("w5-loop-gate", SessionStatus.Working);
+        await _sut.SetWorkLoopAsync(session.Id, enabled: true, userId: TestUserId);
+        var entry = (SessionEntry)GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        lock (entry.PendingLock)
+            entry.Pending.Add(new QueuedMessage(Guid.NewGuid().ToString("N"), "восстановленная реплика",
+                null, null, 0, DateTime.UtcNow, Kind: PendingKind.SteerRestore,
+                SteerId: "w5-gate-steer"));
+
+        await InvokePrivateAsync("ContinueWorkLoopAsync", session.Id);
+
+        GetLoopTurnInFlight(entry).Should().BeFalse("гейт уступил записи: маркер не взведён");
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Never, "директива продолжения не ушла в модель");
+        _sut.GetById(session.Id)!.WorkLoop.Should().NotBeNull("уступка — не остановка цикла");
+    }
+
+    // ─── 18. Несохранимое уточнение видно человеку (W5-BLOCKERS п.6) ─────────────────────
+
+    // Тест 14 оставил ровно эту дыру: человек видит ответ, но не свою реплику и не причину.
+    // Ход при этом остаётся успешным; Durable-гарантии самому предупреждению нет (предмет
+    // предупреждения и есть сломанное хранилище) — сбой сохранения гасит роль истории.
+    [Fact]
+    public async Task HistorySaveFailsDeliveryProved_RepairFailsAgain_VisibleWarningTurnStaysSuccess()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("w5-warning");
+        var barrier = new BarrierHistory(SteerConfig()) { ThrowOnSave = true };
+        SwapHistory(barrier);
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+        outcome.Should().Be(SendUserOutcome.Started);
+
+        var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        session.Status = SessionStatus.Active;
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0);
+        await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, pending);
+
+        UserMessagesInHistory(entry).Should().Be(0, "запись не удалась и здесь");
+        var notice = Sent<WorkLoopStoppedMessage>().Should().ContainSingle().Subject;
+        notice.Reason.Should().Be("steer_lost");
+        notice.Text.Should().Be("Уточнение не удалось сохранить, оно могло быть учтено в ответе.");
+        AssertModelNotCalledStatic(adapter);
+        session.Status.Should().Be(SessionStatus.Active, "предупреждение — не ошибка хода");
+    }
+
     // ─── Вспомогательное (образцы TurnIntakeSteeringTests) ───────────────────────────
 
     private IConfiguration SteerConfig() => new ConfigurationBuilder()

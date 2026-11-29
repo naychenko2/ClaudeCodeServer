@@ -682,11 +682,14 @@ Mid-turn steering (разрез 19ca5ac6): дописка, записанная 
   прогона). **Эхо — не доказательство** (`isReplay`-строка говорит только о приёме), не доказательство
   и `result` попытки с событиями хода: копия того же csid в чужом cwd или чужом профиле молчит
   об этой сессии.
-- **`AlreadyRecorded` вычисляет сервер.** Состояние приёма (`recorded`/`livePublished`) держит
-  `TurnProcessHost` — адаптер о нём не знает и признака не передаёт. **Дедуп по `steerId`
-  переживает dequeue** (`ClaimedSteerIds`): повторный restore того же id — no-op, а
-  `AlreadyRecorded=true` делает восстановленную реплику продолжением хода без дубля истории
-  и live-баллона.
+- **Флаги приёма вычисляет сервер.** Состояние приёма (`Recorded`/`LivePublished`) держит
+  `TurnProcessHost` (`CompleteSteerIntakeAsync`): `Recorded` — история легла на диск,
+  `LivePublished` — live реально доставлен (успешный await рассылки). Адаптер о них не знает и
+  признака не передаёт. **Дедуп по `steerId` переживает dequeue** (`ClaimedSteerIds`): повторный
+  restore того же id — no-op. Флаги переходят на постановку `SteerRestore` как
+  `HistoryRecorded`/`LivePublished` (`SessionEntry.QueuedMessage`) и работают только на `replay`
+  (`TurnIntake.SendDirectAsync`): он пропускает уже сделанное — запись истории по `HistoryRecorded`,
+  live-баллон и вызов наблюдателей — по `LivePublished`.
 - **Fallback — единственный координатор и единственный инициатор restore.** Ни `ClaudeSession`,
   ни `TurnIntake`, ни `PendingQueueService` восстановления не зовут и второй точки `restored`/`lost`
   не ставят. Повторный вердикт тех же id — no-op (финализация одна).
@@ -700,16 +703,19 @@ Mid-turn steering (разрез 19ca5ac6): дописка, записанная 
   никогда. Ротации нет → каждый недоказанный восстанавливается ровно один раз до терминала.
 - **restore → drain → F5 без дубля.** Восстановленный текст ставится в серверную `Pending`
   (`PendingKind.SteerRestore`) раньше, чем очередь разберётся по result, — и доезжает до следующего
-  хода без повторной истории и баллона (`AlreadyRecorded`).
+  хода без повторной истории и баллона (`HistoryRecorded`/`LivePublished`).
 - **Измерение.** Счётчик `ccs.mid_turn_steers` (`ServerMetrics.RecordMidTurnSteer`), закрытый набор
   `outcome: accepted | fallback_queue | replayed | restored | lost`. Считает **события**, а не id:
   повторный replay — отдельное событие; уникальные id хода — в паспорте (`SteersAccepted/
   Replayed/Restored/Lost`), и с событийным счётчиком не смешиваются. `accepted` — попытка принята
-  адаптером (не запись истории); `fallback_queue` — только сорвавшаяся попытка (обычная очередь
-  без попытки не считается); `replayed` — id фактически включён в суффикс попытки; `restored` —
-  только после `RestoreSteer=true` (серверный duplicate/no-op — тоже успех); `lost` — false,
-  отсутствие шва или иной сбой самого восстановления (штатно 0). WARN без попытки восстановления
-  не считается `lost` и не заменяет restore.
+  адаптером (не запись истории); `fallback_queue` — только сорвавшаяся попытка: `TrySteerAsync`
+  был и ответил не-`Accepted` (в т.ч. `Unsupported` — неподдерживающий адаптер), а обычная очередь
+  без этой попытки не считается; `replayed` — id фактически включён в суффикс попытки; `restored` —
+  только после `RestoreSteer=true` (серверный duplicate/no-op — тоже успех); `lost` — ответ шва
+  false, шва нет вовсе (`RestoreSteer` не передан: попытки нет, но id считается потерянным) или
+  шов бросил исключение (штатно 0). WARN по id выдаётся только когда шов был и не доставил;
+  при отсутствии шва WARN по id нет, а событие `lost` считается так же (общий «часть добавок
+  потеряна к финалу хода» — при любой потере).
 
 ## Модели родного Claude: храним семейство, версию выбирает CLI, окно — сервер
 

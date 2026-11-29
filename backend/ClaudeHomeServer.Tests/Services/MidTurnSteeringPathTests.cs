@@ -630,12 +630,13 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
             "незавершённое не трогается: его ещё допишет CompleteSteerIntakeAsync");
     }
 
-    // ─── 17. WorkLoop-гейт различает SteerRestore (W5-BLOCKERS п.5) ─────────────────────
+    // ─── 17. WorkLoop-гейт различает виды SteerRestore (W5-BLOCKERS п.5, rework 29b14d7c Major) ─
 
-    // Восстановленная реплика — пользовательское продолжение: директива продолжения не должна
-    // уходить в тот же процесс, где drain тащит её. Тот же состав, что у HasContinuingPending.
+    // Replay-запись (SteerModelReplay=true) — пользовательское продолжение: ход по ней поднимет
+    // drain по result, поэтому директива продолжения в тот же процесс гейтом удерживается.
+    // Ремонтная запись (false) на этом гейте не стоит — см. следующий тест.
     [Fact]
-    public async Task WorkLoopGate_SteerRestoreInQueue_NoContinuationDirective()
+    public async Task WorkLoopGate_SteerRestoreReplayInQueue_HoldsContinuationDirective()
     {
         var session = await MkBusySessionAsync("w5-loop-gate", SessionStatus.Working);
         await _sut.SetWorkLoopAsync(session.Id, enabled: true, userId: TestUserId);
@@ -645,14 +646,65 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         lock (entry.PendingLock)
             entry.Pending.Add(new QueuedMessage(Guid.NewGuid().ToString("N"), "восстановленная реплика",
                 null, null, 0, DateTime.UtcNow, Kind: PendingKind.SteerRestore,
-                SteerId: "w5-gate-steer"));
+                SteerId: "w5-gate-steer", SteerModelReplay: true));
 
         await InvokePrivateAsync("ContinueWorkLoopAsync", session.Id);
 
-        GetLoopTurnInFlight(entry).Should().BeFalse("гейт уступил записи: маркер не взведён");
+        GetLoopTurnInFlight(entry).Should().BeFalse("replay-запись держит директиву: гейт уступил");
         adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
             It.IsAny<int>(), It.IsAny<bool>()), Times.Never, "директива продолжения не ушла в модель");
         _sut.GetById(session.Id)!.WorkLoop.Should().NotBeNull("уступка — не остановка цикла");
+    }
+
+    // Ремонтная запись (SteerModelReplay=false, серверный ремонт 426c0e470) — реплика уже в
+    // разговоре, ход из неё не нужен: гейт её пропускает и шлёт директиву как обычно, а сама
+    // запись дожидается конца цикла — доставляет её RepairSteerAsync штатным разбором очереди
+    // уже без цикла (SetWorkLoopAsync(false) гасит маркер и при свободном чате запускает
+    // разбор). Мутация гейта «уступить на любом SteerRestore» краснит первую половину:
+    // директива уступается и хода нет, ремонтная запись не дожидается конца цикла.
+    [Fact]
+    public async Task WorkLoopGate_RepairSteerRestoreNotHeld_DeliveredByRepairAfterLoopStop()
+    {
+        var session = await MkBusySessionAsync("w5-loop-gate-repair", SessionStatus.Active);
+        await _sut.SetWorkLoopAsync(session.Id, enabled: true, userId: TestUserId);
+        var entry = (SessionEntry)GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        lock (entry.PendingLock)
+            entry.Pending.Add(new QueuedMessage(Guid.NewGuid().ToString("N"), "ремонтная реплика",
+                null, null, 0, DateTime.UtcNow, Kind: PendingKind.SteerRestore,
+                SteerId: "w5-gate-repair")); // SteerModelReplay=false — дефолт
+
+        // Гейт проходит мимо ремонтной записи: маркер взведён, директива продолжения ушла
+        // (ход по ней — обычный путь TrySubmitContinuationAsync → SendDirectAsync).
+        await InvokePrivateAsync("ContinueWorkLoopAsync", session.Id);
+        GetLoopTurnInFlight(entry).Should().BeTrue("ремонтная запись не входит в состав гейта");
+        adapter.Verify(a => a.SendMessageAsync(
+            It.Is<string>(t => t.Contains("СИСТЕМНАЯ ДИРЕКТИВА — ЦИКЛ")), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Once, "директива ушла: реплика уже в разговоре, ход из неё не нужен");
+
+        // Цикл доходит до конца (верификация/блокер/лимит): стоп при свободном чате гасит
+        // маркер и запускает разбор очереди — ремонтную запись доставляет RepairSteerAsync
+        // без хода модели. Очередь убирается до доставки: сначала ждём её опустение,
+        // затем дописку истории и live-баллона. Директива цикла сама StoredUserMessage
+        // (флаг systemDirective), поэтому ремонтную реплику в истории считаем по тексту.
+        session.Status = SessionStatus.Active;
+        ClearSent();
+        var repairInHistory = () => GetAccumulator(entry).GetAll().OfType<StoredUserMessage>()
+            .Count(m => m.Text == "ремонтная реплика");
+        await _sut.SetWorkLoopAsync(session.Id, enabled: false, userId: TestUserId);
+        await WaitForConditionAsync(() => _sut.GetPending(session.Id).Count == 0, TimeSpan.FromSeconds(5));
+        await WaitForConditionAsync(() => repairInHistory() == 1, TimeSpan.FromSeconds(5));
+        // live-баллон дописывается следом за историей — гонка в отдельном потоке:
+        // ждём его так же детерминированно, а не сразу после истории.
+        await WaitForConditionAsync(() => Sent<UserMessageMessage>().Count == 1, TimeSpan.FromSeconds(5));
+
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Exactly(1), "repair ход модели не поднимает — директива была единственной отправкой");
+        Sent<UserMessageMessage>().Should().ContainSingle("live-баллон ремонтной реплики дописан");
+        repairInHistory().Should().Be(1, "история дописана repair'ом, ровно одна");
+        GetLoopTurnInFlight(entry).Should().BeFalse("стоп цикла погасил маркер итерации");
+        _sut.GetById(session.Id)!.WorkLoop.Should().BeNull("цикл снят стопом");
     }
 
     // ─── 18. Несохранимое уточнение видно человеку (W5-BLOCKERS п.6) ─────────────────────

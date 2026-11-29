@@ -33,6 +33,27 @@ export interface FeatureRunTag {
 // Тег для состояния вне словаря (бэк опередил фронт).
 export const UNKNOWN_RUN_TAG: FeatureRunTag = { label: 'статус неизвестен', tone: 'notStarted' };
 
+// Словарь главных слов (Ш9, docs/design/guidelines.md «Словарь состояний»): единственный
+// источник слова состояния. Тег страницы, строка чата и строка списка читают его — своего
+// словаря в потребителе нет; case'ы featureRunStatusTag ниже дают эти же константы, поэтому
+// разойтись с ними молча не могут. Служебные подписи (имя ожидающего, «мерж», «{мин}»,
+// дата/длительность) — не слова словаря: их потребитель добавляет к слову.
+export const RUN_WORDS = {
+  notStarted: 'не начата',
+  running: 'идёт',
+  waiting: 'ждёт вас',
+  stopped: 'стоит',
+  paused: 'на паузе',
+  draft: 'черновик',
+  merging: 'мерж · идёт',
+  merged: 'смержена',
+  // «в работе» — единственное расхождение по поверхностям (не второй словарь, а правило
+  // «слово звучит на экране один раз»): на странице при waiting «ждёт вас» говорит
+  // плашка тревоги, поэтому её тег называет работу нейтрально. В чате плашки нет —
+  // там слово говорит строка фичи (RUN_WORDS.waiting).
+  work: 'в работе',
+} as const;
+
 // Удержание для подписи паузы: причина и место в очереди (позицию считает бэк).
 export interface FeatureHoldInfo {
   holdReason?: string | null;
@@ -42,37 +63,38 @@ export interface FeatureHoldInfo {
 // Тег шапки страницы фичи: только состояние, без имени этапа (Ш4б, макет 01-feature-header
 // «стало»): имя этапа говорит один раз метастрока шапки, тег его не повторяет. Слово
 // «ждёт вас» говорит одна тревога страницы (Ш4), поэтому при waiting тег остаётся
-// нейтральным «в работе». Остальные потребители тега (индекс, рельса, сводка, герой
-// статистики) зовут featureRunStatusTag с stageName как раньше — их строки не меняются.
+// нейтральным «в работе» (RUN_WORDS.work — то же слово, что короткая форма 360).
+// Остальные потребители тега (индекс, рельса, сводка, герой статистики) зовут
+// featureRunStatusTag с stageName как раньше — их строки не меняются.
 export function featurePageStatusTag(state: FeatureState, hold?: FeatureHoldInfo): FeatureRunTag {
   const tag = featureRunStatusTag(state, null, hold);
-  return state === 'waiting' ? { ...tag, label: 'в работе' } : tag;
+  return state === 'waiting' ? { ...tag, label: RUN_WORDS.work } : tag;
 }
 
 export function featureRunStatusTag(state: FeatureState, stageName?: string | null, hold?: FeatureHoldInfo): FeatureRunTag {
   switch (state) {
     case 'not_started':
     case 'idle':
-      return { label: 'не начата', tone: 'notStarted' };
+      return { label: RUN_WORDS.notStarted, tone: 'notStarted' };
     case 'running':
-      return { label: stageName ? `идёт · ${stageName}` : 'идёт', tone: 'run' };
+      return { label: stageName ? `${RUN_WORDS.running} · ${stageName}` : RUN_WORDS.running, tone: 'run' };
     case 'waiting':
-      return { label: 'ждёт вас', tone: 'wait', dot: true };
+      return { label: RUN_WORDS.waiting, tone: 'wait', dot: true };
     case 'stopped':
-      return { label: 'стоит', tone: 'stop' };
+      return { label: RUN_WORDS.stopped, tone: 'stop' };
     case 'paused':
       // Тон активной стадии при паузе на бэке остаётся «run» — stageName сюда не
       // подмешиваем: при паузе нет «идёт», есть «на паузе» (вердикт ревью W4-HOLD-F2).
       if (hold?.holdReason === 'queue') return { label: queueLabel(hold.queue), tone: 'hold' };
-      return { label: 'на паузе', tone: 'hold' };
+      return { label: RUN_WORDS.paused, tone: 'hold' };
     case 'draft':
-      return { label: 'черновик', tone: 'draft' };
+      return { label: RUN_WORDS.draft, tone: 'draft' };
     case 'merge_pending':
       return { label: MERGE_PENDING_STATUS, tone: 'merge', dot: true };
     case 'merging':
-      return { label: 'мерж · идёт', tone: 'run' };
+      return { label: RUN_WORDS.merging, tone: 'run' };
     case 'merged':
-      return { label: 'смержена', tone: 'merged' };
+      return { label: RUN_WORDS.merged, tone: 'merged' };
     case 'closed':
       // Одна подпись с индексом, «Анализом» и плашкой — общий CLOSED_NO_MERGE_STATUS (Ш1e),
       // не литерал, совпадающий по случайности.
@@ -86,13 +108,15 @@ export function featureRunStatusTag(state: FeatureState, stageName?: string | nu
 // Короткая подпись тега для узкой шапки (360): одно слово, а не срез по « · » — у «закрыта без
 // мержа» и «ждёт согласия на мерж» разделителя нет, и обрезок получался в 2–4 символа. Полный
 // текст остаётся в title обёртки. «в работе» и «в очереди» — устоявшиеся пары, исключения из «слова».
+// Левая колонка сравнений — слова словаря (RUN_WORDS и общие метки chatGroups), правая —
+// короткие формы: их читает строка чата (chatCardStateWord), своих копий там не заводим.
 export function shortRunTagLabel(label: string): string {
   if (label === CLOSED_NO_MERGE_STATUS) return 'закрыта';
-  if (label === MERGE_PENDING_STATUS || label === 'ждёт вас') return 'ждёт';
+  if (label === MERGE_PENDING_STATUS || label === RUN_WORDS.waiting) return 'ждёт';
   if (label === UNKNOWN_RUN_TAG.label) return 'неясно';
-  if (label === 'не начата') return 'новая';
-  if (label === 'на паузе') return 'пауза';
-  if (label.startsWith('в работе')) return 'в работе';
+  if (label === RUN_WORDS.notStarted) return 'новая';
+  if (label === RUN_WORDS.paused) return 'пауза';
+  if (label.startsWith(RUN_WORDS.work)) return RUN_WORDS.work;
   if (label.startsWith('в очереди')) return 'в очереди';
   return label.split(' · ')[0];
 }
@@ -147,6 +171,9 @@ export function StatusTag({ tag, testId, clip }: { tag: FeatureRunTag; testId?: 
   return (
     <span
       data-testid={testId}
+      // При обрезке (360) виден короткий срез — полный текст слова остаётся в title,
+      // иначе состояние читается неверно («закрыта» вместо «закрыта без мержа»).
+      title={clip ? tag.label : undefined}
       style={{
         display: 'inline-flex', alignItems: 'center', gap: SP.xs, flexShrink: clip ? 1 : 0,
         ...(clip ? { minWidth: 0, maxWidth: '100%', overflow: 'hidden' } : {}),

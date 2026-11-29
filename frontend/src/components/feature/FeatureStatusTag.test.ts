@@ -1,12 +1,14 @@
 // Тег статуса фичи: глиф очереди и моно-цифры «N из M» (макет feature-queue-1.md, «Тег и
-// глиф»); подпись закрытия — «закрыта без мержа» (Ш1c, единая подпись, решена с Майей).
+// глиф»); подпись закрытия — «закрыта без мержа» (Ш1c, единая подпись, решена с Майей);
+// словарь состояний на обе поверхности и короткие формы 360 (Ш9).
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect } from 'vitest';
-import { StatusTag, featureRunStatusTag, featurePageStatusTag } from './FeatureStatusTag';
+import { StatusTag, featureRunStatusTag, featurePageStatusTag, shortRunTagLabel } from './FeatureStatusTag';
 import { featureDisplayState } from '../../lib/chatGroups';
 import { FONT } from '../../lib/design';
 import type { FeatureIndexFeature } from '../../types/featureIndex';
+import type { FeatureState } from '../../types/featureRun';
 
 const html = (tag: ReturnType<typeof featureRunStatusTag>) => renderToStaticMarkup(createElement(StatusTag, { tag }));
 const queueHtml = html(featureRunStatusTag('paused', null, { holdReason: 'queue', queue: { position: 2, length: 3 } }));
@@ -101,5 +103,87 @@ describe('featurePageStatusTag: тег страницы — только сос�
     expect(featurePageStatusTag('stopped')).toEqual(featureRunStatusTag('stopped'));
     expect(featureRunStatusTag('waiting').label).toBe('ждёт вас');
     expect(featureRunStatusTag('running', 'Производство').label).toBe('идёт · Производство');
+  });
+});
+
+// Ш9: один словарь на обе поверхности. Тег страницы и слово строки чата — выход
+// featureRunStatusTag (единственной точки правды); своего словаря у потребителя нет.
+// Единственное расхождение — waiting: на страницы слово «ждёт вас» говорит плашка тревоги,
+// поэтому её тег называет работу («в работе»); в чате плашки нет — там слово говорит строка.
+describe('Ш9: словарь состояний (одна точка правды)', () => {
+  const LIVE: FeatureState[] = ['not_started', 'idle', 'draft', 'running', 'merging', 'waiting', 'merge_pending', 'stopped', 'paused'];
+  // [state, слово словаря = метка тега] — служебные подписи (имя, «мерж», «N из M», дата)
+  // к слову добавляет потребитель, здесь — только главное слово.
+  const WORDS: [FeatureState, string][] = [
+    ['not_started', 'не начата'], ['idle', 'не начата'], ['draft', 'черновик'],
+    ['running', 'идёт'], ['merging', 'мерж · идёт'], ['waiting', 'ждёт вас'],
+    ['merge_pending', 'ждёт согласия на мерж'], ['stopped', 'стоит'], ['paused', 'на паузе'],
+    ['merged', 'смержена'], ['closed', 'закрыта без мержа'],
+  ];
+  // Главные слова пятёрки не подменяют остальные живые состояния.
+  const MAIN_FIVE = ['идёт', 'ждёт вас', 'на паузе', 'смержена', 'закрыта'];
+
+  it('9 живых состояний + merged/closed: метка тега — слово словаря, тег страницы совпадает, кроме waiting', () => {
+    for (const [state, word] of WORDS) {
+      expect(featureRunStatusTag(state).label, `state=${state}`).toBe(word);
+      const page = featurePageStatusTag(state).label;
+      if (state === 'waiting') {
+        // «ждёт вас» на страницы звучит один раз (в плашке) — тег называет работу.
+        expect(page).toBe('в работе');
+      } else {
+        expect(page, `тег страницы расходится со словарем: state=${state}`).toBe(word);
+      }
+    }
+  });
+
+  it('не начата и черновик не подменяются словами пятёрки; расхождение по поверхностям одно (waiting)', () => {
+    for (const state of LIVE) {
+      const word = featureRunStatusTag(state).label;
+      const page = featurePageStatusTag(state).label;
+      if (state === 'not_started' || state === 'idle' || state === 'draft') {
+        expect(MAIN_FIVE, `«${word}» не из пятёрки`).not.toContain(word);
+        expect(MAIN_FIVE, `тег «${page}» не из пятёрки`).not.toContain(page);
+      }
+      // Одно состояние — одно слово: тег страницы отличается от словаря только при waiting.
+      expect(page === word, `state=${state}`).toBe(state !== 'waiting');
+    }
+  });
+
+  it('служебные подписи остаются при слове: этап — только в мете, очередь — с позицией, мерж — со словом «мерж»', () => {
+    // Имя этапа в теге страницы нет (Ш4б), у общего тега — есть: «идёт · {этап}».
+    expect(featurePageStatusTag('running').label).toBe('идёт');
+    expect(featureRunStatusTag('running', 'Производство').label).toBe('идёт · Производство');
+    // merging — слово работы + служебное «мерж».
+    expect(featureRunStatusTag('merging').label).toContain('мерж');
+    expect(featureRunStatusTag('merging').label).toContain('идёт');
+    // Пауза с очередью — слово паузы остаётся, позиция добавляется (тот же хелпер, что индекс).
+    expect(featureRunStatusTag('paused', null, { holdReason: 'queue', queue: { position: 2, length: 3 } }).label).toBe('в очереди · 2 из 3');
+    expect(featureRunStatusTag('paused', null, { holdReason: 'queue' }).label).toBe('в очереди');
+    expect(featureRunStatusTag('paused', null, { holdReason: 'manual' }).label).toBe('на паузе');
+  });
+
+  it('shortRunTagLabel: короткая форма одного слова на каждую метку; полный текст — в title (мутация «срез по первым символам» краснеет)', () => {
+    const short: [string, string][] = [
+      ['не начата', 'новая'], ['черновик', 'черновик'], ['идёт · Производство', 'идёт'],
+      ['мерж · идёт', 'мерж'], ['ждёт вас', 'ждёт'], ['ждёт согласия на мерж', 'ждёт'],
+      ['стоит', 'стоит'], ['на паузе', 'пауза'], ['в очереди · 2 из 3', 'в очереди'],
+      ['в очереди', 'в очереди'], ['смержена', 'смержена'], ['закрыта без мержа', 'закрыта'],
+      ['статус неизвестен', 'неясно'], ['в работе', 'в работе'],
+    ];
+    for (const [label, word] of short) {
+      expect(shortRunTagLabel(label), label).toBe(word);
+      expect(shortRunTagLabel(label), label).not.toContain('·');
+    }
+    // Мутация «срез по первым символам» (label.slice(0, word.length)) краснит таблицу на
+    // строках, где короткая форма не префикс метки: «не начата»→«не н», «на паузе»→«на па»,
+    // «статус неизвестен»→«стату» — ни одно из ожидаемых слов не даёт.
+    expect('не начата'.slice(0, 'новая'.length)).not.toBe('новая');
+    expect('на паузе'.slice(0, 'пауза'.length)).not.toBe('пауза');
+    expect('статус неизвестен'.slice(0, 'неясно'.length)).not.toBe('неясно');
+    // Короткая форма — не подмена состояния: у «не начата» и «черновика» свои слова.
+    expect(shortRunTagLabel('не начата')).not.toBe('идёт');
+    // Полный текст — в title обёртки (на 360 виден короткий срез).
+    const h = renderToStaticMarkup(createElement(StatusTag, { tag: featureRunStatusTag('closed'), clip: true }));
+    expect(h).toContain('title="закрыта без мержа"');
   });
 });

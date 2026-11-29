@@ -104,7 +104,7 @@ afterEach(() => {
 });
 
 describe('FeatureChatSubtitle: строка 1280 (макет §5 «Строка фичи»)', () => {
-  it('одна строка-кнопка без фона и рамки: глиф · название в title · mono-счёт · слово «ждёт тебя: Александр» тоном слова модели', () => {
+  it('одна строка-кнопка без фона и рамки: глиф · название в title · mono-счёт · слово «ждёт вас: Александр» (словарь Ш9) тоном слова модели', () => {
     const c = renderSubtitle(waitModel());
     const root = findNodeByAttr(c, 'data-testid', 'feature-chat-subtitle');
     expect(root, 'строки нет').not.toBeNull();
@@ -119,7 +119,7 @@ describe('FeatureChatSubtitle: строка 1280 (макет §5 «Строка 
     expect(textOf(count!), 'счёта нет').toContain('6 из 44');
     expect(styleOf(count!).fontFamily, 'счёт не mono').toContain('JetBrains Mono');
     const word = findNodeByAttr(c, 'data-testid', 'feature-subtitle-word');
-    expect(textOf(word!), 'слова состояния нет').toBe('ждёт тебя: Александр');
+    expect(textOf(word!), 'слова состояния нет').toBe('ждёт вас: Александр');
     expect(styleOf(word!).color, 'тон слова не тон слова модели').toBe(C.warningText);
     expect(styleOf(word!).fontWeight, 'тревога не 600').toBe('600');
     const dispatched: string[] = [];
@@ -190,12 +190,12 @@ describe('FeatureChatSubtitle: строка 360 (макет §5 «360: стро�
     expect(findNodeByAttr(c2, 'data-testid', 'feature-chat-subtitle')!.getAttribute('aria-expanded'), 'aria-expanded=true').toBe('true');
   });
 
-  it('при тревоге (warn) — слово «ждёт тебя» вместо счёта, тон warningText', () => {
+  it('при тревоге (warn) — слово словаря «ждёт вас» вместо счёта, тон warningText', () => {
     const c = renderSubtitle(waitModelMobile(), true, false);
     const word = findNodeByAttr(c, 'data-testid', 'feature-subtitle-word');
     expect(word, 'слова тревоги на мобиле нет').not.toBeNull();
     // без ask имя в текст фразы не вынесено (phrase.name=null) — слово без имени, без двоеточия
-    expect(textOf(word!)).toBe('ждёт тебя');
+    expect(textOf(word!)).toBe('ждёт вас');
     expect(styleOf(word!).color, 'тон не warn').toBe(C.warningText);
     expect(findNodeByAttr(c, 'data-testid', 'feature-subtitle-count'), 'счёт при слове').toBeNull();
     const svg = findSvgUnder(findNodeByAttr(c, 'data-testid', 'feature-chat-subtitle')!);

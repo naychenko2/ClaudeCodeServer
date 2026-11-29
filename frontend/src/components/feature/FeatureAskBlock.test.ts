@@ -120,6 +120,30 @@ describe('FeatureAskBlock', () => {
   });
 });
 
+// Ш9: действие соответствует состоянию. При ожидании — «Ответить {имя}»; «Открыть чат {имя}»
+// — только при остановке (при согласии на мерж своё действие, не переход в чат).
+// Мутация «дать «Открыть чат {имя}» и при ожидании» краснит первый случай этого теста.
+describe('FeatureAskBlock: действие по состоянию (Ш9)', () => {
+  it('wait → «Ответить Александру», без «Открыть чат Александра»', () => {
+    const h = html(ask(), false, () => {});
+    expect(h).toContain('Ответить Александру');
+    expect(h).not.toContain('Открыть чат Александра');
+  });
+
+  it('merge → «Решить по мержу»: ни перехода в чат, ни «Ответить»', () => {
+    const h = html(ask({ source: 'merge', text: 'Фича ждёт решения по мержу', personaId: 'p-alex' }), false, () => {});
+    expect(h).toContain('Решить по мержу');
+    expect(h).not.toContain('Открыть чат');
+    expect(h).not.toContain('Ответить');
+  });
+
+  it('stopped → «Открыть чат Александра»: только здесь действие — переход в чат стоящего', () => {
+    const h = html(ask({ source: 'stopped', text: 'Движок недоступен', personaId: 'p-alex' }), false, () => {});
+    expect(h).toContain('Открыть чат Александра');
+    expect(h).not.toContain('Ответить');
+  });
+});
+
 describe('FeatureAskBlock: клик', () => {
   beforeEach(() => { installFakeDom(); });
   afterEach(() => { uninstallFakeDom(); });

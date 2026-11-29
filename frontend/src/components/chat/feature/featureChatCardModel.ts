@@ -15,9 +15,11 @@
 // stopped → действия нет вовсе («Перезапустить шаг» уже стоит в ленте). «К мержу» ведёт
 // на страницу фичи, не в чат, — остаётся и в своём чате (toMerge — маршрут компонента).
 
-import { featurePageStatusTag, shortRunTagLabel, type FeatureRunTag } from '../../feature/FeatureStatusTag';
+import { featurePageStatusTag, RUN_WORDS, shortRunTagLabel, type FeatureRunTag } from '../../feature/FeatureStatusTag';
 // Общий словарь подписей тревоги (FS-FY): карточка и плашка страницы говорят одними словами.
 import { ASK_LABEL } from '../../feature/FeatureAskBlock';
+// Общая метка merge_pending (chatGroups): та же строка, что у тега и строки индекса.
+import { MERGE_PENDING_STATUS } from '../../../lib/chatGroups';
 import { formatDuration } from '../../feature/FeatureStatsBits';
 import { getPersonaById } from '../../../lib/personas';
 import { plural } from '../../../lib/plural';
@@ -64,6 +66,9 @@ export interface FeatureChatCardModel {
   // true — срок «часы стоят»: компонент красит его C.warningText (макет §2).
   etaPaused: boolean;
   phrase: FeatureChatCardPhrase;
+  // Вид тревоги (Ш9): у «ждёт вас» и «ждёт согласия на мерж» один глиф warning, но разные
+  // слова словаря — различие держит поле модели, а не разбор текста фразы. null — тревоги нет.
+  alarmKind: 'wait' | 'merge' | 'stop' | null;
   // Единственный источник кнопки тревоги карточки (компонент сам ничего не выводит).
   action: FeatureChatCardAction | null;
   isKeyChat: boolean;
@@ -84,6 +89,13 @@ export function featureChatCardModel(
       : feature.state === 'waiting' || feature.state === 'merge_pending' ? 'warning'
         : closed ? 'success'
           : 'info';
+
+  // Вид тревоги — тот же признак состояния, что у row.alarm, но с различием wait/merge:
+  // у них один глиф, а слова словаря разные (Ш9).
+  const alarmKind: FeatureChatCardModel['alarmKind'] =
+    feature.state === 'stopped' ? 'stop'
+      : feature.state === 'merge_pending' ? 'merge'
+        : feature.state === 'waiting' ? 'wait' : null;
 
   // Тег — общий с шапкой страницы (featurePageStatusTag); очередь/пауза — по hold-полям
   // индекса (holdReason/queue), своей копии слов нет.
@@ -172,6 +184,7 @@ export function featureChatCardModel(
     eta,
     etaPaused,
     phrase,
+    alarmKind,
     action,
     isKeyChat: feature.keySessionId != null && feature.keySessionId === sessionId,
     keySessionId: feature.keySessionId ?? null,
@@ -180,15 +193,19 @@ export function featureChatCardModel(
   };
 }
 
-// FP-C1 (макет chat-feature-fit-v1, вариант А, §5 «Слово состояния»): короткое слово состояния
-// для строки-подзаголовка шапки. Признак состояния — model.glyph (info/warning/danger/success),
+// FP-C1 (макет chat-feature-fit-v1, вариант А, §5 «Слово состояния») + Ш9: короткое слово
+// состояния для строки-подзаголовка шапки. Главное слово — из единого словаря
+// (FeatureStatusTag.RUN_WORDS и короткие формы shortRunTagLabel): у строки чата своего
+// словаря нет — прежние «ждёт тебя»/«стоит: {имя}» были вторым словарём и расходились с
+// плашкой страницы («ждёт вас») и тегом. Признак состояния — model.glyph и model.alarmKind,
 // НЕ разбор текста фразы:
-// · info → короткое слово из тега (shortRunTagLabel — те же слова, что у узкой шапки);
-// · warning → «ждёт тебя: {phrase.name}», danger → «стоит: {phrase.name}» — без имени нет
-//   двоеточия;
-// · success → «смержена»/«закрыта» — различие только по тону тега ('merged'/'closed');
-// · тега нет (мобильная модель) → слова нет (''): 360-строка показывает счёт/срок или слово
-//   тревоги (тревоге тег не нужен), своих слов модель не выводит.
+// · warning → «ждёт вас: {phrase.name}» (имени нет — без двоеточия); merge_pending →
+//   «ждёт согласия на мерж» (та же метка, что тег страницы и строка индекса, без дубля);
+// · danger → «стоит: {phrase.name}»;
+// · info/success → короткая форма метки тега (те же слова, что у узкой шапки 360);
+// · тега нет (мобильная модель) → слова info/success нет (''): 360-строка показывает
+//   счёт/срок или слово тревоги (тревоге тег не нужен — она из glyph/alarmKind).
+// Служебная подпись (имя ожидающего) к слову добавляется, слово не заменяет.
 export interface ChatCardStateWord {
   text: string;
   tone: 'muted' | 'warn' | 'danger' | 'success';
@@ -196,11 +213,15 @@ export interface ChatCardStateWord {
 
 export function chatCardStateWord(model: FeatureChatCardModel): ChatCardStateWord {
   const name = model.phrase.name;
+  // Служебная подпись имени — через двоеточие; без имени её нет вовсе.
+  const withName = (word: string): string => (name ? `${word}: ${name}` : word);
   switch (model.glyph) {
     case 'warning':
-      return { text: name ? `ждёт тебя: ${name}` : 'ждёт тебя', tone: 'warn' };
+      return model.alarmKind === 'merge'
+        ? { text: MERGE_PENDING_STATUS, tone: 'warn' }
+        : { text: withName(RUN_WORDS.waiting), tone: 'warn' };
     case 'danger':
-      return { text: name ? `стоит: ${name}` : 'стоит', tone: 'danger' };
+      return { text: withName(RUN_WORDS.stopped), tone: 'danger' };
     case 'success':
       return { text: model.tag ? shortRunTagLabel(model.tag.label) : '', tone: 'success' };
     default:

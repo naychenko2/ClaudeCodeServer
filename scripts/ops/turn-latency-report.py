@@ -230,7 +230,8 @@ class Directory:
         light = self.persona_light.get(peid, "__absent__")
         if light == "__absent__":
             return "unknown"
-        return "ordinary/light" if light else "full/media"
+        # light/full — признак LightContext персоны: светлый профиль против полного.
+        return "light" if light else "full"
 
     def attributes_for_session(self, session):
         return {
@@ -518,8 +519,6 @@ def _parse_transcript_file(path, start_ms, end_ms, cov):
                 best_attempt[key] = idx  # первая без ответа, эта с ответом
             continue
         best_attempt[key] = idx
-
-    chosen = set(best_attempt.values())
 
     for idx, (ts, kind, payload) in enumerate(events):
         if kind != "req":

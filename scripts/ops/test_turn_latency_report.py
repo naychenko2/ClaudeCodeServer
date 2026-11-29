@@ -166,7 +166,7 @@ class TurnLatencyReportTests(unittest.TestCase):
         actors = {r["value"] for r in d["groups_passports"]["actor"]}
         self.assertEqual({"manual", "executor", "background", "unknown"}, actors)
         lp = {r["value"] for r in d["groups_passports"]["light_profile"]}
-        self.assertEqual({"ordinary/light", "full/media", "unknown"}, lp)
+        self.assertEqual({"light", "full", "unknown"}, lp)
 
         tr_routes = {r["value"] for r in d["groups_transcripts"]["route"]}
         self.assertEqual({"server", "local-device"}, tr_routes)

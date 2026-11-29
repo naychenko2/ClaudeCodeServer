@@ -513,6 +513,8 @@ describe('resetConnection: перезапуск хаба при смене ак�
 //    тест «отказ с ошибкой сервера» красный (живой сокет перезапущен);
 //  • считать ответом любой отказ (reject → всегда true) → тест «отказ транспорта строкой»
 //    красный (мёртвый транспорт оставлен без restart'а);
+//  • оставить только `reason instanceof Error` → тест «отмена пробы при Reconnecting»
+//    красный (отмена принята за ответ сервера, перезапуска нет);
 //  • убрать полный досев после успешного старта (_resyncOnNextStart) → тесты
 //    «зависшая проба» и «Disconnected» красные (подписчики не получили досев);
 //  • убрать запасной источник id (readStoredUserId() без sub из JWT) → тест
@@ -590,6 +592,25 @@ describe('resync: single-flight восстановление', () => {
     expect(h.fake.stop, 'ответ сервера — не сигнал смерти').not.toHaveBeenCalled();
     expect(h.fake.start, 'живой сокет нельзя перезапускать').not.toHaveBeenCalled();
     expect(cb, 'на живом соединении волны нет').not.toHaveBeenCalled();
+  });
+
+  it('отмена пробы при Reconnecting с Error: один controlled restart и волна', async () => {
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    let rejectProbe!: (reason: Error) => void;
+    h.fake.invoke.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectProbe = reject; }));
+
+    const resync = signalr.resyncConnection();
+    expect(h.fake.invoke).toHaveBeenCalledWith('JoinUser', 'u1');
+    // Проба началась при Connected. Обрыв отменяет её с Error, но это не ответ сервера.
+    h.fake.state = h.HubConnectionState.Reconnecting;
+    rejectProbe(new Error('Invocation canceled due to the underlying connection being closed.'));
+    await vi.advanceTimersByTimeAsync(0); // обработать отказ, не дожидаясь таймаута пробы
+
+    expect(h.fake.stop).toHaveBeenCalledTimes(1);
+    expect(h.fake.start).toHaveBeenCalledTimes(1);
+    expect(cb).toHaveBeenCalledTimes(1);
+    await resync;
   });
 
   it('отказ транспорта строкой при формальном Connected: это молчание — один controlled restart и волна', async () => {

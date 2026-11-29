@@ -256,7 +256,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     try
                     {
                         recorded = await RecordAcceptedUserMessageAsync(entry, text, attachedPaths,
-                            senderOrigin, staffNote, senderUserId);
+                            senderOrigin, staffNote, senderUserId, userTs);
                         if (recorded)
                         {
                             // Live-баллон — после записи: F5 не должен разъехаться с лентой.
@@ -500,8 +500,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // обычный ход: аккумулятор поднимает TurnProcessHost, реплика идёт в текущий ход (НЕ
     // отдельная долговечная запись), снимок ждём — только после него restore этого steerId
     // вправе узнать recorded=true. false — запись не удалась: replay запишет её сам.
+    // userTs (W6-TIMESTAMP) — метка приёма, снятая один раз в SendMessageCoreAsync: одна
+    // метка обязана оказаться и в истории, и в live-баллоне (UserMessageMessage.Timestamp) —
+    // иначе F5 показал бы у уточнения другую метку, чем живая лента.
     private async Task<bool> RecordAcceptedUserMessageAsync(SessionEntry entry, string text,
-        IReadOnlyList<string> attachedPaths, string? senderOrigin, string? staffNote, string? senderUserId)
+        IReadOnlyList<string> attachedPaths, string? senderOrigin, string? staffNote, string? senderUserId,
+        long userTs)
     {
         StoredUserMessage? stored = null;
         try
@@ -509,7 +513,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             await _process.EnsureAccumulatorAsync(entry);
             if (entry.Accumulator is not { } acc) return false;
             stored = acc.OnUserMessage(text, attachedPaths, senderPersonaId: null,
-                senderOrigin: senderOrigin, staffNote: staffNote, senderUserId: senderUserId);
+                senderOrigin: senderOrigin, staffNote: staffNote, senderUserId: senderUserId,
+                userTs: userTs);
             await _process.SaveAccumulatorSnapshotAsync(entry);
             return true;
         }
@@ -1601,6 +1606,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     {
         // Порядок тот же, что при приёме: сначала история, live — только когда она на диске.
         // Баллон, которого нет в history.json, разъехался бы с лентой на первом же F5.
+        // Метка (W6-TIMESTAMP) — одна на историю и баллон и здесь: снимается один раз на всю
+        // дописывающую доставку. Исходная userTs приёма в pending не сохранялась (она жила
+        // только в момент приёма), поэтому при дописке живёт метка этой доставки; суб-путь
+        // «история записана при приёме, live сорвался» не согласовывается без хранения метки
+        // приёма в pending — вне рамки шага.
+        var userTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var historyOk = next.HistoryRecorded;
         if (!historyOk)
         {
@@ -1608,7 +1619,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // снимок ждём. Не удалось и здесь — реплика честно потеряна: второй попытки та же
             // причина не лечит, а третий стир того же id очередь бы не пустила.
             historyOk = await RecordAcceptedUserMessageAsync(entry, next.Text, next.AttachedPaths ?? [],
-                next.SenderOrigin, next.StaffNote, next.SenderUserId);
+                next.SenderOrigin, next.StaffNote, next.SenderUserId, userTs);
             if (!historyOk)
             {
                 _log.LogWarning("Дописывающая запись уточнения {Session} (steer {Steer}) не удалась — реплика потеряна",
@@ -1624,7 +1635,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             var userMsg = new UserMessageMessage(next.Text,
                 next.AttachedPaths is { Count: > 0 } paths ? paths : null, next.SenderPersonaId,
                 Auto: false, next.SenderOrigin, StaffNote: next.StaffNote,
-                Timestamp: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                Timestamp: userTs,
                 SenderUserId: SessionStore.HumanAuthorOf(next.SenderUserId, 0, next.SenderPersonaId));
             if (next.SenderConnectionId is not null)
                 await _store.BroadcastExceptAsync(sessionId, next.SenderConnectionId, userMsg);

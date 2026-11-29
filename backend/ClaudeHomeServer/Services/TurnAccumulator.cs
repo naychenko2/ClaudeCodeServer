@@ -75,13 +75,19 @@ internal class TurnAccumulator
 
     // senderUserId (S2a-6a) — человек-автор сообщения: пишется в StoredUserMessage как есть,
     // что донёс вызывающий (по образцу senderPersonaId); без него — null, поле в JSON не встаёт.
+    // userTs (W6-TIMESTAMP) — метка приёма сообщения, ОДНА на историю и live-баллон: приём
+    // уточнения идущего хода фиксирует её один раз и отдаёт и в StoredUserMessage, и в
+    // UserMessageMessage, иначе F5 показал бы у уточнения другую метку, чем живая лента.
+    // null — прежнее поведение остальных вызывающих (SessionManager-пути, LocalVoiceTurn и
+    // прочие): метка берётся в момент записи, никто не меняет поведения.
     public StoredUserMessage OnUserMessage(string text, IReadOnlyList<string> attachedPaths, bool viaAgent = false,
         string? senderPersonaId = null, bool systemDirective = false, bool auto = false,
-        string? senderOrigin = null, string? staffNote = null, string? senderUserId = null)
+        string? senderOrigin = null, string? staffNote = null, string? senderUserId = null,
+        long? userTs = null)
     {
         var stored = new StoredUserMessage(text, attachedPaths.Count > 0 ? [.. attachedPaths] : null,
             viaAgent ? true : null, senderPersonaId, systemDirective ? true : null, auto ? true : null,
-            senderOrigin, staffNote: staffNote, timestamp: NowMs(), senderUserId: senderUserId);
+            senderOrigin, staffNote: staffNote, timestamp: userTs ?? NowMs(), senderUserId: senderUserId);
         lock (_lock) _currentTurn.Add(stored);
         return stored;
     }

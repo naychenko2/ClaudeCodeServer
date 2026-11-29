@@ -479,6 +479,33 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         _sut.GetPending(session.Id).Should().BeEmpty("Pending=0: ни одно не ушло в очередь");
     }
 
+    // ─── W6-TIMESTAMP: история и live-баллон уточнения несут одну метку приёма ───────
+    // userTs снимается один раз и едет и в StoredUserMessage (история), и в
+    // UserMessageMessage (лента); после F5 уточнение остаётся на своём месте с той же меткой.
+
+    [Fact]
+    public async Task SteeringAccept_HistoryAndLiveCarryOneTimestamp()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("w6-ts");
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+        outcome.Should().Be(SendUserOutcome.Started);
+        UserMessagesInHistory(entry).Should().Be(1);
+
+        var stored = GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Should().ContainSingle().Subject;
+        var live = Sent<UserMessageMessage>().Should().ContainSingle().Subject;
+        stored.Timestamp.Should().Be(live.Timestamp, "история и лента несут одну метку приёма");
+        stored.Timestamp.Should().BeGreaterThan(0);
+
+        // F5: перечитанная история отдаёт ту же метку и тот же порядок: уточнение осталось
+        // последним сообщением ленты, как его показала живая лента.
+        var reloaded = await _sut.GetHistoryAsync(session.Id);
+        reloaded.OfType<StoredUserMessage>().Should().ContainSingle()
+            .Which.Timestamp.Should().Be(live.Timestamp);
+        reloaded.Last().Should().BeSameAs(stored, "после F5 уточнение не смещается");
+    }
+
     // ─── Отказ постановки restore (QueueFull) — false, без исключения ───────────────
 
     [Fact]

@@ -104,6 +104,24 @@ public class TurnAccumulatorTests : IDisposable
         all.OfType<StoredUserMessage>().Single().Text.Should().Be("hello");
     }
 
+    // W6-TIMESTAMP: метка приёма — одна на историю и live-баллон. Явная userTs сохраняется
+    // как есть; null — прежнее поведение остальных вызывающих (метка момента записи).
+    [Fact]
+    public void OnUserMessage_ЯвнаяМеткаПриёма_Сохраняется()
+    {
+        var acc = new TurnAccumulator([]);
+        const long pinned = 1_700_000_000_000; // метка из прошлого — не спутаешь с NowMs
+
+        var pinnedMsg = acc.OnUserMessage("уточнение", [], userTs: pinned);
+        pinnedMsg.Timestamp.Should().Be(pinned, "история несёт ту же метку, что ушла в live-баллон");
+
+        var nowBefore = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var fallbackMsg = acc.OnUserMessage("обычное", []);
+        var nowAfter = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        fallbackMsg.Timestamp.Should().BeGreaterOrEqualTo(nowBefore, "null — метка момента записи");
+        fallbackMsg.Timestamp.Should().BeLessOrEqualTo(nowAfter);
+    }
+
     [Fact]
     public void OnUserMessage_WithAttachments_StoresAttachments()
     {

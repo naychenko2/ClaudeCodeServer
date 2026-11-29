@@ -1,0 +1,337 @@
+// Ш5: индикатор хода в шапке обычного чата + мобильные элементы шапки.
+// Строка «● идёт · N с · M действий» — единственный признак нефинальной ленты в шапке:
+// только в обычном чате и только при активном ходе (майская спецификация — результат
+// карточки 2f814f26; основа docs/mockups/chat-feature-fit-v1-proposal.md §3 А/§5).
+// Гонки (к2): идентичность хода — последний user_message; поздний финал прежнего хода
+// не скрывает статус нового и не заводит второй интервал; финал в ленте и unmount
+// снимают строку и гасят интервал. Мобильные элементы (к3): id проекта есть на 1280 и
+// нет на 360; «Глобальный» — только у персоны вне проекта. Чат фичи (к4): строки хода
+// нет вовсе, подзаголовок один — строка фичи.
+//
+// Окружение — node + fakeDom (тот же harness, что RingPillBadge.test.ts): интервалы
+// меряются spy'ом setInterval/clearInterval (счёт активных, а не время), часы —
+// vi.useFakeTimers (Date.now идёт с ними).
+// Мутации (проверяются в копии дерева scripts/mutation-copy.sh, в рабочем дереве не остаются):
+//  • «не убирать после завершения» — убрать ветку `if (ended)` → тест к1 красный;
+//  • «не очищать» — убрать clearInterval в финале и в unmount-cleanup → тест к2 красный;
+//  • «без проверки текущего хода» — убрать `st.key !== key` → тест к2 красный;
+//  • «не скрывать id на мобиле» — убрать `&& !isCompact` у слота проекта → тест к3 красный.
+
+import { act, createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Сети в тесте нет: api — глубокая заглушка (все опросы отдают null), как в тестах ChatPanel
+vi.mock('../../lib/api', () => {
+  const deep = (): any => {
+    const fn: any = () => Promise.resolve(null);
+    return new Proxy(fn, {
+      get: (_t, prop) => {
+        if (prop === 'then' || prop === Symbol.toPrimitive || prop === Symbol.iterator) return undefined;
+        if (prop === 'catch' || prop === 'finally') return () => Promise.resolve(null);
+        return deep();
+      },
+      apply: () => Promise.resolve(null),
+    });
+  };
+  const ns = (): any => new Proxy({}, {
+    get: (_t, _prop) => {
+      const impl = deep();
+      return (..._a: unknown[]) => impl(..._a);
+    },
+  });
+  const api: any = new Proxy({}, {
+    get: (_t, group) => {
+      if (group === 'then' || group === Symbol.toPrimitive) return undefined;
+      return ns();
+    },
+  });
+  return { api, setGitSessionContext: () => {} };
+});
+// Стор аккаунта провайдера — не предмет теста, а его useSyncExternalStore не отдаёт
+// server snapshot (нужен для рендера). Мок — пустой ответ (тот же, что ChatHeaderBar.test.ts)
+vi.mock('../../lib/accountUsage', () => ({
+  useAccountUsage: () => null,
+  accountSnapshotsFor: () => [],
+}));
+// Живые подписки (локальная модель и пр.) в node не поднимаем: хуки только подписываются
+vi.mock('../../lib/signalr', () => {
+  const sub = () => () => {};
+  const act2 = () => Promise.resolve();
+  return {
+    __esModule: true,
+    onMessage: sub, onReconnected: sub, onFilesChanged: sub, onPreviewMessage: sub,
+    onLocalModelMessage: sub, onGitStatusChanged: sub, onAgentHubMessage: sub,
+    joinProject: act2, leaveProject: act2, joinSession: act2, leaveSession: act2,
+    joinUser: act2, leaveUser: act2, sendMessage: act2, respondPermission: act2,
+    interruptSession: act2, compactSession: act2, answerQuestion: act2, respondPlan: act2,
+    respondTeamPlan: act2, respondTeamEscalation: act2, setMode: act2, resetConnection: act2,
+    joinPreviewLog: act2, leavePreviewLog: act2,
+  };
+});
+// Офлайн-слой (readStoredUserId для owner-гейта, request для живых хуков) — без хранилища
+vi.mock('../../lib/offline', () => ({
+  __esModule: true,
+  request: () => Promise.resolve(null),
+  readStoredToken: () => 'tok',
+  cachedToken: () => 'tok',
+  invalidateTokenCache: () => {},
+  onPassiveEvict: () => () => {},
+  parseFileContentCacheKey: () => null,
+  readStoredUserId: () => 'u1',
+}));
+
+import { installFakeDom, findNodeByAttr, mount, textNodes, uninstallFakeDom } from './__tests__/fakeDom';
+import { ChatHeaderBar, type CostStats, type FalCostStats } from './ChatHeaderBar';
+import type { GlifGenStats } from './glifStats';
+import type { ChatItem, Persona, Project, Session } from '../../types';
+
+const session = {
+  id: 's-turn', mode: 'default', status: 'active', messageCount: 0,
+  createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',
+} as Session;
+const project = { id: 'p-turn', name: 'Проект-Тест' } as Project;
+// Персона вне проекта (глобальная) — маркер «Глобальный» положен именно ей
+const globalPersona = { id: 'per-global', name: 'Глобальная', scope: 'global' } as Persona;
+// Персона проекта — «Глобальный» ей не положен ни при какой ширине
+const projectPersona = { id: 'per-proj', name: 'Проектная', scope: 'project', projectId: 'p-turn' } as Persona;
+
+const cost: CostStats = { cost: 0, input: 0, output: 0, cacheRead: 0, cacheCreate: 0, turns: 0, results: 0 };
+const falCost: FalCostStats = { total: 0, count: 0, byModel: new Map() };
+const glifCost: GlifGenStats = { count: 0, credits: 0, hasCredits: false, byType: new Map() };
+
+const base = {
+  session,
+  hasMessages: false,
+  online: true,
+  cost, falCost, glifCost,
+  billing: 'api' as const,
+  rateWindows: [],
+  ctxEstimate: { window: 200000, fresh: false, level: 'normal' as const },
+  isWaiting: false,
+  isCompacting: false,
+  canCompact: false,
+  onCompact: () => {},
+};
+
+// Элементы ленты — минимальные, какие нужны счёту хода
+const userMsg = { kind: 'user_message', text: 'вопрос' } as ChatItem;
+const toolUse = (id: string): ChatItem => ({ kind: 'tool_use', id, name: 'Bash', input: {} });
+const subagentTool = (id: string): ChatItem => ({ kind: 'tool_use', id, name: 'Read', input: {}, parentToolUseId: 't-old' });
+const resultItem = { kind: 'result', subtype: 'success', durationMs: 1000, numTurns: 1 } as ChatItem;
+
+// Три части фичи — маркеры (их рисует FeatureChatCard; тут важно ЧТО и ГДЕ, как в ChatHeaderBar.test.ts)
+const featureParts = {
+  subtitle: createElement('span', { 'data-testid': 'feature-sub' }, 'строка фича'),
+  edge: createElement('i', { 'data-testid': 'feature-edge' }),
+  alarm: createElement('b', {}, 'Ответить'),
+};
+
+const TURN = 'chat-turn-status';
+
+let setSpy: ReturnType<typeof vi.spyOn>;
+let clearSpy: ReturnType<typeof vi.spyOn>;
+let consoleErrors: string[] = [];
+let realError: (...a: unknown[]) => void;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  installFakeDom();
+  // Ширина окна — та, что декларируют имена тестов: 1280 (десктоп) или 360 (мобильная
+  // раскладка задаётся пропом isMobile, как это делает ChatPanel). Ставим после
+  // installFakeDom: он создаёт объект window
+  (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 1280;
+  // Интервалы меряются счётом: «ровно один на текущий ход» и «после финала/unmount — 0»
+  setSpy = vi.spyOn(globalThis, 'setInterval');
+  clearSpy = vi.spyOn(globalThis, 'clearInterval');
+  // act() предупреждает о state вне act — собственные предупреждения наших interval-
+  // колбэков глушим; настоящие ошибки stderr остаются и проверяются последним тестом
+  realError = console.error;
+  consoleErrors = [];
+  console.error = (...a: unknown[]) => {
+    const msg = String(a[0] ?? '');
+    if (!msg.startsWith('Warning: An update to')) consoleErrors.push(msg);
+  };
+});
+
+afterEach(() => {
+  // ни один тест не должен ронять React-ошибки (act-предупреждения о наших тиках глушим выше)
+  expect(consoleErrors.join('\n')).toBe('');
+  console.error = realError;
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  uninstallFakeDom();
+});
+
+function mountHeader(over: Record<string, unknown>) {
+  const { root, container } = mount(createElement(ChatHeaderBar, { ...base, ...over } as never));
+  return { root, container };
+}
+
+// Все узлы с data-testid (findNodeByAttr даёт только первый)
+function findAll(container: any, testid: string): any[] {
+  const out: any[] = [];
+  const walk = (x: any): void => {
+    if (x.nodeType === 1 && x.getAttribute('data-testid') === testid) out.push(x);
+    for (const c of x.childNodes) walk(c);
+  };
+  walk(container);
+  return out;
+}
+
+const header = (over: Record<string, unknown>) => {
+  const m = mountHeader(over);
+  return { ...m, turn: () => findAll(m.container, TURN), projectId: () => findAll(m.container, 'chat-project-id') };
+};
+
+describe('Ш5: индикатор хода в шапке обычного чата', () => {
+  it('к1 · ход идёт: ровно одна строка статуса с точкой, секундами и действиями; role/aria на месте', () => {
+    const h = header({
+      isWaiting: true,
+      // текущий ход — после второго user_message: три верхнеуровневых tool_use
+      // (сабагентский с parentToolUseId действием чата не считается)
+      items: [userMsg, toolUse('t-old'), resultItem, userMsg, toolUse('t1'), toolUse('t2'), subagentTool('t-s'), toolUse('t3')],
+    });
+    const nodes = h.turn();
+    expect(nodes.length, 'ровно один индикатор').toBe(1);
+    expect(nodes[0].getAttribute('role')).toBe('status');
+    expect(nodes[0].getAttribute('aria-live')).toBe('polite');
+    expect(nodes[0].getAttribute('aria-atomic')).toBe('true');
+    const text = textNodes(nodes[0]).join('');
+    expect(text).toContain('идёт');
+    expect(text).toContain('0 с');
+    expect(text).toContain('3 действия');
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    // тик ровно раз в секунду
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(textNodes(h.turn()[0]).join('')).toContain('1 с');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к1 · после финала (result в ленте): строки нет, интервал снят; без этой ветки тест красный', () => {
+    const h = header({ isWaiting: true, items: [userMsg, toolUse('t1')] });
+    expect(h.turn().length).toBe(1);
+    // финал хода: reducer делает result + isWaiting=false одним переходом
+    act(() => {
+      h.root.render(createElement(ChatHeaderBar, {
+        ...base, isWaiting: false, items: [userMsg, toolUse('t1'), resultItem],
+      } as never));
+    });
+    expect(h.turn().length, 'после финала строки нет').toBe(0);
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(findNodeByAttr(h.container, 'data-testid', TURN)).toBeNull();
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к2 · два хода: у активного второго ровно один интервал; устаревший финал первого его не скрывает и не создаёт интервала', () => {
+    const h = header({ isWaiting: true, items: [userMsg] });
+    expect(h.turn().length).toBe(1);
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    // второй ход начинается до финала первого: новое сообщение при активном isWaiting
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+      h.root.render(createElement(ChatHeaderBar, { ...base, isWaiting: true, items: [userMsg, userMsg] } as never));
+    });
+    // новый ход = новый интервал (прежний снят): ровно один, отсчёт заново
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(setSpy).toHaveBeenCalledTimes(2);
+    expect(h.turn().length).toBe(1);
+    act(() => { vi.advanceTimersByTime(5_000); });
+    expect(textNodes(h.turn()[0]).join('')).toContain('5 с');
+    // устаревший финал первого: isWaiting=false без терминального маркера в ленте
+    // (reconcile, сброс после переподключения) — статус второго хода остаётся,
+    // нового интервала нет
+    act(() => {
+      h.root.render(createElement(ChatHeaderBar, { ...base, isWaiting: false, items: [userMsg, userMsg] } as never));
+    });
+    expect(h.turn().length, 'устаревший финал не скрывает статус второго хода').toBe(1);
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(setSpy).toHaveBeenCalledTimes(2);
+    // финал второго: терминальный маркер в ленте — строка снимается, интервал чистится
+    act(() => {
+      h.root.render(createElement(ChatHeaderBar, {
+        ...base, isWaiting: false, items: [userMsg, userMsg, resultItem],
+      } as never));
+    });
+    expect(h.turn().length).toBe(0);
+    expect(clearSpy).toHaveBeenCalledTimes(2);
+    // unmount после полного цикла: активных интервалов нет (мутация «не очищать»
+    // без unmount-cleanup краснеет здесь)
+    act(() => { h.root.unmount(); });
+    expect(clearSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('unmount при активном ходе снимает интервал (он не переживает шапку)', () => {
+    const h = header({ isWaiting: true, items: [userMsg] });
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    act(() => { h.root.unmount(); });
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('после финала тик не оживляет строку: интервал не переживает финал', () => {
+    const h = header({ isWaiting: true, items: [userMsg, toolUse('t1')] });
+    act(() => {
+      h.root.render(createElement(ChatHeaderBar, { ...base, isWaiting: false, items: [userMsg, toolUse('t1'), resultItem] } as never));
+    });
+    const clearedBefore = clearSpy.mock.calls.length;
+    act(() => { vi.advanceTimersByTime(3_000); });
+    expect(clearSpy.mock.calls.length, 'после финала новых снятий не появилось').toBe(clearedBefore);
+    expect(h.turn().length).toBe(0);
+    act(() => { h.root.unmount(); });
+  });
+});
+
+describe('Ш5: чат фичи — строки хода нет, подзаголовок один', () => {
+  it('к4 · при идущем ходе [chat-turn-status] = 0 и строка фичи ровно одна', () => {
+    const h = header({ isWaiting: true, items: [userMsg, toolUse('t1')], feature: featureParts });
+    expect(h.turn().length, 'в чате фичи строки хода нет').toBe(0);
+    expect(findAll(h.container, 'feature-sub').length, 'строка фичи одна').toBe(1);
+    act(() => { h.root.unmount(); });
+  });
+});
+
+describe('Ш5: id проекта и «Глобальный»', () => {
+  it('к3 · 1280, чат проекта: id проекта в мета-строке ровно один', () => {
+    const h = header({ project });
+    expect(h.projectId().length).toBe(1);
+    expect(textNodes(h.container).join('')).toContain('Проект-Тест');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к3 · 360 (isMobile): id проекта скрыт; без гейта !isCompact в слоте тест красный', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ project, isMobile: true });
+    expect(h.projectId().length, 'на 360 id проекта не рисуется').toBe(0);
+    act(() => { h.root.unmount(); });
+  });
+
+  it('чата без проекта: id проекта нет ни на какой ширине', () => {
+    const a = header({});
+    expect(a.projectId().length).toBe(0);
+    act(() => { a.root.unmount(); });
+    const b = header({ isMobile: true });
+    expect(b.projectId().length).toBe(0);
+    act(() => { b.root.unmount(); });
+  });
+
+  it('к3 · «Глобальный» — только у персоны вне проекта: у глобальной в проектном чате есть, у проектной нигде нет', () => {
+    const inProjectChat = header({ project, persona: globalPersona });
+    expect(textNodes(inProjectChat.container).join('')).toContain('Глобальный');
+    act(() => { inProjectChat.root.unmount(); });
+
+    const ownProject = header({ project, persona: projectPersona });
+    expect(textNodes(ownProject.container).join('')).not.toContain('Глобальный');
+    act(() => { ownProject.root.unmount(); });
+
+    const outsideProject = header({ persona: projectPersona });
+    expect(textNodes(outsideProject.container).join('')).not.toContain('Глобальный');
+    act(() => { outsideProject.root.unmount(); });
+  });
+
+  it('360: «Глобальный» у глобальной персоны остаётся (его место в строке — вместо id проекта)', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ project, persona: globalPersona, isMobile: true });
+    expect(textNodes(h.container).join('')).toContain('Глобальный');
+    expect(h.projectId().length).toBe(0);
+    act(() => { h.root.unmount(); });
+  });
+});

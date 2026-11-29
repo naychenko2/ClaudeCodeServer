@@ -40,7 +40,7 @@ import { C, FONT, FS, R, SP, SHADOW, TB, CHAT_MAX_W, MODAL_W, GROUP_COLORS } fro
 import { useWindowWidth, MOBILE_MAX, TABLET_WIDE_MIN } from '../../lib/breakpoints';
 import { Toolbar, ToolbarIconButton } from '../Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from '../ToolbarOverflowMenu';
-import { Badge, Button, IconButton, ChatTopicIcon, Modal, ModalActions, ConfirmDialog, TextField, Menu, MenuItem, MenuSep, Tooltip } from '../ui';
+import { Badge, Button, Dot, IconButton, ChatTopicIcon, Modal, ModalActions, ConfirmDialog, TextField, Menu, MenuItem, MenuSep, Tooltip } from '../ui';
 import { FeatureBackChip } from './FeatureBackChip';
 import type { FeatureHeaderParts } from './feature/FeatureChatCard';
 import { createTask } from '../../lib/tasks';
@@ -68,6 +68,8 @@ import { useCacheWarnThresholds } from '../../lib/cacheWarnPrefs';
 import { CacheWarnDialog } from './CacheWarnDialog';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { CHAT_ACTION_ORDER, CHAT_BADGE_ORDER, CHAT_BADGE_LABELS, HEADER_ACTIONS_HIDDEN_BY_DEFAULT, HEADER_COMPACT_HIDDEN_BY_DEFAULT, WALL_ACTIONS_HIDDEN_BY_DEFAULT, type ChatActionKey, type ChatBadgeKey } from '../../lib/chatActions';
+import { turnAlreadyEnded } from '../../lib/chatReducer';
+import { plural } from '../../lib/plural';
 import { chatFilterScope, leaveChatArchiveView } from '../../lib/chatFilters';
 
 // Узкая шапка: < 340 CSS px «срок» уходит из ряда в меню «⋯», освобождая ~40 px
@@ -1284,6 +1286,101 @@ function ExtractTasksButton({ session, hasMessages, online }: { session: Session
   );
 }
 
+// Ш5 (аудит 1.5 п.1): индикатор хода в шапке чата — точка + «идёт · N с · M действий».
+// Единственное место, где видно в середине ленты, что она не финал: индикатор ленты живёт в
+// хвосте и при прокрутке вверх уходит из виду. Рисуется только в обычном чате и только пока
+// ход идёт: в чате фичи подзаголовок шапки занят строкой фичи (вариант А), и там второй
+// строки нет — индикатор ленты остаётся как есть.
+// Идентичность хода — последний user_message ленты (та же граница, что у derivePlanPhase и
+// turnAlreadyEnded): новое сообщение — новый ход, на него ровно один интервал; поздний
+// конец прежнего хода (reconcile, сброс после переподключения — терминального маркера в
+// ленте нет) — не финал и не новый ход: статус остаётся, второго интервала не появляется.
+// Финал хода — терминальный маркер после последнего user_message (result / error /
+// interrupted / session_ended — turnAlreadyEnded): строка снимается, интервал чистится.
+// Так же интервал снимается при unmount: он не должен переживать шапку.
+function ChatTurnStatus({ isWaiting, items, isCompact }: {
+  isWaiting: boolean;
+  items: ChatItem[];
+  isCompact: boolean;
+}) {
+  const [seconds, setSeconds] = useState(0);
+  const [active, setActive] = useState(false);
+
+  // Идентичность и состояние текущего хода — тем же счётом, что редьюсер ленты:
+  // key — индекс последнего user_message (-1 — его нет), ended — терминальный маркер после него
+  let key = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].kind === 'user_message') { key = i; break; }
+  }
+  const ended = turnAlreadyEnded(items);
+  // «M действий» — верхнеуровневые tool_use этого хода: сабагентские живут внутри карточки
+  // родителя и действиями чата не считаются (тот же смысл, что «N действий» в ленте)
+  const actions = items.slice(Math.max(key, 0))
+    .filter(it => it.kind === 'tool_use' && !it.parentToolUseId).length;
+
+  // Ход живёт в ref, а не в state: интервал обязан переживать перерисовки хода (стрим-дельты
+  // меняют items постоянно), а проверка идентичности нужна в эффекте, а не в рендере
+  const turnRef = useRef({ key: -2, startedAt: 0, interval: 0, started: false });
+
+  useEffect(() => {
+    const st = turnRef.current;
+    if (isWaiting && !ended) {
+      if (!st.started || st.key !== key) {
+        // Новый ход: сначала снимается прежний интервал (прежний ход мог не дожить до финала),
+        // затем заводится ровно один — для нового хода
+        if (st.interval) clearInterval(st.interval);
+        st.key = key;
+        st.startedAt = Date.now();
+        st.started = true;
+        st.interval = setInterval(() => setSeconds(Math.floor((Date.now() - st.startedAt) / 1000)), 1000);
+        setSeconds(0);
+        setActive(true);
+      }
+      return;
+    }
+    if (ended) {
+      // Финал хода в ленте: строка снимается, её интервал чистится
+      if (st.interval) clearInterval(st.interval);
+      st.interval = 0;
+      st.started = false;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- реакция на событие ленты (финал хода), не синхронизация при монтировании
+      setActive(false);
+      return;
+    }
+    // isWaiting=false без терминального маркера — расхождение индикатора (reconcile, сброс
+    // после переподключения): лента говорит, что ход не кончен. Статус остаётся, новый ход
+    // не заводится: это не новый ход и не новый интервал.
+  }, [isWaiting, key, ended]);
+
+  // Unmount: интервал не должен переживать шапку (смена чата перемонтирует её)
+  useEffect(() => () => {
+    const st = turnRef.current;
+    if (st.interval) clearInterval(st.interval);
+    st.interval = 0;
+  }, []);
+
+  if (!active) return null;
+  const text = `идёт · ${seconds} с · ${actions} ${plural(actions, 'действие', 'действия', 'действий')}`;
+  // Статус не интерактивен: кнопки нет, в Tab не попадает — фокус остаётся на существующих
+  // контролах шапки. role=status + polite: скринридер объявляет строку как статус, а не как
+  // поток чисел; тик — ровно раз в секунду (чаще нельзя по спецификации)
+  return (
+    <span
+      data-testid="chat-turn-status"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      title={text}
+      style={{ display: 'inline-flex', alignItems: 'center', gap: SP.xs + 2, flex: '0 1 auto', minWidth: 0 }}
+    >
+      <Dot color={C.info} size={6} />
+      <span style={{ fontSize: isCompact ? FS.xs : FS.sm, color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {text}
+      </span>
+    </span>
+  );
+}
+
 export function ChatHeaderBar({ session, project, hasMessages, online, cost, falCost, glifCost, billing, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, personaZoneName, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, featureBarFeatureIds, scrolled }: ChatHeaderBarProps) {
   // Вклады слота chat-header-action: невидимый слушатель «Итог сессии в заметку»
   // и его пункт в правом клик-меню. Нет подсистемы — нет и вкладов, остальные
@@ -1531,18 +1628,34 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   const zoneDiffers = personaIsProject ? !project : personaIsSphere ? false : !!project;
   const speakerName = personaLines ? personaLines.secondary ?? personaLines.primary : null;
 
+  // Ш5: индикатор хода — ОДИН экземпляр на шапку (свой интервал на текущий ход). В чате
+  // фичи не монтируется вовсе: подзаголовок там занят строкой фичи (Ш10), и единственный
+  // признак нефинальной ленты — индикатор в хвосте ленты, он остаётся как есть
+  const turnStatus = feature ? null : <ChatTurnStatus isWaiting={isWaiting} items={items ?? []} isCompact={isCompact} />;
+
   // Мета-строка шапки: слоты опциональны и схлопываются. Ужимается первым название
   // чата — бейджи и пилюли короткие и места не уступают.
   const metaRow = (hero: boolean) => {
     const fs = hero ? 12 : 11.5;
     const slots: ReactNode[] = [];
     if (metaChatName) slots.push(
-      // Тема идёт со своим именем: у чата с собеседником имя живёт здесь, в мете
-      <span key="name" style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+      // Тема идёт со своим именем: у чата с собеседником имя живёт здесь, в мете.
+      // flexShrink 100 — при тесноте строки имя режется первым (Ш5): статус хода и
+      // короткие пилюли места не уступают, имя — уступает
+      <span key="name" style={{ display: 'flex', alignItems: 'center', gap: 4, flex: '0 100 auto', minWidth: 0 }}>
         <ChatTopicIcon topic={session.topic} size={14} />
         <span style={{ minWidth: 0, fontSize: fs, color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {metaChatName}
         </span>
+      </span>
+    );
+    // Ш5 (аудит 1.8 п.3): id проекта — plain-текст в мета-строке, только на десктопе.
+    // На 360 его нет: проект виден в верхних хлебных крошках и в настройках чата, а
+    // строка на мобиле не должна расти ради него
+    if (project && !isCompact) slots.push(
+      <span key="project" data-testid="chat-project-id" title={project.name}
+        style={{ flex: '0 1 auto', minWidth: 0, fontSize: fs, color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {project.name}
       </span>
     );
     // Локальный проект (ADR-016): где живут файлы и в сети ли устройство — иначе
@@ -1588,10 +1701,31 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         {effortLabel(session.effort)}
       </span>
     );
+    // Ш5: индикатор хода — последний слот строки. Пустых слотов не бывает во время хода,
+    // но проверка остаётся: строка не должна превращаться в пустой div без слотов
+    if (turnStatus) slots.push(<Fragment key="turn">{turnStatus}</Fragment>);
     if (!slots.length) return null;
     return (
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, marginTop: hero ? 3 : 1 }}>
         {slots}
+      </div>
+    );
+  };
+
+  // Подзаголовок блока заголовка: строка фичи (чат фичи) → мета-строка (обычный чат) →
+  // на мобиле ещё ступень: отдельная строка индикатора хода, когда меты сказать нечего
+  // (у простого чата мета-слоты пусты). Отдельная строка — только мобильная и только
+  // во время хода; высота мобильной шапки (TB.heightMobile 56, с фичевой кромкой 58)
+  // от неё не растёт: строку компенсирует равный отрицательный margin (тот же приём,
+  // что тач-цель FeatureChatSubtitle)
+  const subtitleRow = (hero: boolean): ReactNode => {
+    if (feature) return <div style={{ marginTop: hero ? 3 : 1, minWidth: 0 }}>{feature.subtitle}</div>;
+    const row = metaRow(hero);
+    if (row) return row;
+    if (!isCompact || !turnStatus) return null;
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, marginTop: 1, height: 15, marginBottom: -15 }}>
+        {turnStatus}
       </div>
     );
   };
@@ -1645,9 +1779,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
             )}
           </div>
         </div>
-        {feature ? (
-          <div style={{ marginTop: hero ? 3 : 1, minWidth: 0 }}>{feature.subtitle}</div>
-        ) : metaRow(hero)}
+        {subtitleRow(hero)}
       </div>
     </div>
   );

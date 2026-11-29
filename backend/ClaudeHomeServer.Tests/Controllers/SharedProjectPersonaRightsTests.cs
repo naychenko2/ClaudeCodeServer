@@ -84,6 +84,8 @@ public class SharedProjectPersonaRightsTests : IClassFixture<TestWebApplicationF
     private const int Ok2xx = 200;
 
     private const string NoRight = ProjectScopeAttribute.ErrorCode;
+    // Код гейта тела «только владелец» (тот же, что отдаёт PersonasController.Update)
+    private const string OwnerSettingsCode = OwnerSettingsGate.ErrorCode;
 
     private readonly TestWebApplicationFactory _factory;
 
@@ -1155,6 +1157,78 @@ public class SharedProjectPersonaRightsTests : IClassFixture<TestWebApplicationF
         ordinaryCode.Should().Be(NoRight);
         Personas.Get(ordinaryId, TenantId)!.Contract?.Tone.Should().NotBe("Тон редактора " + runId,
             "отказанная правка не оставила следа в сторе владельца");
+    }
+
+    // ── КП-Б1 (дефект 43930d3d, ADR-041 ред. 72): модель и уровни репетитора — право куратора ──
+    // «Модель и уровни» (Model/ModelTier/матрица/Effort) открыты куратору проекта-предмета;
+    // «зона и права» (Scope/ProjectId/SphereId, профиль доступа, специальность, списки) — по-прежнему
+    // только владелец. В обычном общем проекте для Editor поведение не меняется — 403 owner_settings
+    // (строки таблицы UpdateActions «сменить модель»/«сменить уровень» её и держат).
+
+    [Fact]
+    public async Task КураторПроектаПредмета_МеняетМодельИУровеньРепетитора()
+    {
+        var (_, tutorId) = await ArrangeSubjectAsync();
+
+        var (status, _) = await SendAsync(SecondClient(), HttpMethod.Put, $"/api/personas/{tutorId}",
+            new { model = "sonnet", modelTier = "strong" });
+        (status >= 200 && status < 300).Should().BeTrue($"куратор проекта-предмета меняет модель и уровень → {status}");
+
+        // Запись — под ключом арендатора (владельца проекта), как и характер: Personas.Get по MemberId
+        // (ключу куратора) не находит персону.
+        var persona = Personas.Get(tutorId, TenantId)!;
+        persona.Model.Should().Be("sonnet", "модель записана под ключом арендатора");
+        persona.ModelTier.Should().Be(ModelTier.Strong, "уровень записан");
+    }
+
+    [Fact]
+    public async Task КураторПроектаПредмета_ДоступИСпециальность_403БезСледа()
+    {
+        var runId = RunId();
+        var (_, tutorId) = await ArrangeSubjectAsync();
+        var before = Personas.Get(tutorId, TenantId)!;
+        var beforeName = before.Name;
+        var beforeAccess = before.Access;
+        var beforeSpecialty = before.Specialty;
+
+        // «Права» репетитора (профиль доступа, специальность) — не право куратора: тот же гейт тела,
+        // что для Editor общего проекта. Scope/ProjectId репетитора защищены раньше и отдельно —
+        // границей Б16c (409 child_subject_persona, PersonasController.Update), она проверяется
+        // тестами границы, здесь — права.
+        var (status, code) = await SendAsync(SecondClient(), HttpMethod.Put, $"/api/personas/{tutorId}",
+            new { access = "readOnly", specialty = "backendExecutor", name = "Имя-" + runId });
+        status.Should().Be(403, "профиль доступа и специальность репетитора — не право куратора");
+        code.Should().Be(OwnerSettingsCode);
+
+        // Одна отказанная правка не записывает ни одного поля DTO — ни прав, ни имени из того же тела.
+        var persona = Personas.Get(tutorId, TenantId)!;
+        persona.Access.Should().Be(beforeAccess, "профиль доступа не тронут");
+        persona.Specialty.Should().Be(beforeSpecialty, "специальность не тронута");
+        persona.Name.Should().Be(beforeName, "и имя из того же DTO не записано");
+    }
+
+    [Fact]
+    public async Task EditorОбщегоПроекта_МеняетМодельПерсоны_403()
+    {
+        // Регрессия поведения в обычном общем проекте: там Editor отсекает сама дверь атрибута
+        // (ConfigurePersonas равен Configure) — раньше гейта тела, поэтому код project_scope,
+        // как в строке «сменить модель» таблицы UpdateActions (EditorCode = NoRight).
+        var (_, personaId) = await ArrangeAsync(Editor);
+        var (status, code) = await SendAsync(SecondClient(), HttpMethod.Put, $"/api/personas/{personaId}",
+            new { model = "sonnet" });
+        status.Should().Be(403, "Editor обычного общего проекта: модель — поле владельца");
+        code.Should().Be(NoRight);
+        Personas.Get(personaId, TenantId)!.Model.Should().BeNull("отказанная модель не записана");
+    }
+
+    [Fact]
+    public async Task ВладелецПроекта_МеняетМодельРепетитора()
+    {
+        var (_, tutorId) = await ArrangeSubjectAsync();
+        var (status, _) = await SendAsync(OwnerClient(), HttpMethod.Put, $"/api/personas/{tutorId}",
+            new { model = "sonnet" });
+        (status >= 200 && status < 300).Should().BeTrue($"владелец меняет модель своей персоны → {status}");
+        Personas.Get(tutorId, TenantId)!.Model.Should().Be("sonnet", "модель записана");
     }
 
     private static string RepoRoot()

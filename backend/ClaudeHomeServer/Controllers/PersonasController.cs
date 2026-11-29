@@ -423,33 +423,38 @@ public class PersonasController(
                 || ChangedOwnerField(req.ProjectId, current.ProjectId)))
             return Conflict(ChildSubjectRefusal(
                 "Репетитор предмета остаётся в своём проекте: его зону и проект задаёт профиль предмета"));
-        if (scope.Role != ProjectRole.Owner && ChangesOwnerSettings(current, req))
+        // КП-Б1 (дефект 43930d3d, ADR-041 ред. 72): куратор проекта-предмета (Editor его проекта)
+        // правит модель и уровни репетитора; зона и права — по-прежнему только владелец.
+        var callerIsCuratorOfSubject = scope.Role == ProjectRole.Editor && ChildSubjectProjectOf(current) is not null;
+        if (scope.Role != ProjectRole.Owner && ChangesOwnerSettings(current, req, callerIsCuratorOfSubject))
             return StatusCode(403, new { error = "Настройки персоны выбирает её владелец", code = OwnerSettingsGate.ErrorCode });
         return await _crud.UpdateAsync(scope.TenantOwnerId, id, req, CallerSessionId(),
             callerIsOwner: scope.Role == ProjectRole.Owner);
     }
 
-    // Поля строки §2 «Поля зоны и денег» — только владелец проекта (гейт тела, не право двери).
+    // Гейт тела «только владелец» (не право двери) — два класса полей, ADR-041 ред. 72 (КП-Б1):
+    // «зона и права» (Scope/ProjectId/SphereId, профиль доступа, специальность, списки инструментов)
+    // — только владельцу; «модель и уровни» (Model, ModelTier, матрица уровней, Effort) — владельцу и
+    // куратору проекта-предмета (Editor его проекта, ADR-041 ред. 72: модель и уровни репетитора —
+    // право куратора; в обычном общем проекте для Editor поведение не меняется — 403).
     // «Меняется» — когда DTO
     // задаёт значение отличное от текущего: null — не менять; ""/пробел — сброс в null (как
     // PersonaManager.Update:739-754), изменением считается только реальная разница значений.
     // Неразбираемое значение (уровень, профиль доступа) здесь не изменение: его 400 — дело сервиса,
     // гейт не должен менять 400 на 403.
-    private static bool ChangesOwnerSettings(Persona current, UpdatePersonaRequest req)
+    private static bool ChangesOwnerSettings(
+        Persona current, UpdatePersonaRequest req, bool callerIsCuratorOfSubjectProject) =>
+        ChangesSubjectSettings(current, req)
+        || (!callerIsCuratorOfSubjectProject && ChangesModelSettings(current, req));
+
+    // «Зона и права» — только владелец: и в обычном общем проекте, и в проекте-предмете.
+    private static bool ChangesSubjectSettings(Persona current, UpdatePersonaRequest req)
     {
         if (req.Scope is { } scope && scope != current.Scope) return true;
         if (ChangedOwnerField(req.ProjectId, current.ProjectId)) return true;
         if (ChangedOwnerField(req.SphereId, current.SphereId)) return true;
-        if (ChangedOwnerField(req.Model, current.Model)) return true;
-        if (ChangedOwnerField(req.Effort, current.Effort)) return true;
-        if (ChangedOwnerField(req.TierStrong, current.TierStrong)) return true;
-        if (ChangedOwnerField(req.TierMedium, current.TierMedium)) return true;
-        if (ChangedOwnerField(req.TierWeak, current.TierWeak)) return true;
         if (PersonasCrudService.TryParseAccess(req.Access, out var access) && access is not null
             && access.Value != current.Access) return true;
-        if (req.ModelTier is not null && ModelTiers.IsValidWireValue(req.ModelTier)
-            && (ModelTiers.TryParse(req.ModelTier, out var tier) ? (ModelTier?)tier : null) != current.ModelTier)
-            return true;
         // П1 ревью e6029e19: профиль доступа — не только поле Access. Специальность — его часть
         // всегда: её смена подставляет шаблон в access/tools/disallowed (SpecialtyTemplatesService.cs:41,
         // SpecialtyCatalog.cs:37-38), поэтому сверяется полем напрямую, без симуляции эффекта шаблона:
@@ -466,6 +471,20 @@ public class PersonasController(
         if (req.DisallowedTools is not null && !SameToolSet(
                 effectiveAccess == PersonaAccess.Custom ? PersonaManager.NormalizeDisallowed(req.DisallowedTools) : null,
                 current.DisallowedTools))
+            return true;
+        return false;
+    }
+
+    // «Модель и уровни» — владелец и куратор проекта-предмета (КП-Б1).
+    private static bool ChangesModelSettings(Persona current, UpdatePersonaRequest req)
+    {
+        if (ChangedOwnerField(req.Model, current.Model)) return true;
+        if (ChangedOwnerField(req.Effort, current.Effort)) return true;
+        if (ChangedOwnerField(req.TierStrong, current.TierStrong)) return true;
+        if (ChangedOwnerField(req.TierMedium, current.TierMedium)) return true;
+        if (ChangedOwnerField(req.TierWeak, current.TierWeak)) return true;
+        if (req.ModelTier is not null && ModelTiers.IsValidWireValue(req.ModelTier)
+            && (ModelTiers.TryParse(req.ModelTier, out var tier) ? (ModelTier?)tier : null) != current.ModelTier)
             return true;
         return false;
     }

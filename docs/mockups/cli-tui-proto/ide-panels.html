@@ -972,7 +972,9 @@ body[data-cols="40"].context-open .context-panel {
       feedContent.append(start);
     } else if (!chat.messages.length && !state.busy) {
       const empty = el('section', 'start-screen');
-      empty.append(el('h1', '', chat.name), el('p', '', `История пуста. Напишите первое сообщение — ${chat.persona} ответит в этой ленте.`), actionButton('Показать команды', 'commands'));
+      empty.append(el('h1', '', chat.name), el('p', '', chat.persona
+        ? `История пуста. Напишите первое сообщение — ${chat.persona} ответит в этой ленте.`
+        : 'История пуста. Напишите первое сообщение — ответ появится в этой ленте.'), actionButton('Показать команды', 'commands'));
       feedContent.append(empty);
     } else {
       chat.messages.forEach(message => feedContent.append(messageNode(message)));

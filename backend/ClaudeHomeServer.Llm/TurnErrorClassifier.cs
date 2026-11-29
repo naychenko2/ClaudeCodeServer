@@ -188,6 +188,16 @@ public static class TurnErrorClassifier
         if (LooksModelOutOfCredits(outcome.ErrorText)) return FallbackErrorClass.ModelOutOfCredits;
         if (LooksModelNoAccess(outcome.ErrorText)) return FallbackErrorClass.ModelNoAccess;
 
+        // Исчерпание квоты GLM (z.ai): код [1310] + фраза об исчерпанном окне. Спрашивается ДО
+        // RateLimitRejected и ДО ветки статусов (429): GLM кладёт 429 в api_error_status, а статус
+        // решает по коду раньше текста — более узкий маркер (код + фраза) обязан быть спрошен
+        // первым, иначе боевой текст уходил бы в RateLimit (baseline: три попытки по цепочке,
+        // ключ GLM не помечен). Это биллинговое окно (неделя/месяц), а не секундное окно
+        // запросов: класс UsageLimit — провайдер уходит в общий кулдаун своей учётной записи
+        // (MarkQuotaExhausted), следующие ходы и шаги цепочки пропускают его до сброса окна.
+        // Обычный 429 (без кода и фразы) остаётся RateLimit: его лечит ожидание окна, не кулдаун.
+        if (LooksGlmQuotaExhausted(outcome.ErrorText)) return FallbackErrorClass.UsageLimit;
+
         // Мягкий лимит: rejected по окну исчерпания (five_hour/seven_day) — CLI
         // приостановил ход до сброса окна
         if (outcome.RateLimitRejected) return FallbackErrorClass.RateLimit;
@@ -561,6 +571,26 @@ public static class TurnErrorClassifier
     private static bool LooksResumeTranscriptMissing(string? text) =>
         text is not null
         && text.Contains(TurnFailureText.NoConversationMarker, StringComparison.OrdinalIgnoreCase);
+
+    // Маркеры исчерпания квоты GLM (z.ai): код ошибки [1310] И фраза об исчерпанном
+    // биллинговом окне. Оба обязательны: [1310] без фразы окна — другой отказ GLM (не квота),
+    // фраза без кода — цитата или чужой провайдер без кода (тот же гейт от ложных срабатываний,
+    // что у 429 с квалификатором и overflow-маркеров). Фраза без учёта регистра: провайдер
+    // пишет её по-разному; код [1310] — стабильный маркер GLM, берётся как есть.
+    private static readonly string[] GlmQuotaWindowPhrases =
+    [
+        "weekly limit exhausted",
+        "monthly limit exhausted",
+    ];
+
+    private static bool LooksGlmQuotaExhausted(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        if (!text.Contains("[1310]", StringComparison.Ordinal)) return false;
+        foreach (var phrase in GlmQuotaWindowPhrases)
+            if (text.Contains(phrase, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
 
     private static bool LooksUnreachable(string? value)
     {

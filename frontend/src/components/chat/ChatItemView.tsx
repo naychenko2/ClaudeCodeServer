@@ -19,6 +19,8 @@ import { useSpheres } from '../../lib/useSpheres';
 import { isZoneRefusal, OPEN_COMPANION_PICKER_EVENT } from '../../lib/personaZone';
 import { prunedHeadline, prunedDetails, prunedIcon } from '../../lib/contextPruned';
 import { Button } from '../ui/Button';
+import { Notice } from '../ui/Notice';
+import { authorTimeLabel } from '../../lib/feedDays';
 import { useIsMobile } from '../../lib/breakpoints';
 import { useModelLabel } from '../../lib/models';
 import { MessageAuthorLine } from '../../features/projects/members/MessageAuthorLine';
@@ -132,43 +134,51 @@ function TodoPlanView({ todos, isMobile, isCurrentPlan, ts }: {
     );
   }
 
-  // 3. Прошлая карточка: строка-снимок, раскрытие по клику.
-  const timeLabel = ts
-    ? new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
-    : '';
+  // 3. Прошлая карточка: строка-снимок, раскрытие по клику. Выполненный план — свёрнутая
+  //    строка «План выполнен · N из M» (находка 1.5 п.3): он больше не спорит с итогом
+  //    полным чек-листом. Незавершённый — прежний снимок со временем и пометкой «снимок».
+  //    Переключатель — Button с aria-expanded (самодельный <button> гайд запрещает).
+  const timeLabel = authorTimeLabel(ts);
+  const planDone = done === todos.length;
   return (
     <div style={{
-      border: `1px solid ${C.borderLight}`, borderRadius: 12, background: C.bgWhite,
+      border: `1px solid ${C.borderLight}`, borderRadius: R.xl, background: C.bgWhite,
       overflow: 'hidden', boxShadow: SHADOW.card,
     }}>
-      <button
+      <Button
+        variant="secondary"
+        size="sm"
+        fullWidth
+        dataTestId="chat-plan-toggle"
+        ariaExpanded={expanded}
         onClick={() => setExpanded(e => !e)}
-        aria-expanded={expanded}
+        leftIcon={<SquareCheck size={ICON_SIZE.xs} color={planDone ? C.success : C.accent} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />}
         style={{
-          display: 'flex', alignItems: 'center', gap: 6, width: '100%',
-          padding: '10px 13px', border: 'none', background: 'transparent', cursor: 'pointer',
+          justifyContent: 'flex-start', gap: SP.sm,
+          padding: `${SP.md}px ${SP.lg}px`, background: 'transparent',
           minHeight: isMobile ? TB.iconHitMobile : undefined,
         }}
       >
-        <span style={{ fontSize: 14, color: C.textMuted, flexShrink: 0 }}>›</span>
-        <SquareCheck size={15} color={C.accent} strokeWidth={2} style={{ flexShrink: 0 }} />
-        <span style={{ fontFamily: FONT.serif, fontSize: 13, fontWeight: 600, color: C.textHeading, whiteSpace: 'nowrap' }}>
-          План хода
+        <span style={{ fontFamily: FONT.serif, fontSize: FS.base, fontWeight: 600, color: C.textHeading, whiteSpace: 'nowrap' }}>
+          {planDone ? 'План выполнен' : 'План хода'}
         </span>
-        <span style={{ fontFamily: FONT.mono, fontSize: 11, color: C.textMuted, whiteSpace: 'nowrap' }}>
-          {done}/{todos.length}
+        <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted, whiteSpace: 'nowrap' }}>
+          {planDone ? `· ${done} из ${todos.length}` : `${done}/${todos.length}`}
         </span>
-        {timeLabel && (
-          <span style={{ fontFamily: FONT.mono, fontSize: 11, color: C.textMuted, whiteSpace: 'nowrap' }}>
+        {!planDone && timeLabel && (
+          <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted, whiteSpace: 'nowrap' }}>
             · {timeLabel}
           </span>
         )}
-        <span style={{ fontFamily: FONT.mono, fontSize: 11, color: C.textMuted, whiteSpace: 'nowrap' }}>
-          · снимок
-        </span>
-      </button>
+        {!planDone && (
+          <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted, whiteSpace: 'nowrap' }}>
+            · снимок
+          </span>
+        )}
+        <ChevronDown size={ICON_SIZE.xs} color={C.textMuted} style={{ marginLeft: 'auto', flexShrink: 0 }} />
+      </Button>
       {expanded && (
-        <div style={{ padding: '7px 13px 10px', borderTop: `1px solid ${C.divider}` }}>
+        <div style={{ padding: `${SP.sm}px ${SP.lg}px ${SP.md}px`, borderTop: `1px solid ${C.divider}` }}>
           <TodoList todos={todos} />
         </div>
       )}
@@ -742,6 +752,10 @@ interface ItemProps {
   // тогда она встаёт в один ряд с итогом хода, а не висит отдельной строкой ниже.
   // Пока ход идёт, пилюлю рисует ChatPanel рядом с индикатором ожидания.
   planPill?: ReactNode;
+  // Короткая сводная подпись плана для одной плашки на 360 (находка 1.8 п.1): «план 2/2».
+  // Считает ChatPanel из тех же данных, что и planPill; без неё мобильная раскладка
+  // остаётся прежней (мета + пилюля) — сводить нечего
+  planSummary?: string;
   // Снимок промпта хода, к которому относится этот пост, и размер контекста его запроса —
   // оба считает ChatPanel скользящим окном по ленте (у поста ассистента своего id нет).
   // undefined — история до появления снимков либо пост сабагента: кнопки не будет
@@ -1132,7 +1146,7 @@ export function shouldHideAbortBanner(item: ChatItem, next: ChatItem | undefined
     && next.reason === 'server_restart';
 }
 
-export const ChatItemView = memo(function ChatItemView({ item, index, online, streaming, isLastResult, canRetryInterrupted, hideAbortBanner, onToggleThinking, onAllowPermission, onDenyPermission, onAllowAlways, onAnswerQuestion, onRespondPlan, planVersion, planShowBadge, planShowSwitch, onSwitchMode, onOpenFile, onRevert, onRetry, onInterrupt, onMigrateProvider, onDropWindow1M, onBranch, availableChatIds, taskPlan, isCurrentPlan, planPill, agentActivity, agentRenderChild, turnBoundaryKind, teamMechanicOffer, projectPresetOffer, promptSnapshotId, turnContextTokens, turnCache }: ItemProps) {
+export const ChatItemView = memo(function ChatItemView({ item, index, online, streaming, isLastResult, canRetryInterrupted, hideAbortBanner, onToggleThinking, onAllowPermission, onDenyPermission, onAllowAlways, onAnswerQuestion, onRespondPlan, planVersion, planShowBadge, planShowSwitch, onSwitchMode, onOpenFile, onRevert, onRetry, onInterrupt, onMigrateProvider, onDropWindow1M, onBranch, availableChatIds, taskPlan, isCurrentPlan, planPill, planSummary, agentActivity, agentRenderChild, turnBoundaryKind, teamMechanicOffer, projectPresetOffer, promptSnapshotId, turnContextTokens, turnCache }: ItemProps) {
   const project = useContext(ChatProjectContext);
   const treePath = useContext(ChatTreePathContext);
   const persona = useContext(PersonaContext);
@@ -1706,34 +1720,21 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
           if (s.includes('timeout')) return 'таймаут запроса к API';
           return `ошибка API: ${status}`;
         };
-        const reason = apiReason(item.apiErrorStatus) ?? REASONS[item.subtype] ?? `ход завершился с ошибкой (${item.subtype})`;
+        // Неизвестный подтип — сырой ключ не в тексте (находка 1.6 п.2): «ход завершился
+        // с ошибкой» без скобок, ключ — в title заголовка, для разбора, а не для чтения.
+        const reason = apiReason(item.apiErrorStatus) ?? REASONS[item.subtype] ?? 'ход завершился с ошибкой';
         return (
-          <div style={{
-            alignSelf: 'center', maxWidth: '100%',
-            background: C.dangerBg, border: `1px solid ${C.dangerBorder}`, borderRadius: 8,
-            padding: '8px 12px', fontSize: 12.5, color: C.dangerText,
-            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 9, flexWrap: 'wrap',
-          }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              <span style={{ fontWeight: 700 }}>✗</span>
-              <span>{reason}</span>
-              <span style={{ opacity: 0.65, fontFamily: FONT.mono, fontSize: 11 }}>
-                · {item.numTurns} {stepWord(item.numTurns)} · {(item.durationMs / 1000).toFixed(1)}с
-              </span>
+          <Notice
+            tone="danger"
+            icon={AlertTriangle}
+            data-testid="chat-error-card"
+            title={<span title={item.subtype}>{reason}</span>}
+            action={online ? <Button size="xs" variant="ghostFilled" onClick={onRetry}>Повторить</Button> : undefined}
+          >
+            <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted }}>
+              {item.numTurns} {stepWord(item.numTurns)} · {(item.durationMs / 1000).toFixed(1)}с
             </span>
-            {online && (
-              <button
-                onClick={onRetry}
-                style={{
-                  fontSize: 12, padding: '4px 10px', borderRadius: 6,
-                  border: `1px solid ${C.dangerBorder}`, background: C.bgWhite, cursor: 'pointer',
-                  color: C.dangerText, whiteSpace: 'nowrap', flexShrink: 0,
-                }}
-              >
-                Повторить
-              </button>
-            )}
-          </div>
+          </Notice>
         );
       }
 
@@ -1742,10 +1743,10 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
 
       const meta = (
         <div style={{
-          fontSize: 11, color: C.textMuted,
-          background: C.bgSelected, borderRadius: 8, padding: '4px 11px',
+          fontSize: FS.xs, color: C.textMuted,
+          background: C.bgSelected, borderRadius: R.md, padding: `${SP.xs}px ${SP.md}px`,
           fontFamily: FONT.mono,
-          display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', justifyContent: 'center',
+          display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap', justifyContent: 'center',
         }}>
           <span style={{ color: ok ? C.success : C.dangerText, fontWeight: 700 }}>{ok ? '✓' : '✗'}</span>
           <span>{item.numTurns} {stepWord(item.numTurns)}</span>
@@ -1801,9 +1802,33 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
       // разных строках значит гонять взгляд по вертикали за состоянием одного и того же хода.
       // На мобиле (K-1) — пилюля отдельной строкой ПОД мета-строкой: мета-строка занимает
       // всю ширину, и пилюля в правой распорке сжималась до 22 px под плавающим аватаром.
+      // K-1 (360) → находка 1.8 п.1: вместо мета-строки и пилюли плана — ОДНА сводная
+      // плашка на реплику: «✓ 1 шаг · 5.1с · план 2/2». Служебное на телефоне не должно
+      // есть ленту тремя строками на каждый ход. Десктоп-раскладка не меняется.
+      if (isMobile && planPill && planSummary) {
+        return (
+          <div
+            data-testid="turn-meta"
+            style={{
+              alignSelf: 'center', maxWidth: '100%',
+              fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.mono,
+              background: C.bgSelected, borderRadius: R.md, padding: `${SP.xs}px ${SP.md}px`,
+              display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap', justifyContent: 'center',
+            }}
+          >
+            <span style={{ color: ok ? C.successText : C.dangerText, fontWeight: 700 }}>{ok ? '✓' : '✗'}</span>
+            <span>{item.numTurns} {stepWord(item.numTurns)}</span>
+            {sep}
+            <span>{(item.durationMs / 1000).toFixed(1)}с</span>
+            {sep}
+            <span>{planSummary}</span>
+          </div>
+        );
+      }
       return planPill
         ? (isMobile ? (
-          // K-1 (360): пилюля отдельной строкой под мета-строкой, прижата вправо; правый
+          // Прежняя мобильная раскладка — резерв без сводных данных (planSummary нет):
+          // пилюля отдельной строкой под мета-строкой, прижата вправо; правый
           // край строки не заходит под плавающий аватар (поле справа — не меньше его ширины).
           <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
             <div style={{ alignSelf: 'center' }}>{meta}</div>
@@ -2015,19 +2040,18 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
       return <ProviderLimitCard item={item} online={online} onMigrate={onMigrateProvider} />;
 
     case 'interrupted':
+      // Пилюля прерывания с сырыми числами → Notice (находка 1.6 п.4): вид остаётся
+      // служебной спокойной плашкой, меняется реализация — на примитив. «Повторить» —
+      // Button, не самодельная кнопка.
       return (
-        <div style={{
-          alignSelf: 'center', display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap', justifyContent: 'center',
-          background: C.bgSelected, border: `1px solid ${C.border}`, borderRadius: 8, padding: '6px 12px', fontSize: 12, color: C.textSecondary,
-        }}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <svg width="11" height="11" viewBox="0 0 24 24" fill={C.textMuted}><rect x="5" y="5" width="14" height="14" rx="2" /></svg>
-            Ход остановлен пользователем
-          </span>
-          {online && canRetryInterrupted && (
-            <button onClick={onRetry} style={{ fontSize: 12, padding: '3px 10px', borderRadius: 6, border: `1px solid ${C.border}`, background: C.bgWhite, cursor: 'pointer', color: C.textSecondary, whiteSpace: 'nowrap' }}>Повторить</button>
-          )}
-        </div>
+        <Notice
+          tone="info"
+          icon={Ban}
+          data-testid="chat-interrupt-pill"
+          action={online && canRetryInterrupted ? <Button size="xs" variant="ghostFilled" onClick={onRetry}>Повторить</Button> : undefined}
+        >
+          Ход остановлен пользователем
+        </Notice>
       );
 
     case 'work_loop_stopped': {
@@ -2053,16 +2077,11 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
 
       if (item.reason === 'limit') {
         // Мягкое предупреждение — не критично, но стоит проверить результат.
-        // Та же янтарная пилюля, что rate_limit/truncated
+        // Та же янтарная гамма, что rate_limit/truncated, — теперь через Notice (находка 1.6 п.3-4)
         return (
-          <div style={{
-            alignSelf: 'center', maxWidth: '100%', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center',
-            background: C.warningBg, border: `1px solid ${C.warning}`, borderRadius: 8, padding: '7px 12px',
-            fontSize: 12.5, color: C.warningText, textAlign: 'center',
-          }}>
-            <AlertCircle size={13} strokeWidth={2} style={{ flexShrink: 0 }} />
-            <span>{item.text}</span>
-          </div>
+          <Notice tone="warning" icon={AlertCircle} data-testid="chat-limit-pill">
+            {item.text}
+          </Notice>
         );
       }
 
@@ -2375,6 +2394,11 @@ function ZoneRefusalCard({ text }: { text: string }) {
   );
 }
 
+// Потолок высоты текста ошибки: ≈10 строк — та же высота, что у detail-блока
+// PermissionRequestView. Аккуратный текст фолбэка (заголовок + поставщики + подсказка)
+// в лимит помещается целиком, без скролла
+const ERROR_TEXT_MAX_H = 180;
+
 // Карточка ошибки хода. Три возможных действия: «Повторить» (canRetry, inline справа от
 // текста), «Продолжить в стандартном окне» (item.action === 'window-1m-drop', вторичная
 // кнопка под текстом — отказ по окну 1M, единственный путь снять суффикс [1m] с чата),
@@ -2428,42 +2452,22 @@ function ErrorCard({ item, online, onRetry, onDropWindow1M }: {
 
   if (isZoneRefusal(item)) return <ZoneRefusalCard text={item.text} />;
 
+  // Карточка ошибки → Notice tone="danger" + Button (находка 1.6 п.3): рамка и «Повторить»
+  // были самодельными; теперь — примитивы. Потолок высоты текста держим: сырая
+  // многострочная ошибка (JSON/HTML от сломанного прокси) не должна растягивать ленту
   return (
-    <div style={{
-      background: C.dangerBg, borderRadius: 8, padding: '8px 12px',
-      fontSize: 13, color: C.dangerText, border: `1px solid ${C.dangerBorder}`,
-    }}>
+    <Notice
+      tone="danger"
+      icon={AlertTriangle}
+      data-testid="chat-error-card"
+      action={item.canRetry && online ? <Button size="xs" variant="ghostFilled" onClick={onRetry}>Повторить</Button> : undefined}
+    >
       <div style={{
-        display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10,
-      }}>
-        <span style={{ display: 'flex', alignItems: 'flex-start', gap: 6, minWidth: 0 }}>
-          {/* marginTop:1 — оптическая подгонка иконки 13px к первой строке текста
-              13px; в шкале SP значения 1 нет, поэтому сырым числом с пояснением */}
-          <AlertTriangle size={13} strokeWidth={2} style={{ flexShrink: 0, marginTop: 1 }} />
-          <span style={{
-            whiteSpace: 'pre-wrap', overflowWrap: 'break-word',
-            // Потолок со скроллом: сырая многострочная ошибка (JSON/HTML от сломанного
-            // прокси) не растягивает ленту. 180 ≈ 10 строк — та же высота, что у detail-
-            // блока PermissionRequestView; аккуратный текст фолбэка (заголовок +
-            // поставщики + подсказка) в лимит помещается целиком, без скролла
-            maxHeight: 180, overflow: 'auto',
-          }}>{item.text}</span>
-        </span>
-        {item.canRetry && online && (
-          <button
-            onClick={onRetry}
-            style={{
-              fontSize: 12, padding: '4px 10px', borderRadius: 6,
-              border: `1px solid ${C.dangerBorder}`, background: C.bgWhite,
-              cursor: 'pointer', color: C.dangerText, whiteSpace: 'nowrap', flexShrink: 0,
-            }}
-          >
-            Повторить
-          </button>
-        )}
-      </div>
+        whiteSpace: 'pre-wrap', overflowWrap: 'break-word',
+        maxHeight: ERROR_TEXT_MAX_H, overflow: 'auto',
+      }}>{item.text}</div>
       {showDrop && (
-        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ marginTop: SP.sm, display: 'flex', flexDirection: 'column', gap: SP.sm }}>
           <Button
             variant="ghostFilled"
             size="xs"
@@ -2478,7 +2482,7 @@ function ErrorCard({ item, online, onRetry, onDropWindow1M }: {
           </Button>
           {dropError && (
             <div style={{
-              fontSize: 12, color: C.dangerText, opacity: 0.85,
+              fontSize: FS.sm, color: C.dangerText, opacity: 0.85,
               whiteSpace: 'pre-wrap', overflowWrap: 'break-word',
             }}>
               {dropError}
@@ -2491,7 +2495,7 @@ function ErrorCard({ item, online, onRetry, onDropWindow1M }: {
           <RootsAddHint rootPath={projectCtx.rootPath} platform={projectCtx.devicePlatform} />
         </div>
       )}
-    </div>
+    </Notice>
   );
 }
 

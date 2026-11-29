@@ -72,6 +72,8 @@ import { computeGlifGenStats } from './chat/glifStats';
 import { ChatProjectContext, ToolLivenessContext, ChatTreePathContext, ChatSessionContext, ChatOpenFileContext, ChatOpenReaderContext, ChatOpenTaskContext, FalCostContext, GlifCostContext, AssistantNameContext, MediaVisibilityContext, PersonaContext, SpeakingItemContext, TeamPlanContext, TeamEscalationContext, ChildFeedContext, type TeamPlanChatContext, type TeamEscalationChatContext } from './chat/contexts';
 import { WaitingIndicator } from './ui/WaitingIndicator';
 import { TurnPlanPill } from './chat/TurnPlanPill';
+import { ListDateDivider } from './ListDateDivider';
+import { feedDayDividers } from '../lib/feedDays';
 import { useFeatureRuns } from '../lib/featureRuns';
 import { useFeaturesIndex, featureOf } from '../lib/featuresIndex';
 import { Modal, ModalActions, ConfirmDialog, Button, Notice } from './ui';
@@ -2101,6 +2103,13 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       planPill={!showWaiting && i === lastResultIndex && (taskTodos.length > 0 || featureRuns.length > 0)
         ? <TurnPlanPill todos={taskTodos} runs={featureRuns} sessionId={session.id} chatTaskId={session.taskId ?? null} />
         : undefined}
+      // Сводная подпись плана для одной плашки на 360 (находка 1.8 п.1): короткая строка
+      // из тех же данных, что и planPill. Только на мобиле — десктоп-раскладка не меняется
+      planSummary={isMobile === true && !showWaiting && i === lastResultIndex && (taskTodos.length > 0 || featureRuns.length > 0)
+        ? taskTodos.length > 0
+          ? `план ${taskTodos.filter(t => t.status === 'completed').length}/${taskTodos.length}`
+          : `фича ${Math.round((featureRuns[0]?.progress ?? 0) * 100)}%`
+        : undefined}
       canRetryInterrupted={i === retryInterruptedIdx}
       hideAbortBanner={shouldHideAbortBanner(item, items[i + 1])}
       onToggleThinking={toggleThinking}
@@ -2160,7 +2169,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     />
     );
   }, [
-    online, isWaiting, items.length, lastResultIndex, retryInterruptedIdx, toggleThinking, allowPermission,
+    isMobile, online, isWaiting, items.length, lastResultIndex, retryInterruptedIdx, toggleThinking, allowPermission,
     denyPermission, handleAllowAlways, answerQuestion, handleRespondPlan, planVersions,
     lastApprovedPlanIdx, mode, onOpenFile, project, handleRevert, handleRetry,
     interrupt, handleMigrateProvider, handleBranch, branchAvailable, handleDropWindow1M, branchAnchors, branchAnchorText, batchByIndex, lastPlanIndex, showWaiting, taskTodos, changeMode, turnBoundaries,
@@ -2224,6 +2233,12 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     });
     return { at, suppressed };
   }, [items]);
+
+  // Разделители дней ленты (находка 1.6 п.1): plain-подпись на ПЕРВОМ элементе каждого
+  // прошлого дня («Вчера», «25 ноября»). Сегодняшний день разделителя не получает —
+  // текущий день известен без подписи. Дни считает lib/feedDays по календарному дню,
+  // а не по timestamp: два сообщения одного дня дают один разделитель
+  const dayDividers = useMemo(() => feedDayDividers(items), [items]);
 
   // «Командная реализация»: ход координатора — ход самого чата (он же персона чата),
   // поэтому он показывается обычной репликой этой персоны, как любой её ответ.
@@ -2375,6 +2390,11 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     let i = 0;
     let prevNodeWasBlock = false;
     while (i < display.length) {
+      // Разделитель дня — до любой ветки цикла: даже если сам граничный элемент
+      // подавлен или пустой, его позиция — начало строки этого дня, и разделитель
+      // обязан встать перед первым видимым элементом дня
+      const dayLabel = dayDividers.get(i);
+      if (dayLabel) pushNode(<ListDateDivider key={`day-${i}`} plain title={dayLabel} />, i);
       // Ошибки прошлых дней: все ошибки одного дня рисуются одной группой на месте
       // первой из них, остальные пропускаем (индексы при этом не съезжают)
       if (errorGroups.suppressed.has(i)) { i++; continue; }
@@ -2661,7 +2681,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     // personasVersion: findConsultedPersona матчит по стору персон — после его загрузки
     // карточки консультаций пересобираются с активностью внутри
     // eslint-disable-next-line react-hooks/exhaustive-deps -- personasVersion — намеренный cache-bust: пересборка карточек после загрузки стора персон
-  }, [items, renderItem, childFeedKinds, batchByIndex, execZone, online, onOpenFile, project, handleRevert, personasVersion, sphereOf, sessionBusy, toolLivenessCtx, turnBoundaries, mediaVisibility, errorGroups, teamImplementState, session.id]);
+  }, [items, renderItem, childFeedKinds, batchByIndex, execZone, online, onOpenFile, project, handleRevert, personasVersion, sphereOf, sessionBusy, toolLivenessCtx, turnBoundaries, mediaVisibility, errorGroups, dayDividers, teamImplementState, session.id]);
 
   // Прыжок из баннера к карточке: лента режется окном (WINDOW_FIRST=50), и нужный
   // узел за пределами видимой области физически отсутствует в DOM — простой
@@ -2929,7 +2949,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         // Граница — верх верхней губы: губа во всю ширину, под ней ленте делать нечего
         marginBottom: composerH,
         // Десктоп: последние 14 px ленты растворяются в зазоре над губой. Телефон — как было
-        ...(isMobile ? {} : { maskImage: FEED_FADE_MASK, WebkitMaskImage: FEED_FADE_MASK }) }}><div ref={contentRef} style={{ display: 'flex', flexDirection: 'column', gap: 2, width: '100%', maxWidth: CHAT_MAX_W, margin: '0 auto', opacity: chatFading ? 0 : 1, transition: chatFading ? 'none' : `opacity ${PANEL_ANIM}` }}>
+        ...(isMobile ? {} : { maskImage: FEED_FADE_MASK, WebkitMaskImage: FEED_FADE_MASK }) }}><div ref={contentRef} data-testid="chat-feed" style={{ display: 'flex', flexDirection: 'column', gap: 2, width: '100%', maxWidth: CHAT_MAX_W, margin: '0 auto', opacity: chatFading ? 0 : 1, transition: chatFading ? 'none' : `opacity ${PANEL_ANIM}` }}>
         {/* Спиннер загрузки истории */}
         {items.length === 0 && showHistorySpinner && (
           <div style={{

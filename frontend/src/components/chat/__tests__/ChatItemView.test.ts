@@ -7,6 +7,14 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { act, createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+
+// Мобильная раскладка — управляемый флаг (образец TodoPlanCard.test.ts). По умолчанию
+// false: все прежние кейсы этого файла видят десктоп, как раньше
+const { mobileFlag } = vi.hoisted(() => ({ mobileFlag: { value: false } }));
+vi.mock('../../../lib/breakpoints', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('../../../lib/breakpoints')>();
+  return { ...orig, useIsMobile: () => mobileFlag.value };
+});
 import type { ChatItem, Project } from '../../../types';
 import { setAllFlags } from '../../../lib/featureFlags';
 import type { FeatureRun } from '../../../types/featureRun';
@@ -18,7 +26,7 @@ import {
 } from '../contexts';
 import { __test } from '../../../lib/featureRuns';
 import { noteProject, resetDeviceAgentForTests } from '../../../lib/deviceAgent';
-import { findNodeByAttr, installFakeDom, mount, reactProps, uninstallFakeDom } from './fakeDom';
+import { findNodeByAttr, installFakeDom, mount, reactProps, textNodes, uninstallFakeDom } from './fakeDom';
 
 // Минимальный элемент нужного kind. Нам интересно только поведение плашки «Ветка от …»
 function branchedFrom(sourceSessionId: string, sourceName = 'Старый чат'): ChatItem {
@@ -704,5 +712,240 @@ describe('ChatItemView: turn_start_phase', () => {
     expect(html).toContain(text);
     expect(html).toContain('data-testid="turn-start-status"');
     expect(html, 'таймера с секундами нет').not.toMatch(/\d\s*с\b/);
+  });
+});
+
+// ═══════ Ш2 · лента: примитивы, время, плотность на 360 ═══════
+// Находки аудита 1.5 п.3 / 1.6 п.1-4 / 1.8 п.1: карточка ошибки и пилюли — Notice/Button
+// вместо самодельных кнопок; неизвестный подтип ошибки — без сырого ключа в тексте;
+// выполненный план — свёрнутая строка «План выполнен · N из M»; подпись автора — ровно
+// одна метка HH:MM; на 360 — одна сводная плашка на реплику.
+// Мутации задания: «вернуть самодельную кнопку» / «вернуть (${item.subtype})» /
+// «всегда раскрыта» / «не рисовать время» — соответствующие кейсы краснеют.
+
+function renderFeedItem(item: ChatItem, extra: Record<string, unknown> = {}): string {
+  const noop = () => {};
+  const tree: ReactElement = createElement(
+    ChatProjectContext.Provider, { value: null },
+    createElement(
+      ChatTreePathContext.Provider, { value: null },
+      createElement(
+        ChatSessionContext.Provider, { value: null },
+        createElement(
+          PersonaContext.Provider, { value: null },
+          createElement(
+            SpeakingItemContext.Provider, { value: null },
+            createElement(
+              AssistantNameContext.Provider, { value: 'Ассистент' },
+              createElement(ChatItemView, {
+                item, index: 0, online: true,
+                onToggleThinking: noop, onAllowPermission: noop, onDenyPermission: noop,
+                onAllowAlways: noop, onAnswerQuestion: noop, onRespondPlan: noop,
+                onSwitchMode: noop, onRetry: noop, onInterrupt: noop,
+                ...extra,
+              }),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  return renderToStaticMarkup(tree);
+}
+
+// Подсчёт testid в статическом маркапе: «найдён поштучно» — это length === 1,
+// отсутствие (0) — провал, а не «нуля не нашлось»
+const countTestid = (html: string, value: string): number =>
+  (html.match(new RegExp(`data-testid="${value}"`, 'g')) ?? []).length;
+
+describe('Ш2: итог хода с ошибкой — карточка Notice, неизвестный подтип без ключа (1.6 п.2-3)', () => {
+  const badResult = (subtype: string): ChatItem =>
+    ({ kind: 'result', subtype, durationMs: 5100, numTurns: 1 } as ChatItem);
+
+  it('неизвестный подтип: «ход завершился с ошибкой» без скобок, ключ — в title', () => {
+    const html = renderFeedItem(badResult('error_weird_subtype'));
+    expect(html).toContain('ход завершился с ошибкой');
+    // Мутация «вернуть (${item.subtype})» — этот кейс красный
+    expect(html, 'сырой ключ подтипа попал в текст').not.toContain('ход завершился с ошибкой (');
+    expect(html, 'ключ не потерян — он в подсказке').toContain('title="error_weird_subtype"');
+  });
+
+  it('известные подтипы переведены: «достигнут лимит ходов»', () => {
+    expect(renderFeedItem(badResult('error_max_turns'))).toContain('достигнут лимит ходов');
+  });
+
+  it('chat-error-card найден ровно один', () => {
+    const html = renderFeedItem(badResult('error_during_execution'));
+    expect(countTestid(html, 'chat-error-card'), 'карточки ошибки нет или их больше одной').toBe(1);
+  });
+
+  it('«Повторить» — Button размера xs (фиксированная высота 24), не самодельная кнопка', () => {
+    const html = renderFeedItem(badResult('error_max_turns'));
+    expect(html).toContain('>Повторить</button>');
+    // Мутация «вернуть самодельную кнопку» (padding '4px 10px', без height): красный
+    expect(html, 'под кнопкой нет Button (height:24px)').toContain('height:24px');
+  });
+});
+
+describe('Ш2: пилюля прерывания — Notice + Button (1.6 п.4)', () => {
+  it('chat-interrupt-pill ровно один; «Повторить» — Button', () => {
+    const html = renderFeedItem({ kind: 'interrupted' }, { canRetryInterrupted: true });
+    expect(countTestid(html, 'chat-interrupt-pill'), 'пилюли прерывания нет или их больше одной').toBe(1);
+    expect(html).toContain('Ход остановлен пользователем');
+    expect(html).toContain('>Повторить</button>');
+    expect(html, 'кнопка не самодельная (нет Button-размера)').toContain('height:24px');
+  });
+
+  it('не хвост разговора (canRetryInterrupted нет) — «Повторить» нет', () => {
+    expect(renderFeedItem({ kind: 'interrupted' })).not.toContain('Повторить');
+  });
+});
+
+describe('Ш2: work_loop_stopped limit — янтарный Notice (1.6 п.3-4)', () => {
+  it('chat-limit-pill ровно один, текст сервера на месте', () => {
+    const html = renderFeedItem({ kind: 'work_loop_stopped', reason: 'limit', text: 'Цикл остановлен: достигнут лимит ходов' });
+    expect(countTestid(html, 'chat-limit-pill'), 'пилюли лимита нет или их больше одной').toBe(1);
+    expect(html).toContain('Цикл остановлен: достигнут лимит ходов');
+  });
+});
+
+describe('Ш2: карточка ошибки хода — Notice danger, повтор через Button (1.6 п.3)', () => {
+  const errItem = (): ChatItem => ({ kind: 'error', text: 'Ход прервался: процесс агента остановлен', canRetry: true });
+
+  it('chat-error-card ровно один; клик по «Повторить» зовёт onRetry', () => {
+    installFakeDom();
+    try {
+      const onRetry = vi.fn();
+      const noop = () => {};
+      const { root, container } = mount(createElement(ChatItemView, {
+        item: errItem(), index: 0, online: true,
+        onToggleThinking: noop, onAllowPermission: noop, onDenyPermission: noop,
+        onAllowAlways: noop, onAnswerQuestion: noop, onRespondPlan: noop,
+        onSwitchMode: noop, onRetry, onInterrupt: noop,
+      }));
+      const card = findNodeByAttr(container, 'data-testid', 'chat-error-card');
+      expect(card, 'карточки ошибки нет').not.toBeNull();
+      const btn = buttonByText(container, 'Повторить');
+      expect(btn, 'кнопки «Повторить» нет').not.toBeNull();
+      act(() => (reactProps(btn!)!.onClick as (e: unknown) => void)({ stopPropagation: noop }));
+      expect(onRetry).toHaveBeenCalledTimes(1);
+      act(() => root.unmount());
+    } finally {
+      uninstallFakeDom();
+    }
+  });
+});
+
+describe('Ш2: выполненный план — свёрнутая строка «План выполнен · 2 из 2» (1.5 п.3)', () => {
+  // Снимок завершённого плана: два пункта, оба completed; не текущая карточка
+  function renderDonePlan(): string {
+    const noop = () => {};
+    const item: ChatItem = {
+      kind: 'tool_use', id: 'tw-done', name: 'TodoWrite',
+      input: { todos: [{ content: 'Шаг A', status: 'completed' }, { content: 'Шаг B', status: 'completed' }] },
+      result: null,
+    } as ChatItem;
+    return renderFeedItem(item, { isCurrentPlan: false });
+  }
+
+  it('chat-plan-toggle ровно один, aria-expanded=false, чек-лист скрыт', () => {
+    const html = renderDonePlan();
+    expect(countTestid(html, 'chat-plan-toggle'), 'переключателя плана нет или их больше одной').toBe(1);
+    // Строка читается «План выполнен · 2 из 2» — в разметке это два span (заголовок и
+    // счётчик), поэтому проверяются обе части, а не склеенная строка
+    expect(html).toContain('План выполнен');
+    expect(html).toContain('· 2 из 2');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html, 'под свёрнутым планом показан полный чек-лист').not.toContain('Шаг A');
+  });
+
+  it('клик раскрывает: aria-expanded=true и чек-лист виден', () => {
+    installFakeDom();
+    try {
+      const noop = () => {};
+      const item: ChatItem = {
+        kind: 'tool_use', id: 'tw-done', name: 'TodoWrite',
+        input: { todos: [{ content: 'Шаг A', status: 'completed' }, { content: 'Шаг B', status: 'completed' }] },
+        result: null,
+      } as ChatItem;
+      const { root, container } = mount(createElement(ChatItemView, {
+        item, index: 0, online: true, isCurrentPlan: false,
+        onToggleThinking: noop, onAllowPermission: noop, onDenyPermission: noop,
+        onAllowAlways: noop, onAnswerQuestion: noop, onRespondPlan: noop,
+        onSwitchMode: noop, onRetry: noop, onInterrupt: noop,
+      }));
+      const btn = findNodeByAttr(container, 'data-testid', 'chat-plan-toggle');
+      expect(btn, 'переключателя плана нет').not.toBeNull();
+      expect(btn!.getAttribute('aria-expanded'), 'переключатель не свёрнут').toBe('false');
+      // Мутация «всегда раскрыта» (aria-expanded=true без клика): красный этот кейс
+      act(() => (reactProps(btn!)!.onClick as (e: unknown) => void)({ stopPropagation: noop }));
+      expect(btn!.getAttribute('aria-expanded'), 'после клика не раскрыт').toBe('true');
+      // Текст в fakeDom собирается обходом текстовых узлов (textContent у него не накоплен)
+      expect(textNodes(container).join(''), 'после клика чек-лист не появился').toContain('Шаг A');
+      act(() => root.unmount());
+    } finally {
+      uninstallFakeDom();
+    }
+  });
+});
+
+describe('Ш2: 360 — одна сводная плашка на реплику (1.8 п.1)', () => {
+  const resultItem = (): ChatItem =>
+    ({ kind: 'result', subtype: 'success', durationMs: 5100, numTurns: 1, usage: { inputTokens: 100, outputTokens: 50 } } as ChatItem);
+
+  afterEach(() => { mobileFlag.value = false; });
+
+  it('на мобиле со сводными данными: одна плашка «шаг» + «план», без отдельной пилюли', () => {
+    mobileFlag.value = true;
+    const html = renderFeedItem(resultItem(), {
+      isLastResult: true,
+      planPill: createElement('span', { 'data-testid': 'plan-pill-fixture' }, '2/2 · План выполнен'),
+      planSummary: 'план 2/2',
+    });
+    expect(countTestid(html, 'turn-meta'), 'сводной плашки нет или их больше одной').toBe(1);
+    expect(html).toContain('1 шаг');
+    expect(html).toContain('план 2/2');
+    // Отдельной пилюли плана и отдельной мета-плашки больше нет: одна сводная
+    expect(countTestid(html, 'plan-pill-fixture'), 'пилюля плана осталась рядом со сводной').toBe(0);
+  });
+
+  it('на десктопе — прежняя раскладка: мета и пилюля рядом, сводной плашки нет', () => {
+    mobileFlag.value = false;
+    const html = renderFeedItem(resultItem(), {
+      isLastResult: true,
+      planPill: createElement('span', { 'data-testid': 'plan-pill-fixture' }, '2/2 · План выполнен'),
+      planSummary: 'план 2/2',
+    });
+    expect(countTestid(html, 'turn-meta'), 'на десктопе появилась сводная плашка').toBe(0);
+    expect(countTestid(html, 'plan-pill-fixture'), 'пилюли плана нет').toBe(1);
+  });
+});
+
+describe('Ш2: подпись автора — ровно одна метка HH:MM (1.6 п.1)', () => {
+  // Та же обвязка, что ChatItemAuthor.test.ts: чужой пузырь в общем проекте — подпись автора
+  type Ctx = NonNullable<React.ContextType<typeof ChatProjectContext>>;
+  const shared: Ctx = { id: 'p1', rootPath: '/tmp/p1', myRole: 'editor' };
+
+  it('в подписи ровно одна HH:MM, без относительных «N мин назад»', () => {
+    const item: ChatItem = { kind: 'user_message', text: 'Привет, команда', ts: Date.now(), senderUserId: 'u-maria' };
+    const noop = () => {};
+    const html = renderToStaticMarkup(
+      createElement(ChatProjectContext.Provider, { value: shared },
+        createElement(ChatTreePathContext.Provider, { value: null },
+          createElement(ChatSessionContext.Provider, { value: null },
+            createElement(PersonaContext.Provider, { value: null },
+              createElement(SpeakingItemContext.Provider, { value: null },
+                createElement(AssistantNameContext.Provider, { value: 'Ассистент' },
+                  createElement(ChatItemView, {
+                    item, index: 0, online: true,
+                    onToggleThinking: noop, onAllowPermission: noop, onDenyPermission: noop,
+                    onAllowAlways: noop, onAnswerQuestion: noop, onRespondPlan: noop,
+                    onSwitchMode: noop, onRetry: noop, onInterrupt: noop,
+                  }))))))),
+    );
+    expect(html, 'подписи автора нет').toContain('message-author');
+    const marks = (html.match(/>\s*(\d{2}:\d{2})\s*</g) ?? []);
+    // Мутация «не рисовать время» (authorTimeLabel → null): этот кейс красный
+    expect(marks.length, `меток HH:MM не ровно одна: ${marks.length}`).toBe(1);
   });
 });

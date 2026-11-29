@@ -4,6 +4,8 @@
 // Подписи объекта и референсов приходят из DTO (`label`, `version`), своих форматтеров нет;
 // превью, редактор и строки «Чем» отдаёт вид через слот context-kind (ContextPanelHost).
 // Параметры — закрытый набор LaunchParam: неизвестный `kind` не рисуется.
+// Пустая панель — один блок «Контекст пуст» с «Добавить из…» (аудит 1.4.1): разделов с
+// объяснениями «почему пусто» нет; разделы появляются по мере наполнения панели.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, GitBranch, Pencil, Plus, SlidersHorizontal, Square, Trash2, X } from 'lucide-react';
 import { C, FS, R, SP } from '../../lib/design';
@@ -22,8 +24,10 @@ import { GenerationPanel } from './GenerationPanel';
 import { FormatBody } from './format/FormatBody';
 import { RunLabel } from './RunLabel';
 
-// Тексты пустых состояний — из макета, раздел 4
+// Тексты пустых состояний — из макета, раздел 4; panel — единое пустое состояние панели
+// вместо четырёх объяснений (аудит 1.4.1)
 export const EMPTY = {
+  panel: 'Контекст пуст',
   primary: 'Ничего не выбрано — «Работать с этой» на карточке ленты или в «Файлах»',
   execChat: 'Исполнитель появится, когда в поле выбрано действие. В «Чате» сообщение уходит Claude — исполнитель не нужен',
   execPending: 'Исполнители появятся после расчёта цены выбранного действия',
@@ -72,10 +76,12 @@ export interface ContextPanelProps {
   peeked?: boolean;
 }
 
+// Кегль метки раздела — FS.xxs (10) на любой ширине, включая 360: метки разделов —
+// конвенция продукта (аудит 1.4.4), на мобиле они не мельче этого
 const Section = ({ name, title, aside, children }: { name: string; title: ReactNode; aside?: ReactNode; children: ReactNode }) => (
   <section data-ctx-section={name} style={{ padding: `${SP.sm}px 0`, borderBottom: `1px solid ${C.borderLight}` }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, marginBottom: SP.xs + 2 }}>
-      <span style={{ fontSize: FS.xs, fontWeight: 600, color: C.textMuted, textTransform: 'uppercase', letterSpacing: 0.4 }}>{title}</span>
+      <span style={{ fontSize: FS.xxs, fontWeight: 600, color: C.textMuted, textTransform: 'uppercase', letterSpacing: 0.4 }}>{title}</span>
       <span style={{ flex: 1 }} />
       {aside}
     </div>
@@ -243,8 +249,33 @@ function FormatSection({ p, m }: { p: ContextPanelProps; m: FormatModel }) {
 
 // ── Плюс ──
 
-function PlusSection({ p }: { p: ContextPanelProps }) {
+// Кнопка «Добавить из…» и меню референсов — одна на обоих: на «Плюс» и на пустое состояние
+// панели (образец задачи: расширить текущий блок, не собирать второй)
+function AddFromBlock({ addFrom }: { addFrom: readonly AddFromItem[] }) {
   const [rect, setRect] = useState<DOMRect | null>(null);
+  if (addFrom.length === 0) return null;
+  return (
+    <>
+      <div data-ctx-add="">
+        <Button size="xs" variant="ghost" leftIcon={<Plus size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
+          onClick={e => setRect((e.currentTarget as HTMLElement).getBoundingClientRect())}>
+          Добавить из… ▾
+        </Button>
+      </div>
+      {rect && (
+        <Menu anchor={rect} onClose={() => setRect(null)} minWidth={280} maxWidth={340} anchorAlign="start">
+          <MenuHead>Добавить к контексту</MenuHead>
+          {addFrom.map(it => (
+            <MenuItem key={it.id} label={it.label} hint={it.disabledReason ?? it.hint} disabled={!!it.disabledReason}
+              onClick={() => { const at = rect; setRect(null); it.run(at); }} />
+          ))}
+        </Menu>
+      )}
+    </>
+  );
+}
+
+function PlusSection({ p }: { p: ContextPanelProps }) {
   const actionLabel = p.action?.label ?? null;
   // В «Чате» серых нет: Claude видит всё подключённое
   const gray = (r: ChatContextRef) => !!actionLabel && unusedBy(r, p.action?.op);
@@ -281,21 +312,7 @@ function PlusSection({ p }: { p: ContextPanelProps }) {
         </div>
       )}
       {p.addFrom.length > 0 && (
-        <div data-ctx-add="" style={{ marginTop: SP.sm }}>
-          <Button size="xs" variant="ghost" leftIcon={<Plus size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
-            onClick={e => setRect((e.currentTarget as HTMLElement).getBoundingClientRect())}>
-            Добавить из… ▾
-          </Button>
-        </div>
-      )}
-      {rect && (
-        <Menu anchor={rect} onClose={() => setRect(null)} minWidth={280} maxWidth={340} anchorAlign="start">
-          <MenuHead>Добавить к контексту</MenuHead>
-          {p.addFrom.map(it => (
-            <MenuItem key={it.id} label={it.label} hint={it.disabledReason ?? it.hint} disabled={!!it.disabledReason}
-              onClick={() => { const at = rect; setRect(null); it.run(at); }} />
-          ))}
-        </Menu>
+        <div style={{ marginTop: SP.sm }}><AddFromBlock addFrom={p.addFrom} /></div>
       )}
     </Section>
   );
@@ -459,7 +476,34 @@ function Foot({ run, action }: { run: ActionRun; action: ContextAction | null })
   );
 }
 
+// ── Единое пустое состояние (аудит 1.4.1) ──
+
+// Панель пуста, когда в ней ничего нет: ни основного объекта, ни референсов, ни ветки.
+// Ссылка «назад» панель не наполняет — пустое состояние показывается вместе с ней
+const isPanelEmpty = (p: Pick<ContextPanelProps, 'primary' | 'refs' | 'git'>) =>
+  !p.primary && p.refs.length === 0 && !p.git;
+
+// Один блок вместо разделов, объясняющих «почему пусто»: подпись и единственное действие.
+// Разделы появляются по мере наполнения панели — их рисует обычный рендер ниже
+function EmptyPanel({ addFrom, ret, onReturn }: { addFrom: readonly AddFromItem[]; ret: ContextReturn | null; onReturn: () => void }) {
+  return (
+    <div data-testid="context-empty" data-ctx-empty="" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, padding: `${SP.sm}px 0` }}>
+      <span style={{ fontSize: FS.sm, color: C.textMuted, lineHeight: 1.45 }}>{EMPTY.panel}</span>
+      <AddFromBlock addFrom={addFrom} />
+      {ret && (
+        <button type="button" data-ctx-return="" onClick={onReturn} style={{
+          padding: 0, border: 'none', background: 'transparent', color: C.accent, cursor: 'pointer',
+          fontSize: FS.sm, fontFamily: 'inherit', textAlign: 'left',
+        }}>
+          ← {ret.label}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function ContextPanel(p: ContextPanelProps) {
+  const empty = isPanelEmpty(p);
   return (
     <GenerationPanel
       title="Контекст"
@@ -469,17 +513,20 @@ export function ContextPanel(p: ContextPanelProps) {
       peeked={p.peeked}
       contained={p.contained}
       onClose={p.onClose}
-      footContent={<Foot run={p.run} action={p.action} />}
+      // В пустой панели запускать нечего: низ с ценой и пояснением «Чата» — только при содержимом
+      footContent={empty ? undefined : <Foot run={p.run} action={p.action} />}
       peekSummary={p.primary ? `${p.primary.label}${p.primary.version ? ` · ${p.primary.version}` : ''}` : undefined}
     >
-      <div data-context-panel="" style={{ display: 'flex', flexDirection: 'column' }}>
-        <WithSection {...p} />
-        <BySection p={p} />
-        {p.format && p.primary && <FormatSection p={p} m={p.format} />}
-        <ParamsSection p={p} />
-        <PlusSection p={p} />
-        {p.git && <WhereSection git={p.git} />}
-      </div>
+      {empty ? <EmptyPanel addFrom={p.addFrom} ret={p.ret} onReturn={p.onReturn} /> : (
+        <div data-context-panel="" style={{ display: 'flex', flexDirection: 'column' }}>
+          <WithSection {...p} />
+          <BySection p={p} />
+          {p.format && p.primary && <FormatSection p={p} m={p.format} />}
+          <ParamsSection p={p} />
+          <PlusSection p={p} />
+          {p.git && <WhereSection git={p.git} />}
+        </div>
+      )}
     </GenerationPanel>
   );
 }

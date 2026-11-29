@@ -136,8 +136,9 @@ function Core({ session, project, onClose, isMobile = false, contained, layout, 
     { id: 'feed', label: 'Из ленты чата', hint: 'картинки и звуки этого чата', run: (at: DOMRect | null) => { setFeedMenu({ at: at ?? new DOMRect(window.innerWidth / 2, window.innerHeight / 2, 0, 0), items: feedItems() }); } },
     ...(upload ? [{ id: 'computer', label: 'С компьютера', hint: upload.hint, run: (at: DOMRect | null) => { menuAt.current = at; fileInput.current?.click(); } }] : []),
     ...(project ? [{ id: 'files', label: 'Из файлов проекта', hint: 'выберите файл в «Файлах» и нажмите «В контекст»', run: () => { revealWorkspacePanel('files'); } }] : []),
-    ...(project ? [{ id: 'characters', label: 'Из «Персонажей»', hint: 'ролью «персонаж»', run: () => { revealWorkspacePanel('characters'); } }] : []),
-    ...(project ? [{ id: 'voices', label: 'Из «Голосов»', hint: 'ролью «голос»', run: () => { revealWorkspacePanel('voices'); } }] : []),
+    // Вторые строки — про пользу выбора, а не про внутреннюю модель ролей (аудит 1.4.2)
+    ...(project ? [{ id: 'characters', label: 'Из «Персонажей»', hint: 'чей голос и характер учитывать', run: () => { revealWorkspacePanel('characters'); } }] : []),
+    ...(project ? [{ id: 'voices', label: 'Из «Голосов»', hint: 'каким голосом озвучивать', run: () => { revealWorkspacePanel('voices'); } }] : []),
   ];
 
   return (

@@ -206,6 +206,51 @@ public sealed class SessionHistory
         await _store.BroadcastSessionMessageAsync(sessionId, broadcast);
     }
 
+    // Идемпотентная внеходовая запись карточки + живая пара (B2, разрез 6c51a42a §4): в отличие
+    // от AppendStoredAsync, который гасит ошибку сохранения и затем вещает, здесь вызывающий
+    // получает и исход записи, и её ошибку — «карточка в ленте» без доказательства записи не
+    // считается доставленным. Дедуп — по структурному ключу предиката (для карточки маршрута —
+    // featureId), не по тексту и не по времени.
+    //
+    // Тот же лок и та же развилка, что у AppendStoredAsync: лок держим РОВНО один раз на
+    // «проверить аккумулятор → выбрать ветку → записать», иначе EnsureAccumulatorAsync вклинится
+    // между выбором дисковой ветки и записью, и следующий SaveSnapshotAsync затрёт нашу запись.
+    // Поэтому и дедуп активного чата (чтение аккумулятора) тоже под этим локом: иначе параллельный
+    // второй вызов того же ключа увидел бы пустую ленту и записал дубль.
+    //
+    // Broadcast — только после удачной записи и только для Added; Duplicate — подтверждение уже
+    // существующей карточки, живой ленты она не даёт (после краха процесса между записью и
+    // подтверждением доставки повтор даёт именно Duplicate).
+    public async Task<AppendStoredOnceResult> AppendStoredOnceAsync(
+        string sessionId, StoredMessage stored, ServerMessage broadcast, Func<StoredMessage, bool> isDuplicate)
+    {
+        if (!_store.Sessions.TryGetValue(sessionId, out var entry)) return AppendStoredOnceResult.NotFound;
+        // Запись в ленту = «чат занят» (S2d-7a) — тот же смысл, что в AppendStoredAsync.
+        _store.ClaimFirstMessage(entry);
+
+        var added = await WithFalPersistLockAsync(async () =>
+        {
+            if (entry.Accumulator is { } acc)
+            {
+                if (acc.GetAll().Any(isDuplicate)) return false;
+                acc.Append(stored);
+                // Ошибку не гасим: она идёт вызывающему, и он ставит отчёт обратно в очередь.
+                await acc.SaveSnapshotAsync(_history);
+                return true;
+            }
+            var key = HistoryKeyOf(entry.Info);
+            var history = await _history.LoadAsync(key);
+            if (history.Any(isDuplicate)) return false;
+            history.Add(stored);
+            await _history.SaveAsync(key, history);
+            return true;
+        });
+
+        if (!added) return AppendStoredOnceResult.Duplicate;
+        await _store.BroadcastSessionMessageAsync(sessionId, broadcast);
+        return AppendStoredOnceResult.Added;
+    }
+
     // Чтение ленты без досчёта цен: досчёт fal/glif — забота фасада (склейка с TurnCostLedger),
     // здесь её нет намеренно — иначе история зависела бы от журнала цен, а журнал пишет в историю.
     public async Task<IReadOnlyList<StoredMessage>> GetHistoryAsync(string sessionId)

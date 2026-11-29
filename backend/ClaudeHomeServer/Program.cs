@@ -532,6 +532,11 @@ builder.Services.AddNotifications();
 // волны «Командной реализации» и утренний брифинг — в `Composition/TasksGlue.cs` (S6-2):
 // сама вертикаль задач — в `TasksSubsystem`, здесь то, чего она видеть не может.
 builder.Services.AddTaskExecutorGlue(builder.Configuration);
+// Durable-доставка карточки авто-выбора маршрута фичи (B2, разрез 6c51a42a §4): подписчик на
+// TaskManager.WorkflowReportPending плюс стартовое восстановление pending/sending; карточка —
+// через AppendStoredOnceAsync (дедуп по featureId, одна на фичу). Держит SessionManager, поэтому
+// живёт в Main, а не в вертикали Tasks (обратная связь Tasks → Main запрещена).
+builder.Services.AddGatedHostedService<FeatureWorkflowReportService>(builder.Configuration);
 builder.Services.AddSingleton<SessionSummaryService>();
 // Сводка карточки архива (место chat-digest, шаг 5 плана «Архив чатов») и
 // карта плана (место plan-map, «Визуальный разворот плана» часть B) —

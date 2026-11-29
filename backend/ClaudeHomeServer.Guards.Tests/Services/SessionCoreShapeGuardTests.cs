@@ -1245,6 +1245,7 @@ public class SessionCoreShapeGuardTests
                 "ClaudeHomeServer.Services.Sessions.SendUserOutcome",
                 "ClaudeHomeServer.Services.Sessions.SendAndWaitResult",
                 "ClaudeHomeServer.Services.Sessions.ReportUpResult",
+                "ClaudeHomeServer.Services.Sessions.AppendStoredOnceResult",
                 "ClaudeHomeServer.Services.Sessions.GlobalPersonaInSharedException",
                 "ClaudeHomeServer.Services.Sessions.TurnTranscriptDamagedException",
                 "ClaudeHomeServer.Services.Sessions.RestartResumeResult",

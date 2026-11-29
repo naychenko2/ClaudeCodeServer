@@ -3256,6 +3256,12 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     public Task AppendStoredAsync(string sessionId, StoredMessage stored, ServerMessage broadcast, bool inTurn = false) =>
         _sessionHistory.AppendStoredAsync(sessionId, stored, broadcast, inTurn);
 
+    // Идемпотентная запись карточки + живая пара (B2): исход Added/Duplicate/NotFound, ошибка
+    // записи — вызывающему. Тело — в SessionHistory.
+    public Task<AppendStoredOnceResult> AppendStoredOnceAsync(string sessionId, StoredMessage stored,
+        ServerMessage broadcast, Func<StoredMessage, bool> isDuplicate) =>
+        _sessionHistory.AppendStoredOnceAsync(sessionId, stored, broadcast, isDuplicate);
+
     private Task ApplyStatusAsync(string sessionId, SessionEntry entry, SessionStatus status,
         bool touchUpdatedAt = true) => _store.ApplyStatusAsync(sessionId, entry, status, touchUpdatedAt);
 

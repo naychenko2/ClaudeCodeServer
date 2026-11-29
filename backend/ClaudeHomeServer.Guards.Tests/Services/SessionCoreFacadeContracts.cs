@@ -32,6 +32,9 @@ internal static class SessionCoreFacadeContracts
         [Ns + "SendAndWaitResult"] =
             "иерархия результата отправки с ожиданием; вложенные Busy/Queued/QueueFull/Completed/Running относятся к корню",
         [Ns + "ReportUpResult"] = "enum исхода отчёта «наверх»: результат ReportUpAsync",
+        [Ns + "AppendStoredOnceResult"] =
+            "enum исхода идемпотентной внеходовой записи карточки (B2, разрез 6c51a42a §4): результат "
+            + "AppendStoredOnceAsync — его читает FeatureWorkflowReportService (доставка карточки маршрута)",
         [Ns + "GlobalPersonaInSharedException"] =
             "исключение отказа назначения глобальной персоны в общий проект: ловят по типу контроллеры и тулсет",
         [Ns + "TurnTranscriptDamagedException"] =

@@ -39,7 +39,7 @@ import { slugify as slugifyHandle } from '../../lib/slug';
 import { NO_AUTOFILL } from '../../lib/noAutofill';
 import { PersonaZoneSelect } from './PersonaZoneSelect';
 import { isProjectPersona, isSpherePersona } from '../../lib/personaZone';
-import { canPersona, personaRole, type PersonaAction } from './personaRights';
+import { canPersona, personaProject, personaRole, type PersonaAction } from './personaRights';
 import { useSpheres } from '../../lib/useSpheres';
 import { useFeature, FLAGS } from '../../lib/featureFlags';
 
@@ -175,12 +175,19 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
   // вызывающему всё. Создание (persona=null) не гейтится: зона выбирается при создании,
   // бэк держит правило W3-B3a.
   const projectRole = persona ? personaRole(persona, projects) : null;
-  const can = (a: PersonaAction) => canPersona(projectRole, a);
+  // Проект персоны — контекст матрицы: в проекте-предмете роль «editor» получает
+  // надбавку куратора (ADR-041 ред. 7, решение 72); обычный проект — null-контекст.
+  const subjectProject = persona ? personaProject(persona, projects) : null;
+  const can = (a: PersonaAction) => canPersona(projectRole, a, subjectProject);
   // Читатель: форма только для чтения — editCard ему закрыт, и больше в форме писать нечего
   const readOnlyForm = !can('editCard');
-  // Поля зоны и денег (Scope/ProjectId/SphereId, профиль доступа, модель/уровень/усилие) —
-  // Configure: закрыты обоим участникам — как 403 owner_settings на PUT этих полей на бэке
-  const ownerOnlyFields = !can('editZoneModel');
+  // Модель и уровни (model/modelTier/tierStrong|Medium|Weak/усилие) — с КП-Б1 право
+  // куратора проекта-предмета (ADR-041 ред. 72); в обычном проекте закрыты обоим
+  // участникам — как 403 owner_settings на PUT этих полей на бэке
+  const modelFieldsLocked = !can('editModelTier');
+  // Зона и права (Scope/ProjectId/SphereId, профиль доступа, специальность, инструменты) —
+  // только владелец, и в обычном проекте, и в проекте-предмете
+  const zoneFieldsLocked = !can('editZoneAccess');
   // Удаление — Configure: ни редактору, ни читателю «Удалить» не рисуется (и в мобильной
   // «Опасной зоне», и в императивном remove для тулбара-родителя)
   const canDelete = can('delete');
@@ -788,20 +795,22 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
       systemPrompt: '',
       // Правка: шлём значение как есть — "" сбрасывает модель/усилие к дефолту (бэкенд: ""→null).
       // Создание: пусто → не пишем (иначе сохранилась бы пустая строка вместо null).
-      // Участник (W3-F1e): поля зоны и денег (Configure) не отправляются вовсе — контракт
+      // Участник (W3-F1e): поля, закрытые ролью, не отправляются вовсе — контракт
       // partial-update: отсутствие = не менять. Бэк ответил бы 403 owner_settings на
-      // изменённые, а фронт не обещает того, что будет отказано
-      model: isEdit ? (ownerOnlyFields ? undefined : model) : (model || undefined),
+      // изменённые, а фронт не обещает того, что будет отказано. Модель и уровни
+      // гейтятся своим правом (куратору проекта-предмета открыты, КП-Б1), зона и права —
+      // своим (только владелец)
+      model: isEdit ? (modelFieldsLocked ? undefined : model) : (model || undefined),
       // Уровень модели по той же схеме: правка шлёт "" (сброс), создание — только заданный
-      modelTier: isEdit ? (ownerOnlyFields ? undefined : modelTier) : (modelTier || undefined),
+      modelTier: isEdit ? (modelFieldsLocked ? undefined : modelTier) : (modelTier || undefined),
       // Свои модели по уровням — та же схема («»→ сброс ячейки к наследованию)
-      tierStrong: isEdit ? (ownerOnlyFields ? undefined : tierStrong) : (tierStrong || undefined),
-      tierMedium: isEdit ? (ownerOnlyFields ? undefined : tierMedium) : (tierMedium || undefined),
-      tierWeak: isEdit ? (ownerOnlyFields ? undefined : tierWeak) : (tierWeak || undefined),
-      effort: isEdit ? (ownerOnlyFields ? undefined : effort) : (effort || undefined),
-      scope: ownerOnlyFields ? undefined : scope,
-      projectId: !ownerOnlyFields && isProjectZone ? projectId : undefined,
-      sphereId: !ownerOnlyFields && isSphereZone ? sphereId : undefined,
+      tierStrong: isEdit ? (modelFieldsLocked ? undefined : tierStrong) : (tierStrong || undefined),
+      tierMedium: isEdit ? (modelFieldsLocked ? undefined : tierMedium) : (tierMedium || undefined),
+      tierWeak: isEdit ? (modelFieldsLocked ? undefined : tierWeak) : (tierWeak || undefined),
+      effort: isEdit ? (modelFieldsLocked ? undefined : effort) : (effort || undefined),
+      scope: zoneFieldsLocked ? undefined : scope,
+      projectId: !zoneFieldsLocked && isProjectZone ? projectId : undefined,
+      sphereId: !zoneFieldsLocked && isSphereZone ? sphereId : undefined,
       color,
       greeting: greeting.trim() || undefined,
       memoryEnabled,
@@ -815,10 +824,10 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
       tools: inheritsAccess ? undefined : tools,
       // Режим группы прав: участнику не шлём (права арендатора, см. поля выше);
       // «Как у специальности» — true без полей, «Своё» — false вместе с полями
-      inheritsAccess: ownerOnlyFields ? undefined : inheritsAccess,
+      inheritsAccess: zoneFieldsLocked ? undefined : inheritsAccess,
       // Профиль доступа: свой список запретов уходит только при custom; участнику —
       // ни профиль, ни запреты (деньга/права арендатора, см. поля выше)
-      access: ownerOnlyFields || inheritsAccess ? undefined : access,
+      access: zoneFieldsLocked || inheritsAccess ? undefined : access,
       // Специальность шлём всегда (включая 'none' — сброс); update на бэке None ставит явно
       specialty,
       // Секции промпта — только правка и только загруженные (иначе пустой список снёс бы слой).
@@ -827,7 +836,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
       promptSections: isEdit && !readOnlyForm && sectionsState.effective.length > 0
         ? (specialtyChanged ? [] : toOverrides(sectionsState))
         : undefined,
-      disallowedTools: ownerOnlyFields || inheritsAccess ? undefined : (access === 'custom' ? parseDisallowed(disallowedText) : []),
+      disallowedTools: zoneFieldsLocked || inheritsAccess ? undefined : (access === 'custom' ? parseDisallowed(disallowedText) : []),
     };
     try {
       const saved = isEdit
@@ -1402,10 +1411,14 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
     <div style={section}>
       <SectionLabel style={{ marginBottom: 14 }}>Поведение и контекст</SectionLabel>
       {/* P3 (макет A3b): для участника — одна плашка вместо hint у каждого поля зоны и
-          денег: те же права, что отказ бэка 403 owner_settings на PUT этих полей */}
-      {ownerOnlyFields && (
+          денег: те же права, что отказ бэка 403 owner_settings на PUT этих полей.
+          Текст читается по фактическому праву: куратору проекта-предмета модель открыта
+          (КП-Б1), поэтому про неё в плашке не говорится */}
+      {zoneFieldsLocked && (
         <Notice tone="info" icon={Info} style={{ marginBottom: SP.md }}>
-          Права, модели и специальность меняет владелец проекта — вам они видны только для чтения.
+          {modelFieldsLocked
+            ? 'Права, модели и специальность меняет владелец проекта — вам они видны только для чтения.'
+            : 'Зона, профиль доступа и специальность меняет владелец проекта — вам они видны только для чтения.'}
         </Notice>
       )}
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 18 }}>
@@ -1415,8 +1428,9 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
             «Сейчас пойдёт» под каждой ячейкой — резолв места chat-persona с уровнем: видно
             реальную модель и откуда она возьмётся, без догадок про наследование. */}
         <div style={{ gridColumn: '1 / -1' }}>
-          {/* Модель/уровень/усилие — деньга арендатора (Configure): участнику поля выключены,
-              объяснение — в общей плашке Notice выше; в DTO эти поля для участника не едут */}
+          {/* Модель/уровень/усилие — деньга арендатора (Configure): в обычном проекте
+              участнику поля выключены, объяснение — в общей плашке Notice выше; куратору
+              проекта-предмета открыты (КП-Б1); в DTO закрытые поля не едут */}
           {/* P27 (макет A3b): без специальности источник моделей — общий слой «Модели по
               умолчанию»: подпись над карточкой, пока группа «Как у специальности» */}
           {!tiersOwn && specialty === 'none' && (
@@ -1428,7 +1442,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
             own={tiersOwn}
             onModeChange={switchTiersMode}
             busy={tiersResetBusy}
-            readOnly={ownerOnlyFields}
+            readOnly={modelFieldsLocked}
             ownCount={ownTierCount({ tierStrong, tierMedium, tierWeak })}
             cells={{ strong: tierStrong, medium: tierMedium, weak: tierWeak }}
             inheritedLabel={t => {
@@ -1447,7 +1461,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
                   placeholder={personaCellPlaceholder(t)}
                   showTiers={false}
                   showPresets
-                  readOnly={ownerOnlyFields || tiersResetBusy}
+                  readOnly={modelFieldsLocked || tiersResetBusy}
                   onChange={v => setTierCell(t, v)}
                 />
               );
@@ -1469,7 +1483,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
         {caps.supportsEffort && (
           <Field label="Усилие рассуждения" hint="Выше — глубже размышляет, но дольше и дороже.">
             <SegmentedControl value={effort}
-              options={effortsForProvider(modelProvider(model)).map(o => ({ ...o, disabled: ownerOnlyFields }))}
+              options={effortsForProvider(modelProvider(model)).map(o => ({ ...o, disabled: modelFieldsLocked }))}
               onChange={setEffort} columns={3} />
           </Field>
         )}
@@ -1513,7 +1527,8 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
         </Field>
 
         {/* Зона (Scope/ProjectId/SphereId) — Configure: участнику выключена с видимой
-            подсказкой; в DTO её поля для участника не едут */}
+            подсказкой (и куратору проекта-предмета: её задал провижн предмета); в DTO её
+            поля для закрытой роли не едут */}
         <Field label="Зона">
           {spheresOn ? (
             <PersonaZoneSelect
@@ -1521,10 +1536,10 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
               onChange={z => { setScope(z.scope); setProjectId(z.projectId ?? ''); setSphereId(z.sphereId ?? ''); }}
               projects={projects}
               spheres={spheres}
-              disabled={ownerOnlyFields}
+              disabled={zoneFieldsLocked}
             />
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, ...(ownerOnlyFields ? { pointerEvents: 'none', opacity: 0.6 } : null) }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, ...(zoneFieldsLocked ? { pointerEvents: 'none', opacity: 0.6 } : null) }}>
               <PillSwitch<PersonaScope>
                 fill
                 value={scope}
@@ -1537,7 +1552,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
                   onChange={e => setProjectId(e.target.value)}
                   style={selectStyle}
                   aria-label="Проект"
-                  disabled={ownerOnlyFields}
+                  disabled={zoneFieldsLocked}
                 >
                   {projects.length === 0 && <option value="">— нет доступных проектов —</option>}
                   {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -1575,7 +1590,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
             onChange={e => changeSpecialty(e.target.value as PersonaSpecialty)}
             style={selectStyle}
             aria-label="Специальность"
-            disabled={ownerOnlyFields}
+            disabled={zoneFieldsLocked}
           >
             <option value="none">Без специальности</option>
             {specialtyCatalog?.filter(e => e.key !== 'none').map(e => (
@@ -1600,7 +1615,7 @@ export const PersonaForm = forwardRef<PersonaFormHandle, PersonaFormProps>(funct
           <PersonaAccessGroup
             inherited={inheritsAccess}
             onModeChange={switchAccessMode}
-            readOnly={ownerOnlyFields}
+            readOnly={zoneFieldsLocked}
             specialtyKey={specialty}
             specialtyTitle={specialtyLabel(specialtyCatalog, specialty)}
             access={inheritsAccess ? (effectiveGroup.access ?? 'full') : access}

@@ -23,7 +23,7 @@ import { Stepper, Crumb } from './stepperUi';
 import { ToolTargetPicker } from './ToolTargetPicker';
 import { PluginTargetPicker } from './PluginTargetPicker';
 import { ownProjectId } from '../../lib/personaZone';
-import { canPersona, personaRole } from './personaRights';
+import { canPersona, personaProject, personaRole } from './personaRights';
 import { groupSkillBindings, skillsRowCount, specialtySkillNames, type SkillRowKind } from './personaBindingsModel';
 import { loadPromptSectionsCatalog, specialtyLabel, useSpecialtyCatalog } from '../../lib/specialties';
 
@@ -102,10 +102,13 @@ export function PersonaBindingsPanel({ persona, projects, accent, isMobile }: {
   // и owner — всё как раньше; редактору и читателю закрыто всё редактирование привязок;
   // редактору открыт только чат с персоной, читателю — ничего (canPersona для reader
   // возвращает false по любому действию, включая chat).
+  // Роль решает не всё: в проекте-предмете привязки и умения правит и куратор
+  // (ADR-041 ред. 7, решение 72); mcp/плагин-цели держим за владельцем.
   const role = personaRole(persona, projects);
-  const mayBind = canPersona(role, 'bindingWrite');
-  const mayMcpPlugin = canPersona(role, 'bindingMcpPlugin');
-  const maySkills = canPersona(role, 'skills');
+  const subjectProject = personaProject(persona, projects);
+  const mayBind = canPersona(role, 'bindingWrite', subjectProject);
+  const mayMcpPlugin = canPersona(role, 'bindingMcpPlugin', subjectProject);
+  const maySkills = canPersona(role, 'skills', subjectProject);
 
   const [bindings, setBindings] = useState<PersonaBinding[] | null>(null);
   const [error, setError] = useState(false);
@@ -905,7 +908,7 @@ export function PersonaBindingsPanel({ persona, projects, accent, isMobile }: {
         {/* Доступ ко всем проектам — персона-уровневый флаг, не привязка (только у глобальных).
             Ролевой гейт здесь не нужен: флаг рисуется только глобальной персоне, у неё нет
             projectId → personaRole даёт null → любое право = «как владелец» (П4 доработки
-            W3-F1f: мёртвый гейт editZoneModel убран). Поле зоны участника гейтится ролью
+            W3-F1f: мёртвый гейт поля зоны убран). Поле зоны участника гейтится ролью
             в PersonaForm. */}
         {persona.scope === 'global' && (
           <div style={{

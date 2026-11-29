@@ -12,7 +12,7 @@ import { OPEN_INTRO_EVENT } from '../onboarding/OnboardingPage';
 import { PersonaAvatar } from './PersonaAvatar';
 import { PersonaActivityFeed } from './PersonaActivityFeed';
 import { usePersonasActivity } from './personasActivity';
-import { personaRole, canPersona } from './personaRights';
+import { personaRole, personaProject, canPersona } from './personaRights';
 import { useAllProjects } from '../projects/useAllProjects';
 
 // Хаб раздела «Персоны»: показывается в центральной зоне, когда персона не выбрана
@@ -123,7 +123,7 @@ export function PersonasHub({ personas, talking, onTalk, onOpenSession, onNew, o
                       // и кнопки на карточке нет вовсе (тот же приём, что F1c/F1d: пустого
                       // ряда вместо неё не остаётся). Своя/глобальная персона и обычный
                       // проект (роли нет) — как раньше: кнопка есть.
-                      const mayChat = canPersona(personaRole(p, projects), 'chat');
+                      const mayChat = canPersona(personaRole(p, projects), 'chat', personaProject(p, projects));
                       return (
                         <AssistantCard
                           key={p.id}

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AI Home TUI — минимальные списки</title>
-  <!-- featureId: 1c5a2169-4b83-40d9-8d82-cc6cd5e0675a; stepRef: CLI-TUI-1 -->
+  <!-- featureId: 1c5a2169-4b83-40d9-8d82-cc6cd5e0675a; stepRef: CLI-TUI-2 -->
   <style>
 /* Значения дословно повторяют docs/mockups/cli-terminal-v1.html и theme.css. */
 :root {
@@ -222,6 +222,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .item-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-meta { flex: 0 0 auto; color: var(--c-text-secondary); font-size: 12px; }
 .list-item[aria-selected="true"] .item-meta { color: var(--c-text-heading); }
+.list-indicator { padding: 3px 7px 1px; color: var(--c-text-secondary); white-space: pre; user-select: none; }
+.recent-section .item-meta { max-width: 13ch; overflow: hidden; text-overflow: ellipsis; }
 .chat-list .list-item { padding-left: 17px; }
 .empty-list { margin: 6px 0; color: var(--c-text-secondary); }
 .empty-list button { margin-top: 6px; }
@@ -490,7 +492,7 @@ body[data-cols="40"].drawer-open .sidebar {
         <button class="icon-button drawer-toggle" type="button" data-action="drawer" aria-label="Открыть списки">☰</button>
         <span class="brand"><span class="brand-mark">aih</span></span>
         <span class="breadcrumb" id="headerContext">не подключено</span>
-        <button class="term-button command-entry" type="button" data-action="commands">/ или Ctrl+K</button>
+        <button class="term-button command-entry" type="button" data-action="search">Поиск · Ctrl+K</button>
         <button class="icon-button header-optional" type="button" data-action="queue">Очередь · <span data-queue-count>0</span></button>
         <button class="icon-button" type="button" data-action="help" aria-label="Справка">?</button>
       </header>
@@ -504,10 +506,16 @@ body[data-cols="40"].drawer-open .sidebar {
           <section class="side-section" aria-labelledby="projectsHeading">
             <h2 class="side-heading" id="projectsHeading"><span>Проекты</span><span class="count-badge" data-project-count></span></h2>
             <div class="item-list" id="projectList" role="listbox" aria-label="Проекты"></div>
+            <div class="list-indicator" id="projectIndicator" aria-live="polite"></div>
+          </section>
+          <section class="side-section recent-section" id="recentSection" aria-labelledby="recentHeading">
+            <h2 class="side-heading" id="recentHeading"><span>Недавние</span><span class="count-badge" data-recent-count></span></h2>
+            <div class="item-list" id="recentList" role="listbox" aria-label="Недавние чаты всех проектов"></div>
           </section>
           <section class="side-section" aria-labelledby="chatsHeading">
             <h2 class="side-heading" id="chatsHeading"><span>Чаты</span><button class="icon-button" type="button" data-action="new" aria-label="Новый чат">＋</button></h2>
             <div class="item-list chat-list" id="chatList" role="listbox" aria-label="Чаты выбранного проекта"></div>
+            <div class="list-indicator" id="chatIndicator" aria-live="polite"></div>
           </section>
         </aside>
         <section class="center-panel minimal-center" aria-label="Открытый чат">
@@ -542,6 +550,7 @@ body[data-cols="40"].drawer-open .sidebar {
     </section>
   </main>
   <noscript>Для интерактивного макета нужен JavaScript.</noscript>
+  <script src="ide-minimal-data.js"></script>
   <script>
 (() => {
   'use strict';
@@ -555,6 +564,9 @@ body[data-cols="40"].drawer-open .sidebar {
   const projectList = document.getElementById('projectList');
   const chatList = document.getElementById('chatList');
   const tabList = document.getElementById('tabList');
+  const recentList = document.getElementById('recentList');
+  const projectIndicator = document.getElementById('projectIndicator');
+  const chatIndicator = document.getElementById('chatIndicator');
   const searchInput = document.getElementById('searchInput');
   const newMessageButton = document.getElementById('newMessageButton');
   let data;
@@ -562,6 +574,12 @@ body[data-cols="40"].drawer-open .sidebar {
   let commandItems = [];
   let commandIndex = 0;
   let menuName = null;
+  // Окно пейджинга: сколько пунктов списка показывается за раз при больших объёмах.
+  const PAGE_PROJECTS = 10;
+  const PAGE_CHATS = 12;
+  const RECENT_LIMIT = 6;
+  const SEARCH_LIMIT = 40;
+  let flatChatsCache = null;
 
   const state = {
     projectId: null,
@@ -578,6 +596,10 @@ body[data-cols="40"].drawer-open .sidebar {
     history: [],
     historyIndex: 0,
     savedDraft: '',
+    pages: { projects: 0, chats: 0 },
+    savedChat: {},
+    searchItems: [],
+    searchIndex: 0,
     status: { kind: 'ready', text: 'Выберите проект' },
   };
 
@@ -621,6 +643,56 @@ body[data-cols="40"].drawer-open .sidebar {
     ];
   }
 
+  // Реальные объёмы для минимального варианта (шаг CLI-TUI-2): снимок прод-стора
+  // собирает generate-minimal-data.py в ide-minimal-data.js — только имена и даты.
+  function initials(name) {
+    const parts = String(name).split(/\s+/).filter(Boolean);
+    return (parts.length > 1 ? parts[0][0] + parts[1][0] : String(name).slice(0, 2)).toUpperCase();
+  }
+
+  function relTime(iso) {
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return '';
+    const now = new Date();
+    const date = new Date(ts);
+    const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+    const pad = value => String(value).padStart(2, '0');
+    if (sameDay(date, now)) return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    if (sameDay(date, new Date(now.getTime() - 86400000))) return 'вчера';
+    if (now.getTime() - ts < 300 * 86400000) return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}`;
+    return String(date.getFullYear());
+  }
+
+  function loadRealData() {
+    const raw = window.CLI_TUI_DATA;
+    if (!raw) throw new Error('Снимок данных не загружен: рядом должен лежать ide-minimal-data.js');
+    flatChatsCache = null;
+    const makeChat = (name, iso, id) => ({
+      id,
+      name: name || 'Без названия',
+      iso,
+      ts: Number.isFinite(Date.parse(iso)) ? Date.parse(iso) : 0,
+      when: relTime(iso),
+      persona: null,
+      messages: [],
+    });
+    const personal = {
+      id: 'personal',
+      name: raw.personal.name,
+      glyph: 'Л',
+      kind: 'без проекта',
+      chats: raw.personal.chats.map(([name, iso], index) => makeChat(name, iso, `p0c${index}`)),
+    };
+    const projects = raw.projects.map(([name, chats], pi) => ({
+      id: `p${pi + 1}`,
+      name,
+      glyph: initials(name),
+      kind: 'проект',
+      chats: chats.map(([chatName, iso], ci) => makeChat(chatName, iso, `p${pi + 1}c${ci}`)),
+    }));
+    return [personal, ...projects];
+  }
+
   const COMMANDS = [
     { usage: '/projects', description: 'показать проекты', run: () => showProjects() },
     { usage: '/use', description: 'выбрать проект по номеру или id', run: args => useProject(args) },
@@ -631,7 +703,7 @@ body[data-cols="40"].drawer-open .sidebar {
     { usage: '/queue', description: 'показать и изменить очередь', run: () => openQueue() },
     { usage: '/restore', description: 'вернуть сохранённый после «Стопа» текст', run: () => restoreDraft() },
     { usage: '/stop', description: 'прервать текущий ход', run: () => stopTurn() },
-    { usage: '/find', description: 'фильтр проектов и чатов', run: () => focusSearch() },
+    { usage: '/find', description: 'поиск чата по всем проектам', run: () => openGlobalSearch() },
     { usage: '/theme', description: 'переключить светлую и тёмную тему', run: () => toggleTheme() },
     { usage: '/help', description: 'клавиши и команды текущего состояния', run: () => openHelp() },
     { usage: '/quit', description: 'выйти из локального клиента', run: () => quitDemo() },
@@ -647,6 +719,7 @@ body[data-cols="40"].drawer-open .sidebar {
     ],
     view: [
       { label: 'Проекты и чаты', shortcut: 'F6', action: 'drawer' },
+      { label: 'Поиск чата', shortcut: 'Ctrl+K', action: 'search' },
       { label: 'Фильтр', shortcut: 'Ctrl+F', action: 'find' },
       { label: 'Сменить тему', shortcut: '/theme', action: 'theme' },
       { label: 'Размер 120 / 80 / 40', shortcut: '', action: 'size' },
@@ -716,6 +789,7 @@ body[data-cols="40"].drawer-open .sidebar {
           <option value="stream">Поток ответа</option><option value="permission">Разрешение</option>
           <option value="queue">Очередь</option><option value="commands">/команды</option>
           <option value="search">Поиск / фильтр</option>
+          ${variant === 'minimal' ? '<option value="filter">Фильтр списка</option><option value="global">Поиск по всем проектам</option>' : ''}
         </select></label>
         <div class="size-switch" role="group" aria-label="Размер терминала">
           <button class="size-button" type="button" data-size="120" aria-pressed="true">120×36</button>
@@ -737,6 +811,14 @@ body[data-cols="40"].drawer-open .sidebar {
           <div class="command-search"><label for="commandInput">Что нужно сделать?</label><input class="command-input" id="commandInput" role="combobox" aria-autocomplete="list" aria-controls="commandList" aria-expanded="true" autocomplete="off" placeholder="/команда или поиск действия"></div>
           <div class="dialog-body"><div class="item-list" id="commandList" role="listbox" aria-label="Найденные команды"></div></div>
           <footer class="dialog-footer">↑↓ — выбор · Enter — выполнить · Esc — закрыть · /help — полная справка</footer>
+        </section>
+      </div>
+      <div class="overlay" id="searchModal" data-overlay hidden>
+        <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="searchAllTitle">
+          <header class="dialog-header"><h2 id="searchAllTitle">Поиск чата по всем проектам</h2><button class="icon-button" type="button" data-action="close-modal" aria-label="Закрыть поиск">Esc</button></header>
+          <div class="command-search"><label for="searchAllInput">Имя чата или его часть</label><input class="command-input" id="searchAllInput" role="combobox" aria-autocomplete="list" aria-controls="searchAllList" aria-expanded="true" autocomplete="off" placeholder="например: раскладка встреч"></div>
+          <div class="dialog-body"><div class="item-list" id="searchAllList" role="listbox" aria-label="Найденные чаты"></div></div>
+          <footer class="dialog-footer" id="searchAllHint">↑↓ — выбор · Enter — открыть · Esc — закрыть</footer>
         </section>
       </div>
       <div class="overlay" id="helpModal" data-overlay hidden>
@@ -766,7 +848,7 @@ body[data-cols="40"].drawer-open .sidebar {
     bar.dataset.kind = state.status.kind;
     document.getElementById('statusText').textContent = state.status.text;
     document.getElementById('chatMode').textContent = `[${state.permission ? 'нужно решение' : state.busy ? 'работает' : state.chatId ? 'готов' : 'выбор'}]`;
-    document.getElementById('promptLabel').textContent = currentChat() ? `${currentChat().persona} ›` : 'aih ›';
+    document.getElementById('promptLabel').textContent = currentChat() ? `${currentChat().persona || 'aih'} ›` : 'aih ›';
     composer.placeholder = state.permission ? 'y — разрешить; n или Enter — отклонить' : state.busy ? 'Enter — поставить в очередь; /stop — прервать' : 'сообщение или /команда';
     document.getElementById('sendButton').textContent = state.busy ? 'В очередь' : 'Enter';
     document.getElementById('sendButton').setAttribute('aria-label', state.busy ? 'Поставить сообщение в очередь' : 'Отправить сообщение');
@@ -774,7 +856,7 @@ body[data-cols="40"].drawer-open .sidebar {
     const project = currentProject();
     const chat = currentChat();
     document.getElementById('headerContext').textContent = chat ? `${project.name} / ${chat.name}` : project ? project.name : 'AI Home · выбор контекста';
-    document.getElementById('chatTitle').textContent = chat ? `${chat.name} · ${chat.persona}` : state.view === 'projects' ? 'Проекты' : state.view === 'chats' ? `Чаты · ${project?.name || 'контекст'}` : 'AI Home';
+    document.getElementById('chatTitle').textContent = chat ? `${chat.name}${chat.persona ? ` · ${chat.persona}` : ''}` : state.view === 'projects' ? 'Проекты' : state.view === 'chats' ? `Чаты · ${project?.name || 'контекст'}` : 'AI Home';
     const where = document.getElementById('contextWhere');
     if (where) where.textContent = chat ? `${project.name} / ${chat.name}` : project?.name || 'не выбрано';
     document.querySelectorAll('[data-size-label]').forEach(node => {
@@ -786,6 +868,7 @@ body[data-cols="40"].drawer-open .sidebar {
     const button = el('button', 'list-item');
     button.type = 'button';
     button.dataset.id = id;
+    button.title = label; // длинное имя целиком по наведению
     button.setAttribute('role', role);
     button.setAttribute('aria-selected', String(selected));
     button.tabIndex = selected ? 0 : -1;
@@ -794,12 +877,115 @@ body[data-cols="40"].drawer-open .sidebar {
     return button;
   }
 
+  function filteredProjects() {
+    return data.filter(project => matchesFilter(project.name, project.kind, ...project.chats.map(chat => chat.name)));
+  }
+
+  function filteredChats() {
+    return currentChats().filter(chat => matchesFilter(chat.name, chat.when || '', currentProject()?.name || ''));
+  }
+
+  function renderIndicator(node, total, page, size) {
+    if (!node) return;
+    if (!total) {
+      node.textContent = '';
+      return;
+    }
+    const pages = Math.ceil(total / size);
+    const from = page * size + 1;
+    const to = Math.min(total, page * size + size);
+    node.textContent = `${from}–${to} из ${total} · стр ${page + 1}/${pages}${pages > 1 ? ' · PgDn' : ''}`;
+  }
+
+  // Перелистывание окна списка; keepRow сохраняет строку фокуса (для PgDn/PgUp и края стрелок).
+  function flipList(kind, direction, keepRow = 0) {
+    const items = kind === 'projects' ? filteredProjects() : filteredChats();
+    const size = kind === 'projects' ? PAGE_PROJECTS : PAGE_CHATS;
+    const pages = Math.max(1, Math.ceil(items.length / size));
+    state.pages[kind] = Math.min(pages - 1, Math.max(0, state.pages[kind] + direction));
+    if (kind === 'projects') renderProjects(); else renderChats();
+    const container = kind === 'projects' ? projectList : chatList;
+    const buttons = [...container.querySelectorAll('button')];
+    if (!buttons.length) return;
+    const row = Math.min(Math.max(keepRow, 0), buttons.length - 1);
+    buttons.forEach(button => { button.tabIndex = -1; });
+    buttons[row].tabIndex = 0;
+    buttons[row].focus();
+  }
+
+  function pageKeys(event, kind, container) {
+    if (!['PageDown', 'PageUp', 'Home', 'End', 'ArrowDown', 'ArrowUp'].includes(event.key)) return false;
+    const buttons = [...container.querySelectorAll('button')];
+    const index = Math.max(0, buttons.indexOf(event.target.closest('button')));
+    const size = kind === 'projects' ? PAGE_PROJECTS : PAGE_CHATS;
+    const items = kind === 'projects' ? filteredProjects() : filteredChats();
+    const pages = Math.max(1, Math.ceil(items.length / size));
+    const page = state.pages[kind];
+    if (event.key === 'PageDown') {
+      event.preventDefault();
+      if (page < pages - 1) flipList(kind, 1, index);
+      return true;
+    }
+    if (event.key === 'PageUp') {
+      event.preventDefault();
+      if (page > 0) flipList(kind, -1, index);
+      return true;
+    }
+    if (event.key === 'Home') {
+      event.preventDefault();
+      state.pages[kind] = 0;
+      if (kind === 'projects') renderProjects(); else renderChats();
+      focusFirst(container);
+      return true;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      state.pages[kind] = pages - 1;
+      if (kind === 'projects') renderProjects(); else renderChats();
+      focusLast(container);
+      return true;
+    }
+    // Стрелки перелистывают страницу, когда выделение упирается в край окна.
+    if (event.key === 'ArrowDown' && index === buttons.length - 1 && page < pages - 1) {
+      event.preventDefault();
+      flipList(kind, 1, 0);
+      return true;
+    }
+    if (event.key === 'ArrowUp' && index === 0 && page > 0) {
+      event.preventDefault();
+      flipList(kind, -1, size - 1);
+      return true;
+    }
+    return false;
+  }
+
+  function focusFirst(container) {
+    const buttons = [...container.querySelectorAll('button')];
+    buttons.forEach(button => { button.tabIndex = -1; });
+    if (buttons[0]) {
+      buttons[0].tabIndex = 0;
+      buttons[0].focus();
+    }
+  }
+
+  function focusLast(container) {
+    const buttons = [...container.querySelectorAll('button')];
+    buttons.forEach(button => { button.tabIndex = -1; });
+    const last = buttons[buttons.length - 1];
+    if (last) {
+      last.tabIndex = 0;
+      last.focus();
+    }
+  }
+
   function renderProjects() {
-    const projects = data.filter(project => matchesFilter(project.name, project.kind, ...project.chats.map(chat => chat.name)));
-    document.querySelectorAll('[data-project-count]').forEach(node => { node.textContent = String(projects.length); });
+    const projects = filteredProjects();
+    document.querySelectorAll('[data-project-count]').forEach(node => { node.textContent = String(Math.max(0, projects.length - 1)); });
+    state.pages.projects = Math.min(state.pages.projects, Math.max(0, Math.ceil(projects.length / PAGE_PROJECTS) - 1));
+    renderIndicator(projectIndicator, projects.length, state.pages.projects, PAGE_PROJECTS);
     if (projectList) {
       projectList.replaceChildren();
-      projects.forEach(project => {
+      projects.slice(state.pages.projects * PAGE_PROJECTS, state.pages.projects * PAGE_PROJECTS + PAGE_PROJECTS).forEach(project => {
         const button = makeListItem({ id: project.id, label: project.name, meta: `${project.chats.length}`, glyph: project.glyph, selected: project.id === state.projectId });
         button.setAttribute('aria-label', `${project.name}, ${project.kind}, чатов: ${project.chats.length}`);
         button.addEventListener('click', () => selectProject(project.id));
@@ -814,8 +1000,32 @@ body[data-cols="40"].drawer-open .sidebar {
           focusChats();
           return;
         }
+        if (pageKeys(event, 'projects', projectList)) return;
         rovingKey(event, projectList, false);
       };
+    }
+  }
+
+  function renderRecent() {
+    if (!recentList) return;
+    const hasFilter = Boolean(state.filter.trim());
+    const section = document.getElementById('recentSection');
+    if (section) section.hidden = hasFilter || variant !== 'minimal';
+    document.querySelectorAll('[data-recent-count]').forEach(node => { node.textContent = String(Math.min(RECENT_LIMIT, data.reduce((sum, p) => sum + p.chats.length, 0))); });
+    recentList.replaceChildren();
+    if (hasFilter || variant !== 'minimal') return;
+    const rows = [];
+    data.forEach(project => project.chats.forEach(chat => rows.push({ project, chat })));
+    rows.sort((a, b) => b.chat.ts - a.chat.ts);
+    rows.slice(0, RECENT_LIMIT).forEach(({ project, chat }) => {
+      const button = makeListItem({ id: `${project.id}::${chat.id}`, label: chat.name, meta: project.name, glyph: '›', selected: false });
+      button.setAttribute('aria-label', `${chat.name}, проект: ${project.name}, ${chat.when}`);
+      button.addEventListener('click', () => openChatFrom(project.id, chat.id));
+      recentList.append(button);
+    });
+    if (rows.length) {
+      const buttons = [...recentList.querySelectorAll('button')];
+      if (!buttons.some(button => button.tabIndex === 0)) buttons[0].tabIndex = 0;
     }
   }
 
@@ -847,17 +1057,27 @@ body[data-cols="40"].drawer-open .sidebar {
   }
 
   function renderChats() {
-    const chats = currentChats().filter(chat => matchesFilter(chat.name, chat.persona, currentProject()?.name || ''));
+    const chats = filteredChats();
+    const project = currentProject();
+    state.pages.chats = Math.min(state.pages.chats, Math.max(0, Math.ceil(chats.length / PAGE_CHATS) - 1));
+    renderIndicator(chatIndicator, chats.length, state.pages.chats, PAGE_CHATS);
     if (chatList) {
       chatList.replaceChildren();
-      chats.forEach(chat => {
-        const button = makeListItem({ id: chat.id, label: chat.name, meta: chat.updated, glyph: '›', selected: chat.id === state.chatId });
-        button.setAttribute('aria-label', `${chat.name}, ${chat.persona}, ${chat.updated}`);
+      chats.slice(state.pages.chats * PAGE_CHATS, state.pages.chats * PAGE_CHATS + PAGE_CHATS).forEach(chat => {
+        const button = makeListItem({ id: chat.id, label: chat.name, meta: chat.when || chat.updated, glyph: '›', selected: chat.id === state.chatId });
+        button.setAttribute('aria-label', `${chat.name}${chat.persona ? `, ${chat.persona}` : ''}, ${chat.when || chat.updated}`);
         button.addEventListener('click', () => openChat(chat.id));
         chatList.append(button);
       });
-      if (!currentProject()) chatList.append(el('p', 'empty-list', 'Сначала выберите проект.'));
-      else if (!chats.length) renderEmptyList(chatList);
+      if (!project) chatList.append(el('p', 'empty-list', 'Сначала выберите проект.'));
+      else if (!chats.length && !state.filter.trim()) {
+        const empty = el('p', 'empty-list', 'В проекте пока нет чатов.');
+        const create = el('button', 'term-button', 'Новый чат');
+        create.type = 'button';
+        create.dataset.action = 'new';
+        empty.append(document.createElement('br'), create);
+        chatList.append(empty);
+      } else if (!chats.length) renderEmptyList(chatList);
       const buttons = [...chatList.querySelectorAll('button')];
       if (buttons.length && !buttons.some(button => button.tabIndex === 0)) buttons[0].tabIndex = 0;
       chatList.onkeydown = event => {
@@ -866,6 +1086,7 @@ body[data-cols="40"].drawer-open .sidebar {
           focusProjects();
           return;
         }
+        if (pageKeys(event, 'chats', chatList)) return;
         rovingKey(event, chatList, false);
       };
     }
@@ -927,9 +1148,13 @@ body[data-cols="40"].drawer-open .sidebar {
           start.append(button, document.createTextNode(' '));
         });
       } else if (state.view === 'chats' && currentProject()) {
-        start.append(el('h1', '', currentProject().name), el('p', '', 'Выберите чат в списке. Enter открывает выбранный пункт, /new создаёт пустой чат.'));
-        currentChats().forEach(item => {
-          const button = el('button', 'term-button', `${item.name} · ${item.persona}`);
+        const all = currentChats();
+        const shown = variant === 'minimal' ? all.slice(0, 30) : all;
+        start.append(el('h1', '', currentProject().name), el('p', '', variant === 'minimal'
+          ? `Свежие ${shown.length} из ${all.length} чатов. Полный список — в панели слева (PgDn листает), все проекты — поиск Ctrl+K.`
+          : 'Выберите чат в списке. Enter открывает выбранный пункт, /new создаёт пустой чат.'));
+        shown.forEach(item => {
+          const button = el('button', 'term-button', `${item.name}${item.persona ? ` · ${item.persona}` : ''}`);
           button.type = 'button';
           button.dataset.chatDirect = item.id;
           start.append(button, document.createTextNode(' '));
@@ -1004,6 +1229,7 @@ body[data-cols="40"].drawer-open .sidebar {
 
   function renderAll(forceBottom = false) {
     renderProjects();
+    renderRecent();
     renderChats();
     renderFeed(forceBottom);
     renderQueue();
@@ -1015,14 +1241,22 @@ body[data-cols="40"].drawer-open .sidebar {
     if (state.permissionResolve) state.permissionResolve(false);
     state.permissionResolve = null;
     state.projectId = id;
-    state.chatId = null;
-    state.view = 'chats';
+    // Выбор сохраняется при переключении проектов: вернулись — где был, там и был.
+    const saved = state.savedChat[id];
+    state.chatId = saved && currentProject().chats.some(chat => chat.id === saved) ? saved : null;
+    state.view = state.chatId ? 'chat' : 'chats';
+    state.pages.chats = 0;
+    if (state.chatId) {
+      // Окно списка сразу на странице возвращённого чата: позиция в полном списке проекта.
+      const index = currentChats().findIndex(chat => chat.id === state.chatId);
+      if (index >= 0) state.pages.chats = Math.floor(index / PAGE_CHATS);
+    }
     state.busy = false;
     state.permission = false;
     state.runToken += 1;
     state.streamText = '';
     renderAll(true);
-    setStatus('ready', `${currentProject().name} · выберите чат`);
+    setStatus('ready', state.chatId ? `${currentProject().name} · чат возвращён: ${currentChat().name}` : `${currentProject().name} · выберите чат`);
     if (document.body.dataset.cols !== '40') focusChats();
   }
 
@@ -1045,6 +1279,12 @@ body[data-cols="40"].drawer-open .sidebar {
     if (state.permissionResolve) state.permissionResolve(false);
     state.permissionResolve = null;
     state.chatId = id;
+    if (variant === 'minimal') {
+      state.savedChat[state.projectId] = id;
+      // Окно списка следует за открытым чатом: позиция в полном списке проекта.
+      const index = currentChats().findIndex(chat => chat.id === id);
+      if (index >= 0) state.pages.chats = Math.floor(index / PAGE_CHATS);
+    }
     state.view = 'chat';
     state.busy = false;
     state.permission = false;
@@ -1052,8 +1292,14 @@ body[data-cols="40"].drawer-open .sidebar {
     state.streamText = '';
     document.body.classList.remove('drawer-open');
     renderAll(true);
-    setStatus('ready', `${currentChat().persona} · чат открыт · ${currentChat().messages.length} сообщений`);
+    setStatus('ready', `${currentChat().persona || 'чат'} · открыт · ${currentChat().messages.length ? `${currentChat().messages.length} сообщений` : 'история не грузится в прототипе'}`);
     if (!keepTabFocus) composer.focus();
+  }
+
+  // Переход в чат другого проекта одним действием: из «Недавних» и глобального поиска.
+  function openChatFrom(projectId, chatId) {
+    selectProject(projectId);
+    if (currentChats().some(chat => chat.id === chatId)) openChat(chatId);
   }
 
   function openByArgument(argument) {
@@ -1084,7 +1330,9 @@ body[data-cols="40"].drawer-open .sidebar {
     state.chatId = null;
     state.view = 'projects';
     renderAll(true);
-    setStatus('ready', `${data.length} контекста · ↑↓ и Enter или клик`);
+    setStatus('ready', variant === 'minimal'
+      ? `${data.length - 1} проектов и Личное · ↑↓ и Enter или клик · PgDn листает`
+      : `${data.length} контекста · ↑↓ и Enter или клик`);
     if (document.body.dataset.cols === '40') document.body.classList.add('drawer-open');
     focusProjects();
   }
@@ -1097,7 +1345,7 @@ body[data-cols="40"].drawer-open .sidebar {
     state.chatId = null;
     state.view = 'chats';
     renderAll(true);
-    setStatus('ready', `${currentChats().length} чата · Enter открывает, /new создаёт`);
+    setStatus('ready', `${currentChats().length} чатов · Enter открывает, /new создаёт, PgDn листает`);
     if (document.body.dataset.cols === '40') document.body.classList.add('drawer-open');
     focusChats();
   }
@@ -1113,16 +1361,17 @@ body[data-cols="40"].drawer-open .sidebar {
   }
 
   function focusProjects() {
-    requestAnimationFrame(() => projectList?.querySelector('button[tabindex="0"], button')?.focus());
+    // Без rAF: renderAll уже перестроил DOM, отложенный фокус перебивал позднейшие .focus().
+    projectList?.querySelector('button[tabindex="0"], button')?.focus();
   }
 
   function focusChats() {
-    requestAnimationFrame(() => (chatList || tabList)?.querySelector('button[tabindex="0"], button')?.focus());
+    (chatList || tabList)?.querySelector('button[tabindex="0"], button')?.focus();
   }
 
   function focusSearch() {
     if (document.body.dataset.cols === '40') document.body.classList.add('drawer-open');
-    requestAnimationFrame(() => searchInput?.focus());
+    searchInput?.focus();
   }
 
   function nearBottom() {
@@ -1322,6 +1571,54 @@ body[data-cols="40"].drawer-open .sidebar {
     openModal('commandModal', '#commandInput');
   }
 
+  function allChatsFlat() {
+    if (!flatChatsCache) {
+      flatChatsCache = [];
+      data.forEach(project => project.chats.forEach(chat => flatChatsCache.push({ project, chat })));
+      flatChatsCache.sort((a, b) => b.chat.ts - a.chat.ts);
+    }
+    return flatChatsCache;
+  }
+
+  // Глобальный поиск по именам чатов всех проектов: Ctrl+K и «/» вне полей ввода.
+  function openGlobalSearch(initial = '') {
+    const input = document.getElementById('searchAllInput');
+    input.value = initial;
+    state.searchIndex = 0;
+    renderGlobalSearch();
+    openModal('searchModal', '#searchAllInput');
+  }
+
+  function renderGlobalSearch() {
+    const query = document.getElementById('searchAllInput').value.trim().toLowerCase();
+    const source = allChatsFlat();
+    const rows = (query ? source.filter(row => row.chat.name.toLowerCase().includes(query)) : source).slice(0, SEARCH_LIMIT);
+    state.searchItems = rows;
+    state.searchIndex = Math.min(state.searchIndex, Math.max(0, rows.length - 1));
+    const list = document.getElementById('searchAllList');
+    list.replaceChildren();
+    rows.forEach((row, index) => {
+      const button = makeListItem({ id: row.chat.id, label: row.chat.name, meta: row.project.name, glyph: '›', selected: index === state.searchIndex });
+      button.id = `searchOption-${index}`;
+      button.setAttribute('aria-label', `${row.chat.name}, проект: ${row.project.name}, ${row.chat.when}`);
+      button.addEventListener('click', () => {
+        closeModal();
+        openChatFrom(row.project.id, row.chat.id);
+      });
+      list.append(button);
+    });
+    if (!rows.length) list.append(el('p', 'empty-list', query ? `По «${query}» чатов нет.` : 'Чатов нет.'));
+    const selected = list.children[state.searchIndex];
+    selected?.scrollIntoView({ block: 'nearest' });
+    const input = document.getElementById('searchAllInput');
+    input.setAttribute('aria-activedescendant', selected?.id || '');
+    const hint = document.getElementById('searchAllHint');
+    const total = query ? rows.length : source.length;
+    hint.textContent = rows.length
+      ? `${rows.length}${total > rows.length ? ` из ${total}` : ''} · ↑↓ — выбор · Enter — открыть · Esc — закрыть`
+      : 'Совпадений нет · Esc — закрыть';
+  }
+
   function renderCommands() {
     const query = document.getElementById('commandInput').value.trim().toLowerCase();
     commandItems = COMMANDS.filter(command => !query || query === '/' || `${command.usage} ${command.description}`.toLowerCase().includes(query));
@@ -1355,10 +1652,12 @@ body[data-cols="40"].drawer-open .sidebar {
     content.append(el('p', '', intro));
     const grid = el('dl', 'help-grid');
     const rows = [
-      ['↑ / ↓', 'пункт списка; в ленте — прокрутка'], ['← / →', 'проекты ↔ чаты; вкладки чатов'],
+      ['↑ / ↓', 'пункт списка; на краю страницы листает её; в ленте — прокрутка'], ['← / →', 'проекты ↔ чаты; вкладки чатов'],
+      ['PgDn / PgUp', 'страница списка проектов или чатов'], ['Home / End', 'первая / последняя страница списка'],
       ['Tab / Shift+Tab', 'следующая / предыдущая область'], ['Enter', 'открыть пункт, отправить или поставить в очередь'],
-      ['Esc', 'закрыть слой; прервать ход; очистить ввод'], ['/', 'командная палитра'], ['Ctrl+K', 'командная палитра из любого места'],
-      ['Ctrl+F', 'фильтр проектов и чатов'], ['?', 'эта справка на пустом вводе'], ['y / n', 'разрешить один раз / отклонить инструмент'],
+      ['Esc', 'закрыть слой; прервать ход; очистить ввод'], ['/', 'поиск чата по всем проектам (в поле ввода — палитра)'],
+      ['Ctrl+K', 'поиск чата по всем проектам'], ['Ctrl+F', 'фильтр текущих списков'], ['?', 'эта справка на пустом вводе'],
+      ['y / n', 'разрешить один раз / отклонить инструмент'],
       ['/queue', 'содержимое очереди и возврат реплики'], ['/restore', 'сохранённый текст, только в пустой ввод'],
       ['/quit', 'выход локально; серверный ход не останавливается'],
     ];
@@ -1436,6 +1735,7 @@ body[data-cols="40"].drawer-open .sidebar {
       case 'chats': showChats(); break;
       case 'projects': showProjects(); break;
       case 'commands': openCommands(); break;
+      case 'search': openGlobalSearch(); break;
       case 'help': openHelp(); break;
       case 'queue': openQueue(); break;
       case 'stop': stopTurn(); break;
@@ -1447,7 +1747,7 @@ body[data-cols="40"].drawer-open .sidebar {
       case 'reset': setScenario('chat'); break;
       case 'close-modal': closeModal(); break;
       case 'bottom': feed.scrollTop = feed.scrollHeight; newMessageButton.hidden = true; feed.focus(); break;
-      case 'clear-filter': searchInput.value = ''; state.filter = ''; renderProjects(); renderChats(); searchInput.focus(); break;
+      case 'clear-filter': searchInput.value = ''; state.filter = ''; state.pages = { projects: 0, chats: 0 }; renderProjects(); renderRecent(); renderChats(); searchInput.focus(); break;
       case 'reconnect': setStatus('success', 'SignalR · соединение активно · история сверена'); break;
       case 'quit': quitDemo(); break;
       case 'size': {
@@ -1461,13 +1761,26 @@ body[data-cols="40"].drawer-open .sidebar {
   function setScenario(name) {
     ++state.runToken;
     if (state.permissionResolve) state.permissionResolve(false);
-    data = freshData();
+    let dataError = null;
+    try {
+      data = variant === 'minimal' ? loadRealData() : freshData();
+    } catch (error) {
+      data = freshData();
+      dataError = error.message;
+    }
+    const home = variant === 'minimal' ? data.find(project => project.name === 'AI Home') : data[0];
     Object.assign(state, {
-      projectId: 'ai-home', chatId: 'design', view: 'chat', filter: '', busy: false,
+      projectId: home?.id || null, chatId: home?.chats[0]?.id || null, view: 'chat', filter: '', busy: false,
       permission: false, permissionShown: false, permissionResolve: null, streamText: '',
+      pages: { projects: 0, chats: 0 }, savedChat: {}, searchItems: [], searchIndex: 0,
       queue: [], history: [], historyIndex: 0, savedDraft: '',
       status: { kind: 'ready', text: 'Чат открыт · / — команды · ? — справка' },
     });
+    if (variant === 'minimal' && home) {
+      state.savedChat[home.id] = state.chatId;
+      const fresh = home.chats[0];
+      state.status = { kind: 'ready', text: fresh ? `AI Home · ${fresh.name} · ${home.chats.length} чатов в проекте` : 'AI Home' };
+    }
     document.body.classList.remove('drawer-open', 'context-open');
     closeModal(false);
     closeMenu();
@@ -1476,23 +1789,26 @@ body[data-cols="40"].drawer-open .sidebar {
     document.getElementById('scenarioSelect').value = name;
     if (name === 'start') Object.assign(state, { projectId: null, chatId: null, view: 'start', status: { kind: 'ready', text: 'Старт · выберите проект или /команды' } });
     if (name === 'projects') Object.assign(state, { chatId: null, view: 'projects', status: { kind: 'ready', text: 'Проекты · ↑↓ и Enter или клик' } });
-    if (name === 'chats') Object.assign(state, { chatId: null, view: 'chats', status: { kind: 'ready', text: 'Чаты AI Home · Enter открывает' } });
+    if (name === 'chats') Object.assign(state, { chatId: null, view: 'chats', status: { kind: 'ready', text: `Чаты · ${home?.name || 'контекст'} · Enter открывает` } });
     if (name === 'stream') Object.assign(state, { status: { kind: 'working', text: 'Запускаю поток · ввод доступен' } });
     if (name === 'permission') Object.assign(state, { busy: true, permission: true, streamText: 'Сначала сверю путь пользователя и существующие правила.', status: { kind: 'working', text: 'Жду разрешения · n или Enter отклоняют' } });
     if (name === 'queue') Object.assign(state, { busy: true, streamText: 'Проверяю текущее состояние и не смешиваю его со следующими репликами.', queue: ['Сравни вкладки и дерево на 80 колонках', 'Покажи пустую очередь после проверки'], status: { kind: 'working', text: 'Ответ идёт · 2 реплики ждут, не выполняются' } });
     if (name === 'search') Object.assign(state, { filter: 'терминал', status: { kind: 'ready', text: 'Фильтр «терминал» · остались совпадения' } });
+    if (name === 'filter') Object.assign(state, { filter: 'стр', status: { kind: 'ready', text: 'Фильтр «стр» · список сужается на каждый ввод' } });
     renderAll(true);
-    if (name === 'projects' || name === 'chats' || name === 'search') {
+    if (['projects', 'chats', 'search', 'filter'].includes(name)) {
       if (document.body.dataset.cols === '40') document.body.classList.add('drawer-open');
     }
-    if (name === 'search') {
-      searchInput.value = 'терминал';
+    if (name === 'search' || name === 'filter') {
+      searchInput.value = state.filter;
       focusSearch();
     }
     if (name === 'stream') startTurn('Проверь живой поток и очередь', false, true);
     if (name === 'permission') requestAnimationFrame(() => document.getElementById('denyButton').focus());
     if (name === 'queue') openQueue();
     if (name === 'commands') openCommands('/');
+    if (name === 'global') openGlobalSearch('раскладка');
+    if (dataError) setStatus('error', `Снимок данных не загрузился: ${dataError}`);
   }
 
   function activeModal() {
@@ -1541,9 +1857,32 @@ body[data-cols="40"].drawer-open .sidebar {
     });
     searchInput.addEventListener('input', () => {
       state.filter = searchInput.value;
+      state.pages = { projects: 0, chats: 0 };
+      // Фильтр сбрасывает страницы, но выбранный чат остаётся видимым в списке.
+      if (state.chatId) {
+        const index = currentChats().findIndex(chat => chat.id === state.chatId);
+        if (index >= 0) state.pages.chats = Math.floor(index / PAGE_CHATS);
+      }
       renderProjects();
+      renderRecent();
       renderChats();
       setStatus('ready', state.filter ? `Фильтр: ${state.filter}` : 'Фильтр очищен');
+    });
+    // Колесо листает страницы списков: 671 чат не прокручивается нативно — там окно.
+    [[projectList, 'projects'], [chatList, 'chats']].forEach(([node, kind]) => {
+      node?.addEventListener('wheel', event => {
+        if (Math.abs(event.deltaY) < 10) return;
+        event.preventDefault();
+        flipList(kind, event.deltaY > 0 ? 1 : -1, 0);
+      }, { passive: false });
+    });
+    // Фокус в списке показывает полное имя пункта — длинные названия читаемы без наведения.
+    document.getElementById('sidebar')?.addEventListener('focusin', event => {
+      const button = event.target.closest('button.list-item');
+      if (!button) return;
+      const label = button.querySelector('.item-label')?.textContent || '';
+      const meta = button.querySelector('.item-meta')?.textContent || '';
+      setStatus('ready', meta ? `${label} · ${meta}` : label);
     });
     feed.addEventListener('scroll', () => { newMessageButton.hidden = !state.busy || nearBottom(); });
     feed.addEventListener('keydown', event => {
@@ -1575,6 +1914,22 @@ body[data-cols="40"].drawer-open .sidebar {
         const command = commandItems[commandIndex];
         closeModal();
         if (command) command.run('');
+      }
+    });
+    const searchAllInput = document.getElementById('searchAllInput');
+    searchAllInput.addEventListener('input', () => { state.searchIndex = 0; renderGlobalSearch(); });
+    searchAllInput.addEventListener('keydown', event => {
+      if (!state.searchItems.length) return;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        state.searchIndex = (state.searchIndex + (event.key === 'ArrowDown' ? 1 : -1) + state.searchItems.length) % state.searchItems.length;
+        renderGlobalSearch();
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        const row = state.searchItems[state.searchIndex];
+        closeModal();
+        if (row) openChatFrom(row.project.id, row.chat.id);
       }
     });
     document.querySelectorAll('[data-overlay]').forEach(overlay => overlay.addEventListener('click', event => {
@@ -1634,7 +1989,7 @@ body[data-cols="40"].drawer-open .sidebar {
       }
       if (event.ctrlKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        openCommands();
+        openGlobalSearch();
         return;
       }
       if (event.ctrlKey && event.key.toLowerCase() === 'f') {
@@ -1676,7 +2031,8 @@ body[data-cols="40"].drawer-open .sidebar {
       }
       if (event.key === '/' && (!event.target.matches('input, textarea, select') || (event.target === composer && !composer.value))) {
         event.preventDefault();
-        openCommands('/');
+        // «/» в непустом поле остаётся символом; на пустом вводе открывает поиск чата.
+        if (event.target === composer) openCommands('/'); else openGlobalSearch();
         return;
       }
       if (event.key === 'Escape') {
@@ -1694,7 +2050,9 @@ body[data-cols="40"].drawer-open .sidebar {
           event.preventDefault();
           searchInput.value = '';
           state.filter = '';
+          state.pages = { projects: 0, chats: 0 };
           renderProjects();
+          renderRecent();
           renderChats();
         } else if (composer.value) {
           event.preventDefault();
@@ -1704,7 +2062,7 @@ body[data-cols="40"].drawer-open .sidebar {
       }
       if (event.key === 'F6') {
         event.preventDefault();
-        const regions = [projectList?.querySelector('button'), chatList?.querySelector('button') || tabList?.querySelector('button'), feed, composer].filter(Boolean);
+        const regions = [projectList?.querySelector('button'), recentList?.querySelector('button'), chatList?.querySelector('button') || tabList?.querySelector('button'), feed, composer].filter(Boolean);
         const index = regions.findIndex(region => region === document.activeElement || region.contains(document.activeElement));
         regions[(index + 1 + regions.length) % regions.length].focus();
       }

@@ -2840,11 +2840,25 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         // До всей логики цикла (phase/iteration) — чтобы не оставлять изменённое состояние при уступке.
         lock (entry.PendingLock)
         {
-            // SteerRestore — пользовательское продолжение (W2-INTAKE), и оно здесь тоже в счёт
-            // (W5-BLOCKERS п.5): без него директива продолжения ушла бы в тот же процесс, где
-            // drain уже тащит восстановленную реплику, — два хода подряд. Тот же состав, что у
-            // HasContinuingPending и подхвата в DrainNextPendingAsync.
-            if (entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report or PendingKind.SteerRestore)) return;
+            // SteerRestore — пользовательское продолжение (W2-INTAKE), но в счёт идёт только
+            // вид, который поднимет ход модели (SteerModelReplay=true — replay-ветка
+            // SendDirectAsync): его result погасит маркер итерации, и цикл получит
+            // продолжение. SteerModelReplay=false (серверный ремонт 426c0e470) доставляется
+            // RepairSteerAsync (TurnIntake.cs:1532) БЕЗ хода: drain при извлечении записи
+            // взводит маркер итерации (TurnIntake.cs:1299), а result, который его погасил бы,
+            // не придёт никогда — поднятый маркер блокирует и разбор очереди, и этот гейт,
+            // цикл «до готово» встаёт. Реплика ремонтной записи уже в разговоре (модель её
+            // видела — иначе поздний вызов адаптера поднял бы запись до replay-доставки),
+            // ход из неё не нужен: директиву продолжения шлём как обычно, а запись дожидается
+            // конца цикла — доставит её repair'ом штатный drain уже без цикла
+            // (SetWorkLoopAsync(false) сам запускает разбор очереди).
+            // НЕ HasContinuingPending (Minor 3): хелпер отвечает на более широкий вопрос «есть
+            // ли чем продолжить цикл» для гейта запуска drain'а по result (TurnCompletion) и
+            // ремонтную запись в состав включает — этот гейт её сознательно пропускает мимо.
+            // Составы расходятся намеренно; сведение правила в одно место с согласованным
+            // фильтром drain'а — дефект 001bea6d (перехват ремонтной записи самим drain'ом).
+            if (entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report
+                || p is { Kind: PendingKind.SteerRestore, SteerModelReplay: true })) return;
             if (entry.LoopTurnInFlight) return;
             entry.LoopTurnInFlight = true;
         }

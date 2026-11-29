@@ -1723,13 +1723,16 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
         // Неизвестный подтип — сырой ключ не в тексте (находка 1.6 п.2): «ход завершился
         // с ошибкой» без скобок, ключ — в title заголовка, для разбора, а не для чтения.
         const reason = apiReason(item.apiErrorStatus) ?? REASONS[item.subtype] ?? 'ход завершился с ошибкой';
+        // Дефект e4d80cb1: на 360 тач-цель «Повторить» была 24 px — ниже порога 40
+        // (docs/design/guidelines.md, п.4). На мобиле — Button md (минимум 40 по шкале
+        // размеров Button), на десктопе остаётся xs: ряд в шапке карточки не меняется.
         return (
           <Notice
             tone="danger"
             icon={AlertTriangle}
             data-testid="chat-error-card"
             title={<span title={item.subtype}>{reason}</span>}
-            action={online ? <Button size="xs" variant="ghostFilled" onClick={onRetry}>Повторить</Button> : undefined}
+            action={online ? <Button size={isMobile ? 'md' : 'xs'} variant="ghostFilled" onClick={onRetry}>Повторить</Button> : undefined}
           >
             <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted }}>
               {item.numTurns} {stepWord(item.numTurns)} · {(item.durationMs / 1000).toFixed(1)}с
@@ -2043,12 +2046,13 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
       // Пилюля прерывания с сырыми числами → Notice (находка 1.6 п.4): вид остаётся
       // служебной спокойной плашкой, меняется реализация — на примитив. «Повторить» —
       // Button, не самодельная кнопка.
+      // Дефект e4d80cb1: «Повторить» на мобиле — Button md (тач-цель 40), на десктопе — xs
       return (
         <Notice
           tone="info"
           icon={Ban}
           data-testid="chat-interrupt-pill"
-          action={online && canRetryInterrupted ? <Button size="xs" variant="ghostFilled" onClick={onRetry}>Повторить</Button> : undefined}
+          action={online && canRetryInterrupted ? <Button size={isMobile ? 'md' : 'xs'} variant="ghostFilled" onClick={onRetry}>Повторить</Button> : undefined}
         >
           Ход остановлен пользователем
         </Notice>
@@ -2420,10 +2424,10 @@ function ErrorCard({ item, online, onRetry, onDropWindow1M }: {
   // подтверждение. Отдельной плашки не надо (требование задачи)
   const [dropResolved, setDropResolved] = useState(false);
   const [dropError, setDropError] = useState<string | null>(null);
-  // useIsMobile: на 360 CSS текст «Продолжить в стандартном окне» влезает в Button xs без
-  // переноса, отдельная мобильная ветка не нужна — хук оставлен ради согласованности с
-  // остальной лентой и для возможного переноса подписи в будущем
-  useIsMobile();
+  // useIsMobile: тач-цель «Повторить» на мобиле — Button md (40 px, дефект e4d80cb1).
+  // «Продолжить в стандартном окне» на 360 влезает в Button xs без переноса — та кнопка
+  // остаётся xs (замер из исходной задачи)
+  const isMobile = useIsMobile();
   const showDrop = item.action === 'window-1m-drop' && !!onDropWindow1M && !dropResolved;
   // Ход локального проекта отказан: папка не под разрешёнными корнями агента — команда для машины
   const projectCtx = useContext(ChatProjectContext);
@@ -2460,7 +2464,7 @@ function ErrorCard({ item, online, onRetry, onDropWindow1M }: {
       tone="danger"
       icon={AlertTriangle}
       data-testid="chat-error-card"
-      action={item.canRetry && online ? <Button size="xs" variant="ghostFilled" onClick={onRetry}>Повторить</Button> : undefined}
+      action={item.canRetry && online ? <Button size={isMobile ? 'md' : 'xs'} variant="ghostFilled" onClick={onRetry}>Повторить</Button> : undefined}
     >
       <div style={{
         whiteSpace: 'pre-wrap', overflowWrap: 'break-word',

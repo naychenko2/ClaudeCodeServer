@@ -758,9 +758,16 @@ function renderFeedItem(item: ChatItem, extra: Record<string, unknown> = {}): st
 const countTestid = (html: string, value: string): number =>
   (html.match(new RegExp(`data-testid="${value}"`, 'g')) ?? []).length;
 
+// Кнопка «Повторить» целиком (тег + подпись): проверка размера привязана к самой
+// кнопке, а не к любому «height:24px» в карточке
+const RETRY_BTN_RE = /<button[^>]*>Повторить<\/button>/;
+const RETRY_BTN_MD_RE = /<button[^>]*min-height:40px[^>]*>Повторить<\/button>/;
+
 describe('Ш2: итог хода с ошибкой — карточка Notice, неизвестный подтип без ключа (1.6 п.2-3)', () => {
   const badResult = (subtype: string): ChatItem =>
     ({ kind: 'result', subtype, durationMs: 5100, numTurns: 1 } as ChatItem);
+
+  afterEach(() => { mobileFlag.value = false; });
 
   it('неизвестный подтип: «ход завершился с ошибкой» без скобок, ключ — в title', () => {
     const html = renderFeedItem(badResult('error_weird_subtype'));
@@ -779,25 +786,47 @@ describe('Ш2: итог хода с ошибкой — карточка Notice, 
     expect(countTestid(html, 'chat-error-card'), 'карточки ошибки нет или их больше одной').toBe(1);
   });
 
-  it('«Повторить» — Button размера xs (фиксированная высота 24), не самодельная кнопка', () => {
+  it('десктоп: «Повторить» — Button размера xs (фиксированная высота 24), не самодельная кнопка', () => {
+    mobileFlag.value = false;
     const html = renderFeedItem(badResult('error_max_turns'));
-    expect(html).toContain('>Повторить</button>');
+    expect(RETRY_BTN_RE.test(html), 'кнопки Button «Повторить» нет').toBe(true);
     // Мутация «вернуть самодельную кнопку» (padding '4px 10px', без height): красный
     expect(html, 'под кнопкой нет Button (height:24px)').toContain('height:24px');
+  });
+
+  it('мобильная ветка (360): «Повторить» — Button md (тач-цель ≥40), не xs', () => {
+    mobileFlag.value = true;
+    const html = renderFeedItem(badResult('error_max_turns'));
+    // Мутация «вернуть size=\"xs\" на мобиле» (дефект e4d80cb1): этот кейс красный
+    expect(RETRY_BTN_MD_RE.test(html), 'кнопки «Повторить» с тач-целью 40 нет').toBe(true);
+    expect(html, 'на мобиле кнопка осталась xs (height:24px)').not.toContain('height:24px');
   });
 });
 
 describe('Ш2: пилюля прерывания — Notice + Button (1.6 п.4)', () => {
-  it('chat-interrupt-pill ровно один; «Повторить» — Button', () => {
+  afterEach(() => { mobileFlag.value = false; });
+
+  it('десктоп: chat-interrupt-pill ровно один; «Повторить» — Button xs', () => {
     const html = renderFeedItem({ kind: 'interrupted' }, { canRetryInterrupted: true });
     expect(countTestid(html, 'chat-interrupt-pill'), 'пилюли прерывания нет или их больше одной').toBe(1);
     expect(html).toContain('Ход остановлен пользователем');
-    expect(html).toContain('>Повторить</button>');
+    expect(RETRY_BTN_RE.test(html), 'кнопки Button «Повторить» нет').toBe(true);
     expect(html, 'кнопка не самодельная (нет Button-размера)').toContain('height:24px');
   });
 
-  it('не хвост разговора (canRetryInterrupted нет) — «Повторить» нет', () => {
+  it('мобильная ветка (360): «Повторить» — Button md (тач-цель ≥40), не xs', () => {
+    mobileFlag.value = true;
+    const html = renderFeedItem({ kind: 'interrupted' }, { canRetryInterrupted: true });
+    // Мутация «вернуть size=\"xs\" на мобиле» (дефект e4d80cb1): этот кейс красный
+    expect(countTestid(html, 'chat-interrupt-pill'), 'пилюли прерывания нет').toBe(1);
+    expect(RETRY_BTN_MD_RE.test(html), 'кнопки «Повторить» с тач-целью 40 нет').toBe(true);
+    expect(html, 'на мобиле кнопка осталась xs (height:24px)').not.toContain('height:24px');
+  });
+
+  it('не хвост разговора (canRetryInterrupted нет) — «Повторить» нет, и на мобиле тоже', () => {
     expect(renderFeedItem({ kind: 'interrupted' })).not.toContain('Повторить');
+    mobileFlag.value = true;
+    expect(renderFeedItem({ kind: 'interrupted' }), 'на мобиле кнопка появилась там, где её нет').not.toContain('Повторить');
   });
 });
 
@@ -812,7 +841,9 @@ describe('Ш2: work_loop_stopped limit — янтарный Notice (1.6 п.3-4)'
 describe('Ш2: карточка ошибки хода — Notice danger, повтор через Button (1.6 п.3)', () => {
   const errItem = (): ChatItem => ({ kind: 'error', text: 'Ход прервался: процесс агента остановлен', canRetry: true });
 
-  it('chat-error-card ровно один; клик по «Повторить» зовёт onRetry', () => {
+  afterEach(() => { mobileFlag.value = false; });
+
+  it('десктоп: chat-error-card ровно один; клик по «Повторить» зовёт onRetry', () => {
     installFakeDom();
     try {
       const onRetry = vi.fn();
@@ -833,6 +864,42 @@ describe('Ш2: карточка ошибки хода — Notice danger, пов�
     } finally {
       uninstallFakeDom();
     }
+  });
+
+  it('мобильная ветка (360): «Повторить» — Button md (тач-цель ≥40), не xs', () => {
+    mobileFlag.value = true;
+    const html = renderFeedItem(errItem());
+    expect(countTestid(html, 'chat-error-card'), 'карточки ошибки нет').toBe(1);
+    // Мутация «вернуть size=\"xs\" на мобиле» (дефект e4d80cb1): этот кейс красный
+    expect(RETRY_BTN_MD_RE.test(html), 'кнопки «Повторить» с тач-целью 40 нет').toBe(true);
+    expect(html, 'на мобиле кнопка осталась xs (height:24px)').not.toContain('height:24px');
+  });
+
+  it('мобильная ветка (360): «Повторить» остаётся кликабельной — клик зовёт onRetry', () => {
+    mobileFlag.value = true;
+    installFakeDom();
+    try {
+      const onRetry = vi.fn();
+      const noop = () => {};
+      const { root, container } = mount(createElement(ChatItemView, {
+        item: errItem(), index: 0, online: true,
+        onToggleThinking: noop, onAllowPermission: noop, onDenyPermission: noop,
+        onAllowAlways: noop, onAnswerQuestion: noop, onRespondPlan: noop,
+        onSwitchMode: noop, onRetry, onInterrupt: noop,
+      }));
+      const btn = buttonByText(container, 'Повторить');
+      expect(btn, 'кнопки «Повторить» на мобиле нет').not.toBeNull();
+      act(() => (reactProps(btn!)!.onClick as (e: unknown) => void)({ stopPropagation: noop }));
+      expect(onRetry).toHaveBeenCalledTimes(1);
+      act(() => root.unmount());
+    } finally {
+      uninstallFakeDom();
+    }
+  });
+
+  it('canRetry=false — на мобиле «Повторить» тоже нет', () => {
+    mobileFlag.value = true;
+    expect(renderFeedItem({ ...errItem(), canRetry: false }), 'на мобиле выросла кнопка там, где её нет').not.toContain('Повторить');
   });
 });
 

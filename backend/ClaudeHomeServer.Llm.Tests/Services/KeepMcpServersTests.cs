@@ -74,27 +74,45 @@ public class KeepMcpServersTests : IDisposable
         MemoryMcp: new MemoryMcpContext("http://localhost:5999", () => "tok", PersonaId: "p1",
             ProjectId: "proj1", UseHttp: true),
         // Personas требует ProjectId (позиционный, nullable). MentionsToolsEnabled=false
-        // роняет подсказку на стороне сервера, но не сам инструмент.
+        // роняет подсказки на стороне сервера, но не сам инструмент. UseHttp — явный везде:
+        // дефолт false отправляет сервер на stdio-откат, которого в тестовой сборке нет —
+        // такой сервер молча выпадал бы из состава ещё до среза, и «срезан» нельзя было бы
+        // отличить от «не поднят вовсе» (CP-MCP).
         PersonasMcp: new PersonasMcpContext("http://localhost:5999", () => "tok", ProjectId: "proj1",
-            MentionsToolsEnabled: false),
+            MentionsToolsEnabled: false, UseHttp: true),
         // Workspace требует Sections (даже пустой список проходит).
         WorkspaceMcp: new WorkspaceMcpContext("http://localhost:5999", () => "tok", "proj1",
-            Sections: []),
-        NotificationsMcp: new NotificationsMcpContext("http://localhost:5999", () => "tok"),
+            Sections: [], UseHttp: true),
+        NotificationsMcp: new NotificationsMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
         // ModulesMcpContext принимает список серверов. Пустой список = «модулей нет»,
         // hasModules=false после сборки, как и нужно.
         ModulesMcp: new ModulesMcpContext(new List<ModuleMcpServer>()),
         WidgetsMcp: new WidgetsMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
-        // CodeGraph требует ProjectId (non-nullable).
-        CodeGraphMcp: new CodeGraphMcpContext("http://localhost:5999", () => "tok", "proj1"),
+        // CodeGraph требует ProjectId (non-nullable); UseHttp явный — см. комментарий выше.
+        CodeGraphMcp: new CodeGraphMcpContext("http://localhost:5999", () => "tok", "proj1", UseHttp: true),
+        // Медиа- и облачные узлы (CP-MCP): пилотный профиль обязан их гасить, контроль
+        // без LightContext — сохранять. Сигнатуры — минимальные, реальный сервер не дёргается.
+        WatchMcp: new WatchMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
+        WebSearchMcp: new WebSearchMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
+        HiggsfieldMcp: new HiggsfieldMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
+        ImageEditorMcp: new ImageEditorMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
+        AudioEditorMcp: new AudioEditorMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
+        VideoEditorMcp: new VideoEditorMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
+        TurnContextMcp: new TurnContextMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
+        LocalMediaMcp: new LocalMediaMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
+        TestsMcp: new TestsMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
         DifyMcp: null); // dify живёт за секцией Dify appsettings — без неё hasDify=false
 
     // Вызов приватного BuildTurnMcpConfig готовой сессии + разбор temp-конфига.
     // Возвращает СПИСОК КЛЮЧЕЙ серверов из конфига (порядок не важен): с ним тесты говорят
     // «tasks есть», «notes нет», минуя привязку к форме JSON.
-    private IReadOnlyList<string> BuildFor(LlmProviderRegistry providers, string model = "qwen3.8-27b")
+    private IReadOnlyList<string> BuildFor(LlmProviderRegistry providers, string model = "qwen3.8-27b",
+        ClaudeHomeServer.Models.Persona? persona = null)
     {
-        var context = AllHttpMcp();
+        // PersonaProvider — та же точка, через которую живая сессия отдаёт персону в
+        // LightProfileFor (CP-MCP): без неё облачная модель с LightContext осталась бы без профиля.
+        var context = AllHttpMcp() with
+        { PersonaProvider = persona is null ? null : () => persona };
         var session = new ClaudeSession(new Session { Model = model }, context, providers: providers);
         var method = typeof(ClaudeSession).GetMethod("BuildTurnMcpConfig",
             BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -207,5 +225,133 @@ public class KeepMcpServersTests : IDisposable
         var qwenServers = BuildFor(providers, model: "qwen3.8-27b");
         qwenServers.Should().Contain("tasks");
         qwenServers.Should().Contain("notes", "на провайдере с TrimMcpServers=false белый список молчит");
+    }
+
+    // --- CP-MCP: пилотный профиль обычных чатов (волна 1) ---
+
+    // Эталон пилота: только то, что зовёт сценарий когорты (контракт Глеба) — tasks (tasks_complete),
+    // tests/dev (тесты и сборки только через них), wsp (файлы проекта), notes, memory, codegraph
+    // (поиск типов). websearch и watch сценарием не подтверждены; медиа гасится. Тот же список
+    // живёт в машинном конфиге дерева волны (appsettings.Local.json → LlmProviders:LightProfile),
+    // и тест ниже сверяет фактический файл с этим эталоном. Кодовый дефолт LlmProviderRegistry
+    // (универсальный список без wsp/notes) не меняется: пилот — только машинный конфиг.
+    private static readonly string[] PilotKeep =
+        ["tasks", "tests", "dev", "wsp", "notes", "memory", "codegraph"];
+
+    // Медиа-узлы (image/audio/video/local-media/turn-context/higgsfield) с контекстами в
+    // AllHttpMcp: у пилота их нет, у контроля — они на месте (c3).
+    private static readonly string[] MediaKeys =
+        ["image-editor", "audio-editor", "video-editor", "local-media", "turn-context", "higgsfield"];
+
+    private static LlmProviderRegistry PilotRegistry()
+    {
+        var dict = new Dictionary<string, string?>();
+        for (var i = 0; i < PilotKeep.Length; i++)
+            dict[$"LlmProviders:LightProfile:KeepMcpServers:{i}"] = PilotKeep[i];
+        return new LlmProviderRegistry(new ConfigurationBuilder().AddInMemoryCollection(dict).Build());
+    }
+
+    private static ClaudeHomeServer.Models.Persona PilotPersona(bool? light) =>
+        new() { Name = "Пилот", LightContext = light };
+
+    // Модель, которой нет ни у одного провайдера, = родной Claude: профиль ей даёт только
+    // флаг LightContext персоны (ADR-042) — ровно случай когорты (облачная персона Глеба).
+    private const string CloudModel = "pilot-cloud-model";
+
+    // Только ключи серверов конфига хода: BuildFor добавляет к ним и ServerKeys с суффиксами
+    // форм («tasks:t:http») — часть сигнатуры. Для точного сравнения состава («ровно 7»)
+    // формы мешают; для Contains/NotContain — безразличны.
+    private IReadOnlyList<string> ConfigKeys(LlmProviderRegistry providers, string model,
+        ClaudeHomeServer.Models.Persona? persona) =>
+        BuildFor(providers, model, persona).Where(k => !k.Contains(':')).ToList();
+
+    /// <summary>
+    /// Пилотный профиль (LightContext=true на облачной модели без своего профиля) — ровно
+    /// 7 серверов сценария и 0 медиа. Медиа-узлы в контексте есть все: тест доказывает
+    /// именно срезание, а не отсутствие по невниманию.
+    /// </summary>
+    [Fact]
+    public void ПилотныйПрофиль_РовноСемьСерверов_МедиаГасятся()
+    {
+        var servers = ConfigKeys(PilotRegistry(), CloudModel, PilotPersona(true));
+
+        // Ожидание — отдельный литерал, не PilotKeep: запрос и ожидание должны быть
+        // независимы, иначе выпадение ключа из запрашиваемого списка озеленило бы тест
+        // молча (сравнивали бы его самого с собой).
+        servers.Should().BeEquivalentTo(
+            new[] { "tasks", "tests", "dev", "wsp", "notes", "memory", "codegraph" },
+            "профиль когорты — ровно tasks/tests/dev/wsp/notes/memory/codegraph, ничего сверх");
+        foreach (var key in MediaKeys)
+            servers.Should().NotContain(key, $"медиа-узел «{key}» сценарием когорты не востребован — гасится");
+        servers.Should().NotContain("websearch").And.NotContain("watch",
+            "websearch и watch сценарием Глеба не подтверждены — в профиль не входят");
+    }
+
+    /// <summary>
+    /// Контроль когорты (Марк, LightContext=false): пилотский машинный конфиг его не касается —
+    /// профиль null, состав полный, медиа на месте. Защищает от «общая секция съела всех».
+    /// </summary>
+    [Fact]
+    public void КонтрольБезLightContext_МедиаСохраняются()
+    {
+        var servers = ConfigKeys(PilotRegistry(), CloudModel, PilotPersona(false));
+
+        servers.Should().Contain("tasks");
+        foreach (var key in MediaKeys)
+            servers.Should().Contain(key, $"контроль без LightContext сохраняет медиа-узел «{key}»");
+        servers.Should().Contain("websearch").And.Contain("watch",
+            "для контроля общая секция не действует вовсе");
+        // Тот же контроль на продуктовых узлах: без них «медиа на месте» не отличить от
+        // «контексты не поднялись».
+        servers.Should().Contain("wsp").And.Contain("codegraph").And.Contain("personas")
+            .And.Contain("notifications",
+                "контроль сохраняет и продуктовые узлы — срез до них не доходит");
+    }
+
+    /// <summary>
+    /// Машинный конфиг дерева волны (appsettings.Local.json) сверяется с эталоном: профиль
+    /// из фактических файлов (appsettings.json + Local.json) даёт ровно эталонный набор,
+    /// и ход LightContext-сессии получает ровно 7 серверов. В деревьях без пилотского
+    /// LightProfile в машинном конфиге (CI, боевой инстанс) тест скипается: пилот — только
+    /// стенд волны, конфиг работающего инстанса не трогается.
+    /// </summary>
+    [SkippableFact]
+    public void ПилотныйКонфигДерева_СовпадаетСЭталоном()
+    {
+        var appsettings = FindRepoFile("ClaudeHomeServer", "appsettings.json");
+        var local = FindRepoFile("ClaudeHomeServer", "appsettings.Local.json");
+        Skip.If(appsettings is null || local is null,
+            "машинного конфига нет в этом дереве (CI): пилот определён только в дереве волны");
+        var localDoc = JsonNode.Parse(File.ReadAllText(local!))!;
+        Skip.If(localDoc["LlmProviders"]?["LightProfile"] is null,
+            "машинный конфиг этого дерева не определяет LightProfile — эталон пилота к нему не применяется");
+
+        var registry = new LlmProviderRegistry(new ConfigurationBuilder()
+            .AddJsonFile(appsettings!).AddJsonFile(local!).Build());
+        var profile = registry.LightProfileFor(CloudModel, PilotPersona(true));
+        profile.Should().NotBeNull("LightContext-персона на модели без своего профиля получает общую секцию");
+        // Distinct: .NET-конфиг сливает массивы по индеклам — индекс 7 общего списка appsettings.json
+        // («notes») переживает 7-значную перезапись дублем. На Contains() это не сказывается,
+        // но эффективное множество обязано быть ровно эталонным — записываем это здесь, а не молчим.
+        profile!.KeepMcpServers.Where(s => !string.IsNullOrEmpty(s)).Distinct()
+            .Should().BeEquivalentTo(PilotKeep,
+                "машинный LightProfile дерева обязан давать ровно эталонный набор пилота");
+
+        // То же поведением: конфиг хода LightContext-сессии — ровно 7 серверов, медиа нет.
+        ConfigKeys(registry, CloudModel, PilotPersona(true)).Should().BeEquivalentTo(PilotKeep);
+    }
+
+    // Файл конфига от корня репозитория: подъём от каталога тестов к .git (тот же путь,
+    // что у FindSource в McpToolsetStabilityTests).
+    private static string? FindRepoFile(params string[] relative)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine([dir.FullName, "backend", .. relative]);
+            if (File.Exists(candidate)) return candidate;
+            dir = dir.Parent;
+        }
+        return null;
     }
 }

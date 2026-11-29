@@ -52,7 +52,12 @@ internal sealed class HandsTurnHarness : IDisposable
 
     public HandsTurnHarness(bool handsEnabled,
         ClaudeMode mode = ClaudeMode.Default, string? model = null, LlmProviderRegistry? providers = null,
-        Func<ExternalMcpContext?>? external = null, DeviceExecRefusedException? refuse = null)
+        Func<ExternalMcpContext?>? external = null, DeviceExecRefusedException? refuse = null,
+        // CP-MCP: персона и tasks-узел нужны сторожу пилотного профиля (LightProfileFor
+        // резолвится по персоне сессии; без tasks-контекста когорта не имеет tasks_complete).
+        // ChatContextProvider — живой, как на проде: что в нём к моменту хода, то и читается.
+        ClaudeHomeServer.Models.Persona? persona = null, TasksMcpContext? tasksMcp = null,
+        Func<IReadOnlyList<ClaudeHomeServer.Models.SessionContextEntry>>? chatContext = null)
     {
         Directory.CreateDirectory(_root);
         // Штатный ход CLI: init, ответ, result — и выход. Убитый без result процесс ClaudeSession
@@ -75,10 +80,12 @@ internal sealed class HandsTurnHarness : IDisposable
             },
             RawSystemPrompt: null, BuiltInSystemPrompt: ClaudeHomeServer.Services.ProjectManager.BuiltInSystemPrompt,
             PermissionRules: null,
-            TasksMcp: null,
+            TasksMcp: tasksMcp,
             // Продуктовый http-узел — должен пережить отсев stdio в ходе с руками
             WidgetsMcp: new WidgetsMcpContext("http://localhost:5999", () => "tok", UseHttp: true),
             ExternalMcpProvider: external,
+            PersonaProvider: persona is null ? null : () => persona,
+            ChatContextProvider: chatContext,
             Launcher: _launcher,
             HandsEnabled: handsEnabled);
         Session = new ClaudeSession(new Session { Model = model, Mode = mode }, context, providers: providers);

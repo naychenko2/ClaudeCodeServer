@@ -40,9 +40,11 @@ if (typeof document !== 'undefined' && !document.getElementById('cc-iconbtn-styl
 interface Props {
   onClick?: (e: MouseEvent) => void;
   title?: string;
-  // Имя кнопки БЕЗ нативного тултипа: подсказку рисует кто-то другой (плашка
-  // рельсы — RailFlyout), и браузерный title вылезал бы поверх неё вторым
-  // объяснение того же самого. Задан — title не ставится вовсе.
+  // Имя кнопки для скринридера (aria-label): переопределяет имя из title/текста.
+  // Без title остаётся и без нативного тултипа: подсказку рисует кто-то другой
+  // (плашка рельсы — RailFlyout), и браузерный title вылезал бы поверх неё вторым
+  // объяснением того же самого. Title, переданный явно, при этом сохраняется:
+  // явный aria-label его не отменяет.
   ariaLabel?: string;
   disabled?: boolean;
   active?: boolean;
@@ -86,7 +88,7 @@ export function IconButton({
     <button
       className={className ? `${FOCUS_CLASS} ${className}` : FOCUS_CLASS}
       onClick={onClick}
-      title={ariaLabel ? undefined : title}
+      title={title}
       aria-label={ariaLabel ?? title}
       aria-expanded={expanded}
       disabled={disabled}

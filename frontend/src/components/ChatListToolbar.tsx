@@ -98,11 +98,14 @@ function SheetSec({ children }: { children: React.ReactNode }) {
 
 // Кнопка-меню группировки: иконка = текущий режим, клик — меню режимов с галкой.
 // Одна реализация на compact-ступень сайдбара и на шапку карточки.
-function GroupByMenuButton({ size, value, options, onChange }: {
+function GroupByMenuButton({ size, value, options, onChange, ariaLabel }: {
   size: 'xs' | 'sm';
   value: ChatGroupBy;
   options: ChatGroupBy[];
   onChange: (v: ChatGroupBy) => void;
+  // Явное имя кнопки для скринридера (шапка панели): короткое действие, без
+  // текущего режима в имени. Подсказка title остаётся полной — aria-label её не отменяет
+  ariaLabel?: string;
 }) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   // Рамка карточки на момент открытия: меню кнопки справа в узкой панели иначе
@@ -118,6 +121,7 @@ function GroupByMenuButton({ size, value, options, onChange }: {
       <IconButton size={size}
         active={!!anchor} expanded={!!anchor}
         title={`Группировка: ${value === 'none' ? 'без группировки' : meta.label} (сменить)`}
+        ariaLabel={ariaLabel}
         onClick={e => {
           setBoundary(panel?.getBoundingClientRect() ?? null);
           setAnchor(e.currentTarget.getBoundingClientRect());
@@ -164,7 +168,7 @@ function GroupByMenuButton({ size, value, options, onChange }: {
 // чата, и пункт зовёт свой колбэк: «Обычный» → onNew, «Приватный» → onNewPrivate.
 // Три ступени тулбара (мобильная / шапка панели / десктоп) различаются только
 // триггером — пункты общие, поэтому реализация одна, а не три копии кнопки.
-function NewButton({ creating, onNew, onNewPrivate, size, label, icon, title, glow, fullWidth, style, isMobile }: {
+function NewButton({ creating, onNew, onNewPrivate, size, label, icon, title, ariaLabel, glow, fullWidth, style, isMobile }: {
   creating?: boolean;
   onNew: () => void;
   onNewPrivate?: () => void;
@@ -174,6 +178,9 @@ function NewButton({ creating, onNew, onNewPrivate, size, label, icon, title, gl
   // Иконка: leftIcon при подписи, содержимое кнопки без неё
   icon: ReactNode;
   title?: string;
+  // Явное имя для скринридера (шапка панели): там подпись «Чат» — часть подписи слота,
+  // полное имя действия («Новый чат») даёт aria-label; title при этом сохраняется
+  ariaLabel?: string;
   glow?: boolean;
   fullWidth?: boolean;
   style?: CSSProperties;
@@ -190,7 +197,7 @@ function NewButton({ creating, onNew, onNewPrivate, size, label, icon, title, gl
   return (
     <>
       <Button variant="primary" size={size} glow={glow} fullWidth={fullWidth} loading={creating}
-        title={title} dataTestId="chat-new-button" style={style}
+        title={title} ariaLabel={ariaLabel} dataTestId="chat-new-button" style={style}
         // Кнопка, у которой есть меню выбора, — disclosure: скринридер должен знать,
         // открыто оно. Без приватного варианта атрибута нет вовсе — кнопка не раскрывает
         ariaExpanded={onNewPrivate ? !!anchor : undefined}
@@ -366,12 +373,13 @@ export function ChatListToolbar({
         >
           <sort.Icon size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
         </IconButton>
-        <GroupByMenuButton size="xs" value={groupBy} options={groupByOptions}
+        <GroupByMenuButton size="xs" value={groupBy} options={groupByOptions} ariaLabel="Группировка"
           onChange={v => patch({ groupBy: v })} />
         <IconButton
           size="xs"
           active={archivedOnly}
           title="Архивные"
+          ariaLabel="Архивные"
           onClick={() => patch({ archivedOnly: !archivedOnly })}
         >
           <Archive size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
@@ -380,7 +388,7 @@ export function ChatListToolbar({
       {!hideNew && (
         <PanelHeaderSlot pinned>
           <NewButton creating={creating} onNew={onNew} onNewPrivate={onNewPrivate}
-            size="xs" title="Новый чат" label="Чат"
+            size="xs" title="Новый чат" ariaLabel="Новый чат" label="Чат"
             icon={<Plus size={13} strokeWidth={ICON_STROKE} />} />
         </PanelHeaderSlot>
       )}

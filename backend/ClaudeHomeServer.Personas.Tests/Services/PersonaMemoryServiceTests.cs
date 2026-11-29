@@ -601,9 +601,34 @@ public class PersonaMemoryServiceRecallBranchesTests : IDisposable
 
     // Порядок секций блока — по маркерам секций (текст секций равняется целиком отдельно).
     private static List<string> SectionOrder(string text) =>
-        new[] { "Из твоей долгой памяти", "## Память команды проекта", "## Память сферы", "## Паспорты изменений" }
+        new[] { "Твоё текущее дело (рабочая память)", "Из твоей долгой памяти", "## Память команды проекта", "## Память сферы", "## Паспорты изменений" }
             .Select(m => (marker: m, at: text.IndexOf(m, StringComparison.Ordinal)))
             .Where(x => x.at >= 0).OrderBy(x => x.at).Select(x => x.marker).ToList();
+
+    // Порядок склейки — контракт блока, а не совпадение двух прогонов между собой: он задан
+    // сборкой (фокус → личная память → команда → сфера → паспорта) и не зависит от того,
+    // какая полка закончила первой. Сравнение прогона с самим собой подмену местами не
+    // заметила бы — поэтому здесь ожидаемая последовательность названа прямо.
+    [Fact]
+    public async Task Recall_ПорядокСклейкиФиксирован_ФокусЛичнаяКомандаСфераПаспорта()
+    {
+        await PrepareDatasetsAsync();
+        _sut.SetFocus(OwnerId, _persona.Id, "держать порядок секций", "в работе", null, null);
+
+        // Завершение — обратным порядком: паспорта самые быстрые, личная память самая долгая.
+        _dossier.DelayMs = 10;
+        _knowledge.Delays["team"] = 30;
+        _knowledge.Delays["sphere"] = 60;
+        _knowledge.Delays["persona"] = 120;
+
+        var recall = await Recall();
+
+        recall!.Text.Should().Contain(PersonalText).And.Contain(TeamText)
+            .And.Contain(SphereText).And.Contain("паспорт aaaa1111");
+        SectionOrder(recall.Text!).Should().Equal(
+            "Твоё текущее дело (рабочая память)", "Из твоей долгой памяти",
+            "## Память команды проекта", "## Память сферы", "## Паспорты изменений");
+    }
 
     [Fact]
     public async Task Recall_УзкаяРамкаНеКасаетсяЛичнойКоманднойИСфернойПамяти()
@@ -666,13 +691,18 @@ public class PersonaMemoryServiceTouchTests
         public readonly PersonaMemoryService Sut;
         public readonly Persona Persona;
         public readonly string StorePath;
+        // Каталог стора — отдельным уровнем от корня фикстуры: запись ломается одним
+        // файлом-перегородкой на его месте и чинится его удалением (сам каталог создаёт
+        // первая успешная запись).
+        public readonly string StoreDir;
 
         public Fixture(int touchSeconds = 600)
         {
             Directory.CreateDirectory(Dir);
+            StoreDir = Path.Combine(Dir, "store");
             var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["DataPath"] = Path.Combine(Dir, "projects.json"),
+                ["DataPath"] = Path.Combine(StoreDir, "projects.json"),
                 ["Persona:TouchFlushSeconds"] = touchSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture),
             }).Build();
             var users = new UserStore(config, new FakeHostEnvironment(), NullLogger<UserStore>.Instance);
@@ -684,10 +714,24 @@ public class PersonaMemoryServiceTouchTests
                 NullLogger<PersonaMemoryService>.Instance);
             Persona = personas.Create(OwnerId, "Ада", "Аналитик", null, null, null, null,
                 PersonaScope.Global, null, null, null, memoryEnabled: true);
-            StorePath = Path.Combine(Dir, "persona-memory.json");
+            StorePath = Path.Combine(StoreDir, "persona-memory.json");
         }
 
         public string StoreText() => File.ReadAllText(StorePath);
+
+        // Перегородка на пути стора: каталог данных сдвигается в сторону (со своими соседями
+        // вроде users.json), на его месте остаётся обычный файл — любая запись стора падает
+        // сразу (Directory.CreateDirectory в JsonFileStore.Save бросает до попыток переноса).
+        // Обратно этот каталог никому не нужен: состояние сервиса в памяти, каталог создаст
+        // первая успешная запись.
+        public void BlockStoreWrites()
+        {
+            Directory.Move(StoreDir, Path.Combine(Dir, "store-blocked"));
+            File.WriteAllText(StoreDir, "перегородка");
+        }
+
+        // Путь снова свободен: каталог создаст первая же успешная запись.
+        public void UnblockStoreWrites() => File.Delete(StoreDir);
 
         public void Dispose()
         {
@@ -824,5 +868,36 @@ public class PersonaMemoryServiceTouchTests
 
         f.Sut.TestTouchFlushCount.Should().Be(1);
         PersistedMaxMark(f).Should().Be(mark);
+    }
+
+    // Колбэк таймера идёт вне стека вызывающего: исключение записи наружу роняло процесс, а
+    // флаг, снятый ДО записи, молча терял метки. Теперь: ошибка ловится и пишется предупреждением,
+    // метки остаются в памяти, окно после неудачи взводится заново — следующая попытка дописывает
+    // их сама, без нового обращения. Неудачная попытка записью не считается.
+    [Fact]
+    public async Task ОшибкаЗаписиИзТаймераНеРоняетПроцесс_МеткиДоходятПослеВосстановления()
+    {
+        using var f = new Fixture(touchSeconds: 1);
+        var entry = f.Sut.Remember(OwnerId, f.Persona.Id, PersonaMemoryType.Semantic, Fact, null, null)!;
+        await RecallTouchingAsync(f);
+        var mark = InMemoryMaxMark(f);
+        mark.Should().BeAfter(entry.CreatedAt, "метка в памяти стоит до всякой записи окна");
+
+        // Окно закрывается на сломанном пути: на месте каталога стора — обычный файл.
+        f.BlockStoreWrites();
+        await Task.Delay(1500);
+
+        // Тест-хост живой (иначе сам тест не дошёл бы до этих строк): ни одной записи,
+        // на месте стора ничего нет, метки целы в памяти.
+        f.Sut.TestTouchFlushCount.Should().Be(0, "неудачная попытка — не запись");
+        File.Exists(f.StorePath).Should().BeFalse("сломанная попытка ничего не оставила на месте стора");
+        InMemoryMaxMark(f).Should().Be(mark, "ошибка записи не снимает метки");
+
+        // Путь свободен: взведённое после ошибки окно дописывает метки само.
+        f.UnblockStoreWrites();
+        await Task.Delay(1500);
+
+        f.Sut.TestTouchFlushCount.Should().Be(1, "после ошибки окно взводится заново и метки доезжают до диска");
+        PersistedMaxMark(f).Should().Be(mark, "дописаны ровно те метки, что стояли в памяти");
     }
 }

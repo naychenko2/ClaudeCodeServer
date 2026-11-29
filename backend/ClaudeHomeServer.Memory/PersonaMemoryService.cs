@@ -78,9 +78,12 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
     private readonly TimeSpan _touchWindow;
     private Timer? _touchTimer;
     private bool _touchesDirty;
-    // Наблюдение для тестов: сколько раз окно закрылось реальной записью (no-op без dirty
-    // не считается). Ровно один flush на окно — и есть смысл отложенной записи.
-    internal int TestTouchFlushCount;
+    // Наблюдение для тестов: сколько раз окно закрылось РЕАЛЬНОЙ записью (no-op без dirty и
+    // неудачная попытка не считаются — счётчик меряет именно запись). Ровно один flush на
+    // окно — и есть смысл отложенной записи. Прирост под _saveLock, чтение тестами без лока —
+    // через Volatile.Read (по образцу SessionStore.SaveSessionsCalls).
+    private int _testTouchFlushCount;
+    internal int TestTouchFlushCount => Volatile.Read(ref _testTouchFlushCount);
 
     public PersonaMemoryService(IKnowledgeIndex knowledge, IPersonaResolver personas,
         IPersonaLookup personaLookup, IPersonaDirectory personaDirectory,
@@ -691,16 +694,29 @@ public sealed class PersonaMemoryService : Knowledge.IKnowledgeSyncParticipant, 
 
     // Сбросить накопленные touch-метки на диск. Без dirty — no-op (повторный flush ничего не
     // пишет). Окно закрывается здесь же: следующий Touch откроет новое.
+    // Колбэк приходит из Timer — исключения наружу ловить некому, они роняют процесс
+    // (тот же порядок в TaskManager.OnSaveTimer, FileWatcherService, SessionStore.SaveSessions).
+    // Флаг снимается ТОЛЬКО после успешной записи: при ошибке метки остаются в памяти (их
+    // допишет любая следующая запись стора), а окно взводится заново — следующая попытка
+    // пробует снова, не дожидаясь нового Touch.
     private void FlushTouches()
     {
         lock (_saveLock)
         {
             if (!_touchesDirty) return;
-            _touchesDirty = false;
-            TestTouchFlushCount++;
             _touchTimer?.Dispose();
             _touchTimer = null;
-            JsonFileStore.Save(_storePath, _store, JsonOpts);   // та же сериализация, что у Remember/Forget
+            try
+            {
+                JsonFileStore.Save(_storePath, _store, JsonOpts);   // та же сериализация, что у Remember/Forget
+                _touchesDirty = false;
+                _testTouchFlushCount++;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Не удалось записать touch-метки в {Path}", _storePath);
+                _touchTimer ??= new Timer(_ => FlushTouches(), null, _touchWindow, Timeout.InfiniteTimeSpan);
+            }
         }
     }
 

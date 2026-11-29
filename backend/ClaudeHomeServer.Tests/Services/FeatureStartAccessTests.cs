@@ -5,6 +5,7 @@ using System.Reflection;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Access;
+using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Services.Tasks;
 using ClaudeHomeServer.Tests.Helpers;
@@ -49,6 +50,10 @@ public class FeatureStartAccessTests : IClassFixture<TestWebApplicationFactory>
     private ProjectManager Projects => _factory.Services.GetRequiredService<ProjectManager>();
 
     private SessionManager Sessions => _factory.Services.GetRequiredService<SessionManager>();
+
+    private UserStore Users => _factory.Services.GetRequiredService<UserStore>();
+
+    private FeatureStartService FeatureStarts => _factory.Services.GetRequiredService<FeatureStartService>();
 
     // Проект + чат с персоной-вызывателем; руководитель проекта DefaultPersonaId (если lead) —
     // Coordinator-персона «Руководитель». Проект-предмет ребёнка? Нет: обычный проект владельца.
@@ -148,6 +153,33 @@ public class FeatureStartAccessTests : IClassFixture<TestWebApplicationFactory>
         secondError.Should().BeFalse(second);
         second.Should().Contain("deduplicated");
         Starts.All(OwnerId).Should().ContainSingle(r => r.ProjectId == projectId, "повтор не плодит операцию");
+    }
+
+    [Fact]
+    public async Task ЛичныйПомощник_Проходит_ОперацияЗарезервирована()
+    {
+        // Ветка isAssistant (FeatureStartService.cs:183-186) была без теста (R-B1, Major 1):
+        // регресс «сверка по AssistantPersonaId» или простое отключение ветки не заметил бы
+        // ни один прогон. Specialty ≠ Coordinator — допуск проходит ТОЛЬКО через ветку
+        // помощника: сверка DefaultPersonaId актора хода с персоной чата-вызывателя.
+        var (projectId, sessionId, assistant) = await ArrangeAsync(
+            callerName: "Помощник", callerSpecialty: PersonaSpecialty.Planner);
+        Users.GetById(OwnerId)!.DefaultPersonaId = assistant.Id;
+        SetActor(Sessions, sessionId, OwnerId);
+
+        var tasksBefore = TasksFor(OwnerId);
+        var chatsBefore = Sessions.GetByProject(projectId).Count;
+
+        var (text, isError) = await CallToolAsync(sessionId, ValidArgs(projectId));
+
+        isError.Should().BeFalse(text);
+        text.Should().Contain("reserved");
+        Starts.All(OwnerId).Should().ContainSingle(r => r.ProjectId == projectId);
+        var record = Starts.All(OwnerId).Single(r => r.ProjectId == projectId);
+        record.State.Should().Be(FeatureStartState.ChatPending);
+        // B1 сагу не материализует: чаты и задачи заведёт B2, на резервации их ноль
+        Sessions.GetByProject(projectId).Count.Should().Be(chatsBefore, "резервация не создаёт чатов");
+        TasksFor(OwnerId).Should().Be(tasksBefore, "резервация не создаёт задач");
     }
 
     // ─── Отказы: ноль операций/чатов/задач ──────────────────────────────────
@@ -254,6 +286,60 @@ public class FeatureStartAccessTests : IClassFixture<TestWebApplicationFactory>
         text.Should().Contain("у вашей роли нет права");
         RecordsFor(OwnerId).Should().Be(0);
         TasksFor(OwnerId).Should().Be(tasksBefore);
+    }
+
+    [Fact]
+    public async Task ЦелевойПроектБезWrite_Отклонён()
+    {
+        // DeniedForStart (FeatureOwnerGate.cs:109-117) не выполнялся ни в одном тесте (R-B1, Major 2):
+        // WriteContentРедактор_Отклонён режет вызов ещё гейтом актора, поэтому сама ветка
+        // «recordOwnerId != actor → Resolve(actor, target, Write)» была мёртвой в прогонах.
+        // Через HTTP с известным актором ветка недостижима: гейт актора требует Write на проект
+        // чата, а Write через IProjectAccess есть только у владельца чата, который и есть арендатор
+        // (он проходит DeniedForStart тривиально). Поэтому сервис зовётся напрямую; гейт актора
+        // остаётся покрыт ActorRightGateTests. Актор — участник (редактор) обоих проектов: по
+        // матрице у него Write в проекте чата A, но на целевой B только WriteContent.
+        var (projectId, sessionId, caller) = await ArrangeAsync();
+        var tag = Guid.NewGuid().ToString("N")[..8];
+
+        // Целевой проект B — второй проект владельца в своей папке (EnsureRootFree), с живым
+        // Coordinator-руководителем: при мутации «DeniedForStart всегда null» вызов дошёл бы
+        // до записи и тест краснеел бы и по коду отказа, и по нулю операций.
+        var targetDir = Path.Combine(_factory.TempDir, $"feature_start_target_{tag}");
+        Directory.CreateDirectory(targetDir);
+        var target = await _client.PostAsJsonAsync("/api/projects",
+            new { name = $"Цель-{tag}", rootPath = targetDir, createDirectory = true });
+        target.EnsureSuccessStatusCode();
+        var projectB = (await target.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        var leadB = Personas.Create(OwnerId, "Руководитель Цели", null, null, null, null, null,
+            PersonaScope.Global, null, null, null, memoryEnabled: false,
+            specialty: PersonaSpecialty.Coordinator);
+        var projB = Projects.GetById(projectB)!;
+        projB.DefaultPersonaId = leadB.Id;
+
+        // Актор — редактор (участник) проекта чата A и целевого B: ровно сетап R-B1 Major 2
+        var editorId = Users.FindByUsername(TestWebApplicationFactory.SecondUsername)!.Id;
+        Projects.SetMembers(projectId, [new ProjectMember { UserId = editorId, Role = ProjectRole.Editor, AddedBy = OwnerId }]);
+        Projects.SetMembers(projectB, [new ProjectMember { UserId = editorId, Role = ProjectRole.Editor, AddedBy = OwnerId }]);
+        SetActor(Sessions, sessionId, editorId);
+
+        var tasksBefore = TasksFor(OwnerId);
+        var chatsBefore = Sessions.GetByProject(projectId).Count;
+
+        var outcome = FeatureStarts.Start(new FeatureStartService.StartRequest(
+            TenantOwnerId: OwnerId,
+            CallerSession: Sessions.GetById(sessionId)!,
+            CallerPersona: caller,
+            ProjectId: projectB,
+            Title: "Фича в проекте B",
+            BriefText: "Бриф фичи: право Write на целевой проект — только у владельца.",
+            BriefNoteId: null, PreferredRoute: null));
+
+        outcome.Ok.Should().BeFalse(outcome.Error);
+        outcome.Error.Should().Contain(FeatureOwnerGate.ErrorCode);
+        RecordsFor(projectB).Should().Be(0, "отказ не пишет операцию");
+        TasksFor(OwnerId).Should().Be(tasksBefore, "отказ не создаёт задач");
+        Sessions.GetByProject(projectId).Count.Should().Be(chatsBefore, "отказ не создаёт чатов");
     }
 
     // ─── Общий проект: участник-редактор не получает старт фичи ─────────────

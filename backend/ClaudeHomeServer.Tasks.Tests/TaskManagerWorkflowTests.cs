@@ -17,6 +17,10 @@ public class TaskManagerWorkflowTests : IDisposable
     private readonly WorkflowTemplateStore _store;
     private readonly IConfiguration _config;
     private readonly TaskManager _tasks;
+    // Тот же состав, но с включённой осью feature-workflow-auto-confirm: тесты источника и
+    // pending-отчёта (B1) живут только под ней.
+    private readonly TaskManager _auto;
+    private readonly WorkflowTemplateStore _autoStore;
     private const string Owner = "u";
 
     public TaskManagerWorkflowTests()
@@ -27,13 +31,56 @@ public class TaskManagerWorkflowTests : IDisposable
             .AddInMemoryCollection(new Dictionary<string, string?> { ["DataPath"] = Path.Combine(_dir, "projects.json") })
             .Build();
         _tasks = new TaskManager(_config, workflows: _store);
+        var autoDir = Path.Combine(_dir, "auto");
+        Directory.CreateDirectory(autoDir);
+        _autoStore = new WorkflowTemplateStore(Path.Combine(autoDir, "workflow-templates.json"));
+        _auto = new TaskManager(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DataPath"] = Path.Combine(autoDir, "tasks.json"),
+                ["Tasks:SaveDebounceMs"] = "0",
+            }).Build(),
+            workflows: _autoStore,
+            flags: new FlagOn());
     }
 
     public void Dispose()
     {
         _tasks.Dispose();
+        _auto.Dispose();
         try { Directory.Delete(_dir, recursive: true); } catch { /* уборка best-effort */ }
     }
+
+    // Гейт включённой оси владельца (шов IFeatureFlagGate): только свой ключ, чужие оси — false.
+    private sealed class FlagOn : ClaudeHomeServer.Services.Composition.IFeatureFlagGate
+    {
+        public bool IsEnabled(string userId, string key) => key == FeatureFlagKeys.FeatureWorkflowAutoConfirm;
+    }
+
+    // Шаблон и эпик с чатом-источником в дереве с включённой осью: единственный состав, где
+    // авто-путь (onlyIfUnconfirmed) пишет pending-отчёт.
+    private (TaskItem Epic, WorkflowTemplate Tpl) AutoEpic()
+    {
+        var tpl = _autoStore.Save(new WorkflowTemplate
+        {
+            Name = "тест",
+            Stages =
+            [
+                new() { Role = TaskRoles.Plan },
+                new() { Role = TaskRoles.Step },
+                new() { Role = TaskRoles.Qa, Presence = WorkflowStagePresence.Optional },
+                new() { Role = TaskRoles.Final },
+            ],
+        }, WorkflowTemplateScope.Global);
+        var epic = _auto.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature, SourceSessionId: "s1"));
+        return (epic, tpl);
+    }
+
+    private FeatureWorkflow RouteOf(WorkflowTemplate tpl, List<string>? skipped = null) => new()
+    {
+        TemplateId = tpl.Id, Scope = "global", Stages = WorkflowGraph.Resolve(tpl, skipped ?? []),
+        Skipped = skipped ?? [], ConfirmedVersion = tpl.Version, ConfirmedAt = DateTime.UtcNow,
+    };
 
     // B11: Presence шаблона предложения по ключу стадии проекции: optional остаётся optional, on — on,
     // off не входит; нет предложения или шаблона — null.
@@ -841,5 +888,167 @@ public class TaskManagerWorkflowTests : IDisposable
         var act = () => Create(ParallelEpic(), TaskRoles.Qa);
 
         act.Should().Throw<InvalidOperationException>();
+    }
+
+    // ─── B1: источник подтверждения и атомарность route+outbox (разрез 6c51a42a §1, §3) ──────
+
+    // Источник ставит производные в единственной точке записи: что прислал вызывающий в своих
+    // ConfirmedByUser/AutoConfirmed — не решает.
+    [Fact]
+    public void ConfirmWorkflow_ИсточникСтавитПроизводные_ПереданныеЗначенияНеРешают()
+    {
+        var (epic, tpl) = AutoEpic();
+
+        _auto.ConfirmWorkflow(epic.Id, RouteOf(tpl), onlyIfUnconfirmed: true,
+            source: WorkflowConfirmationSources.Model).Should().NotBeNull();
+        var model = _auto.GetById(epic.Id)!.Workflow!;
+        model.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Model);
+        model.AutoConfirmed.Should().BeTrue();
+        model.ConfirmedByUser.Should().BeFalse("human-признак при источнике model — ложь");
+
+        var (epic2, tpl2) = AutoEpic();
+        _auto.ConfirmWorkflow(epic2.Id, new FeatureWorkflow
+        {
+            TemplateId = tpl2.Id, Scope = "global", Stages = WorkflowGraph.Resolve(tpl2, []),
+            ConfirmedVersion = tpl2.Version, ConfirmedAt = DateTime.UtcNow, AutoConfirmed = true,
+        }, source: WorkflowConfirmationSources.Human).Should().NotBeNull();
+        var human = _auto.GetById(epic2.Id)!.Workflow!;
+        human.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Human);
+        human.ConfirmedByUser.Should().BeTrue();
+        human.AutoConfirmed.Should().BeFalse("авто-признак при ручном подтверждении — ложь");
+    }
+
+    // Неизвестный источник — отказ ДО записи: молча принять неопознанное нельзя, маршрут не пишется.
+    [Fact]
+    public void ConfirmWorkflow_НеизвестныйИсточник_ОтказДоЗаписи()
+    {
+        var (epic, tpl) = AutoEpic();
+
+        _auto.ConfirmWorkflow(epic.Id, RouteOf(tpl), source: "robot").Should().BeNull();
+        _auto.GetById(epic.Id)!.Workflow.Should().BeNull();
+    }
+
+    // Ручное подтверждение отчёта не создаёт никогда — даже под включённой осью и с чатом-источником:
+    // о своём выборе человеку сообщает его собственный вызов, а не карточка «автовыбора».
+    [Fact]
+    public void ConfirmWorkflow_РучнойПуть_ОтчётаНет()
+    {
+        var (epic, tpl) = AutoEpic();
+
+        _auto.ConfirmWorkflow(epic.Id, RouteOf(tpl), source: WorkflowConfirmationSources.Human).Should().NotBeNull();
+
+        _auto.GetById(epic.Id)!.WorkflowReport.Should().BeNull();
+    }
+
+    // Авто-путь без чата-источника: маршрут есть, отчёта нет (карточке некуда идти, страница — есть).
+    [Fact]
+    public void ConfirmWorkflow_АвтоБезЧата_МаршрутЕстьОтчётаНет()
+    {
+        var tpl = _autoStore.Save(new WorkflowTemplate
+        {
+            Name = "тест", Stages = [new() { Role = TaskRoles.Plan }, new() { Role = TaskRoles.Final }],
+        }, WorkflowTemplateScope.Global);
+        var epic = _auto.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature));
+
+        _auto.ConfirmWorkflow(epic.Id, RouteOf(tpl), onlyIfUnconfirmed: true,
+            source: WorkflowConfirmationSources.Default).Should().NotBeNull();
+
+        var current = _auto.GetById(epic.Id)!;
+        current.Workflow!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Default);
+        current.WorkflowReport.Should().BeNull();
+    }
+
+    // Два доставщика одного pending-отчёта (тот же процесс): занимает ровно один.
+    [Fact]
+    public void TryClaimWorkflowReport_ДваДоставщика_ОдинБерёт()
+    {
+        var (epic, tpl) = AutoEpic();
+        _auto.ConfirmWorkflow(epic.Id, RouteOf(tpl), onlyIfUnconfirmed: true,
+            source: WorkflowConfirmationSources.Model).Should().NotBeNull();
+
+        _auto.TryClaimWorkflowReport(epic.Id).Should().BeTrue();
+        _auto.TryClaimWorkflowReport(epic.Id).Should().BeFalse("sending занят этим процессом");
+        _auto.GetById(epic.Id)!.WorkflowReport!.State.Should().Be(FeatureWorkflowReportStates.Sending);
+    }
+
+    // Тот же контракт под гонкой двух потоков (барьер): ровно один claim из двух.
+    [Fact]
+    public void TryClaimWorkflowReport_ДваПотока_РовноОдинУспешный()
+    {
+        var (epic, tpl) = AutoEpic();
+        _auto.ConfirmWorkflow(epic.Id, RouteOf(tpl), onlyIfUnconfirmed: true,
+            source: WorkflowConfirmationSources.Model).Should().NotBeNull();
+
+        using var barrier = new Barrier(2);
+        var won = new bool[2];
+        var threads = Enumerable.Range(0, 2).Select(i => new Thread(() =>
+        {
+            barrier.SignalAndWait();
+            won[i] = _auto.TryClaimWorkflowReport(epic.Id);
+        })).ToList();
+        threads.ForEach(t => t.Start());
+        threads.ForEach(t => t.Join());
+
+        won.Count(w => w).Should().Be(1);
+    }
+
+    // Итост доставки: sent — только из sending; временный сбой возвращает отчёт в pending с причиной;
+    // терминальный skipped закрывает отчёт (повторной доставки нет).
+    [Fact]
+    public void SettleWorkflowReport_ПереходыРазрешены_ТерминальныйSkippedБольшеНеДоставляется()
+    {
+        var (epic, tpl) = AutoEpic();
+        _auto.ConfirmWorkflow(epic.Id, RouteOf(tpl), onlyIfUnconfirmed: true,
+            source: WorkflowConfirmationSources.Model).Should().NotBeNull();
+
+        _auto.SettleWorkflowReport(epic.Id, FeatureWorkflowReportStates.Sent).Should().BeFalse("незанятый отчёт не мог быть доставлен");
+        _auto.TryClaimWorkflowReport(epic.Id).Should().BeTrue();
+        _auto.SettleWorkflowReport(epic.Id, FeatureWorkflowReportStates.Pending, "нет связи с чатом").Should().BeTrue();
+        _auto.GetById(epic.Id)!.WorkflowReport!.Reason.Should().Be("нет связи с чатом");
+
+        _auto.SettleWorkflowReport(epic.Id, FeatureWorkflowReportStates.Sent).Should().BeFalse("из pending в sent — только заняв");
+        _auto.TryClaimWorkflowReport(epic.Id).Should().BeTrue();
+        _auto.SettleWorkflowReport(epic.Id, FeatureWorkflowReportStates.Sent).Should().BeTrue();
+        _auto.GetById(epic.Id)!.WorkflowReport!.State.Should().Be(FeatureWorkflowReportStates.Sent);
+        _auto.SettleWorkflowReport(epic.Id, FeatureWorkflowReportStates.Pending, "повтор").Should().BeFalse("доставленный отчёт не возвращается в очередь");
+
+        var (epic2, tpl2) = AutoEpic();
+        _auto.ConfirmWorkflow(epic2.Id, RouteOf(tpl2), onlyIfUnconfirmed: true,
+            source: WorkflowConfirmationSources.Model).Should().NotBeNull();
+        _auto.SettleWorkflowReport(epic2.Id, FeatureWorkflowReportStates.Skipped, "чат другого проекта").Should().BeTrue();
+        _auto.GetById(epic2.Id)!.WorkflowReport!.State.Should().Be(FeatureWorkflowReportStates.Skipped);
+        _auto.TryClaimWorkflowReport(epic2.Id).Should().BeFalse("терминальный отчёт не доставляется");
+    }
+
+    // Атомарность проверки и записи (M3 + B1): пока авто-путь стоит МЕЖДУ проверкой «маршрута нет»
+    // и записью (шов внутри _workflowLock), ручное подтверждение не может встать в этот зазор —
+    // оно ждёт тот же замок. После авто-пуста ручная смена — обычный победитель: её маршрут и её
+    // источник, снимок авто-отчёта сохранён.
+    [Fact]
+    public async Task ConfirmWorkflow_ПодЗамком_РучнаяЗаписьНеВлезаетВЗазор()
+    {
+        var (epic, tpl) = AutoEpic();
+        Task<TaskItem?>? human = null;
+        // Ручная запись стартует ровно в том зазоре, который проверяем: авто-путь уже держит
+        // _workflowLock (шов вызывается после проверки «маршрута нет» и до записи).
+        _auto.ConfirmWorkflowInterleaveHook = () =>
+        {
+            human = Task.Run(() => _auto.ConfirmWorkflow(epic.Id, RouteOf(tpl), source: WorkflowConfirmationSources.Human));
+            // Пять секунд — с запасом против любого реального «не дошла»: дойти она не может вовсе.
+            human.Wait(TimeSpan.FromSeconds(5)).Should().BeFalse("в зазоре между проверкой и записью никто не встал");
+        };
+
+        var auto = _auto.ConfirmWorkflow(epic.Id, RouteOf(tpl, [TaskRoles.Qa]), onlyIfUnconfirmed: true,
+            source: WorkflowConfirmationSources.Model);
+        human.Should().NotBeNull("авто дошло до зазора между проверкой и записью");
+
+        auto.Should().NotBeNull();
+        _auto.GetById(epic.Id)!.Workflow!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Model);
+        _auto.ConfirmWorkflowInterleaveHook = null;
+        (await human!).Should().NotBeNull("после авто-записи ручная прошла обычным путём");
+        var current = _auto.GetById(epic.Id)!;
+        current.Workflow!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Human, "позднее ручное решение — текущий маршрут");
+        current.Workflow!.Skipped.Should().BeEmpty();
+        current.WorkflowReport!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Model, "снимок авто-выбора не переписывается");
     }
 }

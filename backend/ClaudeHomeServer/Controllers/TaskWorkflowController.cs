@@ -129,8 +129,9 @@ public class TaskWorkflowController(
             ConfirmedByUser = true,
         };
 
-        // И7: единственный путь записи epic.Workflow
-        var written = tasks.ConfirmWorkflow(taskId, workflow);
+        // И7: единственный путь записи epic.Workflow. B1 (разрез 6c51a42a §1): ручное подтверждение
+        // всегда human — источник ставит TaskManager, клиент своего source не присылает.
+        var written = tasks.ConfirmWorkflow(taskId, workflow, source: WorkflowConfirmationSources.Human);
         if (written is null) return NotFound(new { error = "Фича не найдена" });
         await TaskBoardAsync(written);
         return Ok(new { workflow = written.Workflow, confirmed = ConfirmedDto(written), templateUpdate = (object?)null, updateAvailable = false });

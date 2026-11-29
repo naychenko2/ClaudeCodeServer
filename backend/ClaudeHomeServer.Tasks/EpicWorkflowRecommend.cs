@@ -16,6 +16,7 @@ namespace ClaudeHomeServer.Services.Tasks;
 // до экрана — штатным task_changed по эпику: другого канала у фона нет.
 public static class EpicWorkflowRecommend
 {
+    // Дверь создания эпика (веб/MCP/штаб): fire-and-forget — создание фичи не ждёт модель.
     public static void Start(WorkflowRecommender? recommender, TaskManager tasks, ISessionBroadcaster broadcaster,
         ISessionDirectory? sessions, IProjectManager? projects, ILogger? log, TaskItem task)
     {
@@ -23,21 +24,32 @@ public static class EpicWorkflowRecommend
         _ = RunAsync(rec, tasks, broadcaster, sessions, projects, log, task.Id, ownerId, task.ProjectId);
     }
 
-    private static async Task RunAsync(WorkflowRecommender rec, TaskManager tasks, ISessionBroadcaster broadcaster,
+    // B1 (разрез 6c51a42a §2): общий awaitable конвейер подбора и авто-выбора — один на все двери.
+    // Тот же путь, что запускает Start, но дождимый: явный повтор (REST recommend, шаг B3) обязан
+    // видеть итог, а не гадать по рассылке. Возвращает итоговый эпик (null — его больше нет или
+    // конвейер не дошёл до записи).
+    //
+    // Рассылка одна и после авто-выбора: экран получает уже итоговый маршрут. Под включённой осью
+    // владельца авто-выбор — model/default (AutoConfirm), и default пишется даже когда предложения
+    // нет (пустой ответ, сбой, мусор, чужой/удалённый шаблон). Под выключенной — прежний M3:
+    // только очевидный маршрут без снятий и только при наличии предложения.
+    public static async Task<TaskItem?> RunAsync(WorkflowRecommender rec, TaskManager tasks, ISessionBroadcaster broadcaster,
         ISessionDirectory? sessions, IProjectManager? projects, ILogger? log, string epicId, string ownerId, string? projectId)
     {
         try
         {
-            if (await rec.RecommendAsync(epicId, ownerId, CancellationToken.None) is not { } proposal) return;
-            // M3: очевидный маршрут подтверждаем сразу, до рассылки — рассылка одна, с итоговым эпиком
-            rec.TryAutoConfirm(epicId, proposal);
+            var outcome = await rec.RecommendWithReasonAsync(epicId, ownerId, CancellationToken.None);
+            if (tasks.WorkflowAutoConfirmEnabled(ownerId)) rec.AutoConfirm(epicId, ownerId, outcome.Proposal);
+            else if (outcome.Proposal is { } proposal) rec.TryAutoConfirm(epicId, proposal);
             var epic = tasks.GetById(epicId);
-            if (epic is null) return;
+            if (epic is null) return null;
             await broadcaster.ToTaskBoard(ownerId, projectId, new TaskChangedMessage("updated", epic), sessions, projects);
+            return epic;
         }
         catch (Exception ex)
         {
             log?.LogWarning(ex, "feature-workflow-recommend {Epic}: фоновый подбор маршрута не дошёл до записи", epicId);
+            return null;
         }
     }
 }

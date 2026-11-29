@@ -195,6 +195,14 @@ public class TaskItem
     // (И7); через PUT/MCP не принимаются. Аддитивные nullable-поля: BackupSchema.Version не растёт.
     public WorkflowProposal? WorkflowProposal { get; set; }
     public FeatureWorkflow? Workflow { get; set; }
+    // Отчёт об авто-выборе маршрута (разрез 6c51a42a §4, B1): пишется ТОЛЬКО TaskManager.ConfirmWorkflow
+    // вместе с маршрутом авто-пути и только при непустом SourceSessionId эпика — карточка доставки
+    // знает, в какой чат она идёт. Durable (в самом сторе задач), потому что идемпотентная доставка
+    // одной карточки после краха (B2) читает состояние отчёта, а не флаг «отправлено».
+    // Аддитивное nullable-поле: старый tasks.json без него читается как null, BackupSchema.Version
+    // не растёт; null не пишется ни в файл, ни в ответ (WhenWritingNull — формат старых записей цел).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FeatureWorkflowReport? WorkflowReport { get; set; }
     // Маркер «фича в режиме маршрута» (M1, только у role=feature): true — эпик создан или переведён
     // в feature при подключённом сторе шаблонов с непустым каталогом; до подтверждения маршрута его
     // задачи стоят на гейте запуска (FeatureRouteLaunchRefusal). Ставит ТОЛЬКО TaskManager (Create и
@@ -328,6 +336,43 @@ public record FeatureEstimate(List<string>? Remaining, int? EtaMinutes, string? 
         Remaining = (Remaining ?? []).Select(r => (r ?? "").Trim()).ToList(),
         Why = string.IsNullOrWhiteSpace(Why) ? null : Why.Trim(),
     };
+}
+
+// Состояния отчёта об авто-выборе маршрута (FeatureWorkflowReport.State). Строки, а не enum
+// (урок WorkflowStagePresence): незнакомое значение старый код при чтении не ломает.
+// pending — ждёт доставки; sending — занят доставщиком этого процесса (второй его не берёт);
+// sent — карточка записана в чат; skipped — терминально не доставляется (чата нет/чужой/не его
+// проект): без карточки и без нового чата.
+public static class FeatureWorkflowReportStates
+{
+    public const string Pending = "pending";
+    public const string Sending = "sending";
+    public const string Sent = "sent";
+    public const string Skipped = "skipped";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Pending, Sending, Sent, Skipped,
+    };
+}
+
+// Отчёт об авто-выборе маршрута фичи (TaskItem.WorkflowReport, разрез 6c51a42a §4): снимок того
+// авто-выбора, который был сделан при создании, — он НЕ меняется, когда человек позже меняет
+// маршрут (карточка в чате говорит про факт авто-выбора, а не про текущий маршрут).
+// State — машинный ход доставки (FeatureWorkflowReportStates); Reason — последняя причина отказа
+// записи (журнал повторов, терминального skipped — почему чат не подошёл). Пишет и правит только
+// TaskManager; доставка — B2.
+public class FeatureWorkflowReport
+{
+    public string State { get; set; } = FeatureWorkflowReportStates.Pending;
+    public string SourceSessionId { get; set; } = "";
+    // Снимок авто-выбора: тот же словарь источников, что у FeatureWorkflow.ConfirmationSource.
+    public string ConfirmationSource { get; set; } = "";
+    public string TemplateId { get; set; } = "";
+    public string TemplateName { get; set; } = "";
+    public List<string> Skipped { get; set; } = [];
+    public DateTime ConfirmedAt { get; set; }
+    public string? Reason { get; set; }
 }
 
 // Критерий приёмки задачи: Id стабилен (на него ссылается свидетельство), Text — измеримая формулировка.

@@ -646,20 +646,22 @@ public class TurnErrorClassifierTests
     // 429: более узкий маркер (код + фраза) решает раньше кода. До правки этот текст давал
     // RateLimit (по статусу) или None (при пустом) — провайдер долбился каждый ход.
 
-    // Обезличенная строка из паспортов прода (ревью 4e42c8d5): Weekly/Monthly — буквально.
-    private const string GlmQuotaText =
-        "API Error: Request rejected (429) · [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at <дата>]";
-
     [Theory]
-    [InlineData("429", GlmQuotaText, FallbackErrorClass.UsageLimit)]
-    [InlineData(null, GlmQuotaText, FallbackErrorClass.UsageLimit)]
+    [InlineData("429", GlmQuotaSamples.ProductionError, FallbackErrorClass.UsageLimit)]
+    [InlineData(null, GlmQuotaSamples.ProductionError, FallbackErrorClass.UsageLimit)]
+    [InlineData(null, GlmQuotaSamples.Payload, FallbackErrorClass.UsageLimit)]
     [InlineData(null, "[1310] weekly limit exhausted.", FallbackErrorClass.UsageLimit)]
     [InlineData(null, "API Error: [1310] MONTHLY LIMIT EXHAUSTED.", FallbackErrorClass.UsageLimit)]
-    // Без кода, без фразы окна и код не на своём месте — три независимых отказа.
+    [InlineData(null, "\tAPI  Error :\tRequest rejected(429)—" + GlmQuotaSamples.Payload, FallbackErrorClass.UsageLimit)]
+    [InlineData(null, "API Error: Request rejected (429)" + GlmQuotaSamples.Payload, FallbackErrorClass.UsageLimit)]
+    [InlineData(null, "Предшествующая диагностика CLI\r\n" + GlmQuotaSamples.ProductionError, FallbackErrorClass.UsageLimit)]
+    // Без кода, без фразы окна и код не на своём месте — независимые отказы.
     [InlineData(null, "API Error: Request rejected (429) · [Weekly/Monthly Limit Exhausted. Your limit will reset at <дата>]", FallbackErrorClass.RateLimit)]
     [InlineData(null, "API Error: Request rejected (429) · [1310][Your limit will reset at <дата>]", FallbackErrorClass.RateLimit)]
-    [InlineData("429", "API Error: Request rejected (429) · Предыдущая ошибка: [1310][Weekly/Monthly Limit Exhausted. Your limit will reset at <дата>]", FallbackErrorClass.RateLimit)]
-    [InlineData(null, "Предыдущая ошибка: " + GlmQuotaText, FallbackErrorClass.RateLimit)]
+    [InlineData("429", "API Error: Request rejected (429) · Предыдущая ошибка: " + GlmQuotaSamples.Payload, FallbackErrorClass.RateLimit)]
+    [InlineData(null, "Предыдущая ошибка: " + GlmQuotaSamples.ProductionError, FallbackErrorClass.RateLimit)]
+    [InlineData("429", "Предыдущая ошибка:\n" + GlmQuotaSamples.Payload, FallbackErrorClass.RateLimit)]
+    [InlineData(null, "API Error: Request rejected (429) · [1310][Другой отказ]\nWeekly/Monthly Limit Exhausted", FallbackErrorClass.RateLimit)]
     public void GlmQuotaExhausted_ТребуетКодВНачалеИФразуОкна(string? status, string text, FallbackErrorClass expected)
         => TurnErrorClassifier.Classify(Result(status, text)).Should().Be(expected);
 

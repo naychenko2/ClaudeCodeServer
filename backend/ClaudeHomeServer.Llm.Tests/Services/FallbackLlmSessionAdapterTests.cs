@@ -3173,8 +3173,10 @@ public class FallbackLlmSessionAdapterTests
     // До исправления (baseline): [1310] с 429 классифицировался как RateLimit, ключ GLM не
     // помечался — три попытки (glm-a, glm-b, deepseek), Substitutions=2, Reason маркера
     // «rate_limit», а не «usage_limit».
-    [Fact]
-    public async Task GlmQuotaExhausted1310_ОбщийКулдаунДвухGlm_ВторойНеВызывается()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GlmQuotaExhausted1310_ОбщийКулдаунДвухGlm_ВторойНеВызывается(bool withPriorDiagnostic)
     {
         var dict = new Dictionary<string, string?>
         {
@@ -3200,15 +3202,16 @@ public class FallbackLlmSessionAdapterTests
             return Task.CompletedTask;
         });
 
-        const string glmQuotaError =
-            "API Error: Request rejected (429) · [1310] Weekly Limit Exhausted. Your weekly limit has been exhausted. It will reset at 12-05 00:00:00 UTC.";
-
         var (sut, inner) = BuildSut(pool, providers, model: "glm-a", provider: "glm",
             chain: ["glm-a", "glm-b", "deepseek-chat"], health: health, events: bus);
 
         void EnqueueGlmFailure() => inner.Scripts.Enqueue(() =>
         {
-            inner.Emit(new ErrorMessage(glmQuotaError, ExpectResultFollows: true));
+            // Два сообщения проверяют склейку самим адаптером, а не только готовый ErrorText.
+            if (withPriorDiagnostic)
+                inner.Emit(new ErrorMessage("Предшествующая диагностика CLI", ExpectResultFollows: true));
+            inner.Emit(new ErrorMessage("Квота исчерпана", ExpectResultFollows: true,
+                Details: GlmQuotaSamples.ProductionError));
             inner.Emit(ApiError("429"));
         });
         void EnqueueSuccess() => inner.Scripts.Enqueue(() => inner.Emit(Success()));

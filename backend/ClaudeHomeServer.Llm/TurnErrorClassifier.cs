@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace ClaudeHomeServer.Services.Llm;
 
 // Классы ошибок хода, запускающих фолбэк (ADR «Порядок резолва модели, классы ошибок
@@ -525,8 +527,8 @@ public static class TurnErrorClassifier
     // при ПУСТОМ статусе (ветка статусов решает по коду раньше), поэтому цитата 5xx в разборе
     // инцидента при живом статусе сюда не доходит — тот же гейт, что у RateLimit (429 с
     // квалификатором) и ContextOverflow (маркеры только при 400/413).
-    private static readonly System.Text.RegularExpressions.Regex ProviderErrorHttpCode =
-        new(@"(?i)(?:API Error:|status|HTTP|\(|Error )\s*(?<!\d)5\d{2}(?!\d)", System.Text.RegularExpressions.RegexOptions.Compiled);
+    private static readonly Regex ProviderErrorHttpCode =
+        new(@"(?i)(?:API Error:|status|HTTP|\(|Error )\s*(?<!\d)5\d{2}(?!\d)", RegexOptions.Compiled);
 
     private static bool LooksProviderError(string? value)
     {
@@ -572,33 +574,18 @@ public static class TurnErrorClassifier
         text is not null
         && text.Contains(TurnFailureText.NoConversationMarker, StringComparison.OrdinalIgnoreCase);
 
-    // Маркеры исчерпания квоты GLM (z.ai): код ошибки [1310] И фраза об исчерпанном
-    // биллинговом окне. Оба обязательны: [1310] без фразы окна — другой отказ GLM (не квота),
-    // фраза без кода — цитата или чужой провайдер без кода (тот же гейт от ложных срабатываний,
-    // что у 429 с квалификатором и overflow-маркеров). Фраза без учёта регистра: провайдер
-    // пишет её по-разному; код [1310] — стабильный маркер GLM, берётся как есть.
-    private static readonly string[] GlmQuotaWindowPhrases =
-    [
-        "weekly limit exhausted",
-        "monthly limit exhausted",
-    ];
+    // [1310] и фраза окна должны идти вместе в начале ошибки GLM. Голый ответ ищем
+    // только в начале текста; строку с «API Error:» — и после склейки ошибок через \n.
+    // Пробелы и декоративный разделитель CLI не значимы, но произвольный текст перед
+    // кодом не допускаем: цитата в середине строки не должна ставить кулдаун.
+    private static readonly Regex GlmQuotaError = new(
+        @"(?:\A|^[ \t]*API[ \t]+Error[ \t]*:)[ \t]*"
+        + @"(?:Request[ \t]+rejected[ \t]*\(429\)[ \t]*[\p{Pd}·•|:]?[ \t]*)?"
+        + @"\[1310\][ \t]*\[?(?:weekly(?:/monthly)?|monthly)[ \t]+limit[ \t]+exhausted\b",
+        RegexOptions.Compiled | RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private static bool LooksGlmQuotaExhausted(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return false;
-
-        // Код должен открывать сырой текст или идти сразу после известной обёртки CLI:
-        // цитата в середине не должна ставить кулдаун. ApiErrorStatus может не прийти.
-        const string code = "[1310]";
-        if (!text.StartsWith(code, StringComparison.Ordinal)
-            && !text.StartsWith("API Error: Request rejected (429) · " + code, StringComparison.Ordinal)
-            && !text.StartsWith("API Error: " + code, StringComparison.Ordinal))
-            return false;
-
-        foreach (var phrase in GlmQuotaWindowPhrases)
-            if (text.Contains(phrase, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
-    }
+    private static bool LooksGlmQuotaExhausted(string? text) =>
+        text is not null && GlmQuotaError.IsMatch(text);
 
     private static bool LooksUnreachable(string? value)
     {

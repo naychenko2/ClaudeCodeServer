@@ -20,6 +20,20 @@ namespace ClaudeHomeServer.Tests.Services;
 //     ни PendingQueueService второй точки не заводят (сторож по исходникам продукта);
 //  3) событийный счётчик не смешивается с уникальными id паспорта: повторный replay — два
 //     события, SteersReplayed в паспорте — один.
+//
+// Класс идёт ОТДЕЛЬНОЙ коллекцией с DisableParallelization (ревью R-W4-DOCS, Major 1):
+// MeterListener слушает process-wide Meter «ClaudeHomeServer.Core», а `ccs.mid_turn_steers` —
+// общий счётчик продукта. Соседний TurnIntakeSteeringTests зовёт настоящий TurnIntake
+// (allowMidTurnSteering: true) и рождает в том же счётчике `fallback_queue`; xUnit параллелит
+// коллекции — и чужое измерение попадало в выборку этого теста (проверено: прогон пары классов,
+// ожидали {restored}, получили {fallback_queue, restored}). Сериализация коллекции — единственный
+// способ, чтобы в окно слушателя попадали только измерения этого класса: тег у записи один
+// («outcome»), привязать измерение к сценарию отдельным полем нельзя (закрытый набор
+// AllowedTags), а по отметке времени чужие измерения не отличить.
+[CollectionDefinition("MidTurnSteerMetrics", DisableParallelization = true)]
+public class MidTurnSteerMetricsCollection;
+
+[Collection("MidTurnSteerMetrics")]
 public class MidTurnSteeringMetricsTests
 {
     private const string CsId = "csid-midturn-metrics";
@@ -35,8 +49,9 @@ public class MidTurnSteeringMetricsTests
 
     /// <summary>
     /// Слушает Meter Core ровно время действия и возвращает измерения ccs.mid_turn_steers.
-    /// Чужие измерения (параллельные тесты) не мешают: исходы этих тестов рождаются только
-    /// их сценариями — в прогоне участвует лишь этот класс.
+    /// Выборка содержит только свои измерения потому, что класс сериализован отдельной
+    /// коллекцией (MidTurnSteerMetricsCollection выше): слушатель process-wide, и соседний
+    /// класс, зовущий настоящий TurnIntake, дописал бы в тот же счётчик свой исход.
     /// </summary>
     private static async Task<List<Sample>> CaptureSteersAsync(Func<Task> action)
     {

@@ -283,18 +283,31 @@ public class TaskStoreWriteTests : IDisposable
 
     // ─── Дебаунс записи ──────────────────────────────────────────────────────
 
-    // Значение дефолтного окна — константа продукта, зафиксированная тестом на константу:
-    // поведение окна проверено тестами ниже с короткими управляемыми таймерами, а ждать
-    // 5 с ради проверки значения не за чем. Мутация: вернуть в TaskManager 1 с —
-    // этот тест красный (прецедент чтения приватного поля: CodeGraphSubsystemRegistrationTests).
+    // Проверяем выбранное конструктором окно, а не объявленную константу:
+    // так обход дефолта в конфигурации виден без ожидания таймера.
     [Fact]
     public void Дефолт_ОкноЗаписиРавноПятиСекундам()
     {
-        var field = typeof(TaskManager).GetField("DefaultSaveDebounce",
-            BindingFlags.NonPublic | BindingFlags.Static);
+        var sut = NewManager(debounceMs: null);
+        var field = typeof(TaskManager).GetField("_saveDebounce",
+            BindingFlags.NonPublic | BindingFlags.Instance);
 
         field.Should().NotBeNull();
-        ((TimeSpan)field!.GetValue(null)!).Should().Be(TimeSpan.FromSeconds(5));
+        ((TimeSpan)field!.GetValue(sut)!).Should().Be(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public void Дефолт_ПравкаНеПишетсяСразуНоСохраняетсяПриFlush()
+    {
+        var sut = NewManager(debounceMs: null);
+
+        var task = sut.Create("proj-1", "user-1", new CreateTaskRequest("Отложенная запись"));
+
+        File.Exists(StorePath).Should().BeFalse("без явной настройки правка должна отложить запись");
+
+        sut.Flush();
+
+        ReadStore().Should().ContainSingle(t => t.Id == task.Id && t.Title == "Отложенная запись");
     }
 
     [Fact]
@@ -357,16 +370,14 @@ public class TaskStoreWriteTests : IDisposable
         ReadStore().Should().ContainSingle(t => t.Title == "Синхронно");
     }
 
-    // Гонка мутаций и Flush: каждая запись — снимок стора под _saveLock, поэтому файл
-    // остаётся валидным при любом переплетении, а последний Flush после всех правок
-    // дописывает последнее состояние. Мутации — по РАЗНЫМ полям одной задачи: порядок
-    // однополевых конкурентных правок не определён, покрытие всех — определено.
+    // Проверяем итоговый снимок, а не атомарность записи: Flush сериализует записи,
+    // а конкурентные правки меняют разные поля одной задачи.
     [Fact]
-    public async Task Гонка_КонкурентныеПравкиИFlushОставляютВалидныйФайлИПоследнююПравку()
+    public async Task КонкурентныеПравкиИFlush_ФайлВалиденИСодержитВсеПравки()
     {
-        // Окно заведомо больше теста: гонка — между потоками и Flush, таймер не мешает.
+        // Длинное окно оставляет запись явным вызовам Flush.
         var sut = NewManager(60_000);
-        var task = sut.Create("proj-1", "user-1", new CreateTaskRequest("Гонка"));
+        var task = sut.Create("proj-1", "user-1", new CreateTaskRequest("Исходная задача"));
 
         var work = new[]
         {

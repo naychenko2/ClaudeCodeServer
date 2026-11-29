@@ -60,6 +60,9 @@ public sealed class TasksToolset(
     UserStore users,
     IProjectAccess access,
     IActorRightGate actorGate,
+    // Старт фичи (B1 разреза «Персоны заводят фичи сами»): единственный серверный вход —
+    // контракт, гейты допуска и persisted-операция. Сагу (чат → эпик → инициатор) дописывает B2.
+    FeatureStartService featureStarts,
     INoteTaskSync? noteSync = null,
     // B4c: подбор маршрута при агентском создании эпика — тот же фоновый запуск, что у REST-дверей
     WorkflowRecommender? workflowRecommender = null,
@@ -884,6 +887,46 @@ public sealed class TasksToolset(
                 }
             }
 
+            case "tasks_start_feature":
+            {
+                // Запуск фичи (B1 разреза «Персоны заводят фичи сами»): один MCP-вход в
+                // FeatureStartService. Анти-рекурсия — тот же гейт, что у записи в чужие чаты
+                // (WorkspaceToolset.DelegatedDenied): fail-closed без вызывателя, depth=0 —
+                // новый платный ход из persona_ask/делегированного хода глубины 1+ запрещён;
+                // tasks_run_executor на глубину 1 не переносится (RunExecutorAllowedDepth здесь не та ось).
+                var gate = DelegatedTurnGate.Decide(
+                    sessions, context.OwnerId, session.Id,
+                    "Запуск фичи",
+                    alsoWhenExecutorSuppressed: false,
+                    allowInTeamImplement: false,
+                    failOpenWhenUnknown: false,
+                    allowedDepth: 0);
+                if (!gate.Allowed) return Deny(gate.DenyText!);
+
+                // Аргументы, которыми метод не управляется (разрез §1): пришли — отказ до записи,
+                // иначе модель считала бы, что назначила модель/персону/подтверждение маршрута.
+                var forbidden = ForbiddenArg(arguments);
+                if (forbidden is not null) return Deny($"Аргумент «{forbidden}» методу не принадлежит: " +
+                    "модель/персону/маршрут решает сервер — ведущий чат и маршрут фичи (invalid_argument)");
+
+                // Всё ниже — FeatureStartService: контракт → допуск → право → руководитель → запись.
+                // Отказы до записи, без исключения и побочных эффектов; reserved GUIDs наружу не едут.
+                var outcome = featureStarts.Start(new FeatureStartService.StartRequest(
+                    TenantOwnerId: context.OwnerId,
+                    CallerSession: session,
+                    CallerPersona: persona,
+                    ProjectId: StringArg(arguments, "projectId"),
+                    Title: StringArg(arguments, "title"),
+                    BriefText: OptionalArg(arguments, "briefText"),
+                    BriefNoteId: OptionalArg(arguments, "briefNoteId"),
+                    PreferredRoute: OptionalArg(arguments, "preferredRoute")));
+                if (!outcome.Ok) return Deny(outcome.Error!);
+
+                // B1: сага (чат → эпик → инициатор) не материализуется — операция зарезервирована,
+                // ответ без выдачи зарезервированных GUID (разрез §1). B2 заменит reserved → started.
+                return Json(new { status = "reserved", deduplicated = !outcome.Created });
+            }
+
             case "tasks_delete":
             {
                 var id = StringArg(arguments, "id");
@@ -1060,7 +1103,11 @@ public sealed class TasksToolset(
         || (tool == "tasks_list" && StringArg(arguments, "scope") == "all")
         // ContainsKey, а не проверка на null: явный "projectId": null и пустая строка в update значат
         // «сделать личной» (StringArg отдаёт ""), и рамку не проходят
-        || (arguments.ContainsKey("projectId") && StringArg(arguments, "projectId") != projectId);
+        || (arguments.ContainsKey("projectId") && StringArg(arguments, "projectId") != projectId)
+        // Старт фичи в узкой рамке — только в проект чата (разрез §2: кросс-проектный вызов закрыт);
+        // projectId обязателен, пустой target в узкой рамке тоже отказ
+        || (tool == "tasks_start_feature"
+            && StringArg(arguments, "projectId") != projectId);
 
     private static IReadOnlyCollection<string> AllowedProjectIds(string? projectId,
         IReadOnlyList<(string ProjectId, bool ReadOnly)> extraScopes)
@@ -1402,6 +1449,12 @@ public sealed class TasksToolset(
         var value = StringArg(arguments, name);
         return value.Length == 0 ? null : value;
     }
+
+    // Запрещённый аргумент метода (FeatureStartService.ForbiddenArgs): имя или null.
+    // Проверка по факту передачи ключа, значение не читается: даже null-значение — попытка
+    // управления тем, чем метод не управляется (разрез §1).
+    private static string? ForbiddenArg(JsonObject arguments) =>
+        FeatureStartService.ForbiddenArgs.FirstOrDefault(arguments.ContainsKey);
 
     private static T? ParseEnum<T>(JsonObject arguments, string name) where T : struct, Enum
     {
@@ -1880,6 +1933,47 @@ public sealed class TasksToolset(
                 ["properties"] = new JsonObject
                 {
                     ["taskId"] = new JsonObject { ["type"] = "string" },
+                },
+            });
+
+        // Старт фичи (разрез «Персоны заводят фичи сами» §1): projectId, title 1–200, ровно один
+        // бриф (текст 1–50000 или заметка), пожелание маршрута ≤2000. Аргументов persona/model/
+        // workflow/confirm/autoStart/merge/deploy НЕТ: ими метод не управляется; пришли — отказ
+        // на вызове (ForbiddenArg). Эпик регистрирует сервер от лица руководителя проекта —
+        // не LLM, поэтому second-create невозможен (разрез §0).
+        yield return Tool("tasks_start_feature",
+            "Запуск фичи: сервер сам создаёт чат руководителя проекта, эпик и инициатор. Повтор с тем же брифом — та же операция.",
+            new JsonObject
+            {
+                ["type"] = "object",
+                ["required"] = new JsonArray { "projectId", "title" },
+                ["properties"] = new JsonObject
+                {
+                    ["projectId"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Целевой проект",
+                    },
+                    ["title"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Название фичи, 1–200",
+                    },
+                    ["briefText"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Текст брифа, 1–50000; ровно один из briefText/briefNoteId",
+                    },
+                    ["briefNoteId"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Заметка-бриф (notes_search/notes_read); ровно один из briefText/briefNoteId",
+                    },
+                    ["preferredRoute"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Пожелание маршрута, ≤2000; пожелание, не решение маршрута",
+                    },
                 },
             });
     }

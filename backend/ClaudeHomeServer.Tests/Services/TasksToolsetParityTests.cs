@@ -75,18 +75,23 @@ public class TasksToolsetParityTests
     }
 
     /// <summary>
-    /// Основная ось (продуктовый режим, TASKS_EXECUTE=1): 13 инструментов, включая
-    /// tasks_run_executor — совпадает с обеими группами тулсета посимвольно, включая порядок.
+    /// Основная ось (продуктовый режим, TASKS_EXECUTE=1): состав обязан совпадать с stdio-веткой
+    /// посимвольно, включая порядок — КРОМЕ миграционного окна B1→B3 фичи «Персоны заводят
+    /// фичи сами»: tasks_start_feature живёт только в http-ветке, stdio-ветка получит его вместе
+    /// с внутренним REST-адаптером в B3 (до тех пор stdio-вызов упал бы не найденным POST). После
+    /// B3 тест возвращается к полному паритету (вычеркнуть Where и этот комментарий).
     /// </summary>
     [SkippableFact]
     public void Состав_СовпадаетСоStdioВеткой()
     {
         var stdio = ListStdioTools(("TASKS_PROJECT_ID", "proj-1"), ("TASKS_EXECUTE", "1"));
-        var expected = TasksToolset.ProjectChatTools.Select(t => t.Name).ToList();
+        var expected = TasksToolset.ProjectChatTools.Select(t => t.Name)
+            .Where(n => n != "tasks_start_feature").ToList();
         stdio.Select(t => t.Name).Should().BeEquivalentTo(expected, options => options.WithStrictOrdering(),
-            "состав обязан совпадать с stdio-веткой отката");
-        // Контекст (проект/личные) состав не меняет — только описания
-        TasksToolset.PersonalTools.Select(t => t.Name).Should().BeEquivalentTo(expected,
+            "состав обязан совпадать с stdio-веткой отката (кроме окна B1→B3)");
+        // Контекст (проект/личные) состав не меняет — только описания; личный состав полный
+        TasksToolset.PersonalTools.Select(t => t.Name).Should()
+            .BeEquivalentTo(TasksToolset.ProjectChatTools.Select(t => t.Name),
             options => options.WithStrictOrdering(),
             "контекст чата меняет описания, но не состав");
     }
@@ -101,7 +106,7 @@ public class TasksToolsetParityTests
     {
         var stdio = ListStdioTools(("TASKS_PROJECT_ID", "proj-1"), ("TASKS_EXECUTE", "0"));
         var expected = TasksToolset.ProjectChatTools.Select(t => t.Name)
-            .Where(n => n != "tasks_run_executor").ToList();
+            .Where(n => n is not ("tasks_run_executor" or "tasks_start_feature")).ToList();
         stdio.Select(t => t.Name).Should().BeEquivalentTo(expected, options => options.WithStrictOrdering());
     }
 

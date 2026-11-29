@@ -62,6 +62,9 @@ public static class TasksGlue
         services.AddSingleton<DailyBriefingService>();
         services.AddSingleton<DailyBriefingRunnerAdapter>();
         services.AddSingleton<IDailyBriefingRunner>(sp => sp.GetRequiredService<DailyBriefingRunnerAdapter>());
+        // Старт фичи (B1 разреза «Персоны заводят фичи сами»): контракт, гейты и persisted-операция.
+        // Сага (чат → эпик → инициатор) — B2 этого же сервиса; MCP-вход — TasksToolset.
+        services.AddSingleton<FeatureStartService>();
         return services;
     }
 }

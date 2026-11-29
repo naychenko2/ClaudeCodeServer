@@ -1,0 +1,205 @@
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Access;
+using ClaudeHomeServer.Services.Tasks;
+
+namespace ClaudeHomeServer.Services.Composition;
+
+/// <summary>
+/// Единственный вход старта фичи (разрез «Персоны заводят фичи сами» §2): один MCP-инструмент
+/// <c>tasks_start_feature</c> HTTP-тулсета задач. Прямого REST-входа нет по построению —
+/// это метод персон; stdio-ветка отката (B3) пойдёт через внутренний REST-адаптер к этому же
+/// сервису. До первой записи (per-key, идемпотентно) — все проверки: контракт, допуск
+/// вызывающего, право на целевую фичу и выбор руководителя нового чата.
+///
+/// В B1 сага (чат → эпик → инициатор) не материализуется: сервис резервирует persisted-операцию
+/// с зарезервированными GUID (FeatureStartStore, <c>data/feature-starts.json</c>). Ответ успеха
+/// — <c>reserved</c> без выдачи зарезервированных GUID; B2 допишет шаги саги и заменит ответ
+/// на <c>started</c> с фактическими ID. Отказы — до записи, без исключения и побочных эффектов.
+/// </summary>
+public sealed class FeatureStartService(
+    FeatureStartStore starts,
+    ProjectManager projects,
+    PersonaManager personas,
+    SessionManager sessions,
+    PersonaBindingsService bindings,
+    UserStore users,
+    IProjectAccess access)
+{
+    // Машинные коды отказов (разрез §1: код в скобках после русского текста)
+    public const string InvalidBriefCode = "invalid_brief";
+    public const string CallerCode = "caller_not_allowed";
+    public const string OrchestratorCode = "project_orchestrator_missing";
+    // Полное имя инструмента в deny-списках (PersonaAccessPolicy.ReadOnlyDisallowed / Custom)
+    public const string HighLevelToolName = "mcp__tasks__tasks_start_feature";
+
+    // Лимиты контракта (разрез §1) — единственная точка правды лимитов
+    public const int TitleLimit = 200;
+    public const int BriefLimit = 50000;
+    public const int RouteLimit = 2000;
+
+    // Аргументы, которыми метод не управляется (разрез §1): пришли — отказ до записи,
+    // иначе модель считала бы, что назначила модель/персону/маршрут
+    public static readonly string[] ForbiddenArgs =
+        ["personaId", "model", "workflow", "confirm", "autoStart", "merge", "deploy"];
+
+    public sealed record StartRequest(
+        string TenantOwnerId,
+        Session CallerSession,
+        Persona? CallerPersona,
+        string ProjectId,
+        string? Title, string? BriefText, string? BriefNoteId, string? PreferredRoute);
+
+    public sealed record StartOutcome(bool Ok, string? Error, FeatureStartRecord? Record, bool Created);
+
+    public StartOutcome Start(StartRequest request)
+    {
+        // 1. Контракт — отказ до записи, без эффектов
+        if (ContractError(request.Title, request.BriefText, request.BriefNoteId, request.PreferredRoute,
+                out var data) is { } contractErr)
+            return Deny(contractErr);
+
+        // 2. Допуск вызывающего: персона + Coordinator/личный помощник актора
+        var actor = sessions.GetTurnActor(request.CallerSession.Id, request.TenantOwnerId);
+        var assistantPersonaId = actor is { } nonEmpty && users.GetById(nonEmpty) is { } user
+            ? user.DefaultPersonaId
+            : null;
+        if (CallerAccessDenied(request.CallerPersona, actor, assistantPersonaId) is { } callerErr)
+            return Deny(callerErr);
+
+        // 3. Целевой проект: существование + владение арендатором вызова. Привязки и рамка
+        // уже проверил тулсет (WriteDenied/actorGate); здесь — владение арендатором вызова.
+        var project = projects.GetById(request.ProjectId) is { OwnerId: { } po } p && po == request.TenantOwnerId ? p : null;
+        if (project is null)
+            return Deny("Проект не найден или недоступен (project_not_found)");
+        var tenantId = project.OwnerId!;
+
+        // 4. Право на старт фичи — тот же предикат, что FeatureOwnerGate.DeniedForCreate для
+        // role=feature (разрез §2): Write по целевому проекту, актор против арендатора.
+        if (FeatureOwnerGate.DeniedForStart(access, actor ?? "", tenantId, project.Id) is { } rightErr)
+            return Deny($"{rightErr} ({FeatureOwnerGate.ErrorCode})");
+
+        // 5. Руководитель нового чата — только Project.DefaultPersonaId, без фолбэков (разрез §2).
+        // До записи: сирота, не Coordinator, вне зоны или без tasks MCP — project_orchestrator_missing.
+        var lead = project.DefaultPersonaId is { } leadId && !string.IsNullOrEmpty(leadId)
+            ? personas.Get(leadId, tenantId)
+            : null;
+        var leadVisible = lead is not null && sessions.PersonaVisibleIn(lead, project.Id);
+        var leadTasksEnabled = lead is not null && bindings.EffectiveToolEnabled(tenantId, lead, "tasks");
+        if (LeadDenied(lead, leadVisible, leadTasksEnabled) is { } leadErr)
+            return Deny($"{leadErr} ({OrchestratorCode})");
+
+        // 6. Persisted-операция (per-key, идемпотентно): резервация GUID до материализации.
+        var key = FeatureStartStore.ComputeKey(tenantId, project.Id, data.Title,
+            data.BriefKind, data.BriefText, data.NoteId, data.PreferredRoute);
+        var (record, created) = starts.GetOrCreate(key, tenantId, () => new FeatureStartRecord
+        {
+            Key = key,
+            TenantOwnerId = tenantId,
+            // ActorId: актор может быть неименованным (фоновый ход) — пишем как есть
+            ActorId = actor ?? "",
+            CallerSessionId = request.CallerSession.Id,
+            CallerPersonaId = request.CallerPersona?.Id,
+            ProjectId = project.Id,
+            ProjectTenantId = tenantId,
+            Snapshot = new FeatureStartSnapshot
+            {
+                Title = data.Title,
+                Brief = new FeatureStartBrief
+                {
+                    Kind = data.BriefKind,
+                    Text = data.BriefText,
+                    NoteId = data.NoteId,
+                },
+                PreferredRoute = data.PreferredRoute,
+            },
+        });
+        return new StartOutcome(true, null, record, created);
+    }
+
+    private static StartOutcome Deny(string text) => new(false, text, null, false);
+
+    // ─── Статические гейты: чистые функции — юнит-тесты FeatureStartAccessTests без хоста ───
+
+    // Нормализованные данные контракта: на входе сырые строки вызова, на выходе — то, что едет
+    // в ключ и снимок. Поля без изменений строки — null/пустое.
+    internal sealed record ContractData(string Title, string BriefKind, string BriefText, string? NoteId, string PreferredRoute);
+
+    // Контракт (разрез §1): title 1–200, РОВНО один бриф, текст 1–50000, preferredRoute ≤2000.
+    // Превышение — отказ, не молчаливое усечение. data — нормализованные поля для ключа и снимка.
+    internal static string? ContractError(string? title, string? briefText, string? briefNoteId, string? preferredRoute,
+        out ContractData data)
+    {
+        data = new ContractData("", "", "", null, "");
+        if (string.IsNullOrWhiteSpace(title))
+            return $"Название фичи обязательно ({InvalidBriefCode})";
+        var cleanTitle = title.Trim();
+        if (cleanTitle.Length > TitleLimit)
+            return $"Название фичи длиннее {TitleLimit} символов — отказ, не усечение ({InvalidBriefCode})";
+
+        var hasText = !string.IsNullOrWhiteSpace(briefText);
+        var hasNote = !string.IsNullOrWhiteSpace(briefNoteId);
+        if (hasText == hasNote)
+            return $"Бриф — ровно один из briefText/briefNoteId: оба или ни одного нельзя ({InvalidBriefCode})";
+
+        var kind = hasText ? "text" : "note";
+        var text = hasText ? briefText!.Trim() : "";
+        if (kind == "text" && text.Length == 0)
+            return $"Бриф пуст ({InvalidBriefCode})";
+        if (text.Length > BriefLimit)
+            return $"Бриф длиннее {BriefLimit} символов — отказ, не усечение ({InvalidBriefCode})";
+
+        var noteId = hasNote ? briefNoteId!.Trim() : null;
+        var route = (preferredRoute ?? "").Trim();
+        if (route.Length > RouteLimit)
+            return $"Пожелание маршрута длиннее {RouteLimit} символов — отказ, не усечение ({InvalidBriefCode})";
+
+        data = new ContractData(cleanTitle, kind, text, noteId, route);
+        return null;
+    }
+
+    // Допуск вызывающего (разрез §2): персона обязательна; Coordinator или личный помощник
+    // актора хода. Профиль доступа: ReadOnly закрывает инструмент списком; Custom с запретом
+    // high-level или эквивалентных примитивов (tasks_create/chats_create/chats_send) — отказ,
+    // иначе метод стал бы обходом Custom.
+    internal static string? CallerAccessDenied(Persona? persona, string? actorUserId, string? userDefaultPersonaId)
+    {
+        if (persona is null)
+            return "tasks_start_feature — метод персон: вызывайте из чата с персоной (caller_not_allowed)";
+        return CallerAccessDeniedPure(persona, actorUserId, userDefaultPersonaId);
+    }
+
+    // Чистая часть допуска (без «персона null»): для юнит-тестов.
+    internal static string? CallerAccessDeniedPure(Persona persona, string? actorUserId, string? userDefaultPersonaId)
+    {
+        var disallowed = PersonaAccessPolicy.BuildExtraDisallowed(persona);
+        if (disallowed?.Contains(HighLevelToolName, StringComparer.Ordinal) == true)
+            return "Инструмент запрещён профилем доступа персоны (caller_not_allowed)";
+        if (persona.Access == PersonaAccess.Custom && disallowed?.Any(d =>
+                d.Equals("mcp__tasks__tasks_create", StringComparison.Ordinal)
+                || d.Equals("mcp__wsp__chats_create", StringComparison.Ordinal)
+                || d.Equals("mcp__wsp__chats_send", StringComparison.Ordinal)) == true)
+            return "Метод создаёт задачи/чаты/ходы — запрет Custom-персоны на эквивалентные примитивы запрещает и его (caller_not_allowed)";
+        var isCoordinator = persona.Specialty == PersonaSpecialty.Coordinator;
+        var isAssistant = !string.IsNullOrEmpty(actorUserId)
+            && !string.IsNullOrEmpty(userDefaultPersonaId)
+            && userDefaultPersonaId == persona.Id;
+        if (!isCoordinator && !isAssistant)
+            return "Старт фичи — для руководителей (Coordinator) и личного помощника актора (caller_not_allowed)";
+        return null;
+    }
+
+    // Руководитель нового чата (разрез §2): только живая видимая Coordinator-персона с tasks MCP;
+    // сирота/не Coordinator/вне зоны/без tasks — project_orchestrator_missing. Без фолбэков.
+    internal static string? LeadDenied(Persona? lead, bool visibleInProject, bool tasksMcpEnabled)
+    {
+        if (lead is null)
+            return "У проекта нет руководителя: DefaultPersonaId не задан или персона не найдена";
+        if (lead.Specialty != PersonaSpecialty.Coordinator)
+            return $"Персона «{lead.Name}» не Coordinator — вести фичу она не может";
+        if (!visibleInProject)
+            return $"Персона «{lead.Name}» не видна в проекте";
+        if (!tasksMcpEnabled)
+            return $"У персоны «{lead.Name}» выключен сервер задач — вести фичу она не может";
+        return null;
+    }
+}

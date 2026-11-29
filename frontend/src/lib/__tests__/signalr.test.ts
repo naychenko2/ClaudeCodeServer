@@ -496,6 +496,8 @@ describe('resetConnection: перезапуск хаба при смене ак�
 //    (stop/start не вызваны, мёртвый сокет не поднят);
 //  • считать молчанием и отказ пробы (reject → всегда false, без проверки состояния) →
 //    тест «отказ с ошибкой сервера» красный (живой сокет перезапущен);
+//  • считать ответом любой отказ (reject → всегда true) → тест «отказ транспорта строкой»
+//    красный (мёртвый транспорт оставлен без restart'а);
 //  • убрать полный досев после успешного старта (_resyncOnNextStart) → тесты
 //    «зависшая проба» и «Disconnected» красные (подписчики не получили досев).
 describe('resync: single-flight восстановление', () => {
@@ -568,6 +570,28 @@ describe('resync: single-flight восстановление', () => {
     expect(h.fake.stop, 'ответ сервера — не сигнал смерти').not.toHaveBeenCalled();
     expect(h.fake.start, 'живой сокет нельзя перезапускать').not.toHaveBeenCalled();
     expect(cb, 'на живом соединении волны нет').not.toHaveBeenCalled();
+  });
+
+  it('отказ транспорта строкой при формальном Connected: это молчание — один controlled restart и волна', async () => {
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    // Обрыв за фоновой вкладкой: транспорт мёртв (readyState CLOSED), close не доставлен,
+    // хаб ещё Connected (лаг onclose 18+ с). Без stateful-reconnect MessageBuffer нет и
+    // send идёт прямо в WebSocketTransport, который реджектится СТРОКОЙ (SignalR 10.0.0,
+    // WebSocketTransport.js:121) — не Error, ответа сервера не было. Состояние при таком
+    // отказе — не свежий факт: это тот же сигнал смерти, что таймаут.
+    h.fake.invoke.mockImplementationOnce(() => Promise.reject('WebSocket is not in the OPEN state'));
+
+    await signalr.resyncConnection();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.fake.invoke, 'проба должна быть сделана').toHaveBeenCalledWith('JoinUser', 'u1');
+    expect(h.fake.stop, 'отказ транспорта — сигнал смерти, как молчание').toHaveBeenCalledTimes(1);
+    expect(h.fake.start, 'restart идёт через ensureConnected').toHaveBeenCalledTimes(1);
+    expect(cb, 'после успешного старта подписчикам нужен досев').toHaveBeenCalledTimes(1);
+    // Намеренный stop не роняет индикатор; живой старт его поднимает
+    expect(h.setConnectionState).not.toHaveBeenCalledWith('offline');
+    expect(h.setConnectionState).toHaveBeenCalledWith('online');
   });
 
   it('timeout пробы не выпускает исключение наружу', async () => {

@@ -188,16 +188,23 @@ async function _resyncOnce(): Promise<void> {
     // не поднимаем наружу: она — сигнал к restart'у ниже, не провал вызывающего.
     const userId = readStoredUserId();
     if (!userId) return; // пробовать нечем и доказательства смерти нет — волна не нужна
-    // Сигнал смерти — отсутствие ответа, а не его содержание. Отказ, при котором соединение
-    // ещё Connected, — это ответ сервера (метод хаба бросил: на провод Completion.error,
-    // клиент реджектит Error с текстом сервера): сокет живой, restart не нужен. Отказ на
-    // закрывающемся или закрытом соединении — ответа не было вовсе: библиотека при close отклоняет
-    // незавершённые вызовы и синхронно переводит состояние в Reconnecting/Disconnected до
-    // нашего обработчика, локальный «не могу отправить» сам говорит что транспорт не жив.
-    // Такие отказы — то же молчание, что и таймаут.
+    // Сигнал смерти — отсутствие ответа, а не его содержание. Отказ-ответ — только
+    // серверский: метод хаба бросил, на провод пришёл Completion.error, клиент реджектит
+    // Error с текстом сервера (HubConnection.js:353) — значит раунд дошёл до живого
+    // транспорта, restart не нужен. Строковый отказ — транспорт не принял кадр: без
+    // stateful-reconnect MessageBuffer нет и send идёт прямо в WebSocketTransport
+    // («WebSocket is not in the OPEN state», WebSocketTransport.js:121). Состояние при
+    // строковом отказе — не свежий факт: при обрыве за фоновой вкладкой close может не
+    // прийти вовсе и хаб стоит Connected при мёртвом транспорте (лаг onclose 18+ с),
+    // так что строковый отказ при любом состоянии = мёртвый транспорт — та же ветка,
+    // что молчание. Error при уже не-Connected — не ответ сервера, а close-отмена
+    // библиотеки (HubConnection.js:649,697: отмена предшествует смене состояния, но
+    // _reconnect ставит Reconnecting синхронно, до нашего обработчика) — тоже не ответ,
+    // та же ветка.
     const answered = conn.invoke('JoinUser', userId).then(
       () => true as boolean,
-      () => conn.state === signalR.HubConnectionState.Connected,
+      (reason: unknown) =>
+        reason instanceof Error && conn.state === signalR.HubConnectionState.Connected,
     );
     const timedOut = new Promise<boolean>(r => setTimeout(() => r(false), RESYNC_PROBE_MS));
     if (await Promise.race([answered, timedOut])) {

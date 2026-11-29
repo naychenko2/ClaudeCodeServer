@@ -88,6 +88,7 @@ vi.mock('react', async (importOriginal) => {
 vi.stubGlobal('document', {
   documentElement: { dataset: {} as Record<string, string> },
   head: { appendChild: () => {} },
+  addEventListener: () => {},
   createElement: (tag: string) => ({ id: '', textContent: '', tagName: tag }),
   getElementById: () => null,
 });

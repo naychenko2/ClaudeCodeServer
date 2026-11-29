@@ -4,7 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // переключает только открытую панель, выбор агента её не двигает. Окружение node: window —
 // приёмник событий revealWorkspacePanel
 const dispatched: { type: string; detail: unknown }[] = [];
-vi.stubGlobal('window', { dispatchEvent: (e: Event) => { dispatched.push({ type: e.type, detail: (e as CustomEvent).detail }); return true; } });
+vi.stubGlobal('window', {
+  addEventListener: () => {},
+  dispatchEvent: (e: Event) => { dispatched.push({ type: e.type, detail: (e as CustomEvent).detail }); return true; },
+});
 
 const { REVEAL_PANEL_EVENT } = await import('./subsystems/registryCore');
 const { __resetGenPanelOpen, followPeeked, holdGenPanelOpen, openGenPanel } = await import('./genPanelOpen');

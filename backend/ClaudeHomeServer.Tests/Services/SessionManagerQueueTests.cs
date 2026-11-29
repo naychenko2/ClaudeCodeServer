@@ -1305,6 +1305,18 @@ public class SessionManagerQueueTests : SessionManagerTestBase
     private static QueuedMessage UserQueued(string text) =>
         new(Guid.NewGuid().ToString("N"), text, null, null, 0, DateTime.UtcNow, Kind: PendingKind.User);
 
+    // Поздний restore адаптера («доставка не доказана») — SteerModelReplay=true: реплика едет
+    // модели новым ходом (replay-ветка SendDirectAsync), как в сценарии W5-BLOCKERS п.5.
+    private static QueuedMessage SteerRestoreQueued(string text) =>
+        new(Guid.NewGuid().ToString("N"), text, null, null, 0, DateTime.UtcNow, Kind: PendingKind.SteerRestore,
+            SteerModelReplay: true);
+
+    // White-box: кладёт готовое QueuedMessage в очередь — для видов, у которых нет хелпера в базе
+    // (SteerRestore). Та же мотивация, что у EnqueueUser: моделирует «запись встала в очередь, пока
+    // ход стримился» без побочных эффектов реальной постановки (interrupt/dispatchNow).
+    private static void EnqueuePending(object entry, QueuedMessage msg) =>
+        ((System.Collections.IList)entry.GetType().GetField("Pending")!.GetValue(entry)!).Add(msg);
+
     // TS-5: очередь живёт в TurnIntake, и пока доживает прогон предыдущего хода, у человека
     // нет ни карточки очереди (уже снята), ни баллона (ещё не показан) — «queued» закрывает дыру.
     [Fact]
@@ -1592,6 +1604,36 @@ public class SessionManagerQueueTests : SessionManagerTestBase
             It.Is<string>(t => t.Contains("СИСТЕМНАЯ ДИРЕКТИВА — ЦИКЛ")), It.IsAny<IReadOnlyList<string>>(),
             It.IsAny<int>(), It.IsAny<bool>()), Times.Never());
         _sut.GetById(session.Id)!.WorkLoop.Should().NotBeNull("цикл продолжается на сообщении пользователя");
+    }
+
+    // W5-BLOCKERS п.5: гейт ContinueWorkLoopAsync включает SteerRestore в состав «пользовательского
+    // продолжения» (тот же состав, что HasContinuingPending и подхват drain'а при активном цикле).
+    // Без него поздний restore при живом цикле проходил гейт: директива продолжения ушла бы в тот же
+    // процесс, где drain уже тащит восстановленную реплику, — два хода подряд.
+    [Fact]
+    public async Task ContinueWorkLoop_ВосстановлениеУточненияВОчереди_НеШлётДирективуПродолжения()
+    {
+        var session = await MkBusySessionAsync("loop-steer-restore-race", SessionStatus.Working);
+        await _sut.SetWorkLoopAsync(session.Id, enabled: true, userId: TestUserId);
+        var entry = GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        SetProcess(entry, adapter.Object);
+        SetLoopTurnInFlight(entry, true); // ход-итерация цикла в полёте
+        EnqueuePending(entry, SteerRestoreQueued("восстановленная реплика человека"));
+
+        await InvokeOnMessageAsync(session.Id, GetAccumulator(entry),
+            new ResultMessage("success", 10, 1, null, null), TestRunId);
+        await WaitForSendAsync(adapter, TimeSpan.FromSeconds(2));
+
+        // Очередь уступила: восстановленная реплика доставлена drain'ом как следующая итерация…
+        adapter.Verify(a => a.SendMessageAsync(
+            It.Is<string>(t => t.Contains("восстановленная реплика человека")), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Once());
+        // …а системной директивы продолжения НЕ было — иначе два хода подряд в один процесс
+        adapter.Verify(a => a.SendMessageAsync(
+            It.Is<string>(t => t.Contains("СИСТЕМНАЯ ДИРЕКТИВА — ЦИКЛ")), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Never());
+        _sut.GetById(session.Id)!.WorkLoop.Should().NotBeNull("цикл продолжается на восстановленной реплике");
     }
 
     [Fact]

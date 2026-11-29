@@ -2840,7 +2840,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         // До всей логики цикла (phase/iteration) — чтобы не оставлять изменённое состояние при уступке.
         lock (entry.PendingLock)
         {
-            if (entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report)) return;
+            // SteerRestore — пользовательское продолжение (W2-INTAKE), и оно здесь тоже в счёт
+            // (W5-BLOCKERS п.5): без него директива продолжения ушла бы в тот же процесс, где
+            // drain уже тащит восстановленную реплику, — два хода подряд. Тот же состав, что у
+            // HasContinuingPending и подхвата в DrainNextPendingAsync.
+            if (entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report or PendingKind.SteerRestore)) return;
             if (entry.LoopTurnInFlight) return;
             entry.LoopTurnInFlight = true;
         }

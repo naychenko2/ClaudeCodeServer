@@ -85,6 +85,7 @@ return { _doc, _FakeNode: _FakeNode as typeof _FakeNode };
 });
 
 import { FilterBar } from './FilterBar';
+import { C } from '../lib/design';
 import { ALL_FEATURE_KINDS, type ChatFilters, type FeatureKind } from '../lib/chatFilters';
 import { FEATURE_KIND_LABEL } from '../lib/chatGroups';
 import type { FeatureIndexFeature } from '../types/featureIndex';
@@ -120,12 +121,13 @@ async function renderOpenBar(
   features: FeatureIndexFeature[],
   filters: ChatFilters = baseFilters,
   patch: (p: Partial<ChatFilters>) => void = () => {},
+  sessions: Session[] = [] as Session[],
 ): Promise<{ body: _FakeNode; trigger: _FakeNode; click: (n: _FakeNode) => Promise<void> }> {
   const container = new _FakeNode();
   const root = createRoot(container);
   await act(async () => {
     root.render(createElement(FilterBar, {
-      sessions: [] as Session[], filters, patch, allPersonas: [] as Persona[],
+      sessions, filters, patch, allPersonas: [] as Persona[],
       hiddenCount: 0, isMobile: true, features,
     }));
   });
@@ -171,6 +173,28 @@ function collectFeatureChips(n: _FakeNode): string[] {
   walk(n);
   return out;
 }
+
+// Кнопка-чип (или нулевой текст) по полному тексту его подписи: «Ждёт меня0» —
+// подпись + счётчик. Только button-узлы: секция и её заголовок тоже содержат текст,
+// их брать нельзя. Точное совпадание — чтобы «Временные0» не совпало с чем-то длиннее.
+function findChipButton(n: _FakeNode, text: string): _FakeNode | null {
+  let hit: _FakeNode | null = null;
+  const walk = (x: _FakeNode) => {
+    if (hit) return;
+    if (x.nodeName === 'button' && textOf(x) === text) { hit = x; return; }
+    for (const c of x.childNodes) walk(c);
+  };
+  walk(n);
+  return hit;
+}
+
+// Чат области — минимальная фикстура: счётчики FilterBar читают status/origin/isPinned/
+// expiresAfterMinutes/participants, остальное для них не значимо.
+const chat = (id: string, o: Partial<Session>): Session => ({
+  id, status: 'active', origin: 'manual',
+  messageCount: 0, createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',
+  ...o,
+} as unknown as Session);
 
 beforeEach(() => {
   _doc.body = new _FakeNode();
@@ -231,5 +255,60 @@ describe('FilterBar: футер «Показать N фич» (360, режим �
     const { body } = await renderOpenBar([feat('f1', 'running', 'running')], { ...baseFilters, groupBy: 'days' });
     expect(findByText(body, 'Готово'), 'футер «Готово» отсутствует в режиме «Дни»').not.toBeNull();
     expect(findByText(body, 'Показать 1 фич'), '«Показать N фич» в режиме «Дни»').toBeNull();
+  });
+});
+
+// Ш3 (макет 05): ноль счётчика — не контрол. Во всех трёх группах (статус, тип,
+// «Показать только») нулевой чип становится серым текстом без рамки: aria-disabled,
+// tabIndex=-1, клик не зовёт patch. Ненулевые работают как раньше.
+describe('FilterBar: нулевые счётчики — серый текст без клика (макет 05)', () => {
+  // Область: два чата — active/manual и active/task (закреплённый).
+  // Нули по каждой группе: статус «Ждёт меня», тип «Автоматизация», метка «Временные»
+  const sessions = [
+    chat('a1', { origin: 'manual' }),
+    chat('a2', { origin: 'task', isPinned: true }),
+  ];
+
+  it('нулевой статус «Ждёт меня»: aria-disabled, tabIndex=-1, серый текст без рамки; клик не зовёт patch', async () => {
+    const patch = vi.fn();
+    const { body, click } = await renderOpenBar([], baseFilters, patch, sessions);
+    const zero = findChipButton(body, 'Ждёт меня0');
+    expect(zero, 'нулевой статус не найден').not.toBeNull();
+    expect(zero!.getAttribute('aria-disabled'), 'нет aria-disabled').toBe('true');
+    expect(zero!.getAttribute('tabindex'), 'нет tabIndex=-1').toBe('-1');
+    expect(String(zero!.style.color), 'текст не серый токен').toBe(C.textMuted);
+    expect(String(zero!.style.border), 'у нуля осталась рамка-чипа').toBe('none');
+    await click(zero!);
+    expect(patch, 'клик по нулю изменил фильтр').not.toHaveBeenCalled();
+  });
+
+  it('нулевой тип «Автоматизация» и нулевая метка «Временные» — тот же вид, клик не зовёт patch', async () => {
+    const patch = vi.fn();
+    const { body, click } = await renderOpenBar([], baseFilters, patch, sessions);
+    for (const label of ['Автоматизация', 'Временные']) {
+      const zero = findChipButton(body, `${label}0`);
+      expect(zero, `нулевой «${label}» не найден`).not.toBeNull();
+      expect(zero!.getAttribute('aria-disabled'), `«${label}»: нет aria-disabled`).toBe('true');
+      expect(zero!.getAttribute('tabindex'), `«${label}»: нет tabIndex=-1`).toBe('-1');
+      expect(String(zero!.style.color), `«${label}»: текст не серый токен`).toBe(C.textMuted);
+      expect(String(zero!.style.border), `«${label}»: осталась рамка-чипа`).toBe('none');
+      await click(zero!);
+      expect(patch, `клик по нулю «${label}» изменил фильтр`).not.toHaveBeenCalled();
+    }
+  });
+
+  // Ненулевой чип — прежний контрол: рамка, без aria-disabled, клик ставит фильтр
+  // (снимает «Обычные» из origins). Мутация c1 «нулевой счётчик снова меняет фильтр»
+  // (ZeroFilter → обычный Chip с onClick даже при нуле) краснит кейсы про ноль выше;
+  // этот кейс при мутации остаётся зелёным — он держит обратную сторону.
+  it('ненулевой «Обычные» — обычный чип: без aria-disabled, клик зовёт patch', async () => {
+    const patch = vi.fn();
+    const { body, click } = await renderOpenBar([], baseFilters, patch, sessions);
+    const chip = findChipButton(body, 'Обычные1');
+    expect(chip, 'ненулевой чип не найден').not.toBeNull();
+    expect(chip!.getAttribute('aria-disabled'), 'у ненулевого появился aria-disabled').toBeNull();
+    expect(String(chip!.style.border), 'у ненулевого пропала рамка').toContain('1px solid');
+    await click(chip!);
+    expect(patch, 'клик по ненулевому не изменил фильтр').toHaveBeenCalled();
   });
 });

@@ -317,19 +317,29 @@ public sealed class TurnProcessHost
         // Приём не принял текст — он уже уходит прежней очередью, вторую доставку не заводим.
         if (state is { Failed: true }) return false;
 
-        // recorded=false — история не записана (сбой записи при приёме): replay запишет её сам
-        // обычной пользовательской доставкой. true — только доставить текст модели.
+        // Флаги разделены (W3-REGRESS): replay пропускает историю по HistoryRecorded, а
+        // live/наблюдателя — по LivePublished; исходное соединение отправителя переносится,
+        // чтобы повторный live не дублировал его оптимистичный баллон.
         var result = await _queue.EnqueuePendingAsync(sessionId, entry, text,
             senderPersonaId: null, senderOrigin: null, agentDepth: 0,
-            kind: PendingKind.SteerRestore, steerId: steerId, alreadyRecorded: state?.Recorded ?? false);
+            kind: PendingKind.SteerRestore, steerId: steerId,
+            historyRecorded: state?.Recorded ?? false, livePublished: state?.LivePublished ?? false,
+            senderConnectionId: state?.SenderConnectionId);
+        // Состояние приёма прочитано — из реестра оно убирается (ClaimedSteerIds остаётся:
+        // дедуп поздних вердиктов держит он, а не состояние). На QueueFull постановка не
+        // удалась — состояние держится: повторный restore обязан прочитать настоящие флаги.
+        if (state is not null && result is not SendAndWaitResult.QueueFull)
+            lock (entry.PendingLock) entry.SteerIntakes.Remove(steerId);
         return result is not SendAndWaitResult.QueueFull;
     }
 
-    // «IntakeCompleted»: приём уточнения закончился — история и live записаны (recorded) либо
-    // приём не принят (accepted=false). Будим ждущий restore и, если он пришёл раньше, ставим
-    // его в очередь уже видимой — drain увидит её штатным путём.
+    // «IntakeCompleted»: приём уточнения закончился — история записана (recorded) и live
+    // реально доставлен (livePublished — только после успешного await рассылки), либо что-то
+    // из этого сорвалось (replay допишет недостающее по флагам), либо приём не принят
+    // (accepted=false). Будим ждущий restore и, если он пришёл раньше, ставим его в очередь
+    // уже видимой — drain увидит её штатным путём.
     internal async Task CompleteSteerIntakeAsync(string sessionId, SessionEntry entry, string steerId,
-        bool recorded, bool accepted)
+        bool recorded, bool livePublished, bool accepted)
     {
         SteerIntakeState? state;
         string? restoreText = null;
@@ -337,19 +347,34 @@ public sealed class TurnProcessHost
         {
             if (!entry.SteerIntakes.TryGetValue(steerId, out state)) return;
             state.Recorded = recorded;
+            state.LivePublished = livePublished;
             state.Failed = !accepted;
             state.Finished = true;
             if (accepted && state.RestoreRequested) restoreText = state.RestoreText;
             // Отказ приёма: поздний restore не должен создать вторую доставку — текст уже
             // уходит прежней очередью, а ключ занят навсегда (реестр живёт с SessionEntry).
-            if (!accepted) entry.ClaimedSteerIds.Add(steerId);
+            // Состояние приёма после отказа больше не нужно — оно убирается здесь же.
+            if (!accepted)
+            {
+                entry.ClaimedSteerIds.Add(steerId);
+                entry.SteerIntakes.Remove(steerId);
+            }
         }
         try
         {
             if (restoreText is not null)
-                await _queue.EnqueuePendingAsync(sessionId, entry, restoreText,
+            {
+                var result = await _queue.EnqueuePendingAsync(sessionId, entry, restoreText,
                     senderPersonaId: null, senderOrigin: null, agentDepth: 0,
-                    kind: PendingKind.SteerRestore, steerId: steerId, alreadyRecorded: recorded);
+                    kind: PendingKind.SteerRestore, steerId: steerId,
+                    historyRecorded: recorded, livePublished: livePublished,
+                    senderConnectionId: state.SenderConnectionId);
+                // Restore прочитан этой постановкой — состояние убирается; на QueueFull оно
+                // держится: ожидающий restore проснётся и повторит постановку с настоящими
+                // флагами (дедуп по ClaimedSteerIds не даст второго сообщения).
+                if (result is not SendAndWaitResult.QueueFull)
+                    lock (entry.PendingLock) entry.SteerIntakes.Remove(steerId);
+            }
         }
         catch (Exception ex)
         {
@@ -360,7 +385,7 @@ public sealed class TurnProcessHost
         }
         finally
         {
-            state?.Completed.TrySetResult(true);
+            state.Completed.TrySetResult(true);
         }
     }
 

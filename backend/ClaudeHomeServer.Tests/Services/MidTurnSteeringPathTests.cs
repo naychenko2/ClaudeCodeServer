@@ -1,0 +1,476 @@
+using System.Reflection;
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Sessions;
+using FluentAssertions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+
+namespace ClaudeHomeServer.Tests.Services;
+
+// W3-REGRESS: регрессия прежних путей после mid-turn steering (разрез 19ca5ac6).
+// Инварианты, которые держат тесты этого файла:
+//  • ни один прежний путь (REST/MCP-отправка, авто-ход, цикл «до готово», доставка из
+//    очереди и replay, локальный голос, Waiting, штаб, «Стоп»/preempt) не зовёт TrySteerAsync
+//    и не меняет своего исхода, Pending, истории и live;
+//  • флаг allow=true работает ровно на одном пути: ручной ввод хаба в обычный Working;
+//  • HistoryRecorded и LivePublished разделены: replay пропускает историю только по
+//    HistoryRecorded, а live/OnUserMessage — только по LivePublished; недостающее
+//    дописывается ровно один раз, повторный live — КРОМЕ исходного отправителя.
+public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
+{
+    private const string SteerText = "уточнение в идущий ход";
+
+    private SessionEntry EntryOf(string sessionId) => (SessionEntry)GetEntry(sessionId);
+
+    private TurnProcessHost ProcessHost => (TurnProcessHost)OwnerOf("RestoreSteerCoreAsync");
+
+    private TurnIntake Intake => (TurnIntake)OwnerOf("SteeringAdapterFor");
+
+    // Чат в нужном статусе с подставным адаптером: TrySteerAsync отвечает заданным исходом.
+    private async Task<(Session Session, SessionEntry Entry, Mock<ILlmSessionAdapter> Adapter)>
+        MkSteerChatAsync(string suffix, SessionStatus status = SessionStatus.Working,
+            SteerOutcome outcome = SteerOutcome.Accepted)
+    {
+        var session = await MkBusySessionAsync(suffix, status);
+        session.Name = "есть имя";
+        var entry = EntryOf(session.Id);
+        var adapter = StubAdapter(entry);
+        adapter.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>())).ReturnsAsync(outcome);
+        SetProcess(entry, adapter.Object);
+        return (session, entry, adapter);
+    }
+
+    private int UserMessagesInHistory(SessionEntry entry) =>
+        GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Count();
+
+    private void AssertTrySteerNever(Mock<ILlmSessionAdapter> adapter) =>
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+
+    private void AssertModelSent(Mock<ILlmSessionAdapter> adapter, int times) =>
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Exactly(times));
+
+    private static int UserMessagesInHistoryStatic(SessionEntry entry) =>
+        ((TurnAccumulator?)entry.GetType().GetField("Accumulator")!.GetValue(entry))?
+            .GetAll().OfType<StoredUserMessage>().Count() ?? 0;
+
+    private static void AssertModelNotCalledStatic(Mock<ILlmSessionAdapter> adapter) =>
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Never);
+
+    // Подписка на внутренний хук OnUserMessage (push-источники): счётчик вызовов для
+    // сценариев «ровно одна доставка наблюдателя».
+    private List<string> SubscribeUserMessageHook()
+    {
+        var seen = new List<string>();
+        Func<Session, string, string?, Task> handler = (info, text, personaId) =>
+        {
+            lock (seen) seen.Add(text);
+            return Task.CompletedTask;
+        };
+        // internal add-аксессор не публичный (AddEventHandler его не видит) — компиляторная
+        // backing-поле события того же имени: дописываем делегат через неё.
+        var field = typeof(TurnIntake).GetField("OnUserMessage", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        field.SetValue(Intake, Delegate.Combine((Delegate?)field.GetValue(Intake), handler));
+        return seen;
+    }
+
+    private async Task<int> HookCountAsync(List<string> seen, int expected, TimeSpan timeout)
+    {
+        // Хук fire-and-forget: даём фоновой доставке дойти, затем возвращаем фактический счёт.
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline && seen.Count < expected) await Task.Delay(25);
+        return seen.Count;
+    }
+
+    // ─── 1. Ручной ввод хаба при флаге: единственный путь, который steer'ит ──────────
+
+    [Fact]
+    public async Task SignalR_WorkingFlagOn_SteersOnceWithoutPending()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p1-flag-on");
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+
+        outcome.Should().Be(SendUserOutcome.Started);
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once,
+            "уточнение принято ровно один раз");
+        UserMessagesInHistory(entry).Should().Be(1, "история +1");
+        Sent<UserMessageMessage>().Should().ContainSingle("live +1");
+        _sut.GetPending(session.Id).Should().BeEmpty("Pending=0: сообщение не стояло в очереди");
+        // Из ревью 34f81a9a: на положительном пути запись очереди не публикуется —
+        // карточка pending_messages не должна появляться ни на одном устройстве.
+        Sent<PendingMessagesMessage>().Should().BeEmpty("на принятом уточнении pending_messages нет");
+        AssertModelNotCalledStatic(adapter);
+    }
+
+    // ─── 2. Флаг выключен — прежняя очередь, steering не зовётся ─────────────────────
+
+    [Fact]
+    public async Task SignalR_WorkingFlagOff_KeepsPreviousQueue()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p2-flag-off");
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: false);
+
+        outcome.Should().Be(SendUserOutcome.Queued, "прежний исход занятого чата");
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.User);
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty();
+        AssertModelNotCalledStatic(adapter);
+    }
+
+    // ─── 3. REST/MCP-отправка (chats_send, серверные подачи) — никогда не стирит ──────
+
+    [Fact]
+    public async Task RestOrMcpChatsSend_NeverSteers()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p3-rest-mcp");
+
+        // chats_send (REST/MCP): тот же занятый чат, флаг не передаётся вовсе.
+        var awaited = await _sut.SendMessageAndWaitAsync(session.Id, "сообщение агента",
+            TimeSpan.FromMilliseconds(200));
+        awaited.Should().BeOfType<SendAndWaitResult.Queued>("занятый чат — прежняя очередь");
+
+        // Серверная подача (доклад/будильник): тоже без флага.
+        var deferred = await _sut.SendOrEnqueueAsync(session.Id, "доклад исполнителя");
+        deferred.Should().BeTrue("чат занят — сообщение отложено, как раньше");
+
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().HaveCount(2);
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty();
+        AssertModelNotCalledStatic(adapter);
+    }
+
+    // ─── 4. Авто-вход (автоматизация/цикл) — никогда не стирит ───────────────────────
+
+    [Fact]
+    public async Task AutoInput_NeverSteers()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p4-auto");
+
+        var outcome = await _sut.SendMessageAsync(session.Id, "авто-подача", [],
+            auto: true, senderUserId: TestUserId, allowMidTurnSteering: true);
+
+        outcome.Should().Be(SendUserOutcome.Started, "прежний прямой авто-ход");
+        AssertTrySteerNever(adapter);
+        UserMessagesInHistory(entry).Should().Be(1, "прежний путь пишет историю как раньше");
+        Sent<UserMessageMessage>().Should().ContainSingle("авто-ход шлёт live-баллон как раньше");
+        AssertModelSent(adapter, 1);
+    }
+
+    // ─── 5. Цикл «до готово» — никогда не стирит ─────────────────────────────────────
+
+    [Fact]
+    public async Task WorkLoop_NeverSteers()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p5-workloop");
+        session.WorkLoop = new SessionWorkLoop();
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderUserId: TestUserId, allowMidTurnSteering: true);
+
+        outcome.Should().BeOneOf([SendUserOutcome.Queued, SendUserOutcome.QueuedPreempted],
+            "прежний путь сообщения при живом цикле");
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.User);
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty();
+        AssertModelNotCalledStatic(adapter);
+    }
+
+    // ─── 6. Доставка из очереди и replay — повторного steering нет ───────────────────
+
+    [Fact]
+    public async Task PendingDeliveryOrRestore_NeverSteersAgain()
+    {
+        // (а) FIFO замороженной очереди: голова доставляется обычной доставкой, свежее
+        //     сообщение — в конец; ни та, ни другая не зовёт TrySteerAsync.
+        var (frozenSession, frozenEntry, frozenAdapter) = await MkSteerChatAsync("p6-fifo",
+            SessionStatus.Active);
+        SetQueueFrozen(frozenEntry, true);
+        EnqueueUser(frozenEntry, "старое сообщение");
+
+        var fifo = await _sut.SendMessageAsync(frozenSession.Id, "новое сообщение", [],
+            senderUserId: TestUserId, allowMidTurnSteering: true);
+
+        fifo.Should().Be(SendUserOutcome.Queued, "голова очереди приоритнее свежего сообщения");
+        AssertTrySteerNever(frozenAdapter);
+        frozenAdapter.Verify(a => a.SendMessageAsync(
+            It.Is<string>(t => t.Contains("старое сообщение")), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Once, "голова доставлена прежним путём");
+        _sut.GetPending(frozenSession.Id).Should().ContainSingle()
+            .Which.Text.Should().Be("новое сообщение");
+
+        // (б) replay восстановленного уточнения: доставка SteerRestore — тоже не новый steer.
+        // Счёт live отдельный на фазу:Sent<T> — общий на фикстуру, фаза (а) уже дала свой баллон.
+        ClearSent();
+        var (session, entry, adapter) = await MkSteerChatAsync("p6-replay");
+        var started = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+        started.Should().Be(SendUserOutcome.Started);
+        var steerId = entry.SteerIntakes.Keys.Should().ContainSingle().Subject;
+        (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue();
+        var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        pending.Kind.Should().Be(PendingKind.SteerRestore);
+
+        session.Status = SessionStatus.Active;
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0);
+        await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, pending);
+
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once,
+            "единственный steer — приём; доставка и replay его не повторяют");
+        UserMessagesInHistory(entry).Should().Be(1, "replay при HistoryRecorded=true историю не дублирует");
+        Sent<UserMessageMessage>().Should().ContainSingle("replay при LivePublished=true баллон не дублирует");
+        AssertModelSent(adapter, 1);
+    }
+
+    // ─── 7. Локальный голосовой ход — никогда не стирит ──────────────────────────────
+
+    [Fact]
+    public async Task LocalVoiceTurn_NeverSteers()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p7-voice");
+        InstallLocalVoiceGate();
+        session.VoiceMode = true;
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderUserId: TestUserId, allowMidTurnSteering: true);
+
+        outcome.Should().BeOneOf([SendUserOutcome.Queued, SendUserOutcome.QueuedPreempted],
+            "локальный голосовой чат остаётся за бортом уточнения");
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().ContainSingle();
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty();
+    }
+
+    // ─── 8. Waiting (ход на карточке разрешения) — никогда не стирит ─────────────────
+
+    [Fact]
+    public async Task Waiting_NeverSteers()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p8-waiting", SessionStatus.Waiting);
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderUserId: TestUserId, allowMidTurnSteering: true);
+
+        outcome.Should().Be(SendUserOutcome.QueuedPreempted,
+            "прежний исход: ждущий ход прерывается, сообщение в очереди");
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.User);
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty();
+        AssertModelNotCalledStatic(adapter);
+    }
+
+    // ─── 9. Штаб «Командной реализации» (TeamImplement) — никогда не стирит ──────────
+
+    [Fact]
+    public async Task TeamImplement_NeverSteers()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p9-team");
+        session.TeamImplement = new SessionTeamImplement();
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderUserId: TestUserId, allowMidTurnSteering: true);
+
+        outcome.Should().BeOneOf([SendUserOutcome.Queued, SendUserOutcome.QueuedPreempted],
+            "прежний путь сообщения при живой реализации");
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.User);
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty();
+        AssertModelNotCalledStatic(adapter);
+    }
+
+    // ─── 10. «Стоп»/очередь/preempt не стирят; композер-контракт прежний ─────────────
+
+    [Fact]
+    public async Task StopPendingPreempt_NeverSteersAndKeepsComposerContract()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p10-stop");
+
+        // Приём + restore — штатные (см. TurnIntakeSteeringTests), здесь они лишь создают
+        // SteerRestore в очереди для проверки «Стоп»-контракта.
+        var started = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+        started.Should().Be(SendUserOutcome.Started);
+        var steerId = entry.SteerIntakes.Keys.Should().ContainSingle().Subject;
+        (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue();
+
+        // Пользовательский вид SteerRestore: человеку он показывается как его же реплика.
+        var visible = _sut.GetVisiblePending(session.Id);
+        visible.Should().ContainSingle()
+            .Which.Kind.Should().Be("user", "SteerRestore для клиента — обычное пользовательское сообщение");
+
+        // «Стоп»: заморозка и возврат последнего пользовательского в композер — прежний
+        // контракт, SteerRestore в нём неотличим от обычного сообщения.
+        _sut.Interrupt(session.Id);
+        var restores = await WaitForComposerRestoresAsync(1);
+        restores.Should().ContainSingle().Which.Text.Should().Be(SteerText);
+
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once,
+            "«Стоп»/заморозка/возврат в композер сами уточнения не зовут");
+        AssertModelNotCalledStatic(adapter);
+    }
+
+    // ─── 11. Сбой снимка истории: replay дописывает историю И live ровно по разу ─────
+
+    [Fact]
+    public async Task AcceptedHistorySaveFails_RestoreReplayWritesHistoryAndLiveOnce()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p11-history-fail");
+        var barrier = new BarrierHistory(SteerConfig()) { ThrowOnSave = true };
+        SwapHistory(barrier);
+        var hookCalls = SubscribeUserMessageHook();
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+        outcome.Should().Be(SendUserOutcome.Started, "строка в stdin — приём состоялся без истории");
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty("live не пытался: он идёт только после истории");
+        (await HookCountAsync(hookCalls, 1, TimeSpan.FromSeconds(1))).Should().Be(0,
+            "наблюдатель ждёт реально доставленного live");
+
+        var steerId = entry.SteerIntakes.Keys.Should().ContainSingle().Subject;
+        (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue();
+        var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        pending.Kind.Should().Be(PendingKind.SteerRestore);
+        pending.HistoryRecorded.Should().BeFalse();
+        pending.LivePublished.Should().BeFalse();
+        pending.SenderConnectionId.Should().Be("conn-1", "исходное отправительское соединение перенесено");
+
+        // Конец хода и обычная доставка replay.
+        session.Status = SessionStatus.Active;
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0);
+        await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, pending);
+
+        UserMessagesInHistory(entry).Should().Be(1, "replay записал историю ровно один раз");
+        // Одна live-публикация другим устройствам, отправителю — ни одного серверного баллона
+        // (его оптимистичный баллон уже на экране).
+        Sent<UserMessageMessage>().Should().ContainSingle();
+        _broadcaster.Inner.SessionExcept.Should()
+            .ContainSingle(e => e.ExceptConnectionId == "conn-1" && e.Message is UserMessageMessage);
+        _broadcaster.Inner.Session.Should().NotContain(e => e.Message is UserMessageMessage,
+            "отправителю повторного баллона нет");
+        AssertModelSent(adapter, 1);
+        (await HookCountAsync(hookCalls, 1, TimeSpan.FromSeconds(2))).Should().Be(1,
+            "OnUserMessage ровно один раз — на доставленном replay live");
+    }
+
+    // ─── 12. Сбой live-рассылки: replay пропускает историю и допубляет live один раз ─
+
+    [Fact]
+    public async Task AcceptedLiveBroadcastFails_RestoreReplaySkipsHistoryAndPublishesLiveOnce()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("p12-live-fail");
+        var hookCalls = SubscribeUserMessageHook();
+        // Первая попытка live-баллона бросает (упавший клиент, как SignalR при полном буфере);
+        // остальные рассылки проходят.
+        var liveAttempts = 0;
+        _broadcaster.Gate = msg =>
+        {
+            if (msg is UserMessageMessage && Interlocked.Increment(ref liveAttempts) == 1)
+                throw new IOException("сбой live-рассылки (тест)");
+            return Task.CompletedTask;
+        };
+
+        var outcome = await _sut.SendMessageAsync(session.Id, SteerText, [],
+            senderConnectionId: "conn-1", senderUserId: TestUserId, allowMidTurnSteering: true);
+        outcome.Should().Be(SendUserOutcome.Started, "строка в stdin — приём состоялся");
+        UserMessagesInHistory(entry).Should().Be(1, "история записана до рассылки");
+        Sent<UserMessageMessage>().Should().BeEmpty("упавшая попытка — не доставка");
+        (await HookCountAsync(hookCalls, 1, TimeSpan.FromSeconds(1))).Should().Be(0,
+            "наблюдатель не будится несостоявшейся рассылкой");
+
+        var steerId = entry.SteerIntakes.Keys.Should().ContainSingle().Subject;
+        (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue();
+        var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        pending.HistoryRecorded.Should().BeTrue("история уже на диске");
+        pending.LivePublished.Should().BeFalse("рассылка сорвалась — live не доставлен");
+
+        session.Status = SessionStatus.Active;
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0);
+        await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, pending);
+
+        UserMessagesInHistory(entry).Should().Be(1, "повторной истории нет: HistoryRecorded пропущен");
+        // Одна live-публикация другим — и снова КРОМЕ исходного отправителя.
+        Sent<UserMessageMessage>().Should().ContainSingle();
+        _broadcaster.Inner.SessionExcept.Should()
+            .ContainSingle(e => e.ExceptConnectionId == "conn-1" && e.Message is UserMessageMessage);
+        _broadcaster.Inner.Session.Should().NotContain(e => e.Message is UserMessageMessage,
+            "отправителю повторного баллона нет");
+        AssertModelSent(adapter, 1);
+        (await HookCountAsync(hookCalls, 1, TimeSpan.FromSeconds(2))).Should().Be(1,
+            "OnUserMessage ровно один раз — на дописанном live");
+    }
+
+    // ─── Вспомогательное (образцы TurnIntakeSteeringTests) ───────────────────────────
+
+    private IConfiguration SteerConfig() => new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DataPath"] = Path.Combine(_tempDir, "projects.json"),
+        })
+        .Build();
+
+    // Подмена ChatHistoryService у роли истории (white-box): сбой записи нужен ровно в том
+    // сервисе, через который идёт снимок приёма.
+    private void SwapHistory(ChatHistoryService replacement)
+    {
+        var host = (object)ProcessHost;
+        var sessionHistory = host.GetType()
+            .GetField("_sessionHistory", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(host)!;
+        sessionHistory.GetType()
+            .GetField("_history", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(sessionHistory, replacement);
+    }
+
+    // Голосовой гейт: подмена роли LocalVoiceTurn на экземпляр, который реально видит
+    // место chat-voice маршрутизированным на локаль (VoiceMode=true).
+    private void InstallLocalVoiceGate()
+    {
+        var intake = (object)Intake;
+        var ollama = new Mock<ILocalLlmClient>();
+        ollama.SetupGet(o => o.Enabled).Returns(true);
+        var cfg = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Ollama:Actions:chat-voice"] = "true",
+            })
+            .Build();
+        var router = new LocalActionRouter(ollama.Object, _actionOverrides, cfg,
+            NullLogger<LocalActionRouter>.Instance);
+        var store = intake.GetType().GetField("_store", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(intake);
+        var completion = intake.GetType().GetField("_completion", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(intake);
+        SetPrivateField(intake, "_voice", new LocalVoiceTurn(router, ollama.Object, _personaManager,
+            (SessionStore)store!, (TurnCompletion)completion!));
+    }
+
+    private async Task InvokePrivateAsync(string name, params object?[] args)
+    {
+        var result = InvokePrivate(name, args);
+        if (result is Task task) await task;
+    }
+
+    // ChatHistoryService с боем/сбоем записи: сбой ровно в снимке приёма.
+    private sealed class BarrierHistory(IConfiguration config) : ChatHistoryService(config)
+    {
+        public bool ThrowOnSave { get; init; }
+
+        public override async Task SaveAsync(string id, List<StoredMessage> messages)
+        {
+            if (ThrowOnSave) throw new IOException("сбой записи истории (тест)");
+            await base.SaveAsync(id, messages);
+        }
+    }
+}

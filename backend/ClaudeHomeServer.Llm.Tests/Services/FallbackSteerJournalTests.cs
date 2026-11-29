@@ -669,4 +669,74 @@ public class FallbackSteerJournalTests
         Events()[0].Passport!.SteersAccepted.Should().Be(0);
         Restores().Should().BeEmpty();
     }
+
+    // ── 15. Две НЕдоказанные добавки: суффикс — в исходном порядке принятия ─────────────
+
+    // Из ревью 4f2e85df (а): тест 9 держал порядок «доказанная+недоказанная» (в суффиксе одна
+    // добавка — порядок в нём не наблюдаем). Здесь обе НЕдоказанные: суффикс второй попытки
+    // обязан нести обе в порядке принятия («первая» раньше «второй»). Мутация «обратный порядок»
+    // в BuildCarriedSuffix (unproven.Reverse()) краснит ровно этот тест.
+    [Fact]
+    public async Task Journal_TwoUnprovenSteers_SuffixKeepsAcceptanceOrder()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id1 = NewId();
+        var id2 = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("первая добавка", id1)).Should().Be(SteerOutcome.Accepted);
+        (await h.Sut.TrySteerAsync("вторая добавка", id2)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail(id1, id2));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        h.Inner.TurnTexts[1].Should().Be("база\n\nпервая добавка\n\nвторая добавка",
+            "суффикс из обеих недоказанных в исходном порядке принятия");
+
+        await WaitForAsync(() => secondEmitted, "второй primary обработан");
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail(id1, id2));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        Restores().Should().HaveCount(2, "каждой недоказанной — ровно один restore");
+        Restores().Select(r => r.Text).Should().BeEquivalentTo(["первая добавка", "вторая добавка"]);
+    }
+
+    // ── 16. Хвост не умножается на число добавок: один TailResult на попытку ───────────
+
+    // Из ревью 4f2e85df (б) / PLAN-мутация ④ «TailResult на каждый id»: вердикт с двумя
+    // недоказанными id и ОДНИМ хвостом. Агрегат финала — primary + ровно один хвост,
+    // а не хвост на каждый id. Мутация «хвост на каждый id» в ApplyVerdict (накапливать
+    // SteerTail по id вердикта) краснит ровно этот тест.
+    [Fact]
+    public async Task Journal_TwoUnprovenSteersWithTail_TailCountedOnceNotPerId()
+    {
+        var h = BuildSut(BuildPool("acc-a")); // одна подписка: ротации нет → финал с restore
+        var id1 = NewId();
+        var id2 = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("первая добавка", id1)).Should().Be(SteerOutcome.Accepted);
+        (await h.Sut.TrySteerAsync("вторая добавка", id2)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(Primary());
+        await QuietAsync();
+        await h.Sut.OnSteerVerdictAsync(new SteerDeliveryVerdict([], [id1, id2], Tail()));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+
+        // Один хвост на попытку: usage (100+50, 50+50), cost 1.0+1.0, duration 120+80 —
+        // при двух id никакой кратности.
+        var res = SingleResult();
+        res.Usage!.InputTokens.Should().Be(150, "хвост применён ровно один раз, не на каждый id");
+        res.Usage.OutputTokens.Should().Be(100);
+        res.TotalCostUsd.Should().Be(2.0);
+        res.DurationMs.Should().Be(200);
+
+        Restores().Should().HaveCount(2, "каждой недоказанной — ровно один restore");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events().Should().ContainSingle("финализация одна");
+        var p = Events()[0].Passport!;
+        p.SteersAccepted.Should().Be(2);
+        p.SteersRestored.Should().Be(2);
+    }
 }

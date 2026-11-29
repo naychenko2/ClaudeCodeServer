@@ -18,8 +18,9 @@ namespace ClaudeHomeServer.Tests.Services;
 //    и весь путь совпадает с прежним (очередь/исключение TurnWaiter), TrySteerAsync не зовётся;
 //  • Accepted — только запись в stdin: история и live появляются ПОСЛЕ, и restore этого steerId
 //    до их завершения ничего не публикует;
-//  • восстановление идёт новой обычной доставкой, AlreadyRecorded=true не задваивает
-//    историю/баллон, а реестр занятых steerId живёт с SessionEntry, поэтому поздние вердикты
+//  • восстановление идёт новой обычной доставкой, HistoryRecorded/LivePublished пропускают
+//    только то, что уже реально сделано (историю — по HistoryRecorded, live/наблюдателя — по
+//    LivePublished), а реестр занятых steerId живёт с SessionEntry, поэтому поздние вердикты
 //    старого прогона не создают вторую доставку.
 public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 {
@@ -297,7 +298,9 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 
         var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
         pending.Kind.Should().Be(PendingKind.SteerRestore);
-        pending.AlreadyRecorded.Should().BeTrue("история и снимок уже на диске к моменту IntakeCompleted");
+        pending.HistoryRecorded.Should().BeTrue("история и снимок уже на диске к моменту IntakeCompleted");
+        pending.LivePublished.Should().BeTrue("рассылка прошла после открытия гейта — live доставлен");
+        pending.SenderConnectionId.Should().Be("conn-1", "исходное соединение переносится в SteerRestore");
         pending.SteerId.Should().Be(steerId);
         UserMessagesInHistory(entry).Should().Be(1);
         Sent<UserMessageMessage>().Should().ContainSingle();
@@ -322,7 +325,8 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue();
         var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
         pending.Kind.Should().Be(PendingKind.SteerRestore);
-        pending.AlreadyRecorded.Should().BeFalse("запись не удалась — replay обязан записать историю сам");
+        pending.HistoryRecorded.Should().BeFalse("запись не удалась — replay обязан записать историю сам");
+        pending.LivePublished.Should().BeFalse("live не пытался: он идёт только после записанной истории");
 
         // Replay обычной доставкой: история и live появляются ровно один раз.
         session.Status = SessionStatus.Active;
@@ -378,7 +382,8 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
 
         (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue();
         var pending = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
-        pending.AlreadyRecorded.Should().BeTrue();
+        pending.HistoryRecorded.Should().BeTrue();
+        pending.LivePublished.Should().BeTrue();
 
         session.Status = SessionStatus.Active;
         lock (entry.PendingLock) entry.Pending.RemoveAt(0);
@@ -422,19 +427,24 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         old.Items.Select(i => i.Kind).Should()
             .Equal([PendingKind.Agent, PendingKind.User, PendingKind.Report],
                 "старый файл без новых полей читается как раньше");
-        old.Items.Should().OnlyContain(i => i.SteerId == null && !i.AlreadyRecorded);
+        old.Items.Should().OnlyContain(i => i.SteerId == null && !i.HistoryRecorded && !i.LivePublished);
 
         _historyService.SavePending(key, new PendingQueueFile(false,
         [
             new QueuedMessage("s1", "восстановление", null, null, 0, DateTime.UtcNow,
-                Kind: PendingKind.SteerRestore, SteerId: "steer-42", AlreadyRecorded: true),
+                Kind: PendingKind.SteerRestore, SteerId: "steer-42", HistoryRecorded: true,
+                LivePublished: true, SenderConnectionId: "conn-42"),
         ]));
 
         var reloaded = _historyService.LoadPending(key)!;
         var steer = reloaded.Items.Should().ContainSingle().Subject;
         steer.Kind.Should().Be(PendingKind.SteerRestore, "новое значение enum сериализуется строкой");
         steer.SteerId.Should().Be("steer-42");
-        steer.AlreadyRecorded.Should().BeTrue();
+        steer.HistoryRecorded.Should().BeTrue();
+        // Флаги и соединение живут в файле ровно как в памяти: после рестарта replay обязан
+        // пропустить то, что уже доставлено, и исключить исходного отправителя из повторного live.
+        steer.LivePublished.Should().BeTrue();
+        steer.SenderConnectionId.Should().Be("conn-42");
     }
 
     // ─── Конкурентность: два ручных уточнения — два steerId, всё по разу ───────────

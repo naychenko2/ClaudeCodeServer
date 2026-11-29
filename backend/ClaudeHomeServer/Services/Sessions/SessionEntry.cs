@@ -384,30 +384,45 @@ public record QueuedMessage(
     string? SenderChatName = null, PendingKind Kind = PendingKind.Agent,
     IReadOnlyList<string>? AttachedPaths = null, string? Mode = null, string? StaffNote = null,
     string? SenderUserId = null,
-    // W2-INTAKE: ключ идемпотентности восстановления уточнения (SteerRestore) и признак
-    // «продуктовая история этого текста уже записана при приёме» — replay тогда только
-    // доставляет текст модели, без второй записи истории и второго live-баллона.
-    string? SteerId = null, bool AlreadyRecorded = false);
+    // W2-INTAKE: ключ идемпотентности восстановления уточнения (SteerRestore) и два независимых
+    // признаёма его приёма: HistoryRecorded — «продуктовая история уже записана при приёме»,
+    // LivePublished — «live-баллон реально доставлен (успешный await рассылки)». Replay
+    // пропускает историю только по HistoryRecorded, а live/OnUserMessage — только по
+    // LivePublished: попытка рассылки доставкой не считается. SenderConnectionId — соединение
+    // исходного отправителя: повторный live идёт ему ИСКЛЮЧАЯ, чтобы не дублировать его
+    // оптимистичный баллон. Прежние значения не сдвигаются — новые поля дописаны в конец.
+    string? SteerId = null, bool HistoryRecorded = false, bool LivePublished = false,
+    string? SenderConnectionId = null);
 
 // Вид ожидающего сообщения. Report отделён от Agent: при активном цикле «до готово» Report
 // будит ждущий цикл (как User), а обычные Agent-сообщения посторонних агентов продолжают
 // ждать конца ВСЕГО цикла — иначе координатор сбивался бы посреди итерации. Решение
 // владельца 2026-09-01: посторонний агент не должен сбивать координатора.
 // SteerRestore (W2-INTAKE) — восстановление недоставленного уточнения идущего хода: для
-// человека это его же реплика (kind="user"), для доставки — обычный новый ход, но с признаком
-// AlreadyRecorded. Прежние значения не сдвигаются — дописан в конец.
+// человека это его же реплика (kind="user"), для доставки — обычный новый ход, но с признаками
+// HistoryRecorded/LivePublished. Прежние значения не сдвигаются — дописан в конец.
 public enum PendingKind { Agent, User, Report, SteerRestore }
 
 // Состояние приёма одного уточнения (W2-INTAKE), живёт на SessionEntry по steerId.
-// Completed публикуется, когда приём ЗАКОНЧИЛСЯ: история и live записаны (Recorded=true) либо
-// запись сорвалась (Recorded=false — replay запишет её сам), либо адаптер отказал (Failed=true —
-// сообщение уходит прежней очередью, поздний restore не дублирует его). Ожидание TCS — ВСЕГДА
-// вне PendingLock; поля состояния меняются под ним.
+// Completed публикуется, когда приём ЗАКОНЧИЛСЯ: история записана (Recorded) и live реально
+// доставлен (LivePublished — только после успешного await рассылки), либо что-то из этого
+// сорвалось (replay допишет недостающее сам), либо адаптер отказал (Failed=true — сообщение
+// уходит прежней очередью, поздний restore не дублирует его). Ожидание TCS — ВСЕГДА вне
+// PendingLock; поля состояния меняются под ним. Состояние удаляется из реестра после отказа
+// и после чтения restore; ClaimedSteerIds при этом не трогается — дедуп поздних вердиктов
+// держит именно он.
 public sealed class SteerIntakeState
 {
-    public SteerIntakeState(string steerId) => SteerId = steerId;
+    public SteerIntakeState(string steerId, string? senderConnectionId = null)
+    {
+        SteerId = steerId;
+        SenderConnectionId = senderConnectionId;
+    }
 
     public string SteerId { get; }
+    // Соединение исходного отправителя (W3-REGRESS): переносится в SteerRestore, чтобы
+    // повторный live не дублировал его оптимистичный баллон.
+    public string? SenderConnectionId { get; }
 
     // RunContinuationsAsynchronously: ожидающий restore не должен продолжать внутри замка/потока
     // завершившего приём.
@@ -416,6 +431,9 @@ public sealed class SteerIntakeState
 
     public bool Finished { get; set; }
     public bool Recorded { get; set; }
+    // Live реально доставлен другим устройствам: true ТОЛЬКО после успешного await рассылки,
+    // попытка, бросившая исключение, доставкой не считается.
+    public bool LivePublished { get; set; }
     // Приём не принят: адаптер вернул Unsupported/TurnEnded/WriteFailed либо детский/зонный
     // вердикт отправил текст прежней очередью.
     public bool Failed { get; set; }

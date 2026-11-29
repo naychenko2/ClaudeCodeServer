@@ -214,7 +214,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                 && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null)
             {
                 var steerId = Guid.NewGuid().ToString("N");
-                var state = new SteerIntakeState(steerId);
+                var state = new SteerIntakeState(steerId, senderConnectionId);
                 lock (entry.PendingLock) entry.SteerIntakes[steerId] = state;
 
                 // Исход решает адаптер (контракт — исход, не исключение). Исключение из записи
@@ -238,7 +238,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     // вовсе (разрез 19ca5ac6 п. 9).
                     ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.FallbackQueue);
                     await _process.CompleteSteerIntakeAsync(sessionId, entry, steerId,
-                        recorded: false, accepted: false);
+                        recorded: false, livePublished: false, accepted: false);
                 }
                 else
                 {
@@ -247,9 +247,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.Accepted);
                     // Accepted — это ТОЛЬКО запись JSON в stdin: продуктовой истории ещё нет,
                     // её пишем здесь и ждём снимок. Restore этого steerId узнает recorded=true
-                    // лишь после того, как история легла на диск.
+                    // лишь после того, как история легла на диск. LivePublished — только после
+                    // успешного await рассылки: упавшая попытка доставкой не считается, и
+                    // replay допублит live сам (W3-REGRESS, разделение флагов).
                     var userTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     var recorded = false;
+                    var livePublished = false;
                     try
                     {
                         recorded = await RecordAcceptedUserMessageAsync(entry, text, attachedPaths,
@@ -266,7 +269,10 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                                 await _store.BroadcastExceptAsync(sessionId, senderConnectionId, userMsg);
                             else
                                 await _store.BroadcastAsync(sessionId, userMsg);
-                            // Push-источники автоматизаций — то же событие, что у обычного хода.
+                            livePublished = true;
+                            // Push-источники автоматизаций — то же событие, что у обычного хода,
+                            // и только после реально доставленного live: при сорванной рассылке
+                            // наблюдателя допишет replay, ровно один раз.
                             if (OnUserMessage is { } observers)
                                 _ = Task.Run(async () =>
                                 {
@@ -281,7 +287,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     catch (Exception ex)
                     {
                         // Рассылка/запись сорвалась — приём всё равно завершаем записью без истории:
-                        // ход уже получил текст, а restore при recorded=false запишет историю сам.
+                        // ход уже получил текст, а restore допишет недостающее по флагам.
                         _log.LogWarning(ex, "Приём уточнения хода {Session} (steer {Steer}) упал после Accepted",
                             sessionId, steerId);
                     }
@@ -289,7 +295,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     {
                         entry.Info.LastMessage = ChatPreview(text);
                         await _process.CompleteSteerIntakeAsync(sessionId, entry, steerId,
-                            recorded: recorded, accepted: true);
+                            recorded: recorded, livePublished: livePublished, accepted: true);
                     }
                     return SendUserOutcome.Started;
                 }
@@ -526,10 +532,13 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         string? senderPersonaId, bool suppressTasksExecute, string? senderOrigin, string? senderConnectionId = null,
         bool fromQueue = false, string? staffNote = null, DeliveryCause cause = DeliveryCause.Unknown,
         int agentDepth = 0, string? senderUserId = null, bool queuedShown = false,
-        // W2-INTAKE: replay восстановленного уточнения (SteerRestore). Текст уходит НОВЫМ обычным
-        // ходом модели; alreadyRecorded=true — продуктовая история и live-баллон уже сделаны при
-        // приёме, поэтому здесь они пропускаются (иначе F5 и лента получили бы дубль).
-        bool replay = false, bool alreadyRecorded = false)
+        // W2-INTAKE/W3-REGRESS: replay восстановленного уточнения (SteerRestore). Текст уходит
+        // НОВЫМ обычным ходом модели; флаги разделены: historyRecorded=true пропускает только
+        // запись истории, livePublished=true — только live-баллон и OnUserMessage (иначе F5 и
+        // лента получили бы дубль, а недоставленное — потерялось бы). replaySenderConnectionId —
+        // соединение исходного отправителя: повторный live идёт всем, КРОМЕ него.
+        bool replay = false, bool historyRecorded = false, bool livePublished = false,
+        string? replaySenderConnectionId = null)
     {
         // Общая точка доставки хода: сюда идут и три входа с отметкой, и разбор очереди отложенных
         // после рестарта (DrainRestoredPendingAsync → DeliverPendingAsync), которая отметки не ставила
@@ -656,14 +665,19 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         //    нет ни у кого — рассылаем всем.
         // ТОЛЬКО в session-группу: клиент открытого чата состоит и в user_/project_-группе,
         // широкая рассылка дублировала сообщение в ленте (см. комментарий у внутриходовых событий).
-        // Replay уже записанного уточнения баллон не повторяет: он появился при приёме (W2-INTAKE).
-        if (!systemDirective && !(replay && alreadyRecorded))
+        // Replay уже доставленного уточнения баллон не повторяет: он появился при приёме
+        // (W2-INTAKE). Replay НЕдоставленного — допубляет его (W3-REGRESS), и тоже исключая
+        // исходного отправителя: тот уже нарисовал оптимистичный баллон по исходу Started.
+        if (!systemDirective && !(replay && livePublished))
         {
             var userMsg = new UserMessageMessage(text, attachedPaths.Count > 0 ? attachedPaths : null,
                 senderPersonaId, auto, senderOrigin, StaffNote: staffNote,
                 SenderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
-            if (!auto && !fromQueue && senderConnectionId is not null)
-                await _store.BroadcastExceptAsync(sessionId, senderConnectionId, userMsg);
+            var exceptConnection = replay && replaySenderConnectionId is not null
+                ? replaySenderConnectionId
+                : !auto && !fromQueue && senderConnectionId is not null ? senderConnectionId : null;
+            if (exceptConnection is not null)
+                await _store.BroadcastExceptAsync(sessionId, exceptConnection, userMsg);
             else
                 await _store.BroadcastAsync(sessionId, userMsg);
         }
@@ -737,7 +751,9 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
 
         // Replay уже записанного уточнения в аккумулятор не пишется повторно (W2-INTAKE):
         // приём записал его в историю текущего хода до live; второй OnUserMessage дал бы дубль.
-        if (!(replay && alreadyRecorded))
+        // Гейт — ровно по HistoryRecorded: при сорванной записи приём не записал ничего, и
+        // replay обязан записать сам (W3-REGRESS).
+        if (!(replay && historyRecorded))
             entry.Accumulator?.OnUserMessage(text, attachedPaths, viaAgent: agentDepth >= 1, systemDirective: systemDirective, auto: auto, senderPersonaId: senderPersonaId, senderOrigin: senderOrigin, staffNote: staffNote,
                 senderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
         // Сообщение пользователя = начало нового хода в основном дереве (зеркало
@@ -746,7 +762,9 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
 
         // Push-источники автоматизаций: @упоминание персоны в тексте пользователя.
         // Fire-and-forget — обработчик не должен тормозить ход (он лишь детектит и ставит в очередь).
-        if (OnUserMessage is { } userMsgObservers)
+        // Replay уже доставленного live не будит наблюдателя повторно (W3-REGRESS): он сработал
+        // при приёме; при сорванной рассылке именно здесь он сработает ровно один раз.
+        if (OnUserMessage is { } userMsgObservers && !(replay && livePublished))
         {
             _ = Task.Run(async () =>
             {
@@ -1508,15 +1526,17 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                 // fromQueue: true — клиент рисовал призраком, бродкастим live-баллон (как auto).
                 // Режим уже применён при постановке, повторно не передаём, чтобы не сбросить
                 // возможную смену режима после (SetMode) — Info.Mode источник правды.
-                // SteerRestore (W2-INTAKE) — отдельная replay-ветка внутри SendDirectAsync:
-                // при AlreadyRecorded=true история и баллон уже сделаны приёмом, здесь только
-                // доставка текста модели новым обычным ходом.
+                // SteerRestore (W2-INTAKE/W3-REGRESS) — отдельная replay-ветка внутри
+                // SendDirectAsync: история пропускается по HistoryRecorded, live/наблюдатель —
+                // по LivePublished; недостающее дописывается здесь, ровно один раз.
                 await SendDirectAsync(sessionId, entry, next.Text,
                     next.AttachedPaths ?? [], mode: next.Mode, systemDirective: false, auto: false,
                     senderPersonaId: next.SenderPersonaId, suppressTasksExecute: next.SuppressTasksExecute,
                     senderOrigin: next.SenderOrigin, fromQueue: true, cause: DeliveryCause.QueueUser,
                     senderUserId: next.SenderUserId, queuedShown: queuedShown,
-                    replay: next.Kind == PendingKind.SteerRestore, alreadyRecorded: next.AlreadyRecorded);
+                    replay: next.Kind == PendingKind.SteerRestore,
+                    historyRecorded: next.HistoryRecorded, livePublished: next.LivePublished,
+                    replaySenderConnectionId: next.SenderConnectionId);
             else
                 // Глубина сообщения едет в ход: агентское из очереди так же делегированное,
                 // как поданное сразу (иначе chats_send, отстоявший очередь, получил бы

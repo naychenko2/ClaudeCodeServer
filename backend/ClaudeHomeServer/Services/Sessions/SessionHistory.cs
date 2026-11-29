@@ -117,7 +117,7 @@ public sealed class SessionHistory
 
     // Awaitable-вариант снимка (W2-INTAKE): приёму уточнения идущего хода нужен факт «снимок уже
     // на диске», а не fire-and-forget — только после него restore этого steerId вправе считать
-    // историю записанной (AlreadyRecorded=true). Аккумулятора нет — писать нечего.
+    // историю записанной (HistoryRecorded=true). Аккумулятора нет — писать нечего.
     internal Task SaveAccumulatorSnapshotAsync(SessionEntry entry) =>
         entry.Accumulator is { } acc ? acc.SaveSnapshotAsync(_history) : Task.CompletedTask;
 

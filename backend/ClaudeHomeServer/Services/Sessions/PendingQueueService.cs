@@ -127,7 +127,8 @@ public sealed class PendingQueueService
         bool silent = false, bool suppressTasksExecute = false, string? senderChatName = null,
         PendingKind kind = PendingKind.Agent, IReadOnlyList<string>? attachedPaths = null,
         string? mode = null, string? staffNote = null, string? senderUserId = null,
-        string? steerId = null, bool alreadyRecorded = false)
+        string? steerId = null, bool historyRecorded = false, bool livePublished = false,
+        string? senderConnectionId = null)
     {
         _store.ClaimFirstMessage(entry);
         bool dispatchNow;
@@ -150,7 +151,8 @@ public sealed class PendingQueueService
 
             entry.Pending.Add(new QueuedMessage(Guid.NewGuid().ToString("N"), text, senderPersonaId,
                 senderOrigin, agentDepth, DateTime.UtcNow, silent, suppressTasksExecute, senderChatName,
-                kind, attachedPaths, mode, staffNote, senderUserId, steerId, alreadyRecorded));
+                kind, attachedPaths, mode, staffNote, senderUserId, steerId, historyRecorded,
+                livePublished, senderConnectionId));
             position = entry.Pending.Count;
 
             // Защита от гонки TOCTOU: статус занятости читается БЕЗ лока выше (в SendMessageAsync/
@@ -230,7 +232,8 @@ public sealed class PendingQueueService
                     WaitingForDevice: true,
                     SenderUserId: m.Route == DeviceWaitMessage.RouteUser ? m.SenderUserId : null)),
                 // SteerRestore человеку — его же реплика (W2-INTAKE): kind="user" и его поля;
-                // SteerId/AlreadyRecorded наружу не едут — это серверные ключи идемпотентности.
+                // SteerId/HistoryRecorded/LivePublished/SenderConnectionId наружу не едут —
+                // это серверные ключи идемпотентности и флаги replay.
                 .. entry.Pending.Where(p => !p.Silent).Select(p => new PendingMessageDto(
                     p.Id, p.Text, p.SenderPersonaId, p.SenderOrigin, p.EnqueuedAt, p.SenderChatName,
                     p.Kind is PendingKind.User or PendingKind.SteerRestore ? "user" : "agent",

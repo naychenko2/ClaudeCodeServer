@@ -48,7 +48,10 @@ const h = vi.hoisted(() => {
     // Копия контракта offline.confirmOffline: флаг роняем только если пинг молчит
     confirmOffline: vi.fn(async () => { if (!h.serverAlive) h.setConnectionState('offline'); }),
     // Владелец вкладки для join-пробы resync (readStoredUserId): тест даёт стабильный id
-    readStoredUserId: vi.fn(() => 'u1'),
+    readStoredUserId: vi.fn<() => string | null>(() => 'u1'),
+    // Токен для запасного источника пробы (signalr.userIdFromStoredToken читает sub).
+    // По умолчанию — нет токена; тест запасного пути даёт реальный JWT (jwtWithSub ниже).
+    readStoredToken: vi.fn<() => string | null>(() => null),
   };
 });
 
@@ -83,7 +86,18 @@ vi.mock('../offline', () => ({
   setConnectionState: h.setConnectionState,
   confirmOffline: h.confirmOffline,
   readStoredUserId: h.readStoredUserId,
+  readStoredToken: h.readStoredToken,
 }));
+
+// Настоящий неподписанный JWT (header.payload.sig, base64url) — та же форма, что выдаёт
+// сервер (JwtService.Issue: sub = user.Id). Запасный источник в signalr.ts декодирует
+// payload как есть, поэтому тест даёт настоящий токен, а не его имитацию.
+const jwtWithSub = (sub: string | null): string => {
+  const b64u = (o: object) => btoa(JSON.stringify(o)).replace(/\+/g, '-').replace(/\//g, '/').replace(/=+$/, '');
+  const payload: Record<string, string> = { iss: 'ClaudeHomeServer', aud: 'ClaudeHomeServer' };
+  if (sub !== null) payload.sub = sub;
+  return `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u(payload)}.sig`;
+};
 
 let signalr: typeof import('../signalr');
 
@@ -111,7 +125,8 @@ beforeEach(async () => {
   h.serverAlive = false;
   h.setConnectionState.mockClear();
   h.confirmOffline.mockClear();
-  h.readStoredUserId.mockClear();
+  h.readStoredUserId.mockReset().mockReturnValue('u1');
+  h.readStoredToken.mockReset().mockReturnValue(null);
 
   // Триггеры resync регистрируются при импорте модуля — стабы должны стоять ДО него
   dom.doc.visibilityState = 'visible';
@@ -499,7 +514,12 @@ describe('resetConnection: перезапуск хаба при смене ак�
 //  • считать ответом любой отказ (reject → всегда true) → тест «отказ транспорта строкой»
 //    красный (мёртвый транспорт оставлен без restart'а);
 //  • убрать полный досев после успешного старта (_resyncOnNextStart) → тесты
-//    «зависшая проба» и «Disconnected» красные (подписчики не получили досев).
+//    «зависшая проба» и «Disconnected» красные (подписчики не получили досев);
+//  • убрать запасной источник id (readStoredUserId() без sub из JWT) → тест
+//    «нет cc_user_id» красный (пробы нет, мёртвый сокет не поднят);
+//  • поменять порядок источников (сначала токен) → тест «id в хранилище» красный
+//    (проба ушла по чужому sub);
+//  • вернуть тихий выход при пустом id (без console.warn) → тест «id нет нигде» красный.
 describe('resync: single-flight восстановление', () => {
   it('пачка триггеров (visible+pageshow+online+reconnected) даёт одну пробу и одну волну', async () => {
     const cb = vi.fn();
@@ -592,6 +612,62 @@ describe('resync: single-flight восстановление', () => {
     // Намеренный stop не роняет индикатор; живой старт его поднимает
     expect(h.setConnectionState).not.toHaveBeenCalledWith('offline');
     expect(h.setConnectionState).toHaveBeenCalledWith('online');
+  });
+
+  it('нет cc_user_id: проба идёт по sub из JWT, зависший join — один controlled restart', async () => {
+    // Дефект приёмки CP-P0: без cc_user_id проба не выполнялась вовсе и путь
+    // восстановления молча выключался. Запасной источник — sub токена, которым
+    // авторизуется этот же хаб: тот же владелец, per-owner изоляция не трогается.
+    const cb = vi.fn();
+    signalr.onReconnected(cb);
+    h.readStoredUserId.mockReturnValue(null);
+    h.readStoredToken.mockReturnValue(jwtWithSub('u-jwt'));
+    h.fake.invoke.mockImplementationOnce(() => new Promise<void>(() => { /* никогда не вернётся */ }));
+
+    const p = signalr.resyncConnection();
+    await vi.advanceTimersByTimeAsync(3000); // grace пробы истёк — сигнал мёртвого сокета
+    await p;
+
+    expect(h.fake.invoke, 'отсутствие cc_user_id не должно выключать пробу').toHaveBeenCalledWith('JoinUser', 'u-jwt');
+    expect(h.fake.stop).toHaveBeenCalledTimes(1);
+    expect(h.fake.start, 'restart идёт через ensureConnected').toHaveBeenCalledTimes(1);
+    expect(cb, 'после успешного старта подписчикам нужен тот же досев').toHaveBeenCalledTimes(1);
+  });
+
+  it('id в хранилище есть — проба идёт по нему, токен остаётся запасным', async () => {
+    // Порядок источников не меняется: пара «токен+id» из хранилища — первый источник
+    // (инвариант входа offline.ts), sub JWT подставляется только когда пары нет.
+    h.readStoredToken.mockReturnValue(jwtWithSub('u-other')); // токен другого владельца — проба берётся не из него
+
+    dom.visibility();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.fake.invoke).toHaveBeenCalledWith('JoinUser', 'u1');
+    expect(h.fake.stop).not.toHaveBeenCalled();
+  });
+
+  it('id нет нигде: проба не молчит бесследно', async () => {
+    // Ни хранилища, ни токена (и токена без sub / неразбираемого) — путь восстановления
+    // всё равно не делается, но это видно: console.warn, а не тихий выход.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      h.readStoredUserId.mockReturnValue(null);
+
+      await signalr.resyncConnection(); // ни токена, ни id
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(h.fake.invoke, 'пробовать нечем — invoke не зовётся').not.toHaveBeenCalled();
+      expect(h.fake.stop).not.toHaveBeenCalled();
+      expect(h.fake.start).not.toHaveBeenCalled();
+      expect(warn, 'отсутствие id не должно проходить бесследно').toHaveBeenCalledTimes(1);
+
+      h.readStoredToken.mockReturnValue(jwtWithSub(null)); // токен есть, sub в нём нет — тот же случай
+      await signalr.resyncConnection();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(h.fake.invoke).not.toHaveBeenCalled();
+      expect(warn, 'вторая волна тоже не должна молчать').toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('timeout пробы не выпускает исключение наружу', async () => {

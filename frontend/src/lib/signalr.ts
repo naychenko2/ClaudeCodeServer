@@ -154,6 +154,28 @@ export async function ensureConnected(): Promise<signalR.HubConnection> {
 // Запрос, начатый до resync, его результатом не считается: после завершения следующий
 // триггер получает новый полёт. Наружу исключение не уходит — вызывающие зовут fire-and-forget.
 const RESYNC_PROBE_MS = 3_000; // grace периода join-пробы: на живом соединении join — десятки миллисекунд
+
+// Запасной источник id владельца для join-пробы: sub из JWT, с которым хаб авторизуется
+// (серверный JwtService.Issue кладёт sub = user.Id). Если cc_user_id в хранилище нет
+// (сбой записи, чистка storage), проба не должна выключаться молча: sub связан с тем же
+// токеном, которым открыт сокет, — это тот же владелец (per-owner изоляция сохраняется).
+// Разбор без проверки подписи: нам нужен claim, а не вердикт валидности — подпись проверяет
+// сервер на самом JoinUser. Всё, что не читается как {sub: string}, — null, как и мусор в storage.
+function userIdFromStoredToken(): string | null {
+  const token = readStoredToken();
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)));
+    const sub = payload?.sub;
+    return typeof sub === 'string' && sub.trim() ? sub.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 let _resyncPromise: Promise<void> | null = null;
 // Полный запрос (собственный реконнект SignalR: сервер забыл группы), пришедший во время
 // чужой пробы, не теряется: летящая волна делает полную часть вместо новой.
@@ -186,8 +208,14 @@ async function _resyncOnce(): Promise<void> {
     // соединение в свою же группу и отдаёт void), на мёртвом — не возвращается вовсе:
     // 3 с молчания и есть сигнал «формально Connected, фактически мёртв». Ошибку пробы
     // не поднимаем наружу: она — сигнал к restart'у ниже, не провал вызывающего.
-    const userId = readStoredUserId();
-    if (!userId) return; // пробовать нечем и доказательства смерти нет — волна не нужна
+    // Хранилище — первый источник (пара «токен+id», инвариант входа), sub JWT — запасной:
+    // без него отсутствие cc_user_id молча выключало весь путь восстановления (дефект
+    // приёмки CP-P0). Ни одного, ни другого — не тихий выход: это видно в консоли.
+    const userId = readStoredUserId() ?? userIdFromStoredToken();
+    if (!userId) {
+      console.warn('[resync] id владельца не найден (ни в хранилище, ни в JWT) — проба не сделана');
+      return; // пробовать нечем и доказательства смерти нет — волна не нужна
+    }
     // Сигнал смерти — отсутствие ответа, а не его содержание. Отказ-ответ — только
     // серверский: метод хаба бросил, на провод пришёл Completion.error, клиент реджектит
     // Error с текстом сервера (HubConnection.js:353) — значит раунд дошёл до живого

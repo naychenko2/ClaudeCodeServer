@@ -95,7 +95,7 @@ test.afterAll(async () => {
   await request?.dispose();
 });
 
-async function openFeature(page: Page, vp: { width: number; height: number }, featureId: string, title: string) {
+async function openFeature(page: Page, vp: { width: number; height: number }, featureId: string) {
   await page.setViewportSize(vp);
   await page.addInitScript(([tk, uid]) => {
     localStorage.setItem('cc_token', tk as string);
@@ -113,7 +113,7 @@ async function nameSaidOnce(page: Page, title: string): Promise<number> {
 
 test('в работе: один H1, ни одного дубля в тулбаре, одна полоса в шапке', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  await openFeature(page, DESKTOP, feats.running.id, feats.running.title);
+  await openFeature(page, DESKTOP, feats.running.id);
 
   const h1s = page.locator('h1');
   expect(await h1s.count(), 'на странице ровно один H1').toBe(1);
@@ -147,7 +147,7 @@ test('в работе: один H1, ни одного дубля в тулбар
 
 test('на паузе: «Маршрут» свёрнут, плашка паузы осталась', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  await openFeature(page, DESKTOP, feats.paused.id, feats.paused.title);
+  await openFeature(page, DESKTOP, feats.paused.id);
 
   const route = page.locator('[data-testid="feature-route-row"]');
   const rc = await route.count();
@@ -165,7 +165,7 @@ test('на паузе: «Маршрут» свёрнут, плашка пауз�
 
 test('смержена: состояние названо один раз, строка счётчиков ведёт на «Разбор»', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  await openFeature(page, DESKTOP, feats.merged.id, feats.merged.title);
+  await openFeature(page, DESKTOP, feats.merged.id);
 
   const body = await page.locator('body').innerText();
   console.log('шапка смерженой:\n' + body.slice(0, 700));
@@ -186,7 +186,7 @@ test('смержена: состояние названо один раз, ст�
 
 test('закрыта без мержа: подпись «открыто», не «открыто после мержа»', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  await openFeature(page, DESKTOP, feats.closed.id, feats.closed.title);
+  await openFeature(page, DESKTOP, feats.closed.id);
 
   const body = await page.locator('body').innerText();
   console.log('шапка закрытой:\n' + body.slice(0, 700));
@@ -213,7 +213,7 @@ test('закрыта без мержа: подпись «открыто», не 
 
 test('390: низ вкладок ≤ 844 px, верх первой карточки < 844 px', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  await openFeature(page, MOBILE, feats.running.id, feats.running.title);
+  await openFeature(page, MOBILE, feats.running.id);
 
   const tabs = page.locator('[data-testid="feature-page-tabs"]');
   expect(await tabs.count(), 'селектор вкладок найден').toBe(1);

@@ -391,7 +391,8 @@ test('фильтры (десктоп): три группы нулей — сер
       // следующий фокусируемый элемент по порядку DOM
       const all = Array.from(document.querySelectorAll<HTMLElement>('a[href],button,input,select,textarea,[tabindex]'))
         .filter(n => n.tabIndex >= 0 && !n.hasAttribute('disabled'));
-      const idx = all.indexOf(before);
+      // activeElement — HTMLElement (body либо элемент); иначе он не в списке фокусируемых
+      const idx = before instanceof HTMLElement ? all.indexOf(before) : -1;
       const next = all[idx + 1];
       if (!next) break;
       next.focus();

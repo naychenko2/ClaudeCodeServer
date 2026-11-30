@@ -1223,4 +1223,98 @@ public class FallbackSteerJournalTests
         p.SteersLost.Should().Be(0);
         Restores().Should().BeEmpty("шов восстановления на этом пути не зовётся");
     }
+
+    // ── 27. Гонка записи и проверки недоказанных: обход под turn.Sync (P5) ───────────────
+    //
+    // Финальная сверка 08d03b85 (P5): гейты проверки недоказанных перечисляли журнал без
+    // turn.Sync, а запись в TrySteerAsync идёт под ним. Замер на .NET 10 (отдельный
+    // прогон, /tmp/enumrace): LINQ Any/Where/Count по List не бросает «Collection was
+    // modified» на параллельном Add — есть list-fast-path без проверки версии; бросает
+    // только прямой enumerator. Опасность без лока — не исключение, а torn-читание:
+    // свежий Add может быть не виден → недоказанная добавка молча не доезжает.
+    // Поэтому тест держит ровно то, что различает лок, детерминированно:
+    //   1) взаимное исключение: пока чужой поток держит turn.Sync, обход не проходит;
+    //   2) живой поток: параллельные принятия и путь суффикса — без исключений, каждая
+    //      принятая запись жива в журнале, суффикс доезжает до текста попытки.
+    // Мутация «убрать lock из HasUnprovenSteers» краснит ровно этот тест — на фазе 1.
+    [Fact]
+    public async Task Journal_RaceNoteAndUnprovenCheck_GatesUnderSyncNoEnumerationBreak()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b")); // две подписки: путь ротации доступен
+        var turn = typeof(FallbackLlmSessionAdapter)
+            .GetField("_turn", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        await StartedAsync(h);
+        var turnObj = turn.GetValue(h.Sut)!;
+        var turnSync = turnObj.GetType().GetField("Sync")!.GetValue(turnObj)!;
+        var turnHasUnproven = turnObj.GetType().GetMethod("HasUnprovenSteers", BindingFlags.Public | BindingFlags.Instance)!;
+
+        // Фаза 1 — взаимное исключение обхода и записи. Чужой поток держит turn.Sync;
+        // обход под локом обязан ждать его освобождения (Monitor реентерабелен — это
+        // проверка чужого потока, не того же). Без лока обход прошёл бы мгновенно.
+        var holding = new ManualResetEventSlim();
+        var holder = new Thread(() => { lock (turnSync) { holding.Set(); Thread.Sleep(150); } }) { IsBackground = true };
+        holder.Start();
+        holding.Wait();
+        var gateTask = Task.Run(() => turnHasUnproven.Invoke(turnObj, []));
+        (await Task.WhenAny(gateTask, Task.Delay(50)) == gateTask)
+            .Should().BeFalse("обход ждёт turn.Sync, пока его держит чужой поток");
+        holder.Join();
+        // Лок освобождён — тот же обход проходит сразу и не бросает.
+        (await Task.WhenAny(gateTask, Task.Delay(2000)) == gateTask)
+            .Should().BeTrue("после освобождения лока обход проходит");
+        var secondGate = Task.Run(() => turnHasUnproven.Invoke(turnObj, []));
+        (await Task.WhenAny(secondGate, Task.Delay(2000)) == secondGate)
+            .Should().BeTrue("повторный обход после освобождения лока проходит");
+
+        // Фаза 2 — живой поток: параллельные принятия (под turn.Sync) и путь суффикса
+        // (гейт перед попыткой). Primary с ошибкой держится под живым журналом; вердикт
+        // даёт ротацию; вторая попытка начинается при работающих принятиях.
+        var noiseIds = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var stopNoise = false;
+        var noise = new Thread(() =>
+        {
+            try
+            {
+                while (!stopNoise)
+                {
+                    var id = NewId();
+                    if (h.Sut.TrySteerAsync("шум", id).GetAwaiter().GetResult() == SteerOutcome.Accepted)
+                        noiseIds.Add(id);
+                }
+            }
+            catch (Exception) { /* конец теста — шум не нужен */ }
+        }) { IsBackground = true };
+        noise.Start();
+        await Task.Delay(50); // до начала потока — уже есть принятые записи в журнале
+
+        h.Inner.Emit(ApiErr("500"));
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail("verdict-id"));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        // Путь гейта подтверждён фактом: суффикс недоказанной записи в тексте попытки.
+        h.Inner.TurnTexts[1].Should().StartWith("база\n\n").And.Contain("шум",
+            "недоказанные перенесены в текст попытки: обход увидел живой журнал");
+
+        stopNoise = true;
+        noise.Join();
+
+        // Закрытие хода «Стопом»: журнал дособран, счёт сравним.
+        h.Sut.Interrupt();
+        await WaitForAsync(() => Downstream().OfType<ExitedMessage>().Any(), "терминал прерванного хода");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        var steers = (System.Collections.IList)turnObj.GetType().GetField("Steers")!.GetValue(turnObj)!;
+        steers.Count.Should().Be(noiseIds.Count, "принятые записи не теряются и не множатся");
+        var ids = new HashSet<string>(Enumerable.Range(0, steers.Count)
+            .Select(i => (string)steers[i]!.GetType().GetProperty("SteerId")!.GetValue(steers[i])!));
+        foreach (var id in noiseIds)
+            ids.Should().Contain(id, "каждая принятая запись жива в журнале до конца хода");
+        foreach (var r in steers)
+        {
+            var state = r.GetType().GetProperty("State")!.GetValue(r)!.ToString()!;
+            state.Should().NotBe("Accepted").And.NotBe("Carried",
+                "«Стоп» закрыл недоказанное: живых записей после гонки не осталось");
+        }
+    }
 }

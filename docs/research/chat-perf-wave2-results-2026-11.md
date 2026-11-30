@@ -435,9 +435,10 @@ tmp-мусор: `junkBeside=[]` во всех кейсах — tmp не подм
 Спека `frontend/e2e/qa/chat-perf-wave2.qa.spec.ts`, стенд :5698 (HEAD-фронт и HEAD-бэк),
 датасет — тот же проект «CP2-00 Perf» (200 чатов, 30 фич) на `/home/an/cpw2-head/data-after`.
 Зелёными считаются записи, прошедшие все проверки точки (те же инварианты, что в `assertEntry`
-спеки); красные вынесены отдельно с причиной — разбор `scripts/perf/chat-perf-wave2-ui-parse.py`,
-артефакты `scripts/perf/artifacts/paired-ui-head-20261130/ui-*.log`, `ui-summary.json`,
-`ui-rejected.json`.
+спеки); красные записи и обрывы прогонов вынесены отдельно и **разделены** — разбор
+`scripts/perf/chat-perf-wave2-ui-parse.py`, сводка `scripts/perf/chat-perf-wave2-ui-merge.py`,
+артефакты `scripts/perf/artifacts/paired-ui-head-20261130/ui-*.log`, `ui-summary-merged.json`,
+`ui-rejected-merged.json`, `ui-aborted-merged.json` (счёт — ниже).
 
 **Про «до»-точку UI.** «До»-фронт прошлой редакции — L1-инструментация на коде ДО L2/L3
 (`/home/an/.cache/ccpw2-m2-l1`), и пара «Фичи» повторный там была собрана из красных прогонов.
@@ -453,7 +454,8 @@ tmp-мусор: `junkBeside=[]` во всех кейсах — tmp не подм
 | «Фичи» повторный | 5060 / 7907 / 8387 | 30 | 1477 / 1562 | **недействительно** (красный прогон) |
 
 Сводка по всем сценариям — `scripts/perf/artifacts/paired-ui-head-20261130/ui-summary-merged.json`
-(зелёные прогоны всех логов прогона), отклонённые — `ui-rejected-merged.json`. Обычный повторный
+(зелёные прогоны всех логов прогона), отклонённые записи — `ui-rejected-merged.json`,
+обрывы прогонов — `ui-aborted-merged.json` (подробный счёт ниже). Обычный повторный
 собран из трёх прогонов (26 + 27 + 3 зелёных) — все на одном HEAD, одном датасете и одном стенде.
 
 **Пара «Фичи» повторный теперь действительна** — 30 зелёных прогонов, 0 красных. Это стало

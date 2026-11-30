@@ -19,11 +19,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 RUN_ID="${CPW2_RUN_ID:-$(date +%Y%m%d-%H%M%S)}"
 OUT="$ROOT/scripts/perf/artifacts/$RUN_ID"
-if [ -e "$OUT" ]; then
+# Атомарный захват каталога: [ -e ] + mkdir -p — два шага, между ними другой прогон мог
+# занять тот же runId и его артефакты были бы перезаписаны. mkdir без -p падает, если
+# каталог уже есть: проверка и создание — одна операция. Родительский каталог — отдельно.
+mkdir -p "$ROOT/scripts/perf/artifacts"
+if ! mkdir "$OUT" 2>/dev/null; then
   echo "CPW2: runId=$RUN_ID уже существует ($OUT) — прогон отменён без перезаписи" >&2
   exit 2
 fi
-mkdir -p "$OUT"
 echo "CPW2: артефакты — $OUT" >&2
 
 BASE_URL="${CPW2_BASE_URL:-}"
@@ -300,13 +303,11 @@ if not ours:
     print("WRITE: ОШИБКА:", write_report["error"])
     sys.exit(0)
 
-write_report["toolResultCount"] = stats("toolResultCount")
-write_report["historySaveCount"] = stats("historySaveCount")
-write_report["historySaveMsTotal"] = stats("historySaveMsTotal")
-write_report["toolResultHandlingMsTotal"] = stats("toolResultHandlingMsTotal")
-write_report["readLoopBusyMsTotal"] = stats("readLoopBusyMsTotal")
-write_report["drainCalls"] = stats("drainCalls")
-write_report["drainMsTotal"] = stats("drainMsTotal")
+# Сводка — по тому же списку FIELDS, что и выборка: пара запрос/запись очереди
+# (historyQueueRequestCount/WriteCount) видна в write-summary, а не только их разность
+# в queueLag (минор ревью R-H1 №1).
+for f in FIELDS:
+    write_report[f] = stats(f)
 # H1: queue lag — из журнала consumer'а очереди (data/logs/history-write-lag-*.jsonl,
 # строка на batch: at/key/writeMs/coalesced/lagsMs). Берутся batch'и этого окна (at — UTC ms):
 # lag каждого запроса, удовлетворённого записью прогона. Нет журнала — честный missing.
@@ -327,10 +328,25 @@ lag_values = [v for b in lag_batches for v in (b.get("lagsMs") or [])]
 # Ожидаемое число запросов к очереди — из паспортов прогона (поля H1 historyQueueRequestCount).
 # Разница с покрытым журналом — честный missing, а не жёсткий 0: неполный журнал
 # выглядит как неполная выборка, а не как «посчитаны все ходы» (минор ревью R-H1 №2).
-expected_requests = sum(p["historyQueueRequestCount"] for p in ours
-                       if isinstance(p.get("historyQueueRequestCount"), (int, float)))
-queue_lag = pct_stats(lag_values, max(expected_requests - len(lag_values), 0))
+# Ожидаемого числа может не быть вовсе: ни один паспорт не несёт поля (бинарник до H1) —
+# тогда и ожидаемое, и missing остаются null (неизвестно), а не 0: «покрыты все запросы»
+# при неизвестном ожидаемом было бы ложным нулём — тот же приём, что у анализатора
+# (turn-latency-report.py:18-19: null и 0 различаются). Пункт 7 Х-4.
+with_field = [p for p in ours if isinstance(p.get("historyQueueRequestCount"), (int, float))]
+expected_requests = sum(p["historyQueueRequestCount"] for p in with_field) if with_field else None
+covered_requests = len(lag_values)
+queue_lag = pct_stats(lag_values,
+                     0 if expected_requests is None else max(expected_requests - covered_requests, 0))
 queue_lag["expectedRequests"] = expected_requests
+queue_lag["coveredRequests"] = covered_requests
+if expected_requests is None:
+    queue_lag["missing"] = None
+    queue_lag["expectedNote"] = ("паспорта прогона не несут historyQueueRequestCount "
+                                 "(бинарник до H1?) — ожидаемое число неизвестно, missing не вычисляется")
+elif covered_requests > expected_requests:
+    # Журнал принёс больше записей, чем запросов в паспортах (чужие записи в окне):
+    # избыток виден отдельным полем, а не съеденным max() молча.
+    queue_lag["extraCovered"] = covered_requests - expected_requests
 if not lag_batches:
     queue_lag["error"] = "нет записей в history-write-lag-*.jsonl за окно прогона (очередь H1 не работала?)"
 write_report["queueLag"] = queue_lag

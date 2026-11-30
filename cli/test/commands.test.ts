@@ -26,7 +26,8 @@ import {
   ContextStore, filterByPrefix, formatCommandLines, formatHelpLines, helpLines, isCommandAvailable, openListPicker,
   openQueuePicker, personaLine, PERSONAL_LABEL, projectChoiceLine, reportCommandError,
 } from '../src/terminal/commands.ts';
-import { type ContextFacts, cellWidth, formatContextLine, truncateToCells } from '../src/terminal/context-line.ts';
+import { type ContextFacts, formatContextLine } from '../src/terminal/context-line.ts';
+import { cellWidth, truncateToCells } from '../src/tui/cells.ts';
 import { printStartupBanner, STARTUP_HINT } from '../src/terminal/greeting.ts';
 import { lineIntent, releaseRawMode, ReplTerminal, startRepl } from '../src/terminal/repl.ts';
 import { sanitizeForTerminal, TerminalRenderer } from '../src/terminal/renderer.ts';

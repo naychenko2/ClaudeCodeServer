@@ -31,6 +31,7 @@ import { api, collectConsoleErrors, login, type Api } from './helpers';
 
 const PROJECT_NAME = process.env.CPW2_PROJECT_NAME || 'CP2-00 Perf';
 const PROJECT_ID_ENV = process.env.CPW2_PROJECT_ID || '';
+const BASE_URL = (process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:5000').replace(/\/+$/, '');
 
 // ── Сэмплер состояния списка (initScript, до кода приложения) ──────────────────
 // t — performance.now(), т.е. от timeOrigin страницы = от начала измеряемой навигации;
@@ -113,6 +114,15 @@ function firstNamedChat(chats: Array<{ id: string; name?: string; archivedAt?: s
 }
 
 async function setupAuth(context: BrowserContext, featuresMode: boolean) {
+  // Внешние ресурсы (шрифты Google) блокируются: при обрыве внешней сети Chromium
+  // помечает весь сетевой стек как сменившийся (ERR_NETWORK_CHANGED) и рвёт ОДНОВРЕМЕННО
+  // локальные модули приложения — страница остаётся без карточек (наблюдено 30.11.2026
+  // на итерации 6 из 24). Шрифты не входят в измеряемую метрику (firstGood — появление
+  // кликабельной карточки), поэтому их отсечение делает прогон воспроизводимым, а не
+  // меняет то, что меряется.
+  await context.route('**/*', (route) =>
+    route.request().url().startsWith(BASE_URL) ? route.continue() : route.abort(),
+  );
   const userId = JSON.parse(Buffer.from(token.split('.')[1], 'base64').toString()).sub as string;
   await context.addInitScript(([tk, uid]) => {
     localStorage.setItem('cc_token', tk as string);
@@ -148,7 +158,7 @@ function findResource(resources: Raw['resources'], pathEnd: string) {
 async function collectEntry(page: Page, scenario: string, listPath: string, featuresMode: boolean): Promise<Entry> {
   let timedOut = false;
   try {
-    await page.waitForFunction(() => (window as any).__cpw2 && (window as any).__cpw2.firstGoodT !== null, undefined, { timeout: 45_000 });
+    await page.waitForFunction(() => (window as any).__cpw2 && (window as any).__cpw2.firstGoodT !== null, undefined, { timeout: FIRST_GOOD_TIMEOUT_MS });
   } catch {
     timedOut = true;
   }
@@ -262,6 +272,13 @@ function assertEntry(entry: Entry, featuresMode: boolean) {
 // 30 повторов упирались бы в 429. Сетап (логин + ожидания) — один раз на worker.
 const REPEATS = Math.max(1, Number(process.env.CPW2_UI_REPEATS || 1));
 
+// Таймаут ожидания первого корректного кадра: 45 с — на загруженной машине
+// (соседние сессии) часть итераций упиралась в него и роняла прогон на 14-й
+// итерации, теряя n. Метрика от таймаута не зависит: firstGood — момент
+// появления кадра, а не предел ожидания; увеличение снимает ЛОЖНЫЕ таймауты,
+// не меняя ни того, что меряется, ни отсечки по времени.
+const FIRST_GOOD_TIMEOUT_MS = Number(process.env.CPW2_FIRST_GOOD_TIMEOUT_MS || 120_000);
+
 test.describe.configure({ mode: 'serial' });
 
 test.beforeAll(async ({ playwright }) => {
@@ -301,7 +318,7 @@ async function runIteration(browser: Browser, scenario: string, url: string, lis
     await setupAuth(context, featuresMode);
     await page.goto(url);
     if (warmup) {
-      await page.waitForFunction(() => (window as any).__cpw2?.firstGoodT !== null, undefined, { timeout: 45_000 });
+      await page.waitForFunction(() => (window as any).__cpw2?.firstGoodT !== null, undefined, { timeout: FIRST_GOOD_TIMEOUT_MS });
       // Дать дописать passive-кэш (idbSet идёт в фоне за ответом)
       await page.waitForTimeout(1500);
       await page.reload();

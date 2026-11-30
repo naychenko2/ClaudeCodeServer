@@ -105,6 +105,19 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     private DateTime _coldWrittenAtUtc;
     private bool _coldContentDirty;
 
+    // ─── In-memory индекс (волна 2, T2) ────────────────────────────────────────
+    // OwnerId/ProjectId/Status → id записей; Done — списком по CompletedAt. Индекс строится
+    // один раз после union hot/cold (Load) и дальше ведётся только точечными мутациями
+    // (InsertIndexed / MutateKey / SwapIndex): каждый снимок immutable, публикуется одним
+    // write с новой Revision. Читатель берёт ОДИН снимок (Volatile.Read) и работает внутри
+    // него — ревизии не смешиваются; неудачная мутация ничего не публикует (BuildNext
+    // собирает новый снимок целиком до публикации).
+    // Индекс — только выборка кандидатов: прежние предикаты и сортировка остаются в
+    // запросе (GetByOwner/GetByProject — тот же OrderBy, что был). Substring (q-поиск)
+    // не индексируется: он и был линейным, линейным и остался.
+    private TaskIndexSnapshot _index = TaskIndexSnapshot.Empty;
+    private readonly Lock _indexLock = new();
+
     private readonly IProjectEventLogService? _events;
     private readonly ITaskNotificationDispatcher? _notif;
     // Узкий шов чтения персоны по id (Core): Tasks нужно только имя для лога
@@ -388,13 +401,17 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // Все задачи всех владельцев — для фоновых сверок (пинок простоя локальных исполнителей).
     public virtual IReadOnlyList<TaskItem> GetAll() => _tasks.Values.ToList();
 
+    // Задачи владельца — из owner-индекса (T2): прежний набор без полного скана чужих
+    // владельцев. Сортировка прежняя; к ней добавлен tiebreaker по id: порядок равных
+    // (DueDate, CreatedAt) был порядком обхода ConcurrentDictionary — неопределённым;
+    // через индекс он детерминирован, и тесты «тот же порядок» становятся проверяемыми.
     public IReadOnlyCollection<TaskItem> GetByOwner(string userId) =>
-        _tasks.Values.Where(t => t.OwnerId == userId)
-            .OrderBy(t => t.DueDate ?? "9999").ThenBy(t => t.CreatedAt).ToList();
+        OwnerTasks(userId)
+            .OrderBy(t => t.DueDate ?? "9999").ThenBy(t => t.CreatedAt).ThenBy(t => t.Id).ToList();
 
     public IReadOnlyCollection<TaskItem> GetByProject(string projectId) =>
-        _tasks.Values.Where(t => t.ProjectId == projectId)
-            .OrderBy(t => t.DueDate ?? "9999").ThenBy(t => t.CreatedAt).ToList();
+        ProjectTasks(projectId)
+            .OrderBy(t => t.DueDate ?? "9999").ThenBy(t => t.CreatedAt).ThenBy(t => t.Id).ToList();
 
     // Задачи ВЛАДЕЛЬЦА, промоутнутые из чекбоксов конкретной заметки.
     // Фильтр по ownerId обязателен: id заметки личного vault владельца не содержит —
@@ -403,7 +420,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // одинаковый noteId. Без фильтра чужой пользователь читал и правил бы задачи
     // соседа через ручки заметок.
     public IReadOnlyCollection<TaskItem> GetBySourceNote(string ownerId, string noteId) =>
-        _tasks.Values.Where(t => t.OwnerId == ownerId && t.SourceNoteId == noteId).ToList();
+        OwnerTasks(ownerId).Where(t => t.SourceNoteId == noteId).ToList();
 
     public TaskItem Create(string? projectId, string ownerId, CreateTaskRequest req,
         BoardColumn? targetColumn = null)
@@ -878,15 +895,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             : null;
         if (keys is not { Count: > 0 })
         {
-            _tasks[task.Id] = task;
+            InsertIndexed(task);
             return;
         }
 
         bool changedOthers = false;
         lock (_planLocks.GetOrAdd(task.FeatureId!, _ => new object()))
         {
-            var overlapping = _tasks.Values
-                .Where(t => t.Role == TaskRoles.Plan && t.OwnerId == ownerId
+            var overlapping = OwnerTasks(ownerId)
+                .Where(t => t.Role == TaskRoles.Plan
                     && string.Equals(t.FeatureId, task.FeatureId, StringComparison.Ordinal)
                     && t.Verification is null
                     && ReplacesEitherWay(t, task, keys))
@@ -900,7 +917,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 WithdrawPlan(old, task.Id);
                 changedOthers = true;
             }
-            _tasks[task.Id] = task;
+            InsertIndexed(task);
         }
         if (changedOthers) ScheduleSave();
     }
@@ -918,14 +935,19 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     private static bool IsLaterPlan(TaskItem a, TaskItem b) =>
         a.CreatedAt != b.CreatedAt ? a.CreatedAt > b.CreatedAt : string.CompareOrdinal(a.Id, b.Id) > 0;
 
-    private static void WithdrawPlan(TaskItem plan, string replacedBy)
+    private void WithdrawPlan(TaskItem plan, string replacedBy)
     {
         var now = DateTime.UtcNow;
-        if (plan.Status != TaskItemStatus.Done)
+        // Смена ключа (Status/CompletedAt) — через мутационный helper: старый ключ снимается
+        // тем же свопом, что ставится новый.
+        MutateKey(plan, () =>
         {
-            plan.Status = TaskItemStatus.Done;
-            plan.CompletedAt = now;
-        }
+            if (plan.Status != TaskItemStatus.Done)
+            {
+                plan.Status = TaskItemStatus.Done;
+                plan.CompletedAt = now;
+            }
+        });
         plan.Verification = new TaskVerification
         {
             VerifiedAt = now,
@@ -1252,7 +1274,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // Следующее значение Order для новой задачи владельца — в конец глобального порядка.
     // Внутри колонки относительный порядок сохраняется (сортировка на доске по Order).
     private double NextOrder(string ownerId) =>
-        _tasks.Values.Where(t => t.OwnerId == ownerId).Select(t => t.Order).DefaultIfEmpty(0).Max() + 1000;
+        // Кандидаты — из owner-индекса (T2): тот же набор, без полного скана чужих владельцев.
+        OwnerTasks(ownerId).Select(t => t.Order).DefaultIfEmpty(0).Max() + 1000;
 
     // Гейты DefectRules смотрят на ИСХОДНОЕ состояние карточки, а не на переданный
     // переход: kind считается из task (а не req.Kind), а колонка для ревью-гейта — это
@@ -1708,6 +1731,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         NormalizePersonaAssignee(task);
         // Инвариант «worktree только у проектной задачи» — после смены проекта выше
         NormalizeWorktree(task);
+        // Все ключевые правки (Status/CompletedAt/ProjectId/OwnerId) применены — индекс
+        // переставляется одним свопом (T2): старый ключ берёт сам индекс (KeyById), новый —
+        // состояние записи сразу после тела Update. Тело здесь велико, поэтому helper
+        // (MutateKey) развёрнут в его хвосте: тот же своп, что у всех остальных мутаций.
+        SwapIndex(task.Id, KeyOf(task));
         task.UpdatedAt = DateTime.UtcNow;
         // Журнал фичи: переходы 6 полей (сравниваем ДО/ПОСЛЕ, не на тике SaveNow — см. Б8b).
         WriteJournalTransitions(task, before);
@@ -1768,9 +1796,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             // вызывающий: первый вызов мог снять их раньше, удалённая задача ключа не даст.
             var wanted = new HashSet<string>(keys, FeatureStepAccounting.StepKeyComparer);
 
-            var featureTasks = _tasks.Values
-                .Where(t => t.OwnerId == ownerId
-                    && string.Equals(t.FeatureId, featureId, StringComparison.Ordinal))
+            var featureTasks = OwnerTasks(ownerId)
+                .Where(t => string.Equals(t.FeatureId, featureId, StringComparison.Ordinal))
                 .ToList();
             var steps = featureTasks.Where(t => t.Role is TaskRoles.Step or TaskRoles.Rework).ToList();
             var verdictTasks = featureTasks
@@ -1836,11 +1863,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     {
         if (t.Verification?.Verdict is not null) return false;
         var before = Capture(t);
-        if (t.Status != TaskItemStatus.Done)
+        // Закрытие хвостового шага — смена ключа (Status/CompletedAt): через мутационный helper (T2).
+        MutateKey(t, () =>
         {
-            t.Status = TaskItemStatus.Done;
-            t.CompletedAt = now;
-        }
+            if (t.Status != TaskItemStatus.Done)
+            {
+                t.Status = TaskItemStatus.Done;
+                t.CompletedAt = now;
+            }
+        });
         t.Verification = new TaskVerification
         {
             VerifiedAt = now,
@@ -1922,7 +1953,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             Kind = completed.Kind,
             Repro = completed.Repro,
         };
-        _tasks[task.Id] = task;
+        InsertIndexed(task);
         // Журнал фичи: новый экземпляр — свежая задача (before = дефолт); переходы пишутся,
         // если экземплеру перенесена фича (сегодня FeatureId не копируется → no-op).
         WriteJournalTransitions(task, new TaskTransition { Status = TaskItemStatus.Todo });
@@ -1981,7 +2012,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         ClearAwaitingHuman(id);
         before.AwaitingHumanSince = null;
         before.AwaitingHumanReason = null;
-        if (task.Status == TaskItemStatus.Todo) task.Status = TaskItemStatus.InProgress;
+        // Перевод в работу — смена ключа Status: через мутационный helper (T2).
+        MutateKey(task, () =>
+        {
+            if (task.Status == TaskItemStatus.Todo) task.Status = TaskItemStatus.InProgress;
+        });
         task.UpdatedAt = DateTime.UtcNow;
         // Журнал фичи: started (ClaudeStartedAt) + stop_cleared (ExecutorStoppedAt снят)
         // + waiting_cleared (AwaitingHumanSince снят) + status.
@@ -2535,7 +2570,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             || MergeGateExemptRoles.Contains(task.Role) || task.Kind == TaskKind.Defect)
             return null;
 
-        var featureTasks = _tasks.Values.Where(t => t.FeatureId == epic.Id && t.OwnerId == epic.OwnerId).ToList();
+        var featureTasks = OwnerTasks(epic.OwnerId).Where(t => t.FeatureId == epic.Id).ToList();
         var states = WorkflowGraph.States(route.Stages, featureTasks);
         foreach (var parent in stage.After)
         {
@@ -2631,7 +2666,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // навсегда останется в страховочном cold и воскреснет при следующей загрузке.
         lock (_saveLock)
         {
-            if (_tasks.TryRemove(id, out task)) _deletedIds.Add(id);
+            if (_tasks.TryRemove(id, out task))
+            {
+                _deletedIds.Add(id);
+                // Снятие из индекса — сразу за снятием из словаря, под тем же _saveLock (T2):
+                // id не остаётся в выборке записи, которой уже нет; ключ берёт сам индекс.
+                SwapIndex(id, null);
+            }
         }
         if (task is null) return false;
         // Каскад: эпик фичи, удалённый по id, уносит файл её журнала.
@@ -2655,11 +2696,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // Тот же атом, что у Delete: снять с диска и записать в _deletedIds под одним _saveLock.
         lock (_saveLock)
         {
-            removed = _tasks.Values.Where(t => t.ProjectId == projectId).ToList();
+            // Кандидаты — из project-индекса (T2): прежний набор без полного скана стора.
+            removed = ProjectTasks(projectId);
             foreach (var t in removed)
             {
                 _tasks.TryRemove(t.Id, out _);
                 _deletedIds.Add(t.Id);
+                SwapIndex(t.Id, null);
             }
         }
         foreach (var t in removed)
@@ -2703,6 +2746,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 if (IsHot(t, nowUtc)) splitNeeded = true; // переоткрытая, оставшаяся в архиве
             }
 
+        // Индекс строится после union hot/cold (T2): один полный проход по загруженному
+        // словарию — ровно тот корпус, который видят читатели. Дальше индекс ведётся
+        // только мутационными helper'ами; MigrateOrders ключей не меняет.
+        lock (_indexLock) Volatile.Write(ref _index, BuildFullIndex(1));
+
         // Учёт начинается с того, что реально на диске; содержимое cold считается записанным
         // «сейчас»: любая правка после загрузки имеет более поздний UpdatedAt и поднимет
         // перезапись архива.
@@ -2741,6 +2789,307 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         if (changed) _coldContentDirty = true;
         if (changed) ScheduleSave();
     }
+
+    // ─── In-memory индекс: механизм (волна 2, T2) ──────────────────────────────
+    // Индексный ключ записи: ровно те поля, по которым индекс построен. Новый ключ
+    // читается из записи сразу после мутации; старый — из KeyById прежнего снимка
+    // (см. TaskIndexSnapshot). Пара (старый, новый) и есть весь дифф своп.
+    // internal: тип полей internal-снимка TaskIndexSnapshot.
+    internal sealed record TaskIndexKey(string? OwnerId, string? ProjectId, TaskItemStatus Status, DateTime? CompletedAt);
+
+    private static TaskIndexKey KeyOf(TaskItem t) => new(t.OwnerId, t.ProjectId, t.Status, t.CompletedAt);
+
+    /// <summary>
+    /// Immutable снимок индекса. Опубликованный — не меняется никогда: мутация собирает
+    /// из прежнего новый снимок и публикует его одним write (новая Revision). Читатель,
+    /// взявший снимок, работает внутри него — ревизии не смешиваются.
+    ///
+    /// Порядок бакетов — по id (Ordinal); DoneByCompletedAt — по (CompletedAt, id), null
+    /// первым: закрытая до появления CompletedAt старше любого окна (та же граница, что у
+    /// IsHot). Запись с null OwnerId в индекс не входит: GetByOwner(null) её и раньше не
+    /// отдавал (предикат t.OwnerId == userId на null ложен), personal-записи (ProjectId
+    /// null) — не в ByProject (там их и не фильтровали).
+    ///
+    /// KeyById — ключ, под которым индекс ДЕРЖИТ запись. Он же источник правды для снятия
+    /// старого ключа: при гонке двух мутаций одной задачи ключ, подсмотренный из объекта
+    /// до своей правки, может оказаться уже чужим (первый мутатор его сдвинул), и снятие
+    /// по нему оставило бы запись под вымышленным ключом. Индекс снимает тот ключ, который
+    /// держит сам, — и в любом опубликованном снимке запись ровно в одном наборе бакетов.
+    /// </summary>
+    internal sealed class TaskIndexSnapshot
+    {
+        internal static readonly TaskIndexSnapshot Empty = new(
+            0,
+            new Dictionary<string, string[]>(StringComparer.Ordinal),
+            new Dictionary<string, string[]>(StringComparer.Ordinal),
+            new Dictionary<TaskItemStatus, string[]>(),
+            [],
+            new Dictionary<string, TaskIndexKey>(StringComparer.Ordinal));
+
+        internal readonly long Revision;
+        internal readonly Dictionary<string, string[]> ByOwner;
+        internal readonly Dictionary<string, string[]> ByProject;
+        internal readonly Dictionary<TaskItemStatus, string[]> ByStatus;
+        internal readonly (DateTime? At, string Id)[] DoneByCompletedAt;
+        internal readonly Dictionary<string, TaskIndexKey> KeyById;
+
+        internal TaskIndexSnapshot(long revision,
+            Dictionary<string, string[]> byOwner, Dictionary<string, string[]> byProject,
+            Dictionary<TaskItemStatus, string[]> byStatus, (DateTime? At, string Id)[] doneByCompletedAt,
+            Dictionary<string, TaskIndexKey> keyById)
+        {
+            Revision = revision;
+            ByOwner = byOwner;
+            ByProject = byProject;
+            ByStatus = byStatus;
+            DoneByCompletedAt = doneByCompletedAt;
+            KeyById = keyById;
+        }
+    }
+
+    // Порядок Done-списка: null CompletedAt первым (старше любого окна), затем по времени,
+    // при равных — по id.
+    private static int CompareDone((DateTime? At, string Id) x, (DateTime? At, string Id) y)
+    {
+        if (x.At != y.At)
+        {
+            if (x.At is null) return -1;
+            if (y.At is null) return 1;
+            return x.At.Value.CompareTo(y.At.Value);
+        }
+        return string.CompareOrdinal(x.Id, y.Id);
+    }
+
+    private static string[] BucketInsertId(string[] bucket, string id)
+    {
+        var i = Array.BinarySearch(bucket, id, StringComparer.Ordinal);
+        if (i >= 0) return bucket; // уже в бакете — повторной вставки нет
+        var at = ~i;
+        var next = new string[bucket.Length + 1];
+        Array.Copy(bucket, 0, next, 0, at);
+        next[at] = id;
+        Array.Copy(bucket, at, next, at + 1, bucket.Length - at);
+        return next;
+    }
+
+    private static string[] BucketRemoveId(string[] bucket, string id)
+    {
+        var i = Array.BinarySearch(bucket, id, StringComparer.Ordinal);
+        if (i < 0) return bucket; // его здесь нет — бакет не меняется
+        if (bucket.Length == 1) return [];
+        var next = new string[bucket.Length - 1];
+        Array.Copy(bucket, 0, next, 0, i);
+        Array.Copy(bucket, i + 1, next, i, bucket.Length - i - 1);
+        return next;
+    }
+
+    // Ключ, которого нет в мапе и diff его не добавляет, — мапа не копируется:
+    // не-ключевые поля (а таких правок большинство) не платят за копию индекса вовсе.
+    // Null-ключи (отсутствующий OwnerId/ProjectId) отсекаются вызывающим: сюда приходит
+    // только значимый ключ.
+    private static Dictionary<TKey, string[]> MapWithId<TKey>(Dictionary<TKey, string[]> map, TKey key, string id)
+        where TKey : notnull
+    {
+        var old = map.TryGetValue(key, out var b) ? b : [];
+        var bucket = BucketInsertId(old, id);
+        if (ReferenceEquals(bucket, old)) return map;
+        // Копия сохраняет comparer источника (Ordinal для id-ключей) — поведение совпадения
+        // ключей в новом снимке не должно отличаться от прежнего.
+        var next = new Dictionary<TKey, string[]>(map, map.Comparer) { [key] = bucket };
+        return next;
+    }
+
+    private static Dictionary<TKey, string[]> MapWithoutId<TKey>(Dictionary<TKey, string[]> map, TKey key, string id)
+        where TKey : notnull
+    {
+        if (!map.TryGetValue(key, out var b)) return map;
+        var bucket = BucketRemoveId(b, id);
+        if (ReferenceEquals(bucket, b)) return map;
+        var next = new Dictionary<TKey, string[]>(map, map.Comparer);
+        if (bucket.Length == 0) next.Remove(key);
+        else next[key] = bucket;
+        return next;
+    }
+
+    private static (DateTime?, string)[] DoneInsertId((DateTime?, string)[] done, DateTime? at, string id)
+    {
+        var entry = (at, id);
+        var i = Array.BinarySearch(done, entry, Comparer<(DateTime?, string)>.Create(CompareDone));
+        if (i >= 0) return done;
+        var pos = ~i;
+        var next = new (DateTime?, string)[done.Length + 1];
+        Array.Copy(done, 0, next, 0, pos);
+        next[pos] = entry;
+        Array.Copy(done, pos, next, pos + 1, done.Length - pos);
+        return next;
+    }
+
+    private static (DateTime?, string)[] DoneRemoveId((DateTime?, string)[] done, DateTime? at, string id)
+    {
+        var i = Array.BinarySearch(done, (at, id), Comparer<(DateTime?, string)>.Create(CompareDone));
+        if (i < 0) return done;
+        var next = new (DateTime?, string)[done.Length - 1];
+        Array.Copy(done, 0, next, 0, i);
+        Array.Copy(done, i + 1, next, i, done.Length - i - 1);
+        return next;
+    }
+
+    /// <summary>
+    /// Новый снимок из прежнего: СТАРЫЙ ключ берётся из KeyById прежнего снимка — индекс
+    /// снимает ровно то, что держит сам, — и в том же свопе ставится новый (null — запись
+    /// удалена). Запись никогда не остаётся под ключом, которого у неё уже нет, и никогда
+    /// не теряется между двумя публикациями. Ключ не изменился — прежний снимок
+    /// (ReferenceEquals), своп не нужен. Метод полный: он или возвращает готовый снимок,
+    /// или бросает до публикации — частичного индекса наружу нет.
+    /// </summary>
+    private static TaskIndexSnapshot BuildNext(TaskIndexSnapshot prev, string id, TaskIndexKey? newKey)
+    {
+        var oldKey = prev.KeyById.TryGetValue(id, out var held) ? held : null;
+        if (oldKey == newKey) return prev;
+
+        var byOwner = prev.ByOwner;
+        var byProject = prev.ByProject;
+        var byStatus = prev.ByStatus;
+        var done = prev.DoneByCompletedAt;
+        var keyById = prev.KeyById;
+
+        if (oldKey is { } old)
+        {
+            if (old.OwnerId is { } oo) byOwner = MapWithoutId(byOwner, oo, id);
+            if (old.ProjectId is { } op) byProject = MapWithoutId(byProject, op, id);
+            byStatus = MapWithoutId(byStatus, old.Status, id);
+            if (old.Status == TaskItemStatus.Done) done = DoneRemoveId(done, old.CompletedAt, id);
+            keyById = new Dictionary<string, TaskIndexKey>(prev.KeyById, prev.KeyById.Comparer);
+            keyById.Remove(id);
+        }
+        if (newKey is { } neu)
+        {
+            if (neu.OwnerId is { } no) byOwner = MapWithId(byOwner, no, id);
+            if (neu.ProjectId is { } np) byProject = MapWithId(byProject, np, id);
+            byStatus = MapWithId(byStatus, neu.Status, id);
+            if (neu.Status == TaskItemStatus.Done) done = DoneInsertId(done, neu.CompletedAt, id);
+            keyById = new Dictionary<string, TaskIndexKey>(keyById, keyById.Comparer);
+            keyById[id] = neu;
+        }
+
+        if (ReferenceEquals(byOwner, prev.ByOwner) && ReferenceEquals(byProject, prev.ByProject)
+            && ReferenceEquals(byStatus, prev.ByStatus) && ReferenceEquals(done, prev.DoneByCompletedAt)
+            && ReferenceEquals(keyById, prev.KeyById))
+            return prev;
+        return new TaskIndexSnapshot(prev.Revision + 1, byOwner, byProject, byStatus, done, keyById);
+    }
+
+    /// <summary>
+    /// Единственный путь свопa индекса: под _indexLock фиксирует старый ключ, который
+    /// индекс держит сам (KeyById), применяет новый и публикует целый снимок одним write.
+    /// Атомарность — у свопa, не у мутации объекта: гонящие мутации одной задачи
+    /// сериализуются на свопе, и каждый следующий снимает уже поставленный предшественником
+    /// ключ, а не ключ, подсмотренный до своей правки (при гонке он был бы чужим —
+    /// Test Index_ConcurrentMutationsAndReads). Бросил BuildNext — ничего не опубликовано.
+    /// </summary>
+    private void SwapIndex(string id, TaskIndexKey? newKey)
+    {
+        lock (_indexLock)
+        {
+            var prev = Volatile.Read(ref _index);
+            var next = BuildNext(prev, id, newKey);
+            if (!ReferenceEquals(next, prev)) Volatile.Write(ref _index, next);
+        }
+    }
+
+    // Мутация, способная менять ключ: меняет запись телом, затем своп применяет новый ключ
+    // — состояние записи сразу после тела. Ключ не изменился — BuildNext возвращает
+    // прежний снимок, публикации нет (таких правок большинство).
+    private void MutateKey(TaskItem task, Action mutate)
+    {
+        mutate();
+        SwapIndex(task.Id, KeyOf(task));
+    }
+
+    // Вставка новой записи: словарь и индекс — под одним _indexLock, читатель никогда не
+    // видит запись в корпусе, но отсутствующую в индексе (снятие — тем же атомом в Delete).
+    private void InsertIndexed(TaskItem task)
+    {
+        lock (_indexLock)
+        {
+            _tasks[task.Id] = task;
+            var prev = Volatile.Read(ref _index);
+            Volatile.Write(ref _index, BuildNext(prev, task.Id, KeyOf(task)));
+        }
+    }
+
+    // Полный индекс из текущего словаря — один проход. Нужен только Load'у после union
+    // hot/cold; дальше индекс ведётся точечными мутациями.
+    private TaskIndexSnapshot BuildFullIndex(long revision)
+    {
+        var byOwner = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var byProject = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var byStatus = new Dictionary<TaskItemStatus, List<string>>();
+        var done = new List<(DateTime? At, string Id)>();
+        var keyById = new Dictionary<string, TaskIndexKey>(StringComparer.Ordinal);
+        foreach (var t in _tasks.Values)
+        {
+            if (t.OwnerId is { } o) AddToBucket(byOwner, o, t.Id);
+            if (t.ProjectId is { } p) AddToBucket(byProject, p, t.Id);
+            AddToBucket(byStatus, t.Status, t.Id);
+            if (t.Status == TaskItemStatus.Done) done.Add((t.CompletedAt, t.Id));
+            keyById[t.Id] = KeyOf(t);
+        }
+        return new TaskIndexSnapshot(revision,
+            Freeze(byOwner, StringComparer.Ordinal), Freeze(byProject, StringComparer.Ordinal),
+            Freeze(byStatus, null), FreezeDone(done), keyById);
+    }
+
+    private static void AddToBucket<TKey>(Dictionary<TKey, List<string>> map, TKey key, string id) where TKey : notnull
+    {
+        if (!map.TryGetValue(key, out var list)) map[key] = list = [];
+        list.Add(id);
+    }
+
+    private static Dictionary<TKey, string[]> Freeze<TKey>(Dictionary<TKey, List<string>> map, IEqualityComparer<TKey>? comparer) where TKey : notnull
+    {
+        var frozen = new Dictionary<TKey, string[]>(map.Count, comparer);
+        foreach (var (key, list) in map)
+        {
+            list.Sort((a, b) => string.CompareOrdinal(a, b));
+            frozen[key] = list.ToArray();
+        }
+        return frozen;
+    }
+
+    private static (DateTime?, string)[] FreezeDone(List<(DateTime?, string)> done)
+    {
+        done.Sort(CompareDone);
+        return done.ToArray();
+    }
+
+    // Записи владельца / проекта из индекса — тот же набор, что линейный фильтр по
+    // _tasks.Values, но без скана чужих записей. Сортировку и прочие предикаты делает
+    // вызывающий — как делал раньше.
+    private List<TaskItem> OwnerTasks(string? ownerId) =>
+        ownerId is { } o && Volatile.Read(ref _index).ByOwner.TryGetValue(o, out var bucket)
+            ? ResolveIds(bucket) : [];
+
+    private List<TaskItem> ProjectTasks(string projectId) =>
+        Volatile.Read(ref _index).ByProject.TryGetValue(projectId, out var bucket) ? ResolveIds(bucket) : [];
+
+    // id из индекса → записи. Отсутствующий id — сигнал рассогласования индекса с словарём
+    // (штатно невозможен: индекс ведётся теми же мутациями, что и словарь) — логируем,
+    // молча не пропускаем (тот же порядок, что у BuildByIds).
+    private List<TaskItem> ResolveIds(string[] ids)
+    {
+        var list = new List<TaskItem>(ids.Length);
+        foreach (var id in ids)
+        {
+            if (_tasks.TryGetValue(id, out var t)) list.Add(t);
+            else _log?.LogWarning("TaskManager: id {TaskId} в индексе, но не в словаре — выборка его не отдаст", id);
+        }
+        return list;
+    }
+
+    // Тестовый шов (T2): текущий опубликованный снимок — для дифференциальной проверки
+    // индекса и теста гонки. В проде не читается.
+    internal TaskIndexSnapshot CurrentIndexSnapshot => Volatile.Read(ref _index);
 
     // Пометить стор изменённым. Файл пишется не сразу: изменения копятся, а запись
     // случается не чаще раза в _saveDebounce (см. DefaultSaveDebounce). Пачка правок

@@ -1,0 +1,307 @@
+using System.Text.Json;
+using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Tasks;
+
+namespace ClaudeHomeServer.Tests.Services;
+
+/// <summary>
+/// In-memory индекс задач (волна 2, T2). Дифференциальная проверка: после каждой мутации
+/// owner/project/status/CompletedAt-выборка индекса совпадает с линейным эталоном — и по
+/// элементам, и по порядку. Эталон — линейный скан GetAll() с прежними предикатами: он
+/// не зависит от кода индекса, поэтому расхождение — дефект индекса, а не эталона.
+/// Операции seeded и воспроизводимые; при падении в сообщении — последние шаги последовательности.
+/// </summary>
+public class TaskManagerIndexTests : IDisposable
+{
+    private static readonly string[] Owners = ["u0", "u1", "u2"];
+    private static readonly string[] Projects = ["p0", "p1", "p2"];
+
+    private readonly string _dir;
+    private readonly TaskManager _sut;
+    private readonly List<TaskManager> _created = [];
+
+    public TaskManagerIndexTests()
+    {
+        _dir = Path.Combine(Path.GetTempPath(), "tasks_index_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_dir);
+        _sut = NewManager();
+    }
+
+    public void Dispose()
+    {
+        foreach (var m in _created) m.Dispose();
+        if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true);
+    }
+
+    private TaskManager NewManager()
+    {
+        var m = new TaskManager(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["DataPath"] = Path.Combine(_dir, "projects.json") })
+            .Build());
+        _created.Add(m);
+        return m;
+    }
+
+    // ─── c1: дифференциальный тест по 1000+ операций ───────────────────────────
+
+    [Fact]
+    public void Index_1000Operations_EveryQueryMatchesLinearBaseline()
+    {
+        var rng = new Random(20261130);
+        var live = new List<string>(); // id живых записей (кандидаты Update/Delete)
+        var log = new List<string>();
+        var mgr = _sut;
+
+        for (var op = 0; op < 1100; op++)
+        {
+            var kind = op switch
+            {
+                < 500 => 0,   // Create (в т.ч. сразу Done)
+                < 850 => 1,   // Update: статус / complete / reopen
+                < 920 => 2,   // Update: переезд проекта и владельца (tenant)
+                < 970 => 3,   // Delete
+                < 1070 => 4,  // DeleteByProject
+                _ => 5,       // Load (перезапуск поверх диска)
+            };
+            switch (kind)
+            {
+                case 0:
+                {
+                    var owner = Owners[rng.Next(Owners.Length)];
+                    var project = rng.Next(4) == 0 ? null : Projects[rng.Next(Projects.Length)];
+                    var status = (TaskItemStatus)rng.Next(3);
+                    var t = mgr.Create(project, owner, new CreateTaskRequest($"t{op}", Status: status));
+                    live.Add(t.Id);
+                    log.Add($"#{op} Create {t.Id} owner={owner} project={project} status={status}");
+                    break;
+                }
+                case 1:
+                {
+                    if (live.Count == 0) continue;
+                    var id = live[rng.Next(live.Count)];
+                    var req = new UpdateTaskRequest(Status: (TaskItemStatus)rng.Next(3));
+                    mgr.Update(id, req);
+                    log.Add($"#{op} Update {id} status={req.Status}");
+                    break;
+                }
+                case 2:
+                {
+                    if (live.Count == 0) continue;
+                    var id = live[rng.Next(live.Count)];
+                    var toProject = rng.Next(2) == 0;
+                    if (toProject)
+                    {
+                        // Переезд в проект — ключом становится арендатор (тот же путь, что
+                        // POST /api/projects/{p}/tasks): Owner и Project меняются за один Update.
+                        var project = Projects[rng.Next(Projects.Length)];
+                        var tenant = Owners[rng.Next(Owners.Length)];
+                        mgr.Update(id, new UpdateTaskRequest(ProjectId: project), tenantOwnerId: tenant);
+                        log.Add($"#{op} Move {id} project={project} tenant={tenant}");
+                    }
+                    else
+                    {
+                        mgr.Update(id, new UpdateTaskRequest(ProjectId: ""));
+                        log.Add($"#{op} Personalize {id}");
+                    }
+                    break;
+                }
+                case 3:
+                {
+                    if (live.Count == 0) continue;
+                    var id = live[rng.Next(live.Count)];
+                    if (!mgr.Delete(id)) continue;
+                    live.Remove(id);
+                    log.Add($"#{op} Delete {id}");
+                    break;
+                }
+                case 4:
+                {
+                    var p = Projects[rng.Next(Projects.Length)];
+                    var removed = mgr.DeleteByProject(p);
+                    foreach (var id in removed) live.Remove(id);
+                    log.Add($"#{op} DeleteByProject {p} removed={removed.Count}");
+                    break;
+                }
+                case 5:
+                {
+                    mgr.Flush();
+                    log.Add($"#{op} Load");
+                    mgr = NewManager();
+                    break;
+                }
+            }
+            CheckIndex(mgr, $"после #{op} (kind={kind})", log);
+        }
+        log.Count.Should().BeGreaterThanOrEqualTo(1000);
+    }
+
+    // ─── c2: гонка мутации и чтения ────────────────────────────────────────────
+
+    [Fact]
+    public async Task Index_ConcurrentMutationsAndReads_ReaderGetsWholeSnapshotOfOneRevision()
+    {
+        var ids = new List<string>();
+        for (var i = 0; i < 40; i++)
+            ids.Add(_sut.Create(i % 2 == 0 ? "p0" : null, Owners[i % Owners.Length], new CreateTaskRequest($"t{i}")).Id);
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var failures = new List<string>();
+
+        var writers = Enumerable.Range(0, 4).Select(w => Task.Run(() =>
+        {
+            var rng = new Random(1000 + w);
+            while (!stop.IsCancellationRequested)
+            {
+                var id = ids[rng.Next(ids.Count)];
+                _ = rng.Next(2) == 0
+                    ? _sut.Update(id, new UpdateTaskRequest(Status: (TaskItemStatus)rng.Next(3)))
+                    : _sut.Update(id, new UpdateTaskRequest(ProjectId: rng.Next(2) == 0 ? "" : "p0"));
+            }
+        })).ToArray();
+
+        var readers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                var snap = _sut.CurrentIndexSnapshot;
+                var statusUnion = snap.ByStatus.Values.SelectMany(x => x).ToList();
+                if (statusUnion.Count != statusUnion.Distinct(StringComparer.Ordinal).Count())
+                {
+                    lock (failures) failures.Add($"ревизия {snap.Revision}: id в двух статусных бакетах — снимок оборван на середине свопa");
+                    return;
+                }
+                var ownerUnion = snap.ByOwner.Values.SelectMany(x => x).ToList();
+                if (!ownerUnion.OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(
+                        statusUnion.OrderBy(x => x, StringComparer.Ordinal)))
+                {
+                    lock (failures) failures.Add($"ревизия {snap.Revision}: owner- и status-бакеты одного снимка описывают разные наборы");
+                    return;
+                }
+            }
+        })).ToArray();
+
+        await Task.WhenAll([.. writers, .. readers]);
+        failures.Should().BeEmpty();
+    }
+
+    // ─── c2: старый ключ снимается тем же свопом, что ставится новый ───────────
+
+    [Fact]
+    public void Index_CompleteAndReopen_OnlyNewKeyRemains()
+    {
+        var t = _sut.Create("p1", "u1", new CreateTaskRequest("complete"));
+        _sut.Update(t.Id, new UpdateTaskRequest(Status: TaskItemStatus.Done));
+
+        var snap = _sut.CurrentIndexSnapshot;
+        snap.ByStatus[TaskItemStatus.Done].Should().Contain(t.Id);
+        snap.ByStatus.ContainsKey(TaskItemStatus.Todo).Should().BeFalse(
+            "закрытая задача не должна оставаться под старым ключом статуса");
+        snap.DoneByCompletedAt.Should().ContainSingle(e => e.Id == t.Id);
+
+        // Переоткрытие: Done → Todo — Done-ключ (и позиция в DoneByCompletedAt) снят, Todo поставлен.
+        _sut.Update(t.Id, new UpdateTaskRequest(Status: TaskItemStatus.Todo));
+        snap = _sut.CurrentIndexSnapshot;
+        snap.ByStatus[TaskItemStatus.Todo].Should().Contain(t.Id);
+        snap.ByStatus.ContainsKey(TaskItemStatus.Done).Should().BeFalse();
+        snap.DoneByCompletedAt.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Index_ProjectAndOwnerMove_OnlyNewKeyRemains()
+    {
+        var t = _sut.Create("p1", "u1", new CreateTaskRequest("move"));
+        _sut.Update(t.Id, new UpdateTaskRequest(ProjectId: "p2"), tenantOwnerId: "u2");
+
+        var snap = _sut.CurrentIndexSnapshot;
+        snap.ByProject["p2"].Should().Contain(t.Id);
+        snap.ByProject.ContainsKey("p1").Should().BeFalse("старый проектный ключ не снят");
+        snap.ByOwner["u2"].Should().Contain(t.Id);
+        snap.ByOwner.ContainsKey("u1").Should().BeFalse("старый owner-ключ не снят");
+    }
+
+    // ─── Load + MigrateOrders: индекс после загрузки легаси-стора ───────────────
+
+    [Fact]
+    public void Index_AfterLoadWithMigrateOrders_MatchesLinearBaseline()
+    {
+        // Легаси-стор: записи с Order == 0 — при Load идёт MigrateOrders (ключей не меняет).
+        var legacy = new[]
+        {
+            new TaskItem { Id = "a1", OwnerId = "u1", ProjectId = "p1", Title = "a1", Order = 0 },
+            new TaskItem
+            {
+                Id = "a2", OwnerId = "u1", Title = "a2", Order = 0,
+                Status = TaskItemStatus.Done, CompletedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            },
+            new TaskItem { Id = "a3", OwnerId = "u2", ProjectId = "p1", Title = "a3", Order = 0, Status = TaskItemStatus.InProgress },
+        };
+        File.WriteAllText(Path.Combine(_dir, "tasks.json"), JsonSerializer.Serialize(legacy));
+        var mgr = NewManager(); // Load → union + MigrateOrders
+
+        CheckIndex(mgr, "после Load+MigrateOrders", []);
+        mgr.GetAll().Should().OnlyContain(t => t.Order > 0, "миграция Order не выполнена");
+    }
+
+    // ─── Эталон ────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Инвариант снимка против линейного эталона: каждая запись ровно в одном статусном
+    /// бакете; owner/project-бакеты равны линейному фильтру (по id); DoneByCompletedAt —
+    /// линейная выборка Done с тем же порядком; GetByOwner/GetByProject через индекс дают
+    /// те же id и тот же порядок, что прежняя сортировка.
+    /// </summary>
+    private static void CheckIndex(TaskManager mgr, string where, IReadOnlyList<string> log)
+    {
+        var all = mgr.GetAll();
+        var snap = mgr.CurrentIndexSnapshot;
+        var ctx = string.Join("\n", log.TakeLast(8));
+
+        var statusUnion = snap.ByStatus.Values.SelectMany(x => x).ToList();
+        statusUnion.Should().OnlyHaveUniqueItems($"{where}: id в двух статусных бакетах (старый ключ не снят)\n{ctx}");
+        statusUnion.OrderBy(x => x, StringComparer.Ordinal)
+            .Should().Equal(all.Select(t => t.Id).OrderBy(x => x, StringComparer.Ordinal),
+                $"{where}: статусный индекс не покрывает корпус\n{ctx}");
+
+        foreach (var owner in Owners)
+            ExpectIds(snap.ByOwner.GetValueOrDefault(owner) ?? [],
+                all.Where(t => t.OwnerId == owner).Select(t => t.Id), $"{where}: owner={owner}\n{ctx}");
+        foreach (var project in Projects)
+            ExpectIds(snap.ByProject.GetValueOrDefault(project) ?? [],
+                all.Where(t => t.ProjectId == project).Select(t => t.Id), $"{where}: project={project}\n{ctx}");
+        foreach (var status in new[] { TaskItemStatus.Todo, TaskItemStatus.InProgress, TaskItemStatus.Done })
+            ExpectIds(snap.ByStatus.GetValueOrDefault(status) ?? [],
+                all.Where(t => t.Status == status).Select(t => t.Id), $"{where}: status={status}\n{ctx}");
+
+        var expectedDone = all.Where(t => t.Status == TaskItemStatus.Done)
+            .Select(t => (t.CompletedAt, t.Id)).ToList();
+        expectedDone.Sort(CompareDone);
+        snap.DoneByCompletedAt.Should().Equal(expectedDone, $"{where}: DoneByCompletedAt\n{ctx}");
+
+        // Выборка через индекс = прежняя выборка: те же id и тот же порядок.
+        foreach (var owner in Owners)
+            mgr.GetByOwner(owner).Select(t => t.Id).Should()
+                .Equal(LinearOrder(all, t => t.OwnerId == owner), $"{where}: GetByOwner({owner})\n{ctx}");
+        foreach (var project in Projects)
+            mgr.GetByProject(project).Select(t => t.Id).Should()
+                .Equal(LinearOrder(all, t => t.ProjectId == project), $"{where}: GetByProject({project})\n{ctx}");
+    }
+
+    private static void ExpectIds(string[] actual, IEnumerable<string> expected, string because) =>
+        actual.Should().Equal(expected.OrderBy(x => x, StringComparer.Ordinal), because);
+
+    private static IEnumerable<string> LinearOrder(IEnumerable<TaskItem> all, Func<TaskItem, bool> pred) =>
+        all.Where(pred).OrderBy(t => t.DueDate ?? "9999").ThenBy(t => t.CreatedAt).ThenBy(t => t.Id).Select(t => t.Id);
+
+    // Порядок Done-списка эталона — тот же, что обещан индексом: null CompletedAt первым
+    // (закрытая до появления CompletedAt старше любого окна), затем по времени, при равных — по id.
+    private static int CompareDone((DateTime? At, string Id) x, (DateTime? At, string Id) y)
+    {
+        if (x.At != y.At)
+        {
+            if (x.At is null) return -1;
+            if (y.At is null) return 1;
+            return x.At.Value.CompareTo(y.At.Value);
+        }
+        return string.CompareOrdinal(x.Id, y.Id);
+    }
+}

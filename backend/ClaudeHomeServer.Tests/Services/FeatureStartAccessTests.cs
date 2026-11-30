@@ -239,7 +239,7 @@ public class FeatureStartAccessTests : IClassFixture<TestWebApplicationFactory>
 
         isError.Should().BeTrue(text);
         text.Should().Contain("недоступно на делегированном ходу");
-        RecordsFor(OwnerId).Should().Be(0, "отказ до записи");
+        RecordsFor(projectId).Should().Be(0, "отказ до записи; сравнение с projectId сценария, не с owner id");
         TasksFor(OwnerId).Should().Be(tasksBefore);
     }
 
@@ -287,7 +287,7 @@ public class FeatureStartAccessTests : IClassFixture<TestWebApplicationFactory>
 
         isError.Should().BeTrue(text);
         text.Should().Contain("у вашей роли нет права");
-        RecordsFor(OwnerId).Should().Be(0);
+        RecordsFor(projectId).Should().Be(0, "сравнение с projectId сценария: при создании записи тест краснеет");
         TasksFor(OwnerId).Should().Be(tasksBefore);
     }
 

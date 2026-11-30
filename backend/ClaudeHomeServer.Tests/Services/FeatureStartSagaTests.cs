@@ -838,6 +838,117 @@ public class FeatureStartSagaTests : IClassFixture<TestWebApplicationFactory>
         Starts.All(OwnerId).Should().ContainSingle(r => r.ProjectId == projectId, "запись не пересоздаётся");
     }
 
+    // ─── R-B2-r2: живость сущностей на границе доставки ───
+
+    // Ручная доводка записи до DispatchPending: чат и эпик созданы вручную по reserved GUID
+    // (как «краш после границы эпика»), State записан — стартовая точка обоих сценариев
+    // «удаление после dispatch-partial».
+    private async Task<(FeatureStartRecord Record, string Key)> ArrangeDispatchPendingAsync(
+        string projectId, string title, string brief)
+    {
+        var key = FeatureStartStore.ComputeKey(OwnerId, projectId, title, "text", brief, null, "");
+        var (record, _) = Starts.GetOrCreate(key, OwnerId, () => new FeatureStartRecord
+        {
+            Key = key, TenantOwnerId = OwnerId, ProjectId = projectId,
+            ProjectTenantId = OwnerId, ActorId = OwnerId,
+        });
+        await Sessions.CreateAsync(projectId, ClaudeMode.AcceptEdits,
+            name: title, personaId: leadIdOf(projectId),
+            sessionId: record.ReservedChatId, createdByUserId: OwnerId);
+        Tasks.Create(projectId, OwnerId, new CreateTaskRequest(
+            Title: title, Id: record.ReservedEpicId, Description: brief,
+            Role: TaskRoles.Feature,
+            CreatedByPersonaId: leadIdOf(projectId),
+            SourceSessionId: record.ReservedChatId,
+            CreatedByActorUserId: OwnerId, CreatedByHuman: false));
+        Starts.UpdateByKey(key, OwnerId, r => r.State = FeatureStartState.DispatchPending);
+        return (record, key);
+    }
+
+    // partial на границе доставки получен (chat_busy через занятость чата), затем чат удалён:
+    // повтор того же брифа должен дать терминальный conflict БЕЗ ID и БЕЗ отправки инициатора —
+    // иначе busy-guard пропускается, SendMessageAndWaitAsync бросает «Сессия не найдена», и повтор
+    // снова возвращает retryable partial с несуществующим chatId: вечный цикл без терминального
+    // выхода (блокер финального ревью R-B2-r2, сценарий A).
+    [Fact]
+    public async Task ChatDeletedAfterDispatchPartial_КонфликтБезIDИБезОтправки()
+    {
+        var (projectId, sessionId, _) = await ArrangeAsync();
+        SetActor(Sessions, sessionId, OwnerId);
+
+        var title = "Фича и удалённый чат";
+        var brief = "Бриф: partial на доставке, затем чат удалён.";
+        var (record, key) = await ArrangeDispatchPendingAsync(projectId, title, brief);
+        var tasksBefore = Tasks.GetByOwner(OwnerId).Count();
+
+        // partial получен по-настоящему: чат занят — busy-guard вернул partial(chat_busy)
+        SetBusy(Sessions, record.ReservedChatId);
+        var (busy, busyError) = await CallToolAsync(sessionId, new { projectId, title, briefText = brief });
+        busyError.Should().BeFalse(busy);
+        busy.Should().Contain("\"partial\"").And.Contain("chat_busy");
+        IdsOf(busy).ChatId.Should().Be(record.ReservedChatId, "partial с фактическим chatId живого чата");
+
+        // Чат удалён после partial
+        await Sessions.DeleteAsync(record.ReservedChatId);
+
+        // Повтор того же брифа: конфликт до поиска маркера и подачи
+        var (retry, retryError) = await CallToolAsync(sessionId, new { projectId, title, briefText = brief });
+        retryError.Should().BeTrue(retry, "терминальный конфликт — отказ инструмента");
+        retry.Should().Contain("feature_start_conflict");
+        retry.Should().NotContain("\"partial\"").And.NotContain("\"started\"");
+
+        // Несуществующий chatId наружу не идёт: тело ответа — только текст отказа
+        retry.Should().NotContain("chatId");
+
+        // Отправки не было: эпик один (не воскрешён и не задвоен), счётчик задач не изменился
+        Tasks.GetById(record.ReservedEpicId).Should().NotBeNull("эпик жив и остался один");
+        Tasks.GetByOwner(OwnerId).Count().Should().Be(tasksBefore, "новых задач нет");
+        Starts.Find(key, OwnerId)!.State.Should().Be(FeatureStartState.DispatchPending,
+            "запись осталась на границе доставки, не пересоздаётся");
+    }
+
+    // partial на границе доставки получен (chat_busy), затем эпик удалён при живом чате:
+    // повтор НЕ подаёт инициатор (маркера в истории нет) и НЕ возвращает started с
+    // несуществующим epicId — общая сверка живости DispatchPending режет до DispatchAsync
+    // (блокер финального ревью R-B2-r2, сценарий B).
+    [Fact]
+    public async Task EpicDeletedAfterDispatchPartial_БезStartedСФантомнымЭпиком()
+    {
+        var (projectId, sessionId, _) = await ArrangeAsync();
+        SetActor(Sessions, sessionId, OwnerId);
+
+        var title = "Фича и удалённый эпик";
+        var brief = "Бриф: partial на доставке, затем эпик удалён.";
+        var (record, key) = await ArrangeDispatchPendingAsync(projectId, title, brief);
+
+        // partial получен по-настоящему: чат занят — busy-guard вернул partial(chat_busy)
+        SetBusy(Sessions, record.ReservedChatId);
+        var busyArgs = new { projectId, title, briefText = brief };
+        var (busy, busyError) = await CallToolAsync(sessionId, busyArgs);
+        busyError.Should().BeFalse(busy);
+        busy.Should().Contain("\"partial\"").And.Contain("chat_busy");
+
+        // Чат освободился, эпик удалён после partial
+        SetIdle(Sessions, record.ReservedChatId);
+        Tasks.Delete(record.ReservedEpicId);
+
+        // Повтор: без сверки был бы started с несуществующим epicId — теперь конфликт
+        var (retry, retryError) = await CallToolAsync(sessionId, busyArgs);
+        retryError.Should().BeTrue(retry, "терминальный конфликт, не started с фантомным epicId");
+        retry.Should().Contain("feature_start_conflict");
+        retry.Should().NotContain("\"started\"");
+
+        // Инициатор не отправлен: маркера в истории живого чата нет
+        var history = await Sessions.GetHistoryAsync(record.ReservedChatId);
+        history.OfType<StoredUserMessage>().Count(m =>
+            m.Text.Contains("ccs-feature-start:", StringComparison.Ordinal)).Should().Be(0,
+            "сверка режет до подачи инициатора");
+
+        // Эпик не воскрешён; запись осталась на границе доставки
+        Tasks.GetById(record.ReservedEpicId).Should().BeNull("эпик не воскрешён");
+        Starts.Find(key, OwnerId)!.State.Should().Be(FeatureStartState.DispatchPending);
+    }
+
     // Notes off: text-бриф работает; noteId — notes_unavailable до записи
     [Fact]
     public async Task NotesUnavailable_ОтказДоЗаписи()

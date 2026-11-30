@@ -66,12 +66,14 @@ public sealed partial class FeatureStartService
             var chatId = current.ReservedChatId;
             var epicId = current.ReservedEpicId;
 
-            // Accepted при удалённых сущностях — восстановление запрещено: повторный старт
-            // молча создал бы второй эпик/чат под теми же reserved GUID без предметов.
-            // Тот же GetById держит и идемпотентный повтор ниже: наружу идут фактические
-            // сущности, а не зарезервированные GUID (хвост дельта-ревью R-B2 п.10).
+            // Accepted и DispatchPending при удалённых сущностях — восстановление запрещено:
+            // повторный старт молча создал бы второй эпик/чат под теми же reserved GUID без
+            // предметов, а на границе доставки вернул бы retryable partial или started с
+            // несуществующими ID — терминального выхода у повтора не было (R-B2-r2). Тот же
+            // GetById держит и идемпотентный повтор ниже: наружу идут фактические сущности,
+            // а не зарезервированные GUID (хвост дельта-ревью R-B2 п.10).
             var liveChat = sessions.GetById(current.ReservedChatId);
-            if (current.State == FeatureStartState.Accepted &&
+            if (current.State is FeatureStartState.Accepted or FeatureStartState.DispatchPending &&
                 (liveChat is null || tasks.GetById(current.ReservedEpicId) is null))
                 return new StartResult(false, "conflict",
                     "Фича уже была запущена, но её чат или эпик удалены — восстановление запрещено (feature_start_conflict)",

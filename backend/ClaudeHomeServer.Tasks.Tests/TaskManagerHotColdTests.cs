@@ -418,6 +418,56 @@ public class TaskManagerHotColdTests : IDisposable
         reloaded.GetById(p.Active)!.Title.Should().Be("новая в окне записи");
     }
 
+    // Оговорка X-1.6 (хвост ревью): «снимок» флэша держит ссылки на живые записи, а мутаторы
+    // живут вне _saveLock — в файл может попасть полупомутанная запись (Status=Done без
+    // CompletedAt — между двумя присваиваниями тела MutateKey). Это принятая граница, а не
+    // дефект: такая запись при загрузке считается старшей cold, а завершённая мутация сама
+    // поднимает dirty — следующий флэш дописывает целое состояние, и перезагрузка даёт целое.
+    [Fact]
+    public async Task ПолупомутаннаяЗапись_ДоезжаетЦелойДоДиска()
+    {
+        var manager = SplitLegacy(out var p, debounceMs: 60_000);
+
+        var inPhase = new ManualResetEventSlim();
+        var go = new ManualResetEventSlim();
+        manager.WriteFaultForTest = (phase, _) =>
+        {
+            if (phase != TaskManager.StorePhase.Hot) return;
+            inPhase.Set();
+            if (!go.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("окно фазы не отпущено");
+        };
+
+        manager.Create(null, "u", new CreateTaskRequest("триггер флэша")); // поднимает dirty, при дебаунсе сама не пишет
+        var first = Task.Run(() => manager.Flush());
+        inPhase.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("флэш не дошёл до записи hot");
+
+        // Окно записи hot: момент между двумя присваиваниями мутации — сериализация живого
+        // объекта видит полусостояние.
+        manager.GetById(p.Active)!.Status = TaskItemStatus.Done;
+
+        go.Set();
+        (await Task.WhenAny(first, Task.Delay(TimeSpan.FromSeconds(10)))).Should().Be(first, "флэш не завершился");
+
+        var torn = ReadHot().Single(t => t.Id == p.Active);
+        torn.Status.Should().Be(TaskItemStatus.Done, "окно мутации: статус уже дописан до сериализации");
+        torn.CompletedAt.Should().BeNull("снимок держит живую ссылку: CompletedAt ещё нет — на диске полупомутанная запись");
+
+        // Вторая половина мутации и её маркер (тот же порядок, что у ScheduleSave после
+        // завершённой правки): следующий флэш дописывает целое.
+        manager.GetById(p.Active)!.CompletedAt = DateTime.UtcNow;
+        manager.Create(null, "u", new CreateTaskRequest("маркер целого состояния"));
+        manager.Flush();
+
+        var whole = ReadHot().Single(t => t.Id == p.Active);
+        whole.Status.Should().Be(TaskItemStatus.Done);
+        whole.CompletedAt.Should().NotBeNull("самоисправление: целый снимок дописан следующим флэшем");
+
+        var reloaded = NewManager();
+        var live = reloaded.GetById(p.Active)!;
+        live.Status.Should().Be(TaskItemStatus.Done);
+        live.CompletedAt.Should().NotBeNull("перезагрузка даёт целую запись, не полурваную");
+    }
+
     [Fact]
     public void СбойФазы_ОставляетDirtyДляПовтора()
     {

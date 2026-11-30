@@ -98,10 +98,14 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     private readonly HashSet<string> _deletedIds = new(StringComparer.Ordinal);
     // Момент снимка последней успешной записи cold: UpdatedAt cold-задачи больше него значит,
     // что содержимое архива менялось. Все методы, правящие cold-задачу (Done), UpdatedAt
-    // двигают (Update, CompletePlan, SetFeatureNote, SetHold/ClearHold); те, что не двигают
+    // двигают (Update, SetFeatureNote, SetHold/ClearHold); те, что не двигают
     // (MarkReminderSent, MarkExecutorNudged, MarkExecutorStaleAlerted), по своим фильтрам
-    // берут только не-Done — а те всегда hot. MigrateOrders правит Order у любой записи и
-    // поднимает _coldContentDirty сама.
+    // берут только не-Done — а те всегда hot. Значит холодная задача меняется только путём,
+    // который двигает UpdatedAt (на практике — Update/reopen): правка cold-записи без него
+    // до диска не доезжает — ограничение зафиксировано тестом
+    // (ColdБезДвиженияUpdatedAt_ПравкаНеДоезжаетДоДиска в TaskManagerReviewTailsTests,
+    // хвост ревью X-1.7). MigrateOrders правит Order у любой записи и поднимает
+    // _coldContentDirty сама.
     private DateTime _coldWrittenAtUtc;
     private bool _coldContentDirty;
 
@@ -118,6 +122,12 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // Индекс — только выборка кандидатов: прежние предикаты и сортировка остаются в
     // запросе (GetByOwner/GetByProject — тот же OrderBy, что был). Substring (q-поиск)
     // не индексируется: он и был линейным, линейным и остался.
+    // ByStatus/DoneByCompletedAt прод-запросами пока не читаются: окно закрытых (doneDays)
+    // — предикат над составной выборкой (MyTasksQuery + TasksController), а не выборка по ключу;
+    // подключать его к Done-списку сейчас нечем по асимптотике (состав уже материализован).
+    // Держатся как часть инварианта «ровно один статусный бакет» и проверяются дифференциальным
+    // тестом (TaskManagerIndexTests) — не неиспользуемый запас, а проверяемая структура
+    // (хвост ревью X-1.10).
     private TaskIndexSnapshot _index = TaskIndexSnapshot.Empty;
     private readonly Lock _indexLock = new();
 
@@ -2575,6 +2585,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             || MergeGateExemptRoles.Contains(task.Role) || task.Kind == TaskKind.Defect)
             return null;
 
+        // Состав фичи — под владельцем эпика: индекс не держит записей без владельца (T2),
+        // поэтому эпик без OwnerId — легаси-запись (стор до per-owner), и его фича пуста
+        // для гейта: отказ «ветка не начата» (оговорка хвоста ревью X-1.4, поведение
+        // зафиксировано тестом в TaskManagerReviewTailsTests).
         var featureTasks = OwnerTasks(epic.OwnerId).Where(t => t.FeatureId == epic.Id).ToList();
         var states = WorkflowGraph.States(route.Stages, featureTasks);
         foreach (var parent in stage.After)
@@ -2663,6 +2677,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         return claimed;
     }
 
+    // Тестовый шов (образец — IndexSwapInterleaveHook): вызывается внутри _saveLock между
+    // снятием из индекса и снятием из словаря — детерминированная точка окна «индекс уже чист,
+    // записи ещё нет» для теста порядка (X-1.5). В проде всегда null.
+    internal Action? DeleteRemoveInterleaveHook { get; set; }
+
     public bool Delete(string id)
     {
         TaskItem? task = null;
@@ -2671,13 +2690,14 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // навсегда останется в страховочном cold и воскреснет при следующей загрузке.
         lock (_saveLock)
         {
+            // Снятие из индекса — раньше, чем из словаря (хвост ревью X-1.5): при обратном
+            // порядке читатель, взявший старый снимок в окне между двумя снятиями, нашёл бы
+            // id в индексе и не нашёл его в словаре — ложное предупреждение ResolveIds.
+            // С этим порядком такое окно пустое: индекс не предлагает id, который удаляется.
+            DropKey(id);
+            DeleteRemoveInterleaveHook?.Invoke();
             if (_tasks.TryRemove(id, out task))
-            {
                 _deletedIds.Add(id);
-                // Снятие из индекса — сразу за снятием из словаря, под тем же _saveLock (T2):
-                // id не остаётся в выборке записи, которой уже нет; ключ берёт сам индекс.
-                DropKey(id);
-            }
         }
         if (task is null) return false;
         // Каскад: эпик фичи, удалённый по id, уносит файл её журнала.
@@ -2705,9 +2725,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             removed = ProjectTasks(projectId);
             foreach (var t in removed)
             {
+                // Тот же порядок, что у Delete: сначала индекс, потом словарь (хвост ревью X-1.5).
+                DropKey(t.Id);
                 _tasks.TryRemove(t.Id, out _);
                 _deletedIds.Add(t.Id);
-                DropKey(t.Id);
             }
         }
         foreach (var t in removed)
@@ -3225,6 +3246,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             try
             {
                 var nowUtc = DateTime.UtcNow;
+                // Снимок под _saveLock, который порядковывает только флэши между собой: мутаторы
+                // живут вне этого лока, поэтому в снимок может попасть полупомутанная запись
+                // (Status=Done без CompletedAt — тело MutateKey не атомарно). Принятая
+                // ограничительная оговорка (хвост ревью X-1.6): такая запись при загрузке
+                // считается старшей cold, а мутация сама поднимает dirty — следующий флэш
+                // дописывает целое состояние (самоисправление зафиксировано тестом
+                // ПолупомутаннаяЗапись_ДоезжаетЦелойДоДиска в TaskManagerHotColdTests).
                 var hot = new List<TaskItem>();
                 var cold = new List<TaskItem>();
                 foreach (var t in _tasks.Values)

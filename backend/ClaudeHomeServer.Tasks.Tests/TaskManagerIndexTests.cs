@@ -9,7 +9,11 @@ namespace ClaudeHomeServer.Tests.Services;
 /// owner/project/status/CompletedAt-выборка индекса совпадает с линейным эталоном — и по
 /// элементам, и по порядку. Эталон — линейный скан GetAll() с прежними предикатами: он
 /// не зависит от кода индекса, поэтому расхождение — дефект индекса, а не эталона.
-/// Операции seeded и воспроизводимые; при падении в сообщении — последние шаги последовательности.
+/// Проверяются пути СТАВКИ и СМЕНЫ существующего статусного ключа: Create, Update,
+/// MarkClaudeStarted (старт), замещение плана (WithdrawPlan), Delete/DeleteByProject —
+/// хвост ревью X-1.1. Снятие хвоста мержа прогоняется как путь чтения индекса под своим
+/// замком: смены статусного ключа в нём здесь нет (см. комментарий case 5). Операции seeded
+/// и воспроизводимые; при падении в сообщении — последние шаги последовательности.
 /// </summary>
 public class TaskManagerIndexTests : IDisposable
 {
@@ -52,16 +56,25 @@ public class TaskManagerIndexTests : IDisposable
         var log = new List<string>();
         var mgr = _sut;
 
+        // Фичи путей «замещение плана» и «хвост мержа»: эпики создаются один раз и НЕ кладутся
+        // в live — должны пережить Delete/DeleteByProject; их цепочки создаются свежими на
+        // каждую операцию (идемпотентные пути прогоняются многократно).
+        var epicPlan = mgr.Create(null, "u0", new CreateTaskRequest("epic-plan", Id: "ep-plan", Role: TaskRoles.Feature));
+        var epicMerge = mgr.Create(null, "u0", new CreateTaskRequest("epic-merge", Id: "ep-merge", Role: TaskRoles.Feature));
+
         for (var op = 0; op < 1100; op++)
         {
             var kind = op switch
             {
-                < 500 => 0,   // Create (в т.ч. сразу Done)
-                < 850 => 1,   // Update: статус / complete / reopen
-                < 920 => 2,   // Update: переезд проекта и владельца (tenant)
-                < 970 => 3,   // Delete
-                < 1070 => 4,  // DeleteByProject
-                _ => 5,       // Load (перезапуск поверх диска)
+                < 400 => 0,   // Create (в т.ч. сразу Done)
+                < 700 => 1,   // Update: статус / complete / reopen
+                < 760 => 2,   // Update: переезд проекта и владельца (tenant)
+                < 800 => 3,   // MarkClaudeStarted: запуск исполнителя (Todo→InProgress)
+                < 830 => 4,   // Замещение плана (WithdrawPlan: старый план → Done)
+                < 860 => 5,   // Снятие хвоста мержа (WithdrawMergeTailVerdict: открытый виток → Done)
+                < 910 => 6,   // Delete
+                < 1010 => 7,  // DeleteByProject
+                _ => 8,       // Load (перезапуск поверх диска)
             };
             switch (kind)
             {
@@ -107,6 +120,47 @@ public class TaskManagerIndexTests : IDisposable
                 }
                 case 3:
                 {
+                    // Запуск исполнителя: Todo→InProgress через MutateKey (MarkClaudeStarted) —
+                    // статусный ключ меняется; для не-Todo запись переход — no-op (тот же фильтр).
+                    if (live.Count == 0) continue;
+                    var id = live[rng.Next(live.Count)];
+                    mgr.MarkClaudeStarted(id, $"sess-{op}", DateTime.UtcNow);
+                    log.Add($"#{op} Start {id}");
+                    break;
+                }
+                case 4:
+                {
+                    // План с тем же ключом шага S1, что у предыдущего: старый план снимается
+                    // (WithdrawPlan: →Done, смена статусного ключа), новый вставляется (Todo).
+                    var plan = mgr.Create(null, "u0", new CreateTaskRequest(
+                        $"plan-{op}", Id: $"pl-{op}", Role: TaskRoles.Plan, FeatureId: epicPlan.Id,
+                        PlanSteps: [new PlannedStep { StepRef = "S1", Title = "шаг S1" }]));
+                    live.Add(plan.Id);
+                    log.Add($"#{op} PlanReplace {plan.Id} feature={epicPlan.Id}");
+                    break;
+                }
+                case 5:
+                {
+                    // Цепочка с открытым витком: сданный шаг + незакрытое ревью на него. Ключ НЕ
+                    // является закрытым хвостом: FeatureStepAccounting требует, чтобы все задачи
+                    // цепочки были сданы (allDone), — поэтому снятие не применяется (notApplied).
+                    // Смены статусного ключа в этом пути нет: WithdrawMergeTailVerdict закрывает
+                    // только не-Done задачи, а их в закрытом хвосте быть не может. Прогоняется сам
+                    // путь чтения индекса под _mergeTailLocks параллельно с мутациями (X-1.1).
+                    var step = mgr.Create(null, "u0", new CreateTaskRequest(
+                        $"step-{op}", Id: $"sm-{op}", Role: TaskRoles.Step, FeatureId: epicMerge.Id,
+                        StepRef: $"M{op}", Status: TaskItemStatus.Done));
+                    var review = mgr.Create(null, "u0", new CreateTaskRequest(
+                        $"review-{op}", Id: $"rv-{op}", Role: TaskRoles.Review, FeatureId: epicMerge.Id,
+                        ReviewOf: [step.Id]));
+                    live.Add(step.Id);
+                    live.Add(review.Id);
+                    var res = mgr.WithdrawMergeTail(epicMerge.Id, [$"M{op}"], "u0");
+                    log.Add($"#{op} MergeTail M{op} withdrawn={res.Withdrawn.Count} notApplied={res.NotAppliedKeys.Count}");
+                    break;
+                }
+                case 6:
+                {
                     if (live.Count == 0) continue;
                     var id = live[rng.Next(live.Count)];
                     if (!mgr.Delete(id)) continue;
@@ -114,7 +168,7 @@ public class TaskManagerIndexTests : IDisposable
                     log.Add($"#{op} Delete {id}");
                     break;
                 }
-                case 4:
+                case 7:
                 {
                     var p = Projects[rng.Next(Projects.Length)];
                     var removed = mgr.DeleteByProject(p);
@@ -122,7 +176,7 @@ public class TaskManagerIndexTests : IDisposable
                     log.Add($"#{op} DeleteByProject {p} removed={removed.Count}");
                     break;
                 }
-                case 5:
+                case 8:
                 {
                     mgr.Flush();
                     log.Add($"#{op} Load");
@@ -234,7 +288,12 @@ public class TaskManagerIndexTests : IDisposable
         // порядка ключей — рассогласование даёт именно разброс.
         _sut.IndexSwapInterleaveHook = () => Thread.Sleep(Random.Shared.Next(0, 5));
 
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        // Прогон 2 с (хвост ревью X-1.9): при 4 с тест шёл 4,01 с — вплотную к порогу
+        // Fast-сторожа (5 с), с машинным разбросом мог его пробить. Окно гонки здесь —
+        // не статистика: шов раздвигает промежуток между мутацией полей и свопом до
+        // миллисекунд, четыре потока бьют одну запись непрерывно. Замер после сокращения:
+        // 2,02 с — двукратный запас до порога.
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         var writers = Enumerable.Range(0, 4).Select(w => Task.Run(() =>
         {
             var rng = new Random(2000 + w);

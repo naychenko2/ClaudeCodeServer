@@ -262,6 +262,10 @@ public sealed class SessionHistory
 
     // Чтение ленты без досчёта цен: досчёт fal/glif — забота фасада (склейка с TurnCostLedger),
     // здесь её нет намеренно — иначе история зависела бы от журнала цен, а журнал пишет в историю.
+    // Холодная ветка — read-only путь через LRU ChatHistoryService (H3): повторное открытие
+    // неактивного чата не перечитывает диск. Ветка аккумулятора — живой мутабельный список,
+    // кэш её не касается. Доступ (owner/visible) проверяет вызывающий до этого метода —
+    // кэш ключуется csid и не может сделать скрытый чат видимым.
     public async Task<IReadOnlyList<StoredMessage>> GetHistoryAsync(string sessionId)
     {
         if (!_store.Sessions.TryGetValue(sessionId, out var entry))

@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 import type { MeResponse, ProjectDto, SessionDto } from '../src/api/types.ts';
 import { CatalogLive, GLOBAL_LOAD_CONCURRENCY } from '../src/catalog/live.ts';
@@ -605,6 +607,40 @@ function recentRecord(chatId: string, openedAt: string, projectId: string | null
   return { serverUrl: SERVER_URL, userId: USER_ID, chatId, projectId, openedAt };
 }
 
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const RECENT_WORKER = path.join(HERE, 'helpers', 'recent-record-worker.ts');
+
+// Асинхронный запуск рабочего процесса: spawn, не spawnSync — spawnSync блокирует
+// родителя до выхода ребёнка, и межпроцессной гонки не выходит вовсе (тот же приём,
+// что в config.test.ts:39-58).
+function runWorker(worker: string, env: Record<string, string>): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [worker], { env: {
+      ...process.env,
+      ...(env.XDG_CONFIG_HOME ? { LOCALAPPDATA: env.XDG_CONFIG_HOME } : {}),
+      ...env,
+    } });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.on('data', (chunk: string) => { stderr += chunk; });
+    const timer = setTimeout(() => { child.kill('SIGKILL'); }, 20_000);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ status: code, stdout, stderr }); });
+  });
+}
+
+// Ждать, пока чужой процесс оставил маркер (или занял lock-каталог): сам факт файла.
+async function waitFile(target: string, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(target)) return true;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return false;
+}
+
 test('Недавние: ровно 6 последних открытий, повторный вход поднимает строку, порядок по openedAt', () => {
   const dir = tempDir('aih-recent-');
   const config = storeIn(dir);
@@ -652,19 +688,59 @@ test('Недавние: порядок по открытию, а не по ак�
   );
 });
 
-test('Недавние: unavailable id отфильтрованы; две записи одного профиля не затирают друг друга', () => {
-  const dir = tempDir('aih-recent-race-');
+test('Недавние: межпроцессная гонка — второй писатель не затирает первого (read-merge-write под одним lock)', async () => {
+  // Маска вердикта ревью (CLI-TUI-8): B.read → A.read → A.write → B.write, где merge B
+  // построен на устаревшем чтении. Ребёнок B читает UI-prefs, по снятию lock чтения
+  // сигналит «read» и ждёт записи родителя ровно AIH_WAIT мс — своё окно read→write
+  // (recent-record-worker.ts). Родитель A пишет ровно в это окно.
+  //
+  // При раздельных lock (мутация: loadUiPrefs+saveUiPrefs в record) окно открыто наружу:
+  // A проходит мгновенно, а merge B построен на пустом чтении — и затирает c-a:
+  // тест красный (проверено мутацией). С whole-владением (updateUiPrefs) B пишет
+  // раньше, чем освобождает lock: A читает уже c-b и merge даёт обе записи.
+  const dir = tempDir('aih-recent-interproc-');
   const config = storeIn(dir);
-  const first = new RecentStore(config, { serverUrl: SERVER_URL, userId: USER_ID });
-  const second = new RecentStore(config, { serverUrl: SERVER_URL, userId: USER_ID });
+  const mine = new RecentStore(config, { serverUrl: SERVER_URL, userId: USER_ID });
 
-  // Два писателя одного профиля (два потока открытия): без read-merge-write под
-  // блокировкой пути второй написал бы только своё.
-  first.record('c-a', 'p-1', '2026-11-10T10:00:00.000Z');
-  second.record('c-b', null, '2026-11-11T10:00:00.000Z');
+  const profileDir = path.join(dir, 'aih');
+  const readMarker = path.join(profileDir, 'recent-read.marker');
+  const parentMarker = path.join(profileDir, 'parent-wrote.marker');
 
-  const list = first.forProfile();
+  const child = runWorker(RECENT_WORKER, {
+    XDG_CONFIG_HOME: dir,
+    AIH_CHAT: 'c-b',
+    AIH_OPENED_AT: '2026-11-11T10:00:00.000Z',
+    AIH_WAIT: '2000',
+  });
+  assert.ok(await waitFile(readMarker, 20_000), 'ребёнок не прошёл своё чтение UI-prefs');
+
+  // Запись родителя — в окно, открытое сигналом ребёнка. На правильном коде она
+  // сериализуется за whole-записью ребёнка; при раздельных lock проходит в окно.
+  mine.record('c-a', 'p-1', '2026-11-10T10:00:00.000Z');
+  fs.writeFileSync(parentMarker, 'written');
+
+  const result = await child;
+  assert.equal(result.status, 0, result.stderr);
+
+  // Инвариант: ни один из двух писателей одного профиля не потерял свою запись.
+  const list = mine.forProfile();
   assert.deepEqual(list.map((r) => r.chatId), ['c-b', 'c-a'], 'поздняя запись не потеряла раннюю');
+  assert.deepEqual(list[1], recentRecord('c-a', '2026-11-10T10:00:00.000Z', 'p-1'));
+
+  // После гонки чужого следа не остаётся: lock и маркеры не должны доживать до следующего теста.
+  const leftovers = fs.readdirSync(profileDir).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock') || name.endsWith('.marker'));
+  assert.deepEqual(leftovers, []);
+});
+
+test('Недавние: unavailable id отфильтрованы — в списке только живой', () => {
+  const dir = tempDir('aih-recent-unavailable-');
+  const config = storeIn(dir);
+  const mine = new RecentStore(config, { serverUrl: SERVER_URL, userId: USER_ID });
+
+  mine.record('c-a', 'p-1', '2026-11-10T10:00:00.000Z');
+  mine.record('c-b', null, '2026-11-11T10:00:00.000Z');
+  const list = mine.forProfile();
+  assert.deepEqual(list.map((r) => r.chatId), ['c-b', 'c-a'], 'последовательные записи одного профиля не затирают друг друга');
 
   // unavailable id: c-a нет в каталоге (удалён), c-b есть — в списке только живой.
   const store = new CatalogStore();

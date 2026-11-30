@@ -288,6 +288,23 @@ export class ConfigStore {
     });
   }
 
+  /**
+   * Read-merge-write под одним сдержанием lock: transform получает состояние файла
+   * ровно под блокировкой пути (null — файла ещё нет) и возвращает замену целиком.
+   * Раздельные lock на чтении и записи (loadUiPrefs + saveUiPrefs) дают межпроцессный
+   * interleaving A.read → B.read → A.write → B.write: B, чей merge построен на
+   * устаревшем чтении, затирает запись A. Здесь такого окна нет: чужой процесс либо
+   * пишет до нашего чтения, либо ждёт нашего whole-владения. Форма — та же, что у
+   * removeCredentialsIfToken/clearCredentials: read+write внутри одного withPathLock.
+   */
+  updateUiPrefs(transform: (current: StoredUiPrefs | null) => StoredUiPrefs): StoredUiPrefs {
+    return withPathLock(this.paths.uiPrefsPath, () => {
+      const updated = transform(readStoredUiPrefs(this.paths.uiPrefsPath));
+      writeAtomic(this.paths.uiPrefsPath, JSON.stringify(updated, null, 2) + '\n');
+      return updated;
+    });
+  }
+
   /** logout: удалить credentials своего профиля; чужой профиль не трогает. */
   clearCredentials(serverUrl: string, username: string): boolean {
     return withPathLock(this.paths.credentialsPath, () => {

@@ -463,11 +463,15 @@ export class RecentStore {
    * Записать успешное открытие: тот же chatId переезжает наверх (одна строка на чат),
    * список текущего профиля обрезается до 6. openedAt — момент открытия; невозможная
    * дата — ошибка вызывающего, а не данные: молча сортировать нечем.
+   *
+   * Read-merge-write — под одним сдержанием lock (ConfigStore.updateUiPrefs): merge
+   * строится из состояния файла под блокировкой пути. Раздельные lock чтения и записи
+   * дали бы межпроцессный interleaving A.read → B.read → A.write → B.write, и B, чей
+   * merge построен на устаревшем чтении, затёр бы запись A (вердикт ревью CLI-TUI-8).
    */
   record(chatId: string, projectId: string | null, openedAt: string): void {
     const ms = Date.parse(openedAt);
     if (Number.isNaN(ms)) throw new RangeError('openedAt для «Недавних» обязан быть читаемым временем');
-    const prefs = this.#load();
     const entry: RecentOpenRecord = {
       serverUrl: this.#serverUrl,
       userId: this.#userId,
@@ -475,12 +479,15 @@ export class RecentStore {
       projectId,
       openedAt: new Date(ms).toISOString(),
     };
-    const merged = [entry, ...this.#mine(prefs).filter((r) => r.chatId !== chatId)];
-    merged.sort((a, b) => openedMs(b) - openedMs(a));
-    this.#config.saveUiPrefs({
-      version: UI_PREFS_VERSION,
-      // Записи чужих профилей в том же файле не трогает: лимит — на профиль, не на файл.
-      recent: [...prefs.recent.filter((r) => !this.#isMine(r)), ...merged.slice(0, RECENT_LIMIT)],
+    this.#config.updateUiPrefs((current) => {
+      const prefs = current ?? { version: UI_PREFS_VERSION, recent: [] };
+      const merged = [entry, ...this.#mine(prefs).filter((r) => r.chatId !== chatId)];
+      merged.sort((a, b) => openedMs(b) - openedMs(a));
+      return {
+        version: UI_PREFS_VERSION,
+        // Записи чужих профилей в том же файле не трогает: лимит — на профиль, не на файл.
+        recent: [...prefs.recent.filter((r) => !this.#isMine(r)), ...merged.slice(0, RECENT_LIMIT)],
+      };
     });
   }
 

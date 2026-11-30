@@ -1188,16 +1188,26 @@ describe('createHistoryNormalizer: золотые — инкремент рав�
   });
 
   it('снимок не мутируется продолжением: префикс курсора остаётся прежним массивом', () => {
-    const raw = [{ kind: 'text', text: 'один' }, { kind: 'text', text: 'два' }];
+    // В префиксе — tool_use: его карточка единственная, что нормализатор правит на
+    // месте (workflow_progress перечит items[idx]); с копией ссылок ([...items])
+    // такая правка осталась бы невидимой — сравнение глубоким клоном (X-3, R-L3)
+    const wf = { kind: 'workflow_progress', toolUseId: 't1', isDone: true, agents: [{ id: 'a1', prompt: 'сделай', isDone: true }] };
+    const raw = [{ kind: 'text', text: 'один' }, { kind: 'tool_use', id: 't1', name: 'Bash', input: {}, result: 'ok' }, { kind: 'text', text: 'два' }];
     const first = createHistoryNormalizer();
-    first.feed(raw[0]);
+    for (const m of raw.slice(0, 2)) first.feed(m);
     const state = first.snapshot();
-    const before = [...state.items];
+    const before = structuredClone(state); // глубокая копия: не только структура массива, но содержимое карточек
+    const itemsBefore = state.items; // и сама идентичность массива
     const second = createHistoryNormalizer();
     second.seed(state);
-    for (const m of raw.slice(1)) second.feed(m);
-    expect(state.items).toEqual(before); // продолжение второго не тронуло снимок
-    expect(second.result()).toEqual(normalizeHistory(raw));
+    for (const m of raw.slice(2)) second.feed(m);
+    // Продолжение, которое ТРОГАЕТ префикс: workflow_progress по tool_use префикса.
+    // Без копирования в seed оно перечитало бы карточку снимка на месте
+    second.feed(wf);
+    expect(state.items).toBe(itemsBefore); // массив снимка — тот же
+    expect(state).toEqual(before); // и его содержимое не изменилось — глубоко, с карточками
+    // Продолжение от снимка структурно равно полной нормализации той же последовательности
+    expect(second.result()).toEqual(normalizeHistory([...raw, wf]));
   });
 });
 

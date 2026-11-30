@@ -187,6 +187,31 @@ describe('applyHistoryReply: нормализованная лента и кур
     expect(cursorQuery(a3.cursor)).toEqual({ after: -1 });
   });
 
+  // Контрактная ловушка (X-3, хвост ревью R-L3): хвостовой запрос + флаг, не совпавший
+  // с курсором (флаг сменился в полёте запроса). Склейка запрещена, и items здесь —
+  // только нормализованный хвост, НЕ полная история: вызывающий не вправе читать её
+  // как ленту целиком. Реальный вызывающий (useSession.loadHistory) этой комбинации
+  // не производит — при смене флага просит полную историю (after=-1, renormalize);
+  // тест фиксирует, что случится, если комбинация всё же придёт.
+  it('хвостовой запрос + несовпавший флаг: items — только хвост без префикса, не полная история', () => {
+    const full1 = turn1();
+    const a1 = applyHistoryReply(undefined, { after: -1 }, serverTail(full1, { after: -1 }), weight(full1), false);
+    const tail: Rec[] = [{ kind: 'user_message', text: 'второй' }, { kind: 'result', subtype: 'success' }];
+    const q = cursorQuery(a1.cursor); // хвостовой запрос старого флага
+    expect(q.after).toBe(3);
+    const r = serverTail([...full1, ...tail], q);
+    const a = applyHistoryReply(a1.cursor, q, r, weight(r.messages), true); // применение с новым флагом
+
+    // Ловушка: в items нет префикса — только то, что пришло в хвосте. Полной историей
+    // этот ответ не является (с префиксом было бы 6 записей)
+    expect(a.items).toEqual(normalizeHistory(tail, { deriveSpeakers: true }));
+    expect(a.items.length).toBe(tail.length);
+    // Курсор перестроен по ответу: rawLen — позиция хвоста в полной истории, якорь его ответа
+    expect(a.cursor!.rawLen).toBe(6);
+    expect(a.cursor!.anchorIndex).toBe(5);
+    expect(a.cursor!.deriveSpeakers).toBe(true);
+  });
+
   it('фолбэк даты ошибки через границу: error без своей даты в хвосте берёт lastTs из переноса', () => {
     // Эталон полной нормализации: error без timestamp получает ts последнего текста префикса
     const raw: Rec[] = [

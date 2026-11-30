@@ -1193,4 +1193,46 @@ describe('SessionList: L3 мемоизация производных и дер�
     expect(parentOfText(container, 'Показать ещё'), 'после раскрытия порции кнопки нет').toBeNull();
     root.unmount();
   });
+
+  // === X-3 (хвост ревью R-H4): ветка «нечего подхватывать» в подхвате activeSession
+  // (SessionList.tsx:697). Кейсы выше доказывали только мемо списка; сам эффект
+  // подхвата не был покрыт: переименование активной сессии обязано подхватиться
+  // в список (не дожидаясь 5-секундного поллинга), а при равных name/model/mode —
+  // вернуться тот же массив (без обновления состояния и пересчёта производных).
+  // Режим 'days' здесь не случаен: в 'features' группа свёрнута, и карточка с
+  // именем в DOM до клика шеврона — имя проверяем по открытой карточке.
+  const hasTitleL3 = (n: _FakeNode, title: string): boolean => {
+    if (n._attrs['title'] === title) return true;
+    for (const c of n.childNodes) if (hasTitleL3(c, title)) return true;
+    return false;
+  };
+
+  it('переименование активной сессии: подхвачено в список, производные пересобраны ровно раз', async () => {
+    const { container, root, render } = await mountL3({ filters: { groupBy: 'days' } });
+    const base = snap();
+    expect(hasTitleL3(container, 'L3 s1'), 'старое имя в списке').toBe(true);
+    await render({ activeSession: sL3('s1', { name: 'НОВОЕ ИМЯ' }) });
+    expect(hasTitleL3(container, 'НОВОЕ ИМЯ'), 'новое имя в списке').toBe(true);
+    expect(hasTitleL3(container, 'L3 s1'), 'старого имени в списке нет').toBe(false);
+    const after = snap();
+    // Состояние заменено → производные пересобраны ровно один раз (эффект сработал один)
+    expect(after.filtered - base.filtered).toBe(1);
+    expect(after.scoped - base.scoped).toBe(1);
+    expect(after.numbers - base.numbers).toBe(1);
+    root.unmount();
+  });
+
+  it('активная сессия с равными полями: тот же массив, производные не тронуты', async () => {
+    const { container, root, render } = await mountL3({ filters: { groupBy: 'days' } });
+    const base = snap();
+    // sL3('s1') равен копии в списке (name/model/mode) — ветка «нечего подхватывать»:
+    // setSessions получает prev, React не обновляет состояние, мемо не переживаются
+    await render({ activeSession: sL3('s1') });
+    const after = snap();
+    expect(after.filtered - base.filtered, 'нового массива нет → пересчёта нет').toBe(0);
+    expect(after.scoped - base.scoped).toBe(0);
+    expect(after.numbers - base.numbers).toBe(0);
+    expect(hasTitleL3(container, 'L3 s1'), 'список держит то же имя').toBe(true);
+    root.unmount();
+  });
 });

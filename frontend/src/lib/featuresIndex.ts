@@ -67,6 +67,10 @@ let _seqGen = 0;
 const _featuresById = new WeakMap<FeaturesIndex, Map<string, FeatureIndexFeature>>();
 
 function buildFeaturesById(index: FeaturesIndex): Map<string, FeatureIndexFeature> {
+  // Дубликат featureId в одном срезе невозможен: бэк строит строки по множеству id
+  // (FeatureProjector: featureIdsInScope → survivingEpics — по одной строке на id),
+  // поэтому «последняя выигрывает» у Map и «первая» у прежнего линейного find —
+  // обе ветки на реальных данных недостижимы, поведение совпадает (X-3, R-L3).
   const m = new Map<string, FeatureIndexFeature>();
   for (const f of index.features) m.set(f.featureId, f);
   _featuresById.set(index, m);

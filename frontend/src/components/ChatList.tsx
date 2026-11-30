@@ -48,6 +48,11 @@ interface Props {
 // Режимы группировки глобального списка: реестра тегов у него нет — только Дни/Без
 const GROUP_BY_OPTIONS: ChatGroupBy[] = ['days', 'none'];
 
+// Тестовый шов (аналог __builds в SessionList): счётчики построения мемоизированных
+// производных. Тест мемоизации (components/__tests__/ChatList.memo.test.ts) мерит
+// ими точное число пересчётов на каждую смену зависимости.
+export const __builds = { filtered: 0, scoped: 0 };
+
 export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited, onDeleted, onArchive, isMobile = false, workflowRunningFor, bare = false }: Props) {
   const online = useOnline();
   // «Сохранить в заметки» — только при включённой подсистеме заметок (см. SessionList)
@@ -96,9 +101,12 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
   const isVisible = matchChatFilter(filters);
   // Мемоизировано (L3), как в SessionList: производные пересобираются по смене
   // своих исходных данных (chats/filters), а не на каждый рендер. isVisible —
-  // новый замыкание каждый рендер, его исходные данные покрывает зависимость filters.
+  // новое замыкание каждый рендер, его исходные данные покрывает зависимость filters.
   const filteredChats = useMemo(
-    () => chats.filter(isVisible),
+    () => {
+      __builds.filtered++;
+      return chats.filter(isVisible);
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- исходные данные предиката — filters
     [chats, filters],
   );
@@ -127,7 +135,10 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
   // а в обычном — записывал в «скрытые фильтрами» убранные в архив чаты, которые
   // сбросом фильтров не возвращаются.
   const scoped = useMemo(
-    () => chats.filter(c => isArchivedChat(c) === filters.archivedOnly),
+    () => {
+      __builds.scoped++;
+      return chats.filter(c => isArchivedChat(c) === filters.archivedOnly);
+    },
     [chats, filters.archivedOnly],
   );
   // Скрыто фильтрами — одинаково для плоского и дерева: множество видимых чатов одно

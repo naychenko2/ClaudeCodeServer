@@ -302,13 +302,19 @@ test('публичная поверхность закрыта: только о�
   const publicMethods = Object.getOwnPropertyNames(SessionHubClient.prototype)
     .filter((name) => name !== 'constructor')
     .sort();
+  // Состав ровно тот, что declares модуль: операции ленты, членство в группах (каталог)
+  // и подписки. Любая новая команда добавляется здесь, а не появляется молча.
   assert.deepEqual(
     publicMethods,
     [
       'connect',
       'interrupt',
       'joinSession',
+      'joinProject',
+      'joinUser',
       'leaveSession',
+      'leaveProject',
+      'leaveUser',
       'onClose',
       'onMessage',
       'onReconnected',
@@ -328,10 +334,6 @@ test('публичная поверхность закрыта: только о�
     'answerQuestion',
     'RespondPlan',
     'respondPlan',
-    'JoinProject',
-    'joinProject',
-    'JoinUser',
-    'joinUser',
     'SetMode',
     'setMode',
   ];
@@ -521,6 +523,34 @@ test('гонка: окончательное закрытие между раз�
   await client.joinSession('s-2');
   assert.equal(created.length, 2);
   assert.deepEqual(created[1]!.invocations, [['JoinSession', 's-2']]);
+});
+
+test('членство в группах: joinUser/joinProject идут через тот же автоподъём и доходят до хаба', async () => {
+  const { client, created } = makeClient();
+
+  // Ни одного явного connect: команды членства поднимают соединение сами (автоподъём).
+  await client.joinUser('u-1');
+  await client.joinProject('p-1');
+  await client.joinProject('p-2');
+  await client.leaveProject('p-1');
+  await client.leaveUser('u-1');
+
+  assert.equal(created.length, 1, 'одна группа — не новый connection');
+  assert.deepEqual(
+    created[0]!.invocations.map((call) => call[0]),
+    ['JoinUser', 'JoinProject', 'JoinProject', 'LeaveProject', 'LeaveUser'],
+  );
+  assert.deepEqual(created[0]!.invocations[1], ['JoinProject', 'p-1'], 'args — id без добавок');
+});
+
+test('каталожное соединение: ни одной команды членства не подменяется JoinSession', async () => {
+  // Контракт каталога (CLI-TUI-3 §5): отдельный коннектор входит только в группы.
+  // Если транспорт когда-нибудь подменит group-join на JoinSession — этот тест красный.
+  const { client, created } = makeClient();
+  await client.joinUser('u-1');
+  await client.joinProject('p-1');
+  const methods = created[0]!.invocations.map((call) => call[0]);
+  assert.ok(!methods.includes('JoinSession'), 'JoinSession — не операция каталожного членства');
 });
 
 test('после окончательного закрытия следующий start поднимает новое соединение, а не оживляет закрытое', async () => {

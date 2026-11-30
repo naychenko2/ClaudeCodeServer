@@ -1,6 +1,6 @@
 // SessionHubClient — закрытый транспорт живого канала AI Home (`/hubs/session`).
 //
-// Только этот модуль знает `@microsoft/signalr`. Наружу — семь операций и подписки;
+// Только этот модуль знает `@microsoft/signalr`. Наружу — девять операций и подписки;
 // универсального `invoke(method, …)` нет по построению: команды REPL не получают
 // произвольный вызов хаба (§7.3 разреза). Текстовый ход всегда уходит с
 // `attachedPaths=[]`, `mode=null`, `auto=false`; разрешение — только `allow`/`deny`
@@ -186,6 +186,28 @@ export class SessionHubClient {
 
   async leaveSession(sessionId: string): Promise<void> {
     await this.#invokeHub('LeaveSession', sessionId);
+  }
+
+  /**
+   * Членство в группах рассылки (каталог, CLI-TUI-3 §5): `user_{userId}` — свои чаты вне
+   * проекта, `project_{projectId}` — списки выбранного проекта. Транспорт их просто
+   * вызывает: периодичность (JoinUser один раз на соединение, JoinProject только для
+   * выбранного проекта) и порядок «сначала членство, потом REST-снимок» — дело вызывающего.
+   */
+  async joinUser(userId: string): Promise<void> {
+    await this.#invokeHub('JoinUser', userId);
+  }
+
+  async leaveUser(userId: string): Promise<void> {
+    await this.#invokeHub('LeaveUser', userId);
+  }
+
+  async joinProject(projectId: string): Promise<void> {
+    await this.#invokeHub('JoinProject', projectId);
+  }
+
+  async leaveProject(projectId: string): Promise<void> {
+    await this.#invokeHub('LeaveProject', projectId);
   }
 
   /** Единственная сигнатура хода: пути вложений, режим и auto клиент не выставляет. */

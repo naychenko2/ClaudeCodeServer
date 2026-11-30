@@ -26,6 +26,26 @@ export class ConfigError extends Error {}
 export type StoredConfig = { serverUrl: string; username: string };
 export type StoredCredentials = { token: string; expiresAt: string; serverUrl: string; username: string };
 
+/**
+ * Запись «Недавних» (CLI-TUI-3 §5): ровно {serverUrl,userId,chatId,projectId,openedAt}.
+ * Привязка к профилю в самих записях: файл один на каталог профиля, а «Недавние» —
+ * по человеку и серверу, чьим открытием они появились. openedAt — момент успешного
+ * открытия, не активность чата: порядок «Недавних» строит он.
+ */
+export type RecentOpenRecord = {
+  serverUrl: string;
+  userId: string;
+  chatId: string;
+  /** null — чат вне проекта («личное пространство»). */
+  projectId: string | null;
+  openedAt: string;
+};
+
+/** Формат файла UI-prefs профиля; ломающее изменение формата — следующий номер. */
+export const UI_PREFS_VERSION = 1;
+
+export type StoredUiPrefs = { version: number; recent: RecentOpenRecord[] };
+
 // Синхронное ожидание без busy-wait (главный поток): Atomics.wait по общему SLAB.
 const SLEEP_SLAB = new Int32Array(new SharedArrayBuffer(4));
 
@@ -145,6 +165,41 @@ function readStoredConfig(target: string): StoredConfig | null {
   return { serverUrl, username };
 }
 
+function recentRecordOf(raw: unknown): RecentOpenRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const serverUrl = asString(o.serverUrl);
+  const userId = asString(o.userId);
+  const chatId = asString(o.chatId);
+  const openedAt = asString(o.openedAt);
+  if (!serverUrl || !userId || !chatId || !openedAt) return null;
+  // projectId: null — личное пространство; строка — проект. Всё остальное — не запись.
+  const projectId = o.projectId === null ? null : asString(o.projectId);
+  if (projectId === null && o.projectId !== null) return null;
+  return { serverUrl, userId, chatId, projectId, openedAt };
+}
+
+function readStoredUiPrefs(target: string): StoredUiPrefs | null {
+  const raw = readJsonOrNull(target);
+  if (raw === null) return null;
+  const o = raw as Record<string, unknown>;
+  // Версия формата обязательна: без неё файл не опознан, а «почитали как умеют»
+  // вернуло бы чужой формат за свой. Ломающее изменение формата — следующий номер.
+  if (o.version !== UI_PREFS_VERSION) {
+    throw new ConfigError(`чтение ${target}: незнакомая версия формата UI-prefs`);
+  }
+  if (!Array.isArray(o.recent)) {
+    throw new ConfigError(`чтение ${target}: нет списка recent`);
+  }
+  const recent: RecentOpenRecord[] = [];
+  for (const item of o.recent) {
+    const record = recentRecordOf(item);
+    if (record === null) throw new ConfigError(`чтение ${target}: неполная запись recent`);
+    recent.push(record);
+  }
+  return { version: UI_PREFS_VERSION, recent };
+}
+
 function readStoredCredentials(target: string): StoredCredentials | null {
   const raw = readJsonOrNull(target);
   if (raw === null) return null;
@@ -210,6 +265,43 @@ export class ConfigStore {
       }
       fs.rmSync(this.paths.credentialsPath, { force: true });
       return true;
+    });
+  }
+
+  get uiPrefsFile(): string {
+    return this.paths.uiPrefsPath;
+  }
+
+  /**
+   * UI-prefs профиля: null — файла нет (первый запуск). Незнакомая версия формата и
+   * неполная запись — управляемый ConfigError, не молчаливый «пустой профиль»:
+   * чужой формат не должен читаться как свой.
+   */
+  loadUiPrefs(): StoredUiPrefs | null {
+    return withPathLock(this.paths.uiPrefsPath, () => readStoredUiPrefs(this.paths.uiPrefsPath));
+  }
+
+  /** Атомарная замена файла целиком под той же блокировкой пути, что и у остальных файлов профиля. */
+  saveUiPrefs(prefs: StoredUiPrefs): void {
+    withPathLock(this.paths.uiPrefsPath, () => {
+      writeAtomic(this.paths.uiPrefsPath, JSON.stringify(prefs, null, 2) + '\n');
+    });
+  }
+
+  /**
+   * Read-merge-write под одним сдержанием lock: transform получает состояние файла
+   * ровно под блокировкой пути (null — файла ещё нет) и возвращает замену целиком.
+   * Раздельные lock на чтении и записи (loadUiPrefs + saveUiPrefs) дают межпроцессный
+   * interleaving A.read → B.read → A.write → B.write: B, чей merge построен на
+   * устаревшем чтении, затирает запись A. Здесь такого окна нет: чужой процесс либо
+   * пишет до нашего чтения, либо ждёт нашего whole-владения. Форма — та же, что у
+   * removeCredentialsIfToken/clearCredentials: read+write внутри одного withPathLock.
+   */
+  updateUiPrefs(transform: (current: StoredUiPrefs | null) => StoredUiPrefs): StoredUiPrefs {
+    return withPathLock(this.paths.uiPrefsPath, () => {
+      const updated = transform(readStoredUiPrefs(this.paths.uiPrefsPath));
+      writeAtomic(this.paths.uiPrefsPath, JSON.stringify(updated, null, 2) + '\n');
+      return updated;
     });
   }
 

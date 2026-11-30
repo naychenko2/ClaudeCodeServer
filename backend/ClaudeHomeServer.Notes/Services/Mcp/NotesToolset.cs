@@ -181,8 +181,9 @@ public sealed class NotesToolset(
                 if (detail.Source == NotesService.WikiKey)
                 {
                     // Страница раздела вне набора хода — не отличима от несуществующей
-                    // (ADR-036, решение 2): отказ не называет того, чего нет.
-                    if (WikiSections.Parse(detail.Path) is not { } key || !visible.Contains(key))
+                    // (ADR-036, решение 2): отказ не называет того, чего нет. Гейт — общий
+                    // read-гейт тулсета и NoteBriefReader саги старта фичи (B2).
+                    if (!WikiPageVisible(detail, visible))
                         return Deny($"Заметка {id} не найдена.");
                     // R2 (ADR-039, §7 «Учитываемые пути»): видимая страница прочитана агентом —
                     // учёт вида Read. Ключ — detail.Path (путь под pages/), взят до
@@ -745,6 +746,17 @@ public sealed class NotesToolset(
     private static bool WikiReadAllowed(string source, string path, HashSet<string> visible) =>
         source != NotesService.WikiKey
         || (WikiSections.Parse(path) is { } key && visible.Contains(key));
+
+    // ─── Общий read-гейт read-only notes_read (B2 разреза «Персоны заводят фичи сами»):
+    // ту же проверку держит NoteBriefReader саги старта фичи. Вынесен, чтобы правило
+    // «страница раздела вне набора — неотличима от несуществующей» жило в одной точке ───
+
+    /// <summary>Страница раздела вне набора — не видна (тот же отказ, что и несуществующая,
+    /// ADR-036 решение 2); страница с неразобранным путём не принадлежит ни одному разделу
+    /// и не видна нигде (fail-closed); обычная заметка — не страница: не закрывается.</summary>
+    internal static bool WikiPageVisible(NoteDetail d, HashSet<string> visible) =>
+        d.Source != NotesService.WikiKey
+        || (WikiSections.Parse(d.Path) is { } key && visible.Contains(key));
 
     /// <summary>Является ли запись по id страницей раздела вне набора (или страницей с
     /// неразобранным путём): её имя и текст в выдаче заменяются [скрыто]. Обычная заметка

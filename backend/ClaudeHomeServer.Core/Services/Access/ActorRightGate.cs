@@ -87,6 +87,11 @@ public static class ActorToolRights
             "tasks_create", "tasks_update", "tasks_complete", "tasks_delete",
             "tasks_add_subtask", "tasks_toggle_subtask");
         Add(Tasks, ActorToolRule.Needs(ProjectRight.RunTurn), "tasks_run_executor");
+        // Старт фичи (разрез «Персоны заводят фичи сами» §2): создаёт эпик и ход в чужом для
+        // участника мире, поэтому право — то же, что у FeatureOwnerGate.DeniedForStart —
+        // ProjectRight.Write на целевой проект. WriteContent-редактор не получает (фичевые
+        // поля — только владелец), платный ход из чужого вызова не запускает.
+        Add(Tasks, ActorToolRule.Needs(ProjectRight.Write), "tasks_start_feature");
 
         // --- notes ---
         Add(Notes, ActorToolRule.Read,

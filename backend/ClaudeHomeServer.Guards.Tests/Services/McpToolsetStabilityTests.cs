@@ -1320,9 +1320,10 @@ public class McpToolsetStabilityTests
         var project = ClaudeHomeServer.Services.Mcp.Http.TasksToolset.ProjectChatTools;
         var personal = ClaudeHomeServer.Services.Mcp.Http.TasksToolset.PersonalTools;
 
-        // 13 инструментов, те же имена в проектном и личном контексте — новых нет
-        project.Should().HaveCount(13, "состав tools/list tasks стабилен: 13 инструментов");
-        personal.Should().HaveCount(13);
+        // 14 инструментов, те же имена в проектном и личном контексте — новых нет
+        // (tasks_start_feature, B1 разреза «Персоны заводят фичи сами»)
+        project.Should().HaveCount(14, "состав tools/list tasks стабилен: 14 инструментов");
+        personal.Should().HaveCount(14);
         // Минор 4: порядок инструментов — часть отпечатка tools/list. BeEquivalentTo без
         // WithStrictOrdering прощал бы перестановку, и регресс порядка прошёл бы мимо.
         project.Select(t => t.Name).Should().BeEquivalentTo(personal.Select(t => t.Name),

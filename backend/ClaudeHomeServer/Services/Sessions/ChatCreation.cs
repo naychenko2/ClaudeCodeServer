@@ -375,7 +375,8 @@ public sealed class ChatCreation
         string? resumeSessionId = null, string? name = null, string? model = null, string? agentName = null,
         string? effort = null, string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? createdByUserId = null, string? privateToUserId = null,
-        string? childSpace = null, string? childSubject = null, string? providerKey = null)
+        string? childSpace = null, string? childSubject = null, string? providerKey = null,
+        string? sessionId = null)
     {
         var project = _projects.GetById(projectId)
             ?? throw new KeyNotFoundException($"Проект не найден: {projectId}");
@@ -384,6 +385,10 @@ public sealed class ChatCreation
             model, resumeSessionId, project.OwnerId);
         var session = new Session
         {
+            // Внутренний id чата (разрез «Персоны заводят фичи сами» §3): B2 передаёт
+            // зарезервированный GUID саги — рестарт не порождает дубль чата. REST-аргумента нет:
+            // идемпотентный id — внутреннее дело серверных операций, клиенту не выдаётся.
+            Id = string.IsNullOrWhiteSpace(sessionId) ? Guid.NewGuid().ToString() : sessionId,
             ProjectId = projectId,
             Mode = mode,
             ClaudeSessionId = resumeSessionId,

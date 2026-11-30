@@ -273,7 +273,10 @@ public class TasksController(
     // Лог нужен только отказу фона (сам сбой модели логирует рекомендатель): null — без лога.
     ILogger<TasksController>? log = null,
     // B04: доставка ответа человека в чат исполнителя. null — ответ только записывается и снимает ожидание
-    ISessionMessageSender? messageSender = null) : ControllerBase
+    ISessionMessageSender? messageSender = null,
+    // Внутренний REST-адаптер stdio-ветки (B4): регистрируется подсистемой tasks — null
+    // (подсистема выключена/прямая сборка тестов) — честный 503, не 500
+    FeatureStartService? featureStarts = null) : ControllerBase
 {
     private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
 
@@ -2071,6 +2074,55 @@ public class TasksController(
     // до рестарта процесса (цена — десятки объектов). Снятие записи давало параллельные критические секции
     // и дубль merge-задачи; идемпотентность (свежий снимок после gate) держит корректность, гейт — сериализация.
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> MergeGates = new();
+
+    // Внутренний REST-адаптер stdio-ветки отката (B4 фичи «Персоны заводят фичи сами»):
+    // node mcp/tasks-server POST'ит сюда под сервисным токеном, X-Caller-Session-Id шлёт
+    // на каждый вызов. Гейты вызова и сага — тот же InvokeAsync FeatureStartService, что у
+    // HTTP MCP-двери (/mcp/tasks/{sessionId}): второй реализации нет по построению. Вызов
+    // без чата-вызывателя (браузер) или из чата без персоны — отказ до записи: метод персон,
+    // человеческие REST/SignalR-пути старта не заводим.
+    [HttpPost("start-feature")]
+    public async Task<IActionResult> StartFeature([FromBody] JsonObject body)
+    {
+        // Подсистема tasks выключена → регистрация FeatureStartService не шла: честный 503, не 500
+        if (featureStarts is null)
+            return StatusCode(503, new { error = "Подсистема задач выключена — старт фичи недоступен" });
+
+        // Сессия-вызывающая обязательна, живая и принадлежит владельцу токена: ключ узнавания
+        // «кто зовёт» для метода персон. Браузер заголовок не ставит — отказ до записи.
+        var callerSessionId = Request.Headers[McpEndpoints.CallerSessionHeader].FirstOrDefault();
+        var callerSession = callerSessionId is not null && sessions.GetById(callerSessionId) is { } cs
+            && sessions.ResolveOwnerId(cs) == UserId ? cs : null;
+        if (callerSession is null)
+            return BadRequest(new { error = FeatureStartService.StartFeatureNotACallerToolText });
+
+        // Персона из сессии вызова: её составит сервер, клиентские значения не принимаются.
+        // Резолв — единственная точка И-1 (ResolvePersona), не инлайн personas.Get по вызывающему;
+        // null — чат без персоны: сервис отклонит до записи (caller_not_allowed).
+        var callerPersona = callerSession.PersonaId is not { } pid ? null
+            : access?.ResolvePersona(UserId, pid, ProjectRight.Read) is { } scope
+                ? personas.Get(pid, scope.TenantOwnerId)
+                : null;
+
+        // Всё ниже — общий вход с HTTP-дверью: гейты (анти-рекурсия, запрещённые аргументы)
+        // и сага. Отказ — 400 с error: stdio-обёртка покажет текст модели.
+        var outcome = await featureStarts.InvokeAsync(
+            UserId, callerSession, callerPersona,
+            body.Select(kv => kv.Key).ToList(),
+            OptionalString(body, "projectId") ?? "",
+            OptionalString(body, "title") ?? "",
+            OptionalString(body, "briefText"),
+            OptionalString(body, "briefNoteId"),
+            OptionalString(body, "preferredRoute"));
+        if (!outcome.Ok)
+            return BadRequest(new { error = outcome.Error });
+
+        return Ok(FeatureStartService.ResponseBody(outcome));
+    }
+
+    // Значение строкового поля тела или null: не-строковое значение и отсутствие — null.
+    private static string? OptionalString(JsonObject body, string name) =>
+        body[name] is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
     // Запустить выполнение задачи Claude-ом (кнопка «Выполнить с Claude»)
     [HttpPost("{taskId}/execute")]

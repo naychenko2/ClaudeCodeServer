@@ -75,8 +75,10 @@ public class TasksToolsetParityTests
     }
 
     /// <summary>
-    /// Основная ось (продуктовый режим, TASKS_EXECUTE=1): 13 инструментов, включая
-    /// tasks_run_executor — совпадает с обеими группами тулсета посимвольно, включая порядок.
+    /// Основная ось (продуктовый режим, TASKS_EXECUTE=1): состав обязан совпадать с stdio-веткой
+    /// посимвольно, включая порядок — теперь и по tasks_start_feature (B4): stdio-дверь к тому же
+    /// FeatureStartService через внутренний REST-адаптер POST /api/tasks/start-feature; вторая
+    /// реализация вызова запрещена постановкой шага.
     /// </summary>
     [SkippableFact]
     public void Состав_СовпадаетСоStdioВеткой()
@@ -84,9 +86,10 @@ public class TasksToolsetParityTests
         var stdio = ListStdioTools(("TASKS_PROJECT_ID", "proj-1"), ("TASKS_EXECUTE", "1"));
         var expected = TasksToolset.ProjectChatTools.Select(t => t.Name).ToList();
         stdio.Select(t => t.Name).Should().BeEquivalentTo(expected, options => options.WithStrictOrdering(),
-            "состав обязан совпадать с stdio-веткой отката");
-        // Контекст (проект/личные) состав не меняет — только описания
-        TasksToolset.PersonalTools.Select(t => t.Name).Should().BeEquivalentTo(expected,
+            "состав обязан совпадать с stdio-веткой отката, включая tasks_start_feature");
+        // Контекст (проект/личные) состав не меняет — только описания; личный состав полный
+        TasksToolset.PersonalTools.Select(t => t.Name).Should()
+            .BeEquivalentTo(TasksToolset.ProjectChatTools.Select(t => t.Name),
             options => options.WithStrictOrdering(),
             "контекст чата меняет описания, но не состав");
     }

@@ -108,6 +108,9 @@ public sealed class TasksSubsystem : IAppSubsystem
         services.AddGatedHostedService<AwaitingHumanAnswerSubscriber>(config, "tasks");
         // Стор шаблонов процесса фичи (data/workflow-templates.json): singleton — лок на файл один.
         services.AddSingleton<WorkflowTemplateStore>();
+        // Стор стартов фич (data/feature-starts.json, B1 разреза «Персоны заводят фичи сами»):
+        // persisted-операции с per-key идемпотентностью; сага по записи — FeatureStartService (Main).
+        services.AddSingleton<FeatureStartStore>();
         // Рекоменд маршрута фичи (B4a, разрез workflow §5): шов Tasks → Llm (ICheapTextRunner)
         // уже declared — тот же, что у TaskAiService; запись только через TaskManager (И7).
         services.AddSingleton<WorkflowRecommender>();

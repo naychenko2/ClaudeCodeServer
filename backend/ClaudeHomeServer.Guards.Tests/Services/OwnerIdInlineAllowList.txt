@@ -24,6 +24,8 @@
 #     праву Read, сравнение выбирает форму ответа (свой элемент / проекция участника TaskView),
 #     ключом хранилищ не служит; карточка GetById резолвится только через IProjectAccess.Resolve;
 #     в списке проекта «владелец или участник» берётся из RequestScope ([ProjectScope]), не сравнением.
+#     +1 в B4 (старт фичи, stdio-дверь): «ResolveOwnerId(cs)==UserId» в REST-адаптере start-feature —
+#     допуск двери «метод персон», тот же класс, что у Execute-ручки; сага пишет под арендатором токена.
 #   • ModelsController|2 — задачи (S2b) и личные персоны;
 #   • PersonasController|3 — до S4; +1 в доработке W3-B2 — см. дельту ниже;
 #   • TtsController|1 — владение чатом при записи расхода (чат — S1-3a, личный расход);
@@ -103,7 +105,7 @@ backend/ClaudeHomeServer/Controllers/ProjectGroupsController.cs|2
 backend/ClaudeHomeServer/Controllers/ProjectRelayController.cs|1
 backend/ClaudeHomeServer/Controllers/SessionHandsController.cs|1
 backend/ClaudeHomeServer/Controllers/SessionLocalModelController.cs|1
-backend/ClaudeHomeServer/Controllers/TasksController.cs|7
+backend/ClaudeHomeServer/Controllers/TasksController.cs|8
 backend/ClaudeHomeServer/Controllers/TelemetryController.cs|2
 backend/ClaudeHomeServer/Controllers/TtsController.cs|1
 backend/ClaudeHomeServer.ImageEditor/Mcp/ImageEditorToolset.cs|1

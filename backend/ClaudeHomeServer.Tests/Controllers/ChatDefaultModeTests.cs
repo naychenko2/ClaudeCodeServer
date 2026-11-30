@@ -95,6 +95,18 @@ public class ChatDefaultModeTests : IClassFixture<ChatDefaultModeTests.Hosts>
         ClaudeModeExtensions.ForNewChat("plan", hasPersona: true).Should().Be(ClaudeMode.Plan);
     }
 
+    // CLI 2.1.328+ исполняет auto настоящим режимом со safety check, которая в headless не
+    // запускается и отбивает инструменты («Auto mode is unavailable…», инцидент 30.11.2026);
+    // в CLI-флаг Auto уходит как acceptEdits, проводной токен для фронта остаётся «auto»
+    [Fact]
+    public void АвтоВCliФлаге_ДеградируетВAcceptEdits()
+    {
+        ClaudeMode.Auto.ToCliFlag().Should().Be("acceptEdits");
+        ClaudeMode.Auto.ToWireToken().Should().Be("auto");
+        ClaudeMode.AcceptEdits.ToCliFlag().Should().Be("acceptEdits");
+        ClaudeMode.Bypass.ToCliFlag().Should().Be("bypassPermissions");
+    }
+
     [Fact]
     public async Task McpChatsCreate_СПерсоной_AcceptEdits()
     {

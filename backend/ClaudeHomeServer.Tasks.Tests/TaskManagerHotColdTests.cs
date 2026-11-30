@@ -326,8 +326,10 @@ public class TaskManagerHotColdTests : IDisposable
 
     // Гонка удаления и flush под _saveLock: Delete не просачивается в середину фаз —
     // он ждёт конца записи, его _deletedIds доживает до следующего flush, и удалённый
-    // id уходит с обоих файлов. Мутация «снять lock (_saveLock) в Flush» проверяется
-    // этим тестом (вывод мутации — в отчёте задачи).
+    // id уходит с обоих файлов. Сам по себе этот тест мутацию «снять lock (_saveLock)»
+    // НЕ краснит: следующий flush дописывает живой cold и без учёта удаления
+    // (проверено на копии дерева — 13 из 13 зелёные). Свойство порядка фаз, которое
+    // мутация краснит, мерит FaultAtPhase3_KeepsUnionAndReconciles.
     [Fact]
     public async Task ConcurrentDeleteAndFlush_IdНеТеряется()
     {
@@ -364,6 +366,56 @@ public class TaskManagerHotColdTests : IDisposable
 
         var reloaded = NewManager();
         reloaded.GetById(p.Old).Should().BeNull();
+    }
+
+    // Гонка двух flush с правкой между ними: последним на диск обязан лечь НОВЫЙ снимок,
+    // старое состояние не должно вернуться на место нового. Мутацией «снять lock (_saveLock)
+    // в Flush» этот тест НЕ краснеет (замерено на копии дерева: 14 из 14 зелёные) — «снимок»
+    // флэша держит ссылки на живые записи, поэтому последний писавший сериализует уже
+    // новое состояние, а расхождение учёта дописывают проверки множества в фазах 1 и 3.
+    // Свойство фаз, которое мутация краснит, мерит FaultAtPhase3_KeepsUnionAndReconciles
+    // (отсутствующая фаза 1).
+    [Fact]
+    public async Task ДваФлэшаСПравкойМеждуНими_НовоеСостояниеНеТеряется()
+    {
+        var manager = SplitLegacy(out var p, debounceMs: 60_000);
+
+        var inPhase = new ManualResetEventSlim();
+        var go = new ManualResetEventSlim();
+        var hotWrites = 0;
+        manager.WriteFaultForTest = (phase, _) =>
+        {
+            if (phase != TaskManager.StorePhase.Hot) return;
+            // Окно держим только на первом флэше: второй (под мутацией) проходит сквозь
+            // фазу и дописывает своё состояние.
+            if (Interlocked.Increment(ref hotWrites) > 1) return;
+            inPhase.Set();
+            if (!go.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("окно фазы не отпущено");
+        };
+
+        // Dirty без смены заголовка: снимок первого флэша остаётся прежним по содержимому.
+        manager.Update(p.Active, new UpdateTaskRequest(Description: "снимок первого флэша"));
+        var first = Task.Run(() => manager.Flush());
+        inPhase.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("первый флэш дошёл до записи hot");
+
+        manager.Update(p.Active, new UpdateTaskRequest(Title: "новая в окне записи"));
+
+        var second = Task.Run(() => manager.Flush());
+        // Под мутацией второй флэш не ждёт первого и дописывается в этом окне; под _saveLock
+        // он стоит на локе и за это время не заканчивается — на результат правки это не влияет.
+        var secondWroteInWindow = await Task.WhenAny(second, Task.Delay(TimeSpan.FromSeconds(2))) == second;
+
+        go.Set();
+        var both = Task.WhenAll(first, second);
+        (await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(20)))).Should().Be(both,
+            "оба флэша должны завершиться");
+
+        ReadHot().Single(t => t.Id == p.Active).Title.Should()
+            .Be("новая в окне записи",
+                $"последним на диск должен лечь новый снимок (второй флэш дописался в окне: {secondWroteInWindow})");
+
+        var reloaded = NewManager();
+        reloaded.GetById(p.Active)!.Title.Should().Be("новая в окне записи");
     }
 
     [Fact]

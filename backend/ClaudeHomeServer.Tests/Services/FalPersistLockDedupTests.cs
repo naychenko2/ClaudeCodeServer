@@ -187,6 +187,44 @@ public class FalPersistLockDedupTests : IDisposable
                 .Should().Contain($"concurrent-append-payload-{i}");
     }
 
+    // AppendStoredOnceAsync (B2, разрез 6c51a42a §4): десять параллельных записей ОДНОГО
+    // featureId идут под тем же _falPersistLock — ровно одна запись и ровно одна живая
+    // карточка, остальные девять получают Duplicate. Без лока yield-окно дало бы всем десяти
+    // пустую историю на старте: каждая посчитала бы себя первой и послала свой broadcast —
+    // в ленте было бы десять карточек одной фичи.
+    [Fact]
+    public async Task AppendStoredOnceAsync_ДесятьПараллельныхОдногоFeatureId_ОднаЗаписьИОдинLive()
+    {
+        var user = _userStore.Add("ao-conc-user", "pw-123456", "user");
+        var projDir = Directory.CreateDirectory(Path.Combine(_dir, "proj_ao_conc")).FullName;
+        var project = _projectManager.Create("AoConc", projDir, user.Id, user.Username);
+        var session = await _sessions.CreateAsync(project.Id, ClaudeMode.Auto, resumeSessionId: "cs-ao-conc-1");
+        ClearAccumulator(session.Id);
+
+        var calls = Enumerable.Range(0, 10)
+            .Select(_ => _sessions.AppendStoredOnceAsync(
+                session.Id,
+                new StoredFeatureWorkflowConfirmedMessage
+                {
+                    FeatureId = "f-conc", FeatureTitle = "Фича", TemplateId = "builtin-full-cycle",
+                    TemplateName = "Полный цикл", ConfirmationSource = "model", Timestamp = 1_700_000_000_000,
+                },
+                new FeatureWorkflowConfirmedMessage("f-conc", null, "Фича", "builtin-full-cycle",
+                    "Полный цикл", [], "model", 1_700_000_000_000),
+                m => m is StoredFeatureWorkflowConfirmedMessage c && c.FeatureId == "f-conc"))
+            .ToArray();
+        var results = await Task.WhenAll(calls);
+
+        results.Count(r => r == ClaudeHomeServer.Services.Sessions.AppendStoredOnceResult.Added)
+            .Should().Be(1, "одна запись на фичу — дедуп и лок сериализуют ветку Load→Save");
+        results.Count(r => r == ClaudeHomeServer.Services.Sessions.AppendStoredOnceResult.Duplicate)
+            .Should().Be(9);
+        (await _history.LoadAsync(session.ClaudeSessionId!))
+            .OfType<StoredFeatureWorkflowConfirmedMessage>().Should().HaveCount(1);
+        _broadcaster.Session.Select(t => t.Message).OfType<FeatureWorkflowConfirmedMessage>()
+            .Should().HaveCount(1, "живая карточка — только у победителя записи");
+    }
+
     // Ход оборван раньше конца прогона тестов: аккумулятора уже нет, а финальный снимок
     // этапов («✕ сборка») и итог дописываются в сохранённую историю по toolUseId — карточка
     // «прервано · сборка» переживает F5. Промежуточный снимок без аккумулятора не пишется

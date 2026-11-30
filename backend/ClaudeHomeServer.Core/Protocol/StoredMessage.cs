@@ -28,6 +28,7 @@ namespace ClaudeHomeServer.Protocol;
 [JsonDerivedType(typeof(StoredImageLaunchMessage), "image_launch")]
 [JsonDerivedType(typeof(StoredImageFileMovedMessage), "image_file_moved")]
 [JsonDerivedType(typeof(StoredModuleRecord), "module_record")]
+[JsonDerivedType(typeof(StoredFeatureWorkflowConfirmedMessage), "feature_workflow_confirmed")]
 public abstract class StoredMessage { }
 
 public class StoredUserMessage(string text, string[]? attachedPaths = null, bool? viaAgent = null,
@@ -445,4 +446,28 @@ public class StoredModuleRecord : StoredMessage
     public JsonElement? Data { get; init; }
     public string Fallback { get; init; } = "";
     public long? Timestamp { get; init; }
+}
+
+// Карточка «маршрут фичи подтверждён автоматически» в ленте чата-источника (B2, разрез
+// 6c51a42a §4): снимок того авто-выбора, который был сделан при создании фичи — тот же
+// FeatureWorkflowReport, что лежит на задаче (TaskManager — единственный писатель). Карточка
+// ничего не запускает: ни платного хода оркестратора, ни нового чата, ни тоста.
+// FeatureId — ключ дедупа записи (AppendStoredOnceAsync): повторной карточки на фичу не будет,
+// даже если процесс упал после записи, но до подтверждения доставки.
+// ConfirmationSource — словарь FeatureWorkflow.ConfirmationSource (model | default);
+// TemplateName — имя шаблона на момент выбора (если шаблон удалён — его id, карточка обязана
+// говорить правду). Skipped — снятые optional-этапы выбранного маршрута.
+// Пишется в history.json вне хода (не в транскрипт CLI: модель её не видит).
+public class StoredFeatureWorkflowConfirmedMessage : StoredMessage
+{
+    public string FeatureId { get; init; } = "";
+    public string? ProjectId { get; init; }
+    public string FeatureTitle { get; init; } = "";
+    public string TemplateId { get; init; } = "";
+    public string TemplateName { get; init; } = "";
+    public IReadOnlyList<string> Skipped { get; init; } = [];
+    public string ConfirmationSource { get; init; } = "";
+    // Время авто-выбора (Unix-мс UTC) — то же число, что ConfirmedAt на маршруте: подпись
+    // поста и живой ленты, и после перезагрузки, не разъезжаются.
+    public long Timestamp { get; init; }
 }

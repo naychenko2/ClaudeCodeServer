@@ -532,4 +532,19 @@ public class WorkflowRecommenderTests : IDisposable
         wf.AutoConfirmed.Should().BeFalse("запись до M2: поле отсутствует — false");
         wf.ConfirmedByUser.Should().BeTrue();
     }
+
+    // B1 (c4): запись до этой фичи — без confirmationSource: читается как есть (источника нет) и
+    // сохраняет прежний autoConfirmed-fallback, на котором держится старый клиент. Миграции нет.
+    [Fact]
+    public void FeatureWorkflow_СтарыйJsonБезConfirmationSource_ПрежнийAutoConfirmedFallback()
+    {
+        var json = """{"TemplateId":"builtin-fast-track","Scope":"global","Stages":[],"Skipped":[],"ConfirmedVersion":1,"ConfirmedAt":"2026-11-01T00:00:00Z","ConfirmedByUser":false,"AutoConfirmed":true}""";
+
+        var wf = JsonSerializer.Deserialize<FeatureWorkflow>(json,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+
+        wf.ConfirmationSource.Should().BeNull("источника в старой записи нет — и выдумывать его нечем");
+        wf.AutoConfirmed.Should().BeTrue("прежний признак читается как раньше");
+        wf.ConfirmedByUser.Should().BeFalse();
+    }
 }

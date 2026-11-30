@@ -11,7 +11,7 @@ import { act, createElement } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { FeatureWorkflowConfirm } from './FeatureWorkflowConfirm';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../chat/__tests__/fakeDom';
-import type { ConfirmedRoute } from './FeatureWorkflowConfirmModel';
+import type { ConfirmedRoute, RecommendAnswer } from './FeatureWorkflowConfirmModel';
 import type { WorkflowProposal, WorkflowStage, WorkflowTemplate, WorkflowTemplateEntry } from '../../features/workflowTemplates/types';
 
 // Каталог подменена: тест выставляет его перед рендером (vi.mock хойстится выше констант).
@@ -21,11 +21,13 @@ const catalog = vi.hoisted(() => ({
   listGate: null as Promise<void> | null,
   // Ответ «Подобрать»: по умолчанию не завершается; тест подставляет управляемый промис.
   recommend: (() => new Promise<never>(() => {})) as () => Promise<unknown>,
+  // Ответ «Подтвердить»: по умолчанию — «тела нет» (старый сервер); тест гонки держит промис.
+  confirm: (() => Promise.resolve(null)) as () => Promise<unknown>,
 }));
 vi.mock('../../features/workflowTemplates/api', () => ({
   workflowTemplatesApi: {
     listTemplates: () => (catalog.listGate ?? Promise.resolve()).then(() => catalog.entries),
-    confirmWorkflow: () => Promise.resolve(),
+    confirmWorkflow: () => catalog.confirm(),
     recommendWorkflow: () => catalog.recommend(),
   },
 }));
@@ -121,7 +123,7 @@ describe('FeatureWorkflowConfirm: строка «шаблон изменился
   it('подтверждённый шаблон в каталоге не отредактирован — строки нет', async () => {
     catalog.entries = [entry(fullCycle(3))];
     const c = await renderBlock({ confirmed: CONFIRMED });
-    expect(text(c)).toContain('full-cycle v3 · снято: qa · подтвердил человек');
+    expect(text(c)).toContain('full-cycle v3 · снято: qa · подтверждено человеком');
     expect(text(c)).not.toContain('Шаблон изменился');
   });
 
@@ -203,18 +205,28 @@ describe('FeatureWorkflowConfirm: состояние «предложения н
   it('тихий режим + подтверждённый: только строка и «Сменить»; клик разворачивает полный блок', async () => {
     catalog.entries = [entry(fullCycle(3))];
     const c = await renderBlock({ confirmed: CONFIRMED, quiet: true });
-    expect(text(c)).toContain('full-cycle v3 · снято: qa · подтвердил человек');
+    expect(text(c)).toContain('full-cycle v3 · снято: qa · подтверждено человеком');
     expect(selectOf(c)).toBeNull();
     const change = findNodeByAttr(c, 'data-testid', 'feature-workflow-confirm-change')!;
     await act(async () => { (reactProps(change)!.onClick as () => void)(); });
     expect(selectOf(c)).not.toBeNull();
   });
 
-  it('автоподтверждение моделью — строка «выбрано моделью — можно сменить»', async () => {
+  it('автоподтверждение моделью (старый DTO без source) — строка «выбрано моделью» и бейдж «авто»', async () => {
     catalog.entries = [entry(fullCycle(3))];
     const c = await renderBlock({ confirmed: { ...CONFIRMED, autoConfirmed: true }, quiet: true });
-    expect(text(c)).toContain('выбрано моделью автоматически — выбор был очевиден');
+    expect(text(c)).toContain('выбрано моделью');
     expect(text(c)).toContain('авто');
+  });
+
+  it('B3: source=default — «по умолчанию» и бейдж «авто»; source=human — «подтверждено человеком», без «авто»', async () => {
+    catalog.entries = [entry(fullCycle(3))];
+    const c1 = await renderBlock({ confirmed: { ...CONFIRMED, source: 'default', skipped: [] }, quiet: true });
+    expect(text(c1)).toContain('по умолчанию');
+    expect(text(c1)).toContain('авто');
+    const c2 = await renderBlock({ confirmed: { ...CONFIRMED, source: 'human' }, quiet: true });
+    expect(text(c2)).toContain('подтверждено человеком');
+    expect(text(c2)).not.toContain('авто');
   });
 
   it('перерисовка с none на confirmed: строка подтверждённого, Select скрыт (тихий режим)', async () => {
@@ -227,18 +239,24 @@ describe('FeatureWorkflowConfirm: состояние «предложения н
     expect(selectOf(container)).not.toBeNull();
     await act(async () => { root.render(mk(CONFIRMED)); });
     expect(selectOf(container)).toBeNull();
-    expect(text(container)).toContain('подтвердил человек');
+    expect(text(container)).toContain('подтверждено человеком');
   });
 });
 
 describe('FeatureWorkflowConfirm: гонки и загрузка каталога (хвосты R-M5)', () => {
   beforeEach(() => { installFakeDom(); });
-  afterEach(() => { uninstallFakeDom(); catalog.listGate = null; catalog.recommend = () => new Promise<never>(() => {}); });
+  afterEach(() => {
+    uninstallFakeDom();
+    catalog.listGate = null;
+    catalog.recommend = () => new Promise<never>(() => {});
+    catalog.confirm = () => Promise.resolve(null);
+  });
 
   it('смена фичи во время подбора сбрасывает развёрнутый блок, поздний ответ не применяется', async () => {
     catalog.entries = [entry(fullCycle(3)), entry(fastTrack())];
-    let resolveRecommend!: (p: WorkflowProposal) => void;
-    catalog.recommend = () => new Promise<WorkflowProposal>(r => { resolveRecommend = r; });
+    type Answer = { proposal: WorkflowProposal | null; confirmed: ConfirmedRoute | null };
+    let resolveRecommend!: (a: Answer) => void;
+    catalog.recommend = () => new Promise<Answer>(r => { resolveRecommend = r; });
     const mk = (featureId: string) => createElement(FeatureWorkflowConfirm, {
       featureId, confirmed: CONFIRMED, quiet: true, isMobile: false,
     });
@@ -252,7 +270,7 @@ describe('FeatureWorkflowConfirm: гонки и загрузка каталог�
     await act(async () => { root.render(mk('f2')); });
     // Поздний ответ по f1 приходит уже в f2: предложение не применяется, а развёрнутость
     // сброшена сменой фичи — после конца запроса блок снова свёрнут в строку.
-    await act(async () => { resolveRecommend(PROPOSED_FAST); await new Promise(r => setTimeout(r, 0)); });
+    await act(async () => { resolveRecommend({ proposal: PROPOSED_FAST, confirmed: null }); await new Promise(r => setTimeout(r, 0)); });
     expect(text(container)).not.toContain('Предложение модели');
     expect(selectOf(container)).toBeNull();
   });
@@ -268,7 +286,47 @@ describe('FeatureWorkflowConfirm: гонки и загрузка каталог�
     expect(text(container)).not.toContain('full-cycle');
     expect(findNodeByAttr(container, 'data-testid', 'feature-workflow-confirm-line')).toBeNull();
     await act(async () => { release(); await new Promise(r => setTimeout(r, 0)); });
-    expect(text(container)).toContain('full-cycle v3 · снято: qa · подтвердил человек');
+    expect(text(container)).toContain('full-cycle v3 · снято: qa · подтверждено человеком');
+  });
+});
+
+describe('FeatureWorkflowConfirm: гонка «ручной confirm → поздний ответ подбора» (B3, F1)', () => {
+  beforeEach(() => { installFakeDom(); });
+  afterEach(() => {
+    uninstallFakeDom();
+    catalog.listGate = null;
+    catalog.recommend = () => new Promise<never>(() => {});
+    catalog.confirm = () => Promise.resolve(null);
+  });
+
+  it('поздний default-ответ подбора после ручного confirm не меняет человеческий маршрут', async () => {
+    catalog.entries = [entry(fullCycle(3))];
+    // TCS: подбор и подтверждение — отложенные промисы, тест решает порядок их ответов.
+    let resolveRecommend!: (a: RecommendAnswer) => void;
+    catalog.recommend = () => new Promise<RecommendAnswer>(r => { resolveRecommend = r; });
+    let resolveConfirm!: (r: ConfirmedRoute | null) => void;
+    const c = await renderBlock({ routeRequired: true });
+    // Подбор запущен и «в полёте».
+    await act(async () => { (reactProps(findNodeByAttr(c, 'data-testid', 'feature-workflow-confirm-recommend')!)!.onClick as () => void)(); });
+    expect(text(c)).toContain('Подбираем маршрут');
+    // Человек не ждёт ответа модели: «Выбрать вручную» → шаблон → «Подтвердить маршрут».
+    await act(async () => { (reactProps(findNodeByAttr(c, 'data-testid', 'feature-workflow-confirm-manual')!)!.onClick as () => void)(); });
+    await selectTemplate(c, 'global:full-cycle');
+    catalog.confirm = () => new Promise<ConfirmedRoute | null>(r => { resolveConfirm = r; });
+    await act(async () => { (reactProps(findNodeByAttr(c, 'data-testid', 'feature-workflow-confirm-submit')!)!.onClick as () => void)(); });
+    await act(async () => { resolveConfirm({ ...CONFIRMED, source: 'human' }); await new Promise(r => setTimeout(r, 0)); });
+    // Подтверждённое человеком видно сразу (Ф-2.15).
+    expect(text(c)).toContain('подтверждено человеком');
+    // Поздний ответ подбора (тот, что был запущен до confirm) несёт авто-выбор default —
+    // он устарел по поколению и не перетирает решение человека. Без гарда поколения
+    // (sameRequest в модели) этот тест краснеет: default-строка легла бы поверх human.
+    await act(async () => {
+      resolveRecommend({ proposal: null, confirmed: { ...CONFIRMED, source: 'default', skipped: [] } });
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(text(c)).toContain('подтверждено человеком');
+    expect(text(c)).not.toContain('по умолчанию');
+    expect(text(c)).not.toContain('Подбираем маршрут');
   });
 });
 
@@ -315,11 +373,11 @@ describe('FeatureWorkflowConfirm: состояния блока (F03)', () => {
     expect(text(c)).toContain('Пока не подтвердите, исполнители фичи не стартуют.');
   });
 
-  it('подтверждено человеком: «✓ маршрут», «подтвердил человек», «Почему так» раскрывает confirmed.rationale', async () => {
+  it('подтверждено человеком: «✓ маршрут», «подтверждено человеком», «Почему так» раскрывает confirmed.rationale', async () => {
     catalog.entries = [entry(fullCycle(3))];
     const c = await renderBlock({ confirmed: { ...CONFIRMED, rationale: 'Бэк и экраны — подходит этот шаблон' }, quiet: true });
     expect(text(c)).toContain('✓ маршрут');
-    expect(text(c)).toContain('подтвердил человек');
+    expect(text(c)).toContain('подтверждено человеком');
     expect(text(c)).not.toContain('авто');
     expect(text(c)).not.toContain('Бэк и экраны — подходит этот шаблон');
     await act(async () => { (reactProps(byTestId(c, 'feature-workflow-confirm-why')!)!.onClick as () => void)(); });
@@ -333,12 +391,27 @@ describe('FeatureWorkflowConfirm: состояния блока (F03)', () => {
     expect(text(c)).not.toContain('**');
   });
 
-  it('подтверждено моделью: тег «авто» и «выбрано моделью автоматически — выбор был очевиден»; без снятых — «все этапы»', async () => {
+  it('подтверждено моделью: тег «авто» и «выбрано моделью»; без снятых — «все этапы»', async () => {
     catalog.entries = [entry(fullCycle(3))];
     const c = await renderBlock({ confirmed: { ...CONFIRMED, skipped: [], autoConfirmed: true }, quiet: true });
     expect(text(c)).toContain('авто');
     expect(text(c)).toContain('full-cycle v3 · все этапы');
-    expect(text(c)).toContain('выбрано моделью автоматически — выбор был очевиден');
+    expect(text(c)).toContain('выбрано моделью');
+  });
+
+  it('B3: «Почему так» model — rationale с подписью «выбрано моделью»; default — детерминированный текст без rationale', async () => {
+    catalog.entries = [entry(fullCycle(3))];
+    const withRationale = { ...CONFIRMED, source: 'model', rationale: 'по описанию фичи', proposedAt: '2026-11-12T18:02:00' };
+    const c1 = await renderBlock({ confirmed: withRationale, quiet: true });
+    await act(async () => { (reactProps(byTestId(c1, 'feature-workflow-confirm-why')!)!.onClick as () => void)(); });
+    expect(text(c1)).toContain('по описанию фичи');
+    expect(text(c1)).toContain('выбрано моделью');
+    // default: rationale предложения не показывается, вместо него — детерминированное объяснение.
+    const defaulted = { ...CONFIRMED, source: 'default', skipped: [], rationale: 'сомнительное предложение' };
+    const c2 = await renderBlock({ confirmed: defaulted, quiet: true });
+    await act(async () => { (reactProps(byTestId(c2, 'feature-workflow-confirm-why')!)!.onClick as () => void)(); });
+    expect(text(c2)).toContain('не дала пригодного предложения');
+    expect(text(c2)).not.toContain('сомнительное предложение');
   });
 
   it('смена шаблона человеком: тег «сменили вы», обоснования модели в DOM нет', async () => {
@@ -372,6 +445,31 @@ describe('FeatureWorkflowConfirm: состояния блока (F03)', () => {
     expect(selectOf(c)).toBeNull();
     await act(async () => { (reactProps(byTestId(c, 'feature-workflow-confirm-manual')!)!.onClick as () => void)(); });
     expect(selectOf(c)).not.toBeNull();
+  });
+});
+
+describe('FeatureWorkflowConfirm: F1 — подтверждённый старше диагностического предложения', () => {
+  beforeEach(() => { installFakeDom(); });
+  afterEach(() => { uninstallFakeDom(); });
+
+  it('confirmed + предложение к другому шаблону: «Сменить» открывается на подтверждённом и с его снятием', async () => {
+    catalog.entries = [entry(fullCycle(3)), entry(fastTrack())];
+    const c = await renderBlock({ proposal: PROPOSED_FAST, confirmed: CONFIRMED, quiet: true });
+    // Тихая строка — о подтверждённом маршруте (не о предложении).
+    expect(text(c)).toContain('full-cycle v3 · снято: qa');
+    const change = findNodeByAttr(c, 'data-testid', 'feature-workflow-confirm-change')!;
+    await act(async () => { (reactProps(change)!.onClick as () => void)(); });
+    // Select — подтверждённый шаблон, а не предложенный fast-track.
+    expect(reactProps(selectOf(c))!.value).toBe('global:full-cycle');
+    // Лестница начинается с снятия подтверждённого: 'qa' — в ряду «Снято».
+    expect(findNodeByAttr(c, 'aria-label', 'Этап «Проверка» снят')).not.toBeNull();
+  });
+
+  it('предложения нет вовсе — редактор тоже на подтверждённом (прежнее поведение сохранено)', async () => {
+    catalog.entries = [entry(fullCycle(3))];
+    const c = await renderBlock({ confirmed: CONFIRMED });
+    expect(reactProps(selectOf(c))!.value).toBe('global:full-cycle');
+    expect(findNodeByAttr(c, 'aria-label', 'Этап «Проверка» снят')).not.toBeNull();
   });
 });
 

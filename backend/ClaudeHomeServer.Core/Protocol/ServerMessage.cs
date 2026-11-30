@@ -554,6 +554,15 @@ public record WorkLoopMessage(bool Active, int Iteration, int MaxIterations, str
 public record WorkLoopStoppedMessage(string Reason, string Text)
     : ServerMessage("work_loop_stopped");
 
+// Живая пара карточки «авто-выбор маршрута фичи» (B2, разрез 6c51a42a §4): состав —
+// ровно тот же, что у StoredFeatureWorkflowConfirmedMessage (живая лента и перезагрузка по
+// истории должны показывать одно и то же). Вещается ровно один раз на фичу — после удачной
+// записи в историю (AppendStoredOnceAsync); дубль карточки живой ленты не получает.
+public record FeatureWorkflowConfirmedMessage(string FeatureId, string? ProjectId, string FeatureTitle,
+    string TemplateId, string TemplateName, IReadOnlyList<string> Skipped, string ConfirmationSource,
+    long Timestamp)
+    : ServerMessage("feature_workflow_confirmed");
+
 // Состав контекста чата сменился (фича chat-context): полный снимок списка материалов —
 // как pending_messages, клиент может подключиться в любой момент, а список короткий
 // (потолок 50 на PUT), поэтому дельту не гоняем. SessionId — в базовом поле, рассылка

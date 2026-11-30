@@ -79,6 +79,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     private readonly IPersonaLookup? _personas;
     // Стор шаблонов процесса фичи (слепок этапа в Create); null — легаси без шаблонов.
     private readonly WorkflowTemplateStore? _workflows;
+    // Узкий шов проверки фич-флага владельца (Core → реализация Main): Tasks нужен ровно один
+    // признак — включено ли авто-подтверждение маршрута у владельца фичи
+    // (feature-workflow-auto-confirm, разрез 6c51a42a). Единственная точка чтения этой оси —
+    // WorkflowAutoConfirmEnabled ниже: рекомендатель и авто-путь спрашивают её здесь, а не держат
+    // свой экземпляр гейта. null — шва нет: считаем ось ВЫКЛЮЧЕННОЙ (прежнее поведение), отсутствие
+    // гейта не включает новую ось молча.
+    private readonly IFeatureFlagGate? _flags;
     // Журнал событий фичи (волна 3, Б8b): append-only JSONL. Запись переходов задач
     // фичи (старт/остановка/ожидание/статус/вердикт/снятие) — см. WriteJournalTransitions.
     // Опциональный: тесты без журнала (null) пишут в воздух. Та же вертикаль (Tasks.Journal),
@@ -107,10 +114,16 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // RouteContinuation), а не число сигналов. Отдельного события для авто-пути нет.
     public event Action<TaskItem>? WorkflowRouteRecorded;
 
+    // Авто-выбор маршрута записан вместе с его pending-отчётом (B1, разрез 6c51a42a §3): знак для
+    // подписчика доставки (FeatureWorkflowReportService, B2). Это НЕ доставка: карточку пишет
+    // подписчик после записи в историю чата; здесь — только «есть что доставить». Без сигнала
+    // отчёт всё равно остаётся в сторе и поднимается при старте подписчика.
+    public event Action<TaskItem>? WorkflowReportPending;
+
     public TaskManager(IConfiguration config, IProjectEventLogService? events = null,
         ITaskNotificationDispatcher? notif = null, IPersonaLookup? personas = null,
         FeatureJournalStore? journal = null, ILogger<TaskManager>? log = null,
-        WorkflowTemplateStore? workflows = null)
+        WorkflowTemplateStore? workflows = null, IFeatureFlagGate? flags = null)
     {
         _workflows = workflows;
         _events = events;
@@ -118,6 +131,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         _personas = personas;
         _journal = journal;
         _log = log;
+        _flags = flags;
         var dataDir = Path.GetDirectoryName(
             config["DataPath"] ?? Path.Combine(AppContext.BaseDirectory, "data", "projects.json"))!;
         _storePath = Path.Combine(dataDir, "tasks.json");
@@ -791,33 +805,76 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         return epic;
     }
 
-    // Единственный писатель epic.Workflow (И7): подтверждение человека (B4b). Запись под замком маршрута —
-    // параллельный Create шага видит старый или новый маршрут целиком.
+    // Авто-подтверждение маршрута включено у этого владельца (dark launch feature-workflow-auto-confirm,
+    // разрез 6c51a42a). Единственная точка чтения этой оси в Tasks; без подключённого гейта — выключено.
+    public bool WorkflowAutoConfirmEnabled(string ownerId) =>
+        _flags?.IsEnabled(ownerId, FeatureFlagKeys.FeatureWorkflowAutoConfirm) == true;
+
+    // Тестовый шов (образец — PlanReplaceInterleaveHook): внутри _workflowLock, ПОСЛЕ проверки
+    // «маршрута ещё нет» и ДО записи. Нужен, чтобы проверить саму атомарность: другой подтверждающий
+    // не может встать между проверкой и записью — он ждёт этот же замок.
+    internal Action? ConfirmWorkflowInterleaveHook { get; set; }
+
+    // Единственный писатель epic.Workflow (И7): подтверждение человека (B4b) и авто-выбор (B1).
+    // Запись под замком маршрута — параллельный Create шага видит старый или новый маршрут целиком.
     // M3: onlyIfUnconfirmed — путь авто-подтверждения: проверка «маршрута ещё нет» делается ВНУТРИ замка,
     // иначе человек, подтвердивший между проверкой и записью, был бы затёрт. Маршрут уже есть — ничего
     // не пишем и возвращаем null. И7 сохраняется: писатель Workflow по-прежнему один — этот метод.
-    public TaskItem? ConfirmWorkflow(string epicId, FeatureWorkflow workflow, bool onlyIfUnconfirmed = false)
+    //
+    // B1 (разрез 6c51a42a §1): source — источник выбора (WorkflowConfirmationSources), он ставит
+    // производные ConfirmedByUser/AutoConfirmed в этой единственной точке (human → true/false,
+    // model|default → false/true): ни один вызывающий не пишет три поля сам. Неизвестное значение —
+    // отказ до записи (null), как в ValidateFeatureFields: «тихо отбрасывать неверное нельзя».
+    // null — вызов без источника (старый путь и тесты до этой фичи): ConfirmationSource не пишется,
+    // переданные производные остаются как есть.
+    //
+    // B1 (§3): авто-путь (onlyIfUnconfirmed) при непустом SourceSessionId эпика и включённой оси
+    // владельца пишет под этим же замком и pending-отчёт — снимок авто-выбора. Маршрут и отчёт —
+    // одно состояние: два параллельных авто-подбора дают ровно один отчёт (проверку выигрывает один).
+    // Ручное подтверждение отчёта не создаёт никогда: о своём выборе человеку сообщает его собственный
+    // вызов, а не карточка.
+    public TaskItem? ConfirmWorkflow(string epicId, FeatureWorkflow workflow, bool onlyIfUnconfirmed = false,
+        string? source = null)
     {
         var epic = GetById(epicId);
         if (epic is null || epic.Role != TaskRoles.Feature) return null;
+        if (source is not null && !WorkflowConfirmationSources.All.Contains(source)) return null;
+        // Ось владельца читается ДО лока: это настройка человека, а не состояние задачи, и держать
+        // чужой лок (UserStore) под нашим — второй порядок обхода без нужды.
+        var autoConfirmOn = onlyIfUnconfirmed && WorkflowAutoConfirmEnabled(epic.OwnerId ?? "");
+        FeatureWorkflowReport? report = null;
         lock (_workflowLock)
         {
             if (onlyIfUnconfirmed && epic.Workflow is not null) return null;
+            ConfirmWorkflowInterleaveHook?.Invoke();
+            if (source is not null)
+            {
+                workflow.ConfirmationSource = source;
+                workflow.ConfirmedByUser = source == WorkflowConfirmationSources.Human;
+                workflow.AutoConfirmed = source != WorkflowConfirmationSources.Human;
+            }
+            if (autoConfirmOn && epic.SourceSessionId is { Length: > 0 } sourceSession)
+                report = BuildWorkflowReportLocked(epic, workflow, sourceSession);
             epic.Workflow = workflow;
+            if (report is not null) epic.WorkflowReport = report;
             epic.UpdatedAt = DateTime.UtcNow;
         }
         ScheduleSave();
-        // B3 «Персоны заводят фичи сами» (продолжение): сигнал «маршрут записан» — вне
-        // _workflowLock и только после удачного Flush (образец соседней авто-доставки отчёта):
-        // продолжение, построенное по незаписанному маршруту, теряется при крахе процесса,
-        // а недоставленное продолжение поднимает startup recovery по стору операций. Неудача
-        // Flush — не сигнал: состояние в памяти, запись догонит следующая правка, о ней — лог.
-        // Любое успешное подтверждение (ручное и авто) даёт ровно один сигнал; повторные
-        // решения не будят дважды — это держит CAS подписчика, а не фильтр здесь.
+        // Оба сигнала — вне _workflowLock и только после удачного Flush: одного на оба (разрез
+        // 6c51a42a §3 и B3 «Персоны заводят фичи сами», продолжение). Сигнал, построенный по
+        // незаписанному состоянию, теряется при крахе процесса: карточка, отправленная по
+        // недозаписанному отчёту, не повторится — но сам отчёт остаётся pending в сторе и
+        // поднимется при старте доставщика (B2); недоставленное продолжение поднимает startup
+        // recovery по стору операций. Неудача Flush — ни одного сигнала: состояние в памяти,
+        // запись догонит следующая правка, о ней сообщает лог (инвариант B1: отчёт не уходит
+        // в доставку по недозаписанному маршруту).
+        // Любое успешное подтверждение (ручное и авто) даёт ровно один сигнал маршрута; повторные
+        // решения не будят дважды — это держит CAS подписчика, а не фильтр здесь. Сигнал доставки
+        // — только когда есть что доставить: ручное подтверждение отчёт не создаёт никогда.
         try { Flush(); }
         catch (Exception ex)
         {
-            _log?.LogWarning(ex, "маршрут {Epic}: состояние не доехало до диска — сигнала продолжения нет", epicId);
+            _log?.LogWarning(ex, "маршрут {Epic}: состояние не доехало до диска — ни сигнала продолжения, ни сигнала доставки; отчёт остаётся pending", epicId);
             return epic;
         }
         try { WorkflowRouteRecorded?.Invoke(epic); }
@@ -826,7 +883,80 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             // Подписчик не роняет путь подтверждения: его исключения остаются у него (BackgroundService)
             _log?.LogWarning(ex, "маршрут {Epic}: сигнал подписчику продолжения не дошёл", epicId);
         }
+        if (report is not null)
+        {
+            try { WorkflowReportPending?.Invoke(epic); }
+            catch (Exception ex)
+            {
+                _log?.LogWarning(ex, "отчёт маршрута {Epic}: сигнал подписчику доставки не дошёл — пойдёт по pending", epicId);
+            }
+        }
         return epic;
+    }
+
+    // Снимок авто-выбора для отчёта (разрез 6c51a42a §4): источник, шаблон и его теперешнее имя,
+    // снятые этапы, время — то, что карточка в чате покажет как факт авто-выбора. Имя шаблона
+    // читается под _workflowLock: тот же порядок лока, что у BuildStageSnapshot (чтение стора
+    // шаблонов внутри лока маршрута уже есть в этом файле). Имя берётся с текущей версии шаблона;
+    // если шаблон удалён — его id: карточка обязана говорить правду, а не выдуманное имя.
+    private FeatureWorkflowReport BuildWorkflowReportLocked(TaskItem epic, FeatureWorkflow workflow, string sourceSessionId)
+    {
+        var scope = string.Equals(workflow.Scope, "project", StringComparison.Ordinal)
+            ? WorkflowTemplateScope.Project : WorkflowTemplateScope.Global;
+        var name = _workflows?.Get(workflow.TemplateId, scope, epic.ProjectId)?.Name;
+        return new FeatureWorkflowReport
+        {
+            State = FeatureWorkflowReportStates.Pending,
+            SourceSessionId = sourceSessionId,
+            ConfirmationSource = workflow.ConfirmationSource ?? "",
+            TemplateId = workflow.TemplateId,
+            TemplateName = string.IsNullOrWhiteSpace(name) ? workflow.TemplateId : name!,
+            Skipped = workflow.Skipped.ToList(),
+            ConfirmedAt = workflow.ConfirmedAt,
+        };
+    }
+
+    // B1/B2: занять отчёт доставки (pending → sending) под замком маршрута. Ровно один вызов
+    // получает true: второй доставщик этого же процесса — нет; после краха процесса отчёт
+    // остаётся pending и берётся заново (дубль карточки не даёт AppendStoredOnceAsync, B2).
+    public bool TryClaimWorkflowReport(string featureId)
+    {
+        var epic = GetById(featureId);
+        if (epic is null) return false;
+        lock (_workflowLock)
+        {
+            if (epic.WorkflowReport is not { } r || r.State != FeatureWorkflowReportStates.Pending) return false;
+            r.State = FeatureWorkflowReportStates.Sending;
+            epic.UpdatedAt = DateTime.UtcNow;
+        }
+        ScheduleSave();
+        return true;
+    }
+
+    // B1/B2: итост доставки отчёта. sent — карточка записана в чат; pending — временный сбой
+    // записи, отчёт возвращается в очередь с причиной (журнал повторов); skipped — терминально
+    // не доставляется (чата нет/чужой/не того проекта), без карточки и без нового чата.
+    // Переход разрешён только из pending/sending: доставщик не может «доставить» уже доставленный
+    // или закрытый отчёт. Возвращает false, если отчёта нет или переход недопустим.
+    public bool SettleWorkflowReport(string featureId, string state, string? reason = null)
+    {
+        if (!FeatureWorkflowReportStates.All.Contains(state) || state == FeatureWorkflowReportStates.Sending)
+            return false;
+        var epic = GetById(featureId);
+        if (epic is null) return false;
+        lock (_workflowLock)
+        {
+            if (epic.WorkflowReport is not { } r) return false;
+            var from = r.State == FeatureWorkflowReportStates.Pending || r.State == FeatureWorkflowReportStates.Sending;
+            if (!from) return false;
+            // sent имеет смысл только для занятого отчёта: «доставлен» без занятия — ошибка вызова.
+            if (state == FeatureWorkflowReportStates.Sent && r.State != FeatureWorkflowReportStates.Sending) return false;
+            r.State = state;
+            r.Reason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+            epic.UpdatedAt = DateTime.UtcNow;
+        }
+        ScheduleSave();
+        return true;
     }
 
     // B03: человек отказался от обновления v1→vN. Правит только поле DismissedUpdateVersion уже

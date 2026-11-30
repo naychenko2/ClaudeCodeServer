@@ -29,6 +29,11 @@ export const FLAGS = {
   // чата, возможность адаптера — отдельная ось. Dark launch, выключено по умолчанию.
   // Ключ дублирует бэковый FeatureFlagCatalog.
   midTurnSteering: 'mid-turn-steering',
+  // Авто-выбор маршрута фичи (разрез 6c51a42a): при создании маршрут подтверждается
+  // предложением модели (model) или каноническим «Полным циклом» (default). Ось — бэковая;
+  // фронт ею сохранённые данные не скрывает: источник маршрута показывается независимо
+  // от флага. Ключ дублирует бэковый FeatureFlagCatalog.
+  featureWorkflowAutoConfirm: 'feature-workflow-auto-confirm',
 } as const;
 
 export type FlagKey = (typeof FLAGS)[keyof typeof FLAGS];

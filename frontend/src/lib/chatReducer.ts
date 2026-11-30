@@ -277,7 +277,7 @@ export const PERSISTED_KINDS = new Set<ChatItem['kind']>([
   'ask_question', 'plan_review', 'team_plan', 'team_escalation',
   'file_changed', 'result', 'fal_cost', 'glif_cost', 'compact_boundary', 'context_pruned', 'error',
   'work_loop_stopped', 'model_switched', 'branched_from', 'interrupted',
-  'image_launch', 'image_file_moved', 'module_record',
+  'image_launch', 'image_file_moved', 'module_record', 'feature_workflow_confirmed',
 ]);
 
 // Стоит ли заменить живую ленту историей с сервера: сравнение длин БЕЗ live-only
@@ -372,11 +372,22 @@ export function historyTurnFinished(items: ChatItem[]): boolean {
 // Остаточный риск прежний: середина хода, ответ пришёл с другого устройства,
 // interaction_resolved прошёл мимо — карточка висит до конца хода.
 export function adoptServerHistory(serverItems: ChatItem[], prevItems: ChatItem[]): ChatItem[] {
-  if (turnAlreadyEnded(serverItems)) return serverItems;
+  // Карточка авто-выбора маршрута (B2): бэкенд пишет её в историю ДО рассылки live-события
+  // (AppendStoredOnceAsync), поэтому live-карточка в ленте означает, что запись там уже есть.
+  // Снимок, снятый до записи, устаревший — без переноса подмена снесла бы карточку до
+  // следующей загрузки. Это не интерактивная карточка: «конец хода» не делает её зомби,
+  // поэтому её перенос не зависит от turnAlreadyEnded (в отличие от permission_request).
+  const wfKnown = new Set<string>();
+  for (const it of serverItems) if (it.kind === 'feature_workflow_confirmed') wfKnown.add(it.featureId);
+  const wfCarry = prevItems.filter(it =>
+    it.kind === 'feature_workflow_confirmed' && !wfKnown.has(it.featureId));
+  if (turnAlreadyEnded(serverItems))
+    return wfCarry.length ? [...serverItems, ...wfCarry] : serverItems;
   const known = new Set<string>();
   for (const it of serverItems) if (it.kind === 'permission_request') known.add(it.requestId);
   const carry = prevItems.filter(it =>
-    it.kind === 'permission_request' && !it.resolved && !known.has(it.requestId));
+    (it.kind === 'permission_request' && !it.resolved && !known.has(it.requestId))
+    || (it.kind === 'feature_workflow_confirmed' && !wfKnown.has(it.featureId)));
   return carry.length ? [...serverItems, ...carry] : serverItems;
 }
 
@@ -1099,6 +1110,22 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
       // Явная остановка цикла «до готово» (лимит/ошибка/ручной стоп) — системная строка
       // в ленту, текст готов с сервера. Персистится в историю (см. PERSISTED_KINDS)
       return withItems([...prev.items, { kind: 'work_loop_stopped', reason: msg.reason, text: msg.text }]);
+
+    case 'feature_workflow_confirmed': {
+      // Карточка «маршрут фичи выбран автоматически» (B2, разрез 6c51a42a §4): снимок
+      // авто-выбора при создании фичи. Ничего не запускает и не просит — только лента.
+      // Дедуп по featureId, а не по хвосту ленты: веерная рассылка (session- и project-
+      // группа) приносит одно событие дважды, и та же запись могла прийти раньше из
+      // истории — карточка на фичу ровно одна. Разные фичи — свои карточки.
+      if (prev.items.some(it => it.kind === 'feature_workflow_confirmed' && it.featureId === msg.featureId))
+        return prev;
+      return withItems([...prev.items, {
+        kind: 'feature_workflow_confirmed',
+        featureId: msg.featureId, projectId: msg.projectId, featureTitle: msg.featureTitle,
+        templateId: msg.templateId, templateName: msg.templateName,
+        skipped: msg.skipped, confirmationSource: msg.confirmationSource, timestamp: msg.timestamp,
+      }]);
+    }
 
     case 'team_implement':
       // Режим «Командная реализация»: приходит при каждом изменении (вкл/стадия/волна/авто/стоп).

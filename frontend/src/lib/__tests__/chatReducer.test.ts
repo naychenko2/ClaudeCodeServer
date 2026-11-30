@@ -961,6 +961,111 @@ describe('applyServerMessage: work_loop_stopped', () => {
   });
 });
 
+// --- feature_workflow_confirmed: карточка авто-выбора маршрута (B2, разрез 6c51a42a §4) ---
+// Инвариант шага: карточка на фичу ровно одна на всех путях — первый live, повторный live
+// (веерная рассылка), история+live, устаревшая история после live. Разные фичи — свои карточки.
+
+describe('applyServerMessage: feature_workflow_confirmed', () => {
+  const wf = (featureId: string, over: Partial<Record<string, unknown>> = {}): Omit<ServerMessage, 'sessionId'> =>
+    ({
+      type: 'feature_workflow_confirmed', featureId, projectId: 'p1',
+      featureTitle: 'Фича «Тест»', templateId: 'builtin-full-cycle', templateName: 'Полный цикл',
+      skipped: ['design', 'qa'], confirmationSource: 'model', timestamp: 1700000000000,
+      ...over,
+    }) as Omit<ServerMessage, 'sessionId'>;
+  const wfId = (i: ChatItem): string => (i as Extract<ChatItem, { kind: 'feature_workflow_confirmed' }>).featureId;
+
+  it('добавляет карточку с полным составом события', () => {
+    const next = run([wf('f1')]);
+    expect(next.items).toEqual([{
+      kind: 'feature_workflow_confirmed', featureId: 'f1', projectId: 'p1',
+      featureTitle: 'Фича «Тест»', templateId: 'builtin-full-cycle', templateName: 'Полный цикл',
+      skipped: ['design', 'qa'], confirmationSource: 'model', timestamp: 1700000000000,
+    }]);
+  });
+
+  it('повторный live того же featureId — одна карточка (состояние той же ссылкой)', () => {
+    const first = run([wf('f1')]);
+    const second = applyServerMessage(first, msg(wf('f1')));
+    expect(second).toBe(first);
+    expect(second.items).toHaveLength(1);
+  });
+
+  it('два разных featureId — карточка на каждую фичу', () => {
+    const next = run([wf('f1'), wf('f2', { featureTitle: 'Фича «Другая»' })]);
+    expect(next.items.map(wfId)).toEqual(['f1', 'f2']);
+  });
+
+  it('история + повторный live — карточка остаётся одной', () => {
+    const raw = [
+      { kind: 'user_message', text: 'заведи фичу', timestamp: 1 },
+      { kind: 'feature_workflow_confirmed', featureId: 'f1', projectId: 'p1', featureTitle: 'Фича «Тест»',
+        templateId: 'builtin-full-cycle', templateName: 'Полный цикл', skipped: [],
+        confirmationSource: 'default', timestamp: 2 },
+    ];
+    const items = normalizeHistory(raw);
+    // запись истории поднимается как есть: тот же состав, что у live-события
+    expect(items[1]).toEqual(raw[1]);
+    const initial = state({ items });
+    const next = applyServerMessage(initial, msg(wf('f1')));
+    expect(next).toBe(initial);
+    expect(next.items.filter(i => i.kind === 'feature_workflow_confirmed')).toHaveLength(1);
+  });
+
+  it('карточка — stored kind: считается в сверке длин в обе стороны', () => {
+    const u = (text: string): ChatItem => ({ kind: 'user_message', text });
+    const card: ChatItem = {
+      kind: 'feature_workflow_confirmed', featureId: 'f1', projectId: 'p1', featureTitle: 'Ф',
+      templateId: 't', templateName: 'Полный цикл', skipped: [], confirmationSource: 'model', timestamp: 2,
+    };
+    // история с карточкой новее живой ленты без неё
+    expect(serverHistoryNewer([u('в'), card], [u('в')])).toBe(true);
+    // устаревшая история без карточки не новее живой ленты с ней
+    expect(serverHistoryNewer([u('в')], [u('в'), card])).toBe(false);
+  });
+});
+
+describe('adoptServerHistory: карточка маршрута переживает подмену', () => {
+  const u = (text: string): ChatItem => ({ kind: 'user_message', text });
+  const t = (text: string): ChatItem => ({ kind: 'text', text });
+  const res = (): ChatItem => ({ kind: 'result', subtype: 'success', durationMs: 1, numTurns: 1 });
+  const perm = (requestId: string): ChatItem =>
+    ({ kind: 'permission_request', requestId, toolName: 'Bash', toolInput: { command: 'ls' }, resolved: false });
+  const card = (featureId: string): ChatItem => ({
+    kind: 'feature_workflow_confirmed', featureId, projectId: 'p1', featureTitle: 'Ф',
+    templateId: 't', templateName: 'Полный цикл', skipped: [], confirmationSource: 'model', timestamp: 2,
+  });
+
+  it('устаревшая история (ход кончен) не удаляет уже пришедшую live-карточку: переносится в конец', () => {
+    // Снимок снят до записи карточки (AppendStoredOnceAsync ещё не отработал), а live уже
+    // доехал. «Конец хода» не делает карточку зомби: бэкенд пишет её в историю до рассылки,
+    // поэтому следующая загрузка её принесёт — до того момента карточка живая
+    const server: ChatItem[] = [u('делай'), t('готово'), res()];
+    const out = adoptServerHistory(server, [u('делай'), card('f1')]);
+    expect(out.slice(0, 3)).toEqual(server);
+    expect(out.at(-1)).toMatchObject({ kind: 'feature_workflow_confirmed', featureId: 'f1' });
+  });
+
+  it('в истории уже есть та же карточка — второй не плодим (той же ссылкой)', () => {
+    const server: ChatItem[] = [u('делай'), card('f1'), res()];
+    expect(adoptServerHistory(server, [u('делай'), card('f1')])).toBe(server);
+  });
+
+  it('идущий ход: карточка переносится вместе с нерешённым permission_request, порядок prev сохранён', () => {
+    const server: ChatItem[] = [u('делай'), t('работаю…')];
+    const prev: ChatItem[] = [u('делай'), card('f1'), perm('r1')];
+    const out = adoptServerHistory(server, prev);
+    expect(out.slice(2).map(i => i.kind)).toEqual(['feature_workflow_confirmed', 'permission_request']);
+  });
+
+  it('карточек в prev нет — serverItems как есть (той же ссылкой), и при конченом ходе', () => {
+    const ongoing: ChatItem[] = [u('делай'), t('работаю…')];
+    expect(adoptServerHistory(ongoing, [u('делай')])).toBe(ongoing);
+    const ended: ChatItem[] = [u('делай'), t('готово'), res()];
+    expect(adoptServerHistory(ended, [u('делай')])).toBe(ended);
+  });
+});
+
 describe('normalizeHistory: interrupted', () => {
   it('отметка «Стоп» из истории — элемент interrupted со временем, «Повторить» живёт', () => {
     const items = normalizeHistory([

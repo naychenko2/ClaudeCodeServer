@@ -6162,4 +6162,119 @@ public class TasksControllerTests : IClassFixture<TasksControllerTests.Host>
             "Origin ставит только серверный WithdrawMergeTail, ни одна дверь его из тела не принимает");
     }
 
+    // ─── B3: REST-двери при включённой оси feature-workflow-auto-confirm (разрез 6c51a42a) ──
+    // Ось per-owner: включаем для владельца класса и снимаем в finally — класс один, OFF-тесты
+    // выше обязаны остаться прежними. Дешёвый раннер этого хоста отвечает «[]» (не разобрано):
+    // под осью это default-маршрут из кода, вне оси — ничего. Счёт вызовов модели проверяется
+    // там, где раннер управляемый (TaskWorkflowControllerTests, TaskWorkflowToolsetTests); здесь
+    // — конечное состояние дверей: ровно один маршрут, сохранённый чат-источник, карточка только
+    // там, где есть чат-источник.
+
+    private async Task SetAutoConfirmAsync(bool on) =>
+        (await _client.PutAsJsonAsync("/api/feature-flags/feature-workflow-auto-confirm", new { enabled = on }))
+            .EnsureSuccessStatusCode();
+
+    /// <summary>Ждём факта (появления маршрута) с верхним пределом 2 с, а не «поспим».</summary>
+    private async Task<TaskItem?> WaitWorkflowAsync(string id)
+    {
+        for (var i = 0; i < 40; i++)
+        {
+            var t = Tasks.GetById(id);
+            if (t?.Workflow is not null) return t;
+            await Task.Delay(50);
+        }
+        return Tasks.GetById(id);
+    }
+
+    /// <summary>PUT, превративший задачу в фичу, даёт ровно один default-маршрут и не трогает
+    /// чат-источник: карточка идёт исходному чату, а не тому, кто правил. Мутация — убрать
+    /// вызов StartOnFeatureConversion в TasksController.Update: epic.Workflow останется null.</summary>
+    [Fact]
+    public async Task Он_Put_ПереводЗадачиВФичу_ОдинDefaultМаршрут_ИсточникСохранён()
+    {
+        await SetAutoConfirmAsync(true);
+        try
+        {
+            var chat = await CreatePersonalChatAsync(_host.Owner.Id);
+            // Задача с чатом-источником — как её ставит агентская дверь (человеческий REST id чата
+            // из тела не принимает). Дальше её переводит в фичу человека через PUT.
+            var task = Tasks.Create(null, _host.Owner.Id, new CreateTaskRequest(
+                "б3-перевод-" + Guid.NewGuid().ToString("N")[..6], SourceSessionId: chat));
+
+            var resp = await _client.PutAsJsonAsync($"/api/tasks/{task.Id}", new { role = "feature" });
+            resp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+            var epic = await WaitWorkflowAsync(task.Id);
+            epic!.Workflow.Should().NotBeNull("перевод в фичу получает тот же подбор, что создание эпика");
+            epic.Workflow!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Default,
+                "ответ модели не разобран — default строится из кода");
+            epic.SourceSessionId.Should().Be(chat, "update не перезаписывает чат-источник чатом редактора");
+            epic.WorkflowReport.Should().NotBeNull("есть чат-источник — карточка адресована ему");
+            epic.WorkflowReport!.SourceSessionId.Should().Be(chat);
+        }
+        finally { await SetAutoConfirmAsync(false); }
+    }
+
+    /// <summary>Веб-создание эпика: SourceSessionId нет по построению двери, поэтому и карточки
+    /// нет — авто-выбор живёт только на странице фичи.</summary>
+    [Fact]
+    public async Task Он_PostCreate_ВебБезЧатаИсточника_МаршрутБезКарточки()
+    {
+        await SetAutoConfirmAsync(true);
+        try
+        {
+            var created = await CreateTaskAsync(new { title = "б3-веб-" + Guid.NewGuid().ToString("N")[..6], role = "feature" });
+            var epic = await WaitWorkflowAsync(created.GetProperty("id").GetString()!);
+
+            epic!.Workflow.Should().NotBeNull("создание эпика при включённой оси даёт маршрут");
+            epic.Workflow!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Default);
+            epic.SourceSessionId.Should().BeNull("веб-дверь чата-источника не имеет");
+            epic.WorkflowReport.Should().BeNull("без чата-источника — только страница");
+        }
+        finally { await SetAutoConfirmAsync(false); }
+    }
+
+    /// <summary>Обычная правка уже-фичи (роль не менялась) ничего не выбирает заново: маршрут
+    /// остаётся тем же, карточка не появляется второй раз.</summary>
+    [Fact]
+    public async Task Он_Put_ОбычнаяПравкаФичи_МаршрутНеМеняется()
+    {
+        await SetAutoConfirmAsync(true);
+        try
+        {
+            var created = await CreateTaskAsync(new { title = "б3-правка-" + Guid.NewGuid().ToString("N")[..6], role = "feature" });
+            var id = created.GetProperty("id").GetString()!;
+            var before = await WaitWorkflowAsync(id);
+            before!.Workflow.Should().NotBeNull();
+            var confirmedAt = before.Workflow!.ConfirmedAt;
+            var templateId = before.Workflow!.TemplateId;
+
+            (await _client.PutAsJsonAsync($"/api/tasks/{id}", new { title = "б3-правка-" + Guid.NewGuid().ToString("N")[..6] + "b" }))
+                .StatusCode.Should().Be(HttpStatusCode.OK);
+            await Task.Delay(300); // верхний предел: новый подбор к этому моменту уже был бы виден в сторе
+
+            var after = Tasks.GetById(id)!;
+            after.Workflow!.ConfirmedAt.Should().Be(confirmedAt, "правка маршрута не переизбирает");
+            after.Workflow!.TemplateId.Should().Be(templateId);
+        }
+        finally { await SetAutoConfirmAsync(false); }
+    }
+
+    /// <summary>Под выключенной осью перевод в фичу ничего не подбирает и не пишет: этой точки
+    /// до B3 не было, и под OFF она осталась прежней.</summary>
+    [Fact]
+    public async Task Оф_Put_ПереводЗадачиВФичу_МаршрутаНет()
+    {
+        var created = await CreateTaskAsync(new { title = "б3-оф-" + Guid.NewGuid().ToString("N")[..6] });
+        var id = created.GetProperty("id").GetString()!;
+
+        (await _client.PutAsJsonAsync($"/api/tasks/{id}", new { role = "feature" })).StatusCode
+            .Should().Be(HttpStatusCode.OK);
+        await Task.Delay(1000); // верхний предел: фоновый подбор при выключенной оси не запускался бы вовсе
+
+        var epic = Tasks.GetById(id)!;
+        epic.Workflow.Should().BeNull();
+        epic.WorkflowProposal.Should().BeNull();
+    }
+
 }

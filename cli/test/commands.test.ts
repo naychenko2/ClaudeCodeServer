@@ -735,7 +735,7 @@ function fakeLiveSession(initialBusy: boolean, interruptGate?: Promise<void>): {
   let pending = false;
   let turnSeq = initialBusy ? 1 : 0;
   const live: LiveSession = {
-    async open() { return { history: [] }; },
+    async open() { return { history: [], sameChat: false }; },
     flushBuffered() {},
     async send(text: string) { calls.push(`send:${text}`); },
     async interrupt() {

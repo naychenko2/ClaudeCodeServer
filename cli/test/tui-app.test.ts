@@ -379,6 +379,106 @@ test('feed: streaming tail — склейка кусков потока в од�
   assert.ok(b.find('[работает]'), 'нет badge занятого хода');
 });
 
+test('feed: событие состояния хода — строка ленты; транзиентный прогресс — нет, и поток не расщепляет', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.live.publish({
+    sessionId: 'c1',
+    feed: [
+      { kind: 'print', text: 'Вы: вопрос', style: 'plain' },
+      { kind: 'status', text: 'Запускаю ход…', style: 'muted' },
+      { kind: 'status', text: 'Размышление…', style: 'muted' },
+      { kind: 'stream', text: 'половина' },
+      { kind: 'status', text: 'Инструмент: Read…', style: 'muted' },
+      { kind: 'stream', text: ' ответа' },
+      { kind: 'endStream' },
+      { kind: 'status', text: 'Итог: success · 1.2 с', style: 'success', event: true },
+    ],
+  });
+  const b = h.buffer();
+  // Конец хода виден: он — звено той же ленты, в своём порядке после потока.
+  assert.ok(b.find('Итог: success · 1.2 с'), 'итог хода не в ленте');
+  assert.equal(occurrences(b, 'Итог:'), 1, 'итог хода продублирован в кадре');
+  // Прогресс описывал момент, а не событие: в ленте его нет…
+  assert.equal(occurrences(b, 'Запускаю ход…'), 0, 'транзиентный прогресс вошёл в ленту');
+  assert.equal(occurrences(b, 'Размышление…'), 0, 'транзиентный прогресс вошёл в ленту');
+  assert.equal(occurrences(b, 'Инструмент: Read…'), 0, 'транзиентный прогресс вошёл в ленту');
+  // …и он не расщепляет ответ: куски вокруг него — одна строка той же ленты.
+  assert.ok(b.find('половина ответа'), 'прогресс разорвал поток или потерял его часть');
+});
+
+test('feed: обрыв и восстановление связи и orphaned — событийные строки в ленте', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.live.publish({
+    sessionId: 'c1',
+    feed: [
+      { kind: 'print', text: 'Вы: вопрос', style: 'plain' },
+      { kind: 'stream', text: 'половина потока' },
+      { kind: 'status', text: 'Связь с сервером потеряна; восстанавливаю…', style: 'muted', event: true },
+      { kind: 'status', text: 'Связь восстановлена; сверяю ленту с историей…', style: 'muted', event: true },
+    ],
+  });
+  const b = h.buffer();
+  assert.ok(b.find('Связь с сервером потеряна; восстанавливаю…'), 'обрыв связи не в ленте');
+  assert.ok(b.find('Связь восстановлена'), 'восстановление связи не в ленте');
+  // Поток перед строкой обрыва закрыт как обычная строка: каретка открытого потока
+  // на оборванной связи была бы неправдой.
+  assert.ok(b.find('половина потока'), 'часть потока до обрыва потеряна');
+  assert.equal(b.find('половина потока▌'), null, 'обрванный поток остался открытым');
+
+  h.live.publish({
+    sessionId: 'c1',
+    feed: [
+      {
+        kind: 'status',
+        text: 'Состояние чата — orphaned: хода сейчас нет, и автоматически он не начинается. Статус виден в /chats.',
+        style: 'muted',
+        event: true,
+      },
+    ],
+  });
+  assert.ok(h.buffer().find('Состояние чата — orphaned'), 'orphaned не в ленте');
+});
+
+test('нет двойного рассказа: строка истории — одна, кадр и статус не добавляют своего итога', async () => {
+  const h = makeHarness({
+    width: 120,
+    height: 36,
+    realRegistry: true,
+    feedOutput: true,
+    // Открытие по id читает GET чата (runOpen): подстава даёт ему имя и проект —
+    // иначе status-строка говорила бы «Чат по id», и её строку не проверить.
+    fetch: (url) =>
+      url.includes('/api/chats/')
+        ? { id: 'c10', name: 'Проектный чат', projectId: 'p1', status: 'active' }
+        : url.includes('/api/projects')
+          ? [
+              { id: 'p1', name: 'AI Home', sessionCount: 2 },
+              { id: 'p2', name: 'Мастерская', sessionCount: 1 },
+            ]
+          : [],
+  });
+  const projectAt = h.buffer().find('AI Home 2')!;
+  h.sgr(0, projectAt.col + 1, projectAt.row + 1); // /use p1
+  await tick();
+  const chatAt = h.buffer().find('Проектный чат')!;
+  h.sgr(0, chatAt.col + 1, chatAt.row + 1); // /open c10
+  await tick();
+
+  // Строка истории открытого чата — ровно та, что печатает printOpened для result-записи.
+  h.live.presentExternal({ kind: 'print', text: '· итог: success', style: 'muted' });
+  const b = h.buffer();
+  assert.equal(occurrences(b, '· итог: success'), 1, 'строка истории продублирована в кадре');
+  // Живой «Итог:» — только за наблюдаемый result-кадр: из истории его не выдумываем.
+  assert.equal(occurrences(b, 'Итог:'), 0, 'к истории добавлен живой итог, которого не было');
+  // Status-строка об исходе не рассказывает: она говорит текущий момент — открытый
+  // чат — и остаётся на своей строке (height−2), не наезжает на ленту.
+  const statusAt = b.find('120×36');
+  assert.notEqual(statusAt, null, 'метка размера экрана потерялась');
+  const statusLine = b.lines[statusAt!.row]!;
+  assert.ok(statusLine.includes('Проектный чат'), 'status не говорит об открытом чате');
+  assert.ok(!statusLine.includes('итог'), 'status-строка рассказывает об исходе хода');
+});
+
 test('feed: поздний снимник с older revision не перетирает вид', () => {
   const h = makeHarness({ width: 120, height: 36 });
   h.live.publish({ sessionId: 'c1', feed: [{ kind: 'print', text: 'СВЕЖИЙ КАДР', style: 'plain' }] });

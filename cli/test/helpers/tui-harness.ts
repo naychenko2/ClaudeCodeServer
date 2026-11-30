@@ -47,11 +47,14 @@ export class FakeLive implements LiveScreen {
     this.current = emptySnapshot();
   }
 
-  async open(session: SessionDto): Promise<{ history: never[] } | null> {
+  async open(session: SessionDto): Promise<{ history: never[]; sameChat: boolean } | null> {
     this.log.opened.push(session.id);
+    // То же правило, что у настоящего контроллера: повторное открытие того же чата
+    // ленту не трогает — вызывающий по sameChat не печатает историю заново.
+    const sameChat = this.current.sessionId === session.id;
     this.current = { ...this.current, sessionId: session.id, revision: this.current.revision + 1 };
     this.publish();
-    return { history: [] };
+    return { history: [], sameChat };
   }
 
   flushBuffered(): void {}

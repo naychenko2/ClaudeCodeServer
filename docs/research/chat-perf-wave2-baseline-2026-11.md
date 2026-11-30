@@ -290,3 +290,115 @@ PLAYWRIGHT_BASE_URL=http://127.0.0.1:5698 E2E_USER=admin E2E_PASS=12345 CPW2_UI_
 # 3. Агрегация — по CPW2-REPORT-ENTRY из логов (формат записи описан в шапке спеки);
 #    артефакты этого замера: scripts/perf/artifacts/l1-client-20261130/*.entries.jsonl.
 ```
+
+## 10. Точка после H1: очередь записи с окном коалесцирования (30.11.2026)
+
+Сравнение шага H1 (коммит `de91ab055`) с базой §3/§3.1. Добавлено по вердикту ревью R-H1
+(returned): парная метрика снята заново на изолированном стенде тем же инструментом,
+что база, provenance измеряемого бинарника зафиксирован. Код шага не менялся —
+кодовая часть ревью принята.
+
+### 10.1 Provenance замера
+
+| Позиция | Значение |
+|---|---|
+| Копия дерева | `/home/an/.cache/ccpw2-h1-measure2` — `git worktree add --detach de91ab055`; `git status` пустой, `rev-parse HEAD` = `de91ab05514c2ca87e842b1bbb43ea94dda1d882` |
+| Сборка | `backend/ClaudeHomeServer.slnx` в копии — 92/92 проекта, 0 ошибок |
+| Бинарник, SHA256 | `ClaudeHomeServer.dll` `06fbfcfb6f09591e15ff00c3f9f7ccda4c4c0cc56be7737d568cfbe514d3ef82`; apphost `bf24ef1efba243e2b5b7953e0e77ca2306bf0577eb8e290ec13a64917b15ab94` |
+| Стенд | dataDir `/home/an/cpw2-h1-data2`, `:5698`, ASPNETCORE_ENVIRONMENT=Development; провайдер `qa-perf` → мок `:18150` |
+| runId / артефакты | `h1-pair-20261130` — `scripts/perf/artifacts/h1-pair-20261130/` (`write-summary.json`, `latency-report.json`, `write.log`, `mock.log`) |
+| Журналы и транскрипты | `/home/an/cpw2-h1-data2/logs/` (`turn-runs-20261130.jsonl`, `history-write-lag-20261130.jsonl`); транскрипт хода — `/home/an/cpw2-h1-data2/claude-profiles/qa-perf/projects/…/d47bc483-57fe-4dfa-ae01-9e39f0b72bdc.jsonl` |
+
+Копия дерева и dataDir **не удалены** до конца ревью-волны.
+
+**Почему в бинарник не попали незакоммиченные правки соседних шагов.** Копия создана
+из коммита (`git worktree add --detach de91ab055`), а не из рабочего дерева: её
+`git status` пуст (проверено до сборки), содержимое файлов равно blob'ам коммита.
+Незакоммиченные правки рабочего дерева (комментарные дополнения `SessionHistory.cs`
+— линия H3, по-прежнему висят в `git status` рабочего дерева) физически не могли
+попасть в бинарник, собранный из копии. Функциональное подтверждение, что бинарник —
+код H1: в паспортах прогона есть `historyQueueRequestCount`/`historyQueueWriteCount`
+(120/120), написан `history-write-lag-20261130.jsonl` (12 батчей, `coalesced=10`),
+`historySaveCount` p50 = 2 против 11 в базе — базовый бинарник (до H1) ничего из
+этого не пишет.
+
+### 10.2 Запись (§3, сравнение)
+
+Ходы: 12 через мок-движок (10 tool_use TodoWrite в ходе; база §3 — 13, из них 1 прогрев).
+
+| Метрика (за ход) | база n | база p50 | база p90 | H1 n | H1 p50 | H1 p90 |
+|---|---:|---:|---:|---:|---:|---:|
+| saveSnapshotCount | 13 | 11 | 11 | 12 | **2** | 2 |
+| saveSnapshotMs, мс | 13 | 46 | 455 | 12 | **11** | 79 |
+| toolResultCount | 13 | 10 | 10 | 12 | 10 | 10 |
+| toolResultHandlingMs, мс | 13 | 42 | 413 | 12 | **0** | 2 |
+| readLoopBusyMs, мс | 13 | 95 | 768 | 12 | **32** | 122 |
+| drainCalls | 13 | 20 | 20 | 12 | 20 | 20 |
+| drainMs, мс | 13 | 292 | 388 | 12 | 260 | 309 |
+| queue lag, мс | — | — | — | 120 | 1853 | 2001 |
+
+Бюджеты §6 по этой линии: readLoopBusyMs ≤67 — выполнено (32); saveSnapshotMs
+«не хуже базы» — выполнено (11 против 46). queue lag p50 1853 ≈ окно коалесцирования
+`History:SnapshotCoalesceMs=2000` — запросы ждут окно, как и задумано; полное
+покрытие журнала (expectedRequests=120, n=120, missing=0).
+
+Предыдущие прогоны H1 без записанного provenance (`20261130-051824`,
+`20261130-052648`) дали тот же порядок величин (readLoopBusy p50 53, queueLag
+p50 1808) — направленно согласны; доказательной является эта точка.
+
+### 10.3 Парная toolResultToNextApiMs
+
+`turn-latency-report.py` на транскриптах этого же прогона (тот же анализатор,
+что база §3.1):
+
+| Метрика | population | n | missing | p50, мс | p90, мс |
+|---|---:|---:|---:|---:|---:|
+| база (строка §3.1, как задокументирована) | 37 | 30 | 7 | 49,0 | 191,5 |
+| контроль: доизмерение базы из сохранённого `/home/an/cpw2-perf-data` | 147 | 130 | 17 | 43,5 | 119,3 |
+| H1 (эта точка) | 132 | 120 | 12 | **25,5** | **50,3** |
+
+**Вывод: деградации нет** (бюджет §6 «±10 %»): p50 ниже обеих баз на 41–48 %,
+p90 — на 74–78 %. Механизм согласен с направлением шага: промежуточные снимки
+ушли из read-loop в очередь (`saveSnapshotCount` 11→2), путь между tool_result
+и следующим API-запросом перестал упираться в запись на диск. missing в обеих
+точках — `blocked_by_human` (у инициатора хода нет предыдущего tool_result),
+12 из 12 ходов этой точки против 17 из 13+4 в контроле; структура та же.
+
+**Расхождение с базовой строкой §3.1 — честно, и оно объяснено.** Все 17 паспортов
+базового dataDir — один чат `85b5eefc…` и один его транскрипт: 4 чужих хода
+провайдера `claude` (пробы 22:16–22:22 UTC) + 13 базовых ходов qa-perf
+(22:24–22:31 UTC). Строка §3.1 (37 = 4+3×11, 30 = 3×10, 7 = 4+3) ровно соответствует
+выборке в 3 базовых хода плюс 4 чужих — исходный анализ снят по неполному
+транскрипту. Полные сохранённые
+данные базы (13 ходов qa-perf, 22:24–22:31 UTC) тем же анализатором на окне
+29–30.11 UTC дают 43,5/119,3 — тот же порядок, что и задокументированный.
+Вывод не зависит от выбора базы: обе пройдены с запасом.
+
+### 10.4 Что исправлено в инструменте замера
+
+`scripts/perf/chat-perf-wave2-baseline.sh`: `queueLag.missing` больше не жёстко 0 —
+он считается как разница ожидаемых запросов (сумма `historyQueueRequestCount`
+по паспортам прогона) и покрытых журналом; в сводку кладётся `expectedRequests`
+(минор ревью R-H1 №2). В этой точке: 120/120, missing=0 — полное покрытие,
+вычисленное, а не предположенное.
+
+### 10.5 Воспроизведение
+
+```bash
+# 1. Копия ровно на коммите H1 и её сборка
+git worktree add --detach /home/an/.cache/ccpw2-h1-measure2 de91ab055
+(cd /home/an/.cache/ccpw2-h1-measure2/backend && dotnet build ClaudeHomeServer.slnx -v q -clp:ErrorsOnly)
+sha256sum /home/an/.cache/ccpw2-h1-measure2/backend/ClaudeHomeServer/bin/Debug/net10.0/ClaudeHomeServer.dll
+# 2. Стенд копии: appsettings.Local.json копии — DataPath=/home/an/cpw2-h1-data2/projects.json,
+#    Urls=:5698, провайдер qa-perf → мок :18150; dotnet run --no-build -c Debug.
+#    Пароль дефолтного admin — из его лога (созданного users.json быть не должно).
+# 3. Write-фаза против поднятого стенда:
+CPW2_BASE_URL=http://127.0.0.1:5698 CPW2_USER=admin CPW2_PASS=<из лога стенда> \
+CPW2_DATA_DIR=/home/an/cpw2-h1-data2 CPW2_RUN_ID=h1-pair-20261130 \
+  bash scripts/perf/chat-perf-wave2-baseline.sh write
+# 4. Парная метрика — анализатор базы по журналам/транскриптам этого dataDir:
+python3 scripts/ops/turn-latency-report.py --passports /home/an/cpw2-h1-data2/logs \
+  --transcripts /home/an/cpw2-h1-data2/claude-profiles --data-root /home/an/cpw2-h1-data2 \
+  --since <дата> --until <дата> --commit de91ab05514c2ca87e842b1bbb43ea94dda1d882 \
+  --format json --out scripts/perf/artifacts/h1-pair-20261130/latency-report.json
+```

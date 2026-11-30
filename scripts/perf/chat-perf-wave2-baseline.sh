@@ -323,7 +323,14 @@ for path in sorted(glob.glob(f"{logs}/history-write-lag-*.jsonl")):
                 pass
     except OSError:
         pass
-queue_lag = pct_stats((v for b in lag_batches for v in (b.get("lagsMs") or [])), 0)
+lag_values = [v for b in lag_batches for v in (b.get("lagsMs") or [])]
+# Ожидаемое число запросов к очереди — из паспортов прогона (поля H1 historyQueueRequestCount).
+# Разница с покрытым журналом — честный missing, а не жёсткий 0: неполный журнал
+# выглядит как неполная выборка, а не как «посчитаны все ходы» (минор ревью R-H1 №2).
+expected_requests = sum(p["historyQueueRequestCount"] for p in ours
+                       if isinstance(p.get("historyQueueRequestCount"), (int, float)))
+queue_lag = pct_stats(lag_values, max(expected_requests - len(lag_values), 0))
+queue_lag["expectedRequests"] = expected_requests
 if not lag_batches:
     queue_lag["error"] = "нет записей в history-write-lag-*.jsonl за окно прогона (очередь H1 не работала?)"
 write_report["queueLag"] = queue_lag

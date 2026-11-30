@@ -1151,4 +1151,76 @@ public class FallbackSteerJournalTests
         p.SteersRestored.Should().Be(0, "после «Стоп» никто не начинает восстановление сам");
         p.SteersLost.Should().Be(0);
     }
+
+    // ── 26. Поздняя проба на закрытой записе: «Стоп» терминален и при доказательстве на диске (P2-доработка) ──
+    //
+    // P2 перенёс файловую пробу за пределы turn.Sync: открылось реальное окно, где опоздавшее
+    // доказательство встречается с уже закрытой записью. Гонка 25 это окно не проверяет: на её
+    // диске нет ни одного доказательства — hasProof ложна всегда, и проверка состояния под
+    // локом ни разу не срабатывает. Здесь окно смоделировано прямо: «Стоп» закрыл запись ДО
+    // появления доказательства на диске, а результат пробы, вернувшей этот id, применяется
+    // к уже закрытой записи — тот же путь, что у опоздавшего ответа пробы в гонке
+    // (снимок под локом → файл вне лока → применение под локом). Guard «не reopened
+    // терминального состояния» в MarkUnprovenDurable (2952-2956):
+    // позднее доказательство переводит Accepted/Carried в Durable и не трогает Cancelled —
+    // терминальный исход и метрика уже посчитаны. Мутация «снять r.State is Accepted or Carried»
+    // краснит ровно этот тест: запись стала бы Durable.
+    [Fact]
+    public async Task Journal_LateProofAfterStop_RecordStaysCancelledNotReopened()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var idClosed = NewId();
+        var idOpen = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("закрытая стопом", idClosed)).Should().Be(SteerOutcome.Accepted);
+        (await h.Sut.TrySteerAsync("ещё не доказанная", idOpen)).Should().Be(SteerOutcome.Accepted);
+
+        var sutType = typeof(FallbackLlmSessionAdapter);
+        var turn = sutType.GetField("_turn", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(h.Sut)!;
+        var markCancelled = sutType.GetMethod("MarkUnprovenCancelled", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var buildSuffix = sutType.GetMethod("BuildCarriedSuffix", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        // «Стоп» при пустом диске: обе записи — терминальный Cancelled (тот же путь, что в 19).
+        markCancelled.Invoke(h.Sut, [turn]);
+        StateOf(turn, idClosed).Should().Be("Cancelled");
+        StateOf(turn, idOpen).Should().Be("Cancelled");
+
+        // CLI дописал queued-доказательство ПОСЛЕ терминального перехода (файл — вне лока):
+        // прямая проба тем же снимком id, что брался под локом, — окно между снимком и применением.
+        WriteQueuedProof(h, idClosed);
+        var lateProof = TranscriptProbe.FindSteerProofIds(
+            Path.Combine(h.ProfileRoot, "projects", Flatten(h.Cwd), CsId + ".jsonl"), [idClosed]);
+        lateProof.Should().Contain(idClosed, "доказательство на диске — проба вернула бы этот id");
+
+        // Применение опоздавшего результата пробы к закрытой записи (тот же переход, что в гонке:
+        // turn.MarkUnprovenCancelled под локом вызывающего): guard не выпускает её из
+        // терминального состояния.
+        var turnSync = turn.GetType().GetField("Sync")!.GetValue(turn)!;
+        var turnMarkCancelled = turn.GetType()
+            .GetMethod("MarkUnprovenCancelled", BindingFlags.Public | BindingFlags.Instance)!;
+        lock (turnSync) turnMarkCancelled.Invoke(turn, [(Func<string, bool>)(s => lateProof.Contains(s))]);
+        StateOf(turn, idClosed).Should().Be("Cancelled",
+            "опоздавшее доказательство не reopened закрытую «Стопом»: Durable — только для Accepted/Carried");
+
+        // Текст закрытой записи не уезжает в попытку: суффикс пуст, состояние не изменилось.
+        buildSuffix.Invoke(h.Sut, [turn, "база"]).Should().BeNull("текст Cancelled-записи не переносится");
+        StateOf(turn, idClosed).Should().Be("Cancelled");
+
+        // Живой поток поверх смоделированного окна: «Стоп» хода ничего не переписывает —
+        // записи уже терминальные, суффикса и restore нет.
+        h.Sut.Interrupt();
+        await WaitForAsync(() => Downstream().OfType<ExitedMessage>().Any(), "терминал прерванного хода");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        StateOf(turn, idClosed).Should().Be("Cancelled", "«Стоп» потока не переписывает уже посчитанный Cancelled");
+        StateOf(turn, idOpen).Should().Be("Cancelled");
+
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted");
+        p.SteersAccepted.Should().Be(2);
+        p.SteersCancelled.Should().Be(2, "обе записи посчитаны «Стопом»; опоздавшая проба ничего не изменила");
+        p.SteersReplayed.Should().Be(0, "текст закрытой записи не уезжал в попытку");
+        p.SteersRestored.Should().Be(0);
+        p.SteersLost.Should().Be(0);
+        Restores().Should().BeEmpty("шов восстановления на этом пути не зовётся");
+    }
 }

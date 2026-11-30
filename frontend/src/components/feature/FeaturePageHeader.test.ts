@@ -260,7 +260,7 @@ describe('FeaturePageToolbar: главная кнопка — запись во�
     expect(atOpen.records, 'в момент открытия чата запись уже стоит').toBe(1);
   });
 
-  it('«Ключевой чат» есть в каждом состоянии с ключевым чатом, клик открывает чат, пункт есть и в «⋯»', async () => {
+  it('«Ключевой чат» в ряду: есть в каждом состоянии с ключевым чатом, клик открывает чат; без ключевого чата — кнопки нет', async () => {
     const states = ['not_started', 'running', 'waiting', 'paused', 'merge_pending', 'merged', 'closed'] as const;
     for (const state of states) {
       openChatCalls.length = 0;

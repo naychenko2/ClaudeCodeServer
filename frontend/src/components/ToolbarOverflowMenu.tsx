@@ -53,8 +53,8 @@ export type OverflowItem = {
   // Разделитель перед строкой — отбивает секцию (действия | пилюли)
   separator?: boolean;
   // Заголовок группы (Ш12): рисуется ОДИН раз перед первым пунктом группы — на смене
-  // значения по порядку списка (тот же приём, что groupHeaderStyle у фильтров). Пустая
-  // строка без section — без заголовка, разметка прежняя.
+  // значения по порядку списка. Пустая строка без section — без заголовка, разметка
+  // прежняя.
   section?: string;
 };
 
@@ -217,8 +217,7 @@ export function ToolbarOverflowMenu({
         // прежняя). Один проход по items, отдельного состояния нет.
         let prevSection: string | undefined;
         return items.map(it => {
-          // role=heading + aria-level=2 — доступный заголовок, не пункт меню (тот же
-          // приём, что SectionTitle в FilterBar).
+          // role=heading + aria-level=2 — доступный заголовок, не пункт меню.
           const head = it.section && it.section !== prevSection
             ? <div key={`head-${it.key}`} role="heading" aria-level={2} style={sectionTitle}>{it.section}</div>
             : null;

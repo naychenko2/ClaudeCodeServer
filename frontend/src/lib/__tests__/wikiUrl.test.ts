@@ -10,8 +10,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// idb — мок, как в offline.test.ts: реальный request() только пишет в него GET-кэш
-// (и читает при сетевом отказе — его здесь нет). signalr — мок: стор подписывает
+// idb — мок, как в offline.test.ts: реальный request() пишет в него GET-кэш, читает
+// при сетевом отказе (его здесь нет) и ищет тег условного GET на первом GET вкладки.
+// signalr — мок: стор подписывает
 // realtime, соедине тесту не нужно.
 const { idbGet, idbSet, idbDelete, idbKeys, idbCountRange, idbRangeStamps } = vi.hoisted(() => ({
   idbGet: vi.fn(),
@@ -43,6 +44,10 @@ function jsonResponse(data: unknown) {
     ok: true,
     status: 200,
     statusText: 'HTTP 200',
+    // Форма реального Response: request() читает заголовок ETag на каждом успешном GET
+    // (условный GET L2) — без headers мок даёт TypeError, он трактуется как сетевой
+    // сбой и уходит в OfflineError.
+    headers: { get: () => null },
     json: async () => data,
     text: async () => JSON.stringify(data),
   };

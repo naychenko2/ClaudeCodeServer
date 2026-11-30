@@ -99,6 +99,14 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // постановщику. Текст — готовый, с выводом гейта
     public event Action<TaskItem, string>? PregateEscalated;
 
+    // Маршрут фичи durable записан (B3 «Персоны заводят фичи сами», продолжение): знак
+    // подписчику продолжения (FeatureStartContinuationService, Composition) — после удачной
+    // записи и Flush, вне _workflowLock. Это НЕ доставка и не выбор: здесь только «маршрут
+    // есть, можно будить чат accepted-операции». Срабатывает на любом успешном подтверждении
+    // (ручном и авто): повторные решения держит CAS подписчика (FeatureStartStore
+    // RouteContinuation), а не число сигналов. Отдельного события для авто-пути нет.
+    public event Action<TaskItem>? WorkflowRouteRecorded;
+
     public TaskManager(IConfiguration config, IProjectEventLogService? events = null,
         ITaskNotificationDispatcher? notif = null, IPersonaLookup? personas = null,
         FeatureJournalStore? journal = null, ILogger<TaskManager>? log = null,
@@ -799,6 +807,25 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             epic.UpdatedAt = DateTime.UtcNow;
         }
         ScheduleSave();
+        // B3 «Персоны заводят фичи сами» (продолжение): сигнал «маршрут записан» — вне
+        // _workflowLock и только после удачного Flush (образец соседней авто-доставки отчёта):
+        // продолжение, построенное по незаписанному маршруту, теряется при крахе процесса,
+        // а недоставленное продолжение поднимает startup recovery по стору операций. Неудача
+        // Flush — не сигнал: состояние в памяти, запись догонит следующая правка, о ней — лог.
+        // Любое успешное подтверждение (ручное и авто) даёт ровно один сигнал; повторные
+        // решения не будят дважды — это держит CAS подписчика, а не фильтр здесь.
+        try { Flush(); }
+        catch (Exception ex)
+        {
+            _log?.LogWarning(ex, "маршрут {Epic}: состояние не доехало до диска — сигнала продолжения нет", epicId);
+            return epic;
+        }
+        try { WorkflowRouteRecorded?.Invoke(epic); }
+        catch (Exception ex)
+        {
+            // Подписчик не роняет путь подтверждения: его исключения остаются у него (BackgroundService)
+            _log?.LogWarning(ex, "маршрут {Epic}: сигнал подписчику продолжения не дошёл", epicId);
+        }
         return epic;
     }
 

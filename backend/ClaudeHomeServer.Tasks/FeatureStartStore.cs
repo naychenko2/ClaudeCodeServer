@@ -67,6 +67,12 @@ public sealed class FeatureStartRecord
     // Guid "N" — 32 hex-символа, формат проходит.
     public string ReservedEpicId { get; set; } = Guid.NewGuid().ToString("N");
     public FeatureStartState State { get; set; } = FeatureStartState.ChatPending;
+    // Продолжение после записи маршрута (B3): поле аддитивное — записи до него (нет в JSON)
+    // читаются None: старые операции не получают второй побудки при старте кода.
+    public FeatureStartRouteContinuation RouteContinuation { get; set; } = FeatureStartRouteContinuation.None;
+    // Краткая причина текущего состояния продолжения (для pending — почему ещё не доставлено:
+    // held/queue_full/сбой; для sent — чем закрыта: skipped/conflict/marker). Служебная, наружу не едет.
+    public string? RouteContinuationReason { get; set; }
     // Рассылка task_changed(created) и EpicWorkflowRecommend.Start для эпика сделаны. Факт
     // держит ЗАПИСЬ, а не существование эпика: иначе краш между Create и рассылкой при
     // живом эпике оставлял бы эпик без события доски и маршрута навсегда (мажор R-B2).
@@ -87,6 +93,17 @@ public sealed class FeatureStartDelivery
     public bool? InitializerSent { get; set; }
     public string? AcceptedAt { get; set; }
     public string? Outcome { get; set; } // running | queued | device_waiting | completed
+}
+
+// Продолжение accepted-операции после записи маршрута (B3): none — не требовалось (старая
+// запись или сигнал не дошёл); pending — требуется, ещё не доставлено (повторит событие,
+// resume или startup recovery); sent — закрыта: доставлена или терминально снята
+// (cut уже запущен, конфликт удалённых сущностей). Причина перехода — RouteContinuationReason.
+public enum FeatureStartRouteContinuation
+{
+    None,
+    Pending,
+    Sent,
 }
 
 // {version, starts: [...]}
@@ -258,6 +275,78 @@ public sealed class FeatureStartStore
         lock (_fileLock)
             return _records.Where(r => r.TenantOwnerId == tenantOwnerId).Select(Clone).ToList();
     }
+
+    // Копия по зарезервированному id эпика (B3): продолжение ищется по эпику, который принёс
+    // сигнал «маршрут записан», — ключ повтора брифа сигналом не переносится.
+    public FeatureStartRecord? FindByEpic(string tenantOwnerId, string reservedEpicId)
+    {
+        lock (_fileLock)
+        {
+            var found = _records.Find(r => r.TenantOwnerId == tenantOwnerId && r.ReservedEpicId == reservedEpicId);
+            return found is null ? null : Clone(found);
+        }
+    }
+
+    // Все записи без фильтра по арендатору (копии): startup recovery B3 — сервер не знает
+    // списка арендаторов, а продолжение — серверное действие по записи её владельца.
+    public IReadOnlyList<FeatureStartRecord> AllRecords()
+    {
+        lock (_fileLock)
+            return _records.Select(Clone).ToList();
+    }
+
+    // CAS занятия продолжения (B3): только accepted-записи, none→pending. Из двух одновременных
+    // сигналов «маршрут записан» ровно один получает true — проигравший не шлёт второй побудки.
+    // Это единственное решение «будить ли»; дальние переходы держат Mark/Note под тем же замком.
+    public bool TryClaimRouteContinuation(string tenantOwnerId, string reservedEpicId)
+    {
+        lock (_fileLock)
+        {
+            var found = _records.Find(r => r.TenantOwnerId == tenantOwnerId && r.ReservedEpicId == reservedEpicId);
+            if (found is null || found.State != FeatureStartState.Accepted
+                || found.RouteContinuation != FeatureStartRouteContinuation.None)
+                return false;
+            found.RouteContinuation = FeatureStartRouteContinuation.Pending;
+            found.RouteContinuationReason = null;
+            found.UpdatedAt = DateTime.UtcNow;
+            Save();
+            return true;
+        }
+    }
+
+    // Закрытие продолжения (B3): переход разрешён только из pending → sent. Причина называет,
+    // чем закрыто ("skipped: …", "conflict: …", null — доставлено). Записи нет или она не
+    // pending — false: «доставить» уже доставленное нельзя.
+    public bool MarkRouteContinuationSent(string tenantOwnerId, string reservedEpicId, string? reason = null)
+    {
+        lock (_fileLock)
+        {
+            var found = _records.Find(r => r.TenantOwnerId == tenantOwnerId && r.ReservedEpicId == reservedEpicId);
+            if (found is null || found.RouteContinuation != FeatureStartRouteContinuation.Pending) return false;
+            found.RouteContinuation = FeatureStartRouteContinuation.Sent;
+            found.RouteContinuationReason = TrimReason(reason);
+            found.UpdatedAt = DateTime.UtcNow;
+            Save();
+            return true;
+        }
+    }
+
+    // Остаётся pending, причина записана (B3): отказ доставки (queue full, сбой, held) не
+    // закрывает продолжение — его повторит следующее событие, resume или startup recovery.
+    public void NoteRouteContinuationPending(string tenantOwnerId, string reservedEpicId, string reason)
+    {
+        lock (_fileLock)
+        {
+            var found = _records.Find(r => r.TenantOwnerId == tenantOwnerId && r.ReservedEpicId == reservedEpicId);
+            if (found is null || found.RouteContinuation != FeatureStartRouteContinuation.Pending) return;
+            found.RouteContinuationReason = TrimReason(reason);
+            found.UpdatedAt = DateTime.UtcNow;
+            Save();
+        }
+    }
+
+    private static string? TrimReason(string? reason) =>
+        string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
 
     private void Save() =>
         JsonFileStore.Save(_path, new FeatureStartFile { Version = FormatVersion, Starts = _records }, JsonOpts);

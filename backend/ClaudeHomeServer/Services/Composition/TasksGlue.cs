@@ -65,6 +65,13 @@ public static class TasksGlue
         // Старт фичи (B1 разреза «Персоны заводят фичи сами»): контракт, гейты и persisted-операция.
         // Сага (чат → эпик → инициатор) — B2 этого же сервиса; MCP-вход — TasksToolset.
         services.AddSingleton<FeatureStartService>();
+        // Продолжение после записи маршрута (B3 того же разреза): единственный подписчик
+        // TaskManager.WorkflowRouteRecorded. Подписка — в конструкторе синглтона, поэтому hosted
+        // ставится из него же фабрикой: startup recovery работает только в Production (гейт
+        // Testing:EnableHostedServices), а событие ловится подписчиком в любой среде.
+        services.AddSingleton<FeatureStartContinuationService>();
+        services.AddGatedHostedFrom<FeatureStartContinuationService>(
+            config, sp => sp.GetRequiredService<FeatureStartContinuationService>());
         return services;
     }
 }

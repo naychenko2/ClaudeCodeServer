@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Inbox, Workflow } from 'lucide-react';
-import { C, R, FS, SP, TB } from '../../lib/design';
+import { R, FS, SP, TB } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { useFeaturePage, refetchFeaturePage, useFeatureMainTab, setFeatureMainTab, stepsTabCount, featureMainTabLabel, hasRouteOfRun, hasProposalGraph, type FeatureBrief } from '../../lib/featurePage';
 import { useMe } from '../../lib/defaultPersona';
@@ -351,10 +351,10 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
   } else {
     // ok: мета-строка (макет §1), тревога по attention (макет §2), вкладки под шапкой
     // и содержимое выбранной вкладки. Вариант A (решение Андрея 13.11, макет
-    // materials-review-placement.html): у фичи с маршрутом «Процесс» — граф и выбранный
+    // materials-review-placement.html): у фичи с маршрутом «Ход» — граф и выбранный
     // этап (их работа делает прежний «Ход», конвейер не рисуется); «Материалы» и «Разбор»
-    // — прежние виды всей фичи, без графа. У легаси-фичи без маршрута — прежний «Ход»
-    // (конвейер), графа нет.
+    // — прежние виды всей фичи, без графа. У легаси-фичи без маршрута — тот же «Ход»
+    // (конвейер), графа нет. Ш12: имя первой вкладки — «Ход» при любом содержимом.
     // ok: run есть (page.page.run) — локальная переменная без null.
     const okRun = page.page.run;
     // Строки «Сейчас»: переход в задачу.
@@ -426,33 +426,30 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
                   selectedId={selectedStageId}
                   onSelect={(id) => setStageSel({ featureId, id })}
                 />
+                {/* Ш12: один Notice на ветку — отдельная строка-дубль «Детали этапов
+                   появятся…» убрана: то же самое говорит Notice выше. */}
                 {proposalGraph ? (
-                  <div data-testid="feature-page-unconfirmed" style={{ display: 'flex', flexDirection: 'column', gap: SP.md }}>
+                  <div data-testid="feature-page-unconfirmed">
                     <Notice
                       icon={Workflow}
                       action={<Button size="xs" variant="ghost" dataTestId="feature-page-unconfirmed-confirm" onClick={openConfirm}>Подтвердить</Button>}
                     >
                       Разрез готов, дальше работа стоит: исполнители не стартуют, пока маршрут не подтверждён.
                     </Notice>
-                    <div data-testid="feature-page-unconfirmed-hint" style={{ fontSize: FS.sm, color: C.textSecondary, textAlign: 'center' }}>
-                      Детали этапов появятся после подтверждения маршрута.
-                    </div>
                   </div>
                 ) : (
                   <FeatureStageArea run={okRun} selectedId={selectedStageId} isMobile={isMobile} onOpenTask={openActiveTask} onOpenStage={() => selectedStageId && setStageOpen({ featureId, id: selectedStageId })} onSelectStage={(id) => setStageSel({ featureId, id })} />
                 )}
               </div>
             ) : emptyGraph ? (
-              <div data-testid="feature-page-empty-graph" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+              /* Ш12: один EmptyState на ветку — дубль подсказки под ним убран. */
+              <div data-testid="feature-page-empty-graph">
                 <EmptyState
                   compact inline
                   icon={<Workflow size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
                   title="Этапов пока нет"
                   subtitle="Граф появится, когда вы подтвердите маршрут."
                 />
-                <div style={{ fontSize: FS.sm, color: C.textSecondary, textAlign: 'center' }}>
-                  Детали этапов появятся после подтверждения маршрута.
-                </div>
               </div>
             ) : (
               <FeatureProgressWithNames

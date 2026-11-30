@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   __test,
   FEATURE_MAIN_TAB_LABEL,
+  featureMainTabLabel,
   getFeatureMainTab,
   setFeatureMainTab,
   setFeaturePageTab,
@@ -367,6 +368,16 @@ describe('мейн-вкладка (FS-FTABS)', () => {
     expect(FEATURE_MAIN_TAB_LABEL.progress).toBe('Ход');
     expect(FEATURE_MAIN_TAB_LABEL.materials).toBe('Материалы');
     expect(FEATURE_MAIN_TAB_LABEL.review).toBe('Разбор');
+  });
+
+  // Ш12: первая вкладка называется «Ход» всегда — при наличии маршрута тоже
+  // (содержимое меняется — имя нет). Мутация «вернуть «Процесс» по hasRoute» краснеет
+  // на строке hasRoute=true; «вернуть «Ход» в словарь» — на строке словаря.
+  it('featureMainTabLabel: «Ход» при hasRoute=true и false; «Процесс» нет нигде', () => {
+    expect(featureMainTabLabel('progress', true)).toBe('Ход');
+    expect(featureMainTabLabel('progress', false)).toBe('Ход');
+    expect(featureMainTabLabel('materials', true)).toBe('Материалы');
+    expect(featureMainTabLabel('review', true)).toBe('Разбор');
   });
 
   it('chats, затем stats: main=review, второй вызов мейн-значение не меняет и подписчиков не будит', () => {

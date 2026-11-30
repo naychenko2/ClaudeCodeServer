@@ -405,8 +405,15 @@ function CloseConfirmModal({ title, busy, error, nowCount, onClose, onConfirm }:
 //
 // На 360 в шапке только ⋯ (40): тег уходит в мету, главное действие — в блок
 // тревоги (макет §11). ⋯ — общий ToolbarOverflowMenu (десктоп — дропдаун,
-// мобила — шторка, пункты 44): «Скопировать ветку», «Открыть эпик в «Задачах»»,
-// «Открыть ключевой чат».
+// мобила — шторка, пункты 44), доступное имя триггера — «Ещё действия» (Ш12).
+// Ш12: ВСЕ кнопки общего ряда — size="sm" (ряд одной высоты); xs остаётся только
+// внутри ⋯ (пункты меню). «Пауза» — ghost: второстепенное действие не конкурирует
+// с главным. При тревоге (attention) «Ключевой чат» убран — чат-действие одно
+// («Ответить {имя}» / «Мерж…»); без тревоги ключевой чат доступен как раньше.
+// Мобильная шторка группируется заголовками «Состоянием» → «Перейти» → «Завершить»
+// (section у пунктов, ToolbarOverflowMenu рисует заголовок на смене группы): тот же
+// состав пунктов и те же обработчики, что на десктопе; служебные строки («О фиче»,
+// «Скопировать ветку») остаются без группы.
 export interface FeaturePageToolbarProps {
   // null — данных страницы ещё нет (loading): строится по индексу.
   run: FeatureRun | null;
@@ -582,12 +589,21 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
   };
 
   // Пункты ⋯: только существующие (ветки/эпика/ключевого чата нет — пункта нет).
+  // Ш12: для мобильной шторки пункты несут section — заголовок группы («Состоянием» →
+  // «Перейти» → «Завершить»); ToolbarOverflowMenu рисует заголовок на смене значения.
+  // Состав пунктов и их обработчики — те же, что на десктопе; на десктопном дропдауне
+  // заголовки групп так же уместны (тот же порядок, та же разметка строк).
   const items: OverflowItem[] = [];
+  // «Тревога» (attention wait/stopped/merge): её чат-действие — главное («Ответить
+  // {имя}» / «Мерж…»); «Ключевой чат» при тревоге убран и из ряда, и из шторки: две
+  // чат-ссылки в шапке — шум (без тревоги ключевой чат доступен как раньше).
+  const alarmed = !!attention;
   if (isMobile && canPause) {
-    // «Поставить на паузу…» — первый пункт шторки (макет A); подсказка про идущие
-    // шаги — только если что-то идёт (N = 0 — строки нет).
+    // «Поставить на паузу…» — первый пункт группы «Состоянием» (макет A); подсказка
+    // про идущие шаги — только если что-то идёт (N = 0 — строки нет).
     items.push({
       key: 'hold',
+      section: 'Состоянием',
       icon: <Pause size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'Поставить на паузу…',
       sublabel: now.length > 0 ? runningHint(now.length) : undefined,
@@ -597,6 +613,7 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
   if (canQueue) {
     items.unshift({
       key: 'queue-in',
+      section: 'Состоянием',
       icon: <ListEnd size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'В очередь…',
       sublabel: now.length > 0 ? `${runningHint(now.length)} — продолжатся при запуске из очереди` : undefined,
@@ -606,12 +623,14 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
   if (queued) {
     items.push({
       key: 'queue-out',
+      section: 'Состоянием',
       icon: <ListX size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'Вынуть из очереди',
       sublabel: 'Фича встанет на паузу, место в очереди освободится',
       onClick: queueOutClick,
     }, {
       key: 'queue-bypass',
+      section: 'Состоянием',
       icon: <Zap size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'Запустить вне очереди…',
       sublabel: 'В обход порядка и лимита одновременно идущих фич',
@@ -623,7 +642,8 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
   // «О фиче» (Ш4а, аудит 2.3 п.8): мета «эпик {id} · дд.мм» ушла из шапки в меню —
   // служебный идентификатор нужен раз в жизни и только для переписки с командой.
   // Клика нет: строка показывает id и дату как есть; действие «Открыть эпик в «Задачах»»
-  // — своим пунктом ниже.
+  // — своим пунктом ниже. Служебные строки («О фиче», «Скопировать ветку») — вне групп
+  // (Ш12): их порядок и разметка не меняются; заголовка над ними нет.
   const aboutFeature = epicMetaLine(epic?.id, epic?.createdAt);
   if (aboutFeature) {
     items.push({ key: 'about', icon: <Info size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, label: 'О фиче', sublabel: aboutFeature });
@@ -637,9 +657,21 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
       onClick: copyBranch,
     });
   }
+  // «Ключевой чат» (F09): на мобиле — первый пункт группы «Перейти» (кнопки в ряду нет,
+  // не лезет в 360); на десктопе — кнопка ряда ниже, дубль. При тревоге — нет нигде.
+  if (isMobile && keyChat && !alarmed) {
+    items.push({
+      key: 'key-chat',
+      section: 'Перейти',
+      icon: <MessageSquare size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
+      label: 'Открыть ключевой чат',
+      onClick: openKeyChat,
+    });
+  }
   if (epic) {
     items.push({
       key: 'epic',
+      section: 'Перейти',
       icon: <ListChecks size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'Открыть эпик в «Задачах»',
       onClick: () => openTaskInSection({ id: epic.id, projectId: epic.projectId ?? undefined }),
@@ -653,6 +685,7 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
   if (canCloseNow) {
     items.push({
       key: 'close',
+      section: 'Завершить',
       icon: <Check size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'Закрыть фичу…',
       onClick: closeClick,
@@ -661,18 +694,10 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
   if (canResumeNow && isMobile) {
     items.push({
       key: 'resume',
+      section: 'Завершить',
       icon: <RotateCcw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'Возобновить фичу',
       onClick: () => void resumeClick(),
-    });
-  }
-  // На мобиле кнопки «Ключевой чат» в ряду нет (не лезет в 360) — пункт шторки; на десктопе — дубль кнопки.
-  if (keyChat) {
-    items.push({
-      key: 'key-chat',
-      icon: <MessageSquare size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
-      label: 'Открыть ключевой чат',
-      onClick: openKeyChat,
     });
   }
 
@@ -682,7 +707,7 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
         <span data-testid="feature-page-pause-wrap" style={{ display: 'inline-flex', flexShrink: 0 }}>
           <Button
             size="sm"
-            variant="secondary"
+            variant="ghost"
             leftIcon={<Pause size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
             loading={holdBusy}
             dataTestId="feature-page-pause"
@@ -709,9 +734,11 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
           </Button>
         </span>
       )}
-      {!isMobile && keyChat && (
+      {/* «Ключевой чат» (F09): кнопка общего ряда (sm, Ш12), при тревоге — её нет:
+         чат-действие одно («Ответить {имя}»). */}
+      {!isMobile && keyChat && !alarmed && (
         <span data-testid="feature-page-key-chat-wrap" style={{ display: 'inline-flex', flexShrink: 0 }}>
-          <Button size="xs" variant="ghost" dataTestId="feature-page-key-chat" onClick={openKeyChat}>
+          <Button size="sm" variant="ghost" dataTestId="feature-page-key-chat" onClick={openKeyChat}>
             Ключевой чат
           </Button>
         </span>
@@ -735,6 +762,7 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
         <ToolbarOverflowMenu
           isMobile={isMobile}
           title="Ещё"
+          triggerTitle="Ещё действия"
           items={items}
         />
       )}

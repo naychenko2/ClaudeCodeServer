@@ -1,5 +1,5 @@
 import type { ReactNode, CSSProperties } from 'react';
-import { useEffect, useRef, useState, useId } from 'react';
+import { Fragment, useEffect, useRef, useState, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
 import { C, R, TB, FONT, FS, SHADOW, Z } from '../lib/design';
@@ -52,6 +52,10 @@ export type OverflowItem = {
   preview?: ReactNode;
   // Разделитель перед строкой — отбивает секцию (действия | пилюли)
   separator?: boolean;
+  // Заголовок группы (Ш12): рисуется ОДИН раз перед первым пунктом группы — на смене
+  // значения по порядку списка (тот же приём, что groupHeaderStyle у фильтров). Пустая
+  // строка без section — без заголовка, разметка прежняя.
+  section?: string;
 };
 
 type TriggerRenderer = (p: { open: boolean; toggle: () => void; ref: (el: HTMLElement | null) => void }) => ReactNode;
@@ -167,7 +171,12 @@ export function ToolbarOverflowMenu({
   // Расчёт направления дропдауна по rect якоря (кнопка «⋯» или точка курсора при
   // внешнем открытии) — общая часть toggle и openTrigger-эффекта
   const openNear = (anchorRect: DOMRect | null | undefined) => {
-    const h = items ? items.length * ROW_H + (title ? TITLE_H : 0) + PAD_H : CHILDREN_H;
+    // Высота — оценка до открытия: строки + заголовок меню + заголовки групп (Ш12:
+    // заголовок группы — на смене section по порядку списка).
+    const heads = items
+      ? items.filter((it, i) => !!it.section && it.section !== items[i - 1]?.section).length
+      : 0;
+    const h = items ? items.length * ROW_H + (title ? TITLE_H : 0) + heads * TITLE_H + PAD_H : CHILDREN_H;
     // Внешний якорь приоритетнее rect корневого блока: right-click открывает меню
     // к точке курсора, а не под кнопкой «⋯»
     const r = anchorRect ?? rootRef.current?.getBoundingClientRect() ?? null;
@@ -202,9 +211,26 @@ export function ToolbarOverflowMenu({
 
   const content = children ?? (items ? (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-      {items.map(it => (
-        <ItemRow key={it.key} item={it} isMobile={isMobile} onDone={close} />
-      ))}
+      {(() => {
+        // Заголовки групп (Ш12): заголовок — на СМЕНЕ section по порядку списка, т.е.
+        // перед первым пунктом группы; у пунктов без section — ничего лишнего (разметка
+        // прежняя). Один проход по items, отдельного состояния нет.
+        let prevSection: string | undefined;
+        return items.map(it => {
+          // role=heading + aria-level=2 — доступный заголовок, не пункт меню (тот же
+          // приём, что SectionTitle в FilterBar).
+          const head = it.section && it.section !== prevSection
+            ? <div key={`head-${it.key}`} role="heading" aria-level={2} style={sectionTitle}>{it.section}</div>
+            : null;
+          prevSection = it.section;
+          return (
+            <Fragment key={it.key}>
+              {head}
+              <ItemRow item={it} isMobile={isMobile} onDone={close} />
+            </Fragment>
+          );
+        });
+      })()}
     </div>
   ) : null);
 

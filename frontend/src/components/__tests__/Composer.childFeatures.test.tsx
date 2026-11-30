@@ -231,6 +231,20 @@ describe('Composer по детскому набору (Ф1c)', () => {
     root.unmount();
   });
 
+  // Ш11 (инвариант пути attachAsMenu): взрослый БЕЗ create-ярлыков (в этом файле виды
+  // контекста не зарегистрированы) — «＋» прикреплляет напрямую: ни меню, ни подсказки
+  // из ярлыков в title. Тот же путь, что у ребёнка с attachFromSubject
+  it('взрослый без create-ярлыков: «＋» прикреплает сразу, без меню', async () => {
+    const root = render({ sessionId: 'adult-3' });
+    const plus = byTitle('Прикрепить');
+    expect(plus.length).toBe(1);
+    expect(plus[0].getAttribute('title')).toBe('Прикрепить файл');
+    expect(plus[0].getAttribute('aria-haspopup')).toBeNull();
+    await click(plus[0] as HTMLElement);
+    expect(attachCalls).toBe(1);
+    root.unmount();
+  });
+
   // Автокомплит взрослого — в свежем рендере, без открытого меню: «/»-меню и «@»-список
   // работают как раньше; ребёнку они закрыты (тест 2)
   it('без childFeatures «/» открывает меню команд, «@» — список персон', async () => {

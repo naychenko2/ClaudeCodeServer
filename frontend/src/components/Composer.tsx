@@ -226,6 +226,13 @@ export interface ComposerProps {
 // Щит общий — им же закрыты кнопки рельс, поднимающие плашку по удержанию.
 const iconBtnGuard = TOUCH_CALLOUT_GUARD;
 
+// Заголовок группы внутри меню «＋» («Создать») — та же разметка и стиль, что у заголовков
+// групп «⋯» (sectionTitle в ToolbarOverflowMenu): доступный heading, не пункт меню
+const plusGroupTitleStyle: React.CSSProperties = {
+  fontFamily: FONT.mono, fontSize: 10.5, textTransform: 'uppercase', letterSpacing: 0.6,
+  color: C.textMuted, padding: '6px 10px 4px',
+};
+
 // Бейдж-кнопка внутри поля ввода: ⇥ у подсказки следующего сообщения и «к постановщику»
 // у чата-исполнителя. Один стиль на обе, чтобы не разъехались
 function FieldBadge({ onClick, title, style, children }: {
@@ -1622,21 +1629,24 @@ function AdultComposer({
   // --- Контролы (переиспользуются в обеих раскладках) ---
 
   const closePlus = () => setPlusMenu(null);
+  // Ш11: «Прикрепить файл» — отдельно сверху; ниже разделитель и группа «Создать» с
+  // create-ярлыками. Пункты — только title: второй подписью (hint) до выбора их не делают,
+  // hint человек прочитает в тосте сразу после выбора (общий onSelect в composerShortcuts)
   const plusItems = (
     <>
       <MenuItem icon={<Paperclip size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />} isMobile={isMobile}
         label="Прикрепить файл" onClick={() => { closePlus(); onAttach(); }} />
-      <MenuSep />
-      {stripShortcuts.map(sc => (
-        <MenuItem key={sc.key} icon={sc.icon} isMobile={isMobile}
-          label={
-            <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-              <span>{sc.title}</span>
-              {sc.hint && <span style={{ fontSize: FS.xs, color: C.textMuted, marginTop: 1 }}>{sc.hint}</span>}
-            </span>
-          }
-          onClick={() => { closePlus(); sc.onSelect(); }} />
-      ))}
+      {stripShortcuts.length > 0 && (
+        <>
+          <MenuSep />
+          <div role="heading" aria-level={2} style={plusGroupTitleStyle}>Создать</div>
+          {stripShortcuts.map(sc => (
+            <MenuItem key={sc.key} icon={sc.icon} isMobile={isMobile}
+              label={sc.title}
+              onClick={() => { closePlus(); sc.onSelect(); }} />
+          ))}
+        </>
+      )}
     </>
   );
   // «＋»: у ребёнка — только вложение из папки предмета (key "attachFromSubject"): меню

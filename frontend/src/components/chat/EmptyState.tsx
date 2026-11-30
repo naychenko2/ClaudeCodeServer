@@ -116,11 +116,14 @@ export function ChatEmptyState({ hasProject, hasCLAUDEmd, onHint, session, proje
               </>
             )}
 
+            {/* Ш11: title кнопки — только ярлык: второй подписью (hint) до выбора её нет.
+                Общий хук сохраняет hint для тоста после выбора — сам он из title его
+                не убирает, поэтому здесь прямой title={sc.title} */}
             {shortcuts.length > 0 && (
               <div data-empty-shortcuts="" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: SP.sm }}>
                 {shortcuts.map(sc => (
                   <Button key={sc.key} variant="secondary" size="sm" leftIcon={sc.icon}
-                    title={sc.hint ? `${sc.title} — ${sc.hint}` : sc.title} onClick={sc.onSelect}>
+                    title={sc.title} onClick={sc.onSelect}>
                     {sc.title}
                   </Button>
                 ))}

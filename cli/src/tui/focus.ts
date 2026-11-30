@@ -69,6 +69,8 @@ export type TuiIntent =
   | { type: 'closeTop' }
   | { type: 'interrupt' }
   | { type: 'eof' }
+  /** Сворачивание экрана (Ctrl+Z): терминальное действие, не клавиша слоя — получатель один (TuiScreen). */
+  | { type: 'suspend' }
   | { type: 'click'; x: number; y: number }
   | { type: 'wheel'; delta: number; x: number; y: number };
 
@@ -153,9 +155,11 @@ export class TuiModalStack {
    */
   route(action: TuiAction): TuiIntent | null {
     // Ctrl+C — везде: он не становится Esc и не теряется в слое (цепочку решает
-    // InterruptChain). EOF — тоже всегда.
+    // InterruptChain). EOF — тоже всегда. Сворачивание — терминальное действие:
+    // оно не принадлежит слою и не становится ни Esc, ни выходом.
     if (action.type === 'interrupt') return { type: 'interrupt' };
     if (action.type === 'eof') return { type: 'eof' };
+    if (action.type === 'suspend') return { type: 'suspend' };
     // Глобальные поиск/фильтр — до локальных клавиш, кроме занятого текстового ввода.
     if (action.type === 'searchOpen' || action.type === 'filterOpen') {
       const top = this.top;

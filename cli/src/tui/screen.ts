@@ -48,6 +48,14 @@ export type TuiScreenOptions = {
    * экрана: на 40→100 колонок sidebar появляется только после пересчёта геометрии.
    */
   onTerminalResize?: () => void;
+  /**
+   * «Остановить процесс» для пути сворачивания (CLI-TUI-10, доработка): по умолчанию
+   * — self-SIGTSTP после снятия своего слушателя: сигнал доходит до default-действия
+   * (ОС останавливает процесс, shell возвращается; fg пошлёт SIGCONT). Подставный
+   * signalSource — не настоящий процесс: тесты подставляют свой счётчик и живой
+   * тест-процесс не останавливается.
+   */
+  raiseTstp?: () => void;
 };
 
 function defaultSynchronizedCapability(): boolean {
@@ -70,6 +78,7 @@ export class TuiScreen {
   private clearTimeoutFn: (handle: unknown) => void;
   private coalesceMs: number;
   private synchronized: boolean;
+  private raiseTstp: () => void;
 
   /** Писатель владеет экраном: режимы включаются один раз, выход — один раз. */
   private entered = false;
@@ -82,8 +91,14 @@ export class TuiScreen {
   private modesOn = false;
   /** Сигналы подключаются вместе с экраном и снимаются вместе с ним. */
   private signalsAttached = false;
+  /**
+   * Слушатель SIGTSTP сейчас подключен. Отличается от signalsAttached: путь
+   * сворачивания снимает его, чтобы self-raise дошёл до default-действия (stop),
+   * а SIGCONT возвращает слушателя — следующий жест того же пути.
+   */
+  private tstpAttached = false;
   private onSignal = (): void => { this.exit(); };
-  private onTstp = (): void => { this.suspend(); };
+  private onTstp = (): void => { this.suspendAndStop(); };
   private onCont = (): void => { this.resume(); };
   /** Сигнал размера терминала — вход в пересчёт: к владельцу содержания, иначе к себе. */
   private onResize = (): void => {
@@ -120,6 +135,12 @@ export class TuiScreen {
     this.coalesceMs = Math.min(COALESCE_MAX_MS, Math.max(COALESCE_MIN_MS, coalesce));
     this.synchronized = options.synchronizedOutput ?? defaultSynchronizedCapability();
     this.onTerminalResize = options.onTerminalResize;
+    // По умолчанию останавливается только настоящий процесс: подставный signalSource
+    // (тесты) не даёт права трогать реальный процесс теста.
+    this.raiseTstp = options.raiseTstp ?? (() => {
+      if (this.signalSource !== process) return;
+      process.kill(process.pid, 'SIGTSTP');
+    });
   }
 
   /**
@@ -155,6 +176,7 @@ export class TuiScreen {
       if (process.platform !== 'win32') {
         this.signalSource.on('SIGTSTP', this.onTstp);
         this.signalSource.on('SIGCONT', this.onCont);
+        this.tstpAttached = true;
       }
     }
   }
@@ -180,6 +202,7 @@ export class TuiScreen {
       if (process.platform !== 'win32') {
         this.signalSource.off('SIGTSTP', this.onTstp);
         this.signalSource.off('SIGCONT', this.onCont);
+        this.tstpAttached = false;
       }
     }
     // Мышь снимается здесь же, где режимы кадра: exit идемпотентен, и ?1000l/?1006l
@@ -188,9 +211,30 @@ export class TuiScreen {
   }
 
   /**
-   * Сворачивание (SIGTSTP): вернуть обычный терминал — пользователь и его shell
-   * снова видят свой экран. Сам экран остаётся «живым»: снимники, сигналы и
-   * состояние не сняты — после SIGCONT он обязан восстановиться полностью.
+   * Сворачивание и остановка (Ctrl+Z в raw-mode, внешний SIGTSTP): вернуть обычный
+   * терминал, затем остановить процесс его default-действием — shell возвращается,
+   * `fg` — штатный путь продолжения. Свой слушатель SIGTSTP снимается до raise:
+   * иначе Node поймал бы поднятый сигнал сам и default-действия бы не было (это и
+   * был прежний дефект: терминал возвращался, процесс оставался живым). Сам экран
+   * остаётся «живым»: снимники и состояние не сняты — после SIGCONT он
+   * восстанавливается полностью. На Windows жест не обещаем (разрез §4) — там метод
+   * ничего не делает, как и слушателей SIGTSTP там нет.
+   */
+  suspendAndStop(): void {
+    if (!this.isEntered) return;
+    if (process.platform === 'win32') return;
+    this.suspend();
+    if (this.tstpAttached) {
+      this.signalSource.off('SIGTSTP', this.onTstp);
+      this.tstpAttached = false;
+    }
+    this.raiseTstp();
+  }
+
+  /**
+   * Сворачивание без остановки: вернуть обычный терминал. Сам экран остаётся
+   * «живым»: снимники, сигналы и состояние не сняты — после SIGCONT он обязан
+   * восстановиться полностью.
    */
   suspend(): void {
     if (!this.isEntered) return;
@@ -201,10 +245,15 @@ export class TuiScreen {
   /**
    * Возврат из сворачивания (SIGCONT): reacquire + full redraw. previous недействителен
    * (на main screen его уже нет), следующий кадр — полный; resync содержимого —
-   * дело вызывающего (TuiApp.resync).
+   * дело вызывающего (TuiApp.resync). Слушатель SIGTSTP, снятый путём остановки,
+   * возвращается: следующий жест — тот же путь.
    */
   resume(): void {
     if (!this.isEntered) return;
+    if (this.signalsAttached && !this.tstpAttached && process.platform !== 'win32') {
+      this.signalSource.on('SIGTSTP', this.onTstp);
+      this.tstpAttached = true;
+    }
     this.setRawMode(true);
     if (this.isTty()) {
       this.write(ENTER_MODES);

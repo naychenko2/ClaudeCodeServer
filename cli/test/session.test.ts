@@ -14,6 +14,7 @@ import type { SessionDto } from '../src/api/types.ts';
 import { parseLiveMessage, type LiveMessage, type PendingMessage } from '../src/protocol/serverMessages.ts';
 import type { StoredMessage } from '../src/protocol/storedMessages.ts';
 import { ChatSessionController, type LiveSessionEvents, TurnRegistry } from '../src/session/controller.ts';
+import type { SessionSnapshot } from '../src/session/snapshot.ts';
 import { type CommandContext, ContextStore, createCommandRegistry, reportCommandError } from '../src/terminal/commands.ts';
 import { DEFAULT_CHOICE_INDEX } from '../src/terminal/permissions.ts';
 import { TerminalRenderer } from '../src/terminal/renderer.ts';
@@ -1269,6 +1270,17 @@ test('S3b: pending_messages заменяет снимок, chat_deleted закр
   h.hub.emit({ type: 'chat_deleted', sessionId: 's1' });
   assert.ok(h.out().includes('Чат удалён'));
   assert.equal(h.controller.session, null);
+  // Лента принадлежит сессии: с удалённым чатом её строки уходят — в снимке только
+  // строки нового состояния.
+  const afterDelete = h.controller.snapshot();
+  assert.ok(
+    !afterDelete.feed.some((line) => line.kind === 'print' && line.text.includes('Очередь сообщений')),
+    'лента удалённого чата осталась в снимке',
+  );
+  assert.ok(
+    afterDelete.feed.some((line) => line.kind === 'print' && line.text.includes('Чат удалён')),
+    'строк нового состояния в ленте нет',
+  );
 });
 
 test('R-Tail: блок истории и live-дельты того же хода — текст не печатается вторым', async () => {
@@ -1528,4 +1540,134 @@ test('CLI-UI-3c c3: новый снимок при открытом picker не 
 
   input.write('/quit\n');
   assert.equal(await repl, 0);
+});
+
+// --- CLI-TUI-5: read-only снимок живого сессии (вид контроллера) ---
+//
+// Контракт: снимок — вид контроллера, а не вторая копия ленты: все подписчики читают
+// один и тот же кадр с одной revision, следующая смена — больший номер, и прежний кадр
+// не меняется. Поздняя работа старого поколения (epoch) в новый вид не входит: её
+// отбрасывает resync-гейт контроллера. Отказ подписчика не обрывает ход и не даёт
+// unhandled rejection.
+
+function queuedItem(id: string, text: string): PendingMessage {
+  return {
+    id, text, senderPersonaId: null, senderOrigin: null, enqueuedAt: '2026-01-01T00:00:00Z',
+    senderChatName: null, kind: 'user', attachedPaths: null, mode: null, waitingForDevice: false, senderUserId: null,
+  };
+}
+
+test('CLI-TUI-5: snapshot — два подписчика читают один кадр и одну revision; отказ подписчика не рвёт ход', async () => {
+  const h = makeHarness();
+  const first: SessionSnapshot[] = [];
+  const second: SessionSnapshot[] = [];
+  const offFirst = h.controller.subscribe((snapshot) => { first.push(snapshot); });
+  const offSecond = h.controller.subscribe((snapshot) => { second.push(snapshot); });
+  // Подписчик, который бросает: вид и остальные подписчики не затронуты, хода нет
+  // unhandled rejection (отказ ловится на вызове).
+  const offThrower = h.controller.subscribe(() => { throw new Error('отказ подписчика'); });
+
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [queuedItem('m1', 'первое')] });
+
+  assert.ok(first.length > 0 && second.length > 0, 'подписчики не получили кадр');
+  const frameA = first[first.length - 1]!;
+  const frameB = second[second.length - 1]!;
+  assert.equal(frameA.revision, frameB.revision, 'подписчики получили разные revision');
+  assert.deepEqual(frameA, frameB, 'подписчики получили разные снимки');
+  assert.equal(frameA.sessionId, 's1');
+  assert.deepEqual(frameA.pending.map((item) => item.text), ['первое'], 'очередь не вошла в вид');
+  assert.ok(
+    frameA.feed.some((line) => line.kind === 'print' && line.text.includes('Очередь сообщений: 1')),
+    'строка очереди не вошла в ленту вида',
+  );
+
+  // Следующая смена — больший номер; отданный раньше кадр неизменен (снимок read-only).
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [] });
+  const frame2 = first[first.length - 1]!;
+  assert.ok(frame2.revision > frameA.revision, 'revision не выросла на изменение');
+  assert.equal(frameA.pending.length, 1, 'ранний кадр был переписан новым видом');
+  assert.deepEqual(frame2.pending, [], 'снятая очередь осталась в новом виде');
+
+  // Текущий кадр доступен и без подписки — тот же вид и та же revision.
+  const view = h.controller.snapshot();
+  assert.equal(view.revision, frame2.revision);
+  assert.equal(view.sessionId, 's1');
+  // Ход не прерван отказом подписчика: очередь дошла до ленты как обычно.
+  assert.ok(h.out().includes('Очередь сообщений пуста'), 'отказ подписчика оборвал ход');
+
+  offFirst();
+  offSecond();
+  offThrower();
+  const before = first.length;
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [queuedItem('m2', 'после отписки')] });
+  assert.equal(first.length, before, 'отписанный подписчик получил кадр');
+});
+
+test('CLI-TUI-5: поздняя сверка старого epoch не меняет снимок нового чата', async () => {
+  // Живой сценарий: обрыв → reconnect (сверка s1 дошла до чтения истории и висит на
+  // нём) → человек открывает другой чат → старая сверка доходит поздно. Её результат —
+  // не новый вид: ни «Лента сверена», ни очередь прежнего чата в снимок не входят.
+  let releaseHistory: (response: Response) => void = () => {};
+  const lateHistory = new Promise<Response>((resolve) => { releaseHistory = resolve; });
+  const historyGates = new Map<string, Promise<Response>>([['s1', lateHistory]]);
+  const h = makeHarness({ historyGates, histories: new Map([['s1', []], ['s2', []]]) });
+  const frames: SessionSnapshot[] = [];
+  const off = h.controller.subscribe((snapshot) => { frames.push(snapshot); });
+
+  // Открытие s1: та же ручка читается первым — его ответ отдаём сразу.
+  const opening = h.controller.open(SESSION);
+  await tick();
+  releaseHistory(json([]));
+  await opening;
+  h.controller.flushBuffered();
+  h.hub.emit({ type: 'pending_messages', sessionId: 's1', items: [queuedItem('m1', 'первое')] });
+  const s1Frame = h.controller.snapshot();
+  assert.equal(s1Frame.sessionId, 's1');
+  assert.equal(s1Frame.pending.length, 1);
+
+  // Следующая сверка s1 висит на чтении истории: её результат придёт после смены чата.
+  let releaseLate: (response: Response) => void = () => {};
+  const lateGate = new Promise<Response>((resolve) => { releaseLate = resolve; });
+  historyGates.set('s1', lateGate);
+  h.hub.emitReconnecting();
+  h.hub.emitReconnected();
+  await tick();
+
+  // Смена чата: новое поколение, новый вид.
+  // Лента принадлежит текущей сессии: её полный снимок s1 берётся здесь — ни одна из
+  // этих строк (очередь s1, строки обрыва) не должна войти в снимок нового чата.
+  const s1Feed = h.controller.snapshot().feed;
+  assert.ok(s1Feed.length > 0, 'лента s1 пуста — пробе не на чем проверять');
+  const OTHER: SessionDto = { id: 's2', name: 'Другой', projectId: null, status: 'active' };
+  await h.controller.open(OTHER);
+  h.controller.flushBuffered();
+  const s2Frame = h.controller.snapshot();
+  assert.equal(s2Frame.sessionId, 's2');
+  assert.ok(s2Frame.epoch > s1Frame.epoch, 'поколение нового открытия не стало текущим');
+  assert.deepEqual(
+    s2Frame.feed.filter((line) => s1Feed.includes(line)),
+    [],
+    'лента прежнего чата осталась в снимке нового',
+  );
+
+  // Поздняя сверка старого поколения доходит и отбрасывается контроллером.
+  releaseLate(json([{ kind: 'text', text: 'старая лента' }]));
+  await tick();
+  await tick();
+
+  assert.ok(!h.out().includes('Лента сверена с историей'), 'старая сверка напечатала свой итог');
+  const after = h.controller.snapshot();
+  assert.equal(after.sessionId, 's2', 'старая сверка сменила чат в виде');
+  assert.deepEqual(after.pending, [], 'очередь прежнего чата вошла в новый вид');
+  assert.ok(
+    !after.feed.some((line) => line.kind === 'print' && line.text.includes('Лента сверена')),
+    'старая сверка вошла в ленту вида',
+  );
+  assert.ok(
+    !frames.some((frame) => frame.feed.some((line) => line.kind === 'print' && line.text.includes('Лента сверена'))),
+    'поздний кадр старого epoch дошёл до подписчиков',
+  );
+  off();
 });

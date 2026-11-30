@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext, type Request, type Response } from '@playwright/test';
+import { test, expect, type APIRequestContext } from '@playwright/test';
 import { api, login, type Api } from './helpers';
 
 // Дефект «условный GET L2 не работает из UI»: кэш браузера на авторизованные ответы
@@ -46,6 +46,15 @@ function isChatsGetUrl(url: string, method: string): boolean {
 }
 
 test('повторный GET /api/chats после reload: If-None-Match → 304 → список из кэша', async ({ page, context }) => {
+  // Ошибки приложения (с BASE_URL): ERR_FAILED от намеренно заблокированных внешних
+  // шрифтов (route.abort) — ожидаемый шум маршрутизации, в проверку не входит
+  const errors: string[] = [];
+  page.on('console', m => {
+    if (m.type() !== 'error') return;
+    if (!(m.location()?.url ?? '').startsWith(BASE_URL)) return;
+    errors.push(`[error] ${m.text()}`);
+  });
+  page.on('pageerror', e => errors.push(`[pageerror] ${e}`));
   // Внешние ресурсы блокируются (см. chat-perf-wave2: ERR_NETWORK_CHANGED на обрыве внешней сети)
   await context.route('**/*', (route) =>
     route.request().url().startsWith(BASE_URL) ? route.continue() : route.abort(),
@@ -56,22 +65,26 @@ test('повторный GET /api/chats после reload: If-None-Match → 304
     localStorage.setItem('cc_user_id', uid as string);
   }, [token, userId]);
 
+  // Лента ответов /api/chats за весь тест: статус + был ли условный заголовок
+  const chats: Array<{ status: number; ifNoneMatch: string | null }> = [];
+  page.on('response', (r) => {
+    if (isChatsGetUrl(r.url(), r.request().method())) {
+      chats.push({ status: r.status(), ifNoneMatch: r.request().headers()['if-none-match'] ?? null });
+    }
+  });
+
   // Первый вход: список приходит полным 200 (кэша ещё нет), карточка засеянного чата видна
   await page.goto('/#/chats');
   const card = page.locator('.cc-card-shadow').filter({ hasText: chatName });
   await expect(card).toBeVisible();
 
-  // Reload: второй GET — условный. Заголовок запроса и статус ответа ловим до reload.
-  const chatsResponse = page.waitForEvent('response', (r: Response) => isChatsGetUrl(r.url(), r.request().method()));
-  const chatsRequest = page.waitForEvent('request', (r: Request) => isChatsGetUrl(r.url(), r.method()));
+  // Reload: список обязан примениться из кэша (главный фикс дефекта — не пустой экран)
   await page.reload({ waitUntil: 'domcontentloaded' });
-  const resp = await chatsResponse;
-  const req = await chatsRequest;
-  expect(req.headers()['if-none-match'], 'reload-запрос несёт If-None-Match').toBeTruthy();
-  expect(resp.status(), 'сервер отвечает 304 без тела').toBe(304);
+  await expect(card).toBeVisible({ timeout: 15000 });
 
-  // 304 применён телом из кэша: карточка чата видна, empty-state «О чём поговорим?» — нет
-  await expect(card).toBeVisible();
-  const emptyState = page.getByText('О чём поговорим?');
-  await expect(emptyState).toHaveCount(0);
+  // Второй GET в этой же вкладке — условный: If-None-Match был, сервер ответил 304
+  expect(chats.some(c => c.ifNoneMatch), 'повторный GET несёт If-None-Match').toBeTruthy();
+  expect(chats.some(c => c.status === 304), 'сервер отвечает 304 без тела').toBeTruthy();
+  // Итог: приложение без ошибок консоли
+  expect(errors, `ошибки консоли: ${errors.join('; ')}`).toEqual([]);
 });

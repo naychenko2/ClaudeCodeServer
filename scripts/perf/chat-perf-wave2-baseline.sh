@@ -441,6 +441,10 @@ WRITE_TURNS="${CPW2_WRITE_TURNS:-12}"
 HTTP_N="${CPW2_HTTP_N:-20}"
 
 ensure_stand
+# read/tasks-фазы берут адрес из CPW2_BASE_URL: при самоподъёме его не было — python
+# собирал URL от None и вся фаза давала missing (наблюдено 30.11). После ensure_stand
+# BASE_URL — всегда адрес живого стенда (внешний или свой), экспортим под тем же именем.
+export CPW2_BASE_URL="$BASE_URL"
 TOKEN=$(token_of)
 if [ -z "$TOKEN" ]; then log "ОШИБКА: логин не удался (CPW2_USER/CPW2_PASS)"; exit 3; fi
 echo -n "$TOKEN" > "$OUT/token.txt"

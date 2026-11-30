@@ -920,7 +920,15 @@ public sealed class TurnCompletion : ITurnMessageSink
         // дефолт 1с), не синхронным SaveSessions на потоке чтения stdout. Sweep-terminus живёт внутри
         // SaveSessions — его зовут и автосейв, и FlushPendingSave при shutdown, и сама дебаунс-запись
         // проходит через SaveSessions, так что terminus не теряется. UpdatedAt и realtime-рассылку не трогаем.
-        _store.ScheduleDebouncedSave();
+        // В окне остановки (IsStopping поднят KillAllProcesses) — синхронно, как было до H2:
+        // FlushPendingSave отработал ДО гашения адаптеров, а result/error умирающего процесса приходит
+        // ПОСЛЕ — его запись ушла бы в one-shot таймер, который диспозится до срабатывания при
+        // рестарте: статус завершённого хода терялся на диске, и Active становился Orphaned с
+        // следующего старта (регресс H2, GracefulShutdownStatusTests).
+        if (_turnStarter.Value.IsStopping)
+            _store.SaveSessions();
+        else
+            _store.ScheduleDebouncedSave();
         var lastMessage = entry.Info.LastMessage;
         var messageCount = entry.Info.MessageCount;
         await EnqueueWorkAsync(entry,

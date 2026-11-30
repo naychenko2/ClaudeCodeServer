@@ -2677,9 +2677,12 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         return claimed;
     }
 
-    // Тестовый шов (образец — IndexSwapInterleaveHook): вызывается внутри _saveLock между
-    // снятием из индекса и снятием из словаря — детерминированная точка окна «индекс уже чист,
-    // записи ещё нет» для теста порядка (X-1.5). В проде всегда null.
+    // Тестовый шов (образец — IndexSwapInterleaveHook): вызывается внутри атома удаления
+    // (_saveLock + _indexLock) между снятием из индекса и снятием из словаря —
+    // детерминированная точка окна «индекс уже чист, записи в словаре ещё нет» для теста
+    // порядка (X-1.5). Чужой своп индекса в это окно не входит: все публикации идут через
+    // _indexLock, а его держит атом удаления; тест ставит свою мутацию в окно только сам,
+    // через этот шов. В проде всегда null.
     internal Action? DeleteRemoveInterleaveHook { get; set; }
 
     public bool Delete(string id)
@@ -2690,13 +2693,21 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // навсегда останется в страховочном cold и воскреснет при следующей загрузке.
         lock (_saveLock)
         {
-            // Снятие из индекса — раньше, чем из словаря (хвост ревью X-1.5): при обратном
-            // порядке читатель, взявший старый снимок в окне между двумя снятиями, нашёл бы
-            // id в индексе и не нашёл его в словаре — ложное предупреждение ResolveIds.
-            // С этим порядком такое окно пустое: индекс не предлагает id, который удаляется.
-            DropKey(id);
-            DeleteRemoveInterleaveHook?.Invoke();
-            if (_tasks.TryRemove(id, out task))
+            // Снятие из индекса и из словаря — один атом под _indexLock, индекс первым
+            // (хвост ревью X-1.5 + доработка X-1, возврат ревью 8f163365). Порядок «индекс
+            // первым» закрывает читателя: при обратном порядке читатель, взявший старый
+            // снимок в окне между снятиями, нашёл бы id в индексе без записи — ложное
+            // предупреждение ResolveIds. Атом закрывает мутатора: без _indexLock в это окно
+            // попадал конкурентный Update — его SwapKey ставил ключ записи, которую Delete
+            // ещё не убрал, и TryRemove оставлял этот ключ сиротой (постоянный призрак).
+            // Поздний своп (после TryRemove) гасит проверка идентичности в SwapKey.
+            lock (_indexLock)
+            {
+                DropKey(id);
+                DeleteRemoveInterleaveHook?.Invoke();
+                _tasks.TryRemove(id, out task);
+            }
+            if (task is not null)
                 _deletedIds.Add(id);
         }
         if (task is null) return false;
@@ -2723,12 +2734,16 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         {
             // Кандидаты — из project-индекса (T2): прежний набор без полного скана стора.
             removed = ProjectTasks(projectId);
-            foreach (var t in removed)
+            // Тот же атом, что у Delete: под _indexLock, индекс первым, затем словарь
+            // (хвост ревью X-1.5 + доработка X-1).
+            lock (_indexLock)
             {
-                // Тот же порядок, что у Delete: сначала индекс, потом словарь (хвост ревью X-1.5).
-                DropKey(t.Id);
-                _tasks.TryRemove(t.Id, out _);
-                _deletedIds.Add(t.Id);
+                foreach (var t in removed)
+                {
+                    DropKey(t.Id);
+                    _tasks.TryRemove(t.Id, out _);
+                    _deletedIds.Add(t.Id);
+                }
             }
         }
         foreach (var t in removed)
@@ -3023,12 +3038,23 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     /// Атомарность — у свопa, не у мутации объекта: между чужой правкой поля и своим входом
     /// в лок запись может измениться ещё раз — этот своп отдаст её в следующий снимок,
     /// а свой ключ поставит тот, кто писал последним (Test Index_ConcurrentMutationsAndReads).
+    /// Равенство индекса записям — для записей, которые ещё в словаре: своп убранной записи
+    /// гасится проверкой идентичности ниже (доработка X-1) — удалённая запись не может
+    /// остаться в индексе ни при каком interleaving.
     /// </summary>
     private void SwapKey(TaskItem task)
     {
         IndexSwapInterleaveHook?.Invoke();
         lock (_indexLock)
         {
+            // Гаситель призраков (доработка X-1, возврат ревью 8f163365): запись, убранная из
+            // словаря, не ставит своей ключ. Конкурентный Update застал запись до удаления и
+            // доходит до свопa после TryRemove — без этой проверки BuildNext увидел бы отсутствие
+            // ключа (oldKey == null) и поставил его заново для уже несуществующей записи:
+            // постоянный id-призрак в индексе и вечное предупреждение ResolveIds. Проверка по
+            // идентичности, не по наличию: пересозданный тот же id (Create → InsertIndexed)
+            // держит свой ключ и свой экземпляр записи, а этот своп принадлежит старому.
+            if (!ReferenceEquals(_tasks.GetValueOrDefault(task.Id), task)) return;
             var prev = Volatile.Read(ref _index);
             var next = BuildNext(prev, task.Id, KeyOf(task));
             if (!ReferenceEquals(next, prev)) Volatile.Write(ref _index, next);
@@ -3037,7 +3063,8 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
 
     /// <summary>
     /// Снятие записи из индекса (Delete / DeleteByProject): ключ берёт сам индекс (KeyById),
-    /// запись не читается — её уже нет в словаре.
+    /// запись не читается — её уже нет в словаре. Вызывается только внутри атома удаления
+    /// под _indexLock, вместе с TryRemove (доработка X-1).
     /// </summary>
     private void DropKey(string id)
     {

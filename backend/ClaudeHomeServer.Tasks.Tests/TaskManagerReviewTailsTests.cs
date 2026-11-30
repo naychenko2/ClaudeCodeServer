@@ -14,7 +14,9 @@ namespace ClaudeHomeServer.Tests.Services;
 /// · эпик без владельца — легаси: его фича пуста для гейта запуска (X-1.4);
 /// · Delete снимает id из индекса раньше, чем из словаря — ложного предупреждения
 ///   ResolveIds нет ни в каком окне (X-1.5);
-/// · правка cold-записи без движения UpdatedAt до диска не доезжает (X-1.7).
+/// · правка cold-записи без движения UpdatedAt до диска не доезжает (X-1.7);
+/// · гонка Delete×Update: удалённая запись не остаётся в индексе ни при каком
+///   interleaving (X-1.11, доработка X-1 после возврата ревью 8f163365).
 /// </summary>
 public class TaskManagerReviewTailsTests : IDisposable
 {
@@ -213,6 +215,97 @@ public class TaskManagerReviewTailsTests : IDisposable
 
     // Мутация X-1.5 (обратный порядок: словарь раньше индекса) — этот тест красный:
     // в окне id ещё в индексе, записи в словаре уже нет → ResolveIds пишет предупреждение.
+
+    // ─── X-1.11: гонка Delete×Update — удалённая запись не остаётся в индексе ───
+    // (доработка X-1 после возврата ревью 8f163365: снятие ключа перестало быть последним
+    // действием, и конкурентный Update возвращал ключ в уже чистый индекс — постоянный
+    // id-призрак до следующей Load.)
+
+    [Fact]
+    public async Task Delete_КонкурентныйUpdateДошёлДоСвопаПослеУдаления_КлючНеВозвращается()
+    {
+        var mgr = NewManager();
+        mgr.Create(null, Owner, new CreateTaskRequest("гонимая", Id: "race-1"));
+
+        using var arrived = new ManualResetEventSlim();
+        using var proceed = new ManualResetEventSlim();
+        var firstSwap = 0;
+        // Шов — предсвоповый промежуток Update: поля уже записаны, входа в _indexLock ещё нет
+        // (тот же шов и та же схема, что Index_StaleKeyFromEarlierMove). Первый своп (поток A)
+        // ждёт, пока Delete отработает целиком — ровно сценарий возврата: Update застал запись
+        // до удаления, его своп приходит после снятия ключа и изъятия записи.
+        mgr.IndexSwapInterleaveHook = () =>
+        {
+            if (Interlocked.Exchange(ref firstSwap, 1) == 0)
+            {
+                arrived.Set();
+                if (!proceed.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("Delete не дошёл до конца");
+            }
+        };
+
+        TaskItem? concurrentUpdate = null;
+        var a = Task.Run(() => { concurrentUpdate = mgr.Update("race-1", new UpdateTaskRequest(Description: "Update конкурентный с удалением")); });
+        arrived.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("Update не дошёл до своего свопa индекса");
+        mgr.Delete("race-1").Should().BeTrue();
+        proceed.Set();
+        await Task.WhenAny(a, Task.Delay(TimeSpan.FromSeconds(10)));
+        a.IsCompleted.Should().BeTrue("Update не закончил свой своп");
+        if (a.IsFaulted) throw a.Exception!;
+        concurrentUpdate.Should().NotBeNull("Update застал запись до удаления — это и есть тестируемая гонка");
+
+        // Конечное состояние: ни записи, ни ключа. Без проверки идентичности в SwapKey BuildNext
+        // увидел бы отсутствие ключа (oldKey == null) и поставил его заново для уже удалённой
+        // записи: постоянный id-призрак и вечное предупреждение ResolveIds на каждой выборке.
+        mgr.GetById("race-1").Should().BeNull();
+        mgr.CurrentIndexSnapshot.KeyById.ContainsKey("race-1").Should().BeFalse(
+            "удалённая запись не может остаться в индексе ни при каком interleaving");
+    }
+
+    [Fact]
+    public async Task Delete_ОкноМеждуСнятиямиЗакрыто_ЧужойСвопВНегоНеВходит()
+    {
+        var mgr = NewManager();
+        mgr.Create(null, Owner, new CreateTaskRequest("удаляемая", Id: "win-1"));
+        mgr.Create(null, Owner, new CreateTaskRequest("конкурентная", Id: "win-2"));
+
+        using var delWindow = new ManualResetEventSlim();
+        using var otherArrived = new ManualResetEventSlim();
+        using var go = new ManualResetEventSlim();
+        // Delete в окне: индекс уже чист, записей в словаре ещё нет.
+        mgr.DeleteRemoveInterleaveHook = () =>
+        {
+            delWindow.Set();
+            if (!go.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("окно удаления не отпущено");
+        };
+        // Update чужой задачи стоит в предсвоповом промежутке — бьётся за вход в _indexLock
+        // ровно в тот момент, когда в прежнем коде окно удаления было открыто любой мутации.
+        mgr.IndexSwapInterleaveHook = () => otherArrived.Set();
+
+        var del = Task.Run(() => mgr.Delete("win-1"));
+        delWindow.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("Delete не дошёл до окна между снятиями");
+        var upd = Task.Run(() => mgr.Update("win-2", new UpdateTaskRequest(Status: TaskItemStatus.InProgress)));
+        otherArrived.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("Update не дошёл до своего свопa");
+
+        // В окне чужой своп не завершён: окно закрыто _indexLock. В прежнем коде (окно открыто)
+        // своп вошёл бы свободно и это сравнение дало бы true — публикация попала бы в окно
+        // удаления (тот же приём, что secondWroteInWindow в HotCold-тестах).
+        var enteredWindow = await Task.WhenAny(upd, Task.Delay(TimeSpan.FromSeconds(2))) == upd;
+        enteredWindow.Should().BeFalse("своп чужого Update вошёл в окно удаления");
+
+        go.Set();
+        (await Task.WhenAny(del, Task.Delay(TimeSpan.FromSeconds(10)))).Should().Be(del, "Delete не закончился");
+        await Task.WhenAny(upd, Task.Delay(TimeSpan.FromSeconds(10)));
+        upd.IsCompleted.Should().BeTrue("Update не закончил свой своп");
+        if (upd.IsFaulted) throw upd.Exception!;
+
+        // Закрытие окна не отменяет чужую мутацию: она ждёт окна и делает своё.
+        mgr.GetById("win-2").Should().NotBeNull();
+        mgr.GetById("win-1").Should().BeNull();
+        mgr.CurrentIndexSnapshot.KeyById.ContainsKey("win-1").Should().BeFalse();
+        mgr.CurrentIndexSnapshot.KeyById.ContainsKey("win-2").Should().BeTrue(
+            "своп, пропущенный через окно, публикуется после него");
+    }
 
     // ─── X-1.7: холодная задача меняется только через путь с UpdatedAt ──────────
 

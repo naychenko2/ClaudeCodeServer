@@ -86,14 +86,19 @@ export class TuiScreen {
   }
 
   /**
-   * Alternate screen + скрытый курсор + режим кадра. Только для TTY: pipe/CI не
+   * Alternate screen + скрытый курсор + режим кадра + мышь. Только для TTY: pipe/CI не
    * получают последовательностей, которых там нечем прочитать.
+   *
+   * Мышь (CLI-TUI-9, требование Андрея): ?1000h (нажатия) + ?1006h (SGR-координаты) —
+   * click и колесо приходят как SGR-последовательности, которые читает TuiInput.
+   * Any-motion ?1003 не включается: drag-движения экрану не нужны, и их события
+   * до декодера не доходят.
    */
   enter(): void {
     if (this.entered || this.exited) return;
     this.entered = true;
     if (this.isTty()) {
-      this.write('\x1b[?1049h\x1b[?25l\x1b[?2026h');
+      this.write('\x1b[?1049h\x1b[?25l\x1b[?2026h\x1b[?1000h\x1b[?1006h');
     }
     if (!this.signalsAttached) {
       this.signalsAttached = true;
@@ -115,8 +120,10 @@ export class TuiScreen {
       this.signalSource.off('SIGINT', this.onSignal);
       this.signalSource.off('SIGTERM', this.onSignal);
     }
+    // Мышь снимается здесь же, где режимы кадра: exit идемпотентен, и ?1000l/?1006l
+    // выводятся ровно один раз, что бы ни вызвало выход.
     if (this.entered && this.isTty()) {
-      this.write('\x1b[?2026l\x1b[?25h\x1b[?1049l');
+      this.write('\x1b[?1000l\x1b[?1006l\x1b[?2026l\x1b[?25h\x1b[?1049l');
     }
   }
 

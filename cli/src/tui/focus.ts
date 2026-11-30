@@ -20,6 +20,7 @@
 // поколение: внешнее закрытие (ответ другого клиента, конец хода) снимает слой и меткой
 // поколения гасит поздний «закрыть старое» — новый слой того же типа он не тронет.
 
+import { PERMISSION_ANSWER_WORDS } from '../terminal/permissions.ts';
 import type { TuiAction } from './input.ts';
 
 /** Логический регион ввода; не Rect и не координаты — куда идут не-модальные клавиши. */
@@ -33,6 +34,14 @@ export type ModalKind = 'permission' | 'search' | 'filter' | 'help' | 'drawer';
 
 /** Текстовые слои: набранный символ — их запрос/фильтр, а не строка composer. */
 const TEXT_MODAL_KINDS: ReadonlySet<ModalKind> = new Set<ModalKind>(['search', 'filter']);
+
+/**
+ * Быстрый ответ разрешения: набранное целиком совпадает со словом PermissionQueue
+ * (PERMISSION_ANSWER_WORDS — единственный источник этих слов; здесь не свой список).
+ */
+function isPermissionAnswerKey(text: string): boolean {
+  return PERMISSION_ANSWER_WORDS.has(text.toLowerCase());
+}
 
 /**
  * Намерение пользователя — результат маршрутизации. Исполнение (какой именно вызов
@@ -51,6 +60,12 @@ export type TuiIntent =
   | { type: 'complete'; delta: number }
   | { type: 'cycleFocus'; delta: number }
   | { type: 'submit' }
+  /**
+   * Быстрый ответ на разрешение (CLI-TUI-9): клавиша y/n/1/3 в permission-слое.
+   * Строка уходит в существующий путь PermissionQueue.handleLine — её семантика
+   * («1 или y — один раз, 3, n — отклонить») живёт там, а не переопределяется здесь.
+   */
+  | { type: 'permissionAnswer'; line: string }
   | { type: 'closeTop' }
   | { type: 'interrupt' }
   | { type: 'eof' }
@@ -60,7 +75,7 @@ export type TuiIntent =
 type Layer = { kind: ModalKind; generation: number };
 
 /** Ключ слоя: тип+поколение+позиция — устойчив к сдвигу стека после закрытий других слоёв. */
-type LayerKey = { kind: ModalKind; generation: number; index: number };
+export type LayerKey = { kind: ModalKind; generation: number; index: number };
 
 export class TuiModalStack {
   private focusRegion: FocusRegion = 'composer';
@@ -181,9 +196,15 @@ export class TuiModalStack {
         return textual ? { type: 'edit', op: 'cursor', delta: action.delta } : { type: 'page', delta: action.delta };
       case 'text':
       case 'paste':
-        // В текстовых слоях набранное — часть запроса/фильтра; в permission, help и
-        // шторке свободных клавиш нет: текст их не меняет (и не уходит в composer).
-        return textual ? { type: 'edit', op: 'insert', text: action.text } : null;
+        // В текстовых слоях набранное — часть запроса/фильтра; в help и шторке
+        // свободных клавиш нет: текст их не меняет (и не уходит в composer).
+        if (textual) return { type: 'edit', op: 'insert', text: action.text };
+        // В permission-слое одиночная клавиша быстрого ответа (y/n/1/3) — ответ
+        // верхнему слою, а не текст: та же строка, что читает PermissionQueue.
+        if (kind === 'permission' && isPermissionAnswerKey(action.text)) {
+          return { type: 'permissionAnswer', line: action.text };
+        }
+        return null;
       case 'clearLine':
         return textual ? { type: 'edit', op: 'backspace' } : null;
       case 'deleteChar':

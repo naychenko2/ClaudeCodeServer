@@ -1,0 +1,411 @@
+// «Минимальный» экран (CLI-TUI-9): макетные области на 120/80/40, одинаковые вызовы
+// клавиатуры и мыши, лента из снимника без второй копии, черновик, который никто не
+// затирает. Реального TTY нет: буфер собирается из реальных записей TuiScreen,
+// мышь — SGR-последовательности в подставный stdin.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { makeHarness, type Harness } from './helpers/tui-harness.ts';
+
+const KEY_DOWN = '\x1b[B';
+const KEY_ENTER = '\r';
+const KEY_TAB = '\t';
+const KEY_SHIFT_TAB = '\x1b[Z';
+
+/** Композер → … → projects: четыре Shift+Tab по циклу (край не оборачивается). */
+function focusToProjects(h: Harness): void {
+  for (let i = 0; i < 4; i += 1) h.feed(KEY_SHIFT_TAB);
+}
+
+/** Композер → feed → chats → recent: три Shift+Tab по FOCUS_CYCLE. */
+function focusToRecent(h: Harness): void {
+  for (let i = 0; i < 3; i += 1) h.feed(KEY_SHIFT_TAB);
+}
+
+/**
+ * Пропустить микротask'ы: команды и открытия идут async-путём (тот же, что у REPL);
+ * проверка вызовов — после его завершения.
+ */
+function tick(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+function occurrences(buffer: { lines: string[] }, needle: string): number {
+  let count = 0;
+  for (const line of buffer.lines) {
+    let at = line.indexOf(needle);
+    while (at >= 0) {
+      count += 1;
+      at = line.indexOf(needle, at + 1);
+    }
+  }
+  return count;
+}
+
+// ── c1: макетные области и строки на трёх размерах ───────────────────────────
+
+test('120×36: sidebar с проектами/личным/недавними/чатами, лента, composer — строки макета', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  const b = h.buffer();
+  assert.ok(b.find('▸ Проекты'), 'нет заголовка Проекты');
+  assert.ok(b.find('Личное'), 'нет строки «Личное»');
+  assert.ok(b.find('AI Home 2'), 'нет строки проекта с числом чатов');
+  assert.ok(b.find('▸ Недавние'), 'нет заголовка Недавние');
+  assert.ok(b.find('Чат мастерской'), 'нет строки «Недавних»');
+  assert.ok(b.find('Личный чат'), 'нет чата личного пространства');
+  assert.ok(b.find('▸ Чаты'), 'нет заголовка Чаты');
+  assert.ok(b.find('Поиск · Ctrl+K'), 'нет кнопки поиска в header');
+  assert.ok(b.find('Очередь · 0'), 'нет счётчика очереди в header');
+  assert.ok(b.find('Фильтр · Ctrl+F'), 'нет строки фильтра');
+  assert.ok(b.find('aih ›'), 'нет метки composer');
+  assert.ok(b.find('сообщение или /команда'), 'нет placeholder composer');
+  assert.ok(b.find('проектов и Личное'), 'нет начальной status-строки');
+  // Начальный контекст существующего клиента — «Личное»: header говорит его, а не выдумку.
+  assert.ok(b.find('Личное · чаты без проекта'), 'нет breadcrumb header');
+});
+
+test('80×24: те же области на узком полном экране', () => {
+  const h = makeHarness({ width: 80, height: 24 });
+  const b = h.buffer();
+  assert.ok(b.find('▸ Проекты'));
+  assert.ok(b.find('Личное'));
+  assert.ok(b.find('▸ Недавние'));
+  assert.ok(b.find('▸ Чаты'));
+  assert.ok(b.find('aih ›'));
+  assert.ok(b.find('Поиск · Ctrl+K'));
+});
+
+test('40×24: lists скрыты, ☰ в header; клик по ☰ открывает шторку с списками', () => {
+  const h = makeHarness({ width: 40, height: 24 });
+  const closed = h.buffer();
+  assert.ok(closed.find('☰'), 'нет кнопки ☰ на узком экране');
+  assert.equal(closed.find('▸ Проекты'), null, 'списки открыты без ☰');
+  const at = closed.find('☰')!;
+  h.sgr(0, at.col + 1, at.row + 1);
+  const opened = h.buffer();
+  assert.ok(opened.find('▸ Проекты'), 'шторка не открылась кликом');
+  assert.ok(opened.find('Личное'));
+});
+
+// ── c2: клавиатура и мышь дают одинаковые вызовы, ровно один на intent ────────
+
+type Case = {
+  name: string;
+  keyboard: (h: Harness) => Promise<void>;
+  mouse: (h: Harness) => Promise<void>;
+  /** Ожидаемые вызовы: ровно по одному на каждый intent кейса. */
+  expect: { commands: Array<{ name: string; args: string[] }>; sends: string[]; answers: string[] };
+};
+
+const CASES: Case[] = [
+  {
+    name: 'проект: ↓+Enter и клик по строке → /use <id>',
+    keyboard: async (h) => {
+      focusToProjects(h);
+      h.feed(KEY_DOWN); // «Личное» — первый пункт; ↓ на реальный проект
+      h.feed(KEY_ENTER);
+      await tick();
+    },
+    mouse: async (h) => {
+      const at = h.buffer().find('AI Home 2')!;
+      h.sgr(0, at.col + 1, at.row + 1);
+      await tick();
+    },
+    expect: { commands: [{ name: '/use', args: ['p1'] }], sends: [], answers: [] },
+  },
+  {
+    name: 'чат: Enter в focus chats и клик по строке → /open <id>',
+    keyboard: async (h) => {
+      focusToProjects(h);
+      h.feed(KEY_DOWN);
+      h.feed(KEY_ENTER); // /use p1 — список чатов проекта открыт
+      await tick();
+      h.feed(KEY_TAB); // projects → recent
+      h.feed(KEY_TAB); // recent → chats
+      h.feed(KEY_ENTER);
+      await tick();
+    },
+    mouse: async (h) => {
+      const projectAt = h.buffer().find('AI Home 2')!;
+      h.sgr(0, projectAt.col + 1, projectAt.row + 1);
+      await tick();
+      const chatAt = h.buffer().find('Проектный чат')!;
+      h.sgr(0, chatAt.col + 1, chatAt.row + 1);
+      await tick();
+    },
+    // Кейс выбирает проект и открывает его чат: два intent'а — два вызова, по одному.
+    expect: { commands: [{ name: '/use', args: ['p1'] }, { name: '/open', args: ['c10'] }], sends: [], answers: [] },
+  },
+  {
+    name: 'recent: Enter в focus recent и клик по строке → /open <id> своего проекта',
+    keyboard: async (h) => {
+      focusToRecent(h);
+      h.feed(KEY_ENTER);
+      await tick();
+    },
+    mouse: async (h) => {
+      const at = h.buffer().find('Чат мастерской')!;
+      h.sgr(0, at.col + 1, at.row + 1);
+      await tick();
+    },
+    expect: { commands: [{ name: '/open', args: ['c20'] }], sends: [], answers: [] },
+  },
+  {
+    name: 'send: текст+Enter и клик по [Enter] → один send',
+    keyboard: async (h) => {
+      h.feed('привет');
+      h.feed(KEY_ENTER);
+      await tick();
+    },
+    mouse: async (h) => {
+      h.feed('привет');
+      const at = h.buffer().find('[Enter]')!;
+      h.sgr(0, at.col + 1, at.row + 1);
+      await tick();
+    },
+    expect: { commands: [], sends: ['привет'], answers: [] },
+  },
+  {
+    name: 'permission: y и клик по [y · Разрешить] → один ответ',
+    keyboard: async (h) => {
+      h.live.publish({ permissionCount: 1 });
+      h.feed('y');
+      await tick();
+    },
+    mouse: async (h) => {
+      h.live.publish({ permissionCount: 1 });
+      const at = h.buffer().find('[y · Разрешить]')!;
+      h.sgr(0, at.col + 1, at.row + 1);
+      await tick();
+    },
+    expect: { commands: [], sends: [], answers: ['y'] },
+  },
+];
+
+for (const testCase of CASES) {
+  test(`keyboard и mouse одинаково: ${testCase.name}`, async () => {
+    const byKey = makeHarness({ width: 120, height: 36 });
+    await testCase.keyboard(byKey);
+    const byMouse = makeHarness({ width: 120, height: 36 });
+    await testCase.mouse(byMouse);
+
+    for (const [label, h] of [['keyboard', byKey], ['mouse', byMouse]] as const) {
+      assert.deepEqual(h.log.commands, testCase.expect.commands, `${label}: не тот вызов реестра`);
+      assert.deepEqual(h.log.sends, testCase.expect.sends, `${label}: не тот вызов send`);
+      assert.deepEqual(h.log.permissionAnswers, testCase.expect.answers, `${label}: не тот ответ разрешения`);
+    }
+  });
+}
+
+test('один intent — ровно один вызов: два Enter подряд не открывают два запроса', async () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  focusToProjects(h);
+  h.feed(KEY_ENTER); // открытие «Личного» ещё в полёте (await на загрузке scope)
+  h.feed(KEY_ENTER); // второй intent того же действия
+  await tick();
+  assert.equal(h.log.commands.length, 1, `открытий должно быть одно, есть ${h.log.commands.length}`);
+});
+
+test('клик не затирает набранный черновик и не отвечает на разрешение', async () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.feed('мой черновик');
+  const before = h.buffer();
+  const at = before.find('Личное')!;
+  h.sgr(0, at.col + 1, at.row + 1); // клик по списку при focus composer
+  await tick();
+  const after = h.buffer();
+  assert.ok(after.find('мой черновик'), 'клик затёр черновик');
+
+  h.live.publish({ permissionCount: 1 });
+  const withPermission = h.buffer();
+  const feedAt = withPermission.find('▸ Чаты')!;
+  h.sgr(0, feedAt.col + 1, feedAt.row + 1); // клик мимо permission-кнопок
+  await tick();
+  assert.deepEqual(h.log.permissionAnswers, [], 'клик ответил на разрешение');
+  assert.ok(h.buffer().find('мой черновик'), 'разрешение затёрло черновик');
+});
+
+test('колесо над списком листает окно, над лентой — прокручивает, мимо — игнор', async () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  // Пять проектов: окно проектов на 120×36 — 8 строк; PgDn-колесо открывает хвост.
+  h.catalog.setProjects([
+    { id: 'p1', name: 'AI Home', count: 2 },
+    { id: 'p2', name: 'Мастерская', count: 1 },
+    { id: 'p3', name: 'Мастерская 3', count: 0 },
+    { id: 'p4', name: 'Мастерская 4', count: 0 },
+    { id: 'p5', name: 'Мастерская 5', count: 0 },
+    { id: 'p6', name: 'Мастерская 6', count: 0 },
+    { id: 'p7', name: 'Мастерская 7', count: 0 },
+    { id: 'p8', name: 'Мастерская 8', count: 0 },
+    { id: 'p9', name: 'Мастерская 9', count: 0 },
+  ]);
+  const at = h.buffer().find('AI Home 2')!;
+  h.sgr(65, at.col + 1, at.row + 1); // SGR-колесо вниз (button 65) над списком
+  await tick();
+  // Окно проектов на 120×36 — 8 строк; страница вниз показывает хвост списка.
+  assert.ok(h.buffer().find('Мастерская 8'), 'колесо нелистает список');
+  assert.equal(h.log.commands.length, 0, 'колесо открыло проект');
+
+  h.live.publish({ sessionId: 'c1', feed: Array.from({ length: 30 }, (_unused, i) => ({ kind: 'print' as const, text: `строка ${i}`, style: 'plain' as const })) });
+  const feedAt = h.buffer().find('строка 29')!;
+  h.sgr(64, feedAt.col + 1, feedAt.row + 1); // колесо вверх над лентой
+  await tick();
+  const scrolled = h.buffer();
+  assert.ok(scrolled.find('строка 1'), 'колесо не прокручивает ленту');
+  assert.equal(scrolled.find('строка 29'), null, 'лента осталась у конца');
+
+  h.sgr(65, 119, 0); // header — вне списков и ленты: игнор
+  await tick();
+  assert.ok(h.buffer().find('строка 1'), 'колесо вне области сдвинуло ленту');
+});
+
+// ── c3: лента из SessionSnapshot ──────────────────────────────────────────────
+
+test('feed: streaming tail — склейка кусков потока в одну строку той же ленты, без второй копии', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.live.setBusy(true);
+  h.live.publish({
+    sessionId: 'c1',
+    feed: [
+      { kind: 'print', text: 'Вы: вопрос', style: 'plain' },
+      { kind: 'stream', text: 'печат' },
+      { kind: 'stream', text: 'ается…' },
+    ],
+    streaming: true,
+    streamTail: 'печатается…',
+  });
+  const b = h.buffer();
+  assert.equal(occurrences(b, 'Вы: вопрос'), 1, 'реплика продублирована в ленте');
+  // Куски потока — одна строка с каретой на конце; streamTail (тот же текст) не рисуется вторично.
+  assert.equal(occurrences(b, 'печатается…'), 1, 'поток продублирован в ленте');
+  assert.ok(b.find('печатается…▌'), 'нет stream tail с каретой');
+  assert.ok(b.find('[работает]'), 'нет badge занятого хода');
+});
+
+test('feed: поздний снимник с older revision не перетирает вид', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.live.publish({ sessionId: 'c1', feed: [{ kind: 'print', text: 'СВЕЖИЙ КАДР', style: 'plain' }] });
+  assert.ok(h.buffer().find('СВЕЖИЙ КАДР'));
+  h.live.publishStale(); // кадр старого поколения (revision ниже текущего)
+  assert.equal(h.buffer().find('СТАРЫЙ-КАДР'), null, 'старый revision применился к экрану');
+  h.feed(KEY_TAB); // любое действие рисует из свежего снимника
+  assert.ok(h.buffer().find('СВЕЖИЙ КАДР'), 'свежий кадр потерян после старого');
+});
+
+// ── c4: черновик, restore, NO_LINE, Ctrl+C ────────────────────────────────────
+
+test('черновик живёт при permission, help и очереди; его ничто не затирает', async () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.feed('мой черновик');
+
+  h.live.publish({ permissionCount: 1 });
+  assert.ok(h.buffer().find('мой черновик'), 'permission затёрла черновик');
+  h.feed('n');
+  await tick();
+  assert.deepEqual(h.log.permissionAnswers, ['n']);
+
+  const helpAt = h.buffer().find('?')!;
+  h.sgr(0, helpAt.col + 1, helpAt.row + 1);
+  await tick();
+  assert.ok(h.buffer().find('Команды:'), 'справка не открылась');
+  assert.ok(h.buffer().find('мой черновик'), 'help затёрла черновик');
+  h.esc();
+  assert.equal(h.buffer().find('Команды:'), null, 'Esc не закрыл справку');
+
+  const queueAt = h.buffer().find('Очередь · 0')!;
+  h.sgr(0, queueAt.col + 1, queueAt.row + 1);
+  await tick();
+  assert.ok(h.buffer().find('мой черновик'), 'очередь затёрла черновик');
+});
+
+test('composer_restore: только в пустой composer; занятый черновик не затёрт', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.feed('мой черновик');
+  h.live.restoreText = 'сохранённый стоп-текст';
+
+  // Текст вернулся, пока строка занята: prefill отказывает, черновик цел.
+  assert.equal(h.live.restoreComposer(), false, 'restore затёр занятый черновик');
+  assert.ok(h.buffer().find('мой черновик'));
+
+  // Очистили строку — /restore вставляет сохранённое в пустой composer.
+  for (let i = 0; i < 'мой черновик'.length; i += 1) h.feed('\x7f');
+  h.feed('/restore');
+  h.feed(KEY_ENTER);
+  assert.ok(h.buffer().find('сохранённый стоп-текст'), '/restore не вставил текст в пустой composer');
+  assert.deepEqual(h.log.commands, [{ name: '/restore', args: [] }]);
+});
+
+test('NO_LINE: пустой Enter не становится сообщением', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.feed(KEY_ENTER);
+  h.feed(KEY_ENTER);
+  assert.deepEqual(h.log.sends, []);
+  assert.deepEqual(h.log.commands, []);
+});
+
+test('Ctrl+C: в покое первый снимает черновик, второй выходит; в ходе первый Interrupt', () => {
+  const idle = makeHarness({ width: 120, height: 36 });
+  idle.feed('черновик');
+  idle.feed('\x03');
+  assert.equal(idle.buffer().find('черновик'), null, 'первый Ctrl+C не снял черновик');
+  assert.equal(idle.log.interrupts, 0);
+  idle.feed('\x03');
+  // Выход: экран и ввод закрыты; поздний ввод не действует.
+  const before = idle.buffer().lines.join('|');
+  idle.feed('после выхода');
+  assert.equal(idle.buffer().lines.join('|'), before, 'выход не остановил экран');
+  assert.deepEqual(idle.log.sends, []);
+
+  const busy = makeHarness({ width: 120, height: 36 });
+  busy.live.setBusy(true);
+  busy.feed('\x03');
+  assert.equal(busy.log.interrupts, 1, 'первый Ctrl+C в ходе не прервал ход');
+  busy.feed('\x03');
+  assert.equal(busy.log.interrupts, 1, 'второй Ctrl+C дал второй Interrupt');
+  // Второй подряд — выход: поздний ввод не действует.
+  const frozen = busy.buffer().lines.join('|');
+  busy.feed('после выхода');
+  assert.equal(busy.buffer().lines.join('|'), frozen, 'выход не остановил экран');
+});
+
+// ── мышь: hit-test на границах Rect ───────────────────────────────────────────
+
+test('hit-test клика — ровно Rect строки: последний столбец области включён, следующий — нет', async () => {
+  // На 80 колонках sidebar занимает cols 0…25. Тот же y строки: col 25 — ещё строка
+  // списка, col 26 — уже main: действия реестра нет.
+  const inside = makeHarness({ width: 80, height: 24 });
+  const rowAt = inside.buffer().find('▸ Личное 2')!;
+  inside.sgr(0, 26, rowAt.row + 1);
+  await tick();
+  assert.deepEqual(inside.log.commands, [{ name: '/use', args: ['personal'] }]);
+
+  const outside = makeHarness({ width: 80, height: 24 });
+  const rowAt2 = outside.buffer().find('▸ Личное 2')!;
+  outside.sgr(0, 27, rowAt2.row + 1);
+  await tick();
+  assert.deepEqual(outside.log.commands, [], 'клик за правым краем области списков открыл проект');
+});
+
+test('клик по ☰ на 40 колонках — тот же intent, что Ctrl+K-шторка: ровно одно действие', () => {
+  const h = makeHarness({ width: 40, height: 24 });
+  const at = h.buffer().find('☰')!;
+  h.sgr(0, at.col + 1, at.row + 1);
+  assert.ok(h.buffer().find('▸ Проекты'));
+  // Повторный клик по ☰ закрывает шторку — действия реестра по-прежнему нет.
+  const at2 = h.buffer().find('☰')!;
+  h.sgr(0, at2.col + 1, at2.row + 1);
+  assert.equal(h.buffer().find('▸ Проекты'), null, 'второй клик не закрыл шторку');
+  assert.deepEqual(h.log.commands, []);
+});
+
+test('permission: Enter без строки — существующий безопасный ответ (пустая строка)', async () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.live.publish({ permissionCount: 1 });
+  assert.ok(h.buffer().find('Разрешить инструмент один раз?'), 'нет permission-панели');
+  assert.ok(h.buffer().find('Жду разрешения'), 'нет status-строки разрешения');
+  h.feed(KEY_ENTER);
+  await tick();
+  assert.deepEqual(h.log.permissionAnswers, [''], 'Enter ответил не пустой строкой');
+  assert.equal(h.buffer().find('Разрешить инструмент один раз?'), null, 'панель осталась после ответа');
+});

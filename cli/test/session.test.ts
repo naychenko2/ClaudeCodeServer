@@ -542,6 +542,28 @@ test('R-S3b (3): повторное открытие того же чата жи
   assert.equal(h.out().split('? Разрешение').length, dialogsBefore, 'replay того же requestId дал второй диалог');
 });
 
+test('CLI-TUI-9: sameChat — повтор того же чата, а не смена', async () => {
+  const h = makeHarness();
+
+  // Первое открытие: прежнего чата нет — это не повтор, историю печатает вызывающий.
+  const first = await h.controller.open(SESSION);
+  assert.ok(first !== null);
+  assert.equal(first.sameChat, false, 'первое открытие помечено повтором');
+  h.controller.flushBuffered();
+
+  // Повторное открытие того же id: лента осталась его — по sameChat вызывающий не печатает историю заново.
+  const again = await h.controller.open(SESSION);
+  assert.ok(again !== null);
+  assert.equal(again.sameChat, true, 'повторное открытие того же чата не помечено повтором');
+  h.controller.flushBuffered();
+
+  // Смена на другой id: это не повтор прежнего — лента нового чата начинается заново.
+  const other = await h.controller.open({ id: 's2', projectId: null });
+  assert.ok(other !== null);
+  assert.equal(other.sameChat, false, 'смена чата помечена повтором');
+  h.controller.flushBuffered();
+});
+
 test('R-S3b (3): выход отклоняет ожидающие разрешения, пока соединение ещё живо', async () => {
   const h = makeHarness();
   await h.controller.open(SESSION);

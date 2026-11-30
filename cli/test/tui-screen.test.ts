@@ -138,6 +138,20 @@ test('screen: первый кадр — full redraw, точечная правк
   assert.ok(out.text.includes('Xд'));
 });
 
+test('screen: сырой server-текст painter-а не исполняется терминалом — OSC/CSI не доходят до stdout', () => {
+  const { out, clock, screen } = harness({ width: 20, height: 2 });
+  screen.enter();
+  screen.resize();
+  const lines = new Map<number, string>([[0, 'safe\x1b]0;owned\x07text\x1b[31mкрасный\x1b[0m']]);
+  screen.setPainter('main', wholeScreenPainter({ width: 20, height: 2 }, lines));
+  screen.schedule();
+  clock.fire();
+  const raw = out.text;
+  assert.ok(!raw.includes('\x1b]0;owned'), 'OSC-заголовок ушёл в stdout');
+  assert.ok(!raw.includes('\x1b[31m'), 'CSI из содержимого ушёл в stdout');
+  assert.ok(raw.includes('safetextкрасный'), 'видимое содержимое потеряно');
+});
+
 test('screen: гонка schedule+resize — устаревший кадр не пишется, новый приходит full', () => {
   const { out, clock, screen, resizeTo } = harness({ width: 10, height: 2 });
   const oldSize = { width: 10, height: 2 };

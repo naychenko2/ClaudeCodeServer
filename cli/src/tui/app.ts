@@ -40,7 +40,7 @@ import { hitTestRegion, layoutRegions, type Rect } from './layout.ts';
 import { ListNavigator } from './list-navigator.ts';
 import { TuiScreen } from './screen.ts';
 import {
-  feedLinesOfSnapshot,
+  feedDisplayLines,
   projectGlyph,
   relTimeText,
   renderApp,
@@ -820,8 +820,10 @@ export class TuiApp {
     const region = hitTestRegion(this.regions, x, y);
     if (region === null) return;
     if (region.id === 'main') {
-      // Колесо над лентой — её прокрутка; границы — по строкам снимника, не по догадке.
-      const lines = feedLinesOfSnapshot(this.snapshotNow);
+      // Колесо над лентой — её прокрутка; границы — по display-строкам той же раскладки,
+      // что рисует кадр: прокрутка и покраска по одним строкам, второй копии раскладки нет.
+      const mainRect = this.regions.find((entry) => entry.id === 'main');
+      const lines = feedDisplayLines(this.startupNotice, this.snapshotNow, mainRect?.width ?? 0);
       const maxScroll = Math.max(0, lines.length - 1);
       this.scroll = Math.max(0, Math.min(maxScroll, this.scroll - delta * 3));
       this.stack.setFocus('feed');

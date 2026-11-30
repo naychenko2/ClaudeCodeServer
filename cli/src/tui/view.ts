@@ -11,7 +11,7 @@
 
 import type { SessionSnapshot } from '../session/snapshot.ts';
 import type { FocusRegion, ModalKind } from './focus.ts';
-import { FrameBuffer, type Frame } from './frame.ts';
+import { FrameBuffer, layoutDisplayLines, type Frame } from './frame.ts';
 import { cellWidth } from './cells.ts';
 import type { Rect, RegionId, Size } from './layout.ts';
 import { RECENT_LIMIT } from '../catalog/store.ts';
@@ -211,6 +211,17 @@ export function feedLinesOfSnapshot(session: SessionSnapshot): string[] {
     lines.push('История пуста. Напишите первое сообщение — ответ появится в этой ленте.');
   }
   return lines;
+}
+
+/**
+ * Display-строки ленты: логические строки снимника → layoutDisplayLines с шириной ленты.
+ * Единая раскладка ленты: по ней рисует paintFeed и считает границы прокрутки app — окно
+ * и колесо работают по одним строкам, второй копии раскладки нет.
+ */
+export function feedDisplayLines(notice: string | null, session: SessionSnapshot, width: number): string[] {
+  const feed = feedLinesOfSnapshot(session);
+  const logical = notice !== null && notice.length > 0 ? [`! ${notice}`, ...feed] : feed;
+  return layoutDisplayLines(logical, width);
 }
 
 function badgeOf(input: ViewInput): string {
@@ -549,11 +560,8 @@ function paintFeed(buffer: FrameBuffer, feedRect: Rect, input: ViewInput, addHit
   if (feedRect.height <= 0) return;
   // Стартовое замечание — первой строкой перед лентой, в той же форме, что error-строка
   // ленты («! …»): экран после отказа каталога не молчит и не падает — он говорит причину.
-  const feed = feedLinesOfSnapshot(input.session);
-  const lines = input.notice !== null && input.notice.length > 0
-    ? [`! ${input.notice}`, ...feed]
-    : feed;
-  const shown = feedWindow(lines, input.ui.scroll, feedRect.height);
+  const display = feedDisplayLines(input.notice, input.session, feedRect.width);
+  const shown = feedWindow(display, input.ui.scroll, feedRect.height);
   const startY = feedRect.y + (feedRect.height - shown.length);
   for (let index = 0; index < shown.length; index += 1) {
     buffer.paintText({ id: 'main', x: feedRect.x, y: startY + index, width: feedRect.width, height: 1 }, shown[index]!);

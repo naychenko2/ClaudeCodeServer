@@ -29,7 +29,8 @@ export default tseslint.config(
   {
     // Санитизатор терминала по определению работает управляющими символами: его regex
     // и должны содержать \x1b/\x07/\x00 — правило no-control-regex здесь ловит не дефект.
-    files: ['src/terminal/renderer.ts'],
+    // Право распространяется и на общий модуль sanitize.ts (REPL и TUI, доработка CLI-TUI-9).
+    files: ['src/terminal/renderer.ts', 'src/terminal/sanitize.ts'],
     rules: { 'no-control-regex': 'off' },
   },
   {

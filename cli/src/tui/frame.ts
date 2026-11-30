@@ -1,12 +1,20 @@
 // TuiFrame — кадр как сетка дисплейных ячеек и его diff (CLI-TUI-6).
 // Кадр адресуется ячейкой/Rect: компонент рисует текст в Rect из layout, diff сравнивает
-// previous и next по ячейкам и выдаёт минимальные записи. Пустые (пробельные) ячейки —
+// previous и next по ячейкам, выдаёт минимальные записи. Пустые (пробельные) ячейки —
 // тоже состояние кадра: правка рядом с ними обязана их затереть, а full-кадр (первый,
 // resize) пишет строки безусловно — на resize экран не чист, на нём старое содержимое.
 //
+// Нормализация входа кадра — здесь и только здесь (доработка CLI-TUI-9): серверный
+// текст не исполняется терминалом. paintText — обязательная точка: любой источник
+// (лента, имена проектов, справка, композер) рисует через неё, и никто не может
+// провести OSC/CSI/control-байты в stdout мимо неё. Раскладка в display-строки —
+// до покраски (layoutDisplayLines): \n делит текст на строки, длинная строка
+// переносится по ширине — в кадр не попадает сырого \n никогда.
+//
 // Сам diff ничего не пишет: единственный писатель stdout — TuiScreen (tui/screen.ts).
 
-import { cellWidth, graphemes, truncateToCells } from './cells.ts';
+import { cellWidth, graphemes, splitAtCells, truncateToCells } from './cells.ts';
+import { sanitizeForTerminal } from '../terminal/sanitize.ts';
 import type { Rect } from './layout.ts';
 
 /** Ячейка кадра: графемный кластер и его ширина (1 или 2; 0 — продолжение wide-символа). */
@@ -31,6 +39,62 @@ function emptyRow(width: number): Cell[] {
 }
 
 /**
+ * Нормализация входа кадра — единственная обязательная точка (доработка CLI-TUI-9, B1):
+ * sanitizeForTerminal — общий санитизатор REPL и TUI (terminal/sanitize.ts), он снимает
+ * OSC/DCS/CSI/ESC и прочие control-байты; \n и \t он оставляет (в REPL это разметка).
+ * Кадр — сетка ячеек: \n остаётся разделителем строк (paintText рисует его как границу
+ * строк внутри Rect), \r снимается (CR в diff-записи сдвинул бы курсор к col 0 мимо
+ * Rect), \t раскрывается в четыре пробела (tab-стопов у сетки кадра нет).
+ */
+const TAB_SPACES = '    ';
+
+export function normalizeFrameText(text: string): string {
+  return sanitizeForTerminal(text).replace(/\r/g, '').replace(/\t/g, TAB_SPACES);
+}
+
+/**
+ * Раскладка текста в display-строки ДО покраски (доработка CLI-TUI-9, B2): строка с \n
+ * делится на display-строки, длинная — переносится по ширине в терминальных ячейках
+ * (не code unit'ах): CJK/emoji и их кластеры не рвутся. Нормализация та же, что у
+ * входа кадра: раскладка меряет и покраска пишет один и тот же текст. Ширина 0 —
+ * места нет, строк нет.
+ */
+export function layoutDisplayLines(lines: readonly string[], width: number): string[] {
+  if (width <= 0) return [];
+  const display: string[] = [];
+  for (const line of lines) {
+    for (const piece of normalizeFrameText(line).split('\n')) {
+      wrapDisplayLine(piece, width, display);
+    }
+  }
+  return display;
+}
+
+/** Перенос одного \n-куска по ширине в display-строки; граница — целая графема. */
+function wrapDisplayLine(piece: string, width: number, out: string[]): void {
+  if (piece === '') {
+    out.push('');
+    return;
+  }
+  if (cellWidth(piece) <= width) {
+    out.push(piece);
+  } else {
+    let rest = piece;
+    while (cellWidth(rest) > width) {
+      const { head, tail } = splitAtCells(rest, width);
+      // Ширина меньше одной графемы — переносить некуда: отдаём как есть, обрежет покраска.
+      if (head === '') {
+        out.push(rest);
+        return;
+      }
+      out.push(head);
+      rest = tail;
+    }
+    out.push(rest);
+  }
+}
+
+/**
  * Изменяемая сетка кадра. paintText рисует строку в Rect: правый край Rect обрезает
  * по ячейкам (truncateToCells), за пределы Rect выход не попадает никогда.
  */
@@ -46,17 +110,30 @@ export class FrameBuffer {
     for (let row = 0; row < this.height; row += 1) this.rows.push(emptyRow(this.width));
   }
 
-  /** Покрасить текст внутри Rect (с его левым верхним углом). Пустой Rect — no-op. */
+  /**
+   * Покрасить текст внутри Rect (с его левым верхним углом). Вход кадра нормализуется
+   * здесь — обязательная точка кадра (normalizeFrameText): никакой источник не проводит
+   * серверные OSC/CSI/control-байты в stdout мимо неё. Текст с \n рисуется построчно
+   * внутри Rect (строка i — в row rect.y+i, за rect.height не выходит); за правый
+   * край — обрезка по ячейкам. Пустой Rect — no-op.
+   */
   paintText(rect: Rect, text: string): void {
     if (rect.width <= 0 || rect.height <= 0 || text === '') return;
-    const row = this.rows[rect.y];
-    if (row === undefined) return;
-    const line = cellWidth(text) > rect.width ? truncateToCells(text, rect.width) : text;
-    let col = rect.x;
-    for (const cluster of graphemes(line)) {
-      if (col >= rect.x + rect.width) break;
-      this.setCell(row, col, cluster.text, cluster.width);
-      col += cluster.width;
+    const clean = normalizeFrameText(text);
+    if (clean === '') return;
+    const lines = clean.split('\n');
+    const height = Math.min(lines.length, rect.height);
+    for (let index = 0; index < height; index += 1) {
+      const row = this.rows[rect.y + index];
+      if (row === undefined) return;
+      const line = lines[index]!;
+      const fitted = cellWidth(line) > rect.width ? truncateToCells(line, rect.width) : line;
+      let col = rect.x;
+      for (const cluster of graphemes(fitted)) {
+        if (col >= rect.x + rect.width) break;
+        this.setCell(row, col, cluster.text, cluster.width);
+        col += cluster.width;
+      }
     }
   }
 

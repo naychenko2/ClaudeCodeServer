@@ -296,6 +296,8 @@ describe('ContextRowView: чип ветки (Ш10)', () => {
     const h = html(props({ isMobile: true, width: 342 }));
     expect(has(h, 'git')).toBe(true);
     expect(h).not.toContain('>feat/video-editor<');
-    expect(h).toContain('title="ветка feat/video-editor · 3 изменения · 1 к публикации"');
+    // доступное имя — aria-label, а не title: содержимое телефонного чипа — глиф и счётчик,
+    // без aria-label экранное чтение дало бы «3 button» (R-Ш10); удаление aria-label краснит этот кейс
+    expect(h).toContain('aria-label="ветка feat/video-editor · 3 изменения · 1 к публикации"');
   });
 });

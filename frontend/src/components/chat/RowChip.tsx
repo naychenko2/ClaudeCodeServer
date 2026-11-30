@@ -17,10 +17,13 @@ const act = (fn: () => void) => (e: KeyboardEvent) => {
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn(); }
 };
 
-export function RowChip({ kind, max, title, onClick, borderColor, dim, dashed, mono, warn, children }: {
+export function RowChip({ kind, max, title, ariaLabel, onClick, borderColor, dim, dashed, mono, warn, children }: {
   kind: string;
   max: number;
   title?: string;
+  // Доступное имя (R-Ш10): когда содержимое чипа его не несёт (имя срезано или не показывается),
+  // вызывающий задаёт его явно; title — отдельная подсказка, она остаётся сама по себе
+  ariaLabel?: string;
   onClick?: (e: { currentTarget: HTMLElement }) => void;
   borderColor?: string;
   dim?: boolean;
@@ -39,6 +42,7 @@ export function RowChip({ kind, max, title, onClick, borderColor, dim, dashed, m
       data-chip={kind}
       {...(dashed ? { 'data-gray': '' } : null)}
       title={title}
+      {...(ariaLabel != null ? { 'aria-label': ariaLabel } : null)}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
       onClick={onClick ? e => onClick(e) : undefined}

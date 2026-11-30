@@ -137,9 +137,10 @@ function AgentMark({ title, onClick }: { title: string; onClick?: () => void }) 
 
 export const changesWord = (n: number) => `${n} ${plural(n, 'изменение', 'изменения', 'изменений')}`;
 
-// Спецификация Ш10 (карточка 2f814f26): доступное имя и title чипа всегда начинаются с
-// «ветка {имя}» — и там, где имя не видно (телефон, ступени без имени): идентификатор
-// не читается как путь к папке (п. 2 аудита chat-audit-2026-11).
+// Спецификация Ш10 (карточка 2f814f26) + доработка по R-Ш10 (b99f3a1f): доступное имя
+// (aria-label чипа) и title всегда начинаются с «ветка {имя}» — и там, где имя не видно
+// (телефон, ступени без имени): идентификатор не читается как путь к папке (п. 2 аудита
+// chat-audit-2026-11). title остаётся отдельной подсказкой.
 function gitTitle(g: RowGit) {
   return `ветка ${g.label} · ${g.changes ? changesWord(g.changes) : 'нет изменений'}${g.publishN ? ` · ${g.publishN} к публикации` : ''}`;
 }
@@ -172,14 +173,14 @@ function GitChip({ g, form, onOpen, bare }: { g: RowGit; form: 0 | 1 | 2 | 3; on
     // Телефон: иконка с бейджем-счётчиком
     const badge = g.changes || g.publishN;
     return (
-      <RowChip kind="git" max={max} title={gitTitle(g)} onClick={open} mono>
+      <RowChip kind="git" max={max} title={gitTitle(g)} ariaLabel={gitTitle(g)} onClick={open} mono>
         {icon}
         {badge > 0 && <span style={{ fontWeight: 700, color: C.textHeading }}>{g.changes ? g.changes : `↑${g.publishN}`}</span>}
       </RowChip>
     );
   }
   return (
-    <RowChip kind="git" max={max} title={gitTitle(g)} onClick={open} mono>
+    <RowChip kind="git" max={max} title={gitTitle(g)} ariaLabel={gitTitle(g)} onClick={open} mono>
       {icon}
       {/* Роль-слово — только в полной форме (где имя видно целиком); в g2 имя уже резается
           до 76 px, слово там съело бы ровно то место, ради которого имя и режут. */}

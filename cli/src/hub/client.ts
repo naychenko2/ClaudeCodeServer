@@ -79,7 +79,9 @@ export type SendOutcome = (typeof SEND_OUTCOMES)[number];
 export type LiveMessageHandler = (message: LiveMessage) => void;
 export type Unsubscribe = () => void;
 
-const defaultConnectionFactory: ConnectionFactory = (url, options) =>
+/** Настоящее соединение SignalR с настройками транспорта. Экспортировано для обёртки
+ * контрактного smoke (счётчик invoke) — сам транспорт при этом не меняется. */
+export const defaultConnectionFactory: ConnectionFactory = (url, options) =>
   new HubConnectionBuilder()
     .withUrl(url, { accessTokenFactory: options.accessTokenFactory })
     // Согласовано с серверными ClientTimeoutInterval=60 / KeepAliveInterval=15: дрожащий

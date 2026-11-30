@@ -485,6 +485,8 @@ export class RecentStore {
       merged.sort((a, b) => openedMs(b) - openedMs(a));
       return {
         version: UI_PREFS_VERSION,
+        // Настройка режима — не «недавняя»: она переживает любую запись открытия.
+        ...(prefs.mode !== undefined ? { mode: prefs.mode } : {}),
         // Записи чужих профилей в том же файле не трогает: лимит — на профиль, не на файл.
         recent: [...prefs.recent.filter((r) => !this.#isMine(r)), ...merged.slice(0, RECENT_LIMIT)],
       };

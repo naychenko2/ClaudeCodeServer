@@ -755,3 +755,25 @@ test('Недавние: файл с незнакомой версией форм
   fs.writeFileSync(config.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION + 1, recent: [] }));
   assert.throws(() => config.loadUiPrefs(), /незнакомая версия/);
 });
+
+test('Недавние: запись открытия не затирает ui.mode профиля', () => {
+  // Настройка режима — не «недавняя»: merge в RecentStore.record обязан перенести её
+  // в новый файл. Без строки переноса (store.ts) record пишет prefs без mode и
+  // настройка пропадает — тест красный (проверено мутацией).
+  const dir = tempDir('aih-recent-mode-');
+  const config = storeIn(dir);
+  const mine = new RecentStore(config, { serverUrl: SERVER_URL, userId: USER_ID });
+
+  config.saveUiPrefs({ version: UI_PREFS_VERSION, mode: 'tui', recent: [] });
+  mine.record('c-a', 'p-1', '2026-11-10T10:00:00.000Z');
+  // Второй вход — тот же merge, режим всё ещё на месте.
+  mine.record('c-b', null, '2026-11-11T10:00:00.000Z');
+
+  const loaded = config.loadUiPrefs();
+  assert.ok(loaded !== null);
+  assert.equal(loaded.mode, 'tui', 'запись «Недавних» не затёрла настройку режима');
+  assert.deepEqual(loaded.recent.map((r) => r.chatId), ['c-b', 'c-a']);
+
+  const onDisk = JSON.parse(fs.readFileSync(config.uiPrefsFile, 'utf8')) as { mode?: string };
+  assert.equal(onDisk.mode, 'tui', 'режима нет в файле на диске');
+});

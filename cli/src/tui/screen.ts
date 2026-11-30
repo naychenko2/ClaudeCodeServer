@@ -29,6 +29,11 @@ export type TuiScreenOptions = {
   getSize?: () => { columns: number; rows: number };
   /** Источник SIGINT/SIGTERM (node:process по умолчанию). */
   signalSource?: EventEmitter;
+  /**
+   * Поток ввода, чей raw-mode принадлежит экрану (разрез §1: «raw mode» — здесь).
+   * Без него режимы stdin не трогаются: тесты с подставным вводом их не видят.
+   */
+  rawInput?: NodeJS.ReadStream;
   /** Подставка времени: в тестах — ручной clock, чтобы не ждать реальных 16 мс. */
   scheduleFn?: (callback: () => void, ms: number) => unknown;
   clearTimeoutFn?: (handle: unknown) => void;
@@ -36,6 +41,13 @@ export type TuiScreenOptions = {
   coalesceMs?: number;
   /** Capability DEC 2026; по умолчанию — вывод по TERM/TERM_CAPABILITY. */
   synchronizedOutput?: boolean;
+  /**
+   * Внешний resize терминала (сигнал от потока вывода) — к владельцу содержания:
+   * он пересчитывает свои Rect и зовёт screen.resize() целиком. Без callback screen
+   * делает полный кадр на СТАРЫХ областях — этого достаточно для него, но не для
+   * экрана: на 40→100 колонок sidebar появляется только после пересчёта геометрии.
+   */
+  onTerminalResize?: () => void;
 };
 
 function defaultSynchronizedCapability(): boolean {
@@ -45,10 +57,15 @@ function defaultSynchronizedCapability(): boolean {
   return /(^|,)sync(,|$)/.test(capability);
 }
 
+/** Последовательности входа/выхода полноэкранного режима — один список на оба пути. */
+const ENTER_MODES = '\x1b[?1049h\x1b[?25l\x1b[?2026h\x1b[?1000h\x1b[?1006h';
+const EXIT_MODES = '\x1b[?1000l\x1b[?1006l\x1b[?2026l\x1b[?25h\x1b[?1049l';
+
 export class TuiScreen {
   private out: Writable;
   private getSize: () => { columns: number; rows: number };
   private signalSource: EventEmitter;
+  private rawInput: NodeJS.ReadStream | null;
   private scheduleFn: (callback: () => void, ms: number) => unknown;
   private clearTimeoutFn: (handle: unknown) => void;
   private coalesceMs: number;
@@ -57,9 +74,27 @@ export class TuiScreen {
   /** Писатель владеет экраном: режимы включаются один раз, выход — один раз. */
   private entered = false;
   private exited = false;
+  /**
+   * Терминальные режимы сейчас включены. Отличается от entered: suspend оставляет
+   * экран «живым» (сигналы и снимники держатся), но режимы уже сняты — повторный
+   * exit после suspend не пишет exit-последовательности второй раз.
+   */
+  private modesOn = false;
   /** Сигналы подключаются вместе с экраном и снимаются вместе с ним. */
   private signalsAttached = false;
   private onSignal = (): void => { this.exit(); };
+  private onTstp = (): void => { this.suspend(); };
+  private onCont = (): void => { this.resume(); };
+  /** Сигнал размера терминала — вход в пересчёт: к владельцу содержания, иначе к себе. */
+  private onResize = (): void => {
+    if (this.onTerminalResize !== undefined) {
+      this.onTerminalResize();
+    } else {
+      this.resize();
+    }
+  };
+  private onTerminalResize: (() => void) | undefined;
+  private resizeAttached = false;
 
   private width = 0;
   private height = 0;
@@ -78,11 +113,13 @@ export class TuiScreen {
       rows: (process.stdout as NodeJS.WriteStream).rows ?? 24,
     }));
     this.signalSource = options.signalSource ?? process;
+    this.rawInput = options.rawInput ?? null;
     this.scheduleFn = options.scheduleFn ?? ((callback, ms) => setTimeout(callback, ms));
     this.clearTimeoutFn = options.clearTimeoutFn ?? ((handle) => { clearTimeout(handle as ReturnType<typeof setTimeout>); });
     const coalesce = options.coalesceMs ?? COALESCE_MIN_MS;
     this.coalesceMs = Math.min(COALESCE_MAX_MS, Math.max(COALESCE_MIN_MS, coalesce));
     this.synchronized = options.synchronizedOutput ?? defaultSynchronizedCapability();
+    this.onTerminalResize = options.onTerminalResize;
   }
 
   /**
@@ -97,33 +134,101 @@ export class TuiScreen {
   enter(): void {
     if (this.entered || this.exited) return;
     this.entered = true;
+    this.setRawMode(true);
     if (this.isTty()) {
-      this.write('\x1b[?1049h\x1b[?25l\x1b[?2026h\x1b[?1000h\x1b[?1006h');
+      this.write(ENTER_MODES);
+      this.modesOn = true;
+    }
+    // Размер терминала приходит событием потока вывода (SIGWINCH до Node не доходит):
+    // screen владеет и этим входом — иначе «resize отменяет старый diff» никто не зовёт.
+    const outStream = this.out as NodeJS.WriteStream;
+    if (this.isTty() && typeof outStream.on === 'function' && !this.resizeAttached) {
+      this.resizeAttached = true;
+      outStream.on('resize', this.onResize);
     }
     if (!this.signalsAttached) {
       this.signalsAttached = true;
       this.signalSource.on('SIGINT', this.onSignal);
       this.signalSource.on('SIGTERM', this.onSignal);
+      // POSIX suspend (Ctrl+Z): на Windows этот жест не обещаем (разрез §4) —
+      // слушатели там не ставятся.
+      if (process.platform !== 'win32') {
+        this.signalSource.on('SIGTSTP', this.onTstp);
+        this.signalSource.on('SIGCONT', this.onCont);
+      }
     }
   }
 
   /**
-   * Выход: снять окно, вернуть режимы. Идемпотентен: повторный вызов (явный выход
-   * после сигнала) не выводит exit-последовательностей второй раз.
+   * Выход: снять окно, вернуть режимы и raw-mode. Идемпотентен: повторный вызов
+   * (явный выход после сигнала) не выводит exit-последовательностей второй раз —
+   * за них отвечает modesOn, а не «вызывали ли exit».
    */
   exit(): void {
     if (this.exited) return;
     this.exited = true;
     this.cancelPending();
+    if (this.resizeAttached) {
+      this.resizeAttached = false;
+      const outStream = this.out as NodeJS.WriteStream;
+      if (typeof outStream.off === 'function') outStream.off('resize', this.onResize);
+    }
     if (this.signalsAttached) {
       this.signalsAttached = false;
       this.signalSource.off('SIGINT', this.onSignal);
       this.signalSource.off('SIGTERM', this.onSignal);
+      if (process.platform !== 'win32') {
+        this.signalSource.off('SIGTSTP', this.onTstp);
+        this.signalSource.off('SIGCONT', this.onCont);
+      }
     }
     // Мышь снимается здесь же, где режимы кадра: exit идемпотентен, и ?1000l/?1006l
     // выводятся ровно один раз, что бы ни вызвало выход.
-    if (this.entered && this.isTty()) {
-      this.write('\x1b[?1000l\x1b[?1006l\x1b[?2026l\x1b[?25h\x1b[?1049l');
+    this.leaveTerminalModes();
+  }
+
+  /**
+   * Сворачивание (SIGTSTP): вернуть обычный терминал — пользователь и его shell
+   * снова видят свой экран. Сам экран остаётся «живым»: снимники, сигналы и
+   * состояние не сняты — после SIGCONT он обязан восстановиться полностью.
+   */
+  suspend(): void {
+    if (!this.isEntered) return;
+    this.cancelPending();
+    this.leaveTerminalModes();
+  }
+
+  /**
+   * Возврат из сворачивания (SIGCONT): reacquire + full redraw. previous недействителен
+   * (на main screen его уже нет), следующий кадр — полный; resync содержимого —
+   * дело вызывающего (TuiApp.resync).
+   */
+  resume(): void {
+    if (!this.isEntered) return;
+    this.setRawMode(true);
+    if (this.isTty()) {
+      this.write(ENTER_MODES);
+      this.modesOn = true;
+    }
+    this.previous = null;
+    this.cancelPending();
+    this.schedule();
+  }
+
+  private leaveTerminalModes(): void {
+    if (!this.modesOn) return;
+    this.modesOn = false;
+    this.write(EXIT_MODES);
+    this.setRawMode(false);
+  }
+
+  private setRawMode(mode: boolean): void {
+    const stream = this.rawInput as NodeJS.ReadStream & { setRawMode?: (mode: boolean) => void };
+    if (stream === null || typeof stream.setRawMode !== 'function') return;
+    try {
+      stream.setRawMode(mode);
+    } catch {
+      // Терминал мог закрыться раньше нас — возвращать режим уже некому.
     }
   }
 

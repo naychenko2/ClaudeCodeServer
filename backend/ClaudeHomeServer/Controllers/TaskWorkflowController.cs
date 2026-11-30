@@ -8,6 +8,7 @@ using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 
 namespace ClaudeHomeServer.Controllers;
 
@@ -34,7 +35,9 @@ public class TaskWorkflowController(
     ISessionBroadcaster broadcaster, SessionManager sessions, ProjectManager projects,
     // Явный резолв доступа к проекту эпика — та же точка, что у FeatureOwnerGate на двери правки;
     // null — fail-closed (проект недоступен)
-    IProjectAccess? access = null) : ControllerBase
+    IProjectAccess? access = null,
+    // Лог нужен фоновому конвейеру (RunAsync): его отказ не должен оставаться без объяснения
+    ILogger<TaskWorkflowController>? log = null) : ControllerBase
 {
     private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
 
@@ -54,10 +57,22 @@ public class TaskWorkflowController(
     {
         if (EpicOfCaller(taskId) is not { } epic) return NotFound(new { error = "Фича не найдена" });
 
-        // RecommendWithReasonAsync сам не бросает (кроме осознанной отмены вызывающим): наружу идёт только
-        // отрезанное им по белым спискам предложение. Ключ — владелец записи, а не тот, кто нажал
-        // кнопку: рекомендатель сверяет ownerId с OwnerId эпика, и вызов по UserId молча дал бы
-        // «нет предложения», если право Write когда-нибудь получит участник.
+        // B3 (разрез 6c51a42a): при включённой оси владельца явный recommend — тот же awaitable
+        // конвейер, что у дверей создания (подбор + авто-выбор с onlyIfUnconfirmed внутри
+        // ConfirmWorkflow): ответ — proposal ИЛИ confirmed, а не только предложение. Сбой модели
+        // даёт default-маршрут, а не 500: RunAsync сам не бросает. Повтор на подтверждённом
+        // эпике не зовёт модель (RecommendWithReasonAsync читает маршрут) и не даёт второй
+        // рассылки: quietWhenNothingWritten. Ключ — владелец записи, а не тот, кто нажал кнопку.
+        if (tasks.WorkflowAutoConfirmEnabled(epic.OwnerId!))
+        {
+            var run = await EpicWorkflowRecommend.RunAsync(recommender, tasks, broadcaster, sessions, projects, log,
+                taskId, epic.OwnerId!, epic.ProjectId, quietWhenNothingWritten: true);
+            return Ok(WorkflowState(run, null));
+        }
+
+        // OFF — прежний proposal-only: авто-выбора этот явный вызов не делает (M3 остаётся у
+        // фоновой точки создания). RecommendWithReasonAsync сам не бросает (кроме осознанной
+        // отмены вызывающим): наружу идёт только отрезанное им по белым спискам предложение.
         var outcome = await recommender.RecommendWithReasonAsync(taskId, epic.OwnerId!, ct);
 
         // Ответ — то, что стало в эпике после вызова, а не объект, вернувший рекомендатель:
@@ -188,6 +203,8 @@ public class TaskWorkflowController(
     // Подтверждённый маршрут для экрана. rationale/needsHuman/doubtReason/proposedAt — только чтение
     // из предложения, которое сервер не стирает; proposedTemplateId показывает, совпал ли выбор
     // человека с предложением (rationale относится к шаблону предложения, не подтверждённого).
+    // B3: source — источник выбора (human|model|default), тот же словарь, что пишет ConfirmWorkflow.
+    // confirmedByUser/autoConfirmed остаются: старые читатели (фронт B4b) не перепиливаются.
     private static object ConfirmedDto(TaskItem epic)
     {
         var wf = epic.Workflow!;
@@ -197,6 +214,7 @@ public class TaskWorkflowController(
             templateId = wf.TemplateId, scope = wf.Scope, skipped = wf.Skipped,
             confirmedVersion = wf.ConfirmedVersion, confirmedAt = wf.ConfirmedAt,
             confirmedByUser = wf.ConfirmedByUser, autoConfirmed = wf.AutoConfirmed,
+            source = wf.ConfirmationSource,
             dismissedUpdateVersion = wf.DismissedUpdateVersion,
             proposedTemplateId = p?.TemplateId, rationale = p?.Rationale, needsHuman = p?.NeedsHuman,
             doubtReason = p?.DoubtReason, proposedAt = p?.ProposedAt,

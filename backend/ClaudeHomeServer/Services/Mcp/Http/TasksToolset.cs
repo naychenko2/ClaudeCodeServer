@@ -567,6 +567,9 @@ public sealed class TasksToolset(
                 var outcomeArg = kindEffective == TaskKind.Defect ? OutcomeArg(arguments) : null;
 
                 var wasDone = existing.Status == TaskItemStatus.Done;
+                // B3: роль ДО правки — снимок: TaskManager правит тот же объект стора, после
+                // Update читать existing.Role — уже новую роль.
+                var roleBefore = existing.Role;
                 // planSteps — пред-извлекаем: кривой вход (не-массив/не-объект) → Deny, не NRE (major 4)
                 List<PlannedStep>? planSteps;
                 try { planSteps = arguments.ContainsKey("planSteps") ? PlanStepsArg(arguments) : null; }
@@ -704,6 +707,12 @@ public sealed class TasksToolset(
                         updated = tasks.ClearAwaitingHuman(existing.Id) ?? updated;
                 }
                 await broadcaster.ToTaskBoard(context.OwnerId, updated.ProjectId, new TaskChangedMessage("updated", updated));
+
+                // B3 (разрез 6c51a42a): tasks_update, превративший задачу в фичу, получает тот же
+                // подбор и авто-выбор, что tasks_create, — только при включённой оси. Обычная
+                // правка фичи ничего не подбирает: свой подбор уже был при создании.
+                EpicWorkflowRecommend.StartOnFeatureConversion(workflowRecommender, tasks, broadcaster, sessions, projects, log,
+                    roleBefore, updated);
 
                 // Завершение регулярной задачи → следующий экземпляр серии (тот же путь, что REST)
                 if (!wasDone && updated.Status == TaskItemStatus.Done && updated.Recurrence is not null)

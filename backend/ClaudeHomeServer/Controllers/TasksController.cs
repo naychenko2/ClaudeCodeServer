@@ -801,6 +801,9 @@ public class TasksController(
         }
 
         var wasDone = task.Status == TaskItemStatus.Done;
+        // B3: роль ДО правки — снимок, а не чтение после Update: TaskManager правит тот же объект
+        // стора, и task.Role после вызова уже новая. По этому снимку решается переход в фичу.
+        var roleBefore = task.Role;
         TaskItem updated;
         try
         {
@@ -862,6 +865,13 @@ public class TasksController(
         // Адресат полной карточки — владелец записи (арендатор общего проекта), а не вызывающий:
         // группа проекта получает проекцию участника, арендатор — полную (ToTaskBoard).
         await broadcaster.ToTaskBoard(updated.OwnerId!, updated.ProjectId, new TaskChangedMessage("updated", updated), sessions, projects);
+
+        // B3 (разрез 6c51a42a): правка, превратившая задачу в фичу, получает тот же подбор и
+        // авто-выбор, что создание эпика, — только при включённой оси (под OFF этой точки не
+        // было, и под OFF она осталась бы прежней). Обычная правка фичи (роль не менялась)
+        // ничего не подбирает: create уже сделал своё, повтор не дублируется.
+        EpicWorkflowRecommend.StartOnFeatureConversion(workflowRecommender, tasks, broadcaster, sessions, projects, log,
+            roleBefore, updated);
 
         // Завершение экземпляра регулярной задачи → следующий экземпляр серии.
         // Покрывает и UI, и MCP (tasks_complete/tasks_update идут через этот PUT)

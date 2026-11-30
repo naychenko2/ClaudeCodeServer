@@ -700,9 +700,13 @@ export class ChatSessionController implements LiveSession {
     this.emit({ kind: 'error', text });
   }
 
-  /** Строка состояния (status-слот). */
-  private statusLine(text: string, style: RendererStyle = 'muted'): void {
-    this.emit({ kind: 'status', text, style });
+  /**
+   * Строка состояния (status-слот). `event: true` — однократное событие состояния
+   * (итог хода, обрыв и восстановление связи, orphaned): оно переживает момент и
+   * входит в ленту кадра; без отметки — транзиентный прогресс, который лена не хранит.
+   */
+  private statusLine(text: string, style: RendererStyle = 'muted', event = false): void {
+    this.emit({ kind: 'status', text, style, event });
   }
 
   /** Кусок потока ответа; его текст накапливается в streamTail снимка. */
@@ -1214,7 +1218,7 @@ export class ChatSessionController implements LiveSession {
     if (this.closed || this.sessionId === null) return;
     // Связь — свойство транспорта: строка контекста отмечает разрыв независимо от чата.
     this.pushContext({ connection: 'reconnecting' });
-    this.statusLine('Связь с сервером потеряна; восстанавливаю…');
+    this.statusLine('Связь с сервером потеряна; восстанавливаю…', 'muted', true);
     if (this.deltaSinceTurnEnd) {
       this.verifyAfterTurn = true;
       // Одна и та же потеря связи даёт несколько попыток reconnect: строка о пропуске —
@@ -1233,7 +1237,7 @@ export class ChatSessionController implements LiveSession {
     if (this.closed || sessionId === null) return;
     this.connectionEpoch += 1;
     this.pushContext({ connection: 'online' });
-    this.statusLine('Связь восстановлена; сверяю ленту с историей…', 'muted');
+    this.statusLine('Связь восстановлена; сверяю ленту с историей…', 'muted', true);
     this.flushOut();
     this.startResync(sessionId).catch((err: unknown) => { this.reportResyncFailure(err); });
   }
@@ -1644,6 +1648,7 @@ export class ChatSessionController implements LiveSession {
           this.statusLine(
             `Итог: ${message.subtype} · ${(message.durationMs / 1000).toFixed(1)} с`,
             message.subtype === 'success' ? 'success' : 'muted',
+            true,
           );
         }
         this.scheduleVerify();
@@ -1792,6 +1797,7 @@ export class ChatSessionController implements LiveSession {
         this.statusLine(
           'Состояние чата — orphaned: хода сейчас нет, и автоматически он не начинается. Статус виден в /chats.',
           'muted',
+          true,
         );
         break;
       default:

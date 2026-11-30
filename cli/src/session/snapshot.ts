@@ -20,11 +20,16 @@ import type { RendererStyle } from '../terminal/renderer.ts';
  * не строка, но без него порядок лент не полный: «Итог:» идёт после конца потока).
  * Виды разведены: inline-презентер выводит их в разные слоты терминала (stdout /
  * stderr / status / поток), TUI — в разные области кадра.
+ * `event` у status — однократное событие состояния (итог хода, обрыв и восстановление
+ * связи, orphaned): оно остаётся в истории чата и в ленте кадра; status без отметки —
+ * транзиентный прогресс («Размышление…», «Инструмент…»), который в ленте не оставляют:
+ * он описывал момент, а не событие. Различие знает только контроллер — здесь оно
+ * записано, а не догадывается рендером по тексту.
  */
 export type FeedLine =
   | { kind: 'print'; text: string; style: RendererStyle }
   | { kind: 'error'; text: string }
-  | { kind: 'status'; text: string; style: RendererStyle }
+  | { kind: 'status'; text: string; style: RendererStyle; event?: boolean }
   | { kind: 'stream'; text: string }
   | { kind: 'endStream' };
 

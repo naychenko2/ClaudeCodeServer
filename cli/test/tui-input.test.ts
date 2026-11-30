@@ -50,7 +50,7 @@ function normalize(events: TuiEvent[]): string[] {
     } else if (event.kind === 'key') {
       out.push(`key:${event.key}`);
     } else if (event.kind === 'mouse') {
-      out.push(`mouse:${event.action}:${event.button}:${event.x}:${event.y}`);
+      out.push(`mouse:${event.button}:${event.x}:${event.y}`);
     } else {
       out.push(`wheel:${event.direction}:${event.x}:${event.y}`);
     }
@@ -183,12 +183,17 @@ test('задержка одиночного Esc — константа 30 мс (
   assert.equal(ESCAPE_TIMEOUT_MS, 30);
 });
 
-test('SGR mouse: press/release/колесо, координаты 1-базные становятся 0-базными', () => {
+test('SGR mouse: press и колесо; отпускание прочитывается и события не даёт; координаты 1-базные становятся 0-базными', () => {
   const run = harness();
   run.feed('\x1b[<0;12;7M');
-  assert.deepEqual(run.events.at(-1), { kind: 'mouse', action: 'press', button: 0, x: 11, y: 6 });
+  assert.deepEqual(run.events.at(-1), { kind: 'mouse', button: 0, x: 11, y: 6 });
+  // Один физический клик приходит двумя последовательностями (?1000h трекет нажатие и
+  // отпускание): «m» потребляется и второго события не порождает.
   run.feed('\x1b[<0;12;7m');
-  assert.deepEqual(run.events.at(-1), { kind: 'mouse', action: 'release', button: 0, x: 11, y: 6 });
+  assert.equal(run.events.length, 1);
+  // Отпускание не оставляет хвоста в pending: следующий ввод читается чисто.
+  run.feed('x');
+  assert.deepEqual(normalize(run.events), ['mouse:0:11:6', 'text:x']);
   run.feed('\x1b[<64;5;3M');
   assert.deepEqual(run.events.at(-1), { kind: 'wheel', direction: 'up', x: 4, y: 2 });
   run.feed('\x1b[<65;5;3M');

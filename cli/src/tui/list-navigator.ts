@@ -27,7 +27,7 @@ export type ListNavigatorOptions = {
 
 export class ListNavigator {
   private readonly source: () => readonly string[];
-  private readonly windowSize: number;
+  private windowSize: number;
   /** Идентичность выбора: id, не индекс живого массива. */
   private id: string | null;
   /** Начало видимого окна: подтягивается к выбору только когда выбор выходит за край. */
@@ -39,6 +39,15 @@ export class ListNavigator {
     this.source = source;
     this.windowSize = Math.max(1, options.windowSize ?? LIST_WINDOW);
     this.id = options.selectedId ?? null;
+  }
+
+  /**
+   * Размер окна под живую высоту списка (CLI-TUI-9): его задаёт геометрия экрана,
+   * та же, по которой рендер делит сайдбар на секции. Окно не может расходиться с
+   * тем, что реально рисуется.
+   */
+  setWindowSize(size: number): void {
+    this.windowSize = Math.max(1, Math.floor(size));
   }
 
   /** Актуальный список читается на каждое действие: копия списка не держится. */

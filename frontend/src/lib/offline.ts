@@ -121,7 +121,7 @@ function wireTokenCache(): void {
     if (e.key === 'cc_token' || e.key === 'cc_user_id' || e.key === null) _cachedToken = undefined;
   });
   // Токен отозван сервером (401) — сбрасываем кэш
-  window.addEventListener('cc-unauthorized', () => { _cachedToken = undefined; });
+  window.addEventListener('cc-unauthorized', () => { _cachedToken = undefined; resetEtagCache(); });
 }
 
 export function cachedToken(): string | null {
@@ -1131,7 +1131,7 @@ async function passiveRead<T>(url: string, chatScope?: string): Promise<{ data: 
 // ответ чужой сессии в кэш не ложится.
 // chatScope — id чата: ответ уходит в по-чатовой класс (свой бюджет и своё вытеснение).
 // bytes — оценка веса ответа (по умолчанию неизвестна — считаем нулём).
-async function passiveWrite(url: string, data: unknown, owner: string | null, chatScope?: string, bytes?: number): Promise<void> {
+async function passiveWrite(url: string, data: unknown, owner: string | null, chatScope?: string, bytes?: number, etag?: string): Promise<void> {
   if (!owner) return;
   if (readStoredUserId() !== owner) return;
   const now = Date.now();
@@ -1149,7 +1149,7 @@ async function passiveWrite(url: string, data: unknown, owner: string | null, ch
       void idbDelete(key).catch(() => {});
       return;
     }
-    idbSet(key, { data, savedAt: now, usedAt: now, bytes }).catch(() => { /* кэш недоступен — не критично */ });
+    idbSet(key, { data, savedAt: now, usedAt: now, bytes, ...(etag ? { etag } : {}) }).catch(() => { /* кэш недоступен — не критично */ });
     if (_maintainedOwner !== owner) { void runPassiveMaintenance(); return; }
     // Проход по по-чатовому классу запускаем не на каждую запись, а когда накопленный
     // вес класса доходит до потолка: проход — это курсор по диапазону плюс удаления,
@@ -1169,7 +1169,7 @@ async function passiveWrite(url: string, data: unknown, owner: string | null, ch
   // Класс берётся из rangeOfUrl() — той же точки правды, что и ключ записи:
   // иначе запись и учёт бюджета разошлись бы по разным ответам предиката.
   const range = rangeOfUrl(url);
-  enqueueGeneralWrite(() => writeRangeEntry(range, url, data, owner, bytes, now));
+  enqueueGeneralWrite(() => writeRangeEntry(range, url, data, owner, bytes, now, etag));
 }
 
 // Фоновая очередь записей общего класса.
@@ -1192,7 +1192,7 @@ export async function flushPassiveWrites(): Promise<void> {
 }
 
 // Запись в класс пассивного кэша (путь request()).
-async function writeRangeEntry(range: PassiveRange, url: string, data: unknown, owner: string, bytes: number | undefined, now: number): Promise<void> {
+async function writeRangeEntry(range: PassiveRange, url: string, data: unknown, owner: string, bytes: number | undefined, now: number, etag?: string): Promise<void> {
   // Первый ход после старта или смены владельца: проход обслуживания сносит чужие
   // записи и даёт истину по размеру диапазона (оценка бюджета берётся из неё).
   // Ждём его: иначе первая же запись легла бы поверх того, что он сносит.
@@ -1204,7 +1204,7 @@ async function writeRangeEntry(range: PassiveRange, url: string, data: unknown, 
   // Резерв делается ДО проверки: параллельные записи не должны обе пройти её.
   noteRangeWrite(range, owner);
   await ensureRangeBudget(range, owner);
-  await idbSet(key, { data, savedAt: now, usedAt: now, bytes }).catch(() => { /* кэш недоступен — не критично */ });
+  await idbSet(key, { data, savedAt: now, usedAt: now, bytes, ...(etag ? { etag } : {}) }).catch(() => { /* кэш недоступен — не критично */ });
   finishRangeWrite(range, owner);
   // Соседние вкладки должны узнать, что диапазон изменился: иначе их оценка
   // устареет и потолок перестанет держаться на общем диапазоне.
@@ -1580,6 +1580,61 @@ async function evictChatClassOnce(owner: string, known?: { key: string; savedAt:
   } catch { /* кэш недоступен — не критично */ }
 }
 
+// --- Клиентский условный GET (L2) ---
+// HTTP-кэш браузера условность для нас не даёт: Chromium НЕ сохраняет в него ответы на
+// запросы с Authorization (запись создаётся только при Cache-Control: public, а ответ
+// персональный — private), повторный GET уходит без If-None-Match и всегда приносит
+// полное тело. Условность реализуем сами: ETag 200-ответа хранится РЯДОМ с телом — в
+// памяти вкладки и в пассивной записи (idb), повторный GET того же URL идёт с
+// If-None-Match, 304 применяется телом из кэша. Устаревшее кэш не может отдать: сервер
+// сверяет тег на КАЖДОМ условном запросе (no-cache семантикой ETagJsonResult), а любое
+// изменение тела меняет SHA256-тег. Чужой тег не подхватывается: ключ содержит владельца.
+// Мимо слоя: содержимое файлов (FilesController If-None-Match не обрабатывает — 304
+// невозможен, шлюз If-None-Match туда не пошлёт), live-запросы («сервер сейчас отвечает»
+// не должен опираться на условность), blob и не-GET.
+interface EtagHit { etag: string; data: unknown }
+// Память вкладки: «владелец|url» → тег+тело. Данные 304 отдаются из неё — без чтения
+// стора на каждый тик поллинга. Наполняется при 200 с тегом и при первом GET вкладки
+// (дотягивает тег из пассивной записи, записанной этой или другой вкладкой).
+const _etagCache = new Map<string, EtagHit>();
+// idb уже проверяли и тега там нет — больше не читаем: GET-ручки без ETag не платят
+// чтением стора на каждый запрос.
+const _etagChecked = new Set<string>();
+
+// Сброс при отзыве ключа (401): storage чистится, владелец сменится — теги и данные
+// прежнего владельца в памяти вкладки не оставляем.
+function resetEtagCache(): void {
+  _etagCache.clear();
+  _etagChecked.clear();
+}
+
+// Ключ etag-кэша в памяти вкладки.
+function etagMemKey(owner: string, url: string): string {
+  return `${owner}|${url}`;
+}
+
+// ETag для условного GET: из памяти вкладки, при первом GET вкладки — из пассивной
+// записи (её пишет 200 с тегом). null — условность для этого URL нет: тега нет,
+// владелец не известен, это содержимое файла.
+async function etagFor(url: string, owner: string | null, chatScope?: string): Promise<string | null> {
+  if (!owner || parseFileContentUrl(url)) return null;
+  const memKey = etagMemKey(owner, url);
+  const hit = _etagCache.get(memKey);
+  if (hit) return hit.etag;
+  if (_etagChecked.has(memKey)) return null;
+  _etagChecked.add(memKey);
+  try {
+    const idbKey = passiveKey(url, owner, chatScope);
+    if (idbKey === null) return null;
+    const cached = await idbGet(idbKey);
+    if (cached?.etag && cached.data !== undefined) {
+      _etagCache.set(memKey, { etag: cached.etag, data: cached.data });
+      return cached.etag;
+    }
+  } catch { /* кэш недоступен — запрос пойдёт без условности */ }
+  return null;
+}
+
 // --- Запрос ---
 
 // parse: 'blob' — бинарный ответ (mp3 озвучки) отдаётся как Blob, минуя JSON.parse и кэш
@@ -1593,10 +1648,11 @@ async function evictChatClassOnce(owner: string, known?: { key: string; savedAt:
 // в «сервер отвечает, ничего не происходит». Окно выкатки на этом различии и построено.
 
 // ETag успешного ответа вызывающему (S2c-F2a, К8): mutable sink — request() заполняет его,
-// когда сервер прислал заголовок ETag. Тип возврата T не тронут: тег нужен только тем,
-// кто его просил (сохранение файла по If-Match). На ошибках заголовок уже в
-// error.responseHeaders; офлайн-доставка из кэша тега не имеет — sink остаётся пустым,
-// и это верно: версии, по которой можно сохранить по If-Match, без сервера нет.
+// когда сервер прислал заголовок ETag — включая 304 условного GET (тег подтверждён
+// сервером). Тип возврата T не тронут: тег нужен только тем, кто его просил (сохранение
+// файла по If-Match). На ошибках заголовок уже в error.responseHeaders; офлайн-доставка
+// из кэша тега не имеет — sink остаётся пустым, и это верно: версии, по которой можно
+// сохранить по If-Match, без сервера нет.
 export interface EtagRef { etag?: string }
 
 // Конфликт сохранения файла (S2c-F2a, К8): 409 с телом {code:'file_changed', …} на
@@ -1668,6 +1724,11 @@ export async function request<T>(url: string, options?: RequestInit & { timeoutM
   const { timeoutMs, parse, live, chatScope, onBytes, signal: callerSignal, etagRef, ...fetchOptions } = options ?? {};
   // Кэшируем и достаём из кэша только те GET, которым это на пользу (см. комментарий к live)
   const useOfflineCache = isGet && !live;
+  // Условный GET: тег до fetch — из памяти вкладки или (первый GET вкладки) из
+  // пассивной записи. null — запрос без условности.
+  const condEtag = useOfflineCache && parse !== 'blob' && ownerAtStart
+    ? await etagFor(url, ownerAtStart, chatScope)
+    : null;
   const controller = new AbortController();
   const effectiveTimeout = timeoutMs ?? FETCH_TIMEOUT_MS;
   // Признак «прервали мы сами по таймауту»: AbortError от нашего таймера неотличим от
@@ -1693,15 +1754,41 @@ export async function request<T>(url: string, options?: RequestInit & { timeoutM
   const isFormData = typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData;
 
   try {
-    const res = await fetch(BASE + url, {
+    const baseHeaders = {
+      ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options?.headers as Record<string, string> | undefined),
+    };
+    let res = await fetch(BASE + url, {
       ...fetchOptions,
       signal: controller.signal,
       headers: {
-        ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(options?.headers as Record<string, string> | undefined),
+        ...baseHeaders,
+        ...(condEtag ? { 'If-None-Match': condEtag } : {}),
       },
     });
+    // 304 при нашей условности: сервер подтвердил совпадение тега — тело из кэша,
+    // без сетевого тела и без повторного разбора. Данные отдаём как обычный результат.
+    if (res.status === 304) {
+      const hit = condEtag ? _etagCache.get(etagMemKey(ownerAtStart!, url)) : undefined;
+      if (hit) {
+        clearTimeout(timeoutId);
+        // Сервер ответил (304 — это ответ) → мы онлайн
+        setOnline(true);
+        // Тег подтверждён сервером — актуален и для etagRef (If-Match сохранения файла):
+        // версия, по которой можно сохранить, есть.
+        if (etagRef) etagRef.etag = hit.etag;
+        // LRU-touch пассивной записи: 304 применил её данные — продлеваем жизнь записи,
+        // иначе офлайн-вытеснение снесёт живую запись и офлайн-фолбэк потеряет данные.
+        void passiveRead(url, chatScope).catch(() => {});
+        return hit.data as T;
+      }
+      // 304 без нашей кэш-записи — тело неоткуда взять (наш If-None-Match не ушёл:
+      // служебный перехват — Service Worker, e2e-мок — или код выше прошёл без тега).
+      // Повторяем тем же запросом без If-None-Match — получаем полный 200. Таймер
+      // держится до конца fetch-фазы: повтор тоже под нашим таймаутом.
+      res = await fetch(BASE + url, { ...fetchOptions, signal: controller.signal, headers: baseHeaders });
+    }
     clearTimeout(timeoutId);
     // Сервер ответил (даже ошибкой) → мы онлайн
     setOnline(true);
@@ -1763,10 +1850,18 @@ export async function request<T>(url: string, options?: RequestInit & { timeoutM
       if (fileRef && ownerAtStart && readStoredUserId() === ownerAtStart) {
         await writeFileContent(ownerAtStart, fileRef, data, text.length);
       } else {
+        // Тег 200-ответа — в etag-кэш вкладки: следующий GET этого URL пойдёт с
+        // If-None-Match. 200 без тега (ручка перестала быть условной) — запись
+        // снимается: условные запросы по протухшему тегу не идут.
+        const etag = res.headers.get('ETag');
+        if (ownerAtStart) {
+          if (etag) _etagCache.set(etagMemKey(ownerAtStart, url), { etag, data });
+          else _etagCache.delete(etagMemKey(ownerAtStart, url));
+        }
         // Общий класс: запись в кэш уходит в фон — ответ сети не ждёт ни прохода
         // обслуживания, ни записи в стор. Порядок «первая запись после смены
         // владельца не ложится поверх сносимого» держит сама очередь записи.
-        void passiveWrite(url, data, ownerAtStart, chatScope, text.length);
+        void passiveWrite(url, data, ownerAtStart, chatScope, text.length, etag ?? undefined);
       }
     }
     return data;

@@ -22,6 +22,9 @@ export async function startCatalogSafely(catalog: CatalogStarter): Promise<strin
     return undefined;
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    return `Каталог не поднят: ${reason}. Связь с хабом восстановится сама.`;
+    // Честно про этот случай: фоновой попытки подъёма каталога нет (автоподъём
+    // транспорта действует на закрытие установленного соединения, hub/client.ts).
+    // Обещание «связь восстановится сама» здесь было бы неправдой.
+    return `Каталог не поднят: ${reason}. Список будет пуст, пока хаб не ответит.`;
   }
 }

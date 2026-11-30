@@ -170,7 +170,7 @@ public sealed partial class FeatureStartService
         // Шаг 1 — маркер-поиск (started-исходы рестарта)
         if (chat?.DeviceWaitQueue?.Any(m => m.Text.Contains(marker, StringComparison.Ordinal)) == true)
             return Started("device_waiting");
-        if (pending.GetPending(chatId).Any(q => q.Text.Contains(marker, StringComparison.Ordinal)))
+        if (sessions.GetPending(chatId).Any(q => q.Text.Contains(marker, StringComparison.Ordinal)))
             return Started("queued");
         var history = await sessions.GetHistoryAsync(chatId);
         if (history.OfType<StoredUserMessage>().Any(m => m.Text.Contains(marker, StringComparison.Ordinal)))

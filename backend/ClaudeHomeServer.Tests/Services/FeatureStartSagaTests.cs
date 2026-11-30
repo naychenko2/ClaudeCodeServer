@@ -597,7 +597,6 @@ public class FeatureStartSagaTests : IClassFixture<TestWebApplicationFactory>
             Users,
             _factory.Services.GetRequiredService<IProjectAccess>(),
             _factory.Services.GetRequiredService<ISessionBroadcaster>(),
-            _factory.Services.GetRequiredService<PendingQueueService>(),
             _factory.Services.GetRequiredService<TaskManager>(),
             briefs: withBriefs
                 ? _factory.Services.GetRequiredService<INoteBriefReader>()

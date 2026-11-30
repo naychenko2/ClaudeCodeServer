@@ -33,7 +33,6 @@ public sealed partial class FeatureStartService(
     UserStore users,
     IProjectAccess access,
     ISessionBroadcaster broadcaster,
-    PendingQueueService pending,
     TaskManager tasks,
     INoteBriefReader? briefs = null,
     WorkflowRecommender? recommender = null,

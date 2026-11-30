@@ -98,7 +98,9 @@ EOF
   # поднялся через 4 с). Любой HTTP-ответ (не 000) значит слушатель живой: /api/health
   # отвечает 204 без токена, ждать 200 — вечный цикл.
   for _r in $(seq 1 90); do
-    code=$(curl -s -m 2 -o /dev/null -w '%{http_code}' "$BASE_URL/api/health" 2>/dev/null)
+    # || true обязателен: при пустом порте curl выходит 7, под set -e это убивает скрипт
+    # на первой же проверке (наблюдено 30.11 под bash -x: code=000 → EXIT-ловушка)
+    code=$(curl -s -m 2 -o /dev/null -w '%{http_code}' "$BASE_URL/api/health" 2>/dev/null) || true
     [ "$code" != "000" ] && [ -n "$code" ] && break
     sleep 1
   done
@@ -133,7 +135,9 @@ restore_local_config() {
 }
 
 token_of() {
-  curl -s -X POST "$BASE_URL/api/auth/login" -H 'Content-Type: application/json' \
+  # -m 15: холодный стенд грузит большой dataDir несколько минут и может держать
+  # соединение без ответа; без потолка curl висел бы вечно
+  curl -s -m 15 -X POST "$BASE_URL/api/auth/login" -H 'Content-Type: application/json' \
     -d "{\"username\":\"$USER_NAME\",\"password\":\"$USER_PASS\"}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("token",""))'
 }
 

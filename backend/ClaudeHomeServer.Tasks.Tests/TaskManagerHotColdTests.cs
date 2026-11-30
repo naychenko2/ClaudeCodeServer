@@ -386,6 +386,54 @@ public class TaskManagerHotColdTests : IDisposable
         ReadCold().Should().ContainSingle(t => t.Id == p.Old).Which.Title.Should().Be("новая title");
     }
 
+    // Регресс-тест инварианта (доработка T1, ревью 60f9be01): правка, пришедшая после
+    // снятия снимка флэша, не теряется — она обязана дойти до диска следующим флэшем.
+    // На старом порядке (_dirty гасился в конце флэша) красный: последний Flush early-return
+    // по чистому флагу, и новый title не лёг на диск даже после перезагрузки.
+    [Fact]
+    public async Task ПравкаВОкнеЗаписи_НеТеряется()
+    {
+        var manager = SplitLegacy(out var p, debounceMs: 60_000);
+
+        // Триггер фазы 3 в замеряемом флэше: содержимое cold изменено (при дебаунсе 60 с
+        // сама правка не пишет).
+        manager.Update(p.Old, new UpdateTaskRequest(Title: "cold, поправленная до окна"));
+
+        var inPhase = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        manager.WriteFaultForTest = (phase, _) =>
+        {
+            if (phase != TaskManager.StorePhase.ColdFinal) return;
+            inPhase.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("окно фазы не отпущено");
+        };
+
+        var flushTask = Task.Run(() => manager.Flush());
+        inPhase.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue("флэш дошёл до финальной фазы");
+
+        // Правка горячей задачи в окне записи: снимок hot уже записан фазой 2 (старый
+        // title на диске), флэш ещё не закончен.
+        manager.Update(p.Active, new UpdateTaskRequest(Title: "горячая, поправленная в окне"));
+        release.Set();
+        await flushTask;
+
+        // Первый флэш записал снятый до правки снимок — это норма: правка пришла после снимка.
+        ReadHot().Should().ContainSingle(t => t.Id == p.Active).Which
+            .Title.Should().Be("активная", "первый флэш записал снимок до правки");
+
+        // Инвариант: флаг правки дожил до конца флэша — следующий флэш доносит её до диска.
+        manager.WriteFaultForTest = null;
+        manager.Flush();
+
+        ReadHot().Should().ContainSingle(t => t.Id == p.Active).Which
+            .Title.Should().Be("горячая, поправленная в окне",
+                "правка в окне записи доезжает до диска следующим флэшем");
+
+        var reloaded = NewManager();
+        reloaded.GetById(p.Active)!.Title.Should().Be("горячая, поправленная в окне",
+            "правка в окне записи переживает перезагрузку");
+    }
+
     // ─── c1: легаси-миграция первым flush ──────────────────────────────────────
 
     [Fact]

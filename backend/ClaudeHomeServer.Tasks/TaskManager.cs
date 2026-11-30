@@ -3201,8 +3201,12 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     /// Три фазы под одним _saveLock (T1, hot/cold): 1) страховочный cold — всё, что было
     /// на диске и уже не в hot, кроме удалённых; 2) новый hot; 3) окончательный cold.
     /// Порядок фаз и есть гарантия: то, что уходит из hot, лежит на диске до перезаписи
-    /// hot; то, что возвращается в hot, снимается с диска в фазе 3. Сбой любой фазы
-    /// бросает наружу и оставляет dirty и _deletedIds — следующий flush повторит
+    /// hot; то, что возвращается в hot, снимается с диска в фазе 3.
+    ///
+    /// Dirty-флаг гасится ДО снятия снимка, а не в конце флэша (доработка T1, ревью
+    /// 60f9be01): правка, приехавшая в это окно, поднимает флаг заново — в худшем
+    /// случае она получит лишнюю запись следом, но не потеряется. Сбой любой фазы
+    /// поднимает флаг обратно и оставляет _deletedIds — следующий flush повторит
     /// запись, а диск держит прежнее состояние или безопасный дубль (id в двух
     /// файлах при загрузке разрешается hot-wins).
     /// </summary>
@@ -3213,64 +3217,76 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             lock (_dirtyLock)
             {
                 if (!_dirty) return;
+                // Сброс до снимка: правка, приехавшая во время записи, поднимет флаг
+                // заново и доедет до диска следующим флэшем — правка после снимка не теряется.
+                _dirty = false;
             }
 
-            var nowUtc = DateTime.UtcNow;
-            var hot = new List<TaskItem>();
-            var cold = new List<TaskItem>();
-            foreach (var t in _tasks.Values)
-                (IsHot(t, nowUtc) ? hot : cold).Add(t);
-            var hotIds = new HashSet<string>(hot.Select(t => t.Id), StringComparer.Ordinal);
-            var coldIds = new HashSet<string>(cold.Select(t => t.Id), StringComparer.Ordinal);
-
-            // Фаза 1 — страховочный cold: (oldCold ∪ newCold ∪ (oldHot − newHot)) − deletedIds.
-            // id из oldCold, ставшие hot (переоткрытые), входят намеренно: их новая запись
-            // уедет только во фазе 2, а старый hot их не держал — без них обрыв между
-            // фазами потерял бы их вовсе. Дубль «в двух файлах» безопасен: при загрузке
-            // он разрешается hot-wins, а фазой 3 снимается с диска.
-            var safeColdIds = new HashSet<string>(_writtenColdIds, StringComparer.Ordinal);
-            safeColdIds.UnionWith(coldIds);
-            foreach (var id in _writtenHotIds)
-                if (!hotIds.Contains(id)) safeColdIds.Add(id);
-            safeColdIds.ExceptWith(_deletedIds);
-
-            // Cold дописываем только когда он действительно меняется: неизменный архив
-            // не трогаем — в этом весь смысл разделения, обычный flush не пересериализует
-            // его заново.
-            if (!safeColdIds.SetEquals(_writtenColdIds))
+            try
             {
-                var safeCold = BuildByIds(safeColdIds);
-                WriteStore(StorePhase.ColdInsurance, _coldStorePath, safeCold);
-                _writtenColdIds.Clear();
-                foreach (var t in safeCold) _writtenColdIds.Add(t.Id);
-                _coldWrittenAtUtc = nowUtc;
+                var nowUtc = DateTime.UtcNow;
+                var hot = new List<TaskItem>();
+                var cold = new List<TaskItem>();
+                foreach (var t in _tasks.Values)
+                    (IsHot(t, nowUtc) ? hot : cold).Add(t);
+                var hotIds = new HashSet<string>(hot.Select(t => t.Id), StringComparer.Ordinal);
+                var coldIds = new HashSet<string>(cold.Select(t => t.Id), StringComparer.Ordinal);
+
+                // Фаза 1 — страховочный cold: (oldCold ∪ newCold ∪ (oldHot − newHot)) − deletedIds.
+                // id из oldCold, ставшие hot (переоткрытые), входят намеренно: их новая запись
+                // уедет только во фазе 2, а старый hot их не держал — без них обрыв между
+                // фазами потерял бы их вовсе. Дубль «в двух файлах» безопасен: при загрузке
+                // он разрешается hot-wins, а фазой 3 снимается с диска.
+                var safeColdIds = new HashSet<string>(_writtenColdIds, StringComparer.Ordinal);
+                safeColdIds.UnionWith(coldIds);
+                foreach (var id in _writtenHotIds)
+                    if (!hotIds.Contains(id)) safeColdIds.Add(id);
+                safeColdIds.ExceptWith(_deletedIds);
+
+                // Cold дописываем только когда он действительно меняется: неизменный архив
+                // не трогаем — в этом весь смысл разделения, обычный flush не пересериализует
+                // его заново.
+                if (!safeColdIds.SetEquals(_writtenColdIds))
+                {
+                    var safeCold = BuildByIds(safeColdIds);
+                    WriteStore(StorePhase.ColdInsurance, _coldStorePath, safeCold);
+                    _writtenColdIds.Clear();
+                    foreach (var t in safeCold) _writtenColdIds.Add(t.Id);
+                    _coldWrittenAtUtc = nowUtc;
+                }
+
+                // Фаза 2 — новый hot. Пишется при любой грязной записи: горячая часть — рабочий
+                // файл, его содержимое меняется чаще всего; цена снижена ровно тем, что cold
+                // здесь не пересериализуется.
+                WriteStore(StorePhase.Hot, _storePath, hot);
+                _writtenHotIds.Clear();
+                foreach (var id in hotIds) _writtenHotIds.Add(id);
+
+                // Фаза 3 — окончательный cold: истинный архив без «страховых» копий
+                // переоткрытых и со свежим содержимым, если оно менялось (по UpdatedAt записей
+                // против момента последней записи — см. учёт выше).
+                if (!coldIds.SetEquals(_writtenColdIds)
+                    || _coldContentDirty
+                    || cold.Any(t => t.UpdatedAt > _coldWrittenAtUtc))
+                {
+                    WriteStore(StorePhase.ColdFinal, _coldStorePath, cold);
+                    _writtenColdIds.Clear();
+                    foreach (var id in coldIds) _writtenColdIds.Add(id);
+                    _coldWrittenAtUtc = nowUtc;
+                    _coldContentDirty = false;
+                }
             }
-
-            // Фаза 2 — новый hot. Пишется при любой грязной записи: горячая часть — рабочий
-            // файл, его содержимое меняется чаще всего; цена снижена ровно тем, что cold
-            // здесь не пересериализуется.
-            WriteStore(StorePhase.Hot, _storePath, hot);
-            _writtenHotIds.Clear();
-            foreach (var id in hotIds) _writtenHotIds.Add(id);
-
-            // Фаза 3 — окончательный cold: истинный архив без «страховых» копий
-            // переоткрытых и со свежим содержимым, если оно менялось (по UpdatedAt записей
-            // против момента последней записи — см. учёт выше).
-            if (!coldIds.SetEquals(_writtenColdIds)
-                || _coldContentDirty
-                || cold.Any(t => t.UpdatedAt > _coldWrittenAtUtc))
+            catch
             {
-                WriteStore(StorePhase.ColdFinal, _coldStorePath, cold);
-                _writtenColdIds.Clear();
-                foreach (var id in coldIds) _writtenColdIds.Add(id);
-                _coldWrittenAtUtc = nowUtc;
-                _coldContentDirty = false;
+                // Признак сбоя, а не флаг сброса: поднимаем dirty обратно и оставляем
+                // _deletedIds — следующий flush повторит запись.
+                lock (_dirtyLock) _dirty = true;
+                throw;
             }
 
-            // Флаг и удалённые id гасятся только после успешных фаз: сбой любой из них
-            // оставляет dirty и _deletedIds — следующий flush повторит запись, а диск
-            // держит прежнее состояние или безопасный дубль.
-            lock (_dirtyLock) _dirty = false;
+            // Удалённые id: они добавляются только под _saveLock (Delete, DeleteByProject) —
+            // ни одно удаление не могло просочиться в это окно; к этой точке все учтённые
+            // id уже обработаны фазами.
             _deletedIds.Clear();
         }
     }

@@ -185,6 +185,11 @@ public class WikiReadCountingGuardTests : IDisposable
         new("NotesRecallContributor", PathKind.Ref, PathClass.Counted, "R6",
             "recall в ходе в момент сборки подсказки (ADR-039 §7, таблица «Учитываемые пути»); "
             + "не ручка и не инструмент — справочная строка перечня"),
+        new("NoteBriefReader", PathKind.Ref, PathClass.Counted, null,
+            "чтение снимка заметки-брифа саги tasks_start_feature: текст видимой страницы вики "
+            + "едет в эпик и инициатор (промпт). Учёт тем же ключом и видом, что notes_read — "
+            + "ключ detail.Path, вид Read (NoteBriefReader.RecordRead, доработка B2-r1); "
+            + "не ручка и не инструмент — строка перечня, рефлексией не сверяется"),
         new("WikiController.Page.related", PathKind.Ref, PathClass.NotCounted, null,
             "чтение соседей раздела при сборке блока «Связанные» страницы (Q1-S6b): текст соседа "
             + "человеку не отдаётся, чтение фоновое и в учёт не входит (ADR-039 §7); "

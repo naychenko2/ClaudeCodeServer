@@ -4,6 +4,8 @@ using ClaudeHomeServer.Services.Mcp.Http;
 using ClaudeHomeServer.Services.Notes;
 using ClaudeHomeServer.Services.Notes.Wiki;
 using ClaudeHomeServer.Services.Spheres;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 
 namespace ClaudeHomeServer.Services.Notes;
 
@@ -22,12 +24,19 @@ namespace ClaudeHomeServer.Services.Notes;
 //    reader'а). Текст видимой страницы — RedactLinks по пересечению наборов ВСЕХ получателей:
 //    ссылка, видимая одному и скрытая другому, едет как [скрыто].
 //  • обычная заметка — текст пользователя, его не трогаем (ADR-036, решение 6).
+//
+// ADR-039 §7: каждое чтение ТЕКСТА страницы вики агентом учитывается тем же ключом, что
+// notes_read (вид Read, ключ — путь страницы под pages/). Reader — путь вне ручки/инструмента:
+// сторож полноты перечня (WikiReadCountingGuardTests) его рефлексией не видит — инвариант
+// держит вызов RecordRead ниже и Ref-строка в перечне сторожа (B2-r1).
 public sealed class NoteBriefReader(
     NotesService notes,
     IPersonaResolver personas,
     IMcpPersonaBindings bindings,
+    IConfiguration config,
     ISphereDirectory? spheres = null,
-    IProjectManager? projects = null) : INoteBriefReader
+    IProjectManager? projects = null,
+    ILogger<NoteBriefReader>? log = null) : INoteBriefReader
 {
     // Единый текст отказа: без title/content закрытой заметки и без имени виноватого получателя.
     internal const string BriefNotVisible = "Заметка-бриф не видна получателям (brief_not_visible_to_recipients)";
@@ -64,8 +73,29 @@ public sealed class NoteBriefReader(
         var content = isWiki
             ? WikiVisibility.RedactLinks(detail.Content, intersection ?? [])
             : detail.Content;
+        // ADR-039 §7: текст страницы ушёл в снимок — чтение учитывается (сбой учёта не отменяет снимок)
+        RecordRead(ownerId, detail.Path, isWiki);
         return new NoteBriefResult.Ok(
             new NoteBrief(detail.Id, detail.Title, detail.Source, detail.UpdatedAt, content));
+    }
+
+    // Учёт чтения страницы вики (ADR-039 §7): тот же ключ и вид, что у notes_read
+    // (NotesToolset.RecordWikiReads: ключ detail.Path, вид Read — агент читает текст страницы).
+    // Свой try: сбой учёта не отменяет снимок брифа (та же логика, что у recall).
+    private void RecordRead(string ownerId, string pageKey, bool isWiki)
+    {
+        if (!isWiki) return;
+        try
+        {
+            // dataDir — та же формула, что у всех сервисов вертикали (DataPath указывает на projects.json)
+            var dataDir = Path.GetDirectoryName(Path.GetFullPath(
+                config["DataPath"] ?? Path.Combine(AppContext.BaseDirectory, "data", "projects.json")))!;
+            WikiReadsStore.RecordMany(WikiPaths.Root(dataDir, ownerId), [(pageKey, WikiReadKind.Read)], DateTimeOffset.UtcNow);
+        }
+        catch (Exception ex)
+        {
+            log?.LogWarning(ex, "Учёт чтения вики при чтении брифа саги для {Owner}", ownerId);
+        }
     }
 
     // Набор видимых разделов получателя — та же единая точка правды, что у wiki_query/recall:

@@ -67,6 +67,12 @@ public sealed class FeatureStartRecord
     // Guid "N" — 32 hex-символа, формат проходит.
     public string ReservedEpicId { get; set; } = Guid.NewGuid().ToString("N");
     public FeatureStartState State { get; set; } = FeatureStartState.ChatPending;
+    // Рассылка task_changed(created) и EpicWorkflowRecommend.Start для эпика сделаны. Факт
+    // держит ЗАПИСЬ, а не существование эпика: иначе краш между Create и рассылкой при
+    // живом эпике оставлял бы эпик без события доски и маршрута навсегда (мажор R-B2).
+    // Записи до этого поля (нет в JSON) читаются false — граница EpicPending у них
+    // досылает, состояния DispatchPending/Accepted гарантируют прошедшую рассылку.
+    public bool EpicAnnounced { get; set; }
     // Фактическая доставка инициатора: null — доставка ещё не решалась (граница B2)
     public FeatureStartDelivery? Delivery { get; set; }
     public string? LastError { get; set; }

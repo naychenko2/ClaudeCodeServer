@@ -57,7 +57,7 @@ public class NoteBriefReaderTests : IDisposable
         _spheres.Spheres["s2"] = [Q2];
 
         _notes = new NotesService(_projects, _config, NullLogger<NotesService>.Instance, flags: new WikiFlagOn());
-        _reader = new NoteBriefReader(_notes, _personas, _bindings, _spheres, _projects);
+        _reader = new NoteBriefReader(_notes, _personas, _bindings, _config, _spheres, _projects);
         new WikiKeeper(_notes, _config).EnsureInitializedAsync(User).GetAwaiter().GetResult();
 
         // Персоны-получатели тестов: caller и lead
@@ -184,6 +184,54 @@ public class NoteBriefReaderTests : IDisposable
 
         _reader.Read(User, id, receivers)
             .Should().BeOfType<NoteBriefResult.Refused>();
+    }
+
+    // ADR-039 §7 (B2-r1): успешное чтение страницы вики учитывается тем же ключом и видом,
+    // что notes_read (ключ — путь страницы под pages/, вид Read).
+    [Fact]
+    public void ВикиСтраницаУспех_ЧтениеУчитываетсяВReads()
+    {
+        var (id, _) = CreateWikiBriefPage();
+        var detail = _notes.GetDetail(User, id)!;
+        var receivers = ReceiversOf(new NoteBriefReceiver(P1, "caller"));
+
+        _reader.Read(User, id, receivers)
+            .Should().BeOfType<NoteBriefResult.Ok>();
+
+        var snap = WikiReadsStore.Read(WikiPaths.Root(_dir, User));
+        snap.Valid.Should().BeTrue();
+        snap.Pages.Should().ContainKey(detail.Path, "учёт тем же ключом, что notes_read (detail.Path)");
+        var page = snap.Pages[detail.Path];
+        page.Read.Should().Be(1, "вид Read — агент прочитал текст страницы");
+        page.LastStrongRead.Should().NotBeNull("Read — сильный путь");
+        page.Recall.Should().Be(0).And.Be(page.Query).And.Be(page.Human, "другие виды не двигались");
+    }
+
+    // Учёт — только при успехе: отказ (получатель не видит) текст не отдаёт и не считает
+    [Fact]
+    public void ВикиСтраницаОтказ_УчётаНет()
+    {
+        var (id, _) = CreateWikiBriefPage();
+        _bindings.DenyFor("caller");
+        var receivers = ReceiversOf(new NoteBriefReceiver(P1, "caller"));
+
+        _reader.Read(User, id, receivers)
+            .Should().BeOfType<NoteBriefResult.Refused>();
+
+        var snap = WikiReadsStore.Read(WikiPaths.Root(_dir, User));
+        snap.Pages.Should().BeEmpty("отказ не отдаёт текст — чтение не учитывается");
+    }
+
+    // Обычная (не вики) заметка — не страница вики: учёт чтений вики её не касается
+    [Fact]
+    public void ОбычнаяЗаметка_УчётаНет()
+    {
+        var id = CreateBriefNote();
+        var receivers = ReceiversOf(new NoteBriefReceiver(P1, "caller"));
+
+        _reader.Read(User, id, receivers).Should().BeOfType<NoteBriefResult.Ok>();
+
+        WikiReadsStore.Read(WikiPaths.Root(_dir, User)).Pages.Should().BeEmpty();
     }
 
     // ─── Хелперы ───

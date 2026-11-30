@@ -38,6 +38,8 @@ type Options = {
   deferredFrames?: boolean;
   /** onExit, который падает: отказ наблюдателя выхода не должен ломать сам выход. */
   throwingExit?: boolean;
+  /** Стартовое замечание экрана (путь защищённого старта каталога): первая строка ленты. */
+  startupNotice?: string;
 };
 
 type Lifecycle = {
@@ -48,6 +50,10 @@ type Lifecycle = {
   catalog: FakeCatalog;
   rawModes: boolean[];
   exits: number;
+  /** Счётчик «остановить процесс» (подставный raiseTstp): сколько раз позвали остановку. */
+  tstpRaises: number;
+  /** На каждый raise — сколько слушателей SIGTSTP было в сам момент self-raise. */
+  tstpRaiseListeners: number[];
   log: CallLog;
   setSize: (columns: number, rows: number) => void;
   buffer: () => ScreenBuffer;
@@ -104,11 +110,16 @@ function makeLifecycle(options: Options = {}): Lifecycle {
   ];
 
   const pending: Array<() => void> = [];
-  const state = { clearedFrames: 0, exits: 0 };
+  const state = { clearedFrames: 0, exits: 0, tstpRaises: 0, tstpRaiseListeners: [] as number[] };
   const screen = new TuiScreen({
     out,
     getSize: () => ({ ...size }),
     signalSource: signals,
+    // Подставный signalSource — не настоящий процесс: остановку фиксирует счётчик,
+    // живой тест-процесс она не касалась бы (тот же контракт, что у живого пути).
+    // Фиксируется и момент self-raise: свой слушатель SIGTSTP к нему уже снят —
+    // иначе поднятый сигнал поймался бы слушателем и default-действия (stop) не было.
+    raiseTstp: () => { state.tstpRaises += 1; state.tstpRaiseListeners.push(signals.listenerCount('SIGTSTP')); },
     rawInput: stdin as unknown as NodeJS.ReadStream,
     scheduleFn: options.deferredFrames
       ? (callback: () => void) => { pending.push(callback); return pending.length - 1; }
@@ -134,6 +145,7 @@ function makeLifecycle(options: Options = {}): Lifecycle {
     commandContext: context,
     loader: { setProject: async (): Promise<void> => {} },
     profile: { serverUrl: 'http://srv.test', userId: 'u1' },
+    startupNotice: options.startupNotice,
     onExit: () => {
       state.exits += 1;
       if (options.throwingExit === true) throw new Error('наблюдатель отказал');
@@ -147,6 +159,8 @@ function makeLifecycle(options: Options = {}): Lifecycle {
     signals,
     catalog,
     rawModes,
+    get tstpRaises() { return state.tstpRaises; },
+    get tstpRaiseListeners() { return state.tstpRaiseListeners; },
     get exits() { return state.exits; },
     get clearedFrames() { return state.clearedFrames; },
     log,
@@ -242,7 +256,7 @@ test('lifecycle: отказ наблюдателя выхода не ломае�
   assert.deepEqual(L.rawModes, [true, false]);
 });
 
-// ── suspend/resume: SIGTSTP возвращает терминал, SIGCONT — полный кадр ────────
+// ── suspend/resume: SIGTSTP и Ctrl+Z останавливают процесс, SIGCONT — полный кадр ──
 
 test('lifecycle: SIGTSTP возвращает обычный терминал, SIGCONT reacquire + full redraw', () => {
   const L = makeLifecycle();
@@ -253,6 +267,9 @@ test('lifecycle: SIGTSTP возвращает обычный терминал, S
   assert.equal(L.count(EXIT_SEQ), 1, 'сворачивание не вернуло терминал');
   assert.deepEqual(L.rawModes, [true, false], 'сворачивание не сняло raw-mode');
   assert.equal(L.exits, 0, 'сворачивание не стало выходом');
+  // Остановка — default-действием сигнала: процесс остановлен, shell вернулся
+  // (дефект 7eec53a4: раньше терминал возвращался, а процесс оставался живым).
+  assert.equal(L.tstpRaises, 1, 'SIGTSTP не остановил процесс');
 
   L.signals.emit('SIGCONT');
   assert.equal(L.count(ENTER_SEQ), 2, 'SIGCONT не вернул режимы экрана');
@@ -264,6 +281,75 @@ test('lifecycle: SIGTSTP возвращает обычный терминал, S
   // Дальше экран живёт обычным выходом.
   L.app.stop();
   assert.equal(L.count(EXIT_SEQ), 2, 'выход после resume не вернулся');
+});
+
+test('lifecycle: Ctrl+Z в raw-mode сворачивает и останавливает; SIGCONT возвращает и Ctrl+Z работает снова', () => {
+  const L = makeLifecycle();
+  L.app.start();
+  assert.equal(L.count(ENTER_SEQ), 1);
+  assert.equal(L.signals.listenerCount('SIGTSTP'), 1, 'слушатель SIGTSTP не подключён входом');
+
+  // В raw-режиме терминал не даёт SIGTSTP: жест приходит байтом 0x1A и обязан
+  // вести тот же путь, что внешний сигнал (дефект 7eec53a4: байт игнорировался).
+  L.input.push('\x1a'); // ctrlZ
+  assert.equal(L.count(EXIT_SEQ), 1, 'Ctrl+Z не вернул терминал');
+  assert.deepEqual(L.rawModes, [true, false], 'Ctrl+Z не снял raw-mode');
+  assert.equal(L.tstpRaises, 1, 'Ctrl+Z не остановил процесс');
+  assert.equal(L.exits, 0, 'сворачивание не стало выходом');
+  // Порядок «снять свой слушатель → self-raise» — часть контракта (дефект 7eec53a4):
+  // с подключенным слушателем поднятый сигнал поймался бы им и default-действия
+  // (stop) не было — терминал вернулся бы, а процесс остался жив.
+  assert.deepEqual(L.tstpRaiseListeners, [0], 'в момент self-raise свой слушатель SIGTSTP не снят');
+  assert.equal(L.signals.listenerCount('SIGTSTP'), 0, 'после self-raise слушатель SIGTSTP не снят');
+
+  // Путь продолжения — штатный fg: SIGCONT возвращает экран полным кадром.
+  L.signals.emit('SIGCONT');
+  assert.equal(L.count(ENTER_SEQ), 2, 'SIGCONT не вернул режимы экрана');
+  assert.deepEqual(L.rawModes, [true, false, true], 'SIGCONT не вернул raw-mode');
+  assert.ok(L.count('aih ›') >= 2, 'SIGCONT не сделал полный кадр');
+
+  // Слушатель SIGTSTP возвращён: следующий жест — тот же путь остановки.
+  assert.equal(L.signals.listenerCount('SIGTSTP'), 1, 'SIGCONT не вернул слушателя SIGTSTP');
+  L.input.push('\x1a');
+  assert.equal(L.tstpRaises, 2, 'после resume Ctrl+Z не остановил процесс');
+  assert.equal(L.count(EXIT_SEQ), 2, 'второе сворачивание не вернуло терминал');
+  // Второй raise — тот же порядок: слушатель снова снят до self-raise.
+  assert.deepEqual(L.tstpRaiseListeners, [0, 0], 'повторный self-raise был при не снятом слушателе');
+});
+
+test('lifecycle: внешний SIGTSTP после сворачивания по Ctrl+Z тоже останавливает (слушатель возвращён)', () => {
+  const L = makeLifecycle();
+  L.app.start();
+  L.input.push('\x1a');
+  L.signals.emit('SIGCONT');
+  L.signals.emit('SIGTSTP');
+  assert.equal(L.tstpRaises, 2, 'повторный SIGTSTP не остановил процесс');
+  assert.equal(L.count(EXIT_SEQ), 2, 'повторное сворачивание не вернуло терминал');
+});
+
+// ── стартовое замечание: отказ каталога — строка ленты, экран живёт ───────────
+
+test('lifecycle: стартовое замечание — первая строка ленты с маркером «!», экран входит и живёт', () => {
+  const L = makeLifecycle({ startupNotice: 'Каталог не поднят: нет связи' });
+  L.app.start();
+  assert.equal(L.count(ENTER_SEQ), 1, 'отказ каталога не дал экрану войти');
+  const frame = L.buffer();
+  assert.ok(frame.find('! Каталог не поднят: нет связи'), 'замечание не в ленте кадра');
+  // Экран после отказа — обычный: списки и composer на своих местах, выход штатный.
+  assert.ok(frame.find('▸ Проекты'), 'отказ каталога убрал списки');
+  L.input.push('/quit');
+  L.input.push(KEY_ENTER);
+  assert.equal(L.exits, 1, 'экран с замечанием не вышел по /quit');
+  assert.equal(L.count(EXIT_SEQ), 1);
+});
+
+test('lifecycle: setStartupNotice до start() даёт ту же строку; после stop() замечания нет', () => {
+  const L = makeLifecycle();
+  L.app.setStartupNotice('Каталог: хаб недоступен');
+  L.app.start();
+  assert.ok(L.buffer().find('! Каталог: хаб недоступен'), 'сообщённое замечание не в кадре');
+  L.app.stop();
+  assert.equal(L.count(EXIT_SEQ), 1);
 });
 
 // ── resize: полный кадр, отмена старого diff, сохранение состояния ────────────

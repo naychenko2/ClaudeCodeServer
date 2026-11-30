@@ -23,6 +23,7 @@ import {
 import { ConfigStore, UI_PREFS_VERSION, type RecentOpenRecord } from '../src/config.ts';
 import { profilePaths } from '../src/paths.ts';
 import type { LiveMessage } from '../src/protocol/serverMessages.ts';
+import { startCatalogSafely } from '../src/tui/startup.ts';
 
 const SERVER_URL = 'http://srv.test';
 const USER_ID = 'u-1';
@@ -776,4 +777,36 @@ test('Недавние: запись открытия не затирает ui.m
 
   const onDisk = JSON.parse(fs.readFileSync(config.uiPrefsFile, 'utf8')) as { mode?: string };
   assert.equal(onDisk.mode, 'tui', 'режима нет в файле на диске');
+});
+
+// ── TUI-старт: защищённый подъём каталога (доработка CLI-TUI-10) ────────────────
+// Инвариант: в TUI каталог поднят всегда; отказ хаба — строка ленты (startupNotice),
+// не падение экрана. Проверяется на настоящем CatalogLive с фейками сети: снятый или
+// пропущенный start() в tui/startup.ts краснит оба теста (проверено мутацией
+// «await catalog.start() → void 0»: без вызова список не загружен и замечания нет).
+
+test('TUI-старт: каталог поднят — список загружен, замечания нет', async () => {
+  const { live, store, api } = makeLive();
+  api.projects = [projectDto('p-1', 'проект один')];
+  api.personalChats = [chatDto('c-1', { name: 'личный чат' })];
+
+  const notice = await startCatalogSafely(live);
+
+  assert.equal(notice, undefined, 'успешный подъём дал замечание');
+  assert.ok(store.project('p-1'), 'список проектов не загружен');
+  assert.equal(store.scopeState(PERSONAL_SCOPE_KEY)?.loaded, true, 'личное пространство не загружено');
+});
+
+test('TUI-старт: отказ хаба — непустое замечание с причиной; вызов не падает', async () => {
+  const { live, hub } = makeLive();
+  hub.errors.set('connect', new Error('хаб недоступен'));
+
+  // Экран живёт именно потому, что старт не reject'ит: здесь это и проверяется —
+  // вызов завершается и несёт причину (строку в ленту даёт runTui, screen.test —
+  // что лента с замечанием живёт).
+  const notice = await startCatalogSafely(live);
+
+  assert.ok(typeof notice === 'string' && notice.length > 0, 'отказ не дал замечания');
+  assert.ok(notice.includes('Каталог не поднят'), 'замечание не говорит, что сломалось');
+  assert.ok(notice.includes('хаб недоступен'), 'в замечании нет причины отказа');
 });

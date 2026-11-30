@@ -68,6 +68,8 @@ export type ViewInput = {
   session: SessionSnapshot;
   /** Занят ли ход (LiveSession.isBusy): badge и подсказка composer. */
   busy: boolean;
+  /** Стартовое замечание экрана (отказ каталога): первая строка ленты с маркером «!». */
+  notice: string | null;
 };
 
 /** Секции сайдбара: тот же делёж списка, что у его разметки и окон ListNavigator. */
@@ -524,7 +526,12 @@ function paintPermissionPanel(
 
 function paintFeed(buffer: FrameBuffer, feedRect: Rect, input: ViewInput, addHit: AddHit): void {
   if (feedRect.height <= 0) return;
-  const lines = feedLinesOfSnapshot(input.session);
+  // Стартовое замечание — первой строкой перед лентой, в той же форме, что error-строка
+  // ленты («! …»): экран после отказа каталога не молчит и не падает — он говорит причину.
+  const feed = feedLinesOfSnapshot(input.session);
+  const lines = input.notice !== null && input.notice.length > 0
+    ? [`! ${input.notice}`, ...feed]
+    : feed;
   const shown = feedWindow(lines, input.ui.scroll, feedRect.height);
   const startY = feedRect.y + (feedRect.height - shown.length);
   for (let index = 0; index < shown.length; index += 1) {

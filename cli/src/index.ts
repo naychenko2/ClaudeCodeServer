@@ -26,6 +26,7 @@ import { TerminalRenderer } from './terminal/renderer.ts';
 import { TuiApp, type LiveScreen } from './tui/app.ts';
 import { TuiInput } from './tui/input.ts';
 import { TuiScreen } from './tui/screen.ts';
+import { startCatalogSafely } from './tui/startup.ts';
 
 const VERSION = '0.1.0';
 
@@ -61,7 +62,8 @@ const HELP_LINES = [
   'Полноэкранный режим (--tui): списки проектов и чатов слева, лента и строка ввода в центре;',
   'Tab — переход фокуса, ↑/↓ — выбор, PgUp/PgDn — страница, Ctrl+K — поиск, Ctrl+F — фильтр,',
   'мышь — клик по строке и колесо над списком или лентой. Выход — /quit, Ctrl+C дважды,',
-  'Ctrl+D; Ctrl+Z сворачивает экран (fg возвращает его). Строковый клиент работает без флага.',
+  'Ctrl+D; Ctrl+Z останавливает экран и возвращает shell (fg возвращает экран полным',
+  'кадром; на Windows сворачивание не поддержано). Строковый клиент работает без флага.',
   '',
   `Адрес сервера по умолчанию: ${DEFAULT_SERVER_URL}`,
   'Профиль: $XDG_CONFIG_HOME/aih или ~/.config/aih (Windows: %LOCALAPPDATA%\\aih);',
@@ -117,7 +119,7 @@ function runCleanup(): Promise<void> {
  * — активные ручки event loop, и оставленные после выхода они не дали бы процессу
  * завершиться. Сигнал не ждёт сеть: сначала терминал, потом закрытие — мёртвая сеть
  * не должна оставить сломанный терминал. SIGTSTP/SIGCONT — дело TuiScreen
- * (сворачивание не выход), здесь их нет.
+ * (сворачивание и остановка не выход процесса), здесь их нет.
  */
 const attachedSignals: Array<[string, () => void]> = [];
 function attachSignalHandlers(): void {
@@ -210,6 +212,11 @@ async function applyStartupFlags(
       reportCommandError(renderer, err);
     }
   }
+}
+
+/** Текст причины для строки замечания: та же форма, что читает общий сбой процесса. */
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 /**
@@ -306,7 +313,8 @@ async function runRepl(
 
 /**
  * Полноэкранный путь (CLI-TUI-10). Порядок: идентичность профиля → оба соединения
- * (session и catalog — разные, без JoinSession у каталога) → тот же реестр и тот же
+ * (session и catalog — разные, без JoinSession у каталога) → поднятие каталога
+ * (защищённое: отказ — замечание экрана, не падение) → тот же реестр и тот же
  * ContextStore → startup-флаги до первого кадра → экран. Выход: один onExit, один
  * cleanup, закрытие обоих hub'ов.
  */
@@ -343,6 +351,15 @@ async function runTui(
   });
   const recent = new RecentStore(store, { serverUrl: session.serverUrl, userId });
 
+  // Каталог поднимается до экрана и до флагов: start() — подписка и handshake (свои
+  // epoch); выбор сообщает ему тот же реестр, что и REPL (live.ts: «выбора здесь нет»,
+  // вызывающий только сообщает смену). Без start() список проектов пуст всегда:
+  // GET /api/projects не уходит (дефект 5a3ae5dd). Сам защищённый подъём — в
+  // startCatalogSafely (tui/startup.ts): экран входит в любом случае, отказ хаба —
+  // первая строка ленты (startupNotice), не падение; инвариант держат тесты
+  // (test/catalog.test.ts, «TUI-старт»).
+  let startupNotice = await startCatalogSafely(catalogLive);
+
   // Внешний resize терминала — к владельцу геометрии: app пересчитает Rect'ы и окна
   // и вызовет screen.resize() полным кадром (на старых областях 40→100 sidebar не появится).
   const screen = new TuiScreen({ rawInput: process.stdin, onTerminalResize: () => { app.resize(); } });
@@ -361,6 +378,7 @@ async function runTui(
     commandContext: context,
     loader: catalogLive,
     profile: { serverUrl: session.serverUrl, userId },
+    startupNotice,
     onExit: () => { appResolve(); },
   });
 
@@ -391,7 +409,17 @@ async function runTui(
     // и каталог грузит его scope, а не тот, что был до флагов.
     await applyStartupFlags(context, registry, args, renderer);
     if (signalExitRequested) return 0;
-    await catalogLive.setProject(context.ctx.current.projectId);
+    try {
+      await catalogLive.setProject(context.ctx.current.projectId);
+    } catch (err) {
+      // Отказ выбора scope на мёртвом хабе: экран продолжается с тем, что есть.
+      // Причина — та же строка замечания; она родилась после конструкции app,
+      // поэтому сообщается через setStartupNotice (до app.start()).
+      if (startupNotice === undefined) {
+        startupNotice = `Каталог: ${errorText(err)}.`;
+        app.setStartupNotice(startupNotice);
+      }
+    }
 
     input.attach(process.stdin);
     app.start();

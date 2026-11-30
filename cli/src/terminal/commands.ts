@@ -587,11 +587,35 @@ async function runChats(c: CommandContext): Promise<void> {
 }
 
 /**
+ * Контекст открытого чата — его проект, а не тот, что был до открытия: путь прямого
+ * id (`--chat`, `/open <id>`, «Недавние») приходит без предварительного `/use`, и без
+ * этого шага шапка и список чатов остаются «Личного» при проектном чате (дефект
+ * 7eec53a4). Имя — из того же списка проектов, что читает `/use`; отказ списка или
+ * отсутствие проекта в нём — прежнее поведение (чат открыт в текущем контексте),
+ * локального выдумывания имени нет.
+ */
+async function applyChatProjectContext(c: CommandContext, generation: number, session: SessionDto): Promise<void> {
+  const projectId = session.projectId;
+  if (typeof projectId !== 'string' || projectId === c.ctx.current.projectId) return;
+  let choice: ProjectChoice | null;
+  try {
+    choice = (await projectChoices(c)).find((item) => item.id === projectId) ?? null;
+  } catch {
+    // Отказ списка — не отказ открытия: контекст остаётся прежним.
+    return;
+  }
+  if (!c.ctx.isCurrent(generation) || choice === null) return;
+  applyProjectChoice(c, generation, choice);
+}
+
+/**
  * Открыть выбранный чат — тот же путь, что `/open <номер|id>` по найденному чату:
  * при живом канале через JoinSession, иначе через history-ручку своего контекста.
+ * Сначала — контекст чата (applyChatProjectContext), затем сам чат.
  */
 async function openChosenChat(c: CommandContext, generation: number, session: SessionDto): Promise<void> {
   const { api, token, ctx } = c;
+  await applyChatProjectContext(c, generation, session);
   if (await openThroughLive(c, session, generation)) return;
   const history = await readHistoryOf(api, token, session);
   // Поздний ответ older выбора не затирает новый: проверка перед печатью и перед apply().

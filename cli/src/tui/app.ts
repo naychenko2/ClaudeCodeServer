@@ -104,6 +104,12 @@ export type TuiAppOptions = {
   /** Часы для относительных времён строк (в тестах — фиксированные). */
   clock?: () => Date;
   /**
+   * Стартовое замечание, которое экран должен показать в ленте (доработка CLI-TUI-10):
+   * вызывающий сообщает его до app.start() — до первого кадра. Отказ поднятия
+   * каталога — не падение экрана, а его первая строка с маркером «!».
+   */
+  startupNotice?: string;
+  /**
    * Одна точка «экрана больше нет» — для владельца процесса (index.ts): по ней
    * закрываются hub'ы и общий cleanup. Вызывается ровно один раз, что бы ни вызвало
    * stop (/quit, EOF, Ctrl+C-цепочка, сигнал).
@@ -143,6 +149,8 @@ export class TuiApp {
   private readonly loader: CatalogLoader;
   private readonly profile: { serverUrl: string; userId: string };
   private readonly clock: () => Date;
+  /** Стартовое замечание ленты (см. TuiAppOptions.startupNotice); меняется только до первого кадра. */
+  private startupNotice: string | null;
   private readonly onExit: (() => void) | undefined;
 
   private readonly stack = new TuiModalStack();
@@ -186,6 +194,7 @@ export class TuiApp {
     this.loader = options.loader;
     this.profile = options.profile;
     this.clock = options.clock ?? (() => new Date());
+    this.startupNotice = options.startupNotice ?? null;
     this.onExit = options.onExit;
 
     this.navProjects = new ListNavigator(() => this.projectRows().map((row) => row.id));
@@ -224,6 +233,16 @@ export class TuiApp {
     this.unsubscribers.push(this.catalog.subscribe(() => this.onCatalogChange()));
     this.unsubscribers.push(this.live.subscribe((snapshot) => this.onSnapshot(snapshot)));
     this.resize();
+  }
+
+  /**
+   * Сообщить стартовое замечание (путь с защитой на месте вызова, index.ts):
+   * вызывающий зовёт это до app.start() — до первого кадра. Дальше оно живёт в ленте
+   * как её первая строка, той же природой, что error-строка ленты.
+   */
+  setStartupNotice(text: string): void {
+    if (this.stopped) return;
+    this.startupNotice = text;
   }
 
   /** Смена размера: новый массив Rect, новые окна списков, полный кадр. */
@@ -392,6 +411,7 @@ export class TuiApp {
       help: this.helpShown,
       session: this.snapshotNow,
       busy: this.live.isBusy(),
+      notice: this.startupNotice,
     });
     this.hitmap = rendered.hitmap;
     return rendered.frame;
@@ -449,6 +469,12 @@ export class TuiApp {
       case 'eof':
         await this.live.denyPendingOnEof();
         this.stop();
+        return;
+      case 'suspend':
+        // Сворачивание и остановка (Ctrl+Z): путь один у TuiScreen — вернуть терминал
+        // и поднять SIGTSTP с default-действием. Экран при этом не закрыт: SIGCONT
+        // восстановит его полным кадром (screen.resume).
+        this.screen.suspendAndStop();
         return;
       case 'edit':
         this.editText(intent);

@@ -64,6 +64,23 @@ test('frame: точечная правка — один run от первой di
   assert.ok(!diff.writes.some((w) => w.row === 1));
 });
 
+test('frame: укорочение/очистка строки до пробелов даёт запись-затирание', () => {
+  const previous = new FrameBuffer(10, 1);
+  previous.paintText({ id: 'main', x: 0, y: 0, width: 10, height: 1 }, 'абвгд');
+  // Укорочение «абвгд» → «аб»: хвост строки стал пробелами — diff обязан затереть
+  // старый «вгд», иначе он останется на экране до ближайшего resize.
+  const shortened = new FrameBuffer(10, 1);
+  shortened.paintText({ id: 'main', x: 0, y: 0, width: 10, height: 1 }, 'аб');
+  const diff = diffFrames(previous.snapshot(), shortened.snapshot());
+  assert.equal(diff.full, false);
+  assert.deepEqual(diff.writes, [{ row: 0, col: 2, text: '        ' }]);
+  // Полная очистка строки: весь ряд — пробелы, затирание от первой ячейки.
+  const cleared = new FrameBuffer(10, 1);
+  const clearDiff = diffFrames(previous.snapshot(), cleared.snapshot());
+  assert.equal(clearDiff.full, false);
+  assert.deepEqual(clearDiff.writes, [{ row: 0, col: 0, text: '          ' }]);
+});
+
 test('frame: правка wide-символа на пробел затерает обе его ячейки', () => {
   const buffer = new FrameBuffer(6, 1);
   buffer.paintText({ id: 'main', x: 0, y: 0, width: 6, height: 1 }, 'x你好y');

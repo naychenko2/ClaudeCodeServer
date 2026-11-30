@@ -126,12 +126,13 @@ const nextSid = () => `sess_${++_sid}`;
 
 // Открытие чата: монтируем «компонент» с хуком. render() — чтение текущего
 // состояния без перезапуска эффекта, unmount() — уход в другой чат.
-function openChat(sid: string, projectId?: string) {
+// isGroup — признак группового чата, как его передаёт ChatPanel (третий аргумент хука)
+function openChat(sid: string, projectId?: string, isGroup?: boolean) {
   const host = { slots: [] as Array<{ deps?: unknown[]; cleanup?: (() => void) | void }>, i: 0 };
   const render = () => {
     host.i = 0;
     rt.state.current = host;
-    try { return useSession(sid, projectId); }
+    try { return useSession(sid, projectId, isGroup); }
     finally { rt.state.current = null; }
   };
   return { first: render(), render, unmount: () => { for (const s of host.slots) s?.cleanup?.(); } };
@@ -1081,6 +1082,94 @@ describe('useSession: докачка истории по курсору (пер�
 
     expect(queries().every(q => q.after === -1)).toBe(true);
     expect(chat.render().items).toHaveLength(3);
+    chat.unmount();
+  });
+
+  // H4: смена deriveSpeakers относительно курсора — префикс построен по другому правилу
+  // и хвостом не продолжается. Клиент обязан просить полную историю и править ей ленту
+  // без сверки «новее?» (старая нормализованная лента заведомо неверна, а по длине не
+  // отличается: derive-разделители не в PERSISTED_KINDS).
+  it('смена deriveSpeakers: полный запрос и пере-нормализация ленты с разделителями', async () => {
+    const sid = nextSid();
+    // Групповая история: в обоих ходах разные говорящие
+    const server: Rec[] = [
+      user('привет'), { kind: 'text', text: 'ответ первой', personaId: 'p1' }, result(),
+      user('а вторая?'), { kind: 'text', text: 'ответ второй', personaId: 'p2' }, result(),
+    ];
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+
+    // 1. Открытие как обычный чат: нормализация без разделителей, курсор с old-флагом
+    let chat = await reopen(null, sid);
+    expect(chat.render().items.some(it => it.kind === 'companion_switched')).toBe(false);
+    chat = await reopen(chat, sid); // хвост пуст, курсор live-флага не меняет
+
+    // 2. Чат стал групповым (добавили участника): открытие с isGroup=true
+    chat.unmount();
+    chat = openChat(sid, undefined, true);
+    await flush();
+    expect(queries().at(-1)).toEqual({ after: -1 }); // не хвост: полный запрос
+    expect(chat.render().items).toEqual(normalizeHistory(server, { deriveSpeakers: true }));
+    chat.unmount();
+  });
+
+  // H4: ответ применяется по поколению курсора. В однопоточном клиенте два полёта одного
+  // sid сериализованы _historyInFlight — «новее» бывает от другого экземпляра приложения.
+  // Модель: пока запрос в полёте, здесь уже применён ответ новой загрузки (курсор и лента
+  // заменены) — поздний снимок не обязан править ленту и откатывать курсор к старому якорю.
+  it('поздний ответ после более свежего: не затирает ленту и не откатывает курсор', async () => {
+    const { _store, _cursors } = __test;
+    const sid = nextSid();
+    const server = [...turn1()];
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+
+    // 1. Открытие: полная загрузка → курсор и лента
+    const chat = await reopen(null, sid);
+    const stale = _cursors.get(sid)!;
+
+    // 2. Новый снимок «в полёте» (replay active у смотримого чата)
+    const gate = deferred<unknown>();
+    m.getHistoryTail.mockReturnValue(gate.promise);
+    emitStatus(sid, 'active');
+    await flush();
+    expect(queries().at(-1)).toMatchObject({ after: 3 }); // страховка: запрос — хвост от старого курсора
+
+    // 3. Пока он летел, здесь применён ответ НОВОЙ загрузки: курсор и лента заменены
+    const newerCursor = { ...stale, anchorFp: 'newer-fp' };
+    _cursors.set(sid, newerCursor);
+    const newerItems = normalizeHistory([...server, user('новый'), text('короткий'), result()]);
+    _store.set(sid, { ..._store.get(sid)!, items: newerItems });
+
+    // 4. Приходит поздний ответ старого запроса — с более длинным текстом: без проверки
+    // поколения он winning по сверке и заменил бы свежую ленту, а курсор откатил бы к старому якорю
+    gate.resolve({ reset: false, messages: [user('второй'), text('очень длинный старый хвост'), result()], anchorIndex: 7, anchorFp: 'old-fp' });
+    await flush();
+
+    expect(_store.get(sid).items).toBe(newerItems);
+    expect(_cursors.get(sid)).toBe(newerCursor);
+    chat.unmount();
+  });
+
+  // H4: перенос нерешённых карточек разрешения (adoptServerHistory) работает и на ленте,
+  // собранной из курсора: хвостовая склейка не уносит живую карточку
+  it('нерешённая карточка разрешения переживает хвостовую склейку', async () => {
+    const sid = nextSid();
+    let server: Rec[] = [...DONE_TURN, user('второй'), text('делаю')]; // середина хода, якорь — первый ход
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+
+    const chat = await reopen(null, sid);
+    // Сервер спросил разрешение — карточка в живой ленте (live-only, в историю не пишется)
+    m.messageHandlers.forEach(h => h({ type: 'permission_request', sessionId: sid, requestId: 'perm-1', toolName: 'Bash', toolInput: { command: 'ls' } }));
+    expect(chat.render().items.some(it => it.kind === 'permission_request' && it.requestId === 'perm-1')).toBe(true);
+
+    // Сервер дописал хвост (ход ещё идёт: терминальной записи нет), фоновая перезагрузка
+    // подменяет ленту историей — нерешённая карточка обязана пережить adopt
+    server = [...DONE_TURN, user('второй'), text('делаю'), { kind: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } }];
+    emitStatus(sid, 'active');
+    await flush();
+
+    const cards = chat.render().items.filter(it => it.kind === 'permission_request');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ requestId: 'perm-1', resolved: false });
     chat.unmount();
   });
 });

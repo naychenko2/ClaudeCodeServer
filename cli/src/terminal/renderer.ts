@@ -6,22 +6,11 @@
 
 import { Writable } from 'node:stream';
 import { type ContextFacts, formatContextLine } from './context-line.ts';
+import { sanitizeForTerminal } from './sanitize.ts';
 
-// Порядок снятия: сначала составные последовательности (OSC/DCS/CSI), затем оставшиеся
-// одиночные ESC, затем прочие управляющие байты. \n и \t остаются: это разметка, не инъекция.
-const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const DCS_PM_APC = /\x1b[P^_][^\x1b]*(?:\x1b\\)?/g;
-const ANSI_CSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
-const CONTROL_OTHER = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
-
-export function sanitizeForTerminal(text: string): string {
-  return text
-    .replace(OSC, '')
-    .replace(DCS_PM_APC, '')
-    .replace(ANSI_CSI, '')
-    .replace(/\x1b/g, '')
-    .replace(CONTROL_OTHER, '');
-}
+// Общий санитизатор REPL и TUI живёт в ./sanitize.ts; здесь — его реэкспорт для
+// существующих потребителей (permissions.ts, тесты).
+export { sanitizeForTerminal };
 
 export type RendererStyle = 'plain' | 'muted' | 'error' | 'success' | 'command' | 'selected';
 

@@ -141,3 +141,13 @@ test('отказ команды — строка ленты с маркером 
   assert.ok(b.find('▸ Проекты'), 'отказ команды сломал кадр');
   assert.ok(b.find('aih ›'), 'отказ команды сломал composer');
 });
+
+test('отчётность с control-последовательностями не исполняется терминалом: кадр цел', async () => {
+  const h = makeHarness({ width: 120, height: 36, realRegistry: true, feedOutput: true });
+  h.live.presentExternal({ kind: 'print', text: 'safe\x1b]0;owned\x07text', style: 'plain' });
+  await tick();
+  const raw = h.raw().join('');
+  assert.ok(!raw.includes('\x1b]0;owned'), 'OSC ушёл в stdout мимо кадра');
+  assert.ok(h.buffer().find('safetext'), 'текст не в кадре');
+  assert.ok(h.buffer().find('▸ Проекты'), 'OSC-текст сломал кадр');
+});

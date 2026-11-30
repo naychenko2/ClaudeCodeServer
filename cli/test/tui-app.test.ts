@@ -439,6 +439,100 @@ test('feed: обрыв и восстановление связи и orphaned �
   assert.ok(h.buffer().find('Состояние чата — orphaned'), 'orphaned не в ленте');
 });
 
+test('feed: сырой server-текст в ленте не исполняется терминалом — OSC/CSI не доходят до stdout', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.live.publish({
+    sessionId: 'c1',
+    feed: [
+      { kind: 'stream', text: 'safe\x1b]0;owned\x07text' },
+      { kind: 'endStream' },
+    ],
+  });
+  const raw = h.raw().join('');
+  assert.ok(!raw.includes('\x1b]0;owned'), 'OSC-заголовок ушёл в терминал');
+  assert.ok(!raw.includes('\x1b[31m'), 'CSI из содержимого ушёл в терминал');
+  assert.ok(raw.includes('safetext'), 'видимое содержимое потеряно');
+  assert.ok(h.buffer().find('safetext'), 'текст не в кадре');
+});
+
+test('feed: stream с \n раскладывается в display-строки до покраски — две строки внутри ленты', () => {
+  const h = makeHarness({ width: 200, height: 36 });
+  h.live.publish({
+    sessionId: 'c1',
+    feed: [
+      { kind: 'stream', text: 'первая строка\nвторая строка' },
+      { kind: 'endStream' },
+    ],
+  });
+  const b = h.buffer();
+  const first = b.find('первая строка');
+  const second = b.find('вторая строка');
+  assert.ok(first, 'первая часть не в кадре');
+  assert.ok(second, 'вторая часть не в кадре');
+  assert.notEqual(first.row, second.row, '\n из потока не разбил строку');
+  const raw = h.raw().join('');
+  assert.ok(!raw.includes('\n'), 'сырой \n дошёл до записей экрана');
+});
+
+test('feed: длинная строка переносится по ширине ленты', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  // Лента 120×36: main.width = 120 − 32 (sidebar) = 88 ячеек; строка 106 ячеек → 88 + 18.
+  h.live.publish({
+    sessionId: 'c1',
+    feed: [
+      { kind: 'stream', text: 'a'.repeat(100) + 'ХВОСТ' },
+      { kind: 'endStream' },
+    ],
+  });
+  const b = h.buffer();
+  assert.ok(b.find('a'.repeat(88)), 'первая display-строка не по ширине ленты');
+  assert.ok(b.find('a'.repeat(12) + 'ХВОСТ▌'), 'хвост потерялся при переносе');
+  assert.ok(!h.raw().join('').includes('\n'), 'сырой \n дошёл до записей экрана');
+});
+
+test('feed: CJK/emoji через продуктовый путь — перенос по ячейкам, \n в записях нет', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  const cluster = '👩‍💻';
+  h.live.publish({
+    sessionId: 'c1',
+    feed: [
+      { kind: 'stream', text: '你'.repeat(50) + '\n' + cluster.repeat(6) },
+      { kind: 'endStream' },
+    ],
+  });
+  const b = h.buffer();
+  // 50 CJK = 100 ячеек + карета → 88 + 12: первая display-строка 44 символа, хвост на следующей.
+  // 50 CJK = 100 ячеек → 88 + 12: первая display-строка 44 символа, хвост на следующей.
+  // Карета открытого потока — на конце всего потока (после emoji), не на каждом куске.
+  assert.ok(b.find('你'.repeat(44)), 'первая display-строка CJK не в кадре');
+  assert.ok(b.find('你'.repeat(6)), 'хвост CJK-строки потерян');
+  assert.ok(b.find(cluster.repeat(6) + '▌'), 'emoji-строка не в кадре');
+  assert.ok(!h.raw().join('').includes('\n'), 'сырой \n дошёл до записей экрана');
+});
+
+test('feed: прокрутка многострочной ленты — колесо листает display-строки, границы от раскладки', async () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  const lines: Array<{ kind: 'print'; text: string; style: 'plain' }> = [];
+  for (let i = 0; i < 40; i += 1) lines.push({ kind: 'print', text: 'строка-' + String(i).padStart(2, '0'), style: 'plain' });
+  h.live.publish({ sessionId: 'c1', feed: lines });
+  const b0 = h.buffer();
+  assert.ok(b0.find('строка-08'), 'низ ленты не виден'); // окно ленты 32 строки: видны 08..39
+  assert.equal(b0.find('строка-00'), null, 'верх ленты виден без прокрутки');
+  // Колесо вверх над центром ленты: x=76 (main: 32..119), y=18 (лента: rows 1..33).
+  h.sgr(64, 76, 18);
+  await tick();
+  const b1 = h.buffer();
+  assert.ok(b1.find('строка-05'), 'колесо не листает display-строки');
+  assert.equal(b1.find('строка-03'), null, 'строка за верхним краем окна видна');
+  assert.equal(b1.find('строка-39'), null, 'низ ленты не ушёл при прокрутке');
+  // Колесо вниз — назад к концу ленты, граница прокрутки не уезжает за верх.
+  h.sgr(65, 76, 18);
+  await tick();
+  const b2 = h.buffer();
+  assert.ok(b2.find('строка-39'), 'прокрутка вниз не вернула низ ленты');
+  assert.equal(b2.find('строка-00'), null, 'прокрутка уехала за верх');
+});
+
 test('нет двойного рассказа: строка истории — одна, кадр и статус не добавляют своего итога', async () => {
   const h = makeHarness({
     width: 120,

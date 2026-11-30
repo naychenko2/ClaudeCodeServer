@@ -1,14 +1,14 @@
-// TuiFrame (CLI-TUI-6): кадр как сетка ячеек и его diff. Тест держит: CJK/emoji/ZWJ
-// занимают расчётные display cells; server-ESC/OSC не попадают в логические ячейки
-// (sanitize — единственный вход в кадр); первый кадр и смена размера — full;
-// точечная правка — один run от первой differing ячейки.
+// TuiFrame (CLI-TUI-6 и доработка CLI-TUI-9): кадр как сетка ячеек и его diff. Тест держит:
+// CJK/emoji/ZWJ занимают расчётные display cells; сырой server-текст входит в кадр уже
+// чистым (paintText — единственная точка нормализации входа кадра); \n делит текст по
+// строкам Rect, длинная строка переносится по ширине (layoutDisplayLines); первый кадр
+// и смена размера — full; точечная правка — один run от первой differing ячейки.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { cellWidth } from '../src/tui/cells.ts';
-import { diffFrames, FrameBuffer } from '../src/tui/frame.ts';
-import { sanitizeForTerminal } from '../src/terminal/renderer.ts';
+import { FrameBuffer, layoutDisplayLines, normalizeFrameText, diffFrames } from '../src/tui/frame.ts';
 
 function textOf(frame: { rows: { ch: string }[][] }, row: number): string {
   return (frame.rows[row] ?? []).map((cell) => cell.ch).join('');
@@ -33,15 +33,50 @@ test('frame: правый край Rect обрезает по ячейкам, н
   assert.ok(line.endsWith('…'));
 });
 
-test('frame: ESC/OSC из ответа сервера не занимают ячеек (sanitize — вход в кадр)', () => {
-  const serverText = 'привет\x1b]0;заголовок\x07\x1b[31mкрасный\x1b[0m';
-  const clean = sanitizeForTerminal(serverText);
-  assert.ok(!clean.includes('\x1b'));
-  const buffer = new FrameBuffer(20, 1);
-  buffer.paintText({ id: 'main', x: 0, y: 0, width: 20, height: 1 }, clean);
+test('frame: сырой server-текст с OSC/CSI входит в кадр чистым — без предочистки в тесте', () => {
+  const serverText = 'привет\x1b]0;заголовок\x07\x1b[31mкрасный\x1b[0m\x1b]52;c;YQ==\x1b\\буфер';
+  const buffer = new FrameBuffer(24, 1);
+  buffer.paintText({ id: 'main', x: 0, y: 0, width: 24, height: 1 }, serverText); // сырой вход
   const line = textOf(buffer.snapshot(), 0);
-  assert.equal(line.trimEnd(), 'приветкрасный');
-  assert.ok(!line.includes('\x1b')); // управляющих в кадре нет никогда
+  assert.equal(line.trimEnd(), 'приветкрасныйбуфер');
+  assert.ok(!line.includes('\x1b'), 'ESC в ячейках кадра');
+});
+
+test('frame: normalizeFrameText снимает control-байты, CR и таб, \n остаётся разделителем', () => {
+  assert.equal(normalizeFrameText('a\x00b\x07c\x1fw\x7fd'), 'abcwd');
+  assert.equal(normalizeFrameText('строка\r\nещё'), 'строка\nещё');
+  assert.equal(normalizeFrameText('a\tb'), 'a    b');
+  assert.equal(normalizeFrameText('строка\nвторая'), 'строка\nвторая');
+});
+
+test('frame: paintText рисует \n построчно внутри Rect, за rect.height не выходит', () => {
+  const buffer = new FrameBuffer(14, 2);
+  buffer.paintText({ id: 'main', x: 0, y: 0, width: 14, height: 2 }, 'a\x00b\x07c\x1fw\ttab\rcr\nвторая');
+  const frame = buffer.snapshot();
+  assert.equal(textOf(frame, 0).trimEnd(), 'abcw    tabcr');
+  assert.equal(textOf(frame, 1).trimEnd(), 'вторая');
+});
+
+test('frame: paintText с \n в height-1 Rect рисует только первую строку — \n в ячейку не попадает', () => {
+  const buffer = new FrameBuffer(20, 1);
+  buffer.paintText({ id: 'main', x: 0, y: 0, width: 20, height: 1 }, 'первая\nвторая');
+  const line = textOf(buffer.snapshot(), 0).trimEnd();
+  assert.equal(line, 'первая');
+});
+
+test('frame: layoutDisplayLines — \n делит, длинная переносится, пустые куски остаются строками', () => {
+  assert.deepEqual(layoutDisplayLines(['строка\nвторая'], 20), ['строка', 'вторая']);
+  assert.deepEqual(layoutDisplayLines(['a'.repeat(25)], 10), ['a'.repeat(10), 'a'.repeat(10), 'a'.repeat(5)]);
+  assert.deepEqual(layoutDisplayLines(['a\n\nb'], 20), ['a', '', 'b']);
+  assert.deepEqual(layoutDisplayLines(['x'], 0), []);
+});
+
+test('frame: layoutDisplayLines — перенос по ячейкам не рвёт CJK/emoji и их кластеры', () => {
+  // CJK по 2 ячейки: 7 символов = 14 ячеек; ширина 10 → 5 + 2 символа.
+  assert.deepEqual(layoutDisplayLines(['你'.repeat(7)], 10), ['你'.repeat(5), '你'.repeat(2)]);
+  // ZWJ-пара 👩‍💻 — две графемы по 2 ячейки: перенос не рвёт пару, остаётся целой на строке.
+  const cluster = '👩‍💻';
+  assert.deepEqual(layoutDisplayLines([cluster.repeat(3)], 5), [cluster, cluster, cluster]);
 });
 
 test('frame: первый кадр — full, все строки включая пробельные', () => {

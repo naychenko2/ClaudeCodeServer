@@ -385,8 +385,20 @@ public class FeatureStartContinuationTests : IClassFixture<TestWebApplicationFac
 /// (матрица глубин — DelegatedTurnGateDepthTests, она не меняется).
 /// </summary>
 [Trait("Category", "Host")]
-public class FeatureStartContinuationDepthTests : IDisposable
+public class FeatureStartContinuationDepthTests : IClassFixture<FeatureStartContinuationDepthTests.Hosts>
 {
+    // Хост на класс (HostPerClassRatchet): хост с записывающим адаптером поднимает фикстура
+    // один раз на класс; словарь записей — её свойство, тест читает его после TestAfterTryDeliver.
+    public sealed class Hosts : TestWebApplicationFactory
+    {
+        private readonly RecordingAdapterFactory _adapters = new();
+
+        /// <summary>Записанные ходы: sessionId → (текст, agentDepth).</summary>
+        public ConcurrentDictionary<string, List<(string Text, int Depth)>> BySession => _adapters.BySession;
+
+        public Hosts() => ExtraServices = services => services.AddSingleton<ILlmSessionAdapterFactory>(_adapters);
+    }
+
     private sealed class RecordingAdapterFactory : ILlmSessionAdapterFactory
     {
         public ConcurrentDictionary<string, List<(string Text, int Depth)>> BySession { get; } = new();
@@ -433,35 +445,26 @@ public class FeatureStartContinuationDepthTests : IDisposable
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private readonly RecordingAdapterFactory _adapters = new();
-    private readonly TestWebApplicationFactory _factory;
+    private readonly Hosts _hosts;
 
-    public FeatureStartContinuationDepthTests()
-    {
-        _factory = new TestWebApplicationFactory
-        {
-            ExtraServices = services => services.AddSingleton<ILlmSessionAdapterFactory>(_adapters),
-        };
-    }
-
-    public void Dispose() => _factory.Dispose();
+    public FeatureStartContinuationDepthTests(Hosts hosts) => _hosts = hosts;
 
     [Fact]
     public async Task DepthZero_PassesDelegatedGate()
     {
-        var client = _factory.CreateAuthenticatedClient();
-        var ownerId = _factory.Services.GetRequiredService<UserStore>()
+        var client = _hosts.CreateAuthenticatedClient();
+        var ownerId = _hosts.Services.GetRequiredService<UserStore>()
             .FindByUsername(TestWebApplicationFactory.TestUsername)!.Id;
-        var personas = _factory.Services.GetRequiredService<PersonaManager>();
-        var projects = _factory.Services.GetRequiredService<ProjectManager>();
-        var sessions = _factory.Services.GetRequiredService<SessionManager>();
-        var tasks = _factory.Services.GetRequiredService<TaskManager>();
-        var continuation = _factory.Services.GetRequiredService<FeatureStartContinuationService>();
+        var personas = _hosts.Services.GetRequiredService<PersonaManager>();
+        var projects = _hosts.Services.GetRequiredService<ProjectManager>();
+        var sessions = _hosts.Services.GetRequiredService<SessionManager>();
+        var tasks = _hosts.Services.GetRequiredService<TaskManager>();
+        var continuation = _hosts.Services.GetRequiredService<FeatureStartContinuationService>();
 
         var lead = personas.Create(ownerId, "Руководитель", null, null, null, null, null,
             PersonaScope.Global, null, null, null, memoryEnabled: false,
             specialty: PersonaSpecialty.Coordinator);
-        var projectDir = Path.Combine(_factory.TempDir, "depth_" + Guid.NewGuid().ToString("N")[..8]);
+        var projectDir = Path.Combine(_hosts.TempDir, "depth_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(projectDir);
         var projectResp = await client.PostAsJsonAsync("/api/projects",
             new { name = $"Глубина-{Guid.NewGuid():N}"[..28], rootPath = projectDir, createDirectory = true });
@@ -525,7 +528,7 @@ public class FeatureStartContinuationDepthTests : IDisposable
         }
 
         var marker = FeatureStartContinuationService.Marker(epicId);
-        var sent = _adapters.BySession.TryGetValue(chatId, out var list)
+        var sent = _hosts.BySession.TryGetValue(chatId, out var list)
             ? list.Where(m => m.Text.Contains(marker, StringComparison.Ordinal)).ToList()
             : [];
         sent.Should().NotBeEmpty("ход продолжения должен дойти до адаптера чата");

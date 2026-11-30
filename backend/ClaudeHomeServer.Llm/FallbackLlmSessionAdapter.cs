@@ -2923,7 +2923,16 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         }
 
         public bool HasSteers() => Steers.Count > 0;
-        public bool HasUnprovenSteers() => Steers.Any(s => s.State is SteerState.Accepted or SteerState.Carried);
+        // P5: обход под turn.Sync — лок берёт сам метод: чтение не должно гонить с
+        // записью под локом в TrySteerAsync. На .NET 10 LINQ-обход списка не бросает
+        // «Collection was modified» (list-fast-path без проверки версии), но без лока
+        // может не увидеть принятую только что запись — недоказанная добавка молча
+        // не доезжает ни суффиксом, ни restore. Вызывающие, уже держащие turn.Sync
+        // (HandleMessageAsync, FinalizeWithStersAsync), безопасны: Monitor реентерабелен.
+        public bool HasUnprovenSteers()
+        {
+            lock (Sync) return Steers.Any(s => s.State is SteerState.Accepted or SteerState.Carried);
+        }
         public bool HasSteer(string steerId) => Steers.Any(s => s.SteerId == steerId);
         private SteerRecord? FindSteer(string steerId) => Steers.FirstOrDefault(s => s.SteerId == steerId);
 

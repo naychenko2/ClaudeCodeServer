@@ -162,8 +162,8 @@ internal interface ITeamHistoryStore
     /// иначе гонка с параллельным сигналом успевает поднять новую карточку и поставить
     /// AwaitingDecision, которую мы затираем на Wave). Реализация обязана быть
     /// безопасной для синхронного вызова: у активного чата читает Accumulator (исторически
-    /// без явного lock), у неактивного — LoadAsync(...).GetAwaiter().GetResult() (он
-    /// уже синхронен по построению, см. ChatHistoryService.LoadAsync).
+    /// без явного lock), у неактивного — LoadSync: прямой синхронный читатель (с H3
+    /// LoadAsync настоящий async, sync-обёртка над ним была бы блокировкой потока).
     /// </summary>
     IReadOnlyList<TeamEscalation> GetOpenTeamEscalationsSync(string sessionId);
 

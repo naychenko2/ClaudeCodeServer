@@ -217,7 +217,7 @@ public sealed class SessionHistory
         if (entry.Accumulator != null)
             list = entry.Accumulator.GetAll();
         else
-            list = await _history.LoadAsync(HistoryKeyOf(entry.Info));
+            list = await _history.LoadReadOnlyAsync(HistoryKeyOf(entry.Info));
 
         return list;
     }
@@ -297,8 +297,9 @@ public sealed class SessionHistory
     // или где мы хотим объединить чтение с мутацией в одной WithTeamState-транзакции
     // (S4 — гонка возврата стадии). Реализация безопасна для синхронного вызова: у
     // активного чата читает Accumulator напрямую (исторически тот же путь без явного
-    // lock), у неактивного — LoadAsync(...).GetAwaiter().GetResult() (метод фактически
-    // синхронен: Task.FromResult, см. ChatHistoryService.LoadAsync).
+    // lock), у неактивного — LoadSync: прямой синхронный читатель (тот же разбор, что у
+    // LoadAsync, без обёртки async в блок; с H3 LoadAsync настоящий async и
+    // GetAwaiter().GetResult() на нём был бы блокировкой потока).
     internal IReadOnlyList<TeamEscalation> GetOpenTeamEscalationsSync(string sessionId)
     {
         if (!_store.Sessions.TryGetValue(sessionId, out var entry)) return [];
@@ -309,7 +310,7 @@ public sealed class SessionHistory
         if (entry.Info.ClaudeSessionId is not string key) return [];
         try
         {
-            var stored = _history.LoadAsync(key).GetAwaiter().GetResult();
+            var stored = _history.LoadSync(key);
             return stored.OfType<StoredTeamEscalationMessage>()
                 .Where(m => !m.Escalation.Resolved)
                 .Select(m => m.Escalation).ToList();

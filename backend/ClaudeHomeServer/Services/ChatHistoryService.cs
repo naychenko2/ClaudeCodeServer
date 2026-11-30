@@ -15,27 +15,96 @@ public class ChatHistoryService
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
+    // Для ChatHistoryReadCache: оценка размера снимка — теми же опциями, что сам файл истории.
+    internal static JsonSerializerOptions HistoryOptions => _opts;
+
+    // Read-only LRU холодных чтений (H3). Бюджеты — из разреза chat-perf-wave2, числа ждут
+    // решения Андрея: History:ReadCacheBudgetMiB (256) и History:ReadCacheMaxFileMiB (20).
+    // Бюджет 0 — кэш выключен; мусорное значение конфига читается как дефолт (описка
+    // конфига не должна ломать чтение истории).
+    private const int DefaultReadCacheBudgetMiB = 256;
+    private const int DefaultReadCacheMaxFileMiB = 20;
+    private readonly ChatHistoryReadCache _readCache;
+
     public ChatHistoryService(IConfiguration config)
     {
         var dataDir = Path.GetDirectoryName(
             config["DataPath"] ?? Path.Combine(AppContext.BaseDirectory, "data", "projects.json"))
             ?? Path.Combine(AppContext.BaseDirectory, "data");
         _basePath = Path.Combine(dataDir, "sessions");
+        _readCache = new ChatHistoryReadCache(
+            ConfigInt(config, "History:ReadCacheBudgetMiB", DefaultReadCacheBudgetMiB),
+            ConfigInt(config, "History:ReadCacheMaxFileMiB", DefaultReadCacheMaxFileMiB));
     }
 
-    public virtual Task<List<StoredMessage>> LoadAsync(string claudeSessionId)
+    private static int ConfigInt(IConfiguration config, string key, int fallback) =>
+        int.TryParse(config[key], out var v) && v >= 0 ? v : fallback;
+
+    // Настоящий async (H3): файл читается File.ReadAllTextAsync (FileStream/ReadAsync под ним),
+    // поток вызывающего не блокируется. Провал чтения или разбора всего массива — откат на
+    // прежний синхронный лестничный путь JsonFileStore (.partial-копия, .corrupt, бэкапы):
+    // семантика повреждённого файла не меняется, редкий путь остаётся синхронным.
+    public virtual async Task<List<StoredMessage>> LoadAsync(string claudeSessionId)
+    {
+        var messages = DeserializeMessages(await LoadRawAsync(GetPath(claudeSessionId)));
+        NormalizeColdCards(messages);
+        return messages;
+    }
+
+    // Чтение ТОЛЬКО на просмотр (холодный GetHistoryAsync без живого аккумулятора): через
+    // read-only LRU. Хит — разделяемый неизменяемый снимок; мисс — настоящее async-чтение,
+    // снимок публикуется только при неизменной версии файла (проверка до/после чтения:
+    // гонка с записью не публикует stale). Писающие пути (гидратация аккумулятора,
+    // append/backfill, правка карточек) обязаны звать LoadAsync: им нужен мутабельный
+    // список, а не разделяемый снимок. Доступ к чату (owner/visible) — забота вызывающего
+    // ДО этого метода: кэш ключуется csid и не может сделать скрытый чат видимым.
+    public async Task<IReadOnlyList<StoredMessage>> LoadReadOnlyAsync(string claudeSessionId)
     {
         var path = GetPath(claudeSessionId);
+        if (_readCache.Disabled) return await LoadAsync(claudeSessionId);
 
-        // Читаем историю поэлементно, а не целиком как List<StoredMessage>: у старых чатов
-        // в history.json могут лежать записи с уже удалёнными дискриминаторами kind
-        // (например, legacy meeting_phase/pipeline_phase от выпиленных механик «Совещание»
-        // и «Конвейер»). Полиморфная десериализация System.Text.Json на неизвестном kind
-        // бросает исключение — при чтении всего массива разом пропала бы ВСЯ история чата.
-        // Поэтому сначала парсим сырые элементы, затем каждый десериализуем отдельно:
-        // неизвестные/битые записи тихо пропускаем, остальная история остаётся живой.
-        var rawItems = JsonFileStore.Load<List<JsonElement>>(path, _opts);
-        if (rawItems is null) return Task.FromResult(new List<StoredMessage>());
+        var version = HistoryFileVersion.Of(path);
+        if (version is null) return await LoadAsync(claudeSessionId); // истории ещё нет — пустое, без публикации
+        if (_readCache.TryGet(claudeSessionId, version, out var cached)) return cached;
+
+        var messages = await LoadAsync(claudeSessionId);
+        // Версия после чтения: файл менялся, пока мы читали, — снимок мог быть снят
+        // с середины записи. Отдаём его вызывающему (это всё, что на диске в начале
+        // чтения), но в кэш не публикуем: следующий читатель перечитает свежую версию.
+        if (HistoryFileVersion.Of(path) == version)
+            return _readCache.PutAndSnapshot(claudeSessionId, version, messages);
+        return messages;
+    }
+
+    // Для тестов: сколько снимков опубликовано (в проде не читается)
+    internal int ObservedReadCacheCount => _readCache.Count;
+
+    // Сырой массив записей с диска: async-чтение + разбор всего массива в JsonElement'ы.
+    // Любой провал (нет файла, IO, битый JSON) — через прежний синхронный JsonFileStore.Load:
+    // он даёт ровно те же результаты, что давал весь прежний LoadAsync, включая откат на бэкап.
+    private static async Task<List<JsonElement>?> LoadRawAsync(string path)
+    {
+        try
+        {
+            var json = await File.ReadAllTextAsync(path);
+            return JsonSerializer.Deserialize<List<JsonElement>>(json, _opts);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return JsonFileStore.Load<List<JsonElement>>(path, _opts);
+        }
+    }
+
+    // Читаем историю поэлементно, а не целиком как List<StoredMessage>: у старых чатов
+    // в history.json могут лежать записи с уже удалёнными дискриминаторами kind
+    // (например, legacy meeting_phase/pipeline_phase от выпиленных механик «Совещание»
+    // и «Конвейер»). Полиморфная десериализация System.Text.Json на неизвестном kind
+    // бросает исключение — при чтении всего массива разом пропала бы ВСЯ история чата.
+    // Поэтому сначала парсим сырые элементы, затем каждый десериализуем отдельно:
+    // неизвестные/битые записи тихо пропускаем, остальная история остаётся живой.
+    private static List<StoredMessage> DeserializeMessages(List<JsonElement>? rawItems)
+    {
+        if (rawItems is null) return [];
 
         var messages = new List<StoredMessage>(rawItems.Count);
         foreach (var raw in rawItems)
@@ -50,10 +119,15 @@ public class ChatHistoryService
             catch (Exception ex) when (ex is JsonException or NotSupportedException) { }
         }
 
-        // История читается с диска только когда живого аккумулятора нет (рестарт сервера,
-        // холодное чтение) — значит, процессов и ватчеров тоже нет: незавершённый прогресс
-        // workflow и фоновые агенты без bg_agent_done уже не завершатся. Помечаем,
-        // иначе карточки крутили бы спиннер вечно.
+        return messages;
+    }
+
+    // История читается с диска только когда живого аккумулятора нет (рестарт сервера,
+    // холодное чтение) — значит, процессов и ватчеров тоже нет: незавершённый прогресс
+    // workflow и фоновые агенты без bg_agent_done уже не завершатся. Помечаем,
+    // иначе карточки крутили бы спиннер вечно.
+    private static void NormalizeColdCards(List<StoredMessage> messages)
+    {
         foreach (var m in messages)
             switch (m)
             {
@@ -66,8 +140,6 @@ public class ChatHistoryService
                     tu.BgDone = true;
                     break;
             }
-
-        return Task.FromResult(messages);
     }
 
     // Чтение ленты ТОЛЬКО на просмотр (экран этапа, D1a): в отличие от LoadAsync не трогает файл —
@@ -114,17 +186,40 @@ public class ChatHistoryService
     // контекста для ContextCapacityRegistry, когда живое значение (usage текущего хода,
     // ClaudeSession.LastContextTokens) недоступно: ход упал до первого assistant-сообщения,
     // сервер перезапущен, чат холодно открыт. null — значения в истории нет (новый чат либо
-    // старая история до поля ContextTokens). ContextOverflow — редкий путь (ошибка), а
-    // LoadAsync фактически синхронен (Task.FromResult), поэтому блокировка потока здесь
-    // безопасна: настоящего await и SynchronizationContext нет (ASP.NET Core).
+    // старая история до поля ContextTokens). ContextOverflow — редкий путь (ошибка).
+    // Синхронный контракт держит Llm (оценка контекста — Func<int), поэтому здесь прямой
+    // синхронный читатель, а не sync-over-async: с H3 LoadAsync настоящий async и блокировка
+    // на нём была бы новой блокировкой потока. Асинхронные вызывающие берут
+    // LastContextFromHistoryAsync (awaitable-цепочка, без блокировки).
     public int? LastContextFromHistory(string claudeSessionId)
     {
         if (string.IsNullOrWhiteSpace(claudeSessionId)) return null;
-        var messages = LoadAsync(claudeSessionId).GetAwaiter().GetResult();
+        return LastContextOf(LoadSync(claudeSessionId));
+    }
+
+    public async Task<int?> LastContextFromHistoryAsync(string claudeSessionId)
+    {
+        if (string.IsNullOrWhiteSpace(claudeSessionId)) return null;
+        return LastContextOf(await LoadAsync(claudeSessionId));
+    }
+
+    private static int? LastContextOf(List<StoredMessage> messages)
+    {
         for (var i = messages.Count - 1; i >= 0; i--)
             if (messages[i] is StoredResultMessage { ContextTokens: > 0 } r)
                 return r.ContextTokens;
         return null;
+    }
+
+    // Синхронное чтение для синхронных контрактов: тот же разбор и та же нормализация
+    // холодных карточек, что у LoadAsync, но без обёртки async в блок. internal — для
+    // синхронных мест ядра (SessionHistory.GetOpenTeamEscalationsSync), не для новых
+    // вызовов вне их: новый код предпочитает awaitable-цепочку.
+    internal List<StoredMessage> LoadSync(string claudeSessionId)
+    {
+        var messages = DeserializeMessages(JsonFileStore.Load<List<JsonElement>>(GetPath(claudeSessionId), _opts));
+        NormalizeColdCards(messages);
+        return messages;
     }
 
     // Реплики ЧЕЛОВЕКА для разбора чатов по темам: первые first и
@@ -183,8 +278,7 @@ public class ChatHistoryService
     }
 
     // Время последней записи файла истории чата (для инвалидации кешей, построенных над
-    // историей — см. ProjectFileSessionsIndex). null — истории ещё нет (файла не существует).
-    // virtual — для тестов PrefixFingerprintCache: фейк управляет версией без реального файла.
+    // историей — см. ProjectFileSessionsIndex). virtual — для тестов PrefixFingerprintCache: фейк управляет версией без реального файла.
     public virtual DateTime? LastWriteUtc(string claudeSessionId)
     {
         var path = GetPath(claudeSessionId);
@@ -194,6 +288,9 @@ public class ChatHistoryService
     public virtual Task SaveAsync(string claudeSessionId, List<StoredMessage> messages)
     {
         JsonFileStore.Save(GetPath(claudeSessionId), messages, _opts);
+        // Запись истории инвалидирует ключ read-only кэша явно: проверка версии до/после
+        // ловит гонку чтения, но не запись, случившуюся после публикации снимка.
+        _readCache.Invalidate(claudeSessionId);
         return Task.CompletedTask;
     }
 
@@ -207,6 +304,7 @@ public class ChatHistoryService
         }
         catch (IOException) { /* файл занят — мусор дочистится при следующем удалении вручную */ }
         catch (UnauthorizedAccessException) { }
+        _readCache.Invalidate(claudeSessionId);
     }
 
     private string GetPath(string id) => Path.Combine(_basePath, id, "history.json");
@@ -240,4 +338,3 @@ public class ChatHistoryService
         JsonFileStore.Save(path, state, _pendingOpts);
     }
 }
-

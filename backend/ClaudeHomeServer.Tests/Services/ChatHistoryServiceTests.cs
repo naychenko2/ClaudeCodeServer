@@ -1,4 +1,5 @@
-﻿using System.Text.Json;
+﻿using System.Diagnostics;
+using System.Text.Json;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
 using FluentAssertions;
@@ -392,6 +393,139 @@ public class ChatHistoryServiceTests : IDisposable
 
         loaded.OfType<StoredResultMessage>().Single()
             .TranscriptTailUuid.Should().BeNull();
+    }
+
+    // --- Async-чтение и awaitable-цепочка (волна 2, H3) ---
+
+    // Фейк с задержанным async-чтением: LoadAsync не отдаёт результат, пока его явно
+    // не выпустят (или сама не выпустит через секунду — защита от зависшего теста).
+    // Фейк — единственный путь измерить «не блокирует» детерминированно: настоящий
+    // файловый ввод-вывод на tmpfs слишком быстр для замера, а «не вернул результат
+    // сразу» было бы верно и для синхронной реализации.
+    private sealed class DelayedLoadHistory : ChatHistoryService
+    {
+        private readonly TaskCompletionSource<bool> _release =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly string _tempDir;
+        private Timer? _selfRelease;
+
+        internal DelayedLoadHistory(string tempDir)
+            : base(new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["DataPath"] = Path.Combine(tempDir, "projects.json"),
+                    ["History:ReadCacheBudgetMiB"] = "0",
+                }).Build())
+        {
+            _tempDir = tempDir;
+        }
+
+        public override async Task<List<StoredMessage>> LoadAsync(string claudeSessionId)
+        {
+            if (_selfRelease is null)
+            {
+                // Само-выпуск через секунду: ошибочная (блокирующая) реализация
+                // доживёт до красного утверждения, а не зависнет до конца прогона.
+                _selfRelease = new Timer(
+                    static (object? s) => ((TaskCompletionSource<bool>)s!).TrySetResult(true),
+                    _release, 1000, Timeout.Infinite);
+            }
+            await _release.Task;
+            return await base.LoadAsync(claudeSessionId);
+        }
+
+        internal void Release() => _release.TrySetResult(true);
+
+        internal string PathOf(string csid) => System.IO.Path.Combine(_tempDir, "sessions", csid, "history.json");
+    }
+
+    [Fact]
+    public async Task LoadAsync_UsesAsyncIoAndAwaitableLastContext()
+    {
+        var sessionId = Guid.NewGuid().ToString();
+        await _sut.SaveAsync(sessionId, [new StoredResultMessage("success", 100, 1, contextTokens: 42_000)]);
+        var fake = new DelayedLoadHistory(_tempDir);
+
+        // Вызов вернулся ДО конца чтения — цепочка awaitable, поток вызывающего свободен.
+        // Блокирующая реализация (GetAwaiter().GetResult()) простояла бы здесь до
+        // само-выпуска фейка (~1 с) и дала бы красное время возврата.
+        var started = Stopwatch.StartNew();
+        var pending = fake.LastContextFromHistoryAsync(sessionId);
+        var returnedMs = started.Elapsed.TotalMilliseconds;
+        started.Stop();
+        pending.IsCompleted.Should().BeFalse("чтение ещё идёт — вызов не мог вернуть готовый результат");
+        returnedMs.Should().BeLessThan(500,
+            "LastContextFromHistoryAsync не блокирует вызывающий: он вернул незавершённый Task");
+
+        fake.Release();
+        (await pending).Should().Be(42_000, "после окончания чтения цепочка отдаёт результат как обычно");
+    }
+
+    // Синхронный контракт Llm (оценка контекста Func<int) живёт, но не через sync-over-async:
+    // с H3 LoadAsync настоящий async, и LastContextFromHistory читает диск напрямую.
+    [Fact]
+    public async Task LastContextFromHistory_СинхронныйЧитательНеЖдётЗадержанногоLoadAsync()
+    {
+        var sessionId = Guid.NewGuid().ToString();
+        await _sut.SaveAsync(sessionId, [new StoredResultMessage("success", 100, 1, contextTokens: 70_000)]);
+        var fake = new DelayedLoadHistory(_tempDir);
+
+        var started = Stopwatch.StartNew();
+        var value = fake.LastContextFromHistory(sessionId);
+        started.Stop();
+
+        value.Should().Be(70_000);
+        started.Elapsed.TotalMilliseconds.Should().BeLessThan(500,
+            "синхронный читатель не зашёл в задержанный LoadAsync — он читает файл сам (LoadSync)");
+    }
+
+    // Настоящий async-ввод-вывод (H3): большое чтение не выполняется на вызывающем
+    // потоке — вызов возвращает НЕЗАВЕРШЁННУЮ задачу. У синхронной реализации
+    // (Task.FromResult) она была бы готова в момент вызова — тест красный.
+    [Fact]
+    public async Task LoadAsync_БольшойФайлНеЧитаетсяНаВызывающемПотоке()
+    {
+        var sessionId = "big-" + Guid.NewGuid().ToString("N");
+        var dir = Path.Combine(_tempDir, "sessions", sessionId);
+        Directory.CreateDirectory(dir);
+        var text = new string('x', 12 * 1024 * 1024);
+        await File.WriteAllTextAsync(Path.Combine(dir, "history.json"),
+            $$"""[{"kind":"user_message","text":"{{text}}"}]""");
+
+        var pending = _sut.LoadAsync(sessionId);
+        pending.IsCompleted.Should().BeFalse(
+            "12 МБ читаются не на вызывающем потоке: синхронное чтение дало бы готовый результат сразу");
+
+        var messages = await pending;
+        messages.Should().ContainSingle().Which.Should().BeOfType<StoredUserMessage>()
+            .Which.Text.Should().HaveLength(12 * 1024 * 1024);
+    }
+
+    // Async-путь не меняет семантику повреждённого файла (прежний путь — JsonFileStore):
+    // синтаксически битый history.json не перезатирается, а уносится в .corrupt-снимок,
+    // а состояние поднимается из прежнего валидного .corrupt-бэкапа.
+    [Fact]
+    public async Task LoadAsync_БитыйФайл_OtnosNaCorruptIBakkepyNeTretaetsya()
+    {
+        var sessionId = Guid.NewGuid().ToString();
+        var dir = Path.Combine(_tempDir, "sessions", sessionId);
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "history.json");
+
+        // Прежний валидный снимок (в проде его оставил бы провал чтения целого файла) —
+        // из него и положено подниматься состоянию.
+        await File.WriteAllTextAsync(Path.Combine(dir, "history.json.corrupt-20260101-000000.bak"),
+            """[{"kind":"text","text":"целое"}]""");
+        await File.WriteAllTextAsync(path, "NOT_VALID_JSON{{{{");
+
+        var loaded = await _sut.LoadAsync(sessionId);
+        loaded.Should().ContainSingle().Which.Should().BeOfType<StoredTextMessage>()
+            .Which.Text.Should().Be("целое", "состояние поднято из валидного .corrupt-бэкапа");
+
+        // Битый текущий файл не перезатёр: он унесён рядом новым .corrupt-снимком
+        File.Exists(path).Should().BeFalse("повреждённый файл уходит в .corrupt, а не остаётся на месте");
+        Directory.GetFiles(dir, "history.json.corrupt-*.bak").Length.Should().Be(2,
+            "прежний снимок цел, рядом лёг новый — ничего не перезатёрто");
     }
 
     public void Dispose()

@@ -257,6 +257,16 @@ public class ClaudeSessionSteerTests : IDisposable
             "{\"type\":\"user\",\"uuid\":\"" + userUuid + "\",\"message\":{\"role\":\"user\",\"content\":\"ход\"}}\n");
     }
 
+    // Строки транскрипта этого прогона — произвольные целые записи (не только user):
+    // batch-проба формы проверяет по всей раскладке файла. То же соглашение пути, что у WriteTranscript.
+    private static void WriteTranscriptLines(Harness h, IEnumerable<string> lines)
+    {
+        var root = Path.GetDirectoryName(h.Cwd)!;
+        var path = Path.Combine(root, "projects", Flatten(h.Cwd), CsId + ".jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.AppendAllText(path, string.Concat(lines.Select(l => l + "\n")));
+    }
+
     private static string NewSteerId() => Guid.NewGuid().ToString("N");
 
     private static bool TrySubmitTurn(Harness h, string turnUuid) =>
@@ -613,6 +623,120 @@ public class ClaudeSessionSteerTests : IDisposable
         }
         // Учёт хвоста при этом один раз: накопленный снимок сдвинут одним шагом
         h.Session.Info.LastCostState!.TotalCostUsd.Should().Be(2.0);
+        h.RestoreSteerCalls.Should().Be(0);
+    }
+
+    // ── Сценарий 8. Queued-форма — доказательство доставки, тот же Completed (P2) ─────────
+
+    // CLI пишет принятую строку в транскрипт не только user-записью: поставленная в очередь
+    // добавка — attachment queued_command с source_uuid. Вердик обязан считать и эту форму
+    // доказанной (batch-проба FindSteerProofIds из P1), а не только user.uuid.
+    [Fact]
+    public async Task TailResult_QueuedFormProof_IsCompleted()
+    {
+        var h = NewHarness();
+        var id = NewSteerId();
+        (await h.Session.TrySteerAsync("уточнение в очереди", id)).Should().Be(SteerOutcome.Accepted);
+        await Drive(h.Session, h.Run, PrimaryResult);
+        WriteTranscriptLines(h, [
+            $$$"""{"type":"attachment","attachment":{"type":"queued_command","source_uuid":"{{{id}}}","content":"уточнение в очереди"}}""",
+        ]);
+
+        await Drive(h.Session, h.Run, MainStreamEvent);
+        await Drive(h.Session, h.Run, TailResultLine);
+
+        lock (h.Verdicts)
+        {
+            h.Verdicts.Should().ContainSingle();
+            var v = h.Verdicts[0];
+            // queued-форма — доказательство доставки, не только user.uuid.
+            v.CompletedIds.Should().Equal(id);
+            v.UnprovenIds.Should().BeEmpty();
+            v.TailResult.Should().NotBeNull();
+        }
+        h.Session.Info.LastCostState!.TotalCostUsd.Should().Be(2.0, "учёт хвоста при доказательстве не меняется");
+        h.RestoreSteerCalls.Should().Be(0);
+    }
+
+    // ── Сценарий 9. Batch-проба набора: три точные формы среди больших filler-строк (P2) ──
+
+    // Один обратный проход файла на весь набор: доказанные id находятся независимо от размера
+    // файла и положения записей (поиск доходит до начала); подстрока id в чужом тексте,
+    // enqueue и remove с другой причиной — не доказательства (сценарии 6 и 6b держат
+    // «чужой uuid / чужой профиль» той же стороной).
+    [Fact]
+    public async Task MultiSteer_BatchProof_AllExactFormsAmongFillers_AreCompleted()
+    {
+        var h = NewHarness();
+        var idUser = NewSteerId();
+        var idQueued = NewSteerId();
+        var idAbsorbed = NewSteerId();
+        var idMiss = NewSteerId();
+        (await h.Session.TrySteerAsync("user-форма", idUser)).Should().Be(SteerOutcome.Accepted);
+        (await h.Session.TrySteerAsync("queued-форма", idQueued)).Should().Be(SteerOutcome.Accepted);
+        (await h.Session.TrySteerAsync("absorbed-форма", idAbsorbed)).Should().Be(SteerOutcome.Accepted);
+        (await h.Session.TrySteerAsync("недоказанная", idMiss)).Should().Be(SteerOutcome.Accepted);
+
+        await Drive(h.Session, h.Run, PrimaryResult);
+
+        var filler = string.Concat(Enumerable.Repeat("filler длинной строки транскрипта. ", 60));
+        var lines = new List<string>();
+        for (var i = 0; i < 400; i++)
+            lines.Add($$$"""{"type":"assistant","uuid":"filler-{{{i:x}}}","message":{"role":"assistant","content":"{{{filler}}}"}}""");
+        // Декои idMiss: подстрока в чужом тексте, enqueue и remove с другой причиной — не доставка.
+        lines.Add($$$"""{"type":"assistant","uuid":"{{{idMiss}}}","message":{"role":"assistant","content":"упоминание {{{idMiss}}} в тексте"}}""");
+        lines.Add(QueueOp("enqueue", "queued", idMiss));
+        lines.Add($$"""{"type":"queue-operation","operation":"remove","reason":"superseded","commandUuid":"{{idMiss}}"}""");
+        // Доказанные формы — в самом начале файла: обратный проход обязан дойти до них
+        // через ~600 КБ filler-строк (границы блоков склеиваются, строки читаются целыми).
+        lines.Insert(0, $$"""{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","commandUuid":"{{idAbsorbed}}"}""");
+        lines.Insert(0, $$$"""{"type":"attachment","attachment":{"type":"queued_command","source_uuid":"{{{idQueued}}}","content":"queued-форма"}}""");
+        lines.Insert(0, Json("user-форма", idUser, "next"));
+        WriteTranscriptLines(h, lines);
+
+        await Drive(h.Session, h.Run, MainStreamEvent);
+        await Drive(h.Session, h.Run, TailResultLine);
+
+        lock (h.Verdicts)
+        {
+            h.Verdicts.Should().ContainSingle("вердикт на эпизод один — на все четыре id");
+            var v = h.Verdicts[0];
+            // все три точные формы доказаны одним проходом файла, среди больших filler-строк.
+            v.CompletedIds.Should().BeEquivalentTo([idUser, idQueued, idAbsorbed]);
+            // подстрока и неверные формы — не доказательства.
+            v.UnprovenIds.Should().Equal(idMiss);
+            v.TailResult.Should().NotBeNull();
+        }
+        h.Session.Info.LastCostState!.TotalCostUsd.Should().Be(2.0);
+        h.RestoreSteerCalls.Should().Be(0);
+    }
+
+    // ── Сценарий 10. Гонка вердикта: повторная проба того же эпизода — второго вердикта нет ─
+
+    // Конец эпизода и снятие реестра — одна атомарная точка; файловая проба — вне лока.
+    // Две одновременные пробы одного эпизода (хвост и окно с ним) дают ровно один вердикт:
+    // опоздавшая проба находит реестр пустым. Мутация «вернуть id в _acceptedSteers после
+    // пробы» даёт второй вердикт и краснит этот тест.
+    [Fact]
+    public async Task SteerVerdict_ReraisedAfterCompletion_YieldsNoSecondVerdict()
+    {
+        var h = NewHarness();
+        var id = NewSteerId();
+        (await h.Session.TrySteerAsync("уточнение гонки", id)).Should().Be(SteerOutcome.Accepted);
+        await Drive(h.Session, h.Run, PrimaryResult);
+
+        var tryComplete = typeof(ClaudeSession).GetMethod("TryCompleteSteerDeliveryAsync",
+            BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var first = (Task)tryComplete.Invoke(h.Session, [h.Run, null])!; // конец без хвоста: Unproven
+        var second = (Task)tryComplete.Invoke(h.Session, [h.Run, null])!; // повторная проба того же эпизода
+        await Task.WhenAll(first, second);
+
+        lock (h.Verdicts)
+        {
+            h.Verdicts.Should().ContainSingle("повторная проба того же эпизода — no-op, второго вердикта нет");
+            h.Verdicts[0].UnprovenIds.Should().Equal(id);
+            h.Verdicts[0].CompletedIds.Should().BeEmpty();
+        }
         h.RestoreSteerCalls.Should().Be(0);
     }
 

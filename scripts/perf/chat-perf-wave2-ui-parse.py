@@ -7,12 +7,26 @@
 (см. assertEntry спеки chat-perf-wave2.qa.spec.ts). Красные перечисляются
 отдельно с причиной (какой именно инвариант не сошёлся).
 
+КРАСНЫЕ И ОБРЫВЫ — РАЗДЕЛЬНО (правка по вердикту дельта-ревью bf1d7f8f).
+Прежняя редакция сводила в одно число и «красные записи», и прогоны, упавшие
+ДО всякой записи (таймаут ожидания первого кадра на очередной итерации), и
+утверждала, что все три «красных» пришлись на первую итерацию. Артефакт этого
+не содержал: записей с ошибкой — одна, а остальные были обрывами, причём
+не на первой итерации. Поэтому разбор даёт ДВА списка:
+  rejected — записи, оставившие след в логе и не прошедшие инварианты точки;
+  aborted  — прогоны, оборвавшиеся ДО записи (или без вердикта Playwright):
+             в логе нет строки «N passed», есть таймаут ожидания первого кадра
+             или «did not run». Такие прогоны не имеют метрики и в числа не
+             попадают — они считаются ОТДЕЛЬНО и не сводятся с записями.
+Итог: «красных записей — N, обрывов прогонов — M», а не одно число.
+
 Вход:  argv[1] — путь к логу прогона; argv[2] — каталог артефакта (куда пишем
-       ui-summary.json и ui-rejected.json).
-Выход: <out>/ui-summary.json, <out>/ui-rejected.json
+       ui-summary.json, ui-rejected.json, ui-aborted.json).
+Выход: <out>/ui-summary.json, <out>/ui-rejected.json, <out>/ui-aborted.json
 """
 import json
 import os
+import re
 import sys
 
 
@@ -54,11 +68,55 @@ def agg(values):
     return {"n": len(values), "p50": pct(50), "p90": pct(90), "max": round(values[-1], 1)}
 
 
+def aborts(log_text, entries):
+    """Обрывы прогонов: то, что НЕ оставило зелёной записи.
+
+    Отличаем три случая:
+      — падение ожидания первого кадра (TimeoutError в стектрейсе): итерация
+        оборвалась, записи нет;
+      — «N did not run» — тесты, не дошедшие до конца;
+      — лог без вердикта Playwright («N passed»): процесс завершился, не
+        отработав сценарий до конца.
+    Все они возвращаются СПИСКОМ с местом (файл, сценарий, итерация), а не
+    склеиваются в одно число с записями.
+    """
+    out = []
+    timeouts = re.findall(r"TimeoutError: page\.waitForFunction: Timeout (\d+)ms", log_text)
+    did_not_run = re.findall(r"(\d+) did not run", log_text)
+    failed = re.findall(r"(\d+) failed", log_text)
+    passed = re.findall(r"(\d+) passed", log_text)
+    scenarios = sorted({e.get("scenario") for e in entries if e.get("scenario")})
+    if timeouts and not passed:
+        out.append({"kind": "timeout без вердикта",
+                    "reason": f"TimeoutError page.waitForFunction ({', '.join(timeouts)} мс)",
+                    "recordsLeft": len(entries), "scenarios": scenarios})
+    elif timeouts:
+        out.append({"kind": "таймаут ожидания первого кадра",
+                    "reason": f"TimeoutError page.waitForFunction ({', '.join(timeouts)} мс)",
+                    "recordsLeft": len(entries), "scenarios": scenarios})
+    if did_not_run:
+        out.append({"kind": "тесты не дошли до конца",
+                    "reason": f"{', '.join(did_not_run)} did not run",
+                    "recordsLeft": len(entries), "scenarios": scenarios})
+    if failed and not timeouts:
+        out.append({"kind": "падение теста без таймаута ожидания",
+                    "reason": f"{', '.join(failed)} failed",
+                    "recordsLeft": len(entries), "scenarios": scenarios})
+    # Обрыв без вердикта: Playwright не дописал ни «passed», ни «failed» —
+    # процесс/лог закончились, сценарий не отработан до конца.
+    if not passed and not failed and not did_not_run and entries:
+        out.append({"kind": "обрыв без вердикта Playwright",
+                    "reason": "лог закончился без строки «N passed»/«N failed» — сценарий не отработан до конца",
+                    "recordsLeft": len(entries), "scenarios": scenarios})
+    return out
+
+
 def main():
     log, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
+    log_text = open(log, encoding="utf-8", errors="replace").read()
     entries = []
-    for line in open(log, encoding="utf-8", errors="replace"):
+    for line in log_text.splitlines():
         marker = "CPW2-REPORT-ENTRY: "
         if marker not in line:
             continue
@@ -76,6 +134,8 @@ def main():
                              "firstGoodMs": entry.get("firstGoodMs")})
         else:
             green.setdefault(entry["scenario"], []).append(entry)
+
+    aborted = aborts(log_text, entries)
 
     summary = {}
     for scenario, items in sorted(green.items()):
@@ -111,8 +171,9 @@ def main():
 
     json.dump(summary, open(os.path.join(out, "ui-summary.json"), "w"), ensure_ascii=False, indent=1)
     json.dump(rejected, open(os.path.join(out, "ui-rejected.json"), "w"), ensure_ascii=False, indent=1)
+    json.dump(aborted, open(os.path.join(out, "ui-aborted.json"), "w"), ensure_ascii=False, indent=1)
     print("сценарии:", ", ".join(f"{k} (n={v['n']})" for k, v in summary.items()))
-    print("красных прогонов:", len(rejected))
+    print("красных записей:", len(rejected), "| обрывов прогонов:", len(aborted))
 
 
 if __name__ == "__main__":

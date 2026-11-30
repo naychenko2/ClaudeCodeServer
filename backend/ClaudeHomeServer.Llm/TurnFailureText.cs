@@ -175,6 +175,9 @@ public static class TurnFailureText
                 return refused.Message;
             if (inner is ChildRouteRefusedException childRefused)
                 return childRefused.Message;
+            // Ненаведённый провайдер — текст уже человеческий: «Провайдер … не настроен: задай …»
+            if (inner is ProviderNotConfiguredException notConfigured)
+                return notConfigured.Message;
         }
         return Generic;
     }

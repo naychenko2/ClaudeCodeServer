@@ -481,21 +481,31 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         await _completion.OnMessageQueuedAsync(sessionId, acc, new ExitedMessage(), runId);
     }
 
-    // Подъём процесса с отказом детского маршрута вместо исключения из Compose (И1-бис,
-    // TurnLaunchContextFactory.cs:165): true — процесс готов, ход идёт; false — приём закончился
-    // штатным отказом хода (текст в ленту, процесс не тронут). До правки исключение доезжало до
-    // хаба: вызов падал «An unexpected error occurred invoking 'SendMessage'», а детский текст,
-    // сформированный точкой отказа, в ленту не шёл — ребёнок видел техтекст мёртвого CLI-процесса
-    // (дефект f974e03f, QA-4). Текст берётся из исключения как есть: его формирует точка отказа по
-    // профилю — RefusedTextFor с обещанием там, где отказ опубликован событием ChildModeGate,
-    // RefusedTextNoGuardians там, где события нет; ядро приёма своих детских формулировок не
-    // выдумывает и обещание за точку отказа не берёт.
+    // Подъём процесса с отказом вместо исключения из Compose (И1-бис, TurnLaunchContextFactory.cs:165):
+    // true — процесс готов, ход идёт; false — приём закончился штатным отказом хода (текст в ленту,
+    // процесс не тронут). До правки исключение доезжало до хаба: вызов падال «An unexpected error
+    // occurred invoking 'SendMessage'», а текст, сформированный точкой отказа, в ленту не шёл —
+    // ребёнок видел техтекст мёртвого CLI-процесса (дефект f974e03f, QA-4). Текст берётся из
+    // исключения как есть: его формирует точка отказа по профилю — RefusedTextFor с обещанием там,
+    // где отказ опубликован событием ChildModeGate, RefusedTextNoGuardians там, где события нет;
+    // ядро приёма своих детских формулировок не выдумывает и обещание за точку отказа не берёт.
+    // Провайдер без ключа (пустой LlmProviders:{Key}:ApiKey → Enabled=false) — тот же класс дефекта:
+    // обычный InvalidOperationException хаб показывает общим сбоем, и настоящий текст «Провайдер …
+    // не настроен» терялся (инцидент 2026-11-30). Ловим ТОЛЬКО свой тип, не InvalidOperationException
+    // целиком — прочие сбои подъёма процесса остаются честными исключениями, модель за отказом не подменяем.
     private async Task<bool> EnsureProcessOrRefuseAsync(string sessionId, SessionEntry entry)
     {
         try { await _process.EnsureProcessAsync(sessionId, entry); return true; }
         catch (ChildRouteRefusedException ex)
         {
             await RefuseTurnAsync(sessionId, entry, ex.Message, action: ChildRoute.RefusalAction);
+            return false;
+        }
+        catch (ProviderNotConfiguredException ex)
+        {
+            // Метки action нет: фронту менять ничего не предлагается — включить провайдера может
+            // только админ на бое, текст точки отказа говорит сам за себя.
+            await RefuseTurnAsync(sessionId, entry, ex.Message, action: null);
             return false;
         }
     }

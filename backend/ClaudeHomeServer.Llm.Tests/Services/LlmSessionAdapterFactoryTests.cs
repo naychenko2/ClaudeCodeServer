@@ -239,8 +239,8 @@ public class LlmSessionAdapterFactoryTests
             var act = new Action(() => factory.Create(
                 new Session { ProjectId = "p1", OwnerId = null, Model = null }, Ctx(tempDir, ownerId)));
 
-            act.Should().Throw<InvalidOperationException>()
-                .WithMessage("*не настроен*");
+            act.Should().Throw<ProviderNotConfiguredException>()
+                .WithMessage("*не настроен*LlmProviders:kimi:ApiKey*");
         }
         finally { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); }
     }

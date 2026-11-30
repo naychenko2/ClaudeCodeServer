@@ -52,6 +52,8 @@ type Lifecycle = {
   exits: number;
   /** Счётчик «остановить процесс» (подставный raiseTstp): сколько раз позвали остановку. */
   tstpRaises: number;
+  /** На каждый raise — сколько слушателей SIGTSTP было в сам момент self-raise. */
+  tstpRaiseListeners: number[];
   log: CallLog;
   setSize: (columns: number, rows: number) => void;
   buffer: () => ScreenBuffer;
@@ -108,14 +110,16 @@ function makeLifecycle(options: Options = {}): Lifecycle {
   ];
 
   const pending: Array<() => void> = [];
-  const state = { clearedFrames: 0, exits: 0, tstpRaises: 0 };
+  const state = { clearedFrames: 0, exits: 0, tstpRaises: 0, tstpRaiseListeners: [] as number[] };
   const screen = new TuiScreen({
     out,
     getSize: () => ({ ...size }),
     signalSource: signals,
     // Подставный signalSource — не настоящий процесс: остановку фиксирует счётчик,
     // живой тест-процесс она не касалась бы (тот же контракт, что у живого пути).
-    raiseTstp: () => { state.tstpRaises += 1; },
+    // Фиксируется и момент self-raise: свой слушатель SIGTSTP к нему уже снят —
+    // иначе поднятый сигнал поймался бы слушателем и default-действия (stop) не было.
+    raiseTstp: () => { state.tstpRaises += 1; state.tstpRaiseListeners.push(signals.listenerCount('SIGTSTP')); },
     rawInput: stdin as unknown as NodeJS.ReadStream,
     scheduleFn: options.deferredFrames
       ? (callback: () => void) => { pending.push(callback); return pending.length - 1; }
@@ -156,6 +160,7 @@ function makeLifecycle(options: Options = {}): Lifecycle {
     catalog,
     rawModes,
     get tstpRaises() { return state.tstpRaises; },
+    get tstpRaiseListeners() { return state.tstpRaiseListeners; },
     get exits() { return state.exits; },
     get clearedFrames() { return state.clearedFrames; },
     log,
@@ -282,6 +287,7 @@ test('lifecycle: Ctrl+Z в raw-mode сворачивает и останавли
   const L = makeLifecycle();
   L.app.start();
   assert.equal(L.count(ENTER_SEQ), 1);
+  assert.equal(L.signals.listenerCount('SIGTSTP'), 1, 'слушатель SIGTSTP не подключён входом');
 
   // В raw-режиме терминал не даёт SIGTSTP: жест приходит байтом 0x1A и обязан
   // вести тот же путь, что внешний сигнал (дефект 7eec53a4: байт игнорировался).
@@ -290,6 +296,11 @@ test('lifecycle: Ctrl+Z в raw-mode сворачивает и останавли
   assert.deepEqual(L.rawModes, [true, false], 'Ctrl+Z не снял raw-mode');
   assert.equal(L.tstpRaises, 1, 'Ctrl+Z не остановил процесс');
   assert.equal(L.exits, 0, 'сворачивание не стало выходом');
+  // Порядок «снять свой слушатель → self-raise» — часть контракта (дефект 7eec53a4):
+  // с подключенным слушателем поднятый сигнал поймался бы им и default-действия
+  // (stop) не было — терминал вернулся бы, а процесс остался жив.
+  assert.deepEqual(L.tstpRaiseListeners, [0], 'в момент self-raise свой слушатель SIGTSTP не снят');
+  assert.equal(L.signals.listenerCount('SIGTSTP'), 0, 'после self-raise слушатель SIGTSTP не снят');
 
   // Путь продолжения — штатный fg: SIGCONT возвращает экран полным кадром.
   L.signals.emit('SIGCONT');
@@ -298,9 +309,12 @@ test('lifecycle: Ctrl+Z в raw-mode сворачивает и останавли
   assert.ok(L.count('aih ›') >= 2, 'SIGCONT не сделал полный кадр');
 
   // Слушатель SIGTSTP возвращён: следующий жест — тот же путь остановки.
+  assert.equal(L.signals.listenerCount('SIGTSTP'), 1, 'SIGCONT не вернул слушателя SIGTSTP');
   L.input.push('\x1a');
   assert.equal(L.tstpRaises, 2, 'после resume Ctrl+Z не остановил процесс');
   assert.equal(L.count(EXIT_SEQ), 2, 'второе сворачивание не вернуло терминал');
+  // Второй raise — тот же порядок: слушатель снова снят до self-raise.
+  assert.deepEqual(L.tstpRaiseListeners, [0, 0], 'повторный self-raise был при не снятом слушателе');
 });
 
 test('lifecycle: внешний SIGTSTP после сворачивания по Ctrl+Z тоже останавливает (слушатель возвращён)', () => {

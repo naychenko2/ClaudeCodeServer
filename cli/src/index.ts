@@ -25,6 +25,7 @@ import { TerminalRenderer } from './terminal/renderer.ts';
 import { TuiApp, type LiveScreen } from './tui/app.ts';
 import { TuiInput } from './tui/input.ts';
 import { TuiScreen } from './tui/screen.ts';
+import { startCatalogSafely } from './tui/startup.ts';
 
 const VERSION = '0.1.0';
 
@@ -333,15 +334,11 @@ async function runTui(
   // Каталог поднимается до экрана и до флагов: start() — подписка и handshake (свои
   // epoch); выбор сообщает ему тот же реестр, что и REPL (live.ts: «выбора здесь нет»,
   // вызывающий только сообщает смену). Без start() список проектов пуст всегда:
-  // GET /api/projects не уходит (дефект 5a3ae5dd). Голый start() на недоступном хабе
-  // ронял весь TUI (reject connect'а) — здесь он защищён: экран входит и говорит
-  // причину в своей первой строке (startupNotice), а не падает.
-  let startupNotice: string | undefined;
-  try {
-    await catalogLive.start();
-  } catch (err) {
-    startupNotice = `Каталог не поднят: ${errorText(err)}. Связь с хабом восстановится сама.`;
-  }
+  // GET /api/projects не уходит (дефект 5a3ae5dd). Сам защищённый подъём — в
+  // startCatalogSafely (tui/startup.ts): экран входит в любом случае, отказ хаба —
+  // первая строка ленты (startupNotice), не падение; инвариант держат тесты
+  // (test/catalog.test.ts, «TUI-старт»).
+  let startupNotice = await startCatalogSafely(catalogLive);
 
   // Внешний resize терминала — к владельцу геометрии: app пересчитает Rect'ы и окна
   // и вызовет screen.resize() полным кадром (на старых областях 40→100 sidebar не появится).

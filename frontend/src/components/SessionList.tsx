@@ -47,7 +47,7 @@ import { ChatCard, ROW_GAP } from './ChatCard';
 import { ChatTreeBranch, nestTreeRows } from './ChatTreeRow';
 import { ChatGroupingDnd } from './ChatGroupingDnd';
 import { ListDateDivider } from './ListDateDivider';
-import { groupChats, groupByTags, groupBySubjects, groupByFeatures, sortChatsFlat, chatTagsSorted, featureGroupByOptions, featureGroupChats, featureGroupTreeRows, featureRoleFor, NO_SUBJECT_KEY, featureListSections, type FeatureChatGroup, type SubjectChatGroup, type TagChatGroup } from '../lib/chatGroups';
+import { groupChats, groupByTags, groupBySubjects, groupByFeatures, sortChatsFlat, chatTagsSorted, featureGroupByOptions, featureGroupChats, featureGroupTreeRows, featureRoleFor, NO_SUBJECT_KEY, featureListSections, type FeatureChatGroup, type FeatureGroupChats, type SubjectChatGroup, type TagChatGroup } from '../lib/chatGroups';
 import { tagColor } from '../lib/tagRegistry';
 import { dateOnly } from './chat/feature/featureTime';
 import { TagAssignMenu } from './TagChip';
@@ -115,6 +115,14 @@ const TURN_END_REFETCH_GAP_MS = 3000;
 
 // Порция архива: столько карточек рисуется при входе в «Архивные» и добавляется кнопкой
 const ARCHIVE_PAGE = 40;
+
+// Тестовый шов (L3, не публичное API): счётчик построений мемоизированных
+// производных списка — факт пересчёта для теста мемоизации. Рендер их не читает;
+// обнуляет счётчик тест.
+export const __builds = { filtered: 0, scoped: 0, numbers: 0 };
+
+// Ключ группы «Без фичи» в карте её дерева: тот же, что у div-контейнера группы
+const NO_FEATURE_GROUP_KEY = 'no-feature';
 
 // Опрос и рефетч после переподключения отдают весь список заново, обычно без изменений.
 // Новый массив перерисовал бы панель целиком — оставляем прежний, если по содержимому совпало.
@@ -681,7 +689,12 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     if (!activeSession) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- подхват правок активной сессии в список, не дожидаясь поллинга
     setSessions(prev => {
-      if (prev.some(s => s.id === activeSession.id)) {
+      const cur = prev.find(s => s.id === activeSession.id);
+      if (cur) {
+        // Нечего подхватывать: копия в списке уже держит те же имя/модель/режим.
+        // Новый массив на каждое открытие чата перечислял бы весь список —
+        // производные и дерево (L3: от этого и нужны точные счётчики пересчётов).
+        if (cur.name === activeSession.name && cur.model === activeSession.model && cur.mode === activeSession.mode) return prev;
         return prev.map(s =>
           s.id === activeSession.id ? { ...s, name: activeSession.name, model: activeSession.model, mode: activeSession.mode } : s
         );
@@ -803,7 +816,17 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
 
   // Применение фильтров (единый предикат — общий с глобальным списком чатов)
   const matchesFilters = matchChatFilter(filters);
-  const filteredSessions = sessions.filter(matchesFilters);
+  // Мемоизировано (L3): производные списка пересобираются по смене своих
+  // исходных данных (sessions/filters), а не на каждый рендер (hover, чужие
+  // подписки). Исходные данные matchesFilters покрывает зависимость filters.
+  const filteredSessions = useMemo(
+    () => {
+      __builds.filtered++;
+      return sessions.filter(matchesFilters);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- исходные данные предиката — filters
+    [sessions, filters],
+  );
   // Архив рисуется порциями: в большом проекте там полторы сотни чатов, и монтирование
   // всех карточек разом подвешивало переключение «Архивные». Порция — первые по
   // текущей сортировке; счётчики «скрыто фильтрами» считаются по полному набору
@@ -819,7 +842,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     () => archiveCut
       ? new Set(sortChatsFlat(filteredSessions, sortOrder).slice(0, archiveLimit).map(s => s.id))
       : null,
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- filteredSessions пересобирается каждый рендер, его исходные данные покрывают sessions и filters
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- filteredSessions мемоизирован на [sessions, filters]; его исходные данные покрывают эти зависимости
     [archiveCut, archiveLimit, sessions, filters, sortOrder],
   );
   const isVisible = archiveShownIds
@@ -830,7 +853,13 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // подмножеству: в режиме архива бейдж иначе врал бы на весь список проекта,
   // а в обычном — записывал в «скрытые фильтрами» убранные в архив чаты, которые
   // сбросом фильтров не возвращаются.
-  const scoped = sessions.filter(s => isArchivedChat(s) === filters.archivedOnly);
+  const scoped = useMemo(
+    () => {
+      __builds.scoped++;
+      return sessions.filter(s => isArchivedChat(s) === filters.archivedOnly);
+    },
+    [sessions, filters.archivedOnly],
+  );
   // Фильтр применяется ко всем узлам дерева (не только к корням) — множество видимых
   // чатов совпадает с плоским списком. Сборка леса мемоизирована — hover по карточке
   // (hoveredId) не пересобирает дерево; isVisible пересоздаётся каждый рендер, его
@@ -855,7 +884,10 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
 
   // Номер в подписи безымянного чата берём из исходного порядка списка:
   // группировка тасует карточки по дням, и позиция в группе давала бы скачущие номера
-  const numberById = new Map(sessions.map((s, i) => [s.id, i + 1]));
+  const numberById = useMemo(() => {
+    __builds.numbers++;
+    return new Map(sessions.map((s, i) => [s.id, i + 1]));
+  }, [sessions]);
 
   // === Композиция списка по осям (groupBy × sortOrder) ===
   // Сегменты дерева по корням (корень + его видимые строки-потомки). Ключ секции
@@ -895,8 +927,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // контракта С0 режет межфичевые рёбра дерева, и для этого функция должна видеть
   // детей, а не только корни (C1: исполнители обеих фич оркестратора — в своих
   // группах, а не деревом в первой). Мемоизирована: hover карточки (hoveredId) не
-  // пересчитывает группировку (дерево группы buildGroupTree не мемоизировано и
-  // строится на каждый рендер). Пока индекс проекта
+  // пересчитывает группировку (деревья групп — в мемоизированном groupTrees). Пока индекс проекта
   // не готов (первый вход) — групп нет вовсе: экран рисует строку загрузки, а не
   // «Без фичи» — иначе приход индекса переносит все карточки из контейнера
   // «no-feature» в группы и весь список монтируется заново.
@@ -953,14 +984,45 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // скрытые «прокалываются» (buildChatTreeRows поднимает их видимых детей). Ключевой
   // чат — первым: его поддерево (если он корень) переставляется в начало.
   // Дерево группы: по эффективным родителям (featureGroupTreeRows) + фильтры чата
-  // (isVisible) + (свёрнуто) экспозиция. Ключевой чат — первым (функция сама переставляет)
-  const buildGroupTree = (g: FeatureChatGroup, exposedIds: Set<string> | null): ChatTreeRowData[] =>
-    featureGroupTreeRows(
-      g.sessions,
-      g.feature?.keySessionId ?? null,
-      exposedIds,
-      { isVisible, collapsedIds, expandedIds, activeId: activeSessionId, sortOrder, bgWorkIds },
-    );
+  // (isVisible) + (свёрнуто) экспозиция. Ключевой чат — первым (функция сама переставляет).
+  // Мемоизировано (L3): деревья и раскладка групп строятся один раз на смену своих
+  // зависимостей (группы, раскрытие, состояние дерева, фильтры, порция архива,
+  // bgWork, readVersion), а не на каждый рендер списка; раньше buildGroupTree и
+  // featureGroupChats шли на каждый рендер для каждой видимой группы. Закрытая
+  // группа: дерево только при раскрытии (свёрнута — компактная строка); «Без фичи» —
+  // всё дерево. Раскладка открытой группы (featureGroupChats) строется здесь же:
+  // её exposed питает дерево в свёрнутом виде, hiddenCount — кнопку «ещё N».
+  const groupTreeOpts = () => ({ isVisible, collapsedIds, expandedIds, activeId: activeSessionId, sortOrder, bgWorkIds });
+  const groupTrees = useMemo(() => {
+    if (!featureGroups) return null;
+    // Замер L1 (разрез §6.4): сборка деревьев групп — фаза «группировка+сортировка»
+    performance.mark('cpw2:group-gtree:start');
+    const map = new Map<string, { layout: FeatureGroupChats | null; rows: ChatTreeRowData[] }>();
+    for (const g of featureGroups) {
+      const feature = g.feature;
+      if (!feature) {
+        map.set(NO_FEATURE_GROUP_KEY, { layout: null, rows: featureGroupTreeRows(g.sessions, null, null, groupTreeOpts()) });
+        continue;
+      }
+      const expanded = expandedFeatureGroups.has(feature.featureId);
+      if (feature.kind === 'closed') {
+        const rows = closedExpanded && expanded
+          ? featureGroupTreeRows(g.sessions, feature.keySessionId ?? null, null, groupTreeOpts())
+          : [];
+        map.set(feature.featureId, { layout: null, rows });
+        continue;
+      }
+      const layout = featureGroupChats(feature, g.sessions);
+      // Свёрнуто — наружу ключевой + живые/вставшие; раскрыто — все
+      const exposedIds = expanded ? null : new Set(layout.exposed.map(c => c.id));
+      const rows = featureGroupTreeRows(g.sessions, feature.keySessionId ?? null, exposedIds, groupTreeOpts());
+      map.set(feature.featureId, { layout, rows });
+    }
+    performance.mark('cpw2:group-gtree:end');
+    performance.measure('cpw2:group-gtree', 'cpw2:group-gtree:start', 'cpw2:group-gtree:end');
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- исходные данные isVisible — filters и archiveShownIds (см. deps tree выше); readVersion — счётчик непрочитанных свёрнутых веток (hasUnread внутри сборки)
+  }, [featureGroups, expandedFeatureGroups, closedExpanded, collapsedIds, expandedIds, activeSessionId, sortOrder, bgWorkIds, filters, archiveShownIds, readVersion]);
   // «Сейчас» в мс — для «сколько» в статусе фичи (attention.since → длительность).
   // На уровне рендера: статус пересчитывается на каждой перерисовке списка.
   const nowMs = Date.now();
@@ -981,9 +1043,9 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   const renderFeatureGroup = (g: FeatureChatGroup) => {
     if (!g.feature) {
       // «Без фичи»: дерево по эффективным родителям (межгрупповые рёбра уже обрезаны)
-      const rows = buildGroupTree(g, null);
+      const rows = groupTrees?.get(NO_FEATURE_GROUP_KEY)?.rows ?? [];
       return (
-        <div key="no-feature" style={{ marginBottom: GROUP_GAP, display: 'flow-root' }}>
+        <div key={NO_FEATURE_GROUP_KEY} style={{ marginBottom: GROUP_GAP, display: 'flow-root' }}>
           <ListDateDivider title="Без фичи" plain />
           {nestTreeRows(rows).map(node => (
             <ChatTreeBranch key={node.row.chat.id} node={node} isMobile={isMobile} onToggleCollapse={toggleCollapse} renderCard={renderCard} />
@@ -994,7 +1056,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     // Закрытая фича — компактная строка «на втором плане» (макет .closed, минор m4):
     // по умолчанию строка «название · смержена {дата} · {длительность}» (статус считает
     // FeatureGroupHeader в режиме compact); раскрытие (M4) — по featureId через
-    // expandedFeatureGroups, как у открытых групп: дерево buildGroupTree + «ключевой».
+    // expandedFeatureGroups, как у открытых групп: дерево из groupTrees + «ключевой».
     // Признак — тот же kind, что у отбора (Ф-2.2): группа, попавшая в секцию закрытых,
     // обязана отрисоваться закрытой — второй точки правды (bucket) здесь быть не может.
     if (g.feature.kind === 'closed') {
@@ -1007,7 +1069,8 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
         else next.add(fid);
         return next;
       });
-      const rows = expanded ? buildGroupTree(g, null) : [];
+      // Дерево есть только когда группа раскрыта (построено в groupTrees); свёрнута — []
+      const rows = groupTrees?.get(fid)?.rows ?? [];
       return (
         <div key={fid} style={{ marginBottom: GROUP_GAP, display: 'flow-root' }}>
           <FeatureGroupHeader
@@ -1040,11 +1103,13 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
       );
     }
     const feature = g.feature; // выше проверён на null; локальная константа — для renderCard
-    const layout = featureGroupChats(feature, g.sessions);
+    // Раскладка и дерево — из groupTrees (построены для всех групп featureGroups;
+    // открытая группа всегда с layout). Свёрнуто — наружу ключевой + живые/вставшие;
+    // раскрыто — все (ключевой первым).
+    const entry = groupTrees?.get(feature.featureId);
+    if (!entry || !entry.layout) return null;
+    const { layout, rows } = entry;
     const expanded = expandedFeatureGroups.has(feature.featureId);
-    // Свёрнуто — наружу ключевой + живые/вставшие; раскрыто — все (ключевой первым)
-    const exposedIds = expanded ? null : new Set(layout.exposed.map(c => c.id));
-    const rows = buildGroupTree(g, exposedIds);
     const keyId = g.feature.keySessionId;
     const toggle = () => setExpandedFeatureGroups(prev => {
       const next = new Set(prev);

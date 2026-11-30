@@ -12,8 +12,9 @@
 
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { reportNewChatError, SessionList } from './SessionList';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __builds, reportNewChatError, SessionList } from './SessionList';
+import { markChatRead } from '../lib/chatReadState';
 import { setAllFlags } from '../lib/featureFlags';
 import { __test as featuresIndexTest } from '../lib/featuresIndex';
 import { ALL_FEATURE_KINDS, type FeatureKind } from '../lib/chatFilters';
@@ -88,6 +89,14 @@ function renderList(
     createElement(SessionList, { project, activeSession: null, onSelect: () => {} }),
   );
 }
+
+// Монтажи, которые кейс оставил живым (не вызвал unmount), снимаются после каждого
+// теста: живой монтаж подписан на readState/agentsPresence/SignalR и перечитывается
+// на чужих тестах — чужой пересчёт портит любой счётчик пересчётов (L3-кейсы)
+const leakedRoots: ReturnType<typeof createRoot>[] = [];
+afterEach(() => {
+  for (const r of leakedRoots.splice(0).reverse()) r.unmount();
+});
 
 beforeEach(() => {
   store.clear();
@@ -340,10 +349,13 @@ describe('SessionList: FS-FL2b режим фич секциями', () => {
     chats: { s1: link('f1'), s2: link('f2'), s3: link('f3'), s5: link('g1'), s4: link('c1') },
   };
 
+  // root — чтобы каждый кейс снимал свой монтаж: оставленный живым, он подписан на
+  // readState/agentsPresence/SignalR и перечитывается на чужих тестах (L3-кейсы
+  // меряют число пересчётов — чужой живой монтаж добавил бы свой)
   async function renderFeatures(
     filters: Record<string, unknown> = {},
     opts: { features?: ReturnType<typeof feat>[]; sessions?: Session[]; isMobile?: boolean } = {},
-  ): Promise<{ container: _FakeNode; rerender: (p: Project) => Promise<void> }> {
+  ): Promise<{ container: _FakeNode; root: ReturnType<typeof createRoot>; rerender: (p: Project) => Promise<void> }> {
     const idxNow = { ...idx, features: opts.features ?? idx.features };
     featuresIndexTest.reset();
     featuresIndexTest.setIndex('p1', idxNow);
@@ -353,11 +365,12 @@ describe('SessionList: FS-FL2b режим фич секциями', () => {
     store.set('cc_chat_filters:p1', JSON.stringify({ groupBy: 'features', sortOrder: 'newest', ...filters }));
     const container = new _FakeNode();
     const root = createRoot(container);
+    leakedRoots.push(root); // снимется в afterEach, если кейс сам не снимет
     const render = (pr: Project) => act(async () => {
       root.render(createElement(SessionList, { project: pr, activeSession: null, onSelect: () => {}, isMobile: opts.isMobile }));
     });
     await render(project);
-    return { container, rerender: render };
+    return { container, root, rerender: render };
   }
 
   function findTestId(n: _FakeNode, id: string): _FakeNode | null {
@@ -449,6 +462,7 @@ describe('SessionList: FS-FL2b режим фич секциями', () => {
     await act(async () => { container.fireClick(findTestId(container, 'closed-section-toggle')!); });
     expect(allTestIds(container, 'feature-group-header'), 'число заголовков групп').toHaveLength(9);
     for (const k of ALL_FEATURE_KINDS) expect(countTitle(container, `KIND_${k}`), `KIND_${k}`).toBe(1);
+    root.unmount();
   });
 
   it('только error → подпись секции «Стоят», не «Ждут тебя»', async () => {
@@ -969,6 +983,214 @@ describe('SessionList: FI-4 «Чатов пока нет» не рядом со 
     const text = allText(container);
     expect(text, 'строка загрузки есть').toContain('Загружаем фичи…');
     expect(text, 'второго empty-state рядом нет').not.toContain('Чатов пока нет');
+    root.unmount();
+  });
+});
+
+// === L3: мемоизация производных и деревьев списка (волна 2 «Обзор фич») ===
+// filteredSessions/scoped/numberById и деревья групп (groupTrees) мемоизированы:
+// рендер с неизменными зависимостями их не пересчитывает; смена зависимости
+// даёт ровно один пересчёт соответствующего среза. Измерение:
+//   • счётчик построений производных — тестовый шов __builds (SessionList.tsx);
+//   • число замеров L1 (cpw2:group-tree / cpw2:group-features / cpw2:group-gtree) —
+//     ровно один на каждое исполнение соответствующего useMemo (SessionList.tsx).
+// Доказательство самого ререндера — смена isMobile: она не является зависимостью
+// ни одного мемо, но видна в DOM (строка «Закрытые» становится 44px, кейс '360').
+describe('SessionList: L3 мемоизация производных и деревьев', () => {
+  const featL3 = (id: string, title: string, kind: 'running' | 'closed') => ({
+    featureId: id, title, projectId: 'p1',
+    bucket: kind === 'closed' ? 'closed' as const : 'running' as const,
+    attention: null, rail: [], chips: kind === 'closed' ? ['closed' as const] : [], kind,
+    stepsAccepted: 0, stepsTotal: 0, loops: 0, now0: null, lastActivityAt: null, summary: null,
+    keySessionId: null, keyArchived: false, keyProjectId: 'p1', chatCount: 1,
+  });
+  const sL3 = (id: string, over: Partial<Session> = {}): Session => ({
+    id, projectId: 'p1', name: `L3 ${id}`, mode: 'auto', status: 'waiting', messageCount: 0,
+    createdAt: '2026-10-18T10:00:00Z', updatedAt: '2026-10-18T10:00:00Z', origin: 'manual', ...over,
+  } as Session);
+  const linkL3 = (featureId: string) => [{ featureId, kind: 'executor' as const, taskRole: null, stepRef: null, lane: null }];
+  const IDX_L3: import('../types/featureIndex').FeaturesIndex = {
+    features: [featL3('L3F', 'L3_GROUP', 'running'), featL3('L3C', 'L3_CLOSED', 'closed')],
+    chats: { s1: linkL3('L3F'), s2: linkL3('L3F'), s3: linkL3('L3F'), s4: linkL3('L3C') },
+  };
+
+  const measureCount = (name: string) => performance.getEntriesByName(name).filter(e => e.entryType === 'measure').length;
+  const snap = () => ({
+    filtered: __builds.filtered, scoped: __builds.scoped, numbers: __builds.numbers,
+    tree: measureCount('cpw2:group-tree'), features: measureCount('cpw2:group-features'), gtree: measureCount('cpw2:group-gtree'),
+  });
+
+  // Монтаж режима «Фичи» с фикстурой: открытая группа L3F (3 живых чата) + закрытая L3C.
+  // Возвращает сним счётчиков после стабилизации первого монтажа и render с новыми пропсами.
+  async function mountL3(opts: { filters?: Record<string, unknown>; sessions?: Session[]; index?: import('../types/featureIndex').FeaturesIndex } = {}) {
+    performance.clearMarks(); performance.clearMeasures();
+    __builds.filtered = 0; __builds.scoped = 0; __builds.numbers = 0;
+    setAllFlags({});
+    featuresIndexTest.reset();
+    const idx = opts.index ?? IDX_L3;
+    featuresIndexTest.setIndex('p1', idx);
+    mockIndex = idx;
+    mockSessions = opts.sessions ?? [sL3('s1'), sL3('s2'), sL3('s3'), sL3('s4')];
+    store.clear();
+    store.set('cc_chat_filters:p1', JSON.stringify({ groupBy: 'features', sortOrder: 'newest', ...(opts.filters ?? {}) }));
+    const startIdx = msgHandlers.length; // только обработчики ЭТОГО монтажа (паттерн S2d-F2)
+    const container = new _FakeNode();
+    const root = createRoot(container);
+    leakedRoots.push(root); // кейс снимает сам; при падении теста — снимет afterEach
+    const render = (p: { activeSession?: Session | null; isMobile?: boolean } = {}) => act(async () => {
+      root.render(createElement(SessionList, { project, activeSession: p.activeSession ?? null, onSelect: () => {}, isMobile: p.isMobile }));
+    });
+    await render();
+    return { container, root, render, startIdx };
+  }
+
+  const findAll = (c: _FakeNode, attr: string, value: string): _FakeNode[] => {
+    const out: _FakeNode[] = [];
+    const walk = (n: _FakeNode) => {
+      if (n._attrs[attr] === value) out.push(n);
+      for (const ch of n.childNodes) walk(ch);
+    };
+    walk(c);
+    return out;
+  };
+  const parentOfText = (n: _FakeNode, prefix: string): _FakeNode | null => {
+    if (n.nodeType === 3 && (n.textContent || '').startsWith(prefix)) return n.parentElement;
+    for (const c of n.childNodes) { const r = parentOfText(c, prefix); if (r) return r; }
+    return null;
+  };
+
+  it('рендер с неизменными зависимостями: ни одного пересчёта производных и деревьев', async () => {
+    const { container, root, render } = await mountL3();
+    const base = snap();
+    // sanity: первый монтаж построил всё — без этого «ноль пересчётов» была бы пустой проверкой
+    expect(base.filtered, 'filteredSessions построен').toBeGreaterThanOrEqual(1);
+    expect(base.scoped, 'scoped построен').toBeGreaterThanOrEqual(1);
+    expect(base.numbers, 'numberById построен').toBeGreaterThanOrEqual(1);
+    expect(base.tree, 'дерево списка построено').toBeGreaterThanOrEqual(1);
+    expect(base.features, 'группировка по фичам построена').toBeGreaterThanOrEqual(1);
+    expect(base.gtree, 'деревья групп построены').toBeGreaterThanOrEqual(1);
+
+    // Ререндер без смены зависимостей любого мемо (isMobile — только разметка).
+    // Доказательство, что рендер случился: мобильный стиль строки «Закрытые» (44px).
+    await render({ isMobile: true });
+    const toggle = findAll(container, 'data-testid', 'closed-section-toggle')[0];
+    expect(toggle, 'строка «Закрытые» на месте').toBeTruthy();
+    expect(toggle!.style.minHeight, 'ререндер произошёл: мобильная высота появилась').toBe('44px');
+    const after = snap();
+    expect(after, 'с теми же зависимостями не пересчитано ничего').toEqual(base);
+    root.unmount();
+  });
+
+  it('смена activeId: ровно один пересчёт дерева списка и деревьев групп; производные и группировка не тронуты', async () => {
+    const { root, render } = await mountL3();
+    const base = snap();
+    await render({ activeSession: sL3('s1') });
+    const after = snap();
+    expect(after.tree - base.tree, 'дерево списка — ровно один пересчёт').toBe(1);
+    expect(after.gtree - base.gtree, 'деревья групп — ровно один пересчёт').toBe(1);
+    expect(after.features - base.features, 'группировка не зависит от activeId').toBe(0);
+    expect(after.filtered - base.filtered, 'filteredSessions не зависит от activeId').toBe(0);
+    expect(after.scoped - base.scoped).toBe(0);
+    expect(after.numbers - base.numbers).toBe(0);
+    root.unmount();
+  });
+
+  it('смена фильтров (поиск): ровно один пересчёт filtered + дерева + деревьев групп; scoped и номера не тронуты', async () => {
+    const { root } = await mountL3();
+    const base = snap();
+    // Тот же patch, что зовёт тулбар при вводе в поле поиска (мок тулбара пишет пропсы
+    // каждого рендера — берём актуальный, паттерн W4-FB3)
+    const patch = (toolbarProps[toolbarProps.length - 1] as { patch?: (p: { search: string }) => void }).patch;
+    expect(patch, 'тулбар получил patch').toBeTruthy();
+    await act(async () => { patch!({ search: 'zzz-нет-таких' }); });
+    const after = snap();
+    expect(after.filtered - base.filtered, 'filteredSessions — ровно один пересчёт').toBe(1);
+    expect(after.tree - base.tree, 'дерево списка — ровно один пересчёт').toBe(1);
+    expect(after.gtree - base.gtree, 'деревья групп — ровно один пересчёт').toBe(1);
+    expect(after.scoped - base.scoped, 'scoped зависит только от archivedOnly').toBe(0);
+    expect(after.numbers - base.numbers).toBe(0);
+    expect(after.features - base.features, 'группировка не зависит от фильтров').toBe(0);
+    root.unmount();
+  });
+
+  it('отметка прочтения (readVersion): ровно один пересчёт дерева и деревьев групп; производные не тронуты', async () => {
+    const { root } = await mountL3();
+    const base = snap();
+    // Счётчик непрочитанных свёрнутых веток живёт в сборке дерева (hasUnread внутри
+    // buildChatTreeRows) — его пересчёт вызывает именно readVersion-зависимость
+    await act(async () => { markChatRead('s1'); });
+    const after = snap();
+    expect(after.tree - base.tree, 'дерево списка — ровно один пересчёт').toBe(1);
+    expect(after.gtree - base.gtree, 'деревья групп — ровно один пересчёт').toBe(1);
+    expect(after.filtered - base.filtered).toBe(0);
+    expect(after.scoped - base.scoped).toBe(0);
+    expect(after.numbers - base.numbers).toBe(0);
+    expect(after.features - base.features).toBe(0);
+    root.unmount();
+  });
+
+  it('смена bgWorkIds (bg_agents_presence): ровно один пересчёт дерева и деревьев групп; производные не тронуты', async () => {
+    const { root, startIdx } = await mountL3();
+    const base = snap();
+    // Живое событие фоновой работы — через тот же канал SignalR, что ловит мок
+    // (обработчик agentsPresence подписан на монтаже, паттерн S2d-F2)
+    await act(async () => {
+      for (const h of msgHandlers.slice(startIdx)) h({ type: 'bg_agents_presence', sessionId: 's1', active: true });
+      await Promise.resolve();
+    });
+    const after = snap();
+    expect(after.tree - base.tree, 'дерево списка — ровно один пересчёт').toBe(1);
+    expect(after.gtree - base.gtree, 'деревья групп — ровно один пересчёт').toBe(1);
+    expect(after.filtered - base.filtered).toBe(0);
+    expect(after.scoped - base.scoped).toBe(0);
+    expect(after.numbers - base.numbers).toBe(0);
+    expect(after.features - base.features).toBe(0);
+    root.unmount();
+  });
+
+  it('раскрытие группы и секции «Закрытые»: ровно один пересчёт деревьев групп; дерево списка и производные не тронуты', async () => {
+    const { container, root } = await mountL3();
+    const base = snap();
+    // Шеврон открытой группы L3F (закрытая L3C не отрисована — секция свёрнута)
+    const chevron = findAll(container, 'data-testid', 'feature-group-chevron')[0];
+    expect(chevron, 'шеврон группы есть').toBeTruthy();
+    await act(async () => { container.fireClick(chevron); });
+    let after = snap();
+    expect(after.gtree - base.gtree, 'раскрытие группы L3F').toBe(1);
+    expect(after.tree - base.tree, 'дерево списка не зависит от раскрытия групп').toBe(0);
+    expect(after.filtered - base.filtered).toBe(0);
+    // Раскрытие секции «Закрытые» — тоже только деревья групп (их closed-ветка)
+    const toggle = findAll(container, 'data-testid', 'closed-section-toggle')[0];
+    expect(toggle, 'строка «Закрытые» на месте').toBeTruthy();
+    await act(async () => { container.fireClick(toggle!); });
+    after = snap();
+    expect(after.gtree - base.gtree, 'раскрытие «Закрытых» — второй и последний').toBe(2);
+    expect(after.tree - base.tree).toBe(0);
+    expect(after.filtered - base.filtered).toBe(0);
+    root.unmount();
+  });
+
+  it('порция архива «Показать ещё»: ровно один пересчёт дерева; производные и группировка не тронуты', async () => {
+    // Архивных 41 > порции 40 — под списком кнопка «Показать ещё 1 из 1»
+    const archived = Array.from({ length: 41 }, (_, i) => sL3(`a${i}`, { isArchived: true }));
+    const { container, root } = await mountL3({
+      filters: { archivedOnly: true },
+      sessions: archived,
+      index: { features: [], chats: {} }, // групп нет — группировка и её деревья не при чём
+    });
+    const base = snap();
+    expect(base.tree, 'дерево построено').toBeGreaterThanOrEqual(1);
+    const btn = parentOfText(container, 'Показать ещё');
+    expect(btn, 'кнопки «Показать ещё» нет').toBeTruthy();
+    await act(async () => { container.fireClick(btn!); });
+    const after = snap();
+    expect(after.tree - base.tree, 'дерево — ровно один пересчёт на новую порцию').toBe(1);
+    expect(after.filtered - base.filtered, 'состав filtered не изменился (порция — не фильтр)').toBe(0);
+    expect(after.scoped - base.scoped).toBe(0);
+    expect(after.numbers - base.numbers).toBe(0);
+    expect(after.features - base.features).toBe(0);
+    expect(after.gtree - base.gtree, 'деревья групп зависят от порции — ровно один пересчёт').toBe(1);
+    expect(parentOfText(container, 'Показать ещё'), 'после раскрытия порции кнопки нет').toBeNull();
     root.unmount();
   });
 });

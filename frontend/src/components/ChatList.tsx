@@ -94,7 +94,14 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
 
   // Применение фильтров (единый предикат — общий с проектным списком чатов)
   const isVisible = matchChatFilter(filters);
-  const filteredChats = chats.filter(isVisible);
+  // Мемоизировано (L3), как в SessionList: производные пересобираются по смене
+  // своих исходных данных (chats/filters), а не на каждый рендер. isVisible —
+  // новый замыкание каждый рендер, его исходные данные покрывает зависимость filters.
+  const filteredChats = useMemo(
+    () => chats.filter(isVisible),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- исходные данные предиката — filters
+    [chats, filters],
+  );
   // Фильтр применяется ко всем узлам дерева (не только к корням) — множество видимых
   // чатов совпадает с плоским списком. Сборка леса мемоизирована — hover по карточке
   // (hoveredId) не пересобирает дерево; isVisible пересоздаётся каждый рендер, его
@@ -119,7 +126,10 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
   // подмножеству: в режиме архива бейдж иначе врал бы на весь список,
   // а в обычном — записывал в «скрытые фильтрами» убранные в архив чаты, которые
   // сбросом фильтров не возвращаются.
-  const scoped = chats.filter(c => isArchivedChat(c) === filters.archivedOnly);
+  const scoped = useMemo(
+    () => chats.filter(c => isArchivedChat(c) === filters.archivedOnly),
+    [chats, filters.archivedOnly],
+  );
   // Скрыто фильтрами — одинаково для плоского и дерева: множество видимых чатов одно
   const hiddenCount = scoped.length - filteredChats.length;
 

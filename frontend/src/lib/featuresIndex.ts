@@ -58,6 +58,27 @@ const _seq = new Map<string, number>();
 // уже отпущенного, поэтому поздний ответ прежнего владельца отбивается даже
 // когда новый владелец уже начал свой запрос по тому же проекту.
 let _seqGen = 0;
+// Лукап среза featureId → фича (L3): строится при записи среза (setIndex /
+// applyFresh) и живёт с ним под одним ключом — WeakMap по объекту среза.
+// Срез — стабильная ссылка, поэтому lookup публикуется атомарно с ним:
+// тот же объект среза даёт тот же lookup, поздний ответ (отбитый _seq) не
+// оставляет чужой lookup. Ключ — сам срез, а не featureId глобально:
+// фичи проекта не подмешиваются к чужому срезу.
+const _featuresById = new WeakMap<FeaturesIndex, Map<string, FeatureIndexFeature>>();
+
+function buildFeaturesById(index: FeaturesIndex): Map<string, FeatureIndexFeature> {
+  const m = new Map<string, FeatureIndexFeature>();
+  for (const f of index.features) m.set(f.featureId, f);
+  _featuresById.set(index, m);
+  return m;
+}
+
+// Лукап среза: построенный при записи — иначе строится один раз при первом
+// чтении (тестовые пути кладут срез напрямую; с тех пор срез — стабильная
+// ссылка, и повторных построений нет).
+function featuresByIdOf(index: FeaturesIndex): Map<string, FeatureIndexFeature> {
+  return _featuresById.get(index) ?? buildFeaturesById(index);
+}
 // Загрузка: проекты, по которым fetch в полёте (индикатор в UI).
 const _loading = new Set<string>();
 const _listeners = new Set<() => void>();
@@ -78,6 +99,9 @@ function setIndex(projectKey: string, index: FeaturesIndex) {
   _indexByProject = new Map(_indexByProject);
   _indexByProject.set(projectKey, index);
   _cache.set(projectKey, index);
+  // lookup строется вместе с записью среза (L3): с момента, как срез стал
+  // живым или кэшированным, его lookup уже готов — расхождения невозможны.
+  buildFeaturesById(index);
   emit();
 }
 
@@ -146,7 +170,9 @@ function applyFresh(projectKey: string, index: FeaturesIndex) {
   } else {
     // Потребителей нет: в _indexByProject не пишем, но кэш обновляем и будим
     // подписчиков useFeaturesIndexReady (состояние «не загружено» → «готово»).
+    // Тот же порядок, что в setIndex: срез и его lookup пишутся вместе.
     _cache.set(projectKey, index);
+    buildFeaturesById(index);
     emit();
   }
   // Замер L1 (разрез §6.4): свежий ответ индекса применён; мера request→apply
@@ -184,7 +210,9 @@ export function isIndexLoading(projectKey: string): boolean {
 // с ролью чата в каждой. Порядок — порядок ключей в сторе: он стабилен, потому
 // что уход потребителя не удаляет ключ, а оставляет метку на своём месте
 // (FI-3); дубли по featureId сняты (чат одного проекта может быть виден и в
-// глобальном срезе).
+// глобальном срезе). Строка фичи берётся из lookup СВОЕГО среза (L3):
+// висячий featureId одного проекта не разрешается фичей другого проекта —
+// тот же порядок и тот же дедуп, что у линейного обхода features[].
 export interface FeatureOfEntry {
   feature: FeatureIndexFeature;
   link: FeatureChatLink;
@@ -199,10 +227,11 @@ export function featureOf(sessionId: string | null): FeatureOfEntry[] {
   for (const index of _indexByProject.values()) {
     const links = index.chats[sessionId];
     if (!links) continue;
+    const byId = featuresByIdOf(index);
     for (const link of links) {
       if (seen.has(link.featureId)) continue;
       seen.add(link.featureId);
-      const feature = index.features.find(f => f.featureId === link.featureId);
+      const feature = byId.get(link.featureId);
       if (feature) out.push({ feature, link });
     }
   }

@@ -34,8 +34,17 @@ export type ProjectDto = {
  * Состояние чата — строковое имя enum SessionStatus (Starting|Working|Active|Waiting|
  * Finished|Error|Orphaned): именованные enum в System.Text.Json сериализуются строкой.
  * Неизвестное значение — «неизвестное», не падение REPL.
+ *
+ * Список единственный: тип выводится из него, рантайм-проверка (живой status_changed,
+ * о котором пишет каталог) читает его же — новый статус появляется здесь, а не в двух местах.
  */
-export type SessionStatusDto = 'starting' | 'working' | 'active' | 'waiting' | 'finished' | 'error' | 'orphaned';
+export const SESSION_STATUSES = ['starting', 'working', 'active', 'waiting', 'finished', 'error', 'orphaned'] as const;
+export type SessionStatusDto = (typeof SESSION_STATUSES)[number];
+
+/** Неизвестное значение статуса — «неизвестное» (null), а не падение разбора. */
+export function isSessionStatus(value: unknown): value is SessionStatusDto {
+  return typeof value === 'string' && (SESSION_STATUSES as readonly string[]).includes(value);
+}
 
 /** Session на границе сериализации (SessionJsonConverter): поля, которые читает CLI. */
 export type SessionDto = {

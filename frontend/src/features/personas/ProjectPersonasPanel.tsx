@@ -45,7 +45,7 @@ export function ProjectPersonasPanel({ project, selectedId, onSelect, onNew, onS
   // разреза shared-projects-personas-cut-2026-11). Создание персоны — по createPersona
   // (WriteContent, как в TeamCommandCenter): читателю бэк откажет, поэтому и кнопки
   // «Новая персона» в панели нет.
-  const mayCreate = canPersona(personaRole({ projectId: project.id }, [project]), 'createPersona');
+  const mayCreate = canPersona(personaRole({ projectId: project.id }, [project]), 'createPersona', project);
 
   return (
     // Фон прозрачный: подложку даёт контентная зона карточки панели (белая)
@@ -88,11 +88,14 @@ export function ProjectPersonaPane({ project, personaId, creating, initialView, 
   // участнику. Роль — только через personaRights; проект здесь в пропсах, и каждая его
   // персона принадлежит этому же проекту (projectId = project.id), поэтому роль одна
   // на всю зону. Нет myRole (обычный проект / старый бэк) — всё открыто, как раньше.
+  // Роль решает не всё: проект-предмет (project.childSubjectId) даёт куратору правку
+  // карточки репетитора (ADR-041 ред. 7, решение 72); delete/makeLead закрыты и там
+  // (бэк 409 child_subject_persona).
   const role = personaRole({ projectId: project.id }, [project]);
-  const mayChat = canPersona(role, 'chat');
-  const mayEdit = canPersona(role, 'editCard');
-  const mayDelete = canPersona(role, 'delete');
-  const mayLead = canPersona(role, 'makeLead');
+  const mayChat = canPersona(role, 'chat', project);
+  const mayEdit = canPersona(role, 'editCard', project);
+  const mayDelete = canPersona(role, 'delete', project);
+  const mayLead = canPersona(role, 'makeLead', project);
 
   // Активный вид (для существующей персоны): профиль (дефолт), умения, память, задачи.
   // Смена персоны в списке сбрасывает вид обратно на профиль (или на initialView, если задан).
@@ -224,7 +227,7 @@ export function ProjectPersonaPane({ project, personaId, creating, initialView, 
           view === 'memory' ? (
             // Роль — из personaRole выше (хвост ревью 7efb03bd): без неё панель считает
             // роль null и показывает читателю все кнопки записи.
-            <PersonaMemoryPanel persona={persona} isMobile={isMobile} embedded role={role} />
+            <PersonaMemoryPanel persona={persona} isMobile={isMobile} embedded role={role} project={project} />
           ) : view === 'tasks' ? (
             <PersonaTasksPanel persona={persona} isMobile={isMobile} />
           ) : view === 'knowledge' ? (

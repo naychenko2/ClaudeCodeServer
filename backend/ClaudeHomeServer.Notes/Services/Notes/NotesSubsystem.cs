@@ -62,6 +62,13 @@ public sealed class NotesSubsystem : IAppSubsystem
         // Форвардер на один синглтон, а не `AddSingleton<INoteSummaryReader, NotesService>`:
         // вторая регистрация типа давала ВТОРОЙ экземпляр сервиса (рассинхрон кэша модели).
         services.AddSingleton<INoteSummaryReader>(sp => sp.GetRequiredService<NotesService>());
+        // Read-only notes_read саги старта фичи (B2): реализация — вертикаль Notes, шов —
+        // Core (`INoteBriefReader?` у FeatureStartService в Main). Форвардер на синглтон —
+        // тот же приём, что у INoteSummaryReader: вторая регистрация типа дала бы второй
+        // экземпляр (и вторую копию логики видимости). Выключенная подсистема — шва в DI
+        // нет, потребитель отвечает notes_unavailable до записи.
+        services.AddSingleton<NoteBriefReader>();
+        services.AddSingleton<INoteBriefReader>(sp => sp.GetRequiredService<NoteBriefReader>());
         // Узкий шов наружу — Core-контракт `INoteAccessor` (7 методов по фактическим
         // вызовам спины) реализует сам `NotesService` (как и `INoteSummaryReader`).
         // Форвардер на уже зарегистрированный синглтон, а не `AddSingleton<INoteAccessor,

@@ -14,7 +14,7 @@
 // ответа; отказ `owner_settings` оставляет его нерешённым — локально «выполненным» он не
 // помечается, отвечать должен владелец или веб-морда.
 
-import { cellWidth, truncateToCells } from './context-line.ts';
+import { cellWidth, truncateToCells } from '../tui/cells.ts';
 import { sanitizeForTerminal, TerminalRenderer } from './renderer.ts';
 import { PICKER_MARK, TextPicker } from './text-picker.ts';
 

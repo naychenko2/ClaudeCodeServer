@@ -12,11 +12,18 @@
 //      и штатно закрывает соединение.
 //   4. Сценарий `--scenario turn` дополнительно отправляет настоящий ход и проверяет, что
 //      первый `text_delta` пришёл РАНЬШЕ `result`, а завершающий статус — не `error`.
+//   5. Сценарий `--scenario catalog` поднимает живой каталог (CatalogLive на настоящем
+//      соединении): JoinUser ровно один, JoinProject — ровно выбранный проект,
+//      JoinSession — ноль (каталог не входит в группы чатов; разрез §5).
 //
-// Запуск:  AIH_TEST_URL=… AIH_TEST_USER=… AIH_TEST_PASSWORD=… npm run test:contract [-- --scenario turn]
-// Успех — код 0 и строка `login=ok negotiate=ok JoinSession=ok` (у хода — плюс `turn=ok`).
+// Запуск:  AIH_TEST_URL=… AIH_TEST_USER=… AIH_TEST_PASSWORD=… npm run test:contract [-- --scenario turn|catalog]
+// Успех — код 0 и строка `login=ok negotiate=ok JoinSession=ok` (у хода — плюс `turn=ok`,
+// у каталога — `catalog=ok JoinSession=0 JoinProject=ok`).
 
-import { redactSecrets, SessionHubClient } from '../../src/hub/client.ts';
+import { ApiClient } from '../../src/api/client.ts';
+import { CatalogLive } from '../../src/catalog/live.ts';
+import { CatalogStore } from '../../src/catalog/store.ts';
+import { defaultConnectionFactory, redactSecrets, SessionHubClient, type ConnectionFactory, type HubConnectionLike } from '../../src/hub/client.ts';
 
 const TIMEOUT_MS = 20_000;
 /** Живой ход идёт через настоящую модель: ожидание длиннее обычных REST-проверок. */
@@ -24,14 +31,15 @@ const TURN_TIMEOUT_MS = 180_000;
 
 const TURN_PROMPT = 'Проверка CLI: ответь одним коротким словом «ок».';
 
-type Scenario = 'join' | 'turn';
+type Scenario = 'join' | 'turn' | 'catalog';
 
 function readScenario(argv: string[]): Scenario {
   const index = argv.indexOf('--scenario');
   if (index < 0) return 'join';
   const value = argv[index + 1];
   if (value === 'turn') return 'turn';
-  throw new SkipError(`contract smoke: неизвестный сценарий «${value ?? ''}»; доступен только turn.`);
+  if (value === 'catalog') return 'catalog';
+  throw new SkipError(`contract smoke: неизвестный сценарий «${value ?? ''}»; доступны turn и catalog.`);
 }
 
 class SkipError extends Error {}
@@ -203,6 +211,89 @@ async function runTurn(client: SessionHubClient, sessionId: string, report: (lin
   report('turn=ok text_delta_before_result=ok');
 }
 
+/**
+ * Обёртка соединения: считает invoke по методу, всё остальное делегирует настоящему
+ * соединению. Нужна ровно для вердикта «какие команды ушли на транспорт».
+ */
+function countingConnection(inner: HubConnectionLike, calls: string[]): HubConnectionLike {
+  return {
+    get state(): string { return inner.state; },
+    start: (): Promise<void> => inner.start(),
+    stop: (): Promise<void> => inner.stop(),
+    invoke: <T,>(method: string, ...args: unknown[]): Promise<T> => {
+      calls.push(`${method} ${args.map((a) => String(a)).join(' ')}`.trim());
+      return inner.invoke<T>(method, ...args);
+    },
+    on: (method: string, handler: (...args: unknown[]) => void): void => { inner.on(method, handler); },
+    off: (method: string, handler?: (...args: unknown[]) => void): void => { inner.off(method, handler); },
+    onreconnecting: (handler: (error?: Error) => void): void => { inner.onreconnecting(handler); },
+    onreconnected: (handler: (connectionId?: string) => void): void => { inner.onreconnected(handler); },
+    onclose: (handler: (error?: Error) => void): void => { inner.onclose(handler); },
+  };
+}
+
+/**
+ * Сценарий catalog: живой каталог на настоящем соединении. Вердикты — по реальным
+ * командам транспорта: JoinUser ровно один (личное — один раз на соединение),
+ * JoinProject ровно выбранный проект (не веер на все проекты), JoinSession ноль
+ * (каталог не входит в группы чатов — разрез §5).
+ */
+async function runCatalogScenario(config: Config, token: string, report: (line: string) => void): Promise<void> {
+  const headers = { accept: 'application/json', authorization: `Bearer ${token}` };
+  const me = await fetchJson(`${config.url}/api/auth/me`, { headers });
+  if (!isRecord(me) || typeof me.userId !== 'string' || me.userId.length === 0) {
+    throw new ContractError('me не вернул userId: каталог не с кем строить JoinUser');
+  }
+  const userId = me.userId;
+
+  const projects = await fetchJson(`${config.url}/api/projects`, { headers });
+  let projectId: string | null = null;
+  if (Array.isArray(projects)) {
+    for (const project of projects) {
+      if (isRecord(project) && typeof project.id === 'string' && project.id.length > 0) {
+        projectId = project.id;
+        break;
+      }
+    }
+  }
+  if (projectId === null) throw new ContractError('у тестовой учётки нет ни одного проекта: JoinProject проверить не на чём');
+
+  const calls: string[] = [];
+  const factory: ConnectionFactory = (url, options) =>
+    countingConnection(defaultConnectionFactory(url, options), calls);
+  const hub = new SessionHubClient({ serverUrl: config.url, getAccessToken: () => token, createConnection: factory });
+  const catalog = new CatalogLive({
+    api: new ApiClient(config.url),
+    hub,
+    store: new CatalogStore(),
+    token,
+    userId,
+  });
+  try {
+    await catalog.start();
+    await catalog.setProject(projectId);
+    const joinSession = calls.filter((line) => line.startsWith('JoinSession'));
+    if (joinSession.length !== 0) {
+      throw new ContractError(`каталог вызвал JoinSession ${joinSession.length} раз(а), ожидалось 0`);
+    }
+    const joinUser = calls.filter((line) => line.startsWith('JoinUser'));
+    if (joinUser.length !== 1 || joinUser[0] !== `JoinUser ${userId}`) {
+      throw new ContractError(`JoinUser должен быть ровно один и по своему userId, было: ${joinUser.join(' | ') || 'ни одного'}`);
+    }
+    const joinProject = calls.filter((line) => line.startsWith('JoinProject'));
+    if (joinProject.length !== 1 || joinProject[0] !== `JoinProject ${projectId}`) {
+      throw new ContractError(`JoinProject должен быть ровно один и по выбранному проекту, было: ${joinProject.join(' | ') || 'ни одного'}`);
+    }
+  } finally {
+    try {
+      await catalog.dispose();
+    } catch {
+      // Закрытие не должно затирать исход проверки.
+    }
+  }
+  report('catalog=ok JoinSession=0 JoinUser=ok JoinProject=ok');
+}
+
 async function main(): Promise<number> {
   const config = readConfig();
   // Аргумент сценария разбирается до try: неизвестный сценарий — SkipError (код 2), а не отказ.
@@ -252,6 +343,13 @@ async function main(): Promise<number> {
       throw new ContractError('соединение SignalR без JWT не было отклонено сервером');
     }
     report('jwt-required=ok');
+
+    // Каталог не пользуется чатами: свой путь, своё соединение, свои вердикты.
+    if (scenario === 'catalog') {
+      await runCatalogScenario(config, token, report);
+      report('login=ok catalog=ok JoinSession=0 JoinProject=ok');
+      return 0;
+    }
 
     // 3. Существующий чат для JoinSession.
     const sessionId = await findExistingSession(config.url, token);

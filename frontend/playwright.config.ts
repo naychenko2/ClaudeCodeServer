@@ -9,6 +9,15 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
   testDir: './e2e',
   testIgnore: ['**/qa/**'], // QA-спеки гоняются отдельным конфигом e2e/qa/playwright.config.ts
+  // Автономные спеки (cli-tui-proto) открывают макеты через file:// и не ходят в сеть;
+  // лёгкая статика на 5590 нужна прогону как живой URL вместо бэкенда.
+  webServer: {
+    command: 'node scripts/cli-tui-static-stand.mjs',
+    url: 'http://127.0.0.1:5590/',
+    reuseExistingServer: true,
+    stdout: 'ignore',
+    stderr: 'pipe',
+  },
   timeout: 90_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,

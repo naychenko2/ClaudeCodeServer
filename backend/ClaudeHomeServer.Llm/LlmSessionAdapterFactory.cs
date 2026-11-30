@@ -192,7 +192,7 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
         }
 
         if (provider is { Enabled: false })
-            throw new InvalidOperationException(
+            throw new ProviderNotConfiguredException(
                 $"Провайдер «{provider.DisplayName}» не настроен: задай LlmProviders:{provider.Key}:ApiKey в appsettings.Local.json");
 
         // Фолбэк при рантайм-ошибках доставки (ADR «Порядок резолва модели…»): адаптер

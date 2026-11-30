@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft } from 'lucide-react';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import type { Persona, PersonaMemoryEntry, PersonaMemoryType, ProjectRoleView, ServerMessage } from '../../types';
+import type { Persona, PersonaMemoryEntry, PersonaMemoryType, Project, ProjectRoleView, ServerMessage } from '../../types';
 import { C, FONT, R } from '../../lib/design';
 import { api } from '../../lib/api';
 import { onMessage } from '../../lib/signalr';
@@ -37,7 +37,7 @@ function toView(e: PersonaMemoryEntry): MemoryEntryView<PersonaMemoryType> {
   };
 }
 
-export function PersonaMemoryPanel({ persona, onBack, isMobile, embedded, role = null }: {
+export function PersonaMemoryPanel({ persona, onBack, isMobile, embedded, role = null, project = null }: {
   persona: Persona;
   onBack?: () => void;
   isMobile: boolean;
@@ -47,6 +47,10 @@ export function PersonaMemoryPanel({ persona, onBack, isMobile, embedded, role =
   // Роль текущего человека в проекте персоны (матрица §2 разреза). Её считает вызывающий
   // через personaRole (проброс — отдельный шаг); по умолчанию null — как раньше, всё открыто.
   role?: ProjectRoleView | null;
+  // Проект персоны (или его маркер { childSubjectId }) — контекст матрицы: роль решает не
+  // всё — в проекте-предмете память правит и куратор (ADR-041 ред. 7, решение 72).
+  // По умолчанию null — обычный проект, как раньше.
+  project?: Pick<Project, 'childSubjectId'> | null;
 }) {
   const [entries, setEntries] = useState<PersonaMemoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -136,8 +140,8 @@ export function PersonaMemoryPanel({ persona, onBack, isMobile, embedded, role =
   // WriteContent, читателю закрыта; «в заметку» — Configure, закрыта читателю и редактору.
   // Отсутствие обработчика в MemoryPanel/MemoryEntryCard — отсутствие контрола (W3-F1h).
   // «Сброс фокуса» (тоже WriteContent) в этой вкладке не контролируется нигде — скрывать нечего.
-  const mayWrite = canPersona(role, 'memoryWrite');
-  const mayNote = canPersona(role, 'memoryNote');
+  const mayWrite = canPersona(role, 'memoryWrite', project);
+  const mayNote = canPersona(role, 'memoryNote', project);
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: C.bgMain, overflow: 'hidden' }}>

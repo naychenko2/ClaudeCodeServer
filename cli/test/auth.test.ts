@@ -131,6 +131,36 @@ test('auth: повторный запуск не вызывает login', async 
   const result = await auth.resume();
   assert.equal(result.kind, 'session');
   assert.deepEqual(api.calls, ['GET http://srv.test/api/auth/me']);
+  // Идентичность профиля приходит с той же проверкой me(): путь TUI не делает второго
+  // вызова, а «Недавние» без userId не связать с их человеком.
+  if (result.kind !== 'session') throw new Error('unreachable');
+  assert.equal(result.session.userId, 'u-1');
+});
+
+test('auth: путь входа — строчный: терминальных последовательностей в выводе нет', async () => {
+  // «Вход завершается до alternate screen» — проверяется здесь, на месте входа:
+  // Prompter и его вывод — только текст, никаких режимов терминала.
+  const dir = tempDir('aih-auth-noalt-');
+  const store = storeIn(dir);
+  const { renderer, out, err } = rendererWith();
+  const api = fakeFetch(() => ({ status: 200, body: { token: 'jwt-1', expiresAt: '2030-01-01T00:00:00.000Z', username: 'andrey' } }));
+  const auth = new AuthService(store, (url) => new ApiClient(url, api.fetch));
+
+  const session = await auth.loginInteractive(scriptedPrompter([
+    { value: 'http://srv.test' },
+    { value: 'andrey' },
+    { value: PASSWORD, hidden: true },
+  ]), renderer, null);
+  assert.ok(session);
+
+  const printed = out.text() + err.text();
+  assert.ok(!printed.includes('\x1b[?1049'), 'вход вошёл в alternate screen');
+  // \x1b здесь данные, не дефект шаблона.
+  // eslint-disable-next-line no-control-regex
+  assert.ok(!/\x1b\[/.test(printed), 'вход вывел терминальные последовательности');
+  // После входа по argv userId ещё нет: /api/auth/login его не отдаёт — это честный null,
+  // а не выдуманная идентичность.
+  assert.equal(session.userId, null);
 });
 
 test('auth: неверный пароль не создаёт файлов входа', async () => {
@@ -347,6 +377,19 @@ test('auth: сквозной прогон реального процесса �
     assert.ok(run.stdout.includes('Вход: andrey'));
     assert.ok(run.stderr.includes('интерактивного терминала'));
     assert.ok(!run.stdout.includes('jwt-e2e'));
+    // headless/pipe не получает ANSI и alternate screen: вывод — только текст отказа.
+    // \x1b здесь данные, не дефект шаблона.
+  // eslint-disable-next-line no-control-regex
+    assert.ok(!/\x1b\[/.test(run.stdout + run.stderr), 'в pipe-вывод попали терминальные последовательности');
+
+    // Тот же headless при явном --tui: не-TTY сильнее флага — тот же текстовый отказ,
+    // без alternate screen и без попытки поднять экран.
+    const tuiPipe = await runCli([INDEX_TS, '--tui'], '/quit\n', { XDG_CONFIG_HOME: dir });
+    assert.equal(tuiPipe.status, 1, tuiPipe.stderr);
+    assert.ok(tuiPipe.stderr.includes('интерактивного терминала'));
+    // \x1b здесь данные, не дефект шаблона.
+  // eslint-disable-next-line no-control-regex
+    assert.ok(!/\x1b\[/.test(tuiPipe.stdout + tuiPipe.stderr), '--tui в pipe вывел терминальные последовательности');
     assert.ok(seen.some((u) => u === '/api/auth/me'));
     assert.ok(!seen.some((u) => u === '/api/auth/login' && seen.lastIndexOf(u) > seen.lastIndexOf('/api/auth/me')));
   } finally {

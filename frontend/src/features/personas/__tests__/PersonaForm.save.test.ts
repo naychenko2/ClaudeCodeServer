@@ -1,11 +1,14 @@
 // A3b: тело сохранения формы персоны по режиму группы прав. «Как у специальности» —
 // inheritsAccess:true без access/tools/disallowedTools (смена роли в другой вкладке не
 // должна перезаписываться устаревшей копией); «Своё» — false вместе с полями прав.
+// Пятая ось (КП-Ф1, доработка ревью e55d0865 п.2): куратор проекта-предмета — тело
+// сохранения несёт модель и уровни (editModelTier — право куратора, ADR-041 ред. 72) и НЕ
+// несёт полей зоны и прав (editZoneAccess — только владелец).
 // Окружение node: фейк-DOM (createRoot + act), save() — через императивный ref формы.
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement, createRef } from 'react';
-import type { Persona } from '../../../types';
+import type { Persona, Project, ProjectRoleView } from '../../../types';
 import type { PersonaFormHandle } from '../PersonaForm';
 
 vi.mock('../../../lib/breakpoints', async (importOriginal) => {
@@ -33,7 +36,19 @@ const BASE = {
   access: 'readOnly', tools: ['tasks'], disallowedTools: null,
 } as Persona;
 
-async function saveBody(p: Partial<Persona>): Promise<Record<string, unknown>> {
+// Проект с ролью вызывающего (и маркером предмета — проект-предмет): контекст матрицы прав
+// формы. Образец — projectWith из PersonaForm.gate.test.ts (та же фикстура 'proj1')
+function projectWith(myRole: ProjectRoleView, childSubjectId?: string): Project {
+  return {
+    id: 'proj1', name: 'Росмарафон', rootPath: '/p',
+    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    myRole, childSubjectId,
+  } as Project;
+}
+
+// Тело PUT после save() формы этой персоны. projects — контекст матрицы (роль, маркер
+// предмета); пусто = «нет роли» (обычный проект / старый бэк) — права как у владельца
+async function saveBody(p: Partial<Persona>, projects: Project[] = []): Promise<Record<string, unknown>> {
   installFakeDom();
   const g = globalThis as { window?: Record<string, unknown>; localStorage?: unknown; sessionStorage?: unknown };
   if (g.window) {
@@ -49,7 +64,7 @@ async function saveBody(p: Partial<Persona>): Promise<Record<string, unknown>> {
   vi.spyOn(api.personas, 'focus').mockResolvedValue(null as never);
   const ref = createRef<PersonaFormHandle>();
   mount(createElement(PersonaForm, {
-    ref, persona: { ...BASE, ...p } as Persona, projects: [], onSaved: () => {},
+    ref, persona: { ...BASE, ...p } as Persona, projects, onSaved: () => {},
   }));
   await act(async () => { await new Promise(r => setTimeout(r, 0)); });
   await act(async () => { await ref.current!.save(); });
@@ -76,5 +91,37 @@ describe('PersonaForm: тело сохранения по режиму прав 
     expect(body.access).toBe('readOnly');
     expect(body.tools).toEqual(['tasks']);
     expect(body.disallowedTools).toEqual([]);
+  });
+});
+
+describe('PersonaForm: тело сохранения куратора проекта-предмета (КП-Ф1)', () => {
+  // Мутация, на которой краснеет ровно этот кейс: в PersonaForm.tsx:803-810 подменить гейт
+  // модельных полей modelFieldsLocked на zoneFieldsLocked → у куратора модельные поля
+  // уходят из тела как undefined. На кейсах выше не сказывается: там projects: [] →
+  // «нет роли» → оба гейта false.
+  it('куратор сохраняет модель и уровни и не шлёт поля зоны и прав', async () => {
+    const body = await saveBody(
+      {
+        scope: 'project', projectId: 'proj1',
+        model: 'claude-sonnet-4-5', modelTier: 'medium', effort: 'low',
+        tierStrong: 'preset:strong', tierMedium: 'preset:medium', tierWeak: 'preset:weak',
+      },
+      [projectWith('editor', 'subj-1')],
+    );
+    // Модель и уровни — право куратора проекта-предмета (ADR-041 ред. 72): едут как есть
+    expect(body.model).toBe('claude-sonnet-4-5');
+    expect(body.modelTier).toBe('medium');
+    expect(body.effort).toBe('low');
+    expect(body.tierStrong).toBe('preset:strong');
+    expect(body.tierMedium).toBe('preset:medium');
+    expect(body.tierWeak).toBe('preset:weak');
+    // Зона и права — только владелец (403 owner_settings на бэке): в теле их нет вовсе —
+    // partial-update: отсутствие поля = «не менять» (undefined не уходит в JSON)
+    expect(body.scope).toBeUndefined();
+    expect(body.projectId).toBeUndefined();
+    expect(body.sphereId).toBeUndefined();
+    expect(body.access).toBeUndefined();
+    expect(body.disallowedTools).toBeUndefined();
+    expect(body.inheritsAccess).toBeUndefined();
   });
 });

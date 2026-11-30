@@ -201,6 +201,12 @@ export type ChatRenamedLiveMessage = {
   topic: string | null;
 };
 
+// События видимости списка (CLI-TUI-3 §5): их читает каталог, не лента. Архив ПРЯЧЕТ чат,
+// а не удаляет — локально направление не угадывается: каталог инвалидирует затронутый
+// scope и сверяет его с REST. В ленту эти кадры не попадают.
+export type ChatArchivedLiveMessage = { type: 'chat_archived'; sessionId: string; archived: boolean };
+export type ChatVisibilityChangedLiveMessage = { type: 'chat_visibility_changed'; sessionId: string; private: boolean };
+
 // Интерактивные типы, которые CLI обязан распознать (§4.2 разреза), но в MVP не отвечает
 // автоматически: их разбор — S3b. Провод же фиксируем здесь.
 export type AskQuestionLiveMessage = {
@@ -312,6 +318,8 @@ export type LiveMessage =
   | ExitedLiveMessage
   | ChatDeletedLiveMessage
   | ChatRenamedLiveMessage
+  | ChatArchivedLiveMessage
+  | ChatVisibilityChangedLiveMessage
   | AskQuestionLiveMessage
   | PlanReviewLiveMessage
   | TeamPlanLiveMessage
@@ -666,6 +674,10 @@ export function parseLiveMessage(raw: unknown): LiveMessage {
         return { type, sessionId };
       case 'chat_renamed':
         return { type, sessionId, name: f.str('name'), topic: f.optStr('topic') };
+      case 'chat_archived':
+        return { type, sessionId, archived: f.bool('archived') };
+      case 'chat_visibility_changed':
+        return { type, sessionId, private: f.bool('private') };
       case 'ask_question':
         return { type, sessionId, toolUseId: f.str('toolUseId'), input: f.any('input') };
       case 'plan_review':

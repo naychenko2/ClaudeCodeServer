@@ -160,4 +160,11 @@ public class TurnFailureTextTests
         timeout.Should().Contain("время ожидания вышло").And.Contain("Повторите");
         timeout.Should().NotContain("заполнена", "очередь могла быть пустой — врать о причине нельзя");
     }
+
+    // Ненаведённый провайдер — текст точки отказа уже человеческий, в ленту идёт как есть
+    [Fact]
+    public void ПровайдерНеНастроен_ТекстКакЕсть()
+        => TurnFailureText.ForException(new ProviderNotConfiguredException(
+            "Провайдер «GPT» не настроен: задай LlmProviders:gpt:ApiKey в appsettings.Local.json"))
+            .Should().Be("Провайдер «GPT» не настроен: задай LlmProviders:gpt:ApiKey в appsettings.Local.json");
 }

@@ -39,11 +39,12 @@ const PERSONA: Persona = {
 
 // Проект с ролью; без defaultPersonaId — «эта персона не руководитель», пункт
 // «Сделать персоной по умолчанию» для владельца открыт (makeLead).
-function projectWith(myRole?: ProjectRoleView): Project {
+// childSubjectId — проект-предмет (пятая ось матрицы, КП-Ф1): его редактор — куратор.
+function projectWith(myRole?: ProjectRoleView, childSubjectId?: string): Project {
   return {
     id: 'proj1', name: 'Росмарфон', rootPath: '/p',
     createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
-    myRole,
+    myRole, childSubjectId,
   } as Project;
 }
 
@@ -96,6 +97,18 @@ describe('ProjectPersonasPanel: гейт по роли (W3-F1c)', () => {
     expect(countOf(renderSidebar(projectWith('editor')), NEW_PERSONA), 'создание персоны редактору (createPersona — Configure)').toBe(0);
   });
 
+  // КП-Ф1 (дефект 43930d3d): куратор проекта-предмета правит репетитора — «Редактировать»
+  // открыта (ConfigurePersonas, ADR-041 ред. 7); удаление и руководитель закрыты и там
+  // (бэк 409 child_subject_persona), состав команды — за владельцем
+  it('куратор проекта-предмета: «Поговорить» и «Редактировать» есть; ⋯-меню и «Новой персоны» нет', () => {
+    personasRef.current = [PERSONA];
+    const html = renderPane(projectWith('editor', 'subj-1'));
+    expect(countOf(html, CHAT), 'чат с персоной куратору (RunTurn открыт)').toBe(1);
+    expect(countOf(html, EDIT), 'правка карточки куратору (editCard — право куратора предмета)').toBe(1);
+    expect(countOf(html, LEAD_MENU), '⋯-меню (makeLead/delete — 409 child_subject_persona) куратору').toBe(0);
+    expect(countOf(renderSidebar(projectWith('editor', 'subj-1')), NEW_PERSONA), 'создание персоны куратору').toBe(0);
+  });
+
   it('владелец: «Поговорить», «Редактировать», ⋯-меню и «Новая персона» — всё есть', () => {
     personasRef.current = [PERSONA];
     const html = renderPane(projectWith('owner'));
@@ -141,6 +154,15 @@ describe('ProjectPersonasPanel: вкладка «Память» по роли (W
     const html = renderPaneMemory(projectWith('editor'));
     expect(countOf(html, ADD_CARD), 'карточка ручного добавления редактору').toBe(0);
     expect(countOf(html, ADD_BTN), '«Запомнить» редактору').toBe(0);
+  });
+
+  // КП-Ф1: память репетитора правит и куратор (memoryWrite — ConfigurePersonas
+  // проекта-предмета, ADR-041 ред. 7): карточка и «Запомнить» на месте
+  it('куратор проекта-предмета: карточка добавления и «Запомнить» на месте', () => {
+    personasRef.current = [PERSONA];
+    const html = renderPaneMemory(projectWith('editor', 'subj-1'));
+    expect(countOf(html, ADD_CARD), 'карточка добавления куратору').toBe(1);
+    expect(countOf(html, ADD_BTN), '«Запомнить» куратору').toBe(1);
   });
 
   it('владелец и без myRole: карточка добавления на месте, как раньше', () => {

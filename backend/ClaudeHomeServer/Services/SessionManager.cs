@@ -938,10 +938,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         string? resumeSessionId = null, string? name = null, string? model = null, string? agentName = null,
         string? effort = null, string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? createdByUserId = null, string? privateToUserId = null,
-        string? childSpace = null, string? childSubject = null, string? providerKey = null)
+        string? childSpace = null, string? childSubject = null, string? providerKey = null,
+        string? sessionId = null)
         => await _creation.CreateAsync(projectId, mode, resumeSessionId, name, model, agentName, effort,
             personaId, taskExecution, taskId, onboardingKind, createdByUserId, privateToUserId,
-            childSpace, childSubject, providerKey);
+            childSpace, childSubject, providerKey, sessionId);
 
     public async Task<Session> CreateChatAsync(string ownerId, ClaudeMode mode,
         string? resumeSessionId = null, string? name = null, string? model = null, string? effort = null,

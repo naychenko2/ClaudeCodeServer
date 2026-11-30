@@ -23,7 +23,7 @@ import type { PersonaDto, ProjectDto, SessionDto } from '../api/types.ts';
 import type { PendingMessage } from '../protocol/serverMessages.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
 import { formatQueueLines, userMessageLabel, type LiveSession } from '../session/controller.ts';
-import { cellWidth, truncateToCells } from './context-line.ts';
+import { cellWidth, truncateToCells } from '../tui/cells.ts';
 import { TerminalRenderer } from './renderer.ts';
 import { TextPicker } from './text-picker.ts';
 

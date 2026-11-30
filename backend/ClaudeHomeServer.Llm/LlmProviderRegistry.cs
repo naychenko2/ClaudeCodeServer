@@ -613,7 +613,7 @@ public class LlmProviderRegistry
         var p = ResolveByModel(model);
         if (p is null) return null;
         if (!p.Enabled)
-            throw new InvalidOperationException(
+            throw new ProviderNotConfiguredException(
                 $"Провайдер «{p.DisplayName}» не настроен: задай LlmProviders:{p.Key}:ApiKey в appsettings.Local.json");
 
         var main = string.IsNullOrWhiteSpace(model) ? p.Models.FirstOrDefault()?.Id ?? "" : model!;

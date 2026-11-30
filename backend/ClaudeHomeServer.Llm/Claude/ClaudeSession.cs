@@ -7166,14 +7166,16 @@ public class ClaudeSession : ILlmSessionAdapter
 
         var transcriptPath = TranscriptProbe.FindMainTranscriptExact(
             HostProfileRootOfRun(), _runCwd ?? _rootPath, Info.ClaudeSessionId ?? "");
+        // Batch-проба (P2): ОДИН обратный проход точного транскрипта на весь набор id вместо
+        // чтения файла на каждый id. Доказательство — только точные формы записей (user.uuid,
+        // queued_command.source_uuid, remove absorbed_mid_turn.commandUuid — TranscriptProbe);
+        // эхо, события хода и сам fact записи в stdin им не являются.
+        var proven = TranscriptProbe.FindSteerProofIds(transcriptPath, ids);
         var completed = new List<string>();
         var unproven = new List<string>();
         foreach (var id in ids)
         {
-            // Доказательство — только uuid в своём транскрипте. Эхо, события хода и сам fact
-            // записи в stdin им не являются.
-            if (transcriptPath is not null && TranscriptProbe.ContainsUserUuid(transcriptPath, id))
-                completed.Add(id);
+            if (proven.Contains(id)) completed.Add(id);
             else unproven.Add(id);
         }
 

@@ -152,6 +152,7 @@ public class ParticipantTurnFrameGuardTests : IClassFixture<ParticipantFrameFixt
         new("tasks", "tasks_toggle_subtask", P, "то же", "{{sc}}", "{\"taskId\":\"{{pt}}\"}"),
         new("tasks", "tasks_run_executor", P, "то же; личная задача не запускается", "{{sc}}", "{\"id\":\"{{pt}}\"}"),
         new("tasks", "tasks_create", P, "чужой projectId — отказ (:833-835); default — свой проект (:219); в вызове личный проект", "{{sc}}", "{\"title\":\"PERSONAL-задача2-{{tag}}\",\"projectId\":\"{{pp}}\"}"),
+        new("tasks", "tasks_start_feature", P, "чужой projectId — отказ (NarrowDenied); свой проект — работает, гейты сервиса (допуск персоны и руководитель проекта) в тестовом хосте отказывают до эффекта; в вызове личный проект", "{{sc}}", "{\"projectId\":\"{{pp}}\",\"title\":\"PERSONAL-фича-{{tag}}\",\"briefText\":\"x\"}"),
         new("tasks", "tasks_find_duplicate", X, "не проверяется поведенчески: предотбор кандидатов идёт через дешёвую AI-модель (FindDuplicateAsync), в тестовом хосте модели нет — отказ до работы", "{{sc}}", "{\"title\":\"задача {{tag}}\"}"),
         new("tasks", "tasks_board_columns", P, "доска своего проекта — дефолтные колонки, данных владельца нет (:186-198)", "{{sc}}", "{}"),
 

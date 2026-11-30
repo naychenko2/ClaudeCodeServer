@@ -412,8 +412,22 @@ public sealed class SessionHistory
                 acc.OnTeamPlanUpdated(req.Plan.Id, req.Plan, req.Approved);
             else
                 acc.OnTeamPlan(req.Plan);
-            DeferredRun.FireAndForget(acc.SaveSnapshotAsync(_history),
-                $"сохранение истории после правки карточки плана ({sessionId})");
+            // Барьер ждём, а не fire-andforget (регресс H2-хвоста a7ee1a52b, дефект 0fdf380a):
+            // до старта consumer'а через Task.Run первый снимок дописывался на том же потоке
+            // и карточка была на диске к return метода; теперь без await'а она в полёте —
+            // а на этот факт опираются и читатель (TeamWaveService.cs:215 «SavePlanCardAsync —
+            // синхронно до return/release»), и «после-рестартовый» путь (GetTeamPlanAsync/
+            // FindActivePlanAsync читают план с диска), и сам тест m1 (TeamWaveServiceTests.
+            // StartWave_ДваНезависимыхСнимкаПланаПослеРестарта). Жёсткий сбой процесса в окне
+            // коалесцирования иначе терял бы только что опубликованный план — источник правды
+            // автономного цикла. Путь редкий (публикация/раздача/перевыдача — не read-loop),
+            // цена барьера — одна запись; сбой диска не роняет публикацию: карточка остаётся
+            // в аккумуляторе, следующий барьер допишет (тот же контракт, что у AppendStoredAsync).
+            try { await acc.SaveSnapshotAsync(_history); }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "Сохранение истории после правки карточки плана ({SessionId}) не удалось", sessionId);
+            }
             return true;
         }
 

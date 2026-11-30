@@ -36,6 +36,14 @@ namespace ClaudeHomeServer.Services;
 /// запрос, которого никто не ждёт, не становится необработанным фоновым исключением
 /// (наблюдение — наблюдатель в ScheduleSnapshot). Барьер, которому есть ждущий, получает
 /// исключение через свой await.
+///
+/// Окно потери (хвост H1, заявлено на H2): при остановке и прерывании барьеры ставит
+/// вызывающий — shutdown: SessionHistory.FlushAllAccumulators внутри KillAllProcesses,
+/// «Стоп»: FlushAccumulatorSnapshot (оба — H2). Самая очередь стоп-крюка не имеет:
+/// жёсткое завершение процесса (без штатной остановки) оставляет не записанными
+/// pending-запросы незакрытого окна — последнее состояние теряется в пределах окна.
+/// Решение о значении окна (History:SnapshotCoalesceMs) — ЖДЁТ РЕШЕНИЯ АНДРЕЯ
+/// (docs/research/chat-perf-wave2-results-2026-11.md §9).
 /// </summary>
 internal sealed class SessionHistoryWriteQueue
 {
@@ -56,7 +64,8 @@ internal sealed class SessionHistoryWriteQueue
     private readonly List<Request> _pending = [];
     private Timer? _windowTimer;
     // Канал записи — последний переданный (тот же ChatHistoryService на всю жизнь сессии);
-    // window-таймер не может знать его заранее, consumer берёт его при работе
+    // window-таймер не может знать его заранее, consumer берёт его под _gate вместе с batch'ем
+    // (чтение — на том же локе, что и запись: хвост H1, ревью cacccf14 п.4)
     private ChatHistoryService? _svc;
     // Очередь batch'ей и признак живого consumer'а (H2): consumer единственный и
     // последовательный — каждый следующий batch пишется только после полного завершения
@@ -217,7 +226,12 @@ internal sealed class SessionHistoryWriteQueue
     {
         if (_consumerRunning) return;
         _consumerRunning = true;
-        _ = ConsumerLoopAsync();
+        // Старт на thread pool, не прямым вызовом из потока постановки (хвост H2, ревью
+        // 3add7392 п.3): прямой запуск под _gate довёл бы первую запись до конца на потоке
+        // постановщика (первый await — WaitAsync — при свободном семафоре завершается сразу),
+        // и горячий путь встал бы на диск, удерживая лок. Потерянного пробуждения нет:
+        // consumer первым делом берёт _gate, а batch уже в очереди.
+        _ = Task.Run(ConsumerLoopAsync);
     }
 
     // Единственный последовательный consumer (H2): берёт batch'и по одному и пишет их
@@ -228,6 +242,7 @@ internal sealed class SessionHistoryWriteQueue
         while (true)
         {
             List<Request> batch;
+            ChatHistoryService svc;
             lock (_gate)
             {
                 if (_batches.Count == 0)
@@ -236,18 +251,22 @@ internal sealed class SessionHistoryWriteQueue
                     return;
                 }
                 batch = _batches.Dequeue();
+                // _svc пишется под _gate — читается на том же локе, вместе с batch'ем
+                // (хвост H1, ревью cacccf14 п.4): значение — один экземпляр на жизнь сессии,
+                // но чтение вне лока формально гонка.
+                svc = _svc!;
             }
-            await WriteBatchAsync(batch);
+            await WriteBatchAsync(batch, svc);
         }
     }
 
     // Обёртка-страховка: исключение вне ядра записи (например, из WaitAsync) не должно
     // ронять цепочку и тонуть в UnobservedTaskException — fault'ит batch сам.
-    private async Task WriteBatchAsync(List<Request> batch)
+    private async Task WriteBatchAsync(List<Request> batch, ChatHistoryService svc)
     {
         try
         {
-            await WriteBatchCoreAsync(batch);
+            await WriteBatchCoreAsync(batch, svc);
         }
         catch (Exception ex)
         {
@@ -255,9 +274,8 @@ internal sealed class SessionHistoryWriteQueue
         }
     }
 
-    private async Task WriteBatchCoreAsync(List<Request> batch)
+    private async Task WriteBatchCoreAsync(List<Request> batch, ChatHistoryService svc)
     {
-        var svc = _svc!;
         // Сериализация с внеходовыми прямыми записями (fal/glif, правки карточек): два
         // писателя одного history.json не допущены
         await _saveLock.WaitAsync();
@@ -295,15 +313,24 @@ internal sealed class SessionHistoryWriteQueue
         }
         finally
         {
-            // Счётчик — каждая попытка записи, не только успешная (тот же учёт, что у
-            // прямого пути до H1): сбой записи тоже стоит времени. Учёт ДО резолва batch'а:
-            // иначе await барьера разбудил бы тест/финализацию раньше инкремента
-            if (attempted)
+            try
             {
-                Interlocked.Increment(ref _writeCount);
-                _recordWrite(sw.ElapsedMilliseconds);
+                // Счётчик — каждая попытка записи, не только успешная (тот же учёт, что у
+                // прямого пути до H1): сбой записи тоже стоит времени. Учёт ДО резолва batch'а:
+                // иначе await барьера разбудил бы тест/финализацию раньше инкремента
+                if (attempted)
+                {
+                    Interlocked.Increment(ref _writeCount);
+                    _recordWrite(sw.ElapsedMilliseconds);
+                }
             }
-            _saveLock.Release();
+            finally
+            {
+                // Release — в собственном finally (хвост H2, ревью 3add7392 п.5): бросивший
+                // колбэк метрик не должен оставлять семафор захваченным — иначе все
+                // последующие записи этого чата встали бы навсегда.
+                _saveLock.Release();
+            }
         }
         // Единый резолв после finally-учёта: успех, «нечего писать» и fault — один хвост
         if (failure is not null)

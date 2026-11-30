@@ -15,9 +15,6 @@ public class ChatHistoryService
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
-    // Для ChatHistoryReadCache: оценка размера снимка — теми же опциями, что сам файл истории.
-    internal static JsonSerializerOptions HistoryOptions => _opts;
-
     // Read-only LRU холодных чтений (H3). Бюджеты — из разреза chat-perf-wave2, числа ждут
     // решения Андрея: History:ReadCacheBudgetMiB (256) и History:ReadCacheMaxFileMiB (20).
     // Бюджет 0 — кэш выключен; мусорное значение конфига читается как дефолт (описка
@@ -58,6 +55,9 @@ public class ChatHistoryService
     // append/backfill, правка карточек) обязаны звать LoadAsync: им нужен мутабельный
     // список, а не разделяемый снимок. Доступ к чату (owner/visible) — забота вызывающего
     // ДО этого метода: кэш ключуется csid и не может сделать скрытый чат видимым.
+    // Контракт read-only распространяется и на элементы возвращаемого списка (хвост H3,
+    // ревью ee5a5d2f №5): при хите это те же объекты StoredMessage, разделяемые с другими
+    // читателями кэша, — вызывающий обязан их НЕ мутировать; нужна мутация — её путь LoadAsync.
     public async Task<IReadOnlyList<StoredMessage>> LoadReadOnlyAsync(string claudeSessionId)
     {
         var path = GetPath(claudeSessionId);
@@ -89,7 +89,11 @@ public class ChatHistoryService
             var json = await File.ReadAllTextAsync(path);
             return JsonSerializer.Deserialize<List<JsonElement>>(json, _opts);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        // Любое исключение, не только IO/JSON (хвост H3, ревью ee5a5d2f №3): и прежний
+        // JsonFileStore.Load гасил Exception и тихо отдавал пустой список — неизвестная
+        // ошибка десериализации (например, NotSupportedException конвертера) не должна
+        // вылетать наружу из LoadAsync вместо «пусто + откат на синхронный путь».
+        catch (Exception)
         {
             return JsonFileStore.Load<List<JsonElement>>(path, _opts);
         }
@@ -215,7 +219,9 @@ public class ChatHistoryService
     // холодных карточек, что у LoadAsync, но без обёртки async в блок. internal — для
     // синхронных мест ядра (SessionHistory.GetOpenTeamEscalationsSync), не для новых
     // вызовов вне их: новый код предпочитает awaitable-цепочку.
-    internal List<StoredMessage> LoadSync(string claudeSessionId)
+    // virtual — общая точка подмены с LoadAsync (хвост H3, ревью ee5a5d2f №4): тестовые
+    // фейки, задерживающие/гейтующие чтение, должны действовать и на синхронных путях.
+    internal virtual List<StoredMessage> LoadSync(string claudeSessionId)
     {
         var messages = DeserializeMessages(JsonFileStore.Load<List<JsonElement>>(GetPath(claudeSessionId), _opts));
         NormalizeColdCards(messages);

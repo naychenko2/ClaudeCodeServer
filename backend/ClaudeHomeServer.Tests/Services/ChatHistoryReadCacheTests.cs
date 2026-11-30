@@ -33,6 +33,10 @@ public class ChatHistoryReadCacheTests : IDisposable
     private static List<StoredMessage> History(int n, int textLen = 8) =>
         Enumerable.Range(0, n).Select(i => (StoredMessage)new StoredTextMessage($"record-{i}-{new string('x', textLen)}")).ToList();
 
+    // Та же длина записей, другой хвост — версия файла не меняется, отличается только содержимое
+    private static List<StoredMessage> HistorySameLen(int n, string tail) =>
+        Enumerable.Range(0, n).Select(i => (StoredMessage)new StoredTextMessage($"record-{i}-{tail}")).ToList();
+
     private static string TextOf(IReadOnlyList<StoredMessage> messages) =>
         string.Join("|", messages.OfType<StoredTextMessage>().Select(m => m.Text));
 
@@ -70,6 +74,30 @@ public class ChatHistoryReadCacheTests : IDisposable
         // Удаление истории: кэш не должен отвечать удалённым чатом
         sut.Delete(sid);
         (await sut.LoadReadOnlyAsync(sid)).Should().BeEmpty("после Delete кэш не возвращает снимок");
+    }
+
+    // Инвалидация по Save — явным Invalidate, а не совпадением версии (хвост H3, ревью
+    // ee5a5d2f №1): запись через сервис той же длины с возвращённым mtime не меняет версию
+    // файла — без Invalidate старый снимок ответил бы stale-hit. Мутация «убрать
+    // _readCache.Invalidate из SaveAsync» краснит этот тест.
+    [Fact]
+    public async Task ReadCache_SaveSameLengthSameMtime_InvalidateWins()
+    {
+        var sid = Guid.NewGuid().ToString("N");
+        var sut = Sut(256, 20);
+        await sut.SaveAsync(sid, History(2)); // текст "record-N-xxxxxxxx"
+        var first = await sut.LoadReadOnlyAsync(sid);
+
+        var mtime = File.GetLastWriteTimeUtc(PathOf(sid));
+        // Тот же размер файла байт-в-байт: замена только ASCII той же длины
+        // (кириллица в JSON экранируется \uXXXX и длину меняет)
+        await sut.SaveAsync(sid, HistorySameLen(2, "altxxxxx"));
+        File.SetLastWriteTimeUtc(PathOf(sid), mtime); // и тот же mtime: версия не изменилась
+
+        var afterSave = await sut.LoadReadOnlyAsync(sid);
+        afterSave.Should().NotBeSameAs(first,
+            "версия та же — только явная инвалидация при Save не даёт старому снимку ответить");
+        TextOf(afterSave).Should().Contain("alt", "после записи — свежее содержимое, не кэшированное");
     }
 
     // Внешняя запись мимо сервиса: mtime возвращён на прежний (гранулярность времени

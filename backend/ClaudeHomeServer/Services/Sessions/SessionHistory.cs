@@ -141,10 +141,24 @@ public sealed class SessionHistory
     // быть на диске до выхода из RecordUserInterrupt. Ход не закрывается — барьер через
     // очередь пишет последнее состояние без FlushAsync. Блокирует поток вызова на время
     // записи (мс); consumer живёт на thread pool, дедлока нет.
+    // Хвост H2 (ревью 3add7392 п.4): сбой записи НЕ уходит пользователю ошибкой «Стоп» —
+    // до H2 он был лишь строкой в stderr (fire-and-forget), и возврат к ней же лучше, чем
+    // IOException через весь InterruptCore в хаб. Отметка при этом не теряется: она уже в
+    // аккумуляторе (живая лента показывает её сразу), сбой касается только durable-части.
+    // Потолок 15 с — тот же, что у FlushAllAccumulators: зависший диск не должен держать
+    // запросный поток бесконечно; при потолке запись остаётся в полёте (consumer допишет).
     internal void FlushAccumulatorSnapshot(SessionEntry entry)
     {
         if (entry.Accumulator is not { } acc) return;
-        acc.FlushPendingAsync(_history).GetAwaiter().GetResult();
+        try
+        {
+            if (!acc.FlushPendingAsync(_history).Wait(TimeSpan.FromSeconds(15)))
+                _log.LogWarning("Сброс отметки «Стоп» ({SessionId}) не уложился в 15 с", entry.Info.Id);
+        }
+        catch (AggregateException ex)
+        {
+            _log.LogWarning(ex.GetBaseException(), "Сброс отметки «Стоп» ({SessionId}) не записан", entry.Info.Id);
+        }
     }
 
     // H2 (shutdown): немедленный сброс последних состояний ВСЕХ аккумуляторов — один

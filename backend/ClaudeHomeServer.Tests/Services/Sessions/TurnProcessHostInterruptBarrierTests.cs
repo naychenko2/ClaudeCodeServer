@@ -96,4 +96,47 @@ public class TurnProcessHostInterruptBarrierTests : IDisposable
         loaded.Should().ContainSingle(m => m is StoredInterruptedMessage,
             "после возврата «Стоп» history.json содержит отметку прерывания (durable)");
     }
+
+    // Фейк «сбойного диска»: каждая запись бросает, как отказ ФС (тот же приём, что
+    // FailingHistoryService в SessionHistoryWriteQueueTests).
+    private sealed class FailingHistoryService : ChatHistoryService
+    {
+        internal FailingHistoryService(string dataDir) : base(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DataPath"] = Path.Combine(dataDir, "projects.json"),
+            }).Build())
+        {
+        }
+
+        public override Task SaveAsync(string claudeSessionId, List<StoredMessage> messages) =>
+            throw new IOException("диск отказался писать");
+    }
+
+    // Хвост H2 (ревью 3add7392 п.4): сбой диска в «Стоп» не возвращает ошибку человеку и
+    // не теряет отметку: исключение барьера гасится логом (до H2 сбой был только строкой в
+    // stderr), отметка остаётся в аккумуляторе — живая лента показывает её сразу, сбой
+    // касается только durable-части. Мутация «вернуть FlushAccumulatorSnapshot к
+    // GetResult() без try/catch» краснит тест: Interrupt бросает IOException в хаб.
+    [Fact]
+    public async Task Стоп_СбойДиска_НеОшибкаЧеловека_ОтметкаВАккумуляторе()
+    {
+        var svc = new FailingHistoryService(_tempDir);
+        using var host = SessionCoreTestHost.Build(_tempDir, s => s.AddSingleton<ChatHistoryService>(svc));
+        var projectDir = Directory.CreateDirectory(Path.Combine(_tempDir, "proj")).FullName;
+        var project = host.Services.GetRequiredService<ProjectManager>()
+            .Create("P", projectDir, "owner-id", "owner");
+        var chat = await host.Manager.CreateAsync(project.Id, ClaudeMode.Auto);
+
+        var entry = host.Services.GetRequiredService<SessionStore>().Sessions[chat.Id];
+        entry.Info.Status = SessionStatus.Working;
+        await host.Services.GetRequiredService<SessionHistory>().EnsureAccumulatorAsync(entry);
+        entry.Accumulator!.OnUserMessage("задача", []);
+
+        var stop = () => host.Services.GetRequiredService<TurnProcessHost>().Interrupt(chat.Id);
+        stop.Should().NotThrow("сбой записи отметки не должен возвращаться человеку ошибкой «Стоп»");
+
+        entry.Accumulator!.GetAll().Should().Contain(m => m is StoredInterruptedMessage,
+            "отметка не теряется при сбое записи: она в аккумуляторе и в живой ленте");
+    }
 }

@@ -226,8 +226,12 @@ public sealed class TurnCompletion : ITurnMessageSink
                 case ThinkingDeltaMessage m: acc.OnThinkingDelta(m.Text); break;
                 case AgentTextMessage m:
                     acc.OnAgentText(m.ParentToolUseId, m.Text);
-                    // H1: reload посреди долгого сабагента видит уже написанное — но снимок
-                    // идёт через очередь записи: read-loop не ждёт диск (разрез §2.1, «текст сабагента»)
+                    // H1: снимок текста сабагента идёт через очередь записи: read-loop не ждёт
+                    // диск (разрез §2.1, «текст сабагента»). Честная гарантия: reload видит
+                    // последнее СОСТОЯНИЕ момента записи — первая запись окна приходит не раньше
+                    // конца окна коалесцирования (≤CoalesceMs), а не каждый хвост строки сразу
+                    // (хвост H1, ревью cacccf14 п.3: прежняя формулировка «видит уже написанное»
+                    // окно 2 с описывала неверно).
                     acc.ScheduleSnapshot(_history);
                     break;
                 case AgentThinkingMessage m: acc.OnAgentThinking(m.ParentToolUseId, m.Text); break;

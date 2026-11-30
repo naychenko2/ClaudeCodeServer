@@ -70,7 +70,11 @@ internal sealed class SubagentStreamWatcher : IDisposable
     private readonly SemaphoreSlim _scanLock = new(1, 1);
 
     // Счётчики drain (CP2-00): входы в DrainAsync и суммарное время немедленных сканов.
-    // Interlocked — DrainAsync зовут разные потоки read-loop'а хода.
+    // DrainAsync зовут разные потоки read-loop'а хода — пара (Calls, MsTotal) обновляется
+    // и снимается одной критической секцией под _drainCounters (хвост ревью 0eb3f704):
+    // два независимых Interlocked делили страт-дрейн между двумя дельтами — следующая
+    // дельта получала время без вызова, против «0 вызовов — настоящий ноль».
+    private readonly object _drainCounters = new();
     private long _drainCalls;
     private long _drainMsTotal;
     // Файлы с назначенной перепроверкой обрыва (защита от второй эмиссии тем же bg_done);
@@ -188,7 +192,6 @@ internal sealed class SubagentStreamWatcher : IDisposable
         if (IsDisposed) return;
         // Замер drain (CP2-00): каждый вход в DrainAsync с длительностью немедленного скана.
         // Считается даже при сбое скана — сбой тоже стоит времени read-loop'а.
-        Interlocked.Increment(ref _drainCalls);
         var sw = Stopwatch.StartNew();
         try { await ScanAsync(); }
         catch (Exception ex)
@@ -197,7 +200,13 @@ internal sealed class SubagentStreamWatcher : IDisposable
         }
         finally
         {
-            Interlocked.Add(ref _drainMsTotal, sw.ElapsedMilliseconds);
+            // Вызов и время — в одной критической секции: дельта, снятая посреди этого
+            // drain'а, не разрывает пару (страт-выезд уходит в следующую дельту целиком).
+            lock (_drainCounters)
+            {
+                _drainCalls++;
+                _drainMsTotal += sw.ElapsedMilliseconds;
+            }
         }
     }
 
@@ -207,9 +216,17 @@ internal sealed class SubagentStreamWatcher : IDisposable
     // удваивалась с каждым ходом пачки. Остаток параллельного drain после снятия уезжает
     // в следующий ход — как у write-фаз (TurnAccumulator.TakeWritePhaseDelta).
     // 0 вызовов — настоящий ноль: ход был без drain'а.
-    internal (int Calls, long MsTotal) TakeDrainDelta() =>
-        ((int)Interlocked.Exchange(ref _drainCalls, 0),
-         Interlocked.Exchange(ref _drainMsTotal, 0));
+    internal (int Calls, long MsTotal) TakeDrainDelta()
+    {
+        lock (_drainCounters)
+        {
+            var calls = _drainCalls;
+            var ms = _drainMsTotal;
+            _drainCalls = 0;
+            _drainMsTotal = 0;
+            return ((int)calls, ms);
+        }
+    }
 
     /// <summary>
     /// Прогон агента(ов) объявлен завершённым: дочитываем хвост транскрипта и отдаём паспорта

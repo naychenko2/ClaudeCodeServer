@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text.Json;
 using ClaudeHomeServer.Protocol;
 
 namespace ClaudeHomeServer.Services;
@@ -9,6 +8,10 @@ namespace ClaudeHomeServer.Services;
 // внутри той же секунды не сдвинула бы время, но меняет длину почти всегда.
 // null — файла нет. Отрицательный мутабельный смысл отсутствует: снимок версии снимается
 // с диска дважды (до и после чтения) и сравнивается как значение.
+// Известное ограничение (хвост H3, ревью ee5a5d2f №6): на грубой ФС (exFAT/сетевые, гранулярность
+// 2 с) перезапись той же длины в той же секунде версию не меняет — старый снимок ответил бы stale.
+// На NTFS/ext4 (100 нс/нс) риск близок к нулю, а записи через сервис страхует Invalidate.
+// Усиление ключа (счётчик записей или хэш префикса) — к шагу S3, здесь это задокументировано.
 internal sealed record HistoryFileVersion(DateTime Mtime, long Length)
 {
     public static HistoryFileVersion? Of(string path)
@@ -34,8 +37,11 @@ internal sealed record HistoryFileVersion(DateTime Mtime, long Length)
 // неизменяемый список. Писатели в кэш не заходят вовсе — их путь это LoadAsync
 // (свежий мутабельный список); гидратация аккумулятора, append/backfill и правка
 // карточек остаются вне кэша по контракту.
+// Контракт «read-only» держится и на элементах снимка (хвост H3, ревью ee5a5d2f №5):
+// это те же объекты StoredMessage, разделяемые всеми читателями кэша, — читающий
+// обязан НЕ мутировать их; нужна мутация — её путь LoadAsync, свой список.
 //
-// Вытеснение — LRU по оценочному размеру снимков: при переходе бюджета вытесняем
+// Вытеснение — LRU по размеру файла, с которого снят снимок: при переходе бюджета вытесняем
 // давно не затребованные до половины бюджета (та же гистерезис-схема, что у
 // PrefixFingerprintCache). Файл больше порога в кэш не помещается до шага S3
 // (сегментация >20 МиБ) — единичная гигантская история не должна съедать весь бюджет.
@@ -101,7 +107,10 @@ internal sealed class ChatHistoryReadCache
     internal IReadOnlyList<StoredMessage> PutAndSnapshot(string csid, HistoryFileVersion version, List<StoredMessage> messages)
     {
         if (Disabled || version.Length > _maxFileBytes) return messages;
-        var size = EstimateSize(messages);
+        // Размер снимка — длина его файла на диске: тот же JSON, что мы только что прочитали.
+        // Прежняя оценка пересериализовала всю историю на каждом холодном промахе — ровно та
+        // работа, от которой чтение и уходило в кэш (хвост H3, ревью ee5a5d2f №2).
+        var size = version.Length;
         if (size > _budgetBytes) return messages;
         if (_entries.TryGetValue(csid, out var old)) Interlocked.Add(ref _totalBytes, -old.Size);
         // Разделяемый снимок: мутабельный список читателя в кэш не входит —
@@ -121,19 +130,6 @@ internal sealed class ChatHistoryReadCache
     internal void Invalidate(string csid)
     {
         if (_entries.TryRemove(csid, out var removed)) Interlocked.Add(ref _totalBytes, -removed.Size);
-    }
-
-    // Оценочный размер снимка — сериализованная длина записей (тот же JSON, что на диске).
-    // Оценка не точная: бюджет вытеснения — приближение, корректность на нём не стоит.
-    private static long EstimateSize(List<StoredMessage> messages)
-    {
-        long total = 0;
-        foreach (var m in messages)
-        {
-            try { total += JsonSerializer.SerializeToUtf8Bytes(m, ChatHistoryService.HistoryOptions).LongLength; }
-            catch (Exception ex) when (ex is JsonException or NotSupportedException) { }
-        }
-        return total;
     }
 
     private void TrimIfOverBudget()

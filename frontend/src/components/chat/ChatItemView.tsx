@@ -56,6 +56,7 @@ import { PersonaAskView, isPersonaAsk } from './PersonaAskView';
 import { PersonaTaskView, isAgentToolUse } from './PersonaTaskView';
 import { WidgetView, isWidgetShow } from './WidgetView';
 import { TaskRunExecutorView, isTasksCreate, isTasksRunExecutor } from './TaskCreatedView';
+import { FeatureWorkflowConfirmedCard } from './FeatureWorkflowConfirmedCard';
 import type { ActivityEntry } from './timeline';
 import { AskQuestionView } from './AskQuestionView';
 import { PlanReviewView } from './PlanReviewView';
@@ -2108,6 +2109,11 @@ export const ChatItemView = memo(function ChatItemView({ item, index, online, st
         </div>
       );
     }
+
+    case 'feature_workflow_confirmed':
+      // Снимок авто-выбора маршрута при создании фичи (B2): отдельная компактная карточка,
+      // без кнопок и действий — она ничего не запускает
+      return <FeatureWorkflowConfirmedCard item={item} />;
 
     case 'hands_notice': {
       // Строка о руках локального проекта: остановка на устройстве — янтарная, как

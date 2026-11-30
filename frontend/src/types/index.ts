@@ -677,6 +677,14 @@ export type ServerMessage = { sessionId: string } & (
   // Явная остановка цикла «до готово» в ленту — человекочитаемый текст (лимит/ошибка/ручной
   // стоп), готовый с сервера. reason ∈ limit|error|manual (см. WorkLoopStoppedMessage)
   | { type: 'work_loop_stopped'; reason: string; text: string }
+  // Карточка «маршрут фичи выбран автоматически» (B2, разрез 6c51a42a §4): живая копия
+  // StoredFeatureWorkflowConfirmedMessage — состав ровно тот же, что у записи истории
+  // (живая лента и перезагрузка по истории показывают одно и то же). Шлётся ровно один
+  // раз на фичу — после удачной записи в историю. confirmationSource ∈ model|default
+  // (WorkflowConfirmationSources); ручное подтверждение в ленту не приходит.
+  // featureId — ключ дедупа: веерная доставка и история+live дают одну карточку.
+  | { type: 'feature_workflow_confirmed'; featureId: string; projectId?: string | null; featureTitle: string;
+      templateId: string; templateName: string; skipped: string[]; confirmationSource: string; timestamp: number }
   // Режим «Командная реализация»: приходит при каждом изменении (вкл/стадия/волна/авто/стоп)
   // modeLocked/planVersion — Э8: план-режим навязан чату (интервью/планирование),
   // версия текущего плана итерации
@@ -1012,6 +1020,13 @@ export type ChatItem =
   // Остановка цикла «до готово»: текст готов на сервере (лимит/ошибка/ручной стоп),
   // фронт его не собирает — иначе разъедется с сервером при смене лимита
   | { kind: 'work_loop_stopped'; reason: string; text: string }
+  // Карточка «маршрут фичи выбран автоматически» (B2): снимок авто-выбора, сделанного
+  // при создании фичи (тот же FeatureWorkflowReport, что на задаче). featureId — ключ
+  // дедупа: повторный live и история+live дают ровно одну карточку, разные фичи — свои.
+  // confirmationSource — словарь бэка (model|default, WorkflowConfirmationSources);
+  // незнакомое значение карточку не роняет — оно показывается как есть
+  | { kind: 'feature_workflow_confirmed'; featureId: string; projectId?: string | null; featureTitle: string;
+      templateId: string; templateName: string; skipped: string[]; confirmationSource: string; timestamp: number }
   // Строка ленты о руках локального проекта (hands_notice или остановка рук на устройстве).
   // Live-only: события эфемерные, в историю не пишутся
   | { kind: 'hands_notice'; text: string; tone: 'neutral' | 'warning' }

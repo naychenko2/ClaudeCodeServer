@@ -41,6 +41,22 @@ describe('filterChildFeed: белый список видов', () => {
     expect(kept(entries)).toEqual(['text']);
   });
 
+  // F2 (авто-выбор маршрута): детский default-deny не меняли — новый kind в белый список
+  // не заводился. Первая проверка — факт отсутствия в зеркале бэкового списка (мутация
+  // «добавить в FEED_KINDS» краснит её); вторая — поведение фильтра при прежнем списке.
+  it('feature_workflow_confirmed не заведён в детский белый список (default-deny не менялся)', () => {
+    expect(FEED_KINDS).not.toContain('feature_workflow_confirmed');
+  });
+
+  it('feature_workflow_confirmed — вне белого списка, в детскую ленту не идёт', () => {
+    const entries = run([
+      { kind: 'text', text: 'готово' },
+      { kind: 'feature_workflow_confirmed', featureId: 'f1', featureTitle: 'Ф', templateId: 't',
+        templateName: 'Полный цикл', skipped: [], confirmationSource: 'model', timestamp: 1 },
+    ]);
+    expect(kept(entries)).toEqual(['text']);
+  });
+
   it.each([
     { kind: 'rate_limit', limitType: 'x' },
     { kind: 'provider_limit', providers: [] },

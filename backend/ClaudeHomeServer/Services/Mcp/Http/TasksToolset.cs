@@ -889,64 +889,23 @@ public sealed class TasksToolset(
 
             case "tasks_start_feature":
             {
-                // Запуск фичи (B1 разреза «Персоны заводят фичи сами»): один MCP-вход в
-                // FeatureStartService. Анти-рекурсия — тот же гейт, что у записи в чужие чаты
-                // (WorkspaceToolset.DelegatedDenied): fail-closed без вызывателя, depth=0 —
-                // новый платный ход из persona_ask/делегированного хода глубины 1+ запрещён;
-                // tasks_run_executor на глубину 1 не переносится (RunExecutorAllowedDepth здесь не та ось).
-                var gate = DelegatedTurnGate.Decide(
-                    sessions, context.OwnerId, session.Id,
-                    "Запуск фичи",
-                    alsoWhenExecutorSuppressed: false,
-                    allowInTeamImplement: false,
-                    failOpenWhenUnknown: false,
-                    allowedDepth: 0);
-                if (!gate.Allowed) return Deny(gate.DenyText!);
-
-                // Аргументы, которыми метод не управляется (разрез §1): пришли — отказ до записи,
-                // иначе модель считала бы, что назначила модель/персону/подтверждение маршрута.
-                var forbidden = ForbiddenArg(arguments);
-                if (forbidden is not null) return Deny($"Аргумент «{forbidden}» методу не принадлежит: " +
-                    "модель/персону/маршрут решает сервер — ведущий чат и маршрут фичи (invalid_argument)");
-
-                // Всё ниже — FeatureStartService: контракт → допуск → право → руководитель →
-                // бриф-заметка → запись → сага (чат → эпик → инициатор). Отказы до записи —
-                // без исключения и побочных эффектов; зарезервированные GUID наружу не едут.
-                var outcome = await featureStarts.StartAsync(new FeatureStartService.StartRequest(
-                    TenantOwnerId: context.OwnerId,
-                    CallerSession: session,
-                    CallerPersona: persona,
-                    ProjectId: StringArg(arguments, "projectId"),
-                    Title: StringArg(arguments, "title"),
-                    BriefText: OptionalArg(arguments, "briefText"),
-                    BriefNoteId: OptionalArg(arguments, "briefNoteId"),
-                    PreferredRoute: OptionalArg(arguments, "preferredRoute")));
+                // Старт фичи (B1; B4 — единый вход обеих дверей): гейты вызова и старт — один
+                // InvokeAsync FeatureStartService; stdio-дверь (внутренний REST-адаптер) зовёт
+                // его же — второй реализации вызова нет по построению.
+                var outcome = await featureStarts.InvokeAsync(
+                    context.OwnerId, session, persona,
+                    arguments.Select(kv => kv.Key).ToList(),
+                    StringArg(arguments, "projectId"),
+                    StringArg(arguments, "title"),
+                    OptionalArg(arguments, "briefText"),
+                    OptionalArg(arguments, "briefNoteId"),
+                    OptionalArg(arguments, "preferredRoute"));
                 if (!outcome.Ok) return Deny(outcome.Error!);
 
                 // B2: успешный ответ — started с фактическими ID (reserved наружу не едут:
                 // до материализации идентификаторов нет); недоставленный инициатор — partial
                 // с теми же ID и полями stage/code/retryable.
-                return outcome.Status switch
-                {
-                    "started" => Json(new
-                    {
-                        status = "started",
-                        chatId = outcome.ChatId,
-                        epicId = outcome.EpicId,
-                        deduplicated = outcome.Deduplicated,
-                    }),
-                    "partial" => Json(new
-                    {
-                        status = "partial",
-                        chatId = outcome.ChatId,
-                        epicId = outcome.EpicId,
-                        stage = outcome.Stage,
-                        code = outcome.Code,
-                        retryable = outcome.Retryable,
-                        error = outcome.Error,
-                    }),
-                    _ => Deny(outcome.Error!),
-                };
+                return Json(FeatureStartService.ResponseBody(outcome)!);
             }
 
             case "tasks_delete":
@@ -1471,12 +1430,6 @@ public sealed class TasksToolset(
         var value = StringArg(arguments, name);
         return value.Length == 0 ? null : value;
     }
-
-    // Запрещённый аргумент метода (FeatureStartService.ForbiddenArgs): имя или null.
-    // Проверка по факту передачи ключа, значение не читается: даже null-значение — попытка
-    // управления тем, чем метод не управляется (разрез §1).
-    private static string? ForbiddenArg(JsonObject arguments) =>
-        FeatureStartService.ForbiddenArgs.FirstOrDefault(arguments.ContainsKey);
 
     private static T? ParseEnum<T>(JsonObject arguments, string name) where T : struct, Enum
     {

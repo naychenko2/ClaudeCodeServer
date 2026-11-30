@@ -76,19 +76,17 @@ public class TasksToolsetParityTests
 
     /// <summary>
     /// Основная ось (продуктовый режим, TASKS_EXECUTE=1): состав обязан совпадать с stdio-веткой
-    /// посимвольно, включая порядок — КРОМЕ миграционного окна B1→B3 фичи «Персоны заводят
-    /// фичи сами»: tasks_start_feature живёт только в http-ветке, stdio-ветка получит его вместе
-    /// с внутренним REST-адаптером в B3 (до тех пор stdio-вызов упал бы не найденным POST). После
-    /// B3 тест возвращается к полному паритету (вычеркнуть Where и этот комментарий).
+    /// посимвольно, включая порядок — теперь и по tasks_start_feature (B4): stdio-дверь к тому же
+    /// FeatureStartService через внутренний REST-адаптер POST /api/tasks/start-feature; вторая
+    /// реализация вызова запрещена постановкой шага.
     /// </summary>
     [SkippableFact]
     public void Состав_СовпадаетСоStdioВеткой()
     {
         var stdio = ListStdioTools(("TASKS_PROJECT_ID", "proj-1"), ("TASKS_EXECUTE", "1"));
-        var expected = TasksToolset.ProjectChatTools.Select(t => t.Name)
-            .Where(n => n != "tasks_start_feature").ToList();
+        var expected = TasksToolset.ProjectChatTools.Select(t => t.Name).ToList();
         stdio.Select(t => t.Name).Should().BeEquivalentTo(expected, options => options.WithStrictOrdering(),
-            "состав обязан совпадать с stdio-веткой отката (кроме окна B1→B3)");
+            "состав обязан совпадать с stdio-веткой отката, включая tasks_start_feature");
         // Контекст (проект/личные) состав не меняет — только описания; личный состав полный
         TasksToolset.PersonalTools.Select(t => t.Name).Should()
             .BeEquivalentTo(TasksToolset.ProjectChatTools.Select(t => t.Name),
@@ -106,7 +104,7 @@ public class TasksToolsetParityTests
     {
         var stdio = ListStdioTools(("TASKS_PROJECT_ID", "proj-1"), ("TASKS_EXECUTE", "0"));
         var expected = TasksToolset.ProjectChatTools.Select(t => t.Name)
-            .Where(n => n is not ("tasks_run_executor" or "tasks_start_feature")).ToList();
+            .Where(n => n != "tasks_run_executor").ToList();
         stdio.Select(t => t.Name).Should().BeEquivalentTo(expected, options => options.WithStrictOrdering());
     }
 

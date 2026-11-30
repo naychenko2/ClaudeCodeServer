@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using ClaudeHomeServer.Filters;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Access;
@@ -44,6 +45,11 @@ public sealed partial class FeatureStartService(
     public const string OrchestratorCode = "project_orchestrator_missing";
     // Полное имя инструмента в deny-списках (PersonaAccessPolicy.ReadOnlyDisallowed / Custom)
     public const string HighLevelToolName = "mcp__tasks__tasks_start_feature";
+
+    // Текст отказа вызова без персоны — одна строка для обеих дверей: REST-адаптер отвечает
+    // им 400-ошибкой, MCP-дверь получает его же из CallerAccessDenied.
+    public const string StartFeatureNotACallerToolText =
+        "tasks_start_feature — метод персон: вызывайте из чата с персоной (caller_not_allowed)";
 
     // Коды этапа доставки инициатора (partial-ответ: stage=dispatch). Повтор безопасен:
     // доставка идемпотентна по маркеру, и Busy-возвраты не посылают повторно (дубль).
@@ -163,6 +169,69 @@ public sealed partial class FeatureStartService(
 
     private static StartResult Deny(string text) => new(false, "error", text, null, null);
 
+    // ─── Единый вход вызова для обеих дверей (B4): HTTP MCP и stdio→внутренний REST ───
+
+    /// <summary>
+    /// Гейты вызова и старт — одна точка для обеих дверей: анти-рекурсия (fail-closed
+    /// без вызывателя, depth=0 — новый платный ход из persona_ask/делегированного хода
+    /// глубины 1+ запрещён) и запрещённые аргументы (разрез §1: ими метод не управляется,
+    /// пришли — отказ до записи). Двери различаются только резолвом сессии/персоны и
+    /// списком имён аргументов; второй реализации вызова нет по построению.
+    /// </summary>
+    public async Task<StartResult> InvokeAsync(string tenantOwnerId, Session callerSession,
+        Persona? callerPersona, IReadOnlyCollection<string> argumentNames,
+        string projectId, string? title, string? briefText, string? briefNoteId, string? preferredRoute)
+    {
+        var gate = DelegatedTurnGate.Decide(
+            sessions, tenantOwnerId, callerSession.Id,
+            "Запуск фичи",
+            alsoWhenExecutorSuppressed: false,
+            allowInTeamImplement: false,
+            failOpenWhenUnknown: false,
+            allowedDepth: 0);
+        if (!gate.Allowed) return Deny(gate.DenyText!);
+
+        if (ForbiddenArgs.FirstOrDefault(argumentNames.Contains) is { } forbidden)
+            return Deny($"Аргумент «{forbidden}» методу не принадлежит: " +
+                "модель/персону/маршрут решает сервер — ведущий чат и маршрут фичи (invalid_argument)");
+
+        return await StartAsync(new StartRequest(
+            TenantOwnerId: tenantOwnerId,
+            CallerSession: callerSession,
+            CallerPersona: callerPersona,
+            ProjectId: projectId,
+            Title: title, BriefText: briefText, BriefNoteId: briefNoteId,
+            PreferredRoute: preferredRoute));
+    }
+
+    /// <summary>
+    /// Единая форма тела успешного/частичного ответа обеих дверей: started с фактическими
+    /// ID (reserved наружу не едут), partial — с теми же ID и полями stage/code/retryable.
+    /// Отказ (Ok=false) — null: дверь возвращает его по-своему (MCP — content-ошибка,
+    /// REST — 400 с error).
+    /// </summary>
+    public static object? ResponseBody(StartResult outcome) => outcome.Status switch
+    {
+        "started" => new
+        {
+            status = "started",
+            chatId = outcome.ChatId,
+            epicId = outcome.EpicId,
+            deduplicated = outcome.Deduplicated,
+        },
+        "partial" => new
+        {
+            status = "partial",
+            chatId = outcome.ChatId,
+            epicId = outcome.EpicId,
+            stage = outcome.Stage,
+            code = outcome.Code,
+            retryable = outcome.Retryable,
+            error = outcome.Error,
+        },
+        _ => null,
+    };
+
     // ─── Сага B2 (разрез §3): чат → эпик → инициатор ───
 
     // Per-key семафор: один чат/эпик/ход на ключ — параллельные вызовы одного брифа ждут,
@@ -225,7 +294,7 @@ public sealed partial class FeatureStartService(
     internal static string? CallerAccessDenied(Persona? persona, string? actorUserId, string? userDefaultPersonaId)
     {
         if (persona is null)
-            return "tasks_start_feature — метод персон: вызывайте из чата с персоной (caller_not_allowed)";
+            return StartFeatureNotACallerToolText;
         return CallerAccessDeniedPure(persona, actorUserId, userDefaultPersonaId);
     }
 

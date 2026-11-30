@@ -64,9 +64,15 @@ ensure_stand() {
     cp "$LOCAL_CFG" "$CFG_BAK"
     trap restore_local_config EXIT INT TERM
   fi
-  log "собираю бэк и фронт worktree $WORKTREE"
+  log "собираю бэк worktree $WORKTREE"
   (cd "$WORKTREE/backend" && dotnet build ClaudeHomeServer.slnx -v q -clp:ErrorsOnly >/dev/null 2>&1)
-  (cd "$WORKTREE/frontend" && npm run build >/dev/null 2>&1)
+  # Фронт нужен только ui-фазам (DOM-сэмплер играет в браузере): write/read/tasks фронт
+  # не касаются, а его сборка — самая долгая часть самоподъёма и не оставляет времени
+  # на саму фазу в потолке прогона
+  if [ "$MODE" = "ui" ] || [ "$MODE" = "all" ]; then
+    log "и фронт — режим $MODE его требует"
+    (cd "$WORKTREE/frontend" && npm run build >/dev/null 2>&1)
+  fi
   log "стартую сервер (dataDir=$DATA_DIR)"
   cat > "$LOCAL_CFG" <<EOF
 {
@@ -87,6 +93,29 @@ EOF
    echo $! > "$OUT/stand.pid")
   SERVER_PID=$(cat "$OUT/stand.pid")
   BASE_URL="http://127.0.0.1:$PORT"
+  # Готовность стенда: сразу после nohup Kestrel ещё не слушает порт — первый же
+  # token_of raced'ится со стартом (наблюдено 30.11: скрипт умер на логине, сервер
+  # поднялся через 4 с). Любой HTTP-ответ (не 000) значит слушатель живой: /api/health
+  # отвечает 204 без токена, ждать 200 — вечный цикл.
+  for _r in $(seq 1 90); do
+    code=$(curl -s -m 2 -o /dev/null -w '%{http_code}' "$BASE_URL/api/health" 2>/dev/null)
+    [ "$code" != "000" ] && [ -n "$code" ] && break
+    sleep 1
+  done
+  # Свой стенд гасится по выходе: осиротевший держит порт, и следующий прогон мерил бы
+  # прежним бинарником (внешний стенд через CPW2_BASE_URL — не наш, его не трогаем)
+  trap 'stop_own_stand; restore_local_config' EXIT INT TERM
+}
+
+# dotnet run поднимает приложение ребёнком: kill родителя не освобождает порт,
+# поэтому гасится и тот, кто сейчас держит порт стенда
+stop_own_stand() {
+  [ -z "$SERVER_PID" ] && return 0
+  kill "$SERVER_PID" 2>/dev/null
+  local holder
+  holder=$(ss -ltnp 2>/dev/null | grep ":$PORT " | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
+  [ -n "$holder" ] && kill "$holder" 2>/dev/null
+  return 0
 }
 
 # Восстановление исходного appsettings.Local.json по выходе прогона (M1): исходник

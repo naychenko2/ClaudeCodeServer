@@ -611,6 +611,11 @@ export class TuiApp {
     this.draftCursor = 0;
     this.interruptChain.reset();
     if (command !== null) {
+      // Эхо набранной команды — строка ленты (тот же смысл, что breakStreamLine-эхо в
+      // REPL): человек видит, что он выполнил. В TUI его рисует кадр; прямая запись в
+      // stdout сдвинула бы строки мимо него (доработка CLI-TUI-9). Реплику печатает
+      // контроллер сам (send → «Вы: …») — второй эхо той же строки не нужен.
+      this.live.presentExternal?.({ kind: 'print', text, style: 'command' });
       if (command.name === '/quit') {
         this.stop();
         return;

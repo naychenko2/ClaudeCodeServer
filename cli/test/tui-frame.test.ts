@@ -44,12 +44,18 @@ test('frame: ESC/OSC из ответа сервера не занимают яч
   assert.ok(!line.includes('\x1b')); // управляющих в кадре нет никогда
 });
 
-test('frame: первый кадр — full, непустые строки целиком', () => {
+test('frame: первый кадр — full, все строки включая пробельные', () => {
   const buffer = new FrameBuffer(8, 2);
   buffer.paintText({ id: 'main', x: 0, y: 0, width: 8, height: 1 }, 'кадр');
   const diff = diffFrames(null, buffer.snapshot());
   assert.equal(diff.full, true);
-  assert.deepEqual(diff.writes, [{ row: 0, col: 0, text: 'кадр    ' }]);
+  // Пробельная строка — запись затирания, а не пропуск: full-кадр случается и после
+  // resize, когда на экране старое содержимое (доработка CLI-TUI-9: «мусор не затирается
+  // даже на resize»). На первом кадре лишние пробелы безвредны — экран чист.
+  assert.deepEqual(diff.writes, [
+    { row: 0, col: 0, text: 'кадр    ' },
+    { row: 1, col: 0, text: '        ' },
+  ]);
 });
 
 test('frame: точечная правка — один run от первой differing ячейки до конца строки', () => {

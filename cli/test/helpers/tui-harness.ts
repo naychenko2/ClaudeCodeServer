@@ -10,10 +10,11 @@ import { Writable } from 'node:stream';
 import { ApiClient, type FetchImpl } from '../../src/api/client.ts';
 import { PERSONAL_SCOPE_KEY, projectScopeKey, type CatalogChat, type Unsubscribe } from '../../src/catalog/store.ts';
 import type { RecentOpenRecord } from '../../src/config.ts';
-import { ContextStore, type CommandContext, type CommandRegistry } from '../../src/terminal/commands.ts';
+import { createCommandRegistry, ContextStore, type CommandContext, type CommandRegistry } from '../../src/terminal/commands.ts';
+import { FeedBackedRenderer } from '../../src/terminal/feed-renderer.ts';
 import { TerminalRenderer } from '../../src/terminal/renderer.ts';
 import type { SessionDto } from '../../src/api/types.ts';
-import type { SessionSnapshot } from '../../src/session/snapshot.ts';
+import type { FeedLine, SessionSnapshot } from '../../src/session/snapshot.ts';
 import { TuiApp, type CatalogLoader, type LiveScreen } from '../../src/tui/app.ts';
 import { TuiInput } from '../../src/tui/input.ts';
 import { TuiScreen } from '../../src/tui/screen.ts';
@@ -142,6 +143,15 @@ export class FakeLive implements LiveScreen {
     for (const listener of [...this.listeners]) {
       listener(this.current);
     }
+  }
+
+  /**
+   * Строка отчётности вне хода (тот же путь, что presentExternal контроллера): входит
+   * в ленту снимника и поднимает новый кадр — её рисует экран, не stdout.
+   */
+  presentExternal(line: FeedLine): void {
+    this.current = { ...this.current, feed: [...this.current.feed, line], revision: this.current.revision + 1 };
+    this.publish();
   }
 
   /** Кадр с older revision и другим содержимым: на него экран обязан не перерисовываться. */
@@ -275,6 +285,64 @@ export class FakeRecent {
 
 export type ScreenBuffer = { lines: string[]; find(pattern: string): { row: number; col: number } | null };
 
+/**
+ * Строки ленты из записей TuiScreen: строка кадра — текст от курсорной позиции до
+ * перевода строки или конца потока. Пустых строк нет (paintText их не рисует), поэтому
+ * строка с текстом — ровно строка кадра. Отличает ленту от header/status/composer по
+ * колонке: на 80 колонках sidebar занимает cols 0…25 (layout.ts), лента — main правее.
+ */
+export function feedRowsOf(chunks: string[], width: number, height: number): string[] {
+  const rows: Array<{ row: number; text: string }> = [];
+  let current = '';
+  let row = 0;
+  let col = 0;
+  const flush = (): void => {
+    if (current.length > 0) rows.push({ row, text: current });
+    current = '';
+  };
+  const stream = chunks.join('');
+  let i = 0;
+  while (i < stream.length) {
+    const rest = stream.slice(i);
+    // eslint-disable-next-line no-control-regex
+    const cursor = /^\x1b\[(\d+);(\d+)H/.exec(rest);
+    if (cursor !== null) {
+      flush();
+      row = Number(cursor[1]) - 1;
+      col = Number(cursor[2]) - 1;
+      i += cursor[0].length;
+      continue;
+    }
+    // eslint-disable-next-line no-control-regex
+    const other = /^\x1b\[[0-9;?]*[a-zA-Z]/.exec(rest);
+    if (other !== null) {
+      i += other[0].length;
+      continue;
+    }
+    if (rest.startsWith('\x1b')) {
+      i += 1;
+      continue;
+    }
+    const ch = rest[0]!;
+    if (ch === '\n') {
+      flush();
+      row += 1;
+      col = 0;
+      i += 1;
+      continue;
+    }
+    if (row >= 0 && row < height && col >= 0 && col < width) current += ch;
+    col += 1;
+    i += 1;
+  }
+  flush();
+  // Строки ленты — только в main: header (row 0), status (height−2) и composer
+  // (height−1) — не лента; их проверяет parseBuffer.
+  return rows
+    .filter((entry) => entry.row > 0 && entry.row < height - 2 && entry.text.trim().length > 0)
+    .map((entry) => entry.text);
+}
+
 /** Собрать экран из записей TuiScreen: курсорные CSI задают позицию, текст пишется. */
 export function parseBuffer(chunks: string[], width: number, height: number): ScreenBuffer {
   const grid: string[][] = [];
@@ -337,6 +405,17 @@ export type HarnessOptions = {
   height: number;
   /** Ответы fake-fetch: путь URL → тело. */
   fetch?: (url: string) => unknown;
+  /**
+   * Настоящий реестр команд вместо отметок: тесты отчётности проверяют реальные
+   * строки и реальный путь команды (тот же реестр, что читает REPL/TUI).
+   */
+  realRegistry?: boolean;
+  /**
+   * Тот же писатель, что ставит runTui: команды контекста носят FeedBackedRenderer,
+   * его строки входят в ленту live (presentExternal) и рисуются кадром. Без флага —
+   * прежний прямой renderer (тесты, которым важны отметки, а не лента).
+   */
+  feedOutput?: boolean;
 };
 
 export type Harness = {
@@ -352,6 +431,8 @@ export type Harness = {
   input: TuiInput;
   /** Буфер кадра: экран, собранный из реальных записей TuiScreen. */
   buffer(): ScreenBuffer;
+  /** Сырые записи потока: по ним видно, что вышло в терминал мимо кадра. */
+  raw(): string[];
   feed(text: string): void;
   esc(): void;
   sgr(button: number, x: number, y: number): void;
@@ -405,7 +486,14 @@ export function makeHarness(options: HarnessOptions): Harness {
     },
   });
   const renderer = new TerminalRenderer(out, out);
-  const live = new FakeLive(log, renderer);
+  // Тот же порядок, что в runTui→createContext: feed-backed писатель контекста, чей
+  // sink — presentExternal живой сессии (лента снимника → кадр).
+  let liveRef: FakeLive | null = null;
+  const commandRenderer = options.feedOutput === true
+    ? new FeedBackedRenderer((line) => { liveRef?.presentExternal(line); })
+    : renderer;
+  const live = new FakeLive(log, commandRenderer);
+  liveRef = live;
 
   const bodyOf = options.fetch ?? DEFAULT_FETCH;
   // request() в ApiClient читает response.text(): подстава отдаёт тело как текст ответа.
@@ -419,9 +507,9 @@ export function makeHarness(options: HarnessOptions): Harness {
   const api = new ApiClient('http://srv.test', fetchImpl);
 
   const context = new ContextStore();
-  const commandContext: CommandContext = { api, token: 'Т', ctx: context, renderer, session: live };
+  const commandContext: CommandContext = { api, token: 'Т', ctx: context, renderer: commandRenderer, session: live };
 
-  const registry = buildRegistry(log);
+  const registry = options.realRegistry === true ? createCommandRegistry() : buildRegistry(log);
   const loader: CatalogLoader = {
     setProject: async (projectId: string | null) => {
       log.setProject.push(projectId);
@@ -481,6 +569,9 @@ export function makeHarness(options: HarnessOptions): Harness {
     input,
     buffer(): ScreenBuffer {
       return parseBuffer(chunks, options.width, options.height);
+    },
+    raw(): string[] {
+      return [...chunks];
     },
     feed(text: string): void {
       input.push(text);

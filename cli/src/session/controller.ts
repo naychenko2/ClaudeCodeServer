@@ -286,6 +286,13 @@ export type LiveSession = {
    * (черновик человека не затирается, текст остаётся).
    */
   restoreComposer(): boolean;
+  /**
+   * Строка отчётности вне хода (выбор команды, отказ, эхо набранного): входит в ленту
+   * вида и поднимает новый кадр (доработка CLI-TUI-9: в TUI отчётность команд рисует
+   * кадр, а не stdout мимо него). Печать в терминал — за потребителем вида: REPL
+   * печатает сам (его путь — прямой вывод), TUI рисует из снимника.
+   */
+  presentExternal?(line: FeedLine): void;
 };
 
 export type ChatSessionControllerOptions = {
@@ -305,6 +312,15 @@ export type ChatSessionControllerOptions = {
   contextSource?: LiveContextSource;
   /** Потолок ожидания ответа на Interrupt (мс); по умолчанию — константа модуля. */
   interruptAckTimeoutMs?: number;
+  /**
+   * true — вид печатает не терминал: строки ленты входят в снимник и рисуются кадром
+   * (путь TUI, доработка CLI-TUI-9). Прямая печать в alternate screen сдвигает строки
+   * мимо кадра, и его diff рассинхронизируется; здесь presenter в flushOut молчит, а
+   * строка контекста не пишется, потому что renderer — feed-backed (его refreshContext
+   * — no-op). Печать отчётности команд идёт в ту же ленту: через их FeedBackedRenderer
+   * → presentExternal.
+   */
+  feedBackedOutput?: boolean;
 };
 
 /**
@@ -505,6 +521,8 @@ export class ChatSessionController implements LiveSession {
   private readonly events: LiveSessionEvents;
   private readonly contextSource: LiveContextSource | null;
   private readonly interruptAckTimeoutMs: number;
+  /** true — вид рисует кадр, не терминал (см. ChatSessionControllerOptions.feedBackedOutput). */
+  private readonly feedBackedOutput: boolean;
 
   private epoch = 0;
   private sessionId: string | null = null;
@@ -615,6 +633,7 @@ export class ChatSessionController implements LiveSession {
     this.events = options.events ?? {};
     this.contextSource = options.contextSource ?? null;
     this.interruptAckTimeoutMs = options.interruptAckTimeoutMs ?? DEFAULT_INTERRUPT_ACK_TIMEOUT_MS;
+    this.feedBackedOutput = options.feedBackedOutput === true;
     this.permissions = options.permissions ?? new PermissionQueue(
       this.renderer,
       async (sessionId, requestId, behavior) => {
@@ -711,7 +730,9 @@ export class ChatSessionController implements LiveSession {
     const from = this.feedLines.length;
     for (const line of lines) this.feedLines.push(line);
     this.snapshotRevision += 1;
-    this.presenter.emitFeed(this.feedLines, from);
+    // В feed-backed пути (TUI) лента рисуется кадром из снимника: печать презентером
+    // добавила бы те же строки в stdout мимо кадра (двойной вывод и рассинхрон diff).
+    if (!this.feedBackedOutput) this.presenter.emitFeed(this.feedLines, from);
     this.notifySubscribers();
   }
 
@@ -759,6 +780,17 @@ export class ChatSessionController implements LiveSession {
     if (this.renderer.inputZone?.prefill?.(text) !== true) return false;
     this.restoreText = null;
     return true;
+  }
+
+  /**
+   * Строка отчётности вне хода (доработка CLI-TUI-9): выбор команды, отказ, эхо
+   * набранного — входят в ленту вида и поднимают новый кадр. Печать/рисование — за
+   * потребителем вида: REPL печатает сам (его путь — прямой вывод, он и правильный),
+   * TUI рисует ленту из снимника. Порядок — тот же emit/flushOut, что у строк хода.
+   */
+  presentExternal(line: FeedLine): void {
+    this.emit(line);
+    this.flushOut();
   }
 
   get currentState(): TurnState {

@@ -130,4 +130,53 @@ public class FeatureStartStoreTests : IDisposable
         FeatureStartStore.ComputeKey("t", "p", "Фича", "text", "бриф", null, "")
             .Should().Be(FeatureStartStore.ComputeKey("t", "p", "Фича", "text", "  бриф\r\n", null, ""));
     }
+
+    // Хвост ревью R-B1 №3: записи эпохи B1 (для note-брифа ключ выводился из id заметки, текст
+    // снимка пустой, заголовка заметки стор не писал) после перехода на ключ по содержимому
+    // осиротели — ни один повтор их не найдёт. Стор вычищает их при загрузке и сохраняет файл.
+    [Fact]
+    public void Load_ВычищаетОсиротевшиеЗаписиЭпохиB1_ЖивыеОстаются()
+    {
+        var orphanKey = FeatureStartStore.ComputeKey("tenant-1", "p1", "Фича B1", "note", "", "note-1", "");
+        var liveKey = FeatureStartStore.ComputeKey("tenant-1", "p1", "Фича B2", "note", "тело", "note-2", "");
+        File.WriteAllText(FilePath, JsonSerializer.Serialize(new FeatureStartFile
+        {
+            Version = FeatureStartStore.FormatVersion,
+            Starts =
+            [
+                new FeatureStartRecord
+                {
+                    Key = orphanKey, TenantOwnerId = "tenant-1", ProjectId = "p1", ProjectTenantId = "tenant-1",
+                    Snapshot = new FeatureStartSnapshot
+                    {
+                        Title = "Фича B1",
+                        Brief = new FeatureStartBrief { Kind = "note", Text = "", NoteId = "note-1" },
+                    },
+                },
+                new FeatureStartRecord
+                {
+                    Key = liveKey, TenantOwnerId = "tenant-1", ProjectId = "p1", ProjectTenantId = "tenant-1",
+                    Snapshot = new FeatureStartSnapshot
+                    {
+                        Title = "Фича B2",
+                        Brief = new FeatureStartBrief
+                        {
+                            Kind = "note", Text = "тело", NoteId = "note-2",
+                            NoteTitle = "Заметка", NoteSource = "p1", NoteUpdatedAt = "2026-11-30T00:00:00Z",
+                        },
+                    },
+                },
+            ],
+        }));
+
+        var store = NewStore();
+
+        store.Find(orphanKey, "tenant-1").Should().BeNull("осиротевшая запись B1 вычищена");
+        // живой снимок B2 не тронут: Equal — сравнение последовательности, «причина» тут не аргумент
+        store.All("tenant-1").Select(r => r.Key).Should().Equal(liveKey);
+
+        // Вычистка сохранена на диск: файл не возит мусор на каждом старте
+        JsonDocument.Parse(File.ReadAllText(FilePath)).RootElement.GetProperty("Starts")
+            .EnumerateArray().Select(e => e.GetProperty("Key").GetString()).Should().Equal(liveKey);
+    }
 }

@@ -171,8 +171,27 @@ public sealed class FeatureStartStore
             _records = [];
             return;
         }
-        _records = Sanitize(loaded);
+        var records = Sanitize(loaded);
+        // Записи до снимка содержимого (эпоха B1): для note-брифа ключ выводился из id заметки,
+        // текст снимка оставал пустым — после перехода на ключ по содержимому (B2) такую запись
+        // не найдёт ни один повтор, она осиротела (хвост ревью R-B1 №3). Снимок B2-эпоры всегда
+        // несёт заголовок заметки — по нему эпоха и различается. Чистка однократная при загрузке,
+        // с сохранением: файл не должен возить мусор на каждом старте.
+        var orphans = records.Count(IsOrphanedPreContentSnapshot);
+        if (orphans > 0)
+        {
+            _records = records.Where(r => !IsOrphanedPreContentSnapshot(r)).ToList();
+            _log?.LogWarning("{Path}: {N} записей до снимка содержимого (остатки B1) — удалены", _path, orphans);
+            Save();
+        }
+        else
+        {
+            _records = records;
+        }
     }
+
+    private static bool IsOrphanedPreContentSnapshot(FeatureStartRecord r) =>
+        r.Snapshot.Brief.Kind == "note" && string.IsNullOrEmpty(r.Snapshot.Brief.NoteTitle);
 
     private static string ResolvePath(IConfiguration config)
     {

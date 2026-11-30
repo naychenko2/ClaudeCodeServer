@@ -63,8 +63,9 @@ public class WikiReadCountingGuardTests : IDisposable
         new(key, PathKind.Mcp, cls, step, reason);
 
     /// <summary>Полный перечень точек входа вертикали Notes (24 REST GET + 23 MCP-инструмента)
-    /// и одна справочная строка recall. Класс каждой записи — прочитан по коду ветки;
-    /// причина каждой NotCounted/NoPageText — в строке.</summary>
+    /// и справочные строки вне ручек и инструментов — их две: recall и NoteBriefReader
+    /// (чтение снимка брифа саги, доработка B2-r1). Класс каждой записи — прочитан по коду
+    /// ветки; причина каждой NotCounted/NoPageText — в строке.</summary>
     private static readonly ReadPath[] Table =
     [
         // ─── NotesController (api/notes) ───

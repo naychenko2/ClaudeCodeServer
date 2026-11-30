@@ -21,8 +21,9 @@ namespace ClaudeHomeServer.Services.Composition;
 /// <c>data/feature-starts.json</c>): чат и эпик создаются по зарезервированным GUID — рестарт
 /// на любой границе находит факт и не создаёт дубль; инициатор доставляется идемпотентно по
 /// маркеру <c>ccs-feature-start:{key}</c> (история/очередь/DeviceWaitQueue). Ответ успеха —
-/// <c>started</c> с фактическими ID; недоставленный инициатор — <c>partial</c> с теми же ID и
-/// полями stage/code/retryable. Зарезервированные GUID наружу не едут никогда.
+/// <c>started</c> с фактическими ID, id руководителя чата и исходом доставки; недоставленный
+/// инициатор — <c>partial</c> с теми же ID и полями stage/code/retryable. Зарезервированные
+/// GUID несуществующих сущностей наружу не едут никогда.
 /// Отказы до записи — без исключения и побочных эффектов.
 /// </summary>
 public sealed partial class FeatureStartService(
@@ -74,9 +75,13 @@ public sealed partial class FeatureStartService(
         string ProjectId,
         string? Title, string? BriefText, string? BriefNoteId, string? PreferredRoute);
 
+    // OrchestratorPersonaId — руководитель созданного чата (lead), DispatchOutcome — фактический
+    // исход доставки инициатора (то же значение, что в Delivery.Outcome): разрез §1 описывает их
+    // в ответе, наружу они идут только вместе с фактическими ID (в conflict-отказе — null).
     public sealed record StartResult(
         bool Ok, string Status, string? Error, string? ChatId, string? EpicId,
-        string? Stage = null, string? Code = null, bool Retryable = false, bool Deduplicated = false);
+        string? Stage = null, string? Code = null, bool Retryable = false, bool Deduplicated = false,
+        string? OrchestratorPersonaId = null, string? DispatchOutcome = null);
 
     public async Task<StartResult> StartAsync(StartRequest request)
     {
@@ -115,19 +120,24 @@ public sealed partial class FeatureStartService(
         if (LeadDenied(lead, leadVisible, leadTasksEnabled) is { } leadErr)
             return Deny($"{leadErr} ({OrchestratorCode})");
 
-        // 6. Бриф-заметка (kind=note): read-only notes_read для получателей на момент вызова
-        // (caller + lead; получателей существующего чата/эпика добавит идемпотентный повтор).
+        // 6. Бриф-заметка (kind=note): read-only notes_read для получателей на момент вызова.
+        // Получатели — персона вызова и руководитель целевого проекта: их задаёт вызов, а не уже
+        // созданный чат/эпик (тот же состав при идемпотентном повторе, хвост ревью R-B2 п.2).
         // Notes off — notes_unavailable до записи; отказ чтения — ноль эффектов, без title/content.
+        // Одно исключение — повтор записанной операции: живой заметки для него не нужно, ключ
+        // строится по сохранённому снимку (StoredNoteBrief, хвост R-B2 п.6).
         NoteBrief? noteBrief = null;
         if (data.BriefKind == "note")
         {
             if (briefs is null)
                 return Deny("Подсистема заметок выключена — бриф-заметка недоступна (notes_unavailable)");
-            if (briefs.Read(tenantId, data.NoteId!, BuildReceivers(request, project.Id, lead!))
-                is not NoteBriefResult.Ok ok)
-                return Deny("Заметка-бриф не видна получателям (brief_not_visible_to_recipients)");
-            noteBrief = ok.Brief;
-            if (ok.Brief.Content.Length > BriefLimit)
+            noteBrief = briefs.Read(tenantId, data.NoteId!, BuildReceivers(request, project.Id, lead!))
+                is NoteBriefResult.Ok ok
+                ? ok.Brief
+                : StoredNoteBrief(starts, tenantId, project.Id, data);
+            if (noteBrief is null)
+                return Deny("Заметка-бриф недоступна её получателям (brief_not_visible_to_recipients)");
+            if (noteBrief.Content.Length > BriefLimit)
                 return Deny($"Бриф-заметка длиннее {BriefLimit} символов — отказ, не усечение (invalid_brief)");
         }
 
@@ -206,7 +216,8 @@ public sealed partial class FeatureStartService(
 
     /// <summary>
     /// Единая форма тела успешного/частичного ответа обеих дверей: started с фактическими
-    /// ID (reserved наружу не едут), partial — с теми же ID и полями stage/code/retryable.
+    /// ID, id руководителя чата и исходом доставки (разрез §1: оркестратор и исход — часть
+    /// ответа; reserved наружу не едут), partial — с теми же ID и полями stage/code/retryable.
     /// Отказ (Ok=false) — null: дверь возвращает его по-своему (MCP — content-ошибка,
     /// REST — 400 с error).
     /// </summary>
@@ -218,6 +229,8 @@ public sealed partial class FeatureStartService(
             chatId = outcome.ChatId,
             epicId = outcome.EpicId,
             deduplicated = outcome.Deduplicated,
+            orchestratorPersonaId = outcome.OrchestratorPersonaId,
+            dispatch = outcome.DispatchOutcome,
         },
         "partial" => new
         {
@@ -228,6 +241,9 @@ public sealed partial class FeatureStartService(
             code = outcome.Code,
             retryable = outcome.Retryable,
             error = outcome.Error,
+            // id руководителя — по фактическому чату (тот же принцип, что у chatId/epicId);
+            // исход доставки в partial нет: доставка именно что не подтверждена
+            orchestratorPersonaId = outcome.OrchestratorPersonaId,
         },
         _ => null,
     };
@@ -241,12 +257,41 @@ public sealed partial class FeatureStartService(
 
     // Пересборка-помощник повторного вызова: получатели брифа на момент вызова — caller-персона
     // (дом — проект чата-вызова) и lead (дом — целевой проект). Человек-актор — владелец
-    // арендатора, проверки персоны не требует (правило «владелец» reader'а).
+    // арендатора, проверки персоны не требует (правило «владелец» reader'а). Состав не зависит от
+    // того, что уже создано: получателей существующего чата/эпика здесь нет (хвост ревью R-B2 п.2).
     private static List<NoteBriefReceiver> BuildReceivers(StartRequest request, string projectId, Persona lead) =>
     [
         new(request.CallerSession.ProjectId, request.CallerPersona?.Id),
         new(projectId, lead.Id),
     ];
+
+    // Снимок уже записанной операции для повтора при недоступной заметке (хвост ревью R-B2 п.6):
+    // ключ повтора строится по СОДЕРЖИМОМУ, живой заметки для повтора не нужно — достаточно
+    // сохранённого снимка той же операции. Кандидат — запись того же проекта, названия,
+    // пожелания маршрута и id заметки: другой текст (изменённая заметка) даёт другой ключ,
+    // т.е. остаётся новым брифом, а не повтором. Несовпадение полей вызова с кандидатом —
+    // это другой бриф: снимок чужой операции не подставляем, отказ как раньше.
+    // Ничего нового этот путь не выносит: содержимое уже записано и никуда не копируется.
+    private static NoteBrief? StoredNoteBrief(FeatureStartStore starts, string tenantId, string projectId,
+        ContractData data)
+    {
+        var candidate = starts.All(tenantId)
+            .Where(r => r.ProjectId == projectId
+                && r.Snapshot.Title == data.Title
+                && r.Snapshot.Brief.Kind == "note"
+                && r.Snapshot.Brief.NoteId == data.NoteId
+                && r.Snapshot.PreferredRoute == data.PreferredRoute)
+            // Одна и та же заметка могла дать несколько операций (правку меняли между вызовами):
+            // повтор относится к последней из них.
+            .OrderByDescending(r => r.UpdatedAt)
+            .FirstOrDefault();
+        // Снимок до перехода на содержимое (B1) — заголовка заметки не писал: это не снимок
+        // той же операции, повтор по нему не отдаём (хвост ревью R-B1 №3).
+        if (candidate?.Snapshot.Brief is not { } brief || string.IsNullOrEmpty(brief.NoteTitle))
+            return null;
+        return new NoteBrief(brief.NoteId!, brief.NoteTitle, brief.NoteSource ?? "",
+            brief.NoteUpdatedAt ?? "", brief.Text);
+    }
 
     // ─── Статические гейты: чистые функции — юнит-тесты FeatureStartAccessTests без хоста ───
 

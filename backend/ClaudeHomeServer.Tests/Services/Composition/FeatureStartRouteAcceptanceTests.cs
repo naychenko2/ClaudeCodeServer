@@ -191,8 +191,12 @@ public class FeatureStartRouteAcceptanceTests : IClassFixture<TestWebApplication
         epicId.Should().NotBeEmpty();
         body.TryGetProperty("deduplicated", out var dedup).Should().BeTrue();
         dedup.GetBoolean().Should().BeFalse("первый вызов — не дедуп");
+        // Хвост ревью R-B2 (п.3): разрез §1 — ответ несёт id руководителя и исход доставки
+        body.GetProperty("orchestratorPersonaId").GetString()
+            .Should().Be(Projects.GetById(projectId)!.DefaultPersonaId);
+        body.GetProperty("dispatch").GetString().Should().NotBeNullOrEmpty();
         body.EnumerateObject().Select(p => p.Name).Should().BeEquivalentTo(
-            new[] { "status", "chatId", "epicId", "deduplicated" },
+            new[] { "status", "chatId", "epicId", "deduplicated", "orchestratorPersonaId", "dispatch" },
             "форма ответа REST — та же, что у MCP-двери (единственная ResponseBody)");
 
         // Сущности: чат с lead'ом (Coordinator проекта), эпик Feature-роли, связанный с чатом
@@ -212,8 +216,12 @@ public class FeatureStartRouteAcceptanceTests : IClassFixture<TestWebApplication
         repeat.GetProperty("chatId").GetString().Should().Be(chatId, "повтор возвращает фактические ID");
         repeat.GetProperty("epicId").GetString().Should().Be(epicId);
         repeat.GetProperty("deduplicated").GetBoolean().Should().BeTrue();
+        repeat.GetProperty("orchestratorPersonaId").GetString()
+            .Should().Be(Projects.GetById(projectId)!.DefaultPersonaId, "тот же руководитель чата");
+        repeat.GetProperty("dispatch").GetString()
+            .Should().Be(RecordOf(epicId).Delivery!.Outcome, "тот же записанный исход доставки");
         repeat.EnumerateObject().Select(p => p.Name).Should().BeEquivalentTo(
-            new[] { "status", "chatId", "epicId", "deduplicated" },
+            new[] { "status", "chatId", "epicId", "deduplicated", "orchestratorPersonaId", "dispatch" },
             "форма ответа MCP — та же, что у REST-двери");
         Starts.All(OwnerId).Should().ContainSingle(r => r.ProjectId == projectId);
     }

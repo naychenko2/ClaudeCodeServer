@@ -175,6 +175,13 @@ public class FeatureStartSagaTests : IClassFixture<TestWebApplicationFactory>
         epic.LinkedSessionId.Should().BeNull("исполнитель не запускается");
         epic.Description.Should().Contain(record.Key, "снимок в Description с маркером");
 
+        // Хвост ревью R-B2 (п.3): разрез §1 — ответ несёт id руководителя чата и фактический
+        // исход доставки: то же значение, что в Delivery.Outcome записи
+        FieldOf(text, "orchestratorPersonaId").Should().Be(leadIdOf(projectId));
+        var dispatch = FieldOf(text, "dispatch");
+        dispatch.Should().NotBeNullOrEmpty("исход доставки — часть ответа started");
+        record.Delivery!.Outcome.Should().Be(dispatch, "ответ и запись об одном факте");
+
         // Инициатор в истории чата: маркер и оба ID
         var history = await Sessions.GetHistoryAsync(chatId);
         var initializer = history.OfType<StoredUserMessage>().Single(m =>
@@ -209,7 +216,7 @@ public class FeatureStartSagaTests : IClassFixture<TestWebApplicationFactory>
         // Заметка-бриф: проектная заметка владельца (видна caller и lead)
         var notes = _factory.Services.GetRequiredService<NotesService>();
         var note = notes.Create(OwnerId, new CreateNoteRequest(
-            Title: "Бриф-заметка", Content: "Тело заметки-брифа фичи.", Source: projectId));
+            Title: "Заметка-источник брифа", Content: "Тело заметки-брифа фичи.", Source: projectId));
         var tasksBefore = Tasks.GetByOwner(OwnerId).Count();
 
         var (text, isError) = await CallToolAsync(sessionId, new
@@ -236,6 +243,15 @@ public class FeatureStartSagaTests : IClassFixture<TestWebApplicationFactory>
         var epic = Tasks.GetById(record.ReservedEpicId)!;
         epic.SourceNoteId.Should().BeNull();
         epic.Description.Should().Contain(note.Content);
+
+        // Хвост ревью R-B2 (п.4): разрез §3.3 — в Description есть ссылка на заметку-источник:
+        // заголовок (в ограде), id и источник; поля снимка для этого и предназначены
+        record.Snapshot.Brief.NoteTitle.Should().Be("Заметка-источник брифа");
+        record.Snapshot.Brief.NoteSource.Should().Be(projectId);
+        epic.Description.Should().Contain("Бриф-заметка:")
+            .And.Contain("Заметка-источник брифа")
+            .And.Contain(note.Id).And.Contain(projectId);
+
         Tasks.GetByOwner(OwnerId).Count().Should().Be(tasksBefore + 1);
     }
 
@@ -581,6 +597,112 @@ public class FeatureStartSagaTests : IClassFixture<TestWebApplicationFactory>
             m.Text.Contains("ccs-feature-start:", StringComparison.Ordinal)).Should().Be(1);
     }
 
+    // ─── хвосты ревью R-B2: идемпотентность по удалённой заметке, ветки с фактическими ID ───
+
+    // Хвост ревью R-B2 (п.6): повтор после удаления заметки-брифа — те же ID по сохранённому
+    // снимку, а не отказ «недоступна получателям»: ключ повтора строится по содержимому снимка,
+    // живой заметки для повтора не нужно.
+    [Fact]
+    public async Task NoteBriefDeletedAfterStart_ПовторПоСохранённомуСнимку()
+    {
+        var (projectId, sessionId, _) = await ArrangeAsync();
+        SetActor(Sessions, sessionId, OwnerId);
+        var notes = _factory.Services.GetRequiredService<NotesService>();
+        var note = notes.Create(OwnerId, new CreateNoteRequest(
+            Title: "Заметка для удаления", Content: "Тело заметки-брифа, которую удалят.", Source: projectId));
+
+        var args = new { projectId, title = "Фича из удалённой заметки", briefNoteId = note.Id };
+        var (first, firstError) = await CallToolAsync(sessionId, args);
+        firstError.Should().BeFalse(first);
+        var (chatId, epicId) = IdsOf(first);
+
+        notes.Delete(OwnerId, note.Id).Should().BeTrue("подготовка: заметки больше нет");
+
+        var (again, againError) = await CallToolAsync(sessionId, args);
+        againError.Should().BeFalse(again, "повтор по сохранённому снимку, а не отказ: " + again);
+        again.Should().Contain("\"started\"");
+        var againIds = IdsOf(again);
+        againIds.ChatId.Should().Be(chatId, "тот же чат, не второй");
+        againIds.EpicId.Should().Be(epicId, "тот же эпик, не второй");
+
+        Starts.All(OwnerId).Count(r => r.ProjectId == projectId).Should().Be(1, "одна операция, не вторая");
+        var history = await Sessions.GetHistoryAsync(chatId);
+        history.OfType<StoredUserMessage>().Count(m =>
+            m.Text.Contains("ccs-feature-start:", StringComparison.Ordinal)).Should().Be(1);
+    }
+
+    // Хвост дельта-ревью R-B2 (п.9): «Create чата прошёл, упало дальше» — текстовая ветка
+    // chatExists=true: partial с ФАКТИЧЕСКИМ chatId и текстом без «не создан». До шва эта
+    // ветка тестами не достигалась: TestChatBoundaryThrow бросает ДО CreateAsync.
+    [Fact]
+    public async Task ChatCreatedButStepFails_PartialWithRealChatId()
+    {
+        var (projectId, sessionId, _) = await ArrangeAsync();
+        SetActor(Sessions, sessionId, OwnerId);
+
+        var brief = "Бриф падения после создания чата.";
+        var key = FeatureStartStore.ComputeKey(OwnerId, projectId, "Фича падения после чата", "text", brief, null, "");
+        var (record, _) = Starts.GetOrCreate(key, OwnerId, () => new FeatureStartRecord
+        {
+            Key = key, TenantOwnerId = OwnerId, ProjectId = projectId,
+            ProjectTenantId = OwnerId, ActorId = OwnerId,
+        });
+
+        var failing = MakeFreshService(testAfterChatCreated: () => new IOException("сигнальный сбой после создания чата"));
+        var outcome = await failing.StartAsync(Call(projectId, sessionId, "Фича падения после чата", brief));
+
+        outcome.Ok.Should().BeTrue(outcome.Error);
+        outcome.Status.Should().Be("partial");
+        outcome.Stage.Should().Be("chat");
+        outcome.Code.Should().Be("chat_failed");
+        outcome.ChatId.Should().Be(record.ReservedChatId, "чат фактический — выдаётся");
+        outcome.EpicId.Should().BeNull();
+        outcome.Error.Should().Contain("Чат создан, но шаг саги не завершился")
+            .And.NotContain("Чат не создан", "сущность есть — текст не утверждает обратное");
+        outcome.OrchestratorPersonaId.Should().Be(leadIdOf(projectId));
+
+        // Запись осталась на границе чата; повтор без шва доводит сагу, дубля чата нет
+        Starts.Find(key, OwnerId)!.State.Should().Be(FeatureStartState.ChatPending);
+        var retry = await MakeFreshService().StartAsync(Call(projectId, sessionId, "Фича падения после чата", brief));
+        retry.Ok.Should().BeTrue(retry.Error);
+        retry.Status.Should().Be("started");
+        retry.ChatId.Should().Be(record.ReservedChatId);
+        Sessions.GetByProject(projectId).Count(c => c.Id == record.ReservedChatId).Should().Be(1);
+    }
+
+    // Хвост дельта-ревью R-B2 (п.10): чат удалён между попытками — на границе эпика partial
+    // проверяет и chatId (как epicId): несуществующий чат наружу не идёт.
+    [Fact]
+    public async Task EpicBoundaryWithDeletedChat_PartialWithoutPhantomChatId()
+    {
+        var (projectId, sessionId, _) = await ArrangeAsync();
+        SetActor(Sessions, sessionId, OwnerId);
+
+        var brief = "Бриф границы эпика без чата.";
+        var key = FeatureStartStore.ComputeKey(OwnerId, projectId, "Фича без чата на границе эпика", "text", brief, null, "");
+        var (record, _) = Starts.GetOrCreate(key, OwnerId, () => new FeatureStartRecord
+        {
+            Key = key, TenantOwnerId = OwnerId, ProjectId = projectId,
+            ProjectTenantId = OwnerId, ActorId = OwnerId,
+        });
+        await Sessions.CreateAsync(projectId, ClaudeMode.AcceptEdits,
+            name: "Фича без чата на границе эпика", personaId: leadIdOf(projectId),
+            sessionId: record.ReservedChatId, createdByUserId: OwnerId);
+        Starts.UpdateByKey(key, OwnerId, r => r.State = FeatureStartState.EpicPending);
+        await Sessions.DeleteAsync(record.ReservedChatId);
+
+        var failing = MakeFreshService(testEpicThrow: () => new IOException("сигнальный сбой эпика"));
+        var outcome = await failing.StartAsync(Call(projectId, sessionId, "Фича без чата на границе эпика", brief));
+
+        outcome.Status.Should().Be("partial");
+        outcome.Stage.Should().Be("epic");
+        outcome.Code.Should().Be("epic_failed");
+        outcome.ChatId.Should().BeNull("чата нет — зарезервированный GUID наружу не идёт");
+        outcome.EpicId.Should().BeNull();
+        outcome.OrchestratorPersonaId.Should().BeNull("руководителя несуществующего чата в ответе нет");
+        Tasks.GetById(record.ReservedEpicId).Should().BeNull("эпик не создан");
+    }
+
     // «Краш после подачи инициатора, до записи Accepted» при занятом чате: маркера в трёх
     // местах нет, чат Busy → partial(chat_busy) с фактическими ID; повтор Busy — те же ID;
     // после освобождения чата и завершения хода — started.
@@ -619,6 +741,8 @@ public class FeatureStartSagaTests : IClassFixture<TestWebApplicationFactory>
         retryError.Should().BeFalse(retry);
         retry.Should().Contain("\"partial\"");
         retry.Should().Contain("chat_busy");
+        // Хвост ревью R-B2 (п.3): id руководителя фактического чата — и в partial
+        FieldOf(retry, "orchestratorPersonaId").Should().Be(leadIdOf(projectId));
         var partialIds = IdsOf(retry);
         partialIds.ChatId.Should().Be(chatId);
         partialIds.EpicId.Should().Be(epicId);
@@ -765,8 +889,8 @@ public class FeatureStartSagaTests : IClassFixture<TestWebApplicationFactory>
     // chat_failed/epic_failed (SessionManager/TaskManager — конкретные классы); broadcaster —
     // обёртка-шпион для ветки «рассылка бросила» и счёта доставленных created-рассылок.
     private FeatureStartService MakeFreshService(bool withBriefs = true,
-        Func<Exception>? testChatThrow = null, Func<Exception>? testEpicThrow = null,
-        ISessionBroadcaster? broadcaster = null) =>
+        Func<Exception>? testChatThrow = null, Func<Exception>? testAfterChatCreated = null,
+        Func<Exception>? testEpicThrow = null, ISessionBroadcaster? broadcaster = null) =>
         new(
             Starts,
             Projects,
@@ -784,6 +908,7 @@ public class FeatureStartSagaTests : IClassFixture<TestWebApplicationFactory>
             log: _factory.Services.GetRequiredService<ILogger<FeatureStartService>>())
     {
         TestChatBoundaryThrow = testChatThrow,
+        TestAfterChatCreatedThrow = testAfterChatCreated,
         TestEpicBoundaryThrow = testEpicThrow,
     };
 

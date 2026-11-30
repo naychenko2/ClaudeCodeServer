@@ -36,7 +36,9 @@ namespace ClaudeHomeServer.Services;
 ///
 /// Ось владельца (feature-workflow-auto-confirm) читается через TaskManager.WorkflowAutoConfirmEnabled
 /// — единственную точку чтения этой оси. OFF не занимает отчёт и не трогает pending: он живёт
-/// в сторе и будет доставлен, когда ось включат.
+/// в сторе и будет доставлен, когда ось включат. Зависшее sending прошлого процесса нормализуется
+/// в pending и при OFF (TryClaimWorkflowReport берёт только pending): иначе оно не вернётся
+/// в очередь никогда.
 ///
 /// Исключения не выходят за пределы сервиса: они либо становятся состоянием отчёта (pending с
 /// причиной — журнал повторов), либо логом. Карточка ничего не запускает: ни платного хода
@@ -115,15 +117,18 @@ public sealed class FeatureWorkflowReportService(
         if (tasks.GetById(featureId) is not { } epic || epic.Role != TaskRoles.Feature
             || epic.WorkflowReport is not { } report) return;
 
-        // Ось владельца: OFF — не занимаем и не удаляем pending.
-        if (epic.OwnerId is not { Length: > 0 } ownerId || !tasks.WorkflowAutoConfirmEnabled(ownerId)) return;
-
         // Зависшее sending прошлого процесса — только на стартовом восстановлении: вернуть в
-        // очередь и занять заново. Живой claim этого процесса не сбрасывается ничем: второй
-        // доставщик того же отчёта просто не получает его (TryClaim ниже).
+        // очередь ДО проверки оси (находка ревью R-B2: TryClaim берёт только pending, поэтому
+        // при выключенной оси зависший sending не вернулся бы никогда). Живой claim этого
+        // процесса не сбрасывается ничем: до этой ветки доходит только стартовое восстановление,
+        // а оно идёт до первого claim'а этого процесса.
         if (fromStart && report.State == FeatureWorkflowReportStates.Sending)
             tasks.SettleWorkflowReport(featureId, FeatureWorkflowReportStates.Pending,
                 "доставка прервана перезапуском процесса");
+
+        // Ось владельца: OFF — не занимаем и не удаляем pending (зависшее sending уже возвращено
+        // выше — в очереди не остаётся sending от мёртвого процесса).
+        if (epic.OwnerId is not { Length: > 0 } ownerId || !tasks.WorkflowAutoConfirmEnabled(ownerId)) return;
 
         // Claim сериализован в TaskManager: второй доставщик этого же отчёта получает false.
         if (!tasks.TryClaimWorkflowReport(featureId)) return;

@@ -313,6 +313,35 @@ public class FeatureWorkflowReportServiceTests : IDisposable
         Report(f)!.State.Should().Be(FeatureWorkflowReportStates.Sent);
     }
 
+    // Зависшее sending прошлого процесса возвращается в очередь ДО проверки оси (находка
+    // ревью R-B2: TryClaimWorkflowReport берёт только pending, поэтому при выключенной оси
+    // зависший sending не вернулся бы никогда). OFF: sending → pending, карточки нет; включение
+    // оси: отчёт доставляется одной карточкой.
+    [Fact]
+    public async Task ОсьВыключена_ЗависшееSendingВозвращаетсяВОчередь()
+    {
+        var f = await ConfirmedFeatureAsync("flag-off-sending");
+
+        // «Прошлый процесс»: занял отчёт и упал до записи — на диске состояние sending,
+        // карточки нет. Человек выключил ось раньше следующего старта.
+        _tasks.TryClaimWorkflowReport(f.Epic.Id).Should().BeTrue();
+        _flags.On = false;
+
+        await NewService().RecoverPendingReportsAsync();
+
+        Report(f)!.State.Should().Be(FeatureWorkflowReportStates.Pending,
+            "зависшее sending возвращается в очередь даже при выключенной оси");
+        (await StoredCardsAsync(f)).Should().BeEmpty("OFF не занимает и не доставляет");
+        LiveCards().Should().BeEmpty();
+
+        _flags.On = true;
+        await NewService().RecoverPendingReportsAsync();
+
+        (await StoredCardsAsync(f)).Should().ContainSingle("отчёт из очереди доставлен одной карточкой");
+        LiveCards().Should().ContainSingle();
+        Report(f)!.State.Should().Be(FeatureWorkflowReportStates.Sent);
+    }
+
     // Повторный проход по уже доставленному отчёту (повторный recommend/restart): ни записи,
     // ни живой карточки — карточка на фича одна.
     [Fact]

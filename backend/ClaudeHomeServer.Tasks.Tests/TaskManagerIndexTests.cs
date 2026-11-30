@@ -219,6 +219,99 @@ public class TaskManagerIndexTests : IDisposable
         snap.ByOwner.ContainsKey("u1").Should().BeFalse("старый owner-ключ не снят");
     }
 
+    // ─── c3: доработка T2 — ключ свопa не вычисляется вне _indexLock ───────────
+    // Возврат ревью 0689f432: при гонке Update одной задачи порядок записи ключевых полей
+    // и порядок публикаций не совпадали — индекс оставался с ключом ранней мутации при
+    // поздних полях записи (бакет [u3] при OwnerId=u2), и само не лечилось до Load.
+
+    [Fact]
+    public async Task Index_ConcurrentOwnerMoves_IndexMatchesRecordAfterJoin()
+    {
+        var id = _sut.Create("p1", "u1", new CreateTaskRequest("hammer")).Id;
+        // Шов расширяет окно между мутацией полей и свопом — тот самый промежуток,
+        // в который попал пробой ревьюера (в прежнем коде ключ считался до входа в лок).
+        // Задержка РАЗНОСРОЧНАЯ: равная всем не ломает порядок входа в лок относительно
+        // порядка ключей — рассогласование даёт именно разброс.
+        _sut.IndexSwapInterleaveHook = () => Thread.Sleep(Random.Shared.Next(0, 5));
+
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var writers = Enumerable.Range(0, 4).Select(w => Task.Run(() =>
+        {
+            var rng = new Random(2000 + w);
+            while (!stop.IsCancellationRequested)
+            {
+                if (rng.Next(2) == 0)
+                    _ = _sut.Update(id, new UpdateTaskRequest(Status: (TaskItemStatus)rng.Next(3)));
+                else
+                    _ = _sut.Update(id, new UpdateTaskRequest(ProjectId: "p2"),
+                        tenantOwnerId: rng.Next(2) == 0 ? "u2" : "u3");
+            }
+        })).ToArray();
+        await Task.WhenAll(writers);
+
+        var task = _sut.GetAll().Single(t => t.Id == id);
+        var snap = _sut.CurrentIndexSnapshot;
+        // Индекс после успокоения — по фактическим полям записи: id ровно в одном owner-,
+        // project- и status-бакете, и это бакет его владельца/проекта/статуса.
+        foreach (var (owner, bucket) in snap.ByOwner)
+            bucket.Contains(id).Should().Be(owner == task.OwnerId,
+                $"owner-бакет {owner} не соответствует записи (OwnerId={task.OwnerId})");
+        foreach (var (project, bucket) in snap.ByProject)
+            bucket.Contains(id).Should().Be(project == task.ProjectId,
+                $"project-бакет {project} не соответствует записи (ProjectId={task.ProjectId})");
+        foreach (var (status, bucket) in snap.ByStatus)
+            bucket.Contains(id).Should().Be(status == task.Status,
+                $"status-бакет {status} не соответствует записи (Status={task.Status})");
+        task.OwnerId.Should().NotBeNull("переезд в проект всегда ставит владельца-арендатора");
+        _sut.GetByOwner(task.OwnerId!).Select(t => t.Id).Should().Contain(id);
+        foreach (var other in new[] { "u2", "u3" }.Where(o => o != task.OwnerId))
+            _sut.GetByOwner(other).Select(t => t.Id).Should().NotContain(id,
+                $"GetByOwner({other}) отдаёт задачу, которой этот владелец не владеет");
+    }
+
+    [Fact]
+    public async Task Index_StaleKeyFromEarlierMove_IsNotPublishedAfterLaterMove()
+    {
+        var id = _sut.Create("p1", "u1", new CreateTaskRequest("race")).Id;
+
+        using var arrived = new ManualResetEventSlim();
+        using var proceed = new ManualResetEventSlim();
+        var firstSwap = 0;
+        // Первый своп (поток A: переезд с tenant u2) ждёт шва, пока второй переезд (u3)
+        // не отработает весь Update целиком. В прежнем коде ключ A уже вычислен до шва
+        // (u2) — и после него публикуется, переставляя опубликованный u3: бакет u2 при
+        // записи u3. В исправленном коде ключ A берётся из записи под своп-локом (u3) —
+        // своп A не находит различия и ничего не переписывает.
+        _sut.IndexSwapInterleaveHook = () =>
+        {
+            if (Interlocked.Exchange(ref firstSwap, 1) == 0)
+            {
+                arrived.Set();
+                if (!proceed.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("переезд u3 не дошёл до индекса");
+            }
+        };
+
+        var a = Task.Run(() => _sut.Update(id, new UpdateTaskRequest(ProjectId: "p2"), tenantOwnerId: "u2"));
+        arrived.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("поток u2 не дошёл до свопa индекса");
+        _sut.Update(id, new UpdateTaskRequest(ProjectId: "p2"), tenantOwnerId: "u3");
+        proceed.Set();
+        await Task.WhenAny(a, Task.Delay(TimeSpan.FromSeconds(10)));
+        a.IsCompleted.Should().BeTrue("поток u2 не закончил Update");
+        if (a.IsFaulted) throw a.Exception!;
+
+        var task = _sut.GetAll().Single(t => t.Id == id);
+        task.OwnerId.Should().Be("u3", "поздняя запись поля — u3");
+        var snap = _sut.CurrentIndexSnapshot;
+        snap.ByOwner.TryGetValue("u3", out var held).Should().BeTrue(
+            "индекс не держит id под владельцем записи: " + string.Join(",", snap.ByOwner.Keys));
+        foreach (var (owner, bucket) in snap.ByOwner)
+            (owner == "u3" || !bucket.Contains(id)).Should().BeTrue(
+                $"id остался в чужом owner-бакете {owner}");
+        _sut.GetByOwner("u2").Select(t => t.Id).Should().NotContain(id,
+            "GetByOwner чужого владельца отдаёт задачу");
+    }
+
     // ─── Load + MigrateOrders: индекс после загрузки легаси-стора ───────────────
 
     [Fact]

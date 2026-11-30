@@ -108,10 +108,13 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // ─── In-memory индекс (волна 2, T2) ────────────────────────────────────────
     // OwnerId/ProjectId/Status → id записей; Done — списком по CompletedAt. Индекс строится
     // один раз после union hot/cold (Load) и дальше ведётся только точечными мутациями
-    // (InsertIndexed / MutateKey / SwapIndex): каждый снимок immutable, публикуется одним
+    // (InsertIndexed / MutateKey / SwapKey / DropKey): каждый снимок immutable, публикуется одним
     // write с новой Revision. Читатель берёт ОДИН снимок (Volatile.Read) и работает внутри
     // него — ревизии не смешиваются; неудачная мутация ничего не публикует (BuildNext
-    // собирает новый снимок целиком до публикации).
+    // собирает новый снимок целиком до публикации). Новый ключ для свопa читается из записи
+    // ПОД _indexLock, а не вычисляется до входа в неё: при гонке мутаций одной задачи порядок
+    // публикаций не равен порядку записи полей, и наружу мог бы лечь ключ ранней мутации при
+    // поздних полях (возврат ревью 0689f432) — см. SwapKey.
     // Индекс — только выборка кандидатов: прежние предикаты и сортировка остаются в
     // запросе (GetByOwner/GetByProject — тот же OrderBy, что был). Substring (q-поиск)
     // не индексируется: он и был линейным, линейным и остался.
@@ -1733,9 +1736,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         NormalizeWorktree(task);
         // Все ключевые правки (Status/CompletedAt/ProjectId/OwnerId) применены — индекс
         // переставляется одним свопом (T2): старый ключ берёт сам индекс (KeyById), новый —
-        // состояние записи сразу после тела Update. Тело здесь велико, поэтому helper
-        // (MutateKey) развёрнут в его хвосте: тот же своп, что у всех остальных мутаций.
-        SwapIndex(task.Id, KeyOf(task));
+        // записью ПОД своп-локом (SwapKey): при гонке Update одной задачи тело этого потока
+        // могло закончиться раньше чужой мутации полей, и ключ, снятый до входа в лок,
+        // опубликовал бы устаревшее состояние (возврат ревью 0689f432). Тело здесь велико,
+        // поэтому helper (MutateKey) развёрнут в его хвосте: тот же своп, что у остальных мутаций.
+        SwapKey(task);
         task.UpdatedAt = DateTime.UtcNow;
         // Журнал фичи: переходы 6 полей (сравниваем ДО/ПОСЛЕ, не на тике SaveNow — см. Б8b).
         WriteJournalTransitions(task, before);
@@ -2671,7 +2676,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 _deletedIds.Add(id);
                 // Снятие из индекса — сразу за снятием из словаря, под тем же _saveLock (T2):
                 // id не остаётся в выборке записи, которой уже нет; ключ берёт сам индекс.
-                SwapIndex(id, null);
+                DropKey(id);
             }
         }
         if (task is null) return false;
@@ -2702,7 +2707,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             {
                 _tasks.TryRemove(t.Id, out _);
                 _deletedIds.Add(t.Id);
-                SwapIndex(t.Id, null);
+                DropKey(t.Id);
             }
         }
         foreach (var t in removed)
@@ -2792,7 +2797,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
 
     // ─── In-memory индекс: механизм (волна 2, T2) ──────────────────────────────
     // Индексный ключ записи: ровно те поля, по которым индекс построен. Новый ключ
-    // читается из записи сразу после мутации; старый — из KeyById прежнего снимка
+    // читается из записи под своп-локом (SwapKey); старый — из KeyById прежнего снимка
     // (см. TaskIndexSnapshot). Пара (старый, новый) и есть весь дифф своп.
     // internal: тип полей internal-снимка TaskIndexSnapshot.
     internal sealed record TaskIndexKey(string? OwnerId, string? ProjectId, TaskItemStatus Status, DateTime? CompletedAt);
@@ -2979,31 +2984,57 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         return new TaskIndexSnapshot(prev.Revision + 1, byOwner, byProject, byStatus, done, keyById);
     }
 
+    // Тестовый шов (образец — PlanReplaceInterleaveHook, :880): вызывается между мутацией
+    // полей записи и входом в своп-лок — детерминированная точка гонки для тестов
+    // Index_ConcurrentOwnerMoves_* (доработка T2 после возврата ревью 0689f432). В проде null.
+    internal Action? IndexSwapInterleaveHook { get; set; }
+
     /// <summary>
-    /// Единственный путь свопa индекса: под _indexLock фиксирует старый ключ, который
-    /// индекс держит сам (KeyById), применяет новый и публикует целый снимок одним write.
-    /// Атомарность — у свопa, не у мутации объекта: гонящие мутации одной задачи
-    /// сериализуются на свопе, и каждый следующий снимает уже поставленный предшественником
-    /// ключ, а не ключ, подсмотренный до своей правки (при гонке он был бы чужим —
-    /// Test Index_ConcurrentMutationsAndReads). Бросил BuildNext — ничего не опубликовано.
+    /// Единственный путь свопa мутации: под _indexLock снимает новый ключ ИЗ ЗАПИСИ, фиксирует
+    /// старый ключ, который индекс держит сам (KeyById), и публикует целый снимок одним write.
+    /// Ключ не вычисляется до входа в лок: при гонке мутаций одной задачи порядок записи
+    /// полей и порядок публикаций не совпадают — наружу мог бы лечь ключ ранней мутации при
+    /// поздних полях записи (возврат ревью 0689f432: ByOwner держал u3 при OwnerId=u2,
+    /// GetByOwner отдавал чужую задачу). Каждый своп берёт состояние записи на своём входе,
+    /// а каждая смена ключа заканчивается своим входом в этот лок — последний своп видит все
+    /// предшествующие записи полей (happens-before через лок), поэтому после успокоения
+    /// индекс равен записям. Бросил BuildNext — ничего не опубликовано.
+    /// Атомарность — у свопa, не у мутации объекта: между чужой правкой поля и своим входом
+    /// в лок запись может измениться ещё раз — этот своп отдаст её в следующий снимок,
+    /// а свой ключ поставит тот, кто писал последним (Test Index_ConcurrentMutationsAndReads).
     /// </summary>
-    private void SwapIndex(string id, TaskIndexKey? newKey)
+    private void SwapKey(TaskItem task)
     {
+        IndexSwapInterleaveHook?.Invoke();
         lock (_indexLock)
         {
             var prev = Volatile.Read(ref _index);
-            var next = BuildNext(prev, id, newKey);
+            var next = BuildNext(prev, task.Id, KeyOf(task));
             if (!ReferenceEquals(next, prev)) Volatile.Write(ref _index, next);
         }
     }
 
-    // Мутация, способная менять ключ: меняет запись телом, затем своп применяет новый ключ
-    // — состояние записи сразу после тела. Ключ не изменился — BuildNext возвращает
-    // прежний снимок, публикации нет (таких правок большинство).
+    /// <summary>
+    /// Снятие записи из индекса (Delete / DeleteByProject): ключ берёт сам индекс (KeyById),
+    /// запись не читается — её уже нет в словаре.
+    /// </summary>
+    private void DropKey(string id)
+    {
+        lock (_indexLock)
+        {
+            var prev = Volatile.Read(ref _index);
+            var next = BuildNext(prev, id, null);
+            if (!ReferenceEquals(next, prev)) Volatile.Write(ref _index, next);
+        }
+    }
+
+    // Мутация, способная менять ключ: меняет запись телом, затем своп снимает новый ключ
+    // из записи под своим локом. Ключ не изменился — BuildNext возвращает прежний снимок,
+    // публикации нет (таких правок большинство).
     private void MutateKey(TaskItem task, Action mutate)
     {
         mutate();
-        SwapIndex(task.Id, KeyOf(task));
+        SwapKey(task);
     }
 
     // Вставка новой записи: словарь и индекс — под одним _indexLock, читатель никогда не

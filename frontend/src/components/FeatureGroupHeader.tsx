@@ -7,7 +7,7 @@ import { FeatureGlyph } from './chat/feature/FeatureGlyphs';
 import { FeatureTrackerBar, trackerBarAria } from './chat/feature/FeatureTrackerBar';
 import { featureTruthBar } from './chat/feature/featureTruthModel';
 import { Button } from './ui/Button';
-import { featureDisplayState, featureQuickAction, formatDuration, STAGE_NAME } from '../lib/chatGroups';
+import { featureDisplayState, featureQuickAction, formatDuration, RUN_WORDS, STAGE_NAME } from '../lib/chatGroups';
 import { stepProgressFromIndex, formatStepProgress } from '../lib/featureProgress';
 import { dateOnly } from './chat/feature/featureTime';
 import type { FeatureIndexFeature, FeatureRailKey } from '../types/featureIndex';
@@ -22,11 +22,14 @@ import type { Persona } from '../types';
 // не моно): из feature.eta (FS-V4/FS-FT): endsAt → «≈ чт»; clockStopped → «часы
 // стоят»; eta нет → «—». Закрытая/смерженная — дата мержа вместо срока.
 // Строка 2: одна фраза. Обычная: «{этап} · {stepsAccepted}/{stepsTotal}» (этап —
-// now0.stage, фолбэк на активной стадии рельсы; имена — общий STAGE_NAME). При
-// feature.ask — вместо неё: wait/merge → «Ждёт тебя: {ask.text}» (warningText),
-// stopped → «Стоит {давность}: {ask.text}» (dangerText). Закрытая: «Смержена ·
-// {длительность}» / прежняя CLOSED_NO_MERGE_STATUS. Очередь и «ждёт согласия на
-// мерж» без ask — прежние слова featureDisplayState (одна подпись на все места, Ш1d).
+// now0.stage, фолбэк на активной стадии рельсы; имена — общий STAGE_NAME; этап —
+// только для разрешённых состояний, гейт stageAllowed ниже). При feature.ask — вместо
+// неё: wait/merge → «{RUN_WORDS.waiting}: {ask.text}» (warningText), stopped →
+// «{RUN_WORDS.stopped} {давность}: {ask.text}» (dangerText) — слова из словаря
+// (доработка Ш9: «Ждёт тебя» был вторым словарём и расходился со строкой чата).
+// Закрытая: «{RUN_WORDS.merged} · {длительность}» / прежняя CLOSED_NO_MERGE_STATUS.
+// Очередь, пауза, черновик, не начата и «ждёт согласия на мерж» без ask — слова
+// featureDisplayState из того же словаря (одна подпись на все места, Ш1d/Ш9).
 // Под строкой 2 — полоса трекера во всю ширину.
 //
 // Ушло из строки (R2): стопка аватаров, ⚠ расхождений трекера (он на странице
@@ -141,23 +144,32 @@ export function FeatureGroupHeader({ feature, expanded, onToggle, onOpen, isMobi
     ? (closedMerged ? dateOnly(feature.summary!.mergedAt) ?? '—' : '—')
     : etaLabel(feature.eta);
 
-  // Строка 2 — одна фраза. Приоритет: закрытая → тревога (ask) → очередь → «{этап} ·
-  // N/M» → прежнее слово состояния (merge_pending/пауза без этапа: их слов в v2 нет,
-  // берём featureDisplayState — одна подпись на все места, Ш1d).
+  // Строка 2 — одна фраза. Приоритет: закрытая → тревога (ask) → разрешённый этап со
+  // счётчиками → слово состояния из словаря (featureDisplayState — одна подпись на все
+  // места, Ш1d/Ш9).
   const closedLine = closedMerged
-    ? `Смержена · ${formatDuration(feature.summary!.durationMinutes)}`
+    ? `${RUN_WORDS.merged} · ${formatDuration(feature.summary!.durationMinutes)}`
     : closedLike ? st.status : null;
   const ask = closedLike ? null : feature.ask ?? null;
   const askAge = ask?.source === 'stopped' ? stoppedAge(ask, now) : '';
+  // Слова тревоги — из словаря (доработка Ш9, разрез 8400335c): главное слово меняется
+  // на словарное, служебные части (давность, текст причины) остаются как были.
   const askText = ask
-    ? (ask.source === 'stopped' ? `Стоит${askAge ? ` ${askAge}` : ''}: ${ask.text}` : `Ждёт тебя: ${ask.text}`)
+    ? (ask.source === 'stopped' ? `${RUN_WORDS.stopped}${askAge ? ` ${askAge}` : ''}: ${ask.text}` : `${RUN_WORDS.waiting}: ${ask.text}`)
     : null;
   // Очередь: цифры «N из M» набираем FONT.mono — при пересчёте не прыгает ширина.
   const queueNums = !closedLike && !ask && st.kind === 'queue' ? /^в очереди · (\d+ из \d+)$/.exec(st.status)?.[1] ?? null : null;
-  const stage = closedLike || ask || st.kind === 'queue' ? null : stageNameOf(feature);
+  // Этап — только для разрешённых состояний (гейт разреза 8400335c): иначе stageLine
+  // молча перекроет исправленный st.status. Ожидание, остановка, пауза, черновик,
+  // не начата и merging говорят своим словом; этап остаётся у running и у legacy без
+  // state (старые ответы — фолбэк по рельсе).
+  const stageAllowed =
+    !closedLike && !ask && (st.kind === 'run' || st.kind === 'loop') &&
+    (!feature.state || feature.state === 'running');
+  const stage = stageAllowed ? stageNameOf(feature) : null;
   const stageLine = stage ? `${stage} · ${feature.stepsAccepted}/${feature.stepsTotal}` : null;
   const line2Text = closedLine ?? askText ?? stageLine ?? st.status;
-  // Тон строки 2: «ждёт тебя» — warningText 600, «стоит» — dangerText 600 (тоны В2);
+  // Тон строки 2: «ждёт вас» — warningText 600, «стоит» — dangerText 600 (тоны В2);
   // смержена — successText 600; очередь — textPrimary 600; «доработка» — warningText
   // 600; этап и прочее — textSecondary 400.
   const line2Color = (closedMerged || st.kind === 'done') ? C.successText
@@ -308,9 +320,10 @@ export function FeatureGroupHeader({ feature, expanded, onToggle, onOpen, isMobi
           </span>
         </div>
 
-        {/* Строка 2 (v2): одна фраза — «{этап} · N/M» / «Ждёт тебя: …» / «Стоит …: …» /
-            «Смержена · …». Аватаров, ⚠ расхождений и процента нет (R2: полоса ниже
-            говорит о прогрессе глазами). Высота 17 фиксирована (.r2 макета) и
+        {/* Строка 2 (v2): одна фраза — «{этап} · N/M» / «{слово словаря}: …» (ask) /
+            «{слово состояния}» / «{RUN_WORDS.merged} · …». Аватаров, ⚠ расхождений и
+            процента нет (R2: полоса ниже говорит о прогрессе глазами). Высота 17
+            фиксирована (.r2 макета) и
             alignItems: center: содержимое не растягивает строку (дизайн-ревью F2,
             major 2). */}
         <div data-testid="feature-group-row2" style={{ display: 'flex', alignItems: 'center', height: 17, lineHeight: '17px', minWidth: 0 }}>

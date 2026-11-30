@@ -15,11 +15,12 @@
 // stopped → действия нет вовсе («Перезапустить шаг» уже стоит в ленте). «К мержу» ведёт
 // на страницу фичи, не в чат, — остаётся и в своём чате (toMerge — маршрут компонента).
 
-import { featurePageStatusTag, RUN_WORDS, shortRunTagLabel, type FeatureRunTag } from '../../feature/FeatureStatusTag';
+import { featurePageStatusTag, shortRunTagLabel, type FeatureRunTag } from '../../feature/FeatureStatusTag';
 // Общий словарь подписей тревоги (FS-FY): карточка и плашка страницы говорят одними словами.
 import { ASK_LABEL } from '../../feature/FeatureAskBlock';
-// Общая метка merge_pending (chatGroups): та же строка, что у тега и строки индекса.
-import { MERGE_PENDING_STATUS } from '../../../lib/chatGroups';
+// Общая метка merge_pending и словарь слов состояния RUN_WORDS (chatGroups, доработка Ш9):
+// та же строка и те же слова, что у тега, строки индекса и строки списка.
+import { MERGE_PENDING_STATUS, RUN_WORDS } from '../../../lib/chatGroups';
 import { formatDuration } from '../../feature/FeatureStatsBits';
 import { getPersonaById } from '../../../lib/personas';
 import { plural } from '../../../lib/plural';
@@ -195,7 +196,7 @@ export function featureChatCardModel(
 
 // FP-C1 (макет chat-feature-fit-v1, вариант А, §5 «Слово состояния») + Ш9: короткое слово
 // состояния для строки-подзаголовка шапки. Главное слово — из единого словаря
-// (FeatureStatusTag.RUN_WORDS и короткие формы shortRunTagLabel): у строки чата своего
+// (chatGroups.RUN_WORDS и короткие формы shortRunTagLabel): у строки чата своего
 // словаря нет — прежние «ждёт тебя»/«стоит: {имя}» были вторым словарём и расходились с
 // плашкой страницы («ждёт вас») и тегом. Признак состояния — model.glyph и model.alarmKind,
 // НЕ разбор текста фразы:

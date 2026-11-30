@@ -366,6 +366,30 @@ export const MERGE_PENDING_STATUS = 'ждёт согласия на мерж';
 // Короткая строка индекса («закрыта», «Без мержа») — не аргумент: две подписи разъезжались.
 export const CLOSED_NO_MERGE_STATUS = 'закрыта без мержа';
 
+// Словарь главных слов состояния (Ш9, docs/design/guidelines.md «Словарь состояний»):
+// единственный владелец слова — тег страницы (FeatureStatusTag.tsx), строка чата
+// (featureChatCardModel) и строка списка (featureDisplayState/FeatureGroupHeader) читают его,
+// своего словаря в потребителе нет; case'ы featureRunStatusTag дают эти же константы,
+// поэтому разойтись с ними молча не могут. Служебные подписи (имя ожидающего, «мерж», «{мин}»,
+// дата/длительность, этап, позиция очереди) — не слова словаря: их потребитель добавляет
+// к слову. MERGE_PENDING_STATUS/CLOSED_NO_MERGE_STATUS выше — часть того же словаря, не второй:
+// их держим отдельными константами — их читают и старые вызовы (фолбэк тега, тесты).
+export const RUN_WORDS = {
+  notStarted: 'не начата',
+  running: 'идёт',
+  waiting: 'ждёт вас',
+  stopped: 'стоит',
+  paused: 'на паузе',
+  draft: 'черновик',
+  merging: 'мерж · идёт',
+  merged: 'смержена',
+  // «в работе» — единственное расхождение по поверхностям (не второй словарь, а правило
+  // «слово звучит на экране один раз»): на странице при waiting «ждёт вас» говорит
+  // плашка тревоги, поэтому её тег называет работу нейтрально. В чате плашки нет —
+  // там слово говорит строка фичи (RUN_WORDS.waiting).
+  work: 'в работе',
+} as const;
+
 // Единая формулировка подписи очереди (макет feature-queue-1.md, «Тег и глиф»):
 // «в очереди · 2 из 3»; без queue (бэк ещё не отдал) — просто «в очереди», нулей не показываем.
 // Позицию и длину считает бэк (FeatureQueuePolicy), фронт не пересчитывает. Зовут её тег
@@ -496,37 +520,46 @@ export function featureDisplayState(
   // Закрыта: смержена (summary.mergedAt) или закрыта без мержа — одна подпись (Ш1d).
   if (f.bucket === 'closed') {
     const merged = f.summary?.mergedAt != null;
-    return { kind: merged ? 'done' : 'closed', alarm: null, status: merged ? 'смержена' : CLOSED_NO_MERGE_STATUS };
+    return { kind: merged ? 'done' : 'closed', alarm: null, status: merged ? RUN_WORDS.merged : CLOSED_NO_MERGE_STATUS };
   }
-  // Смержена, но ещё не закрыта (bucket=merged): ждёт закрытия.
-  if (f.bucket === 'merged') return { kind: 'done', alarm: null, status: 'смержена, ждёт закрытия' };
+  // Смержена, но ещё не закрыта (bucket=merged): ждёт закрытия — суффикс служебный, слово словаря.
+  if (f.bucket === 'merged') return { kind: 'done', alarm: null, status: `${RUN_WORDS.merged}, ждёт закрытия` };
   // Очередь фич: пауза с причиной queue — тон паузы, тревоги нет. Позицию считает бэк;
   // queue не пришёл — подпись без цифр.
   if (f.holdReason === 'queue') {
     return { kind: 'queue', alarm: null, status: queueLabel(f.queue) };
   }
-  // Источник правды — f.state (бэк Б1a/Б1b): merge_pending → «ждёт согласия на мерж»,
-  // merging → «идёт», waiting → «ждёт вас», stopped → «стоит». Без state (старые данные/кеш)
-  // — запасной путь по attention (attention.kind), чтобы существующие тесты не упали.
+  // Источник правды — f.state (бэк Б1a/Б1b): главные слова — из RUN_WORDS (Ш9-доработка,
+  // разрез 8400335c), совпадающих литералов нет: правка слова в словаре обязана доезжать
+  // до списка. merge_pending → «ждёт согласия на мерж», merging → «мерж · идёт» (не «Мерж
+  // идёт»), waiting → «ждёт вас», stopped → «стоит». not_started/idle/draft и ручная пауза —
+  // свои слова словаря, а не провал в «идёт» (аудит §3.3: «на паузе» и «идёт» о них соврали
+  // бы). Без state (старые данные/кеш) — запасной путь по attention (attention.kind), чтобы
+  // существующие тесты не упали.
   if (f.state) {
-    if (f.state === 'stopped') return { kind: 'stopped', alarm: 'stop', status: join('стоит', who, dur) };
+    if (f.state === 'stopped') return { kind: 'stopped', alarm: 'stop', status: join(RUN_WORDS.stopped, who, dur) };
     if (f.state === 'merge_pending') return { kind: 'wait', alarm: 'wait', status: join(MERGE_PENDING_STATUS, null, dur) };
-    if (f.state === 'waiting') return { kind: 'wait', alarm: 'wait', status: join('ждёт вас', who, dur) };
-    if (f.state === 'merging') return { kind: 'run', alarm: null, status: join('Мерж идёт', who, null) };
-    // merged/closed — bucket выше; running/not_started/idle — «идёт» (ветка ниже).
+    if (f.state === 'waiting') return { kind: 'wait', alarm: 'wait', status: join(RUN_WORDS.waiting, who, dur) };
+    if (f.state === 'merging') return { kind: 'run', alarm: null, status: join(RUN_WORDS.merging, who, null) };
+    if (f.state === 'not_started' || f.state === 'idle') return { kind: 'run', alarm: null, status: RUN_WORDS.notStarted };
+    if (f.state === 'draft') return { kind: 'run', alarm: null, status: RUN_WORDS.draft };
+    // Ручная пауза (очередь — веткой выше): слово паузы; подмену этапом запрещает
+    // гейт stageAllowed в FeatureGroupHeader.
+    if (f.state === 'paused') return { kind: 'run', alarm: null, status: RUN_WORDS.paused };
+    // merged/closed — bucket выше; running — «идёт» (ветка ниже).
   }
   // Запасной путь: state в данных нет (кеш/моки) — прежний признак (attention).
   if (f.attention) {
-    if (f.attention.kind === 'stopped') return { kind: 'stopped', alarm: 'stop', status: join('стоит', who, dur) };
+    if (f.attention.kind === 'stopped') return { kind: 'stopped', alarm: 'stop', status: join(RUN_WORDS.stopped, who, dur) };
     if (f.attention.kind === 'merge') return { kind: 'wait', alarm: 'wait', status: join(MERGE_PENDING_STATUS, null, dur) };
-    return { kind: 'wait', alarm: 'wait', status: join('ждёт вас', who, dur) };
+    return { kind: 'wait', alarm: 'wait', status: join(RUN_WORDS.waiting, who, dur) };
   }
   // Идёт: по активной стадии рельсы — доработка (loop) или работа (run). «Кто» —
   // исполнитель (now0.personaId); «сколько» для run/loop не ведётся (now0 без длительности).
   const active = f.rail.find(s => s.state === 'active');
   if (active?.tone === 'loop') return { kind: 'loop', alarm: null, status: join(`${STAGE_NAME[active.key]} · доработка`, who, null) };
-  if (active) return { kind: 'run', alarm: null, status: join(`${STAGE_NAME[active.key]} · идёт`, who, null) };
-  return { kind: 'run', alarm: null, status: join('идёт', who, null) };
+  if (active) return { kind: 'run', alarm: null, status: join(`${STAGE_NAME[active.key]} · ${RUN_WORDS.running}`, who, null) };
+  return { kind: 'run', alarm: null, status: join(RUN_WORDS.running, who, null) };
 }
 
 // Тег статуса в шапке страницы фичи (волна 2, шаг Ф2.4; макет §5.1): короткое слово

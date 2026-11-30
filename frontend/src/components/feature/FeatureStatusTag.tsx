@@ -19,7 +19,7 @@ import type { CSSProperties } from 'react';
 import { Pause } from 'lucide-react';
 import { C, R, SP, FS, FONT } from '../../lib/design';
 import { ICON_STROKE } from '../ui/icons';
-import { CLOSED_NO_MERGE_STATUS, MERGE_PENDING_STATUS, queueLabel, type FeatureStatusTag } from '../../lib/chatGroups';
+import { CLOSED_NO_MERGE_STATUS, MERGE_PENDING_STATUS, RUN_WORDS, queueLabel, type FeatureStatusTag } from '../../lib/chatGroups';
 import type { FeatureQueue, FeatureState } from '../../types/featureRun';
 
 export type FeatureRunTagTone = 'notStarted' | 'run' | 'wait' | 'stop' | 'merge' | 'loop' | 'merged' | 'closed' | 'hold' | 'draft';
@@ -33,26 +33,13 @@ export interface FeatureRunTag {
 // Тег для состояния вне словаря (бэк опередил фронт).
 export const UNKNOWN_RUN_TAG: FeatureRunTag = { label: 'статус неизвестен', tone: 'notStarted' };
 
-// Словарь главных слов (Ш9, docs/design/guidelines.md «Словарь состояний»): единственный
-// источник слова состояния. Тег страницы, строка чата и строка списка читают его — своего
-// словаря в потребителе нет; case'ы featureRunStatusTag ниже дают эти же константы, поэтому
-// разойтись с ними молча не могут. Служебные подписи (имя ожидающего, «мерж», «{мин}»,
-// дата/длительность) — не слова словаря: их потребитель добавляет к слову.
-export const RUN_WORDS = {
-  notStarted: 'не начата',
-  running: 'идёт',
-  waiting: 'ждёт вас',
-  stopped: 'стоит',
-  paused: 'на паузе',
-  draft: 'черновик',
-  merging: 'мерж · идёт',
-  merged: 'смержена',
-  // «в работе» — единственное расхождение по поверхностям (не второй словарь, а правило
-  // «слово звучит на экране один раз»): на странице при waiting «ждёт вас» говорит
-  // плашка тревоги, поэтому её тег называет работу нейтрально. В чате плашки нет —
-  // там слово говорит строка фичи (RUN_WORDS.waiting).
-  work: 'в работе',
-} as const;
+// Словарь главных слов (Ш9, docs/design/guidelines.md «Словарь состояний») — RUN_WORDS в
+// lib/chatGroups: единственный владелец, рядом с общими метками merge_pending/закрытия и
+// очереди; здесь — только импорт (доработка Ш9, разрез 8400335c: обратный импорт
+// FeatureStatusTag ⇄ chatGroups дал бы цикл, реэкспорта нет). case'ы featureRunStatusTag
+// ниже дают те же константы, поэтому разойтись с ними молча не могут. Служебные подписи
+// (имя ожидающего, «мерж», «{мин}», дата/длительность) — не слова словаря: их потребитель
+// добавляет к слову.
 
 // Удержание для подписи паузы: причина и место в очереди (позицию считает бэк).
 export interface FeatureHoldInfo {

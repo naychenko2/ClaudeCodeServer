@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
   queueLabel, queueLabelParts, queueOrdinalWord, queueCountWord, queuePhraseParts,
-  featureDisplayState, featureStatusTag, CLOSED_NO_MERGE_STATUS,
+  featureDisplayState, featureStatusTag, CLOSED_NO_MERGE_STATUS, MERGE_PENDING_STATUS, RUN_WORDS,
 } from './chatGroups';
 import type { FeatureIndexFeature } from '../types/featureIndex';
+import type { FeatureState } from '../types/featureRun';
 
 // R-Q5D-D (ревью RV-K-Q5D-B, миноры 2–4): подпись очереди — структура, а не строка.
 // Потребители (пилюля, плашка, рельса) берут поля, а не разбирают строку по ' · '.
@@ -150,7 +151,34 @@ describe('закрытие фичи: одна подпись (индекс = ф�
 
   it('смержена (mergedAt) не затронута: «смержена» / «Смержена»', () => {
     const f = closedFeature({ summary: { mergedAt: '2026-10-18T12:00:00Z', durationMinutes: 30 } });
-    expect(featureDisplayState(f).status).toBe('смержена');
+    expect(featureDisplayState(f).status).toBe(RUN_WORDS.merged);
     expect(featureStatusTag(f)).toEqual({ label: 'Смержена', tone: 'merged' });
+  });
+});
+
+// Доработка Ш9 (возврат 61c63f93, разрез 8400335c): модель строки списка читает тот же
+// RUN_WORDS, что тег страницы и строка чата, — своих литералов в featureDisplayState нет.
+// not_started/idle/draft и ручная пауза — свои слова, а не провал в «идёт» (аудит §3.3);
+// merging — слова словаря в его порядке («мерж · идёт»), не «Мерж идёт».
+function stateFeature(state: FeatureState, over: Partial<FeatureIndexFeature> = {}): FeatureIndexFeature {
+  return { ...closedFeature(), bucket: 'running', attention: null, state, ...over };
+}
+
+describe('featureDisplayState: главные слова — из RUN_WORDS (один словарь на три поверхности)', () => {
+  const WORDS: [FeatureState, string][] = [
+    ['not_started', RUN_WORDS.notStarted], ['idle', RUN_WORDS.notStarted], ['draft', RUN_WORDS.draft],
+    ['running', RUN_WORDS.running], ['merging', RUN_WORDS.merging], ['waiting', RUN_WORDS.waiting],
+    ['merge_pending', MERGE_PENDING_STATUS], ['stopped', RUN_WORDS.stopped], ['paused', RUN_WORDS.paused],
+  ];
+
+  it('каждое состояние модели — константа словаря, не литерал строки списка', () => {
+    for (const [state, word] of WORDS) {
+      expect(featureDisplayState(stateFeature(state)).status, `state=${state}`).toBe(word);
+    }
+  });
+
+  it('MERGE_PENDING_STATUS и CLOSED_NO_MERGE_STATUS — часть того же словаря: метка модели побайтно равна им', () => {
+    expect(featureDisplayState(stateFeature('merge_pending')).status).toBe(MERGE_PENDING_STATUS);
+    expect(featureDisplayState(closedFeature()).status).toBe(CLOSED_NO_MERGE_STATUS);
   });
 });

@@ -19,12 +19,32 @@ public sealed class SessionHistory
     private readonly ChatHistoryService _history;
     private readonly SessionStore _store;
     private readonly ILogger<SessionHistory> _log;
+    // Окно коалесцирования горячих снимков (H1): History:SnapshotCoalesceMs, дефолт 2000,
+    // диапазон 0…5000 (границы — у SessionHistoryWriteQueue). Значение ЖДЁТ РЕШЕНИЯ АНДРЕЯ
+    // (разрез §4); до него — рекомендация разреза. Конфиг вне диапазона берётся границей.
+    private readonly int _snapshotCoalesceMs;
+    // Журнал метрик очереди (data/logs/history-write-lag-*.jsonl) — один на стор,
+    // передаётся каждому аккумулятору при создании
+    private readonly HistoryWriteLagLog? _lagLog;
 
-    public SessionHistory(ChatHistoryService history, SessionStore store, ILogger<SessionHistory> log)
+    public SessionHistory(ChatHistoryService history, SessionStore store, ILogger<SessionHistory> log,
+        IConfiguration? config = null)
     {
         _history = history;
         _store = store;
         _log = log;
+        if (config is not null)
+        {
+            _snapshotCoalesceMs = config.GetValue("History:SnapshotCoalesceMs",
+                SessionHistoryWriteQueue.DefaultCoalesceMs);
+            _lagLog = HistoryWriteLagLog.Create(config);
+        }
+        else
+        {
+            // Конфига нет (тесты и сборки без него): дефолтное окно, журнал метрик не ведётся
+            _snapshotCoalesceMs = SessionHistoryWriteQueue.DefaultCoalesceMs;
+            _lagLog = null;
+        }
     }
 
     // Сериализует внеходовые операции над историей сессии (lazy-init аккумулятора,
@@ -103,7 +123,9 @@ public sealed class SessionHistory
             // Ответ CLI переключит ключ на ClaudeSessionId (SessionStartedMessage → SetSaveKey)
             var key = HistoryKeyOf(entry.Info);
             var existingHistory = await _history.LoadAsync(key);
-            entry.Accumulator = new TurnAccumulator(existingHistory, key);
+            // Окно коалесцирования и журнал метрик — от стора к аккумулятору: очередь
+            // живёт с ним (H1)
+            entry.Accumulator = new TurnAccumulator(existingHistory, key, _snapshotCoalesceMs, _lagLog);
         });
     }
 

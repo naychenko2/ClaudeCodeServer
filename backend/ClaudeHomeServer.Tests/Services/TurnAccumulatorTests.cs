@@ -965,6 +965,89 @@ public class TurnAccumulatorTests : IDisposable
         acc.GetAll().Should().ContainSingle().Which.Should().BeOfType<StoredModuleRecord>();
     }
 
+    // --- Очередь горячих снимков (H1, волна 2 chat-perf-w2) ---
+
+    // Запись consumer'а очереди учитывается в тех же счётчиках CP2-00, что и прямая:
+    // «saveSnapshotCount» — все физические записи, не только барьерные. Дельта очереди
+    // (запросы/записи) снимается отдельно и вторым вызовом — нули (тот же контракт, что
+    // у TakeWritePhaseDelta_ДельтыАНеНакопительные).
+    [Fact]
+    public async Task TakeWritePhaseDelta_УчитываетЗапросыИЗаписиОчереди()
+    {
+        var acc = new TurnAccumulator([], "h1-metrics-" + Guid.NewGuid().ToString("N"), snapshotCoalesceMs: 0);
+        var t = acc.ScheduleSnapshot(_histSvc);
+        var done = await Task.WhenAny(t, Task.Delay(15_000));
+        done.Should().BeSameAs(t, "запись через очередь не завершилась");
+
+        var d = acc.TakeWritePhaseDelta();
+        d.SaveCount.Should().Be(1, "физическая запись очереди — та же метрика saveSnapshot, что барьерная");
+        d.QueueRequestCount.Should().Be(1);
+        d.QueueWriteCount.Should().Be(1);
+
+        // Второе снятие — нули: метрики хода это дельты, а не накопительные значения
+        var d2 = acc.TakeWritePhaseDelta();
+        d2.QueueRequestCount.Should().Be(0);
+        d2.QueueWriteCount.Should().Be(0);
+    }
+
+    // Несломанный инвариант «параллельные сохранения не пишут один history.json
+    // одновременно»: барьер (прямой SaveSnapshotAsync) и consumer очереди делят один
+    // _saveLock. Гонка на файл дала бы перемешанные записи — здесь в любой момент
+    // времени внутри одного писателя.
+    [Fact]
+    public async Task ОчередьИБарьерДелятСемафор_НиОдногоОдновременногоПисателя()
+    {
+        var key = "h1-savelock-" + Guid.NewGuid().ToString("N");
+        var svc = new GatedHistoryService(_tempDir);
+        var acc = new TurnAccumulator([], key, snapshotCoalesceMs: 0);
+
+        var q1 = acc.ScheduleSnapshot(svc); // consumer занимает _saveLock и стоит на гейте фейка
+        var started = await Task.WhenAny(svc.WriteStarted, Task.Delay(15_000));
+        started.Should().BeSameAs(svc.WriteStarted, "consumer не вошёл в запись");
+
+        // Мутация ПОСЛЕ того, как consumer взял свой список: её допишет только следующий
+        // писатель — барьер, если очередь и барьер не перепутали порядок
+        acc.OnUserMessage("после запроса", []);
+
+        var barrier = acc.SaveSnapshotAsync(_histSvc); // барьер ждёт тот же _saveLock за consumer'ом
+        barrier.IsCompleted.Should().BeFalse("барьер вошёл в файл раньше consumer'а — семафор сломан");
+
+        svc.Release();
+        var both = Task.WhenAll(q1, barrier);
+        var done = await Task.WhenAny(both, Task.Delay(15_000));
+        done.Should().BeSameAs(both, "писатели не разошлись после освобождения диска");
+
+        // Последняя по времени запись — барьерная, и она несёт свежий снимок: новая
+        // реплика на диске. Перепутанный порядок писателей потерял бы её.
+        var loaded = await _histSvc.LoadAsync(key);
+        loaded.Should().ContainSingle().Which.Should().BeOfType<StoredUserMessage>(
+            "барьерная запись пошла последней и взяла состояние после запроса");
+    }
+
+    private sealed class GatedHistoryService : ChatHistoryService
+    {
+        private readonly TaskCompletionSource<bool> _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal GatedHistoryService(string dataDir) : base(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DataPath"] = Path.Combine(dataDir, "projects.json"),
+            }).Build())
+        {
+        }
+
+        internal void Release() => _gate.TrySetResult(true);
+        internal Task WriteStarted => _started.Task;
+
+        public override async Task SaveAsync(string claudeSessionId, List<StoredMessage> messages)
+        {
+            _started.TrySetResult(true);
+            await _gate.Task;
+            await base.SaveAsync(claudeSessionId, messages);
+        }
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir))

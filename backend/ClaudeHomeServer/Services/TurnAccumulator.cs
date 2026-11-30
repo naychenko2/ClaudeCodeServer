@@ -36,8 +36,15 @@ internal class TurnAccumulator
     // Локи короткие, await под ними нет.
     private readonly object _lock = new();
     // Сериализует запись history.json: снапшоты сохраняются и из пампа (awaited),
-    // и fire-and-forget из SessionManager — без семафора записи конкурируют за файл
+    // и fire-and-forget из SessionManager, и consumer'ом очереди ниже — без семафора
+    // записи конкурируют за файл
     private readonly SemaphoreSlim _saveLock = new(1, 1);
+    // Очередь горячих снимков (H1, волна 2 chat-perf-w2): один экземпляр на аккумулятор.
+    // Ключ (_saveKey) и семафор (_saveLock) принадлежат аккумулятору — очередь берёт их
+    // как данные и держит только окно коалесцирования и pending-запросы. Барьерные
+    // SaveSnapshotAsync (compact/ask/plan/result и прочие) в этой точке идут мимо очереди;
+    // их переезд через consumer и FlushPending при shutdown/interrupt — H2.
+    private readonly SessionHistoryWriteQueue _writeQueue;
 
     // Метрики фаз записи хода (CP2-00, телеметрия без смены поведения): счётчики идут под
     // _lock как состояние аккумулятора, живут с сессией. Дельта — через TakeWritePhaseDelta:
@@ -53,6 +60,10 @@ internal class TurnAccumulator
     private long _phaseTakenToolResultCount;
     private long _phaseTakenToolResultMs;
     private long _phaseTakenReadLoopMs;
+    // Снятие дельты счётчиков очереди (H1) — тот же порядок, что у остальных: снапшот
+    // последнего снятия живёт с сессией
+    private long _phaseTakenQueueRequests;
+    private long _phaseTakenQueueWrites;
 
     // Учёт одной обработки сообщения read-loop'ом (CP2-00): ms — синхронная часть разбора,
     // toolResult — было ли сообщение ToolResultMessage. Зовёт TurnCompletion.
@@ -80,20 +91,38 @@ internal class TurnAccumulator
                 SaveMsTotal: _phaseSaveMsTotal - _phaseTakenSaveMs,
                 ToolResultCount: checked((int)(_phaseToolResultCount - _phaseTakenToolResultCount)),
                 ToolResultHandlingMsTotal: _phaseToolResultHandlingMsTotal - _phaseTakenToolResultMs,
-                ReadLoopBusyMsTotal: _phaseReadLoopBusyMsTotal - _phaseTakenReadLoopMs);
+                ReadLoopBusyMsTotal: _phaseReadLoopBusyMsTotal - _phaseTakenReadLoopMs,
+                // Метрики разреза H1: запросы и попытки записей очереди за ход. Счётчики
+                // самой очереди межпотоковые (Interlocked), снятие дельты — под тем же локом
+                QueueRequestCount: checked((int)(_writeQueue.RequestCount - _phaseTakenQueueRequests)),
+                QueueWriteCount: checked((int)(_writeQueue.WriteCount - _phaseTakenQueueWrites)));
             _phaseTakenSaveCount = _phaseSaveCount;
             _phaseTakenSaveMs = _phaseSaveMsTotal;
             _phaseTakenToolResultCount = _phaseToolResultCount;
             _phaseTakenToolResultMs = _phaseToolResultHandlingMsTotal;
             _phaseTakenReadLoopMs = _phaseReadLoopBusyMsTotal;
+            _phaseTakenQueueRequests = _writeQueue.RequestCount;
+            _phaseTakenQueueWrites = _writeQueue.WriteCount;
             return stats;
         }
     }
 
-    public TurnAccumulator(List<StoredMessage> history, string? saveKey = null)
+    // snapshotCoalesceMs — окно коалесцирования горячих снимков (History:SnapshotCoalesceMs,
+    // дефолт и диапазон — у SessionHistoryWriteQueue; значение ЖДЁТ РЕШЕНИЯ АНДРЕЯ).
+    // lagLog — журнал метрик разреза (null — тесты и вызовы без конфига: очередь работает,
+    // метрик не пишет).
+    public TurnAccumulator(List<StoredMessage> history, string? saveKey = null,
+        int snapshotCoalesceMs = SessionHistoryWriteQueue.DefaultCoalesceMs,
+        HistoryWriteLagLog? lagLog = null)
     {
         _history = history;
         _saveKey = saveKey;
+        _writeQueue = new SessionHistoryWriteQueue(
+            () => SaveKey, GetAll, _saveLock,
+            // Учёт физической записи очереди — в те же счётчики CP2-00 и под тем же локом:
+            // consumer'ы живут на thread pool, дельта читается под _lock
+            ms => { lock (_lock) { _phaseSaveCount++; _phaseSaveMsTotal += ms; } },
+            lagLog, snapshotCoalesceMs);
     }
 
     // Ключ, под которым история пишется СЕЙЧАС. Нужен в момент system/init: к этой секунде
@@ -848,9 +877,16 @@ internal class TurnAccumulator
         }
     }
 
-    // Сохраняет снимок текущего состояния не закрывая ход.
-    // Вызывается после каждого tool_result чтобы частичная история
-    // была доступна на диске даже при рестарте сервера.
+    // Горячий снимок (H1): отметить потребность в записи и не ждать диска — read-loop'у
+    // tool_result'а и текста сабагента. Consumer очереди возьмёт свежий GetAll() в момент
+    // записи и коалесцирует запросы окна в одну физическую запись; returned Task
+    // резолвится при записи (fault'ится при её сбое) — горячим вызывающим он не нужен.
+    public Task ScheduleSnapshot(ChatHistoryService svc) => _writeQueue.ScheduleSnapshot(svc);
+
+    // Барьер: сохраняет снимок текущего состояния не закрывая ход и ЖДЁТ записи.
+    // В этой точке — редкие обязательные сохранения (compact/ask/plan/workflow-done,
+    // финал хода) и вызовы, которым нужен факт «на диске» (W2-INTAKE, внеходовые записи).
+    // Перевод барьеров через consumer'а очереди и FlushPending при shutdown/interrupt — H2.
     public async Task SaveSnapshotAsync(ChatHistoryService svc)
     {
         string? key;

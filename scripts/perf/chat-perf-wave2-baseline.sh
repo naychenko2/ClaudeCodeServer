@@ -4,6 +4,7 @@
 # Собирает числа для отчёта docs/research/chat-perf-wave2-baseline-2026-11.md:
 #   ui     — 4 сценария списка (DOM-сэмплер, Resource Timing, React-коммиты);
 #   write  — пачка tool_result через perf-mock-engine + паспорта ходов (data/logs);
+#            с H1 — и журнал очереди записи (data/logs/history-write-lag-*.jsonl, queue lag);
 #   read   — открытие фикстурных историй 0,3/3,2/22,5 МиБ (server+сеть);
 #   tasks  — REST-списки задач на фикстуре ~20,6 тыс. (p50/p90);
 #   all    — всё сразу.
@@ -230,19 +231,24 @@ ours = [p for p in passports
              or "perf" in (p.get("startModel") or ""))]
 
 FIELDS = ["toolResultCount", "historySaveCount", "historySaveMsTotal",
-          "toolResultHandlingMsTotal", "readLoopBusyMsTotal", "drainCalls", "drainMsTotal"]
+          "toolResultHandlingMsTotal", "readLoopBusyMsTotal", "drainCalls", "drainMsTotal",
+          # H1: запросы к очереди и попытки её физических записей (коалесцирование —
+          # в паре запрос/запись)
+          "historyQueueRequestCount", "historyQueueWriteCount"]
 
-def stats(field):
-    vals = sorted(p.get(field) for p in ours if isinstance(p.get(field), (int, float)))
+def pct_stats(vals, missing):
+    """n/p50/p90/max по числовой выборке; пустая — честный missing, не тихие нули (M2)."""
+    vals = sorted(v for v in vals if isinstance(v, (int, float)))
     if not vals:
-        # Пустая выборка — не нули: error и missing = ожидавшиеся ходы (M2)
-        entry = {"n": 0, "missing": len(ours) or expected_turns}
-        if not ours: entry["error"] = "нет паспортов прогона"
-        return entry
-    return {"n": len(vals), "missing": len(ours) - len(vals),
+        return {"n": 0, "missing": missing}
+    return {"n": len(vals), "missing": missing,
             "p50": round(vals[len(vals)//2], 1),
             "p90": round(vals[min(len(vals)-1, round(len(vals)*0.9))], 1),
             "max": round(max(vals), 1)}
+
+def stats(field):
+    vals = [p.get(field) for p in ours if isinstance(p.get(field), (int, float))]
+    return pct_stats(vals, len(ours) - len(vals))
 
 write_report = {
     "turns": len(ours),
@@ -256,6 +262,7 @@ if not ours:
                              f"(окно от {write_start} UTC) — ходы не дошли до журнала")
     for f in FIELDS:
         write_report[f] = {"n": 0, "missing": expected_turns, "error": "нет паспортов прогона"}
+    write_report["queueLag"] = {"n": 0, "missing": expected_turns, "error": "нет паспортов прогона"}
     json.dump(write_report, open(out + '/write-summary.json', 'w'), ensure_ascii=False, indent=1)
     print("WRITE: ОШИБКА:", write_report["error"])
     sys.exit(0)
@@ -267,7 +274,27 @@ write_report["toolResultHandlingMsTotal"] = stats("toolResultHandlingMsTotal")
 write_report["readLoopBusyMsTotal"] = stats("readLoopBusyMsTotal")
 write_report["drainCalls"] = stats("drainCalls")
 write_report["drainMsTotal"] = stats("drainMsTotal")
-write_report["queueLag"] = "missing: очередь записи в базовой точке отсутствует (приходит в H1)"
+# H1: queue lag — из журнала consumer'а очереди (data/logs/history-write-lag-*.jsonl,
+# строка на batch: at/key/writeMs/coalesced/lagsMs). Берутся batch'и этого окна (at — UTC ms):
+# lag каждого запроса, удовлетворённого записью прогона. Нет журнала — честный missing.
+window_start_ms = int(window_start.timestamp() * 1000)
+lag_batches = []
+for path in sorted(glob.glob(f"{logs}/history-write-lag-*.jsonl")):
+    try:
+        for line in open(path):
+            try:
+                b = json.loads(line)
+                if (b.get("at") or 0) >= window_start_ms:
+                    lag_batches.append(b)
+            except Exception:
+                pass
+    except OSError:
+        pass
+queue_lag = pct_stats((v for b in lag_batches for v in (b.get("lagsMs") or [])), 0)
+if not lag_batches:
+    queue_lag["error"] = "нет записей в history-write-lag-*.jsonl за окно прогона (очередь H1 не работала?)"
+write_report["queueLag"] = queue_lag
+write_report["queueBatches"] = len(lag_batches)
 json.dump(write_report, open(out + '/write-summary.json', 'w'), ensure_ascii=False, indent=1)
 print("WRITE: ходов =", len(ours), "из ожидавшихся", expected_turns)
 PYEOF

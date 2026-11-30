@@ -206,10 +206,21 @@ public sealed record TurnRunPassport(
 
     /// <summary>
     /// Суммарная занятость read-loop этого хода (мс) — время синхронной части обработки всех
-    /// сообщений хода. В базовой точке включает промежуточные записи history.json; после H1
-    /// расхождение с суммой фаз покажет, где очередь записи выигрывает. null — не замерено.
+    /// сообщений хода. В базовой точке включал промежуточные записи history.json; с H1
+    /// горячие снимки идут через очередь записи, и в занятости остаются только барьеры.
+    /// null — не замерено.
     /// </summary>
     public long? ReadLoopBusyMsTotal { get; init; }
+
+    /// <summary>
+    /// Волна 2 (H1): запросов к очереди записи (ScheduleSnapshot) за этот ход.
+    /// В паре с historyQueueWriteCount даёт коалесцирование: несколько запросов окна —
+    /// одна физическая запись. null — замеры не собраны.
+    /// </summary>
+    public int? HistoryQueueRequestCount { get; init; }
+
+    /// <summary>Волна 2 (H1): попыток физической записи consumer'ом очереди за этот ход; null — не замерено.</summary>
+    public int? HistoryQueueWriteCount { get; init; }
 
     /// <summary>Входов в DrainAsync сабагент-ватчера за ход; null — замеры не собраны.</summary>
     public int? DrainCalls { get; init; }
@@ -289,7 +300,10 @@ public sealed record TurnWritePhaseStats(
     long SaveMsTotal,
     int ToolResultCount,
     long ToolResultHandlingMsTotal,
-    long ReadLoopBusyMsTotal);
+    long ReadLoopBusyMsTotal,
+    // Метрики разреза H1: запросы к очереди и попытки её физических записей за ход
+    int QueueRequestCount = 0,
+    int QueueWriteCount = 0);
 
 /// <summary>
 /// Сводка по паспортам ходов: сколько ходов и с какой причиной встали.

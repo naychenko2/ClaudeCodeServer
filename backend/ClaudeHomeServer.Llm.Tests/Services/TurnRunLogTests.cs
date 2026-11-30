@@ -139,15 +139,20 @@ public class TurnRunLogTests
                 ReadLoopBusyMsTotal = 1240,
                 DrainCalls = 3,
                 DrainMsTotal = 96,
+                // Метрики очереди (H1): 9 запросов окна дали 2 физические записи consumer'а
+                HistoryQueueRequestCount = 9,
+                HistoryQueueWriteCount = 2,
             });
 
             var lines = File.ReadAllLines(Path.Combine(dir, $"turn-runs-{DateTime.UtcNow:yyyyMMdd}.jsonl"));
             lines[0].Should().NotContain("historySaveCount").And.NotContain("readLoopBusyMsTotal")
-                .And.NotContain("drainCalls", "без замеров — null, не ноль");
+                .And.NotContain("drainCalls", "без замеров — null, не ноль")
+                .And.NotContain("historyQueueRequestCount").And.NotContain("historyQueueWriteCount");
             lines[1].Should().Contain("\"historySaveCount\":9").And.Contain("\"historySaveMsTotal\":4210")
                 .And.Contain("\"toolResultCount\":9").And.Contain("\"toolResultHandlingMsTotal\":890")
                 .And.Contain("\"readLoopBusyMsTotal\":1240").And.Contain("\"drainCalls\":3")
-                .And.Contain("\"drainMsTotal\":96");
+                .And.Contain("\"drainMsTotal\":96")
+                .And.Contain("\"historyQueueRequestCount\":9").And.Contain("\"historyQueueWriteCount\":2");
         }
         finally
         {

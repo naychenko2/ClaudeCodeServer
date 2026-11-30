@@ -212,7 +212,11 @@ public sealed class TurnPassports
                 HistorySaveMsTotal = wp.SaveMsTotal,
                 ToolResultCount = wp.ToolResultCount,
                 ToolResultHandlingMsTotal = wp.ToolResultHandlingMsTotal,
-                ReadLoopBusyMsTotal = wp.ReadLoopBusyMsTotal
+                ReadLoopBusyMsTotal = wp.ReadLoopBusyMsTotal,
+                // Метрики очереди (H1): запросы и попытки записей — пара запрос/запись
+                // и есть коалесцирование; lag — в журнале history-write-lag-*.jsonl
+                HistoryQueueRequestCount = wp.QueueRequestCount,
+                HistoryQueueWriteCount = wp.QueueWriteCount
             };
         }
         try { _turnRuns?.Record(passport); }

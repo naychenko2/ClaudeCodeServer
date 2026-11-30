@@ -120,9 +120,10 @@ public sealed class TurnCompletion : ITurnMessageSink
         // не заблокировала обновление статуса и широковещания.
         // Замер занятости read-loop (CP2-00): от входа сообщения до конца его синхронной
         // обработки (мутации аккумулятора, статусы, гейты очереди) — это время, которое цикл
-        // чтения stdout CLI не читает stdout. В базовой точке включает await промежуточных
-        // записей history.json (SaveSnapshotAsync); после H1 разность «readLoopBusyMs −
-        // historySaveMs» покажет, что очередь записи выигрывает. Засекаю после TryGetValue:
+        // чтения stdout CLI не читает stdout. В базовой точке (до H1) включал await
+        // промежуточных записей history.json; с H1 горячие снимки идут через очередь записи
+        // (ScheduleSnapshot), и в занятость остают только барьерные SaveSnapshotAsync
+        // (compact/ask/plan/workflow-done, финал хода). Засекаю после TryGetValue:
         // поиск в словаре — не работа read-loop'а.
         var phaseSw = Stopwatch.StartNew();
         try
@@ -225,7 +226,9 @@ public sealed class TurnCompletion : ITurnMessageSink
                 case ThinkingDeltaMessage m: acc.OnThinkingDelta(m.Text); break;
                 case AgentTextMessage m:
                     acc.OnAgentText(m.ParentToolUseId, m.Text);
-                    await acc.SaveSnapshotAsync(_history); // reload посреди долгого сабагента видит уже написанное
+                    // H1: reload посреди долгого сабагента видит уже написанное — но снимок
+                    // идёт через очередь записи: read-loop не ждёт диск (разрез §2.1, «текст сабагента»)
+                    acc.ScheduleSnapshot(_history);
                     break;
                 case AgentThinkingMessage m: acc.OnAgentThinking(m.ParentToolUseId, m.Text); break;
                 case ToolUseMessage m:
@@ -255,7 +258,9 @@ public sealed class TurnCompletion : ITurnMessageSink
                         m = m with { Content = ChildToolResultPlaceholder };
                     msg = m;
                     acc.OnToolResult(m.ToolUseId, m.Content, m.IsError, m.FinishedAt);
-                    await acc.SaveSnapshotAsync(_history); // промежуточное сохранение после каждого tool call
+                    // H1: промежуточное сохранение после каждого tool call — через очередь записи:
+                    // цикл чтения stdout продолжается, не дожидаясь диска (разрез §2.1, «tool_result»)
+                    acc.ScheduleSnapshot(_history);
                     // Продолженный после рестарта ход дошёл до результата инструмента — это уже не
                     // crash-loop, а живая работа: счётчик auto-resume обнуляем, чтобы СЛЕДУЮЩИЙ
                     // рестарт (вечер 22.10: девять выкаток подряд, долгие ходы исполнителей не

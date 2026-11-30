@@ -9,8 +9,9 @@
 //
 // Порядок handshake живого scope: connect → JoinUser (+JoinProject выбранного) →
 // открытие буфера → REST-снимок своего epoch → разбор буфера. Late REST старого
-// scope/epoch отбрасывает epoch-guard хранилища. Reconnect: rejoin текущих групп и
-// полная сверка personal + текущего scope; прочие — честно stale.
+// scope/epoch отбрасывает epoch-guard хранилища. Reconnect (и автоподъём после
+// штатного закрытия сервером — hub/client.ts): rejoin текущих групп и полная сверка
+// проектов, personal и текущего scope; прочие — честно stale.
 //
 // Выбора здесь нет: им владеет ContextStore (реестр команд), и вызывающий (index.ts,
 // CLI-TUI-10) только сообщает автомату о его смене. Здесь же — единственный JoinUser
@@ -310,8 +311,9 @@ export class CatalogLive {
   }
 
   async #onReconnected(): Promise<void> {
-    // Новое соединение не знает членства: rejoin, затем полная сверка текущего и
-    // personal; прочие scope — честно stale (их событий мы не видели).
+    // Новое соединение не знает членства: rejoin, затем полная сверка — список
+    // проектов, текущий scope и personal; прочие scope — честно stale (их событий
+    // мы не видели).
     try {
       await this.#hub.joinUser(this.#userId);
       if (this.#currentProjectId !== null) {
@@ -322,6 +324,7 @@ export class CatalogLive {
       this.#store.invalidateAllLoaded();
       return;
     }
+    await this.#loadProjects();
     await this.#loadScope(PERSONAL_SCOPE_KEY);
     if (this.#currentProjectId !== null) {
       await this.#loadScope(projectScopeKey(this.#currentProjectId));

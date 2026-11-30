@@ -21,6 +21,7 @@ import {
   projectScopeKey,
 } from '../src/catalog/store.ts';
 import { ConfigStore, UI_PREFS_VERSION, type RecentOpenRecord } from '../src/config.ts';
+import { SessionHubClient } from '../src/hub/client.ts';
 import { profilePaths } from '../src/paths.ts';
 import type { LiveMessage } from '../src/protocol/serverMessages.ts';
 import { startCatalogSafely } from '../src/tui/startup.ts';
@@ -498,6 +499,78 @@ test('Каталог: отказ rejoin — управляемый, без unhan
   } finally {
     process.off('unhandledRejection', onUnhandled);
   }
+});
+
+// Дефект fb325809: после штатного закрытия соединения сервером (graceful shutdown,
+// SIGTERM) `withAutomaticReconnect` не действует, и живой TUI оставался на старых
+// данных. Здесь — вся цепочка целиком: настоящий SessionHubClient и настоящий
+// CatalogLive; фейковые только соединение SignalR и REST.
+test('Каталог: штатное закрытие сервером — каталог восстанавливается сам, без команды пользователя', async () => {
+  class FakeConn {
+    state = 'Disconnected';
+    readonly invocations: string[][] = [];
+    #closeHandlers: Array<(error?: Error) => void> = [];
+
+    async start(): Promise<void> { this.state = 'Connected'; }
+    async stop(): Promise<void> { this.state = 'Disconnected'; }
+    invoke<T = void>(methodName: string, ...args: unknown[]): Promise<T> {
+      this.invocations.push([methodName, ...args.map(String)]);
+      return undefined as unknown as Promise<T>;
+    }
+    on(_methodName: string, _handler: (...args: unknown[]) => void): void {}
+    off(_methodName: string, _handler?: (...args: unknown[]) => void): void {}
+    onreconnecting(_handler: (error?: Error) => void): void {}
+    onreconnected(_handler: (connectionId?: string) => void): void {}
+    onclose(handler: (error?: Error) => void): void { this.#closeHandlers.push(handler); }
+    emitClose(): void { for (const handler of [...this.#closeHandlers]) handler(); }
+  }
+
+  const conns: FakeConn[] = [];
+  const hub = new SessionHubClient({
+    serverUrl: SERVER_URL,
+    getAccessToken: () => 'token-1',
+    createConnection: () => { const conn = new FakeConn(); conns.push(conn); return conn; },
+  });
+  const api = new FakeCatalogApi();
+  api.projects = [projectDto('p-1', 'проект один')];
+  api.chatsByProject.set('p-1', [chatDto('c-1', { projectId: 'p-1' })]);
+  api.personalChats = [chatDto('c-0')];
+  const store = new CatalogStore();
+  const live = new CatalogLive({
+    api: {
+      me: api.me.bind(api),
+      projects: api.projectsList.bind(api),
+      chats: api.chats.bind(api),
+      projectSessions: api.projectSessions.bind(api),
+    },
+    hub,
+    store,
+    token: 'token-1',
+    userId: USER_ID,
+  });
+
+  await live.start();
+  await live.setProject('p-1');
+  assert.equal(conns.length, 1);
+  assert.equal(store.scopeState(projectScopeKey('p-1'))?.loaded, true);
+
+  // SIGTERM бэкенду: сервер закрывает соединение штатно — повтор библиотеки на это не действует.
+  conns[0]!.state = 'Disconnected';
+  conns[0]!.emitClose();
+
+  // Транспорт сам поднимает новое соединение (первая попытка мгновенная), каталог
+  // получает «связь вернулась» и делает rejoin + полную сверку.
+  await waitMs(30);
+  assert.equal(conns.length, 2, 'новое соединение без команды пользователя');
+  assert.deepEqual(conns[1]!.invocations.map((call) => call[0]), ['JoinUser', 'JoinProject'],
+    'на новом соединении — rejoin членства (личное + выбранный проект)');
+  assert.equal(api.count('projects'), 2, 'список проектов перечитан');
+  assert.equal(api.count('personal'), 2, 'personal перечитан');
+  assert.equal(api.count('project:p-1'), 2, 'выбранный scope перечитан');
+  assert.equal(store.scopeState(PERSONAL_SCOPE_KEY)?.stale, false);
+  assert.equal(store.scopeState(projectScopeKey('p-1'))?.stale, false);
+
+  await live.dispose();
 });
 
 test('Каталог: отказ REST не даёт unhandled rejection и оставляет честное состояние', async () => {

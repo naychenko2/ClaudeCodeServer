@@ -80,6 +80,52 @@ test('текст команды и её отчётность — в ленте �
   assert.ok(feed.some((line) => line.includes('Проект выбран')), 'отчётность /use не в ленте');
 });
 
+// Доработка b5361b00: повторное открытие того же чата не печатает историю заново.
+// Лента принадлежит текущему чату и уже содержит её (снимок первого открытия и
+// живой ход); повторный снимок дал бы «История: …» и «· итог: …» рядом с живым
+// «Итог: …» того же хода — двойной рассказ. Вариант выбран и описан в
+// openThroughLive (commands.ts); здесь его держит реальный путь реестра.
+test('повторное открытие того же чата не печатает историю заново: живая лента остаётся', async () => {
+  const h = makeHarness({
+    width: 120,
+    height: 36,
+    realRegistry: true,
+    feedOutput: true,
+    // Открытие по id читает GET чата (runOpen): имя и проект — из подставы, чтобы
+    // заголовок открытия и строка списка говорили один и тот же чат.
+    fetch: (url) =>
+      url.includes('/api/chats/')
+        ? { id: 'c10', name: 'Проектный чат', projectId: 'p1', status: 'active' }
+        : url.includes('/api/projects')
+          ? [
+              { id: 'p1', name: 'AI Home', sessionCount: 2 },
+              { id: 'p2', name: 'Мастерская', sessionCount: 1 },
+            ]
+          : [],
+  });
+
+  const projectAt = h.buffer().find('AI Home 2')!;
+  h.sgr(0, projectAt.col + 1, projectAt.row + 1); // /use p1
+  await tick();
+
+  const chatAt = h.buffer().find('Проектный чат')!;
+  h.sgr(0, chatAt.col + 1, chatAt.row + 1); // /open c10 — первое открытие: снимок в ленту
+  await tick();
+  assert.equal(occurrences(h.buffer(), 'История пуста'), 1, 'первое открытие не напечатал историю ровно один раз');
+
+  // Тот же чат второй раз — клик по подсвеченной строке открытого чата (путь вердикта).
+  const sameAt = h.buffer().find('▸ Проектный чат')!;
+  h.sgr(0, sameAt.col + 1, sameAt.row + 1);
+  await tick();
+
+  assert.deepEqual(h.log.opened, ['c10', 'c10'], 'второй клик не дошёл до чата');
+  const b = h.buffer();
+  assert.equal(occurrences(b, 'История пуста'), 1, 'повторное открытие того же чата напечатал историю заново');
+  assert.equal(occurrences(b, 'Проектный чат · c10'), 1, 'повторное открытие продублировал заголовок открытия');
+  // Живая лента остаётся: отчётность первого открытия — в кадре и после второго.
+  assert.ok(b.find('Напишите первое сообщение'), 'второе открытие сняло ленту первого');
+});
+
 test('отказ команды — строка ленты с маркером «!», кадр цел', async () => {
   const h = makeHarness({ width: 120, height: 36, realRegistry: true, feedOutput: true });
   h.feed('/stop'); // /stop в покое недоступен: отказ — строка отказа

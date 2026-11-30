@@ -233,7 +233,11 @@ export type LiveContextSource = () => { projectId: string | null; projectName: s
 
 /** Шов контроллера для REPL: всё, что нужно построчному вводу. */
 export type LiveSession = {
-  open(session: SessionDto): Promise<{ history: StoredMessage[] } | null>;
+  /**
+   * Открыть чат; `sameChat` — этот чат был открыт и раньше: лента осталась его
+   * (строки живого хода в ней), и вызывающий не печатает историю заново.
+   */
+  open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean } | null>;
   flushBuffered(): void;
   /**
    * Выбранный контекст сменился (CLI-UI-3a): перечитать его и обновить строку.
@@ -917,10 +921,13 @@ export class ChatSessionController implements LiveSession {
    * Открыть чат: JoinSession ДО GET history, live-события во время загрузки буферизуются.
    * Возвращает снимок для печати вызывающим; после печати вызывающий зовёт flushBuffered(),
    * чтобы буфер лёг в ленту уже с дедупликацией. null — выбор перебит более поздним open.
+   * `sameChat` — тот же чат открыт повторно: лента осталась его, и вызывающий не печатает
+   * историю заново (решение доработки b5361b00 — см. openThroughLive в commands.ts).
    */
-  async open(session: SessionDto): Promise<{ history: StoredMessage[] } | null> {
+  async open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean } | null> {
     const epoch = ++this.epoch;
     const previous = this.sessionId;
+    const sameChat = previous === session.id;
     this.sessionId = session.id;
     this.sessionDto = session;
     // Открытие — тоже смена поколения: незавершённая сверка прежнего чата не должна
@@ -985,7 +992,7 @@ export class ChatSessionController implements LiveSession {
       // сам open остаётся без вывода — снимок печатается один раз и в своём порядке.
       // Вид при этом сменился (новый sessionId, пустая лента и очередь) — кадр без строк.
       this.publishState();
-      return { history };
+      return { history, sameChat };
     } catch (err) {
       if (epoch === this.epoch) {
         this.buffering = false;

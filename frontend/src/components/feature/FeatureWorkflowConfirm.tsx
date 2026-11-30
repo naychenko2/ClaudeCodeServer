@@ -13,6 +13,13 @@
 // запрос: ref-guard синхронный, state busy догорает до ответа. Ошибка — текст в блоке
 // (role=alert), необработанных rejection нет.
 //
+// B3 (разрез 6c51a42a, F1): ответ «Подобрать» — состояние эпика на момент вызова {proposal,
+// confirmed}: авто-выбор model/default применяется сразу, без ожидания task_changed. Источник
+// маршрута (human/model/default) и его текст — в строке подтверждённого и в «Почему так»
+// (default — детерминированное объяснение, без rationale предложения). Конкурентность:
+// ручной confirm и новый «Подобрать» поднимают поколение запроса (genRef) — поздний ответ
+// старого поколения не меняет человеческий маршрут.
+//
 // Этапы рисует WorkflowLadder (F02): колонки, снятие кликом по чипу, имена и линии — там.
 // Тон карточки по состоянию (F03): предложение модели — planLight, подтверждённый — bgWhite,
 // прочее (нет предложения, «Подбираем») — bgSelected; тревожные строки — токены Notice.
@@ -34,10 +41,11 @@ import { STAGE_ROLE_LABEL } from '../../features/workflowTemplates/WorkflowStage
 import { workflowTemplatesApi } from '../../features/workflowTemplates/api';
 import { normalizeStages } from '../../features/workflowTemplates/workflowGraphModel';
 import {
-  applyConfirmed, applyRecommend, confirmBodyOf, confirmedLineText, doubtReasonText,
+  applyConfirmed, applyRecommend, confirmBodyOf, confirmedLineText, confirmedRationaleOf,
+  confirmationSourceOf, defaultExplainText, doubtReasonText, isAutoSelection,
   initialRemovedIds, newStageIds, pickInitialTemplate, rationaleByText, routeBlockState, shownConfirmed,
   templateUpdateText, updateExplainText,
-  type ConfirmedRoute,
+  type ConfirmedRoute, type RecommendAnswer, type RequestRef,
 } from './FeatureWorkflowConfirmModel';
 import type { WorkflowProposal, WorkflowTemplateEntry, WorkflowTemplateScope } from '../../features/workflowTemplates/types';
 
@@ -113,6 +121,11 @@ export function FeatureWorkflowConfirm({
   const recommendBusyRef = useRef(false);
   const keepBusyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  // Поколение запросов (B3): любое действие, меняющее маршрут (ручной confirm, новый «Подобрать»,
+  // смена фичи), поднимает его — поздний ответ старого поколения не применяется, даже если он
+  // содержит confirmed (авто-выбор model/default). Тот же приём, что generation в createFlagsRefresher.
+  const genRef = useRef(0);
+  const currentRef = (): RequestRef => ({ featureId: featureIdRef.current, generation: genRef.current });
   // Признак «пришло настоящее состояние эпика»: ответ своего подтверждения держится только
   // до него (ссылка props меняется на каждом refetch — тот же приём, что featureIdRef).
   const confirmedRef = useRef(confirmedState);
@@ -121,6 +134,7 @@ export function FeatureWorkflowConfirm({
   // принадлежат одной фиче; идущий recommend прерывается (его ответ всё равно не применился бы).
   if (featureIdRef.current !== featureId) {
     featureIdRef.current = featureId;
+    genRef.current++;
     setSelKey(null);
     setRemovedTouched(null);
     setLocalProposal(null);
@@ -172,8 +186,8 @@ export function FeatureWorkflowConfirm({
   }, [entries, selKey, shownProposal, confirmed]);
 
   const removedIds = useMemo(
-    () => (selectedEntry ? removedTouched ?? initialRemovedIds(selectedEntry.template, shownProposal) : []),
-    [selectedEntry, removedTouched, shownProposal],
+    () => (selectedEntry ? removedTouched ?? initialRemovedIds(selectedEntry.template, shownProposal, confirmed) : []),
+    [selectedEntry, removedTouched, shownProposal, confirmed],
   );
   const removedSet = useMemo(() => new Set(removedIds), [removedIds]);
 
@@ -191,10 +205,19 @@ export function FeatureWorkflowConfirm({
     setRemovedTouched(null);
   };
 
+  // Ручное действие над маршрутом (confirm, «обновить до vN») делает идущий подбор устаревшим
+  // (B3): решение человека старше, и поздний ответ подбора — в т.ч. с авто-выбранным confirmed —
+  // его не перетирает. Отмена идущего запроса — заодно: он всё равно не применился бы.
+  const invalidateRecommend = () => {
+    genRef.current++;
+    abortRef.current?.abort();
+  };
+
   // Применить ответ подтверждения: он становится видом блока, только если относится к
-  // показанной фиче (поздний ответ другой фичи — нет, тот же приём, что applyRecommend).
-  const applyConfirm = (answer: ConfirmedRoute | null, requested: string) => {
-    const next = applyConfirmed(requested, featureIdRef.current, answer);
+  // показанной фиче и к живому действию (поздний ответ другой фичи — нет, тот же приём,
+  // что applyRecommend).
+  const applyConfirm = (answer: ConfirmedRoute | null, requested: RequestRef) => {
+    const next = applyConfirmed(requested, currentRef(), answer);
     if (next) setApplied(next);
   };
 
@@ -204,7 +227,8 @@ export function FeatureWorkflowConfirm({
     confirmBusyRef.current = true;
     setBusyConfirm(true);
     setErrorText(null);
-    const requested = featureId;
+    invalidateRecommend();
+    const requested = currentRef();
     workflowTemplatesApi
       // Успешный ответ — записанный сервером маршрут: его и показываем. Отказ — только
       // показать, состояние остаётся прежним.
@@ -223,7 +247,10 @@ export function FeatureWorkflowConfirm({
     confirmBusyRef.current = true;
     setBusyConfirm(true);
     setErrorText(null);
-    const requested = featureId;
+    // Ручное подтверждение новой версии — тоже действие над маршрутом (B3): идущий подбор
+    // устаревает так же, как при обычном confirm.
+    invalidateRecommend();
+    const requested = currentRef();
     workflowTemplatesApi
       .confirmWorkflow(featureId, confirmBodyOf(confirmedTemplate, confirmed.scope, confirmed.skipped ?? []))
       .then(r => applyConfirm(r, requested))
@@ -245,22 +272,28 @@ export function FeatureWorkflowConfirm({
 
   const onRecommend = () => {
     if (recommendBusyRef.current) return;
-    // Фича на момент запроса: ответ сверяется с ней же (applyRecommend), а не с текущим
-    // значением пропов — смена фичи во время ожидания не принимает чужое предложение.
-    const requested = featureIdRef.current;
+    // Фича и поколение на момент запроса: ответ сверяется с ними (applyRecommend), а не с
+    // текущими пропами — смена фичи или ручной confirm во время ожидания не принимает
+    // устаревший ответ. Новый «Подобрать» — новое поколение: ответ предыдущего подбора
+    // (если он ещё в полёте) не доезжает поверх нового.
+    invalidateRecommend();
+    const requested = currentRef();
     const ac = new AbortController();
     abortRef.current = ac;
     recommendBusyRef.current = true;
     setBusyRecommend(true);
     setErrorText(null);
     workflowTemplatesApi
-      .recommendWorkflow(requested, ac.signal)
-      .then(resp => {
-        const applied = applyRecommend(requested, featureIdRef.current, resp);
+      .recommendWorkflow(requested.featureId, ac.signal)
+      .then((answer: RecommendAnswer) => {
+        const applied = applyRecommend(requested, currentRef(), answer);
         if (!applied) return;
-        // Новое предложение — новый выбор: свой выбор шаблона/снятия человека не переживает
-        // чужой подбор, ручка пишет предложение, а не маршрут.
-        setLocalProposal(applied);
+        // B3: при включённой оси подбор может закончиться записанным маршрутом (авто-выбор
+        // model/default) — применяем его сразу, блок не ждёт штатный task_changed.
+        // Иначе — предложение (или его отсутствие): свой выбор шаблона/снятия человека не
+        // переживает чужой подбор, ручка пишет предложение, а не маршрут.
+        setApplied(applied.confirmed);
+        setLocalProposal(applied.confirmed ? null : applied.proposal);
         setSelKey(null);
         setRemovedTouched(null);
       })
@@ -299,10 +332,12 @@ export function FeatureWorkflowConfirm({
   const lineReady = !!confirmed && !loading;
   const lineText = lineReady ? confirmedLineText(confirmed!, confirmedTemplate) : null;
 
-  // Обоснование подтверждённого: из самого маршрута, а если там нет — из предложения эпика
-  // (сервер его не стирает). Показывается только по «Почему так».
-  const confirmedRationale = (confirmed?.rationale ?? proposal?.rationale ?? '').trim();
-  const confirmedModel = proposal?.model ?? null;
+  // Обоснование подтверждённого (B3): model/human — rationale предложения (сервер его не
+  // стирает); default — детерминированный текст, rationale сомнительного ответа не показывается.
+  // Видно только по «Почему так».
+  const confirmedSource = confirmed ? confirmationSourceOf(confirmed) : null;
+  const confirmedRationale = confirmed ? confirmedRationaleOf(confirmed, proposal ?? null) : '';
+  const confirmedModel = confirmedSource === 'default' ? null : proposal?.model ?? null;
   const confirmedProposedAt = confirmed?.proposedAt ?? proposal?.proposedAt ?? null;
 
   // Строка подтверждённого: тег, сводка, кто подтвердил, «Почему так» (R25–R27). Один вид для
@@ -311,7 +346,7 @@ export function FeatureWorkflowConfirm({
     <div data-testid="feature-workflow-confirm-confirmed" style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap' }}>
         <Badge tone="success" size="xs">✓ маршрут</Badge>
-        {confirmed!.autoConfirmed === true && <Badge tone="plan" size="xs">авто</Badge>}
+        {isAutoSelection(confirmed!) && <Badge tone="plan" size="xs">авто</Badge>}
         <span data-testid="feature-workflow-confirm-line" style={{ fontSize: FS.sm, color: C.textSecondary, minWidth: 0 }}>
           {confirmedLineText(confirmed!, confirmedTemplate)}
         </span>
@@ -331,9 +366,11 @@ export function FeatureWorkflowConfirm({
       </div>
       {whyOpen && (
         <div data-testid="feature-workflow-confirm-why-text">
-          {confirmedRationale
-            ? quote(confirmedRationale, rationaleByText(confirmedModel, confirmedProposedAt, confirmed!.autoConfirmed === true ? 'выбрано моделью автоматически' : 'подтвердил человек'))
-            : <div style={{ fontSize: FS.sm, color: C.textMuted }}>Обоснования нет: маршрут подтверждён без предложения модели.</div>}
+          {confirmedSource === 'default'
+            ? <div style={{ fontSize: FS.sm, color: C.textSecondary }}>{defaultExplainText()}</div>
+            : confirmedRationale
+              ? quote(confirmedRationale, rationaleByText(confirmedModel, confirmedProposedAt, confirmedSource === 'model' ? 'выбрано моделью' : 'подтверждено человеком'))
+              : <div style={{ fontSize: FS.sm, color: C.textMuted }}>Обоснования нет: маршрут подтверждён без предложения модели.</div>}
         </div>
       )}
     </div>

@@ -1,10 +1,11 @@
-// Тесты стыка «Подобрать маршрут» (дефект приёмки QA f55676aa, сценарий 4б): бэкенд отвечает
-// на recommend обёрткой { proposal: … } (TaskWorkflowController.Recommend), api.ts разворачивает
-// её на границе — компонент не знает про обёртку. Мок здесь на уровень ниже, чем в
-// FeatureWorkflowConfirm.test.ts (тот подменяет весь модуль api): мокнут только
-// lib/offline.request, живой код api.ts проходит, ответ — в реальной форме.
-// Без разворота в api.ts оба теста краснеют: компонент получает обёртку и кладёт её в
-// localProposal — «Предложение модели» без шаблона, пустой Select, «не найден в каталоге».
+// Тесты стыка «Подобрать маршрут» (дефект приёмки QA f55676aa, сценарий 4б; с B3 — разрез
+// 6c51a42a): бэкенд отвечает на recommend состоянием эпика { proposal, confirmed }
+// (TaskWorkflowController.WorkflowState), api.ts разворачивает её на границе в RecommendAnswer —
+// компонент не знает про обёртку. Мок здесь на уровень ниже, чем в FeatureWorkflowConfirm.test.ts
+// (тот подменяет весь модуль api): мокнут только lib/offline.request, живой код api.ts проходит,
+// ответ — в реальной форме. Без разворота в api.ts тесты краснеют: компонент получает обёртку и
+// кладёт её в localProposal — «Предложение модели» без шаблона, пустой Select, «не найден в
+// каталоге»; авто-выбор default из confirmed не доезжает вовсе.
 
 import { act, createElement } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -127,5 +128,20 @@ describe('FeatureWorkflowConfirm: стык recommend с реальной фор�
     expect(reactProps(selectOf(c))!.value).toBe('global:full-cycle');
     expect(text(c)).toContain('по описанию фичи');
     expect(text(c)).not.toContain('не найден в каталоге');
+  });
+
+  it('B3: ответ несёт confirmed (авто-выбор default) — строка подтверждённого сразу, без task_changed', async () => {
+    net.entries = [entry(fullCycle())];
+    // Форма WorkflowState на бэке: при авто-выборе proposal=null, confirmed=ConfirmedDto.
+    net.recommend = () => Promise.resolve({
+      proposal: null,
+      confirmed: { templateId: 'full-cycle', scope: 'global', stages: [], skipped: [], confirmedVersion: 3, source: 'default' },
+    });
+    const c = await renderBlock({ routeRequired: true });
+    await clickRecommend(c);
+    // Ответ — состояние эпика на момент вызова: блок показывает записанный маршрут.
+    expect(text(c)).toContain('full-cycle v3 · все этапы · по умолчанию');
+    expect(text(c)).toContain('авто');
+    expect(text(c)).not.toContain('Модель не предложила маршрут');
   });
 });

@@ -21,6 +21,14 @@ export type WorkflowStageRole = 'cut' | 'design' | 'plan' | 'step' | 'review' | 
 export type WorkflowStagePresence = 'on' | 'optional' | 'off';
 export type WorkflowStallPolicy = 'nudge-alert' | 'alert' | 'stop-alert';
 
+// Источник подтверждения маршрута (серверный WorkflowConfirmationSources, B3/разрез 6c51a42a §1):
+// human — ручное подтверждение (ручка confirm), model — авто-выбор пригодного предложения модели,
+// default — авто-выбор кодового «Полного цикла», когда пригодного ответа не было. Строки, а не
+// union значений: поле source типизировано строкой (тот же приём, что role/presence) — незнакомая
+// строка при чтении не ломает показ, её источник выводится из autoConfirmed (фолбэк, как на бэке).
+export const CONFIRMATION_SOURCES = ['human', 'model', 'default'] as const;
+export type ConfirmationSource = (typeof CONFIRMATION_SOURCES)[number];
+
 // Ссылка на версию шаблона: у проектного шаблона — от какого глобального он форкнут (BasedOn).
 export interface WorkflowTemplateRef {
   templateId: string;

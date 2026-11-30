@@ -335,3 +335,95 @@ describe('Ш5: id проекта и «Глобальный»', () => {
     act(() => { h.root.unmount(); });
   });
 });
+
+// Дефект замера Веры (QA a2af8b4e, к2): на 360 несжимаемая пилюля Ctx входила в
+// гипотетическую ширину правого кластера, и flexWrap тулбара (дефолт Toolbar'а) уводил
+// весь кластер на вторую строку: 96+2=98 px вместо 56+2=58. Исправление — однорядность
+// тулбара на компакте (явный nowrap) и контейник уступания бейджей для всех компактных
+// раскладок. Пиксели здесь не меряются (layout в fakeDom нет) — проверяются структурные
+// признаки однорядности: их прямое следствие. Живой замер 360/390/1280 — Вера.
+// Мутации (в копии дерева, в рабочем не остаются):
+//  • «вернуть flexWrap тулбара на компакте» (2534→null) → к5.1/к5.2 краснеют;
+//  • «вернуть контейник бейджей только на isMobile && onBack» (2270) → к5.3 краснеет.
+describe('Мобильная шапка: одна строка при видимом Ctx (дефект 98 px на 360)', () => {
+  // ctxEstimate с pct — чтобы пилюля Ctx реально рендерилась (hasContextInfo),
+  // как в замере Веры (чат с ходом); без неё тест проверял бы тривиально (пилюли нет)
+  const ctxWithPct = { window: 200000, pct: 42, fresh: false, level: 'normal' as const };
+
+  // Корень тулбара — первый элементный ребёнок контейнера (при кромке шапка —
+  // [тулбар, кромка]; тулбар всегда первый)
+  function toolbarRoot(container: any): any {
+    const el = container.children[0];
+    expect(el?.nodeName).toBe('DIV');
+    return el;
+  }
+  // Есть ли в дереве пилюля Ctx: её aria-label — «…Контекст 42%… — нажмите для деталей»
+  function hasCtxPill(container: any): boolean {
+    let hit = false;
+    const walk = (x: any): void => {
+      const a = x.attributes?.['aria-label'];
+      if (typeof a === 'string' && a.includes('Контекст 42%')) { hit = true; return; }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(container);
+    return hit;
+  }
+
+  it('к5.1 · чат фичи, 360, Ctx видима: тулбар без переноса (одна строка), высота 56, кромка на месте', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, feature: featureParts, ctxEstimate: ctxWithPct });
+    const root = toolbarRoot(h.container);
+    // Одна строка: flexWrap тулбара на компакте — явный nowrap (мутация «вернуть wrap» краснеет)
+    expect(root.style.flexWrap, 'тулбар компакта не переносит ряд').toBe('nowrap');
+    // 56 px логика высоты живая: minHeight мобильной шапки не тронут
+    expect(root.style.minHeight).toBe('56px');
+    // Ctx не скрыта и не уехала в «⋯»: пилюля в дереве
+    expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
+    // Кромка-трекер — по-прежнему после тулбара (нижняя строка шапки, +2 px):
+    // обёртка chat-feature-edge — прямой ребёнок, маркер строки фичи — внутри неё
+    const edgeWrap = findAll(h.container, 'chat-feature-edge')[0];
+    expect(edgeWrap, 'обёртка кромки на месте').toBeTruthy();
+    expect(h.container.children.indexOf(edgeWrap), 'кромка после тулбара').toBe(1);
+    expect(findAll(edgeWrap, 'feature-edge').length, 'строка фичи внутри кромки').toBe(1);
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к5.2 · обычный чат, 360, Ctx видима: второй строки нет; индикатор хода сохранён', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, ctxEstimate: ctxWithPct, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    const root = toolbarRoot(h.container);
+    expect(root.style.flexWrap, 'обычный мобильный чат не получает второй ряд').toBe('nowrap');
+    expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
+    // индикатор обычного хода на месте (его не вытеснить из шапки)
+    expect(h.turn().length).toBe(1);
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к5.3 · чат фичи без onBack: бейджи в контейнике уступания (несжимаемая пилюля не распаривает ряд)', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, feature: featureParts, ctxEstimate: ctxWithPct });
+    // Путь к кластеру: тулбар → блок заголовка (flex:1) → [заголовок, подзаголовок-фича];
+    // кластер — следующий ребёнок тулбара после блока
+    const root = toolbarRoot(h.container);
+    const titleBlock = root.children[0];
+    const cluster = root.children[1];
+    expect(cluster.style.marginLeft, 'это правый кластер').toBe('auto');
+    const badges = cluster.children.find((c: any) => c.style?.overflow === 'hidden');
+    // Мутация «вернуть гейт isMobile && onBack» — контейника нет, тест красный
+    expect(badges, 'контейник уступания бейжей на всех компактах').toBeTruthy();
+    // React пишет 0 без единицы ('0', не '0px') — важен сам нулевой минимум
+    expect(badges.style.minWidth, 'контейнер сжимается').toBe('0');
+    expect(badges.style.justifyContent).toBe('flex-end');
+    // имя чата — тач-зона не ужимается правым кластером
+    expect(titleBlock.style.flex, 'блок заголовка остаётся flex:1').toBe('1');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('1280: поведение десктопа не тронуто — тулбар по-прежнему умеет перенос кластера', () => {
+    const h = header({ feature: featureParts, ctxEstimate: ctxWithPct });
+    const root = toolbarRoot(h.container);
+    expect(root.style.flexWrap, 'десктопный перенос остаётся').toBe('wrap');
+    expect(root.style.minHeight).toBe('52px');
+    act(() => { h.root.unmount(); });
+  });
+});

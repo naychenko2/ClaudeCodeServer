@@ -2265,9 +2265,11 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     }}>
       {feature?.alarm}
       {badgeVisible('mechanic') && mechanicBadge}{badgeVisible('workflow') && workflowBadge}
-      {/* Мобила с переключателем чатов: при тесноте уступают бейджи (обрезаются слева),
-          а не кнопки действий и не тач-зона имени */}
-      {isMobile && onBack
+      {/* При тесноте уступают бейджи (обрезаются слева), а не кнопки действий и не тач-зона
+          имени. Не только «мобила с переключателем»: без этого контейника несжимаемая
+          пилюля входила в гипотетическую ширину кластера, и тулбар уводил весь кластер
+          на вторую строку (дефект 98 px на 360) — уступание должно быть до pack'а. */}
+      {isCompact
         ? <div style={{ display: 'flex', alignItems: 'center', gap: TB.gap, minWidth: 0, overflow: 'hidden', justifyContent: 'flex-end' }}>{costBadges}</div>
         : costBadges}
       {actionBtns}
@@ -2530,8 +2532,12 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
           borderBottom: `1px solid ${scrolled ? C.borderLight : 'transparent'}`,
           transition: 'border-color 0.18s ease-out',
         }),
-        // Узкий десктоп: фиксированную высоту отпускаем, кластер переносится второй строкой
-        ...(isCompact ? null : { flexWrap: 'wrap' as const, height: 'auto', minHeight: TB.heightDesktop, padding: `6px ${TB.padX}px` }),
+        // Узкий десктоп: фиксированную высоту отпускаем, кластер переносится второй строкой.
+        // Компакт (мобил/планшет): явный nowrap — дефолтный flexWrap тулбара (Toolbar.tsx)
+        // ронял весь правый кластер на вторую строку при несжимаемой пилюле Ctx: 96+2=98 px
+        // вместо 56+2=58 (дефект замера Веры на 360). Однорядность держится на pack'е,
+        // уступание внутри ряда — контейником бейджей выше и тач-зоной имени.
+        ...(isCompact ? { flexWrap: 'nowrap' as const } : { flexWrap: 'wrap' as const, height: 'auto', minHeight: TB.heightDesktop, padding: `6px ${TB.padX}px` }),
       }}>
       {openBtn}{featureBackEl}{titleEl}{rightCluster}
       {tagMenuEl}

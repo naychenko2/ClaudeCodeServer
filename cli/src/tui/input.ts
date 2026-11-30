@@ -181,6 +181,14 @@ export class TuiInput {
       this.stream.off('data', this.onData);
       this.stream.off('end', this.onEnd);
       this.stream.off('close', this.onEnd);
+      // Снять поток с чтения: живой stdin — активная ручка event loop; без pause
+      // процесс не завершится после выхода из экрана (тот же смысл, что input.pause()
+      // в ReplTerminal.close).
+      try {
+        this.stream.pause();
+      } catch {
+        // Поток мог закрыться раньше нас.
+      }
       this.stream = null;
     }
     this.cancelEscapeTimer();

@@ -44,7 +44,15 @@ export type RecentOpenRecord = {
 /** Формат файла UI-prefs профиля; ломающее изменение формата — следующий номер. */
 export const UI_PREFS_VERSION = 1;
 
-export type StoredUiPrefs = { version: number; recent: RecentOpenRecord[] };
+/**
+ * Настройка режима интерфейса в UI-prefs (CLI-TUI-10, разрез §4): опциональное поле —
+ * старый файл без него читается как раньше (default решает mode.ts, не отсутствие поля),
+ * поэтому номер формата не меняется. Незначение — управляемый ConfigError, не «не заметили».
+ */
+export const UI_MODES = ['tui', 'repl', 'auto'] as const;
+export type UiModeSetting = (typeof UI_MODES)[number];
+
+export type StoredUiPrefs = { version: number; recent: RecentOpenRecord[]; mode?: UiModeSetting };
 
 // Синхронное ожидание без busy-wait (главный поток): Atomics.wait по общему SLAB.
 const SLEEP_SLAB = new Int32Array(new SharedArrayBuffer(4));
@@ -197,7 +205,17 @@ function readStoredUiPrefs(target: string): StoredUiPrefs | null {
     if (record === null) throw new ConfigError(`чтение ${target}: неполная запись recent`);
     recent.push(record);
   }
-  return { version: UI_PREFS_VERSION, recent };
+  const prefs: StoredUiPrefs = { version: UI_PREFS_VERSION, recent };
+  // mode опционален: отсутствие — «настройки нет» (default REPL), не ошибка. Но если
+  // поле есть — оно из списка: опечатка в профиле видна как управляемый отказ, а не
+  // как молчаливый режим.
+  if (o.mode !== undefined) {
+    if (typeof o.mode !== 'string' || !(UI_MODES as readonly string[]).includes(o.mode)) {
+      throw new ConfigError(`чтение ${target}: незнакомое значение ui.mode`);
+    }
+    prefs.mode = o.mode as UiModeSetting;
+  }
+  return prefs;
 }
 
 function readStoredCredentials(target: string): StoredCredentials | null {

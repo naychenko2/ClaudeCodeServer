@@ -16,7 +16,14 @@ export type PromptSource = {
   hidden(prompt: string): Promise<PromptResult>;
 };
 
-export type Session = { serverUrl: string; username: string; token: string; expiresAt: string };
+/**
+ * Сессия клиента. userId — идентичность профиля для каталога и «Недавних» (ключ
+ * записей serverUrl+userId): её отдаёт только me(). В resume она приходит с проверкой
+ * токена (лишний вызов не нужен); сразу после login её ещё нет — тот, кому она нужна,
+ * получает её одним me() (index.ts, путь TUI). В credentials.json её нет: на диске
+ * ключ профиля — пара serverUrl+username, а не id.
+ */
+export type Session = { serverUrl: string; username: string; token: string; expiresAt: string; userId: string | null };
 
 export type ResumeResult =
   | { kind: 'session'; session: Session }
@@ -53,10 +60,12 @@ export class AuthService {
       return { kind: 'expired', serverUrl: cfg.serverUrl, username: cfg.username };
     }
     try {
-      await this.apiFactory(cfg.serverUrl).me(creds.token);
+      // Проверка токена уже есть (тихий старт). Её ответ несёт и идентичность профиля:
+      // тот же вызов отдаёт userId, отдельного me() для него в этом пути нет.
+      const me = await this.apiFactory(cfg.serverUrl).me(creds.token);
       return {
         kind: 'session',
-        session: { serverUrl: cfg.serverUrl, username: cfg.username, token: creds.token, expiresAt: creds.expiresAt },
+        session: { serverUrl: cfg.serverUrl, username: cfg.username, token: creds.token, expiresAt: creds.expiresAt, userId: me.userId },
       };
     } catch (err) {
       if (err instanceof UnauthorizedError) {
@@ -117,7 +126,9 @@ export class AuthService {
       this.store.saveCredentials({ token: res.token, expiresAt: res.expiresAt, serverUrl, username: res.username });
       renderer.print(`Вход выполнен: ${res.username} · ${serverUrl}`, 'success');
       renderer.print(`Токен: ${this.store.credentialsFile} · права 0600. Пароль не сохранён.`, 'muted');
-      return { serverUrl, username: res.username, token: res.token, expiresAt: res.expiresAt };
+      // userId здесь ещё нет: /api/auth/login его не отдаёт. Тому, кому он нужен
+      // (путь TUI), — один me() после входа; REPL-пути идентичность не требуется.
+      return { serverUrl, username: res.username, token: res.token, expiresAt: res.expiresAt, userId: null };
     } catch (err) {
       if (err instanceof RateLimitedError) {
         const wait = err.retryAfter !== null ? ` Повторите через ${err.retryAfter} с.` : '';

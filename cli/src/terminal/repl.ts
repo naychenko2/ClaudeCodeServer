@@ -597,6 +597,13 @@ export type ReplOptions = {
   tty?: boolean;
   /** Потолок ожидания ответа на Interrupt при выходе (мс); молчащий сервер не держит Ctrl+C. */
   interruptExitTimeoutMs?: number;
+  /**
+   * Вызов созданного TTY-терминала наружу (CLI-TUI-10): точка входа получает им
+   * только как «верни терминал по сигналу» — close идемпотентен, ждущая строка
+   * просыпается eof, цикл выходит обычным путём. Владелец строки при этом остаётся
+   * startRepl: наружу отдаётся наблюдатель, а не владение.
+   */
+  onTtyOpen?: (closeTerminal: () => void) => void;
 };
 
 /** Потолок ожидания Interrupt на выходе: дольше сервер держать Ctrl+C не должен. */
@@ -834,6 +841,9 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
       const action = handleSigint();
       if (action.clear) terminal.closeInput();
     };
+    // Точка входа может попросить выход сигналом: закрыть терминал — ждущая строка
+    // проснётся eof, и цикл выйдет обычным путём (тот же finish, тот же порядок).
+    if (options.onTtyOpen !== undefined) options.onTtyOpen((): void => { terminal.close(); });
     // Статичная строка «вход выполнен» опущена: её говорит стартовая строка контекста
     // (её ставит точка входа через тот же форматтер; /help и /quit перечисляет /help).
     for (;;) {

@@ -103,6 +103,12 @@ export type TuiAppOptions = {
   profile: { serverUrl: string; userId: string };
   /** Часы для относительных времён строк (в тестах — фиксированные). */
   clock?: () => Date;
+  /**
+   * Одна точка «экрана больше нет» — для владельца процесса (index.ts): по ней
+   * закрываются hub'ы и общий cleanup. Вызывается ровно один раз, что бы ни вызвало
+   * stop (/quit, EOF, Ctrl+C-цепочка, сигнал).
+   */
+  onExit?: () => void;
 };
 
 const PERSONAL_ID = PERSONAL_SCOPE_KEY;
@@ -137,6 +143,7 @@ export class TuiApp {
   private readonly loader: CatalogLoader;
   private readonly profile: { serverUrl: string; userId: string };
   private readonly clock: () => Date;
+  private readonly onExit: (() => void) | undefined;
 
   private readonly stack = new TuiModalStack();
   private readonly interruptChain = new InterruptChain();
@@ -179,6 +186,7 @@ export class TuiApp {
     this.loader = options.loader;
     this.profile = options.profile;
     this.clock = options.clock ?? (() => new Date());
+    this.onExit = options.onExit;
 
     this.navProjects = new ListNavigator(() => this.projectRows().map((row) => row.id));
     this.navRecent = new ListNavigator(() => this.recentRows().map((row) => row.chatId));
@@ -227,6 +235,16 @@ export class TuiApp {
     this.scheduleFrame();
   }
 
+  /**
+   * Возврат из сворачивания (SIGCONT): тот же полный путь, что resize — reacquire
+   * делает screen, здесь пересчитывается геометрия и полный кадр из актуальных
+   * снимников. Интерфейсное состояние (focus/selectedId/draft/filter) не трогается.
+   */
+  resync(): void {
+    if (this.stopped) return;
+    this.resize();
+  }
+
   /** Остановить экран и подписки. Идемпотентно; живой ход не прерывает (как /quit). */
   stop(): void {
     if (this.stopped) return;
@@ -243,6 +261,15 @@ export class TuiApp {
     }
     this.input.close();
     this.screen.exit();
+    // Одна точка «экрана нет» для владельца процесса: stop идемпотентен, и она
+    // случается ровно один раз, что бы ни вызвало выход.
+    if (this.onExit !== undefined) {
+      try {
+        this.onExit();
+      } catch {
+        // наблюдатель выхода не должен менять исход экрана
+      }
+    }
   }
 
   /** Единица ввода: любой TuiEvent проходит через модальный стек. */
@@ -255,6 +282,18 @@ export class TuiApp {
     const intent = this.stack.route(action);
     if (intent === null) return;
     void this.handleIntent(intent, topBefore);
+  }
+
+  /**
+   * Явный refresh текущего контекста (путь SIGCONT-resync для вызывающего): scope
+   * выбранного контекста перечитывается, каталог сам поднимет свою revision — экран
+   * обновится по подписке. Интерфейсное состояние не трогается.
+   */
+  resyncData(): void {
+    if (this.stopped) return;
+    void this.loader.setProject(this.commandContext.ctx.current.projectId).catch(() => {
+      // Отказ загрузки — тот же stale-путь каталога, не падение экрана.
+    });
   }
 
   // ── данные для рендера: читаются из сторов на каждый кадр ─────────────────

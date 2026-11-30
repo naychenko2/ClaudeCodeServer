@@ -19,7 +19,8 @@
     "typecheck": "tsc -p tsconfig.test.json",
     "lint": "eslint .",
     "test": "node scripts/test.mjs",
-    "test:contract": "node test/contract/session-hub.smoke.ts"
+    "test:contract": "node test/contract/session-hub.smoke.ts",
+    "test:pty": "node test/helpers/pty-smoke.ts"
   },
   "dependencies": {
     "@microsoft/signalr": "^10.0.0"

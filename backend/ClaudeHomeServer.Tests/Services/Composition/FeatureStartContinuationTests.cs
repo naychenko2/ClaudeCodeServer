@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
@@ -631,5 +632,225 @@ public class FeatureStartContinuationDepthTests : IClassFixture<FeatureStartCont
         sent.Should().NotBeEmpty("ход продолжения должен дойти до адаптера чата");
         sent.Should().OnlyContain(m => m.Depth == 0,
             "продолжение — служебный автоход depth=0, не делегированный: существующий гейт держит его как обычный ход");
+    }
+}
+
+/// <summary>
+/// Изоляция startup recovery по записям (хвост ревью R-H-B3 №2): сбой одной записи —
+/// GetHistoryAsync битого чата — не смеет лишать остальных побудки до следующего старта:
+/// try держит её одну, причина уходит в лог, сбойная остаётся pending. Мутация «вернуть try
+/// вне цикла» краснит тест: до второй записи цикл не доходит.
+/// Хост на класс (своя фикстура): подмена ChatHistoryService бросает только по названному
+/// тестом ключу и принадлежит только этому классу.
+/// </summary>
+[Trait("Category", "Integration")]
+[Trait("Category", "Host")]
+public class FeatureStartContinuationRecoveryIsolationTests : IClassFixture<FeatureStartContinuationRecoveryIsolationTests.BrokenChatHosts>
+{
+    // История с «битым» чатом: LoadAsync бросает по названному ключу — та же точка чтения,
+    // через которую GetHistoryAsync идёт в проде (при recovery аккумулятора нет, лента читается
+    // с диска). Остальные чаты — базовый путь.
+    public sealed class BrokenChatHistoryService : ChatHistoryService
+    {
+        public HashSet<string> BrokenKeys { get; } = new(StringComparer.Ordinal);
+
+        public BrokenChatHistoryService(IConfiguration config) : base(config) { }
+
+        public override Task<List<StoredMessage>> LoadAsync(string claudeSessionId)
+        {
+            if (BrokenKeys.Contains(claudeSessionId))
+                throw new IOException($"history.json чата {claudeSessionId} не читается");
+            return base.LoadAsync(claudeSessionId);
+        }
+    }
+
+    public sealed class BrokenChatHosts : TestWebApplicationFactory
+    {
+        // Подмена идёт после встроенных регистраций — последняя побеждает (образец стаба
+        // LlmAdapters); экземпляр создаёт DI с боевым конфигом.
+        public BrokenChatHosts() => ExtraServices = services =>
+            services.AddSingleton<ChatHistoryService>(sp => new BrokenChatHistoryService(sp.GetRequiredService<IConfiguration>()));
+    }
+
+    private readonly BrokenChatHosts _hosts;
+    private readonly HttpClient _client;
+    private readonly string _projectDir;
+
+    public FeatureStartContinuationRecoveryIsolationTests(BrokenChatHosts hosts)
+    {
+        _hosts = hosts;
+        _client = hosts.CreateAuthenticatedClient();
+        _projectDir = Path.Combine(hosts.TempDir, "feat_cont_iso_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_projectDir);
+    }
+
+    private string OwnerId => _hosts.Services.GetRequiredService<UserStore>()
+        .FindByUsername(TestWebApplicationFactory.TestUsername)!.Id;
+
+    private FeatureStartStore Starts => _hosts.Services.GetRequiredService<FeatureStartStore>();
+
+    private TaskManager Tasks => _hosts.Services.GetRequiredService<TaskManager>();
+
+    private SessionManager Sessions => _hosts.Services.GetRequiredService<SessionManager>();
+
+    private PersonaManager Personas => _hosts.Services.GetRequiredService<PersonaManager>();
+
+    private FeatureStartContinuationService Continuation =>
+        _hosts.Services.GetRequiredService<FeatureStartContinuationService>();
+
+    private BrokenChatHistoryService History => (BrokenChatHistoryService)
+        _hosts.Services.GetRequiredService<ChatHistoryService>();
+
+    // Проект + чат с персоной-вызывателем (тот же порядок, что в основном классе)
+    private async Task<(string ProjectId, string SessionId)> ArrangeAsync(string sub)
+    {
+        var tag = Guid.NewGuid().ToString("N")[..8];
+        var dir = Path.Combine(_projectDir, sub);
+        Directory.CreateDirectory(dir);
+        var lead = Personas.Create(OwnerId, "Руководитель", null, null, null, null, null,
+            PersonaScope.Global, null, null, null, memoryEnabled: false,
+            specialty: PersonaSpecialty.Coordinator);
+        var project = await _client.PostAsJsonAsync("/api/projects",
+            new { name = $"Изоляция-recovery-{tag}", rootPath = dir, createDirectory = true });
+        project.EnsureSuccessStatusCode();
+        var projectId = (await project.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        _hosts.Services.GetRequiredService<ProjectManager>().GetById(projectId)!.DefaultPersonaId = lead.Id;
+
+        var caller = Personas.Create(OwnerId, "Призыватель", null, null, null, null, null,
+            PersonaScope.Global, null, null, null, memoryEnabled: false,
+            specialty: PersonaSpecialty.Coordinator);
+        var session = await _client.PostAsJsonAsync($"/api/projects/{projectId}/sessions",
+            new { mode = "acceptEdits", personaId = caller.Id });
+        session.EnsureSuccessStatusCode();
+        var sessionId = (await session.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        SetStatus(Sessions, sessionId, SessionStatus.Working);
+        typeof(SessionManager).GetMethod("NoteTurnActor", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(Sessions, [EntryOf(Sessions, sessionId), OwnerId, true]);
+        return (projectId, sessionId);
+    }
+
+    // Старт фичи через тот же MCP-вход, что в проде: (chatId, epicId) accepted-операции
+    private async Task<(string ChatId, string EpicId)> StartFeatureAsync(string projectId, string sessionId)
+    {
+        var resp = await _client.PostAsync($"/mcp/tasks/{sessionId}",
+            new StringContent(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 1, method = "tools/call",
+                @params = new
+                {
+                    name = "tasks_start_feature",
+                    arguments = new
+                    {
+                        projectId,
+                        title = $"Фича изоляции {Guid.NewGuid():N}"[..24],
+                        briefText = "Бриф: сбой одной записи recovery не смеет обрывать остальные.",
+                    },
+                },
+            }), System.Text.Encoding.UTF8, "application/json"));
+        resp.EnsureSuccessStatusCode();
+        var body = JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync());
+        var text = body.GetProperty("result").GetProperty("content").EnumerateArray().First()
+            .GetProperty("text").GetString()!;
+        text.Should().Contain("\"started\"", text);
+        var json = JsonSerializer.Deserialize<JsonElement>(text);
+        return (json.GetProperty("chatId").GetString()!, json.GetProperty("epicId").GetString()!);
+    }
+
+    private static object EntryOf(SessionManager sessions, string sessionId)
+    {
+        var dict = (System.Collections.IDictionary)typeof(SessionManager)
+            .GetProperty("_sessions", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(sessions)!;
+        return dict[sessionId]!;
+    }
+
+    private static void SetStatus(SessionManager sessions, string sessionId, SessionStatus status)
+    {
+        var entry = EntryOf(sessions, sessionId);
+        ((Session)entry.GetType().GetField("Info")!.GetValue(entry)!).Status = status;
+    }
+
+    // При настоящем старте recovery аккумулятора нет в чатах без оборванного хода (его гидратируют
+    // только Orphaned-кандидаты auto-resume) — лента читается с диска (SessionHistory.GetHistoryAsync).
+    // Этот процесс создал его первым ходом старта — для битого чата снимается, чтобы чтение прошло
+    // через LoadAsync, где и моделируется сбой.
+    private static void ClearAccumulator(SessionManager sessions, string sessionId)
+    {
+        var entry = EntryOf(sessions, sessionId);
+        entry.GetType().GetField("Accumulator")!.SetValue(entry, null);
+    }
+
+    private static FeatureWorkflow Route() => new()
+    {
+        TemplateId = "builtin-full-cycle",
+        ConfirmedVersion = 1,
+        ConfirmedAt = DateTime.UtcNow,
+        ConfirmedByUser = true,
+    };
+
+    private async Task<int> MarkerCountAsync(string chatId, string epicId)
+    {
+        var marker = FeatureStartContinuationService.Marker(epicId);
+        var history = await Sessions.GetHistoryAsync(chatId);
+        return history.OfType<StoredUserMessage>().Count(m => m.Text.Contains(marker, StringComparison.Ordinal));
+    }
+
+    private FeatureStartRecord RecordOf(string epicId) => Starts.FindByEpic(OwnerId, epicId)!;
+
+    private void SetPending(string epicId, string reason) =>
+        Starts.UpdateByKey(RecordOf(epicId).Key, OwnerId, r =>
+        {
+            r.RouteContinuation = FeatureStartRouteContinuation.Pending;
+            r.RouteContinuationReason = reason;
+        });
+
+    private async Task StartRecoveryAndAwaitAsync(string epicId)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Continuation.TestAfterTryDeliver = id => { if (id == epicId) tcs.TrySetResult(); };
+        try
+        {
+            await Continuation.StartAsync(CancellationToken.None);
+            var done = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+            done.Should().BeSameAs(tcs.Task, "startup recovery не дошёл до попытки по эпику");
+        }
+        finally
+        {
+            Continuation.TestAfterTryDeliver = null;
+        }
+    }
+
+    [Fact]
+    public async Task StartupRecovery_BrokenRecord_KeepsOthersAlive()
+    {
+        // Две записи в стору: плохая создана раньше — она первой и идёт в цикле recovery
+        // (AllRecords — порядок вставки).
+        var (projectIdBad, sessionIdBad) = await ArrangeAsync("bad");
+        var (badChatId, badEpicId) = await StartFeatureAsync(projectIdBad, sessionIdBad);
+        var (projectIdGood, sessionIdGood) = await ArrangeAsync("good");
+        var (goodChatId, goodEpicId) = await StartFeatureAsync(projectIdGood, sessionIdGood);
+        SetStatus(Sessions, badChatId, SessionStatus.Active);
+        SetStatus(Sessions, goodChatId, SessionStatus.Active);
+
+        // Состояние прошлой жизни (тот же приём, что StartupRecovery_PendingAfterRestart):
+        // маршрут записан, продолжение занято и не доставлено — у обеих записей. Разница только
+        // в чтении первой ленты: её чат «битый» — LoadAsync бросает.
+        Tasks.GetById(badEpicId)!.Workflow = Route();
+        SetPending(badEpicId, "симулированный крах между claim и send");
+        Tasks.GetById(goodEpicId)!.Workflow = Route();
+        SetPending(goodEpicId, "симулированный крах между claim и send");
+        ClearAccumulator(Sessions, badChatId);
+        History.BrokenKeys.Add(badChatId);
+
+        // Recovery обязан дойти до второй записи: её попытка и есть доказательство, что сбой
+        // первой не обрвал цикл (с try вне цикла — сюда не доходит, тест краснеет).
+        await StartRecoveryAndAwaitAsync(goodEpicId);
+
+        // Хорошая доставлена ровно один раз
+        (await MarkerCountAsync(goodChatId, goodEpicId)).Should().Be(1, "сбой соседней записи не лишил её побудки");
+        RecordOf(goodEpicId).RouteContinuation.Should().Be(FeatureStartRouteContinuation.Sent);
+
+        // Сбойная остаётся pending со своей причиной: сбой записи не терминален, её доведёт
+        // следующий сигнал, resume или повторный recovery
+        RecordOf(badEpicId).RouteContinuation.Should().Be(FeatureStartRouteContinuation.Pending);
     }
 }

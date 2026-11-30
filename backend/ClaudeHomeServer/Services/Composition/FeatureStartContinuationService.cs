@@ -75,14 +75,16 @@ public sealed class FeatureStartContinuationService : IHostedService
     // факта, который её требует; старые операции B2-эпоры с подтверждённым маршрутом
     // попадают здесь же — инвариант «accepted + маршрут + не sent → ровно одна побудка»
     // важнее прежнего исключения «при старте кода не будим».
+    // Первый старт после выкатки даёт разовую волну побудок в старые чаты (каждая такая запись
+    // будится ровно один раз) — это ожидаемо и учтено на гейте мержа, а не дефект recovery.
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        try
+        foreach (var r in _starts.AllRecords())
         {
-            foreach (var r in _starts.AllRecords())
+            if (r.State != FeatureStartState.Accepted) continue;
+            if (r.RouteContinuation == FeatureStartRouteContinuation.Sent) continue;
+            try
             {
-                if (r.State != FeatureStartState.Accepted) continue;
-                if (r.RouteContinuation == FeatureStartRouteContinuation.Sent) continue;
                 if (r.RouteContinuation == FeatureStartRouteContinuation.None)
                 {
                     // Окно «Flush прошёл, claim не записан»: факт записанного маршрута держит
@@ -96,10 +98,14 @@ public sealed class FeatureStartContinuationService : IHostedService
                 }
                 await TryDeliverAsync(r.TenantOwnerId, r.ReservedEpicId);
             }
-        }
-        catch (Exception ex)
-        {
-            _log?.LogWarning(ex, "feature-continuation: startup recovery не дошёл до конца");
+            catch (Exception ex)
+            {
+                // Сбой одной записи (например, чтение битого чата) не смеет лишать остальных их
+                // побудки до следующего старта — хвост ревью R-H-B3 №2: try на уровне записи.
+                // Причина — в логе; запись остаётся pending со своей причиной и доведётся
+                // следующим сигналом, resume или повторным recovery.
+                _log?.LogWarning(ex, "feature-continuation {Epic}: startup recovery споткнулся о запись — остальные не тронуты", r.ReservedEpicId);
+            }
         }
     }
 

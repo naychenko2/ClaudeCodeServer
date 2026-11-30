@@ -344,7 +344,8 @@ describe('Ш5: id проекта и «Глобальный»', () => {
 // признаки однорядности: их прямое следствие. Живой замер 360/390/1280 — Вера.
 // Мутации (в копии дерева, в рабочем не остаются):
 //  • «вернуть flexWrap тулбара на компакте» (2534→null) → к5.1/к5.2 краснеют;
-//  • «вернуть контейник бейджей только на isMobile && onBack» (2270) → к5.3 краснеет.
+//  • «вернуть контейник бейджей только на isMobile && onBack» (2270) → к5.3 краснеет;
+//  • «рендерить контейник независимо от бейджей» (hasCostBadges→isCompact) → к5.4 краснеет.
 describe('Мобильная шапка: одна строка при видимом Ctx (дефект 98 px на 360)', () => {
   // ctxEstimate с pct — чтобы пилюля Ctx реально рендерилась (hasContextInfo),
   // как в замере Веры (чат с ходом); без неё тест проверял бы тривиально (пилюли нет)
@@ -416,6 +417,24 @@ describe('Мобильная шапка: одна строка при видим
     expect(badges.style.justifyContent).toBe('flex-end');
     // имя чата — тач-зона не ужимается правым кластером
     expect(titleBlock.style.flex, 'блок заголовка остаётся flex:1').toBe('1');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к5.4 · compact «Стена» без costBadges: перед действиями нет пустого flex-элемента с зазором', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, compact: true });
+    const root = toolbarRoot(h.container);
+    const cluster = root.children.find((c: any) => c.style?.marginLeft === 'auto');
+    expect(cluster, 'правый кластер в шапке «Стены» на месте').toBeTruthy();
+    // В «Стене» бейджей нет вовсе (costBadges всегда null) — контейнер уступания не нужен:
+    // пустой flex-элемент со своим gap'ом стоит перед действиями (фантомные 8px,
+    // замечание дельта-ревью). Мутация «рендерить контейник независимо от бейджей» краснеет здесь
+    const badges = cluster.children.find((c: any) => c.style?.overflow === 'hidden');
+    expect(badges, 'пустого контейника бейджей нет').toBeFalsy();
+    // Общий признак: в кластере нет пустого flex-элемента с ненулевым gap'ом
+    const emptyGap = cluster.children.find((c: any) =>
+      c.style?.display === 'flex' && c.children.length === 0 && parseFloat(c.style?.gap || '0') > 0);
+    expect(emptyGap, 'пустого элемента с зазором нет').toBeFalsy();
     act(() => { h.root.unmount(); });
   });
 

@@ -1893,6 +1893,11 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       {badgeVisible('spend') && spendBadge}
     </>
   );
+  // Гейт контейнера уступания (rightCluster): он нужен только когда в ряду есть бейджи.
+  // Пустой flex-элемент со своим gap'ом стоит перед действиями — фантомные 8px в «Стене»,
+  // где costBadges всегда null (см. ветку выше). Условия — ровно те, что наполняют
+  // мобильную ветку costBadges; для десктопа контейнер не рисуется в принципе.
+  const hasCostBadges = isCompact && (mobilePillsVisible || (badgeVisible('spend') && !!spendBadge));
   // Причина недоступности действия ЭТОМУ участнику (QA-P1, доработка QA-P1F): решение
   // живёт в едином гейте (chatActionDeniedReason): rename/archive/tags — право записи
   // чата (отказано только читателю), delete — автор чата и владелец, срок/мьют/досье —
@@ -2269,7 +2274,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
           имени. Не только «мобила с переключателем»: без этого контейника несжимаемая
           пилюля входила в гипотетическую ширину кластера, и тулбар уводил весь кластер
           на вторую строку (дефект 98 px на 360) — уступание должно быть до pack'а. */}
-      {isCompact
+      {hasCostBadges
         ? <div style={{ display: 'flex', alignItems: 'center', gap: TB.gap, minWidth: 0, overflow: 'hidden', justifyContent: 'flex-end' }}>{costBadges}</div>
         : costBadges}
       {actionBtns}

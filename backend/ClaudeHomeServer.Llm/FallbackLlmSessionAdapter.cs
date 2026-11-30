@@ -2089,22 +2089,31 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         return TranscriptProbe.FindMainTranscriptExact(root, cwd, csid);
     }
 
-    // Доказательство доставки id: uuid в точном транскрипте текущего профиля. Эхо
-    // (HasSteerEcho), Result попытки, TurnGotEvent — не доказательства (контракт W2-STDIN).
-    private static bool SteerHasProof(string? transcriptPath, string steerId) =>
-        transcriptPath is not null && TranscriptProbe.ContainsUserUuid(transcriptPath, steerId);
+    // Снимок id, ещё не доказанных (Accepted/Carried) — под turn.Sync, тот же фильтр состояния,
+    // что у MarkUnprovenDurable/BuildCarriedSuffix: снимок — только кандидаты на пробу,
+    // терминальные записи (Durable/Restored/Lost/Cancelled) в него не попадают.
+    private static List<string> UnprovenSteerIds(FallbackTurn turn) =>
+        [.. turn.Steers.Where(s => s.State is SteerState.Accepted or SteerState.Carried).Select(s => s.SteerId)];
 
-    // Перенос недоказанных добавок в текст следующей попытки: сначала проверка ТОЧНОГО
-    // транскрипта текущей пары (профиль уже перенесён TryMigrateTranscript перед этим местом
-    // цикла): uuid есть → добавка дошла, Durable без переноса текста; нет → суффикс от ПЕРВОЙ
-    // недоказанной в исходном порядке (записи становятся Carried). Файл — вне лока, переходы —
-    // под turn.Sync. null — нести нечего (или суффикс совпал бы с базовым текстом).
+    // Перенос недоказанных добавок в текст следующей попытки: сначала batch-проба (P2) ТОЧНОГО
+    // транскрипта текущей пары — ОДИН обратный проход на весь снимок id вместо чтения файла на
+    // каждый id (профиль уже перенесён TryMigrateTranscript перед этим местом цикла): доказанная
+    // форма есть → добавка дошла, Durable без переноса текста; нет → суффикс от ПЕРВОЙ
+    // недоказанной в исходном порядке (записи становятся Carried). Файл — вне лока; переходы и
+    // проверка ещё-допустимого состояния — под turn.Sync: опоздавший ответ пробы не reopened
+    // запись, которую вердикт или «Стоп» закрыли пока читался файл. null — нести нечего
+    // (или суффикс совпал бы с базовым текстом).
     private string? BuildCarriedSuffix(FallbackTurn turn, string baseText)
     {
         var proofPath = SteerProofPath();
-        if (proofPath is not null)
-            lock (turn.Sync) turn.MarkUnprovenDurable(id => SteerHasProof(proofPath, id));
-        lock (turn.Sync) return turn.BuildCarriedSuffix(baseText);
+        List<string> candidates;
+        lock (turn.Sync) candidates = UnprovenSteerIds(turn);
+        var proven = TranscriptProbe.FindSteerProofIds(proofPath, candidates);
+        lock (turn.Sync)
+        {
+            if (proven.Count > 0) turn.MarkUnprovenDurable(id => proven.Contains(id));
+            return turn.BuildCarriedSuffix(baseText);
+        }
     }
 
     // Restore каждого недоказанного ровно один раз — финальная ветка (restore-половина
@@ -2135,9 +2144,15 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
     private void MarkUnprovenCancelled(FallbackTurn turn)
     {
         var proofPath = SteerProofPath();
+        // Тот же порядок, что у суффикса (P2): снимок кандидатов под локом → batch-проба файла
+        // вне лока → под тем же локом переходы, и только для id, ещё в допустимом состоянии:
+        // опоздавшее доказательство не reopened то, что закрылось, пока читался файл.
+        // proofPath null → доказанных нет, прежний путь.
+        List<string> candidates;
+        lock (turn.Sync) candidates = UnprovenSteerIds(turn);
+        var proven = TranscriptProbe.FindSteerProofIds(proofPath, candidates);
         int n;
-        // proofPath null → SteerHasProof всегда false → ни один id не доказан, прежний путь.
-        lock (turn.Sync) n = turn.MarkUnprovenCancelled(id => SteerHasProof(proofPath, id));
+        lock (turn.Sync) n = turn.MarkUnprovenCancelled(id => proven.Contains(id));
         for (var i = 0; i < n; i++)
             ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.Cancelled);
         if (n > 0) LogInfo($"Журнал: {n} недоказанных добавок сняты «Стоп» (sid={Info.Id}) — терминальный Cancelled");
@@ -2961,11 +2976,13 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         }
 
         // Суффикс от ПЕРВОЙ недоказанной добавки в исходном порядке; выбранные записи
-        // становятся Carried(номер попытки). null — недоказанных нет (или все уже в базовом
-        // тексте: суффикс, равный исходному тексту, — дубль самого себя).
+        // становятся Carried(номер попытки). null — недоказанных нет (в т.ч. когда preflight
+        // доказал всё: пустой суффикс не должен цеплять к тексту попытки пустую добавку)
+        // или все уже в базовом тексте (суффикс, равный исходному тексту, — дубль самого себя).
         public string? BuildCarriedSuffix(string baseText)
         {
             var unproven = Steers.Where(s => s.State is SteerState.Accepted or SteerState.Carried).ToList();
+            if (unproven.Count == 0) return null;
             var suffix = string.Join("\n\n", unproven.Select(s => s.Text));
             if (suffix == baseText) return null;
             foreach (var s in unproven)

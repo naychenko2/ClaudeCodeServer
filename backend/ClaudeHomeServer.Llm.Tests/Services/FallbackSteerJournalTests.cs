@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
@@ -216,6 +217,35 @@ public class FallbackSteerJournalTests
     private static SteerDeliveryVerdict VerdictCompleted(string id) => new([id], [], Tail());
     private static SteerDeliveryVerdict VerdictUnproven(string id) => new([], [id], Tail());
     private static SteerDeliveryVerdict VerdictUnprovenNoTail(params string[] ids) => new([], [.. ids], null);
+
+    // Доказательство queued-формы (P2): attachment queued_command с source_uuid — CLI записал
+    // поставленную в очередь строку. Тот же точный путь; profileRoot — когда писать не в
+    // исходный профиль, а в текущий (после переноса пары).
+    private static void WriteQueuedProof(Harness h, string uuid, string? profileRoot = null)
+    {
+        var root = profileRoot ?? h.ProfileRoot;
+        var path = Path.Combine(root, "projects", Flatten(h.Cwd), CsId + ".jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.AppendAllText(path,
+            "{\"type\":\"attachment\",\"attachment\":{\"type\":\"queued_command\",\"source_uuid\":\"" + uuid + "\",\"content\":\"добавка\"}}\n");
+    }
+
+    // Текущий профиль этой пары (после переноса) — приватное поле адаптера: тест читает
+    // фактическое состояние, а не дублирует раскладку ResolveRootFor.
+    private static string CurrentProfileRoot(Harness h) =>
+        (string)typeof(FallbackLlmSessionAdapter)
+            .GetField("_profileRoot", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .GetValue(h.Sut)!;
+
+    // Состояние записи журнала (приватный тип — тест читает его, не дублирует).
+    private static string StateOf(object turn, string steerId)
+    {
+        var steers = (System.Collections.IList)turn.GetType().GetField("Steers")!.GetValue(turn)!;
+        foreach (var r in steers)
+            if ((string)r.GetType().GetProperty("SteerId")!.GetValue(r)! == steerId)
+                return r.GetType().GetProperty("State")!.GetValue(r)!.ToString()!;
+        throw new InvalidOperationException($"Запись {steerId} в журнале не найдена");
+    }
 
     // Ход запущен, первая попытка подана (без скрипта: события подаёт сам тест).
     private async Task StartedAsync(Harness h)
@@ -913,6 +943,284 @@ public class FallbackSteerJournalTests
         p.SteersCancelled.Should().Be(0, "доставленное уточнение не может быть снято «Стоп»");
         p.SteersLost.Should().Be(0);
         p.SteersRestored.Should().Be(0);
+        Restores().Should().BeEmpty("шов восстановления на этом пути не зовётся");
+    }
+
+    // ── 22. Ротация с доказательством в перенесённом транскрипте: Durable, без суффикса (P2) ──
+
+    // A принял уточнение, но вердикт A — Unproven (хвоста inner не дал): queued-запись уже в
+    // транскрипте A. Ротация переносит транскрипт в профиль B, и preflight перед попыткой B
+    // видит доказательство в перенесённом файле (batch-проба, три формы): запись Durable,
+    // текст не добавляется в попытку B, replay и restore нет; второй вердикт от B не ждётся —
+    // журнала с недоказанными записями нет, и B завершается одна success.
+    // Мутации «убрать preflight-Durable» и «принимать только user.uuid» краснят этот тест.
+    [Fact]
+    public async Task Journal_RotationWithQueuedProofInMovedTranscript_RecordDurableNotCarried()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("уточнение, доказанное в очереди CLI", id)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(ApiErr("500"));
+        await QuietAsync();
+        // Доказательство на диске до переноса: queued-запись в транскрипте A (вердикт Unproven —
+        // хвоста inner не видел).
+        WriteQueuedProof(h, id);
+
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail(id));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        h.Inner.TurnTexts[1].Should().Be("база", "доказанное в A после переноса не добавляется в текст B");
+        h.Inner.Steers.Should().ContainSingle("старый id в B не регистрируется заново: только исходное принятие");
+        Restores().Should().BeEmpty("restore нечего: запись Durable");
+
+        await WaitForAsync(() => secondEmitted, "primary B обработан");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(),
+            "финальный success без второго вердикта от B");
+        SingleResult().Subtype.Should().Be("success");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events().Should().ContainSingle();
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("success");
+        p.SteersAccepted.Should().Be(1);
+        p.SteersReplayed.Should().Be(0, "доказательство в перенесённом файле — не повод нести текст");
+        p.SteersRestored.Should().Be(0);
+        p.SteersLost.Should().Be(0);
+    }
+
+    // ── 23. Контроль истинно недоказанного: суффикс ровно один раз, restore ровно один (P2) ──
+
+    // Та же ротация, что в 22, но у второй добавки доказательства нет вовсе: она доезжает
+    // текстом попытки B ровно один раз (не дважды, без дублей), а при исчерпании попыток
+    // (B успешна, но ротировать некому) восстановлена ровно один раз. Доказанное не несётся:
+    // инвариант «не теряется и не дублируется» на одной линии.
+    [Fact]
+    public async Task Journal_RotationTrueUnproven_CarriedOnceRestoredOnce()
+    {
+        var h = BuildSut(BuildPool("acc-a", "acc-b"));
+        var idProven = NewId();
+        var idUnproven = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("уточнение, доказанное в очереди", idProven)).Should().Be(SteerOutcome.Accepted);
+        (await h.Sut.TrySteerAsync("истинно недоказанное", idUnproven)).Should().Be(SteerOutcome.Accepted);
+
+        h.Inner.Emit(ApiErr("500"));
+        await QuietAsync();
+        WriteQueuedProof(h, idProven); // доказательство на диске — только у первой
+
+        var secondEmitted = false;
+        h.Inner.Scripts.Enqueue(() => { h.Inner.Emit(Primary()); secondEmitted = true; });
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail(idProven, idUnproven));
+        await WaitForAsync(() => h.Inner.Attempts.Count == 2, "вторая попытка после вердикта");
+
+        // Суффикс — только из истинно недоказанной, ровно один раз: доказанной в нём нет.
+        h.Inner.TurnTexts[1].Should().Be("база\n\nистинно недоказанное");
+        h.Inner.TurnTexts.Should().HaveCount(2, "третьей попытки, нёсшей бы текст второй раз, нет");
+
+        await WaitForAsync(() => secondEmitted, "primary B обработан");
+        await h.Sut.OnSteerVerdictAsync(VerdictUnprovenNoTail(idUnproven));
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        SingleResult().Subtype.Should().Be("success", "restore принят — потери нет");
+
+        Restores().Should().ContainSingle().Which.Id.Should().Be(idUnproven,
+            "истинно недоказанное восстановлено ровно один раз при исчерпании попыток");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        Events().Should().ContainSingle();
+        var p = Events()[0].Passport!;
+        p.SteersAccepted.Should().Be(2);
+        p.SteersReplayed.Should().Be(1, "перенос — один раз на id");
+        p.SteersRestored.Should().Be(1);
+        p.SteersLost.Should().Be(0);
+    }
+
+    // ── 24. «Стоп» и пришедшее queued-доказательство: Durable, не Cancelled, replay нет (P2) ──
+
+    // Та же семантика, что в 21 (доказанное «Стоп» не снимает), но доказательство — queued-
+    // формы: batch-проба видит его на терминальном учёте.Rotация не случалась — суффикса нет.
+    // Мутация «принимать только user.uuid» краснит этот тест.
+    [Fact]
+    public async Task Journal_UserStopWithLateQueuedProof_DurableNotCancelledNoReplay()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var id = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("уточнение, прерванное до вердикта", id)).Should().Be(SteerOutcome.Accepted);
+
+        // Доказательство появилось между принятием и «Стопом»: queued-запись в текущем профиле.
+        WriteQueuedProof(h, id);
+
+        h.Sut.Interrupt();
+        await WaitForAsync(() => Downstream().OfType<ExitedMessage>().Any(), "терминал прерванного хода");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted");
+        p.SteersAccepted.Should().Be(1);
+        p.SteersCancelled.Should().Be(0, "доказательство к моменту «Стоп» — Durable, не Cancelled");
+        p.SteersReplayed.Should().Be(0, "переноса не было: доказательство прямое");
+        p.SteersRestored.Should().Be(0);
+        p.SteersLost.Should().Be(0);
+        Restores().Should().BeEmpty("шов восстановления на этом пути не зовётся");
+    }
+
+    // ── 25. Гонка preflight/«Стоп»/вердикта: журнал цельный, терминальное не reopened (P2) ───
+
+    // Файловая проба — вне лока turn.Sync, переходы и проверка ещё-допустимого состояния — под
+    // ним. Прямые одновременные вызовы двух preflight, «Стопа» и вердикта на одном наборе id
+    // не рвут журнал и не оставляют записи нетронутой; опоздавшее применение пробы после
+    // терминального перехода ничего не reopened (проверка состояния под локом).
+    // Мутация «снять turn.Sync» краснит фазу гонки (рваный список/потерянные переходы),
+    // мутация «снять проверку состояния под локом» — фазу «после «Стопа»» и «после вердикта».
+    [Fact]
+    public async Task Journal_RacePreflightsStopVerdict_JournalConsistentNoReopenAfterTerminal()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        await StartedAsync(h);
+
+        var sutType = typeof(FallbackLlmSessionAdapter);
+        var turn = sutType.GetField("_turn", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(h.Sut)!;
+        var markCancelled = sutType.GetMethod("MarkUnprovenCancelled", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var buildSuffix = sutType.GetMethod("BuildCarriedSuffix", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        // Фаза 1 — гонка: два preflight + «Стоп» + вердикт на одном наборе id одновременно.
+        // Под turn.Sync переходы строго сериализованы, а «Стоп» терминален для Ac/Car:
+        // итог — все race-id Cancelled, независимо от порядка входа (префикс не reopened
+        // закрытого, «Стоп» добирает то, что префикс нёс). Без лока параллельные обходы и
+        // записи в один список рвутся: часть записей остаётся Carried (потерянный терминальный
+        // переход) или обход бросает. Окно гонки держит целенаправленный шум: параллельно идут
+        // новые принятия (Add в тот же список), и каждый шаг гонки застает движущийся журнал.
+        var raceIds = Enumerable.Range(0, 200).Select(_ => NewId()).ToList();
+        var verdictId = NewId();
+        var noiseIds = Enumerable.Range(0, 4000).Select(_ => NewId()).ToList();
+        foreach (var id in raceIds.Concat([verdictId]))
+            (await h.Sut.TrySteerAsync($"уточнение гонки {id}", id)).Should().Be(SteerOutcome.Accepted);
+
+        var faults = new List<Exception>();
+        var noise = new Thread(() =>
+        {
+            try { foreach (var id in noiseIds) h.Sut.TrySteerAsync("шум", id).GetAwaiter().GetResult(); }
+            catch (Exception ex) { faults.Add(ex); }
+        }) { IsBackground = true };
+        noise.Start();
+        try
+        {
+            await Task.WhenAll(
+                Task.Run(() => buildSuffix.Invoke(h.Sut, [turn, "база"])),
+                Task.Run(() => buildSuffix.Invoke(h.Sut, [turn, "база"])),
+                Task.Run(() => markCancelled.Invoke(h.Sut, [turn])),
+                Task.Run(() => h.Sut.OnSteerVerdictAsync(VerdictCompleted(verdictId))));
+        }
+        catch (Exception ex) { faults.Add(ex); }
+        noise.Join();
+
+        faults.Should().BeEmpty("одновременные переходы под turn.Sync не рвут журнал и не бросают");
+
+        var steers = (System.Collections.IList)turn.GetType().GetField("Steers")!.GetValue(turn)!;
+        steers.Count.Should().Be(raceIds.Count + 1 + noiseIds.Count, "записи не теряются и не плодятся");
+        // «Стоп» терминален: ни одна запись гонки не пережила её в Carried и не осталась Accepted.
+        foreach (var id in raceIds)
+            StateOf(turn, id).Should().Be("Cancelled");
+
+        // Фаза 2 — «после «Стопа»»: доказательство пришло, пока читался файл. Запись, закрытую
+        // «Стопом», preflight не reopened и её текст не несёт.
+        var stopId = NewId();
+        (await h.Sut.TrySteerAsync("после стопа", stopId)).Should().Be(SteerOutcome.Accepted);
+        markCancelled.Invoke(h.Sut, [turn]);
+        StateOf(turn, stopId).Should().Be("Cancelled");
+        buildSuffix.Invoke(h.Sut, [turn, "база"]).Should().BeNull("текст закрытой «Стопом» записи не уезжает в попытку");
+        StateOf(turn, stopId).Should().Be("Cancelled", "опоздавшая проба не reopened терминальное состояние");
+
+        // Фаза 3 — «после вердикта»: Durable остаётся Durable и не несётся, и «Стоп» потока
+        // его не снимает.
+        var durId = NewId();
+        (await h.Sut.TrySteerAsync("после вердикта", durId)).Should().Be(SteerOutcome.Accepted);
+        await h.Sut.OnSteerVerdictAsync(VerdictCompleted(durId));
+        buildSuffix.Invoke(h.Sut, [turn, "база"]).Should().BeNull("доказанное не переносится повторно");
+        StateOf(turn, durId).Should().Be("Durable");
+
+        h.Sut.Interrupt(); // «Стоп» самого потока: терминальный учёт оставшихся
+        await WaitForAsync(() => Downstream().OfType<ExitedMessage>().Any(), "терминал прерванного хода");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        StateOf(turn, durId).Should().Be("Durable", "«Стоп» потока не reopened доказанное");
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted");
+        p.SteersAccepted.Should().Be(raceIds.Count + 1 + noiseIds.Count + 2, "все принятые записи живы до конца хода");
+        p.SteersRestored.Should().Be(0, "после «Стоп» никто не начинает восстановление сам");
+        p.SteersLost.Should().Be(0);
+    }
+
+    // ── 26. Поздняя проба на закрытой записе: «Стоп» терминален и при доказательстве на диске (P2-доработка) ──
+    //
+    // P2 перенёс файловую пробу за пределы turn.Sync: открылось реальное окно, где опоздавшее
+    // доказательство встречается с уже закрытой записью. Гонка 25 это окно не проверяет: на её
+    // диске нет ни одного доказательства — hasProof ложна всегда, и проверка состояния под
+    // локом ни разу не срабатывает. Здесь окно смоделировано прямо: «Стоп» закрыл запись ДО
+    // появления доказательства на диске, а результат пробы, вернувшей этот id, применяется
+    // к уже закрытой записи — тот же путь, что у опоздавшего ответа пробы в гонке
+    // (снимок под локом → файл вне лока → применение под локом). Guard «не reopened
+    // терминального состояния» в MarkUnprovenDurable (2952-2956):
+    // позднее доказательство переводит Accepted/Carried в Durable и не трогает Cancelled —
+    // терминальный исход и метрика уже посчитаны. Мутация «снять r.State is Accepted or Carried»
+    // краснит ровно этот тест: запись стала бы Durable.
+    [Fact]
+    public async Task Journal_LateProofAfterStop_RecordStaysCancelledNotReopened()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        var idClosed = NewId();
+        var idOpen = NewId();
+        await StartedAsync(h);
+        (await h.Sut.TrySteerAsync("закрытая стопом", idClosed)).Should().Be(SteerOutcome.Accepted);
+        (await h.Sut.TrySteerAsync("ещё не доказанная", idOpen)).Should().Be(SteerOutcome.Accepted);
+
+        var sutType = typeof(FallbackLlmSessionAdapter);
+        var turn = sutType.GetField("_turn", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(h.Sut)!;
+        var markCancelled = sutType.GetMethod("MarkUnprovenCancelled", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var buildSuffix = sutType.GetMethod("BuildCarriedSuffix", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        // «Стоп» при пустом диске: обе записи — терминальный Cancelled (тот же путь, что в 19).
+        markCancelled.Invoke(h.Sut, [turn]);
+        StateOf(turn, idClosed).Should().Be("Cancelled");
+        StateOf(turn, idOpen).Should().Be("Cancelled");
+
+        // CLI дописал queued-доказательство ПОСЛЕ терминального перехода (файл — вне лока):
+        // прямая проба тем же снимком id, что брался под локом, — окно между снимком и применением.
+        WriteQueuedProof(h, idClosed);
+        var lateProof = TranscriptProbe.FindSteerProofIds(
+            Path.Combine(h.ProfileRoot, "projects", Flatten(h.Cwd), CsId + ".jsonl"), [idClosed]);
+        lateProof.Should().Contain(idClosed, "доказательство на диске — проба вернула бы этот id");
+
+        // Применение опоздавшего результата пробы к закрытой записи (тот же переход, что в гонке:
+        // turn.MarkUnprovenCancelled под локом вызывающего): guard не выпускает её из
+        // терминального состояния.
+        var turnSync = turn.GetType().GetField("Sync")!.GetValue(turn)!;
+        var turnMarkCancelled = turn.GetType()
+            .GetMethod("MarkUnprovenCancelled", BindingFlags.Public | BindingFlags.Instance)!;
+        lock (turnSync) turnMarkCancelled.Invoke(turn, [(Func<string, bool>)(s => lateProof.Contains(s))]);
+        StateOf(turn, idClosed).Should().Be("Cancelled",
+            "опоздавшее доказательство не reopened закрытую «Стопом»: Durable — только для Accepted/Carried");
+
+        // Текст закрытой записи не уезжает в попытку: суффикс пуст, состояние не изменилось.
+        buildSuffix.Invoke(h.Sut, [turn, "база"]).Should().BeNull("текст Cancelled-записи не переносится");
+        StateOf(turn, idClosed).Should().Be("Cancelled");
+
+        // Живой поток поверх смоделированного окна: «Стоп» хода ничего не переписывает —
+        // записи уже терминальные, суффикса и restore нет.
+        h.Sut.Interrupt();
+        await WaitForAsync(() => Downstream().OfType<ExitedMessage>().Any(), "терминал прерванного хода");
+        await WaitForAsync(() => Events().Count > 0, "turn/completed");
+        StateOf(turn, idClosed).Should().Be("Cancelled", "«Стоп» потока не переписывает уже посчитанный Cancelled");
+        StateOf(turn, idOpen).Should().Be("Cancelled");
+
+        var p = Events()[0].Passport!;
+        p.Outcome.Should().Be("interrupted");
+        p.SteersAccepted.Should().Be(2);
+        p.SteersCancelled.Should().Be(2, "обе записи посчитаны «Стопом»; опоздавшая проба ничего не изменила");
+        p.SteersReplayed.Should().Be(0, "текст закрытой записи не уезжал в попытку");
+        p.SteersRestored.Should().Be(0);
+        p.SteersLost.Should().Be(0);
         Restores().Should().BeEmpty("шов восстановления на этом пути не зовётся");
     }
 }

@@ -327,6 +327,36 @@ public class SessionHistoryWriteQueueTests : IDisposable
         loaded.OfType<StoredTextMessage>().Single().Text.Should().Be("состояние до остановки");
     }
 
+    // «Durable» барьера неотличим от «запись началась» без гейта: consumer резолвит
+    // ожидателей batch'а в хвосте WriteBatchCoreAsync — ПОСЛЕ завершения svc.SaveAsync
+    // (успех, «нечего писать» и fault — один хвост после finally-учёта). Мутация «резолвить
+    // ожидателей до svc.SaveAsync» краснит тест: при закрытом гейте барьер был бы уже
+    // завершён, хотя файла ещё нет.
+    [Fact]
+    public async Task Барьер_РезолвитсяТолькоПослеСвоейЗаписи()
+    {
+        var key = "h2-durable-" + Guid.NewGuid().ToString("N");
+        var svc = new GatedHistoryService(_tempDir);
+        var acc = new TurnAccumulator([], key, snapshotCoalesceMs: 0);
+        acc.OnTextDelta("последняя мутация");
+
+        var barrier = acc.SaveSnapshotAsync(svc); // барьер: consumer сразу идёт писать
+        var started = await Task.WhenAny(svc.WriteStarted, Task.Delay(15_000));
+        started.Should().BeSameAs(svc.WriteStarted, "consumer не вошёл в запись барьера");
+
+        // Гейт закрыт: consumer стоит ВНУТРИ svc.SaveAsync — барьер ещё не резолвнут и
+        // содержимого на диске нет. В мутанте «резолв до записи» барьер завершён уже здесь.
+        barrier.IsCompleted.Should().BeFalse("барьер резолвится после записи, а не при её начале");
+        File.Exists(HistoryPath(key)).Should().BeFalse("при закрытом гейте содержимого на диске ещё нет");
+
+        svc.Release();
+        await barrier; // запись доигралась — барьер выпущен
+
+        var loaded = await svc.LoadAsync(key);
+        loaded.OfType<StoredTextMessage>().Single().Text.Should().Be("последняя мутация",
+            "после открытия гейта файл содержит последнее состояние момента записи");
+    }
+
     // c3 (постановка H2): смена ключа (SetSaveKey): запрос, вставший до смены, но записанный
     // после неё, пишется по НОВОМУ ключу — поздних записей по старому пути нет.
     [Fact]

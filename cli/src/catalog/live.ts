@@ -1,0 +1,336 @@
+// CatalogLive — автомат живого каталога (CLI-TUI-3 §5): членство в группах, REST-снимки
+// своего epoch, буфер между join и снимком, сверка после reconnect.
+//
+// Соединение — отдельное: каталог никогда не зовёт JoinSession и ничего не несёт в
+// ленту; session-соединение ленты — дело ChatSessionController. Сервер веерно шлёт
+// часть кадров в обе группы (project_/user_) — в одном общем соединении эти копии
+// сошлись бы в один поток, а текстовый dedup запрещён: две одинаковые реплики могут
+// быть настоящими. Здесь копии не сходятся вовсе: их никто не печатает.
+//
+// Порядок handshake живого scope: connect → JoinUser (+JoinProject выбранного) →
+// открытие буфера → REST-снимок своего epoch → разбор буфера. Late REST старого
+// scope/epoch отбрасывает epoch-guard хранилища. Reconnect: rejoin текущих групп и
+// полная сверка personal + текущего scope; прочие — честно stale.
+//
+// Выбора здесь нет: им владеет ContextStore (реестр команд), и вызывающий (index.ts,
+// CLI-TUI-10) только сообщает автомату о его смене. Здесь же — единственный JoinUser
+// на соединение: personal-чаты одного человека, а не каждой операции.
+
+import type { ApiClient } from '../api/client.ts';
+import type { SessionHubClient } from '../hub/client.ts';
+import type { LiveMessage } from '../protocol/serverMessages.ts';
+import { CatalogStore, PERSONAL_SCOPE_KEY, projectScopeKey, scopeKeyOfProjectId } from './store.ts';
+
+/** Ровно та поверхность хаба, которой пользуется каталог: членство и события, без JoinSession. */
+export type CatalogHub = Pick<
+  SessionHubClient,
+  | 'connect' | 'stop'
+  | 'joinUser' | 'leaveUser' | 'joinProject' | 'leaveProject'
+  | 'onMessage' | 'onReconnecting' | 'onReconnected' | 'onClose'
+>;
+
+/** Ровно те REST-ручки, которых хватает каталогу. */
+export type CatalogApi = Pick<ApiClient, 'me' | 'projects' | 'chats' | 'projectSessions'>;
+
+/** Параллельность догрузки scope для глобального поиска (разрез §5): не веер на 69 запросов. */
+export const GLOBAL_LOAD_CONCURRENCY = 4;
+
+/** Окно debounce после archive/visibility: пачка таких событий даёт одну сверку. */
+const RECONCILE_DEBOUNCE_MS = 300;
+
+export type CatalogLiveOptions = {
+  api: CatalogApi;
+  hub: CatalogHub;
+  store: CatalogStore;
+  token: string;
+  /** userId профиля — из MeResponse; JoinUser принимает только своего. */
+  userId: string;
+};
+
+function projectIdOfScope(scopeKey: string): string {
+  return scopeKey.slice('project:'.length);
+}
+
+/** Unknown-кадр sessionId не несёт (он один в union без него): для него id — пустой. */
+function sessionIdOf(message: LiveMessage): string {
+  return message.type === 'unknown' ? '' : message.sessionId;
+}
+
+export class CatalogLive {
+  readonly #api: CatalogApi;
+  readonly #hub: CatalogHub;
+  readonly #store: CatalogStore;
+  readonly #token: string;
+  readonly #userId: string;
+
+  /** Выбранный проект (ContextStore владеет выбором; здесь только его значение). */
+  #currentProjectId: string | null = null;
+  /** Членство в project-группе, реально установленное на текущем соединении. */
+  #joinedProjectId: string | null = null;
+  /** Scope с активным окном «join … снимок»: их события идут в буфер, не в store. */
+  #buffering = new Set<string>();
+  #buffer = new Map<string, LiveMessage[]>();
+  #reconcileTimers = new Map<string, NodeJS.Timeout>();
+  #subscribed = false;
+
+  constructor(options: CatalogLiveOptions) {
+    this.#api = options.api;
+    this.#hub = options.hub;
+    this.#store = options.store;
+    this.#token = options.token;
+    this.#userId = options.userId;
+  }
+
+  /**
+   * Подписаться на события раньше handshake: кадры, пришедшие между connect и join,
+   * не должны потеряться — они попадут в буфер своего scope.
+   */
+  async start(): Promise<void> {
+    if (!this.#subscribed) {
+      this.#subscribed = true;
+      this.#hub.onMessage((message: LiveMessage) => {
+        this.#onLive(message);
+      });
+      this.#hub.onReconnecting(() => {
+        // Связь рвётся: достоверность данных под вопросом, пока нет rejoin и сверки.
+        this.#store.invalidateAllLoaded();
+      });
+      this.#hub.onReconnected(() => {
+        void this.#onReconnected();
+      });
+      this.#hub.onClose(() => {
+        // Соединение закрыто окончательно: членство на нём больше не действует.
+        this.#joinedProjectId = null;
+      });
+    }
+    await this.#handshake();
+  }
+
+  /**
+   * Смена выбранного проекта: Leave старого, Join нового, REST-сверка нового scope
+   * по новому epoch. ОтказLeave не блокирует вход в новый проект: чужая группа на
+   * чужом соединении не причина не показывать выбранный.
+   */
+  async setProject(projectId: string | null): Promise<void> {
+    if (projectId === this.#currentProjectId) return;
+    if (this.#joinedProjectId !== null) {
+      try {
+        await this.#hub.leaveProject(this.#joinedProjectId);
+      } catch {
+        // Отказ old-группы не отменяет новый выбор.
+      }
+      this.#joinedProjectId = null;
+    }
+    this.#currentProjectId = projectId;
+    if (projectId !== null) {
+      await this.#hub.joinProject(projectId);
+      this.#joinedProjectId = projectId;
+    }
+    await this.#loadScope(projectId === null ? PERSONAL_SCOPE_KEY : projectScopeKey(projectId));
+  }
+
+  /** Явный refresh: новая загрузка своего epoch + пересчёт порядка. */
+  async refresh(scopeKey: string): Promise<boolean> {
+    const ok = await this.#loadScope(scopeKey);
+    if (ok) this.#store.recomputeOrder(scopeKey);
+    return ok;
+  }
+
+  /**
+   * Догрузка всех известных scope для глобального поиска: не больше четырёх
+   * одновременных запросов; уже загруженные не перечитываются. Запуск отменяет
+   * прежний (его ответы не нужны). Частичный результат остаётся частичным —
+   * честные счётчики «загружено X из Y» считаются на store.
+   */
+  async loadMissingScopes(): Promise<void> {
+    const epoch = this.#store.beginGlobalLoad();
+    const missing = this.#store.scopeKeys().filter((key) => !this.#store.scopeState(key)?.loaded);
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (!this.#store.isGlobalLoadCurrent(epoch)) return;
+        const index = cursor;
+        cursor += 1;
+        if (index >= missing.length) return;
+        await this.#loadScope(missing[index]!);
+      }
+    };
+    const lanes = Math.min(GLOBAL_LOAD_CONCURRENCY, missing.length);
+    await Promise.all(Array.from({ length: lanes }, () => worker()));
+  }
+
+  /** Закрыть автомат: отменить отложенные сверки и опустить соединение. */
+  async dispose(): Promise<void> {
+    for (const timer of this.#reconcileTimers.values()) clearTimeout(timer);
+    this.#reconcileTimers.clear();
+    await this.#hub.stop();
+  }
+
+  // ── служебное ─────────────────────────────────────────────────────────────
+
+  async #handshake(): Promise<void> {
+    await this.#hub.connect();
+    // JoinUser — один раз на соединение: personal-чаты не меняются с каждой операцией.
+    await this.#hub.joinUser(this.#userId);
+    if (this.#currentProjectId !== null) {
+      await this.#hub.joinProject(this.#currentProjectId);
+      this.#joinedProjectId = this.#currentProjectId;
+    }
+    await this.#loadProjects();
+    await this.#loadScope(PERSONAL_SCOPE_KEY);
+    if (this.#currentProjectId !== null) {
+      await this.#loadScope(projectScopeKey(this.#currentProjectId));
+    }
+  }
+
+  async #loadProjects(): Promise<void> {
+    const epoch = this.#store.beginProjectsLoad();
+    try {
+      const projects = await this.#api.projects(this.#token);
+      this.#store.applyProjects(epoch, projects);
+    } catch {
+      this.#store.markProjectsStale();
+    }
+  }
+
+  /**
+   * Загрузка scope: буфер открыт, epoch свой, отказ — управляемый (stale/незагруженный,
+   * без unhandled rejection). Буфер закрывает только та загрузка, что осталась текущей:
+   * окно отменённой попытки не гасит окно той, что ещё идёт.
+   */
+  async #loadScope(scopeKey: string): Promise<boolean> {
+    this.#buffering.add(scopeKey);
+    const epoch = this.#store.beginScopeLoad(scopeKey);
+    const wasLoaded = this.#store.scopeState(scopeKey)?.loaded === true;
+    try {
+      const sessions = scopeKey === PERSONAL_SCOPE_KEY
+        ? await this.#api.chats(this.#token)
+        : await this.#api.projectSessions(this.#token, projectIdOfScope(scopeKey));
+      const applied = this.#store.applyScope(scopeKey, epoch, sessions);
+      if (applied) {
+        this.#drainBuffer(scopeKey);
+        return true;
+      }
+      return false; // поздний ответ прежней эпохи
+    } catch {
+      this.#store.markScopeStale(scopeKey, wasLoaded);
+      return false;
+    } finally {
+      if (this.#store.isScopeLoadCurrent(scopeKey, epoch)) this.#buffering.delete(scopeKey);
+    }
+  }
+
+  /**
+   * Разбор буфера после принятого снимка: события окна применяются поверх снимка.
+   * Dedup здесь — сам порядок: снимок уже несёт состояние после события, повторная
+   * in-place-правка тем же id ничего не меняет, а удалённый чат не возвращается.
+   */
+  #drainBuffer(scopeKey: string): void {
+    const events = this.#buffer.get(scopeKey);
+    if (!events) return;
+    this.#buffer.delete(scopeKey);
+    for (const message of events) this.#applyEvent(message, scopeKey);
+  }
+
+  #onLive(message: LiveMessage): void {
+    const scopeKey = this.#scopeOfEvent(message);
+    if (this.#buffering.has(scopeKey)) {
+      const list = this.#buffer.get(scopeKey) ?? [];
+      list.push(message);
+      this.#buffer.set(scopeKey, list);
+      return;
+    }
+    this.#applyEvent(message, scopeKey);
+  }
+
+  /**
+   * Отнесение кадра: известный id — по своему чату (row.projectId), незнакомый —
+   * к текущей подписке (личное или выбранный проект). Другого способа отнести
+   * невиданную строку нет, и она до ближайшего снимка дорисованной и остаётся.
+   */
+  #scopeOfEvent(message: LiveMessage): string {
+    const sessionId = sessionIdOf(message);
+    const known = sessionId.length > 0 ? this.#store.chat(sessionId) : undefined;
+    if (known) return scopeKeyOfProjectId(known.projectId);
+    return this.#currentProjectId === null ? PERSONAL_SCOPE_KEY : projectScopeKey(this.#currentProjectId);
+  }
+
+  #applyEvent(message: LiveMessage, scopeKey: string): void {
+    if (message.type === 'unknown') {
+      // Неизвестный кадр: что изменилось вне наблюдаемых строк — неизвестно,
+      // поэтому все загруженные scope честно помечаются stale и видимый сверяется.
+      this.#store.invalidateAllLoaded();
+      this.#scheduleReconcile(this.#currentScopeKey());
+      return;
+    }
+    if (message.sessionId.length === 0) return; // групповая рассылка без id чата — не строка каталога
+    const sessionId = message.sessionId;
+    switch (message.type) {
+      case 'status_changed':
+        this.#store.applyStatusChanged(scopeKey, sessionId, message.status);
+        return;
+      case 'chat_renamed':
+        this.#store.applyRenamed(scopeKey, sessionId, message.name);
+        return;
+      case 'chat_deleted':
+        this.#store.applyDeleted(sessionId);
+        return;
+      case 'chat_archived':
+      case 'chat_visibility_changed':
+        // Архив и приватность локально не угадываются: затронутый scope — stale,
+        // и за ним идёт debounced REST (пачка событий → одна сверка).
+        this.#store.applyVisibilityChanged(sessionId, scopeKey);
+        this.#scheduleReconcile(this.#reconcileScopeOf(sessionId, scopeKey));
+        return;
+      default:
+        // Известный тип, не касающийся каталога (кадры ленты в группе): он не
+        // меняет списки — молча проходит мимо.
+    }
+  }
+
+  #reconcileScopeOf(sessionId: string, fallbackScopeKey: string): string {
+    const known = this.#store.chat(sessionId);
+    return known ? scopeKeyOfProjectId(known.projectId) : fallbackScopeKey;
+  }
+
+  #currentScopeKey(): string {
+    return this.#currentProjectId === null ? PERSONAL_SCOPE_KEY : projectScopeKey(this.#currentProjectId);
+  }
+
+  #scheduleReconcile(scopeKey: string): void {
+    const existing = this.#reconcileTimers.get(scopeKey);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      this.#reconcileTimers.delete(scopeKey);
+      void this.#loadScope(scopeKey);
+    }, RECONCILE_DEBOUNCE_MS);
+    // CLI живёт без таймеров: отложенная сверка не должна держать процесс.
+    timer.unref();
+    this.#reconcileTimers.set(scopeKey, timer);
+  }
+
+  async #onReconnected(): Promise<void> {
+    // Новое соединение не знает членства: rejoin, затем полная сверка текущего и
+    // personal; прочие scope — честно stale (их событий мы не видели).
+    try {
+      await this.#hub.joinUser(this.#userId);
+      if (this.#currentProjectId !== null) {
+        await this.#hub.joinProject(this.#currentProjectId);
+        this.#joinedProjectId = this.#currentProjectId;
+      }
+    } catch {
+      this.#store.invalidateAllLoaded();
+      return;
+    }
+    await this.#loadScope(PERSONAL_SCOPE_KEY);
+    if (this.#currentProjectId !== null) {
+      await this.#loadScope(projectScopeKey(this.#currentProjectId));
+    }
+    for (const scopeKey of this.#store.scopeKeys()) {
+      const state = this.#store.scopeState(scopeKey);
+      if (state?.loaded && scopeKey !== PERSONAL_SCOPE_KEY && scopeKey !== this.#currentScopeKey()) {
+        this.#store.markScopeStale(scopeKey, true);
+      }
+    }
+  }
+}

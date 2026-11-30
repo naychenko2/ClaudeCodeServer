@@ -493,8 +493,13 @@ export function makeHarness(options: HarnessOptions): Harness {
       }
       escapeTimers.length = 0;
     },
+    /**
+     * Физический клик под ?1000h — две SGR-последовательности: «…M» и «…m».
+     * Колесо (коды 64/65) отпускания не имеет.
+     */
     sgr(button: number, x: number, y: number): void {
       input.push(`\x1b[<${button};${x};${y}M`);
+      if (button < 64) input.push(`\x1b[<${button};${x};${y}m`);
     },
   };
 }

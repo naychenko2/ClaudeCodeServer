@@ -207,6 +207,39 @@ test('один intent — ровно один вызов: два Enter подр�
   assert.equal(h.log.commands.length, 1, `открытий должно быть одно, есть ${h.log.commands.length}`);
 });
 
+test('физический клик (press+release) открывает один раз; пока первый в полёте, второй intent не становится вторым запросом', async () => {
+  // sgr() посылает и «…M», и «…m» — как один клик под ?1000h: ровно один вызов.
+  const h = makeHarness({ width: 120, height: 36 });
+  const at = h.buffer().find('▸ Личное 2')!;
+  h.sgr(0, at.col + 1, at.row + 1);
+  await tick();
+  assert.deepEqual(h.log.commands, [{ name: '/use', args: ['personal'] }], 'клик с отпусканием открыл дважды');
+  assert.equal(h.log.setProject.length, 1, 'клик с отпусканием перечитал scope дважды');
+
+  // Физическое нажатие и отпускание разделены удержанием клавиши: к моменту «m»
+  // первый запрос уже завершён, guard здесь не при чём — только декодер не
+  // превращает отпускание во второй intent.
+  const delayed = makeHarness({ width: 120, height: 36 });
+  const delayedAt = delayed.buffer().find('▸ Личное 2')!;
+  delayed.input.push(`\x1b[<0;${delayedAt.col + 1};${delayedAt.row + 1}M`);
+  await tick(); // первый запрос завершён: openInFlight снят
+  delayed.input.push(`\x1b[<0;${delayedAt.col + 1};${delayedAt.row + 1}m`);
+  await tick();
+  assert.deepEqual(delayed.log.commands, [{ name: '/use', args: ['personal'] }], 'отложенное отпускание открыло второй раз');
+
+  // Тот же guard на пути мыши, что у клавиатурного openSelected: пока первый
+  // открытый запрос в полёте, второй intent реестра не начинает.
+  const guard = makeHarness({ width: 120, height: 36 });
+  const personalAt = guard.buffer().find('▸ Личное 2')!;
+  const chatAt = guard.buffer().find('Личный чат')!;
+  // Оба нажатия — до микротask'ов первого открытия: второй intent приходит,
+  // когда первый ещё в полёте.
+  guard.input.push(`\x1b[<0;${personalAt.col + 1};${personalAt.row + 1}M`);
+  guard.input.push(`\x1b[<0;${chatAt.col + 1};${chatAt.row + 1}M`);
+  await tick();
+  assert.deepEqual(guard.log.commands, [{ name: '/use', args: ['personal'] }], 'пока первый в полёте, начался второй запрос');
+});
+
 test('клик не затирает набранный черновик и не отвечает на разрешение', async () => {
   const h = makeHarness({ width: 120, height: 36 });
   h.feed('мой черновик');
@@ -258,6 +291,47 @@ test('колесо над списком листает окно, над лен�
   h.sgr(65, 119, 0); // header — вне списков и ленты: игнор
   await tick();
   assert.ok(h.buffer().find('строка 1'), 'колесо вне области сдвинуло ленту');
+});
+
+test('колесо по заголовку секции листает свою секцию; по строке фильтра — не листает ничего', async () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.catalog.setProjects([
+    { id: 'p1', name: 'AI Home', count: 2 },
+    { id: 'p2', name: 'Мастерская', count: 1 },
+    { id: 'p3', name: 'Мастерская 3', count: 0 },
+    { id: 'p4', name: 'Мастерская 4', count: 0 },
+    { id: 'p5', name: 'Мастерская 5', count: 0 },
+    { id: 'p6', name: 'Мастерская 6', count: 0 },
+    { id: 'p7', name: 'Мастерская 7', count: 0 },
+    { id: 'p8', name: 'Мастерская 8', count: 0 },
+    { id: 'p9', name: 'Мастерская 9', count: 0 },
+  ]);
+  // Окно проектов на 120×36 — 8 строк: «Мастерская 8» (девятая строка списка вместе
+  // с «Личным») появляется только после сдвига окна.
+  assert.equal(h.buffer().find('Мастерская 8'), null, 'хвост списка виден до колеса');
+
+  // «Что под курсором, то и листается»: курсор над заголовком «▸ Проекты» —
+  // листается окно проектов, а не список чатов.
+  const headAt = h.buffer().find('▸ Проекты')!;
+  h.sgr(65, headAt.col + 1, headAt.row + 1);
+  await tick();
+  assert.ok(h.buffer().find('Мастерская 8'), 'колесо по заголовку проектов не листает проекты');
+  assert.ok(h.buffer().find('Личный чат'), 'колесо по проектам сдвинуло выбор в чатах');
+  assert.equal(h.log.commands.length, 0, 'колесо открыла проект');
+
+  // Индикатор страницы — часть своей секции: колесо по нему листает проекты дальше.
+  const indicatorAt = h.buffer().find('из 10')!;
+  h.sgr(65, indicatorAt.col + 1, indicatorAt.row + 1);
+  await tick();
+  assert.ok(h.buffer().find('Мастерская 9'), 'колесо по индикатору проектов не листает проекты');
+  assert.ok(h.buffer().find('Личный чат'), 'колесо по индикатору сдвинуло окна чатов');
+
+  // Строка фильтра — не список: колесо по ней не двигает ни один список.
+  const filterAt = h.buffer().find('Фильтр · Ctrl+F')!;
+  h.sgr(65, filterAt.col + 1, filterAt.row + 1);
+  await tick();
+  assert.ok(h.buffer().find('Мастерская 8'), 'колесо по фильтру откатило окно проектов');
+  assert.ok(h.buffer().find('Личный чат'), 'колесо по фильтру сдвинуло окно чатов');
 });
 
 // ── c3: лента из SessionSnapshot ──────────────────────────────────────────────

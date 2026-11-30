@@ -1,7 +1,8 @@
 // TuiInput — единственный читатель stdin в TUI (CLI-TUI-7, §2 разреза).
 // Он читает поток байтов инкрементально: обычный текст (UTF-8, включая многобайтовую
 // последовательность, разорванную границей chunk'а), keypress, одиночный Esc, CSI
-// (стрелки/Home/End/PgUp/PgDn/Shift+Tab), SGR mouse (press/release/колесо), bracketed
+// (стрелки/Home/End/PgUp/PgDn/Shift+Tab), SGR mouse (клик и колесо; отпускание
+// прочитывается и события не даёт), bracketed
 // paste. Дробление произвольное: два chunk'а одной escape-последовательности дают ОДИН
 // событие — pending держит только неопознанный префикс, целая последовательность разбирается
 // один раз. Второй readline/raw-readline в TUI не создаётся: этот класс и есть ввод.
@@ -27,7 +28,7 @@ export type TuiEvent =
   | { kind: 'key'; key: TuiKey }
   | { kind: 'text'; text: string }
   | { kind: 'paste'; text: string }
-  | { kind: 'mouse'; action: 'press' | 'release'; button: number; x: number; y: number }
+  | { kind: 'mouse'; button: number; x: number; y: number }
   | { kind: 'wheel'; direction: 'up' | 'down'; x: number; y: number };
 
 /**
@@ -93,9 +94,12 @@ export function mapTuiEvent(event: TuiEvent): TuiAction {
 }
 
 /**
- * Колесо мыши: направление в бите 64 кода SGR (64 вверх, 65 вниз); press/release —
- * 'M'/'m'. Остальные коды — обычные кнопки press/release: drag-события (32…35) не
- * исключаются specially — any-motion 1003 в TUI не включается, и до них дело не доходит.
+ * Колесо мыши: направление в бите 64 кода SGR (64 вверх, 65 вниз). Клик — 'M'
+ * (нажатие); его 'm' (отпускание) — та же последовательность той же клавиши: ?1000h
+ * трекет оба, и один физический клик приходит двумя записями. Отпускание читается и
+ * не становится событием: при выключенном ?1003 drag не трекется и отпускание не
+ * несёт намерения. Прочие коды — обычные кнопки: drag-события (32…35) не исключаются
+ * specially — any-motion 1003 в TUI не включается, и до них дело не доходит.
  */
 const WHEEL_BIT = 64;
 
@@ -296,7 +300,11 @@ export class TuiInput {
     return 0;
   }
 
-  /** SGR mouse: «\x1b[<btn;x;yM/m». Координаты 1-базные xterm → 0-базные hit-test Rect. */
+  /**
+   * SGR mouse: «\x1b[<btn;x;yM/m». Координаты 1-базные xterm → 0-базные hit-test Rect.
+   * Нажатие 'M' — событие; отпускание 'm' прочитывается (последовательность потребляется)
+   * и события не даёт: один клик — один intent, а не два.
+   */
   private stepSgrMouse(buf: Buffer): number {
     let i = 3;
     while (i < buf.length && buf[i]! !== 0x4d && buf[i]! !== 0x6d) i += 1; // 'M' / 'm'
@@ -312,8 +320,9 @@ export class TuiInput {
     if (!Number.isInteger(button) || !Number.isInteger(x) || !Number.isInteger(y)) return this.resetSequence();
     if (button & WHEEL_BIT) {
       this.onEvent({ kind: 'wheel', direction: button === WHEEL_BIT ? 'up' : 'down', x: x - 1, y: y - 1 });
-    } else {
-      this.onEvent({ kind: 'mouse', action: buf[i] === 0x4d ? 'press' : 'release', button, x: x - 1, y: y - 1 });
+    } else if (buf[i] === 0x4d) {
+      // Только нажатие: «m»-отпускание уже потреблено выше и события не порождает.
+      this.onEvent({ kind: 'mouse', button, x: x - 1, y: y - 1 });
     }
     return i + 1;
   }

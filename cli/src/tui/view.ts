@@ -70,11 +70,16 @@ export type ViewInput = {
   busy: boolean;
 };
 
-/** Действие, к которому приводит клик по под-area. Имена — продолжение TuiIntent. */
+/** Секции сайдбара: тот же делёж списка, что у его разметки и окон ListNavigator. */
+export type SectionId = 'projects' | 'recent' | 'chats';
+
+/** Действие, к которому приводит клик/колесо по под-area. Имена — продолжение TuiIntent. */
 export type UiAction =
   | { type: 'openProject'; id: string }
   | { type: 'openChat'; id: string }
   | { type: 'openRecent'; chatId: string; projectId: string | null }
+  /** Диапазон секции: её заголовок, строки и индикатор страницы. Колесо листает её список. */
+  | { type: 'section'; id: SectionId }
   | { type: 'focusRegion'; region: FocusRegion }
   | { type: 'toggleDrawer' }
   | { type: 'searchOpen' }
@@ -269,6 +274,27 @@ export function renderApp(input: ViewInput): RenderedView {
 
 type AddHit = (rect: Rect, action: UiAction) => void;
 
+/**
+ * Диапазон секции в hitmap: заголовок + строки + индикатор. Добавляется ДО строк:
+ * lastHit на строке — сама строка (её hit добавлен позже), на заголовке и индикаторе —
+ * секция. Высота — ровно та, что разметит рисование этой секции: то же число строк
+ * и то же условие индикатора (indicatorText пуст только при пустом списке или
+ * нулевом окне).
+ */
+function addSectionSpan(
+  area: Rect,
+  y: number,
+  total: number,
+  budget: number,
+  withIndicator: boolean,
+  id: SectionId,
+  addHit: AddHit,
+): void {
+  const shown = budget > 0 ? Math.min(total, budget) : 0;
+  const height = 1 + shown + (withIndicator && total > 0 && budget > 0 ? 1 : 0);
+  addHit({ id: area.id, x: area.x, y, width: area.width, height }, { type: 'section', id });
+}
+
 function paintHeader(buffer: FrameBuffer, input: ViewInput, addHit: AddHit): void {
   const header = regionOf(input.regions, 'header');
   if (!header || header.height <= 0) return;
@@ -350,6 +376,7 @@ function paintProjectsSection(
   addHit: AddHit,
 ): number {
   const rows = input.projects;
+  addSectionSpan(area, y, rows.length, budget, true, 'projects', addHit);
   sectionHeader(buffer, area, y, 'Проекты', String(Math.max(0, rows.length - 1)), addHit);
   y += 1;
   if (budget <= 0) return y;
@@ -382,6 +409,7 @@ function paintRecentSection(
   addHit: AddHit,
 ): number {
   const rows = input.recent;
+  addSectionSpan(area, y, rows.length, budget, false, 'recent', addHit);
   sectionHeader(buffer, area, y, 'Недавние', String(rows.length), addHit);
   y += 1;
   if (budget <= 0) return y;
@@ -408,6 +436,7 @@ function paintChatsSection(
   addHit: AddHit,
 ): void {
   const rows = input.chats;
+  addSectionSpan(area, y, rows.length, budget, true, 'chats', addHit);
   const head = '▸ Чаты ＋';
   buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, head);
   // Кнопка ＋ — на своём месте в конце заголовка: её координата — тот же расчёт, что и текста.

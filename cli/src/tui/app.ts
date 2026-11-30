@@ -51,6 +51,7 @@ import {
   type RecentRow,
   type SearchRow,
   type SearchSnapshot,
+  type SectionId,
   type TuiUiState,
   type UiAction,
 } from './view.ts';
@@ -758,25 +759,39 @@ export class TuiApp {
       return;
     }
     if (region.id === 'sidebar' || region.id === 'drawer') {
+      // «Что под курсором, то и листается»: секцию даёт hit под точкой — строка
+      // относится к своему списку, заголовок и индикатор — к диапазону своей секции,
+      // строка фильтра и пустое состояние — не список: игнор.
       const hit = lastHit(this.hitmap, x, y);
       if (hit === undefined) return;
-      const navigator = this.navigatorFor(this.navigatorRegionOf(hit.action));
+      const section = this.sectionOf(hit.action);
+      if (section === null) return;
+      const navigator = this.navigatorFor(section);
       if (navigator === null) return;
       navigator.page(delta);
-      this.focusOn(hit.action);
+      this.stack.setFocus(section);
       this.scheduleFrame();
       return;
     }
     // Вне интерактивного Rect (header/status/composer) — игнор.
   }
 
-  private navigatorRegionOf(action: UiAction): FocusRegion {
+  /** Список, к которому относится hit: строка и диапазон секции называют свою секцию. */
+  private sectionOf(action: UiAction): SectionId | null {
     if (action.type === 'openProject') return 'projects';
     if (action.type === 'openRecent') return 'recent';
-    return 'chats';
+    if (action.type === 'openChat') return 'chats';
+    if (action.type === 'section') return action.id;
+    return null; // фильтр, кнопка ＋, область целиком — не список
   }
 
   private async runAction(action: UiAction): Promise<void> {
+    // Открытие с пути мыши — тот же guard, что у openSelected: второй intent, пока
+    // первый в полёте, не начинает второй запрос (один физический клик может прийти
+    // и как две последовательности терминала).
+    if ((action.type === 'openProject' || action.type === 'openChat' || action.type === 'openRecent') && this.openInFlight) {
+      return;
+    }
     switch (action.type) {
       case 'openProject':
         this.navProjects.select(action.id);
@@ -792,6 +807,11 @@ export class TuiApp {
         return;
       case 'focusRegion':
         this.stack.setFocus(action.region);
+        this.scheduleFrame();
+        return;
+      case 'section':
+        // Клик по заголовку/индикатору — фокус своей секции; листать её — колесо.
+        this.stack.setFocus(action.id);
         this.scheduleFrame();
         return;
       case 'toggleDrawer':
@@ -839,11 +859,6 @@ export class TuiApp {
     if (rect.id === 'main') this.stack.setFocus('feed');
     else if (rect.id === 'sidebar' || rect.id === 'drawer') this.stack.setFocus('projects');
     else if (rect.id === 'composer') this.stack.setFocus('composer');
-  }
-
-  private focusOn(action: UiAction): void {
-    const region = this.navigatorRegionOf(action);
-    this.stack.setFocus(region);
   }
 
   private toggleDrawer(): void {

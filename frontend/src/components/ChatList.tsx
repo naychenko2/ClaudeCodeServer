@@ -102,7 +102,15 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
   // readVersion — пересчёт счётчика непрочитанных свёрнутых веток при отметке прочтения
   const readVersion = useReadStateVersion();
   const tree = useMemo(
-    () => buildChatTreeRows(chats, { isVisible, collapsedIds, expandedIds, activeId, sortOrder, bgWorkIds }),
+    () => {
+      // Замер L1 (разрез §6.4): сборка дерева и сортировка глобального списка —
+      // фаза «группировка+сортировка» обычного режима (тот же маркер, что в SessionList)
+      performance.mark('cpw2:group-tree:start');
+      const t = buildChatTreeRows(chats, { isVisible, collapsedIds, expandedIds, activeId, sortOrder, bgWorkIds });
+      performance.mark('cpw2:group-tree:end');
+      performance.measure('cpw2:group-tree', 'cpw2:group-tree:start', 'cpw2:group-tree:end');
+      return t;
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [chats, sortOrder, collapsedIds, expandedIds, activeId, filters, bgWorkIds, readVersion],
   );

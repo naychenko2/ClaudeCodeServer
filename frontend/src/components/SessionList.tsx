@@ -483,9 +483,13 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
       const fromCache = cached.data;
       // Чат, подложенный до кэша (открытый, в т.ч. только что созданный), не теряем
       setSessions(prev => [...prev.filter(p => !fromCache.some(c => c.id === p.id)), ...fromCache]);
+      // Замер L1 (разрез §6.4): момент применения пассивного кэша — фаза cached-first
+      performance.mark('cpw2:sessions-cached-applied');
     }).catch(() => { /* кэш недоступен — ждём сервер */ });
 
     const init = async () => {
+      // Замер L1: старт первичного запроса списка (фаза list: request→apply)
+      performance.mark('cpw2:sessions-request-start');
       // Офлайн без кэша — список недоступен, выходим без выбора
       const list = await listProjectSessions(project.id).catch(() => null);
       if (!list || cancelled) return;
@@ -493,6 +497,9 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
       setSessions(list);
       setLoaded(true);
       setLoadedProjectId(project.id);
+      // Замер L1: свежий ответ применён к состоянию списка
+      performance.mark('cpw2:sessions-fresh-applied');
+      performance.measure('cpw2:sessions-fresh', 'cpw2:sessions-request-start', 'cpw2:sessions-fresh-applied');
       if (!initializedRef.current) {
         initializedRef.current = true;
         // Автовыбор первого чата, если он есть. Пустой список чат НЕ создаём —
@@ -832,7 +839,14 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // readVersion — пересчёт счётчика непрочитанных свёрнутых веток при отметке прочтения
   const readVersion = useReadStateVersion();
   const tree = useMemo(
-    () => buildChatTreeRows(sessions, { isVisible, collapsedIds, expandedIds, activeId: activeSessionId, sortOrder, bgWorkIds }),
+    () => {
+      // Замер L1 (разрез §6.4): сборка дерева и сортировка списка — фаза «группировка+сортировка»
+      performance.mark('cpw2:group-tree:start');
+      const t = buildChatTreeRows(sessions, { isVisible, collapsedIds, expandedIds, activeId: activeSessionId, sortOrder, bgWorkIds });
+      performance.mark('cpw2:group-tree:end');
+      performance.measure('cpw2:group-tree', 'cpw2:group-tree:start', 'cpw2:group-tree:end');
+      return t;
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [sessions, sortOrder, collapsedIds, expandedIds, activeSessionId, filters, bgWorkIds, readVersion, archiveShownIds],
   );
@@ -887,7 +901,15 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // «Без фичи» — иначе приход индекса переносит все карточки из контейнера
   // «no-feature» в группы и весь список монтируется заново.
   const featureGroups: FeatureChatGroup[] | null = useMemo(
-    () => featuresMode && featuresReady ? groupByFeatures(projectSessions, featuresIndex, sortOrder) : null,
+    () => {
+      if (!(featuresMode && featuresReady)) return null;
+      // Замер L1 (разрез §6.4): группировка по фичам и сортировка — фаза «группировка+сортировка»
+      performance.mark('cpw2:group-features:start');
+      const groups = groupByFeatures(projectSessions, featuresIndex, sortOrder);
+      performance.mark('cpw2:group-features:end');
+      performance.measure('cpw2:group-features', 'cpw2:group-features:start', 'cpw2:group-features:end');
+      return groups;
+    },
     [featuresMode, featuresReady, projectSessions, featuresIndex, sortOrder],
   );
   // Подсказка про залежи: чаты «без темы» старше нижней границы фона модель сама не тронет

@@ -149,12 +149,20 @@ function applyFresh(projectKey: string, index: FeaturesIndex) {
     _cache.set(projectKey, index);
     emit();
   }
+  // Замер L1 (разрез §6.4): свежий ответ индекса применён; мера request→apply
+  // строится только если точка старта этого запроса была помечена (все fetch-пути её ставят)
+  performance.mark('cpw2:fidx-fresh-applied');
+  if (performance.getEntriesByName('cpw2:fidx-request-start', 'mark').length > 0) {
+    performance.measure('cpw2:fidx-fresh', 'cpw2:fidx-request-start', 'cpw2:fidx-fresh-applied');
+  }
 }
 
 // Возврат в проект: кэшированный срез становится живым — тот же объект, без копий.
 function moveCacheToLive(projectKey: string) {
   const cached = _cache.get(projectKey);
   if (!cached) return;
+  // Замер L1: кэшированный срез стал живым (cached-first для индекса фич)
+  performance.mark('cpw2:fidx-cache-applied');
   _indexByProject = new Map(_indexByProject);
   _indexByProject.set(projectKey, cached);
   // snapshotFor отдаёт тот же объект; будим ради featureOf: чаты проекта
@@ -215,6 +223,8 @@ function scheduleRefetch(projectKey: string) {
     // Тот же счётчик поколений, что у первичного/фонового запроса: ответ
     // применяется, только если он ещё последний для проекта.
     const seq = nextSeq(projectKey);
+    // Замер L1: старт live-запроса индекса (мера request→apply строится в applyFresh)
+    performance.mark('cpw2:fidx-request-start');
     void api.tasks.featuresIndex(projectKey || undefined)
       .then(index => { if (_seq.get(projectKey) === seq) applyFresh(projectKey, index); })
       // Сбой live-перезапроса не затирает свежий срез (в отличие от первичной загрузки).
@@ -319,12 +329,16 @@ export function useFeaturesIndex(projectId: string | null): FeaturesIndex {
         // Срез прошнего визита сразу живой; фоновый перезапрос тихо обновит его.
         // Сбой фонового — срез не трогаем (он и так показан).
         moveCacheToLive(projectKey);
+        // Замер L1: старт фонового перезапроса поверх кэша
+        performance.mark('cpw2:fidx-request-start');
         void api.tasks.featuresIndex(projectKey || undefined)
           .then(index => { if (_seq.get(projectKey) === seq) applyFresh(projectKey, index); })
           .catch(() => {});
       } else {
         // Первичной загрузки нет: с нуля, с индикатором.
         setLoading(projectKey, true);
+        // Замер L1: старт первичной загрузки индекса
+        performance.mark('cpw2:fidx-request-start');
         void api.tasks.featuresIndex(projectKey || undefined)
           .then(index => {
             // Ответ последний для проекта — применяем: в живой срез, если проект

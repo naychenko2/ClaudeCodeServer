@@ -92,8 +92,11 @@ public class FeatureStartStoreTests : IDisposable
     {
         const int workers = 16;
         var store = NewStore();
+        // Пауза внутри create() растягивает окно find→add: без per-key lock потоки
+        // пересекаются в нём гарантированно (иначе гонка микроскопична и мутация не краснеет)
         var results = await Task.WhenAll(Enumerable.Range(0, workers)
-            .Select(_ => Task.Run(() => store.GetOrCreate("k1", "tenant-1", () => NewRecord("k1"))))
+            .Select(_ => Task.Run(() => store.GetOrCreate("k1", "tenant-1",
+                () => { Thread.Sleep(20); return NewRecord("k1"); })))
             .ToArray());
 
         results.Select(r => r.Record.Id).Distinct().Should().HaveCount(1,

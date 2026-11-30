@@ -25,6 +25,10 @@ public sealed class FeatureStartBrief
     public string Kind { get; set; } = "text";
     public string Text { get; set; } = "";
     public string? NoteId { get; set; }
+    // Снимок заметки-брифа (kind=note): заголовок/источник/обновлено — для инициатора и эпика
+    public string? NoteTitle { get; set; }
+    public string? NoteSource { get; set; }
+    public string? NoteUpdatedAt { get; set; }
 }
 
 // Снимок вызова до регистрации эпика (разрез §3): живёт в записи до создания эпика,
@@ -213,6 +217,21 @@ public sealed class FeatureStartStore
             if (!_records.Contains(record))
                 throw new InvalidOperationException("Запись не принадлежит этому стору (мутация копии запрещена)");
             record.UpdatedAt = DateTime.UtcNow;
+            Save();
+        }
+    }
+
+    // Мутация по ключу без исключения (B2, хвост ревью R-B1): чтение отдаёт КОПИИ, поэтому
+    // сага мутирует по ключу под общим замком файла; запись не найдена — no-op (отказ саги
+    // идёт в LastError/ответ, не исключением).
+    public void UpdateByKey(string key, string tenantOwnerId, Action<FeatureStartRecord> mutate)
+    {
+        lock (_fileLock)
+        {
+            var found = _records.Find(r => r.Key == key && r.TenantOwnerId == tenantOwnerId);
+            if (found is null) return;
+            mutate(found);
+            found.UpdatedAt = DateTime.UtcNow;
             Save();
         }
     }

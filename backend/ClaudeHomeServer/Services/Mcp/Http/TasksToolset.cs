@@ -909,9 +909,10 @@ public sealed class TasksToolset(
                 if (forbidden is not null) return Deny($"Аргумент «{forbidden}» методу не принадлежит: " +
                     "модель/персону/маршрут решает сервер — ведущий чат и маршрут фичи (invalid_argument)");
 
-                // Всё ниже — FeatureStartService: контракт → допуск → право → руководитель → запись.
-                // Отказы до записи, без исключения и побочных эффектов; reserved GUIDs наружу не едут.
-                var outcome = featureStarts.Start(new FeatureStartService.StartRequest(
+                // Всё ниже — FeatureStartService: контракт → допуск → право → руководитель →
+                // бриф-заметка → запись → сага (чат → эпик → инициатор). Отказы до записи —
+                // без исключения и побочных эффектов; зарезервированные GUID наружу не едут.
+                var outcome = await featureStarts.StartAsync(new FeatureStartService.StartRequest(
                     TenantOwnerId: context.OwnerId,
                     CallerSession: session,
                     CallerPersona: persona,
@@ -922,9 +923,30 @@ public sealed class TasksToolset(
                     PreferredRoute: OptionalArg(arguments, "preferredRoute")));
                 if (!outcome.Ok) return Deny(outcome.Error!);
 
-                // B1: сага (чат → эпик → инициатор) не материализуется — операция зарезервирована,
-                // ответ без выдачи зарезервированных GUID (разрез §1). B2 заменит reserved → started.
-                return Json(new { status = "reserved", deduplicated = !outcome.Created });
+                // B2: успешный ответ — started с фактическими ID (reserved наружу не едут:
+                // до материализации идентификаторов нет); недоставленный инициатор — partial
+                // с теми же ID и полями stage/code/retryable.
+                return outcome.Status switch
+                {
+                    "started" => Json(new
+                    {
+                        status = "started",
+                        chatId = outcome.ChatId,
+                        epicId = outcome.EpicId,
+                        deduplicated = outcome.Deduplicated,
+                    }),
+                    "partial" => Json(new
+                    {
+                        status = "partial",
+                        chatId = outcome.ChatId,
+                        epicId = outcome.EpicId,
+                        stage = outcome.Stage,
+                        code = outcome.Code,
+                        retryable = outcome.Retryable,
+                        error = outcome.Error,
+                    }),
+                    _ => Deny(outcome.Error!),
+                };
             }
 
             case "tasks_delete":
@@ -1942,7 +1964,7 @@ public sealed class TasksToolset(
         // на вызове (ForbiddenArg). Эпик регистрирует сервер от лица руководителя проекта —
         // не LLM, поэтому second-create невозможен (разрез §0).
         yield return Tool("tasks_start_feature",
-            "Запуск фичи: сервер сам создаёт чат руководителя проекта, эпик и инициатор. Повтор с тем же брифом — та же операция.",
+            "Запуск фичи: сервер сам создаёт чат руководителя проекта, регистрирует эпик и доставляет инициатор. Успех — started с chatId/epicId; повтор с тем же брифом возвращает те же ID.",
             new JsonObject
             {
                 ["type"] = "object",

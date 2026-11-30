@@ -124,7 +124,7 @@ public class FeatureStartAccessTests : IClassFixture<TestWebApplicationFactory>
     // ─── Успех: Coordinator и назначенный помощник ──────────────────────────
 
     [Fact]
-    public async Task Coordinator_Проходит_ОперацияЗарезервирована()
+    public async Task Coordinator_Проходит_СагаЗапускается()
     {
         var (projectId, sessionId, _) = await ArrangeAsync();
         SetActor(Sessions, sessionId, OwnerId);
@@ -132,11 +132,14 @@ public class FeatureStartAccessTests : IClassFixture<TestWebApplicationFactory>
         var (text, isError) = await CallToolAsync(sessionId, ValidArgs(projectId));
 
         isError.Should().BeFalse(text);
-        text.Should().Contain("reserved");
+        text.Should().Contain("started").And.Contain("chatId").And.Contain("epicId");
+        // Сага создала чат lead'а и эпик под reserved GUID записи
         Starts.All(OwnerId).Should().ContainSingle(r => r.ProjectId == projectId);
         var record = Starts.All(OwnerId).Single(r => r.ProjectId == projectId);
-        record.State.Should().Be(FeatureStartState.ChatPending);
+        record.State.Should().Be(FeatureStartState.Accepted);
         record.ProjectId.Should().Be(projectId);
+        Sessions.GetByProject(projectId).Should().ContainSingle(c => c.Id == record.ReservedChatId);
+        Tasks.GetById(record.ReservedEpicId).Should().NotBeNull();
     }
 
     [Fact]
@@ -173,13 +176,13 @@ public class FeatureStartAccessTests : IClassFixture<TestWebApplicationFactory>
         var (text, isError) = await CallToolAsync(sessionId, ValidArgs(projectId));
 
         isError.Should().BeFalse(text);
-        text.Should().Contain("reserved");
+        text.Should().Contain("started");
         Starts.All(OwnerId).Should().ContainSingle(r => r.ProjectId == projectId);
         var record = Starts.All(OwnerId).Single(r => r.ProjectId == projectId);
-        record.State.Should().Be(FeatureStartState.ChatPending);
-        // B1 сагу не материализует: чаты и задачи заведёт B2, на резервации их ноль
-        Sessions.GetByProject(projectId).Count.Should().Be(chatsBefore, "резервация не создаёт чатов");
-        TasksFor(OwnerId).Should().Be(tasksBefore, "резервация не создаёт задач");
+        record.State.Should().Be(FeatureStartState.Accepted);
+        // B2: сага материализует ровно один чат и один эпик; инициатор доставлен (started)
+        Sessions.GetByProject(projectId).Count.Should().Be(chatsBefore + 1, "сага создаёт ровно один чат");
+        TasksFor(OwnerId).Should().Be(tasksBefore + 1, "сага создаёт ровно один эпик");
     }
 
     // ─── Отказы: ноль операций/чатов/задач ──────────────────────────────────
@@ -296,9 +299,9 @@ public class FeatureStartAccessTests : IClassFixture<TestWebApplicationFactory>
         // «recordOwnerId != actor → Resolve(actor, target, Write)» была мёртвой в прогонах.
         // Через HTTP с известным актором ветка недостижима: гейт актора требует Write на проект
         // чата, а Write через IProjectAccess есть только у владельца чата, который и есть арендатор
-        // (он проходит DeniedForStart тривиально). Поэтому сервис зовётся напрямую; гейт актора
-        // остаётся покрыт ActorRightGateTests. Актор — участник (редактор) обоих проектов: по
-        // матрице у него Write в проекте чата A, но на целевой B только WriteContent.
+        // (он проходит DeniedForStart тривиально). Поэтому сервис зовётся напрямую; сам отказ в
+        // матрице даёт замок ProjectAccessService.cs:29 («участник Write не получает»), а редкий
+        // путь «гейт актора режет раньше» — сторож-кейс WriteContentРедактор_Отклонён выше.
         var (projectId, sessionId, caller) = await ArrangeAsync();
         var tag = Guid.NewGuid().ToString("N")[..8];
 
@@ -326,7 +329,7 @@ public class FeatureStartAccessTests : IClassFixture<TestWebApplicationFactory>
         var tasksBefore = TasksFor(OwnerId);
         var chatsBefore = Sessions.GetByProject(projectId).Count;
 
-        var outcome = FeatureStarts.Start(new FeatureStartService.StartRequest(
+        var outcome = await FeatureStarts.StartAsync(new FeatureStartService.StartRequest(
             TenantOwnerId: OwnerId,
             CallerSession: Sessions.GetById(sessionId)!,
             CallerPersona: caller,

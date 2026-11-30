@@ -1,6 +1,11 @@
+using System.Collections.Concurrent;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Access;
+using ClaudeHomeServer.Services.Notes;
+using ClaudeHomeServer.Services.Sessions;
 using ClaudeHomeServer.Services.Tasks;
+using Microsoft.Extensions.Logging;
 
 namespace ClaudeHomeServer.Services.Composition;
 
@@ -11,19 +16,28 @@ namespace ClaudeHomeServer.Services.Composition;
 /// сервису. До первой записи (per-key, идемпотентно) — все проверки: контракт, допуск
 /// вызывающего, право на целевую фичу и выбор руководителя нового чата.
 ///
-/// В B1 сага (чат → эпик → инициатор) не материализуется: сервис резервирует persisted-операцию
-/// с зарезервированными GUID (FeatureStartStore, <c>data/feature-starts.json</c>). Ответ успеха
-/// — <c>reserved</c> без выдачи зарезервированных GUID; B2 допишет шаги саги и заменит ответ
-/// на <c>started</c> с фактическими ID. Отказы — до записи, без исключения и побочных эффектов.
+/// B2 материализует сагу (чат → эпик → инициатор) на persisted-операции (FeatureStartStore,
+/// <c>data/feature-starts.json</c>): чат и эпик создаются по зарезервированным GUID — рестарт
+/// на любой границе находит факт и не создаёт дубль; инициатор доставляется идемпотентно по
+/// маркеру <c>ccs-feature-start:{key}</c> (история/очередь/DeviceWaitQueue). Ответ успеха —
+/// <c>started</c> с фактическими ID; недоставленный инициатор — <c>partial</c> с теми же ID и
+/// полями stage/code/retryable. Зарезервированные GUID наружу не едут никогда.
+/// Отказы до записи — без исключения и побочных эффектов.
 /// </summary>
-public sealed class FeatureStartService(
+public sealed partial class FeatureStartService(
     FeatureStartStore starts,
     ProjectManager projects,
     PersonaManager personas,
     SessionManager sessions,
     PersonaBindingsService bindings,
     UserStore users,
-    IProjectAccess access)
+    IProjectAccess access,
+    ISessionBroadcaster broadcaster,
+    PendingQueueService pending,
+    TaskManager tasks,
+    INoteBriefReader? briefs = null,
+    WorkflowRecommender? recommender = null,
+    ILogger<FeatureStartService>? log = null)
 {
     // Машинные коды отказов (разрез §1: код в скобках после русского текста)
     public const string InvalidBriefCode = "invalid_brief";
@@ -31,6 +45,12 @@ public sealed class FeatureStartService(
     public const string OrchestratorCode = "project_orchestrator_missing";
     // Полное имя инструмента в deny-списках (PersonaAccessPolicy.ReadOnlyDisallowed / Custom)
     public const string HighLevelToolName = "mcp__tasks__tasks_start_feature";
+
+    // Коды этапа доставки инициатора (partial-ответ: stage=dispatch). Повтор безопасен:
+    // доставка идемпотентна по маркеру, и Busy-возвраты не посылают повторно (дубль).
+    public const string BusyCode = "chat_busy";
+    public const string QueueFullCode = "queue_full";
+    public const string DispatchRefusedCode = "dispatch_refused";
 
     // Лимиты контракта (разрез §1) — единственная точка правды лимитов
     public const int TitleLimit = 200;
@@ -49,9 +69,11 @@ public sealed class FeatureStartService(
         string ProjectId,
         string? Title, string? BriefText, string? BriefNoteId, string? PreferredRoute);
 
-    public sealed record StartOutcome(bool Ok, string? Error, FeatureStartRecord? Record, bool Created);
+    public sealed record StartResult(
+        bool Ok, string Status, string? Error, string? ChatId, string? EpicId,
+        string? Stage = null, string? Code = null, bool Retryable = false, bool Deduplicated = false);
 
-    public StartOutcome Start(StartRequest request)
+    public async Task<StartResult> StartAsync(StartRequest request)
     {
         // 1. Контракт — отказ до записи, без эффектов
         if (ContractError(request.Title, request.BriefText, request.BriefNoteId, request.PreferredRoute,
@@ -88,9 +110,26 @@ public sealed class FeatureStartService(
         if (LeadDenied(lead, leadVisible, leadTasksEnabled) is { } leadErr)
             return Deny($"{leadErr} ({OrchestratorCode})");
 
-        // 6. Persisted-операция (per-key, идемпотентно): резервация GUID до материализации.
+        // 6. Бриф-заметка (kind=note): read-only notes_read для получателей на момент вызова
+        // (caller + lead; получателей существующего чата/эпика добавит идемпотентный повтор).
+        // Notes off — notes_unavailable до записи; отказ чтения — ноль эффектов, без title/content.
+        NoteBrief? noteBrief = null;
+        if (data.BriefKind == "note")
+        {
+            if (briefs is null)
+                return Deny("Подсистема заметок выключена — бриф-заметка недоступна (notes_unavailable)");
+            if (briefs.Read(tenantId, data.NoteId!, BuildReceivers(request, project.Id, lead!))
+                is not NoteBriefResult.Ok ok)
+                return Deny("Заметка-бриф не видна получателям (brief_not_visible_to_recipients)");
+            noteBrief = ok.Brief;
+            if (ok.Brief.Content.Length > BriefLimit)
+                return Deny($"Бриф-заметка длиннее {BriefLimit} символов — отказ, не усечение (invalid_brief)");
+        }
+
+        // 7. Ключ повтора по СОДЕРЖИМОМУ снимка (хвост ревью R-B1): для note в ключ идёт
+        // content снимка, не ссылка; caller/persona в ключе нет (B1).
         var key = FeatureStartStore.ComputeKey(tenantId, project.Id, data.Title,
-            data.BriefKind, data.BriefText, data.NoteId, data.PreferredRoute);
+            data.BriefKind, noteBrief?.Content ?? data.BriefText, data.NoteId, data.PreferredRoute);
         var (record, created) = starts.GetOrCreate(key, tenantId, () => new FeatureStartRecord
         {
             Key = key,
@@ -107,16 +146,39 @@ public sealed class FeatureStartService(
                 Brief = new FeatureStartBrief
                 {
                     Kind = data.BriefKind,
-                    Text = data.BriefText,
+                    // Снимок: content заметки, не пустая строка (решение B2)
+                    Text = noteBrief?.Content ?? data.BriefText,
                     NoteId = data.NoteId,
+                    NoteTitle = noteBrief?.Title,
+                    NoteSource = noteBrief?.Source,
+                    NoteUpdatedAt = noteBrief?.UpdatedAt,
                 },
                 PreferredRoute = data.PreferredRoute,
             },
         });
-        return new StartOutcome(true, null, record, created);
+
+        // 8. Сага (chat → epic → dispatch): per-key сериализация — один чат/эпик/ход на ключ.
+        // lead и project тут не null: их проверили LeadDenied/владение арендатором (шаги 3-5).
+        return await RunSagaAsync(key, record, created, request, project, tenantId, lead!, actor, noteBrief);
     }
 
-    private static StartOutcome Deny(string text) => new(false, text, null, false);
+    private static StartResult Deny(string text) => new(false, "error", text, null, null);
+
+    // ─── Сага B2 (разрез §3): чат → эпик → инициатор ───
+
+    // Per-key семафор: один чат/эпик/ход на ключ — параллельные вызовы одного брифа ждут,
+    // затем находят факт и возвращают те же ID. Все шаги идемпотентны по фактам: рестарт на
+    // любой границе находит существующий чат/эпик по reserved GUID и не создаёт дубль.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _sagaLocks = new(StringComparer.Ordinal);
+
+    // Пересборка-помощник повторного вызова: получатели брифа на момент вызова — caller-персона
+    // (дом — проект чата-вызова) и lead (дом — целевой проект). Человек-актор — владелец
+    // арендатора, проверки персоны не требует (правило «владелец» reader'а).
+    private static List<NoteBriefReceiver> BuildReceivers(StartRequest request, string projectId, Persona lead) =>
+    [
+        new(request.CallerSession.ProjectId, request.CallerPersona?.Id),
+        new(projectId, lead.Id),
+    ];
 
     // ─── Статические гейты: чистые функции — юнит-тесты FeatureStartAccessTests без хоста ───
 

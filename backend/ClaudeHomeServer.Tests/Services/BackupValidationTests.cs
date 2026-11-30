@@ -67,6 +67,21 @@ public class BackupValidationTests : IDisposable
     }
 
     [Fact]
+    public void БитыйTasksCold_ЭтоОтказ()
+    {
+        // tasks-cold.json — холодная часть того же стора задач (T1): union hot + cold даёт
+        // корпус, битый архив значит половину корпуса потерянной — та же строгость, что у hot.
+        // Отсутствие файла при этом не ошибка (старый архив до разделения) — см.
+        // ОтсутствующиеНеобязательныеСторы_НеОшибка.
+        Write("users.json", ValidUsers);
+        Write("tasks.json", "[]");
+        Write("tasks-cold.json", "[ { \"Id\": \"обрыв");
+
+        BackupValidation.Validate(_dir).Should().ContainSingle()
+            .Which.Should().Contain("tasks-cold.json");
+    }
+
+    [Fact]
     public void НезнакомоеЗначениеEnum_ЭтоОтказ()
     {
         // Ровно тот случай, ради которого стоит гейт версии схемы: архив новее кода

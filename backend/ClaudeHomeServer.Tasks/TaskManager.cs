@@ -10,11 +10,17 @@ using Microsoft.Extensions.Logging;
 
 namespace ClaudeHomeServer.Services.Tasks;
 
-// Задачи: in-memory + data/tasks.json (по образцу ProjectManager)
+// Задачи: in-memory + data/tasks.json (горячая часть) + data/tasks-cold.json (холодный
+// архив Done) — по образцу ProjectManager, но стор разделён: обычный flush пересериализует
+// только горячую часть, cold дописывается, когда архив действительно меняется (волна 2, T1).
 public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusReader, IDisposable
 {
     private readonly ConcurrentDictionary<string, TaskItem> _tasks = new();
     private readonly string _storePath;
+    // Холодная часть того же стора. Отдельного корпуса нет: оба файла грузятся в один
+    // _tasks, и все читатели (REST GetAll/GetById, MCP list/search/get, UnifiedSearch,
+    // FeatureProjector) видят union — состав корпуса не меняется.
+    private readonly string _coldStorePath;
     private readonly Lock _saveLock = new();
     // Пара AwaitingHumanSince/Reason: set и clear пишут её целиком под этим локом
     private readonly Lock _awaitLock = new();
@@ -49,9 +55,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     /// <c>Tasks:SaveDebounceMs</c>; 0 и меньше — таймер не заводится вовсе и запись идёт
     /// синхронно, как раньше (нужно тестам и как аварийный откат поведения).
     ///
-    /// Почему пять секунд: запись полная — каждый сброс пересериализует весь tasks.json
-    /// (см. <see cref="SaveNow"/>), поэтому при непрерывном потоке правок окно определяет,
-    /// как часто перезаписывается весь файл (запись случается не чаще раза в окно,
+    /// Почему пять секунд: запись полная — каждый сброс пересериализует горячую часть
+    /// tasks.json (см. <see cref="Flush"/>), поэтому при непрерывном потоке правок окно определяет,
+    /// как часто перезаписывается горячая часть (запись случается не чаще раза в окно,
     /// см. <see cref="ScheduleSave"/>). Пачка изменений одной задачи подряд (создание →
     /// привязка сессии → статус → подзадачи → итог) укладывается в доли секунды и
     /// схлопывается в одну запись при любом окне. Прежние 1 с были взяты как потолок
@@ -63,6 +69,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     /// </summary>
     private static readonly TimeSpan DefaultSaveDebounce = TimeSpan.FromSeconds(5);
     private readonly TimeSpan _saveDebounce;
+
+    /// <summary>
+    /// Горячее окно: Done-задача живёт в tasks.json столько после завершения, потом уезжает
+    /// в tasks-cold.json. Значение взято из замера 27.11 (аудит быстродействия): активные +
+    /// Done за 14 дней ≈ 63 МБ против 208 МБ всего стора — обычный flush пишет только
+    /// горячую часть. Граница half-open [0, окно): ровно окно — уже cold.
+    /// </summary>
+    private static readonly TimeSpan DefaultHotWindow = TimeSpan.FromDays(14);
+    private readonly TimeSpan _hotWindow = DefaultHotWindow;
     // null — режим синхронной записи (Tasks:SaveDebounceMs <= 0)
     private readonly Timer? _saveTimer;
     // Отдельный короткий лок на «грязный» флаг: брать под ним _saveLock нельзя, обратный
@@ -71,6 +86,25 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     private bool _dirty;
     private bool _timerArmed;
     private bool _disposed;
+
+    // ─── учёт hot/cold (всегда под _saveLock) ─────────────────────────────────
+    // Что лежит на диске сейчас: id горячего и холодного файлов отдельно. На этом
+    // строится безопасность фаз (см. Flush): всё, что было на диске и уже не в hot,
+    // обязано попасть в cold до перезаписи hot.
+    private readonly HashSet<string> _writtenHotIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _writtenColdIds = new(StringComparer.Ordinal);
+    // id, удалённые с момента последней успешной записи: не должны попасть в страховочный
+    // cold — иначе следующая загрузка воскресит их из архива.
+    private readonly HashSet<string> _deletedIds = new(StringComparer.Ordinal);
+    // Момент снимка последней успешной записи cold: UpdatedAt cold-задачи больше него значит,
+    // что содержимое архива менялось. Все методы, правящие cold-задачу (Done), UpdatedAt
+    // двигают (Update, CompletePlan, SetFeatureNote, SetHold/ClearHold); те, что не двигают
+    // (MarkReminderSent, MarkExecutorNudged, MarkExecutorStaleAlerted), по своим фильтрам
+    // берут только не-Done — а те всегда hot. MigrateOrders правит Order у любой записи и
+    // поднимает _coldContentDirty сама.
+    private DateTime _coldWrittenAtUtc;
+    private bool _coldContentDirty;
+
     private readonly IProjectEventLogService? _events;
     private readonly ITaskNotificationDispatcher? _notif;
     // Узкий шов чтения персоны по id (Core): Tasks нужно только имя для лога
@@ -113,6 +147,7 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         var dataDir = Path.GetDirectoryName(
             config["DataPath"] ?? Path.Combine(AppContext.BaseDirectory, "data", "projects.json"))!;
         _storePath = Path.Combine(dataDir, "tasks.json");
+        _coldStorePath = Path.Combine(dataDir, "tasks-cold.json");
         _saveDebounce = int.TryParse(config["Tasks:SaveDebounceMs"], out var ms)
             ? TimeSpan.FromMilliseconds(ms)
             : DefaultSaveDebounce;
@@ -2590,7 +2625,15 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
 
     public bool Delete(string id)
     {
-        if (!_tasks.TryRemove(id, out var task)) return false;
+        TaskItem? task = null;
+        // TryRemove и запись в _deletedIds — под _saveLock, одним атомом с снимком flush:
+        // удаление не должно просочиться между снимком и гашением _deletedIds — иначе id
+        // навсегда останется в страховочном cold и воскреснет при следующей загрузке.
+        lock (_saveLock)
+        {
+            if (_tasks.TryRemove(id, out task)) _deletedIds.Add(id);
+        }
+        if (task is null) return false;
         // Каскад: эпик фичи, удалённый по id, уносит файл её журнала.
         DeleteJournalFor(task);
         ScheduleSave();
@@ -2608,13 +2651,20 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // Зачистка при удалении проекта
     public IReadOnlyCollection<string> DeleteByProject(string projectId)
     {
-        var removed = _tasks.Values.Where(t => t.ProjectId == projectId).ToList();
-        foreach (var t in removed)
+        List<TaskItem> removed;
+        // Тот же атом, что у Delete: снять с диска и записать в _deletedIds под одним _saveLock.
+        lock (_saveLock)
         {
-            _tasks.TryRemove(t.Id, out _);
+            removed = _tasks.Values.Where(t => t.ProjectId == projectId).ToList();
+            foreach (var t in removed)
+            {
+                _tasks.TryRemove(t.Id, out _);
+                _deletedIds.Add(t.Id);
+            }
+        }
+        foreach (var t in removed)
             // Каскад: эпик фичи, удалённый вместе с проектом, уносит файл её журнала.
             DeleteJournalFor(t);
-        }
         if (removed.Count > 0) ScheduleSave();
         foreach (var t in removed) RaiseTaskDeleted(t);
         return removed.Select(t => t.Id).ToList();
@@ -2626,11 +2676,42 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         // Файл, написанный прежним форматом (с отступами и \uXXXX), — валидный JSON, и
         // этот же парсер читает его без единой правки. Миграции формата нет и не нужно:
         // первая же запись перепишет файл компактно.
-        var list = JsonFileStore.Load<List<TaskItem>>(_storePath,
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-        if (list is null) return;
-        foreach (var t in list)
-            _tasks[t.Id] = t;
+        var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        var hot = JsonFileStore.Load<List<TaskItem>>(_storePath, options);
+        var cold = JsonFileStore.Load<List<TaskItem>>(_coldStorePath, options);
+        if (hot is null && cold is null) return;
+
+        // Union, hot-wins: id в обоих файлах — знак, что прошлый flush оборвался между
+        // фазами (страховочный cold уже записан, hot ещё нет). Истинна горячая запись;
+        // холодную копию в словарь не берём — она доживает на диске до первого flush
+        // (reconcile с ним же и снимается).
+        var nowUtc = DateTime.UtcNow;
+        var splitNeeded = false;
+        if (hot is not null)
+            foreach (var t in hot)
+            {
+                _tasks[t.Id] = t;
+                _writtenHotIds.Add(t.Id);
+                // cold-классифицированная в горячем файле: легаси-стор без разделения
+                if (!IsHot(t, nowUtc)) splitNeeded = true;
+            }
+        if (cold is not null)
+            foreach (var t in cold)
+            {
+                _writtenColdIds.Add(t.Id);
+                _tasks.TryAdd(t.Id, t);
+                if (IsHot(t, nowUtc)) splitNeeded = true; // переоткрытая, оставшаяся в архиве
+            }
+
+        // Учёт начинается с того, что реально на диске; содержимое cold считается записанным
+        // «сейчас»: любая правка после загрузки имеет более поздний UpdatedAt и поднимет
+        // перезапись архива.
+        _coldWrittenAtUtc = nowUtc;
+
+        // Reconcile до мутаций: загруженное состояние не соответствует разделению —
+        // помечаем стор грязным, первый же flush (таймер или явный) приведёт его в порядок,
+        // не смешивая с мутациями.
+        if (splitNeeded) ScheduleSave();
         MigrateOrders();
     }
 
@@ -2655,6 +2736,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             }
             changed = true;
         }
+        // OrderMoved без смены UpdatedAt (намеренно): для учёта cold это смена содержимого,
+        // сигнал поднимаем явно.
+        if (changed) _coldContentDirty = true;
         if (changed) ScheduleSave();
     }
 
@@ -2691,29 +2775,125 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         catch (Exception ex) { Console.Error.WriteLine($"[TaskManager] не удалось сохранить {_storePath}: {ex.Message}"); }
     }
 
+    // Разделение по частям стора. Горячая: всё не-Done + Done с CompletedAt младше окна.
+    // Холодная: остальные Done, включая CompletedAt == null — задача, закрытая до появления
+    // CompletedAt, старше любого окна, и держать её в hot значило бы гадать.
+    // Граница half-open [0, окно): ровно окно — уже cold.
+    private bool IsHot(TaskItem t, DateTime nowUtc) =>
+        t.Status != TaskItemStatus.Done
+        || (t.CompletedAt is { } at && nowUtc - at < _hotWindow);
+
+    // Фазы записи стора — имена для тестовой fault-инъекции (TaskManagerHotColdTests).
+    internal enum StorePhase { ColdInsurance, Hot, ColdFinal }
+
+    // Fault-инъекция для тестов: вызывается перед каждой записью файла; тест бросает на
+    // выбранной фазе — flush останавливается на границе фазы, и на диске остаётся ровно то,
+    // что было записано до неё. В проде всегда null.
+    internal Action<StorePhase, string>? WriteFaultForTest;
+
+    // Вызывать только под _saveLock.
+    private void WriteStore(StorePhase phase, string path, List<TaskItem> items)
+    {
+        WriteFaultForTest?.Invoke(phase, path);
+        JsonFileStore.Save(path, items, SaveOptions);
+    }
+
+    // Собрать записи по id учёта. Все id множества по инварианту «после успешного flush
+    // учёт = id стора» живые; отсутствующую запись не молча пропускаем, а логируем:
+    // это сигнал рассогласования учёта, а не штатный путь.
+    private List<TaskItem> BuildByIds(HashSet<string> ids)
+    {
+        var list = new List<TaskItem>(ids.Count);
+        foreach (var id in ids)
+        {
+            if (_tasks.TryGetValue(id, out var t)) list.Add(t);
+            else _log?.LogWarning("TaskManager: id {TaskId} в учёте стора, но не в словаре — запись не будет сохранена", id);
+        }
+        return list;
+    }
+
     /// <summary>
     /// Записать накопленные изменения немедленно. Идемпотентна: без несохранённых
     /// изменений ничего не делает. Нужна там, где состояние на диске обязано быть
     /// актуальным прямо сейчас: при штатном завершении (<see cref="Dispose"/> и хук
     /// остановки хоста) и в тестах, которые читают файл сразу после операции.
+    ///
+    /// Три фазы под одним _saveLock (T1, hot/cold): 1) страховочный cold — всё, что было
+    /// на диске и уже не в hot, кроме удалённых; 2) новый hot; 3) окончательный cold.
+    /// Порядок фаз и есть гарантия: то, что уходит из hot, лежит на диске до перезаписи
+    /// hot; то, что возвращается в hot, снимается с диска в фазе 3. Сбой любой фазы
+    /// бросает наружу и оставляет dirty и _deletedIds — следующий flush повторит
+    /// запись, а диск держит прежнее состояние или безопасный дубль (id в двух
+    /// файлах при загрузке разрешается hot-wins).
     /// </summary>
     public void Flush()
     {
         lock (_saveLock)
         {
-            // Флаг гасим ДО снимка: правка, приехавшая в этот зазор, в худшем случае
-            // получит лишнюю запись следом — но не потеряется.
             lock (_dirtyLock)
             {
                 if (!_dirty) return;
-                _dirty = false;
             }
-            SaveNow();
+
+            var nowUtc = DateTime.UtcNow;
+            var hot = new List<TaskItem>();
+            var cold = new List<TaskItem>();
+            foreach (var t in _tasks.Values)
+                (IsHot(t, nowUtc) ? hot : cold).Add(t);
+            var hotIds = new HashSet<string>(hot.Select(t => t.Id), StringComparer.Ordinal);
+            var coldIds = new HashSet<string>(cold.Select(t => t.Id), StringComparer.Ordinal);
+
+            // Фаза 1 — страховочный cold: (oldCold ∪ newCold ∪ (oldHot − newHot)) − deletedIds.
+            // id из oldCold, ставшие hot (переоткрытые), входят намеренно: их новая запись
+            // уедет только во фазе 2, а старый hot их не держал — без них обрыв между
+            // фазами потерял бы их вовсе. Дубль «в двух файлах» безопасен: при загрузке
+            // он разрешается hot-wins, а фазой 3 снимается с диска.
+            var safeColdIds = new HashSet<string>(_writtenColdIds, StringComparer.Ordinal);
+            safeColdIds.UnionWith(coldIds);
+            foreach (var id in _writtenHotIds)
+                if (!hotIds.Contains(id)) safeColdIds.Add(id);
+            safeColdIds.ExceptWith(_deletedIds);
+
+            // Cold дописываем только когда он действительно меняется: неизменный архив
+            // не трогаем — в этом весь смысл разделения, обычный flush не пересериализует
+            // его заново.
+            if (!safeColdIds.SetEquals(_writtenColdIds))
+            {
+                var safeCold = BuildByIds(safeColdIds);
+                WriteStore(StorePhase.ColdInsurance, _coldStorePath, safeCold);
+                _writtenColdIds.Clear();
+                foreach (var t in safeCold) _writtenColdIds.Add(t.Id);
+                _coldWrittenAtUtc = nowUtc;
+            }
+
+            // Фаза 2 — новый hot. Пишется при любой грязной записи: горячая часть — рабочий
+            // файл, его содержимое меняется чаще всего; цена снижена ровно тем, что cold
+            // здесь не пересериализуется.
+            WriteStore(StorePhase.Hot, _storePath, hot);
+            _writtenHotIds.Clear();
+            foreach (var id in hotIds) _writtenHotIds.Add(id);
+
+            // Фаза 3 — окончательный cold: истинный архив без «страховых» копий
+            // переоткрытых и со свежим содержимым, если оно менялось (по UpdatedAt записей
+            // против момента последней записи — см. учёт выше).
+            if (!coldIds.SetEquals(_writtenColdIds)
+                || _coldContentDirty
+                || cold.Any(t => t.UpdatedAt > _coldWrittenAtUtc))
+            {
+                WriteStore(StorePhase.ColdFinal, _coldStorePath, cold);
+                _writtenColdIds.Clear();
+                foreach (var id in coldIds) _writtenColdIds.Add(id);
+                _coldWrittenAtUtc = nowUtc;
+                _coldContentDirty = false;
+            }
+
+            // Флаг и удалённые id гасятся только после успешных фаз: сбой любой из них
+            // оставляет dirty и _deletedIds — следующий flush повторит запись, а диск
+            // держит прежнее состояние или безопасный дубль.
+            lock (_dirtyLock) _dirty = false;
+            _deletedIds.Clear();
         }
     }
-
-    // Вызывать только под _saveLock.
-    private void SaveNow() => JsonFileStore.Save(_storePath, _tasks.Values.ToList(), SaveOptions);
 
     // Гасим таймер и досбрасываем несохранённое. Зовётся контейнером DI при остановке
     // хоста; двойной вызов безопасен (форвардер ITaskStatusReader зарегистрирован
@@ -2726,7 +2906,11 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
             _disposed = true;
         }
         _saveTimer?.Dispose();
-        Flush();
+        // Последняя попытка записи при остановке: сбой оставленный dirty (T1) даёт ей
+        // шанс дописаться, но второй попытки уже нет — падение не должно ронять остановку
+        // хоста (тот же смысл, что у гашения в колбэке таймера).
+        try { Flush(); }
+        catch (Exception ex) { _log?.LogWarning("TaskManager: финальный flush при остановке не удался: {Error}", ex.Message); }
         GC.SuppressFinalize(this);
     }
 

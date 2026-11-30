@@ -66,6 +66,9 @@ public static class BackupValidation
         CheckList<Session>(problems, dataDir, "sessions.json", SessionOpts);
         CheckList<Persona>(problems, dataDir, "personas.json", PersonaOpts);
         CheckList<TaskItem>(problems, dataDir, "tasks.json", CaseInsensitiveOpts);
+        // tasks-cold.json — холодная часть того же стора (T1): union hot + cold даёт корпус задач,
+        // битый архив значит половину корпуса потерянной, поэтому он в fatal-списке рядом с hot.
+        CheckList<TaskItem>(problems, dataDir, "tasks-cold.json", CaseInsensitiveOpts);
         CheckList<Sphere>(problems, dataDir, "groups.json", CaseInsensitiveOpts);
         // devices.json — реестр устройств десктопного агента (ADR-008). Стор критичный:
         // в нём живут надгробия отозванных устройств и монотонные версии токенов, а

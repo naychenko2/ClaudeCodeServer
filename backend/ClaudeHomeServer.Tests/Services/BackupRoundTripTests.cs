@@ -43,6 +43,9 @@ public class BackupRoundTripTests : IDisposable
         File.WriteAllText(Path.Combine(DataDir, "users.json"), Users);
         File.WriteAllText(Path.Combine(DataDir, "projects.json"), "[]");
         File.WriteAllText(Path.Combine(DataDir, "sessions.json"), "[]");
+        // Стор задач из двух частей (T1, hot/cold): обе обязаны попасть в архив и вернуться
+        File.WriteAllText(Path.Combine(DataDir, "tasks.json"), """[{"Id":"warm","Title":"горячая"}]""");
+        File.WriteAllText(Path.Combine(DataDir, "tasks-cold.json"), """[{"Id":"old","Title":"холодная"}]""");
         // Секреты — их не должно быть в основном архиве, но они обязаны пережить restore
         File.WriteAllText(Path.Combine(DataDir, "jwt-secret.txt"), "секрет-инстанса");
         File.WriteAllText(Path.Combine(DataDir, "vapid-keys.json"), "{\"pub\":\"x\"}");
@@ -124,6 +127,9 @@ public class BackupRoundTripTests : IDisposable
         entries.Should().Contain("manifest.json");
         // Транскрипты профилей нужны для --resume и восстанавливаются только отсюда
         entries.Should().Contain(e => e.Contains("claude-profiles/glm/projects/"));
+        // Стор задач — обе части (T1): hot и cold-архив дают один корпус, в снимке обязаны быть обе
+        entries.Should().Contain("tasks.json");
+        entries.Should().Contain("tasks-cold.json");
 
         // Основной архив уезжает в облачную папку — ни креденшалов, ни секретов в нём.
         // Синканные plugins профиля CLI (claude-profiles/**/plugins) — за бортом; data/plugins/
@@ -224,14 +230,20 @@ public class BackupRoundTripTests : IDisposable
     {
         var archive = BackupCore.Snapshot(Context()).ArchivePath!;
         File.WriteAllText(Path.Combine(DataDir, "sessions.json"), """[{"Id":"после-снимка"}]""");
+        File.WriteAllText(Path.Combine(DataDir, "tasks-cold.json"), """[{"Id":"после-снимка","Title":"холодная после снимка"}]""");
 
         var result = BackupRestore.Restore(Context(), archive, null, force: false);
 
         result.Ok.Should().BeTrue(result.Error);
         File.ReadAllText(Path.Combine(DataDir, "sessions.json")).Should().Be("[]");
+        // Обе части стора задач вернулись снимком — cold не потерялся при откате (T1)
+        File.ReadAllText(Path.Combine(DataDir, "tasks.json")).Should().Contain("warm");
+        File.ReadAllText(Path.Combine(DataDir, "tasks-cold.json")).Should().Contain("old");
         Directory.Exists(result.MovedDataTo).Should().BeTrue();
         // Прежнее состояние осталось рядом — путь назад, если откатились не туда
         File.ReadAllText(Path.Combine(result.MovedDataTo!, "sessions.json"))
+            .Should().Contain("после-снимка");
+        File.ReadAllText(Path.Combine(result.MovedDataTo!, "tasks-cold.json"))
             .Should().Contain("после-снимка");
     }
 

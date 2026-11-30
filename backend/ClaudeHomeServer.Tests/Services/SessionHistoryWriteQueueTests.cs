@@ -269,4 +269,143 @@ public class SessionHistoryWriteQueueTests : IDisposable
         await Assert.ThrowsAsync<IOException>(() => t1);
         await Assert.ThrowsAsync<IOException>(() => t2);
     }
+
+    // --- H2: durable-барьеры ---
+
+    // c1/c4 (постановка H2): барьер поглощает pending-запросы, поставленные до него: одна
+    // физическая запись, запрос до барьера не записывается после него. Мутация «барьер идёт
+    // мимо consumer'а» (SaveSnapshotAsync пишет напрямую, не через очередь) краснеет здесь:
+    // барьерная запись одна, окно pending срабатывает следом второй записью — SaveCalls=2.
+    [Fact]
+    public async Task Барьер_ПоглощаетPending_ОднаФизическаяЗапись()
+    {
+        var key = "h2-barrier-" + Guid.NewGuid().ToString("N");
+        var svc = new CountingHistoryService(_tempDir);
+        var acc = new TurnAccumulator([], key); // окно дефолтное: pending живёт до барьера
+        acc.OnTextDelta("текст хода");
+
+        var queued = acc.ScheduleSnapshot(svc);   // горячий запрос ДО барьера
+        await acc.SaveSnapshotAsync(svc);         // барьер: поглощает pending, ждёт своей записи
+
+        // Поглощённый запрос резолвится той же записью барьера — после барьера он не пишет
+        await WhenAllWithCap([queued], "поглощённый запрос не резолвнут барьером");
+
+        svc.SaveCalls.Should().Be(1, "запрос, поставленный до барьера, не записывается после него отдельной записью");
+        var loaded = await svc.LoadAsync(key);
+        loaded.OfType<StoredTextMessage>().Single().Text.Should().Be("текст хода");
+    }
+
+    // c4 (постановка H2): гонка барьера с параллельным ScheduleSnapshot при активной
+    // записи: барьер встаёт ЗА активный batch, параллельный снимок не обгоняет барьер,
+    // второго писателя нет. Строгость порядка даёт цепочка consumer'а.
+    [Fact]
+    public async Task Барьер_ГонкаСПараллельнымСнимком_ВстётЗаАктивнойЗаписью()
+    {
+        var key = "h2-race-" + Guid.NewGuid().ToString("N");
+        var svc = new GatedHistoryService(_tempDir);
+        var acc = new TurnAccumulator([], key, snapshotCoalesceMs: 0);
+        acc.OnTextDelta("состояние до остановки");
+
+        var q0 = acc.ScheduleSnapshot(svc); // активная запись — стоит на гейте
+        var started = await Task.WhenAny(svc.WriteStarted, Task.Delay(15_000));
+        started.Should().BeSameAs(svc.WriteStarted, "активная запись не началась");
+
+        var q1 = acc.ScheduleSnapshot(svc);       // параллельный снимок — batch за активной
+        var barrier = acc.SaveSnapshotAsync(svc); // барьер — batch за q1
+
+        // Барьер обязан стоять за активной записью: гейт закрыт — резолва нет
+        barrier.IsCompleted.Should().BeFalse("барьер встаёт за активную запись, а не мимо consumer'а");
+
+        svc.Release();
+        await WhenAllWithCap([q0, q1, barrier], "цепочка не доигралась после освобождения диска");
+
+        // q1 мог поглотиться барьером (один batch) или уехать отдельным batch'ем — обе
+        // дороги корректны; ключ в том, что цепочка не дала параллельному снимку обгонять
+        // барьер, и второго писателя не появилось
+        svc.SaveCalls.Should().BeInRange(2, 3, "активная запись + барьер (+ отдельный снимок), без параллельных писателей");
+        var loaded = await svc.LoadAsync(key);
+        loaded.OfType<StoredTextMessage>().Single().Text.Should().Be("состояние до остановки");
+    }
+
+    // c3 (постановка H2): смена ключа (SetSaveKey): запрос, вставший до смены, но записанный
+    // после неё, пишется по НОВОМУ ключу — поздних записей по старому пути нет.
+    [Fact]
+    public async Task SetSaveKey_ЗапросДоСменыПишетсяПоНовомуКлючу()
+    {
+        var keyOld = "h2-key-old-" + Guid.NewGuid().ToString("N");
+        var keyNew = "h2-key-new-" + Guid.NewGuid().ToString("N");
+        var svc = new CountingHistoryService(_tempDir);
+        var acc = new TurnAccumulator([], keyOld); // окно дефолтное: запрос живёт в pending
+        acc.OnTextDelta("история до перехода local→CLI");
+
+        var queued = acc.ScheduleSnapshot(svc);
+        acc.SetSaveKey(keyNew);
+
+        await acc.SaveSnapshotAsync(svc); // барьер: ключ читается в момент записи
+        await WhenAllWithCap([queued], "поглощённый запрос не резолвнут");
+
+        File.Exists(HistoryPath(keyOld)).Should().BeFalse("поздних записей по старому пути нет");
+        var loaded = await svc.LoadAsync(keyNew);
+        loaded.OfType<StoredTextMessage>().Single().Text.Should().Be("история до перехода local→CLI");
+    }
+
+    // c3 (постановка H2): MarkDeleted отменяет не начатые запросы; барьер после ключа null —
+    // «нечего писать»: history.json удалённого чата не пересоздаётся.
+    [Fact]
+    public async Task MarkDeleted_ОтменяетНеНачатыеЗапросы_ФайлНеПересоздаётся()
+    {
+        var key = "h2-del-" + Guid.NewGuid().ToString("N");
+        var svc = new CountingHistoryService(_tempDir);
+        var acc = new TurnAccumulator([], key);
+        acc.OnTextDelta("история удалённого чата");
+        var queued = acc.ScheduleSnapshot(svc);
+
+        acc.MarkDeleted(); // синхронная часть: ключ null + отмена не начатых
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued);
+
+        await acc.FlushPendingAsync(svc); // барьер: «нечего писать», только дожидается
+        File.Exists(HistoryPath(key)).Should().BeFalse("history.json удалённого чата не пересоздаётся");
+        svc.SaveCalls.Should().Be(0);
+    }
+
+    // c3 (постановка H2): гонка MarkDeleted с идущей записью: барьер удаления дожидается
+    // активной записи (не резолвится, пока она стоит на гейте), и только после неё файлы
+    // удаляются — пересоздания history.json нет.
+    [Fact]
+    public async Task MarkDeleted_ГонкаСАктивнойЗаписью_ДожидаетсяИНеПересоздаёт()
+    {
+        var key = "h2-del-race-" + Guid.NewGuid().ToString("N");
+        var svc = new GatedHistoryService(_tempDir);
+        var acc = new TurnAccumulator([], key, snapshotCoalesceMs: 0);
+        acc.OnTextDelta("хвост удалённого чата");
+
+        var active = acc.ScheduleSnapshot(svc); // активная запись на гейте
+        var started = await Task.WhenAny(svc.WriteStarted, Task.Delay(15_000));
+        started.Should().BeSameAs(svc.WriteStarted, "активная запись не началась");
+
+        var markDeleted = acc.MarkDeletedAsync(svc); // барьер за активной записью
+
+        markDeleted.IsCompleted.Should().BeFalse("удаление обязано дожидаться активной записи");
+
+        svc.Release();
+        await markDeleted; // активная запись доигралась (она началась до удаления — легитимно)
+
+        // Теперь DeleteAsync удаляет файлы — и никакая поздняя запись их не пересоздаёт
+        File.Delete(HistoryPath(key));
+        await acc.FlushPendingAsync(svc);
+        File.Exists(HistoryPath(key)).Should().BeFalse("после удаления файлов поздних записей нет");
+    }
+
+    // Durable-контракт барьера: ошибка файловой записи возвращается ожидающему Task, а не
+    // гасится фоном.
+    [Fact]
+    public async Task Барьер_ОшибкаЗаписи_ФолтитОжидающегоБезФонного()
+    {
+        var key = "h2-fault-b-" + Guid.NewGuid().ToString("N");
+        var svc = new FailingHistoryService(_tempDir);
+        var acc = new TurnAccumulator([], key);
+        acc.OnTextDelta("текст");
+
+        await Assert.ThrowsAsync<IOException>(() => acc.SaveSnapshotAsync(svc));
+    }
 }

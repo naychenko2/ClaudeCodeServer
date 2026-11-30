@@ -39,11 +39,13 @@ internal class TurnAccumulator
     // и fire-and-forget из SessionManager, и consumer'ом очереди ниже — без семафора
     // записи конкурируют за файл
     private readonly SemaphoreSlim _saveLock = new(1, 1);
-    // Очередь горячих снимков (H1, волна 2 chat-perf-w2): один экземпляр на аккумулятор.
+    // Очередь записи истории (H1/H2, волна 2 chat-perf-w2): один экземпляр на аккумулятор.
     // Ключ (_saveKey) и семафор (_saveLock) принадлежат аккумулятору — очередь берёт их
-    // как данные и держит только окно коалесцирования и pending-запросы. Барьерные
-    // SaveSnapshotAsync (compact/ask/plan/result и прочие) в этой точке идут мимо очереди;
-    // их переезд через consumer и FlushPending при shutdown/interrupt — H2.
+    // как данные и держит окно коалесцирования, pending-запросы и очередь batch'ей (H2).
+    // Барьеры (SaveSnapshotAsync/FlushAsync/FlushPendingAsync) едут через того же consumer'а
+    // (BarrierAsync): await барьера завершается после записи предшествующих мутаций —
+    // durable до выхода обработчика (result/error/steering) и немедленный сброс
+    // (interrupt/shutdown/save-key/delete).
     private readonly SessionHistoryWriteQueue _writeQueue;
 
     // Метрики фаз записи хода (CP2-00, телеметрия без смены поведения): счётчики идут под
@@ -140,10 +142,22 @@ internal class TurnAccumulator
     }
 
     // Чат удалён: снапшоты больше не пишем — финализация прогона, доигрывающаяся после
-    // удаления (drain сабагентов, поздние tool_result), пересоздавала бы history.json
+    // удаления (drain сабагентов, поздние tool_result), пересоздавала бы history.json.
+    // H2: синхронная часть — ключ в null + отмена не начатых запросов очереди; «дождаться
+    // активной записи» — MarkDeletedAsync (барьер, выполняется после активного batch'а).
     public void MarkDeleted()
     {
         lock (_lock) _saveKey = null;
+        _writeQueue.CancelPending();
+    }
+
+    // H2: полное удаление с Awaitable-исходом для ChatDeletion.DeleteAsync: после await
+    // активная запись завершена, ключ null, поздних записей нет — только тогда идёт
+    // удаление файлов истории
+    public async Task MarkDeletedAsync(ChatHistoryService svc)
+    {
+        MarkDeleted();
+        await _writeQueue.BarrierAsync(svc);
     }
 
     // Персона текущего хода: её id пишется в text-сообщения истории (авторство реплик).
@@ -883,33 +897,28 @@ internal class TurnAccumulator
     // резолвится при записи (fault'ится при её сбое) — горячим вызывающим он не нужен.
     public Task ScheduleSnapshot(ChatHistoryService svc) => _writeQueue.ScheduleSnapshot(svc);
 
-    // Барьер: сохраняет снимок текущего состояния не закрывая ход и ЖДЁТ записи.
-    // В этой точке — редкие обязательные сохранения (compact/ask/plan/workflow-done,
-    // финал хода) и вызовы, которым нужен факт «на диске» (W2-INTAKE, внеходовые записи).
-    // Перевод барьеров через consumer'а очереди и FlushPending при shutdown/interrupt — H2.
+    // Барьер (H2): сохраняет снимок текущего состояния не закрывая ход и ЖДЁТ записи —
+    // но теперь через того же consumer'а очереди: гасит окно, поглощает pending-запросы,
+    // встаёт за активной записью, резолвится после своей. Await гарантирует «durable»:
+    // после него файл содержит все мутации до барьера включительно. В этой точке — редкие
+    // обязательные сохранения (compact/ask/plan/workflow-done, финал хода) и вызовы,
+    // которым нужен факт «на диске» (W2-INTAKE, внеходовые записи). При key=null —
+    // «нечего писать» (чат удалён), немедленный выход без записи.
     public async Task SaveSnapshotAsync(ChatHistoryService svc)
     {
         string? key;
         lock (_lock) key = _saveKey;
         if (key is null) return;
-        // Семафор на инстанс (= одна сессия): параллельные сохранения не должны
-        // писать один history.json одновременно
-        await _saveLock.WaitAsync();
-        var sw = Stopwatch.StartNew();
-        try { await svc.SaveAsync(key, GetAll()); }
-        finally
-        {
-            _saveLock.Release();
-            // Замер физической записи снапшота (CP2-00): от начала записи (после взятия
-            // семафора) до её конца, включая сериализацию и rename. Счётчик — каждая
-            // попытка записи, не только успешная: сбой записи тоже стоит времени.
-            lock (_lock)
-            {
-                _phaseSaveCount++;
-                _phaseSaveMsTotal += sw.ElapsedMilliseconds;
-            }
-        }
+        // Метрика CP2-00 (SaveCount/SaveMsTotal) переносится в callback очереди
+        // (_recordWrite): барьерная запись считается там же, где горячие снимки
+        await _writeQueue.BarrierAsync(svc);
     }
+
+    // Немедленный сброс последнего состояния (H2): interrupt-маркер и shutdown — ход НЕ
+    // закрывается (мутации остаются в _currentTurn, по-прежнему доигрываются фоновые
+    // события), но диск получает всё последнее. Тот же барьер очереди, отдельное имя —
+    // для читаемости вызывающих.
+    public Task FlushPendingAsync(ChatHistoryService svc) => SaveSnapshotAsync(svc);
 
     // Вызывать только под _lock. final=true — конец хода (OnResultAsync/OnErrorAsync):
     // дальше дельт не будет, поэтому хвост, придержанный TrimUnresolvedMarkerOpen как «вдруг

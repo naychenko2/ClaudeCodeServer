@@ -1,7 +1,11 @@
-﻿using ClaudeHomeServer.Protocol;
+﻿using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
+using ClaudeHomeServer.Services.Sessions;
+using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ClaudeHomeServer.Tests.Services;
 
@@ -1022,6 +1026,164 @@ public class TurnAccumulatorTests : IDisposable
         var loaded = await _histSvc.LoadAsync(key);
         loaded.Should().ContainSingle().Which.Should().BeOfType<StoredUserMessage>(
             "барьерная запись пошла последней и взяла состояние после запроса");
+    }
+
+    // --- H2: durable-барьеры ---
+
+    // c1 (постановка H2): параметризованный тест барьеров по пяти путям к инварианту.
+    // Для каждого: горячий запрос (ScheduleSnapshot) ДО барьера, затем барьер пути —
+    // после await файл содержит последнюю мутацию, а запрос до барьера не записывается
+    // после него (поглощён барьером, одна физическая запись).
+    [Theory]
+    [InlineData("result")]
+    [InlineData("error")]
+    [InlineData("steering")]
+    [InlineData("interrupt")]
+    [InlineData("shutdown")]
+    public async Task Барьеры_ПятьПутей_ФайлСодержитПоследнююМутацию(string path)
+    {
+        var key = "h2-" + path + "-" + Guid.NewGuid().ToString("N");
+        var svc = new CountingHistoryService(_tempDir);
+        var acc = new TurnAccumulator([], key); // окно дефолтное: queued живёт до барьера
+        acc.OnTextDelta("текст хода");
+
+        var queued = acc.ScheduleSnapshot(svc); // запрос до барьера
+        if (path == "steering") acc.OnAcceptedUserMessage("уточнение идущего хода", [], DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+        Task barrier = path switch
+        {
+            "result" => acc.OnResultAsync("success", 100, 1, null, null, null, null, svc),
+            "error" => acc.OnErrorAsync("текст ошибки", svc),
+            "steering" => acc.SaveSnapshotAsync(svc), // путь W2-INTAKE: awaitable-снимок уточнения
+            "interrupt" => InterruptBarrier(acc, svc),
+            "shutdown" => acc.FlushPendingAsync(svc),
+            _ => throw new ArgumentOutOfRangeException(nameof(path)),
+        };
+
+        await barrier;
+        await WhenAllWithCap([queued], "запрос до барьера не поглощён им");
+
+        svc.SaveCalls.Should().Be(1, "запрос до барьера не записывается после него отдельной записью");
+        var loaded = await svc.LoadAsync(key);
+        loaded.Should().Contain(m => m is StoredTextMessage && ((StoredTextMessage)m).Text == "текст хода",
+            "после await файл содержит последнюю мутацию");
+        switch (path)
+        {
+            case "result": loaded.Should().ContainSingle(m => m is StoredResultMessage); break;
+            case "error": loaded.Should().ContainSingle(m => m is StoredErrorMessage); break;
+            case "steering": loaded.Should().ContainSingle(m => m is StoredUserMessage); break;
+            case "interrupt":
+                loaded.Should().ContainSingle(m => m is StoredInterruptedMessage);
+                break;
+            case "shutdown":
+                loaded.Should().ContainSingle(m => m is StoredTextMessage);
+                break;
+        }
+    }
+
+    // interrupt-путь: маркер «Ход остановлен пользователем» + немедленный сброс; ход не
+    // закрывается (прод-путь RecordUserInterrupt → FlushAccumulatorSnapshot).
+    private static async Task InterruptBarrier(TurnAccumulator acc, ChatHistoryService svc)
+    {
+        acc.OnUserMessage("вопрос", []);
+        acc.OnUserInterrupted().Should().BeTrue();
+        await acc.FlushPendingAsync(svc);
+    }
+
+    // c2 (постановка H2): ручной «Стоп»: ход остаётся открытым — поздний bg_agent_done
+    // дописывает карточку в тот же файл, повторный «Стоп» второй отметки не даёт.
+    [Fact]
+    public async Task Стоп_ХодОстаётсяОткрытым_ПозднийBgAgentDoneДописывает_ПовторныйСтопНеДубль()
+    {
+        var key = "h2-stop-" + Guid.NewGuid().ToString("N");
+        var svc = new CountingHistoryService(_tempDir);
+        var acc = new TurnAccumulator([], key);
+        acc.OnUserMessage("задача", []);
+        acc.OnToolUse("bg1", "Agent", new { });
+
+        acc.OnUserInterrupted().Should().BeTrue();
+        await acc.FlushPendingAsync(svc); // durable: маркер на диске, ход не закрыт
+
+        // Поздний bg_agent_done (доигрывается в открытый ход) дописывает в тот же файл
+        acc.OnBgAgentsDone(["bg1"]);
+        await acc.SaveSnapshotAsync(svc);
+
+        var loaded = await svc.LoadAsync(key);
+        loaded.Should().ContainSingle(m => m is StoredInterruptedMessage, "маркер «Стоп» на диске");
+        loaded.OfType<StoredToolUseMessage>().Single(m => m.Id == "bg1").BgDone.Should().BeTrue(
+            "поздний bg_agent_done дописал карточку в открытый ход");
+
+        // Повторный «Стоп» подряд второй отметки не даёт (в памяти)
+        acc.OnUserInterrupted().Should().BeFalse("повторный «Стоп» подряд второй отметки не даёт");
+    }
+
+    // c1/shutdown (постановка H2): один FlushAll немедленно пишет последние состояния всех
+    // аккумуляторов — путь KillAllProcesses → TurnProcessHost.KillProcesses →
+    // SessionHistory.FlushAllAccumulators. Ждёт барьеры (тут — уже завершённые, т.к. WaitAll).
+    [Fact]
+    public void FlushAllAccumulators_НемедленныйСбросПоследнихСостояний()
+    {
+        var key1 = "h2-flushall-1-" + Guid.NewGuid().ToString("N");
+        var key2 = "h2-flushall-2-" + Guid.NewGuid().ToString("N");
+        var svc = new CountingHistoryService(_tempDir);
+        var e1 = new SessionEntry { Info = new Session { Id = key1 } };
+        e1.Accumulator = new TurnAccumulator([], key1);
+        e1.Accumulator.OnTextDelta("первый чат");
+        e1.Accumulator.ScheduleSnapshot(svc); // горячий запрос в окне — FlushAll его сбрасывает
+        var e2 = new SessionEntry { Info = new Session { Id = key2 } };
+        e2.Accumulator = new TurnAccumulator([], key2);
+        e2.Accumulator.OnTextDelta("второй чат");
+        var sessionHistory = new SessionHistory(svc, BuildStore(), NullLogger<SessionHistory>.Instance);
+
+        sessionHistory.FlushAllAccumulators([e1, e2]); // один FlushAll — синхронное ожидание
+
+        svc.SaveCalls.Should().Be(2, "оба аккумулятора записали последнее состояние немедленно");
+        File.Exists(Path.Combine(_tempDir, "sessions", key1, "history.json")).Should().BeTrue();
+        File.Exists(Path.Combine(_tempDir, "sessions", key2, "history.json")).Should().BeTrue();
+    }
+
+    // Стор сессий для FlushAll-теста: тот же минимальный набор, что у SessionStoreDisposeTests.
+    private static SessionStore BuildStore()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "h2_flushall_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DataPath"] = Path.Combine(tempDir, "projects.json"),
+            // Автосейв выключен: никакие фоновые таймеры не должны писать между ассертами
+            ["Session:AutoSaveSeconds"] = "0",
+        }).Build();
+        var users = new UserStore(config, new FakeHostEnvironment(), NullLogger<UserStore>.Instance);
+        var projects = new ProjectManager(config, users, new AppSettingsService(config));
+        return new SessionStore(config, projects, new TestSessionBroadcaster(), NullLogger<SessionStore>.Instance);
+    }
+
+    // Фейк с счётчиком физических записей (для «запрос до барьера не записывается после него»)
+    private sealed class CountingHistoryService : ChatHistoryService
+    {
+        private int _saves;
+        internal CountingHistoryService(string dataDir) : base(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DataPath"] = Path.Combine(dataDir, "projects.json"),
+            }).Build())
+        {
+        }
+        internal int SaveCalls => Volatile.Read(ref _saves);
+        public override Task SaveAsync(string claudeSessionId, List<StoredMessage> messages)
+        {
+            Interlocked.Increment(ref _saves);
+            return base.SaveAsync(claudeSessionId, messages);
+        }
+    }
+
+    // Ждём завершения с потолком: WhenAll победил — ок, Delay — провал с явной причиной
+    // (тест не висит до таймаута прогона). Тот же приём, что у очередных H1-тестов.
+    private static async Task WhenAllWithCap(List<Task> tasks, string why, int capMs = 15_000)
+    {
+        var all = Task.WhenAll(tasks);
+        var done = await Task.WhenAny(all, Task.Delay(capMs));
+        done.Should().BeSameAs(all, why);
     }
 
     private sealed class GatedHistoryService : ChatHistoryService

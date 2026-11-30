@@ -137,6 +137,38 @@ public sealed class SessionHistory
         DeferredRun.FireAndForget(acc.SaveSnapshotAsync(_history), what);
     }
 
+    // H2: durable-сброс последнего состояния (синхронный барьер): маркер прерывания обязан
+    // быть на диске до выхода из RecordUserInterrupt. Ход не закрывается — барьер через
+    // очередь пишет последнее состояние без FlushAsync. Блокирует поток вызова на время
+    // записи (мс); consumer живёт на thread pool, дедлока нет.
+    internal void FlushAccumulatorSnapshot(SessionEntry entry)
+    {
+        if (entry.Accumulator is not { } acc) return;
+        acc.FlushPendingAsync(_history).GetAwaiter().GetResult();
+    }
+
+    // H2 (shutdown): немедленный сброс последних состояний ВСЕХ аккумуляторов — один
+    // FlushAll внутри KillAllProcesses. Барьеры ставятся до гашения адаптеров: горячие
+    // снимки в полёте (окно до 2с) при остановке иначе терялись бы (хвост tool_result).
+    // Синхронно, с потолком 15с — тот же потолок, что у гашения адаптеров; сбой записи
+    // логируется и остановку не роняет.
+    internal void FlushAllAccumulators(IEnumerable<SessionEntry> entries)
+    {
+        var flushes = entries.Where(e => e.Accumulator is not null)
+            .Select(e => e.Accumulator!.FlushPendingAsync(_history))
+            .ToArray();
+        if (flushes.Length == 0) return;
+        try
+        {
+            if (!Task.WaitAll(flushes, TimeSpan.FromSeconds(15)))
+                Console.Error.WriteLine("[SessionHistory] FlushAll истории при остановке не уложился в 15 с");
+        }
+        catch (AggregateException ex)
+        {
+            Console.Error.WriteLine($"[SessionHistory] FlushAll истории при остановке: {ex.GetBaseException().Message}");
+        }
+    }
+
     // Awaitable-вариант снимка (W2-INTAKE): приёму уточнения идущего хода нужен факт «снимок уже
     // на диске», а не fire-and-forget — только после него restore этого steerId вправе считать
     // историю записанной (HistoryRecorded=true). Аккумулятора нет — писать нечего.

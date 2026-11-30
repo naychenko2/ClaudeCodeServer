@@ -14,31 +14,34 @@ namespace ClaudeHomeServer.Services;
 /// берёт их как данные, сама она держит только окно коалесцирования и pending-запросы.
 ///
 /// ЗАЧЕМ. Промежуточный снапшот после каждого tool_result стоял await'ом в read-loop'е CLI:
-/// базовый снимок CP2-00 — 11 физических записей на ход, p50 46 мс на запись, и вся она —
-/// внутри занятости цикла чтения. Очередь переносит не застывшие списки сообщений, а запросы
-/// на снимок: consumer в момент записи берёт свежий GetAll(), и несколько запросов в окне
-/// дают одну запись последнего состояния. Read-loop после ScheduleSnapshot продолжается
-/// без ожидания диска.
+/// базовый снимок CP2-00 — 11 физических записей на ход, p50 46 мс в занятости цикла чтения.
+/// Очередь переносит не застывшие списки сообщений, а запросы на снимок: consumer в момент
+/// записи берёт свежий GetAll(), и несколько запросов в окне дают одну запись последнего
+/// состояния. Read-loop после ScheduleSnapshot продолжается без ожидания диска.
 ///
 /// Окно (bounded delay, не бесконечный дебаунс): первый запрос в тихой очереди взводит
 /// one-shot-таймер на History:SnapshotCoalesceMs; последующие окно не продлевают. При 0 —
 /// запрос уходит к consumer'у сразу, без ожидания окна, но той же дорогой (без гарантии
 /// сохранения каждой промежуточной версии). Диапазон конфига 0…5000 мс.
 ///
-/// Сериализация: consumer пишет под тем же _saveLock, что и прямой SaveSnapshotAsync
-/// (барьеры compact/ask/plan/result в этой точке идут мимо очереди — переезд барьеров
-/// через consumer, FlushPending при shutdown/interrupt/save-key — H2). Двух писателей
-/// одного history.json очередь не допускает.
+/// Сериализация (H2): batch'и обслуживает ЕДИНСТВЕННЫЙ последовательный consumer — очередь
+/// batch'ей + один живой ConsumerLoopAsync: каждый следующий batch пишется только после
+/// полного завершения предыдущего, порядок записей одного history.json строго постановки в
+/// очередь. Барьеры (SaveSnapshotAsync/FlushAsync/FlushPendingAsync аккумулятора) едут через
+/// ТОГО ЖЕ consumer'а (BarrierAsync): гасят окно, поглощают pending-запросы, встают за
+/// активной записью и резолвятся только после своей записи — «поздний queued snapshot не
+/// может обойти барьер», а барьер остаётся немедленным (окно не ждёт).
 ///
 /// Ошибка записи fault'ит ожидающий Task каждого запроса batch'а и логируется consumer'ом:
 /// запрос, которого никто не ждёт, не становится необработанным фоновым исключением
-/// (наблюдение — наблюдатель в ScheduleSnapshot).
+/// (наблюдение — наблюдатель в ScheduleSnapshot). Барьер, которому есть ждущий, получает
+/// исключение через свой await.
 /// </summary>
 internal sealed class SessionHistoryWriteQueue
 {
     /// <summary>Дефолт окна коалесцирования — рекомендация разреза §4, ЖДЁТ РЕШЕНИЯ АНДРЕЯ.</summary>
     internal const int DefaultCoalesceMs = 2000;
-    /// <summary>Верхняя границка окна: конфиг вне 0…5000 берётся границей, а не как есть.</summary>
+    /// <summary>Верхняя граница окна: конфиг вне 0…5000 берётся границей, а не как есть.</summary>
     internal const int MaxCoalesceMs = 5000;
 
     // Запрос несёт потребность снимка, а не список: время постановки нужно только для метрики
@@ -55,6 +58,15 @@ internal sealed class SessionHistoryWriteQueue
     // Канал записи — последний переданный (тот же ChatHistoryService на всю жизнь сессии);
     // window-таймер не может знать его заранее, consumer берёт его при работе
     private ChatHistoryService? _svc;
+    // Очередь batch'ей и признак живого consumer'а (H2): consumer единственный и
+    // последовательный — каждый следующий batch пишется только после полного завершения
+    // предыдущего, включая файловый rename. Без этого два перекрывающихся окна
+    // конкурировали бы на _saveLock, и порядок записей файла зависел бы от порядка взятия
+    // семафора (поздний snapshot мог писать раньше раннего). Потерянное пробуждение
+    // исключено локом: «пусто + consumer остановлен» и «enqueue + запуск consumer» —
+    // атомарны под _gate, один из двух исходов всегда случается.
+    private readonly Queue<List<Request>> _batches = new();
+    private bool _consumerRunning;
 
     private readonly SemaphoreSlim _saveLock;
     private readonly Func<string?> _saveKey;
@@ -105,7 +117,7 @@ internal sealed class SessionHistoryWriteQueue
             if (_windowTimer is null)
             {
                 Timer? timer = null;
-                timer = new Timer(_ => FireWindow(timer!), null, _coalesceMs, Timeout.Infinite);
+                timer = new Timer(FireWindow, this, _coalesceMs, Timeout.Infinite);
                 _windowTimer = timer;
             }
         }
@@ -116,65 +128,176 @@ internal sealed class SessionHistoryWriteQueue
         return req.Tcs.Task;
     }
 
-    // Конец окна: забрать batch и отдать его consumer'у. Срабатывает на thread pool —
-    // read-loop'а здесь уже нет.
-    private void FireWindow(Timer timer)
+    /// <summary>
+    /// Барьер (H2): немедленный сброс последнего состояния через того же consumer'а. Гасит
+    /// окно, поглощает все pending-запросы (после барьера запрос, поставленный до него, не
+    /// записывается отдельной записью), встаёт за активной записью в цепочке и резолвится
+    /// только после своей записи. Ключ читается в момент записи: запросы, вставшие до смены
+    /// ключа (SetSaveKey), пишутся по актуальному. «Нечего писать» (ключ снят MarkDeleted)
+    /// резолвится успехом — барьер тогда только дожидается предшествующих записей.
+    /// </summary>
+    internal Task BarrierAsync(ChatHistoryService svc)
     {
-        List<Request> batch;
+        var req = new Request(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        Interlocked.Increment(ref _requestCount);
         lock (_gate)
         {
-            // Гасим поле только если оно указывает на ЭТОТ таймер (тот же порядок, что
-            // у SessionStore.ScheduleDebouncedSave): чужой таймер не затираем
-            if (ReferenceEquals(_windowTimer, timer)) _windowTimer = null;
-            // Сработавший one-shot освобождает себя: без Dispose он держал бы регистрацию
-            // в thread pool до конца процесса
-            timer.Dispose();
-            if (_pending.Count == 0) return;
-            batch = [.. _pending];
-            _pending.Clear();
+            _svc = svc;
+            var batch = TakePendingLocked();
+            batch.Add(req);
+            EnqueueBatchLocked(batch);
         }
-        _ = WriteBatchAsync(batch);
+        // Ждущему у барьера всегда есть (SaveSnapshotAsync/FlushPendingAsync await'ит):
+        // отдельный наблюдатель исключения, как у ScheduleSnapshot, не нужен.
+        return req.Tcs.Task;
     }
 
+    /// <summary>
+    /// Отменить не начатые (окно ещё не сработало) запросы и погасить окно — синхронная
+    /// часть MarkDeleted: после смены ключа на null поздних записей быть не должно, поэтому
+    /// запросы не резолвятся успехом (это разрешило бы запись), а отменяются. Активная запись
+    /// и batch'и в цепочке не отменяются — их доигрывает потребитель, а «дождаться активной
+    /// записи» даёт BarrierAsync (ключ к этому моменту null — запись не будет).
+    /// </summary>
+    internal void CancelPending()
+    {
+        lock (_gate)
+        {
+            CancelWindowLocked();
+            foreach (var r in _pending)
+                r.Tcs.TrySetCanceled();
+            _pending.Clear();
+        }
+    }
+
+    // Конец окна: забрать batch и поставить его в цепочку consumer'а. Срабатывает на
+    // thread pool — read-loop'а здесь уже нет. Всё под _gate: enqueue в цепочку обязан
+    // быть атомарен с постановкой (гонка двух enqueue от одной базы цепочки потеряла бы
+    // batch — его Task не резолвился бы никогда).
+    private void FireWindow(object? state)
+    {
+        lock (_gate)
+        {
+            var batch = TakePendingLocked();
+            if (batch.Count == 0) return;
+            EnqueueBatchLocked(batch);
+        }
+    }
+
+    // Взять весь pending с гашением окна — под _gate. Пустой pending тоже гасит таймер:
+    // барьер и CancelPending зовут это безусловно.
+    private List<Request> TakePendingLocked()
+    {
+        CancelWindowLocked();
+        var batch = new List<Request>(_pending);
+        _pending.Clear();
+        return batch;
+    }
+
+    // Погасить window-таймер: Interlocked.Exchange снимает поле безусловно (гонка с
+    // callback'ом таймера не страшна — повторный Dispose и FireWindow по пустому pending
+    // безвредны), сработавший one-shot освобождает себя — без Dispose он держал бы
+    // регистрацию в thread pool до конца процесса.
+    private void CancelWindowLocked()
+    {
+        var timer = Interlocked.Exchange(ref _windowTimer, null);
+        timer?.Dispose();
+    }
+
+    // Поставить batch в очередь consumer'а и при необходимости запустить его — под _gate.
+    // ConsumerLoopAsync читает очередь под тем же локом, поэтому потерянного пробуждения
+    // нет: «пусто + остановлен» и «добавлен + старт» не могут разойтись.
+    private void EnqueueBatchLocked(List<Request> batch)
+    {
+        _batches.Enqueue(batch);
+        TryStartConsumerLocked();
+    }
+
+    private void TryStartConsumerLocked()
+    {
+        if (_consumerRunning) return;
+        _consumerRunning = true;
+        _ = ConsumerLoopAsync();
+    }
+
+    // Единственный последовательный consumer (H2): берёт batch'и по одному и пишет их
+    // по порядку; WriteBatchAsync не бросает, поэтому цикл не прерывается сбоем записи.
+    // Останов под _gate (атомарно с enqueue) — потерянного пробуждения нет.
+    private async Task ConsumerLoopAsync()
+    {
+        while (true)
+        {
+            List<Request> batch;
+            lock (_gate)
+            {
+                if (_batches.Count == 0)
+                {
+                    _consumerRunning = false;
+                    return;
+                }
+                batch = _batches.Dequeue();
+            }
+            await WriteBatchAsync(batch);
+        }
+    }
+
+    // Обёртка-страховка: исключение вне ядра записи (например, из WaitAsync) не должно
+    // ронять цепочку и тонуть в UnobservedTaskException — fault'ит batch сам.
     private async Task WriteBatchAsync(List<Request> batch)
     {
+        try
+        {
+            await WriteBatchCoreAsync(batch);
+        }
+        catch (Exception ex)
+        {
+            foreach (var r in batch) r.Tcs.TrySetException(ex);
+        }
+    }
+
+    private async Task WriteBatchCoreAsync(List<Request> batch)
+    {
         var svc = _svc!;
-        // Та же сериализация, что у прямого SaveSnapshotAsync: барьер и consumer не пишут
-        // один history.json одновременно
+        // Сериализация с внеходовыми прямыми записями (fal/glif, правки карточек): два
+        // писателя одного history.json не допущены
         await _saveLock.WaitAsync();
         var sw = Stopwatch.StartNew();
         var attempted = false;
+        Exception? failure = null;
         try
         {
             var key = _saveKey();
             if (key is null)
             {
                 // Чат удалён (MarkDeleted): снапшоты больше не пишем — запрос резолвится
-                // «нечего писать», не ошибкой (та же семантика, что у SaveSnapshotAsync)
-                foreach (var r in batch) r.Tcs.TrySetResult(true);
-                return;
+                // «нечего писать», не ошибкой (та же семантика, что у SaveSnapshotAsync).
+                // Резолв — единым хвостом метода: НЕ return'ом (он бы вышел мимо хвоста
+                // через finally), а отсутствием attempted-ветки
             }
-            attempted = true;
-            // Свежий снимок момента записи, а не замороженный момент запроса: несколько
-            // запросов окна дают одно последнее состояние
-            var list = _getAll();
-            await svc.SaveAsync(key, list);
-            var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            // Lag каждого запроса — от его постановки до конца записи, его удовлетворившей
-            _lagLog?.Record(key, sw.ElapsedMilliseconds, [.. batch.Select(r => nowMs - r.RequestedAtMs)]);
-            foreach (var r in batch) r.Tcs.TrySetResult(true);
+            else
+            {
+                attempted = true;
+                // Свежий снимок момента записи, а не замороженный момент запроса: несколько
+                // запросов окна дают одно последнее состояние
+                var list = _getAll();
+                await svc.SaveAsync(key, list);
+                var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                _lagLog?.Record(key, sw.ElapsedMilliseconds, [.. batch.Select(r => nowMs - r.RequestedAtMs)]);
+            }
         }
         catch (Exception ex)
         {
-            // Ошибка fault'ит ожидающий Task каждого запроса batch'а и логируется здесь:
-            // ни один запрос не тонет молча (и ни один — в UnobservedTaskException)
+            // Ошибка запоминается, но резолв batch'а — после finally-учёта: await барьера
+            // обязан гарантировать, что дельта метрик (TakeWritePhaseDelta) уже увидела
+            // попытку записи — в том числе сбойную
+            failure = ex;
             Console.Error.WriteLine($"[HistoryWriteQueue] Снимок истории не записан ({_saveKey()}): {ex.Message}");
-            foreach (var r in batch) r.Tcs.TrySetException(ex);
         }
         finally
         {
             // Счётчик — каждая попытка записи, не только успешная (тот же учёт, что у
-            // SaveSnapshotAsync): сбой записи тоже стоит времени
+            // прямого пути до H1): сбой записи тоже стоит времени. Учёт ДО резолва batch'а:
+            // иначе await барьера разбудил бы тест/финализацию раньше инкремента
             if (attempted)
             {
                 Interlocked.Increment(ref _writeCount);
@@ -182,6 +305,11 @@ internal sealed class SessionHistoryWriteQueue
             }
             _saveLock.Release();
         }
+        // Единый резолв после finally-учёта: успех, «нечего писать» и fault — один хвост
+        if (failure is not null)
+            foreach (var r in batch) r.Tcs.TrySetException(failure);
+        else
+            foreach (var r in batch) r.Tcs.TrySetResult(true);
     }
 }
 

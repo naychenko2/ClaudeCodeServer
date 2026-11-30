@@ -916,7 +916,11 @@ public sealed class TurnCompletion : ITurnMessageSink
     {
         entry.Info.Status = status;
         if (touchUpdatedAt && !entry.Info.IsArchived) entry.Info.UpdatedAt = DateTime.UtcNow;
-        _store.SaveSessions();
+        // H2: статусные записи sessions.json из read-loop'а — дебаунсом (Session:MarkReadDebounceSeconds,
+        // дефолт 1с), не синхронным SaveSessions на потоке чтения stdout. Sweep-terminus живёт внутри
+        // SaveSessions — его зовут и автосейв, и FlushPendingSave при shutdown, и сама дебаунс-запись
+        // проходит через SaveSessions, так что terminus не теряется. UpdatedAt и realtime-рассылку не трогаем.
+        _store.ScheduleDebouncedSave();
         var lastMessage = entry.Info.LastMessage;
         var messageCount = entry.Info.MessageCount;
         await EnqueueWorkAsync(entry,

@@ -336,6 +336,102 @@ describe('Ш5: id проекта и «Глобальный»', () => {
   });
 });
 
+// Дефект 7921835b (QA-2, замер 16-chat-turn-360.png): на 360 мета-строка ограничена
+// остатком тач-зоны имени (39…76 px), и несжимаемые подписи — имя чата и пилюля зоны
+// персоны — съедали его целиком: [chat-turn-status] оставался в DOM с шириной 0.
+// Исправление: на компакте состав мета-строки собирается по её реальному бюджету
+// (META_COMPACT_W), индикатор хода резервируется всегда и в flex'е несжимаемый,
+// второстепенный текст уступает первым и остаётся в title строки. Пиксели здесь не
+// меряются (layout в jsdom нет) — проверяется состав строки и её title. Живой замер
+// 360/390/1280 — Вера.
+// Мутации (доказаны в копии дерева, в рабочем не остаются):
+//  • «вернуть прежний приоритет» (room → ∞, бюджет не действует) → к6.1 краснеет:
+//    имя и зона снова стоят в строке, индикатору не остаётся места;
+//  • «вернуть индикатору сжимаемый базис» (flex: '0 1 auto') → к6.2 краснеет.
+describe('Мета-строка на 360: индикатор хода не уступает места второстепенному тексту', () => {
+  // Имя чата живёт в мета-строке только когда заголовок занят собеседником (персона),
+  // поэтому берём чат с глобальной персоной и именем — тот же состав, что в замере Веры
+  const namedSession = { ...session, name: 'Рабочий чат перенумерации файлов проекта' } as Session;
+  // Та же оценка контекста, что в замере Веры: пилюля Ctx обязана остаться в шапке
+  const ctxVisible = { window: 200000, pct: 42, fresh: false, level: 'normal' as const };
+  function hasCtxPill(container: any): boolean {
+    let hit = false;
+    const walk = (x: any): void => {
+      if (hit) return;
+      const a = x.attributes?.['aria-label'];
+      if (typeof a === 'string' && a.includes('Контекст 42%')) { hit = true; return; }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(container);
+    return hit;
+  }
+  // Элемент с title, в котором читается состав строки (что уступило место)
+  function findByTitlePart(container: any, part: string): any {
+    let hit: any = null;
+    const walk = (x: any): void => {
+      if (hit) return;
+      const t = x.attributes?.['title'];
+      if (typeof t === 'string' && t.includes(part)) { hit = x; return; }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(container);
+    return hit;
+  }
+
+  it('к6.1 · 360, персона + длинное имя + идущий ход: статус в шапке, зона уступает и читается в title', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, session: namedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    // Ctx не вытесняется из шапки никогда — уступает только второстепенный текст
+    expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
+    // Индикатор хода остаётся единственным смысловым слотом мета-строки
+    expect(h.turn().length, 'индикатор хода не вытесняется из шапки').toBe(1);
+    const text = textNodes(h.turn()[0]).join('');
+    expect(text).toContain('идёт');
+    expect(text).toContain('1 действие');
+    // Второстепенное (пилюля зоны) уступает первым: в строке её нет…
+    expect(textNodes(h.container).join(''), 'зона персоны не съедает место индикатора').not.toContain('Глобальный');
+    // …и не теряется: состав строки читается целиком в её title
+    const row = findByTitlePart(h.container, 'Глобальный');
+    expect(row, 'состав мета-строки остаётся в title').toBeTruthy();
+    expect(row.getAttribute('title')).toContain('Рабочий чат перенумерации файлов проекта');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к6.2 · индикатор несжимаемый: flexShrink 0, а не «0 1 auto» (иначе его сжимают соседи)', () => {
+    const h = header({ isMobile: true, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    const el = h.turn()[0];
+    expect(el.style.flexShrink, 'места в строке индикатор не уступает').toBe('0');
+    expect(el.style.flex, 'сжимаемого базиса у него нет').not.toBe('0 1 auto');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к6.3 · финал на 360: строка хода снимается целиком, второстепенное возвращается', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, session: namedSession, project, persona: globalPersona, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    expect(h.turn().length).toBe(1);
+    act(() => {
+      h.root.render(createElement(ChatHeaderBar, {
+        ...base, session: namedSession, project, persona: globalPersona, isMobile: true,
+        isWaiting: false, items: [userMsg, toolUse('t1'), resultItem],
+      } as never));
+    });
+    expect(h.turn().length, 'после финала строки хода нет').toBe(0);
+    // без индикатора его резерв свободен: зона персоны снова в строке
+    expect(textNodes(h.container).join(''), 'без хода второстепенное не вытесняется').toContain('Глобальный');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к6.4 · 1280: бюджет не действует — имя и зона остаются в строке целиком', () => {
+    const h = header({ session: namedSession, project, persona: globalPersona, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    const text = textNodes(h.container).join('');
+    expect(text, 'имя чата на десктопе в мета-строке').toContain('Рабочий чат перенумерации файлов проекта');
+    expect(text, 'зона персоны на десктопе в мета-строке').toContain('Глобальный');
+    expect(h.projectId().length, 'id проекта на десктопе на месте').toBe(1);
+    expect(h.turn().length).toBe(1);
+    act(() => { h.root.unmount(); });
+  });
+});
+
 // Дефект замера Веры (QA a2af8b4e, к2): на 360 несжимаемая пилюля Ctx входила в
 // гипотетическую ширину правого кластера, и flexWrap тулбара (дефолт Toolbar'а) уводил
 // весь кластер на вторую строку: 96+2=98 px вместо 56+2=58. Исправление — однорядность

@@ -1270,6 +1270,17 @@ test('S3b: pending_messages заменяет снимок, chat_deleted закр
   h.hub.emit({ type: 'chat_deleted', sessionId: 's1' });
   assert.ok(h.out().includes('Чат удалён'));
   assert.equal(h.controller.session, null);
+  // Лента принадлежит сессии: с удалённым чатом её строки уходят — в снимке только
+  // строки нового состояния.
+  const afterDelete = h.controller.snapshot();
+  assert.ok(
+    !afterDelete.feed.some((line) => line.kind === 'print' && line.text.includes('Очередь сообщений')),
+    'лента удалённого чата осталась в снимке',
+  );
+  assert.ok(
+    afterDelete.feed.some((line) => line.kind === 'print' && line.text.includes('Чат удалён')),
+    'строк нового состояния в ленте нет',
+  );
 });
 
 test('R-Tail: блок истории и live-дельты того же хода — текст не печатается вторым', async () => {
@@ -1625,12 +1636,21 @@ test('CLI-TUI-5: поздняя сверка старого epoch не меня�
   await tick();
 
   // Смена чата: новое поколение, новый вид.
+  // Лента принадлежит текущей сессии: её полный снимок s1 берётся здесь — ни одна из
+  // этих строк (очередь s1, строки обрыва) не должна войти в снимок нового чата.
+  const s1Feed = h.controller.snapshot().feed;
+  assert.ok(s1Feed.length > 0, 'лента s1 пуста — пробе не на чем проверять');
   const OTHER: SessionDto = { id: 's2', name: 'Другой', projectId: null, status: 'active' };
   await h.controller.open(OTHER);
   h.controller.flushBuffered();
   const s2Frame = h.controller.snapshot();
   assert.equal(s2Frame.sessionId, 's2');
   assert.ok(s2Frame.epoch > s1Frame.epoch, 'поколение нового открытия не стало текущим');
+  assert.deepEqual(
+    s2Frame.feed.filter((line) => s1Feed.includes(line)),
+    [],
+    'лента прежнего чата осталась в снимке нового',
+  );
 
   // Поздняя сверка старого поколения доходит и отбрасывается контроллером.
   releaseLate(json([{ kind: 'text', text: 'старая лента' }]));

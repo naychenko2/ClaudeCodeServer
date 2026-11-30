@@ -935,6 +935,12 @@ export class ChatSessionController implements LiveSession {
         // Смена чата снимает и сохранённый текст прежнего: /restore другого чата —
         // чужая реплика в новой ленте.
         this.restoreText = null;
+        // Лента принадлежит текущей сессии: строки прежнего чата в новый не переходят —
+        // TUI читает snapshot().feed напрямую. Для REPL печать не меняется: презентер
+        // выводит только срез [from..end), а история нового чата печатается вызывающим
+        // (printOpened), минуя ленту.
+        this.feedLines = [];
+        this.pendingOut = [];
       }
       const history = await this.readHistory(session);
       if (epoch !== this.epoch) return null;
@@ -1673,6 +1679,10 @@ export class ChatSessionController implements LiveSession {
         this.pendingExit = null;
         this.state = 'idle';
         this.model = null;
+        // Лента была у удалённого чата: с ним она уходит — снимок не должен нести
+        // строки мёртвой сессии; ниже начинаются только строки нового состояния.
+        this.feedLines = [];
+        this.pendingOut = [];
         this.events.chatClosed?.(message.sessionId);
         // Чата больше нет: строка говорит то, что осталось — контекст без чата.
         this.pushContext({ kind: 'idle', stateText: 'чат удалён' });

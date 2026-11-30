@@ -19,6 +19,7 @@ import { SessionHubClient } from './hub/client.ts';
 import { ConfigPathError } from './paths.ts';
 import { ChatSessionController } from './session/controller.ts';
 import { createCommandRegistry, ContextStore, type CommandContext, reportCommandError } from './terminal/commands.ts';
+import { FeedBackedRenderer } from './terminal/feed-renderer.ts';
 import { printStartupBanner } from './terminal/greeting.ts';
 import { Prompter, releaseRawMode, startRepl } from './terminal/repl.ts';
 import { TerminalRenderer } from './terminal/renderer.ts';
@@ -136,17 +137,34 @@ function removeSignalHandlers(): void {
  * Контекст команд: один ApiClient на профиль, один ContextStore и один реестр.
  * Флаги выбора и команды идут через один и тот же реестр — разных путей к одним
  * и тем же ручкам нет.
+ *
+ * `feedOutput` (доработка CLI-TUI-9): в полноэкранном пути отчётность команд носит не
+ * stdout, а лента вида — FeedBackedRenderer пишет её строки через presentExternal
+ * контроллера, и их рисует кадр. Прямая запись в alternate screen сдвигала строки
+ * терминала мимо кадра: diff рассинхронизировался, панель/статус/композер разъезжались.
+ * Путь REPL не меняется: там прямой вывод и есть правильный.
  */
 function createContext(
   session: Session,
   renderer: TerminalRenderer,
   hub: SessionHubClient,
   verbose: boolean,
+  feedOutput = false,
 ): CommandContext {
   const api = new ApiClient(session.serverUrl);
   const ctx = new ContextStore();
+  // В TUI единственный писатель экрана — кадр (TuiScreen): и контроллер, и команды
+  // пользуются feed-backed писателем — его строки входят в ленту (presentExternal) или
+  // в снимник (emit/flushOut контроллера) и рисуются кадром; в stdout мимо кадра не
+  // идёт ничего. Тот же объект держит inputZone (prefill/permission) — шов, общий для
+  // обоих путей. В REPL — прежний путь: оба пользуются одним прямым писателем.
+  let feedSink: ChatSessionController | null = null;
+  const commandRenderer = feedOutput
+    ? new FeedBackedRenderer((line) => { feedSink?.presentExternal(line); })
+    : renderer;
   const controller = new ChatSessionController({
-    api, token: session.token, hub, renderer, verbose,
+    api, token: session.token, hub, renderer: commandRenderer, verbose,
+    feedBackedOutput: feedOutput,
     // Строка контекста читает выбранный контекст из ContextStore: тот же источник
     // правды, что у заголовка и /history, а не отдельная копия выбора.
     contextSource: () => {
@@ -165,7 +183,8 @@ function createContext(
       chatClosed: (sessionId) => { ctx.closeChat(sessionId); },
     },
   });
-  return { api, token: session.token, ctx, renderer, session: controller };
+  if (feedOutput) feedSink = controller;
+  return { api, token: session.token, ctx, renderer: commandRenderer, session: controller };
 }
 
 /** Флаги запуска выбирают контекст как обычный выбор: тот же реестр, тот же generation. */
@@ -316,7 +335,8 @@ async function runTui(
   const sessionHub = new SessionHubClient({ serverUrl: session.serverUrl, getAccessToken: () => session.token });
   const catalogHub = new SessionHubClient({ serverUrl: session.serverUrl, getAccessToken: () => session.token });
   const registry = createCommandRegistry();
-  const context = createContext(session, renderer, sessionHub, args.verbose === true);
+  // feedOutput=true: отчётность команд и лента живут в снимнике, их рисует кадр (CLI-TUI-9 rework).
+  const context = createContext(session, renderer, sessionHub, args.verbose === true, true);
   const catalogStore = new CatalogStore();
   const catalogLive = new CatalogLive({
     api, hub: catalogHub, store: catalogStore, token: session.token, userId,

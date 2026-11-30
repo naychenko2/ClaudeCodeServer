@@ -2,9 +2,13 @@
 // облачные — по провайдеру, как раньше. Мутация: группировать по provider — у Flash-Next
 // и Gemma окажутся две разные группы, первый assert краснеет; снять подсказку переноса
 // у локальной группы — краснеет последний.
+// Р-Ш7 (ревью 2449f5a5): в фикстуре есть модель с классом цены вне словаря (mystery/ultra),
+// и есть рендер-тест цены в реальной разметке меню (мок пропускает настоящий ComposerMenu):
+// удалить span цены в ComposerMenu.tsx — краснеет он.
 
 import { describe, expect, it, vi } from 'vitest';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ComposerMenuGroup, ComposerMenuItem } from './ComposerMenu';
 import { parseModelAlias } from './ComposerModelPicker';
@@ -14,15 +18,24 @@ const captured = vi.hoisted(() => ({
   groups: [] as ComposerMenuGroup[],
   triggerLabel: '',
   triggerIcon: null as unknown,
+  // Р-Ш7: true — мок пропускает к настоящему ComposerMenu (тест реальной разметки)
+  realMenu: false,
 }));
-vi.mock('./ComposerMenu', () => ({
-  ComposerMenu: (props: { groups?: ComposerMenuGroup[]; triggerLabel?: string; triggerIcon?: unknown }) => {
-    captured.groups = props.groups ?? [];
-    captured.triggerLabel = props.triggerLabel ?? '';
-    captured.triggerIcon = props.triggerIcon ?? null;
-    return null;
-  },
-}));
+vi.mock('./ComposerMenu', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('./ComposerMenu')>();
+  type MenuProps = Parameters<typeof orig.ComposerMenu>[0];
+  return {
+    ...orig,
+    ComposerMenu: (props: MenuProps) => {
+      // Р-Ш7: настоящий мока нет — мок пропускает к оригиналу, и тест читает реальную разметку
+      if (captured.realMenu) return createElement(orig.ComposerMenu, props);
+      captured.groups = props.groups ?? [];
+      captured.triggerLabel = props.triggerLabel ?? '';
+      captured.triggerIcon = props.triggerIcon ?? null;
+      return null;
+    },
+  };
+});
 vi.mock('../lib/api', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../lib/api')>();
   const caps = (displayName: string, isLocal: boolean, costTier: string) => ({
@@ -43,6 +56,8 @@ vi.mock('../lib/api', async (importOriginal) => {
             { value: 'gemma-4-26b-a4b', displayName: 'Gemma 4 26B-A4B · окно 256K', provider: 'local-video-gemma', description: 'Локальная универсальная модель', contextWindow: 256_000 },
             { value: 'MiniMax-M3.1-Flash[1m]', displayName: 'MiniMax M3.1 Flash', provider: 'minimax', description: 'Быстрая облачная модель', contextWindow: 1_000_000 },
             { value: 'gpt-6.2-sol', displayName: 'Сильная (GPT)', provider: 'gpt', description: 'Сильная модель для долгих задач', contextWindow: 1_000_000 },
+            // Класс цены вне словаря ('ultra'): строка в меню есть, слова цены нет — цену не выдумываем
+            { value: 'mystery-1', displayName: 'Mystery M1', provider: 'mystery', description: 'Модель с незнакомым классом цены', contextWindow: 128_000 },
           ],
           // Назначение места «новый чат» — на GPT: пункт «По умолчанию» в пикере
           // должен нести её описание, цену и окно
@@ -53,6 +68,8 @@ vi.mock('../lib/api', async (importOriginal) => {
             'local-video-gemma': { provider: 'local-video-gemma', ...caps('Локальная Gemma 4 (Video)', true, 'free') },
             minimax: { provider: 'minimax', ...caps('MiniMax', false, 'cheap') },
             gpt: { provider: 'gpt', ...caps('ChatGPT', false, 'expensive') },
+            // 'ultra' вне COST_TIER_PILL: бэк может вернуть класс, которого фронт не знает
+            mystery: { provider: 'mystery', ...caps('Mystery', false, 'ultra') },
           },
         }),
       },
@@ -99,11 +116,11 @@ describe('ComposerModelPicker: GPT первым и с подсветкой', () 
 describe('ComposerModelPicker: строка модели — имя · цена · окно', () => {
   const modelItems = () => captured.groups.filter(g => g.key !== '__default').flatMap(g => g.items);
 
-  it('каждая строка списка называет имя, цену провайдера и окно модели', async () => {
+  it('каждая строка называет имя и окно; цена — только для известного класса', async () => {
     await loadModels();
     renderToStaticMarkup(createElement(ComposerModelPicker, { value: 'gpt-6.2-sol', onChange: () => {}, started: false }));
     const items = modelItems();
-    expect(items).toHaveLength(5);
+    expect(items).toHaveLength(6);
     const byValue = new Map(items.map(i => [i.value, i]));
     const expectRow = (value: string, label: string, tier: string, win: string) => {
       const row: ComposerMenuItem = byValue.get(value)!;
@@ -118,6 +135,8 @@ describe('ComposerModelPicker: строка модели — имя · цена 
     expectRow('MiniMax-M3.1-Flash[1m]', 'MiniMax M3.1 Flash', 'cheap', '1M');
     expectRow('qwen3.8-flash-500k', 'Flash-Next · окно 512K', 'free', '512K');
     expectRow('gemma-4-26b-a4b', 'Gemma 4 26B-A4B · окно 256K', 'free', '256K');
+    // Класс цены вне словаря: строка есть (имя и окно), цены нет — priceWord возвращает undefined
+    expect(byValue.get('mystery-1')!.price).toBeUndefined();
   });
 
   it('описание видно ровно у выбранной модели; у остальных и у «По умолчанию» — нет', async () => {
@@ -158,5 +177,151 @@ describe('ComposerModelPicker: значок роли и провайдер на 
     expect(captured.triggerLabel).toBe('Flash-Next · окно 512K');
     const icon = renderToStaticMarkup(captured.triggerIcon as React.ReactElement);
     expect(icon).not.toContain('lucide-brain');
+  });
+});
+
+// Р-Ш7 (ревью 2449f5a5): тест цены не должен заканчиваться на данных пункта — слово цены
+// обязано быть в реальной разметке строки, перед бейджем окна. Мок выше пропускает к
+// настоящему ComposerMenu (captured.realMenu), меню открывается кликом по триггеру:
+// образец FilterBar.test.ts (минимальный fake-DOM + createRoot/act). Мутации: удалить
+// span цены в ComposerMenu.tsx — краснеет первый тест; выдать цену неизвестному классу —
+// краснеет второй.
+describe('ComposerModelPicker: цена в реальной разметке строки меню', () => {
+  // Минимальный fake-DOM (только этого теста): компоненты цепочки импорта document на
+  // уровне модуля не трогают (файл работал без него), поэтому шим ставится на время
+  // маунта и снимается после — чтобы не течь в другие файлы.
+  class FakeNode {
+    nodeType = 1;
+    nodeName = 'div';
+    childNodes: FakeNode[] = [];
+    parentElement: FakeNode | null = null;
+    _attrs: Record<string, string> = {};
+    style: any = { setProperty: () => {} };
+    textContent = '';
+    dataset: Record<string, string> = {};
+    getBoundingClientRect() { return { top: 0, left: 0, right: 100, bottom: 30, width: 100, height: 30, x: 0, y: 0, toJSON() { return {}; } }; }
+    focus() {}
+    blur() {}
+    setAttribute(k: string, v: string) { this._attrs[k] = String(v); }
+    getAttribute(k: string) { return this._attrs[k] ?? null; }
+    removeAttribute(k: string) { delete this._attrs[k]; }
+    get firstChild() { return this.childNodes[0] ?? null; }
+    appendChild(c: FakeNode) { c.parentElement = this; this.childNodes.push(c); return c; }
+    insertBefore(c: FakeNode, ref: FakeNode | null) {
+      c.parentElement = this;
+      if (ref == null) this.childNodes.push(c);
+      else { const i = this.childNodes.indexOf(ref); this.childNodes.splice(i < 0 ? this.childNodes.length : i, 0, c); }
+      return c;
+    }
+    removeChild(c: FakeNode) { const i = this.childNodes.indexOf(c); if (i >= 0) this.childNodes.splice(i, 1); c.parentElement = null; return c; }
+    _listeners: Record<string, ((e: any) => void)[]> = {};
+    get ownerDocument() { return doc; }
+    get tagName() { return this.nodeName.toUpperCase(); }
+    addEventListener = (type: string, h: (e: any) => void) => { (this._listeners[type] ??= []).push(h); };
+    removeEventListener = (type: string, h: (e: any) => void) => { const a = this._listeners[type]; if (a) { const i = a.indexOf(h); if (i >= 0) a.splice(i, 1); } };
+    fireClick(target: FakeNode) {
+      const ev: any = { type: 'click', target, currentTarget: this, bubbles: true, cancelable: true,
+        preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {}, nativeEvent: null };
+      ev.nativeEvent = ev;
+      for (const h of this._listeners['click'] ?? []) h(ev);
+    }
+  }
+  const doc: any = {
+    createElement: (t: string) => { const n = new FakeNode(); n.nodeName = t; return n; },
+    createElementNS: (_ns: string, t: string) => { const n = new FakeNode(); n.nodeName = t; return n; },
+    createTextNode: (t: string) => { const n = new FakeNode(); n.nodeType = 3; n.textContent = t; return n; },
+    createComment: (t: string) => { const n = new FakeNode(); n.nodeType = 8; n.textContent = t; return n; },
+    body: new FakeNode(),
+    head: new FakeNode(),
+    documentElement: new FakeNode(),
+    getElementById: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const win: any = {
+    document: doc, defaultView: null,
+    HTMLIFrameElement: class {}, HTMLInputElement: class {}, HTMLSelectElement: class {}, HTMLTextAreaElement: class {},
+    addEventListener: () => {}, removeEventListener: () => {}, location: { href: '' }, navigator: { userAgent: 'test' },
+    setTimeout: () => 0, clearTimeout: () => {},
+    matchMedia: (q: string) => ({ matches: false, media: q, addEventListener: () => {}, removeEventListener: () => {}, onchange: null, dispatchEvent: () => true }),
+  };
+  doc.defaultView = win;
+
+  const findByAttr = (n: FakeNode, attr: string, value: string): FakeNode | null => {
+    if (n._attrs[attr] === value) return n;
+    for (const c of n.childNodes) { const r = findByAttr(c, attr, value); if (r) return r; }
+    return null;
+  };
+  // Текст поддерева узла: в fake-DOM React кладёт одиночный текстовый ребёнок в
+  // textContent самого элемента, а при нескольких детях — в text-ноду (nodeType=3),
+  // поэтому текст строки собирается обходом.
+  const textOf = (n: FakeNode): string => {
+    let t = n.textContent ?? '';
+    for (const c of n.childNodes) t += textOf(c);
+    return t;
+  };
+  // Строка меню — кнопка, чей текст содержит подпись модели (триггер «GPT» её не содержит).
+  const findRow = (n: FakeNode, label: string): FakeNode | null => {
+    if (n.nodeName === 'button' && textOf(n).includes(label)) return n;
+    for (const c of n.childNodes) { const r = findRow(c, label); if (r) return r; }
+    return null;
+  };
+
+  // Маунт пикера с настоящим меню и клик по триггеру (open — внутреннее состояние
+  // ComposerMenu): возвращает корень React с открытым меню. fake-DOM — на время маунта.
+  const mountOpenMenu = async (): Promise<FakeNode> => {
+    const prevDoc = (globalThis as any).document;
+    const prevWin = (globalThis as any).window;
+    (globalThis as any).document = doc;
+    (globalThis as any).window = win;
+    try {
+      const container = new FakeNode();
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(createElement(ComposerModelPicker, { value: 'gpt-6.2-sol', onChange: () => {}, started: false }));
+      });
+      const trigger = findByAttr(container, 'aria-label', 'Модель: Сильная (GPT)');
+      expect(trigger, 'триггер пикера не найден').not.toBeNull();
+      await act(async () => { container.fireClick(trigger!); });
+      return container;
+    } finally {
+      if (prevDoc === undefined) delete (globalThis as any).document; else (globalThis as any).document = prevDoc;
+      if (prevWin === undefined) delete (globalThis as any).window; else (globalThis as any).window = prevWin;
+    }
+  };
+
+  it('строка настоящего меню: слово цены перед бейджем окна', async () => {
+    await loadModels();
+    captured.realMenu = true;
+    try {
+      const container = await mountOpenMenu();
+      const row = findRow(container, 'Сильная (GPT)');
+      expect(row, 'строка GPT в открытом меню не найдена').not.toBeNull();
+      const text = textOf(row!);
+      // Строка читается «имя · цена · окно»: слово цены — из COST_TIER_PILL и стоит перед бейджем
+      const iPrice = text.indexOf(COST_TIER_PILL.expensive);
+      const iWindow = text.indexOf('1M');
+      expect(iPrice, 'в разметке строки GPT нет слова цены').toBeGreaterThanOrEqual(0);
+      expect(iWindow, 'в разметке строки GPT нет бейджа окна').toBeGreaterThan(iPrice);
+    } finally {
+      captured.realMenu = false;
+    }
+  });
+
+  it('неизвестный класс цены: строка настоящего меню есть, слова цены нет', async () => {
+    await loadModels();
+    captured.realMenu = true;
+    try {
+      const container = await mountOpenMenu();
+      const row = findRow(container, 'Mystery M1');
+      expect(row, 'строка Mystery в открытом меню не найдена').not.toBeNull();
+      const text = textOf(row!);
+      expect(text, 'окно модели должно остаться').toContain('128K');
+      for (const word of Object.values(COST_TIER_PILL)) {
+        expect(text, `неизвестный класс не выдумывает слово цены «${word}»`).not.toContain(word);
+      }
+    } finally {
+      captured.realMenu = false;
+    }
   });
 });

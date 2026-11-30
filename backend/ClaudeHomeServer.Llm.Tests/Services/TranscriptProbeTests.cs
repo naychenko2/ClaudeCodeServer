@@ -5,8 +5,11 @@ namespace ClaudeHomeServer.Tests.Services;
 
 // Проверка durability сабмита по транскрипту (инцидент 16.08.2026): skip-реаттемпт хода
 // допустим, только если текст действительно durable в .jsonl — убитый до чтения stdin
-// процесс его туда не пишет. LastUserText читает хвост файла и возвращает текст последнего
-// user-сообщения с content-строкой; здесь все ветки разбора.
+// процесс его туда не пишет. LastUserText возвращает последний пользовательский текст —
+// строковый content user-записи; служебные tool_result-массивы (отдача инструмента
+// дожившим агентом) он пропускает, настоящий пользовательский content-массив даёт null;
+// читает блоками от конца до первого подходящего текста или начала файла. Здесь все ветки
+// разбора.
 public class TranscriptProbeTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "ccs-transcript-probe-tests");
@@ -68,6 +71,34 @@ public class TranscriptProbeTests : IDisposable
         TranscriptProbe.LastUserText(path).Should().BeNull();
     }
 
+    // P4 · Инвариант «нет второго submit»: tool_result дожившего агента после сабмита
+    // (type=user, content-массив из одних tool_result) — не пользовательский ход и не
+    // отменяет durability прежнего текста: ре-аттемпт видит текст хода и skip'ает повтор.
+    [Fact]
+    public void ТулРезультПослеСабмита_ТекстВозвращается()
+    {
+        var path = WriteTranscript(UserLine("Проверь"), DeployToolUseLine("Read"), ToolResultLine("t1"));
+        TranscriptProbe.LastUserText(path).Should().Be("Проверь");
+    }
+
+    // P4 · Смешанный content-массив (пользовательский блок + tool_result) — не отдача
+    // инструмента: сравнить со строкой хода нельзя → null, дальше не ищем.
+    [Fact]
+    public void СмешанныйМассивСТулРезульт_Null()
+    {
+        var mixed = """{"type":"user","message":{"role":"user","content":[{"type":"text","text":"новая просьба"},{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}""";
+        var path = WriteTranscript(UserLine("Проверь"), mixed);
+        TranscriptProbe.LastUserText(path).Should().BeNull();
+    }
+
+    // P4 · В файле нет пользовательского текста вовсе (assistant и отдачи инструментов) — null.
+    [Fact]
+    public void НетПользовательскогоТекста_Null()
+    {
+        var path = WriteTranscript(DeployToolUseLine("Read"), ToolResultLine("t1"), ToolResultLine("t2"));
+        TranscriptProbe.LastUserText(path).Should().BeNull();
+    }
+
     // Только assistant-сообщения — user-текста нет.
     [Fact]
     public void БезUserСообщений_Null()
@@ -91,19 +122,72 @@ public class TranscriptProbeTests : IDisposable
         TranscriptProbe.LastUserText(path).Should().Be("Ну как");
     }
 
-    // Большой транскрипт: читается только хвост (tailBytes меньше файла) — последний
-    // user-текст всё равно находится.
+    // P4 · Потолка последних 256 КиБ нет: его отсутствие — не доказательство отсутствия.
+    // Текст раньше последних 256 КиБ находится: проход идёт блоками до начала файла.
     [Fact]
-    public void БольшойФайл_ЧитаетсяТолькоХвост()
+    public void ТекстРаньшеПоследних256КиБ_Находится()
+    {
+        var filler = string.Concat(Enumerable.Repeat("x", 200));
+        var lines = new List<string> { UserLine("Проверь") };
+        for (var i = 0; i < 2000; i++)
+            lines.Add($$$"""{"type":"assistant","message":{"role":"assistant","content":"{{{filler}}}"}}""");
+        var path = WriteTranscript(lines.ToArray());
+        new FileInfo(path).Length.Should().BeGreaterThan(300 * 1024, "текст обязан лежать дальше 256 КиБ от конца");
+        TranscriptProbe.LastUserText(path).Should().Be("Проверь");
+    }
+
+    // P4 · Строка через границу блока (64 КиБ) склеивается и распознаётся: пользовательский
+    // текст длиннее блока — его хвост в ближних блоках, начало дальше 256 КиБ от конца.
+    [Fact]
+    public void СтрокаЧерезГраницуБлока_Склеивается()
     {
         var filler = string.Concat(Enumerable.Repeat("x", 200));
         var lines = new List<string>();
-        for (var i = 0; i < 500; i++)
+        for (var i = 0; i < 320; i++)
             lines.Add($$$"""{"type":"assistant","message":{"role":"assistant","content":"{{{filler}}}"}}""");
-        lines.Add(UserLine("Проверь"));
+        var longText = string.Concat(Enumerable.Repeat("p", 300_000));
+        lines.Add(UserLine(longText));
         var path = WriteTranscript(lines.ToArray());
-        new FileInfo(path).Length.Should().BeGreaterThan(64 * 1024, "файл обязан быть больше хвоста");
-        TranscriptProbe.LastUserText(path, tailBytes: 64 * 1024).Should().Be("Проверь");
+        var bytes = File.ReadAllBytes(path);
+        var len = bytes.LongLength;
+        var boundary = len - 64 * 1024;
+        var lastNl = Array.FindLastIndex(bytes, b => b == (byte)'\n'); // завершающий перевод строки
+        var prevNl = -1; // предыдущий перевод строки — начало последней содержательной строки
+        for (var i = lastNl - 1; i >= 0; i--)
+            if (bytes[i] == (byte)'\n') { prevNl = i; break; }
+        var lineStart = prevNl + 1;
+        (lineStart < boundary && boundary < len - 1).Should().BeTrue(
+            $"граница блока ({boundary}) обязана попадать внутрь последней строки [{lineStart}, {len})");
+        (lineStart < len - 256 * 1024).Should().BeTrue("начало строки обязано быть дальше 256 КиБ от конца");
+        TranscriptProbe.LastUserText(path).Should().Be(longText);
+    }
+
+    // P4 · Конкурентность: CLI дописывает tool_result во время чтения. Состояние разбора
+    // per-call: дописка не рвёт начатый проход, незавершённая хвостовая строка в этом
+    // вызове не читается, ошибок ФС наружу не выходит; следующий вызов видит дописанное.
+    [Fact]
+    public async Task АппендТулРезультВоВремяЧтения_БезИсключения()
+    {
+        var path = Path.Combine(_root, $"{Guid.NewGuid():N}.jsonl");
+        var filler = string.Concat(Enumerable.Repeat("x", 200));
+        var lines = new List<string> { UserLine("Проверь") };
+        for (var i = 0; i < 2000; i++)
+            lines.Add($$$"""{"type":"assistant","message":{"role":"assistant","content":"{{{filler}}}"}}""");
+        File.WriteAllLines(path, lines); // хвост после текста — больше 256 КиБ: дописка попадает в середину прохода
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reader = Task.Run(() => { started.SetResult(); return TranscriptProbe.LastUserText(path); });
+        var appends = Task.Run(async () =>
+        {
+            await started.Task; // дописываем, когда чтение уже идёт
+            File.AppendAllText(path, ToolResultLine("t1") + "\n");
+            File.AppendAllText(path, """{"type":"user","message":{"role":"us"""); // строка пишется прямо сейчас
+        });
+        var text = await reader;
+        await appends;
+        text.Should().Be("Проверь", "одновременная дописка не должна рвать начатый проход");
+        // Следующий вызов видит дописанный tool_result: текст хода остаётся последним
+        // пользовательским текстом (завершённая строка), незавершённая — по-прежнему не читается.
+        TranscriptProbe.LastUserText(path).Should().Be("Проверь");
     }
 
     // --- LastRecordUuid: точный якорь границы хода для ветвления чата (§4) ---

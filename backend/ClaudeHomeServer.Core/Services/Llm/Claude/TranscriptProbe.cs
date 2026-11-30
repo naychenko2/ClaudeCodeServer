@@ -71,7 +71,11 @@ public static class TranscriptProbe
         var found = new HashSet<string>(StringComparer.Ordinal);
         if (transcriptPath is null || wanted.Count == 0) return found;
         // Без потолка хвоста: поиск идёт до начала файла, пока не доказаны все id.
-        ScanTranscriptTail(transcriptPath, wanted, found, maxBytes: null);
+        ScanTranscriptTail(transcriptPath, line =>
+        {
+            ScanProofLine(line, wanted, found);
+            return found.Count == wanted.Count;
+        }, maxBytes: null);
         return found;
     }
 
@@ -89,7 +93,11 @@ public static class TranscriptProbe
         if (transcriptPath is null || string.IsNullOrEmpty(uuid)) return false;
         var wanted = new HashSet<string>(StringComparer.Ordinal) { uuid };
         var found = new HashSet<string>(StringComparer.Ordinal);
-        ScanTranscriptTail(transcriptPath, wanted, found, maxBytes: Math.Max(0, tailBytes));
+        ScanTranscriptTail(transcriptPath, line =>
+        {
+            ScanProofLine(line, wanted, found);
+            return found.Count == wanted.Count;
+        }, maxBytes: Math.Max(0, tailBytes));
         return found.Contains(uuid);
     }
 
@@ -107,9 +115,12 @@ public static class TranscriptProbe
     // Неполная строка на границе блока склеивается (см. ниже) и парсится целой; строка без
     // завершающего перевода на конце прочитанного — не целая: она может дописываться прямо
     // сейчас, и её доказательством не считаем.
-    // Битые строки, отсутствующий файл и ошибки ФС оставляют соответствующие id недоказанными,
-    // без необработанного исключения.
-    private static void ScanTranscriptTail(string path, HashSet<string> wanted, HashSet<string> found, int? maxBytes)
+    // Битые строки, отсутствующий файл и ошибки ФС проходят без необработанного исключения:
+    // вызывающий остаётся со своим «не найдено» (для id — недоказанным, для LastUserText — null).
+    // Колбэк onLine вызывается для каждой целой строки — от конца файла к началу; true
+    // означает «достаточно, стой». Всё состояние разбора — в locals вызова и его колбэке:
+    // два одновременных прохода одного path не разделяют ничего (т.2 конкурентности).
+    private static void ScanTranscriptTail(string path, Func<ReadOnlySpan<byte>, bool> onLine, int? maxBytes)
     {
         try
         {
@@ -124,7 +135,7 @@ public static class TranscriptProbe
             // несколько раз — хвост растёт и остаётся carry, пока не встретится её начало.
             byte[] tail = Array.Empty<byte>();
             var tailKnown = false;
-            while (pos > 0 && found.Count < wanted.Count && (maxBytes is null || readTotal < maxBytes))
+            while (pos > 0 && (maxBytes is null || readTotal < maxBytes))
             {
                 var size = Math.Min(ScanBlockBytes, pos);
                 if (maxBytes is not null) size = Math.Min(size, maxBytes.Value - readTotal);
@@ -137,27 +148,40 @@ public static class TranscriptProbe
                 readTotal += size;
 
                 // Разбиение по байтам: 0x0A внутри многобайтовых UTF-8-символов не встречается,
-                // целые строки декодируются целиком. Первый фрагмент куска — хвост строки, начатой
-                // раньше: его начало — середина строки, он не парсится; цел только при достижении
-                // начала файла. Фрагменты между '\n' — целые строки с настоящим началом. Последний
-                // фрагмент: восстановленная строка (хвост дописан) или строка без переводa на конце
+                // целые строки декодируются целиком. Строки куска идут ОТ КОНЦА к началу —
+                // ближе к концу файла раньше: LastUserText берёт последний текст, а не первый
+                // (для id-поиска порядок безразличен, семантика та же).
+                // Первый фрагмент куска — хвост строки, начатой раньше: его начало — середина
+                // строки, он не парсится; цел только при достижении начала файла. Фрагменты
+                // между '\n' — целые строки с настоящим началом. Последний фрагмент:
+                // восстановленная строка (хвост дописан) или строка без переводa на конце
                 // прочитанного — последняя в файле и без переводa не считается целой (она может
                 // дописываться прямо сейчас); начало строки, чей хвост за пределами окна чтения,
                 // — тоже не целая.
-                var lineStart = 0;
-                for (var i = 0; i < chunk.Length; i++)
+                // 1) Фрагмент после последнего '\n' куска: восстановленная строка (её хвост был
+                // carry) либо начало строки, хвост которой за пределами окна; при pos == 0 это
+                // последняя строка файла — без завершающего переводa не считается целой.
+                var lastNl = chunk.LastIndexOf((byte)'\n');
+                if (lastNl + 1 < chunk.Length)
+                {
+                    var rest = chunk.AsSpan(lastNl + 1);
+                    if (known && onLine(rest)) return;
+                }
+                // 2) Строки между '\n' — от последней к первой. Цела строка с настоящим
+                // началом (после '\n') либо с началом файла (pos == 0).
+                var segEnd = lastNl;
+                for (var i = lastNl - 1; i >= 0; i--)
                 {
                     if (chunk[i] != (byte)'\n') continue;
-                    if (lineStart > 0 || pos == 0)
-                        ScanProofLine(chunk.AsSpan(lineStart, i - lineStart), wanted, found);
-                    lineStart = i + 1;
+                    var lineStart = i + 1;
+                    if ((lineStart > 0 || pos == 0) && onLine(chunk.AsSpan(lineStart, segEnd - lineStart)))
+                        return;
+                    segEnd = i;
                 }
-                // Последний фрагмент: целая восстановленная строка (её хвост был carry) либо
-                // начало строки, хвост которой за пределами окна; при pos == 0 это последняя
-                // строка файла — без завершающего переводa не считается целой.
-                var rest = chunk.AsSpan(lineStart);
-                if (!rest.IsEmpty && known)
-                    ScanProofLine(rest, wanted, found);
+                // 3) Первый фрагмент [0..первого '\n') — после цикла его конец в segEnd: хвост
+                // строки, начатой за границей блока, — не целая; целая только при pos == 0
+                // (её начало — начало файла).
+                if (pos == 0 && segEnd > 0 && onLine(chunk.AsSpan(0, segEnd))) return;
                 if (pos == 0) break;
                 // Хвост строки, начатой за этой границей: начало куска до первого '\n'.
                 var firstNl = chunk.AsSpan(0, size).IndexOf((byte)'\n');
@@ -238,7 +262,7 @@ public static class TranscriptProbe
     // Целостность хвоста транскрипта (КР-наблюдаемость, этап 3): последняя непустая строка
     // JSONL обязана парситься и быть непустым объектом. Оборванная запись (kill посреди
     // записи файла) даёт недописанную строку — такой транскрипт нельзя продолжать через
-    // --resume. Хвост читается тем же способом, что LastUserText: у длинных сессий файл —
+    // --resume. Читается только хвост (как у LastRecordUuid): у длинных сессий файл —
     // десятки МБ, целиком его не читаем.
     public static bool IsTailIntact(string transcriptPath)
     {
@@ -378,56 +402,81 @@ public static class TranscriptProbe
         return false;
     }
 
-    // Текст последнего user-сообщения транскрипта (content-строка; массивы блоков — вложения —
-    // не сравнить со стартовым текстом хода, возвращаем null). null и при любой ошибке ФС —
-    // вызывающий трактует как «текста нет» и не skip'ает submit (безопасная сторона).
-    // Читается только хвост файла: транскрипты длинных сессий — десятки МБ.
-    public static string? LastUserText(string? transcriptPath, int tailBytes = 256 * 1024)
+    // Текст последнего пользовательского текста транскрипта — строкового content user-записи
+    // хода (тот, что сравнивается со стартовым текстом ре-аттемта).
+    // Служебные user-записи — content-массив ИСКЛЮЧИТЕЛЬНО из tool_result-блоков (дозивший
+    // агент вернул инструмент) — НЕ отменяют durability прежнего текста: такой массив —
+    // не пользовательский ход, поиск продолжается к более раннему строковому тексту
+    // (инвариант «нет второго submit»: иначе tool_result после сабмита давал бы null и
+    // ре-аттемпт пересылал тот же текст вторично).
+    // Настоящий пользовательский content-массив (image, смешанный с пользовательскими
+    // блоками) и content без строки — null в безопасную сторону: сравнить со строкой хода
+    // нельзя, поиск за таким рядомом не продолжается. Нет подходящего текста во всём файле,
+    // файла нет, любая ошибка ФС — тоже null: вызывающий трактует как «текста нет» и не
+    // skip'ает submit.
+    // Потолка хвоста нет (его отсутствие — не доказательство): общий обратный проход
+    // (ScanTranscriptTail) идёт блоками до первого подходящего текста или начала файла,
+    // строки на границах блоков склеиваются. Неполная последняя строка (CLI дописывает
+    // прямо сейчас) не читается в этом вызове — её увидит следующий.
+    public static string? LastUserText(string? transcriptPath)
     {
         if (transcriptPath is null) return null;
+        string? result = null;
+        var decided = false;
+        ScanTranscriptTail(transcriptPath, line =>
+        {
+            var (stop, text) = ClassifyUserTextLine(line);
+            if (!stop) return false;
+            result = text;
+            decided = true;
+            return true;
+        }, maxBytes: null);
+        return decided ? result : null;
+    }
+
+    // Одна строка для LastUserText: stop — вердикт по этой строке (дальше не ищем),
+    // text — найденный пользовательский текст (null — «сравнить не с чем», safe-сторона).
+    // stop=false — строка не пользовательский текст (служебная, чужая, битая): продолжаем.
+    private static (bool Stop, string? Text) ClassifyUserTextLine(ReadOnlySpan<byte> lineBytes)
+    {
+        var line = System.Text.Encoding.UTF8.GetString(lineBytes).TrimEnd('\r');
+        if (line.Length == 0) return (false, null);
+        // Быстрый отсев без парсинга: служебные и чужие строки не парсим вовсе.
+        if (!line.Contains("\"type\":\"user\"", StringComparison.Ordinal)
+            && !line.Contains("\"type\": \"user\"", StringComparison.Ordinal)) return (false, null);
         try
         {
-            using var fs = new FileStream(transcriptPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var tail = new byte[Math.Min(tailBytes, fs.Length)];
-            fs.Seek(-tail.Length, SeekOrigin.End);
-            fs.ReadExactly(tail);
-
-            // Границы хвоста могут резать строки пополам: битые края отбрасываются
-            // JsonException'ом при парсинге, целые строки идут с конца
-            var lines = System.Text.Encoding.UTF8.GetString(tail).Split('\n');
-            for (var i = lines.Length - 1; i >= 0; i--)
+            using var doc = JsonDocument.Parse(line);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || TryString(root, "type") != "user") return (false, null);
+            if (!root.TryGetProperty("message", out var msg) || msg.ValueKind != JsonValueKind.Object) return (false, null);
+            // Служебные вставки CLI (isMeta «Continue…», task-notification) — не стартовые
+            // тексты ходов: проскакиваем, durability текста хода они не отменяют
+            if (root.TryGetProperty("isMeta", out var meta) && meta.ValueKind == JsonValueKind.True) return (false, null);
+            if (root.TryGetProperty("origin", out var origin)
+                && origin.ValueKind == JsonValueKind.Object
+                && origin.TryGetProperty("kind", out var ok)
+                && ok.GetString() == "task-notification") return (false, null);
+            if (TryString(msg, "role") != "user") return (false, null);
+            if (!msg.TryGetProperty("content", out var content)) return (true, null);
+            if (content.ValueKind == JsonValueKind.String) return (true, content.GetString());
+            if (content.ValueKind != JsonValueKind.Array) return (true, null);
+            // Content-массив: сплошной tool_result — служебная отдача инструмента,
+            // не пользовательский ряд → продолжаем поиск прежнего текста. Массив с любым
+            // пользовательским блоком (image и пр., в т.ч. смешанный) или пустой — чужой
+            // ряд: сравнить со строкой хода нельзя, вердикт null без продолжения.
+            var hasToolResult = false;
+            foreach (var block in content.EnumerateArray())
             {
-                var line = lines[i].TrimEnd('\r');
-                if (line.Length == 0) continue;
-                // Быстрый отсев без парсинга всей строки
-                if (!line.Contains("\"type\":\"user\"", StringComparison.Ordinal)
-                    && !line.Contains("\"type\": \"user\"", StringComparison.Ordinal)) continue;
-                try
+                if (block.ValueKind == JsonValueKind.Object && TryString(block, "type") == "tool_result")
                 {
-                    using var doc = JsonDocument.Parse(line);
-                    var root = doc.RootElement;
-                    if (!root.TryGetProperty("message", out var msg)) continue;
-                    // Служебные вставки CLI (isMeta «Continue…», task-notification) — не стартовые
-                    // тексты ходов: проскакиваем, durability текста хода они не отменяют
-                    if (root.TryGetProperty("isMeta", out var meta) && meta.ValueKind == JsonValueKind.True) continue;
-                    if (root.TryGetProperty("origin", out var origin)
-                        && origin.ValueKind == JsonValueKind.Object
-                        && origin.TryGetProperty("kind", out var ok)
-                        && ok.GetString() == "task-notification") continue;
-                    if (!msg.TryGetProperty("role", out var role) || role.GetString() != "user") continue;
-                    // Content-массив (вложения) — чужой пользовательский ход: сравнить со строкой
-                    // хода нельзя, durability недоказуема — НЕ ищем дальше (safe: без skip)
-                    if (!msg.TryGetProperty("content", out var content)) return null;
-                    return content.ValueKind == JsonValueKind.String ? content.GetString() : null;
+                    hasToolResult = true;
+                    continue;
                 }
-                catch (JsonException) { /* обрезанная/битая строка хвоста — идём дальше к целым */ }
+                return (true, null);
             }
-            return null;
+            return hasToolResult ? (false, null) : (true, null);
         }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[TranscriptProbe] Не удалось прочитать хвост транскрипта {transcriptPath}: {ex.Message}");
-            return null;
-        }
+        catch (JsonException) { return (false, null); /* обрезанная/битая строка — идём дальше к целым */ }
     }
 }

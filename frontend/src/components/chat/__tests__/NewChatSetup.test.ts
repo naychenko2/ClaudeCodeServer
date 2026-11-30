@@ -65,22 +65,16 @@ function render(session: Session, proj: Project | null = project) {
   return { ...m, onSessionUpdated };
 }
 
-// Пилюля по её подписи: кнопок в экране три (срок/история/теги), различаются только
-// текстом подписи — это и есть то, что человек видит на экране
-function pillByLabel(n: any, label: string): any | null {
-  const buttons: any[] = [];
-  const walk = (x: any): void => {
-    if (x.nodeType === 1 && x.nodeName === 'BUTTON') buttons.push(x);
-    for (const c of x.childNodes ?? []) walk(c);
-  };
-  walk(n);
-  return buttons.find(b => textNodes(b).join('').includes(label)) ?? null;
-}
+// Строка настройки по её testid (с Ш8 вместо трёх пилюль — одна строка-ссылка
+// chat-settings-toggle, панель открывается кликом по ней)
+const rowBtn = (m: { container: ReturnType<typeof mount>['container'] }): any => {
+  const b = findNodeByAttr(m.container as never, 'data-testid', 'chat-settings-toggle');
+  expect(b, 'строки настройки чата нет').not.toBeNull();
+  return b;
+};
 
-const openDossiers = (m: { container: ReturnType<typeof mount>['container'] }) => {
-  const btn = pillByLabel(m.container, 'История решений');
-  expect(btn).not.toBeNull();
-  act(() => { (reactProps(btn as never)!.onClick as () => void)(); });
+const openSettings = (m: { container: ReturnType<typeof mount>['container'] }) => {
+  act(() => { (reactProps(rowBtn(m))!.onClick as () => void)(); });
 };
 const switchNode = (m: { container: ReturnType<typeof mount>['container'] }) =>
   findNodeByAttr(m.container as never, 'aria-label', 'Не сохранять решения из этого чата');
@@ -107,7 +101,7 @@ describe('NewChatSetup: выключение opt-out в приватном ча�
       code: 'private_chat_dossiers',
     }));
     const m = render(s);
-    openDossiers(m);
+    openSettings(m);
     const sw = switchNode(m);
     expect(sw).not.toBeNull();
     expect(sw!.getAttribute('aria-checked')).toBe('true');
@@ -129,7 +123,7 @@ describe('NewChatSetup: выключение opt-out в приватном ча�
   it('409 с незнакомым кодом → нейтральный текст (код человеку не показывается), тумблер прежний', async () => {
     updateMock.mockRejectedValue(httpError(409, { error: 'что-то другое', code: 'other_code' }));
     const m = render(privateChat());
-    openDossiers(m);
+    openSettings(m);
     await act(async () => { (reactProps(switchNode(m) as never)!.onClick as () => void)(); });
     expect(toastMock).toHaveBeenCalledTimes(1);
     const [, text] = toastMock.mock.calls[0] as [string, string];
@@ -141,7 +135,7 @@ describe('NewChatSetup: выключение opt-out в приватном ча�
   it('ошибка без тела (сетевой сбой) → тот же нейтральный текст', async () => {
     updateMock.mockRejectedValue(new Error('сеть недоступна'));
     const m = render(privateChat());
-    openDossiers(m);
+    openSettings(m);
     await act(async () => { (reactProps(switchNode(m) as never)!.onClick as () => void)(); });
     expect(toastMock).toHaveBeenCalledTimes(1);
     const [, text] = toastMock.mock.calls[0] as [string, string];
@@ -154,7 +148,7 @@ describe('NewChatSetup: выключение opt-out в приватном ча�
     const updated = { ...s, excludeFromDossiers: false } as Session;
     updateMock.mockResolvedValue(updated);
     const m = render(s);
-    openDossiers(m);
+    openSettings(m);
     await act(async () => { (reactProps(switchNode(m) as never)!.onClick as () => void)(); });
     expect(updateMock).toHaveBeenCalledWith(s, { excludeFromDossiers: false });
     expect(m.onSessionUpdated).toHaveBeenCalledWith(updated);
@@ -162,79 +156,80 @@ describe('NewChatSetup: выключение opt-out в приватном ча�
   });
 });
 
-// QA-P1G (находка Глеба на дельта-ревью QA-P1F): пилюли «Время жизни» и «История решений»
-// в пустом чате не гейтились по роли: редактор общего проекта выбирал срок и получал
-// 403 owner_settings (бэковый OwnerSettingsGate — настройки закрыты и редактору, и читателю).
-// Теперь тот же гейт, что у кнопок шапки (ExpiryButton.tsx:36): пилюля неактивна с причиной,
-// панель не открывается, поля не уходят на PUT. Владелец, обычный проект (без myRole) и чат
-// вне проекта — как раньше; «Теги» вне owner-гейта (в PUT редактору открыты name/tags,
-// participantGate.ts:69). Приватный переключатель — отдельная дверь автора, не трогается.
-// Мутация «пилюли не гейтятся» (в NewChatSetup settingsDenied = null) → оба ролевых кейса
-// красные: клик открывает панель и поле уходит в updateChatFields; откат — зелёный.
+// QA-P1G (находка Глеба на дельта-ревью QA-P1F): «Время жизни» и «История решений» в
+// пустом чате гейтятся по роли: редактор/читатель общего проекта получают 403 owner_settings
+// (бэковый OwnerSettingsGate). С Ш8 (находка 1.1 п.1: ряд пилюль свёрнут в одну строку)
+// тот же держится граница, но в другой форме: строка активна (она ведёт к панели), а
+// недоступные настройки в панели показаны причиной вместо контролов — поля не уходят на
+// PUT вовсе. Владелец, обычный проект (без myRole) и чат вне проекта — как раньше; «Теги»
+// вне owner-гейта (в PUT редактору открыты name/tags, participantGate.ts:69). Приватный
+// переключатель — отдельная дверь автора, не трогается.
+// Мутация «настройки не гейтятся» (в NewChatSetup settingsDenied = null) → оба ролевых
+// кейса красные: вместо причины в панели открывается ExpiryPicker/тумблер; откат — зелёный.
 describe('NewChatSetup: участник общего проекта (QA-P1G)', () => {
-  const pillBtn = (m: { container: ReturnType<typeof mount>['container'] }, label: string): any => {
-    const b = pillByLabel(m.container, label);
-    expect(b, `пилюля не найдена: ${label}`).not.toBeNull();
-    return b;
-  };
   const click = (b: any): void => { act(() => { (reactProps(b as never)!.onClick as () => void)(); }); };
 
   for (const role of ['editor', 'reader'] as const) {
-    it(`${role}: «Время жизни» и «История решений» выключены с причиной; клик не открывает панель и не шлёт поле`, () => {
+    it(`${role}: в панели — причина вместо контролов владельца; поле не шлётся`, () => {
       const m = render(chat(), sharedProject(role));
-      const exp = pillBtn(m, 'Время жизни');
-      const dos = pillBtn(m, 'История решений');
-      expect(exp.getAttribute('disabled')).not.toBeNull();
-      expect(exp.getAttribute('title')).toContain(OWNER_SETTINGS_DENIED);
-      expect(dos.getAttribute('disabled')).not.toBeNull();
-      expect(dos.getAttribute('title')).toContain(OWNER_SETTINGS_DENIED);
-      // «неактивен» проверяется поведением: даже прямой клик не открывает панель и
-      // не выпускает поле на updateChatFields — бэковый отказ не обещается запросом
-      click(exp);
-      click(dos);
+      const row = rowBtn(m);
+      // Строка активна: она ведёт к панели (сама ничего не меняет)
+      expect(row.getAttribute('disabled'), 'строка настройки выключена').toBeNull();
+      click(row);
+      const text = textNodes(m.container).join('');
+      // Причина — видимым текстом в секции (title на 360 не читается, тот же приём,
+      // что у выключенного селектора собеседника)
+      expect(text, 'причины отказа настроек владельца нет').toContain(OWNER_SETTINGS_DENIED);
+      // «недоступна» проверяется поведением: контролов нет — поле не уходит на PUT
+      expect(text, 'участнику открылся выбор срока').not.toContain('Временный чат удалится сам');
+      expect(switchNode(m), 'участнику открылся тумблер opt-out').toBeNull();
       expect(updateMock).not.toHaveBeenCalled();
       expect(m.onSessionUpdated).not.toHaveBeenCalled();
-      // панель не открылась: ни тумблера opt-out, ни описания ExpiryPicker в DOM нет
-      expect(switchNode(m)).toBeNull();
-      expect(textNodes(m.container).join('')).not.toContain('Временный чат удалится сам');
     });
   }
 
-  it('редактору «Теги» можно (в PUT открыты name/tags) — пилюля активна, без причины', () => {
+  it('редактору «Теги» можно (в PUT открыты name/tags) — тело тегов открыто', () => {
     const m = render(chat(), sharedProject('editor'));
-    const tags = pillBtn(m, 'Теги');
-    expect(tags.getAttribute('disabled')).toBeNull();
-    expect(tags.getAttribute('title')).toBeNull();
+    click(rowBtn(m));
+    expect(textNodes(m.container).join(''), 'теги закрыты редактору').toContain('Тегов пока нет');
   });
 
-  it('владельцу (myRole: owner) — активны без причины, панель открывается и работает как раньше', async () => {
+  it('владельцу (myRole: owner) — без причины, панель открывается и работает как раньше', async () => {
     const s = chat({ excludeFromDossiers: true });
     const updated = { ...s, excludeFromDossiers: false } as Session;
     updateMock.mockResolvedValue(updated);
     const m = render(s, sharedProject('owner'));
-    const exp = pillBtn(m, 'Время жизни');
-    expect(exp.getAttribute('disabled')).toBeNull();
-    expect(exp.getAttribute('title')).toBeNull();
-    openDossiers(m);
+    const row = rowBtn(m);
+    expect(row.getAttribute('disabled'), 'строка настройки выключена владельцу').toBeNull();
+    click(row);
+    const text = textNodes(m.container).join('');
+    expect(text, 'причина там, где её быть не должно').not.toContain(OWNER_SETTINGS_DENIED);
+    expect(text, 'выбор срока не открылся').toContain('Временный чат удалится сам');
     await act(async () => { (reactProps(switchNode(m) as never)!.onClick as () => void)(); });
     expect(updateMock).toHaveBeenCalledWith(s, { excludeFromDossiers: false });
     expect(m.onSessionUpdated).toHaveBeenCalledWith(updated);
   });
 
-  it('обычный проект (без myRole) — активны без причины, как раньше', () => {
+  it('обычный проект (без myRole) — все три настройки открыты, причины нет', () => {
     const m = render(chat());
-    for (const label of ['Время жизни', 'История решений', 'Теги']) {
-      const b = pillBtn(m, label);
-      expect(b.getAttribute('disabled'), label).toBeNull();
-      expect(b.getAttribute('title'), label).toBeNull();
-    }
+    click(rowBtn(m));
+    const text = textNodes(m.container).join('');
+    expect(text, 'выбор срока не открылся').toContain('Временный чат удалится сам');
+    expect(switchNode(m), 'тумблер opt-out не отренился').not.toBeNull();
+    expect(text, 'теги не открылись').toContain('Тегов пока нет');
+    expect(text, 'гейт там, где его быть не должно').not.toContain(OWNER_SETTINGS_DENIED);
   });
 
-  it('чат вне проекта — «Время жизни» активно, «История решений» не показывается (как раньше)', () => {
+  it('чат вне проекта — строка и панель только про срок; «История решений» и «Теги» не показываются', () => {
     const m = render(chat(), null);
-    const exp = pillBtn(m, 'Время жизни');
-    expect(exp.getAttribute('disabled')).toBeNull();
-    expect(exp.getAttribute('title')).toBeNull();
-    expect(pillByLabel(m.container, 'История решений')).toBeNull();
+    const collapsed = textNodes(m.container).join('');
+    expect(collapsed, 'срока в строке нет').toContain('Время жизни:');
+    expect(collapsed, '«История решений» показана чату вне проекта').not.toContain('История решений:');
+    expect(collapsed, '«Теги» показаны чату вне проекта').not.toContain('Теги:');
+    click(rowBtn(m));
+    const text = textNodes(m.container).join('');
+    expect(text, 'выбор срока не открылся').toContain('Временный чат удалится сам');
+    expect(switchNode(m), 'тумблер opt-out появился').toBeNull();
+    expect(text, 'теги появились').not.toContain('Тегов пока нет');
   });
 });

@@ -762,9 +762,14 @@ public sealed class TurnProcessHost
 
     private async Task ReviveStuckSessionAsync(string sessionId, SessionEntry entry)
     {
-        await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Active);
+        // Инвариант: чат показан активным ⇒ объяснение уже в ленте. Карточка «ход сброшен»
+        // (и её рассылка) — раньше смены статуса. Регресс a7ee1a52b: consumer записи на
+        // Task.Run, рассылка опаздывала за поллингом статуса — клиент/тест видели Active
+        // без карточки. Порядок внутри карточки («запись → рассылка», durable до видимого)
+        // не меняется: здесь лишь не пускаем Active раньше, чем карточка дошла до ленты.
         await _sessionHistory.AddWorkLoopStoppedNoticeAsync(sessionId, "stuck_reset",
             "Зависший ход сброшен — чат снова доступен.");
+        await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Active);
     }
 
     // «Стоп» замораживает очередь (не чистит): сообщения остаются ждать возобновления,

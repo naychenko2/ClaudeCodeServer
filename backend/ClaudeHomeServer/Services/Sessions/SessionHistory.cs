@@ -198,7 +198,14 @@ public sealed class SessionHistory
     {
         if (!_store.Sessions.TryGetValue(sessionId, out var entry) || entry.Accumulator is not { } acc) return;
         acc.Append(new StoredWorkLoopStoppedMessage(reason, text));
-        await acc.SaveSnapshotAsync(_history);
+        // Сбой записи не роняет публикацию карточки (тот же контракт, что у SavePlanCardAsync и
+        // AppendStoredAsync): барьер логируется, карточка остаётся в аккумуляторе — следующий
+        // барьер допишет её на диск; рассылка WorkLoopStoppedMessage уходит всегда.
+        try { await acc.SaveSnapshotAsync(_history); }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Сохранение истории после карточки остановки ({SessionId}) не удалось", sessionId);
+        }
         await _store.BroadcastAsync(sessionId, new WorkLoopStoppedMessage(reason, text));
     }
 
@@ -227,7 +234,13 @@ public sealed class SessionHistory
             return;
 
         acc.Append(new StoredWorkLoopStoppedMessage(reason, text));
-        await acc.SaveSnapshotAsync(_history);
+        // Тот же контракт, что у AddWorkLoopStoppedNoticeAsync: сбой записи не роняет
+        // публикацию карточки server_restart — логируем и рассылаем всегда.
+        try { await acc.SaveSnapshotAsync(_history); }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Сохранение истории после карточки server_restart ({SessionId}) не удалось", sessionId);
+        }
         await _store.BroadcastAsync(sessionId, new WorkLoopStoppedMessage(reason, text));
     }
 

@@ -221,4 +221,198 @@ public class TranscriptProbeTests : IDisposable
         var path = WriteTranscript();
         TranscriptProbe.LastToolUseIsDeployOrRollback(path).Should().BeFalse();
     }
+
+    // --- FindSteerProofIds: batch-проба набора steer-id одним обратным проходом (P1 · durable-формы) ---
+    // Точные доказательства: (1) user.uuid=id; (2) attachment queued_command source_uuid=id;
+    // (3) queue-operation remove reason=absorbed_mid_turn commandUuid=id.
+    // enqueue, remove с другой причиной, assistant, api-request-blob и подстрока без точной
+    // структуры — не доказательства. Формы ниже — образец боевых JSONL-форм, не реальные транскрипты.
+
+    private static string UserUuidLine(string uuid)
+        => $$$"""{"type":"user","uuid":"{{{uuid}}}","message":{"role":"user","content":"уточнение"}}""";
+
+    private static string QueuedAttachLine(string sourceUuid, string prompt = "уточнение")
+        => $$$"""{"type":"attachment","attachment":{"type":"queued_command","prompt":"{{{prompt}}}","source_uuid":"{{{sourceUuid}}}"}}""";
+
+    private static string AbsorbedRemoveLine(string commandUuid)
+        => $$$"""{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","commandUuid":"{{{commandUuid}}}"}""";
+
+    private static string EnqueueLine(string commandUuid)
+        => $$$"""{"type":"queue-operation","operation":"enqueue","commandUuid":"{{{commandUuid}}}"}""";
+
+    private static string RemoveLine(string commandUuid, string reason)
+        => $$$"""{"type":"queue-operation","operation":"remove","reason":"{{{reason}}}","commandUuid":"{{{commandUuid}}}"}""";
+
+    private static string AssistantUuidLine(string uuid)
+        => $$$"""{"type":"assistant","uuid":"{{{uuid}}}","message":{"role":"assistant","content":"ответ"}}""";
+
+    private static string ApiRequestBlobLine(string uuid)
+        => $$$"""{"type":"api-request-blob","uuid":"{{{uuid}}}","blob":"..."}""";
+
+    private static HashSet<string> Prove(string path, params string[] ids)
+        => TranscriptProbe.FindSteerProofIds(path, ids);
+
+    //batch: все три точные формы доказываются за один проход.
+    [Fact]
+    public void Batch_ТриТочныеФормы_Доказываются()
+    {
+        var path = WriteTranscript(
+            AssistantUuidLine("noise"),
+            UserUuidLine("u1"),
+            QueuedAttachLine("q1"),
+            AbsorbedRemoveLine("r1"));
+        Prove(path, "u1", "q1", "r1").Should().BeEquivalentTo("u1", "q1", "r1");
+    }
+
+    //batch: enqueue — не доставка (строка поставили в очередь, до модели она не дошла).
+    [Fact]
+    public void Batch_Enqueue_НеДоказательство()
+        => Prove(WriteTranscript(EnqueueLine("r1")), "r1").Should().BeEmpty();
+
+    //batch: remove с другой причиной — не доставка (только absorbed_mid_turn).
+    [Fact]
+    public void Batch_RemoveСДругойПричиной_НеДоказательство()
+    {
+        var path = WriteTranscript(RemoveLine("r1", "expired"), RemoveLine("r1", ""));
+        Prove(path, "r1").Should().BeEmpty();
+    }
+
+    //batch: assistant-запись с этим uuid — не доказательство (форма не user).
+    [Fact]
+    public void Batch_Assistant_НеДоказательство()
+        => Prove(WriteTranscript(AssistantUuidLine("u1")), "u1").Should().BeEmpty();
+
+    //batch: api-request-blob с этим uuid — не доказательство.
+    [Fact]
+    public void Batch_ApiRequestBlob_НеДоказательство()
+        => Prove(WriteTranscript(ApiRequestBlobLine("u1")), "u1").Should().BeEmpty();
+
+    //batch: подстрока без точной структуры — не доказательство: uuid в чужом поле
+    // (queued_command в prompt, id в value) не делает строку доказательством.
+    [Fact]
+    public void Batch_ПодСтрокаБезСтруктуры_НеДоказательство()
+    {
+        var inPrompt = """{"type":"attachment","attachment":{"type":"queued_command","prompt":"упомянут id-1 в тексте"}}""";
+        var inValue = """{"type":"event","value":{"ref":"id-1"}}""";
+        Prove(WriteTranscript(inPrompt, inValue), "id-1").Should().BeEmpty();
+    }
+
+    //batch: нет файла / null-путь / пустой набор id — пустое множество, без исключения.
+    [Fact]
+    public void Batch_ФайлаНет_ПустоеМножество()
+    {
+        TranscriptProbe.FindSteerProofIds(null, new[] { "u1" }).Should().BeEmpty();
+        Prove(Path.Combine(_root, "нет-такого.jsonl"), "u1").Should().BeEmpty();
+        Prove(WriteTranscript(UserUuidLine("u1"))).Should().BeEmpty();
+    }
+
+    //batch: нет потолка 256 КиБ — id раньше последних 256 КиБ находится: проход идёт блоками
+    // до начала файла, пока не доказаны все id.
+    [Fact]
+    public void Batch_IdРаньшеПоследних256КиБ_Находится()
+    {
+        var filler = string.Concat(Enumerable.Repeat("x", 200));
+        var lines = new List<string> { UserUuidLine("old-1") };
+        for (var i = 0; i < 2000; i++)
+            lines.Add($$$"""{"type":"assistant","uuid":"fill-{{{i}}}","message":{"role":"assistant","content":"{{{filler}}}"}}""");
+        var path = WriteTranscript(lines.ToArray());
+        new FileInfo(path).Length.Should().BeGreaterThan(300 * 1024, "id обязан лежать дальше 256 КиБ от конца");
+        Prove(path, "old-1").Should().BeEquivalentTo("old-1");
+    }
+
+    //batch: строка через границу блока (64 КиБ) склеивается и распознаётся: хвост строки
+    // в ближних блоках, начало — дальше 256 КиБ от конца. Строка длиннее 256 КиБ: иначе
+    // ни граница блока в неё не попадёт, ни потолок старого хвоста её не пропустит.
+    [Fact]
+    public void Batch_СтрокаЧерезГраницуБлока_Склеивается()
+    {
+        var filler = string.Concat(Enumerable.Repeat("x", 200));
+        var lines = new List<string>();
+        for (var i = 0; i < 320; i++)
+            lines.Add($$$"""{"type":"assistant","uuid":"fill-{{{i}}}","message":{"role":"assistant","content":"{{{filler}}}"}}""");
+        lines.Add(QueuedAttachLine("q-boundary", string.Concat(Enumerable.Repeat("p", 300_000))));
+        var path = WriteTranscript(lines.ToArray());
+        var bytes = File.ReadAllBytes(path);
+        var len = bytes.LongLength;
+        var boundary = len - 64 * 1024;
+        var lastNl = Array.FindLastIndex(bytes, b => b == (byte)'\n'); // завершающий перевод строки
+        var prevNl = -1; // предыдущий перевод строки — начало последней содержательной строки
+        for (var i = lastNl - 1; i >= 0; i--)
+            if (bytes[i] == (byte)'\n') { prevNl = i; break; }
+        var lineStart = prevNl + 1;
+        (lineStart < boundary && boundary < len - 1).Should().BeTrue(
+            $"граница блока ({boundary}) обязана попадать внутрь последней строки [{lineStart}, {len})");
+        (lineStart < len - 256 * 1024).Should().BeTrue("начало строки обязано быть дальше 256 КиБ от конца");
+        Prove(path, "q-boundary").Should().BeEquivalentTo("q-boundary");
+    }
+
+    //batch: битый хвост (незавершённая последняя строка — CLI дописывает прямо сейчас) не
+    // принимается за целую: её id недоказан; целые строки перед ней — доказаны.
+    [Fact]
+    public void Batch_БитыйХвост_НеДоказывает()
+    {
+        var path = Path.Combine(_root, $"{Guid.NewGuid():N}.jsonl");
+        File.WriteAllText(path, UserUuidLine("u1") + "\n" + """{"type":"user","uuid":"half-1","message":{"role":"us""");
+        Prove(path, "u1", "half-1").Should().BeEquivalentTo("u1");
+    }
+
+    //batch: битая строка в середине файла пропускается, поиск продолжается до id дальше.
+    // Битая строка содержит запрошенный id (усечённая запись) — до парсинга доходит, и всё
+    // равно не становится доказательством и не останавливает проход.
+    [Fact]
+    public void Batch_БитаяСтрокаВсередине_ПоискПродолжается()
+    {
+        var path = Path.Combine(_root, $"{Guid.NewGuid():N}.jsonl");
+        File.WriteAllText(path, QueuedAttachLine("q1") + "\n" + """{"type":"user","uuid":"q1""" + "\n" + UserUuidLine("u2") + "\n");
+        Prove(path, "q1", "u2").Should().BeEquivalentTo("q1", "u2");
+    }
+
+    //batch: два одновременных прохода по одному path не смешивают результаты — буферы и
+    // набор найденного локальны вызову. Заодно: строка, дописанная во время прохода, вправе
+    // не попасть в начатый вызов (её увидит следующий).
+    [Fact]
+    public async Task Batch_ОдновременныеЧтения_НеСмешиваютРезультаты()
+    {
+        var path = Path.Combine(_root, $"{Guid.NewGuid():N}.jsonl");
+        File.AppendAllText(path, UserUuidLine("u1") + "\n");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var t1 = Task.Run(() => { var r = Prove(path, "u1"); gate.TrySetResult(); return r; });
+        var t2 = Task.Run(() => { gate.Task.Wait(TimeSpan.FromSeconds(10)); return Prove(path, "late-1"); });
+        (await t1).Should().BeEquivalentTo("u1");
+        // дописываем доказательство после начала второго чтения — оно может в него не попасть
+        File.AppendAllText(path, UserUuidLine("late-1") + "\n");
+        (await t2).Should().NotContain("u1");
+        Prove(path, "late-1").Should().BeEquivalentTo("late-1"); // следующий вызов его видит
+    }
+
+    // --- Совместимость ContainsUserUuid: та же семантика через общий обратный проход ---
+
+    //ContainsUserUuid: прежняя user-форма по-прежнему доказывается.
+    [Fact]
+    public void ContainsUserUuid_ТочнаяUserФорма_True()
+        => TranscriptProbe.ContainsUserUuid(WriteTranscript(UserUuidLine("u1")), "u1").Should().BeTrue();
+
+    //ContainsUserUuid: чужой uuid и ложные формы (enqueue, assistant, подстрока) — false.
+    [Fact]
+    public void ContainsUserUuid_ЛожныеФормы_False()
+    {
+        var path = WriteTranscript(EnqueueLine("x1"), AssistantUuidLine("x2"), """{"type":"event","value":{"ref":"x3"}}""");
+        TranscriptProbe.ContainsUserUuid(path, "x1").Should().BeFalse();
+        TranscriptProbe.ContainsUserUuid(path, "x2").Should().BeFalse();
+        TranscriptProbe.ContainsUserUuid(path, "x3").Should().BeFalse();
+        TranscriptProbe.ContainsUserUuid(path, "нет-такого").Should().BeFalse();
+    }
+
+    //ContainsUserUuid: окно tailBytes сохранено — id раньше окна не доказывается (в отличие от
+    // batch-пробы без потолка).
+    [Fact]
+    public void ContainsUserUuid_ЗаОкном_False()
+    {
+        var filler = string.Concat(Enumerable.Repeat("x", 200));
+        var lines = new List<string> { UserUuidLine("old-1") };
+        for (var i = 0; i < 2000; i++)
+            lines.Add($$$"""{"type":"assistant","uuid":"fill-{{{i}}}","message":{"role":"assistant","content":"{{{filler}}}"}}""");
+        var path = WriteTranscript(lines.ToArray());
+        TranscriptProbe.ContainsUserUuid(path, "old-1", tailBytes: 64 * 1024).Should().BeFalse();
+    }
 }

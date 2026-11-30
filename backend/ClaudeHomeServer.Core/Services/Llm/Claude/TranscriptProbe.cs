@@ -54,6 +54,27 @@ public static class TranscriptProbe
         return File.Exists(byConvention) ? byConvention : null;
     }
 
+    // Batch-проба набора steer-id: ОДИН обратный проход по транскрипту вместо N чтений файла.
+    // Возвращает подмножество id, доказанных точными формами записей (IsSteerProofLine);
+    // недоказанные просто отсутствуют в результате. Путь null/нет файла/ошибка ФС — пустое
+    // множество: недоказанное не считается доставленным (в сторону потери, а не ложного «дошло»).
+    // Порядок вердикта и выбор точного пути (FindMainTranscriptExact) — вне этой функции:
+    // она лишь читает один файл, обход чужих профилей не добавляет.
+    public static HashSet<string> FindSteerProofIds(string? transcriptPath, IEnumerable<string>? ids)
+    {
+        var wanted = new HashSet<string>(StringComparer.Ordinal);
+        if (ids is not null)
+        {
+            foreach (var id in ids)
+                if (!string.IsNullOrEmpty(id)) wanted.Add(id);
+        }
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        if (transcriptPath is null || wanted.Count == 0) return found;
+        // Без потолка хвоста: поиск идёт до начала файла, пока не доказаны все id.
+        ScanTranscriptTail(transcriptPath, wanted, found, maxBytes: null);
+        return found;
+    }
+
     // Есть ли в транскрипте user-запись с этим uuid — доказательство, что строку ЧИТАЛ процесс
     // этой сессии (CLI пишет user-сообщение в .jsonl при приёме из stdin; тот же вывод, на котором
     // держится durability сабмита — см. LastUserText). Отличие от эха: эхо — сигнал stdout, его
@@ -61,42 +82,158 @@ public static class TranscriptProbe
     // false — файла нет, uuid не найден в хвосте, любая ошибка ФС: недоказанное не считается
     // доставленным (в сторону потери, а не ложного «дошло»).
     // Окно — хвост файла (дефолт тот же, что у соседних методов): проверка идёт сразу за
-    // хвостовым result, добавка лежала перед ним.
+    // хвостовым result, добавка лежала перед ним. Реализована через общий обратный проход
+    // (ScanTranscriptTail) с этим окном — та же семантика, что была, одной реализацией разбора.
     public static bool ContainsUserUuid(string? transcriptPath, string uuid, int tailBytes = 256 * 1024)
     {
         if (transcriptPath is null || string.IsNullOrEmpty(uuid)) return false;
+        var wanted = new HashSet<string>(StringComparer.Ordinal) { uuid };
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        ScanTranscriptTail(transcriptPath, wanted, found, maxBytes: Math.Max(0, tailBytes));
+        return found.Contains(uuid);
+    }
+
+    // --- Общий обратный проход транскрипта (batch-проба) ---
+
+    // Размер блока обратного чтения: границы блоков приходятся на произвольные байты —
+    // разрезанные строки склеиваются carry, см. ScanTranscriptTail.
+    private const int ScanBlockBytes = 64 * 1024;
+
+    // Общий обратный проход файла: с конца, блоками, до доказательства всех id либо начала
+    // файла (maxBytes == null) либо прочтения maxBytes байт. Буферы и набор найденного —
+    // локальны вызову (никакого общего static/экземплярного состояния): два одновременных
+    // прохода по одному path не смешивают результаты; строка, дописанная после начала прохода,
+    // вправе не попасть в этот вызов — она будет видна следующему.
+    // Неполная строка на границе блока склеивается (см. ниже) и парсится целой; строка без
+    // завершающего перевода на конце прочитанного — не целая: она может дописываться прямо
+    // сейчас, и её доказательством не считаем.
+    // Битые строки, отсутствующий файл и ошибки ФС оставляют соответствующие id недоказанными,
+    // без необработанного исключения.
+    private static void ScanTranscriptTail(string path, HashSet<string> wanted, HashSet<string> found, int? maxBytes)
+    {
         try
         {
-            using var fs = new FileStream(transcriptPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var tail = new byte[Math.Min(tailBytes, fs.Length)];
-            fs.Seek(-tail.Length, SeekOrigin.End);
-            fs.ReadExactly(tail);
-
-            // Быстрый отсев без парсинга: строки без этого uuid не смотрим вовсе. Битые края
-            // хвоста (разрезанные пополам) отсеиваются JsonException'ом.
-            foreach (var rawLine in System.Text.Encoding.UTF8.GetString(tail).Split('\n'))
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var pos = checked((int)fs.Length); // транскрипты — десятки МБ; гигантский файл даст overflow → ошибка → недоказанное
+            var readTotal = 0;
+            // Строка, разрезанная границей предыдущего (более ближнего к концу) блока: её хвост —
+            // первый прочитанный фрагмент того блока; tailKnown — что этот хвост прочитан (пустой
+            // хвост = граница попала ровно на перевод строки, строка целиком в следующем блоке).
+            // При чтении следующего (более дальнего) блока хвост дописывается к его концу:
+            // начало строки в этом блоке + хвост = целая строка. Строка длиннее блока режется
+            // несколько раз — хвост растёт и остаётся carry, пока не встретится её начало.
+            byte[] tail = Array.Empty<byte>();
+            var tailKnown = false;
+            while (pos > 0 && found.Count < wanted.Count && (maxBytes is null || readTotal < maxBytes))
             {
-                var line = rawLine.TrimEnd('\r');
-                if (line.Length == 0 || !line.Contains(uuid, StringComparison.Ordinal)) continue;
-                try
+                var size = Math.Min(ScanBlockBytes, pos);
+                if (maxBytes is not null) size = Math.Min(size, maxBytes.Value - readTotal);
+                pos -= size;
+                fs.Seek(pos, SeekOrigin.Begin);
+                var chunk = new byte[size + tail.Length];
+                fs.ReadExactly(chunk.AsSpan(0, size));
+                tail.CopyTo(chunk, size);
+                var known = tailKnown;
+                readTotal += size;
+
+                // Разбиение по байтам: 0x0A внутри многобайтовых UTF-8-символов не встречается,
+                // целые строки декодируются целиком. Первый фрагмент куска — хвост строки, начатой
+                // раньше: его начало — середина строки, он не парсится; цел только при достижении
+                // начала файла. Фрагменты между '\n' — целые строки с настоящим началом. Последний
+                // фрагмент: восстановленная строка (хвост дописан) или строка без переводa на конце
+                // прочитанного — последняя в файле и без переводa не считается целой (она может
+                // дописываться прямо сейчас); начало строки, чей хвост за пределами окна чтения,
+                // — тоже не целая.
+                var lineStart = 0;
+                for (var i = 0; i < chunk.Length; i++)
                 {
-                    using var doc = JsonDocument.Parse(line);
-                    var root = doc.RootElement;
-                    if (root.ValueKind != JsonValueKind.Object) continue;
-                    if (!root.TryGetProperty("type", out var t) || t.GetString() != "user") continue;
-                    if (root.TryGetProperty("uuid", out var u) && u.ValueKind == JsonValueKind.String
-                        && u.GetString() == uuid) return true;
+                    if (chunk[i] != (byte)'\n') continue;
+                    if (lineStart > 0 || pos == 0)
+                        ScanProofLine(chunk.AsSpan(lineStart, i - lineStart), wanted, found);
+                    lineStart = i + 1;
                 }
-                catch (JsonException) { /* обрезанная строка хвоста — идём дальше */ }
+                // Последний фрагмент: целая восстановленная строка (её хвост был carry) либо
+                // начало строки, хвост которой за пределами окна; при pos == 0 это последняя
+                // строка файла — без завершающего переводa не считается целой.
+                var rest = chunk.AsSpan(lineStart);
+                if (!rest.IsEmpty && known)
+                    ScanProofLine(rest, wanted, found);
+                if (pos == 0) break;
+                // Хвост строки, начатой за этой границей: начало куска до первого '\n'.
+                var firstNl = chunk.AsSpan(0, size).IndexOf((byte)'\n');
+                tail = firstNl == 0 ? [] : chunk.AsSpan(0, firstNl >= 0 ? firstNl : size + tail.Length).ToArray();
+                tailKnown = true;
             }
-            return false;
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[TranscriptProbe] Не удалось прочитать хвост транскрипта {transcriptPath}: {ex.Message}");
-            return false;
+            Console.Error.WriteLine($"[TranscriptProbe] Не удалось прочитать транскрипт {path}: {ex.Message}");
         }
     }
+
+    // Одна строка транскрипта: является ли она точным доказательством какого-то из id.
+    private static void ScanProofLine(ReadOnlySpan<byte> lineBytes, HashSet<string> wanted, HashSet<string> found)
+    {
+        var line = System.Text.Encoding.UTF8.GetString(lineBytes).TrimEnd('\r');
+        if (line.Length == 0) return;
+        // Быстрый отсев без парсинга: строки ни с одним из id не смотрим вовсе.
+        var hit = false;
+        foreach (var id in wanted)
+        {
+            if (line.Contains(id, StringComparison.Ordinal)) { hit = true; break; }
+        }
+        if (!hit) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(line);
+            if (IsSteerProofLine(doc.RootElement, wanted, out var provenId)) found.Add(provenId);
+        }
+        catch (JsonException) { /* обрезанная/битая строка — недоказанное, идём дальше */ }
+    }
+
+    // Точные формы доказательства доставки steer-id (P1 · durable-формы):
+    // (1) user-запись с этим uuid; (2) attachment queued_command с этим source_uuid;
+    // (3) queue-operation remove с reason=absorbed_mid_turn и этим commandUuid.
+    // enqueue, remove с другой причиной, assistant, api-request-blob и просто подстрока без
+    // точной структуры доказательством НЕ являются — формы проверяются полями, не текстом.
+    private static bool IsSteerProofLine(JsonElement root, HashSet<string> wanted, out string provenId)
+    {
+        provenId = "";
+        if (root.ValueKind != JsonValueKind.Object) return false;
+
+        // (1) user-запись с этим uuid — строку ЧИТАЛ процесс этой сессии (старая форма).
+        if (TryString(root, "type") == "user" && TryString(root, "uuid") is { } uuid && wanted.Contains(uuid))
+        {
+            provenId = uuid;
+            return true;
+        }
+
+        // (2) приложенный queued_command с этим source_uuid — CLI принял строку в очередь.
+        if (TryString(root, "type") == "attachment"
+            && root.TryGetProperty("attachment", out var att) && att.ValueKind == JsonValueKind.Object
+            && TryString(att, "type") == "queued_command"
+            && TryString(att, "source_uuid") is { } sourceUuid && wanted.Contains(sourceUuid))
+        {
+            provenId = sourceUuid;
+            return true;
+        }
+
+        // (3) remove из очереди с reason=absorbed_mid_turn и этим commandUuid — строка
+        // впиталась в идущий ход. enqueue и remove с другой причиной — не доставка.
+        if (TryString(root, "type") == "queue-operation"
+            && TryString(root, "operation") == "remove"
+            && TryString(root, "reason") == "absorbed_mid_turn"
+            && TryString(root, "commandUuid") is { } commandUuid && wanted.Contains(commandUuid))
+        {
+            provenId = commandUuid;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static string? TryString(JsonElement obj, string name)
+        => obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     // Целостность хвоста транскрипта (КР-наблюдаемость, этап 3): последняя непустая строка
     // JSONL обязана парситься и быть непустым объектом. Оборванная запись (kill посреди

@@ -170,6 +170,26 @@ public class FeatureStartContinuationTests : IClassFixture<TestWebApplicationFac
             r.RouteContinuationReason = reason;
         });
 
+    // Стартовое восстановление (StartAsync) с ожиданием попытки по конкретному эпику:
+    // recovery перебирает весь стор (фикстура общая на класс), шов должен ловить только
+    // свою запись — иначе первая чужая попытка (например pending без маршрута) завершит
+    // ожидание раньше, чем дойдёт своя.
+    private async Task StartRecoveryAndAwaitAsync(string epicId)
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Continuation.TestAfterTryDeliver = id => { if (id == epicId) tcs.TrySetResult(); };
+        try
+        {
+            await Continuation.StartAsync(CancellationToken.None);
+            var done = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(15)));
+            done.Should().BeSameAs(tcs.Task, "startup recovery не дошёл до попытки по эпику");
+        }
+        finally
+        {
+            Continuation.TestAfterTryDeliver = null;
+        }
+    }
+
     // ─── c1: событие будет ровно один раз; человеческая смена после sent не будит повторно ───
 
     [Fact]
@@ -288,6 +308,83 @@ public class FeatureStartContinuationTests : IClassFixture<TestWebApplicationFac
         record.RouteContinuation.Should().Be(FeatureStartRouteContinuation.Sent);
         record.RouteContinuationReason.Should().Contain("маркер");
         (await MarkerCountAsync(chatId, epicId)).Should().Be(1, "второго сообщения поиск не добавляет");
+    }
+
+    // ─── c2: startup recovery (StartAsync) — pending-запись после рестарта даёт ровно одну
+    //         доставку; хвост ревью R-B3 №1: раньше recovery не был покрыт ни одним тестом ───
+
+    [Fact]
+    public async Task StartupRecovery_PendingAfterRestart_OneDelivery()
+    {
+        var (projectId, sessionId) = await ArrangeAsync();
+        var (chatId, epicId) = await StartFeatureAsync(projectId, sessionId);
+        SetStatus(Sessions, chatId, SessionStatus.Active);
+
+        // Состояние прошлой жизни: маршрут записан (I7: после записи его не гасят), продолжение
+        // занято, подача не состоялась. Прямая запись модели (тот же приём, что SetPending):
+        // живой подписчик здесь не будится сигналом — довести может только startup recovery.
+        Tasks.GetById(epicId)!.Workflow = Route();
+        SetPending(epicId, "симулированный крах между claim и send");
+
+        await StartRecoveryAndAwaitAsync(epicId);
+
+        (await MarkerCountAsync(chatId, epicId)).Should().Be(1, "recovery доставляет ровно один раз");
+        RecordOf(epicId).RouteContinuation.Should().Be(FeatureStartRouteContinuation.Sent);
+
+        // Повторный recovery (пережил бы и второй рестарт): sent-запись вообще не попадает
+        // в попытку — ждём не хук (его не будет), а полный проход StartAsync.
+        await Continuation.StartAsync(CancellationToken.None);
+        (await MarkerCountAsync(chatId, epicId)).Should().Be(1, "после sent recovery не подаёт второй раз");
+    }
+
+    // ─── c2: окно «Flush прошёл, claim не записан» (хвост ревью R-B3 №2): accepted + None +
+    //         записанный маршрут — после рестарта ровно одна побудка ───
+
+    [Fact]
+    public async Task StartupRecovery_WindowBetweenFlushAndClaim_OneWake()
+    {
+        var (projectId, sessionId) = await ArrangeAsync();
+        var (chatId, epicId) = await StartFeatureAsync(projectId, sessionId);
+        SetStatus(Sessions, chatId, SessionStatus.Active);
+
+        // Состояние прошлой жизни: tasks.json с маршрутом дописан (Flush прошёл), а процесс
+        // упал до CAS — запись осталась None. Прямая запись модели без сигнала (тот же приём,
+        // что SetPending): живого ConfirmWorkflow в этой жизни не будет (I7: единственный
+        // писатель уже отработал), и без ветки None+маршрут recovery побудку не вернёт.
+        Tasks.GetById(epicId)!.Workflow = Route();
+
+        await StartRecoveryAndAwaitAsync(epicId);
+
+        (await MarkerCountAsync(chatId, epicId)).Should().Be(1, "окно между Flush и claim лечится recovery");
+        var record = RecordOf(epicId);
+        record.RouteContinuation.Should().Be(FeatureStartRouteContinuation.Sent);
+        record.RouteContinuationReason.Should().BeNull("доставлено — закрывающей причины нет");
+    }
+
+    // ─── c2: «вечный pending» без маршрута — с причиной и доводимый поздним сигналом
+    //         (хвост ревью R-B3 №3) ───
+
+    [Fact]
+    public async Task NoRoute_KeepsPendingWithReason_LaterSignalDelivers()
+    {
+        var (projectId, sessionId) = await ArrangeAsync();
+        var (chatId, epicId) = await StartFeatureAsync(projectId, sessionId);
+        SetStatus(Sessions, chatId, SessionStatus.Active);
+
+        // Попытка без записанного маршрута (путь resume по фиче без маршрута): остаётся
+        // pending с причиной — тихий отказ без записи недиагностируем.
+        var delivered = await Continuation.TryDeliverAsync(OwnerId, epicId);
+        delivered.Should().BeFalse();
+        var record = RecordOf(epicId);
+        record.RouteContinuation.Should().Be(FeatureStartRouteContinuation.Pending);
+        record.RouteContinuationReason.Should().Contain("маршрут");
+        (await MarkerCountAsync(chatId, epicId)).Should().Be(0);
+
+        // Позднее подтверждение маршрута доводит занятое до ровно одной подачи (тот же порядок,
+        // что у паузы): терминально здесь ничего не закрывается.
+        await ActAndWaitAsync(() => Tasks.ConfirmWorkflow(epicId, Route()));
+        (await MarkerCountAsync(chatId, epicId)).Should().Be(1);
+        RecordOf(epicId).RouteContinuation.Should().Be(FeatureStartRouteContinuation.Sent);
     }
 
     // ─── c2: два одновременных сигнала — один CAS-победитель, одна подача ───

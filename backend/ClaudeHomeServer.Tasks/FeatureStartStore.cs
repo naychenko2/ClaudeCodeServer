@@ -317,7 +317,9 @@ public sealed class FeatureStartStore
     // CAS занятия продолжения (B3): только accepted-записи, none→pending. Из двух одновременных
     // сигналов «маршрут записан» ровно один получает true — проигравший не шлёт второй побудки.
     // Это единственное решение «будить ли»; дальние переходы держат Mark/Note под тем же замком.
-    public bool TryClaimRouteContinuation(string tenantOwnerId, string reservedEpicId)
+    // reason — почему занято без сигнала маршрута (startup recovery по уже записанному маршруту,
+    // хвост ревью R-B3 №2); путь сигнала reason не пишет.
+    public bool TryClaimRouteContinuation(string tenantOwnerId, string reservedEpicId, string? reason = null)
     {
         lock (_fileLock)
         {
@@ -326,7 +328,7 @@ public sealed class FeatureStartStore
                 || found.RouteContinuation != FeatureStartRouteContinuation.None)
                 return false;
             found.RouteContinuation = FeatureStartRouteContinuation.Pending;
-            found.RouteContinuationReason = null;
+            found.RouteContinuationReason = TrimReason(reason);
             found.UpdatedAt = DateTime.UtcNow;
             Save();
             return true;

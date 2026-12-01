@@ -15,7 +15,9 @@ namespace ClaudeHomeServer.Tests.Services;
 // Durable-доставка карточки авто-выбора маршрута (B2, разрез 6c51a42a §4): инвариант —
 // ровно одна карточка в сохранённом чате-источнике, и он переживает перезапуск процесса.
 // Каждый тест восстановления — НОВЫЙ экземпляр сервиса над тем же temp-store: именно так
-// выглядит следующий процесс. Ожидание — барьеры и TCS, пауз нет.
+// выглядит следующий процесс. Ожидание — барьеры и TCS; состояние доставки закрыть нечем:
+// сервис ставит Sent после своего барьера записи (H2, consumer очереди), поэтому сигнальный
+// тест ждёт состояния — конца цепочки, а не статуса в момент, когда запись спросили.
 public class FeatureWorkflowReportServiceTests : IDisposable
 {
     private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(10);
@@ -82,6 +84,20 @@ public class FeatureWorkflowReportServiceTests : IDisposable
         catch (TaskCanceledException) { return false; }
     }
 
+    // Ожидание состояния (конца цепочки доставки), а не паузы: цепочка закрывается Settle
+    // синхронно после возврата барьера записи — состояние её единственный наблюдаемый конец.
+    // Ограниченный опрос с watchdog'ом: false — не «не дождались», а провал ожидания.
+    private static async Task<bool> AwaitStateAsync(Func<bool> reached)
+    {
+        var deadline = DateTime.UtcNow + Watchdog;
+        while (!reached())
+        {
+            if (DateTime.UtcNow > deadline) return false;
+            await Task.Delay(5);
+        }
+        return true;
+    }
+
     // ── Сигнал и стартовое восстановление ───────────────────────────────────────────
 
     // Сигнал TaskManager.WorkflowReportPending (запись маршрута только что случилась) —
@@ -98,6 +114,11 @@ public class FeatureWorkflowReportServiceTests : IDisposable
         // pending-отчёт и после удачного Flush даёт сигнал.
         ConfirmAutoChoice(f, WorkflowConfirmationSources.Model);
         (await AwaitBarrierAsync(gate)).Should().BeTrue("сигнал должен дойти до записи карточки");
+
+        // Запись идёт через consumer'а очереди (H2): Sent сервис ставит после возврата своего
+        // барьера — ждём состояния (конца цепочки), а не статуса в момент запроса записи.
+        (await AwaitStateAsync(() => Report(f)?.State == FeatureWorkflowReportStates.Sent))
+            .Should().BeTrue("доставка закрыла отчёт после записи");
 
         Report(f)!.State.Should().Be(FeatureWorkflowReportStates.Sent);
         (await StoredCardsAsync(f)).Should().ContainSingle();

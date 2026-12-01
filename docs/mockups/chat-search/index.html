@@ -1,0 +1,770 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Home · быстрый поиск по чатам</title>
+<!--
+  Дизайн-1: три варианта поиска в веб-рейле, состояния и CLI/TUI.
+  featureId: 07d51fb9-f748-4afb-bfd6-5bd5b1943a81; stepRef: design-1; role: design.
+  Сырые значения живут только в блоке токенов ниже (копия theme.css/design.ts).
+  Дальше — только var(--c-*), шкалы FS/SP/R/SHADOW и геометрия TB/ISLAND/MODAL_W.
+  Файл самодостаточен: сеть, сборка и внешние ресурсы не нужны.
+-->
+<style>
+:root {
+  color-scheme: light;
+  /* C.* — frontend/src/lib/theme.css, светлая тема */
+  --c-bg-main:#F4F0E8; --c-bg-panel:#EDE7DC; --c-bg-card:#FBF8F2; --c-bg-white:#FFFFFF;
+  --c-bg-selected:#E8E1D4; --c-bg-inset:#E7E0D2;
+  --c-text-heading:#2A251F; --c-text-primary:#39332B; --c-text-secondary:#756B5E; --c-text-muted:#9A8F7E;
+  --c-on-accent:#FBF8F2; --c-accent:#D97757; --c-accent-light:#F4ECE1; --c-accent-muted:#EAD3C5;
+  --c-border:#E0D7C8; --c-border-light:#E8E1D4; --c-divider:#DDD4C4; --c-track:#D8CFBE; --c-progress-track:#D8CFBE;
+  --c-overlay:rgba(23,19,15,.42);
+  --c-success:#5E8B4E; --c-success-bg:#E9F1E8; --c-success-text:#3F7A4F;
+  --c-warning:#C9923E; --c-warning-bg:#FBEFE0; --c-warning-text:#8A6A28;
+  --c-danger:#B4452F; --c-danger-bg:#FBF1EC; --c-danger-text:#B4452F; --c-danger-border:#F5C6BF;
+  --c-info:#3E7CA6; --c-info-bg:#E7EFF5;
+  --c-nav-ink:#2A251F; --c-on-nav-ink:#F4ECE1;
+  --shadow-focus:0 0 0 3px rgba(217,119,87,.14);
+  --shadow-card:0 2px 8px rgba(60,50,35,.05);
+  --shadow-island:0 1px 2px rgba(60,50,35,.06),0 6px 20px rgba(60,50,35,.10);
+  --shadow-modal:0 24px 60px rgba(23,19,15,.40);
+  --shadow-sheet:0 -8px 40px rgba(23,19,15,.22);
+  --shadow-thumb:0 1px 3px rgba(42,37,31,.12);
+  /* FS / SP / R / TB / ISLAND / MODAL_W — frontend/src/lib/design.ts */
+  --fs-xxs:10px; --fs-xs:11px; --fs-sm:12px; --fs-base:13px; --fs-md:14px; --fs-lg:16px; --fs-xl:18px; --fs-h2:22px; --fs-h1:28px;
+  --sp-xxs:2px; --sp-xs:4px; --sp-sm:8px; --sp-md:12px; --sp-lg:16px; --sp-xl:24px; --sp-xxl:32px; --sp-xxxl:48px;
+  --r-sm:6px; --r-md:8px; --r-lg:10px; --r-xl:12px; --r-xxl:14px; --r-pill:9px; --r-modal:20px; --r-sheet:22px; --r-max:999px; --r-full:50%;
+  --tb-hit:32px; --tb-hit-header:24px; --tb-hit-mobile:40px; --tb-header:52px; --tb-header-mobile:56px;
+  --island-header:40px; --modal-wide:720px; --z-modal:1000;
+  --font-sans:"Hanken Grotesk",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --font-serif:"PT Serif",Georgia,serif;
+  --font-mono:"JetBrains Mono","Cascadia Mono","Courier New",monospace;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --c-bg-main:#201C18; --c-bg-panel:#272320; --c-bg-card:#2E2A25; --c-bg-white:#2E2A25;
+  --c-bg-selected:#38332D; --c-bg-inset:#1B1815;
+  --c-text-heading:#F2ECE1; --c-text-primary:#EDE6DB; --c-text-secondary:#B3A897; --c-text-muted:#8A8072;
+  --c-on-accent:#201C18; --c-accent:#E38A6A; --c-accent-light:#3A2E27; --c-accent-muted:#4A362C;
+  --c-border:#3D3830; --c-border-light:#34302A; --c-divider:#454037; --c-track:#453F37; --c-progress-track:#5C544A;
+  --c-overlay:rgba(0,0,0,.62);
+  --c-success:#7CB86A; --c-success-bg:#232E20; --c-success-text:#8FCB79;
+  --c-warning:#E0AC5A; --c-warning-bg:#322717; --c-warning-text:#E7B96E;
+  --c-danger:#E8785E; --c-danger-bg:#331F1B; --c-danger-text:#EE8A72; --c-danger-border:#5A302A;
+  --c-info:#5FA0CC; --c-info-bg:#1E2A33;
+  --c-nav-ink:#EDE6DB; --c-on-nav-ink:#201C18;
+  --shadow-focus:0 0 0 3px rgba(227,138,106,.24);
+  --shadow-card:0 2px 8px rgba(0,0,0,.25);
+  --shadow-island:0 1px 2px rgba(0,0,0,.30),0 6px 20px rgba(0,0,0,.40);
+  --shadow-modal:0 24px 60px rgba(0,0,0,.65);
+  --shadow-sheet:0 -8px 40px rgba(0,0,0,.58);
+  --shadow-thumb:0 1px 3px rgba(0,0,0,.35);
+}
+* { box-sizing:border-box; }
+html,body { margin:0; min-width:280px; min-height:100%; }
+body { background:var(--c-bg-main); color:var(--c-text-primary); font:var(--fs-base)/1.45 var(--font-sans); }
+button,input { font:inherit; }
+button { color:inherit; touch-action:manipulation; }
+button:not(:disabled) { cursor:pointer; }
+button:focus-visible,input:focus-visible,[tabindex]:focus-visible { outline:none; box-shadow:var(--shadow-focus); }
+[hidden] { display:none!important; }
+::selection { background:var(--c-accent-muted); color:var(--c-text-heading); }
+
+/* Обвязка прототипа — не часть продукта. */
+.prototype-bar { position:sticky; top:0; z-index:20; display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-sm) var(--sp-md); padding:var(--sp-md) var(--sp-lg); background:var(--c-bg-card); border-bottom:1px solid var(--c-border); }
+.prototype-title { margin:0 var(--sp-sm) 0 0; color:var(--c-text-heading); font:500 var(--fs-xl)/1.25 var(--font-serif); }
+.view-switch,.option-switch { display:flex; flex-wrap:wrap; gap:var(--sp-xxs); padding:var(--sp-xxs); border-radius:var(--r-pill); background:var(--c-bg-inset); }
+.view-switch button,.option-switch button { min-height:var(--tb-hit); padding:var(--sp-xs) var(--sp-md); border:0; border-radius:var(--r-md); background:transparent; color:var(--c-text-secondary); font-size:var(--fs-sm); }
+.view-switch button[aria-pressed="true"],.option-switch button[aria-pressed="true"] { background:var(--c-bg-white); color:var(--c-text-heading); box-shadow:var(--shadow-thumb); font-weight:650; }
+.prototype-controls { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-sm); margin-left:auto; }
+.control-label { color:var(--c-text-muted); font-size:var(--fs-xs); }
+.page { max-width:1440px; margin:0 auto; padding:var(--sp-lg); }
+.lead { display:flex; align-items:flex-start; justify-content:space-between; gap:var(--sp-lg); margin:0 0 var(--sp-md); }
+.lead h2 { margin:0 0 var(--sp-xs); color:var(--c-text-heading); font:500 var(--fs-h2)/1.25 var(--font-serif); }
+.lead p { margin:0; max-width:760px; color:var(--c-text-secondary); }
+.boundary-note { display:flex; gap:var(--sp-sm); align-items:flex-start; margin:0 0 var(--sp-lg); padding:var(--sp-md); border-radius:var(--r-xl); background:var(--c-info-bg); color:var(--c-text-primary); }
+.boundary-note strong { color:var(--c-text-heading); }
+.showcase { display:grid; grid-template-columns:minmax(0,1fr) 360px; gap:var(--sp-xl); align-items:start; }
+.showcase > section { min-width:0; }
+.caption { margin:0 0 var(--sp-sm); color:var(--c-text-muted); font-size:var(--fs-xs); font-weight:650; }
+.desktop-scroll { position:relative; max-width:100%; min-width:0; overflow:auto; padding:var(--sp-xs) var(--sp-xs) var(--sp-lg); }
+.app { position:relative; display:grid; grid-template-columns:var(--rail-w) minmax(0,1fr); width:840px; height:680px; overflow:hidden; border:1px solid var(--c-border-light); border-radius:var(--r-xxl); background:var(--c-bg-main); box-shadow:var(--shadow-island); }
+.chat-rail { min-width:0; display:flex; flex-direction:column; overflow:hidden; border-right:1px solid var(--c-border-light); border-radius:var(--r-xxl) 0 0 var(--r-xxl); background:var(--c-bg-white); }
+.rail-header { flex:0 0 var(--island-header); display:flex; align-items:center; gap:var(--sp-sm); padding:0 var(--sp-md); background:var(--c-bg-inset); color:var(--c-text-heading); }
+.rail-header strong { font-size:var(--fs-base); }
+.count { color:var(--c-text-muted); font:var(--fs-xs) var(--font-mono); }
+.count-as-badge { display:inline-flex; align-items:center; min-height:16px; padding:0 var(--sp-xs); border:1px solid var(--c-border); border-radius:var(--r-max); background:var(--c-bg-selected); color:var(--c-text-secondary); font:700 var(--fs-xxs)/1 var(--font-mono); }
+.toolbar { flex:0 0 auto; display:flex; align-items:center; gap:var(--sp-xs); padding:var(--sp-sm) var(--sp-md); border-bottom:1px solid var(--c-border-light); background:var(--c-bg-panel); }
+.app[data-tier="compact"] .toolbar { padding:var(--sp-sm); gap:var(--sp-xs); }
+.toolbar-spacer { flex:1; }
+.toolbar .ui-icon-button { width:var(--tb-hit-header); height:var(--tb-hit-header); }
+.toolbar .ui-icon-button svg,.toolbar .ui-button svg { width:13px; height:13px; }
+.ui-button,.ui-icon-button,.ui-result,.ui-text-button { border:0; }
+.ui-button { display:inline-flex; align-items:center; justify-content:center; gap:var(--sp-xs); min-height:var(--tb-hit-header); padding:0 10px; border-radius:var(--r-md); background:var(--c-accent); color:var(--c-on-accent); font-size:var(--fs-sm); font-weight:650; white-space:nowrap; }
+.ui-button.secondary { background:var(--c-bg-selected); color:var(--c-text-heading); }
+.ui-button.ghost { background:transparent; color:var(--c-text-secondary); }
+.ui-button.full { width:100%; }
+.ui-icon-button { position:relative; flex:0 0 auto; display:inline-flex; align-items:center; justify-content:center; width:var(--tb-hit); height:var(--tb-hit); padding:0; border-radius:var(--r-md); background:transparent; color:var(--c-text-muted); }
+.ui-icon-button:hover,.ui-icon-button[aria-pressed="true"] { background:var(--c-bg-selected); color:var(--c-text-heading); }
+.ui-icon-button[aria-pressed="true"] { box-shadow:inset 0 0 0 1px var(--c-accent-muted); }
+.ui-icon-button svg,.ui-button svg,.search-icon svg,.ui-text-button svg { width:16px; height:16px; }
+.app[data-tier="compact"] .new-label { display:none; }
+.app[data-tier="compact"] .new-chat { width:var(--tb-hit-header); padding:0; }
+.app[data-tier="compact"] .group-labels { display:none; }
+.app[data-tier="compact"] .desktop-only { display:none; }
+/* Шапка острова в покое чистая: счётчик виден всегда, ряд нейтральных иконок проявляется по наведению (PanelShell controlsFade). */
+.rail-header-actions { display:flex; align-items:center; gap:var(--sp-xs); flex-shrink:0; margin-left:auto; opacity:0; transition:opacity .1s ease-out; }
+.app:hover .rail-header-actions,.chat-rail:focus-within .rail-header-actions { opacity:1; }
+.rail-header .ui-icon-button { width:var(--tb-hit-header); height:var(--tb-hit-header); }
+.rail-header .ui-icon-button svg { width:13px; height:13px; }
+.rail-header .new-chat { min-height:var(--tb-hit-header); }
+.pinned-slot { flex-shrink:0; opacity:.55; transition:opacity .1s ease-out; }
+.app:hover .pinned-slot,.chat-rail:focus-within .pinned-slot { opacity:1; }
+.search-zone { flex:0 0 auto; display:grid; gap:var(--sp-sm); padding:var(--sp-sm) var(--sp-md) var(--sp-md); border-bottom:1px solid var(--c-border-light); background:var(--c-bg-panel); }
+.app[data-tier="compact"] .search-zone { padding:var(--sp-sm); }
+.search-field { display:flex; align-items:center; gap:var(--sp-sm); min-height:var(--tb-hit); padding:0 var(--sp-sm); border:1px solid var(--c-border); border-radius:var(--r-xl); background:var(--c-bg-white); }
+.search-field:focus-within { border-color:var(--c-accent); box-shadow:var(--shadow-focus); }
+.search-icon { display:flex; flex:0 0 auto; color:var(--c-text-muted); }
+.search-field:focus-within .search-icon { color:var(--c-accent); }
+.search-field input { flex:1; min-width:0; height:var(--tb-hit); padding:0; border:0; outline:0; background:transparent; color:var(--c-text-heading); font-size:var(--fs-md); }
+.search-field input::placeholder { color:var(--c-text-muted); opacity:1; }
+.clear-search { width:24px; height:24px; min-height:24px; }
+.scope-row { display:flex; align-items:center; gap:var(--sp-sm); min-width:0; }
+.scope-switch { display:grid; grid-template-columns:1fr 1fr; flex:1; min-width:0; gap:var(--sp-xxs); padding:var(--sp-xxs); border-radius:var(--r-pill); background:var(--c-bg-inset); }
+.scope-switch button { min-width:0; min-height:28px; padding:var(--sp-xs); overflow:hidden; border:0; border-radius:var(--r-md); background:transparent; color:var(--c-text-secondary); font-size:var(--fs-sm); text-overflow:ellipsis; white-space:nowrap; }
+.scope-switch button[aria-pressed="true"] { background:var(--c-bg-white); color:var(--c-text-heading); box-shadow:var(--shadow-thumb); font-weight:650; }
+.scope-hint { color:var(--c-text-muted); font-size:var(--fs-xs); white-space:nowrap; }
+.app[data-tier="compact"] .scope-hint { display:none; }
+.chat-scroll { flex:1; min-height:0; overflow:auto; padding:var(--sp-sm); background:var(--c-bg-white); }
+.date-divider { display:flex; align-items:center; gap:var(--sp-sm); margin:var(--sp-xs) 0; color:var(--c-text-muted); font-size:var(--fs-xs); }
+.date-divider::after { content:""; flex:1; border-top:1px solid var(--c-border-light); }
+.chat-card { display:block; width:100%; margin:0 0 var(--sp-xs); padding:var(--sp-md); border:1px solid transparent; border-radius:var(--r-xl); background:transparent; text-align:left; }
+.chat-card:hover { background:var(--c-bg-selected); }
+.chat-card.active { border-color:var(--c-accent-muted); background:var(--c-accent-light); }
+.chat-card-title { display:block; overflow:hidden; color:var(--c-text-heading); font-weight:650; text-overflow:ellipsis; white-space:nowrap; }
+.chat-card-meta { display:block; margin-top:var(--sp-xxs); overflow:hidden; color:var(--c-text-muted); font-size:var(--fs-xs); text-overflow:ellipsis; white-space:nowrap; }
+.center { min-width:0; display:flex; flex-direction:column; background:var(--c-bg-main); }
+.center-header { display:flex; align-items:center; gap:var(--sp-sm); min-height:var(--tb-header); padding:0 var(--sp-lg); border-bottom:1px solid var(--c-border-light); background:var(--c-bg-card); }
+.center-header strong { overflow:hidden; color:var(--c-text-heading); text-overflow:ellipsis; white-space:nowrap; }
+.center-feed { flex:1; padding:var(--sp-xl); }
+.message { max-width:560px; margin-bottom:var(--sp-lg); padding:var(--sp-lg); border:1px solid var(--c-border-light); border-radius:var(--r-xxl); background:var(--c-bg-card); box-shadow:var(--shadow-card); }
+.message-meta { margin-bottom:var(--sp-sm); color:var(--c-text-muted); font-size:var(--fs-xs); }
+.message p { margin:0; }
+.composer { margin:0 var(--sp-lg) var(--sp-lg); padding:var(--sp-md); border:1px solid var(--c-border); border-radius:var(--r-xxl); background:var(--c-bg-white); color:var(--c-text-muted); }
+
+/* Плоская выдача поиска: в рейле и в оверлее — один анатомический ряд. */
+.results-head { display:flex; align-items:center; justify-content:space-between; gap:var(--sp-sm); margin:var(--sp-xs) 0 var(--sp-sm); color:var(--c-text-muted); font-size:var(--fs-xs); }
+.project-divider { display:flex; align-items:center; gap:var(--sp-xs); margin:var(--sp-md) 0 var(--sp-xs); color:var(--c-text-secondary); font-size:var(--fs-xs); font-weight:650; }
+.project-divider svg { flex:0 0 auto; width:16px; height:16px; }
+.project-divider:first-child { margin-top:0; }
+.result-list { display:grid; gap:var(--sp-xs); }
+.ui-result { display:block; width:100%; min-width:0; padding:var(--sp-md); border:1px solid transparent; border-radius:var(--r-xl); background:transparent; text-align:left; }
+.ui-result:hover { background:var(--c-bg-selected); }
+.ui-result[aria-selected="true"] { border-color:var(--c-accent-muted); background:var(--c-accent-light); }
+.result-top { display:flex; align-items:baseline; gap:var(--sp-sm); min-width:0; }
+.result-title { flex:1; min-width:0; overflow:hidden; color:var(--c-text-heading); font-weight:650; text-overflow:ellipsis; white-space:nowrap; }
+.result-date { flex:0 0 auto; color:var(--c-text-muted); font:var(--fs-xxs) var(--font-mono); }
+.result-snippet { display:-webkit-box; margin:var(--sp-xs) 0; overflow:hidden; color:var(--c-text-secondary); font-size:var(--fs-sm); line-height:1.45; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+.result-meta { display:flex; align-items:center; gap:var(--sp-xs); min-width:0; color:var(--c-text-muted); font-size:var(--fs-xs); }
+.result-meta .project-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.avatar { display:inline-flex; flex:0 0 auto; align-items:center; justify-content:center; width:20px; height:20px; border-radius:var(--r-full); background:var(--c-bg-selected); color:var(--c-text-heading); font-size:var(--fs-xxs); font-weight:700; }
+mark { padding:0 var(--sp-xxs); border-radius:var(--r-sm); background:var(--c-accent-light); color:var(--c-text-heading); box-shadow:inset 0 -1px 0 var(--c-accent); }
+.ui-result[aria-selected="true"] mark { background:var(--c-bg-white); }
+.state { min-height:220px; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:var(--sp-xl) var(--sp-md); text-align:center; }
+.state-icon { display:flex; margin-bottom:var(--sp-md); color:var(--c-text-muted); }
+.state h3 { margin:0 0 var(--sp-xs); color:var(--c-text-heading); font-size:var(--fs-md); }
+.state p { max-width:340px; margin:0; color:var(--c-text-secondary); font-size:var(--fs-sm); }
+.state-actions { display:flex; flex-wrap:wrap; justify-content:center; gap:var(--sp-sm); margin-top:var(--sp-lg); }
+.state.error { margin:var(--sp-sm); border:1px solid var(--c-danger-border); border-radius:var(--r-xl); background:var(--c-danger-bg); }
+.state.error .state-icon,.state.error h3 { color:var(--c-danger-text); }
+.loading-rows { display:grid; gap:var(--sp-sm); }
+.skeleton { padding:var(--sp-md); border-radius:var(--r-xl); background:var(--c-bg-selected); }
+.skeleton span { display:block; height:var(--sp-sm); border-radius:var(--r-max); background:var(--c-progress-track); }
+.skeleton span:first-child { width:62%; margin-bottom:var(--sp-sm); }
+.skeleton span:last-child { width:88%; }
+.loading-label { margin-top:var(--sp-md); color:var(--c-text-muted); font-size:var(--fs-sm); text-align:center; }
+
+/* Вариант В — ui/Modal, MODAL_W.wide; на мобиле тот же поиск становится шторкой. */
+.search-overlay { position:absolute; inset:0; z-index:var(--z-modal); display:flex; align-items:center; justify-content:center; padding:var(--sp-lg); background:var(--c-overlay); }
+.search-modal { width:var(--modal-wide); max-width:100%; max-height:100%; display:flex; flex-direction:column; overflow:hidden; border-radius:var(--r-modal); background:var(--c-bg-main); box-shadow:var(--shadow-modal); }
+.modal-title-row { display:flex; align-items:center; gap:var(--sp-sm); padding:var(--sp-lg) var(--sp-lg) 0; }
+.modal-title-row h3 { flex:1; margin:0; color:var(--c-text-heading); font:500 var(--fs-h2)/1.25 var(--font-serif); }
+.modal-search-head { display:grid; gap:var(--sp-sm); padding:var(--sp-md) var(--sp-lg) var(--sp-lg); border-bottom:1px solid var(--c-border-light); }
+.modal-results { min-height:0; overflow:auto; padding:var(--sp-md) var(--sp-lg) var(--sp-lg); }
+.modal-footer { display:flex; flex-wrap:wrap; gap:var(--sp-xs) var(--sp-lg); padding:var(--sp-sm) var(--sp-lg); border-top:1px solid var(--c-border-light); color:var(--c-text-muted); font-size:var(--fs-xs); }
+kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); border-radius:var(--r-sm); background:var(--c-bg-card); color:var(--c-text-heading); font:var(--fs-xxs) var(--font-mono); box-shadow:var(--shadow-thumb); }
+
+/* Мобильный кадр и ui/Modal bottom-sheet. */
+.phone { position:relative; width:360px; max-width:100%; height:720px; overflow:hidden; border:1px solid var(--c-border-light); border-radius:var(--r-xxl); background:var(--c-bg-white); box-shadow:var(--shadow-island); }
+.mobile-header { min-height:var(--tb-header-mobile); display:flex; align-items:center; gap:var(--sp-sm); padding:0 var(--sp-lg); background:var(--c-bg-card); border-bottom:1px solid var(--c-border-light); }
+.mobile-header strong { flex:1; color:var(--c-text-heading); }
+.mobile-toolbar { display:flex; align-items:center; gap:var(--sp-sm); padding:var(--sp-sm) var(--sp-lg); border-bottom:1px solid var(--c-border-light); background:var(--c-bg-panel); }
+.mobile-toolbar .new-chat { flex:1; }
+.mobile-toolbar .ui-button { min-height:var(--tb-hit-mobile); }
+.mobile-toolbar .ui-icon-button { width:var(--tb-hit-mobile); height:var(--tb-hit-mobile); }
+.mobile-list { padding:var(--sp-sm); }
+.sheet-overlay { position:absolute; inset:0; display:flex; align-items:flex-end; background:var(--c-overlay); }
+.search-sheet { width:100%; max-height:92%; display:flex; flex-direction:column; overflow:hidden; border-radius:var(--r-sheet) var(--r-sheet) 0 0; background:var(--c-bg-main); box-shadow:var(--shadow-sheet); }
+.sheet-handle-row { display:flex; align-items:center; justify-content:space-between; padding:var(--sp-md) var(--sp-md) var(--sp-xs) var(--sp-lg); }
+.sheet-handle { width:38px; height:var(--sp-xs); border-radius:var(--r-max); background:var(--c-track); }
+.sheet-handle-row .ui-icon-button { width:var(--tb-hit-mobile); height:var(--tb-hit-mobile); }
+.sheet-title { margin:0; padding:0 var(--sp-lg); color:var(--c-text-heading); font:500 21px/1.25 var(--font-serif); }
+.sheet-head { display:grid; gap:var(--sp-sm); padding:var(--sp-md) var(--sp-lg) var(--sp-lg); }
+.sheet-head .search-field,.sheet-head .search-field input { min-height:var(--tb-hit-mobile); }
+.sheet-head .scope-switch button { min-height:var(--tb-hit-mobile); }
+.sheet-results { min-height:0; overflow:auto; padding:0 var(--sp-lg) var(--sp-lg); }
+.sheet-footer { padding:var(--sp-sm) var(--sp-lg) calc(var(--sp-sm) + env(safe-area-inset-bottom)); border-top:1px solid var(--c-border-light); color:var(--c-text-muted); font-size:var(--fs-xs); }
+.mobile-gate-note { margin:var(--sp-md) 0 0; padding:var(--sp-md); border-radius:var(--r-xl); background:var(--c-bg-inset); color:var(--c-text-secondary); font-size:var(--fs-sm); }
+
+.keyboard-spec { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:var(--sp-sm); margin-top:var(--sp-xl); }
+.key-card { padding:var(--sp-md); border:1px solid var(--c-border-light); border-radius:var(--r-xl); background:var(--c-bg-card); }
+.key-card strong { display:block; margin-bottom:var(--sp-xs); color:var(--c-text-heading); }
+.key-card p { margin:0; color:var(--c-text-secondary); font-size:var(--fs-sm); }
+
+/* Каталог состояний. */
+.state-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--sp-lg); }
+.state-card { min-width:0; overflow:hidden; border:1px solid var(--c-border-light); border-radius:var(--r-xxl); background:var(--c-bg-white); box-shadow:var(--shadow-card); }
+.state-card-head { padding:var(--sp-md); border-bottom:1px solid var(--c-border-light); background:var(--c-bg-panel); }
+.state-card-head h3 { margin:0 0 var(--sp-xs); color:var(--c-text-heading); font-size:var(--fs-md); }
+.state-card-head p { margin:0; color:var(--c-text-secondary); font-size:var(--fs-sm); }
+.state-card .search-zone { border-bottom:0; }
+.state-card .state { min-height:200px; }
+.scope-comparison { display:grid; grid-template-columns:1fr 1fr; gap:var(--sp-lg); margin-top:var(--sp-xl); }
+.scope-panel { min-width:0; padding:var(--sp-lg); border:1px solid var(--c-border-light); border-radius:var(--r-xxl); background:var(--c-bg-card); }
+.scope-panel h3 { margin:0 0 var(--sp-sm); color:var(--c-text-heading); font-size:var(--fs-lg); }
+.scope-panel p { margin:0 0 var(--sp-md); color:var(--c-text-secondary); }
+
+/* CLI/TUI — та же терминальная сетка, не отдельный продукт. */
+.cli-controls { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp-md); margin-bottom:var(--sp-lg); }
+.terminal-stack { display:grid; gap:var(--sp-xl); }
+.terminal-wrap { max-width:100%; overflow:auto; padding-bottom:var(--sp-sm); }
+.terminal { --cell-h:20px; width:max-content; min-width:0; overflow:hidden; border:1px solid var(--c-border); background:var(--c-bg-main); color:var(--c-text-primary); font:var(--fs-md)/var(--cell-h) var(--font-mono); }
+.tui-row { display:flex; width:max-content; height:var(--cell-h); white-space:pre; }
+.tui-cell { display:block; height:var(--cell-h); overflow:hidden; white-space:pre; }
+.tui-head { background:var(--c-bg-panel); color:var(--c-text-heading); }
+.tui-side { background:var(--c-bg-main); }
+.tui-main { background:var(--c-bg-white); }
+.tui-rule { color:var(--c-divider); }
+.tui-meta { color:var(--c-text-secondary); }
+.tui-muted { color:var(--c-text-muted); }
+.tui-heading { color:var(--c-text-heading); font-weight:700; }
+.tui-accent { color:var(--c-accent); }
+.tui-selected { background:var(--c-accent-light); color:var(--c-text-heading); }
+.tui-status { background:var(--c-bg-card); color:var(--c-text-secondary); }
+.tui-danger { color:var(--c-danger-text); }
+.terminal mark { padding:0; box-shadow:none; text-decoration:underline; text-decoration-color:var(--c-accent); }
+.cli-note { max-width:900px; margin-top:var(--sp-lg); padding:var(--sp-lg); border-radius:var(--r-xl); background:var(--c-bg-inset); color:var(--c-text-secondary); }
+.cli-note h3 { margin:0 0 var(--sp-sm); color:var(--c-text-heading); }
+.cli-note ul { margin:0; padding-left:var(--sp-xl); }
+
+.toast { position:fixed; right:var(--sp-lg); bottom:var(--sp-lg); z-index:calc(var(--z-modal) + 1); max-width:min(420px,calc(100% - var(--sp-xxl))); padding:var(--sp-md) var(--sp-lg); border:1px solid var(--c-border); border-radius:var(--r-xl); background:var(--c-bg-card); color:var(--c-text-heading); box-shadow:var(--shadow-modal); }
+@media (max-width:1100px) {
+  .showcase { grid-template-columns:1fr; }
+  .phone { justify-self:center; }
+  .state-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .keyboard-spec { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:640px) {
+  .page { padding:var(--sp-md) 0 var(--sp-xl); }
+  .lead,.boundary-note,.state-grid,.scope-comparison,.cli-controls,.cli-note { margin-left:var(--sp-md); margin-right:var(--sp-md); }
+  .lead { display:block; }
+  .prototype-bar { padding:var(--sp-sm) var(--sp-md); }
+  .prototype-title { width:100%; }
+  .prototype-controls { margin-left:0; }
+  .state-grid,.scope-comparison { grid-template-columns:1fr; }
+  .keyboard-spec { grid-template-columns:1fr; margin-left:var(--sp-md); margin-right:var(--sp-md); }
+  .desktop-scroll { padding-left:0; }
+  .caption { margin-left:var(--sp-md); }
+}
+@media (prefers-reduced-motion:reduce) {
+  *,*::before,*::after { animation:none!important; transition:none!important; scroll-behavior:auto!important; }
+}
+</style>
+</head>
+<body>
+<header class="prototype-bar">
+  <h1 class="prototype-title">Быстрый поиск по чатам</h1>
+  <nav class="view-switch" aria-label="Раздел макета">
+    <button type="button" data-action="view" data-value="a" aria-pressed="true">А · Строка</button>
+    <button type="button" data-action="view" data-value="b" aria-pressed="false">Б · Тулбар</button>
+    <button type="button" data-action="view" data-value="c" aria-pressed="false">В · Оверлей</button>
+    <button type="button" data-action="view" data-value="states" aria-pressed="false">Состояния</button>
+    <button type="button" data-action="view" data-value="cli" aria-pressed="false">CLI/TUI</button>
+  </nav>
+  <div class="prototype-controls">
+    <span id="tierControl"><span class="control-label">Ширина</span>
+      <span class="option-switch" role="group" aria-label="Ширина рейла">
+        <button type="button" data-action="tier" data-value="comfort" aria-pressed="false">comfort</button>
+        <button type="button" data-action="tier" data-value="cozy" aria-pressed="true">cozy</button>
+        <button type="button" data-action="tier" data-value="compact" aria-pressed="false">compact</button>
+      </span>
+    </span>
+    <span id="scopeControl"><span class="control-label">Охват</span>
+      <span class="option-switch" role="group" aria-label="Охват поиска">
+        <button type="button" data-action="scope" data-value="project" aria-pressed="true">Этот проект</button>
+        <button type="button" data-action="scope" data-value="global" aria-pressed="false">Все проекты</button>
+      </span>
+    </span>
+    <span id="stateControl"><span class="control-label">Состояние</span>
+      <span class="option-switch" role="group" aria-label="Состояние выдачи">
+        <button type="button" data-action="state" data-value="results" aria-pressed="true">Выдача</button>
+        <button type="button" data-action="state" data-value="empty" aria-pressed="false">Пусто</button>
+        <button type="button" data-action="state" data-value="short" aria-pressed="false">1 символ</button>
+        <button type="button" data-action="state" data-value="loading" aria-pressed="false">Загрузка</button>
+        <button type="button" data-action="state" data-value="none" aria-pressed="false">Нет результатов</button>
+        <button type="button" data-action="state" data-value="error" aria-pressed="false">Ошибка</button>
+      </span>
+    </span>
+    <span><span class="control-label">Тема</span>
+      <span class="option-switch" role="group" aria-label="Тема макета">
+        <button type="button" data-action="theme" data-value="light" aria-pressed="true">Светлая</button>
+        <button type="button" data-action="theme" data-value="dark" aria-pressed="false">Тёмная</button>
+      </span>
+    </span>
+  </div>
+</header>
+<main class="page">
+  <section id="webView">
+    <div class="lead">
+      <div>
+        <h2 id="variantTitle">А · Постоянная строка</h2>
+        <p id="variantDescription"></p>
+      </div>
+    </div>
+    <div class="boundary-note">
+      <span aria-hidden="true">ⓘ</span>
+      <div><strong>Граница хоткея:</strong> <kbd>Ctrl</kbd>+<kbd>K</kbd> уже открывает AI-палитру. Здесь он фокусирует поиск только когда клавиатурный фокус находится внутри рейла чатов. <kbd>/</kbd> открывает поиск при видимом рейле из любого места вне полей ввода. На таче автофокуса нет: клавиатура появляется только после явного тапа по полю.</div>
+    </div>
+    <div class="showcase">
+      <section aria-label="Десктопный вариант">
+        <p class="caption" id="desktopCaption"></p>
+        <div class="desktop-scroll"><div id="desktopApp"></div></div>
+      </section>
+      <section aria-label="Мобильный вариант">
+        <p class="caption">Мобила · 360 CSS · поиск шторкой ui/Modal</p>
+        <div id="mobilePhone"></div>
+        <p class="mobile-gate-note"><strong>Гейт A1:</strong> открытие шторки не фокусирует поле на touch. Фокус остаётся внутри диалога на кнопке «Закрыть»; в поле он попадает только явным тапом. На десктопе с клавиатурой поле получает фокус сразу.</p>
+      </section>
+    </div>
+    <section class="keyboard-spec" aria-label="Клавиатурный контракт">
+      <div class="key-card"><strong><kbd>Ctrl</kbd>+<kbd>K</kbd> · только в рейле</strong><p>Раскрывает строку и фокусирует поле. Вне рейла по-прежнему работает глобальная AI-палитра.</p></div>
+      <div class="key-card"><strong><kbd>/</kbd> · при видимом рейле</strong><p>Открывает поиск вне input/textarea/contenteditable. Существующие меню фильтров и создания чата не затрагиваются.</p></div>
+      <div class="key-card"><strong><kbd>↑</kbd><kbd>↓</kbd> и <kbd>Enter</kbd></strong><p>Стрелки двигают активную строку, Enter открывает чат и подсвечивает найденное сообщение в ленте.</p></div>
+      <div class="key-card"><strong><kbd>Esc</kbd> · сначала сброс</strong><p>Непустой запрос очищается. Повторный Esc сворачивает Б, закрывает В или снимает фокус в А. Остальные фильтры не сбрасываются.</p></div>
+    </section>
+  </section>
+
+  <section id="statesView" hidden>
+    <div class="lead"><div><h2>Состояния выдачи</h2><p>Все пять состояний показаны на одной анатомии строки поиска. Ниже — оба состояния охвата: проектный по умолчанию и явно включённый глобальный.</p></div></div>
+    <div id="stateGrid" class="state-grid"></div>
+    <div id="scopeComparison" class="scope-comparison"></div>
+  </section>
+
+  <section id="cliView" hidden>
+    <div class="lead"><div><h2>CLI/TUI · поиск в существующей сетке</h2><p>Не новый продукт: те же header → rule → sidebar/main → status → rule → composer, ширины sidebar 32/26 и drawer до 32 ячеек из <code>cli/src/tui/layout.ts</code>. Существующий <kbd>Ctrl</kbd>+<kbd>K</kbd> расширяется до поиска по сообщениям; <kbd>Ctrl</kbd>+<kbd>F</kbd> остаётся локальным фильтром.</p></div></div>
+    <div class="cli-controls">
+      <span class="control-label">Охват во всех кадрах</span>
+      <span class="option-switch" role="group" aria-label="Охват поиска в терминале">
+        <button type="button" data-action="scope" data-value="project" aria-pressed="true">Текущий проект</button>
+        <button type="button" data-action="scope" data-value="global" aria-pressed="false">Все проекты</button>
+      </span>
+      <span class="control-label"><kbd>Ctrl</kbd>+<kbd>G</kbd> переключает охват внутри открытого поиска</span>
+    </div>
+    <div id="terminalStack" class="terminal-stack"></div>
+    <aside class="cli-note">
+      <h3>Что меняется в текущем TUI</h3>
+      <ul>
+        <li>В рейле над «Проектами» появляются две строки: «Поиск · Ctrl+K» и тихий индикатор охвата. «Фильтр · Ctrl+F» остаётся отдельной строкой; резерв служебных строк в <code>view.ts</code> увеличивается с 6 до 8.</li>
+        <li>Существующий search-оверлей центра получает фрагмент сообщения, персону и дату. <code>SearchRow</code> расширяется этими полями; подсветка совпадения — <code>accent</code> плюс underline, чтобы смысл не зависел от цвета и <code>NO_COLOR</code>.</li>
+        <li><code>Ctrl+K</code> — текущий контекст, <code>Ctrl+G</code> — «Этот проект / Все проекты», <code>Ctrl+F</code> — прежний фильтр видимого списка. <code>Esc</code> закрывает верхний слой и не становится interrupt.</li>
+        <li>В глобальном неполном ответе честно печатаем «проверено N из M проектов», а не «больше нет». На 40 колонках те же строки живут в drawer за <code>☰</code>.</li>
+      </ul>
+    </aside>
+  </section>
+</main>
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script>
+(() => {
+  'use strict';
+  const S = { view:'a', theme:'light', tier:'cozy', scope:'project', state:'results', query:'поиск', searchOpen:true, mobileOpen:true, selected:0 };
+  const WIDTH = { comfort:440, cozy:320, compact:240 };
+  const VARIANT = {
+    a:{ title:'А · Постоянная строка', description:'Поле всегда над списком: самый прямой путь для частого поиска, но две строки постоянно отнимают высоту у чатов. На мобиле постоянная строка заменяется кнопкой и той же шторкой.' },
+    b:{ title:'Б · Раскрытие в тулбаре', description:'Рекомендуемый вариант: в покое рейл остаётся прежним, поиск раскрывается по месту из IconButton, Ctrl+K внутри рейла или «/». Выдача заменяет список, поэтому контекст и высота панели не прыгают.' },
+    c:{ title:'В · Оверлей Ctrl+K', description:'Отдельная палитра ui/Modal поверх рейла: больше места фрагментам и группам проектов, но сильнее отрывает от списка и требует аккуратного разведения с глобальной AI-палитрой.' },
+  };
+  const RESULTS = [
+    { id:'search', title:'Быстрый поиск по чатам', project:'AI Home', persona:'Софья', initials:'СО', date:'17:20', snippet:'Ищем по названиям и содержимому сообщений: быстрый поиск нужен и в веб-рейле, и в CLI/TUI.' },
+    { id:'rail', title:'Макеты рейла чатов', project:'AI Home', persona:'Майя', initials:'МА', date:'18:14', snippet:'Проверяю, где поиск не отнимет место у списка и как строка сложится на compact-ступени.' },
+    { id:'index', title:'Индекс истории сообщений', project:'AI Home', persona:'Александр', initials:'АЛ', date:'вчера', snippet:'SQLite FTS5 вернёт фрагмент сообщения с подсветкой; видимость чата проверяем по живым данным.' },
+    { id:'gpu', title:'Локальная модель на GPU', project:'Дом и железо', persona:'Артём', initials:'АР', date:'30.11', snippet:'Для терминала поиск по чатам — основной способ быстро вернуться к давнему разговору.' },
+    { id:'weekend', title:'Разбор старых закладок', project:'Личное', persona:'Алиса', initials:'АЛ', date:'28.11', snippet:'Нашла заметку о поиске по сообщениям — её можно связать с новой фичей AI Home.' },
+  ];
+  const $ = id => document.getElementById(id);
+  const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const icon = (name) => {
+    const paths = {
+      search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+      plus:'<path d="M12 5v14M5 12h14"/>',
+      filter:'<path d="M4 5h16M7 12h10M10 19h4"/>',
+      sort:'<path d="M8 6h12M8 12h8M8 18h4M4 5v14m0 0-2-2m2 2 2-2"/>',
+      archive:'<rect x="4" y="5" width="16" height="4" rx="1"/><path d="M6 9v10h12V9M10 13h4"/>',
+      calendar:'<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/>',
+      sliders:'<path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+      x:'<path d="m6 6 12 12M18 6 6 18"/>',
+      clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+      folder:'<path d="M3 7h7l2 2h9v10H3z"/>',
+      alert:'<path d="M12 4 3 20h18zM12 10v4M12 17h.01"/>',
+      info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
+      back:'<path d="m15 18-6-6 6-6"/>',
+    };
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.search}</svg>`;
+  };
+  const iconButton = (name,label,action='',pressed=false,extra='',extraClass='') => `<button type="button" class="ui-icon-button ${extraClass}" data-component="IconButton" aria-label="${esc(label)}" title="${esc(label)}" aria-pressed="${pressed}" ${action ? `data-action="${action}"` : ''} ${extra}>${icon(name)}</button>`;
+  const isTouch = () => window.matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+  const visibleResults = () => S.scope === 'project' ? RESULTS.slice(0,3) : RESULTS;
+  const highlight = (text) => {
+    const q = S.query.trim();
+    if (!q) return esc(text);
+    const at = text.toLocaleLowerCase('ru').indexOf(q.toLocaleLowerCase('ru'));
+    if (at < 0) return esc(text);
+    return `${esc(text.slice(0,at))}<mark>${esc(text.slice(at,at+q.length))}</mark>${esc(text.slice(at+q.length))}`;
+  };
+  function searchField(surface) {
+    const hasList = ['results','empty'].includes(S.state);
+    const listSemantics = hasList ? `aria-controls="results-${surface}" aria-activedescendant="result-${surface}-${S.selected}"` : '';
+    return `<div class="search-field" data-component="IconField">
+      <span class="search-icon">${icon('search')}</span>
+      <input type="search" data-search-input data-surface="${surface}" value="${esc(S.query)}" placeholder="Название или текст сообщения…" autocomplete="off" inputmode="search" aria-label="Поиск по названиям чатов и сообщениям" role="combobox" aria-autocomplete="list" aria-expanded="${hasList}" ${listSemantics} spellcheck="false">
+      ${S.query ? iconButton('x','Очистить поиск','clear-query',false,'','clear-search') : ''}
+    </div>`;
+  }
+  function scopeSwitch() {
+    return `<div class="scope-row"><div class="scope-switch" data-component="PillSwitch" role="group" aria-label="Где искать">
+      <button type="button" data-action="scope" data-value="project" aria-pressed="${S.scope === 'project'}">Этот проект</button>
+      <button type="button" data-action="scope" data-value="global" aria-pressed="${S.scope === 'global'}">Все проекты</button>
+    </div><span class="scope-hint">${S.scope === 'project' ? 'по умолчанию' : 'явно включён'}</span></div>`;
+  }
+  function resultRow(row,index,surface) {
+    const selected = index === S.selected;
+    return `<button type="button" id="result-${surface}-${index}" class="ui-result" data-component="ChatSearchResult" data-action="open-result" data-index="${index}" role="option" aria-selected="${selected}">
+      <span class="result-top"><span class="result-title">${highlight(row.title)}</span><span class="result-date">${esc(row.date)}</span></span>
+      <span class="result-snippet">${highlight(row.snippet)}</span>
+      <span class="result-meta"><span class="avatar" aria-hidden="true">${esc(row.initials)}</span><span>${esc(row.persona)}</span>${S.scope === 'global' ? `<span aria-hidden="true">·</span><span class="project-name">${esc(row.project)}</span>` : ''}</span>
+    </button>`;
+  }
+  function resultsMarkup(surface,stateOverride=null,scopeOverride=null) {
+    const state = stateOverride || S.state;
+    const scope = scopeOverride || S.scope;
+    const oldScope = S.scope;
+    S.scope = scope;
+    let body = '';
+    if (state === 'results') {
+      const rows = scope === 'project' ? RESULTS.slice(0,3) : RESULTS;
+      if (scope === 'global') {
+        let lastProject = '';
+        body = rows.map((row,index) => {
+          const group = row.project !== lastProject ? `<div class="project-divider">${icon('folder')}<span>${esc(row.project)}</span><span class="count">${rows.filter(r => r.project === row.project).length}</span></div>` : '';
+          lastProject = row.project;
+          return group + resultRow(row,index,surface);
+        }).join('');
+      } else body = rows.map((row,index) => resultRow(row,index,surface)).join('');
+      body = `<div class="results-head"><span>${rows.length} чатов · названия и сообщения</span><span>${scope === 'project' ? 'AI Home' : 'все проекты'}</span></div><div class="result-list" id="results-${surface}" role="listbox" aria-label="Результаты поиска">${body}</div>`;
+    } else if (state === 'empty') {
+      body = `<div class="state"><span class="state-icon">${icon('clock')}</span><h3>Начните с названия или фразы</h3><p>Введите минимум 2 символа. Поищем в названиях чатов и содержимом сообщений${scope === 'project' ? ' проекта AI Home' : ' всех проектов'}.</p></div><div class="results-head"><span>Недавние чаты</span><span>без запроса</span></div><div class="result-list" id="results-${surface}" role="listbox" aria-label="Недавние чаты">${RESULTS.slice(0,2).map((row,index) => resultRow(row,index,surface)).join('')}</div>`;
+    } else if (state === 'short') {
+      body = `<div class="state" role="status"><span class="state-icon">${icon('info')}</span><h3>Ещё один символ</h3><p>Запрос «${esc(S.query || 'п')}» слишком короткий. Серверный поиск ещё не запускался.</p></div>`;
+    } else if (state === 'loading') {
+      body = `<div role="status" aria-live="polite"><div class="loading-rows">${'<div class="skeleton" aria-hidden="true"><span></span><span></span></div>'.repeat(3)}</div><div class="loading-label">Ищем в названиях и сообщениях…</div></div>`;
+    } else if (state === 'none') {
+      body = `<div class="state"><span class="state-icon">${icon('search')}</span><h3>Ничего не найдено</h3><p>По запросу «${esc(S.query)}» совпадений нет${scope === 'project' ? ' в AI Home' : ' во всех проектах'}. Проверьте фразу${scope === 'project' ? ' или расширьте охват' : ''}.</p><div class="state-actions">${scope === 'project' ? '<button type="button" class="ui-button secondary" data-action="global-from-empty">Искать во всех проектах</button>' : ''}<button type="button" class="ui-button ghost" data-action="clear-query">Очистить</button></div></div>`;
+    } else {
+      body = `<div class="state error" role="alert"><span class="state-icon">${icon('alert')}</span><h3>Поиск не выполнен</h3><p>Не удалось получить результаты. Запрос сохранён; проверьте соединение и повторите.</p><div class="state-actions"><button type="button" class="ui-button secondary" data-action="retry">Повторить</button><button type="button" class="ui-button ghost" data-action="clear-query">Очистить запрос</button></div></div>`;
+    }
+    S.scope = oldScope;
+    return body;
+  }
+  function railHeader() {
+    return `<div class="rail-header">
+      <strong>Чаты</strong>
+      <span class="count-as-badge">24</span>
+      <div class="rail-header-actions">
+        ${iconButton('search','Поиск по чатам · «/» или Ctrl+K внутри рейла','toggle-search',S.view === 'b' && S.searchOpen)}
+        ${iconButton('calendar','Группировка по дням','demo-action',false,'','desktop-only')}
+        ${iconButton('filter','Фильтры чатов','demo-action')}
+        ${iconButton('sort','Сортировка: новые сверху','demo-action',false,'','desktop-only')}
+        ${iconButton('archive','Архивные','demo-action',false,'','desktop-only')}
+      </div>
+      <button type="button" class="ui-button new-chat pinned-slot" data-component="Button" data-action="new-chat">${icon('plus')}<span class="new-label">Чат</span></button>
+    </div>`;
+  }
+  function toolbar(mobile=false) {
+    const searchPressed = S.mobileOpen;
+    return `<div class="mobile-toolbar">
+      <button type="button" class="ui-button new-chat" data-component="Button" data-action="new-chat">${icon('plus')}<span class="new-label">Новый чат</span></button>
+      ${iconButton('search','Поиск по чатам','mobile-open',searchPressed)}
+      ${iconButton('filter','Фильтры чатов','demo-action')}
+      ${iconButton('sliders','Вид списка','demo-action')}
+    </div>`;
+  }
+  function normalList(mobile=false) {
+    const cards = RESULTS.slice(0,mobile ? 4 : 5).map((r,i) => `${i === 0 ? '<div class="date-divider">Сегодня</div>' : i === 3 ? '<div class="date-divider">Раньше</div>' : ''}<button type="button" class="chat-card ${i === 0 ? 'active' : ''}" data-action="demo-open-chat"><span class="chat-card-title">${esc(r.title)}</span><span class="chat-card-meta">${esc(r.persona)} · ${esc(r.snippet)}</span></button>`).join('');
+    return `<div class="${mobile ? 'mobile-list' : 'chat-scroll'}">${cards}</div>`;
+  }
+  function centerContent() {
+    return `<section class="center"><div class="center-header"><strong>Быстрый поиск по чатам</strong><span class="count">готов</span></div><div class="center-feed"><div class="message"><div class="message-meta">Софья · оркестратор</div><p>Найди, где мы обсуждали поведение поиска на узком рейле.</p></div><div class="message"><div class="message-meta">Майя · дизайнер</div><p>Покажу три варианта и состояния. На таче поле не поднимет клавиатуру без явного тапа.</p></div></div><div class="composer">Сообщение или /команда…</div></section>`;
+  }
+  function railMarkup() {
+    const searching = S.view === 'a' || (S.view === 'b' && S.searchOpen);
+    const zone = searching ? `<div class="search-zone">${searchField('desktop')}${scopeSwitch()}</div>` : '';
+    const list = searching ? `<div class="chat-scroll" data-results-host>${resultsMarkup('desktop')}</div>` : normalList();
+    return `<aside class="chat-rail" data-chat-rail tabindex="-1" aria-label="Рейл чатов">${railHeader()}${zone}${list}</aside>`;
+  }
+  function overlayMarkup() {
+    if (S.view !== 'c' || !S.searchOpen) return '';
+    return `<div class="search-overlay" data-chat-rail><section class="search-modal" role="dialog" aria-modal="true" aria-label="Поиск по чатам"><div class="modal-title-row"><h3>Поиск по чатам</h3>${iconButton('x','Закрыть поиск','toggle-search')}</div><div class="modal-search-head">${searchField('overlay')}${scopeSwitch()}</div><div class="modal-results" data-results-host>${resultsMarkup('overlay')}</div><div class="modal-footer"><span><kbd>↑</kbd><kbd>↓</kbd> выбор</span><span><kbd>Enter</kbd> открыть</span><span><kbd>Esc</kbd> сброс / закрыть</span></div></section></div>`;
+  }
+  function desktopMarkup() {
+    return `<div class="app" data-tier="${S.tier}" style="--rail-w:${WIDTH[S.tier]}px">${railMarkup()}${centerContent()}${overlayMarkup()}</div>`;
+  }
+  function mobileSheet() {
+    if (!S.mobileOpen) return '';
+    return `<div class="sheet-overlay"><section class="search-sheet" role="dialog" aria-modal="true" aria-label="Поиск по чатам"><div class="sheet-handle-row"><span class="sheet-handle" aria-hidden="true"></span>${iconButton('x','Закрыть','mobile-close',false,'data-sheet-close')}</div><h3 class="sheet-title">Поиск по чатам</h3><div class="sheet-head">${searchField('mobile')}${scopeSwitch()}</div><div class="sheet-results" data-results-host>${resultsMarkup('mobile')}</div><div class="sheet-footer">${isTouch() ? 'Тап по полю откроет клавиатуру' : '↑↓ выбор · Enter открыть · Esc сброс'}</div></section></div>`;
+  }
+  function mobileMarkup() {
+    return `<div class="phone"><div class="mobile-header">${iconButton('back','Назад к проекту','demo-action')}<strong>AI Home</strong><span class="count">24 чата</span></div>${toolbar()}${normalList(true)}${mobileSheet()}</div>`;
+  }
+  function stateCard(key,title,description,query) {
+    const oldQuery = S.query;
+    S.query = query;
+    const html = `<article class="state-card"><div class="state-card-head"><h3>${title}</h3><p>${description}</p></div><div class="search-zone"><div class="search-field"><span class="search-icon">${icon('search')}</span><span style="flex:1;min-width:0;color:${query ? 'var(--c-text-heading)' : 'var(--c-text-muted)'}">${esc(query || 'Название или текст сообщения…')}</span></div>${scopeSwitch()}</div><div class="chat-scroll">${resultsMarkup(`state-${key}`,key)}</div></article>`;
+    S.query = oldQuery;
+    return html;
+  }
+  function statesMarkup() {
+    $('stateGrid').innerHTML = [
+      stateCard('empty','Пустой ввод','Показываем недавние и правило запуска; запроса к серверу нет.',''),
+      stateCard('short','Короче 2 символов','Объясняем следующий шаг, не запуская поиск.','п'),
+      stateCard('loading','Загрузка','Три спокойных skeleton-ряда и понятный статус.','поиск'),
+      stateCard('none','Нет результатов','Точечный следующий шаг: расширить охват или очистить.','несуществующая фраза'),
+      stateCard('error','Ошибка','Запрос сохранён, есть повтор; красный — только для сбоя.','поиск'),
+    ].join('');
+    const oldScope = S.scope;
+    S.scope = 'project';
+    const project = `<section class="scope-panel"><h3>По умолчанию · Этот проект</h3><p>Без дополнительного решения ищем только AI Home. Название проекта в каждой строке не повторяем.</p>${scopeSwitch()}<div style="margin-top:var(--sp-md)">${resultsMarkup('scope-project','results','project')}</div></section>`;
+    S.scope = 'global';
+    const global = `<section class="scope-panel"><h3>Явно включён · Все проекты</h3><p>Та же тихая плашка, без оранжевой тревоги. Проект появляется в группе и метаданных строки.</p>${scopeSwitch()}<div style="margin-top:var(--sp-md)">${resultsMarkup('scope-global','results','global')}</div></section>`;
+    S.scope = oldScope;
+    $('scopeComparison').innerHTML = project + global;
+  }
+  const fit = (text,width) => {
+    const chars = Array.from(String(text));
+    return chars.length <= width ? text + ' '.repeat(width-chars.length) : chars.slice(0,Math.max(0,width-1)).join('') + '…';
+  };
+  const tuiMark = text => esc(text).replace(/поиск/i,match => `<mark>${match}</mark>`);
+  const tuiRow = (side,main,cols,sideClass='',mainClass='') => {
+    const sideWidth = cols >= 100 ? 32 : cols >= 41 ? 26 : 32;
+    const mainWidth = cols >= 41 ? cols-sideWidth : cols;
+    const sideHtml = side === null ? '' : `<span class="tui-cell tui-side ${sideClass}" style="width:${sideWidth}ch">${esc(fit(side,sideWidth))}</span>`;
+    return `<div class="tui-row">${sideHtml}<span class="tui-cell tui-main ${mainClass}" style="width:${mainWidth}ch">${main}</span></div>`;
+  };
+  function terminal(cols,rows) {
+    const narrow = cols < 41;
+    const sideWidth = narrow ? 32 : cols >= 100 ? 32 : 26;
+    const mainWidth = narrow ? cols : cols-sideWidth;
+    const scopeText = S.scope === 'project' ? 'AI Home · Ctrl+G → все' : 'Все проекты · Ctrl+G → проект';
+    const sideLines = [
+      ['Поиск · Ctrl+K: поиск▏','tui-heading'],
+      [scopeText,'tui-meta'],
+      ['Фильтр · Ctrl+F:','tui-meta'],
+      ['▸ Проекты                    4','tui-heading'],
+      ['Личное                       2',''],
+      ['▸ AI Home                   24','tui-selected'],
+      ['Дом и железо                 8',''],
+      ['▸ Недавние                   3','tui-heading'],
+      ['› Быстрый поиск        AI Home',''],
+      ['› Макеты рейла         AI Home',''],
+      ['▸ Чаты                       ＋','tui-heading'],
+      ['› Индекс истории        вчера',''],
+      ['› Макеты рейла          18:14',''],
+      ['1–2 из 24 · стр 1/12 · PgDn','tui-meta'],
+    ];
+    const mainLines = [
+      [`Поиск чатов · ${S.scope === 'project' ? 'AI Home' : 'все проекты'}`,'tui-heading'],
+      ['Название или текст сообщения: поиск','tui-meta'],
+      ['↑↓ выбор · Enter открыть · Ctrl+G охват · Esc закрыть','tui-meta'],
+      ['',''],
+      [`${S.scope === 'project' ? 'AI HOME' : 'AI HOME · 3'}`,'tui-meta'],
+      ['› Быстрый поиск по чатам             17:20','tui-selected'],
+      ['  Софья · …быстрый поиск нужен в веб-рейле и CLI…','tui-selected'],
+      ['› Макеты рейла чатов                 18:14',''],
+      ['  Майя · …поиск не отнимет место у списка…','tui-meta'],
+      ['› Индекс истории сообщений            вчера',''],
+      ['  Александр · …фрагмент сообщения с подсветкой…','tui-meta'],
+    ];
+    if (S.scope === 'global') {
+      mainLines.push(['ДОМ И ЖЕЛЕЗО · 1','tui-meta'],['› Локальная модель на GPU             30.11',''],['  Артём · …поиск по чатам в терминале…','tui-meta'],['проверено 3 из 4 проектов · результаты неполные','tui-accent']);
+    } else mainLines.push(['3 чата · названия и сообщения','tui-meta']);
+    const bodyRows = rows-5;
+    let html = `<section><p class="caption">${cols}×${rows} · ${cols >= 100 ? 'sidebar 32' : cols >= 41 ? 'sidebar 26' : 'drawer 32 поверх центра'}</p><div class="terminal" role="img" aria-label="TUI ${cols} на ${rows}, поиск чатов">`;
+    const header = narrow ? 'aih  AI Home             Поиск · Ctrl+K  ?' : 'aih  AI Home / Быстрый поиск по чатам                         Поиск · Ctrl+K  Очередь · 0  ?';
+    html += `<div class="tui-row tui-head"><span class="tui-cell" style="width:${cols}ch">${esc(fit(header,cols))}</span></div>`;
+    html += `<div class="tui-row tui-rule"><span class="tui-cell" style="width:${cols}ch">${'─'.repeat(cols)}</span></div>`;
+    for (let i=0;i<bodyRows;i++) {
+      const side = sideLines[i] || ['',''];
+      const main = mainLines[i] || ['',''];
+      if (narrow) {
+        const drawerText = side[0] ? fit(side[0],sideWidth) : ' '.repeat(sideWidth);
+        const behind = main[0] ? fit(typeof main[0] === 'string' ? main[0] : '',mainWidth) : ' '.repeat(mainWidth);
+        html += `<div class="tui-row"><span class="tui-cell tui-side ${side[1]}" style="width:${sideWidth}ch">${esc(drawerText)}</span><span class="tui-cell tui-main ${main[1]}" style="width:${Math.max(0,cols-sideWidth)}ch">${tuiMark(Array.from(behind).slice(sideWidth).join(''))}</span></div>`;
+      } else html += tuiRow(side[0],tuiMark(fit(main[0],mainWidth)),cols,side[1],main[1]);
+    }
+    html += `<div class="tui-row tui-status"><span class="tui-cell" style="width:${cols}ch">${esc(fit(`3 чата · ↑↓ выбор · Enter открыть · Ctrl+G охват   ${cols}×${rows}   ? справка`,cols))}</span></div>`;
+    html += `<div class="tui-row tui-rule"><span class="tui-cell" style="width:${cols}ch">${'─'.repeat(cols)}</span></div>`;
+    html += `<div class="tui-row tui-main"><span class="tui-cell" style="width:${cols}ch">${esc(fit('aih › сообщение или /команда                                     [Esc]',cols))}</span></div></div></section>`;
+    return html;
+  }
+  function cliMarkup() {
+    $('terminalStack').innerHTML = `<div class="terminal-wrap">${terminal(116,30)}</div><div class="terminal-wrap">${terminal(80,24)}</div><div class="terminal-wrap">${terminal(40,24)}</div>`;
+  }
+  let toastTimer = null;
+  function toast(text) {
+    $('toast').textContent = text;
+    $('toast').hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { $('toast').hidden = true; },2600);
+  }
+  function focusSearch(surface,explicitOpen=false) {
+    requestAnimationFrame(() => {
+      if (isTouch()) {
+        if (explicitOpen) document.querySelector('[data-sheet-close]')?.focus();
+        return;
+      }
+      const input = document.querySelector(`[data-search-input][data-surface="${surface}"]`);
+      input?.focus();
+      if (input) input.setSelectionRange(input.value.length,input.value.length);
+    });
+  }
+  function render() {
+    document.documentElement.dataset.theme = S.theme;
+    document.querySelectorAll('[data-action="view"]').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.value === S.view)));
+    document.querySelectorAll('[data-action="tier"]').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.value === S.tier)));
+    document.querySelectorAll('[data-action="scope"]').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.value === S.scope)));
+    document.querySelectorAll('[data-action="state"]').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.value === S.state)));
+    document.querySelectorAll('[data-action="theme"]').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.value === S.theme)));
+    const web = ['a','b','c'].includes(S.view);
+    $('webView').hidden = !web;
+    $('statesView').hidden = S.view !== 'states';
+    $('cliView').hidden = S.view !== 'cli';
+    $('tierControl').hidden = !web;
+    $('stateControl').hidden = !web;
+    $('scopeControl').hidden = S.view === 'states';
+    if (web) {
+      const v = VARIANT[S.view];
+      $('variantTitle').textContent = v.title;
+      $('variantDescription').textContent = v.description;
+      $('desktopCaption').textContent = `Десктоп · ${S.tier} ${WIDTH[S.tier]} px · ${S.tier === 'comfort' ? '≥400' : S.tier === 'cozy' ? '260–399' : '<260'} · ${S.scope === 'project' ? 'этот проект' : 'все проекты'}`;
+      $('desktopApp').innerHTML = desktopMarkup();
+      $('mobilePhone').innerHTML = mobileMarkup();
+    } else if (S.view === 'states') statesMarkup();
+    else cliMarkup();
+  }
+  function openSearch() {
+    S.searchOpen = true;
+    S.mobileOpen = true;
+    if (S.view === 'a' || S.view === 'b' || S.view === 'c') render();
+    focusSearch(S.view === 'c' ? 'overlay' : 'desktop',true);
+  }
+  function setStateFromQuery(value) {
+    S.query = value;
+    S.state = value.trim().length === 0 ? 'empty' : value.trim().length < 2 ? 'short' : 'results';
+    S.selected = 0;
+  }
+  document.addEventListener('click',event => {
+    const button = event.target.closest('button[data-action]');
+    if (!button) return;
+    const action = button.dataset.action;
+    const value = button.dataset.value;
+    if (action === 'view') { S.view = value; S.searchOpen = value !== 'b'; render(); }
+    else if (action === 'theme') { S.theme = value; render(); }
+    else if (action === 'tier') { S.tier = value; render(); }
+    else if (action === 'scope') { S.scope = value; S.selected = 0; render(); }
+    else if (action === 'state') {
+      S.state = value;
+      S.query = value === 'empty' ? '' : value === 'short' ? 'п' : value === 'none' ? 'несуществующая фраза' : 'поиск';
+      S.selected = 0; render();
+    }
+    else if (action === 'toggle-search') { S.searchOpen = !S.searchOpen; render(); if (S.searchOpen) focusSearch(S.view === 'c' ? 'overlay' : 'desktop',true); }
+    else if (action === 'mobile-open') { S.mobileOpen = true; render(); focusSearch('mobile',true); }
+    else if (action === 'mobile-close') { S.mobileOpen = false; render(); }
+    else if (action === 'clear-query') { setStateFromQuery(''); render(); focusSearch(S.view === 'c' ? 'overlay' : 'desktop'); }
+    else if (action === 'global-from-empty') { S.scope = 'global'; S.state = 'results'; S.query = 'поиск'; render(); }
+    else if (action === 'retry') { S.state = 'loading'; render(); setTimeout(() => { S.state = 'results'; render(); },700); }
+    else if (action === 'open-result') {
+      const row = visibleResults()[Number(button.dataset.index)] || RESULTS[0];
+      toast(`Открыт чат «${row.title}». Найденное сообщение подсвечено в ленте.`);
+      S.searchOpen = S.view === 'a';
+      S.mobileOpen = false;
+      setStateFromQuery(''); render();
+    }
+    else if (action === 'demo-open-chat') toast('Чат открыт; поиск остаётся доступен через лупу или «/».');
+    else if (action === 'new-chat') toast('Создание чата — существующее действие рейла, поиск его не меняет.');
+    else if (action === 'demo-action') toast('Существующий контрол рейла: поведение сохранено.');
+  });
+  document.addEventListener('input',event => {
+    const input = event.target.closest('[data-search-input]');
+    if (!input) return;
+    const surface = input.dataset.surface;
+    const caret = input.selectionStart;
+    setStateFromQuery(input.value);
+    render();
+    const next = document.querySelector(`[data-search-input][data-surface="${surface}"]`);
+    next?.focus();
+    next?.setSelectionRange(caret,caret);
+  });
+  document.addEventListener('keydown',event => {
+    const tag = event.target.tagName;
+    const editing = tag === 'INPUT' || tag === 'TEXTAREA' || event.target.isContentEditable;
+    if (S.view === 'cli' && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'g') {
+      event.preventDefault(); S.scope = S.scope === 'project' ? 'global' : 'project'; render(); return;
+    }
+    if (!['a','b','c'].includes(S.view)) return;
+    if (event.key === '/' && !editing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault(); openSearch(); return;
+    }
+    const inRail = event.target.closest?.('[data-chat-rail]');
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && inRail) {
+      event.preventDefault(); event.stopPropagation(); openSearch(); return;
+    }
+    if (event.key === 'Escape') {
+      if (S.query) setStateFromQuery('');
+      else if (S.view === 'b' || S.view === 'c') S.searchOpen = false;
+      S.mobileOpen = false;
+      render(); return;
+    }
+    if (editing && S.state === 'results' && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      const count = visibleResults().length;
+      S.selected = (S.selected + (event.key === 'ArrowDown' ? 1 : -1) + count) % count;
+      const surface = event.target.dataset.surface;
+      render();
+      const input = document.querySelector(`[data-search-input][data-surface="${surface}"]`);
+      input?.focus();
+      document.getElementById(`result-${surface}-${S.selected}`)?.scrollIntoView({block:'nearest'});
+      return;
+    }
+    if (editing && event.key === 'Enter' && S.state === 'results') {
+      event.preventDefault();
+      const row = visibleResults()[S.selected] || RESULTS[0];
+      toast(`Enter открыл «${row.title}» и подсветил найденное сообщение.`);
+      S.mobileOpen = false; S.searchOpen = S.view === 'a'; setStateFromQuery(''); render();
+    }
+  });
+  render();
+})();
+</script>
+</body>
+</html>

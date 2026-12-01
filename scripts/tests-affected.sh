@@ -36,15 +36,23 @@
 #   * файл в backend/ вне каталога проекта (Directory.Build.*, *.slnx, global.json…) → ВСЕ тесты;
 #   * внешние чтения — точечные владельцы (доказаны тестами, которые читают эти файлы):
 #     frontend/src/** → монолит + Personas.Tests (ProjectCapabilitiesGuardTests,
-#     PersonaZoneGuardTests); frontend/modules/** → монолит (DynamicModuleFrontendGuardTests);
+#     PersonaZoneGuardTests) + CodeGraph.Tests (TypeScriptGraphProviderTests строит граф
+#     по всему frontend/src); frontend/src/features/team/teamMechanics.ts — дополнительно
+#     Team.Tests (TeamMechanicsCatalogTests читает этот файл точечно);
+#     frontend/modules/** → монолит (DynamicModuleFrontendGuardTests);
 #     docs/architecture/features.md → монолит (PlansControllerTests);
 #     deploy/agent-install/** → монолит (AgentDownloadsControllerTests);
 #     deploy/comfyui/audio/workers/worker_acestep.py → Images.Tests (LocalMediaAudioTests);
+#   * контракты ADR, которые читают .NET-тесты (M-правка тоже): docs/adr/ADR-013-turn-event-bus.md
+#     → Turn.Tests (TurnEventsMapContractTests); docs/adr/ADR-022-video-editor.md → VideoEditor.Tests
+#     (VideoContractExamplesTests); docs/adr/ADR-023-contracts.md → ChatContext.Tests
+#     (ChatContextContractsTests); docs/adr/ADR-025-contracts.md → монолит
+#     (MediaFormatContractExamplesTests);
 #   * CLAUDE.md (в корне или вложенный) → Guards.Tests — сторож гигиены карт — с обычным
 #     замыканием графа; вложенная карта внутри проекта затрагивает и свой проект;
 #   * добавление/удаление/переименование (A/D/R/C) или неизвестный статус для docs/** и для
 #     цели ссылки из карты → Guards.Tests + монолит; правка содержимого (M) таких файлов —
-#     только точечные владельцы выше;
+#     только точечные владельцы выше (для ADR из карты — и они, независимо от статуса);
 #   * rename (R/C) разбирается по обоим путям;
 #   * остальной frontend/** (e2e, public, тесты vitest) — ничего: .NET-тесты их не читают;
 #   * scripts/**, .github/**, общие package/toolchain-конфиги, неизвестный deploy/** и любой
@@ -70,6 +78,11 @@ MONOLITH="backend/ClaudeHomeServer.Tests/ClaudeHomeServer.Tests.csproj"
 PERSONAS_TESTS="backend/ClaudeHomeServer.Personas.Tests/ClaudeHomeServer.Personas.Tests.csproj"
 GUARDS_TESTS="backend/ClaudeHomeServer.Guards.Tests/ClaudeHomeServer.Guards.Tests.csproj"
 IMAGES_TESTS="backend/ClaudeHomeServer.Images.Tests/ClaudeHomeServer.Images.Tests.csproj"
+TEAM_TESTS="backend/ClaudeHomeServer.Team.Tests/ClaudeHomeServer.Team.Tests.csproj"
+CODEGRAPH_TESTS="backend/ClaudeHomeServer.CodeGraph.Tests/ClaudeHomeServer.CodeGraph.Tests.csproj"
+TURN_TESTS="backend/ClaudeHomeServer.Turn.Tests/ClaudeHomeServer.Turn.Tests.csproj"
+VIDEOEDITOR_TESTS="backend/ClaudeHomeServer.VideoEditor.Tests/ClaudeHomeServer.VideoEditor.Tests.csproj"
+CHATCONTEXT_TESTS="backend/ClaudeHomeServer.ChatContext.Tests/ClaudeHomeServer.ChatContext.Tests.csproj"
 
 # --- список изменённых файлов: строки "STATUS<TAB>ПУТЬ"; пустой статус — статус неизвестен ---
 INPUT=""
@@ -103,7 +116,8 @@ while IFS= read -r csproj; do
   PROJ_DIR["$csproj"]="${csproj%/*}"
 done < <(find backend -name '*.csproj' -not -path '*/bin/*' -not -path '*/obj/*' -not -path '*/node_modules/*' | sort)
 
-for p in "$MONOLITH" "$PERSONAS_TESTS" "$GUARDS_TESTS" "$IMAGES_TESTS"; do
+for p in "$MONOLITH" "$PERSONAS_TESTS" "$GUARDS_TESTS" "$IMAGES_TESTS" \
+         "$TEAM_TESTS" "$CODEGRAPH_TESTS" "$TURN_TESTS" "$VIDEOEDITOR_TESTS" "$CHATCONTEXT_TESTS"; do
   [ -n "${PROJ_DIR[$p]:-}" ] || die "карта внешних владельцев ссылается на несуществующий проект: $p"
 done
 
@@ -236,8 +250,14 @@ classify_file() {  # путь + статус → владельцы или по�
       return 0 ;;
     scripts/*|.github/*)
       full_set "меняется сам раннер/гейт проверки" "$f"; return 0 ;;
+    frontend/src/features/team/teamMechanics.ts)
+      # точечный читатель — TeamMechanicsCatalogTests (Team.Tests); остальной frontend/src — нет
+      add_owner "$MONOLITH" "$f"; add_owner "$PERSONAS_TESTS" "$f"
+      add_owner "$TEAM_TESTS" "$f"; add_owner "$CODEGRAPH_TESTS" "$f"; return 0 ;;
     frontend/src/*)
-      add_owner "$MONOLITH" "$f"; add_owner "$PERSONAS_TESTS" "$f"; return 0 ;;
+      # CodeGraph.Tests строит TS-граф по всему frontend/src (TypeScriptGraphProviderTests)
+      add_owner "$MONOLITH" "$f"; add_owner "$PERSONAS_TESTS" "$f"
+      add_owner "$CODEGRAPH_TESTS" "$f"; return 0 ;;
     frontend/modules/*)
       add_owner "$MONOLITH" "$f"; return 0 ;;
     docs/architecture/features.md)
@@ -251,6 +271,13 @@ classify_file() {  # путь + статус → владельцы или по�
     frontend/*)
       why "файл $f — остальной frontend/: .NET-тесты его не читают"; return 0 ;;
     docs/*)
+      # контракты этих ADR читают .NET-тесты — их владелец добавляется и при M-правке текста
+      case "$f" in
+        docs/adr/ADR-013-turn-event-bus.md) add_owner "$TURN_TESTS" "$f" ;;
+        docs/adr/ADR-022-video-editor.md) add_owner "$VIDEOEDITOR_TESTS" "$f" ;;
+        docs/adr/ADR-023-contracts.md) add_owner "$CHATCONTEXT_TESTS" "$f" ;;
+        docs/adr/ADR-025-contracts.md) add_owner "$MONOLITH" "$f" ;;
+      esac
       if status_sensitive "$st"; then
         add_owner "$GUARDS_TESTS" "$f"; add_owner "$MONOLITH" "$f"
       else

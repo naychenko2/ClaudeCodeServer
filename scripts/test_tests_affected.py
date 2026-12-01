@@ -20,6 +20,11 @@ MONOLITH = "backend/ClaudeHomeServer.Tests/ClaudeHomeServer.Tests.csproj"
 PERSONAS = "backend/ClaudeHomeServer.Personas.Tests/ClaudeHomeServer.Personas.Tests.csproj"
 GUARDS = "backend/ClaudeHomeServer.Guards.Tests/ClaudeHomeServer.Guards.Tests.csproj"
 IMAGES = "backend/ClaudeHomeServer.Images.Tests/ClaudeHomeServer.Images.Tests.csproj"
+TEAM = "backend/ClaudeHomeServer.Team.Tests/ClaudeHomeServer.Team.Tests.csproj"
+CODEGRAPH = "backend/ClaudeHomeServer.CodeGraph.Tests/ClaudeHomeServer.CodeGraph.Tests.csproj"
+TURN = "backend/ClaudeHomeServer.Turn.Tests/ClaudeHomeServer.Turn.Tests.csproj"
+VIDEOEDITOR = "backend/ClaudeHomeServer.VideoEditor.Tests/ClaudeHomeServer.VideoEditor.Tests.csproj"
+CHATCONTEXT = "backend/ClaudeHomeServer.ChatContext.Tests/ClaudeHomeServer.ChatContext.Tests.csproj"
 CORE = "backend/ClaudeHomeServer.Core/ClaudeHomeServer.Core.csproj"
 
 
@@ -102,8 +107,14 @@ class СелекторЗатронутыхТестов(unittest.TestCase):
     def test_общий_конфиг_backend_даёт_полный_набор(self):
         self.assertEqual(all_test_projects(), out(["M\tbackend/Directory.Build.props"]))
 
-    def test_frontend_src_даёт_монолит_и_personas(self):
-        self.assertEqual(sorted([MONOLITH, PERSONAS]), out(["M\tfrontend/src/lib/models.ts"]))
+    def test_frontend_src_даёт_монолит_personas_i_codegraph(self):
+        # CodeGraph.Tests строит TS-граф по всему frontend/src (TypeScriptGraphProviderTests)
+        self.assertEqual(sorted([MONOLITH, PERSONAS, CODEGRAPH]), out(["M\tfrontend/src/lib/models.ts"]))
+
+    def test_teamMechanics_читаётся_и_team_tests(self):
+        # TeamMechanicsCatalogTests читает этот файл точечно — он единственный такой читатель
+        self.assertEqual(sorted([MONOLITH, PERSONAS, TEAM, CODEGRAPH]),
+                        out(["M\tfrontend/src/features/team/teamMechanics.ts"]))
 
     def test_frontend_modules_даёт_монолит(self):
         self.assertEqual([MONOLITH], out(["M\tfrontend/modules/notes/subsystem.tsx"]))
@@ -145,6 +156,27 @@ class СелекторЗатронутыхТестов(unittest.TestCase):
     def test_правка_содержимого_документа_ничего_не_даёт(self):
         # M-правка документа (в т.ч. цели ссылки из карты) не меняет исход сторожа
         self.assertEqual([], out(["M\tdocs/design/guidelines.md"]))
+
+    def test_контракты_adr_дают_своих_читателей(self):
+        # M-правка контрактов ADR: эти .NET-тесты читают их текст —
+        # TurnEventsMapContractTests, VideoContractExamplesTests, ChatContextContractsTests,
+        # MediaFormatContractExamplesTests. Для ADR-023 монолит приходит и по графу:
+        # он ссылается на ChatContext.Tests жёстко (ClaudeHomeServer.Tests.csproj:212).
+        self.assertEqual([TURN], out(["M\tdocs/adr/ADR-013-turn-event-bus.md"]))
+        self.assertEqual([VIDEOEDITOR], out(["M\tdocs/adr/ADR-022-video-editor.md"]))
+        self.assertEqual(sorted([MONOLITH, CHATCONTEXT]), out(["M\tdocs/adr/ADR-023-contracts.md"]))
+        self.assertEqual([MONOLITH], out(["M\tdocs/adr/ADR-025-contracts.md"]))
+
+    def test_adr_statusy_dobavlyayut_guards_i_monolit(self):
+        # A/D/R того же ADR — как для любого docs/: Guards+монолит, плюс точечный читатель
+        for line in ("A\tdocs/adr/ADR-013-turn-event-bus.md",
+                    "D\tdocs/adr/ADR-013-turn-event-bus.md",
+                    "R100\tdocs/adr/ADR-013-turn-event-bus.md\t"
+                    "docs/adr/ADR-013-turn-event-bus-v2.md"):
+            got = out([line])
+            self.assertIn(GUARDS, got, line)
+            self.assertIn(MONOLITH, got, line)
+            self.assertIn(TURN, got, line)
 
     def test_неизвестный_путь_даёт_полный_набор(self):
         full = all_test_projects()

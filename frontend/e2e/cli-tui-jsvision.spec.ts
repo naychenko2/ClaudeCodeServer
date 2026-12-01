@@ -377,6 +377,26 @@ test.describe('JSVision B — схемы и состояния контроло�
   });
 });
 
+// Архивные A и C не дорабатываются, но обязаны открываться одним файлом без ошибок.
+for (const variant of ['a', 'c'] as const) {
+  test(`JSVision ${variant.toUpperCase()}: архивный черновик открывается автономно`, async ({ page }) => {
+    const errors: string[] = [];
+    const requests: string[] = [];
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => { if (/^https?:\/\//.test(request.url())) requests.push(request.url()); });
+    await page.goto(pathToFileURL(path.join(repoRoot, `docs/mockups/cli-tui-proto/ide-jv-${variant}.html`)).href);
+    await expect(page.locator('#projectList .list-item').first()).toBeVisible();
+    await expect(page.locator('#menuBar [data-menu]')).toHaveCount(3);
+    await expect(page.locator('#statusBar')).toContainText('Ctrl+K');
+    await page.keyboard.press('F10');
+    await expect(page.locator('.menu-popup')).toBeVisible();
+    await page.keyboard.press('Escape');
+    expect(errors, 'ошибки JavaScript').toEqual([]);
+    expect(requests, 'без сети').toEqual([]);
+  });
+}
+
 test('JSVision: в исходниках вариантов нет сырого hex и внешних ресурсов', () => {
   for (const file of ['ide-jv-a.html', 'ide-jv-b.html', 'ide-jv-c.html', 'ide-jv.css', 'ide-jv-data.js', 'ide-jv-core.js']) {
     const source = fs.readFileSync(path.join(repoRoot, 'docs/mockups/cli-tui-proto', file), 'utf8');

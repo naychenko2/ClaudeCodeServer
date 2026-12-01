@@ -24,9 +24,13 @@ export type FeedRow = { text: string; tone: FeedTone };
 
 /**
  * Строки ленты в порядке появления: print/status/error — готовые строки, последовательные
- * stream-куски склеиваются в один блок ответа (как в tui/view.ts). Каждая внешняя строка
- * проходит sanitizeForTerminal ДО переноса: мусор снимается до замера ширины, иначе
- * съел бы место под текст. Префикс 2 колонки; перенос — на width-2.
+ * stream-куски склеиваются в один блок ответа (как в tui/view.ts). Открытый поток — ОДНА
+ * строка с каретой на конце открытой части; print/error/status-событие закрывают его перед
+ * собой, поэтому гостевая строка встаёт между частями ответа, а не перед ним целиком
+ * (семантика feedLinesOfSnapshot, tui/view.ts:231-267). streamTail снимка — тот же текст,
+ * что куски в feed: отдельной строкой его нет — ответ в ленте ровно один раз.
+ * Каждая внешняя строка проходит sanitizeForTerminal ДО переноса: мусор снимается до
+ * замера ширины, иначе съел бы место под текст. Префикс 2 колонки; перенос — на width-2.
  */
 export function feedRows(snapshot: SessionSnapshot, width: number): FeedRow[] {
   const out: FeedRow[] = [];
@@ -36,35 +40,46 @@ export function feedRows(snapshot: SessionSnapshot, width: number): FeedRow[] {
     }
   };
   let stream = '';
-  const flushStream = (): void => {
+  // Закрыть поток одной строкой: каретка на конце — «ответ продолжается после этой
+  // строки»; закрытый endStream или закрытый перед status-событием — без каретки
+  // («Итог:» идёт после конца потока, каретка на нём была бы неправдой).
+  const flushStream = (open: boolean): void => {
     if (stream.length > 0) {
-      emit('│ ', stream, 'primary');
+      emit('│ ', open ? `${stream}▌` : stream, 'primary');
       stream = '';
     }
   };
   for (const line of snapshot.feed) {
     switch (line.kind) {
       case 'print':
+        // Гостевая строка приходит между кусками ответа: перед ней открытый поток
+        // закрывается с кареткой — после строки он продолжится новой частью.
+        flushStream(true);
         emit('› ', line.text, line.style === 'muted' ? 'muted' : 'primary');
         break;
       case 'error':
+        flushStream(true);
         emit('! ', line.text, 'error');
         break;
       case 'status':
         // Транзиентный прогресс («Размышление…») в ленте не оставляют — только событие (тот же
         // смысл, что у feedLinesOfSnapshot: event-отметку знает контроллер, не рендер).
-        if (line.event) emit('· ', line.text, 'muted');
+        // Поток перед событием закрывается без каретки: «Итог:» идёт после конца потока.
+        if (!line.event) break;
+        flushStream(false);
+        emit('· ', line.text, 'muted');
         break;
       case 'stream':
         stream += line.text;
         break;
       case 'endStream':
-        flushStream();
+        flushStream(false);
         break;
     }
   }
-  flushStream();
-  if (snapshot.streaming) emit('▌ ', snapshot.streamTail, 'primary');
+  // Открытый на конец снимка поток — та же open-семантика, что у print-разрыва:
+  // строка с каретой. «▌ » + streamTail отдельной строкой — дубль тех же кусков.
+  flushStream(true);
   return out;
 }
 

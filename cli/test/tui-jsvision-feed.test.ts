@@ -94,6 +94,43 @@ test('колесо прокручивает ленту: без передачи 
   assert.notDeepStrictEqual(after, before, 'прокрутка ленты не изменилась');
 });
 
+test('открытый поток в ленте: ответ ровно один раз, гостевая строка между частями (CLI-TUI-16)', () => {
+  // Снимок живого ответа: feed несёт куски потока И streamTail с тем же текстом
+  // (controller.ts:673-675), а print гостя пришёл между кусками (controller.ts:1607-1608).
+  const s = snapshotOf([
+    { kind: 'stream', text: 'первая ' },
+    { kind: 'print', text: 'Гость: привет', style: 'plain' },
+    { kind: 'stream', text: 'вторая часть' },
+  ], { streaming: true, streamTail: 'первая вторая часть' });
+  const frame = stand(40, 10, s).frame();
+  const text = frame.join('\n');
+  const count = (needle: string): number => text.split(needle).length - 1;
+  assert.equal(count('первая'), 1, `«первая» в кадре ${count('первая')} раза — дубль открытого потока`);
+  assert.equal(count('вторая часть'), 1, `«вторая часть» в кадре ${count('вторая часть')} раза`);
+  const idx = (needle: string): number => frame.findIndex((row) => row.includes(needle));
+  assert.ok(idx('первая') >= 0, 'первая часть ответа не в кадре');
+  assert.ok(idx('Гость: привет') > idx('первая'), 'гостевая строка не после первой части ответа');
+  assert.ok(idx('вторая часть') > idx('Гость: привет'), 'вторая часть не после гостевой строки');
+  // Открытая часть помечена каретой на конце строки (эталон view.ts:231-235),
+  // а не отдельной строкой «▌ …» поверх слитых кусков.
+  // В конце строки кадра может быть глиф прокрутки Scroller'а — проверка по вхождению.
+  assert.ok(frame.some((row) => row.includes('первая ▌')), 'открытая часть не помечена каретой');
+  assert.ok(!frame.some((row) => row.trimStart().startsWith('▌')), 'открытый поток дан отдельной строкой «▌ …»');
+});
+
+test('status-событие закрывает открытый поток без каретки: «Итог:» после конца потока', () => {
+  const s = snapshotOf([
+    { kind: 'stream', text: 'часть ответа' },
+    { kind: 'status', text: 'итог хода', style: 'muted', event: true },
+  ], { streaming: true, streamTail: 'часть ответа' });
+  const frame = stand(40, 10, s).frame();
+  const idxStream = frame.findIndex((row) => row.includes('часть ответа'));
+  const idxEvent = frame.findIndex((row) => row.includes('· итог хода'));
+  assert.ok(idxStream >= 0 && idxEvent > idxStream, '«итог хода» не после части ответа');
+  assert.ok(!frame[idxStream]!.includes('▌'), 'поток перед status-событием помечен кареткой');
+  assert.equal(frame.join('\n').split('часть ответа').length - 1, 1, 'ответ задублирован');
+});
+
 test('stream-куски склеиваются в один блок ответа; транзиентный status в ленту не попадает', () => {
   const s = snapshotOf([
     { kind: 'stream', text: 'первая ' },

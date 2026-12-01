@@ -10,7 +10,7 @@ import type { HomeSessionInfo, Project } from '../../types';
 import { C, FONT, FS, R, SP, TB } from '../../lib/design';
 import { STATUS_COLOR, STATUS_PULSE, foldChatActivity, useChatActivity, useRootChatActivity, type ActivityStatus } from '../../lib/projectActivity';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { Modal, PressableArea } from '../../components/ui';
+import { Dot, Modal, PressableArea } from '../../components/ui';
 import { ProjectIcon } from '../projects/ProjectIcon';
 import { useAllProjects } from '../projects/useAllProjects';
 import { useHomeSummary } from './useHomeSummary';
@@ -98,6 +98,29 @@ function SwitcherRow({ s, project, status, current, onPick }: {
   );
 }
 
+// «Шторка» (решение Андрея, уточнение Ш5): на мобиле в шапке видимый индикатор хода —
+// короткий («идёт»), а секунды и число действий читаются здесь, в уже существующей
+// шторке переключателя. Текст приносит шапка из своего состояния хода (один источник
+// и один интервал на весь экран): шторка не заводит свой таймер, не обнуляет отсчёт
+// при открытии и не показывает подробностей без живого хода. Без aria-live и role:
+// тики не озвучиваются каждую секунду, шторка читается как обычный текст.
+function TurnNote({ text }: { text: string }) {
+  return (
+    <div
+      data-testid="chat-switcher-turn"
+      style={{
+        display: 'flex', alignItems: 'center', gap: SP.xs,
+        padding: `${SP.xs}px ${SP.sm}px`, borderRadius: R.md,
+        // info-подложка — тот же смысловой цвет, что у точки индикатора в шапке
+        background: C.infoBg,
+      }}
+    >
+      <Dot color={C.info} size={8} />
+      <span style={{ fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary }}>{text}</span>
+    </div>
+  );
+}
+
 function SectionTitle({ children }: { children: string }) {
   return (
     <div style={{
@@ -110,9 +133,13 @@ function SectionTitle({ children }: { children: string }) {
   );
 }
 
-export function ChatSwitcherSheet({ currentId, onClose }: {
+export function ChatSwitcherSheet({ currentId, onClose, turnDetails }: {
   currentId: string;
   onClose: () => void;
+  // Подробности живого хода: строку приносит шапка из своего состояния хода
+  // («идёт · N с · M действий»); null — живого хода нет (или это чат фичи), и
+  // строки подробностей в шторке тоже нет
+  turnDetails?: string | null;
 }) {
   const { data, failed } = useHomeSummary();
   const activity = useChatActivity();
@@ -146,6 +173,9 @@ export function ChatSwitcherSheet({ currentId, onClose }: {
 
   return (
     <Modal title="Чаты" onClose={close}>
+      {/* «Шторка»: подробности живого хода — первой строкой, до списков чатов и
+          независимо от их загрузки: это состояние открытого чата, а не его списка */}
+      {turnDetails && <TurnNote text={turnDetails} />}
       {!sections
         ? hint(failed ? 'Не удалось загрузить чаты' : 'Загрузка…')
         : (
@@ -178,7 +208,13 @@ const OTHER_CHATS_STATUS_TITLE: Record<ActivityStatus, string> = {
 // точки проекта в рельсе (дочерние не считаются, непрочитанность — с учётом фильтра
 // списка проекта), с тем же приоритетом и видом. Отдельный компонент — чтобы подписка на
 // активность чатов жила только там, где зона нарисована (мобила), а не в каждой шапке
-export function ChatSwitcherTrigger({ currentId, children }: { currentId: string; children: ReactNode }) {
+export function ChatSwitcherTrigger({ currentId, children, turnDetails }: {
+  currentId: string;
+  children: ReactNode;
+  // Подробности живого хода — только проходят в шторку: источник — состояние
+  // хода шапки, здесь ничего не заводится и не обнуляется
+  turnDetails?: string | null;
+}) {
   const [open, setOpen] = useState(false);
   const other = foldChatActivity(useRootChatActivity(), currentId);
   const title = `Переключить чат${other ? ` — ${OTHER_CHATS_STATUS_TITLE[other]}` : ''}`;
@@ -213,7 +249,7 @@ export function ChatSwitcherTrigger({ currentId, children }: { currentId: string
           )}
         </span>
       </PressableArea>
-      {open && <ChatSwitcherSheet currentId={currentId} onClose={() => setOpen(false)} />}
+      {open && <ChatSwitcherSheet currentId={currentId} onClose={() => setOpen(false)} turnDetails={turnDetails} />}
     </>
   );
 }

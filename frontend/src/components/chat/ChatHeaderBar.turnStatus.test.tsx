@@ -80,7 +80,17 @@ vi.mock('../../lib/offline', () => ({
   readStoredUserId: () => 'u1',
 }));
 
-import { installFakeDom, findNodeByAttr, mount, textNodes, uninstallFakeDom } from './__tests__/fakeDom';
+// Хуки данных шторки — подменные: живой опрос в тесте вернул бы пустой список,
+// а предмет здесь — строка подробностей, не загрузка списка чатов
+vi.mock('../../features/home/useHomeSummary', () => ({ useHomeSummary: () => ({ data: null, failed: false }) }));
+vi.mock('../../features/projects/useAllProjects', () => ({ useAllProjects: () => [], onProjectIconBackfilled: () => () => {} }));
+// Стор активности чатов — подменный: триггер только подписывается на него, а живой
+// стор поднял бы фоновый поллинг (интервал) в тестовой среде
+vi.mock('../../lib/projectActivity', () => ({
+  STATUS_COLOR: {}, STATUS_PULSE: {}, foldChatActivity: () => undefined, useChatActivity: () => new Map(), useRootChatActivity: () => new Map(),
+}));
+
+import { installFakeDom, findNodeByAttr, mount, reactProps, textNodes, uninstallFakeDom } from './__tests__/fakeDom';
 import { ChatHeaderBar, META_COMPACT_W, META_COMPACT_W_IDENTITY, textW, TURN_DOT_W, TURN_TEXT_GAP, type CostStats, type FalCostStats } from './ChatHeaderBar';
 import { FS } from '../../lib/design';
 import type { GlifGenStats } from './glifStats';
@@ -613,5 +623,112 @@ describe('Мобильная шапка: одна строка при видим
     expect(root.style.flexWrap, 'десктопный перенос остаётся').toBe('wrap');
     expect(root.style.minHeight).toBe('52px');
     act(() => { h.root.unmount(); });
+  });
+});
+
+// «Шторка» (решение Андрея, уточнение Ш5): на мобиле в шапке видимый индикатор — короткий
+// («идёт»), а секунды и число действий читаются в уже существующей шторке переключателя
+// чатов, открываемой тапом по заголовку. Конкурентность: тот же источник состояния
+// (useTurnStatus в шапке) и те же границы хода — без второго таймера и опроса; при
+// открытии идущего хода отсчёт не обнуляется, при финале в открытой шторке и при смене
+// чата устаревших деталей нет; тики не озвучиваются (в шторке нет aria-live).
+// Открытие — прямым вызовом обработчика нажатия (reactProps), как его делает тап;
+// модалка шторки — портал в document.body, поэтому поиск подробностей — от body.
+describe('«Шторка»: подробности хода — в существующем переключателе чатов', () => {
+  // Контроллер истории шторки читает window.history/location — их нет в базовом
+  // фейк-окне; здесь достаточно заглушки: предмет тестов — строка подробностей,
+  // проводку записи шторки меряет ChatSwitcherSheet.test.ts
+  function stubHistoryLocation() {
+    const w = (globalThis as { window: { history: unknown; location: unknown } }).window;
+    w.history = { state: undefined, back: () => {}, pushState: () => {} };
+    w.location = { href: '#/chat' };
+  }
+  // Тач-зона имени (PressableArea триггера): её aria-label — подпись переключателя
+  function findTrigger(container: any): any {
+    let hit: any = null;
+    const walk = (x: any): void => {
+      if (hit) return;
+      const a = x.attributes?.['aria-label'];
+      if (typeof a === 'string' && a.startsWith('Переключить чат')) { hit = x; return; }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(container);
+    return hit;
+  }
+  const openSheet = (container: any) => {
+    const t = findTrigger(container);
+    expect(t, 'тач-зона имени в шапке').toBeTruthy();
+    const p = reactProps(t) as Record<string, unknown> | null;
+    expect(p?.onClick, 'нажатие по тач-зоне — обработчик на месте').toBeTypeOf('function');
+    act(() => { (p!.onClick as (e: unknown) => void)({} as never); });
+  };
+  // Строка подробностей живёт в портале модалки — искать от document.body
+  const turnNotes = () => findAll((globalThis as { document: any }).document.body, 'chat-switcher-turn');
+
+  it('к7.1 · 360: тап по заголовку открывает шторку — секунды и действия в её содержимом, шапка короткая', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    stubHistoryLocation();
+    const h = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    // видимое в шапке не меняется: короткая форма + полная в title (к6.6)
+    expect(textNodes(h.turn()[0]).join('')).toBe('идёт');
+    expect(h.turn()[0].getAttribute('title')).toContain('1 действие');
+    openSheet(h.container);
+    const notes = turnNotes();
+    expect(notes.length, 'строка подробностей в шторке ровно одна').toBe(1);
+    expect(textNodes(notes[0]).join(''), 'секунды и действия — текстом в содержимом шторки').toBe('идёт · 0 с · 1 действие');
+    // тики не озвучиваются каждую секунду: в строке нет live-региона
+    expect(notes[0].getAttribute('aria-live'), 'шторка не live-регион').toBeNull();
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к7.2 · открытие идущего хода не обнуляет отсчёт; финал в открытой шторке — деталей нет, шторка открыта', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    stubHistoryLocation();
+    const h = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    act(() => { vi.advanceTimersByTime(7_000); });
+    openSheet(h.container);
+    expect(turnNotes()[0], 'ход уже идёт — строка в открытой шторке').toBeTruthy();
+    // тот же отсчёт, что у индикатора шапки: 7 с, а не 0 с
+    expect(textNodes(turnNotes()[0]).join(''), 'отсчёт не обнуляется при открытии').toContain('7 с');
+    // финал хода при открытой шторке: строка снимается, сама шторка остаётся открытой
+    act(() => {
+      h.root.render(createElement(ChatHeaderBar, {
+        ...base, isMobile: true, onBack: () => {}, isWaiting: false, items: [userMsg, toolUse('t1'), resultItem],
+      } as never));
+    });
+    expect(turnNotes().length, 'после финала подробностей в шторке нет').toBe(0);
+    expect(textNodes((globalThis as { document: any }).document.body).join('')).toContain('Чаты');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к7.3 · смена чата: в шторке нового чата нет данных чужого хода', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    stubHistoryLocation();
+    const a = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    openSheet(a.container);
+    expect(textNodes(turnNotes()[0]).join('')).toContain('1 действие');
+    act(() => { a.root.unmount(); });
+    expect(turnNotes().length, 'со снятой шапкой снята и её шторка').toBe(0);
+    // новый чат, хода нет: открытая шторка — без строки подробностей
+    const b = header({ session: { ...session, id: 's-other' } as Session, isMobile: true, onBack: () => {}, isWaiting: false, items: [userMsg, resultItem] });
+    openSheet(b.container);
+    expect(turnNotes().length, 'чужой ход в новый чат не переносится').toBe(0);
+    act(() => { b.root.unmount(); });
+  });
+
+  it('к7.4 · чат фичи и чат без хода: подробностей в шторке нет', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    stubHistoryLocation();
+    // чат фичи с идущим ходом: индикатор не монтируется — подробностей нет ни в шапке, ни в шторке
+    const f = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')], feature: featureParts });
+    expect(findAll(f.container, 'chat-turn-status').length).toBe(0);
+    openSheet(f.container);
+    expect(turnNotes().length, 'в чате фичи строки подробностей нет').toBe(0);
+    act(() => { f.root.unmount(); });
+    // обычный чат без живого хода: той же строки нет
+    const c = header({ isMobile: true, onBack: () => {}, isWaiting: false, items: [userMsg, resultItem] });
+    openSheet(c.container);
+    expect(turnNotes().length).toBe(0);
+    act(() => { c.root.unmount(); });
   });
 });

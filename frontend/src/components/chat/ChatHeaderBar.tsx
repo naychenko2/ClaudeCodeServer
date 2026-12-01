@@ -1328,18 +1328,24 @@ function ExtractTasksButton({ session, hasMessages, online }: { session: Session
 // Финал хода — терминальный маркер после последнего user_message (result / error /
 // interrupted / session_ended — turnAlreadyEnded): строка снимается, интервал чистится.
 // Так же интервал снимается при unmount: он не должен переживать шапку.
-function ChatTurnStatus({ isWaiting, items, isCompact, budgetW }: {
-  isWaiting: boolean;
-  items: ChatItem[];
-  isCompact: boolean;
-  // Физическая ширина строки, в которой живёт индикатор: на мобиле — остаток
-  // тач-зоны имени (39…76 px, см. META_COMPACT_W), на планшете и десктопе — не
-  // ограничена (строка получает фактическую ширину шапки)
-  budgetW: number;
-}) {
-  const [seconds, setSeconds] = useState(0);
-  const [active, setActive] = useState(false);
+// Состояние хода живёт в шапке (useTurnStatus), а не внутри индикатора: те же секунды
+// и действия читаются в двух местах — в строке шапки (и её title) и в шторке переключателя
+// чатов (решение Андрея «Шторка»: на мобиле в шапке видимое остаётся «идёт», секунды и число
+// действий — в уже существующей шторке, открываемой тапом по заголовку; новой кнопки и
+// нового таймера при этом нет).
+type TurnSnapshot = {
+  active: boolean;
+  seconds: number;
+  actions: number;
+  // Полная форма «идёт · N с · M действий» — title индикатора и строка шторки: одно
+  // форматирование на оба места
+  full: string;
+};
 
+// Один источник состояния хода на всю шапку: идентичность, интервал, секунды, действия.
+// Открытие шторки его не заводит и не обнуляет (шторка — нижестоящее дерево, состояние
+// здесь); смена чата перемонтирует шапку — состояние старого хода не переживает её.
+function useTurnStatus(isWaiting: boolean, items: ChatItem[], enabled: boolean): TurnSnapshot {
   // Идентичность и состояние текущего хода — тем же счётом, что редьюсер ленты:
   // key — индекс последнего user_message (-1 — его нет), ended — терминальный маркер после него
   let key = -1;
@@ -1355,10 +1361,12 @@ function ChatTurnStatus({ isWaiting, items, isCompact, budgetW }: {
   // Ход живёт в ref, а не в state: интервал обязан переживать перерисовки хода (стрим-дельты
   // меняют items постоянно), а проверка идентичности нужна в эффекте, а не в рендере
   const turnRef = useRef({ key: -2, startedAt: 0, interval: 0, started: false });
+  const [seconds, setSeconds] = useState(0);
+  const [active, setActive] = useState(false);
 
   useEffect(() => {
     const st = turnRef.current;
-    if (isWaiting && !ended) {
+    if (enabled && isWaiting && !ended) {
       if (!st.started || st.key !== key) {
         // Новый ход: сначала снимается прежний интервал (прежний ход мог не дожить до финала),
         // затем заводится ровно один — для нового хода
@@ -1384,7 +1392,7 @@ function ChatTurnStatus({ isWaiting, items, isCompact, budgetW }: {
     // isWaiting=false без терминального маркера — расхождение индикатора (reconcile, сброс
     // после переподключения): лента говорит, что ход не кончен. Статус остаётся, новый ход
     // не заводится: это не новый ход и не новый интервал.
-  }, [isWaiting, key, ended]);
+  }, [enabled, isWaiting, key, ended]);
 
   // Unmount: интервал не должен переживать шапку (смена чата перемонтирует её)
   useEffect(() => () => {
@@ -1393,16 +1401,29 @@ function ChatTurnStatus({ isWaiting, items, isCompact, budgetW }: {
     st.interval = 0;
   }, []);
 
-  if (!active) return null;
   const full = `идёт · ${seconds} с · ${actions} ${plural(actions, 'действие', 'действия', 'действий')}`;
-  // Форма — по фактической ширине строки, а не по «худшему случаю» (возврат QA-3:
-  // резерв на 160 px при строке 39 px — несжимаемый текст в 120.8 px по замеру лёг
-  // поверх Ctx и «Расхода»). Полная форма — от ~160 px по этой же оценке (минимальная
-  // «идёт · 0 с · 0 действий», 24 знака; по замеру — 120.8 px); мобильная строка —
-  // ≤ 76 px (с слотом идентичности — 39), поэтому на мобиле остаётся «идёт»: секунды
-  // и действия — в title. На планшете и десктопе строка получает фактическую ширину
-  // шапки: там всегда полная форма. Читаемость короткой формы живая — Вера.
-  const text = textW(full, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP <= budgetW ? full : 'идёт';
+  return { active, seconds, actions, full };
+}
+
+// Строка индикатора — только отрисовка: состояние и интервал — в useTurnStatus (один на
+// шапку). Форма — по фактической ширине строки, а не по «худшему случаю» (возврат QA-3:
+// резерв на 160 px при строке 39 px — несжимаемый текст в 120.8 px по замеру лёг
+// поверх Ctx и «Расхода»). Полная форма — от ~160 px по этой же оценке (минимальная
+// «идёт · 0 с · 0 действий», 24 знака; по замеру — 120.8 px); мобильная строка —
+// ≤ 76 px (с слотом идентичности — 39), поэтому на мобиле остаётся «идёт»: секунды
+// и действия — в title и в шторке переключателя (решение «Шторка»). На планшете и
+// десктопе строка получает фактическую ширину шапки: там всегда полная форма.
+// Читаемость короткой формы живая — Вера.
+function ChatTurnStatus({ turn, isCompact, budgetW }: {
+  turn: TurnSnapshot;
+  isCompact: boolean;
+  // Физическая ширина строки, в которой живёт индикатор: на мобиле — остаток
+  // тач-зоны имени (39…76 px, см. META_COMPACT_W), на планшете и десктопе — не
+  // ограничена (строка получает фактическую ширину шапки)
+  budgetW: number;
+}) {
+  if (!turn.active) return null;
+  const text = textW(turn.full, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP <= budgetW ? turn.full : 'идёт';
   // Статус не интерактивен: кнопки нет, в Tab не попадает — фокус остаётся на существующих
   // контролах шапки. role=status + polite: скринридер объявляет строку как статус, а не как
   // поток чисел; тик — ровно раз в секунду (чаще нельзя по спецификации)
@@ -1412,7 +1433,7 @@ function ChatTurnStatus({ isWaiting, items, isCompact, budgetW }: {
       role="status"
       aria-live="polite"
       aria-atomic="true"
-      title={full}
+      title={turn.full}
       // Место в строке индикатор не уступает никогда: metaRow отдаёт ему всю строку,
       // а в flex'е он несжимаемый — иначе соседние подписи сжимали бы его в нуль
       style={{ display: 'inline-flex', alignItems: 'center', gap: TURN_TEXT_GAP, flexShrink: 0 }}
@@ -1672,21 +1693,26 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   const zoneDiffers = personaIsProject ? !project : personaIsSphere ? false : !!project;
   const speakerName = personaLines ? personaLines.secondary ?? personaLines.primary : null;
 
-  // Ш5: индикатор хода — ОДИН экземпляр на шапку (свой интервал на текущий ход). В чате
-  // фичи не монтируется вовсе: подзаголовок там занят строкой фичи (Ш10), и единственный
-  // признак нефинальной ленты — индикатор в хвосте ленты, он остаётся как есть
-  // Активен ли индикатор СЕЙЧАС — то же условие, что у его строки (тот же счёт, что
-  // редьюсер ленты): резерв в мета-строке нужен только когда строка действительно
-  // будет нарисована. Расхождение (isWaiting=false без терминального маркера —
-  // reconcile после переподключения) здесь не ловится: индикатор в нём остаётся по
-  // своему внутреннему состоянию, а не по этому предсказанию
-  const turnLive = !feature && isWaiting && !turnAlreadyEnded(items ?? []);
+  // Ш5: состояние хода — ОДНО на шапку (useTurnStatus: один интервал на текущий ход),
+  // из него живут и индикатор шапки, и строка подробностей в шторке переключателя
+  // (решение «Шторка»). В чате фичи индикатор не монтируется вовсе и интервала нет
+  // (enabled=false): подзаголовок там занят строкой фичи (Ш10), и единственный признак
+  // нефинальной ленты — индикатор в хвосте ленты, он остаётся как есть
+  // turnLive — САМО состояние индикатора (его active), а не предсказание по ленте:
+  // резерв в мета-строке отдаётся ровно тогда, когда строка действительно нарисована,
+  // включая расхождение (isWaiting=false без терминального маркера — reconcile): там
+  // индикатор остаётся активным по своему счёту — и остаётся владельцем строки
+  const turn = useTurnStatus(isWaiting, items ?? [], !feature);
+  const turnLive = turn.active;
   // Физическая ширина мета-строки на мобиле — остаток тач-зоны имени (39…76 px):
   // во время живого хода вся строка принадлежит индикатору (metaRow), поэтому его
   // форма собирается по этому числу. Вне мобили строка получает фактическую ширину
   // шапки — ограничения нет (тот же предел, что у room ниже)
   const turnBudgetW = isMobile ? META_COMPACT_W - (isGroup || persona ? META_COMPACT_W_IDENTITY : 0) : Number.POSITIVE_INFINITY;
-  const turnStatus = feature ? null : <ChatTurnStatus isWaiting={isWaiting} items={items ?? []} isCompact={isCompact} budgetW={turnBudgetW} />;
+  const turnStatus = feature ? null : <ChatTurnStatus turn={turn} isCompact={isCompact} budgetW={turnBudgetW} />;
+  // Подробностей в шторке нет без живого хода и в чате фичи (тот же turn и тот же
+  // feature-гейт, что у индикатора)
+  const sheetTurnText = feature || !turn.active ? null : turn.full;
 
   // Мета-строка шапки: слоты опциональны и схлопываются. На десктопе, планшете и в
   // hero их берут все — ряду хватает фактической ширины, а при тесноте имя режется
@@ -1896,7 +1922,10 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       <IconButton size="lg" onClick={onBack} title="Назад к списку" style={{ marginLeft: -SP.sm }}>
         <ChevronLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
       </IconButton>
-      <ChatSwitcherTrigger currentId={session.id}>{titleBlock}</ChatSwitcherTrigger>
+      {/* «Шторка» (решение Андрея): подробности живого хода — в уже существующей шторке,
+          открываемой тапом по заголовку: тот же источник состояния (turn выше), без
+          второго таймера; в чате фичи и без хода — null, новых строк там нет */}
+      <ChatSwitcherTrigger currentId={session.id} turnDetails={sheetTurnText}>{titleBlock}</ChatSwitcherTrigger>
     </div>
   ) : titleBlock;
   // «← к фиче {название}» (Ф-pl-b): чат открыт переходом ИЗ страницы фичи — в шапке

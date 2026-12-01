@@ -875,7 +875,9 @@ describe('Достижимость из шапки чата (ключ «wiki» �
   }
 
   function headerProps(isMobile: boolean, opts: { compact?: boolean; project?: Record<string, unknown> | null } = {}) {
-    const project = opts.project === undefined ? { id: 'p1' } : opts.project;
+    // name обязателен: фикстура обязана соблюдать контракт Project (types.ts),
+    // мета-строка шапки рисует имя проекта на десктопе (ChatHeaderBar, metaRow)
+    const project = opts.project === undefined ? { id: 'p1', name: 'Проект П1' } : opts.project;
     return {
       session: { id: CHAT_A, name: 'Рефью звука', projectId: project ? 'p1' : undefined },
       project, hasMessages: true, online: true,
@@ -970,7 +972,7 @@ describe('Достижимость из шапки чата (ключ «wiki» �
   it('участник проекта (редактор, читатель) — «Вики» нет нигде', async () => {
     await seedTree(true);
     for (const role of ['editor', 'reader']) {
-      const html = withBrowserStub(1440, () => headerHtml(false, { project: { id: 'p1', myRole: role } }));
+      const html = withBrowserStub(1440, () => headerHtml(false, { project: { id: 'p1', name: 'Проект П1', myRole: role } }));
       expect(html).not.toContain(TRIGGER_TITLE);
       expect(html).not.toContain(WRAP);
     }
@@ -978,7 +980,7 @@ describe('Достижимость из шапки чата (ключ «wiki» �
 
   it('владелец общего проекта видит «Вики»', async () => {
     await seedTree(true);
-    const html = withBrowserStub(1440, () => headerHtml(false, { project: { id: 'p1', myRole: 'owner' } }));
+    const html = withBrowserStub(1440, () => headerHtml(false, { project: { id: 'p1', name: 'Проект П1', myRole: 'owner' } }));
     expect(count(html, WRAP)).toBe(1);
   });
 

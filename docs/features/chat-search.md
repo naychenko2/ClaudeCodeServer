@@ -23,8 +23,8 @@ SQLite держит только производный индекс. Разре
   ключ валидируется `SessionIdGuard.IsSafe`. Регистрация — безусловная, в
   `CoreSeamsGlue.AddCoreSeams` (шов живёт при любом гейте).
 - Регистрация через `SubsystemGate` (`Subsystems:chat-search:Enabled`, дефолт true),
-  `Register` вертикали пока пуст (SQLite-драйвер — CS-2, индексер — CS-3, контроллер —
-  CS-4): при выключении обязательных зависимостей от вертикали вне неё нет, шов
+  `Register` вертикали пока пуст (SQLite-драйвер и контроллер — CS-2, индексер —
+  CS-3): при выключении обязательных зависимостей от вертикали вне неё нет, шов
   `IChatSearchSource` — Main-адаптер, зарегистрированный вне Register.
 - **У вертикали ещё нет привязанной ручки** (контроллер — CS-2): строка `chat-search`
   в стороже полноты матрицы (`SubsystemDisableMatrixTests.SkeletonKeys`) временно
@@ -33,35 +33,146 @@ SQLite держит только производный индекс. Разре
 
 ## Замер корпуса history (прод-инстанс, /srv/ccs/data, 2026-12-01)
 
-Агрегаты по `sessions.json` (2294 записи) и `data/sessions/**/history.json`:
+Все числа сняты одним скриптом за один проход по корпусу (команда — в конце раздела):
+таблицы сходятся между собой по построению. Корпус живой — цифры дрейфуют в течение дня,
+замер воспроизводится командой ниже.
 
 | Метрика | Значение |
 |---|---|
-| Чатов в sessions.json | 2294 |
-| history.json отсутствует / пуст (0 байт) | 97 / 0 |
-| Чатов с читаемой history | 2197 |
-| Всего записей history | 1 298 129 |
-| Searchable (user-текст без SystemDirective/StaffNote + text без сабагента + error) | 131 824 (10,2 %) |
-| — user_message обычные | 25 084 |
-| — user_message systemDirective | 1 418 |
-| — user_message staffNote | 16 849 |
-| — text без parentToolUseId (не сабагент) | 105 455 |
-| — text С parentToolUseId (сабагент, не индексируем) | 5 504 |
-| — error | 1 285 |
-| Размер history.json p50/p90/p99/max | 0,41 / 3,33 / 21,0 / 147,8 MiB |
-| Суммарный объём history.json | 3,61 ГБ |
-| Записей на чат p50/p90/p99/max | 96 / 1 041 / 8 946 / 29 565 |
+| Чатов в sessions.json | 2307 |
+| history.json отсутствует / пуст (0 байт) | 104 / 0 |
+| Чатов с читаемой history | 2203 |
+| Всего записей history | 1 296 116 |
+| Размер history.json p50/p90/p99/max | 0,42 / 3,32 / 21,02 / 147,83 MiB |
+| Суммарный объём history.json | 3,62 ГБ |
+| Записей на чат p50/p90/p99/max | 96 / 1 030 / 8 946 / 29 565 |
 
-kind-профиль корпуса — `file_changed` 634 222 (48,9 %),
-`tool_use` 312 233 (24,1 %), `text` 110 949 (8,5 %), `thinking` 101 318 (7,8 %),
-`session_started` 45 958, `user_message` 43 349, `result` 40 838, `ask_question` 2 743,
-`module_record` 1 400, `error` 1 286, `model_switched` 1 047, `interrupted` 882.
-Не индексируются 89,8 % корпуса (thinking/tool_use/file_changed/result/...), поэтому
-FTS-корпус ~132 тыс. записей — на два порядка меньше общего числа записей.
+Разбивка записей (тот же проход; в индекс едет только «да»):
+
+| Вид записи | Записей | В индекс |
+|---|---|---|
+| user_message обычные | 25 103 | да |
+| user_message systemDirective | 1 418 | нет |
+| user_message staffNote | 16 869 | нет |
+| text без parentToolUseId | 105 744 | да |
+| text с parentToolUseId (сабагент) | 5 490 | нет |
+| error | 1 278 | да |
+| **Searchable-итог** (user_message обычные + text без сабагента + error) | **132 125** (10,2 %) | — |
+
+kind-профиль корпуса (сумма строк ровно «Всего записей»): `file_changed` 630 853 (48,7 %),
+`tool_use` 313 017 (24,2 %), `text` 111 234 (8,6 %), `thinking` 101 493 (7,8 %),
+`session_started` 46 001 (3,5 %), `user_message` 43 390 (3,3 %), `result` 40 877 (3,2 %),
+`ask_question` 2 745 (0,2 %), `module_record` 1 393 (0,1 %), `error` 1 278 (0,1 %),
+`model_switched` 1 052 (0,1 %), `interrupted` 883 (0,1 %); каждый < 0,1 %:
+`compact_boundary` 625, `work_loop_stopped` 320, `fal_cost` 309, `team_escalation` 293,
+`team_plan` 127, `workflow_progress` 115, `context_pruned` 43, `glif_cost` 34, `plan_review` 31,
+`branched_from` 3. В профиле «user_message» и «text» — целиком, все варианты разбивки выше:
+25 103 + 1 418 + 16 869 = 43 390; 105 744 + 5 490 = 111 234. Не индексируются 89,8 %
+корпуса (thinking/tool_use/file_changed/result/…), поэтому FTS-корпус ~132 тыс. записей —
+на два порядка меньше общего числа записей.
 
 Проектный приёмочный ориентир (не обещание по текущим данным): 10 тыс. чатов,
 1–5 млн индексируемых записей. Фактический searchable-корпус на два порядка меньше:
-~132 тыс. записей / ~2197 чатов — FTS5 с запасом.
+~132 тыс. записей / ~2203 чата — FTS5 с запасом.
+
+### Как снять замер
+
+Числа раздела сняты этой командой (stdout скрипта — таблицы выше):
+
+```bash
+python3 - <<'PY'
+# Профиль корпуса history.json: один проход по sessions.json +
+# data/sessions/{ClaudeSessionId}/history.json. Без внешних зависимостей.
+import json, os, math, sys
+
+data = sys.argv[1] if len(sys.argv) > 1 else "/srv/ccs/data"
+with open(os.path.join(data, "sessions.json"), encoding="utf-8") as f:
+    sessions = json.load(f)
+
+missing = empty = broken = 0
+total_records = 0
+sizes, per_chat, kinds = [], [], {}
+um_plain = um_sysdir = um_staff = 0
+text_main = text_sub = 0
+errors = 0
+
+for s in sessions:
+    key = (s or {}).get("ClaudeSessionId")
+    path = os.path.join(data, "sessions", str(key), "history.json") if key else None
+    if not path or not os.path.exists(path):
+        missing += 1
+        continue
+    size = os.path.getsize(path)
+    if size == 0:
+        empty += 1
+        continue
+    try:
+        with open(path, encoding="utf-8") as f:
+            h = json.load(f)
+    except Exception:
+        broken += 1
+        continue
+    if not isinstance(h, list):
+        broken += 1
+        continue
+    sizes.append(size)
+    per_chat.append(len(h))
+    total_records += len(h)
+    for r in h:
+        k = r.get("kind") if isinstance(r, dict) else None
+        if k is None:
+            kinds["(без kind)"] = kinds.get("(без kind)", 0) + 1
+        else:
+            kinds[k] = kinds.get(k, 0) + 1
+        if k == "user_message":
+            if r.get("staffNote") is not None:
+                um_staff += 1
+            elif r.get("systemDirective") is True:
+                um_sysdir += 1
+            else:
+                um_plain += 1
+        elif k == "text":
+            if r.get("parentToolUseId") is not None:
+                text_sub += 1
+            else:
+                text_main += 1
+        elif k == "error":
+            errors += 1
+
+def pctile(vals, p):
+    if not vals:
+        return 0
+    s = sorted(vals)
+    return s[max(0, math.ceil(p / 100 * len(s)) - 1)]
+
+readable = len(sizes)
+searchable = um_plain + text_main + errors
+
+def fmt(n):
+    return f"{n:,}".replace(",", " ")
+
+print(f"Чатов в sessions.json: {fmt(len(sessions))}")
+print(f"history.json отсутствует / пуст (0 байт) / битый JSON: {missing} / {empty} / {broken}")
+print(f"Чатов с читаемой history: {fmt(readable)}")
+print(f"Всего записей history: {fmt(total_records)}")
+print(f"Размер history.json p50/p90/p99/max, MiB: "
+      f"{pctile(sizes,50)/1048576:.2f} / {pctile(sizes,90)/1048576:.2f} / {pctile(sizes,99)/1048576:.2f} / {max(sizes)/1048576:.2f}")
+print(f"Суммарный объём history.json: {sum(sizes)/1073741824:.2f} ГБ")
+print(f"Записей на чат p50/p90/p99/max: "
+      f"{fmt(pctile(per_chat,50))} / {fmt(pctile(per_chat,90))} / {fmt(pctile(per_chat,99))} / {fmt(max(per_chat))}")
+print(f"user_message обычные: {fmt(um_plain)}")
+print(f"user_message systemDirective: {fmt(um_sysdir)}")
+print(f"user_message staffNote: {fmt(um_staff)}")
+print(f"text без parentToolUseId: {fmt(text_main)}")
+print(f"text с parentToolUseId (сабагент, не индексируем): {fmt(text_sub)}")
+print(f"error: {fmt(errors)}")
+print(f"Searchable = user_message обычные + text без сабагента + error: {fmt(searchable)} "
+      f"({searchable/total_records*100:.1f} %)")
+print("kind-профиль:")
+for k, c in sorted(kinds.items(), key=lambda kv: -kv[1]):
+    print(f"  {k}: {fmt(c)} ({c/total_records*100:.1f} %)")
+PY
+```
 
 ## Контракт REST `GET /api/chats/search` (CS-4; здесь — форма контракта)
 

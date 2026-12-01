@@ -10,7 +10,7 @@
 // Замер, а не проверка фичи: утверждений о корректности здесь нет, кроме «страница
 // пришла» и «сообщения показались». Артефакт: scripts/perf/artifacts/w3-0b-20261201/heavy.jsonl.
 
-import { test, expect, type APIRequestContext, type Browser, type BrowserContext, type CDPSession, type Page } from '@playwright/test';
+import { test, expect, type APIRequestContext, type BrowserContext, type CDPSession, type Page } from '@playwright/test';
 import { api, collectConsoleErrors, login, type Api } from './helpers';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -85,7 +85,9 @@ async function resourceFor(page: Page, url: string) {
   return page.evaluate((u) => {
     const list = performance.getEntriesByType('resource').filter((r: any) => r.name.startsWith(u));
     if (!list.length) return null;
-    const r = list[list.length - 1];
+    // Resource Timing: responseStart/encodedBodySize живут на PerformanceResourceTiming,
+    // getEntriesByType отдаёт базовый PerformanceEntry — приводим к реальному типу записи
+    const r = list[list.length - 1] as PerformanceResourceTiming;
     return {
       ttfbMs: Math.round(r.responseStart - r.requestStart),
       totalMs: Math.round(r.responseEnd - r.requestStart),
@@ -181,14 +183,14 @@ test('W3-0B тяжёлые чаты: открытие в UI', async ({ browser }
     let firstGood: number | null = null;
     try {
       await page.waitForFunction(() => {
-        const p = document.querySelector('[data-testid="chat-panel"]');
+        const p = document.querySelector('[data-testid="chat-panel"]') as HTMLElement | null;
         return !!p && (p.innerText || '').length > 300;
       }, undefined, { timeout: 120_000 });
       firstGood = Date.now() - t0;
     } catch { /* первый кадр не дождан — фиксируем null */ }
     await page.waitForTimeout(2000);
     const info = await page.evaluate((sid) => {
-      const p = document.querySelector('[data-testid="chat-panel"]');
+      const p = document.querySelector('[data-testid="chat-panel"]') as HTMLElement | null;
       const hist = performance.getEntriesByType('resource').filter((r: any) => r.name.includes('/history')).map((r: any) => ({
         u: new URL(r.name).pathname.split('/').slice(-2).join('/') + new URL(r.name).search,
         own: new URL(r.name).pathname.includes(sid),

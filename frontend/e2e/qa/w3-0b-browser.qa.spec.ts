@@ -33,14 +33,6 @@ const REPEATS = 30;
 const START_AT = 15;
 const FIRST_GOOD_TIMEOUT_MS = Number(process.env.W3B_TIMEOUT_MS || 45_000);
 
-// Четыре тяжёлых чата снимка: ClaudeSessionId → размер history.json на диске (Б).
-const HEAVY: Array<{ csid: string; bytes: number; name: string }> = [
-  { csid: '3fcb4b70-f79a-7ffc-e71b-9592244ececa', bytes: 71_303_169, name: 'Разбор профилирования чатов' },
-  { csid: '5dadc47c-959e-7b42-9368-293733ad743a', bytes: 59_768_833, name: 'Оптимизация кэша ленты' },
-  { csid: 'b385bdba-6361-3f97-2cd5-bae9cb0fb446', bytes: 45_088_769, name: 'Релиз и полноэкранная карта' },
-  { csid: '9ed65ef5-2f89-e313-c3bc-d38b9582aff2', bytes: 27_262_977, name: 'План по ускорению первого кадра' },
-];
-
 let request: APIRequestContext;
 let token: string;
 let client: Api;

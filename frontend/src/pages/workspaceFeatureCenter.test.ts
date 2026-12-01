@@ -656,12 +656,13 @@ describe('WorkspacePage: центр — страница фичи соседом
     expect(chatPanelInDom(), 'чат не восстановлен после возврата (C1)').toBe(true);
   });
 
-  // Ш4: «Закрыть фичу» живёт только пунктом ⋯ (видимой кнопки нет): перебираем триггеры
-  // «Ещё» в DOM и ищем пункт среди открывшихся меню.
+  // Ш4+Ш12: «Закрыть фичу» живёт только пунктом ⋯ (видимой кнопки нет): перебираем
+  // триггеры «Ещё действия» в DOM (доступное имя ⋯ с Ш12, FeaturePageHeader.tsx:766;
+  // имя сторожит FeaturePageHeader.test.ts) и ищем пункт среди открывшихся меню.
   async function hasCloseItem(container: any): Promise<boolean> {
     const triggers: any[] = [];
     const walk = (x: any) => {
-      if (x.nodeType === 1 && x.getAttribute?.('aria-label') === 'Ещё') triggers.push(x);
+      if (x.nodeType === 1 && x.getAttribute?.('aria-label') === 'Ещё действия') triggers.push(x);
       for (const ch of x.childNodes) walk(ch);
     };
     walk(container);
@@ -679,10 +680,11 @@ describe('WorkspacePage: центр — страница фичи соседом
   }
 
   // === Сквозной тест гейта владельца (хвост вердикта bb0a70c7) ===
-  // Цепочка project.ownerId → WorkspacePage.tsx:2446 → FeatureCenter.tsx:42 →
-  // FeaturePage.tsx:127 (canClose) раньше не проверялась: в FeaturePage.test.ts проп
-  // подётся напрямую. Мутация «убрать projectOwnerId из вызова FeatureCenter» красит
-  // первое утверждение (кнопка не появляется ни у кого).
+  // Цепочка project.ownerId → WorkspacePage.tsx:3282 → DesktopWorkspace.tsx:625 →
+  // FeatureCenter.tsx:42 → FeaturePage.tsx:123 (canClose) → FeaturePageHeader.tsx:509
+  // (canCloseNow → пункт) раньше не проверялась: в FeaturePage.test.ts проп подётся
+  // напрямую. Мутация «убрать projectOwnerId из вызова FeatureCenter» красит первое
+  // утверждение (пункта нет ни у кого).
   it('гейт владельца через цепочку: «Закрыть фичу» только владельцу проекта', async () => {
     (globalThis as any).window.innerWidth = 1280;
     const ownedProject = { ...project, ownerId: 'u-own' } as Project;

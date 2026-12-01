@@ -1,6 +1,6 @@
 // SessionHubClient — закрытый транспорт живого канала AI Home (`/hubs/session`).
 //
-// Только этот модуль знает `@microsoft/signalr`. Наружу — семь операций и подписки;
+// Только этот модуль знает `@microsoft/signalr`. Наружу — девять операций и подписки;
 // универсального `invoke(method, …)` нет по построению: команды REPL не получают
 // произвольный вызов хаба (§7.3 разреза). Текстовый ход всегда уходит с
 // `attachedPaths=[]`, `mode=null`, `auto=false`; разрешение — только `allow`/`deny`
@@ -26,6 +26,14 @@
 // сообщает событиями onReconnecting/onReconnected, а сверку ленты ведёт
 // ChatSessionController (S4).
 //
+// `withAutomaticReconnect` действует только на обрыв связи (обрванный транспорт). Когда
+// сервер закрывает соединение ШТАТНО (graceful shutdown, SIGTERM), библиотека зовёт
+// onclose и повтор не начинает: живой клиент (TUI) сидел бы на старых данных, пока
+// пользователь сам не даст команду. Поэтому после чужого onclose транспорт сам поднимает
+// НОВОЕ соединение с тем же откатом и сообщает об этом теми же onReconnecting/
+// onReconnected — rejoin и сверку данных ведут вызывающие (CatalogLive, S4). Свой stop()
+// такого повтора не даёт: его onclose отсеян guard'ом эпохи в #ensureConnection.
+//
 // Логи библиотеки выключены (`LogLevel.None`), а тексты ошибок чистятся от `access_token`
 // и JWT-подобных строк: токен не должен попасть ни в журнал, ни в вывод REPL.
 
@@ -38,6 +46,17 @@ const STATE_DISCONNECTED = 'Disconnected';
 const SERVER_TIMEOUT_MS = 60_000;
 const KEEP_ALIVE_MS = 15_000;
 const MAX_RETRY_DELAY_MS = 30_000;
+
+/**
+ * Одна шкала отката на оба пути подъёма: её использует `withAutomaticReconnect`
+ * (повторы библиотеки после обрыва) и наш собственный повтор после штатного закрытия
+ * сервером. Первый повтор мгновенный, дальше экспоненциальный откат до 30 с.
+ */
+function retryDelayMs(previousRetryCount: number): number {
+  return previousRetryCount === 0
+    ? 0
+    : Math.min(1000 * 2 ** (previousRetryCount - 1), MAX_RETRY_DELAY_MS);
+}
 
 // Минимальная поверхность HubConnection, которой пользуется клиент. Отдельный тип, а не
 // HubConnection: тесты подставляют фейк и проверяют конкурентность без сети.
@@ -79,7 +98,9 @@ export type SendOutcome = (typeof SEND_OUTCOMES)[number];
 export type LiveMessageHandler = (message: LiveMessage) => void;
 export type Unsubscribe = () => void;
 
-const defaultConnectionFactory: ConnectionFactory = (url, options) =>
+/** Настоящее соединение SignalR с настройками транспорта. Экспортировано для обёртки
+ * контрактного smoke (счётчик invoke) — сам транспорт при этом не меняется. */
+export const defaultConnectionFactory: ConnectionFactory = (url, options) =>
   new HubConnectionBuilder()
     .withUrl(url, { accessTokenFactory: options.accessTokenFactory })
     // Согласовано с серверными ClientTimeoutInterval=60 / KeepAliveInterval=15: дрожащий
@@ -87,11 +108,7 @@ const defaultConnectionFactory: ConnectionFactory = (url, options) =>
     .withServerTimeout(SERVER_TIMEOUT_MS)
     .withKeepAliveInterval(KEEP_ALIVE_MS)
     .withAutomaticReconnect({
-      // Первый повтор мгновенный, дальше экспоненциальный откат до 30 с.
-      nextRetryDelayInMilliseconds: (ctx) =>
-        ctx.previousRetryCount === 0
-          ? 0
-          : Math.min(1000 * 2 ** (ctx.previousRetryCount - 1), MAX_RETRY_DELAY_MS),
+      nextRetryDelayInMilliseconds: (ctx) => retryDelayMs(ctx.previousRetryCount),
     })
     // Своих сообщений библиотека не печатает: её логи содержат адрес соединения, а в нём
     // браузерном режиме бывает access_token. Диагностика — дело CLI, не библиотеки.
@@ -136,6 +153,14 @@ export class SessionHubClient {
   // Очередь операций соединения: stop и следующий start не пересекаются.
   #tail: Promise<void> = Promise.resolve();
 
+  // Автоподъём после закрытия сервером (не нашего stop): одна отложенная попытка,
+  // счётчик попыток подряд для общей с библиотекой шкалы отката и признак идущего
+  // цикла — «связь вернулась» сообщается ровно один раз на цикл, независимо от того,
+  // чей именно start его завершил.
+  #reconnectTimer: NodeJS.Timeout | null = null;
+  #reconnectAttempt = 0;
+  #recovering = false;
+
   #messageHandlers = new Set<LiveMessageHandler>();
   #reconnectingHandlers = new Set<(error?: Error) => void>();
   #reconnectedHandlers = new Set<(connectionId?: string) => void>();
@@ -168,6 +193,9 @@ export class SessionHubClient {
    */
   stop(): Promise<void> {
     if (this.#stopPromise) return this.#stopPromise;
+    // Явный stop — намерение «соединения нет»: отложенная попытка автоподъёма после
+    // чужого close снимается, иначе она подняла бы соединение после закрытия.
+    this.#cancelReconnect();
     // Запрос stop снимает обещание ещё идущего start: он закончится и будет опущен
     // следом, поэтому не может считаться ответом на connect() после этого stop.
     this.#startPromise = null;
@@ -186,6 +214,28 @@ export class SessionHubClient {
 
   async leaveSession(sessionId: string): Promise<void> {
     await this.#invokeHub('LeaveSession', sessionId);
+  }
+
+  /**
+   * Членство в группах рассылки (каталог, CLI-TUI-3 §5): `user_{userId}` — свои чаты вне
+   * проекта, `project_{projectId}` — списки выбранного проекта. Транспорт их просто
+   * вызывает: периодичность (JoinUser один раз на соединение, JoinProject только для
+   * выбранного проекта) и порядок «сначала членство, потом REST-снимок» — дело вызывающего.
+   */
+  async joinUser(userId: string): Promise<void> {
+    await this.#invokeHub('JoinUser', userId);
+  }
+
+  async leaveUser(userId: string): Promise<void> {
+    await this.#invokeHub('LeaveUser', userId);
+  }
+
+  async joinProject(projectId: string): Promise<void> {
+    await this.#invokeHub('JoinProject', projectId);
+  }
+
+  async leaveProject(projectId: string): Promise<void> {
+    await this.#invokeHub('LeaveProject', projectId);
   }
 
   /** Единственная сигнатура хода: пути вложений, режим и auto клиент не выставляет. */
@@ -263,7 +313,10 @@ export class SessionHubClient {
 
   async #startOnce(): Promise<void> {
     const conn = this.#ensureConnection();
-    if (conn.state === STATE_CONNECTED) return;
+    if (conn.state === STATE_CONNECTED) {
+      this.#noteConnected();
+      return;
+    }
     // Connecting/Reconnecting — не наш start (свой мы уже сериализовали): честно сообщаем
     // вызывающему, а не запускаем второй. Восстановление после reconnect — S4.
     if (conn.state !== STATE_DISCONNECTED) {
@@ -274,6 +327,18 @@ export class SessionHubClient {
     } catch (err) {
       throw safeError(err);
     }
+    this.#noteConnected();
+  }
+
+  /**
+   * Соединение живо. Если перед этим шёл автоподъём после чужого close, его отложенная
+   * попытка больше не нужна — а подписчики должны узнать о восстановлении сейчас, а не
+   * к следующему отложенному шагу: «связь вернулась» сообщаем один раз на подъём.
+   */
+  #noteConnected(): void {
+    if (!this.#recovering) return;
+    this.#cancelReconnect();
+    this.#dispatch(this.#reconnectedHandlers, undefined);
   }
 
   async #stopOnce(): Promise<void> {
@@ -317,11 +382,54 @@ export class SessionHubClient {
       // обязан поднять НОВОЕ соединение, а не оживлять закрытое. Ссылку сбрасываем,
       // эпоху двигаем — события закрытого соединения больше не доставляются.
       if (this.#connection === conn) this.#connection = null;
-      if (epoch !== this.#epoch) return;
+      if (epoch !== this.#epoch) return; // закрытие нашего stop: автоподъёма за ним нет
       this.#epoch++;
       this.#dispatch(this.#closeHandlers, error);
+      // Дошёл только чужой close (graceful shutdown сервера или исчерпан reconnect
+      // библиотеки): с ним `withAutomaticReconnect` уже не действует — транспорт сам
+      // поднимает новое соединение с откатом.
+      this.#scheduleReconnect();
     });
     return conn;
+  }
+
+  /**
+   * Автоподъём после закрытия, не вызванного нашим stop: одна отложенная попытка на
+   * общий с библиотекой откат; таймер не держит процесс. Сама попытка — сигнал
+   * подписчикам (те же onReconnecting/onReconnected, что даёт библиотека при обрыве):
+   * на новом соединении её onreconnected не сработает, поэтому «связь вернулась»
+   * сообщаем сами — rejoin и сверку данных ведёт вызывающий (CatalogLive, S4).
+   */
+  #scheduleReconnect(): void {
+    if (this.#reconnectTimer !== null) return;
+    this.#recovering = true;
+    const timer = setTimeout(() => {
+      this.#reconnectTimer = null;
+      this.#reconnectAttempt += 1;
+      this.#dispatch(this.#reconnectingHandlers, undefined);
+      void this.connect().then(
+        () => {
+          // Уведомление — в #noteConnected (его же зовёт успешный start любого
+          // происхождения): один раз на цикл, без двойного сигнала в гонке.
+          this.#noteConnected();
+        },
+        () => {
+          // Сервера ещё нет: следующая попытка с выросшим откатом.
+          this.#scheduleReconnect();
+        },
+      );
+    }, retryDelayMs(this.#reconnectAttempt));
+    timer.unref();
+    this.#reconnectTimer = timer;
+  }
+
+  #cancelReconnect(): void {
+    if (this.#reconnectTimer !== null) {
+      clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = null;
+    }
+    this.#reconnectAttempt = 0;
+    this.#recovering = false;
   }
 
   #dispatchMessage(raw: unknown): void {

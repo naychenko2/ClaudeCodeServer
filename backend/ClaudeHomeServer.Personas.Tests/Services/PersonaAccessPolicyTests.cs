@@ -28,6 +28,9 @@ public class PersonaAccessPolicyTests
         result.Should().Contain("mcp__tasks__tasks_create")
             .And.Contain("mcp__notes__notes_delete")
             .And.Contain("mcp__personas__personas_update");
+        // Старт фичи — пишущий high-level-метод (B4): запрет в deny-списке совпадает с
+        // константой сервиса — две точки правды имени не разъезжаются
+        result.Should().Contain(ClaudeHomeServer.Services.Composition.FeatureStartService.HighLevelToolName);
     }
 
     [Fact]

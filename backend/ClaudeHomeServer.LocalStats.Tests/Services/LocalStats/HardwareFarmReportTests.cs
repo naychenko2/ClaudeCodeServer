@@ -24,7 +24,7 @@ public class HardwareFarmReportTests
         public long? Since { get; } = since;
 
         public IReadOnlyList<(long t, int? value)> Aggregate(Func<HardwareSample, int?> selector, TimeSpan window, TimeSpan step) =>
-            cur is null ? [] : [(0, selector(cur))];
+            Current is null ? [] : [(0, selector(Current))];
     }
 
     private sealed class FakeSampler(params FakeView[] views) : IHardwareSampler

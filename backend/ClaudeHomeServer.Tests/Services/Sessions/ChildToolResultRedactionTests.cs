@@ -38,11 +38,16 @@ public class ChildToolResultRedactionTests : SessionManagerTestBase
     {
         var csId = "redact-" + Guid.NewGuid().ToString("N");
         var toolId = "toolu-" + Guid.NewGuid().ToString("N");
-        var acc = new TurnAccumulator(new List<StoredMessage>(), csId);
+        // H1: промежуточный снапшот после tool_result отложен (очередь не ждёт диск), а тест
+        // читает history.json сразу после прогона. Детерминировит запись барьер — тот же
+        // SaveSnapshotAsync под _saveLock; окно 0 — чтобы отложенный write очереди не
+        // сработал уже после Dispose теста и не воскресил временный каталог.
+        var acc = new TurnAccumulator(new List<StoredMessage>(), csId, snapshotCoalesceMs: 0);
         await InvokeOnMessageAsync(session.Id, acc,
             new ToolUseMessage(toolId, "Read", InputMarker, null, null));
         await InvokeOnMessageAsync(session.Id, acc,
             new ToolResultMessage(toolId, ResultMarker, isError));
+        await acc.SaveSnapshotAsync(_historyService);
         return (csId, toolId);
     }
 

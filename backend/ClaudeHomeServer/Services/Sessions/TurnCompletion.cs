@@ -118,6 +118,14 @@ public sealed class TurnCompletion : ITurnMessageSink
 
         // Аккумулятор — отдельный try, чтобы ошибка сохранения истории
         // не заблокировала обновление статуса и широковещания.
+        // Замер занятости read-loop (CP2-00): от входа сообщения до конца его синхронной
+        // обработки (мутации аккумулятора, статусы, гейты очереди) — это время, которое цикл
+        // чтения stdout CLI не читает stdout. В базовой точке (до H1) включал await
+        // промежуточных записей history.json; с H1 горячие снимки идут через очередь записи
+        // (ScheduleSnapshot), и в занятость остают только барьерные SaveSnapshotAsync
+        // (compact/ask/plan/workflow-done, финал хода). Засекаю после TryGetValue:
+        // поиск в словаре — не работа read-loop'а.
+        var phaseSw = Stopwatch.StartNew();
         try
         {
             switch (msg)
@@ -218,7 +226,13 @@ public sealed class TurnCompletion : ITurnMessageSink
                 case ThinkingDeltaMessage m: acc.OnThinkingDelta(m.Text); break;
                 case AgentTextMessage m:
                     acc.OnAgentText(m.ParentToolUseId, m.Text);
-                    await acc.SaveSnapshotAsync(_history); // reload посреди долгого сабагента видит уже написанное
+                    // H1: снимок текста сабагента идёт через очередь записи: read-loop не ждёт
+                    // диск (разрез §2.1, «текст сабагента»). Честная гарантия: reload видит
+                    // последнее СОСТОЯНИЕ момента записи — первая запись окна приходит не раньше
+                    // конца окна коалесцирования (≤CoalesceMs), а не каждый хвост строки сразу
+                    // (хвост H1, ревью cacccf14 п.3: прежняя формулировка «видит уже написанное»
+                    // окно 2 с описывала неверно).
+                    acc.ScheduleSnapshot(_history);
                     break;
                 case AgentThinkingMessage m: acc.OnAgentThinking(m.ParentToolUseId, m.Text); break;
                 case ToolUseMessage m:
@@ -248,7 +262,9 @@ public sealed class TurnCompletion : ITurnMessageSink
                         m = m with { Content = ChildToolResultPlaceholder };
                     msg = m;
                     acc.OnToolResult(m.ToolUseId, m.Content, m.IsError, m.FinishedAt);
-                    await acc.SaveSnapshotAsync(_history); // промежуточное сохранение после каждого tool call
+                    // H1: промежуточное сохранение после каждого tool call — через очередь записи:
+                    // цикл чтения stdout продолжается, не дожидаясь диска (разрез §2.1, «tool_result»)
+                    acc.ScheduleSnapshot(_history);
                     // Продолженный после рестарта ход дошёл до результата инструмента — это уже не
                     // crash-loop, а живая работа: счётчик auto-resume обнуляем, чтобы СЛЕДУЮЩИЙ
                     // рестарт (вечер 22.10: девять выкаток подряд, долгие ходы исполнителей не
@@ -765,6 +781,16 @@ public sealed class TurnCompletion : ITurnMessageSink
             if (msg is ResultMessage or ErrorMessage or ExitedMessage && runId != 0 && entry.CompactRun == runId)
                 entry.CompactRun = 0;
 
+            // Уборка состояний приёма уточнения на финале хода (W5-BLOCKERS п.4): поздний вердикт
+            // адаптера (его RestoreSteer-вызов) всегда предшествует терминалу — restore ставится
+            // до выпуска result, — поэтому к этой точке флаги завершённых состояний уже
+            // прочитаны и дальше никем не читаются. Незавершённые метод не трогает; ожедающий
+            // restore держит ссылку на свой экземляр и не зависнется. Снимается на терминале
+            // любого прогона: поздний терминал доживающего не задевает незавершённых, а
+            // завершённые к тому моменту уже убраны своим путём (CompleteSteerIntakeAsync).
+            if (msg is ResultMessage or ErrorMessage or ExitedMessage)
+                entry.ClearFinishedSteerIntakes();
+
             var drainOnExited = msg is ExitedMessage && runId != 0 && entry.DrainOnExitedRun == runId;
             if (msg is ResultMessage or ErrorMessage or ExitedMessage && entry.DrainOnExitedRun == runId)
                 entry.DrainOnExitedRun = 0;
@@ -814,6 +840,11 @@ public sealed class TurnCompletion : ITurnMessageSink
         ToolStartedMessage? earlyStarted = msg is ToolUseMessage announced
             && acc.OnToolAnnounced(announced.Id) is { } earlyStart
             ? new ToolStartedMessage(announced.Id, earlyStart) : null;
+
+        // Учёт занятости read-loop (CP2-00): здесь синхронная обработка сообщения уже
+        // закончилась, рассылку дальше ведёт очередь сессии. toolResult — учёт отдельной
+        // фазы ToolResultMessage (его синхронная часть включает await промежуточной записи).
+        acc?.RecordReadLoopMessage(phaseSw.ElapsedMilliseconds, msg is ToolResultMessage);
 
         if (entry is null)
         {
@@ -889,7 +920,19 @@ public sealed class TurnCompletion : ITurnMessageSink
     {
         entry.Info.Status = status;
         if (touchUpdatedAt && !entry.Info.IsArchived) entry.Info.UpdatedAt = DateTime.UtcNow;
-        _store.SaveSessions();
+        // H2: статусные записи sessions.json из read-loop'а — дебаунсом (Session:MarkReadDebounceSeconds,
+        // дефолт 1с), не синхронным SaveSessions на потоке чтения stdout. Sweep-terminus живёт внутри
+        // SaveSessions — его зовут и автосейв, и FlushPendingSave при shutdown, и сама дебаунс-запись
+        // проходит через SaveSessions, так что terminus не теряется. UpdatedAt и realtime-рассылку не трогаем.
+        // В окне остановки (IsStopping поднят KillAllProcesses) — синхронно, как было до H2:
+        // FlushPendingSave отработал ДО гашения адаптеров, а result/error умирающего процесса приходит
+        // ПОСЛЕ — его запись ушла бы в one-shot таймер, который диспозится до срабатывания при
+        // рестарте: статус завершённого хода терялся на диске, и Active становился Orphaned с
+        // следующего старта (регресс H2, GracefulShutdownStatusTests).
+        if (_turnStarter.Value.IsStopping)
+            _store.SaveSessions();
+        else
+            _store.ScheduleDebouncedSave();
         var lastMessage = entry.Info.LastMessage;
         var messageCount = entry.Info.MessageCount;
         await EnqueueWorkAsync(entry,

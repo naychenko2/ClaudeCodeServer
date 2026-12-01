@@ -302,13 +302,19 @@ test('публичная поверхность закрыта: только о�
   const publicMethods = Object.getOwnPropertyNames(SessionHubClient.prototype)
     .filter((name) => name !== 'constructor')
     .sort();
+  // Состав ровно тот, что declares модуль: операции ленты, членство в группах (каталог)
+  // и подписки. Любая новая команда добавляется здесь, а не появляется молча.
   assert.deepEqual(
     publicMethods,
     [
       'connect',
       'interrupt',
       'joinSession',
+      'joinProject',
+      'joinUser',
       'leaveSession',
+      'leaveProject',
+      'leaveUser',
       'onClose',
       'onMessage',
       'onReconnected',
@@ -328,10 +334,6 @@ test('публичная поверхность закрыта: только о�
     'answerQuestion',
     'RespondPlan',
     'respondPlan',
-    'JoinProject',
-    'joinProject',
-    'JoinUser',
-    'joinUser',
     'SetMode',
     'setMode',
   ];
@@ -523,6 +525,34 @@ test('гонка: окончательное закрытие между раз�
   assert.deepEqual(created[1]!.invocations, [['JoinSession', 's-2']]);
 });
 
+test('членство в группах: joinUser/joinProject идут через тот же автоподъём и доходят до хаба', async () => {
+  const { client, created } = makeClient();
+
+  // Ни одного явного connect: команды членства поднимают соединение сами (автоподъём).
+  await client.joinUser('u-1');
+  await client.joinProject('p-1');
+  await client.joinProject('p-2');
+  await client.leaveProject('p-1');
+  await client.leaveUser('u-1');
+
+  assert.equal(created.length, 1, 'одна группа — не новый connection');
+  assert.deepEqual(
+    created[0]!.invocations.map((call) => call[0]),
+    ['JoinUser', 'JoinProject', 'JoinProject', 'LeaveProject', 'LeaveUser'],
+  );
+  assert.deepEqual(created[0]!.invocations[1], ['JoinProject', 'p-1'], 'args — id без добавок');
+});
+
+test('каталожное соединение: ни одной команды членства не подменяется JoinSession', async () => {
+  // Контракт каталога (CLI-TUI-3 §5): отдельный коннектор входит только в группы.
+  // Если транспорт когда-нибудь подменит group-join на JoinSession — этот тест красный.
+  const { client, created } = makeClient();
+  await client.joinUser('u-1');
+  await client.joinProject('p-1');
+  const methods = created[0]!.invocations.map((call) => call[0]);
+  assert.ok(!methods.includes('JoinSession'), 'JoinSession — не операция каталожного членства');
+});
+
 test('после окончательного закрытия следующий start поднимает новое соединение, а не оживляет закрытое', async () => {
   const { client, created } = makeClient();
   await client.connect();
@@ -544,4 +574,100 @@ test('после окончательного закрытия следующи�
   assert.equal(first.startCalls, 1, 'закрытому соединению start больше не зовётся');
   assert.equal(created[1]!.startCalls, 1);
   assert.deepEqual(created[1]!.invocations, [['JoinSession', 's-1']]);
+});
+
+// Дефект fb325809: `withAutomaticReconnect` не действует на штатное закрытие сервером
+// (graceful shutdown): после него библиотека зовёт только onclose. Живой клиент (TUI)
+// оставался на старых данных. Транспорт обязан сам поднимать новое соединение с откатом
+// и сообщать о восстановлении — rejoin и сверку данных ведёт вызывающий.
+
+test('после штатного закрытия сервером транспорт сам поднимает новое соединение', async () => {
+  const { client, created } = makeClient();
+  await client.connect();
+  const first = created[0]!;
+
+  const events: string[] = [];
+  client.onReconnecting(() => events.push('reconnecting'));
+  client.onReconnected(() => events.push('reconnected'));
+  client.onClose(() => events.push('close'));
+
+  // graceful shutdown: сервер закрыл соединение штатно, библиотека повтор не начинает.
+  first.state = 'Disconnected';
+  first.emitClose();
+  assert.deepEqual(events, ['close'], 'сначала честно сообщено закрытие');
+
+  // Первая попытка мгновенная (тот же откат, что у withAutomaticReconnect).
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(created.length, 2, 'поднято новое соединение без команды пользователя');
+  assert.notEqual(created[1], first);
+  assert.equal(created[1]!.startCalls, 1);
+  assert.deepEqual(events, ['close', 'reconnecting', 'reconnected'],
+    'подъём сообщён подписчикам: без этого сигнала CatalogLive не начнёт rejoin');
+});
+
+test('сервер ещё не поднялся: следующая попытка — с выросшим откатом, и она доводит до соединения', async () => {
+  const { client, created } = makeClient((conn, index) => {
+    // Новый бэкенд ещё не слушает адрес: первая попытка отказа, со второй — поднят.
+    if (index === 1) {
+      let attempts = 0;
+      conn.startImpl = async () => { attempts += 1; if (attempts === 1) throw new Error('ECONNREFUSED'); };
+    }
+  });
+  await client.connect();
+  const first = created[0]!;
+
+  const events: string[] = [];
+  client.onReconnecting(() => events.push('reconnecting'));
+  client.onReconnected(() => events.push('reconnected'));
+
+  first.state = 'Disconnected';
+  first.emitClose();
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(created.length, 2, 'первая попытка была');
+  assert.equal(created[1]!.startCalls, 1);
+  assert.deepEqual(events, ['reconnecting'], 'неудачная попытка «восстановления» не объявляет');
+
+  // Отказ первой попытки — microtask-цепочка: окно отката открывается после него,
+  // ждём подтверждения отказа, иначе окно считаем от неверного момента.
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Откат: вторая попытка не раньше 1 с от отказа — до истечения окна новых попыток нет.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(created[1]!.startCalls, 1, 'до истечения отката новой попытки нет');
+
+  // Вторая попытка — после отката, на том же объекте соединения: неудачный start()
+  // не закрытое соединение, его повтор разрешён (новый объект — только после close,
+  // см. предыдущий тест).
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.equal(created[1]!.startCalls, 2, 'вторая попытка после выросшего отката');
+  assert.deepEqual(events, ['reconnecting', 'reconnecting', 'reconnected'],
+    'поднятое после отказа соединение объявлено восстановленным');
+});
+
+test('явный stop снимает отложенную попытку автоподъёма', async () => {
+  const { client, created } = makeClient();
+  await client.connect();
+  const first = created[0]!;
+
+  first.state = 'Disconnected';
+  first.emitClose();
+  // Намерение «соединения нет» — раньше первой отложенной попытки.
+  await client.stop();
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(created.length, 1, 'после stop автоподъёма нет');
+});
+
+test('закрытие нашего stop автоподъёма не поднимает: это намерение, а не обрыв', async () => {
+  const { client, created } = makeClient();
+  await client.connect();
+  const first = created[0]!;
+
+  await client.stop();
+  // Настоящий SignalR на stop() зовёт onclose соединения: он отсеян guard'ом эпохи.
+  first.emitClose();
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(created.length, 1, 'закрытие по явной команде — не повод поднимать соединение');
 });

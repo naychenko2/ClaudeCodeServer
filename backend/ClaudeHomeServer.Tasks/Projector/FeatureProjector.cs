@@ -1814,6 +1814,9 @@ public sealed class FeatureProjector(TaskManager tasks)
 
     // Обёртка для REST (Б3): owner = задачи владельца (per-owner, fail-closed), сессии — узкий
     // снимок от контроллера (SessionManager). Ядро — чистая функция <see cref="BuildIndexCore"/>.
+    // Задачи владельца приходят из owner-индекса TaskManager (волна 2, T2): тот же набор и
+    // та же сортировка, что линейный фильтр, — без скана чужих владельцев. Правила
+    // членства и порядок строк здесь не меняются: индекс только выбирает кандидатов.
     public FeatureIndex BuildIndex(
         string ownerId,
         IReadOnlyCollection<FeatureIndexSession> sessions,

@@ -331,22 +331,25 @@ describe('api — отказ различим по коду (Контракт к
     expect(optsR.signal).toBe(ctrl.signal);
   });
 
-  it('recommend разворачивает обёртку на границе: {proposal: P} → P, {proposal: null} → null', async () => {
+  it('recommend разворачивает обёртку на границе в RecommendAnswer: P → {proposal:P, confirmed:null}', async () => {
     // Дефект приёмки QA (сценарий 4б): фронт клал обёртку в состояние как предложение —
     // блок показывал «Предложение модели» без шаблона. Разворот — только здесь, в api.
     const proposed = { templateId: 't1', scope: 'global' as const, skipped: ['design'], rationale: 'по описанию' };
     request.mockResolvedValue({ proposal: proposed });
-    expect(await workflowTemplatesApi.recommendWorkflow('e1')).toBe(proposed);
+    expect(await workflowTemplatesApi.recommendWorkflow('e1')).toEqual({ proposal: proposed, confirmed: null });
     request.mockResolvedValue({ proposal: null });
-    expect(await workflowTemplatesApi.recommendWorkflow('e1')).toBeNull();
+    expect(await workflowTemplatesApi.recommendWorkflow('e1')).toEqual({ proposal: null, confirmed: null });
   });
 
-  it('recommend: state=none никогда не становится предложением, настоящее проходит', async () => {
-    request.mockResolvedValue({ proposal: { state: 'none', reason: 'invalid' } });
-    expect(await workflowTemplatesApi.recommendWorkflow('e1')).toBeNull();
+  it('recommend: state=none никогда не становится предложением, но confirmed ответа сохраняется (B3)', async () => {
+    // B3 (WorkflowState на бэке): {state:'none'} + авто-выбранный default-маршрут — предложение
+    // отбрасывается, доезжает состояние: вызывающий применит confirmed.
+    const confirmed = { templateId: 'builtin-full-cycle', scope: 'global' as const, stages: [], skipped: [], confirmedVersion: 2, source: 'default' };
+    request.mockResolvedValue({ proposal: { state: 'none', reason: 'invalid' }, confirmed });
+    expect(await workflowTemplatesApi.recommendWorkflow('e1')).toEqual({ proposal: null, confirmed });
     const proposed = { state: 'proposed' as const, templateId: 'x', scope: 'global' as const, skipped: [] };
     request.mockResolvedValue({ proposal: proposed });
-    expect(await workflowTemplatesApi.recommendWorkflow('e1')).toBe(proposed);
+    expect(await workflowTemplatesApi.recommendWorkflow('e1')).toEqual({ proposal: proposed, confirmed: null });
   });
 
   it('confirm разворачивает обёртку { confirmed }: записанный маршрут наружу, без тела — null (Ф-2.15)', async () => {

@@ -502,6 +502,7 @@ public class WikiNightlyMergeTests : IDisposable
     [UnixOnlyFact]
     public async Task ОтказОбходаКаталогаПакетов_ПризнакСерииНеПрочитан_СерияНеЗаводится_ИтогNull()
     {
+        if (OperatingSystem.IsWindows()) return;
         // MG2 доработка по финалу: отказ обхода каталога пакетов — не «пустой стор». Каталог
         // остаётся ПИСАТЕЛЬНЫМ (write+execute без read): список не обходится (EACCES на opendir),
         // но при мутации «сбой обхода не замечен» серия успешно создалась бы — тест краснеет

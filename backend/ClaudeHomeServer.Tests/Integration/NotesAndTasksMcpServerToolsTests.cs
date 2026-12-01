@@ -116,4 +116,15 @@ public class NotesAndTasksMcpServerToolsTests
         tools.Should().Contain(["tasks_list", "tasks_create", "tasks_update", "tasks_complete",
             "tasks_find_duplicate"]);
     }
+
+    [SkippableFact]
+    public void СтартФичи_ВStdioСоставе()
+    {
+        // B4: stdio-ветка получила tasks_start_feature — stdio-дверь к тому же
+        // FeatureStartService через внутренний REST POST /api/tasks/start-feature.
+        var tools = ListTools("tasks-server", "TASKS", []);
+        if (tools is null) return;
+
+        tools.Should().Contain("tasks_start_feature");
+    }
 }

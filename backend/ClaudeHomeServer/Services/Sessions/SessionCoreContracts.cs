@@ -105,6 +105,14 @@ public sealed class GlobalPersonaInSharedException(string message) : InvalidOper
 // NoParent — у чата нет эффективного родителя (обычный чат либо вынесен в корень).
 public enum ReportUpResult { Delivered, Queued, NoParent, TooDeep, NotFound }
 
+// Исход идемпотентной внеходовой записи карточки (AppendStoredOnceAsync, B2, разрез 6c51a42a §4):
+// Added — карточки в истории не было, она записана (и только тогда вещается живая пара);
+// Duplicate — такая карточка (тот же структурный ключ предиката) уже лежит — это подтверждение
+// доставки, а не вторая запись: живой ленты нет; NotFound — чата нет вовсе (удалён), писать некуда.
+// Ошибка записи этим исходом не является: она доходит вызывающему как исключение — «гасить её и
+// считать доставленным» нельзя (в отличие от AppendStoredAsync, который её логирует).
+public enum AppendStoredOnceResult { Added, Duplicate, NotFound }
+
 // Результат пакетного прогона значков: сколько чатов получили иконку и сколько пропущено
 // (значок уже стоит, нет переписки, модель не дала имя). Идёт в тост палитры.
 public sealed record IconBatchResult(int Processed, int Skipped);

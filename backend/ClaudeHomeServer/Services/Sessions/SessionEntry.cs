@@ -211,6 +211,38 @@ internal sealed class SessionEntry
     public List<QueuedMessage>? ExpiredOnRestore;
     // Очередь поднята с диска — чат кандидат на автодренаж после старта.
     public bool PendingRestored;
+    // --- W2-INTAKE: уточнение идущего хода (mid-turn steering) ---
+    // Занятые steerId восстановления: CAS «проверить + занять» выполняется вместе с постановкой
+    // SteerRestore в Pending (под PendingLock), запись НЕ снимается при RemoveAt(0), отмене или
+    // «Стоп». Реестр живёт с SessionEntry — поздний вердикт старого прогона не создаст вторую
+    // доставку, даже если очередь к тому моменту уже разобрана.
+    public readonly HashSet<string> ClaimedSteerIds = new(StringComparer.Ordinal);
+    // Состояния приёма по steerId: приём хода (TurnIntake) заводит запись до TrySteerAsync,
+    // TurnProcessHost завершает её (CompleteSteerIntakeAsync); restore, пришедший раньше конца
+    // приёма, ждёт Completed — до этого он не публикует ни Pending, ни pending_messages.
+    public readonly Dictionary<string, SteerIntakeState> SteerIntakes = new(StringComparer.Ordinal);
+
+    // Уборка ЗАВЕРШЁННЫХ состояний приёма на финале хода (W5-BLOCKERS п.4, c988c208 §2-3):
+    // к терминалу флаги завершённого состояния уже прочитаны участниками — поздний вердикт
+    // адаптера (его RestoreSteer-вызов) всегда предшествует выпуску result, а ожедающий restore
+    // держит ссылку на свой экземляр, — дальше такое состояние никем не читается и жило бы в
+    // словаре сессии вечно. Незавершённые не трогаем: их CompleteSteerIntakeAsync ещё допишет,
+    // и ожедающий restore не должен зависнуться на снятом состоянии. ClaimedSteerIds не
+    // трогается: дедуп поздних вердиктов держит он, а не состояние.
+    public void ClearFinishedSteerIntakes()
+    {
+        lock (PendingLock)
+        {
+            if (SteerIntakes.Count == 0) return;
+            List<string>? done = null;
+            foreach (var (id, state) in SteerIntakes)
+                if (state.Finished)
+                    (done ??= []).Add(id);
+            if (done is null) return;
+            foreach (var id in done) SteerIntakes.Remove(id);
+        }
+    }
+
     // Делегированность ПРОГОНА: глубина и «ход доклада» подач, чьи фоновые агенты ещё
     // живы. Признак хода у адаптера гаснет вместе с _turnLock, а фоновые агенты
     // делегированного хода (Agent run_in_background, Workflow) живут после result и ходят
@@ -383,10 +415,86 @@ public record QueuedMessage(
     int AgentDepth, DateTime EnqueuedAt, bool Silent = false, bool SuppressTasksExecute = false,
     string? SenderChatName = null, PendingKind Kind = PendingKind.Agent,
     IReadOnlyList<string>? AttachedPaths = null, string? Mode = null, string? StaffNote = null,
-    string? SenderUserId = null);
+    string? SenderUserId = null,
+    // W2-INTAKE: ключ идемпотентности восстановления уточнения (SteerRestore) и два независимых
+    // признака его приёма: HistoryRecorded — «продуктовая история уже записана при приёме»,
+    // LivePublished — «live-баллон реально доставлен (успешный await рассылки)». Replay
+    // пропускает историю только по HistoryRecorded, а live/OnUserMessage — только по
+    // LivePublished: попытка рассылки доставкой не считается. SenderConnectionId — соединение
+    // исходного отправителя: повторный live идёт ему ИСКЛЮЧАЯ, чтобы не дублировать его
+    // оптимистичный баллон. Прежние значения не сдвигаются — новые поля дописаны в конец.
+    string? SteerId = null, bool HistoryRecorded = false, bool LivePublished = false,
+    string? SenderConnectionId = null,
+    // W3-REGRESS (дефект b585f956): должен ли этот restore дать ходу новый прогон модели.
+    // true — владелец доказательства (адаптер) сказал, что доставка не доказана: replay несёт
+    // текст модели новым обычным ходом. false — restore поставил сам сервер, потому что приём
+    // закончился с незаписанной историей/недоставленным live, а о доставке ничего не известно:
+    // модель не трогается, доставка лишь дописывает то, чего приём не дописал (дефект был именно
+    // здесь: доказанная доставка оставляла дыру в истории навсегда). Поздний restore адаптера
+    // поднимает такую запись до true — под PendingLock, второй записи той же пары нет.
+    bool SteerModelReplay = false,
+    // W6-REPAIR (дефект 51114522): метка приёма этого текста (userTs) — та же, что ушла в
+    // продуктовую историю при приёме. Дописывающая доставка (RepairSteerAsync) не вправе
+    // снимать новую: при записанной истории дописанный баллон разъехался бы с ней на F5.
+    // 0 — метка приёма неизвестна (записи прежнего формата): дописка берёт своё время.
+    long IntakeTimestampMs = 0);
 
 // Вид ожидающего сообщения. Report отделён от Agent: при активном цикле «до готово» Report
 // будит ждущий цикл (как User), а обычные Agent-сообщения посторонних агентов продолжают
 // ждать конца ВСЕГО цикла — иначе координатор сбивался бы посреди итерации. Решение
 // владельца 2026-09-01: посторонний агент не должен сбивать координатора.
-public enum PendingKind { Agent, User, Report }
+// SteerRestore (W2-INTAKE) — восстановление недоставленного уточнения идущего хода: для
+// человека это его же реплика (kind="user"), для доставки — обычный новый ход, но с признаками
+// HistoryRecorded/LivePublished. Прежние значения не сдвигаются — дописан в конец.
+public enum PendingKind { Agent, User, Report, SteerRestore }
+
+// Состояние приёма одного уточнения (W2-INTAKE), живёт на SessionEntry по steerId.
+// Completed публикуется, когда приём ЗАКОНЧИЛСЯ: история записана (Recorded) и live реально
+// доставлен (LivePublished — только после успешного await рассылки), либо что-то из этого
+// сорвалось (replay допишет недостающее сам), либо адаптер отказал (Failed=true — сообщение
+// уходит прежней очередью, поздний restore не дублирует его). Ожидание TCS — ВСЕГДА вне
+// PendingLock; поля состояния меняются под ним. Состояние удаляется из реестра после отказа
+// и после чтения restore; ClaimedSteerIds при этом не трогается — дедуп поздних вердиктов
+// держит именно он.
+public sealed class SteerIntakeState
+{
+    public SteerIntakeState(string steerId, string text, string? senderConnectionId = null)
+    {
+        SteerId = steerId;
+        Text = text;
+        SenderConnectionId = senderConnectionId;
+    }
+
+    public string SteerId { get; }
+    // Текст принятого уточнения (W3-REGRESS): собственный restore сервера (приём закончился с
+    // незаписанной историей/недоставленным live) ставится этим текстом — он известен с момента
+    // приёма и не ждёт вызова адаптера. Текст той же строки в журнале адаптера — тот же самый.
+    public string Text { get; }
+    // Соединение исходного отправителя (W3-REGRESS): переносится в SteerRestore, чтобы
+    // повторный live не дублировал его оптимистичный баллон.
+    public string? SenderConnectionId { get; }
+
+    // RunContinuationsAsynchronously: ожидающий restore не должен продолжать внутри замка/потока
+    // завершившего приём.
+    public TaskCompletionSource<bool> Completed { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public bool Finished { get; set; }
+    public bool Recorded { get; set; }
+    // Live реально доставлен другим устройствам: true ТОЛЬКО после успешного await рассылки,
+    // попытка, бросившая исключение, доставкой не считается.
+    public bool LivePublished { get; set; }
+    // Приём не принят: адаптер вернул Unsupported/TurnEnded/WriteFailed либо детский/зонный
+    // вердикт отправил текст прежней очередью.
+    public bool Failed { get; set; }
+    // Restore адаптера пришёл до конца приёма: сам факт «доставка не доказана». Постановку
+    // сделает CompleteSteerIntakeAsync уже после IntakeCompleted — текстом Text.
+    // W3-REGRESS: RestoreRequested — единственный признак, что текст ещё должен модели:
+    // его ставит только её владелец (RestoreSteerCoreAsync из журнала адаптера).
+    public bool RestoreRequested { get; set; }
+    // W6-REPAIR (дефект 51114522): метка приёма (userTs), снятая один раз в Accepted-ветке
+    // и ушедшая в историю. Состояние приёма — единственный носитель метки между приёмом и
+    // постановкой restore: дописка обязана нести ту же метку, что уже лежит в истории.
+    // 0 — Accepted-ветка не дошла до метки (отказ приёма): restore своей метки не несёт.
+    public long UserTs { get; set; }
+}

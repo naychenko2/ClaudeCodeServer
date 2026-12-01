@@ -60,6 +60,9 @@ public sealed class TasksToolset(
     UserStore users,
     IProjectAccess access,
     IActorRightGate actorGate,
+    // Старт фичи (B1 разреза «Персоны заводят фичи сами»): единственный серверный вход —
+    // контракт, гейты допуска и persisted-операция. Сагу (чат → эпик → инициатор) дописывает B2.
+    FeatureStartService featureStarts,
     INoteTaskSync? noteSync = null,
     // B4c: подбор маршрута при агентском создании эпика — тот же фоновый запуск, что у REST-дверей
     WorkflowRecommender? workflowRecommender = null,
@@ -567,6 +570,9 @@ public sealed class TasksToolset(
                 var outcomeArg = kindEffective == TaskKind.Defect ? OutcomeArg(arguments) : null;
 
                 var wasDone = existing.Status == TaskItemStatus.Done;
+                // B3: роль ДО правки — снимок: TaskManager правит тот же объект стора, после
+                // Update читать existing.Role — уже новую роль.
+                var roleBefore = existing.Role;
                 // planSteps — пред-извлекаем: кривой вход (не-массив/не-объект) → Deny, не NRE (major 4)
                 List<PlannedStep>? planSteps;
                 try { planSteps = arguments.ContainsKey("planSteps") ? PlanStepsArg(arguments) : null; }
@@ -704,6 +710,12 @@ public sealed class TasksToolset(
                         updated = tasks.ClearAwaitingHuman(existing.Id) ?? updated;
                 }
                 await broadcaster.ToTaskBoard(context.OwnerId, updated.ProjectId, new TaskChangedMessage("updated", updated));
+
+                // B3 (разрез 6c51a42a): tasks_update, превративший задачу в фичу, получает тот же
+                // подбор и авто-выбор, что tasks_create, — только при включённой оси. Обычная
+                // правка фичи ничего не подбирает: свой подбор уже был при создании.
+                EpicWorkflowRecommend.StartOnFeatureConversion(workflowRecommender, tasks, broadcaster, sessions, projects, log,
+                    roleBefore, updated);
 
                 // Завершение регулярной задачи → следующий экземпляр серии (тот же путь, что REST)
                 if (!wasDone && updated.Status == TaskItemStatus.Done && updated.Recurrence is not null)
@@ -884,6 +896,27 @@ public sealed class TasksToolset(
                 }
             }
 
+            case "tasks_start_feature":
+            {
+                // Старт фичи (B1; B4 — единый вход обеих дверей): гейты вызова и старт — один
+                // InvokeAsync FeatureStartService; stdio-дверь (внутренний REST-адаптер) зовёт
+                // его же — второй реализации вызова нет по построению.
+                var outcome = await featureStarts.InvokeAsync(
+                    context.OwnerId, session, persona,
+                    arguments.Select(kv => kv.Key).ToList(),
+                    StringArg(arguments, "projectId"),
+                    StringArg(arguments, "title"),
+                    OptionalArg(arguments, "briefText"),
+                    OptionalArg(arguments, "briefNoteId"),
+                    OptionalArg(arguments, "preferredRoute"));
+                if (!outcome.Ok) return Deny(outcome.Error!);
+
+                // B2: успешный ответ — started с фактическими ID (reserved наружу не едут:
+                // до материализации идентификаторов нет); недоставленный инициатор — partial
+                // с теми же ID и полями stage/code/retryable.
+                return Json(FeatureStartService.ResponseBody(outcome)!);
+            }
+
             case "tasks_delete":
             {
                 var id = StringArg(arguments, "id");
@@ -1060,7 +1093,11 @@ public sealed class TasksToolset(
         || (tool == "tasks_list" && StringArg(arguments, "scope") == "all")
         // ContainsKey, а не проверка на null: явный "projectId": null и пустая строка в update значат
         // «сделать личной» (StringArg отдаёт ""), и рамку не проходят
-        || (arguments.ContainsKey("projectId") && StringArg(arguments, "projectId") != projectId);
+        || (arguments.ContainsKey("projectId") && StringArg(arguments, "projectId") != projectId)
+        // Старт фичи в узкой рамке — только в проект чата (разрез §2: кросс-проектный вызов закрыт);
+        // projectId обязателен, пустой target в узкой рамке тоже отказ
+        || (tool == "tasks_start_feature"
+            && StringArg(arguments, "projectId") != projectId);
 
     private static IReadOnlyCollection<string> AllowedProjectIds(string? projectId,
         IReadOnlyList<(string ProjectId, bool ReadOnly)> extraScopes)
@@ -1880,6 +1917,47 @@ public sealed class TasksToolset(
                 ["properties"] = new JsonObject
                 {
                     ["taskId"] = new JsonObject { ["type"] = "string" },
+                },
+            });
+
+        // Старт фичи (разрез «Персоны заводят фичи сами» §1): projectId, title 1–200, ровно один
+        // бриф (текст 1–50000 или заметка), пожелание маршрута ≤2000. Аргументов persona/model/
+        // workflow/confirm/autoStart/merge/deploy НЕТ: ими метод не управляется; пришли — отказ
+        // на вызове (ForbiddenArg). Эпик регистрирует сервер от лица руководителя проекта —
+        // не LLM, поэтому second-create невозможен (разрез §0).
+        yield return Tool("tasks_start_feature",
+            "Запуск фичи: сервер сам создаёт чат руководителя проекта, регистрирует эпик и доставляет инициатор. Успех — started с chatId/epicId, id руководителя чата и исходом доставки; повтор с тем же брифом возвращает те же ID.",
+            new JsonObject
+            {
+                ["type"] = "object",
+                ["required"] = new JsonArray { "projectId", "title" },
+                ["properties"] = new JsonObject
+                {
+                    ["projectId"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Целевой проект",
+                    },
+                    ["title"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Название фичи, 1–200",
+                    },
+                    ["briefText"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Текст брифа, 1–50000; ровно один из briefText/briefNoteId",
+                    },
+                    ["briefNoteId"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Заметка-бриф (notes_search/notes_read); ровно один из briefText/briefNoteId",
+                    },
+                    ["preferredRoute"] = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["description"] = "Пожелание маршрута, ≤2000; пожелание, не решение маршрута",
+                    },
                 },
             });
     }

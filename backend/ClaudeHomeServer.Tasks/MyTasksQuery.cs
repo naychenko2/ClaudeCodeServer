@@ -24,8 +24,11 @@ public sealed class MyTasksQuery(TaskManager tasks, IProjectManager projects, IP
                 .Where(t => t.OwnerId == project.OwnerId && seen.Add(t.Id)));
         }
 
+        // ThenBy(Id) — детерминированный tiebreaker при равных (DueDate, CreatedAt):
+        // тот же финальный порядок, что у GetByOwner/GetByProject и линейного эталона
+        // индекса-теста (хвост ревью X-1.8).
         return result
-            .OrderBy(t => t.DueDate ?? "9999").ThenBy(t => t.CreatedAt)
+            .OrderBy(t => t.DueDate ?? "9999").ThenBy(t => t.CreatedAt).ThenBy(t => t.Id)
             .ToList();
     }
 }

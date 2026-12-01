@@ -172,14 +172,29 @@ function appendModelSwitched(items: ChatItem[], pill: ModelSwitchedItem): void {
   items.push(pill);
 }
 
-// Приводит сырую историю к ChatItem[]: проставляет UI-поля дефолтами —
-// thinking свёрнут, error без кнопки повтора (повторять исторические ошибки нельзя).
-// deriveSpeakers (групповой чат): между соседними text-сообщениями с разным personaId
-// вставляется разделитель «Теперь отвечает: …» (label резолвится по personaId при рендере).
-// Запись workflow_progress не рендерится отдельным элементом — вмерживается в свой
-// tool_use (по toolUseId), ровно как live-событие workflow_progress в редьюсере.
-// Неизвестные kind проходят насквозь — ChatItemView игнорирует их в default-ветке.
-export function normalizeHistory(raw: unknown[], opts?: { deriveSpeakers?: boolean }): ChatItem[] {
+// Состояние нормализатора истории: уже построенные элементы + перенос, нужный для
+// продолжения хвоста. Это ровно то, что хранит курсор докачки (lib/historyTail):
+// lastPersonaId/sawText — derive-разделитель на границе префикса и хвоста,
+// lastTs — фолбэк даты для ошибок без своей.
+export interface HistoryNormState {
+  items: ChatItem[];
+  lastPersonaId?: string;
+  sawText: boolean;
+  lastTs?: number;
+}
+
+// Нормализатор истории с состоянием: feed() применяет по одной сырой записи,
+// snapshot() снимает текущее состояние (копию items и перенос) — это снимок курсора
+// на якоре, seed() восстанавливает по нему состояние и продолжает с того же места.
+// Нормализация — левый свёртка по записям: состояние полностью определяет продолжение,
+// поэтому «продолжить от снимка» структурно равно «пройти историю заново целиком».
+// normalizeHistory ниже — тот же проход одним вызовом: внести всё, снять результат.
+export function createHistoryNormalizer(opts?: { deriveSpeakers?: boolean }): {
+  seed(state: HistoryNormState): void;
+  feed(msg: unknown): void;
+  snapshot(): HistoryNormState;
+  result(): ChatItem[];
+} {
   const items: ChatItem[] = [];
   // Автор последней виденной text-реплики (undefined — реплик ещё не было)
   let lastPersonaId: string | undefined;
@@ -191,72 +206,106 @@ export function normalizeHistory(raw: unknown[], opts?: { deriveSpeakers?: boole
   // ошибку сегодняшней и рисует красный баннер вместо кат-группы прошлых дней.
   let lastTs: number | undefined;
 
-  for (const msg of raw) {
-    const m = msg as StoredHistoryMessage;
+  return {
+    // Продолжить от чужого снимка: элементы копируются (хвост дописывается в копию,
+    // исходный массив курсора не мутируется), перенос берётся как есть
+    seed(state: HistoryNormState) {
+      for (const it of state.items) items.push(it);
+      lastPersonaId = state.lastPersonaId;
+      sawText = state.sawText;
+      lastTs = state.lastTs;
+    },
 
-    if (LEGACY_KINDS.has(m.kind as string)) continue;
+    feed(msg: unknown): void {
+      const m = msg as StoredHistoryMessage;
 
-    const ownTs = (m as unknown as { timestamp?: number }).timestamp;
-    if (typeof ownTs === 'number') lastTs = ownTs;
+      if (LEGACY_KINDS.has(m.kind as string)) return;
 
-    if (m.kind === 'workflow_progress') {
-      // Снапшот прогресса workflow из истории → в карточку tool_use (bgDone у tool_use
-      // приходит собственным полем и переносится насквозь спредом ниже)
-      const wp = m as unknown as { toolUseId?: string; isDone?: boolean; aborted?: boolean; agents?: unknown };
-      const idx = items.findIndex(it => it.kind === 'tool_use' && it.id === wp.toolUseId);
-      if (idx >= 0) {
-        const ex = items[idx] as Extract<ChatItem, { kind: 'tool_use' }>;
-        items[idx] = {
-          ...ex,
-          workflowAgents: (wp.agents ?? []) as Extract<ChatItem, { kind: 'tool_use' }>['workflowAgents'],
-          workflowDone: wp.isDone === true,
-          ...(wp.aborted === true ? { workflowAborted: true } : {}),
-        };
+      const ownTs = (m as unknown as { timestamp?: number }).timestamp;
+      if (typeof ownTs === 'number') lastTs = ownTs;
+
+      if (m.kind === 'workflow_progress') {
+        // Снапшот прогресса workflow из истории → в карточку tool_use (bgDone у tool_use
+        // приходит собственным полем и переносится насквозь спредом ниже)
+        const wp = m as unknown as { toolUseId?: string; isDone?: boolean; aborted?: boolean; agents?: unknown };
+        const idx = items.findIndex(it => it.kind === 'tool_use' && it.id === wp.toolUseId);
+        if (idx >= 0) {
+          const ex = items[idx] as Extract<ChatItem, { kind: 'tool_use' }>;
+          items[idx] = {
+            ...ex,
+            workflowAgents: (wp.agents ?? []) as Extract<ChatItem, { kind: 'tool_use' }>['workflowAgents'],
+            workflowDone: wp.isDone === true,
+            ...(wp.aborted === true ? { workflowAborted: true } : {}),
+          };
+        }
+        return; // карточки без пары молча пропускаем (tool_use потерян — рендерить нечего)
       }
-      continue; // карточки без пары молча пропускаем (tool_use потерян — рендерить нечего)
-    }
 
-    if (opts?.deriveSpeakers && m.kind === 'text' && !(m as { parentToolUseId?: string }).parentToolUseId) {
-      const pid = (m as { personaId?: string }).personaId;
-      if (sawText && pid && pid !== lastPersonaId)
-        items.push({ kind: 'companion_switched', label: '', personaId: pid });
-      if (pid !== undefined) lastPersonaId = pid;
-      sawText = true;
-    }
+      if (opts?.deriveSpeakers && m.kind === 'text' && !(m as { parentToolUseId?: string }).parentToolUseId) {
+        const pid = (m as { personaId?: string }).personaId;
+        if (sawText && pid && pid !== lastPersonaId)
+          items.push({ kind: 'companion_switched', label: '', personaId: pid });
+        if (pid !== undefined) lastPersonaId = pid;
+        sawText = true;
+      }
 
-    if (m.kind === 'thinking') items.push({ ...m, expanded: false } as unknown as ChatItem);
-    // В истории дата называется timestamp, в ленте — ts (как у text/user_message ниже).
-    // Фолбэк на дату хода — для историй до StoredErrorMessage.Timestamp
-    else if (m.kind === 'error') {
-      const { timestamp, ...rest } = m as unknown as Record<string, unknown> & { timestamp?: number };
-      const ts = timestamp ?? lastTs;
-      items.push({ ...rest, canRetry: false, ...(ts !== undefined ? { ts } : {}) } as unknown as ChatItem);
-    }
-    // Поля маркера подмены (model/previousModel/reason/details) переносятся как есть,
-    // но пару «ошибка + подмена» из истории старых чатов схлопываем — см. appendModelSwitched
-    else if (m.kind === 'model_switched') appendModelSwitched(items, m as unknown as ModelSwitchedItem);
-    else if (m.kind === 'text' || m.kind === 'user_message' || m.kind === 'interrupted') {
-      // В истории поле называется timestamp (StoredMessage.Timestamp), в ленте — ts:
-      // без перекладывания панель поста осталась бы без времени после перезагрузки
-      const { timestamp, ...rest } = m as unknown as Record<string, unknown> & { timestamp?: number };
-      items.push({ ...rest, ...(timestamp !== undefined ? { ts: timestamp } : {}) } as unknown as ChatItem);
-    }
-    // У незавершённого вызова сервер пишет "result": null (и null-отметки времени), а лента
-    // считает «нет результата» отсутствием поля: null-поля карточки отбрасываем, иначе после
-    // F5 идущий или прерванный инструмент читался бы завершённым («готово» без времени)
-    else if (m.kind === 'tool_use') {
-      const entries = Object.entries(m as unknown as Record<string, unknown>).filter(([, v]) => v !== null);
-      items.push(Object.fromEntries(entries) as unknown as ChatItem);
-    }
-    else if (m.kind === 'branched_from') {
-      // Плашка «Ветка от …» (фича chat-branch): запись истории с sourceSessionId/sourceName,
-      // ts перекладываем так же, как у text/user_message — без этого дата в ленте потеряется
-      const { timestamp, ...rest } = m as unknown as Record<string, unknown> & { timestamp?: number };
-      items.push({ ...rest, ...(timestamp !== undefined ? { ts: timestamp } : {}) } as unknown as ChatItem);
-    }
-    else items.push(m as unknown as ChatItem);
-  }
-  return items;
+      if (m.kind === 'thinking') items.push({ ...m, expanded: false } as unknown as ChatItem);
+      // В истории дата называется timestamp, в ленте — ts (как у text/user_message ниже).
+      // Фолбэк на дату хода — для историй до StoredErrorMessage.Timestamp
+      else if (m.kind === 'error') {
+        const { timestamp, ...rest } = m as unknown as Record<string, unknown> & { timestamp?: number };
+        const ts = timestamp ?? lastTs;
+        items.push({ ...rest, canRetry: false, ...(ts !== undefined ? { ts } : {}) } as unknown as ChatItem);
+      }
+      // Поля маркера подмены (model/previousModel/reason/details) переносятся как есть,
+      // но пару «ошибка + подмена» из истории старых чатов схлопываем — см. appendModelSwitched
+      else if (m.kind === 'model_switched') appendModelSwitched(items, m as unknown as ModelSwitchedItem);
+      else if (m.kind === 'text' || m.kind === 'user_message' || m.kind === 'interrupted') {
+        // В истории поле называется timestamp (StoredMessage.Timestamp), в ленте — ts:
+        // без перекладывания панель поста осталась бы без времени после перезагрузки
+        const { timestamp, ...rest } = m as unknown as Record<string, unknown> & { timestamp?: number };
+        items.push({ ...rest, ...(timestamp !== undefined ? { ts: timestamp } : {}) } as unknown as ChatItem);
+      }
+      // У незавершённого вызова сервер пишет "result": null (и null-отметки времени), а лента
+      // считает «нет результата» отсутствием поля: null-поля карточки отбрасываем, иначе после
+      // F5 идущий или прерванный инструмент читался бы завершённым («готово» без времени)
+      else if (m.kind === 'tool_use') {
+        const entries = Object.entries(m as unknown as Record<string, unknown>).filter(([, v]) => v !== null);
+        items.push(Object.fromEntries(entries) as unknown as ChatItem);
+      }
+      else if (m.kind === 'branched_from') {
+        // Плашка «Ветка от …» (фича chat-branch): запись истории с sourceSessionId/sourceName,
+        // ts перекладываем так же, как у text/user_message — без этого дата в ленте потеряется
+        const { timestamp, ...rest } = m as unknown as Record<string, unknown> & { timestamp?: number };
+        items.push({ ...rest, ...(timestamp !== undefined ? { ts: timestamp } : {}) } as unknown as ChatItem);
+      }
+      else items.push(m as unknown as ChatItem);
+    },
+
+    // Снимок для курсора: копия built-элементов и перенос. Копия — чтобы следующая
+    // догрузка (append/merge в хвосте) не мутировала префикс уже применённой ленты
+    snapshot(): HistoryNormState {
+      return { items: [...items], lastPersonaId, sawText, lastTs };
+    },
+
+    // Готовая лента: сам массив built (не копия — вызывающему нужен полный результат)
+    result(): ChatItem[] {
+      return items;
+    },
+  };
+}
+
+// Приводит сырую историю к ChatItem[]: проставляет UI-поля дефолтами —
+// thinking свёрнут, error без кнопки повтора (повторять исторические ошибки нельзя).
+// deriveSpeakers (групповой чат): между соседними text-сообщениями с разным personaId
+// вставляется разделитель «Теперь отвечает: …» (label резолвится по personaId при рендере).
+// Запись workflow_progress не рендерится отдельным элементом — вмерживается в свой
+// tool_use (по toolUseId), ровно как live-событие workflow_progress в редьюсере.
+// Неизвестные kind проходят насквозь — ChatItemView игнорирует их в default-ветке.
+export function normalizeHistory(raw: unknown[], opts?: { deriveSpeakers?: boolean }): ChatItem[] {
+  const norm = createHistoryNormalizer(opts);
+  for (const msg of raw) norm.feed(msg);
+  return norm.result();
 }
 
 // Виды элементов, которые бэкенд пишет в history.json — дискриминаторы StoredMessage
@@ -277,7 +326,7 @@ export const PERSISTED_KINDS = new Set<ChatItem['kind']>([
   'ask_question', 'plan_review', 'team_plan', 'team_escalation',
   'file_changed', 'result', 'fal_cost', 'glif_cost', 'compact_boundary', 'context_pruned', 'error',
   'work_loop_stopped', 'model_switched', 'branched_from', 'interrupted',
-  'image_launch', 'image_file_moved', 'module_record',
+  'image_launch', 'image_file_moved', 'module_record', 'feature_workflow_confirmed',
 ]);
 
 // Стоит ли заменить живую ленту историей с сервера: сравнение длин БЕЗ live-only
@@ -372,11 +421,22 @@ export function historyTurnFinished(items: ChatItem[]): boolean {
 // Остаточный риск прежний: середина хода, ответ пришёл с другого устройства,
 // interaction_resolved прошёл мимо — карточка висит до конца хода.
 export function adoptServerHistory(serverItems: ChatItem[], prevItems: ChatItem[]): ChatItem[] {
-  if (turnAlreadyEnded(serverItems)) return serverItems;
+  // Карточка авто-выбора маршрута (B2): бэкенд пишет её в историю ДО рассылки live-события
+  // (AppendStoredOnceAsync), поэтому live-карточка в ленте означает, что запись там уже есть.
+  // Снимок, снятый до записи, устаревший — без переноса подмена снесла бы карточку до
+  // следующей загрузки. Это не интерактивная карточка: «конец хода» не делает её зомби,
+  // поэтому её перенос не зависит от turnAlreadyEnded (в отличие от permission_request).
+  const wfKnown = new Set<string>();
+  for (const it of serverItems) if (it.kind === 'feature_workflow_confirmed') wfKnown.add(it.featureId);
+  const wfCarry = prevItems.filter(it =>
+    it.kind === 'feature_workflow_confirmed' && !wfKnown.has(it.featureId));
+  if (turnAlreadyEnded(serverItems))
+    return wfCarry.length ? [...serverItems, ...wfCarry] : serverItems;
   const known = new Set<string>();
   for (const it of serverItems) if (it.kind === 'permission_request') known.add(it.requestId);
   const carry = prevItems.filter(it =>
-    it.kind === 'permission_request' && !it.resolved && !known.has(it.requestId));
+    (it.kind === 'permission_request' && !it.resolved && !known.has(it.requestId))
+    || (it.kind === 'feature_workflow_confirmed' && !wfKnown.has(it.featureId)));
   return carry.length ? [...serverItems, ...carry] : serverItems;
 }
 
@@ -1099,6 +1159,22 @@ export function applyServerMessage<S extends ChatState>(prev: S, msg: ServerMess
       // Явная остановка цикла «до готово» (лимит/ошибка/ручной стоп) — системная строка
       // в ленту, текст готов с сервера. Персистится в историю (см. PERSISTED_KINDS)
       return withItems([...prev.items, { kind: 'work_loop_stopped', reason: msg.reason, text: msg.text }]);
+
+    case 'feature_workflow_confirmed': {
+      // Карточка «маршрут фичи выбран автоматически» (B2, разрез 6c51a42a §4): снимок
+      // авто-выбора при создании фичи. Ничего не запускает и не просит — только лента.
+      // Дедуп по featureId, а не по хвосту ленты: веерная рассылка (session- и project-
+      // группа) приносит одно событие дважды, и та же запись могла прийти раньше из
+      // истории — карточка на фичу ровно одна. Разные фичи — свои карточки.
+      if (prev.items.some(it => it.kind === 'feature_workflow_confirmed' && it.featureId === msg.featureId))
+        return prev;
+      return withItems([...prev.items, {
+        kind: 'feature_workflow_confirmed',
+        featureId: msg.featureId, projectId: msg.projectId, featureTitle: msg.featureTitle,
+        templateId: msg.templateId, templateName: msg.templateName,
+        skipped: msg.skipped, confirmationSource: msg.confirmationSource, timestamp: msg.timestamp,
+      }]);
+    }
 
     case 'team_implement':
       // Режим «Командная реализация»: приходит при каждом изменении (вкл/стадия/волна/авто/стоп).

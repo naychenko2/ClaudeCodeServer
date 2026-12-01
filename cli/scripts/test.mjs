@@ -15,5 +15,17 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-const run = spawnSync(process.execPath, ['--test', ...files], { stdio: 'inherit' });
-process.exit(run.status ?? 1);
+// По одному файлу за раз: зависший платформенный тест виден по имени файла,
+// а общий таймаут не превращает остальной прогон в бесследно отменённый CI-job.
+for (const file of files) {
+  console.log(`\n>>> ${file}`);
+  const run = spawnSync(process.execPath, ['--test', file], { stdio: 'inherit', timeout: 120_000 });
+  if (run.error) {
+    console.error(`${file}: ${run.error.message}`);
+    process.exit(1);
+  }
+  if (run.status !== 0) {
+    console.error(`${file}: завершился с кодом ${run.status ?? run.signal ?? 'unknown'}`);
+    process.exit(run.status ?? 1);
+  }
+}

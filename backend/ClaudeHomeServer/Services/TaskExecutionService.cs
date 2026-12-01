@@ -116,6 +116,8 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
     // MaxSubagentNudges применяется заново — осознанно (дешевле, чем персистить; серия
     // WholeCall-утечек на ровном месте редка).
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _leakAttempts = new();
+    // Шов продолжения старта фичи (B3): null — продолжение не будется (тесты без шва).
+    private readonly Composition.FeatureStartContinuationService? _featureContinuation;
     // Сколько чат-исполнитель должен молчать, чтобы страховка сочла задачу брошенной
     // (Tasks:ExecutorStaleMinutes, дефолт 15). Тем же порогом меряется и второй шаг —
     // молчание ПОСЛЕ напоминания.
@@ -142,8 +144,12 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         INoteSemanticIndex? kb = null,
         IProjectManager? projects = null,
         Execution.IProjectDeviceGate? deviceGate = null,
-        ReviewTreePool? reviewTrees = null)
+        ReviewTreePool? reviewTrees = null,
+        // Продолжение старта фичи (B3): при снятии паузы будится тот же диспетчер продолжения,
+        // что и по событию маршрута. null — шва нет (тесты без неё): поведение прежнее.
+        Composition.FeatureStartContinuationService? featureContinuation = null)
     {
+        _featureContinuation = featureContinuation;
         _deviceGate = deviceGate;
         _reviewTrees = reviewTrees;
         _staleAfter = TimeSpan.FromMinutes(
@@ -1492,6 +1498,22 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // встать заново. Текущий Hold проверяется здесь: пока новая пауза держится, шаги не
         // продолжаются и карточка «пауза снята» не уходит — иначе она противоречит состоянию.
         if (epic.Hold is not null) return 0;
+        // Продолжение старта фичи (B3): если маршрут был записан, пока фича стояла на паузе,
+        // продолжение осталось pending — resume зовёт тот же диспетчер, что и событие маршрута
+        // (новый сигнал не нужен: маршрут заново не записывался). Сбой продолжения не роняет
+        // возврат шагов: оно остаётся pending и повторится recovery.
+        if (_featureContinuation is not null)
+        {
+            try
+            {
+                await _featureContinuation.TryDeliverAsync(ownerId, featureId);
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning("Продолжение старта фичи {FeatureId} после паузы не дошло: {Message}",
+                    featureId, ex.Message);
+            }
+        }
         var featureTasks = _tasks.GetByOwner(ownerId).Where(t => t.FeatureId == featureId).ToList();
         // Та же цепочка, что у прерывания: сессия задачи в ключевом чате не прерывалась,
         // и продолжение ей не шлётся.

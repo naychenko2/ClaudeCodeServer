@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { ChatItem, ServerMessage, TeamEscalationKind, SessionTeamImplement } from '../../types';
-import { applyServerMessage, normalizeHistory, serverHistoryNewer, adoptServerHistory, historyTurnFinished, initialChatState, consumeComposerRestore, teamImplementSnapshot, retryableInterruptedIndex, type ChatState } from '../chatReducer';
+import { applyServerMessage, normalizeHistory, createHistoryNormalizer, serverHistoryNewer, adoptServerHistory, historyTurnFinished, initialChatState, consumeComposerRestore, teamImplementSnapshot, retryableInterruptedIndex, type ChatState } from '../chatReducer';
 
 // --- Хелперы ---
 
@@ -961,6 +961,111 @@ describe('applyServerMessage: work_loop_stopped', () => {
   });
 });
 
+// --- feature_workflow_confirmed: карточка авто-выбора маршрута (B2, разрез 6c51a42a §4) ---
+// Инвариант шага: карточка на фичу ровно одна на всех путях — первый live, повторный live
+// (веерная рассылка), история+live, устаревшая история после live. Разные фичи — свои карточки.
+
+describe('applyServerMessage: feature_workflow_confirmed', () => {
+  const wf = (featureId: string, over: Partial<Record<string, unknown>> = {}): Omit<ServerMessage, 'sessionId'> =>
+    ({
+      type: 'feature_workflow_confirmed', featureId, projectId: 'p1',
+      featureTitle: 'Фича «Тест»', templateId: 'builtin-full-cycle', templateName: 'Полный цикл',
+      skipped: ['design', 'qa'], confirmationSource: 'model', timestamp: 1700000000000,
+      ...over,
+    }) as Omit<ServerMessage, 'sessionId'>;
+  const wfId = (i: ChatItem): string => (i as Extract<ChatItem, { kind: 'feature_workflow_confirmed' }>).featureId;
+
+  it('добавляет карточку с полным составом события', () => {
+    const next = run([wf('f1')]);
+    expect(next.items).toEqual([{
+      kind: 'feature_workflow_confirmed', featureId: 'f1', projectId: 'p1',
+      featureTitle: 'Фича «Тест»', templateId: 'builtin-full-cycle', templateName: 'Полный цикл',
+      skipped: ['design', 'qa'], confirmationSource: 'model', timestamp: 1700000000000,
+    }]);
+  });
+
+  it('повторный live того же featureId — одна карточка (состояние той же ссылкой)', () => {
+    const first = run([wf('f1')]);
+    const second = applyServerMessage(first, msg(wf('f1')));
+    expect(second).toBe(first);
+    expect(second.items).toHaveLength(1);
+  });
+
+  it('два разных featureId — карточка на каждую фичу', () => {
+    const next = run([wf('f1'), wf('f2', { featureTitle: 'Фича «Другая»' })]);
+    expect(next.items.map(wfId)).toEqual(['f1', 'f2']);
+  });
+
+  it('история + повторный live — карточка остаётся одной', () => {
+    const raw = [
+      { kind: 'user_message', text: 'заведи фичу', timestamp: 1 },
+      { kind: 'feature_workflow_confirmed', featureId: 'f1', projectId: 'p1', featureTitle: 'Фича «Тест»',
+        templateId: 'builtin-full-cycle', templateName: 'Полный цикл', skipped: [],
+        confirmationSource: 'default', timestamp: 2 },
+    ];
+    const items = normalizeHistory(raw);
+    // запись истории поднимается как есть: тот же состав, что у live-события
+    expect(items[1]).toEqual(raw[1]);
+    const initial = state({ items });
+    const next = applyServerMessage(initial, msg(wf('f1')));
+    expect(next).toBe(initial);
+    expect(next.items.filter(i => i.kind === 'feature_workflow_confirmed')).toHaveLength(1);
+  });
+
+  it('карточка — stored kind: считается в сверке длин в обе стороны', () => {
+    const u = (text: string): ChatItem => ({ kind: 'user_message', text });
+    const card: ChatItem = {
+      kind: 'feature_workflow_confirmed', featureId: 'f1', projectId: 'p1', featureTitle: 'Ф',
+      templateId: 't', templateName: 'Полный цикл', skipped: [], confirmationSource: 'model', timestamp: 2,
+    };
+    // история с карточкой новее живой ленты без неё
+    expect(serverHistoryNewer([u('в'), card], [u('в')])).toBe(true);
+    // устаревшая история без карточки не новее живой ленты с ней
+    expect(serverHistoryNewer([u('в')], [u('в'), card])).toBe(false);
+  });
+});
+
+describe('adoptServerHistory: карточка маршрута переживает подмену', () => {
+  const u = (text: string): ChatItem => ({ kind: 'user_message', text });
+  const t = (text: string): ChatItem => ({ kind: 'text', text });
+  const res = (): ChatItem => ({ kind: 'result', subtype: 'success', durationMs: 1, numTurns: 1 });
+  const perm = (requestId: string): ChatItem =>
+    ({ kind: 'permission_request', requestId, toolName: 'Bash', toolInput: { command: 'ls' }, resolved: false });
+  const card = (featureId: string): ChatItem => ({
+    kind: 'feature_workflow_confirmed', featureId, projectId: 'p1', featureTitle: 'Ф',
+    templateId: 't', templateName: 'Полный цикл', skipped: [], confirmationSource: 'model', timestamp: 2,
+  });
+
+  it('устаревшая история (ход кончен) не удаляет уже пришедшую live-карточку: переносится в конец', () => {
+    // Снимок снят до записи карточки (AppendStoredOnceAsync ещё не отработал), а live уже
+    // доехал. «Конец хода» не делает карточку зомби: бэкенд пишет её в историю до рассылки,
+    // поэтому следующая загрузка её принесёт — до того момента карточка живая
+    const server: ChatItem[] = [u('делай'), t('готово'), res()];
+    const out = adoptServerHistory(server, [u('делай'), card('f1')]);
+    expect(out.slice(0, 3)).toEqual(server);
+    expect(out.at(-1)).toMatchObject({ kind: 'feature_workflow_confirmed', featureId: 'f1' });
+  });
+
+  it('в истории уже есть та же карточка — второй не плодим (той же ссылкой)', () => {
+    const server: ChatItem[] = [u('делай'), card('f1'), res()];
+    expect(adoptServerHistory(server, [u('делай'), card('f1')])).toBe(server);
+  });
+
+  it('идущий ход: карточка переносится вместе с нерешённым permission_request, порядок prev сохранён', () => {
+    const server: ChatItem[] = [u('делай'), t('работаю…')];
+    const prev: ChatItem[] = [u('делай'), card('f1'), perm('r1')];
+    const out = adoptServerHistory(server, prev);
+    expect(out.slice(2).map(i => i.kind)).toEqual(['feature_workflow_confirmed', 'permission_request']);
+  });
+
+  it('карточек в prev нет — serverItems как есть (той же ссылкой), и при конченом ходе', () => {
+    const ongoing: ChatItem[] = [u('делай'), t('работаю…')];
+    expect(adoptServerHistory(ongoing, [u('делай')])).toBe(ongoing);
+    const ended: ChatItem[] = [u('делай'), t('готово'), res()];
+    expect(adoptServerHistory(ended, [u('делай')])).toBe(ended);
+  });
+});
+
 describe('normalizeHistory: interrupted', () => {
   it('отметка «Стоп» из истории — элемент interrupted со временем, «Повторить» живёт', () => {
     const items = normalizeHistory([
@@ -1106,6 +1211,108 @@ describe('normalizeHistory', () => {
       { kind: 'workflow_progress', toolUseId: 'нет-такого', isDone: true, agents: [] },
     ];
     expect(normalizeHistory(raw)).toEqual([{ kind: 'text', text: 'один' }]);
+  });
+});
+
+// --- createHistoryNormalizer: золотые тесты H4 ---
+// Инкрементальная нормализация (снимок на границе + продолжение от него) обязана
+// давать ровно тот же массив, что полный normalizeHistory: нормализация — левый
+// свёртка, состояние на границе — полное его продолжение. Каждая грань свёртки,
+// которая видит записи ДО границы (derive-перенос, фолбэк даты, merge в чужой
+// tool_use, схлопывание «ошибка+подмена»), — отдельным случаем: разрыв ровно по
+// месту, где эта грань переходит границу.
+
+describe('createHistoryNormalizer: золотые — инкремент равно сильному normalizeHistory', () => {
+  const golden = (raw: unknown[], split: number, opts?: { deriveSpeakers?: boolean }) => {
+    const full = normalizeHistory(raw, opts);
+    const first = createHistoryNormalizer(opts);
+    for (const m of raw.slice(0, split)) first.feed(m);
+    const state = first.snapshot();
+    const second = createHistoryNormalizer(opts);
+    second.seed(state);
+    for (const m of raw.slice(split)) second.feed(m);
+    expect(second.result()).toEqual(full);
+  };
+
+  it('derive-разделитель на стыке префикса и хвоста', () => {
+    golden([
+      { kind: 'user_message', text: 'привет' },
+      { kind: 'text', text: 'ответ первой', personaId: 'p1' },
+      { kind: 'result', subtype: 'success' },
+      { kind: 'user_message', text: 'а вторая?' },
+      { kind: 'text', text: 'ответ второй', personaId: 'p2' },
+      { kind: 'result', subtype: 'success' },
+    ], 3, { deriveSpeakers: true });
+  });
+
+  it('фолбэк даты error без своей даты через границу', () => {
+    golden([
+      { kind: 'user_message', text: 'вопрос', timestamp: 100 },
+      { kind: 'text', text: 'ответ', timestamp: 200 },
+      { kind: 'result', subtype: 'success' },
+      { kind: 'error', text: 'сорвалось на следующем ходу' },
+      { kind: 'result', subtype: 'success' },
+    ], 3);
+  });
+
+  it('workflow_progress из хвоста вмерживается в tool_use префикса', () => {
+    golden([
+      { kind: 'tool_use', id: 'wf1', name: 'Workflow', input: {}, result: 'Transcript dir: /x' },
+      { kind: 'text', text: 'после' },
+      { kind: 'result', subtype: 'success' },
+      { kind: 'workflow_progress', toolUseId: 'wf1', isDone: true, agents: [{ id: 'a1', prompt: 'сделай', isDone: true }] },
+      { kind: 'result', subtype: 'success' },
+    ], 3);
+  });
+
+  it('схлопывание «ошибка + подмена» через границу: маркер в хвосте гасит ошибку префикса', () => {
+    golden([
+      { kind: 'user_message', text: 'вопрос' },
+      { kind: 'error', text: 'API Error: 529 Overloaded' },
+      { kind: 'session_started', model: 'glm-5.2', mode: 'default' },
+      { kind: 'model_switched', model: 'glm-5.2', previousModel: 'claude-opus-4-8', reason: 'provider_error' },
+      { kind: 'text', text: 'ответ' },
+    ], 2);
+  });
+
+  it('разрыв внутри идущего хода (нестабильный хвост): частичные записи хвоста нормализуются как целиком', () => {
+    golden([
+      { kind: 'user_message', text: 'первый' },
+      { kind: 'text', text: 'ответ 1' },
+      { kind: 'result', subtype: 'success' },
+      { kind: 'user_message', text: 'второй' },
+      { kind: 'tool_use', id: 't2', name: 'Bash', input: {}, result: null },
+      { kind: 'text', text: 'печат' },
+    ], 4);
+  });
+
+  it('пустой префикс и пустой хвост: крайние границы тоже равны', () => {
+    const raw = [{ kind: 'text', text: 'один' }, { kind: 'result', subtype: 'success' }];
+    golden(raw, 0);
+    golden(raw, raw.length);
+  });
+
+  it('снимок не мутируется продолжением: префикс курсора остаётся прежним массивом', () => {
+    // В префиксе — tool_use: его карточка единственная, что нормализатор правит на
+    // месте (workflow_progress перечит items[idx]); с копией ссылок ([...items])
+    // такая правка осталась бы невидимой — сравнение глубоким клоном (X-3, R-L3)
+    const wf = { kind: 'workflow_progress', toolUseId: 't1', isDone: true, agents: [{ id: 'a1', prompt: 'сделай', isDone: true }] };
+    const raw = [{ kind: 'text', text: 'один' }, { kind: 'tool_use', id: 't1', name: 'Bash', input: {}, result: 'ok' }, { kind: 'text', text: 'два' }];
+    const first = createHistoryNormalizer();
+    for (const m of raw.slice(0, 2)) first.feed(m);
+    const state = first.snapshot();
+    const before = structuredClone(state); // глубокая копия: не только структура массива, но содержимое карточек
+    const itemsBefore = state.items; // и сама идентичность массива
+    const second = createHistoryNormalizer();
+    second.seed(state);
+    for (const m of raw.slice(2)) second.feed(m);
+    // Продолжение, которое ТРОГАЕТ префикс: workflow_progress по tool_use префикса.
+    // Без копирования в seed оно перечитало бы карточку снимка на месте
+    second.feed(wf);
+    expect(state.items).toBe(itemsBefore); // массив снимка — тот же
+    expect(state).toEqual(before); // и его содержимое не изменилось — глубоко, с карточками
+    // Продолжение от снимка структурно равно полной нормализации той же последовательности
+    expect(second.result()).toEqual(normalizeHistory([...raw, wf]));
   });
 });
 

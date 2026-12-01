@@ -11,7 +11,7 @@ import { request } from '../../lib/offline';
 // ConfirmedRoute — тип подтверждённого маршрута, он же поле epic.workflow агрегата
 // (types/featureRun.ts импортирует его оттуда же): ответ confirm даёт тот же набор полей,
 // поэтому переводить их некуда.
-import type { ConfirmedRoute } from '../../components/feature/FeatureWorkflowConfirmModel';
+import type { ConfirmedRoute, RecommendAnswer } from '../../components/feature/FeatureWorkflowConfirmModel';
 import type { ConfirmWorkflowBody, WorkflowProposal, WorkflowTemplate, WorkflowTemplateEntry } from './types';
 
 // Строка запроса области: без параметра — глобальная, с параметром — проектная (ScopeOf на бэке).
@@ -50,20 +50,20 @@ export const workflowTemplatesApi = {
   resetBuiltIn: (id: string) =>
     request<WorkflowTemplate>(`/workflow-templates/${encodeURIComponent(id)}/reset`, { method: 'POST' }),
 
-  // Подбор маршрута (B4b): запускает рекомендатель. Сервер отвечает обёрткой
-  // { proposal: WorkflowProposal | null } (TaskWorkflowController.Recommend) — разворачиваем
-  // её здесь, на границе: вызывающий видит только WorkflowProposal | null, обёртку выше
-  // никто не знает.
+  // Подбор маршрута (B4b, с B3 — разрез 6c51a42a): запускает рекомендатель. Сервер отвечает
+  // состоянием эпика на момент вызова { proposal, confirmed } (TaskWorkflowController.WorkflowState):
+  // при включённой оси авто-выбора это может быть записанный маршрут (model/default), а не
+  // предложение. Разворачиваем обёртку здесь, на границе: вызывающий видит только RecommendAnswer.
+  // {state:'none'} — «модель не предложила»: предложением не считается, но confirmed в ответе
+  // может быть (default-выбор) — его не выбрасываем.
   // Модель может ждать десятки секунд — сигнал вызывающего (отмена при уходе со страницы, C2)
   // уходит в request() как есть, он объединяет его со своим таймаутом.
-  recommendWorkflow: async (epicId: string, signal?: AbortSignal): Promise<WorkflowProposal | null> => {
-    const resp = await request<{ proposal?: WorkflowProposal | null }>(
+  recommendWorkflow: async (epicId: string, signal?: AbortSignal): Promise<RecommendAnswer> => {
+    const resp = await request<{ proposal?: WorkflowProposal | null; confirmed?: ConfirmedRoute | null }>(
       `/tasks/${encodeURIComponent(epicId)}/workflow/recommend`, { method: 'POST', signal });
-    const proposal = resp?.proposal ?? null;
-    // «Предложения нет» сервер отдаёт объектом {state:'none', reason}: он truthy, но
-    // предложением не является. Ответ без state — по-прежнему предложение.
-    if (proposal?.state && proposal.state !== 'proposed') return null;
-    return proposal;
+    const raw = resp?.proposal ?? null;
+    const proposal = raw?.state && raw.state !== 'proposed' ? null : raw;
+    return { proposal, confirmed: resp?.confirmed ?? null };
   },
 
   // Подтверждение маршрута (B4b): единственный писатель epic.Workflow, только человек (И7).

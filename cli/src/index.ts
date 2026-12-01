@@ -1,18 +1,32 @@
 #!/usr/bin/env node
 // Точка входа aih. Инвариант S1: пароль и JWT не проходят через argv и args.ts —
 // их носит только auth.ts (скрытый prompt и тело POST).
+//
+// Порядок запуска (разрез §4): разбор argv → вход (Prompter, всегда строчный, до
+// любого терминального режима) → решение режима (mode.ts) → общие зависимости и
+// startup-флаги тем же реестром → startRepl или startTui → общий idempotent cleanup
+// → закрытие hub'ов и разрешения. Общие зависимости создаются один раз на выбранный
+// режим; второй точки к тем же ручкам нет.
 
 import { ApiClient } from './api/client.ts';
 import { ArgumentError, DEFAULT_SERVER_URL, parseArgs, type ParsedArgs } from './args.ts';
 import { AuthService, type Session } from './auth.ts';
+import { CatalogLive } from './catalog/live.ts';
+import { CatalogStore, RecentStore } from './catalog/store.ts';
 import { ConfigError, ConfigStore } from './config.ts';
+import { capabilitiesOf, resolveMode, type ProfileMode } from './mode.ts';
 import { SessionHubClient } from './hub/client.ts';
 import { ConfigPathError } from './paths.ts';
 import { ChatSessionController } from './session/controller.ts';
 import { createCommandRegistry, ContextStore, type CommandContext, reportCommandError } from './terminal/commands.ts';
+import { FeedBackedRenderer } from './terminal/feed-renderer.ts';
 import { printStartupBanner } from './terminal/greeting.ts';
 import { Prompter, releaseRawMode, startRepl } from './terminal/repl.ts';
 import { TerminalRenderer } from './terminal/renderer.ts';
+import { TuiApp, type LiveScreen } from './tui/app.ts';
+import { TuiInput } from './tui/input.ts';
+import { TuiScreen } from './tui/screen.ts';
+import { startCatalogSafely } from './tui/startup.ts';
 
 const VERSION = '0.1.0';
 
@@ -24,6 +38,9 @@ const HELP_LINES = [
   '  aih login [--server URL]   явный вход; пароль спрашивается скрыто и не сохраняется',
   '  aih logout                 удалить локальные учётные данные этого профиля',
   '  aih [--server URL] [--project id] [--chat id] [--persona id] [--verbose]',
+  '  aih --tui | --no-tui       явный выбор режима: по умолчанию — полноэкранный,',
+  '                           --no-tui — строковый (явный флаг сильнее настройки',
+  '                           профиля ui.mode=tui|repl|auto)',
   '  aih --help | --version',
   '',
   'Команды: /projects, /use <n|id> (0 — чаты без проекта), /chats, /open <n|id>,',
@@ -43,27 +60,115 @@ const HELP_LINES = [
   'После «Стопа» возвращённый текст сохраняется: /restore вставит его в строку, когда та свободна.',
   'Живой режим требует интерактивного терминала (stdin и stdout — TTY).',
   '',
+  'Полноэкранный режим (по умолчанию): списки проектов и чатов слева, лента и строка ввода в центре;',
+  'Tab — переход фокуса, ↑/↓ — выбор, PgUp/PgDn — страница, Ctrl+K — поиск, Ctrl+F — фильтр,',
+  'мышь — клик по строке и колесо над списком или лентой. Выход — /quit, Ctrl+C дважды,',
+  'Ctrl+D; Ctrl+Z останавливает экран и возвращает shell (fg возвращает экран полным',
+  'кадром; на Windows сворачивание не поддержано). Строковый клиент — по --no-tui;',
+  'на неопознанном терминале без явного --tui клиент строковый автоматически.',
+  '',
   `Адрес сервера по умолчанию: ${DEFAULT_SERVER_URL}`,
   'Профиль: $XDG_CONFIG_HOME/aih или ~/.config/aih (Windows: %LOCALAPPDATA%\\aih);',
   'каталог 0700, credentials.json 0600.',
   'Выход из терминала не останавливает серверный ход.',
 ];
 
+// ── общий жизненный цикл (CLI-TUI-10) ────────────────────────────────────────
+
+/**
+ * Точка текущего интерактивного пути («выход запрошен»), её будит сигнал. null —
+ * пути нет: сигнал тогда обычное уступление процесса, как раньше.
+ */
+let wakeSignalExit: (() => void) | null = null;
+/** Терминал текущего пути: сигнал возвращает его первым делом, не дожидаясь сети. */
+let restoreCurrentTerminal: (() => void) | null = null;
+/** Закрытый текущий путь: его hub'ы и разрешения. Один раз, что бы ни вызвало выход. */
+let closeCurrentPath: (() => Promise<void>) | null = null;
+let cleanupStarted: Promise<void> | null = null;
+let signalExitRequested = false;
+
+function requestSignalExit(): void {
+  signalExitRequested = true;
+  if (restoreCurrentTerminal !== null) {
+    try {
+      restoreCurrentTerminal();
+    } catch {
+      // Терминал мог закрыться раньше сигнала — это не причина не будить путь.
+    }
+  }
+  if (wakeSignalExit === null) {
+    // Интерактивного пути нет (вход, startup): поведение как раньше — процесс уступает
+    // сигнал; держать его «на всякий случай» смысла нет.
+    process.exit(1);
+  }
+  wakeSignalExit();
+}
+
+/**
+ * Общий idempotent cleanup: повторные exit/signal/uncaughtException дают один
+ * exit-набор. Отказ закрытия hub не меняет кода выхода и не мешает восстановлению
+ * терминала — он уже сделан до этой строки.
+ */
+function runCleanup(): Promise<void> {
+  if (cleanupStarted !== null) return cleanupStarted;
+  const work = closeCurrentPath;
+  cleanupStarted = work === null ? Promise.resolve() : work();
+  return cleanupStarted;
+}
+
+/**
+ * Сигналы — часть интерактивного пути, не процесса: listener'ы SIGINT/SIGTERM/SIGHUP
+ * — активные ручки event loop, и оставленные после выхода они не дали бы процессу
+ * завершиться. Сигнал не ждёт сеть: сначала терминал, потом закрытие — мёртвая сеть
+ * не должна оставить сломанный терминал. SIGTSTP/SIGCONT — дело TuiScreen
+ * (сворачивание и остановка не выход процесса), здесь их нет.
+ */
+const attachedSignals: Array<[string, () => void]> = [];
+function attachSignalHandlers(): void {
+  if (attachedSignals.length > 0) return;
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    const handler = (): void => { requestSignalExit(); };
+    attachedSignals.push([signal, handler]);
+    process.on(signal, handler);
+  }
+}
+
+function removeSignalHandlers(): void {
+  for (const [signal, handler] of attachedSignals.splice(0)) process.off(signal, handler);
+}
+
 /**
  * Контекст команд: один ApiClient на профиль, один ContextStore и один реестр.
  * Флаги выбора и команды идут через один и тот же реестр — разных путей к одним
  * и тем же ручкам нет.
+ *
+ * `feedOutput` (доработка CLI-TUI-9): в полноэкранном пути отчётность команд носит не
+ * stdout, а лента вида — FeedBackedRenderer пишет её строки через presentExternal
+ * контроллера, и их рисует кадр. Прямая запись в alternate screen сдвигала строки
+ * терминала мимо кадра: diff рассинхронизировался, панель/статус/композер разъезжались.
+ * Путь REPL не меняется: там прямой вывод и есть правильный.
  */
 function createContext(
   session: Session,
   renderer: TerminalRenderer,
   hub: SessionHubClient,
   verbose: boolean,
+  feedOutput = false,
 ): CommandContext {
   const api = new ApiClient(session.serverUrl);
   const ctx = new ContextStore();
+  // В TUI единственный писатель экрана — кадр (TuiScreen): и контроллер, и команды
+  // пользуются feed-backed писателем — его строки входят в ленту (presentExternal) или
+  // в снимник (emit/flushOut контроллера) и рисуются кадром; в stdout мимо кадра не
+  // идёт ничего. Тот же объект держит inputZone (prefill/permission) — шов, общий для
+  // обоих путей. В REPL — прежний путь: оба пользуются одним прямым писателем.
+  let feedSink: ChatSessionController | null = null;
+  const commandRenderer = feedOutput
+    ? new FeedBackedRenderer((line) => { feedSink?.presentExternal(line); })
+    : renderer;
   const controller = new ChatSessionController({
-    api, token: session.token, hub, renderer, verbose,
+    api, token: session.token, hub, renderer: commandRenderer, verbose,
+    feedBackedOutput: feedOutput,
     // Строка контекста читает выбранный контекст из ContextStore: тот же источник
     // правды, что у заголовка и /history, а не отдельная копия выбора.
     contextSource: () => {
@@ -82,7 +187,8 @@ function createContext(
       chatClosed: (sessionId) => { ctx.closeChat(sessionId); },
     },
   });
-  return { api, token: session.token, ctx, renderer, session: controller };
+  if (feedOutput) feedSink = controller;
+  return { api, token: session.token, ctx, renderer: commandRenderer, session: controller };
 }
 
 /** Флаги запуска выбирают контекст как обычный выбор: тот же реестр, тот же generation. */
@@ -110,22 +216,28 @@ async function applyStartupFlags(
   }
 }
 
+/** Текст причины для строки замечания: та же форма, что читает общий сбой процесса. */
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Отказ живого режима без интерактивного терминала (headless): строка входа остаётся
+ * (профиль проверен), живой UI не начинается, ANSI и alternate screen в выводе их нет.
+ */
+function printHeadlessRefusal(renderer: TerminalRenderer, session: Session): number {
+  // Без шапки pipe сохраняет строку входа: профиль проверен, вывод говорит, кто и куда идёт.
+  renderer.print(`Вход: ${session.username} · ${session.serverUrl}`, 'success');
+  renderer.error('Живой режим требует интерактивного терминала: stdin и stdout должны быть TTY.');
+  renderer.print('Вход и выход из профиля без REPL: aih login / aih logout.', 'muted');
+  return 1;
+}
+
 async function runRepl(
   renderer: TerminalRenderer,
   session: Session,
   args: Extract<ParsedArgs, { kind: 'run' }>,
 ): Promise<number> {
-  // Живой ход построчный: неинтерактивные stdin/stdout отклоняются заранее, а не зависают.
-  const interactive = Boolean((process.stdin as NodeJS.ReadStream).isTTY)
-    && Boolean((process.stdout as NodeJS.WriteStream).isTTY);
-  if (!interactive) {
-    // Без шапки pipe сохраняет строку входа: профиль проверен, вывод говорит, кто и куда идёт.
-    renderer.print(`Вход: ${session.username} · ${session.serverUrl}`, 'success');
-    renderer.error('Живой режим требует интерактивного терминала: stdin и stdout должны быть TTY.');
-    renderer.print('Вход и выход из профиля без REPL: aih login / aih logout.', 'muted');
-    return 1;
-  }
-
   // Шапка — до первого приглашения и до эха флагов: первым идёт заголовок, а не результат флагов.
   printStartupBanner(renderer, {
     version: VERSION, username: session.username, serverUrl: session.serverUrl,
@@ -148,15 +260,37 @@ async function runRepl(
   const hub = new SessionHubClient({ serverUrl: session.serverUrl, getAccessToken: () => session.token });
   const registry = createCommandRegistry();
   const context = createContext(session, renderer, hub, args.verbose === true);
+
+  // Сигнал и выход пути — один набор: terminal.close идемпотентен (свой флаг),
+  // stop идемпотентен (свой guard), cleanup идемпотентен (свой guard).
+  let exitResolve: (code: number) => void = () => {};
+  const exited = new Promise<number>((resolve) => { exitResolve = resolve; });
+  let terminalCloser: (() => void) | null = null;
+  attachSignalHandlers();
+  wakeSignalExit = () => { exitResolve(0); };
+  restoreCurrentTerminal = () => { if (terminalCloser !== null) terminalCloser(); };
+  closeCurrentPath = async () => {
+    removeSignalHandlers();
+    if (terminalCloser !== null) terminalCloser();
+    try {
+      await context.session!.close();
+    } catch {
+      // Закрытие канала не меняет кода выхода.
+    }
+  };
+
   try {
     await applyStartupFlags(context, registry, args, renderer);
 
-    return await startRepl(renderer, {
+    const code = await startRepl(renderer, {
       registry,
       // Тот же контекст команд, что читают команды: его читает и правило доступности
       // (фильтр, /help и выполнение — одна запись реестра).
       context,
       session: context.session ?? undefined,
+      // Сигнал пути: закрыть TTY-терминал — ждущая строка проснётся eof, цикл выйдет
+      // обычным finish (тот же порядок: settleInterrupt, close канала).
+      onTtyOpen: (closeTerminal) => { terminalCloser = closeTerminal; },
       onCommand: async (name, cmdArgs) => {
         const spec = registry.find((item) => item.name === `/${name}`);
         if (spec === undefined) {
@@ -172,13 +306,129 @@ async function runRepl(
         return null;
       },
     });
+    // Нормальный выход пути (Ctrl+D, /quit): терминал закрыт самим startRepl.
+    return await Promise.race([Promise.resolve(code), exited]);
   } finally {
-    // startRepl уже закрыл канал по /quit или EOF; повторный stop идемпотентен.
+    await runCleanup();
+  }
+}
+
+/**
+ * Полноэкранный путь (CLI-TUI-10). Порядок: идентичность профиля → оба соединения
+ * (session и catalog — разные, без JoinSession у каталога) → поднятие каталога
+ * (защищённое: отказ — замечание экрана, не падение) → тот же реестр и тот же
+ * ContextStore → startup-флаги до первого кадра → экран. Выход: один onExit, один
+ * cleanup, закрытие обоих hub'ов.
+ */
+async function runTui(
+  session: Session,
+  args: Extract<ParsedArgs, { kind: 'run' }>,
+  store: ConfigStore,
+  renderer: TerminalRenderer,
+): Promise<number> {
+  if (signalExitRequested) return 0;
+
+  // Идентичность профиля для каталога и «Недавних» (ключ записей serverUrl+userId).
+  // В resume она пришла с проверкой токена; сразу после входа — один me(): без id
+  // «Недавние» не связать с их человеком, а выдумывать id нельзя.
+  const api = new ApiClient(session.serverUrl);
+  let userId = session.userId;
+  if (userId === null) {
     try {
-      await hub.stop();
-    } catch {
-      // Остановка не должна менять код выхода.
+      userId = (await api.me(session.token)).userId;
+    } catch (err) {
+      reportCommandError(renderer, err);
+      return 1;
     }
+  }
+
+  const sessionHub = new SessionHubClient({ serverUrl: session.serverUrl, getAccessToken: () => session.token });
+  const catalogHub = new SessionHubClient({ serverUrl: session.serverUrl, getAccessToken: () => session.token });
+  const registry = createCommandRegistry();
+  // feedOutput=true: отчётность команд и лента живут в снимнике, их рисует кадр (CLI-TUI-9 rework).
+  const context = createContext(session, renderer, sessionHub, args.verbose === true, true);
+  const catalogStore = new CatalogStore();
+  const catalogLive = new CatalogLive({
+    api, hub: catalogHub, store: catalogStore, token: session.token, userId,
+  });
+  const recent = new RecentStore(store, { serverUrl: session.serverUrl, userId });
+
+  // Каталог поднимается до экрана и до флагов: start() — подписка и handshake (свои
+  // epoch); выбор сообщает ему тот же реестр, что и REPL (live.ts: «выбора здесь нет»,
+  // вызывающий только сообщает смену). Без start() список проектов пуст всегда:
+  // GET /api/projects не уходит (дефект 5a3ae5dd). Сам защищённый подъём — в
+  // startCatalogSafely (tui/startup.ts): экран входит в любом случае, отказ хаба —
+  // первая строка ленты (startupNotice), не падение; инвариант держат тесты
+  // (test/catalog.test.ts, «TUI-старт»).
+  let startupNotice = await startCatalogSafely(catalogLive);
+
+  // Внешний resize терминала — к владельцу геометрии: app пересчитает Rect'ы и окна
+  // и вызовет screen.resize() полным кадром (на старых областях 40→100 sidebar не появится).
+  const screen = new TuiScreen({ rawInput: process.stdin, onTerminalResize: () => { app.resize(); } });
+  const input = new TuiInput({ onEvent: (event) => { app.onEvent(event); } });
+  let appResolve: () => void = () => {};
+  const appClosed = new Promise<void>((resolve) => { appResolve = resolve; });
+  const app = new TuiApp({
+    screen,
+    input: { push: (chunk) => { input.push(chunk); }, attach: (stream) => { input.attach(stream); }, close: () => { input.close(); } },
+    catalog: catalogStore,
+    recent,
+    // Тот же контроллер, что читает реестр: экран получает его публичный шов
+    // LiveScreen (send/interrupt/permission + snapshot/subscribe), не копию состояния.
+    live: context.session as unknown as LiveScreen,
+    registry,
+    commandContext: context,
+    loader: catalogLive,
+    profile: { serverUrl: session.serverUrl, userId },
+    startupNotice,
+    onExit: () => { appResolve(); },
+  });
+
+  let exitedResolve: (code: number) => void = () => {};
+  const signalExited = new Promise<number>((resolve) => { exitedResolve = resolve; });
+  attachSignalHandlers();
+  wakeSignalExit = () => { exitedResolve(0); };
+  // Терминал — первым делом, без сети: TuiScreen.exit идемпотентен, повторный вызов
+  // (явный выход после сигнала) не пишет exit-последовательностей второй раз.
+  restoreCurrentTerminal = () => { screen.exit(); };
+  closeCurrentPath = async () => {
+    removeSignalHandlers();
+    app.stop();
+    try {
+      await context.session!.close();
+    } catch {
+      // Закрытие session-канала не меняет кода выхода.
+    }
+    try {
+      await catalogLive.dispose();
+    } catch {
+      // Отказ закрытия каталога — отсутствие соединения, не падение выхода.
+    }
+  };
+
+  try {
+    // Startup-флаги — до первого кадра: экран стартует с уже выбранным контекстом,
+    // и каталог грузит его scope, а не тот, что был до флагов.
+    await applyStartupFlags(context, registry, args, renderer);
+    if (signalExitRequested) return 0;
+    try {
+      await catalogLive.setProject(context.ctx.current.projectId);
+    } catch (err) {
+      // Отказ выбора scope на мёртвом хабе: экран продолжается с тем, что есть.
+      // Причина — та же строка замечания; она родилась после конструкции app,
+      // поэтому сообщается через setStartupNotice (до app.start()).
+      if (startupNotice === undefined) {
+        startupNotice = `Каталог: ${errorText(err)}.`;
+        app.setStartupNotice(startupNotice);
+      }
+    }
+
+    input.attach(process.stdin);
+    app.start();
+
+    return await Promise.race([appClosed.then(() => 0), signalExited]);
+  } finally {
+    await runCleanup();
   }
 }
 
@@ -221,6 +471,7 @@ async function main(): Promise<number> {
     return await auth.logout(renderer);
   }
 
+  // Вход — строчный на любом режиме: Prompter заканчивается до alternate screen.
   if (args.kind === 'login') {
     const prompter = new Prompter(renderer);
     try {
@@ -234,8 +485,7 @@ async function main(): Promise<number> {
   // run: тихий старт по сохранённому профилю; login при каждом запуске нет.
   const resume = await auth.resume();
   if (resume.kind === 'session') {
-    // Строку входа печатает runRepl: в шапке (интерактив) или отдельной строкой (pipe).
-    return await runRepl(renderer, resume.session, args);
+    return await runSessionPath(renderer, store, resume.session, args);
   }
 
   if (resume.kind === 'offline') {
@@ -260,17 +510,59 @@ async function main(): Promise<number> {
   }
   if (session === null) return 1;
   // После входа тот же путь, что при запуске по профилю: флаги и команды одного реестра.
-  return await runRepl(renderer, session, args);
+  return await runSessionPath(renderer, store, session, args);
+}
+
+/**
+ * Выбранный режим (mode.ts): флаг > профиль > auto-default (TUI на поддержанном
+ * терминале, иначе REPL). Настройка читается как есть; её отказ (незнакомое значение) —
+ * не молчаливый REPL, а явная строка и код 1.
+ */
+async function runSessionPath(
+  renderer: TerminalRenderer,
+  store: ConfigStore,
+  session: Session,
+  args: Extract<ParsedArgs, { kind: 'run' }>,
+): Promise<number> {
+  let profileMode: ProfileMode = null;
+  try {
+    profileMode = store.loadUiPrefs()?.mode ?? null;
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      renderer.error(err.message);
+      renderer.print('Настройка профиля не прочитана; режим выбирается по умолчанию.', 'muted');
+    } else {
+      throw err;
+    }
+  }
+
+  const decision = resolveMode(process.argv.slice(2), profileMode, capabilitiesOf());
+  switch (decision.kind) {
+    case 'headless':
+      return printHeadlessRefusal(renderer, session);
+    case 'error':
+      renderer.error(decision.message);
+      return 2;
+    case 'tui':
+      return await runTui(session, args, store, renderer);
+    default:
+      return await runRepl(renderer, session, args);
+  }
 }
 
 main().then(
   (code) => { process.exitCode = code; },
   (err) => {
-    // Сбой за пределами обёрнутых путей: снять raw-режим, иначе процесс останется на
-    // живом raw-stdin и не ответит на Ctrl+C. Затем — одна строка и код выхода.
+    // Сбой за пределами обёрнутых путей: снять raw-режим и режимы экрана, иначе
+    // процесс останется на живом raw-stdin и не ответит на Ctrl+C. Затем — одна
+    // строка, общий cleanup (тот же guard) и код выхода.
+    if (restoreCurrentTerminal !== null) {
+      try { restoreCurrentTerminal(); } catch { /* терминал мог закрыться раньше */ }
+    }
     releaseRawMode();
     const text = err instanceof ConfigError || err instanceof Error ? err.message : String(err);
     process.stderr.write(`! ${text}\n`);
     process.exitCode = 1;
+    void runCleanup();
   },
 );

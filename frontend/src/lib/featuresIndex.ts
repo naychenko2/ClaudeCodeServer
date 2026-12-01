@@ -58,6 +58,31 @@ const _seq = new Map<string, number>();
 // уже отпущенного, поэтому поздний ответ прежнего владельца отбивается даже
 // когда новый владелец уже начал свой запрос по тому же проекту.
 let _seqGen = 0;
+// Лукап среза featureId → фича (L3): строится при записи среза (setIndex /
+// applyFresh) и живёт с ним под одним ключом — WeakMap по объекту среза.
+// Срез — стабильная ссылка, поэтому lookup публикуется атомарно с ним:
+// тот же объект среза даёт тот же lookup, поздний ответ (отбитый _seq) не
+// оставляет чужой lookup. Ключ — сам срез, а не featureId глобально:
+// фичи проекта не подмешиваются к чужому срезу.
+const _featuresById = new WeakMap<FeaturesIndex, Map<string, FeatureIndexFeature>>();
+
+function buildFeaturesById(index: FeaturesIndex): Map<string, FeatureIndexFeature> {
+  // Дубликат featureId в одном срезе невозможен: бэк строит строки по множеству id
+  // (FeatureProjector: featureIdsInScope → survivingEpics — по одной строке на id),
+  // поэтому «последняя выигрывает» у Map и «первая» у прежнего линейного find —
+  // обе ветки на реальных данных недостижимы, поведение совпадает (X-3, R-L3).
+  const m = new Map<string, FeatureIndexFeature>();
+  for (const f of index.features) m.set(f.featureId, f);
+  _featuresById.set(index, m);
+  return m;
+}
+
+// Лукап среза: построенный при записи — иначе строится один раз при первом
+// чтении (тестовые пути кладут срез напрямую; с тех пор срез — стабильная
+// ссылка, и повторных построений нет).
+function featuresByIdOf(index: FeaturesIndex): Map<string, FeatureIndexFeature> {
+  return _featuresById.get(index) ?? buildFeaturesById(index);
+}
 // Загрузка: проекты, по которым fetch в полёте (индикатор в UI).
 const _loading = new Set<string>();
 const _listeners = new Set<() => void>();
@@ -78,6 +103,9 @@ function setIndex(projectKey: string, index: FeaturesIndex) {
   _indexByProject = new Map(_indexByProject);
   _indexByProject.set(projectKey, index);
   _cache.set(projectKey, index);
+  // lookup строется вместе с записью среза (L3): с момента, как срез стал
+  // живым или кэшированным, его lookup уже готов — расхождения невозможны.
+  buildFeaturesById(index);
   emit();
 }
 
@@ -146,8 +174,16 @@ function applyFresh(projectKey: string, index: FeaturesIndex) {
   } else {
     // Потребителей нет: в _indexByProject не пишем, но кэш обновляем и будим
     // подписчиков useFeaturesIndexReady (состояние «не загружено» → «готово»).
+    // Тот же порядок, что в setIndex: срез и его lookup пишутся вместе.
     _cache.set(projectKey, index);
+    buildFeaturesById(index);
     emit();
+  }
+  // Замер L1 (разрез §6.4): свежий ответ индекса применён; мера request→apply
+  // строится только если точка старта этого запроса была помечена (все fetch-пути её ставят)
+  performance.mark('cpw2:fidx-fresh-applied');
+  if (performance.getEntriesByName('cpw2:fidx-request-start', 'mark').length > 0) {
+    performance.measure('cpw2:fidx-fresh', 'cpw2:fidx-request-start', 'cpw2:fidx-fresh-applied');
   }
 }
 
@@ -155,6 +191,8 @@ function applyFresh(projectKey: string, index: FeaturesIndex) {
 function moveCacheToLive(projectKey: string) {
   const cached = _cache.get(projectKey);
   if (!cached) return;
+  // Замер L1: кэшированный срез стал живым (cached-first для индекса фич)
+  performance.mark('cpw2:fidx-cache-applied');
   _indexByProject = new Map(_indexByProject);
   _indexByProject.set(projectKey, cached);
   // snapshotFor отдаёт тот же объект; будим ради featureOf: чаты проекта
@@ -176,7 +214,9 @@ export function isIndexLoading(projectKey: string): boolean {
 // с ролью чата в каждой. Порядок — порядок ключей в сторе: он стабилен, потому
 // что уход потребителя не удаляет ключ, а оставляет метку на своём месте
 // (FI-3); дубли по featureId сняты (чат одного проекта может быть виден и в
-// глобальном срезе).
+// глобальном срезе). Строка фичи берётся из lookup СВОЕГО среза (L3):
+// висячий featureId одного проекта не разрешается фичей другого проекта —
+// тот же порядок и тот же дедуп, что у линейного обхода features[].
 export interface FeatureOfEntry {
   feature: FeatureIndexFeature;
   link: FeatureChatLink;
@@ -191,10 +231,11 @@ export function featureOf(sessionId: string | null): FeatureOfEntry[] {
   for (const index of _indexByProject.values()) {
     const links = index.chats[sessionId];
     if (!links) continue;
+    const byId = featuresByIdOf(index);
     for (const link of links) {
       if (seen.has(link.featureId)) continue;
       seen.add(link.featureId);
-      const feature = index.features.find(f => f.featureId === link.featureId);
+      const feature = byId.get(link.featureId);
       if (feature) out.push({ feature, link });
     }
   }
@@ -215,6 +256,8 @@ function scheduleRefetch(projectKey: string) {
     // Тот же счётчик поколений, что у первичного/фонового запроса: ответ
     // применяется, только если он ещё последний для проекта.
     const seq = nextSeq(projectKey);
+    // Замер L1: старт live-запроса индекса (мера request→apply строится в applyFresh)
+    performance.mark('cpw2:fidx-request-start');
     void api.tasks.featuresIndex(projectKey || undefined)
       .then(index => { if (_seq.get(projectKey) === seq) applyFresh(projectKey, index); })
       // Сбой live-перезапроса не затирает свежий срез (в отличие от первичной загрузки).
@@ -319,12 +362,16 @@ export function useFeaturesIndex(projectId: string | null): FeaturesIndex {
         // Срез прошнего визита сразу живой; фоновый перезапрос тихо обновит его.
         // Сбой фонового — срез не трогаем (он и так показан).
         moveCacheToLive(projectKey);
+        // Замер L1: старт фонового перезапроса поверх кэша
+        performance.mark('cpw2:fidx-request-start');
         void api.tasks.featuresIndex(projectKey || undefined)
           .then(index => { if (_seq.get(projectKey) === seq) applyFresh(projectKey, index); })
           .catch(() => {});
       } else {
         // Первичной загрузки нет: с нуля, с индикатором.
         setLoading(projectKey, true);
+        // Замер L1: старт первичной загрузки индекса
+        performance.mark('cpw2:fidx-request-start');
         void api.tasks.featuresIndex(projectKey || undefined)
           .then(index => {
             // Ответ последний для проекта — применяем: в живой срез, если проект

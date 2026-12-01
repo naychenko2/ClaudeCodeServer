@@ -110,15 +110,16 @@ public sealed class WorkflowRecommender(
     // каталога заново — его могли удалить, пока модель думала (тогда предложение остаётся человеку).
     // Запись — тем же единственным писателем ConfirmWorkflow, с проверкой «маршрута нет» под его замком:
     // маршрут, подтверждённый человеком, не затирается никогда. Возвращает эпик либо null.
+    //
+    // Это путь ВЫКЛЮЧЕННОЙ оси feature-workflow-auto-confirm (OFF, прежнее поведение): под включённой
+    // оси вызывается AutoConfirm ниже.
     public TaskItem? TryAutoConfirm(string epicId, WorkflowProposal proposal)
     {
         if (proposal.NeedsHuman || proposal.DoubtReason is not null || proposal.Skipped.Count != 0) return null;
         var epic = tasks.GetById(epicId);
         if (epic is null) return null;
 
-        var scope = proposal.Scope == "project" ? WorkflowTemplateScope.Project : WorkflowTemplateScope.Global;
-        var entry = templates.List(epic.ProjectId)
-            .FirstOrDefault(e => e.Template.Id == proposal.TemplateId && e.Scope == scope);
+        var entry = FindProposalTemplate(epic, proposal);
         if (entry is null) return null;
 
         var workflow = new FeatureWorkflow
@@ -139,6 +140,85 @@ public sealed class WorkflowRecommender(
         return written;
     }
 
+    // Исход авто-выбора (B1, разрез 6c51a42a §1): вызывающий обязан отличить «записали» от
+    // «человек успел раньше» — о втором говорить как о выборе модели было бы ложью.
+    public enum AutoOutcome { None, Written, Already }
+
+    // B1 (разрез 6c51a42a §1, включённая ось владельца): маршрут фичи получает автоматический
+    // исход всегда, трёх видов:
+    //   model   — разобранное предложение без «нужен человек» и без причины сомнения; шаблон жив
+    //             в каталоге по теперешней версии; снимаются РОВНО те optional-этапы, что прошли
+    //             белые списки (снятие optional-этапа само по себе — не сомнение, новое правило).
+    //   default — канонический «Полный цикл» из кода: needsHuman, причина сомнения, пустой или
+    //             неразобранный ответ, сбой модели, неизвестный/удалённый шаблон.
+    //   human   — здесь не пишется никогда: человек подтвердил раньше, его решение старше (Already).
+    // Второй вызов модели — не делается: default строится из BuiltInPreset(FullCycleKey) и
+    // WorkflowGraph.Resolve(preset, []), а не из ответа модели. Запись — только ConfirmWorkflow
+    // (И7) с проверкой «маршрута нет» под его замком и с источником: производные
+    // ConfirmedByUser/AutoConfirmed и pending-отчёт ставит TaskManager, не этот класс.
+    // Ось читается через TaskManager.WorkflowAutoConfirmEnabled — единственная точка этой оси.
+    public AutoOutcome AutoConfirm(string epicId, string ownerId, WorkflowProposal? proposal)
+    {
+        var epic = tasks.GetById(epicId);
+        if (epic is null || epic.Role != TaskRoles.Feature || epic.OwnerId != ownerId) return AutoOutcome.None;
+        if (!tasks.WorkflowAutoConfirmEnabled(ownerId)) return AutoOutcome.None;
+
+        FeatureWorkflow workflow;
+        string source;
+        // Годное предложение: «человек не нужен» и причины сомнения нет (снять этап — не сомнение).
+        var chosen = proposal is { NeedsHuman: false, DoubtReason: null } p ? p : null;
+        var entry = chosen is null ? null : FindProposalTemplate(epic, chosen);
+        if (chosen is not null && entry is not null)
+        {
+            workflow = new FeatureWorkflow
+            {
+                TemplateId = entry.Template.Id,
+                Scope = chosen.Scope,
+                // Снятия модели доезжают в маршрут: это её выбор, отрезанный белыми списками.
+                Stages = WorkflowGraph.Resolve(entry.Template, chosen.Skipped),
+                Skipped = chosen.Skipped.ToList(),
+                ConfirmedVersion = entry.Template.Version,
+                ConfirmedAt = DateTime.UtcNow,
+            };
+            source = WorkflowConfirmationSources.Model;
+        }
+        else
+        {
+            // Default-ветка: полный цикл из кода — с design и остальными этапами, без снятий и без
+            // зависимости от того, что (не) ответила модель.
+            var preset = WorkflowTemplateStore.BuiltInPreset(WorkflowTemplateStore.FullCycleKey);
+            workflow = new FeatureWorkflow
+            {
+                TemplateId = preset.Id,
+                Scope = "global",
+                Stages = WorkflowGraph.Resolve(preset, []),
+                Skipped = [],
+                ConfirmedVersion = preset.Version,
+                ConfirmedAt = DateTime.UtcNow,
+            };
+            source = WorkflowConfirmationSources.Default;
+        }
+
+        // К приходу ответа человек мог подтвердить маршрут: проверка и запись — под замком
+        // ConfirmWorkflow, здесь ничего не перечитывается ради «успели или нет».
+        var written = tasks.ConfirmWorkflow(epicId, workflow, onlyIfUnconfirmed: true, source);
+        if (written is null)
+            return tasks.GetById(epicId)?.Workflow is not null ? AutoOutcome.Already : AutoOutcome.None;
+
+        log?.LogInformation("feature-workflow-recommend {Epic}: маршрут подтверждён автоматически ({Source}), шаблон {Template} (снято: {Skipped})",
+            epicId, source, workflow.TemplateId, workflow.Skipped.Count);
+        return AutoOutcome.Written;
+    }
+
+    // Шаблон предложения по ТЕПЕРЕШНЕМУ каталогу (его могли править или удалить, пока модель думала):
+    // несуществующего шаблона в авто-выборе быть не может — тогда это default-ветка.
+    private WorkflowTemplateEntry? FindProposalTemplate(TaskItem epic, WorkflowProposal proposal)
+    {
+        var scope = proposal.Scope == "project" ? WorkflowTemplateScope.Project : WorkflowTemplateScope.Global;
+        return templates.List(epic.ProjectId)
+            .FirstOrDefault(e => e.Template.Id == proposal.TemplateId && e.Scope == scope);
+    }
+
     private string BuildPrompt(TaskItem epic, IReadOnlyList<WorkflowTemplateEntry> catalog)
     {
         var sb = new StringBuilder();
@@ -153,8 +233,9 @@ public sealed class WorkflowRecommender(
         sb.AppendLine("этапы с presence=on снять нельзя.");
         sb.AppendLine("«после=[…]» — id предшественников этапа: несколько этапов с одним «после» идут параллельно,");
         sb.AppendLine("снять такой этап — значит убрать одну из веток, остальные останутся связны.");
-        sb.AppendLine("needsHuman=false — только если ровно один шаблон из списка явно подходит по описанию фичи");
-        sb.AppendLine("и снимать этапы не нужно; иначе needsHuman=true и doubtReason — причина сомнения,");
+        sb.AppendLine("needsHuman=false — если ровно один шаблон из списка явно подходит по описанию фичи.");
+        sb.AppendLine("Снять optional-этап по описанию — обычный выбор маршрута, а не сомнение: само снятие");
+        sb.AppendLine("человека не зовёт. Иначе needsHuman=true и doubtReason — причина сомнения,");
         sb.AppendLine("ровно одна из: no-fit — ни один шаблон не подходит; ambiguous — несколько сравнимы, выбор");
         sb.AppendLine("неочевиден; custom-route — маршрут требует правок за пределами снятия optional-этапов;");
         sb.AppendLine("low-confidence — однозначного решения по описанию нет.");

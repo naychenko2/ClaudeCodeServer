@@ -27,6 +27,9 @@ public class VideoEditorController(
     VideoSceneService scenes)
     : VideoEditorEndpoints(engines, jobs, threads, prefs, workspace, scenes)
 {
+    // Копия в поле: параметр, переданный и в базу, и использованный в методах, иначе даёт CS9107.
+    private readonly VideoEditJobService _jobs = jobs;
+
     [HttpGet(VideoEditorRoutes.Catalog)]
     public IActionResult Catalog(string projectId) =>
         Gate(projectId, out var scope, out var denied) ? CatalogIn(scope) : denied;
@@ -123,7 +126,7 @@ public class VideoEditorController(
     // Задача по id (находка 4.3): привязка к чату проекта — зритель обязан его видеть
     private bool JobVisible(VideoEditScope scope, string jobId)
     {
-        var chat = jobs.Get(Tenant(scope), scope.Key, jobId)?.ChatSessionId;
+        var chat = _jobs.Get(Tenant(scope), scope.Key, jobId)?.ChatSessionId;
         return gate.TryArtifactChat(UserId, scope.Key, chat);
     }
 

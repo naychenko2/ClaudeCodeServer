@@ -322,6 +322,33 @@ describe('ChatItemView — work_loop_stopped: server_restart', () => {
   });
 });
 
+// Карточка авто-выбора маршрута (B2): ChatItemView обязан routing'ить её в свою карточку.
+// Само содержимое и деградация полей — в FeatureWorkflowConfirmedCard.test.ts; здесь —
+// что кейс в switch есть, карточка рисуется в ленте и не несёт действий.
+describe('ChatItemView — feature_workflow_confirmed', () => {
+  const wfItem = (): ChatItem => ({
+    kind: 'feature_workflow_confirmed', featureId: 'f1', projectId: 'p1',
+    featureTitle: 'Фича «Авто-выбор маршрута»', templateId: 'builtin-full-cycle',
+    templateName: 'Полный цикл', skipped: ['design'], confirmationSource: 'model', timestamp: 1,
+  });
+
+  it('рендерит карточку: фича, шаблон, снятый этап, источник', () => {
+    const html = renderItem(wfItem());
+    expect(html).toContain('Фича «Авто-выбор маршрута»');
+    expect(html).toContain('Полный цикл');
+    expect(html).toContain('дизайн');
+    expect(html).toContain('по предложению модели');
+    expect(html, 'без кнопок: ни платного хода, ни автозапуска').not.toContain('<button');
+  });
+
+  it('нейтральные токены: bgSelected, не warning/info', () => {
+    const html = renderItem(wfItem());
+    expect(html).toContain('var(--c-bg-selected)');
+    expect(html).not.toContain('var(--c-warning');
+    expect(html).not.toContain('var(--c-info');
+  });
+});
+
 // === Обрыв хода + авто-продолжение (server_restart): красный баннер избыточен ===
 // Обрыв хода — это kind='error' (текст «Ход прервался… Отправьте ещё раз»); сразу за ним —
 // карточка work_loop_stopped reason='server_restart' (синяя пилюля). Решение — по соседству

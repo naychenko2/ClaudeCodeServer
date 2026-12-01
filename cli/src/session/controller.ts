@@ -49,6 +49,15 @@
 // не дожидаясь серверного status_changed: Ctrl+C сразу после отправки должен прерывать,
 // а не сообщать «Ход не идёт». Снимается она вместе с концом хода (result/exited) и при
 // смене чата/выходе; обрыв связи её не снимает — ход на сервере продолжается.
+//
+// Вывод (CLI-TUI-5, §3 разреза полноэкранного клиента): контроллер больше не пишет в
+// TerminalRenderer напрямую. Каждая его строка — semantic effect вида (FeedLine из
+// session/snapshot.ts): он входит в ленту снимка с монотонной revision и печатается
+// презентером (InlineSessionPresenter → print/stream/status), а тот же вид читает TUI
+// через snapshot()/subscribe. Одна очередь вывода на метод-точку входа: строки метода
+// выходят в своём порядке после его тела — так порядок относительно прямого вывода
+// PermissionQueue (её диалог и ответы — её собственный вывод) остаётся тем же, что был.
+// Источник правды один: лента и состояние живут здесь, презентер и снимок — их виды.
 
 import type { ApiClient } from '../api/client.ts';
 import type { SessionDto } from '../api/types.ts';
@@ -57,8 +66,10 @@ import type { LiveMessage, PendingMessage, UserMessageLiveMessage } from '../pro
 import type { StoredMessage } from '../protocol/storedMessages.ts';
 import { type ContextFacts, type ContextKind } from '../terminal/context-line.ts';
 import { type PermissionChoice, PermissionQueue, hubDenialCode } from '../terminal/permissions.ts';
-import { TerminalRenderer } from '../terminal/renderer.ts';
+import { type RendererStyle, TerminalRenderer } from '../terminal/renderer.ts';
 import { type TextPicker } from '../terminal/text-picker.ts';
+import { InlineSessionPresenter } from './inline-presenter.ts';
+import { type FeedLine, type SessionSnapshot, type SnapshotListener } from './snapshot.ts';
 
 /** Локальное состояние хода: idle плюс серверные статусы. */
 export type TurnState = 'idle' | 'starting' | 'working' | 'waiting' | 'active' | 'finished' | 'error' | 'orphaned';
@@ -222,7 +233,11 @@ export type LiveContextSource = () => { projectId: string | null; projectName: s
 
 /** Шов контроллера для REPL: всё, что нужно построчному вводу. */
 export type LiveSession = {
-  open(session: SessionDto): Promise<{ history: StoredMessage[] } | null>;
+  /**
+   * Открыть чат; `sameChat` — этот чат был открыт и раньше: лента осталась его
+   * (строки живого хода в ней), и вызывающий не печатает историю заново.
+   */
+  open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean } | null>;
   flushBuffered(): void;
   /**
    * Выбранный контекст сменился (CLI-UI-3a): перечитать его и обновить строку.
@@ -275,6 +290,13 @@ export type LiveSession = {
    * (черновик человека не затирается, текст остаётся).
    */
   restoreComposer(): boolean;
+  /**
+   * Строка отчётности вне хода (выбор команды, отказ, эхо набранного): входит в ленту
+   * вида и поднимает новый кадр (доработка CLI-TUI-9: в TUI отчётность команд рисует
+   * кадр, а не stdout мимо него). Печать в терминал — за потребителем вида: REPL
+   * печатает сам (его путь — прямой вывод), TUI рисует из снимника.
+   */
+  presentExternal?(line: FeedLine): void;
 };
 
 export type ChatSessionControllerOptions = {
@@ -294,6 +316,15 @@ export type ChatSessionControllerOptions = {
   contextSource?: LiveContextSource;
   /** Потолок ожидания ответа на Interrupt (мс); по умолчанию — константа модуля. */
   interruptAckTimeoutMs?: number;
+  /**
+   * true — вид печатает не терминал: строки ленты входят в снимник и рисуются кадром
+   * (путь TUI, доработка CLI-TUI-9). Прямая печать в alternate screen сдвигает строки
+   * мимо кадра, и его diff рассинхронизируется; здесь presenter в flushOut молчит, а
+   * строка контекста не пишется, потому что renderer — feed-backed (его refreshContext
+   * — no-op). Печать отчётности команд идёт в ту же ленту: через их FeedBackedRenderer
+   * → presentExternal.
+   */
+  feedBackedOutput?: boolean;
 };
 
 /**
@@ -494,6 +525,8 @@ export class ChatSessionController implements LiveSession {
   private readonly events: LiveSessionEvents;
   private readonly contextSource: LiveContextSource | null;
   private readonly interruptAckTimeoutMs: number;
+  /** true — вид рисует кадр, не терминал (см. ChatSessionControllerOptions.feedBackedOutput). */
+  private readonly feedBackedOutput: boolean;
 
   private epoch = 0;
   private sessionId: string | null = null;
@@ -574,16 +607,37 @@ export class ChatSessionController implements LiveSession {
   private closed = false;
   private unsubscribes: Array<() => void> = [];
 
+  /**
+   * Лента вида (session/snapshot.ts): строки контроллера в порядке их появления.
+   * Она — состояние контроллера, а не второй журнал: печатает её презентер, читает TUI.
+   */
+  private feedLines: FeedLine[] = [];
+  /** Номер кадра вида: +1 на каждое изменение (строки или состояние). */
+  private snapshotRevision = 0;
+  private readonly snapshotListeners = new Set<SnapshotListener>();
+  /** Строковый презентер: адаптер вида к нынешним print/stream/status TerminalRenderer. */
+  private readonly presenter: InlineSessionPresenter;
+  /**
+   * Очередь вывода текущего метода-точки входа: его строки входят в ленту и печатаются
+   * на flush() — после тела метода. Так порядок относительно прямого вывода
+   * PermissionQueue (её диалог и ответы — её собственный вывод) остаётся прежним.
+   */
+  private pendingOut: FeedLine[] = [];
+  /** Текст текущего потока ответа (для streamTail снимка); пуст — потока нет. */
+  private streamBuffer = '';
+
   constructor(options: ChatSessionControllerOptions) {
     this.api = options.api;
     this.token = options.token;
     this.hub = options.hub;
     this.renderer = options.renderer;
+    this.presenter = new InlineSessionPresenter(this.renderer);
     this.verbose = options.verbose ?? false;
     this.turns = options.turns ?? new TurnRegistry();
     this.events = options.events ?? {};
     this.contextSource = options.contextSource ?? null;
     this.interruptAckTimeoutMs = options.interruptAckTimeoutMs ?? DEFAULT_INTERRUPT_ACK_TIMEOUT_MS;
+    this.feedBackedOutput = options.feedBackedOutput === true;
     this.permissions = options.permissions ?? new PermissionQueue(
       this.renderer,
       async (sessionId, requestId, behavior) => {
@@ -604,6 +658,110 @@ export class ChatSessionController implements LiveSession {
       this.hub.onReconnected(() => { this.handleReconnected(); }),
       this.hub.onClose(() => { this.handleClose(); }),
     ];
+  }
+
+  /**
+   * Read-only снимок живого сессии (CLI-TUI-5): вид контроллера в момент вызова.
+   * Ключ — sessionId; revision монотонна; epoch — поколение восстановления (поздняя
+   * работа старого поколения в вид не входит: её отбрасывают isLiveResync/open-гейты).
+   */
+  snapshot(): SessionSnapshot {
+    return {
+      sessionId: this.sessionId,
+      revision: this.snapshotRevision,
+      epoch: this.connectionEpoch,
+      feed: [...this.feedLines],
+      streaming: this.streamBuffer !== '',
+      streamTail: this.streamBuffer,
+      pending: [...this.pendingItems],
+      permissionCount: this.permissions.size,
+      model: this.model,
+    };
+  }
+
+  /**
+   * Подписаться на снимок: слушатель получает каждый новый кадр (тот же объект для всех
+   * подписчиков). Возвращает отписку. Отказ слушателя не обрывает ход и не даёт
+   * unhandled rejection — он ловится на вызове.
+   */
+  subscribe(listener: SnapshotListener): () => void {
+    this.snapshotListeners.add(listener);
+    return () => { this.snapshotListeners.delete(listener); };
+  }
+
+  /** Semantic effect вида: входит в очередь вывода текущего метода и печатается на flush(). */
+  private emit(line: FeedLine): void {
+    this.pendingOut.push(line);
+  }
+
+  /** Строка содержимого ленты в stdout ('error' — та же строка с маркером «! », не stderr). */
+  private printLine(text: string, style: RendererStyle = 'plain'): void {
+    this.emit({ kind: 'print', text, style });
+  }
+
+  /** Строка отказа в stderr — тот же слот, что писал renderer.error напрямую. */
+  private errorLine(text: string): void {
+    this.emit({ kind: 'error', text });
+  }
+
+  /**
+   * Строка состояния (status-слот). `event: true` — однократное событие состояния
+   * (итог хода, обрыв и восстановление связи, orphaned): оно переживает момент и
+   * входит в ленту кадра; без отметки — транзиентный прогресс, который лена не хранит.
+   */
+  private statusLine(text: string, style: RendererStyle = 'muted', event = false): void {
+    this.emit({ kind: 'status', text, style, event });
+  }
+
+  /** Кусок потока ответа; его текст накапливается в streamTail снимка. */
+  private streamLine(text: string): void {
+    this.streamBuffer += text;
+    this.emit({ kind: 'stream', text });
+  }
+
+  /** Закрыть поток ответа: строка конца — часть порядка ленты («Итог:» идёт после неё). */
+  private endStreamLine(): void {
+    this.streamBuffer = '';
+    this.emit({ kind: 'endStream' });
+  }
+
+  /**
+   * Вынести очередь вывода: строки входят в ленту (revision +1), печатаются presentером
+   * и доходят до подписчиков одним кадром. Зовётся на конце каждого метода-точки входа
+   * и перед вызовами, печатающими напрямую (PermissionQueue), — иначе их строки
+   * оказались бы перед уже собранными строками метода.
+   */
+  private flushOut(): void {
+    if (this.pendingOut.length === 0) return;
+    const lines = this.pendingOut;
+    this.pendingOut = [];
+    const from = this.feedLines.length;
+    for (const line of lines) this.feedLines.push(line);
+    this.snapshotRevision += 1;
+    // В feed-backed пути (TUI) лента рисуется кадром из снимника: печать презентером
+    // добавила бы те же строки в stdout мимо кадра (двойной вывод и рассинхрон diff).
+    if (!this.feedBackedOutput) this.presenter.emitFeed(this.feedLines, from);
+    this.notifySubscribers();
+  }
+
+  /** Изменение состояния без строк (смена чата, ответ разрешения): новый кадр вида без печати. */
+  private publishState(): void {
+    if (this.pendingOut.length > 0) { this.flushOut(); return; }
+    this.snapshotRevision += 1;
+    this.notifySubscribers();
+  }
+
+  private notifySubscribers(): void {
+    if (this.snapshotListeners.size === 0) return;
+    const frame = this.snapshot();
+    for (const listener of [...this.snapshotListeners]) {
+      // Отказ подписчика — не отказ хода: потребитель вида не владеет контроллером.
+      try {
+        listener(frame);
+      } catch {
+        // Слушатель отвечает за себя; контроллер продолжает.
+      }
+    }
   }
 
   get session(): string | null {
@@ -630,6 +788,17 @@ export class ChatSessionController implements LiveSession {
     if (this.renderer.inputZone?.prefill?.(text) !== true) return false;
     this.restoreText = null;
     return true;
+  }
+
+  /**
+   * Строка отчётности вне хода (доработка CLI-TUI-9): выбор команды, отказ, эхо
+   * набранного — входят в ленту вида и поднимают новый кадр. Печать/рисование — за
+   * потребителем вида: REPL печатает сам (его путь — прямой вывод, он и правильный),
+   * TUI рисует ленту из снимника. Порядок — тот же emit/flushOut, что у строк хода.
+   */
+  presentExternal(line: FeedLine): void {
+    this.emit(line);
+    this.flushOut();
   }
 
   get currentState(): TurnState {
@@ -703,6 +872,8 @@ export class ChatSessionController implements LiveSession {
   }
 
   answerPermission(line: string): Promise<boolean> {
+    // Ответ и его строка — вывод самой очереди: строки контроллера должны предшествовать.
+    this.flushOut();
     return this.afterAnswer(this.permissions.handleLine(line));
   }
 
@@ -716,6 +887,7 @@ export class ChatSessionController implements LiveSession {
     if (picker === null) return Promise.resolve(false);
     const choice = picker.submit();
     if (choice === null) return Promise.resolve(false);
+    this.flushOut();
     return this.afterAnswer(this.permissions.answerSelected(choice));
   }
 
@@ -739,6 +911,8 @@ export class ChatSessionController implements LiveSession {
       if (done && this.permissions.size === 0) {
         this.pushContext({ kind: contextKindForState(this.state), stateText: contextStateText(this.state) });
       }
+      // Ответ изменил permissionCount вида: кадр без строк (очередь печатала сама).
+      if (done) this.publishState();
       return done;
     });
   }
@@ -747,10 +921,13 @@ export class ChatSessionController implements LiveSession {
    * Открыть чат: JoinSession ДО GET history, live-события во время загрузки буферизуются.
    * Возвращает снимок для печати вызывающим; после печати вызывающий зовёт flushBuffered(),
    * чтобы буфер лёг в ленту уже с дедупликацией. null — выбор перебит более поздним open.
+   * `sameChat` — тот же чат открыт повторно: лента осталась его, и вызывающий не печатает
+   * историю заново (решение доработки b5361b00 — см. openThroughLive в commands.ts).
    */
-  async open(session: SessionDto): Promise<{ history: StoredMessage[] } | null> {
+  async open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean } | null> {
     const epoch = ++this.epoch;
     const previous = this.sessionId;
+    const sameChat = previous === session.id;
     this.sessionId = session.id;
     this.sessionDto = session;
     // Открытие — тоже смена поколения: незавершённая сверка прежнего чата не должна
@@ -801,19 +978,28 @@ export class ChatSessionController implements LiveSession {
         // Смена чата снимает и сохранённый текст прежнего: /restore другого чата —
         // чужая реплика в новой ленте.
         this.restoreText = null;
+        // Лента принадлежит текущей сессии: строки прежнего чата в новый не переходят —
+        // TUI читает snapshot().feed напрямую. Для REPL печать не меняется: презентер
+        // выводит только срез [from..end), а история нового чата печатается вызывающим
+        // (printOpened), минуя ленту.
+        this.feedLines = [];
+        this.pendingOut = [];
       }
       const history = await this.readHistory(session);
       if (epoch !== this.epoch) return null;
       this.applySnapshotKeys(history);
       // Строку открытого чата печатает вызывающий (openThroughLive → contextChanged):
       // сам open остаётся без вывода — снимок печатается один раз и в своём порядке.
-      return { history };
+      // Вид при этом сменился (новый sessionId, пустая лента и очередь) — кадр без строк.
+      this.publishState();
+      return { history, sameChat };
     } catch (err) {
       if (epoch === this.epoch) {
         this.buffering = false;
         this.buffer = [];
         this.sessionId = previous;
         this.state = 'idle';
+        this.publishState();
       }
       throw err;
     }
@@ -828,13 +1014,15 @@ export class ChatSessionController implements LiveSession {
       if (this.isBufferedDuplicate(message)) continue;
       this.dispatch(message);
     }
+    this.flushOut();
   }
 
   /** Строка хода: тот же SendMessage, что у веб-морды (пути/режим/auto клиент не выставляет). */
   async send(text: string): Promise<void> {
     const sessionId = this.sessionId;
     if (sessionId === null) {
-      this.renderer.print('Сначала откройте чат: /chats → /open 1 или создайте: /new.', 'muted');
+      this.printLine('Сначала откройте чат: /chats → /open 1 или создайте: /new.', 'muted');
+      this.flushOut();
       return;
     }
     const trimmed = text.trim();
@@ -846,10 +1034,11 @@ export class ChatSessionController implements LiveSession {
       this.reportFailure(err);
       // Idempotency key у SendMessage нет: автоповтор мог бы отправить ход дважды.
       // Исход неизвестен — человек повторит сам, а лента сверяется после reconnect.
-      this.renderer.print(
+      this.printLine(
         'Исход отправки неизвестен: сообщение могло не дойти. Автоповтора нет; сверьтесь с лентой (/history).',
         'muted',
       );
+      this.flushOut();
       return;
     }
     if (outcome === 'refused') {
@@ -866,15 +1055,17 @@ export class ChatSessionController implements LiveSession {
     this.turns.enter(sessionId);
     if (outcome === 'started') {
       // Отправитель своей реплики с сервера не получает (senderConnectionId) — печатаем сами.
-      this.renderer.print(`Вы: ${trimmed}`);
+      this.printLine(`Вы: ${trimmed}`);
+      this.flushOut();
       return;
     }
-    this.renderer.print(
+    this.printLine(
       outcome === 'queued-preempted'
         ? 'Сообщение в очереди: идущий ход прерван ради него.'
         : 'Сообщение в очереди: чат занят, отправлю после завершения хода.',
       'muted',
     );
+    this.flushOut();
   }
 
   /**
@@ -886,21 +1077,27 @@ export class ChatSessionController implements LiveSession {
   async interrupt(): Promise<boolean> {
     const sessionId = this.sessionId;
     if (sessionId === null) {
-      this.renderer.print('Чат не открыт: прерывать нечего.', 'muted');
+      this.printLine('Чат не открыт: прерывать нечего.', 'muted');
+      this.flushOut();
       return false;
     }
     if (!this.isBusy()) {
-      this.renderer.print('Ход не идёт: прерывать нечего.', 'muted');
+      this.printLine('Ход не идёт: прерывать нечего.', 'muted');
+      this.flushOut();
       return false;
     }
     const seq = this.turns.tryInterrupt(sessionId);
     if (seq === 0) {
-      this.renderer.print('Interrupt уже отправлен за этот ход: Второй Ctrl+C — выход.', 'muted');
+      this.printLine('Interrupt уже отправлен за этот ход: Второй Ctrl+C — выход.', 'muted');
+      this.flushOut();
       return false;
     }
-    this.renderer.print('Отправляю Interrupt…', 'muted');
+    this.printLine('Отправляю Interrupt…', 'muted');
     const promise = this.requestInterrupt(sessionId, seq);
     this.turns.registerInterrupt(sessionId, seq, promise);
+    // Исходные строки (onInterruptSettled/reportFailure) приходят после await:
+    // «Отправляю…» обязано быть напечатано до них — тот же порядок, что был.
+    this.flushOut();
     return (await promise) === 'accepted';
   }
 
@@ -942,13 +1139,17 @@ export class ChatSessionController implements LiveSession {
     if (this.closed || this.sessionId !== sessionId) return;
     if (this.turns.currentSeq(sessionId) !== seq) return;
     if (outcome === 'accepted') {
-      this.renderer.print('Сервер принял Interrupt; жду завершения хода.', 'muted');
+      this.printLine('Сервер принял Interrupt; жду завершения хода.', 'muted');
     }
+    this.flushOut();
   }
 
   /** EOF/не-TTY при живом соединении: ожидающие разрешения отклоняются. */
   async denyPendingOnEof(): Promise<void> {
+    // Очередь печатает отказ сама: строки контроллера должны предшествовать ей.
+    this.flushOut();
     await this.permissions.denyAll();
+    this.publishState();
   }
 
   /** Выход: LeaveSession и stop. Ход на сервере при этом продолжается. */
@@ -971,7 +1172,9 @@ export class ChatSessionController implements LiveSession {
     this.finalizedSeq = null;
     this.pendingExit = null;
     // Тот же смысл, что при смене чата: ожидающие запросы отклоняются, пока соединение
-    // ещё живо, — иначе сервер держит их до своего таймаута.
+    // ещё живо, — иначе сервер держит их до своего таймаута. Очередь печатает их сама:
+    // строки контроллера должны предшествовать её строкам.
+    this.flushOut();
     await this.permissions.denyAll();
     for (const unsubscribe of this.unsubscribes.splice(0)) unsubscribe();
     try {
@@ -984,14 +1187,17 @@ export class ChatSessionController implements LiveSession {
     } catch {
       // Остановка не должна шуметь при выходе.
     }
+    // Вид закрыт: чата, очереди и модели больше нет — кадр без строк.
+    this.publishState();
   }
 
   /** Единственный вход live-событий: публичный ради тестов, подписка уже стоит. */
   handleLive(message: LiveMessage): void {
     if (message.type === 'unknown') {
       if (this.verbose) {
-        this.renderer.print(`Неизвестное событие: ${message.originalType || '—'}`, 'muted');
+        this.printLine(`Неизвестное событие: ${message.originalType || '—'}`, 'muted');
       }
+      this.flushOut();
       return;
     }
     if (this.sessionId === null || message.sessionId !== this.sessionId) return;
@@ -1007,6 +1213,8 @@ export class ChatSessionController implements LiveSession {
     if (key !== null && this.seenIds.has(key)) return;
     if (key !== null) this.seenIds.add(key);
     this.dispatch(message);
+    // Точка входа live-событий: строки разобранного кадра выносятся здесь.
+    this.flushOut();
   }
 
   /**
@@ -1017,16 +1225,17 @@ export class ChatSessionController implements LiveSession {
     if (this.closed || this.sessionId === null) return;
     // Связь — свойство транспорта: строка контекста отмечает разрыв независимо от чата.
     this.pushContext({ connection: 'reconnecting' });
-    this.renderer.status('Связь с сервером потеряна; восстанавливаю…');
+    this.statusLine('Связь с сервером потеряна; восстанавливаю…', 'muted', true);
     if (this.deltaSinceTurnEnd) {
       this.verifyAfterTurn = true;
       // Одна и та же потеря связи даёт несколько попыток reconnect: строка о пропуске —
       // один раз на поколение, иначе лента заполняется повтором одного и того же.
       if (this.warnedMissFor !== this.connectionEpoch) {
         this.warnedMissFor = this.connectionEpoch;
-        this.renderer.print('Часть потока могла быть пропущена; лента будет сверена с историей.', 'muted');
+        this.printLine('Часть потока могла быть пропущена; лента будет сверена с историей.', 'muted');
       }
     }
+    this.flushOut();
   }
 
   /** Связь вернулась: новое поколение и одна сверка ленты на это поколение. */
@@ -1035,7 +1244,8 @@ export class ChatSessionController implements LiveSession {
     if (this.closed || sessionId === null) return;
     this.connectionEpoch += 1;
     this.pushContext({ connection: 'online' });
-    this.renderer.status('Связь восстановлена; сверяю ленту с историей…', 'muted');
+    this.statusLine('Связь восстановлена; сверяю ленту с историей…', 'muted', true);
+    this.flushOut();
     this.startResync(sessionId).catch((err: unknown) => { this.reportResyncFailure(err); });
   }
 
@@ -1044,8 +1254,9 @@ export class ChatSessionController implements LiveSession {
     if (this.closed || this.sessionId === null) return;
     // Соединение закрыто окончательно: строка говорит это честно, пока REPL жив.
     this.pushContext({ connection: 'offline', kind: 'idle', stateText: 'соединение закрыто' });
-    this.renderer.error('Соединение с сервером закрыто. Ход на сервере не остановлен.');
-    this.renderer.print('Локальные /help, /history и /quit работают; любая серверная команда сообщит об обрыве.', 'muted');
+    this.errorLine('Соединение с сервером закрыто. Ход на сервере не остановлен.');
+    this.printLine('Локальные /help, /history и /quit работают; любая серверная команда сообщит об обрыве.', 'muted');
+    this.flushOut();
   }
 
   /**
@@ -1095,11 +1306,12 @@ export class ChatSessionController implements LiveSession {
       if (this.pendingSnapshotEpoch !== epoch) {
         this.pendingItems = [];
         for (const line of formatQueueLines(this.pendingItems, false)) {
-          this.renderer.print(line, 'muted');
+          this.printLine(line, 'muted');
         }
       }
       this.events.historyReplaced?.(sessionId, history);
-      this.renderer.print(`Лента сверена с историей: ${history.length} записей.`, 'muted');
+      this.printLine(`Лента сверена с историей: ${history.length} записей.`, 'muted');
+      this.flushOut();
     } catch (err) {
       if (this.isLiveResync(sessionId, epoch)) {
         // Снимок не заменился, но кадры, пришедшие во время неудачной сверки, — живые:
@@ -1110,9 +1322,10 @@ export class ChatSessionController implements LiveSession {
         // прежний снимок — не последние сведения о ней, а «призрак».
         if (!this.pendingFresh && this.pendingItems.length > 0) {
           this.pendingItems = [];
-          this.renderer.print('Очередь сообщений: состояние неизвестно (сверка не удалась).', 'muted');
+          this.printLine('Очередь сообщений: состояние неизвестно (сверка не удалась).', 'muted');
         }
       }
+      this.flushOut();
       throw err;
     }
   }
@@ -1190,7 +1403,7 @@ export class ChatSessionController implements LiveSession {
     const sessionId = this.sessionId;
     if (!this.verifyAfterTurn || sessionId === null) return;
     this.verifyAfterTurn = false;
-    this.renderer.print('Сверяю ленту с историей после восстановления связи…', 'muted');
+    this.printLine('Сверяю ленту с историей после восстановления связи…', 'muted');
     this.startResync(sessionId).catch((err: unknown) => { this.reportResyncFailure(err); });
   }
 
@@ -1242,6 +1455,7 @@ export class ChatSessionController implements LiveSession {
       // разбираются против прежних ключей — они живые.
       this.flushBuffered();
     }
+    this.flushOut();
   }
 
   /**
@@ -1277,14 +1491,15 @@ export class ChatSessionController implements LiveSession {
    */
   private renderPendingQueue(): void {
     for (const line of formatQueueLines(this.pendingItems, this.isBusy())) {
-      this.renderer.print(line, 'muted');
+      this.printLine(line, 'muted');
     }
   }
 
   private reportResyncFailure(error: unknown): void {
     if (this.closed) return;
-    this.renderer.error(`Сверка ленты не удалась: ${hubFailureText(error)}`);
-    this.renderer.print('Лента может быть неполной; /history покажет сохранённое.', 'muted');
+    this.errorLine(`Сверка ленты не удалась: ${hubFailureText(error)}`);
+    this.printLine('Лента может быть неполной; /history покажет сохранённое.', 'muted');
+    this.flushOut();
   }
 
   /**
@@ -1299,16 +1514,19 @@ export class ChatSessionController implements LiveSession {
       // Пока шло чтение, выбор мог смениться (/open, /new) — список прежнего контекста не нужен.
       if (this.sessionId !== null) return;
       if (chats.length === 0) {
-        this.renderer.print('Чатов больше нет. Новый: /new [название].', 'muted');
+        this.printLine('Чатов больше нет. Новый: /new [название].', 'muted');
+        this.flushOut();
         return;
       }
       for (const [index, chat] of chats.entries()) {
-        this.renderer.print(`  ${index + 1}  ${chat.name ?? chat.id} · ${chat.status ?? '—'}`);
+        this.printLine(`  ${index + 1}  ${chat.name ?? chat.id} · ${chat.status ?? '—'}`);
       }
-      this.renderer.print('Открыть: /open 1 · создать: /new', 'muted');
+      this.printLine('Открыть: /open 1 · создать: /new', 'muted');
+      this.flushOut();
     } catch (err) {
       this.reportFailure(err);
-      this.renderer.print('Список чатов не получился; он доступен через /chats.', 'muted');
+      this.printLine('Список чатов не получился; он доступен через /chats.', 'muted');
+      this.flushOut();
     }
   }
 
@@ -1316,38 +1534,41 @@ export class ChatSessionController implements LiveSession {
     switch (message.type) {
       case 'status_changed': this.applyStatus(message.status, message.lastMessage); break;
       case 'turn_start_phase':
-        this.renderer.status(message.phase === 'queued' ? 'Ход в очереди на запуск…' : 'Запускаю ход…');
+        this.statusLine(message.phase === 'queued' ? 'Ход в очереди на запуск…' : 'Запускаю ход…');
         break;
       case 'session_started':
         // Модель текущего чата: с этого кадра она известна и входит в строку контекста.
         this.model = message.model;
         this.pushContext({ kind: contextKindForState(this.state), stateText: contextStateText(this.state) });
-        this.renderer.status(`Ход · ${message.model} · ${message.mode}`, 'muted');
+        this.statusLine(`Ход · ${message.model} · ${message.mode}`, 'muted');
         break;
       case 'text_delta':
         this.deltaSinceTurnEnd = true;
-        this.renderer.stream(message.text);
+        this.streamLine(message.text);
         break;
       case 'thinking_delta':
         // Сырое reasoning не печатаем: только свёрнутый статус.
-        this.renderer.status('Размышление…');
+        this.statusLine('Размышление…');
         break;
       case 'tool_use':
-        this.renderer.status(`Инструмент: ${message.name}…`);
+        this.statusLine(`Инструмент: ${message.name}…`);
         break;
       case 'tool_started':
-        this.renderer.status('Инструмент выполняется…');
+        this.statusLine('Инструмент выполняется…');
         break;
       case 'tool_progress':
-        this.renderer.status(`Инструмент${message.lastTool ? `: ${message.lastTool}` : ''}${message.label ? ` · ${message.label}` : ''}`);
+        this.statusLine(`Инструмент${message.lastTool ? `: ${message.lastTool}` : ''}${message.label ? ` · ${message.label}` : ''}`);
         break;
       case 'tool_result':
-        this.renderer.status(
+        this.statusLine(
           message.isError ? `Инструмент завершился ошибкой: ${message.content}` : 'Инструмент завершён.',
           message.isError ? 'error' : 'muted',
         );
         break;
       case 'permission_request':
+        // Диалог разрешения печатает сама очередь: строки этого метода должны
+        // предшествовать ей — тот же порядок, что был при прямом выводе.
+        this.flushOut();
         this.permissions.offer({
           sessionId: message.sessionId,
           requestId: message.requestId,
@@ -1355,16 +1576,21 @@ export class ChatSessionController implements LiveSession {
           toolInput: message.toolInput,
         });
         this.pushContext({ kind: 'permission', stateText: 'ждёт решения' });
+        // Ожидающий запрос — часть вида (permissionCount): кадр без строк.
+        this.publishState();
         break;
       case 'interaction_resolved':
         // Свой ответ: тот же кадр приходит и отправителю. Очередь снимет запрос своим
         // ответом — называть его «ответом другого клиента» нельзя (b76df024).
         if (message.kind === 'permission' && this.ownAnswers.has(message.id)) break;
+        // Снятие запроса очередь печатает сама: сначала — строки этого метода.
+        this.flushOut();
         this.permissions.resolve(message.kind, message.id);
         // Разрешение снято чужим ответом: состояние возвращается текущему ходу.
         if (this.permissions.size === 0) {
           this.pushContext({ kind: contextKindForState(this.state), stateText: contextStateText(this.state) });
         }
+        this.publishState();
         break;
       case 'user_message':
         // Повтор доставки (доклад, replay после reconnect) отсекается по идентичности;
@@ -1372,13 +1598,13 @@ export class ChatSessionController implements LiveSession {
         // auto/senderChatName, а не по наличию метки времени (см. isServiceMessage).
         if (this.markUserMessage(message)) {
           const wasQueued = this.dropPending(message.text);
-          this.renderer.print(`${userMessageLabel(message)}${message.text}`);
+          this.printLine(`${userMessageLabel(message)}${message.text}`);
           // Сообщение снялось из снимка очереди: остаток очереди — то, что ещё ждёт.
           if (wasQueued) this.renderPendingQueue();
         }
         break;
       case 'guest_text':
-        this.renderer.print(`Гость: ${message.text}`);
+        this.printLine(`Гость: ${message.text}`);
         break;
       case 'pending_messages':
         // Сервер присылает полный снимок очереди: он заменяет локальный целиком
@@ -1404,10 +1630,10 @@ export class ChatSessionController implements LiveSession {
         }
         if (this.renderer.inputZone?.prefill?.(message.text) === true) {
           this.restoreText = null;
-          this.renderer.print('Сообщение вернулось в строку ввода: отредактируй и отправь.', 'muted');
+          this.printLine('Сообщение вернулось в строку ввода: отредактируй и отправь.', 'muted');
         } else {
           this.restoreText = message.text;
-          this.renderer.print('Набранный черновик сохранён; возвращённое сообщение сохранено: /restore.', 'muted');
+          this.printLine('Набранный черновик сохранён; возвращённое сообщение сохранено: /restore.', 'muted');
         }
         break;
       }
@@ -1420,15 +1646,16 @@ export class ChatSessionController implements LiveSession {
         // закрытие отказанной реплики (его error+result+exited идут раньше ответа хаба
         // 'refused'): карточка отказа уже в ленте, исход несуществовавшего хода не заявляется.
         const observedTurn = this.turns.isBusy(message.sessionId) || this.acceptedSend;
-        this.renderer.endStream();
+        this.endStreamLine();
         this.deltaSinceTurnEnd = false;
         this.pendingExit = null;
         this.finishTurn();
         this.finalizedSeq = seq;
         if (message.subtype !== 'error' || observedTurn) {
-          this.renderer.status(
+          this.statusLine(
             `Итог: ${message.subtype} · ${(message.durationMs / 1000).toFixed(1)} с`,
             message.subtype === 'success' ? 'success' : 'muted',
+            true,
           );
         }
         this.scheduleVerify();
@@ -1438,16 +1665,16 @@ export class ChatSessionController implements LiveSession {
         break;
       }
       case 'error':
-        this.renderer.endStream();
-        this.renderer.error(message.text);
+        this.endStreamLine();
+        this.errorLine(message.text);
         this.pushContext({ kind: 'error', stateText: 'ошибка хода' });
         // Поток оборван ошибкой — это конец попытки, а не висящий посередине поток.
         // Следующий обрыв не должен за это выдавать ложный пропуск.
         this.deltaSinceTurnEnd = false;
         if (message.action !== null && WEB_ACTIONS.has(message.action)) {
-          this.renderer.print('Действие по этой ошибке доступно в веб-морде.', 'muted');
+          this.printLine('Действие по этой ошибке доступно в веб-морде.', 'muted');
         }
-        if (this.verbose && message.details !== null) this.renderer.print(`Детали: ${message.details}`, 'muted');
+        if (this.verbose && message.details !== null) this.printLine(`Детали: ${message.details}`, 'muted');
         break;
       case 'exited': {
         // exited — второй терминальный кадр хода. Если ответ на отправленный Interrupt
@@ -1455,7 +1682,7 @@ export class ChatSessionController implements LiveSession {
         // закрывал бы ход ошибкой, хотя сервер уже подтверждает прерывание. Сам
         // handleLive не блокируется — result того же хода по-прежнему побеждает.
         const seq = this.turns.currentSeq(message.sessionId);
-        this.renderer.endStream();
+        this.endStreamLine();
         this.deltaSinceTurnEnd = false;
         this.permissions.clear();
         this.finishTurn();
@@ -1496,10 +1723,14 @@ export class ChatSessionController implements LiveSession {
         this.pendingExit = null;
         this.state = 'idle';
         this.model = null;
+        // Лента была у удалённого чата: с ним она уходит — снимок не должен нести
+        // строки мёртвой сессии; ниже начинаются только строки нового состояния.
+        this.feedLines = [];
+        this.pendingOut = [];
         this.events.chatClosed?.(message.sessionId);
         // Чата больше нет: строка говорит то, что осталось — контекст без чата.
         this.pushContext({ kind: 'idle', stateText: 'чат удалён' });
-        this.renderer.print('Чат удалён.', 'muted');
+        this.printLine('Чат удалён.', 'muted');
         // «Возвращает к списку» буквально: тот же список, что даёт /chats, а не подсказка о нём.
         void this.showChatList(projectId);
         break;
@@ -1509,7 +1740,7 @@ export class ChatSessionController implements LiveSession {
           this.sessionDto = { ...this.sessionDto, name: message.name };
         }
         this.events.chatRenamed?.(message.sessionId, message.name);
-        this.renderer.print(`Чат переименован: ${message.name}`, 'muted');
+        this.printLine(`Чат переименован: ${message.name}`, 'muted');
         break;
       case 'ask_question':
       case 'plan_review':
@@ -1517,7 +1748,7 @@ export class ChatSessionController implements LiveSession {
       case 'team_escalation':
       case 'provider_limit':
         // В MVP ответить нельзя: честная деградация вместо молчаливого зависания.
-        this.renderer.print(
+        this.printLine(
           'Сервер ждёт решения, которое в MVP доступно в веб-морде; здесь можно прервать ход (/stop или Ctrl+C).',
           'muted',
         );
@@ -1535,7 +1766,7 @@ export class ChatSessionController implements LiveSession {
       this.historyRefreshedForTurn = false;
       this.state = status as TurnState;
       this.pushContext({ kind: contextKindForState(this.state), stateText: contextStateText(this.state) });
-      this.renderer.status(
+      this.statusLine(
         status === 'waiting'
           ? 'Жду решения сервера… · Ctrl+C — прервать ход'
           : 'Ход идёт… · Ctrl+C — прервать',
@@ -1546,22 +1777,22 @@ export class ChatSessionController implements LiveSession {
     switch (status) {
       case 'active':
         this.state = 'active';
-        this.renderer.status('Готов к вводу.', 'muted');
+        this.statusLine('Готов к вводу.', 'muted');
         break;
       case 'starting':
         // Дефолт новорождённого чата, а не фаза хода: в покое не утверждаем, что ход
         // идёт, и не занимаем реестр ходов — Ctrl+C в покое очищает ввод (49453b08).
         this.state = 'idle';
-        this.renderer.status('Готов к вводу.', 'muted');
+        this.statusLine('Готов к вводу.', 'muted');
         break;
       case 'finished':
         // Изменение жизненного цикла, а не доказательство успеха: ✓ даёт только result.
         this.state = 'finished';
-        this.renderer.status('Ход завершён.', 'muted');
+        this.statusLine('Ход завершён.', 'muted');
         break;
       case 'error':
         this.state = 'error';
-        this.renderer.status(`Ошибка хода${lastMessage !== null && lastMessage !== '' ? `: ${lastMessage}` : '.'}`, 'error');
+        this.statusLine(`Ошибка хода${lastMessage !== null && lastMessage !== '' ? `: ${lastMessage}` : '.'}`, 'error');
         break;
       case 'orphaned':
         this.state = 'orphaned';
@@ -1570,9 +1801,10 @@ export class ChatSessionController implements LiveSession {
         // при загрузке сервера (SessionStore.cs:237) из живого статуса — и это одинаково
         // и оборванный ход, и чат, который никогда не использовался. Поэтому сказано то,
         // что клиент видел честно: состояние чата, а не его прошлое.
-        this.renderer.status(
+        this.statusLine(
           'Состояние чата — orphaned: хода сейчас нет, и автоматически он не начинается. Статус виден в /chats.',
           'muted',
+          true,
         );
         break;
       default:
@@ -1580,7 +1812,7 @@ export class ChatSessionController implements LiveSession {
         // держать занятость, которой больше нет.
         this.acceptedSend = false;
         this.state = 'idle';
-        this.renderer.status(`Статус: ${status}`, 'muted');
+        this.statusLine(`Статус: ${status}`, 'muted');
         break;
     }
     // Не-занятый статус: строка контекста следует за ним (busy-ветка сделала это выше).
@@ -1604,14 +1836,17 @@ export class ChatSessionController implements LiveSession {
    */
   private renderInterruptOutcome(outcome: InterruptOutcome | null): void {
     if (outcome === 'accepted') {
-      this.renderer.print('Ход прерван.', 'muted');
+      this.printLine('Ход прерван.', 'muted');
+      this.flushOut();
       return;
     }
     if (outcome === 'unknown') {
-      this.renderer.print('Процесс хода завершился; ответ на Interrupt не получен.', 'muted');
+      this.printLine('Процесс хода завершился; ответ на Interrupt не получен.', 'muted');
+      this.flushOut();
       return;
     }
-    this.renderer.print('Процесс хода завершился; итога нет.', 'error');
+    this.printLine('Процесс хода завершился; итога нет.', 'error');
+    this.flushOut();
   }
 
   private async readHistory(session: SessionDto): Promise<StoredMessage[]> {
@@ -1623,13 +1858,16 @@ export class ChatSessionController implements LiveSession {
   private reportFailure(error: unknown): void {
     const code = hubDenialCode(error);
     if (code === 'not_chat_author') {
-      this.renderer.error('Сервер отказал: это может сделать только автор хода или владелец проекта.');
+      this.errorLine('Сервер отказал: это может сделать только автор хода или владелец проекта.');
+      this.flushOut();
       return;
     }
     if (code === 'owner_settings') {
-      this.renderer.error('Сервер отказал: действие доступно только владельцу чата.');
+      this.errorLine('Сервер отказал: действие доступно только владельцу чата.');
+      this.flushOut();
       return;
     }
-    this.renderer.error(hubFailureText(error));
+    this.errorLine(hubFailureText(error));
+    this.flushOut();
   }
 }

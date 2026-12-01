@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
@@ -151,6 +152,37 @@ public class SharedProjectTaskRoutingTests : IDisposable
         _shared.Members = [new() { UserId = Reader, Role = ProjectRole.Reader }];
 
         Query().ForUser(Editor).Should().BeEmpty();
+    }
+
+    // X-1.8 (хвост ревью): финальная сортировка GET /api/tasks — с ThenBy(Id). При равных
+    // (DueDate, CreatedAt) порядок выдачи не зависит от того, из какой выборки пришла запись
+    // (личная через GetByOwner, проектную через GetByProject): он — по id, как у обеих
+    // составных выборок и линейного эталона индекса-теста.
+    [Fact]
+    public void ForUser_ПриРавныхСроках_ПорядокПоIdАНеПоИсточникУВыборки()
+    {
+        // CreatedAt — init-only: равняется составом стора (тот же приём setup, что легаси-
+        // сторы в индекшных тестах). DueDate у обеих нет — первый ключ сортировки равен.
+        var equal = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+        var legacy = new[]
+        {
+            new TaskItem { Id = "m-z", OwnerId = Editor, Title = "личная, id больше", Order = 1000, CreatedAt = equal },
+            new TaskItem { Id = "m-a", OwnerId = Owner, ProjectId = _shared.Id, Title = "проектная, id меньше", Order = 2000, CreatedAt = equal },
+        };
+        File.WriteAllText(Path.Combine(_dir, "tasks.json"),
+            JsonSerializer.Serialize(legacy, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        using var tasks = new TaskManager(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["DataPath"] = Path.Combine(_dir, "projects.json") })
+            .Build());
+
+        var projects = new Mock<IProjectManager>();
+        projects.Setup(p => p.GetAll()).Returns([_shared]);
+        var query = new MyTasksQuery(tasks, projects.Object, Access());
+
+        // Без ThenBy(Id) сортировка стабильна и оставила бы порядок склейки: личной первой
+        // (она в result до добавки) — «m-z», «m-a». С tiebreaker — по id.
+        query.ForUser(Editor).Select(t => t.Id).Should().Equal(new[] { "m-a", "m-z" },
+            "финальный tiebreaker — id, независимо от источника строки в списке");
     }
 
     // ─── Напоминания ────────────────────────────────────────────────────────

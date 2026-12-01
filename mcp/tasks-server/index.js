@@ -720,6 +720,27 @@ if (EXECUTE_ENABLED) {
   });
 }
 
+// tasks_start_feature (B4 фичи «Персоны заводят фичи сами»): stdio-дверь к тому же
+// FeatureStartService, что и http-ветка — внутренний REST POST /api/tasks/start-feature,
+// второй реализации нет. Схема — зеркало http-схемы (TasksToolset.cs), паритет проверяет
+// TasksToolsetParityTests. Аргументов persona/model/workflow/confirm/autoStart/merge/deploy
+// в схеме нет: ими метод не управляется; пришли — бэкенд отклонит вызов до записи.
+TOOLS.push({
+  name: 'tasks_start_feature',
+  description: 'Запуск фичи: сервер сам создаёт чат руководителя проекта, регистрирует эпик и доставляет инициатор. Успех — started с chatId/epicId; повтор с тем же брифом возвращает те же ID.',
+  inputSchema: {
+    type: 'object',
+    required: ['projectId', 'title'],
+    properties: {
+      projectId: { type: 'string', description: 'Целевой проект' },
+      title: { type: 'string', description: 'Название фичи, 1–200' },
+      briefText: { type: 'string', description: 'Текст брифа, 1–50000; ровно один из briefText/briefNoteId' },
+      briefNoteId: { type: 'string', description: 'Заметка-бриф (notes_search/notes_read); ровно один из briefText/briefNoteId' },
+      preferredRoute: { type: 'string', description: 'Пожелание маршрута, ≤2000; пожелание, не решение маршрута' },
+    },
+  },
+});
+
 // --- Реализация инструментов ---
 
 function json(data) {
@@ -852,6 +873,17 @@ async function callTool(name, args) {
         executorSessionId: t.linkedSessionId ?? null,
         note: 'Исполнитель запущен и работает в фоне — прогресс виден в связанной сессии и статусе задачи.',
       });
+    }
+
+    case 'tasks_start_feature': {
+      // stdio-дверь (B4): гейты и сага — на бэкенде, тот же FeatureStartService, что и у
+      // http-ветки; второй реализации нет по построению (постановка B4: «третьей реализации нет»).
+      // Запрещённые аргументы не фильтруем — бэкенд отклонит вызов с чужим аргументом до
+      // записи, и модель увидит отказ. Кросс-проектный вызов — как у tasks_create: требует
+      // полной привязки ProjectTasks (в личном чате PROJECT_ID пуст — гард no-op, отказ
+      // вернёт бэкенд по гейтам сервиса).
+      if (PROJECT_ID && String(args.projectId) !== PROJECT_ID) assertProjectWritable(String(args.projectId));
+      return json(await api('/api/tasks/start-feature', { method: 'POST', body: JSON.stringify(args) }));
     }
 
     case 'tasks_delete': {

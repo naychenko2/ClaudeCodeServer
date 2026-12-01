@@ -52,9 +52,14 @@ public class ChatsController(SessionManager sessions, ProjectManager projects, F
     private IActionResult ChildChatNotFound() =>
         NotFound(new { error = "Чат не найден", code = "chat_not_found" });
 
+    // Список чатов вне проектов фронт перечитывает опросом, а меняется он редко: условный GET —
+    // тот же приём, что у списка чатов проекта (SessionsController.GetAll). ETag считается по
+    // готовому телу, поэтому изменение любого видимого поля (включая updatedAt и закрепление)
+    // меняет тег — устаревший список клиент не получит; ошибка построения ответа поднимается
+    // как исключение и 304-й не подменяется. Тело per-owner (UserId), межпользовательского
+    // кэша нет; сериализация на сервере остаётся, экономятся сеть и разбор на клиенте.
     [HttpGet]
-    public IActionResult GetAll() =>
-        Ok(sessions.GetProjectlessChats(UserId));
+    public IActionResult GetAll() => new ETagJsonResult(sessions.GetProjectlessChats(UserId));
 
     // Снимок «у каких чатов прямо сейчас идёт фоновая работа»: id сессий владельца, включая
     // проектные — карточки чатов проекта рисует тот же стор. Нужен потому, что событие

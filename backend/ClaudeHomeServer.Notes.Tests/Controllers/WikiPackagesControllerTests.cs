@@ -177,6 +177,7 @@ public class WikiPackagesControllerTests : IDisposable
     [UnixOnlyFact]
     public void Список_ОтказОбходаКаталога_EnumerationFailed_ИПустойСписок()
     {
+        if (OperatingSystem.IsWindows()) return;
         // MG2-R, пункт 5: отказ обхода — не «пакетов нет». Каталог остаётся ПИСАТЕЛЬНЫМ
         // (write+execute без read): List() не обходит его и отдаёт третье состояние.
         // Мутация «не передать list.EnumerationFailed в DTO» — флаг false, тест краснеет.

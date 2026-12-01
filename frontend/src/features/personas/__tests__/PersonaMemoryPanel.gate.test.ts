@@ -84,9 +84,14 @@ const NOTE_BTN = 'title="Превратить в заметку"';
 const CONFIRM_BTN = 'title="Подтвердить — запомнить"';
 
 describe('PersonaMemoryPanel: действия записи по роли (W3-F1h)', () => {
-  function renderWithRole(role?: ProjectRoleView | null): string {
+  // project — контекст матрицы (КП-Ф1): { childSubjectId } непустой — проект-предмет,
+  // его редактор куратор с правом памяти; обычный проект — маркера нет
+  function renderWithRole(
+    role?: ProjectRoleView | null,
+    project?: { childSubjectId?: string | null } | null,
+  ): string {
     captured.props = null;
-    return renderToStaticMarkup(createElement(PersonaMemoryPanel, { persona: PERSONA, isMobile: false, role }));
+    return renderToStaticMarkup(createElement(PersonaMemoryPanel, { persona: PERSONA, isMobile: false, role, project }));
   }
 
   it('читатель: нет добавления/правки/удаления/подтверждения, нет «в заметку»', () => {
@@ -120,6 +125,28 @@ describe('PersonaMemoryPanel: действия записи по роли (W3-F1
     expect(typeof props.onConfirm, 'подтверждение владельцу').toBe('function');
     expect(typeof props.onToNote, '«в заметку» владельцу').toBe('function');
     expect(countOf(html, ADD_CARD), 'карточка добавления владельцу').toBe(1);
+  });
+
+  // КП-Ф1 (дефект 43930d3d): память репетитора правит и куратор проекта-предмета
+  // (memoryWrite/memoryNote — ConfigurePersonas, ADR-041 ред. 7, решение 72)
+  it('куратор проекта-предмета: запись и «в заметку» открыты', () => {
+    const html = renderWithRole('editor', { childSubjectId: 'subj-1' });
+    const props = captured.props!;
+    expect(typeof props.onAdd, 'добавление (memoryWrite) куратору').toBe('function');
+    expect(typeof props.onEdit, 'правка (memoryWrite) куратору').toBe('function');
+    expect(typeof props.onRemove, 'удаление (memoryWrite) куратору').toBe('function');
+    expect(typeof props.onConfirm, 'подтверждение (memoryWrite) куратору').toBe('function');
+    expect(typeof props.onToNote, '«в заметку» (memoryNote) куратору').toBe('function');
+    expect(countOf(html, ADD_CARD), 'карточка добавления куратору').toBe(1);
+  });
+
+  // Регрессия: явный контекст обычного проекта (маркера нет) — редактор по-прежнему без памяти
+  it('editor обычного проекта с явным контекстом: как раньше — ничего', () => {
+    const html = renderWithRole('editor', { childSubjectId: null });
+    const props = captured.props!;
+    expect(typeof props.onAdd, 'добавление (memoryWrite) редактору').toBe('undefined');
+    expect(typeof props.onToNote, '«в заметку» (memoryNote) редактору').toBe('undefined');
+    expect(countOf(html, ADD_CARD), 'карточка добавления редактору').toBe(0);
   });
 
   // «нет роли» = обычный проект / старый бэк — матрица §2 читает её как «все»

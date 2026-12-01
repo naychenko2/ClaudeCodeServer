@@ -15,6 +15,8 @@ export type ProfilePaths = {
   configPath: string;
   /** credentials.json — token, expiresAt, serverUrl, username. */
   credentialsPath: string;
+  /** ui-prefs.json — настройки интерфейса профиля, в т.ч. «Недавние» (CLI-TUI-3 §5). */
+  uiPrefsPath: string;
 };
 
 export class ConfigPathError extends Error {}
@@ -46,5 +48,6 @@ export function profilePaths(
     dir,
     configPath: path.join(dir, 'config.json'),
     credentialsPath: path.join(dir, 'credentials.json'),
+    uiPrefsPath: path.join(dir, 'ui-prefs.json'),
   };
 }

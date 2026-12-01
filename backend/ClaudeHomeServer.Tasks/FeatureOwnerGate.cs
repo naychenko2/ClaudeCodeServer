@@ -99,6 +99,24 @@ public static class FeatureOwnerGate
     }
 
     /// <summary>
+    /// «Только владелец» для СТАРТА фичи (разрез «Персоны заводят фичи сами» §2): право то же,
+    /// что у <see cref="DeniedForCreate"/> для role=feature — ProjectRight.Write на целевой проект,
+    /// актор против арендатора целевого проекта. Свой проект (актор == арендатор) — разрешено без
+    /// Resolve; WriteContent-редактор общего проекта не получает (фичевые поля — только владелец).
+    /// Единый предикат для FeatureStartService (B1) и будущих шагов саги B2 — вторая копия правила
+    /// не заводится.
+    /// </summary>
+    public static string? DeniedForStart(IProjectAccess? access, string actorUserId, string? recordOwnerId, string? projectId)
+    {
+        // Запись без владельца — fail-closed: отказ (достигается только из сервиса, где проект
+        // уже сверен с арендатором; пустой owner здесь — сигнал битых данных).
+        if (string.IsNullOrEmpty(recordOwnerId)) return DeniedText;
+        if (recordOwnerId == actorUserId) return null;
+        if (string.IsNullOrEmpty(projectId)) return DeniedText;
+        return access?.Resolve(actorUserId, projectId, ProjectRight.Write) is null ? DeniedText : null;
+    }
+
+    /// <summary>
     /// «Только владелец» для записи: актор — владелец записи (личная задача, свой проект) либо у него
     /// право <see cref="ProjectRight.Write"/> на проект задачи. Единый предикат двери правки
     /// (<see cref="Denied"/>) и ручек маршрута эпика (TaskWorkflowController): расхождение двух

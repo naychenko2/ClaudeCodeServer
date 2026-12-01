@@ -101,6 +101,9 @@ const PLUGIN = {
 const PROJECT_ID = 'p-shared';
 const sharedProject = (myRole: ProjectRoleView): Project =>
   ({ id: PROJECT_ID, name: 'Общий проект', myRole }) as Project;
+// Проект-предмет (пятая ось матрицы, КП-Ф1): его редактор — куратор репетитора
+const subjectProject = (myRole: ProjectRoleView): Project =>
+  ({ id: PROJECT_ID, name: 'Проект-предмет', myRole, childSubjectId: 'subj-1' }) as Project;
 // Проектная персона этого проекта (свой id на каждый случай: кэш каталогов целей
 // в bindingMeta ключён id'ом персоны/типом — разные кейсы не должны его делить)
 const projectPersona = (id: string): Persona =>
@@ -360,6 +363,37 @@ describe('Гейт по роли в PersonaBindingsPanel', () => {
     expect(text()).not.toContain('Найти навык');
     // даже привязка к цели этого проекта не раскрывается
     expect(findButtonByIncludes(container, 'Заметки · p-shared'), 'карточка редактору доступна').toBeNull();
+  });
+
+  // КП-Ф1 (дефект 43930d3d): куратор проекта-предмета правит привязки репетитора и его
+  // умения (bindingWrite/skills — ConfigurePersonas, ADR-041 ред. 7); mcp/плагин-цели —
+  // личное владельца, куратору закрыты (bindingMcpPlugin)
+  it('куратор проекта-предмета — запись привязок и «Найти навык» открыты; «Плагин» и mcp:-цели закрыты', async () => {
+    vi.mocked(api.personas.bindingTargets).mockImplementation(async (type) =>
+      type === 'tool' ? TOOL_TARGETS : []);
+    vi.mocked(api.personas.bindings).mockResolvedValue(BINDINGS_NOTES as never);
+    const { container, text } = await renderPanel({
+      persona: projectPersona('persona-curator-1'), projects: [subjectProject('editor')],
+    });
+
+    // список виден и порядок фикстуры не тронут
+    expect(text()).toContain('Заметки · personal');
+    expect(text()).toContain('Заметки · p-shared');
+    const add = findButton(container, 'Добавить привязку');
+    expect(add, 'кнопка «Добавить привязку» куратору').not.toBeNull();
+    expect(text(), '«Найти навык» (skills) куратору закрыт').toContain('Найти навык');
+    // карточка привязки раскрывается (bindingWrite — право куратора предмета)
+    expect(findButtonByIncludes(container, 'Заметки · p-shared'), 'карточка куратору недоступна').not.toBeNull();
+
+    await act(async () => { add!.onClick(); });
+    const pluginType = findButtonByIncludes(container, 'Плагин');
+    expect(pluginType, 'тип «Плагин» открыт куратору (его цель всегда plugin:…)').toBeNull();
+    const toolType = findButtonByIncludes(container, 'Инструмент');
+    expect(toolType, 'тип «Инструмент» закрыт куратору').not.toBeNull();
+    await act(async () => { toolType!.onClick(); });
+    // серверы личного MCP-реестра — личное владельца: в пикере куратора их нет
+    expect(text(), 'mcp:-цель открыта куратору').not.toContain('Foo MCP');
+    expect(text(), 'блок «Свои MCP-серверы» открыт куратору').not.toContain('Свои MCP-серверы');
   });
 
   it('owner/без роли — как раньше: «Плагин» и mcp:-цели доступны (граница гейта)', async () => {

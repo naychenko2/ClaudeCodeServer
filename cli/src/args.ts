@@ -74,6 +74,8 @@ function parseServerFlag(rest: string[]): string | null {
 
 // Флаги запуска: --server плюс выбор контекста. Значение флага — id, каким его дал
 // человек; ничего похожего на путь, модель или режим здесь нет и быть не должно.
+// --tui/--no-tui — не выбор контекста и не данные хода: их держит mode.ts (решение о
+// режиме), здесь они лишь пропускаются в грамматике — «неизвестного флага» не будет.
 function parseRunFlags(rest: string[]): { serverUrl: string | null; projectId: string | null; chatId: string | null; personaId: string | null; verbose?: boolean } {
   let serverUrl: string | null = null;
   let projectId: string | null = null;
@@ -84,6 +86,9 @@ function parseRunFlags(rest: string[]): { serverUrl: string | null; projectId: s
     const token = rest[i]!;
     if (token === '--verbose') {
       verbose = true;
+      continue;
+    }
+    if (token === '--tui' || token === '--no-tui') {
       continue;
     }
     if (token === '--server') {

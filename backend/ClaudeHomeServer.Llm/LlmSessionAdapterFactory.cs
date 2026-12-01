@@ -192,7 +192,7 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
         }
 
         if (provider is { Enabled: false })
-            throw new InvalidOperationException(
+            throw new ProviderNotConfiguredException(
                 $"Провайдер «{provider.DisplayName}» не настроен: задай LlmProviders:{provider.Key}:ApiKey в appsettings.Local.json");
 
         // Фолбэк при рантайм-ошибках доставки (ADR «Порядок резолва модели…»): адаптер
@@ -219,11 +219,22 @@ public sealed class LlmSessionAdapterFactory : ILlmSessionAdapterFactory
             contextSource: BuildContextSource(claudeSession),
             cliRetryStats: () => claudeSession.CliRetryStats(),
             startTimings: () => claudeSession.GetStartTimings(),
+            // Счётчики drain ватчера (CP2-00, вердикт a2026082/M4): дельта за ход от сессии.
+            // null («ватчера не было») до паспорта не подменяется — отличаем от настоящего
+            // нуля «ход был без drain'а»; в паспорте поля остаются null («не замерено»).
+            drainTimings: () => claudeSession.GetTurnDrainStats(),
             egress: _egress, events: context.Events,
             localProbe: _localProbe,
             transcriptOnServer: context.TranscriptOnServer,
             turnOwnerId: claudeSession.TurnOwnerId,
-            localGate: context.LocalEngineBusy ?? LocalEngineBusyTracker.Instance);
+            localGate: context.LocalEngineBusy ?? LocalEngineBusyTracker.Instance,
+            // Шов восстановления — как есть, от поставившего его TurnProcessHost: сам адаптер
+            // его не составляет и не обходит; зовёт его единственный владелец журнала.
+            restoreSteer: context.RestoreSteer);
+        // Вердикты доставки обёрнутого прогона — подписчику-журналу (W3-JOURNAL): ClaudeSession
+        // только считает доставку (она ни Pending, ни RestoreSteer не зовёт), решение «что делать
+        // с недоставленным» — у журнала фолбэка.
+        claudeSession.OnSteerDelivered = fallback.OnSteerVerdictAsync;
         return fallback;
     }
 

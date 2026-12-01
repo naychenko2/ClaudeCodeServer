@@ -1245,6 +1245,7 @@ public class SessionCoreShapeGuardTests
                 "ClaudeHomeServer.Services.Sessions.SendUserOutcome",
                 "ClaudeHomeServer.Services.Sessions.SendAndWaitResult",
                 "ClaudeHomeServer.Services.Sessions.ReportUpResult",
+                "ClaudeHomeServer.Services.Sessions.AppendStoredOnceResult",
                 "ClaudeHomeServer.Services.Sessions.GlobalPersonaInSharedException",
                 "ClaudeHomeServer.Services.Sessions.TurnTranscriptDamagedException",
                 "ClaudeHomeServer.Services.Sessions.RestartResumeResult",
@@ -1342,6 +1343,8 @@ public class SessionCoreShapeGuardTests
         SessionCoreFacadeContracts.RecordShapeNote(typeof(FakeRootWithOwnPrint.RecordWithOwnPrint)).Should().BeEmpty();
     }
 
+    // Поля структурных фикстур не инициализируются: они нужны только для анализа формы типа.
+#pragma warning disable CS0649
     private sealed class FakeRootWithOwnPrint
     {
         public readonly record struct RecordWithOwnPrint(int X)
@@ -1376,6 +1379,7 @@ public class SessionCoreShapeGuardTests
             private bool PrintMembers(System.Text.StringBuilder sb) => false;
         }
     }
+#pragma warning restore CS0649
 
     [Fact]
     public void Самопроверка_роль_в_перечне_контрактов_фасада_краснеет_по_форме() =>
@@ -1468,9 +1472,9 @@ public class SessionCoreShapeGuardTests
 
     public sealed record FakeFacadeTop(int X);
 
-    private sealed class FakeUsesFacadeTop { public FakeFacadeTop? Top; }
+    private sealed class FakeUsesFacadeTop { public FakeFacadeTop? Top = null; }
 
-    private sealed class FakeUsesFacadeNested { public SessionManager.TeamRunQuota Quota; }
+    private sealed class FakeUsesFacadeNested { public SessionManager.TeamRunQuota Quota = default; }
 
     // Закрытая generic-форма ссылки на top-level generic-тип фасада: полем static-класса объявить
     // нельзя (CS0723), поэтому форма — typeof(GenericHolder<int>): ldtoken с TypeSpec закрытой
@@ -1502,11 +1506,11 @@ public class SessionCoreShapeGuardTests
         public static string ChatPreview(string text) => SessionManager.ChatPreview(text);
     }
 
-    private sealed class FakeReferrer { public SessionStore? Store; }
+    private sealed class FakeReferrer { public SessionStore? Store = null; }
 
-    private sealed class FakeReferrerTakesData { public PendingQueueFile? File; }
+    private sealed class FakeReferrerTakesData { public PendingQueueFile? File = null; }
 
-    private sealed class FakeReferrerTakesContract { public DeliveryCause Cause; public SendAndWaitResult.Queued? Q; }
+    private sealed class FakeReferrerTakesContract { public DeliveryCause Cause = default; public SendAndWaitResult.Queued? Q = null; }
 
     // Синтетический «фасад» для самопроверки критерия: тип в сигнатуре и тип вне неё.
     private sealed class FakeFacade
@@ -1518,7 +1522,7 @@ public class SessionCoreShapeGuardTests
     // Три формы «возврата» из пробы 1f7152c9: поле, параметр конструктора, публичный доступ.
     private sealed class FakeFacadeField
     {
-        internal ClaudeHomeServer.Services.Llm.ICheapTextRunner? Cheap;
+        internal ClaudeHomeServer.Services.Llm.ICheapTextRunner? Cheap = null;
     }
 
     private sealed class FakeFacadeParam

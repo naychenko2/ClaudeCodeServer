@@ -26,7 +26,8 @@ import {
   ContextStore, filterByPrefix, formatCommandLines, formatHelpLines, helpLines, isCommandAvailable, openListPicker,
   openQueuePicker, personaLine, PERSONAL_LABEL, projectChoiceLine, reportCommandError,
 } from '../src/terminal/commands.ts';
-import { type ContextFacts, cellWidth, formatContextLine, truncateToCells } from '../src/terminal/context-line.ts';
+import { type ContextFacts, formatContextLine } from '../src/terminal/context-line.ts';
+import { cellWidth, truncateToCells } from '../src/tui/cells.ts';
 import { printStartupBanner, STARTUP_HINT } from '../src/terminal/greeting.ts';
 import { lineIntent, releaseRawMode, ReplTerminal, startRepl } from '../src/terminal/repl.ts';
 import { sanitizeForTerminal, TerminalRenderer } from '../src/terminal/renderer.ts';
@@ -375,21 +376,46 @@ test('S2 /c1: личный путь — /api/chats без проектной п�
 test('S2 /c2: --chat резолвит чат и выбирает history-ручку по его projectId', async () => {
   const { fetch, calls } = makeFetch([
     { match: /\/api\/chats\/s1$/, method: 'GET', body: { id: 's1', name: 'Макет терминала', projectId: 'p1', status: 'active' } },
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
     { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, method: 'GET', body: [{ kind: 'text', text: 'готово' }] },
     { match: /\/api\/chats\/c1$/, method: 'GET', body: { id: 'c1', name: 'Планы на неделю', projectId: null, status: 'active' } },
     { match: /\/api\/chats\/c1\/history$/, method: 'GET', body: [] },
   ]);
   const registry = createCommandRegistry();
-  const { c } = makeCtx(fetch);
+  const { c, ctx } = makeCtx(fetch);
   const run = runner(registry, c);
 
   await run('/open', ['s1']);
   assert.equal(calls[0]!.url, 'http://srv.test/api/chats/s1');
-  assert.equal(calls[1]!.url, 'http://srv.test/api/projects/p1/sessions/s1/history');
+  // Проектный чат без предварительного /use: контекст переключается на его проект
+  // (тот же выбор, что /use), и только затем читается history-ручка этого проекта
+  // (дефект 7eec53a4: шапка и список оставались «Личного» при проектном чате).
+  assert.equal(calls[1]!.url, 'http://srv.test/api/projects');
+  assert.equal(calls[2]!.url, 'http://srv.test/api/projects/p1/sessions/s1/history');
+  assert.equal(ctx.current.projectId, 'p1', 'scope открытого чата не его проект');
+  assert.equal(ctx.current.projectName, 'AI Home', 'имя контекста не имя проекта чата');
+  assert.equal(ctx.current.chat?.id, 's1');
 
+  // Личный чат (projectId null): проектного списка нет, контекст не переключается.
   await run('/open', ['c1']);
-  assert.equal(calls[2]!.url, 'http://srv.test/api/chats/c1');
-  assert.equal(calls[3]!.url, 'http://srv.test/api/chats/c1/history');
+  assert.equal(calls[3]!.url, 'http://srv.test/api/chats/c1');
+  assert.equal(calls[4]!.url, 'http://srv.test/api/chats/c1/history');
+  assert.equal(calls.length, 5, 'для личного чата был лишний запрос проектов');
+});
+
+test('S2 /c2: отказ списка проектов не отменяет открытие — чат открыт в прежнем контексте', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/chats\/s1$/, method: 'GET', body: { id: 's1', name: 'Макет терминала', projectId: 'p1', status: 'active' } },
+    { match: /\/api\/projects$/, method: 'GET', status: 502, body: { error: 'сервер не готов' } },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, method: 'GET', body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, ctx } = makeCtx(fetch);
+  await runner(registry, c)('/open', ['s1']);
+  // Имя проекта не выдумывается локально: контекст остаётся прежним, чат открыт.
+  assert.equal(ctx.current.projectId, null);
+  assert.equal(ctx.current.chat?.id, 's1');
+  assert.ok(calls.some((call) => call.url === 'http://srv.test/api/projects/p1/sessions/s1/history'));
 });
 
 test('S2 /c2: чужой или удалённый id — серверный отказ и 0 дополнительных вызовов', async () => {
@@ -709,7 +735,7 @@ function fakeLiveSession(initialBusy: boolean, interruptGate?: Promise<void>): {
   let pending = false;
   let turnSeq = initialBusy ? 1 : 0;
   const live: LiveSession = {
-    async open() { return { history: [] }; },
+    async open() { return { history: [], sameChat: false }; },
     flushBuffered() {},
     async send(text: string) { calls.push(`send:${text}`); },
     async interrupt() {
@@ -2394,7 +2420,7 @@ test('GREETING c1: реальный процесс под pipe — шапки н
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  const store = new ConfigStore(profilePaths({ XDG_CONFIG_HOME: dir }));
+  const store = new ConfigStore(profilePaths({ XDG_CONFIG_HOME: dir, LOCALAPPDATA: dir }));
   store.saveConfig({ serverUrl: url, username: 'andrey' });
   store.saveCredentials({ token: 'jwt-greet', expiresAt: '2030-01-01T00:00:00.000Z', serverUrl: url, username: 'andrey' });
 
@@ -2402,7 +2428,7 @@ test('GREETING c1: реальный процесс под pipe — шапки н
     // Пайп без is-TTY и columns: шапка не строится вовсе, вывод остаётся машинно читаемым.
     // COLORTERM стоит выставить: без него «без ANSI» доказывал бы и отсутствие цвета в среде.
     const child = spawn(process.execPath, [INDEX_TS], {
-      env: { ...process.env, XDG_CONFIG_HOME: dir, COLORTERM: 'truecolor' },
+      env: { ...process.env, XDG_CONFIG_HOME: dir, LOCALAPPDATA: dir, COLORTERM: 'truecolor' },
     });
     let stdout = '';
     let stderr = '';

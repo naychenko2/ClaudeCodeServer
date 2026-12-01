@@ -13,12 +13,17 @@ public static class ClaudeModeExtensions
         Enum.TryParse<ClaudeMode>(requested, true, out var parsed) ? parsed
             : hasPersona ? ClaudeMode.AcceptEdits : ClaudeMode.Auto;
 
-    // Значение флага --permission-mode для claude CLI
+    // Значение флага --permission-mode для claude CLI. Auto здесь деградирует в acceptEdits:
+    // CLI 2.1.328+ исполняет auto настоящим режимом со safety check, которая в headless-сессиях
+    // (--print) не запускается («Auto mode is unavailable: its safety check does not run for this
+    // session») и отказывает все непокрытые allowedTools вызовы — dify, Bash, tasks, persona_ask.
+    // Проводной токен для фронта — прежний «auto» (ToWireToken): UI по-прежнему показывает «Авто».
     public static string ToCliFlag(this ClaudeMode mode) => mode switch
     {
         ClaudeMode.AcceptEdits => "acceptEdits",
         ClaudeMode.Plan => "plan",
-        ClaudeMode.Auto => "auto",
+        // деградация вместо "auto": headless не может исполнить auto-режим CLI
+        ClaudeMode.Auto => "acceptEdits",
         ClaudeMode.DontAsk => "dontAsk",
         ClaudeMode.Bypass => "bypassPermissions",
         _ => "default",

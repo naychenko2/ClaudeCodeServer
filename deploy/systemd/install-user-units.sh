@@ -62,6 +62,8 @@ run install -d -m 0755 "$USER_DIR/ccs-agents.slice.d"
 run install -m 0644 "$REPO_ROOT/deploy/systemd/ccs.service" "$USER_DIR/ccs.service"
 run install -m 0644 "$REPO_ROOT/deploy/systemd/ccs.service.d/50-oom-preference.conf" \
   "$USER_DIR/ccs.service.d/50-oom-preference.conf"
+run install -m 0644 "$REPO_ROOT/deploy/systemd/ccs.service.d/55-gc-heaps.conf" \
+  "$USER_DIR/ccs.service.d/55-gc-heaps.conf"
 run install -m 0644 "$REPO_ROOT/deploy/systemd/ccs-agents.slice.d/50-memory-limits.conf" \
   "$USER_DIR/ccs-agents.slice.d/50-memory-limits.conf"
 run install -m 0644 "$REPO_ROOT/deploy/systemd/ccs-agents.slice.d/50-oom-preference.conf" \

@@ -49,10 +49,13 @@ public static class SessionCoreRegistration
         // (общий сторож дублей фабрик не видит — слепота названа в его файле).
         services.AddSingleton(sp => new ArchivedTranscriptStore(sp.GetRequiredService<IConfiguration>()));
 
+        // Конфиг — для History:SnapshotCoalesceMs и журнала метрик очереди (H1); без него
+        // стор живёт на дефолтах (тестовые сборки без конфига)
         services.AddSingleton(sp => new SessionHistory(
             sp.GetRequiredService<ChatHistoryService>(),
             sp.GetRequiredService<SessionStore>(),
-            sp.GetRequiredService<ILogger<SessionHistory>>()));
+            sp.GetRequiredService<ILogger<SessionHistory>>(),
+            sp.GetRequiredService<IConfiguration>()));
         // ISpendCollector опционален (Spend-подсистема может не быть): та же семантика, что у
         // параметра SessionManager — без него аналитика расхода просто не пишется.
         // LlmProviderRegistry — с S3-6: запись расхода хода (RecordTurnSpend) переехала в

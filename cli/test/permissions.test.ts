@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import type { Writable } from 'node:stream';
 
 import { createCommandRegistry, helpLines } from '../src/terminal/commands.ts';
-import { cellWidth } from '../src/terminal/context-line.ts';
+import { cellWidth } from '../src/tui/cells.ts';
 import {
   DEFAULT_CHOICE_INDEX,
   formatPermissionLines,

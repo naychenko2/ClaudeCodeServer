@@ -153,6 +153,23 @@ public static class WorkflowDoubtReasons
     };
 }
 
+// Источник подтверждения маршрута (FeatureWorkflow.ConfirmationSource, разрез 6c51a42a §1).
+// Строки, а не enum (урок WorkflowStagePresence). human — ручное подтверждение (REST confirm);
+// model — авто-выбор пригодного предложения модели; default — авто-выбор канонического «Полного
+// цикла», когда пригодного ответа не было. null — только записи до этой фичи: их источник выводится
+// из ConfirmedByUser/AutoConfirmed (тот же fallback, что читает фронт). Пишет только TaskManager.
+public static class WorkflowConfirmationSources
+{
+    public const string Human = "human";
+    public const string Model = "model";
+    public const string Default = "default";
+
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Human, Model, Default,
+    };
+}
+
 // Подтверждённый человеком маршрут эпика (TaskItem.Workflow, разрез §1, инвариант И7): единственный
 // писатель — TaskManager.ConfirmWorkflow. Состав маршрута правкой шаблона не меняется.
 public class FeatureWorkflow
@@ -171,6 +188,13 @@ public class FeatureWorkflow
     // очевиден. ConfirmedByUser не переделываем: подтверждение человеком и авто-путь —
     // разные поля. Миграции нет: старые записи без поля читаются как false.
     public bool AutoConfirmed { get; set; }
+    // B1 (разрез 6c51a42a §1): источник подтверждения — словарь WorkflowConfirmationSources.
+    // ConfirmedByUser/AutoConfirmed — производные от него в той же единственной точке записи
+    // (TaskManager.ConfirmWorkflow): human → true/false, model|default → false/true. null —
+    // старые записи (миграции нет): их читает fallback фронта. Аддитивное nullable-поле:
+    // WhenWritingNull — формат старых записей и бэкапа не меняется, BackupSchema.Version не растёт.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ConfirmationSource { get; set; }
     // B03: версия шаблона, обновление до которой человек отклонил («Оставить v1»). Предупреждение
     // «шаблон изменился» не отдаётся, пока версия шаблона не вырастет выше этого значения.
     // Пишет только TaskManager.KeepWorkflowVersion; новое подтверждение поле сбрасывает.

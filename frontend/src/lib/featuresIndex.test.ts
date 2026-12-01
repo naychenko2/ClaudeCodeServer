@@ -204,6 +204,42 @@ describe('лукап featureOf по фикстуре', () => {
     expect(entries).toHaveLength(3);
     expect(entries.map(e => e.feature.featureId)).toEqual(['feat-closed', 'feat-attention', 'feat-running']);
   });
+
+  // L3: featureOf перестроен на per-slice lookup (featuresById). Обязан дать ровно
+  // то же, что линейный обход features[]: те же строки, тот же порядок срезов и
+  // links, тот же дедуп по featureId (seen до поиска — висячий id остаётся
+  // «виденным» и в другом срезе). Сравниваем по всем чатам фикстуры, включая
+  // мультифичевый: каждая связь на месте.
+  it('L3: lookup == линейный эталон по всем чатам фикстуры (порядок, дедуп, все связи)', () => {
+    const linear = (id: string) => {
+      const out: { featureId: string; kind: string; taskRole: unknown; stepRef: unknown; lane: unknown }[] = [];
+      const seen = new Set<string>();
+      // порядок обхода — тот, что у стора: '' (положён beforeEach), затем 'p1' ниже
+      for (const index of [FIXTURE, FIXTURE]) {
+        const links = index.chats[id] ?? [];
+        for (const link of links) {
+          if (seen.has(link.featureId)) continue;
+          seen.add(link.featureId);
+          const feature = index.features.find(f => f.featureId === link.featureId);
+          if (feature) out.push({ featureId: feature.featureId, kind: link.kind, taskRole: link.taskRole, stepRef: link.stepRef, lane: link.lane });
+        }
+      }
+      return out;
+    };
+    __test.setIndex('p1', FIXTURE); // второй срез-копия: дедуп между срезами тоже в эталоне
+    for (const id of Object.keys(FIXTURE.chats)) {
+      const got = featureOf(id).map(e => ({ featureId: e.feature.featureId, kind: e.link.kind, taskRole: e.link.taskRole, stepRef: e.link.stepRef, lane: e.link.lane }));
+      expect(got, `чат ${id}`).toEqual(linear(id));
+    }
+  });
+
+  it('L3: без смешения проектов: висячий featureId одного среза не разрешается фичей другого', () => {
+    // 'ghost' есть в links только у среза p1, а определена она в features другого
+    // среза (p2): строки не будет — lookup своего среза, как и линейный поиск прежде
+    __test.setIndex('p1', { features: [], chats: { cx: [{ featureId: 'ghost', kind: 'curator', taskRole: null, stepRef: null, lane: null }] } });
+    __test.setIndex('p2', { features: [feature('ghost')], chats: {} });
+    expect(featureOf('cx')).toEqual([]);
+  });
 });
 
 // ── 3: живой режим — перезапрос по task_changed ───────────────────────────────
@@ -489,6 +525,48 @@ describe('FI-1: возврат в проект, гонка запросов, с�
       // Старый ответ отброшен (его поколение уже не последнее).
       expect(__test.snapshotFor('p1')).toBe(idxB);
       expect(__test.cache().get('p1')).toBe(idxB);
+      b.root.unmount();
+      await flush();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  // L3: featuresById публикуется атомарно со срезом. Тот же порядок applyFresh-ей,
+  // что в гонке выше, но проверяется согласованность lookup: чат 'c' связан со своей
+  // фичей в каждом из двух срезов — по featureOf видно, какой именно срез применён.
+  // Мутация «применять ответ без проверки _seq» (снять `if (_seq.get…) return;` в
+  // первичной загрузке) — этот тест красный: поздний старый ответ тянет и свой срез,
+  // и свой lookup.
+  it('L3: два applyFresh в обратном порядке — последний срез и его featuresById', async () => {
+    let resolve1: (v: FeaturesIndex) => void;
+    let resolve2: (v: FeaturesIndex) => void;
+    const req1 = new Promise<FeaturesIndex>(r => { resolve1 = r; });
+    const req2 = new Promise<FeaturesIndex>(r => { resolve2 = r; });
+    // sliceFor (блок FI-3): чат 'c' → одна связь с фичей id
+    const idxA = sliceFor('feat-A');
+    const idxB = sliceFor('feat-B');
+    const spy = vi.spyOn(api.tasks, 'featuresIndex')
+      .mockImplementationOnce(() => req1) // первый вход: запрос №1
+      .mockImplementationOnce(() => req2); // возврат (кэша нет): первичный снова — №2
+    try {
+      const a = mount(createElement(Consumer, { projectId: 'p1' }));
+      await flush();
+      a.root.unmount(); // ушли до ответа: живого среза нет, кэш пуст
+      await flush();
+      const b = mount(createElement(Consumer, { projectId: 'p1' }));
+      await flush();
+
+      await act(async () => { resolve2(idxB); }); // новый ответ пришёл первым
+      await flush();
+      expect(__test.snapshotFor('p1')).toBe(idxB);
+      expect(featureOf('c').map(e => e.feature.featureId)).toEqual(['feat-B']);
+
+      await act(async () => { resolve1(idxA); }); // старый ответ — последний по времени
+      await flush();
+      // Отклонён по поколению: ни срез, ни его lookup не применены
+      expect(__test.snapshotFor('p1')).toBe(idxB);
+      expect(featureOf('c').map(e => e.feature.featureId)).toEqual(['feat-B']);
       b.root.unmount();
       await flush();
     } finally {

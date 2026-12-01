@@ -2,17 +2,22 @@
 // (дубль роли 'qa' с id 'qa-plan' — снятие по id, не по роли; порядок skipped — порядок
 // маршрута, вход намеренно обратный); «шаблон изменился» — только при смене набора id
 // (правка промпта/версии тот же состав — не перемена; этапы 'off' вне сравнения);
-// начальное снятие
-// из предложения — только съёмное в показанном шаблоне; выбор стартового шаблона по id+scope;
-// гонка recommend: устаревший ответ после смены featureId не применяется; M4: состояние
-// блока маршрута (none/proposal/confirmed/легаси-null) и строка о подтверждённом маршруте
-// (имя шаблона · версия · снятые этапы по title шаблона · кто выбрал). Окружение node:
+// начальное снятие — только съёмное в показанном шаблоне, при подтверждённом маршруте — из его
+// skipped, а не из предложения (F1); выбор стартового шаблона по id+scope, подтверждённый
+// старше предложения (F1); гонка recommend/confirm по фиче И поколению запроса (B3): устаревший
+// ответ — ни предложение, ни авто-выбор — не применяется; M4: состояние блока маршрута
+// (none/proposal/confirmed/легаси-null) и строка о подтверждённом маршруте (имя шаблона · версия ·
+// снятые этапы по title шаблона · кто выбрал). B3: источник маршрута (human/model/default) —
+// фолбэк к autoConfirmed для старых записей, тексты источника, бейдж «авто» для model/default,
+// rationale только у model/human, у default — детерминированное объяснение. Окружение node:
 // модель чистая — ни DOM, ни запросов.
 
 import { describe, it, expect } from 'vitest';
 import {
-  applyConfirmed, applyRecommend, confirmBodyOf, confirmedLineText, initialRemovedIds, isRemovableStage,
-  pickInitialTemplate, routeBlockState, shownConfirmed, templateChanged, templateUpdateText, type ConfirmedRoute,
+  applyConfirmed, applyRecommend, confirmBodyOf, confirmedLineText, confirmedRationaleOf,
+  confirmationSourceOf, defaultExplainText, initialRemovedIds, isAutoSelection, isRemovableStage,
+  pickInitialTemplate, routeBlockState, shownConfirmed, templateChanged, templateUpdateText,
+  type ConfirmedRoute,
 } from './FeatureWorkflowConfirmModel';
 import type { WorkflowStage, WorkflowTemplate, WorkflowTemplateEntry } from '../../features/workflowTemplates/types';
 
@@ -87,6 +92,17 @@ describe('isRemovableStage / снятие этапов', () => {
     expect(initialRemovedIds(baseTemplate(), proposal)).toEqual(['qa']);
     // Ничего не предложено — пустое снятие.
     expect(initialRemovedIds(baseTemplate(), null)).toEqual([]);
+  });
+
+  it('F1: при подтверждённом маршруте начало — его skipped, а не снятие предложения', () => {
+    // Диагностическое предложение снимает review+qa; человек подтвердил с одним qa.
+    const proposal = { templateId: 'full-cycle', scope: 'global' as const, skipped: ['review', 'qa'] };
+    expect(initialRemovedIds(baseTemplate(), proposal, CONFIRMED)).toEqual(['qa']);
+    // Подтверждённого нет — по-прежнему предложение (прежнее поведение).
+    expect(initialRemovedIds(baseTemplate(), proposal, null)).toEqual(['review', 'qa']);
+    // Снятие подтверждённого к другому шаблону — пустое: чужие id вслепую не снимаем.
+    const other = baseTemplate({ id: 'other', stages: [st({ role: 'plan' }), st({ role: 'step' })] });
+    expect(initialRemovedIds(other, null, CONFIRMED)).toEqual([]);
   });
 });
 
@@ -176,6 +192,18 @@ describe('pickInitialTemplate', () => {
     expect(hit?.scope).toBe('global');
   });
 
+  it('F1: подтверждённый и предложение — разные шаблоны: берётся подтверждённый', () => {
+    // Диагностическое предложение указывает fast-track (проектная область): подтверждённый
+    // маршрут старше — открывается свой, а не чужой подбор.
+    const fast: WorkflowTemplateEntry = {
+      scope: 'project', projectId: 'p1',
+      template: { id: 'fast-track', name: 'Быстрый путь', version: 1, stages: [st({ role: 'step' })] },
+    };
+    const hit = pickInitialTemplate([...entries, fast], { templateId: 'fast-track', scope: 'project', skipped: [] }, CONFIRMED);
+    expect(hit?.template.id).toBe('full-cycle');
+    expect(hit?.scope).toBe('global');
+  });
+
   it('ни предложения, ни подтверждения — null: шаблон выбирает человек', () => {
     expect(pickInitialTemplate(entries, null, null)).toBeNull();
   });
@@ -187,22 +215,33 @@ describe('pickInitialTemplate', () => {
   });
 });
 
-describe('гонка «Подобрать маршрут»', () => {
+describe('гонка «Подобрать маршрут» и «Подтвердить» (B3: фича + поколение)', () => {
   const proposal = { templateId: 'full-cycle', scope: 'global' as const, skipped: ['qa'], rationale: 'по описанию' };
+  const answer = { proposal, confirmed: null };
 
-  it('ответ своей фичи применяется', () => {
-    expect(applyRecommend('f1', 'f1', proposal)).toBe(proposal);
+  it('ответ своей фичи своего поколения применяется', () => {
+    expect(applyRecommend({ featureId: 'f1', generation: 0 }, { featureId: 'f1', generation: 0 }, answer)).toBe(answer);
   });
 
   it('устаревший ответ recommend после смены featureId не применяется', () => {
-    expect(applyRecommend('f1', 'f2', proposal)).toBeNull();
+    expect(applyRecommend({ featureId: 'f1', generation: 0 }, { featureId: 'f2', generation: 1 }, answer)).toBeNull();
+  });
+
+  it('поздний ответ после ручного confirm не применяется — ни предложение, ни авто-выбор', () => {
+    // Человек подтвердил (поколение поднято 0→1); в полёте оставался подбор, его ответ несёт
+    // авто-выбранный default-маршрут — решение человека старше (F1, конкурентность).
+    const late = { proposal: null, confirmed: { ...CONFIRMED, source: 'default' } };
+    expect(applyRecommend({ featureId: 'f1', generation: 0 }, { featureId: 'f1', generation: 1 }, late)).toBeNull();
+    // Тот же приём к ответу подтверждения: чужая фича и устаревшее поколение — null.
+    expect(applyConfirmed({ featureId: 'f1', generation: 1 }, { featureId: 'f2', generation: 1 }, CONFIRMED)).toBeNull();
+    expect(applyConfirmed({ featureId: 'f1', generation: 0 }, { featureId: 'f1', generation: 1 }, CONFIRMED)).toBeNull();
   });
 });
 
 describe('ответ подтверждения как вид блока (Ф-2.15)', () => {
   it('ответ своей фичи применяется, поздний ответ другой — нет', () => {
-    expect(applyConfirmed('f1', 'f1', CONFIRMED)).toBe(CONFIRMED);
-    expect(applyConfirmed('f1', 'f2', CONFIRMED)).toBeNull();
+    expect(applyConfirmed({ featureId: 'f1', generation: 0 }, { featureId: 'f1', generation: 0 }, CONFIRMED)).toBe(CONFIRMED);
+    expect(applyConfirmed({ featureId: 'f1', generation: 0 }, { featureId: 'f2', generation: 0 }, CONFIRMED)).toBeNull();
   });
 
   it('пока ответа нет — прежний слепок; пришёл — вид на нём (и на новой версии)', () => {
@@ -246,34 +285,81 @@ describe('confirmedLineText / сводка и «кто подтвердил» (M
     stages: baseTemplate().stages.map(s => (s.role === 'qa' ? { ...s, title: 'Проверка' } : s)),
   });
 
-  it('autoConfirmed со снятым этапом: имя · vN · снято: <title> · выбрано моделью', () => {
+  it('старый DTO без source, autoConfirmed=true: прежний смысл — «выбрано моделью» (фолбэк)', () => {
     expect(confirmedLineText({ ...CONFIRMED, autoConfirmed: true }, titledTemplate))
-      .toBe('Полный цикл v3 · снято: Проверка · выбрано моделью автоматически — выбор был очевиден');
+      .toBe('Полный цикл v3 · снято: Проверка · выбрано моделью');
   });
 
-  it('autoConfirmed не задан, снятых нет: «все этапы · подтвердил человек»', () => {
+  it('autoConfirmed не задан, снятых нет: «все этапы · подтверждено человеком»', () => {
     const noSkipped = { ...CONFIRMED, skipped: [] };
     expect(confirmedLineText(noSkipped, baseTemplate()))
-      .toBe('Полный цикл v3 · все этапы · подтвердил человек');
+      .toBe('Полный цикл v3 · все этапы · подтверждено человеком');
     // autoConfirmed=false — то же, что не задан.
     expect(confirmedLineText({ ...noSkipped, autoConfirmed: false }, baseTemplate()))
-      .toBe('Полный цикл v3 · все этапы · подтвердил человек');
+      .toBe('Полный цикл v3 · все этапы · подтверждено человеком');
+  });
+
+  it('B3: текст по source — model «выбрано моделью», default «по умолчанию», human «подтверждено человеком»', () => {
+    expect(confirmedLineText({ ...CONFIRMED, source: 'model' }, baseTemplate()))
+      .toBe('Полный цикл v3 · снято: qa · выбрано моделью');
+    expect(confirmedLineText({ ...CONFIRMED, source: 'default', skipped: [] }, baseTemplate()))
+      .toBe('Полный цикл v3 · все этапы · по умолчанию');
+    expect(confirmedLineText({ ...CONFIRMED, source: 'human' }, baseTemplate()))
+      .toBe('Полный цикл v3 · снято: qa · подтверждено человеком');
+    // Незнакомая строка — фолбэк по autoConfirmed, не отказ и не пустой текст.
+    expect(confirmedLineText({ ...CONFIRMED, source: 'что-то-новое', autoConfirmed: true }, baseTemplate()))
+      .toBe('Полный цикл v3 · снято: qa · выбрано моделью');
   });
 
   it('шаблона нет: имя = templateId, имя снятого этапа = его id', () => {
     expect(confirmedLineText(CONFIRMED, null))
-      .toBe('full-cycle v3 · снято: qa · подтвердил человек');
+      .toBe('full-cycle v3 · снято: qa · подтверждено человеком');
   });
 
   it('этап без title — его id; несколько снятых — через «, » в порядке skipped', () => {
     const twoSkipped = { ...CONFIRMED, skipped: ['review', 'qa'] };
     expect(confirmedLineText(twoSkipped, baseTemplate()))
-      .toBe('Полный цикл v3 · снято: review, qa · подтвердил человек');
+      .toBe('Полный цикл v3 · снято: review, qa · подтверждено человеком');
     // review с title, qa без — смешанная подпись.
     const reviewTitled = baseTemplate({
       stages: baseTemplate().stages.map(s => (s.role === 'review' ? { ...s, title: 'Ревью плана' } : s)),
     });
     expect(confirmedLineText({ ...twoSkipped, autoConfirmed: true }, reviewTitled))
-      .toBe('Полный цикл v3 · снято: Ревью плана, qa · выбрано моделью автоматически — выбор был очевиден');
+      .toBe('Полный цикл v3 · снято: Ревью плана, qa · выбрано моделью');
+  });
+});
+
+describe('B3: источник маршрута, бейдж «авто» и обоснование по источнику', () => {
+  it('confirmationSourceOf: новое поле важнее; старые записи — фолбэк к autoConfirmed', () => {
+    expect(confirmationSourceOf({ ...CONFIRMED, source: 'default' })).toBe('default');
+    expect(confirmationSourceOf({ ...CONFIRMED, source: 'human' })).toBe('human');
+    // source нет / пустой / незнакомый — тот же вывод, что комментирует бэк.
+    expect(confirmationSourceOf({ ...CONFIRMED, autoConfirmed: true })).toBe('model');
+    expect(confirmationSourceOf({ ...CONFIRMED, source: '', autoConfirmed: true })).toBe('model');
+    expect(confirmationSourceOf({ ...CONFIRMED, source: 'новая-строка' })).toBe('human');
+    expect(confirmationSourceOf(CONFIRMED)).toBe('human');
+  });
+
+  it('isAutoSelection: model/default — да, human и старый human — нет', () => {
+    expect(isAutoSelection({ ...CONFIRMED, source: 'model' })).toBe(true);
+    expect(isAutoSelection({ ...CONFIRMED, source: 'default' })).toBe(true);
+    expect(isAutoSelection({ ...CONFIRMED, source: 'human' })).toBe(false);
+    expect(isAutoSelection(CONFIRMED)).toBe(false);
+    expect(isAutoSelection({ ...CONFIRMED, autoConfirmed: true })).toBe(true);
+  });
+
+  it('confirmedRationaleOf: model/human — rationale предложения; default — пустое', () => {
+    const proposal = { templateId: 'other', scope: 'global' as const, skipped: [], rationale: 'по описанию фичи' };
+    expect(confirmedRationaleOf({ ...CONFIRMED, rationale: 'из маршрута' }, proposal)).toBe('из маршрута');
+    expect(confirmedRationaleOf(CONFIRMED, proposal)).toBe('по описанию фичи');
+    // default: rationale сомнительного предложения к кодовому «Полному циклу» не относится.
+    expect(confirmedRationaleOf({ ...CONFIRMED, source: 'default', rationale: 'из предложения' }, proposal)).toBe('');
+    expect(confirmedRationaleOf({ ...CONFIRMED, source: 'default' }, proposal)).toBe('');
+  });
+
+  it('defaultExplainText — детерминированный, без данных предложения', () => {
+    const t = defaultExplainText();
+    expect(t).toContain('не дала пригодного предложения');
+    expect(t).toContain('Полный цикл');
   });
 });

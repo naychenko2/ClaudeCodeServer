@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.Turn;
@@ -67,6 +68,15 @@ internal sealed class SubagentStreamWatcher : IDisposable
     private readonly Dictionary<string, (DateTime At, bool Truncated, string FinishedBy)> _reported = [];
     // Скан зовётся из цикла поллинга и из DrainAsync (перед tool_result) — не параллелим
     private readonly SemaphoreSlim _scanLock = new(1, 1);
+
+    // Счётчики drain (CP2-00): входы в DrainAsync и суммарное время немедленных сканов.
+    // DrainAsync зовут разные потоки read-loop'а хода — пара (Calls, MsTotal) обновляется
+    // и снимается одной критической секцией под _drainCounters (хвост ревью 0eb3f704):
+    // два независимых Interlocked делили страт-дрейн между двумя дельтами — следующая
+    // дельта получала время без вызова, против «0 вызовов — настоящий ноль».
+    private readonly object _drainCounters = new();
+    private long _drainCalls;
+    private long _drainMsTotal;
     // Файлы с назначенной перепроверкой обрыва (защита от второй эмиссии тем же bg_done);
     // читается/пишется только под _scanLock
     private readonly HashSet<string> _bgRechecks = [];
@@ -180,10 +190,41 @@ internal sealed class SubagentStreamWatcher : IDisposable
     public async Task DrainAsync()
     {
         if (IsDisposed) return;
+        // Замер drain (CP2-00): каждый вход в DrainAsync с длительностью немедленного скана.
+        // Считается даже при сбое скана — сбой тоже стоит времени read-loop'а.
+        var sw = Stopwatch.StartNew();
         try { await ScanAsync(); }
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[SubagentWatcher] Drain не удался: {ex.Message}");
+        }
+        finally
+        {
+            // Вызов и время — в одной критической секции: дельта, снятая посреди этого
+            // drain'а, не разрывает пару (страт-выезд уходит в следующую дельту целиком).
+            lock (_drainCounters)
+            {
+                _drainCalls++;
+                _drainMsTotal += sw.ElapsedMilliseconds;
+            }
+        }
+    }
+
+    // Дельта drain с последнего снятия (CP2-00, вердикт a2026082/M4): снимается на финализации
+    // паспорта хода, снятые значения обнуляются — иначе same-process ходы (ватчер
+    // переиспользуется, счётчики копятся) получали бы НАКОПИТЕЛЬНЫЕ числа и метрика
+    // удваивалась с каждым ходом пачки. Остаток параллельного drain после снятия уезжает
+    // в следующий ход — как у write-фаз (TurnAccumulator.TakeWritePhaseDelta).
+    // 0 вызовов — настоящий ноль: ход был без drain'а.
+    internal (int Calls, long MsTotal) TakeDrainDelta()
+    {
+        lock (_drainCounters)
+        {
+            var calls = _drainCalls;
+            var ms = _drainMsTotal;
+            _drainCalls = 0;
+            _drainMsTotal = 0;
+            return ((int)calls, ms);
         }
     }
 

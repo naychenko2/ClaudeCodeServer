@@ -26,12 +26,13 @@ namespace ClaudeHomeServer.Tests.Controllers;
 /// - все write-двери правил автоматики — проактивный ход репетитора шёл бы вне детского чата
 ///   и нарушил бы его окна, лимиты и приватность (решение 73: «проактивного репетитора в этой
 ///   волне нет»).
-/// Свободно куратору: характер, голос. Модель — не поле этой двери: она настройки владельца
-/// (гейт owner_settings, PersonasController.cs:410), а ребёнок-владелец к дверям не доходит
-/// (403 гейта И1 п.15). Модель урока — не поле предмета (снято Б17c): это модель персоны-
-/// репетитора, развёрнутая штатной цепочкой на запуске (явная модель → матрицы персоны →
-/// слоты ребёнка, ChildModeGate.LiveRouteOf), и проверяется она на запуске (Б2b); модель
-/// чата правил — ChildProfile.Model ребёнка (тот же LiveRouteOf, ветка профиля).
+/// Свободно куратору: характер, голос, модель и уровни (КП-Б1, ADR-041 ред. 72: «двери карточки,
+/// модели и уровней» переведены на ConfigurePersonas; гейт тела owner_settings держит только
+/// «зону и права»), а ребёнок-владелец к дверям персон не доходит (403 гейта И1 п.15). Модель
+/// урока — не поле предмета (снято Б17c): это модель персоны-репетитора, развёрнутая штатной
+/// цепочкой на запуске (явная модель → матрицы персоны → слоты ребёнка, ChildModeGate.LiveRouteOf),
+/// и проверяется она на запуске (Б2b); модель чата правил — ChildProfile.Model ребёнка
+/// (тот же LiveRouteOf, ветка профиля).
 ///
 /// Двери автоматики по коду PersonasController (GET {id}/automation — чтение, отказа нет):
 /// POST {id}/automation (AddAutomationRule), PUT {id}/automation (SetAutomationRules),
@@ -59,8 +60,9 @@ namespace ClaudeHomeServer.Tests.Controllers;
 /// с любой двери автоматики (краснеет её строка теории); снять вызов синка из ArrangeSubjectAsync
 /// (краснеют все 14 кейсов проекта-предмета: без синка кураторов в проекте нет — замерено
 /// на копии мутации, 14 FAILED / 2 passed, краснеет само утверждение «куратор в проекте»);
-/// заменить код гейта owner-settings в теле Update (PersonasController) на другой — краснеет
-/// кейс модели: сравнение с литералом wire-контракта, не с константой гейта (Х-W4-1).
+/// вернуть Model в owner-only гейт тела (PersonasController.ChangesOwnerSettings, КП-Б1) —
+/// краснеет кейс «куратор меняет модель репетитора» (КураторПроектаПредмета_МеняетМодельИУровень
+/// в SharedProjectPersonaRightsTests и РепетиторЖивёт… здесь).
 /// </summary>
 [Trait("Category", "Host")]
 public class ChildTutorPersonaDoorsTests : IClassFixture<TestWebApplicationFactory>
@@ -377,10 +379,10 @@ public class ChildTutorPersonaDoorsTests : IClassFixture<TestWebApplicationFacto
         after[0].Action.Instruction.Should().NotBe("Сказать слово", "правка правила отказана");
     }
 
-    // --- Свободно куратору: характер и голос; модель — не поле этой двери (настройки владельца) ---
+    // --- Свободно куратору: характер, голос, модель и уровни (КП-Б1, ADR-041 ред. 72) ---
 
     [Fact]
-    public async Task РепетиторЖивёт_КураторПравитХарактерИГолос_МодельНеКуратору()
+    public async Task РепетиторЖивёт_КураторПравитХарактерГолосИМодель()
     {
         var run = RunId();
         var (_, kidId, tutorId) = await ArrangeSubjectAsync();
@@ -396,25 +398,25 @@ public class ChildTutorPersonaDoorsTests : IClassFixture<TestWebApplicationFacto
             new { voice = "sofia", role = "casual" });
         (voiceStatus >= 200 && voiceStatus < 300).Should().BeTrue($"куратор правит голос репетитора → {voiceStatus}");
 
-        // Модель — поле «зоны и денег» персоны: не-владельцу его отказывает гейт тела
-        // owner_settings (PersonasController.cs:410), и это не граница И10: модель урока —
-        // не поле предмета (снято Б17c), а развёрнутая на запуске модель персоны-репетитора
-        // (ChildModeGate.LiveRouteOf; проверка — на запуске, Б2b). Код отказа — литерал
-        // wire-контракта: сравнение с OwnerSettingsGate.ErrorCode не держало тест (обе стороны
-        // менялись вместе с константой, мутация оставалась зелёной).
-        var (modelStatus, modelCode) = await SendAsync(CuratorClient(), HttpMethod.Put, $"/api/personas/{tutorId}",
-            new { model = "sonnet" });
-        modelStatus.Should().Be(403, $"модель репетитора куратору не дана → {modelStatus}");
-        modelCode.Should().Be("owner_settings", "отказ — гейт настроек владельца, не граница И10");
+        // Модель и уровни — право куратора (КП-Б1, ADR-041 ред. 72): гейт тела owner_settings
+        // держит только «зону и права». Модель урока по-прежнему разворачивается штатной
+        // цепочкой на запуске (ChildModeGate.LiveRouteOf; проверка — на запуске, Б2b) — здесь
+        // проверяется явное поле персоны под ключом её владельца (ребёнка).
+        var (modelStatus, _) = await SendAsync(CuratorClient(), HttpMethod.Put, $"/api/personas/{tutorId}",
+            new { model = "sonnet", modelTier = "strong" });
+        (modelStatus >= 200 && modelStatus < 300).Should().BeTrue($"куратор меняет модель репетитора → {modelStatus}");
+        Personas.Get(tutorId, kidId)!.Model.Should().Be("sonnet", "модель записана под ключом владельца");
+        Personas.Get(tutorId, kidId)!.ModelTier.Should().Be(ModelTier.Strong, "уровень записан");
 
-        // Ребёнок-владелец до этой двери не доходит вовсе: его отбивает гейт И1 п.15
+        // Ребёнок-владелец до этой двери не доходит вовсе: его отбивает гейт И1 п.15 —
+        // его запрос модель не меняет.
         var kidClient = _factory.CreateAuthenticatedClient(Users.GetById(kidId)!.Username, KidPassword);
         var (kidStatus, _) = await SendAsync(kidClient, HttpMethod.Put, $"/api/personas/{tutorId}",
-            new { model = "sonnet" });
+            new { model = "opus" });
         kidStatus.Should().Be(403, "ребёнок-владелец к дверям персон не допускается (И1 п.15)");
 
-        Personas.Get(tutorId, kidId)!.Model.Should().NotBe("sonnet",
-            "отказанная у двери модель не оставила следа в сторе: её точка — явное поле персоны, "
+        Personas.Get(tutorId, kidId)!.Model.Should().Be("sonnet",
+            "отказанный у двери запрос не тронул модель: её точка — явное поле персоны, "
             + "разворачивается штатной цепочкой на запуске (LiveRouteOf)");
     }
 

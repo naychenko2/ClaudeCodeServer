@@ -938,10 +938,11 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         string? resumeSessionId = null, string? name = null, string? model = null, string? agentName = null,
         string? effort = null, string? personaId = null, bool taskExecution = false, string? taskId = null,
         string? onboardingKind = null, string? createdByUserId = null, string? privateToUserId = null,
-        string? childSpace = null, string? childSubject = null, string? providerKey = null)
+        string? childSpace = null, string? childSubject = null, string? providerKey = null,
+        string? sessionId = null)
         => await _creation.CreateAsync(projectId, mode, resumeSessionId, name, model, agentName, effort,
             personaId, taskExecution, taskId, onboardingKind, createdByUserId, privateToUserId,
-            childSpace, childSubject, providerKey);
+            childSpace, childSubject, providerKey, sessionId);
 
     public async Task<Session> CreateChatAsync(string ownerId, ClaudeMode mode,
         string? resumeSessionId = null, string? name = null, string? model = null, string? effort = null,
@@ -1187,9 +1188,9 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // очередь, слот «занят» и пин там же одной атомарной операцией. Фасад держит прежнюю
     // публичную сигнатуру и переадресует; поведение (очередь/прерывание/снимок статуса) —
     // в комментарии ядра приёма.
-    public Task<SendUserOutcome> SendMessageAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode = null, bool systemDirective = false, bool auto = false, string? senderPersonaId = null, bool suppressTasksExecute = false, string? senderOrigin = null, string? senderConnectionId = null, string? staffNote = null, DeliveryCause cause = DeliveryCause.Unknown, int agentDepth = 0, string? senderUserId = null)
+    public Task<SendUserOutcome> SendMessageAsync(string sessionId, string text, IReadOnlyList<string> attachedPaths, string? mode = null, bool systemDirective = false, bool auto = false, string? senderPersonaId = null, bool suppressTasksExecute = false, string? senderOrigin = null, string? senderConnectionId = null, string? staffNote = null, DeliveryCause cause = DeliveryCause.Unknown, int agentDepth = 0, string? senderUserId = null, bool allowMidTurnSteering = false)
         => _intake.SendMessageAsync(sessionId, text, attachedPaths, mode, systemDirective, auto,
-            senderPersonaId, suppressTasksExecute, senderOrigin, senderConnectionId, staffNote, cause, agentDepth, senderUserId);
+            senderPersonaId, suppressTasksExecute, senderOrigin, senderConnectionId, staffNote, cause, agentDepth, senderUserId, allowMidTurnSteering);
 
     // Превью чата и сигнал после «Стоп» (S3-7): владелец — ядро приёма; фасад держит имена
     // для потребителей (карточка списка и тесты зовут их по типу фасада).
@@ -2853,7 +2854,25 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         // До всей логики цикла (phase/iteration) — чтобы не оставлять изменённое состояние при уступке.
         lock (entry.PendingLock)
         {
-            if (entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report)) return;
+            // SteerRestore — пользовательское продолжение (W2-INTAKE), но в счёт идёт только
+            // вид, который поднимет ход модели (SteerModelReplay=true — replay-ветка
+            // SendDirectAsync): его result погасит маркер итерации, и цикл получит
+            // продолжение. SteerModelReplay=false (серверный ремонт 426c0e470) доставляется
+            // RepairSteerAsync (TurnIntake.cs:1532) БЕЗ хода: drain при извлечении записи
+            // взводит маркер итерации (TurnIntake.cs:1299), а result, который его погасил бы,
+            // не придёт никогда — поднятый маркер блокирует и разбор очереди, и этот гейт,
+            // цикл «до готово» встаёт. Реплика ремонтной записи уже в разговоре (модель её
+            // видела — иначе поздний вызов адаптера поднял бы запись до replay-доставки),
+            // ход из неё не нужен: директиву продолжения шлём как обычно, а запись дожидается
+            // конца цикла — доставит её repair'ом штатный drain уже без цикла
+            // (SetWorkLoopAsync(false) сам запускает разбор очереди).
+            // НЕ HasContinuingPending (Minor 3): хелпер отвечает на более широкий вопрос «есть
+            // ли чем продолжить цикл» для гейта запуска drain'а по result (TurnCompletion) и
+            // ремонтную запись в состав включает — этот гейт её сознательно пропускает мимо.
+            // Составы расходятся намеренно; сведение правила в одно место с согласованным
+            // фильтром drain'а — дефект 001bea6d (перехват ремонтной записи самим drain'ом).
+            if (entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report
+                || p is { Kind: PendingKind.SteerRestore, SteerModelReplay: true })) return;
             if (entry.LoopTurnInFlight) return;
             entry.LoopTurnInFlight = true;
         }
@@ -3237,6 +3256,12 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // Запись StoredMessage в историю сессии ВНЕ хода + broadcast. Тело — в SessionHistory (S3-2).
     public Task AppendStoredAsync(string sessionId, StoredMessage stored, ServerMessage broadcast, bool inTurn = false) =>
         _sessionHistory.AppendStoredAsync(sessionId, stored, broadcast, inTurn);
+
+    // Идемпотентная запись карточки + живая пара (B2): исход Added/Duplicate/NotFound, ошибка
+    // записи — вызывающему. Тело — в SessionHistory.
+    public Task<AppendStoredOnceResult> AppendStoredOnceAsync(string sessionId, StoredMessage stored,
+        ServerMessage broadcast, Func<StoredMessage, bool> isDuplicate) =>
+        _sessionHistory.AppendStoredOnceAsync(sessionId, stored, broadcast, isDuplicate);
 
     private Task ApplyStatusAsync(string sessionId, SessionEntry entry, SessionStatus status,
         bool touchUpdatedAt = true) => _store.ApplyStatusAsync(sessionId, entry, status, touchUpdatedAt);

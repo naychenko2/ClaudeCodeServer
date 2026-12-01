@@ -44,4 +44,39 @@ public class ClaudeSessionSkipResubmitTests
     public void Skip_ПервыйХод_False()
         => ClaudeSession.ShouldSkipResubmit(Text, null, lastTurnResolved: true, lastSubmitWasNewProcess: false)
             .Should().BeFalse();
+
+    // --- P4 · Сквозной регресс инварианта «нет второго submit» ---
+    // Сценарий живого хвоста: submit новым процессом (durable), процесс умер без result,
+    // доживший агент дописал tool_result (type=user, content-массив). Ре-аттемпт обязан
+    // остаться одним: durable-доказательство — прежний строковый текст, а tool_result его
+    // не отменяет. Формы — образец боевых JSONL-форм, не реальные транскрипты.
+
+    private static string UserTextLine(string text)
+        => $$$"""{"type":"user","message":{"role":"user","content":"{{{text}}}"}}""";
+
+    private const string ToolResultLine =
+        """{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}""";
+
+    [Fact]
+    public void Skip_ПослеСабмитаИТулРезульт_ОдинСабмит()
+    {
+        // Тот же хвост, что видится при ре-аттемте: текст сабмита, затем служебный tool_result.
+        var path = Path.Combine(Path.GetTempPath(), "ccs-skip-resubmit-tests", $"{Guid.NewGuid():N}.jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        try
+        {
+            File.WriteAllLines(path, new[] { UserTextLine(Text), ToolResultLine });
+            // Шаг durable-проверки в ClaudeSession.ReadLastTranscriptUserText: сравнение
+            // LastUserText с текстом ре-аттемта. Ровно один submit: вердикт skip не меняется.
+            var lastUserText = TranscriptProbe.LastUserText(path);
+            ClaudeSession.ShouldSkipResubmit(Text, lastUserText, lastTurnResolved: false, lastSubmitWasNewProcess: true)
+                .Should().BeTrue("tool_result после сабмита не должен превращаться в повторный submit");
+            // Контроль самого доказательства: это именно текст сабмита, а не null от массива.
+            lastUserText.Should().Be(Text);
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { /* временный файл — не критично */ }
+        }
+    }
 }

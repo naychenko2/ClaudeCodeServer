@@ -13,14 +13,28 @@ public class WorkflowAutoConfirmTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), $"wauto-{Guid.NewGuid():N}");
     private readonly WorkflowTemplateStore _store;
+    private readonly FlagGate _flags = new();
     private readonly TaskManager _tasks;
+    // Сигналы «есть что доставить» (event TaskManager.WorkflowReportPending): их число — часть
+    // контракта «два авто → один отчёт и одно событие».
+    private readonly List<TaskItem> _reportSignals = [];
     private const string Owner = "u";
 
     public WorkflowAutoConfirmTests()
     {
         Directory.CreateDirectory(_dir);
         _store = new WorkflowTemplateStore(Path.Combine(_dir, "workflow-templates.json"));
-        _tasks = new TaskManager(Config(), workflows: _store);
+        _tasks = new TaskManager(Config(), workflows: _store, flags: _flags);
+        _tasks.WorkflowReportPending += e => { lock (_reportSignals) _reportSignals.Add(e); };
+    }
+
+    // Гейт оси владельца (шов IFeatureFlagGate): переключаемый — тест включает и выключает
+    // feature-workflow-auto-confirm. Вне своего ключа — всегда false: тест не включает чужую ось.
+    private sealed class FlagGate : IFeatureFlagGate
+    {
+        public bool On;
+        public bool IsEnabled(string userId, string key) =>
+            On && key == FeatureFlagKeys.FeatureWorkflowAutoConfirm;
     }
 
     private IConfiguration Config() => new ConfigurationBuilder()
@@ -41,8 +55,8 @@ public class WorkflowAutoConfirmTests : IDisposable
     {
         public int Calls;
         public string Text = "";
-        public Exception? Failure;
-        public bool GateMode;
+        public Exception? Failure = null;
+        public bool GateMode = false;
         public readonly List<TaskCompletionSource<string>> Gates = [];
         public string LastPrompt = "";
         public string? LastActionKey;
@@ -277,5 +291,252 @@ public class WorkflowAutoConfirmTests : IDisposable
             board.Sent[0].Workflow.Should().NotBeNull();
             board.Sent[0].Workflow!.AutoConfirmed.Should().BeTrue();
         }
+    }
+
+    // ─── B1: включённая ось feature-workflow-auto-confirm (разрез 6c51a42a §1, §3) ──────────
+    // Под осью авто-исход есть всегда: model (годное предложение — со своими снятиями) или default
+    // (канонический «Полный цикл» из кода). Решение человека, принятое раньше, не затирается;
+    // отчёт-карточка пишется только там, где решил сервер и есть чат-источник.
+
+    private TaskItem EpicInChat(string sessionId) =>
+        _tasks.Create(null, Owner, new CreateTaskRequest("фича", Description: "малая правка",
+            Role: TaskRoles.Feature, SourceSessionId: sessionId));
+
+    private static string ModelAnswer(string templateId, string skipped) =>
+        "{\"templateId\":\"" + templateId + "\",\"skipped\":[" + skipped + "],\"rationale\":\"по описанию\",\"needsHuman\":false}";
+
+    private static FeatureWorkflow HumanRoute(WorkflowTemplate tpl) => new()
+    {
+        TemplateId = tpl.Id, Scope = "global", Stages = WorkflowGraph.Resolve(tpl, []),
+        Skipped = [], ConfirmedVersion = tpl.Version,
+        ConfirmedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+        ConfirmedByUser = true,
+    };
+
+    private static string FullCycleId => WorkflowTemplateStore.BuiltInPreset(WorkflowTemplateStore.FullCycleKey).Id;
+
+    private Task<TaskItem?> Pipeline(StubRunner runner, string epicId) =>
+        EpicWorkflowRecommend.RunAsync(MakeService(runner), _tasks, new OwnerCapture(), null, null, null,
+            epicId, Owner, null);
+
+    // Годное предложение (needsHuman=false, без причины) со снятием optional-этапа: пишется ЕГО
+    // шаблон и ЕГО снятия, источник model. Второго вызова модели нет; без чата-источника нет и карточки.
+    [Fact]
+    public async Task Он_ГодноеПредложениеСоСнятиями_ЕгоШаблонИЕгоСнятия_SourceModel()
+    {
+        var tpl = Template();
+        _flags.On = true;
+        var epic = Epic();
+
+        await Pipeline(new StubRunner { Text = ModelAnswer(tpl.Id, $"\"{TaskRoles.Qa}\"") }, epic.Id);
+
+        var current = _tasks.GetById(epic.Id)!;
+        var wf = current.Workflow!;
+        wf.TemplateId.Should().Be(tpl.Id);
+        // снятие optional-этапа — выбор модели: оно доезжает в маршрут, а не блокирует авто-выбор
+        wf.Skipped.Should().Equal(TaskRoles.Qa);
+        wf.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Model);
+        wf.AutoConfirmed.Should().BeTrue();
+        wf.ConfirmedByUser.Should().BeFalse();
+        wf.Stages.Select(s => s.Role).Should().NotContain(TaskRoles.Qa);
+        current.WorkflowReport.Should().BeNull("чата-источника нет — карточки нет, только страница фичи");
+    }
+
+    // Каждый негодный исход — сомнение, сбой, мусор, чужой/удалённый шаблон — даёт default:
+    // полный цикл из кода (с design), без снятий, без второго вызова модели.
+    [Fact]
+    public async Task Он_СомнениеСбойМусорЧужойШаблон_DefaultПолныйЦикл_SourceDefault()
+    {
+        var tpl = Template();
+        _flags.On = true;
+        var cases = new (string Name, string Text, Exception? Failure, bool DeleteTemplate)[]
+        {
+            ("нужен человек", "{\"templateId\":\"" + tpl.Id + "\",\"skipped\":[],\"needsHuman\":true,\"doubtReason\":\"ambiguous\"}", null, false),
+            ("причина сомнения при явном false", "{\"templateId\":\"" + tpl.Id + "\",\"skipped\":[],\"needsHuman\":false,\"doubtReason\":\"no-fit\"}", null, false),
+            ("пустой ответ", "", null, false),
+            ("сбой модели", "", new LlmTimeoutException("не ответил за отведённое время"), false),
+            ("мусор вместо JSON", "Подойдёт полный цикл, я уверен.", null, false),
+            ("шаблон удалён, пока модель думала", ModelAnswer(tpl.Id, ""), null, true),
+        };
+        foreach (var (name, text, failure, delete) in cases)
+        {
+            var epic = EpicInChat("s-" + Guid.NewGuid().ToString("N"));
+            if (delete) _store.Delete(tpl.Id, WorkflowTemplateScope.Global);
+            var runner = new StubRunner { Text = text, Failure = failure };
+
+            await Pipeline(runner, epic.Id);
+
+            var current = _tasks.GetById(epic.Id)!;
+            var wf = current.Workflow!;
+            wf.TemplateId.Should().Be(FullCycleId, name);
+            wf.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Default, name);
+            wf.Skipped.Should().BeEmpty(name);
+            wf.Stages.Select(s => s.Role).Should().Contain(TaskRoles.Design, "default — полный цикл из кода, design в нём есть", name);
+            wf.AutoConfirmed.Should().BeTrue(name);
+            wf.ConfirmedByUser.Should().BeFalse(name);
+            runner.Calls.Should().Be(1, name + ": второго вызова модели нет — default строится из кода");
+            current.WorkflowReport.Should().NotBeNull(name);
+            current.WorkflowReport!.State.Should().Be(FeatureWorkflowReportStates.Pending, name);
+            current.WorkflowReport.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Default, name);
+        }
+    }
+
+    // Гонка «человек до авто» (TCS-гейт: человек подтверждает, пока висит вызов модели): маршрут
+    // человека цел, его источник, карточки и сигнала доставки нет.
+    [Fact]
+    public async Task Он_ЧеловекДоАвто_ЕгоМаршрутЦел_ОтчётаИСигналаНет()
+    {
+        var tpl = Template();
+        _flags.On = true;
+        var epic = EpicInChat("s1");
+        var runner = new StubRunner { GateMode = true };
+        var service = MakeService(runner);
+
+        var running = EpicWorkflowRecommend.RunAsync(service, _tasks, new OwnerCapture(), null, null, null,
+            epic.Id, Owner, null);
+        _tasks.ConfirmWorkflow(epic.Id, HumanRoute(tpl), source: WorkflowConfirmationSources.Human);
+        runner.Gates[0].SetResult(ModelAnswer(tpl.Id, $"\"{TaskRoles.Qa}\""));
+        var final = await running;
+
+        var wf = final!.Workflow!;
+        wf.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Human);
+        wf.ConfirmedByUser.Should().BeTrue();
+        wf.AutoConfirmed.Should().BeFalse();
+        wf.Skipped.Should().BeEmpty("снятий модели в маршруте человека нет");
+        wf.ConfirmedAt.Should().Be(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        final.WorkflowReport.Should().BeNull("о «выборе модели», когда решил человек, карточка лжёт");
+        lock (_reportSignals) _reportSignals.Should().BeEmpty();
+    }
+
+    // Гонка «человек после авто»: человек меняет текущий маршрут, но снимок авто-отчёта
+    // (что именно авто-выбор выбрал) остаётся каким был.
+    [Fact]
+    public async Task Он_ЧеловекПослеАвто_ЕгоМаршрутСейчас_СнимокАвтоВызоваСохранён()
+    {
+        var tpl = Template();
+        _flags.On = true;
+        var epic = EpicInChat("s1");
+
+        await Pipeline(new StubRunner { Text = ModelAnswer(tpl.Id, $"\"{TaskRoles.Qa}\"") }, epic.Id);
+        var auto = _tasks.GetById(epic.Id)!.Workflow!;
+        auto.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Model);
+
+        var other = _store.Save(new WorkflowTemplate
+        {
+            Name = "другой", Stages = [new() { Role = TaskRoles.Step }, new() { Role = TaskRoles.Final }],
+        }, WorkflowTemplateScope.Global);
+        _tasks.ConfirmWorkflow(epic.Id, HumanRoute(other), source: WorkflowConfirmationSources.Human);
+
+        var current = _tasks.GetById(epic.Id)!;
+        current.Workflow!.TemplateId.Should().Be(other.Id, "текущий маршрут — человека");
+        current.Workflow!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Human);
+        current.Workflow!.Skipped.Should().BeEmpty();
+        var report = current.WorkflowReport!;
+        report.State.Should().Be(FeatureWorkflowReportStates.Pending);
+        report.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Model, "снимок авто-выбора не переписывается");
+        report.TemplateId.Should().Be(tpl.Id);
+        report.Skipped.Should().Equal(TaskRoles.Qa);
+        report.TemplateName.Should().Be("тест");
+        lock (_reportSignals) _reportSignals.Should().ContainSingle("сигнал был один — при авто-выборе");
+    }
+
+    // Два параллельных авто-подбора одного эпика: ровно один маршрут (целый, а не смесь), ровно
+    // один pending-отчёт и ровно один сигнал доставки.
+    [Fact]
+    public void Он_ДваАвто_ОдинМаршрутОдинОтчётОдинСигнал()
+    {
+        var tpl = Template();
+        _flags.On = true;
+        var epic = EpicInChat("s1");
+        var service = MakeService(new StubRunner());
+        var modelProposal = new WorkflowProposal { TemplateId = tpl.Id, Scope = "global", NeedsHuman = false, Skipped = [TaskRoles.Qa] };
+        using var barrier = new Barrier(2);
+        var outcomes = new WorkflowRecommender.AutoOutcome[2];
+        var threads = new List<Thread>
+        {
+            new(() => { barrier.SignalAndWait(); outcomes[0] = service.AutoConfirm(epic.Id, Owner, modelProposal); }),
+            // Без предложения: этот путь даёт default — другой маршрут, поэтому итог обязан быть целым
+            new(() => { barrier.SignalAndWait(); outcomes[1] = service.AutoConfirm(epic.Id, Owner, null); }),
+        };
+        threads.ForEach(t => t.Start());
+        threads.ForEach(t => t.Join());
+
+        outcomes.Count(o => o == WorkflowRecommender.AutoOutcome.Written).Should().Be(1);
+        outcomes.Count(o => o == WorkflowRecommender.AutoOutcome.Already).Should().Be(1);
+        var current = _tasks.GetById(epic.Id)!;
+        var wf = current.Workflow!;
+        // Целый маршрут победителя: пропуски и граф — из одного исхода, не смесь двух
+        if (wf.ConfirmationSource == WorkflowConfirmationSources.Model)
+        {
+            wf.TemplateId.Should().Be(tpl.Id);
+            wf.Skipped.Should().Equal(TaskRoles.Qa);
+            wf.Stages.Select(s => s.Role).Should().NotContain(TaskRoles.Qa);
+        }
+        else
+        {
+            wf.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Default);
+            wf.TemplateId.Should().Be(FullCycleId);
+            wf.Skipped.Should().BeEmpty();
+            wf.Stages.Select(s => s.Role).Should().Contain(TaskRoles.Design);
+        }
+        current.WorkflowReport.Should().NotBeNull();
+        current.WorkflowReport!.State.Should().Be(FeatureWorkflowReportStates.Pending);
+        lock (_reportSignals) _reportSignals.Count.Should().Be(1, "двух карточек о выборе одной фичи быть не может");
+    }
+
+    // Сигнал доставки — только после удачной записи состояния. Запись не доехала до диска:
+    // сигнала нет, отчёт остаётся pending (и поднимется при старте доставщика, B2).
+    [Fact]
+    public void Он_ЗаписьНеДоехала_СигналаНет_PendingОстаётся()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"wauto-flush-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        // Путь стора задач лежит внутри ФАЙЛА: каталог для него не создать, ни одна запись не выходит.
+        File.WriteAllText(Path.Combine(dir, "blocker"), "это не каталог");
+        var cfg = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DataPath"] = Path.Combine(dir, "blocker", "tasks.json"),
+            // Окно дебаунса nonzero: сама правка не пишет синхронно — до записи доходит только
+            // Flush перед сигналом (тот самый путь, который проверяет этот тест).
+            ["Tasks:SaveDebounceMs"] = "60000",
+        }).Build();
+        var store = new WorkflowTemplateStore(Path.Combine(dir, "workflow-templates.json"));
+        var flags = new FlagGate { On = true };
+        var signals = new List<TaskItem>();
+        using var tasks = new TaskManager(cfg, workflows: store, flags: flags);
+        tasks.WorkflowReportPending += e => signals.Add(e);
+        var tpl = store.Save(new WorkflowTemplate
+        {
+            Name = "тест", Stages = [new() { Role = TaskRoles.Plan }, new() { Role = TaskRoles.Qa, Presence = WorkflowStagePresence.Optional }],
+        }, WorkflowTemplateScope.Global);
+        var epic = tasks.Create(null, Owner, new CreateTaskRequest("фича", Role: TaskRoles.Feature, SourceSessionId: "s1"));
+        var service = new WorkflowRecommender(tasks, store, cfg, new StubRunner());
+
+        service.AutoConfirm(epic.Id, Owner, new WorkflowProposal { TemplateId = tpl.Id, Scope = "global", NeedsHuman = false }).Should()
+            .Be(WorkflowRecommender.AutoOutcome.Written);
+
+        signals.Should().BeEmpty("состояние не на диске — карточку не зовём");
+        var report = tasks.GetById(epic.Id)!.WorkflowReport!;
+        report.State.Should().Be(FeatureWorkflowReportStates.Pending, "отчёт живёт, пока его не доставили");
+        try { tasks.Dispose(); } catch (Exception) { /* та же недозаписанная правка: Dispose бьётся об тот же блок */ }
+        try { Directory.Delete(dir, recursive: true); } catch { /* уборка best-effort */ }
+    }
+
+    // OFF (ось выключена): прежний M3 остаётся — снятия блокируют авто-выбор, маршрута нет,
+    // отчёта и сигнала нет.
+    [Fact]
+    public async Task Оф_СнятияБлокируют_МаршрутаОтчётаИСигналаНет()
+    {
+        var tpl = Template();
+        _flags.On = false;
+        var epic = EpicInChat("s1");
+
+        await Pipeline(new StubRunner { Text = ModelAnswer(tpl.Id, $"\"{TaskRoles.Qa}\"") }, epic.Id);
+
+        var current = _tasks.GetById(epic.Id)!;
+        current.Workflow.Should().BeNull("OFF: очевидный — только без снятий");
+        current.WorkflowProposal.Should().NotBeNull("предложение остаётся человеку");
+        current.WorkflowReport.Should().BeNull();
+        lock (_reportSignals) _reportSignals.Should().BeEmpty();
     }
 }

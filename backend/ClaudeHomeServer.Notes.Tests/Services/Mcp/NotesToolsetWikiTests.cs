@@ -315,6 +315,7 @@ public class NotesToolsetWikiTests : IDisposable
     [UnixOnlyFact]
     public void WikiStatus_ОтказОбходаКаталога_EnumerationFailed()
     {
+        if (OperatingSystem.IsWindows()) return;
         SeedWiki();
         var (toolset, ctx) = McpEnv("p1");
         var packagesDir = Path.Combine(Root, "keeper", "packages");

@@ -405,7 +405,7 @@ public sealed class GetOwnedVisibleTests : IDisposable
             {
                 User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", _ownerId)])),
             };
-            http.Request.Headers.Add(McpEndpoints.CallerSessionHeader, sessionId);
+            http.Request.Headers[McpEndpoints.CallerSessionHeader] = sessionId;
             return new McpSessionContextController(_sessions, resolver)
             { ControllerContext = new ControllerContext { HttpContext = http } }.Get();
         }

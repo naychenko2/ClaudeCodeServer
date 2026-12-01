@@ -214,6 +214,21 @@ public class ProjectIconMigrationTests : IDisposable
     }
 
     [Fact]
+    public async Task КандидатБезРастров_ПодбираетсяБезБэкапа()
+    {
+        // Прод 2026-11-29: проект, которому модель не подобрала значок, оставался кандидатом,
+        // и КАЖДЫЙ рестарт снимал полный бэкап data (23 ГБ, ~40 мин), хотя растров уже не было
+        var project = NewProject();
+        var cheap = new CountingCheap(prompt => TwoStepAnswer(prompt, "wallet"));
+
+        var summary = await Migration(cheap).RunAsync();
+
+        Assert.Equal(new IconMigrationSummary(1, 0), summary);
+        Assert.NotNull(_projects.GetById(project.Id)!.Icon.Glyph);
+        Assert.False(Directory.Exists(Path.Combine(_tempDir, "archives")));
+    }
+
+    [Fact]
     public void IsCandidate_ТолькоПроектБезЗначка()
     {
         Assert.True(ProjectIconMigration.IsCandidate(new Project()));

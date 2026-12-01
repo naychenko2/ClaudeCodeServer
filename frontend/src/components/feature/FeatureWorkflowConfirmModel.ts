@@ -11,7 +11,7 @@
 import { normalizeStages } from '../../features/workflowTemplates/workflowGraphModel';
 import { isNonSkippable } from '../../features/workflowTemplates/workflowTemplateModel';
 import type {
-  ConfirmWorkflowBody, RouteStage, WorkflowProposal, WorkflowStage,
+  ConfirmWorkflowBody, ConfirmationSource, RouteStage, WorkflowProposal, WorkflowStage,
   WorkflowTemplate, WorkflowTemplateEntry, WorkflowTemplateScope,
 } from '../../features/workflowTemplates/types';
 
@@ -30,9 +30,13 @@ export interface ConfirmedRoute {
   // «Оставить vN» (B03): версия шаблона, обновление до которой человек отклонил; предупреждение
   // «шаблон изменился» не возвращается, пока версия шаблона не вырастет выше.
   dismissedUpdateVersion?: number | null;
-  // Подтверждение сделано моделью (бэк: `FeatureWorkflow.AutoConfirmed`): true — строка
-  // блока говорит «выбрано моделью — можно сменить». Отсутствует/false — «подтверждён вами».
+  // Подтверждение сделано моделью (бэк: `FeatureWorkflow.AutoConfirmed`): B3 остаётся для
+  // старых записей и читателей — из него выводится источник, когда source нет (фолбэк ниже).
   autoConfirmed?: boolean;
+  // Источник выбора (бэк: FeatureWorkflow.ConfirmationSource, B3): 'human' | 'model' | 'default'.
+  // Нет поля — запись до B3: источник выводится из autoConfirmed (тот же фолбэк, что комментирует
+  // бэк); сохранённые новые данные флагом авто-выбора не скрываются — читаются всегда.
+  source?: string | null;
   // Из предложения, которое сервер не стирает при подтверждении (TaskWorkflowController.ConfirmedDto):
   // обоснование относится к шаблону ПРЕДЛОЖЕНИЯ (proposedTemplateId), не обязательно подтверждённого.
   rationale?: string | null;
@@ -54,12 +58,33 @@ export function removableIds(template: WorkflowTemplate): string[] {
   return normalizeStages(template?.stages ?? []).filter(isRemovableStage).map(s => s.id ?? '');
 }
 
-// Начальное выбранное при показе шаблона: снятие предложения модели, но только те id,
-// которые действительно съёмны в ПОКАЗАННОМ шаблоне. Предложение к другому шаблону —
-// пустое снятие: чужие id вслепую не снимаем.
-export function initialRemovedIds(template: WorkflowTemplate, proposal: WorkflowProposal | null): string[] {
+// Источник подтверждения (B3): новое поле приоритетнее; записи до B3 (без source) выводятся
+// из autoConfirmed — тот же фолбэк, что комментирует бэк (WorkflowConfirmationSources).
+// Незнакомая строка (младший/старший сервер) трактуется как отсутствие поля — фолбэк, а не отказ.
+export function confirmationSourceOf(route: ConfirmedRoute): ConfirmationSource {
+  const s = (route.source ?? '').trim();
+  if (s === 'human' || s === 'model' || s === 'default') return s;
+  return route.autoConfirmed === true ? 'model' : 'human';
+}
+
+// Авто-выбор ли это (бейдж «авто»): model или default. Ручное подтверждение — никогда.
+export function isAutoSelection(route: ConfirmedRoute): boolean {
+  const s = confirmationSourceOf(route);
+  return s === 'model' || s === 'default';
+}
+
+// Начальное выбранное при показе шаблона: снятие подтверждённого маршрута, а если его нет —
+// снятие предложения модели; только те id, которые действительно съёмны в ПОКАЗАННОМ шаблоне.
+// Порядок силы — как в routeBlockState: подтверждённый старше диагностического предложения
+// (F1): «Сменить» подтверждённого маршрута начинается с его снятий, а не с чужого подбора.
+// Предложение к другому шаблону — пустое снятие: чужие id вслепую не снимаем.
+export function initialRemovedIds(
+  template: WorkflowTemplate,
+  proposal: WorkflowProposal | null,
+  confirmed?: ConfirmedRoute | null,
+): string[] {
   const allowed = new Set(removableIds(template));
-  return (proposal?.skipped ?? []).filter(id => allowed.has(id));
+  return (confirmed?.skipped ?? proposal?.skipped ?? []).filter(id => allowed.has(id));
 }
 
 // Тело POST /api/tasks/{id}/workflow/confirm (B4b): skipped — только id снятых optional-этапов.
@@ -143,8 +168,9 @@ export function updateExplainText(
   return parts.join(' ');
 }
 
-// Какой шаблон показать первым: предложение модели, затем шаблон подтверждённого маршрута
-// (предложение могло исчезнуть из каталога — подтверждённый остаётся). Искать — по id+scope:
+// Какой шаблон показать первым: шаблон подтверждённого маршрута, затем предложение модели
+// (F1: подтверждённый старше диагностического предложения — «Сменить» открывается на своём
+// маршруте, а не на чужом подборе; предложения мог не быть вовсе). Искать — по id+scope:
 // один id может жить в обеих областях. Ничего не предложено и не подтверждено — null:
 // шаблон выбирает человек.
 export function pickInitialTemplate(
@@ -153,8 +179,8 @@ export function pickInitialTemplate(
   confirmed: ConfirmedRoute | null,
 ): WorkflowTemplateEntry | null {
   const wanted = [
-    proposal ? { id: proposal.templateId, scope: proposal.scope } : null,
     confirmed ? { id: confirmed.templateId, scope: confirmed.scope } : null,
+    proposal ? { id: proposal.templateId, scope: proposal.scope } : null,
   ].filter((w): w is { id: string; scope: WorkflowTemplateScope } => w !== null);
   for (const w of wanted) {
     const hit = entries.find(e => e.template?.id === w.id && e.scope === w.scope);
@@ -163,25 +189,42 @@ export function pickInitialTemplate(
   return null;
 }
 
-// Гонка «Подобрать маршрут»: ответ применяется только если фича, для которой его просили,
-// всё ещё текущая. Устаревший ответ — null: чужое предложение не перетирает выбор
-// показанной фичи.
-export function applyRecommend(
-  requestedFeatureId: string,
-  currentFeatureId: string,
-  proposal: WorkflowProposal | null,
-): WorkflowProposal | null {
-  return requestedFeatureId === currentFeatureId ? proposal : null;
+// Ответ ручки подбора (B3, TaskWorkflowController.WorkflowState): состояние эпика на момент
+// вызова — предложение ИЛИ записанный маршрут (авто-выбор model/default). Форма границы api.ts;
+// вызывающий применяет её целиком, а не только предложение.
+export interface RecommendAnswer {
+  proposal: WorkflowProposal | null;
+  confirmed: ConfirmedRoute | null;
 }
 
-// Тот же приём для ответа подтверждения (Ф-2.15): он относится к фиче, для которой его
-// просили. Поздний ответ другой фичи — null: чужой маршрут не перетирает показанную фичу.
+// Ссылка запроса: фича + поколение. Поколение живёт вместе с запросом: любое действие,
+// меняющее маршрут (ручное подтверждение, новый «Подобрать», смена фичи), его поднимает.
+// Поздний ответ запроса старого поколения — устаревший, независимо от того, что в нём.
+export interface RequestRef { featureId: string; generation: number }
+
+export function sameRequest(requested: RequestRef, current: RequestRef): boolean {
+  return requested.featureId === current.featureId && requested.generation === current.generation;
+}
+
+// Гонка «Подобрать маршрут» (B3): ответ применяется только если это та же фича И то же
+// поколение запроса. Ручной confirm после начала подбора поднимает поколение — поздний ответ
+// (в т.ч. авто-выбор default/model) не перетирает решение человека. Устаревший ответ — null.
+export function applyRecommend(
+  requested: RequestRef,
+  current: RequestRef,
+  answer: RecommendAnswer | null,
+): RecommendAnswer | null {
+  return sameRequest(requested, current) ? answer : null;
+}
+
+// Тот же приём для ответа подтверждения (Ф-2.15): он относится к фиче и действию, для которых
+// его просили. Поздний ответ другой фичи или устаревшего поколения — null.
 export function applyConfirmed(
-  requestedFeatureId: string,
-  currentFeatureId: string,
+  requested: RequestRef,
+  current: RequestRef,
   answer: ConfirmedRoute | null,
 ): ConfirmedRoute | null {
-  return requestedFeatureId === currentFeatureId ? answer : null;
+  return sameRequest(requested, current) ? answer : null;
 }
 
 // Что блок считает подтверждённым маршрутом (Ф-2.15): ответ своего подтверждения — он и есть
@@ -246,11 +289,30 @@ export function confirmedSummaryText(route: ConfirmedRoute, template: WorkflowTe
   return `${head} · снято: ${skipped.map(id => titles.get(id) ?? id).join(', ')}`;
 }
 
-// Кто подтвердил (R25/R26): человек или модель сама, когда выбор был очевиден.
+// Кто подтвердил (R25/R26, с B3 — три источника): модель пригодным предложением, кодовый
+// «Полный цикл» по умолчанию, человек. Старые записи (без source) — тот же текст model/human,
+// что и раньше: фолбэк confirmationSourceOf.
+const CONFIRMED_BY_LABEL: Record<ConfirmationSource, string> = {
+  model: 'выбрано моделью',
+  default: 'по умолчанию',
+  human: 'подтверждено человеком',
+};
 export function confirmedByText(route: ConfirmedRoute): string {
-  return route.autoConfirmed === true
-    ? 'выбрано моделью автоматически — выбор был очевиден'
-    : 'подтвердил человек';
+  return CONFIRMED_BY_LABEL[confirmationSourceOf(route)];
+}
+
+// Обоснование подтверждённого маршрута (B3): model и human — rationale предложения (сервер его
+// не стирает; он относится к шаблону предложения). default — пустое: rationale сомнительного
+// ответа к кодовому «Полному циклу» не относится, его показывает defaultExplainText.
+export function confirmedRationaleOf(route: ConfirmedRoute, proposal: WorkflowProposal | null): string {
+  if (confirmationSourceOf(route) === 'default') return '';
+  return (route.rationale ?? proposal?.rationale ?? '').trim();
+}
+
+// Детерминированное объяснение default-выбора (B3): оно не зависит от ответа модели — тот и есть
+// причина выбора. Рационал предложения в нём не участвует.
+export function defaultExplainText(): string {
+  return 'Модель не дала пригодного предложения — по умолчанию выбран кодовый «Полный цикл»: все его этапы, без снятий.';
 }
 
 // Постоянная строка о подтверждённом маршруте (M4): сводка и кто подтвердил одной строкой.

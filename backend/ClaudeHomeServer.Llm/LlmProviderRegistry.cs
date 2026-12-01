@@ -540,6 +540,9 @@ public class LlmProviderRegistry
     // CLI-провайдер наследует весь функционал claude CLI; провайдеро-специфичны
     // только изображения (ограничение API), имя для UI и наличие балансового API.
     // Тройки тиров — из конфига (чипсы быстрого заполнения слотов на фронте).
+    // SupportsMidTurnInput здесь не переопределяется: mid-turn input — возможность
+    // CLI-транспорта, а не модели, поэтому через Claude CLI идут и сторонние провайдеры
+    // (разрез 19ca5ac6 п. 1: «не заводить per-model таблицу»); они наследуют её от Claude.
     public static LlmCapabilities CapabilitiesOf(LlmProviderConfig p) => LlmCapabilitiesCatalog.Claude with
     {
         Provider = p.Key,
@@ -610,7 +613,7 @@ public class LlmProviderRegistry
         var p = ResolveByModel(model);
         if (p is null) return null;
         if (!p.Enabled)
-            throw new InvalidOperationException(
+            throw new ProviderNotConfiguredException(
                 $"Провайдер «{p.DisplayName}» не настроен: задай LlmProviders:{p.Key}:ApiKey в appsettings.Local.json");
 
         var main = string.IsNullOrWhiteSpace(model) ? p.Models.FirstOrDefault()?.Id ?? "" : model!;

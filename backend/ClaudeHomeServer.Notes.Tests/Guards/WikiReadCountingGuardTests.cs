@@ -63,8 +63,9 @@ public class WikiReadCountingGuardTests : IDisposable
         new(key, PathKind.Mcp, cls, step, reason);
 
     /// <summary>Полный перечень точек входа вертикали Notes (24 REST GET + 23 MCP-инструмента)
-    /// и одна справочная строка recall. Класс каждой записи — прочитан по коду ветки;
-    /// причина каждой NotCounted/NoPageText — в строке.</summary>
+    /// и справочные строки вне ручек и инструментов — их две: recall и NoteBriefReader
+    /// (чтение снимка брифа саги, доработка B2-r1). Класс каждой записи — прочитан по коду
+    /// ветки; причина каждой NotCounted/NoPageText — в строке.</summary>
     private static readonly ReadPath[] Table =
     [
         // ─── NotesController (api/notes) ───
@@ -185,6 +186,11 @@ public class WikiReadCountingGuardTests : IDisposable
         new("NotesRecallContributor", PathKind.Ref, PathClass.Counted, "R6",
             "recall в ходе в момент сборки подсказки (ADR-039 §7, таблица «Учитываемые пути»); "
             + "не ручка и не инструмент — справочная строка перечня"),
+        new("NoteBriefReader", PathKind.Ref, PathClass.Counted, null,
+            "чтение снимка заметки-брифа саги tasks_start_feature: текст видимой страницы вики "
+            + "едет в эпик и инициатор (промпт). Учёт тем же ключом и видом, что notes_read — "
+            + "ключ detail.Path, вид Read (NoteBriefReader.RecordRead, доработка B2-r1); "
+            + "не ручка и не инструмент — строка перечня, рефлексией не сверяется"),
         new("WikiController.Page.related", PathKind.Ref, PathClass.NotCounted, null,
             "чтение соседей раздела при сборке блока «Связанные» страницы (Q1-S6b): текст соседа "
             + "человеку не отдаётся, чтение фоновое и в учёт не входит (ADR-039 §7); "

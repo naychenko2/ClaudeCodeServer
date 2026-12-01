@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import {
   isUnknownLiveMessage,
   parseLiveMessage,
+  type ChatArchivedLiveMessage,
+  type ChatVisibilityChangedLiveMessage,
   type ComposerRestoreLiveMessage,
   type LiveMessage,
   type LiveMessageType,
@@ -137,6 +139,8 @@ const LIVE_FIXTURES: LiveFixture[] = [
   { type: 'exited', payload: {} },
   { type: 'chat_deleted', payload: {} },
   { type: 'chat_renamed', payload: { name: 'Новое имя', topic: 'MessageSquare' } },
+  { type: 'chat_archived', payload: { archived: true } },
+  { type: 'chat_visibility_changed', payload: { private: true } },
   { type: 'composer_restore', payload: { text: 'реплика из очереди', attachedPaths: [], mode: null } },
 ];
 
@@ -200,6 +204,23 @@ test('живой протокол: незнакомый тип и мусор н�
   assert.deepEqual(parseLiveMessage({ type: 'text_delta', sessionId: 's' }), {
     type: 'unknown',
     originalType: 'text_delta',
+  });
+});
+
+test('живой протокол: события видимости списка (каталог) разбираются с направлением', () => {
+  // Каталог (CLI-TUI-8) читает ровно эти два поля: направление архива и новую приватность.
+  const archived = parseLiveMessage({ type: 'chat_archived', sessionId: 's-1', archived: true }) as ChatArchivedLiveMessage;
+  assert.equal(archived.archived, true);
+  const unarchived = parseLiveMessage({ type: 'chat_archived', sessionId: 's-1', archived: false }) as ChatArchivedLiveMessage;
+  assert.equal(unarchived.archived, false);
+
+  const privated = parseLiveMessage({ type: 'chat_visibility_changed', sessionId: 's-1', private: true }) as ChatVisibilityChangedLiveMessage;
+  assert.equal(privated.private, true);
+
+  // Без направления кадр не разбирается: угадывать его каталог не будет.
+  assert.deepEqual(parseLiveMessage({ type: 'chat_archived', sessionId: 's-1' }), {
+    type: 'unknown',
+    originalType: 'chat_archived',
   });
 });
 

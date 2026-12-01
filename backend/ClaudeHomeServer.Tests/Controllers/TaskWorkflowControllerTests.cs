@@ -66,6 +66,9 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
         public string Text = "";
         public Exception? Failure;
         public bool Hold;
+        // B3: сколько раз модель реально звали — «повторный recommend не зовёт модель» и
+        // «ровно один подбор на дверь» проверяются числом вызовов, а не их следствием в сторе.
+        public int Calls;
         public TaskCompletionSource<string> Entered = new();
         private TaskCompletionSource<string> _release = new();
 
@@ -74,6 +77,7 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
             Text = "";
             Failure = null;
             Hold = false;
+            Calls = 0;
             Entered = new();
             _release = new();
         }
@@ -86,6 +90,7 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
         public async Task<string> RunAsync(string actionKey, string prompt, string? fallbackModel = null,
             string? ownerId = null, object? jsonFormat = null, CancellationToken ct = default)
         {
+            Calls++;
             Entered.TrySetResult("entered");
             if (Failure is not null) throw Failure;
             if (Hold) await _release.Task;
@@ -729,5 +734,234 @@ public class TaskWorkflowControllerTests : IClassFixture<TaskWorkflowControllerT
             await Task.Delay(50);
         }
         return null;
+    }
+
+    // ─── B3: включённая ось на явной ручке подбора и подтверждения (разрез 6c51a42a) ──────
+    // Ось читается per-owner (TaskManager.WorkflowAutoConfirmEnabled); каждый тест включает её для
+    // владельца и снимает в finally: класс один — OFF-тесты выше обязаны остаться прежними.
+    // Мутации: убрать ветку оси в Recommend (TaskWorkflowController) → краснеют Он_Recommend_*;
+    // вернуть в ConfirmWorkflow источник из тела/предложения → краснит Он_Confirm_...SourceHuman.
+
+    private async Task SetAutoConfirmAsync(bool on) =>
+        (await _owner.PutAsJsonAsync("/api/feature-flags/feature-workflow-auto-confirm", new { enabled = on }))
+            .EnsureSuccessStatusCode();
+
+    private int BoardChangedCount() => _host.Bc.Owner.Count(e => e.Message is TaskChangedMessage);
+
+    /// <summary>Явный recommend при включённой оси — тот же конвейер, что у дверей создания:
+    /// годное предложение становится маршрутом ЕГО шаблоном с ЕГО снятиями (source=model),
+    /// ответ — confirmed, рассылка одна (итог, а не «предложение, потом маршрут»), вызов один.</summary>
+    [Fact]
+    public async Task Он_Recommend_ГодныйОтвет_МаршрутМодели_SourceModel_ОднаРассылка()
+    {
+        await SetAutoConfirmAsync(true);
+        try
+        {
+            var epic = Epic();
+            _host.Runner.Reset();
+            _host.Runner.Text = """
+                {"templateId":"builtin-fast-track","skipped":["plan"],"rationale":"малая правка","needsHuman":false}
+                """;
+            _host.Bc.Clear();
+
+            var body = await PostJsonAsync($"/api/tasks/{epic.Id}/workflow/recommend");
+            var c = body.GetProperty("confirmed");
+            c.GetProperty("templateId").GetString().Should().Be(FastTrack);
+            c.GetProperty("source").GetString().Should().Be("model");
+            c.GetProperty("confirmedByUser").GetBoolean().Should().BeFalse();
+            c.GetProperty("autoConfirmed").GetBoolean().Should().BeTrue();
+            // Маршрут подтверждён — «живого» предложения в ответе нет (тот же контракт, что у GET)
+            body.GetProperty("proposal").ValueKind.Should().Be(JsonValueKind.Null);
+
+            var stored = Tasks.GetById(epic.Id)!;
+            stored.Workflow!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Model);
+            // снятие optional-этапа — выбор модели: оно доезжает в маршрут, а не блокирует авто-выбор
+            stored.Workflow!.Skipped.Should().Equal("plan");
+            // Веб-фича без чата-источника: карточки нет — только страница фичи
+            stored.WorkflowReport.Should().BeNull();
+            BoardChangedCount().Should().Be(1, "одна рассылка: итоговый маршрут");
+            _host.Runner.Calls.Should().Be(1, "предложение годное — второго вызова модели нет");
+        }
+        finally { await SetAutoConfirmAsync(false); }
+    }
+
+    /// <summary>Каждый негодный исход (сбой, мусор, пустой ответ) — default: канонический полный
+    /// цикл из кода, а не 500 и не исключение; второго вызова модели нет.</summary>
+    [Fact]
+    public async Task Он_Recommend_СбойМоделиИлиМусор_DefaultПолныйЦикл_SourceDefault()
+    {
+        await SetAutoConfirmAsync(true);
+        try
+        {
+            foreach (var (name, text, failure) in new (string, string, Exception?)[]
+            {
+                ("сбой модели", "", new InvalidOperationException("model down")),
+                ("мусор вместо JSON", "Подойдёт полный цикл, я уверен.", null),
+                ("пустой ответ", "", null),
+            })
+            {
+                var epic = Epic();
+                _host.Runner.Reset();
+                _host.Runner.Text = text;
+                _host.Runner.Failure = failure;
+
+                var resp = await _owner.PostAsync($"/api/tasks/{epic.Id}/workflow/recommend", null);
+                resp.StatusCode.Should().Be(HttpStatusCode.OK, name + ": сбой модели — не 500");
+                var c = JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync())
+                    .GetProperty("confirmed");
+                c.GetProperty("templateId").GetString().Should().Be(FullCycle, name);
+                c.GetProperty("source").GetString().Should().Be("default", name);
+                c.GetProperty("skipped").GetArrayLength().Should().Be(0, name);
+
+                Tasks.GetById(epic.Id)!.Workflow!.Stages.Select(s => s.Role)
+                    .Should().Contain(TaskRoles.Design, name + ": default — полный цикл из кода");
+                _host.Runner.Calls.Should().Be(1, name + ": default строится из кода, не из второго ответа модели");
+            }
+        }
+        finally { await SetAutoConfirmAsync(false); }
+    }
+
+    /// <summary>Повторный recommend (фича с чатом-источником): маршрут тот же, модель не званась,
+    /// второй рассылки и второй карточки нет — отчёт остаётся тем же самым снимком (тот же смысл,
+    /// что «о старом предложении не вещаем» в OFF-тесте).</summary>
+    [Fact]
+    public async Task Он_Recommend_Повтор_МаршрутТотЖе_МодельНеЗвана_ВторойКарточкиИРассылкиНет()
+    {
+        await SetAutoConfirmAsync(true);
+        try
+        {
+            var epic = Tasks.Create(null, OwnerId, new CreateTaskRequest("фича", Role: TaskRoles.Feature,
+                SourceSessionId: "chat-" + Guid.NewGuid().ToString("N")));
+            _host.Runner.Reset();
+            _host.Runner.Text = """
+                {"templateId":"builtin-fast-track","skipped":[],"rationale":"малая правка","needsHuman":false}
+                """;
+
+            var first = await PostJsonAsync($"/api/tasks/{epic.Id}/workflow/recommend");
+            var firstTemplate = first.GetProperty("confirmed").GetProperty("templateId").GetString();
+            var callsAfterFirst = _host.Runner.Calls;
+            var firstReport = Tasks.GetById(epic.Id)!.WorkflowReport;
+            firstReport.Should().NotBeNull("первый авто-выбор фичи с чатом-источником даёт ровно одну карточку");
+
+            _host.Bc.Clear();
+            var second = await PostJsonAsync($"/api/tasks/{epic.Id}/workflow/recommend");
+            second.GetProperty("confirmed").GetProperty("templateId").GetString().Should().Be(firstTemplate);
+            second.GetProperty("confirmed").GetProperty("source").GetString().Should().Be("model");
+
+            var stored = Tasks.GetById(epic.Id)!;
+            stored.Workflow!.ConfirmedAt.Should().Be(first.GetProperty("confirmed").GetProperty("confirmedAt").GetDateTime(),
+                "повтор не меняет маршрут");
+            _host.Runner.Calls.Should().Be(callsAfterFirst, "повтор на подтверждённом эпике модели не зовёт");
+            BoardChangedCount().Should().Be(0, "о неизменённом эпике не вещаем");
+            stored.WorkflowReport.Should().NotBeNull();
+            stored.WorkflowReport!.ConfirmedAt.Should().Be(firstReport!.ConfirmedAt, "второй карточки нет: снимок остаётся прежним");
+            stored.WorkflowReport.SourceSessionId.Should().Be(firstReport.SourceSessionId);
+        }
+        finally { await SetAutoConfirmAsync(false); }
+    }
+
+    /// <summary>Confirm при включённой оси — безусловно human: источник ставит TaskManager,
+    /// карточки ручное подтверждение не создаёт, а авто-выбор после решения человека его не
+    /// затирает (ответ отдаёт тот же human-маршрут).</summary>
+    [Fact]
+    public async Task Он_Confirm_SourceHuman_КарточкиНет_АвтоНеЗатираетРешениеЧеловека()
+    {
+        await SetAutoConfirmAsync(true);
+        try
+        {
+            // Фича с чатом-источником: под осью авто-путь дал бы карточку — ручное подтверждение
+            // её не создаёт никогда.
+            var epic = Tasks.Create(null, OwnerId, new CreateTaskRequest("фича", Role: TaskRoles.Feature,
+                SourceSessionId: "chat-" + Guid.NewGuid().ToString("N")));
+
+            var resp = await PostJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+                new { templateId = FullCycle, skipped = Array.Empty<string>() });
+            resp.GetProperty("confirmed").GetProperty("source").GetString().Should().Be("human");
+
+            var stored = Tasks.GetById(epic.Id)!;
+            stored.Workflow!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Human);
+            stored.Workflow!.ConfirmedByUser.Should().BeTrue();
+            stored.Workflow!.AutoConfirmed.Should().BeFalse();
+            stored.WorkflowReport.Should().BeNull("ручный confirm карточки не создаёт");
+
+            var auto = await PostJsonAsync($"/api/tasks/{epic.Id}/workflow/recommend");
+            auto.GetProperty("confirmed").GetProperty("templateId").GetString().Should().Be(FullCycle);
+            auto.GetProperty("confirmed").GetProperty("source").GetString().Should().Be("human");
+            Tasks.GetById(epic.Id)!.Workflow!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Human);
+        }
+        finally { await SetAutoConfirmAsync(false); }
+    }
+
+    /// <summary>keep-version при включённой оси — не авто-выбор: карточки нет, маршрут и его
+    /// источник не меняются.</summary>
+    [Fact]
+    public async Task Он_KeepVersion_КарточкиНеСоздаёт_МаршрутНеМеняется()
+    {
+        await SetAutoConfirmAsync(true);
+        try
+        {
+            var tpl = OwnTemplate();
+            var epic = Tasks.Create(null, OwnerId, new CreateTaskRequest("фича", Role: TaskRoles.Feature,
+                SourceSessionId: "chat-" + Guid.NewGuid().ToString("N")));
+            await PostJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new { templateId = tpl });
+            BumpComposition(tpl);
+
+            var kept = await PostJsonAsync($"/api/tasks/{epic.Id}/workflow/keep-version", new { templateVersion = 2 });
+            kept.GetProperty("confirmed").GetProperty("dismissedUpdateVersion").GetInt32().Should().Be(2);
+            kept.GetProperty("confirmed").GetProperty("source").GetString().Should().Be("human");
+
+            var stored = Tasks.GetById(epic.Id)!;
+            stored.Workflow!.ConfirmedVersion.Should().Be(1, "маршрут «Оставить v1» не меняет");
+            stored.Workflow!.ConfirmationSource.Should().Be(WorkflowConfirmationSources.Human);
+            stored.WorkflowReport.Should().BeNull();
+        }
+        finally { await SetAutoConfirmAsync(false); }
+    }
+
+    /// <summary>При включённой оси отказы и границы прежние: чужой/не-эпик — 404, несъёмный
+    /// пропуск и чужой шаблон — 400 до любой записи, «нет templateId» — 400.</summary>
+    [Fact]
+    public async Task Он_ЧужойЭпик_404_НесъёмныйПропускИЧужойШаблон_400_ЗаписиНет()
+    {
+        await SetAutoConfirmAsync(true);
+        try
+        {
+            var epic = Epic();
+            (await _stranger.PostAsync($"/api/tasks/{epic.Id}/workflow/recommend", null)).StatusCode
+                .Should().Be(HttpStatusCode.NotFound);
+
+            var task = Tasks.Create(null, OwnerId, new CreateTaskRequest("обычная задача"));
+            (await _owner.PostAsync($"/api/tasks/{task.Id}/workflow/recommend", null)).StatusCode
+                .Should().Be(HttpStatusCode.NotFound);
+
+            var onStage = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+                new { templateId = FullCycle, skipped = new[] { "step" } });
+            onStage.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            var noTemplate = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm",
+                new { templateId = "no-such-template" });
+            noTemplate.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            var noId = await _owner.PostAsJsonAsync($"/api/tasks/{epic.Id}/workflow/confirm", new { });
+            noId.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+            Tasks.GetById(epic.Id)!.Workflow.Should().BeNull("отказ — до любой записи маршрута");
+        }
+        finally { await SetAutoConfirmAsync(false); }
+    }
+
+    /// <summary>OFF остаётся proposal-only: явный recommend пишет предложение и НЕ делает
+    /// авто-выбора (авто-путь остаётся у фоновой точки создания).</summary>
+    [Fact]
+    public async Task Оф_Recommend_ОсьВыключена_ТолькоПредложение_БезМаршрута()
+    {
+        var epic = Epic();
+        _host.Runner.Reset();
+        _host.Runner.Text = """
+            {"templateId":"builtin-fast-track","skipped":[],"rationale":"очевидный выбор","needsHuman":false}
+            """;
+
+        var body = await PostJsonAsync($"/api/tasks/{epic.Id}/workflow/recommend");
+        body.GetProperty("proposal").GetProperty("state").GetString().Should().Be("proposed");
+        body.GetProperty("confirmed").ValueKind.Should().Be(JsonValueKind.Null);
+        Tasks.GetById(epic.Id)!.Workflow.Should().BeNull("под выключенной осью явный подбор маршрута не пишет");
     }
 }

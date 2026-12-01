@@ -1124,6 +1124,7 @@ public class WikiJournalReaderTests : IDisposable
     [UnixOnlyFact]
     public void Ночь_ОтказОбходаКаталога_PackagesUnread_ВместоПустойСводки()
     {
+        if (OperatingSystem.IsWindows()) return;
         // MG2-R, пункт 5: пустой список пакетов при отказе обхода — «неизвестно», а не
         // «решений нет». Мутация «вернуть false вместо list.EnumerationFailed» — тест краснеет.
         var root = Root();

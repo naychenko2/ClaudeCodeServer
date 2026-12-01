@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text;
 using ClaudeHomeServer.Protocol;
+using ClaudeHomeServer.Services.Llm;
 
 namespace ClaudeHomeServer.Services;
 
@@ -34,13 +36,95 @@ internal class TurnAccumulator
     // Локи короткие, await под ними нет.
     private readonly object _lock = new();
     // Сериализует запись history.json: снапшоты сохраняются и из пампа (awaited),
-    // и fire-and-forget из SessionManager — без семафора записи конкурируют за файл
+    // и fire-and-forget из SessionManager, и consumer'ом очереди ниже — без семафора
+    // записи конкурируют за файл
     private readonly SemaphoreSlim _saveLock = new(1, 1);
+    // Очередь записи истории (H1/H2, волна 2 chat-perf-w2): один экземпляр на аккумулятор.
+    // Ключ (_saveKey) и семафор (_saveLock) принадлежат аккумулятору — очередь берёт их
+    // как данные и держит окно коалесцирования, pending-запросы и очередь batch'ей (H2).
+    // Барьеры (SaveSnapshotAsync/FlushAsync/FlushPendingAsync) едут через того же consumer'а
+    // (BarrierAsync): await барьера завершается после записи предшествующих мутаций —
+    // durable до выхода обработчика (result/error/steering) и немедленный сброс
+    // (interrupt/shutdown/save-key/delete).
+    private readonly SessionHistoryWriteQueue _writeQueue;
 
-    public TurnAccumulator(List<StoredMessage> history, string? saveKey = null)
+    // Метрики фаз записи хода (CP2-00, телеметрия без смены поведения): счётчики идут под
+    // _lock как состояние аккумулятора, живут с сессией. Дельта — через TakeWritePhaseDelta:
+    // подписчик паспортов снимает её в turn/completed, остаток уезжает в следующий ход.
+    private long _phaseSaveCount;
+    private long _phaseSaveMsTotal;
+    private long _phaseToolResultCount;
+    private long _phaseToolResultHandlingMsTotal;
+    private long _phaseReadLoopBusyMsTotal;
+    // Снапшот последнего снятия дельты (тоже под _lock)
+    private long _phaseTakenSaveCount;
+    private long _phaseTakenSaveMs;
+    private long _phaseTakenToolResultCount;
+    private long _phaseTakenToolResultMs;
+    private long _phaseTakenReadLoopMs;
+    // Снятие дельты счётчиков очереди (H1) — тот же порядок, что у остальных: снапшот
+    // последнего снятия живёт с сессией
+    private long _phaseTakenQueueRequests;
+    private long _phaseTakenQueueWrites;
+
+    // Учёт одной обработки сообщения read-loop'ом (CP2-00): ms — синхронная часть разбора,
+    // toolResult — было ли сообщение ToolResultMessage. Зовёт TurnCompletion.
+    internal void RecordReadLoopMessage(long ms, bool toolResult)
+    {
+        lock (_lock)
+        {
+            _phaseReadLoopBusyMsTotal += ms;
+            if (toolResult)
+            {
+                _phaseToolResultCount++;
+                _phaseToolResultHandlingMsTotal += ms;
+            }
+        }
+    }
+
+    // Дельта метрик записи с последнего снятия (CP2-00): снимается в turn/completed,
+    // снапшот для следующего снятия — под тем же локом.
+    internal TurnWritePhaseStats TakeWritePhaseDelta()
+    {
+        lock (_lock)
+        {
+            var stats = new TurnWritePhaseStats(
+                SaveCount: checked((int)(_phaseSaveCount - _phaseTakenSaveCount)),
+                SaveMsTotal: _phaseSaveMsTotal - _phaseTakenSaveMs,
+                ToolResultCount: checked((int)(_phaseToolResultCount - _phaseTakenToolResultCount)),
+                ToolResultHandlingMsTotal: _phaseToolResultHandlingMsTotal - _phaseTakenToolResultMs,
+                ReadLoopBusyMsTotal: _phaseReadLoopBusyMsTotal - _phaseTakenReadLoopMs,
+                // Метрики разреза H1: запросы и попытки записей очереди за ход. Счётчики
+                // самой очереди межпотоковые (Interlocked), снятие дельты — под тем же локом
+                QueueRequestCount: checked((int)(_writeQueue.RequestCount - _phaseTakenQueueRequests)),
+                QueueWriteCount: checked((int)(_writeQueue.WriteCount - _phaseTakenQueueWrites)));
+            _phaseTakenSaveCount = _phaseSaveCount;
+            _phaseTakenSaveMs = _phaseSaveMsTotal;
+            _phaseTakenToolResultCount = _phaseToolResultCount;
+            _phaseTakenToolResultMs = _phaseToolResultHandlingMsTotal;
+            _phaseTakenReadLoopMs = _phaseReadLoopBusyMsTotal;
+            _phaseTakenQueueRequests = _writeQueue.RequestCount;
+            _phaseTakenQueueWrites = _writeQueue.WriteCount;
+            return stats;
+        }
+    }
+
+    // snapshotCoalesceMs — окно коалесцирования горячих снимков (History:SnapshotCoalesceMs,
+    // дефолт и диапазон — у SessionHistoryWriteQueue; значение ЖДЁТ РЕШЕНИЯ АНДРЕЯ).
+    // lagLog — журнал метрик разреза (null — тесты и вызовы без конфига: очередь работает,
+    // метрик не пишет).
+    public TurnAccumulator(List<StoredMessage> history, string? saveKey = null,
+        int snapshotCoalesceMs = SessionHistoryWriteQueue.DefaultCoalesceMs,
+        HistoryWriteLagLog? lagLog = null)
     {
         _history = history;
         _saveKey = saveKey;
+        _writeQueue = new SessionHistoryWriteQueue(
+            () => SaveKey, GetAll, _saveLock,
+            // Учёт физической записи очереди — в те же счётчики CP2-00 и под тем же локом:
+            // consumer'ы живут на thread pool, дельта читается под _lock
+            ms => { lock (_lock) { _phaseSaveCount++; _phaseSaveMsTotal += ms; } },
+            lagLog, snapshotCoalesceMs);
     }
 
     // Ключ, под которым история пишется СЕЙЧАС. Нужен в момент system/init: к этой секунде
@@ -58,10 +142,22 @@ internal class TurnAccumulator
     }
 
     // Чат удалён: снапшоты больше не пишем — финализация прогона, доигрывающаяся после
-    // удаления (drain сабагентов, поздние tool_result), пересоздавала бы history.json
+    // удаления (drain сабагентов, поздние tool_result), пересоздавала бы history.json.
+    // H2: синхронная часть — ключ в null + отмена не начатых запросов очереди; «дождаться
+    // активной записи» — MarkDeletedAsync (барьер, выполняется после активного batch'а).
     public void MarkDeleted()
     {
         lock (_lock) _saveKey = null;
+        _writeQueue.CancelPending();
+    }
+
+    // H2: полное удаление с Awaitable-исходом для ChatDeletion.DeleteAsync: после await
+    // активная запись завершена, ключ null, поздних записей нет — только тогда идёт
+    // удаление файлов истории
+    public async Task MarkDeletedAsync(ChatHistoryService svc)
+    {
+        MarkDeleted();
+        await _writeQueue.BarrierAsync(svc);
     }
 
     // Персона текущего хода: её id пишется в text-сообщения истории (авторство реплик).
@@ -80,9 +176,10 @@ internal class TurnAccumulator
     // терял подпись.
     // Две точки входа в AddUserMessage — и только одна из них производственная:
     //  • OnAcceptedUserMessage — приём реплики любого канала (хаб, прямой REST, ход агента
-    //    через chats_send): метка доставки приходит СНАРУКИ обязательным параметром (единственный
-    //    источник числа и для записи истории, и для live-баллона). Единственный производственный
-    //    вызов — TurnIntake.RecordAcceptedUserMessageAsync, через него идут обе ветки приёма.
+    //    через chats_send, уточнение идущего хода): метка доставки приходит СНАРУКИ обязательным
+    //    параметром (единственный источник числа и для записи истории, и для live-баллона).
+    //    Производственные вызовы — TurnIntake.RecordAcceptedUserMessageAsync (обычный приём)
+    //    и TurnIntake.RecordSteerUserMessageAsync (уточнение идущего хода, mid-turn steering).
     //    Фолбэка «время записи» здесь нет: второй метки, по которой снимок не опознал бы живую
     //    реплику (дефект 2b9a5252), из этого вызова появиться не может.
     //  • OnUserMessage — internal, зовётся только из тестов (готовка состояния
@@ -91,28 +188,49 @@ internal class TurnAccumulator
     //    источник метки, который закрывал дефект 2b9a5252.
     // Подпись чата-отправителя в обеих сигнатурах стоит на одном месте (после senderOrigin,
     // перед staffNote) — позиционные вызовы получают одно и то же поле.
-    public void OnAcceptedUserMessage(string text, IReadOnlyList<string> attachedPaths, long timestamp,
+    // Возврат добавленной записи — для отката RemoveUserMessage: caller (точка приёма
+    // уточнения) снимает её из памяти, если снимок не записался (W2-INTAKE/W3-REGRESS).
+    public StoredUserMessage OnAcceptedUserMessage(string text, IReadOnlyList<string> attachedPaths, long timestamp,
         bool viaAgent = false, string? senderPersonaId = null, bool systemDirective = false,
         bool auto = false, string? senderOrigin = null, string? senderChatName = null,
         string? staffNote = null, string? senderUserId = null)
         => AddUserMessage(text, attachedPaths, timestamp, viaAgent, senderPersonaId, systemDirective,
             auto, senderOrigin, senderChatName, staffNote, senderUserId);
 
-    internal void OnUserMessage(string text, IReadOnlyList<string> attachedPaths, bool viaAgent = false,
+    internal StoredUserMessage OnUserMessage(string text, IReadOnlyList<string> attachedPaths, bool viaAgent = false,
         string? senderPersonaId = null, bool systemDirective = false, bool auto = false,
         string? senderOrigin = null, string? senderChatName = null, string? staffNote = null,
         string? senderUserId = null)
         => AddUserMessage(text, attachedPaths, NowMs(), viaAgent, senderPersonaId, systemDirective,
             auto, senderOrigin, senderChatName, staffNote, senderUserId);
 
-    private void AddUserMessage(string text, IReadOnlyList<string> attachedPaths, long timestamp,
+    private StoredUserMessage AddUserMessage(string text, IReadOnlyList<string> attachedPaths, long timestamp,
         bool viaAgent, string? senderPersonaId, bool systemDirective, bool auto,
         string? senderOrigin, string? senderChatName, string? staffNote, string? senderUserId)
     {
         lock (_lock)
-            _currentTurn.Add(new StoredUserMessage(text, attachedPaths.Count > 0 ? [.. attachedPaths] : null,
+        {
+            var stored = new StoredUserMessage(text, attachedPaths.Count > 0 ? [.. attachedPaths] : null,
                 viaAgent ? true : null, senderPersonaId, systemDirective ? true : null, auto ? true : null,
-                senderOrigin, senderChatName: senderChatName, staffNote: staffNote, timestamp: timestamp, senderUserId: senderUserId));
+                senderOrigin, senderChatName: senderChatName, staffNote: staffNote, timestamp: timestamp, senderUserId: senderUserId);
+            _currentTurn.Add(stored);
+            return stored;
+        }
+    }
+
+    // Откат реплики, чей снимок не записался (W2-INTAKE): приём уточнения пишет её в текущий
+    // ход ДО снимка, а replay потом запишет заново — без отката в памяти остался бы дубль.
+    // Удаление по экземпляру, не по равенству: две одинаковые реплики (два одновременных
+    // уточнения одним текстом) не должны снимать одна другую.
+    public bool RemoveUserMessage(StoredUserMessage message)
+    {
+        lock (_lock)
+        {
+            var idx = _currentTurn.FindIndex(m => ReferenceEquals(m, message));
+            if (idx < 0) return false;
+            _currentTurn.RemoveAt(idx);
+            return true;
+        }
     }
 
     // Снимок промпта хода записан — привязываем его к сообщению, которым ход начался
@@ -773,20 +891,34 @@ internal class TurnAccumulator
         }
     }
 
-    // Сохраняет снимок текущего состояния не закрывая ход.
-    // Вызывается после каждого tool_result чтобы частичная история
-    // была доступна на диске даже при рестарте сервера.
+    // Горячий снимок (H1): отметить потребность в записи и не ждать диска — read-loop'у
+    // tool_result'а и текста сабагента. Consumer очереди возьмёт свежий GetAll() в момент
+    // записи и коалесцирует запросы окна в одну физическую запись; returned Task
+    // резолвится при записи (fault'ится при её сбое) — горячим вызывающим он не нужен.
+    public Task ScheduleSnapshot(ChatHistoryService svc) => _writeQueue.ScheduleSnapshot(svc);
+
+    // Барьер (H2): сохраняет снимок текущего состояния не закрывая ход и ЖДЁТ записи —
+    // но теперь через того же consumer'а очереди: гасит окно, поглощает pending-запросы,
+    // встаёт за активной записью, резолвится после своей. Await гарантирует «durable»:
+    // после него файл содержит все мутации до барьера включительно. В этой точке — редкие
+    // обязательные сохранения (compact/ask/plan/workflow-done, финал хода) и вызовы,
+    // которым нужен факт «на диске» (W2-INTAKE, внеходовые записи). При key=null —
+    // «нечего писать» (чат удалён), немедленный выход без записи.
     public async Task SaveSnapshotAsync(ChatHistoryService svc)
     {
         string? key;
         lock (_lock) key = _saveKey;
         if (key is null) return;
-        // Семафор на инстанс (= одна сессия): параллельные сохранения не должны
-        // писать один history.json одновременно
-        await _saveLock.WaitAsync();
-        try { await svc.SaveAsync(key, GetAll()); }
-        finally { _saveLock.Release(); }
+        // Метрика CP2-00 (SaveCount/SaveMsTotal) переносится в callback очереди
+        // (_recordWrite): барьерная запись считается там же, где горячие снимки
+        await _writeQueue.BarrierAsync(svc);
     }
+
+    // Немедленный сброс последнего состояния (H2): interrupt-маркер и shutdown — ход НЕ
+    // закрывается (мутации остаются в _currentTurn, по-прежнему доигрываются фоновые
+    // события), но диск получает всё последнее. Тот же барьер очереди, отдельное имя —
+    // для читаемости вызывающих.
+    public Task FlushPendingAsync(ChatHistoryService svc) => SaveSnapshotAsync(svc);
 
     // Вызывать только под _lock. final=true — конец хода (OnResultAsync/OnErrorAsync):
     // дальше дельт не будет, поэтому хвост, придержанный TrimUnresolvedMarkerOpen как «вдруг

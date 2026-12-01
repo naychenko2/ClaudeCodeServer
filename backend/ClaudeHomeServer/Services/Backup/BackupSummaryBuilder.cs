@@ -14,7 +14,10 @@ public static class BackupSummaryBuilder
     {
         Chats = CountArray(Path.Combine(dataDir, "sessions.json")),
         Personas = CountArray(Path.Combine(dataDir, "personas.json")),
-        Tasks = CountArray(Path.Combine(dataDir, "tasks.json")),
+        // Задачи — обе части стора (T1): hot и cold-архив дают один корпус, сводка
+        // не должна «терять» 90 % задач после разделения.
+        Tasks = CountArray(Path.Combine(dataDir, "tasks.json"))
+              + CountArray(Path.Combine(dataDir, "tasks-cold.json")),
         Projects = CountArray(Path.Combine(dataDir, "projects.json")),
         Users = CountUsers(Path.Combine(dataDir, "users.json")),
         Notes = CountNotes(Path.Combine(dataDir, "notes")),

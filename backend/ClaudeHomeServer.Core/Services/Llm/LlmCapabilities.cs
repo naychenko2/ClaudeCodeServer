@@ -25,7 +25,13 @@ public sealed record LlmCapabilities(
     // (LlmProviderConfig.IsLocal). Фронт по нему узнаёт, что провайдер локальный:
     // свои локальные ключи конфига (например «local-qwen») фронту неизвестны, а по
     // одному costTier он может ещё не различать «бесплатно» и «цена неизвестна».
-    bool IsLocal = false);
+    bool IsLocal = false,
+    // Mid-turn input: возможность записывать уточнение человека в stdin живого прогона
+    // без прерывания хода (priority=next, разрез 19ca5ac6). Это возможность транспорта
+    // (CLI), а не модели: таблицы по моделям нет — через Claude CLI идут и сторонние
+    // провайдеры, они наследуют её в LlmProviderRegistry.CapabilitiesOf. Решающая
+    // проверка — на точке приёма по адаптеру (флаг mid-turn-steering — ось владельца).
+    bool SupportsMidTurnInput = false);
 
 public static class LlmCapabilitiesCatalog
 {
@@ -41,5 +47,6 @@ public static class LlmCapabilitiesCatalog
         SupportsAgents: true,
         TierStrong: "opus",
         TierMedium: "sonnet",
-        TierWeak: "haiku");     // алиасы, а не версии: CLI резолвит их в актуальную модель аккаунта
+        TierWeak: "haiku",     // алиасы, а не версии: CLI резолвит их в актуальную модель аккаунта
+        SupportsMidTurnInput: true); // Claude CLI читает stdin во время хода (stream-json priority=next)
 }

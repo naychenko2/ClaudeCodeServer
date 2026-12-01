@@ -367,7 +367,11 @@ backend/ClaudeHomeServer/Controllers/SkillsController.cs|8
 # ребёнка для поля «Эту доску видят» в ответе ребёнка. Ключом хранилищ ничто не стало: список
 # берётся GetByProject(projectId), карточка — GetById(taskId), запись — под арендатором (F2-T1);
 # данные ребёнка ключуются им самим по построению ADR-041 (И1-бис), а не подставляемым арендатором.
-backend/ClaudeHomeServer/Controllers/TasksController.cs|107
+# B4 (старт фичи, stdio-дверь): TasksController 107→108 — «sessions.GetById(callerSessionId)» в
+# REST-адаптере start-feature: id чата-вызывающего — вход допуска двери (метод персон), тот же
+# класс мест, что у Execute (:826). Ключом хранилищ не служит: сага пишет чат/эпик/операцию под
+# арендатором из токена (StartRequest.TenantOwnerId = sub), не под подставляемым id.
+backend/ClaudeHomeServer/Controllers/TasksController.cs|108
 # Задача b078fa12 (блокер мержа, шаги P1e/P2b): TaskWorkflowController 0→1 — «FeatureOwnerGate.IsOwnerOf(access, UserId, epic)»
 # в EpicOfCaller (recommend/confirm маршрута эпика). id вызывающего — актор права «только владелец»
 # (владелец записи либо ProjectRight.Write через IProjectAccess), тот же предикат, что у двери правки

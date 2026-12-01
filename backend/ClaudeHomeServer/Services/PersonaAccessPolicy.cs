@@ -23,6 +23,8 @@ public static class PersonaAccessPolicy
         // MCP задач (mcp__tasks__*)
         "mcp__tasks__tasks_create", "mcp__tasks__tasks_update", "mcp__tasks__tasks_complete",
         "mcp__tasks__tasks_delete", "mcp__tasks__tasks_add_subtask", "mcp__tasks__tasks_toggle_subtask",
+        // Старт фичи: создаёт чат, эпик и ход — пишущее действие, «Только чтение» его не ведёт
+        "mcp__tasks__tasks_start_feature",
         // MCP заметок (mcp__notes__*)
         "mcp__notes__notes_create", "mcp__notes__notes_update", "mcp__notes__notes_delete",
         // MCP персон (mcp__personas__*)

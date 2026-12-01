@@ -347,6 +347,30 @@ public class SubagentStreamWatcherTests : IDisposable
         finally { TranscriptRoots.ProfilesRoot = null; }
     }
 
+    // Дельта drain (CP2-00, вердикт a2026082/M4): снятие отдаёт дельту за ход, а не накопительные
+    // счётчики за жизнь ватчера — иначе same-process ходы удваивали метрику. Нули после снятия
+    // и без drain'а — настоящий ноль, не «не замерено» (то различает ClaudeSession.GetTurnDrainStats).
+    [Fact]
+    public async Task TakeDrainDelta_ДельтыАНеНакопительные_СнятиеОбнуляет()
+    {
+        var cwd = Path.Combine(Path.GetTempPath(), "Ccs W test " + Guid.NewGuid().ToString("N"));
+        using var watcher = new SubagentStreamWatcher(cwd, _sessionId, _ => Task.CompletedTask,
+            events: _events, profilesRoot: _profilesRoot);
+
+        // Ход без drain'а — настоящий ноль
+        watcher.TakeDrainDelta().Should().Be((0, 0L));
+
+        await watcher.DrainAsync();
+        await watcher.DrainAsync();
+        var delta = watcher.TakeDrainDelta();
+        delta.Calls.Should().Be(2, "дельта за ход, а не накопительные счётчики за жизнь ватчера");
+        delta.MsTotal.Should().BeGreaterThanOrEqualTo(0);
+
+        // Повторное снятие — нули: снятые значения обнулены, остаток параллельного drain'а
+        // уезжает в следующий ход (как у TakeWritePhaseDelta)
+        watcher.TakeDrainDelta().Should().Be((0, 0L));
+    }
+
     [Fact]
     public async Task BgDone_ВатчерУмерРаньшеПерепроверки_ПаспортОтдаётDisposeОдинРаз()
     {

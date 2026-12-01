@@ -77,8 +77,11 @@ public sealed class ChatDeletion
                 "живые задачи и дочерние чаты исполнения не отменяются и не переносятся " +
                 "(осознанное решение волны 3, см. комментарий у DeleteAsync)", sessionId, liveTeam.WaveNumber);
         // Стоп снапшотам ДО удаления файлов: финализация прогона (drain сабагентов,
-        // поздние tool_result) доигрывается после dispose и пересоздала бы history.json
-        entry.Accumulator?.MarkDeleted();
+        // поздние tool_result) доигрывается после dispose и пересоздала бы history.json.
+        // H2: барьер очереди — после await активная запись завершена, ключ null, не начатые
+        // запросы отменены (MarkDeleted внутри): поздних записей нет, файлы удаляются.
+        if (entry.Accumulator is { } acc)
+            await acc.MarkDeletedAsync(_history);
         if (entry.Process is not null)
             await entry.Process.DisposeAsync();
         // Дренаж очереди сессии до конца: ResultMessage последнего хода обязан дойти до всех

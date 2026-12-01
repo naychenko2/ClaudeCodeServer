@@ -40,7 +40,8 @@ const BASE = {
   access: 'full', tools: ['tasks', 'notes', 'web'], disallowedTools: null,
 } as Persona;
 
-// Участник проекта-редактор: editZoneModel закрыт (ownerOnlyFields=true), карточка открыта
+// Участник проекта-редактор (обычный общий проект): зона/права и модель закрыты
+// (editZoneAccess/editModelTier), карточка открыта
 const MEMBER_PROJECTS = [{ id: 'p1', name: 'AI Home', myRole: 'editor' }] as unknown as Project[];
 const MEMBER = { ...BASE, scope: 'project', projectId: 'p1' } as Persona;
 

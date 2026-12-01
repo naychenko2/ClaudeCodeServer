@@ -530,3 +530,243 @@ test.describe('CLI-TUI minimal на реальных данных', () => {
     }
   });
 });
+
+// Шаг CLI-TUI-3: оконный язык Turbo Vision в токенах AI Home, без палитры Borland.
+test.describe('CLI-TUI turbo на реальных данных', () => {
+  let errors: string[];
+  let requests: string[];
+
+  test.beforeEach(async ({ page }) => {
+    errors = [];
+    requests = [];
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => { if (/^https?:\/\//.test(request.url())) requests.push(request.url()); });
+    await page.setViewportSize({ width: 1400, height: 1000 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto(pathToFileURL(path.join(repoRoot, 'docs/mockups/cli-tui-proto/ide-turbo.html')).href);
+  });
+
+  test.afterEach(() => {
+    expect(errors, 'ошибки JavaScript и консоли').toEqual([]);
+    expect(requests, 'автономный файл без сетевых запросов').toEqual([]);
+  });
+
+  async function openTurboProject(page: Page, name: string) {
+    await page.locator('#searchInput').fill(name);
+    await page.locator(`#projectList button[aria-label*="${name},"]`).first().click();
+    await expect(page.locator('#headerContext')).toContainText(name);
+    await page.locator('#searchInput').fill('');
+  }
+
+  test('реальные объёмы, длинный ответ и активность окон читаются сразу', async ({ page }) => {
+    await expect(page.locator('[data-project-count]')).toHaveText('69');
+    await expect(page.locator('#projectList button').first()).toHaveAttribute('aria-label', 'Личное, без проекта, чатов: 484');
+    await expect(page.locator('#chatIndicator')).toContainText('1–12 из 671 · стр 1/56');
+    await expect(page.locator('#feedContent')).toContainText('Двойная рамка означает');
+    await expect(page.locator('#chatWindow > .window-top .frame-open')).toHaveText('╔═');
+    await expect(page.locator('#navWindow > .window-top .frame-open')).toHaveText('┌─');
+    await page.locator('#searchInput').click();
+    await expect(page.locator('#navWindow > .window-top .frame-open')).toHaveText('╔═');
+    await expect(page.locator('#chatWindow > .window-top .frame-open')).toHaveText('┌─');
+    await expect(page.locator('.scroll-rail').first()).toContainText('▲');
+    await expect(page.locator('.scroll-rail').first()).toContainText('▼');
+  });
+
+  test('Ctrl+K открывает глубокий чат одним Enter, Ctrl+F фильтрует реальные списки', async ({ page }) => {
+    await page.keyboard.press('Control+k');
+    await expect(page.locator('#searchModal')).toBeVisible();
+    await expect(page.locator('#searchAllHint')).toContainText('40 из 2071');
+    await page.locator('#searchAllInput').fill('Исполнитель застрял');
+    await expect(page.locator('#searchAllList button')).toHaveCount(1);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#searchModal')).toBeHidden();
+    await expect(page.locator('#chatTitle')).toContainText('Исполнитель застрял');
+    await expect(page.locator('#headerContext')).toHaveText('AI Home / Исполнитель застрял');
+
+    await page.keyboard.press('Control+f');
+    await expect(page.locator('#searchInput')).toBeFocused();
+    await page.locator('#searchInput').fill('Страт');
+    await expect(page.locator('#projectList button', { hasText: 'Стратсессия' })).toHaveCount(1);
+    await page.locator('#searchInput').fill('нет-такого-чата');
+    await expect(page.locator('#projectList')).toContainText('Ничего не найдено');
+    await page.locator('#projectList [data-action="clear-filter"]').click();
+    await expect(page.locator('[data-project-count]')).toHaveText('69');
+  });
+
+  test('стрелки, PgDn и Enter ведут к позиции 600 без поиска', async ({ page }) => {
+    await openTurboProject(page, 'AI Home');
+    await page.locator('#chatList button').first().focus();
+    for (let flipped = 0; flipped < DEEP_PAGE; flipped += 1) await page.keyboard.press('PageDown');
+    await expect(page.locator('#chatIndicator')).toHaveText(`${DEEP_WINDOW} · стр ${DEEP_PAGE + 1}/56 · PgDn`);
+    for (let down = 0; down < DEEP_INDEX % PAGE_CHATS; down += 1) await page.keyboard.press('ArrowDown');
+    await expect(page.locator('#chatList button').nth(DEEP_INDEX % PAGE_CHATS)).toContainText('Исполнитель застрял');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#chatTitle')).toContainText('Исполнитель застрял');
+  });
+
+  test('меню, F10, справка и новый чат выполняют действия', async ({ page }) => {
+    await page.keyboard.press('F10');
+    await expect(page.locator('#menuPopup')).toBeVisible();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#menuPopup')).toBeHidden();
+
+    await page.locator('#composerInput').focus();
+    await page.keyboard.press('?');
+    await expect(page.locator('#helpModal')).toBeVisible();
+    await expect(page.locator('#helpContent')).toContainText('Alt+1 / Alt+2');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#helpModal')).toBeHidden();
+
+    await page.locator('[data-menu="file"]').click();
+    await page.locator('[data-menu-action="new"]').click();
+    await expect(page.locator('#newChatModal')).toBeVisible();
+    await page.locator('#newChatInput').fill('Проверка оконного чата');
+    await page.locator('[data-action="create-chat"]').click();
+    await expect(page.locator('#feedContent')).toContainText('С чего начнём?');
+    await expect(page.locator('#chatTitle')).toContainText('Новый чат');
+    await page.locator('#feedContent [data-action="help"]').click();
+    await expect(page.locator('#helpModal')).toBeVisible();
+    await page.locator('#helpModal [data-action="close-modal"]').first().click();
+    await expect(page.locator('#helpModal')).toBeHidden();
+  });
+
+  test('поток принимает очередь, разрешение остаётся безопасным', async ({ page }) => {
+    await scenario(page, 'stream');
+    await expect(page.locator('#statusBar')).toHaveAttribute('data-kind', 'working');
+    await page.locator('#composerInput').fill('Следующая реплика после потока');
+    await page.locator('#composerInput').press('Enter');
+    await expect(page.locator('#composerInput')).toHaveValue('');
+    await expect(page.locator('#statusText')).toContainText('в очереди 1');
+    await expect(page.locator('#statusText')).toContainText('не выполняется');
+    await page.locator('#composerInput').fill('/queue');
+    await page.locator('#composerInput').press('Enter');
+    await expect(page.locator('#queueModal')).toBeVisible();
+    await page.locator('[data-queue-restore="0"]').click();
+    await expect(page.locator('#composerInput')).toHaveValue('Следующая реплика после потока');
+
+    await scenario(page, 'permission');
+    await expect(page.locator('#permissionPanel')).toBeVisible();
+    await expect(page.locator('#denyButton')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#permissionPanel')).toBeHidden();
+    await expect(page.locator('#feedContent')).toContainText('Разрешение отклонено');
+    await scenario(page, 'permission');
+    await page.keyboard.press('y');
+    await expect(page.locator('#feedContent')).toContainText('Разрешено один раз');
+  });
+
+  test('120×40, 80×24 и 50×24 точные; на 50 навигатор плавающий', async ({ page }) => {
+    for (const size of ['120', '80', '50'] as const) {
+      await page.locator(`[data-size="${size}"]`).click();
+      const geometry = await page.evaluate(() => {
+        const terminal = document.querySelector<HTMLElement>('#terminal')!;
+        const probe = document.createElement('span');
+        probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre';
+        probe.textContent = '0';
+        terminal.append(probe);
+        const characterWidth = probe.getBoundingClientRect().width;
+        probe.remove();
+        const bounds = terminal.getBoundingClientRect();
+        return { columns: bounds.width / characterWidth, rows: bounds.height / 20 };
+      });
+      expect(geometry.columns, `${size}: число колонок`).toBeCloseTo(Number(size), 0);
+      expect(geometry.rows, `${size}: число строк`).toBe(size === '120' ? 40 : 24);
+      await expect(page.locator('[data-size-label]')).toHaveText(`${size}×${size === '120' ? '40' : '24'}`);
+      const titleWidth = await page.locator('#chatWindow .frame-title').evaluate(node => node.getBoundingClientRect().width);
+      expect(titleWidth, `${size}: заголовок не съедается заполнителем рамки`).toBeGreaterThan(80);
+      if (size === '50') {
+        await expect(page.locator('#navWindow')).toBeHidden();
+        await page.keyboard.press('Control+k');
+        await expect(page.locator('#searchModal')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await page.keyboard.press('Control+f');
+        await expect(page.locator('#navWindow')).toBeVisible();
+        await expect(page.locator('#searchInput')).toBeFocused();
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#navWindow')).toBeHidden();
+      } else {
+        await expect(page.locator('#navWindow')).toBeVisible();
+        await expect(page.locator('#chatIndicator')).toContainText('из 671');
+      }
+      await assertNoOverflow(page);
+    }
+  });
+
+  test('окна сворачиваются, закрываются, возвращаются и не выходят за desktop при drag', async ({ page }) => {
+    const minimize = page.locator('#navWindow [data-window-action="minimize"]');
+    await minimize.click();
+    await expect(page.locator('#navWindow')).toHaveClass(/is-minimized/);
+    await expect(page.locator('#navWindow .window-middle')).toBeHidden();
+    await minimize.click();
+    await expect(page.locator('#navWindow')).not.toHaveClass(/is-minimized/);
+
+    await page.locator('#navWindow [data-window-action="close"]').click();
+    await expect(page.locator('#navWindow')).toBeHidden();
+    await page.locator('[data-menu="view"]').click();
+    await page.locator('[data-menu-action="navigator"]').click();
+    await expect(page.locator('#navWindow')).toBeVisible();
+
+    const title = page.locator('#chatWindow .frame-title');
+    const start = await title.boundingBox();
+    await page.mouse.move(start!.x + start!.width / 2, start!.y + start!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(5000, 5000, { steps: 4 });
+    await page.mouse.up();
+    const clamped = await page.evaluate(() => {
+      const desktop = document.querySelector('#desktop')!.getBoundingClientRect();
+      const chat = document.querySelector('#chatWindow')!.getBoundingClientRect();
+      return { right: chat.right, bottom: chat.bottom, desktopRight: desktop.right, desktopBottom: desktop.bottom };
+    });
+    expect(clamped.right, 'правый край окна остаётся в desktop').toBeLessThanOrEqual(clamped.desktopRight + 1);
+    expect(clamped.bottom, 'нижний край окна остаётся в desktop').toBeLessThanOrEqual(clamped.desktopBottom + 1);
+
+    await page.locator('#chatWindow [data-window-action="close"]').click();
+    await page.locator('#navWindow [data-window-action="close"]').click();
+    await expect(page.locator('#desktopEmpty')).toBeVisible();
+    await page.locator('[data-action="restore-all"]').click();
+    await expect(page.locator('#desktopEmpty')).toBeHidden();
+    await expect(page.locator('#chatWindow')).toBeVisible();
+  });
+
+  test('колесо и стрелки скроллбара двигают ленту, Tab меняет контрол', async ({ page }) => {
+    await page.locator('[data-size="50"]').click();
+    await page.locator('#feed').evaluate(node => { node.scrollTop = 0; });
+    const dimensions = await page.locator('#feed').evaluate(node => ({ scrollHeight: node.scrollHeight, clientHeight: node.clientHeight }));
+    expect(dimensions.scrollHeight, 'длинный ответ прокручивается').toBeGreaterThan(dimensions.clientHeight);
+    await page.locator('#feed').hover();
+    await page.mouse.wheel(0, 180);
+    await expect.poll(() => page.locator('#feed').evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    await page.locator('[data-scroll-for="feed"] [data-scroll="up"]').click();
+    await expect.poll(() => page.locator('#feed').evaluate(node => node.scrollTop)).toBeLessThan(180);
+    await page.locator('#composerInput').focus();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#sendButton')).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator('#composerInput')).toBeFocused();
+  });
+
+  test('HTML не содержит сырой hex, обе темы приходят из палитры AI Home', async ({ page }) => {
+    const source = fs.readFileSync(path.join(repoRoot, 'docs/mockups/cli-tui-proto/ide-turbo.html'), 'utf8');
+    expect(source, 'цвета только из theme.css').not.toMatch(/#[\dA-Fa-f]{6}\b/);
+    await expect(page.locator('link[href="../../../frontend/src/lib/theme.css"]')).toHaveCount(1);
+    for (const theme of ['dark', 'light'] as const) {
+      if (await page.locator('html').getAttribute('data-theme') !== theme) await page.locator('#themeButton').click();
+      const actual = await page.evaluate(names => Object.fromEntries(names.map(name => [name, getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim()])), [...tokenNames, 'c-nav-ink', 'c-on-nav-ink']);
+      const expected = tokens(theme);
+      for (const name of tokenNames) expect(actual[name], `${theme}: --${name}`).toBe(expected.get(name));
+      expect(actual['c-nav-ink'], `${theme}: меню имеет токен navInk`).not.toBe('');
+      expect(actual['c-on-nav-ink'], `${theme}: текст меню имеет токен onNavInk`).not.toBe('');
+      expect(contrast(expected.get('c-text-heading')!, expected.get('c-accent-light')!), `${theme}: выбранный пункт`).toBeGreaterThanOrEqual(4.5);
+    }
+    const terminalStyles = await page.locator('#terminal, #terminal *').evaluateAll(elements => elements.map(element => {
+      const style = getComputedStyle(element);
+      return { fontSize: style.fontSize, radius: style.borderTopLeftRadius };
+    }));
+    for (const style of terminalStyles) {
+      expect(style.fontSize, 'единый кегль терминала').toBe('14px');
+      expect(style.radius, 'без скруглений').toBe('0px');
+    }
+  });
+});

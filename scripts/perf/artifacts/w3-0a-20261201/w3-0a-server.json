@@ -1,0 +1,569 @@
+{
+ "base": "http://127.0.0.1:5599",
+ "projectId": "c2e3d4f5-0002-4b6c-9d0e-1f2a3b4c5d6e",
+ "dataDir": "/srv/ccs/w3-synth",
+ "n": 30,
+ "coldFrom": 0,
+ "coldCount": 30,
+ "phases": [
+  "repeat",
+  "history"
+ ],
+ "startedAt": "2026-12-01T20:26:31Z",
+ "warmup": {
+  "sessions": {
+   "status": 200,
+   "ttfbMs": 155.47,
+   "totalMs": 156.192,
+   "bytes": 339600
+  },
+  "fidx": {
+   "status": 200,
+   "ttfbMs": 409.769,
+   "totalMs": 409.861,
+   "bytes": 22675
+  }
+ },
+ "repeat": {
+  "sessions": {
+   "n": 30,
+   "ok": 30,
+   "serverMs": {
+    "n": 30,
+    "missing": 0,
+    "p50": 49.8,
+    "p95": 56.9,
+    "min": 28.6,
+    "max": 59.6
+   },
+   "ttfbMs": {
+    "n": 30,
+    "missing": 0,
+    "p50": 50.2,
+    "p95": 58.3,
+    "min": 29.3,
+    "max": 59.4
+   },
+   "totalMs": {
+    "n": 30,
+    "missing": 0,
+    "p50": 50.9,
+    "p95": 59.1,
+    "min": 29.8,
+    "max": 60.0
+   },
+   "bytes": [
+    339600
+   ]
+  },
+  "featuresIndex": {
+   "n": 30,
+   "ok": 30,
+   "serverMs": {
+    "n": 30,
+    "missing": 0,
+    "p50": 153.2,
+    "p95": 264.9,
+    "min": 120.5,
+    "max": 269.2
+   },
+   "ttfbMs": {
+    "n": 30,
+    "missing": 0,
+    "p50": 154.0,
+    "p95": 266.3,
+    "min": 121.4,
+    "max": 270.9
+   },
+   "totalMs": {
+    "n": 30,
+    "missing": 0,
+    "p50": 154.1,
+    "p95": 266.4,
+    "min": 121.5,
+    "max": 271.0
+   },
+   "bytes": [
+    22675
+   ]
+  }
+ },
+ "history": [
+  {
+   "csid": "3fcb4b70-f79a-7ffc-e71b-9592244ececa",
+   "sessionId": "2a438f2a-3172-f442-3bce-14ab261db1d4",
+   "name": "Разбор профилирования чатов",
+   "mib": 68.0,
+   "bytesOnDisk": 71303169,
+   "full": {
+    "rows": [
+     {
+      "serverMs": 1692.4475,
+      "ttfbMs": 1585.8,
+      "totalMs": 1693.2,
+      "bytes": 20818800,
+      "status": 200
+     },
+     {
+      "serverMs": 1465.6761,
+      "ttfbMs": 1363.7,
+      "totalMs": 1467.0,
+      "bytes": 20818800,
+      "status": 200
+     },
+     {
+      "serverMs": 1366.43,
+      "ttfbMs": 1278.2,
+      "totalMs": 1367.2,
+      "bytes": 20818800,
+      "status": 200
+     }
+    ],
+    "summary": {
+     "n": 3,
+     "ok": 3,
+     "serverMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 1465.7,
+      "p95": 1692.4,
+      "min": 1366.4,
+      "max": 1692.4
+     },
+     "ttfbMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 1363.7,
+      "p95": 1585.8,
+      "min": 1278.2,
+      "max": 1585.8
+     },
+     "totalMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 1467.0,
+      "p95": 1693.2,
+      "min": 1367.2,
+      "max": 1693.2
+     },
+     "bytes": [
+      20818800
+     ]
+    }
+   },
+   "page": {
+    "rows": [
+     {
+      "serverMs": 1814.4415,
+      "ttfbMs": 1715.7,
+      "totalMs": 1815.5,
+      "bytes": 20818876,
+      "status": 200
+     },
+     {
+      "serverMs": 1409.6562,
+      "ttfbMs": 1319.7,
+      "totalMs": 1410.5,
+      "bytes": 20818876,
+      "status": 200
+     },
+     {
+      "serverMs": 1409.684,
+      "ttfbMs": 1309.7,
+      "totalMs": 1410.4,
+      "bytes": 20818876,
+      "status": 200
+     }
+    ],
+    "summary": {
+     "n": 3,
+     "ok": 3,
+     "serverMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 1409.7,
+      "p95": 1814.4,
+      "min": 1409.7,
+      "max": 1814.4
+     },
+     "ttfbMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 1319.7,
+      "p95": 1715.7,
+      "min": 1309.7,
+      "max": 1715.7
+     },
+     "totalMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 1410.5,
+      "p95": 1815.5,
+      "min": 1410.4,
+      "max": 1815.5
+     },
+     "bytes": [
+      20818876
+     ]
+    }
+   }
+  },
+  {
+   "csid": "5dadc47c-959e-7b42-9368-293733ad743a",
+   "sessionId": "16afa777-9790-e40b-1428-4595d09003b6",
+   "name": "Оптимизация кэша ленты",
+   "mib": 57.0,
+   "bytesOnDisk": 59768833,
+   "full": {
+    "rows": [
+     {
+      "serverMs": 1180.934,
+      "ttfbMs": 1106.0,
+      "totalMs": 1181.5,
+      "bytes": 17622445,
+      "status": 200
+     },
+     {
+      "serverMs": 1145.3622,
+      "ttfbMs": 1067.0,
+      "totalMs": 1146.4,
+      "bytes": 17622445,
+      "status": 200
+     },
+     {
+      "serverMs": 1138.2389,
+      "ttfbMs": 1063.4,
+      "totalMs": 1139.8,
+      "bytes": 17622445,
+      "status": 200
+     }
+    ],
+    "summary": {
+     "n": 3,
+     "ok": 3,
+     "serverMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 1145.4,
+      "p95": 1180.9,
+      "min": 1138.2,
+      "max": 1180.9
+     },
+     "ttfbMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 1067.0,
+      "p95": 1106.0,
+      "min": 1063.4,
+      "max": 1106.0
+     },
+     "totalMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 1146.4,
+      "p95": 1181.5,
+      "min": 1139.8,
+      "max": 1181.5
+     },
+     "bytes": [
+      17622445
+     ]
+    }
+   },
+   "page": {
+    "rows": [
+     {
+      "serverMs": 1385.983,
+      "ttfbMs": 1300.4,
+      "totalMs": 1386.8,
+      "bytes": 17622521,
+      "status": 200
+     },
+     {
+      "serverMs": 866.6987,
+      "ttfbMs": 786.9,
+      "totalMs": 868.3,
+      "bytes": 17622521,
+      "status": 200
+     },
+     {
+      "serverMs": 936.7436,
+      "ttfbMs": 854.8,
+      "totalMs": 937.4,
+      "bytes": 17622521,
+      "status": 200
+     }
+    ],
+    "summary": {
+     "n": 3,
+     "ok": 3,
+     "serverMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 936.7,
+      "p95": 1386.0,
+      "min": 866.7,
+      "max": 1386.0
+     },
+     "ttfbMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 854.8,
+      "p95": 1300.4,
+      "min": 786.9,
+      "max": 1300.4
+     },
+     "totalMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 937.4,
+      "p95": 1386.8,
+      "min": 868.3,
+      "max": 1386.8
+     },
+     "bytes": [
+      17622521
+     ]
+    }
+   }
+  },
+  {
+   "csid": "b385bdba-6361-3f97-2cd5-bae9cb0fb446",
+   "sessionId": "8b4de266-5570-4571-79f4-1941fe595e1c",
+   "name": "Релиз и полноэкранная карта",
+   "mib": 43.0,
+   "bytesOnDisk": 45088769,
+   "full": {
+    "rows": [
+     {
+      "serverMs": 695.9604,
+      "ttfbMs": 655.1,
+      "totalMs": 696.6,
+      "bytes": 13159076,
+      "status": 200
+     },
+     {
+      "serverMs": 711.2299,
+      "ttfbMs": 648.6,
+      "totalMs": 711.9,
+      "bytes": 13159076,
+      "status": 200
+     },
+     {
+      "serverMs": 698.0417,
+      "ttfbMs": 630.0,
+      "totalMs": 698.7,
+      "bytes": 13159076,
+      "status": 200
+     }
+    ],
+    "summary": {
+     "n": 3,
+     "ok": 3,
+     "serverMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 698.0,
+      "p95": 711.2,
+      "min": 696.0,
+      "max": 711.2
+     },
+     "ttfbMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 648.6,
+      "p95": 655.1,
+      "min": 630.0,
+      "max": 655.1
+     },
+     "totalMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 698.7,
+      "p95": 711.9,
+      "min": 696.6,
+      "max": 711.9
+     },
+     "bytes": [
+      13159076
+     ]
+    }
+   },
+   "page": {
+    "rows": [
+     {
+      "serverMs": 855.7308,
+      "ttfbMs": 792.5,
+      "totalMs": 856.4,
+      "bytes": 13159152,
+      "status": 200
+     },
+     {
+      "serverMs": 731.7631,
+      "ttfbMs": 670.5,
+      "totalMs": 732.4,
+      "bytes": 13159152,
+      "status": 200
+     },
+     {
+      "serverMs": 751.4679,
+      "ttfbMs": 690.2,
+      "totalMs": 752.2,
+      "bytes": 13159152,
+      "status": 200
+     }
+    ],
+    "summary": {
+     "n": 3,
+     "ok": 3,
+     "serverMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 751.5,
+      "p95": 855.7,
+      "min": 731.8,
+      "max": 855.7
+     },
+     "ttfbMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 690.2,
+      "p95": 792.5,
+      "min": 670.5,
+      "max": 792.5
+     },
+     "totalMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 752.2,
+      "p95": 856.4,
+      "min": 732.4,
+      "max": 856.4
+     },
+     "bytes": [
+      13159152
+     ]
+    }
+   }
+  },
+  {
+   "csid": "9ed65ef5-2f89-e313-c3bc-d38b9582aff2",
+   "sessionId": "152e5fe7-99ea-6c7a-513d-eb75e69dbf23",
+   "name": "План по ускорению первого кадра",
+   "mib": 26.0,
+   "bytesOnDisk": 27262977,
+   "full": {
+    "rows": [
+     {
+      "serverMs": 505.4241,
+      "ttfbMs": 467.8,
+      "totalMs": 506.3,
+      "bytes": 7980890,
+      "status": 200
+     },
+     {
+      "serverMs": 533.2401,
+      "ttfbMs": 492.8,
+      "totalMs": 534.0,
+      "bytes": 7980890,
+      "status": 200
+     },
+     {
+      "serverMs": 530.207,
+      "ttfbMs": 489.6,
+      "totalMs": 531.0,
+      "bytes": 7980890,
+      "status": 200
+     }
+    ],
+    "summary": {
+     "n": 3,
+     "ok": 3,
+     "serverMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 530.2,
+      "p95": 533.2,
+      "min": 505.4,
+      "max": 533.2
+     },
+     "ttfbMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 489.6,
+      "p95": 492.8,
+      "min": 467.8,
+      "max": 492.8
+     },
+     "totalMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 531.0,
+      "p95": 534.0,
+      "min": 506.3,
+      "max": 534.0
+     },
+     "bytes": [
+      7980890
+     ]
+    }
+   },
+   "page": {
+    "rows": [
+     {
+      "serverMs": 584.8065,
+      "ttfbMs": 542.1,
+      "totalMs": 585.8,
+      "bytes": 7980966,
+      "status": 200
+     },
+     {
+      "serverMs": 517.3357,
+      "ttfbMs": 471.2,
+      "totalMs": 518.4,
+      "bytes": 7980966,
+      "status": 200
+     },
+     {
+      "serverMs": 499.3422,
+      "ttfbMs": 457.5,
+      "totalMs": 500.2,
+      "bytes": 7980966,
+      "status": 200
+     }
+    ],
+    "summary": {
+     "n": 3,
+     "ok": 3,
+     "serverMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 517.3,
+      "p95": 584.8,
+      "min": 499.3,
+      "max": 584.8
+     },
+     "ttfbMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 471.2,
+      "p95": 542.1,
+      "min": 457.5,
+      "max": 542.1
+     },
+     "totalMs": {
+      "n": 3,
+      "missing": 0,
+      "p50": 518.4,
+      "p95": 585.8,
+      "min": 500.2,
+      "max": 585.8
+     },
+     "bytes": [
+      7980966
+     ]
+    }
+   }
+  }
+ ]
+}

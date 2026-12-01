@@ -1,0 +1,104 @@
+{
+ "pid": 3665888,
+ "nRepeats": 3,
+ "config": {
+  "ReadCacheBudgetMiB": 256,
+  "ReadCacheMaxFileMiB": 20
+ },
+ "base": {
+  "rssBytes": 1575165952,
+  "counters": {
+   "workingSetBytes": 1575137280.0,
+   "gcCommittedBytes": 230207488.0,
+   "gcCollections": 0.0,
+   "gcTotalAllocated": 32288.0,
+   "gcHeapBytes": 154770528.0,
+   "gcHeapByGeneration": {
+    "poh": 57192.0,
+    "loh": 506416.0,
+    "gen1": 154206920.0,
+    "gen0": 0.0,
+    "gen2": 0.0
+   }
+  }
+ },
+ "warm": [
+  {
+   "csid": "3fcb4b70-f79a-7ffc-e71b-9592244ececa",
+   "ms": 2034.1,
+   "raw": "200 2.021314 20818800"
+  },
+  {
+   "csid": "3fcb4b70-f79a-7ffc-e71b-9592244ececa",
+   "ms": 182.3,
+   "raw": "200 0.169486 20818800"
+  },
+  {
+   "csid": "3fcb4b70-f79a-7ffc-e71b-9592244ececa",
+   "ms": 137.3,
+   "raw": "200 0.123559 20818800"
+  },
+  {
+   "csid": "5dadc47c-959e-7b42-9368-293733ad743a",
+   "ms": 1110.1,
+   "raw": "200 1.096548 17622445"
+  },
+  {
+   "csid": "5dadc47c-959e-7b42-9368-293733ad743a",
+   "ms": 157.4,
+   "raw": "200 0.145031 17622445"
+  },
+  {
+   "csid": "5dadc47c-959e-7b42-9368-293733ad743a",
+   "ms": 103.4,
+   "raw": "200 0.090613 17622445"
+  },
+  {
+   "csid": "b385bdba-6361-3f97-2cd5-bae9cb0fb446",
+   "ms": 757.7,
+   "raw": "200 0.743578 13159076"
+  },
+  {
+   "csid": "b385bdba-6361-3f97-2cd5-bae9cb0fb446",
+   "ms": 84.9,
+   "raw": "200 0.072222 13159076"
+  },
+  {
+   "csid": "b385bdba-6361-3f97-2cd5-bae9cb0fb446",
+   "ms": 83.0,
+   "raw": "200 0.070914 13159076"
+  },
+  {
+   "csid": "9ed65ef5-2f89-e313-c3bc-d38b9582aff2",
+   "ms": 471.4,
+   "raw": "200 0.457274 7980890"
+  },
+  {
+   "csid": "9ed65ef5-2f89-e313-c3bc-d38b9582aff2",
+   "ms": 62.3,
+   "raw": "200 0.050097 7980890"
+  },
+  {
+   "csid": "9ed65ef5-2f89-e313-c3bc-d38b9582aff2",
+   "ms": 61.7,
+   "raw": "200 0.047927 7980890"
+  }
+ ],
+ "afterHeavy": {
+  "rssBytes": 2949365760,
+  "counters": {
+   "workingSetBytes": 2949349376.0,
+   "gcCommittedBytes": 230207488.0,
+   "gcCollections": 0.0,
+   "gcTotalAllocated": 49184.0,
+   "gcHeapBytes": 154770528.0,
+   "gcHeapByGeneration": {
+    "poh": 57192.0,
+    "loh": 506416.0,
+    "gen1": 154206920.0,
+    "gen0": 0.0,
+    "gen2": 0.0
+   }
+  }
+ }
+}

@@ -11,20 +11,37 @@
 // до покраски (layoutDisplayLines): \n делит текст на строки, длинная строка
 // переносится по ширине — в кадр не попадает сырого \n никогда.
 //
+// Ячейка несёт стиль (CLI-TUI-11): роль элемента из палитры tui/palette.ts, не цвет и не
+// строку SGR. Кадр хранит его как часть состояния, diff сравнивает вместе с текстом, а
+// исполняет — только TuiScreen: он один переводит стиль в SGR и знает, есть ли в этом
+// терминале цвет.
+//
 // Сам diff ничего не пишет: единственный писатель stdout — TuiScreen (tui/screen.ts).
 
 import { cellWidth, graphemes, splitAtCells, truncateToCells } from './cells.ts';
 import { sanitizeForTerminal } from '../terminal/sanitize.ts';
 import type { Rect } from './layout.ts';
+import type { StyleId } from './palette.ts';
 
-/** Ячейка кадра: графемный кластер и его ширина (1 или 2; 0 — продолжение wide-символа). */
-export type Cell = { ch: string; width: number };
+/**
+ * Ячейка кадра: графемный кластер, его ширина (1 или 2; 0 — продолжение wide-символа)
+ * и стиль (CLI-TUI-11). Стиль — часть состояния ячейки, а не украшение: заливка
+ * выбранной строки и приглушённая meta — то же различие, что сам текст, и diff
+ * обязан его заметить. Значения — только из палитры (tui/palette.ts).
+ */
+export type Cell = { ch: string; width: number; style: StyleId };
 
 /** Незменяемый снимник кадра: rows.length === height, width каждой строки === frame.width. */
 export type Frame = { width: number; height: number; rows: Cell[][] };
 
-/** Одна запись diff: текст, начинающийся в (row, col); col — ячейка, не code unit. */
-export type FrameWrite = { row: number; col: number; text: string };
+/** Ряд одного стиля внутри записи diff. */
+export type FrameSegment = { text: string; style: StyleId };
+
+/**
+ * Одна запись diff: ряды, начинающиеся в (row, col); col — ячейка, не code unit.
+ * Рядов несколько, когда строка после col разноцветная: каждый — свой SGR.
+ */
+export type FrameWrite = { row: number; col: number; segments: FrameSegment[] };
 
 export type FrameDiff = {
   /** true — кадр несравним с previous (первый кадр, смена размера, resize): писать всё. */
@@ -34,7 +51,7 @@ export type FrameDiff = {
 
 function emptyRow(width: number): Cell[] {
   const row: Cell[] = [];
-  for (let col = 0; col < width; col += 1) row.push({ ch: ' ', width: 1 });
+  for (let col = 0; col < width; col += 1) row.push({ ch: ' ', width: 1, style: 'default' });
   return row;
 }
 
@@ -116,8 +133,12 @@ export class FrameBuffer {
    * серверные OSC/CSI/control-байты в stdout мимо неё. Текст с \n рисуется построчно
    * внутри Rect (строка i — в row rect.y+i, за rect.height не выходит); за правый
    * край — обрезка по ячейкам. Пустой Rect — no-op.
+   *
+   * Стиль (CLI-TUI-11) — роль элемента из палитры; по умолчанию 'default' — терминальные
+   * цвета пользователя. Заликается ровно то, что нарисовано: Rect не закрашивается сам,
+   * фон выбранной строки даёт её же текст, дополненный до ширины (fitLine в view.ts).
    */
-  paintText(rect: Rect, text: string): void {
+  paintText(rect: Rect, text: string, style: StyleId = 'default'): void {
     if (rect.width <= 0 || rect.height <= 0 || text === '') return;
     const clean = normalizeFrameText(text);
     if (clean === '') return;
@@ -131,7 +152,7 @@ export class FrameBuffer {
       let col = rect.x;
       for (const cluster of graphemes(fitted)) {
         if (col >= rect.x + rect.width) break;
-        this.setCell(row, col, cluster.text, cluster.width);
+        this.setCell(row, col, cluster.text, cluster.width, style);
         col += cluster.width;
       }
     }
@@ -146,16 +167,45 @@ export class FrameBuffer {
     };
   }
 
-  private setCell(row: Cell[], col: number, ch: string, width: number): void {
-    row[col] = { ch, width };
+  private setCell(row: Cell[], col: number, ch: string, width: number, style: StyleId): void {
+    row[col] = { ch, width, style };
     // wide-символ занимает две ячейки: продолжение не может остаться старым текстом —
     // иначе diff посчитал бы его неизменным и оставил бы на экране мусор.
-    if (width === 2 && col + 1 < this.width) row[col + 1] = { ch: '', width: 0 };
+    // Продолжение несёт тот же стиль: его фон — часть заливки той же ячейки.
+    if (width === 2 && col + 1 < this.width) row[col + 1] = { ch: '', width: 0, style };
   }
 }
 
-function rowText(row: Cell[]): string {
-  return row.map((cell) => cell.ch).join('');
+/** Строка неизменна только при том же тексте И тех же стилях: заливка — тоже изменение. */
+function rowEquals(previous: Cell[], next: Cell[]): boolean {
+  for (let col = 0; col < next.length; col += 1) {
+    const prev = previous[col]!;
+    const cell = next[col]!;
+    if (prev.ch !== cell.ch || prev.width !== cell.width || prev.style !== cell.style) return false;
+  }
+  return true;
+}
+
+/**
+ * Ряды строки от col до её конца, склеенные по стилю: соседние ячейки одного стиля —
+ * один ряд (одна SGR), смена стиля — новый ряд. Пустых рядов нет: ряд без текста
+ * ничего бы не сказал терминалу.
+ */
+function rowSegments(row: Cell[], from: number): FrameSegment[] {
+  const segments: FrameSegment[] = [];
+  let text = '';
+  let style: StyleId | null = null;
+  for (let col = from; col < row.length; col += 1) {
+    const cell = row[col]!;
+    if (style === null || cell.style !== style) {
+      if (text !== '') segments.push({ text, style: style! });
+      text = '';
+      style = cell.style;
+    }
+    text += cell.ch;
+  }
+  if (text !== '') segments.push({ text, style: style! });
+  return segments;
 }
 
 /**
@@ -176,26 +226,24 @@ export function diffFrames(previous: Frame | null, next: Frame): FrameDiff {
   const writes: FrameWrite[] = [];
   if (!comparable) {
     for (let row = 0; row < next.height; row += 1) {
-      writes.push({ row, col: 0, text: rowText(next.rows[row]!) });
+      writes.push({ row, col: 0, segments: rowSegments(next.rows[row]!, 0) });
     }
     return { full: true, writes };
   }
   for (let row = 0; row < next.height; row += 1) {
     const prevRow = previous!.rows[row]!;
     const nextRow = next.rows[row]!;
-    if (rowText(prevRow) === rowText(nextRow)) continue; // строка целиком одинаковая
+    if (rowEquals(prevRow, nextRow)) continue; // строка целиком одинаковая — и по тексту, и по стилям
     let col = 0;
     while (col < next.width) {
       const prev = prevRow[col]!;
       const cell = nextRow[col]!;
-      if (prev.ch !== cell.ch || prev.width !== cell.width) break;
+      if (prev.ch !== cell.ch || prev.width !== cell.width || prev.style !== cell.style) break;
       col += Math.max(1, cell.width);
     }
-    let text = '';
-    for (let c = col; c < next.width; c += 1) text += nextRow[c]!.ch;
     // Отличающаяся строка пишется безусловно: текст из пробелов — затирание старого
     // хвоста; без этой записи он оставался бы на экране до ближайшего resize.
-    writes.push({ row, col, text });
+    writes.push({ row, col, segments: rowSegments(nextRow, col) });
   }
   return { full: false, writes };
 }

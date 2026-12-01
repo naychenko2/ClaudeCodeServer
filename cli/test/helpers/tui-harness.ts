@@ -181,6 +181,7 @@ function emptySnapshot(): SessionSnapshot {
     streamTail: '',
     pending: [],
     permissionCount: 0,
+    permission: null,
     model: null,
   };
 }
@@ -406,6 +407,8 @@ export function parseBuffer(chunks: string[], width: number, height: number): Sc
 export type HarnessOptions = {
   width: number;
   height: number;
+  /** Capability цвета экрана (CLI-TUI-11): не указан — как у настоящего терминала (env). */
+  color?: boolean;
   /** Ответы fake-fetch: путь URL → тело. */
   fetch?: (url: string) => unknown;
   /**
@@ -531,6 +534,7 @@ export function makeHarness(options: HarnessOptions): Harness {
     },
     clearTimeoutFn: () => {},
     synchronizedOutput: false,
+    color: options.color,
   });
 
   // Одиночный Esc опознаётся подставным таймером: тест не ждёт реальных 30 мс.

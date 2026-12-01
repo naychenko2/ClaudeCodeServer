@@ -96,18 +96,27 @@ test('удаление выбранного id: сосед по старой п�
   assert.equal(tail.selectedId(), 'chat-2');
 });
 
-test('окно не прыгает, пока выбор внутри; подтягивается минимально при выходе за край', () => {
+test('окно — страница: шаг внутри страницы окно не двигает, за её край — следующая целая страница', () => {
   const ids = makeIds(30);
   const { n } = nav(ids);
   n.select('chat-5');
   const start = n.windowStart();
+  assert.equal(start, 0); // начало кратно размеру окна — тот же счёт, что у индикатора страницы
   assert.ok(start <= 4 && 4 < start + LIST_WINDOW); // выбор внутри окна
-  n.move(1); // шаг внутри окна — окно не сдвинулось
+  n.move(1); // шаг внутри страницы — окно не сдвинулось
   assert.equal(n.windowStart(), start);
-  // Дойти до нижнего края окна: следующий шаг обязан подтянуть окно ровно на один.
+  // Дойти до нижнего края страницы: следующий шаг открывает следующую целую страницу.
   while (n.selectedIndex() < start + LIST_WINDOW - 1) n.move(1);
   n.move(1);
-  assert.equal(n.windowStart(), start + 1);
+  assert.equal(n.windowStart(), start + LIST_WINDOW);
+  // Окно и индикатор не могут разойтись при любом способе выбора: начало окна кратно
+  // его размеру, и выбранный пункт всегда внутри окна (CLI-TUI-11, M1).
+  for (const id of ['chat-1', 'chat-9', 'chat-17', 'chat-30']) {
+    n.select(id);
+    assert.equal(n.windowStart() % LIST_WINDOW, 0, `окно после select(${id}) не кратна странице`);
+    const position = n.selectedIndex();
+    assert.ok(n.windowStart() <= position && position < n.windowStart() + LIST_WINDOW);
+  }
 });
 
 test('пустой список: null и пустое окно; возврат непустого — выбор с первого пункта', () => {

@@ -52,6 +52,13 @@ export type SessionSnapshot = {
   pending: readonly PendingMessage[];
   /** Число ожидающих ответов запросов разрешения. */
   permissionCount: number;
+  /**
+   * Текущий ожидающий запрос (тот, на который ждёт ответ): инструмент и его аргумент.
+   * Без него экран умел сказать только «ждём разрешения» — и панель разрешения спрашивала,
+   * не называя, что именно разрешать (CLI-TUI-11, M3). Это состояние очереди разрешения,
+   * а не вторая его копия: null — ожидающих нет.
+   */
+  permission: { toolName: string; toolInput: unknown } | null;
   /** Модель текущего чата; null — до session_started. */
   model: string | null;
 };

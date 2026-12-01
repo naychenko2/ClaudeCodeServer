@@ -895,6 +895,13 @@ export class TuiApp {
       case 'filterOpen':
         this.openFilter();
         return;
+      case 'clearFilter':
+        // Кнопка «Очистить фильтр» пустого списка: снять набранный фильтр. Слой фильтра
+        // остаётся открытым — тот же путь, что Backspace до пустого значения: список
+        // показан снова, ничего не закрывается.
+        this.filterText = '';
+        this.scheduleFrame();
+        return;
       case 'queueOpen':
         await this.dispatchCommand('/queue', []);
         return;

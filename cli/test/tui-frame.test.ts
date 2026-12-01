@@ -88,8 +88,8 @@ test('frame: первый кадр — full, все строки включая 
   // resize, когда на экране старое содержимое (доработка CLI-TUI-9: «мусор не затирается
   // даже на resize»). На первом кадре лишние пробелы безвредны — экран чист.
   assert.deepEqual(diff.writes, [
-    { row: 0, col: 0, text: 'кадр    ' },
-    { row: 1, col: 0, text: '        ' },
+    { row: 0, col: 0, segments: [{ text: 'кадр    ', style: 'default' }] },
+    { row: 1, col: 0, segments: [{ text: '        ', style: 'default' }] },
   ]);
 });
 
@@ -100,7 +100,7 @@ test('frame: точечная правка — один run от первой di
   buffer.paintText({ id: 'main', x: 2, y: 0, width: 10, height: 1 }, 'XX');
   const diff = diffFrames(previous, buffer.snapshot());
   assert.equal(diff.full, false);
-  assert.deepEqual(diff.writes, [{ row: 0, col: 2, text: 'XXд     ' }]);
+  assert.deepEqual(diff.writes, [{ row: 0, col: 2, segments: [{ text: 'XXд     ', style: 'default' }] }]);
   // вторая строка не изменилась — записей нет.
   assert.ok(!diff.writes.some((w) => w.row === 1));
 });
@@ -114,12 +114,36 @@ test('frame: укорочение/очистка строки до пробел�
   shortened.paintText({ id: 'main', x: 0, y: 0, width: 10, height: 1 }, 'аб');
   const diff = diffFrames(previous.snapshot(), shortened.snapshot());
   assert.equal(diff.full, false);
-  assert.deepEqual(diff.writes, [{ row: 0, col: 2, text: '        ' }]);
+  assert.deepEqual(diff.writes, [{ row: 0, col: 2, segments: [{ text: '        ', style: 'default' }] }]);
   // Полная очистка строки: весь ряд — пробелы, затирание от первой ячейки.
   const cleared = new FrameBuffer(10, 1);
   const clearDiff = diffFrames(previous.snapshot(), cleared.snapshot());
   assert.equal(clearDiff.full, false);
-  assert.deepEqual(clearDiff.writes, [{ row: 0, col: 0, text: '          ' }]);
+  assert.deepEqual(clearDiff.writes, [{ row: 0, col: 0, segments: [{ text: '          ', style: 'default' }] }]);
+});
+
+test('frame: тот же текст с другим стилем — изменение: заливка строки тоже пишется', () => {
+  const previous = new FrameBuffer(8, 1);
+  previous.paintText({ id: 'main', x: 0, y: 0, width: 8, height: 1 }, 'строка  ');
+  const next = new FrameBuffer(8, 1);
+  // Тот же текст, но выбранный ряд: заливка ('selected') — такое же изменение кадра,
+  // как сам текст. Без него diff счёл бы строку неизменной и оставил бы её без цвета.
+  // Заликается ровно нарисованное: ряд дополнен до ширины самими словами строки (fitLine в view.ts).
+  next.paintText({ id: 'main', x: 0, y: 0, width: 8, height: 1 }, 'строка  ', 'selected');
+  const diff = diffFrames(previous.snapshot(), next.snapshot());
+  assert.deepEqual(diff.writes, [{ row: 0, col: 0, segments: [{ text: 'строка  ', style: 'selected' }] }]);
+});
+
+test('frame: разноцветная строка — один сегмент на каждый ряд своего стиля', () => {
+  const buffer = new FrameBuffer(16, 1);
+  buffer.paintText({ id: 'main', x: 0, y: 0, width: 10, height: 1 }, 'имя строки');
+  buffer.paintText({ id: 'main', x: 11, y: 0, width: 5, height: 1 }, 'meta', 'meta');
+  const diff = diffFrames(null, buffer.snapshot());
+  assert.deepEqual(diff.writes[0]!.segments, [
+    { text: 'имя строки ', style: 'default' },
+    { text: 'meta', style: 'meta' },
+    { text: ' ', style: 'default' },
+  ]);
 });
 
 test('frame: правка wide-символа на пробел затерает обе его ячейки', () => {

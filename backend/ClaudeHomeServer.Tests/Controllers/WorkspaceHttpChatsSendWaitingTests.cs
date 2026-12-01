@@ -37,11 +37,23 @@ namespace ClaudeHomeServer.Tests.Controllers;
 ///   краснеет ровно тест квоты (единица возвращена: 0 вместо 1).
 /// </summary>
 [Trait("Category", "Host")]
-public class WorkspaceHttpChatsSendWaitingTests : IDisposable
+public class WorkspaceHttpChatsSendWaitingTests : IClassFixture<WorkspaceHttpChatsSendWaitingTests.Hosts>
 {
-    private readonly TestWebApplicationFactory _factory = new();
+    /// <summary>
+    /// Хост на весь класс (вложенная фикстура), а не на тест: раньше класс поднимал полный хост на
+    /// каждый тест — это вес класса под параллелью, а не проверка (сторож HostPerClassRatchet).
+    /// Общее состояние тесты не делят: каждый сам ставит флаг владельца, заводит свой чат/свою
+    /// персону-координатор с уникальным тегом и обращается только к своим id — сброс стора в
+    /// конструкторе не нужен. Клиент — свой на тест-экземпляр: конструктор xUnit выполняется
+    /// перед каждым тестом.
+    /// </summary>
+    public sealed class Hosts : TestWebApplicationFactory
+    {
+    }
 
-    public void Dispose() => _factory.Dispose();
+    private readonly TestWebApplicationFactory _factory;
+
+    public WorkspaceHttpChatsSendWaitingTests(Hosts hosts) => _factory = hosts;
 
     private HttpClient Client => _factory.CreateAuthenticatedClient();
 

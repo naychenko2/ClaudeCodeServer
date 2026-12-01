@@ -32,13 +32,24 @@ namespace ClaudeHomeServer.Tests.Controllers;
 /// • вернуть дефолт Preempt в резолвере (flag-ON без параметров) — краснеет флаг-ON тест.
 /// </summary>
 [Trait("Category", "Host")]
-public class WorkspaceHttpChatsSendSteeredTests : IDisposable
+public class WorkspaceHttpChatsSendSteeredTests : IClassFixture<WorkspaceHttpChatsSendSteeredTests.Hosts>
 {
+    /// <summary>
+    /// Хост на весь класс (вложенная фикстура), а не на тест: раньше класс поднимал полный хост на
+    /// каждый тест — это вес класса под параллелью, а не проверка (сторож HostPerClassRatchet).
+    /// Общее состояние тесты не делят: каждый сам ставит флаг владельца и заводит свои чаты,
+    /// обращается только к своим id — сброс стора в конструкторе не нужен. Клиент — свой на
+    /// тест-экземпляр: конструктор xUnit выполняется перед каждым тестом.
+    /// </summary>
+    public sealed class Hosts : TestWebApplicationFactory
+    {
+    }
+
     private const string SteeredHint = "принято в идущий ход; отдельного ответа на эту реплику не будет";
 
-    private readonly TestWebApplicationFactory _factory = new();
+    private readonly TestWebApplicationFactory _factory;
 
-    public void Dispose() => _factory.Dispose();
+    public WorkspaceHttpChatsSendSteeredTests(Hosts hosts) => _factory = hosts;
 
     private HttpClient Client => _factory.CreateAuthenticatedClient();
 

@@ -129,6 +129,16 @@ public static class CoreSeamsGlue
         // Composition/NotesTasksGlue.cs (S6-1).
         services.AddNotesTaskBridge(config);
 
+        // Шов каркаса поиска по чатам (CS-1): Main-адаптер делегирует SessionStore и
+        // ChatHistoryService. Регистрация БЕЗУСЛОВНАЯ (не в Register вертикали): шов
+        // живёт в DI при любом гейте `Subsystems:chat-search:Enabled`, потребляет его
+        // только активная вертикаль ChatSearch. Реализация sink'а IChatSearchChangeSink —
+        // вертикаль (CS-3), в ChatHistoryService он подключается опциональной
+        // зависимостью на шаге индексера, обязательной зависимости от ChatSearch вне
+        // вертикали нет.
+        services.AddSingleton<ClaudeHomeServer.Services.ChatSearch.IChatSearchSource,
+            ClaudeHomeServer.Services.Composition.ChatSearchSourceAdapter>();
+
         // Этап 5, Ф4: шов ISessionBroadcaster (Core) → SessionHubBroadcaster (Main, поверх
         // IHubContext<SessionHub>). Префиксы групп "user_"/"project_" собираются только здесь —
         // потребители больше не видят SignalR напрямую.

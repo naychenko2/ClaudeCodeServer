@@ -26,7 +26,7 @@ import { SUBSYSTEMS } from '../subsystems';
 // (fal, glif, youtube, …) не включены: это не IAppSubsystem и в ActiveKeys
 // бэка не попадают.
 const BACKEND_KEYS = [
-  'architecture', 'audioeditor', 'backgrounds', 'changelog', 'code-graph', 'deploy',
+  'architecture', 'audioeditor', 'backgrounds', 'changelog', 'chat-search', 'code-graph', 'deploy',
   'dossiers', 'git', 'imageeditor', 'images', 'knowledge', 'llm', 'memory', 'notes',
   'plugins', 'project-icons', 'project-services', 'reader', 'skills', 'spend',
   'tasks', 'test-runs', 'tts', 'video', 'videoeditor', 'yandex',

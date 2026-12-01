@@ -116,7 +116,7 @@ public class SubsystemDisableMatrixTests : IClassFixture<SubsystemDisableMatrixT
         // Статические вертикали — строки Program.cs:593..669.
         "git", "code-graph", "dossiers", "llm", "memory", "knowledge", "video", "yandex",
         "reader", "images", "tts", "deploy", "backgrounds", "project-icons", "project-services",
-        "test-runs", "changelog", "tasks", "skills", "plugins",
+        "test-runs", "changelog", "tasks", "skills", "plugins", "chat-search",
         // Динамические модули — DynamicModules (index 0 — __stub).
         "__stub", "notes", "spend", "imageeditor", "architecture", "audioeditor", "videoeditor",
         // Строки ядра — RecordCore(Program.cs): не `IAppSubsystem`, гейта нет, не отключаются.
@@ -223,6 +223,11 @@ public class SubsystemDisableMatrixTests : IClassFixture<SubsystemDisableMatrixT
 
     // Соседи, которые обязаны остаться живыми при любом выключенном ключе (пункт 4).
     private static readonly string[] NeighborProbes = ["/api/projects", "/api/tasks"];
+
+    // Каркасные вертикали без привязанной ручки на текущем шаге (CS-1: вертикаль поиска
+    // по чатам без контроллера — он CS-2). Точный список с причиной и шагом, куда ручка
+    // приедет; появление ручки снимает строку. Прецедент точных списков — TestStubKeys.
+    private static readonly string[] SkeletonKeys = ["chat-search"];
 
     private readonly Hosts _hosts;
 
@@ -628,6 +633,11 @@ public class SubsystemDisableMatrixTests : IClassFixture<SubsystemDisableMatrixT
         foreach (var key in MatrixKeys)
         {
             if (!RowOf(rows, key).GetProperty("canDisable").GetBoolean()) continue;
+            // Каркасные вертикали (CS-1): строка стора есть, ручки ещё нет — контроллер
+            // приезжает в CS-2, тогда строка списка удаляется и сторож снова мерит ключ.
+            // Точный список, а не префикс: как TestStubKeys — вертикаль, обретшая ручку,
+            // выходит из него удалением строки, а не правкой условия.
+            if (SkeletonKeys.Contains(key)) continue;
             if (RoutesOf(key).Count == 0 && McpNamesOf(key).Count == 0) empty.Add(key);
         }
 

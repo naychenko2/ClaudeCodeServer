@@ -740,7 +740,12 @@ builder.Services.AddSubsystems(builder.Configuration,
     // (PluginStore) и IPluginDirSource (каталоги для --plugin-dir). Листовая:
     // потребители (ClaudeSession, мост панели) берут IPluginDirSource/IPluginCapability
     // опционально через Core-швы, порядок с остальными не связан.
-    new ClaudeHomeServer.Services.Plugins.PluginsSubsystem());
+    new ClaudeHomeServer.Services.Plugins.PluginsSubsystem(),
+    // ChatSearch (CS-1, разрез «быстрый поиск по чатам»): каркас отключаемой вертикали
+    // поиска по чатам. Листовая: шов IChatSearchSource — безусловный Main-адаптер в
+    // CoreSeamsGlue (реализация sink'а и сервисы вертикали подключаются CS-2/CS-3),
+    // обязательных зависимостей от неё вне вертикали нет.
+    new ClaudeHomeServer.Services.ChatSearch.ChatSearchSubsystem());
 
 // Строки ядра состава (S2b-1): функциональность продукта, которая не `IAppSubsystem` —
 // сессии и чат, проекты, вход, файлы. Они всегда в процессе, гейта не имеют и в панели

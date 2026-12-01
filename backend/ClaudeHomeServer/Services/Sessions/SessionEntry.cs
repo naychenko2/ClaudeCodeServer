@@ -461,19 +461,27 @@ public enum PendingKind { Agent, User, Report, SteerRestore, AgentSteerRestore }
 // PendingLock; поля состояния меняются под ним. Состояние удаляется из реестра после отказа
 // и после чтения restore; ClaimedSteerIds при этом не трогается — дедуп поздних вердиктов
 // держит именно он.
-public sealed class SteerIntakeState
+// internal: состояние живёт на internal SessionEntry и читается только внутри сборки и
+// тестов (InternalsVisibleTo); публичной поверхности ему не нужно.
+internal sealed class SteerIntakeState
 {
-    // AG-4: состояние приёма несёт полную атрибуцию подачи — те же имена и глубину, что были
-    // в вызове. Состояние — единственный носитель атрибуции между приёмом и постановкой
-    // restore: без него начальный приём, restore, repair и model replay не могли бы
-    // использовать одно и то же авторство, и агентский стир превращался бы в человеческий
+    // AG-4: состояние приёма несёт полную атрибуцию подачи — те же имена, глубину и источник,
+    // что были в вызове. Состояние — единственный носитель атрибуции между приёмом и
+    // постановкой restore: без него начальный приём, restore, repair и model replay не могли
+    // бы использовать одно и то же авторство, и агентский стир превращался бы в человеческий
     // SteerRestore. Имена человека — null (их отрезает предикат допуска), агента — заполнены.
-    public SteerIntakeState(string steerId, string text, string? senderConnectionId = null,
+    // AG-4-REWORK (ревью 67c7e869): источник — обязательный параметр: kind восстановления
+    // выбирается по нему, а не по глубине (предикат AG-3 пропускает «персона ИЛИ глубина»,
+    // и persona-only подача с agentDepth = 0 остаётся агентской). Каждый конструктор обязан
+    // назвать свой источник — умолчания нет.
+    public SteerIntakeState(string steerId, string text, TurnIntake.SteerSource source,
+        string? senderConnectionId = null,
         string? senderPersonaId = null, string? senderOrigin = null, string? senderChatName = null,
         string? senderUserId = null, int agentDepth = 0)
     {
         SteerId = steerId;
         Text = text;
+        Source = source;
         SenderConnectionId = senderConnectionId;
         SenderPersonaId = senderPersonaId;
         SenderOrigin = senderOrigin;
@@ -498,10 +506,14 @@ public sealed class SteerIntakeState
     public string? SenderChatName { get; }
     public string? SenderUserId { get; }
     public int AgentDepth { get; }
-    // Признак «реплика агента» — ровно то же правило, что у записи (RecordAcceptedUserMessageAsync:
-    // agentDepth ≥ 1): им выбирается kind постановки (AgentSteerRestore/SteerRestore) и путь
-    // доставки (QueueAgent/agent replay против human replay).
-    public bool ViaAgent => AgentDepth >= 1;
+    // AG-4-REWORK (ревью 67c7e869): признак «реплика агента» — источник приёма (SteerSource),
+    // а не глубина: допуск AG-3 принимает агентскую подачу по «персоне ИЛИ глубине», поэтому
+    // persona-only стир с agentDepth = 0 — тоже агент. Им выбирается kind постановки
+    // (AgentSteerRestore/SteerRestore) и путь доставки (QueueAgent/agent replay против
+    // human replay). Глубина (AgentDepth) остаётся отдельной атрибуцией подачи и на выбор
+    // kind не влияет: прежний ViaAgent = AgentDepth >= 1 удалён — его единственный
+    // потребитель (TurnProcessHost) читает Source.
+    public TurnIntake.SteerSource Source { get; }
 
     // RunContinuationsAsynchronously: ожидающий restore не должен продолжать внутри замка/потока
     // завершившего приём.

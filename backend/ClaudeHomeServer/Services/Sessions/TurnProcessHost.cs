@@ -332,9 +332,15 @@ public sealed class TurnProcessHost
         // AG-4: kind и авторство — из состояния приёма: агентский стир остаётся агентской
         // записью (AgentSteerRestore: имена, глубина, QueueAgent-путь доставки), человеческий
         // — человеческой. Флаги и метка — те же, что были при приёме.
+        // AG-4-REWORK (ревью 67c7e869): kind — по источнику приёма (Source), а не по глубине:
+        // допуск AG-3 принимает агентскую подачу по «персоне ИЛИ глубине», и persona-only стир
+        // (agentDepth = 0) иначе получил бы человеческий SteerRestore — HumanMessageAccepted,
+        // снимок хода в композере и человеческое продолжение WorkLoop. Глубина — отдельная
+        // атрибуция, она едет в доставку (AgentDepth), но kind не выбирает.
         var result = await _queue.EnqueuePendingAsync(sessionId, entry, state.Text,
             state.SenderPersonaId, state.SenderOrigin, state.AgentDepth,
-            kind: state.ViaAgent ? PendingKind.AgentSteerRestore : PendingKind.SteerRestore,
+            kind: state.Source == TurnIntake.SteerSource.Agent
+                ? PendingKind.AgentSteerRestore : PendingKind.SteerRestore,
             senderChatName: state.SenderChatName, senderUserId: state.SenderUserId,
             steerId: steerId,
             historyRecorded: state.Recorded, livePublished: state.LivePublished,
@@ -412,7 +418,11 @@ public sealed class TurnProcessHost
         // постановка без имён и флагов, что была раньше. До настоящей постановки без состояния
         // дело не доходит: ключ при этом занят, и вызов решает upgrade-ветка.
         var ok = await EnqueueOrUpgradeSteerAsync(sessionId, entry,
-            state ?? new SteerIntakeState(steerId, text), modelReplay: true);
+            // AG-4-REWORK: «голой» фолбэк-записи источник неизвестен (состояние уже прочитано
+            // или снято терминалом) — сохраняется прежнее поведение: источник Human, при
+            // занятом ключе до выбора kind дело не доходит (решает upgrade-ветка).
+            state ?? new SteerIntakeState(steerId, text, TurnIntake.SteerSource.Human),
+            modelReplay: true);
         // Состояние приёма прочитано — из реестра оно убирается (ClaimedSteerIds остаётся:
         // дедуп поздних вердиктов держит он, а не состояние). На QueueFull постановка не
         // удалась — состояние держится: повторный restore обязан прочитать настоящие флаги.

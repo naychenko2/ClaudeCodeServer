@@ -538,7 +538,9 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         var steerId = Guid.NewGuid().ToString("N");
         // AG-4: состояние приёма несёт всю атрибуцию вызова — из него она доедет до restore,
         // repair и model replay одной и той же, какой была при приёме.
-        var state = new SteerIntakeState(steerId, text, senderConnectionId,
+        // AG-4-REWORK (ревью 67c7e869): и источник приёма — из него restore выбирает kind:
+        // инвариант «kind совпадает с источником подачи», а не с глубиной подачи.
+        var state = new SteerIntakeState(steerId, text, source, senderConnectionId,
             senderPersonaId, senderOrigin, senderChatName, senderUserId, agentDepth);
         lock (entry.PendingLock) entry.SteerIntakes[steerId] = state;
 

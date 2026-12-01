@@ -761,4 +761,39 @@ public class SessionsControllerTests : IClassFixture<SessionsControllerTests.Hos
             new[] { new { type = "url", id = "https://example.com" } });
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
+
+    // ─── UTF-8 в отдаче history-ручек (W3 B2) ────────────────────────────────────────────────
+
+    // Кириллица в wire-ответе — литералом UTF-8, ни одного \uXXXX-эскейпа, во всех ветках
+    // (плоский/хвост/страница). camelCase и строковые дискриминаторы enum — прежние.
+    [Fact]
+    public async Task GetHistory_КириллицаЛитералом_ВсеВетки()
+    {
+        var (projectId, sessionId, firstAnchorFp) = await SeedTwoTurnsAsync(await CreateProjectAsync());
+
+        async Task<string> RawAsync(string url)
+        {
+            var response = await _client.GetAsync(url);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            var raw = await response.Content.ReadAsStringAsync();
+            JsonSerializer.Deserialize<JsonElement>(raw); // ответ обязан оставаться валидным JSON
+            return raw;
+        }
+
+        // Плоская ветка (прежний контракт без параметров окна)
+        var flat = await RawAsync($"/api/projects/{projectId}/sessions/{sessionId}/history");
+        flat.Should().Contain("\"первый\"", "кириллица — литералом UTF-8");
+        flat.Should().NotContain("\\u04", "ни одного \\uXXXX-эскейпа");
+        // Конверт прежний: camelCase-поля и строковый дискриминатор полиморфизма
+        flat.Should().Contain("\"kind\":\"user_message\"");
+
+        // Ветка хвоста (after+fp)
+        var tail = await RawAsync(
+            $"/api/projects/{projectId}/sessions/{sessionId}/history?after=2&fp={firstAnchorFp}");
+        tail.Should().Contain("ответ 2").And.NotContain("\\u04");
+
+        // Постраничная ветка (ранняя страница: limit+before)
+        var page = await RawAsync($"/api/projects/{projectId}/sessions/{sessionId}/history?limit=2&before=3");
+        page.Should().Contain("ответ 1").And.NotContain("\\u04");
+    }
 }

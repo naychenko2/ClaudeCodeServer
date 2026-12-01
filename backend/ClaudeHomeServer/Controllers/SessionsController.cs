@@ -334,24 +334,27 @@ public class SessionsController(SessionManager sessions, ProjectManager projects
         // after>=0 и before — два разных окна одного запроса: не молча выбираем ветку, а 400
         // (after=-1 — «курсора нет», он с before допустим как ранняя страница)
         if (after is >= 0 && before is not null)
-            return BadRequest(new { error = "after и before в одном запросе исключают друг друга" });
+            return HistoryJsonOptions.BadRequest("after и before в одном запросе исключают друг друга");
 
         var history = await sessions.GetHistoryAsync(sessionId);
 
         // Ни одного параметра окна (fp в одиночку — как раньше: не окно) — прежний контракт:
-        // полный список как плоский массив
+        // полный список как плоский массив.
+        // Тело и 400 — общими опциями HistoryJsonOptions (W3 B2): кириллица литералом UTF-8
+        // вместо \uXXXX (ответ 68-МиБ чата — 20,8 МБ разжатых, литералы режут его вдвое);
+        // camelCase/строковые enum прежние, глобальные MVC-опции не тронуты.
         if (after is null && limit is null && before is null)
-            return Ok(history);
+            return HistoryJsonOptions.Ok(history);
 
         // before — индекс, ДО которого (эксклюзивно) отдать сообщения. Несуществующий индекс
         // (за пределами истории или отрицательный) — 400, как требует инвариант задачи
         if (before is not null && !ChatHistoryPaginator.IsCursorValid(history.Count, before.Value))
-            return BadRequest(new { error = "Курсор before указывает за пределы истории" });
+            return HistoryJsonOptions.BadRequest("Курсор before указывает за пределы истории");
 
         // Ключ кэша — csid (HistoryKeyOf): отпечатки префиксов не пересчитываются на каждый запрос
         var window = ChatHistoryTail.Compute(history, after, fp, limit, before,
             _prefixFpCache.GetOrCompute(session.ClaudeSessionId ?? sessionId, history));
-        return Ok(window);
+        return HistoryJsonOptions.Ok(window);
     }
 
     [HttpDelete("{sessionId}")]

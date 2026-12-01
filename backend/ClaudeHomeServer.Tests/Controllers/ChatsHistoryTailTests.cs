@@ -211,4 +211,78 @@ public class ChatsHistoryTailTests(TestWebApplicationFactory factory)
 
         resp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
+
+    // ─── UTF-8 в отдаче history-ручек (W3 B2) ────────────────────────────────────────────────
+
+    // Кириллица в wire-ответе — литералом UTF-8, ни одного \uXXXX-эскейпа, во всех ветках
+    // (плоский/хвост/страница). camelCase и строковые дискриминаторы enum — прежние.
+    [Fact]
+    public async Task КириллицаЛитералом_ВсеВетки()
+    {
+        var id = await CreateChatWithHistoryAsync();
+        var fp = ChatHistoryTail.PrefixFingerprint(TwoTurns(), 2);
+
+        async Task<string> RawAsync(string url)
+        {
+            var resp = await _client.GetAsync(url);
+            resp.StatusCode.Should().Be(HttpStatusCode.OK);
+            var raw = await resp.Content.ReadAsStringAsync();
+            JsonSerializer.Deserialize<JsonElement>(raw); // ответ обязан оставаться валидным JSON
+            return raw;
+        }
+
+        var flat = await RawAsync($"/api/chats/{id}/history");
+        flat.Should().Contain("\"первый\"", "кириллица — литералом UTF-8");
+        flat.Should().NotContain("\\u04", "ни одного \\uXXXX-эскейпа");
+        flat.Should().Contain("\"kind\":\"user_message\""); // конверт прежний
+
+        var tail = await RawAsync($"/api/chats/{id}/history?after=2&fp={fp}");
+        tail.Should().Contain("ответ 2").And.NotContain("\\u04");
+
+        var page = await RawAsync($"/api/chats/{id}/history?limit=2&before=3");
+        page.Should().Contain("ответ 1").And.NotContain("\\u04");
+    }
+
+    // Проектная сессия с той же посеянной историей, что у CreateChatWithHistoryAsync
+    private async Task<string> CreateProjectSessionWithHistoryAsync(string projectId)
+    {
+        var csid = "chat-parity-" + Guid.NewGuid().ToString("N")[..16];
+        using (var scope = factory.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<ChatHistoryService>().SaveAsync(csid, TwoTurns());
+
+        var resp = await _client.PostAsJsonAsync($"/api/projects/{projectId}/sessions", new { mode = "auto", resumeSessionId = csid });
+        resp.EnsureSuccessStatusCode();
+        var session = JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync());
+        return session.GetProperty("id").GetString()!;
+    }
+
+    private async Task<string> CreateProjectAsync()
+    {
+        var dir = Path.Combine(factory.TempDir, "parity_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        var resp = await _client.PostAsJsonAsync("/api/projects", new { name = "ParityProject", rootPath = dir });
+        resp.EnsureSuccessStatusCode();
+        var json = JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync());
+        return json.GetProperty("id").GetString()!;
+    }
+
+    // Паритет веток (W3 A1) и общая кодировка (B2): одинаковая история и одинаковый запрос
+    // к обеим ручкам — побайтово одинаковые тела: тот же конверт, та же литеральная UTF-8.
+    [Fact]
+    public async Task ПаритетСПроектнойРучкой_ТотЖеТелоПобайтно()
+    {
+        var chatId = await CreateChatWithHistoryAsync();
+        var projectId = await CreateProjectAsync();
+        var sessionId = await CreateProjectSessionWithHistoryAsync(projectId);
+        var fp = ChatHistoryTail.PrefixFingerprint(TwoTurns(), 2);
+
+        var chatRaw = await (await _client.GetAsync($"/api/chats/{chatId}/history?after=2&fp={fp}"))
+            .Content.ReadAsStringAsync();
+        var projectRaw = await (await _client.GetAsync(
+            $"/api/projects/{projectId}/sessions/{sessionId}/history?after=2&fp={fp}"))
+            .Content.ReadAsStringAsync();
+
+        projectRaw.Should().Be(chatRaw, "один запрос к обеим ручкам — один и тот же конверт и кодировка");
+        chatRaw.Should().Contain("ответ 2").And.NotContain("\\u04");
+    }
 }

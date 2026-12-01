@@ -790,22 +790,24 @@ public class ChatsController(SessionManager sessions, ProjectManager projects, F
 
         // after>=0 и before — два разных окна одного запроса: 400, а не молчаливый выбор ветки
         if (after is >= 0 && before is not null)
-            return BadRequest(new { error = "after и before в одном запросе исключают друг друга" });
+            return HistoryJsonOptions.BadRequest("after и before в одном запросе исключают друг друга");
 
         var history = await sessions.GetHistoryAsync(id);
 
-        // Ни одного параметра окна (fp в одиночку — как раньше: не окно) — прежний плоский массив
+        // Ни одного параметра окна (fp в одиночку — как раньше: не окно) — прежний плоский массив.
+        // Тело и 400 — общими с проектной ручкой опциями HistoryJsonOptions (W3 B2): кириллица
+        // литералом UTF-8 вместо \uXXXX; паритет веток (W3 A1) держится и опциями — одни на обе.
         if (after is null && limit is null && before is null)
-            return Ok(history);
+            return HistoryJsonOptions.Ok(history);
 
         // before — несуществующий индекс (за пределами истории или отрицательный) — 400
         if (before is not null && !ChatHistoryPaginator.IsCursorValid(history.Count, before.Value))
-            return BadRequest(new { error = "Курсор before указывает за пределы истории" });
+            return HistoryJsonOptions.BadRequest("Курсор before указывает за пределы истории");
 
         // Ключ кэша — csid (HistoryKeyOf): отпечатки префиксов не пересчитываются на каждый запрос
         var window = ChatHistoryTail.Compute(history, after, fp, limit, before,
             _prefixFpCache.GetOrCompute(session.ClaudeSessionId ?? id, history));
-        return Ok(window);
+        return HistoryJsonOptions.Ok(window);
     }
 
     // Обновить название чата по текущей переписке (AI-хаб): в отличие от авто-имени по первому

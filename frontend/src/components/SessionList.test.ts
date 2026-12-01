@@ -1170,13 +1170,17 @@ describe('SessionList: L3 мемоизация производных и дер�
     root.unmount();
   });
 
-  it('порция архива «Показать ещё»: ровно один пересчёт дерева; производные и группировка не тронуты', async () => {
-    // Архивных 41 > порции 40 — под списком кнопка «Показать ещё 1 из 1»
+  it('порция архива «Показать ещё»: ни одного пересчёта дерева и деревьев групп; производные не тронуты', async () => {
+    // Архивных 41 > порции 40 — под списком кнопка «Показать ещё 1 из 1».
+    // Инвариант после правки по вердикту ревью D1: дерево и деревья групп строятся на
+    // matchesFilters без окна (окно — только этап монтажа), догрузка порции их не
+    // пересчитывает. Мутация «окно внутри isVisible» (isVisible в tree/groupTreeOpts
+    // снова с windowShownIds): кейс красный на assert'е дерева «пересчёта нет».
     const archived = Array.from({ length: 41 }, (_, i) => sL3(`a${i}`, { isArchived: true }));
     const { container, root } = await mountL3({
       filters: { archivedOnly: true },
       sessions: archived,
-      index: { features: [], chats: {} }, // групп нет — группировка и её деревья не при чём
+      index: { features: [], chats: {} }, // групп фич нет; дерево строится в группе «Без фичи»
     });
     const base = snap();
     expect(base.tree, 'дерево построено').toBeGreaterThanOrEqual(1);
@@ -1184,12 +1188,12 @@ describe('SessionList: L3 мемоизация производных и дер�
     expect(btn, 'кнопки «Показать ещё» нет').toBeTruthy();
     await act(async () => { container.fireClick(btn!); });
     const after = snap();
-    expect(after.tree - base.tree, 'дерево — ровно один пересчёт на новую порцию').toBe(1);
+    expect(after.tree - base.tree, 'дерево не зависит от окна — пересчёта нет').toBe(0);
+    expect(after.gtree - base.gtree, 'деревья групп не зависят от окна — пересчёта нет').toBe(0);
     expect(after.filtered - base.filtered, 'состав filtered не изменился (порция — не фильтр)').toBe(0);
     expect(after.scoped - base.scoped).toBe(0);
     expect(after.numbers - base.numbers).toBe(0);
     expect(after.features - base.features).toBe(0);
-    expect(after.gtree - base.gtree, 'деревья групп зависят от порции — ровно один пересчёт').toBe(1);
     expect(parentOfText(container, 'Показать ещё'), 'после раскрытия порции кнопки нет').toBeNull();
     root.unmount();
   });
@@ -1368,6 +1372,65 @@ describe('SessionList: D1 окно монтажа', () => {
     // доходит до обработчика и упирается в single-flight флаг
     await act(async () => { container.fireClick(btn!); container.fireClick(btn!); });
     expect(countCards(container), 'прироста ровно одна порция').toBe(80);
+    root.unmount();
+  });
+
+  // Проба вердикта ревью (D1, major): окно не входит в видимость дерева — метрики
+  // свёрнутых веток считаются по полному видимому составу; окно применяется только на
+  // этапе монтажа. Фикстура: 31 филлер + корень + 10 детей (42 > порции 40) — по
+  // плоской сортировке окно закрывает корень и первых 8 детей (k9, k10 — вне).
+  // Мутация «окно внутри isVisible» (windowShownIds обратно в предикате дерева и его
+  // deps): первый кейс красный на счётчике (chevron даёт 8), L3-кейс «порция архива» —
+  // на пересчёте дерева. Второй кейс держит этап монтажа: его мутация — отсутствие
+  // mountNodes (краснеют уже существующие кейсы «ровно 40 карточек»).
+  const d1TreeFix = () => {
+    const ts = (min: number) => new Date(Date.parse('2026-10-18T18:00:00Z') - min * 60000).toISOString();
+    const fillers = Array.from({ length: 31 }, (_, i) => sD1(i + 1, { updatedAt: ts(i + 1) }));
+    const treeRoot = sD1(101, { name: 'TREE root', updatedAt: ts(32) });
+    const kids = Array.from({ length: 10 }, (_, i) => sD1(102 + i, { name: `TREE k${i + 1}`, parentSessionId: 'd101', updatedAt: ts(33 + i) }));
+    return [...fillers, treeRoot, ...kids];
+  };
+  const d1Chevrons = (container: _FakeNode): _FakeNode[] => {
+    const out: _FakeNode[] = [];
+    const walk = (n: _FakeNode) => {
+      const a = n._attrs['aria-label'];
+      if (typeof a === 'string' && a.startsWith('Развернуть:')) out.push(n);
+      for (const c of n.childNodes) walk(c);
+    };
+    walk(container);
+    return out;
+  };
+
+  it('окно и дерево: chevron свёрнутой ветки — полный состав детей, не оконный', async () => {
+    const { container, root } = await mountD1({ sessions: d1TreeFix(), groupBy: 'days' });
+    expect(btnMore(container), 'окно режет состав — кнопки «Показать ещё» нет').toBeTruthy();
+    const before = d1Chevrons(container);
+    expect(before.length, 'один контроль свёрнутой ветки').toBe(1);
+    expect(String(before[0]._attrs['aria-label']), 'счётчик до догрузки — по полному составу').toContain('вложенных чатов 10');
+    // Догрузка без раскрытия ветки: счётчик тот же (дерево на окно не пересобирается)
+    const btn = btnMore(container);
+    expect(btn, 'кнопки «Показать ещё» нет').toBeTruthy();
+    await act(async () => { container.fireClick(btn!); });
+    const after = d1Chevrons(container);
+    expect(after.length, 'после догрузки тот же один контроль').toBe(1);
+    expect(String(after[0]._attrs['aria-label']), 'счётчик после догрузки не изменился').toContain('вложенных чатов 10');
+    // Раскрытие ветки (окно уже снято): все 10 детей в DOM
+    await act(async () => { container.fireClick(after[0]); });
+    for (let i = 1; i <= 10; i++) expect(hasCardTitle(container, `TREE k${i}`), `после раскрытия k${i} нет в DOM`).toBe(true);
+    root.unmount();
+  });
+
+  it('окно и рендер: раскрытая ветка монтирует только детей в окне, догрузка их показывает', async () => {
+    const { container, root } = await mountD1({ sessions: d1TreeFix(), groupBy: 'days' });
+    const chevrons = d1Chevrons(container);
+    expect(chevrons.length, 'один контроль свёрнутой ветки').toBe(1);
+    await act(async () => { container.fireClick(chevrons[0]); });
+    for (let i = 1; i <= 8; i++) expect(hasCardTitle(container, `TREE k${i}`), `ребёнок в окне k${i}`).toBe(true);
+    for (let i = 9; i <= 10; i++) expect(hasCardTitle(container, `TREE k${i}`), `ребёнок вне окна k${i} в DOM`).toBe(false);
+    const btn = btnMore(container);
+    expect(btn, 'кнопки «Показать ещё» нет').toBeTruthy();
+    await act(async () => { container.fireClick(btn!); });
+    for (let i = 9; i <= 10; i++) expect(hasCardTitle(container, `TREE k${i}`), `после догрузки k${i} нет в DOM`).toBe(true);
     root.unmount();
   });
 

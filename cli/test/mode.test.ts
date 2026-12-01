@@ -1,4 +1,6 @@
-// Решение о режиме (CLI-TUI-10, разрез §4): таблица flag/profile/stdin/stdout/TERM.
+// Решение о режиме (CLI-TUI-10, разрез §4 + доработка auto-default): таблица
+// flag/profile/stdin/stdout/TERM. Без флага и профиля на поддержанном TTY — TUI;
+// строковый — по --no-tui, по профилю repl и там, где полноэкранный невозможен.
 // Чистая функция — реальных потоков и терминалов здесь нет: capabilities подставные,
 // и весь список путей проверяется без TTY.
 
@@ -22,8 +24,25 @@ function caps(overrides: Partial<TerminalCapabilities> = {}): TerminalCapabiliti
 
 // ── таблица: флаг ─────────────────────────────────────────────────────────────
 
-test('mode: без флага на живом TTY — REPL (auto-default не включён)', () => {
-  assert.deepEqual(resolveMode([], null, caps()), { kind: 'repl' });
+test('mode: без флага на живом TTY с поддержанным терминалом — TUI (auto-default)', () => {
+  assert.deepEqual(resolveMode([], null, caps()), { kind: 'tui' });
+});
+
+test('mode: без флага на TTY с неопознанным терминалом — REPL без ошибки', () => {
+  // Явной просьбы о TUI нет — молчаливый строковый путь корректен: здесь, в отличие
+  // от явного --tui, человек не просил полноэкранный и не ждёт объяснения.
+  assert.deepEqual(resolveMode([], null, caps({ term: 'dumb' })), { kind: 'repl' });
+  assert.deepEqual(resolveMode([], null, caps({ term: 'linux' })), { kind: 'repl' });
+  assert.deepEqual(resolveMode([], null, caps({ term: null })), { kind: 'repl' });
+  // legacy conhost: Windows без Windows Terminal.
+  assert.deepEqual(resolveMode([], null, caps({ term: null, platform: 'win32' })), { kind: 'repl' });
+});
+
+test('mode: без флага на Windows Terminal — TUI (поддержанный терминал без Unix TERM)', () => {
+  assert.deepEqual(
+    resolveMode([], null, caps({ term: null, termProgram: 'WT', windowsTerminal: true, platform: 'win32' })),
+    { kind: 'tui' },
+  );
 });
 
 test('mode: --no-tui — REPL даже при поддержанном терминале', () => {

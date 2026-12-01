@@ -1536,7 +1536,12 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
           </ChatGroupingDnd>
         {windowRest > 0 && (
           <div style={{ display: 'flex', justifyContent: 'center', padding: `${SP.xs + SP.xxs}px 0 0` }}>
-            <Button variant="ghost" size="sm" onClick={showMore}>
+            {/* На мобиле — тач-высота text-кнопки как в соседних control'ах списка
+                (FilterBar «Сбросить всё»): не меньше 40 (замер ui_probe: 34) */}
+            <Button
+              variant="ghost" size="sm" onClick={showMore}
+              style={isMobile ? { minHeight: 40 } : undefined}
+            >
               Показать ещё {Math.min(windowRest, ARCHIVE_PAGE)} из {windowRest}
             </Button>
           </div>

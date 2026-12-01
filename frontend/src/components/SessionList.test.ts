@@ -1258,7 +1258,7 @@ describe('SessionList: D1 окно монтажа', () => {
   });
 
   async function mountD1(opts: {
-    sessions: Session[]; groupBy: string;
+    sessions: Session[]; groupBy: string; isMobile?: boolean;
     index?: import('../types/featureIndex').FeaturesIndex;
   }) {
     featuresIndexTest.reset();
@@ -1272,7 +1272,7 @@ describe('SessionList: D1 окно монтажа', () => {
     const root = createRoot(container);
     leakedRoots.push(root); // кейс снимает сам; при падении — снимет afterEach
     await act(async () => {
-      root.render(createElement(SessionList, { project, activeSession: null, onSelect: () => {} }));
+      root.render(createElement(SessionList, { project, activeSession: null, onSelect: () => {}, isMobile: opts.isMobile }));
     });
     return { container, root };
   }
@@ -1368,6 +1368,17 @@ describe('SessionList: D1 окно монтажа', () => {
     // доходит до обработчика и упирается в single-flight флаг
     await act(async () => { container.fireClick(btn!); container.fireClick(btn!); });
     expect(countCards(container), 'прироста ровно одна порция').toBe(80);
+    root.unmount();
+  });
+
+  // ui_probe-замер D1 на 360: кнопка «Показать ещё» вышла 34 px при пороге 40.
+  // Тач-высота text-кнопки на мобиле — тот же паттерн, что «Сбросить всё» в FilterBar.
+  // Мутация: убрать isMobile-ветку style у кнопки → кейс красный на assert'е minHeight.
+  it('360: кнопка «Показать ещё» высотой не меньше 40', async () => {
+    const { container, root } = await mountD1({ sessions: manyD1(100), groupBy: 'days', isMobile: true });
+    const btn = btnMore(container);
+    expect(btn, 'кнопки «Показать ещё» нет').toBeTruthy();
+    expect((btn!.style as { minHeight?: string }).minHeight, 'минимальной высоты кнопки на мобиле').toBe('40px');
     root.unmount();
   });
 

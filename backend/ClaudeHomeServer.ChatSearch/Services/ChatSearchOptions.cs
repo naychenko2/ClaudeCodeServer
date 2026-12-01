@@ -1,0 +1,40 @@
+namespace ClaudeHomeServer.Services.ChatSearch;
+
+// Опции и DTO поиска по индексу (CS-2). Потолки — I6 разреза: q≤200, limit≤50.
+// Верхний вызывающий (контроллер CS-4) резолвит строки пользователя, но индекс сам
+// ограничивает всё входящее — вызывающему нельзя доверять.
+public sealed class ChatSearchQuery
+{
+    public const int MaxQueryLength = 200;
+    public const int MaxLimit = 50;
+    public const int DefaultLimit = 20;
+
+    // Исходный запрос пользователя, а не FTS-выражение: MATCH строит индекс сам и
+    // передаёт его в SQL только параметром (I6: q не интерполируется в SQL).
+    public required string Q { get; init; }
+
+    public int Limit { get; init; } = DefaultLimit;
+}
+
+// Роль индексированной записи в ленте — для веса релевантности: человеческая реплика
+// весомее агентской и автоматической, ошибка — самый низкий вес (разрез Арх-1 §2).
+// В БД хранится строкой того же смысла.
+public enum ChatSearchRole { Human, Agent, Auto, Assistant, Error }
+
+// Фрагмент найденного текста: непрерывные отрезки, совпавшие части помечены.
+// Служебные маркеры snippet() разбираются здесь: сырой markup клиенту не уходит.
+public sealed record SearchPart(string Text, bool Match);
+
+// Строка результата поиска: одна строка на чат — лучшее сообщение в нём
+// (порядок кандидатов: bm25 → recency → chatId; при timestamp=null порядок внутри
+// истории определяет Ordinal).
+public sealed record ChatSearchHit(
+    string SessionId,
+    int Ordinal,
+    ChatSearchRole Role,
+    long? Timestamp,
+    IReadOnlyList<SearchPart> Parts);
+
+// Итог записи чата в индекс. NoOp — содержимое не изменилось (тот же content_hash
+// у всех записей и тот же их набор): повтор записи ничего не пишет.
+public sealed record ChatIndexOutcome(int Indexed, bool NoOp);

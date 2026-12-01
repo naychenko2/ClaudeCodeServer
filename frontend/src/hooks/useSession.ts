@@ -4,7 +4,7 @@ import { joinSession, leaveSession, onMessage, onReconnected, sendMessage, respo
 import { setRecallManifest } from '../lib/recallManifest';
 import { requestWakeLock, releaseWakeLock } from '../lib/wakeLock';
 import { api } from '../lib/api';
-import { applyHistoryReply, cursorQuery, type HistoryCursor } from '../lib/historyTail';
+import { applyHistoryReply, applyRenormalize, cursorQuery, type HistoryCursor } from '../lib/historyTail';
 import { denialCodeOf, denialTextOf } from '../features/projects/members/participantGate';
 import { getMeSnapshot } from '../lib/defaultPersona';
 import { applyServerMessage, serverHistoryNewer, resolveCardsFromHistory, adoptServerHistory, historyTurnFinished, initialChatState, consumeComposerRestore, teamImplementSnapshot, turnAlreadyEnded, type ChatState, type PendingChatMessage, type ComposerRestore } from '../lib/chatReducer';
@@ -62,24 +62,27 @@ const MAX_CACHED_SESSIONS = 8;
 // бюджета возможен только весом «последней покинутой». Число меняется одной строкой.
 const COLD_BUDGET_BYTES = 24 * 1024 * 1024;
 
-// Курсоры докачки истории (перф-2 B5): sid → нормализованный префикс прошлой загрузки
-// с переносом нормализатора + якорь сервера. Со вторым открытием чата просим у сервера
-// только хвост после якоря, а не всю историю целиком (до 2,5 МБ); при подтверждённом
-// отпечатке нормализуется только хвост (H4). Склейка и сброс — lib/historyTail.
+// Курсоры окна истории (перф-2 B5 + W3 A2): sid → сырое окно ленты + якорь сервера.
+// Со вторым открытием чата просим у сервера только то, чего в окне нет (хвост после
+// якоря), а не всю историю целиком (до 2,5 МБ); первый кадр — лимит окна
+// (INITIAL_FRAME_LIMIT). items стора — нормализованная проекция ровно окна: второго
+// полного экземпляра записей в памяти нет. Склейка и перенормировка — lib/historyTail.
 // Инвариант «курсор ⇔ лента»: курсор существует ровно пока в сторе есть лента этого чата —
 // отдельного штучного потолка у курсоров нет. Выселили сессию (evictColdSessions) — курсор
 // уходит вместе с ней; осиротевших курсоров (без ленты) быть не может.
 const _cursors = new Map<string, HistoryCursor>();
 
-// Результат применённой загрузки истории: items — нормализованная лента (полная,
-// структурно равная normalizeHistory по всей сырой истории); authoritative — ленту
-// надо заменить БЕЗ сверки «новее?»: пере-нормализация из-за смены deriveSpeakers,
-// старая нормализованная лента заведомо неправдива и сверкой по длине не ловится
+// Результат применённой загрузки истории: items — нормализованная проекция окна
+// (равная normalizeHistory по его сырым записям); authoritative — ленту надо заменить
+// БЕЗ сверки «новее?»: начальный кадр/reset (окно заменено страницей сервера — он
+// источник истины, а сверкой по длине окно проигрывает длинной живой ленте) и локальная
+// перенормировка при смене deriveSpeakers (старая проекция заведомо неверна и длиной
+// не ловится). Тёплый хвост — как раньше: подмена только если серверная лента новее.
 interface LoadResult { items: ChatItem[]; authoritative: boolean }
 
 // История чата: у проектной сессии — через /projects/{id}/sessions, у чата вне проекта — через /chats.
-// Возвращает НОРМАЛИЗОВАННУЮ ленту (префикс из курсора + нормализованный хвост), равную
-// normalizeHistory по полной истории, поэтому serverHistoryNewer и adoptServerHistory
+// Возвращает НОРМАЛИЗОВАННУЮ ПРОЕКЦИЮ окна (для корректного ответа — равную полной
+// нормализации на индексах окна), поэтому serverHistoryNewer и adoptServerHistory
 // работают с ней так же, как с загруженной целиком.
 async function loadHistory(sid: string, projectId?: string): Promise<LoadResult> {
   // Гонка двух загрузок подряд (hover-warm → открытие, конец хода): если для этого sid уже
@@ -90,13 +93,17 @@ async function loadHistory(sid: string, projectId?: string): Promise<LoadResult>
   if (inFlight) { try { await inFlight; } catch { /* чужой полёт упал — снимаем свой снимок заново */ } }
 
   const prev = _cursors.get(sid);
-  // Флаг нормализации текущей сессии. Префикс курсора построен со своим флагом
-  // (HistoryCursor.deriveSpeakers): флаг изменился — префикс построен по другому правилу
-  // и хвостом не продолжается, а хвостовой ответ не несёт записей префикса — просим
-  // полную историю и правим ленту ей (authoritative)
+  // Флаг нормализации текущей сессии. Окно нормализовано с другим флагом
+  // (HistoryCursor.deriveSpeakers): сырых записей достаточно для перенормировки локально —
+  // сервера не спрашиваем (W3 A2). Авторитетно без сверки: старая проекция неверна и
+  // длиной не ловится (derive-разделители не в PERSISTED_KINDS)
   const derive = getState(sid).isGroup === true;
-  const renormalize = !!prev && prev.deriveSpeakers !== derive;
-  const q = renormalize ? { after: -1 } : cursorQuery(prev);
+  if (prev && prev.deriveSpeakers !== derive) {
+    const r = applyRenormalize(prev, derive);
+    _cursors.set(sid, r.cursor);
+    return { items: r.items, authoritative: true };
+  }
+  const q = cursorQuery(prev);
   // Вес ответа мерит api по телу ответа (та же мера, что у офлайн-кэша, F3-S1a) —
   // обязательный аргумент applyHistoryReply с F3-S2a
   let replyBytes = 0;
@@ -133,7 +140,11 @@ async function loadHistory(sid: string, projectId?: string): Promise<LoadResult>
   let st = getState(sid);
   if (st.isShell) { st = { ...st, isShell: false }; touch(sid, st); }
   if (st.historyBytes !== applied.receivedBytes) touch(sid, { ...st, historyBytes: applied.receivedBytes });
-  return { items: applied.items, authoritative: renormalize };
+  // Начальный кадр и reset авторитетны (W3 A2): окно заменено страницей сервера — он
+  // источник истины, и сверка по длине сравнивала бы окно с живой лентой (окно короче).
+  // Тёплый хвост — как раньше: подмена только при serverHistoryNewer
+  const authoritative = !Array.isArray(reply) && (reply.reset || q.after < 0);
+  return { items: applied.items, authoritative };
 }
 
 // Общий in-flight promise истории на sid: параллельные запросы одного чата
@@ -284,7 +295,7 @@ function evictColdSessions() {
       // (items, курсор, вес, отметка прогрева). Статусные поля (isWaiting, isJoined,
       // статус хода, название) не трогаем.
       touch(sid, { ...s, items: [], isShell: true, historyBytes: 0 });
-      _cursors.delete(sid); // нормализованный префикс курсора — второй экземпляр ленты, без ленты он осиротел
+      _cursors.delete(sid); // сырое окно курсора живёт вместе с лентой: без ленты оно осиротело
       _warmed.delete(sid); // греть оболочку нечем: при возврате лента придёт полной, after=-1
       coldBytes -= bytes; // вес оболочки 0 — из суммы она выпадает
       keep--;
@@ -292,7 +303,7 @@ function evictColdSessions() {
     }
     _store.delete(sid);
     _lastSeen.delete(sid);
-    _cursors.delete(sid); // нормализованный префикс курсора — второй экземпляр ленты, держать его без ленты незачем
+    _cursors.delete(sid); // сырое окно курсора живёт вместе с лентой: держать его без ленты незачем
     // Выселенную сессию разрешаем греть заново: её ленты в сторе больше нет
     _warmed.delete(sid);
     coldBytes -= bytes;
@@ -671,12 +682,11 @@ export function warmSession(sid: string, projectId?: string, isGroup?: boolean) 
   if (isGroup !== undefined && getState(sid).isGroup !== isGroup)
     setState(sid, prev => ({ ...prev, isGroup }));
   loadHistoryOnce(sid, projectId)
-    .then(({ items, authoritative }) => {
-      setState(sid, prev => {
-        if (!authoritative && !serverHistoryNewer(items, prev.items)) return { ...prev, isHistoryLoading: false };
-        // Та же подмена, что и в остальных ветках: нерешённые карточки разрешения переносим
-        return { ...prev, items: adoptServerHistory(items, prev.items), isHistoryLoading: false };
-      });
+    .then(({ items }) => {
+      // Прогрев греет холодный чат: подмена без сверки «новее?» (W3 A2). У открытого
+      // чата здесь бываёт только локальная перенормировка при смене deriveSpeakers
+      // (loadHistory не спрашивает сервер) — она тоже правится без сверки
+      setState(sid, prev => ({ ...prev, items: adoptServerHistory(items, prev.items), isHistoryLoading: false }));
       _warmed.add(sid);
       // Прогрев кладёт сессию в стор: если холодных стало больше потолка, выселяем
       // старейшие (иначе наведение по списку копит кучу без ограничения)

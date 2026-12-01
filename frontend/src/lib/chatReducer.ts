@@ -173,9 +173,11 @@ function appendModelSwitched(items: ChatItem[], pill: ModelSwitchedItem): void {
 }
 
 // Состояние нормализатора истории: уже построенные элементы + перенос, нужный для
-// продолжения хвоста. Это ровно то, что хранит курсор докачки (lib/historyTail):
-// lastPersonaId/sawText — derive-разделитель на границе префикса и хвоста,
-// lastTs — фолбэк даты для ошибок без своей.
+// продолжения хвоста: lastPersonaId/sawText — derive-разделитель на границе префикса и
+// хвоста, lastTs — фолбэк даты для ошибок без своей. С W3 A2 курсор (lib/historyTail)
+// снимков нормализатора не хранит: он держит сырое окно, а его проекция — полный проход
+// normalizeHistory по окну (левый свёртка: префикс окна даёт те же элементы, что полная
+// нормализация на тех же индексах).
 export interface HistoryNormState {
   items: ChatItem[];
   lastPersonaId?: string;

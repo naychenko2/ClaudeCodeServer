@@ -37,9 +37,9 @@ describe('getHistoryTail — прокладка onBytes, live и chatScope', () 
   });
 
   it.each([
-    ['sessions', () => api.sessions.getHistoryTail('p1', 's1', { after: -1 }), 's1'],
-    ['chats', () => api.chats.getHistoryTail('c1', { after: -1 }), 'c1'],
-  ])('%s: after=-1 → live:false и chatScope по id', async (_n, call, sid) => {
+    ['sessions', () => api.sessions.getHistoryTail('p1', 's1', { after: -1, limit: 100 }), 's1'],
+    ['chats', () => api.chats.getHistoryTail('c1', { after: -1, limit: 100 }), 'c1'],
+  ])('%s: начальный кадр after=-1&limit → live:false и chatScope по id', async (_n, call, sid) => {
     await call();
     expect(lastOpts().live).toBe(false);
     expect(lastOpts().chatScope).toBe(sid);
@@ -48,10 +48,35 @@ describe('getHistoryTail — прокладка onBytes, live и chatScope', () 
   it.each([
     ['sessions', () => api.sessions.getHistoryTail('p1', 's1', { after: 5 })],
     ['chats', () => api.chats.getHistoryTail('c1', { after: 0 })],
-  ])('%s: after>=0 → live:true и chatScope undefined', async (_n, call) => {
+  ])('%s: after>=0 (хвост) → live:true и chatScope undefined', async (_n, call) => {
     await call();
     expect(lastOpts().live).toBe(true);
     expect(lastOpts().chatScope).toBeUndefined();
+  });
+
+  // Ранняя страница (W3 A2): live — ранние страницы в IndexedDB не копим (их ключ
+  // меняется с fp, а окно строится из начального кадра и хвостов)
+  it.each([
+    ['sessions', () => api.sessions.getHistoryTail('p1', 's1', { after: -1, before: 8, fp: 'f' }), 's1'],
+    ['chats', () => api.chats.getHistoryTail('c1', { after: -1, before: 8, fp: 'f' }), 'c1'],
+  ])('%s: before (ранняя страница) → live:true и chatScope undefined', async (_n, call) => {
+    await call();
+    expect(lastOpts().live).toBe(true);
+    expect(lastOpts().chatScope).toBeUndefined();
+  });
+
+  // Полный/начальный/хвостовой ответы не подменяют друг друга по одному ключу:
+  // ключ по-чатового класса включает URL (offline.ts chatClassKey) — разные запросы
+  // дают разные URL; хвост вообще не пишется в кэш (live)
+  it('полная выдача и начальный кадр — разные ключи по-чатового класса', async () => {
+    await api.chats.getHistory('c1');
+    const urlFull = lastUrl();
+    await api.chats.getHistoryTail('c1', { after: -1, limit: 100 });
+    const urlInit = (request.mock.calls[1] as [string])[0];
+    expect(urlInit).toContain('after=-1&limit=100');
+    expect(urlInit).not.toBe(urlFull); // разные URL → разные ключи одного чата
+    expect((request.mock.calls[1] as [string, Opts])[1].chatScope).toBe('c1');
+    expect(lastOpts().chatScope).toBe('c1');
   });
 });
 
@@ -79,5 +104,16 @@ describe('URL курсора докачки истории — after и fp', () 
   it('без fp (первая загрузка after=-1) → в URL только after', async () => {
     await api.sessions.getHistoryTail('p1', 's1', { after: -1 });
     expect(lastUrl()).toBe('/projects/p1/sessions/s1/history?after=-1');
+  });
+
+  // Начальный кадр (W3 A2): limit — после after; ранняя страница: before — после fp
+  it('начальный кадр с limit → after и limit в URL', async () => {
+    await api.chats.getHistoryTail('c1', { after: -1, limit: 100 });
+    expect(lastUrl()).toBe('/chats/c1/history?after=-1&limit=100');
+  });
+
+  it('ранняя страница → after, encoded fp и before в URL', async () => {
+    await api.chats.getHistoryTail('c1', { after: -1, before: 8, fp: 'a b' });
+    expect(lastUrl()).toBe('/chats/c1/history?after=-1&fp=a%20b&before=8');
   });
 });

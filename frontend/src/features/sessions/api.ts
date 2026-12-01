@@ -9,9 +9,16 @@ import type {
   Session, SessionContextEntry,
 } from '../../types';
 
-// Query-строка курсора докачки истории: after обязателен, fp — только для настоящего курсора
-export const historyCursorParams = (q: HistoryCursorQuery) =>
-  `after=${q.after}${q.fp ? `&fp=${encodeURIComponent(q.fp)}` : ''}`;
+// Query-строка окна истории (W3 A2): after обязателен (-1 — «начала окна нет»), fp — только
+// с настоящим курсором; limit — размер начального кадра (константа lib/historyTail), before —
+// эксклюзивная верхняя граница ранней страницы. Одна строка формата на обе вертикали.
+export const historyCursorParams = (q: HistoryCursorQuery) => {
+  let s = `after=${q.after}`;
+  if (q.fp) s += `&fp=${encodeURIComponent(q.fp)}`;
+  if (q.limit !== undefined) s += `&limit=${q.limit}`;
+  if (q.before !== undefined) s += `&before=${q.before}`;
+  return s;
+};
 
 // Методы домена; lib/api.ts подмешивает их в объект api spread'ом.
 export const sessionsApi = {
@@ -51,16 +58,22 @@ export const sessionsApi = {
       }); return sessionsApi.sessions.getContext(projectId, sessionId); },
     getHistory: (projectId: string, sessionId: string) =>
       request<unknown[]>(`/projects/${projectId}/sessions/${sessionId}/history`, { chatScope: sessionId }),
-    // Докачка хвоста истории по курсору сервера (см. lib/historyTail). after=-1 — первая
-    // загрузка (полная история + якорь), её можно кэшировать офлайн; настоящий курсор — live:
-    // хвост в офлайн-кэше был бы мусором (подстановка куска вместо ленты).
-    // Полная история — по-чатовой класс кэша: она тяжёлая (до 2,5 МБ на чат), и без своего
-    // потолка по-чатовые записи съедали бы общий бюджет кэша и росли вместе с числом чатов.
+    // Окно истории (см. lib/historyTail, W3 A2). after=-1&limit — начальный кадр: по-чатовой
+    // класс офлайн-кэша (он тяжёлый, и без своего потолка по-чатовые записи съедали бы
+    // общий бюджет кэша); его ключ отличается от ключа полной выдачи без параметров —
+    // полный/начальный/ранний ответы не подменяют друг друга по одному ключу.
+    // after≥0 (хвост) и before (ранняя страница) — live: хвост в кэше был бы мусором
+    // (подстановка куска вместо ленты), ранние страницы в IndexedDB не копим — окно
+    // строится из начального кадра и хвостов, а ключ ранней страницы меняется с fp.
     // onBytes — необязательный колбэк веса ответа (мера та же, что у офлайн-кэша)
     getHistoryTail: (projectId: string, sessionId: string, q: HistoryCursorQuery, onBytes?: (n: number) => void) =>
       request<HistoryReply>(
         `/projects/${projectId}/sessions/${sessionId}/history?${historyCursorParams(q)}`,
-        { live: q.after >= 0, chatScope: q.after < 0 ? sessionId : undefined, onBytes }),
+        {
+          live: q.after >= 0 || q.before !== undefined,
+          chatScope: q.after < 0 && q.before === undefined ? sessionId : undefined,
+          onBytes,
+        }),
     // «Итог сессии»: конспект сессии заметкой (флаг notes-session-summary).
     // Маршрут по id сессии — работает и для проектных сессий, и для чатов
     summary: (sessionId: string) =>

@@ -989,18 +989,25 @@ describe('useSession: дедуп запросов истории (перф-2 F4)
 
 describe('useSession: докачка истории по курсору (перф-2 B5)', () => {
   type Rec = { kind: string; [k: string]: unknown };
-  type Q = { after: number; fp?: string };
+  type Q = { after: number; fp?: string; limit?: number };
 
-  // Фейковый сервер: тот же алгоритм, что ChatHistoryTail.Compute на бэке. Якорь — последняя
-  // завершающая запись хода; отпечаток — слепок префикса до неё (здесь сам JSON префикса)
+  // Фейковый сервер: тот же оконный алгоритм, что ChatHistoryTail.Compute на бэке (W3 A1):
+  // якорь — последняя завершающая запись хода; отпечаток — слепок префикса до неё (здесь
+  // сам JSON префикса); start/total/cursor — окно ответа. reset с limit — хвостовая страница
+  const MAX_LIMIT = 500; // backend ChatHistoryPaginator.MaxLimit
   function serverTail(history: Rec[], q: Q) {
     let anchor = -1;
     history.forEach((r, i) => { if (r.kind === 'result' || r.kind === 'error' || r.kind === 'interrupted') anchor = i; });
     const fpOf = (i: number) => (i < 0 ? null : JSON.stringify(history.slice(0, i + 1)));
     const anchorFp = fpOf(anchor);
-    if (q.after < 0 || q.after >= history.length || fpOf(q.after) !== q.fp)
-      return { reset: true, messages: history, anchorIndex: anchor, anchorFp };
-    return { reset: false, messages: history.slice(q.after + 1), anchorIndex: anchor, anchorFp };
+    const total = history.length;
+    if (q.after < 0 || q.after >= total || fpOf(q.after) !== q.fp) {
+      if (q.limit === undefined)
+        return { reset: true, messages: [...history], anchorIndex: anchor, anchorFp, start: 0, total, hasMore: false, cursor: null as number | null };
+      const start = Math.max(0, total - Math.max(1, Math.min(q.limit, MAX_LIMIT)));
+      return { reset: true, messages: history.slice(start), anchorIndex: anchor, anchorFp, start, total, hasMore: start > 0, cursor: start > 0 ? start : null };
+    }
+    return { reset: false, messages: history.slice(q.after + 1), anchorIndex: anchor, anchorFp, start: q.after + 1, total, hasMore: q.after + 1 > 0, cursor: q.after + 1 };
   }
 
   const toolRunning = (): Rec => ({ kind: 'tool_use', id: 't1', name: 'Bash', input: {}, result: null });
@@ -1032,9 +1039,10 @@ describe('useSession: докачка истории по курсору (пер�
     let server: Rec[] = turn1();
     m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
 
-    // 1. первая загрузка — after=-1, сервер отдаёт всё и якорь
+    // 1. первая загрузка — начальный кадр after=-1&limit (W3 A2); история короче лимита —
+    // окно совпадает с выдачей целиком
     let chat = await reopen(null, sid);
-    expect(queries().at(-1)).toEqual({ after: -1 });
+    expect(queries().at(-1)).toEqual({ after: -1, limit: 100 });
     expect(chat.render().items).toEqual(normalizeHistory(server));
 
     // 2. пришёл идущий ход: инструмент без результата и недописанный текст (хвост после якоря)
@@ -1085,11 +1093,12 @@ describe('useSession: докачка истории по курсору (пер�
     chat.unmount();
   });
 
-  // H4: смена deriveSpeakers относительно курсора — префикс построен по другому правилу
-  // и хвостом не продолжается. Клиент обязан просить полную историю и править ей ленту
-  // без сверки «новее?» (старая нормализованная лента заведомо неверна, а по длине не
-  // отличается: derive-разделители не в PERSISTED_KINDS).
-  it('смена deriveSpeakers: полный запрос и пере-нормализация ленты с разделителями', async () => {
+  // W3 A2: смена deriveSpeakers относительно окна — сырых записей достаточно для
+  // перенормировки локально, сервера не спрашиваем (хвостовой ответ префикса не несёт,
+  // а просить ради этого весь файл — ровно то, что волна и убирает). Лента правится
+  // без сверки «новее?»: старая проекция заведомо неверна, а по длине не отличается
+  // (derive-разделители не в PERSISTED_KINDS).
+  it('смена deriveSpeakers: перенормировка окна локально, без нового запроса к серверу', async () => {
     const sid = nextSid();
     // Групповая история: в обоих ходах разные говорящие
     const server: Rec[] = [
@@ -1101,14 +1110,22 @@ describe('useSession: докачка истории по курсору (пер�
     // 1. Открытие как обычный чат: нормализация без разделителей, курсор с old-флагом
     let chat = await reopen(null, sid);
     expect(chat.render().items.some(it => it.kind === 'companion_switched')).toBe(false);
-    chat = await reopen(chat, sid); // хвост пуст, курсор live-флага не меняет
+    const callsBefore = m.getHistoryTail.mock.calls.length;
 
     // 2. Чат стал групповым (добавили участника): открытие с isGroup=true
     chat.unmount();
     chat = openChat(sid, undefined, true);
     await flush();
-    expect(queries().at(-1)).toEqual({ after: -1 }); // не хвост: полный запрос
+    expect(m.getHistoryTail.mock.calls.length).toBe(callsBefore); // ни одного нового запроса
     expect(chat.render().items).toEqual(normalizeHistory(server, { deriveSpeakers: true }));
+    chat.unmount();
+
+    // 3. Обратная смена — тоже локально: проекция без разделителей, окно цело
+    chat.unmount();
+    chat = openChat(sid, undefined, false);
+    await flush();
+    expect(m.getHistoryTail.mock.calls.length).toBe(callsBefore);
+    expect(chat.render().items).toEqual(normalizeHistory(server));
     chat.unmount();
   });
 
@@ -1176,6 +1193,95 @@ describe('useSession: докачка истории по курсору (пер�
     const cards = chat.render().items.filter(it => it.kind === 'permission_request');
     expect(cards).toHaveLength(1);
     expect(cards[0]).toMatchObject({ requestId: 'perm-1', resolved: false });
+    chat.unmount();
+  });
+
+  // W3 A2, холодный контракт: начальный кадр авторитетен — он заменяет ленту без сверки
+  // «новее?». Без этого окно проигрывает сверку по длине живой ленте с дельтами и лента
+  // остаётся с устаревшими (после якоря перезаписанными сервером) записями.
+  it('initial без курсора (холодный кадр): подмена без сверки, окно короче живой ленты', async () => {
+    const { _cursors } = __test;
+    const sid = nextSid();
+    const server: Rec[] = [...turn1()];
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+
+    const chat = await reopen(null, sid);
+    expect(chat.render().items).toEqual(normalizeHistory(server)); // страховка: окно = вся короткая история
+
+    // Живая лента ушла вперёд по live-дельтам (состояние посреди хода: карточки,
+    // новый текстовый блок) — она длиннее серверного окна
+    m.messageHandlers.forEach(h => h({ type: 'tool_use', sessionId: sid, id: 'x1', name: 'Bash', input: {} }));
+    m.messageHandlers.forEach(h => h({ type: 'tool_use', sessionId: sid, id: 'x2', name: 'Read', input: {} }));
+    m.messageHandlers.forEach(h => h({ type: 'text_delta', sessionId: sid, text: 'новый блок' }));
+    const live = chat.render().items;
+    expect(live.length).toBeGreaterThan(server.length); // страховка: живая лента длиннее окна
+
+    // Курсор снят (так делает выселение/оболочка): следующая загрузка — начальный кадр
+    _cursors.delete(sid);
+    emitStatus(sid, 'active'); // фоновая перезагрузка смотримого чата
+    await flush();
+
+    // Авторитетная подмена: лента = окно, несмотря на длину живой
+    expect(chat.render().items).toEqual(normalizeHistory(server));
+    chat.unmount();
+  });
+
+  // W3 A2, конкурентность: live-дельты во время начального кадра. Дельты применяются к
+  // ленте сразу и не делают ответ «устаревшим» (поколение мерится только курсором);
+  // пришедший кадр перестраивает ленту окном (после якоря сервер — источник), а
+  // live-only карточка разрешения — в середине хода — переносится adopt'ом.
+  it('live text/tool во время initial: поздний кадр применён, карточка переживает подмену', async () => {
+    const sid = nextSid();
+    // Сервер в середине второго хода: первый завершён, второй записан частично
+    const server: Rec[] = [...turn1(), user('второй'), text('печатает')];
+    const gate = deferred<unknown>();
+    m.getHistoryTail.mockImplementation(async (_s, q) => {
+      if (q.after < 0) return gate.promise; // начальный кадр «в полёте»
+      return serverTail(server, q);
+    });
+
+    const chat = openChat(sid);
+    await flush();
+
+    // Пока кадр в полёте, пришли live-дельты идущего хода: карточка инструмента и текст
+    m.messageHandlers.forEach(h => h({ type: 'tool_use', sessionId: sid, id: 'x1', name: 'Bash', input: {} }));
+    m.messageHandlers.forEach(h => h({ type: 'text_delta', sessionId: sid, text: 'печатает' }));
+    m.messageHandlers.forEach(h => h({ type: 'permission_request', sessionId: sid, requestId: 'perm-2', toolName: 'Bash', toolInput: {} }));
+    expect(chat.render().items.some(it => it.kind === 'tool_use' && it.id === 'x1')).toBe(true);
+
+    // Приходит начальный кадр: он не отброшен из-за ушедшей вперёд живой ленты
+    // (authoritative), окно — серверный состав; нерешённая карточка переносится
+    gate.resolve(serverTail(server, { after: -1 }));
+    await flush();
+
+    const items = chat.render().items;
+    expect(items).toEqual([...normalizeHistory(server), expect.objectContaining({ kind: 'permission_request', requestId: 'perm-2', resolved: false })]);
+    chat.unmount();
+  });
+
+  // W3 A2, тёплый хвост: serverHistoryNewer сохранён. Живая лента с неперсистентной
+  // карточкой и живой записью после якоря длиннее хвостового ответа — подмены нет,
+  // live-only не теряются. (Мутация «сравнивать и тёплый хвост без сверки» — красный.)
+  it('тёплый хвост: живая лента с live-only не подменяется более коротким ответом', async () => {
+    const sid = nextSid();
+    let server: Rec[] = [...DONE_TURN, user('второй'), text('делаю')]; // середина хода, якорь — первый ход
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+
+    const chat = await reopen(null, sid);
+    m.messageHandlers.forEach(h => h({ type: 'permission_request', sessionId: sid, requestId: 'perm-3', toolName: 'Bash', toolInput: {} }));
+    m.messageHandlers.forEach(h => h({ type: 'text_delta', sessionId: sid, text: ' и вот ещё живой хвост ответа' })); // живая дозапись после якоря
+    const live = chat.render().items;
+    expect(live.some(it => it.kind === 'permission_request' && it.requestId === 'perm-3')).toBe(true);
+
+    // Сервер дописал только tool_use (без текста): его окно не новее живой ленты
+    // (тот же счётный состав, живой последний текст длиннее серверного) — подмены нет,
+    // live-only целы
+    server = [...DONE_TURN, user('второй'), text('делаю'), { kind: 'tool_use', id: 't1', name: 'Bash', input: {} }];
+    emitStatus(sid, 'active');
+    await flush();
+
+    expect(chat.render().items).toBe(live); // та же лента: сравнение не дало подмены
+    expect(chat.render().items.some(it => it.kind === 'permission_request' && it.requestId === 'perm-3')).toBe(true);
     chat.unmount();
   });
 });

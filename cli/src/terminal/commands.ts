@@ -374,13 +374,23 @@ async function openThroughLive(
   return true;
 }
 
+/**
+ * Пустой чат — empty-state, а не молчание (тот же смысл, что start-screen в образце).
+ * Отметка и её продолжение — общий текст состояния с рендером ленты: tui/view.ts
+ * узнаёт пустой чат по этим строкам и ставит за ними «Показать команды». Свой текст
+ * пустого чата есть и у ленты (tui/view.ts, EMPTY_HISTORY) — для случая, когда в ней
+ * вообще нет строк; эти читаются там, где о пустоте сказал путь команды.
+ */
+export const EMPTY_HISTORY_NOTICE = 'История пуста. Здесь пока ничего не было.';
+export const EMPTY_HISTORY_HINT = 'Напишите первое сообщение — оно начнёт ход.';
+
 /** Печать открытого чата и его снимка; история пустая — empty-state, а не молчание. */
 function printOpened(c: CommandContext, session: SessionDto, history: StoredMessage[]): void {
   const { ctx, renderer } = c;
   renderer.print(`── ${ctx.current.projectName} / ${chatLabel(session)}`, 'muted');
   if (history.length === 0) {
-    renderer.print('История пуста. Здесь пока ничего не было.', 'muted');
-    renderer.print('Напишите первое сообщение — оно начнёт ход.', 'muted');
+    renderer.print(EMPTY_HISTORY_NOTICE, 'muted');
+    renderer.print(EMPTY_HISTORY_HINT, 'muted');
     return;
   }
   printHistory(c, history, OPEN_HISTORY_COUNT);
@@ -777,7 +787,7 @@ async function runHistory(c: CommandContext, args: string[]): Promise<void> {
   }
   const history = ctx.current.history;
   if (history.length === 0) {
-    renderer.print('История пуста. Здесь пока ничего не было.', 'muted');
+    renderer.print(EMPTY_HISTORY_NOTICE, 'muted');
     return;
   }
   printHistory(c, history, count);

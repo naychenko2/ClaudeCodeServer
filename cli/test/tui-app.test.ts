@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { PERSONAL_SCOPE_KEY } from '../src/catalog/store.ts';
+import { sidebarBudgets } from '../src/tui/view.ts';
 import { makeHarness, type Harness } from './helpers/tui-harness.ts';
 
 const KEY_DOWN = '\x1b[B';
@@ -991,3 +992,67 @@ test('Esc в композере очищает черновик', () => {
   assert.equal(h.buffer().find('abc'), null, 'Esc не очистил черновик');
   assert.ok(h.buffer().find('сообщение или /команда'), 'placeholder не вернулся');
 });
+
+// ── доработка возврата Веры (CLI-TUI-11): оверлей справки обязан залить свою область ──
+// Прежний рисовал только текст строк справки: там, где строка короче ширины, оставались
+// ячейки ряда, и строка читалась склейкой с хвостом строки сайдбара («список
+// проектовоекты» — кадр qa/tui-capture/repeat-9603c039f). Тест держит обратное: ни
+// одного маркера и ни одного имени списка внутри области справки.
+
+/**
+ * Кадр до открытия справки и после него: тот же путь, что «?»: клик по марке в шапке.
+ * filled=true — заполненный сайдбар (каждый список на всё своё окно, как на стенде
+ * Веры: 39 проектов); filled=false — тот же экран без содержимого списков.
+ */
+async function helpFrame(width: number, height: number, filled: boolean): Promise<{ before: string[]; after: string[] }> {
+  const h = makeHarness({ width, height, realRegistry: true });
+  if (filled) {
+    // Имена короткие намеренно: на узком экране длинное имя обрезается с «…», и тест
+    // проверял бы не список, а его обрезку.
+    const budgets = sidebarBudgets(height - 4);
+    h.catalog.setProjects(Array.from({ length: Math.max(2, budgets.projects) }, (_, i) => ({
+      id: `p${i}`, name: `Проект ${i}`, count: 100 + i,
+    })));
+    h.catalog.setChats(PERSONAL_SCOPE_KEY, Array.from({ length: Math.max(2, budgets.chats) }, (_, i) => ({
+      id: `c${i}`, name: `Личный чат ${i}`, updatedAt: `2026-11-29T10:0${i}:00.000Z`,
+    })));
+    h.recent.records = Array.from({ length: Math.max(1, budgets.recent) }, (_, i) => ({
+      serverUrl: 'http://srv.test', userId: 'u1', chatId: `c${i}`, projectId: null, openedAt: `2026-11-29T12:0${i}:00.000Z`,
+    }));
+    h.live.publish(); // новый кадр: заполненные списки видны до оверлея
+    await tick();
+  }
+  const before = h.buffer();
+  const helpAt = before.find('?')!;
+  h.sgr(0, helpAt.col + 1, helpAt.row + 1);
+  await tick();
+  return { before: before.lines, after: h.buffer().lines };
+}
+
+for (const [width, height] of [[120, 40], [80, 24]] as const) {
+  test(`справка затирает свой прямоугольник на ${width}×${height}: сквозь неё нет ни одной строки сайдбара`, async () => {
+    const filled = await helpFrame(width, height, true);
+    const empty = await helpFrame(width, height, false);
+
+    // Фон действительно был: все три списка заполнены до открытия справки.
+    assert.ok(filled.before.some((line) => line.includes('▸ Проекты')), 'до справки нет заголовка Проекты');
+    assert.ok(filled.before.some((line) => line.includes('Проект 2')), 'до справки нет заполненного списка проектов');
+    assert.ok(filled.before.some((line) => line.includes('▸ Недавние')), 'до справки нет заголовка Недавние');
+    assert.ok(filled.before.some((line) => line.includes('Личный чат 1')), 'до справки нет заполненного списка чатов');
+
+    // Справка открылась, и её обвязка цела: шапка, верхняя линия, строка статуса, композер.
+    assert.ok(filled.after.some((line) => line.includes('Команды:')), 'справка не открылась');
+    assert.ok(filled.after[0]!.includes('aih'), 'справка затёрла шапку');
+    assert.ok(filled.after[1]!.startsWith('─'), 'справка затёрла верхнюю разделительную линию');
+    assert.ok(filled.after[height - 3]!.includes(`${width}×${height}`), 'справка сдвинула строку статуса');
+    assert.ok(filled.after[height - 1]!.includes('aih ›'), 'справка затёрла композер');
+
+    // Область оверлея (rows 2…height−4) — одна и та же при заполненном и пустом фоне:
+    // оверлей не просвечивает, склейки «список проектовоекты» в нём быть не может.
+    assert.deepEqual(
+      filled.after.slice(2, height - 3),
+      empty.after.slice(2, height - 3),
+      'сквозь область справки просвечивает сайдбар',
+    );
+  });
+}

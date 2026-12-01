@@ -1815,6 +1815,14 @@ public sealed partial class WorkspaceToolset(
                     // владелец-ребёнок — тот же отказ, что у REST-канала. Deny, а не
                     // status=running: хода нет и не будет, ретраить его бессмысленно.
                     SessionMessagingService.SendOutcome.ChildTurnRefused r => Deny(r.Reason),
+                    // AG-1 доработка (вердикт 287e0d21): тот же явный исход, что в REST-ветке.
+                    // «running» здесь лгал бы модели: результат по этой реплике не придёт никогда,
+                    // и «принято в идущий ход» — другое решение (не ждать и не ретраить).
+                    SessionMessagingService.SendOutcome.Steered => Json(new
+                    {
+                        status = "steered",
+                        hint = "принято в идущий ход; отдельного ответа на эту реплику не будет",
+                    }),
                     _ => Json(new
                     {
                         status = "running",

@@ -231,6 +231,15 @@ public class SessionMessagesController(SessionManager sessions, SessionMessaging
                 durationMs = c.DurationMs,
                 costUsd = c.CostUsd,
             }),
+            // AG-1 доработка (вердикт 287e0d21): Steered — реплика принята ИДУЩИМ ходом
+            // получателя, отдельного ответа на неё не будет. Это не «running»: та ветка
+            // обещает результат через chats_history, а здесь результата нет по построению —
+            // внешний контракт обязан различать «принято в идущий ход» и «ход продолжается».
+            SessionMessagingService.SendOutcome.Steered => Accepted(new
+            {
+                status = "steered",
+                hint = "принято в идущий ход; отдельного ответа на эту реплику не будет",
+            }),
             // Running: wait=none либо истёк таймаут — ход продолжается
             _ => Accepted(new
             {

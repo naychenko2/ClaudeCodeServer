@@ -113,7 +113,8 @@ const SESSIONS_POLL_MS = 20_000;
 // Не чаще одного перечитывания на события «ход закончился»: серия из нескольких чатов — один запрос
 const TURN_END_REFETCH_GAP_MS = 3000;
 
-// Порция архива: столько карточек рисуется при входе в «Архивные» и добавляется кнопкой
+// Окно монтажа (D1): не больше этого числа карточек на ось рисуется в первом кадре
+// и добавляется кнопкой «Показать ещё». Было порцией архива, обобщено на все оси.
 const ARCHIVE_PAGE = 40;
 
 // Тестовый шов (L3, не публичное API): счётчик построений мемоизированных
@@ -827,27 +828,43 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     // eslint-disable-next-line react-hooks/exhaustive-deps -- исходные данные предиката — filters
     [sessions, filters],
   );
-  // Архив рисуется порциями: в большом проекте там полторы сотни чатов, и монтирование
-  // всех карточек разом подвешивало переключение «Архивные». Порция — первые по
-  // текущей сортировке; счётчики «скрыто фильтрами» считаются по полному набору
-  const [archiveLimit, setArchiveLimit] = useState(ARCHIVE_PAGE);
-  // eslint-disable-next-line react-hooks/set-state-in-effect -- сброс порции при входе в архив и смене проекта
-  useEffect(() => { setArchiveLimit(ARCHIVE_PAGE); }, [filters.archivedOnly, project.id]);
-  const archiveRest = filters.archivedOnly ? Math.max(0, filteredSessions.length - archiveLimit) : 0;
-  const archiveCut = archiveRest > 0;
+  // Список рисуется порциями окна монтажа на всех осях (D1): в большом проекте полторы
+  // сотни чатов, и монтирование всех карточек разом подвешивало первый кадр (замер W3-0b:
+  // 215 карточек в первом кадре на обеих ширинах). Окно — первые по текущей сортировке
+  // id видимых чатов; «Показать ещё» догружает следующие в порядке уже вычисленных
+  // секций. Полный массив остаётся источником счётчиков, фильтров, непрочитанности и
+  // дерева: окно решает только то, что уходит в DOM. Скрытые строки (свёрнутая ветка,
+  // свёрнутая группа фичи, нераскрытая закрытая фича) в DOM не монтируются вовсе —
+  // это решает рендер (ChatTreeBranch, groupTrees), а не окно. Счётчики «скрыто
+  // фильтрами» — по полному набору.
+  const [renderLimit, setRenderLimit] = useState(ARCHIVE_PAGE);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- сброс окна при смене оси, проекта или режима архива
+  useEffect(() => { setRenderLimit(ARCHIVE_PAGE); }, [project.id, groupBy, filters.archivedOnly]);
+  const windowRest = Math.max(0, filteredSessions.length - renderLimit);
+  const windowCut = windowRest > 0;
   // Хвост под последней карточкой (её ROW_GAP и GROUP_GAP секции), который нижний
   // padding списка вычитает. Под кнопкой «Показать ещё» хвоста нет — там полный SP.sm
-  const listTail = archiveCut ? 0 : ROW_GAP + (groupBy === 'none' ? 0 : GROUP_GAP);
-  const archiveShownIds = useMemo(
-    () => archiveCut
-      ? new Set(sortChatsFlat(filteredSessions, sortOrder).slice(0, archiveLimit).map(s => s.id))
+  const listTail = windowCut ? 0 : ROW_GAP + (groupBy === 'none' ? 0 : GROUP_GAP);
+  const windowShownIds = useMemo(
+    () => windowCut
+      ? new Set(sortChatsFlat(filteredSessions, sortOrder).slice(0, renderLimit).map(s => s.id))
       : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- filteredSessions мемоизирован на [sessions, filters]; его исходные данные покрывают эти зависимости
-    [archiveCut, archiveLimit, sessions, filters, sortOrder],
+    [windowCut, renderLimit, sessions, filters, sortOrder],
   );
-  const isVisible = archiveShownIds
-    ? (s: Session) => matchesFilters(s) && archiveShownIds.has(s.id)
+  const isVisible = windowShownIds
+    ? (s: Session) => matchesFilters(s) && windowShownIds.has(s.id)
     : matchesFilters;
+  // Single-flight «Показать ещё»: пока следующая порция не смонтирована, повторный клик
+  // не добавляет второй прирост. Флаг снимается эффектом после рендера с новой порцией
+  const moreInFlightRef = useRef(false);
+  const showMore = () => {
+    if (moreInFlightRef.current) return;
+    moreInFlightRef.current = true;
+    setRenderLimit(n => n + ARCHIVE_PAGE);
+  };
+  // Флаг снимается после рендера с новой порцией: следующий клик снова работает
+  useEffect(() => { moreInFlightRef.current = false; }, [renderLimit]);
   // Чаты ТЕКУЩЕЙ оси: обычный список — неархивные, режим «Архивные» — архивные.
   // Всё, что считается «скрыто фильтрами» и «чатов нет», меряется по этому
   // подмножеству: в режиме архива бейдж иначе врал бы на весь список проекта,
@@ -877,7 +894,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
       return t;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sessions, sortOrder, collapsedIds, expandedIds, activeSessionId, filters, bgWorkIds, readVersion, archiveShownIds],
+    [sessions, sortOrder, collapsedIds, expandedIds, activeSessionId, filters, bgWorkIds, readVersion, windowShownIds],
   );
   // Скрыто фильтрами — одинаково для плоского и дерева: множество видимых чатов одно
   const hiddenCount = scoped.length - filteredSessions.length;
@@ -986,7 +1003,7 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   // Дерево группы: по эффективным родителям (featureGroupTreeRows) + фильтры чата
   // (isVisible) + (свёрнуто) экспозиция. Ключевой чат — первым (функция сама переставляет).
   // Мемоизировано (L3): деревья и раскладка групп строятся один раз на смену своих
-  // зависимостей (группы, раскрытие, состояние дерева, фильтры, порция архива,
+  // зависимостей (группы, раскрытие, состояние дерева, фильтры, окно монтажа,
   // bgWork, readVersion), а не на каждый рендер списка; раньше buildGroupTree и
   // featureGroupChats шли на каждый рендер для каждой видимой группы. Закрытая
   // группа: дерево только при раскрытии (свёрнута — компактная строка); «Без фичи» —
@@ -1021,8 +1038,8 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     performance.mark('cpw2:group-gtree:end');
     performance.measure('cpw2:group-gtree', 'cpw2:group-gtree:start', 'cpw2:group-gtree:end');
     return map;
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- исходные данные isVisible — filters и archiveShownIds (см. deps tree выше); readVersion — счётчик непрочитанных свёрнутых веток (hasUnread внутри сборки)
-  }, [featureGroups, expandedFeatureGroups, closedExpanded, collapsedIds, expandedIds, activeSessionId, sortOrder, bgWorkIds, filters, archiveShownIds, readVersion]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- исходные данные isVisible — filters и windowShownIds (см. deps tree выше); readVersion — счётчик непрочитанных свёрнутых веток (hasUnread внутри сборки)
+  }, [featureGroups, expandedFeatureGroups, closedExpanded, collapsedIds, expandedIds, activeSessionId, sortOrder, bgWorkIds, filters, windowShownIds, readVersion]);
   // «Сейчас» в мс — для «сколько» в статусе фичи (attention.since → длительность).
   // На уровне рендера: статус пересчитывается на каждой перерисовке списка.
   const nowMs = Date.now();
@@ -1517,10 +1534,10 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
               ))
             )}
           </ChatGroupingDnd>
-        {archiveRest > 0 && (
+        {windowRest > 0 && (
           <div style={{ display: 'flex', justifyContent: 'center', padding: `${SP.xs + SP.xxs}px 0 0` }}>
-            <Button variant="ghost" size="sm" onClick={() => setArchiveLimit(n => n + ARCHIVE_PAGE)}>
-              Показать ещё {Math.min(archiveRest, ARCHIVE_PAGE)} из {archiveRest}
+            <Button variant="ghost" size="sm" onClick={showMore}>
+              Показать ещё {Math.min(windowRest, ARCHIVE_PAGE)} из {windowRest}
             </Button>
           </div>
         )}

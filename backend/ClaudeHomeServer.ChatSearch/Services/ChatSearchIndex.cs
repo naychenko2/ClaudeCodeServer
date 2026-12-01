@@ -42,6 +42,12 @@ public sealed class ChatSearchIndex : IDisposable
     private readonly Lock _writeLock = new();
     private readonly ILogger<ChatSearchIndex>? _log;
 
+    // Сколько раз за жизнь экземпляра реально вычислен snippet() (строка второго
+    // этапа). Проба на инвариант «не больше limit на поиск» меряет его, а не косвенное
+    // время ответа; наружу не отдаётся — только internal-доступен.
+    private long _snippetComputations;
+    internal long SnippetComputations => Volatile.Read(ref _snippetComputations);
+
     // Открытие и миграция сериализуются в процессе: два сервиса на одном файле
     // (рестарт хоста, тесты) не мигрируют одновременно. Между процессами — BEGIN IMMEDIATE.
     private static readonly Lock OpenLock = new();
@@ -337,34 +343,40 @@ public sealed class ChatSearchIndex : IDisposable
     // не интерполируется), порядок — bm25 → recency (свежие выше; null-метка — после
     // метких, внутри — ordinal) → chatId; одна строка на чат — лучшее сообщение в нём.
     // Пустой/бессмысленный q — пустой ответ без обращения к FTS.
-    public IReadOnlyList<ChatSearchHit> Search(ChatSearchQuery query)
+    //
+    // Два этапа (доработка R-CS-2): ранжирование — rank-only, без snippet(), и срезано
+    // потолком кандидатов (limit + overfetch): snippet() по всем совпадениям частого
+    // слова стоит линейно по их числу (замер: 44 тыс. совпадений — 2,2 с со snippet
+    // против 0,2 с без). Snippet добирается вторым запросом ровно по rowid'ам строк
+    // выдачи — не больше limit вычислений; достигнут потолка кандидатов — Complete=false.
+    public ChatSearchResult Search(ChatSearchQuery query)
     {
         var q = (query.Q ?? string.Empty).Trim();
-        if (q.Length == 0 || q.Length > ChatSearchQuery.MaxQueryLength) return [];
+        if (q.Length == 0 || q.Length > ChatSearchQuery.MaxQueryLength) return new ChatSearchResult([], true);
         var match = ChatSearchText.BuildMatchExpression(q);
-        if (match is null) return []; // content-ветки нет — title-only решает вызывающий (CS-4)
+        if (match is null) return new ChatSearchResult([], true); // content-ветки нет — title-only решает вызывающий (CS-4)
 
         var limit = Math.Clamp(query.Limit, 1, ChatSearchQuery.MaxLimit);
+        var cap = limit + Math.Clamp(query.CandidateOverfetch, 0, ChatSearchQuery.MaxCandidateOverfetch);
 
         using var c = OpenConnection();
-        using var cmd = c.CreateCommand();
-        // best-per-chat: ROW_NUMBER по общему порядку внутри чата, берём rn=1; строки
-        // ранжируются по всему корпусу вместе (ORDER BY rank … LIMIT).
-        // Три уровня: сначала кандидаты с bm25/snippet (FTS-функции нельзя внутри
-        // window-ORDER BY — «unable to use function bm25 in the requested context»),
-        // затем ROW_NUMBER по уже вычисленным колонкам, затем отбор лучших на чат.
-        cmd.CommandText = """
-            SELECT session_id, ordinal, role, ts, sn
+
+        // Этап 1, ранжирование. Три уровня как прежде: сначала кандидаты с bm25
+        // (FTS-функции нельзя внутри window-ORDER BY — «unable to use function bm25
+        // in the requested context»), затем ROW_NUMBER по уже вычисленным колонкам,
+        // затем отбор лучших на чат — но без snippet и с LIMIT по потолку кандидатов.
+        using var rank = c.CreateCommand();
+        rank.CommandText = """
+            SELECT rowid, session_id, ordinal, role, ts
             FROM (
-              SELECT session_id, ordinal, role, ts, rank, sn,
+              SELECT rowid, session_id, ordinal, role, ts, rank,
                      ROW_NUMBER() OVER (
                        PARTITION BY session_id
                        ORDER BY rank, CASE WHEN ts IS NULL THEN 1 ELSE 0 END, ts DESC, ordinal
                      ) AS rn
               FROM (
-                SELECT m.session_id AS session_id, m.ordinal AS ordinal, m.role AS role, m.ts AS ts,
-                       bm25(messages_fts, 1.0, 0.2) AS rank,
-                       snippet(messages_fts, 0, '[', ']', '…', 12) AS sn
+                SELECT messages_fts.rowid AS rowid, m.session_id AS session_id, m.ordinal AS ordinal,
+                       m.role AS role, m.ts AS ts, bm25(messages_fts, 1.0, 0.2) AS rank
                 FROM messages_fts
                 JOIN messages_meta m ON m.id = messages_fts.rowid
                 WHERE messages_fts MATCH @m
@@ -372,23 +384,71 @@ public sealed class ChatSearchIndex : IDisposable
             )
             WHERE rn = 1
             ORDER BY rank, CASE WHEN ts IS NULL THEN 1 ELSE 0 END, ts DESC, session_id
-            LIMIT @limit;
+            LIMIT @cap;
             """;
-        cmd.Parameters.AddWithValue("@m", match);
-        cmd.Parameters.AddWithValue("@limit", limit);
+        rank.Parameters.AddWithValue("@m", match);
+        rank.Parameters.AddWithValue("@cap", cap);
 
-        var hits = new List<ChatSearchHit>();
+        var candidates = new List<(long Rowid, ChatSearchHit Hit)>();
+        using (var r = rank.ExecuteReader())
+        {
+            while (r.Read())
+            {
+                candidates.Add((r.GetInt64(0), new ChatSearchHit(
+                    r.GetString(1),
+                    r.GetInt32(2),
+                    ChatSearchText.RoleFromColumn(r.GetString(3)),
+                    r.IsDBNull(4) ? null : r.GetInt64(4),
+                    [])));
+            }
+        }
+
+        // Это ровно тот случай, ради которого делён запрос: победителей больше, чем
+        // помещается в выдачу, — ответ усечён потолком, а не выбран целиком.
+        var complete = candidates.Count < cap;
+
+        // Выдаём ровно limit первых (порядок уже общий: bm25 → recency → chatId).
+        var taken = candidates.Take(limit).ToList();
+        var partsByRowid = FetchSnippets(c, match, taken.Select(t => t.Rowid).ToList());
+        var hits = new List<ChatSearchHit>(taken.Count);
+        foreach (var (rowid, hit) in taken)
+            hits.Add(hit with { Parts = partsByRowid.TryGetValue(rowid, out var p) ? p : [] });
+
+        return new ChatSearchResult(hits, complete);
+    }
+
+    // Этап 2, сниппеты: отдельный запрос snippet() ровно по rowid'ам строк выдачи —
+    // не больше limit вычислений на весь поиск. Счётчик вычислений — доказательство
+    // пробой (тест «не выше limit»), не косвенным временем ответа.
+    //
+    // Тот же MATCH обязателен в самом запросе: без full-text контекста snippet() не
+    // знает, что подсвечивать, и отдаёт текст без маркеров (проверено пробой). С rowid
+    // в явном условии план идёт по rowid-дереву (≤limit строк), MATCH проверяет их —
+    // второго прохода по всему корпусу здесь нет.
+    private Dictionary<long, IReadOnlyList<SearchPart>> FetchSnippets(SqliteConnection c, string match, IReadOnlyList<long> rowids)
+    {
+        var byRowid = new Dictionary<long, IReadOnlyList<SearchPart>>();
+        if (rowids.Count == 0) return byRowid;
+
+        using var cmd = c.CreateCommand();
+        var names = new List<string>(rowids.Count);
+        for (var i = 0; i < rowids.Count; i++)
+        {
+            var name = "@r" + i;
+            names.Add(name);
+            cmd.Parameters.AddWithValue(name, rowids[i]);
+        }
+        cmd.CommandText =
+            "SELECT rowid, snippet(messages_fts, 0, '[', ']', '…', " + SnippetTokens + ") FROM messages_fts WHERE rowid IN (" + string.Join(", ", names) + ") AND messages_fts MATCH @m;";
+        cmd.Parameters.AddWithValue("@m", match);
+
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
-            hits.Add(new ChatSearchHit(
-                r.GetString(0),
-                r.GetInt32(1),
-                ChatSearchText.RoleFromColumn(r.GetString(2)),
-                r.IsDBNull(3) ? null : r.GetInt64(3),
-                ParseSnippet(r.IsDBNull(4) ? "" : r.GetString(4))));
+            Interlocked.Increment(ref _snippetComputations);
+            byRowid[r.GetInt64(0)] = ParseSnippet(r.IsDBNull(1) ? "" : r.GetString(1));
         }
-        return hits;
+        return byRowid;
     }
 
     // snippet() → parts: служебные маркеры разбираются здесь, сырой markup клиенту не уходит.

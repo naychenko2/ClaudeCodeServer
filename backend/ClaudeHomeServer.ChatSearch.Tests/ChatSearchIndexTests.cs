@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.ChatSearch;
@@ -33,7 +34,7 @@ public class ChatSearchIndexTests : IDisposable
         idx.UpsertChat(sessionId, sessionId, "owner-hint", null, history);
 
     private List<ChatSearchHit> Search(ChatSearchIndex idx, string q) =>
-        idx.Search(new ChatSearchQuery { Q = q }).ToList();
+        idx.Search(new ChatSearchQuery { Q = q }).Hits.ToList();
 
     // Прямой доступ к файлу БД: проверка состояния индекса минуя API.
     private object? Scalar(string sql)
@@ -280,8 +281,131 @@ public class ChatSearchIndexTests : IDisposable
         using var idx = NewIndex();
         for (var i = 0; i < 5; i++) Upsert(idx, $"s{i}", new StoredTextMessage("общее слово корпуса"));
 
-        idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 3 }).Should().HaveCount(3);
-        idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 1000 }).Should().HaveCount(5);
+        idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 3 }).Hits.Should().HaveCount(3);
+        idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 1000 }).Hits.Should().HaveCount(5);
+    }
+
+    // ---------- доработка R-CS-2: потолок кандидатов и snippet только у выдачи ----------
+
+    [Fact]
+    public void Search_SnippetСчитаетсяРовноДляВыданныхСтрок_НеДляВсехСовпадений()
+    {
+        using var idx = NewIndex();
+        // 10 чатов × 3 совпавшие строки: 30 совпадений, 10 победителей чатов, выдача — 4.
+        // До разделения этапов snippet считался все 30; теперь — ровно 4 вычисления.
+        for (var i = 0; i < 10; i++)
+            Upsert(idx, $"s{i}",
+                new StoredTextMessage("общее слово корпуса раз"),
+                new StoredTextMessage("общее слово корпуса два"),
+                new StoredTextMessage("общее слово корпуса три"));
+
+        var res = idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 4 });
+
+        res.Hits.Should().HaveCount(4);
+        idx.SnippetComputations.Should().Be(4);
+        // snippet есть у каждой выданной строки — второй этап не обронил её без parts
+        res.Hits.Should().OnlyContain(h => h.Parts.Count > 0);
+    }
+
+    [Fact]
+    public void Search_ДостигнутПотолокКандидатов_CompleteFalse_УложившиесяПодПотолом_True()
+    {
+        using var idx = NewIndex();
+        for (var i = 0; i < 10; i++) Upsert(idx, $"s{i}", new StoredTextMessage("общее слово корпуса"));
+
+        // cap = limit + overfetch = 4+0: победителей (10) больше потолка → усечён честно.
+        idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 4, CandidateOverfetch = 0 })
+            .Complete.Should().BeFalse();
+        // cap = 4+6 = 10: LIMIT вернул ровно потолок — полноту неотличить от усечения,
+        // честный ответ тот же: false (I6: частичность никогда не маскируется под полную).
+        idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 4, CandidateOverfetch = 6 })
+            .Complete.Should().BeFalse();
+        // cap = 4+10 = 14: все победители (10) под потолком — полный ответ.
+        idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 4, CandidateOverfetch = 10 })
+            .Complete.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Search_КандидатовБольшеLimitНоПодПотолом_CompleteTrue_ИХвостПодОверфетомНеТеряется()
+    {
+        using var idx = NewIndex();
+        // тот же порядок выдачи, что без правки: 5 чатов, limit=2, overfetch=5 → cap=7.
+        for (var i = 0; i < 5; i++) Upsert(idx, $"s{i}", new StoredTextMessage("общее слово корпуса", timestamp: 1000 + i));
+
+        var res = idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 2, CandidateOverfetch = 5 });
+
+        // выдача — первые 2 по общему порядку (recency: свежие выше); полнота — честная:
+        // все победители (5) под потолком (7), усечения нет — page, не обрезка.
+        res.Hits.Select(h => h.SessionId).Should().Equal("s4", "s3");
+        res.Complete.Should().BeTrue();
+        idx.SnippetComputations.Should().Be(2);
+    }
+
+    // Корпус пишется прямым SQL пакетами multi-VALUES: тот же состав индекса (rowid
+    // общий у meta и FTS), но на порядок дешевле — через UpsertExtracted 132 тыс.
+    // записей стоят ~44 с на повторной prepare каждого оператора (замерено).
+    private void LoadSyntheticCorpus(int chats, int perChat)
+    {
+        using var c = new SqliteConnection($"Data Source={_dbPath}");
+        c.Open();
+        using (var tx = c.CreateCommand()) { tx.CommandText = "BEGIN IMMEDIATE;"; tx.ExecuteNonQuery(); }
+        try
+        {
+            const int batch = 500; // 900 параметров — под пределом SQLite (~32k)
+            var total = (long)chats * perChat;
+            for (long start = 1; start <= total; start += batch)
+            {
+                var end = Math.Min(start + batch - 1, total);
+                var rows = new List<string>((int)(end - start + 1));
+                var ftsRows = new List<string>(rows.Capacity);
+                for (var id = start; id <= end; id++)
+                {
+                    var chat = (int)((id - 1) / perChat);
+                    var ord = (int)((id - 1) % perChat);
+                    var body = ord % 3 == 0
+                        ? $"задача по чату {chat} запись {ord}: решение и разбор"
+                        : $"фоновый текст чата {chat} запись {ord} без частого слова";
+                    rows.Add($"({id}, 'c{chat}', 'c{chat}', {ord}, 'human', NULL, NULL, NULL, 'h{ord}')");
+                    ftsRows.Add($"({id}, '{body}', NULL)");
+                }
+                using var ins = c.CreateCommand();
+                ins.CommandText =
+                    "INSERT INTO messages_meta(id, session_id, history_key, ordinal, role, ts, owner_hint, project_hint, content_hash) VALUES " +
+                    string.Join(", ", rows) + ";";
+                ins.ExecuteNonQuery();
+                ins.CommandText = "INSERT INTO messages_fts(rowid, body, attachments) VALUES " + string.Join(", ", ftsRows) + ";";
+                ins.ExecuteNonQuery();
+            }
+            using var cm = c.CreateCommand(); cm.CommandText = "COMMIT;"; cm.ExecuteNonQuery();
+        }
+        catch
+        {
+            using var rb = c.CreateCommand(); rb.CommandText = "ROLLBACK;"; rb.ExecuteNonQuery();
+            throw;
+        }
+    }
+
+    [Fact, Trait("Category", "Slow")]
+    public void Search_ЧастыйТерминНаКорпусе132Тысяч_ВБюджете250мс_SnippetНеБольшеLimit()
+    {
+        using var idx = NewIndex();
+        // Синтетический корпус того же объёма, что реальный (I6: ~132 тыс. записей):
+        // 1320 чатов × 100 записей, «задача» — в каждой третьей (~44 тыс. совпадений,
+        // как в замере Глеба). Ранжирование — rank-only с потолком, snippet — по rowid.
+        LoadSyntheticCorpus(1320, 100);
+        Count("messages_fts").Should().Be(132_000);
+
+        var sw = Stopwatch.StartNew();
+        var res = idx.Search(new ChatSearchQuery { Q = "задача", Limit = 20 });
+        sw.Stop();
+
+        // Бюджет разреза: p95 global ≤250 мс. Без второго этапа этот запрос стоил ~2,2 с
+        // (замер Глеба: 44 136 совпадений со snippet против 208 мс без).
+        sw.ElapsedMilliseconds.Should().BeLessThanOrEqualTo(250);
+        res.Hits.Should().HaveCount(20);
+        // 1320 победителей > cap=40 — усечение честное; snippet — ровно по числу выдачи.
+        res.Complete.Should().BeFalse();
+        idx.SnippetComputations.Should().Be(20);
     }
 
     // ---------- запись: no-op по хешу, переспись по правке, diff по составу ----------

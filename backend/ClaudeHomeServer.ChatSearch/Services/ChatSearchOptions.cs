@@ -14,6 +14,15 @@ public sealed class ChatSearchQuery
     public required string Q { get; init; }
 
     public int Limit { get; init; } = DefaultLimit;
+
+    // Потолок кандидатов = Limit + CandidateOverfetch: ранжирование берёт не больше
+    // этого числа победителей чатов; достигнут потолка — Complete=false (ответ может
+    // быть усечён). Overfetch>0 по умолчанию: строки выдачи не должны стоять ровно
+    // на границе потолка.
+    public const int DefaultCandidateOverfetch = 20;
+    public const int MaxCandidateOverfetch = 100;
+
+    public int CandidateOverfetch { get; init; } = DefaultCandidateOverfetch;
 }
 
 // Роль индексированной записи в ленте — для веса релевантности: человеческая реплика
@@ -34,6 +43,13 @@ public sealed record ChatSearchHit(
     ChatSearchRole Role,
     long? Timestamp,
     IReadOnlyList<SearchPart> Parts);
+
+// Итог поиска: строки выдачи + честный признак полноты. Complete=false — достигнут
+// потолок кандидатов (ответ может не включать все совпадения; I6: частичность никогда
+// не маскируется под полный пустой результат). Индекс знает только про потолок;
+// остальные причины неполноты (догон индекса, ошибки индексации) дописывает
+// верхний вызывающий — контроллер CS-4.
+public sealed record ChatSearchResult(IReadOnlyList<ChatSearchHit> Hits, bool Complete);
 
 // Итог записи чата в индекс. NoOp — содержимое не изменилось (тот же content_hash
 // у всех записей и тот же их набор): повтор записи ничего не пишет.

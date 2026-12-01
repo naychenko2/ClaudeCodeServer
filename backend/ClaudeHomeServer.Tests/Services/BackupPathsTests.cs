@@ -267,6 +267,27 @@ public class BackupPathsTests
     }
 
     [Theory]
+    // Производный read-cache больших историй (волна 3 «Быстродействие чатов», C1):
+    // всё под history-cache — сегменты и манифест, целиком пересобираемые из источника
+    [InlineData("sessions/abc123/history-cache/current.json")]
+    [InlineData("sessions/abc123/history-cache/20261201235900/manifest.json")]
+    [InlineData("sessions/abc123/history-cache/20261201235900/00000000.json")]
+    public void СегментныйКешИстории_Исключён(string path)
+    {
+        BackupPaths.ShouldInclude(path).Should().BeFalse();
+    }
+
+    [Theory]
+    // Сам источник под той же папкой сессии остаётся в архиве: он единственный источник
+    // истины; формат архива не менялся — BackupSchema.Version не тронут
+    [InlineData("sessions/abc123/history.json")]
+    [InlineData("sessions/abc123/pending.json")]
+    public void ИсторияСессии_ПопадаетВАрхив(string path)
+    {
+        BackupPaths.ShouldInclude(path).Should().BeTrue();
+    }
+
+    [Theory]
     [InlineData("pages/Общее/X.md")] // страница раздела
     [InlineData("keeper/manifest/common.json")] // манифест: без него сверка после restore даёт ложный drift
     [InlineData("keeper/log.jsonl")] // журнал: единственный носитель отката между бэкапами

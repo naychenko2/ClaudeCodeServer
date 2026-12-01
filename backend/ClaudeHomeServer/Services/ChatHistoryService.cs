@@ -322,6 +322,12 @@ public class ChatHistoryService
         _readCache.Invalidate(claudeSessionId);
     }
 
+    // Путь источника истории и корень папок сессий — часть контракта производного
+    // ChatHistorySegmentCache (он кладёт history-cache рядом с history.json и не должен
+    // дублировать layout). internal — для этой спины, не для новых вызовов вне её.
+    internal string HistoryPath(string id) => GetPath(id);
+    internal string SessionsBasePath => _basePath;
+
     private string GetPath(string id) => Path.Combine(_basePath, id, "history.json");
 
     // pending.json — очередь отложенных сообщений занятого чата рядом с history.json:

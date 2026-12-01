@@ -164,6 +164,14 @@ public static class BackupPaths
             if (segments.Length >= 3 && segments[2].Equals("cache", StringComparison.OrdinalIgnoreCase))
                 return false;
         }
+        // Производный read-cache больших историй (волна 3 «Быстродействие чатов», C1):
+        // sessions/{csid}/history-cache/** — сегменты и манифест, целиком пересобираемые
+        // из источника; history.json при этом в архив едет (он единственный источник
+        // истины). Формат архива не меняется — BackupSchema.Version не трогаем.
+        if (segments.Length >= 3
+            && root.Equals("sessions", StringComparison.OrdinalIgnoreCase)
+            && segments[2].Equals(ChatHistorySegmentCache.CacheDirName, StringComparison.OrdinalIgnoreCase))
+            return false;
         // Сборка Viaduct (modules/viaduct/**) — воспроизводимый кеш скрипта build-viaduct.ps1,
         // а не данные. Только эта подпапка: соседние modules/{id}/module.json — манифесты
         // внешних модулей, они в архив едут

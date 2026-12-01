@@ -1,0 +1,1527 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Home TUI — Turbo Vision</title>
+  <!-- featureId: 1c5a2169-4b83-40d9-8d82-cc6cd5e0675a; stepRef: CLI-TUI-3; role: design -->
+  <!-- Значения цветов не копируются в макет: обе темы приходят из единого источника правды. -->
+  <link rel="stylesheet" href="../../../frontend/src/lib/theme.css">
+  <style>
+    :root {
+      color-scheme: dark;
+      --cell-h: 20px;
+      --cols: 120;
+      --rows: 40;
+      --nav-w: 34;
+    }
+    :root[data-theme="light"] { color-scheme: light; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; min-width: 280px; min-height: 100%; }
+    body {
+      background: var(--c-bg-main);
+      color: var(--c-text-primary);
+      font: 13px/1.45 "Hanken Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    body[data-cols="120"] { --cols: 120; --rows: 40; --nav-w: 34; }
+    body[data-cols="80"] { --cols: 80; --rows: 24; --nav-w: 27; }
+    body[data-cols="50"] { --cols: 50; --rows: 24; --nav-w: 27; }
+    button, input, select { font: inherit; }
+    button, select { color: var(--c-text-heading); }
+    button { touch-action: manipulation; }
+    button:not(:disabled), select:not(:disabled) { cursor: pointer; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    button, input, select { border: 0; border-radius: 0; }
+    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+      outline: 2px solid var(--c-accent);
+      outline-offset: -2px;
+    }
+    [hidden] { display: none !important; }
+
+    /* Обвязка прототипа не входит в терминальный интерфейс. */
+    .prototype-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 52px;
+      padding: 6px 12px;
+      background: var(--c-bg-main);
+      flex-wrap: wrap;
+    }
+    .prototype-title { color: var(--c-text-heading); font-weight: 650; margin-right: 4px; }
+    .variant-links { display: flex; gap: 4px; flex-wrap: wrap; }
+    .variant-links a {
+      min-height: 40px;
+      display: inline-flex;
+      align-items: center;
+      padding: 6px 9px;
+      color: var(--c-text-primary);
+      text-decoration: none;
+    }
+    .variant-links a:hover { background: var(--c-bg-selected); }
+    .variant-links a[aria-current="page"] { background: var(--c-accent-light); color: var(--c-text-heading); }
+    .prototype-controls { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+    .prototype-controls label { display: flex; align-items: center; gap: 5px; color: var(--c-text-secondary); }
+    .prototype-controls select, .demo-button, .size-button {
+      min-height: 40px;
+      padding: 6px 9px;
+      background: var(--c-bg-card);
+    }
+    .size-switch { display: flex; }
+    .size-button[aria-pressed="true"] { background: var(--c-accent-light); }
+    .demo-button:hover, .size-button:hover { background: var(--c-bg-selected); }
+    .stage {
+      min-height: calc(100dvh - 53px);
+      padding: 12px;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      overflow: auto;
+    }
+
+    /* Весь терминал живёт на одной сетке: 14px / 20px, ширина — в ячейках ch. */
+    .terminal {
+      position: relative;
+      display: grid;
+      grid-template-rows: var(--cell-h) minmax(0, 1fr) var(--cell-h);
+      flex: 0 0 auto;
+      width: calc(var(--cols) * 1ch);
+      height: calc(var(--rows) * var(--cell-h));
+      overflow: hidden;
+      background: var(--c-bg-main);
+      color: var(--c-text-primary);
+      font: 14px/var(--cell-h) "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+      isolation: isolate;
+    }
+    .terminal button, .terminal input, .terminal select { font-family: inherit; font-size: 14px; line-height: var(--cell-h); }
+    .terminal button { min-width: 0; }
+
+    .menu-bar, .status-bar {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      height: var(--cell-h);
+      overflow: hidden;
+      background: var(--c-nav-ink);
+      color: var(--c-on-nav-ink);
+      white-space: nowrap;
+    }
+    .brand {
+      flex: 0 0 auto;
+      padding: 0 1ch;
+      color: var(--c-on-nav-ink);
+      font-weight: 700;
+    }
+    .brand-short { display: none; }
+    .menu-buttons { display: flex; min-width: 0; }
+    .menu-button, .status-command {
+      height: var(--cell-h);
+      padding: 0 1ch;
+      background: transparent;
+      color: var(--c-on-nav-ink);
+      white-space: nowrap;
+    }
+    .menu-button:hover, .menu-button[aria-expanded="true"], .status-command:hover {
+      background: var(--c-nav-active);
+      color: var(--c-on-nav-active);
+    }
+    .accelerator { text-decoration: underline; text-decoration-color: var(--c-accent); text-underline-offset: 3px; }
+    .menu-context {
+      min-width: 0;
+      margin-left: auto;
+      padding: 0 1ch;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--c-on-nav-ink);
+    }
+    .desktop { position: relative; min-height: 0; overflow: hidden; background: var(--c-bg-main); }
+    .desktop-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: var(--cell-h);
+      text-align: center;
+    }
+    .desktop-empty h1 { margin: 0; font: inherit; color: var(--c-text-heading); font-weight: 700; }
+    .desktop-empty p { margin: 0; max-width: 46ch; white-space: pre-wrap; }
+
+    /* Рамки рисуются символами. Активное окно — двойное, неактивное — одинарное. */
+    .tv-window {
+      position: absolute;
+      display: grid;
+      grid-template-rows: var(--cell-h) minmax(0, 1fr) var(--cell-h);
+      min-width: 16ch;
+      min-height: calc(3 * var(--cell-h));
+      overflow: visible;
+      background: var(--c-bg-card);
+      color: var(--c-text-primary);
+    }
+    .main-window { inset: 0; }
+    #navWindow { right: auto; width: calc(var(--nav-w) * 1ch); z-index: 2; }
+    #chatWindow { left: calc(var(--nav-w) * 1ch); z-index: 3; }
+    .tv-window.is-minimized { height: var(--cell-h) !important; min-height: var(--cell-h); }
+    .tv-window.is-minimized .window-middle, .tv-window.is-minimized .window-bottom { display: none; }
+    .window-top, .window-bottom {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      height: var(--cell-h);
+      overflow: hidden;
+      color: var(--c-text-secondary);
+      background: var(--c-bg-card);
+      white-space: nowrap;
+      user-select: none;
+    }
+    .window-top { cursor: move; touch-action: none; }
+    .is-active > .window-top, .is-active > .window-bottom, .is-active .window-side { color: var(--c-accent); }
+    .frame-open, .frame-close { flex: 0 0 auto; }
+    .frame-fill { flex: 1 1 0; min-width: 0; overflow: hidden; }
+    .frame-title {
+      flex: 0 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--c-text-heading);
+      font-weight: 700;
+    }
+    .window-control {
+      flex: 0 0 auto;
+      height: var(--cell-h);
+      padding: 0;
+      background: var(--c-bg-card);
+      color: var(--c-text-heading);
+      cursor: pointer;
+    }
+    .window-control:hover, .window-control:focus-visible { background: var(--c-accent-light); }
+    .window-middle {
+      display: grid;
+      grid-template-columns: 1ch minmax(0, 1fr) 1ch;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--c-bg-card);
+    }
+    .window-side {
+      height: 100%;
+      overflow: hidden;
+      color: var(--c-text-secondary);
+      white-space: pre;
+      text-align: center;
+      user-select: none;
+    }
+    .window-content { min-width: 0; min-height: 0; overflow: hidden; }
+    .resize-corner { color: var(--c-text-secondary); padding: 0 1ch; }
+
+    /* Навигатор: два независимых списка, у каждого текстовый скроллбар. */
+    .navigator-content {
+      height: 100%;
+      display: grid;
+      grid-template-rows: calc(2 * var(--cell-h)) minmax(calc(7 * var(--cell-h)), .8fr) minmax(calc(9 * var(--cell-h)), 1.2fr);
+      gap: 0;
+      background: var(--c-bg-panel);
+    }
+    .filter-box { padding: 0 1ch; background: var(--c-bg-inset); }
+    .filter-box label { display: block; color: var(--c-text-secondary); }
+    .inset-input {
+      display: block;
+      width: 100%;
+      height: var(--cell-h);
+      padding: 0 1ch;
+      background: var(--c-bg-inset);
+      color: var(--c-text-heading);
+      box-shadow: inset 0 2px 0 var(--c-overlay);
+      outline-offset: -1px;
+    }
+    .inset-input::placeholder { color: var(--c-text-secondary); opacity: 1; }
+    .inset-input:focus { background: var(--c-bg-card); color: var(--c-text-heading); }
+    .nav-section {
+      min-height: 0;
+      display: grid;
+      grid-template-rows: var(--cell-h) minmax(0, 1fr) var(--cell-h);
+      border-top: 0;
+    }
+    .side-heading {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+      margin: 0;
+      padding: 0 1ch;
+      font: inherit;
+      color: var(--c-text-heading);
+      background: var(--c-bg-inset);
+      font-weight: 700;
+    }
+    .side-heading span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .count-badge { margin-left: auto; color: var(--c-text-secondary); font-weight: 400; }
+    .list-with-scroll, .feed-shell { min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 1ch; }
+    .item-list { min-height: 0; overflow: auto; scrollbar-width: none; }
+    .item-list::-webkit-scrollbar, .feed::-webkit-scrollbar { display: none; }
+    .list-item {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      height: var(--cell-h);
+      padding: 0 1ch;
+      background: transparent;
+      color: var(--c-text-primary);
+      text-align: left;
+      white-space: nowrap;
+    }
+    .list-item:hover { background: var(--c-bg-selected); }
+    .list-item[aria-selected="true"], .list-item:focus-visible {
+      background: var(--c-accent-light);
+      color: var(--c-text-heading);
+    }
+    .list-item[aria-selected="true"] .item-glyph { color: var(--c-accent); }
+    .item-glyph { flex: 0 0 3ch; color: var(--c-text-secondary); }
+    .item-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; }
+    .item-meta { flex: 0 0 auto; margin-left: 1ch; color: var(--c-text-secondary); }
+    .list-item[aria-selected="true"] .item-meta, .list-item:focus-visible .item-meta { color: var(--c-text-heading); }
+    .list-indicator { padding: 0 1ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--c-text-secondary); background: var(--c-bg-inset); }
+    .empty-list { padding: 0 1ch; color: var(--c-text-secondary); white-space: normal; }
+    .text-command { padding: 0; background: transparent; color: var(--c-text-heading); text-decoration: underline; text-decoration-color: var(--c-accent); }
+    .scroll-rail {
+      display: grid;
+      grid-template-rows: var(--cell-h) minmax(0, 1fr) var(--cell-h);
+      min-height: 0;
+      background: var(--c-bg-inset);
+      color: var(--c-text-secondary);
+    }
+    .scroll-arrow { height: var(--cell-h); padding: 0; background: var(--c-bg-inset); color: var(--c-text-heading); }
+    .scroll-arrow:hover { background: var(--c-bg-selected); }
+    .scroll-track { position: relative; min-height: 0; overflow: hidden; }
+    .scroll-track-fill { display: block; height: 100%; overflow: hidden; white-space: pre; line-height: var(--cell-h); }
+    .scroll-thumb { position: absolute; left: 0; top: 0; height: var(--cell-h); color: var(--c-accent); }
+
+    /* Разговор: лента никогда не пустует без следующего действия. */
+    .chat-content { height: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto; background: var(--c-bg-card); }
+    .feed-shell { background: var(--c-bg-card); }
+    .feed { min-width: 0; min-height: 0; overflow: auto; padding: 0 1ch; scrollbar-width: none; }
+    .message { padding: var(--cell-h) 0 0; }
+    .message-meta { color: var(--c-text-secondary); font-weight: 700; }
+    .message.assistant .message-meta { color: var(--c-accent); }
+    .message p { margin: 0; max-width: 82ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .tool-event { padding-top: var(--cell-h); color: var(--c-success-text); white-space: pre-wrap; }
+    .stream-cursor { color: var(--c-accent); }
+    .empty-chat { min-height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; }
+    .empty-chat h1 { margin: 0 0 var(--cell-h); font: inherit; color: var(--c-text-heading); font-weight: 700; }
+    .empty-chat p { margin: 0 0 var(--cell-h); max-width: 48ch; white-space: pre-wrap; color: var(--c-text-secondary); }
+    .composer-zone { background: var(--c-bg-panel); }
+    .composer {
+      min-width: 0;
+      min-height: calc(2 * var(--cell-h));
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: start;
+      gap: 1ch;
+      padding: 0 1ch calc(2 * var(--cell-h));
+      background: var(--c-bg-panel);
+    }
+    .prompt-label { height: var(--cell-h); color: var(--c-accent); font-weight: 700; }
+    .composer .inset-input { min-width: 0; }
+    .tv-button {
+      height: var(--cell-h);
+      padding: 0 1ch;
+      background: var(--c-bg-selected);
+      color: var(--c-text-heading);
+      white-space: nowrap;
+      box-shadow: 1ch var(--cell-h) 0 var(--c-overlay);
+    }
+    .tv-button:hover { background: var(--c-accent-light); }
+    .tv-button:active { background: var(--c-accent-muted); box-shadow: none; }
+    .tv-button.is-default { background: var(--c-accent-light); color: var(--c-text-heading); font-weight: 700; }
+    .permission-panel { padding: var(--cell-h) 1ch calc(2 * var(--cell-h)); background: var(--c-warning-bg); color: var(--c-warning-text); }
+    .permission-panel p { margin: 0; white-space: pre-wrap; }
+    .permission-title { color: var(--c-warning-text); font-weight: 700; }
+    .permission-command { color: var(--c-text-primary); }
+    .permission-actions, .dialog-actions { display: flex; gap: 3ch; padding-top: var(--cell-h); }
+    .permission-actions .tv-button { box-shadow: 1ch var(--cell-h) 0 var(--c-overlay); }
+
+    .status-bar { justify-content: flex-start; }
+    .status-text { min-width: 0; flex: 1; padding: 0 1ch; overflow: hidden; text-overflow: ellipsis; color: var(--c-on-nav-ink); }
+    .status-size { flex: 0 0 auto; padding: 0 1ch; color: var(--c-on-nav-ink); }
+    .status-bar[data-kind="working"] .status-text { text-decoration: underline; text-decoration-color: var(--c-warning); }
+    .status-bar[data-kind="error"] .status-text { text-decoration: underline; text-decoration-color: var(--c-danger); }
+
+    /* Диалоги и меню получают классическую жёсткую тень: 2 ячейки вправо, 1 вниз. */
+    .overlay { position: absolute; inset: 0; z-index: 60; background: transparent; }
+    .dialog-window {
+      left: 50%;
+      top: 50%;
+      width: min(70ch, calc(100% - 8ch));
+      max-height: calc(100% - 4 * var(--cell-h));
+      transform: translate(-50%, -50%);
+      grid-template-rows: var(--cell-h) minmax(0, auto) var(--cell-h);
+      box-shadow: 2ch var(--cell-h) 0 var(--c-overlay);
+    }
+    .dialog-window .window-middle { max-height: calc((var(--rows) - 8) * var(--cell-h)); }
+    .dialog-content { max-height: 100%; overflow: auto; padding: 0 1ch calc(2 * var(--cell-h)); background: var(--c-bg-card); }
+    .dialog-content h2 { margin: 0; font: inherit; color: var(--c-text-heading); font-weight: 700; }
+    .dialog-content p { margin: 0; white-space: pre-wrap; }
+    .dialog-hint { color: var(--c-text-secondary); }
+    .dialog-actions { min-height: calc(2 * var(--cell-h)); }
+    .search-results { max-height: calc(9 * var(--cell-h)); overflow: auto; margin-top: var(--cell-h); scrollbar-width: none; }
+    .search-result { height: auto; min-height: var(--cell-h); }
+    .search-result .item-meta { max-width: 18ch; overflow: hidden; text-overflow: ellipsis; }
+    .help-grid { display: grid; grid-template-columns: 14ch minmax(0, 1fr); gap: 0 2ch; margin: var(--cell-h) 0; }
+    .help-grid dt { color: var(--c-accent); font-weight: 700; }
+    .help-grid dd { margin: 0; }
+    .queue-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1ch; padding-top: var(--cell-h); }
+    .queue-row p { min-width: 0; overflow-wrap: anywhere; }
+    .queue-empty { padding: var(--cell-h) 0; color: var(--c-text-secondary); }
+    .menu-popup {
+      top: 0;
+      width: 38ch;
+      max-width: calc(100% - 4ch);
+      z-index: 50;
+      grid-template-rows: var(--cell-h) minmax(0, auto) var(--cell-h);
+      box-shadow: 2ch var(--cell-h) 0 var(--c-overlay);
+    }
+    .menu-popup .window-content { padding: 0; }
+    .menu-item {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 1ch;
+      width: 100%;
+      min-height: var(--cell-h);
+      padding: 0 1ch;
+      background: var(--c-bg-card);
+      color: var(--c-text-primary);
+      text-align: left;
+      white-space: nowrap;
+    }
+    .menu-item:hover, .menu-item:focus-visible { background: var(--c-accent-light); color: var(--c-text-heading); }
+    .menu-shortcut { color: var(--c-text-secondary); }
+    .menu-item:hover .menu-shortcut, .menu-item:focus-visible .menu-shortcut { color: var(--c-text-heading); }
+
+    body[data-cols="50"] #navWindow { display: none; }
+    body[data-cols="50"] #navWindow.is-narrow-open { display: grid; left: 2ch; top: var(--cell-h); width: calc(100% - 6ch); height: calc(100% - 4 * var(--cell-h)); z-index: 20; box-shadow: 2ch var(--cell-h) 0 var(--c-overlay); }
+    body[data-cols="50"] #chatWindow { left: 0; }
+    body[data-cols="50"] .menu-context, body[data-cols="50"] .status-text, body[data-cols="50"] .status-optional { display: none; }
+    body[data-cols="50"] .brand-full { display: none; }
+    body[data-cols="50"] .brand-short { display: inline; }
+    body[data-cols="50"] .menu-button { padding: 0 .6ch; }
+    body[data-cols="50"] .message p { max-width: none; }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body data-cols="120">
+  <div class="prototype-bar">
+    <span class="prototype-title">CLI-TUI</span>
+    <nav class="variant-links" aria-label="Варианты макета">
+      <a href="ide-panels.html">Панели</a>
+      <a href="ide-tabs.html">Вкладки</a>
+      <a href="ide-minimal.html">Минимальный</a>
+      <a href="ide-turbo.html" aria-current="page">Turbo Vision</a>
+    </nav>
+    <div class="prototype-controls">
+      <label>Сценарий
+        <select id="scenarioSelect">
+          <option value="chat">Длинный ответ</option>
+          <option value="empty">Пустой чат</option>
+          <option value="stream">Поток и очередь</option>
+          <option value="permission">Разрешение</option>
+          <option value="queue">Очередь</option>
+          <option value="help">Справка</option>
+        </select>
+      </label>
+      <div class="size-switch" role="group" aria-label="Размер терминала">
+        <button class="size-button" type="button" data-size="120" aria-pressed="true">120×40</button>
+        <button class="size-button" type="button" data-size="80" aria-pressed="false">80×24</button>
+        <button class="size-button" type="button" data-size="50" aria-pressed="false">50×24</button>
+      </div>
+      <button class="demo-button" id="themeButton" type="button" aria-pressed="false">Светлая тема</button>
+    </div>
+  </div>
+
+  <main class="stage">
+    <section class="terminal" id="terminal" aria-label="Полноэкранный клиент AI Home в стиле Turbo Vision">
+      <header class="menu-bar" id="menuBar">
+        <span class="brand"><span class="brand-full">◆ AI Home</span><span class="brand-short">◆ AIH</span></span>
+        <nav class="menu-buttons" aria-label="Главное меню">
+          <button class="menu-button" type="button" data-menu="file" aria-expanded="false"><span class="accelerator">Ф</span>айл</button>
+          <button class="menu-button" type="button" data-menu="chat" aria-expanded="false"><span class="accelerator">Ч</span>ат</button>
+          <button class="menu-button" type="button" data-menu="view" aria-expanded="false"><span class="accelerator">В</span>ид</button>
+          <button class="menu-button" type="button" data-menu="service" aria-expanded="false"><span class="accelerator">С</span>ервис</button>
+          <button class="menu-button" type="button" data-menu="help" aria-expanded="false">Спр<span class="accelerator">а</span>вка</button>
+        </nav>
+        <span class="menu-context" id="headerContext"></span>
+      </header>
+
+      <div class="desktop" id="desktop">
+        <div class="desktop-empty" id="desktopEmpty" hidden>
+          <h1>Рабочий стол свободен</h1>
+          <p>Окна закрыты, разговор не потерян. Верните их через меню «Вид» или этой кнопкой.</p>
+          <button class="tv-button is-default" type="button" data-action="restore-all">[ Открыть окна ]</button>
+        </div>
+
+        <section class="tv-window main-window" id="navWindow" data-window="nav" aria-label="Окно проектов и чатов">
+          <div class="window-top" data-drag-handle>
+            <span class="frame-open">┌─</span>
+            <button class="window-control" type="button" data-window-action="minimize" aria-label="Свернуть окно проектов">[−]</button>
+            <button class="window-control" type="button" data-window-action="close" aria-label="Закрыть окно проектов">[×]</button>
+            <span class="frame-title"><span class="title-left">┤</span> 1 · Проекты и чаты <span class="title-right">├</span></span>
+            <span class="frame-fill">────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────</span>
+            <span class="frame-close">┐</span>
+          </div>
+          <div class="window-middle">
+            <span class="window-side" aria-hidden="true"></span>
+            <div class="window-content navigator-content">
+              <div class="filter-box">
+                <label for="searchInput">Фильтр · Ctrl+F</label>
+                <input class="inset-input" id="searchInput" type="search" placeholder="проект или чат" autocomplete="off">
+              </div>
+              <section class="nav-section" aria-labelledby="projectsHeading">
+                <h2 class="side-heading" id="projectsHeading"><span>▸ Проекты</span><span class="count-badge">[<span data-project-count>69</span>]</span></h2>
+                <div class="list-with-scroll">
+                  <div class="item-list" id="projectList" role="listbox" aria-label="Проекты"></div>
+                  <div class="scroll-rail" data-scroll-for="projectList">
+                    <button class="scroll-arrow" type="button" data-scroll="up" aria-label="Проекты выше">▲</button>
+                    <div class="scroll-track"><span class="scroll-track-fill" aria-hidden="true"></span><span class="scroll-thumb" aria-hidden="true">█</span></div>
+                    <button class="scroll-arrow" type="button" data-scroll="down" aria-label="Проекты ниже">▼</button>
+                  </div>
+                </div>
+                <div class="list-indicator" id="projectIndicator" aria-live="polite"></div>
+              </section>
+              <section class="nav-section" aria-labelledby="chatsHeading">
+                <h2 class="side-heading" id="chatsHeading"><span>▸ Чаты</span><span class="count-badge">[<span id="chatCount">671</span>]</span></h2>
+                <div class="list-with-scroll">
+                  <div class="item-list" id="chatList" role="listbox" aria-label="Чаты выбранного проекта"></div>
+                  <div class="scroll-rail" data-scroll-for="chatList">
+                    <button class="scroll-arrow" type="button" data-scroll="up" aria-label="Чаты выше">▲</button>
+                    <div class="scroll-track"><span class="scroll-track-fill" aria-hidden="true"></span><span class="scroll-thumb" aria-hidden="true">█</span></div>
+                    <button class="scroll-arrow" type="button" data-scroll="down" aria-label="Чаты ниже">▼</button>
+                  </div>
+                </div>
+                <div class="list-indicator" id="chatIndicator" aria-live="polite"></div>
+              </section>
+            </div>
+            <span class="window-side" aria-hidden="true"></span>
+          </div>
+          <div class="window-bottom"><span class="frame-open">└─</span><span class="frame-fill">────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────</span><span class="resize-corner">◢</span><span class="frame-close">┘</span></div>
+        </section>
+
+        <section class="tv-window main-window is-active" id="chatWindow" data-window="chat" aria-label="Окно разговора">
+          <div class="window-top" data-drag-handle>
+            <span class="frame-open">╔═</span>
+            <button class="window-control" type="button" data-window-action="minimize" aria-label="Свернуть окно разговора">[−]</button>
+            <button class="window-control" type="button" data-window-action="close" aria-label="Закрыть окно разговора">[×]</button>
+            <span class="frame-title"><span class="title-left">╡</span> <span id="chatTitle">2 · Разговор</span> <span class="title-right">╞</span></span>
+            <span class="frame-fill">════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════</span>
+            <span class="frame-close">╗</span>
+          </div>
+          <div class="window-middle">
+            <span class="window-side" aria-hidden="true"></span>
+            <div class="window-content chat-content">
+              <div class="feed-shell">
+                <div class="feed" id="feed" tabindex="0" role="log" aria-live="polite" aria-relevant="additions text" aria-label="Лента сообщений">
+                  <div id="feedContent"></div>
+                </div>
+                <div class="scroll-rail" data-scroll-for="feed">
+                  <button class="scroll-arrow" type="button" data-scroll="up" aria-label="Лента выше">▲</button>
+                  <div class="scroll-track"><span class="scroll-track-fill" aria-hidden="true"></span><span class="scroll-thumb" aria-hidden="true">█</span></div>
+                  <button class="scroll-arrow" type="button" data-scroll="down" aria-label="Лента ниже">▼</button>
+                </div>
+              </div>
+              <div class="composer-zone">
+                <section class="permission-panel" id="permissionPanel" aria-label="Запрос разрешения" hidden>
+                  <p class="permission-title">Разрешить инструмент один раз?</p>
+                  <p class="permission-command">Bash · git status --short
+Каталог: ~/Sources/ClaudeCodeServer</p>
+                  <div class="permission-actions">
+                    <button class="tv-button is-default" id="allowButton" type="button" data-action="allow">[ y · Разрешить ]</button>
+                    <button class="tv-button" id="denyButton" type="button" data-action="deny">[ n · Отклонить ]</button>
+                  </div>
+                </section>
+                <form class="composer" id="composerForm">
+                  <label class="prompt-label" for="composerInput">aih ›</label>
+                  <input class="inset-input" id="composerInput" autocomplete="off" spellcheck="false" placeholder="сообщение или /команда">
+                  <button class="tv-button is-default" id="sendButton" type="submit">[ Enter ]</button>
+                </form>
+              </div>
+            </div>
+            <span class="window-side" aria-hidden="true"></span>
+          </div>
+          <div class="window-bottom"><span class="frame-open">╚═</span><span class="frame-fill">════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════</span><span class="resize-corner">◢</span><span class="frame-close">╝</span></div>
+        </section>
+
+        <section class="tv-window menu-popup" id="menuPopup" aria-label="Выпадающее меню" hidden>
+          <div class="window-top"><span class="frame-open">┌─</span><span class="frame-title" id="menuTitle">┤ Меню ├</span><span class="frame-fill">────────────────────────────────────────────────────────────────────────</span><span class="frame-close">┐</span></div>
+          <div class="window-middle"><span class="window-side" aria-hidden="true"></span><div class="window-content" id="menuItems"></div><span class="window-side" aria-hidden="true"></span></div>
+          <div class="window-bottom"><span class="frame-open">└─</span><span class="frame-fill">────────────────────────────────────────────────────────────────────────</span><span class="frame-close">┘</span></div>
+        </section>
+
+        <div class="overlay" id="searchModal" hidden>
+          <section class="tv-window dialog-window is-active" role="dialog" aria-modal="true" aria-labelledby="searchTitle">
+            <div class="window-top" data-drag-handle><span class="frame-open">╔═</span><span class="frame-title"><span class="title-left">╡</span> <span id="searchTitle">Поиск по всем чатам</span> <span class="title-right">╞</span></span><span class="frame-fill">════════════════════════════════════════════════════════════════════════════════</span><span class="frame-close">╗</span></div>
+            <div class="window-middle"><span class="window-side" aria-hidden="true"></span><div class="window-content dialog-content">
+              <label for="searchAllInput">Название чата или проекта</label>
+              <input class="inset-input" id="searchAllInput" autocomplete="off" placeholder="Начните вводить…">
+              <p class="dialog-hint" id="searchAllHint"></p>
+              <div class="search-results" id="searchAllList" role="listbox" aria-label="Результаты поиска"></div>
+              <div class="dialog-actions"><button class="tv-button is-default" id="searchOk" type="button" data-action="search-open">[ OK ]</button><button class="tv-button" type="button" data-action="close-modal">[ Отмена ]</button></div>
+            </div><span class="window-side" aria-hidden="true"></span></div>
+            <div class="window-bottom"><span class="frame-open">╚═</span><span class="frame-fill">════════════════════════════════════════════════════════════════════════════════</span><span class="frame-close">╝</span></div>
+          </section>
+        </div>
+
+        <div class="overlay" id="newChatModal" hidden>
+          <section class="tv-window dialog-window is-active" role="dialog" aria-modal="true" aria-labelledby="newChatTitle">
+            <div class="window-top" data-drag-handle><span class="frame-open">╔═</span><span class="frame-title"><span class="title-left">╡</span> <span id="newChatTitle">Новый чат</span> <span class="title-right">╞</span></span><span class="frame-fill">════════════════════════════════════════════════════════════════════════════════</span><span class="frame-close">╗</span></div>
+            <div class="window-middle"><span class="window-side" aria-hidden="true"></span><div class="window-content dialog-content">
+              <p>Разговор появится в текущем проекте. Название можно оставить пустым.</p>
+              <label for="newChatInput">Название</label>
+              <input class="inset-input" id="newChatInput" autocomplete="off" placeholder="О чём поговорим?">
+              <div class="dialog-actions"><button class="tv-button is-default" type="button" data-action="create-chat">[ OK ]</button><button class="tv-button" type="button" data-action="close-modal">[ Отмена ]</button></div>
+            </div><span class="window-side" aria-hidden="true"></span></div>
+            <div class="window-bottom"><span class="frame-open">╚═</span><span class="frame-fill">════════════════════════════════════════════════════════════════════════════════</span><span class="frame-close">╝</span></div>
+          </section>
+        </div>
+
+        <div class="overlay" id="helpModal" hidden>
+          <section class="tv-window dialog-window is-active" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+            <div class="window-top" data-drag-handle><span class="frame-open">╔═</span><span class="frame-title"><span class="title-left">╡</span> <span id="helpTitle">Справка AI Home</span> <span class="title-right">╞</span></span><span class="frame-fill">════════════════════════════════════════════════════════════════════════════════</span><span class="frame-close">╗</span></div>
+            <div class="window-middle"><span class="window-side" aria-hidden="true"></span><div class="window-content dialog-content" id="helpContent">
+              <h2>Один кадр, все действия на виду</h2>
+              <dl class="help-grid">
+                <dt>↑ ↓ PgDn</dt><dd>выбор и страницы списка</dd>
+                <dt>Enter</dt><dd>открыть или отправить</dd>
+                <dt>Tab</dt><dd>следующий контрол</dd>
+                <dt>Ctrl+K</dt><dd>поиск по всем проектам</dd>
+                <dt>Ctrl+F</dt><dd>фильтр проектов и чатов</dd>
+                <dt>Alt+1 / Alt+2</dt><dd>окно списков / разговора</dd>
+                <dt>F10</dt><dd>главное меню</dd>
+                <dt>Esc</dt><dd>закрыть диалог или прервать ход</dd>
+                <dt>?</dt><dd>эта справка на пустом вводе</dd>
+              </dl>
+              <p class="dialog-hint">Рамку окна можно тянуть мышью. [−] сворачивает окно до заголовка, [×] закрывает; меню «Вид» возвращает оба.</p>
+              <div class="dialog-actions"><button class="tv-button is-default" type="button" data-action="close-modal">[ OK ]</button><button class="tv-button" type="button" data-action="close-modal">[ Отмена ]</button></div>
+            </div><span class="window-side" aria-hidden="true"></span></div>
+            <div class="window-bottom"><span class="frame-open">╚═</span><span class="frame-fill">════════════════════════════════════════════════════════════════════════════════</span><span class="frame-close">╝</span></div>
+          </section>
+        </div>
+
+        <div class="overlay" id="queueModal" hidden>
+          <section class="tv-window dialog-window is-active" role="dialog" aria-modal="true" aria-labelledby="queueTitle">
+            <div class="window-top" data-drag-handle><span class="frame-open">╔═</span><span class="frame-title"><span class="title-left">╡</span> <span id="queueTitle">Очередь сообщений</span> <span class="title-right">╞</span></span><span class="frame-fill">════════════════════════════════════════════════════════════════════════════════</span><span class="frame-close">╗</span></div>
+            <div class="window-middle"><span class="window-side" aria-hidden="true"></span><div class="window-content dialog-content">
+              <p class="dialog-hint">Ожидающие реплики не выполняются, пока идёт текущий ход.</p>
+              <div id="queueItems"></div>
+              <div class="dialog-actions"><button class="tv-button is-default" type="button" data-action="close-modal">[ OK ]</button><button class="tv-button" type="button" data-action="close-modal">[ Отмена ]</button></div>
+            </div><span class="window-side" aria-hidden="true"></span></div>
+            <div class="window-bottom"><span class="frame-open">╚═</span><span class="frame-fill">════════════════════════════════════════════════════════════════════════════════</span><span class="frame-close">╝</span></div>
+          </section>
+        </div>
+      </div>
+
+      <footer class="status-bar" id="statusBar" data-kind="ready" role="status" aria-live="polite">
+        <button class="status-command" type="button" data-action="help"><span class="accelerator">F1</span> Справка</button>
+        <button class="status-command status-optional" type="button" data-action="search"><span class="accelerator">Ctrl+K</span> Поиск</button>
+        <button class="status-command status-optional" type="button" data-action="find"><span class="accelerator">Ctrl+F</span> Фильтр</button>
+        <span class="status-text" id="statusText"></span>
+        <span class="status-size" data-size-label>120×40</span>
+      </footer>
+    </section>
+  </main>
+  <noscript>Для интерактивного макета нужен JavaScript.</noscript>
+  <script src="ide-turbo-data.js"></script>
+  <script>
+  (() => {
+    'use strict';
+
+    const terminal = document.getElementById('terminal');
+    const desktop = document.getElementById('desktop');
+    const navWindow = document.getElementById('navWindow');
+    const chatWindow = document.getElementById('chatWindow');
+    const feed = document.getElementById('feed');
+    const feedContent = document.getElementById('feedContent');
+    const composer = document.getElementById('composerInput');
+    const projectList = document.getElementById('projectList');
+    const chatList = document.getElementById('chatList');
+    const searchInput = document.getElementById('searchInput');
+    const menuPopup = document.getElementById('menuPopup');
+    const PAGE_PROJECTS = 10;
+    const PAGE_CHATS = 12;
+    const SEARCH_LIMIT = 40;
+    let projects = [];
+    let returnFocus = null;
+    let activeMenu = null;
+    let drag = null;
+    let flatChats = [];
+
+    const state = {
+      projectId: null,
+      chatId: null,
+      filter: '',
+      pages: { projects: 0, chats: 0 },
+      focusIndex: { projects: 0, chats: 0 },
+      savedChat: {},
+      empty: false,
+      busy: false,
+      permission: false,
+      queue: [],
+      searchItems: [],
+      searchIndex: 0,
+      status: { kind: 'ready', text: '' },
+      extraMessages: [],
+    };
+
+    const MENUS = {
+      file: [
+        { label: 'Новый чат', shortcut: 'Ctrl+N', action: 'new' },
+        { label: 'Закрыть активное окно', shortcut: 'Ctrl+W', action: 'close-active' },
+        { label: 'Вернуть все окна', shortcut: '', action: 'restore-all' },
+      ],
+      chat: [
+        { label: 'Поиск по всем чатам', shortcut: 'Ctrl+K', action: 'search' },
+        { label: 'Очередь сообщений', shortcut: '/queue', action: 'queue' },
+        { label: 'Прервать ход / очистить ввод', shortcut: 'Esc', action: 'stop' },
+      ],
+      view: [
+        { label: '1 · Проекты и чаты', shortcut: 'Alt+1', action: 'navigator' },
+        { label: '2 · Разговор', shortcut: 'Alt+2', action: 'chat' },
+        { label: 'Выровнять окна', shortcut: '', action: 'tile' },
+        { label: 'Сменить тему', shortcut: '/theme', action: 'theme' },
+      ],
+      service: [
+        { label: 'Фильтр списков', shortcut: 'Ctrl+F', action: 'find' },
+        { label: 'Очередь сообщений', shortcut: '', action: 'queue' },
+        { label: 'Проверить соединение', shortcut: '', action: 'reconnect' },
+      ],
+      help: [
+        { label: 'Клавиши и окна', shortcut: 'F1', action: 'help' },
+        { label: 'О макете Turbo Vision', shortcut: '', action: 'about' },
+      ],
+    };
+
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function initials(name) {
+      const parts = String(name).split(/\s+/).filter(Boolean);
+      return (parts.length > 1 ? parts[0][0] + parts[1][0] : String(name).slice(0, 2)).toUpperCase();
+    }
+
+    function relTime(iso) {
+      const ts = Date.parse(iso);
+      if (!Number.isFinite(ts)) return '';
+      const now = new Date();
+      const date = new Date(ts);
+      const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+      const pad = value => String(value).padStart(2, '0');
+      if (sameDay(date, now)) return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+      if (sameDay(date, new Date(now.getTime() - 86400000))) return 'вчера';
+      if (now.getTime() - ts < 300 * 86400000) return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}`;
+      return String(date.getFullYear());
+    }
+
+    function loadData() {
+      const raw = window.CLI_TUI_DATA;
+      if (!raw) throw new Error('Снимок данных не загружен: рядом должен лежать ide-turbo-data.js');
+      const makeChat = (name, iso, id) => ({ id, name: name || 'Без названия', iso, when: relTime(iso) });
+      const personal = {
+        id: 'personal', name: raw.personal.name, glyph: 'Л', kind: 'без проекта',
+        chats: raw.personal.chats.map(([name, iso], index) => makeChat(name, iso, `p0c${index}`)),
+      };
+      const rest = raw.projects.map(([name, chats], pi) => ({
+        id: `p${pi + 1}`, name, glyph: initials(name), kind: 'проект',
+        chats: chats.map(([chatName, iso], ci) => makeChat(chatName, iso, `p${pi + 1}c${ci}`)),
+      }));
+      projects = [personal, ...rest];
+      flatChats = projects.flatMap(project => project.chats.map(chat => ({ project, chat })));
+    }
+
+    function currentProject() {
+      return projects.find(project => project.id === state.projectId) || null;
+    }
+
+    function currentChat() {
+      return currentProject()?.chats.find(chat => chat.id === state.chatId) || null;
+    }
+
+    function filteredProjects() {
+      const query = state.filter.trim().toLocaleLowerCase('ru');
+      if (!query) return projects;
+      return projects.filter(project => project.name.toLocaleLowerCase('ru').includes(query)
+        || project.chats.some(chat => chat.name.toLocaleLowerCase('ru').includes(query)));
+    }
+
+    function filteredChats() {
+      const query = state.filter.trim().toLocaleLowerCase('ru');
+      const chats = currentProject()?.chats || [];
+      if (!query) return chats;
+      return chats.filter(chat => chat.name.toLocaleLowerCase('ru').includes(query));
+    }
+
+    function setStatus(kind, text) {
+      state.status = { kind, text };
+      renderStatus();
+    }
+
+    function renderStatus() {
+      const bar = document.getElementById('statusBar');
+      bar.dataset.kind = state.status.kind;
+      document.getElementById('statusText').textContent = state.status.text;
+    }
+
+    function makeListItem({ id, label, meta, glyph, selected, index }) {
+      const button = el('button', 'list-item');
+      button.type = 'button';
+      button.dataset.id = id;
+      button.dataset.index = String(index);
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', String(selected));
+      button.setAttribute('aria-label', `${label}, чатов: ${meta}`);
+      button.title = label;
+      button.tabIndex = selected ? 0 : -1;
+      button.append(el('span', 'item-glyph', glyph), el('span', 'item-label', label));
+      if (meta !== '') button.append(el('span', 'item-meta', meta));
+      return button;
+    }
+
+    function pageSlice(items, kind, size) {
+      const pages = Math.max(1, Math.ceil(items.length / size));
+      state.pages[kind] = Math.max(0, Math.min(pages - 1, state.pages[kind]));
+      const start = state.pages[kind] * size;
+      return { start, shown: items.slice(start, start + size), pages };
+    }
+
+    function indicator(items, start, shown, pages, size, kind) {
+      if (!items.length) return '';
+      const end = start + shown.length;
+      return `${start + 1}–${end} из ${items.length} · стр ${state.pages[kind] + 1}/${pages} · PgDn`;
+    }
+
+    function renderProjects() {
+      const items = filteredProjects();
+      const { start, shown, pages } = pageSlice(items, 'projects', PAGE_PROJECTS);
+      projectList.replaceChildren();
+      if (!shown.length) {
+        const empty = el('div', 'empty-list', 'Ничего не найдено. ');
+        const clear = el('button', 'text-command', '[ Очистить фильтр ]');
+        clear.type = 'button';
+        clear.dataset.action = 'clear-filter';
+        empty.append(clear);
+        projectList.append(empty);
+      }
+      shown.forEach((project, row) => {
+        const index = start + row;
+        const button = makeListItem({ id: project.id, label: project.name, meta: String(project.chats.length), glyph: project.glyph, selected: project.id === state.projectId, index });
+        button.setAttribute('aria-label', `${project.name}, ${project.kind}, чатов: ${project.chats.length}`);
+        button.addEventListener('click', () => selectProject(project.id, true));
+        projectList.append(button);
+      });
+      document.getElementById('projectIndicator').textContent = indicator(items, start, shown, pages, PAGE_PROJECTS, 'projects');
+      document.querySelectorAll('[data-project-count]').forEach(node => { node.textContent = String(projects.length - 1); });
+      requestAnimationFrame(() => updateScrollbar('projectList'));
+    }
+
+    function renderChats() {
+      const items = filteredChats();
+      const { start, shown, pages } = pageSlice(items, 'chats', PAGE_CHATS);
+      chatList.replaceChildren();
+      if (!shown.length) {
+        const text = currentProject()?.chats.length ? 'Совпадений нет. ' : 'В проекте пока нет чатов. ';
+        const empty = el('div', 'empty-list', text);
+        const action = el('button', 'text-command', currentProject()?.chats.length ? '[ Очистить фильтр ]' : '[ Новый чат ]');
+        action.type = 'button';
+        action.dataset.action = currentProject()?.chats.length ? 'clear-filter' : 'new';
+        empty.append(action);
+        chatList.append(empty);
+      }
+      shown.forEach((chat, row) => {
+        const index = start + row;
+        const button = makeListItem({ id: chat.id, label: chat.name, meta: chat.when, glyph: chat.id === state.chatId ? '▸' : '›', selected: chat.id === state.chatId, index });
+        button.setAttribute('aria-label', `${chat.name}, ${chat.when}`);
+        button.addEventListener('click', () => openChat(chat.id, true));
+        chatList.append(button);
+      });
+      document.getElementById('chatIndicator').textContent = indicator(items, start, shown, pages, PAGE_CHATS, 'chats');
+      document.getElementById('chatCount').textContent = String(currentProject()?.chats.length || 0);
+      requestAnimationFrame(() => updateScrollbar('chatList'));
+    }
+
+    function messageNode(role, meta, text) {
+      const article = el('article', `message ${role}`);
+      article.append(el('div', 'message-meta', meta));
+      article.append(el('p', '', text));
+      return article;
+    }
+
+    function longAnswer(chatName) {
+      return `Собрала разговор «${chatName}» отдельным окном: заголовок остаётся врезанным в рамку, а не уезжает в дальний правый угол.
+
+Двойная рамка означает, что именно сюда придёт следующая клавиша. Список слева при этом не исчезает: клик по нему меняет активность, и рамка честно становится одинарной.
+
+Длинный ответ переносится по словам, а не по одной букве. Колесо прокручивает только ленту; поле ввода и статус остаются на месте. Справа — узкая дорожка ░, блок █ и стрелки ▲ ▼.
+
+На 80×24 оба окна сохраняются, хотя списки прокручиваются. На 50×24 разговор занимает весь кадр, а навигатор открывается поверх него через Alt+1 или Ctrl+F.
+
+Проверка этого макета — не только картинка: проект и чат выбираются мышью и стрелками, поиск открывает глубокий чат одним Enter, окна двигаются без выхода за desktop, сворачиваются, закрываются и возвращаются меню «Вид».`;
+    }
+
+    function renderFeed(forceBottom = false) {
+      const chat = currentChat();
+      feedContent.replaceChildren();
+      document.getElementById('permissionPanel').hidden = !state.permission;
+      if (state.empty || !chat) {
+        const empty = el('div', 'empty-chat');
+        empty.append(el('h1', '', 'С чего начнём?'));
+        empty.append(el('p', '', `Новый разговор в «${currentProject()?.name || 'AI Home'}».\nНапишите сообщение внизу или откройте подсказку — пустой экран здесь ведёт к действию.`));
+        const commands = el('button', 'tv-button is-default', '[ Показать команды ]');
+        commands.type = 'button';
+        commands.dataset.action = 'help';
+        empty.append(commands);
+        feedContent.append(empty);
+      } else {
+        feedContent.append(messageNode('user', 'Вы · 10:38', 'Проверь, как этот чат будет жить в полноэкранном TUI. Нужны настоящие списки, длинный ответ и работа без мыши.'));
+        feedContent.append(messageNode('assistant', 'Майя · 10:39', longAnswer(chat.name)));
+        feedContent.append(el('div', 'tool-event', '✓ Read · docs/design/guidelines.md · прочитано 294 строки'));
+        state.extraMessages.forEach(message => feedContent.append(messageNode(message.role, message.role === 'user' ? 'Вы · сейчас' : 'AI Home · сейчас', message.text)));
+        if (state.busy && !state.permission) {
+          const stream = el('div', 'message assistant');
+          stream.append(el('div', 'message-meta', 'Поток · ввод доступен'));
+          stream.append(el('p', 'stream-cursor', 'Ответ продолжается ▌'));
+          feedContent.append(stream);
+        }
+      }
+      if (forceBottom) requestAnimationFrame(() => { feed.scrollTop = feed.scrollHeight; updateScrollbar('feed'); });
+    }
+
+    function renderHeader() {
+      const project = currentProject();
+      const chat = currentChat();
+      document.getElementById('headerContext').textContent = project ? `${project.name}${chat ? ` / ${chat.name}` : ''}` : 'AI Home';
+      document.getElementById('chatTitle').textContent = `2 · ${state.empty ? 'Новый чат' : chat?.name || 'Разговор'}`;
+    }
+
+    function renderAll(forceBottom = false) {
+      renderProjects();
+      renderChats();
+      renderHeader();
+      renderFeed(forceBottom);
+      renderStatus();
+      document.getElementById('desktopEmpty').hidden = !navWindow.hidden || !chatWindow.hidden;
+    }
+
+    function selectProject(id, focusChats = false) {
+      const project = projects.find(item => item.id === id);
+      if (!project) return;
+      if (state.projectId) state.savedChat[state.projectId] = state.chatId;
+      state.projectId = id;
+      state.chatId = state.savedChat[id] || project.chats[0]?.id || null;
+      state.empty = !state.chatId;
+      state.pages.chats = 0;
+      state.focusIndex.chats = Math.max(0, project.chats.findIndex(chat => chat.id === state.chatId));
+      state.extraMessages = [];
+      setStatus('ready', `${project.name} · ${project.chats.length} чатов · Enter открывает`);
+      renderAll(true);
+      if (focusChats) {
+        activateWindow('nav');
+        requestAnimationFrame(() => chatList.querySelector('button')?.focus());
+      }
+    }
+
+    function openChat(id, fromMouse = false) {
+      const chat = currentProject()?.chats.find(item => item.id === id);
+      if (!chat) return;
+      state.chatId = id;
+      state.savedChat[state.projectId] = id;
+      state.empty = false;
+      state.extraMessages = [];
+      setStatus('ready', `${currentProject().name} · ${chat.name} · готов`);
+      renderAll(true);
+      if (document.body.dataset.cols === '50') navWindow.classList.remove('is-narrow-open');
+      activateWindow('chat');
+      if (fromMouse) requestAnimationFrame(() => composer.focus());
+    }
+
+    function openChatFrom(projectId, chatId) {
+      state.projectId = projectId;
+      const project = currentProject();
+      state.chatId = chatId;
+      state.savedChat[projectId] = chatId;
+      state.empty = false;
+      state.extraMessages = [];
+      state.pages.chats = Math.floor((project?.chats.findIndex(chat => chat.id === chatId) || 0) / PAGE_CHATS);
+      closeModal(false);
+      renderAll(true);
+      if (document.body.dataset.cols === '50') navWindow.classList.remove('is-narrow-open');
+      activateWindow('chat');
+      composer.focus();
+    }
+
+    function newChat(name = '') {
+      closeModal(false);
+      state.chatId = null;
+      state.empty = true;
+      state.busy = false;
+      state.permission = false;
+      state.extraMessages = [];
+      renderAll(true);
+      activateWindow('chat');
+      setStatus('ready', name ? `Новый чат · ${name}` : 'Новый чат · введите первое сообщение');
+      composer.focus();
+    }
+
+    function answerPermission(allowed) {
+      state.permission = false;
+      state.busy = false;
+      state.extraMessages.push({ role: allowed ? 'assistant' : 'user', text: allowed ? 'Разрешено один раз. Команда показана в ленте, постоянное разрешение не выдано.' : 'Разрешение отклонено. Команда не запускалась.' });
+      setStatus(allowed ? 'success' : 'ready', allowed ? 'Разрешено один раз · ход завершён' : 'Отклонено · ответ завершён без инструмента');
+      renderAll(true);
+      composer.focus();
+    }
+
+    function stopTurn() {
+      if (state.busy) {
+        state.busy = false;
+        state.permission = false;
+        setStatus('ready', 'Ход остановлен · очередь не запущена');
+        renderFeed(true);
+      } else if (composer.value) {
+        composer.value = '';
+        setStatus('ready', 'Ввод очищен');
+      }
+      composer.focus();
+    }
+
+    function sendCurrent() {
+      const text = composer.value.trim();
+      if (!text) return;
+      if (text === '/queue') { composer.value = ''; openQueue(); return; }
+      if (text === '/new') { composer.value = ''; openNewChat(); return; }
+      if (text === '/help') { composer.value = ''; openHelp(); return; }
+      if (text === '/find') { composer.value = ''; openGlobalSearch(); return; }
+      if (text === '/theme') { composer.value = ''; toggleTheme(); return; }
+      if (text === '/stop') { composer.value = ''; stopTurn(); return; }
+      if (state.busy) {
+        state.queue.push(text);
+        composer.value = '';
+        setStatus('working', `Ответ идёт · в очереди ${state.queue.length} · не выполняется`);
+        return;
+      }
+      state.extraMessages.push({ role: 'user', text });
+      state.extraMessages.push({ role: 'assistant', text: 'Принято. В боевом клиенте здесь начнётся серверный ход; макет сохраняет реплику в ленте без сетевого вызова.' });
+      state.empty = false;
+      composer.value = '';
+      setStatus('ready', 'Сообщение добавлено в демонстрационную ленту');
+      renderFeed(true);
+    }
+
+    function activeModal() {
+      return desktop.querySelector('.overlay:not([hidden])');
+    }
+
+    function openModal(id, focusSelector) {
+      closeMenu();
+      returnFocus = document.activeElement;
+      desktop.querySelectorAll('.overlay').forEach(node => { node.hidden = true; });
+      const overlay = document.getElementById(id);
+      overlay.hidden = false;
+      const dialog = overlay.querySelector('.dialog-window');
+      dialog.style.left = '';
+      dialog.style.top = '';
+      dialog.style.width = '';
+      dialog.style.height = '';
+      dialog.style.transform = '';
+      navWindow.classList.remove('is-active');
+      chatWindow.classList.remove('is-active');
+      updateFrames();
+      requestAnimationFrame(() => overlay.querySelector(focusSelector)?.focus());
+    }
+
+    function closeModal(restore = true) {
+      let wasOpen = false;
+      desktop.querySelectorAll('.overlay').forEach(node => { if (!node.hidden) wasOpen = true; node.hidden = true; });
+      if (wasOpen) {
+        activateWindow(chatWindow.hidden ? 'nav' : 'chat');
+        if (restore) {
+          const target = returnFocus?.isConnected && returnFocus.offsetParent !== null ? returnFocus : composer;
+          target?.focus();
+        }
+      }
+    }
+
+    function openGlobalSearch(initial = '') {
+      state.searchIndex = 0;
+      openModal('searchModal', '#searchAllInput');
+      const input = document.getElementById('searchAllInput');
+      input.value = initial;
+      renderGlobalSearch();
+    }
+
+    function renderGlobalSearch() {
+      const query = document.getElementById('searchAllInput').value.trim().toLocaleLowerCase('ru');
+      const matches = query
+        ? flatChats.filter(({ project, chat }) => `${project.name} ${chat.name}`.toLocaleLowerCase('ru').includes(query))
+        : flatChats;
+      state.searchItems = matches.slice(0, SEARCH_LIMIT);
+      state.searchIndex = Math.max(0, Math.min(state.searchItems.length - 1, state.searchIndex));
+      document.getElementById('searchAllHint').textContent = query
+        ? `${state.searchItems.length} из ${matches.length} совпадений · ↑↓ выбор · Enter открыть`
+        : `Недавние ${state.searchItems.length} из ${flatChats.length} · введите часть названия`;
+      const list = document.getElementById('searchAllList');
+      list.replaceChildren();
+      if (!state.searchItems.length) list.append(el('div', 'empty-list', 'Ничего не найдено. Измените запрос или нажмите «Отмена».'));
+      state.searchItems.forEach(({ project, chat }, index) => {
+        const button = makeListItem({ id: chat.id, label: chat.name, meta: project.name, glyph: index === state.searchIndex ? '▸' : '›', selected: index === state.searchIndex, index });
+        button.classList.add('search-result');
+        button.tabIndex = -1;
+        button.addEventListener('click', () => openChatFrom(project.id, chat.id));
+        list.append(button);
+      });
+      list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+    }
+
+    function openSelectedSearchResult() {
+      const selected = state.searchItems[state.searchIndex];
+      if (selected) openChatFrom(selected.project.id, selected.chat.id);
+    }
+
+    function openNewChat() {
+      openModal('newChatModal', '#newChatInput');
+      document.getElementById('newChatInput').value = '';
+    }
+
+    function openHelp() {
+      openModal('helpModal', '[data-action="close-modal"]');
+    }
+
+    function openQueue() {
+      openModal('queueModal', '[data-action="close-modal"]');
+      renderQueue();
+    }
+
+    function renderQueue() {
+      const items = document.getElementById('queueItems');
+      items.replaceChildren();
+      if (!state.queue.length) items.append(el('p', 'queue-empty', 'Очередь пуста'));
+      state.queue.forEach((text, index) => {
+        const row = el('div', 'queue-row');
+        row.append(el('p', '', `${index + 1}. ${text}`));
+        const restore = el('button', 'text-command', '[ Вернуть в ввод ]');
+        restore.type = 'button';
+        restore.dataset.queueRestore = String(index);
+        restore.addEventListener('click', () => {
+          composer.value = state.queue.splice(index, 1)[0];
+          closeModal(false);
+          setStatus(state.busy ? 'working' : 'ready', `В очереди ${state.queue.length} · реплика возвращена в ввод`);
+          composer.focus();
+        });
+        row.append(restore);
+        items.append(row);
+      });
+    }
+
+    function toggleTheme() {
+      const light = document.documentElement.dataset.theme !== 'light';
+      document.documentElement.dataset.theme = light ? 'light' : 'dark';
+      const button = document.getElementById('themeButton');
+      button.setAttribute('aria-pressed', String(light));
+      button.textContent = light ? 'Тёмная тема' : 'Светлая тема';
+    }
+
+    function setSize(size) {
+      closeModal(false);
+      closeMenu();
+      document.body.dataset.cols = size;
+      document.querySelectorAll('[data-size]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.size === size)));
+      document.querySelectorAll('[data-size-label]').forEach(node => { node.textContent = `${size}×${size === '120' ? '40' : '24'}`; });
+      resetWindowGeometry();
+      navWindow.hidden = false;
+      chatWindow.hidden = false;
+      navWindow.classList.remove('is-narrow-open');
+      renderAll(true);
+      activateWindow('chat');
+    }
+
+    function resetWindowGeometry() {
+      [navWindow, chatWindow].forEach(windowNode => {
+        windowNode.style.left = '';
+        windowNode.style.top = '';
+        windowNode.style.width = '';
+        windowNode.style.height = '';
+        windowNode.style.right = '';
+        windowNode.classList.remove('is-minimized');
+        const minimize = windowNode.querySelector('[data-window-action="minimize"]');
+        minimize.textContent = '[−]';
+        minimize.setAttribute('aria-label', `Свернуть окно ${windowNode.id === 'navWindow' ? 'проектов' : 'разговора'}`);
+      });
+    }
+
+    function restoreAll() {
+      resetWindowGeometry();
+      navWindow.hidden = false;
+      chatWindow.hidden = false;
+      navWindow.classList.remove('is-narrow-open');
+      document.getElementById('desktopEmpty').hidden = true;
+      activateWindow('chat');
+      composer.focus();
+    }
+
+    function activateWindow(which) {
+      const target = which === 'nav' ? navWindow : chatWindow;
+      if (which === 'nav' && document.body.dataset.cols === '50') {
+        navWindow.hidden = false;
+        navWindow.classList.add('is-narrow-open');
+      }
+      if (target.hidden) return;
+      [navWindow, chatWindow].forEach(node => {
+        node.classList.toggle('is-active', node === target);
+        node.style.zIndex = node === target ? '5' : node.id === 'chatWindow' ? '3' : '2';
+      });
+      updateFrames();
+    }
+
+    function updateFrames() {
+      document.querySelectorAll('.tv-window').forEach(windowNode => {
+        const active = windowNode.classList.contains('is-active');
+        const popup = windowNode.classList.contains('menu-popup');
+        const chars = active && !popup
+          ? { open: '╔═', close: '╗', side: '║', left: '╡', right: '╞', fill: '═', bottomOpen: '╚═', bottomClose: '╝' }
+          : { open: '┌─', close: '┐', side: '│', left: '┤', right: '├', fill: '─', bottomOpen: '└─', bottomClose: '┘' };
+        const top = windowNode.querySelector(':scope > .window-top');
+        const bottom = windowNode.querySelector(':scope > .window-bottom');
+        top.querySelector('.frame-open').textContent = chars.open;
+        top.querySelector('.frame-close').textContent = chars.close;
+        top.querySelectorAll('.frame-fill').forEach(node => { node.textContent = chars.fill.repeat(160); });
+        top.querySelectorAll('.title-left').forEach(node => { node.textContent = chars.left; });
+        top.querySelectorAll('.title-right').forEach(node => { node.textContent = chars.right; });
+        bottom.querySelector('.frame-open').textContent = chars.bottomOpen;
+        bottom.querySelector('.frame-close').textContent = chars.bottomClose;
+        bottom.querySelectorAll('.frame-fill').forEach(node => { node.textContent = chars.fill.repeat(160); });
+        windowNode.querySelectorAll(':scope > .window-middle > .window-side').forEach(node => { node.textContent = `${chars.side}\n`.repeat(48); });
+      });
+      document.querySelectorAll('.scroll-track-fill').forEach(node => { node.textContent = '░\n'.repeat(48); });
+    }
+
+    function minimizeWindow(windowNode) {
+      const minimized = windowNode.classList.toggle('is-minimized');
+      const button = windowNode.querySelector('[data-window-action="minimize"]');
+      button.textContent = minimized ? '[□]' : '[−]';
+      button.setAttribute('aria-label', `${minimized ? 'Развернуть' : 'Свернуть'} окно ${windowNode.id === 'navWindow' ? 'проектов' : 'разговора'}`);
+      setStatus('ready', minimized ? 'Окно свёрнуто до рамки · [□] разворачивает' : 'Окно развёрнуто');
+    }
+
+    function closeWindow(windowNode) {
+      if (windowNode.closest('.overlay')) { closeModal(); return; }
+      windowNode.hidden = true;
+      windowNode.classList.remove('is-active');
+      const other = windowNode === navWindow ? chatWindow : navWindow;
+      if (!other.hidden) activateWindow(other === navWindow ? 'nav' : 'chat');
+      document.getElementById('desktopEmpty').hidden = !navWindow.hidden || !chatWindow.hidden;
+      setStatus('ready', 'Окно закрыто · меню «Вид» возвращает его');
+    }
+
+    function openNavigator() {
+      if (document.body.dataset.cols === '50' && navWindow.classList.contains('is-narrow-open')) {
+        navWindow.classList.remove('is-narrow-open');
+        activateWindow('chat');
+        return;
+      }
+      navWindow.hidden = false;
+      activateWindow('nav');
+      searchInput.focus();
+    }
+
+    function openMenu(name, focusFirst = false) {
+      if (activeMenu === name && !menuPopup.hidden) { closeMenu(true); return; }
+      closeMenu();
+      activeMenu = name;
+      const anchor = document.querySelector(`[data-menu="${name}"]`);
+      anchor.setAttribute('aria-expanded', 'true');
+      const items = MENUS[name];
+      document.getElementById('menuTitle').textContent = `┤ ${anchor.textContent} ├`;
+      const container = document.getElementById('menuItems');
+      container.replaceChildren();
+      items.forEach(item => {
+        const button = el('button', 'menu-item');
+        button.type = 'button';
+        button.dataset.menuAction = item.action;
+        button.append(el('span', '', item.label), el('span', 'menu-shortcut', item.shortcut));
+        button.addEventListener('click', () => { closeMenu(); handleAction(item.action); });
+        container.append(button);
+      });
+      menuPopup.hidden = false;
+      const desktopBounds = desktop.getBoundingClientRect();
+      const anchorBounds = anchor.getBoundingClientRect();
+      menuPopup.style.left = `${Math.max(0, Math.min(anchorBounds.left - desktopBounds.left, desktopBounds.width - menuPopup.offsetWidth - 32))}px`;
+      menuPopup.style.top = '0px';
+      updateFrames();
+      if (focusFirst) container.querySelector('button')?.focus();
+    }
+
+    function closeMenu(restore = false) {
+      menuPopup.hidden = true;
+      document.querySelectorAll('[data-menu]').forEach(button => button.setAttribute('aria-expanded', 'false'));
+      if (restore && activeMenu) document.querySelector(`[data-menu="${activeMenu}"]`)?.focus();
+      activeMenu = null;
+    }
+
+    function handleAction(action) {
+      if (action === 'new') openNewChat();
+      else if (action === 'create-chat') newChat(document.getElementById('newChatInput').value.trim());
+      else if (action === 'close-modal') closeModal();
+      else if (action === 'search') openGlobalSearch();
+      else if (action === 'search-open') openSelectedSearchResult();
+      else if (action === 'find') openNavigator();
+      else if (action === 'help' || action === 'about') openHelp();
+      else if (action === 'queue') openQueue();
+      else if (action === 'stop') stopTurn();
+      else if (action === 'allow') answerPermission(true);
+      else if (action === 'deny') answerPermission(false);
+      else if (action === 'theme') toggleTheme();
+      else if (action === 'navigator') openNavigator();
+      else if (action === 'chat') { chatWindow.hidden = false; activateWindow('chat'); composer.focus(); }
+      else if (action === 'tile' || action === 'restore-all') restoreAll();
+      else if (action === 'clear-filter') { state.filter = ''; searchInput.value = ''; state.pages = { projects: 0, chats: 0 }; renderAll(); searchInput.focus(); }
+      else if (action === 'reconnect') setStatus('success', 'Соединение в порядке · демо не ходит в сеть');
+      else if (action === 'close-active') closeWindow(desktop.querySelector('.main-window.is-active') || chatWindow);
+    }
+
+    function updateScrollbar(targetId) {
+      const target = document.getElementById(targetId);
+      const rail = document.querySelector(`[data-scroll-for="${targetId}"]`);
+      if (!target || !rail) return;
+      const track = rail.querySelector('.scroll-track');
+      const thumb = rail.querySelector('.scroll-thumb');
+      const available = Math.max(0, track.clientHeight - 20);
+      const range = Math.max(1, target.scrollHeight - target.clientHeight);
+      thumb.style.top = `${Math.round(available * target.scrollTop / range)}px`;
+      thumb.style.visibility = target.scrollHeight > target.clientHeight ? 'visible' : 'hidden';
+    }
+
+    function listKeys(event, kind) {
+      const isProjects = kind === 'projects';
+      const items = isProjects ? filteredProjects() : filteredChats();
+      if (!items.length) return;
+      const size = isProjects ? PAGE_PROJECTS : PAGE_CHATS;
+      const selectedId = isProjects ? state.projectId : state.chatId;
+      let index = items.findIndex(item => item.id === selectedId);
+      if (index < 0) index = state.focusIndex[kind] || 0;
+      const key = event.key;
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp', 'Enter'].includes(key)) return;
+      event.preventDefault();
+      if (key === 'ArrowDown') index = Math.min(items.length - 1, index + 1);
+      if (key === 'ArrowUp') index = Math.max(0, index - 1);
+      if (key === 'Home') index = 0;
+      if (key === 'End') index = items.length - 1;
+      if (key === 'PageDown') index = Math.min(items.length - 1, (Math.floor(index / size) + 1) * size);
+      if (key === 'PageUp') index = Math.max(0, (Math.floor(index / size) - 1) * size);
+      state.focusIndex[kind] = index;
+      state.pages[kind] = Math.floor(index / size);
+      if (isProjects) {
+        const previous = state.projectId;
+        state.projectId = items[index].id;
+        if (previous !== state.projectId) {
+          state.chatId = state.savedChat[state.projectId] || items[index].chats[0]?.id || null;
+          state.pages.chats = 0;
+        }
+        renderAll();
+      } else {
+        state.chatId = items[index].id;
+        state.empty = false;
+        renderAll();
+      }
+      const container = isProjects ? projectList : chatList;
+      const button = container.querySelector(`[data-index="${index}"]`);
+      button?.focus();
+      button?.scrollIntoView({ block: 'nearest' });
+      if (key === 'Enter') {
+        if (isProjects) selectProject(items[index].id, true);
+        else openChat(items[index].id, true);
+      }
+    }
+
+    function trapTab(event, modal) {
+      const focusable = [...modal.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]')].filter(node => node.offsetParent !== null);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
+
+    function beginDrag(event, windowNode) {
+      if (event.button !== 0 || event.target.closest('button') || windowNode.classList.contains('is-minimized')) return;
+      if (windowNode.classList.contains('menu-popup')) return;
+      const rect = windowNode.getBoundingClientRect();
+      const bounds = desktop.getBoundingClientRect();
+      windowNode.style.left = `${rect.left - bounds.left}px`;
+      windowNode.style.top = `${rect.top - bounds.top}px`;
+      windowNode.style.width = `${rect.width}px`;
+      if (!windowNode.classList.contains('dialog-window')) windowNode.style.height = `${rect.height}px`;
+      windowNode.style.right = 'auto';
+      windowNode.style.transform = 'none';
+      drag = { windowNode, startX: event.clientX, startY: event.clientY, left: rect.left - bounds.left, top: rect.top - bounds.top, bounds };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    }
+
+    function moveDrag(event) {
+      if (!drag) return;
+      const { windowNode, startX, startY, left, top, bounds } = drag;
+      const rect = windowNode.getBoundingClientRect();
+      const maxLeft = Math.max(0, bounds.width - rect.width);
+      const maxTop = Math.max(0, bounds.height - rect.height);
+      windowNode.style.left = `${Math.max(0, Math.min(maxLeft, left + event.clientX - startX))}px`;
+      windowNode.style.top = `${Math.max(0, Math.min(maxTop, top + event.clientY - startY))}px`;
+    }
+
+    function setScenario(name) {
+      closeModal(false);
+      closeMenu();
+      restoreAll();
+      const home = projects.find(project => project.name === 'AI Home') || projects[0];
+      state.projectId = home.id;
+      state.chatId = home.chats[0]?.id || null;
+      state.savedChat[home.id] = state.chatId;
+      state.filter = '';
+      state.pages = { projects: 0, chats: 0 };
+      state.focusIndex = { projects: 0, chats: 0 };
+      state.empty = false;
+      state.busy = false;
+      state.permission = false;
+      state.queue = [];
+      state.extraMessages = [];
+      searchInput.value = '';
+      composer.value = '';
+      state.status = { kind: 'ready', text: `AI Home · ${home.chats.length} чатов · готов` };
+      if (name === 'empty') state.empty = true;
+      if (name === 'stream') { state.busy = true; state.status = { kind: 'working', text: 'Ответ идёт · следующая реплика попадёт в очередь' }; }
+      if (name === 'permission') { state.busy = true; state.permission = true; state.status = { kind: 'working', text: 'Жду разрешения · n или Enter отклоняют' }; }
+      if (name === 'queue') { state.busy = true; state.queue = ['Сравни Turbo Vision и минимальный вариант', 'Проверь 50×24 после потока']; state.status = { kind: 'working', text: 'Ответ идёт · 2 реплики ждут, не выполняются' }; }
+      document.getElementById('scenarioSelect').value = name;
+      renderAll(true);
+      activateWindow('chat');
+      if (name === 'permission') requestAnimationFrame(() => document.getElementById('denyButton').focus());
+      if (name === 'queue') openQueue();
+      if (name === 'help') openHelp();
+    }
+
+    function bind() {
+      document.getElementById('scenarioSelect').addEventListener('change', event => setScenario(event.target.value));
+      document.querySelectorAll('[data-size]').forEach(button => button.addEventListener('click', () => setSize(button.dataset.size)));
+      document.getElementById('themeButton').addEventListener('click', toggleTheme);
+      document.getElementById('composerForm').addEventListener('submit', event => { event.preventDefault(); sendCurrent(); });
+      searchInput.addEventListener('input', () => {
+        state.filter = searchInput.value;
+        state.pages = { projects: 0, chats: 0 };
+        state.focusIndex = { projects: 0, chats: 0 };
+        renderAll();
+      });
+      document.getElementById('searchAllInput').addEventListener('input', () => { state.searchIndex = 0; renderGlobalSearch(); });
+      document.getElementById('searchAllInput').addEventListener('keydown', event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const delta = event.key === 'ArrowDown' ? 1 : -1;
+          state.searchIndex = Math.max(0, Math.min(state.searchItems.length - 1, state.searchIndex + delta));
+          renderGlobalSearch();
+        } else if (event.key === 'Enter') { event.preventDefault(); openSelectedSearchResult(); }
+      });
+      projectList.addEventListener('keydown', event => listKeys(event, 'projects'));
+      chatList.addEventListener('keydown', event => listKeys(event, 'chats'));
+      [navWindow, chatWindow].forEach(windowNode => windowNode.addEventListener('pointerdown', () => {
+        if (!activeModal()) activateWindow(windowNode === navWindow ? 'nav' : 'chat');
+      }));
+      document.querySelectorAll('[data-drag-handle]').forEach(handle => {
+        handle.addEventListener('pointerdown', event => beginDrag(event, handle.closest('.tv-window')));
+        handle.addEventListener('pointermove', moveDrag);
+        handle.addEventListener('pointerup', () => { drag = null; });
+        handle.addEventListener('pointercancel', () => { drag = null; });
+      });
+      document.addEventListener('click', event => {
+        const windowAction = event.target.closest('[data-window-action]');
+        if (windowAction) {
+          const windowNode = windowAction.closest('.tv-window');
+          if (windowAction.dataset.windowAction === 'minimize') minimizeWindow(windowNode);
+          if (windowAction.dataset.windowAction === 'close') closeWindow(windowNode);
+          return;
+        }
+        const action = event.target.closest('[data-action]');
+        if (action) handleAction(action.dataset.action);
+        if (!event.target.closest('[data-menu]') && !event.target.closest('#menuPopup')) closeMenu();
+      });
+      document.querySelectorAll('[data-menu]').forEach(button => {
+        button.addEventListener('click', () => openMenu(button.dataset.menu));
+        button.addEventListener('keydown', event => {
+          if (event.key === 'ArrowDown' || event.key === 'Enter') { event.preventDefault(); openMenu(button.dataset.menu, true); }
+          if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+            event.preventDefault();
+            const names = Object.keys(MENUS);
+            const delta = event.key === 'ArrowRight' ? 1 : -1;
+            const next = (names.indexOf(button.dataset.menu) + delta + names.length) % names.length;
+            openMenu(names[next], Boolean(activeMenu));
+          }
+        });
+      });
+      document.getElementById('menuItems').addEventListener('keydown', event => {
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const buttons = [...document.getElementById('menuItems').querySelectorAll('button')];
+        let index = buttons.indexOf(document.activeElement);
+        if (event.key === 'ArrowDown') index = (index + 1 + buttons.length) % buttons.length;
+        if (event.key === 'ArrowUp') index = (index - 1 + buttons.length) % buttons.length;
+        if (event.key === 'Home') index = 0;
+        if (event.key === 'End') index = buttons.length - 1;
+        buttons[index]?.focus();
+      });
+      document.querySelectorAll('[data-scroll-for]').forEach(rail => {
+        const target = document.getElementById(rail.dataset.scrollFor);
+        rail.querySelectorAll('[data-scroll]').forEach(button => button.addEventListener('click', () => {
+          target.scrollBy({ top: button.dataset.scroll === 'down' ? 60 : -60, behavior: 'auto' });
+        }));
+        target.addEventListener('scroll', () => updateScrollbar(target.id));
+        target.addEventListener('wheel', () => requestAnimationFrame(() => updateScrollbar(target.id)));
+      });
+      feed.addEventListener('keydown', event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          feed.scrollBy({ top: event.key === 'ArrowDown' ? 40 : -40, behavior: 'auto' });
+        }
+      });
+      document.addEventListener('keydown', event => {
+        const modal = activeModal();
+        if (event.key === 'Tab' && modal) { trapTab(event, modal); return; }
+        if (event.ctrlKey && event.key.toLowerCase() === 'k') { event.preventDefault(); openGlobalSearch(); return; }
+        if (event.ctrlKey && event.key.toLowerCase() === 'f') { event.preventDefault(); closeModal(false); openNavigator(); return; }
+        if (event.ctrlKey && event.key.toLowerCase() === 'n') { event.preventDefault(); openNewChat(); return; }
+        if (event.ctrlKey && event.key.toLowerCase() === 'w') { event.preventDefault(); handleAction('close-active'); return; }
+        if (event.altKey && (event.key === '1' || event.key === '2')) { event.preventDefault(); handleAction(event.key === '1' ? 'navigator' : 'chat'); return; }
+        if (event.key === 'F1') { event.preventDefault(); openHelp(); return; }
+        if (event.key === 'F10') { event.preventDefault(); openMenu(activeMenu || 'file', true); return; }
+        if (event.key === 'Escape') {
+          if (modal) { event.preventDefault(); closeModal(); return; }
+          if (!menuPopup.hidden) { event.preventDefault(); closeMenu(true); return; }
+          if (navWindow.classList.contains('is-narrow-open')) { event.preventDefault(); navWindow.classList.remove('is-narrow-open'); activateWindow('chat'); composer.focus(); return; }
+          stopTurn();
+          return;
+        }
+        if (event.key === '?' && (!event.target.matches('input, textarea') || !event.target.value)) { event.preventDefault(); openHelp(); return; }
+        if (state.permission && !modal && ['y', 'n', 'Enter'].includes(event.key)) {
+          event.preventDefault();
+          answerPermission(event.key === 'y');
+        }
+      });
+      window.addEventListener('resize', () => ['projectList', 'chatList', 'feed'].forEach(updateScrollbar));
+    }
+
+    loadData();
+    updateFrames();
+    bind();
+    setScenario('chat');
+  })();
+  </script>
+</body>
+</html>

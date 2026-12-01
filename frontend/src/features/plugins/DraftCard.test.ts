@@ -199,7 +199,10 @@ describe('DraftCard: блокировка «Принять»', () => {
 // === Состояния — по данным сервера ===
 describe('DraftCard: состояния', () => {
   it('отклонён → «Отклонён» + кнопка «Вернуть»', () => {
-    const html = renderCard({ summary: summary({ rejected: true, expiresAt: '2026-12-01T00:00:00Z' }) });
+    // срок (rejectedAt + 30 дней) не истёк — дата берётся от «сейчас», иначе тест
+    // протухает вместе с календарём (было зашито фиксированным 2026-12-01)
+    const expiresAt = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+    const html = renderCard({ summary: summary({ rejected: true, expiresAt }) });
     expect(html).toContain('Отклонён');
     expect(html).toContain('Вернуть');
   });

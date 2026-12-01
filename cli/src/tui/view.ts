@@ -10,7 +10,7 @@
 // scroll/page/selectedId/draft.
 
 import type { SessionSnapshot } from '../session/snapshot.ts';
-import { EMPTY_HISTORY_HINT, EMPTY_HISTORY_NOTICE } from '../terminal/commands.ts';
+import { EMPTY_HISTORY_HINT, EMPTY_HISTORY_NOTICE, PERSONAL_LABEL, PERSONAL_NAME } from '../terminal/commands.ts';
 import type { RendererStyle } from '../terminal/renderer.ts';
 import type { FocusRegion, ModalKind } from './focus.ts';
 import { FrameBuffer, layoutDisplayLines, type Frame } from './frame.ts';
@@ -290,11 +290,16 @@ export function feedDisplayLines(notice: string | null, session: SessionSnapshot
   return out;
 }
 
+/**
+ * Badge titlebar'а открытого чата. Пустого чата нет — нет и titlebar'а (центр говорит
+ * стартовое состояние), и «[выбор]» висящего элемента не остаётся: на экране 116×30 он
+ * читался как второй заголовок у правого края (скриншот).
+ */
 function badgeOf(input: ViewInput): string {
   if (input.session.permissionCount > 0) return '[нужно решение]';
   if (input.busy) return '[работает]';
   if (input.context.chatName !== null) return '[готов]';
-  return '[выбор]';
+  return '';
 }
 
 /**
@@ -554,9 +559,14 @@ function paintListRow(
   // Meta остаётся только там, где после неё остаётся читаемое имя: при узкой области
   // теряется служебное число, а не имя строки.
   const metaWidth = meta.length > 0 && area.width >= GLYPH_COLUMN + 4 + metaFull ? metaFull : 0;
-  const bodyWidth = area.width - (metaWidth > 0 ? metaWidth + 1 : 0);
+  // Meta — у правого края области, как счётчик своей секции. Тело строки доходит до
+  // неё вплотную: незаписанная пробельная ячейка-зазор несёт 'default' и рвёт заливку
+  // выбранной строки пополам (скриншот 116×30: «Мышь в терминале» залит, «Личное» —
+  // нет). Разделитель между именем и meta — padding тела (fitLine), а не дыра в фоне.
+  const metaX = area.x + area.width - metaWidth;
+  const bodyWidth = metaWidth > 0 ? metaX - area.x : area.width;
   const style: StyleId = selected ? 'selected' : 'default';
-  // fitLine — строка ровно на ширину ряда: пробелы несут тот же стиль, и заливка
+  // fitLine — строка ровно на ширину тела: пробелы несут тот же стиль, и заливка
   // выбранной строки закрывает её целиком, а не только её текст.
   buffer.paintText(
     { id: area.id, x: area.x, y, width: bodyWidth, height: 1 },
@@ -565,7 +575,7 @@ function paintListRow(
   );
   if (metaWidth > 0) {
     buffer.paintText(
-      { id: area.id, x: area.x + bodyWidth + 1, y, width: metaWidth, height: 1 },
+      { id: area.id, x: metaX, y, width: metaWidth, height: 1 },
       meta,
       selected ? 'selected' : 'meta',
     );
@@ -701,16 +711,35 @@ function paintMain(buffer: FrameBuffer, main: Rect, input: ViewInput, addHit: Ad
   if (main.height <= 0) return;
   let y = main.y;
 
-  // Titlebar: имя открытого чата или заголовок режима + badge состояния.
-  const title = input.context.chatName ?? (input.projects.length > 1 ? 'Проекты' : 'AI Home');
+  // Центр принадлежит открытому чату: он открыт, когда о нём знает контекст
+  // (context.chat) или когда есть живой снимник сессии. Ничего не открыто, и ленте
+  // нечего сказать (отчётности и отказа команды нет) — центр не чёрная область, а
+  // стартовое состояние (start-screen макета). Titlebar с именем чата и badge живёт
+  // только при открытом чате: «Проекты [выбор]» у правого края экрана читался как
+  // второй заголовок секции (скриншот 116×30), а заголовки секций со своими
+  // счётчиками живут только в сайдбаре.
+  if (input.context.chatName === null && input.session.sessionId === null && feedLinesOfSnapshot(input.session).length === 0) {
+    // Permission-панель нужна и при неоткрытом чате: на неё отвечают y/n, не через чат.
+    if (input.session.permissionCount > 0) {
+      y = paintPermissionPanel(buffer, main, y, input, addHit);
+    }
+    paintStartScreen(buffer, main, y, input, addHit);
+    return;
+  }
+
+  // Titlebar: имя открытого чата + badge состояния.
+  const title = input.context.chatName ?? 'AI Home';
   const badge = badgeOf(input);
-  const titleWidth = Math.max(0, main.width - cellWidth(badge) - 1);
+  const badgeWidth = badge.length > 0 ? cellWidth(badge) : 0;
+  const titleWidth = Math.max(0, main.width - (badgeWidth > 0 ? badgeWidth + 1 : 0));
   buffer.paintText({ id: 'main', x: main.x, y, width: titleWidth, height: 1 }, title, 'heading');
-  buffer.paintText(
-    { id: 'main', x: main.x + main.width - cellWidth(badge), y, width: cellWidth(badge), height: 1 },
-    badge,
-    badgeStyleOf(input),
-  );
+  if (badgeWidth > 0) {
+    buffer.paintText(
+      { id: 'main', x: main.x + main.width - badgeWidth, y, width: badgeWidth, height: 1 },
+      badge,
+      badgeStyleOf(input),
+    );
+  }
   y += 1;
 
   // Permission-панель — над лентой, ровно когда есть ожидающий запрос.
@@ -721,6 +750,71 @@ function paintMain(buffer: FrameBuffer, main: Rect, input: ViewInput, addHit: Ad
   // Лента занимает main до его нижнего края: composer и status — свои области ниже.
   const feedRect: Rect = { id: 'main', x: main.x, y, width: main.width, height: Math.max(0, main.y + main.height - y) };
   paintFeed(buffer, feedRect, input, addHit);
+}
+
+/** Потолок строк стартового состояния: тот же, что у view 'chats' минимального варианта макета (all.slice(0, 30)). */
+const MAX_START_ROWS = 30;
+
+/**
+ * Стартовое состояние центра (start-screen макета): при неоткрытом чате центр называет
+ * текущий контекст и предлагает следующий шаг. Геометрия — макета: блок шириной не больше
+ * 58 колонок (.start-screen max-width), по центру main, с отступом от верхнего края
+ * (margin 8% auto 0). Строки списка — кликабельные действия (data-projectDirect /
+ * data-chatDirect макета — openProject / openChat здесь): то, что в списке слева, доступно
+ * и с пути мыши. Пустой список не молчит: о нём говорит строка состояния.
+ */
+function paintStartScreen(buffer: FrameBuffer, main: Rect, y0: number, input: ViewInput, addHit: AddHit): void {
+  let y = y0;
+  // Стартовое замечание — первая строка центра, в той же форме, что error-строка ленты
+  // («! …»): экран после отказа каталога не молчит и говорит причину раньше, чем
+  // предлагать следующий шаг.
+  if (input.notice !== null && input.notice.length > 0) {
+    buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, `! ${input.notice}`, 'danger');
+    y += 1;
+  }
+  if (main.y + main.height - y < 2) return; // места на состояние нет: замечание остаётся одним.
+
+  // Отступ от верхнего края — та же доля макета (margin 8%), с потолком в две строки:
+  // на низкой высоте он съедал бы содержимое.
+  y = Math.min(y + Math.min(2, Math.floor(main.height * 0.08)), main.y + main.height - 2);
+
+  // Ширина и горизонталь блока — макета: max-width 58ch, по центру своей области.
+  const blockWidth = Math.min(58, main.width);
+  const blockX = main.x + Math.floor((main.width - blockWidth) / 2);
+
+  // Центр принадлежит выбранному контексту: «Личное» — по своему имени (тот же текст,
+  // что строка списка), проект — своим именем.
+  const scopeName = input.context.projectName === PERSONAL_LABEL ? PERSONAL_NAME : input.context.projectName || 'AI Home';
+  buffer.paintText({ id: 'main', x: blockX, y, width: blockWidth, height: 1 }, scopeName, 'heading');
+  y += 1;
+  if (main.y + main.height - y < 1) return;
+
+  // Подсказка — служебный текст (.start-screen p = text-secondary): где полный список
+  // и как найти всё; пустой список не молчит — о нём говорит эта строка. Чисел о
+  // показанном здесь нет: строки ниже занимают ровно то, что останется после этой
+  // раскладки, и любая цифра переврала бы их при каждом resize.
+  const hint = input.chats.length > 0
+    ? 'Полный список — в панели слева (PgDn листает), все проекты — поиск Ctrl+K.'
+    : input.projects.length > 1
+      ? 'В этом контексте чатов пока нет. ↑↓ и Enter в списке слева откроют другой проект или чат, Ctrl+K ищет по всем проектам.'
+      : 'Чатов пока нет. Напишите первое сообщение или создайте чат: ＋ в списке слева.';
+  for (const line of layoutDisplayLines([hint], blockWidth)) {
+    if (main.y + main.height - y < 1) return;
+    buffer.paintText({ id: 'main', x: blockX, y, width: blockWidth, height: 1 }, line, 'meta');
+    y += 1;
+  }
+
+  // Строки начала — content выбранного контекста: чаты (тот же порядок, что секция
+  // «Чаты»), имя — как строка start-screen макета. Клик по строке — то же действие,
+  // что клик по строке списка (data-chatDirect макета → openChat): то, что видно в
+  // центре, кликается по своему Rect.
+  const capacity = Math.max(0, main.y + main.height - y);
+  for (const row of input.chats.slice(0, Math.min(MAX_START_ROWS, capacity))) {
+    if (main.y + main.height - y < 1) return;
+    buffer.paintText({ id: 'main', x: blockX, y, width: blockWidth, height: 1 }, row.name, 'default');
+    addHit({ id: 'main', x: blockX, y, width: blockWidth, height: 1 }, { type: 'openChat', id: row.id });
+    y += 1;
+  }
 }
 
 function paintPermissionPanel(

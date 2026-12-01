@@ -660,6 +660,19 @@ test('Каталог: счётчик проекта — до загрузки и
   assert.equal(store.projectChatCount('p-1'), 2, 'после загрузки — производный длина списка');
 });
 
+// Дефект adb58346: «Личное 0» при непустом личном. Пустой projectId — «Личное»:
+// его чаты лежат под personal-scope, а не под `project:` — счётчик обязан вести себя
+// по своему scope, как и любой проект: до загрузки 0 (личного sessionCount нет),
+// после — длина загруженного списка.
+test('Каталог: счётчик «Личного» — по personal-scope, а не по project: (дефект adb58346)', async () => {
+  const { live, api, store } = makeLive();
+  api.personalChats = [chatDto('c-1'), chatDto('c-2'), chatDto('c-3')];
+  api.projects = [projectDto('p-1', 'проект один', 4)];
+  await live.start();
+  assert.equal(store.projectChatCount(''), 3, 'после загрузки личного — длина personal-списка, не 0');
+  assert.equal(store.projectChatCount('p-1'), 4, 'счётчик проекта не изменился');
+});
+
 test('Каталог: «Личное» закреплено — personal существует в пустом каталоге и идёт первым', () => {
   const store = new CatalogStore();
   assert.deepEqual(store.scopeKeys(), [PERSONAL_SCOPE_KEY]);

@@ -222,13 +222,17 @@ function storageStub() {
   };
 }
 
-function jsonResponse(data: unknown, status = 200) {
+// Ответ fetch с телом-JSON. headers — как у настоящего Response: .get() есть и без
+// заголовка отдаёт null (регистр не важен); тесты условного GET задают свой ETag через headers.
+function jsonResponse(data: unknown, status = 200, headers?: Record<string, string>) {
+  const lower = new Map(Object.entries(headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
   return {
     ok: status >= 200 && status < 300,
     status,
     statusText: `HTTP ${status}`,
     json: async () => data,
     text: async () => JSON.stringify(data),
+    headers: { get: (name: string) => lower.get(name.toLowerCase()) ?? null },
   };
 }
 

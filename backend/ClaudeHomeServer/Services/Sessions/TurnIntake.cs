@@ -536,7 +536,10 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         string? senderConnectionId)
     {
         var steerId = Guid.NewGuid().ToString("N");
-        var state = new SteerIntakeState(steerId, text, senderConnectionId);
+        // AG-4: состояние приёма несёт всю атрибуцию вызова — из него она доедет до restore,
+        // repair и model replay одной и той же, какой была при приёме.
+        var state = new SteerIntakeState(steerId, text, senderConnectionId,
+            senderPersonaId, senderOrigin, senderChatName, senderUserId, agentDepth);
         lock (entry.PendingLock) entry.SteerIntakes[steerId] = state;
 
         // Исход решает адаптер (контракт — исход, не исключение). Исключение из записи
@@ -584,7 +587,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         try
         {
             recorded = await RecordSteerUserMessageAsync(entry, text, attachedPaths, senderPersonaId,
-                senderOrigin, staffNote, senderUserId, userTs);
+                senderOrigin, senderChatName, staffNote, senderUserId, agentDepth, userTs);
             if (recorded)
             {
                 // Live-баллон — после записи: F5 не должен разъехаться с лентой.
@@ -641,17 +644,22 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // показал бы у уточнения другую метку, чем живая лента.
     // AG-3: senderPersonaId — имя источника записи (для человека приём его не имеет, для
     // доверенного агента — его персона: история и live должны нести одно и то же).
+    // AG-4: та же атрибуция, что у live-баллона приёма: senderChatName, viaAgent и автор
+    // (HumanAuthorOf) по той же глубине, что у обычной записи (RecordAcceptedUserMessageAsync)
+    // — запись и баллон одной реплики не различаются по источнику.
     private async Task<bool> RecordSteerUserMessageAsync(SessionEntry entry, string text,
         IReadOnlyList<string> attachedPaths, string? senderPersonaId, string? senderOrigin,
-        string? staffNote, string? senderUserId, long userTs)
+        string? senderChatName, string? staffNote, string? senderUserId, int agentDepth, long userTs)
     {
         StoredUserMessage? stored = null;
         try
         {
             await _process.EnsureAccumulatorAsync(entry);
             if (entry.Accumulator is not { } acc) return false;
-            stored = acc.OnAcceptedUserMessage(text, attachedPaths, userTs, senderPersonaId: senderPersonaId,
-                senderOrigin: senderOrigin, staffNote: staffNote, senderUserId: senderUserId);
+            stored = acc.OnAcceptedUserMessage(text, attachedPaths, userTs, viaAgent: agentDepth >= 1,
+                senderPersonaId: senderPersonaId, senderOrigin: senderOrigin,
+                senderChatName: senderChatName, staffNote: staffNote,
+                senderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
             await _process.SaveAccumulatorSnapshotAsync(entry);
             return true;
         }
@@ -686,7 +694,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // лента получили бы дубль, а недоставленное — потерялось бы). replaySenderConnectionId —
         // соединение исходного отправителя: повторный live идёт всем, КРОМЕ него.
         bool replay = false, bool historyRecorded = false, bool livePublished = false,
-        string? replaySenderConnectionId = null)
+        string? replaySenderConnectionId = null,
+        // AG-4: метка приёма (W6-REPAIR, дефект 51114522) доезжает и до replay-доставки:
+        // при записанной при приёме истории новый баллон снятой на месте меткой разъехался
+        // бы с ней на F5 (тот же класс дефекта, что закрыл RepairSteerAsync). 0 — записи
+        // прежнего формата без метки: прежнее поведение, время самой доставки.
+        long intakeTimestampMs = 0)
     {
         // Общая точка доставки хода: сюда идут и три входа с отметкой, и разбор очереди отложенных
         // после рестарта (DrainRestoredPendingAsync → DeliverPendingAsync), которая отметки не ставила
@@ -826,7 +839,11 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // здесь, до обеих точек: ни запись, ни баллон сами себе время не ставят (фолбэка в
         // аккумуляторе на этом пути нет — OnAcceptedUserMessage), поэтому второй метки, по
         // которой снимок не опознал бы живую реплику, в этом пути быть не может (дефект 2b9a5252).
-        var userTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        // AG-4: для replay-доставки это метка ПРИЁМА, а не момент доставки — та же, что уже
+        // легла в историю при приёме (см. параметр intakeTimestampMs).
+        var userTs = replay && intakeTimestampMs != 0
+            ? intakeTimestampMs
+            : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         // Replay-ветка SteerRestore при HistoryRecorded=true запись пропускает: приём уже записал
         // реплику (W2-INTAKE), второй вызов дал бы дубль; при HistoryRecorded=false — записывается
         // этой же точкой (W3-REGRESS: replay дописывает недостающее).
@@ -1540,6 +1557,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                 // и цикл встал бы до следующего сообщения человека (дефект 001bea6d). Ремонтная
                 // запись ждёт конца цикла: её доставит штатный разбор после стопа (там цикла уже
                 // нет). Тот же состав, что у гейта ContinueWorkLoopAsync и HasContinuingPending.
+                // AgentSteerRestore (AG-4) здесь нет намеренно: агентская реплика ждёт конца
+                // ВСЕГО цикла, как Agent.
                 next = entry.Pending.FirstOrDefault(
                     p => p.Kind is PendingKind.User or PendingKind.Report
                         || p is { Kind: PendingKind.SteerRestore, SteerModelReplay: true });
@@ -1783,18 +1802,18 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
 
         try
         {
+            // AG-4: repair — общий финал обеих restore-записей без требования модели:
+            // дописка не поднимает хода независимо от того, чьим был стир.
+            if (next.Kind is PendingKind.SteerRestore or PendingKind.AgentSteerRestore
+                && !next.SteerModelReplay)
+            {
+                await RepairSteerAsync(sessionId, entry, next, queuedShown);
+                return true;
+            }
             if (next.Kind is PendingKind.User or PendingKind.SteerRestore)
             {
-                // W3-REGRESS (дефект b585f956): дописывающая доставка. Текст восстановил сам
-                // сервер, потому что приём не дописал историю/live, а о доставке тогда ничего не
-                // было известно; если адаптер (владелец доказательства) так и не сказал «не
-                // доказано» — новый прогон модели этому тексту не должен: он уже в разговоре.
-                // Дописывается ровно недостающее; ход, статус и очередь остаются теми, что есть.
-                if (next.Kind == PendingKind.SteerRestore && !next.SteerModelReplay)
-                {
-                    await RepairSteerAsync(sessionId, entry, next, queuedShown);
-                    return true;
-                }
+                // Здесь остаются User и SteerRestore с требованием модели (repair снят гейтом
+                // выше): текст поднимается НОВЫМ обычным ходом модели.
                 // fromQueue: true — клиент рисовал призраком, бродкастим live-баллон (как auto).
                 // Режим уже применён при постановке, повторно не передаём, чтобы не сбросить
                 // возможную смену режима после (SetMode) — Info.Mode источник правды.
@@ -1812,8 +1831,25 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
                     senderUserId: next.SenderUserId, queuedShown: queuedShown,
                     replay: next.Kind == PendingKind.SteerRestore,
                     historyRecorded: next.HistoryRecorded, livePublished: next.LivePublished,
-                    replaySenderConnectionId: next.SenderConnectionId);
+                    replaySenderConnectionId: next.SenderConnectionId,
+                    intakeTimestampMs: next.IntakeTimestampMs);
                 }
+            else if (next.Kind == PendingKind.AgentSteerRestore)
+                // AG-4: agent replay — та же агентская доставка, что у любого сообщения
+                // очереди (QueueAgent, глубина подачи не теряется), но с признаками приёма:
+                // записанное при приёме не повторяется (replay-ветка SendDirectAsync по
+                // HistoryRecorded/LivePublished), недостающее дописывается этой же доставкой.
+                // Авторство — имена QueuedMessage, метка — та же userTs приёма (W6-REPAIR):
+                // история, live и model replay одной записи не различаются ни автором, ни меткой.
+                await SendDirectAsync(sessionId, entry, next.Text,
+                    next.AttachedPaths ?? [], mode: null, systemDirective: false, auto: true,
+                    senderPersonaId: next.SenderPersonaId, suppressTasksExecute: next.SuppressTasksExecute,
+                    senderOrigin: next.SenderOrigin, senderChatName: next.SenderChatName,
+                    staffNote: next.StaffNote, cause: DeliveryCause.QueueAgent, agentDepth: next.AgentDepth,
+                    senderUserId: next.SenderUserId, queuedShown: queuedShown,
+                    replay: true, historyRecorded: next.HistoryRecorded, livePublished: next.LivePublished,
+                    replaySenderConnectionId: next.SenderConnectionId,
+                    intakeTimestampMs: next.IntakeTimestampMs);
             else
                 // Глубина сообщения едет в ход: агентское из очереди так же делегированное,
                 // как поданное сразу (иначе chats_send, отстоявший очередь, получил бы
@@ -1882,7 +1918,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // снимок ждём. Не удалось и здесь — реплика честно потеряна: второй попытки та же
             // причина не лечит, а третий стир того же id очередь бы не пустила.
             historyOk = await RecordSteerUserMessageAsync(entry, next.Text, next.AttachedPaths ?? [],
-                next.SenderPersonaId, next.SenderOrigin, next.StaffNote, next.SenderUserId, userTs);
+                next.SenderPersonaId, next.SenderOrigin, next.SenderChatName, next.StaffNote,
+                next.SenderUserId, next.AgentDepth, userTs);
             if (!historyOk)
             {
                 _log.LogWarning("Дописывающая запись уточнения {Session} (steer {Steer}) не удалась — реплика потеряна",
@@ -1895,11 +1932,14 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
 
         if (!next.LivePublished && historyOk)
         {
+            // AG-4: авторство дописанного баллона — из самой записи (для agent-restore имена и
+            // глубина подачи не теряются): та же формула и тот же состав полей, что у записи
+            // выше и у приёма.
             var userMsg = new UserMessageMessage(next.Text,
                 next.AttachedPaths is { Count: > 0 } paths ? paths : null, next.SenderPersonaId,
-                Auto: false, next.SenderOrigin, StaffNote: next.StaffNote,
+                Auto: false, next.SenderOrigin, SenderChatName: next.SenderChatName, StaffNote: next.StaffNote,
                 Timestamp: userTs,
-                SenderUserId: SessionStore.HumanAuthorOf(next.SenderUserId, 0, next.SenderPersonaId));
+                SenderUserId: SessionStore.HumanAuthorOf(next.SenderUserId, next.AgentDepth, next.SenderPersonaId));
             if (next.SenderConnectionId is not null)
                 await _store.BroadcastExceptAsync(sessionId, next.SenderConnectionId, userMsg);
             else

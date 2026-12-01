@@ -2875,6 +2875,8 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             // ремонтную запись в состав включает — этот гейт её сознательно пропускает мимо.
             // Составы расходятся намеренно; сведение правила в одно место с согласованным
             // фильтром drain'а — дефект 001bea6d (перехват ремонтной записи самим drain'ом).
+            // AgentSteerRestore (AG-4) в составе нет: агентская реплика продолжением цикла не
+            // считается, как Agent.
             if (entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report
                 || p is { Kind: PendingKind.SteerRestore, SteerModelReplay: true })) return;
             if (entry.LoopTurnInFlight) return;

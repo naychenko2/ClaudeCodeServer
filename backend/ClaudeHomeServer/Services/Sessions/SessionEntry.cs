@@ -446,7 +446,12 @@ public record QueuedMessage(
 // SteerRestore (W2-INTAKE) — восстановление недоставленного уточнения идущего хода: для
 // человека это его же реплика (kind="user"), для доставки — обычный новый ход, но с признаками
 // HistoryRecorded/LivePublished. Прежние значения не сдвигаются — дописан в конец.
-public enum PendingKind { Agent, User, Report, SteerRestore }
+// AgentSteerRestore (AG-4) — то же восстановление, но агентского уточнения (AG-3): для UI и
+// доставки это агентская реплика (kind="agent", QueueAgent/agent replay), а не реплика
+// человека: HumanMessageAccepted нет, в композер по «Стоп» не возвращается, цикл «до готово»
+// человеком не продолжает (ждёт конца цикла, как Agent). Прежние значения не сдвигаются —
+// дописан в конец.
+public enum PendingKind { Agent, User, Report, SteerRestore, AgentSteerRestore }
 
 // Состояние приёма одного уточнения (W2-INTAKE), живёт на SessionEntry по steerId.
 // Completed публикуется, когда приём ЗАКОНЧИЛСЯ: история записана (Recorded) и live реально
@@ -458,11 +463,23 @@ public enum PendingKind { Agent, User, Report, SteerRestore }
 // держит именно он.
 public sealed class SteerIntakeState
 {
-    public SteerIntakeState(string steerId, string text, string? senderConnectionId = null)
+    // AG-4: состояние приёма несёт полную атрибуцию подачи — те же имена и глубину, что были
+    // в вызове. Состояние — единственный носитель атрибуции между приёмом и постановкой
+    // restore: без него начальный приём, restore, repair и model replay не могли бы
+    // использовать одно и то же авторство, и агентский стир превращался бы в человеческий
+    // SteerRestore. Имена человека — null (их отрезает предикат допуска), агента — заполнены.
+    public SteerIntakeState(string steerId, string text, string? senderConnectionId = null,
+        string? senderPersonaId = null, string? senderOrigin = null, string? senderChatName = null,
+        string? senderUserId = null, int agentDepth = 0)
     {
         SteerId = steerId;
         Text = text;
         SenderConnectionId = senderConnectionId;
+        SenderPersonaId = senderPersonaId;
+        SenderOrigin = senderOrigin;
+        SenderChatName = senderChatName;
+        SenderUserId = senderUserId;
+        AgentDepth = agentDepth;
     }
 
     public string SteerId { get; }
@@ -473,6 +490,18 @@ public sealed class SteerIntakeState
     // Соединение исходного отправителя (W3-REGRESS): переносится в SteerRestore, чтобы
     // повторный live не дублировал его оптимистичный баллон.
     public string? SenderConnectionId { get; }
+    // AG-4: имена отправителя (персона/источник/имя чата) и id инициатора — доезжают до
+    // QueuedMessage, истории, live и model replay без потерь (тот же состав полей, что у
+    // прямой подачи).
+    public string? SenderPersonaId { get; }
+    public string? SenderOrigin { get; }
+    public string? SenderChatName { get; }
+    public string? SenderUserId { get; }
+    public int AgentDepth { get; }
+    // Признак «реплика агента» — ровно то же правило, что у записи (RecordAcceptedUserMessageAsync:
+    // agentDepth ≥ 1): им выбирается kind постановки (AgentSteerRestore/SteerRestore) и путь
+    // доставки (QueueAgent/agent replay против human replay).
+    public bool ViaAgent => AgentDepth >= 1;
 
     // RunContinuationsAsynchronously: ожидающий restore не должен продолжать внутри замка/потока
     // завершившего приём.

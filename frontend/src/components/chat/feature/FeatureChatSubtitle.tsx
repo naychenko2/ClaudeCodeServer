@@ -108,9 +108,9 @@ export function FeatureChatSubtitle({ model, isMobile, onOpen, expanded }: {
           <span data-testid="feature-subtitle-glyph" style={{ display: 'flex', flexShrink: 0 }}>
             <FeatureGlyph kind={GLYPH_KIND[model.glyph]} size={14} />
           </span>
-          {/* Название — гибкий элемент строки (режется первым, как имя файла в шапке),
-              полное — в title (макет §5). Сжимается в 100 раз охотнее слова состояния:
-              на промежуточной ширине (1000–1100) хвост не выходит за контейнер. */}
+          {/* Название — единственный гибкий элемент строки (спецификация Ш10, карточка 2f814f26):
+              первым уходит в многоточие, полное — в title (макет §5). Слово, счёт и срок не
+              сжимаются никогда: строка читается «глиф · название · счёт · срок · слово». */}
           <span
             data-testid="feature-subtitle-name" title={model.title}
             style={{ flex: '0 100 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', fontWeight: 600, color: C.textPrimary }}
@@ -123,7 +123,7 @@ export function FeatureChatSubtitle({ model, isMobile, onOpen, expanded }: {
               <span aria-hidden style={{ flexShrink: 0, color: C.textMuted }}>·</span>
               <span
                 data-testid="feature-subtitle-word"
-                style={{ flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', ...WORD_STYLE[word.tone] }}
+                style={{ flexShrink: 0, ...WORD_STYLE[word.tone] }}
               >
                 {word.text}
               </span>

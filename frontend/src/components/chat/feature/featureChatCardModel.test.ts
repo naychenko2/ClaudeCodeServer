@@ -6,8 +6,10 @@ import { chatCardStateWord, featureChatCardModel } from './featureChatCardModel'
 import { featureEstimateView } from './featureTruthModel';
 // Инвариант FS-FCb: подпись карточки — тот же словарь, что у плашки страницы (FeatureAskBlock).
 import { ASK_LABEL } from '../../feature/FeatureAskBlock';
+// Инвариант Ш9: ожидаемые слова таблицы — выход единой точки правды тега (FeatureStatusTag).
+import { featureRunStatusTag } from '../../feature/FeatureStatusTag';
 import type { FeatureIndexFeature } from '../../../types/featureIndex';
-import type { FeatureRun } from '../../../types/featureRun';
+import type { FeatureRun, FeatureState } from '../../../types/featureRun';
 
 const { personaMap } = vi.hoisted(() => ({ personaMap: new Map<string, string>([['p-kira', 'Кира'], ['p-gleb', 'Глеб'], ['p-alex', 'Александр']]) }));
 vi.mock('../../../lib/personas', async (importOriginal) => {
@@ -65,7 +67,7 @@ describe('featureChatCardModel: состояния карточки (макет 
     expect(m.isKeyChat).toBe(false);
   });
 
-  it('ждёт тебя: фраза warn с причиной, глиф warning, действие → чат тревоги', () => {
+  it('ждёт вас: фраза warn с причиной, глиф warning, тег «в работе» (как шапка страницы), действие → чат тревоги', () => {
     const f = feat({
       state: 'waiting',
       attention: { kind: 'wait', since: null, reason: 'Полина спрашивает про отступы', personaId: 'p-kira', sessionId: 's-alex', taskId: 't-1' },
@@ -314,12 +316,14 @@ describe('featureChatCardModel: «часы стоят» и «обещали ≈ 
   });
 });
 
-// FP-C1 (макет chat-feature-fit-v1 §5 «Слово состояния»): слово для строки-подзаголовка шапки.
-// Признак — model.glyph, не разбор текста фразы; слова тревоги — «ждёт тебя»/«стоит» (с именем
-// — через двоеточие, без имени — без); «идёт»/«смержена»/«закрыта» — короткие слова тега
-// (shortRunTagLabel, общий словарь узкой шапки).
-describe('chatCardStateWord: слово состояния для строки FP-C1', () => {
-  it('state word: wait → «ждёт тебя: Александр», tone warn', () => {
+// FP-C1 (макет chat-feature-fit-v1 §5 «Слово состояния») + Ш9: слово для строки-подзаголовка
+// шапки. Признак — model.glyph и model.alarmKind, не разбор текста фразы. Главное слово — из
+// единого словаря (chatGroups.RUN_WORDS): «ждёт вас»/«стоит» (с именем — через двоеточие,
+// без имени — без), «ждёт согласия на мерж» — общая метка; «идёт»/«смержена»/«закрыта» —
+// короткие слова тега (shortRunTagLabel, общий словарь узкой шапки). Своего словаря здесь нет:
+// прежние «ждёт тебя»/«стоит: {имя}» расходились с плашкой страницы (Ш9).
+describe('chatCardStateWord: слово состояния для строки FP-C1 (словарь Ш9)', () => {
+  it('state word: wait → «ждёт вас: Александр», tone warn', () => {
     const f = feat({
       state: 'waiting',
       attention: { kind: 'wait', since: null, reason: 'нужен ответ', personaId: 'p-alex', sessionId: 's-alex', taskId: 't-1' },
@@ -327,15 +331,28 @@ describe('chatCardStateWord: слово состояния для строки F
     });
     const m = featureChatCardModel(f, null, 's-me', false, NOW);
     expect(m.glyph).toBe('warning'); // признак состояния — глиф модели
-    expect(chatCardStateWord(m)).toEqual({ text: 'ждёт тебя: Александр', tone: 'warn' });
+    expect(m.alarmKind).toBe('wait');
+    expect(chatCardStateWord(m)).toEqual({ text: 'ждёт вас: Александр', tone: 'warn' });
   });
 
-  it('state word: без имени — «ждёт тебя» и «стоит», без двоеточия', () => {
+  it('state word: merge_pending → общая метка «ждёт согласия на мерж», без дубля и без имени', () => {
+    const m = featureChatCardModel(feat({
+      state: 'merge_pending',
+      attention: { kind: 'merge', since: null, reason: null, personaId: null, sessionId: 's-me', taskId: 't-3' },
+    }), null, 's-me', false, NOW);
+    expect(m.glyph).toBe('warning');
+    expect(m.alarmKind).toBe('merge');
+    expect(chatCardStateWord(m)).toEqual({ text: 'ждёт согласия на мерж', tone: 'warn' });
+    // Та же метка, что у тега страницы и строки индекса: второй формулировки нет.
+    expect(chatCardStateWord(m).text).toBe(featureRunStatusTag('merge_pending').label);
+  });
+
+  it('state word: без имени — «ждёт вас» и «стоит», без двоеточия', () => {
     const wait = featureChatCardModel(feat({
       state: 'waiting',
       attention: { kind: 'wait', since: null, reason: 'про отступы', personaId: null, sessionId: 's-alex', taskId: 't-1' },
     }), null, 's-me', false, NOW);
-    expect(chatCardStateWord(wait)).toEqual({ text: 'ждёт тебя', tone: 'warn' });
+    expect(chatCardStateWord(wait)).toEqual({ text: 'ждёт вас', tone: 'warn' });
     const stop = featureChatCardModel(feat({
       state: 'stopped',
       attention: { kind: 'stopped', since: null, reason: null, personaId: 'p-gleb', sessionId: 's-gleb', taskId: 't-2' },
@@ -370,12 +387,77 @@ describe('chatCardStateWord: слово состояния для строки F
     expect(chatCardStateWord(closed)).toEqual({ text: 'закрыта', tone: 'success' });
   });
 
-  it('мобильная модель (тега нет): тревога говорит «ждёт тебя», у info/success слова нет (360 строка — счёт/срок)', () => {
+  it('мобильная модель (тега нет): тревога говорит «ждёт вас» (слово словаря, не своей формы), у info/success слова нет (360 строка — счёт/срок)', () => {
     const wait = featureChatCardModel(feat({
       state: 'waiting',
       attention: { kind: 'wait', since: null, reason: 'про отступы', personaId: null, sessionId: 's-alex', taskId: 't-1' },
     }), null, 's-me', true, NOW);
-    expect(chatCardStateWord(wait)).toEqual({ text: 'ждёт тебя', tone: 'warn' });
+    expect(chatCardStateWord(wait)).toEqual({ text: 'ждёт вас', tone: 'warn' });
     expect(chatCardStateWord(featureChatCardModel(feat(), null, 's-me', true, NOW))).toEqual({ text: '', tone: 'muted' });
+  });
+});
+
+// Ш9: «одно состояние — одно главное слово» на обе поверхности. Тег карточки — тот же, что
+// шапка страницы (featurePageStatusTag), слово строки — выход того же словаря
+// (chatGroups.RUN_WORDS и короткие формы shortRunTagLabel): своей таблицы слов здесь
+// нет. Расхождение одно: при waiting слово «ждёт вас» на страницы говорит плашка, поэтому
+// её тег называет работу («в работе»); в чате плашки нет — слово говорит строка.
+// Служебные подписи (имя ожидающего, «мерж», «N из M», дата/длительность) остаются при слове.
+describe('Ш9: обе поверхности читают один словарь', () => {
+  // [state, метка словаря, тег (общий с шапкой страницы), слово строки чата 1280]
+  const table: [FeatureState, string, string, string][] = [
+    ['not_started', 'не начата', 'не начата', 'новая'],
+    ['idle', 'не начата', 'не начата', 'новая'],
+    ['draft', 'черновик', 'черновик', 'черновик'],
+    ['running', 'идёт', 'идёт', 'идёт'],
+    ['merging', 'мерж · идёт', 'мерж · идёт', 'мерж'],
+    ['waiting', 'ждёт вас', 'в работе', 'ждёт вас'],
+    ['merge_pending', 'ждёт согласия на мерж', 'ждёт согласия на мерж', 'ждёт согласия на мерж'],
+    ['stopped', 'стоит', 'стоит', 'стоит'],
+    ['paused', 'на паузе', 'на паузе', 'пауза'],
+    ['merged', 'смержена', 'смержена', 'смержена'],
+    ['closed', 'закрыта без мержа', 'закрыта без мержа', 'закрыта'],
+  ];
+
+  it('9 живых состояний + merged/closed: тег карточки = тег страницы, слово строки — та же метка (кроме waiting)', () => {
+    for (const [state, word, tagLabel, rowWord] of table) {
+      const closedLike = state === 'merged' || state === 'closed';
+      const m = featureChatCardModel(
+        feat({ state, bucket: closedLike ? 'closed' : 'running' }), null, 's-me', false, NOW);
+      // Метка словаря — у тега; тег карточки не имеет своей копии.
+      expect(featureRunStatusTag(state).label, `словарь: state=${state}`).toBe(word);
+      expect(m.tag?.label, `тег карточки расходится с шапкой страницы: state=${state}`).toBe(tagLabel);
+      // Слово строки — то же состояние: короткая форма той же метки либо слово тревоги.
+      expect(chatCardStateWord(m).text, `слово строки: state=${state}`).toBe(rowWord);
+      // Одно состояние — одно слово: расхождение тега и словаря только при waiting.
+      expect(tagLabel === word, `state=${state}`).toBe(state !== 'waiting');
+    }
+  });
+
+  it('не начата/черновик не подменяются словами пятёрки ни тегом, ни строкой', () => {
+    const MAIN_FIVE = ['идёт', 'ждёт вас', 'на паузе', 'смержена', 'закрыта'];
+    for (const state of ['not_started', 'idle', 'draft'] as FeatureState[]) {
+      const m = featureChatCardModel(feat({ state }), null, 's-me', false, NOW);
+      const word = chatCardStateWord(m).text;
+      expect(MAIN_FIVE, `слово строки «${word}»`).not.toContain(word);
+      expect(MAIN_FIVE, `тег «${m.tag?.label}»`).not.toContain(m.tag!.label);
+    }
+  });
+
+  it('служебные подписи сохранены при слове: имя ожидающего, «мерж», позиция очереди', () => {
+    // Имя ожидающего — после слова через двоеточие, слово не заменяет.
+    const wait = featureChatCardModel(feat({
+      state: 'waiting',
+      attention: { kind: 'wait', since: null, reason: 'нужен ответ', personaId: 'p-kira', sessionId: 's-alex', taskId: 't-1' },
+      ask: { text: 'нужен ответ', source: 'wait', personaId: 'p-kira' },
+    }), null, 's-me', false, NOW);
+    expect(chatCardStateWord(wait).text).toBe('ждёт вас: Кира');
+    // Очередь: слово паузы + позиция (тот же хелпер, что тег и строка индекса).
+    const queue = featureChatCardModel(feat({ state: 'paused', holdReason: 'queue', queue: { position: 2, length: 3 } }), null, 's-me', false, NOW);
+    expect(queue.tag?.label).toBe('в очереди · 2 из 3');
+    expect(chatCardStateWord(queue).text).toBe('в очереди');
+    // Мерж: слово тревоги + служебное «мерж» (та же метка, что у тега).
+    expect(featureRunStatusTag('merging').label).toBe('мерж · идёт');
+    expect(chatCardStateWord(featureChatCardModel(feat({ state: 'merging' }), null, 's-me', false, NOW)).text).toBe('мерж');
   });
 });

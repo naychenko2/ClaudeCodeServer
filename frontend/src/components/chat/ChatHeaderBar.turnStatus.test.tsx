@@ -1,0 +1,755 @@
+// Ш5: индикатор хода в шапке обычного чата + мобильные элементы шапки.
+// Строка «● идёт · N с · M действий» — единственный признак нефинальной ленты в шапке:
+// только в обычном чате и только при активном ходе (майская спецификация — результат
+// карточки 2f814f26; основа docs/mockups/chat-feature-fit-v1-proposal.md §3 А/§5).
+// Гонки (к2): идентичность хода — последний user_message; поздний финал прежнего хода
+// не скрывает статус нового и не заводит второй интервал; финал в ленте и unmount
+// снимают строку и гасят интервал. Мобильные элементы (к3): id проекта есть на 1280 и
+// нет на 360; «Глобальный» — только у персоны вне проекта. Чат фичи (к4): строки хода
+// нет вовсе, подзаголовок один — строка фичи.
+//
+// Окружение — node + fakeDom (тот же harness, что RingPillBadge.test.ts): интервалы
+// меряются spy'ом setInterval/clearInterval (счёт активных, а не время), часы —
+// vi.useFakeTimers (Date.now идёт с ними).
+// Мутации (проверяются в копии дерева scripts/mutation-copy.sh, в рабочем дереве не остаются):
+//  • «не убирать после завершения» — убрать ветку `if (ended)` → тест к1 красный;
+//  • «не очищать» — убрать clearInterval в финале и в unmount-cleanup → тест к2 красный;
+//  • «без проверки текущего хода» — убрать `st.key !== key` → тест к2 красный;
+//  • «не скрывать id на мобиле» — убрать `&& !isCompact` у слота проекта → тест к3 красный.
+
+import { act, createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Сети в тесте нет: api — глубокая заглушка (все опросы отдают null), как в тестах ChatPanel
+vi.mock('../../lib/api', () => {
+  const deep = (): any => {
+    const fn: any = () => Promise.resolve(null);
+    return new Proxy(fn, {
+      get: (_t, prop) => {
+        if (prop === 'then' || prop === Symbol.toPrimitive || prop === Symbol.iterator) return undefined;
+        if (prop === 'catch' || prop === 'finally') return () => Promise.resolve(null);
+        return deep();
+      },
+      apply: () => Promise.resolve(null),
+    });
+  };
+  const ns = (): any => new Proxy({}, {
+    get: (_t, _prop) => {
+      const impl = deep();
+      return (..._a: unknown[]) => impl(..._a);
+    },
+  });
+  const api: any = new Proxy({}, {
+    get: (_t, group) => {
+      if (group === 'then' || group === Symbol.toPrimitive) return undefined;
+      return ns();
+    },
+  });
+  return { api, setGitSessionContext: () => {} };
+});
+// Стор аккаунта провайдера — не предмет теста, а его useSyncExternalStore не отдаёт
+// server snapshot (нужен для рендера). Мок — пустой ответ (тот же, что ChatHeaderBar.test.ts)
+vi.mock('../../lib/accountUsage', () => ({
+  useAccountUsage: () => null,
+  accountSnapshotsFor: () => [],
+}));
+// Живые подписки (локальная модель и пр.) в node не поднимаем: хуки только подписываются
+vi.mock('../../lib/signalr', () => {
+  const sub = () => () => {};
+  const act2 = () => Promise.resolve();
+  return {
+    __esModule: true,
+    onMessage: sub, onReconnected: sub, onFilesChanged: sub, onPreviewMessage: sub,
+    onLocalModelMessage: sub, onGitStatusChanged: sub, onAgentHubMessage: sub,
+    joinProject: act2, leaveProject: act2, joinSession: act2, leaveSession: act2,
+    joinUser: act2, leaveUser: act2, sendMessage: act2, respondPermission: act2,
+    interruptSession: act2, compactSession: act2, answerQuestion: act2, respondPlan: act2,
+    respondTeamPlan: act2, respondTeamEscalation: act2, setMode: act2, resetConnection: act2,
+    joinPreviewLog: act2, leavePreviewLog: act2,
+  };
+});
+// Офлайн-слой (readStoredUserId для owner-гейта, request для живых хуков) — без хранилища
+vi.mock('../../lib/offline', () => ({
+  __esModule: true,
+  request: () => Promise.resolve(null),
+  readStoredToken: () => 'tok',
+  cachedToken: () => 'tok',
+  invalidateTokenCache: () => {},
+  onPassiveEvict: () => () => {},
+  parseFileContentCacheKey: () => null,
+  readStoredUserId: () => 'u1',
+}));
+
+// Хуки данных шторки — подменные: живой опрос в тесте вернул бы пустой список,
+// а предмет здесь — строка подробностей, не загрузка списка чатов
+vi.mock('../../features/home/useHomeSummary', () => ({ useHomeSummary: () => ({ data: null, failed: false }) }));
+vi.mock('../../features/projects/useAllProjects', () => ({ useAllProjects: () => [], onProjectIconBackfilled: () => () => {} }));
+// Стор активности чатов — подменный: триггер только подписывается на него, а живой
+// стор поднял бы фоновый поллинг (интервал) в тестовой среде
+vi.mock('../../lib/projectActivity', () => ({
+  STATUS_COLOR: {}, STATUS_PULSE: {}, foldChatActivity: () => undefined, useChatActivity: () => new Map(), useRootChatActivity: () => new Map(),
+}));
+
+import { installFakeDom, findNodeByAttr, mount, reactProps, textNodes, uninstallFakeDom } from './__tests__/fakeDom';
+import { ChatHeaderBar, META_COMPACT_W, META_COMPACT_W_IDENTITY, textW, TURN_DOT_W, TURN_TEXT_GAP, type CostStats, type FalCostStats } from './ChatHeaderBar';
+import { FS } from '../../lib/design';
+import type { GlifGenStats } from './glifStats';
+import type { ChatItem, Persona, Project, Session } from '../../types';
+
+const session = {
+  id: 's-turn', mode: 'default', status: 'active', messageCount: 0,
+  createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',
+} as Session;
+const project = { id: 'p-turn', name: 'Проект-Тест' } as Project;
+// Персона вне проекта (глобальная) — маркер «Глобальный» положен именно ей
+const globalPersona = { id: 'per-global', name: 'Глобальная', scope: 'global' } as Persona;
+// Персона проекта — «Глобальный» ей не положен ни при какой ширине
+const projectPersona = { id: 'per-proj', name: 'Проектная', scope: 'project', projectId: 'p-turn' } as Persona;
+
+const cost: CostStats = { cost: 0, input: 0, output: 0, cacheRead: 0, cacheCreate: 0, turns: 0, results: 0 };
+const falCost: FalCostStats = { total: 0, count: 0, byModel: new Map() };
+const glifCost: GlifGenStats = { count: 0, credits: 0, hasCredits: false, byType: new Map() };
+
+const base = {
+  session,
+  hasMessages: false,
+  online: true,
+  cost, falCost, glifCost,
+  billing: 'api' as const,
+  rateWindows: [],
+  ctxEstimate: { window: 200000, fresh: false, level: 'normal' as const },
+  isWaiting: false,
+  isCompacting: false,
+  canCompact: false,
+  onCompact: () => {},
+};
+
+// Элементы ленты — минимальные, какие нужны счёту хода
+const userMsg = { kind: 'user_message', text: 'вопрос' } as ChatItem;
+const toolUse = (id: string): ChatItem => ({ kind: 'tool_use', id, name: 'Bash', input: {} });
+const subagentTool = (id: string): ChatItem => ({ kind: 'tool_use', id, name: 'Read', input: {}, parentToolUseId: 't-old' });
+const resultItem = { kind: 'result', subtype: 'success', durationMs: 1000, numTurns: 1 } as ChatItem;
+
+// Три части фичи — маркеры (их рисует FeatureChatCard; тут важно ЧТО и ГДЕ, как в ChatHeaderBar.test.ts)
+const featureParts = {
+  subtitle: createElement('span', { 'data-testid': 'feature-sub' }, 'строка фича'),
+  edge: createElement('i', { 'data-testid': 'feature-edge' }),
+  alarm: createElement('b', {}, 'Ответить'),
+};
+
+const TURN = 'chat-turn-status';
+
+let setSpy: ReturnType<typeof vi.spyOn>;
+let clearSpy: ReturnType<typeof vi.spyOn>;
+let consoleErrors: string[] = [];
+let realError: (...a: unknown[]) => void;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  installFakeDom();
+  // Ширина окна — та, что декларируют имена тестов: 1280 (десктоп) или 360 (мобильная
+  // раскладка задаётся пропом isMobile, как это делает ChatPanel). Ставим после
+  // installFakeDom: он создаёт объект window
+  (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 1280;
+  // Интервалы меряются счётом: «ровно один на текущий ход» и «после финала/unmount — 0»
+  setSpy = vi.spyOn(globalThis, 'setInterval');
+  clearSpy = vi.spyOn(globalThis, 'clearInterval');
+  // act() предупреждает о state вне act — собственные предупреждения наших interval-
+  // колбэков глушим; настоящие ошибки stderr остаются и проверяются последним тестом
+  realError = console.error;
+  consoleErrors = [];
+  console.error = (...a: unknown[]) => {
+    const msg = String(a[0] ?? '');
+    if (!msg.startsWith('Warning: An update to')) consoleErrors.push(msg);
+  };
+});
+
+afterEach(() => {
+  // ни один тест не должен ронять React-ошибки (act-предупреждения о наших тиках глушим выше)
+  expect(consoleErrors.join('\n')).toBe('');
+  console.error = realError;
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  uninstallFakeDom();
+});
+
+function mountHeader(over: Record<string, unknown>) {
+  const { root, container } = mount(createElement(ChatHeaderBar, { ...base, ...over } as never));
+  return { root, container };
+}
+
+// Все узлы с data-testid (findNodeByAttr даёт только первый)
+function findAll(container: any, testid: string): any[] {
+  const out: any[] = [];
+  const walk = (x: any): void => {
+    if (x.nodeType === 1 && x.getAttribute('data-testid') === testid) out.push(x);
+    for (const c of x.childNodes) walk(c);
+  };
+  walk(container);
+  return out;
+}
+
+const header = (over: Record<string, unknown>) => {
+  const m = mountHeader(over);
+  return { ...m, turn: () => findAll(m.container, TURN), projectId: () => findAll(m.container, 'chat-project-id') };
+};
+
+describe('Ш5: индикатор хода в шапке обычного чата', () => {
+  it('к1 · ход идёт: ровно одна строка статуса с точкой, секундами и действиями; role/aria на месте', () => {
+    const h = header({
+      isWaiting: true,
+      // текущий ход — после второго user_message: три верхнеуровневых tool_use
+      // (сабагентский с parentToolUseId действием чата не считается)
+      items: [userMsg, toolUse('t-old'), resultItem, userMsg, toolUse('t1'), toolUse('t2'), subagentTool('t-s'), toolUse('t3')],
+    });
+    const nodes = h.turn();
+    expect(nodes.length, 'ровно один индикатор').toBe(1);
+    expect(nodes[0].getAttribute('role')).toBe('status');
+    expect(nodes[0].getAttribute('aria-live')).toBe('polite');
+    expect(nodes[0].getAttribute('aria-atomic')).toBe('true');
+    const text = textNodes(nodes[0]).join('');
+    expect(text).toContain('идёт');
+    expect(text).toContain('0 с');
+    expect(text).toContain('3 действия');
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    // тик ровно раз в секунду
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(textNodes(h.turn()[0]).join('')).toContain('1 с');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к1 · после финала (result в ленте): строки нет, интервал снят; без этой ветки тест красный', () => {
+    const h = header({ isWaiting: true, items: [userMsg, toolUse('t1')] });
+    expect(h.turn().length).toBe(1);
+    // финал хода: reducer делает result + isWaiting=false одним переходом
+    act(() => {
+      h.root.render(createElement(ChatHeaderBar, {
+        ...base, isWaiting: false, items: [userMsg, toolUse('t1'), resultItem],
+      } as never));
+    });
+    expect(h.turn().length, 'после финала строки нет').toBe(0);
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(findNodeByAttr(h.container, 'data-testid', TURN)).toBeNull();
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к2 · два хода: у активного второго ровно один интервал; устаревший финал первого его не скрывает и не создаёт интервала', () => {
+    const h = header({ isWaiting: true, items: [userMsg] });
+    expect(h.turn().length).toBe(1);
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    // второй ход начинается до финала первого: новое сообщение при активном isWaiting
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+      h.root.render(createElement(ChatHeaderBar, { ...base, isWaiting: true, items: [userMsg, userMsg] } as never));
+    });
+    // новый ход = новый интервал (прежний снят): ровно один, отсчёт заново
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(setSpy).toHaveBeenCalledTimes(2);
+    expect(h.turn().length).toBe(1);
+    act(() => { vi.advanceTimersByTime(5_000); });
+    expect(textNodes(h.turn()[0]).join('')).toContain('5 с');
+    // устаревший финал первого: isWaiting=false без терминального маркера в ленте
+    // (reconcile, сброс после переподключения) — статус второго хода остаётся,
+    // нового интервала нет
+    act(() => {
+      h.root.render(createElement(ChatHeaderBar, { ...base, isWaiting: false, items: [userMsg, userMsg] } as never));
+    });
+    expect(h.turn().length, 'устаревший финал не скрывает статус второго хода').toBe(1);
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    expect(setSpy).toHaveBeenCalledTimes(2);
+    // финал второго: терминальный маркер в ленте — строка снимается, интервал чистится
+    act(() => {
+      h.root.render(createElement(ChatHeaderBar, {
+        ...base, isWaiting: false, items: [userMsg, userMsg, resultItem],
+      } as never));
+    });
+    expect(h.turn().length).toBe(0);
+    expect(clearSpy).toHaveBeenCalledTimes(2);
+    // unmount после полного цикла: активных интервалов нет (мутация «не очищать»
+    // без unmount-cleanup краснеет здесь)
+    act(() => { h.root.unmount(); });
+    expect(clearSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('unmount при активном ходе снимает интервал (он не переживает шапку)', () => {
+    const h = header({ isWaiting: true, items: [userMsg] });
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    act(() => { h.root.unmount(); });
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('после финала тик не оживляет строку: интервал не переживает финал', () => {
+    const h = header({ isWaiting: true, items: [userMsg, toolUse('t1')] });
+    act(() => {
+      h.root.render(createElement(ChatHeaderBar, { ...base, isWaiting: false, items: [userMsg, toolUse('t1'), resultItem] } as never));
+    });
+    const clearedBefore = clearSpy.mock.calls.length;
+    act(() => { vi.advanceTimersByTime(3_000); });
+    expect(clearSpy.mock.calls.length, 'после финала новых снятий не появилось').toBe(clearedBefore);
+    expect(h.turn().length).toBe(0);
+    act(() => { h.root.unmount(); });
+  });
+});
+
+describe('Ш5: чат фичи — строки хода нет, подзаголовок один', () => {
+  it('к4 · при идущем ходе [chat-turn-status] = 0 и строка фичи ровно одна', () => {
+    const h = header({ isWaiting: true, items: [userMsg, toolUse('t1')], feature: featureParts });
+    expect(h.turn().length, 'в чате фичи строки хода нет').toBe(0);
+    expect(findAll(h.container, 'feature-sub').length, 'строка фичи одна').toBe(1);
+    act(() => { h.root.unmount(); });
+  });
+});
+
+describe('Ш5: id проекта и «Глобальный»', () => {
+  it('к3 · 1280, чат проекта: id проекта в мета-строке ровно один', () => {
+    const h = header({ project });
+    expect(h.projectId().length).toBe(1);
+    expect(textNodes(h.container).join('')).toContain('Проект-Тест');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к3 · 360 (isMobile): id проекта скрыт; без гейта !isCompact в слоте тест красный', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ project, isMobile: true });
+    expect(h.projectId().length, 'на 360 id проекта не рисуется').toBe(0);
+    act(() => { h.root.unmount(); });
+  });
+
+  it('чата без проекта: id проекта нет ни на какой ширине', () => {
+    const a = header({});
+    expect(a.projectId().length).toBe(0);
+    act(() => { a.root.unmount(); });
+    const b = header({ isMobile: true });
+    expect(b.projectId().length).toBe(0);
+    act(() => { b.root.unmount(); });
+  });
+
+  it('к3 · «Глобальный» — только у персоны вне проекта: у глобальной в проектном чате есть, у проектной нигде нет', () => {
+    const inProjectChat = header({ project, persona: globalPersona });
+    expect(textNodes(inProjectChat.container).join('')).toContain('Глобальный');
+    act(() => { inProjectChat.root.unmount(); });
+
+    const ownProject = header({ project, persona: projectPersona });
+    expect(textNodes(ownProject.container).join('')).not.toContain('Глобальный');
+    act(() => { ownProject.root.unmount(); });
+
+    const outsideProject = header({ persona: projectPersona });
+    expect(textNodes(outsideProject.container).join('')).not.toContain('Глобальный');
+    act(() => { outsideProject.root.unmount(); });
+  });
+
+  it('360: «Глобальный» у глобальной персоны остаётся (его место в строке — вместо id проекта)', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ project, persona: globalPersona, isMobile: true });
+    expect(textNodes(h.container).join('')).toContain('Глобальный');
+    expect(h.projectId().length).toBe(0);
+    act(() => { h.root.unmount(); });
+  });
+});
+
+// Дефект 7921835b (QA-2, замер 16-chat-turn-360.png): на 360 мета-строка ограничена
+// остатком тач-зоны имени (39…76 px), и несжимаемые подписи — имя чата и пилюля зоны
+// персоны — съедали его целиком: [chat-turn-status] оставался в DOM с шириной 0.
+// Исправление (доработка после возврата QA-3 ae83d97f): на МОБИЛЕ (≤ MOBILE_MAX) во
+// время живого хода вся мета-строка принадлежит индикатору (состав мет уступает ему
+// всё и читается в title строки), а форма индикатора собирается по физической ширине
+// этой строки: полная («идёт · N с · M действий», ≥160 px по той же оценке, 120.8 px
+// по замеру) — только там, где строка имеет фактическую ширину (планшет, десктоп);
+// на мобиле строка 39…76 px — видимая форма «идёт», секунды и действия — в title.
+// Резерв «на худший случай» (160 px при
+// строке 39 px) давал несжимаемый текст 120.8 px поверх Ctx и «Расхода» — это и был
+// предмет возврата. Возврат e9bfbccd: ограничение бюджета ошибочно действовало и на
+// планшете 601–999, где тач-зоны имени нет (имя — обычный flex:1 блок) и строка
+// получает фактическую ширину шапки: мета активного чата резалась на 800 при пустом
+// месте. Полоса бюджета — ровно мобил; на планшете состав прежний, слоты режет flex
+// при реальной тесноте. Пиксели здесь не меряются (layout в jsdom нет) — проверяется
+// форма строки, её title и состав. Живой замер 360/390/800/1280 — Вера.
+// Мутации (доказаны в копии дерева, в рабочем не остаются):
+//  • «вернуть прежний приоритет» (room → ∞, бюджет не действует) → к6.1 краснеет:
+//    имя и зона снова стоят в строке, индикатору не остаётся места;
+//  • «вернуть индикатору сжимаемый базис» (flex: '0 1 auto') → к6.2 краснеет;
+//  • «вернуть планшетное ограничение» (гейт бюджета isMobile → isCompact) → к6.5
+//    краснеет: на 800 мету активного чата снова режет бюджет тач-зоны;
+//  • «вернуть полную форму на мобиле» (budgetW не учитывать) → к6.6 краснеет:
+//    видимый текст снова шире строки и выходит поверх Ctx и «Расхода».
+describe('Мета-строка: бюджет тач-зоны только на мобиле — индикатор не уступает места, планшет не режется', () => {
+  // Имя чата живёт в мета-строке только когда заголовок занят собеседником (персона),
+  // поэтому берём чат с глобальной персоной и именем — тот же состав, что в замере Веры
+  const namedSession = { ...session, name: 'Рабочий чат перенумерации файлов проекта' } as Session;
+  // Та же оценка контекста, что в замере Веры: пилюля Ctx обязана остаться в шапке
+  const ctxVisible = { window: 200000, pct: 42, fresh: false, level: 'normal' as const };
+  function hasCtxPill(container: any): boolean {
+    let hit = false;
+    const walk = (x: any): void => {
+      if (hit) return;
+      const a = x.attributes?.['aria-label'];
+      if (typeof a === 'string' && a.includes('Контекст 42%')) { hit = true; return; }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(container);
+    return hit;
+  }
+  // Элемент с title, в котором читается состав строки (что уступило место)
+  function findByTitlePart(container: any, part: string): any {
+    let hit: any = null;
+    const walk = (x: any): void => {
+      if (hit) return;
+      const t = x.attributes?.['title'];
+      if (typeof t === 'string' && t.includes(part)) { hit = x; return; }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(container);
+    return hit;
+  }
+
+  it('к6.1 · 360, персона + длинное имя + идущий ход: статус в шапке, зона уступает и читается в title', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, session: namedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    // Ctx не вытесняется из шапки никогда — уступает только второстепенный текст
+    expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
+    // Индикатор хода остаётся единственным смысловым слотом мета-строки
+    expect(h.turn().length, 'индикатор хода не вытесняется из шапки').toBe(1);
+    const text = textNodes(h.turn()[0]).join('');
+    expect(text).toContain('идёт');
+    // На 360 строка — 39 px (с слотом идентичности): полная форма в неё не входит,
+    // секунды и действия — в title индикатора (к6.6 меряет это числом)
+    expect(text, 'полная форма не выходит за пределы строки').not.toContain('1 действие');
+    expect(h.turn()[0].getAttribute('title'), 'детали статуса читаются в title').toContain('1 действие');
+    // Второстепенное (пилюля зоны) уступает первым: в строке её нет…
+    expect(textNodes(h.container).join(''), 'зона персоны не съедает место индикатора').not.toContain('Глобальный');
+    // …и не теряется: состав строки читается целиком в её title
+    const row = findByTitlePart(h.container, 'Глобальный');
+    expect(row, 'состав мета-строки остаётся в title').toBeTruthy();
+    expect(row.getAttribute('title')).toContain('Рабочий чат перенумерации файлов проекта');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к6.2 · индикатор несжимаемый: flexShrink 0, а не «0 1 auto» (иначе его сжимают соседи)', () => {
+    const h = header({ isMobile: true, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    const el = h.turn()[0];
+    expect(el.style.flexShrink, 'места в строке индикатор не уступает').toBe('0');
+    expect(el.style.flex, 'сжимаемого базиса у него нет').not.toBe('0 1 auto');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к6.3 · финал на 360: строка хода снимается целиком, второстепенное возвращается', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, session: namedSession, project, persona: globalPersona, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    expect(h.turn().length).toBe(1);
+    act(() => {
+      h.root.render(createElement(ChatHeaderBar, {
+        ...base, session: namedSession, project, persona: globalPersona, isMobile: true,
+        isWaiting: false, items: [userMsg, toolUse('t1'), resultItem],
+      } as never));
+    });
+    expect(h.turn().length, 'после финала строки хода нет').toBe(0);
+    // без индикатора его резерв свободен: зона персоны снова в строке
+    expect(textNodes(h.container).join(''), 'без хода второстепенное не вытесняется').toContain('Глобальный');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к6.4 · 1280: бюджет не действует — имя и зона остаются в строке целиком', () => {
+    const h = header({ session: namedSession, project, persona: globalPersona, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    const text = textNodes(h.container).join('');
+    expect(text, 'имя чата на десктопе в мета-строке').toContain('Рабочий чат перенумерации файлов проекта');
+    expect(text, 'зона персоны на десктопе в мета-строке').toContain('Глобальный');
+    expect(h.projectId().length, 'id проекта на десктопе на месте').toBe(1);
+    expect(h.turn().length).toBe(1);
+    act(() => { h.root.unmount(); });
+  });
+
+  // Возврат e9bfbccd: фиксированный бюджет тач-зоны действовал на всём isCompact,
+  // включая планшет 601–999, где тач-зоны имени нет и строка получает фактическую
+  // ширину шапки. На 800 это резало мету активного чата при пустом месте.
+  it('к6.5 · 800 (планшет, активный ход): статус в структуре строки; имя, зона и агент — в строке, не в title', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 800;
+    // Та же шапка, что в к6.1, но на планшете: isMobile не ставится — планшет
+    // компонент выводит сам по ширине окна (isTablet), как в живой раскладке
+    const p = header({ session: namedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    // Статус виден по структуре: элемент на месте, текст читается
+    expect(p.turn().length, 'индикатор хода на планшете на месте').toBe(1);
+    const turnText = textNodes(p.turn()[0]).join('');
+    expect(turnText).toContain('идёт');
+    expect(turnText).toContain('1 действие');
+    // Имя и зона — в самой строке, а не в её title: при планшете ничего не уступает места
+    // (title строки появляется только когда что-то вытеснено; title заголовка с именем
+    // чата — штатен на любой ширине и здесь не проверяется)
+    const text = textNodes(p.container).join('');
+    expect(text, 'имя чата на планшете в мета-строке').toContain('Рабочий чат перенумерации файлов проекта');
+    expect(text, 'зона персоны на планшете в мета-строке').toContain('Глобальный');
+    expect(p.turn()[0].parentNode?.getAttribute('title'), 'мету не прячут в title строки').toBeFalsy();
+    act(() => { p.root.unmount(); });
+
+    // .md-агент — следующий после зоны слот того же ряда: он тоже остаётся в строке
+    const a = header({ session: namedSession, agent: { name: 'Агент-перенумератор' }, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    expect(a.turn().length, 'индикатор хода с агентом на месте').toBe(1);
+    expect(textNodes(a.container).join(''), 'агент на планшете в мета-строке').toContain('Агент-перенумератор');
+    expect(a.turn()[0].parentNode?.getAttribute('title'), 'агента не прячут в title строки').toBeFalsy();
+    act(() => { a.root.unmount(); });
+  });
+
+  // Предмет возврата QA-3 (ae83d97f): резерв «на худший случай» (160 px) оказался
+  // больше физической строки (39 px), и несжимаемый полный текст индикатора
+  // (120.8 px по замеру) лёг поверх пилюль Ctx и «Расход». Форма собирается по
+  // фактической ширине строки — это правило меряется здесь числом: видимое обязано
+  // быть короче строки, а не «резервироваться про запас».
+  it('к6.6 · 360: форма статуса — по ширине строки: видимое умещается в строке, детали — в title', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, session: namedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    const el = h.turn()[0];
+    // Физическая ширина мета-строки на мобиле — остаток тач-зоны имени (те же
+    // константы, из которых её считает раскладка): с слотом идентичности — 39 px
+    const lineW = META_COMPACT_W - META_COMPACT_W_IDENTITY;
+    expect(lineW, 'бюджет строки на 360 — 39 px').toBe(39);
+    // Видимый текст — короткая форма, и её ширина по той же оценке, что у состава
+    // строки (textW + точка + зазор), умещается в строке
+    const text = textNodes(el).join('');
+    expect(text, 'видимый статус на мобиле').toBe('идёт');
+    expect(textW(text, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'форма умещается в строке').toBeLessThanOrEqual(lineW);
+    // Полная форма — в строку не входит (поэтому она и не видимая), но читается
+    // в title: без этого статуса в шапке не было бы вовсе
+    const full = el.getAttribute('title');
+    expect(full, 'полная форма — в title индикатора').toContain('1 действие');
+    expect(textW(full, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'полная форма шире строки — возврат QA-3 краснит здесь').toBeGreaterThan(lineW);
+    act(() => { h.root.unmount(); });
+  });
+});
+
+// Дефект замера Веры (QA a2af8b4e, к2): на 360 несжимаемая пилюля Ctx входила в
+// гипотетическую ширину правого кластера, и flexWrap тулбара (дефолт Toolbar'а) уводил
+// весь кластер на вторую строку: 96+2=98 px вместо 56+2=58. Исправление — однорядность
+// тулбара на компакте (явный nowrap) и контейник уступания бейджей для всех компактных
+// раскладок. Пиксели здесь не меряются (layout в fakeDom нет) — проверяются структурные
+// признаки однорядности: их прямое следствие. Живой замер 360/390/1280 — Вера.
+// Мутации (в копии дерева, в рабочем не остаются):
+//  • «вернуть flexWrap тулбара на компакте» (2534→null) → к5.1/к5.2 краснеют;
+//  • «вернуть контейник бейджей только на isMobile && onBack» (2270) → к5.3 краснеет;
+//  • «рендерить контейник независимо от бейджей» (hasCostBadges→isCompact) → к5.4 краснеет.
+describe('Мобильная шапка: одна строка при видимом Ctx (дефект 98 px на 360)', () => {
+  // ctxEstimate с pct — чтобы пилюля Ctx реально рендерилась (hasContextInfo),
+  // как в замере Веры (чат с ходом); без неё тест проверял бы тривиально (пилюли нет)
+  const ctxWithPct = { window: 200000, pct: 42, fresh: false, level: 'normal' as const };
+
+  // Корень тулбара — первый элементный ребёнок контейнера (при кромке шапка —
+  // [тулбар, кромка]; тулбар всегда первый)
+  function toolbarRoot(container: any): any {
+    const el = container.children[0];
+    expect(el?.nodeName).toBe('DIV');
+    return el;
+  }
+  // Есть ли в дереве пилюля Ctx: её aria-label — «…Контекст 42%… — нажмите для деталей»
+  function hasCtxPill(container: any): boolean {
+    let hit = false;
+    const walk = (x: any): void => {
+      const a = x.attributes?.['aria-label'];
+      if (typeof a === 'string' && a.includes('Контекст 42%')) { hit = true; return; }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(container);
+    return hit;
+  }
+
+  it('к5.1 · чат фичи, 360, Ctx видима: тулбар без переноса (одна строка), высота 56, кромка на месте', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, feature: featureParts, ctxEstimate: ctxWithPct });
+    const root = toolbarRoot(h.container);
+    // Одна строка: flexWrap тулбара на компакте — явный nowrap (мутация «вернуть wrap» краснеет)
+    expect(root.style.flexWrap, 'тулбар компакта не переносит ряд').toBe('nowrap');
+    // 56 px логика высоты живая: minHeight мобильной шапки не тронут
+    expect(root.style.minHeight).toBe('56px');
+    // Ctx не скрыта и не уехала в «⋯»: пилюля в дереве
+    expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
+    // Кромка-трекер — по-прежнему после тулбара (нижняя строка шапки, +2 px):
+    // обёртка chat-feature-edge — прямой ребёнок, маркер строки фичи — внутри неё
+    const edgeWrap = findAll(h.container, 'chat-feature-edge')[0];
+    expect(edgeWrap, 'обёртка кромки на месте').toBeTruthy();
+    expect(h.container.children.indexOf(edgeWrap), 'кромка после тулбара').toBe(1);
+    expect(findAll(edgeWrap, 'feature-edge').length, 'строка фичи внутри кромки').toBe(1);
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к5.2 · обычный чат, 360, Ctx видима: второй строки нет; индикатор хода сохранён', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, ctxEstimate: ctxWithPct, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    const root = toolbarRoot(h.container);
+    expect(root.style.flexWrap, 'обычный мобильный чат не получает второй ряд').toBe('nowrap');
+    expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
+    // индикатор обычного хода на месте (его не вытеснить из шапки)
+    expect(h.turn().length).toBe(1);
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к5.3 · чат фичи без onBack: бейджи в контейнике уступания (несжимаемая пилюля не распаривает ряд)', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, feature: featureParts, ctxEstimate: ctxWithPct });
+    // Путь к кластеру: тулбар → блок заголовка (flex:1) → [заголовок, подзаголовок-фича];
+    // кластер — следующий ребёнок тулбара после блока
+    const root = toolbarRoot(h.container);
+    const titleBlock = root.children[0];
+    const cluster = root.children[1];
+    expect(cluster.style.marginLeft, 'это правый кластер').toBe('auto');
+    const badges = cluster.children.find((c: any) => c.style?.overflow === 'hidden');
+    // Мутация «вернуть гейт isMobile && onBack» — контейника нет, тест красный
+    expect(badges, 'контейник уступания бейжей на всех компактах').toBeTruthy();
+    // React пишет 0 без единицы ('0', не '0px') — важен сам нулевой минимум
+    expect(badges.style.minWidth, 'контейнер сжимается').toBe('0');
+    expect(badges.style.justifyContent).toBe('flex-end');
+    // имя чата — тач-зона не ужимается правым кластером
+    expect(titleBlock.style.flex, 'блок заголовка остаётся flex:1').toBe('1');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к5.4 · compact «Стена» без costBadges: перед действиями нет пустого flex-элемента с зазором', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ isMobile: true, compact: true });
+    const root = toolbarRoot(h.container);
+    const cluster = root.children.find((c: any) => c.style?.marginLeft === 'auto');
+    expect(cluster, 'правый кластер в шапке «Стены» на месте').toBeTruthy();
+    // В «Стене» бейджей нет вовсе (costBadges всегда null) — контейнер уступания не нужен:
+    // пустой flex-элемент со своим gap'ом стоит перед действиями (фантомные 8px,
+    // замечание дельта-ревью). Мутация «рендерить контейник независимо от бейджей» краснеет здесь
+    const badges = cluster.children.find((c: any) => c.style?.overflow === 'hidden');
+    expect(badges, 'пустого контейника бейджей нет').toBeFalsy();
+    // Общий признак: в кластере нет пустого flex-элемента с ненулевым gap'ом
+    const emptyGap = cluster.children.find((c: any) =>
+      c.style?.display === 'flex' && c.children.length === 0 && parseFloat(c.style?.gap || '0') > 0);
+    expect(emptyGap, 'пустого элемента с зазором нет').toBeFalsy();
+    act(() => { h.root.unmount(); });
+  });
+
+  it('1280: поведение десктопа не тронуто — тулбар по-прежнему умеет перенос кластера', () => {
+    const h = header({ feature: featureParts, ctxEstimate: ctxWithPct });
+    const root = toolbarRoot(h.container);
+    expect(root.style.flexWrap, 'десктопный перенос остаётся').toBe('wrap');
+    expect(root.style.minHeight).toBe('52px');
+    act(() => { h.root.unmount(); });
+  });
+});
+
+// «Шторка» (решение Андрея, уточнение Ш5): на мобиле в шапке видимый индикатор — короткий
+// («идёт»), а секунды и число действий читаются в уже существующей шторке переключателя
+// чатов, открываемой тапом по заголовку. Конкурентность: тот же источник состояния
+// (useTurnStatus в шапке) и те же границы хода — без второго таймера и опроса; при
+// открытии идущего хода отсчёт не обнуляется, при финале в открытой шторке и при смене
+// чата устаревших деталей нет; тики не озвучиваются (в шторке нет aria-live).
+// Смена чата (к7.3) — на ТОМ ЖЕ экземпляре шапки: remount'а нет (ChatPanel без key по id),
+// поэтому идентичность хода в хуке держится вместе с id чата.
+// Открытие — прямым вызовом обработчика нажатия (reactProps), как его делает тап;
+// модалка шторки — портал в document.body, поэтому поиск подробностей — от body.
+describe('«Шторка»: подробности хода — в существующем переключателе чатов', () => {
+  // Контроллер истории шторки читает window.history/location — их нет в базовом
+  // фейк-окне; здесь достаточно заглушки: предмет тестов — строка подробностей,
+  // проводку записи шторки меряет ChatSwitcherSheet.test.ts
+  function stubHistoryLocation() {
+    const w = (globalThis as { window: { history: unknown; location: unknown } }).window;
+    w.history = { state: undefined, back: () => {}, pushState: () => {} };
+    w.location = { href: '#/chat' };
+  }
+  // Тач-зона имени (PressableArea триггера): её aria-label — подпись переключателя
+  function findTrigger(container: any): any {
+    let hit: any = null;
+    const walk = (x: any): void => {
+      if (hit) return;
+      const a = x.attributes?.['aria-label'];
+      if (typeof a === 'string' && a.startsWith('Переключить чат')) { hit = x; return; }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(container);
+    return hit;
+  }
+  const openSheet = (container: any) => {
+    const t = findTrigger(container);
+    expect(t, 'тач-зона имени в шапке').toBeTruthy();
+    const p = reactProps(t) as Record<string, unknown> | null;
+    expect(p?.onClick, 'нажатие по тач-зоне — обработчик на месте').toBeTypeOf('function');
+    act(() => { (p!.onClick as (e: unknown) => void)({} as never); });
+  };
+  // Строка подробностей живёт в портале модалки — искать от document.body
+  const turnNotes = () => findAll((globalThis as { document: any }).document.body, 'chat-switcher-turn');
+
+  it('к7.1 · 360: тап по заголовку открывает шторку — секунды и действия в её содержимом, шапка короткая', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    stubHistoryLocation();
+    const h = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    // видимое в шапке не меняется: короткая форма + полная в title (к6.6)
+    expect(textNodes(h.turn()[0]).join('')).toBe('идёт');
+    expect(h.turn()[0].getAttribute('title')).toContain('1 действие');
+    openSheet(h.container);
+    const notes = turnNotes();
+    expect(notes.length, 'строка подробностей в шторке ровно одна').toBe(1);
+    expect(textNodes(notes[0]).join(''), 'секунды и действия — текстом в содержимом шторки').toBe('идёт · 0 с · 1 действие');
+    // тики не озвучиваются каждую секунду: в строке нет live-региона
+    expect(notes[0].getAttribute('aria-live'), 'шторка не live-регион').toBeNull();
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к7.2 · открытие идущего хода не обнуляет отсчёт; финал в открытой шторке — деталей нет, шторка открыта', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    stubHistoryLocation();
+    const h = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    act(() => { vi.advanceTimersByTime(7_000); });
+    openSheet(h.container);
+    expect(turnNotes()[0], 'ход уже идёт — строка в открытой шторке').toBeTruthy();
+    // тот же отсчёт, что у индикатора шапки: 7 с, а не 0 с
+    expect(textNodes(turnNotes()[0]).join(''), 'отсчёт не обнуляется при открытии').toContain('7 с');
+    // финал хода при открытой шторке: строка снимается, сама шторка остаётся открытой
+    act(() => {
+      h.root.render(createElement(ChatHeaderBar, {
+        ...base, isMobile: true, onBack: () => {}, isWaiting: false, items: [userMsg, toolUse('t1'), resultItem],
+      } as never));
+    });
+    expect(turnNotes().length, 'после финала подробностей в шторке нет').toBe(0);
+    expect(textNodes((globalThis as { document: any }).document.body).join('')).toContain('Чаты');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к7.3 · смена чата на том же экземпляре шапки: ни индикатора, ни данных чужого хода', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    stubHistoryLocation();
+    const h = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    act(() => { vi.advanceTimersByTime(5_000); });
+    openSheet(h.container);
+    expect(textNodes(turnNotes()[0]).join(''), 'ход идёт — детали в открытой шторке').toContain('5 с');
+    // Переход — тем же root'ом, без remount'а: так же, как при выборе чата в шторке.
+    // ChatPanel и его шапка рендерятся без key по id сессии (WorkspacePage.tsx:3113,
+    // ChatPanel.tsx:2792) — состояние старого хода переживает смену чата как есть
+    const render = (over: Record<string, unknown>) => act(() => {
+      h.root.render(createElement(ChatHeaderBar, { ...base, isMobile: true, onBack: () => {}, ...over } as never));
+    });
+    // живой → пустой: в чате без реплик нет ни индикатора, ни подробностей прежнего хода
+    render({ session: { ...session, id: 's-empty' } as Session, isWaiting: false, items: [] });
+    expect(h.turn().length, 'индикатор прежнего хода в пустой чат не перешёл').toBe(0);
+    expect(turnNotes().length, 'и его подробности не перешли').toBe(0);
+    // живой → живой с СОВПАДАЮЩИМ индексом реплики: идентичность по одному индексу здесь
+    // та же (0), поэтому без привязки к чату прежний отсчёт пережил бы переход
+    render({ session: { ...session, id: 's-live' } as Session, isWaiting: true, items: [userMsg, toolUse('t2')] });
+    expect(h.turn().length, 'живой ход нового чата показан').toBe(1);
+    expect(textNodes(h.turn()[0]).join(''), 'видимая форма на 360 — короткая').toBe('идёт');
+    const title = h.turn()[0].getAttribute('title');
+    expect(title, 'секунд прежнего хода нет').not.toContain('5 с');
+    expect(title, 'отсчёт нового хода — со своего нуля').toContain('0 с');
+    expect(title, 'действия — своего хода').toContain('1 действие');
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(h.turn()[0].getAttribute('title'), 'тик идёт от нуля нового хода, а не от 5 с').toContain('1 с');
+    // шторка нового чата — со своими деталями (та же открытая шторка, что была у прежнего)
+    expect(textNodes(turnNotes()[0]).join('')).toBe('идёт · 1 с · 1 действие');
+    act(() => { h.root.unmount(); });
+    expect(turnNotes().length, 'со снятой шапкой снята и её шторка').toBe(0);
+  });
+
+  it('к7.4 · чат фичи и чат без хода: подробностей в шторке нет', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    stubHistoryLocation();
+    // чат фичи с идущим ходом: индикатор не монтируется — подробностей нет ни в шапке, ни в шторке
+    const f = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')], feature: featureParts });
+    expect(findAll(f.container, 'chat-turn-status').length).toBe(0);
+    openSheet(f.container);
+    expect(turnNotes().length, 'в чате фичи строки подробностей нет').toBe(0);
+    act(() => { f.root.unmount(); });
+    // обычный чат без живого хода: той же строки нет
+    const c = header({ isMobile: true, onBack: () => {}, isWaiting: false, items: [userMsg, resultItem] });
+    openSheet(c.container);
+    expect(turnNotes().length).toBe(0);
+    act(() => { c.root.unmount(); });
+  });
+});

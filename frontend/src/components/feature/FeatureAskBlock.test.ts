@@ -1,7 +1,8 @@
-// Тесты плашки «Нужно от тебя / Что мешает» (FS-FY): три вида по ask.source,
+// Тесты блока «Нужно от тебя / Что мешает» (FS-FY, Ш4б): три вида по ask.source,
 // порядок строк, кнопки по видам, отсутствие кнопки без onAnswer, подстрока только
 // при personaId, мобильная кнопка (100 % ширины, minHeight 40) и ровно один вызов
-// onAnswer по клику. Окружение node: разметка — renderToStaticMarkup, клик — fakeDom.
+// onAnswer по клику. Пустое «От тебя» (Ш4б) — тихая строка: без рамки, фона и role=status;
+// тревожный вид — плашка с рамкой. Окружение node: разметка — renderToStaticMarkup, клик — fakeDom.
 
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -34,14 +35,18 @@ describe('FeatureAskBlock', () => {
     expect(h).not.toContain('**');
   });
 
-  it('ask = null: спокойный вид — «От тебя», «Ничего не нужно — работа идёт», 0 кнопок', () => {
+  // Ш4б (c4): тихий вид — одна строка без рамки, фона и role=status; мутация
+  // «вернуть рамку тихому» (background/border в стиле calm) краснит этот тест.
+  it('ask = null: тихая строка «От тебя: ничего не нужно — работа идёт», без рамки/фона/role=status, 0 кнопок', () => {
     const h = html(null);
-    expect(h).toContain('От тебя');
-    expect(h).toContain('Ничего не нужно — работа идёт');
+    expect(h).toContain('От тебя: ничего не нужно — работа идёт');
     expect(h).not.toContain(ASK_LABEL.need);
     expect(h).not.toContain(ASK_LABEL.blocker);
     expect(buttonCount(h)).toBe(0);
     expect(h).toContain('data-tone="calm"');
+    expect(h).not.toContain('background:');
+    expect(h).not.toContain('border:');
+    expect(h).not.toContain('role="status"');
   });
 
   it('source = wait: «Нужно от тебя», фраза, «Александр ждёт 25 мин», «Ответить Александру»', () => {
@@ -51,6 +56,9 @@ describe('FeatureAskBlock', () => {
     expect(h).toContain('Александр ждёт 25 мин');
     expect(h).toContain('Ответить Александру');
     expect(h).toContain('data-tone="warning"');
+    // Ш4б: тревожный вид остаётся плашкой — рамка и фон на месте.
+    expect(h).toContain('border:1px solid');
+    expect(h).toContain('background:');
   });
 
   it('source = merge: «Нужно от тебя» и «Решить по мержу»', () => {
@@ -109,6 +117,30 @@ describe('FeatureAskBlock', () => {
   it('ASK_LABEL — общий словарь: ровно «Нужно от тебя» и «Что мешает»', () => {
     expect(ASK_LABEL.need).toBe('Нужно от тебя');
     expect(ASK_LABEL.blocker).toBe('Что мешает');
+  });
+});
+
+// Ш9: действие соответствует состоянию. При ожидании — «Ответить {имя}»; «Открыть чат {имя}»
+// — только при остановке (при согласии на мерж своё действие, не переход в чат).
+// Мутация «дать «Открыть чат {имя}» и при ожидании» краснит первый случай этого теста.
+describe('FeatureAskBlock: действие по состоянию (Ш9)', () => {
+  it('wait → «Ответить Александру», без «Открыть чат Александра»', () => {
+    const h = html(ask(), false, () => {});
+    expect(h).toContain('Ответить Александру');
+    expect(h).not.toContain('Открыть чат Александра');
+  });
+
+  it('merge → «Решить по мержу»: ни перехода в чат, ни «Ответить»', () => {
+    const h = html(ask({ source: 'merge', text: 'Фича ждёт решения по мержу', personaId: 'p-alex' }), false, () => {});
+    expect(h).toContain('Решить по мержу');
+    expect(h).not.toContain('Открыть чат');
+    expect(h).not.toContain('Ответить');
+  });
+
+  it('stopped → «Открыть чат Александра»: только здесь действие — переход в чат стоящего', () => {
+    const h = html(ask({ source: 'stopped', text: 'Движок недоступен', personaId: 'p-alex' }), false, () => {});
+    expect(h).toContain('Открыть чат Александра');
+    expect(h).not.toContain('Ответить');
   });
 });
 

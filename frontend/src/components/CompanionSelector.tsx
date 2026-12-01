@@ -59,6 +59,11 @@ interface Props {
 // (SetPersona: автору и владельцу — да, остальным — нет, матрица §3.2)
 export const COMPANION_LOCKED_HINT = 'Собеседника меняет автор чата или владелец проекта';
 
+// Ручка единственного селектора собеседника (Ш8): на всех формах триггера (никого не
+// выбрано / персона / .md-агент / закрыто по праву) — тест находит триггер в любом
+// состоянии и убеждается, что второй экземпляр селектора нигде не появился
+export const COMPANION_SELECTOR_TESTID = 'companion-selector';
+
 // Единый селектор «собеседника» чата: персоны (наша фича) и стандартные .md-агенты
 // Claude в одном дропдауне. Заменяет пару PersonaSelector + AgentSelector в композере.
 // Раскрытие/мобильное позиционирование — по образцу PersonaSelector.
@@ -134,6 +139,7 @@ export function CompanionSelector({ personas, agents, selectedPersona, selectedA
         <button
           type="button"
           disabled
+          data-testid={COMPANION_SELECTOR_TESTID}
           title={COMPANION_LOCKED_HINT}
           style={{
             height: isMobile ? 32 : 28, padding: '0 8px', borderRadius: R.md, border: 'none',
@@ -311,6 +317,7 @@ export function CompanionSelector({ personas, agents, selectedPersona, selectedA
         // Выбрана персона — плашка с мини-аватаром и «Роль (Имя)»
         <button
           onClick={() => setOpen(o => !o)}
+          data-testid={COMPANION_SELECTOR_TESTID}
           title={compactTitle}
           // Фон только на наведении/открытии — иначе плашка режет тень карточки композера
           onMouseEnter={e => { if (!open) e.currentTarget.style.background = C.accentLight; }}
@@ -353,6 +360,7 @@ export function CompanionSelector({ personas, agents, selectedPersona, selectedA
         // Выбран .md-агент — плашка с цветной точкой и именем (как триггер AgentSelector)
         <button
           onClick={() => setOpen(o => !o)}
+          data-testid={COMPANION_SELECTOR_TESTID}
           title={compactTitle}
           // Фон только на наведении/открытии — иначе плашка режет тень карточки композера
           onMouseEnter={e => { if (!open) e.currentTarget.style.background = C.accentLight; }}
@@ -382,6 +390,7 @@ export function CompanionSelector({ personas, agents, selectedPersona, selectedA
         // было не догадаться, что здесь выбирается персона-собеседник.
         <button
           onClick={() => setOpen(o => !o)}
+          data-testid={COMPANION_SELECTOR_TESTID}
           title="Выбрать собеседника"
           // Фон только на наведении/открытии — иначе плашка режет тень карточки композера
           onMouseEnter={e => { if (!open) e.currentTarget.style.background = C.accentLight; }}

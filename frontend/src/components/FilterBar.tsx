@@ -84,6 +84,27 @@ function Count({ n }: { n: number }) {
   return <span style={{ fontFamily: FONT.mono, fontSize: 10, opacity: 0.8 }}>{n}</span>;
 }
 
+// Нулевой фильтр: чатов этого вида во всей области нет — фильтровать нечего.
+// Серый текст без рамки-чипа: строка остаётся на своём месте, но контрол больше
+// не контрол — aria-disabled, tabIndex=-1, клик ничего не делает (макет 05:
+// «у нулей aria-disabled и tabIndex=-1; клик по ним ничего не меняет»). Кнопка,
+// а не span: aria-disabled осмысленно звучит скринридеру только на контроле.
+// Вертикальные поля те же, что у обычного toggle-чипа, — высота строки не
+// разъезжается; горизонтальные узкие: рамки нет, текст стоит сам по себе.
+function ZeroFilter({ children, large }: { children: ReactNode; large?: boolean }) {
+  return (
+    <button type="button" aria-disabled="true" tabIndex={-1} style={{
+      padding: large ? '7px 6px' : '4px 6px',
+      border: 'none', background: 'transparent', cursor: 'default',
+      color: C.textMuted, fontSize: large ? FS.base : FS.sm,
+      fontWeight: 600, fontFamily: FONT.sans,
+      display: 'inline-flex', alignItems: 'center', gap: SP.xs,
+    }}>
+      {children}
+    </button>
+  );
+}
+
 function SectionTitle({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
@@ -192,6 +213,11 @@ function FilterContent({
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: SP.xs }}>
           {ALL_STATUS_CHIPS.map(chip => {
             const active = filters.statuses.includes(chip);
+            // Ноль по всему статусу — серый текст без клика (см. ZeroFilter);
+            // маркер-точка не нужна: она цвет статуса, а здесь цвета нет
+            if (counts.status[chip] === 0) {
+              return <ZeroFilter key={chip} large={large}>{STATUS_LABEL[chip]}<Count n={0} /></ZeroFilter>;
+            }
             return (
               <Chip variant="toggle" key={chip} selected={active} large={large}
                 onClick={() => {
@@ -223,6 +249,10 @@ function FilterContent({
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: SP.xs }}>
           {ORIGIN_OPTIONS.map(o => {
             const active = filters.origins.includes(o.value);
+            // Ноль по всему типу — серый текст без клика (см. ZeroFilter)
+            if (counts.origin[o.value] === 0) {
+              return <ZeroFilter key={o.value} large={large}>{o.label}<Count n={0} /></ZeroFilter>;
+            }
             return (
               <Chip variant="toggle" key={o.value} selected={active} large={large}
                 onClick={() => {
@@ -267,6 +297,16 @@ function FilterContent({
           {(Object.keys(ONLY_LABEL) as ChatOnlyFilter[]).map(o => {
             const active = filters.only.includes(o);
             const Icon = ONLY_ICON[o];
+            // Ноль по всей метке — серый текст без клика (см. ZeroFilter);
+            // иконка наследует серый через currentColor
+            if (counts.only[o] === 0) {
+              return (
+                <ZeroFilter key={o} large={large}>
+                  <Icon size={large ? 13 : 11} strokeWidth={2} style={{ flexShrink: 0 }} />
+                  {ONLY_LABEL[o]}<Count n={0} />
+                </ZeroFilter>
+              );
+            }
             return (
               <Chip variant="toggle" key={o} selected={active} large={large}
                 onClick={() => patch({ only: toggle(filters.only, o) })}

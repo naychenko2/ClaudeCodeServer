@@ -29,7 +29,7 @@ vi.mock('../../lib/projectActivity', () => ({
 }));
 vi.mock('../projects/useAllProjects', () => ({ useAllProjects: () => [] }));
 vi.mock('../projects/ProjectIcon', () => ({ ProjectIcon: () => null }));
-vi.mock('../../components/ui', () => ({ Modal: () => null }));
+vi.mock('../../components/ui', () => ({ Modal: () => null, Dot: () => null, PressableArea: () => null }));
 
 const { ChatSwitcherSheet } = await import('./ChatSwitcherSheet');
 const { HISTORY_FLAG } = await import('./chatSwitcherHistory');
@@ -56,7 +56,7 @@ function fakeWindow() {
   return { win, get backCalls() { return backCalls; }, get top() { return entries[idx]; } };
 }
 
-type Props = { onClose?: () => void; onPick?: (s: HomeSessionInfo) => void; s?: HomeSessionInfo; children?: ReactNode };
+type Props = { onClose?: () => void; onPick?: (s: HomeSessionInfo) => void; s?: HomeSessionInfo; children?: ReactNode; text?: string; turnDetails?: string | null };
 
 // Все элементы дерева (без рендера вложенных компонентов)
 function elements(node: ReactNode): ReactElement<Props>[] {
@@ -125,5 +125,35 @@ describe('ChatSwitcherSheet', () => {
     expect(fw.backCalls).toBe(1);
     expect(openSession).not.toHaveBeenCalled();
     expect(closed).toBe(1);
+  });
+});
+
+// «Шторка» (решение Андрея, уточнение Ш5): подробности живого хода читаются в содержимом
+// шторки текстом (не native title), из состояния, которое приносит шапка. Строку приносит
+// вызывающий (интеграция шапки — в ChatHeaderBar.turnStatus.test.tsx); здесь — что шторка
+// её рисует и не заводит свой источник отсчёта.
+describe('Шторка: подробности живого хода', () => {
+  function renderWith(over: Record<string, unknown>) {
+    return elements(ChatSwitcherSheet({ currentId: 'A', onClose: () => {}, ...over } as never) as ReactElement<Props>);
+  }
+  const turnNote = (all: ReactElement<Props>[]) =>
+    all.find(e => typeof e.type === 'function' && (e.type as { name?: string }).name === 'TurnNote');
+
+  it('turnDetails рисуется текстом в содержимом шторки; своего интервала и опроса шторка не заводит', () => {
+    const setSpy = vi.spyOn(globalThis, 'setInterval');
+    const getSpy = vi.spyOn(globalThis, 'setTimeout');
+    const all = renderWith({ turnDetails: 'идёт · 7 с · 2 действия' });
+    const note = turnNote(all);
+    expect(note, 'строка подробностей в содержимом шторки').toBeTruthy();
+    expect(note!.props.text, 'текст читается в содержимом, не в title').toBe('идёт · 7 с · 2 действия');
+    // второй источник отсчёта — ни интервалом, ни опросом: текст приносит шапка
+    expect(setSpy, 'шторка не заводит свой интервал').not.toHaveBeenCalled();
+    expect(getSpy, 'шторка не опрашивает состояние хода').not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  it('без turnDetails строки подробностей нет', () => {
+    expect(turnNote(renderWith({})), 'без хода — строки нет').toBeFalsy();
+    expect(turnNote(renderWith({ turnDetails: null })), 'null — строки нет').toBeFalsy();
   });
 });

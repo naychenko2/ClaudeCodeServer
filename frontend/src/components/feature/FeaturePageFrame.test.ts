@@ -881,9 +881,10 @@ describe('featureRunStatusTag: подпись очереди (Q5A)', () => {
 describe('Ш9a: тег статуса на 360', () => {
   it('короткая подпись на каждом состоянии: одно слово («в работе»/«в очереди» — исключения), без «·»', () => {
     const states = ['not_started', 'idle', 'running', 'waiting', 'stopped', 'paused', 'draft', 'merge_pending', 'merging', 'merged', 'closed'] as const;
+    // Ш4б: у тега страницы параметра stageName больше нет — он только состояние.
     const labels = states.flatMap(s => [
       featureRunStatusTag(s, 'Производство').label,
-      featurePageStatusTag(s, 'Производство').label,
+      featurePageStatusTag(s).label,
     ]);
     labels.push(featureRunStatusTag('paused', null, { holdReason: 'queue', queue: { position: 2, total: 5 } as never }).label, 'в очереди', featureRunStatusTag('bogus' as never).label);
     for (const label of labels) {
@@ -908,35 +909,84 @@ describe('Ш9a: тег статуса на 360', () => {
     }
   });
 
-  it('шапка в теле: метастрока этапов с «≈», полоса по progressPct; без meta — ни строки, ни полосы', async () => {
-    mockGetFeature.result = pageData({ state: 'running', meta: { stagesDone: 4, stagesTotal: 10, parallelBranches: 2, etaMinutes: 180, progressPct: 52, approx: true } });
-    const c = render({});
-    await settle();
-    expect(textNodes(findNodeByAttr(c, 'data-testid', 'feature-page-stages-meta')!).join('')).toBe('4 из 10 этапов · 2 ветки идут параллельно · ≈ 3 ч до финала');
-    const bar = findNodeByAttr(c, 'data-testid', 'feature-page-progress')!;
-    expect((bar as unknown as { attributes: Record<string, string> }).attributes['aria-valuenow']).toBe('52');
-    mockGetFeature.result = pageData({ state: 'running' });
-    const c2 = render({});
-    await settle();
-    expect(findNodeByAttr(c2, 'data-testid', 'feature-page-stages-meta')).toBeNull();
-    expect(findNodeByAttr(c2, 'data-testid', 'feature-page-progress')).toBeNull();
+  // Ш4а (аудит 2.3 п.1-3, макет 01-feature-header «стало»): одна полоса — по шагам;
+  // этапы только числом; «до финала» из метастроки убран; число срока — из brief.eta.
+  const countByRole = (c: ReturnType<typeof render>, role: string): number => {
+    let n = 0;
+    const walk = (x: unknown) => {
+      const node = x as { nodeType?: number; getAttribute?: (a: string) => string | null; childNodes?: unknown[] };
+      if (node.nodeType === 1 && node.getAttribute?.('role') === role) n += 1;
+      for (const ch of node.childNodes ?? []) walk(ch);
+    };
+    walk(c as unknown);
+    return n;
+  };
+  const stepProgress32 = { planState: 'cut', total: 32, accepted: 22, review: 3, work: 6, notCreated: 1, withdrawn: 0, unlinkedReworks: 0 };
+  const briefWithEta = (page: FeaturePageData): FeaturePageData => ({
+    ...page,
+    brief: {
+      kind: 'running', now: null, reason: null,
+      done: { stepsAccepted: 22, stepsTotal: 32, loops: 0, planState: 'cut' },
+      next: [], elapsedMinutes: null, estimate: null, queue: null, note: null,
+      ask: null, eta: { minutes: 150, endsAt: null, source: 'history', clockStopped: null },
+      computedAt: new Date(NOW).toISOString(),
+    } as never,
   });
 
-  it('метастрока и полоса видны на вкладках «Процесс», «Материалы», «Разбор»; progressPct=40; approx без полосы', async () => {
-    mockGetFeature.result = pageData({ state: 'running', meta: { stagesDone: 4, stagesTotal: 10, parallelBranches: 2, etaMinutes: 180, progressPct: 40, approx: true } });
-    for (const tab of ['progress', 'materials', 'review'] as const) {
-      setFeatureMainTab(tab);
-      const c = render({});
-      await settle();
-      expect(findNodeByAttr(c, 'data-testid', 'feature-page-stages-meta'), `метастрока на «${tab}»`).not.toBeNull();
-      const bar = findNodeByAttr(c, 'data-testid', 'feature-page-progress')!;
-      expect((bar as unknown as { attributes: Record<string, string> }).attributes['aria-valuenow'], `полоса на «${tab}»`).toBe('40');
-    }
-    setFeatureMainTab('progress');
-    mockGetFeature.result = pageData({ state: 'running', meta: { stagesDone: 4, stagesTotal: 10, parallelBranches: 0, etaMinutes: 90, progressPct: null, approx: true } });
+  it('шапка в теле: мета «N из M шагов · X из Y этапов» без оценки срока, одна полоса по шагам, одно число срока', async () => {
+    mockGetFeature.result = briefWithEta(pageData({
+      state: 'running',
+      meta: { stagesDone: 4, stagesTotal: 10, parallelBranches: 2, etaMinutes: 180, progressPct: 52, approx: true },
+      stepProgress: stepProgress32 as never,
+    }));
     const c = render({});
     await settle();
-    expect(findNodeByAttr(c, 'data-testid', 'feature-page-progress'), 'без progressPct полосы нет').toBeNull();
-    expect(textNodes(findNodeByAttr(c, 'data-testid', 'feature-page-stages-meta')!).join('')).toContain('≈ 2 ч до финала');
+    const meta = textNodes(findNodeByAttr(c, 'data-testid', 'feature-page-meta-line')!).join('');
+    expect(meta).toContain('22 из 32 шагов');
+    expect(meta).toContain('4 из 10 этапов · 2 ветки идут параллельно');
+    // Мутация «вернуть etaMinutes в метастроку» краснеет на этой строке.
+    expect(meta, 'оценки срока в метастроке нет').not.toContain('до финала');
+    expect(meta).not.toContain('3 ч');
+    // Мутация «вернуть полосу этапов» краснеет здесь: полоса одна и она по шагам (22/32 = 69).
+    expect(countByRole(c, 'progressbar'), 'второй полосы нет').toBe(1);
+    const bar = findNodeByAttr(c, 'data-testid', 'feature-page-progress')!;
+    expect((bar as unknown as { attributes: Record<string, string> }).attributes['aria-valuenow']).toBe('69');
+    // Одно крупное число срока — из brief.eta (150 мин).
+    expect(textNodes(findNodeByAttr(c, 'data-testid', 'feature-page-eta')!).join('')).toContain('≈ 2 ч 30 мин');
+    // Мета «эпик …» из шапки убрана (2.3 п.8).
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-epic-meta')).toBeNull();
+    expect(textNodes(findNodeByAttr(c, 'data-testid', 'feature-page-hero')!).join('')).not.toContain('эпик');
+  });
+
+  it('без данных шапка молчит: нет meta / stepProgress / eta — ни строк, ни полосы, ни числа', async () => {
+    mockGetFeature.result = pageData({ state: 'running' });
+    const c = render({});
+    await settle();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-meta-line')).toBeNull();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-progress')).toBeNull();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-eta')).toBeNull();
+  });
+
+  it('мета и полоса по шагам видны на вкладках «Ход», «Материалы», «Разбор»; без stepProgress полосы нет', async () => {
+    for (const tab of ['progress', 'materials', 'review'] as const) {
+      setFeatureMainTab(tab);
+      mockGetFeature.result = briefWithEta(pageData({
+        state: 'running',
+        meta: { stagesDone: 4, stagesTotal: 10, parallelBranches: 0, etaMinutes: 90, progressPct: 40, approx: true },
+        stepProgress: { ...stepProgress32, total: 10, accepted: 4 } as never,
+      }));
+      const c = render({});
+      await settle();
+      expect(findNodeByAttr(c, 'data-testid', 'feature-page-meta-line'), `мета на «${tab}»`).not.toBeNull();
+      const bar = findNodeByAttr(c, 'data-testid', 'feature-page-progress')!;
+      expect((bar as unknown as { attributes: Record<string, string> }).attributes['aria-valuenow'], `полоса на «${tab}»`).toBe('40');
+      expect(countByRole(c, 'progressbar'), `одна полоса на «${tab}»`).toBe(1);
+    }
+    setFeatureMainTab('progress');
+    // progressPct есть (по этапам), stepProgress нет → полосы нет: старая шкала не вернулась.
+    mockGetFeature.result = pageData({ state: 'running', meta: { stagesDone: 4, stagesTotal: 10, parallelBranches: 0, etaMinutes: 90, progressPct: 40, approx: true } });
+    const c = render({});
+    await settle();
+    expect(findNodeByAttr(c, 'data-testid', 'feature-page-progress'), 'без stepProgress полосы нет').toBeNull();
   });
 });

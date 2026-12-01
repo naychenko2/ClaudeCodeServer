@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Inbox, Workflow } from 'lucide-react';
-import { C, R, FS, SP, TB } from '../../lib/design';
+import { R, FS, SP, TB } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { useFeaturePage, refetchFeaturePage, useFeatureMainTab, setFeatureMainTab, stepsTabCount, featureMainTabLabel, hasRouteOfRun, hasProposalGraph, type FeatureBrief } from '../../lib/featurePage';
 import { useMe } from '../../lib/defaultPersona';
@@ -32,6 +32,7 @@ import {
 } from './FeaturePageHeader';
 import { FeaturePageTabs } from './FeaturePageTabs';
 import { FeaturePageHero } from './FeaturePageHero';
+import { buildFeatureHeaderModel } from './FeaturePageHeroModel';
 import { FeatureFirstScreen } from './FeatureFirstScreen';
 import { FeatureProcessGraphSection } from './FeatureProcessGraphSection';
 import { FeatureStageArea, resolveSelectedStage, stageTasksOf, type StageSelection } from './FeatureStageArea';
@@ -77,10 +78,10 @@ if (typeof document !== 'undefined' && !document.getElementById('cc-feature-page
   document.head.appendChild(el);
 }
 
-// Имя активной стадии для тега «идёт · {этап}»: brief.now.stage — тот же источник,
-// что у сводки (FeatureBriefBlock.tsx:75), а не первая active-стадия run: тег тулбара
+// Имя активной стадии для метастроки шапки (Ш4б): brief.now.stage — тот же источник,
+// что у сводки (FeatureBriefBlock.tsx:75), а не первая active-стадия run: метастрока
 // и сводка не должны показывать разные этапы (Ш2). Пустой/отсутствующий stage — null
-// (тега этапа нет); неизвестный ключ — как есть (stageLabel).
+// (строки этапа нет); неизвестный ключ — как есть (stageLabel).
 function activeStageName(brief: FeatureBrief | null | undefined): string | null {
   const stage = brief?.now?.stage;
   return stage ? stageLabel(stage) : null;
@@ -141,14 +142,18 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
   // глиф — как раньше (из индекса, display state).
   const display = feature ? featureDisplayState(feature) : null;
   const glyph: GlyphKind = display ? display.kind : 'run';
+  // Тег — только состояние (Ш4б): имя этапа в него не подмешивается — метастрока шапки
+  // скажет его один раз (activeStage ниже, тот же источник brief.now.stage).
   let tag: FeatureRunTag | null = null;
   if (page.status === 'ok' && page.page.run.state) {
-    tag = featurePageStatusTag(page.page.run.state, activeStageName(page.page.brief), {
+    tag = featurePageStatusTag(page.page.run.state, {
       holdReason: page.page.run.hold?.reason, queue: page.page.run.queue,
     });
   } else if (feature) {
     tag = toRunTag(featureStatusTag(feature));
   }
+  // Имя активной стадии для метастроки — из brief.now.stage (тот же источник, что сводка).
+  const activeStage = page.status === 'ok' ? activeStageName(page.page.brief) : null;
 
   // Вкладка: из стора страницы (сохраняется при скрытии/возврате).
   const mainTab = useFeatureMainTab();
@@ -294,6 +299,25 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
   // run для тела: null вне ok (loading/error/…) — мета строится по индексу.
   const run: FeatureRun | null = page.status === 'ok' ? page.page.run : null;
 
+  // Общая модель шапки (Ш4а): собирается ОДИН раз на страницу и отдаётся обоим
+  // потребителям — шапке в теле (FeaturePageHero) и карточке «Срок» на «Ходе»
+  // (FeatureFirstScreen → FeatureEtaCard). Форматтер срока один: метастрока больше
+  // не считает «до финала» по run.meta.etaMinutes.
+  const headerModel = buildFeatureHeaderModel(
+    run?.meta,
+    run?.stepProgress,
+    page.status === 'ok' ? page.page.brief?.eta ?? null : null,
+    activeStage,
+    // Завершённая фича (Ш4б): строка состояния и счётчики — из полей run как есть;
+    // «доработки» — из followUp-полен stepProgress (тот же источник, что прежний герой).
+    run?.summary ? {
+      summary: run.summary,
+      verdicts: run.verdicts,
+      tailsCount: run.postMergeTails?.length ?? 0,
+      followUp: run.stepProgress?.followUpTotal ? { total: run.stepProgress.followUpTotal, accepted: run.stepProgress.followUpAccepted ?? 0 } : null,
+    } : null,
+  );
+
   // Тело: одно из пяти состояний (макет §5.7). В ok — каркас: мета, тревога,
   // вкладки, содержимое вкладки.
   let body: ReactNode;
@@ -327,10 +351,10 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
   } else {
     // ok: мета-строка (макет §1), тревога по attention (макет §2), вкладки под шапкой
     // и содержимое выбранной вкладки. Вариант A (решение Андрея 13.11, макет
-    // materials-review-placement.html): у фичи с маршрутом «Процесс» — граф и выбранный
+    // materials-review-placement.html): у фичи с маршрутом «Ход» — граф и выбранный
     // этап (их работа делает прежний «Ход», конвейер не рисуется); «Материалы» и «Разбор»
-    // — прежние виды всей фичи, без графа. У легаси-фичи без маршрута — прежний «Ход»
-    // (конвейер), графа нет.
+    // — прежние виды всей фичи, без графа. У легаси-фичи без маршрута — тот же «Ход»
+    // (конвейер), графа нет. Ш12: имя первой вкладки — «Ход» при любом содержимом.
     // ok: run есть (page.page.run) — локальная переменная без null.
     const okRun = page.page.run;
     // Строки «Сейчас»: переход в задачу.
@@ -368,7 +392,6 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
     const selectedStageId = resolveSelectedStage(stageSel, featureId, okRun);
     body = (
       <>
-        <FeaturePageWorkflowConfirm run={okRun} featureId={featureId} projectId={okRun.epic?.projectId ?? projectId ?? undefined} isMobile={isMobile} open={confirmOpen} onOpen={openConfirm} onSheetClosed={closeConfirmSheet} />
         <FeatureFirstScreen
           status="ok"
           brief={page.page.brief ?? null}
@@ -377,13 +400,16 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
           isMobile={isMobile}
           onAnswer={onAnswerAsk}
           onOpenSteps={() => setFeatureMainTab('progress')}
-          onOpenReview={() => setFeatureMainTab('review')}
           onRetry={() => refetchFeaturePage(featureId)}
+          etaText={headerModel.etaText}
           // Пауза, черновик и очередь несут свои действия («Запустить», «Возобновить»), ответ
           // без brief плашку строить не из чего, а тревога сторожа и «не начата» плашкой «от
           // тебя» не покрыты: во всех этих случаях блок состояния остаётся на её месте.
           stateBlock={holdLike || !page.page.brief || watchdogOrIdle ? <FeaturePageAlert run={okRun} feature={feature} isMobile={isMobile} onMerge={openMergeDialog} marks={marks} /> : undefined}
         />
+        {/* Строка «Маршрут» — под первым экраном, перед вкладками (макет 01-feature-header
+           «стало»): она служебная и ниже того, что требует ответа или показывает ход. */}
+        <FeaturePageWorkflowConfirm run={okRun} featureId={featureId} projectId={okRun.epic?.projectId ?? projectId ?? undefined} isMobile={isMobile} open={confirmOpen} onOpen={openConfirm} onSheetClosed={closeConfirmSheet} />
         <FeaturePageTabs
           value={mainTab}
           onChange={setFeatureMainTab}
@@ -400,33 +426,30 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
                   selectedId={selectedStageId}
                   onSelect={(id) => setStageSel({ featureId, id })}
                 />
+                {/* Ш12: один Notice на ветку — отдельная строка-дубль «Детали этапов
+                   появятся…» убрана: то же самое говорит Notice выше. */}
                 {proposalGraph ? (
-                  <div data-testid="feature-page-unconfirmed" style={{ display: 'flex', flexDirection: 'column', gap: SP.md }}>
+                  <div data-testid="feature-page-unconfirmed">
                     <Notice
                       icon={Workflow}
                       action={<Button size="xs" variant="ghost" dataTestId="feature-page-unconfirmed-confirm" onClick={openConfirm}>Подтвердить</Button>}
                     >
                       Разрез готов, дальше работа стоит: исполнители не стартуют, пока маршрут не подтверждён.
                     </Notice>
-                    <div data-testid="feature-page-unconfirmed-hint" style={{ fontSize: FS.sm, color: C.textSecondary, textAlign: 'center' }}>
-                      Детали этапов появятся после подтверждения маршрута.
-                    </div>
                   </div>
                 ) : (
                   <FeatureStageArea run={okRun} selectedId={selectedStageId} isMobile={isMobile} onOpenTask={openActiveTask} onOpenStage={() => selectedStageId && setStageOpen({ featureId, id: selectedStageId })} onSelectStage={(id) => setStageSel({ featureId, id })} />
                 )}
               </div>
             ) : emptyGraph ? (
-              <div data-testid="feature-page-empty-graph" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
+              /* Ш12: один EmptyState на ветку — дубль подсказки под ним убран. */
+              <div data-testid="feature-page-empty-graph">
                 <EmptyState
                   compact inline
                   icon={<Workflow size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
                   title="Этапов пока нет"
                   subtitle="Граф появится, когда вы подтвердите маршрут."
                 />
-                <div style={{ fontSize: FS.sm, color: C.textSecondary, textAlign: 'center' }}>
-                  Детали этапов появятся после подтверждения маршрута.
-                </div>
               </div>
             ) : (
               <FeatureProgressWithNames
@@ -490,13 +513,11 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
       mobileTitle={label}
       closeTitle="Закрыть"
       closeTestId="feature-page-close"
-      name={
-        // Название — единственный гибкий элемент (как имя файла): flex-item с ellipsis
-        // (сжимается «…»). У страницы расширения нет — длинное название обрезается «…» (m1 Майи).
-        <span style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
-      }
-      nameTitle={title}
-      nameTestId="feature-page-title"
+      // Название — один раз на странице (Ш4а, аудит 2.3 п.1; доработка Ш4а): только H1
+      // в теле (FeaturePageHero), на любой ширине — в тулбаре его нет ни на десктопе, ни
+      // на мобиле. Ряд остаётся глифом, состоянием и действиями; пустой flex-контейнер
+      // CenterViewShell держит действия у правого края (как десктопная ветка).
+      name={null}
       leading={
         // Глиф состояния — аналог плитки типа файла (14 px).
         <span data-testid="feature-page-glyph" style={{ display: 'flex', flexShrink: 0 }}>
@@ -517,7 +538,9 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
         {/* Тело: прокрутка, поля 16 16 24 (макет §5.4; 16 сверху — как у файла, Майя m2). */}
         <div style={{ flex: 1, overflow: 'auto', minHeight: 0, padding: `${SP.lg}px ${SP.lg}px ${SP.xl}px` }}>
           {stageView ?? (<>
-            <FeaturePageHero title={title} tag={tag} run={run} />
+            {/* Шапка в теле: тег, название, мета (Ш4б: этап — здесь, один раз; у завершённой —
+               строка состояния и счётчики со ссылкой на «Разбор»). */}
+            <FeaturePageHero title={title} tag={tag} model={headerModel} onOpenReview={() => setFeatureMainTab('review')} />
             {body}
           </>)}
         </div>

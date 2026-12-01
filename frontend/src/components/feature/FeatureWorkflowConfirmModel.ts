@@ -271,8 +271,14 @@ export function runRouteKind(epic: {
 // в строку не перечисляются — они только в графе. Имя снятого этапа — title этапа шаблона
 // с этим id (после нормализации id = роль), иначе сам id: замороженного RouteStage.Title
 // здесь нет — строка строится по шаблону, он под рукой.
+// Имя маршрута для короткой строки шапки (Ш4а, аудит 2.3 п.5): «Имя vN» — без снятых этапов
+// и без «подтвердил человек». Имени в каталоге нет (шаблон удалён) — id, как в сводке.
+export function routeNameText(route: ConfirmedRoute, template: WorkflowTemplate | null): string {
+  return `${template?.name || route.templateId} v${route.confirmedVersion}`;
+}
+
 export function confirmedSummaryText(route: ConfirmedRoute, template: WorkflowTemplate | null): string {
-  const head = `${template?.name || route.templateId} v${route.confirmedVersion}`;
+  const head = routeNameText(route, template);
   const skipped = route.skipped ?? [];
   if (skipped.length === 0) return `${head} · все этапы`;
   const titles = new Map(

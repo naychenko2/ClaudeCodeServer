@@ -15,6 +15,7 @@ import { FeatureGroupHeader, featureGroupChevronClick } from './FeatureGroupHead
 import { featureDisplayState, featureGroupChats, featureGroupByOptions, featureQuickAction, featureStatusTag } from '../lib/chatGroups';
 import type { FeatureAttention, FeatureIndexFeature, FeatureRailSegment, FeatureRailKey } from '../types/featureIndex';
 import type { FeatureAsk } from '../lib/featurePage';
+import type { FeatureState } from '../types/featureRun';
 import type { Session } from '../types';
 
 // === Фикстуры ===
@@ -132,6 +133,15 @@ const statusStyle = (html: string): string => {
   return m[1];
 };
 
+// Фактический текст ноды строки 2 (для матрицы состояний): содержимое до первого '<' —
+// plain-строка целиком; для очереди с моно-спаном цифр — префикс до цифр (сами цифры
+// проверяются отдельно: они в своей ноде FONT.mono).
+const statusText = (html: string): string => {
+  const m = /<span data-testid="feature-group-status"[^>]*>([^<]*)</.exec(html);
+  if (!m) throw new Error('текст ноды строки 2 не найден в разметке');
+  return m[1];
+};
+
 // Локальные геттеры той же Date, что использует компонент (featureTime/etaLabel):
 // ожидаемое не зависит от пояса машины (CI в UTC, разработка в МСК).
 const localDate = (iso: string) => {
@@ -237,7 +247,7 @@ describe('FeatureGroupHeader: тона', () => {
     expect(html).toContain('закрыта без мержа');
   });
 
-  it('смержена (closed + mergedAt): глиф done (галочка), «Смержена · {длительность}»', () => {
+  it('смержена (closed + mergedAt): глиф done (галочка), «смержена · {длительность}» (слово словаря)', () => {
     const f = feat({ bucket: 'closed', summary: { mergedAt: '2026-10-18T12:00:00Z', durationMinutes: 30 } });
     const st = featureDisplayState(f);
     expect(st.kind).toBe('done');
@@ -245,7 +255,8 @@ describe('FeatureGroupHeader: тона', () => {
     const html = renderHeader(f);
     expect(html.includes('data-feature-state="done"')).toBe(true);
     // v2 (FS-FL1): дата мержа — справа в строке 1, длительность — в строке 2.
-    expect(html).toContain('Смержена · 30 мин');
+    // Доработка Ш9 (разрез 8400335c): главное слово — RUN_WORDS.merged, не литерал.
+    expect(html).toContain('смержена · 30 мин');
     expect(etaShown(html)).toBe(localDate('2026-10-18T12:00:00Z'));
   });
 
@@ -299,39 +310,42 @@ describe('FeatureGroupHeader: v2 срок (feature.eta)', () => {
 // === v2 (FS-FL1): тревога — только feature.ask ===
 
 describe('FeatureGroupHeader: v2 фраза тревоги (feature.ask)', () => {
-  it('ask wait → «Ждёт тебя: {text}» warningText 600, этапа в строке нет', () => {
+  // Доработка Ш9 (разрез 8400335c): главное слово тревоги — из словаря (RUN_WORDS),
+  // «Ждёт тебя»/«Стоит» были вторым словарём строки списка и расходились со строкой чата.
+  // Служебные части (давность, текст причины) и тона — как были.
+  it('ask wait → «ждёт вас: {text}» warningText 600, этапа в строке нет', () => {
     const f = feat({ bucket: 'attention', state: 'waiting', attention: attention('wait'), ask: ask(), stepsAccepted: 4, stepsTotal: 9 });
     const html = renderHeader(f);
-    expect(html).toContain('Ждёт тебя: нужен ответ по счёту объёма');
+    expect(html).toContain('ждёт вас: нужен ответ по счёту объёма');
     expect(html).not.toContain('Производство · 4/9');
     expect(statusStyle(html)).toContain('var(--c-warning-text)');
     expect(statusStyle(html)).toContain('font-weight:600');
   });
 
-  it('ask merge → та же фраза «Ждёт тебя: {text}» (вид merge — общий тон warn)', () => {
+  it('ask merge → та же фраза «ждёт вас: {text}» (вид merge — общий тон warn)', () => {
     const f = feat({ bucket: 'attention', state: 'merge_pending', attention: attention('merge'), ask: ask({ source: 'merge', text: 'нужен вердикт по мержу' }) });
     const html = renderHeader(f);
-    expect(html).toContain('Ждёт тебя: нужен вердикт по мержу');
+    expect(html).toContain('ждёт вас: нужен вердикт по мержу');
     expect(html).not.toContain('ждёт согласия на мерж');
   });
 
-  it('ask stopped → «Стоит {давность}: {text}» dangerText 600', () => {
+  it('ask stopped → «стоит {давность}: {text}» dangerText 600', () => {
     const f = feat({
       bucket: 'attention', state: 'stopped', attention: attention('stopped'),
       ask: ask({ source: 'stopped', text: 'Денис не стартует', since: isoAgo(120) }),
     });
     const html = renderHeader(f, { now: NOW_MS });
     // Давность — с ask.since, тот же формат длительности, что у статусов фичи.
-    expect(html).toContain('Стоит 2 ч: Денис не стартует');
+    expect(html).toContain('стоит 2 ч: Денис не стартует');
     expect(statusStyle(html)).toContain('var(--c-danger-text)');
     expect(statusStyle(html)).toContain('font-weight:600');
   });
 
-  it('ask stopped без since → «Стоит: {text}», давности нет', () => {
+  it('ask stopped без since → «стоит: {text}», давности нет', () => {
     const f = feat({ bucket: 'attention', state: 'stopped', attention: attention('stopped'), ask: ask({ source: 'stopped', text: 'Денис не стартует' }) });
     const html = renderHeader(f, { now: NOW_MS });
-    expect(html).toContain('Стоит: Денис не стартует');
-    expect(html).not.toMatch(/Стоит \d+ (мин|ч)/);
+    expect(html).toContain('стоит: Денис не стартует');
+    expect(html).not.toMatch(/стоит \d+ (мин|ч)/);
   });
 
   it('полный текст тревоги — в title (фраза на строке — одна, с многоточием)', () => {
@@ -342,8 +356,8 @@ describe('FeatureGroupHeader: v2 фраза тревоги (feature.ask)', () =>
   it('закрытой ask не рисуется: остаётся подпись закрытия', () => {
     const f = feat({ bucket: 'closed', summary: { mergedAt: '2026-10-18T12:00:00Z', durationMinutes: 30 }, ask: ask() });
     const html = renderHeader(f);
-    expect(html).not.toContain('Ждёт тебя');
-    expect(html).toContain('Смержена · 30 мин');
+    expect(html).not.toContain('ждёт вас');
+    expect(html).toContain('смержена · 30 мин');
   });
 });
 
@@ -411,12 +425,14 @@ describe('FeatureGroupHeader: state (merge_pending / merging)', () => {
     expect(featureQuickAction(f)).toBe('К мержу');
   });
 
-  it('merging → run (нейтрально, НЕ «ждёт вас»), статус «Мерж идёт»; тег «Идёт»', () => {
+  it('merging → run (нейтрально, НЕ «ждёт вас»), статус «мерж · идёт» (словарь, не «Мерж идёт»); тег «Идёт»', () => {
     const f = feat({ bucket: 'running', state: 'merging', attention: null });
     const st = featureDisplayState(f);
     expect(st.kind).toBe('run');
     expect(st.alarm).toBeNull();
-    expect(st.status).toBe('Мерж идёт');
+    // Доработка Ш9 (разрез 8400335c): порядок слов — как в словаре (RUN_WORDS.merging),
+    // прежний «Мерж идёт» был обратным литералом строки списка.
+    expect(st.status).toBe('мерж · идёт');
     expect(featureStatusTag(f)).toEqual({ label: 'Идёт', tone: 'run' });
   });
 
@@ -433,6 +449,82 @@ describe('FeatureGroupHeader: state (merge_pending / merging)', () => {
     const f = feat({ bucket: 'attention', attention: attention('merge') });
     const st = featureDisplayState(f);
     expect(st.status).toBe('ждёт согласия на мерж');
+  });
+});
+
+// === Доработка Ш9 (возврат 61c63f93, разрез 8400335c): строка списка читает один словарь ===
+// Матрица 9 живых и 2 терминальных состояний: сверяется и featureDisplayState (модель), и
+// фактический текст ноды feature-group-status после SSR — одной модели мало: без гейта
+// stageAllowed строка этапа молча скрыла бы исправленный st.status (обратная мутация
+// «убрать гейт» краснит именно эти строки). Главные слова — RUN_WORDS из chatGroups,
+// те же, что читают тег страницы и строка чата: своего словаря у списка нет — «Ждёт тебя»,
+// «Мерж идёт» и «идёт» для not_started/idle/draft были тремя расхождениями возврата.
+// Служебные части сохраняются как были: имя и давность, этап со счётчиком, позиция очереди,
+// дата и длительность.
+describe('FeatureGroupHeader: матрица слов состояния (строка списка = словарь)', () => {
+  // attention с since — для давности вариантов «без ask» (тот же формат, что у статусов).
+  const attn = (kind: FeatureAttention['kind'], minutes: number): FeatureAttention =>
+    ({ ...attention(kind), since: isoAgo(minutes) });
+
+  type Row = { state: FeatureState; over: Partial<FeatureIndexFeature>; model: string; line: string; persona?: string };
+  const ROWS: Row[] = [
+    // not_started/idle/draft — свои слова даже при активной рельсе: ни «идёт», ни этапа (Major 2).
+    { state: 'not_started', over: { bucket: 'running', attention: null }, model: 'не начата', line: 'не начата' },
+    { state: 'idle', over: { bucket: 'idle', attention: null }, model: 'не начата', line: 'не начата' },
+    { state: 'draft', over: { bucket: 'running', attention: null }, model: 'черновик', line: 'черновик' },
+    // running — этап со счётчиком сохраняется (приоритет now0.stage над рельсе — тест выше).
+    { state: 'running', over: { bucket: 'running', attention: null, stepsAccepted: 4, stepsTotal: 9 }, model: 'Производство · идёт', line: 'Производство · 4/9' },
+    // merging — слова словаря в его порядке, не «Мерж идёт», без подмены этапом (Major 3).
+    { state: 'merging', over: { bucket: 'running', attention: null, stepsAccepted: 4, stepsTotal: 9 }, model: 'мерж · идёт', line: 'мерж · идёт' },
+    // waiting/merge_pending/stopped без ask — слово словаря со служебными частями (Major 1: «Ждёт тебя» убран).
+    { state: 'waiting', over: { bucket: 'attention', attention: attn('wait', 30) }, model: 'ждёт вас · Кира · 30 мин', line: 'ждёт вас · Кира · 30 мин', persona: 'Кира' },
+    { state: 'merge_pending', over: { bucket: 'attention', attention: null }, model: 'ждёт согласия на мерж', line: 'ждёт согласия на мерж' },
+    { state: 'stopped', over: { bucket: 'attention', attention: attn('stopped', 120) }, model: 'стоит · Денис · 2 ч', line: 'стоит · Денис · 2 ч', persona: 'Денис' },
+    // Ручная пауза — «на паузе», не «идёт» и не этап (провал в «идёт» закрыт).
+    { state: 'paused', over: { bucket: 'running', attention: null, holdReason: 'manual' }, model: 'на паузе', line: 'на паузе' },
+  ];
+
+  for (const r of ROWS) {
+    it(`${r.state} → «${r.line}»: модель и строка — слово словаря`, () => {
+      const f = feat({ state: r.state, ...r.over });
+      expect(featureDisplayState(f, { now: NOW_MS, personaName: r.persona ?? null }).status).toBe(r.model);
+      const html = renderHeader(f, r.persona ? { personaName: r.persona, now: NOW_MS } : { now: NOW_MS });
+      expect(statusText(html), `state=${r.state}`).toBe(r.line);
+      // Для состояний без этапа этапа в строке нет вовсе: без гейта рельса фикстуры активна
+      // и строка стала бы «Производство · …» — эта проверка и краснеет на снятии гейта.
+      if (r.state !== 'running') expect(html).not.toContain('Производство');
+    });
+  }
+
+  it('ask-варианты — слово словаря перед двоеточием, текст причины сохранён', () => {
+    const wait = feat({ bucket: 'attention', state: 'waiting', attention: attn('wait', 30), ask: ask() });
+    expect(statusText(renderHeader(wait))).toBe('ждёт вас: нужен ответ по счёту объёма');
+    const merge = feat({ bucket: 'attention', state: 'merge_pending', attention: attn('merge', 30), ask: ask({ source: 'merge', text: 'нужен вердикт по мержу' }) });
+    expect(statusText(renderHeader(merge))).toBe('ждёт вас: нужен вердикт по мержу');
+    const stopped = feat({ bucket: 'attention', state: 'stopped', attention: attn('stopped', 120), ask: ask({ source: 'stopped', text: 'Денис не стартует', since: isoAgo(120) }) });
+    expect(statusText(renderHeader(stopped, { now: NOW_MS }))).toBe('стоит 2 ч: Денис не стартует');
+  });
+
+  it('paused + очередь: «в очереди · 2 из 3» (позиция — служебная часть); queue=null — «в очереди», без нулей', () => {
+    const q = feat({ state: 'paused', holdReason: 'queue', queue: { position: 2, length: 3 } });
+    expect(featureDisplayState(q).status).toBe('в очереди · 2 из 3');
+    expect(statusText(renderHeader(q))).toBe('в очереди · ');
+    expect(renderHeader(q)).toContain('>2 из 3<');
+    const noq = feat({ state: 'paused', holdReason: 'queue', queue: null });
+    expect(featureDisplayState(noq).status).toBe('в очереди');
+    expect(statusText(renderHeader(noq))).toBe('в очереди');
+  });
+
+  it('терминальные: merged — «смержена, ждёт закрытия»; closed с итогом — «смержена · 30 мин» + дата мержа; без мержа — «закрыта без мержа»', () => {
+    const m = feat({ bucket: 'merged', chips: ['open', 'merged'], state: 'merged' });
+    expect(featureDisplayState(m).status).toBe('смержена, ждёт закрытия');
+    expect(statusText(renderHeader(m))).toBe('смержена, ждёт закрытия');
+    const cm = feat({ bucket: 'closed', state: 'closed', summary: { mergedAt: '2026-10-18T12:00:00Z', durationMinutes: 30 } });
+    expect(statusText(renderHeader(cm))).toBe('смержена · 30 мин');
+    expect(etaShown(renderHeader(cm))).toBe(localDate('2026-10-18T12:00:00Z'));
+    const cl = feat({ bucket: 'closed', state: 'closed', summary: null });
+    expect(featureDisplayState(cl).status).toBe('закрыта без мержа');
+    expect(statusText(renderHeader(cl))).toBe('закрыта без мержа');
   });
 });
 

@@ -268,3 +268,36 @@ describe('неактивный вид → плашка в строке (S2b-3a)'
     expect(h).not.toContain('opacity:0.55');
   });
 });
+
+// Ш10 (спецификация 2f814f26, п. 2 аудита chat-audit-2026-11): чип ветки — роль-слово «ветка»
+// перед идентификатором в развёрнутых формах; доступное имя и title всегда начинаются с
+// «ветка {имя}» — и в формах, где имени нет вовсе (телефон). Мутация: убрать GIT_ROLE из
+// развёрнутой формы или вернуть «Ветка» в gitTitle — краснеет соответствующий кейс ниже.
+describe('ContextRowView: чип ветки (Ш10)', () => {
+  const pickFull = { form: { g: 3 as const, o: 2 as const, e: 3 as const, k: 0 }, index: 0, count: 1, need: 0, scroll: false };
+
+  it('полная форма (1280): роль-слово «ветка» перед именем, title начинается с «ветка {имя}»', () => {
+    const h = html(props({ pick: pickFull }));
+    expect(has(h, 'git')).toBe(true);
+    expect(h).toContain('title="ветка feat/video-editor · 3 изменения · 1 к публикации"');
+    expect(h).toContain('>ветка<');
+    // слово-роль стоит перед идентификатором, а не после него
+    expect(h.indexOf('>ветка<')).toBeLessThan(h.indexOf('feat/video-editor</span>'));
+  });
+
+  it('одна ветка (bare): «ветка» перед именем и в title — идентификатор не читается путём', () => {
+    const h = html(props({ primary: null, refs: [] }));
+    expect(h).toContain('data-git-bare');
+    expect(h).toContain('>ветка<');
+    expect(h).toContain('title="ветка feat/video-editor · 3 изменения · 1 к публикации"');
+  });
+
+  it('телефон (предельно сжатая форма): имени в разметке нет, доступное имя — «ветка {имя}»', () => {
+    const h = html(props({ isMobile: true, width: 342 }));
+    expect(has(h, 'git')).toBe(true);
+    expect(h).not.toContain('>feat/video-editor<');
+    // доступное имя — aria-label, а не title: содержимое телефонного чипа — глиф и счётчик,
+    // без aria-label экранное чтение дало бы «3 button» (R-Ш10); удаление aria-label краснит этот кейс
+    expect(h).toContain('aria-label="ветка feat/video-editor · 3 изменения · 1 к публикации"');
+  });
+});

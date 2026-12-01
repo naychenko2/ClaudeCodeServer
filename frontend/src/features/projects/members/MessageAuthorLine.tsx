@@ -7,7 +7,8 @@ import { C, FONT, FS, SP } from '../../../lib/design';
 import { api } from '../../../lib/api';
 import { readStoredUserId } from '../../../lib/offline';
 import { onProjectMembersChanged } from '../../../lib/signalr';
-import { formatPostTime, formatPostTimeFull } from '../../../lib/postTime';
+import { formatPostTimeFull } from '../../../lib/postTime';
+import { authorTimeLabel } from '../../../lib/feedDays';
 import { UserAvatar } from '../../../components/ui/UserAvatar';
 import { ChatProjectContext } from '../../../components/chat/contexts';
 import type { ProjectMembersView } from '../../../types';
@@ -66,7 +67,9 @@ export function useMessageAuthor(senderUserId?: string) {
 export function MessageAuthorLine({ senderUserId, ts }: { senderUserId?: string; ts?: number }) {
   const author = useMessageAuthor(senderUserId);
   if (!author) return null;
-  const time = formatPostTime(ts);
+  // Время подписи — строго HH:MM: дату в ленте несёт разделитель дня (lib/feedDays),
+  // относительное «5 мин назад» здесь читалось бы как живая очередь, а не история
+  const time = authorTimeLabel(ts);
   return (
     <div data-testid="message-author" style={{
       display: 'flex', alignItems: 'center', gap: SP.xs, maxWidth: '100%', minWidth: 0,

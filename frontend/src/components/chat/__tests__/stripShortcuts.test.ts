@@ -10,7 +10,7 @@ vi.stubGlobal('window', Object.assign(new EventTarget(), {
 
 const { registerSubsystem, SLOT_CONTEXT_KIND } = await import('../../../lib/subsystems/registryCore');
 const { ChatEmptyState } = await import('../EmptyState');
-const { plusButtonTitle, useCreateShortcuts } = await import('../composerShortcuts');
+const { plusButtonTitle, shortcutOverflowItems, useCreateShortcuts } = await import('../composerShortcuts');
 
 // Вид контекста с `create` («Звук») — единственный источник ярлыков «＋» и пустой ленты
 registerSubsystem({
@@ -52,6 +52,26 @@ describe('ярлыки «＋» и пустой ленты от видов кон
 
   it('без чата ярлыков нет', () => {
     expect(titles('p1', null)).toEqual([]);
+  });
+
+  // Ш11: до выбора у кнопки только ярлык — hint в пустой ленте нет вовсе (он про черновик,
+  // его человек прочитает в тосте после выбора)
+  it('title кнопки пустой ленты — ровно ярлык, без hint', () => {
+    const html = empty();
+    expect(html).toContain('title="Звук"');
+    expect(html).not.toContain('голос, музыка, обработка');
+  });
+});
+
+// Ш11: строки «⋯» — тот же состав, что у меню «＋»: только title, sublabel (вторая
+// подпись) не отдаётся
+describe('строки «⋯» без второй подписи', () => {
+  it('пункт create-ярлыка без sublabel', () => {
+    let items: ReturnType<typeof shortcutOverflowItems> = [];
+    const Probe = () => { items = shortcutOverflowItems(useCreateShortcuts('p1', 's1'), false); return null; };
+    renderToStaticMarkup(createElement(Probe));
+    expect(items.map(i => i.label)).toEqual(['Звук']);
+    expect(items[0]).not.toHaveProperty('sublabel');
   });
 });
 

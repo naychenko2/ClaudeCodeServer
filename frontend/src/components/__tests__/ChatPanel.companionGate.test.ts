@@ -142,7 +142,15 @@ describe('ChatPanel: гейт дошит до запроса и до селек�
 // выше) — правка гейта краснит и этот блок. EmptyState рендерится в SSR целиком:
 // его стор-хуки (personas/me/chatContext/registry) с getServerSnapshot, effects в SSR
 // не идут. compact: true — пилюли настройки чата вне проверки (тест про ряд персон).
+// С Ш8 (находка 1.1 п.2) сам ряд показывается только при настоящем выборе (>1 персоне)
+// и невыбранном собеседнике — поэтому фикстура ряда даёт двух персон: при одной ряд
+// не рендерился бы вовсе и про roles проверял бы вакуум.
 const EMPTY_STATE_SRC = readFileSync(fileURLToPath(new URL('../chat/EmptyState.tsx', import.meta.url)), 'utf8');
+
+const PERSONA2 = {
+  id: 'per-2', ownerId: OWNER_ID, name: 'Кира', role: 'Фронтенд', handle: 'kira',
+  scope: 'project', projectId: 'proj1',
+} as Persona;
 
 function renderEmptyState(myRole: ProjectRoleView | undefined, authorId: string): string {
   const project = projectWith(myRole);
@@ -151,14 +159,15 @@ function renderEmptyState(myRole: ProjectRoleView | undefined, authorId: string)
   return renderToStaticMarkup(createElement(ChatEmptyState, {
     hasProject: true, hasCLAUDEmd: true, onHint: () => {},
     session, project, compact: true,
-    personas: [PERSONA], selectedPersonaId: undefined, onPickPersona: () => {},
+    personas: [PERSONA, PERSONA2], selectedPersonaId: undefined, onPickPersona: () => {},
     companionLocked: locked,
   }));
 }
 
 // Контролы ряда «Поговорить с…» (пилюи и раскрывашка «+N») — с шириной 64 (образец
 // buttonTagWithHint выше): состояние читается по атрибутам открывающего тега.
-// В этих кейсах одна персона — раскрывашки нет, в выборку попадают только пилюли
+// В этих кейсах две персоны (минимум ряда с Ш8) — раскрывашки нет, в выборку попадают
+// только пилюли
 function pillButtonTags(html: string): string[] {
   const tags: string[] = [];
   let at = 0;

@@ -72,6 +72,8 @@ import { computeGlifGenStats } from './chat/glifStats';
 import { ChatProjectContext, ToolLivenessContext, ChatTreePathContext, ChatSessionContext, ChatOpenFileContext, ChatOpenReaderContext, ChatOpenTaskContext, FalCostContext, GlifCostContext, AssistantNameContext, MediaVisibilityContext, PersonaContext, SpeakingItemContext, TeamPlanContext, TeamEscalationContext, ChildFeedContext, type TeamPlanChatContext, type TeamEscalationChatContext } from './chat/contexts';
 import { WaitingIndicator } from './ui/WaitingIndicator';
 import { TurnPlanPill } from './chat/TurnPlanPill';
+import { ListDateDivider } from './ListDateDivider';
+import { feedVisibleDayDividers } from '../lib/feedDays';
 import { useFeatureRuns } from '../lib/featureRuns';
 import { useFeaturesIndex, featureOf } from '../lib/featuresIndex';
 import { Modal, ModalActions, ConfirmDialog, Button, Notice } from './ui';
@@ -195,7 +197,7 @@ interface Props {
 }
 
 // Предел одной загрузки — совпадает с RequestSizeLimit эндпоинта загрузки вложений
-// Окно рендера ленты (см. hiddenCount/visibleNodes): в DOM живут только последние
+// Окно рендера ленты (см. hiddenCount/feedNodes): в DOM живут только последние
 // WINDOW_FIRST узлов — длинные чаты (тысячи элементов, десятки тысяч узлов DOM)
 // больше не держат главный поток секундами при открытии. Более ранняя история
 // догружается пачками по WINDOW_STEP: кнопкой «Показать предыдущие» или
@@ -2101,6 +2103,13 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       planPill={!showWaiting && i === lastResultIndex && (taskTodos.length > 0 || featureRuns.length > 0)
         ? <TurnPlanPill todos={taskTodos} runs={featureRuns} sessionId={session.id} chatTaskId={session.taskId ?? null} />
         : undefined}
+      // Сводная подпись плана для одной плашки на 360 (находка 1.8 п.1): короткая строка
+      // из тех же данных, что и planPill. Только на мобиле — десктоп-раскладка не меняется
+      planSummary={isMobile === true && !showWaiting && i === lastResultIndex && (taskTodos.length > 0 || featureRuns.length > 0)
+        ? taskTodos.length > 0
+          ? `план ${taskTodos.filter(t => t.status === 'completed').length}/${taskTodos.length}`
+          : `фича ${Math.round((featureRuns[0]?.progress ?? 0) * 100)}%`
+        : undefined}
       canRetryInterrupted={i === retryInterruptedIdx}
       hideAbortBanner={shouldHideAbortBanner(item, items[i + 1])}
       onToggleThinking={toggleThinking}
@@ -2160,7 +2169,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     />
     );
   }, [
-    online, isWaiting, items.length, lastResultIndex, retryInterruptedIdx, toggleThinking, allowPermission,
+    isMobile, online, isWaiting, items.length, lastResultIndex, retryInterruptedIdx, toggleThinking, allowPermission,
     denyPermission, handleAllowAlways, answerQuestion, handleRespondPlan, planVersions,
     lastApprovedPlanIdx, mode, onOpenFile, project, handleRevert, handleRetry,
     interrupt, handleMigrateProvider, handleBranch, branchAvailable, handleDropWindow1M, branchAnchors, branchAnchorText, batchByIndex, lastPlanIndex, showWaiting, taskTodos, changeMode, turnBoundaries,
@@ -2375,6 +2384,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     let i = 0;
     let prevNodeWasBlock = false;
     while (i < display.length) {
+      // Разделителей дня здесь нет намеренно: окно рендера может отрезать сам узел
+      // границы, и день внутри окна остался бы без подписи вовсе (находка R-Ш2 1).
+      // Плашку строит feedNodes ниже — после среза окна, на первом видимом элементе дня
       // Ошибки прошлых дней: все ошибки одного дня рисуются одной группой на месте
       // первой из них, остальные пропускаем (индексы при этом не съезжают)
       if (errorGroups.suppressed.has(i)) { i++; continue; }
@@ -2705,13 +2717,37 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     hiddenCount ?? Math.max(0, renderedItems.length - WINDOW_FIRST),
     Math.max(0, renderedItems.length - 1),
   );
-  const visibleNodes = useMemo(
-    // map в ReactNode[]: всё, что ниже (Provider-цепочка → {visibleNodes}), ждёт
-    // рендер-детей, а не структуру {node, start}. После смены типа renderedItems
-    // единая точка правды: hidden/visibleNodes/jumpToEscalation смотрят на один массив
-    () => (hidden > 0 ? renderedItems.slice(hidden) : renderedItems).map(n => n.node),
+  const visibleSlice = useMemo(
+    // Срез окна остаётся на индексах renderedItems: hidden/jumpToEscalation смотрят
+    // на тот же массив (одна координата, рассинхронить нельзя)
+    () => (hidden > 0 ? renderedItems.slice(hidden) : renderedItems),
     [renderedItems, hidden],
   );
+  const feedNodes = useMemo(() => {
+    // Разделители дней (находка 1.6 п.1 + R-Ш2 1): их нет в renderedItems и их не
+    // режет окно — плашку ставит здесь feedVisibleDayDividers на ПЕРВОМ ВИДИМОМ
+    // элементе каждого прошлого дня: когда начало дня отрезано окном, подпись встаёт
+    // на первом видимом элементе того же дня, а не исчезает вместе с узлом границы.
+    // Дни считает lib/feedDays по календарному дню: два сообщения одного дня — одна
+    // плашка; сегодняшний день разделителя не получает; расширение окна пересчитывает
+    // карту по новому срезу и не дублирует границу. Порядок узлов не меняется:
+    // плашка — отдельный элемент перед своим первым элементом, map в ReactNode[]
+    // (Provider-цепочка ниже ждёт рендер-детей, а не структуру {node, start}).
+    // Детская лента (childFeedKinds) разделителей не получает — как прежде: её виды
+    // вне взрослой хронологии.
+    if (childFeedKinds) return visibleSlice.map(n => n.node);
+    const labels = feedVisibleDayDividers(visibleSlice.map(n => n.start), items);
+    const nodes: React.ReactNode[] = [];
+    visibleSlice.forEach((n, pos) => {
+      const label = labels.get(pos);
+      // plainStatic — без sticky: в ленте нет групповой обёртки дня, и липкая плашка
+      // при прокрутке повисала бы над чужим днём, утвервая о нём ложное (R-Ш2 2;
+      // в макете 04 .day без sticky). Липкость остаётся в списках чатов (plain)
+      if (label) nodes.push(<ListDateDivider key={`day-${n.start}`} plainStatic title={label} />);
+      nodes.push(n.node);
+    });
+    return nodes;
+  }, [visibleSlice, items, childFeedKinds]);
 
   // Подгрузка более ранних сообщений. Компенсация scrollTop на высоту вставленного
   // блока — layout-эффектом до кадра, чтобы видимая часть ленты не сдвигалась
@@ -2929,7 +2965,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         // Граница — верх верхней губы: губа во всю ширину, под ней ленте делать нечего
         marginBottom: composerH,
         // Десктоп: последние 14 px ленты растворяются в зазоре над губой. Телефон — как было
-        ...(isMobile ? {} : { maskImage: FEED_FADE_MASK, WebkitMaskImage: FEED_FADE_MASK }) }}><div ref={contentRef} style={{ display: 'flex', flexDirection: 'column', gap: 2, width: '100%', maxWidth: CHAT_MAX_W, margin: '0 auto', opacity: chatFading ? 0 : 1, transition: chatFading ? 'none' : `opacity ${PANEL_ANIM}` }}>
+        ...(isMobile ? {} : { maskImage: FEED_FADE_MASK, WebkitMaskImage: FEED_FADE_MASK }) }}><div ref={contentRef} data-testid="chat-feed" style={{ display: 'flex', flexDirection: 'column', gap: 2, width: '100%', maxWidth: CHAT_MAX_W, margin: '0 auto', opacity: chatFading ? 0 : 1, transition: chatFading ? 'none' : `opacity ${PANEL_ANIM}` }}>
         {/* Спиннер загрузки истории */}
         {items.length === 0 && showHistorySpinner && (
           <div style={{
@@ -2977,7 +3013,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           </>
         )}
 
-        <FalCostContext.Provider value={falCostByRequest}><GlifCostContext.Provider value={glifCostByJob}><MediaVisibilityContext.Provider value={mediaVisibility}><ChatProjectContext.Provider value={projectCtx}><ChatTreePathContext.Provider value={treePathCtx}><ChatSessionContext.Provider value={session.id}><ChatOpenFileContext.Provider value={onOpenFile ?? null}><ChatOpenReaderContext.Provider value={onOpenReader ?? null}><ChatOpenTaskContext.Provider value={onOpenTaskAside ?? null}><TeamPlanContext.Provider value={teamPlanCtx}><TeamEscalationContext.Provider value={teamEscalationCtx}><SpeakingItemContext.Provider value={speakingItem}><ToolLivenessContext.Provider value={toolLivenessCtx}><ChildFeedContext.Provider value={!!childFeedKinds}>{visibleNodes}</ChildFeedContext.Provider></ToolLivenessContext.Provider></SpeakingItemContext.Provider></TeamEscalationContext.Provider></TeamPlanContext.Provider></ChatOpenTaskContext.Provider></ChatOpenReaderContext.Provider></ChatOpenFileContext.Provider></ChatSessionContext.Provider></ChatTreePathContext.Provider></ChatProjectContext.Provider></MediaVisibilityContext.Provider></GlifCostContext.Provider></FalCostContext.Provider>
+        <FalCostContext.Provider value={falCostByRequest}><GlifCostContext.Provider value={glifCostByJob}><MediaVisibilityContext.Provider value={mediaVisibility}><ChatProjectContext.Provider value={projectCtx}><ChatTreePathContext.Provider value={treePathCtx}><ChatSessionContext.Provider value={session.id}><ChatOpenFileContext.Provider value={onOpenFile ?? null}><ChatOpenReaderContext.Provider value={onOpenReader ?? null}><ChatOpenTaskContext.Provider value={onOpenTaskAside ?? null}><TeamPlanContext.Provider value={teamPlanCtx}><TeamEscalationContext.Provider value={teamEscalationCtx}><SpeakingItemContext.Provider value={speakingItem}><ToolLivenessContext.Provider value={toolLivenessCtx}><ChildFeedContext.Provider value={!!childFeedKinds}>{feedNodes}</ChildFeedContext.Provider></ToolLivenessContext.Provider></SpeakingItemContext.Provider></TeamEscalationContext.Provider></TeamPlanContext.Provider></ChatOpenTaskContext.Provider></ChatOpenReaderContext.Provider></ChatOpenFileContext.Provider></ChatSessionContext.Provider></ChatTreePathContext.Provider></ChatProjectContext.Provider></MediaVisibilityContext.Provider></GlifCostContext.Provider></FalCostContext.Provider>
 
         {/* Карточка «Готовит план…»: стадия планирования идёт минутами (потолок
             планировщика 300с), и молчащая лента читалась как «всё встало» (прод 2026-08-04).

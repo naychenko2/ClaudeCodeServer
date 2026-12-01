@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Check, GitBranch, ListChecks, ListEnd, ListX, MessageSquare, Pause, Play, RotateCcw, Zap } from 'lucide-react';
+import { Check, GitBranch, Info, ListChecks, ListEnd, ListX, MessageSquare, Pause, Play, RotateCcw, Zap } from 'lucide-react';
 import { C, R, FS, SP, FONT, MODAL_W, TB } from '../../lib/design';
 import { refetchFeaturePage } from '../../lib/featurePage';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
@@ -22,8 +22,9 @@ import { api } from '../../lib/api';
 import type { FeatureIndexFeature } from '../../types/featureIndex';
 import { NavTargetButton } from './NavTargetButton';
 import { FeatureWorkflowConfirm } from './FeatureWorkflowConfirm';
-import { routeBlockState, runRouteKind } from './FeatureWorkflowConfirmModel';
+import { routeBlockState, routeNameText, runRouteKind } from './FeatureWorkflowConfirmModel';
 import { useTemplateName } from './FeatureProcessGraphSection';
+import { epicMetaLine } from './FeaturePageHeroModel';
 import { analysisLineState } from './FeatureAnalysisModel';
 import { minutesSince } from './FeatureStatsBits';
 import { useNow } from '../../lib/useNow';
@@ -404,8 +405,16 @@ function CloseConfirmModal({ title, busy, error, nowCount, onClose, onConfirm }:
 //
 // На 360 в шапке только ⋯ (40): тег уходит в мету, главное действие — в блок
 // тревоги (макет §11). ⋯ — общий ToolbarOverflowMenu (десктоп — дропдаун,
-// мобила — шторка, пункты 44): «Скопировать ветку», «Открыть эпик в «Задачах»»,
-// «Открыть ключевой чат».
+// мобила — шторка, пункты 44), доступное имя триггера — «Ещё действия» (Ш12).
+// Ш12: ВСЕ кнопки общего ряда — size="sm" (ряд одной высоты); в самом ряду xs нет
+// (xs остаётся в пунктах ⋯ и в блоках состояния страницы — вне этого ряда). «Пауза» —
+// ghost: второстепенное действие не конкурирует с главным. При тревоге (attention)
+// «Ключевой чат» убран — чат-действие одно («Ответить {имя}» / «Мерж…»); без тревоги
+// ключевой чат доступен как раньше.
+// Мобильная шторка группируется заголовками «Состоянием» → «Перейти» → «Завершить»
+// (section у пунктов, ToolbarOverflowMenu рисует заголовок на смене группы): тот же
+// состав пунктов и те же обработчики, что на десктопе; служебные строки («О фиче»,
+// «Скопировать ветку») остаются без группы.
 export interface FeaturePageToolbarProps {
   // null — данных страницы ещё нет (loading): строится по индексу.
   run: FeatureRun | null;
@@ -581,12 +590,21 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
   };
 
   // Пункты ⋯: только существующие (ветки/эпика/ключевого чата нет — пункта нет).
+  // Ш12: для мобильной шторки пункты несут section — заголовок группы («Состоянием» →
+  // «Перейти» → «Завершить»); ToolbarOverflowMenu рисует заголовок на смене значения.
+  // Состав пунктов и их обработчики — те же, что на десктопе; на десктопном дропдауне
+  // заголовки групп так же уместны (тот же порядок, та же разметка строк).
   const items: OverflowItem[] = [];
+  // «Тревога» (attention wait/stopped/merge): её чат-действие — главное («Ответить
+  // {имя}» / «Мерж…»); «Ключевой чат» при тревоге убран и из ряда, и из шторки: две
+  // чат-ссылки в шапке — шум (без тревоги ключевой чат доступен как раньше).
+  const alarmed = !!attention;
   if (isMobile && canPause) {
-    // «Поставить на паузу…» — первый пункт шторки (макет A); подсказка про идущие
-    // шаги — только если что-то идёт (N = 0 — строки нет).
+    // «Поставить на паузу…» — первый пункт группы «Состоянием» (макет A); подсказка
+    // про идущие шаги — только если что-то идёт (N = 0 — строки нет).
     items.push({
       key: 'hold',
+      section: 'Состоянием',
       icon: <Pause size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'Поставить на паузу…',
       sublabel: now.length > 0 ? runningHint(now.length) : undefined,
@@ -596,6 +614,7 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
   if (canQueue) {
     items.unshift({
       key: 'queue-in',
+      section: 'Состоянием',
       icon: <ListEnd size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'В очередь…',
       sublabel: now.length > 0 ? `${runningHint(now.length)} — продолжатся при запуске из очереди` : undefined,
@@ -605,12 +624,14 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
   if (queued) {
     items.push({
       key: 'queue-out',
+      section: 'Состоянием',
       icon: <ListX size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'Вынуть из очереди',
       sublabel: 'Фича встанет на паузу, место в очереди освободится',
       onClick: queueOutClick,
     }, {
       key: 'queue-bypass',
+      section: 'Состоянием',
       icon: <Zap size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'Запустить вне очереди…',
       sublabel: 'В обход порядка и лимита одновременно идущих фич',
@@ -618,6 +639,15 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
       separator: true,
       onClick: () => { if (!holdBusy) setBypassModal(true); },
     });
+  }
+  // «О фиче» (Ш4а, аудит 2.3 п.8): мета «эпик {id} · дд.мм» ушла из шапки в меню —
+  // служебный идентификатор нужен раз в жизни и только для переписки с командой.
+  // Клика нет: строка показывает id и дату как есть; действие «Открыть эпик в «Задачах»»
+  // — своим пунктом ниже. Служебные строки («О фиче», «Скопировать ветку») — вне групп
+  // (Ш12): их порядок и разметка не меняются; заголовка над ними нет.
+  const aboutFeature = epicMetaLine(epic?.id, epic?.createdAt);
+  if (aboutFeature) {
+    items.push({ key: 'about', icon: <Info size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />, label: 'О фиче', sublabel: aboutFeature });
   }
   if (branch) {
     items.push({
@@ -628,9 +658,21 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
       onClick: copyBranch,
     });
   }
+  // «Ключевой чат» (F09): на мобиле — первый пункт группы «Перейти» (кнопки в ряду нет,
+  // не лезет в 360); на десктопе — кнопка ряда ниже, дубль. При тревоге — нет нигде.
+  if (isMobile && keyChat && !alarmed) {
+    items.push({
+      key: 'key-chat',
+      section: 'Перейти',
+      icon: <MessageSquare size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
+      label: 'Открыть ключевой чат',
+      onClick: openKeyChat,
+    });
+  }
   if (epic) {
     items.push({
       key: 'epic',
+      section: 'Перейти',
       icon: <ListChecks size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'Открыть эпик в «Задачах»',
       onClick: () => openTaskInSection({ id: epic.id, projectId: epic.projectId ?? undefined }),
@@ -644,6 +686,7 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
   if (canCloseNow) {
     items.push({
       key: 'close',
+      section: 'Завершить',
       icon: <Check size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'Закрыть фичу…',
       onClick: closeClick,
@@ -652,18 +695,10 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
   if (canResumeNow && isMobile) {
     items.push({
       key: 'resume',
+      section: 'Завершить',
       icon: <RotateCcw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
       label: 'Возобновить фичу',
       onClick: () => void resumeClick(),
-    });
-  }
-  // На мобиле кнопки «Ключевой чат» в ряду нет (не лезет в 360) — пункт шторки; на десктопе — дубль кнопки.
-  if (keyChat) {
-    items.push({
-      key: 'key-chat',
-      icon: <MessageSquare size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />,
-      label: 'Открыть ключевой чат',
-      onClick: openKeyChat,
     });
   }
 
@@ -673,7 +708,7 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
         <span data-testid="feature-page-pause-wrap" style={{ display: 'inline-flex', flexShrink: 0 }}>
           <Button
             size="sm"
-            variant="secondary"
+            variant="ghost"
             leftIcon={<Pause size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
             loading={holdBusy}
             dataTestId="feature-page-pause"
@@ -700,9 +735,11 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
           </Button>
         </span>
       )}
-      {!isMobile && keyChat && (
+      {/* «Ключевой чат» (F09): кнопка общего ряда (sm, Ш12), при тревоге — её нет:
+         чат-действие одно («Ответить {имя}»). */}
+      {!isMobile && keyChat && !alarmed && (
         <span data-testid="feature-page-key-chat-wrap" style={{ display: 'inline-flex', flexShrink: 0 }}>
-          <Button size="xs" variant="ghost" dataTestId="feature-page-key-chat" onClick={openKeyChat}>
+          <Button size="sm" variant="ghost" dataTestId="feature-page-key-chat" onClick={openKeyChat}>
             Ключевой чат
           </Button>
         </span>
@@ -726,6 +763,7 @@ export function FeaturePageToolbar({ run, feature, isMobile, onMerge, canClose }
         <ToolbarOverflowMenu
           isMobile={isMobile}
           title="Ещё"
+          triggerTitle="Ещё действия"
           items={items}
         />
       )}
@@ -1186,24 +1224,53 @@ function RouteHeaderRow({ testId, tone, tag, children, actionLabel, onAction, is
   );
 }
 
-// Строка предложения: имя шаблона берётся из каталога (пока нет — id).
-function ProposalRow({ run, onOpen, isMobile }: { run: FeatureRun; onOpen: () => void; isMobile: boolean }) {
-  const proposal = run.epic?.workflowProposal ?? null;
-  const name = useTemplateName(proposal?.templateId, proposal?.scope, run.epic?.projectId ?? undefined);
-  const label = name || proposal?.templateId || 'шаблон';
+// Строка «Маршрут» шапки (Ш4а, аудит 2.3 п.5, макет 01-feature-header «стало»): одна
+// строка-ссылка «Маршрут: {имя} ›» вместо блока «маршрут · … · снято: … · подтвердил
+// человек» с кнопками «Почему так» и «Сменить». Имя — только имя маршрута (имя шаблона vN,
+// без снятых этапов и без «подтвердил человек»): подробности — в раскрытом блоке по клику.
+//
+// Тон заводит эта строка: `data-tone="calm"` — решений не ждём (маршрут подтверждён),
+// рамки и фона нет; `data-tone="action"` — ждём решения человека (предложение не
+// подтверждено, или режим маршрута без предложения), строка с рамкой и есть путь к
+// подтверждению. Легаси-эпик (ни маршрута, ни предложения) сказать про маршрут не может:
+// строки нет, остаётся прежняя строка «старая фича» с «Выбрать шаблон».
+function RouteLinkRow({ label, awaiting, collapsed, open, onOpen, isMobile }: {
+  label: string; awaiting: boolean; collapsed: boolean; open: boolean; onOpen: () => void; isMobile: boolean;
+}) {
+  // В строке — только «Маршрут: {имя} ›» (имя уже несёт короткую правку состояния, её
+  // собирает вызывающий). Длинных служебных строк («снято: … · подтвердил человек») здесь
+  // нет: они в раскрытом блоке.
+  // На паузе (Ш4б, макет 01 «пауза»): строка свёрнута — data-collapsed="true", и имя
+  // несёт «сейчас не действует» вместо служебных деталей: при паузе маршрут не работает,
+  // подробностей о нём в шапке нет.
   return (
-    <RouteHeaderRow
-      testId="feature-page-route-proposal" tone="plan" tag="ждёт вас"
-      actionLabel="Посмотреть и подтвердить" onAction={onOpen} isMobile={isMobile}
+    <button
+      type="button"
+      data-testid="feature-route-row"
+      data-tone={awaiting ? 'action' : 'calm'}
+      data-collapsed={collapsed ? 'true' : undefined}
+      aria-expanded={open}
+      onClick={onOpen}
+      style={{
+        display: 'inline-flex', alignItems: 'center', gap: SP.xs, flexWrap: 'wrap',
+        // Тач-цель на мобиле (TB.iconHitMobile), как остальным строкам-ссылкам экрана.
+        minHeight: isMobile ? TB.iconHitMobile : undefined,
+        textAlign: 'left', fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary,
+        // Рамка и фон — только у ждущей решения строки (макет 01: у `.route` их нет).
+        // Тихая — без border и background вовсе: их нет ни в inline-стиле, ни в стиле класса.
+        padding: `${SP.xxs}px 0`,
+        ...(awaiting ? { padding: `${SP.sm}px ${SP.md}px`, borderRadius: R.lg, background: C.planLight, border: `1px solid ${C.planBorder}` } : {}),
+      }}
     >
-      Модель предлагает «{label}». Пока не подтвердите, исполнители не стартуют.
-    </RouteHeaderRow>
+      {`Маршрут: ${label} ›`}
+    </button>
   );
 }
 
-// Подтверждение маршрута в шапке: предложение — компактная строка, «Посмотреть и подтвердить»
-// раскрывает блок F03 (open держит страница: «Подтвердить» из области этапа открывает то же);
-// легаси — строка «старая фича» с «Выбрать шаблон»; прочие состояния — блок в тихом режиме.
+// Подтверждение маршрута в шапке. Наружу — одна строка «Маршрут: … ›» (RouteLinkRow);
+// блок F03 (со «Почему так», «Сменить», выбором шаблона) — только когда его раскрыли
+// (open держит страница: «Подтвердить» из области этапа открывает то же) или когда он
+// и есть действие (мобила предложения — шторка «Маршрут фичи», F05).
 export function FeaturePageWorkflowConfirm({ run, featureId, projectId, isMobile, open = false, onOpen, onSheetClosed }: {
   run: FeatureRun | null;
   featureId: string;
@@ -1215,30 +1282,30 @@ export function FeaturePageWorkflowConfirm({ run, featureId, projectId, isMobile
   onSheetClosed?: () => void;
 }) {
   if (!run) return null;
+  const epic = run.epic;
+  const confirmed = epic?.workflow ?? null;
+  const rawProposal = epic?.workflowProposal ?? null;
+  const blockState = routeBlockState(epic?.routeRequired, rawProposal, confirmed);
+  // Ждём решения человека: предложение не подтверждено, или режим маршрута без предложения.
+  const awaiting = blockState === 'proposal' || blockState === 'none';
+  // Предложение, которое можно назвать: {state:'none'} («модель не предложила») — не шаблон.
+  const shownProposal = confirmed ? null : (rawProposal && rawProposal.state !== 'none' ? rawProposal : null);
   const block = (quiet: boolean) => (
     <FeatureWorkflowConfirm
       quiet={quiet}
       featureId={featureId}
       projectId={projectId}
-      proposal={run.epic?.workflowProposal ?? null}
-      confirmed={run.epic?.workflow ?? null}
-      routeRequired={run.epic?.routeRequired ?? null}
+      proposal={rawProposal}
+      confirmed={confirmed}
+      routeRequired={epic?.routeRequired ?? null}
       isMobile={isMobile}
       sheetOpenRequest={open}
       onSheetClosed={onSheetClosed}
     />
   );
-  // Мобила (F05): предложение — компактная строка блока и шторка «Маршрут фичи», а не ProposalRow.
-  if (proposalAwaitsConfirm(run) && isMobile) {
-    return <div data-testid="feature-page-workflow-confirm">{block(true)}</div>;
-  }
-  if (proposalAwaitsConfirm(run) && !open) {
-    return (
-      <div data-testid="feature-page-workflow-confirm">
-        <ProposalRow run={run} onOpen={() => onOpen?.()} isMobile={isMobile} />
-      </div>
-    );
-  }
+
+  // Легаси (ни предложения, ни маршрута): назвать маршрут нечем — прежняя строка с
+  // «Выбрать шаблон» остаётся, каталог по-прежнему не грузится до клика.
   if (showLegacyRouteRow(run)) {
     return (
       <div data-testid="feature-page-workflow-confirm">
@@ -1256,5 +1323,35 @@ export function FeaturePageWorkflowConfirm({ run, featureId, projectId, isMobile
     );
   }
   if (!hasWorkflowRoute(run)) return null;
-  return <div data-testid="feature-page-workflow-confirm">{block(true)}</div>;
+
+  // Имя — из каталога по id+scope (пока нет — id; «модель не предложила» — без имени).
+  const name = useTemplateName(
+    confirmed?.templateId ?? shownProposal?.templateId,
+    confirmed?.scope ?? shownProposal?.scope,
+    epic?.projectId ?? undefined,
+  );
+  const nameText = confirmed
+    ? routeNameText(confirmed, null)
+    : shownProposal ? (name || shownProposal.templateId) : null;
+  // На паузе (Ш4б, макет 01 «пауза»): строка свёрнута, имя несёт «сейчас не действует» —
+  // маршрут при паузе не работает, его служебные подробности в шапке не звучат.
+  const paused = run.state === 'paused';
+  // Ждущая строка называет и состояние коротко (тот же приём, что «· сейчас не действует»
+  // в макете паузы): «Маршрут: t v1 · ждёт подтверждения ›». Подтверждённый — только имя.
+  const label = paused
+    ? (nameText ? `${nameText} · сейчас не действует` : 'не предложен')
+    : awaiting
+      ? (nameText ? `${nameText} · ждёт подтверждения` : 'не предложен')
+      : (nameText ?? 'не предложен');
+
+  // Мобила предложения (F05): открытый блок — шторка, её не оборачивать в строку.
+  if (proposalAwaitsConfirm(run) && open && isMobile) {
+    return <div data-testid="feature-page-workflow-confirm">{block(true)}</div>;
+  }
+  return (
+    <div data-testid="feature-page-workflow-confirm" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, marginBottom: SP.md }}>
+      <RouteLinkRow label={label} awaiting={awaiting} collapsed={paused} open={open} onOpen={() => onOpen?.()} isMobile={isMobile} />
+      {open && block(awaiting)}
+    </div>
+  );
 }

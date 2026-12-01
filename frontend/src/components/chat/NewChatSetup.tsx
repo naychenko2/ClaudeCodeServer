@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Hourglass, History, Lock, Tag as TagIcon, ChevronDown } from 'lucide-react';
+import { ChevronDown, Lock } from 'lucide-react';
 import type { Session, Project, ProjectTag } from '../../types';
 import { api } from '../../lib/api';
 import { chatFieldsErrorText } from '../../features/chat/api';
@@ -7,40 +7,30 @@ import { expiryOptionLabel } from '../../lib/expiry';
 import { updateChatFields, type ChatFieldsPatch } from '../../lib/chatUpdate';
 import { ownerSettingsDeniedReason } from '../../features/projects/members/participantGate';
 import { showToast } from '../../lib/toast';
+import { Button } from '../ui';
 import { ExpiryPicker } from './ExpiryPicker';
 import { DossierOptOutRow } from './DossierOptOutRow';
 import { TagPickerBody } from '../TagChip';
 import { C, R, SP, FS, FONT, SHADOW, GROUP_COLORS } from '../../lib/design';
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 
-// Настройка будущего чата в пустом состоянии (до первого сообщения): время жизни, история
-// решений и теги пилюлями с инлайн-раскрытием. Модели и усилия здесь нет — их выбирают в
-// композере, второй путь к той же настройке только дублировал его. Значения сразу пишутся
-// в сессию. Инлайн-карточка вместо плавающего поповера — надёжнее на мобильном.
+// Настройка будущего чата в пустом состоянии (до первого сообщения): одна строка-ссылка
+// «Время жизни: … · История решений: … · Теги: …», раскрытие по клику на всю строку
+// (находка 1.1 п.1 аудита: ряд карточек конкурировал с композером и быстрыми действиями —
+// «два уровня» просили один). Модели и усилия здесь нет — их выбирают в композере, второй
+// путь к той же настройке только дублировал его. Значения сразу пишутся в сессию.
+// Инлайн-панель вместо плавающего поповера — надёжнее на мобильном.
 
-type Panel = 'expiry' | 'dossiers' | 'tags' | null;
+type Panel = 'expiry' | 'dossiers' | 'tags';
 
-// Подпись пилюли — она же заголовок тоста об отказе этой настройки: человек видит
+// Подпись фрагмента строки — она же заголовок тоста об отказе этой настройки: человек видит
 // название того, что только что трогал (тот же заголовок, что у соседних контролов:
 // ExpiryButton.tsx:38 «Время жизни», DossierOptOutButton.tsx:39 «История решений»)
-const PANEL_LABEL: Record<Exclude<Panel, null>, string> = {
+const PANEL_LABEL: Record<Panel, string> = {
   expiry: 'Время жизни',
   dossiers: 'История решений',
   tags: 'Теги',
 };
-
-// Иконка «песочные часы» (время жизни временного чата)
-const IconExpiry = <Hourglass size={15} strokeWidth={2} style={{ flexShrink: 0 }} />;
-// Иконка «история» (opt-out «не сохранять решения из этого чата»)
-const IconDossiers = <History size={15} strokeWidth={2} style={{ flexShrink: 0 }} />;
-// Иконка «тег»
-const IconTags = <TagIcon size={15} strokeWidth={2} style={{ flexShrink: 0 }} />;
-
-function Chevron({ open }: { open: boolean }) {
-  return (
-    <ChevronDown size={11} color={C.textMuted} strokeWidth={2}
-      style={{ flexShrink: 0, transition: 'transform 0.15s', transform: open ? 'rotate(180deg)' : 'none' }} />
-  );
-}
 
 export function NewChatSetup({ session, project, onSessionUpdated, isMobile }: {
   session: Session;
@@ -49,7 +39,7 @@ export function NewChatSetup({ session, project, onSessionUpdated, isMobile }: {
   onSessionUpdated?: (s: Session) => void;
   isMobile?: boolean;
 }) {
-  const [panel, setPanel] = useState<Panel>(null);
+  const [expanded, setExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Реестр тегов — optimistic state поверх project.tagRegistry (тот же паттерн, что в
@@ -66,7 +56,7 @@ export function NewChatSetup({ session, project, onSessionUpdated, isMobile }: {
   // (DossierOptOutButton.tsx:35-39, ExpiryButton.tsx:37-38). Молчать это место больше
   // не может: значение не оптимистичное, при отказе тумблер просто не двигается, и без
   // текста человек не понимает, почему. Наверх уходит только ответ бэка.
-  const persist = async (next: ChatFieldsPatch, p: Exclude<Panel, null>) => {
+  const persist = async (next: ChatFieldsPatch, p: Panel) => {
     setSaving(true);
     try {
       onSessionUpdated?.(await updateChatFields(session, next));
@@ -79,19 +69,20 @@ export function NewChatSetup({ session, project, onSessionUpdated, isMobile }: {
 
   // Участник общего проекта (QA-P1G): срок и «Не сохранять решения» — настройки владельца,
   // бэк отвечает 403 owner_settings и редактору, и читателю (OwnerSettingsGate). Тот же гейт,
-  // что у кнопок шапки после дельты 1 QA-P1F (ExpiryButton.tsx:36, DossierOptOutButton.tsx:34):
-  // пилюля неактивна с причиной, панель не открывается — запрос не уходит вовсе. Обычный
-  // проект (без myRole) и чат вне проекта — как раньше. «Теги» вне этого гейта: в PUT сессии
-  // редактору открыты name/tags (participantGate.ts:69-70)
+  // что у кнопок шапки после дельты 1 QA-P1F (ExpiryButton.tsx:36, DossierOptOutButton.tsx:34).
+  // Обычный проект (без myRole) и чат вне проекта — как раньше. «Теги» вне этого гейта: в PUT сессии
+  // редактору открыты name/tags (participantGate.ts:69-70). В свёрнутом виде гейт держит ту же
+  // границу: строка показывает значение, но не даёт изменить его — в панели причина видима
+  // текстом (title на 360 не читается, тот же приём, что у выключенного ряда персон и селектора)
   const settingsDenied = ownerSettingsDeniedReason(project);
-  const pillDenied = (p: Exclude<Panel, null>): string | null => (p === 'tags' ? null : settingsDenied);
+  const sectionDenied = (p: Panel): string | null => (p === 'tags' ? null : settingsDenied);
 
   const pickExpiry = (minutes: number | null) => {
     if (minutes !== (session.expiresAfterMinutes ?? null)) persist({ expiresAfterMinutes: minutes }, 'expiry');
-    setPanel(null);
+    // Панель остаётся открытой: человек пришёл настраивать, а не только срок; закрытие — клик по строке
   };
 
-  // Теги — мультивыбор, панель после клика не закрывается (можно отметить несколько подряд)
+  // Теги — мультивыбор, панель после изменения не закрывается (можно отметить несколько подряд)
   const toggleTag = (name: string) => {
     const tags = session.tags ?? [];
     const has = tags.some(t => t.toLowerCase() === name.toLowerCase());
@@ -113,89 +104,90 @@ export function NewChatSetup({ session, project, onSessionUpdated, isMobile }: {
     }
   };
 
-  const toggle = (p: Exclude<Panel, null>) => {
-    // Неактивная пилюля: панель не открывается — pickExpiry и тумблер opt-out не вызываются,
-    // поля не уходят на PUT, который бэк этому человеку и так откажет
-    if (pillDenied(p)) return;
-    setPanel(cur => (cur === p ? null : p));
-  };
+  // Значения свёрнутой строки — те же подписи, что носили пилюли: свёрнутое состояние
+  // скрывает контролы, а не текущие настройки («История решений» и «Теги» — только у
+  // проектных чатов: личные в историю не пишутся, реестр тегов per-project)
+  const parts: { label: string; value: string }[] = [
+    { label: PANEL_LABEL.expiry, value: expiryOptionLabel(session.expiresAfterMinutes) },
+    ...(project ? [
+      { label: PANEL_LABEL.dossiers, value: session.excludeFromDossiers ? 'Не сохраняются' : 'Сохраняются' },
+      { label: PANEL_LABEL.tags, value: session.tags?.length ? session.tags.join(', ') : 'Без тегов' },
+    ] : []),
+  ];
 
-  const pill = (p: Exclude<Panel, null>, icon: React.ReactNode, value: string) => {
-    const active = panel === p;
-    const denied = pillDenied(p);
+  // Секция раскрытой панели: заголовок + контрол или причина недоступности
+  const section = (p: Panel, body: React.ReactNode, first = false) => {
+    const denied = sectionDenied(p);
     return (
-      <button
-        type="button"
-        onClick={() => toggle(p)}
-        disabled={saving || !!denied}
-        // Причина — на той самой пилюле, которую человек держал курсором: подпись + текст
-        // гейта (тот же паттерн подсказки, что у кнопок шапки и композера)
-        title={denied ? `${PANEL_LABEL[p]}: ${denied}` : undefined}
-        style={{
-          display: 'flex', alignItems: 'center', gap: 9,
-          padding: isMobile ? '8px 12px' : '7px 12px',
-          // Состояние срока/opt-out читается и участнику (значение на пилюле прежнее),
-          // но указатель «можно нажать» при неактивной кнопке врал бы
-          borderRadius: R.lg, cursor: saving || denied ? 'default' : 'pointer',
-          border: `1px solid ${active ? C.accent : C.border}`,
-          background: active ? C.accentLight : C.bgWhite,
-          fontFamily: FONT.sans, opacity: saving ? 0.7 : 1,
-        }}
-      >
-        <span style={{ color: C.accent, display: 'flex' }}>{icon}</span>
-        <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', lineHeight: 1.2, minWidth: 0 }}>
-          <span style={{ fontSize: FS.xs, fontWeight: 600, color: C.textMuted }}>{PANEL_LABEL[p]}</span>
-          <span style={{
-            fontSize: FS.base, fontWeight: 600, color: C.textHeading, whiteSpace: 'nowrap',
-            maxWidth: isMobile ? 130 : 190, overflow: 'hidden', textOverflow: 'ellipsis',
+      <div style={{ padding: '10px 12px', borderTop: first ? 'none' : `1px solid ${C.divider}` }}>
+        <div style={{ fontSize: FS.xs, fontWeight: 600, color: C.textMuted, marginBottom: 6 }}>{PANEL_LABEL[p]}</div>
+        {denied ? (
+          <div style={{
+            display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: FS.sm, color: C.textMuted,
+            lineHeight: 1.4, fontFamily: FONT.sans,
           }}>
-            {value}
-          </span>
-        </span>
-        <Chevron open={active} />
-      </button>
+            <Lock size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ flexShrink: 0, marginTop: 2 }} />
+            <span>{denied}</span>
+          </div>
+        ) : body}
+      </div>
     );
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: SP.sm, marginTop: SP.md, width: '100%' }}>
-      <div style={{ display: 'flex', gap: SP.sm, flexWrap: 'wrap', justifyContent: 'center' }}>
-        {pill('expiry', IconExpiry, expiryOptionLabel(session.expiresAfterMinutes))}
-        {/* История решений — только у проектных чатов (личные в неё не пишутся) */}
-        {project && pill('dossiers', IconDossiers, session.excludeFromDossiers ? 'Не сохраняются' : 'Сохраняются')}
-        {/* Теги — только у проектных чатов (реестр тегов per-project) */}
-        {project && pill('tags', IconTags, session.tags?.length ? session.tags.join(', ') : 'Без тегов')}
-      </div>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: SP.xs, marginTop: SP.md, width: '100%' }}>
+      {/* Переключатель — Button с aria-expanded (самодельный <button> гайд запрещает,
+          образец — строка «План выполнен» chat-plan-toggle из Ш2). «Ссылочный» вид:
+          без фона и рамки карточки — строка не должна конкурировать с композером */}
+      <Button
+        variant="secondary"
+        size="sm"
+        dataTestId="chat-settings-toggle"
+        ariaExpanded={expanded}
+        ariaControls="chat-settings-panel"
+        disabled={saving}
+        onClick={() => setExpanded(e => !e)}
+        style={{
+          background: 'transparent', justifyContent: 'center', gap: 6, flexWrap: 'wrap',
+          maxWidth: '100%', padding: isMobile ? '8px 12px' : '7px 12px',
+        }}
+      >
+        {parts.map((part, i) => (
+          <span key={part.label} style={{ display: 'inline-flex', alignItems: 'baseline', gap: 6, minWidth: 0 }}>
+            {i > 0 && <span style={{ color: C.textMuted }}>·</span>}
+            <span style={{ color: C.textMuted }}>{part.label}:</span>
+            <span style={{
+              color: C.textSecondary, maxWidth: isMobile ? 120 : 200, overflow: 'hidden',
+              textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}>
+              {part.value}
+            </span>
+          </span>
+        ))}
+        <ChevronDown size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.textMuted}
+          style={{ flexShrink: 0, transform: expanded ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }} />
+      </Button>
 
-      {/* Заморозка модели: после первого хода правки цепочки и уровней чат не меняют */}
-      <div style={{
-        display: 'flex', alignItems: 'center', gap: 6, maxWidth: '100%',
-        fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted,
-        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-      }}>
-        <Lock size={12} strokeWidth={2} style={{ flexShrink: 0 }} />
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>Модель закрепится за чатом до конца разговора</span>
-      </div>
-
-      {panel && (
-        <div style={{
+      {expanded && (
+        <div id="chat-settings-panel" style={{
           width: isMobile ? '100%' : 380, maxWidth: '100%',
           background: C.bgWhite, border: `1px solid ${C.border}`, borderRadius: R.xl,
-          boxShadow: SHADOW.card, padding: 12, textAlign: 'left',
+          boxShadow: SHADOW.card, textAlign: 'left',
           maxHeight: 320, overflowY: 'auto',
         }}>
-          {panel === 'tags' ? (
-            <TagPickerBody
-              registry={registry}
-              selected={session.tags ?? []}
-              onToggle={toggleTag}
-              onCreate={createTag}
-            />
-          ) : panel === 'dossiers' ? (
-            <DossierOptOutRow value={!!session.excludeFromDossiers} onChange={v => persist({ excludeFromDossiers: v }, 'dossiers')} />
-          ) : (
-            <ExpiryPicker value={session.expiresAfterMinutes} onChange={pickExpiry} />
-          )}
+          {section('expiry', <ExpiryPicker value={session.expiresAfterMinutes} onChange={pickExpiry} />, true)}
+          {project && section('dossiers', <DossierOptOutRow value={!!session.excludeFromDossiers} onChange={v => persist({ excludeFromDossiers: v }, 'dossiers')} />)}
+          {project && section('tags', <TagPickerBody registry={registry} selected={session.tags ?? []} onToggle={toggleTag} onCreate={createTag} />)}
+          {/* Заморозка модели: после первого хода правки цепочки и уровней чат не меняют.
+              В свёрнутом виде эта строка была бы третьим элементом настройки — она здесь */}
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 6, padding: '8px 12px',
+            borderTop: `1px solid ${C.divider}`,
+            fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted,
+          }}>
+            <Lock size={12} strokeWidth={2} style={{ flexShrink: 0 }} />
+            <span>Модель закрепится за чатом до конца разговора</span>
+          </div>
         </div>
       )}
     </div>

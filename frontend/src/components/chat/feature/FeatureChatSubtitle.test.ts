@@ -9,7 +9,8 @@
 //
 // Мутации (в отчёте): (1) tone «ждёт» в chatCardStateWord warn→muted → краснеет ровно
 // «слово — тон слова модели» (1280-тест слова); (2) убрать minHeight на мобиле → краснеет
-// «цель 40»; (3) убрать ветку «слово вместо счёта» на мобиле → краснеет «при тревоге — слово».
+// «цель 40»; (3) убрать ветку «слово вместо счёта» на мобиле → краснеет «при тревоге — слово»;
+// (4) вернуть слову flex: '0 1 auto' → краснеет «1280, длинное название» (Ш10).
 
 import { act, createElement } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -85,10 +86,11 @@ function findSvgUnder(c: NonNullable<ReturnType<typeof findNodeByAttr>>): Return
 }
 
 // Модели — через тот же featureChatCardModel, что и продукт.
-const waitModel = () => featureChatCardModel(feat({
+const waitModel = (over: Partial<FeatureIndexFeature> = {}) => featureChatCardModel(feat({
   state: 'waiting',
   attention: { kind: 'wait', since: null, reason: 'нужен ответ', personaId: 'p-alex', sessionId: 's-alex', taskId: 't-1' },
   ask: { text: 'согласен, что «ещё N» можно убрать?', source: 'wait', personaId: 'p-alex' },
+  ...over,
 }), null, 's-me', false, NOW);
 const waitModelMobile = () => featureChatCardModel(feat({
   state: 'waiting',
@@ -104,7 +106,7 @@ afterEach(() => {
 });
 
 describe('FeatureChatSubtitle: строка 1280 (макет §5 «Строка фичи»)', () => {
-  it('одна строка-кнопка без фона и рамки: глиф · название в title · mono-счёт · слово «ждёт тебя: Александр» тоном слова модели', () => {
+  it('одна строка-кнопка без фона и рамки: глиф · название в title · mono-счёт · слово «ждёт вас: Александр» (словарь Ш9) тоном слова модели', () => {
     const c = renderSubtitle(waitModel());
     const root = findNodeByAttr(c, 'data-testid', 'feature-chat-subtitle');
     expect(root, 'строки нет').not.toBeNull();
@@ -119,7 +121,7 @@ describe('FeatureChatSubtitle: строка 1280 (макет §5 «Строка 
     expect(textOf(count!), 'счёта нет').toContain('6 из 44');
     expect(styleOf(count!).fontFamily, 'счёт не mono').toContain('JetBrains Mono');
     const word = findNodeByAttr(c, 'data-testid', 'feature-subtitle-word');
-    expect(textOf(word!), 'слова состояния нет').toBe('ждёт тебя: Александр');
+    expect(textOf(word!), 'слова состояния нет').toBe('ждёт вас: Александр');
     expect(styleOf(word!).color, 'тон слова не тон слова модели').toBe(C.warningText);
     expect(styleOf(word!).fontWeight, 'тревога не 600').toBe('600');
     const dispatched: string[] = [];
@@ -190,12 +192,12 @@ describe('FeatureChatSubtitle: строка 360 (макет §5 «360: стро�
     expect(findNodeByAttr(c2, 'data-testid', 'feature-chat-subtitle')!.getAttribute('aria-expanded'), 'aria-expanded=true').toBe('true');
   });
 
-  it('при тревоге (warn) — слово «ждёт тебя» вместо счёта, тон warningText', () => {
+  it('при тревоге (warn) — слово словаря «ждёт вас» вместо счёта, тон warningText', () => {
     const c = renderSubtitle(waitModelMobile(), true, false);
     const word = findNodeByAttr(c, 'data-testid', 'feature-subtitle-word');
     expect(word, 'слова тревоги на мобиле нет').not.toBeNull();
     // без ask имя в текст фразы не вынесено (phrase.name=null) — слово без имени, без двоеточия
-    expect(textOf(word!)).toBe('ждёт тебя');
+    expect(textOf(word!)).toBe('ждёт вас');
     expect(styleOf(word!).color, 'тон не warn').toBe(C.warningText);
     expect(findNodeByAttr(c, 'data-testid', 'feature-subtitle-count'), 'счёт при слове').toBeNull();
     const svg = findSvgUnder(findNodeByAttr(c, 'data-testid', 'feature-chat-subtitle')!);
@@ -204,16 +206,20 @@ describe('FeatureChatSubtitle: строка 360 (макет §5 «360: стро�
 });
 
 // Миноры ревью FP-C1 (Глеб, 11.11), закрыты при встраивании в шапку (FP-C3).
-describe('FeatureChatSubtitle: хвост на промежуточной ширине и пустая точка', () => {
-  it('1280: название режется первым (shrink 100), слово — с многоточием, разделитель не сжимается', () => {
-    const c = renderSubtitle(waitModel(), false, false);
+// Ш10 (спецификация 2f814f26) уточняет контракт прежнего теста: слово состояния НЕ сжимается
+// никогда — единственное гибкое поле строки — название (бывший «shrink 1» слова убран).
+describe('FeatureChatSubtitle: сжатие строки 1280 и пустая точка', () => {
+  it('1280, длинное название: название — единственное гибкое поле (flex 0 100 auto); слово, счёт и срок flexShrink 0', () => {
+    const c = renderSubtitle(waitModel({ title: 'Фичи: упрощение шапки чата и строки контекста — название длиннее строки' }), false, false);
     const name = findNodeByAttr(c, 'data-testid', 'feature-subtitle-name')!;
     const word = findNodeByAttr(c, 'data-testid', 'feature-subtitle-word')!;
-    expect(styleOf(name).flex, 'название должно сжиматься охотнее слова').toBe('0 100 auto');
-    expect(styleOf(word).flex, 'слово сжимается последним').toBe('0 1 auto');
-    expect(styleOf(word).overflow, 'слово без обрезки — хвост выйдет за контейнер').toBe('hidden');
-    expect(styleOf(word).textOverflow).toBe('ellipsis');
-    expect(styleOf(word).minWidth).toBe('0');
+    const count = findNodeByAttr(c, 'data-testid', 'feature-subtitle-count')!;
+    expect(styleOf(name).flex, 'название не уходит в многоточие первым').toBe('0 100 auto');
+    expect(styleOf(name).minWidth, 'без нулевого базиса название не сожмётся').toBe('0');
+    expect(styleOf(name).textOverflow, 'название без многоточия').toBe('ellipsis');
+    expect(styleOf(word).flex, 'слову вернули flex — оно сожмётся').toBeFalsy();
+    expect(styleOf(word).flexShrink, 'слово состояния сжимается').toBe('0');
+    expect(styleOf(count).flexShrink, 'счёт или срок сжимается').toBe('0');
     const root = findNodeByAttr(c, 'data-testid', 'feature-chat-subtitle')!;
     expect(styleOf(root).maxWidth, 'строка шире контейнера').toBe('100%');
     // Разделитель «·» — узел с aria-hidden, флекс-базис не сжимается.

@@ -77,6 +77,7 @@ function model(over: Partial<FeatureChatCardModel> = {}): FeatureChatCardModel {
     title: 'Правда о прогрессе', glyph: 'warning', tag: null,
     count: '6 из 44', eta: '≈ 2 д', etaPaused: false,
     phrase: { label: 'Нужно от тебя', text: 'нужно решение по отступам сейчас', tone: 'warn', name: null },
+    alarmKind: 'wait',
     action: { label: 'Ответить здесь', sessionId: 's-me', toMerge: false },
     isKeyChat: false, keySessionId: 's-key', showTracker: true,
     ...over,

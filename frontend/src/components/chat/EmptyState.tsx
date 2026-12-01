@@ -116,11 +116,14 @@ export function ChatEmptyState({ hasProject, hasCLAUDEmd, onHint, session, proje
               </>
             )}
 
+            {/* Ш11: title кнопки — только ярлык: второй подписью (hint) до выбора её нет.
+                Общий хук сохраняет hint для тоста после выбора — сам он из title его
+                не убирает, поэтому здесь прямой title={sc.title} */}
             {shortcuts.length > 0 && (
               <div data-empty-shortcuts="" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: SP.sm }}>
                 {shortcuts.map(sc => (
                   <Button key={sc.key} variant="secondary" size="sm" leftIcon={sc.icon}
-                    title={sc.hint ? `${sc.title} — ${sc.hint}` : sc.title} onClick={sc.onSelect}>
+                    title={sc.title} onClick={sc.onSelect}>
                     {sc.title}
                   </Button>
                 ))}
@@ -128,9 +131,13 @@ export function ChatEmptyState({ hasProject, hasCLAUDEmd, onHint, session, proje
             )}
 
             {/* Ряд персон «Поговорить с…» — назначить персону текущему пустому чату.
+                Показывается только когда выбор настоящий (больше одной персоны) и собеседник
+                ещё не выбран (находка 1.1 п.2 аудита): при выбранном собеседнике или единственной
+                пероне ряд дублировал селектор композера — единственный вход смены, он там.
+                Выбранный .md-агент — тоже выбранный собеседник (session.agentName).
                 В проекте команда проекта видна сразу, глобальные свёрнуты за кнопкой;
                 если проектных персон нет — глобальные показываются сразу. */}
-            {personas && personas.length > 0 && onPickPersona && (
+            {personas && personas.length > 1 && !selectedPersonaId && !session?.agentName && onPickPersona && (
               <PersonaPills
                 personas={personas}
                 hasProject={hasProject}

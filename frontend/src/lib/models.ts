@@ -15,6 +15,10 @@ export interface ModelOption {
   curated?: boolean;       // false — модель из опроса API провайдера (без карточки/описания)
   resolvedVersion?: string; // Claude: какая версия сейчас стоит за семейством («Opus 5.5»)
   supportsImages?: boolean; // зрение модели поверх провайдера; нет — как у провайдера
+  // Ценовой класс модели (free|cheap|expensive) — берётся из capabilities её провайдера
+  // при загрузке каталога (правило класса живёт в бэке, SpendCostTiers). Строка модели в
+  // пикере называет цену по этому полю; null — класс не посчитан, слова о цене нет.
+  costTier?: string | null;
 }
 
 // Возможности провайдера (блок providers из /api/models) — UI скрывает недоступное
@@ -118,6 +122,9 @@ const CLAUDE_DESC_RU: Record<string, string> = {
 export async function loadModels(): Promise<void> {
   try {
     const res = await api.models.list();
+    // Карта провайдеров нужна ДО разбора моделей: ценовой класс модели берётся из
+    // capabilities её провайдера из этого же ответа
+    const providers = res.providers ? { claude: CLAUDE_CAPS, ...res.providers } : _providers;
     const opts: ModelOption[] = res.models.map(m => ({
       value: m.value === 'default' ? '' : m.value,
       label: m.value === 'default' ? 'По умолчанию' : m.displayName,
@@ -130,10 +137,12 @@ export async function loadModels(): Promise<void> {
       curated: m.isCurated ?? true,
       resolvedVersion: m.resolvedVersion ?? undefined,
       supportsImages: m.supportsImages ?? undefined,
+      // Цена модели — класс её провайдера (класс считает бэк, SpendCostTiers)
+      costTier: providers[m.provider ?? 'claude']?.costTier ?? null,
     }));
     if (opts.length > 0) {
       _models = opts;
-      if (res.providers) _providers = { claude: CLAUDE_CAPS, ...res.providers };
+      _providers = providers;
       if (res.assignments) _assignments = res.assignments;
       emit();
     }
@@ -166,6 +175,9 @@ export function defaultModelOption(usage: UsageKey = USAGE.chatNew): ModelOption
       ? 'Модель из настроек — назначена этому виду чатов'
       : 'Не задана — модель выбирает CLI',
     contextWindow: m ? contextWindowFor(m) : undefined,
+    // Цена пункта — класс провайдера назначенной модели; назначение не задано —
+    // за модель отвечает CLI, класса нет
+    costTier: m ? providerCapsByKey(modelProvider(m, usage)).costTier ?? null : null,
   };
 }
 

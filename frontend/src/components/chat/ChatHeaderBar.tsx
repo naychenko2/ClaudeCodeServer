@@ -40,7 +40,7 @@ import { C, FONT, FS, R, SP, SHADOW, TB, CHAT_MAX_W, MODAL_W, GROUP_COLORS } fro
 import { useWindowWidth, MOBILE_MAX, TABLET_WIDE_MIN } from '../../lib/breakpoints';
 import { Toolbar, ToolbarIconButton } from '../Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from '../ToolbarOverflowMenu';
-import { Badge, Button, IconButton, ChatTopicIcon, Modal, ModalActions, ConfirmDialog, TextField, Menu, MenuItem, MenuSep, Tooltip } from '../ui';
+import { Badge, Button, Dot, IconButton, ChatTopicIcon, Modal, ModalActions, ConfirmDialog, TextField, Menu, MenuItem, MenuSep, Tooltip } from '../ui';
 import { FeatureBackChip } from './FeatureBackChip';
 import type { FeatureHeaderParts } from './feature/FeatureChatCard';
 import { createTask } from '../../lib/tasks';
@@ -68,6 +68,8 @@ import { useCacheWarnThresholds } from '../../lib/cacheWarnPrefs';
 import { CacheWarnDialog } from './CacheWarnDialog';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { CHAT_ACTION_ORDER, CHAT_BADGE_ORDER, CHAT_BADGE_LABELS, HEADER_ACTIONS_HIDDEN_BY_DEFAULT, HEADER_COMPACT_HIDDEN_BY_DEFAULT, WALL_ACTIONS_HIDDEN_BY_DEFAULT, type ChatActionKey, type ChatBadgeKey } from '../../lib/chatActions';
+import { turnAlreadyEnded } from '../../lib/chatReducer';
+import { plural } from '../../lib/plural';
 import { chatFilterScope, leaveChatArchiveView } from '../../lib/chatFilters';
 
 // Узкая шапка: < 340 CSS px «срок» уходит из ряда в меню «⋯», освобождая ~40 px
@@ -80,6 +82,36 @@ const ONE_HOUR_MS = 3600_000;
 function useNarrowHeader(): boolean {
   return useMediaQuery(NARROW_QUERY);
 }
+
+// Аватар персоны в тулбарной шапке (слот идентичности) — он же входит в бюджет
+// мета-строки ниже, поэтому держится здесь, а не как литерал в identity()
+const PERSONA_AVATAR_TB = 28;
+// Ширина, которую правый кластер оставляет мета-строке МОБИЛЬНОЙ шапки (≤ MOBILE_MAX):
+// строка живёт внутри тач-зоны имени, т.е. ограничена её минимумом (CHAT_SWITCHER_MIN_W)
+// за вычетом шеврона зоны и зазора, а у чата с собеседником — ещё его аватара с
+// отступом: 96 − 4 − 16 = 76 px без слота идентичности и 39 px с ним. Это сходится
+// с замером Веры на 360 (нулевая ширина индикатора при x=171.6): на мобиле мета-строка
+// шире не бывает ни при каком составе шапки. Поэтому её состав там собирается по
+// этому бюджету, а не по ширине окна: иначе несжимаемые подписи съедают всё и
+// индикатор хода сжимается в нуль (дефект 7921835b).
+// На узком планшете (601–999) тач-зоны имени нет: там нет и «назад», поэтому имя —
+// обычный flex:1 блок без ChatSwitcherTrigger (titleEl ниже), и строка получает
+// фактическую ширину шапки. Бюджет тач-зоны её лишь ложно ограничивал: мета активного
+// чата резалась на 800 при пустой половине экрана (возврат e9bfbccd).
+export const META_COMPACT_W = CHAT_SWITCHER_MIN_W - SP.xs - ICON_SIZE.sm;
+// Стек участников (компакт) чуть уже аватара персоны — берём большее: бюджет не
+// должен оптимистично обещать лишнего
+export const META_COMPACT_W_IDENTITY = Math.max(PERSONA_AVATAR_TB, 24) + 9;
+
+// Оценка ширины текста: живую раскладку в тесте мерить нечем (layout в jsdom нет),
+// поэтому состав мета-строки и форма статуса считаются приближением — 0.56 кегля
+// на знак (по метру Веры: 11 px → ~6.2 px на знак). Живую видимость проверяет Вера.
+// Экспортируется: целевой тест меряет той же оценкой, что и раскладка (к6.6)
+export const textW = (s: string, fs: number): number => Math.ceil(s.length * fs * 0.56);
+// Собственная ширина индикатора хода, кроме текста: точка + зазор до текста
+// (те же значения, что в разметке ChatTurnStatus ниже)
+export const TURN_DOT_W = 6;
+export const TURN_TEXT_GAP = SP.xs + 2;
 
 // Накопительная статистика стоимости/токенов по всем result-элементам ленты
 export interface CostStats {
@@ -1284,6 +1316,153 @@ function ExtractTasksButton({ session, hasMessages, online }: { session: Session
   );
 }
 
+// Ш5 (аудит 1.5 п.1): индикатор хода в шапке чата — точка + «идёт · N с · M действий».
+// Единственное место, где видно в середине ленты, что она не финал: индикатор ленты живёт в
+// хвосте и при прокрутке вверх уходит из виду. Рисуется только в обычном чате и только пока
+// ход идёт: в чате фичи подзаголовок шапки занят строкой фичи (вариант А), и там второй
+// строки нет — индикатор ленты остаётся как есть.
+// Идентичность хода — последний user_message ленты (та же граница, что у derivePlanPhase и
+// turnAlreadyEnded): новое сообщение — новый ход, на него ровно один интервал; поздний
+// конец прежнего хода (reconcile, сброс после переподключения — терминального маркера в
+// ленте нет) — не финал и не новый ход: статус остаётся, второго интервала не появляется.
+// Финал хода — терминальный маркер после последнего user_message (result / error /
+// interrupted / session_ended — turnAlreadyEnded): строка снимается, интервал чистится.
+// Так же интервал снимается при unmount: он не должен переживать шапку.
+// Состояние хода живёт в шапке (useTurnStatus), а не внутри индикатора: те же секунды
+// и действия читаются в двух местах — в строке шапки (и её title) и в шторке переключателя
+// чатов (решение Андрея «Шторка»: на мобиле в шапке видимое остаётся «идёт», секунды и число
+// действий — в уже существующей шторке, открываемой тапом по заголовку; новой кнопки и
+// нового таймера при этом нет).
+type TurnSnapshot = {
+  active: boolean;
+  seconds: number;
+  actions: number;
+  // Полная форма «идёт · N с · M действий» — title индикатора и строка шторки: одно
+  // форматирование на оба места
+  full: string;
+};
+
+// Один источник состояния хода на всю шапку: идентичность, интервал, секунды, действия.
+// Открытие шторки его не заводит и не обнуляет (шторка — нижестоящее дерево, состояние
+// здесь). Смена чата шапку НЕ перемонтирует: ChatPanel и его шапка рендерятся без key по
+// id сессии (WorkspacePage.tsx:3113, ChatPanel.tsx:2792) — при выборе другого чата живёт
+// тот же экземпляр. Поэтому идентичность хода держится вместе с id чата: состояние,
+// отсчёт и индекс реплики прежнего хода в новый чат не переходят (возврат QA-5).
+function useTurnStatus(chatId: string, isWaiting: boolean, items: ChatItem[], enabled: boolean): TurnSnapshot {
+  // Идентичность и состояние текущего хода — тем же счётом, что редьюсер ленты:
+  // key — индекс последнего user_message (-1 — его нет), ended — терминальный маркер после него
+  let key = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].kind === 'user_message') { key = i; break; }
+  }
+  const ended = turnAlreadyEnded(items);
+  // «M действий» — верхнеуровневые tool_use этого хода: сабагентские живут внутри карточки
+  // родителя и действиями чата не считаются (тот же смысл, что «N действий» в ленте)
+  const actions = items.slice(Math.max(key, 0))
+    .filter(it => it.kind === 'tool_use' && !it.parentToolUseId).length;
+
+  // Ход живёт в ref, а не в state: интервал обязан переживать перерисовки хода (стрим-дельты
+  // меняют items постоянно), а проверка идентичности нужна в эффекте, а не в рендере
+  const turnRef = useRef({ chatId: '', key: -2, startedAt: 0, interval: 0, started: false });
+  const [seconds, setSeconds] = useState(0);
+  const [active, setActive] = useState(false);
+
+  useEffect(() => {
+    const st = turnRef.current;
+    if (st.chatId !== chatId) {
+      // Смена чата на том же экземпляре шапки: прежний ход к новому чату не относится.
+      // Снимается его интервал, обнуляется отсчёт, гасится статус; живой ход нового чата
+      // заведёт свой интервал тем же путём «нового хода» ниже. Внутри одного чата этот
+      // путь не идёт: расхождение (reconcile) ниже не тронуто — статус не сбрасывается.
+      if (st.interval) clearInterval(st.interval);
+      st.chatId = chatId;
+      st.key = -2;
+      st.interval = 0;
+      st.started = false;
+      setSeconds(0);
+      setActive(false);
+    }
+    if (enabled && isWaiting && !ended) {
+      if (!st.started || st.key !== key) {
+        // Новый ход: сначала снимается прежний интервал (прежний ход мог не дожить до финала),
+        // затем заводится ровно один — для нового хода
+        if (st.interval) clearInterval(st.interval);
+        st.key = key;
+        st.startedAt = Date.now();
+        st.started = true;
+        st.interval = setInterval(() => setSeconds(Math.floor((Date.now() - st.startedAt) / 1000)), 1000);
+        setSeconds(0);
+        setActive(true);
+      }
+      return;
+    }
+    if (ended) {
+      // Финал хода в ленте: строка снимается, её интервал чистится
+      if (st.interval) clearInterval(st.interval);
+      st.interval = 0;
+      st.started = false;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- реакция на событие ленты (финал хода), не синхронизация при монтировании
+      setActive(false);
+      return;
+    }
+    // isWaiting=false без терминального маркера — расхождение индикатора (reconcile, сброс
+    // после переподключения): лента говорит, что ход не кончен. Статус остаётся, новый ход
+    // не заводится: это не новый ход и не новый интервал.
+  }, [chatId, enabled, isWaiting, key, ended]);
+
+  // Unmount: интервал не должен переживать шапку (смена чата её не перемонтирует —
+  // состояние снимается по id чата выше, этот путь — закрытие страницы/панели)
+  useEffect(() => () => {
+    const st = turnRef.current;
+    if (st.interval) clearInterval(st.interval);
+    st.interval = 0;
+  }, []);
+
+  const full = `идёт · ${seconds} с · ${actions} ${plural(actions, 'действие', 'действия', 'действий')}`;
+  return { active, seconds, actions, full };
+}
+
+// Строка индикатора — только отрисовка: состояние и интервал — в useTurnStatus (один на
+// шапку). Форма — по фактической ширине строки, а не по «худшему случаю» (возврат QA-3:
+// резерв на 160 px при строке 39 px — несжимаемый текст в 120.8 px по замеру лёг
+// поверх Ctx и «Расхода»). Полная форма — от ~160 px по этой же оценке (минимальная
+// «идёт · 0 с · 0 действий», 24 знака; по замеру — 120.8 px); мобильная строка —
+// ≤ 76 px (с слотом идентичности — 39), поэтому на мобиле остаётся «идёт»: секунды
+// и действия — в title и в шторке переключателя (решение «Шторка»). На планшете и
+// десктопе строка получает фактическую ширину шапки: там всегда полная форма.
+// Читаемость короткой формы живая — Вера.
+function ChatTurnStatus({ turn, isCompact, budgetW }: {
+  turn: TurnSnapshot;
+  isCompact: boolean;
+  // Физическая ширина строки, в которой живёт индикатор: на мобиле — остаток
+  // тач-зоны имени (39…76 px, см. META_COMPACT_W), на планшете и десктопе — не
+  // ограничена (строка получает фактическую ширину шапки)
+  budgetW: number;
+}) {
+  if (!turn.active) return null;
+  const text = textW(turn.full, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP <= budgetW ? turn.full : 'идёт';
+  // Статус не интерактивен: кнопки нет, в Tab не попадает — фокус остаётся на существующих
+  // контролах шапки. role=status + polite: скринридер объявляет строку как статус, а не как
+  // поток чисел; тик — ровно раз в секунду (чаще нельзя по спецификации)
+  return (
+    <span
+      data-testid="chat-turn-status"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      title={turn.full}
+      // Место в строке индикатор не уступает никогда: metaRow отдаёт ему всю строку,
+      // а в flex'е он несжимаемый — иначе соседние подписи сжимали бы его в нуль
+      style={{ display: 'inline-flex', alignItems: 'center', gap: TURN_TEXT_GAP, flexShrink: 0 }}
+    >
+      <Dot color={C.info} size={TURN_DOT_W} />
+      <span style={{ fontSize: isCompact ? FS.xs : FS.sm, color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {text}
+      </span>
+    </span>
+  );
+}
+
 export function ChatHeaderBar({ session, project, hasMessages, online, cost, falCost, glifCost, billing, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, personaZoneName, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, featureBarFeatureIds, scrolled }: ChatHeaderBarProps) {
   // Вклады слота chat-header-action: невидимый слушатель «Итог сессии в заметку»
   // и его пункт в правом клик-меню. Нет подсистемы — нет и вкладов, остальные
@@ -1531,69 +1710,165 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   const zoneDiffers = personaIsProject ? !project : personaIsSphere ? false : !!project;
   const speakerName = personaLines ? personaLines.secondary ?? personaLines.primary : null;
 
-  // Мета-строка шапки: слоты опциональны и схлопываются. Ужимается первым название
-  // чата — бейджи и пилюли короткие и места не уступают.
+  // Ш5: состояние хода — ОДНО на шапку (useTurnStatus: один интервал на текущий ход),
+  // из него живут и индикатор шапки, и строка подробностей в шторке переключателя
+  // (решение «Шторка»). В чате фичи индикатор не монтируется вовсе и интервала нет
+  // (enabled=false): подзаголовок там занят строкой фичи (Ш10), и единственный признак
+  // нефинальной ленты — индикатор в хвосте ленты, он остаётся как есть
+  // turnLive — САМО состояние индикатора (его active), а не предсказание по ленте:
+  // резерв в мета-строке отдаётся ровно тогда, когда строка действительно нарисована,
+  // включая расхождение (isWaiting=false без терминального маркера — reconcile): там
+  // индикатор остаётся активным по своему счёту — и остаётся владельцем строки
+  const turn = useTurnStatus(session.id, isWaiting, items ?? [], !feature);
+  const turnLive = turn.active;
+  // Физическая ширина мета-строки на мобиле — остаток тач-зоны имени (39…76 px):
+  // во время живого хода вся строка принадлежит индикатору (metaRow), поэтому его
+  // форма собирается по этому числу. Вне мобили строка получает фактическую ширину
+  // шапки — ограничения нет (тот же предел, что у room ниже)
+  const turnBudgetW = isMobile ? META_COMPACT_W - (isGroup || persona ? META_COMPACT_W_IDENTITY : 0) : Number.POSITIVE_INFINITY;
+  const turnStatus = feature ? null : <ChatTurnStatus turn={turn} isCompact={isCompact} budgetW={turnBudgetW} />;
+  // Подробностей в шторке нет без живого хода и в чате фичи (тот же turn и тот же
+  // feature-гейт, что у индикатора)
+  const sheetTurnText = feature || !turn.active ? null : turn.full;
+
+  // Мета-строка шапки: слоты опциональны и схлопываются. На десктопе, планшете и в
+  // hero их берут все — ряду хватает фактической ширины, а при тесноте имя режется
+  // flex'ом (shrink 100). Только на мобиле (≤ MOBILE_MAX) свободной ширины нет:
+  // строка ограничена остатком тач-зоны имени (META_COMPACT_W), и несжимаемые
+  // подписи съедали его целиком — индикатор хода сжимался в нуль (дефект 7921835b:
+  // «Глобальный» + имя ≈ 150 px при 39). Поэтому там слоты берутся по приоритету;
+  // всё, что не вошло, остаётся в title строки (состав мета-строки — то, что она
+  // сообщает).
   const metaRow = (hero: boolean) => {
     const fs = hero ? 12 : 11.5;
-    const slots: ReactNode[] = [];
-    if (metaChatName) slots.push(
-      // Тема идёт со своим именем: у чата с собеседником имя живёт здесь, в мете
-      <span key="name" style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+    // Во время живого хода на мобиле вся строка принадлежит индикатору: слоты меты
+    // уступают ему всё. Резерва «на худший случай» больше нет — форма индикатора
+    // собрана по ширине этой строки (ChatTurnStatus), поэтому он физически
+    // умещается в ней и не выходит поверх Ctx и «Расхода» (возврат QA-3: резерв
+    // 160 px при строке 39 px дал несжимаемый текст 120.8 px поверх пилюль).
+    // Вне живого хода и вне мобили ограничение не действует: состав прежний.
+    // Полоса действия — ровно мобил (isMobile, ≤ MOBILE_MAX): тач-зона имени
+    // существует только там (titleEl с ChatSwitcherTrigger рисуется при
+    // isMobile && onBack); на планшете 601–999 строка получает фактическую ширину
+    // шапки, и фиксированный бюджет резал бы мету активного чата при пустом
+    // месте (возврат e9bfbccd)
+    const room = isMobile && turnLive ? 0 : Number.POSITIVE_INFINITY;
+    // Кандидаты строки — в её визуальном порядке; prio решает, кто берётся при
+    // тесноте (меньше — раньше): короткая служебная метка выше названия чата, имя
+    // уступает последним (тот же порядок, что у flexShrink 100 на десктопе)
+    type MetaCand = { key: string; w: number; say?: string; prio: number; node: ReactNode };
+    const cands: MetaCand[] = [];
+    // Тема идёт со своим именем: у чата с собеседником имя живёт здесь, в мете.
+    // flexShrink 100 — при тесноте строки имя режется первым (Ш5): статус хода и
+    // короткие пилюли места не уступают, имя — уступает
+    if (metaChatName) cands.push({
+      key: 'name', prio: 3, w: 18 + textW(metaChatName, fs), say: metaChatName,
+      node: <span style={{ display: 'flex', alignItems: 'center', gap: 4, flex: '0 100 auto', minWidth: 0 }}>
         <ChatTopicIcon topic={session.topic} size={14} />
         <span style={{ minWidth: 0, fontSize: fs, color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {metaChatName}
         </span>
-      </span>
-    );
+      </span>,
+    });
+    // Ш5 (аудит 1.8 п.3): id проекта — plain-текст в мета-строке, только на десктопе.
+    // На 360 его нет: проект виден в верхних хлебных крошках и в настройках чата, а
+    // строка на мобиле не должна расти ради него
+    if (project && !isCompact) cands.push({
+      key: 'project', prio: 3, w: 8 + textW(project.name, fs),
+      node: <span data-testid="chat-project-id" title={project.name}
+        style={{ flex: '0 1 auto', minWidth: 0, fontSize: fs, color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {project.name}
+      </span>,
+    });
     // Локальный проект (ADR-016): где живут файлы и в сети ли устройство — иначе
     // закрытый гейт хода и пропавшие панели выглядят поломкой
-    if (deviceBadge) slots.push(
-      <span key="device" data-project-device-badge style={{ display: 'inline-flex', minWidth: 0, maxWidth: 240 }}>
+    if (deviceBadge) cands.push({
+      key: 'device', prio: 1, w: 24 + textW(isCompact ? deviceBadge.short : deviceBadge.text, fs),
+      node: <span data-project-device-badge style={{ display: 'inline-flex', minWidth: 0, maxWidth: 240 }}>
         <Badge size="xs" tone={deviceBadge.offline ? 'warning' : 'neutral'} title={deviceBadge.title}
           icon={<HardDrive size={11} strokeWidth={ICON_STROKE} aria-hidden />}>
           {isCompact ? deviceBadge.short : deviceBadge.text}
         </Badge>
-      </span>
-    );
+      </span>,
+    });
     // Происхождение живёт здесь в ОБОИХ размерах и на обеих платформах: в правом
     // ряду длинный заголовок задачи выдавливал чипы и резался на 220px
-    if (origin) slots.push(
-      <ChatOriginBadge key="origin" origin={origin} compact iconOnly={isCompact} style={{ flexShrink: 0, maxWidth: 260 }} />
-    );
-    if (groupTitle) slots.push(
-      <span key="speaker" style={{ flexShrink: 0, fontSize: fs, color: C.textMuted, whiteSpace: 'nowrap' }}>
+    if (origin) cands.push({
+      key: 'origin', prio: 1, w: isCompact ? 26 : 60,
+      node: <ChatOriginBadge origin={origin} compact iconOnly={isCompact} style={{ flexShrink: 0, maxWidth: 260 }} />,
+    });
+    // Состав команды в группе — короткая строка: имена участников видны и в стеке
+    // слева, поэтому она выше названия чата, но не выше индикатора хода
+    if (groupTitle) cands.push({
+      key: 'speaker', prio: 1, w: textW(`отвечает ${speakerName ?? '—'}`, fs), say: `отвечает ${speakerName ?? '—'}`,
+      node: <span style={{ flexShrink: 0, fontSize: fs, color: C.textMuted, whiteSpace: 'nowrap' }}>
         отвечает {speakerName ?? '—'}
-      </span>
-    );
-    if (persona && personaAccent && zoneDiffers) slots.push(
-      <span key="zone" style={{
+      </span>,
+    });
+    // Зона персоны — короткая метка: где живёт собеседник важнее, как назван чат
+    if (persona && personaAccent && zoneDiffers) cands.push({
+      key: 'zone', prio: 1, w: 14 + textW(personaZoneText, 10), say: personaZoneText,
+      node: <span style={{
         flexShrink: 0, fontSize: 10, fontWeight: 600, letterSpacing: '0.02em',
         padding: '1px 7px', borderRadius: R.pill,
         background: `${personaAccent}${personaIsProject || personaIsSphere ? '2E' : '17'}`, color: personaAccent,
       }}>
         {personaZoneText}
-      </span>
-    );
+      </span>,
+    });
     // .md-агент чата — лёгкая пометка: цветная точка + имя (не персона-блок)
-    if (agent && !persona && !isGroup) slots.push(
-      <span key="agent" style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: fs, fontWeight: 600, color: C.textSecondary, whiteSpace: 'nowrap' }}>
+    if (agent && !persona && !isGroup) cands.push({
+      key: 'agent', prio: 2, w: 11 + textW(agent.name, fs), say: agent.name,
+      node: <span style={{ flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: fs, fontWeight: 600, color: C.textSecondary, whiteSpace: 'nowrap' }}>
         <span style={{ width: 7, height: 7, borderRadius: '50%', background: agentDotColor(agent.color), display: 'inline-block', flexShrink: 0 }} />
         {agent.name}
-      </span>
-    );
+      </span>,
+    });
     // Только усилие, и только выбранное ЯВНО: метка «По умолчанию» ничего не сообщает.
     // Модель ушла к постам — в шапке она врала после смены модели по ходу разговора
-    if (session.effort && !isCompact) slots.push(
-      <span key="effort" style={{ flexShrink: 0, fontFamily: FONT.mono, fontSize: 11, color: C.textMuted, whiteSpace: 'nowrap' }}>
+    if (session.effort && !isCompact) cands.push({
+      key: 'effort', prio: 2, w: 8 + textW(effortLabel(session.effort), 11),
+      node: <span style={{ flexShrink: 0, fontFamily: FONT.mono, fontSize: 11, color: C.textMuted, whiteSpace: 'nowrap' }}>
         {effortLabel(session.effort)}
-      </span>
-    );
-    if (!slots.length) return null;
+      </span>,
+    });
+    // Кого берём: по приоритету, пока хватает место. Вне мобили (десктоп, планшет,
+    // hero) room неограничен — состав прежний, лишнее режется flex'ом в самих слотах
+    const keep = new Set<string>();
+    const hidden: string[] = [];
+    let used = 0;
+    for (const c of cands.slice().sort((a, b) => a.prio - b.prio)) {
+      if (isCompact && used + c.w > room) {
+        if (c.say) hidden.push(c.say);
+        continue;
+      }
+      used += c.w;
+      keep.add(c.key);
+    }
+    // Порядок на экране — порядок кандидатов, а не порядок выбора
+    const side: ReactNode[] = cands.filter(c => keep.has(c.key)).map(c => <Fragment key={c.key}>{c.node}</Fragment>);
+    // Ш5: индикатор хода — последний слот строки. Пустых слотов не бывает во время хода,
+    // но проверка остаётся: строка не должна превращаться в пустой div без слотов
+    if (turnStatus) side.push(<Fragment key="turn">{turnStatus}</Fragment>);
+    if (!side.length) return null;
     return (
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, marginTop: hero ? 3 : 1 }}>
-        {slots}
+      <div
+        // Состав строки целиком: то, что уступило место, читается по наведению
+        title={hidden.length ? hidden.join(' · ') : undefined}
+        style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, marginTop: hero ? 3 : 1 }}
+      >
+        {side}
       </div>
     );
+  };
+
+  // Подзаголовок блока заголовка: строка фичи (чат фичи) → мета-строка (обычный чат).
+  // Отдельной мобильной строки хода больше нет: индикатор резервирует себе место в
+  // мета-строке (см. metaRow), поэтому он в ней всегда, а не второй строкой под
+  // заголовком — высота шапки (TB.heightMobile 56, с фичевой кромкой 58) не растёт.
+  const subtitleRow = (hero: boolean): ReactNode => {
+    if (feature) return <div style={{ marginTop: hero ? 3 : 1, minWidth: 0 }}>{feature.subtitle}</div>;
+    return metaRow(hero);
   };
 
   // Слот идентичности слева: стек участников (команда), аватар персоны, иначе пусто.
@@ -1609,7 +1884,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
           borderRadius: R.xl, border: `1px solid ${C.borderLight}`, boxSizing: 'border-box',
         }}
       />
-    ) : <PersonaAvatar persona={persona} size={28} />;
+    ) : <PersonaAvatar persona={persona} size={PERSONA_AVATAR_TB} />;
   };
 
   // Заголовок целиком. hero — крупная шапка-остров на холсте, иначе тулбарная строка.
@@ -1645,9 +1920,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
             )}
           </div>
         </div>
-        {feature ? (
-          <div style={{ marginTop: hero ? 3 : 1, minWidth: 0 }}>{feature.subtitle}</div>
-        ) : metaRow(hero)}
+        {subtitleRow(hero)}
       </div>
     </div>
   );
@@ -1666,7 +1939,10 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       <IconButton size="lg" onClick={onBack} title="Назад к списку" style={{ marginLeft: -SP.sm }}>
         <ChevronLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
       </IconButton>
-      <ChatSwitcherTrigger currentId={session.id}>{titleBlock}</ChatSwitcherTrigger>
+      {/* «Шторка» (решение Андрея): подробности живого хода — в уже существующей шторке,
+          открываемой тапом по заголовку: тот же источник состояния (turn выше), без
+          второго таймера; в чате фичи и без хода — null, новых строк там нет */}
+      <ChatSwitcherTrigger currentId={session.id} turnDetails={sheetTurnText}>{titleBlock}</ChatSwitcherTrigger>
     </div>
   ) : titleBlock;
   // «← к фиче {название}» (Ф-pl-b): чат открыт переходом ИЗ страницы фичи — в шапке
@@ -1761,6 +2037,11 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       {badgeVisible('spend') && spendBadge}
     </>
   );
+  // Гейт контейнера уступания (rightCluster): он нужен только когда в ряду есть бейджи.
+  // Пустой flex-элемент со своим gap'ом стоит перед действиями — фантомные 8px в «Стене»,
+  // где costBadges всегда null (см. ветку выше). Условия — ровно те, что наполняют
+  // мобильную ветку costBadges; для десктопа контейнер не рисуется в принципе.
+  const hasCostBadges = isCompact && (mobilePillsVisible || (badgeVisible('spend') && !!spendBadge));
   // Причина недоступности действия ЭТОМУ участнику (QA-P1, доработка QA-P1F): решение
   // живёт в едином гейте (chatActionDeniedReason): rename/archive/tags — право записи
   // чата (отказано только читателю), delete — автор чата и владелец, срок/мьют/досье —
@@ -2133,9 +2414,11 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     }}>
       {feature?.alarm}
       {badgeVisible('mechanic') && mechanicBadge}{badgeVisible('workflow') && workflowBadge}
-      {/* Мобила с переключателем чатов: при тесноте уступают бейджи (обрезаются слева),
-          а не кнопки действий и не тач-зона имени */}
-      {isMobile && onBack
+      {/* При тесноте уступают бейджи (обрезаются слева), а не кнопки действий и не тач-зона
+          имени. Не только «мобила с переключателем»: без этого контейника несжимаемая
+          пилюля входила в гипотетическую ширину кластера, и тулбар уводил весь кластер
+          на вторую строку (дефект 98 px на 360) — уступание должно быть до pack'а. */}
+      {hasCostBadges
         ? <div style={{ display: 'flex', alignItems: 'center', gap: TB.gap, minWidth: 0, overflow: 'hidden', justifyContent: 'flex-end' }}>{costBadges}</div>
         : costBadges}
       {actionBtns}
@@ -2398,8 +2681,12 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
           borderBottom: `1px solid ${scrolled ? C.borderLight : 'transparent'}`,
           transition: 'border-color 0.18s ease-out',
         }),
-        // Узкий десктоп: фиксированную высоту отпускаем, кластер переносится второй строкой
-        ...(isCompact ? null : { flexWrap: 'wrap' as const, height: 'auto', minHeight: TB.heightDesktop, padding: `6px ${TB.padX}px` }),
+        // Узкий десктоп: фиксированную высоту отпускаем, кластер переносится второй строкой.
+        // Компакт (мобил/планшет): явный nowrap — дефолтный flexWrap тулбара (Toolbar.tsx)
+        // ронял весь правый кластер на вторую строку при несжимаемой пилюле Ctx: 96+2=98 px
+        // вместо 56+2=58 (дефект замера Веры на 360). Однорядность держится на pack'е,
+        // уступание внутри ряда — контейником бейджей выше и тач-зоной имени.
+        ...(isCompact ? { flexWrap: 'nowrap' as const } : { flexWrap: 'wrap' as const, height: 'auto', minHeight: TB.heightDesktop, padding: `6px ${TB.padX}px` }),
       }}>
       {openBtn}{featureBackEl}{titleEl}{rightCluster}
       {tagMenuEl}

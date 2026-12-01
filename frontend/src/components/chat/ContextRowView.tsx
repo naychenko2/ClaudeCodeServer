@@ -137,8 +137,12 @@ function AgentMark({ title, onClick }: { title: string; onClick?: () => void }) 
 
 export const changesWord = (n: number) => `${n} ${plural(n, 'изменение', 'изменения', 'изменений')}`;
 
+// Спецификация Ш10 (карточка 2f814f26) + доработка по R-Ш10 (b99f3a1f): доступное имя
+// (aria-label чипа) и title всегда начинаются с «ветка {имя}» — и там, где имя не видно
+// (телефон, ступени без имени): идентификатор не читается как путь к папке (п. 2 аудита
+// chat-audit-2026-11). title остаётся отдельной подсказкой.
 function gitTitle(g: RowGit) {
-  return `Ветка ${g.label} · ${g.changes ? changesWord(g.changes) : 'нет изменений'}${g.publishN ? ` · ${g.publishN} к публикации` : ''}`;
+  return `ветка ${g.label} · ${g.changes ? changesWord(g.changes) : 'нет изменений'}${g.publishN ? ` · ${g.publishN} к публикации` : ''}`;
 }
 
 function GitChip({ g, form, onOpen, bare }: { g: RowGit; form: 0 | 1 | 2 | 3; onOpen: (r: DOMRect) => void; bare?: boolean }) {
@@ -154,6 +158,7 @@ function GitChip({ g, form, onOpen, bare }: { g: RowGit; form: 0 | 1 | 2 | 3; on
         height: GIT_BTN_H, padding: `0 ${LIP_BTN_PAD_X}px`, flexShrink: 1,
       }}>
         <GitBranch size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} color={C.textSecondary} style={{ flexShrink: 0 }} />
+        <span style={GIT_ROLE}>ветка</span>
         <span style={{ ...ellipsis, fontFamily: FONT.mono, fontSize: GIT_FONT, color: C.textSecondary }}>{g.label}</span>
       </span>
     );
@@ -168,15 +173,18 @@ function GitChip({ g, form, onOpen, bare }: { g: RowGit; form: 0 | 1 | 2 | 3; on
     // Телефон: иконка с бейджем-счётчиком
     const badge = g.changes || g.publishN;
     return (
-      <RowChip kind="git" max={max} title={gitTitle(g)} onClick={open} mono>
+      <RowChip kind="git" max={max} title={gitTitle(g)} ariaLabel={gitTitle(g)} onClick={open} mono>
         {icon}
         {badge > 0 && <span style={{ fontWeight: 700, color: C.textHeading }}>{g.changes ? g.changes : `↑${g.publishN}`}</span>}
       </RowChip>
     );
   }
   return (
-    <RowChip kind="git" max={max} title={gitTitle(g)} onClick={open} mono>
+    <RowChip kind="git" max={max} title={gitTitle(g)} ariaLabel={gitTitle(g)} onClick={open} mono>
       {icon}
+      {/* Роль-слово — только в полной форме (где имя видно целиком); в g2 имя уже резается
+          до 76 px, слово там съело бы ровно то место, ради которого имя и режут. */}
+      {form === 3 && <span style={GIT_ROLE}>ветка</span>}
       {form >= 2 && <span style={box.label === null ? ellipsis : { ...ellipsis, maxWidth: box.label }}>{g.label}</span>}
       <span style={{ color: C.textMuted, flexShrink: 0 }}>·</span>
       {form === 3
@@ -309,7 +317,11 @@ const GIT_BTN_H = 28;
 const GIT_FONT = 12.5;
 // Поле и зазор иконки — как у кнопки режима в нижней губе (Composer, кнопка режима)
 const LIP_BTN_PAD_X = 10;
-const GIT_ICON_GAP = 6;
+const GIT_ICON_GAP = 6; // = SP.xs + 2 (зазор глифа в чипе ветки по спецификации Ш10; глиф 14 не мельче текста 12.5)
+// Роль-слово «ветка» перед идентификатором в развёрнутых формах чипа (спецификация Ш10,
+// карточка 2f814f26): sans 12 приглушённый, имя остаётся mono; слово короткое — не сжимается,
+// режется имя. В ступенях без полного имени (g1/g2/g0) слова нет: там роль держат глиф и title.
+const GIT_ROLE: CSSProperties = { flexShrink: 0, fontFamily: FONT.sans, fontSize: FS.sm, color: C.textMuted };
 // Зазор между веткой, пилюлей и кнопками — как у прежней полосы
 const GIT_ROW_GAP = SP.md;
 function GitActions({ g, onCommit }: { g: RowGit; onCommit: (rect: DOMRect) => void }) {

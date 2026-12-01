@@ -6,6 +6,7 @@ import { effortLabel } from '../lib/effort';
 import { WindowBadge } from './ModelPicker';
 import { ComposerMenu, type ComposerMenuGroup } from './ComposerMenu';
 import { ComposerEffortPanel, EffortBars } from './ComposerEffortPanel';
+import { COST_TIER_PILL } from '../lib/costTiers';
 import { C, FONT, FS, SP } from '../lib/design';
 
 // Выбор модели и усилия в полосе контролов композера — одна плашка «модель · усилие»:
@@ -17,6 +18,11 @@ import { C, FONT, FS, SP } from '../lib/design';
 // Провайдер-агностичен: модели группируются по провайдеру (Claude, DeepSeek, GLM,
 // OpenRouter, …), группа Claude идёт первой. Модели прямого HTTP-адаптера
 // (provider «…-direct») скрыты — они только для фоновых задач, не для чата.
+//
+// Строка модели — одна строка чтения: «имя · цена · окно». Описание (что модель делает)
+// остаётся мелким только у ВЫБРАННОЙ: у остальных оно превращало выбор из четырёх
+// пунктов в чтение четырёх абзацев. Цена — класс провайдера с бэка (costTier), слово
+// из общего словаря COST_TIER_PILL; класс неизвестен — слова нет, цену не выдумываем.
 //
 // Смена провайдера у НАЧАТОГО чата не проходит обычным update (транскрипт живёт у
 // эндпоинта провайдера) — её проводит родитель через миграцию чата. Поэтому у таких
@@ -84,6 +90,12 @@ function AliasIcon({ role, size = 14 }: { role: string; size?: number }) {
   return <Cpu {...props} />;                                              // Универсальная
 }
 
+// Слово цены для строки модели: ценовой класс её провайдера (приходит с бэка в costTier
+// модели), подписи — из общего словаря COST_TIER_PILL. Класс неизвестен (каталог не
+// догрузился или провайдер вне реестра) — слова нет: цена неизвестна, выдумывать её нельзя.
+const priceWord = (tier?: string | null): string | undefined =>
+  (tier && COST_TIER_PILL[tier]) ? COST_TIER_PILL[tier] : undefined;
+
 // Ключ группы композера: все локальные провайдеры — одна группа, остальные — по провайдеру
 const LOCAL_GROUP = '__local';
 function groupKeyOf(provider: string): string {
@@ -142,7 +154,9 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
     items: [{
       value: '',
       label: defaultOption.label,
-      description: defaultOption.description,
+      price: priceWord(defaultOption.costTier),
+      // Описание — только у выбранной строки (см. шапку файла)
+      description: current === '' ? defaultOption.description : undefined,
       icon: <ModelIcon value="" />,
       badge: <WindowBadge tokens={defaultOption.contextWindow} />,
       // «По умолчанию» — тоже настройка владельца: участнику не выбирается
@@ -164,7 +178,9 @@ export function ComposerModelPicker({ value, onChange, started, isMobile, compac
       value: m.value,
       label: m.label,
       hint: versionHint(m),
-      description: m.description,
+      price: priceWord(m.costTier),
+      // Описание — только у выбранной строки (см. шапку файла)
+      description: m.value === current ? m.description : undefined,
       icon: <ModelIcon value={m.value} />,
       badge: <WindowBadge tokens={m.contextWindow} />,
       // Участник не меняет модель проекта — строки только для чтения (п.16)

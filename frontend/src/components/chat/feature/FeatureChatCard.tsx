@@ -84,7 +84,7 @@ export function FeatureChatCard({ sessionId, projectId, isMobile, onFocusCompose
   // «К фиче» = чип возврата: берём указатель, только если он на эту фичу.
   const backHere = featureBack != null && featureBack.featureId === feature.featureId ? featureBack : null;
   // Имя вкладки — из записи возврата (дефект 762b7c03): то же, что у страницы и чипа
-  // («Процесс» у фичи с маршрутом); без указателя имя не показывается вовсе.
+  // («Ход» независимо от маршрута, решение Ш12); без указателя имя не показывается вовсе.
   const backTabName = backHere ? backHere.tabLabel : '';
 
   const openFeaturePage = () => {

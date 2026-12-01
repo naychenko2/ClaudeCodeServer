@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { FeaturePageAlert, FeaturePageToolbar } from './FeaturePageHeader';
 import { alarmView } from '../chat/feature/featureTruthModel';
-import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps } from '../chat/__tests__/fakeDom';
+import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, reactProps, textNodes } from '../chat/__tests__/fakeDom';
 import type { FeatureAttention, FeatureRun } from '../../types/featureRun';
 import type { FeatureIndexFeature } from '../../types/featureIndex';
 
@@ -260,7 +260,7 @@ describe('FeaturePageToolbar: главная кнопка — запись во�
     expect(atOpen.records, 'в момент открытия чата запись уже стоит').toBe(1);
   });
 
-  it('«Ключевой чат» есть в каждом состоянии с ключевым чатом, клик открывает чат, пункт есть и в «⋯»', async () => {
+  it('«Ключевой чат» в ряду: есть в каждом состоянии с ключевым чатом, клик открывает чат; без ключевого чата — кнопки нет', async () => {
     const states = ['not_started', 'running', 'waiting', 'paused', 'merge_pending', 'merged', 'closed'] as const;
     for (const state of states) {
       openChatCalls.length = 0;
@@ -273,5 +273,178 @@ describe('FeaturePageToolbar: главная кнопка — запись во�
     }
     const none = mountToolbar(mkRun({ state: 'running' }), { featureId: 'f1', title: 'Фича', keySessionId: null } as FeatureIndexFeature);
     expect(findNodeByAttr(none, 'data-testid', 'feature-page-key-chat-wrap'), 'без ключевого чата кнопки нет').toBeNull();
+  });
+});
+
+// ── Ш12: ряд тулбара — размеры, варианты, чат-действия ──────────────────────────────
+// Все кнопки общего ряда — Button size="sm" (ряд одной высоты); «xs» остаётся только
+// внутри ⋯ — в закрытом рендере ряда xs нет вовсе. «Пауза» — ghost: второстепенное
+// действие не конкурирует с главным. По состоянию — ровно одно главное действие.
+// При тревоге (attention wait/stopped/merge): «Ключевой чат» = 0, «Ответить {имя}» = 1;
+// без тревоги ключевой чат доступен как раньше (кнопка ряда + пункт ⋯).
+// Доступное имя триггера ⋯ — «Ещё действия», ровно одно.
+// Мутации (вывод — в отчёте задачи): «вернуть xs в общий ряд» и «снять aria-label» —
+// красный первый тест; «все primary» и «показывать оба чат-действия при тревоге» —
+// красная матрица.
+describe('FeaturePageToolbar: Ш12 — размеры ряда, варианты, чат-действия', () => {
+  type Node = { nodeType: number; nodeName: string; childNodes: Node[]; parentNode?: Node; attributes?: Record<string, string> };
+  const txt = (n: Node) => textNodes(n as never).join('');
+
+  function mountToolbar(run: FeatureRun, feature: FeatureIndexFeature | null, isMobile = false): Node {
+    installFakeDom();
+    const win = globalThis as any;
+    if (!win.window.addEventListener) {
+      const listeners: Record<string, Set<Function>> = {};
+      win.window.addEventListener = (t: string, f: Function) => { (listeners[t] ??= new Set()).add(f); };
+      win.window.removeEventListener = (t: string, f: Function) => { listeners[t]?.delete(f); };
+      win.window.dispatchEvent = (e: { type: string }) => { listeners[e.type]?.forEach(f => f(e)); return true; };
+    }
+    if (!win.document.querySelector) win.document.querySelector = () => null;
+    if (!win.getComputedStyle) win.getComputedStyle = () => ({ overflowY: 'visible' });
+    const { container } = mount(createElement(FeaturePageToolbar, { run, feature, isMobile }));
+    return container as unknown as Node;
+  }
+
+  afterEach(() => { uninstallFakeDom(); });
+
+  // Корень меню ⋯: от триггера двумя уровнями вверх (button → span → root div): всё
+  // ниже него — не общий ряд. Сам триггер — IconButton (не Button): в его пропах нет
+  // variant, поэтому он не считается кнопкой ряда и без исключения поддерева.
+  function menuRoot(c: Node): Node | null {
+    const trigger = findNodeByAttr(c as never, 'aria-label', 'Ещё действия');
+    const span = trigger?.parentNode ?? null;
+    return span?.parentNode ?? null;
+  }
+  function countAttr(c: Node, attr: string, value: string): number {
+    let n = 0;
+    const walk = (x: Node) => {
+      if (x.nodeType === 1 && x.attributes?.[attr] === value) n += 1;
+      for (const ch of x.childNodes) walk(ch);
+    };
+    walk(c);
+    return n;
+  }
+  // Проны Button-компонента (variant/size) не доходят до DOM-атома: поднимаемся по
+  // fiber-цепочке от узла до fiber'а с типом = функция Button и читаем его props.
+  // Plain-кнопки (ItemRow, IconButton) такого предка не имеют — это и есть фильтр
+  // «кнопка общего ряда — это Button».
+  function buttonProps(node: Node): { variant?: string; size?: string } | null {
+    const key = Object.keys(node).find(k => k.startsWith('__reactFiber$'));
+    let fiber = key ? (node as unknown as Record<string, unknown>)[key] as { type?: unknown; memoizedProps?: Record<string, unknown>; return?: unknown } | null : null;
+    while (fiber) {
+      if (typeof fiber.type === 'function' && (fiber.type as { name?: string }).name === 'Button') {
+        const p = fiber.memoizedProps ?? {};
+        return { variant: p.variant === undefined ? undefined : String(p.variant), size: p.size === undefined ? undefined : String(p.size) };
+      }
+      fiber = fiber.return as typeof fiber;
+    }
+    return null;
+  }
+  // <button> общего ряда: порождённые Button-компонентом, вне поддерева ⋯.
+  // Пункты меню живут порталом (вне контейнера) и в закрытом состоянии не рендерятся.
+  function rowButtons(c: Node): { text: string; variant?: string; size?: string }[] {
+    const skip = menuRoot(c);
+    const out: { text: string; variant?: string; size?: string }[] = [];
+    const walk = (x: Node) => {
+      if (skip && x === skip) return;
+      if (x.nodeType === 1 && x.nodeName === 'BUTTON') {
+        const p = buttonProps(x);
+        if (p) out.push({ text: txt(x), variant: p.variant, size: p.size });
+      }
+      for (const ch of x.childNodes) walk(ch);
+    };
+    walk(c);
+    return out;
+  }
+
+  const featWithKey = () => ({ featureId: 'f1', title: 'Фича', keySessionId: 'chat-key', branch: 'feat/x' } as FeatureIndexFeature);
+
+  // «Пауза» в ряду — при состояниях работы (HOLD_ALLOWED): не при paused/draft/closed.
+  const PAUSE_STATES = ['running', 'waiting', 'merge_pending'];
+
+  async function clickTrigger(c: Node) {
+    const trigger = findNodeByAttr(c as never, 'aria-label', 'Ещё действия');
+    expect(trigger, 'триггер ⋯').not.toBeNull();
+    await act(async () => { (reactProps(trigger as never)!.onClick as () => void)(); });
+  }
+  // Пункты открытой шторки/меню: последний портал в body (порталы предыдущих
+  // открытых меню не анмонтированы — обход всего body считал бы их пункты).
+  function menuLabels(): string[] {
+    const body = (globalThis as any).document.body as unknown as Node;
+    const root = body.childNodes[body.childNodes.length - 1];
+    expect(root, 'портал меню в body').toBeDefined();
+    const out: string[] = [];
+    const walk = (x: Node) => {
+      if (x.nodeType === 1 && x.attributes?.role === 'menuitem') out.push(txt(x));
+      for (const ch of x.childNodes) walk(ch);
+    };
+    walk(root);
+    return out;
+  }
+
+  it('общий ряд: каждый Button size=sm, xs в ряду нет; «Пауза» — ghost; имя «Ещё действия» ровно одно', () => {
+    for (const state of ['running', 'waiting', 'paused', 'draft', 'merge_pending', 'closed'] as const) {
+      const attention = state === 'waiting' ? att('wait') : state === 'merge_pending' ? att('merge') : null;
+      const c = mountToolbar(mkRun({ state, attention }), featWithKey());
+      const btns = rowButtons(c);
+      expect(btns.length, `кнопки ряда (${state})`).toBeGreaterThan(0);
+      for (const b of btns) expect(b.size, `size (${state}): ${b.text}`).toBe('sm');
+      const pause = btns.find(b => b.text.includes('Пауза'));
+      if (PAUSE_STATES.includes(state)) {
+        expect(pause, `«Пауза» в ряду (${state})`).toBeDefined();
+        expect(pause!.variant, `«Пауза» — ghost (${state})`).toBe('ghost');
+      } else {
+        expect(pause, `«Паузы» нет (${state})`).toBeUndefined();
+      }
+      expect(countAttr(c, 'aria-label', 'Ещё действия'), `имя ⋯ ровно одно (${state})`).toBe(1);
+    }
+  });
+
+  it('матрица 11 состояний + очереди: ровно одно главное действие; при тревоге чат-действие одно', () => {
+    const cases: { label: string; run: FeatureRun; primary: number; keyChat: number; answer: number }[] = [
+      { label: 'not_started', run: mkRun({ state: 'not_started' }), primary: 0, keyChat: 1, answer: 0 },
+      { label: 'running', run: mkRun({ state: 'running' }), primary: 0, keyChat: 1, answer: 0 },
+      { label: 'waiting', run: mkRun({ state: 'waiting', attention: att('wait') }), primary: 1, keyChat: 0, answer: 1 },
+      { label: 'stopped', run: mkRun({ state: 'stopped', attention: att('stopped') }), primary: 1, keyChat: 0, answer: 0 },
+      { label: 'merge_pending', run: mkRun({ state: 'merge_pending', attention: att('merge') }), primary: 1, keyChat: 0, answer: 0 },
+      { label: 'merging', run: mkRun({ state: 'merging' }), primary: 0, keyChat: 1, answer: 0 },
+      { label: 'merged', run: mkRun({ state: 'merged' }), primary: 0, keyChat: 1, answer: 0 },
+      { label: 'closed', run: mkRun({ state: 'closed' }), primary: 0, keyChat: 1, answer: 0 },
+      { label: 'idle', run: mkRun({ state: 'idle' }), primary: 0, keyChat: 1, answer: 0 },
+      { label: 'paused', run: mkRun({ state: 'paused', hold: { reason: 'manual', since: '2026-11-30T10:00:00Z' } }), primary: 1, keyChat: 1, answer: 0 },
+      { label: 'draft', run: mkRun({ state: 'draft', hold: { reason: 'draft', since: '2026-11-30T10:00:00Z' } }), primary: 1, keyChat: 1, answer: 0 },
+      { label: 'paused+queue', run: mkRun({ state: 'paused', hold: { reason: 'queue', since: '2026-11-30T10:00:00Z' }, queue: { position: 2, length: 3 } }), primary: 0, keyChat: 1, answer: 0 },
+    ];
+    for (const t of cases) {
+      const c = mountToolbar(t.run, featWithKey());
+      const btns = rowButtons(c);
+      const primaries = btns.filter(b => b.variant === 'primary');
+      expect(primaries.length, `primary (${t.label})`).toBe(t.primary);
+      const keyChat = btns.filter(b => b.text.includes('Ключевой чат')).length;
+      expect(keyChat, `ключевой чат (${t.label})`).toBe(t.keyChat);
+      const answer = btns.filter(b => b.text.includes('Ответить')).length;
+      expect(answer, `«Ответить {имя}» (${t.label})`).toBe(t.answer);
+      for (const b of btns.filter(x => x.text.includes('Пауза') && !x.text.includes('Снять'))) {
+        expect(b.variant, `«Пауза» ghost (${t.label})`).toBe('ghost');
+      }
+    }
+  });
+
+  it('при тревоге ключевых чатов нет ни в ряду, ни в ⋯; без тревоги — ряд и пункт (как раньше)', async () => {
+    // Мобильная шторка при тревоге: чат-пунктов нет вовсе.
+    const c1 = mountToolbar(mkRun({ state: 'waiting', attention: att('wait') }), featWithKey(), true);
+    await clickTrigger(c1);
+    const items1 = menuLabels();
+    expect(items1.some(l => l.includes('ключевой чат')), 'пункта «Открыть ключевой чат» при тревоге нет').toBe(false);
+    expect(items1.some(l => l.includes('Ответить')), 'пункта «Ответить» нет (главное действие — в блоке тревоги)').toBe(false);
+    // Мобильная шторка без тревоги: пункт ключевого чата на месте (как раньше).
+    uninstallFakeDom();
+    const c2 = mountToolbar(mkRun({ state: 'running' }), featWithKey(), true);
+    await clickTrigger(c2);
+    expect(menuLabels().some(l => l.includes('Открыть ключевой чат')), 'пункт ключевого чата без тревоги').toBe(true);
+    // Десктоп при тревоге: кнопки ряда нет.
+    uninstallFakeDom();
+    const c3 = mountToolbar(mkRun({ state: 'waiting', attention: att('wait') }), featWithKey());
+    expect(rowButtons(c3).filter(b => b.text.includes('Ключевой чат')).length, 'кнопки «Ключевой чат» при тревоге нет').toBe(0);
   });
 });

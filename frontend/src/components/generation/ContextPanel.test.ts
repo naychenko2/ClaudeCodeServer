@@ -29,12 +29,14 @@ const panel = (o: Partial<Props> = {}) => renderToStaticMarkup(createElement(Con
 const git = { label: 'feat/video-editor', changes: 3, ahead: 1, publishN: 1, onCommitOwn: () => {}, onCommitAll: () => {}, onPublish: () => {}, onShowChanges: () => {} };
 
 describe('секции панели «Контекст»', () => {
-  it('пустая панель: пустые состояния «С чем», «Чем», «Плюс», «Параметры»; «Где» без проекта нет', () => {
+  it('пустая панель: одно пустое состояние вместо разделов (подробно — ContextPanel.empty.test.tsx)', () => {
     const html = panel();
-    expect(html).toContain(EMPTY.primary);
-    expect(html).toContain(EMPTY.execNoObject);
-    expect(html).toContain(EMPTY.refs);
-    expect(html).toContain(EMPTY.paramsChat);
+    expect(html).toContain('data-testid="context-empty"');
+    expect(html).toContain(EMPTY.panel);
+    expect(html).not.toContain('data-ctx-section="with"');
+    expect(html).not.toContain('data-ctx-section="by"');
+    expect(html).not.toContain('data-ctx-section="params"');
+    expect(html).not.toContain('data-ctx-section="plus"');
     expect(html).not.toContain('data-ctx-section="where"');
     expect(html).toContain('aria-label="Контекст"');
   });

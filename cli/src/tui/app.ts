@@ -336,19 +336,34 @@ export class TuiApp {
     }
     // «Личное» — первой строкой (тот же порядок, что в макете и в каталоге).
     rows.sort((a, b) => (a.id === PERSONAL_ID ? -1 : b.id === PERSONAL_ID ? 1 : a.name < b.name ? -1 : 1));
+    // Фильтр Ctrl+F сужает и проекты (макет): тот же текст, что сужает чаты текущего scope.
+    const query = this.filterText.trim().toLowerCase();
+    if (query.length > 0) return rows.filter((row) => row.name.toLowerCase().includes(query));
     return rows;
   }
 
   private recentRows(): RecentRow[] {
     const records = this.catalog.recentView(this.recent.forProfile(), this.profile.serverUrl, this.profile.userId);
     const rows: RecentRow[] = [];
+    // Фильтр Ctrl+F сужает и «Недавние» (доработка CLI-TUI-12): тот же текст, что
+    // сужает проекты и чаты, — по имени чата и имени проекта строки.
+    const query = this.filterText.trim().toLowerCase();
     for (const record of records.slice(0, RECENT_LIMIT)) {
       const chat = this.catalog.chat(record.chatId);
       if (!chat) continue;
       const projectName = record.projectId
         ? this.catalog.project(record.projectId)?.name ?? record.projectId
         : 'Личное';
-      rows.push({ chatId: record.chatId, projectId: record.projectId, chatName: chat.name ?? 'Без названия', projectName });
+      const row: RecentRow = {
+        chatId: record.chatId,
+        projectId: record.projectId,
+        chatName: chat.name ?? 'Без названия',
+        projectName,
+      };
+      if (query.length > 0
+        && !row.chatName.toLowerCase().includes(query)
+        && !row.projectName.toLowerCase().includes(query)) continue;
+      rows.push(row);
     }
     return rows;
   }
@@ -442,11 +457,22 @@ export class TuiApp {
       case 'move':
         this.navigate('move', intent.delta);
         return;
+      case 'moveList':
+        // ↑/↓ из composer: двигается выбор списка из intent'а — фокус строки ввода не менялся.
+        this.navigate('move', intent.delta, intent.region);
+        return;
       case 'page':
         this.navigate('page', intent.delta);
         return;
       case 'edge':
         this.navigate('edge', intent.edge);
+        return;
+      case 'sectionSwitch':
+        // Фокус секций стек уже сменил (setFocus в route): кадр — единственное, что осталось.
+        this.scheduleFrame();
+        return;
+      case 'clearDraft':
+        this.clearDraft();
         return;
       case 'submit':
         await this.submit();
@@ -477,6 +503,11 @@ export class TuiApp {
         this.screen.suspendAndStop();
         return;
       case 'edit':
+        // «?» на пустой строке композера без слоёв — справка (макет); в непустом тексте — символ.
+        if (this.isHelpQuery(intent)) {
+          this.showHelp();
+          return;
+        }
         this.editText(intent);
         return;
       case 'complete':
@@ -491,10 +522,10 @@ export class TuiApp {
     }
   }
 
-  /** Навигация списка焦点ного региона или верхнего слоя. */
-  private navigate(op: 'move' | 'page', delta: number): void;
-  private navigate(op: 'edge', edge: 'start' | 'end'): void;
-  private navigate(op: 'move' | 'page' | 'edge', arg: number | 'start' | 'end'): void {
+  /** Навигация фокусного региона или верхнего слоя; region — явная цель (moveList из composer). */
+  private navigate(op: 'move' | 'page', delta: number, region?: FocusRegion): void;
+  private navigate(op: 'edge', edge: 'start' | 'end', region?: FocusRegion): void;
+  private navigate(op: 'move' | 'page' | 'edge', arg: number | 'start' | 'end', region?: FocusRegion): void {
     const top = this.stack.top;
     if (top === 'permission') {
       const picker = this.live.permissionSelection?.();
@@ -512,7 +543,7 @@ export class TuiApp {
       this.scheduleFrame();
       return;
     }
-    const navigator = this.navigatorFor(this.stack.focus);
+    const navigator = this.navigatorFor(region ?? this.stack.focus);
     if (navigator === null) {
       this.scheduleFrame();
       return;
@@ -676,6 +707,24 @@ export class TuiApp {
       this.draft = '';
       this.draftCursor = 0;
     }
+    this.scheduleFrame();
+  }
+
+  /** «?»-справка: пустой composer без слоёв, символ ? — открыть справку (макет). */
+  private isHelpQuery(intent: Extract<TuiIntent, { type: 'edit' }>): boolean {
+    return intent.op === 'insert'
+      && intent.text === '?'
+      && this.stack.top === null
+      && this.stack.focus === 'composer'
+      && this.draft === '';
+  }
+
+  /** Esc в композере: очистить черновик — тот же смысл, что Ctrl+C в покое, без Interrupt. */
+  private clearDraft(): void {
+    if (this.draft === '') return;
+    this.draft = '';
+    this.draftCursor = 0;
+    this.interruptChain.reset();
     this.scheduleFrame();
   }
 

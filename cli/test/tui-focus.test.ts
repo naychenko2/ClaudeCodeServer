@@ -54,11 +54,14 @@ test('Esc закрывает верхний слой и нигде не стан
   const closed = stack.route(act({ type: 'closeModal' }));
   assert.deepEqual(closed, { type: 'closeTop' });
   assert.notDeepEqual(closed, { type: 'interrupt' });
-  // При пустом стеке и любом фокусе Esc — без действия (и это не Interrupt).
+  // При пустом стеке Esc без слоёв: composer — clearDraft (очистка черновика, макет),
+  // списки и лента — без действия (и это не Interrupt).
   const bare = new TuiModalStack();
   for (const region of FOCUS_CYCLE) {
     bare.setFocus(region);
-    assert.equal(bare.route(act({ type: 'closeModal' })), null);
+    const intent = bare.route(act({ type: 'closeModal' }));
+    if (region === 'composer') assert.deepEqual(intent, { type: 'clearDraft' });
+    else assert.equal(intent, null);
   }
   // Interrupt — только Ctrl+C, и он работает при любом фокусе и открытом слое.
   for (const region of FOCUS_CYCLE) {
@@ -99,11 +102,12 @@ test('Tab в composer — completion; Shift+Tab — назад к спискам
 test('NO_LINE: пустой Enter и «закрыть верхний» при пустом стеке не становятся строкой', () => {
   const stack = new TuiModalStack();
   // Пустой текст в composer — не событие text: пустая строка не набранная.
-  // Enter без слоёв — submit (получатель — composer), а «?»-жест и пустой Enter при
-  // висящем permission живут у владельца строки (CompletionEditor), не здесь.
+  // Enter без слоёв — submit (получатель — composer), а «?»-справка — знание владельца
+  // строки (app решает по пустоте draft), не здесь.
   assert.deepEqual(stack.route(act({ type: 'confirm' })), { type: 'submit' });
-  // «Закрыть верхний» при пустом стеке — без действия: NO_LINE-путь не рождает intents.
-  assert.equal(stack.route(act({ type: 'closeModal' })), null);
+  // «Закрыть верхний» при пустом стеке из composer — clearDraft: очистка пустой
+  // черновой строки безвредна (макет: «Esc — … очистить ввод»).
+  assert.deepEqual(stack.route(act({ type: 'closeModal' })), { type: 'clearDraft' });
 });
 
 test('текстовый модальный ввод занят: глобальные Ctrl+K/Ctrl+F уступают, вне него — работают', () => {
@@ -141,11 +145,55 @@ test('фокус в списке: навигационные клавиши — 
   stack.setFocus('projects');
   assert.deepEqual(stack.route(act({ type: 'move', delta: -1 })), { type: 'move', delta: -1 });
   assert.deepEqual(stack.route(act({ type: 'page', delta: 1 })), { type: 'page', delta: 1 });
-  assert.deepEqual(stack.route(act({ type: 'cursor', delta: 1 })), { type: 'page', delta: 1 }); // ←/→ — страницы
+  assert.deepEqual(stack.route(act({ type: 'cursor', delta: 1 })), { type: 'sectionSwitch', region: 'chats' }); // ←/→ — секции
+  assert.equal(stack.focus, 'chats');
+  stack.setFocus('projects');
+  assert.deepEqual(stack.route(act({ type: 'cursor', delta: -1 })), null); // из проектов ← — край
   assert.deepEqual(stack.route(act({ type: 'edge', edge: 'end' })), { type: 'edge', edge: 'end' });
   assert.deepEqual(stack.route(act({ type: 'confirm' })), { type: 'open', region: 'projects' });
   assert.equal(stack.route(act({ type: 'text', text: 'x' })), null); // в списке нет текстового поля
   assert.deepEqual(stack.route(act({ type: 'wheel', delta: -1, x: 4, y: 2 })), { type: 'wheel', delta: -1, x: 4, y: 2 });
+});
+
+test('←/→ переключают секции проекты ↔ чаты; из recent и feed — к ближайшему списку', () => {
+  const stack = new TuiModalStack();
+  stack.setFocus('chats');
+  assert.deepEqual(stack.route(act({ type: 'cursor', delta: -1 })), { type: 'sectionSwitch', region: 'projects' });
+  assert.equal(stack.focus, 'projects');
+  stack.setFocus('recent');
+  assert.deepEqual(stack.route(act({ type: 'cursor', delta: 1 })), { type: 'sectionSwitch', region: 'chats' });
+  assert.equal(stack.focus, 'chats');
+  stack.setFocus('feed');
+  assert.deepEqual(stack.route(act({ type: 'cursor', delta: -1 })), { type: 'sectionSwitch', region: 'projects' });
+  assert.equal(stack.focus, 'projects');
+  // Край: из чатов → — без оборота (та же логика, что у цикла Tab).
+  stack.setFocus('chats');
+  assert.equal(stack.route(act({ type: 'cursor', delta: 1 })), null);
+});
+
+test('↑/↓ из composer двигают выбор активного списка, фокус остаётся в composer (макет)', () => {
+  const stack = new TuiModalStack();
+  assert.equal(stack.focus, 'composer');
+  // Первое ↓ уже двигает список проектов (по умолчанию — последний активный), но
+  // фокус остаётся в composer: текст и Enter не уезжают из строки ввода.
+  assert.deepEqual(stack.route(act({ type: 'move', delta: 1 })), { type: 'moveList', region: 'projects', delta: 1 });
+  assert.equal(stack.focus, 'composer');
+  // Активный список помнит последний активный: после чатов стрелки из composer идут в чаты.
+  stack.setFocus('chats');
+  stack.setFocus('composer');
+  assert.deepEqual(stack.route(act({ type: 'move', delta: -1 })), { type: 'moveList', region: 'chats', delta: -1 });
+  assert.equal(stack.focus, 'composer');
+  // PgUp/PgDn из composer остаются сменой фокуса (не в постановке — не тронуто).
+  assert.deepEqual(stack.route(act({ type: 'page', delta: 1 })), { type: 'cycleFocus', delta: -1 });
+  assert.equal(stack.focus, 'feed');
+});
+
+test('? в composer — edit (символ): пустоту draft и справку решает app, не стек', () => {
+  const stack = new TuiModalStack();
+  assert.deepEqual(stack.route(act({ type: 'text', text: '?' })), { type: 'edit', op: 'insert', text: '?' });
+  // В текстовом слое ? — тоже текст слоя (запрос/фильтр), а не жест справки.
+  stack.openLayer('filter');
+  assert.deepEqual(stack.route(act({ type: 'text', text: '?' })), { type: 'edit', op: 'insert', text: '?' });
 });
 
 test('click и wheel доходят до intents с координатами — hit-test делает сосед по тем же Rect', () => {

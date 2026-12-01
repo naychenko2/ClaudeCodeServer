@@ -40,6 +40,11 @@ namespace ClaudeHomeServer.Tests.Controllers;
 //   (свежее ожидание, поднятое внутри хода адресата, снято прежним моментом);
 // • допустить дубль в условии снятия (убрать { Duplicate: false }) — краснеет «Дубль…»
 //   (новое ожидание снято rejected-ретраем, а не принятым сообщением).
+//
+// AG-2: здесь же — таблица резолвера режима (ResolveMode), прямые юнит-вызовы без ядра:
+// «Resolver_…». Мутация (c5): в ResolveMode flag-ON дефолт Steer заменить на Preempt —
+// краснеет ровно «Resolver_ФлагВключёнБезПараметров_ВозвращаетSteer». Сквозные Steered-тесты
+// и маппинг SendAndWaitResult.Steered — в AG-3 (ядро ещё не производит исход).
 [Trait("Category", "Host")]
 public class ChatsSendAwaitingHumanClearTests : IClassFixture<TestWebApplicationFactory>
 {
@@ -423,5 +428,57 @@ public class ChatsSendAwaitingHumanClearTests : IClassFixture<TestWebApplication
             .Select(m => m.Message as Protocol.TaskChangedMessage)
             .Where(t => t != null && t.Task.Id == taskId)
             .Should().BeEmpty("снятия не было — «updated» без изменения не шлём");
+    }
+
+    // --- AG-2: таблица резолвера режима — прямые юнит-вызовы (без ядра, без поднятия хоста) ---
+
+    // Ничего не передано + доверенный живой вызыватель + флаг владельца цели → steer
+    // (условный дефолт, разрез 92e77822 §2). Мутация c5: этот Steer заменить на Preempt —
+    // краснеет ровно этот тест.
+    [Fact]
+    public void Resolver_ФлагВключёнБезПараметров_ВозвращаетSteer()
+    {
+        SessionMessagingService.ResolveMode(null, null, trustedCaller: true, flagAllows: true)
+            .Should().Be(SessionMessagingService.Mode.Steer);
+    }
+
+    // Флаг выключен (flag dark) ИЛИ вызывателя нет — прежний preempt: dark launch ничего
+    // не меняет у владельцев без флага и у авто-сообщений без вызывателя.
+    [Fact]
+    public void Resolver_ФлагВыключенБезПараметров_ВозвращаетPreempt()
+    {
+        SessionMessagingService.ResolveMode(null, null, trustedCaller: true, flagAllows: false)
+            .Should().Be(SessionMessagingService.Mode.Preempt);
+        SessionMessagingService.ResolveMode(null, null, trustedCaller: false, flagAllows: true)
+            .Should().Be(SessionMessagingService.Mode.Preempt);
+    }
+
+    // Явные параметры старше флага и legacy-параметра: deliver задаёт режим при любом флаге
+    // и без доверенного вызывателя; legacy bool сохраняет прежнюю семантику целиком
+    // (true→preempt, false→queue — и при включённом флаге: явный параметр не перебивается);
+    // нераспознанный deliver трактуется как не переданный (внешний контракт валидирует enum,
+    // до сервиса мусор не доезжает; здесь это путь дефолта, а не новый режим).
+    [Fact]
+    public void Resolver_ЯвныеПараметры_СохраняютСемантику()
+    {
+        foreach (var flag in new[] { true, false })
+        {
+            SessionMessagingService.ResolveMode("steer", null, false, flag)
+                .Should().Be(SessionMessagingService.Mode.Steer);
+            SessionMessagingService.ResolveMode("queue", null, false, flag)
+                .Should().Be(SessionMessagingService.Mode.Queue);
+            SessionMessagingService.ResolveMode("preempt", null, false, flag)
+                .Should().Be(SessionMessagingService.Mode.Preempt);
+        }
+        SessionMessagingService.ResolveMode(null, true, false, true)
+            .Should().Be(SessionMessagingService.Mode.Preempt);
+        SessionMessagingService.ResolveMode(null, false, false, true)
+            .Should().Be(SessionMessagingService.Mode.Queue);
+        SessionMessagingService.ResolveMode(null, false, true, true)
+            .Should().Be(SessionMessagingService.Mode.Queue);
+        // нераспознанный deliver трактуется как не переданный: тот же путь, что у пустых
+        // параметров при том же флаге (здесь flag OFF → прежний preempt)
+        SessionMessagingService.ResolveMode("interrupt", null, true, false)
+            .Should().Be(SessionMessagingService.Mode.Preempt);
     }
 }

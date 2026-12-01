@@ -28,9 +28,15 @@ namespace ClaudeHomeServer.Services;
 /// <param name="broadcaster">Вещание task_changed после постановки ожидания (FS-E2 ревью, Major 1);
 /// null — без вещания (прямые construction-вызовы тестов, не проверяющих событие). В DI —
 /// синглтон ISessionBroadcaster (CoreSeamsGlue), как у остальных производителей события.</param>
+/// <param name="flags">Флаг mid-turn-steering — условный дефолт режима доставки, когда вызывающий
+/// его не указал (AG-2, разрез 92e77822). Резолвится по ВЛАДЕЛЬЦУ целевого чата (тот же порядок,
+/// что у хаба, SessionHub.cs:316-321) и читается на каждый вызов, без кэша. null или сбой чтения —
+/// прежний дефолт Preempt (flag dark). Приём optional-параметра — как у W1-FLAG в SessionHub:
+/// DI подаёт FeatureFlagService сам (CoreRegistration), прямые construction-вызовы тестов
+/// не затронуты, а тест на флаг подаёт сервис явно.</param>
 public sealed class SessionMessagingService(SessionManager sessions, ProjectManager projects,
     TaskManager tasks, ILogger<SessionMessagingService>? log = null,
-    ISessionBroadcaster? broadcaster = null)
+    ISessionBroadcaster? broadcaster = null, FeatureFlagService? flags = null)
 {
     // FS-E2: логгер нужен одной ветке — отказ постановки ожидания логируется, а не роняет
     // доклад (контракт «отказ установки ожидания доклад не роняет»). Optional-параметр —
@@ -39,6 +45,7 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
     // синглтон (CoreSeamsGlue), в тестах без проверки вещания — null.
     private readonly ILogger? _log = log;
     private readonly ISessionBroadcaster? _broadcaster = broadcaster;
+    private readonly FeatureFlagService? _flags = flags;
 
     /// <summary>Исход отправки сообщения в сессию (chats_send).</summary>
     public abstract record SendOutcome
@@ -60,6 +67,14 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
         /// <summary>wait=none или таймаут — ход продолжается (как 202 running).</summary>
         public sealed record Running : SendOutcome;
         /// <summary>
+        /// Сообщение принято в ИДУЩИЙ ход получателя (AG-2; AG-1 мапит в REST 202
+        /// {status:"steered"} и такой же MCP-ответ). Это «принято текущим ходом», а не «модель
+        /// уже учла»: отдельного ответа на реплику нет, wait=turn чужой ход не ждёт и его result
+        /// не присваивает (разрез 92e77822 §2). До AG-3, где ядро начнёт производить
+        /// SendAndWaitResult.Steered, маппинга нет — record существует как шов AG-1.
+        /// </summary>
+        public sealed record Steered : SendOutcome;
+        /// <summary>
         /// Ход отклонён на приёме ядром (Х-W4-73, дефект 358bfe10): ход детского чата
         /// запускает только его владелец-ребёнок (тот же отказ, что у хаб-пути). Ничего не
         /// началось — ни хода, ни очереди, ни реплики в ленте получателя; текст принадлежит
@@ -77,12 +92,19 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
     /// пробуждения штаба («Командная реализация»), ход человека/фронта её не тратит.
     /// actorUserId — инициатор прямого вызова без сессии-вызывателя (REST человека); при наличии
     /// вызывателя актор берётся из реестра его хода (S2a-1).
-    /// preempt=false — не прерывать рабочий ход получателя (сообщение в очередь, доставка
-    /// по result); Waiting прерывается всегда, дефолт true — прежнее поведение.
+    /// Режим доставки (AG-2; единственный resolver — внешний слой лишь передаёт параметры, AG-1):
+    /// deliver="steer"|"queue"|"preempt" — указанный режим; legacy preempt=true→Preempt,
+    /// false→Queue — прежняя семантика целиком (Working не рвётся при false, Waiting рвётся
+    /// всегда); сочетание deliver+preempt отклоняется внешним слоем (AG-1) и сюда не доезжает.
+    /// Ничего не передано: доверенный живой callerSessionId И флаг mid-turn-steering владельца
+    /// ЦЕЛИ включён → Steer; иначе прежний Preempt (flag dark). Прямые C#-вызовы ядра
+    /// (SendMessageAndWaitAsync) сохраняют свой дефолт Preempt: условный дефолт — только
+    /// для внешнего контракта (разрез 92e77822 §2).
     /// </summary>
     public async Task<SendOutcome> SendAsync(string ownerId, string sessionId, string? text,
         string? callerSessionId, string? senderSessionId, int agentDepthFallback,
-        string? wait, int? timeoutSec, bool preempt = true, string? actorUserId = null)
+        string? wait, int? timeoutSec, string? deliver = null, bool? preempt = null,
+        string? actorUserId = null)
     {
         var session = sessions.GetOwned(sessionId, ownerId);
         if (session is null) return new SendOutcome.NotFound();
@@ -145,12 +167,25 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
         // после начала отправки, этим действием не снимается; поставленное до — снимается.
         var acceptedAt = DateTime.UtcNow;
 
+        // AG-2: единственная точка решения режима. Доверие вызывателя — живой callerSessionId
+        // этого владельца; X-Sender-Session-Id (senderSessionId) доверием НЕ является: его
+        // присылает клиент, им можно выдать за отправителя любой чат (то же чтение, что у
+        // правила адресата ниже). Флаг — по владельцу ЦЕЛИ, на каждый вызов, без кэша:
+        // параллельные отправки в разные чаты не делят ни решение, ни квоту.
+        var mode = ResolveMode(deliver, preempt,
+            callerSessionId is { Length: > 0 } && sessions.GetOwned(callerSessionId, ownerId) is not null,
+            TargetAllowsMidTurnSteering(session));
+
         SendAndWaitResult result;
         try
         {
             result = await sessions.SendMessageAndWaitAsync(sessionId, trimmed, timeout,
-                agentDepth, senderPersonaId, senderOrigin, senderChatName, preempt,
-                senderUserId: turnActor);
+                agentDepth, senderPersonaId, senderOrigin, senderChatName,
+                // AG-3 принесёт в ядро режим как таковой (DeliveryMode + SendAndWaitResult.Steered).
+                // До него Steer передаётся как preempt=false: «steer никогда не прерывает»
+                // (разрез 92e77822 §2) держится уже сейчас — Working не рвётся, сообщение ждёт
+                // result как в очереди; ядро на этот путь ещё не отвечает.
+                preempt: mode == Mode.Preempt, senderUserId: turnActor);
         }
         catch (InvalidOperationException) { return new SendOutcome.NotFound(); }
 
@@ -185,11 +220,64 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
         // рефанда выше — «не дошло»). Дублем можно ошибочно снять новое ожидание, поднятое между первой
         // копией и ретраем: хронологически оно раньше дубля, и сторож по acceptedAt тут бессилен.
         // «at» для стора — принятый до подачи acceptedAt, а не время возврата ожидания хода.
+        // Steered (AG-2) — принятое уточнение адресата, такое же его действие, как Running/
+        // Queued non-duplicate: снимает ожидание тем же acceptedAt. Отказанные исходы
+        // (Busy/QueueFull/дубль/Refused) ожидания не трогают; принятый Steered квоту не
+        // рефандит — сообщение дошло.
         if (callerSessionId is { Length: > 0 } caller
-            && outcome is SendOutcome.Queued { Duplicate: false } or SendOutcome.Completed or SendOutcome.Running)
+            && outcome is SendOutcome.Queued { Duplicate: false } or SendOutcome.Completed
+                or SendOutcome.Running or SendOutcome.Steered)
             await TryClearAwaitingForAddresseeAsync(session, caller, acceptedAt);
 
         return outcome;
+    }
+
+    // AG-2 (разрез 92e77822 §2): таблица разрешения режима — единственная точка. Внешний
+    // слой (AG-1) лишь передаёт параметры и валидирует их сочетание («deliver+preempt» —
+    // 400/Deny, до сюда не доезжает); ядро режима не решает. Явные параметры старше флага;
+    // legacy bool сохраняет прежнюю семантику целиком. Нераспознанный deliver трактуется как
+    // не переданный: внешний контракт валидирует его по enum, прямой C#-вызов его не приносит
+    // — консервативно это прежний путь, а не новый дефолт. internal static — резолвер
+    // проверяется юнит-тестом таблицы без поднятия ядра.
+    internal enum Mode { Steer, Queue, Preempt }
+
+    internal static Mode ResolveMode(string? deliver, bool? preempt, bool trustedCaller, bool flagAllows)
+    {
+        // Явные режимы старше флага и legacy-параметра; их сочетание отклонено AG-1 до
+        // вызова, здесь оно и не встречается. Нераспознанный deliver — как не переданный.
+        switch (deliver?.Trim().ToLowerInvariant())
+        {
+            case "steer":
+                return Mode.Steer;
+            case "queue":
+                return Mode.Queue;
+            case "preempt":
+                return Mode.Preempt;
+        }
+        // legacy bool: прежняя семантика целиком.
+        if (preempt is not null) return preempt.Value ? Mode.Preempt : Mode.Queue;
+        // Ничего не передано: доверенный живой вызыватель + флаг владельца цели → Steer;
+        // иначе прежний preempt (flag dark, сбой чтения флага тоже сюда).
+        return trustedCaller && flagAllows ? Mode.Steer : Mode.Preempt;
+    }
+
+    // Флаг — по владельцу ЦЕЛЕВОГО чата (тот же резолв и порядок, что у хаба, SessionHub.cs:319-321):
+    // в общем проекте о чате владельца решает его override, а не override участника. null-сервис
+    // и любой сбой чтения — false: прежний preempt, исключение наружу не идёт (условие
+    // конкурентности AG-2).
+    private bool TargetAllowsMidTurnSteering(Session target)
+    {
+        try
+        {
+            return _flags is not null && sessions.ResolveOwnerId(target) is { } owner
+                && _flags.IsEnabled(owner, FeatureFlagKeys.MidTurnSteering);
+        }
+        catch (Exception e)
+        {
+            _log?.LogWarning(e, "chats_send: флаг mid-turn-steering цели {Session} не прочитан",
+                target.Id);
+            return false;
+        }
     }
 
     // Ф-2.48 (разбор Ф-2.47): ожидание человека (AwaitingHumanSince/Reason) — единственная

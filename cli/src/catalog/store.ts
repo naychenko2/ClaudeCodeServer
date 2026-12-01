@@ -248,10 +248,15 @@ export class CatalogStore {
   /**
    * Счётчик чатов проекта: до загрузки — sessionCount из REST-снимка проектов,
    * после — производный длина загруженного списка. Выдуманного unreadCount нет.
+   *
+   * Пустой projectId — «Личное»: у личного пространства нет проекта, его чаты лежат
+   * под personal-scope, а не под `project:` (дефект adb58346: прежний счётчик искал
+   * `project:` и на живом каталоге давал «Личное 0» при непустом личном).
    */
   projectChatCount(projectId: string): number {
-    const state = this.#scopeStates.get(projectScopeKey(projectId));
-    if (state?.loaded) return this.#chatIdsByScope.get(projectScopeKey(projectId))?.length ?? 0;
+    const scopeKey = projectId.length === 0 ? PERSONAL_SCOPE_KEY : projectScopeKey(projectId);
+    const state = this.#scopeStates.get(scopeKey);
+    if (state?.loaded) return this.#chatIdsByScope.get(scopeKey)?.length ?? 0;
     return this.#projects.get(projectId)?.sessionCount ?? 0;
   }
 

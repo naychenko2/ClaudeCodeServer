@@ -145,8 +145,11 @@ backend нет. `git diff --name-status <base> <head> | scripts/tests-affected.s
 `2a795fc0` (40 локальных .NET-целей, другой SHA `a14528161`) для нового SHA не переиспользуется.
 
 **Обязанность автора нового теста.** Тест, который читает файлы репозитория вне `backend/` и
-`ProjectReference` (каталоги фронта, документы, файлы deploy), обязан дополнить карту селектора
-`ROOT_FILE_OWNER` в `scripts/tests-affected.sh` и его тест `scripts/test_tests_affected.py`.
+`ProjectReference` (каталоги фронта, документы, файлы deploy), обязан дополнить селектор:
+точечную `case`-ветку `classify_file` в `scripts/tests-affected.sh` (по образцу
+`frontend/src/features/team/teamMechanics.ts`) и, если владельца там ещё нет, блок переменных
+«Точечные внешние владельцы» (`MONOLITH`, `PERSONAS_TESTS`, `GUARDS_TESTS`, `TEAM_TESTS`,
+`CODEGRAPH_TESTS`, …) того же скрипта — и его тест `scripts/test_tests_affected.py`.
 Без этого выбор затронутых неполон, а пустой вывод снова становится ложным сигналом.
 
 ## Шарды по классу

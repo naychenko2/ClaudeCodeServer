@@ -11,11 +11,17 @@
 //
 // Synchronized output (DEC 2026) — только capability с fallback: при отсутствии
 // DEC 2026 (TERM без «xterm», TERM_CAPABILITY без sync) кадр пишется прямым потоком.
+//
+// Стиль ячейки в SGR переводит тоже только screen (CLI-TUI-11): он один знает, есть ли
+// в этом терминале цвет (NO_COLOR / TERM=dumb — нет), и он же держит, какой стиль активен
+// сейчас, чтобы не повторять одну и ту же SGR на каждом ряду. Кадр хранит роль, экран —
+// её исполнение.
 
 import { EventEmitter } from 'node:events';
 import type { Writable } from 'node:stream';
 
 import { diffFrames, type Cell, type Frame } from './frame.ts';
+import { styleSgr, type StyleId } from './palette.ts';
 
 /** Нижняя граница окна коалесинга: чаще 16 мс кадр не нужен никогда. */
 export const COALESCE_MIN_MS = 16;
@@ -42,6 +48,12 @@ export type TuiScreenOptions = {
   /** Capability DEC 2026; по умолчанию — вывод по TERM/TERM_CAPABILITY. */
   synchronizedOutput?: boolean;
   /**
+   * Capability цвета (CLI-TUI-11): по умолчанию — вывод по NO_COLOR/TERM (см.
+   * defaultColorCapability). false — ни одного SGR из кадра не выходит: кадр остаётся
+   * читаемым разметкой текста, и это корректный монохром, а не сломанный цвет.
+   */
+  color?: boolean;
+  /**
    * Внешний resize терминала (сигнал от потока вывода) — к владельцу содержания:
    * он пересчитывает свои Rect и зовёт screen.resize() целиком. Без callback screen
    * делает полный кадр на СТАРЫХ областях — этого достаточно для него, но не для
@@ -65,9 +77,26 @@ function defaultSynchronizedCapability(): boolean {
   return /(^|,)sync(,|$)/.test(capability);
 }
 
-/** Последовательности входа/выхода полноэкранного режима — один список на оба пути. */
-const ENTER_MODES = '\x1b[?1049h\x1b[?25l\x1b[?2026h\x1b[?1000h\x1b[?1006h';
-const EXIT_MODES = '\x1b[?1000l\x1b[?1006l\x1b[?2026l\x1b[?25h\x1b[?1049l';
+/**
+ * Capability цвета (CLI-TUI-11): NO_COLOR (https://no-color.org) — цвета нет ни при
+ * каком терминале; TERM=dumb — нет (там и позиционирование читают с трудом). Остальное
+ * — есть: 256 цветов есть в xterm-256color, VTE, Windows Terminal, foot и tmux по
+ * умолчанию, а TERM там может и не быть (Windows), поэтому отсутствующий TERM — не
+ * отказ от цвета. Пустой/не-TTY вывод capability не решает: там нечего красить, и сам
+ * вывод — не терминал.
+ */
+function defaultColorCapability(): boolean {
+  if (process.env.NO_COLOR !== undefined) return false;
+  return (process.env.TERM ?? '') !== 'dumb';
+}
+
+/**
+ * Последовательности входа/выхода полноэкранного режима — один список на оба пути.
+ * Сброс — часть обоих: на вход кадр начинает с терминальных цветов пользователя, на
+ * выход shell не остаётся окрашенным последним рядом кадра.
+ */
+const ENTER_MODES = '\x1b[?1049h\x1b[?25l\x1b[?2026h\x1b[?1000h\x1b[?1006h\x1b[0m';
+const EXIT_MODES = '\x1b[0m\x1b[?1000l\x1b[?1006l\x1b[?2026l\x1b[?25h\x1b[?1049l';
 
 export class TuiScreen {
   private out: Writable;
@@ -78,7 +107,14 @@ export class TuiScreen {
   private clearTimeoutFn: (handle: unknown) => void;
   private coalesceMs: number;
   private synchronized: boolean;
+  private color: boolean;
   private raiseTstp: () => void;
+  /**
+   * Стиль, который сейчас активен в терминале (его знает только писатель). Смена стиля
+   * внутри кадра — SGR на смене, а не на каждом ряду; сам терминал после последнего
+   * ряда остаётся окрашенным, и следующий кадр обязан это знать.
+   */
+  private activeStyle: StyleId = 'default';
 
   /** Писатель владеет экраном: режимы включаются один раз, выход — один раз. */
   private entered = false;
@@ -134,6 +170,7 @@ export class TuiScreen {
     const coalesce = options.coalesceMs ?? COALESCE_MIN_MS;
     this.coalesceMs = Math.min(COALESCE_MAX_MS, Math.max(COALESCE_MIN_MS, coalesce));
     this.synchronized = options.synchronizedOutput ?? defaultSynchronizedCapability();
+    this.color = options.color ?? defaultColorCapability();
     this.onTerminalResize = options.onTerminalResize;
     // По умолчанию останавливается только настоящий процесс: подставный signalSource
     // (тесты) не даёт права трогать реальный процесс теста.
@@ -159,6 +196,9 @@ export class TuiScreen {
     if (this.isTty()) {
       this.write(ENTER_MODES);
       this.modesOn = true;
+      // Сброс в конце входа — не украшение: с него начинается первый кадр, и с него
+      // же начинается то, что знает трекер активного стиля.
+      this.activeStyle = 'default';
     }
     // Размер терминала приходит событием потока вывода (SIGWINCH до Node не доходит):
     // screen владеет и этим входом — иначе «resize отменяет старый diff» никто не зовёт.
@@ -258,6 +298,7 @@ export class TuiScreen {
     if (this.isTty()) {
       this.write(ENTER_MODES);
       this.modesOn = true;
+      this.activeStyle = 'default';
     }
     this.previous = null;
     this.cancelPending();
@@ -269,6 +310,9 @@ export class TuiScreen {
     this.modesOn = false;
     this.write(EXIT_MODES);
     this.setRawMode(false);
+    // Сброс в начале выхода: за нами остаётся обычный терминал с его собственными
+    // цветами — и трекер больше не знает чужой активной стиль.
+    this.activeStyle = 'default';
   }
 
   private setRawMode(mode: boolean): void {
@@ -355,7 +399,15 @@ export class TuiScreen {
     if (this.synchronized) chunks.push('\x1b[?2026h');
     for (const write of diff.writes) {
       chunks.push(`\x1b[${write.row + 1};${write.col + 1}H`);
-      chunks.push(write.text);
+      for (const segment of write.segments) {
+        // SGR — на смене стиля, не на каждом ряду: ряд того же стиля, что уже активен,
+        // не требует ничего. Цвет выключен — ни одного SGR, и это тот же кадр без цвета.
+        if (this.color && segment.style !== this.activeStyle) {
+          chunks.push(styleSgr(segment.style));
+          this.activeStyle = segment.style;
+        }
+        chunks.push(segment.text);
+      }
     }
     if (this.synchronized) chunks.push('\x1b[?2026l');
     this.write(chunks.join(''));
@@ -371,7 +423,7 @@ export class TuiScreen {
     const rows: Cell[][] = [];
     for (let row = 0; row < this.height; row += 1) {
       const line: Cell[] = [];
-      for (let col = 0; col < this.width; col += 1) line.push({ ch: ' ', width: 1 });
+      for (let col = 0; col < this.width; col += 1) line.push({ ch: ' ', width: 1, style: 'default' });
       rows.push(line);
     }
     for (const painter of this.painters.values()) {

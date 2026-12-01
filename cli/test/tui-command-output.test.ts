@@ -38,7 +38,7 @@ function occurrences(buffer: { lines: string[] }, needle: string): number {
 async function sequence(width: number, height: number): Promise<Harness> {
   const h = makeHarness({ width, height, realRegistry: true, feedOutput: true });
 
-  const projectAt = h.buffer().find('AI Home 2')!;
+  const projectAt = h.buffer().find('AI Home')!;
   h.sgr(0, projectAt.col + 1, projectAt.row + 1); // /use p1
   await tick();
 
@@ -62,9 +62,12 @@ for (const [width, height] of [[120, 36], [80, 24]] as const) {
     assert.ok(b.find('▸ Чаты'), 'после команд нет заголовка Чаты');
     assert.ok(b.find('aih ›'), 'после команд нет composer');
     // Строка статуса — на своей строке (у Веры «уехала с 39-й на 33-ю»): её метка —
-    // размер экрана, он печатается только в status.
+    // размер экрана, он печатается только в status. Ниже неё — разделительная линия,
+    // под ней — композер (row height-1).
     const statusAt = b.find(`${width}×${height}`)!;
-    assert.equal(statusAt.row, height - 2, 'status не на своей строке');
+    assert.equal(statusAt.row, height - 3, 'status не на своей строке');
+    assert.ok((b.lines[height - 2] ?? '').startsWith('─'), 'перед композером нет разделительной линии');
+    assert.ok((b.lines[height - 1] ?? '').includes('aih ›'), 'композер не на последней строке');
 
     // Отчётность выбора — ровно один раз на экране (дублей нет).
     assert.equal(occurrences(b, 'Проект выбран'), 1, '«Проект выбран» продублирован');
@@ -104,7 +107,7 @@ test('повторное открытие того же чата не печат
           : [],
   });
 
-  const projectAt = h.buffer().find('AI Home 2')!;
+  const projectAt = h.buffer().find('AI Home')!;
   h.sgr(0, projectAt.col + 1, projectAt.row + 1); // /use p1
   await tick();
 
@@ -114,7 +117,7 @@ test('повторное открытие того же чата не печат
   assert.equal(occurrences(h.buffer(), 'История пуста'), 1, 'первое открытие не напечатал историю ровно один раз');
 
   // Тот же чат второй раз — клик по подсвеченной строке открытого чата (путь вердикта).
-  const sameAt = h.buffer().find('▸ Проектный чат')!;
+  const sameAt = h.buffer().find('▸  Проектный чат')!;
   h.sgr(0, sameAt.col + 1, sameAt.row + 1);
   await tick();
 

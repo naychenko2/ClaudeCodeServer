@@ -53,7 +53,7 @@ class FakeClock {
   }
 }
 
-type HarnessOptions = { width?: number; height?: number; coalesceMs?: number; synchronizedOutput?: boolean };
+type HarnessOptions = { width?: number; height?: number; coalesceMs?: number; synchronizedOutput?: boolean; color?: boolean };
 
 function harness(options: HarnessOptions = {}) {
   const out = new FakeOut();
@@ -68,6 +68,7 @@ function harness(options: HarnessOptions = {}) {
     clearTimeoutFn: (handle) => clock.clear(handle),
     coalesceMs: options.coalesceMs,
     synchronizedOutput: options.synchronizedOutput ?? false,
+    color: options.color,
   });
   const resizeTo = (columns: number, rows: number): void => {
     size = { columns, rows };
@@ -283,4 +284,66 @@ test('screen: layout и hit-test — тот же массив Rect, что по�
   const line = buffer.snapshot().rows[drawer.y]!.slice(0, drawer.width).map((c) => c.ch).join('');
   assert.ok(line.startsWith('список'));
   assert.ok(line.length <= drawer.width);
+});
+
+// ── CLI-TUI-11: стиль кадра доходит до терминала как SGR ──────────────────────
+
+/** Снимник с разноцветной строкой: заливка + приглушённая meta. */
+function styledPainter(size: { width: number; height: number }): () => ReturnType<FrameBuffer['snapshot']> {
+  return () => {
+    const buffer = new FrameBuffer(size.width, size.height);
+    buffer.paintText({ id: 'main', x: 0, y: 0, width: 10, height: 1 }, 'выбранная ', 'selected');
+    buffer.paintText({ id: 'main', x: 10, y: 0, width: 2, height: 1 }, 'meta', 'meta');
+    return buffer.snapshot();
+  };
+}
+
+test('screen: стиль доходит до stdout как SGR; тот же стиль не повторяется на каждом ряду', () => {
+  const { out, clock, screen } = harness({ width: 12, height: 2, color: true });
+  const size = { width: 12, height: 2 };
+  screen.enter();
+  screen.resize();
+  screen.setPainter('main', styledPainter(size));
+  screen.schedule();
+  clock.fire();
+  const raw = out.text;
+  assert.ok(raw.includes('\x1b[48;5;237m'), 'залика выбранной строки не дошла до stdout');
+  assert.ok(raw.includes('\x1b[38;5;255m'), 'цвет текста выбранной строки не дошёл до stdout');
+  assert.ok(raw.includes('\x1b[38;5;249m'), 'приглушённая meta не дошла до stdout');
+  // Одна смена стиля — одна SGR: следующий ряд того же стиля ничего не просит.
+  assert.equal(raw.split('\x1b[38;5;249m').length - 1, 1, 'один и тот же стиль повторяется в выводе');
+  // После цветного ряда следующий текст возвращается к терминальным цветам.
+  assert.ok(raw.includes('\x1b[0m'), 'цветный ряд не сброшен перед следующим текстом');
+});
+
+test('screen: цвета нет (color:false) — ни одного SGR, и текст кадра тот же', () => {
+  const { out, clock, screen } = harness({ width: 12, height: 1, color: false });
+  screen.enter();
+  screen.resize();
+  screen.setPainter('main', styledPainter({ width: 12, height: 1 }));
+  screen.schedule();
+  clock.fire();
+  const raw = out.text;
+  // eslint-disable-next-line no-control-regex
+  assert.ok(!/\x1b\[[0-9;]*m/.test(raw), 'в монохромном выводе есть SGR');
+  assert.ok(raw.includes('выбранная '), 'без цвета текста кадра нет');
+});
+
+test('screen: NO_COLOR снимает capability цвета — SGR нет даже без явной опции', () => {
+  const saved = process.env.NO_COLOR;
+  process.env.NO_COLOR = '1';
+  try {
+    const { out, clock, screen } = harness({ width: 12, height: 1 });
+    screen.enter();
+    screen.resize();
+    screen.setPainter('main', styledPainter({ width: 12, height: 1 }));
+    screen.schedule();
+    clock.fire();
+    // eslint-disable-next-line no-control-regex
+    assert.ok(!/\x1b\[[0-9;]*m/.test(out.text), 'при NO_COLOR в выводе есть SGR');
+    assert.ok(out.text.includes('выбранная '), 'при NO_COLOR текста кадра нет');
+  } finally {
+    if (saved === undefined) delete process.env.NO_COLOR;
+    else process.env.NO_COLOR = saved;
+  }
 });

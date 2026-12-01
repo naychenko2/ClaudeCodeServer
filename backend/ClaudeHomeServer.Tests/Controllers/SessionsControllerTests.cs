@@ -269,6 +269,9 @@ public class SessionsControllerTests : IClassFixture<SessionsControllerTests.Hos
         body.GetProperty("messages").GetArrayLength().Should().Be(100);
         body.GetProperty("hasMore").GetBoolean().Should().BeTrue();
         body.GetProperty("cursor").GetInt32().Should().Be(50);
+        // Оконные поля (W3 A1): страница описана теми же полями, что хвостовой конверт
+        body.GetProperty("start").GetInt32().Should().Be(50);
+        body.GetProperty("total").GetInt32().Should().Be(150);
     }
 
     [Fact]
@@ -350,6 +353,11 @@ public class SessionsControllerTests : IClassFixture<SessionsControllerTests.Hos
         body.GetProperty("messages").GetArrayLength().Should().Be(3);
         body.GetProperty("anchorIndex").GetInt32().Should().Be(5);
         body.GetProperty("anchorFp").GetString().Should().NotBeNullOrEmpty();
+        // Оконные поля (W3 A1): хвост [3..6) описан окном, hasMore — ранние записи есть
+        body.GetProperty("start").GetInt32().Should().Be(3);
+        body.GetProperty("total").GetInt32().Should().Be(6);
+        body.GetProperty("hasMore").GetBoolean().Should().BeTrue();
+        body.GetProperty("cursor").GetInt32().Should().Be(3);
     }
 
     [Fact]
@@ -393,6 +401,138 @@ public class SessionsControllerTests : IClassFixture<SessionsControllerTests.Hos
             $"/api/projects/{otherProjectId}/sessions/nonexistent/history?after=2&fp=x");
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
         projectId.Should().NotBeNullOrEmpty();
+    }
+
+    // --- Оконный контракт (W3 A1): limit у initial/reset, окно в конверте, ранние страницы с fp ---
+
+    // Посев длинной истории с завершённым ходом в конце (якорь n-1). Возвращает id и тот же
+    // список — тест вычисляет из него отпечатки курсоров, как это делает клиент с ответа сервера.
+    private async Task<(string SessionId, List<StoredMessage> Messages)> SeedWindowHistoryAsync(string projectId, int n)
+    {
+        var csid = "window-" + Guid.NewGuid().ToString("N")[..16];
+        using var scope = _factory.Services.CreateScope();
+        var historySvc = scope.ServiceProvider.GetRequiredService<ChatHistoryService>();
+        var messages = Enumerable.Range(0, n - 1).Select(i => (StoredMessage)new StoredTextMessage($"msg-{i}")).ToList();
+        messages.Add(new StoredResultMessage("success", 10, 1));
+        await historySvc.SaveAsync(csid, messages);
+
+        var createResponse = await _client.PostAsJsonAsync($"/api/projects/{projectId}/sessions", new
+        {
+            mode = "auto",
+            resumeSessionId = csid
+        });
+        createResponse.EnsureSuccessStatusCode();
+        var body = JsonSerializer.Deserialize<JsonElement>(await createResponse.Content.ReadAsStringAsync());
+        return (body.GetProperty("id").GetString()!, messages);
+    }
+
+    private async Task<JsonElement> GetHistoryJsonAsync(string url)
+    {
+        var response = await _client.GetAsync(url);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = JsonSerializer.Deserialize<JsonElement>(await response.Content.ReadAsStringAsync());
+        body.ValueKind.Should().Be(JsonValueKind.Object, "оконный ответ — конверт, не плоский массив");
+        return body;
+    }
+
+    [Fact]
+    public async Task GetHistory_AfterMinusOneWithLimit_ОконныйПервыйКадр()
+    {
+        var projectId = await CreateProjectAsync();
+        var (sessionId, _) = await SeedWindowHistoryAsync(projectId, n: 150);
+
+        var body = await GetHistoryJsonAsync(
+            $"/api/projects/{projectId}/sessions/{sessionId}/history?after=-1&limit=100");
+
+        body.GetProperty("reset").GetBoolean().Should().BeTrue();
+        body.GetProperty("messages").GetArrayLength().Should().Be(100, "первый кадр — не больше limit");
+        body.GetProperty("start").GetInt32().Should().Be(50);
+        body.GetProperty("total").GetInt32().Should().Be(150);
+        body.GetProperty("hasMore").GetBoolean().Should().BeTrue();
+        body.GetProperty("cursor").GetInt32().Should().Be(50);
+        body.GetProperty("anchorIndex").GetInt32().Should().Be(149);
+        body.GetProperty("anchorFp").GetString().Should().NotBeNullOrEmpty();
+    }
+
+    [Fact]
+    public async Task GetHistory_AfterWithLimit_УспешныйХвостНеРжется()
+    {
+        var projectId = await CreateProjectAsync();
+        var (sessionId, messages) = await SeedWindowHistoryAsync(projectId, n: 150);
+        var fp = ChatHistoryTail.PrefixFingerprint(messages, 100);
+
+        var body = await GetHistoryJsonAsync(
+            $"/api/projects/{projectId}/sessions/{sessionId}/history?after=100&fp={fp}&limit=10");
+
+        body.GetProperty("reset").GetBoolean().Should().BeFalse();
+        body.GetProperty("messages").GetArrayLength().Should().Be(49, "хвост [101..150) целиком, несмотря на limit=10");
+        body.GetProperty("start").GetInt32().Should().Be(101);
+        body.GetProperty("total").GetInt32().Should().Be(150);
+        body.GetProperty("hasMore").GetBoolean().Should().BeTrue();
+        body.GetProperty("cursor").GetInt32().Should().Be(101);
+    }
+
+    [Fact]
+    public async Task GetHistory_BeforeСFpЯкоря_РанняяСтраницаСОкном()
+    {
+        var projectId = await CreateProjectAsync();
+        var (sessionId, messages) = await SeedWindowHistoryAsync(projectId, n: 150);
+        var anchorFp = ChatHistoryTail.PrefixFingerprint(messages, 149);
+
+        var body = await GetHistoryJsonAsync(
+            $"/api/projects/{projectId}/sessions/{sessionId}/history?before=100&limit=50&fp={anchorFp}");
+
+        body.GetProperty("reset").GetBoolean().Should().BeFalse();
+        body.GetProperty("messages").GetArrayLength().Should().Be(50);
+        body.GetProperty("start").GetInt32().Should().Be(50);
+        body.GetProperty("total").GetInt32().Should().Be(150);
+        body.GetProperty("hasMore").GetBoolean().Should().BeTrue();
+        body.GetProperty("cursor").GetInt32().Should().Be(50);
+        body.GetProperty("anchorIndex").GetInt32().Should().Be(149, "якорь глобальный, даже когда лежит за окном");
+    }
+
+    [Fact]
+    public async Task GetHistory_BeforeСНевернымFp_ResetХвостовойСтраницей()
+    {
+        var projectId = await CreateProjectAsync();
+        var (sessionId, _) = await SeedWindowHistoryAsync(projectId, n: 150);
+
+        var body = await GetHistoryJsonAsync(
+            $"/api/projects/{projectId}/sessions/{sessionId}/history?before=100&limit=50&fp=0000000000000000");
+
+        body.GetProperty("reset").GetBoolean().Should().BeTrue();
+        body.GetProperty("messages").GetArrayLength().Should().Be(50, "хвостовая страница, не полная история");
+        body.GetProperty("start").GetInt32().Should().Be(100);
+        body.GetProperty("hasMore").GetBoolean().Should().BeTrue();
+        body.GetProperty("cursor").GetInt32().Should().Be(100);
+    }
+
+    [Fact]
+    public async Task GetHistory_AfterPlusBefore_400()
+    {
+        var projectId = await CreateProjectAsync();
+        var (sessionId, _) = await SeedWindowHistoryAsync(projectId, n: 10);
+
+        var response = await _client.GetAsync(
+            $"/api/projects/{projectId}/sessions/{sessionId}/history?after=2&before=5");
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest, "окно не выбирается молча");
+    }
+
+    [Fact]
+    public async Task GetHistory_AfterMinusOneСBefore_РанняяСтраницаБезКонфликта()
+    {
+        // after=-1 — «курсора нет»: с before это ранняя страница, а не конфликт (400 — только after>=0)
+        var projectId = await CreateProjectAsync();
+        var (sessionId, _) = await SeedWindowHistoryAsync(projectId, n: 150);
+
+        var body = await GetHistoryJsonAsync(
+            $"/api/projects/{projectId}/sessions/{sessionId}/history?after=-1&before=100&limit=50");
+
+        body.GetProperty("reset").GetBoolean().Should().BeFalse();
+        body.GetProperty("messages").GetArrayLength().Should().Be(50);
+        body.GetProperty("start").GetInt32().Should().Be(50);
+        body.GetProperty("cursor").GetInt32().Should().Be(50);
     }
 
     // --- POST /api/sessions/{sid}/pending/preempt (кнопка «Прервать и отправить») ---

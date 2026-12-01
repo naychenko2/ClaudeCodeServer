@@ -116,4 +116,99 @@ public class ChatsHistoryTailTests(TestWebApplicationFactory factory)
 
         resp.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
+
+    // --- Оконный контракт (W3 A1): паритет с проектной ручкой — limit у first/reset, окно,
+    // ранние страницы с fp, after+before → 400 ---
+
+    [Fact]
+    public async Task ПервыйКадрЛимит_ХвостоваяСтраницаСОкном()
+    {
+        var id = await CreateChatWithHistoryAsync();
+
+        var body = await GetJsonAsync($"/api/chats/{id}/history?after=-1&limit=2");
+
+        body.GetProperty("reset").GetBoolean().Should().BeTrue();
+        body.GetProperty("messages").GetArrayLength().Should().Be(2, "не больше limit");
+        body.GetProperty("start").GetInt32().Should().Be(4);
+        body.GetProperty("total").GetInt32().Should().Be(6);
+        body.GetProperty("hasMore").GetBoolean().Should().BeTrue();
+        body.GetProperty("cursor").GetInt32().Should().Be(4);
+        body.GetProperty("anchorIndex").GetInt32().Should().Be(5);
+    }
+
+    [Fact]
+    public async Task УспешныйХвостСЛимитом_НеРжется()
+    {
+        var id = await CreateChatWithHistoryAsync();
+        var fp = ChatHistoryTail.PrefixFingerprint(TwoTurns(), 2);
+
+        var body = await GetJsonAsync($"/api/chats/{id}/history?after=2&fp={fp}&limit=1");
+
+        body.GetProperty("reset").GetBoolean().Should().BeFalse();
+        body.GetProperty("messages").GetArrayLength().Should().Be(3, "хвост [3..6) целиком, несмотря на limit=1");
+        body.GetProperty("start").GetInt32().Should().Be(3);
+        body.GetProperty("total").GetInt32().Should().Be(6);
+    }
+
+    [Fact]
+    public async Task РанняяСтраницаБезFp_ПрежняяПагинацияСОкном()
+    {
+        var id = await CreateChatWithHistoryAsync();
+
+        var body = await GetJsonAsync($"/api/chats/{id}/history?limit=2&before=3");
+
+        body.GetProperty("reset").GetBoolean().Should().BeFalse();
+        body.GetProperty("messages").GetArrayLength().Should().Be(2);
+        body.GetProperty("start").GetInt32().Should().Be(1);
+        body.GetProperty("total").GetInt32().Should().Be(6);
+        body.GetProperty("hasMore").GetBoolean().Should().BeTrue();
+        body.GetProperty("cursor").GetInt32().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task РанняяСтраницаСFpЯкоря_Совпадение_Страница()
+    {
+        var id = await CreateChatWithHistoryAsync();
+        var anchorFp = ChatHistoryTail.PrefixFingerprint(TwoTurns(), 5);
+
+        var body = await GetJsonAsync($"/api/chats/{id}/history?limit=2&before=3&fp={anchorFp}");
+
+        body.GetProperty("reset").GetBoolean().Should().BeFalse();
+        body.GetProperty("messages").GetArrayLength().Should().Be(2);
+        body.GetProperty("start").GetInt32().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task РанняяСтраницаСНевернымFp_ResetХвостовойСтраницей()
+    {
+        var id = await CreateChatWithHistoryAsync();
+
+        var body = await GetJsonAsync($"/api/chats/{id}/history?limit=2&before=3&fp=0000000000000000");
+
+        body.GetProperty("reset").GetBoolean().Should().BeTrue();
+        body.GetProperty("messages").GetArrayLength().Should().Be(2, "хвост [4..6), не полная история");
+        body.GetProperty("start").GetInt32().Should().Be(4);
+        body.GetProperty("hasMore").GetBoolean().Should().BeTrue();
+        body.GetProperty("cursor").GetInt32().Should().Be(4);
+    }
+
+    [Fact]
+    public async Task AfterPlusBefore_400()
+    {
+        var id = await CreateChatWithHistoryAsync();
+
+        var resp = await _client.GetAsync($"/api/chats/{id}/history?after=2&before=3");
+
+        resp.StatusCode.Should().Be(HttpStatusCode.BadRequest, "окно не выбирается молча");
+    }
+
+    [Fact]
+    public async Task BeforeЗаПределами_400()
+    {
+        var id = await CreateChatWithHistoryAsync();
+
+        var resp = await _client.GetAsync($"/api/chats/{id}/history?limit=2&before=999");
+
+        resp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
 }

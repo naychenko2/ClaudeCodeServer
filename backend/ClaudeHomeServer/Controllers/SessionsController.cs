@@ -302,12 +302,18 @@ public class SessionsController(SessionManager sessions, ProjectManager projects
     // GET /api/projects/{id}/sessions/{sid}/history — история чата.
     // Без параметров пагинации отдаёт ПОЛНЫЙ плоский массив (прежний контракт — старые клиенты
     // не ломаются). С limit и/или before включает постраничный режим и возвращает объект
-    // { messages, hasMore, cursor }: это режет длинную историю (5+ МБ целиком) до ~100
+    // { messages, hasMore, cursor, start, total }: это режет длинную историю (5+ МБ целиком) до ~100
     // сообщений хвоста, а более ранние догружаются по курсору кнопкой «Показать ранее».
     // С after (+ fp) — докачка хвоста (Перф-2 B5): клиент, у которого лента уже в памяти,
-    // просит только записи после курсора; ответ — объект { reset, messages, anchorIndex,
-    // anchorFp }: reset=false — messages = хвост (дописывается), reset=true — messages =
-    // полная история (замена), anchor* — новый курсор для следующего запроса.
+    // просит только записи после курсора. Общий оконный конверт обеих веток (W3 A1):
+    // { reset, messages, anchorIndex, anchorFp, start, total, hasMore, cursor } —
+    // reset=false — messages = хвост (дописывается), reset=true — messages = страница хвоста
+    // (с limit — её последние записи, без limit — прежняя полная история), anchor* — новый
+    // курсор докачки, start/total/hasMore/cursor — окно ответа и курсор ранней страницы.
+    // limit ограничивает initial/reset и ранние страницы, успешный хвост после after не режет.
+    // before с fp — ранняя страница при совпадении fp текущего якоря клиента; несовпадение —
+    // reset с хвостовой страницей; before без fp — прежняя пагинация. after>=0 вместе с
+    // before — 400 (окно не выбирается молча).
     // Гейт (S2d-3e) — путь видимости GetAccessible (ResolveSession → SessionAccess.CanSee, тот же,
     // через который ходит [ProjectScope]): чужой приватный чат неотличим от «нет такого», автору
     // своего приватного и общему чату — как раньше. GetOwned здесь не годился бы: участник-автор
@@ -325,25 +331,16 @@ public class SessionsController(SessionManager sessions, ProjectManager projects
             return NotFound();
         var session = found.Session;
 
+        // after>=0 и before — два разных окна одного запроса: не молча выбираем ветку, а 400
+        // (after=-1 — «курсора нет», он с before допустим как ранняя страница)
+        if (after is >= 0 && before is not null)
+            return BadRequest(new { error = "after и before в одном запросе исключают друг друга" });
+
         var history = await sessions.GetHistoryAsync(sessionId);
 
-        // Курсор докачки (after) — приоритетнее пагинации: клиент пришёл за хвостом, не за страницей
-        if (after is not null)
-        {
-            // Ключ кэша — csid (HistoryKeyOf): отпечатки префиксов не пересчитываются на каждый запрос
-            var tail = ChatHistoryTail.Compute(history, after, fp,
-                _prefixFpCache.GetOrCompute(session.ClaudeSessionId ?? sessionId, history));
-            return Ok(new
-            {
-                reset = tail.Reset,
-                messages = tail.Messages,
-                anchorIndex = tail.AnchorIndex,
-                anchorFp = tail.AnchorFp,
-            });
-        }
-
-        // Ни одного параметра пагинации — прежний контракт: полный список как плоский массив
-        if (limit is null && before is null)
+        // Ни одного параметра окна (fp в одиночку — как раньше: не окно) — прежний контракт:
+        // полный список как плоский массив
+        if (after is null && limit is null && before is null)
             return Ok(history);
 
         // before — индекс, ДО которого (эксклюзивно) отдать сообщения. Несуществующий индекс
@@ -351,8 +348,10 @@ public class SessionsController(SessionManager sessions, ProjectManager projects
         if (before is not null && !ChatHistoryPaginator.IsCursorValid(history.Count, before.Value))
             return BadRequest(new { error = "Курсор before указывает за пределы истории" });
 
-        var page = ChatHistoryPaginator.Slice(history, limit, before);
-        return Ok(page);
+        // Ключ кэша — csid (HistoryKeyOf): отпечатки префиксов не пересчитываются на каждый запрос
+        var window = ChatHistoryTail.Compute(history, after, fp, limit, before,
+            _prefixFpCache.GetOrCompute(session.ClaudeSessionId ?? sessionId, history));
+        return Ok(window);
     }
 
     [HttpDelete("{sessionId}")]

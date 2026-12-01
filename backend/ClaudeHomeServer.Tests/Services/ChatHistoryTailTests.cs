@@ -114,7 +114,7 @@ public class ChatHistoryTailTests
         var history = TwoTurns();
         var fp = ChatHistoryTail.PrefixFingerprint(history, 2);
         var pure = ChatHistoryTail.Compute(history, after: 2, fp);
-        var cached = ChatHistoryTail.Compute(history, after: 2, fp, ChatHistoryTail.AllPrefixFingerprints(history));
+        var cached = ChatHistoryTail.Compute(history, after: 2, fp, prefixFps: ChatHistoryTail.AllPrefixFingerprints(history));
         cached.Reset.Should().Be(pure.Reset);
         cached.AnchorIndex.Should().Be(pure.AnchorIndex);
         cached.AnchorFp.Should().Be(pure.AnchorFp);
@@ -205,5 +205,168 @@ public class ChatHistoryTailTests
         var r = ChatHistoryTail.Compute(history, after: null, fp: null);
         r.AnchorIndex.Should().Be(-1);
         r.AnchorFp.Should().BeNull();
+    }
+
+    // --- Оконный контракт (W3 A1): limit у initial/reset, окно в конверте, паритет страниц ---
+
+    // Генератор длинной истории с завершённым ходом в конце: якорь = N-1, msg-0 — самое старое
+    private static List<StoredMessage> History(int n)
+    {
+        var h = Enumerable.Range(0, n - 1).Select(i => (StoredMessage)new StoredTextMessage($"msg-{i}")).ToList();
+        h.Add(new StoredResultMessage("success", 10, 1));
+        return h;
+    }
+
+    [Fact]
+    public void Compute_ПервыйКадрAfterMinusOneLimit_ResetХвостоваяСтраницаСОкном()
+    {
+        var history = History(150);
+        var r = ChatHistoryTail.Compute(history, after: -1, fp: null, limit: 100);
+
+        r.Reset.Should().BeTrue();
+        r.Messages.Should().HaveCount(100, "первый кадр — не больше limit записей");
+        r.Messages[0].Should().BeSameAs(history[50]);
+        r.Messages[^1].Should().BeSameAs(history[149]);
+        r.Start.Should().Be(50, "start — абсолютный индекс первой записи окна");
+        r.Total.Should().Be(150, "total — сырая длина истории");
+        r.HasMore.Should().BeTrue();
+        r.Cursor.Should().Be(50, "cursor — эксклюзивный before следующей ранней страницы");
+        r.AnchorIndex.Should().Be(149);
+        r.AnchorFp.Should().NotBeNullOrEmpty();
+    }
+
+    [Fact]
+    public void Compute_ResetСЛимитом_ХвостоваяСтраницаНеПолнаяИстория()
+    {
+        // Мутация «reset отдаёт полную историю» краснеет здесь и в следующем тесте
+        var history = History(150);
+
+        var mismatch = ChatHistoryTail.Compute(history, after: 2, fp: "не-тот-отпечаток", limit: 100);
+        mismatch.Reset.Should().BeTrue();
+        mismatch.Messages.Should().HaveCount(100);
+        mismatch.Start.Should().Be(50);
+
+        var beyond = ChatHistoryTail.Compute(history, after: 999, fp: "x", limit: 100);
+        beyond.Reset.Should().BeTrue();
+        beyond.Messages.Should().HaveCount(100);
+        beyond.Start.Should().Be(50);
+    }
+
+    [Fact]
+    public void Compute_ResetБезЛимита_ПрежняяПолнаяИстория()
+    {
+        var history = History(150);
+        var r = ChatHistoryTail.Compute(history, after: -1, fp: null);
+        r.Reset.Should().BeTrue();
+        r.Messages.Should().BeSameAs(history);
+        r.Start.Should().Be(0);
+        r.HasMore.Should().BeFalse();
+        r.Cursor.Should().BeNull();
+    }
+
+    [Fact]
+    public void Compute_ResetЛимитБольшеИстории_ВсяИсторияОкномБезHasMore()
+    {
+        var history = History(10);
+        var r = ChatHistoryTail.Compute(history, after: -1, fp: null, limit: 100);
+        r.Reset.Should().BeTrue();
+        r.Messages.Should().HaveCount(10);
+        r.Start.Should().Be(0);
+        r.HasMore.Should().BeFalse();
+        r.Cursor.Should().BeNull();
+    }
+
+    [Fact]
+    public void Compute_УспешныйХвостСЛимитом_НеРжется()
+    {
+        // Хвост после совпавшего after — все новые записи: limit их режет — клиент потеряет события
+        var history = History(150);
+        var r = ChatHistoryTail.Compute(history, after: 100, ChatHistoryTail.PrefixFingerprint(history, 100), limit: 10);
+
+        r.Reset.Should().BeFalse();
+        r.Messages.Should().HaveCount(49, "хвост [101..150) целиком, несмотря на limit=10");
+        r.Start.Should().Be(101);
+        r.Total.Should().Be(150);
+        r.HasMore.Should().BeTrue();
+        r.Cursor.Should().Be(101);
+    }
+
+    [Fact]
+    public void Compute_РанняяСтраницаBeforeСFpЯкоря_СтраницаДо100СОкном()
+    {
+        var history = History(350);
+        var anchorFp = ChatHistoryTail.PrefixFingerprint(history, 349);
+
+        var r = ChatHistoryTail.Compute(history, after: null, fp: anchorFp, limit: 100, before: 250);
+
+        r.Reset.Should().BeFalse();
+        r.Messages.Should().HaveCount(100);
+        r.Messages[0].Should().BeSameAs(history[150]);
+        r.Start.Should().Be(150);
+        r.Total.Should().Be(350);
+        r.HasMore.Should().BeTrue();
+        r.Cursor.Should().Be(150);
+        r.AnchorIndex.Should().Be(349, "якорь остаётся глобальным, даже когда лежит за пределами окна");
+    }
+
+    [Fact]
+    public void Compute_РанняяСтраницаBeforeБезFp_ПрежняяПагинацияБезReset()
+    {
+        var history = History(350);
+        var r = ChatHistoryTail.Compute(history, after: null, fp: null, limit: 100, before: 250);
+
+        r.Reset.Should().BeFalse();
+        r.Messages.Should().HaveCount(100);
+        r.Start.Should().Be(150);
+        r.HasMore.Should().BeTrue();
+        r.Cursor.Should().Be(150);
+    }
+
+    [Fact]
+    public void Compute_РанняяСтраницаНесовпадениеFp_ResetХвостовойСтраницей()
+    {
+        var history = History(350);
+        var r = ChatHistoryTail.Compute(history, after: null, fp: "не-тот-отпечаток", limit: 100, before: 250);
+
+        r.Reset.Should().BeTrue();
+        r.Messages.Should().HaveCount(100);
+        r.Start.Should().Be(250);
+        r.HasMore.Should().BeTrue();
+        r.Cursor.Should().Be(250);
+    }
+
+    [Fact]
+    public void Compute_ЯкорьЗаОкном_ЯкорьГлобальный()
+    {
+        // Якорь (149) лежит за выданной ранней страницей [0..100) — поля якоря всё равно глобальные
+        var history = History(150);
+        var r = ChatHistoryTail.Compute(history, after: null, fp: null, limit: 100, before: 100);
+        r.Start.Should().Be(0);
+        r.Messages.Should().HaveCount(100);
+        r.HasMore.Should().BeFalse();
+        r.AnchorIndex.Should().Be(149);
+        r.AnchorFp.Should().NotBeNullOrEmpty();
+    }
+
+    [Fact]
+    public void Compute_ЛимитПриРаннейСтранице_ClampMaxLimit()
+    {
+        var history = History(600);
+        var r = ChatHistoryTail.Compute(history, after: null, fp: null, limit: 100_000, before: 600);
+        r.Messages.Should().HaveCount(500, "MaxLimit=500 прежний");
+        r.Start.Should().Be(100);
+    }
+
+    [Fact]
+    public void Compute_ПустаяИсторияAfterMinusOneLimit_ПустоеОкноБезHasMore()
+    {
+        var r = ChatHistoryTail.Compute([], after: -1, fp: null, limit: 100);
+        r.Reset.Should().BeTrue();
+        r.Messages.Should().BeEmpty();
+        r.Start.Should().Be(0);
+        r.Total.Should().Be(0);
+        r.HasMore.Should().BeFalse();
+        r.Cursor.Should().BeNull();
+        r.AnchorIndex.Should().Be(-1);
     }
 }

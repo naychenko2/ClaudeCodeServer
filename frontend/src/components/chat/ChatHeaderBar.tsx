@@ -1344,8 +1344,11 @@ type TurnSnapshot = {
 
 // Один источник состояния хода на всю шапку: идентичность, интервал, секунды, действия.
 // Открытие шторки его не заводит и не обнуляет (шторка — нижестоящее дерево, состояние
-// здесь); смена чата перемонтирует шапку — состояние старого хода не переживает её.
-function useTurnStatus(isWaiting: boolean, items: ChatItem[], enabled: boolean): TurnSnapshot {
+// здесь). Смена чата шапку НЕ перемонтирует: ChatPanel и его шапка рендерятся без key по
+// id сессии (WorkspacePage.tsx:3113, ChatPanel.tsx:2792) — при выборе другого чата живёт
+// тот же экземпляр. Поэтому идентичность хода держится вместе с id чата: состояние,
+// отсчёт и индекс реплики прежнего хода в новый чат не переходят (возврат QA-5).
+function useTurnStatus(chatId: string, isWaiting: boolean, items: ChatItem[], enabled: boolean): TurnSnapshot {
   // Идентичность и состояние текущего хода — тем же счётом, что редьюсер ленты:
   // key — индекс последнего user_message (-1 — его нет), ended — терминальный маркер после него
   let key = -1;
@@ -1360,12 +1363,25 @@ function useTurnStatus(isWaiting: boolean, items: ChatItem[], enabled: boolean):
 
   // Ход живёт в ref, а не в state: интервал обязан переживать перерисовки хода (стрим-дельты
   // меняют items постоянно), а проверка идентичности нужна в эффекте, а не в рендере
-  const turnRef = useRef({ key: -2, startedAt: 0, interval: 0, started: false });
+  const turnRef = useRef({ chatId: '', key: -2, startedAt: 0, interval: 0, started: false });
   const [seconds, setSeconds] = useState(0);
   const [active, setActive] = useState(false);
 
   useEffect(() => {
     const st = turnRef.current;
+    if (st.chatId !== chatId) {
+      // Смена чата на том же экземпляре шапки: прежний ход к новому чату не относится.
+      // Снимается его интервал, обнуляется отсчёт, гасится статус; живой ход нового чата
+      // заведёт свой интервал тем же путём «нового хода» ниже. Внутри одного чата этот
+      // путь не идёт: расхождение (reconcile) ниже не тронуто — статус не сбрасывается.
+      if (st.interval) clearInterval(st.interval);
+      st.chatId = chatId;
+      st.key = -2;
+      st.interval = 0;
+      st.started = false;
+      setSeconds(0);
+      setActive(false);
+    }
     if (enabled && isWaiting && !ended) {
       if (!st.started || st.key !== key) {
         // Новый ход: сначала снимается прежний интервал (прежний ход мог не дожить до финала),
@@ -1392,9 +1408,10 @@ function useTurnStatus(isWaiting: boolean, items: ChatItem[], enabled: boolean):
     // isWaiting=false без терминального маркера — расхождение индикатора (reconcile, сброс
     // после переподключения): лента говорит, что ход не кончен. Статус остаётся, новый ход
     // не заводится: это не новый ход и не новый интервал.
-  }, [enabled, isWaiting, key, ended]);
+  }, [chatId, enabled, isWaiting, key, ended]);
 
-  // Unmount: интервал не должен переживать шапку (смена чата перемонтирует её)
+  // Unmount: интервал не должен переживать шапку (смена чата её не перемонтирует —
+  // состояние снимается по id чата выше, этот путь — закрытие страницы/панели)
   useEffect(() => () => {
     const st = turnRef.current;
     if (st.interval) clearInterval(st.interval);
@@ -1702,7 +1719,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // резерв в мета-строке отдаётся ровно тогда, когда строка действительно нарисована,
   // включая расхождение (isWaiting=false без терминального маркера — reconcile): там
   // индикатор остаётся активным по своему счёту — и остаётся владельцем строки
-  const turn = useTurnStatus(isWaiting, items ?? [], !feature);
+  const turn = useTurnStatus(session.id, isWaiting, items ?? [], !feature);
   const turnLive = turn.active;
   // Физическая ширина мета-строки на мобиле — остаток тач-зоны имени (39…76 px):
   // во время живого хода вся строка принадлежит индикатору (metaRow), поэтому его

@@ -632,6 +632,8 @@ describe('Мобильная шапка: одна строка при видим
 // (useTurnStatus в шапке) и те же границы хода — без второго таймера и опроса; при
 // открытии идущего хода отсчёт не обнуляется, при финале в открытой шторке и при смене
 // чата устаревших деталей нет; тики не озвучиваются (в шторке нет aria-live).
+// Смена чата (к7.3) — на ТОМ ЖЕ экземпляре шапки: remount'а нет (ChatPanel без key по id),
+// поэтому идентичность хода в хуке держится вместе с id чата.
 // Открытие — прямым вызовом обработчика нажатия (reactProps), как его делает тап;
 // модалка шторки — портал в document.body, поэтому поиск подробностей — от body.
 describe('«Шторка»: подробности хода — в существующем переключателе чатов', () => {
@@ -701,19 +703,38 @@ describe('«Шторка»: подробности хода — в сущест�
     act(() => { h.root.unmount(); });
   });
 
-  it('к7.3 · смена чата: в шторке нового чата нет данных чужого хода', () => {
+  it('к7.3 · смена чата на том же экземпляре шапки: ни индикатора, ни данных чужого хода', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     stubHistoryLocation();
-    const a = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
-    openSheet(a.container);
-    expect(textNodes(turnNotes()[0]).join('')).toContain('1 действие');
-    act(() => { a.root.unmount(); });
+    const h = header({ isMobile: true, onBack: () => {}, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    act(() => { vi.advanceTimersByTime(5_000); });
+    openSheet(h.container);
+    expect(textNodes(turnNotes()[0]).join(''), 'ход идёт — детали в открытой шторке').toContain('5 с');
+    // Переход — тем же root'ом, без remount'а: так же, как при выборе чата в шторке.
+    // ChatPanel и его шапка рендерятся без key по id сессии (WorkspacePage.tsx:3113,
+    // ChatPanel.tsx:2792) — состояние старого хода переживает смену чата как есть
+    const render = (over: Record<string, unknown>) => act(() => {
+      h.root.render(createElement(ChatHeaderBar, { ...base, isMobile: true, onBack: () => {}, ...over } as never));
+    });
+    // живой → пустой: в чате без реплик нет ни индикатора, ни подробностей прежнего хода
+    render({ session: { ...session, id: 's-empty' } as Session, isWaiting: false, items: [] });
+    expect(h.turn().length, 'индикатор прежнего хода в пустой чат не перешёл').toBe(0);
+    expect(turnNotes().length, 'и его подробности не перешли').toBe(0);
+    // живой → живой с СОВПАДАЮЩИМ индексом реплики: идентичность по одному индексу здесь
+    // та же (0), поэтому без привязки к чату прежний отсчёт пережил бы переход
+    render({ session: { ...session, id: 's-live' } as Session, isWaiting: true, items: [userMsg, toolUse('t2')] });
+    expect(h.turn().length, 'живой ход нового чата показан').toBe(1);
+    expect(textNodes(h.turn()[0]).join(''), 'видимая форма на 360 — короткая').toBe('идёт');
+    const title = h.turn()[0].getAttribute('title');
+    expect(title, 'секунд прежнего хода нет').not.toContain('5 с');
+    expect(title, 'отсчёт нового хода — со своего нуля').toContain('0 с');
+    expect(title, 'действия — своего хода').toContain('1 действие');
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(h.turn()[0].getAttribute('title'), 'тик идёт от нуля нового хода, а не от 5 с').toContain('1 с');
+    // шторка нового чата — со своими деталями (та же открытая шторка, что была у прежнего)
+    expect(textNodes(turnNotes()[0]).join('')).toBe('идёт · 1 с · 1 действие');
+    act(() => { h.root.unmount(); });
     expect(turnNotes().length, 'со снятой шапкой снята и её шторка').toBe(0);
-    // новый чат, хода нет: открытая шторка — без строки подробностей
-    const b = header({ session: { ...session, id: 's-other' } as Session, isMobile: true, onBack: () => {}, isWaiting: false, items: [userMsg, resultItem] });
-    openSheet(b.container);
-    expect(turnNotes().length, 'чужой ход в новый чат не переносится').toBe(0);
-    act(() => { b.root.unmount(); });
   });
 
   it('к7.4 · чат фичи и чат без хода: подробностей в шторке нет', () => {

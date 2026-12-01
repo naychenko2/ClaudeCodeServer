@@ -1,7 +1,8 @@
 // mode.ts — решение о режиме запуска (CLI-TUI-10, разрез §4).
 // Чистая функция: argv + настройка профиля + возможности терминала → tui | repl | headless.
-// Приоритет: явный флаг > профиль > консервативный REPL. auto-default не включён
-// до ручной матрицы и soak: без флага и без профиля — REPL.
+// Приоритет: явный флаг > профиль > auto-default. Ручная матрица терминалов пройдена
+// (Вера: tmux, ssh, 220×50, 120×40, 80×24, 50×24), поэтому без флага и без профиля —
+// TUI на поддержанном терминале, строковый — где полноэкранный невозможен.
 //
 // Границы решения:
 //  • не-TTY — headless: тот же понятный отказ, что был; никаких ANSI и alternate screen;
@@ -14,7 +15,7 @@
 /** Явный флаг из argv: --tui | --no-tui | нет флага. */
 export type ModeFlag = 'tui' | 'no-tui' | null;
 
-/** Значение ui.mode в UI-prefs профиля; null — настройки нет (default REPL). */
+/** Значение ui.mode в UI-prefs профиля; null — настройки нет (default: TUI на поддержанном терминале). */
 export type ProfileMode = 'tui' | 'repl' | 'auto' | null;
 
 export type TerminalCapabilities = {
@@ -89,8 +90,10 @@ export function supportsTuiTerminal(caps: TerminalCapabilities): boolean {
 
 /**
  * Решение о режиме. Порядок: противоречие флагов → не-TTY (headless, что бы ни просили
- * флаги) → явный флаг → профиль → default REPL. Профильный auto выбирает TUI только
- * при двух TTY и поддержанном терминале; default-а auto нет.
+ * флаги) → явный флаг → профиль → auto-default: TUI при двух TTY и поддержанном
+ * терминале, иначе REPL. Явный --tui при неподдержанном терминале — ошибка, а не
+ * подмена: молчаливый REPL скрыл бы то, что человек просил; безявный default такой
+ * просьбы не делает — там строковый путь без объяснений корректен.
  */
 export function resolveMode(
   argv: readonly string[],
@@ -113,7 +116,7 @@ export function resolveMode(
   if (profile === 'auto') {
     return supportsTuiTerminal(caps) ? { kind: 'tui' } : { kind: 'repl' };
   }
-  // Флага нет и настройки нет: первый релиз — REPL. auto-default — только после
-  // ручной матрицы и soak (решение разреза §4), здесь его нет.
-  return { kind: 'repl' };
+  // Флага нет и настройки нет: auto-default. Ручная матрица пройдена (решение §4
+  // снято этой доработкой): на поддержанном терминале — TUI, иначе — строковый.
+  return supportsTuiTerminal(caps) ? { kind: 'tui' } : { kind: 'repl' };
 }

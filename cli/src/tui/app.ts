@@ -1,43 +1,45 @@
 // TuiApp — владелец «Минимального» экрана (CLI-TUI-9).
 // Он единственный соединяет клавиши и мышь с существующими путями: TuiInput →
-// TuiModalStack → TuiIntent → ОДИН dispatch в CommandRegistry / ОДИН вызов
+// TuiModalStack → действия TuiActions → ОДИН dispatch в CommandRegistry / ОДИН вызов
 // LiveSession. Ни клавиатура, ни мышь не вызывают REST или Hub напрямую: путь к
 // серверу только через реестр команд и контроллер.
+//
+// CLI-TUI-15: сам путь к LiveSession/CommandRegistry — в actions.ts (именованные
+// вызовы, общий pending-флаг), снимник и его revision-guard — в snapshot-binding.ts.
+// Этот файл держит только UI: intent'ы, слои, черновик, окна списков и кадр.
 //
 // Что он хранит: TuiUiState (focus/modal/query/drawer/scroll/page/selectedId/draft)
 // и окна списков (ListNavigator по stable id). Чего он НЕ хранит: ленты и серверного
 // статуса — лента и всё о ходе читаются из SessionSnapshot на каждый кадр; порядок и
 // данные каталога — из CatalogStore (его epoch-гейр решает, какой ответ принят).
 //
-// Конкурентность: два intent'а одного действия не дают двух вызовов (pending-флаг на
-// dispatch открытия); поздний снимник с older revision не перетирает свежий кадр
-// экрана; каталог перечитывается на его revision. Черновик человека не затирается
-// ничем, кроме явного редактирования: permission/help/queue его не трогают,
-// composer_restore заполняет только пустой composer.
+// Конкурентность: два intent'а одного действия не дают двух вызовов (pending-флаг —
+// у общего actions-контроллера); поздний снимник с older revision не перетирает
+// свежий кадр экрана; каталог перечитывается на его revision. Черновик человека не
+// затирается ничем, кроме явного редактирования: permission/help/queue его не
+// трогают, composer_restore заполняет только пустой composer.
 
 import type { Readable } from 'node:stream';
 
-import { PERSONAL_SCOPE_KEY, RECENT_LIMIT, type CatalogChat, type SearchOutcome, type Unsubscribe } from '../catalog/store.ts';
-import type { RecentOpenRecord } from '../config.ts';
+import { PERSONAL_SCOPE_KEY, RECENT_LIMIT } from '../catalog/store.ts';
 import {
   completionInput,
   filterByPrefix,
   formatHelpLines,
   helpLines,
-  isCommandAvailable,
-  reportCommandError,
   type CommandContext,
   type CommandRegistry,
   type HelpState,
 } from '../terminal/commands.ts';
-import { InterruptChain } from '../terminal/interrupt-chain.ts';
-import type { LiveSession } from '../session/controller.ts';
-import type { SessionSnapshot, SnapshotListener } from '../session/snapshot.ts';
+import type { SessionSnapshot } from '../session/snapshot.ts';
+import { TuiActions } from './actions.ts';
+import type { CatalogLoader, CatalogSource, LiveScreen, RecentSource } from './contracts.ts';
 import type { Frame } from './frame.ts';
 import { TuiModalStack, type FocusRegion, type LayerKey, type ModalKind, type TuiIntent } from './focus.ts';
 import { mapTuiEvent, type TuiEvent } from './input.ts';
 import { hitTestRegion, layoutRegions, type Rect } from './layout.ts';
 import { ListNavigator } from './list-navigator.ts';
+import { SnapshotBinding } from './snapshot-binding.ts';
 import { TuiScreen } from './screen.ts';
 import {
   feedDisplayLines,
@@ -56,38 +58,9 @@ import {
   type UiAction,
 } from './view.ts';
 
-/** Загрузка каталога выбранного scope (совпадает с CatalogLive.setProject). */
-export type CatalogLoader = {
-  setProject(projectId: string | null): Promise<void>;
-};
-
-/**
- * Экран читает живой вид: шов LiveSession (отправка, прерывание, разрешения) плюс
- * снимник и подписка на него — то, что публично отдаёт ChatSessionController.
- */
-export type LiveScreen = LiveSession & {
-  snapshot(): SessionSnapshot;
-  subscribe(listener: SnapshotListener): () => void;
-};
-
-/** Read-only срез каталога, который читает экран (именно его getters, не мутации). */
-export type CatalogSource = {
-  scopeKeys(): string[];
-  project(id: string): { id: string; name: string } | undefined;
-  projectChatCount(projectId: string): number;
-  chatsOf(scopeKey: string): string[];
-  chat(id: string): Readonly<CatalogChat> | undefined;
-  recentView(records: readonly RecentOpenRecord[], serverUrl: string, userId: string): RecentOpenRecord[];
-  filterScope(scopeKey: string, filter: string): string[];
-  searchChats(query: string): SearchOutcome;
-  subscribe(listener: () => void): Unsubscribe;
-};
-
-/** Срез «Недавних» текущего профиля (тот же, что даёт RecentStore). */
-export type RecentSource = {
-  forProfile(): RecentOpenRecord[];
-  record(chatId: string, projectId: string | null, openedAt: string): void;
-};
+// Публичные контракты экрана — в contracts.ts; реэкспорт держит старый путь импорта
+// (index.ts и тесты импортировали их из app.ts — он не меняется).
+export type { CatalogLoader, CatalogSource, LiveScreen, RecentSource } from './contracts.ts';
 
 export type TuiAppOptions = {
   screen: TuiScreen;
@@ -119,14 +92,6 @@ export type TuiAppOptions = {
 
 const PERSONAL_ID = PERSONAL_SCOPE_KEY;
 
-/** Разбор строки composer: «/имя аргументы» или обычный текст. */
-function splitDraft(text: string): { name: string; args: string[] } | null {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith('/')) return null;
-  const parts = trimmed.split(/\s+/);
-  return { name: parts[0]!, args: parts.slice(1) };
-}
-
 /** Последняя по построению запись, накрывающая точку: строка конкретнее области. */
 function lastHit(hitmap: readonly HitEntry[], x: number, y: number): HitEntry | undefined {
   let found: HitEntry | undefined;
@@ -154,7 +119,10 @@ export class TuiApp {
   private readonly onExit: (() => void) | undefined;
 
   private readonly stack = new TuiModalStack();
-  private readonly interruptChain = new InterruptChain();
+  /** Общий шов к LiveSession/CommandRegistry: pending-флаг открытия и цепочка Ctrl+C — здесь. */
+  private readonly actions: TuiActions;
+  /** Снимник и его revision-guard: единственный путь снимков к этому экрану. */
+  private readonly snapshotBinding: SnapshotBinding;
 
   // Окна списков — по stable id (ListNavigator), не по индексу живого массива.
   private readonly navProjects: ListNavigator;
@@ -176,10 +144,7 @@ export class TuiApp {
 
   private regions: Rect[] = [];
   private hitmap: HitEntry[] = [];
-  private snapshotNow: SessionSnapshot;
   private stopped = false;
-  /** Открытие в полёте: второй intent открытия не начинает второй запрос. */
-  private openInFlight = false;
 
   private unsubscribers: Array<() => void> = [];
 
@@ -201,7 +166,24 @@ export class TuiApp {
     this.navRecent = new ListNavigator(() => this.recentRows().map((row) => row.chatId));
     this.navChats = new ListNavigator(() => this.chatRows().map((row) => row.id));
 
-    this.snapshotNow = this.live.snapshot();
+    this.actions = new TuiActions({
+      live: this.live,
+      registry: this.registry,
+      commandContext: this.commandContext,
+      loader: this.loader,
+      catalog: this.catalog,
+      recent: this.recent,
+      hooks: {
+        chatOpened: (chatId: string): void => { this.navChats.select(chatId); },
+        clearDraft: (): void => { this.draft = ''; this.draftCursor = 0; },
+        scheduleFrame: (): void => { this.scheduleFrame(); },
+        requestStop: (): void => { this.stop(); },
+      },
+    });
+    this.snapshotBinding = new SnapshotBinding({
+      live: this.live,
+      onSnapshot: (snapshot: SessionSnapshot): void => { this.onSnapshot(snapshot); },
+    });
   }
 
   /** Подключиться к данным и включить экран. Порядок один: режимы → подписки → кадр. */
@@ -231,7 +213,7 @@ export class TuiApp {
     // кадр; подключается ДО первого resize, чтобы первый кадр не был пустым.
     this.screen.setPainter('app', () => this.renderFrame());
     this.unsubscribers.push(this.catalog.subscribe(() => this.onCatalogChange()));
-    this.unsubscribers.push(this.live.subscribe((snapshot) => this.onSnapshot(snapshot)));
+    this.unsubscribers.push(this.snapshotBinding.subscribe());
     this.resize();
   }
 
@@ -424,7 +406,7 @@ export class TuiApp {
       chats: this.chatRows(),
       search: this.searchOutcome,
       help: this.helpShown,
-      session: this.snapshotNow,
+      session: this.snapshotBinding.snapshot(),
       busy: this.live.isBusy(),
       notice: this.startupNotice,
     });
@@ -490,7 +472,7 @@ export class TuiApp {
         this.openFilter();
         return;
       case 'interrupt':
-        await this.handleInterrupt();
+        this.handleInterrupt();
         return;
       case 'eof':
         await this.live.denyPendingOnEof();
@@ -561,77 +543,25 @@ export class TuiApp {
     return null; // feed и composer — не списки
   }
 
+  /** Открыть выбранное: ровно один именованный вызов общего actions-шва. */
   private async openSelected(region: FocusRegion): Promise<void> {
-    if (this.openInFlight) return; // два intent'а — не два запроса
+    if (this.actions.isOpenInFlight()) return; // два intent'а — не два запроса
     if (region === 'projects') {
       const id = this.navProjects.selectedId();
       if (id === null) return;
-      await this.dispatchCommand('/use', [id === PERSONAL_ID ? 'personal' : id]);
+      await this.actions.openProject(id);
       return;
     }
-    if (region === 'chats') {
-      const id = this.navChats.selectedId();
-      if (id === null) return;
-      await this.dispatchCommand('/open', [id]);
-      return;
-    }
-    if (region === 'recent') {
-      const id = this.navRecent.selectedId();
-      if (id === null) return;
+    if (region === 'chats' || region === 'recent') {
       // Открытие «Недавнего» — существующий /open по id: history-ручка и join идут
       // по projectId самого чата (commands.ts: readHistoryOf/openThroughLive).
-      await this.dispatchCommand('/open', [id]);
+      const navigator = region === 'chats' ? this.navChats : this.navRecent;
+      const id = navigator.selectedId();
+      if (id === null) return;
+      await this.actions.openChat(id);
       return;
     }
     // feed: Enter в ленте не открывает и не отправляет ничего — действия нет.
-  }
-
-  /** Единственный путь к команде: тот же реестр, что читает REPL. */
-  private async dispatchCommand(name: string, args: string[]): Promise<void> {
-    const spec = this.registry.find((item) => item.name === name);
-    if (spec === undefined) {
-      this.commandContext.renderer.error(`Неизвестная команда: ${name} — /help перечисляет доступное.`);
-      this.scheduleFrame();
-      return;
-    }
-    if (!isCommandAvailable(spec, this.commandContext)) {
-      this.commandContext.renderer.error(`Команда ${name} сейчас недоступна.`);
-      this.scheduleFrame();
-      return;
-    }
-    if (name === '/use' || name === '/open') this.openInFlight = true;
-    try {
-      await spec.run(this.commandContext, args);
-      if (name === '/use') {
-        const projectId = this.commandContext.ctx.current.projectId;
-        await this.loader.setProject(projectId);
-      }
-      if (name === '/open') {
-        const opened = this.commandContext.ctx.current.chat;
-        if (opened !== null && opened !== undefined) {
-          // Scope открытого чата грузится по его собственному projectId — тот же
-          // порядок, по которому /open читает его history-ручку.
-          await this.loader.setProject(opened.projectId ?? null);
-          this.navChats.select(opened.id);
-          void this.recordRecent(opened.id);
-        }
-      }
-    } catch (err) {
-      // Отказ команды — существующий путь reportCommandError, без unhandled rejection.
-      reportCommandError(this.commandContext.renderer, err);
-    } finally {
-      this.openInFlight = false;
-      this.scheduleFrame();
-    }
-  }
-
-  private async recordRecent(chatId: string): Promise<void> {
-    const chat = this.catalog.chat(chatId);
-    try {
-      this.recent.record(chatId, chat?.projectId ?? null, new Date().toISOString());
-    } catch {
-      // «Недавние» не должны ронять экран: отказ записи — отсутствие строки, не падение.
-    }
   }
 
   private async submit(): Promise<void> {
@@ -642,7 +572,7 @@ export class TuiApp {
     }
     if (top === 'search') {
       const row = this.searchOutcome?.rows[this.searchIndex];
-      if (row !== undefined) await this.dispatchCommand('/open', [row.chatId]);
+      if (row !== undefined) await this.actions.openChat(row.chatId);
       return;
     }
     if (top === 'help') {
@@ -660,54 +590,27 @@ export class TuiApp {
       this.scheduleFrame();
       return;
     }
-    // Композер. NO_LINE: пустая строка не становится сообщением.
-    const text = this.draft.trim();
-    if (text === '') return;
-    const command = splitDraft(text);
-    this.draft = '';
-    this.draftCursor = 0;
-    this.interruptChain.reset();
-    if (command !== null) {
-      // Эхо набранной команды — строка ленты (тот же смысл, что breakStreamLine-эхо в
-      // REPL): человек видит, что он выполнил. В TUI его рисует кадр; прямая запись в
-      // stdout сдвинула бы строки мимо него (доработка CLI-TUI-9). Реплику печатает
-      // контроллер сам (send → «Вы: …») — второй эхо той же строки не нужен.
-      this.live.presentExternal?.({ kind: 'print', text, style: 'command' });
-      if (command.name === '/quit') {
-        this.stop();
-        return;
-      }
-      if (command.name === '/help') {
-        this.showHelp();
-        return;
-      }
-      await this.dispatchCommand(command.name, command.args);
+    // Композер: NO_LINE и «/help» как намерения экрана — здесь; сама строка, её эхо
+    // и «/quit» (через requestStop) — в общем submitText; черновик снимается по hook'у
+    // ДО исполнения, кадр после своих изменений поднимает сам шов.
+    const outcome = await this.actions.submitText(this.draft);
+    if (outcome.kind === 'empty' || outcome.kind === 'quit') return;
+    if (outcome.kind === 'help') {
+      this.showHelp();
       return;
     }
-    await this.live.send(text);
     this.scheduleFrame();
   }
 
   private async answerPermission(line: string): Promise<void> {
-    const answered = await this.live.answerPermission(line);
+    const answered = await this.actions.answerPermission(line);
     if (answered) this.stack.closeExternal('permission');
     this.scheduleFrame();
   }
 
-  private async handleInterrupt(): Promise<void> {
-    const action = this.interruptChain.press(this.live.isBusy(), this.live.turnSeq());
-    if (action.exit) {
-      this.stop();
-      return;
-    }
-    if (this.live.isBusy()) {
-      await this.live.interrupt();
-    } else if (action.clear) {
-      // В покое первый Ctrl+C снимает набранное (тот же смысл, что в REPL).
-      this.draft = '';
-      this.draftCursor = 0;
-    }
-    this.scheduleFrame();
+  /** Ctrl+C: цепочка и её исходы (снять черновик / прервать / выйти) — в общем шве. */
+  private handleInterrupt(): void {
+    void this.actions.interrupt();
   }
 
   /** «?»-справка: пустой composer без слоёв, символ ? — открыть справку (макет). */
@@ -724,7 +627,7 @@ export class TuiApp {
     if (this.draft === '') return;
     this.draft = '';
     this.draftCursor = 0;
-    this.interruptChain.reset();
+    this.actions.resetInterruptChain();
     this.scheduleFrame();
   }
 
@@ -768,7 +671,7 @@ export class TuiApp {
         this.draftCursor = this.draft.length;
         break;
     }
-    this.interruptChain.reset();
+    this.actions.resetInterruptChain();
     this.scheduleFrame();
   }
 
@@ -872,7 +775,7 @@ export class TuiApp {
       // Колесо над лентой — её прокрутка; границы — по display-строкам той же раскладки,
       // что рисует кадр: прокрутка и покраска по одним строкам, второй копии раскладки нет.
       const mainRect = this.regions.find((entry) => entry.id === 'main');
-      const lines = feedDisplayLines(this.startupNotice, this.snapshotNow, mainRect?.width ?? 0);
+      const lines = feedDisplayLines(this.startupNotice, this.snapshotBinding.snapshot(), mainRect?.width ?? 0);
       const maxScroll = Math.max(0, lines.length - 1);
       this.scroll = Math.max(0, Math.min(maxScroll, this.scroll - delta * 3));
       this.stack.setFocus('feed');
@@ -909,22 +812,22 @@ export class TuiApp {
   private async runAction(action: UiAction): Promise<void> {
     // Открытие с пути мыши — тот же guard, что у openSelected: второй intent, пока
     // первый в полёте, не начинает второй запрос (один физический клик может прийти
-    // и как две последовательности терминала).
-    if ((action.type === 'openProject' || action.type === 'openChat' || action.type === 'openRecent') && this.openInFlight) {
+    // и как две последовательности терминала). Выбор строки при этом не трогается.
+    if ((action.type === 'openProject' || action.type === 'openChat' || action.type === 'openRecent') && this.actions.isOpenInFlight()) {
       return;
     }
     switch (action.type) {
       case 'openProject':
         this.navProjects.select(action.id);
-        await this.dispatchCommand('/use', [action.id === PERSONAL_ID ? 'personal' : action.id]);
+        await this.actions.openProject(action.id);
         return;
       case 'openChat':
         this.navChats.select(action.id);
-        await this.dispatchCommand('/open', [action.id]);
+        await this.actions.openChat(action.id);
         return;
       case 'openRecent':
         this.navRecent.select(action.chatId);
-        await this.dispatchCommand('/open', [action.chatId]);
+        await this.actions.openChat(action.chatId);
         return;
       case 'focusRegion':
         this.stack.setFocus(action.region);
@@ -952,13 +855,13 @@ export class TuiApp {
         this.scheduleFrame();
         return;
       case 'queueOpen':
-        await this.dispatchCommand('/queue', []);
+        await this.actions.runCommand('/queue', []);
         return;
       case 'helpOpen':
         this.showHelp();
         return;
       case 'newChat':
-        await this.dispatchCommand('/new', []);
+        await this.actions.runCommand('/new', []);
         return;
       case 'allowPermission':
         await this.answerPermission('y');
@@ -967,7 +870,7 @@ export class TuiApp {
         await this.answerPermission('n');
         return;
       case 'searchPick':
-        await this.dispatchCommand('/open', [action.chatId]);
+        await this.actions.openChat(action.chatId);
         return;
       case 'submitDraft':
         await this.submit();
@@ -1008,10 +911,11 @@ export class TuiApp {
     this.scheduleFrame();
   }
 
+  /**
+   * Принятый снимник (guard revision — в snapshot-binding, до этого метода):
+   * экран реагирует только на разрешение — открыть/закрыть его слой.
+   */
   private onSnapshot(snapshot: SessionSnapshot): void {
-    // Снимник применяется по revision: поздний кадр старого поколения не перетирает вид.
-    if (snapshot.revision < this.snapshotNow.revision) return;
-    this.snapshotNow = snapshot;
     if (snapshot.permissionCount > 0 && this.stack.top !== 'permission') {
       const key = this.stack.openLayer('permission');
       this.layerKeys.set('permission', key);

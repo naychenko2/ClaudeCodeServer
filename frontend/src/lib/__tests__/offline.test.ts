@@ -26,6 +26,8 @@ function jsonResponse(data: unknown, status = 200) {
     ok: status >= 200 && status < 300,
     status,
     statusText: `HTTP ${status}`,
+    // Форма реального Response: request() читает заголовок ETag на каждом успешном GET
+    headers: { get: () => null },
     json: async () => data,
     text: async () => JSON.stringify(data),
   };
@@ -295,7 +297,7 @@ describe('request: потолок веса по-чатовой записи (F3-
     // guard такую запись пропускает в стор как раньше.
     fetchMock.mockResolvedValue({
       ok: true, status: 200, statusText: 'OK',
-      json: async () => 1, text: async () => 12345 as unknown as string,
+      json: async () => 1, text: async () => 12345 as unknown as string, headers: { get: () => null },
     });
 
     await offline.request<number>(chatUrl, { chatScope: 'c1' });
@@ -590,7 +592,9 @@ describe('request: HTTP-ошибки', () => {
 
     await expect(offline.request('/projects')).rejects.toThrow('внутренняя ошибка');
     expect(offline.isOnline()).toBe(true);
-    expect(idbGet).not.toHaveBeenCalled();
+    // Чтение стора до fetch — легитимно (поиск тега условного GET на первом GET вкладки),
+    // инвариант прежний в своей сути: ошибочный ответ в кэш не пишется
+    expect(idbSet).not.toHaveBeenCalled();
   });
 });
 

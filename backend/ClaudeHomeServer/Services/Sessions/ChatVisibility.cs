@@ -217,7 +217,10 @@ public sealed class ChatVisibility
                 return;
             }
             var key = SessionHistory.HistoryKeyOf(info);
-            var stored = _history.LoadAsync(key).GetAwaiter().GetResult();
+            // Синхронный контракт (метод под VisibilityLock): прямой синхронный читатель.
+            // С H3 LoadAsync настоящий async и GetAwaiter().GetResult() на нём был бы
+            // блокировкой запросного потока; здесь её нет — LoadSync читает файл напрямую.
+            var stored = _history.LoadSync(key);
             if (TurnAccumulator.RewriteAttachedPaths(stored, map))
                 _history.SaveAsync(key, stored).GetAwaiter().GetResult();
         }

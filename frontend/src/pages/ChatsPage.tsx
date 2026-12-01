@@ -103,11 +103,23 @@ export function ChatsPage({ auth, onLogout, onHubTab }: Props) {
   // Список и так сидит в chats для рендера ChatList; Set считаем из него
   const availableChatIds = useMemo(() => new Set(chats.map(c => c.id)), [chats]);
 
-  const refresh = () => api.chats.list().then(setChats).catch(() => {});
+  // Замер L1 (базовый снимок волны 2, разрез §6.4): первичная загрузка помечена
+  // performance.mark/measure — поведение не меняется. Поллинг и refetch не мерятся:
+  // замеряется только первое открытие.
+  const refresh = (initial = false) => {
+    if (initial) performance.mark('cpw2:sessions-request-start');
+    return api.chats.list().then((list) => {
+      if (initial) {
+        performance.mark('cpw2:sessions-fresh-applied');
+        performance.measure('cpw2:sessions-fresh', 'cpw2:sessions-request-start', 'cpw2:sessions-fresh-applied');
+      }
+      setChats(list);
+    }).catch(() => {});
+  };
 
   // Первичная загрузка + поллинг + realtime-обновление статусов через user-группу
   useEffect(() => {
-    refresh();
+    refresh(true);
     // Пауза на скрытой вкладке + догон: час фоновых агентов не должен жечь сеть опросом
     const stop = startVisiblePoll(refresh, 5000);
     if (auth.id) joinUser(auth.id).catch(() => {});

@@ -90,6 +90,10 @@ export interface CacheEntry<T = unknown> {
   // по числу записей не ограничивает тяжёлые истории чата (до 2,5 МБ на чат).
   // У старых записей поля нет — считаем нулём.
   bytes?: number;
+  // ETag условного GET (L2) ответа — рядом с телом. Кладёт request() при 200 с тегом;
+  // читает etagFor() при первом GET вкладки, чтобы повторный GET шёл с If-None-Match.
+  // У записей до появления слоя условного GET поля нет — запрос пойдёт полным 200.
+  etag?: string;
 }
 
 export function idbGet<T = unknown>(key: string): Promise<CacheEntry<T> | undefined> {

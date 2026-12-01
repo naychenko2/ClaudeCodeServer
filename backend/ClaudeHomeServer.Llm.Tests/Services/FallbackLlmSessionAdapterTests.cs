@@ -181,6 +181,7 @@ public class FallbackLlmSessionAdapterTests
         TurnRunLog? turnRuns = null,
         ITurnEventBus? events = null,
         Func<TurnStartTimings>? startTimings = null,
+        Func<(int Calls, long MsTotal)?>? drainTimings = null,
         Func<bool>? isChildTurn = null)
     {
         var session = new Session { Model = model, Provider = provider, OwnerId = ownerId };
@@ -216,6 +217,7 @@ public class FallbackLlmSessionAdapterTests
             egress: egress,
             events: events,
             startTimings: startTimings,
+            drainTimings: drainTimings,
             // конструктор требует признак; тест без признака — не ребёнок
             isChildTurn: isChildTurn ?? (() => false),
             // Пауза повтора при лежащем канале — миллисекунды: ждать продовые 5 с в тесте нельзя
@@ -311,6 +313,57 @@ public class FallbackLlmSessionAdapterTests
         await WaitForAsync(() => plain is not null, "turn/completed без замеров");
 
         plain!.RecallMemoryMs.Should().BeNull("замеров нет — null, не 0");
+    }
+
+    // Дельта drain в паспорте (CP2-00, вердикт a2026082/M4): замыкание вызывается ОДИН раз на
+    // паспорт (оно обнуляет счётчики — второй вызов вернул бы нули), null («ватчера не было»)
+    // до паспорта НЕ подменяется нулём, а настоящий (0, 0) доезжает. Убрать присвоение
+    // DrainCalls/DrainMsTotal в finally (или вернуть подмену ?? (0, 0) в фабрике) — краснеет он.
+    [Fact]
+    public async Task ПаспортНесётДельтуDrain_ИОтличаетНетВатчера()
+    {
+        var pool = BuildPool("acc-a");
+        var bus = new TurnEventBus();
+        TurnRunPassport? captured = null;
+        bus.OnNotification<TurnCompleted>(e => { captured = e.Passport; return Task.CompletedTask; });
+        // Счётчик вызовов: дельта снимается одним Invoke на паспорт
+        var invokes = 0;
+        var (sut, inner) = BuildSut(pool, events: bus,
+            drainTimings: () => { invokes++; return (3, 42L); });
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("ход с сабагентами");
+        await WaitForAsync(() => captured is not null, "turn/completed с паспортом");
+
+        captured!.DrainCalls.Should().Be(3, "дельта drain за ход доезжает до паспорта");
+        captured.DrainMsTotal.Should().Be(42L);
+        invokes.Should().Be(1, "замыкание с обнулением зовётся один раз на паспорт");
+
+        // Вторая половина: настоящий ноль (ход был без drain'а) — доезжает как (0, 0)
+        var bus2 = new TurnEventBus();
+        TurnRunPassport? zeroPassport = null;
+        bus2.OnNotification<TurnCompleted>(e => { zeroPassport = e.Passport; return Task.CompletedTask; });
+        var (sut2, inner2) = BuildSut(pool, events: bus2, drainTimings: () => (0, 0L));
+        inner2.Scripts.Enqueue(() => inner2.Emit(Success()));
+
+        await sut2.SendMessageAsync("ход без drain'а");
+        await WaitForAsync(() => zeroPassport is not null, "turn/completed с нулевой дельтой");
+
+        zeroPassport!.DrainCalls.Should().Be(0, "настоящий ноль доезжает, не превращаясь в null");
+        zeroPassport.DrainMsTotal.Should().Be(0L);
+
+        // Третья половина: без фабрики («ватчера не было») — null в паспорте, а не (0, 0)
+        var bus3 = new TurnEventBus();
+        TurnRunPassport? plain = null;
+        bus3.OnNotification<TurnCompleted>(e => { plain = e.Passport; return Task.CompletedTask; });
+        var (sut3, inner3) = BuildSut(pool, events: bus3);
+        inner3.Scripts.Enqueue(() => inner3.Emit(Success()));
+
+        await sut3.SendMessageAsync("ход без ватчера");
+        await WaitForAsync(() => plain is not null, "turn/completed без фабрики drain");
+
+        plain!.DrainCalls.Should().BeNull("ватчера не было — null, не (0, 0)");
+        plain.DrainMsTotal.Should().BeNull("ватчера не было — null, не (0, 0)");
     }
 
     [Fact]

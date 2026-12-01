@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { ChatItem, ServerMessage, TeamEscalationKind, SessionTeamImplement } from '../../types';
-import { applyServerMessage, normalizeHistory, serverHistoryNewer, adoptServerHistory, historyTurnFinished, initialChatState, consumeComposerRestore, teamImplementSnapshot, retryableInterruptedIndex, type ChatState } from '../chatReducer';
+import { applyServerMessage, normalizeHistory, createHistoryNormalizer, serverHistoryNewer, adoptServerHistory, historyTurnFinished, initialChatState, consumeComposerRestore, teamImplementSnapshot, retryableInterruptedIndex, type ChatState } from '../chatReducer';
 
 // --- Хелперы ---
 
@@ -1211,6 +1211,108 @@ describe('normalizeHistory', () => {
       { kind: 'workflow_progress', toolUseId: 'нет-такого', isDone: true, agents: [] },
     ];
     expect(normalizeHistory(raw)).toEqual([{ kind: 'text', text: 'один' }]);
+  });
+});
+
+// --- createHistoryNormalizer: золотые тесты H4 ---
+// Инкрементальная нормализация (снимок на границе + продолжение от него) обязана
+// давать ровно тот же массив, что полный normalizeHistory: нормализация — левый
+// свёртка, состояние на границе — полное его продолжение. Каждая грань свёртки,
+// которая видит записи ДО границы (derive-перенос, фолбэк даты, merge в чужой
+// tool_use, схлопывание «ошибка+подмена»), — отдельным случаем: разрыв ровно по
+// месту, где эта грань переходит границу.
+
+describe('createHistoryNormalizer: золотые — инкремент равно сильному normalizeHistory', () => {
+  const golden = (raw: unknown[], split: number, opts?: { deriveSpeakers?: boolean }) => {
+    const full = normalizeHistory(raw, opts);
+    const first = createHistoryNormalizer(opts);
+    for (const m of raw.slice(0, split)) first.feed(m);
+    const state = first.snapshot();
+    const second = createHistoryNormalizer(opts);
+    second.seed(state);
+    for (const m of raw.slice(split)) second.feed(m);
+    expect(second.result()).toEqual(full);
+  };
+
+  it('derive-разделитель на стыке префикса и хвоста', () => {
+    golden([
+      { kind: 'user_message', text: 'привет' },
+      { kind: 'text', text: 'ответ первой', personaId: 'p1' },
+      { kind: 'result', subtype: 'success' },
+      { kind: 'user_message', text: 'а вторая?' },
+      { kind: 'text', text: 'ответ второй', personaId: 'p2' },
+      { kind: 'result', subtype: 'success' },
+    ], 3, { deriveSpeakers: true });
+  });
+
+  it('фолбэк даты error без своей даты через границу', () => {
+    golden([
+      { kind: 'user_message', text: 'вопрос', timestamp: 100 },
+      { kind: 'text', text: 'ответ', timestamp: 200 },
+      { kind: 'result', subtype: 'success' },
+      { kind: 'error', text: 'сорвалось на следующем ходу' },
+      { kind: 'result', subtype: 'success' },
+    ], 3);
+  });
+
+  it('workflow_progress из хвоста вмерживается в tool_use префикса', () => {
+    golden([
+      { kind: 'tool_use', id: 'wf1', name: 'Workflow', input: {}, result: 'Transcript dir: /x' },
+      { kind: 'text', text: 'после' },
+      { kind: 'result', subtype: 'success' },
+      { kind: 'workflow_progress', toolUseId: 'wf1', isDone: true, agents: [{ id: 'a1', prompt: 'сделай', isDone: true }] },
+      { kind: 'result', subtype: 'success' },
+    ], 3);
+  });
+
+  it('схлопывание «ошибка + подмена» через границу: маркер в хвосте гасит ошибку префикса', () => {
+    golden([
+      { kind: 'user_message', text: 'вопрос' },
+      { kind: 'error', text: 'API Error: 529 Overloaded' },
+      { kind: 'session_started', model: 'glm-5.2', mode: 'default' },
+      { kind: 'model_switched', model: 'glm-5.2', previousModel: 'claude-opus-4-8', reason: 'provider_error' },
+      { kind: 'text', text: 'ответ' },
+    ], 2);
+  });
+
+  it('разрыв внутри идущего хода (нестабильный хвост): частичные записи хвоста нормализуются как целиком', () => {
+    golden([
+      { kind: 'user_message', text: 'первый' },
+      { kind: 'text', text: 'ответ 1' },
+      { kind: 'result', subtype: 'success' },
+      { kind: 'user_message', text: 'второй' },
+      { kind: 'tool_use', id: 't2', name: 'Bash', input: {}, result: null },
+      { kind: 'text', text: 'печат' },
+    ], 4);
+  });
+
+  it('пустой префикс и пустой хвост: крайние границы тоже равны', () => {
+    const raw = [{ kind: 'text', text: 'один' }, { kind: 'result', subtype: 'success' }];
+    golden(raw, 0);
+    golden(raw, raw.length);
+  });
+
+  it('снимок не мутируется продолжением: префикс курсора остаётся прежним массивом', () => {
+    // В префиксе — tool_use: его карточка единственная, что нормализатор правит на
+    // месте (workflow_progress перечит items[idx]); с копией ссылок ([...items])
+    // такая правка осталась бы невидимой — сравнение глубоким клоном (X-3, R-L3)
+    const wf = { kind: 'workflow_progress', toolUseId: 't1', isDone: true, agents: [{ id: 'a1', prompt: 'сделай', isDone: true }] };
+    const raw = [{ kind: 'text', text: 'один' }, { kind: 'tool_use', id: 't1', name: 'Bash', input: {}, result: 'ok' }, { kind: 'text', text: 'два' }];
+    const first = createHistoryNormalizer();
+    for (const m of raw.slice(0, 2)) first.feed(m);
+    const state = first.snapshot();
+    const before = structuredClone(state); // глубокая копия: не только структура массива, но содержимое карточек
+    const itemsBefore = state.items; // и сама идентичность массива
+    const second = createHistoryNormalizer();
+    second.seed(state);
+    for (const m of raw.slice(2)) second.feed(m);
+    // Продолжение, которое ТРОГАЕТ префикс: workflow_progress по tool_use префикса.
+    // Без копирования в seed оно перечитало бы карточку снимка на месте
+    second.feed(wf);
+    expect(state.items).toBe(itemsBefore); // массив снимка — тот же
+    expect(state).toEqual(before); // и его содержимое не изменилось — глубоко, с карточками
+    // Продолжение от снимка структурно равно полной нормализации той же последовательности
+    expect(second.result()).toEqual(normalizeHistory([...raw, wf]));
   });
 });
 

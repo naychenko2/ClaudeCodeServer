@@ -24,9 +24,11 @@ let projectsApi: typeof import('../api').projectsApi;
 
 beforeEach(async () => {
   vi.resetModules();
+  // headers — как у настоящего Response: .get() есть и без заголовка отдаёт null
   fetchMock = vi.fn().mockResolvedValue({
     ok: true, status: 200, statusText: 'OK',
     json: async () => ({}), text: async () => '',
+    headers: { get: () => null },
   });
   vi.stubGlobal('fetch', fetchMock);
   vi.stubGlobal('navigator', { onLine: true });

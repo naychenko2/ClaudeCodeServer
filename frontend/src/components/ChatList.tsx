@@ -48,6 +48,11 @@ interface Props {
 // Режимы группировки глобального списка: реестра тегов у него нет — только Дни/Без
 const GROUP_BY_OPTIONS: ChatGroupBy[] = ['days', 'none'];
 
+// Тестовый шов (аналог __builds в SessionList): счётчики построения мемоизированных
+// производных. Тест мемоизации (components/__tests__/ChatList.memo.test.ts) мерит
+// ими точное число пересчётов на каждую смену зависимости.
+export const __builds = { filtered: 0, scoped: 0 };
+
 export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited, onDeleted, onArchive, isMobile = false, workflowRunningFor, bare = false }: Props) {
   const online = useOnline();
   // «Сохранить в заметки» — только при включённой подсистеме заметок (см. SessionList)
@@ -94,7 +99,17 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
 
   // Применение фильтров (единый предикат — общий с проектным списком чатов)
   const isVisible = matchChatFilter(filters);
-  const filteredChats = chats.filter(isVisible);
+  // Мемоизировано (L3), как в SessionList: производные пересобираются по смене
+  // своих исходных данных (chats/filters), а не на каждый рендер. isVisible —
+  // новое замыкание каждый рендер, его исходные данные покрывает зависимость filters.
+  const filteredChats = useMemo(
+    () => {
+      __builds.filtered++;
+      return chats.filter(isVisible);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- исходные данные предиката — filters
+    [chats, filters],
+  );
   // Фильтр применяется ко всем узлам дерева (не только к корням) — множество видимых
   // чатов совпадает с плоским списком. Сборка леса мемоизирована — hover по карточке
   // (hoveredId) не пересобирает дерево; isVisible пересоздаётся каждый рендер, его
@@ -102,7 +117,15 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
   // readVersion — пересчёт счётчика непрочитанных свёрнутых веток при отметке прочтения
   const readVersion = useReadStateVersion();
   const tree = useMemo(
-    () => buildChatTreeRows(chats, { isVisible, collapsedIds, expandedIds, activeId, sortOrder, bgWorkIds }),
+    () => {
+      // Замер L1 (разрез §6.4): сборка дерева и сортировка глобального списка —
+      // фаза «группировка+сортировка» обычного режима (тот же маркер, что в SessionList)
+      performance.mark('cpw2:group-tree:start');
+      const t = buildChatTreeRows(chats, { isVisible, collapsedIds, expandedIds, activeId, sortOrder, bgWorkIds });
+      performance.mark('cpw2:group-tree:end');
+      performance.measure('cpw2:group-tree', 'cpw2:group-tree:start', 'cpw2:group-tree:end');
+      return t;
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [chats, sortOrder, collapsedIds, expandedIds, activeId, filters, bgWorkIds, readVersion],
   );
@@ -111,7 +134,13 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
   // подмножеству: в режиме архива бейдж иначе врал бы на весь список,
   // а в обычном — записывал в «скрытые фильтрами» убранные в архив чаты, которые
   // сбросом фильтров не возвращаются.
-  const scoped = chats.filter(c => isArchivedChat(c) === filters.archivedOnly);
+  const scoped = useMemo(
+    () => {
+      __builds.scoped++;
+      return chats.filter(c => isArchivedChat(c) === filters.archivedOnly);
+    },
+    [chats, filters.archivedOnly],
+  );
   // Скрыто фильтрами — одинаково для плоского и дерева: множество видимых чатов одно
   const hiddenCount = scoped.length - filteredChats.length;
 

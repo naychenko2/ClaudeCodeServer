@@ -711,7 +711,10 @@ public sealed class TurnProcessHost
     internal void RecordUserInterrupt(string sessionId, SessionEntry entry)
     {
         if (entry.Accumulator is not { } acc || !acc.OnUserInterrupted()) return;
-        _sessionHistory.SaveAccumulatorSnapshot(entry, $"отметка прерывания хода ({sessionId})");
+        // H2: маркер прерывания durable до выхода — ход не закрывается, но диск обязан
+        // получить последнее состояние (реплику и маркер) сразу, не через окно очереди.
+        // Синхронный барьер через consumer'а: блокировка на время записи (мс).
+        _sessionHistory.FlushAccumulatorSnapshot(entry);
     }
 
     // Возврат зависшего чата в рабочее состояние: снимаем ожидающую карточку, выбрасываем
@@ -759,9 +762,14 @@ public sealed class TurnProcessHost
 
     private async Task ReviveStuckSessionAsync(string sessionId, SessionEntry entry)
     {
-        await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Active);
+        // Инвариант: чат показан активным ⇒ объяснение уже в ленте. Карточка «ход сброшен»
+        // (и её рассылка) — раньше смены статуса. Регресс a7ee1a52b: consumer записи на
+        // Task.Run, рассылка опаздывала за поллингом статуса — клиент/тест видели Active
+        // без карточки. Порядок внутри карточки («запись → рассылка», durable до видимого)
+        // не меняется: здесь лишь не пускаем Active раньше, чем карточка дошла до ленты.
         await _sessionHistory.AddWorkLoopStoppedNoticeAsync(sessionId, "stuck_reset",
             "Зависший ход сброшен — чат снова доступен.");
+        await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Active);
     }
 
     // «Стоп» замораживает очередь (не чистит): сообщения остаются ждать возобновления,
@@ -954,6 +962,10 @@ public sealed class TurnProcessHost
     // → убийство процессов.
     internal void KillProcesses()
     {
+        // H2: один FlushAll истории до гашения адаптеров: горячие снимки в полёте (окно до
+        // 2с) при остановке иначе терялись бы — немедленный сброс последних состояний всех
+        // аккумуляторов, с ожиданием до 15с (тот же потолок, что у гашения адаптеров).
+        _sessionHistory.FlushAllAccumulators(_sessions.Values);
         // Дебаунс-таймер MarkRead здесь НЕ сбрасывается: фасад делает это синхронно
         // (FlushPendingSave) ДО этого вызова — порядок в комментарии выше. Отложенная
         // запись не теряется, SaveSessions() завершается на том же потоке, без гонки с

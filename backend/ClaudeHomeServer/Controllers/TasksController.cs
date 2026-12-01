@@ -959,7 +959,12 @@ public class TasksController(
             return StatusCode(503, new { error = "Подсистема задач выключена на этом сервере" });
         // Сессии владельца → узкий снимок (id, taskId, projectId, archived). GetAllOwnedBy
         // отдаёт только живые сессии владельца: чужие/удалённые id чатов в снимок не попадают.
-        return Ok(features.BuildIndex(UserId, SessionSnapshot(), projectId));
+        // Условный GET — тот же приём, что у списков чатов (ETagJsonResult): индекс перечитывается
+        // опросом. Переведён на ETag после замера побайтовой стабильности (профиль L2,
+        // docs/research/chat-perf-wave2-l2-profile-2026-11.md): 100 повторных сериализаций
+        // неизменного входа — 100/100 совпадений. Изменение задач/сессий меняет тело и тег;
+        // вход per-owner (UserId), межпользовательского кэша нет; 503 остаётся раньше всего.
+        return new ETagJsonResult(features.BuildIndex(UserId, SessionSnapshot(), projectId));
     }
 
     // Узкий снимок сессий владельца (id, taskId, projectId, archived, model, personaId) — единый

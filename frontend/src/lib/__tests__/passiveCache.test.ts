@@ -35,7 +35,7 @@ function storageStub(init: Record<string, string> = {}) {
     removeItem: (k: string) => { m.delete(k); },
   };
 }
-const json = (data: unknown) => ({ ok: true, status: 200, statusText: 'OK', json: async () => data, text: async () => JSON.stringify(data) });
+const json = (data: unknown) => ({ ok: true, status: 200, statusText: 'OK', headers: { get: () => null }, json: async () => data, text: async () => JSON.stringify(data) });
 const own = (owner: string) => [...fake.store.keys()].filter(k => k.startsWith(`offline:${owner}:`));
 
 let offline: typeof import('../offline');

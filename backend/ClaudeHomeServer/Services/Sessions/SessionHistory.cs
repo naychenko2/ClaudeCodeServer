@@ -19,12 +19,32 @@ public sealed class SessionHistory
     private readonly ChatHistoryService _history;
     private readonly SessionStore _store;
     private readonly ILogger<SessionHistory> _log;
+    // Окно коалесцирования горячих снимков (H1): History:SnapshotCoalesceMs, дефолт 2000,
+    // диапазон 0…5000 (границы — у SessionHistoryWriteQueue). Значение ЖДЁТ РЕШЕНИЯ АНДРЕЯ
+    // (разрез §4); до него — рекомендация разреза. Конфиг вне диапазона берётся границей.
+    private readonly int _snapshotCoalesceMs;
+    // Журнал метрик очереди (data/logs/history-write-lag-*.jsonl) — один на стор,
+    // передаётся каждому аккумулятору при создании
+    private readonly HistoryWriteLagLog? _lagLog;
 
-    public SessionHistory(ChatHistoryService history, SessionStore store, ILogger<SessionHistory> log)
+    public SessionHistory(ChatHistoryService history, SessionStore store, ILogger<SessionHistory> log,
+        IConfiguration? config = null)
     {
         _history = history;
         _store = store;
         _log = log;
+        if (config is not null)
+        {
+            _snapshotCoalesceMs = config.GetValue("History:SnapshotCoalesceMs",
+                SessionHistoryWriteQueue.DefaultCoalesceMs);
+            _lagLog = HistoryWriteLagLog.Create(config);
+        }
+        else
+        {
+            // Конфига нет (тесты и сборки без него): дефолтное окно, журнал метрик не ведётся
+            _snapshotCoalesceMs = SessionHistoryWriteQueue.DefaultCoalesceMs;
+            _lagLog = null;
+        }
     }
 
     // Сериализует внеходовые операции над историей сессии (lazy-init аккумулятора,
@@ -103,7 +123,9 @@ public sealed class SessionHistory
             // Ответ CLI переключит ключ на ClaudeSessionId (SessionStartedMessage → SetSaveKey)
             var key = HistoryKeyOf(entry.Info);
             var existingHistory = await _history.LoadAsync(key);
-            entry.Accumulator = new TurnAccumulator(existingHistory, key);
+            // Окно коалесцирования и журнал метрик — от стора к аккумулятору: очередь
+            // живёт с ним (H1)
+            entry.Accumulator = new TurnAccumulator(existingHistory, key, _snapshotCoalesceMs, _lagLog);
         });
     }
 
@@ -113,6 +135,52 @@ public sealed class SessionHistory
     {
         if (entry.Accumulator is not { } acc) return;
         DeferredRun.FireAndForget(acc.SaveSnapshotAsync(_history), what);
+    }
+
+    // H2: durable-сброс последнего состояния (синхронный барьер): маркер прерывания обязан
+    // быть на диске до выхода из RecordUserInterrupt. Ход не закрывается — барьер через
+    // очередь пишет последнее состояние без FlushAsync. Блокирует поток вызова на время
+    // записи (мс); consumer живёт на thread pool, дедлока нет.
+    // Хвост H2 (ревью 3add7392 п.4): сбой записи НЕ уходит пользователю ошибкой «Стоп» —
+    // до H2 он был лишь строкой в stderr (fire-and-forget), и возврат к ней же лучше, чем
+    // IOException через весь InterruptCore в хаб. Отметка при этом не теряется: она уже в
+    // аккумуляторе (живая лента показывает её сразу), сбой касается только durable-части.
+    // Потолок 15 с — тот же, что у FlushAllAccumulators: зависший диск не должен держать
+    // запросный поток бесконечно; при потолке запись остаётся в полёте (consumer допишет).
+    internal void FlushAccumulatorSnapshot(SessionEntry entry)
+    {
+        if (entry.Accumulator is not { } acc) return;
+        try
+        {
+            if (!acc.FlushPendingAsync(_history).Wait(TimeSpan.FromSeconds(15)))
+                _log.LogWarning("Сброс отметки «Стоп» ({SessionId}) не уложился в 15 с", entry.Info.Id);
+        }
+        catch (AggregateException ex)
+        {
+            _log.LogWarning(ex.GetBaseException(), "Сброс отметки «Стоп» ({SessionId}) не записан", entry.Info.Id);
+        }
+    }
+
+    // H2 (shutdown): немедленный сброс последних состояний ВСЕХ аккумуляторов — один
+    // FlushAll внутри KillAllProcesses. Барьеры ставятся до гашения адаптеров: горячие
+    // снимки в полёте (окно до 2с) при остановке иначе терялись бы (хвост tool_result).
+    // Синхронно, с потолком 15с — тот же потолок, что у гашения адаптеров; сбой записи
+    // логируется и остановку не роняет.
+    internal void FlushAllAccumulators(IEnumerable<SessionEntry> entries)
+    {
+        var flushes = entries.Where(e => e.Accumulator is not null)
+            .Select(e => e.Accumulator!.FlushPendingAsync(_history))
+            .ToArray();
+        if (flushes.Length == 0) return;
+        try
+        {
+            if (!Task.WaitAll(flushes, TimeSpan.FromSeconds(15)))
+                Console.Error.WriteLine("[SessionHistory] FlushAll истории при остановке не уложился в 15 с");
+        }
+        catch (AggregateException ex)
+        {
+            Console.Error.WriteLine($"[SessionHistory] FlushAll истории при остановке: {ex.GetBaseException().Message}");
+        }
     }
 
     // Awaitable-вариант снимка (W2-INTAKE): приёму уточнения идущего хода нужен факт «снимок уже
@@ -130,7 +198,14 @@ public sealed class SessionHistory
     {
         if (!_store.Sessions.TryGetValue(sessionId, out var entry) || entry.Accumulator is not { } acc) return;
         acc.Append(new StoredWorkLoopStoppedMessage(reason, text));
-        await acc.SaveSnapshotAsync(_history);
+        // Сбой записи не роняет публикацию карточки (тот же контракт, что у SavePlanCardAsync и
+        // AppendStoredAsync): барьер логируется, карточка остаётся в аккумуляторе — следующий
+        // барьер допишет её на диск; рассылка WorkLoopStoppedMessage уходит всегда.
+        try { await acc.SaveSnapshotAsync(_history); }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Сохранение истории после карточки остановки ({SessionId}) не удалось", sessionId);
+        }
         await _store.BroadcastAsync(sessionId, new WorkLoopStoppedMessage(reason, text));
     }
 
@@ -159,7 +234,13 @@ public sealed class SessionHistory
             return;
 
         acc.Append(new StoredWorkLoopStoppedMessage(reason, text));
-        await acc.SaveSnapshotAsync(_history);
+        // Тот же контракт, что у AddWorkLoopStoppedNoticeAsync: сбой записи не роняет
+        // публикацию карточки server_restart — логируем и рассылаем всегда.
+        try { await acc.SaveSnapshotAsync(_history); }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "Сохранение истории после карточки server_restart ({SessionId}) не удалось", sessionId);
+        }
         await _store.BroadcastAsync(sessionId, new WorkLoopStoppedMessage(reason, text));
     }
 
@@ -253,6 +334,10 @@ public sealed class SessionHistory
 
     // Чтение ленты без досчёта цен: досчёт fal/glif — забота фасада (склейка с TurnCostLedger),
     // здесь её нет намеренно — иначе история зависела бы от журнала цен, а журнал пишет в историю.
+    // Холодная ветка — read-only путь через LRU ChatHistoryService (H3): повторное открытие
+    // неактивного чата не перечитывает диск. Ветка аккумулятора — живой мутабельный список,
+    // кэш её не касается. Доступ (owner/visible) проверяет вызывающий до этого метода —
+    // кэш ключуется csid и не может сделать скрытый чат видимым.
     public async Task<IReadOnlyList<StoredMessage>> GetHistoryAsync(string sessionId)
     {
         if (!_store.Sessions.TryGetValue(sessionId, out var entry))
@@ -262,7 +347,7 @@ public sealed class SessionHistory
         if (entry.Accumulator != null)
             list = entry.Accumulator.GetAll();
         else
-            list = await _history.LoadAsync(HistoryKeyOf(entry.Info));
+            list = await _history.LoadReadOnlyAsync(HistoryKeyOf(entry.Info));
 
         return list;
     }
@@ -342,8 +427,9 @@ public sealed class SessionHistory
     // или где мы хотим объединить чтение с мутацией в одной WithTeamState-транзакции
     // (S4 — гонка возврата стадии). Реализация безопасна для синхронного вызова: у
     // активного чата читает Accumulator напрямую (исторически тот же путь без явного
-    // lock), у неактивного — LoadAsync(...).GetAwaiter().GetResult() (метод фактически
-    // синхронен: Task.FromResult, см. ChatHistoryService.LoadAsync).
+    // lock), у неактивного — LoadSync: прямой синхронный читатель (тот же разбор, что у
+    // LoadAsync, без обёртки async в блок; с H3 LoadAsync настоящий async и
+    // GetAwaiter().GetResult() на нём был бы блокировкой потока).
     internal IReadOnlyList<TeamEscalation> GetOpenTeamEscalationsSync(string sessionId)
     {
         if (!_store.Sessions.TryGetValue(sessionId, out var entry)) return [];
@@ -354,7 +440,7 @@ public sealed class SessionHistory
         if (entry.Info.ClaudeSessionId is not string key) return [];
         try
         {
-            var stored = _history.LoadAsync(key).GetAwaiter().GetResult();
+            var stored = _history.LoadSync(key);
             return stored.OfType<StoredTeamEscalationMessage>()
                 .Where(m => !m.Escalation.Resolved)
                 .Select(m => m.Escalation).ToList();
@@ -384,8 +470,22 @@ public sealed class SessionHistory
                 acc.OnTeamPlanUpdated(req.Plan.Id, req.Plan, req.Approved);
             else
                 acc.OnTeamPlan(req.Plan);
-            DeferredRun.FireAndForget(acc.SaveSnapshotAsync(_history),
-                $"сохранение истории после правки карточки плана ({sessionId})");
+            // Барьер ждём, а не fire-andforget (регресс H2-хвоста a7ee1a52b, дефект 0fdf380a):
+            // до старта consumer'а через Task.Run первый снимок дописывался на том же потоке
+            // и карточка была на диске к return метода; теперь без await'а она в полёте —
+            // а на этот факт опираются и читатель (TeamWaveService.cs:215 «SavePlanCardAsync —
+            // синхронно до return/release»), и «после-рестартовый» путь (GetTeamPlanAsync/
+            // FindActivePlanAsync читают план с диска), и сам тест m1 (TeamWaveServiceTests.
+            // StartWave_ДваНезависимыхСнимкаПланаПослеРестарта). Жёсткий сбой процесса в окне
+            // коалесцирования иначе терял бы только что опубликованный план — источник правды
+            // автономного цикла. Путь редкий (публикация/раздача/перевыдача — не read-loop),
+            // цена барьера — одна запись; сбой диска не роняет публикацию: карточка остаётся
+            // в аккумуляторе, следующий барьер допишет (тот же контракт, что у AppendStoredAsync).
+            try { await acc.SaveSnapshotAsync(_history); }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "Сохранение истории после правки карточки плана ({SessionId}) не удалось", sessionId);
+            }
             return true;
         }
 

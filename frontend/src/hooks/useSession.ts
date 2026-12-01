@@ -7,7 +7,7 @@ import { api } from '../lib/api';
 import { applyHistoryReply, cursorQuery, type HistoryCursor } from '../lib/historyTail';
 import { denialCodeOf, denialTextOf } from '../features/projects/members/participantGate';
 import { getMeSnapshot } from '../lib/defaultPersona';
-import { applyServerMessage, normalizeHistory, serverHistoryNewer, resolveCardsFromHistory, adoptServerHistory, historyTurnFinished, initialChatState, consumeComposerRestore, teamImplementSnapshot, turnAlreadyEnded, type ChatState, type PendingChatMessage, type ComposerRestore } from '../lib/chatReducer';
+import { applyServerMessage, serverHistoryNewer, resolveCardsFromHistory, adoptServerHistory, historyTurnFinished, initialChatState, consumeComposerRestore, teamImplementSnapshot, turnAlreadyEnded, type ChatState, type PendingChatMessage, type ComposerRestore } from '../lib/chatReducer';
 
 // --- Модульный персистентный стор ---
 // Состояние живёт на уровне модуля и переживает переключение между сессиями.
@@ -62,18 +62,26 @@ const MAX_CACHED_SESSIONS = 8;
 // бюджета возможен только весом «последней покинутой». Число меняется одной строкой.
 const COLD_BUDGET_BYTES = 24 * 1024 * 1024;
 
-// Курсоры докачки истории (перф-2 B5): sid → сырая история прошлой загрузки + якорь сервера.
-// Со вторым открытием чата просим у сервера только хвост после якоря, а не всю историю
-// целиком (до 2,5 МБ). Склейка и сброс — lib/historyTail.
+// Курсоры докачки истории (перф-2 B5): sid → нормализованный префикс прошлой загрузки
+// с переносом нормализатора + якорь сервера. Со вторым открытием чата просим у сервера
+// только хвост после якоря, а не всю историю целиком (до 2,5 МБ); при подтверждённом
+// отпечатке нормализуется только хвост (H4). Склейка и сброс — lib/historyTail.
 // Инвариант «курсор ⇔ лента»: курсор существует ровно пока в сторе есть лента этого чата —
 // отдельного штучного потолка у курсоров нет. Выселили сессию (evictColdSessions) — курсор
 // уходит вместе с ней; осиротевших курсоров (без ленты) быть не может.
 const _cursors = new Map<string, HistoryCursor>();
 
+// Результат применённой загрузки истории: items — нормализованная лента (полная,
+// структурно равная normalizeHistory по всей сырой истории); authoritative — ленту
+// надо заменить БЕЗ сверки «новее?»: пере-нормализация из-за смены deriveSpeakers,
+// старая нормализованная лента заведомо неправдива и сверкой по длине не ловится
+interface LoadResult { items: ChatItem[]; authoritative: boolean }
+
 // История чата: у проектной сессии — через /projects/{id}/sessions, у чата вне проекта — через /chats.
-// Возвращает ПОЛНУЮ сырую историю (склеенную из прошлой загрузки и хвоста), поэтому
-// normalizeHistory и serverHistoryNewer работают с ней так же, как с загруженной целиком.
-async function loadHistory(sid: string, projectId?: string): Promise<unknown[]> {
+// Возвращает НОРМАЛИЗОВАННУЮ ленту (префикс из курсора + нормализованный хвост), равную
+// normalizeHistory по полной истории, поэтому serverHistoryNewer и adoptServerHistory
+// работают с ней так же, как с загруженной целиком.
+async function loadHistory(sid: string, projectId?: string): Promise<LoadResult> {
   // Гонка двух загрузок подряд (hover-warm → открытие, конец хода): если для этого sid уже
   // летит запрос, ждём его — курсор из его ответа свежее, и наш уйдёт хвостом, а не полным
   // after=-1. Self-цикла нет: свой promise в _historyInFlight ставит loadHistoryOnce ПОСЛЕ
@@ -82,7 +90,13 @@ async function loadHistory(sid: string, projectId?: string): Promise<unknown[]> 
   if (inFlight) { try { await inFlight; } catch { /* чужой полёт упал — снимаем свой снимок заново */ } }
 
   const prev = _cursors.get(sid);
-  const q = cursorQuery(prev);
+  // Флаг нормализации текущей сессии. Префикс курсора построен со своим флагом
+  // (HistoryCursor.deriveSpeakers): флаг изменился — префикс построен по другому правилу
+  // и хвостом не продолжается, а хвостовой ответ не несёт записей префикса — просим
+  // полную историю и правим ленту ей (authoritative)
+  const derive = getState(sid).isGroup === true;
+  const renormalize = !!prev && prev.deriveSpeakers !== derive;
+  const q = renormalize ? { after: -1 } : cursorQuery(prev);
   // Вес ответа мерит api по телу ответа (та же мера, что у офлайн-кэша, F3-S1a) —
   // обязательный аргумент applyHistoryReply с F3-S2a
   let replyBytes = 0;
@@ -95,7 +109,17 @@ async function loadHistory(sid: string, projectId?: string): Promise<unknown[]> 
   const reply = await (projectId && !getMeSnapshot().isChild
     ? api.sessions.getHistoryTail(projectId, sid, q, onBytes)
     : api.chats.getHistoryTail(sid, q, onBytes));
-  const applied = applyHistoryReply(prev, q, reply, replyBytes);
+  // Проверка поколения (H4): пока запрос был в полёте, по этому sid уже применён ответ
+  // НОВОЕЙ загрузки (курсор заменён другой загрузкой) — наш снимок поздний: не обязан
+  // править ленту и не обязан откатывать курсор к старому якорю. Снятый курсор (сброс
+  // до «оболочки») — не «новее»: такой ответ применяется как есть (F3-S3b: лента
+  // завершённого хода возвращается вместе со снятием оболочки)
+  const now = _cursors.get(sid);
+  if (now && now !== prev) {
+    const cur = _store.get(sid);
+    return { items: cur?.items ?? [], authoritative: false };
+  }
+  const applied = applyHistoryReply(prev, q, reply, replyBytes, derive);
   if (applied.cursor) _cursors.set(sid, applied.cursor);
   else _cursors.delete(sid);
   // Вес ленты в сторе: счётчик полученного из курсора (верхняя оценка — байты отброшенного
@@ -109,17 +133,17 @@ async function loadHistory(sid: string, projectId?: string): Promise<unknown[]> 
   let st = getState(sid);
   if (st.isShell) { st = { ...st, isShell: false }; touch(sid, st); }
   if (st.historyBytes !== applied.receivedBytes) touch(sid, { ...st, historyBytes: applied.receivedBytes });
-  return applied.raw;
+  return { items: applied.items, authoritative: renormalize };
 }
 
 // Общий in-flight promise истории на sid: параллельные запросы одного чата
 // (joinAndLoadHistory + reloadHistory при монтировании, hover-warm, reconnect)
 // сливаются в один fetch. HAR: 28 вызова history за 1,5 мин навигации — дубли.
-const _historyInFlight = new Map<string, Promise<unknown[]>>();
+const _historyInFlight = new Map<string, Promise<LoadResult>>();
 // fresh=true — нужен снимок НЕ СТАРШЕ момента вызова (конец хода, вход в группу): запрос,
 // уже летящий, мог стартовать раньше и снимок не покрыть, поэтому ждём его и берём
 // следующий. Параллельные fresh-вызовы схлопываются во ВТОРОЙ общий запрос.
-function loadHistoryOnce(sid: string, projectId?: string, fresh = false): Promise<unknown[]> {
+function loadHistoryOnce(sid: string, projectId?: string, fresh = false): Promise<LoadResult> {
   const existing = _historyInFlight.get(sid);
   if (existing) {
     if (!fresh) return existing;
@@ -133,18 +157,13 @@ function loadHistoryOnce(sid: string, projectId?: string, fresh = false): Promis
   return p;
 }
 
-// Нормализация истории с опциями текущей сессии (derive разделителей в групповом чате)
-const normalizeFor = (sid: string, raw: unknown[]) =>
-  normalizeHistory(raw, { deriveSpeakers: getState(sid).isGroup });
-
 // Перезагрузка истории с сервера с применением, если она новее живой ленты
 // (сервер — источник истины, сверка — serverHistoryNewer). Заодно лечит залипший
 // isWaiting: у завершённого хвоста ход точно кончился, даже если событие result
 // прошло мимо клиента, пока он был вне SignalR-группы.
 async function reloadHistory(sid: string, projectId?: string, fresh = false) {
   try {
-    const raw = await loadHistoryOnce(sid, projectId, fresh);
-    const items = normalizeFor(sid, raw);
+    const { items, authoritative } = await loadHistoryOnce(sid, projectId, fresh);
     setState(sid, prev => {
       // Приход истории — конец и «возврата из оболочки»: здесь гасится isHistoryLoading,
       // поставленный при её снятии (F3-S3d, дефект dd0c5df3), и дописывается маркер
@@ -152,7 +171,9 @@ async function reloadHistory(sid: string, projectId?: string, fresh = false) {
       // только если он был: фоновые перезагрузки не должны будить подписчиков без изменения
       const settled = (next: SessionState) => withPendingEndMarker(
         prev.isHistoryLoading ? { ...next, isHistoryLoading: false } : next);
-      if (serverHistoryNewer(items, prev.items))
+      // authoritative — пере-нормализация при смене deriveSpeakers: старая лента
+      // нормализована по неверному правилу, сверка по длине её не ловит — правим без сверки
+      if (authoritative || serverHistoryNewer(items, prev.items))
         // Карточки разрешения, реплеянные хабом, в истории нет — переносим (adoptServerHistory)
         return settled({ ...prev, items: adoptServerHistory(items, prev.items), isWaiting: historyTurnFinished(items) ? false : prev.isWaiting });
       // Ленту сервер не обгоняет, но в его истории может быть карточка, погашенная
@@ -263,7 +284,7 @@ function evictColdSessions() {
       // (items, курсор, вес, отметка прогрева). Статусные поля (isWaiting, isJoined,
       // статус хода, название) не трогаем.
       touch(sid, { ...s, items: [], isShell: true, historyBytes: 0 });
-      _cursors.delete(sid); // сырая история курсора — второй экземпляр ленты, без ленты он осиротел
+      _cursors.delete(sid); // нормализованный префикс курсора — второй экземпляр ленты, без ленты он осиротел
       _warmed.delete(sid); // греть оболочку нечем: при возврате лента придёт полной, after=-1
       coldBytes -= bytes; // вес оболочки 0 — из суммы она выпадает
       keep--;
@@ -271,7 +292,7 @@ function evictColdSessions() {
     }
     _store.delete(sid);
     _lastSeen.delete(sid);
-    _cursors.delete(sid); // сырая история курсора — второй экземпляр ленты, держать её без ленты незачем
+    _cursors.delete(sid); // нормализованный префикс курсора — второй экземпляр ленты, держать его без ленты незачем
     // Выселенную сессию разрешаем греть заново: её ленты в сторе больше нет
     _warmed.delete(sid);
     coldBytes -= bytes;
@@ -446,14 +467,13 @@ function ensureHandler() {
           // Снимок FRESH: resync начался после разрыва, но запрос, летящий с до-разрывных
           // времён, мог быть снят раньше дыры — её закрывает только новый снимок.
           // Склейка loadHistoryOnce сохранена: летящий ждём, параллельного fetch не плодим.
-          const raw = await loadHistoryOnce(sid, s.projectId, true);
-          const items = normalizeFor(sid, raw);
+          const { items, authoritative } = await loadHistoryOnce(sid, s.projectId, true);
           if (items.length > 0) {
             setState(sid, prev => ({
               ...prev,
               // Разрыв — ровно тот случай, когда ответ с другого устройства прошёл мимо:
               // историей не обгоняет (ответ элемента не добавляет), поэтому гасим точечно
-              items: serverHistoryNewer(items, prev.items)
+              items: (authoritative || serverHistoryNewer(items, prev.items))
                 // Карточки разрешения, реплеянные при повторном join, в истории нет — переносим
                 ? adoptServerHistory(items, prev.items)
                 : (resolveCardsFromHistory(items, prev.items) ?? prev.items),
@@ -594,17 +614,18 @@ async function joinAndLoadHistory(sid: string, projectId?: string) {
     // Начальный снимок — FRESH (CP-P0): запрос, начатый ДО открытия (hover-warm), мог быть
     // снят до входа в группу — его снимок не покрывает дыру между ним и живой подпиской.
     // fresh ждёт летящий и берёт следующий; если летящего нет — это обычный одиночный запрос.
-    const raw = await loadHistoryOnce(sid, projectId, true);
-    const items = normalizeFor(sid, raw);
+    const { items, authoritative } = await loadHistoryOnce(sid, projectId, true);
     setState(sid, prev => {
       // Сервер — источник истины: используем его данные, если история новее
       // (сверка без live-only элементов — см. serverHistoryNewer). Иначе оставляем
       // живые сообщения от стриминга (race condition при активном ходе).
+      // authoritative (смена deriveSpeakers) — правим без сверки: старая нормализация
+      // заведомо неверна и длиной не ловится.
       // Приход истории — конец и «возврата из оболочки»: здесь гасится поставленный при
       // её снятии isHistoryLoading (F3-S3d, дефект dd0c5df3) и дописывается снятый вместе
       // с лентой маркер аварийного конца хода (withPendingEndMarker)
       const settled = (next: SessionState) => withPendingEndMarker({ ...next, isHistoryLoading: false });
-      if (!serverHistoryNewer(items, prev.items)) return settled(prev);
+      if (!authoritative && !serverHistoryNewer(items, prev.items)) return settled(prev);
       return settled({
         // Реплей permission_request из JoinSession пришёл ДО истории — без переноса
         // подмена унесла бы карточку (дефект «карточка разрешения пропадает после F5»)
@@ -644,15 +665,15 @@ export function warmSession(sid: string, projectId?: string, isGroup?: boolean) 
   if (st && !st.isHistoryLoading) return;
   _warming.add(sid);
   // Признак группового чата ставим ДО нормализации: иначе прогретая лента осталась бы
-  // без разделителей «Теперь отвечает…», а повторная загрузка при открытии сочла бы её
-  // не старее серверной и не заменила.
+  // без разделителей «Теперь отвечает…». Смена флага относительно курсора (H4) сама по
+  // себе просит полную историю и правит ленту без сверки — но только с момента следующей
+  // загрузки, поэтому флаг обязан стоять до снятия, а не приходить с ним в гонке.
   if (isGroup !== undefined && getState(sid).isGroup !== isGroup)
     setState(sid, prev => ({ ...prev, isGroup }));
   loadHistoryOnce(sid, projectId)
-    .then(raw => {
-      const items = normalizeFor(sid, raw);
+    .then(({ items, authoritative }) => {
       setState(sid, prev => {
-        if (!serverHistoryNewer(items, prev.items)) return { ...prev, isHistoryLoading: false };
+        if (!authoritative && !serverHistoryNewer(items, prev.items)) return { ...prev, isHistoryLoading: false };
         // Та же подмена, что и в остальных ветках: нерешённые карточки разрешения переносим
         return { ...prev, items: adoptServerHistory(items, prev.items), isHistoryLoading: false };
       });

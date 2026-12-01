@@ -13,6 +13,15 @@ public class ChatHistoryService
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        // B1 (волна 3 «Быстродействие чатов»): у дефолтного энкодера любой не-ASCII уходит в
+        // \uXXXX — кириллическая буква стоит 6 байт вместо 2 в UTF-8. Замер W3-0a на продовом
+        // снимке: 68 МиБ файла при ~24 МиБ содержимого. В проде файл читает только
+        // System.Text.Json через этот сервис (скрипты замеров — не потребитель формата),
+        // в HTML/JS он не встраивается — «Unsafe» в имени
+        // ровно про HTML-контекст, которого здесь нет; та же логика, что у TaskManager.SaveOptions.
+        // Дефолт JsonFileStore не тронут (он общий для несвязанных сторов); отпечатки хвоста
+        // (ChatHistoryTail.FpOptions) считаются без Encoder и от этой правки не меняются.
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     // Read-only LRU холодных чтений (H3). Бюджеты — из разреза chat-perf-wave2, числа ждут

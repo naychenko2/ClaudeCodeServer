@@ -528,6 +528,126 @@ public class ChatHistoryServiceTests : IDisposable
             "прежний снимок цел, рядом лёг новый — ничего не перезатёрто");
     }
 
+    // ── B1 (волна 3 «Быстродействие чатов»): история пишется relaxed-UTF-8 ──────────────
+    // Замер W3-0a: 68 МиБ файла при ~24 МиБ содержимого — дефолтный энкодер уносит каждый
+    // не-ASCII в \uXXXX (6 байт на кириллическую букву вместо 2). После правки кириллица
+    // идёт литералом; чтение и формат полей не меняются.
+
+    private string HistoryPath(string sessionId) => Path.Combine(_tempDir, "sessions", sessionId, "history.json");
+
+    // «Прежние» опции чтения/записи: ровно то, чем история писалась до B1 (без Encoder).
+    private static readonly JsonSerializerOptions LegacyOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+    };
+
+    [Fact]
+    public async Task SaveAsync_КириллицаПишетсяЛитераломUTF8_ЧтениеВозвращаетТотЖеТекст()
+    {
+        var sessionId = Guid.NewGuid().ToString();
+        const string text = "Полная проверка кириллицы: ёёюящщщ «кавычки» — как на проде.";
+        await _sut.SaveAsync(sessionId, [new StoredUserMessage(text)]);
+
+        var raw = File.ReadAllText(HistoryPath(sessionId));
+        raw.Should().Contain("Полная проверка кириллицы", "кириллица в файле — литералы UTF-8");
+        raw.Should().NotContain("\\u04", "ни одной escape-последовательности для кириллицы");
+
+        var loaded = await _sut.LoadAsync(sessionId);
+        loaded.Should().ContainSingle().Which.Should().BeOfType<StoredUserMessage>()
+            .Which.Text.Should().Be(text);
+    }
+
+    [Fact]
+    public async Task SaveAsync_ОбязательныеЭкраныНаМесте_JSONВален_EnumПрежний()
+    {
+        var sessionId = Guid.NewGuid().ToString();
+        // Кавычка, backslash, табуляция обязательны любому энкодеру; литеральная
+        // последовательность П (backslash + u) обязана остаться собой, а не стать escape;
+        // </script> теперь пишется литералом — файла, встраиваемого в HTML, нет нигде.
+        const string tricky = "</script> \"кавычка\" backslash:\\ литерала \\u041f таб:\t конец";
+        var state = new PromptCacheState(1, 2, null, null, null, PromptCacheMissReason.SystemChanged);
+        await _sut.SaveAsync(sessionId, [
+            new StoredUserMessage(tricky),
+            new StoredResultMessage("success", 100, 1, null, null) { PromptCache = state }]);
+
+        var raw = File.ReadAllText(HistoryPath(sessionId));
+        raw.Should().Contain("\\\"кавычка\\\"", "кавычки остаются экранированы");
+        raw.Should().Contain("\\\\u041f", "backslash перед u — двойной escape, последовательность цела");
+        raw.Should().Contain("\\t", "табуляция остаётся экранирована");
+        raw.Should().Contain("</script>", "HTML-символы relaxed-энкодер не экранирует — контекста HTML у файла нет");
+        raw.Should().Contain("\"missReason\":\"systemChanged\"", "enum по-прежнему строкой");
+
+        using (JsonDocument.Parse(raw)) { /* файл синтаксически валиден */ }
+
+        var loaded = await _sut.LoadAsync(sessionId);
+        loaded[0].Should().BeOfType<StoredUserMessage>().Which.Text.Should().Be(tricky);
+        loaded[1].Should().BeOfType<StoredResultMessage>().Which.PromptCache!.MissReason
+            .Should().Be(PromptCacheMissReason.SystemChanged);
+    }
+
+    [Fact]
+    public async Task СтарыйEscapedФайлЧитается_ЯкорныйОтпечатокНеМеняется()
+    {
+        var sessionId = Guid.NewGuid().ToString();
+        Directory.CreateDirectory(Path.Combine(_tempDir, "sessions", sessionId));
+        var messages = new List<StoredMessage>
+        {
+            new StoredUserMessage("кириллический вопрос «прошлого» формата"),
+            new StoredResultMessage("ok", 10, 1, null, null),
+        };
+        // Запись «прежним» кодом: те же опции, но без Encoder — файл действительно escaped.
+        await File.WriteAllTextAsync(HistoryPath(sessionId), JsonSerializer.Serialize(messages, LegacyOpts));
+        File.ReadAllText(HistoryPath(sessionId)).Should().Contain("\\u04", "файл записан старым encoder");
+
+        var loaded = await _sut.LoadAsync(sessionId);
+        loaded.Should().HaveCount(2);
+        loaded[0].Should().BeOfType<StoredUserMessage>().Which.Text
+            .Should().Be("кириллический вопрос «прошлого» формата");
+
+        var anchor = ChatHistoryTail.AnchorIndex(loaded);
+        anchor.Should().Be(1);
+        ChatHistoryTail.PrefixFingerprint(loaded, anchor).Should()
+            .Be(ChatHistoryTail.PrefixFingerprint(messages, anchor),
+                "отпечаток считается JSON'ом записей (FpOptions без Encoder) — экранирование файла на него не влияет");
+    }
+
+    [Fact]
+    public async Task ПрежнийEncoderЧитаетЛитералы_ИПриЗаписиВозвращаетEscapes()
+    {
+        var sessionId = Guid.NewGuid().ToString();
+        await _sut.SaveAsync(sessionId, [new StoredUserMessage("кириллица литералом")]);
+        File.ReadAllText(HistoryPath(sessionId)).Should().NotContain("\\u04");
+
+        // Обратная совместимость: код со старыми опциями читает новый файл без изменений...
+        var raw = JsonSerializer.Deserialize<List<JsonElement>>(File.ReadAllText(HistoryPath(sessionId)), LegacyOpts)!;
+        // ...а при своей записи возвращает escapes — старый читатель не теряет и свой формат.
+        JsonSerializer.Serialize(raw, LegacyOpts).Should().Contain("\\u04");
+    }
+
+    // Конкурентность не поехала: запись идёт прежним JsonFileStore.Save (tmp+fsync+rename,
+    // лок на путь). Два конкурентных SaveAsync одного файла — файл остаётся валидным JSON
+    // полной последней записи, служебных .tmp не остаётся.
+    [Fact]
+    public async Task ConcurrentSaveAsync_ОдногоФайла_ВалидныйJSON_БезПотерьИМусора()
+    {
+        var sessionId = Guid.NewGuid().ToString();
+        var dir = Path.Combine(_tempDir, "sessions", sessionId);
+        var messages = new List<StoredMessage>
+        {
+            new StoredUserMessage("конкурентная кириллица"),
+            new StoredResultMessage("ok", 1, 1, null, null),
+        };
+
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() => _sut.SaveAsync(sessionId, messages))));
+
+        using (var doc = JsonDocument.Parse(File.ReadAllText(HistoryPath(sessionId))))
+            doc.RootElement.GetArrayLength().Should().Be(2, "победившая запись полна: обе записи на месте");
+        Directory.GetFiles(dir, "*.tmp").Should().BeEmpty("временные файлы за собой не оставляются");
+
+        (await _sut.LoadAsync(sessionId)).Should().HaveCount(2);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir))

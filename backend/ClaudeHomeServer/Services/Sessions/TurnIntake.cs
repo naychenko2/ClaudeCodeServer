@@ -1220,10 +1220,20 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // ни нового ожидателя — текст уходит в stdin живого прогона, а результат держит
             // ЕГО ожидатель (тот же tcs, что ждал конца хода). Доверие решено вне ядра
             // (SessionMessagingService); здесь — форма подачи и живой ожидатель.
+            // AG-3-REWORK (дефект 0c9b0f78, ревью 712affd1): полный child-route вердикт —
+            // тот же метод, что у человеческой ветки (SteeringRefusalAsync), и в том же
+            // порядке: после допуска, ДО записи в stdin. Ранний ChildTurnRefusal выше этого
+            // метода (H-W4-73) гасит только детского автора; зона и живой детский маршрут
+            // агентским путём миновались ровно: та же подача человека ушла бы в очередь,
+            // а агентский текст шёл в stdin прогона, который этот чат всё равно не имел
+            // права начинать. Отказ здесь — прежняя очередь ниже (mode==Steer не рвёт,
+            // см. блок Interrupt): тот же смысл, что у человеческой ветки, где свой отказ
+            // доезает до штатного RefuseTurnAsync в drain.
             if (mode == DeliveryMode.Steer
                 && SteeringAdapterFor(entry, SteerSource.Agent, auto: false, systemDirective,
                     senderPersonaId, agentDepth, [], status,
                     loopActive: entry.Info.WorkLoop is not null) is { } steerAdapter
+                && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null
                 && await TrySteerIntakeAsync(sessionId, entry, SteerSource.Agent, steerAdapter, text,
                     [], senderPersonaId, senderOrigin, senderChatName, staffNote: null, senderUserId,
                     agentDepth, senderConnectionId: null))

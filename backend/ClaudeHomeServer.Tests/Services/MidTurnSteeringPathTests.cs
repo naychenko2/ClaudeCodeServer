@@ -1231,6 +1231,50 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         _sut.GetPending(loopSession.Id).Should().ContainSingle();
     }
 
+    // AG-3-REWORK (дефект 0c9b0f78, ревью 712affd1): агентский стир минует маршрутный
+    // вердикт — та же реплика человека ушла бы в очередь (матрица SteerGate: Zone,
+    // ChildRoute), а агентский текст шёл прямо в stdin прогона. Ранний ChildTurnRefusal
+    // в SendMessageAndWaitAsync (H-W4-73) гасит только детского автора; зона и живой
+    // детский маршрут — ровно то, что миновалось. Вердикт теперь общий: та же
+    // SteeringRefusalAsync, отказ → прежняя очередь без Interrupt и без записи в stdin.
+    public enum AgentRouteGate { Zone, ChildRoute }
+
+    [Theory]
+    [InlineData(AgentRouteGate.Zone)]
+    [InlineData(AgentRouteGate.ChildRoute)]
+    public async Task AgentSteer_RouteRefusal_QueuesWithoutSteer(AgentRouteGate gate)
+    {
+        var (session, entry, adapter, waiter, sender) = await MkSteerAgentChatAsync("a5-" + gate);
+        switch (gate)
+        {
+            case AgentRouteGate.Zone:
+                SetPrivateField(Intake, "_settings", new SteeringSettingsProbe { ZoneRefusal = "вне зоны" });
+                break;
+            case AgentRouteGate.ChildRoute:
+                // Владелец-отправитель (TestUserId = резолв владельца проекта) — ранний
+                // авторский отказ его пропускает: отказ даёт именно маршрутный вердикт,
+                // тот же сценарий, что SteerGate.ChildRoute для человека.
+                session.ChildSpace = "lessons";
+                SetPrivateField(Intake, "_settings", new SteeringSettingsProbe { ChildRouteRefusal = "маршрут не тот" });
+                break;
+        }
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, mode: DeliveryMode.Steer,
+            senderUserId: TestUserId);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>(
+            $"отказ маршрута ({gate}) — прежняя очередь, не stdin: Steered невозможен");
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.Agent,
+            "ровно одна агентская запись: ни дубля, ни SteerRestore");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "отказ маршрута не рвёт чужой ход");
+        UserMessagesInHistory(entry).Should().Be(0, "отказанный маршрут историю не пишет");
+        Sent<UserMessageMessage>().Should().BeEmpty("live-баллона на отказе нет");
+        ((object?)GetTurnWaiter(entry)).Should().BeSameAs(waiter,
+            "отказ маршрута чужой ожидатель не трогает");
+    }
+
     // ─── AG-4. Restore агентского steer: авторство переживает восстановление ─────────
 
     // Инварианты раздела:
@@ -1656,5 +1700,21 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
             if (ThrowOnSave || ++_saves <= FailFirstSaves) throw new IOException("сбой записи истории (тест)");
             await base.SaveAsync(id, messages);
         }
+    }
+
+    // ChatSettings с подменёнными вердиктами зоны/детского маршрута (та же форма, что у
+    // TurnIntakeSteeringTests): юниту не нужно поднимать живую сферу и ребёнка, а общий
+    // вердикт в агентской ветке обязан сработать до записи в stdin.
+    private sealed class SteeringSettingsProbe()
+        : ChatSettings(null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
+            NullLogger<ChatSettings>.Instance)
+    {
+        public string? ZoneRefusal { get; init; }
+        public string? ChildRouteRefusal { get; init; }
+
+        internal override string? ZoneRefusalForTurn(SessionEntry entry) => ZoneRefusal;
+        internal override Task<bool> CatchUpChildChatAsync(string sessionId, string ownerId) =>
+            Task.FromResult(true);
+        internal override string? ChildTurnRefusalFor(string ownerId, Session session) => ChildRouteRefusal;
     }
 }

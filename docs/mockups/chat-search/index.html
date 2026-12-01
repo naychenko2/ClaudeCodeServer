@@ -124,6 +124,26 @@ button:focus-visible,input:focus-visible,[tabindex]:focus-visible { outline:none
 .app:hover .pinned-slot,.chat-rail:focus-within .pinned-slot { opacity:1; }
 .search-zone { flex:0 0 auto; display:grid; gap:var(--sp-sm); padding:var(--sp-sm) var(--sp-md) var(--sp-md); border-bottom:1px solid var(--c-border-light); background:var(--c-bg-panel); }
 .app[data-tier="compact"] .search-zone { padding:var(--sp-sm); }
+/* Вариант Б повторяет строку FileExplorer; охват — отдельный ряд для чатов. */
+.file-search-zone { flex:0 0 auto; border-bottom:1px solid var(--c-border); }
+.file-search-row { display:flex; align-items:center; gap:var(--sp-xs); padding:var(--sp-xs) var(--sp-md) var(--sp-sm); }
+.file-search-field { position:relative; flex:1; min-width:0; }
+.file-search-field .search-icon { position:absolute; left:var(--sp-sm); top:50%; transform:translateY(-50%); pointer-events:none; }
+.file-search-field .search-icon svg,.file-search-row .file-search-close svg { width:14px; height:14px; stroke-width:2; }
+.file-search-field input { width:100%; height:30px; padding:0 var(--sp-md) 0 calc(var(--sp-xl) + var(--sp-xs)); border:1px solid var(--c-border); border-radius:var(--r-xl); background:var(--c-bg-white); color:var(--c-text-heading); font-size:var(--fs-sm); }
+.file-search-field input:focus { outline:none; border-color:var(--c-accent); box-shadow:var(--shadow-focus); }
+.file-search-field input::placeholder { color:var(--c-text-secondary); }
+.file-search-close { width:28px; height:28px; }
+.file-search-scope { padding:0 var(--sp-md) var(--sp-sm); }
+.file-search-hint { margin:var(--sp-xs) var(--sp-xs) var(--sp-sm); color:var(--c-text-secondary); font-size:var(--fs-sm); }
+.rail-header .file-search-trigger { border-radius:var(--r-sm); }
+.rail-header .file-search-trigger svg { width:14px; height:14px; stroke-width:2; }
+.rail-header .file-search-trigger[aria-expanded="true"] { background:var(--c-accent-muted); color:var(--c-accent); }
+.chat-rail[data-search-open] .rail-header-actions,.chat-rail[data-search-open] .pinned-slot { opacity:1; }
+@media (pointer:coarse) {
+  .chat-rail .rail-header-actions,.chat-rail .pinned-slot { opacity:1; }
+}
+[data-search-input]::-webkit-search-cancel-button { appearance:none; }
 .search-field { display:flex; align-items:center; gap:var(--sp-sm); min-height:var(--tb-hit); padding:0 var(--sp-sm); border:1px solid var(--c-border); border-radius:var(--r-xl); background:var(--c-bg-white); }
 .search-field:focus-within { border-color:var(--c-accent); box-shadow:var(--shadow-focus); }
 .search-icon { display:flex; flex:0 0 auto; color:var(--c-text-muted); }
@@ -287,8 +307,8 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
 <header class="prototype-bar">
   <h1 class="prototype-title">Быстрый поиск по чатам</h1>
   <nav class="view-switch" aria-label="Раздел макета">
-    <button type="button" data-action="view" data-value="a" aria-pressed="true">А · Строка</button>
-    <button type="button" data-action="view" data-value="b" aria-pressed="false">Б · Тулбар</button>
+    <button type="button" data-action="view" data-value="a" aria-pressed="false">А · Строка</button>
+    <button type="button" data-action="view" data-value="b" aria-pressed="true">Б · Как в «Файлах»</button>
     <button type="button" data-action="view" data-value="c" aria-pressed="false">В · Оверлей</button>
     <button type="button" data-action="view" data-value="states" aria-pressed="false">Состояния</button>
     <button type="button" data-action="view" data-value="cli" aria-pressed="false">CLI/TUI</button>
@@ -329,7 +349,7 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
   <section id="webView">
     <div class="lead">
       <div>
-        <h2 id="variantTitle">А · Постоянная строка</h2>
+        <h2 id="variantTitle">Б · Как в «Файлах»</h2>
         <p id="variantDescription"></p>
       </div>
     </div>
@@ -389,11 +409,11 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
 <script>
 (() => {
   'use strict';
-  const S = { view:'a', theme:'light', tier:'cozy', scope:'project', state:'results', query:'поиск', searchOpen:true, mobileOpen:true, selected:0 };
+  const S = { view:'b', theme:'light', tier:'cozy', scope:'project', state:'results', query:'поиск', searchOpen:true, mobileOpen:true, selected:0 };
   const WIDTH = { comfort:440, cozy:320, compact:240 };
   const VARIANT = {
     a:{ title:'А · Постоянная строка', description:'Поле всегда над списком: самый прямой путь для частого поиска, но две строки постоянно отнимают высоту у чатов. На мобиле постоянная строка заменяется кнопкой и той же шторкой.' },
-    b:{ title:'Б · Раскрытие в тулбаре', description:'Рекомендуемый вариант: в покое рейл остаётся прежним, поиск раскрывается по месту из IconButton, Ctrl+K внутри рейла или «/». Выдача заменяет список, поэтому контекст и высота панели не прыгают.' },
+    b:{ title:'Б · Как в «Файлах»', description:'Та же компактная строка под шапкой: лупа открывает поле, крестик справа закрывает поиск. Для чатов добавлены охват и фрагменты сообщений. С пустым полем обычный список остаётся на месте.' },
     c:{ title:'В · Оверлей Ctrl+K', description:'Отдельная палитра ui/Modal поверх рейла: больше места фрагментам и группам проектов, но сильнее отрывает от списка и требует аккуратного разведения с глобальной AI-палитрой.' },
   };
   const RESULTS = [
@@ -434,12 +454,19 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
     return `${esc(text.slice(0,at))}<mark>${esc(text.slice(at,at+q.length))}</mark>${esc(text.slice(at+q.length))}`;
   };
   function searchField(surface) {
-    const hasList = ['results','empty'].includes(S.state);
+    const fileStyle = surface === 'desktop' && S.view === 'b';
+    const hasList = S.state === 'results' || (!fileStyle && S.state === 'empty');
     const listSemantics = hasList ? `aria-controls="results-${surface}" aria-activedescendant="result-${surface}-${S.selected}"` : '';
-    return `<div class="search-field" data-component="IconField">
+    return `<div class="${fileStyle ? 'file-search-field' : 'search-field'}" data-component="${fileStyle ? 'TextField' : 'IconField'}">
       <span class="search-icon">${icon('search')}</span>
-      <input type="search" data-search-input data-surface="${surface}" value="${esc(S.query)}" placeholder="Название или текст сообщения…" autocomplete="off" inputmode="search" aria-label="Поиск по названиям чатов и сообщениям" role="combobox" aria-autocomplete="list" aria-expanded="${hasList}" ${listSemantics} spellcheck="false">
-      ${S.query ? iconButton('x','Очистить поиск','clear-query',false,'','clear-search') : ''}
+      <input type="search" data-search-input data-surface="${surface}" value="${esc(S.query)}" placeholder="${fileStyle ? 'Название или фраза' : 'Название или текст сообщения…'}" autocomplete="off" inputmode="search" aria-label="Поиск по названиям чатов и сообщениям" role="combobox" aria-autocomplete="list" aria-expanded="${hasList}" ${listSemantics} spellcheck="false">
+      ${S.query && !fileStyle ? iconButton('x','Очистить поиск','clear-query',false,'','clear-search') : ''}
+    </div>`;
+  }
+  function fileSearchZone() {
+    return `<div id="rail-search" class="file-search-zone">
+      <div class="file-search-row">${searchField('desktop')}${iconButton('x','Закрыть поиск (Esc)','toggle-search',false,'','file-search-close')}</div>
+      <div class="file-search-scope">${scopeSwitch()}</div>
     </div>`;
   }
   function scopeSwitch() {
@@ -492,10 +519,12 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
       <strong>Чаты</strong>
       <span class="count-as-badge">24</span>
       <div class="rail-header-actions">
-        ${iconButton('search','Поиск по чатам · «/» или Ctrl+K внутри рейла','toggle-search',S.view === 'b' && S.searchOpen)}
-        ${iconButton('calendar','Группировка по дням','demo-action',false,'','desktop-only')}
+        ${S.view === 'b'
+          ? iconButton('search',S.searchOpen ? 'Закрыть поиск' : 'Поиск по чатам','toggle-search',false,`aria-expanded="${S.searchOpen}"${S.searchOpen ? ' aria-controls="rail-search"' : ''}`,'file-search-trigger')
+          : iconButton('search','Поиск по чатам · «/» или Ctrl+K внутри рейла','toggle-search')}
         ${iconButton('filter','Фильтры чатов','demo-action')}
         ${iconButton('sort','Сортировка: новые сверху','demo-action',false,'','desktop-only')}
+        ${iconButton('calendar','Группировка по дням','demo-action',false,'','desktop-only')}
         ${iconButton('archive','Архивные','demo-action',false,'','desktop-only')}
       </div>
       <button type="button" class="ui-button new-chat pinned-slot" data-component="Button" data-action="new-chat">${icon('plus')}<span class="new-label">Чат</span></button>
@@ -510,18 +539,21 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
       ${iconButton('sliders','Вид списка','demo-action')}
     </div>`;
   }
-  function normalList(mobile=false) {
+  function normalList(mobile=false,hint='') {
     const cards = RESULTS.slice(0,mobile ? 4 : 5).map((r,i) => `${i === 0 ? '<div class="date-divider">Сегодня</div>' : i === 3 ? '<div class="date-divider">Раньше</div>' : ''}<button type="button" class="chat-card ${i === 0 ? 'active' : ''}" data-action="demo-open-chat"><span class="chat-card-title">${esc(r.title)}</span><span class="chat-card-meta">${esc(r.persona)} · ${esc(r.snippet)}</span></button>`).join('');
-    return `<div class="${mobile ? 'mobile-list' : 'chat-scroll'}">${cards}</div>`;
+    return `<div class="${mobile ? 'mobile-list' : 'chat-scroll'}">${hint}${cards}</div>`;
   }
   function centerContent() {
     return `<section class="center"><div class="center-header"><strong>Быстрый поиск по чатам</strong><span class="count">готов</span></div><div class="center-feed"><div class="message"><div class="message-meta">Софья · оркестратор</div><p>Найди, где мы обсуждали поведение поиска на узком рейле.</p></div><div class="message"><div class="message-meta">Майя · дизайнер</div><p>Покажу три варианта и состояния. На таче поле не поднимет клавиатуру без явного тапа.</p></div></div><div class="composer">Сообщение или /команда…</div></section>`;
   }
   function railMarkup() {
-    const searching = S.view === 'a' || (S.view === 'b' && S.searchOpen);
-    const zone = searching ? `<div class="search-zone">${searchField('desktop')}${scopeSwitch()}</div>` : '';
-    const list = searching ? `<div class="chat-scroll" data-results-host>${resultsMarkup('desktop')}</div>` : normalList();
-    return `<aside class="chat-rail" data-chat-rail tabindex="-1" aria-label="Рейл чатов">${railHeader()}${zone}${list}</aside>`;
+    const fileSearch = S.view === 'b' && S.searchOpen;
+    const zone = fileSearch ? fileSearchZone() : S.view === 'a' ? `<div class="search-zone">${searchField('desktop')}${scopeSwitch()}</div>` : '';
+    const emptyFileSearch = fileSearch && S.state === 'empty';
+    const list = zone && !emptyFileSearch
+      ? `<div class="chat-scroll" data-results-host>${resultsMarkup('desktop')}</div>`
+      : normalList(false,emptyFileSearch ? '<p class="file-search-hint">Введите от 2 символов для поиска по чатам и сообщениям.</p>' : '');
+    return `<aside class="chat-rail" data-chat-rail ${fileSearch ? 'data-search-open' : ''} tabindex="-1" aria-label="Рейл чатов">${railHeader()}${zone}${list}</aside>`;
   }
   function overlayMarkup() {
     if (S.view !== 'c' || !S.searchOpen) return '';
@@ -673,15 +705,22 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
     else cliMarkup();
   }
   function openSearch() {
+    if (S.view === 'b' && !S.searchOpen) setStateFromQuery('');
     S.searchOpen = true;
-    S.mobileOpen = true;
-    if (S.view === 'a' || S.view === 'b' || S.view === 'c') render();
-    focusSearch(S.view === 'c' ? 'overlay' : 'desktop',true);
+    render();
+    focusSearch(S.view === 'c' ? 'overlay' : 'desktop');
   }
   function setStateFromQuery(value) {
     S.query = value;
     S.state = value.trim().length === 0 ? 'empty' : value.trim().length < 2 ? 'short' : 'results';
     S.selected = 0;
+  }
+  function closeRailSearch() {
+    S.searchOpen = false;
+    S.scope = 'project';
+    setStateFromQuery('');
+    render();
+    document.querySelector('.file-search-trigger')?.focus({preventScroll:true});
   }
   document.addEventListener('click',event => {
     const button = event.target.closest('button[data-action]');
@@ -695,9 +734,17 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
     else if (action === 'state') {
       S.state = value;
       S.query = value === 'empty' ? '' : value === 'short' ? 'п' : value === 'none' ? 'несуществующая фраза' : 'поиск';
-      S.selected = 0; render();
+      S.selected = 0;
+      if (S.view === 'b') S.searchOpen = true;
+      render();
     }
-    else if (action === 'toggle-search') { S.searchOpen = !S.searchOpen; render(); if (S.searchOpen) focusSearch(S.view === 'c' ? 'overlay' : 'desktop',true); }
+    else if (action === 'toggle-search') {
+      if (S.view === 'b') {
+        if (S.searchOpen) closeRailSearch();
+        else { setStateFromQuery(''); S.searchOpen = true; render(); focusSearch('desktop'); }
+      } else if (S.view === 'a') focusSearch('desktop');
+      else { S.searchOpen = !S.searchOpen; render(); if (S.searchOpen) focusSearch('overlay',true); }
+    }
     else if (action === 'mobile-open') { S.mobileOpen = true; render(); focusSearch('mobile',true); }
     else if (action === 'mobile-close') { S.mobileOpen = false; render(); }
     else if (action === 'clear-query') { setStateFromQuery(''); render(); focusSearch(S.view === 'c' ? 'overlay' : 'desktop'); }
@@ -740,6 +787,15 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
       event.preventDefault(); event.stopPropagation(); openSearch(); return;
     }
     if (event.key === 'Escape') {
+      if (S.view === 'b' && inRail && S.searchOpen) {
+        event.preventDefault();
+        if (S.query) {
+          setStateFromQuery('');
+          render();
+          focusSearch('desktop');
+        } else closeRailSearch();
+        return;
+      }
       if (S.query) setStateFromQuery('');
       else if (S.view === 'b' || S.view === 'c') S.searchOpen = false;
       S.mobileOpen = false;

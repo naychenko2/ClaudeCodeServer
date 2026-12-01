@@ -9,7 +9,12 @@ const SIZE: Record<ButtonSize, CSSProperties> = {
   // с иконками-контролами. Высота ровно 24 (как IconButton xs и IconSegmented),
   // поэтому height, а не minHeight: ряд обязан читаться одной линией.
   xs: { padding: '0 9px', fontSize: 12, lineHeight: 1, borderRadius: R.md, height: 24, minHeight: 24 },
-  sm: { padding: '7px 13px', fontSize: 13, borderRadius: R.lg, minHeight: 32 },
+  // sm — ряд шапки страницы фичи (ряд одной высоты): height, а не только minHeight —
+  // иначе рамка варианта (ghost/ghostFilled/dashed/ghostAccent) налезает сверх 32
+  // и ряд читается кнопками 34/32. box-sizing border-box (index.css), поэтому height
+  // включает рамку: все варианты sm ровно 32. Текст одной строки (13px) не обрезается:
+  // overflow у кнопки не hidden, flex-центрирование; padding 7px 13px сохранён.
+  sm: { padding: '7px 13px', fontSize: 13, borderRadius: R.lg, height: 32, minHeight: 32 },
   md: { padding: '11px 16px', fontSize: 14, borderRadius: R.xl, minHeight: 40 },
   lg: { padding: '0 16px', fontSize: 16, borderRadius: R.xxl, minHeight: 52 },
 };

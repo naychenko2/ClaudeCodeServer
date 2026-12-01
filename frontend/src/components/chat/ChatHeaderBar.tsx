@@ -98,10 +98,20 @@ const PERSONA_AVATAR_TB = 28;
 // обычный flex:1 блок без ChatSwitcherTrigger (titleEl ниже), и строка получает
 // фактическую ширину шапки. Бюджет тач-зоны её лишь ложно ограничивал: мета активного
 // чата резалась на 800 при пустой половине экрана (возврат e9bfbccd).
-const META_COMPACT_W = CHAT_SWITCHER_MIN_W - SP.xs - ICON_SIZE.sm;
+export const META_COMPACT_W = CHAT_SWITCHER_MIN_W - SP.xs - ICON_SIZE.sm;
 // Стек участников (компакт) чуть уже аватара персоны — берём большее: бюджет не
 // должен оптимистично обещать лишнего
-const META_COMPACT_W_IDENTITY = Math.max(PERSONA_AVATAR_TB, 24) + 9;
+export const META_COMPACT_W_IDENTITY = Math.max(PERSONA_AVATAR_TB, 24) + 9;
+
+// Оценка ширины текста: живую раскладку в тесте мерить нечем (layout в jsdom нет),
+// поэтому состав мета-строки и форма статуса считаются приближением — 0.56 кегля
+// на знак (по метру Веры: 11 px → ~6.2 px на знак). Живую видимость проверяет Вера.
+// Экспортируется: целевой тест меряет той же оценкой, что и раскладка (к6.6)
+export const textW = (s: string, fs: number): number => Math.ceil(s.length * fs * 0.56);
+// Собственная ширина индикатора хода, кроме текста: точка + зазор до текста
+// (те же значения, что в разметке ChatTurnStatus ниже)
+export const TURN_DOT_W = 6;
+export const TURN_TEXT_GAP = SP.xs + 2;
 
 // Накопительная статистика стоимости/токенов по всем result-элементам ленты
 export interface CostStats {
@@ -1318,10 +1328,14 @@ function ExtractTasksButton({ session, hasMessages, online }: { session: Session
 // Финал хода — терминальный маркер после последнего user_message (result / error /
 // interrupted / session_ended — turnAlreadyEnded): строка снимается, интервал чистится.
 // Так же интервал снимается при unmount: он не должен переживать шапку.
-function ChatTurnStatus({ isWaiting, items, isCompact }: {
+function ChatTurnStatus({ isWaiting, items, isCompact, budgetW }: {
   isWaiting: boolean;
   items: ChatItem[];
   isCompact: boolean;
+  // Физическая ширина строки, в которой живёт индикатор: на мобиле — остаток
+  // тач-зоны имени (39…76 px, см. META_COMPACT_W), на планшете и десктопе — не
+  // ограничена (строка получает фактическую ширину шапки)
+  budgetW: number;
 }) {
   const [seconds, setSeconds] = useState(0);
   const [active, setActive] = useState(false);
@@ -1380,7 +1394,15 @@ function ChatTurnStatus({ isWaiting, items, isCompact }: {
   }, []);
 
   if (!active) return null;
-  const text = `идёт · ${seconds} с · ${actions} ${plural(actions, 'действие', 'действия', 'действий')}`;
+  const full = `идёт · ${seconds} с · ${actions} ${plural(actions, 'действие', 'действия', 'действий')}`;
+  // Форма — по фактической ширине строки, а не по «худшему случаю» (возврат QA-3:
+  // резерв на 160 px при строке 39 px — несжимаемый текст в 120.8 px по замеру лёг
+  // поверх Ctx и «Расхода»). Полная форма — от ~160 px по этой же оценке (минимальная
+  // «идёт · 0 с · 0 действий», 24 знака; по замеру — 120.8 px); мобильная строка —
+  // ≤ 76 px (с слотом идентичности — 39), поэтому на мобиле остаётся «идёт»: секунды
+  // и действия — в title. На планшете и десктопе строка получает фактическую ширину
+  // шапки: там всегда полная форма. Читаемость короткой формы живая — Вера.
+  const text = textW(full, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP <= budgetW ? full : 'идёт';
   // Статус не интерактивен: кнопки нет, в Tab не попадает — фокус остаётся на существующих
   // контролах шапки. role=status + polite: скринридер объявляет строку как статус, а не как
   // поток чисел; тик — ровно раз в секунду (чаще нельзя по спецификации)
@@ -1390,12 +1412,12 @@ function ChatTurnStatus({ isWaiting, items, isCompact }: {
       role="status"
       aria-live="polite"
       aria-atomic="true"
-      title={text}
-      // Место в строке индикатор не уступает никогда: его резервирует metaRow, а в
-      // flex'е он несжимаемый — иначе соседние подписи сжимали бы его в нуль
-      style={{ display: 'inline-flex', alignItems: 'center', gap: SP.xs + 2, flexShrink: 0 }}
+      title={full}
+      // Место в строке индикатор не уступает никогда: metaRow отдаёт ему всю строку,
+      // а в flex'е он несжимаемый — иначе соседние подписи сжимали бы его в нуль
+      style={{ display: 'inline-flex', alignItems: 'center', gap: TURN_TEXT_GAP, flexShrink: 0 }}
     >
-      <Dot color={C.info} size={6} />
+      <Dot color={C.info} size={TURN_DOT_W} />
       <span style={{ fontSize: isCompact ? FS.xs : FS.sm, color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
         {text}
       </span>
@@ -1659,37 +1681,35 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // reconcile после переподключения) здесь не ловится: индикатор в нём остаётся по
   // своему внутреннему состоянию, а не по этому предсказанию
   const turnLive = !feature && isWaiting && !turnAlreadyEnded(items ?? []);
-  const turnStatus = feature ? null : <ChatTurnStatus isWaiting={isWaiting} items={items ?? []} isCompact={isCompact} />;
-
-  // Оценка ширины текста: живую раскладку в тесте мерить нечем (layout в jsdom нет),
-  // поэтому состав мета-строки считается приближением — 0.56 кегля на знак (по метру
-  // Веры: 11 px → ~6.2 px на знак). Живую видимость и высоты проверяет Вера.
-  const textW = (s: string, fs: number): number => Math.ceil(s.length * fs * 0.56);
+  // Физическая ширина мета-строки на мобиле — остаток тач-зоны имени (39…76 px):
+  // во время живого хода вся строка принадлежит индикатору (metaRow), поэтому его
+  // форма собирается по этому числу. Вне мобили строка получает фактическую ширину
+  // шапки — ограничения нет (тот же предел, что у room ниже)
+  const turnBudgetW = isMobile ? META_COMPACT_W - (isGroup || persona ? META_COMPACT_W_IDENTITY : 0) : Number.POSITIVE_INFINITY;
+  const turnStatus = feature ? null : <ChatTurnStatus isWaiting={isWaiting} items={items ?? []} isCompact={isCompact} budgetW={turnBudgetW} />;
 
   // Мета-строка шапки: слоты опциональны и схлопываются. На десктопе, планшете и в
   // hero их берут все — ряду хватает фактической ширины, а при тесноте имя режется
   // flex'ом (shrink 100). Только на мобиле (≤ MOBILE_MAX) свободной ширины нет:
   // строка ограничена остатком тач-зоны имени (META_COMPACT_W), и несжимаемые
   // подписи съедали его целиком — индикатор хода сжимался в нуль (дефект 7921835b:
-  // «Глобальный» + имя ≈ 150 px при 39). Поэтому там слоты берутся по приоритету:
-  // индикатор хода резервируется всегда, далее — короткие служебные метки, потом
-  // второстепенный текст; всё, что не вошло, остаётся в title строки (состав
-  // мета-строки — то, что она сообщает).
+  // «Глобальный» + имя ≈ 150 px при 39). Поэтому там слоты берутся по приоритету;
+  // всё, что не вошло, остаётся в title строки (состав мета-строки — то, что она
+  // сообщает).
   const metaRow = (hero: boolean) => {
     const fs = hero ? 12 : 11.5;
-    // Индикатор хода — единственный слот, который места не уступает вовсе: его
-    // сообщение короткое и конечное, резервируем верхнюю границу полного текста
-    const turnW = turnLive ? 12 + textW('идёт · 999 с · 999 действий', FS.xs) : 0;
-    // Ограничение нужно только когда в строке стоит индикатор: без него состав
-    // прежний (меты умещаются, а лишнее режется flex'ом). С индикатором — остаток
-    // тач-зоны имени за вычетом его резерва. Полоса действия — ровно мобил
-    // (isMobile, ≤ MOBILE_MAX): тач-зона имени существует только там (titleEl с
-    // ChatSwitcherTrigger рисуется при isMobile && onBack); на планшете 601–999
-    // строка получает фактическую ширину шапки, и фиксированный бюджет резал бы
-    // мету активного чата при пустом месте (возврат e9bfbccd)
-    const room = isMobile && turnLive
-      ? META_COMPACT_W - (isGroup || persona ? META_COMPACT_W_IDENTITY : 0) - turnW
-      : Number.POSITIVE_INFINITY;
+    // Во время живого хода на мобиле вся строка принадлежит индикатору: слоты меты
+    // уступают ему всё. Резерва «на худший случай» больше нет — форма индикатора
+    // собрана по ширине этой строки (ChatTurnStatus), поэтому он физически
+    // умещается в ней и не выходит поверх Ctx и «Расхода» (возврат QA-3: резерв
+    // 160 px при строке 39 px дал несжимаемый текст 120.8 px поверх пилюль).
+    // Вне живого хода и вне мобили ограничение не действует: состав прежний.
+    // Полоса действия — ровно мобил (isMobile, ≤ MOBILE_MAX): тач-зона имени
+    // существует только там (titleEl с ChatSwitcherTrigger рисуется при
+    // isMobile && onBack); на планшете 601–999 строка получает фактическую ширину
+    // шапки, и фиксированный бюджет резал бы мету активного чата при пустом
+    // месте (возврат e9bfbccd)
+    const room = isMobile && turnLive ? 0 : Number.POSITIVE_INFINITY;
     // Кандидаты строки — в её визуальном порядке; prio решает, кто берётся при
     // тесноте (меньше — раньше): короткая служебная метка выше названия чата, имя
     // уступает последним (тот же порядок, что у flexShrink 100 на десктопе)

@@ -1732,6 +1732,19 @@ public sealed partial class WorkspaceToolset(
                     return Deny("Нельзя писать в собственный чат — chats_send адресован ДРУГИМ сессиям");
                 var text = StringArg(arguments, "text").Trim();
                 if (text.Length == 0) return Deny("Текст сообщения пуст");
+                // AG-1: режим доставки — либо deliver, либо legacy preempt: оба сразу это противоречие,
+                // а не комбинация; неизвестное значение не сводится к дефолту. Отказ — до вызова
+                // сервиса, без побочных эффектов (тот же ряд аргументных проверок, что выше).
+                if (arguments.ContainsKey("deliver") && arguments.ContainsKey("preempt"))
+                    return Deny("deliver и preempt нельзя указать вместе — выбери одно: "
+                        + "deliver (steer|queue|preempt) или legacy preempt");
+                var deliver = OptionalArg(arguments, "deliver");
+                if (deliver is { Length: > 0 } && deliver is not ("steer" or "queue" or "preempt"))
+                    return Deny("Неизвестное значение deliver: steer|queue|preempt");
+                // Оmitted preempt — null, а не fallback=true: дефолт резолвится одной точкой —
+                // сервисом (AG-2), тулсет его не дублирует
+                bool? preempt = arguments["preempt"] is JsonValue pv && pv.TryGetValue<bool>(out var pb)
+                    ? pb : null;
                 var target = sessions.GetOwned(sid, context.OwnerId);
                 if (target is null) return Deny($"Сессия {sid} не найдена.");
                 // FIN3-1: чужой приватный — неотличим от несуществующего (PrivateChatDenied)
@@ -1755,7 +1768,10 @@ public sealed partial class WorkspaceToolset(
                     agentDepthFallback: 0,
                     wait: OptionalArg(arguments, "wait"),
                     timeoutSec: IntArg(arguments, "timeoutSec"),
-                    preempt: BoolArg(arguments, "preempt", fallback: true));
+                    // Шов AG-2: режим резолвит сервис — тулсет отдаёт как есть (nil если не
+                    // указано), свой fallback здесь был бы вторым резолвером
+                    deliver: deliver,
+                    preempt: preempt);
                 var sent = outcome switch
                 {
                     SessionMessagingService.SendOutcome.NotFound => Deny($"Сессия {sid} не найдена."),
@@ -2124,11 +2140,6 @@ public sealed partial class WorkspaceToolset(
 
     private static bool BoolArg(JsonObject arguments, string name) =>
         arguments[name] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
-
-    // Дефолт не всегда false: у части параметров контракт «прежнее поведение» (напр.
-    // preempt у chats_send) — отсутствующий или не-bool ключ трактуем как fallback
-    private static bool BoolArg(JsonObject arguments, string name, bool fallback) =>
-        arguments[name] is JsonValue v && v.TryGetValue<bool>(out var b) ? b : fallback;
 
     private static List<string> StringsArg(JsonObject arguments, string name) =>
         arguments[name] is JsonArray arr

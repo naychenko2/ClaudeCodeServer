@@ -760,6 +760,8 @@ const SECTION_TOOLS = {
           text: { type: 'string', description: 'Текст сообщения' },
           wait: { type: 'string', enum: ['turn', 'none'], description: 'turn — ждать завершения хода (дефолт), none — вернуться сразу' },
           timeoutSec: { type: 'integer', minimum: 5, maximum: 240, description: 'Сколько ждать завершения хода, сек (по умолчанию 90)' },
+          deliver: { type: 'string', enum: ['steer', 'queue', 'preempt'], description: 'Способ доставки занятому чату: preempt — прервать идущий ход и доставить по его концу (то же, что дефолт), queue — в очередь после штатного конца хода, steer — в идущий ход без прерывания. Не указан — прежний способ (прерывание). Нельзя указать вместе с preempt' },
+          preempt: { type: 'boolean', description: 'Legacy-альтернатива deliver, нельзя указать вместе с ней. Прерывать ли идущий ход получателя (по умолчанию true — доклад уходит сразу по концу прерванного хода). false — НЕ прерывать рабочий ход: сообщение встанет в очередь и уйдёт после его штатного конца' },
         },
       },
     },
@@ -1351,6 +1353,10 @@ async function callTool(name, args) {
           text,
           wait: args.wait ?? 'turn',
           ...(args.timeoutSec ? { timeoutSec: args.timeoutSec } : {}),
+          // AG-1: режим отдаётся как есть — единственный резолвер на сервере; здесь был бы
+          // второй. Не указано — поля нет, сервер резолвит свой дефолт
+          ...(args.deliver !== undefined ? { deliver: args.deliver } : {}),
+          ...(args.preempt !== undefined ? { preempt: args.preempt } : {}),
         }),
       });
       const body = await res.json().catch(() => null);
@@ -1359,6 +1365,12 @@ async function callTool(name, args) {
       if (res.ok || res.status === 202 || res.status === 409 || res.status === 429)
         return json(body ?? { status: res.status });
       if (res.status === 404) throw new Error(`Сессия ${sessionId} не найдена`);
+      // 400 — отказ валидации режима (deliver+preempt вместе, неизвестное значение deliver):
+      // он не сбой вызова, а ответ по существу — отдаём телом, чтобы модель исправила
+      // вызов, а не ретраила его (тот же приём, что у 400-ветки chats_report_up)
+      if (res.status === 400 && body) {
+        try { return json(body); } catch { /* не JSON — падаем ниже */ }
+      }
       throw new Error(`HTTP ${res.status}: ${body ? JSON.stringify(body) : ''}`);
     }
 

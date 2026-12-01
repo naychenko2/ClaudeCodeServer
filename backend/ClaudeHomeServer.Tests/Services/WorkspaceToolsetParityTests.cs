@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ClaudeHomeServer.Services.Mcp.Http;
 using FluentAssertions;
 
@@ -179,6 +180,38 @@ public class WorkspaceToolsetParityTests
             csharp.Should().NotBeNull($"инструмент {name} обязан быть в http-ветке");
             stdioDescription.Should().Be(csharp!.Description,
                 $"описание {name} обязано совпадать между ветками посимвольно — это защита от самовольного действия модели");
+        }
+    }
+
+    /// <summary>
+    /// AG-1: параметр deliver в обеих ветках имеет ровно enum steer/queue/preempt, а deliver и
+    /// legacy preempt не входят в required (оба опциональны: их отсутствие — прежний режим,
+    /// decided одной точкой — сервисом). Разъезд списка или обязательности здесь — молча
+    /// разная семантика вызова у двух транспортных веток.
+    /// </summary>
+    [SkippableFact]
+    public void ChatsSend_DeliverВОбеихВетках_РовноEnumИНеОбязателен()
+    {
+        var http = WorkspaceToolset.AllTools.Single(t => t.Name == "chats_send").InputSchema;
+        AssertDeliverContract(http, "http");
+
+        var stdio = ListStdioTools("projects,files,knowledge,search,chats");
+        if (stdio is null) return;
+        var tool = stdio.Single(t => t.Name == "chats_send");
+        AssertDeliverContract(JsonNode.Parse(tool.Schema.GetRawText())!.AsObject(), "stdio");
+
+        static void AssertDeliverContract(JsonObject schema, string branch)
+        {
+            var props = schema["properties"]!.AsObject();
+            props["deliver"].Should().NotBeNull($"{branch}: параметр deliver обязан экспонироваться");
+            var deliver = props["deliver"]!.AsObject();
+            deliver["type"]!.GetValue<string>().Should().Be("string", $"{branch}: deliver — строка из перечисления");
+            deliver["enum"]!.AsArray().Select(v => v!.GetValue<string>())
+                .Should().BeEquivalentTo(new[] { "steer", "queue", "preempt" }, options => options.WithStrictOrdering(),
+                    $"{branch}: ровно эти три режима, ничего больше");
+            var required = schema["required"]?.AsArray().Select(n => n!.GetValue<string>()).ToList() ?? [];
+            required.Should().NotContain("deliver", $"{branch}: без deliver — прежний режим (дефолт резолверит сервис)");
+            required.Should().NotContain("preempt", $"{branch}: legacy preempt остаётся опциональным");
         }
     }
 

@@ -75,6 +75,11 @@ export type JvHarnessOptions = {
   height: number;
   theme?: 'light' | 'dark';
   startupNotice?: string | null;
+  /**
+   * Не поднимать экран сразу: тест сам вызывает app.start() — проверить состояние
+   * ДО первого кадра (порядок «данные и замечание — до сборки», путь runTui).
+   */
+  lazy?: boolean;
 };
 
 export type JvHarness = {
@@ -163,7 +168,7 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
     theme: options.theme,
     startupNotice: options.startupNotice,
   });
-  app.start();
+  if (options.lazy !== true) app.start();
 
   const rowsOf = (buffer: ScreenBuffer): string[] =>
     buffer.rows().map((row) => {

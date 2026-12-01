@@ -27,8 +27,12 @@ export const JvCommands = {
   send: 'jv.send',
   queueRestore: 'jv.queue.restore',
   queueRemove: 'jv.queue.remove',
-  /** Esc вне модалки: стоп хода или снятие черновика (цепочка — за TuiActions). */
+  /** Цепочка Ctrl+C (keymap) и внешнего Esc (preProcess окна): стоп хода / снятие черновика / выход. */
   escape: 'jv.escape',
+  /** Ctrl+D — EOF прежнего TUI: отклонить ожидающие разрешения и выйти. */
+  eof: 'jv.eof',
+  /** Ctrl+Z — сворачивание прежнего TUI: self-raise SIGTSTP (в живом пути его ловит хост). */
+  suspend: 'jv.suspend',
   quit: Commands.quit,
 } as const;
 
@@ -39,8 +43,17 @@ export const JV_COMMAND_NAMES: readonly string[] = Object.values(JvCommands);
  * Клавиши экрана. Alt+Р/О/К — здесь, а не через hotkey вкладок TabView: горячая клавиша
  * TabView действует, только когда вкладка владеет фокусом (tab-view.d.ts), а в макете
  * Alt+Р/О/К работают из любой области. Keymap поглощает клавишу до view — двойного
- * срабатывания нет. Alt+П/В/М и F10 — сам MenuBar; Esc — не в keymap: его читают
- * Dialog (modal) и цепочка Ctrl+C.
+ * срабатывания нет. Alt+П/В/М и F10 — сам MenuBar.
+ *
+ * Esc — НЕ в keymap: keymap поглощает клавишу до модального шва и не дал бы модалке
+ * закрыться (замечание ревью e07e03a1). Его внешний вход — preProcess окна экрана
+ * (JvWindow в app.ts): при открытой модалке окно клавишу не видит и слой закрывает
+ * собственный Esc Dialog'а. Ctrl+C — здесь, а не к jv.stop: цепочка обязана работать
+ * и в покое (первый снимает черновик, второй подряд — выход), а jv.stop в покое
+ * намеренно disabled (его greying общий с кнопкой «Стоп» и меню). Библиотека маппит
+ * Ctrl+C в copy — наша связка сильнее; copy остаёт Ctrl+Shift+C. Ctrl+D — EOF прежнего
+ * TUI: jv.eof (отклонить ожидающие разрешения и выйти), Alt+X — обычный quit; Ctrl+Z —
+ * jv.suspend (self-raise SIGTSTP, его ловит слушатель хоста).
  */
 export function jvKeymap(): Keymap {
   return createKeymap({
@@ -57,6 +70,9 @@ export function jvKeymap(): Keymap {
     'alt+к': JvCommands.tabContext,
     'alt+x': JvCommands.quit,
     'f1': JvCommands.help,
+    'ctrl+c': JvCommands.escape,
+    'ctrl+d': JvCommands.eof,
+    'ctrl+z': JvCommands.suspend,
   });
 }
 

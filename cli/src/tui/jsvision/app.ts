@@ -1,8 +1,8 @@
-// JvApp — экран B (CLI-TUI-17): одно окно `Window` со схемой AI Home, SplitView
+// JvApp — экран B (CLI-TUI-17/18): одно окно `Window` со схемой AI Home, SplitView
 // [навигатор | рабочая область], TabView «Разговор / Очередь / Контекст», лента в Scroller
 // (FeedView из CLI-TUI-16), многострочный композер Memo, очередь DataGrid,
-// поиск/permission/навигатор на узком экране — Dialog. Запуск основного CLI не меняется:
-// этот экран поднимается только из тестового harness (переключение index.ts — CLI-TUI-18).
+// поиск/permission/навигатор на узком экране — Dialog. Это основной TUI клиента:
+// runTui (index.ts) поднимает его через runLive(); headless-сборка start() — для тестов.
 //
 // Все действия экрана идут через именованные команды цикла (commands.ts) и TuiActions
 // (CLI-TUI-15): «один intent — один dispatch». Снимник — через SnapshotBinding с тем же
@@ -125,6 +125,34 @@ class PermissionDialog extends Dialog {
   }
 }
 
+/**
+ * Окно экрана B: внешний вход Esc (замечание ревью e07e03a1). preProcess ставит его
+ * первым в outer-sweep: пока модалки нет, сырой Esc доходит до окна раньше любой
+ * view и означает «стоп хода / снятие черновика». Когда модалка открыта, scope
+ * dispatch — её поддерево, и окно, как любой внешний view, клавишу не видит:
+ * закрытие слоя — собственный Esc Dialog'а. В keymap Esc нет именно поэтому:
+ * keymap поглощает клавишу до модального шва и не дал бы модалке закрыться.
+ */
+class JvWindow extends Window {
+  /** Назначает владелец экрана: окно само не знает, что значит Esc. */
+  onEscape: (() => void) | undefined = undefined;
+
+  constructor(title: string) {
+    super(title);
+    this.preProcess = true;
+  }
+
+  override onEvent(ev: DispatchEvent): void {
+    const inner = ev.event;
+    if (inner.type === 'key' && inner.key === 'escape' && !inner.ctrl && !inner.alt && !inner.shift) {
+      ev.handled = true;
+      this.onEscape?.();
+      return;
+    }
+    super.onEvent(ev);
+  }
+}
+
 /** Одна строка живого текста: рисуется из getter'а, перекрашивается на изменение сигналов. */
 class LiveText extends View {
   private readonly getter: () => string;
@@ -181,7 +209,6 @@ export class JvApp {
   private readonly snapshotSignal: Signal<SessionSnapshot>;
   private readonly busySignal: Signal<boolean>;
   private readonly queueRows: Signal<QueueRow[]>;
-  private readonly titleText: Signal<string>;
   private readonly statusText: Signal<string>;
   private readonly activeTab: Signal<number>;
   private readonly splitSizes: Signal<number[]>;
@@ -200,7 +227,7 @@ export class JvApp {
 
   // Дерево экрана. Навигатор и рабочая область живут один раз: узкий режим их прячет,
   // не пересоздаёт (retained-требование сценария B).
-  private readonly window: Window;
+  private readonly window: JvWindow;
   private readonly menuBar = jvMenuBar();
   private readonly statusLine: StatusLine;
   private readonly splitView: SplitView;
@@ -224,6 +251,10 @@ export class JvApp {
 
   private permissionOpen = false;
   private modalOpen = false;
+  /** Строка фильтра навигатора: по ней «Esc Очистить» опознаёт фокус на фильтре. */
+  private navFilterInput: Input | null = null;
+  /** Программная правка черновика (clear/restore): её не считать вводом человека. */
+  private applyingExternalDraft = false;
   private readonly offHandlers: Array<() => void> = [];
   private readonly offSubscriptions: Array<() => void> = [];
 
@@ -237,10 +268,11 @@ export class JvApp {
     this.snapshotSignal = signal(options.live.snapshot());
     this.busySignal = signal(options.live.isBusy());
     this.queueRows = signal([]);
-    this.titleText = signal('AI Home');
     this.statusText = signal('');
     this.activeTab = signal(0);
-    this.splitSizes = signal([this.shape.navWidth, Math.max(1, this.currentSize.width - this.shape.navWidth - 1)]);
+    // Размеры паней — из shape.splitWeights (layout.ts): тот же источник правды, что
+    // сторожит тест весов; экран не считает свою копию формулы.
+    this.splitSizes = signal([...this.shape.splitWeights]);
     this.navFilter = signal('');
     this.projectsFocus = signal(0);
     this.projectsSelected = signal(-1);
@@ -266,7 +298,7 @@ export class JvApp {
       recent: options.recent,
       hooks: {
         chatOpened: (chatId: string): void => { this.onChatOpened(chatId); },
-        clearDraft: (): void => { this.draft.set(''); },
+        clearDraft: (): void => { this.setDraftExternal(''); },
         // В этом экране кадр — следствие сигналов: отдельного планировщика кадра нет.
         // Обновление состояния (заголовок, очередь, строка статуса) — здесь.
         scheduleFrame: (): void => { this.refreshState(); },
@@ -278,12 +310,14 @@ export class JvApp {
       onSnapshot: (snapshot: SessionSnapshot): void => { this.onSnapshot(snapshot); },
     });
 
-    // Окно B — одно, без оконных affordance: кнопки сворачивания и zoom в нём нет по постановке.
-    this.window = new Window('AI Home');
+    // Окно B — одно, без оконных affordance: кнопки сворачивания и zoom в нём нет по
+    // постановке. Оно же держит внешний вход Esc (JvWindow).
+    this.window = new JvWindow('AI Home');
     this.window.movable = false;
     this.window.resizable = false;
     this.window.zoomable = false;
     this.window.closable = false;
+    this.window.onEscape = (): void => { this.handleEscape(); };
 
     this.navHost = this.buildNavigator();
     const parts = this.buildWorkspace();
@@ -315,9 +349,44 @@ export class JvApp {
     this.applyShape();
   }
 
-  /** Подключиться к данным и поднять экран. Порядок — как у старого TuiApp: подписки → кадр. */
+  /**
+   * Headless-сборка: тот же экран без TTY (тестовый harness). Порядок — как у
+   * старого TuiApp: подписки → состояние → фокус → замечание.
+   */
   start(): void {
     if (this.stopped) return;
+    this.assemble(false);
+  }
+
+  /**
+   * Живой запуск (CLI-TUI-18): та же сборка, но терминал берёт библиотека. `run()`
+   * включает raw-mode и alternate screen ровно один раз и возвращает терминал на
+   * любом выходе; SIGINT/SIGTERM/SIGHUP, SIGTSTP/SIGCONT (сворачивание и полный
+   * возврат кадра) и resize делает хост библиотеки (core/host/signals.js) — своего
+   * enter/exit-счёта и своих слушателей здесь нет. Resolve — по команде 'quit'
+   * (Alt+X, Ctrl+D, «/quit» в композере); по сигналу процесс уже завершён хостом.
+   */
+  async runLive(): Promise<number> {
+    if (this.stopped) return 0;
+    this.assemble(true);
+    const app = this.app;
+    if (app === null) return 1;
+    const runPromise = app.run();
+    // run() назначает свой onFrame синхронно, до первого await (runApplication), —
+    // поэтому обёртку ставим сразу после вызова: кадр несёт хост, а строка статуса
+    // обязана следить за фокусом, как следила в headless-сборке.
+    const loop = this.loop;
+    const hostFrame = loop.onFrame;
+    loop.onFrame = (buffer) => {
+      this.syncStatusArea();
+      hostFrame?.(buffer);
+    };
+    return await runPromise;
+  }
+
+  /** Общая сборка обоих путей: приложение → швы цикла → подписки → состояние → фокус → замечание. */
+  private assemble(requireTty: boolean): void {
+    if (this.app !== null) return;
     const app = createApplication({
       caps: this.options.caps,
       viewport: this.currentSize,
@@ -326,14 +395,16 @@ export class JvApp {
       menuBar: this.menuBar,
       statusLine: this.statusLine,
       content: this.window,
-      // Headless: экран поднимается без TTY (CLI-TUI-18 подключит живой PTY).
-      requireTty: false,
+      // headless — без TTY (тест); live — требовать интерактивный терминал
+      // (EssentialsNotMetError ловит вызывающий и предлагает --no-tui).
+      requireTty,
       // Alt+1…3 — команды экрана, а не F1…F3: числовой fallback выключен.
       functionKeyFallback: 'none',
       commands: JV_COMMAND_NAMES,
     });
     this.app = app;
-    // createApplication очищает layout content'а (в т.ч. padding); рамка окна требует inset 1.
+    // createApplication очищает layout content'а (в т.ч. padding — application.js:162);
+    // рамка окна требует inset 1, поэтому padding — только после сборки.
     this.window.setLayout({ padding: 1 });
 
     const loop = app.loop;
@@ -402,6 +473,7 @@ export class JvApp {
     const host = new Group();
     host.setLayout({ direction: 'col' });
     const filter = new Input({ value: this.navFilter, placeholder: 'Проект или чат…' });
+    this.navFilterInput = filter;
     const projects = new ListView<ScopeRow>({
       items: this.catalogBinding.scopes,
       getText: (row) => `${row.name} · ${row.chatCount}`,
@@ -453,7 +525,10 @@ export class JvApp {
     const memo = new ComposerMemo({ value: this.draft });
     memo.onEnter = () => { void this.submitDraft(); };
     memo.onChanged = (text: string): void => {
-      this.actions.resetInterruptChain(); // ввод черновика рвёт цепочку Ctrl+C
+      // Ввод черновика рвёт цепочку Ctrl+C — но только человеческий: программная
+      // очистка по hook'у самой цепочки не должна её рвать, иначе «второй подряд»
+      // никогда не наступил бы (первый сам же её и обнулил).
+      if (!this.applyingExternalDraft) this.actions.resetInterruptChain();
       this.loopSafe()?.enableCommand(JvCommands.send, text.trim().length > 0);
     };
     this.areaOf.set(memo, 'composer');
@@ -461,11 +536,15 @@ export class JvApp {
     const stopButton = new Button('Стоп', { command: JvCommands.stop, disabled: () => !this.busySignal() });
     // Страница вкладки: TabView сбрасывает layout content-группы страницы (tab-view.js),
     // поэтому direction живёт во внутреннем контейнере, а страница — обёртка.
+    // Ряд композера — фиксированные 4 строки: лента (grow) над ним. Кнопки — 2+2
+    // строки в колонке шириной 12: раньше здесь был fixed(...,10) — высота кнопок
+    // 10 в ряде 4 переполняла ряд, и apportion не рисовал ни кнопки, ни Memo
+    // (живой PTY это и вскрыл: headless-тесты читали черновик как состояние, не кадр).
     const chatPage = new Group();
     chatPage.add(col(
       { grow: 1 },
       grow(feedScroller),
-      row({ fixed: 4 }, grow(memo), col(fixed(sendButton, 10), fixed(stopButton, 10))),
+      row({ fixed: 4 }, grow(memo), col({ fixed: 12 }, fixed(sendButton, 2), fixed(stopButton, 2))),
     ));
 
     // «Очередь»: DataGrid по серверному снимку pending + действия фокусной строки.
@@ -546,17 +625,52 @@ export class JvApp {
     handle(JvCommands.queueRemove, () => { this.removeFocusedRow(); });
     handle(Commands.quit, () => { this.stop(); });
     handle(JvCommands.escape, () => { this.handleEscape(); });
+    handle(JvCommands.eof, () => { void this.exitOnEof(); });
+    handle(JvCommands.suspend, () => { this.raiseTstp(); });
   }
 
+  /**
+   * Ctrl+Z — тот же путь, что raiseTstp старого экрана: self-raise SIGTSTP. В живом
+   * терминале его ловит единственный слушатель — хост библиотеки (soft-leave +
+   * suspendSelf, а по SIGCONT — re-assert режимов и полный repaint последнего кадра,
+   * core/host/signals.js); своего слушателя у экрана нет, мешать self-raise нечему.
+   * На Windows SIGTSTP нет — жест молчит (то же, что прежде).
+   */
+  private raiseTstp(): void {
+    if (process.platform === 'win32') return;
+    process.kill(process.pid, 'SIGTSTP');
+  }
+
+  /**
+   * Ctrl+D — EOF прежнего TUI: ожидающие разрешения отклоняются (тот же
+   * denyPendingOnEof), затем выход. Отказ отклонения — не причина не выходить.
+   * Выход идёт через команду 'quit': в живом пути это единственный способ, которым
+   * runLive() возвращается (run() ждёт именно её), а наш quit-хендлер останавливает
+   * экран; в headless резолвера нет — stop() делает тот же исход.
+   */
+  private async exitOnEof(): Promise<void> {
+    try {
+      await this.options.live.denyPendingOnEof?.();
+    } catch {
+      // Отказ отклонения не меняет исход: экран всё равно выходит.
+    }
+    this.loopSafe()?.emitCommand(Commands.quit);
+  }
+
+  /**
+   * Внешний Esc (JvWindow) и Ctrl+C (keymap → jv.escape): существующая цепочка
+   * Ctrl+C — во время хода один Interrupt, второй подряд — выход; в покой первый
+   * снимает черновик, второй — выход. Модального слоя здесь нет: при открытой
+   * модалке ни окно, ни commandSink её не видят — Esc закрывает её сам Dialog.
+   * Подсказка «Esc Очистить» в области фильтра — ветка снятия фильтра (тот смысл,
+   * что закрывала шторку фильтра в старом TUI).
+   */
   private handleEscape(): void {
-    if (this.options.live.isBusy()) {
-      void this.actions.interrupt();
+    if (this.navFilterInput !== null && this.loopSafe()?.getFocused() === this.navFilterInput) {
+      this.navFilter.set('');
       return;
     }
-    if (this.draft.peek().length > 0) {
-      this.draft.set('');
-      this.actions.resetInterruptChain();
-    }
+    void this.actions.interrupt();
   }
 
   // ————— отправка и разрешение —————
@@ -764,9 +878,8 @@ export class JvApp {
   private refreshState(): void {
     const context = this.options.commandContext.ctx.current;
     const chatName = context.chat?.name ?? 'Новый чат';
-    const title = `${context.projectName} · ${chatName}`;
-    this.titleText.set(title);
-    this.window.title.set(title);
+    // Заголовок окна — один владелец: Signal Window.title, его рисует рамка.
+    this.window.title.set(`${context.projectName} · ${chatName}`);
 
     const busy = this.options.live.isBusy();
     this.busySignal.set(busy);
@@ -868,11 +981,24 @@ export class JvApp {
       this.options.live.presentExternal?.({ kind: 'print', text: 'Черновик занят: сначала отправь или очисть его — текст очереди не затёрся.', style: 'muted' });
       return;
     }
-    this.draft.set(row.item.text);
+    this.setDraftExternal(row.item.text);
+    // Вернувшийся текст — новый черновик: цепочка Ctrl+C начинается заново (тот
+    // смысл, что был у ввода человека после /restore).
+    this.actions.resetInterruptChain();
     // Композер живёт на вкладке «Разговор»: select(0) на уже открытой вкладке — no-op
     // (TabView дедупит onChange), focusView тогда находит видимый Memo.
     this.tabView.select(0);
     this.loop.focusView(this.memo);
+  }
+
+  /** Программная правка черновика: update Memo пройдёт, onChanged как «ввод человека» — нет. */
+  private setDraftExternal(value: string): void {
+    this.applyingExternalDraft = true;
+    try {
+      this.draft.set(value);
+    } finally {
+      this.applyingExternalDraft = false;
+    }
   }
 
   private removeFocusedRow(): void {
@@ -907,7 +1033,8 @@ export class JvApp {
     this.navHost.state.visible = split;
     for (const splitter of this.splitView.splitters) splitter.state.visible = split;
     if (split) {
-      this.splitSizes.set([this.shape.navWidth, Math.max(1, this.currentSize.width - this.shape.navWidth - 1)]);
+      // Те же веса, что задала политика формы (layout.ts), — на каждый resize.
+      this.splitSizes.set([...this.shape.splitWeights]);
     }
   }
 

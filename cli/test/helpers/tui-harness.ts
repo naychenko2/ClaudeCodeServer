@@ -140,6 +140,11 @@ export class FakeLive implements LiveScreen {
     };
   }
 
+  /** Активные подписки на снимник: тест меряет «дубля подписки нет» и «после stop отписан». */
+  listenerCount(): number {
+    return this.listeners.length;
+  }
+
   /** Новый кадр вида: revision двигает вызывающий (как publishState в контроллере). */
   publish(patch: Partial<SessionSnapshot> = {}): void {
     this.current = { ...this.current, ...patch, revision: this.current.revision + 1 };

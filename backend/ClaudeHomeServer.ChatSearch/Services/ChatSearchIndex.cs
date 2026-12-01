@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using ClaudeHomeServer.Protocol;
@@ -26,8 +27,9 @@ namespace ClaudeHomeServer.Services.ChatSearch;
 //     по ним поздняя правка при неизменном числе записей отличается от «не изменилось»;
 //     last_error — для backoff индексера (CS-3).
 //
-// Конкурентность: писатель сериализуется локом по пути БД (внутри процесса) и
-// BEGIN IMMEDIATE + busy_timeout (между процессами); meta и FTS меняются ОДНОЙ
+// Конкурентность: писатель сериализуется локом по полному пути БД — статическим реестром
+// локов, общим для всех экземпляров процесса (два инстанса на одном файле = один писатель),
+// и BEGIN IMMEDIATE + busy_timeout (между процессами); meta и FTS меняются ОДНОЙ
 // транзакцией — сбой возвращает ошибку операции, частичной записи не бывает.
 // Повтор с тем же content_hash — no-op.
 public sealed class ChatSearchIndex : IDisposable
@@ -39,7 +41,12 @@ public sealed class ChatSearchIndex : IDisposable
 
     private readonly string _dbPath;
     private readonly string _connStr;
-    private readonly Lock _writeLock = new();
+
+    // Лок по полному пути БД — из статического реестра (как OpenLock): сериализация писателя
+    // держится по пути, а не по экземпляру — «один писатель вертикали» остаётся и когда
+    // на одном файле два ChatSearchIndex (рестарт хоста без Dispose, тесты).
+    private static readonly ConcurrentDictionary<string, Lock> WriteLocks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _writeLock;
     private readonly ILogger<ChatSearchIndex>? _log;
 
     // Сколько раз за жизнь экземпляра реально вычислен snippet() (строка второго
@@ -47,6 +54,13 @@ public sealed class ChatSearchIndex : IDisposable
     // время ответа; наружу не отдаётся — только internal-доступен.
     private long _snippetComputations;
     internal long SnippetComputations => Volatile.Read(ref _snippetComputations);
+
+    // Сколько строк ранжирования (первый этап) реально прочитано за жизнь экземпляра.
+    // Прямая проба инварианта «первый этап читает не больше потолка кандидатов» —
+    // именно это держит LIMIT в первом запросе; снятие LIMIT краснит счётчик, а не
+    // только время ответа. Наружу не отдаётся — только internal-доступен.
+    private long _rankRowsRead;
+    internal long RankRowsRead => Volatile.Read(ref _rankRowsRead);
 
     // Открытие и миграция сериализуются в процессе: два сервиса на одном файле
     // (рестарт хоста, тесты) не мигрируют одновременно. Между процессами — BEGIN IMMEDIATE.
@@ -69,6 +83,7 @@ public sealed class ChatSearchIndex : IDisposable
             Mode = SqliteOpenMode.ReadWriteCreate,
             Pooling = false,
         }.ToString();
+        _writeLock = WriteLocks.GetOrAdd(_dbPath, static _ => new Lock());
         Init();
     }
 
@@ -339,16 +354,94 @@ public sealed class ChatSearchIndex : IDisposable
         }
     }
 
+    // ───── состояние индекса для индексера и CS-4 (CS-3) ─────
+
+    // Строка chat_state: по ней индексер решает «не изменилось» (штамп) и «есть отказ»
+    // (last_error). Метки — строки, не enum: last_error остаётся тем, что увидел писатель.
+    public sealed record ChatChatState(string HistoryKey, long? MtimeMs, long? LengthBytes, int IndexedCount, string? LastError);
+
+    // Открыть чату состояние без записи строк: индекс есть, строк нет (пустой чат),
+    // или попытка не удалась — фиксируется отказ.
+    public void MarkIndexError(string sessionId, string error)
+    {
+        if (!SessionIdGuard.IsSafe(sessionId)) throw new ArgumentException($"Небезопасный sessionId: {sessionId}");
+        lock (_writeLock)
+        {
+            using var c = OpenConnection();
+            Exec(c, "BEGIN IMMEDIATE;");
+            try
+            {
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = """
+                    INSERT INTO chat_state(session_id, history_key, mtime_ms, length_bytes, indexed_count, content_hash, indexed_at, last_error)
+                    VALUES(@sid, @sid, NULL, NULL, 0, '', @at, @err)
+                    ON CONFLICT(session_id) DO UPDATE SET last_error=excluded.last_error;
+                    """;
+                cmd.Parameters.AddWithValue("@sid", sessionId);
+                cmd.Parameters.AddWithValue("@at", DateTime.UtcNow.ToString("O"));
+                cmd.Parameters.AddWithValue("@err", error);
+                cmd.ExecuteNonQuery();
+                Exec(c, "COMMIT;");
+            }
+            catch
+            {
+                try { Exec(c, "ROLLBACK;"); } catch { /* транзакция уже закрыта */ }
+                throw;
+            }
+        }
+    }
+
+    // Всё состояние чатов одним чтением: список для reconcile (штамп/отказ на каждый id).
+    public IReadOnlyDictionary<string, ChatChatState> ChatStates()
+    {
+        var map = new Dictionary<string, ChatChatState>(StringComparer.Ordinal);
+        using var c = OpenConnection();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT session_id, history_key, mtime_ms, length_bytes, indexed_count, last_error FROM chat_state;";
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            map[r.GetString(0)] = new ChatChatState(
+                r.GetString(1),
+                r.IsDBNull(2) ? null : r.GetInt64(2),
+                r.IsDBNull(3) ? null : r.GetInt64(3),
+                r.GetInt32(4),
+                r.IsDBNull(5) ? null : r.GetString(5));
+        }
+        return map;
+    }
+
+    // Есть ли незакрытый отказ хоть одного чата — признак degraded для CS-4.
+    public bool HasIndexErrors()
+    {
+        using var c = OpenConnection();
+        return Scalar(c, "SELECT 1 FROM chat_state WHERE last_error IS NOT NULL LIMIT 1;") is not null;
+    }
+
     // Поиск содержимого: параметризованный MATCH (q и FTS-выражение — параметры, ничего
-    // не интерполируется), порядок — bm25 → recency (свежие выше; null-метка — после
+    // не интерполируется), порядок — bm25 с весом роли → recency (свежие выше; null-метка — после
     // метких, внутри — ordinal) → chatId; одна строка на чат — лучшее сообщение в нём.
     // Пустой/бессмысленный q — пустой ответ без обращения к FTS.
+    //
+    // Вес роли (хвост R-CS-2, требование Арх-1 §2): bm25 весит только колонки содержимого,
+    // роль — аддитивная штрафная надбавка к нему (bm25 отрицателен: чем лучше совпадение,
+    // тем меньше число). human — без штрафа, error — максимальный, остальные — общий средний.
+    // Надбавка относительная, не исключение: сильный матч в error может обойти слабый в
+    // assistant — «низкий вес», а не «последний всегда».
+    //
+    // owner_hint/project_hint (хвост R-CS-2): когда заданы — грубое сокращение кандидатов
+    // равным значением hint'а (I1: права ими не решаются, каждый hit вызывающий перепроверяет
+    // актуальной видимостью). Без них — весь индекс.
     //
     // Два этапа (доработка R-CS-2): ранжирование — rank-only, без snippet(), и срезано
     // потолком кандидатов (limit + overfetch): snippet() по всем совпадениям частого
     // слова стоит линейно по их числу (замер: 44 тыс. совпадений — 2,2 с со snippet
     // против 0,2 с без). Snippet добирается вторым запросом ровно по rowid'ам строк
     // выдачи — не больше limit вычислений; достигнут потолка кандидатов — Complete=false.
+    // Оба чтения — в одной DEFERRED-транзакции (хвост R-CS-2): конкурентный UpsertChat между
+    // этапами не может вычерхнуть/переписать строку выдачи (иначе — хит с пустыми Parts).
+    // DEFERRED, не IMMEDIATE: чтение не берёт write-lock — запись не ждёт длинное чтение;
+    // в WAL снимок чтения живёт до COMMIT.
     public ChatSearchResult Search(ChatSearchQuery query)
     {
         var q = (query.Q ?? string.Empty).Trim();
@@ -360,61 +453,77 @@ public sealed class ChatSearchIndex : IDisposable
         var cap = limit + Math.Clamp(query.CandidateOverfetch, 0, ChatSearchQuery.MaxCandidateOverfetch);
 
         using var c = OpenConnection();
-
-        // Этап 1, ранжирование. Три уровня как прежде: сначала кандидаты с bm25
-        // (FTS-функции нельзя внутри window-ORDER BY — «unable to use function bm25
-        // in the requested context»), затем ROW_NUMBER по уже вычисленным колонкам,
-        // затем отбор лучших на чат — но без snippet и с LIMIT по потолку кандидатов.
-        using var rank = c.CreateCommand();
-        rank.CommandText = """
-            SELECT rowid, session_id, ordinal, role, ts
-            FROM (
-              SELECT rowid, session_id, ordinal, role, ts, rank,
-                     ROW_NUMBER() OVER (
-                       PARTITION BY session_id
-                       ORDER BY rank, CASE WHEN ts IS NULL THEN 1 ELSE 0 END, ts DESC, ordinal
-                     ) AS rn
-              FROM (
-                SELECT messages_fts.rowid AS rowid, m.session_id AS session_id, m.ordinal AS ordinal,
-                       m.role AS role, m.ts AS ts, bm25(messages_fts, 1.0, 0.2) AS rank
-                FROM messages_fts
-                JOIN messages_meta m ON m.id = messages_fts.rowid
-                WHERE messages_fts MATCH @m
-              )
-            )
-            WHERE rn = 1
-            ORDER BY rank, CASE WHEN ts IS NULL THEN 1 ELSE 0 END, ts DESC, session_id
-            LIMIT @cap;
-            """;
-        rank.Parameters.AddWithValue("@m", match);
-        rank.Parameters.AddWithValue("@cap", cap);
-
-        var candidates = new List<(long Rowid, ChatSearchHit Hit)>();
-        using (var r = rank.ExecuteReader())
+        Exec(c, "BEGIN;");
+        try
         {
-            while (r.Read())
+            // Этап 1, ранжирование. Три уровня как прежде: сначала кандидаты с bm25
+            // (FTS-функции нельзя внутри window-ORDER BY — «unable to use function bm25
+            // in the requested context»), затем ROW_NUMBER по уже вычисленным колонкам,
+            // затем отбор лучших на чат — но без snippet и с LIMIT по потолку кандидатов.
+            using var rank = c.CreateCommand();
+            rank.CommandText = """
+                SELECT rowid, session_id, ordinal, role, ts
+                FROM (
+                  SELECT rowid, session_id, ordinal, role, ts, rank,
+                         ROW_NUMBER() OVER (
+                           PARTITION BY session_id
+                           ORDER BY rank, CASE WHEN ts IS NULL THEN 1 ELSE 0 END, ts DESC, ordinal
+                         ) AS rn
+                  FROM (
+                    SELECT messages_fts.rowid AS rowid, m.session_id AS session_id, m.ordinal AS ordinal,
+                           m.role AS role, m.ts AS ts,
+                           bm25(messages_fts, 1.0, 0.2) + CASE m.role
+                               WHEN 'human' THEN 0.0 WHEN 'error' THEN 5.0 ELSE 1.0 END AS rank
+                    FROM messages_fts
+                    JOIN messages_meta m ON m.id = messages_fts.rowid
+                    WHERE messages_fts MATCH @m
+                      AND (@oh IS NULL OR m.owner_hint = @oh)
+                      AND (@ph IS NULL OR m.project_hint = @ph)
+                  )
+                )
+                WHERE rn = 1
+                ORDER BY rank, CASE WHEN ts IS NULL THEN 1 ELSE 0 END, ts DESC, session_id
+                LIMIT @cap;
+                """;
+            rank.Parameters.AddWithValue("@m", match);
+            rank.Parameters.AddWithValue("@oh", (object?)query.OwnerHint ?? DBNull.Value);
+            rank.Parameters.AddWithValue("@ph", (object?)query.ProjectHint ?? DBNull.Value);
+            rank.Parameters.AddWithValue("@cap", cap);
+
+            var candidates = new List<(long Rowid, ChatSearchHit Hit)>();
+            using (var r = rank.ExecuteReader())
             {
-                candidates.Add((r.GetInt64(0), new ChatSearchHit(
-                    r.GetString(1),
-                    r.GetInt32(2),
-                    ChatSearchText.RoleFromColumn(r.GetString(3)),
-                    r.IsDBNull(4) ? null : r.GetInt64(4),
-                    [])));
+                while (r.Read())
+                {
+                    Interlocked.Increment(ref _rankRowsRead);
+                    candidates.Add((r.GetInt64(0), new ChatSearchHit(
+                        r.GetString(1),
+                        r.GetInt32(2),
+                        ChatSearchText.RoleFromColumn(r.GetString(3)),
+                        r.IsDBNull(4) ? null : r.GetInt64(4),
+                        [])));
+                }
             }
+
+            // Это ровно тот случай, ради которого делён запрос: победителей больше, чем
+            // помещается в выдачу, — ответ усечён потолком, а не выбран целиком.
+            var complete = candidates.Count < cap;
+
+            // Выдаём ровно limit первых (порядок уже общий: bm25+вес роли → recency → chatId).
+            var taken = candidates.Take(limit).ToList();
+            var partsByRowid = FetchSnippets(c, match, taken.Select(t => t.Rowid).ToList());
+            var hits = new List<ChatSearchHit>(taken.Count);
+            foreach (var (rowid, hit) in taken)
+                hits.Add(hit with { Parts = partsByRowid.TryGetValue(rowid, out var p) ? p : [] });
+
+            Exec(c, "COMMIT;");
+            return new ChatSearchResult(hits, complete);
         }
-
-        // Это ровно тот случай, ради которого делён запрос: победителей больше, чем
-        // помещается в выдачу, — ответ усечён потолком, а не выбран целиком.
-        var complete = candidates.Count < cap;
-
-        // Выдаём ровно limit первых (порядок уже общий: bm25 → recency → chatId).
-        var taken = candidates.Take(limit).ToList();
-        var partsByRowid = FetchSnippets(c, match, taken.Select(t => t.Rowid).ToList());
-        var hits = new List<ChatSearchHit>(taken.Count);
-        foreach (var (rowid, hit) in taken)
-            hits.Add(hit with { Parts = partsByRowid.TryGetValue(rowid, out var p) ? p : [] });
-
-        return new ChatSearchResult(hits, complete);
+        catch
+        {
+            try { Exec(c, "ROLLBACK;"); } catch { /* транзакция уже закрыта */ }
+            throw;
+        }
     }
 
     // Этап 2, сниппеты: отдельный запрос snippet() ровно по rowid'ам строк выдачи —

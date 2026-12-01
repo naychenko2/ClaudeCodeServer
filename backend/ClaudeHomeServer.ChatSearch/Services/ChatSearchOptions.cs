@@ -23,6 +23,12 @@ public sealed class ChatSearchQuery
     public const int MaxCandidateOverfetch = 100;
 
     public int CandidateOverfetch { get; init; } = DefaultCandidateOverfetch;
+
+    // Грубое сокращение кандидатов (I1, хвост R-CS-2): когда заданы — в отбор идут только
+    // строки с равным hint'ом. Права этими полями НЕ решаются: верхний вызывающий (CS-4)
+    // каждый hit перепроверяет актуальной видимостью. null — без сокращения.
+    public string? OwnerHint { get; init; }
+    public string? ProjectHint { get; init; }
 }
 
 // Роль индексированной записи в ленте — для веса релевантности: человеческая реплика

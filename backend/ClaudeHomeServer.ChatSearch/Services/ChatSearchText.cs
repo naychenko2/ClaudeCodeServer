@@ -79,7 +79,14 @@ public static class ChatSearchText
                     continue; // thinking/tool/result/cost/… и неизвестные kind — вне поиска
             }
 
-            if (string.IsNullOrWhiteSpace(body)) continue; // нечего искать — строки нет
+            if (string.IsNullOrWhiteSpace(body))
+            {
+                // Хвост R-CS-2: сообщение без текста, но с вложениями — искомое по путям
+                // (таблица «Что индексируем»: AttachedPaths — слабая колонка). Тело пустое,
+                // строка остаётся; без вложений и без текста искать нечего — строки нет.
+                if (attachments is null) continue;
+                body = string.Empty;
+            }
             result.Add(new ExtractedMessage(ordinal, role, ts, body, attachments, ContentHash(history[ordinal])));
         }
         return result;
@@ -151,6 +158,11 @@ public static class ChatSearchText
         _ => ChatSearchRole.Assistant,
     };
 
-    private static string? JoinPaths(string[]? paths) =>
-        paths is { Length: > 0 } ? string.Join('\n', paths.Where(p => !string.IsNullOrWhiteSpace(p))) : null;
+    // Реальных путей нет — колонки нет (null), а не пустая строка: «пустой путь» — не путь.
+    private static string? JoinPaths(string[]? paths)
+    {
+        if (paths is not { Length: > 0 }) return null;
+        var kept = paths.Where(p => !string.IsNullOrWhiteSpace(p)).ToArray();
+        return kept.Length > 0 ? string.Join('\n', kept) : null;
+    }
 }

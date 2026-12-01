@@ -550,6 +550,156 @@ public class ChatSearchIndexTests : IDisposable
         Search(idx, "строка").Should().BeEmpty();
     }
 
+    // ---------- хвосты ревью CS-2 (R-CS-2): закрыты в CS-3 ----------
+
+    [Fact]
+    public void Search_ВесРоли_ЧеловекВышеАгентаИОшибки_ПриПрочихРавных()
+    {
+        using var idx = NewIndex();
+        // Тот же текст и та же метка времени в трёх чатах: без веса роли порядок был бы
+        // по chatId (s1, s2, s3). С весом — human (штраф 0) → assistant (1.0) → error (5.0).
+        idx.UpsertChat("s3", "s3", null, null, [new StoredUserMessage("общие слова корпуса", timestamp: 1000)]);
+        idx.UpsertChat("s1", "s1", null, null, [new StoredTextMessage("общие слова корпуса", timestamp: 1000)]);
+        idx.UpsertChat("s2", "s2", null, null, [new StoredErrorMessage("общие слова корпуса") { Timestamp = 1000 }]);
+
+        Search(idx, "корпуса").Select(h => h.SessionId).Should().Equal("s3", "s1", "s2");
+    }
+
+    [Fact]
+    public void Search_HintsСужаютКандидатов_РавнымЗначениям_БезHintsВесьИндекс()
+    {
+        using var idx = NewIndex();
+        idx.UpsertChat("s1", "s1", "owner-a", "proj-1", [new StoredTextMessage("общие слова корпуса")]);
+        idx.UpsertChat("s2", "s2", "owner-b", "proj-2", [new StoredTextMessage("общие слова корпуса")]);
+
+        // owner_hint: только строки с равным значением; project_hint — тем же параметром.
+        idx.Search(new ChatSearchQuery { Q = "корпуса", OwnerHint = "owner-a" })
+            .Hits.Select(h => h.SessionId).Should().Equal("s1");
+        idx.Search(new ChatSearchQuery { Q = "корпуса", ProjectHint = "proj-2" })
+            .Hits.Select(h => h.SessionId).Should().Equal("s2");
+        // Hint без строк — пустая выдача, а не «весь индекс без фильтра».
+        idx.Search(new ChatSearchQuery { Q = "корпуса", OwnerHint = "nobody" }).Hits.Should().BeEmpty();
+        // Без hints — весь индекс (сокращение опционально).
+        idx.Search(new ChatSearchQuery { Q = "корпуса" }).Hits.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void Search_СрезКандидатовВСQL_ПервыйЭтапЧитаетНеБольшеПотолка_СниппетыРовноПоВыдаче()
+    {
+        using var idx = NewIndex();
+        // 6 чатов одного текста; cap = limit+overfetch = 2+3 = 5. Инвариант LIMIT'а
+        // меряется прямо: первый этап прочитал ровно потолок (5), а не всех победителей (6).
+        // Снятие «LIMIT @cap» из SQL краснит счётчик строк ранжирования — это и есть
+        // мутационное покрытие LIMIT (хвост R-CS-2 №6).
+        for (var i = 0; i < 6; i++) Upsert(idx, $"s{i}", new StoredTextMessage("общие слова корпуса", timestamp: 1000 + i));
+
+        var res = idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 2, CandidateOverfetch = 3 });
+
+        idx.RankRowsRead.Should().Be(5);
+        res.Hits.Should().HaveCount(2);
+        res.Complete.Should().BeFalse("победителей (6) больше потолка (5) — усечение честное");
+        idx.SnippetComputations.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task КонкурентныйUpsertМеждуЭтапамиПоиска_ХитыВсегдаСоСниппетами()
+    {
+        using var idx = NewIndex();
+        // s1 — большой чат: его переспись (delete+insert 200 строк) занимает заметное
+        // окно. Писатель пересписывает s1 непрерывно (варианты A/B — разный content_hash,
+        // no-op никогда), читатель ищет по всему корпусу. Без общей транзакции двух чтений
+        // stage 2 попадает в середину пересписи: rowid'ы выдачи уже чужие → хит с пустыми
+        // Parts. С DEFERRED-транзакцией чтения видят один снимок.
+        var baseHistory = new StoredMessage[200];
+        for (var i = 0; i < 200; i++) baseHistory[i] = new StoredTextMessage($"запись корпуса {i} совпала");
+        var variantA = (StoredMessage[])baseHistory.Clone();
+        variantA[199] = new StoredTextMessage("запись корпуса 199 совпала вариант A");
+        var variantB = (StoredMessage[])baseHistory.Clone();
+        variantB[199] = new StoredTextMessage("запись корпуса 199 совпала вариант B");
+        idx.UpsertChat("s1", "s1", null, null, baseHistory);
+        for (var i = 0; i < 40; i++) Upsert(idx, $"s{i + 2}", new StoredTextMessage($"другая запись корпуса {i} совпала"));
+
+        var stop = 0;
+        var writer = Task.Run(() =>
+        {
+            while (Volatile.Read(ref stop) == 0)
+            {
+                idx.UpsertChat("s1", "s1", null, null, variantA);
+                idx.UpsertChat("s1", "s1", null, null, variantB);
+            }
+        });
+
+        var emptyParts = 0;
+        for (var i = 0; i < 300; i++)
+        {
+            var res = idx.Search(new ChatSearchQuery { Q = "совпала", Limit = 10 });
+            if (res.Hits.Any(h => h.Parts.Count == 0)) emptyParts++;
+        }
+        Volatile.Write(ref stop, 1);
+        await writer;
+
+        emptyParts.Should().Be(0);
+    }
+
+    [Fact]
+    public void ДваИнстансаОдногоФайла_НеПишутОдновременно_ОдинПисательНаПути()
+    {
+        // Лок по полному пути (статический реестр), а не по экземпляру: два инстанса
+        // на одном файле не пишут параллельно. Без реестра здесь два partial-записи
+        // или SqliteException UNIQUE.
+        var history = new StoredMessage[40];
+        for (var i = 0; i < 40; i++) history[i] = new StoredTextMessage($"запись корпуса {i}");
+
+        using var a = NewIndex();
+        using var b = NewIndex();
+
+        var failures = new Exception?[2];
+        Parallel.Invoke(
+            () => { try { a.UpsertChat("s1", "s1", null, null, history); } catch (Exception ex) { failures[0] = ex; } },
+            () => { try { b.UpsertChat("s1", "s1", null, null, history); } catch (Exception ex) { failures[1] = ex; } });
+
+        failures.Should().AllSatisfy(f => f.Should().BeNull());
+        Count("messages_meta").Should().Be(40);
+        Search(a, "корпус").Should().ContainSingle();
+    }
+
+    [Fact]
+    public void ПустаяИсторияФиксируетСостояниеЧата_ДляДешногоПропускаReconcile()
+    {
+        using var idx = NewIndex();
+        var stamp = new ChatHistoryStamp(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero), 512);
+        idx.UpsertChat("s1", "s1", null, null, [new StoredTextMessage("было содержание")], stamp);
+
+        // Пустой чат (файла истории нет): индексер пишет ту же пустую историю — строки
+        // вычищены, состояние зафиксировано (mtime=null, count=0). По нему следующий
+        // reconcile пройдёт дешёвой веткой, а не перечитает чат каждый тик.
+        idx.UpsertChat("s1", "s1", null, null, []);
+
+        var st = idx.ChatStates()["s1"];
+        st.MtimeMs.Should().BeNull();
+        st.LengthBytes.Should().BeNull();
+        st.IndexedCount.Should().Be(0);
+        st.LastError.Should().BeNull();
+    }
+
+    [Fact]
+    public void MarkIndexErrorФиксируетОтказ_ИHasIndexErrorsОтвечаетЧестно()
+    {
+        using var idx = NewIndex();
+        idx.UpsertChat("s1", "s1", null, null, [new StoredTextMessage("содержание")]);
+        idx.HasIndexErrors().Should().BeFalse();
+
+        idx.MarkIndexError("s2", "чтение истории дало пустой список при непустом файле");
+        idx.HasIndexErrors().Should().BeTrue();
+        idx.ChatStates()["s2"].LastError.Should().Be("чтение истории дало пустой список при непустом файле");
+        idx.ChatStates()["s1"].LastError.Should().BeNull();
+
+        // Успешная переспись снимает отказ (тот же путь UpsertChat: lastError=null).
+        idx.UpsertChat("s2", "s2", null, null, [new StoredTextMessage("содержание снова")]);
+        idx.ChatStates()["s2"].LastError.Should().BeNull();
+        idx.HasIndexErrors().Should().BeFalse();
+    }
+
     [Fact]
     public void ChatStateФиксируетШтампИХешСодержимого_ДляДешногоПропускаReconcile()
     {

@@ -395,6 +395,87 @@ public class ChatHistoryServiceTests : IDisposable
             .TranscriptTailUuid.Should().BeNull();
     }
 
+    // --- Поиск по чатам: optional sink (CS-3) ---
+
+    // Recording-sink: пишет ключи; hook OnSaved даёт исключение по заказу теста.
+    private sealed class RecordingSink : ClaudeHomeServer.Services.ChatSearch.IChatSearchChangeSink
+    {
+        internal readonly List<string> Saved = [];
+        internal Action<string>? OnSaved;
+
+        public void OnHistorySaved(string historyKey)
+        {
+            OnSaved?.Invoke(historyKey);
+            Saved.Add(historyKey);
+        }
+
+        public void OnSessionDeleted(string sessionId) { }
+    }
+
+    private ChatHistoryService ServiceWithSink(ClaudeHomeServer.Services.ChatSearch.IChatSearchChangeSink? sink) =>
+        new(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DataPath"] = Path.Combine(_tempDir, "projects.json")
+            }).Build(), sink);
+
+    [Fact]
+    public async Task SaveAsync_УведомляетПоискПослеУспешнойЗаписи_ОднимКлючом()
+    {
+        var sink = new RecordingSink();
+        var sut = ServiceWithSink(sink);
+        var sessionId = Guid.NewGuid().ToString();
+
+        await sut.SaveAsync(sessionId, [new StoredUserMessage("реплика")]);
+
+        // Ключ уведомления — тот же, что у файла истории (claudeSessionId).
+        sink.Saved.Should().Equal(sessionId);
+        File.Exists(Path.Combine(_tempDir, "sessions", sessionId, "history.json")).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SaveAsync_ПровалЗаписи_НеУведомляетПоиск()
+    {
+        var sink = new RecordingSink();
+        var sut = ServiceWithSink(sink);
+        var sessionId = Guid.NewGuid().ToString();
+        // На месте каталога сессии — обычный файл: Directory.CreateDirectory в Save
+        // падает, и это честный провал записи (платформы дают IO/Access).
+        var sessionsRoot = Path.Combine(_tempDir, "sessions");
+        Directory.CreateDirectory(sessionsRoot);
+        File.WriteAllText(Path.Combine(sessionsRoot, sessionId), "не каталог");
+
+        var act = async () => await sut.SaveAsync(sessionId, [new StoredUserMessage("реплика")]);
+
+        await act.Should().ThrowAsync<Exception>();
+        sink.Saved.Should().BeEmpty("уведомление — только после успешной записи (И2)");
+    }
+
+    [Fact]
+    public async Task ИсключениеПоисковогоSink_НеМеняетРезультатЗаписиИсторий()
+    {
+        var sink = new RecordingSink { OnSaved = _ => throw new InvalidOperationException("индексер упал") };
+        var sut = ServiceWithSink(sink);
+        var sessionId = Guid.NewGuid().ToString();
+
+        // I3: отказ поиска не роняет запись чата — ни исключения наружу, ни потери файла.
+        await sut.Invoking(s => s.SaveAsync(sessionId, [new StoredUserMessage("реплика")]))
+            .Should().NotThrowAsync();
+
+        var loaded = await sut.LoadAsync(sessionId);
+        loaded.Should().ContainSingle().Which.Should().BeOfType<StoredUserMessage>();
+    }
+
+    [Fact]
+    public async Task БезSink_ЗаписьИдётРовноКакПрежде()
+    {
+        // Тот же путь без наблюдателя: подсистема выключена — запись не меняется.
+        var sessionId = Guid.NewGuid().ToString();
+        await ServiceWithSink(null).SaveAsync(sessionId, [new StoredUserMessage("реплика")]);
+
+        File.Exists(Path.Combine(_tempDir, "sessions", sessionId, "history.json")).Should().BeTrue();
+    }
+
     // --- Async-чтение и awaitable-цепочка (волна 2, H3) ---
 
     // Фейк с задержанным async-чтением: LoadAsync не отдаёт результат, пока его явно

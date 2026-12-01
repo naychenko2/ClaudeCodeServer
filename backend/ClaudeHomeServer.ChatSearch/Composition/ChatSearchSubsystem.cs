@@ -8,11 +8,11 @@ namespace ClaudeHomeServer.Services.ChatSearch;
 // history.json, названия/права — живые (Session/Project), SQLite держит только
 // производный текстовый индекс содержимого.
 //
-// CS-1: сервисов у вертикали ещё нет — FTS-схема и драйвер SQLite (CS-2), индексер с
-// очередью и reconcile (CS-3), контроллер с scope/cursor/видимостью (CS-4). Register
-// поэтому пуст, и регистрация держит факт активности в сторе панели «Компоненты»:
-// при выключении Register не вызывается, обязательных зависимостей от вертикали вне
-// неё нет (шов IChatSearchSource — безусловный Main-адаптер в CoreSeamsGlue).
+// CS-2: FTS-схема и драйвер SQLite; CS-3: индексер с очередью и reconcile (Register
+// ниже). Контроллера с scope/cursor/видимостью (CS-4) ещё нет — обязательных зависимостей
+// от вертикали вне неё по-прежнему нет: при выключении Register не вызывается, шов
+// IChatSearchSource — безусловный Main-адаптер в CoreSeamsGlue, а sink IChatSearchChangeSink
+// при выключенной подсистеме не резолвится (ChatHistoryService работает без него).
 //
 // Отключаемость по ADR-014: при `Subsystems:chat-search:Enabled=false` Register не
 // вызывается. ApplicationPart модели Plugins: контроллер CS-2 в этой сборке попадает
@@ -27,10 +27,18 @@ public sealed class ChatSearchSubsystem : IAppSubsystem
     public string Description =>
         "Локальный SQLite FTS5-индекс содержимого чатов: производный, вне бэкапа, пересобирается.";
 
-    // CS-1: сервисов ещё нет — заполняется CS-2/CS-3 (SQLite-драйвер, индексер).
-    // Пустой Register честно держит факт активности в сторе; при выключенной подсистеме
-    // сюда не доходит (AddSubsystems ставит RecordDisabled до Register).
+    // CS-3: индексер и его индекс-драйвер. Единственный экземпляр на процесс (singleton):
+    // sink'ом он зарегистрирован как IChatSearchChangeSink — ChatHistoryService берёт его
+    // опциональной зависимостью (при выключенной подсистеме Register не вызывается, sink'а
+    // нет, запись идёт как раньше); hosted-циклом — через AddGatedHostedFrom (тот же
+    // экземпляр, что в DI: подписки на шину встают на него; гейт Testing не тащит
+    // фоновый цикл в тесты).
     public void Register(IServiceCollection services, IConfiguration config)
     {
+        services.AddSingleton<ChatSearchIndex>();
+        services.AddSingleton<ChatSearchIndexer>();
+        services.AddSingleton<IChatSearchChangeSink>(sp => sp.GetRequiredService<ChatSearchIndexer>());
+        services.AddGatedHostedFrom<ChatSearchIndexer>(
+            config, sp => sp.GetRequiredService<ChatSearchIndexer>(), Key);
     }
 }

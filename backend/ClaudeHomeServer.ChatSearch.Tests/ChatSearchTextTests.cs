@@ -73,6 +73,35 @@ public class ChatSearchTextTests
         result.Should().ContainSingle().Which.Attachments.Should().Be("docs/a.md\ndocs/b.md");
     }
 
+    // Хвост R-CS-2: сообщение без текста, но с вложениями — искомое по путям
+    // (таблица «Что индексируем»: AttachedPaths — слабая колонка). Раньше оно терялось
+    // на гейте пустого тела и не попадало в индекс вовсе.
+    [Fact]
+    public void Extract_СообщениеБезТекстаСВложениями_ИндексируетсяПоПутям()
+    {
+        var result = ChatSearchText.Extract([
+            new StoredUserMessage("", attachedPaths: ["docs/приложен.md"]),
+            new StoredUserMessage("   ", attachedPaths: ["docs/второй.md", "docs/третий.md"]),
+        ]);
+
+        result.Should().HaveCount(2);
+        result[0].Body.Should().BeEmpty();
+        result[0].Attachments.Should().Be("docs/приложен.md");
+        result[1].Attachments.Should().Be("docs/второй.md\ndocs/третий.md");
+    }
+
+    [Fact]
+    public void Extract_НиТекстаНиВложений_СтрокиНет()
+    {
+        var result = ChatSearchText.Extract([
+            new StoredUserMessage(""),
+            new StoredUserMessage("  ", attachedPaths: []),
+            new StoredUserMessage("  ", attachedPaths: ["  "]), // пустой путь — не путь
+        ]);
+
+        result.Should().BeEmpty();
+    }
+
     // ---------- исключение: что остаётся вне поиска ----------
 
     [Fact]

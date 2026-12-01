@@ -336,6 +336,9 @@ export class TuiApp {
     }
     // «Личное» — первой строкой (тот же порядок, что в макете и в каталоге).
     rows.sort((a, b) => (a.id === PERSONAL_ID ? -1 : b.id === PERSONAL_ID ? 1 : a.name < b.name ? -1 : 1));
+    // Фильтр Ctrl+F сужает и проекты (макет): тот же текст, что сужает чаты текущего scope.
+    const query = this.filterText.trim().toLowerCase();
+    if (query.length > 0) return rows.filter((row) => row.name.toLowerCase().includes(query));
     return rows;
   }
 
@@ -448,6 +451,13 @@ export class TuiApp {
       case 'edge':
         this.navigate('edge', intent.edge);
         return;
+      case 'sectionSwitch':
+        // Фокус секций стек уже сменил (setFocus в route): кадр — единственное, что осталось.
+        this.scheduleFrame();
+        return;
+      case 'clearDraft':
+        this.clearDraft();
+        return;
       case 'submit':
         await this.submit();
         return;
@@ -477,6 +487,11 @@ export class TuiApp {
         this.screen.suspendAndStop();
         return;
       case 'edit':
+        // «?» на пустой строке композера без слоёв — справка (макет); в непустом тексте — символ.
+        if (this.isHelpQuery(intent)) {
+          this.showHelp();
+          return;
+        }
         this.editText(intent);
         return;
       case 'complete':
@@ -676,6 +691,24 @@ export class TuiApp {
       this.draft = '';
       this.draftCursor = 0;
     }
+    this.scheduleFrame();
+  }
+
+  /** «?»-справка: пустой composer без слоёв, символ ? — открыть справку (макет). */
+  private isHelpQuery(intent: Extract<TuiIntent, { type: 'edit' }>): boolean {
+    return intent.op === 'insert'
+      && intent.text === '?'
+      && this.stack.top === null
+      && this.stack.focus === 'composer'
+      && this.draft === '';
+  }
+
+  /** Esc в композере: очистить черновик — тот же смысл, что Ctrl+C в покое, без Interrupt. */
+  private clearDraft(): void {
+    if (this.draft === '') return;
+    this.draft = '';
+    this.draftCursor = 0;
+    this.interruptChain.reset();
     this.scheduleFrame();
   }
 

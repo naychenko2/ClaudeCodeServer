@@ -699,3 +699,80 @@ test('permission: Enter без строки — существующий без�
   assert.deepEqual(h.log.permissionAnswers, [''], 'Enter ответил не пустой строкой');
   assert.equal(h.buffer().find('Разрешить инструмент один раз?'), null, 'панель осталась после ответа');
 });
+
+// ── c5: поведение клавиш по макету (CLI-TUI-12) ───────────────────────────────
+
+test('Ctrl+F сужает проекты тем же текстом, что чаты; Esc закрывает слой фильтра', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.feed('\x06'); // Ctrl+F
+  h.feed('ai');
+  const b = h.buffer();
+  assert.ok(b.find('AI Home 2'), 'фильтр «ai» не оставил подходящий проект');
+  // «Мастерская» остаётся в «Недавних» (фильтр её не трогает — не в постановке),
+  // поэтому сужение проектов проверяется строкой проекта, а не подстрокой имени.
+  assert.equal(b.find('МА Мастерская 1'), null, 'фильтр «ai» не сузил проекты');
+  // Строка чата секции «Чаты» — с временем («вчера»): иначе find ловит строку «Недавних».
+  assert.equal(b.find('Личный чат вчера'), null, 'фильтр «ai» не сузил чаты текущего scope');
+  // Esc закрывает слой фильтра: набранное продолжает сужать списки (семантика прежняя).
+  h.esc();
+  const after = h.buffer();
+  assert.ok(after.find('Ctrl+F: ai'), 'Esc потерял набранный фильтр');
+  assert.equal(after.find('МА Мастерская 1'), null, 'Esc вернул полный список проектов');
+  // Стирание фильтра в слое возвращает списки.
+  h.feed('\x06');
+  h.feed('\x7f\x7f');
+  const cleared = h.buffer();
+  assert.ok(cleared.find('МА Мастерская 1'), 'стирание фильтра не вернуло проекты');
+  assert.ok(cleared.find('Личный чат вчера'), 'стирание фильтра не вернуло чаты');
+});
+
+test('←/→ переключают секции проекты ↔ чаты (макет); страницы остаются PgUp/PgDn', async () => {
+  // → из проектов к чатам: Enter в чатах открывает выбранный чат текущего scope.
+  const h = makeHarness({ width: 120, height: 36 });
+  focusToProjects(h);
+  h.feed('\x1b[C'); // → : проекты → чаты
+  h.feed(KEY_ENTER);
+  await tick();
+  assert.deepEqual(h.log.commands, [{ name: '/open', args: ['c1'] }], '→ не перевёл фокус в чаты');
+
+  // ← из чатов к проектам: Enter открывает выбранный проект («Личное»).
+  const h2 = makeHarness({ width: 120, height: 36 });
+  focusToProjects(h2);
+  h2.feed('\x1b[C'); // → : к чатам
+  h2.feed('\x1b[D'); // ← : назад к проектам
+  h2.feed(KEY_ENTER);
+  await tick();
+  assert.deepEqual(h2.log.commands, [{ name: '/use', args: ['personal'] }], '← не вернул фокус в проекты');
+});
+
+test('? на пустой строке открывает справку; в непустом тексте остаётся символом', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.feed('?');
+  assert.ok(h.buffer().find('Команды:'), '? не открыл справку на пустой строке');
+  h.esc();
+  assert.equal(h.buffer().find('Команды:'), null, 'Esc не закрыл справку');
+  h.feed('abc');
+  h.feed('?');
+  assert.ok(h.buffer().find('abc?▏'), '? в непустом тексте не остался символом');
+});
+
+test('↑/↓ в стартовом фокусе двигают выбор в списке сразу, без Shift+Tab ×4', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  const b0 = h.buffer();
+  assert.ok(b0.find('▸ Личное 2'), 'до стрелок выбор не на первой строке списка проектов');
+  h.feed(KEY_DOWN); // ↓ — сразу выбор в списке проектов (макет)
+  assert.ok(h.buffer().find('▸ AI Home 2'), '↓ из composer не двигал выбор в списке');
+  h.feed(KEY_DOWN);
+  assert.ok(h.buffer().find('▸ Мастерская 1'), 'второе ↓ не двигал выбор');
+  h.feed('\x1b[A'); // ↑ — назад
+  assert.ok(h.buffer().find('▸ AI Home 2'), '↑ не вернул выбор');
+});
+
+test('Esc в композере очищает черновик', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.feed('abc');
+  assert.ok(h.buffer().find('abc▏'), 'черновик не набран');
+  h.esc();
+  assert.equal(h.buffer().find('abc'), null, 'Esc не очистил черновик');
+  assert.ok(h.buffer().find('сообщение или /команда'), 'placeholder не вернулся');
+});

@@ -215,6 +215,34 @@ public class WorkspaceToolsetParityTests
         }
     }
 
+    /// <summary>
+    /// AG-5 доработка (вердикт 7620cbb9, M3): тексты `chats_send` — описание инструмента и
+    /// описания полей `wait`/`deliver`/`preempt` — совпадают между ветками ПОСИМВОЛЬНО.
+    /// До этого паритет текстов держали только деструктив и выкатка, а доки приписывали
+    /// «дословность текстов параметров» этому сторожу: правка формулировки режима доставки
+    /// в одной ветке прошла бы зелёной, молча разошедшись со второй, — а именно эти тексты
+    /// модель читает про «попадёт в текущий ход». Сверка — по данным ответа живого
+    /// stdio-сервера, как у соседнего теста, без regex-скрейпинга JS.
+    /// </summary>
+    [SkippableFact]
+    public void ОписанияChatsSend_СовпадаютСоStdioПосимвольно()
+    {
+        var stdio = ListStdioTools("projects,files,knowledge,search,chats");
+        if (stdio is null) return;
+        var stdioTool = stdio.Single(t => t.Name == "chats_send");
+        var http = WorkspaceToolset.AllTools.Single(t => t.Name == "chats_send");
+
+        stdioTool.Description.Should().Be(http.Description,
+            "описание chats_send обязано совпадать между ветками посимвольно: это то, что модель читает о режиме доставки");
+
+        var stdioProps = JsonNode.Parse(stdioTool.Schema.GetRawText())!.AsObject()["properties"]!.AsObject();
+        var httpProps = http.InputSchema["properties"]!.AsObject();
+        foreach (var name in new[] { "wait", "deliver", "preempt" })
+            stdioProps[name]!["description"]!.GetValue<string>().Should().Be(
+                httpProps[name]!["description"]!.GetValue<string>(),
+                $"описание параметра {name} обязано совпадать между ветками посимвольно");
+    }
+
     /// <summary>Хвост маршрута — та же точка правды, что у tasks/notes: форма не разъедется.</summary>
     [Fact]
     public void ХвостМаршрута_СтроитсяОднойФормой()

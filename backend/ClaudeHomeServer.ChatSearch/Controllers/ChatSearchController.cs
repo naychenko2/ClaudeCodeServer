@@ -18,6 +18,9 @@ namespace ClaudeHomeServer.Services.ChatSearch.Controllers;
 // Вся видимость, ранжирование и cursor — в ChatSearchService.
 [ApiController]
 [Authorize]
+// Параметр projectId у действия — отметка группы матрицы ADR-016 §4 (сторож G1): поиск
+// читает серверную history.json и файлов проекта не трогает — Platform.
+[ProjectCapability(ProjectCapabilityArea.Platform)]
 [Route("api/chats/search")]
 [EnableRateLimiting("chat-search")]
 // no-store и на автоматических 400 привязки модели, и на ответах экшена (заголовок

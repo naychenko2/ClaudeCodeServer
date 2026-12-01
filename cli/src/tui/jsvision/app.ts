@@ -1,0 +1,924 @@
+// JvApp — экран B (CLI-TUI-17): одно окно `Window` со схемой AI Home, SplitView
+// [навигатор | рабочая область], TabView «Разговор / Очередь / Контекст», лента в Scroller
+// (FeedView из CLI-TUI-16), многострочный композер Memo, очередь DataGrid,
+// поиск/permission/навигатор на узком экране — Dialog. Запуск основного CLI не меняется:
+// этот экран поднимается только из тестового harness (переключение index.ts — CLI-TUI-18).
+//
+// Все действия экрана идут через именованные команды цикла (commands.ts) и TuiActions
+// (CLI-TUI-15): «один intent — один dispatch». Снимник — через SnapshotBinding с тем же
+// revision-guard; каталог — через CatalogBinding (CLI-TUI-16). Своего рисования рамки
+// и hit-test'а кадра здесь нет: хром рисует библиотека.
+//
+// Retained-состояние: навигатор и рабочая область ни при каком resize не пересоздаются —
+// узкий режим прячет панель навигатора и её разделитель (state.visible=false: reflow
+// исключает скрытое поддерево, соседи заполняют освободившееся), поэтому черновик Memo,
+// прокрутка ленты и фокус списков переживают 120→50→80 и смену темы. Group'а с
+// absolute-детьми здесь нет; единственный оверлей — SplitView — получает явный
+// position:'fill' (cover).
+
+import {
+  Button,
+  Commands,
+  Dialog,
+  DataGrid,
+  Group,
+  Input,
+  ListView,
+  Memo,
+  Scroller,
+  SplitView,
+  TabView,
+  Text,
+  View,
+  Window,
+  at,
+  col,
+  cover,
+  createApplication,
+  fixed,
+  grow,
+  row,
+  signal,
+  sortRows,
+  spacer,
+  statusItem,
+  statusLine,
+} from '@jsvision/ui';
+import type {
+  Application,
+  CapabilityProfile,
+  Column,
+  DispatchEvent,
+  DrawContext,
+  Size2D,
+  Signal,
+  StatusLine,
+  Tab,
+} from '@jsvision/ui';
+import type { Theme } from '@jsvision/core';
+
+import type { PendingMessage } from '../../protocol/serverMessages.ts';
+import type { SessionSnapshot } from '../../session/snapshot.ts';
+import type { CommandContext, CommandRegistry } from '../../terminal/commands.ts';
+import type { CatalogLoader, CatalogSource, LiveScreen, RecentSource } from '../contracts.ts';
+import { TuiActions } from '../actions.ts';
+import { SnapshotBinding } from '../snapshot-binding.ts';
+import { bindCatalog, type CatalogBinding, type ChatRow, type ScopeRow, type SearchRow } from './catalog-adapter.ts';
+import { createFeedScroller } from './feed-view.ts';
+import { aiHomeThemes } from './theme.ts';
+import { JV_COMMAND_NAMES, JvCommands, jvKeymap, jvMenuBar, statusItemsFor, type StatusArea } from './commands.ts';
+import { jvScreenShape, type JvScreenShape } from './layout.ts';
+
+/** Строка очереди для DataGrid: серверный элемент плюс его позиция для колонки «№». */
+type QueueRow = { item: PendingMessage; index: number };
+
+/**
+ * Композер: Enter экрана, а не редактора. Простой Enter не доходит до Editor.keymap
+ * ('enter' → 'newLine') — он вызывает onEnter вызывающего; Shift+Enter идёт в super
+ * и даёт строку (тот же смысл, что у Shift+Enter макета). Tab Memo пропускает сам
+ * (memo.d.ts), поэтому Tab покидает композер и идёт по focusNext.
+ */
+class ComposerMemo extends Memo {
+  // Поля назначает вызывающий ПОСЛЕ конструктора: Memo в своём конструкторе уже зовёт
+  // setText→update, поэтому вызовы — только через optional-chaining.
+  /** Простой Enter: отправка/постановка в очередь — решает вызывающий. */
+  onEnter: (() => void) | undefined = undefined;
+  /** Текст черновика изменился: вызывающий обновляет доступность jv.send. */
+  onChanged: ((text: string) => void) | undefined = undefined;
+
+  override update(): void {
+    super.update();
+    this.onChanged?.(this.value.peek());
+  }
+
+  override onEvent(ev: DispatchEvent): void {
+    const inner = ev.event;
+    // Enter композера — только когда композер в фокусе: Memo preProcess видит клавиши
+    // до цепочки фокуса, и без этого guard'а Enter списка/таблицы пропал бы здесь
+    // (тот же focus-guard, что у базового Editor: editor-events.js).
+    if (inner.type === 'key' && inner.key === 'enter' && !inner.shift && !inner.ctrl && !inner.alt && this.state.focused) {
+      ev.handled = true;
+      this.onEnter?.();
+      return;
+    }
+    super.onEvent(ev);
+  }
+}
+
+/**
+ * Dialog разрешения: голые y/n — ответ (y — один раз, n — отклонить). Простой Enter —
+ * default-кнопка «Отклонить»: безопасный Enter = deny. Esc и рамка-close — cancel,
+ * который вызывающий тоже трактует как deny.
+ */
+class PermissionDialog extends Dialog {
+  /** Голая y/n: модальный ответ без ожидания кнопки. Назначается после конструктора. */
+  onAnswerKey: ((answer: 'y' | 'n') => void) | undefined = undefined;
+
+  override onEvent(ev: DispatchEvent): void {
+    const inner = ev.event;
+    if (inner.type === 'key' && !inner.ctrl && !inner.alt && !inner.shift && (inner.key === 'y' || inner.key === 'n')) {
+      ev.handled = true;
+      this.onAnswerKey?.(inner.key);
+      return;
+    }
+    super.onEvent(ev);
+  }
+}
+
+/** Одна строка живого текста: рисуется из getter'а, перекрашивается на изменение сигналов. */
+class LiveText extends View {
+  private readonly getter: () => string;
+
+  constructor(getter: () => string) {
+    super();
+    this.getter = getter;
+  }
+
+  override measure(): Size2D {
+    return { width: 1, height: 1 };
+  }
+
+  override onMount(): void {
+    this.bind(() => this.getter());
+  }
+
+  override draw(ctx: DrawContext): void {
+    const win = ctx.role('window');
+    ctx.text(0, 0, this.getter(), { fg: win.fg, bg: win.bg });
+  }
+}
+
+export type JvAppOptions = {
+  live: LiveScreen;
+  registry: CommandRegistry;
+  /** Тот же CommandContext, что читает REPL. */
+  commandContext: CommandContext;
+  loader: CatalogLoader;
+  catalog: CatalogSource;
+  recent: RecentSource;
+  profile: { serverUrl: string; userId: string };
+  viewport: Size2D;
+  caps: CapabilityProfile;
+  /** Часы для относительных времён списка (тест подставляет фиксированные). */
+  clock?: () => Date;
+  /** Начальная тема; смена — командой jv.theme без пересоздания дерева. */
+  theme?: 'light' | 'dark';
+  /** Стартовое замечание ленты (тот же смысл, что TuiAppOptions.startupNotice). */
+  startupNotice?: string | null;
+};
+
+export class JvApp {
+  private readonly options: JvAppOptions;
+  private readonly actions: TuiActions;
+  private readonly snapshotBinding: SnapshotBinding;
+  private readonly catalogBinding: CatalogBinding;
+
+  private app: Application | null = null;
+  private stopped = false;
+
+  // Состояние экрана — сигналы: их читают контролы, их пишет этот класс.
+  private readonly draft: Signal<string>;
+  private readonly snapshotSignal: Signal<SessionSnapshot>;
+  private readonly busySignal: Signal<boolean>;
+  private readonly queueRows: Signal<QueueRow[]>;
+  private readonly titleText: Signal<string>;
+  private readonly statusText: Signal<string>;
+  private readonly activeTab: Signal<number>;
+  private readonly splitSizes: Signal<number[]>;
+  private readonly navFilter: Signal<string>;
+  private readonly projectsFocus: Signal<number>;
+  private readonly projectsSelected: Signal<number>;
+  private readonly chatsFocus: Signal<number>;
+  private readonly chatsSelected: Signal<number>;
+  private readonly queueFocus: Signal<number>;
+  private readonly queueSelected: Signal<number>;
+  private readonly queueSort: Signal<null>;
+
+  private themeMode: 'light' | 'dark';
+  private shape: JvScreenShape;
+  private currentSize: Size2D;
+
+  // Дерево экрана. Навигатор и рабочая область живут один раз: узкий режим их прячет,
+  // не пересоздаёт (retained-требование сценария B).
+  private readonly window: Window;
+  private readonly menuBar = jvMenuBar();
+  private readonly statusLine: StatusLine;
+  private readonly splitView: SplitView;
+  private readonly navHost: Group;
+  private readonly tabs: Signal<Tab[]>;
+  private readonly tabView: TabView;
+  private readonly memo: ComposerMemo;
+  private readonly queueGrid: DataGrid<QueueRow>;
+  private readonly queueColumns: Column<QueueRow>[];
+  private readonly feedScroller: Scroller;
+
+  /** Композер и «Стоп» — кнопки той же модели команд, что меню и статус (disabled — общий). */
+  private readonly sendButton: Button;
+  private readonly stopButton: Button;
+
+  /** Область с фокусом → модель статуса. Заполняется при построении; обход по parent. */
+  private readonly areaOf = new Map<View, StatusArea>();
+  private statusArea: StatusArea = 'composer';
+  /** Последний рендер статуса был с этим busy — при его смене items перегружаются. */
+  private statusBusy = false;
+
+  private permissionOpen = false;
+  private modalOpen = false;
+  private readonly offHandlers: Array<() => void> = [];
+  private readonly offSubscriptions: Array<() => void> = [];
+
+  constructor(options: JvAppOptions) {
+    this.options = options;
+    this.themeMode = options.theme ?? 'light';
+    this.currentSize = { ...options.viewport };
+    this.shape = jvScreenShape(this.currentSize);
+
+    this.draft = signal('');
+    this.snapshotSignal = signal(options.live.snapshot());
+    this.busySignal = signal(options.live.isBusy());
+    this.queueRows = signal([]);
+    this.titleText = signal('AI Home');
+    this.statusText = signal('');
+    this.activeTab = signal(0);
+    this.splitSizes = signal([this.shape.navWidth, Math.max(1, this.currentSize.width - this.shape.navWidth - 1)]);
+    this.navFilter = signal('');
+    this.projectsFocus = signal(0);
+    this.projectsSelected = signal(-1);
+    this.chatsFocus = signal(0);
+    this.chatsSelected = signal(-1);
+    this.queueFocus = signal(0);
+    this.queueSelected = signal(-1);
+    this.queueSort = signal(null);
+
+    this.catalogBinding = bindCatalog({
+      catalog: options.catalog,
+      recent: options.recent,
+      profile: options.profile,
+      now: options.clock ?? (() => new Date()),
+    });
+
+    this.actions = new TuiActions({
+      live: options.live,
+      registry: options.registry,
+      commandContext: options.commandContext,
+      loader: options.loader,
+      catalog: options.catalog,
+      recent: options.recent,
+      hooks: {
+        chatOpened: (chatId: string): void => { this.onChatOpened(chatId); },
+        clearDraft: (): void => { this.draft.set(''); },
+        // В этом экране кадр — следствие сигналов: отдельного планировщика кадра нет.
+        // Обновление состояния (заголовок, очередь, строка статуса) — здесь.
+        scheduleFrame: (): void => { this.refreshState(); },
+        requestStop: (): void => { this.stop(); },
+      },
+    });
+    this.snapshotBinding = new SnapshotBinding({
+      live: options.live,
+      onSnapshot: (snapshot: SessionSnapshot): void => { this.onSnapshot(snapshot); },
+    });
+
+    // Окно B — одно, без оконных affordance: кнопки сворачивания и zoom в нём нет по постановке.
+    this.window = new Window('AI Home');
+    this.window.movable = false;
+    this.window.resizable = false;
+    this.window.zoomable = false;
+    this.window.closable = false;
+
+    this.navHost = this.buildNavigator();
+    const parts = this.buildWorkspace();
+    this.tabs = parts.tabs;
+    this.tabView = parts.tabView;
+    this.memo = parts.memo;
+    this.queueGrid = parts.queueGrid;
+    this.queueColumns = parts.queueColumns;
+    this.feedScroller = parts.feedScroller;
+    this.sendButton = parts.sendButton;
+    this.stopButton = parts.stopButton;
+    this.splitView = new SplitView({
+      direction: 'row',
+      children: [this.navHost, parts.workspace],
+      sizes: this.splitSizes,
+      minSize: [12, 20],
+    });
+    // Единственный child окна — явный 'fill' на весь content-box (Group с absolute-детьми
+    // получил бы position:'fill'; здесь оверлей — сам splitView).
+    this.window.add(cover(this.splitView));
+
+    this.statusLine = statusLine([
+      ...statusItemsFor('composer', false),
+      spacer(),
+      statusItem(() => this.statusText()),
+    ]);
+
+    // Начальная видимость панелей — по начальной форме экрана.
+    this.applyShape();
+  }
+
+  /** Подключиться к данным и поднять экран. Порядок — как у старого TuiApp: подписки → кадр. */
+  start(): void {
+    if (this.stopped) return;
+    const app = createApplication({
+      caps: this.options.caps,
+      viewport: this.currentSize,
+      theme: aiHomeThemes[this.themeMode],
+      keymap: jvKeymap(),
+      menuBar: this.menuBar,
+      statusLine: this.statusLine,
+      content: this.window,
+      // Headless: экран поднимается без TTY (CLI-TUI-18 подключит живой PTY).
+      requireTty: false,
+      // Alt+1…3 — команды экрана, а не F1…F3: числовой fallback выключен.
+      functionKeyFallback: 'none',
+      commands: JV_COMMAND_NAMES,
+    });
+    this.app = app;
+    // createApplication очищает layout content'а (в т.ч. padding); рамка окна требует inset 1.
+    this.window.setLayout({ padding: 1 });
+
+    const loop = app.loop;
+    // Единственный способ отследить смену фокуса без своего dispatch-обёртывания:
+    // sink кадра. syncStatusArea меняет содержимое статуса только при смене области.
+    loop.onFrame = () => { this.syncStatusArea(); };
+    loop.onResize = (size: Size2D) => {
+      this.currentSize = { ...size };
+      this.shape = jvScreenShape(size);
+      this.applyShape();
+    };
+
+    this.registerHandlers();
+    this.catalogBinding.subscribe();
+    this.offSubscriptions.push(this.snapshotBinding.subscribe());
+    this.refreshState();
+    loop.focusView(this.memo);
+    if (this.options.startupNotice) {
+      this.options.live.presentExternal?.({ kind: 'print', text: this.options.startupNotice, style: 'error' });
+    }
+  }
+
+  /** Остановить экран: снять подписки и отсоединить дерево. Идемпотентен. */
+  stop(): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    for (const off of this.offHandlers.splice(0)) off();
+    for (const off of this.offSubscriptions.splice(0)) off();
+    this.catalogBinding.dispose();
+    this.app?.loop.dispose();
+  }
+
+  /** Для теста: тот же EventLoop, что поднимает экран (dispatch/key/clip читаются напрямую). */
+  get loop() {
+    const app = this.app;
+    if (app === null) throw new Error('JvApp ещё не запущен');
+    return app.loop;
+  }
+
+  /** Индекс активной вкладки (0 «Разговор», 1 «Очередь», 2 «Контекст»). */
+  get tab(): number {
+    return this.activeTab.peek();
+  }
+
+  /** Активная тема. */
+  get theme(): 'light' | 'dark' {
+    return this.themeMode;
+  }
+
+  /** Начать сообщение: фокус в композере (тот же шаг, что кнопка «Начать сообщение» пустого состояния). */
+  focusComposer(): void {
+    this.tabView.select(0);
+    this.loop.focusView(this.memo);
+  }
+
+  /** Текст черновика — состояние экрана; тест читает его как пользователь видит в композере. */
+  get draftText(): string {
+    return this.draft.peek();
+  }
+
+  // ————— построение дерева —————
+
+  /** Навигатор: панель SplitView — свой direction сохраняется самим SplitView (grow
+   * merger'ит size поверх layout панели), поэтому дети живут в самой панели. */
+  private buildNavigator(): Group {
+    const host = new Group();
+    host.setLayout({ direction: 'col' });
+    const filter = new Input({ value: this.navFilter, placeholder: 'Проект или чат…' });
+    const projects = new ListView<ScopeRow>({
+      items: this.catalogBinding.scopes,
+      getText: (row) => `${row.name} · ${row.chatCount}`,
+      focused: this.projectsFocus,
+      selected: this.projectsSelected,
+      onSelect: (_index, row) => { void this.selectScope(row); },
+    });
+    const chats = new ListView<ChatRow>({
+      items: this.catalogBinding.chats,
+      getText: (row) => `${row.name}  ${row.timeText}`,
+      focused: this.chatsFocus,
+      selected: this.chatsSelected,
+      onSelect: (_index, row) => { void this.openChat(row.id); },
+    });
+    this.areaOf.set(filter, 'filter');
+    this.areaOf.set(projects, 'projects');
+    this.areaOf.set(chats, 'chats');
+    // Смена фильтра — тот же путь, что сужает список в старом экране: setFilter перечитывает
+    // сигналы текущего scope; поздний сигнал стора selected не меняет.
+    filter.onMount(() => {
+      filter.bind(() => { this.catalogBinding.setFilter(this.navFilter()); });
+    });
+    host.add(fixed(filter, 1));
+    host.add(new Text('Проекты'));
+    host.add(grow(projects));
+    host.add(new Text('Чаты'));
+    host.add(grow(chats));
+    return host;
+  }
+
+  /** Части рабочей области: все view живут один раз, страницы вкладок — retained. */
+  private buildWorkspace(): {
+    workspace: Group;
+    tabs: Signal<Tab[]>;
+    tabView: TabView;
+    memo: ComposerMemo;
+    queueGrid: DataGrid<QueueRow>;
+    queueColumns: Column<QueueRow>[];
+    feedScroller: Scroller;
+    sendButton: Button;
+    stopButton: Button;
+  } {
+    const workspace = new Group();
+    workspace.setLayout({ direction: 'col' });
+
+    // «Разговор»: лента (Scroller с extent-thunk из CLI-TUI-16) + композер + кнопки.
+    const feedScroller = createFeedScroller(this.snapshotSignal);
+    this.areaOf.set(feedScroller, 'feed');
+    const memo = new ComposerMemo({ value: this.draft });
+    memo.onEnter = () => { void this.submitDraft(); };
+    memo.onChanged = (text: string): void => {
+      this.actions.resetInterruptChain(); // ввод черновика рвёт цепочку Ctrl+C
+      this.loopSafe()?.enableCommand(JvCommands.send, text.trim().length > 0);
+    };
+    this.areaOf.set(memo, 'composer');
+    const sendButton = new Button('Отправить', { command: JvCommands.send, disabled: () => this.draft().trim().length === 0 });
+    const stopButton = new Button('Стоп', { command: JvCommands.stop, disabled: () => !this.busySignal() });
+    // Страница вкладки: TabView сбрасывает layout content-группы страницы (tab-view.js),
+    // поэтому direction живёт во внутреннем контейнере, а страница — обёртка.
+    const chatPage = new Group();
+    chatPage.add(col(
+      { grow: 1 },
+      grow(feedScroller),
+      row({ fixed: 4 }, grow(memo), col(fixed(sendButton, 10), fixed(stopButton, 10))),
+    ));
+
+    // «Очередь»: DataGrid по серверному снимку pending + действия фокусной строки.
+    const queueColumns: Column<QueueRow>[] = [
+      { title: '№', accessor: (row) => String(row.index + 1), width: 3, align: 'right' },
+      { title: 'Сообщение', accessor: (row) => row.item.text, width: 'auto', maxWidth: 40 },
+      { title: 'Добавлено', accessor: (row) => row.item.enqueuedAt.slice(11, 16), width: 8 },
+    ];
+    // Действия очереди — только через именованные команды (jv.queue.restore/remove):
+    // активация строки эмитит команду, её делает onCommand-хендлер; onSelect здесь нет,
+    // иначе один Enter дал бы и колбэк, и команду — два dispatch'а на один intent.
+    const queueGrid = new DataGrid<QueueRow>({
+      rows: this.queueRows,
+      columns: queueColumns,
+      focused: this.queueFocus,
+      selected: this.queueSelected,
+      sort: this.queueSort,
+      command: JvCommands.queueRestore,
+    });
+    this.areaOf.set(queueGrid, 'queue');
+    const restoreButton = new Button('↩ Вернуть в ввод', { command: JvCommands.queueRestore });
+    const removeButton = new Button('× Убрать', { command: JvCommands.queueRemove });
+    const queuePage = new Group();
+    queuePage.add(col(
+      { grow: 1 },
+      fixed(new LiveText(() => this.queueSummary()), 1),
+      grow(queueGrid),
+      row(restoreButton, removeButton),
+    ));
+
+    // «Контекст»: живое описание выбранного хода, не вторая лента.
+    const contextPage = new Group();
+    contextPage.add(col(
+      { grow: 1 },
+      new Text('Проект'), new LiveText(() => this.contextValue('project')),
+      new Text('Чат'), new LiveText(() => this.contextValue('chat')),
+      new Text('Состояние'), new LiveText(() => this.contextValue('state')),
+      new Text('Очередь'), new LiveText(() => this.contextValue('queue')),
+    ));
+    this.areaOf.set(contextPage, 'context');
+
+    const tabs = signal<Tab[]>([
+      { title: '~Р~азговор', content: chatPage },
+      { title: '~О~чередь', content: queuePage },
+      { title: '~К~онтекст', content: contextPage },
+    ]);
+    const tabView = new TabView({
+      tabs,
+      active: this.activeTab,
+      onChange: (index: number) => { this.onTabChange(index); },
+    });
+    this.areaOf.set(tabView.strip, 'tabs');
+    workspace.add(cover(tabView));
+    return { workspace, tabs, tabView, memo, queueGrid, queueColumns, feedScroller, sendButton, stopButton };
+  }
+
+  // ————— команды —————
+
+  private registerHandlers(): void {
+    const loop = this.loop;
+    const handle = (name: string, fn: () => void): void => {
+      this.offHandlers.push(loop.onCommand(name, () => { fn(); }));
+    };
+    handle(JvCommands.newChat, () => { void this.actions.runCommand('/new', []); });
+    handle(JvCommands.search, () => { void this.openSearchDialog(); });
+    handle(JvCommands.queue, () => { this.tabView.select(1); });
+    handle(JvCommands.stop, () => { void this.actions.interrupt(); });
+    handle(JvCommands.navigator, () => { this.openNavigator(); });
+    handle(JvCommands.tabChat, () => { this.tabView.select(0); });
+    handle(JvCommands.tabQueue, () => { this.tabView.select(1); });
+    handle(JvCommands.tabContext, () => { this.tabView.select(2); });
+    handle(JvCommands.theme, () => { this.toggleTheme(); });
+    handle(JvCommands.help, () => { void this.openHelpDialog(); });
+    handle(JvCommands.commands, () => { void this.openCommandsDialog(); });
+    handle(JvCommands.filter, () => { this.openFilter(); });
+    handle(JvCommands.send, () => { void this.submitDraft(); });
+    handle(JvCommands.queueRestore, () => { this.restoreFocusedRow(); });
+    handle(JvCommands.queueRemove, () => { this.removeFocusedRow(); });
+    handle(Commands.quit, () => { this.stop(); });
+    handle(JvCommands.escape, () => { this.handleEscape(); });
+  }
+
+  private handleEscape(): void {
+    if (this.options.live.isBusy()) {
+      void this.actions.interrupt();
+      return;
+    }
+    if (this.draft.peek().length > 0) {
+      this.draft.set('');
+      this.actions.resetInterruptChain();
+    }
+  }
+
+  // ————— отправка и разрешение —————
+
+  private async submitDraft(): Promise<void> {
+    const outcome = await this.actions.submitText(this.draft.peek());
+    if (outcome.kind === 'help') {
+      void this.openHelpDialog();
+    }
+  }
+
+  private async openPermissionDialog(): Promise<void> {
+    if (this.permissionOpen || this.stopped) return;
+    this.permissionOpen = true;
+    const size = this.shape.permissionDialog;
+    const dialog = new PermissionDialog({ title: ' Разрешение инструмента ', width: size.width, height: size.height });
+    const request = this.snapshotSignal.peek().permission;
+    const describe = request === null
+      ? 'Инструмент просит доступ.'
+      : `Инструмент: ${request.toolName}${request.toolInput === null || request.toolInput === undefined ? '' : ` · ${JSON.stringify(request.toolInput)}`}`;
+    dialog.add(at(new Text('Только этот запуск; «разрешить один раз» не создаёт правила.'), 1, 1, size.width - 2, 1));
+    dialog.add(at(new Text(describe), 1, 3, size.width - 2, 1));
+    const allow = at(new Button('~y~ Разрешить один раз', { command: Commands.yes }), 1, size.height - 4, Math.floor((size.width - 4) / 2), 2);
+    const deny = at(new Button('~n~ Отклонить Enter', { command: Commands.no, default: true }), Math.ceil((size.width - 2) / 2), size.height - 4, Math.floor((size.width - 4) / 2), 2);
+    dialog.add(allow);
+    dialog.add(deny);
+    dialog.onAnswerKey = (answer: 'y' | 'n') => { this.loop.endModal<string>(answer === 'y' ? 'yes' : 'no'); };
+    this.statusArea = 'permission';
+    this.renderStatusItems();
+    // execView модально держит view, уже добавленный в дерево (event-loop.js, pattern
+    // messageBox): Dialog — child окна (absolute+centered), после закрытия — снят.
+    this.window.add(dialog);
+    let result: string | undefined;
+    try {
+      result = await this.loop.execView<string>(dialog);
+    } finally {
+      this.window.remove(dialog);
+      this.permissionOpen = false;
+    }
+    // Любой выход, кроме явного «y», — deny: безопасный Enter и Esc не разрешают.
+    const line = result === 'yes' ? 'y' : 'n';
+    await this.actions.answerPermission(line);
+  }
+
+  // ————— Dialog'ы: поиск, навигатор, справка, команды —————
+
+  private async openSearchDialog(): Promise<void> {
+    if (this.modalOpen) return;
+    this.modalOpen = true;
+    const size = this.shape.dialog;
+    const query = signal('');
+    const rows = signal<SearchRow[]>([]);
+    const hint = signal('↑↓ выбор · Enter открыть · Esc назад');
+    const dialog = new Dialog({ title: ' Глобальный поиск ', width: size.width, height: size.height });
+    const input = at(new Input({ value: query, placeholder: 'Имя проекта или чата…' }), 1, 1, size.width - 2, 1);
+    const list = at(new ListView<SearchRow>({
+      items: rows,
+      getText: (row) => `${row.name} · ${row.scopeName}`,
+      onSelect: (_index, row) => { this.loop.endModal<string>('open'); void this.openChat(row.chatId); },
+    }), 1, 4, size.width - 2, size.height - 7);
+    const hintView = at(new LiveText(() => hint()), 1, 2, size.width - 2, 1);
+    dialog.add(input);
+    dialog.add(hintView);
+    dialog.add(list);
+    // Живой поиск: каждая правка запроса перечитывает binding.runSearch (честный
+    // SearchOutcome остаётся честным); bind живёт в scope Dialog'а и снимается с ним.
+    dialog.onMount(() => {
+      dialog.bind(() => {
+        const q = query();
+        this.catalogBinding.runSearch(q);
+        const state = this.catalogBinding.search.peek();
+        rows.set(state?.rows ?? []);
+        if (q.trim().length > 0) hint.set(`${state?.rows.length ?? 0} результатов · Enter открыть · Esc назад`);
+      });
+    });
+    this.window.add(dialog);
+    try {
+      await this.loop.execView<string>(dialog);
+    } finally {
+      this.window.remove(dialog);
+      this.modalOpen = false;
+    }
+  }
+
+  private openNavigator(): void {
+    if (this.shape.mode === 'compact') {
+      void this.openNavigatorDialog();
+      return;
+    }
+    this.loop.focusInto(this.navHost);
+  }
+
+  private openFilter(): void {
+    if (this.shape.mode === 'compact') {
+      void this.openNavigatorDialog();
+      return;
+    }
+    this.loop.focusInto(this.navHost);
+  }
+
+  private async openNavigatorDialog(): Promise<void> {
+    if (this.modalOpen) return;
+    this.modalOpen = true;
+    const size = this.shape.dialog;
+    const dialog = new Dialog({ title: ' Проекты и чаты ', width: size.width, height: size.height });
+    const input = at(new Input({ value: this.navFilter, placeholder: 'Проект или чат…' }), 1, 1, size.width - 2, 1);
+    const projects = at(new ListView<ScopeRow>({
+      items: this.catalogBinding.scopes,
+      getText: (row) => `${row.name} · ${row.chatCount}`,
+      focused: this.projectsFocus,
+      selected: this.projectsSelected,
+      onSelect: (_index, row) => { void this.selectScope(row); },
+    }), 1, 3, size.width - 2, Math.floor((size.height - 5) / 2));
+    const chats = at(new ListView<ChatRow>({
+      items: this.catalogBinding.chats,
+      getText: (row) => `${row.name}  ${row.timeText}`,
+      focused: this.chatsFocus,
+      selected: this.chatsSelected,
+      onSelect: (_index, row) => { this.loop.endModal<string>('open'); void this.openChat(row.id); },
+    }), 1, 4 + Math.floor((size.height - 5) / 2), size.width - 2, Math.floor((size.height - 5) / 2));
+    dialog.add(input);
+    dialog.add(projects);
+    dialog.add(chats);
+    this.window.add(dialog);
+    try {
+      await this.loop.execView<string>(dialog);
+    } finally {
+      this.window.remove(dialog);
+      this.modalOpen = false;
+    }
+  }
+
+  private async openHelpDialog(): Promise<void> {
+    if (this.modalOpen) return;
+    this.modalOpen = true;
+    const size = this.shape.dialog;
+    const dialog = new Dialog({ title: ' Справка по текущему контексту ', width: size.width, height: size.height });
+    const lines = [
+      'F10 / Alt+П, В, М — открыть меню',
+      'Tab / Shift+Tab — следующая / предыдущая область',
+      'Ctrl+K — глобальный поиск · Ctrl+U — очередь',
+      'Ctrl+N — новый чат · Ctrl+T — сменить тему без потери состояния',
+      'Alt+1…3 — навигатор / разговор / контекст',
+      'Enter в Memo — отправить; во время хода — в очередь. Shift+Enter — строка',
+      '↑↓ — фокус, Enter/двойной клик — открыть (фокус и выбор различны)',
+      'Esc — закрыть слой; во время хода — остановить',
+    ];
+    let y = 1;
+    for (const line of lines) {
+      dialog.add(at(new Text(line), 1, y, size.width - 2, 1));
+      y += 1;
+    }
+    this.window.add(dialog);
+    try {
+      await this.loop.execView<string>(dialog);
+    } finally {
+      this.window.remove(dialog);
+      this.modalOpen = false;
+    }
+  }
+
+  private async openCommandsDialog(): Promise<void> {
+    if (this.modalOpen) return;
+    this.modalOpen = true;
+    const size = this.shape.dialog;
+    const query = signal('');
+    const rows = signal<Array<{ name: string; description: string }>>([]);
+    const dialog = new Dialog({ title: ' Команды ', width: size.width, height: size.height });
+    const input = at(new Input({ value: query, placeholder: 'Что сделать: новый, поиск, очередь…' }), 1, 1, size.width - 2, 1);
+    const list = at(new ListView<{ name: string; description: string }>({
+      items: rows,
+      getText: (row) => `${row.name} — ${row.description}`,
+      onSelect: (_index, row) => { this.loop.endModal<string>('run'); void this.actions.runCommand(row.name, []); },
+    }), 1, 3, size.width - 2, size.height - 5);
+    dialog.add(input);
+    dialog.add(list);
+    const all = () => this.options.registry
+      .filter((spec) => spec.name !== '/quit' && spec.name !== '/help')
+      .map((spec) => ({ name: spec.name, description: spec.description }));
+    dialog.onMount(() => {
+      dialog.bind(() => {
+        const q = query().trim().replace(/^\//, '').toLowerCase();
+        const found = all().filter((row) => row.name.toLowerCase().includes(q) || row.description.toLowerCase().includes(q));
+        rows.set(found);
+      });
+    });
+    this.window.add(dialog);
+    try {
+      await this.loop.execView<string>(dialog);
+    } finally {
+      this.window.remove(dialog);
+      this.modalOpen = false;
+    }
+  }
+
+  // ————— состояние и снимники —————
+
+  private onSnapshot(snapshot: SessionSnapshot): void {
+    this.snapshotSignal.set(snapshot);
+    this.refreshState();
+    if (snapshot.permissionCount > 0) void this.openPermissionDialog();
+  }
+
+  /** Перечитать производное состояние: заголовок, очередь, строка статуса, доступность команд. */
+  private refreshState(): void {
+    const context = this.options.commandContext.ctx.current;
+    const chatName = context.chat?.name ?? 'Новый чат';
+    const title = `${context.projectName} · ${chatName}`;
+    this.titleText.set(title);
+    this.window.title.set(title);
+
+    const busy = this.options.live.isBusy();
+    this.busySignal.set(busy);
+    const pending = this.snapshotBinding.snapshot().pending;
+    this.queueRows.set(pending.map((item, index) => ({ item, index })));
+    this.statusText.set(`${context.projectName} · ${pending.length} в очереди · ${this.options.catalog.searchChats('').chatIds.length} чатов`);
+
+    const loop = this.loopSafe();
+    if (loop === undefined) return;
+    loop.enableCommand(JvCommands.stop, busy);
+    loop.enableCommand(JvCommands.send, this.draft.peek().trim().length > 0);
+    // Контекстная модель статуса зависит и от области, и от того, идёт ли ход:
+    // смена busy перегружает items той же области («Отправить» исчезает, «Стоп» появляется).
+    if (busy !== this.statusBusy) {
+      this.statusBusy = busy;
+      this.renderStatusItems();
+    }
+  }
+
+  private renderStatusItems(): void {
+    this.statusLine.setItems([
+      ...statusItemsFor(this.statusArea, this.options.live.isBusy()),
+      spacer(),
+      statusItem(() => this.statusText()),
+    ]);
+  }
+
+  private onTabChange(index: number): void {
+    this.statusArea = index === 0 ? 'composer' : index === 1 ? 'queue' : 'context';
+    this.renderStatusItems();
+    // Focus — внутрь активной страницы: Tab из композера уходит по focusNext,
+    // возврат к вкладке — по её hotkey/Alt+2.
+    const page = this.tabs.peek()[index]?.content;
+    if (page !== undefined) this.loop.focusInto(page);
+  }
+
+  /** Область с фокусом — по цепочке parent от focus'ного view; смена — перегрузка статуса. */
+  private syncStatusArea(): void {
+    if (this.permissionOpen) {
+      if (this.statusArea !== 'permission') this.setStatusArea('permission');
+      return;
+    }
+    let view: View | null = this.loop.getFocused();
+    while (view !== null) {
+      const area = this.areaOf.get(view);
+      if (area !== undefined) {
+        if (area !== this.statusArea) this.setStatusArea(area);
+        return;
+      }
+      view = view.parent;
+    }
+  }
+
+  private setStatusArea(area: StatusArea): void {
+    this.statusArea = area;
+    this.renderStatusItems();
+  }
+
+  // ————— действия списков и очереди —————
+
+  private async selectScope(row: ScopeRow): Promise<void> {
+    this.catalogBinding.selectScope(row.scopeKey);
+    // Выбор scope в списке — это ещё и выбор контекста существующей /use:
+    // тот же реестр, что читает REPL.
+    await this.actions.openProject(row.projectId);
+  }
+
+  private async openChat(chatId: string): Promise<void> {
+    // Открытие в полёте и отказ — за TuiActions (isOpenInFlight, reportCommandError).
+    await this.actions.openChat(chatId);
+  }
+
+  private onChatOpened(chatId: string): void {
+    // Открытый чат — выделенная строка своего списка (тот же смысл, что navChats.select).
+    const rows = this.catalogBinding.chats.peek();
+    const index = rows.findIndex((row) => row.id === chatId);
+    if (index >= 0) {
+      this.chatsSelected.set(index);
+      this.chatsFocus.set(index);
+    }
+  }
+
+  private focusedQueueRow(): QueueRow | null {
+    const rows = this.queueRows.peek();
+    if (rows.length === 0) return null;
+    const display = sortRows([...rows], this.queueColumns, this.queueSort.peek());
+    const index = Math.max(0, Math.min(display.length - 1, this.queueFocus.peek()));
+    return display[index] ?? null;
+  }
+
+  private restoreFocusedRow(): void {
+    const row = this.focusedQueueRow();
+    if (row !== null) this.restoreRow(row);
+  }
+
+  /** ↩: текст возвращается в композер (тот же смысл, что /restore: занятый черновик сильнее). */
+  private restoreRow(row: QueueRow): void {
+    if (this.draft.peek().trim().length > 0) {
+      this.options.live.presentExternal?.({ kind: 'print', text: 'Черновик занят: сначала отправь или очисть его — текст очереди не затёрся.', style: 'muted' });
+      return;
+    }
+    this.draft.set(row.item.text);
+    // Композер живёт на вкладке «Разговор»: select(0) на уже открытой вкладке — no-op
+    // (TabView дедупит onChange), focusView тогда находит видимый Memo.
+    this.tabView.select(0);
+    this.loop.focusView(this.memo);
+  }
+
+  private removeFocusedRow(): void {
+    const row = this.focusedQueueRow();
+    if (row === null) return;
+    // Очередь — серверная: «потребитель ничего в ней не меняет и ничего не изымает»
+    // (LiveSession.pendingSnapshot). Серверного API удаления очередь в этом шаге нет —
+    // команда названа и диспатчится ровно один раз; эффект — честная строка ленты.
+    this.options.live.presentExternal?.({ kind: 'print', text: `Реплика №${row.index + 1} остаётся в очереди: клиент её не снимает.`, style: 'muted' });
+  }
+
+  private queueSummary(): string {
+    const count = this.queueRows.peek().length;
+    return count === 0
+      ? 'Очередь пуста. Во время работы модели Enter в композере поставит сообщение сюда.'
+      : `Ожидают отправки: ${count}. Enter в композере во время хода добавляет сюда, а не запускает параллельный ход.`;
+  }
+
+  private contextValue(key: 'project' | 'chat' | 'state' | 'queue'): string {
+    const context = this.options.commandContext.ctx.current;
+    if (key === 'project') return context.projectName;
+    if (key === 'chat') return context.chat?.name ?? 'Новый чат';
+    if (key === 'state') return this.busySignal.peek() ? 'Модель отвечает · Enter ставит в очередь' : 'Готов к сообщению';
+    return `${this.queueRows.peek().length} сообщ.`;
+  }
+
+  // ————— форма и тема —————
+
+  /** Применить форму B к текущему размеру: split — панели открыты, compact — панель и разделитель скрыты. */
+  private applyShape(): void {
+    const split = this.shape.mode === 'split';
+    this.navHost.state.visible = split;
+    for (const splitter of this.splitView.splitters) splitter.state.visible = split;
+    if (split) {
+      this.splitSizes.set([this.shape.navWidth, Math.max(1, this.currentSize.width - this.shape.navWidth - 1)]);
+    }
+  }
+
+  private toggleTheme(): void {
+    this.themeMode = this.themeMode === 'light' ? 'dark' : 'light';
+    const theme: Theme = aiHomeThemes[this.themeMode];
+    // setTheme меняет карту ролей и перекрашивает в одном кадре — дерево не пересоздаётся.
+    this.loopSafe()?.setTheme(theme);
+  }
+
+  private loopSafe(): Application['loop'] | undefined {
+    return this.app?.loop;
+  }
+}

@@ -1,0 +1,324 @@
+// Экран B (CLI-TUI-17): headless-кадры и поведение на реальных адаптерах (живой
+// CatalogStore, настоящий CommandRegistry, FeedBackedRenderer → FakeLive). Сценарии —
+// по образцу ide-jv-b: одиночный клик лишь меняет focused; Enter/двойной клик
+// активируют; Memo Enter отправляет/ставит в очередь, Shift+Enter добавляет строку;
+// вкладки retained; в permission безопасный Enter = deny; theme без сброса дерева.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import type { PendingMessage } from '../src/protocol/serverMessages.ts';
+import { JvCommands } from '../src/tui/jsvision/commands.ts';
+import { makeJvHarness } from './helpers/jsvision-harness.ts';
+
+/** Кадр очереди — тот же PendingMessage, что приносит сервер. */
+function pendingMsg(id: string, text: string): PendingMessage {
+  return {
+    id, text, senderPersonaId: null, senderOrigin: null, enqueuedAt: '2026-11-30T11:00:00.000Z',
+    senderChatName: null, kind: 'user', attachedPaths: null, mode: null, waitingForDevice: false, senderUserId: null,
+  };
+}
+
+/**
+ * Дать завершиться цепочке промисов (fetch → команда → снимник) и deferred-пейнту
+ * цикла: микротask'ов может быть несколько, поэтому ждём макротask — он гарантированно
+ * после всех накопившихся микротaskов.
+ */
+async function settle(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+const count = (text: string, needle: string): number => text.split(needle).length - 1;
+
+test('120×40: один Window, SplitView с разделителем, три вкладки', () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const f = h.frameText();
+    assert.equal(count(f, '╔'), 1, 'окно в кадре должно быть ровно одно');
+    // Presence of the SplitView's navigator: its section labels and the project list.
+    assert.ok(f.includes('Проекты') && f.includes('AI Home'), 'нет панели навигатора SplitView');
+    for (const tab of ['Разговор', 'Очередь', 'Контекст']) {
+      assert.ok(f.includes(tab), `вкладка «${tab}» не в кадре`);
+    }
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('80×24: та же форма B', () => {
+  const h = makeJvHarness({ width: 80, height: 24 });
+  try {
+    const f = h.frameText();
+    assert.equal(count(f, '╔'), 1);
+    assert.ok(f.includes('Проекты') && f.includes('AI Home'), 'нет панели навигатора SplitView');
+    for (const tab of ['Разговор', 'Очередь', 'Контекст']) {
+      assert.ok(f.includes(tab), `вкладка «${tab}» не в кадре`);
+    }
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('50×24: SplitView-навигатора нет; Alt+1 открывает Dialog навигатора', () => {
+  const h = makeJvHarness({ width: 50, height: 24 });
+  try {
+    const f = h.frameText();
+    // Compact: панель навигатора (и её разделитель) скрыты — её меток в кадре нет.
+    assert.ok(!f.includes('Проекты'), 'в compact режиме панель навигатора SplitView видна');
+    h.key('1', { alt: true });
+    const opened = h.frameText();
+    assert.ok(opened.includes('Проекты и чаты'), 'Alt+1 не открыл Dialog навигатора');
+    assert.ok(opened.includes('AI Home'), 'в Dialog нет списка проектов');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('permission: безопасный Enter = deny (не allow)', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    h.live.publish({ permissionCount: 1, permission: { toolName: 'Bash', toolInput: { command: 'npm run lint:design' } } });
+    await settle();
+    const f = h.frameText();
+    assert.ok(f.includes('Разрешение инструмента'), 'Dialog разрешения не открылся по снимку');
+    h.key('enter');
+    await settle();
+    assert.deepEqual(h.log.permissionAnswers, ['n'], 'Enter должен отвечать deny — безопасный исход');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('одиночный клик — только focus; два Enter одного действия — ровно один open', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const project = h.locate('AI Home');
+    assert.ok(project !== null, 'проект AI Home не в списке');
+    h.doubleClick(project!.x, project!.y); // двойной клик активирует проект
+    await settle();
+    const f = h.frameText();
+    assert.ok(f.includes('Проектный чат'), 'после активации проекта его чаты не появились');
+
+    const chat = h.locate('Проектный чат');
+    assert.ok(chat !== null);
+    h.click(chat!.x, chat!.y); // одиночный клик — только focus
+    assert.equal(h.log.opened.length, 0, 'одиночный клик открыл чат');
+
+    h.key('enter');
+    h.key('enter'); // второй intent того же действия — пока первый в полёте
+    await settle();
+    assert.deepEqual(h.log.opened, ['c10'], 'два Enter дали не ровно один open');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('двойной клик по строке чата — ровно один open', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const project = h.locate('AI Home');
+    h.doubleClick(project!.x, project!.y);
+    await settle();
+    const chat = h.locate('Второй проектный');
+    assert.ok(chat !== null);
+    h.doubleClick(chat!.x, chat!.y);
+    await settle();
+    assert.deepEqual(h.log.opened, ['c11'], 'двойной клик дал не ровно один open');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('Memo: пустой Enter — 0 send; Enter с текстом — ровно 1 send и чистый черновик', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    h.app.focusComposer();
+    h.key('enter');
+    assert.equal(h.log.sends.length, 0, 'пустой Enter что-то отправил');
+    h.typeText('Привет');
+    h.key('enter');
+    await settle();
+    assert.deepEqual(h.log.sends, ['Привет']);
+    assert.equal(h.app.draftText, '', 'черновик не очищен после отправки');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('во время хода: Enter даёт ровно один вызов, сообщение видно в очереди DataGrid', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const project = h.locate('AI Home');
+    h.doubleClick(project!.x, project!.y);
+    await settle();
+    h.app.focusComposer();
+    h.live.setBusy(true);
+    h.live.publish({ pending: [pendingMsg('q1', 'Второе')] });
+    await settle();
+    h.typeText('Второе');
+    h.key('enter');
+    await settle();
+    assert.equal(h.log.sends.length, 1, 'во время хода Enter дал не ровно один вызов');
+    h.key('о', { alt: true }); // вкладка «Очередь»
+    const f = h.frameText();
+    assert.ok(f.includes('Второе'), 'сообщение очереди не в DataGrid');
+    assert.ok(f.includes('Ожидают отправки: 1'), 'сводка очереди не верна');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('Shift+Enter — 0 send и +1 строка черновика', () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    h.app.focusComposer();
+    h.typeText('Первая');
+    h.key('enter', { shift: true });
+    h.typeText('Вторая');
+    assert.equal(h.log.sends.length, 0, 'Shift+Enter отправил текст');
+    assert.equal(h.app.draftText, 'Первая\nВторая', 'Shift+Enter не добавил строку');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('DataGrid restore/remove — только через именованные команды, ровно один dispatch', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const project = h.locate('AI Home');
+    h.doubleClick(project!.x, project!.y);
+    await settle();
+    h.live.publish({ pending: [pendingMsg('q1', 'Очередное')] });
+    await settle();
+    h.key('о', { alt: true });
+    const row = h.locate('Очередное');
+    assert.ok(row !== null, 'строка очереди не в кадре');
+    h.click(row!.x, row!.y); // focus строки
+    h.key('enter'); // активация → jv.queueRestore: ровно один вызов
+    assert.equal(h.app.draftText, 'Очередное', 'restore не вернул текст в черновик');
+
+    // remove — по кнопке: одна строка ленты, без второго dispatch. Restore открыл
+    // «Разговор» (текст возвращается в композер) — к кнопке возвращаемся на вкладку.
+    h.key('о', { alt: true });
+    const remove = h.locate('× Убрать');
+    assert.ok(remove !== null, 'кнопка удаления очереди не в кадре');
+    h.click(remove!.x, remove!.y);
+    await settle();
+    // Отклик действия — строка ленты: она видна на «Разговоре» (одна лента, не вторая).
+    h.key('р', { alt: true });
+    const f = h.frameText();
+    assert.equal(count(f, 'остаётся в очереди'), 1, 'remove дал не ровно один отклик');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('cycle вкладок, resize 120→50→80 и смена темы: черновик и прокрутка ленты сохранены', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    // Длинная лента: прокрутим к концу и запомним первую видимую строку ленты.
+    const feed: Array<{ kind: 'print'; text: string; style: 'plain' }> = [];
+    for (let i = 0; i < 40; i += 1) feed.push({ kind: 'print', text: `строка-ленты-${i + 1}`, style: 'plain' });
+    h.live.publish({ feed });
+    await settle();
+    for (let i = 0; i < 10; i += 1) h.wheel(60, 15, 'down');
+    await settle();
+    const token = (line: string): string => /› (строка-ленты-\d+)/.exec(line)?.[1] ?? '';
+    const scrolled = h.frame();
+    const firstFeedToken = scrolled.map(token).find((t) => t.length > 0) ?? '';
+    assert.ok(firstFeedToken.length > 0, 'после прокрутки в ленте нет ни одной строки');
+
+    h.app.focusComposer();
+    h.typeText('черновик');
+
+    // Cycle: «Разговор»→«Контекст»→«Очередь»→«Разговор» — все три страницы retained.
+    for (const tab of ['к', 'о', 'р']) h.key(tab, { alt: true });
+    h.resize(50, 24);
+    h.resize(80, 24);
+    h.key('t', { ctrl: true }); // light→dark
+    await settle();
+
+    assert.equal(h.app.draftText, 'черновик', 'cycle/resize/смена темы затёрли черновик');
+    const after = h.frame();
+    const stillFeedToken = after.map(token).find((t) => t.length > 0) ?? '';
+    // Та же первая видимая строка ленты: прокрутка не сбилась (ширина кадра меняется —
+    // сравнивается содержимое ленты, не вся строка кадра).
+    assert.equal(stillFeedToken, firstFeedToken, 'прокрутка ленты сбилась при cycle/resize/теме');
+    assert.equal(h.app.theme, 'dark', 'Ctrl+T не сменил тему');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('поздний снимок старого чата не меняет ленту и заголовок нового', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const project = h.locate('AI Home');
+    h.doubleClick(project!.x, project!.y);
+    await settle();
+    const chat = h.locate('Проектный чат');
+    h.click(chat!.x, chat!.y);
+    h.key('enter');
+    await settle();
+    assert.ok(h.frameText().includes('Проектный чат'), 'заголовок не о новом чате');
+    h.live.publishStale(); // кадр older revision с чужим содержимым
+    await settle();
+    const f = h.frameText();
+    assert.ok(!f.includes('СТАРЫЙ-КАДР'), 'поздний снимок старого чата попал в ленту');
+    assert.ok(f.includes('Проектный чат'), 'поздний снимок изменил заголовок');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('отказ action закрывается сообщением в ленте, без unhandled rejection', async () => {
+  const seen: unknown[] = [];
+  const onRejection = (reason: unknown): void => { seen.push(reason); };
+  process.on('unhandledRejection', onRejection);
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    // Открытие чата, которого сервер не отдаёт (404 в fake-fetch): отказ — строка ленты.
+    const chat = h.locate('Другой личный');
+    assert.ok(chat !== null);
+    h.click(chat!.x, chat!.y);
+    h.key('enter');
+    await settle();
+    const f = h.frameText();
+    assert.ok(f.includes('! '), 'отказ открытия не стал строкой ленты');
+    await settle();
+    assert.equal(seen.length, 0, `unhandled rejection: ${JSON.stringify(seen.map(String))}`);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+    h.app.stop();
+  }
+});
+
+test('Stop через StatusItem — ровно один interrupt', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    h.live.setBusy(true);
+    h.live.publish({}); // новый кадр: статусная модель «во время хода» с item «Esc Стоп»
+    await settle();
+    const item = h.locate('Esc Стоп');
+    assert.ok(item !== null, 'context-dependent статус не показал «Esc Стоп» во время хода');
+    h.click(item!.x, item!.y);
+    await settle();
+    assert.equal(h.log.interrupts, 1, 'клик StatusItem дал не ровно один interrupt');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('команды экрана зарегистрированы в реестре цикла (enabled/disabled — общий)', () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    // Disabled по состоянию: во время покоя jv.stop выключен, jv.send — при пустом черновике.
+    assert.equal(h.app.loop.isCommandEnabled(JvCommands.stop), false, 'jv.stop не должен быть enabled в покое');
+    assert.equal(h.app.loop.isCommandEnabled(JvCommands.send), false, 'jv.send не должен быть enabled при пустом черновике');
+    h.app.focusComposer();
+    h.typeText('x');
+    assert.equal(h.app.loop.isCommandEnabled(JvCommands.send), true, 'jv.send не включился при непустом черновике');
+  } finally {
+    h.app.stop();
+  }
+});

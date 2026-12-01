@@ -91,8 +91,11 @@ export class FeedView extends View {
     super();
     this.snapshot = snapshot;
     // Лента — внешний источник: подписываемся на снимок и перекрашиваемся на новый.
+    // relayout обязателен: высота ленты — её measure по снимку, и при пустом первом
+    // снимке content кладётся 0×N; без relayout первая непустая запись перекрасила бы
+    // view нулевого размера (ничего не появилось бы).
     this.onMount(() => {
-      this.bind(() => this.snapshot());
+      this.bind(() => this.snapshot(), undefined, { relayout: true });
       this.invalidate();
     });
   }

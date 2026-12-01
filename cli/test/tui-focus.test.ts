@@ -171,19 +171,19 @@ test('←/→ переключают секции проекты ↔ чаты; �
   assert.equal(stack.route(act({ type: 'cursor', delta: 1 })), null);
 });
 
-test('↑/↓ из composer идут в активный список сразу, без Shift+Tab ×4 (макет)', () => {
+test('↑/↓ из composer двигают выбор активного списка, фокус остаётся в composer (макет)', () => {
   const stack = new TuiModalStack();
   assert.equal(stack.focus, 'composer');
-  // Первое ↓ уже двигает список: фокус уходит в активный список (по умолчанию — проекты).
-  assert.deepEqual(stack.route(act({ type: 'move', delta: 1 })), { type: 'move', delta: 1 });
-  assert.equal(stack.focus, 'projects');
+  // Первое ↓ уже двигает список проектов (по умолчанию — последний активный), но
+  // фокус остаётся в composer: текст и Enter не уезжают из строки ввода.
+  assert.deepEqual(stack.route(act({ type: 'move', delta: 1 })), { type: 'moveList', region: 'projects', delta: 1 });
+  assert.equal(stack.focus, 'composer');
   // Активный список помнит последний активный: после чатов стрелки из composer идут в чаты.
   stack.setFocus('chats');
   stack.setFocus('composer');
-  assert.deepEqual(stack.route(act({ type: 'move', delta: -1 })), { type: 'move', delta: -1 });
-  assert.equal(stack.focus, 'chats');
+  assert.deepEqual(stack.route(act({ type: 'move', delta: -1 })), { type: 'moveList', region: 'chats', delta: -1 });
+  assert.equal(stack.focus, 'composer');
   // PgUp/PgDn из composer остаются сменой фокуса (не в постановке — не тронуто).
-  stack.setFocus('composer');
   assert.deepEqual(stack.route(act({ type: 'page', delta: 1 })), { type: 'cycleFocus', delta: -1 });
   assert.equal(stack.focus, 'feed');
 });

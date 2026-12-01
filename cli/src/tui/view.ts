@@ -10,11 +10,35 @@
 // scroll/page/selectedId/draft.
 
 import type { SessionSnapshot } from '../session/snapshot.ts';
+import type { RendererStyle } from '../terminal/renderer.ts';
 import type { FocusRegion, ModalKind } from './focus.ts';
 import { FrameBuffer, layoutDisplayLines, type Frame } from './frame.ts';
-import { cellWidth } from './cells.ts';
+import { cellWidth, fitLine } from './cells.ts';
 import type { Rect, RegionId, Size } from './layout.ts';
+import type { StyleId } from './palette.ts';
 import { RECENT_LIMIT } from '../catalog/store.ts';
+
+/**
+ * Строка ленты с её ролью. Вид FeedLine определяет стиль (тот же раздел, что классы
+ * .message/.event-line в макете); styleOfRenderer — единственный перевод стиля
+ * презентера в стиль кадра: второго перевода тех же слов нет нигде.
+ */
+export type FeedRow = { text: string; style: StyleId };
+
+const RENDERER_STYLE: Record<RendererStyle, StyleId> = {
+  plain: 'default',
+  muted: 'meta',
+  error: 'danger',
+  success: 'success',
+  // Набранная и отправленная человеком строка (эхо команды, его реплика) — его собственная:
+  // в макете реплика пользователя — .message.user (heading), а не служебный текст.
+  command: 'heading',
+  selected: 'selected',
+};
+
+function styleOfRenderer(style: RendererStyle): StyleId {
+  return RENDERER_STYLE[style];
+}
 
 /** Интерфейсное состояние экрана. Ни серверного статуса, ни ленты — здесь нет. */
 export type TuiUiState = {
@@ -86,6 +110,8 @@ export type UiAction =
   | { type: 'toggleDrawer' }
   | { type: 'searchOpen' }
   | { type: 'filterOpen' }
+  /** Кнопка «Очистить фильтр» пустого списка: снять набранный фильтр. */
+  | { type: 'clearFilter' }
   | { type: 'queueOpen' }
   | { type: 'helpOpen' }
   | { type: 'newChat' }
@@ -105,12 +131,36 @@ function regionOf(regions: readonly Rect[], id: RegionId): Rect | undefined {
 }
 
 /**
+ * Служебные строки сайдбара, которые не относятся ни к одному списку: строка фильтра,
+ * три заголовка секций и два индикатора страниц (проектов и чатов). Резервировать их
+ * обязано целиком: при резерве 4 (прежнем) последние две строки любой полной загрузки
+ * выезжали за нижний край области — в строку status и в композер, и их текст оставался
+ * наложенным поверх чужого (blocker B2: «1–22 из 336 · стр 1/16 · PgDn» в строке композера).
+ *
+ * Индикатор рисует только непустой список с ненулевым окном, поэтому при нулевом окне
+ * чатов его строки нет: нижняя граница там — 5 (фильтр, три заголовка, индикатор
+ * проектов), а не 6. Порог выбран так, что при любом содержимом сайдбара его строки
+ * не выходят за нижний край: 4 служебные строки + не больше двух индикаторов.
+ */
+const SIDEBAR_SERVICE_ROWS = 6;
+const SIDEBAR_SERVICE_ROWS_NO_CHAT_INDICATOR = 5;
+
+/**
  * Высота окна каждого списка сайдбара (тот же расчёт, что ставит windowSize у
  * ListNavigator: один алгоритм на рендер и на выбор, две версии разъехались бы
  * на первом же resize).
  */
 export function sidebarBudgets(innerHeight: number): { projects: number; recent: number; chats: number } {
-  const free = innerHeight - 4; // строка фильтра + три заголовка секций
+  const withChatIndicator = divideSidebar(innerHeight, SIDEBAR_SERVICE_ROWS);
+  if (withChatIndicator.chats > 0) return withChatIndicator;
+  // Фолбэк допустим только если и при нём окна чатов нет: иначе индикатор чатов всё
+  // равно был бы нарисован — ровно той строкой, которой на резерв и не хватило бы.
+  const withoutChatIndicator = divideSidebar(innerHeight, SIDEBAR_SERVICE_ROWS_NO_CHAT_INDICATOR);
+  return withoutChatIndicator.chats > 0 ? withChatIndicator : withoutChatIndicator;
+}
+
+function divideSidebar(innerHeight: number, serviceRows: number): { projects: number; recent: number; chats: number } {
+  const free = innerHeight - serviceRows;
   if (free <= 0) return { projects: 0, recent: 0, chats: 0 };
   const projects = Math.min(8, free);
   const afterProjects = free - projects;
@@ -141,7 +191,12 @@ export function relTimeText(iso: string | null, now: Date): string {
   return String(date.getFullYear());
 }
 
-/** Индикатор страницы списка — ровно формат макета. */
+/**
+ * Индикатор страницы списка — ровно формат макета и ровно то окно, которое рисуется:
+ * окно — страница (начало кратно размеру окна, как state.pages в ide-minimal), поэтому
+ * from/to и «стр p/q» считаются от того же windowStart, что и строки списка над ним.
+ * Прежняя пара «окно за выбором + страница от windowStart» врала после первого же PgDn (M1).
+ */
 function indicatorText(total: number, windowStart: number, windowSize: number): string {
   if (total === 0 || windowSize <= 0) return '';
   const pages = Math.max(1, Math.ceil(total / windowSize));
@@ -162,14 +217,19 @@ function indicatorText(total: number, windowStart: number, windowSize: number): 
  * склеиваются в одну строку той же ленты; пока поток открыт, на её конце каретка «▌».
  * streamTail отдельно не рисуется никогда: это тот же текст — его второй копии нет.
  * Отрендеренный массив возвращается наружу: по нему app считает прокрутку.
+ *
+ * Строка несёт стиль (CLI-TUI-11): роль берётся из вида FeedLine, а не угадывается по
+ * тексту — тот же раздел, что .message / .event-line(.success/.warning/.error) в макете.
+ * Ответ модели и реплика человека — терминальные цвета пользователя ('default'): ленту
+ * цвет не перекрашивает, окрашено только то, что различить обязано (отказ, событие хода).
  */
-export function feedLinesOfSnapshot(session: SessionSnapshot): string[] {
-  const lines: string[] = [];
+export function feedLinesOfSnapshot(session: SessionSnapshot): FeedRow[] {
+  const lines: FeedRow[] = [];
   let streamText = '';
   let streamOpen = false;
   const flushStream = (): void => {
     if (streamText.length === 0) return;
-    lines.push(streamOpen ? `${streamText}▌` : streamText);
+    lines.push({ text: streamOpen ? `${streamText}▌` : streamText, style: 'default' });
     streamText = '';
   };
   for (const line of session.feed) {
@@ -184,11 +244,11 @@ export function feedLinesOfSnapshot(session: SessionSnapshot): string[] {
         break;
       case 'print':
         flushStream();
-        if (line.text.length > 0) lines.push(line.text);
+        if (line.text.length > 0) lines.push({ text: line.text, style: styleOfRenderer(line.style) });
         break;
       case 'error':
         flushStream();
-        if (line.text.length > 0) lines.push(`! ${line.text}`);
+        if (line.text.length > 0) lines.push({ text: `! ${line.text}`, style: 'danger' });
         break;
       case 'status':
         // Событие состояния — строка ленты в своём порядке. Поток перед ней закрывается
@@ -199,16 +259,16 @@ export function feedLinesOfSnapshot(session: SessionSnapshot): string[] {
         // ответа не должно расщеплять одну строку ленты на две.
         if (line.event !== true) break;
         if (streamText.length > 0) {
-          lines.push(streamText);
+          lines.push({ text: streamText, style: 'default' });
           streamText = '';
         }
-        if (line.text.length > 0) lines.push(line.text);
+        if (line.text.length > 0) lines.push({ text: line.text, style: styleOfRenderer(line.style) });
         break;
     }
   }
   flushStream();
   if (lines.length === 0 && session.sessionId !== null && !session.streaming) {
-    lines.push('История пуста. Напишите первое сообщение — ответ появится в этой ленте.');
+    lines.push({ text: EMPTY_HISTORY, style: 'meta' });
   }
   return lines;
 }
@@ -217,11 +277,16 @@ export function feedLinesOfSnapshot(session: SessionSnapshot): string[] {
  * Display-строки ленты: логические строки снимника → layoutDisplayLines с шириной ленты.
  * Единая раскладка ленты: по ней рисует paintFeed и считает границы прокрутки app — окно
  * и колесо работают по одним строкам, второй копии раскладки нет.
+ * Раскладка стиля не меняет: все display-строки одной логической строки — её роль.
  */
-export function feedDisplayLines(notice: string | null, session: SessionSnapshot, width: number): string[] {
-  const feed = feedLinesOfSnapshot(session);
-  const logical = notice !== null && notice.length > 0 ? [`! ${notice}`, ...feed] : feed;
-  return layoutDisplayLines(logical, width);
+export function feedDisplayLines(notice: string | null, session: SessionSnapshot, width: number): FeedRow[] {
+  const rows: FeedRow[] =
+    notice !== null && notice.length > 0 ? [{ text: `! ${notice}`, style: 'danger' }, ...feedLinesOfSnapshot(session)] : feedLinesOfSnapshot(session);
+  const out: FeedRow[] = [];
+  for (const row of rows) {
+    for (const text of layoutDisplayLines([row.text], width)) out.push({ text, style: row.style });
+  }
+  return out;
 }
 
 function badgeOf(input: ViewInput): string {
@@ -229,6 +294,16 @@ function badgeOf(input: ViewInput): string {
   if (input.busy) return '[работает]';
   if (input.context.chatName !== null) return '[готов]';
   return '[выбор]';
+}
+
+/**
+ * Цвет badge — тот же смысл, что .statusbar[data-kind] в макете: ждущее решение и
+ * живой ход — предупреждающий, готовый чат — успешный, выбор — служебный.
+ */
+function badgeStyleOf(input: ViewInput): StyleId {
+  if (input.session.permissionCount > 0 || input.busy) return 'warning';
+  if (input.context.chatName !== null) return 'success';
+  return 'meta';
 }
 
 /**
@@ -249,8 +324,20 @@ function statusTextOf(input: ViewInput): string {
   return 'Выберите проект';
 }
 
-/** Композер: метка, черновик с маркером курсора, кнопки состояния. */
-function composerTextsOf(input: ViewInput): { label: string; body: string; right: string } {
+/** Цвет статуса — тот же смысл, что .statusbar[data-kind] в образце: живой ход и ожидание
+ * решения — предупреждающий, остальное — служебный текст. */
+function statusStyleOf(input: ViewInput): StyleId {
+  if (input.session.permissionCount > 0 || input.busy) return 'warning';
+  return 'meta';
+}
+
+/**
+ * Композер: метка, черновик с маркером курсора, кнопки состояния.
+ * Кнопки — те же два действия, что клавиши: справа — текущее (Enter/y-n/очередь),
+ * слева — Esc (тот же closeModal, что клавиша Esc). В макете их две, и обе — кнопки,
+ * а не только одна «[Enter]».
+ */
+function composerTextsOf(input: ViewInput): { label: string; body: string; left: string; right: string } {
   const label = 'aih ›';
   const cursor = Math.max(0, Math.min(input.ui.draftCursor, input.ui.draft.length));
   let body: string;
@@ -268,7 +355,10 @@ function composerTextsOf(input: ViewInput): { label: string; body: string; right
   if (input.ui.modal === 'permission') right = '[y/n]';
   else if (input.ui.modal === 'search' || input.ui.modal === 'filter') right = '[Esc]';
   else if (input.busy) right = '[в очередь]';
-  return { label, body, right };
+  // Левая кнопка — Esc (закрыть верхний слой). Там, где правая кнопка уже есть Esc
+  // (поиск, фильтр), второй такой же кнопки нет: две одинаковые кнопки на одной строке
+  // были бы украшением, а не действием.
+  return { label, body, left: right === '[Esc]' ? '' : '[Esc]', right };
 }
 
 /** Построить кадр и hitmap. Чистая функция: вход не меняется, состояние не держится. */
@@ -280,6 +370,12 @@ export function renderApp(input: ViewInput): RenderedView {
   };
 
   paintHeader(buffer, input, addHit);
+  // Разделительные линии — по позиции из layout (тот же массив Rect, что у клика):
+  // под шапкой и перед нижним блоком. Их нет только там, где layout не дал им строки.
+  for (const id of ['ruleTop', 'ruleBottom'] as const) {
+    const rule = regionOf(input.regions, id);
+    if (rule && rule.height > 0) buffer.paintText(rule, '─'.repeat(rule.width), 'divider');
+  }
   const main = regionOf(input.regions, 'main');
   const sidebar = regionOf(input.regions, 'sidebar');
   const drawer = regionOf(input.regions, 'drawer');
@@ -338,14 +434,14 @@ function paintHeader(buffer: FrameBuffer, input: ViewInput, addHit: AddHit): voi
 
   if (narrow) {
     const glyph = '☰';
-    buffer.paintText({ id: 'header', x, y, width: 1, height: 1 }, glyph);
+    buffer.paintText({ id: 'header', x, y, width: 1, height: 1 }, glyph, 'heading');
     addHit({ id: 'header', x, y, width: 1, height: 1 }, { type: 'toggleDrawer' });
     x += 1;
   }
 
   const brand = 'aih';
-  buffer.paintText({ id: 'header', x, y, width: brand.length, height: 1 }, brand);
-  x += brand.length + 1;
+  buffer.paintText({ id: 'header', x, y, width: brand.length, height: 1 }, brand, 'heading');
+  x += cellWidth(brand) + 1;
 
   // Правые кнопки считаются от правого края: их координаты — те, что вернёт hitmap.
   const queueLabel = `Очередь · ${input.session.pending.length}`;
@@ -357,18 +453,20 @@ function paintHeader(buffer: FrameBuffer, input: ViewInput, addHit: AddHit): voi
     { text: helpLabel, action: { type: 'helpOpen' } },
   ];
   let rightX = header.x + header.width;
-  const laidOut: Array<{ text: string; x: number; action: UiAction }> = [];
+  const laidOut: Array<{ text: string; x: number; width: number; action: UiAction }> = [];
   for (const part of rightParts.slice().reverse()) {
-    rightX -= part.text.length;
-    laidOut.unshift({ ...part, x: rightX });
+    const width = cellWidth(part.text);
+    rightX -= width;
+    laidOut.unshift({ ...part, x: rightX, width });
     rightX -= 1; // разделитель
   }
   for (const part of laidOut) {
-    buffer.paintText({ id: 'header', x: part.x, y, width: part.text.length, height: 1 }, part.text);
-    addHit({ id: 'header', x: part.x, y, width: part.text.length, height: 1 }, part.action);
+    buffer.paintText({ id: 'header', x: part.x, y, width: part.width, height: 1 }, part.text, 'heading');
+    addHit({ id: 'header', x: part.x, y, width: part.width, height: 1 }, part.action);
   }
 
-  // Breadcrumb занимает то, что осталось между брендом и правыми кнопками.
+  // Breadcrumb занимает то, что осталось между брендом и правыми кнопками: он служебный
+  // текст, а не заголовок — приглушённым он и в макете (text-secondary).
   const breadcrumbEnd = laidOut.length > 0 ? laidOut[0]!.x - 1 : header.x + header.width;
   const breadcrumb = input.context.chatName
     ? `${input.context.projectName} / ${input.context.chatName}`
@@ -376,7 +474,7 @@ function paintHeader(buffer: FrameBuffer, input: ViewInput, addHit: AddHit): voi
       ? input.context.projectName
       : 'AI Home · выбор контекста';
   if (breadcrumbEnd > x) {
-    buffer.paintText({ id: 'header', x, y, width: breadcrumbEnd - x, height: 1 }, breadcrumb);
+    buffer.paintText({ id: 'header', x, y, width: breadcrumbEnd - x, height: 1 }, breadcrumb, 'meta');
   }
 }
 
@@ -384,9 +482,24 @@ function paintSidebar(buffer: FrameBuffer, area: Rect, input: ViewInput, addHit:
   const budgets = sidebarBudgets(area.height);
   let y = area.y;
 
-  // Строка фильтра: метка + набранное (пустая — placeholder макета).
-  const filterText = input.ui.filter.length > 0 ? `Фильтр · Ctrl+F: ${input.ui.filter}` : 'Фильтр · Ctrl+F: проект или чат';
-  buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, filterText);
+  // Строка фильтра: метка — служебный текст ('meta'), набранное — то, что написал
+  // человек ('primary'); пустой placeholder — приглушённая подсказка ('muted'), а не
+  // содержание. Одна строка, тот же порядок, что .search-box label + input в макете.
+  const label = 'Фильтр · Ctrl+F: ';
+  const labelWidth = cellWidth(label);
+  buffer.paintText({ id: area.id, x: area.x, y, width: labelWidth, height: 1 }, label, 'meta');
+  const valueWidth = Math.max(0, area.width - labelWidth);
+  const placeholder = 'проект или чат';
+  if (valueWidth > 0) {
+    // Набранное человеком читается всегда (обрезанное — с «…»). Placeholder — только
+    // целиком: обрезанная подсказка («проект и…») шумит вместо того, чтобы подсказывать,
+    // и в образце её нет вовсе.
+    if (input.ui.filter.length > 0) {
+      buffer.paintText({ id: area.id, x: area.x + labelWidth, y, width: valueWidth, height: 1 }, input.ui.filter, 'primary');
+    } else if (valueWidth >= cellWidth(placeholder)) {
+      buffer.paintText({ id: area.id, x: area.x + labelWidth, y, width: valueWidth, height: 1 }, placeholder, 'muted');
+    }
+  }
   addHit({ id: area.id, x: area.x, y, width: area.width, height: 1 }, { type: 'filterOpen' });
   y += 1;
 
@@ -395,10 +508,65 @@ function paintSidebar(buffer: FrameBuffer, area: Rect, input: ViewInput, addHit:
   paintChatsSection(buffer, area, y, input, budgets.chats, addHit);
 }
 
-function sectionHeader(buffer: FrameBuffer, area: Rect, y: number, title: string, extra: string, addHit: AddHit, action?: UiAction): void {
-  const head = `▸ ${title}${extra.length > 0 ? ` ${extra}` : ''}`;
-  buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, head);
-  if (action) addHit({ id: area.id, x: area.x, y, width: Math.min(area.width, cellWidth(head)), height: 1 }, action);
+/**
+ * Заголовок секции: маркер и имя — слева ('heading'), счётчик — отдельным элементом
+ * у правого края, приглушённым (count-badge в макете). Приклеенный к имени тем же
+ * текстом он читался как часть имени (п.8).
+ */
+function sectionHeader(buffer: FrameBuffer, area: Rect, y: number, title: string, count: string, addHit: AddHit, action?: UiAction): void {
+  const head = `▸ ${title}`;
+  const headWidth = cellWidth(head);
+  buffer.paintText({ id: area.id, x: area.x, y, width: Math.min(area.width, headWidth), height: 1 }, head, 'heading');
+  const countWidth = cellWidth(count);
+  if (count.length > 0 && countWidth > 0 && area.width > headWidth + 1 + countWidth) {
+    buffer.paintText({ id: area.id, x: area.x + area.width - countWidth, y, width: countWidth, height: 1 }, count, 'meta');
+  }
+  if (action) addHit({ id: area.id, x: area.x, y, width: Math.min(area.width, headWidth), height: 1 }, action);
+}
+
+/** Колонка глифа строки списка — 2 ячейки, как .item-glyph в образце. */
+const GLYPH_COLUMN = 2;
+
+/**
+ * Строка списка по образцу: глиф (2 ячейки) | имя | meta у правого края отдельной
+ * колонкой ('meta', приглушённой). В образце meta — отдельный элемент справа
+ * (.item-meta); слитно с именем тем же цветом она читалась как часть имени (п.12).
+ * Выбранная строка — заливка на всю ширину ('selected'), её глиф — ▸ (тот же
+ * `selected ? '▸' : glyph`, что в образце), её meta — цвета строки (тот же
+ * .list-item[aria-selected] .item-meta).
+ */
+function paintListRow(
+  buffer: FrameBuffer,
+  area: Rect,
+  y: number,
+  glyph: string,
+  name: string,
+  meta: string,
+  selected: boolean,
+  action: UiAction,
+  addHit: AddHit,
+): void {
+  const metaFull = cellWidth(meta);
+  // Meta остаётся только там, где после неё остаётся читаемое имя: при узкой области
+  // теряется служебное число, а не имя строки.
+  const metaWidth = meta.length > 0 && area.width >= GLYPH_COLUMN + 4 + metaFull ? metaFull : 0;
+  const bodyWidth = area.width - (metaWidth > 0 ? metaWidth + 1 : 0);
+  const style: StyleId = selected ? 'selected' : 'default';
+  // fitLine — строка ровно на ширину ряда: пробелы несут тот же стиль, и заливка
+  // выбранной строки закрывает её целиком, а не только её текст.
+  buffer.paintText(
+    { id: area.id, x: area.x, y, width: bodyWidth, height: 1 },
+    fitLine(`${fitLine(glyph, GLYPH_COLUMN)} ${name}`, bodyWidth),
+    style,
+  );
+  if (metaWidth > 0) {
+    buffer.paintText(
+      { id: area.id, x: area.x + bodyWidth + 1, y, width: metaWidth, height: 1 },
+      meta,
+      selected ? 'selected' : 'meta',
+    );
+  }
+  addHit({ id: area.id, x: area.x, y, width: area.width, height: 1 }, action);
 }
 
 function paintProjectsSection(
@@ -420,18 +588,20 @@ function paintProjectsSection(
   for (let position = start; position < rows.length && position < start + budget; position += 1) {
     const row = rows[position]!;
     const isSel = row.id === selected;
-    const glyph = isSel ? '▸' : row.glyph;
-    const line = `${glyph} ${row.name} ${row.count}`;
-    buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, line);
-    addHit({ id: area.id, x: area.x, y, width: area.width, height: 1 }, { type: 'openProject', id: row.id });
+    paintListRow(buffer, area, y, isSel ? '▸' : row.glyph, row.name, String(row.count), isSel, { type: 'openProject', id: row.id }, addHit);
     y += 1;
   }
-  const indicator = indicatorText(rows.length, start, budget);
-  if (indicator.length > 0) {
-    buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, indicator);
-    y += 1;
-  }
-  return y;
+  // Строка индикатора занимает место ровно когда она нарисована — тот же счёт, что у
+  // addSectionSpan (пустой список не оставляет пустой строки).
+  return y + (paintIndicator(buffer, area, y, rows.length, start, budget) ? 1 : 0);
+}
+
+/** Индикатор страницы — служебная строка своей секции ('meta', приглушённая). */
+function paintIndicator(buffer: FrameBuffer, area: Rect, y: number, total: number, start: number, budget: number): boolean {
+  const indicator = indicatorText(total, start, budget);
+  if (indicator.length === 0) return false;
+  buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, indicator, 'meta');
+  return true;
 }
 
 function paintRecentSection(
@@ -452,10 +622,9 @@ function paintRecentSection(
   const start = windowStartFor(rows.length, at, budget);
   for (let position = start; position < rows.length && position < start + budget; position += 1) {
     const row = rows[position]!;
-    const glyph = row.chatId === selected ? '▸' : '›';
-    const line = `${glyph} ${row.chatName} ${row.projectName}`;
-    buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, line);
-    addHit({ id: area.id, x: area.x, y, width: area.width, height: 1 }, { type: 'openRecent', chatId: row.chatId, projectId: row.projectId });
+    const isSel = row.chatId === selected;
+    // Проект «недавнего» — его meta (в образце .recent-section .item-meta), а не часть имени.
+    paintListRow(buffer, area, y, isSel ? '▸' : '›', row.chatName, row.projectName, isSel, { type: 'openRecent', chatId: row.chatId, projectId: row.projectId }, addHit);
     y += 1;
   }
   return y;
@@ -471,10 +640,11 @@ function paintChatsSection(
 ): void {
   const rows = input.chats;
   addSectionSpan(area, y, rows.length, budget, true, 'chats', addHit);
-  const head = '▸ Чаты ＋';
-  buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, head);
-  // Кнопка ＋ — на своём месте в конце заголовка: её координата — тот же расчёт, что и текста.
-  const plusX = area.x + Math.min(area.width - 2, cellWidth('▸ Чаты'));
+  sectionHeader(buffer, area, y, 'Чаты', '', addHit);
+  // Кнопка ＋ — сразу за заголовком, через разделитель: её координата — тот же расчёт,
+  // что и текста (wide-глиф занимает две ячейки, поэтому и Rect, и hit — ширины 2).
+  const plusX = area.x + Math.min(area.width - 2, cellWidth('▸ Чаты') + 1);
+  buffer.paintText({ id: area.id, x: plusX, y, width: 2, height: 1 }, '＋', 'accent');
   addHit({ id: area.id, x: plusX, y, width: 2, height: 1 }, { type: 'newChat' });
   y += 1;
   if (budget <= 0) return;
@@ -482,8 +652,20 @@ function paintChatsSection(
     // Пустой список не молчит: строки пустых состояний — из макета.
     const empty = input.context.projectName === ''
       ? EMPTY_NO_PROJECT
-      : input.ui.filter.length > 0 ? `${EMPTY_FILTERED} [Очистить фильтр]` : EMPTY_NO_CHATS;
-    buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, empty);
+      : input.ui.filter.length > 0 ? EMPTY_FILTERED : EMPTY_NO_CHATS;
+    buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, empty, 'meta');
+    if (input.ui.filter.length > 0) {
+      // «Очистить фильтр» — отдельная кнопка со своим hit (в образце это button, а не
+      // приклеенный к тексту текст): на той же строке с именем фильтра они не помещаются
+      // ни в 32, ни в 26 колонок, поэтому — следующей строкой, если она есть.
+      const button = '[Очистить фильтр]';
+      const x = area.x;
+      const yButton = y + 1;
+      if (yButton < area.y + area.height) {
+        buffer.paintText({ id: area.id, x, y: yButton, width: Math.min(area.width, cellWidth(button)), height: 1 }, button, 'accent');
+        addHit({ id: area.id, x, y: yButton, width: Math.min(area.width, cellWidth(button)), height: 1 }, { type: 'clearFilter' });
+      }
+    }
     return;
   }
   const selected = input.ui.selectedId.chats;
@@ -491,25 +673,24 @@ function paintChatsSection(
   const start = windowStartFor(rows.length, at, budget);
   for (let position = start; position < rows.length && position < start + budget; position += 1) {
     const row = rows[position]!;
-    const glyph = row.id === selected ? '▸' : '›';
-    const line = `${glyph} ${row.name} ${row.timeText}`;
-    buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, line);
-    addHit({ id: area.id, x: area.x, y, width: area.width, height: 1 }, { type: 'openChat', id: row.id });
+    const isSel = row.id === selected;
+    paintListRow(buffer, area, y, isSel ? '▸' : '›', row.name, row.timeText, isSel, { type: 'openChat', id: row.id }, addHit);
     y += 1;
   }
-  const indicator = indicatorText(rows.length, start, budget);
-  if (indicator.length > 0) {
-    buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, indicator);
-  }
+  paintIndicator(buffer, area, y, rows.length, start, budget);
 }
 
-/** Начало окна при выбранной позиции (та же математика, что follow() в ListNavigator). */
+/**
+ * Начало окна при выбранной позиции (та же математика, что follow() в ListNavigator):
+ * страница, а не «окно за выбором». Последняя страница может быть неполной — ровно как
+ * в образце (chats.slice(page*size, page*size+size)): её хвоста нет, и индикатор
+ * говорит то же число, что показано.
+ */
 function windowStartFor(total: number, selectedIndex: number, windowSize: number): number {
   if (total === 0 || windowSize <= 0) return 0;
   const at = selectedIndex < 0 ? 0 : selectedIndex;
-  let start = 0;
-  if (at >= windowSize) start = at - windowSize + 1;
-  return Math.max(0, Math.min(start, total - windowSize));
+  const pageStart = Math.floor(at / windowSize) * windowSize;
+  return Math.max(0, Math.min(pageStart, total - 1));
 }
 
 function paintMain(buffer: FrameBuffer, main: Rect, input: ViewInput, addHit: AddHit): void {
@@ -519,9 +700,13 @@ function paintMain(buffer: FrameBuffer, main: Rect, input: ViewInput, addHit: Ad
   // Titlebar: имя открытого чата или заголовок режима + badge состояния.
   const title = input.context.chatName ?? (input.projects.length > 1 ? 'Проекты' : 'AI Home');
   const badge = badgeOf(input);
-  const titleWidth = Math.max(0, main.width - badge.length - 1);
-  buffer.paintText({ id: 'main', x: main.x, y, width: titleWidth, height: 1 }, title);
-  buffer.paintText({ id: 'main', x: main.x + main.width - badge.length, y, width: badge.length, height: 1 }, badge);
+  const titleWidth = Math.max(0, main.width - cellWidth(badge) - 1);
+  buffer.paintText({ id: 'main', x: main.x, y, width: titleWidth, height: 1 }, title, 'heading');
+  buffer.paintText(
+    { id: 'main', x: main.x + main.width - cellWidth(badge), y, width: cellWidth(badge), height: 1 },
+    badge,
+    badgeStyleOf(input),
+  );
   y += 1;
 
   // Permission-панель — над лентой, ровно когда есть ожидающий запрос.
@@ -542,18 +727,52 @@ function paintPermissionPanel(
   addHit: AddHit,
 ): number {
   if (main.height - y < 4) return y; // нет места — панель не рисуется, запрос остаётся в status
-  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, 'Разрешить инструмент один раз?');
+  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, 'Разрешить инструмент один раз?', 'warning');
   y += 1;
-  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, '1 или y — разрешить · 3, n или Enter — отклонить');
+  // Сам запрос: инструмент и его аргумент. Без этой строки панель спрашивала
+  // «разрешить инструмент», не называя, что именно разрешают (M3). Подсказка клавиш
+  // убрана: её говорят сами кнопки, и она же — в placeholder'е композера.
+  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, permissionSummary(input), 'heading');
   y += 1;
   const allowLabel = '[y · Разрешить]';
   const denyLabel = '[n · Отклонить]';
-  buffer.paintText({ id: 'main', x: main.x, y, width: allowLabel.length, height: 1 }, allowLabel);
-  addHit({ id: 'main', x: main.x, y, width: allowLabel.length, height: 1 }, { type: 'allowPermission' });
-  buffer.paintText({ id: 'main', x: main.x + allowLabel.length + 1, y, width: denyLabel.length, height: 1 }, denyLabel);
-  addHit({ id: 'main', x: main.x + allowLabel.length + 1, y, width: denyLabel.length, height: 1 }, { type: 'denyPermission' });
+  buffer.paintText({ id: 'main', x: main.x, y, width: cellWidth(allowLabel), height: 1 }, allowLabel, 'success');
+  addHit({ id: 'main', x: main.x, y, width: cellWidth(allowLabel), height: 1 }, { type: 'allowPermission' });
+  const denyX = main.x + cellWidth(allowLabel) + 1;
+  buffer.paintText({ id: 'main', x: denyX, y, width: cellWidth(denyLabel), height: 1 }, denyLabel, 'danger');
+  addHit({ id: 'main', x: denyX, y, width: cellWidth(denyLabel), height: 1 }, { type: 'denyPermission' });
   y += 1;
   return y;
+}
+
+/**
+ * Ключи toolInput, которые называют действие: они и есть то, на что человек отвечает
+ * «разрешить/отклонить». Известного ключа нет — краткий JSON аргумента (он и есть
+ * содержание запроса), а не пустая строка.
+ */
+const ARGUMENT_KEYS = ['command', 'file_path', 'path', 'pattern', 'query', 'url', 'prompt', 'description'] as const;
+
+function permissionSummary(input: ViewInput): string {
+  const request = input.session.permission;
+  if (request === null) return '—';
+  const tool = request.toolName;
+  const raw = request.toolInput;
+  if (typeof raw === 'string') return raw.length > 0 ? `${tool} · ${raw}` : tool;
+  if (raw === null || raw === undefined) return tool;
+  if (typeof raw === 'object') {
+    const record = raw as Record<string, unknown>;
+    for (const key of ARGUMENT_KEYS) {
+      const value = record[key];
+      if (typeof value === 'string' && value.length > 0) return `${tool} · ${key}: ${value}`;
+    }
+  }
+  let json: string;
+  try {
+    json = JSON.stringify(raw) ?? String(raw);
+  } catch {
+    json = String(raw);
+  }
+  return `${tool} · ${json.replace(/\s+/g, ' ')}`;
 }
 
 function paintFeed(buffer: FrameBuffer, feedRect: Rect, input: ViewInput, addHit: AddHit): void {
@@ -561,20 +780,34 @@ function paintFeed(buffer: FrameBuffer, feedRect: Rect, input: ViewInput, addHit
   // Стартовое замечание — первой строкой перед лентой, в той же форме, что error-строка
   // ленты («! …»): экран после отказа каталога не молчит и не падает — он говорит причину.
   const display = feedDisplayLines(input.notice, input.session, feedRect.width);
-  const shown = feedWindow(display, input.ui.scroll, feedRect.height);
+  const shown = [...feedWindow(display, input.ui.scroll, feedRect.height)];
+  // Пустая лента не остаётся одной фразой: следующим шагом — список команд (start-actions
+  // в образце). Его в этом клиенте показывает справка: кнопка ведёт ровно туда.
+  if (shown.length === 1 && shown[0]!.text === EMPTY_HISTORY && feedRect.height >= 2) {
+    shown.push({ text: EMPTY_FEED_COMMANDS_BUTTON, style: 'accent' });
+  }
   const startY = feedRect.y + (feedRect.height - shown.length);
+  let buttonY = -1;
   for (let index = 0; index < shown.length; index += 1) {
-    buffer.paintText({ id: 'main', x: feedRect.x, y: startY + index, width: feedRect.width, height: 1 }, shown[index]!);
+    const row = shown[index]!;
+    if (row.text === EMPTY_FEED_COMMANDS_BUTTON) buttonY = startY + index;
+    buffer.paintText({ id: 'main', x: feedRect.x, y: startY + index, width: feedRect.width, height: 1 }, row.text, row.style);
   }
   // Вся лента — интерактивная область прокрутки; клик по ней фокус не переводит в список.
   addHit(feedRect, { type: 'focusRegion', region: 'feed' });
+  // Кнопка — ПОСЛЕ своей области: hitmap читается последним совпадением, и строка
+  // обязана быть конкретнее ленты, а не наоборот.
+  if (buttonY >= 0) {
+    const label = EMPTY_FEED_COMMANDS_BUTTON;
+    addHit({ id: 'main', x: feedRect.x, y: buttonY, width: cellWidth(label), height: 1 }, { type: 'helpOpen' });
+  }
 }
 
 /**
  * Окно ленты: строки конца с отступом scroll от нижнего края. Возвращается наружу —
  * по нему app ограничивает прокрутку; второй копии ленты в состоянии экрана нет.
  */
-export function feedWindow(lines: readonly string[], scroll: number, height: number): string[] {
+export function feedWindow(lines: readonly FeedRow[], scroll: number, height: number): FeedRow[] {
   if (height <= 0 || lines.length === 0) return [];
   const offset = Math.max(0, Math.min(scroll, Math.max(0, lines.length - 1)));
   const end = Math.max(1, lines.length - offset);
@@ -587,33 +820,61 @@ function paintStatus(buffer: FrameBuffer, input: ViewInput): void {
   if (!status || status.height <= 0) return;
   const sizeLabel = `${input.size.width}×${input.size.height}`;
   const helpLabel = '? справка';
-  const text = statusTextOf(input);
-  buffer.paintText({ id: 'status', x: status.x, y: status.y, width: status.width, height: 1 }, text);
-  // Правые метки — от правого края; текст статуса обрезается до них.
-  const metaStart = status.x + status.width - helpLabel.length - 1 - sizeLabel.length - 1;
+  const sizeWidth = cellWidth(sizeLabel);
+  const helpWidth = cellWidth(helpLabel);
+  // Правые метки считаются от правого края, а текст статуса занимает ровно то, что
+  // осталось до них. Раньше он печатался на всю ширину области и на узком экране
+  // дорисовывался поверх меток (M2: «…↑↓ и Enter 50×24ли? справка»).
+  const metaStart = status.x + status.width - helpWidth - 1 - sizeWidth - 1;
+  // Между текстом и меткой остаётся разделитель: обрезанный с «…» текст, встык с
+  // меткой, читался бы как её начало.
+  const textWidth = Math.max(0, metaStart - status.x - 1);
+  if (textWidth > 0) {
+    buffer.paintText({ id: 'status', x: status.x, y: status.y, width: textWidth, height: 1 }, statusTextOf(input), statusStyleOf(input));
+  }
   if (metaStart > status.x) {
-    buffer.paintText({ id: 'status', x: metaStart, y: status.y, width: sizeLabel.length, height: 1 }, sizeLabel);
-    buffer.paintText({ id: 'status', x: status.x + status.width - helpLabel.length, y: status.y, width: helpLabel.length, height: 1 }, helpLabel);
+    buffer.paintText({ id: 'status', x: metaStart, y: status.y, width: sizeWidth, height: 1 }, sizeLabel, 'meta');
+    buffer.paintText({ id: 'status', x: status.x + status.width - helpWidth, y: status.y, width: helpWidth, height: 1 }, helpLabel, 'meta');
   }
 }
 
 function paintComposer(buffer: FrameBuffer, input: ViewInput, addHit: AddHit): void {
   const composer = regionOf(input.regions, 'composer');
   if (!composer || composer.height <= 0) return;
-  const { label, body, right } = composerTextsOf(input);
-  buffer.paintText({ id: 'composer', x: composer.x, y: composer.y, width: label.length, height: 1 }, label);
-  const bodyX = composer.x + label.length + 1;
-  const bodyWidth = Math.max(0, composer.width - label.length - 1 - right.length - 1);
-  buffer.paintText({ id: 'composer', x: bodyX, y: composer.y, width: bodyWidth, height: 1 }, body);
-  buffer.paintText({ id: 'composer', x: composer.x + composer.width - right.length, y: composer.y, width: right.length, height: 1 }, right);
-  // Кнопка справа — действие той же клавиши (Enter/y-n/Esc); её Rect — ровно её текст.
+  const { label, body, left, right } = composerTextsOf(input);
+  const labelWidth = cellWidth(label);
+  const leftWidth = cellWidth(left);
+  const rightWidth = cellWidth(right);
+  buffer.paintText({ id: 'composer', x: composer.x, y: composer.y, width: labelWidth, height: 1 }, label, 'heading');
+  let x = composer.x + labelWidth + 1;
+  if (left.length > 0) {
+    buffer.paintText({ id: 'composer', x, y: composer.y, width: leftWidth, height: 1 }, left, 'heading');
+    x += leftWidth + 1;
+  }
+  const bodyWidth = Math.max(0, composer.x + composer.width - rightWidth - 1 - x);
+  // Набранный черновик — текст человека ('primary'), пустой placeholder — подсказка ('muted'):
+  // тот же раздел, что .command-input и ::placeholder в образце.
+  buffer.paintText(
+    { id: 'composer', x, y: composer.y, width: bodyWidth, height: 1 },
+    body,
+    input.ui.draft.length > 0 ? 'primary' : 'muted',
+  );
+  const rightX = composer.x + composer.width - rightWidth;
+  buffer.paintText({ id: 'composer', x: rightX, y: composer.y, width: rightWidth, height: 1 }, right, 'heading');
+  // Область ввода — сначала как целая строка, кнопки — после неё: hitmap читается
+  // последним совпадением, и кнопка обязана быть конкретнее своей строки.
+  addHit({ id: 'composer', x: composer.x, y: composer.y, width: Math.max(0, composer.width - rightWidth - 1), height: 1 }, { type: 'focusRegion', region: 'composer' });
+  // Кнопки — те же действия, что клавиши: слева Esc (closeModal), справа — текущее
+  // (Enter/y-n/Esc/очередь). Их Rect — ровно их текст.
+  if (left.length > 0) {
+    addHit({ id: 'composer', x: composer.x + labelWidth + 1, y: composer.y, width: leftWidth, height: 1 }, { type: 'closeModal' });
+  }
   const buttonAction: UiAction = right === '[y/n]'
     ? { type: 'allowPermission' }
     : right === '[Esc]'
       ? { type: 'closeModal' }
       : { type: 'submitDraft' };
-  addHit({ id: 'composer', x: composer.x + composer.width - right.length, y: composer.y, width: right.length, height: 1 }, buttonAction);
-  addHit({ id: 'composer', x: composer.x, y: composer.y, width: composer.width - right.length - 1, height: 1 }, { type: 'focusRegion', region: 'composer' });
+  addHit({ id: 'composer', x: rightX, y: composer.y, width: rightWidth, height: 1 }, buttonAction);
 }
 
 function paintSearchOverlay(buffer: FrameBuffer, input: ViewInput, addHit: AddHit): void {
@@ -621,9 +882,9 @@ function paintSearchOverlay(buffer: FrameBuffer, input: ViewInput, addHit: AddHi
   if (main.height <= 2) return;
   const search = input.search!;
   let y = main.y;
-  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, 'Поиск чата по всем проектам');
+  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, 'Поиск чата по всем проектам', 'heading');
   y += 1;
-  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, `Имя чата или его часть: ${search.query}`);
+  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, `Имя чата или его часть: ${search.query}`, 'meta');
   y += 1;
   const rowsHeight = main.height - 3;
   const rows = search.rows.slice(0, Math.max(0, rowsHeight));
@@ -635,13 +896,13 @@ function paintSearchOverlay(buffer: FrameBuffer, input: ViewInput, addHit: AddHi
   }
   if (rows.length === 0) {
     const empty = search.query.length > 0 ? `По «${search.query}» чатов нет.` : 'Чатов нет.';
-    buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, empty);
+    buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, empty, 'meta');
     y += 1;
   }
   const progress = search.complete
     ? '↑↓ — выбор · Enter — открыть · Esc — закрыть'
     : `загружено ${search.scopesLoaded} из ${search.scopesTotal} · ↑↓ — выбор · Enter — открыть · Esc — закрыть`;
-  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, progress);
+  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, progress, 'meta');
 }
 
 function paintHelpOverlay(buffer: FrameBuffer, size: Size, help: readonly string[]): void {
@@ -653,7 +914,10 @@ function paintHelpOverlay(buffer: FrameBuffer, size: Size, help: readonly string
   }
 }
 
-/** Пустые состояния списков — строки макета (пустой список не молчит). */
+/** Пустые состояния списков и ленты — строки макета (пустой список не молчит). */
 export const EMPTY_FILTERED = 'Ничего не найдено.';
 export const EMPTY_NO_PROJECT = 'Сначала выберите проект.';
 export const EMPTY_NO_CHATS = 'В проекте пока нет чатов.';
+export const EMPTY_HISTORY = 'История пуста. Напишите первое сообщение — ответ появится в этой ленте.';
+/** Кнопка пустой ленты (start-actions в образце): вести к списку команд — к справке. */
+export const EMPTY_FEED_COMMANDS_BUTTON = 'Показать команды';

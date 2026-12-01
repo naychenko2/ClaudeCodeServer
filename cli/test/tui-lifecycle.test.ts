@@ -380,7 +380,7 @@ test('lifecycle: narrow↔wide сохраняет selectedId, focus и черн�
   L.input.push(KEY_SHIFT_TAB); // composer → feed
   L.input.push(KEY_SHIFT_TAB); // feed → chats
   L.input.push(KEY_DOWN); // первый (c1) → второй (c2)
-  assert.ok(L.buffer().find('▸ Другой личный'), 'выбор не отметился');
+  assert.ok(L.buffer().find('▸  Другой личный'), 'выбор не отметился');
 
   // wide → narrow: списки скрыты, ☰ есть; черновик живёт (composer не исчезает).
   L.setSize(40, 24);
@@ -394,7 +394,7 @@ test('lifecycle: narrow↔wide сохраняет selectedId, focus и черн�
   L.setSize(80, 24);
   L.app.resize();
   const wide = L.buffer();
-  assert.ok(wide.find('▸ Другой личный'), 'selectedId не сохранён после round-trip');
+  assert.ok(wide.find('▸  Другой личный'), 'selectedId не сохранён после round-trip');
   assert.ok(wide.find('мой черновик'), 'черновик потерян при wide');
   // Focus остался на списке: Enter по нему — тот же /open того же id, не текст в composer.
   L.input.push(KEY_ENTER);
@@ -414,13 +414,13 @@ test('lifecycle: после сужения окна выбранный id ост
   L.input.push(KEY_SHIFT_TAB); // composer → feed
   L.input.push(KEY_SHIFT_TAB); // feed → chats
   L.input.push(KEY_END); // последний пункт
-  assert.ok(L.buffer().find('▸ Чат 12'), 'End не выбрал последний пункт');
+  assert.ok(L.buffer().find('▸  Чат 12'), 'End не выбрал последний пункт');
 
-  // Низкий экран: на 19 строках окно чатов сжимается до одной строки — выбранный id
+  // Низкий экран: окно чатов сжимается до своей последней страницы — выбранный id
   // остаётся видимым (offset clamp'ится к концу списка).
-  L.setSize(80, 19);
+  L.setSize(80, 24);
   L.app.resize();
-  assert.ok(L.buffer().find('▸ Чат 12'), 'после clamp выбранный id пропал');
+  assert.ok(L.buffer().find('▸  Чат 12'), 'после clamp выбранный id пропал');
 });
 
 test('lifecycle: resync (путь SIGCONT) пересобирает геометрию и полный кадр без потери состояния', () => {

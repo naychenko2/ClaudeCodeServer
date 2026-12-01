@@ -675,6 +675,7 @@ export class ChatSessionController implements LiveSession {
       streamTail: this.streamBuffer,
       pending: [...this.pendingItems],
       permissionCount: this.permissions.size,
+      permission: this.permissions.current,
       model: this.model,
     };
   }

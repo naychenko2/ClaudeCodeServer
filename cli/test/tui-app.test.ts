@@ -51,11 +51,13 @@ test('120×36: sidebar с проектами/личным/недавними/ч�
   const b = h.buffer();
   assert.ok(b.find('▸ Проекты'), 'нет заголовка Проекты');
   assert.ok(b.find('Личное'), 'нет строки «Личное»');
-  assert.ok(b.find('AI Home 2'), 'нет строки проекта с числом чатов');
+  const projectAt = b.find('AI Home')!;
+  assert.ok(b.lines[projectAt.row]!.trimEnd().endsWith(' 2'), 'число чатов не отдельной колонкой у правого края');
   assert.ok(b.find('▸ Недавние'), 'нет заголовка Недавние');
   assert.ok(b.find('Чат мастерской'), 'нет строки «Недавних»');
   assert.ok(b.find('Личный чат'), 'нет чата личного пространства');
   assert.ok(b.find('▸ Чаты'), 'нет заголовка Чаты');
+  assert.ok(b.find('＋'), 'нет кнопки нового чата (wide-глиф не должен обрезаться)');
   assert.ok(b.find('Поиск · Ctrl+K'), 'нет кнопки поиска в header');
   assert.ok(b.find('Очередь · 0'), 'нет счётчика очереди в header');
   assert.ok(b.find('Фильтр · Ctrl+F'), 'нет строки фильтра');
@@ -109,7 +111,7 @@ const CASES: Case[] = [
       await tick();
     },
     mouse: async (h) => {
-      const at = h.buffer().find('AI Home 2')!;
+      const at = h.buffer().find('AI Home')!;
       h.sgr(0, at.col + 1, at.row + 1);
       await tick();
     },
@@ -128,7 +130,7 @@ const CASES: Case[] = [
       await tick();
     },
     mouse: async (h) => {
-      const projectAt = h.buffer().find('AI Home 2')!;
+      const projectAt = h.buffer().find('AI Home')!;
       h.sgr(0, projectAt.col + 1, projectAt.row + 1);
       await tick();
       const chatAt = h.buffer().find('Проектный чат')!;
@@ -211,7 +213,7 @@ test('один intent — ровно один вызов: два Enter подр�
 test('физический клик (press+release) открывает один раз; пока первый в полёте, второй intent не становится вторым запросом', async () => {
   // sgr() посылает и «…M», и «…m» — как один клик под ?1000h: ровно один вызов.
   const h = makeHarness({ width: 120, height: 36 });
-  const at = h.buffer().find('▸ Личное 2')!;
+  const at = h.buffer().find('▸  Личное')!;
   h.sgr(0, at.col + 1, at.row + 1);
   await tick();
   assert.deepEqual(h.log.commands, [{ name: '/use', args: ['personal'] }], 'клик с отпусканием открыл дважды');
@@ -221,7 +223,7 @@ test('физический клик (press+release) открывает один 
   // первый запрос уже завершён, guard здесь не при чём — только декодер не
   // превращает отпускание во второй intent.
   const delayed = makeHarness({ width: 120, height: 36 });
-  const delayedAt = delayed.buffer().find('▸ Личное 2')!;
+  const delayedAt = delayed.buffer().find('▸  Личное')!;
   delayed.input.push(`\x1b[<0;${delayedAt.col + 1};${delayedAt.row + 1}M`);
   await tick(); // первый запрос завершён: openInFlight снят
   delayed.input.push(`\x1b[<0;${delayedAt.col + 1};${delayedAt.row + 1}m`);
@@ -231,7 +233,7 @@ test('физический клик (press+release) открывает один 
   // Тот же guard на пути мыши, что у клавиатурного openSelected: пока первый
   // открытый запрос в полёте, второй intent реестра не начинает.
   const guard = makeHarness({ width: 120, height: 36 });
-  const personalAt = guard.buffer().find('▸ Личное 2')!;
+  const personalAt = guard.buffer().find('▸  Личное')!;
   const chatAt = guard.buffer().find('Личный чат')!;
   // Оба нажатия — до микротask'ов первого открытия: второй intent приходит,
   // когда первый ещё в полёте.
@@ -274,7 +276,7 @@ test('колесо над списком листает окно, над лен�
     { id: 'p8', name: 'Мастерская 8', count: 0 },
     { id: 'p9', name: 'Мастерская 9', count: 0 },
   ]);
-  const at = h.buffer().find('AI Home 2')!;
+  const at = h.buffer().find('AI Home')!;
   h.sgr(65, at.col + 1, at.row + 1); // SGR-колесо вниз (button 65) над списком
   await tick();
   // Окно проектов на 120×36 — 8 строк; страница вниз показывает хвост списка.
@@ -516,14 +518,14 @@ test('feed: прокрутка многострочной ленты — кол�
   for (let i = 0; i < 40; i += 1) lines.push({ kind: 'print', text: 'строка-' + String(i).padStart(2, '0'), style: 'plain' });
   h.live.publish({ sessionId: 'c1', feed: lines });
   const b0 = h.buffer();
-  assert.ok(b0.find('строка-08'), 'низ ленты не виден'); // окно ленты 32 строки: видны 08..39
-  assert.equal(b0.find('строка-00'), null, 'верх ленты виден без прокрутки');
-  // Колесо вверх над центром ленты: x=76 (main: 32..119), y=18 (лента: rows 1..33).
+  assert.ok(b0.find('строка-10'), 'низ ленты не виден'); // окно ленты 30 строк (main 31 минус titlebar): видны 10..39
+  assert.equal(b0.find('строка-09'), null, 'верх ленты виден без прокрутки');
+  // Колесо вверх над центром ленты: x=76 (main: 32..119), y=18 (лента: rows 3..32).
   h.sgr(64, 76, 18);
   await tick();
   const b1 = h.buffer();
-  assert.ok(b1.find('строка-05'), 'колесо не листает display-строки');
-  assert.equal(b1.find('строка-03'), null, 'строка за верхним краем окна видна');
+  assert.ok(b1.find('строка-07'), 'колесо не листает display-строки');
+  assert.equal(b1.find('строка-05'), null, 'строка за верхним краем окна видна');
   assert.equal(b1.find('строка-39'), null, 'низ ленты не ушёл при прокрутке');
   // Колесо вниз — назад к концу ленты, граница прокрутки не уезжает за верх.
   h.sgr(65, 76, 18);
@@ -551,7 +553,7 @@ test('нет двойного рассказа: строка истории — 
             ]
           : [],
   });
-  const projectAt = h.buffer().find('AI Home 2')!;
+  const projectAt = h.buffer().find('AI Home')!;
   h.sgr(0, projectAt.col + 1, projectAt.row + 1); // /use p1
   await tick();
   const chatAt = h.buffer().find('Проектный чат')!;
@@ -665,13 +667,13 @@ test('hit-test клика — ровно Rect строки: последний �
   // На 80 колонках sidebar занимает cols 0…25. Тот же y строки: col 25 — ещё строка
   // списка, col 26 — уже main: действия реестра нет.
   const inside = makeHarness({ width: 80, height: 24 });
-  const rowAt = inside.buffer().find('▸ Личное 2')!;
+  const rowAt = inside.buffer().find('▸  Личное')!;
   inside.sgr(0, 26, rowAt.row + 1);
   await tick();
   assert.deepEqual(inside.log.commands, [{ name: '/use', args: ['personal'] }]);
 
   const outside = makeHarness({ width: 80, height: 24 });
-  const rowAt2 = outside.buffer().find('▸ Личное 2')!;
+  const rowAt2 = outside.buffer().find('▸  Личное')!;
   outside.sgr(0, 27, rowAt2.row + 1);
   await tick();
   assert.deepEqual(outside.log.commands, [], 'клик за правым краем области списков открыл проект');
@@ -698,4 +700,294 @@ test('permission: Enter без строки — существующий без�
   await tick();
   assert.deepEqual(h.log.permissionAnswers, [''], 'Enter ответил не пустой строкой');
   assert.equal(h.buffer().find('Разрешить инструмент один раз?'), null, 'панель осталась после ответа');
+});
+
+// ── CLI-TUI-11: цвет, раскладка, индикаторы ──────────────────────────────────
+
+test('цвет кадра: SGR в выводе есть, выбранная строка залита, meta приглушена, заголовки отличимы', () => {
+  const h = makeHarness({ width: 120, height: 36, color: true });
+  const raw = h.raw().join('');
+  // eslint-disable-next-line no-control-regex
+  assert.ok((raw.match(/\x1b\[[0-9;]*m/g) ?? []).length > 0, 'в выводе TUI нет ни одной SGR-последовательности');
+  // Заливка выбранной строки — фон стиля 'selected' (палитра: 48;5;237 по #3A2E27 эталона).
+  assert.ok(raw.includes('\x1b[48;5;237m'), 'выбранная строка не залита фоном');
+  // Приглушённая meta (249) и заголовки (255) — разные роли, разные кода одной палитры.
+  assert.ok(raw.includes('\x1b[38;5;249m'), 'meta не приглушена');
+  assert.ok(raw.includes('\x1b[38;5;255m'), 'заголовки не отличимы от текста');
+  // Горизонтальные линейки эталона (─) — есть и своим цветом (238 по #454037).
+  const b = h.buffer();
+  assert.ok(b.find('─'.repeat(120)), 'нет разделительной линии');
+  assert.ok(raw.includes('\x1b[38;5;238m'), 'линия не отличима');
+});
+
+test('монохром: цвета нет — ни одного SGR, и кадр остаётся читаемым', () => {
+  const h = makeHarness({ width: 120, height: 36, color: false });
+  const raw = h.raw().join('');
+  // eslint-disable-next-line no-control-regex
+  assert.ok(!/\x1b\[[0-9;]*m/.test(raw), 'в монохромном выводе есть SGR');
+  const b = h.buffer();
+  // Различимость несёт разметка текста, а не цвет: маркер выбора, глифы, метка композера.
+  assert.ok(b.find('▸ Проекты'), 'без цвета заголовка списка не читается');
+  assert.ok(b.find('▸  Личное'), 'без цвета выбранной строки не видно');
+  assert.ok(b.find('aih ›'), 'без цвета композера не видно');
+  assert.ok(b.find('─'.repeat(120)), 'без цвета линий нет');
+});
+
+test('B2: полная загрузка сайдбара — индикатор в своей секции, композер и статус чисты', () => {
+  for (const [width, height] of [[120, 40], [80, 24]] as const) {
+    const h = makeHarness({ width, height });
+    // Боевой объём сверки: 39 проектов (38 + «Личное») и 336 чатов в «Личном».
+    h.catalog.setProjects(Array.from({ length: 38 }, (_unused, i) => ({ id: `p${i + 1}`, name: `Проект ${i + 1}`, count: 3 })));
+    h.catalog.setChats(PERSONAL_SCOPE_KEY, Array.from({ length: 336 }, (_unused, i) => ({
+      id: `c${i + 1}`,
+      name: `Чат ${String(i + 1).padStart(3, '0')}`,
+      updatedAt: '2026-11-29T10:00:00.000Z',
+    })));
+    // Подстава каталога ни о чём не извещает: новый кадр рисует первый же жест.
+    h.feed(KEY_SHIFT_TAB);
+    const b = h.buffer();
+    const composer = b.lines[height - 1] ?? '';
+    // Строку статуса ищем по её же метке (её позиция знает layout, а не тест).
+    const statusIndex = b.lines.findIndex((row) => row.includes(`${width}×${height}`));
+    assert.ok(statusIndex >= 0, `${width}×${height}: строки статуса нет`);
+    const status = b.lines[statusIndex] ?? '';
+    assert.ok(composer.includes('сообщение или /команда'), `${width}×${height}: placeholder'а композера нет`);
+    assert.ok(!composer.includes('PgDn'), `${width}×${height}: индикатор страниц вылез в композер`);
+    // В статусе PgDn есть сам по себе (это подсказка клавиш) — ищем именно формат
+    // индикатора списка: «N–M из K · стр p/q».
+    const indicatorShape = /\d+–\d+ из \d+ · стр \d+\//;
+    assert.ok(!indicatorShape.test(status), `${width}×${height}: индикатор страниц вылез в статус`);
+    // Индикаторов ровно два (проекты и чаты) и оба — внутри своей области: лишний или
+    // вынесший за нижний край сайдбара значит, что его строка не была зарезервирована.
+    const indicatorRows = b.lines.map((row, index) => ({ row, index })).filter(({ row }) => indicatorShape.test(row));
+    assert.equal(indicatorRows.length, 2, `${width}×${height}: индикаторов страницы не два (полная загрузка их теряет)`);
+    for (const { index } of indicatorRows) {
+      assert.ok(index < statusIndex, `${width}×${height}: индикатор вынесен за нижний край своей области`);
+    }
+    // И нигде вне сайдбара: строки правее его границы — чисты от индикатора.
+    const sidebarRight = width >= 100 ? 32 : 26;
+    for (let row = 2; row < statusIndex; row += 1) {
+      const outside = (b.lines[row] ?? '').slice(sidebarRight);
+      assert.ok(!indicatorShape.test(outside), `${width}×${height}: индикатор за пределами своей секции`);
+    }
+  }
+});
+
+test('M1: индикатор страницы совпадает с показанным окном до и после PgDn', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  const total = 25;
+  h.catalog.setChats(PERSONAL_SCOPE_KEY, Array.from({ length: total }, (_unused, i) => ({
+    id: `c${i + 1}`,
+    name: `чат-${String(i + 1).padStart(2, '0')}`,
+    updatedAt: '2026-11-29T10:00:00.000Z',
+  })));
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const checkWindow = (): number => {
+    const b = h.buffer();
+    const line = b.lines.find((row) => new RegExp(`\\d+–\\d+ из ${total} · стр \\d+/`).test(row));
+    assert.ok(line, 'индикатора списка чатов нет');
+    const m = /(\d+)–(\d+) из (\d+) · стр (\d+)\/(\d+)/.exec(line.trim());
+    assert.ok(m, `индикатор не читается: ${line.trim()}`);
+    const from = Number(m[1]);
+    const to = Number(m[2]);
+    assert.equal(Number(m[3]), total, 'счёт списка неверен');
+    assert.ok(Number(m[5]) >= 2, 'одна страница при 25 чатах');
+    // Ровно те строки, что называет индикатор: ни одной лишней с краёв окна.
+    assert.ok(b.find(`чат-${pad(from)}`), `окно не начинается с ${from}`);
+    if (from > 1) assert.equal(b.find(`чат-${pad(from - 1)}`), null, `${from - 1} виден до начала окна`);
+    assert.ok(b.find(`чат-${pad(to)}`), `окно не кончается на ${to}`);
+    if (to < total) assert.equal(b.find(`чат-${pad(to + 1)}`), null, `${to + 1} виден за концом окна`);
+    return Number(m[4]);
+  };
+  // Фокус на списке чатов текущего контекста: композер → feed → chats (два Shift+Tab).
+  for (let i = 0; i < 2; i += 1) h.feed(KEY_SHIFT_TAB);
+  const pageBefore = checkWindow();
+  h.feed('\x1b[6~'); // PgDn
+  const pageAfter = checkWindow();
+  assert.ok(pageAfter > pageBefore, 'PgDn не открыл следующую страницу');
+  // Выбор внутри страницы (не на её границе) — самый частый случай, на котором окно
+  // и индикатор расходились: ↓ до середины второй страницы.
+  for (let i = 0; i < 3; i += 1) h.feed(KEY_DOWN);
+  checkWindow();
+});
+
+test('M2: на узком экране текст статуса обрезается до правых меток, а не наезжает на них', () => {
+  const h = makeHarness({ width: 50, height: 24 });
+  const b = h.buffer();
+  const statusRow = (b.lines.find((row) => row.includes('50×24')) ?? '').replace(/\s+$/, '');
+  assert.ok(statusRow.length > 0, 'строки статуса с меткой размера нет');
+  assert.ok(statusRow.includes('? справка'), 'метки справки нет');
+  // Текст статуса обрезан ДО меток: между ними и меткой размера — разделитель, а не
+  // слитые глифы прежнего наезда («…↑↓ и Enter 50×24ли? справка»).
+  const at = statusRow.indexOf('50×24');
+  assert.ok(at > 0, 'метки не на правом краю');
+  assert.ok(/\s/.test(statusRow[at - 1]!), 'текст статуса наезжает на метку размера');
+  assert.ok(statusRow.includes('…'), 'длинный текст не обрезан до меток');
+});
+
+test('M3: панель разрешения называет инструмент и его аргумент', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.live.publish({
+    permissionCount: 1,
+    permission: { toolName: 'Bash', toolInput: { command: 'git status --short', description: 'статус дерева' } },
+  });
+  const b = h.buffer();
+  assert.ok(b.find('Разрешить инструмент один раз?'), 'нет заголовка панели');
+  assert.ok(b.find('Bash · command: git status --short'), 'панель не называет инструмент и его аргумент');
+  assert.ok(b.find('[y · Разрешить]'), 'нет кнопки разрешения');
+  assert.ok(b.find('[n · Отклонить]'), 'нет кнопки отказа');
+});
+
+test('счётчик секции — отдельный элемент у правого края, а не часть заголовка', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  const b = h.buffer();
+  const at = b.find('▸ Проекты')!;
+  const row = (b.lines[at.row] ?? '').trimEnd();
+  assert.ok(!row.includes('▸ Проекты 2'), 'счётчик приклеен к заголовку');
+  assert.ok(/\s\d+$/.test(row), 'счётчика секции у правого края нет');
+});
+
+test('кнопки композера: Esc рядом с Enter; клик по Esc — тот же closeModal, что клавиша', async () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  const b = h.buffer();
+  const composerRow = b.lines[b.lines.length - 1] ?? '';
+  const escAt = composerRow.indexOf('[Esc]');
+  const enterAt = composerRow.indexOf('[Enter]');
+  assert.ok(escAt >= 0, 'кнопки Esc в композере нет');
+  assert.ok(enterAt > escAt, 'Esc не рядом с Enter (слева от него)');
+  h.sgr(0, escAt + 1, b.lines.length);
+  await tick();
+  // Верхнего слоя нет: клик по Esc ничего не открывает и не отправляет — как клавиша.
+  assert.deepEqual(h.log.sends, [], 'клик по Esc отправил черновик');
+});
+
+test('кнопка «Очистить фильтр» пустого списка: клик снимает фильтр и список возвращается', async () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.feed('\x06'); // Ctrl+F
+  h.feed('нет-такого');
+  const b = h.buffer();
+  assert.ok(b.find('Ничего не найдено.'), 'пустого состояния фильтра нет');
+  const at = b.find('[Очистить фильтр]');
+  assert.ok(at, 'кнопки очистки фильтра нет');
+  h.sgr(0, at.col + 1, at.row + 1);
+  await tick();
+  assert.ok(h.buffer().find('Личный чат'), 'клик по очистке не вернул список');
+  assert.equal(h.buffer().find('[Очистить фильтр]'), null, 'кнопка осталась после очистки');
+});
+
+// ── c5: поведение клавиш по макету (CLI-TUI-12) ───────────────────────────────
+
+test('Ctrl+F сужает проекты, чаты и «Недавние» тем же текстом; Esc закрывает слой фильтра', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.feed('\x06'); // Ctrl+F
+  h.feed('ai');
+  const b = h.buffer();
+  assert.ok(b.find('▸  AI Home'), 'фильтр «ai» не оставил подходящий проект');
+  // «Мастерская» исчезает и из проектов, и из «Недавних» (доработка CLI-TUI-12:
+  // фильтр сужает и недавние — по имени чата и имени проекта). Строка проекта —
+  // глиф + имя («МА Мастерская»); счётчик и meta — отдельной колонкой справа (вид CLI-TUI-11).
+  assert.equal(b.find('МА Мастерская'), null, 'фильтр «ai» не сузил проекты');
+  assert.equal(b.find('Чат мастерской'), null, 'фильтر «ai» не сузил «Недавние»');
+  // Строка чата секции «Чаты» — имя слева, время («вчера») отдельной колонкой справа:
+  // иначе find ловит строку «Недавних» (у недавних meta — проект, не время).
+  assert.ok(!b.lines.some((line) => line.includes('Личный чат') && line.includes('вчера')), 'фильтр «ai» не сузил чаты текущего scope');
+  // Esc закрывает слой фильтра: набранное продолжает сужать списки (семантика прежняя).
+  h.esc();
+  const after = h.buffer();
+  assert.ok(after.find('Ctrl+F: ai'), 'Esc потерял набранный фильтр');
+  assert.equal(after.find('МА Мастерская'), null, 'Esc вернул полный список проектов');
+  assert.equal(after.find('Чат мастерской'), null, 'Esc вернул «Недавние» без фильтра');
+  // Стирание фильтра в слое возвращает списки.
+  h.feed('\x06');
+  h.feed('\x7f\x7f');
+  const cleared = h.buffer();
+  assert.ok(cleared.find('МА Мастерская'), 'стирание фильтра не вернуло проекты');
+  assert.ok(cleared.lines.some((line) => line.includes('Личный чат') && line.includes('вчера')), 'стирание фильтра не вернуло чаты');
+  assert.ok(cleared.find('Чат мастерской'), 'стирание фильтра не вернуло «Недавние»');
+});
+
+test('←/→ переключают секции проекты ↔ чаты (макет); страницы остаются PgUp/PgDn', async () => {
+  // → из проектов к чатам: Enter в чатах открывает выбранный чат текущего scope.
+  const h = makeHarness({ width: 120, height: 36 });
+  focusToProjects(h);
+  h.feed('\x1b[C'); // → : проекты → чаты
+  h.feed(KEY_ENTER);
+  await tick();
+  assert.deepEqual(h.log.commands, [{ name: '/open', args: ['c1'] }], '→ не перевёл фокус в чаты');
+
+  // ← из чатов к проектам: Enter открывает выбранный проект («Личное»).
+  const h2 = makeHarness({ width: 120, height: 36 });
+  focusToProjects(h2);
+  h2.feed('\x1b[C'); // → : к чатам
+  h2.feed('\x1b[D'); // ← : назад к проектам
+  h2.feed(KEY_ENTER);
+  await tick();
+  assert.deepEqual(h2.log.commands, [{ name: '/use', args: ['personal'] }], '← не вернул фокус в проекты');
+});
+
+test('? на пустой строке открывает справку; в непустом тексте остаётся символом', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.feed('?');
+  assert.ok(h.buffer().find('Команды:'), '? не открыл справку на пустой строке');
+  h.esc();
+  assert.equal(h.buffer().find('Команды:'), null, 'Esc не закрыл справку');
+  h.feed('abc');
+  h.feed('?');
+  assert.ok(h.buffer().find('abc?▏'), '? в непустом тексте не остался символом');
+});
+
+test('↑/↓ в стартовом фокусе двигают выбор в списке сразу, без Shift+Tab ×4; композер принимает текст и Enter', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  const b0 = h.buffer();
+  // Строка выбора — глиф '▸ ' в двух ячейках + имя (вид CLI-TUI-11); счётчик — колонкой справа.
+  assert.ok(b0.find('▸  Личное'), 'до стрелок выбор не на первой строке списка проектов');
+  h.feed(KEY_DOWN); // ↓ — сразу выбор в списке проектов (макет)
+  assert.ok(h.buffer().find('▸  AI Home'), '↓ из composer не двигал выбор в списке');
+  h.feed(KEY_DOWN);
+  assert.ok(h.buffer().find('▸  Мастерская'), 'второе ↓ не двигал выбор');
+  h.feed('\x1b[A'); // ↑ — назад
+  assert.ok(h.buffer().find('▸  AI Home'), '↑ не вернул выбор');
+  // Фокус остаётся в composer: текст после ↓ продолжает попадать в строку ввода,
+  // а Enter отправляет сообщение, а не «открывает» список (доработка CLI-TUI-12).
+  h.feed('привет!');
+  assert.ok(h.buffer().find('привет!▏'), 'фокус ушёл из composer: текст после ↓ не печатается');
+  h.feed(KEY_ENTER);
+  assert.ok(h.log.sends.includes('привет!'), 'Enter после ↓ не отправил сообщение');
+  assert.deepEqual(h.log.commands, [], 'Enter после ↓ исполнил команду/открыл список вместо отправки');
+});
+
+test('цель ↑/↓ из composer переносится Tab-циклом и кликом по секции', async () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  // composer → feed → chats, затем два Tab назад: chats → feed → composer.
+  h.feed(KEY_SHIFT_TAB);
+  h.feed(KEY_SHIFT_TAB);
+  h.feed(KEY_TAB);
+  h.feed(KEY_TAB);
+  assert.ok(h.buffer().find('▸  Личный чат'), 'выбор чатов не виден до стрелок');
+  h.feed(KEY_DOWN); // цель — последний активный список: чаты
+  assert.ok(h.buffer().find('▸  Другой личный'), '↓ после возврата в composer не двигал чаты');
+  // Клик по заголовку «Недавние» (секция, без открытия чата) переносит цель ↑/↓.
+  const at = h.buffer().find('▸ Недавние')!;
+  h.sgr(0, at.col + 1, at.row + 1);
+  await tick();
+  // Возврат в composer — кликом по строке composer (focusRegion), чтобы Tab-цикл
+  // из recent (recent → chats → …) не перенёс цель на chats по пути.
+  const composerAt = h.buffer().find('сообщение или /команда')!;
+  h.sgr(0, composerAt.col + 1, composerAt.row + 1);
+  await tick();
+  assert.ok(h.buffer().find('▸  Чат мастерской'), 'выбор недавних не виден до стрелок');
+  h.feed(KEY_DOWN);
+  // Выбор недавних = «Личный чат» с meta «Личное» справа на той же строке (вид CLI-TUI-11):
+  // строка чатов несёт время, не проект, поэтому пара «имя + Личное» однозначна секции недавних.
+  assert.ok(h.buffer().lines.some((line) => line.includes('▸  Личный чат') && line.includes('Личное')), 'клик по секции не перенёс цель ↑/↓ на недавние');
+  assert.deepEqual(h.log.commands, [], 'клик по секции открыл элемент списка');
+});
+
+test('Esc в композере очищает черновик', () => {
+  const h = makeHarness({ width: 120, height: 36 });
+  h.feed('abc');
+  assert.ok(h.buffer().find('abc▏'), 'черновик не набран');
+  h.esc();
+  assert.equal(h.buffer().find('abc'), null, 'Esc не очистил черновик');
+  assert.ok(h.buffer().find('сообщение или /команда'), 'placeholder не вернулся');
 });

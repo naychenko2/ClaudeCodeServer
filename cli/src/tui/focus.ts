@@ -36,6 +36,15 @@ export type ModalKind = 'permission' | 'search' | 'filter' | 'help' | 'drawer';
 const TEXT_MODAL_KINDS: ReadonlySet<ModalKind> = new Set<ModalKind>(['search', 'filter']);
 
 /**
+ * Регионы-списки выбора строки: их последний активный фокус — цель ↑/↓ из composer.
+ * Лента (feed) — не список: выбора строки не хранит, ↑/↓ из composer в неё не уходит.
+ */
+const LIST_REGIONS: ReadonlySet<FocusRegion> = new Set<FocusRegion>(['projects', 'recent', 'chats']);
+
+/** Секции ←/→ (макет): те же списки плюс лента — из ленты ←/→ ведут к ближайшему списку. */
+const SECTION_REGIONS: ReadonlySet<FocusRegion> = new Set<FocusRegion>(['projects', 'recent', 'chats', 'feed']);
+
+/**
  * Быстрый ответ разрешения: набранное целиком совпадает со словом PermissionQueue
  * (PERMISSION_ANSWER_WORDS — единственный источник этих слов; здесь не свой список).
  */
@@ -52,8 +61,14 @@ export type TuiIntent =
   | { type: 'filterOpen' }
   | { type: 'open'; region: FocusRegion }
   | { type: 'move'; delta: number }
+  /** ↑/↓ из composer: двигать выбор последнего активного списка, фокус composer не меняется. */
+  | { type: 'moveList'; region: FocusRegion; delta: number }
   | { type: 'page'; delta: number }
   | { type: 'edge'; edge: 'start' | 'end' }
+  /** ←/→ при фокусе в списке: переход секций проекты ↔ чаты (макет). */
+  | { type: 'sectionSwitch'; region: FocusRegion }
+  /** Esc в композере: очистить черновик (макет: «Esc — … очистить ввод»). */
+  | { type: 'clearDraft' }
   | { type: 'edit'; op: 'insert'; text: string }
   | { type: 'edit'; op: 'backspace' | 'delete' | 'home' | 'end' }
   | { type: 'edit'; op: 'cursor'; delta: number }
@@ -85,6 +100,8 @@ export class TuiModalStack {
   private layers: Layer[] = [];
   /** Поколение на тип: внешнее закрытие помечает его — поздний вызов старого его не снимает. */
   private generations = new Map<ModalKind, number>();
+  /** Последний активный список: ↑/↓ из composer уходят в него (по умолчанию — проекты). */
+  private lastListRegion: FocusRegion = 'projects';
 
   get focus(): FocusRegion { return this.focusRegion; }
 
@@ -132,12 +149,14 @@ export class TuiModalStack {
     const next = at + delta;
     if (next < 0 || next >= FOCUS_CYCLE.length) return this.focusRegion;
     this.focusRegion = FOCUS_CYCLE[next]!;
+    if (LIST_REGIONS.has(this.focusRegion)) this.lastListRegion = this.focusRegion;
     return this.focusRegion;
   }
 
   /** Явный фокус (клик по списку, возврат фокуса после закрытия шторки). */
   setFocus(region: FocusRegion): void {
     this.focusRegion = region;
+    if (LIST_REGIONS.has(region)) this.lastListRegion = region;
   }
 
   /** Сместить фокус и вернуть intent; на краю цикла движения нет — и intent'а нет. */
@@ -248,12 +267,16 @@ export class TuiModalStack {
       case 'confirm':
         return { type: 'submit' };
       case 'closeModal':
-        // Esc в пустом стеке — без действия: «закрыть верхний» при отсутствии
-        // верхнего. Interrupt это не становится ни при каком фокусе.
-        return null;
+        // Esc в композере — очистить черновик (макет: «Esc — … очистить ввод»); при
+        // пустой строке очистка безвредна. Interrupt это не становится ни при каком фокусе.
+        return { type: 'clearDraft' };
       case 'move':
+        // ↑/↓ из composer — сразу выбор в активном списке (макет), но фокус остаётся
+        // в composer (доработка CLI-TUI-12): строка ввода продолжает принимать текст,
+        // а Enter остаётся отправкой, а не «открыть» списка.
+        return { type: 'moveList', region: this.lastListRegion, delta: action.delta };
       case 'page':
-        // ↑/↓ и PgUp/PgDn в composer без completion — к навигации (тот же переход, что Tab).
+        // PgUp/PgDn в composer без completion — смена фокуса (тот же переход, что Shift+Tab).
         return this.cycleIntent(-1);
       case 'wheel':
         return { type: 'wheel', delta: action.delta, x: action.x, y: action.y };
@@ -270,8 +293,15 @@ export class TuiModalStack {
       case 'move':
         return { type: 'move', delta: action.delta };
       case 'page':
-      case 'cursor':
-        return { type: 'page', delta: action.delta }; // ←/→ — страницы списка
+        return { type: 'page', delta: action.delta }; // PgUp/PgDn — страницы списка
+      case 'cursor': {
+        // ←/→ при фокусе в списке — переход секций проекты ↔ чаты (макет); страницы
+        // остаются PgUp/PgDn и колесом. В composer ←/→ — курсор строки (routeComposer).
+        const to = this.switchSection(action.delta);
+        if (to === null) return null; // край: из проектов ← и из чатов → — без оборота
+        this.setFocus(to);
+        return { type: 'sectionSwitch', region: to };
+      }
       case 'edge':
         return { type: 'edge', edge: action.edge };
       case 'confirm':
@@ -287,5 +317,15 @@ export class TuiModalStack {
       default:
         return null; // текст в списке не печатается: там нет текстового поля
     }
+  }
+
+  /**
+   * Секция-цель для ←/→ по SECTION_REGIONS: из недавних и ленты — к ближайшему
+   * списку. Из проектов ← и из чатов → — край, без оборота (та же логика, что у цикла Tab).
+   */
+  private switchSection(delta: number): FocusRegion | null {
+    const from = this.focusRegion;
+    if (delta > 0) return SECTION_REGIONS.has(from) && from !== 'chats' ? 'chats' : null;
+    return SECTION_REGIONS.has(from) && from !== 'projects' ? 'projects' : null;
   }
 }

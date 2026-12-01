@@ -450,6 +450,7 @@ public sealed class ChatSearchIndex : IDisposable
         if (match is null) return new ChatSearchResult([], true); // content-ветки нет — title-only решает вызывающий (CS-4)
 
         var limit = Math.Clamp(query.Limit, 1, ChatSearchQuery.MaxLimit);
+        var offset = Math.Max(0, query.Offset);
         var cap = limit + Math.Clamp(query.CandidateOverfetch, 0, ChatSearchQuery.MaxCandidateOverfetch);
 
         using var c = OpenConnection();
@@ -483,12 +484,13 @@ public sealed class ChatSearchIndex : IDisposable
                 )
                 WHERE rn = 1
                 ORDER BY rank, CASE WHEN ts IS NULL THEN 1 ELSE 0 END, ts DESC, session_id
-                LIMIT @cap;
+                LIMIT @cap OFFSET @off;
                 """;
             rank.Parameters.AddWithValue("@m", match);
             rank.Parameters.AddWithValue("@oh", (object?)query.OwnerHint ?? DBNull.Value);
             rank.Parameters.AddWithValue("@ph", (object?)query.ProjectHint ?? DBNull.Value);
             rank.Parameters.AddWithValue("@cap", cap);
+            rank.Parameters.AddWithValue("@off", offset);
 
             var candidates = new List<(long Rowid, ChatSearchHit Hit)>();
             using (var r = rank.ExecuteReader())

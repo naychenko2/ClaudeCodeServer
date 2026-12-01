@@ -1,8 +1,11 @@
 using System.Reflection;
+using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.ChatSearch;
 using ClaudeHomeServer.Services.Composition;
+using ClaudeHomeServer.Services.Sessions;
+using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,26 +20,26 @@ namespace ClaudeHomeServer.Tests.Composition;
 // null, и запись идёт ровно как прежде.
 //
 // Не через TestWebApplicationFactory: предмет — регистрация и резолв опциональной
-// зависимости, а не живой хост. Шов IChatSearchSource подменён заглушкой: Main-адаптер
-// здесь требовал бы SessionStore, а он — не предмет теста.
+// зависимости, а не живой хост. Шов IChatSearchSource — РЕАЛЬНЫЙ Main-адаптер из
+// AddCoreSeams (без подмены заглушкой): его ленивые Lazy и есть предмет регрессии —
+// резолв истории и индексера плюс первый ListAll() не дают цикла
+// ChatSearchIndexer → IChatSearchSource → адаптер → ChatHistoryService → sink → индексер.
+// Фасад для боевого резолва Lazy<SessionManager> ставится реальным SessionManager из
+// SessionCoreTestHost (тот же AddSessionCore, что в Program.cs) — подмены класса фасада
+// в DI нет.
 public class ChatSearchSinkWiringTests : IDisposable
 {
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(),
         "chatsearch-wiring-" + Guid.NewGuid().ToString("N"));
+    // Тестовые ядра (фасады) живут вместе с контейнером теста: гасятся в Dispose.
+    private readonly List<SessionCoreTestHost> _hosts = new();
 
     public ChatSearchSinkWiringTests() => Directory.CreateDirectory(_tempDir);
 
     public void Dispose()
     {
+        foreach (var host in _hosts) host.Dispose();
         try { Directory.Delete(_tempDir, true); } catch (IOException) { /* уже чисто */ }
-    }
-
-    // Заглушка шва: конструктор индексера обязан резолвить источник, но тест его не зовёт.
-    private sealed class StubSource : IChatSearchSource
-    {
-        public IReadOnlyList<ChatSearchSessionEntry> ListAll() => [];
-        public ChatHistoryStamp? Stamp(string historyKey) => null;
-        public IReadOnlyList<StoredMessage> ReadTolerant(string historyKey) => [];
     }
 
     private ServiceProvider Build(bool enabled)
@@ -53,7 +56,14 @@ public class ChatSearchSinkWiringTests : IDisposable
         // Порядок как в бою (Program.cs): AddSubsystems раньше AddCoreSeams.
         services.AddSubsystems(config, new ChatSearchSubsystem());
         services.AddCoreSeams(config);
-        services.AddSingleton<IChatSearchSource>(new StubSource()); // подмена Main-адаптера: последнийWins
+        if (enabled)
+        {
+            // Фасад — реальный экземпляр из тестового ядра: его требует Lazy адаптера при
+            // первом ListAll. Сам тест его не настраивает — только обеспечивает резолв.
+            var host = SessionCoreTestHost.Build(_tempDir);
+            _hosts.Add(host);
+            services.AddSingleton(host.Manager);
+        }
         services.AddSingleton<ChatHistoryService>(); // та же авто-активация, что в Program.cs:465
         return services.BuildServiceProvider();
     }
@@ -73,6 +83,32 @@ public class ChatSearchSinkWiringTests : IDisposable
         var field = typeof(ChatHistoryService).GetField("_chatSearch", BindingFlags.NonPublic | BindingFlags.Instance);
         field.Should().NotBeNull("sink держится полем — тот же путь, что у других наблюдателей записи");
         ReferenceEquals(field!.GetValue(history), sink).Should().BeTrue();
+    }
+
+    [Fact]
+    public void РеальныйИсточникРезолвится_ИListAllНеДаётЦикла()
+    {
+        using var sp = Build(true);
+
+        // Резолв истории тянет индексера (sink), тот — реальный Main-адаптер шва:
+        // с прямыми зависимостями здесь был бы DI-цикл (хвост CS-1).
+        var history = sp.GetRequiredService<ChatHistoryService>();
+        var source = sp.GetRequiredService<IChatSearchSource>();
+        source.Should().NotBeNull();
+
+        // Чат в сторе фасада (тот же экземпляр, за которым фасад тестового ядра):
+        // ListAll обязан пройти по боевой цепочке и вернуть его.
+        var store = _hosts[^1].Services.GetRequiredService<SessionStore>();
+        store.Sessions["chat-1"] = new SessionEntry
+        {
+            Info = new Session { Id = "chat-1", OwnerId = "u1" },
+        };
+        source.ListAll().Should().Contain(e => e.SessionId == "chat-1" && e.HistoryKey == "chat-1");
+
+        // Индексер держит ровно этот экземпляр источника (один на процесс).
+        var field = typeof(ChatSearchIndexer).GetField("_source", BindingFlags.NonPublic | BindingFlags.Instance);
+        field.Should().NotBeNull();
+        ReferenceEquals(field!.GetValue(sp.GetRequiredService<ChatSearchIndexer>()), source).Should().BeTrue();
     }
 
     [Fact]

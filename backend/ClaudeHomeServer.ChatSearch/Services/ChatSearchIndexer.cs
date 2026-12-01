@@ -426,6 +426,14 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
 
     // ───── reconcile: стартовый и периодический, порциями ─────
 
+    /// <summary>
+    /// Тестовый шов (InternalsVisibleTo ChatSearch.Tests): в среде Testing hosted-цикл не
+    /// поднимается (AddGatedHostedFrom), поэтому первичный reconcile не отмечается сам и
+    /// IndexReady навсегда остался бы «indexing». Боевой код отметку ставит только
+    /// ReconcileTickAsync по завершении тика; тест выставляет её после прямой записи в индекс.
+    /// </summary>
+    internal void MarkInitialReconcileDoneForTests() => Volatile.Write(ref _initialReconcileDone, 1);
+
     private async Task ReconcileTickAsync(CancellationToken ct)
     {
         _lastReconcileStartTicks = Environment.TickCount64;

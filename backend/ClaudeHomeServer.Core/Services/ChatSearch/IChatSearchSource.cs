@@ -20,11 +20,12 @@ public sealed record ChatHistoryStamp(DateTimeOffset? LastWriteUtc, long? Length
 public sealed record ChatSearchSessionEntry(
     string SessionId,   // id чата из sessions.json
     string HistoryKey,  // ClaudeSessionId ?? Id — ключ history.json (тот же, что у ChatHistoryService)
-    string? OwnerHint,  // арендатор (SessionStore.ResolveOwnerId): грубое сокращение SQL, не права
+    string? OwnerHint,  // арендатор (SessionManager.ResolveOwnerId): грубое сокращение SQL, не права
     string? ProjectHint);
 
 // Шов каркаса поиска по чатам (CS-1): источник данных индексера. Реализация — Main-адаптер
-// (Services/Composition/ChatSearchSourceAdapter.cs), делегирующий SessionStore/ChatHistoryService;
+// (Services/Composition/ChatSearchSourceAdapter.cs), делегирующий фасад SessionManager
+// (GetAll/ResolveOwnerId) и ChatHistoryService, лениво (разрыв DI-цикла с индексером);
 // вертикаль ChatSearch берёт шов из DI. Никакой логики в шве: только идентификация, штамп и
 // толерантное чтение — всё остальное (FTS, очередь, reconcile) — вертикаль.
 //

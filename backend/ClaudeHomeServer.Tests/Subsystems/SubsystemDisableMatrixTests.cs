@@ -224,10 +224,11 @@ public class SubsystemDisableMatrixTests : IClassFixture<SubsystemDisableMatrixT
     // Соседи, которые обязаны остаться живыми при любом выключенном ключе (пункт 4).
     private static readonly string[] NeighborProbes = ["/api/projects", "/api/tasks"];
 
-    // Каркасные вертикали без привязанной ручки на текущем шаге (CS-1: вертикаль поиска
-    // по чатам без контроллера — он CS-2). Точный список с причиной и шагом, куда ручка
-    // приедет; появление ручки снимает строку. Прецедент точных списков — TestStubKeys.
-    private static readonly string[] SkeletonKeys = ["chat-search"];
+    // Каркасные вертикали без привязанной ручки на текущем шаге (прецедент — TestStubKeys).
+    // Пусто: chat-search обрёл контроллер в CS-4, и сторож снова мерит его маршрут; строку
+    // `chat-search` сняли. Появление новой каркасной вертикали добавляет сюда точную строку
+    // с причиной и шагом, куда приедет ручка; обретённая ручка снимает строку.
+    private static readonly string[] SkeletonKeys = [];
 
     private readonly Hosts _hosts;
 
@@ -633,10 +634,11 @@ public class SubsystemDisableMatrixTests : IClassFixture<SubsystemDisableMatrixT
         foreach (var key in MatrixKeys)
         {
             if (!RowOf(rows, key).GetProperty("canDisable").GetBoolean()) continue;
-            // Каркасные вертикали (CS-1): строка стора есть, ручки ещё нет — контроллер
-            // приезжает в CS-2, тогда строка списка удаляется и сторож снова мерит ключ.
-            // Точный список, а не префикс: как TestStubKeys — вертикаль, обретшая ручку,
-            // выходит из него удалением строки, а не правкой условия.
+            // Каркасные вертикали: строка стора есть, ручки ещё нет — контроллер/тулсет
+            // приезжает на своём шаге, тогда строка списка удаляется и сторож снова мерит
+            // ключ. Точный список, а не префикс: как TestStubKeys — вертикаль, обретшая
+            // ручку, выходит из него удалением строки, а не правкой условия.
+            // chat-search из списка снят в CS-4 (появился GET /api/chats/search).
             if (SkeletonKeys.Contains(key)) continue;
             if (RoutesOf(key).Count == 0 && McpNamesOf(key).Count == 0) empty.Add(key);
         }

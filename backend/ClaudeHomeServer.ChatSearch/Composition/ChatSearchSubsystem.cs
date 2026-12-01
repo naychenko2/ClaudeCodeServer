@@ -8,14 +8,14 @@ namespace ClaudeHomeServer.Services.ChatSearch;
 // history.json, названия/права — живые (Session/Project), SQLite держит только
 // производный текстовый индекс содержимого.
 //
-// CS-2: FTS-схема и драйвер SQLite; CS-3: индексер с очередью и reconcile (Register
-// ниже). Контроллера с scope/cursor/видимостью (CS-4) ещё нет — обязательных зависимостей
-// от вертикали вне неё по-прежнему нет: при выключении Register не вызывается, шов
-// IChatSearchSource — безусловный Main-адаптер в CoreSeamsGlue, а sink IChatSearchChangeSink
-// при выключенной подсистеме не резолвится (ChatHistoryService работает без него).
+// CS-2: FTS-схема и драйвер SQLite; CS-3: индексер с очередью и reconcile; CS-4: REST
+// (ChatSearchService + ChatSearchController). Обязательных зависимостей от вертикали вне
+// неё по-прежнему нет: при выключении Register не вызывается, шов IChatSearchSource —
+// безусловный Main-адаптер в CoreSeamsGlue, sink IChatSearchChangeSink не резолвится
+// (ChatHistoryService работает без него), а контроллер отвечает гейтом 503.
 //
 // Отключаемость по ADR-014: при `Subsystems:chat-search:Enabled=false` Register не
-// вызывается. ApplicationPart модели Plugins: контроллер CS-2 в этой сборке попадает
+// вызывается. ApplicationPart модели Plugins: контроллер CS-4 в этой сборке попадает
 // в MVC автоматически (скан referenced-сборок), и при выключении отвечает честным 503,
 // а не случайным 404.
 public sealed class ChatSearchSubsystem : IAppSubsystem
@@ -38,6 +38,10 @@ public sealed class ChatSearchSubsystem : IAppSubsystem
         services.AddSingleton<ChatSearchIndex>();
         services.AddSingleton<ChatSearchIndexer>();
         services.AddSingleton<IChatSearchChangeSink>(sp => sp.GetRequiredService<ChatSearchIndexer>());
+        // CS-4: REST-поиск (scope, живая видимость, cursor). Контроллер берёт его
+        // опциональной зависимостью: при выключенной подсистеме Register не зовётся,
+        // сервиса в DI нет, и гейт отвечает 503 search_unavailable.
+        services.AddSingleton<ChatSearchService>();
         services.AddGatedHostedFrom<ChatSearchIndexer>(
             config, sp => sp.GetRequiredService<ChatSearchIndexer>(), Key);
     }

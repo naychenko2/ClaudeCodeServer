@@ -16,6 +16,10 @@
   <ItemGroup>
     <ProjectReference Include="..\ClaudeHomeServer.ChatSearch\ClaudeHomeServer.ChatSearch.csproj" />
     <ProjectReference Include="..\ClaudeHomeServer.Core\ClaudeHomeServer.Core.csproj" />
+    <!-- CS-4: host-тесты контроллера (TestWebApplicationFactory) — Main ради живого
+         сервера/DI и TestKit.Host ради фабрики. Прочие тесты вертикали хост не поднимают. -->
+    <ProjectReference Include="..\ClaudeHomeServer\ClaudeHomeServer.csproj" />
+    <ProjectReference Include="..\ClaudeHomeServer.TestKit.Host\ClaudeHomeServer.TestKit.Host.csproj" />
   </ItemGroup>
 
   <ItemGroup>

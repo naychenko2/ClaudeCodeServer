@@ -60,9 +60,14 @@ public class ChatSearchSubsystemGateTests
 
         // Шов IChatSearchSource — безусловный Main-адаптер (CoreSeamsGlue): дескриптор
         // есть в ОБОИХ состояниях, обязательной зависимости от вертикали у него нет.
-        descriptors.Any(d => d.ServiceType == typeof(IChatSearchSource)
-            && d.ImplementationType == typeof(ChatSearchSourceAdapter)).Should().BeTrue(
-            "шов IChatSearchSource регистрируется CoreSeamsGlue безусловно, вне Register вертикали");
+        // Регистрация — фабрика с Lazy<SessionManager>/Lazy<ChatHistoryService>: прямые
+        // конструкторные зависимости дают цикл ChatSearchIndexer → IChatSearchSource →
+        // адаптер → ChatHistoryService → IChatSearchChangeSink → ChatSearchIndexer.
+        var sourceDescriptor = descriptors.Single(d => d.ServiceType == typeof(IChatSearchSource));
+        sourceDescriptor.ImplementationFactory.Should().NotBeNull(
+            "шов IChatSearchSource регистрируется CoreSeamsGlue фабрикой (Lazy — разрыв DI-цикла)");
+        sp.GetRequiredService<IChatSearchSource>().Should().BeOfType<ChatSearchSourceAdapter>(
+            "собранный шов — тот же Main-адаптер, вне Register вертикали");
 
         sp.Dispose();
     }

@@ -1,14 +1,24 @@
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.ChatSearch;
-using ClaudeHomeServer.Services.Sessions;
 
 namespace ClaudeHomeServer.Services.Composition;
 
-// Main-адаптер Core-шва IChatSearchSource (CS-1): только делегирование SessionStore и
-// ChatHistoryService, без новой логики. Регистрируется в DI БЕЗУСЛОВНО (CoreSeamsGlue):
-// шов IChatSearchSource живёт в DI при любом гейте `Subsystems:chat-search:Enabled`,
-// потребляет его только активная вертикаль — обязательной зависимости от ChatSearch вне
-// вертикали нет, и при выключенной подсистеме адаптер просто никому не нужен.
+// Main-адаптер Core-шва IChatSearchSource (CS-1): только делегирование фасада SessionManager
+// (GetAll/ResolveOwnerId — фасад не расширен) и ChatHistoryService, без новой логики;
+// прецедент той же формы — SessionDirectoryAdapter (SpendAdapters.cs). Регистрируется
+// БЕЗУСЛОВНО (CoreSeamsGlue): шов IChatSearchSource живёт в DI при любом гейте
+// `Subsystems:chat-search:Enabled`, потребляет его только активная вертикаль — обязательной
+// зависимости от ChatSearch вне вертикали нет, и при выключенной подсистеме адаптер просто
+// никому не нужен.
+//
+// Зависимости ленивые (Lazy<T>, .Value — только внутри ListAll/ReadTolerant): прямые параметры
+// конструктора дают DI-цикл ChatSearchIndexer → IChatSearchSource → этот адаптер →
+// ChatHistoryService → IChatSearchChangeSink → ChatSearchIndexer — боевая регистрация падала
+// бы на первом резолве ChatHistoryService. Lazy рвёт его при construction: создание адаптера
+// не требует ни фасада, ни истории; первый же ListAll получает уже собранные синглтоны
+// (тот же приём разрыва, что у именованных Lazy в SessionCoreRegistration). Ссылка на фасад,
+// а не на SessionStore, — требование правила 4 сторожа SessionCoreShapeGuardTests: за ядро
+// Main отвечает только фасад.
 //
 // Путь history.json адаптер строит по тому же правилу, что конструктор ChatHistoryService
 // (DataPath → data/sessions/{key}/history.json). Это сознательное зеркалирование: правка
@@ -17,11 +27,11 @@ namespace ClaudeHomeServer.Services.Composition;
 // stat-вызов FileInfo за одно состояние файла.
 public sealed class ChatSearchSourceAdapter : IChatSearchSource
 {
-    private readonly SessionStore _sessions;
-    private readonly ChatHistoryService _history;
+    private readonly Lazy<SessionManager> _sessions;
+    private readonly Lazy<ChatHistoryService> _history;
     private readonly string _historyRoot;
 
-    public ChatSearchSourceAdapter(SessionStore sessions, ChatHistoryService history, IConfiguration config)
+    public ChatSearchSourceAdapter(Lazy<SessionManager> sessions, Lazy<ChatHistoryService> history, IConfiguration config)
     {
         _sessions = sessions;
         _history = history;
@@ -33,10 +43,10 @@ public sealed class ChatSearchSourceAdapter : IChatSearchSource
 
     // Перечень живых сессий инстанса: идентификация + hints, без названий и прав.
     public IReadOnlyList<ChatSearchSessionEntry> ListAll() =>
-        _sessions.GetAll().Select(s => new ChatSearchSessionEntry(
+        _sessions.Value.GetAll().Select(s => new ChatSearchSessionEntry(
             SessionId: s.Id,
             HistoryKey: s.ClaudeSessionId ?? s.Id,
-            OwnerHint: _sessions.ResolveOwnerId(s),
+            OwnerHint: _sessions.Value.ResolveOwnerId(s),
             ProjectHint: s.ProjectId)).ToList();
 
     // Штамп одним stat-вызовом; ключ валидируется белым списком SessionIdGuard.IsSafe —
@@ -52,6 +62,6 @@ public sealed class ChatSearchSourceAdapter : IChatSearchSource
     public IReadOnlyList<StoredMessage> ReadTolerant(string historyKey)
     {
         if (!SessionIdGuard.IsSafe(historyKey)) return [];
-        return _history.ReadTolerant(historyKey);
+        return _history.Value.ReadTolerant(historyKey);
     }
 }

@@ -7,7 +7,7 @@ SQLite держит только производный индекс. Разре
 заметка «Архитектурный разрез — быстрый поиск по чатам» (2026-11) и ADR-043 (созревает
 на шагах фичи CS-1…CS-7).
 
-## Состояние (CS-1, каркас)
+## Состояние (CS-4, REST)
 
 - Вертикаль заведена: `backend/ClaudeHomeServer.ChatSearch` (Web SDK, Library), ссылки —
   только `ClaudeHomeServer.Core` + `Microsoft.Data.Sqlite`; строка `Boundaries` и
@@ -22,14 +22,15 @@ SQLite держит только производный индекс. Разре
   правило конструктора `ChatHistoryService` (DataPath → sessions/{key}/history.json),
   ключ валидируется `SessionIdGuard.IsSafe`. Регистрация — безусловная, в
   `CoreSeamsGlue.AddCoreSeams` (шов живёт при любом гейте).
-- Регистрация через `SubsystemGate` (`Subsystems:chat-search:Enabled`, дефолт true),
-  `Register` вертикали пока пуст (SQLite-драйвер и контроллер — CS-2, индексер —
-  CS-3): при выключении обязательных зависимостей от вертикали вне неё нет, шов
-  `IChatSearchSource` — Main-адаптер, зарегистрированный вне Register.
-- **У вертикали ещё нет привязанной ручки** (контроллер — CS-2): строка `chat-search`
-  в стороже полноты матрицы (`SubsystemDisableMatrixTests.SkeletonKeys`) временно
-  исключена; появление контроллера снимает строку из списка, и сторож снова мерит ключ.
-- Замер корпуса — ниже; схема FTS, индексер, REST и клиенты — CS-2…CS-7.
+- Регистрация через `SubsystemGate` (`Subsystems:chat-search:Enabled`, дефолт true):
+  `Register` поднимает `ChatSearchIndex` (FTS-драйвер, CS-2), `ChatSearchIndexer`
+  (очередь и reconcile, CS-3) и `ChatSearchService` (REST, CS-4). Обязательных
+  зависимостей от вертикали вне неё нет: при выключении Register не вызывается, шов
+  `IChatSearchSource` — Main-адаптер вне Register, а контроллер отвечает гейтом 503.
+- **Привязанная ручка — `GET /api/chats/search` (CS-4)**: строка `chat-search` снята из
+  `SubsystemDisableMatrixTests.SkeletonKeys`, и сторож полноты снова мерит её маршрут.
+- Замер корпуса — ниже; схема FTS, индексер и REST — CS-2…CS-4; клиенты (веб/CLI) —
+  CS-5…CS-7.
 
 ## Замер корпуса history (прод-инстанс, /srv/ccs/data, 2026-12-01)
 
@@ -69,10 +70,10 @@ kind-профиль корпуса (сумма строк ровно «Всег�
 `branched_from` 3. В профиле «user_message» и «text» — целиком, все варианты разбивки выше:
 25 103 + 1 418 + 16 869 = 43 390; 105 744 + 5 490 = 111 234. Не индексируются 89,8 %
 корпуса (thinking/tool_use/file_changed/result/…), поэтому FTS-корпус ~132 тыс. записей —
-на два порядка меньше общего числа записей.
+на порядок меньше общего числа записей (1,3 млн / 132 тыс. ≈ 9,8×).
 
 Проектный приёмочный ориентир (не обещание по текущим данным): 10 тыс. чатов,
-1–5 млн индексируемых записей. Фактический searchable-корпус на два порядка меньше:
+1–5 млн индексируемых записей. Фактический searchable-корпус на порядок меньше:
 ~132 тыс. записей / ~2203 чата — FTS5 с запасом.
 
 ### Как снять замер
@@ -174,13 +175,16 @@ for k, c in sorted(kinds.items(), key=lambda kv: -kv[1]):
 PY
 ```
 
-## Контракт REST `GET /api/chats/search` (CS-4; здесь — форма контракта)
+## Контракт REST `GET /api/chats/search` (CS-4, реализован)
 
-`[Authorize]`, владелец только из JWT `sub`; Cache-Control: no-store.
+`[Authorize]`, владелец только из JWT `sub`; Cache-Control: no-store. Ручка —
+`ChatSearchController` в сборке вертикали (ApplicationPart), 503 `search_unavailable`
+при выключенной подсистеме; rate-limit `chat-search` по `sub` (120/мин, ≤2 одновременно),
+таймаут запроса 2 с.
 
 ### q
 
-- обязателен логически: пустой → пустой ответ без обращения к БД;
+- обязателен логически: пустой → пустой ответ без обращения к FTS;
 - потолок 200 символов; разбор на Unicode letters/digits, токены AND;
 - prefix только у последнего токена длиной ≥3 (`поиск*` → «поиск», «Поисковая»);
 - один Unicode-символ — только title substring, `contentSearched=false`;
@@ -210,19 +214,22 @@ PY
 
 ### complete/indexState/contentSearched/nextCursor
 
-- `complete=false` — пока идёт первичный догон, есть ошибки индексации или достигнут
-  candidate cap: частичность никогда не маскируется под полный пустой результат;
+- `complete=false` — пока идёт первичный догон, есть ошибки индексации, достигнут
+  candidate cap или страница усечена `limit`/есть `nextCursor`: частичность никогда не
+  маскируется под полный пустой результат (title-ветка при этом полна, если все её
+  совпадения на странице);
 - `indexState` — состояние индекса на момент ответа (`ready` / indexing / degraded);
-- `contentSearched=false` — content-ветка не применялась (один символ в q или индекс
-  недоступен → честный title-only);
-- `nextCursor` — opaque продолжение или null.
+- `contentSearched=false` — content-ветка не применялась: q короче двух Unicode-символов,
+  ответ — честный title-only. Недоступный SQL — отдельный 503 `search_unavailable`;
+- `nextCursor` — opaque продолжение (fingerprint user/q/scope/archive + смещение в общем
+  ordering; weak consistency при живом индексе) или null.
 - Чужой/несуществующий projectId → 404; ошибки запроса → 400 `invalid_query` /
   `cursor_mismatch`; перегрузка → 429 + `Retry-After`; SQL недоступен → 503
   `search_unavailable`. Клиенты показывают честный title-only fallback.
 
 ## Швы и границы (ADR-014)
 
-- Вертикаль — ProjectReference (не DynamicModule) по модели Plugins: контроллер CS-2
+- Вертикаль — ProjectReference (не DynamicModule) по модели Plugins: контроллер CS-4
   в сборке вертикали автоматически попадает в MVC (ApplicationPart), при выключении
   отвечает честным 503 `search_unavailable`, а не случайным 404.
 - Швы в Core (`ClaudeHomeServer.Services.ChatSearch` — namespace делят Core-швы и
@@ -230,8 +237,9 @@ PY
   SessionStore/ChatHistoryService) и `IChatSearchChangeSink` (реализация — вертикаль;
   подключение в ChatHistoryService — CS-3, опциональной зависимостью, вызов — enqueue
   строкового ключа без SQLite/файла/await в hot path записи).
-- `BackupSchema.Version` не меняется: индекс — производный, вне бэкапа (исключение
-  корня `chat-search/` в `BackupPaths` — CS-4), после restore пересобирается.
+- `BackupSchema.Version` не меняется: индекс — производный, вне бэкапа (корень
+  `chat-search/` исключён в `BackupPaths`, включая `-wal`/`-shm` — CS-4), после restore
+  пересобирается.
 
 ## Проверка CS-1
 
@@ -241,3 +249,18 @@ PY
   36 passed / 14 skipped (KnownViolations), строка chat-search зелёная.
 - `run_tests Tests filter~ChatSearch` — 6/6: gate при Enabled=true/false (Register не
   вызывается при false, шов безусловен), адаптер (ListAll/Stamp/ReadTolerant + guard).
+
+## Проверка CS-4
+
+- `run_tests ChatSearch.Tests` — 116/116; из них `ChatSearchControllerTests` 19/19:
+  владелец/участник/посторонний, private, отзыв/добавление членства, рубильник общих
+  проектов, orphan, пустой actor, 400/404/cursor, title→content ranking, одна строка на
+  чат, candidate cap → `complete=false`, q=1 символ без FTS; отдельные классы —
+  429 + `Retry-After` и 503 `search_unavailable` при выключенной подсистеме.
+- Мутация «снять проверку `IProjectAccess.ResolveSession` в visible-set»
+  (`ChatSearchService.VisibleSessions`) красит `Чужой_личный_чат_не_отдаётся`;
+  откат — зелёный.
+- `run_tests Tests filter~ChatSearch|BackupPathsTests|SubsystemDisableMatrix` — зелёные
+  (включая `chat-search/index.db`, `-wal`, `-shm` → `ShouldInclude=false` и
+  `SkeletonKeys` без `chat-search`); `Guards.Tests` — HostCategory 2/2,
+  HostPerClassRatchet 4/4, SubsystemBoundary 50/50. `BackupSchema.Version` не менялся.

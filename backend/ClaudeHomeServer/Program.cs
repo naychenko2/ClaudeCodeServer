@@ -906,6 +906,10 @@ builder.Services.AddRateLimiter(options =>
         if (ctx.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
             ctx.HttpContext.Response.Headers.RetryAfter =
                 ((int)retryAfter.TotalSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        else
+            // Ограничитель параллелизма не несёт RetryAfter: 429 обязан оставаться
+            // контрактным (клиент делает паузу), поэтому даём минимальную подсказку.
+            ctx.HttpContext.Response.Headers.RetryAfter = "1";
         return ValueTask.CompletedTask;
     };
     options.AddPolicy("auth-login", ctx =>
@@ -977,7 +981,42 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0,
             });
     });
+    // Поиск по чатам (CS-4, разрез §4): партиция — sub владельца, стартовые 120 запросов/мин
+    // и не более 2 одновременных. Счётчики — стартовые значения для нагрузочной проверки,
+    // а не доказанная постоянная (ChatSearch:RateLimit / ChatSearch:ConcurrencyLimit).
+    // Партиционер выполняется ДО UseAuthentication, поэтому sub читается из токена БЕЗ
+    // проверки подписи: подделка лишь уводит запрос в чужую партицию, сам запрос всё равно
+    // упрётся в [Authorize]. Нераспознанный токен — фолбэк на IP, чтобы не делить корзину.
+    options.AddPolicy<string>("chat-search", ctx =>
+    {
+        var cfg = ctx.RequestServices.GetRequiredService<IConfiguration>();
+        var perMinute = cfg.GetValue("ChatSearch:RateLimit", 120);
+        var concurrent = cfg.GetValue("ChatSearch:ConcurrencyLimit", 2);
+        return RateLimitPartition.Get(ChatSearchPartitionKey(ctx),
+            _ => new ClaudeHomeServer.Services.ChatSearch.ChatSearchRateLimiter(perMinute, concurrent));
+    });
 });
+
+// Ключ партиции rate-limit поиска по чатам: sub из bearer-токена БЕЗ проверки подписи
+// (партиционер выполняется до UseAuthentication). Нераспознанный токен — IP.
+static string ChatSearchPartitionKey(HttpContext ctx)
+{
+    var auth = ctx.Request.Headers.Authorization.ToString();
+    if (auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+    {
+        try
+        {
+            var sub = new JwtSecurityTokenHandler { MapInboundClaims = false }
+                .ReadJwtToken(auth["Bearer ".Length..].Trim()).Subject;
+            if (!string.IsNullOrEmpty(sub)) return sub;
+        }
+        catch
+        {
+            // Мусорный токен — ту же запись отобьёт [Authorize]; здесь просто не делим корзину.
+        }
+    }
+    return ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+}
 
 // CORS: только белый список origin'ов из конфига (Cors:AllowedOrigins).
 // Фронт раздаётся same-origin из wwwroot, поэтому пустой список ничего не ломает.

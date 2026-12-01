@@ -154,3 +154,38 @@ test('отчётность с control-последовательностями �
   assert.ok(h.buffer().find('safetext'), 'текст не в кадре');
   assert.ok(h.buffer().find('▸ Проекты'), 'OSC-текст сломал кадр');
 });
+
+// Доработка возврата Веры (CLI-TUI-11): «Показать команды» в пустом чате (start-actions
+// образца). Прежнее условие рисовало кнопку только при ОДНОЙ строке ленты — а в реальном
+// открытом чате о его пустоте сообщает отчётность открытия, и на стенде кнопки не было.
+// Кнопка обязана идти за состоянием «пустой чат» и исчезать, как только состояние кончилось.
+test('пустой чат: «Показать команды» видна и кликабельна; после реплики её нет', async () => {
+  const h = makeHarness({ width: 120, height: 36, realRegistry: true, feedOutput: true });
+
+  const projectAt = h.buffer().find('AI Home')!;
+  h.sgr(0, projectAt.col + 1, projectAt.row + 1); // /use p1
+  await tick();
+  const chatAt = h.buffer().find('Проектный чат')!;
+  h.sgr(0, chatAt.col + 1, chatAt.row + 1); // /open c10: история этого чата — пустая
+  await tick();
+
+  const b = h.buffer();
+  assert.ok(b.find('История пуста'), 'открытый пустой чат не сказал о себе');
+  const buttonAt = b.find('Показать команды');
+  assert.notEqual(buttonAt, null, 'в пустом чате нет «Показать команды»');
+  // Кнопка — в ленте (main), а не на строках статуса/композера, и кадр от неё цел.
+  assert.ok(buttonAt!.row > 0 && buttonAt!.row < 36 - 2, 'кнопка не в ленте');
+  assert.ok(b.find('▸ Проекты'), 'кнопка сломала кадр');
+
+  // Клик по ней — тот же вызов, что «?»: список команд текущего состояния.
+  h.sgr(0, buttonAt!.col + 1, buttonAt!.row + 1);
+  await tick();
+  assert.ok(h.buffer().find('Команды:'), 'клик по «Показать команды» не открыл список команд');
+  h.esc();
+  await tick();
+
+  // Состояние кончилось: лента текущего чата несёт реплику — пустого чата больше нет.
+  h.live.presentExternal({ kind: 'print', text: 'Вы: первая реплика', style: 'plain' });
+  await tick();
+  assert.equal(occurrences(h.buffer(), 'Показать команды'), 0, 'кнопка осталась после первой реплики');
+});

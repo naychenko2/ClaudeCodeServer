@@ -10,6 +10,7 @@
 // scroll/page/selectedId/draft.
 
 import type { SessionSnapshot } from '../session/snapshot.ts';
+import { EMPTY_HISTORY_HINT, EMPTY_HISTORY_NOTICE } from '../terminal/commands.ts';
 import type { RendererStyle } from '../terminal/renderer.ts';
 import type { FocusRegion, ModalKind } from './focus.ts';
 import { FrameBuffer, layoutDisplayLines, type Frame } from './frame.ts';
@@ -397,7 +398,10 @@ export function renderApp(input: ViewInput): RenderedView {
   // Модальные оверлеи — поверх всего: поиск и справка занимают центр; клик по их
   // строкам — действие, клик по их фону — закрыть.
   if (input.ui.modal === 'search' && input.search) paintSearchOverlay(buffer, input, addHit);
-  if (input.ui.modal === 'help' && input.help) paintHelpOverlay(buffer, input.size, input.help);
+  // Оверлей справки — по той же геометрии, что оверлей поиска: ровно содержимое центра
+  // (main) на всю ширину экрана. Шапка, верхняя линия, строка статуса и композер — вне
+  // него: обвязка экрана не затирается модальным слоем.
+  if (input.ui.modal === 'help' && input.help && main) paintHelpOverlay(buffer, main, input.size, input.help);
 
   return { frame: buffer.snapshot(), hitmap };
 }
@@ -783,7 +787,15 @@ function paintFeed(buffer: FrameBuffer, feedRect: Rect, input: ViewInput, addHit
   const shown = [...feedWindow(display, input.ui.scroll, feedRect.height)];
   // Пустая лента не остаётся одной фразой: следующим шагом — список команд (start-actions
   // в образце). Его в этом клиенте показывает справка: кнопка ведёт ровно туда.
-  if (shown.length === 1 && shown[0]!.text === EMPTY_HISTORY && feedRect.height >= 2) {
+  // Пустой чат — состояние, а не единственная строка ленты: о нём говорит и лента
+  // (EMPTY_HISTORY), и отчётность открытия/`/history` (тот же текст, что печатает
+  // printOpened — общий с terminal/commands.ts). Кнопка идёт за КОНЦОМ этого состояния:
+  // в реальном открытом чате лента уже несёт строку открытия, и прежнего условия
+  // «единственная строка — EMPTY_HISTORY» такой случай никогда не проходил (отчёт Веры:
+  // кнопки в пустом чате не было). Как только после состояния в ленте появилось что-то
+  // ещё — реплика, очередь, отказ — пустого чата уже нет, и кнопки нет.
+  const lastRow = shown.length > 0 ? shown[shown.length - 1] : undefined;
+  if (lastRow !== undefined && isEmptyHistoryEnd(lastRow.text) && feedRect.height >= shown.length + 1) {
     shown.push({ text: EMPTY_FEED_COMMANDS_BUTTON, style: 'accent' });
   }
   const startY = feedRect.y + (feedRect.height - shown.length);
@@ -882,6 +894,11 @@ function paintSearchOverlay(buffer: FrameBuffer, input: ViewInput, addHit: AddHi
   if (main.height <= 2) return;
   const search = input.search!;
   let y = main.y;
+  // Та же заливка, что у справки: оверлей занимает свою Rect целиком, иначе строка
+  // короче ширины ряда читается склейкой с тем, что было в центре до него.
+  for (let row = 0; row < main.height; row += 1) {
+    buffer.paintText({ id: 'main', x: main.x, y: main.y + row, width: main.width, height: 1 }, ' '.repeat(main.width));
+  }
   buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, 'Поиск чата по всем проектам', 'heading');
   y += 1;
   buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, `Имя чата или его часть: ${search.query}`, 'meta');
@@ -905,12 +922,18 @@ function paintSearchOverlay(buffer: FrameBuffer, input: ViewInput, addHit: AddHi
   buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, progress, 'meta');
 }
 
-function paintHelpOverlay(buffer: FrameBuffer, size: Size, help: readonly string[]): void {
-  // Справка занимает центр: строки formatHelpLines уже отформатированы реестром.
-  const top = 1;
-  const height = Math.max(0, size.height - 3);
+function paintHelpOverlay(buffer: FrameBuffer, main: Rect, size: Size, help: readonly string[]): void {
+  // Справка занимает центр ЦЕЛИКОМ: её прямоугольник обязан быть залит, а не наложен.
+  // Без заливки там, где строка справки короче ширины, остаются прежние ячейки ряда, и
+  // строка читается склейкой текста справки с хвостом строки сайдбара («список
+  // проектовоекты» — кадр Веры). Заливка — пробелы 'default': своего фона у оверлея
+  // нет ни в макете, ни здесь, фон оверлея есть терминальный фон кадра.
+  const height = main.height;
+  for (let row = 0; row < height; row += 1) {
+    buffer.paintText({ id: 'main', x: 0, y: main.y + row, width: size.width, height: 1 }, ' '.repeat(size.width));
+  }
   for (let index = 0; index < Math.min(help.length, height); index += 1) {
-    buffer.paintText({ id: 'main', x: 0, y: top + index, width: size.width, height: 1 }, help[index]!);
+    buffer.paintText({ id: 'main', x: 0, y: main.y + index, width: size.width, height: 1 }, help[index]!);
   }
 }
 
@@ -921,3 +944,13 @@ export const EMPTY_NO_CHATS = 'В проекте пока нет чатов.';
 export const EMPTY_HISTORY = 'История пуста. Напишите первое сообщение — ответ появится в этой ленте.';
 /** Кнопка пустой ленты (start-actions в образце): вести к списку команд — к справке. */
 export const EMPTY_FEED_COMMANDS_BUTTON = 'Показать команды';
+
+/**
+ * Конец состояния «пустой чат»: строка, которой о пустом чате сказали последний раз.
+ * Их ровно три, и все они — тексты этого состояния: синтез ленты (EMPTY_HISTORY) и
+ * отчётность команд (отметка и её продолжение из terminal/commands.ts). Другой текст
+ * после них — уже другое состояние, и пустого чата больше нет.
+ */
+function isEmptyHistoryEnd(text: string): boolean {
+  return text === EMPTY_HISTORY || text === EMPTY_HISTORY_NOTICE || text === EMPTY_HISTORY_HINT;
+}

@@ -1242,6 +1242,9 @@ public class SessionCoreShapeGuardTests
                 "ClaudeHomeServer.Services.Sessions.QueuedMessage",
                 "ClaudeHomeServer.Services.Sessions.PendingKind",
                 "ClaudeHomeServer.Services.Sessions.DeliveryCause",
+                // AG-3: режим доставки прошёл через сигнатуру фасада (параметр mode
+                // SendMessageAndWaitAsync) — он контракт фасада, а не «данные ядра»
+                "ClaudeHomeServer.Services.Sessions.DeliveryMode",
                 "ClaudeHomeServer.Services.Sessions.SendUserOutcome",
                 "ClaudeHomeServer.Services.Sessions.SendAndWaitResult",
                 "ClaudeHomeServer.Services.Sessions.ReportUpResult",

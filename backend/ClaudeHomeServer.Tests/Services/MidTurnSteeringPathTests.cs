@@ -1074,6 +1074,198 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
 
     // ─── Вспомогательное (образцы TurnIntakeSteeringTests) ───────────────────────────
 
+    // ─── 11. AG-3: доверенный агент (chats_send) — уточнение ИДУЩЕГО хода ─────────────
+    //
+    // AG-3 открыла существующий stdin steering доверенному агенту: режим доезжает до ядра из
+    // единственного резолвера (SessionMessagingService), приём — общий с человеческим
+    // (TrySteerIntakeAsync), ДО постановки в очередь. Инварианты раздела:
+    //  • принято: ровно один TrySteerAsync, Pending=0, Interrupt=0, нового SendMessageAsync
+    //    (нового хода модели) нет, исход — Steered;
+    //  • отказ адаптера / Waiting / непустая очередь: ровно одна Agent-запись в очереди,
+    //    Interrupt=0;
+    //  • ожидатель один: его держит исходный вызов, второго ожидателя и второго result нет.
+
+    private const string AgentSteerText = "уточнение от доверенного агента";
+
+    [Fact]
+    public async Task AgentSteer_WorkingAccepted_NoPendingNoInterrupt()
+    {
+        var (session, entry, adapter, _, sender) = await MkSteerAgentChatAsync("a1-accepted");
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, senderChatName: "чат-отправитель",
+            mode: DeliveryMode.Steer);
+
+        result.Should().BeOfType<SendAndWaitResult.Steered>("текст принят ИДУЩИМ ходом");
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once,
+            "уточнение принято ровно один раз");
+        _sut.GetPending(session.Id).Should().BeEmpty("Pending=0: сообщение не стояло в очереди");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "Interrupt=0: steer не рвёт рабочий ход");
+        AssertModelNotCalledStatic(adapter); // нового хода модели нет: нового SendMessageAsync=0
+        // История и live несут имена отправителя и одну метку (контракт соседей AG-3).
+        UserMessagesInHistory(entry).Should().Be(1, "история +1");
+        var stored = GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Single();
+        stored.SenderPersonaId.Should().Be(sender.Id, "имя отправителя дошло до истории");
+        var live = Sent<UserMessageMessage>().Should().ContainSingle("live +1").Subject;
+        live.SenderPersonaId.Should().Be(sender.Id);
+        live.SenderChatName.Should().Be("чат-отправитель",
+            "живая лента подписывает отправителя тем же именем, что и запись (S-SRV-5)");
+        live.Timestamp.Should().Be(stored.Timestamp, "одна метка на историю и live");
+        Sent<PendingMessagesMessage>().Should().BeEmpty("на принятом уточнении карточки очереди нет");
+    }
+
+    [Theory]
+    [InlineData(SteerOutcome.Unsupported)]
+    [InlineData(SteerOutcome.TurnEnded)]
+    [InlineData(SteerOutcome.WriteFailed)]
+    public async Task AgentSteer_Fallbacks_OneAgentPendingNoInterrupt(SteerOutcome decline)
+    {
+        var (session, entry, adapter, waiter, sender) =
+            await MkSteerAgentChatAsync("a2-" + decline, outcome: decline);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, mode: DeliveryMode.Steer);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>($"отказ {decline} — прежняя очередь");
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.Agent,
+            "ровно одна агентская запись: ни дубля, ни SteerRestore");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "отказ приёма steer тоже не рвёт ход");
+        UserMessagesInHistory(entry).Should().Be(0, "отказанный приём историю не пишет");
+        Sent<UserMessageMessage>().Should().BeEmpty("live-баллона на отказе нет");
+        ((object?)GetTurnWaiter(entry)).Should().BeSameAs(waiter,
+            "отказ приёма чужой ожидатель не трогает");
+    }
+
+    [Fact]
+    public async Task AgentSteer_Waiting_QueuesWithoutInterrupt()
+    {
+        var (session, entry, adapter, _, sender) =
+            await MkSteerAgentChatAsync("a2-waiting", SessionStatus.Waiting);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, mode: DeliveryMode.Steer);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>("Waiting не стирится: предикат пускает только Working");
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never,
+            "не-Working в stdin живого прогона не идёт");
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.Agent);
+        adapter.Verify(a => a.Interrupt(), Times.Never,
+            "steer не рвёт и Waiting (разрез 92e77822 §2); в Waiting рвёт только Queue/Preempt");
+    }
+
+    [Fact]
+    public async Task AgentSteer_AwaitedWorking_KeepsSingleWaiterAndResult()
+    {
+        var (session, entry, adapter, original, sender) = await MkSteerChatWithRealTurnAsync("a3-single");
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.FromSeconds(5),
+            agentDepth: 1, senderPersonaId: sender.Id, mode: DeliveryMode.Steer);
+
+        result.Should().BeOfType<SendAndWaitResult.Steered>(
+            "отправителю — только Steered: результат чужого хода он не забирает");
+        ((object?)GetTurnWaiter(entry)).Should().BeSameAs(original,
+            "нового ожидателя нет: результат держит исходный");
+        // В модель ушёл только первый запрос: уточнение — не новый ход (первый вызов
+        // SendMessageAsync здесь свой, он от первого вызова).
+        adapter.Verify(a => a.SendMessageAsync(AgentSteerText, It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Never());
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Once(), "ровно один ход — первый");
+        _sut.GetPending(session.Id).Should().BeEmpty();
+        adapter.Verify(a => a.Interrupt(), Times.Never);
+
+        // Штатный конец того же хода: его ожидатель резолвится ровно один раз — агрегированным
+        // result, в котором уточнение уже часть разговора (оно в stdin и в истории).
+        var acc = GetAccumulator(entry);
+        await InvokeOnMessageAsync(session.Id, acc, new TextDeltaMessage("ответ с учётом уточнения"), TestRunId);
+        await InvokeOnMessageAsync(session.Id, acc, new ResultMessage("success", 10, 1, null, null), TestRunId);
+
+        ((object?)GetTurnWaiter(entry)).Should().BeNull("терминал снимает ожидателя");
+        original.Task.IsCompleted.Should().BeTrue("исходный ожидатель разрешён, а не брошен");
+        var turn = await original.Task;
+        turn.Succeeded.Should().BeTrue();
+        turn.Reply.Should().Contain("ответ с учётом уточнения",
+            "один агрегированный result исходного хода");
+        UserMessagesInHistory(entry).Should().Be(2,
+            "первоначальный запрос + принятое уточнение: второго сообщения нет");
+    }
+
+    // Гейты — общие с человеческим путём: ни чужой Working-ход без ожидателя, ни непустая
+    // очередь, ни цикл «до готово» агентскому уточнению не отдаются (список — тот же, что у
+    // Section 3–10 для хаба).
+    [Fact]
+    public async Task AgentSteer_Gates_NoSteerWhenTurnNotAwaitedOrQueueBusy()
+    {
+        // (а) Working без живого ожидателя — ход человека: агентское уточнение в его stdin не идёт.
+        var (plainSession, plainEntry, plainAdapter) = await MkSteerChatAsync("a4-no-waiter");
+        var plain = await _sut.SendMessageAndWaitAsync(plainSession.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: null, mode: DeliveryMode.Steer);
+        plain.Should().BeOfType<SendAndWaitResult.Queued>();
+        AssertTrySteerNever(plainAdapter);
+        plainAdapter.Verify(a => a.Interrupt(), Times.Never, "steer не рвёт и на отказе по гейту");
+        _sut.GetPending(plainSession.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.Agent);
+
+        // (б) Непустая очередь: новое уточнение в неё же, в stdin не лезет.
+        var (queuedSession, queuedEntry, queuedAdapter, _, _) = await MkSteerAgentChatAsync("a4-queue");
+        EnqueueAgent(queuedEntry, "стоящий в очереди доклад");
+        var queued = await _sut.SendMessageAndWaitAsync(queuedSession.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: null, mode: DeliveryMode.Steer);
+        queued.Should().BeOfType<SendAndWaitResult.Queued>();
+        AssertTrySteerNever(queuedAdapter);
+        _sut.GetPending(queuedSession.Id).Should().HaveCount(2);
+
+        // (в) Цикл «до готово»: сообщение ждёт конца ВСЕГО цикла, как раньше.
+        var (loopSession, loopEntry, loopAdapter, _, _) = await MkSteerAgentChatAsync("a4-loop");
+        loopSession.WorkLoop = new SessionWorkLoop();
+        var loop = await _sut.SendMessageAndWaitAsync(loopSession.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: null, mode: DeliveryMode.Steer);
+        loop.Should().BeOfType<SendAndWaitResult.Queued>();
+        AssertTrySteerNever(loopAdapter);
+        _sut.GetPending(loopSession.Id).Should().ContainSingle();
+    }
+
+    // Занятый чат с живым ожидателем awaited-хода и персоной-отправителем: та же форма
+    // MkSteerChatAsync плюс белый приём ожидателя (образец — SessionManagerQueueTests) и
+    // имена подачи: без них доверенный агент неотличим от служебной подачи, а без ожидателя
+    // некому отдать результат.
+    private async Task<(Session Session, SessionEntry Entry, Mock<ILlmSessionAdapter> Adapter,
+        TaskCompletionSource<TurnResult> Waiter, Persona Sender)> MkSteerAgentChatAsync(
+        string suffix, SessionStatus status = SessionStatus.Working,
+        SteerOutcome outcome = SteerOutcome.Accepted)
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync(suffix, status, outcome);
+        var sender = MkPersona("отправитель-" + suffix, null, session.ProjectId!);
+        var waiter = new TaskCompletionSource<TurnResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        SetTurnWaiter(entry, waiter);
+        return (session, entry, adapter, waiter, sender);
+    }
+
+    // Та же фаза через настоящий первый вызов: прямой путь SendMessageAndWaitAsync сам
+    // поднимает ожидатель и ведёт статус в Working (образец — SessionManagerQueueTests
+    // «ПрямойРестХод…»). Нужен для того, чтобы «второго ожидателя нет» проверялось над
+    // настоящим, а не подставленным.
+    private async Task<(Session Session, SessionEntry Entry, Mock<ILlmSessionAdapter> Adapter,
+        TaskCompletionSource<TurnResult> Waiter, Persona Sender)> MkSteerChatWithRealTurnAsync(
+        string suffix)
+    {
+        var session = await MkFreeSessionWithStubAsync("a-" + suffix);
+        var entry = (SessionEntry)GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        adapter.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync(SteerOutcome.Accepted);
+        SetProcess(entry, adapter.Object);
+        entry.Accumulator = new TurnAccumulator(new List<StoredMessage>());
+        var sender = MkPersona("отправитель-" + suffix, null, session.ProjectId!);
+
+        var first = await _sut.SendMessageAndWaitAsync(session.Id, "первоначальный запрос",
+            TimeSpan.Zero, agentDepth: 1, senderPersonaId: sender.Id);
+        first.Should().BeOfType<SendAndWaitResult.Running>("таймаут нулевой — первый ход не ждём");
+        session.Status.Should().Be(SessionStatus.Working, "первый ход занят — второй идёт в него");
+        var waiter = GetTurnWaiter(entry)
+            ?? throw new InvalidOperationException("первый вызов не оставил ожидателя");
+        return (session, entry, adapter, waiter, sender);
+    }
+
     private IConfiguration SteerConfig() => new ConfigurationBuilder()
         .AddInMemoryCollection(new Dictionary<string, string?>
         {

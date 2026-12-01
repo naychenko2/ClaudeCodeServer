@@ -70,8 +70,8 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
         /// Сообщение принято в ИДУЩИЙ ход получателя (AG-2; AG-1 мапит в REST 202
         /// {status:"steered"} и такой же MCP-ответ). Это «принято текущим ходом», а не «модель
         /// уже учла»: отдельного ответа на реплику нет, wait=turn чужой ход не ждёт и его result
-        /// не присваивает (разрез 92e77822 §2). До AG-3, где ядро начнёт производить
-        /// SendAndWaitResult.Steered, маппинга нет — record существует как шов AG-1.
+        /// не присваивает (разрез 92e77822 §2). С AG-3 приходит из ядра
+        /// (SendAndWaitResult.Steered — текст ушёл в stdin живого прогона).
         /// </summary>
         public sealed record Steered : SendOutcome;
         /// <summary>
@@ -181,11 +181,12 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
         {
             result = await sessions.SendMessageAndWaitAsync(sessionId, trimmed, timeout,
                 agentDepth, senderPersonaId, senderOrigin, senderChatName,
-                // AG-3 принесёт в ядро режим как таковой (DeliveryMode + SendAndWaitResult.Steered).
-                // До него Steer передаётся как preempt=false: «steer никогда не прерывает»
-                // (разрез 92e77822 §2) держится уже сейчас — Working не рвётся, сообщение ждёт
-                // result как в очереди; ядро на этот путь ещё не отвечает.
-                preempt: mode == Mode.Preempt, senderUserId: turnActor);
+                // AG-3: режим доезжает до ядра как таковой (DeliveryMode) — interim-перевод
+                // «Steer как preempt=false» снят: ядро различает Queue и Steer и на Steer
+                // держит «никогда не прерывает» сам (разрез 92e77822 §2).
+                mode: mode == Mode.Steer ? DeliveryMode.Steer
+                    : mode == Mode.Queue ? DeliveryMode.Queue : DeliveryMode.Preempt,
+                senderUserId: turnActor);
         }
         catch (InvalidOperationException) { return new SendOutcome.NotFound(); }
 
@@ -211,6 +212,9 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
             // Х-W4-73 (дефект 358bfe10): отказ ядра не проваливается в Running — иначе
             // вызывающий ждал бы хода, которого никогда не будет, и не знал бы почему.
             SendAndWaitResult.Refused r => new SendOutcome.ChildTurnRefused(r.Reason),
+            // AG-3: ядро произвело Steered — шов AG-1 замкнут. Ни Running, ни Queued:
+            // отдельного хода нет, и в очереди сообщения нет.
+            SendAndWaitResult.Steered => new SendOutcome.Steered(),
             _ => new SendOutcome.Running(),
         };
 

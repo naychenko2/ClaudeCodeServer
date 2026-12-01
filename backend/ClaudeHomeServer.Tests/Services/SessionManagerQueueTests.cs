@@ -2044,10 +2044,11 @@ public class SessionManagerQueueTests : SessionManagerTestBase
     }
 
     [Fact]
-    public async Task SendMessageAndWait_PreemptFalse_ОбычныйЗанятыйЧат_НеПрерываетИДоставляетПоResult()
+    public async Task SendMessageAndWait_ModeQueue_ОбычныйЗанятыйЧат_НеПрерываетИДоставляетПоResult()
     {
-        // preempt=false: агент не рубит чужой рабочий ход (Kill убил бы фоновых сабагентов
-        // внутри него) — сообщение ждёт штатного result и уходит в ЖИВОЙ процесс
+        // DeliveryMode.Queue (прежний preempt=false): агент не рубит чужой рабочий ход (Kill
+        // убил бы фоновых сабагентов внутри него) — сообщение ждёт штатного result и уходит
+        // в ЖИВОЙ процесс
         var session = await MkBusySessionAsync("agent-nopreempt", SessionStatus.Working);
         session.Name = "есть имя";
         var entry = GetEntry(session.Id);
@@ -2055,7 +2056,7 @@ public class SessionManagerQueueTests : SessionManagerTestBase
         SetProcess(entry, adapter.Object);
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, "доклад без прерывания",
-            TimeSpan.Zero, preempt: false);
+            TimeSpan.Zero, mode: DeliveryMode.Queue);
 
         result.Should().BeOfType<SendAndWaitResult.Queued>();
         adapter.Verify(a => a.Interrupt(), Times.Never());
@@ -2072,17 +2073,18 @@ public class SessionManagerQueueTests : SessionManagerTestBase
     }
 
     [Fact]
-    public async Task SendMessageAndWait_PreemptFalse_ОжидающийЧат_ПрерываетХод()
+    public async Task SendMessageAndWait_ModeQueue_ОжидающийЧат_ПрерываетХод()
     {
-        // Waiting прерывается и при preempt=false: ход на карточке разрешения сам не
-        // закончится — «не прерывать» означало бы вечное ожидание (как у пользователя)
+        // Waiting прерывается и при Queue (как при прежнем preempt=false): ход на карточке
+        // разрешения сам не закончится — «не прерывать» означало бы вечное ожидание.
+        // Без прерывания в Waiting умеет только Steer — см. AgentSteer_Waiting_…
         var session = await MkBusySessionAsync("agent-nopreempt-waiting", SessionStatus.Waiting);
         var entry = GetEntry(session.Id);
         var adapter = StubAdapter(entry);
         SetProcess(entry, adapter.Object);
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, "ответ вместо человека",
-            TimeSpan.Zero, preempt: false);
+            TimeSpan.Zero, mode: DeliveryMode.Queue);
 
         result.Should().BeOfType<SendAndWaitResult.Queued>();
         adapter.Verify(a => a.Interrupt(), Times.Once());
@@ -2090,16 +2092,16 @@ public class SessionManagerQueueTests : SessionManagerTestBase
     }
 
     [Fact]
-    public async Task SendMessageAndWait_PreemptTrueЯвно_ОбычныйЗанятыйЧат_ПрерываетХод()
+    public async Task SendMessageAndWait_ModePreemptЯвно_ОбычныйЗанятыйЧат_ПрерываетХод()
     {
-        // Явный preempt=true ведёт себя как дефолт (обратная совместимость контракта)
+        // Явный Preempt ведёт себя как дефолт (обратная совместимость контракта)
         var session = await MkBusySessionAsync("agent-preempt-true", SessionStatus.Working);
         var entry = GetEntry(session.Id);
         var adapter = StubAdapter(entry);
         SetProcess(entry, adapter.Object);
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, "срочный доклад",
-            TimeSpan.Zero, preempt: true);
+            TimeSpan.Zero, mode: DeliveryMode.Preempt);
 
         result.Should().BeOfType<SendAndWaitResult.Queued>();
         adapter.Verify(a => a.Interrupt(), Times.Once());

@@ -274,7 +274,7 @@ public sealed class HumanMessageAcceptedTests : SessionManagerTestBase
         var session = await MkBusySessionAsync("rest-directive-busy", SessionStatus.Working);
 
         var result = await _sut.SendMessageAndWaitAsync(session.Id, "[передача чата]", TimeSpan.Zero,
-            preempt: false, systemDirective: true, senderUserId: TestUserId);
+            mode: DeliveryMode.Queue, systemDirective: true, senderUserId: TestUserId);
 
         result.Should().BeOfType<SendAndWaitResult.Queued>("подача встала в очередь — иначе «события нет» ничего не значит");
         await Task.Delay(100);

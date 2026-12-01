@@ -197,100 +197,18 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // Полный child-route вердикт применяется тоже ДО записи в stdin: его отказ уходит
             // прежней очередью, где drain штатно применит RefuseTurnAsync с его же текстом.
             if (allowMidTurnSteering
-                && SteeringAdapterFor(entry, auto, systemDirective, senderPersonaId, agentDepth,
-                    attachedPaths, statusSnapshot, loopActive) is { } steerAdapter
-                && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null)
+                && SteeringAdapterFor(entry, SteerSource.Human, auto, systemDirective, senderPersonaId,
+                    agentDepth, attachedPaths, statusSnapshot, loopActive) is { } steerAdapter
+                && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null
+                // Имена человека на этой ветке гарантированно пустые (их отрезает предикат
+                // допуска) — нули явные, чтобы общий приём не доставал их из воздуха.
+                && await TrySteerIntakeAsync(sessionId, entry, SteerSource.Human, steerAdapter, text,
+                    attachedPaths, senderPersonaId: null, senderOrigin, senderChatName: null,
+                    staffNote, senderUserId, agentDepth, senderConnectionId))
             {
-                var steerId = Guid.NewGuid().ToString("N");
-                var state = new SteerIntakeState(steerId, text, senderConnectionId);
-                lock (entry.PendingLock) entry.SteerIntakes[steerId] = state;
-
-                // Исход решает адаптер (контракт — исход, не исключение). Исключение из записи
-                // в stdin наружу не выпускаем: для вызывающего это тот же WriteFailed, то есть
-                // прежняя очередь, а не упавший хаб.
-                SteerOutcome outcome;
-                try { outcome = await steerAdapter.TrySteerAsync(text, steerId); }
-                catch (Exception ex)
-                {
-                    _log.LogWarning(ex, "Уточнение хода {Session} (steer {Steer}) сорвалось записью в stdin",
-                        sessionId, steerId);
-                    outcome = SteerOutcome.WriteFailed;
-                }
-
-                if (outcome != SteerOutcome.Accepted)
-                {
-                    // Адаптер отказал (Unsupported/TurnEnded/WriteFailed) — прежний путь: приём
-                    // не принят, а сообщение уходит в очередь ниже как обычное пользовательское.
-                    // W4-DOCS: fallback_queue — именно сорвавшаяся попытка (TrySteerAsync был).
-                    // Обычная очередь без попытки не считается: на том пути этот вызов не стоит
-                    // вовсе (разрез 19ca5ac6 п. 9).
-                    ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.FallbackQueue);
-                    await _process.CompleteSteerIntakeAsync(sessionId, entry, steerId,
-                        recorded: false, livePublished: false, accepted: false);
-                }
-                else
-                {
-                    // W4-DOCS: accepted — исход попытки: текст принят адаптером. Это НЕ запись
-                    // в продуктовую историю (её пишет следующий блок) — метрика считает принятие.
-                    ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.Accepted);
-                    // Accepted — это ТОЛЬКО запись JSON в stdin: продуктовой истории ещё нет,
-                    // её пишем здесь и ждём снимок. Restore этого steerId узнает recorded=true
-                    // лишь после того, как история легла на диск. LivePublished — только после
-                    // успешного await рассылки: упавшая попытка доставкой не считается, и
-                    // replay допублит live сам (W3-REGRESS, разделение флагов).
-                    var userTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    // W6-REPAIR (дефект 51114522): метка приёма переживает приём в состоянии —
-                    // из него она попадёт в QueuedMessage и дописывающая доставка несёт ровно
-                    // её: при записанной истории новая метка баллона разъехалась бы с историей.
-                    lock (entry.PendingLock) state.UserTs = userTs;
-                    var recorded = false;
-                    var livePublished = false;
-                    try
-                    {
-                        recorded = await RecordSteerUserMessageAsync(entry, text, attachedPaths,
-                            senderOrigin, staffNote, senderUserId, userTs);
-                        if (recorded)
-                        {
-                            // Live-баллон — после записи: F5 не должен разъехаться с лентой.
-                            // Адресация — как у ручного ввода: отправитель уже нарисовал баллон.
-                            var userMsg = new UserMessageMessage(text,
-                                attachedPaths.Count > 0 ? attachedPaths : null, senderPersonaId,
-                                Auto: false, senderOrigin, StaffNote: staffNote, Timestamp: userTs,
-                                SenderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
-                            if (senderConnectionId is not null)
-                                await _store.BroadcastExceptAsync(sessionId, senderConnectionId, userMsg);
-                            else
-                                await _store.BroadcastAsync(sessionId, userMsg);
-                            livePublished = true;
-                            // Push-источники автоматизаций — то же событие, что у обычного хода,
-                            // и только после реально доставленного live: при сорванной рассылке
-                            // наблюдателя допишет replay, ровно один раз.
-                            if (OnUserMessage is { } observers)
-                                _ = Task.Run(async () =>
-                                {
-                                    try { await observers(entry.Info, text, senderPersonaId); }
-                                    catch (Exception ex)
-                                    {
-                                        Console.Error.WriteLine($"[SessionManager] Ошибка OnUserMessage ({sessionId}): {ex.Message}");
-                                    }
-                                });
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        // Рассылка/запись сорвалась — приём всё равно завершаем записью без истории:
-                        // ход уже получил текст, а restore допишет недостающее по флагам.
-                        _log.LogWarning(ex, "Приём уточнения хода {Session} (steer {Steer}) упал после Accepted",
-                            sessionId, steerId);
-                    }
-                    finally
-                    {
-                        entry.Info.LastMessage = ChatPreview(text);
-                        await _process.CompleteSteerIntakeAsync(sessionId, entry, steerId,
-                            recorded: recorded, livePublished: livePublished, accepted: true);
-                    }
-                    return SendUserOutcome.Started;
-                }
+                // Тот же явный блок, что в агентской ветке: при принятом уточнении дальше
+                // не идёт ничего — ни очереди, ни прерывания.
+                return SendUserOutcome.Started;
             }
 
             // Живой ожидатель awaited-хода агента (REST SendMessageAndWaitAsync / chats_send) —
@@ -528,27 +446,47 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             ? "Ход детского чата запускает только его владелец-ребёнок"
             : null;
 
-    // W2-INTAKE: единственный предикат допуска уточнения идущего хода. Все условия обязательны
-    // одновременно; любое false — прежний путь (очередь/прямой ход по прежним правилам).
-    // Уточнение — только ручной ввод человека в обычный Working: авто- и системные директивы,
-    // персона-отправитель, делегированная глубина, вложения, Waiting, цикл «до готово», штаб,
-    // группа, локальный голос, непустая/замороженная очередь и активная компакция остаются
-    // за бортом. Потолок/разморозку/постановку в очередь вызывающий делает ПОСЛЕ предиката —
-    // при допуске они не выполняются вовсе.
+    // AG-3: источник уточнения. Источники различаются ровно двумя гейтами — чем занят чат
+    // (живой ход без ожидателя / живой ожидатель) и что несёт подача (свои имена / имена
+    // отправителя). Всё остальное в предикате общее.
+    internal enum SteerSource { Human, Agent }
+
+    // W2-INTAKE + AG-3: единственный предикат допуска уточнения идущего хода. Все условия
+    // обязательны одновременно; любое false — прежний путь (очередь/прямой ход по прежним
+    // правилам). За бортом для обоих источников: авто- и системные директивы, вложения,
+    // Waiting, цикл «до готово», штаб, группа, локальный голос, непустая/замороженная
+    // очередь и активная компакция. Потолок/разморозку/постановку в очередь вызывающий
+    // делает ПОСЛЕ предиката — при допуске они не выполняются вовсе.
     // Поддержку уточнения (SupportsMidTurnInput/TranscriptOnServer) проверяет сам адаптер:
     // Unsupported/TurnEnded/WriteFailed ведут в прежнюю очередь.
-    private ILlmSessionAdapter? SteeringAdapterFor(SessionEntry entry, bool auto, bool systemDirective,
-        string? senderPersonaId, int agentDepth, IReadOnlyList<string> attachedPaths,
-        SessionStatus statusSnapshot, bool loopActive)
+    private ILlmSessionAdapter? SteeringAdapterFor(SessionEntry entry, SteerSource source,
+        bool auto, bool systemDirective, string? senderPersonaId, int agentDepth,
+        IReadOnlyList<string> attachedPaths, SessionStatus statusSnapshot, bool loopActive)
     {
         if (auto || systemDirective) return null;
-        if (senderPersonaId is not null || agentDepth != 0) return null;
         if (attachedPaths.Count != 0) return null;
         if (statusSnapshot != SessionStatus.Working) return null;
-        // Живой ожидатель awaited-хода — та же занятость, что идущий ход (master, дефект 583b48ae):
-        // уточнение в awaited-ход не идёт, реплика встаёт в очередь. Иначе уточнение ушло бы в stdin
-        // awaited-хода агента, а его result разрешил бы чужого ожидателя.
-        if (entry.TurnWaiter is not null) return null;
+        if (source == SteerSource.Human)
+        {
+            if (senderPersonaId is not null || agentDepth != 0) return null;
+            // Живой ожидатель awaited-хода — та же занятость, что идущий ход (master, дефект
+            // 583b48ae): уточнение в awaited-ход не идёт, реплика встаёт в очередь. Иначе
+            // уточнение ушло бы в stdin awaited-хода агента, а его result разрешил бы чужого
+            // ожидателя.
+            if (entry.TurnWaiter is not null) return null;
+        }
+        else
+        {
+            // AG-3, доверенный агент: доверие решено вне ядра (единственный резолвер —
+            // SessionMessagingService: живой callerSessionId этого владельца + флаг цели, или
+            // явный deliver=steer). Здесь — только форма подачи: доверенное агентское сообщение
+            // несёт имена отправителя (personaId или глубину); подача без них (директива,
+            // будильник) — не доверенный агент, она не стирит. Живой ожидатель обязателен:
+            // результат держит ЕГО result, нового ожидателя стир не создаёт. Без ожидателя
+            // (Working-ход человека) агентское уточнение в его stdin не идёт — прежняя очередь.
+            if (senderPersonaId is null && agentDepth == 0) return null;
+            if (entry.TurnWaiter is null) return null;
+        }
         if (loopActive) return null;
         if (HasPending(entry)) return null;
         if (entry.QueueFrozen) return null;
@@ -581,24 +519,138 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         return null;
     }
 
+    // W2-INTAKE + AG-3: общий приём уточнения ИДУЩЕГО хода для обоих источников. Всё общее
+    // здесь: состояние приёма под PendingLock, вердикт адаптера, запись в текущий ход с одной
+    // меткой (userTs) на историю и live, завершение состояния через CompleteSteerIntakeAsync.
+    // Различается только адресация live: человек уже нарисовал оптимистичный баллон на своём
+    // соединении — ему идёт Except-канал; агент своей картинки в композере не рисует, его
+    // реплика уходит всем, с его подписью (тот же порядок, что у прямой подачи
+    // SendMessageAndWaitAsync: запись → её live-копия).
+    // Возвращает true, когда уточнение ПРИНЯТО текущим ходом (исход вызывающего — Started /
+    // Steered); false — прежний путь (очередь): состояние отказа снято, ключ ClaimedSteerIds
+    // занят, исключения наружу нет.
+    private async Task<bool> TrySteerIntakeAsync(string sessionId, SessionEntry entry,
+        SteerSource source, ILlmSessionAdapter steerAdapter, string text,
+        IReadOnlyList<string> attachedPaths, string? senderPersonaId, string? senderOrigin,
+        string? senderChatName, string? staffNote, string? senderUserId, int agentDepth,
+        string? senderConnectionId)
+    {
+        var steerId = Guid.NewGuid().ToString("N");
+        var state = new SteerIntakeState(steerId, text, senderConnectionId);
+        lock (entry.PendingLock) entry.SteerIntakes[steerId] = state;
+
+        // Исход решает адаптер (контракт — исход, не исключение). Исключение из записи
+        // в stdin наружу не выпускаем: для вызывающего это тот же WriteFailed, то есть
+        // прежняя очередь, а не упавший вызов.
+        SteerOutcome outcome;
+        try { outcome = await steerAdapter.TrySteerAsync(text, steerId); }
+        catch (Exception ex)
+        {
+            // Источник в логе — не украшение: сорванный стир человека и сорванный стир агента
+            // разбираются по-разному (тот же смысл, что у атрибуции DeliveryCause).
+            _log.LogWarning(ex, "Уточнение хода {Session} (steer {Steer}, {Source}) сорвалось записью в stdin",
+                sessionId, steerId, source);
+            outcome = SteerOutcome.WriteFailed;
+        }
+
+        if (outcome != SteerOutcome.Accepted)
+        {
+            // Адаптер отказал (Unsupported/TurnEnded/WriteFailed) — прежний путь: приём
+            // не принят, а сообщение уходит в очередь ниже как обычное.
+            // W4-DOCS: fallback_queue — именно сорвавшаяся попытка (TrySteerAsync был).
+            // Обычная очередь без попытки не считается: на том пути этот вызов не стоит
+            // вовсе (разрез 19ca5ac6 п. 9).
+            ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.FallbackQueue);
+            await _process.CompleteSteerIntakeAsync(sessionId, entry, steerId,
+                recorded: false, livePublished: false, accepted: false);
+            return false;
+        }
+
+        // W4-DOCS: accepted — исход попытки: текст принят адаптером. Это НЕ запись
+        // в продуктовую историю (её пишет следующий блок) — метрика считает принятие.
+        ServerMetrics.RecordMidTurnSteer(ServerMetrics.MidTurnSteerOutcome.Accepted);
+        // Accepted — это ТОЛЬКО запись JSON в stdin: продуктовой истории ещё нет,
+        // её пишем здесь и ждём снимок. Restore этого steerId узнает recorded=true
+        // лишь после того, как история легла на диск. LivePublished — только после
+        // успешного await рассылки: упавшая попытка доставкой не считается, и
+        // replay допублит live сам (W3-REGRESS, разделение флагов).
+        var userTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        // W6-REPAIR (дефект 51114522): метка приёма переживает приём в состоянии —
+        // из него она попадёт в QueuedMessage и дописывающая доставка несёт ровно
+        // её: при записанной истории новая метка баллона разъехалась бы с историей.
+        lock (entry.PendingLock) state.UserTs = userTs;
+        var recorded = false;
+        var livePublished = false;
+        try
+        {
+            recorded = await RecordSteerUserMessageAsync(entry, text, attachedPaths, senderPersonaId,
+                senderOrigin, staffNote, senderUserId, userTs);
+            if (recorded)
+            {
+                // Live-баллон — после записи: F5 не должен разъехаться с лентой.
+                // Адресация — по источнику: человеку Except его соединения (отправитель уже
+                // нарисовал баллон), агенту — всем и с его подписью (S-SRV-5: имя чата-
+                // отправителя в записи и в live, как у прямой подачи).
+                var userMsg = new UserMessageMessage(text,
+                    attachedPaths.Count > 0 ? attachedPaths : null, senderPersonaId,
+                    Auto: false, senderOrigin, StaffNote: staffNote, Timestamp: userTs,
+                    SenderChatName: senderChatName,
+                    SenderUserId: SessionStore.HumanAuthorOf(senderUserId, agentDepth, senderPersonaId));
+                if (senderConnectionId is not null)
+                    await _store.BroadcastExceptAsync(sessionId, senderConnectionId, userMsg);
+                else
+                    await _store.BroadcastAsync(sessionId, userMsg);
+                livePublished = true;
+                // Push-источники автоматизаций — то же событие, что у обычного хода,
+                // и только после реально доставленного live: при сорванной рассылке
+                // наблюдателя допишет replay, ровно один раз.
+                if (OnUserMessage is { } observers)
+                    _ = Task.Run(async () =>
+                    {
+                        try { await observers(entry.Info, text, senderPersonaId); }
+                        catch (Exception ex)
+                        {
+                            Console.Error.WriteLine($"[SessionManager] Ошибка OnUserMessage ({sessionId}): {ex.Message}");
+                        }
+                    });
+            }
+        }
+        catch (Exception ex)
+        {
+            // Рассылка/запись сорвалась — приём всё равно завершаем записью без истории:
+            // ход уже получил текст, а restore допишет недостающее по флагам.
+            _log.LogWarning(ex, "Приём уточнения хода {Session} (steer {Steer}, {Source}) упал после Accepted",
+                sessionId, steerId, source);
+        }
+        finally
+        {
+            entry.Info.LastMessage = ChatPreview(text);
+            await _process.CompleteSteerIntakeAsync(sessionId, entry, steerId,
+                recorded: recorded, livePublished: livePublished, accepted: true);
+        }
+        return true;
+    }
+
     // W2-INTAKE: запись принятого уточнения в историю текущего хода. Accepted значит «строка
     // ушла в stdin», а продуктовой истории ещё нет — её пишет эта точка тем же путём, что
     // обычный ход: аккумулятор поднимает TurnProcessHost, реплика идёт в текущий ход (НЕ
     // отдельная долговечная запись), снимок ждём — только после него restore этого steerId
     // вправе узнать recorded=true. false — запись не удалась: replay запишет её сам.
-    // userTs (W6-TIMESTAMP) — метка приёма, снятая один раз в SendMessageCoreAsync: одна
-    // метка обязана оказаться и в истории, и в live-баллоне (UserMessageMessage.Timestamp) —
-    // иначе F5 показал бы у уточнения другую метку, чем живая лента.
+    // userTs (W6-TIMESTAMP) — метка приёма, снятая один раз в приёме: одна метка обязана
+    // оказаться и в истории, и в live-баллоне (UserMessageMessage.Timestamp) — иначе F5
+    // показал бы у уточнения другую метку, чем живая лента.
+    // AG-3: senderPersonaId — имя источника записи (для человека приём его не имеет, для
+    // доверенного агента — его персона: история и live должны нести одно и то же).
     private async Task<bool> RecordSteerUserMessageAsync(SessionEntry entry, string text,
-        IReadOnlyList<string> attachedPaths, string? senderOrigin, string? staffNote, string? senderUserId,
-        long userTs)
+        IReadOnlyList<string> attachedPaths, string? senderPersonaId, string? senderOrigin,
+        string? staffNote, string? senderUserId, long userTs)
     {
         StoredUserMessage? stored = null;
         try
         {
             await _process.EnsureAccumulatorAsync(entry);
             if (entry.Accumulator is not { } acc) return false;
-            stored = acc.OnAcceptedUserMessage(text, attachedPaths, userTs, senderPersonaId: null,
+            stored = acc.OnAcceptedUserMessage(text, attachedPaths, userTs, senderPersonaId: senderPersonaId,
                 senderOrigin: senderOrigin, staffNote: staffNote, senderUserId: senderUserId);
             await _process.SaveAccumulatorSnapshotAsync(entry);
             return true;
@@ -1096,17 +1148,20 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
 
     // Отправка сообщения с ожиданием завершения хода — REST-канал агентов (chats_send).
     // Занятая или ждущая человека сессия НЕ отвергает сообщение: оно встаёт в очередь
-    // (Queued). По умолчанию (preempt=true) обычный ход при этом прерывается — доставка
-    // сразу по его концу; preempt=false рабочего хода НЕ прерывает (сообщение ждёт
-    // штатного result — Kill процесса убил бы фоновых сабагентов внутри хода), но ход
-    // на карточке разрешения (Waiting) прерывается всегда. Цикл
+    // (Queued). Режим (AG-3): Preempt — обычный ход при этом прерывается, доставка сразу
+    // по его концу; Queue рабочего хода НЕ прерывает (сообщение ждёт штатного result —
+    // Kill процесса убил бы фоновых сабагентов внутри хода), но ход на карточке разрешения
+    // (Waiting) прерывается всегда; Steer — доверенное уточнение ИДУЩЕГО хода через его
+    // stdin (ни Working, ни Waiting не рвутся): принято → Steered, отказ приёма/гонка/гейт
+    // → ровно одна запись в очереди без прерывания. Цикл
     // «до готово» и штаб «Командной реализации» агентское НЕ рушит: в цикле сообщение ждёт
     // конца ВСЕГО цикла (гейт разбора очереди по WorkLoop), в штабе — штатного конца хода
     // координатора. Таймаут НЕ отменяет ход: вызывающий получает Running и позже читает
     // результат через историю (chats_history).
     public async Task<SendAndWaitResult> SendMessageAndWaitAsync(string sessionId, string text,
         TimeSpan timeout, int agentDepth = 0, string? senderPersonaId = null,
-        string? senderOrigin = null, string? senderChatName = null, bool preempt = true,
+        string? senderOrigin = null, string? senderChatName = null,
+        DeliveryMode mode = DeliveryMode.Preempt,
         bool systemDirective = false, string? senderUserId = null)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
@@ -1141,21 +1196,43 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         var status = entry.Info.Status;
         if (status is SessionStatus.Working or SessionStatus.Waiting)
         {
+            // AG-3: доверенное уточнение ИДУЩЕГО хода — ДО постановки в очереди (тот же
+            // порядок, что у ручного ввода W2-INTAKE): при допуске ни очереди, ни прерывания,
+            // ни нового ожидателя — текст уходит в stdin живого прогона, а результат держит
+            // ЕГО ожидатель (тот же tcs, что ждал конца хода). Доверие решено вне ядра
+            // (SessionMessagingService); здесь — форма подачи и живой ожидатель.
+            if (mode == DeliveryMode.Steer
+                && SteeringAdapterFor(entry, SteerSource.Agent, auto: false, systemDirective,
+                    senderPersonaId, agentDepth, [], status,
+                    loopActive: entry.Info.WorkLoop is not null) is { } steerAdapter
+                && await TrySteerIntakeAsync(sessionId, entry, SteerSource.Agent, steerAdapter, text,
+                    [], senderPersonaId, senderOrigin, senderChatName, staffNote: null, senderUserId,
+                    agentDepth, senderConnectionId: null))
+            {
+                // Блок явный: у if с многострочным условием одно предложение тела — любая
+                // вставленная позже строка сделала бы return безусловным (проверено на
+                // мутации). Здесь тела больше нет: приём уже всё сделал.
+                return new SendAndWaitResult.Steered();
+            }
+
             var queued = await _pending.EnqueuePendingAsync(sessionId, entry, text, senderPersonaId, senderOrigin, agentDepth,
                 senderChatName: senderChatName, senderUserId: senderUserId);
             // Ответ человека через REST принят в очередь — факт «человек ответил» уходит на шину
             // сразу, не дожидаясь доставки (дубль уже публиковался при первой постановке)
             if (queued is SendAndWaitResult.Queued { Duplicate: false })
                 PublishRestHumanMessage(sessionId, entry, agentDepth, senderPersonaId, senderUserId, systemDirective);
-            // Агентское сообщение по умолчанию (preempt=true) прерывает текущий ход
+            // Агентское сообщение по умолчанию (Preempt) прерывает текущий ход
             // (доставится сразу по его концу), но НЕ рушит цикл «до готово» и штаб
             // «Командной реализации» — там доклад ждёт штатного конца хода, как раньше.
-            // preempt=false рабочего хода (Working) не прерывает: сообщение ждёт штатного
+            // Queue рабочего хода (Working) не прерывает: сообщение ждёт штатного
             // result, и живой процесс получает его same-process — Kill ради доставки убивал
             // бы фоновых сабагентов, работающих внутри чужого хода (диагностика обрывов
-            // агентов 28.08, чат ea9a0f18). Waiting прерывается и при preempt=false: ход на
+            // агентов 28.08, чат ea9a0f18). Waiting прерывается и при Queue: ход на
             // карточке разрешения сам не закончится, «не прерывать» там — висеть вечно
             // (та же логика, что у пользовательского пути в SendMessageAsync).
+            // Steer не рвёт ничего, в том числе Waiting (разрез 92e77822 §2): его отказ
+            // приёма — та же очередь без прерывания; рубить чужой awaited-ход из-за
+            // несостоявшегося уточнения значило бы вернуть ждущему огрызок.
             // Дубликат и переполнение ничего не прерывают;
             // замороженную «Стоп» очередь агент не возобновляет — прерывать ход тоже не ему.
             // Dispatched — ход успел кончиться между снимком занятости и постановкой, и
@@ -1164,7 +1241,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             if (queued is SendAndWaitResult.Queued { Duplicate: false, Dispatched: false }
                 && entry.Info.WorkLoop is null && entry.Info.TeamImplement is null
                 && !entry.QueueFrozen
-                && (preempt || status is SessionStatus.Waiting))
+                && mode != DeliveryMode.Steer
+                && (mode == DeliveryMode.Preempt || status is SessionStatus.Waiting))
             {
                 entry.DrainOnExitedRun = entry.RunId;
                 _log.LogInformation("Interrupt адаптера {Session}: callsite=agent-message (preempt хода агента, chats_send)", sessionId);
@@ -1804,7 +1882,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // снимок ждём. Не удалось и здесь — реплика честно потеряна: второй попытки та же
             // причина не лечит, а третий стир того же id очередь бы не пустила.
             historyOk = await RecordSteerUserMessageAsync(entry, next.Text, next.AttachedPaths ?? [],
-                next.SenderOrigin, next.StaffNote, next.SenderUserId, userTs);
+                next.SenderPersonaId, next.SenderOrigin, next.StaffNote, next.SenderUserId, userTs);
             if (!historyOk)
             {
                 _log.LogWarning("Дописывающая запись уточнения {Session} (steer {Steer}) не удалась — реплика потеряна",

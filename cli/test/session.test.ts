@@ -1627,6 +1627,183 @@ test('CLI-TUI-5: snapshot — два подписчика читают один 
   assert.equal(first.length, before, 'отписанный подписчик получил кадр');
 });
 
+/* ─── CLI-W2-2: настройки чата и текущий шаг в снимке ─── */
+
+/** Чат с настройками — та же форма, что отдаёт список чатов или ответ смены. */
+const SETTINGS_SESSION: SessionDto = {
+  id: 's1', name: 'Чат', projectId: null, status: 'active',
+  model: 'sonnet', mode: 'acceptEdits', personaId: 'per1',
+};
+
+function startedMessage(sessionId: string, model: string, mode: string): LiveMessage {
+  return {
+    type: 'session_started', sessionId, claudeSessionId: 'cs-1', isResume: false, model, mode,
+    cwd: null, toolCount: 0, mcpServers: null, provider: 'claude', capabilities: null, turnWorktree: null,
+  };
+}
+
+function toolUseMessage(sessionId: string, id: string, name: string): LiveMessage {
+  return { type: 'tool_use', sessionId, id, name, input: { command: 'ls' }, parentToolUseId: null, startedAt: null };
+}
+
+function toolStartedMessage(sessionId: string, toolUseId: string): LiveMessage {
+  return { type: 'tool_started', sessionId, toolUseId, startedAt: null };
+}
+
+function toolProgressMessage(sessionId: string, toolUseId: string, over: { lastTool?: string | null; label?: string | null } = {}): LiveMessage {
+  return {
+    type: 'tool_progress', sessionId, toolUseId, stage: null, label: over.label ?? null, percent: null,
+    queuePosition: null, etaSeconds: null, lastTool: over.lastTool ?? null, toolUses: null, durationMs: null,
+    exact: null, stages: null, totals: null,
+  };
+}
+
+function toolResultMessage(sessionId: string, toolUseId: string, content: string, isError: boolean): LiveMessage {
+  return { type: 'tool_result', sessionId, toolUseId, content, isError, finishedAt: null };
+}
+
+function resultMessage(sessionId: string): LiveMessage {
+  return {
+    type: 'result', sessionId, subtype: 'success', durationMs: 1000, numTurns: 1, usage: null, totalCostUsd: null,
+    apiErrorStatus: null, permissionDenials: null, contextTokens: null, usageModel: null, durationApiMs: null,
+    promptCache: null, upstreamProvider: null, upstreamModel: null,
+  };
+}
+
+function errorMessage(sessionId: string, text: string): LiveMessage {
+  return { type: 'error', sessionId, text, expectResultFollows: false, details: null, action: null };
+}
+
+test('CLI-W2-2 c2: open берёт режим и собеседника из DTO; session_started обновляет режим', async () => {
+  const h = makeHarness();
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+  const view = h.controller.snapshot();
+  assert.equal(view.mode, 'acceptEdits', 'режим чата не пришёл из его DTO');
+  assert.equal(view.personaId, 'per1', 'собеседник чата не пришёл из его DTO');
+  // Модель — не то, что было в DTO: её говорит только session_started идущего хода.
+  assert.equal(view.model, null, 'модель выдумана до первого хода');
+  assert.equal(view.activity, null, 'до хода есть выдуманный шаг');
+
+  h.hub.emit(startedMessage('s1', 'opus', 'plan'));
+  const after = h.controller.snapshot();
+  assert.equal(after.model, 'opus');
+  assert.equal(after.mode, 'plan', 'session_started не обновил режим');
+  // Строка хода при этом осталась прежней: вид — данные рядом с лентой, не вместо неё.
+  assert.ok(h.out().includes('Ход · opus · plan'), 'строка хода изменилась');
+
+  // Неизвестный wire-режим — «неизвестен», а не подставленный умолчание.
+  const other = makeHarness();
+  await other.controller.open({ ...SETTINGS_SESSION, id: 's2', mode: 'turbo' });
+  other.controller.flushBuffered();
+  assert.equal(other.controller.snapshot().mode, null, 'неизвестный режим подменён известным');
+});
+
+test('CLI-W2-2 c2: tool_* меняют текущий шаг; result, error и exited его очищают', async () => {
+  const h = makeHarness();
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+  assert.equal(h.controller.snapshot().activity, null, 'до хода есть выдуманный шаг');
+
+  h.hub.emit({ type: 'thinking_delta', sessionId: 's1', text: 'думаю' });
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'thinking' }, 'размышление не стало шагом');
+
+  h.hub.emit(toolUseMessage('s1', 't1', 'Bash'));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Bash' }, 'вызов инструмента не стал шагом');
+
+  // tool_started несёт только toolUseId: имя текущего шага остаётся — фаза без имени
+  // не ответила бы, какой именно инструмент выполняется.
+  h.hub.emit(toolStartedMessage('s1', 't1'));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'running', toolName: 'Bash' }, 'имя инструмента потерялось');
+
+  h.hub.emit(toolProgressMessage('s1', 't1', { lastTool: 'Bash', label: 'сбор' }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'progress', toolName: 'Bash', label: 'сбор' }, 'метка этапа не вошла в шаг');
+
+  // tool_result со своим toolUseId = id того же tool_use отбивается дедупом кадров
+  // (idKey даёт им один ключ 'tool:<id>') — это отдельный дефект, здесь он зафиксирован
+  // как есть: шаг остаётся последним названным, а не выдумывается из снятого кадра.
+  h.hub.emit(toolResultMessage('s1', 't1', 'готово', false));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'progress', toolName: 'Bash', label: 'сбор' }, 'отброшенный дедупом кадр изменил шаг');
+
+  // Результат инструмента, которого этот клиент не видел (присоединился посреди хода):
+  // он доходит до автомата — и это ровно тот случай, где «шаг завершился» честно известно.
+  h.hub.emit(toolResultMessage('s1', 't9', 'сбой', true));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'completed', completedWith: 'error' }, 'окончание шага не отмечено');
+
+  // Терминальный кадр хода: его шаг — не текущий.
+  h.hub.emit(status('s1', 'working'));
+  h.hub.emit(resultMessage('s1'));
+  assert.equal(h.controller.snapshot().activity, null, 'result оставил шаг мёртвого хода');
+
+  h.hub.emit({ type: 'thinking_delta', sessionId: 's1', text: 'снова' });
+  h.hub.emit(errorMessage('s1', 'ход оборвался'));
+  assert.equal(h.controller.snapshot().activity, null, 'error оставил шаг оборванной попытки');
+
+  h.hub.emit(toolUseMessage('s1', 't2', 'Read'));
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  assert.equal(h.controller.snapshot().activity, null, 'exited оставил шаг мёртвого хода');
+
+  // Прежние status-строки остались: вид не меняет тексты REPL.
+  const text = h.out();
+  assert.ok(text.includes('Инструмент: Bash'), 'status-строка инструмента пропала');
+  assert.ok(text.includes('Инструмент выполняется…'), 'status-строка выполнения пропала');
+  assert.ok(text.includes('Инструмент · сбор') || text.includes('Инструмент: Bash · сбор'), 'status-строка прогресса пропала');
+  assert.ok(text.includes('Инструмент завершился ошибкой: сбой'), 'status-строка результата пропала');
+});
+
+test('CLI-W2-2 c2: смена чата, выход и удаление чата снимают его настройки и шаг', async () => {
+  const h = makeHarness({ histories: new Map([['s1', []], ['s2', []]]) });
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(startedMessage('s1', 'opus', 'plan'));
+  h.hub.emit(toolUseMessage('s1', 't1', 'Bash'));
+  assert.equal(h.controller.snapshot().activity?.phase, 'tool');
+
+  // Открытие другого чата: его DTO ничего не говорит — значит, неизвестно.
+  await h.controller.open({ id: 's2', name: 'Другой', projectId: null, status: 'active' });
+  h.controller.flushBuffered();
+  const after = h.controller.snapshot();
+  assert.equal(after.sessionId, 's2');
+  assert.equal(after.mode, null, 'режим прежнего чата остался в новом');
+  assert.equal(after.personaId, null, 'собеседник прежнего чата остался в новом');
+  assert.equal(after.model, null, 'модель прежнего чата осталась в новом');
+  assert.equal(after.activity, null, 'шаг прежнего хода остался в новом');
+
+  await h.controller.close();
+  const closed = h.controller.snapshot();
+  assert.equal(closed.sessionId, null);
+  assert.equal(closed.mode, null, 'выход оставил режим');
+  assert.equal(closed.personaId, null, 'выход оставил собеседника');
+  assert.equal(closed.activity, null, 'выход оставил шаг');
+});
+
+test('CLI-W2-2 c2: settingsChanged применяет ответ без повторного open; чужой чат — false', async () => {
+  const h = makeHarness();
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+  const joinsBefore = h.hub.count('join:');
+  const readsBefore = h.historyReads();
+  const revisionBefore = h.controller.snapshot().revision;
+  const outBefore = h.out();
+
+  const applied = h.controller.settingsChanged({ ...SETTINGS_SESSION, model: 'opus', mode: 'plan', personaId: 'per2' });
+  assert.equal(applied, true, 'смена настроек своего чата не применилась');
+
+  const view = h.controller.snapshot();
+  assert.equal(view.model, 'opus');
+  assert.equal(view.mode, 'plan', 'ответ смены не вошёл в вид');
+  assert.equal(view.personaId, 'per2', 'ответ смены собеседника не вошёл в вид');
+  // Смена настроек — не перечитка: тот же JoinSession, та же история, тот же текст ленты.
+  assert.equal(h.hub.count('join:'), joinsBefore, 'смена настроек сделала второй JoinSession');
+  assert.equal(h.historyReads(), readsBefore, 'смена настроек перечитала историю');
+  assert.equal(h.out(), outBefore, 'смена настроек напечатала лишние строки');
+  assert.ok(view.revision > revisionBefore, 'смена не подняла новый кадр вида');
+
+  // Чужой или уже закрытый чат — не применяется: ответ older не подставляется в новый вид.
+  assert.equal(h.controller.settingsChanged({ ...SETTINGS_SESSION, id: 'other', mode: 'bypass' }), false);
+  assert.equal(h.controller.snapshot().mode, 'plan', 'чужой ответ изменил текущий вид');
+});
+
 test('CLI-TUI-5: поздняя сверка старого epoch не меняет снимок нового чата', async () => {
   // Живой сценарий: обрыв → reconnect (сверка s1 дошла до чтения истории и висит на
   // нём) → человек открывает другой чат → старая сверка доходит поздно. Её результат —

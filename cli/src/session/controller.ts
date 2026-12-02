@@ -60,7 +60,7 @@
 // Источник правды один: лента и состояние живут здесь, презентер и снимок — их виды.
 
 import type { ApiClient } from '../api/client.ts';
-import type { SessionDto } from '../api/types.ts';
+import { type SessionDto, type SessionModeDto, isSessionMode } from '../api/types.ts';
 import type { SendOutcome, SessionHubClient } from '../hub/client.ts';
 import type { LiveMessage, PendingMessage, UserMessageLiveMessage } from '../protocol/serverMessages.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
@@ -69,7 +69,7 @@ import { type PermissionChoice, PermissionQueue, hubDenialCode } from '../termin
 import { type RendererStyle, TerminalRenderer } from '../terminal/renderer.ts';
 import { type TextPicker } from '../terminal/text-picker.ts';
 import { InlineSessionPresenter } from './inline-presenter.ts';
-import { type FeedLine, type SessionSnapshot, type SnapshotListener } from './snapshot.ts';
+import { type Activity, type FeedLine, type SessionSnapshot, type SnapshotListener } from './snapshot.ts';
 
 /** Локальное состояние хода: idle плюс серверные статусы. */
 export type TurnState = 'idle' | 'starting' | 'working' | 'waiting' | 'active' | 'finished' | 'error' | 'orphaned';
@@ -238,6 +238,13 @@ export type LiveSession = {
    * (строки живого хода в ней), и вызывающий не печатает историю заново.
    */
   open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean } | null>;
+  /**
+   * Применить ответ смены настроек этого же чата (CLI-W2-2): модель/режим/собеседник
+   * обновляются из ответа сервера, без повторного open — лента, очередь и JoinSession
+   * при смене настроек не меняются, и перечитывать их было бы вторым рассказом о том же.
+   * Чужой или уже закрытый чат — false: ответ Older открытия не подставляется в новый вид.
+   */
+  settingsChanged?(session: SessionDto): boolean;
   flushBuffered(): void;
   /**
    * Выбранный контекст сменился (CLI-UI-3a): перечитать его и обновить строку.
@@ -279,6 +286,13 @@ export type LiveSession = {
    * потребитель ничего в нём не меняет и ничего не изымает.
    */
   readonly pendingSnapshot: readonly PendingMessage[];
+  /**
+   * Настройки текущего открытого чата, какие видит живой канал (CLI-W2-2): то, что пришло
+   * его open(SessionDto), `session_started` и ответом смены. Read-only, как pendingSnapshot:
+   * /mode без аргумента показывает именно их, а не то, что было в DTO момента открытия
+   * (после первого хода режим говорит сервер). Чата нет — null: «текущих настроек» нет.
+   */
+  settings?(): { model: string | null; mode: string | null; personaId: string | null } | null;
   /**
    * Есть ли сохранённый текст после «Стоп», который не удалось вставить в занятый
    * буфер: по этому правилу живёт доступность /restore (та же запись, что у /stop).
@@ -598,6 +612,20 @@ export class ChatSessionController implements LiveSession {
    * До прихода — null: в строке контекста поле честно опущено.
    */
   private model: string | null = null;
+  /**
+   * Режим прав и собеседник текущего чата (CLI-W2-2): свойства конкретного чата,
+   * приходят open(SessionDto) и `session_started` (он — факт идущего хода: сервер
+   * говорит тот режим, с которым он реально идёт), гасятся при смене чата и выходе.
+   * Неизвестный wire-режим — null («неизвестен»), а не подставленный «acceptEdits».
+   */
+  private mode: SessionModeDto | null = null;
+  private personaId: string | null = null;
+  /**
+   * Текущий шаг хода (инструмент/размышление): меняется tool_*- и thinking-кадрами,
+   * снимается терминальным кадром хода (result/error/exited), сменой чата и выходом —
+   * за пределами хода текущего шага нет (см. session/snapshot.ts: Activity).
+   */
+  private activity: Activity | null = null;
   /** Отправка принята сервером: ход занят, пока не закончился (см. преамбулу). */
   private acceptedSend = false;
   /** seq хода, чей итог уже напечатан: повторный терминальный кадр не даёт второй строки. */
@@ -677,6 +705,9 @@ export class ChatSessionController implements LiveSession {
       permissionCount: this.permissions.size,
       permission: this.permissions.current,
       model: this.model,
+      mode: this.mode,
+      personaId: this.personaId,
+      activity: this.activity,
     };
   }
 
@@ -952,6 +983,13 @@ export class ChatSessionController implements LiveSession {
     this.state = 'idle';
     // Модель — свойство конкретного чата: до его session_started поле честно опущено.
     this.model = null;
+    // Режим и собеседник — тоже свойства этого чата: их говорит его DTO (тот же Session,
+    // который открыли). Неизвестное или отсутствующее значение — null, а не прежнее
+    // значение прежнего чата: чужой режим в строке нового был бы неправдой.
+    this.mode = isSessionMode(session.mode) ? session.mode : null;
+    this.personaId = typeof session.personaId === 'string' && session.personaId !== '' ? session.personaId : null;
+    // Текущего шага ещё нет: он начнётся первыми кадрами хода (или буфера этого окна).
+    this.activity = null;
     this.acceptedSend = false;
     // Лента нового чата начинается с чистого листа: итог прежнего хода к ней не относится,
     // а seq у другого чата может совпасть числом.
@@ -1004,6 +1042,31 @@ export class ChatSessionController implements LiveSession {
       }
       throw err;
     }
+  }
+
+  /**
+   * Настройки открытого чата, какие видел этот канал (см. LiveSession.settings).
+   * Чата нет — null: их не о чем спрашивать.
+   */
+  settings(): { model: string | null; mode: string | null; personaId: string | null } | null {
+    if (this.sessionId === null) return null;
+    return { model: this.model, mode: this.mode, personaId: this.personaId };
+  }
+
+  /**
+   * Применить ответ смены настроек этого же чата (CLI-W2-2): только их и новый кадр вида.
+   * Повторного open здесь нет по праву: смена модели/режима/собеседника не меняет ни
+   * JoinSession, ни историю, ни очередь — перечитать их значило бы второй раз рассказать
+   * то же о том же чате. Чужой или уже закрытый чат — false: ответ older открытия
+   * не подставляется в новый вид (тот же порядок, что у apply() контекста).
+   */
+  settingsChanged(session: SessionDto): boolean {
+    if (this.closed || this.sessionId === null || this.sessionId !== session.id) return false;
+    this.model = typeof session.model === 'string' && session.model !== '' ? session.model : this.model;
+    if (isSessionMode(session.mode)) this.mode = session.mode;
+    this.personaId = typeof session.personaId === 'string' && session.personaId !== '' ? session.personaId : this.personaId;
+    this.publishState();
+    return true;
   }
 
   /** Применить буфер, накопленный во время history, и продолжить живую ленту. */
@@ -1169,6 +1232,9 @@ export class ChatSessionController implements LiveSession {
     this.restoreText = null;
     this.state = 'idle';
     this.model = null;
+    this.mode = null;
+    this.personaId = null;
+    this.activity = null;
     this.acceptedSend = false;
     this.finalizedSeq = null;
     this.pendingExit = null;
@@ -1531,6 +1597,20 @@ export class ChatSessionController implements LiveSession {
     }
   }
 
+  /**
+   * Текущий шаг хода (снимок: Activity). Его ставят только tool_*- и thinking-кадры;
+   * что именно несёт кадр — решает место вызова (имени и метки у него может не быть),
+   * здесь ничего не додумывается. Строки состояния печатает тот же код, что прежде:
+   * вид — данные рядом с лентой, а не вместо неё.
+   */
+  private setActivity(next: Activity): void {
+    const clean: Activity = { phase: next.phase };
+    if (next.toolName !== undefined) clean.toolName = next.toolName;
+    if (next.label !== undefined) clean.label = next.label;
+    if (next.completedWith !== undefined) clean.completedWith = next.completedWith;
+    this.activity = clean;
+  }
+
   private dispatch(message: LiveMessage): void {
     switch (message.type) {
       case 'status_changed': this.applyStatus(message.status, message.lastMessage); break;
@@ -1540,6 +1620,9 @@ export class ChatSessionController implements LiveSession {
       case 'session_started':
         // Модель текущего чата: с этого кадра она известна и входит в строку контекста.
         this.model = message.model;
+        // Режим идущего хода — факт сервера: он же подтверждение смены /mode и ответ на
+        // случай, когда чат ведёт не тот режим, что был в его DTO (сменил другой клиент).
+        this.mode = isSessionMode(message.mode) ? message.mode : null;
         this.pushContext({ kind: contextKindForState(this.state), stateText: contextStateText(this.state) });
         this.statusLine(`Ход · ${message.model} · ${message.mode}`, 'muted');
         break;
@@ -1549,18 +1632,36 @@ export class ChatSessionController implements LiveSession {
         break;
       case 'thinking_delta':
         // Сырое reasoning не печатаем: только свёрнутый статус.
+        this.setActivity({ phase: 'thinking' });
         this.statusLine('Размышление…');
         break;
       case 'tool_use':
+        this.setActivity({ phase: 'tool', toolName: message.name });
         this.statusLine(`Инструмент: ${message.name}…`);
         break;
       case 'tool_started':
+        // Кадр несёт только toolUseId: имя текущего шага остаётся — фаза без имени не
+        // ответила бы, какой именно инструмент выполняется.
+        this.setActivity({ phase: 'running', toolName: this.activity?.toolName });
         this.statusLine('Инструмент выполняется…');
         break;
       case 'tool_progress':
+        // Кадр может не нести ни имени, ни метки (lastTool/label опциональны): тот же
+        // инструмент продолжает идти — берётся то, что сказал последний названный кадр.
+        this.setActivity({
+          phase: 'progress',
+          toolName: message.lastTool ?? this.activity?.toolName,
+          label: message.label ?? this.activity?.label,
+        });
         this.statusLine(`Инструмент${message.lastTool ? `: ${message.lastTool}` : ''}${message.label ? ` · ${message.label}` : ''}`);
         break;
       case 'tool_result':
+        // Шаг инструмента закрыт (с ошибкой или без): он остаётся текущим до следующего
+        // кадра — сам ход продолжается, и «шага нет» здесь было бы раньше времени.
+        // Имя НЕ переносится: кадр называет свой toolUseId, а доходит он до автомата
+        // чаще всего как раз про инструмент, которого этот клиент не видел (пришёл
+        // посреди хода) — имя прежнего инструмента было бы неправдой о нём.
+        this.setActivity({ phase: 'completed', completedWith: message.isError ? 'error' : 'ok' });
         this.statusLine(
           message.isError ? `Инструмент завершился ошибкой: ${message.content}` : 'Инструмент завершён.',
           message.isError ? 'error' : 'muted',
@@ -1667,6 +1768,9 @@ export class ChatSessionController implements LiveSession {
       }
       case 'error':
         this.endStreamLine();
+        // Ошибка оборвала попытку: её последний шаг — не текущий (тот же смысл, что у
+        // deltaSinceTurnEnd ниже: обрыв после этого не должен выдаваться за пропуск).
+        this.activity = null;
         this.errorLine(message.text);
         this.pushContext({ kind: 'error', stateText: 'ошибка хода' });
         // Поток оборван ошибкой — это конец попытки, а не висящий посередине поток.
@@ -1724,6 +1828,11 @@ export class ChatSessionController implements LiveSession {
         this.pendingExit = null;
         this.state = 'idle';
         this.model = null;
+        // Чата больше нет — нет и его настроек с текущим шагом: вид не должен нести
+        // модель/режим/собеседника мёртвой сессии в строку следующего контекста.
+        this.mode = null;
+        this.personaId = null;
+        this.activity = null;
         // Лента была у удалённого чата: с ним она уходит — снимок не должен нести
         // строки мёртвой сессии; ниже начинаются только строки нового состояния.
         this.feedLines = [];
@@ -1825,6 +1934,9 @@ export class ChatSessionController implements LiveSession {
     if (sessionId !== null) this.turns.leave(sessionId);
     this.acceptedSend = false;
     this.state = 'idle';
+    // Ход закончен: «текущего шага» больше нет — держать последний инструмент в виде
+    // после result/exited значило бы показывать шаг мёртвого хода.
+    this.activity = null;
     // Ход закончен: строка выходит из «ход идёт». «Готов» (маркер ✓) заявит только
     // status=active или result — их здесь нет; «ожидание» — то, что действительно известно.
     this.pushContext({ kind: 'idle', stateText: 'ожидание' });

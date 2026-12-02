@@ -46,6 +46,19 @@ export function isSessionStatus(value: unknown): value is SessionStatusDto {
   return typeof value === 'string' && (SESSION_STATUSES as readonly string[]).includes(value);
 }
 
+/**
+ * Режимы прав чата — ровно wire-токены сервера (ClaudeMode.ToWireToken и
+ * JsonStringEnumConverter(CamelCase) дают одно и то же). Список единственный:
+ * новый режим появляется здесь, а не в двух местах; другого набора CLI не знает.
+ */
+export const SESSION_MODES = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypass'] as const;
+export type SessionModeDto = (typeof SESSION_MODES)[number];
+
+/** Неизвестное значение режима — «неизвестное» (null), а не падение разбора. */
+export function isSessionMode(value: unknown): value is SessionModeDto {
+  return typeof value === 'string' && (SESSION_MODES as readonly string[]).includes(value);
+}
+
 /** Session на границе сериализации (SessionJsonConverter): поля, которые читает CLI. */
 export type SessionDto = {
   id: string;
@@ -54,6 +67,15 @@ export type SessionDto = {
   projectId?: string | null;
   status?: SessionStatusDto;
   updatedAt?: string;
+  /**
+   * Закреплённая модель чата (ADR-007 §9.1): null/отсутствует — её решает сервер
+   * по месту хода, и «текущей модели чата» у клиента нет до первого session_started.
+   */
+  model?: string | null;
+  /** Режим прав чата — wire-токен из SESSION_MODES. */
+  mode?: string | null;
+  /** Собеседник чата; null/отсутствует — не назначен. */
+  personaId?: string | null;
 };
 
 /** Persona (PersonasController.List): id, имя и handle для строки списка. */
@@ -63,4 +85,14 @@ export type PersonaDto = {
   handle?: string;
   /** null/отсутствует — глобальная персона; иначе — персона проекта. */
   projectId?: string | null;
+};
+
+/**
+ * Пункт каталога моделей (ModelsController.Get → GET /api/models): только то, чем
+ * вариант называют. providers/assignments на wire есть, но к строке выбора CLI не
+ * обращается — их резолв делает сервер на запуске хода.
+ */
+export type ModelOptionDto = {
+  value: string;
+  displayName?: string | null;
 };

@@ -16,7 +16,8 @@ const caps = resolveCapabilities({ env: {}, platform: 'linux' }).profile;
 function snapshotOf(feed: FeedLine[], extra: Partial<SessionSnapshot> = {}): SessionSnapshot {
   return {
     sessionId: 's1', revision: 1, epoch: 1, feed,
-    streaming: false, streamTail: '', pending: [], permissionCount: 0, permission: null, model: null,
+    streaming: false, streamTail: '', pending: [], permissionCount: 0, permission: null,
+    model: null, mode: null, personaId: null, activity: null,
     ...extra,
   };
 }

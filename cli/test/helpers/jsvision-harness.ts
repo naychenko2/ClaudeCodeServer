@@ -189,6 +189,9 @@ function emptySnapshot(): SessionSnapshot {
     permissionCount: 0,
     permission: null,
     model: null,
+    mode: null,
+    personaId: null,
+    activity: null,
   };
 }
 

@@ -3,12 +3,20 @@
 // пути зафиксированы, другого none нет. 400/401/429 разбираются в типизированные ошибки;
 // в текстах ошибок fetch нет ни пароля, ни токена.
 //
-// Создание чата (§4.4): только {mode:"acceptEdits", name?} — без private/resumeSessionId/
-// model/agentName/effort: их значения выбирает сервер. После неизвестного исхода POST не
+// Создание чата (§4.4): {mode, name?, personaId?, model?} — без private/resumeSessionId/
+// agentName/effort: их значения выбирает сервер. mode по умолчанию — прежний acceptEdits;
+// свой режим и собеседник даёт человек явно (CLI-W2-2). После неизвестного исхода POST не
 // повторяется: idempotency key у этих ручек нет (автоповтор дал бы второй чат).
+//
+// Смена настроек открытого чата (CLI-W2-2): правки чата вне проекта живут на /chats/{id},
+// проектной сессии — на её проектной ручке (ChatsController.OwnedChat требует ProjectId
+// is null — на проектном чате она ответила бы 404). Режим прав — единственный общий путь:
+// ChatsController.SetMode резолвит владельца через проект (DenyOwnerTurn), своей ручки
+// mode у SessionsController нет. Ответ каждой смены — обновлённый Session: его применяет
+// вызывающий, повторного open не нужно.
 
 import type { StoredMessage } from '../protocol/storedMessages.ts';
-import type { LoginResponse, MeResponse, PersonaDto, ProjectDto, SessionDto } from './types.ts';
+import type { LoginResponse, MeResponse, ModelOptionDto, PersonaDto, ProjectDto, SessionDto } from './types.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -33,11 +41,18 @@ export class ConnectionError extends ApiError {
 
 export type FetchImpl = typeof fetch;
 
-/** mode нового чата — единственный, который просит CLI (§4.3). */
+/** mode нового чата по умолчанию — прежний §4.3; свой режим даёт человек явно. */
 const NEW_CHAT_MODE = 'acceptEdits';
 
-/** Тело POST создания: mode и необязательное имя; undefined выпадает из JSON. */
-type CreateChatBody = { mode: string; name?: string; projectId?: string };
+/**
+ * Настройки нового чата, о которых просит человек: имя, собеседник, модель, режим прав.
+ * Остальные (§4.4) — private/resumeSessionId/agentName/effort — здесь не появляются:
+ * их значения выбирает сервер.
+ */
+export type CreateChatOptions = { name?: string; personaId?: string; model?: string; mode?: string };
+
+/** Тело POST создания; undefined выпадает из JSON — отсутствующее поле не отправляется. */
+type CreateChatBody = { mode: string; name?: string; projectId?: string; personaId?: string; model?: string };
 
 export class ApiClient {
   private serverUrl: string;
@@ -74,9 +89,9 @@ export class ApiClient {
     return await this.request<SessionDto[]>('GET', `/projects/${enc(projectId)}/sessions`, undefined, token);
   }
 
-  /** POST /api/projects/{id}/sessions — /new в проекте; персону по умолчанию выбирает сервер. */
-  async createProjectSession(token: string, projectId: string, name?: string): Promise<SessionDto> {
-    return await this.request<SessionDto>('POST', `/projects/${enc(projectId)}/sessions`, chatBody(name), token);
+  /** POST /api/projects/{id}/sessions — /new в проекте; не названное выбирает сервер. */
+  async createProjectSession(token: string, projectId: string, options: CreateChatOptions = {}): Promise<SessionDto> {
+    return await this.request<SessionDto>('POST', `/projects/${enc(projectId)}/sessions`, chatBody(options), token);
   }
 
   /** GET /api/projects/{id}/sessions/{sid}/history — полный снимок истории проектного чата. */
@@ -89,9 +104,9 @@ export class ApiClient {
     return await this.request<SessionDto[]>('GET', '/chats', undefined, token);
   }
 
-  /** POST /api/chats — /new вне проекта; собеседника провижит сервер. */
-  async createChat(token: string, name?: string): Promise<SessionDto> {
-    return await this.request<SessionDto>('POST', '/chats', chatBody(name), token);
+  /** POST /api/chats — /new вне проекта; не названного (кроме mode) выбирает сервер. */
+  async createChat(token: string, options: CreateChatOptions = {}): Promise<SessionDto> {
+    return await this.request<SessionDto>('POST', '/chats', chatBody(options), token);
   }
 
   /** GET /api/chats/{id} — прямой --chat: чат любого типа; чужой/удалённый — 404 от сервера. */
@@ -111,10 +126,64 @@ export class ApiClient {
   }
 
   /** POST /api/personas/{id}/chats — /talk; проектную/глобальную рамку решает сервер. */
-  async createPersonaChat(token: string, personaId: string, projectId?: string, name?: string): Promise<SessionDto> {
-    const body: CreateChatBody = chatBody(name);
+  async createPersonaChat(token: string, personaId: string, projectId?: string, options: CreateChatOptions = {}): Promise<SessionDto> {
+    const body: CreateChatBody = chatBody(options);
     if (projectId !== undefined) body.projectId = projectId;
     return await this.request<SessionDto>('POST', `/personas/${enc(personaId)}/chats`, body, token);
+  }
+
+  /**
+   * GET /api/models — каталог моделей для строки вариантов (/model без аргумента).
+   * Читается ровно список выбора: не-список или элемент без value — не «пустой каталог»,
+   * а отказ формы (тот же приём, что у readHistory).
+   */
+  async models(token: string): Promise<ModelOptionDto[]> {
+    const payload = await this.request<unknown>('GET', '/models', undefined, token);
+    const items = payload !== null && typeof payload === 'object' ? (payload as Record<string, unknown>).models : undefined;
+    if (!Array.isArray(items)) {
+      throw new ApiError(0, 'Сервер вернул каталог моделей не списком.');
+    }
+    const options: ModelOptionDto[] = [];
+    for (const item of items) {
+      if (item === null || typeof item !== 'object') continue;
+      const value = (item as Record<string, unknown>).value;
+      if (typeof value !== 'string' || value === '') continue;
+      const name = (item as Record<string, unknown>).displayName;
+      options.push({ value, displayName: typeof name === 'string' ? name : null });
+    }
+    return options;
+  }
+
+  /**
+   * Сменить модель открытого чата: PUT /chats/{id} или его проектной ручки — по типу чата
+   * (тот же history-роутинг, что у readHistoryOf). Тело — только model: имя и прочие
+   * правки к этой команде отношения не имеют.
+   */
+  async setSessionModel(token: string, session: SessionDto, model: string): Promise<SessionDto> {
+    return session.projectId
+      ? await this.request<SessionDto>('PUT', `/projects/${enc(session.projectId)}/sessions/${enc(session.id)}`, { model }, token)
+      : await this.request<SessionDto>('PUT', `/chats/${enc(session.id)}`, { model }, token);
+  }
+
+  /**
+   * Назначить собеседника открытого чата: POST …/persona, той же ручкой, что и правка
+   * имени (тот же history-роутинг). agentName:null — «не .md-агент» (явный ответ на
+   * взаимоисключающее поле сервера), не «снять собеседника»: эта команда только назначает.
+   */
+  async setSessionPersona(token: string, session: SessionDto, personaId: string): Promise<SessionDto> {
+    const body = { personaId, agentName: null };
+    return session.projectId
+      ? await this.request<SessionDto>('POST', `/projects/${enc(session.projectId)}/sessions/${enc(session.id)}/persona`, body, token)
+      : await this.request<SessionDto>('POST', `/chats/${enc(session.id)}/persona`, body, token);
+  }
+
+  /**
+   * Сменить режим прав: PUT /chats/{id}/mode — общий путь для чата вне проекта и проектной
+   * сессии (ChatsController.SetMode резолвит владельца через проект; у SessionsController
+   * своей ручки режима нет). Отказ права (403 owner_settings) несёт текст сервера.
+   */
+  async setSessionMode(token: string, session: SessionDto, mode: string): Promise<SessionDto> {
+    return await this.request<SessionDto>('PUT', `/chats/${enc(session.id)}/mode`, { mode }, token);
   }
 
   /** История: без параметров пагинации сервер отдаёт полный плоский массив. */
@@ -183,9 +252,11 @@ function enc(id: string): string {
   return encodeURIComponent(id);
 }
 
-function chatBody(name?: string): CreateChatBody {
-  const body: CreateChatBody = { mode: NEW_CHAT_MODE };
-  if (name !== undefined) body.name = name;
+function chatBody(options: CreateChatOptions): CreateChatBody {
+  const body: CreateChatBody = { mode: options.mode ?? NEW_CHAT_MODE };
+  if (options.name !== undefined) body.name = options.name;
+  if (options.personaId !== undefined) body.personaId = options.personaId;
+  if (options.model !== undefined) body.model = options.model;
   return body;
 }
 

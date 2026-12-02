@@ -26,6 +26,7 @@
 import { act, createElement } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { FeatureStageScreen } from './FeatureStageScreen';
+import { FS, TB } from '../../lib/design';
 import { findNodeByAttr, installFakeDom, mount, reactProps, textNodes, uninstallFakeDom } from '../chat/__tests__/fakeDom';
 import type { StageScreen, StageCommitDiff } from '../../types/featureStage';
 import type { StageMetrics } from '../../types/featureStats';
@@ -490,5 +491,26 @@ describe('FeatureStageScreen', () => {
       const strip = findNodeByAttr(container, 'data-testid', 'stage-screen-tabs') as { style?: Record<string, string> };
       expect(strip.style?.position).toBe('sticky');
     });
+  });
+
+  // QA 3a5fe079: пустое состояние экрана этапа — компактная строка (текст + маленькая
+  // иконка), а не полноразмерный EmptyState: он раздувает экран на 121–174 px.
+  it('этап без задач: компактная строка «У этапа пока нет задач», не полноразмерный EmptyState', () => {
+    const { container } = render([], false, { featureTitle: 'Моя фича', stageTitle: 'Этап', onBack: () => {}, onOpenChat: () => {} });
+    const empty = findNodeByAttr(container, 'data-testid', 'stage-screen-empty');
+    expect(empty, 'пустое состояние есть').not.toBeNull();
+    expect(textNodes(empty!).join('')).toContain('У этапа пока нет задач');
+    const inner = (empty as unknown as { children: { 0?: unknown } }).children[0];
+    const ist = (reactProps(inner as never)!.style ?? {}) as Record<string, string | number>;
+    expect(ist.fontSize, 'кегль строки, не блока').toBe(FS.sm);
+    expect(ist.minHeight, 'на десктопе фиксированной высоты нет').toBeUndefined();
+  });
+
+  it('360: тач-цель пустой строки экрана этапа — TB.iconHitMobile', () => {
+    const { container } = render([], true, { featureTitle: 'Моя фича', stageTitle: 'Этап', onBack: () => {}, onOpenChat: () => {} });
+    const empty = findNodeByAttr(container, 'data-testid', 'stage-screen-empty')!;
+    const inner = (empty as unknown as { children: { 0?: unknown } }).children[0];
+    const ist = (reactProps(inner as never)!.style ?? {}) as Record<string, string | number>;
+    expect(ist.minHeight, 'поле нажатия 40').toBe(TB.iconHitMobile);
   });
 });

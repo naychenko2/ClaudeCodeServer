@@ -540,7 +540,7 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
           {stageView ?? (<>
             {/* Шапка в теле: тег, название, мета (Ш4б: этап — здесь, один раз; у завершённой —
                строка состояния и счётчики со ссылкой на «Разбор»). */}
-            <FeaturePageHero title={title} tag={tag} model={headerModel} onOpenReview={() => setFeatureMainTab('review')} />
+            <FeaturePageHero title={title} tag={tag} model={headerModel} onOpenReview={() => setFeatureMainTab('review')} isMobile={isMobile} />
             {body}
           </>)}
         </div>

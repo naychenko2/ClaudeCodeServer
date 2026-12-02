@@ -8,7 +8,7 @@ import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { stepProgressFromRun } from '../../lib/featureProgress';
 import { Tooltip } from '../ui/Tooltip';
 import { Button } from '../ui/Button';
-import { EmptyState } from '../ui/EmptyState';
+import { FeatureEmptyLine } from './FeatureEmptyLine';
 import { getPersonaById } from '../../lib/personas';
 import { recordFeatureReturn, registerFeatureViewProvider, usePendingFeatureView, pendingFeatureView, commitFeatureViewApplied, lastAppliedFeatureView } from '../../lib/featureBackNav';
 import { openChatById } from '../../lib/openChat';
@@ -427,13 +427,13 @@ function StageRow({ stage, isLast, expanded, onToggle, taskMap, now, featureId, 
                 />
               ))
             ) : (
+              // Компактная строка, не полноразмерный EmptyState: плотный блок этапа
+              // не должен раздуваться на 121–174 px (QA 3a5fe079).
               <div data-testid="feature-steps-empty">
-                <EmptyState
-                  compact
-                  inline
-                  icon={<ListChecks size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
-                  title="Шагов пока нет"
-                  subtitle="Появятся, когда Егор составит план."
+                <FeatureEmptyLine
+                  icon={<ListChecks size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+                  text="Шагов пока нет · появятся, когда Егор составит план"
+                  isMobile={isMobile}
                 />
               </div>
             ))
@@ -481,11 +481,10 @@ function StageRow({ stage, isLast, expanded, onToggle, taskMap, now, featureId, 
             </>
           ) : (
             <div data-testid="timeline-stage-no-executors">
-              <EmptyState
-                compact
-                inline
-                icon={<Users size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
-                title="Исполнителей нет"
+              <FeatureEmptyLine
+                icon={<Users size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+                text="Исполнителей нет"
+                isMobile={isMobile}
               />
             </div>
           )}

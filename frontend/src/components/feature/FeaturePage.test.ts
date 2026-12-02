@@ -23,7 +23,7 @@ import { __test as backNavTest, recordBackNav, clearBackNav } from '../../lib/fe
 import { setAllFlags } from '../../lib/featureFlags';
 import { KEY_SESSION_TOOLTIP, STAGE_NAME } from '../../lib/chatGroups';
 import { setMeFromServer, clearMe } from '../../lib/defaultPersona';
-import { C, SHADOW } from '../../lib/design';
+import { C, SHADOW, TB } from '../../lib/design';
 import { api } from '../../lib/api';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, textNodes, reactProps } from '../chat/__tests__/fakeDom';
 import type { FeatureIndexFeature, FeaturesIndex } from '../../types/featureIndex';
@@ -3083,6 +3083,33 @@ describe('FeaturePage: состояния без подтверждённого 
     expect(st.appearance, 'спокойный тон — нативный вид кнопки сброшен').toBe('none');
   });
 
+  // QA 7a0e23e6: hover спокойной строки меняет вид (bgSelected, как chat-row), focus —
+  // токенное кольцо SHADOW.focus; ветка awaiting сохраняет свой фон и рамку (не ломать).
+  it('route-row: hover — фон bgSelected, focus — кольцо SHADOW.focus; awaiting сохраняет фон и рамку', async () => {
+    setRun({ workflow: { templateId: 't', scope: 'global', stages: [], skipped: [], confirmedVersion: 1 }, workflowProposal: proposal }, proposedStages().map(s => ({ ...s, proposed: false })));
+    const c = render({});
+    await settle();
+    const row = findNodeByAttr(c, 'data-testid', 'feature-route-row')!;
+    const st = () => (reactProps(row)!.style ?? {}) as Record<string, string>;
+    expect(st().background, 'спокойный тон — фона нет').toBe('transparent');
+    expect(st().boxShadow, 'кольца до фокуса нет').toBe('none');
+    act(() => { (reactProps(row)!.onMouseEnter as () => void)(); });
+    expect(st().background, 'hover — фон из токена').toBe(C.bgSelected);
+    act(() => { (reactProps(row)!.onMouseLeave as () => void)(); });
+    expect(st().background, 'hover снялся').toBe('transparent');
+    act(() => { (reactProps(row)!.onFocus as () => void)(); });
+    expect(st().boxShadow, 'focus — токенное кольцо').toBe(SHADOW.focus);
+    // Ждущая решения ветка: наведение не трогает её план-фон и рамку.
+    setRun({ workflowProposal: proposal }, proposedStages());
+    const c2 = render({});
+    await settle();
+    const row2 = findNodeByAttr(c2, 'data-testid', 'feature-route-row')!;
+    act(() => { (reactProps(row2)!.onMouseEnter as () => void)(); });
+    const st2 = (reactProps(row2)!.style ?? {}) as Record<string, string>;
+    expect(st2.background, 'awaiting — свой план-фон').toBe(C.planLight);
+    expect(st2.border, 'awaiting — рамка цела').toBe(`1px solid ${C.planBorder}`);
+  });
+
   it('легаси: строка «старая фича» + «Выбрать шаблон», графа нет, каталог не грузится до клика', async () => {
     setRun({}, [stage('a', [], 0, false)]);
     const c = render({});
@@ -3527,6 +3554,39 @@ describe('Ш4б: состояния и тексты шапки', () => {
     expect(lst.appearance, 'счётчики — нативный вид кнопки сброшен').toBe('none');
     await act(async () => { (reactProps(link)!.onClick as () => void)(); });
     expect(getFeatureMainTab(), 'переход назван целью и ведёт на «Разбор»').toBe('review');
+  });
+
+  // QA 7a0e23e6: базовый вид и hover совпадали, focus — только браузерный outline.
+  // Hover меняет вид (bgSelected), focus — токенное кольцо SHADOW.focus (как NavTargetButton).
+  it('счётчики: hover — фон bgSelected, focus — кольцо SHADOW.focus; спокойный вид — прозрачный', async () => {
+    mockGetFeature.result = finished('merged');
+    const c = render({});
+    await settle();
+    const link = findNodeByAttr(c, 'data-testid', 'feature-counters-line')!;
+    const st = () => (reactProps(link)!.style ?? {}) as Record<string, string>;
+    expect(st().background, 'спокойный вид — фона нет').toBe('transparent');
+    expect(st().boxShadow, 'кольца до фокуса нет').toBe('none');
+    act(() => { (reactProps(link)!.onMouseEnter as () => void)(); });
+    expect(st().background, 'hover — фон из токена').toBe(C.bgSelected);
+    act(() => { (reactProps(link)!.onMouseLeave as () => void)(); });
+    expect(st().background, 'hover снялся').toBe('transparent');
+    act(() => { (reactProps(link)!.onFocus as () => void)(); });
+    expect(st().boxShadow, 'focus — токенное кольцо').toBe(SHADOW.focus);
+    act(() => { (reactProps(link)!.onBlur as () => void)(); });
+    expect(st().boxShadow, 'кольцо снялось').toBe('none');
+  });
+
+  // QA 9282572f: тач-цель строки счётчиков на 360 была 21 px — не меньше TB.iconHitMobile,
+  // спокойный вид (без фона и рамки) не меняется: расширяем поле нажатия, не рисуем коробку.
+  it('360: тач-цель счётчиков — TB.iconHitMobile по высоте, спокойный вид не меняется', async () => {
+    mockGetFeature.result = finished('merged');
+    const c = render({ isMobile: true });
+    await settle();
+    const link = findNodeByAttr(c, 'data-testid', 'feature-counters-line')!;
+    const st = (reactProps(link)!.style ?? {}) as Record<string, string | number>;
+    expect(st.minHeight, 'поле нажатия 40').toBe(TB.iconHitMobile);
+    expect(st.background, 'спокойный вид — без фона').toBe('transparent');
+    expect(st.border, 'спокойный вид — без рамки').toBe('none');
   });
 
   it('закрытой без мержа: «28 шагов · 8 возвратов · 0 открыто ›» — без «после мержа»', async () => {

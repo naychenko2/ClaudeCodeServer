@@ -19,7 +19,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronLeft, ClipboardList } from 'lucide-react';
 import { SP, FS, C, TB } from '../../lib/design';
 import { Button } from '../ui/Button';
-import { EmptyState } from '../ui/EmptyState';
+import { FeatureEmptyLine } from './FeatureEmptyLine';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { StageHead, StagePlates, StageTaskPicker } from './FeatureStageHead';
 import { Notice } from '../ui/Notice';
@@ -247,12 +247,12 @@ export function FeatureStageScreen({ tasks, isMobile, chrome }: { tasks: StageSc
       )}
       {tasks.length > 1 && <StageTaskPicker tasks={tasks} activeId={taskId} marks={chat?.marks ?? null} isMobile={isMobile} onPick={setPicked} />}
       {taskId ? <StageBody taskId={taskId} isMobile={isMobile} stageTitle={chrome?.stageTitle} onChat={onChat} onOpenChat={chrome?.onOpenChat} /> : (
+        // Компактная строка, не полноразмерный EmptyState (QA 3a5fe079).
         <div data-testid="stage-screen-empty">
-          <EmptyState
-            compact
-            inline
-            icon={<ClipboardList size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
-            title="У этапа пока нет задач."
+          <FeatureEmptyLine
+            icon={<ClipboardList size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+            text="У этапа пока нет задач"
+            isMobile={isMobile}
           />
         </div>
       )}

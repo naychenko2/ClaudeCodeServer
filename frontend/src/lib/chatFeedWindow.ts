@@ -40,8 +40,46 @@ export const serverPrependHidden = (nodeCount: number, visibleBefore: number): n
 export const earlierControlVisible = (hidden: number, earlierRequestable: boolean): boolean =>
   hidden > 0 || earlierRequestable;
 
-// Компенсация prepend (layout-эффект до кадра): верх прокрутки после вставки =
-// прежний верх + высота вставленного блока — видимые до запроса карточки остаются
-// на месте (без скачка контента и роста CLS)
+// Компенсация prepend по высоте документа (фолбэк, когда репера нет): верх прокрутки
+// после вставки = прежний верх + прирост высоты — работает, пока высоты существующих
+// узлов не меняются (локальное раскрытие: те же узлы, те же метрики)
 export const compensateScrollTop = (prevTop: number, prevHeight: number, newHeight: number): number =>
   prevTop + (newHeight - prevHeight);
+
+// Компенсация серверного prepend по репере (дефект ee46c84d, доработка A3): после
+// серверной вставки перегруппировка окна пересобирает высоты карточек (блоки действий
+// склеиваются/распадаются по новым индексам), и общий прирост scrollHeight НЕ равен
+// высоте содержимого над репером — компенсация по нему оставляла сдвиг 66 px (замер
+// QA-3). Репер — карточка посреди видимой части, о позиции которой инвариант; граница
+// репера — нижний край коробки, стоящей непосредственно над ним в DOM ленты. В
+// flow-layout позиция репера в документе меняется ровно на сдвиг его границы —
+// поэтому новый верх = текущий верх + измеренная дельта границы, как бы ни разошлись
+// высоты внутри окна. Позиция репера в вьюпорте сохраняется точно (≤4 px)
+export const compensateByBoundary = (curTop: number, boundaryBefore: number, boundaryAfter: number): number =>
+  curTop + (boundaryAfter - boundaryBefore);
+
+// Документная координата верхней кромки коробки: её вьюпортный сдвиг относительно
+// контейнера прокрутки плюс текущий верх контейнера. Разность таких координат не
+// зависит от прокрутки в момент замера — только от содержимого
+export const documentTop = (scrollTop: number, boxTop: number, containerTop: number): number =>
+  scrollTop + (boxTop - containerTop);
+
+// Выбор репера: видимый элемент ленты с data-feed-index, ближайший центром к центру
+// вьюпорта — та самая карточка, на позиции которой держится инвариант. Кандидаты —
+// коробки элементов в вьюпортных координатах; вне вьюпорта — не репер. Прямоугольники
+// — аргументы, не DOM: выбор тестируется без браузера
+export const pickAnchorIndex = (
+  candidates: Array<{ idx: number; top: number; bottom: number }>,
+  viewTop: number,
+  viewBottom: number,
+): number | null => {
+  const mid = viewTop + (viewBottom - viewTop) / 2;
+  let best: number | null = null;
+  let bestDist = Infinity;
+  for (const c of candidates) {
+    if (c.bottom < viewTop || c.top > viewBottom) continue;
+    const d = Math.abs((c.top + c.bottom) / 2 - mid);
+    if (d < bestDist) { bestDist = d; best = c.idx; }
+  }
+  return best;
+};

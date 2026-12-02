@@ -4,13 +4,17 @@ import { fileURLToPath } from 'node:url';
 import {
   WINDOW_FIRST, WINDOW_STEP, initialHidden, effectiveHidden, localExpandHidden,
   serverPrependHidden, earlierControlVisible, compensateScrollTop,
+  compensateByBoundary, documentTop, pickAnchorIndex,
 } from '../chatFeedWindow';
 import { computeJumpHidden } from '../teamImplement';
 
 // W3 A3: чистая арифметика DOM-окна (та же, что применяет ChatPanel; вынесена ради
 // тестов — образец computeJumpHidden). DOM-окно начинается с 50 узлов, раскрывается
 // шагами по 50, после серверного prepend раскрывается ровно на один шаг новой
-// страницы; компенсация скролла держит видимые до запроса карточки на месте.
+// страницы. Компенсация скролла держит видимые до запроса карточки на месте:
+// локальное раскрытие — по приросту высоты, серверный prepend — по измеренной дельте
+// границы репера (дефект ee46c84d: перегруппировка окна меняет высоты карточек, и
+// общий прирост высоты не равен содержимому над репером).
 
 describe('chatFeedWindow: DOM-окно (c4)', () => {
   it('WINDOW_FIRST=50, WINDOW_STEP=50 — прежние', () => {
@@ -49,7 +53,8 @@ describe('chatFeedWindow: серверный prepend (A3, c1)', () => {
     expect(serverPrependHidden(100, 100)).toBe(0);
   });
 
-  it('компенсация скролла: видимые до запроса карточки остаются на месте', () => {
+  it('компенсация по высоте (локальное раскрытие, фолбэк): видимые до запроса карточки остаются на месте', () => {
+    // Работает, пока высоты существующих узлов не меняются: те же узлы, те же метрики.
     // До запроса: scrollTop 800 при высоте 1200. Вставлен блок 600px → верх 800+600=1400:
     // тот же контент на том же месте (без скачка и CLS)
     expect(compensateScrollTop(800, 1200, 1800)).toBe(1400);
@@ -57,6 +62,44 @@ describe('chatFeedWindow: серверный prepend (A3, c1)', () => {
     expect(compensateScrollTop(0, 1200, 1800)).toBe(600);
     // Ничего не вставлено: верх не двигается
     expect(compensateScrollTop(800, 1200, 1200)).toBe(800);
+  });
+});
+
+describe('chatFeedWindow: компенсация серверного prepend по реперу (дефект ee46c84d)', () => {
+  it('репер — видимый элемент ближайший к центру вьюпорта; вне вьюпорта не кандидат', () => {
+    const boxes = [
+      { idx: 10, top: -500, bottom: -100 }, // выше вьюпорта — не репер
+      { idx: 11, top: 20, bottom: 180 }, // видим, но далеко от центра
+      { idx: 12, top: 300, bottom: 460 }, // видим, центр 380 — ближайший к 400
+      { idx: 13, top: 900, bottom: 1000 }, // ниже вьюпорта — не репер
+    ];
+    expect(pickAnchorIndex(boxes, 0, 800)).toBe(12);
+    // частично видимый ближе к центру — репер
+    expect(pickAnchorIndex([{ idx: 1, top: 380, bottom: 420 }, { idx: 2, top: 100, bottom: 300 }], 0, 800)).toBe(1);
+    // нет видимых — репера нет
+    expect(pickAnchorIndex([{ idx: 1, top: -50, bottom: -10 }], 0, 800)).toBe(null);
+    expect(pickAnchorIndex([], 0, 800)).toBe(null);
+  });
+
+  it('документная координата границы не зависит от прокрутки контейнера', () => {
+    expect(documentTop(1000, 400, 50)).toBe(1350);
+    // тот же контент при другом верху: сдвиг вьюпорта ровно на −d компенсирует d прокрутки
+    expect(documentTop(1000 + 200, 400 - 200, 50)).toBe(1350);
+  });
+
+  it('дельта границы: ничего не сдвинуто — верх не двигается; сдвинуто на X — верх на X', () => {
+    expect(compensateByBoundary(10000, 10400, 10400)).toBe(10000);
+    expect(compensateByBoundary(10000, 10400, 10400 + 3187)).toBe(13187);
+  });
+
+  it('замер QA-3 (сдвиг 66 px): по высоте — мимо, по границе — точно', () => {
+    // Тот же прогон: верх 10000; прирост высоты документа 3121; содержимое над репером
+    // выросло на 3187 (перегруппировка окна) — его граница в новых координатах 13587.
+    // Позиция репера = граница − верх; до запроса она была 400
+    const topByHeight = compensateScrollTop(10000, 20000, 23121);
+    const topByBoundary = compensateByBoundary(10000, 10400, 13587);
+    expect(13587 - topByHeight).toBe(466); // на 66 px мимо инварианта — тот самый дефект
+    expect(13587 - topByBoundary).toBe(400); // позиция сохранена точно
   });
 });
 
@@ -96,7 +139,8 @@ describe('ChatPanel дошит до арифметики окна (A3)', () => {
   const at = CHAT_PANEL_SRC.indexOf('const showEarlier = useCallback(');
   it('showEarlier: локальная ветка при hidden>0, серверная — при запросимой ранней странице и без полёта', () => {
     expect(at, 'showEarlier не найден').toBeGreaterThanOrEqual(0);
-    const body = CHAT_PANEL_SRC.slice(at, at + 1200);
+    // окно по телу колбэка: в нём и локальная ветка, и снимок репера (доработка A3), и запрос
+    const body = CHAT_PANEL_SRC.slice(at, at + 2600);
     expect(body, 'локальная ветка «if (hidden > 0) … localExpandHidden» сломана').toContain('if (hidden > 0)');
     expect(body).toContain('localExpandHidden(hidden)');
     // c1: при пустом DOM-окне с запросимой ранней страницей — запрос (loadEarlier), не
@@ -115,7 +159,15 @@ describe('ChatPanel дошит до арифметики окна (A3)', () => {
     expect(CHAT_PANEL_SRC, 'окно после prepend не по арифметике A3').toContain('setHiddenCount(serverPrependHidden(renderedItems.length, visibleBefore))');
   });
 
-  it('компенсация prepend — compensateScrollTop (видимые до запроса остаются на месте)', () => {
-    expect(CHAT_PANEL_SRC, 'компенсация не через compensateScrollTop').toContain('el.scrollTop = compensateScrollTop(p.top, p.h, el.scrollHeight)');
+  it('компенсация локального раскрытия и фолбэк — compensateScrollTop', () => {
+    expect(CHAT_PANEL_SRC, 'фолбэк-компенсация не через compensateScrollTop').toContain('el.scrollTop = compensateScrollTop(p.top, p.h, el.scrollHeight)');
+  });
+
+  it('компенсация серверного prepend — по реперу (дефект ee46c84d): снимок, поиск по индексу+N, дельта границы', () => {
+    // три звена цепочки: репер снимается при запросе; после ответа тот же item ищется
+    // по индекс+N; компенсация — по измеренной дельте его границы, а не высоты
+    expect(CHAT_PANEL_SRC, 'репер при запросе не выбирается (pickAnchorIndex)').toContain('pickAnchorIndex(boxes, cRect.top, cRect.bottom)');
+    expect(CHAT_PANEL_SRC, 'репер после prepend не ищется по индексу+N').toContain('[data-feed-index="${p.anchorIdx + n}"]');
+    expect(CHAT_PANEL_SRC, 'компенсация не по дельте границы (compensateByBoundary)').toContain('el.scrollTop = compensateByBoundary(el.scrollTop, p.boundary, after)');
   });
 });

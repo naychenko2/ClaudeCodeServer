@@ -37,7 +37,7 @@ import {
   buildProjectPresetOffer, resolvePresetCardState, type PresetCardState,
 } from '../features/onboarding/ProjectPresetOffer';
 import { teamPlanningIndicatorVisible, resolvePlannerPersonaId, itemIdxToNodePos, computeJumpHidden } from '../lib/teamImplement';
-import { WINDOW_FIRST, WINDOW_STEP, effectiveHidden, localExpandHidden, serverPrependHidden, earlierControlVisible, compensateScrollTop } from '../lib/chatFeedWindow';
+import { WINDOW_FIRST, WINDOW_STEP, effectiveHidden, localExpandHidden, serverPrependHidden, earlierControlVisible, compensateScrollTop, compensateByBoundary, documentTop, pickAnchorIndex } from '../lib/chatFeedWindow';
 import { EscalationStickyBanner, findOpenEscalations } from './chat/EscalationStickyBanner';
 import { setLastMechanic } from '../lib/lastMechanic';
 import { toRateWindows, worstWindow } from '../lib/rateLimit';
@@ -266,6 +266,16 @@ function memoizedCacheEntry(
   const entry = { read, creation };
   map.set(result, entry);
   return entry;
+}
+
+// Граница репера для компенсации prepend (дефект ee46c84d): нижний край коробки,
+// стоящей непосредственно над репером в DOM ленты (своей верх, если над ним ничего
+// нет — репер первый сосед). Соседом бывает контрол «Показать предыдущие», узел новой
+// страницы или сосед по блоку — всё физически стоящее над репером входит в содержимое
+// над ним, и его реальные высоты — ровно то, чем сдвигается позиция репера
+function boundaryTopOf(anchor: HTMLElement): number {
+  const prev = anchor.previousElementSibling;
+  return prev ? (prev as HTMLElement).getBoundingClientRect().bottom : anchor.getBoundingClientRect().top;
 }
 
 export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader }: Props) {
@@ -2713,18 +2723,31 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // пользователя окно следует за концом ленты.
   const [hiddenCount, setHiddenCount] = useState<number | null>(null);
   // Компенсация scrollTop на высоту вставленного блока — layout-эффектом до кадра, чтобы
-  // видимая часть ленты не сдвигалась (иначе каждое раскрытие давало бы скачок контента и рос CLS)
-  const prependCompRef = useRef<{ h: number; top: number } | null>(null);
+  // видимая часть ленты не сдвигалась (иначе каждое раскрытие давало бы скачок контента и рос CLS).
+  // Доработка A3 (дефект ee46c84d): для серверного prepend снимок держит и репер — индекс в
+  // ленте карточки ближайшей к центру вьюпорта, документную координату его границы и длину
+  // items на момент запроса: после ответа компенсация идёт по реальной дельте границы репера,
+  // а не по высоте документа — перегруппировка окна меняет высоты карточек, и общий прирост
+  // не равен высоте содержимого над репером (66 px сдвига в замере QA-3). Локальное
+  // раскрытие (те же узлы, те же метрики) компенсируется по приросту высоты, как раньше
+  const prependCompRef = useRef<{
+    h: number; top: number;
+    itemsLen?: number; anchorIdx?: number; boundary?: number;
+  } | null>(null);
   // Сколько узлов было видимо в момент серверного запроса (A3): после ответа окно
   // раскрывается только на WINDOW_STEP новой страницы — целая серверная страница
   // (100 записей) в DOM разом не входит; остальное раскрывается локальным шагом
   const earlierVisibleRef = useRef<number | null>(null);
+  // Ответ докачки применён (ставит effect выше): следующая смена окна — применение
+  // докачки, после замера на этой ленте снимок репера закрывается
+  const earlierAppliedRef = useRef(false);
   // Сброс окна при смене чата: панель переиспользуется между сессиями (без key), как и mode выше.
   // Сбрасываются и метрики незавершённой серверной докачки (A3): ответ старого чата не должен
   // ставить окно нового чата по чужому visibleBefore, и чужая компенсация — не двигать чужой scroll
   useEffect(() => {
     setHiddenCount(null);
     earlierVisibleRef.current = null;
+    earlierAppliedRef.current = false;
     prependCompRef.current = null;
   }, [session.id]);
   const hidden = effectiveHidden(hiddenCount, renderedItems.length);
@@ -2766,6 +2789,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // загруженные узлы) или, когда оно раскрыто, запрос ранней страницы у сервера (A3).
   const showEarlier = useCallback(() => {
     const el = scrollRef.current;
+    // Новый снимок — новый цикл: флаг прошлого применённого ответа гасится, иначе
+    // он закрыл бы новый снимок уже на первом замере, до применения окна
+    earlierAppliedRef.current = false;
     if (el) prependCompRef.current = { h: el.scrollHeight, top: el.scrollTop };
     if (hidden > 0) {
       // Сверху есть уже загруженные узлы: локальное раскрытие на шаг, как раньше
@@ -2778,9 +2804,33 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     // и single-flight в сторе (loadEarlier вернёт тот же запрос)
     if (earlierRequestable && !isEarlierLoading) {
       earlierVisibleRef.current = renderedItems.length - hidden;
+      if (el) {
+        // Снимок репера (дефект ee46c84d): карточка ближайшая к центру вьюпорта — та,
+        // о позиции которой инвариант. Её data-feed-index — адрес item'а: после
+        // серверного prepend тот же item стоит по индексу +N (N — число пришедших
+        // записей), поэтому репер переживает пересборку ленты и его можно найти заново.
+        const cRect = el.getBoundingClientRect();
+        const boxes: Array<{ idx: number; top: number; bottom: number }> = [];
+        for (const node of Array.from(el.querySelectorAll<HTMLElement>('[data-feed-index]'))) {
+          const r = node.getBoundingClientRect();
+          const idx = Number(node.dataset.feedIndex);
+          if (Number.isFinite(idx)) boxes.push({ idx, top: r.top, bottom: r.bottom });
+        }
+        const anchorIdx = pickAnchorIndex(boxes, cRect.top, cRect.bottom);
+        if (anchorIdx !== null) {
+          const anchor = el.querySelector<HTMLElement>(`[data-feed-index="${anchorIdx}"]`);
+          if (anchor) {
+            prependCompRef.current = {
+              h: el.scrollHeight, top: el.scrollTop,
+              itemsLen: items.length, anchorIdx,
+              boundary: documentTop(el.scrollTop, boundaryTopOf(anchor), cRect.top),
+            };
+          }
+        }
+      }
       void loadEarlier();
     }
-  }, [hidden, earlierRequestable, isEarlierLoading, loadEarlier, renderedItems.length, scrollRef]);
+  }, [hidden, earlierRequestable, isEarlierLoading, loadEarlier, renderedItems.length, items, scrollRef]);
   // Применение серверной докачки (A3): окно ставится так, чтобы видимые до запроса
   // узлы остались видимыми плюс один шаг WINDOW_STEP новой страницы. Пустой или
   // неудачный ответ (длина не изменилась) даёт 0 — окно прежнее.
@@ -2789,16 +2839,47 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     if (visibleBefore === null) return;
     if (isEarlierLoading) return; // запрос ещё в полёте
     earlierVisibleRef.current = null;
+    // Ответ применён: следующая смена окна — применение докачки (ниже), после него
+    // снимок репера больше не нужен
+    earlierAppliedRef.current = true;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- окно после серверного prepend
     setHiddenCount(serverPrependHidden(renderedItems.length, visibleBefore));
   }, [isEarlierLoading, renderedItems.length]);
   useLayoutEffect(() => {
     const p = prependCompRef.current;
     if (!p) return;
-    prependCompRef.current = null;
     const el = scrollRef.current;
-    if (el) el.scrollTop = compensateScrollTop(p.top, p.h, el.scrollHeight);
-  }, [hidden, scrollRef]);
+    if (!el) { prependCompRef.current = null; return; }
+    if (p.anchorIdx !== undefined && p.boundary !== undefined && p.itemsLen !== undefined) {
+      if (isEarlierLoading) return; // запрос в полёте: снимок ждёт ответа
+      const n = items.length - p.itemsLen;
+      if (n > 0) {
+        // Серверный prepend (дефект ee46c84d): репер того же item'а — по индексу +N
+        // (N — прирост ленты: ранняя страница встаёт перед старой). Компенсация по
+        // измеренной дельте его границы, а не по высоте документа: перегруппировка
+        // окна (блоки склеиваются/распадаются по новым индексам) меняет высоты
+        // карточек, и общий прирост не равен высоте содержимого над репером —
+        // по нему оставался сдвиг 66 px (замер QA-3). Снимок держится до применения
+        // окна (effect выше): после него лента окончательная — новый замер репера
+        // закрывает снимок; до него — тот же замер по текущему DOM, чтобы до
+        // финального кадра лента не прыгала
+        const anchor = el.querySelector<HTMLElement>(`[data-feed-index="${p.anchorIdx + n}"]`);
+        if (anchor) {
+          const after = documentTop(el.scrollTop, boundaryTopOf(anchor), el.getBoundingClientRect().top);
+          if (earlierAppliedRef.current) {
+            earlierAppliedRef.current = false;
+            prependCompRef.current = null;
+          }
+          el.scrollTop = compensateByBoundary(el.scrollTop, p.boundary, after);
+          return;
+        }
+      }
+      // Репер не найден (item подавлен новым содержимым) или лента не выросла
+      // (пустой/неудачный ответ) — фолбэк по высоте, как раньше
+    }
+    prependCompRef.current = null;
+    el.scrollTop = compensateScrollTop(p.top, p.h, el.scrollHeight);
+  }, [hidden, items, isEarlierLoading, scrollRef]);
 
   // Авто-догрузка при прокрутке к верху: якорь-сентинел перед первым видимым узлом.
   // После вставки пачки компенсация уносит сентинел выше вьюпорта, поэтому цепочки

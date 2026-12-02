@@ -18,9 +18,9 @@ public sealed record WindowForecast
     // Момент, когда линия доходит до 100 % — заполняется ТОЛЬКО если пересечение строго
     // раньше сброса (сравнение полных DateTime). Иначе null.
     public DateTime? CrossingAt { get; init; }
-    // Оценка утилизации к моменту сброса (пунктир обрывается на сбросе), 0..1.
-    // null — когда последняя точка уже ≥100 % (только фактические снимки) или когда
-    // пересечение есть (там оценка до 100 % не нужна).
+    // Оценка утилизации к моменту сброса (пунктир обрывается на сбросе), 0..100 — та же
+    // шкала, что у points[].pct: фронт не умножает. null — когда последняя точка уже
+    // ≥100 % (только фактические снимки) или когда пересечение есть (там оценка не нужна).
     public double? PctAtReset { get; init; }
     // Хватит ли текущего темпа до сброса (наклон ≤ 0 или пересечение не раньше сброса).
     public bool WillLastToReset { get; init; }
@@ -84,7 +84,7 @@ public sealed record WindowForecast
                 ResetsAt = resets,
                 Points = points,
                 CrossingAt = null,
-                PctAtReset = Clamp(lastU + slopePerHour * (resets - lastAt).TotalHours),
+                PctAtReset = ClampPct(lastU + slopePerHour * (resets - lastAt).TotalHours),
                 WillLastToReset = true,
             };
         }
@@ -104,7 +104,7 @@ public sealed record WindowForecast
             ResetsAt = resets,
             Points = points,
             CrossingAt = null,
-            PctAtReset = Clamp(lastU + slopePerHour * (resets - lastAt).TotalHours),
+            PctAtReset = ClampPct(lastU + slopePerHour * (resets - lastAt).TotalHours),
             WillLastToReset = true,
         };
     }
@@ -114,5 +114,7 @@ public sealed record WindowForecast
         => DateTime.TryParse(raw, CultureInfo.InvariantCulture,
             DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out value);
 
-    private static double Clamp(double v) => Math.Clamp(v, 0.0, 1.0);
+    // Оценка наружу — проценты 0..100 (та же шкала, что points[].pct): расчёт внутри в долях,
+    // перевод в проценты — в одном этом месте.
+    private static double ClampPct(double ratio) => Math.Clamp(ratio, 0.0, 1.0) * 100.0;
 }

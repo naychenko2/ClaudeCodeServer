@@ -41,7 +41,8 @@ public sealed record PlanStatus
     // с прогнозом окна не смешивается.
     public double? AvgPct { get; init; }
     public int AvgDays { get; init; }
-    public WindowForecast? Window { get; init; }
+    // Прогноз ТЕКУЩЕГО недельного окна (вариант Г): только unit=quota; для provider — null.
+    public WindowForecast? WindowForecast { get; init; }
 }
 
 public sealed record PlansSnapshot(
@@ -309,7 +310,52 @@ public sealed class ProviderPlanService(
         return status with {
             Verdict = verdict,
             AvgPct = avgPct,
-            Window = WindowForecast.Build(snapshots, DateTime.UtcNow),
+            WindowForecast = WindowForecast.Build(snapshots, DateTime.UtcNow),
         };
+    }
+
+    // --- Запись планов (шаг Б4, контроллер api/usage/plans) ---
+    // Единственная точка записи планов — этот сервис (не стор напрямую): close-period собирает
+    // измеренные значения периода из тех же статусов, что читает GET, и не даёт двум действиям
+    // разойтись по разным состояниям. Конфликт/отказ — строка ошибки наружу, исключения нет.
+
+    public bool TryUpsert(ProviderPlan plan, DateTime? expectedUpdatedAt, out string? error) =>
+        store.TryUpsert(plan, expectedUpdatedAt, out error);
+
+    public bool TryDelete(string kind, string key, out string? error) =>
+        store.TryDelete(kind, key, out error);
+
+    // «Оплачено — новый период»: measuredSpend и measuredQuotaAvg — фактический замер на
+    // момент закрытия (тот же расчёт, что строит статус: расход по полному циклу, средняя
+    // утилизация по снимкам), вердикт — текущий из статуса. Нечем измерить — null, не ноль.
+    // (ok, ошибка) кортежем: async-метод не может иметь out-параметр (CS1988).
+    public async Task<(bool Ok, string? Error)> TryClosePeriodAsync(
+        string kind, string key, DateTime? expectedUpdatedAt, CancellationToken ct)
+    {
+        var snapshot = await GetSnapshotAsync(ct);
+        var status = snapshot.Plans.FirstOrDefault(p =>
+            string.Equals(p.Kind, kind, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase));
+        if (status is null)
+            return (false, "plan_not_found");
+        var plan = store.Find(kind, key);
+        if (plan is null)
+            return (false, "plan_not_found");
+
+        var cycle = PlanCycle.ForPeriod(plan.NextPaymentDate, plan.Period, DateOnly.FromDateTime(DateTime.UtcNow));
+
+        // Измеренный расход — только для provider-плана в денежных/единичных единицах и только
+        // когда есть чем мерить (ридер Spend): за весь закрываемый цикл [Start, End), End —
+        // дата оплаты. Нечем измерить — null, не ноль (строка «не измерено» честнее нуля).
+        double? measuredSpend = null;
+        if (plan.Kind == ProviderPlanKinds.Provider && plan.Unit != ProviderPlanUnits.Quota
+            && spendReader is not null)
+            (measuredSpend, _, _) = SpendRate(spendReader, plan, cycle.Start, plan.NextPaymentDate);
+
+        // MeasuredQuotaAvg — средняя утилизация из текущего статуса (тот же показатель, что
+        // читает GET; для не-quota статуса AvgPct null по построению).
+        var ok = store.TryClosePeriod(kind, key, cycle.Start, measuredSpend, status.AvgPct,
+            status.Verdict, expectedUpdatedAt, out var error);
+        return (ok, error);
     }
 }

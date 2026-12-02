@@ -153,6 +153,33 @@ public sealed class ProviderPlanStore
         }
     }
 
+    // Удаление плана (DELETE контроллера, шаг Б4): под тем же замком — «plan_not_found», если
+    // плана нет; история закрытых периодов уходит вместе с планом (макет: «История закрытых
+    // периодов этого плана тоже удалится»).
+    public bool TryDelete(string kind, string key, out string? error)
+    {
+        error = null;
+        var gate = FileGates.GetOrAdd(GateKey(kind, key), static _ => new SemaphoreSlim(1, 1));
+        gate.Wait();
+        try {
+            var prev = _plans;
+            var existing = prev.FirstOrDefault(p => KeyEquals(p.Kind, kind) && KeyEquals(p.Key, key));
+            if (existing is null) {
+                error = "plan_not_found";
+                return false;
+            }
+            var next = prev.Where(p => !ReferenceEquals(p, existing)).ToList();
+            if (!Persist(next)) {
+                error = "save_failed";
+                return false;
+            }
+            _plans = next;
+            return true;
+        } finally {
+            gate.Release();
+        }
+    }
+
     private bool Persist(List<ProviderPlan> snapshot)
     {
         try {

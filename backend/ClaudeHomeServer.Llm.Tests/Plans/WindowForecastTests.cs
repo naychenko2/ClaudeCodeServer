@@ -76,7 +76,7 @@ public class WindowForecastTests
 
         wf.Should().NotBeNull();
         wf!.CrossingAt.Should().BeNull();
-        wf.PctAtReset.Should().BeApproximately(1.0, 1e-6);
+        wf.PctAtReset.Should().BeApproximately(100.0, 1e-6); // шкала наружу — проценты 0..100
         wf.WillLastToReset.Should().BeTrue();
     }
 
@@ -105,7 +105,7 @@ public class WindowForecastTests
 
         wf.Should().NotBeNull();
         wf!.CrossingAt.Should().BeNull();
-        wf.PctAtReset.Should().BeApproximately(0.8, 1e-6); // 0.6 + 0.05×4ч
+        wf.PctAtReset.Should().BeApproximately(80.0, 1e-6); // (0.6 + 0.05×4ч) × 100
         wf.WillLastToReset.Should().BeTrue();
     }
 
@@ -170,7 +170,7 @@ public class WindowForecastTests
         wfFlat.Should().NotBeNull();
         wfFlat!.CrossingAt.Should().BeNull();
         wfFlat.WillLastToReset.Should().BeTrue();
-        wfFlat.PctAtReset.Should().BeApproximately(0.40, 1e-9);
+        wfFlat.PctAtReset.Should().BeApproximately(40.0, 1e-9);
 
         var falling = new List<UsageSnapshot> {
             Snap(Now.AddHours(-24), 0.60, Reset),

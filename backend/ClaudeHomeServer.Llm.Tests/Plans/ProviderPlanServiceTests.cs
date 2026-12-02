@@ -228,9 +228,9 @@ public class ProviderPlanServiceTests : IDisposable
         status.AvgDays.Should().BeGreaterThanOrEqualTo(5);
         // Прогноз текущего окна — отдельный показатель: наклон 0.0143/ч, 100 % через 21 ч
         // после последней точки (Now+19ч) — строго до сброса (Now+72ч)
-        status.Window.Should().NotBeNull();
-        status.Window!.CrossingAt.Should().NotBeNull();
-        status.Window.Points.Should().HaveCount(4);
+        status.WindowForecast.Should().NotBeNull();
+        status.WindowForecast!.CrossingAt.Should().NotBeNull();
+        status.WindowForecast.Points.Should().HaveCount(4);
     }
 
     [Fact]
@@ -252,7 +252,7 @@ public class ProviderPlanServiceTests : IDisposable
         status.Verdict.Should().Be(PlanVerdicts.QuotaInsufficient);
         status.AvgPct.Should().BeNull();
         // …а прогноз текущего окна — отдельный показатель, он считается
-        status.Window.Should().NotBeNull();
+        status.WindowForecast.Should().NotBeNull();
     }
 
     [Fact]
@@ -272,7 +272,7 @@ public class ProviderPlanServiceTests : IDisposable
 
         var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
 
-        status.Window.Should().BeNull(); // план вида provider прогноза окна не получает
+        status.WindowForecast.Should().BeNull(); // план вида provider прогноза окна не получает
     }
 
     [Fact]

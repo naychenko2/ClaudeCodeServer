@@ -371,19 +371,32 @@ public class TaskExecutionServiceTests
     // исполнителя запускается без ожидателя (TaskExecutionService, auto:true) — всегда очередь.
     // Прежний совет «steer уже работающему исполнителю» убран: он обещал уточнение в его
     // auto-ходе, чего сервер не выполняет никогда.
+    // R1-1 доработка (ревью 3715a708): в ту же строку возвращён предел «одно уточнение за
+    // ход» — на него указывают docs/architecture/features.md и mcp-servers.md, и он обязан
+    // жить в коде, а не только в документах: документ не имеет права ссылаться на дисциплину,
+    // которой в продукте нет. Серверного rate-limit по-прежнему нет — это дисциплина правила.
     [Fact]
     public void TaskExecutorRules_AutoSteer_QueueOnly()
     {
         const string rule = "Срочную поправку через chats_send с deliver=\"steer\" — только в awaited-ход " +
-            "(запущен chats_send/REST); auto-ход исполнителя от tasks_run_executor — всегда queued. " +
-            "Обычные доклады и поручения — через deliver=\"queue\", не ретраить; " +
-            "preempt — только когда работу нужно остановить.";
+            "(запущенный chats_send/REST); auto-ход от tasks_run_executor — всегда queued. " +
+            "Не более одного уточнения от тебя в текущий ход адресата. " +
+            "Доклады и поручения — через deliver=\"queue\", не ретраить; " +
+            "preempt — только чтобы остановить работу.";
 
         TaskExecutionService.ReadRulesTemplate(projectRoot: null).Should().Contain(rule,
             "шаблон правил — рабочая ветка постановки");
         // Без rulesTemplate — встроенный фолбэк: он обязан оставаться дословной копией шаблона
         TaskExecutionService.BuildPrompt(new TaskItem { Title = "t" }, new Persona { Name = "Вера" })
             .Should().Contain(rule);
+
+        // Предел отделённо: снятие его из строки правила краснит сторож даже при том, что
+        // остальная часть строки цела (именно это и потерял коммит b64f8048c)
+        const string limit = "Не более одного уточнения от тебя в текущий ход адресата.";
+        TaskExecutionService.ReadRulesTemplate(projectRoot: null).Should().Contain(limit,
+            "docs/architecture/features.md и mcp-servers.md называют этот предел дисциплиной правил");
+        TaskExecutionService.BuildPrompt(new TaskItem { Title = "t" }, new Persona { Name = "Вера" })
+            .Should().Contain(limit);
 
         // Убранный совет не должен возвращаться ни в одну из веток: это ровно то обещание
         // уточнения в auto-ходе, которого сервер не выполняет

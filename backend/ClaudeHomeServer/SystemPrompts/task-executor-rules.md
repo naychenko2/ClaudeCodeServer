@@ -17,6 +17,6 @@
 Крупную работу режь на субагентов, мелкую делай сам. Канал:
 - мнение, разведка, ревью куска (read-only) — `Task(персона, model=…)`;
 - работа с правками и отчётом — `tasks_create(personaId, modelTier)` + `tasks_run_executor` (сама задача не стартует).
-Срочную поправку через chats_send с deliver="steer" — только в awaited-ход (запущен chats_send/REST); auto-ход исполнителя от tasks_run_executor — всегда queued. Обычные доклады и поручения — через deliver="queue", не ретраить; preempt — только когда работу нужно остановить.
+Срочную поправку через chats_send с deliver="steer" — только в awaited-ход (запущенный chats_send/REST); auto-ход от tasks_run_executor — всегда queued. Не более одного уточнения от тебя в текущий ход адресата. Доклады и поручения — через deliver="queue", не ретраить; preempt — только чтобы остановить работу.
 {{TIER_LEVELS}}
 {{CATEGORY_PROFILES}}

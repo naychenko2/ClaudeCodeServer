@@ -858,10 +858,14 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         // серверный rate-limit на уточнения здесь не вводился. R1-1 (docs-first): явный steer
         // поддержан только в awaited-ход; auto-ход исполнителя всегда очередь — фолбэк обязан
         // оставаться дословной копией шаблона (SystemPrompts/task-executor-rules.md).
+        // R1-1 доработка (ревью 3715a708): предел «одно уточнение за ход» возвращён в эту же
+        // строку — на него указывают docs/architecture/features.md и mcp-servers.md, и он обязан
+        // быть в коде, а не только в документах; его держит TaskExecutorRules_AutoSteer_QueueOnly.
         sb.AppendLine("Срочную поправку через chats_send с deliver=\"steer\" — только в awaited-ход " +
-                      "(запущен chats_send/REST); auto-ход исполнителя от tasks_run_executor — " +
-                      "всегда queued. Обычные доклады и поручения — через deliver=\"queue\", " +
-                      "не ретраить; preempt — только когда работу нужно остановить.");
+                      "(запущенный chats_send/REST); auto-ход от tasks_run_executor — всегда queued. " +
+                      "Не более одного уточнения от тебя в текущий ход адресата. " +
+                      "Доклады и поручения — через deliver=\"queue\", " +
+                      "не ретраить; preempt — только чтобы остановить работу.");
         if (aliases.Any)
         {
             // Когда какой уровень брать — в справочнике профилей (ссылка ниже);

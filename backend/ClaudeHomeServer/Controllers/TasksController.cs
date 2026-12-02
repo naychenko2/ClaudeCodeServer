@@ -20,7 +20,10 @@ using ClaudeHomeServer.Services.Tasks.Journal;
 using ClaudeHomeServer.Services.Tasks.Projector;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using MvcJsonOptions = Microsoft.AspNetCore.Mvc.JsonOptions;
 
 using ClaudeHomeServer.Services.ChildMode;
 
@@ -955,17 +958,51 @@ public class TasksController(
     [HttpGet("features/index")]
     public IActionResult GetFeaturesIndex([FromQuery] string? projectId = null)
     {
+        // 503 — до кэша: выключенная подсистема не читает и не пишет FeatureIndexCache (c5).
         if (features is null)
             return StatusCode(503, new { error = "Подсистема задач выключена на этом сервере" });
-        // Сессии владельца → узкий снимок (id, taskId, projectId, archived). GetAllOwnedBy
-        // отдаёт только живые сессии владельца: чужие/удалённые id чатов в снимок не попадают.
-        // Условный GET — тот же приём, что у списков чатов (ETagJsonResult): индекс перечитывается
-        // опросом. Переведён на ETag после замера побайтовой стабильности (профиль L2,
-        // docs/research/chat-perf-wave2-l2-profile-2026-11.md): 100 повторных сериализаций
-        // неизменного входа — 100/100 совпадений. Изменение задач/сессий меняет тело и тег;
-        // вход per-owner (UserId), межпользовательского кэша нет; 503 остаётся раньше всего.
-        return new ETagJsonResult(features.BuildIndex(UserId, SessionSnapshot(), projectId));
+
+        // Кэш готовых UTF-8 байтов ответа (D2): ключ — UserId + projectId + ContentRevision
+        // задач + hash видимого снимка сессий + timeBucket(≤60 с) + FormatVersion
+        // (FeatureIndexCache, там же пояснение каждой составляющей). Смена задач/сессий меняет
+        // ключ; зависящие от «сейчас» поля пересчитываются не чаще раза в ведро; межпользовательского
+        // кэша нет. Условный GET (ETagJsonResult) — прежний: тег по телу, 304 при совпадении.
+        //
+        // Публикация без гонки: ревизия ДО построения → снимок сессий → построение+сериализация →
+        // перепроверка ревизии ПОСЛЕ. Расхождение — тело построено по меняющемуся стору, в кэш
+        // оно не идёт; один повтор с новым ключом; второе расхождение — свежий ответ без кэширования.
+        for (var attempt = 0; ; attempt++)
+        {
+            var contentRevision = tasks.ContentRevision;
+            var snapshot = SessionSnapshot();
+            var key = FeatureIndexCache.KeyOf(UserId, projectId, contentRevision, snapshot, DateTime.UtcNow);
+            if (FeatureIndexCache.TryGet(key, out var cached))
+                return ETagJsonResult.Bytes(cached);
+
+            var index = features.BuildIndex(UserId, snapshot, projectId);
+            // Те же боевые опции, что у ETagJsonResult: кэшированные байты идентичны тем,
+            // что ушли бы на wire без кэша (тест побайтовой стабильности прежний).
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(index, index.GetType(), MvcJsonOptionsOf());
+            FeatureIndexAfterBuildForTests?.Invoke(); // тестовый шов (null в проде)
+            if (tasks.ContentRevision == contentRevision)
+            {
+                FeatureIndexCache.Put(key, bytes);
+                return ETagJsonResult.Bytes(bytes);
+            }
+            if (attempt > 0) return ETagJsonResult.Bytes(bytes); // второй пролёт тоже спорил — отдаём без кэша
+        }
     }
+
+    // Опции сериализации — те, что реально уходят на wire (их берёт ETagJsonResult из DI запроса):
+    // тело кэша и тело не-кэшированного пути побайтово одинаковы.
+    private JsonSerializerOptions MvcJsonOptionsOf() =>
+        HttpContext.RequestServices.GetRequiredService<IOptions<MvcJsonOptions>>().Value.JsonSerializerOptions;
+
+    // Тестовый шов (образец — IndexSwapInterleaveHook в TaskManager): действие между
+    // построением+сериализацией и перепроверкой ревизии — детерминированная точка гонки
+    // мутации↔публикации (FeatureIndexByteCacheTests). internal static: контроллер живёт на
+    // запрос, шов — на процесс; в проде null.
+    internal static Action? FeatureIndexAfterBuildForTests;
 
     // Узкий снимок сессий владельца (id, taskId, projectId, archived, model, personaId) — единый
     // источник для индекса (GetFeaturesIndex) и ленты одной фичи (GetFeature): fail-closed, чужие/

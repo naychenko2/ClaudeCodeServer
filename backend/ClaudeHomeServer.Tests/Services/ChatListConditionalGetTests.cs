@@ -244,7 +244,10 @@ public class ChatListConditionalGetTests : IClassFixture<TestWebApplicationFacto
         (await cond.Content.ReadAsStringAsync()).Should().BeEmpty();
 
         // Изменение задачи (заголовок эпика) меняет тело и тег — старое тело не переиспользуется.
-        Tasks.GetById(epicId)!.Title = "Л1: фича стабильности индекса (переименована)";
+        // Через API стора (Update), а не прямую запись поля: кэш байтов индекса (D2) держит
+        // ключ по ContentRevision, а её поднимает мутация TaskManager — прямая запись поля,
+        // минующая API, для кэша невидима и в продкоде отсутствует.
+        Tasks.Update(epicId, new UpdateTaskRequest(Title: "Л1: фича стабильности индекса (переименована)"));
 
         var after = await GetIndexAsync(Client, firstEtag);
         after.StatusCode.Should().Be(HttpStatusCode.OK);

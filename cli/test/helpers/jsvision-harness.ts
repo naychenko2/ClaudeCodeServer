@@ -9,7 +9,7 @@ import { resolveCapabilities } from '@jsvision/core';
 import type { ScreenBuffer } from '@jsvision/core';
 
 import { ApiClient, type FetchImpl } from '../../src/api/client.ts';
-import type { SessionDto } from '../../src/api/types.ts';
+import { isSessionMode, type SessionDto } from '../../src/api/types.ts';
 import {
   PERSONAL_SCOPE_KEY, projectScopeKey, CatalogStore,
 } from '../../src/catalog/store.ts';
@@ -30,6 +30,8 @@ export type CallLog = {
   deniedOnEof: number;
   closed: number;
   setProject: Array<string | null>;
+  /** Каждый запрос fake-fetch: «METHOD путь» (без origin). Тест меряет им «один запрос на действие». */
+  requests: string[];
 };
 
 /** Живая сессия-подстава: только фиксирует вызовы и держит снимник. */
@@ -48,12 +50,44 @@ export class FakeLive implements LiveScreen {
     this.current = emptySnapshot();
   }
 
+  /**
+   * Настройки открытого чата, какие видит живой канал, — тот же публичный метод и тот же
+   * смысл, что у настоящего контроллера: их ставит open (mode/personaId из DTO, model —
+   * null до session_started), меняет settingsChanged (ответ смены, отсутствующее поле
+   * сохраняет прежнее). Чата нет — null.
+   */
+  private settingsView: { model: string | null; mode: string | null; personaId: string | null } | null = null;
+
+  settings(): { model: string | null; mode: string | null; personaId: string | null } | null {
+    return this.settingsView;
+  }
+
+  settingsChanged(session: SessionDto): boolean {
+    if (this.current.sessionId !== session.id) return false;
+    const prev = this.settingsView;
+    this.settingsView = {
+      model: typeof session.model === 'string' && session.model !== '' ? session.model : prev?.model ?? null,
+      mode: isSessionMode(session.mode) ? session.mode : prev?.mode ?? null,
+      personaId: typeof session.personaId === 'string' && session.personaId !== '' ? session.personaId : prev?.personaId ?? null,
+    };
+    this.publish({ ...this.settingsView });
+    return true;
+  }
+
   async open(session: SessionDto): Promise<{ history: never[]; sameChat: boolean } | null> {
     this.log.opened.push(session.id);
     // То же правило, что у настоящего контроллера: повторное открытие того же чата
     // ленту не трогает — вызывающий по sameChat не печатает историю заново.
     const sameChat = this.current.sessionId === session.id;
-    this.current = { ...this.current, sessionId: session.id, revision: this.current.revision + 1 };
+    // Тот же порядок, что controller.open: mode/personaId — из DTO чата, model — null до
+    // session_started («текущей модели чата» до первого хода нет); активности нового
+    // поколения нет — «текущего шага» вне хода не бывает.
+    this.settingsView = {
+      model: null,
+      mode: isSessionMode(session.mode) ? session.mode : null,
+      personaId: typeof session.personaId === 'string' && session.personaId !== '' ? session.personaId : null,
+    };
+    this.current = { ...this.current, sessionId: session.id, ...this.settingsView, activity: null, revision: this.current.revision + 1 };
     this.publish();
     return { history: [], sameChat };
   }
@@ -175,6 +209,18 @@ export class FakeLive implements LiveScreen {
       listener(stale);
     }
   }
+
+  /**
+   * Дать этот снимник как поздний: с revision ниже текущего. Тест сохраняет снимник
+   * прежнего чата (с его активностью и настройками) и приносит его после смены чата —
+   * guard обязан его отбить.
+   */
+  publishLate(snapshot: SessionSnapshot): void {
+    const late: SessionSnapshot = { ...snapshot, revision: this.current.revision - 1 };
+    for (const listener of [...this.listeners]) {
+      listener(late);
+    }
+  }
 }
 
 function emptySnapshot(): SessionSnapshot {
@@ -223,20 +269,59 @@ export function makeJvStore(): CatalogStore {
   return store;
 }
 
-const CHATS_BY_ID: Record<string, { id: string; name: string; projectId: string | null; status: string }> = {
-  c1: { id: 'c1', name: 'Личный чат', projectId: null, status: 'active' },
+const CHATS_BY_ID: Record<string, { id: string; name: string; projectId: string | null; status: string; model?: string | null; mode?: string | null; personaId?: string | null }> = {
+  // «Личный чат» — чат с настройками: собеседник и режим приходят из его DTO (тот же
+  // порядок, что controller.open), модели до первого хода нет ни у какого чата.
+  c1: { id: 'c1', name: 'Личный чат', projectId: null, status: 'active', mode: 'default', personaId: 'pers-kira' },
   c2: { id: 'c2', name: 'Другой личный', projectId: null, status: 'active' },
   c10: { id: 'c10', name: 'Проектный чат', projectId: 'p1', status: 'active' },
   c11: { id: 'c11', name: 'Второй проектный', projectId: 'p1', status: 'active' },
   c20: { id: 'c20', name: 'Чат мастерской', projectId: 'p2', status: 'active' },
 };
 
+/** Персоны контекста — та же форма ответа /api/personas, что читает реестр. */
+const PERSONAS_BY_ID = [
+  { id: 'pers-kira', name: 'Кира', handle: 'kira', projectId: null },
+  { id: 'pers-maya', name: 'Майя', handle: 'maya', projectId: null },
+];
+
+/** Каталог моделей — та же форма ответа /api/models ({models:[…]}), что читает ApiClient. */
+const MODEL_OPTIONS = [
+  { value: 'claude-sonnet-5-5', displayName: 'Sonnet' },
+  { value: 'claude-haiku-4-5', displayName: null },
+];
+
 /** Ответы fake-fetch: те же данные, что у стора (реальный реестр ходит по ним). */
-const bodyOf = (url: string): unknown => {
+const bodyOf = (url: string, method: string): unknown => {
+  if (/\/api\/personas(\?|$)/.test(url)) return PERSONAS_BY_ID;
+  if (/\/api\/models(\?|$)/.test(url)) return { models: MODEL_OPTIONS };
+  const personaMatch = /\/api\/(?:chats|projects\/[^/]+\/sessions)\/([^/]+)\/persona$/.exec(url);
+  if (personaMatch !== null && method === 'POST') {
+    const id = personaMatch[1] ?? '';
+    // Ответ — обновлённый Session с назначенным собеседником (тот же контракт ручки, что
+    // читает реестр); значение фиксировано: тест проверяет путь смены, а не сервер.
+    return { ...CHATS_BY_ID[id] ?? { id }, personaId: 'pers-maya' };
+  }
+  const modeMatch = /\/api\/chats\/([^/]+)\/mode$/.exec(url);
+  if (modeMatch !== null && method === 'PUT') {
+    const id = modeMatch[1] ?? '';
+    return { ...CHATS_BY_ID[id] ?? { id }, mode: 'acceptEdits' };
+  }
+  const modelPut = /\/api\/chats\/([^/]+)$/.exec(url);
+  if (modelPut !== null && method === 'PUT') {
+    const id = modelPut[1] ?? '';
+    return { ...CHATS_BY_ID[id] ?? { id }, model: 'claude-haiku-4-5' };
+  }
   const chatMatch = /\/api\/chats\/([^/]+)$/.exec(url);
   if (chatMatch !== null) {
     const id = chatMatch[1] ?? '';
     return CHATS_BY_ID[id] ?? { id, name: 'Чат по id', projectId: null, status: 'active' };
+  }
+  if (method === 'POST' && /\/api\/chats$/.test(url)) {
+    return { id: 'c-created', name: 'Новый чат', projectId: null, status: 'active' };
+  }
+  if (method === 'POST' && /\/api\/projects\/[^/]+\/sessions$/.test(url)) {
+    return { id: 'c-created-proj', name: 'Новый чат', projectId: 'p1', status: 'active' };
   }
   if (url.includes('/api/projects')) {
     return [
@@ -295,7 +380,7 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
 
   const log: CallLog = {
     commands: [], sends: [], interrupts: 0, permissionAnswers: [], opened: [], sent: [],
-    deniedOnEof: 0, closed: 0, setProject: [],
+    deniedOnEof: 0, closed: 0, setProject: [], requests: [],
   };
   // Писатель — FeedBackedRenderer: строки команд входят в ленту live (тот же путь, что
   // ставит runTui), и их рисует кадр. Прямых записей в out/err нет.
@@ -304,10 +389,13 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
   const live = new FakeLive(log, commandRenderer);
   liveRef = live;
 
-  const fetchImpl: FetchImpl = async (url: RequestInfo | URL) => {
+  const fetchImpl: FetchImpl = async (url: RequestInfo | URL, init?: RequestInit) => {
     const target = String(url);
+    const method = String(init?.method ?? 'GET').toUpperCase();
+    const path = target.slice(target.indexOf('/api') >= 0 ? target.indexOf('/api') : 0);
+    log.requests.push(`${method} ${path}`);
     // c2: «чат, которого сервер не отдаёт» — путь отказа открытия (404 → строка ленты).
-    if (/\/api\/chats\/c2$/.test(target)) {
+    if (method === 'GET' && /\/api\/chats\/c2$/.test(target)) {
       return {
         ok: false,
         status: 404,
@@ -320,7 +408,7 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
     return {
       ok: true,
       status: 200,
-      text: () => Promise.resolve(JSON.stringify(bodyOf(target))),
+      text: () => Promise.resolve(JSON.stringify(bodyOf(target, method))),
       headers: new Headers(),
     } as Response;
   };

@@ -166,6 +166,26 @@ test('lifecycle: выход по Ctrl+C/«/quit» идёт командой quit
   }
 });
 
+test('lifecycle: Esc диалога закрывает слой и не зовёт Interrupt; Esc в ходе — ровно один Interrupt (вход — JvWindow.onEscape, не keymap)', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    h.key('e', { ctrl: true }); // диалог настроек
+    await settle();
+    assert.ok(h.frameText().includes('Настройки чата'), 'диалог настроек не открылся');
+    h.key('escape');
+    await settle();
+    assert.ok(!h.frameText().includes('Настройки чата'), 'Esc не закрыл диалог');
+    assert.equal(h.log.interrupts, 0, 'Esc диалога позвал Interrupt — цепочка хода тронута слоем');
+    // Тот же Esc в ходе — существующая цепочка: ровно один Interrupt.
+    h.live.setBusy(true);
+    h.key('escape');
+    await settle();
+    assert.equal(h.log.interrupts, 1, 'Esc в ходе не остановил ход');
+  } finally {
+    h.app.stop();
+  }
+});
+
 test('lifecycle: permission — глобальный вход Esc не сломал безопасный ответ (Esc и Enter = deny, y = allow)', async () => {
   const h = makeJvHarness({ width: 120, height: 40 });
   try {

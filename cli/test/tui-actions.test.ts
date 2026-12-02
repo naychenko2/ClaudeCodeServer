@@ -38,7 +38,7 @@ type Fixture = {
 function makeFixture(options: { blockOpen?: boolean; rejectSend?: boolean } = {}): Fixture {
   const log: CallLog = {
     commands: [], sends: [], interrupts: 0, permissionAnswers: [], opened: [], sent: [],
-    deniedOnEof: 0, closed: 0, setProject: [],
+    deniedOnEof: 0, closed: 0, setProject: [], requests: [],
   };
   let releaseOpen: () => void = () => {};
   const openGate = new Promise<void>((resolve) => { releaseOpen = resolve; });

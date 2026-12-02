@@ -25,8 +25,9 @@
     return (b.chats[0]?.updatedAt ?? '').localeCompare(a.chats[0]?.updatedAt ?? '');
   });
 
+  // «Недавних» нет и в данных (CLI-W2-3): порядок чатов — один, по updatedAt внутри
+  // проекта; отдельного снимка «последних чатов всех проектов» потребитель не читает.
   const allChats = projects.flatMap(project => project.chats);
-  const recent = [...allChats].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 6);
   const aiHome = projects.find(project => project.name === 'AI Home');
   const initialChat = aiHome.chats[0];
 
@@ -94,7 +95,6 @@
     generatedAt: raw.generatedAt,
     projects,
     allChats,
-    recent,
     initialProject: aiHome.name,
     initialChatId: initialChat.id,
     feeds: {

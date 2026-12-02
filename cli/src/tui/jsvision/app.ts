@@ -27,6 +27,7 @@ import {
   ListView,
   Memo,
   Scroller,
+  SPINNERS,
   SplitView,
   TabView,
   Text,
@@ -59,17 +60,27 @@ import type {
 import type { Theme } from '@jsvision/core';
 
 import { PERSONAL_SCOPE_KEY } from '../../catalog/store.ts';
+import type { ModelOptionDto, PersonaDto } from '../../api/types.ts';
 import type { PendingMessage } from '../../protocol/serverMessages.ts';
 import type { SessionSnapshot } from '../../session/snapshot.ts';
+import { truncateToCells } from '../cells.ts';
 import type { CommandContext, CommandRegistry } from '../../terminal/commands.ts';
+import { sanitizeForTerminal } from '../../terminal/sanitize.ts';
 import type { CatalogLoader, CatalogSource, LiveScreen } from '../contracts.ts';
 import { TuiActions } from '../actions.ts';
 import { SnapshotBinding } from '../snapshot-binding.ts';
 import { bindCatalog, type CatalogBinding, type ChatRow, type ScopeRow, type SearchRow } from './catalog-adapter.ts';
 import { createFeedScroller } from './feed-view.ts';
 import { aiHomeThemes, statusRole, type StatusRoleName } from './theme.ts';
-import { JV_COMMAND_NAMES, JvCommands, jvKeymap, jvMenuBar, statusItemsFor, type StatusArea } from './commands.ts';
+import { JV_COMMAND_NAMES, JvCommands, jvKeymap, jvMenuBar, MODE_CHOICES, statusItemsFor, type StatusArea } from './commands.ts';
 import { jvScreenShape, type JvScreenShape } from './layout.ts';
+
+/**
+ * Предельная длина имени инструмента в живой строке (CLI-W2-5): имя несёт серверный
+ * кадр, но его длина не должна вытеснять командные подсказки строки за кадр.
+ */
+const ACTIVITY_TOOL_MAX_CELLS = 32;
+const ACTIVITY_LABEL_MAX_CELLS = 24;
 
 /** Строка очереди для DataGrid: серверный элемент плюс его позиция для колонки «№». */
 type QueueRow = { item: PendingMessage; index: number };
@@ -272,6 +283,8 @@ export class JvApp {
   private readonly queueFocus: Signal<number>;
   private readonly queueSelected: Signal<number>;
   private readonly queueSort: Signal<null>;
+  /** Кадр вращения живой строки: двигается каждым принятым снимником, своего часа у экрана нет. */
+  private readonly activityFrame: Signal<number>;
 
   private themeMode: 'light' | 'dark';
   private shape: JvScreenShape;
@@ -333,6 +346,7 @@ export class JvApp {
     this.queueFocus = signal(0);
     this.queueSelected = signal(-1);
     this.queueSort = signal(null);
+    this.activityFrame = signal(0);
 
     this.catalogBinding = bindCatalog({
       catalog: options.catalog,
@@ -584,9 +598,16 @@ export class JvApp {
     const workspace = new Group();
     workspace.setLayout({ direction: 'col' });
 
-    // «Разговор»: лента (Scroller с extent-thunk из CLI-TUI-16) + композер + кнопки.
+    // «Разговор»: лента (Scroller с extent-thunk из CLI-TUI-16) + живая строка шага +
+    // композер + кнопки.
     const feedScroller = createFeedScroller(this.snapshotSignal);
     this.areaOf.set(feedScroller, 'feed');
+    // Живая строка текущего шага (CLI-W2-5): одна retained-строка над композером, текст —
+    // из snapshot.activity. tool_*-кадры не печатаются в ленту (транзиентный status без
+    // event-отметки остаётся за ней, feed-view.ts), и это — единственное место экрана,
+    // где ход виден как ход. Пустой активности нет — строка пустая: она не выдумывает
+    // состояние за пределами хода.
+    const activityLine = new LiveText(() => this.activityText(), () => this.activityRole());
     const memo = new ComposerMemo({ value: this.draft });
     memo.onEnter = () => { void this.submitDraft(); };
     memo.onChanged = (text: string): void => {
@@ -609,6 +630,7 @@ export class JvApp {
     chatPage.add(col(
       { grow: 1 },
       grow(feedScroller),
+      fixed(activityLine, 1),
       row({ fixed: 4 }, grow(memo), col({ fixed: 12 }, fixed(sendButton, 2), fixed(stopButton, 2))),
     ));
 
@@ -640,12 +662,17 @@ export class JvApp {
       row(restoreButton, removeButton),
     ));
 
-    // «Контекст»: живое описание выбранного хода, не вторая лента.
+    // «Контекст»: живое описание выбранного хода, не вторая лента. Настройки чата
+    // (собеседник/модель/режим) — здесь же (CLI-W2-5): их читает тот же снимник и DTO,
+    // что видит реестр; отдельного источника «текущих настроек» у экрана нет.
     const contextPage = new Group();
     contextPage.add(col(
       { grow: 1 },
       new Text('Проект'), new LiveText(() => this.contextValue('project')),
       new Text('Чат'), new LiveText(() => this.contextValue('chat')),
+      new Text('Собеседник'), new LiveText(() => this.contextValue('persona')),
+      new Text('Модель'), new LiveText(() => this.contextValue('model')),
+      new Text('Режим'), new LiveText(() => this.contextValue('mode')),
       // Живая строка состояния красится ролью 'working' (CLI-W2-4): во время хода
       // — цвет активности, в покое — обычный текст; смысл всегда в тексте строки.
       new Text('Состояние'), new LiveText(() => this.contextValue('state'), () => (this.busySignal.peek() ? 'working' : undefined)),
@@ -687,6 +714,7 @@ export class JvApp {
     handle(JvCommands.help, () => { void this.openHelpDialog(); });
     handle(JvCommands.commands, () => { void this.openCommandsDialog(); });
     handle(JvCommands.filter, () => { this.openFilter(); });
+    handle(JvCommands.settings, () => { void this.openSettingsDialog(); });
     handle(JvCommands.send, () => { void this.submitDraft(); });
     handle(JvCommands.queueRestore, () => { this.restoreFocusedRow(); });
     handle(JvCommands.queueRemove, () => { this.removeFocusedRow(); });
@@ -914,7 +942,7 @@ export class JvApp {
       'F10 / Alt+П, В, М — открыть меню',
       'Tab / Shift+Tab — следующая / предыдущая область',
       'Ctrl+K — глобальный поиск · Ctrl+U — очередь',
-      'Ctrl+N — новый чат · Ctrl+T — сменить тему без потери состояния',
+      'Ctrl+N — новый чат · Ctrl+E — настройки чата · Ctrl+T — сменить тему без потери состояния',
       'Alt+1…3 — навигатор / разговор / контекст',
       'Enter в композере — отправить; во время хода — в очередь (одна клавиша:',
       'Shift+Enter живым терминалом от Enter не отличается — перенос не обещаем)',
@@ -970,10 +998,201 @@ export class JvApp {
     }
   }
 
+  /**
+   * Диалог настроек чата (CLI-W2-5): текущее состояние открытого чата и действия.
+   * Каждое действие — ровно один TuiActions.runCommand существующей команды («/new»,
+   * «/persona», «/model», «/mode»): у экрана нет своего пути к серверу. Создать чат —
+   * «/new» без флагов: умолчание режима остаётся серверному правилу (для чата с персоной
+   * — AcceptEdits), диалог его не подменяет. Нет открытого чата — нет и смены: действий
+   * создания, список один.
+   */
+  private async openSettingsDialog(): Promise<void> {
+    if (this.modalOpen) return;
+    this.modalOpen = true;
+    const size = this.shape.settingsDialog;
+    const settings = this.currentSettingsView();
+    const dialog = new Dialog({ title: ' Настройки чата ', width: size.width, height: size.height });
+    const rowAt = (text: string, y: number): void => {
+      dialog.add(at(new Text(text), 1, y, size.width - 2, 1));
+    };
+    type SettingsAction = { label: string; result: 'new' | 'persona' | 'model' | 'mode' };
+    const actions: SettingsAction[] = [{ label: 'Создать новый чат', result: 'new' }];
+    let listTop = 3;
+    if (settings === null) {
+      rowAt('Открытого чата нет: менять нечего. Создайте новый.', 1);
+    } else {
+      rowAt(`Собеседник: ${settings.personaId ?? '—'}`, 1);
+      rowAt(`Модель: ${settings.model ?? '—'}`, 2);
+      rowAt(`Режим: ${settings.mode ?? '—'}`, 3);
+      actions.push(
+        { label: 'Сменить собеседника', result: 'persona' },
+        { label: 'Сменить модель', result: 'model' },
+        { label: 'Сменить режим', result: 'mode' },
+      );
+      listTop = 5;
+    }
+    // Действия — существующий picker экрана (тот же ListView, что навигатор и поиск):
+    // выбор эмитит endModal, саму команду делает вызывающий — ровно одну, после закрытия.
+    const list = at(new ListView<SettingsAction>({
+      items: signal(actions),
+      getText: (item) => item.label,
+      onSelect: (_index, item) => { this.loop.endModal<string>(item.result); },
+    }), 1, listTop, size.width - 2, Math.max(1, size.height - 2 - listTop));
+    dialog.add(list);
+    this.window.add(dialog);
+    let result: string | undefined;
+    try {
+      result = await this.loop.execView<string>(dialog);
+    } finally {
+      this.window.remove(dialog);
+      this.modalOpen = false;
+    }
+    // Esc и закрытие без выбора — никакой команды: прежний выбор не меняется.
+    if (result === 'new') { void this.actions.runCommand('/new', []); return; }
+    if (result === 'persona' || result === 'model' || result === 'mode') {
+      await this.openSettingsPicker(result);
+    }
+  }
+
+  /**
+   * Выбор нового значения — второй шаг диалога настроек: тот же picker (ListView в Dialog),
+   * что навигатор и поиск. Варианты читаются теми же ручками, что команды «/persona» и
+   * «/model» без аргумента (personas/models ApiClient), режим — константой реестра с
+   * подписями MODE_CHOICES; опасный режим подписан опасным, а не молчит. Выбор — ровно
+   * один runCommand; отказ (Esc, закрытие, пустой список) — без команды и без изменения
+   * прежнего значения.
+   */
+  private async openSettingsPicker(kind: 'persona' | 'model' | 'mode'): Promise<void> {
+    if (this.modalOpen) return;
+    const chat = this.options.commandContext.ctx.current.chat;
+    if (chat === null || chat === undefined) return;
+    const context = this.options.commandContext;
+    const command = kind === 'persona' ? '/persona' : kind === 'model' ? '/model' : '/mode';
+    let items: Array<{ label: string; value: string }>;
+    try {
+      if (kind === 'persona') {
+        const personas: PersonaDto[] = await context.api.personas(context.token, context.ctx.current.projectId ?? undefined);
+        items = personas.map((persona) => ({ value: persona.id, label: `${persona.name} · ${persona.handle ?? '—'}` }));
+      } else if (kind === 'model') {
+        const options: ModelOptionDto[] = await context.api.models(context.token);
+        items = options.map((option) => ({ value: option.value, label: option.displayName === null || option.displayName === '' ? option.value : `${option.value} · ${option.displayName}` }));
+      } else {
+        items = MODE_CHOICES.map((choice) => ({
+          value: choice.mode,
+          label: choice.danger === true ? `${choice.mode} · ${choice.label} · опасно` : `${choice.mode} · ${choice.label}`,
+        }));
+      }
+    } catch {
+      // Отказ списка вариантов — существующий путь reportCommandError: строка ленты,
+      // не необработанный rejection; прежние настройки при этом не меняются.
+      void this.actions.runCommand(command, []);
+      return;
+    }
+    if (items.length === 0) {
+      this.options.live.presentExternal?.({ kind: 'print', text: 'Вариантов нет: список пуст.', style: 'muted' });
+      return;
+    }
+    this.modalOpen = true;
+    const size = this.shape.settingsDialog;
+    const titles = { persona: ' Собеседник чата ', model: ' Модель чата ', mode: ' Режим прав чата ' };
+    const dialog = new Dialog({ title: titles[kind], width: size.width, height: size.height });
+    const list = at(new ListView<{ label: string; value: string }>({
+      items: signal(items),
+      getText: (item) => item.label,
+      onSelect: (_index, item) => { this.loop.endModal<string>(item.value); },
+    }), 1, 1, size.width - 2, size.height - 2);
+    dialog.add(list);
+    this.window.add(dialog);
+    let value: string | undefined;
+    try {
+      value = await this.loop.execView<string>(dialog);
+    } finally {
+      this.window.remove(dialog);
+      this.modalOpen = false;
+    }
+    if (value === undefined) return;
+    // Ровно одна смена: дальше — guard реестра (trySettingsChange) и settingsChanged
+    // контроллера с ответом сервера; он же поднимает новый снимник — экран обновится
+    // подпиской, повторного open и второй правки здесь нет.
+    await this.actions.runCommand(command, [value]);
+  }
+
+  /**
+   * Текущие настройки открытого чата: то, что знает живой канал (он видел session_started
+   * и ответы смены), иначе — DTO момента открытия. Тот же приоритет, что currentSettings()
+   * реестра; ничего не додумывается: null остаётся null.
+   */
+  private currentSettingsView(): { model: string | null; mode: string | null; personaId: string | null } | null {
+    const live = this.options.live.settings?.();
+    if (live !== null && live !== undefined) return live;
+    const chat = this.options.commandContext.ctx.current.chat;
+    if (chat === null || chat === undefined) return null;
+    return {
+      model: typeof chat.model === 'string' && chat.model !== '' ? chat.model : null,
+      mode: typeof chat.mode === 'string' && chat.mode !== '' ? chat.mode : null,
+      personaId: typeof chat.personaId === 'string' && chat.personaId !== '' ? chat.personaId : null,
+    };
+  }
+
+  /**
+   * Живая строка состояния «Контекста» — о текущем шаге хода, а не только «модель
+   * отвечает»: та же строка, что рисует строка над композером.
+   */
+  private stateText(): string {
+    const activity = this.activityText();
+    if (activity.length > 0) return activity;
+    return this.busySignal() ? 'Модель отвечает · Enter ставит в очередь' : 'Готов к сообщению';
+  }
+
+  /**
+   * Текст живой строки шага (CLI-W2-5) — ровно из snapshot.activity: фазы называет кадр
+   * контроллера, здесь ничего не додумывается. Имя инструмента и метка этапа — из тех же
+   * кадров: сначала sanitizeForTerminal (OSC/CSI не должны дойти до строки), потом
+   * усечение по cells (длина чужого имени не вытесняет подсказки строки). Символ вращения
+   * — библиотечный набор SPINNERS.dots, его фаза — revision снимника: новый кадр вида
+   * двигает кадр строки, отдельного часа у экрана нет. Нет активности — пустая строка:
+   * за пределами хода «текущего шага» нет (тот же смысл, что у Activity в snapshot.ts).
+   */
+  private activityText(): string {
+    // Сигналы читаются вызовом (не peek): строка подписана на них сама и перекрашивается
+    // на каждый новый кадр, а не зависит от того, перерисовалось ли что-то другое.
+    const frame = this.activityFrame();
+    const snapshot = this.snapshotSignal();
+    const activity = snapshot.activity;
+    if (activity === null) return '';
+    const frames = SPINNERS.dots;
+    const glyph = frames[frame % frames.length] ?? '·';
+    const tool = activity.toolName === undefined
+      ? null
+      : truncateToCells(sanitizeForTerminal(activity.toolName), ACTIVITY_TOOL_MAX_CELLS);
+    switch (activity.phase) {
+      case 'thinking': return `${glyph} Размышление…`;
+      case 'tool': return `${glyph} Инструмент${tool === null ? '' : `: ${tool}`}…`;
+      case 'running': return `${glyph} Инструмент${tool === null ? '' : `: ${tool}`} выполняется…`;
+      case 'progress': {
+        const label = activity.label === undefined
+          ? ''
+          : ` · ${truncateToCells(sanitizeForTerminal(activity.label), ACTIVITY_LABEL_MAX_CELLS)}`;
+        return `${glyph} Инструмент${tool === null ? '' : `: ${tool}`}${label}…`;
+      }
+      case 'completed':
+        // Кадр tool_result называет свой toolUseId, а не имя: при параллельных вызовах
+        // прежнее имя было бы неправдой о завершённом — строка говорит «завершён», не «какой».
+        return activity.completedWith === 'error' ? `${glyph} Инструмент завершился ошибкой` : `${glyph} Инструмент завершён`;
+    }
+  }
+
+  /** Цвет живой строки — роль 'working' только во время хода: смысл всегда несёт текст. */
+  private activityRole(): StatusRoleName | undefined {
+    return this.busySignal.peek() ? 'working' : undefined;
+  }
+
   // ————— состояние и снимники —————
 
   private onSnapshot(snapshot: SessionSnapshot): void {
     this.snapshotSignal.set(snapshot);
+    // Новый кадр вида двигает кадр живой строки: тот же ритм, что у ленты, своего часа нет.
+    this.activityFrame.update((n) => n + 1);
     this.refreshState();
     if (snapshot.permissionCount > 0) void this.openPermissionDialog();
   }
@@ -1163,12 +1382,19 @@ export class JvApp {
       : `Ожидают отправки: ${count}. Enter в композере во время хода добавляет сюда, а не запускает параллельный ход.`;
   }
 
-  private contextValue(key: 'project' | 'chat' | 'state' | 'queue'): string {
+  private contextValue(key: 'project' | 'chat' | 'persona' | 'model' | 'mode' | 'state' | 'queue'): string {
     const context = this.options.commandContext.ctx.current;
     if (key === 'project') return context.projectName;
     if (key === 'chat') return context.chat?.name ?? 'Новый чат';
-    if (key === 'state') return this.busySignal.peek() ? 'Модель отвечает · Enter ставит в очередь' : 'Готов к сообщению';
-    return `${this.queueRows.peek().length} сообщ.`;
+    if (key === 'state') return this.stateText();
+    if (key === 'queue') return `${this.queueRows.peek().length} сообщ.`;
+    // Настройки текущего чата: то, что знает живой канал, иначе — DTO момента открытия
+    // (тот же приоритет, что currentSettings() реестра). Ничего не додумывается:
+    // неизвестное показано как «—».
+    const settings = this.currentSettingsView();
+    if (key === 'persona') return settings?.personaId ?? '—';
+    if (key === 'model') return settings?.model ?? '—';
+    return settings?.mode ?? '—';
   }
 
   // ————— форма и тема —————

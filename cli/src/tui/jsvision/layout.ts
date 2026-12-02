@@ -38,6 +38,8 @@ export type JvScreenShape = {
   dialog: Size2D;
   /** Размер Dialog'а разрешения (компактный: вопрос и две кнопки). */
   permissionDialog: Size2D;
+  /** Размер Dialog'а настроек (CLI-W2-5): строки текущего состояния + список действий. */
+  settingsDialog: Size2D;
 };
 
 function clampSize(value: number, min: number, max: number): number {
@@ -58,6 +60,9 @@ export function jvScreenShape(size: Size2D): JvScreenShape {
       navWidth,
       dialog: { width: clampSize(width - 4, 30, 46), height: clampSize(height - 4, 8, 20) },
       permissionDialog: { width: clampSize(width - 4, 30, 44), height: clampSize(height - 4, 7, 9) },
+      // На 120 колонок — 44: строки режимов длинные, их обрезает ListView по ширине,
+      // но окно выбора не должно становиться уже самой подписи действия.
+      settingsDialog: { width: clampSize(width - 4, 30, 44), height: clampSize(height - 4, 9, 14) },
     };
   }
   // Узкий режим: SplitView нет; Dialog'ы — на всю оставшуюся ширину, но не во весь экран.
@@ -67,5 +72,6 @@ export function jvScreenShape(size: Size2D): JvScreenShape {
     navWidth: 0,
     dialog: { width: clampSize(width - 4, 20, 46), height: clampSize(height - 4, 8, 20) },
     permissionDialog: { width: clampSize(width - 4, 20, 44), height: clampSize(height - 4, 7, 9) },
+    settingsDialog: { width: clampSize(width - 4, 20, 44), height: clampSize(height - 4, 9, 14) },
   };
 }

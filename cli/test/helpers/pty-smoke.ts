@@ -17,7 +17,12 @@
 //  • resize 50→80: на 50 колонках навигатора нет (компактная форма B с Dialog'ом),
 //    после смены размера панель «Проекты» снова на экране (полный кадр библиотеки);
 //  • wheel над лентой меняет прокрутку (нижние строки истории становятся видимыми);
-//  • Memo принимает набранный текст (он в кадре) и Ctrl+D (EOF) выходит кодом 0.
+//  • Memo принимает набранный текст (он в кадре) и Ctrl+D (EOF) выходит кодом 0;
+//  • живой ход несёт в ленту ответ и «Итог: …» (probe/live-feed-probe.ts --fast:
+//    runLive() в pty с настоящим контроллером и фейковым хабом) — блокёр приёмки
+//    CLI-TUI-18;
+//  • Ctrl+F и набор «zzzy» + Backspace в поле фильтра навигатора — в кадре ровно «zzz»,
+//    Alt+X после этого выходит (дефект Н1: до правки доходил только первый символ).
 //
 // Запуск: AIH_PTY=1 node test/helpers/pty-smoke.ts
 
@@ -380,6 +385,56 @@ async function checkFeedWheelMemo(serverUrl: string, dir: string): Promise<Outco
   return { ok: true, note: `wheel сдвигает прокрутку ленты (лента-${plainMax} → лента-${scrolledMax}); Memo принял текст; Ctrl+D — выход 0` };
 }
 
+/**
+ * Живой набор в поле фильтра навигатора (дефект Н1 живой приёмки CLI-TUI-18): Ctrl+F,
+ * «zzzy» и Backspace — в конечном кадре ровно «zzz» (весь набор дошёл, Backspace принят),
+ * Alt+X после этого выходит.
+ * До правки доходил только первый символ: подписчик стора строил строки через
+ * filterScope, пересчёт порядка звал подписчика снова, рекурсия доходила до дна стека,
+ * и outer-signal оставался со прежними строками; дальше ввод к приложению не доходил
+ * вовсе (Alt+X не выходил).
+ */
+async function checkFilterTyping(serverUrl: string, dir: string): Promise<Outcome> {
+  const cmd = [
+    'stty rows 24 cols 80 < /dev/tty',
+    `timeout --foreground 20 node ${INDEX_TS} --tui --server ${serverUrl}`,
+    'rc=$?',
+    'echo "rc=$rc"',
+  ].join('\n');
+  // Набор «zzzy» и Backspace: в конечном кадре остаётся ровно «zzz» — это одновременно
+  // и «весь набранный дошёл», и «Backspace принят» (один накопленный кадр, без
+  // сравнения двух прогонов).
+  const run = await runPty(cmd, { XDG_CONFIG_HOME: dir }, [[3000, '\x06'], [3800, 'zzzy'], [4600, '\x7f'], [5400, '\x1bx']]);
+  const out = run.out;
+  if (!out.includes('\x1b[?1049h')) return { ok: false, note: 'TUI не открылся' };
+  if (!hasTypedText(out, 'zzz')) return { ok: false, note: 'в поле фильтра нет набранного целиком «zzz» (доходит только часть)' };
+  if (hasTypedText(out, 'zzzy')) return { ok: false, note: 'Backspace не принят: в поле остался «zzzy»' };
+  if (!out.includes('rc=0')) return { ok: false, note: 'Alt+X после набора и Backspace не вышел кодом 0' };
+  return { ok: true, note: 'Ctrl+F + «zzzy» + Backspace — в поле ровно «zzz»; Alt+X — выход 0' };
+}
+
+/**
+ * Живой ход и его итог в ленте (блокёр живой приёмки CLI-TUI-18): настоящий JvApp.runLive()
+ * в настоящем PTY, настоящий ChatSessionController с фейковым хабом, дающим text_delta и
+ * result. Делает это test/probe/live-feed-probe.ts — он сам поднимает себя в pty и печатает
+ * вердикт; здесь участие в наборе и проверка вердикта (тот же метод, что остальные строки).
+ */
+async function checkLiveTurnAnswer(): Promise<Outcome> {
+  const probe = path.join(HERE, '..', 'probe', 'live-feed-probe.ts');
+  const child = spawn('node', [probe, '--fast'], {
+    cwd: path.join(HERE, '..', '..'),
+    env: { ...process.env, TERM: 'xterm-256color' },
+  });
+  let out = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk: string) => { out += chunk; });
+  const code = await new Promise<number | null>((resolve) => { child.on('close', resolve); });
+  const verdict = out.split('\n').find((line) => line.startsWith('probe: ')) ?? '';
+  if (!verdict) return { ok: false, note: `проба живой ленты не дала вердикта (exit=${code})` };
+  if (!/user=ok answer=ok итог=ok/.test(verdict)) return { ok: false, note: `живой ход не донёс в кадр ответ или итог: ${verdict.trim()}` };
+  return { ok: true, note: `живой ход: «Вы:», ответ и «Итог:» в кадре — ${verdict.trim()}` };
+}
+
 async function main(): Promise<void> {
   const skip = skipReason();
   if (skip !== null) {
@@ -400,6 +455,8 @@ async function main(): Promise<void> {
     checks.push(['compact-at-50', await checkCompactAt50(server.url, dir)]);
     checks.push(['resize-split-50-to-80', await checkResizeSplitView(server.url, dir)]);
     checks.push(['feed-wheel-memo', await checkFeedWheelMemo(server.url, dir)]);
+    checks.push(['live-turn-answer', await checkLiveTurnAnswer()]);
+    checks.push(['filter-typing', await checkFilterTyping(server.url, dir)]);
   } finally {
     server.close();
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* временный каталог */ }

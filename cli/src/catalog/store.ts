@@ -218,12 +218,21 @@ export class CatalogStore {
     this.#touch();
   }
 
-  /** Границы пересчёта порядка: снимок, явный refresh, смена фильтра/запроса (§5). */
+  /**
+   * Границы пересчёта порядка: снимок, явный refresh, смена фильтра/запроса (§5).
+   *
+   * Пересчёт — часть ЧТЕНИЯ (его зовут filterScope/searchChats) и поэтому сам ничего
+   * не объявляет: #touch() отсюда зацикливал читателя — подписчик на сторе строит
+   * строки через filterScope, тот снова звал recomputeOrder, и рекурсия росла до
+   * дна стека (RangeError гасился catch-ом в #touch, и outer-сигнал оставался со
+   * прежними строками: поле фильтра отвечало только на первый символ — дефект Н1
+   * приёмки CLI-TUI-18). О настоящем изменении данных объявляет тот, кто его сделал:
+   * applyScope/applyStatusChanged/applyRenamed и прочие #touch-пути стора.
+   */
   recomputeOrder(scopeKey: string): void {
     const ids = this.#chatIdsByScope.get(scopeKey);
     if (!ids) return;
     ids.sort((a, b) => compareRows(this.#chats.get(a)!, this.#chats.get(b)!));
-    this.#touch();
   }
 
   scopeState(scopeKey: string): Readonly<ScopeState> | undefined {

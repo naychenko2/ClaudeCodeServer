@@ -1159,6 +1159,9 @@ function searchFooterText(search: SearchSnapshot): { text: string; style: StyleI
     }
     return { text: `${pluralChats(search.rows.length)} · результаты неполные`, style: 'accent' };
   }
+  // Футер обещает ровно то, что было: локальный title-fallback сети ещё не видел,
+  // и content-поиска в его выдаче нет (contentSearched ставит только ответ сервера).
+  if (!search.contentSearched) return { text: `${pluralChats(search.rows.length)} · по названиям`, style: 'meta' };
   return { text: `${pluralChats(search.rows.length)} · названия и сообщения`, style: 'meta' };
 }
 

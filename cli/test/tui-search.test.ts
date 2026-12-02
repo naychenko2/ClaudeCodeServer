@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 
 import type { FetchImpl } from '../src/api/client.ts';
 import type { ChatSearchResponseDto } from '../src/api/types.ts';
+import { searchPageSize, type SearchRow } from '../src/tui/view.ts';
 import { makeHarness, type Harness } from './helpers/tui-harness.ts';
 
 const KEY_CTRL_K = '\x0b';
@@ -83,13 +84,100 @@ function response(
   };
 }
 
+/**
+ * Эмулятор терминала по сырым записям: только подчёркивание. Курсорные CSI двигают
+ * позицию, SGR 0/4/24 включают и гасят атрибут — всё остальное (цвет, фон) для пробы
+ * не важно. Так проверяется то, что реально увидел бы терминал: ячейка помнит
+ * последний активный на момент записи атрибут.
+ */
+function underlineGrid(chunks: string[], width: number, height: number): boolean[][] {
+  const grid: boolean[][] = [];
+  for (let row = 0; row < height; row += 1) grid.push(new Array<boolean>(width).fill(false));
+  const stream = chunks.join('');
+  let row = 0;
+  let col = 0;
+  let underline = false;
+  let i = 0;
+  while (i < stream.length) {
+    const rest = stream.slice(i);
+    // eslint-disable-next-line no-control-regex
+    const cursor = /^\x1b\[(\d+);(\d+)H/.exec(rest);
+    if (cursor !== null) {
+      row = Number(cursor[1]) - 1;
+      col = Number(cursor[2]) - 1;
+      i += cursor[0].length;
+      continue;
+    }
+    if (rest.startsWith('\x1b[?2026h') || rest.startsWith('\x1b[?2026l')) {
+      i += 7;
+      continue;
+    }
+    if (rest.startsWith('\x1b[')) {
+      // eslint-disable-next-line no-control-regex
+      const sgr = /^\x1b\[([0-9;]*)m/.exec(rest);
+      if (sgr !== null) {
+        for (const raw of sgr[1]!.split(';')) {
+          const code = Number(raw === '' ? '0' : raw);
+          if (code === 0 || code === 24) underline = false;
+          else if (code === 4) underline = true;
+        }
+        i += sgr[0].length;
+        continue;
+      }
+      // eslint-disable-next-line no-control-regex
+      const other = /^\x1b\[[0-9;?]*[a-zA-Z]/.exec(rest);
+      i += other === null ? 2 : other[0].length;
+      continue;
+    }
+    const ch = rest[0]!;
+    if (ch === '\n') {
+      row += 1;
+      col = 0;
+      i += 1;
+      continue;
+    }
+    if (row >= 0 && row < height && col >= 0 && col < width) grid[row]![col] = underline;
+    col += 1;
+    i += 1;
+  }
+  return grid;
+}
+
+/** Строка выдачи для юнит-тестов searchPageSize: имя, проект и необязательный фрагмент. */
+function searchRow(id: string, scopeName: string, snippet: boolean): SearchRow {
+  return {
+    chatId: id,
+    name: id,
+    scopeName,
+    dateText: '',
+    nameMatch: null,
+    snippet: snippet ? [{ text: 'фрагмент', match: false }] : null,
+  };
+}
+
+/** Независимая от реализации проверка: ЛЮБЫЕ n подряд идущих строк помещаются в available. */
+function anyPageFits(rows: readonly SearchRow[], available: number, size: number): boolean {
+  for (let start = 0; start + size <= rows.length; start += 1) {
+    let lines = 0;
+    let scope: string | null = null;
+    for (let at = start; at < start + size; at += 1) {
+      const row = rows[at]!;
+      lines += 1 + (row.snippet !== null && row.snippet.length > 0 ? 1 : 0) + (row.scopeName === scope ? 0 : 1);
+      scope = row.scopeName;
+    }
+    if (lines > available) return false;
+  }
+  return true;
+}
+
 function openSearch(h: Harness): void {
   h.feed(KEY_CTRL_K);
 }
 
 test('Ctrl+K: оверлей в текущем контексте, title-fallback виден до сети', async () => {
   const { fetchImpl } = queuedFetch();
-  const h = makeHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  // Пауза длиннее теста: проверяется именно fallback ДО сети, а не «загрузка».
+  const h = makeHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: 10_000 });
   openSearch(h);
   h.feed('Личный');
   await tick();
@@ -99,6 +187,9 @@ test('Ctrl+K: оверлей в текущем контексте, title-fallbac
   // Каталог уже знает «Личный чат»: совпадение по названию видно сразу, без ответа сервера.
   assert.ok(buffer.find('Личный чат'), 'title-fallback не показан до удалённого ответа');
   assert.ok(buffer.find('↑↓ выбор · Enter открыть · Ctrl+G охват · Esc закрыть'), 'нет подсказки клавиш');
+  // Сети ещё не было: футер не имеет права обещать поиск по сообщениям.
+  assert.ok(buffer.find('· по названиям'), 'футер fallback не сказал «по названиям»');
+  assert.equal(buffer.find('названия и сообщения'), null, 'футер fallback обещает content-поиск');
 });
 
 test('удалённый ответ: фрагмент сообщения plain-text с подсветкой, без markup', async () => {
@@ -369,4 +460,100 @@ test('SearchEpoch_LateResponseIgnored: два ответа в обратном �
   } finally {
     process.off('unhandledRejection', onUnhandled);
   }
+});
+
+test('подчёркивание несёт смысл только на совпадении: хвост фрагмента и дата — без 4', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE, color: true });
+  openSearch(h);
+  h.feed('поиск');
+  await settle();
+  pending[0]!.resolve(response([
+    {
+      id: 'u1',
+      name: 'Чат про погоду',
+      projectId: 'p1',
+      parts: [{ text: 'до ', match: false }, { text: 'поиск', match: true }, { text: ' после', match: false }],
+    },
+  ]));
+  await tick();
+
+  const buffer = h.buffer();
+  const at = buffer.find('до поиск после');
+  assert.ok(at, 'фрагмент выдачи не нарисован');
+  // Подчёркнут ровно сегмент «поиск»: хвост « после» и дата выбранной строки — нет.
+  const expected = Array.from({ length: 'поиск'.length }, (_unused, i) => `${at!.row}:${at!.col + 3 + i}`);
+  const grid = underlineGrid(h.raw(), 120, 36);
+  const actual: string[] = [];
+  for (let row = 0; row < 36; row += 1) {
+    for (let col = 0; col < 120; col += 1) {
+      if (grid[row]![col]) actual.push(`${row}:${col}`);
+    }
+  }
+  assert.deepEqual(actual, expected, 'подчёркивание протекло за пределы совпадения');
+});
+
+test('Ctrl+G вне открытого поиска задаёт охват следующего Ctrl+K', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  assert.ok(h.buffer().find('Ctrl+G → все'), 'нет подсказки охвата до поиска');
+
+  h.feed(KEY_CTRL_G);
+  await tick();
+  assert.ok(h.buffer().find('Все проекты · Ctrl+G → проект'), 'Ctrl+G вне поиска не сменил надпись');
+
+  openSearch(h);
+  h.feed('кот');
+  await settle();
+  assert.equal(pending.length, 1, 'запрос не ушёл');
+  const url = new URL(pending[0]!.url);
+  assert.equal(url.searchParams.get('global'), 'true', 'Ctrl+K сбросил охват в «текущий»');
+  assert.equal(url.searchParams.get('projectId'), null);
+  assert.ok(h.buffer().find('Поиск чатов · все проекты'), 'заголовок поиска не в глобальном охвате');
+});
+
+test('усечение страницей: complete=false с непустым nextCursor не обещает полноту', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  openSearch(h);
+  h.feed('кот');
+  await settle();
+
+  pending[0]!.resolve(response([{ id: 't1', name: 'Первый кот', projectId: 'p1' }], {
+    complete: false,
+    nextCursor: 'cursor-2',
+  }));
+  await tick();
+
+  const buffer = h.buffer();
+  assert.ok(buffer.find('1 чат · результаты неполные'), 'усечение по курсору не показано');
+  assert.equal(buffer.find('названия и сообщения'), null, 'неполная выдача обещает content-поиск');
+});
+
+test('searchPageSize: ни одна полная страница не превышает available строк кадра', () => {
+  const rows: SearchRow[] = [
+    searchRow('a', 'AI Home', true),
+    searchRow('b', 'AI Home', false),
+    searchRow('c', 'AI Home', true),
+    searchRow('d', 'Мастерская', true),
+    searchRow('e', 'Мастерская', false),
+    searchRow('f', 'Личное', true),
+    searchRow('g', 'Личное', true),
+  ];
+  for (const available of [1, 2, 3, 4, 5, 6, 7, 8, 12, 40]) {
+    const size = searchPageSize(rows, available);
+    assert.ok(size >= 1, `available=${available}: размер страницы меньше 1`);
+    assert.ok(size <= rows.length, `available=${available}: страница больше выдачи`);
+    // 1 — минимум функции: если даже одиночная строка не влезает (фрагмент + заголовок
+    // группы дороже available), возвращается 1 — это предел метода, не нарушение.
+    const fits = anyPageFits(rows, available, size) || (size === 1 && !anyPageFits(rows, available, 1));
+    assert.ok(fits, `available=${available}: страница ${size} не помещается`);
+  }
+  // Смешанные цены в одной странице: имя+фрагмент (3 строки) + имя (1) влезают в 4.
+  const mixed = [searchRow('a', 'AI Home', true), searchRow('b', 'AI Home', false)];
+  assert.equal(searchPageSize(mixed, 3), 1);
+  assert.equal(searchPageSize(mixed, 4), 2);
+  // available ≤ 0 — минимум одна строка.
+  assert.equal(searchPageSize(rows, 0), 1);
+  assert.equal(searchPageSize(rows, -5), 1);
 });

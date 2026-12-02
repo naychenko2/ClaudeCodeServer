@@ -457,6 +457,58 @@ public class ChatHistorySegmentCacheTests : IDisposable
         window!.Total.Should().Be(18);
     }
 
+    // Регрессия на дыру финального ревью (хвост W3): «ПерекрёстныеСборкиДвухЧатов» не ловит
+    // возврат глобального учёта при живом SweepOrphans — лишний каталог сносится следующей
+    // сборкой своего ключа, и счёт по каталогу остаётся 2. Дыра — не счёт, а читатель: при
+    // глобальном учёте keep — последний элемент глобальной очереди (чужая сборка), и
+    // поколение под активным читателем сносится чужими сборками; страница падает с кэша на
+    // полный путь. Сценарий: активный читатель держит поколение A → три сборки B → сборка A;
+    // читатель дочитает своё, а страница A остаётся на кэше. Обратная мутация: константный
+    // ключ учёта вместо csid (при живом SweepOrphans) краснит её — gen1(A) сносится третьей
+    // сборкой B, страница отвечает null.
+    [Fact]
+    public async Task АктивныйЧитательA_ЧужиеСборкиНеСносятЕгоПоколение_СтраницаAОстаётсяНаКэше()
+    {
+        var csidA = await SaveHistoryAsync(6);
+        var csidB = await SaveHistoryAsync(6);
+
+        var genA1 = await _sut.BuildAsync(csidA);
+        genA1.Should().NotBeNull();
+
+        // Активный читатель A закрепился за gen1(A) — он указатель в момент начала
+        var current = await _sut.ReadCurrentAsync(csidA);
+        current!.Generation.Should().Be(genA1);
+        var segmentPath = Path.Combine(CacheDirOf(csidA), genA1!, "00000000.json");
+        using var held = new FileStream(segmentPath, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+
+        // Три сборки чата B: ни очередь A, ни его каталоги не тронуты — ни одной сборки A
+        for (var cycle = 0; cycle < 3; cycle++)
+            (await _sut.BuildAsync(csidB)).Should().NotBeNull();
+        // Чужие сборки не роняют учёт A и не сносят его живое поколение: в каталоге ровно gen1
+        _sut.ObservedGenerations(csidA).Should().Equal([genA1]);
+
+        // Сборка A: gen1(A) — самый свежий снятый своего ключа, снос отложен
+        var genA2 = await _sut.BuildAsync(csidA);
+        genA2.Should().NotBeNull();
+        Directory.Exists(Path.Combine(CacheDirOf(csidA), genA1!)).Should().BeTrue(
+            "keep — самый свежий снятый своего ключа: его храним под активным читателем");
+
+        // Читатель дочитывает gen1(A) целиком — ровно прежняя история
+        var read = await _sut.ReadAsync(csidA, genA1!);
+        read.Should().NotBeNull();
+        read!.Messages.Count.Should().Be(18);
+
+        // Страница A остаётся на кэше: полное reset-окно материализовано и равно истории
+        // (полный путь при живом кэше — не путь этого ответа)
+        var window = await _sut.ReadWindowAsync(csidA, after: -1, fp: null, limit: null, before: null);
+        window.Should().NotBeNull("поколение под активным читателем не сносится чужими сборками");
+        window!.Reset.Should().BeTrue();
+        window.Messages.Count.Should().Be(18);
+        window.Messages[0].Should().BeOfType<StoredUserMessage>()
+            .Which.Text.Should().Be(new string('в', 150) + "0");
+    }
+
     // ——— C2: чтение окна страницы через сегменты ———
 
     // Ожидаемые чтения диска для окна [start,endExclusive): сегменты пересечения плюс

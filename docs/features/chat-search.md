@@ -264,3 +264,27 @@ PY
   (включая `chat-search/index.db`, `-wal`, `-shm` → `ShouldInclude=false` и
   `SkeletonKeys` без `chat-search`); `Guards.Tests` — HostCategory 2/2,
   HostPerClassRatchet 4/4, SubsystemBoundary 50/50. `BackupSchema.Version` не менялся.
+
+## Клиент CLI (JSVision, CS-6)
+
+Поиск живёт в `cli/src/tui/jsvision/search.ts`: `SearchSession` (состояние, debounce,
+epoch+abort) и `SearchRows` (список с подчёркиванием ровно на совпавшем сегменте).
+Dialog собирает `app.ts`; транспорт — `ApiClient.searchChats` с JWT, поэтому честные
+признаки ответа (`complete`, `indexState`, `contentSearched`) доходят до футера без
+подмены. Слой — язык JSVision (Dialog/Input/сигналы/роли темы), старые примитивы не
+тянутся.
+
+- `Ctrl+K` — окно поиска в текущем охвате; пока сеть молчит, показан мгновенный
+  title-fallback из `CatalogStore`, футер честно говорит «по названиям».
+- `Ctrl+G` — охват «текущий проект/Личное ↔ все проекты»: внутри окна перезапрашивает
+  выдачу, вне окна задаёт охват следующего `Ctrl+K` (выбор переживает закрытие).
+- `PgUp/PgDn` — страницы выдачи; `PgDn` на последней загруженной строке догружает
+  страницу по `nextCursor`, выбор переходит на первую новую строку.
+- `↑/↓` — выбор (фокус остаётся в поле ввода), `Enter` — открыть, `Esc` — закрыть;
+  `Ctrl+F` остаётся локальным фильтром списка и в сеть не ходит.
+- Поздние ответы и ошибки прежних запросов отбрасываются по epoch и abort —
+  `SearchEpoch_LateResponseIgnored` краснеет при снятии любой из двух защит.
+
+Проверка: `npm run build`, `typecheck`, `lint`, `test` в `cli/` — код 0; тест
+`cli/test/tui-jsvision-search.test.ts` (13 сценариев) покрывает клавиши, футер,
+подчёркивание и гонку поздних ответов.

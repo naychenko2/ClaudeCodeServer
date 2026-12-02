@@ -1,7 +1,8 @@
 // CatalogAdapter (CLI-TUI-16): строки собираются ровно методами живого шва —
-// scopeKeys/project/projectChatCount, chatsOf/filterScope/chat, searchChats с честным
-// SearchOutcome.complete, recentView поверх RecentSource.forProfile, subscribe/dispose.
-// Стор — настоящий CatalogStore: проверка на живой поверхности, не на фикстуре.
+// scopeKeys/project/projectChatCount, chatsOf/filterScope/chat, recentView поверх
+// RecentSource.forProfile, subscribe/dispose. Поиск в адаптере не живёт: им владеет
+// SearchSession (search.ts). Стор — настоящий CatalogStore: проверка на живой поверхности,
+// не на фикстуре.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -90,27 +91,6 @@ test('фильтр сужает текущий scope через filterScope', ()
   assert.deepEqual(b.chats.peek().map((c) => c.id), ['c1']);
   b.setFilter('');
   assert.equal(b.chats.peek().length, 2);
-});
-
-test('поиск: полный результат — complete=true; незагруженный scope — частичный остаётся частичным', () => {
-  const store = makeStore();
-  store.beginScopeLoad(projectScopeKey('p2'));
-  store.applyScope(projectScopeKey('p2'), 1, []); // все известные scope загружены
-  const b = makeBinding(store);
-  const full = b.runSearch('первый');
-  assert.ok(full.complete);
-  assert.deepEqual(full.chatIds, ['c1']);
-  const state = b.search.peek()!;
-  assert.equal(state.outcome.complete, true);
-  assert.deepEqual(state.rows.map((r) => r.chatId), ['c1']);
-  assert.equal(state.rows[0]!.scopeName, 'Альфа');
-
-  store.beginScopeLoad(projectScopeKey('p3')); // p3 появился, но не загружен → результат частичный
-  const partial = b.runSearch('ч');
-  assert.ok(!partial.complete);
-  assert.equal(partial.scopesLoaded, 3);
-  assert.equal(partial.scopesTotal, 4);
-  assert.equal(b.search.peek()!.outcome.complete, false);
 });
 
 test('recent: только свои records текущего профиля и известные каталогу id', () => {

@@ -127,8 +127,11 @@ public sealed class ChatSearchService(
 
         var moreTitles = titleTo < titleCount;
         var moreContent = hasContent && (content is null || !content.Complete || !contentExhausted);
-        var pageFull = items.Count == request.Limit;
-        var nextCursor = pageFull && (moreTitles || moreContent)
+        // Курсор — по факту продолжения в любой ветке, а НЕ по заполненности видимой
+        // страницы: postfilter (невидимый hit) и вытеснение content-дубля title-строкой
+        // дают короткую страницу при moreContent=true. Без курсора видимые совпадения за
+        // прочитанной порцией становятся недостижимы (контракт пагинации CS-4).
+        var nextCursor = moreTitles || moreContent
             ? EncodeCursor(fingerprint, titleTo, consumedContent)
             : null;
 

@@ -101,6 +101,68 @@ public class ChatSearchServiceTests : IDisposable
         seen.Should().BeEquivalentTo(chats.Select(c => c.Id), "все три чата достижимы");
     }
 
+    // ───── CS-4: курсор не теряется при короткой видимой странице ─────
+
+    // Postfilter выкинул невидимый hit: limit=1, первый content-hit удалён (его нет в живом
+    // каталоге сессий), второй видим. Страница пуста, но продолжение есть — nextCursor обязан
+    // быть непустым, иначе второй видимый hit недостижим.
+    [Fact]
+    public void Курсор_переживает_отсев_hit_постфильтром()
+    {
+        using var index = NewIndex();
+        var invisible = Chat("s1", "Удалённый чат");
+        var visible = Chat("s2", "Живой чат");
+        // Оба есть в индексе, но удалённого каталог не знает: видимый набор его не содержит,
+        // и постфильтр отбрасывает его hit. Порядок — session_id: s1 раньше s2.
+        Seed(index, invisible, "общее слово корпуса");
+        Seed(index, visible, "общее слово корпуса");
+        var service = NewService(index, NewIndexer(index, ready: true), new SessionCatalog(visible), new VisibleAccess());
+
+        var first = service.Search(UserId, Request("корпуса", limit: 1));
+
+        first.Items.Should().BeEmpty("первый content-hit невидим — постфильтр его выкинул");
+        first.Complete.Should().BeFalse("второй видимый hit ещё не прочитан");
+        first.NextCursor.Should().NotBeNull("продолжение достижимо, несмотря на пустую страницу");
+        first.ContentSearched.Should().BeTrue();
+
+        var second = service.Search(UserId, Request("корпуса", limit: 1, first.NextCursor));
+
+        second.Items.Should().ContainSingle("со второй страницы достаётся единственный видимый hit");
+        second.Items[0].Chat.Id.Should().Be(visible.Id);
+        second.Complete.Should().BeTrue("видимый корпус пройден до конца");
+        second.NextCursor.Should().BeNull();
+    }
+
+    // Title-строка вытеснила content-дубль того же чата: limit=2, единственный title-хит занял
+    // слот, а content-кандидат оказался тем же чатом и отброшен. Видимая страница короче limit,
+    // но за ней есть content-совпадение другого чата — nextCursor не теряется, и страница 2
+    // достаёт его без пересечения.
+    [Fact]
+    public void Курсор_переживает_вытеснение_content_дубля_title_строкой()
+    {
+        using var index = NewIndex();
+        var titled = Chat("s1", "корпуса");              // title-совпадение (exact)
+        var contentOnly = Chat("s2", "Чат без маркера"); // только content
+        Seed(index, titled, "общее слово корпуса");      // он же content-кандидат (дубль)
+        Seed(index, contentOnly, "общее слово корпуса");
+        var service = NewService(index, NewIndexer(index, ready: true), new SessionCatalog(titled, contentOnly), new VisibleAccess());
+
+        var first = service.Search(UserId, Request("корпуса", limit: 2));
+
+        first.Items.Should().ContainSingle("title-строка s1, её content-дубль вытеснен");
+        first.Items[0].Chat.Id.Should().Be(titled.Id);
+        first.Items[0].Match.Should().BeNull("строка пришла из title-ветки");
+        first.Complete.Should().BeFalse("content-совпадение второго чата за страницей");
+        first.NextCursor.Should().NotBeNull("продолжение обязано быть достижимо при неполной странице");
+
+        var second = service.Search(UserId, Request("корпуса", limit: 2, first.NextCursor));
+
+        second.Items.Should().ContainSingle();
+        second.Items[0].Chat.Id.Should().Be(contentOnly.Id);
+        second.Complete.Should().BeTrue("оба видимых совпадения достигнуты без пересечений");
+        second.NextCursor.Should().BeNull();
+    }
+
     // ───── M2: недогнанный корпус не обещает полноту ─────
 
     [Fact]

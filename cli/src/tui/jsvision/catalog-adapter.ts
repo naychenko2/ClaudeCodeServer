@@ -118,11 +118,16 @@ export function bindCatalog(options: BindCatalogOptions): CatalogBinding {
   const recentRows = (): RecentRow[] => {
     const records = catalog.recentView(recent.forProfile(), profile.serverUrl, profile.userId);
     const rows: RecentRow[] = [];
+    // Тот же текст фильтра, что сужает проекты и чаты (доработка CLI-TUI-12 старого
+    // экрана): по имени чата и имени проекта строки.
+    const q = filter.trim().toLowerCase();
     for (const record of records) {
       const chat = catalog.chat(record.chatId);
       if (!chat) continue; // recentView уже отбросил неизвестный id; повтор — защита от гонки.
       const projectName = record.projectId ? catalog.project(record.projectId)?.name ?? record.projectId : PERSONAL_NAME;
-      rows.push({ chatId: record.chatId, projectId: record.projectId, chatName: chat.name ?? 'Без названия', projectName });
+      const chatName = chat.name ?? 'Без названия';
+      if (q.length > 0 && !chatName.toLowerCase().includes(q) && !projectName.toLowerCase().includes(q)) continue;
+      rows.push({ chatId: record.chatId, projectId: record.projectId, chatName, projectName });
     }
     return rows;
   };

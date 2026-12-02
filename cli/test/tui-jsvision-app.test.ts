@@ -338,7 +338,9 @@ test('навигатор: «Enter К списку» из фильтра ведё
     assert.ok(h.frameText().includes('Личный чат'), 'выбор «Личного» не показал его чаты');
     h.key('enter'); // фокус остался на списке проектов — следующий Enter снимает выбор
     await settle();
-    h.key('tab'); // Tab от списка проектов — к списку чатов
+    // Цепочка фокуса навигатора: проекты → «Недавние» → чаты.
+    h.key('tab'); // Tab от списка проектов — к «Недавним»
+    h.key('tab'); // Tab от «Недавних» — к списку чатов
     h.key('enter'); // Enter по фокусной строке чата — открытие
     await settle();
     assert.deepEqual(h.log.opened, ['c1'], 'Enter по строке чата не открыл её');
@@ -446,6 +448,87 @@ test('композер: «Shift+Enter Строка» из статуса сня�
     const f = h.frameText();
     assert.ok(f.includes('Enter Отправить'), 'модель статуса композера не показана');
     assert.ok(!f.includes('Shift+Enter'), 'подсказка переноса, которого живой терминал не даёт');
+  } finally {
+    h.app.stop();
+  }
+});
+
+// ── доработка CLI-TUI-19 (финальное ревью dffa5720) ─────────────────────────────
+
+test('«Недавние» в навигаторе: записи показаны и открываются существующим /open, Enter и двойным кликом', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    assert.ok(h.locate('Недавние') !== null, 'в навигаторе нет раздела «Недавние»');
+    const row = h.locate('Чат мастерской');
+    assert.ok(row !== null, 'записи «Недавних» нет в списке');
+    h.click(row!.x, row!.y); // одиночный клик — только focus
+    assert.equal(h.log.opened.length, 0, 'одиночный клик открыл чат');
+    h.key('enter');
+    await settle();
+    assert.deepEqual(h.log.opened, ['c20'], 'Enter по строке «Недавних» не открыл чат');
+    const f = h.frameText();
+    assert.ok(f.includes('Чат мастерской'), 'заголовок не о открытом чате');
+    assert.ok(f.includes('Enter Открыть'), 'статус не о выделенной строке «Недавних»');
+
+    h.doubleClick(row!.x, row!.y); // второй вход — тот же путь, ровно один open
+    await settle();
+    assert.deepEqual(h.log.opened, ['c20', 'c20'], 'двойной клик дал не ровно один open');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('«Недавние» в компактном Dialog: двойной клик открывает чат и закрывает Dialog', async () => {
+  const h = makeJvHarness({ width: 50, height: 24 });
+  try {
+    h.key('1', { alt: true }); // компактная форма — Dialog «Проекты и чаты»
+    await settle();
+    assert.ok(h.frameText().includes('Недавние'), 'в Dialog нет раздела «Недавние»');
+    const row = h.locate('Чат мастерской');
+    assert.ok(row !== null, 'записи «Недавних» нет в Dialog');
+    h.doubleClick(row!.x, row!.y);
+    await settle();
+    assert.deepEqual(h.log.opened, ['c20'], 'двойной клик в Dialog не открыл «недавний» чат');
+    assert.ok(!h.frameText().includes('Проекты и чаты'), 'открытие из Dialog не закрыло сам Dialog');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('guard открытия: пока первый /use в полёте, второй выбор не трогает список и шапку', async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let useCalls = 0;
+  const h = makeJvHarness({
+    width: 120, height: 40,
+    // A-выбор («AI Home») идёт через реальный /use → GET /api/projects: он на gate,
+    // пока тест его не поднимет — «открытие в полёте» на настоящем реестре.
+    gateFetch: (url) => {
+      if (/\/api\/projects$/.test(url)) { useCalls += 1; return gate; }
+      return null;
+    },
+  });
+  try {
+    const a = h.locate('AI Home');
+    assert.ok(a !== null);
+    h.doubleClick(a.x, a.y); // A: список уже A, реестр на gate
+    await settle();
+    assert.ok(h.frameText().includes('Проектный чат'), 'список не о A');
+
+    const b = h.locate('Мастерская');
+    assert.ok(b !== null);
+    h.doubleClick(b.x, b.y); // B: пока A в полёте — intent подавлен ДО побочных эффектов
+    await settle();
+    // Список чатов остаётся на A: его второй чат — только в списке A (в «Недавних» его нет).
+    assert.ok(h.frameText().includes('Второй проектный'), 'список чатов переключился на B от подавленного intent');
+
+    release();
+    await settle();
+    const after = h.frameText();
+    assert.ok(after.includes('AI Home · Новый чат'), 'шапка не о A после завершения его /use');
+    assert.ok(after.includes('Проектный чат'), 'список не о A после release');
+    assert.equal(h.context.current.projectId, 'p1', 'контекст не о A');
+    assert.equal(useCalls, 1, 'подавленный intent дошёл до реестра');
   } finally {
     h.app.stop();
   }

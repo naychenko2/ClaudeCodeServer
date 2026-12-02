@@ -127,6 +127,22 @@ test('recent: только свои records текущего профиля и �
   assert.equal(rows[0]!.projectName, 'Альфа');
 });
 
+test('recent: тот же текст фильтра сужает по имени чата и имени проекта строки', () => {
+  const records: RecentOpenRecord[] = [
+    { serverUrl: PROFILE.serverUrl, userId: PROFILE.userId, chatId: 'c1', projectId: 'p1', openedAt: '2026-12-01T11:30:00Z' },
+    { serverUrl: PROFILE.serverUrl, userId: PROFILE.userId, chatId: 'c0', projectId: null, openedAt: '2026-12-01T11:29:00Z' },
+  ];
+  const b = makeBinding(makeStore(), records);
+  b.setFilter('альфа'); // по имени проекта строки
+  assert.deepEqual(b.recent.peek().map((r) => r.chatId), ['c1']);
+  b.setFilter('личный'); // по имени чата
+  assert.deepEqual(b.recent.peek().map((r) => r.chatId), ['c0']);
+  b.setFilter('нет-такого');
+  assert.equal(b.recent.peek().length, 0);
+  b.setFilter('');
+  assert.deepEqual(b.recent.peek().map((r) => r.chatId), ['c1', 'c0']);
+});
+
 test('recent личного чата: имя через chat(), проект — «Личное»', () => {
   const records: RecentOpenRecord[] = [
     { serverUrl: PROFILE.serverUrl, userId: PROFILE.userId, chatId: 'c0', projectId: null, openedAt: '2026-12-01T11:30:00Z' },

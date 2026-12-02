@@ -2,8 +2,8 @@
 // (createApplication без run(), кадры читаются через app.loop.renderRoot.buffer()).
 // Адаптеры — настоящие: живой CatalogStore, настоящий CommandRegistry (тот же реестр,
 // что читает REPL), FeedBackedRenderer → presentExternal живой сессии. Подставы —
-// живая сессия (FakeLive), каталог (FakeCatalog), «Недавние» (FakeRecent) и fake-fetch;
-// они перенесены сюда из уходящего tui-harness (CLI-TUI-19) без изменения поведения.
+// живая сессия (FakeLive), каталог (FakeCatalog), «Недавние» (FakeRecent) и fake-fetch:
+// они перенесены из прежнего tui-harness (CLI-TUI-19) без изменения поведения.
 
 import { resolveCapabilities } from '@jsvision/core';
 import type { ScreenBuffer } from '@jsvision/core';
@@ -360,6 +360,11 @@ export type JvHarnessOptions = {
    * ДО первого кадра (порядок «данные и замечание — до сборки», путь runTui).
    */
   lazy?: boolean;
+  /**
+   * Gate для fetch: для совпавшего URL ответ не вернётся, пока тест не поднимет gate —
+   * «открытое в полёте» на настоящем реестре (тот же приём, что blockOpen в tui-actions).
+   */
+  gateFetch?: (url: string) => Promise<void> | null;
 };
 
 export type JvHarness = {
@@ -406,23 +411,25 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
   const live = new FakeLive(log, commandRenderer);
   liveRef = live;
 
-  const fetchImpl: FetchImpl = (url: RequestInfo | URL) => {
+  const fetchImpl: FetchImpl = async (url: RequestInfo | URL) => {
     const target = String(url);
     // c2: «чат, которого сервер не отдаёт» — путь отказа открытия (404 → строка ленты).
     if (/\/api\/chats\/c2$/.test(target)) {
-      return Promise.resolve({
+      return {
         ok: false,
         status: 404,
         text: () => Promise.resolve('{}'),
         headers: new Headers(),
-      } as Response);
+      } as Response;
     }
-    return Promise.resolve({
+    const gate = options.gateFetch?.(target);
+    if (gate !== null && gate !== undefined) await gate;
+    return {
       ok: true,
       status: 200,
       text: () => Promise.resolve(JSON.stringify(bodyOf(target))),
       headers: new Headers(),
-    } as Response);
+    } as Response;
   };
   const api = new ApiClient(JV_PROFILE.serverUrl, fetchImpl);
 

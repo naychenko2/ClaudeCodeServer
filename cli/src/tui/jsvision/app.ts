@@ -1,8 +1,9 @@
 // JvApp — экран B (CLI-TUI-17/18): одно окно `Window` со схемой AI Home, SplitView
 // [навигатор | рабочая область], TabView «Разговор / Очередь / Контекст», лента в Scroller
-// (FeedView из CLI-TUI-16), многострочный композер Memo, очередь DataGrid,
-// поиск/permission/навигатор на узком экране — Dialog. Это основной TUI клиента:
-// runTui (index.ts) поднимает его через runLive(); headless-сборка start() — для тестов.
+// (FeedView из CLI-TUI-16), композер Memo (в живом терминале — одна строка: Enter с
+// Shift от Enter не отличается), очередь DataGrid, поиск/permission/навигатор на узком
+// экране — Dialog. Это основной TUI клиента: runTui (index.ts) поднимает его через
+// runLive(); headless-сборка start() — для тестов.
 //
 // Все действия экрана идут через именованные команды цикла (commands.ts) и TuiActions
 // (CLI-TUI-15): «один intent — один dispatch». Снимник — через SnapshotBinding с тем же
@@ -64,7 +65,7 @@ import type { CommandContext, CommandRegistry } from '../../terminal/commands.ts
 import type { CatalogLoader, CatalogSource, LiveScreen, RecentSource } from '../contracts.ts';
 import { TuiActions } from '../actions.ts';
 import { SnapshotBinding } from '../snapshot-binding.ts';
-import { bindCatalog, type CatalogBinding, type ChatRow, type ScopeRow, type SearchRow } from './catalog-adapter.ts';
+import { bindCatalog, type CatalogBinding, type ChatRow, type RecentRow, type ScopeRow, type SearchRow } from './catalog-adapter.ts';
 import { createFeedScroller } from './feed-view.ts';
 import { aiHomeThemes } from './theme.ts';
 import { JV_COMMAND_NAMES, JvCommands, jvKeymap, jvMenuBar, statusItemsFor, type StatusArea } from './commands.ts';
@@ -260,6 +261,8 @@ export class JvApp {
   private readonly navFilter: Signal<string>;
   private readonly projectsFocus: Signal<number>;
   private readonly projectsSelected: Signal<number>;
+  private readonly recentsFocus: Signal<number>;
+  private readonly recentsSelected: Signal<number>;
   private readonly chatsFocus: Signal<number>;
   private readonly chatsSelected: Signal<number>;
   private readonly queueFocus: Signal<number>;
@@ -321,6 +324,8 @@ export class JvApp {
     this.navFilter = signal('');
     this.projectsFocus = signal(0);
     this.projectsSelected = signal(-1);
+    this.recentsFocus = signal(0);
+    this.recentsSelected = signal(-1);
     this.chatsFocus = signal(0);
     this.chatsSelected = signal(-1);
     this.queueFocus = signal(0);
@@ -540,6 +545,15 @@ export class JvApp {
       selected: this.projectsSelected,
       onSelect: (_index, row) => { void this.selectScope(row); },
     });
+    // «Недавние» — последние успешные открытия всех проектов (тот же путь, что был у
+    // удалённого слоя): переход в другой чат — одним открытием через существующий /open.
+    const recents = new ListView<RecentRow>({
+      items: this.catalogBinding.recent,
+      getText: (row) => `${row.chatName}  ${row.projectName}`,
+      focused: this.recentsFocus,
+      selected: this.recentsSelected,
+      onSelect: (_index, row) => { void this.openChat(row.chatId); },
+    });
     const chats = new ListView<ChatRow>({
       items: this.catalogBinding.chats,
       getText: (row) => `${row.name}  ${row.timeText}`,
@@ -549,11 +563,12 @@ export class JvApp {
     });
     this.areaOf.set(filter, 'filter');
     this.areaOf.set(projects, 'projects');
+    this.areaOf.set(recents, 'recent');
     this.areaOf.set(chats, 'chats');
     // «Enter К списку» из модели статуса: ↓ в однострочном Input водит каретку, а не
     // список — без этой ветки Enter из фильтра не доходил до чатов (дефект Д2).
-    filter.onEnterTo = (): void => { this.focusFirstNavList(projects, chats); };
-    // Смена фильтра — тот же путь, что сужает список в старом экране: setFilter перечитывает
+    filter.onEnterTo = (): void => { this.focusFirstNavList(projects, recents, chats); };
+    // Смена фильтра — тот же путь, что сужал список в прежнем экране: setFilter перечитывает
     // сигналы текущего scope; поздний сигнал стора selected не меняет.
     filter.onMount(() => {
       filter.bind(() => { this.catalogBinding.setFilter(this.navFilter()); });
@@ -561,6 +576,8 @@ export class JvApp {
     host.add(fixed(filter, 1));
     host.add(new Text('Проекты'));
     host.add(grow(projects));
+    host.add(new Text('Недавние'));
+    host.add(grow(recents));
     host.add(new Text('Чаты'));
     host.add(grow(chats));
     return host;
@@ -692,7 +709,7 @@ export class JvApp {
   }
 
   /**
-   * Ctrl+Z — тот же путь, что raiseTstp старого экрана: self-raise SIGTSTP. В живом
+   * Ctrl+Z — тот же путь, что raiseTstp прежнего экрана: self-raise SIGTSTP. В живом
    * терминале его ловит единственный слушатель — хост библиотеки (soft-leave +
    * suspendSelf, а по SIGCONT — re-assert режимов и полный repaint последнего кадра,
    * core/host/signals.js); своего слушателя у экрана нет, мешать self-raise нечему.
@@ -783,11 +800,12 @@ export class JvApp {
 
   // ————— Dialog'ы: поиск, навигатор, справка, команды —————
 
-  /** «Enter К списку»: фокус в первый непустой список навигатора (проекты, затем чаты). */
-  private focusFirstNavList(projects: View, chats: View): void {
+  /** «Enter К списку»: фокус в первый непустой список навигатора (проекты, «Недавние», чаты). */
+  private focusFirstNavList(projects: View, recents: View, chats: View): void {
     const loop = this.loopSafe();
     if (loop === undefined) return;
     if (this.catalogBinding.scopes.peek().length > 0) { loop.focusInto(projects); return; }
+    if (this.catalogBinding.recent.peek().length > 0) { loop.focusInto(recents); return; }
     if (this.catalogBinding.chats.peek().length > 0) { loop.focusInto(chats); }
   }
 
@@ -853,31 +871,48 @@ export class JvApp {
     const size = this.shape.dialog;
     const dialog = new Dialog({ title: ' Проекты и чаты ', width: size.width, height: size.height });
     const input = at(new NavFilterInput({ value: this.navFilter, placeholder: 'Проект или чат…' }), 1, 1, size.width - 2, 1);
+    // Три списка под равными height'ами: заголовок каждой секции — разделитель (у списков
+    // нет рамок, это единственная граница между ними). Расчёт от внутренней высоты окна
+    // (rows 1..height-2): фильтр 1 + зазор 1 + (заголовок+список)×3 → listH ≤ (height-6)/3;
+    // на минимальном height=8 последней секции не хватает места — она обрезается рамкой.
+    const listH = Math.max(1, Math.floor((size.height - 6) / 3));
     const projects = at(new ListView<ScopeRow>({
       items: this.catalogBinding.scopes,
       getText: (row) => `${row.name} · ${row.chatCount}`,
       focused: this.projectsFocus,
       selected: this.projectsSelected,
       onSelect: (_index, row) => { void this.selectScope(row); },
-    }), 1, 3, size.width - 2, Math.floor((size.height - 5) / 2));
+    }), 1, 3, size.width - 2, listH);
+    const recents = at(new ListView<RecentRow>({
+      items: this.catalogBinding.recent,
+      getText: (row) => `${row.chatName}  ${row.projectName}`,
+      focused: this.recentsFocus,
+      selected: this.recentsSelected,
+      onSelect: (_index, row) => { this.loop.endModal<string>('open'); void this.openChat(row.chatId); },
+    }), 1, 4 + listH, size.width - 2, listH);
     const chats = at(new ListView<ChatRow>({
       items: this.catalogBinding.chats,
       getText: (row) => `${row.name}  ${row.timeText}`,
       focused: this.chatsFocus,
       selected: this.chatsSelected,
       onSelect: (_index, row) => { this.loop.endModal<string>('open'); void this.openChat(row.id); },
-    }), 1, 4 + Math.floor((size.height - 5) / 2), size.width - 2, Math.floor((size.height - 5) / 2));
+    }), 1, 5 + 2 * listH, size.width - 2, listH);
     // Та же модель статуса, что у панели: области Dialog'а зарегистрированы на время Dialog'а
     // и сняты с ним — статус говорит про выделенную строку, а не о прежней области.
     this.areaOf.set(input, 'filter');
     this.areaOf.set(projects, 'projects');
+    this.areaOf.set(recents, 'recent');
     this.areaOf.set(chats, 'chats');
-    input.onEnterTo = (): void => { this.focusFirstNavList(projects, chats); };
+    input.onEnterTo = (): void => { this.focusFirstNavList(projects, recents, chats); };
     // «Esc Очистить» в Dialog'е: пока фокус на фильтре, Esc снимает текст, а не закрывает
     // слой (прежний путь — Esc Dialog'а, и он закрывал диалог: дефект Д2).
     input.onClear = (): void => { this.navFilter.set(''); };
     dialog.add(input);
+    dialog.add(at(new Text('Проекты'), 1, 2, size.width - 2, 1));
     dialog.add(projects);
+    dialog.add(at(new Text('Недавние'), 1, 3 + listH, size.width - 2, 1));
+    dialog.add(recents);
+    dialog.add(at(new Text('Чаты'), 1, 4 + 2 * listH, size.width - 2, 1));
     dialog.add(chats);
     this.window.add(dialog);
     try {
@@ -885,7 +920,7 @@ export class JvApp {
     } finally {
       this.window.remove(dialog);
       this.modalOpen = false;
-      for (const view of [input, projects, chats]) this.areaOf.delete(view);
+      for (const view of [input, projects, recents, chats]) this.areaOf.delete(view);
     }
   }
 
@@ -1035,6 +1070,10 @@ export class JvApp {
       const index = this.projectsFocus.peek();
       return index >= 0 && index < this.catalogBinding.scopes.peek().length ? 'projects' : 'nav';
     }
+    if (area === 'recent') {
+      const index = this.recentsFocus.peek();
+      return index >= 0 && index < this.catalogBinding.recent.peek().length ? 'recent' : 'nav';
+    }
     if (area === 'chats') {
       const index = this.chatsFocus.peek();
       return index >= 0 && index < this.catalogBinding.chats.peek().length ? 'chats' : 'nav';
@@ -1050,6 +1089,11 @@ export class JvApp {
   // ————— действия списков и очереди —————
 
   private async selectScope(row: ScopeRow): Promise<void> {
+    // Открытие в полёте: экран consult'ит flag ДО своих побочных эффектов — выбор scope
+    // меняет список и шапку сразу (publish в адаптере), а runCommand вернул бы второй
+    // intent null уже после них: список показал бы B, контекст остался на A (вердикт
+    // финального ревью dffa5720, Blocker 1). Тот же порядок, что был в старом экране.
+    if (this.actions.isOpenInFlight()) return;
     this.catalogBinding.selectScope(row.scopeKey);
     // Выбор scope в списке — это ещё и выбор контекста существующей /use:
     // тот же реестр, что читает REPL. «Личное» — personal-путь реестра ('/use personal'):
@@ -1067,8 +1111,8 @@ export class JvApp {
   /**
    * Имя текущего scope для шапки и строки статуса — тот же выбранный, чьи чаты
    * показывает навигатор (selectedScope в catalog-adapter). «Личное» — короткая
-   * подпись личного scope (та же, что в списке и в старом экране), а не реестровый
-   * PERSONAL_LABEL с суффиксом «· чаты без проекта».
+   * подпись личного scope (та же, что в списке), а не реестровый PERSONAL_LABEL
+   * с суффиксом «· чаты без проекта».
    */
   private titleScopeName(): string {
     const scopeKey = this.catalogBinding.selectedScope();

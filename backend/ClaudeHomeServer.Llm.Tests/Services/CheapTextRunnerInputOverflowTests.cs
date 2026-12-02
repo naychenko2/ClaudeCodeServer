@@ -150,8 +150,8 @@ public class CheapTextRunnerInputOverflowTests
     {
         // c1: ночь на движке с окном 32768 (боевой NumCtx до правки Андрея) и промптом 80 000
         // симв. — отказ окна ДО вызова: движок не звался, облако и claude не звались.
-        // Число промпта поднято с 60 000 (Q1-S14): после NumPredict 8192 бюджет этого движка
-        // 73 472 симв., и 60 000-символьный промпт в него влезает — отказ не случился бы.
+        // После подъёма NumPredict ночного места до 16384 (02.12) бюджет этого движка 48 896
+        // симв. ((32768−16384)·3−256); 80 000-символьный промпт остаётся за границей — отказ есть.
         var engine = new FakeLocalClient();
         var (runner, http, claude, router) = Stand(engines: Engines(engine));
         var budget = BudgetOf(router, LocalActionCatalog.WikiNightly, EngineNumCtx);

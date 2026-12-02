@@ -188,12 +188,16 @@ public class LocalActionRoutingTests
     public void ProfileFor_ПерМестныеNumPredictИTimeoutMsПобеждаютПрофиль()
     {
         var router = Router(new() { ["Ollama:Model"] = "qwen3:14b" });
-        foreach (var key in new[] { LocalActionCatalog.WikiIngest, LocalActionCatalog.WikiNightly })
-        {
-            var spec = router.ProfileFor(key);
-            Assert.Equal(8_192, spec.NumPredict); // Q1-S14: 16 384 → 8 192
-            Assert.Equal(600_000, spec.TimeoutMs);
-        }
+        // Разбор источника по кнопке остаётся на 8192: его обрезков в данных ночи нет, и менять
+        // два места сразу нельзя — не поймём, что дало эффект.
+        var ingest = router.ProfileFor(LocalActionCatalog.WikiIngest);
+        Assert.Equal(8_192, ingest.NumPredict); // Q1-S14: 16 384 → 8 192 — не поднимается
+        Assert.Equal(600_000, ingest.TimeoutMs);
+        // Ночь поднимена обратно до 16384 (02.12): 12 из 36 чатов дали «вывод 8192 из лимита
+        // 8192» — обрезанный JSON, весь чат потерян. Прежний пин 8192 снят как причина отказа.
+        var nightly = router.ProfileFor(LocalActionCatalog.WikiNightly);
+        Assert.Equal(16_384, nightly.NumPredict); // 02.12: 8 192 → 16 384 — потолок поднят
+        Assert.Equal(600_000, nightly.TimeoutMs);
         // Сосед по профилю Large не тронут: doc-summary — значения профиля.
         var doc = router.ProfileFor(LocalActionCatalog.DocSummary);
         Assert.Equal(1024, doc.NumPredict);
@@ -214,7 +218,7 @@ public class LocalActionRoutingTests
             ["Ollama:Profiles:large:TimeoutMs"] = "120000",
         });
         var nightly = router.ProfileFor(LocalActionCatalog.WikiNightly);
-        Assert.Equal(8_192, nightly.NumPredict); // Q1-S14: 16 384 → 8 192
+        Assert.Equal(16_384, nightly.NumPredict); // 02.12: 8 192 → 16 384 — пер-местное значение каталога сильнее конфига профиля
         Assert.Equal(600_000, nightly.TimeoutMs);
         var doc = router.ProfileFor(LocalActionCatalog.DocSummary);
         Assert.Equal(2048, doc.NumPredict);
@@ -701,7 +705,7 @@ public class LocalActionRoutingTests
 
         result.Should().NotBeNull();
         engine.Calls.Should().Be(1, "шаг локали должен быть пройден ровно один раз");
-        engine.LastNumPredict.Should().Be(8_192, "пер-местный num_predict wiki-места (Q1-S14), не профильный 1024");
+        engine.LastNumPredict.Should().Be(16_384, "пер-местный num_predict ночного места (02.12: потолок поднят), не профильный 1024");
         engine.LastNumCtx.Should().Be(65_536, "пер-местный num_ctx wiki-места, не профильный 16384");
     }
 

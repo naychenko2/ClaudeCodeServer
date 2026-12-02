@@ -37,7 +37,7 @@ import {
   buildProjectPresetOffer, resolvePresetCardState, type PresetCardState,
 } from '../features/onboarding/ProjectPresetOffer';
 import { teamPlanningIndicatorVisible, resolvePlannerPersonaId, itemIdxToNodePos, computeJumpHidden } from '../lib/teamImplement';
-import { WINDOW_FIRST, WINDOW_STEP, effectiveHidden, localExpandHidden, serverPrependHidden, earlierControlVisible, compensateScrollTop, targetTopFor, removedAboveBoundary, documentTop, pickAnchorIndex } from '../lib/chatFeedWindow';
+import { WINDOW_FIRST, WINDOW_STEP, effectiveHidden, localExpandHidden, serverPrependHidden, earlierControlVisible, compensateScrollTop, targetTopFor, removedAboveBoundary, documentTop, pickAnchorIndex, sentinelFireGate } from '../lib/chatFeedWindow';
 import { EscalationStickyBanner, findOpenEscalations } from './chat/EscalationStickyBanner';
 import { setLastMechanic } from '../lib/lastMechanic';
 import { toRateWindows, worstWindow } from '../lib/rateLimit';
@@ -994,8 +994,11 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // Скролл-механика ленты (прилипание к низу, восстановление позиции, кнопка «вниз») — hooks/useChatScroll
   const {
     bottomRef, scrollRef, contentRef, composerWrapRef, composerH,
-    showScrollDown, scrolled, atBottomRef, handleMessagesScroll, scrollToBottom,
+    showScrollDown, scrolled, atBottomRef, handleMessagesScroll, scrollToBottom, scrollByUserRef,
   } = useChatScroll(session.id, items, isHistoryLoading, online, earlierActive);
+  // Взведён ли сентинел авто-догрузки: снимается первой же автодокачкой и взводится только
+  // после выхода сентинела из вьюпорта (lib/chatFeedWindow.sentinelFireGate, A3-3)
+  const sentinelArmedRef = useRef(true);
   // Компенсация перекоса «боковое поле слева против полосы прокрутки справа» — см.
   // lib/chatGutter. В обычном чате она держит колонку сообщений по центру окна; на
   // стене центрировать нечего (лента идёт во всю ширину колонки), там хук только
@@ -2791,6 +2794,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     earlierVisibleRef.current = null;
     earlierCycleRef.current = false;
     prependCompRef.current = null;
+    sentinelArmedRef.current = true;
   }, [session.id]);
   const hidden = effectiveHidden(hiddenCount, renderedItems.length);
   const visibleSlice = useMemo(
@@ -2830,6 +2834,10 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // Подгрузка более ранних сообщений: локальное раскрытие окна на шаг (когда сверху есть
   // загруженные узлы) или, когда оно раскрыто, запрос ранней страницы у сервера (A3).
   const showEarlier = useCallback(() => {
+    // Любое явное/автоматическое раскрытие окна гасит признак «въезд сентинела вызван
+    // прокруткой человека»: следующий колбэк IO этого же въезда (устаревшая запись до
+    // компенсации) серверную докачку не запустит (A3-3)
+    scrollByUserRef.current = false;
     // Цикл серверной докачки идёт — повторного входа нет (вердикт QA-2, п.3): сентинел
     // во время цикла остаётся в вьюпорте, IntersectionObserver зовёт showEarlier снова,
     // и новый вызов затирал полный снимок репера простым {h, top} — компенсация уходила
@@ -2887,7 +2895,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       }
       void loadEarlier();
     }
-  }, [hidden, earlierRequestable, isEarlierLoading, loadEarlier, renderedItems.length, items, scrollRef]);
+  }, [hidden, earlierRequestable, isEarlierLoading, loadEarlier, renderedItems.length, items, scrollRef, scrollByUserRef]);
   // Применение серверной докачки (A3): окно ставится так, чтобы видимые до запроса
   // узлы остались видимыми плюс один шаг WINDOW_STEP новой страницы. Пустой или
   // неудачный ответ (длина не изменилась) даёт 0 — окно прежнее.
@@ -3003,13 +3011,27 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     const root = scrollRef.current;
     if (!sentinel || !root || !earlierControlVisible(hidden, earlierRequestable)) return;
     const io = new IntersectionObserver(
-      entries => { if (entries.some(e => e.isIntersecting)) showEarlier(); },
+      // Авто-докачка только по пользовательскому скроллу и только по фронту въезда
+      // (lib/chatFeedWindow.sentinelFireGate, A3-3): программный scrollIntoView контрола
+      // и повторные записи IO после нашей компенсации раннюю страницу не грузят
+      entries => {
+        let fire = false;
+        for (const e of entries) {
+          const step = sentinelFireGate(
+            { armed: sentinelArmedRef.current, userScroll: scrollByUserRef.current },
+            e.isIntersecting,
+          );
+          sentinelArmedRef.current = step.armed;
+          if (step.fire) fire = true;
+        }
+        if (fire) showEarlier();
+      },
       // небольшой верхний запас — пачка подгружается чуть раньше касания края
       { root, rootMargin: '240px 0px 0px 0px' },
     );
     io.observe(sentinel);
     return () => io.disconnect();
-  }, [hidden, earlierRequestable, showEarlier, scrollRef]);
+  }, [hidden, earlierRequestable, showEarlier, scrollRef, scrollByUserRef]);
 
   // Фича — часть шапки (FP-C3): FeatureChatCard отдаёт ей три части (строка, кромка, тревога)
   // render-prop'ом; у чата без фичи — null, шапка как без неё, а дерево то же (без перемонтирования).

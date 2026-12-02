@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import {
   WINDOW_FIRST, WINDOW_STEP, initialHidden, effectiveHidden, localExpandHidden,
   serverPrependHidden, earlierControlVisible, compensateScrollTop,
-  targetTopFor, removedAboveBoundary, documentTop, pickAnchorIndex,
+  targetTopFor, removedAboveBoundary, documentTop, pickAnchorIndex, sentinelFireGate,
 } from '../chatFeedWindow';
 import { computeJumpHidden } from '../teamImplement';
 
@@ -223,6 +223,62 @@ describe('ChatPanel дошит до арифметики окна (A3)', () => {
     // несёт старт группы; метка элемента — его собственный индекс
     expect(CHAT_PANEL_SRC, 'элемент группы не помечен data-feed-upper').toContain('<div data-feed-index={idx} data-feed-upper={idx}');
     expect(CHAT_PANEL_SRC, 'одиночный узел не помечен data-feed-upper').toContain('<div key={`sp-${i}`} data-feed-index={i} data-feed-upper={i}');
+  });
+});
+
+describe('авто-докачка сентинелом: только фронт пользовательского скролла (A3-3)', () => {
+  // Дефект ee46c84d, край 39,9 px: до клика существовали два клиентских состояния
+  // (scrollTop 2124 и 2248, hidden 31 и 27) — стартовое окно разъезжалось, потому что
+  // сентинел срабатывал на ПРОГРАММНОМ scrollIntoView (браузер/Playwright подводит кнопку
+  // «Показать предыдущие» к верху перед кликом) и запускал вторую серверную докачку без
+  // действия человека. Гейт грузит только по пользовательскому скроллу и только по фронту
+  // пересечения.
+
+  it('программный сдвиг (scrollIntoView, компенсация) авто-докачку не запускает', () => {
+    const step = sentinelFireGate({ armed: true, userScroll: false }, true);
+    expect(step.fire).toBe(false);
+    expect(step.armed).toBe(true); // взведён: настоящий скролл ещё сработает
+  });
+
+  it('пользовательский скролл грузит ровно один раз на въезд', () => {
+    const first = sentinelFireGate({ armed: true, userScroll: true }, true);
+    expect(first.fire).toBe(true);
+    expect(first.armed).toBe(false);
+    // Повторная true-запись того же въезда (устаревшая запись IO после компенсации) — нет
+    const second = sentinelFireGate({ armed: first.armed, userScroll: true }, true);
+    expect(second.fire).toBe(false);
+  });
+
+  it('выход сентинела из вьюпорта взводит гейт заново', () => {
+    const out = sentinelFireGate({ armed: false, userScroll: true }, false);
+    expect(out.armed).toBe(true);
+    expect(out.fire).toBe(false);
+    expect(sentinelFireGate({ armed: out.armed, userScroll: true }, true).fire).toBe(true);
+  });
+
+  it('связка: клик по контролу → программный въезд → локальное раскрытие → повторный IO не грузит', () => {
+    // Сценарий спеки: клик Playwright подводит кнопку к верху (программный скролл),
+    // IO сообщает въезд. Пользовательского скролла не было — серверного запроса нет;
+    // клик по «(N)» даёт локальное раскрытие и гасит признак (showEarlier).
+    let state = { armed: true, userScroll: false };
+    state = sentinelFireGate(state, true);
+    expect(state.fire, 'программный въезд не грузит').toBe(false);
+    // дальше окно раскрылось локально (showEarlier), компенсация сдвинула ленту;
+    // устаревшая запись всё ещё true — но признак погашен, а гейт уже не взведён
+    expect(sentinelFireGate({ armed: state.armed, userScroll: false }, true).fire).toBe(false);
+  });
+
+  it('ChatPanel применяет гейт и гасит признак в showEarlier', () => {
+    expect(CHAT_PANEL_SRC, 'IO не через sentinelFireGate').toContain('sentinelFireGate(');
+    expect(CHAT_PANEL_SRC, 'showEarlier не гасит признак пользовательского скролла').toContain('scrollByUserRef.current = false;');
+    expect(CHAT_PANEL_SRC, 'признак сбрасывается при смене чата').toContain('sentinelArmedRef.current = true;');
+  });
+
+  it('useChatScroll различает жест прокрутки и программный сдвиг', () => {
+    expect(USE_CHAT_SCROLL_SRC, 'тип сдвига не фиксируется на самом событии scroll').toContain('scrollByUserRef.current = scrollGestureRef.current;');
+    expect(USE_CHAT_SCROLL_SRC, 'scroll-слушатель не навешен').toContain("el.addEventListener('scroll', onScroll, { passive: true });");
+    expect(USE_CHAT_SCROLL_SRC, 'колесо не помечает прокрутку пользовательской').toContain('const onWheel = () => { mark(); markScroll(); };');
+    expect(USE_CHAT_SCROLL_SRC, 'тач не помечает прокрутку пользовательской').toContain('const onTouch = () => { mark(); markScroll(); };');
   });
 });
 

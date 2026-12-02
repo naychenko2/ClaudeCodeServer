@@ -56,6 +56,16 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
   // где её застал первый кадр, то есть у начала.
   const atBottomRef = useRef(true);
   const userGestureRef = useRef(false);
+  // Был ли последний сдвиг ленты вызван ЖЕСТОМ ПРОКРУТКИ (колесо, тач, навигационные
+  // клавиши), а не программным scrollTop = … (восстановление позиции, компенсация prepend,
+  // scrollIntoView контрола). Нужен авто-докачке сентинелом (A3-3): программный сдвиг —
+  // не действие человека, по нему раннюю страницу не грузим, иначе клик по контролу
+  // («подвести кнопку к верху» → IO сработал → локальное раскрытие) даёт лишнюю серверную
+  // докачку и разъезжается стартовое окно ленты. mousedown сюда не входит: это может быть
+  // клик по контролу, а не перетаскивание полосы; клавиши/колесо/тач — всегда прокрутка.
+  const scrollGestureRef = useRef(false);
+  const scrollByUserRef = useRef(false);
+  const scrollGestureTimerRef = useRef(0);
   // scrollTop прошлого события: сдвиг вверх мимо низа отклеивает и без жеста (lib/chatStick)
   const lastTopRef = useRef(0);
   // Восстановление позиции чтения после reload: храним позицию + высоту ленты per-session.
@@ -161,6 +171,14 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
       window.clearTimeout(timer);
       timer = window.setTimeout(() => { userGestureRef.current = false; }, 400);
     };
+    // Жест прокрутки для авто-докачки сентинелом: окно шире, чем у прилипания (400 мс):
+    // инерция тача и медленное колесо продолжают двигать ленту после последнего события,
+    // и сентинел должен считать такой въезд пользовательским.
+    const markScroll = () => {
+      scrollGestureRef.current = true;
+      window.clearTimeout(scrollGestureTimerRef.current);
+      scrollGestureTimerRef.current = window.setTimeout(() => { scrollGestureRef.current = false; }, 1200);
+    };
     // Клавиатурная прокрутка идёт мимо ленты (фокуса у неё нет) — слушаем окно, но только
     // навигационные клавиши и не во время набора текста в композере.
     const NAV = ['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '];
@@ -169,16 +187,26 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
       mark();
+      markScroll();
     };
-    el.addEventListener('wheel', mark, { passive: true });
-    el.addEventListener('touchmove', mark, { passive: true });
-    el.addEventListener('mousedown', mark); // перетаскивание полосы прокрутки
+    // Тип каждого сдвига фиксируется на самом событии scroll: к моменту колбэка
+    // IntersectionObserver жест может уже истечь, а скролл — быть программным.
+    const onWheel = () => { mark(); markScroll(); };
+    const onTouch = () => { mark(); markScroll(); };
+    const onMousedown = () => mark(); // перетаскивание полосы прокрутки
+    const onScroll = () => { scrollByUserRef.current = scrollGestureRef.current; };
+    el.addEventListener('wheel', onWheel, { passive: true });
+    el.addEventListener('touchmove', onTouch, { passive: true });
+    el.addEventListener('mousedown', onMousedown);
+    el.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('keydown', onKey);
     return () => {
       window.clearTimeout(timer);
-      el.removeEventListener('wheel', mark);
-      el.removeEventListener('touchmove', mark);
-      el.removeEventListener('mousedown', mark);
+      window.clearTimeout(scrollGestureTimerRef.current);
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchmove', onTouch);
+      el.removeEventListener('mousedown', onMousedown);
+      el.removeEventListener('scroll', onScroll);
       window.removeEventListener('keydown', onKey);
     };
   }, []);
@@ -284,5 +312,6 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
   return {
     bottomRef, scrollRef, contentRef, composerWrapRef, composerH,
     showScrollDown, scrolled, atBottomRef, handleMessagesScroll, scrollToBottom,
+    scrollByUserRef,
   };
 }

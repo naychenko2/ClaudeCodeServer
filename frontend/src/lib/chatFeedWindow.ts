@@ -77,6 +77,25 @@ export const documentTop = (scrollTop: number, boxTop: number, containerTop: num
 export const removedAboveBoundary = (tops: number[], removed: number): number =>
   removed > 0 && tops.length > removed ? tops[removed] - tops[0] : 0;
 
+// Гейт авто-докачки сентинелом (A3-3, дефект ee46c84d: недетерминированный старт окна).
+// Сентинел над контролом «Показать предыдущие» грузит раннюю страницу, когда попал во
+// вьюпорт. Но IntersectionObserver сообщает и о въезде, вызванном НЕ прокруткой человека:
+// программный scrollIntoView (браузер/Playwright подводит кнопку к верху перед кликом),
+// пересчёт после нашей же компенсации. Такой въезд — не действие: локальное раскрытие
+// по клику и серверная докачка, запущенная сентинелом, складываются в лишний запрос и
+// разъезжается стартовое окно (замер QA: hidden 31/scrollTop 2124 против 27/2248 до клика).
+// Поэтому грузит только фронт пересечения (armed) и только при пользовательском скролле
+// (userScroll). Выход сентинела из вьюпорта взводит гейт заново: повторные true-записи
+// одного и того же въезда (устаревшие записи IO после коммита) нагрузку не повторяют.
+export const sentinelFireGate = (
+  state: { armed: boolean; userScroll: boolean },
+  intersecting: boolean,
+): { armed: boolean; userScroll: boolean; fire: boolean } => {
+  if (!intersecting) return { ...state, armed: true, fire: false };
+  if (!state.armed || !state.userScroll) return { ...state, fire: false };
+  return { ...state, armed: false, fire: true };
+};
+
 // Выбор репера: видимый элемент ленты с data-feed-upper (индекс его item'а), ближайший
 // к точке держания holdY. Это ниж вьюпорта, а не его центр (вердикт QA-2, п.2):
 // пересборка ленты (склейка стопок sub-item, группы по дням) меняет высоты карточек

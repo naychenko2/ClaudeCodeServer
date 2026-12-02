@@ -123,6 +123,30 @@ describe('состояния', () => {
     expect(search).toHaveBeenCalledTimes(1);
   });
 
+  it('чип «Завершён» + обычный режим: запрос — archived=exclude, архив не занимает страницу', async () => {
+    // Две оси различаются именно здесь: серверная ось (параметр archived) задаётся
+    // только режимом списка — чип статуса не просит у сервера архив. Клиентская ось
+    // (matchSearchItem) при этом живая: живой чат выполненной задачи показан,
+    // архивная строка — даже если сервер бы её вернула — отсечена и не даёт ложных
+    // «ничего не найдено» / «скрыто фильтрами».
+    const search = vi.spyOn(api.chats, 'search').mockResolvedValue(response([
+      { ...item('done-live'), chat: { ...session('done-live'), taskDone: true } },
+      { ...item('archived'), chat: { ...session('archived'), taskDone: true, isArchived: true } },
+    ]));
+    const done: ChatFilters = { ...defaultChatFilters(), statuses: ['active', 'waiting', 'error', 'done'] };
+    const props = { ...base, filters: done };
+    handle = mount(createElement(Host, props));
+    await act(async () => { vi.advanceTimersByTime(300); });
+    // запрос ушёл с exclude — архивные строки не занимают серверную страницу
+    expect(search.mock.calls[0][0]).toMatchObject({ archived: 'exclude' });
+    expect(renderState(handle, props)).toMatchObject({ status: 'results', ids: ['done-live'], rawCount: 2 });
+
+    // режим архива — ось 'only' независимо от чипа
+    renderState(handle, { ...props, filters: { ...done, archivedOnly: true } });
+    await act(async () => { vi.advanceTimersByTime(300); });
+    expect(search.mock.calls[1][0]).toMatchObject({ archived: 'only' });
+  });
+
   it('отказ — title-only состояние, без unhandled rejection', async () => {
     vi.spyOn(api.chats, 'search').mockRejectedValue({ status: 503, body: { code: 'search_unavailable' } });
     handle = mount(createElement(Host, base));

@@ -1,6 +1,7 @@
 // Поиск по чатам на экране B (CS-6 → JSVision): мгновенный title-fallback, удалённый запрос
 // с debounce, Ctrl+K/Ctrl+G/Ctrl+F, PgUp/PgDn и nextCursor, ↑/↓/Enter/Esc без потери
-// черновика, честный футер (complete/contentSearched), underline ровно на совпадении и
+// черновика, клик и колесо (один выбор, догрузка по краю), честный футер
+// (complete/contentSearched), underline ровно на совпадении, потолок меты строки и
 // epoch+abort против поздних ответов. Сервер заменён очередью ответов: тест сам решает,
 // когда и в каком порядке они придут.
 
@@ -12,7 +13,8 @@ import { Attr } from '@jsvision/ui';
 import type { FetchImpl } from '../src/api/client.ts';
 import type { ChatSearchResponseDto } from '../src/api/types.ts';
 import { relTimeText } from '../src/tui/jsvision/catalog-adapter.ts';
-import { JV_NOW, makeJvHarness, type JvHarness } from './helpers/jsvision-harness.ts';
+import { SearchSession } from '../src/tui/jsvision/search.ts';
+import { JV_NOW, makeJvHarness, makeJvStore, type JvHarness } from './helpers/jsvision-harness.ts';
 
 const DEBOUNCE = 1; // мс — тест не ждёт реальных 250
 
@@ -97,6 +99,28 @@ function response(
     contentSearched: true,
     ...patch,
   };
+}
+
+/**
+ * Фон ячейки текста в строке кадра: выбор (listSelected) красит строку целиком —
+ * «сколько строк подсвечено» меряется им, а не глазами в кадр. Ячейка берётся ровно
+ * на начале текста: первая видимая ячейка строки — рамка окна, а не выдача.
+ */
+function rowBackgrounds(h: JvHarness, needles: string[]): string[] {
+  const buffer = h.app.loop.renderRoot.buffer();
+  const frame = h.frame();
+  return needles.map((needle) => {
+    const lineIndex = frame.findIndex((text) => text.includes(needle));
+    assert.ok(lineIndex >= 0, `строка выдачи «${needle}» не найдена в кадре`);
+    const target = frame[lineIndex]!.indexOf(needle);
+    let visible = -1;
+    for (const cell of buffer.rows()[lineIndex]!) {
+      if (cell.width === 0) continue;
+      visible += 1;
+      if (visible === target) return String(cell.bg);
+    }
+    throw new Error(`колонка ${target} не найдена в строке`);
+  });
 }
 
 /** Подчёркнутые колонки строки кадра, где встречается needle (проверка атрибута в буфере). */
@@ -552,6 +576,258 @@ test('усечение страницей: complete=false с непустым ne
     const frame = h.frameText();
     assert.ok(frame.includes('1 чат · результаты неполные'), 'усечение по курсору не показано');
     assert.ok(!frame.includes('названия и сообщения'), 'неполная выдача обещает content-поиск');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('клик + стрелка: выбор один — Enter открывает цель стрелки, кликнутая строка не подсвечена', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeJvHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  try {
+    openSearch(h);
+    await tick();
+    h.typeText('кот');
+    await settle();
+    pending[0]!.resolve(response([
+      { id: 'k1', name: 'Первый кот', projectId: 'p1' },
+      { id: 'k2', name: 'Второй кот', projectId: 'p1' },
+    ]));
+    await settle();
+    const first = h.locate('Первый кот');
+    assert.ok(first !== null, 'первая строка не найдена в кадре');
+    h.click(first.x, first.y);
+    await tick();
+    h.key('down');
+    await tick();
+    // До правки клик ставил вторую метку (selected), и после стрелки подсвечивались обе строки.
+    const backgrounds = rowBackgrounds(h, ['Первый кот', 'Второй кот']);
+    assert.notEqual(backgrounds[0], backgrounds[1], 'кликнутая строка подсвечена вместе с focused');
+    h.key('enter');
+    await settle();
+    assert.deepEqual(h.log.opened, ['k2'], 'Enter открыл не цель стрелки');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('клик по двухлинейной строке: фрагмент и имя — один чат', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeJvHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  try {
+    openSearch(h);
+    await tick();
+    h.typeText('фраза');
+    await settle();
+    pending[0]!.resolve(response([
+      { id: 'm1', name: 'Первый с фрагментом', projectId: 'p1', parts: [{ text: 'до ', match: false }, { text: 'фраза', match: true }] },
+      { id: 'm2', name: 'Второй без фрагмента', projectId: 'p1' },
+    ]));
+    await settle();
+    const snippetLine = h.locate('до фраза');
+    assert.ok(snippetLine !== null, 'линия фрагмента не найдена в кадре');
+    h.click(snippetLine.x, snippetLine.y);
+    await tick();
+    h.key('enter');
+    await settle();
+    assert.deepEqual(h.log.opened, ['m1'], 'клик по фрагменту не выбрал его чат');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('PgDn по двухлинейным строкам: страница считается чатами, на краю — догрузка по cursor', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeJvHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  try {
+    openSearch(h);
+    await tick();
+    h.typeText('фраза');
+    await settle();
+    const firstPage = Array.from({ length: 8 }, (_unused, index) => ({
+      id: `f-${index + 1}`,
+      name: `Двухлинейный ${index + 1}`,
+      projectId: 'p1',
+      parts: [{ text: `до ${index + 1} `, match: false }, { text: 'фраза', match: true }],
+    }));
+    pending[0]!.resolve(response(firstPage, { nextCursor: 'cursor-2', complete: false }));
+    await settle();
+    // Восемь строк — шестнадцать линий окна: до последней загруженной строки несколько PgDn.
+    for (let step = 0; step < 10 && pending.length < 2; step += 1) {
+      h.key('pagedown');
+      await settle();
+    }
+    assert.equal(pending.length, 2, 'PgDn на краю двухлинейных строк не догрузил страницу');
+    assert.equal(new URL(pending[1]!.url).searchParams.get('cursor'), 'cursor-2');
+    pending[1]!.resolve(response([{ id: 'f-9', name: 'Догрузка', projectId: 'p1' }], { complete: true }));
+    await settle();
+    assert.ok(h.frameText().includes('Догрузка'), 'догруженная строка не в окне выдачи');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('колесо на краю выдачи догружает страницу, как PgDn; в середине — только двигает выбор', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeJvHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  try {
+    openSearch(h);
+    await tick();
+    h.typeText('кот');
+    await settle();
+    const firstPage = Array.from({ length: 40 }, (_unused, index) => ({
+      id: `w-${index + 1}`,
+      name: `Первый список ${index + 1}`,
+      projectId: 'p1',
+    }));
+    pending[0]!.resolve(response(firstPage, { nextCursor: 'cursor-2', complete: false }));
+    await settle();
+    // Цель колеса — любая точка внутри окна выдачи: hit-test ведёт событие в список,
+    // какая именно строка под курсором, колесу безразлично (как в живом терминале).
+    const target = h.locate('Первый список 1');
+    assert.ok(target !== null, 'первая строка не найдена в кадре');
+    // Колесо до последней строки: выбор идёт по строкам, как стрелкой.
+    for (let step = 0; step < 39; step += 1) {
+      h.wheel(target.x, target.y, 'down');
+      await tick();
+    }
+    // На последней загруженной строке колесо вниз — тот же путь, что PgDn: догрузка по cursor.
+    h.wheel(target.x, target.y, 'down');
+    await settle();
+    assert.equal(pending.length, 2, 'колесо на краю не догрузило страницу');
+    assert.equal(new URL(pending[1]!.url).searchParams.get('cursor'), 'cursor-2');
+    pending[1]!.resolve(response([{ id: 'w-41', name: 'Вторая страница', projectId: 'p1' }], { complete: true }));
+    await settle();
+    assert.ok(h.frameText().includes('Вторая страница'), 'догруженная строка не в окне выдачи');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('мета под потолком: длинное имя проекта не режет имя чата, дата остаётся', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeJvHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  const longProject = 'Проект с очень длинным именем для проверки меты';
+  try {
+    h.key('g', { ctrl: true }); // глобальный охват: мета строки несёт имя проекта из ответа
+    await tick();
+    openSearch(h);
+    await tick();
+    h.typeText('короткий');
+    await settle();
+    pending[0]!.resolve(response([
+      { id: 'mt1', name: 'Короткий чат', projectId: 'p1', projectName: longProject },
+    ]));
+    await settle();
+    const line = h.frame().find((text) => text.includes('Короткий чат'));
+    assert.ok(line !== undefined, 'имя чата обрезано длинной метой');
+    assert.ok(line.includes('· вчера'), 'дата не осталась в обрезанной мете');
+    assert.ok(line.includes('…'), 'обрезка проекта не помечена многоточием');
+    assert.ok(!line.includes(longProject), 'мета не ограничена: проект занял всю строку');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('подсветка по сырому имени: «Без названия» — подстановка кадра, запрос её не подчёркивает', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeJvHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  try {
+    openSearch(h);
+    await tick();
+    h.typeText('без');
+    await settle();
+    pending[0]!.resolve(response([{ id: 'n1', name: '', projectId: 'p1' }]));
+    await settle();
+    const frame = h.frame();
+    const lineIndex = frame.findIndex((text) => text.includes('Без названия'));
+    assert.ok(lineIndex >= 0, 'строка чата без имени не показана');
+    const underlined = h.app.loop.renderRoot.buffer().rows()[lineIndex]!
+      .filter((cell) => ((cell.attrs ?? 0) & Attr.underline) !== 0);
+    assert.equal(underlined.length, 0, 'подстановка «Без названия» подчёркнута запросом');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('SearchSession: явная ветка отмены — AbortError из транспорта не отказ и не «Ищу…»', async () => {
+  // Транспорт сам снял свой запрос: сигнала внешняя отмена не касалась. Через app этот
+  // путь закрыт ApiClient (он оборачивает не-отменённый отказ в ConnectionError), поэтому
+  // явная ветка меряется unit-ом прямо на SearchSession.
+  const session = new SearchSession({
+    catalog: makeJvStore(),
+    context: () => ({ projectId: null, projectName: '' }),
+    transport: async () => { throw new DOMException('The operation was aborted.', 'AbortError'); },
+    debounceMs: DEBOUNCE,
+    now: () => JV_NOW,
+  });
+  try {
+    session.setQuery('кот');
+    await settle();
+    const footer = session.footer.peek();
+    assert.ok(!footer.startsWith('!'), `отмена показана как отказ: ${footer}`);
+    assert.ok(!footer.includes('Ищу'), 'отменённый запрос оставил «Ищу…»');
+    assert.ok(footer.includes('По «кот» ничего не найдено'), 'футер после отмены не честен');
+    assert.deepEqual(session.rows.peek(), [], 'отменённый запрос оставил выдачу');
+  } finally {
+    session.dispose();
+  }
+});
+
+test('реальная отмена прежнего запроса правку не рвёт: ни отказа, ни «Ищу…» от позднего AbortError', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeJvHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    openSearch(h);
+    await tick();
+    h.typeText('кот');
+    await settle();
+    assert.equal(pending.length, 1, 'первый запрос не ушёл');
+    // Правка запроса: прежний снят на своём сигнале, его AbortError приходит поздно.
+    h.typeText('а');
+    await settle();
+    assert.equal(pending.length, 2, 'правка не перезапросила выдачу');
+    assert.equal(pending[0]!.init.signal?.aborted, true, 'abort не дошёл до сети');
+    pending[0]!.reject(new DOMException('The operation was aborted.', 'AbortError'));
+    await settle();
+    const frame = h.frameText();
+    assert.ok(!frame.includes('!'), `отмена показана как отказ: ${frame.split('\n').find((line) => line.includes('!')) ?? ''}`);
+    assert.ok(frame.includes('кота'), 'правка запроса не в поле ввода');
+    assert.deepEqual(unhandled, [], 'AbortError стал unhandled rejection');
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    h.app.stop();
+  }
+});
+
+test('подчёркивание на неселектированной строке: ровно на совпадении, без сдвига', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeJvHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  try {
+    openSearch(h);
+    await tick();
+    h.typeText('погода');
+    await settle();
+    pending[0]!.resolve(response([
+      { id: 's1', name: 'Первый чат', projectId: 'p1', parts: [{ text: 'о погоде', match: true }, { text: ' дальше', match: false }] },
+      { id: 's2', name: 'Второй чат', projectId: 'p1', parts: [{ text: 'о погоде', match: true }, { text: ' дальше', match: false }] },
+    ]));
+    await settle();
+    // Первая строка — focused; проверяем вторую: она не выбрана и рисуется без сдвига на метку.
+    const hits = h.frame().map((text, index) => ({ text, index })).filter((line) => line.text.includes('о погоде дальше'));
+    assert.equal(hits.length, 2, 'фрагмент не на обеих строках выдачи');
+    const second = hits[1]!;
+    const underlined: number[] = [];
+    h.app.loop.renderRoot.buffer().rows()[second.index]!.forEach((cell, col) => {
+      if (((cell.attrs ?? 0) & Attr.underline) !== 0) underlined.push(col);
+    });
+    const at = second.text.indexOf('о погоде');
+    assert.ok(at >= 0, 'фрагмент второй строки не найден');
+    const expected = Array.from({ length: 'о погоде'.length }, (_unused, index) => at + index);
+    assert.deepEqual(underlined, expected, 'подчёркивание неселектированной строки сдвинуто');
   } finally {
     h.app.stop();
   }

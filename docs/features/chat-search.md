@@ -270,9 +270,11 @@ PY
 Поиск живёт в `cli/src/tui/jsvision/search.ts`: `SearchSession` (состояние, debounce,
 epoch+abort) и `SearchRows` (список с подчёркиванием ровно на совпавшем сегменте).
 Dialog собирает `app.ts`; транспорт — `ApiClient.searchChats` с JWT, поэтому честные
-признаки ответа (`complete`, `indexState`, `contentSearched`) доходят до футера без
-подмены. Слой — язык JSVision (Dialog/Input/сигналы/роли темы), старые примитивы не
-тянутся.
+признаки ответа (`complete`, `contentSearched`) доходят до футера без подмены.
+`indexState` кодом CLI не читается: неполноту выдачи футеру несёт `complete` (он
+становится false и при догоне индекса), а само состояние индекса ничего пользовательского
+экрана не добавляет. Слой — язык JSVision (Dialog/Input/сигналы/роли темы), старые
+примитивы не тянутся.
 
 - `Ctrl+K` — окно поиска в текущем охвате; пока сеть молчит, показан мгновенный
   title-fallback из `CatalogStore`, футер честно говорит «по названиям».
@@ -286,5 +288,6 @@ Dialog собирает `app.ts`; транспорт — `ApiClient.searchChats`
   `SearchEpoch_LateResponseIgnored` краснеет при снятии любой из двух защит.
 
 Проверка: `npm run build`, `typecheck`, `lint`, `test` в `cli/` — код 0; тест
-`cli/test/tui-jsvision-search.test.ts` (13 сценариев) покрывает клавиши, футер,
-подчёркивание и гонку поздних ответов.
+`cli/test/tui-jsvision-search.test.ts` покрывает клавиши, клик и колесо (один выбор,
+догрузка по краю), потолок меты строки, футер, подчёркивание, отмену запроса и гонку
+поздних ответов.

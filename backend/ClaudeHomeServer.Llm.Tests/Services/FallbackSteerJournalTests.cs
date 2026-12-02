@@ -1317,4 +1317,26 @@ public class FallbackSteerJournalTests
                 "«Стоп» закрыл недоказанное: живых записей после гонки не осталось");
         }
     }
+
+    // ── R1-3. Fenced-путь фолбэка: только поддерживающий inner, без отката на legacy ──
+
+    // Внутренний адаптер этого каркаса (FakeSteerInner) fence НЕ реализует: fenced-добавка
+    // обязана получить Unsupported, а старый двухаргументный путь не зовётся вовсе. Иначе
+    // добавка, прицеленная в auto-ход исполнителя, потеряла бы привязку к номеру хода и могла
+    // уехать в следующий (или в прогон после ротации). Ход запущен: без него legacy-путь
+    // вернул бы TurnEnded, не дойдя до inner, и «старый метод не вызван» не проверялось бы.
+    [Fact]
+    public async Task Fallback_FencedSteer_Unsupported_NoLegacyCall()
+    {
+        var h = BuildSut(BuildPool("acc-a"));
+        await StartedAsync(h);
+
+        var fenced = (ITurnFencedSteeringAdapter)h.Sut;
+        (await fenced.TrySteerAsync("fenced-добавка", NewId(), h.Inner.SubmittedTurnSeq))
+            .Should().Be(SteerOutcome.Unsupported, "inner fence не поддерживает");
+
+        h.Inner.Steers.Should().BeEmpty("старый двухаргументный путь не зовётся");
+        h.Inner.Attempts.Should().ContainSingle("нового хода не начато");
+        Downstream().OfType<ResultMessage>().Should().BeEmpty("ход не завершён и не перезапущен");
+    }
 }

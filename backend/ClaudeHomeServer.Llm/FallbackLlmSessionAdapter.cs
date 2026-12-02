@@ -32,7 +32,7 @@ namespace ClaudeHomeServer.Services.Llm;
 // подмена состоялась — красной карточки в ленте нет вовсе, сырой текст переезжает в
 // ProviderSwitchedMessage.ErrorDetails; подмены не было — ошибка уходит downstream перед
 // финальным result. Красная карточка остаётся только там, где ход реально не состоялся.
-public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
+public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedSteeringAdapter
 {
     private readonly ILlmSessionAdapter _inner;
     private readonly Func<string?> _effectiveModel;
@@ -337,6 +337,38 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter
         {
             turn.NoteSteerAccepted(steerId, text);
             LogInfo($"Журнал: уточнение принято (sid={Info.Id}, steer={steerId}, записей {turn.Steers.Count})");
+        }
+        return SteerOutcome.Accepted;
+    }
+
+    // R1-3: fenced-шов. Fence умеет только inner (ClaudeSession), который сам проверяет номер
+    // хода под своим _stdinLock. Неподдерживающий inner — Unsupported: старый двухаргументный
+    // путь здесь НЕ зовётся, иначе добавка, прицеленная в auto-ход исполнителя, потеряла бы
+    // привязку к номеру и могла уехать в следующий ход (через fallback-ротацию тем более:
+    // у каждого прогона свой номер). Журнал — тот же, что у двухаргументного пути: принятая
+    // добавка обязана пережить подмену попытки так же, как при обычном уточнении.
+    public async Task<SteerOutcome> TrySteerAsync(string text, string steerId, long expectedTurnSeq)
+    {
+        if (!_transcriptOnServer || string.IsNullOrEmpty(text) || string.IsNullOrEmpty(steerId))
+            return SteerOutcome.Unsupported;
+        if (_inner is not ITurnFencedSteeringAdapter fenced)
+            return SteerOutcome.Unsupported;
+
+        var turn = _turn;
+        if (turn is null) return SteerOutcome.TurnEnded;
+
+        lock (turn.Sync)
+        {
+            if (turn.HasSteer(steerId)) return SteerOutcome.Accepted;
+        }
+
+        var outcome = await fenced.TrySteerAsync(text, steerId, expectedTurnSeq);
+        if (outcome != SteerOutcome.Accepted) return outcome;
+
+        lock (turn.Sync)
+        {
+            turn.NoteSteerAccepted(steerId, text);
+            LogInfo($"Журнал: fenced-уточнение принято (sid={Info.Id}, steer={steerId}, seq={expectedTurnSeq}, записей {turn.Steers.Count})");
         }
         return SteerOutcome.Accepted;
     }

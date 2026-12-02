@@ -16,10 +16,13 @@ import { test, expect, type APIRequestContext } from '@playwright/test';
 import { api, collectConsoleErrors, login, seed, type Api } from './helpers';
 
 const MOCK = process.env.MOCK_URL || 'http://127.0.0.1:18131';
-const SHOTS = '/home/an/Sources/ClaudeCodeServer-agent-mid-turn-steering/.cc-attachments/steer-qa/shots';
+const SHOTS = '/home/an/Sources/ClaudeCodeServer-task-executor-auto-steer/.cc-attachments/qa-autosteer/shots';
 const FLAG = 'mid-turn-steering';
 const PREFIX = 'qa-agentdeliv-';
 const STEER_TEXT = 'УТОЧНЕНИЕ-АГЕНТА: считай только чётные числа';
+const EXEC_MARKER = 'QA-МАРКЕР-ЗАДАЧИ-R1-5';
+const STEER_ON_TEXT = 'УТОЧНЕНИЕ-АГЕНТА-ИСПОЛНИТЕЛЮ: считай только чётные числа';
+const STEER_OFF_TEXT = 'УТОЧНЕНИЕ-АГЕНТА-ОФФ: считай только нечётные числа';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -63,6 +66,32 @@ async function makeChats(tag: string, mode?: string) {
   return { projectId: project.id, personaId: persona.id, agentChatId: agentChat.id, targetChatId: target.id };
 }
 
+// Фикстура сценария с исполнителем: проект, персона на mock-model, чат-постановщик
+// (через него идут tasks_create/tasks_run_executor) и отдельный чат-наблюдатель
+// (из него уходит уточнение). Уборка — в afterAll.
+const execCleanup: Array<() => Promise<unknown>> = [];
+
+async function makeExecutorFixture(tag: string) {
+  const stamp = Date.now();
+  const project = await seeded.project(`${PREFIX}exec-${tag}-${stamp}`, `/tmp/${PREFIX}exec-${tag}-${stamp}`);
+  const persona = await client.post<{ id: string }>('/api/personas', {
+    name: `${PREFIX}исполнитель-${tag}-${stamp}`, role: 'помощник', model: 'mock-model',
+  });
+  execCleanup.push(() => client.del(`/api/personas/${persona.id}`));
+  const setterChat = await client.post<{ id: string }>(`/api/projects/${project.id}/sessions`, {
+    name: `${PREFIX}постановщик-${tag}-${stamp}`, model: 'mock-model', personaId: persona.id,
+  });
+  const senderChat = await client.post<{ id: string }>(`/api/projects/${project.id}/sessions`, {
+    name: `${PREFIX}наблюдатель-${tag}-${stamp}`, model: 'mock-model', personaId: persona.id,
+  });
+  return {
+    projectId: project.id,
+    personaId: persona.id,
+    setterChatId: setterChat.id,
+    senderChatId: senderChat.id,
+  };
+}
+
 /** Запустить ход в целевом чате и держать ответ мока (окно «идёт ход»). */
 async function startBusyTurn(targetChatId: string, text: string) {
   await mockPost('/mock/hold', { next: 1 });
@@ -76,7 +105,8 @@ async function statusOf(projectId: string, chatId: string): Promise<string> {
 }
 
 /** Вызов chats_send от имени агента: MCP, живой callerSessionId, отправитель — чат персоны. */
-async function chatsSendAsAgent(agentChatId: string, targetChatId: string, text: string): Promise<string> {
+async function chatsSendAsAgent(agentChatId: string, targetChatId: string, text: string,
+  deliver?: 'steer' | 'queue' | 'preempt'): Promise<string> {
   const r = await request.post(`/mcp/wsp/${agentChatId}`, {
     headers: {
       Authorization: `Bearer ${token}`,
@@ -86,12 +116,46 @@ async function chatsSendAsAgent(agentChatId: string, targetChatId: string, text:
     },
     data: {
       jsonrpc: '2.0', id: 1, method: 'tools/call',
-      params: { name: 'chats_send', arguments: { sessionId: targetChatId, text, wait: 'none' } },
+      params: {
+        name: 'chats_send',
+        arguments: { sessionId: targetChatId, text, wait: 'none', ...(deliver ? { deliver } : {}) },
+      },
     },
   });
   expect(r.ok(), `chats_send → ${r.status()}`).toBeTruthy();
   const rpc = await r.json() as any;
   return rpc.result.content[0].text as string;
+}
+
+/** MCP-вызов инструмента: /mcp/{server}/{route}, JSON-RPC tools/call. */
+async function mcpTool(server: string, route: string, tool: string, args: unknown,
+  callerSessionId: string): Promise<any> {
+  const r = await request.post(`/mcp/${server}/${route}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'X-Caller-Session-Id': callerSessionId,
+      'Content-Type': 'application/json',
+    },
+    data: {
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: tool, arguments: args },
+    },
+  });
+  expect(r.ok(), `mcp ${server}.${tool} → ${r.status()}`).toBeTruthy();
+  const rpc = await r.json() as any;
+  const text = rpc.result?.content?.[0]?.text ?? '';
+  expect(rpc.result?.isError, `mcp ${server}.${tool}: ${text}`).not.toBe(true);
+  try { return JSON.parse(text); } catch { return text; }
+}
+
+/** Ожидание условия: опрос с шагом, понятный текст при провале. */
+async function waitFor(cond: () => Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (await cond()) return;
+    if (Date.now() > deadline) throw new Error(`не дождались: ${what} (${timeoutMs} мс)`);
+    await new Promise(r => setTimeout(r, 1000));
+  }
 }
 
 async function historyOf(chatId: string): Promise<Array<{ kind?: string; text?: string; senderPersonaId?: string | null; viaAgent?: boolean | null; auto?: boolean | null }>> {
@@ -119,6 +183,9 @@ test.beforeAll(async ({ playwright, baseURL }) => {
 
 test.afterAll(async () => {
   try { await setFlag(false); } catch { /* стенд мог лечь */ }
+  for (const undo of execCleanup.splice(0).reverse()) {
+    try { await undo(); } catch { /* уборка best-effort */ }
+  }
   await seeded?.cleanup();
   await request?.dispose();
 });
@@ -237,4 +304,130 @@ test('UI — в ленте цели одна реплика-уточнение, 
   // 404 по ресурсу стенда (favicon/ассет) — не дефект фичи; важны ошибки приложения.
   const appErrors = errors.filter(e => !e.includes('Failed to load resource'));
   expect(appErrors, 'в консоли нет ошибок приложения').toEqual([]);
+});
+
+// ── R1-5: настоящий tasks_run_executor → steer в auto-ход исполнителя ──────────────────
+//
+// Сценарий идёт через продуктовый путь целиком: MCP tasks_create → MCP tasks_run_executor
+// (настоящий исполнитель, отдельная сессия, настоящий claude CLI) → уточнение из другого
+// живого чата через chats_send deliver="steer". Мок движка (:18131) держит ответ на ход
+// исполнителя — это окно «идёт ход», в которое уточнение и должно попасть.
+
+/** Создать задачу и запустить настоящего исполнителя; вернуть id задачи и сессии исполнителя. */
+async function startExecutor(fx: { projectId: string; personaId: string; setterChatId: string },
+  title: string, description: string) {
+  const task = await mcpTool('tasks', fx.setterChatId, 'tasks_create', {
+    title, description, assignee: 'claude', personaId: fx.personaId,
+  }, fx.setterChatId);
+  expect(task.id, `задача создана: ${JSON.stringify(task).slice(0, 300)}`).toBeTruthy();
+
+  // Держим ответ движка на ход исполнителя и запоминаем, где кончился журнал.
+  await mockPost('/mock/hold', { next: 1 });
+  const logBefore = (await mockLog()).length;
+
+  const run = await mcpTool('tasks', fx.setterChatId, 'tasks_run_executor', { taskId: task.id },
+    fx.setterChatId);
+  const executorSessionId = run.executorSessionId as string;
+  expect(executorSessionId, `исполнитель получил свою сессию: ${JSON.stringify(run).slice(0, 300)}`)
+    .toBeTruthy();
+
+  await waitFor(async () => (await statusOf(fx.projectId, executorSessionId)) === 'working',
+    60_000, 'сессия исполнителя перешла в Working');
+  // Ответ движка действительно удержан на ходе исполнителя (иначе окна «идёт ход» нет).
+  await waitFor(async () => {
+    const fresh = (await mockLog()).slice(logBefore);
+    return fresh.some(r => r.held && r.texts.some(t => t.includes(EXEC_MARKER)));
+  }, 60_000, 'ответ движка удержан на ходе исполнителя');
+
+  return { taskId: task.id as string, executorSessionId, logBefore };
+}
+
+test('c4 — флаг включён: auto-ход исполнителя принимает steer, уточнение уходит в следующий запрос того же хода', async () => {
+  await setFlag(true);
+  const fx = await makeExecutorFixture('c4');
+  const { taskId, executorSessionId, logBefore } = await startExecutor(fx,
+    `Задача исполнителя ON ${EXEC_MARKER}`, `Описание задачи ${EXEC_MARKER}`);
+
+  // Уточнение из ДРУГОГО живого чата, явный deliver="steer".
+  const raw = await chatsSendAsAgent(fx.senderChatId, executorSessionId, STEER_ON_TEXT, 'steer');
+  const out = JSON.parse(raw) as { status: string; hint?: string };
+  expect(out.status, `при включённом флаге auto-ход исполнителя принял уточнение: ${raw}`).toBe('steered');
+  expect(out.hint ?? '', 'подсказка без обещания ответа').toContain('отдельного ответа');
+
+  const pending = await client.get<any[]>(`/api/sessions/${executorSessionId}/pending`);
+  expect(Array.isArray(pending) ? pending.length : 0, 'в очереди сессии исполнителя пусто').toBe(0);
+  expect(await statusOf(fx.projectId, executorSessionId),
+    'ход исполнителя не прерван (Interrupt=0)').toBe('working');
+
+  // Отпускаем движок: ход исполнителя доходит до конца.
+  await mockPost('/mock/release', {});
+  await waitFor(async () => (await client.get<any>(`/api/tasks/${taskId}`)).claudeResult === 'success',
+    120_000, 'ход исполнителя завершился успехом');
+
+  const fresh = (await mockLog()).slice(logBefore);
+  // Журнал движка общий для всех ходов стенда: между запросами одного хода могут вклиниться
+  // чужие (фоновые подписи проекта, ход другого сценария). Поэтому «следующий запрос» ищем
+  // по СОДЕРЖАНИЮ разговора: первый запрос с маркером задачи — ход исполнителя, следующий
+  // запрос с тем же маркером (история разговора) — его продолжение.
+  const withMarker = fresh.filter(r => r.texts.some(t => t.includes(EXEC_MARKER)));
+  expect(withMarker.length, 'запросы хода исполнителя: первый и его продолжение').toBeGreaterThanOrEqual(2);
+  expect(withMarker[1].texts.some(t => t.includes(STEER_ON_TEXT)),
+    'уточнение ушло в СЛЕДУЮЩИЙ запрос того же хода').toBe(true);
+  expect(fresh.filter(r => r.texts.some(t => t.includes(STEER_ON_TEXT))).length,
+    'уточнение доставлено ровно один раз').toBe(1);
+  await new Promise(r => setTimeout(r, 3000)); // дать проявиться возможному повтору
+  expect((await mockLog()).slice(logBefore).filter(r => r.texts.some(t => t.includes(STEER_ON_TEXT))).length,
+    'уточнение доставлено ровно один раз (после ожидания)').toBe(1);
+
+  // Лента сессии исполнителя: одна реплика уточнения с автором-персоной.
+  const hist = await historyOf(executorSessionId);
+  const recs = hist.filter(h => (h.text ?? '').includes(STEER_ON_TEXT));
+  expect(recs.length, 'в истории одна запись уточнения').toBe(1);
+  expect(recs[0].senderPersonaId, 'автор — персона отправителя').toBe(fx.personaId);
+  expect(recs[0].viaAgent, 'реплика помечена как агентская').toBe(true);
+  expect(recs[0].auto, 'реплика не авто-промпт').not.toBe(true);
+  expect(hist.filter(h => h.kind === 'result').length, 'один результат хода').toBe(1);
+  expect(hist.filter(h => h.kind === 'user' && h.auto === true).length,
+    'ровно один auto-промпт — второго хода и ретрая не было').toBe(1);
+
+  // Задача не закрыта сама: итог не записан, статус прежний.
+  const t = await client.get<any>(`/api/tasks/${taskId}`);
+  expect(t.status, 'задача не закрыта без tasks_complete').toBe('inProgress');
+  expect(t.claudeResult, 'исход хода — success').toBe('success');
+  expect(t.resultMarkdown ?? null, 'итог не записан — самозакрытия не было').toBeNull();
+});
+
+test('c5 — флаг выключен: тот же auto-ход исполнителя — очередь, без Interrupt, доставка ровно один раз', async () => {
+  await setFlag(false);
+  const fx = await makeExecutorFixture('c5');
+  const { taskId, executorSessionId, logBefore } = await startExecutor(fx,
+    `Задача исполнителя OFF ${EXEC_MARKER}`, `Описание задачи OFF ${EXEC_MARKER}`);
+
+  const raw = await chatsSendAsAgent(fx.senderChatId, executorSessionId, STEER_OFF_TEXT, 'steer');
+  const out = JSON.parse(raw) as { status: string; position?: number };
+  expect(out.status, `при выключенном флаге — очередь, а не steered: ${raw}`).toBe('queued');
+
+  const pending = await client.get<any[]>(`/api/sessions/${executorSessionId}/pending`);
+  expect(Array.isArray(pending) ? pending.length : 0, 'реплика стоит в очереди сессии').toBeGreaterThan(0);
+  expect(await statusOf(fx.projectId, executorSessionId),
+    'ход исполнителя не прерван (Interrupt=0)').toBe('working');
+
+  // Освобождаем движок: ход заканчивается, и очередная реплика доезжает после него.
+  await mockPost('/mock/release', {});
+  // Реплика уходит в модель отдельным запросом ПОСЛЕ конца хода исполнителя: ждём именно
+  // запроса (запись в ленте появляется раньше, чем CLI реально позвал движок).
+  await waitFor(async () => (await mockLog()).slice(logBefore)
+    .some(r => r.texts.some(t => t.includes(STEER_OFF_TEXT))), 60_000, 'реплика из очереди ушла в модель');
+  await new Promise(r => setTimeout(r, 3000)); // дать проявиться возможному повтору
+
+  const fresh = (await mockLog()).slice(logBefore);
+  expect(fresh.filter(r => r.texts.some(t => t.includes(STEER_OFF_TEXT))).length,
+    'в модель реплика ушла ровно один раз').toBe(1);
+
+  const hist = await historyOf(executorSessionId);
+  const recs = hist.filter(h => (h.text ?? '').includes(STEER_OFF_TEXT));
+  expect(recs.length, 'реплика доставлена ровно один раз').toBe(1);
+
+  const t = await client.get<any>(`/api/tasks/${taskId}`);
+  expect(t.status, 'задача не закрыта сама').toBe('inProgress');
 });

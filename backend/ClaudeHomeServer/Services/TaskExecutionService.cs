@@ -484,7 +484,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         try
         {
             await _sessions.SendMessageAsync(session.Id, prompt, [], auto: true, senderPersonaId: persona?.Id,
-                senderUserId: actorUserId);
+                cause: DeliveryCause.TaskExecutor, senderUserId: actorUserId);
         }
         catch (Exception ex)
         {
@@ -855,11 +855,18 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
                       "+ `tasks_run_executor` (сама задача не стартует).");
         // AG-5 (разрез 92e77822 §4): межагентная доставка — общая точка правды одна, этот
         // текст; по личным памятям персон правило не разносится. Ограничение дисциплинарное:
-        // серверный rate-limit на уточнения здесь не вводился
-        sb.AppendLine("Срочную поправку уже работающему исполнителю передавай через chats_send " +
-                      "с deliver=\"steer\" — не более одного уточнения от тебя в его текущий ход. " +
-                      "Обычные доклады и последовательные поручения отправляй через очередь; " +
-                      "preempt выбирай только когда текущую работу нужно остановить.");
+        // серверный rate-limit на уточнения здесь не вводился. R1-6 (разрез b5598943 §7):
+        // фолбэк описывает фактическое поведение линии — при включённом флаге цели steer
+        // дополняет и обычный auto-ход исполнителя; фолбэк обязан оставаться дословной
+        // копией шаблона (SystemPrompts/task-executor-rules.md).
+        // Предел «одно уточнение за ход» (ревью 3715a708) живёт в этой же строке — на него
+        // указывают docs/architecture/features.md и mcp-servers.md, и он обязан быть в коде,
+        // а не только в документах; его держит TaskExecutorRules_AutoSteer_SingleClarification.
+        sb.AppendLine("Срочную поправку работающему исполнителю через chats_send с " +
+                      "deliver=\"steer\" — не более одного уточнения в его текущий ход; " +
+                      "при включённом флаге mid-turn-steering цели дополнит обычный auto-ход, " +
+                      "при недопуске — queued: принято, не ретраить. " +
+                      "Доклады — через deliver=\"queue\"; preempt — только чтобы остановить.");
         if (aliases.Any)
         {
             // Когда какой уровень брать — в справочнике профилей (ссылка ниже);
@@ -2167,7 +2174,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             // silent + staffNote: в ленте остаётся плашка-разделитель, а не пузырь с сырым
             // служебным промптом (тот же приём, что у хода-реакции постановщика)
             await _sessions.SendOrEnqueueAsync(session.Id, BuildStaleNudgePrompt(task),
-                silent: true, staffNote: StaleNudgeStaffNote);
+                silent: true, staffNote: StaleNudgeStaffNote, cause: DeliveryCause.TaskExecutor);
             _log.LogWarning("Задача {TaskId} «{Title}»: ход закончился, задача не закрыта — " +
                 "напомнил исполнителю в чате {SessionId}", task.Id, task.Title, session.Id);
         }

@@ -112,6 +112,32 @@ public class WorkspaceHttpChatsSendSteeredTests : IClassFixture<WorkspaceHttpCha
         return adapter;
     }
 
+    // Доказанный auto-ход исполнителя (R1-2/R1-3): Working + per-turn маркер + fenced-адаптер,
+    // awaited-ожидателя нет по построению. Откроется ли допуск, решает флаг цели — он и есть
+    // предмет этих двух проб: внешний контракт REST не меняется (steered/queued).
+    private Mock<ILlmSessionAdapter> SetAutoSteerableWorking(string sessionId)
+    {
+        var entry = GetEntry(sessionId);
+        var session = (Session)entry.GetType().GetField("Info")!.GetValue(entry)!;
+        session.TaskExecution = true;
+        session.TaskId = "task-auto-steer";
+        var adapter = new Mock<ILlmSessionAdapter>();
+        adapter.SetupGet(a => a.Info).Returns(session);
+        adapter.SetupGet(a => a.HasLiveTurn).Returns(true);
+        adapter.SetupGet(a => a.OrchestrationActive).Returns(false);
+        adapter.SetupGet(a => a.SubmittedTurnSeq).Returns(7L);
+        adapter.Setup(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>())).Returns(Task.CompletedTask);
+        var fenced = adapter.As<ITurnFencedSteeringAdapter>();
+        fenced.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
+            .ReturnsAsync(SteerOutcome.Accepted);
+        entry.GetType().GetField("Process")!.SetValue(entry, adapter.Object);
+        entry.GetType().GetField("TurnWaiter")!.SetValue(entry, null);
+        entry.GetType().GetField("ActiveTaskExecutorAutoTurn")!.SetValue(entry, true);
+        session.Status = SessionStatus.Working;
+        return adapter;
+    }
+
     private object GetEntry(string sessionId)
     {
         var field = typeof(SessionManager).GetProperty("_sessions",
@@ -210,5 +236,73 @@ public class WorkspaceHttpChatsSendSteeredTests : IClassFixture<WorkspaceHttpCha
         adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never(),
             "при выключенном флаге стир не пробуется вовсе");
         adapter.Verify(a => a.Interrupt(), Times.Once(), "прежний дефолт прерывает идущий ход");
+    }
+
+    /// <summary>
+    /// R1-4, auto ON: явный deliver=steer в доказанный auto-ход исполнителя при включённом
+    /// флаге цели. Допуск узкий (R1-3) — тот же внешний ответ {status:"steered"}; legacy-метод
+    /// не зовётся, очередь пуста, Interrupt нет, ожидателя нет.
+    /// </summary>
+    [Fact]
+    public async Task ChatsSend_AutoХодИсполнителя_ФлагВключён_Steered()
+    {
+        var client = Client;
+        SetFlag(true);
+        var target = await CreateChatAsync(client);
+        var adapter = SetAutoSteerableWorking(target);
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"/api/sessions/{target}/messages");
+        req.Headers.TryAddWithoutValidation("X-Agent-Depth", "1");
+        req.Content = new StringContent(JsonSerializer.Serialize(
+            new { text = "срочная поправка исполнителю", wait = "none", deliver = "steer" }),
+            System.Text.Encoding.UTF8, "application/json");
+        var resp = await client.SendAsync(req);
+
+        resp.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        var body = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()).RootElement;
+        body.GetProperty("status").GetString().Should().Be("steered",
+            "auto-ход исполнителя принял уточнение через fenced-шов");
+        Sessions.GetPending(target).Should().BeEmpty("стир не ставит сообщение в очередь");
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never(),
+            "старый двухаргументный путь для auto не зовётся");
+        adapter.Verify(a => a.Interrupt(), Times.Never(), "стир не рвёт рабочий ход");
+        var entry = GetEntry(target);
+        var waiter = (TaskCompletionSource<TurnResult>?)entry
+            .GetType().GetField("TurnWaiter")!.GetValue(entry);
+        ((object?)waiter).Should().BeNull("ожидателя у auto-хода нет и стир его не заводит");
+    }
+
+    /// <summary>
+    /// R1-4, auto OFF: тот же явный deliver=steer в тот же auto-ход, но флаг цели выключен —
+    /// прежняя очередь, ровно одна Agent-запись. Режим Steer не рвёт ход и при недопуске:
+    /// Interrupt=0, ожидателя нет, legacy не зовётся.
+    /// </summary>
+    [Fact]
+    public async Task ChatsSend_AutoХодИсполнителя_ФлагВыключен_QueuedБезInterrupt()
+    {
+        var client = Client;
+        SetFlag(false);
+        var target = await CreateChatAsync(client);
+        var adapter = SetAutoSteerableWorking(target);
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"/api/sessions/{target}/messages");
+        req.Headers.TryAddWithoutValidation("X-Agent-Depth", "1");
+        req.Content = new StringContent(JsonSerializer.Serialize(
+            new { text = "срочная поправка исполнителю", wait = "none", deliver = "steer" }),
+            System.Text.Encoding.UTF8, "application/json");
+        var resp = await client.SendAsync(req);
+
+        resp.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        var body = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()).RootElement;
+        body.GetProperty("status").GetString().Should().Be("queued",
+            "без разрешения флага auto-допуск закрыт — прежняя очередь");
+        Sessions.GetPending(target).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.Agent,
+            "ровно одна Agent-запись");
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never());
+        adapter.Verify(a => a.Interrupt(), Times.Never(), "Steer не рвёт ход даже при недопуске");
+        var entry = GetEntry(target);
+        var waiter = (TaskCompletionSource<TurnResult>?)entry
+            .GetType().GetField("TurnWaiter")!.GetValue(entry);
+        ((object?)waiter).Should().BeNull("ожидатель не заводится");
     }
 }

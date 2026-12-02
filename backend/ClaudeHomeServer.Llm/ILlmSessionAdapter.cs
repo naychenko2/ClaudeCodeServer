@@ -17,6 +17,21 @@ public readonly record struct TurnDelegationState(int AgentDepth, bool ExecutorS
 // Accepted первым мок без Setup отвечал Accepted).
 public enum SteerOutcome { Unsupported, Accepted, TurnEnded, WriteFailed }
 
+// Fenced-шов уточнения идущего хода: добавка адресована КОНКРЕТНОМУ ходу по его номеру.
+// Нужен там, где у идущего хода нет awaited-ожидателя (доказанный auto-ход исполнителя):
+// старый двухаргументный TrySteerAsync привязывает добавку только к живому прогону, а прогон
+// между ходами успевает принять следующий (или само добавление гоняется с result/следующим
+// ходом) — и текст ушёл бы в чужой ход без доказательства, что он для этого. Реализующий
+// обязан проверить expectedTurnSeq == SubmittedTurnSeq == run.LastTurnSeq непосредственно
+// перед записью и под тем же локом, что и запись: проверка и запись неделимы относительно
+// подачи следующего хода, а устаревший номер не пишет и отвечает TurnEnded.
+// Unsupported — fence не поддерживается (адаптер/провайдер/транскрипт не на сервере):
+// вызывающий идёт прежней очередью, старый двухаргументный метод при этом не зовётся.
+public interface ITurnFencedSteeringAdapter
+{
+    Task<SteerOutcome> TrySteerAsync(string text, string steerId, long expectedTurnSeq);
+}
+
 // Адаптер LLM-провайдера для одной сессии. Контракт — калька публичного API ClaudeSession:
 // SessionManager владеет жизненным циклом и статусами, адаптер — только общением с моделью.
 // Все события наружу адаптер шлёт через callback Func<ServerMessage, Task> (LlmSessionContext.OnMessage).

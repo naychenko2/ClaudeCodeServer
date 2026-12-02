@@ -1237,9 +1237,10 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         TimeSpan timeout, int agentDepth = 0, string? senderPersonaId = null,
         string? senderOrigin = null, string? senderChatName = null,
         DeliveryMode mode = DeliveryMode.Preempt,
-        bool systemDirective = false, string? senderUserId = null)
+        bool systemDirective = false, string? senderUserId = null,
+        bool allowTaskExecutorAutoSteer = false)
         => _intake.SendMessageAndWaitAsync(sessionId, text, timeout, agentDepth, senderPersonaId,
-            senderOrigin, senderChatName, mode, systemDirective, senderUserId);
+            senderOrigin, senderChatName, mode, systemDirective, senderUserId, allowTaskExecutorAutoSteer);
 
 
 
@@ -1275,9 +1276,10 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     public Task<bool> SendOrEnqueueAsync(string sessionId, string text,
         string? senderPersonaId = null, string? senderOrigin = null,
         bool silent = false, bool suppressTasksExecute = false, string? staffNote = null,
-        PendingKind kind = PendingKind.Agent, string? senderUserId = null, string? senderChatName = null)
+        PendingKind kind = PendingKind.Agent, string? senderUserId = null, string? senderChatName = null,
+        DeliveryCause cause = DeliveryCause.Direct)
         => _intake.SendOrEnqueueAsync(sessionId, text, senderPersonaId, senderOrigin, silent,
-            suppressTasksExecute, staffNote, kind, senderUserId, senderChatName);
+            suppressTasksExecute, staffNote, kind, senderUserId, senderChatName, cause);
 
     // === Отчёт «наверх»: в родительский чат ===
 

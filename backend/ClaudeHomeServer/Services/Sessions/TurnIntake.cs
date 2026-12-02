@@ -198,7 +198,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // прежней очередью, где drain штатно применит RefuseTurnAsync с его же текстом.
             if (allowMidTurnSteering
                 && SteeringAdapterFor(entry, SteerSource.Human, auto, systemDirective, senderPersonaId,
-                    agentDepth, attachedPaths, statusSnapshot, loopActive) is { } steerAdapter
+                    agentDepth, attachedPaths, statusSnapshot, loopActive, entry.Process) is { } steerAdapter
                 && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null
                 // Имена человека на этой ветке гарантированно пустые (их отрезает предикат
                 // допуска) — нули явные, чтобы общий приём не доставал их из воздуха.
@@ -459,9 +459,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // делает ПОСЛЕ предиката — при допуске они не выполняются вовсе.
     // Поддержку уточнения (SupportsMidTurnInput/TranscriptOnServer) проверяет сам адаптер:
     // Unsupported/TurnEnded/WriteFailed ведут в прежнюю очередь.
+    // process — снимок entry.Process, взятый вызывающим ДО всякого await: в fence и в запись
+    // обязан идти один и тот же экземпляр адаптера, иначе номер страхует не тот ход.
     private ILlmSessionAdapter? SteeringAdapterFor(SessionEntry entry, SteerSource source,
         bool auto, bool systemDirective, string? senderPersonaId, int agentDepth,
-        IReadOnlyList<string> attachedPaths, SessionStatus statusSnapshot, bool loopActive)
+        IReadOnlyList<string> attachedPaths, SessionStatus statusSnapshot, bool loopActive,
+        ILlmSessionAdapter? process, bool fencedAutoTurn = false)
     {
         if (auto || systemDirective) return null;
         if (attachedPaths.Count != 0) return null;
@@ -485,7 +488,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // результат держит ЕГО result, нового ожидателя стир не создаёт. Без ожидателя
             // (Working-ход человека) агентское уточнение в его stdin не идёт — прежняя очередь.
             if (senderPersonaId is null && agentDepth == 0) return null;
-            if (entry.TurnWaiter is null) return null;
+            // R1-3: исключение ровно одно — доказанный auto-ход исполнителя: ожидателя у него
+            // нет по построению, а привязку к нужному ходу даёт fenced-шов (номер хода) вместо
+            // ожидателя. Допуск открывает только fenced-адаптер: нет его — прежняя очередь.
+            if (entry.TurnWaiter is null
+                && !(fencedAutoTurn && process is ITurnFencedSteeringAdapter))
+                return null;
         }
         if (loopActive) return null;
         if (HasPending(entry)) return null;
@@ -497,7 +505,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         if (entry.Info.TeamImplement is not null) return null;
         if (entry.Info.Participants is { Count: > 1 }) return null;
         if (_voice.ShouldRunLocalVoice(entry, auto: false, systemDirective: false, attachedPaths)) return null;
-        return entry.Process;
+        return process;
     }
 
     // W2-INTAKE: полный child-route вердикт, который SendDirectAsync применяет перед стартом
@@ -533,7 +541,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         SteerSource source, ILlmSessionAdapter steerAdapter, string text,
         IReadOnlyList<string> attachedPaths, string? senderPersonaId, string? senderOrigin,
         string? senderChatName, string? staffNote, string? senderUserId, int agentDepth,
-        string? senderConnectionId)
+        string? senderConnectionId, long? fencedExpectedTurnSeq = null)
     {
         var steerId = Guid.NewGuid().ToString("N");
         // AG-4: состояние приёма несёт всю атрибуцию вызова — из него она доедет до restore,
@@ -548,7 +556,18 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // в stdin наружу не выпускаем: для вызывающего это тот же WriteFailed, то есть
         // прежняя очередь, а не упавший вызов.
         SteerOutcome outcome;
-        try { outcome = await steerAdapter.TrySteerAsync(text, steerId); }
+        try
+        {
+            // R1-3: снимок номера хода означает fenced-путь — и только он. Старый
+            // двухаргументный метод здесь не зовётся: без fence он не отличил бы чужой
+            // (следующий) ход. Адаптер без fence при предъявленном номере — Unsupported,
+            // то есть прежняя очередь.
+            outcome = fencedExpectedTurnSeq is { } expectedTurnSeq
+                ? steerAdapter is ITurnFencedSteeringAdapter fenced
+                    ? await fenced.TrySteerAsync(text, steerId, expectedTurnSeq)
+                    : SteerOutcome.Unsupported
+                : await steerAdapter.TrySteerAsync(text, steerId);
+        }
         catch (Exception ex)
         {
             // Источник в логе — не украшение: сорванный стир человека и сорванный стир агента
@@ -706,6 +725,14 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // Общая точка доставки хода: сюда идут и три входа с отметкой, и разбор очереди отложенных
         // после рестарта (DrainRestoredPendingAsync → DeliverPendingAsync), которая отметки не ставила
         _store.ClaimFirstMessage(entry);
+        // R1-2: единая семантика маркера — он означает ИДУЩИЙ auto-ход исполнителя. Сюда
+        // (SendDirectAsync) попадает только свободный чат: гейты очереди пройдены выше, поэтому
+        // идущего хода нет и маркер снимается сразу, ДО ранних отказов ниже (сфера, детский чат,
+        // парковка устройства, маршрут) — отказ новый ход не начинает, а маркер прошлого (уже
+        // завершённого) хода не должен его пережить. Ту же семантику держит awaited-ветка
+        // (SendMessageAndWaitAsync): снимает маркер на свободном чате до своих ранних отказов.
+        // Взвод по условию стоит перед установкой Working — точка, после которой ход начат.
+        entry.ActiveTaskExecutorAutoTurn = false;
         // Проект вышел из сферы персоны чата: ход не стартует, персону молча не подменяем
         // (S3-7: проверка опущена к владельцу зоны — ChatSettings.ZoneRefusalForTurn).
         if (_settings.ZoneRefusalForTurn(entry) is { } refusal)
@@ -961,6 +988,18 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             }
         }
 
+        // R1-2: per-turn признак обычного auto-хода исполнителя. Взводится ДО Working — это
+        // точка, после которой ход считается начатым; любое другое значение (ручной ход,
+        // очередной replay, директивы, WorkLoop, добивания) остаётся false. Причина —
+        // явная: Direct специально не считается доказательством исполнителя, а устаревший
+        // auto-resume без своей причины допуск не открывает. Неперсистентный маркер:
+        // после рестарта его нет, и это честный fail-closed.
+        entry.ActiveTaskExecutorAutoTurn =
+            auto && !systemDirective && agentDepth == 0 && !suppressTasksExecute
+            && entry.Info.TaskExecution && entry.Info.TaskId is not null
+            && effectiveCause is DeliveryCause.TaskExecutor
+                or DeliveryCause.HoldResume or DeliveryCause.ServerRestartResume;
+
         await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Working);
 
         // Реплика записана выше, до live-рассылки и до любой точки отказа (RecordAcceptedUserMessageAsync).
@@ -1177,14 +1216,29 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // конца ВСЕГО цикла (гейт разбора очереди по WorkLoop), в штабе — штатного конца хода
     // координатора. Таймаут НЕ отменяет ход: вызывающий получает Running и позже читает
     // результат через историю (chats_history).
+    // allowTaskExecutorAutoSteer (R1-2): вердикт флага цели по mid-turn-steering, посчитанный
+    // единственным резолвером (SessionMessagingService) и переданный заранее. В этом шаге ядро
+    // его ещё не читает — auto-допуск исполнителя появится с fenced-адаптером R1-3, поведение
+    // не меняется. Параметр доезжает сейчас, чтобы R1-3 не менял сигнатуру всей цепочки
+    // (тот же приём, что у allowMidTurnSteering в хабе, W1-FLAG).
     public async Task<SendAndWaitResult> SendMessageAndWaitAsync(string sessionId, string text,
         TimeSpan timeout, int agentDepth = 0, string? senderPersonaId = null,
         string? senderOrigin = null, string? senderChatName = null,
         DeliveryMode mode = DeliveryMode.Preempt,
-        bool systemDirective = false, string? senderUserId = null)
+        bool systemDirective = false, string? senderUserId = null,
+        bool allowTaskExecutorAutoSteer = false)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
+
+        // R1-2: единая семантика маркера с SendDirectAsync — маркер означает ИДУЩИЙ auto-ход
+        // исполнителя. Свободный чат: идущего хода нет, поэтому маркер снимается в самом начале
+        // приёма, ДО ранних отказов (детский чат, парковка, маршрут): отказ новый ход не начинает,
+        // и устаревший маркер прошлого (уже завершённого) хода не должен его пережить. Занятый
+        // чат (Working/Waiting) — ход идёт: сообщение уйдёт в очередь/steer, а не начнёт новый
+        // ход, поэтому маркер не трогаем (иначе идущий ход исполнителя потеряет признак).
+        if (entry.Info.Status is not (SessionStatus.Working or SessionStatus.Waiting))
+            entry.ActiveTaskExecutorAutoTurn = false;
 
         // Х-W4-73 (дефект 358bfe10): тот же запрет хода в детском чате, что у хаб-пути
         // (тот же ChildTurnRefusal, что вызывает SendDirectAsync), действует и здесь —
@@ -1229,14 +1283,33 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // права начинать. Отказ здесь — прежняя очередь ниже (mode==Steer не рвёт,
             // см. блок Interrupt): тот же смысл, что у человеческой ветки, где свой отказ
             // доезает до штатного RefuseTurnAsync в drain.
+            // R1-3: fenced-допуск — только доказанный auto-ход исполнителя. Признаки обязательны
+            // все одновременно: Working, per-turn маркер auto-хода (R1-2), разрешение флага цели
+            // и fenced-адаптер. Ожидателя у такого хода нет, поэтому старый предикат его не
+            // пускает: расслабление действует ровно на этот случай и ровно через fence, где
+            // номер хода — единственная привязка вместо ожидателя.
+            // R1-3 (доработка ревью 76bf9684): снимок адаптера и его номера хода — ДО проверки
+            // маркера, которую номер страхует, и до всякого await. Позднее чтение
+            // entry.Process.SubmittedTurnSeq после SteeringRefusalAsync могло увидеть уже
+            // СЛЕДУЮЩИЙ ход B на том же адаптере: маркер A ещё пропускал допуск, а fence получал
+            // номер B и принимал запись в B (человеческий ход) — привязки к A не оставалось.
+            // Поэтому номер снимается первым, а тот же экземпляр адаптера уходит и в fence, и в
+            // запись (SteeringAdapterFor получает его снимком, а не перечитывает entry.Process).
+            var processSnapshot = entry.Process;
+            var fencedTurnSeq = processSnapshot?.SubmittedTurnSeq;
+            var fencedAutoTurn = mode == DeliveryMode.Steer && allowTaskExecutorAutoSteer
+                && entry.ActiveTaskExecutorAutoTurn && status is SessionStatus.Working
+                && processSnapshot is ITurnFencedSteeringAdapter;
             if (mode == DeliveryMode.Steer
                 && SteeringAdapterFor(entry, SteerSource.Agent, auto: false, systemDirective,
                     senderPersonaId, agentDepth, [], status,
-                    loopActive: entry.Info.WorkLoop is not null) is { } steerAdapter
+                    loopActive: entry.Info.WorkLoop is not null,
+                    process: processSnapshot, fencedAutoTurn: fencedAutoTurn) is { } steerAdapter
                 && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null
                 && await TrySteerIntakeAsync(sessionId, entry, SteerSource.Agent, steerAdapter, text,
                     [], senderPersonaId, senderOrigin, senderChatName, staffNote: null, senderUserId,
-                    agentDepth, senderConnectionId: null))
+                    agentDepth, senderConnectionId: null,
+                    fencedExpectedTurnSeq: fencedAutoTurn ? fencedTurnSeq : null))
             {
                 // Блок явный: у if с многострочным условием одно предложение тела — любая
                 // вставленная позже строка сделала бы return безусловным (проверено на
@@ -1334,6 +1407,8 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         }
         entry.TurnWaiterBaseline = entry.Accumulator?.GetAll().Count ?? 0;
 
+        // R1-2: маркер уже снят в начале метода (свободный чат — идущего хода нет). Awaited-ход
+        // никогда не auto-ход исполнителя: взвод живёт только в SendDirectAsync по условию причины.
         await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Working);
         // Дефект приёмки 10e7114b: на этом канале (chats_send / POST /api/sessions/{id}/messages)
         // реплика писалась в историю, но её live-копии не было вовсе — открытый чат получал
@@ -1403,10 +1478,15 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // не-очередного пути доклада (карточка ReportUpAsync её несёт): стоявшее в очереди
     // сообщение доезжает подписанным тем же именем, что и ждало в очереди. new-параметр —
     // в конце списка (правило порядка полей, ревью S-SRV-5 п.3).
+    // cause (R1-2): атрибуция прямого пути; дефолт Direct — прежнее поведение всех прочих
+    // серверных отправок. Только первоначальный запуск и оклик исполнителя называют
+    // TaskExecutor: по этой причине ядро решает, взводить ли per-turn маркер auto-хода.
+    // Запись в очередь причину не несёт: доставка из очереди — всегда новый ход QueueAgent.
     public async Task<bool> SendOrEnqueueAsync(string sessionId, string text,
         string? senderPersonaId = null, string? senderOrigin = null,
         bool silent = false, bool suppressTasksExecute = false, string? staffNote = null,
-        PendingKind kind = PendingKind.Agent, string? senderUserId = null, string? senderChatName = null)
+        PendingKind kind = PendingKind.Agent, string? senderUserId = null, string? senderChatName = null,
+        DeliveryCause cause = DeliveryCause.Direct)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
@@ -1425,10 +1505,19 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         await SendMessageCoreAsync(sessionId, text, [], mode: null, systemDirective: false, auto: true,
             senderPersonaId: senderPersonaId, suppressTasksExecute: suppressTasksExecute,
             senderOrigin: senderOrigin, senderChatName: senderChatName, senderConnectionId: null,
-            staffNote: staffNote, cause: DeliveryCause.Direct, agentDepth: 0,
+            staffNote: staffNote, cause: cause, agentDepth: 0,
             senderUserId: senderUserId, queuedShown: false);
         return false;
     }
+
+    // Шов ITurnStarter (P: очередь при постановке) не несёт атрибуцию причины — сигнатуру
+    // интерфейса не расширяем. Его путь — прежний Direct: серверные отправки из очереди
+    // не являются auto-ходом исполнителя (R1-2).
+    Task<bool> ITurnStarter.SendOrEnqueueAsync(string sessionId, string text, string? senderPersonaId,
+        string? senderOrigin, bool silent, bool suppressTasksExecute, string? staffNote,
+        PendingKind kind, string? senderUserId, string? senderChatName)
+        => SendOrEnqueueAsync(sessionId, text, senderPersonaId, senderOrigin, silent,
+            suppressTasksExecute, staffNote, kind, senderUserId, senderChatName);
 
     // ITeamTurnIntake (аддендум): ядро приёма — реализующий штабной шов. Фасад держит
     // однострочную переадресацию на эти тела (места new SessionManager и код Services/Team

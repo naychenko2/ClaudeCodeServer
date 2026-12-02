@@ -2536,4 +2536,66 @@ public class SessionManagerQueueTests : SessionManagerTestBase
         await _sut.DrainPipelineAsync(session.Id).WaitAsync(TimeSpan.FromSeconds(10));
         Sent<ToolUseMessage>().Should().HaveCount(Count, "несливаемые кадры не теряются");
     }
+
+    // R1-2: флаг цели по mid-turn-steering решается РОВНО ОДИН раз на вызов chats_send и
+    // кормит обе ветви — выбор режима доставки и разрешение ядру на auto-steer исполнителя.
+    // Поведение при OFF — прежнее: авто-запрос остаётся очередью, а явный deliver=steer в
+    // awaited-ход по-прежнему Steered (явный режим старше флага).
+    [Fact]
+    public async Task SessionMessaging_TargetFlagResolvedOnce()
+    {
+        var session = await MkBusySessionAsync("msg-target-flag", SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = (SessionEntry)GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        adapter.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync(SteerOutcome.Accepted);
+        SetProcess(entry, adapter.Object);
+
+        var log = new MessagingLogSink();
+        var messaging = new SessionMessagingService(_sut, _projectManager, _taskStore,
+            log, broadcaster: null, flags: new FeatureFlagService(_userStore));
+
+        // OFF + явный steer в awaited-ход: флаг уточнению не указ — Steered.
+        _userStore.SetFeatureFlag(TestUserId, FeatureFlagKeys.MidTurnSteering, false);
+        var waiter = new TaskCompletionSource<TurnResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        SetTurnWaiter(entry, waiter);
+        var steered = await messaging.SendAsync(TestUserId, session.Id, "явное уточнение",
+            callerSessionId: null, senderSessionId: null, agentDepthFallback: 1, wait: "none",
+            timeoutSec: null, deliver: "steer");
+        steered.Should().BeOfType<SessionMessagingService.SendOutcome.Steered>(
+            "явный deliver=steer старше флага и работает в awaited-ходе");
+        SetTurnWaiter(entry, null);
+
+        // OFF + auto-запрос (deliver не передан): прежний preempt эпохи выключенного флага — очередь.
+        var queued = await messaging.SendAsync(TestUserId, session.Id, "сообщение агента",
+            callerSessionId: null, senderSessionId: null, agentDepthFallback: 1, wait: "none",
+            timeoutSec: null);
+        queued.Should().BeOfType<SessionMessagingService.SendOutcome.Queued>(
+            "флаг OFF — прежний путь очереди");
+
+        // Один вердикт на вызов: второго резолвера флага нет (ни у режима, ни у ядра).
+        log.Verdicts().Should().HaveCount(2, "резолв флага цели — ровно один на каждый вызов");
+    }
+
+    // Стоик журнала SessionMessagingService: различает строку вердикта флага цели.
+    private sealed class MessagingLogSink : Microsoft.Extensions.Logging.ILogger<SessionMessagingService>
+    {
+        private readonly List<string> _entries = [];
+
+        public IReadOnlyList<string> Verdicts()
+        {
+            lock (_entries) return _entries.Where(l => l.Contains("флаг mid-turn-steering цели")).ToList();
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            lock (_entries) _entries.Add(formatter(state, exception));
+        }
+    }
 }

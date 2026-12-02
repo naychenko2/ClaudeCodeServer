@@ -172,9 +172,12 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
         // присылает клиент, им можно выдать за отправителя любой чат (то же чтение, что у
         // правила адресата ниже). Флаг — по владельцу ЦЕЛИ, на каждый вызов, без кэша:
         // параллельные отправки в разные чаты не делят ни решение, ни квоту.
+        // R1-2: вердикт цели считается РОВНО ОДИН раз на вызов и кормит обе ветви — выбор
+        // режима и разрешение ядру на auto-steer хода исполнителя. Второго резолвера нет.
+        var targetAllows = TargetAllowsMidTurnSteering(session);
         var mode = ResolveMode(deliver, preempt,
             callerSessionId is { Length: > 0 } && sessions.GetOwned(callerSessionId, ownerId) is not null,
-            TargetAllowsMidTurnSteering(session));
+            targetAllows);
 
         SendAndWaitResult result;
         try
@@ -186,7 +189,7 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
                 // держит «никогда не прерывает» сам (разрез 92e77822 §2).
                 mode: mode == Mode.Steer ? DeliveryMode.Steer
                     : mode == Mode.Queue ? DeliveryMode.Queue : DeliveryMode.Preempt,
-                senderUserId: turnActor);
+                senderUserId: turnActor, allowTaskExecutorAutoSteer: targetAllows);
         }
         catch (InvalidOperationException) { return new SendOutcome.NotFound(); }
 
@@ -268,20 +271,25 @@ public sealed class SessionMessagingService(SessionManager sessions, ProjectMana
     // Флаг — по владельцу ЦЕЛЕВОГО чата (тот же резолв и порядок, что у хаба, SessionHub.cs:319-321):
     // в общем проекте о чате владельца решает его override, а не override участника. null-сервис
     // и любой сбой чтения — false: прежний preempt, исключение наружу не идёт (условие
-    // конкурентности AG-2).
+    // конкурентности AG-2). Вердикт пишется в журнал ОДНОЙ строкой на вызов (R1-2): по ней
+    // видно и значение, и что резолвер отработал ровно раз — второго чтения нет ни у режима,
+    // ни у разрешения ядру.
     private bool TargetAllowsMidTurnSteering(Session target)
     {
+        var allow = false;
         try
         {
-            return _flags is not null && sessions.ResolveOwnerId(target) is { } owner
+            allow = _flags is not null && sessions.ResolveOwnerId(target) is { } owner
                 && _flags.IsEnabled(owner, FeatureFlagKeys.MidTurnSteering);
         }
         catch (Exception e)
         {
             _log?.LogWarning(e, "chats_send: флаг mid-turn-steering цели {Session} не прочитан",
                 target.Id);
-            return false;
         }
+        _log?.LogDebug("chats_send: флаг mid-turn-steering цели {Session}: allow={Allow}",
+            target.Id, allow);
+        return allow;
     }
 
     // Ф-2.48 (разбор Ф-2.47): ожидание человека (AwaitingHumanSince/Reason) — единственная

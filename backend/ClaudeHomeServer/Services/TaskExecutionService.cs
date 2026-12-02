@@ -484,7 +484,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
         try
         {
             await _sessions.SendMessageAsync(session.Id, prompt, [], auto: true, senderPersonaId: persona?.Id,
-                senderUserId: actorUserId);
+                cause: DeliveryCause.TaskExecutor, senderUserId: actorUserId);
         }
         catch (Exception ex)
         {
@@ -2173,7 +2173,7 @@ public class TaskExecutionService : Execution.IDeviceOnlineHandler, IFeatureHold
             // silent + staffNote: в ленте остаётся плашка-разделитель, а не пузырь с сырым
             // служебным промптом (тот же приём, что у хода-реакции постановщика)
             await _sessions.SendOrEnqueueAsync(session.Id, BuildStaleNudgePrompt(task),
-                silent: true, staffNote: StaleNudgeStaffNote);
+                silent: true, staffNote: StaleNudgeStaffNote, cause: DeliveryCause.TaskExecutor);
             _log.LogWarning("Задача {TaskId} «{Title}»: ход закончился, задача не закрыта — " +
                 "напомнил исполнителю в чате {SessionId}", task.Id, task.Title, session.Id);
         }

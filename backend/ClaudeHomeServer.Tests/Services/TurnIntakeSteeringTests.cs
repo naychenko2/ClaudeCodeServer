@@ -583,6 +583,88 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
             (SessionStore)store!, (TurnCompletion)completion!));
     }
 
+    // ─── R1-2: per-turn маркер auto-хода исполнителя ─────────────────────────────────
+    // Маркер — единственный per-turn признак «это обычный auto-ход исполнителя задачи».
+    // Взводится только при явной причине (TaskExecutor либо продолжение после паузы/рестарта)
+    // и полном наборе условий: чат задачи с TaskId, auto, не директива, глубина 0, задачи не
+    // подавлены. Direct и все прочие причины доказательством исполнителя не считаются.
+
+    [Theory]
+    // Явные причины auto-хода исполнителя при остальных выполненных условиях — маркер взведён.
+    [InlineData(DeliveryCause.TaskExecutor, true, false, 0, false, true, "task-1", true)]
+    [InlineData(DeliveryCause.HoldResume, true, false, 0, false, true, "task-1", true)]
+    [InlineData(DeliveryCause.ServerRestartResume, true, false, 0, false, true, "task-1", true)]
+    // Прочие причины — маркер не взводится (Direct специально не доказательство исполнителя).
+    [InlineData(DeliveryCause.Direct, true, false, 0, false, true, "task-1", false)]
+    [InlineData(DeliveryCause.WorkLoop, true, false, 0, false, true, "task-1", false)]
+    [InlineData(DeliveryCause.QueueAgent, true, false, 0, false, true, "task-1", false)]
+    [InlineData(DeliveryCause.QueueUser, true, false, 0, false, true, "task-1", false)]
+    [InlineData(DeliveryCause.Unknown, true, false, 0, false, true, "task-1", false)]
+    [InlineData(DeliveryCause.SubagentNudge, true, false, 0, false, true, "task-1", false)]
+    [InlineData(DeliveryCause.HoldCard, true, false, 0, false, true, "task-1", false)]
+    [InlineData(DeliveryCause.ToolCallLeakNudge, true, false, 0, false, true, "task-1", false)]
+    [InlineData(DeliveryCause.User, true, false, 0, false, true, "task-1", false)]
+    // Прочие условия-гейты: директива, глубина, подавление задач, не-исполнительский чат.
+    [InlineData(DeliveryCause.TaskExecutor, false, true, 0, false, true, "task-1", false)]
+    [InlineData(DeliveryCause.TaskExecutor, true, false, 1, false, true, "task-1", false)]
+    [InlineData(DeliveryCause.TaskExecutor, true, false, 0, true, true, "task-1", false)]
+    [InlineData(DeliveryCause.TaskExecutor, true, false, 0, false, false, "task-1", false)]
+    [InlineData(DeliveryCause.TaskExecutor, true, false, 0, false, true, null, false)]
+    // Ручной ход с той же причиной — не auto-ход исполнителя вовсе.
+    [InlineData(DeliveryCause.TaskExecutor, false, false, 0, false, true, "task-1", false)]
+    public async Task TaskExecutorAutoTurn_ExplicitCausesOnly(DeliveryCause cause, bool auto,
+        bool systemDirective, int agentDepth, bool suppressTasksExecute, bool taskExecution,
+        string? taskId, bool expected)
+    {
+        var session = await MkFreeSessionWithStubAsync("auto-turn-explicit");
+        session.TaskExecution = taskExecution;
+        session.TaskId = taskId;
+
+        await _sut.SendMessageAsync(session.Id, "ход", [], auto: auto,
+            systemDirective: systemDirective, cause: cause, agentDepth: agentDepth,
+            suppressTasksExecute: suppressTasksExecute);
+
+        EntryOf(session.Id).ActiveTaskExecutorAutoTurn.Should().Be(expected,
+            $"причина {cause}, auto={auto}, systemDirective={systemDirective}, depth={agentDepth}, " +
+            $"suppress={suppressTasksExecute}, taskExecution={taskExecution}, taskId={taskId ?? "null"}");
+    }
+
+    [Fact]
+    public async Task TaskExecutorAutoTurn_ResetOnOtherTurns()
+    {
+        var session = await MkFreeSessionWithStubAsync("auto-turn-reset");
+        session.TaskExecution = true;
+        session.TaskId = "task-reset";
+        var entry = EntryOf(session.Id);
+
+        // Первый ход — обычный auto-ход исполнителя: маркер взведён.
+        await _sut.SendMessageAsync(session.Id, "ход исполнителя", [], auto: true,
+            cause: DeliveryCause.TaskExecutor);
+        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue("первый ход — auto-ход исполнителя");
+
+        // Второй новый ход другой природы (прямой авто-ход) обязан снять чужой маркер.
+        await _sut.SendMessageAsync(session.Id, "другой авто-ход", [], auto: true,
+            cause: DeliveryCause.Direct);
+        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse("второй ход не наследует маркер первого");
+
+        // Продолжение после паузы — снова ход исполнителя; системная директива — нет.
+        await _sut.SendMessageAsync(session.Id, "продолжение после паузы", [], auto: true,
+            cause: DeliveryCause.HoldResume);
+        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue("продолжение после паузы — ход исполнителя");
+        await _sut.SendMessageAsync(session.Id, "директива цикла", [], systemDirective: true,
+            cause: DeliveryCause.WorkLoop);
+        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse("директива маркер не получает и чужой снимает");
+
+        // Awaited-ход (chats_send) — всегда новый ход другого рода: маркер снимается.
+        await _sut.SendMessageAsync(session.Id, "снова исполнитель", [], auto: true,
+            cause: DeliveryCause.TaskExecutor);
+        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue("ход исполнителя перед awaited-ходом");
+        session.Status = SessionStatus.Active; // свободный чат: awaited-ход стартует новым ходом
+        await _sut.SendMessageAndWaitAsync(session.Id, "awaited-ход", TimeSpan.Zero, agentDepth: 1);
+        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse("awaited-ход никогда не auto-ход исполнителя");
+        SetTurnWaiter(entry, null);
+    }
+
     private async Task InvokePrivateAsync(string name, params object?[] args)
     {
         var result = InvokePrivate(name, args);

@@ -706,6 +706,10 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         // Общая точка доставки хода: сюда идут и три входа с отметкой, и разбор очереди отложенных
         // после рестарта (DrainRestoredPendingAsync → DeliverPendingAsync), которая отметки не ставила
         _store.ClaimFirstMessage(entry);
+        // R1-2: новый ход начинается — маркер auto-хода исполнителя снимается сразу. Ранние
+        // отказы ниже (сфера, детский чат, парковка устройства, маршрут) тогда не оставят
+        // маркер прошлого хода, а взвод по условию стоит перед установкой Working.
+        entry.ActiveTaskExecutorAutoTurn = false;
         // Проект вышел из сферы персоны чата: ход не стартует, персону молча не подменяем
         // (S3-7: проверка опущена к владельцу зоны — ChatSettings.ZoneRefusalForTurn).
         if (_settings.ZoneRefusalForTurn(entry) is { } refusal)
@@ -961,6 +965,18 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             }
         }
 
+        // R1-2: per-turn признак обычного auto-хода исполнителя. Взводится ДО Working — это
+        // точка, после которой ход считается начатым; любое другое значение (ручной ход,
+        // очередной replay, директивы, WorkLoop, добивания) остаётся false. Причина —
+        // явная: Direct специально не считается доказательством исполнителя, а устаревший
+        // auto-resume без своей причины допуск не открывает. Неперсистентный маркер:
+        // после рестарта его нет, и это честный fail-closed.
+        entry.ActiveTaskExecutorAutoTurn =
+            auto && !systemDirective && agentDepth == 0 && !suppressTasksExecute
+            && entry.Info.TaskExecution && entry.Info.TaskId is not null
+            && effectiveCause is DeliveryCause.TaskExecutor
+                or DeliveryCause.HoldResume or DeliveryCause.ServerRestartResume;
+
         await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Working);
 
         // Реплика записана выше, до live-рассылки и до любой точки отказа (RecordAcceptedUserMessageAsync).
@@ -1177,11 +1193,17 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // конца ВСЕГО цикла (гейт разбора очереди по WorkLoop), в штабе — штатного конца хода
     // координатора. Таймаут НЕ отменяет ход: вызывающий получает Running и позже читает
     // результат через историю (chats_history).
+    // allowTaskExecutorAutoSteer (R1-2): вердикт флага цели по mid-turn-steering, посчитанный
+    // единственным резолвером (SessionMessagingService) и переданный заранее. В этом шаге ядро
+    // его ещё не читает — auto-допуск исполнителя появится с fenced-адаптером R1-3, поведение
+    // не меняется. Параметр доезжает сейчас, чтобы R1-3 не менял сигнатуру всей цепочки
+    // (тот же приём, что у allowMidTurnSteering в хабе, W1-FLAG).
     public async Task<SendAndWaitResult> SendMessageAndWaitAsync(string sessionId, string text,
         TimeSpan timeout, int agentDepth = 0, string? senderPersonaId = null,
         string? senderOrigin = null, string? senderChatName = null,
         DeliveryMode mode = DeliveryMode.Preempt,
-        bool systemDirective = false, string? senderUserId = null)
+        bool systemDirective = false, string? senderUserId = null,
+        bool allowTaskExecutorAutoSteer = false)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
@@ -1334,6 +1356,9 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         }
         entry.TurnWaiterBaseline = entry.Accumulator?.GetAll().Count ?? 0;
 
+        // R1-2: awaited-ход — не auto-ход исполнителя ни в каком исходе; per-turn маркер
+        // снимается до Working (сюда доходит только реальный старт: занятый чат ушёл в очередь выше).
+        entry.ActiveTaskExecutorAutoTurn = false;
         await _store.ApplyStatusAsync(sessionId, entry, SessionStatus.Working);
         // Дефект приёмки 10e7114b: на этом канале (chats_send / POST /api/sessions/{id}/messages)
         // реплика писалась в историю, но её live-копии не было вовсе — открытый чат получал
@@ -1403,10 +1428,15 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // не-очередного пути доклада (карточка ReportUpAsync её несёт): стоявшее в очереди
     // сообщение доезжает подписанным тем же именем, что и ждало в очереди. new-параметр —
     // в конце списка (правило порядка полей, ревью S-SRV-5 п.3).
+    // cause (R1-2): атрибуция прямого пути; дефолт Direct — прежнее поведение всех прочих
+    // серверных отправок. Только первоначальный запуск и оклик исполнителя называют
+    // TaskExecutor: по этой причине ядро решает, взводить ли per-turn маркер auto-хода.
+    // Запись в очередь причину не несёт: доставка из очереди — всегда новый ход QueueAgent.
     public async Task<bool> SendOrEnqueueAsync(string sessionId, string text,
         string? senderPersonaId = null, string? senderOrigin = null,
         bool silent = false, bool suppressTasksExecute = false, string? staffNote = null,
-        PendingKind kind = PendingKind.Agent, string? senderUserId = null, string? senderChatName = null)
+        PendingKind kind = PendingKind.Agent, string? senderUserId = null, string? senderChatName = null,
+        DeliveryCause cause = DeliveryCause.Direct)
     {
         if (!_sessions.TryGetValue(sessionId, out var entry))
             throw new InvalidOperationException("Сессия не найдена");
@@ -1425,10 +1455,19 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         await SendMessageCoreAsync(sessionId, text, [], mode: null, systemDirective: false, auto: true,
             senderPersonaId: senderPersonaId, suppressTasksExecute: suppressTasksExecute,
             senderOrigin: senderOrigin, senderChatName: senderChatName, senderConnectionId: null,
-            staffNote: staffNote, cause: DeliveryCause.Direct, agentDepth: 0,
+            staffNote: staffNote, cause: cause, agentDepth: 0,
             senderUserId: senderUserId, queuedShown: false);
         return false;
     }
+
+    // Шов ITurnStarter (P: очередь при постановке) не несёт атрибуцию причины — сигнатуру
+    // интерфейса не расширяем. Его путь — прежний Direct: серверные отправки из очереди
+    // не являются auto-ходом исполнителя (R1-2).
+    Task<bool> ITurnStarter.SendOrEnqueueAsync(string sessionId, string text, string? senderPersonaId,
+        string? senderOrigin, bool silent, bool suppressTasksExecute, string? staffNote,
+        PendingKind kind, string? senderUserId, string? senderChatName)
+        => SendOrEnqueueAsync(sessionId, text, senderPersonaId, senderOrigin, silent,
+            suppressTasksExecute, staffNote, kind, senderUserId, senderChatName);
 
     // ITeamTurnIntake (аддендум): ядро приёма — реализующий штабной шов. Фасад держит
     // однострочную переадресацию на эти тела (места new SessionManager и код Services/Team

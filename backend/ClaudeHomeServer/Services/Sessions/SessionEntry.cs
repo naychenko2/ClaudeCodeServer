@@ -302,6 +302,13 @@ internal sealed class SessionEntry
     // на CLI BuildCliTurnText допишет сводку разговора (транскрипт CLI этих реплик
     // не знает). Не персистится — рестарт сервера сводку теряет (v1, редкий кейс).
     public int LocalTurnsSinceCli;
+    // R1-2: текущий ход — обычный auto-ход исполнителя задачи (причина TaskExecutor либо
+    // продолжение после паузы/рестарта), а не ручной, директивный, очередь или replay.
+    // Взводится и снимается в SendDirectAsync на каждом новом ходе ДО установки Working;
+    // awaited-ход снимает его всегда. Не персистится: после рестарта маркера нет, и допуск,
+    // который на него опирается, обязан считать это отказом (fail-closed). Отдельного
+    // глобального кэша нет — значение живёт один ход в записи сессии.
+    public volatile bool ActiveTaskExecutorAutoTurn;
 
     // Этап 4 / шаг 1в: план вызова HandleTeamTurnEndAsync на сессии с ключом по TurnSeq.
 // OnMessageAsync кладёт план при терминале (ResultMessage/ErrorMessage) хода штаба,

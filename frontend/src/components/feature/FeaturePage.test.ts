@@ -3062,6 +3062,24 @@ describe('FeaturePage: состояния без подтверждённого 
     expect(sheet(), 'шторка открылась снова').not.toBeNull();
   });
 
+  // Дефект 5897d42a: на 360 «Подтвердить» была 24 px (xs) — тач-цель ниже TB.iconHitMobile.
+  // Приём как у кнопок «Разбора» и строки счётчиков: размер остаётся xs, на мобиле только
+  // minHeight; на десктопе — прежние 24.
+  it('360: тач-цель «Подтвердить» — TB.iconHitMobile по высоте; на 1280 — прежний xs без minHeight', async () => {
+    setRun({ workflowProposal: proposal }, proposedStages());
+    const m = render({ isMobile: true });
+    await settle();
+    const btnM = findNodeByAttr(m, 'data-testid', 'feature-page-unconfirmed-confirm')!;
+    const stM = (reactProps(btnM)!.style ?? {}) as Record<string, unknown>;
+    expect(stM.minHeight, 'тач-цель 40 на мобиле').toBe(TB.iconHitMobile);
+    const d = render({});
+    await settle();
+    const btnD = findNodeByAttr(d, 'data-testid', 'feature-page-unconfirmed-confirm')!;
+    const stD = (reactProps(btnD)!.style ?? {}) as Record<string, unknown>;
+    // На десктопе override не применяется: остаётся штатный xs (minHeight 24 из SIZE.xs).
+    expect(stD.minHeight, 'на десктопе — штатный xs, override не применяется').toBe(24);
+  });
+
   it('подтверждённый маршрут: Notice и граф предложения не рисуются, область этапа на месте', async () => {
     setRun({ workflow: { templateId: 't', scope: 'global', stages: [], skipped: [], confirmedVersion: 1 }, workflowProposal: proposal }, proposedStages().map(s => ({ ...s, proposed: false })));
     const c = render({});

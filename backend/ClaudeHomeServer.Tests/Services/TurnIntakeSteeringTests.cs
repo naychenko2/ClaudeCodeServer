@@ -665,6 +665,82 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         SetTurnWaiter(entry, null);
     }
 
+    // Ранний отказ — единственное место, где сброс маркера в SendDirectAsync решает: второй
+    // обычный ход (ResetOnOtherTurns) доходит до взвода и присваивает маркер заново. Здесь после
+    // хода исполнителя (маркер true) приходит сообщение, которое отказывает зона ДО старта хода,
+    // — и маркер обязан остаться снятым: идущего auto-хода исполнителя больше нет.
+    [Fact]
+    public async Task TaskExecutorAutoTurn_ResetOnEarlyRefusal_DirectPath()
+    {
+        var session = await MkFreeSessionWithStubAsync("auto-turn-refusal-direct");
+        session.TaskExecution = true;
+        session.TaskId = "task-refusal";
+        var entry = EntryOf(session.Id);
+
+        await _sut.SendMessageAsync(session.Id, "ход исполнителя", [], auto: true,
+            cause: DeliveryCause.TaskExecutor);
+        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue("первый ход — auto-ход исполнителя");
+
+        // Отказ зоны в SendDirectAsync — до старта хода. auto-ход доходит туда мимо очереди,
+        // поэтому статус настраивать не нужно.
+        SetPrivateField(IntakeOwner, "_settings", new SteeringSettingsProbe { ZoneRefusal = "вне зоны" });
+        var outcome = await _sut.SendMessageAsync(session.Id, "отказ зоны", [], auto: true,
+            cause: DeliveryCause.Direct);
+
+        outcome.Should().Be(SendUserOutcome.Refused);
+        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse(
+            "отказ не начал новый ход, а маркер прошлого хода исполнителя не должен его пережить");
+    }
+
+    // Та же семантика в awaited-ветке: отказ детского чата (ответ вызывающему, а не запись в
+    // ленту) случается ДО старта хода; маркер прошлого auto-хода исполнителя снимается в начале
+    // приёма на свободном чате.
+    [Fact]
+    public async Task TaskExecutorAutoTurn_ResetOnEarlyRefusal_AwaitedPath()
+    {
+        var session = await MkFreeSessionWithStubAsync("auto-turn-refusal-awaited");
+        session.TaskExecution = true;
+        session.TaskId = "task-refusal-awaited";
+        var entry = EntryOf(session.Id);
+
+        await _sut.SendMessageAsync(session.Id, "ход исполнителя", [], auto: true,
+            cause: DeliveryCause.TaskExecutor);
+        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue("первый ход — auto-ход исполнителя");
+
+        session.Status = SessionStatus.Active; // свободный чат: awaited-путь доходит до отказа
+        session.ChildSpace = "lessons";        // не владелец чата — ранний ChildTurnRefusal
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, "отказ детского чата",
+            TimeSpan.Zero, senderUserId: "другой-пользователь");
+
+        result.Should().BeOfType<SendAndWaitResult.Refused>();
+        entry.ActiveTaskExecutorAutoTurn.Should().BeFalse(
+            "отказ не начал новый ход, а маркер прошлого хода исполнителя не должен его пережить");
+    }
+
+    // Маркер при занятом чате не трогается: он означает ИДУЩИЙ ход исполнителя, а сообщение в
+    // занятый чат уходит в очередь и нового хода не начинает. Снять его здесь значило бы отобрать
+    // у R1-3 признак, по которому решается допуск к идущему ходу.
+    [Fact]
+    public async Task TaskExecutorAutoTurn_KeptWhileBusy()
+    {
+        var session = await MkFreeSessionWithStubAsync("auto-turn-busy");
+        session.TaskExecution = true;
+        session.TaskId = "task-busy";
+        var entry = EntryOf(session.Id);
+
+        await _sut.SendMessageAsync(session.Id, "ход исполнителя", [], auto: true,
+            cause: DeliveryCause.TaskExecutor);
+        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue("ход исполнителя идёт");
+        session.Status.Should().Be(SessionStatus.Working);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, "в занятый чат", TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Queue);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>();
+        entry.ActiveTaskExecutorAutoTurn.Should().BeTrue(
+            "сообщение в очереди нового хода не начинает — признак идущего хода сохраняется");
+    }
+
     private async Task InvokePrivateAsync(string name, params object?[] args)
     {
         var result = InvokePrivate(name, args);

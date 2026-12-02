@@ -458,7 +458,19 @@ public sealed class ChatHistorySegmentCache
             var reader = new SegmentPageReader(this, csid, CacheDirOf(csid), current);
             var window = ChatHistoryTail.Compute(reader, after, fp, limit, before,
                 current.Manifest.PrefixFps);
-            return window;
+            // Окно материализуется ДО возврата: ответ сериализует Messages вне этого метода,
+            // и ленивый читатель читал бы сегменты во время сериализации. Снеси TrimRetired
+            // поколение читателя между построением окна и выдачей ответа — IOException
+            // возник бы в сериализаторе, вне catch ниже, и страница отдала бы 500
+            // (полная ветка так не может: её список уже в памяти). Снос посреди этой
+            // материализации ловится обычным отказом: null → вызывающий идёт полным путём.
+            // В окно с limit ленивый читатель не входит — Slice и ResetWindow строят список
+            // в Compute, здесь они не затронуты; полная выдача (reset без limit, в т.ч.
+            // after>=0 с несшедшимся fp) стоит ровно полного чтения — того же, что этот
+            // ответ стоил бы и так.
+            return window.Messages is SegmentPageReader lazy
+                ? window with { Messages = [.. lazy] }
+                : window;
         }
         catch (Exception ex)
         {

@@ -419,6 +419,54 @@ public class ChatHistorySegmentCacheTests : IDisposable
             "reset читает и раннее окно (Slice до проверки fp), и хвостовую страницу");
     }
 
+    // Инвариант доработки C2 (вердикт R-2, реальный 500): страница никогда не отдаёт 500
+    // из-за гонки с пересборкой. Окно не несёт ленивого читателя в сериализацию: снос
+    // поколения читателя между построением окна и перебором Messages (тем, что делает
+    // конвейер ответа) не должен дать IOException. Общий LRU выключён (бюджет 0):
+    // снесённый сегмент не может быть отдан из памяти — иначе гонка маскировалась бы
+    // кэшем, а не проверялась. Мутация «вернуть ленивый читатель» (убрать материализацию
+    // в ReadWindowAsync) краснит его: перебор после сноса читает снесённые сегменты.
+    [Fact]
+    public async Task СносПоколенияМеждуОкномИСериализацией_СтраницаНеДаёт500_ОбаПолныхРесетаМатериализованы()
+    {
+        var shared = new ChatHistoryService(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DataPath"] = Path.Combine(_tempDir, "projects.json"),
+            ["History:ReadCacheBudgetMiB"] = "0",
+        }).Build());
+        var sut = new ChatHistorySegmentCache(shared, minFileBytes: MinFileBytes, segmentBytes: SegmentBytes);
+
+        var csid = Guid.NewGuid().ToString("N");
+        await shared.SaveAsync(csid, History(6));
+        var generation = await sut.BuildAsync(csid);
+        generation.Should().NotBeNull();
+        var manifest = ReadManifest(Path.Combine(CacheDirOf(csid), generation!, "manifest.json"));
+        manifest.Segments.Length.Should().BeGreaterThan(2, "есть сегменты, которых построение окна не касается");
+
+        // Обе полные reset-ветки Compute: after=-1 без limit и after>=0 с несшедшимся fp —
+        // в них ленивый читатель уходил в ответ целиком (тот самый 500 из вердикта)
+        var firstFrame = await sut.ReadWindowAsync(csid, after: -1, fp: null, limit: null, before: null);
+        firstFrame.Should().NotBeNull();
+        firstFrame!.Reset.Should().BeTrue();
+        firstFrame.Messages.Count.Should().Be(18);
+
+        var mismatched = await sut.ReadWindowAsync(csid, after: 17, fp: "0000000000000000", limit: null, before: null);
+        mismatched.Should().NotBeNull();
+        mismatched!.Reset.Should().BeTrue();
+        mismatched.Messages.Count.Should().Be(18);
+
+        // Сама гонка: TrimRetired следующей сборки сносит поколение читателя между
+        // построением окна и сериализацией ответа
+        Directory.Delete(Path.Combine(CacheDirOf(csid), generation!), recursive: true);
+
+        Func<List<StoredMessage>> serialize = () => [.. firstFrame.Messages, .. mismatched.Messages];
+        serialize.Should().NotThrow("окно материализовано до возврата: сериализация не читает снесённые сегменты");
+        serialize().Should().HaveCount(36);
+        serialize()[0].Should().BeOfType<StoredUserMessage>().Which.Text.Should().Be(new string('в', 150) + "0");
+        serialize()[18].Should().BeOfType<StoredUserMessage>().Which.Text.Should().Be(new string('в', 150) + "0");
+        serialize()[21].Should().BeOfType<StoredUserMessage>().Which.Text.Should().Be(new string('в', 150) + "1");
+    }
+
     [Fact]
     public async Task МалыйФайл_OкнаЧерезКэшНет_LayoutНеСоздаётся()
     {

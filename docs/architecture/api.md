@@ -99,6 +99,13 @@ POST                /api/chats/group                   { personaIds[], mode?, na
 PUT                 /api/chats/{id}/participants       { personaIds[] } → Session  (состав группы; спикер сохраняется, иначе ведущая)
 PUT                 /api/chats/{id}/loop               { enabled } → Session  (цикл «до готово», флаг work-loop; работает и для проектных сессий)
 PUT                 /api/chats/{id}/read               → 204  (отметка прочтения: Session.lastReadAt, синк непрочитанности между устройствами; не двигает updatedAt; работает и для проектных сессий)
+GET                 /api/chats/search                  ?q=&projectId=&global=&archived=exclude|include|only&limit=1..50&cursor=
+    → { items[{ chat, projectName, match{ kind, messageIndex, timestamp, parts[{text,match}] } | null }],
+        nextCursor, complete, indexState, contentSearched }   (поиск по названию и содержимому чатов; [Authorize],
+    владелец — только JWT sub, Cache-Control: no-store; scope: projectId | global=true | личное по умолчанию;
+    projectId+global → 400 invalid_query, кривой cursor → 400 cursor_mismatch, чужой projectId → 404,
+    перегрузка → 429 + Retry-After, SQL недоступен/подсистема выключена → 503 search_unavailable;
+    rate-limit `chat-search`: 120/мин и ≤2 одновременно на sub, таймаут 2 с)
 GET                 /api/watchdogs                     → { sessions[], projects[] }  (id чатов и проектов владельца с АКТИВНЫМИ сторожами; смена состава приходит событием watchdogs_changed)
 PUT/DELETE          /api/admin/local-actions/{key}     { enabled } → { key, enabled, source }  (маршрут фонового действия локаль/claude; только admin; DELETE — сброс к конфигу/дефолту)
 GET                 /api/admin/backup                  → { enabled, effectivePath, secretsPath, intervalHours, lastSuccessAt, lastError, recent[3] }  (только admin; настройки правятся в конфиге, не отсюда)

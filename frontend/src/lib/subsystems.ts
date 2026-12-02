@@ -31,6 +31,7 @@ export const SUBSYSTEMS = {
   audioeditor: 'audioeditor',
   backgrounds: 'backgrounds',
   changelog: 'changelog',
+  chatSearch: 'chat-search',
   codeGraph: 'code-graph',
   deploy: 'deploy',
   dossiers: 'dossiers',

@@ -170,6 +170,11 @@ public static class BackupPaths
         if (root.Equals("modules", StringComparison.OrdinalIgnoreCase)
             && segments.Length >= 2 && segments[1].Equals("viaduct", StringComparison.OrdinalIgnoreCase))
             return false;
+        // Производный поисковый индекс чатов (ChatSearch, CS-4): SQLite FTS5 — кеш
+        // содержимого history.json, после restore пересобирается reconcile'ом. Вместе с
+        // корнем исключаются index.db-wal/index.db-shm. BackupSchema не двигаем: источники
+        // не меняются, формат производной БД версионируется её собственным user_version.
+        if (root.Equals("chat-search", StringComparison.OrdinalIgnoreCase)) return false;
         // Дефолтные папки архивов внутри data (нестандартные пути отсекаются по абсолютному
         // пути в BackupCore — имя папки там может быть любым)
         if (root.Equals(DefaultBackupDirName, StringComparison.OrdinalIgnoreCase)) return false;

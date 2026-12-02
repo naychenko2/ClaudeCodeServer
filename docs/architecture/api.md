@@ -19,6 +19,14 @@ GET                 /api/projects/{id}/sessions/{sid}/history  ?limit=&before=  
     без параметров — полный плоский массив (прежний контракт); с limit и/или before — страница:
     tail (последние limit, дефолт 100) + hasMore + cursor (индекс старейшего в пачке; null на конце).
     before — индекс, ДО которого (эксклюзивно) отдать сообщения; несуществующий → 400.
+POST                /api/sessions/{sid}/messages      { text, wait?, timeoutSec?, deliver?, preempt? } → { status: completed | running | queued | queue_full | busy | steered } | 400 | 404 | 409 | 429
+    отправка сообщения в живой чат (канал агентов chats_send и UI; разрез 92e77822). Режим доставки —
+    deliver (steer|queue|preempt) или legacy preempt (true→прерывание, false→очередь — прежняя семантика);
+    оба сразу или неизвестное значение deliver → 400 до вызова сервиса, без побочных эффектов.
+    Ни одного параметра: вызывающий — живой агентский ход и флаг mid-turn-steering владельца ЦЕЛИ включён
+    → steer, иначе прежний preempt (дефолт резолвит SessionMessagingService, вызывающий его не дублирует).
+    steered — принято в текущий ход без прерывания: отдельного ответа нет, wait=turn чужой текущий ход
+    не ждёт, ретраить не нужно; result хода получателя остаётся одним у существующего ожидателя.
 GET                 /api/projects/{id}/files          ?path=
 GET                 /api/projects/{id}/files/search   ?q=
 GET/PUT             /api/projects/{id}/files/content  ?path=  → { content, isBinary, isImage, base64?, ... }

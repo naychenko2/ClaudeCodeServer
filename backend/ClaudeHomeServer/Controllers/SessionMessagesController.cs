@@ -142,6 +142,8 @@ public class SessionMessagesController(SessionManager sessions, SessionMessaging
     // POST /api/sessions/{sid}/messages — отправка сообщения в сессию (REST-канал агентов,
     // chats_send). wait="turn" — ждать завершения хода до timeoutSec (clamp 5..240, дефолт 90);
     // wait="none" — не ждать. Истёкший таймаут НЕ отменяет ход целевой сессии.
+    // deliver (steer|queue|preempt) / legacy preempt — режим доставки передаётся сервису как есть
+    // (AG-1); его сочетание и неизвестное значение — 400 до вызова, без побочных эффектов.
     // Оркестрация (глубина, персона-отправитель, квота пробуждения штаба, рефанд) —
     // SessionMessagingService: та же точка обслуживает WorkspaceToolset (ADR-012, волна 3),
     // дубль в тулсете гарантировал бы рассинхрон веток.
@@ -161,12 +163,24 @@ public class SessionMessagesController(SessionManager sessions, SessionMessaging
         var sender = Request.Headers.TryGetValue("X-Sender-Session-Id", out var sh)
             ? sh.FirstOrDefault() : null;
 
+        // AG-1: режим доставки — либо deliver, либо legacy preempt: оба сразу это противоречие,
+        // а не комбинация; неизвестное значение не сводится к дефолту. 400 — до всякого
+        // вызова сервиса, без побочных эффектов (тот же порядок, что у аргументных проверок
+        // в тулсете). Omitted preempt — null: дефолт резолвит одной точкой сервис (AG-2),
+        // контроллер его не дублирует
+        if (req.Deliver is not null && req.Preempt is not null)
+            return BadRequest(new { error = "deliver и preempt нельзя указать вместе — выбери одно: "
+                + "deliver (steer|queue|preempt) или legacy preempt" });
+        if (req.Deliver is { Length: > 0 } && req.Deliver is not ("steer" or "queue" or "preempt"))
+            return BadRequest(new { error = "Неизвестное значение deliver: steer|queue|preempt" });
+
         // Ход и его очередь — право RunTurn, не владение (S1-7); редактору открыто в S2a-10
         if (sessions.DenyTurn(sessionId, UserId) is { } denied) return denied;
         // Ключ чата — арендатор (владелец проекта), а не вызывающий: редактор отправляет в чужой каталог
         var tenantId = (sessions.GetById(sessionId) is { } chat ? sessions.ResolveOwnerId(chat) : null) ?? UserId;
         var outcome = await messaging.SendAsync(tenantId, sessionId, req.Text,
-            caller, sender, agentDepth, req.Wait, req.TimeoutSec, actorUserId: UserId);
+            caller, sender, agentDepth, req.Wait, req.TimeoutSec,
+            deliver: req.Deliver, preempt: req.Preempt, actorUserId: UserId);
         return outcome switch
         {
             SessionMessagingService.SendOutcome.NotFound => NotFound(),
@@ -216,6 +230,15 @@ public class SessionMessagesController(SessionManager sessions, SessionMessaging
                 reply = c.Reply,
                 durationMs = c.DurationMs,
                 costUsd = c.CostUsd,
+            }),
+            // AG-1 доработка (вердикт 287e0d21): Steered — реплика принята ИДУЩИМ ходом
+            // получателя, отдельного ответа на неё не будет. Это не «running»: та ветка
+            // обещает результат через chats_history, а здесь результата нет по построению —
+            // внешний контракт обязан различать «принято в идущий ход» и «ход продолжается».
+            SessionMessagingService.SendOutcome.Steered => Accepted(new
+            {
+                status = "steered",
+                hint = "принято в идущий ход; отдельного ответа на эту реплику не будет",
             }),
             // Running: wait=none либо истёк таймаут — ход продолжается
             _ => Accepted(new
@@ -367,7 +390,10 @@ public class SessionMessagesController(SessionManager sessions, SessionMessaging
 
 // Wait: "turn" (дефолт) — ждать завершения хода, "none" — вернуть 202 сразу.
 // TimeoutSec клампится в 5..240 секунд.
-public record SendSessionMessageRequest(string? Text, string? Wait = "turn", int? TimeoutSec = 90);
+// Deliver (steer|queue|preempt) и legacy Preempt — режим доставки: оба сразу или неизвестное
+// значение — 400 до сервиса; не указано — null, дефолт резолвит SessionMessagingService (AG-2).
+public record SendSessionMessageRequest(string? Text, string? Wait = "turn", int? TimeoutSec = 90,
+    string? Deliver = null, bool? Preempt = null);
 
 // Разбор промпта хода. IncludeText=true — человек разрешил приложить фрагменты текста
 // секций (там recall личных заметок и память персоны); по умолчанию уходят метаданные.

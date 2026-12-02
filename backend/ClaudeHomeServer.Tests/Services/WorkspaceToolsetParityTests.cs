@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ClaudeHomeServer.Services.Mcp.Http;
 using FluentAssertions;
 
@@ -180,6 +181,66 @@ public class WorkspaceToolsetParityTests
             stdioDescription.Should().Be(csharp!.Description,
                 $"описание {name} обязано совпадать между ветками посимвольно — это защита от самовольного действия модели");
         }
+    }
+
+    /// <summary>
+    /// AG-1: параметр deliver в обеих ветках имеет ровно enum steer/queue/preempt, а deliver и
+    /// legacy preempt не входят в required (оба опциональны: их отсутствие — прежний режим,
+    /// decided одной точкой — сервисом). Разъезд списка или обязательности здесь — молча
+    /// разная семантика вызова у двух транспортных веток.
+    /// </summary>
+    [SkippableFact]
+    public void ChatsSend_DeliverВОбеихВетках_РовноEnumИНеОбязателен()
+    {
+        var http = WorkspaceToolset.AllTools.Single(t => t.Name == "chats_send").InputSchema;
+        AssertDeliverContract(http, "http");
+
+        var stdio = ListStdioTools("projects,files,knowledge,search,chats");
+        if (stdio is null) return;
+        var tool = stdio.Single(t => t.Name == "chats_send");
+        AssertDeliverContract(JsonNode.Parse(tool.Schema.GetRawText())!.AsObject(), "stdio");
+
+        static void AssertDeliverContract(JsonObject schema, string branch)
+        {
+            var props = schema["properties"]!.AsObject();
+            props["deliver"].Should().NotBeNull($"{branch}: параметр deliver обязан экспонироваться");
+            var deliver = props["deliver"]!.AsObject();
+            deliver["type"]!.GetValue<string>().Should().Be("string", $"{branch}: deliver — строка из перечисления");
+            deliver["enum"]!.AsArray().Select(v => v!.GetValue<string>())
+                .Should().BeEquivalentTo(new[] { "steer", "queue", "preempt" }, options => options.WithStrictOrdering(),
+                    $"{branch}: ровно эти три режима, ничего больше");
+            var required = schema["required"]?.AsArray().Select(n => n!.GetValue<string>()).ToList() ?? [];
+            required.Should().NotContain("deliver", $"{branch}: без deliver — прежний режим (дефолт резолверит сервис)");
+            required.Should().NotContain("preempt", $"{branch}: legacy preempt остаётся опциональным");
+        }
+    }
+
+    /// <summary>
+    /// AG-5 доработка (вердикт 7620cbb9, M3): тексты `chats_send` — описание инструмента и
+    /// описания полей `wait`/`deliver`/`preempt` — совпадают между ветками ПОСИМВОЛЬНО.
+    /// До этого паритет текстов держали только деструктив и выкатка, а доки приписывали
+    /// «дословность текстов параметров» этому сторожу: правка формулировки режима доставки
+    /// в одной ветке прошла бы зелёной, молча разошедшись со второй, — а именно эти тексты
+    /// модель читает про «попадёт в текущий ход». Сверка — по данным ответа живого
+    /// stdio-сервера, как у соседнего теста, без regex-скрейпинга JS.
+    /// </summary>
+    [SkippableFact]
+    public void ОписанияChatsSend_СовпадаютСоStdioПосимвольно()
+    {
+        var stdio = ListStdioTools("projects,files,knowledge,search,chats");
+        if (stdio is null) return;
+        var stdioTool = stdio.Single(t => t.Name == "chats_send");
+        var http = WorkspaceToolset.AllTools.Single(t => t.Name == "chats_send");
+
+        stdioTool.Description.Should().Be(http.Description,
+            "описание chats_send обязано совпадать между ветками посимвольно: это то, что модель читает о режиме доставки");
+
+        var stdioProps = JsonNode.Parse(stdioTool.Schema.GetRawText())!.AsObject()["properties"]!.AsObject();
+        var httpProps = http.InputSchema["properties"]!.AsObject();
+        foreach (var name in new[] { "wait", "deliver", "preempt" })
+            stdioProps[name]!["description"]!.GetValue<string>().Should().Be(
+                httpProps[name]!["description"]!.GetValue<string>(),
+                $"описание параметра {name} обязано совпадать между ветками посимвольно");
     }
 
     /// <summary>Хвост маршрута — та же точка правды, что у tasks/notes: форма не разъедется.</summary>

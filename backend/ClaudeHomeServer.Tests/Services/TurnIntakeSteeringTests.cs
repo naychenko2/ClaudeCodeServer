@@ -446,10 +446,15 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
             new QueuedMessage("s1", "восстановление", null, null, 0, DateTime.UtcNow,
                 Kind: PendingKind.SteerRestore, SteerId: "steer-42", HistoryRecorded: true,
                 LivePublished: true, SenderConnectionId: "conn-42"),
+            // AG-4: агентская restore-запись — имена и глубина живут в файле ровно как в памяти.
+            new QueuedMessage("s2", "агентское восстановление", "persona-9", "другое-место", 1,
+                DateTime.UtcNow, Kind: PendingKind.AgentSteerRestore, SenderChatName: "чат-отправитель",
+                SteerId: "steer-43", HistoryRecorded: false, LivePublished: false,
+                SteerModelReplay: true, IntakeTimestampMs: 1_764_000_000_000L),
         ]));
 
         var reloaded = _historyService.LoadPending(key)!;
-        var steer = reloaded.Items.Should().ContainSingle().Subject;
+        var steer = reloaded.Items[0];
         steer.Kind.Should().Be(PendingKind.SteerRestore, "новое значение enum сериализуется строкой");
         steer.SteerId.Should().Be("steer-42");
         steer.HistoryRecorded.Should().BeTrue();
@@ -457,6 +462,16 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         // пропустить то, что уже доставлено, и исключить исходного отправителя из повторного live.
         steer.LivePublished.Should().BeTrue();
         steer.SenderConnectionId.Should().Be("conn-42");
+
+        var agent = reloaded.Items[1];
+        agent.Kind.Should().Be(PendingKind.AgentSteerRestore);
+        agent.SenderPersonaId.Should().Be("persona-9");
+        agent.SenderOrigin.Should().Be("другое-место");
+        agent.SenderChatName.Should().Be("чат-отправитель");
+        agent.AgentDepth.Should().Be(1);
+        agent.SteerId.Should().Be("steer-43");
+        agent.SteerModelReplay.Should().BeTrue();
+        agent.IntakeTimestampMs.Should().Be(1_764_000_000_000L);
     }
 
     // ─── Конкурентность: два ручных уточнения — два steerId, всё по разу ───────────

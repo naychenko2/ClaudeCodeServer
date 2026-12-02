@@ -312,10 +312,10 @@ public sealed class TurnProcessHost
     // Add не сделал никто» остаётся: тот, кто проиграл в нём, обязан поднять только что
     // поставленную запись, а не уходить с true и SteerModelReplay=false (текст модели
     // не ушёл бы; прежний код до 72a2a0b0c поднимал именно здесь).
-    private async Task<bool> EnqueueOrUpgradeSteerAsync(string sessionId, SessionEntry entry, string text,
-        string steerId, bool historyRecorded, bool livePublished, string? senderConnectionId,
-        bool modelReplay, long intakeTimestampMs)
+    private async Task<bool> EnqueueOrUpgradeSteerAsync(string sessionId, SessionEntry entry,
+        SteerIntakeState state, bool modelReplay)
     {
+        var steerId = state.SteerId;
         lock (entry.PendingLock)
         {
             if (entry.ClaimedSteerIds.Contains(steerId))
@@ -325,16 +325,27 @@ public sealed class TurnProcessHost
                 // до полной replay-доставки; записи уже нет — она либо уже ушла drain со
                 // своими флагами (судить о доставке по этому вызову нельзя), либо её не
                 // ставили вовсе (отказ приёма занимает ключ без записи).
-                UpgradeStandingSteerLocked(entry, steerId, modelReplay, intakeTimestampMs);
+                UpgradeStandingSteerLocked(entry, state, modelReplay);
                 return true;
             }
         }
-        var result = await _queue.EnqueuePendingAsync(sessionId, entry, text,
-            senderPersonaId: null, senderOrigin: null, agentDepth: 0,
-            kind: PendingKind.SteerRestore, steerId: steerId,
-            historyRecorded: historyRecorded, livePublished: livePublished,
-            senderConnectionId: senderConnectionId, steerModelReplay: modelReplay,
-            intakeTimestampMs: intakeTimestampMs);
+        // AG-4: kind и авторство — из состояния приёма: агентский стир остаётся агентской
+        // записью (AgentSteerRestore: имена, глубина, QueueAgent-путь доставки), человеческий
+        // — человеческой. Флаги и метка — те же, что были при приёме.
+        // AG-4-REWORK (ревью 67c7e869): kind — по источнику приёма (Source), а не по глубине:
+        // допуск AG-3 принимает агентскую подачу по «персоне ИЛИ глубине», и persona-only стир
+        // (agentDepth = 0) иначе получил бы человеческий SteerRestore — HumanMessageAccepted,
+        // снимок хода в композере и человеческое продолжение WorkLoop. Глубина — отдельная
+        // атрибуция, она едет в доставку (AgentDepth), но kind не выбирает.
+        var result = await _queue.EnqueuePendingAsync(sessionId, entry, state.Text,
+            state.SenderPersonaId, state.SenderOrigin, state.AgentDepth,
+            kind: state.Source == TurnIntake.SteerSource.Agent
+                ? PendingKind.AgentSteerRestore : PendingKind.SteerRestore,
+            senderChatName: state.SenderChatName, senderUserId: state.SenderUserId,
+            steerId: steerId,
+            historyRecorded: state.Recorded, livePublished: state.LivePublished,
+            senderConnectionId: state.SenderConnectionId, steerModelReplay: modelReplay,
+            intakeTimestampMs: state.UserTs);
         if (result is SendAndWaitResult.QueueFull) return false;
         if (result is SendAndWaitResult.Queued { Duplicate: true })
         {
@@ -342,7 +353,7 @@ public sealed class TurnProcessHost
             // что и у проверки выше — без него между «увидели запись» и «подняли» всталось бы
             // новое окно (drain изъяс бы её между чтением и записью).
             lock (entry.PendingLock)
-                UpgradeStandingSteerLocked(entry, steerId, modelReplay, intakeTimestampMs);
+                UpgradeStandingSteerLocked(entry, state, modelReplay);
         }
         return true;
     }
@@ -351,19 +362,22 @@ public sealed class TurnProcessHost
     // (оба вызова — из-под замка этой операции): метку приёма не переписывает (W6-REPAIR,
     // дефект 51114522) — у стоящей записи она уже есть, подставляется только записям
     // прежнего формата (0). modelReplay=false — нечего поднимать.
-    private static void UpgradeStandingSteerLocked(SessionEntry entry, string steerId,
-        bool modelReplay, long intakeTimestampMs)
+    // AG-4: оба restore-kind (человеческий и агентский) — одна и та же операция: kind при
+    // подъёме не меняется (он выбран источником приёма), поднимается только требование модели.
+    private static void UpgradeStandingSteerLocked(SessionEntry entry, SteerIntakeState state,
+        bool modelReplay)
     {
         if (!modelReplay) return;
         for (var i = 0; i < entry.Pending.Count; i++)
         {
             var q = entry.Pending[i];
-            if (q.Kind == PendingKind.SteerRestore && q.SteerId == steerId && !q.SteerModelReplay)
+            if (q.Kind is PendingKind.SteerRestore or PendingKind.AgentSteerRestore
+                && q.SteerId == state.SteerId && !q.SteerModelReplay)
             {
                 entry.Pending[i] = q with
                 {
                     SteerModelReplay = true,
-                    IntakeTimestampMs = q.IntakeTimestampMs != 0 ? q.IntakeTimestampMs : intakeTimestampMs,
+                    IntakeTimestampMs = q.IntakeTimestampMs != 0 ? q.IntakeTimestampMs : state.UserTs,
                 };
                 break;
             }
@@ -399,10 +413,16 @@ public sealed class TurnProcessHost
         // Здесь текст требует модели всегда: до этого места доходит только вызов адаптера
         // (его журнал сказал «не доказано») — modelReplay=true. Стоит уже поставленная запись
         // (сервер опередил в гонке) — общая операция поднимет её до полной replay-доставки.
-        var ok = await EnqueueOrUpgradeSteerAsync(sessionId, entry, text, steerId,
-            historyRecorded: state?.Recorded ?? false, livePublished: state?.LivePublished ?? false,
-            senderConnectionId: state?.SenderConnectionId, modelReplay: true,
-            intakeTimestampMs: state?.UserTs ?? 0);
+        // AG-4: состояния приёма здесь уже может не быть (прочитано ранней постановкой либо
+        // убрано терминалом хода): его атрибуции и метки нет ни у кого — та же «голая»
+        // постановка без имён и флагов, что была раньше. До настоящей постановки без состояния
+        // дело не доходит: ключ при этом занят, и вызов решает upgrade-ветка.
+        var ok = await EnqueueOrUpgradeSteerAsync(sessionId, entry,
+            // AG-4-REWORK: «голой» фолбэк-записи источник неизвестен (состояние уже прочитано
+            // или снято терминалом) — сохраняется прежнее поведение: источник Human, при
+            // занятом ключе до выбора kind дело не доходит (решает upgrade-ветка).
+            state ?? new SteerIntakeState(steerId, text, TurnIntake.SteerSource.Human),
+            modelReplay: true);
         // Состояние приёма прочитано — из реестра оно убирается (ClaimedSteerIds остаётся:
         // дедуп поздних вердиктов держит он, а не состояние). На QueueFull постановка не
         // удалась — состояние держится: повторный restore обязан прочитать настоящие флаги.
@@ -453,12 +473,10 @@ public sealed class TurnProcessHost
         {
             if (restoreText is not null)
             {
-                var ok = await EnqueueOrUpgradeSteerAsync(sessionId, entry, restoreText, steerId,
-                    historyRecorded: recorded, livePublished: livePublished,
-                    senderConnectionId: state.SenderConnectionId, modelReplay: modelReplay,
-                    // Метка приёма (W6-REPAIR, дефект 51114522): Accepted-ветка приёма оставила
-                    // её в состоянии — та же, что уже ушла в историю, доедет и до дописки.
-                    intakeTimestampMs: state.UserTs);
+                // AG-4: вся атрибуция — из состояния приёма (Recorded/LivePublished только что
+                // записаны под этим же замком): начальный приём, restore, repair и model replay
+                // используют одно авторство и ту же метку (W6-REPAIR, дефект 51114522).
+                var ok = await EnqueueOrUpgradeSteerAsync(sessionId, entry, state, modelReplay);
                 // Restore прочитан этой постановкой — состояние убирается; на QueueFull оно
                 // держится: ожидающий restore проснётся и повторит постановку с настоящими
                 // флагами (дедуп по ClaimedSteerIds не даст второго сообщения).
@@ -786,6 +804,8 @@ public sealed class TurnProcessHost
             // Последнее пользовательское изымаем — оно вернётся в композер для правки/повтора.
             // Агентские и более ранние пользовательские остаются ждать возобновления.
             // SteerRestore (W2-INTAKE) — та же реплика человека: тоже возвращается в композер.
+            // AgentSteerRestore (AG-4) — реплика агента: в композер не возвращается (AG-3:
+            // «ход агента — по «Стоп» в композер не возвращается»), ждёт возобновления в очереди.
             for (var i = entry.Pending.Count - 1; i >= 0; i--)
             {
                 if (entry.Pending[i].Kind is PendingKind.User or PendingKind.SteerRestore)

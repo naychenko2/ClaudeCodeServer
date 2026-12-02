@@ -569,7 +569,8 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         // Состояние воссоздано таким, каким его застал бы поздний вызов в окне гонки:
         // Finished=true (приём прошёл lock), ключ занят постановкой.
         lock (entry.PendingLock)
-            entry.SteerIntakes[steerId] = new SteerIntakeState(steerId, SteerText, "conn-1") { Finished = true };
+            entry.SteerIntakes[steerId] = new SteerIntakeState(steerId, SteerText,
+                TurnIntake.SteerSource.Human, "conn-1") { Finished = true };
 
         (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue();
 
@@ -609,7 +610,8 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         // Поздний вызов адаптера («не доказано») — состояние таким, каким его застал бы вызов
         // после собственной постановки приёма.
         lock (entry.PendingLock)
-            entry.SteerIntakes[steerId] = new SteerIntakeState(steerId, SteerText, "conn-1") { Finished = true };
+            entry.SteerIntakes[steerId] = new SteerIntakeState(steerId, SteerText,
+                TurnIntake.SteerSource.Human, "conn-1") { Finished = true };
 
         (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue(
             "ключ занят и текст стоит в очереди — полная очередь не отказ и не потеря");
@@ -696,7 +698,8 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         var placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
         var steerId = placed.SteerId!;
         lock (entry.PendingLock)
-            entry.SteerIntakes[steerId] = new SteerIntakeState(steerId, SteerText, "conn-1") { Finished = true };
+            entry.SteerIntakes[steerId] = new SteerIntakeState(steerId, SteerText,
+                TurnIntake.SteerSource.Human, "conn-1") { Finished = true };
         (await ProcessHost.RestoreSteerCoreAsync(session.Id, SteerText, steerId)).Should().BeTrue();
         // Подъём заменяет запись в очереди (record with) — доставляем перечитанную, поднятую.
         placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
@@ -747,13 +750,15 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
 
         // Те же флаги, что у реальных вызовов этой гонки: собственная постановка приёма
         // (CompleteSteerIntakeAsync при RestoreRequested=false → modelReplay=false) и поздний
-        // вердик адаптера (RestoreSteerCoreAsync → modelReplay=true).
+        // вердик адаптера (RestoreSteerCoreAsync → modelReplay=true). AG-4: оба вызова несут
+        // одно состояние той же пары — из него берутся авторство и метка постановки.
         var method = typeof(TurnProcessHost)
             .GetMethod("EnqueueOrUpgradeSteerAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var pairState = new SteerIntakeState("w5-both-checked", SteerText,
+            TurnIntake.SteerSource.Human, "conn-1") { Finished = true };
         async Task<bool> CallAsync(bool modelReplay)
         {
-            var task = (Task<bool>)method.Invoke(ProcessHost,
-                [session.Id, entry, SteerText, "w5-both-checked", false, false, "conn-1", modelReplay, 0L])!;
+            var task = (Task<bool>)method.Invoke(ProcessHost, [session.Id, entry, pairState, modelReplay])!;
             await task;
             return task.Result;
         }
@@ -832,8 +837,10 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
         var openId = "open-" + Guid.NewGuid().ToString("N");
         lock (leftEntry.PendingLock)
         {
-            leftEntry.SteerIntakes[leftId] = new SteerIntakeState(leftId, "остаточное") { Finished = true };
-            leftEntry.SteerIntakes[openId] = new SteerIntakeState(openId, "незавершённое");
+            leftEntry.SteerIntakes[leftId] = new SteerIntakeState(leftId, "остаточное",
+                TurnIntake.SteerSource.Human) { Finished = true };
+            leftEntry.SteerIntakes[openId] = new SteerIntakeState(openId, "незавершённое",
+                TurnIntake.SteerSource.Human);
         }
         await InvokeOnMessageAsync(leftSession.Id, GetAccumulator(leftEntry),
             new ResultMessage("success", 10, 1, null, null), TestRunId);
@@ -1074,6 +1081,565 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
 
     // ─── Вспомогательное (образцы TurnIntakeSteeringTests) ───────────────────────────
 
+    // ─── 11. AG-3: доверенный агент (chats_send) — уточнение ИДУЩЕГО хода ─────────────
+    //
+    // AG-3 открыла существующий stdin steering доверенному агенту: режим доезжает до ядра из
+    // единственного резолвера (SessionMessagingService), приём — общий с человеческим
+    // (TrySteerIntakeAsync), ДО постановки в очередь. Инварианты раздела:
+    //  • принято: ровно один TrySteerAsync, Pending=0, Interrupt=0, нового SendMessageAsync
+    //    (нового хода модели) нет, исход — Steered;
+    //  • отказ адаптера / Waiting / непустая очередь: ровно одна Agent-запись в очереди,
+    //    Interrupt=0;
+    //  • ожидатель один: его держит исходный вызов, второго ожидателя и второго result нет.
+
+    private const string AgentSteerText = "уточнение от доверенного агента";
+
+    [Fact]
+    public async Task AgentSteer_WorkingAccepted_NoPendingNoInterrupt()
+    {
+        var (session, entry, adapter, _, sender) = await MkSteerAgentChatAsync("a1-accepted");
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, senderChatName: "чат-отправитель",
+            mode: DeliveryMode.Steer);
+
+        result.Should().BeOfType<SendAndWaitResult.Steered>("текст принят ИДУЩИМ ходом");
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once,
+            "уточнение принято ровно один раз");
+        _sut.GetPending(session.Id).Should().BeEmpty("Pending=0: сообщение не стояло в очереди");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "Interrupt=0: steer не рвёт рабочий ход");
+        AssertModelNotCalledStatic(adapter); // нового хода модели нет: нового SendMessageAsync=0
+        // История и live несут имена отправителя и одну метку (контракт соседей AG-3).
+        UserMessagesInHistory(entry).Should().Be(1, "история +1");
+        var stored = GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Single();
+        stored.SenderPersonaId.Should().Be(sender.Id, "имя отправителя дошло до истории");
+        var live = Sent<UserMessageMessage>().Should().ContainSingle("live +1").Subject;
+        live.SenderPersonaId.Should().Be(sender.Id);
+        live.SenderChatName.Should().Be("чат-отправитель",
+            "живая лента подписывает отправителя тем же именем, что и запись (S-SRV-5)");
+        live.Timestamp.Should().Be(stored.Timestamp, "одна метка на историю и live");
+        Sent<PendingMessagesMessage>().Should().BeEmpty("на принятом уточнении карточки очереди нет");
+    }
+
+    [Theory]
+    [InlineData(SteerOutcome.Unsupported)]
+    [InlineData(SteerOutcome.TurnEnded)]
+    [InlineData(SteerOutcome.WriteFailed)]
+    public async Task AgentSteer_Fallbacks_OneAgentPendingNoInterrupt(SteerOutcome decline)
+    {
+        var (session, entry, adapter, waiter, sender) =
+            await MkSteerAgentChatAsync("a2-" + decline, outcome: decline);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, mode: DeliveryMode.Steer);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>($"отказ {decline} — прежняя очередь");
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.Agent,
+            "ровно одна агентская запись: ни дубля, ни SteerRestore");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "отказ приёма steer тоже не рвёт ход");
+        UserMessagesInHistory(entry).Should().Be(0, "отказанный приём историю не пишет");
+        Sent<UserMessageMessage>().Should().BeEmpty("live-баллона на отказе нет");
+        ((object?)GetTurnWaiter(entry)).Should().BeSameAs(waiter,
+            "отказ приёма чужой ожидатель не трогает");
+    }
+
+    [Fact]
+    public async Task AgentSteer_Waiting_QueuesWithoutInterrupt()
+    {
+        var (session, entry, adapter, _, sender) =
+            await MkSteerAgentChatAsync("a2-waiting", SessionStatus.Waiting);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, mode: DeliveryMode.Steer);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>("Waiting не стирится: предикат пускает только Working");
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never,
+            "не-Working в stdin живого прогона не идёт");
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.Agent);
+        adapter.Verify(a => a.Interrupt(), Times.Never,
+            "steer не рвёт и Waiting (разрез 92e77822 §2); в Waiting рвёт только Queue/Preempt");
+    }
+
+    [Fact]
+    public async Task AgentSteer_AwaitedWorking_KeepsSingleWaiterAndResult()
+    {
+        var (session, entry, adapter, original, sender) = await MkSteerChatWithRealTurnAsync("a3-single");
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.FromSeconds(5),
+            agentDepth: 1, senderPersonaId: sender.Id, mode: DeliveryMode.Steer);
+
+        result.Should().BeOfType<SendAndWaitResult.Steered>(
+            "отправителю — только Steered: результат чужого хода он не забирает");
+        ((object?)GetTurnWaiter(entry)).Should().BeSameAs(original,
+            "нового ожидателя нет: результат держит исходный");
+        // В модель ушёл только первый запрос: уточнение — не новый ход (первый вызов
+        // SendMessageAsync здесь свой, он от первого вызова).
+        adapter.Verify(a => a.SendMessageAsync(AgentSteerText, It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Never());
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Once(), "ровно один ход — первый");
+        _sut.GetPending(session.Id).Should().BeEmpty();
+        adapter.Verify(a => a.Interrupt(), Times.Never);
+
+        // Штатный конец того же хода: его ожидатель резолвится ровно один раз — агрегированным
+        // result, в котором уточнение уже часть разговора (оно в stdin и в истории).
+        var acc = GetAccumulator(entry);
+        await InvokeOnMessageAsync(session.Id, acc, new TextDeltaMessage("ответ с учётом уточнения"), TestRunId);
+        await InvokeOnMessageAsync(session.Id, acc, new ResultMessage("success", 10, 1, null, null), TestRunId);
+
+        ((object?)GetTurnWaiter(entry)).Should().BeNull("терминал снимает ожидателя");
+        original.Task.IsCompleted.Should().BeTrue("исходный ожидатель разрешён, а не брошен");
+        var turn = await original.Task;
+        turn.Succeeded.Should().BeTrue();
+        turn.Reply.Should().Contain("ответ с учётом уточнения",
+            "один агрегированный result исходного хода");
+        UserMessagesInHistory(entry).Should().Be(2,
+            "первоначальный запрос + принятое уточнение: второго сообщения нет");
+    }
+
+    // Гейты — общие с человеческим путём: ни чужой Working-ход без ожидателя, ни непустая
+    // очередь, ни цикл «до готово» агентскому уточнению не отдаются (список — тот же, что у
+    // Section 3–10 для хаба).
+    [Fact]
+    public async Task AgentSteer_Gates_NoSteerWhenTurnNotAwaitedOrQueueBusy()
+    {
+        // (а) Working без живого ожидателя — ход человека: агентское уточнение в его stdin не идёт.
+        var (plainSession, plainEntry, plainAdapter) = await MkSteerChatAsync("a4-no-waiter");
+        var plain = await _sut.SendMessageAndWaitAsync(plainSession.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: null, mode: DeliveryMode.Steer);
+        plain.Should().BeOfType<SendAndWaitResult.Queued>();
+        AssertTrySteerNever(plainAdapter);
+        plainAdapter.Verify(a => a.Interrupt(), Times.Never, "steer не рвёт и на отказе по гейту");
+        _sut.GetPending(plainSession.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.Agent);
+
+        // (б) Непустая очередь: новое уточнение в неё же, в stdin не лезет.
+        var (queuedSession, queuedEntry, queuedAdapter, _, _) = await MkSteerAgentChatAsync("a4-queue");
+        EnqueueAgent(queuedEntry, "стоящий в очереди доклад");
+        var queued = await _sut.SendMessageAndWaitAsync(queuedSession.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: null, mode: DeliveryMode.Steer);
+        queued.Should().BeOfType<SendAndWaitResult.Queued>();
+        AssertTrySteerNever(queuedAdapter);
+        _sut.GetPending(queuedSession.Id).Should().HaveCount(2);
+
+        // (в) Цикл «до готово»: сообщение ждёт конца ВСЕГО цикла, как раньше.
+        var (loopSession, loopEntry, loopAdapter, _, _) = await MkSteerAgentChatAsync("a4-loop");
+        loopSession.WorkLoop = new SessionWorkLoop();
+        var loop = await _sut.SendMessageAndWaitAsync(loopSession.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: null, mode: DeliveryMode.Steer);
+        loop.Should().BeOfType<SendAndWaitResult.Queued>();
+        AssertTrySteerNever(loopAdapter);
+        _sut.GetPending(loopSession.Id).Should().ContainSingle();
+    }
+
+    // AG-3-REWORK (дефект 0c9b0f78, ревью 712affd1): агентский стир минует маршрутный
+    // вердикт — та же реплика человека ушла бы в очередь (матрица SteerGate: Zone,
+    // ChildRoute), а агентский текст шёл прямо в stdin прогона. Ранний ChildTurnRefusal
+    // в SendMessageAndWaitAsync (H-W4-73) гасит только детского автора; зона и живой
+    // детский маршрут — ровно то, что миновалось. Вердикт теперь общий: та же
+    // SteeringRefusalAsync, отказ → прежняя очередь без Interrupt и без записи в stdin.
+    public enum AgentRouteGate { Zone, ChildRoute }
+
+    [Theory]
+    [InlineData(AgentRouteGate.Zone)]
+    [InlineData(AgentRouteGate.ChildRoute)]
+    public async Task AgentSteer_RouteRefusal_QueuesWithoutSteer(AgentRouteGate gate)
+    {
+        var (session, entry, adapter, waiter, sender) = await MkSteerAgentChatAsync("a5-" + gate);
+        switch (gate)
+        {
+            case AgentRouteGate.Zone:
+                SetPrivateField(Intake, "_settings", new SteeringSettingsProbe { ZoneRefusal = "вне зоны" });
+                break;
+            case AgentRouteGate.ChildRoute:
+                // Владелец-отправитель (TestUserId = резолв владельца проекта) — ранний
+                // авторский отказ его пропускает: отказ даёт именно маршрутный вердикт,
+                // тот же сценарий, что SteerGate.ChildRoute для человека.
+                session.ChildSpace = "lessons";
+                SetPrivateField(Intake, "_settings", new SteeringSettingsProbe { ChildRouteRefusal = "маршрут не тот" });
+                break;
+        }
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, mode: DeliveryMode.Steer,
+            senderUserId: TestUserId);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>(
+            $"отказ маршрута ({gate}) — прежняя очередь, не stdin: Steered невозможен");
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.Agent,
+            "ровно одна агентская запись: ни дубля, ни SteerRestore");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "отказ маршрута не рвёт чужой ход");
+        UserMessagesInHistory(entry).Should().Be(0, "отказанный маршрут историю не пишет");
+        Sent<UserMessageMessage>().Should().BeEmpty("live-баллона на отказе нет");
+        ((object?)GetTurnWaiter(entry)).Should().BeSameAs(waiter,
+            "отказ маршрута чужой ожидатель не трогает");
+    }
+
+    // ─── AG-4. Restore агентского steer: авторство переживает восстановление ─────────
+
+    // Инварианты раздела:
+    //  • AgentSteerRestore — appended в конец enum, прежние числовые значения не сдвинуты;
+    //  • restore, repair и model replay агентского стира несут ту же атрибуцию и метку, что
+    //    были при приёме (persona/origin/chatName/depth/userTs), и не превращаются в
+    //    человеческий SteerRestore: kind=agent, доставка — QueueAgent/agent replay;
+    //  • repair (без требования модели) не поднимает хода и не зовёт модель;
+    //  • два restore одного steerId — одна запись; поздний вызов после dequeue — no-op.
+    // Ожидатель и result — прежние (никакого нового ожидателя agent replay не заводит).
+
+    private const string Ag4Origin = "другое-место";
+    private const string Ag4ChatName = "чат-отправитель";
+
+    [Fact]
+    public void AgentSteerRestore_EnumAppended()
+    {
+        ((int)PendingKind.Agent).Should().Be(0);
+        ((int)PendingKind.User).Should().Be(1);
+        ((int)PendingKind.Report).Should().Be(2);
+        ((int)PendingKind.SteerRestore).Should().Be(3);
+        ((int)PendingKind.AgentSteerRestore).Should().Be(4,
+            "новое значение дописано в конец: прежние числа не сдвинуты (контракт соседей)");
+    }
+
+    // Полный путь агентского стира с дырой истории: собственный restore сервера (дописка) +
+    // поздний вердик адаптера «не доказано» (подъём до model replay) + штатная доставка.
+    // На каждом звене — одно авторство и одна метка; доставка — ровно одна model replay.
+    [Fact]
+    public async Task AgentSteerRestore_PreservesAttribution_ReplayOnce()
+    {
+        var (session, entry, adapter, waiter, sender) = await MkSteerAgentChatAsync("ag4-attribution");
+        var barrier = new BarrierHistory(SteerConfig()) { FailFirstSaves = 1 };
+        SwapHistory(barrier);
+        var acceptedEvents = SubscribeHumanMessageAccepted();
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, senderOrigin: Ag4Origin,
+            senderChatName: Ag4ChatName, mode: DeliveryMode.Steer);
+        result.Should().BeOfType<SendAndWaitResult.Steered>();
+
+        // Собственная постановка приёма (история не записана): агентская restore-запись со
+        // всей атрибуцией и меткой приёма — не человеческий SteerRestore.
+        var placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        placed.Kind.Should().Be(PendingKind.AgentSteerRestore);
+        placed.SteerModelReplay.Should().BeFalse("о доставке ещё ничего не сказано");
+        placed.SenderPersonaId.Should().Be(sender.Id);
+        placed.SenderOrigin.Should().Be(Ag4Origin);
+        placed.SenderChatName.Should().Be(Ag4ChatName);
+        placed.AgentDepth.Should().Be(1);
+        placed.IntakeTimestampMs.Should().BeGreaterThan(0, "метка приёма перенесена в запись");
+
+        // Поздний вердик адаптера («не доказано») — поднимает стоящую запись, kind не меняет.
+        var steerId = placed.SteerId!;
+        lock (entry.PendingLock)
+            entry.SteerIntakes[steerId] = new SteerIntakeState(steerId, AgentSteerText,
+                TurnIntake.SteerSource.Agent, null, sender.Id, Ag4Origin, Ag4ChatName, null, 1) { Finished = true };
+        (await ProcessHost.RestoreSteerCoreAsync(session.Id, AgentSteerText, steerId)).Should().BeTrue();
+        placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        placed.Kind.Should().Be(PendingKind.AgentSteerRestore, "подъём не перебивает kind");
+        placed.SteerModelReplay.Should().BeTrue();
+        entry.SteerIntakes.Should().BeEmpty("состояние прочитано этим вызовом");
+
+        // Штатная доставка поднятой записи: agent replay.
+        session.Status = SessionStatus.Active;
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0);
+        await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, placed);
+
+        await WaitForConditionAsync(() => UserMessagesInHistoryStatic(entry) == 1, TimeSpan.FromSeconds(5));
+        UserMessagesInHistory(entry).Should().Be(1, "история ровно одна");
+        var stored = GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Single();
+        stored.SenderPersonaId.Should().Be(sender.Id, "автор дошёл до истории");
+        stored.SenderChatName.Should().Be(Ag4ChatName);
+        stored.ViaAgent.Should().BeTrue("реплика осталась агентской и в истории");
+        stored.SenderUserId.Should().BeNull("у агентской реплики нет автора-человека");
+        stored.Timestamp.Should().Be(placed.IntakeTimestampMs,
+            "метка истории — метка приёма, не момент доставки (W6-REPAIR)");
+        var live = Sent<UserMessageMessage>().Should().ContainSingle("live ровно один").Subject;
+        live.SenderPersonaId.Should().Be(sender.Id);
+        live.SenderChatName.Should().Be(Ag4ChatName);
+        live.Timestamp.Should().Be(stored.Timestamp, "одна метка на историю и live");
+        AssertModelSent(adapter, 1); // ровно одна model replay
+        _sut.GetPending(session.Id).Should().BeEmpty();
+        ((object?)GetTurnWaiter(entry)).Should().BeSameAs(waiter,
+            "agent replay не заводит нового ожидателя: результат держит исходный");
+        (await WaitForNoEventsAsync(acceptedEvents)).Should().BeEmpty(
+            "HumanMessageAccepted нет: это не ответ человека");
+    }
+
+    // Repair без model replay: дописывается ровно недостающее, хода нет, модель не зовётся,
+    // HumanMessageAccepted нет. Метка дописки — метка приёма (та же, что у истории).
+    [Fact]
+    public async Task AgentSteerRestore_Repair_DoesNotReplayModel()
+    {
+        var (session, entry, adapter, _, sender) = await MkSteerAgentChatAsync("ag4-repair");
+        var barrier = new BarrierHistory(SteerConfig()) { FailFirstSaves = 1 };
+        SwapHistory(barrier);
+        var acceptedEvents = SubscribeHumanMessageAccepted();
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, senderOrigin: Ag4Origin,
+            senderChatName: Ag4ChatName, mode: DeliveryMode.Steer);
+        result.Should().BeOfType<SendAndWaitResult.Steered>();
+        var placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        placed.Kind.Should().Be(PendingKind.AgentSteerRestore);
+        placed.SteerModelReplay.Should().BeFalse();
+
+        // Позднего вердикта адаптера нет — запись остаётся дописывающей. Штатная доставка.
+        session.Status = SessionStatus.Active;
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0);
+        await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, placed);
+
+        await WaitForConditionAsync(() => UserMessagesInHistoryStatic(entry) == 1, TimeSpan.FromSeconds(5));
+        UserMessagesInHistory(entry).Should().Be(1, "дописывается ровно недостающее");
+        var stored = GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Single();
+        stored.SenderPersonaId.Should().Be(sender.Id);
+        stored.ViaAgent.Should().BeTrue();
+        stored.Timestamp.Should().Be(placed.IntakeTimestampMs, "дописка несёт метку приёма");
+        var live = Sent<UserMessageMessage>().Should().ContainSingle("live дописан ровно один").Subject;
+        live.SenderPersonaId.Should().Be(sender.Id);
+        live.SenderChatName.Should().Be(Ag4ChatName);
+        live.Timestamp.Should().Be(stored.Timestamp);
+        AssertModelNotCalledStatic(adapter); // хода нет: модель не трогается
+        session.Status.Should().Be(SessionStatus.Active, "repair не поднимает ход");
+        (await WaitForNoEventsAsync(acceptedEvents)).Should().BeEmpty();
+    }
+
+    // Гонка двух restore одного steerId (собственная постановка приёма без модели vs поздний
+    // «не доказано» с моделью): барьер фиксирует переплетение «оба прошли проверку ключа».
+    // Итог — одна агентская запись, поднятая до model replay, и одна доставка.
+    [Fact]
+    public async Task AgentSteerRestore_RaceSameSteerId_SingleDelivery()
+    {
+        var (session, entry, adapter, _, sender) = await MkSteerAgentChatAsync("ag4-race");
+        var queue = (PendingQueueService)typeof(SessionManager)
+            .GetField("_pending", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(_sut)!;
+
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        queue.TestBarrierBeforeClaimAsync = (kind, _, modelReplay) =>
+        {
+            if (kind != PendingKind.AgentSteerRestore || !modelReplay) return Task.CompletedTask;
+            enter.TrySetResult(true);
+            return gate.Task;
+        };
+
+        var method = typeof(TurnProcessHost)
+            .GetMethod("EnqueueOrUpgradeSteerAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        // Одно состояние той же пары на оба вызова: из него берутся авторство и метка.
+        var pairState = new SteerIntakeState("ag4-race-1", AgentSteerText,
+            TurnIntake.SteerSource.Agent, null, sender.Id, Ag4Origin, Ag4ChatName, null, 1)
+            { Finished = true, UserTs = 1_764_000_000_000L };
+        async Task<bool> CallAsync(bool modelReplay)
+        {
+            var task = (Task<bool>)method.Invoke(ProcessHost, [session.Id, entry, pairState, modelReplay])!;
+            await task;
+            return task.Result;
+        }
+        var serverCall = Task.Run(() => CallAsync(false));
+        var lateCall = Task.Run(() => CallAsync(true));
+
+        await WaitForConditionAsync(() => enter.Task.IsCompleted, TimeSpan.FromSeconds(5));
+        (await serverCall).Should().BeTrue("первая постановка удалась");
+        var placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        placed.Kind.Should().Be(PendingKind.AgentSteerRestore);
+        placed.SteerModelReplay.Should().BeFalse("поздний вызов ещё не поднимал");
+        gate.TrySetResult(true);
+        var both = Task.WhenAll(serverCall, lateCall);
+        if (await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(10))) != both)
+            throw new TimeoutException("гонка не завершилась");
+        await both;
+        queue.TestBarrierBeforeClaimAsync = null;
+
+        (await lateCall).Should().BeTrue("ключ занят — Duplicate не отказ и не потеря");
+        placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        placed.Kind.Should().Be(PendingKind.AgentSteerRestore, "второй записи той же пары нет");
+        placed.SteerModelReplay.Should().BeTrue("поздний поднял поставленную запись");
+        placed.SenderPersonaId.Should().Be(sender.Id);
+        placed.AgentDepth.Should().Be(1);
+        placed.IntakeTimestampMs.Should().Be(1_764_000_000_000L,
+            "метка первой постановки не переписана поздним вызовом");
+
+        // Конечное состояние полного цикла: одна agent replay-доставка.
+        session.Status = SessionStatus.Active;
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0);
+        await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, placed);
+        await WaitForConditionAsync(() => UserMessagesInHistoryStatic(entry) == 1, TimeSpan.FromSeconds(5));
+        UserMessagesInHistory(entry).Should().Be(1, "история ровно одна");
+        GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Single()
+            .Timestamp.Should().Be(1_764_000_000_000L, "та же метка, что в записи");
+        AssertModelSent(adapter, 1);
+        _sut.GetPending(session.Id).Should().BeEmpty();
+    }
+
+    // Поздний restore после dequeue (запись уже изъята drain'ом): ключ занят — no-op под
+    // любой полнотой очереди. Pending/history/live/model replay не прибавляются, ложного
+    // отказа нет. Очередь набита до потолка: без проверки ключа поздний вызов дошёл бы до
+    // QueueFull и вернул false — «потерянное» о тексте, который уже прошёл свою доставку
+    // (тот же Major W5-BLOCKERS, что держит FullQueue_KeyAlreadyClaimed_LateCallUpgradesNotLost).
+    // Мутация «снять проверку ClaimedSteerIds в EnqueueOrUpgradeSteerAsync»: краснеет ровно
+    // этот тест (BeTrue → false).
+    [Fact]
+    public async Task AgentSteerRestore_RepeatedRestoreAfterDequeue_NoOp()
+    {
+        var (session, entry, adapter, _, sender) = await MkSteerAgentChatAsync("ag4-noop");
+        var barrier = new BarrierHistory(SteerConfig()) { FailFirstSaves = 1 };
+        SwapHistory(barrier);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 1, senderPersonaId: sender.Id, senderChatName: Ag4ChatName, mode: DeliveryMode.Steer);
+        result.Should().BeOfType<SendAndWaitResult.Steered>();
+        var placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        var steerId = placed.SteerId!;
+
+        // Очередь до последней свободной ( Working, разбора нет), затем запись изъята drain'ом
+        // и очередь добита до потолка: поздний вызов проверяется на полной очереди, где
+        // «текст уже ушёл» не должен стать QueueFull.
+        for (var i = 0; i < PendingQueueService.MaxPendingPerSession - 1; i++)
+            (await _sut.SendMessageAsync(session.Id, $"сообщение в очередь {i}", [],
+                senderUserId: TestUserId)).Should().Be(SendUserOutcome.Queued);
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0); // штатное изъятие перед доставкой
+        (await _sut.SendMessageAsync(session.Id, "последняя свободная", [],
+            senderUserId: TestUserId)).Should().Be(SendUserOutcome.Queued);
+        _sut.GetPending(session.Id).Should().HaveCount(PendingQueueService.MaxPendingPerSession);
+
+        // Поздний вердик адаптера по тому же steerId.
+        lock (entry.PendingLock)
+            entry.SteerIntakes[steerId] = new SteerIntakeState(steerId, AgentSteerText,
+                TurnIntake.SteerSource.Agent, null, sender.Id, null, Ag4ChatName, null, 1) { Finished = true };
+        (await ProcessHost.RestoreSteerCoreAsync(session.Id, AgentSteerText, steerId)).Should().BeTrue(
+            "текст уже прошёл свою доставку — полная очередь не отказ и не потеря");
+
+        _sut.GetPending(session.Id).Should().NotContain(p => p.SteerId == steerId, "второй записи нет");
+        UserMessagesInHistory(entry).Should().Be(0, "no-op не дописывает историю");
+        Sent<UserMessageMessage>().Should().BeEmpty("no-op не дописывает live");
+        AssertModelNotCalledStatic(adapter);
+        entry.SteerIntakes.Should().BeEmpty();
+    }
+
+    // AG-4-REWORK (ревью 67c7e869, major): предикат допуска AG-3 — «персона ИЛИ глубина»
+    // (SteeringAdapterFor), поэтому доверенная агентская подача может нести персону без
+    // X-Agent-Depth (SessionMessagingService: глубина остаёт fallback 0). Kind восстановления
+    // обязан совпадать с источником подачи, а не с глубиной: persona-only стир —
+    // AgentSteerRestore даже при agentDepth = 0. Иначе реплика получала человеческий
+    // SteerRestore: HumanMessageAccepted, снимок хода в композере по «Стоп» и человеческое
+    // продолжение WorkLoop. Мутация «вернуть выбор kind по AgentDepth» красит ровно этот
+    // тест (persona-only — единственный случай «агент по источнику, не по глубине»).
+    [Fact]
+    public async Task AgentSteerRestore_PersonaOnlyDepthZero_KeepsAgentKind()
+    {
+        var (session, entry, adapter, _, sender) = await MkSteerAgentChatAsync("ag4-persona-only");
+        var barrier = new BarrierHistory(SteerConfig()) { FailFirstSaves = 1 };
+        SwapHistory(barrier);
+        var acceptedEvents = SubscribeHumanMessageAccepted();
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, AgentSteerText, TimeSpan.Zero,
+            agentDepth: 0, senderPersonaId: sender.Id, senderOrigin: Ag4Origin,
+            senderChatName: Ag4ChatName, mode: DeliveryMode.Steer);
+        result.Should().BeOfType<SendAndWaitResult.Steered>(
+            "доверенная агентская подача несёт персону — предикат пропускает её и без глубины");
+
+        // Собственная постановка приёма (история не записана): kind — по источнику приёма.
+        var placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        placed.Kind.Should().Be(PendingKind.AgentSteerRestore,
+            "источник подачи — агент: глубина подачи на выбор kind не влияет");
+        placed.AgentDepth.Should().Be(0, "глубина остаётся отдельной атрибуцией и доезжает до доставки");
+        placed.SenderPersonaId.Should().Be(sender.Id);
+
+        // Поздний вердик адаптера («не доказано») поднимает стоящую запись до model replay —
+        // kind подъём не меняет.
+        var steerId = placed.SteerId!;
+        lock (entry.PendingLock)
+            entry.SteerIntakes[steerId] = new SteerIntakeState(steerId, AgentSteerText,
+                TurnIntake.SteerSource.Agent, null, sender.Id, Ag4Origin, Ag4ChatName, null, 0)
+                { Finished = true };
+        (await ProcessHost.RestoreSteerCoreAsync(session.Id, AgentSteerText, steerId)).Should().BeTrue();
+        placed = _sut.GetPending(session.Id).Should().ContainSingle().Subject;
+        placed.Kind.Should().Be(PendingKind.AgentSteerRestore, "подъём не перебивает kind");
+        placed.SteerModelReplay.Should().BeTrue();
+
+        // WorkLoop: агентская restore-запись не продолжение цикла (тот же состав, что у
+        // гейта ContinueWorkLoopAsync и dispatch-гейта постановки).
+        PendingQueueService.HasContinuingPending(entry).Should().BeFalse(
+            "агентская реплика не будит WorkLoop как человеческое продолжение");
+
+        // Штатная доставка поднятой записи: agent replay — без события «человек ответил»
+        // и без снимка хода в композере.
+        session.Status = SessionStatus.Active;
+        lock (entry.PendingLock) entry.Pending.RemoveAt(0);
+        await InvokePrivateAsync("DeliverPendingAsync", session.Id, entry, placed);
+
+        await WaitForConditionAsync(() => UserMessagesInHistoryStatic(entry) == 1, TimeSpan.FromSeconds(5));
+        AssertModelSent(adapter, 1); // реплика ушла модели ровно один раз — агентской веткой
+        entry.CurrentTurnSnapshot.Should().BeNull(
+            "реплика агента не возвращается в композер по «Стоп»");
+        (await WaitForNoEventsAsync(acceptedEvents)).Should().BeEmpty(
+            "HumanMessageAccepted нет: это не ответ человека");
+    }
+
+    // Подписка на шину того же контейнера, что резолвит фасад (образец — HumanMessageAcceptedTests):
+    // для AG-4 нужен отрицательный факт «agent-подача не есть ответ человека».
+    private List<ClaudeHomeServer.Services.Turn.HumanMessageAccepted> SubscribeHumanMessageAccepted()
+    {
+        var events = new List<ClaudeHomeServer.Services.Turn.HumanMessageAccepted>();
+        var bus = (ClaudeHomeServer.Services.Turn.ITurnEventBus)typeof(SessionManager)
+            .GetField("_turnEvents", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(_sut)!;
+        bus.OnNotification<ClaudeHomeServer.Services.Turn.HumanMessageAccepted>(e =>
+        {
+            lock (events) events.Add(e);
+            return Task.CompletedTask;
+        }, "MidTurnSteeringPathTests.AG4");
+        return events;
+    }
+
+    // Публикация fire-and-forget: короткий снимок с ожиданием — чтобы «пусто» не значило
+    // «мой подписчик ещё не дошёл» (образец — WaitForEventsAsync в HumanMessageAcceptedTests).
+    private static async Task<List<ClaudeHomeServer.Services.Turn.HumanMessageAccepted>> WaitForNoEventsAsync(
+        List<ClaudeHomeServer.Services.Turn.HumanMessageAccepted> events)
+    {
+        await Task.Delay(150);
+        lock (events) return events.ToList();
+    }
+
+    // Занятый чат с живым ожидателем awaited-хода и персоной-отправителем: та же форма
+    // MkSteerChatAsync плюс белый приём ожидателя (образец — SessionManagerQueueTests) и
+    // имена подачи: без них доверенный агент неотличим от служебной подачи, а без ожидателя
+    // некому отдать результат.
+    private async Task<(Session Session, SessionEntry Entry, Mock<ILlmSessionAdapter> Adapter,
+        TaskCompletionSource<TurnResult> Waiter, Persona Sender)> MkSteerAgentChatAsync(
+        string suffix, SessionStatus status = SessionStatus.Working,
+        SteerOutcome outcome = SteerOutcome.Accepted)
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync(suffix, status, outcome);
+        var sender = MkPersona("отправитель-" + suffix, null, session.ProjectId!);
+        var waiter = new TaskCompletionSource<TurnResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        SetTurnWaiter(entry, waiter);
+        return (session, entry, adapter, waiter, sender);
+    }
+
+    // Та же фаза через настоящий первый вызов: прямой путь SendMessageAndWaitAsync сам
+    // поднимает ожидатель и ведёт статус в Working (образец — SessionManagerQueueTests
+    // «ПрямойРестХод…»). Нужен для того, чтобы «второго ожидателя нет» проверялось над
+    // настоящим, а не подставленным.
+    private async Task<(Session Session, SessionEntry Entry, Mock<ILlmSessionAdapter> Adapter,
+        TaskCompletionSource<TurnResult> Waiter, Persona Sender)> MkSteerChatWithRealTurnAsync(
+        string suffix)
+    {
+        var session = await MkFreeSessionWithStubAsync("a-" + suffix);
+        var entry = (SessionEntry)GetEntry(session.Id);
+        var adapter = StubAdapter(entry);
+        adapter.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync(SteerOutcome.Accepted);
+        SetProcess(entry, adapter.Object);
+        entry.Accumulator = new TurnAccumulator(new List<StoredMessage>());
+        var sender = MkPersona("отправитель-" + suffix, null, session.ProjectId!);
+
+        var first = await _sut.SendMessageAndWaitAsync(session.Id, "первоначальный запрос",
+            TimeSpan.Zero, agentDepth: 1, senderPersonaId: sender.Id);
+        first.Should().BeOfType<SendAndWaitResult.Running>("таймаут нулевой — первый ход не ждём");
+        session.Status.Should().Be(SessionStatus.Working, "первый ход занят — второй идёт в него");
+        var waiter = GetTurnWaiter(entry)
+            ?? throw new InvalidOperationException("первый вызов не оставил ожидателя");
+        return (session, entry, adapter, waiter, sender);
+    }
+
     private IConfiguration SteerConfig() => new ConfigurationBuilder()
         .AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -1134,5 +1700,21 @@ public sealed class MidTurnSteeringPathTests : SessionManagerTestBase
             if (ThrowOnSave || ++_saves <= FailFirstSaves) throw new IOException("сбой записи истории (тест)");
             await base.SaveAsync(id, messages);
         }
+    }
+
+    // ChatSettings с подменёнными вердиктами зоны/детского маршрута (та же форма, что у
+    // TurnIntakeSteeringTests): юниту не нужно поднимать живую сферу и ребёнка, а общий
+    // вердикт в агентской ветке обязан сработать до записи в stdin.
+    private sealed class SteeringSettingsProbe()
+        : ChatSettings(null!, null!, null!, null!, null!, null!, null!, null!, null!, null!,
+            NullLogger<ChatSettings>.Instance)
+    {
+        public string? ZoneRefusal { get; init; }
+        public string? ChildRouteRefusal { get; init; }
+
+        internal override string? ZoneRefusalForTurn(SessionEntry entry) => ZoneRefusal;
+        internal override Task<bool> CatchUpChildChatAsync(string sessionId, string ownerId) =>
+            Task.FromResult(true);
+        internal override string? ChildTurnRefusalFor(string ownerId, Session session) => ChildRouteRefusal;
     }
 }

@@ -245,8 +245,10 @@ public sealed partial class FeatureStartService
         SendAndWaitResult send;
         try
         {
+            // DeliveryMode.Queue — прежний preempt=false слово в слово (AG-3: режим ядра
+            // называется прямо); инициатор идёт в свободный чат, занятый уже отклонён шагом 2.
             send = await sessions.SendMessageAndWaitAsync(chatId, BuildInitializer(key, chatId, epicId, current),
-                TimeSpan.Zero, senderOrigin: SenderOrigin, preempt: false);
+                TimeSpan.Zero, senderOrigin: SenderOrigin, mode: DeliveryMode.Queue);
         }
         catch (Exception ex)
         {

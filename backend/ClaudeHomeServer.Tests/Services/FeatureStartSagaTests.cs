@@ -795,7 +795,7 @@ public class FeatureStartSagaTests : IClassFixture<TestWebApplicationFactory>
         var recordNow = Starts.Find(key, OwnerId)!;
         await Sessions.SendMessageAndWaitAsync(chatId,
             FeatureStartService.BuildInitializer(key, chatId, epicId, recordNow),
-            TimeSpan.Zero, senderOrigin: FeatureStartService.SenderOrigin, preempt: false);
+            TimeSpan.Zero, senderOrigin: FeatureStartService.SenderOrigin, mode: DeliveryMode.Queue);
 
         // Рестарт: маркер найден — started без повторной подачи
         var restarted = MakeFreshService();

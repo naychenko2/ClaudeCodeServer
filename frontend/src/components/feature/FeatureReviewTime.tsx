@@ -62,7 +62,7 @@ function accuracyText(acc: number): string {
 
 // Полоса — геометрия полосы корзин FeatureVolumeCard (высота 8, зазор 2, flex по минутам),
 // скругление pill (R.max): тонкая полоса читается цельной, ноль и null в полосу не входят.
-const BAR: CSSProperties = { display: 'flex', gap: 2, height: 8, borderRadius: R.max, overflow: 'hidden' };
+const BAR: CSSProperties = { display: 'flex', gap: SP.xxs, height: SP.sm, borderRadius: R.max, overflow: 'hidden' };
 
 // Легенда (макет .legend; тот же приём, что у легенды «Готовности» FeatureBriefBlock.tsx:247):
 // flexWrap — на 360 переносится, горизонтального переполнения нет; длительность — bold.
@@ -134,7 +134,7 @@ export function FeatureReviewTime({ run, stats, isMobile = false, etaScale }: Fe
           <div data-testid="review-time-legend" style={LEGEND}>
             {parts.map((p) => (
               <span key={p.kind} data-testid="review-time-legend-item" data-seg={p.kind} style={LEGEND_ITEM}>
-                <span aria-hidden style={{ width: 8, height: 8, borderRadius: R.max, background: kindBackground(p.kind), flexShrink: 0 }} />
+                <span aria-hidden style={{ width: SP.sm, height: SP.sm, borderRadius: R.max, background: kindBackground(p.kind), flexShrink: 0 }} />
                 {COMP_LABEL[p.kind]} <b style={LEGEND_VALUE}>{formatDuration(p.minutes)}</b> · {Math.round((p.minutes / sum) * 100)} %
               </span>
             ))}

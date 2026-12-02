@@ -137,7 +137,7 @@ export function FeatureStatsTiles({ run, stats, isMobile = false, only }: Featur
               {kind && (
                 <span
                   aria-hidden
-                  style={{ width: 8, height: 8, borderRadius: R.full, background: kindBackground(kind), flexShrink: 0 }}
+                  style={{ width: SP.sm, height: SP.sm, borderRadius: R.full, background: kindBackground(kind), flexShrink: 0 }}
                 />
               )}
               {tile.label}

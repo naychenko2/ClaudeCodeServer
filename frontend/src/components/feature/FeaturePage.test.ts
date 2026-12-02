@@ -3075,8 +3075,10 @@ describe('FeaturePage: состояния без подтверждённого 
     expect(row.getAttribute('data-tone')).toBe('calm');
     expect(textNodes(row).join('')).toBe('Маршрут: t v1 ›');
     const st = (row as unknown as { style: Record<string, string> }).style;
-    expect(st.border, 'спокойный тон — рамки нет').toBeUndefined();
-    expect(st.background, 'спокойный тон — фона нет').toBeUndefined();
+    // Тихая строка явно снимает UA-стили нативной кнопки (border 'none', background
+    // 'transparent'): «без рамки» у нативного button — не прозрачность, Chrome рисует buttonface.
+    expect(st.border, 'спокойный тон — рамки нет').toBe('none');
+    expect(st.background, 'спокойный тон — фона нет').toBe('transparent');
   });
 
   it('легаси: строка «старая фича» + «Выбрать шаблон», графа нет, каталог не грузится до клика', async () => {
@@ -3514,6 +3516,11 @@ describe('Ш4б: состояния и тексты шапки', () => {
     expect(line).toContain('319 шагов · 63 возврата · 22 открыто после мержа ›');
     expect(findTab(c, 'Разбор'), 'вкладки «Разбор» нет').not.toBeNull();
     const link = findNodeByAttr(c, 'data-testid', 'feature-counters-line')!;
+    // Строка счётчиков — текстовая ссылка, не UA-плашка: стили нативной кнопки сняты явно
+    // (иначе Chrome рисует buttonface и 2px outset — светлая плашка на тёмной теме).
+    const lst = (link as unknown as { style: Record<string, string> }).style;
+    expect(lst.border, 'счётчики — без рамки').toBe('none');
+    expect(lst.background, 'счётчики — без фона').toBe('transparent');
     await act(async () => { (reactProps(link)!.onClick as () => void)(); });
     expect(getFeatureMainTab(), 'переход назван целью и ведёт на «Разбор»').toBe('review');
   });

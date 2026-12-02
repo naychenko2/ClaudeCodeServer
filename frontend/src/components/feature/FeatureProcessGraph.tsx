@@ -269,7 +269,7 @@ function SegmentBar({ done, running, total }: { done: number; running: number; t
           key={i}
           data-kind={kind(i)}
           style={{
-            flex: '1 1 0', height: 4, borderRadius: R.full,
+            flex: '1 1 0', height: SP.xs, borderRadius: R.full,
             background: kind(i) === 'done' ? C.success : kind(i) === 'run' ? C.accent : C.progressTrack,
           }}
         />
@@ -392,7 +392,7 @@ export function FeatureProcessGraph({ run, selectedId = null, onSelect, template
   return (
     <div data-testid="feature-process-section" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: SP.sm, flexWrap: 'wrap' }}>
-        <span style={{ fontFamily: FONT.mono, fontSize: FS.xxs, letterSpacing: 0.6, textTransform: 'uppercase', color: C.textMuted }}>
+        <span style={{ fontFamily: FONT.mono, fontSize: FS.xxs, letterSpacing: '0.06em', textTransform: 'uppercase', color: C.textMuted }}>
           Процесс
         </span>
         <span data-testid="pgraph-caption" style={{ fontSize: FS.xs, color: C.textSecondary }}>

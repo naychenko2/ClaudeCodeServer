@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { C } from '../../lib/design';
+import { C, SP } from '../../lib/design';
 import { Tabs, type TabItem } from '../ui/Tabs';
 import { FEATURE_MAIN_TAB_LABEL, type FeatureMainTab } from '../../lib/featurePage';
 
@@ -57,8 +57,8 @@ export function FeaturePageTabs({ value, onChange, isMobile, progressLabel, plan
       ref={wrapRef}
       data-testid="feature-page-tabs"
       style={{
-        position: 'sticky', top: -16, zIndex: 1,
-        margin: '14px -16px', padding: '0 16px',
+        position: 'sticky', top: -SP.lg, zIndex: 1,
+        margin: `14px -${SP.lg}px`, padding: `0 ${SP.lg}px`,
         background: C.bgWhite, borderBottom: `1px solid ${C.borderLight}`,
       }}
     >

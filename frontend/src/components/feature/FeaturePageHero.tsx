@@ -24,7 +24,7 @@ export function FeaturePageHero({ title, tag, model, onOpenReview }: {
   return (
     <div data-testid="feature-page-hero" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, marginBottom: SP.md }}>
       {tag && <div style={{ display: 'flex' }}><StatusTag tag={tag} testId="feature-page-status" /></div>}
-      <h1 data-testid="feature-page-hero-title" style={{ margin: 0, fontFamily: FONT.serif, fontSize: 22, fontWeight: 700, lineHeight: 1.25, color: C.textHeading, overflowWrap: 'anywhere' }}>
+      <h1 data-testid="feature-page-hero-title" style={{ margin: 0, fontFamily: FONT.serif, fontSize: FS.h2, fontWeight: 700, lineHeight: 1.25, color: C.textHeading, overflowWrap: 'anywhere' }}>
         {title}
       </h1>
       {hasMeta && (
@@ -42,6 +42,9 @@ export function FeaturePageHero({ title, tag, model, onOpenReview }: {
           data-testid="feature-counters-line"
           onClick={onOpenReview}
           style={{
+            // Сброс UA-стилей нативной кнопки: без него Chrome рисует buttonface
+            // и 2px outset — светлая серая плашка на тёмной теме.
+            appearance: 'none', background: 'transparent', border: 'none',
             alignSelf: 'flex-start', textAlign: 'left', cursor: 'pointer',
             padding: `${SP.xxs}px 0`, fontFamily: FONT.sans, fontSize: FS.sm, color: C.textHeading,
           }}
@@ -63,7 +66,7 @@ export function FeaturePageHero({ title, tag, model, onOpenReview }: {
           aria-valuemax={100}
           aria-valuenow={model.progressPct}
           aria-label={`Принято ${model.stepsLine}`}
-          style={{ height: 4, borderRadius: R.sm, background: C.bgInset, overflow: 'hidden' }}
+          style={{ height: SP.xs, borderRadius: R.sm, background: C.progressTrack, overflow: 'hidden' }}
         >
           <div style={{ width: `${model.progressPct}%`, height: '100%', background: C.accent }} />
         </div>

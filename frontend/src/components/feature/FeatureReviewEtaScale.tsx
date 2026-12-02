@@ -106,7 +106,7 @@ const ROW: CSSProperties = { display: 'grid', gridTemplateColumns: '150px 1fr 76
 const ROW_MOBILE: CSSProperties = { gridTemplateColumns: '1fr 64px' };
 // Дорожка — геометрия ProgressBar default: высота 4, скругление R.max; риска выступает за
 // её край на 3 px (макет .tick), поэтому overflow не скрыт.
-const TRACK: CSSProperties = { position: 'relative', height: 4, borderRadius: R.max, background: C.bgInset };
+const TRACK: CSSProperties = { position: 'relative', height: SP.xs, borderRadius: R.max, background: C.progressTrack };
 const TRACK_MOBILE: CSSProperties = { gridColumn: '1 / -1', order: 3 };
 const BAR: CSSProperties = { position: 'absolute', top: 0, bottom: 0, borderRadius: R.max, minWidth: 2 };
 const TICK: CSSProperties = { position: 'absolute', top: -3, bottom: -3, width: 2, borderRadius: R.max };

@@ -376,7 +376,11 @@ describe('FeatureWorkflowConfirm: состояния блока (F03)', () => {
   it('подтверждено человеком: «✓ маршрут», «подтверждено человеком», «Почему так» раскрывает confirmed.rationale', async () => {
     catalog.entries = [entry(fullCycle(3))];
     const c = await renderBlock({ confirmed: { ...CONFIRMED, rationale: 'Бэк и экраны — подходит этот шаблон' }, quiet: true });
-    expect(text(c)).toContain('✓ маршрут');
+    // «✓»-глиф заменён lucide Check (M9): смысл теста тот же — подтверждённый маршрут
+    // помечен значком и словом «маршрут».
+    expect(text(c)).toContain('маршрут');
+    const svgs = (c as unknown as { querySelectorAll: (s: string) => { getAttribute(n: string): string | null }[] }).querySelectorAll('svg');
+    expect(svgs.some(s => (s.getAttribute('class') ?? '').includes('lucide-check')), 'значок Check на плашке').toBe(true);
     expect(text(c)).toContain('подтверждено человеком');
     expect(text(c)).not.toContain('авто');
     expect(text(c)).not.toContain('Бэк и экраны — подходит этот шаблон');

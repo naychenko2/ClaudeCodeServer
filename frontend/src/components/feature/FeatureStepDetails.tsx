@@ -67,7 +67,7 @@ export interface FeatureStepDetailsProps {
 
 // Подпись секции — та же, что у блоков «Статистики» (FeatureStatsLosses).
 const SEC_LABEL: CSSProperties = {
-  fontSize: FS.xxs, textTransform: 'uppercase', letterSpacing: 0.6,
+  fontSize: FS.xxs, textTransform: 'uppercase', letterSpacing: '0.06em',
   color: C.textMuted, fontFamily: FONT.sans,
 };
 
@@ -183,7 +183,7 @@ function TimeBlock({ turns, axis, isTail, isMobile, nowMs }: {
               key={`${t.from}-${i}`}
               data-testid="step-turn"
               data-kind={t.kind}
-              style={{ position: 'absolute', top: 3, height: 8, left: `${left}%`, width: `${width}%`, borderRadius: R.sm, background: color(t.kind) }}
+              style={{ position: 'absolute', top: 3, height: SP.sm, left: `${left}%`, width: `${width}%`, borderRadius: R.sm, background: color(t.kind) }}
             />
           );
         })}

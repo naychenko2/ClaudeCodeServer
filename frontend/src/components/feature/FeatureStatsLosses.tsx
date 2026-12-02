@@ -36,7 +36,7 @@ export interface FeatureStatsLossesProps {
 
 // Подпись секции: FS.xxs, UPPERCASE, textMuted (макет .sec, как у плиток).
 const SEC_LABEL: CSSProperties = {
-  fontSize: FS.xxs, textTransform: 'uppercase', letterSpacing: 0.6,
+  fontSize: FS.xxs, textTransform: 'uppercase', letterSpacing: '0.06em',
   color: C.textMuted, fontFamily: FONT.sans, marginBottom: SP.xs,
 };
 

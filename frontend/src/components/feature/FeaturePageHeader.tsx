@@ -1252,12 +1252,15 @@ function RouteLinkRow({ label, awaiting, collapsed, open, onOpen, isMobile }: {
       aria-expanded={open}
       onClick={onOpen}
       style={{
+        // Сброс UA-стилей нативной кнопки: «без border и background» у нативного button
+        // — не прозрачность, Chrome рисует buttonface и 2px outset (светлая плашка).
+        appearance: 'none', background: 'transparent', border: 'none',
         display: 'inline-flex', alignItems: 'center', gap: SP.xs, flexWrap: 'wrap',
         // Тач-цель на мобиле (TB.iconHitMobile), как остальным строкам-ссылкам экрана.
         minHeight: isMobile ? TB.iconHitMobile : undefined,
         textAlign: 'left', fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary,
-        // Рамка и фон — только у ждущей решения строки (макет 01: у `.route` их нет).
-        // Тихая — без border и background вовсе: их нет ни в inline-стиле, ни в стиле класса.
+        // Рамка и фон — только у ждущей решения строки (макет 01: у `.route` их нет):
+        // ветка awaiting перекрывает прозрачный базовый сброс.
         padding: `${SP.xxs}px 0`,
         ...(awaiting ? { padding: `${SP.sm}px ${SP.md}px`, borderRadius: R.lg, background: C.planLight, border: `1px solid ${C.planBorder}` } : {}),
       }}

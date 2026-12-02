@@ -107,7 +107,7 @@ function PlanCard({ plan, onSelect }: {
           {authorName ? `${authorName} · ` : ''}{time ?? '—'}
         </span>
         {!plan.hasText && (
-          <span data-testid="plan-row-no-text" style={{ fontFamily: FONT.sans, fontSize: 10, color: C.textMuted, border: '1px dashed ' + C.dashed, borderRadius: R.sm, padding: `0 ${SP.xs}px`, whiteSpace: 'nowrap', flexShrink: 0 }}>
+          <span data-testid="plan-row-no-text" style={{ fontFamily: FONT.sans, fontSize: FS.xxs, color: C.textMuted, border: '1px dashed ' + C.dashed, borderRadius: R.sm, padding: `0 ${SP.xs}px`, whiteSpace: 'nowrap', flexShrink: 0 }}>
             без текста
           </span>
         )}

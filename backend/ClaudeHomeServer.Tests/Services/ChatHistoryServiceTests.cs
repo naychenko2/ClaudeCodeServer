@@ -466,6 +466,29 @@ public class ChatHistoryServiceTests : IDisposable
         loaded.Should().ContainSingle().Which.Should().BeOfType<StoredUserMessage>();
     }
 
+    // Хвост W3: отказ хука инвалидации производных кэшей не должен глотать уведомление
+    // поиска. Порядок: хук раньше (снимает производные кэши до уведомления), его
+    // исключение откладывается и идёт наружу ПОСЛЕ уведомления; поиск получает ключ ровно
+    // один раз. Мутация «вернуть хук после блока уведомления» краснит её: исключение
+    // ушло бы до OnHistorySaved — поиск остался бы без уведомления.
+    [Fact]
+    public async Task ИсключениеХукаИнвалидации_ПоискУведомлёнОднимКлючом_ОшибкаИдётНаружу()
+    {
+        var sink = new RecordingSink();
+        var sut = ServiceWithSink(sink);
+        var sessionId = Guid.NewGuid().ToString();
+        // Подписчик-фейк вместо реального хука сегментного кэша: он безопасен, проверка —
+        // на отказе хука как таковом
+        sut.OnKeyInvalidated(_ => throw new InvalidOperationException("инвалидация кэша упала"));
+
+        var act = async () => await sut.SaveAsync(sessionId, [new StoredUserMessage("реплика")]);
+
+        await act.Should().ThrowAsync<InvalidOperationException>("отказ инвалидации виден вызывающему");
+        // Уведомление поиска не теряется при отказе инвалидации — ровно один ключ
+        sink.Saved.Should().Equal([sessionId]);
+        File.Exists(Path.Combine(_tempDir, "sessions", sessionId, "history.json")).Should().BeTrue();
+    }
+
     [Fact]
     public async Task БезSink_ЗаписьИдётРовноКакПрежде()
     {

@@ -324,8 +324,13 @@ public class ChatHistoryService
         // Запись истории инвалидирует ключ read-only кэша явно: проверка версии до/после
         // ловит гонку чтения, но не запись, случившуюся после публикации снимка.
         _readCache.Invalidate(claudeSessionId);
-        // Волна 3: выбить производные кэши (сегментный read-cache) хуком.
-        _onKeyInvalidated?.Invoke(claudeSessionId);
+        // Волна 3: выбить производные кэши (сегментный read-cache) хуком. Отказ хука не
+        // должен глотать уведомление поиска: хук выполняется раньше, его исключение
+        // откладывается и идёт наружу ПОСЛЕ уведомления (хвост W3: «уведомление поиска не
+        // теряется при отказе инвалидации»).
+        Exception? invalidationError = null;
+        try { _onKeyInvalidated?.Invoke(claudeSessionId); }
+        catch (Exception ex) { invalidationError = ex; }
         // Уведомление поиска — ПОСЛЕ успешной записи (И2: внеходовые пути идут тем же
         // SaveAsync; провал записи — не уведомление). Отказ наблюдателя не роняет запись:
         // I3 — поиск не участвует в успехе сохранения чата.
@@ -334,6 +339,7 @@ public class ChatHistoryService
             try { _chatSearch.OnHistorySaved(claudeSessionId); }
             catch (Exception) { /* sink — наблюдатель: его сбой не становится сбоем записи */ }
         }
+        if (invalidationError is not null) throw invalidationError;
         return Task.CompletedTask;
     }
 

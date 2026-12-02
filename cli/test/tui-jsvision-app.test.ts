@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { PERSONAL_SCOPE_KEY } from '../src/catalog/store.ts';
 import type { PendingMessage } from '../src/protocol/serverMessages.ts';
 import { JvCommands } from '../src/tui/jsvision/commands.ts';
 import { STATUS_ROLE_KEYS, aiHomeThemes } from '../src/tui/jsvision/theme.ts';
@@ -636,5 +637,53 @@ test('статусные роли дорисованы до экрана: мар
     assert.equal(cellColor(h, statePos.x, statePos.y).fg, light[STATUS_ROLE_KEYS.working].fg, 'строка состояния не в цвете роли statusWorkingText');
   } finally {
     h.app.stop();
+  }
+});
+
+// ── CLI-W2-3 доработка: высота списков в compact Dialog (вердикт 4a5cc484) ──────────
+
+/** 12 личных чатов вместо двух: «Чат-01» — свежайший, порядок списка по updated_at. */
+function twelvePersonalChats() {
+  const base = new Date('2026-11-29T10:00:00.000Z').getTime();
+  return Array.from({ length: 12 }, (_unused, i) => ({
+    id: `w23c${String(i + 1)}`,
+    name: `Чат-${String(i + 1).padStart(2, '0')}`,
+    projectId: null,
+    updatedAt: new Date(base - i * 3600000).toISOString(),
+  }));
+}
+
+test('высота списков Dialog: 12 чатов — последняя строка списка выше нижней рамки (Dialog 19 и 20)', async () => {
+  // Терминалы 23 и 24 → Dialog 19 и 20 (потолок jvScreenShape): при прежней формуле
+  // (height-4)/2 последняя отрисованная строка списка вставала ровно на линию рамки —
+  // эта проверка её и ловит (в данных harness было два чата, регресс проходил).
+  for (const termHeight of [23, 24]) {
+    const dialogHeight = termHeight - 4;
+    const h = makeJvHarness({ width: 50, height: termHeight });
+    try {
+      const epoch = h.store.beginScopeLoad(PERSONAL_SCOPE_KEY);
+      assert.ok(h.store.applyScope(PERSONAL_SCOPE_KEY, epoch, twelvePersonalChats()), 'замена личного scope не прошла');
+      h.key('1', { alt: true });
+      await settle();
+
+      const title = h.locate('Проекты и чаты');
+      assert.ok(title !== null, 'Alt+1 не открыл Dialog');
+      const frame = h.frame();
+      const bottomRow = (title.y - 1) + dialogHeight - 1;
+      assert.ok(bottomRow < frame.length, 'Dialog не целиком в кадре');
+      assert.ok(frame[bottomRow]!.includes('┘'), 'нижней рамки Dialog на ожидаемой строке нет');
+
+      const chatRows: number[] = [];
+      for (let r = 0; r < frame.length; r += 1) {
+        if (frame[r]!.includes('Чат-')) chatRows.push(r);
+      }
+      assert.ok(chatRows.length > 0, 'в Dialog нет ни одной строки чатов');
+      // Инвариант: последняя отрисованная строка списка — строго выше строки рамки,
+      // и сама строка рамки — чистая рамка, без текста списка.
+      assert.ok(Math.max(...chatRows) < bottomRow, `последняя строка списка на рамке или ниже (Dialog ${dialogHeight})`);
+      assert.ok(!frame[bottomRow]!.includes('Чат-'), 'строка чата нарисована по рамке Dialog');
+    } finally {
+      h.app.stop();
+    }
   }
 });

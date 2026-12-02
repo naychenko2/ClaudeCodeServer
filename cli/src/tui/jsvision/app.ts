@@ -859,10 +859,14 @@ export class JvApp {
     const dialog = new Dialog({ title: ' Проекты и чаты ', width: size.width, height: size.height });
     const input = at(new NavFilterInput({ value: this.navFilter, placeholder: 'Проект или чат…' }), 1, 1, size.width - 2, 1);
     // Два списка под равными height'ами: заголовок каждой секции — разделитель (у списков
-    // нет рамок, это единственная граница между ними). Расчёт от внутренней высоты окна
-    // (rows 1..height-2): фильтр 1 + (заголовок+список)×2 → listH ≤ (height-4)/2;
-    // на минимальном height=8 последней секции не хватает места — она обрезается рамкой.
-    const listH = Math.max(1, Math.floor((size.height - 4) / 2));
+    // нет рамок, это единственная граница между ними). Раскладка: фильтр y=1, заголовки
+    // y=2 и y=3+listH, списки y=3 и y=4+listH; последняя отрисованная строка списка чатов —
+    // на y=4+2·listH. Инвариант: она строго выше нижней рамки Dialog'а (y=height-1):
+    // 4+2·listH ≤ height-2 → listH = floor((height-6)/2). Прежняя формула (height-4)/2
+    // ставила последнюю строку ровно на линию рамки (регресс шага — вердикт 4a5cc484).
+    // На минимальном height=8 формула даёт 1: обе секции влезают, последняя строка —
+    // ровно над рамкой.
+    const listH = Math.max(1, Math.floor((size.height - 6) / 2));
     const projects = at(new ListView<ScopeRow>({
       items: this.catalogBinding.scopes,
       getText: (row) => `${row.name} · ${row.chatCount}`,

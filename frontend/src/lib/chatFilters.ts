@@ -394,10 +394,11 @@ export function isArchivedChat(s: Session): boolean {
   return Boolean(x.isArchived ?? x.archived);
 }
 
-// Предикат видимости чата по фильтрам. Возвращается функцией, чтобы один и тот же
-// предикат прошёл и по плоскому списку, и в buildChatTreeRows (isVisible — ко всем узлам).
-export function matchChatFilter(filters: ChatFilters): (s: Session) => boolean {
-  const q = filters.search.trim().toLowerCase();
+// Оси фильтра БЕЗ поиска по названию. Вынесено для удалённой выдачи (CS-5): строка
+// поиска получает чаты по содержимому сообщений, и title-предикат к ним применять
+// нельзя — чат найден фразой в ленте, а не именем. Остальные оси остаются теми же,
+// что у списка: одна реализация, не вторая копия правила.
+export function matchChatAxes(filters: ChatFilters): (s: Session) => boolean {
   const onlySet = filters.only;
   return (s) => {
     // Ось режима: обычный список прячет архивные чаты, режим архива — обычные.
@@ -425,9 +426,22 @@ export function matchChatFilter(filters: ChatFilters): (s: Session) => boolean {
       }
       if (!ok) return false;
     }
-    if (q && !(s.name ?? '').toLowerCase().includes(q)) return false;
     // Теги: выбран непустой набор — чат обязан иметь хотя бы один из него (пересечение)
     if (filters.tags?.length && !(s.tags ?? []).some(t => filters.tags!.includes(t))) return false;
+    return true;
+  };
+}
+
+// Предикат видимости чата по фильтрам. Возвращается функцией, чтобы один и тот же
+// предикат прошёл и по плоскому списку, и в buildChatTreeRows (isVisible — ко всем узлам).
+// title-предикат — только здесь: его держит обычный список и title-only fallback поиска;
+// удалённая выдача берёт matchChatAxes без него (search.ts:matchSearchItem).
+export function matchChatFilter(filters: ChatFilters): (s: Session) => boolean {
+  const q = filters.search.trim().toLowerCase();
+  const axes = matchChatAxes(filters);
+  return (s) => {
+    if (!axes(s)) return false;
+    if (q && !(s.name ?? '').toLowerCase().includes(q)) return false;
     return true;
   };
 }

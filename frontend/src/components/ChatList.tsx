@@ -24,6 +24,10 @@ import { ChatGroupingDnd } from './ChatGroupingDnd';
 import { ListDateDivider } from './ListDateDivider';
 import { showToast } from '../lib/toast';
 import { useSubsystem } from '../lib/subsystems';
+import { useListAutoFocus } from '../lib/listAutoFocus';
+import { useChatSearch } from '../features/chat/useChatSearch';
+import { PERSONAL_SCOPE, type SearchScope } from '../features/chat/search';
+import { ChatSearchResults, type ScopeChoice } from './ChatSearchResults';
 
 interface Props {
   chats: Session[];
@@ -92,6 +96,24 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
   const inHeader = useHasPanelHeader();
 
   const personas = usePersonas();
+
+  // === Поиск по чатам (принятый макет chat-search, вариант Б) ===
+  // Открыт — на месте списка. q остаётся у фильтров области (их и owner), здесь только
+  // состояние зоны и её охват: личные чаты (дефолт) или явно все проекты — своего
+  // проекта у этого списка нет. Открытие по тапу не поднимает клавиатуру (гейт A1).
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [scopeChoice, setScopeChoice] = useState<ScopeChoice>('personal');
+  const searchScope: SearchScope = scopeChoice === 'global' ? { global: true } : PERSONAL_SCOPE;
+  const { state: searchState, retry: retrySearch } = useChatSearch({
+    q: filters.search, scope: searchScope, filters, active: searchOpen,
+  });
+  const canAutoFocus = useListAutoFocus();
+  // Крестик и повторный тап по лупе закрывают поиск и снимают запрос: закрытая зона
+  // не должна оставлять за собой фильтрованный список (человек видит обычный список).
+  const closeSearch = () => {
+    setSearchOpen(false);
+    if (filters.search) patch({ search: '' });
+  };
 
   // Персоны в списке (для селектора фильтра)
   const personaIdsInList = [...new Set(chats.filter(c => c.personaId).map(c => c.personaId!))];
@@ -252,6 +274,8 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
       hiddenCount={hiddenCount}
       isMobile={isMobile}
       groupByOptions={GROUP_BY_OPTIONS}
+      searchOpen={searchOpen}
+      onToggleSearch={() => { if (searchOpen) closeSearch(); else setSearchOpen(true); }}
     />
   );
 
@@ -403,6 +427,32 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
     </div>
   );
 
+  // Зона поиска открыта — она занимает место списка целиком: поле и охват зафиксированы
+  // под шапкой, выдача скроллится вместо ленты. Обычный список остаётся доступен зоне
+  // как title-only (пустой ввод и отказ поиска), поэтому он отдаётся renderFallback'ом.
+  const searchArea = (
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bgWhite }}>
+      <ChatSearchResults
+        state={searchState}
+        q={filters.search}
+        scope={searchScope}
+        scopeChoice={scopeChoice}
+        scopeOptions={['personal', 'global']}
+        projectName={null}
+        personas={personas}
+        isMobile={isMobile}
+        autoFocusField={canAutoFocus}
+        onQ={(v) => patch({ search: v })}
+        onClose={closeSearch}
+        onScope={setScopeChoice}
+        onOpenChat={(chat) => { setOpenSwipeId(null); onSelect(chat); }}
+        onClearQuery={() => patch({ search: '' })}
+        onRetry={retrySearch}
+        renderFallback={() => listContent}
+      />
+    </div>
+  );
+
   // bare=true — только контент (тулбар + список), без своей PanelShell:
   // оболочку несёт вызывающая панель (напр. LeftPanelStack), иначе вышел бы
   // остров в острове с двумя заголовками. Оформление тулбара повторяет
@@ -425,7 +475,7 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
           </div>
         )}
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bgWhite }}>
-          {scrollArea}
+          {searchOpen ? searchArea : scrollArea}
         </div>
         {dialogs}
       </>
@@ -453,7 +503,7 @@ export function ChatList({ chats, activeId, onSelect, onNew, creating, onEdited,
             уедут порталом сами, и полоса под заголовком не останется пустой.
             Мобильная ступень порталу не подлежит и рисуется здесь же, в теле. */}
         {toolbar}
-        {scrollArea}
+        {searchOpen ? searchArea : scrollArea}
       </PanelShell>
       {dialogs}
     </>

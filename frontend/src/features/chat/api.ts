@@ -7,6 +7,7 @@ import { projectRouteOf, uploadAgentAttachment } from '../../lib/deviceAgent';
 // eslint-disable-next-line module/no-cross-feature-import -- курсор докачки истории один для проектных сессий и чатов: две вертикали, одна строка формата (features/sessions/api.ts)
 import { historyCursorParams } from '../sessions/api';
 import type { HistoryCursorQuery, HistoryReply } from '../../lib/historyTail';
+import { SEARCH_TIMEOUT_MS, searchParamsOf, type ChatSearchResponse, type SearchRequest } from './search';
 import type { Session, TtsVoicesResponse, WorkflowAgentBlock, WorkflowAgentInfo } from '../../types';
 
 // Отказ тумблера видимости чата (S2d-F2): 409/403 с полем body.code. Тексты равны
@@ -94,6 +95,15 @@ export const chatsApi = {
   // Чаты вне проекта (project-less)
   chats: {
     list: () => request<Session[]>('/chats'),
+    // Удалённый поиск по чатам (CS-5): GET /api/chats/search, контракт — search.ts.
+    // live: true — фрагменты сообщений не должны попадать в offline-кэш (IndexedDB):
+    // сервер отвечает no-store, и подставить под новый запрос прошлую выдачу — соврать.
+    // timeoutMs 2000 — бюджет контракта: request() со своим таймером обрывает раньше
+    // сервера, который держит ответ не дольше 2 с. signal — отмена хука доходит до fetch.
+    search: (req: SearchRequest, signal?: AbortSignal) =>
+      request<ChatSearchResponse>(`/chats/search?${searchParamsOf(req)}`, {
+        live: true, timeoutMs: SEARCH_TIMEOUT_MS, signal,
+      }),
     // id чатов (в т.ч. проектных) с живой фоновой работой: отдельно агенты, отдельно фоновые
     // команды Bash. Снимок нужен потому, что событие bg_agents_presence приходит только на
     // смене состояния — открывший список позже старта иначе о нём не узнает

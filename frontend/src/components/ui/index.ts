@@ -32,6 +32,7 @@ export { ImageLightbox } from './ImageLightbox';
 export { Field, FieldLabel, TextField, TextArea, IconField } from './Field';
 export { Select } from './Select';
 export type { SelectOption } from './Select';
+export { SkeletonRow } from './SkeletonRow';
 export { SegmentedControl } from './Segmented';
 export { InlineSegmented } from './InlineSegmented';
 export { IconSegmented } from './IconSegmented';

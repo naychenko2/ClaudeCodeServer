@@ -135,6 +135,9 @@ public class SubsystemBoundaryTests
         // по ней вакуумно (Main трогает её только через AddSubsystems, а тесты —
         // только через юниты PluginStore).
         _ = typeof(ClaudeHomeServer.Services.Plugins.PluginsSubsystem).Assembly;
+        // ChatSearch (CS-1) — отдельная сборка: без форс-загрузки сторож прошёл бы
+        // по ней вакуумно (Main трогает её только через AddSubsystems).
+        _ = typeof(ClaudeHomeServer.Services.ChatSearch.ChatSearchSubsystem).Assembly;
     }
 
     /// <summary>Запись границы одной вертикали: имя (для отчёта), корневой namespace
@@ -1538,6 +1541,22 @@ public class SubsystemBoundaryTests
                     .ToArray(),
                 Array.Empty<string>()),
         },
+        // ChatSearch (CS-1) — вертикаль поиска по чатам. Allow-list дефолтный (спинка +
+        // сама вертикаль): швы IChatSearchSource/IChatSearchChangeSink и DTO штампа
+        // переехали в Core (namespace ClaudeHomeServer.Services.ChatSearch — как у
+        // Plugins: Core-швы и вертикаль делят namespace, допуск по сборке Core), и
+        // вертикаль больше ни на что не ссылается. StoredMessage — Protocol, в Core.dll
+        // (IsCoreAssembly). Точечных допусков нет.
+        new object[]
+        {
+            new VerticalBoundary(
+                "ChatSearch",
+                "ClaudeHomeServer.Services.ChatSearch",
+                SharedAllowedPrefixes
+                    .Concat(new[] { "ClaudeHomeServer.Services.ChatSearch" })
+                    .ToArray(),
+                Array.Empty<string>()),
+        },
     };
 
     [Theory]
@@ -1573,12 +1592,13 @@ public class SubsystemBoundaryTests
         // в ревью 23d353d7: без `name == "ClaudeHomeServer"` — 17/17 зелёных при нуле типов).
         // Главная гарантия — `types.Should().NotBeEmpty(...)` ниже: пустой набор типов
         // ловится им. Порог count — вспомогательный, ловит «ни одной сборки не загружено».
-        // 20 = Main + Core + 18 вынесенных (Video/Yandex/Reader/CodeGraph/Skills/Git/Tts/Notes
+        // 21 = Main + Core + 19 вынесенных (Video/Yandex/Reader/CodeGraph/Skills/Git/Tts/Notes
         // — Этап 3 и вынос Notes; Personas/Diagnostics/WebSearch/Changelog/Docs/Modules
         // — Этап 5, волны A и C; ProjectServices/Backgrounds/ProjectIcons/Terminal —
-        // Этап 5, волна C, шаг 2); при добавлении новых `.csproj` подсистем обновить.
-        assemblies.Should().HaveCountGreaterThanOrEqualTo(20,
-            "сторож должен видеть 20 прод-сборок: ClaudeHomeServer, " +
+        // Этап 5, волна C, шаг 2; ChatSearch — CS-1); при добавлении новых `.csproj`
+        // подсистем обновить.
+        assemblies.Should().HaveCountGreaterThanOrEqualTo(21,
+            "сторож должен видеть 21 прод-сборку: ClaudeHomeServer, " +
             "ClaudeHomeServer.Core, ClaudeHomeServer.Video, ClaudeHomeServer.Yandex, " +
             "ClaudeHomeServer.Reader, ClaudeHomeServer.CodeGraph, ClaudeHomeServer.Skills, " +
             "ClaudeHomeServer.Git, ClaudeHomeServer.Tts, ClaudeHomeServer.Notes, " +
@@ -1907,6 +1927,11 @@ public class SubsystemBoundaryTests
         // Core-стор без вертикали-владельца, его зовут эндпоинты Main (S1-7). Тот же
         // порядок, что у ChatContext/Access: спина без своей строки в Boundaries.
         "ClaudeHomeServer.Services.ChatUserState",
+        // Поиск по чатам (CS-1): швы IChatSearchSource/IChatSearchChangeSink и DTO штампа
+        // (Core/Services/ChatSearch/) — спина для вертикали ClaudeHomeServer.ChatSearch.dll.
+        // Тот же namespace, что у Plugins: Core-швы и вертикаль делят его осознанно, допуск
+        // вертикали к швам — по сборке Core (IsCoreAssembly).
+        "ClaudeHomeServer.Services.ChatSearch",
         // Детский режим (ADR-041, KM-B1): чистый хелпер дневного окна «HH:mm»
         // (DailyTimeWindow: Contains/CurrentEnd/NextStart) — примитив без владения
         // вертикалью: его зовёт автоматика Main (PersonaAutomationService.InQuietWindow)

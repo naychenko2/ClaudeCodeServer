@@ -62,6 +62,10 @@ interface TextFieldProps {
   autoFocus?: boolean;
   disabled?: boolean;
   letterSpacing?: string;
+  // Внешний ref на input — как у IconField: нужен там, где поле держат в составе
+  // строки и им управляют снаружи (фокус по клавише, перенос фокуса). Без него
+  // родителю пришлось бы искать поле по DOM.
+  inputRef?: Ref<HTMLInputElement>;
   onEnter?: () => void;
   // Поля с черновиком (значение уезжает в файл по завершении правки, а не по каждой букве)
   // должны знать о фокусе: пока поле в работе, его нельзя перезаписывать пришедшими данными
@@ -80,6 +84,9 @@ interface TextFieldProps {
   invalid?: boolean;
   // Клавиатура телефона: числовые поля просят цифровую раскладку
   inputMode?: 'numeric' | 'decimal' | 'text' | 'search';
+  // Подпись для скринридера, когда видимой метки у поля нет (поле в строке поиска
+  // рейла: его объясняет плейсхолдер, а озвучке нужно имя поля)
+  ariaLabel?: string;
   style?: CSSProperties;
 }
 
@@ -106,7 +113,7 @@ function noFillProps(type: string, autoComplete: string) {
 // AskQuestionView/PlanReviewView/TeamEscalationView.
 
 // === Однострочное поле ввода с focus-ring ===
-export function TextField({ value, onChange, placeholder, type = 'text', mono, autoFocus, disabled, letterSpacing, onEnter, onFocus, onBlur, onEscape, title, invalid, inputMode, autoComplete = 'off', style, voice, isMobile }: TextFieldProps & { voice?: boolean; isMobile?: boolean }) {
+export function TextField({ value, onChange, placeholder, type = 'text', mono, autoFocus, disabled, letterSpacing, inputRef, onEnter, onFocus, onBlur, onEscape, title, invalid, inputMode, ariaLabel, autoComplete = 'off', style, voice, isMobile }: TextFieldProps & { voice?: boolean; isMobile?: boolean }) {
   const [focused, setFocused] = useState(false);
   const elRef = useRef<HTMLInputElement>(null);
   const [recording, setRecording] = useState(false);
@@ -120,12 +127,15 @@ export function TextField({ value, onChange, placeholder, type = 'text', mono, a
   return (
     <div style={wrapperStyle}>
       <input
-        ref={elRef}
+        // Внешний ref имеет приоритет (им управляет родитель); локальный остаётся для
+        // voice — тот пишет распознанное в свой elRef и с inputRef не сочетается.
+        ref={inputRef ?? elRef}
         {...noFillProps(type, autoComplete)}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
         title={title}
+        aria-label={ariaLabel}
         inputMode={inputMode}
         autoComplete={autoComplete}
         autoFocus={autoFocus}

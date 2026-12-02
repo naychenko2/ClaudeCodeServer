@@ -13,7 +13,9 @@
 //
 // Список строк — свой View, а не ListView: ListView рисует getText одной строкой без стилей,
 // а подчёркивание обязано лежать РОВНО на сегменте совпадения. Навигация (↑/↓/PgUp/PgDn)
-// и активация Enter приходят из Dialog'а: фокус остаётся в поле ввода, чтобы набор не рвался.
+// и активация Enter приходят из Dialog'а, колесо и клик — из мыши: у колеса край страницы
+// догружает так же, как PgDn. Выбор — один сигнал (focused): вторая метка держала бы
+// подсвеченной прежнюю строку. Фокус остаётся в поле ввода, чтобы набор не рвался.
 
 import { Attr, Text, View, signal, stringWidth } from '@jsvision/ui';
 import type { DispatchEvent, DrawContext, Signal, Style } from '@jsvision/ui';
@@ -106,6 +108,11 @@ export function searchFailureText(err: unknown): string {
     return err.message;
   }
   return err instanceof Error ? err.message : 'Поиск недоступен — показаны совпадения по названиям.';
+}
+
+/** Отмена запроса: fetch отклоняет AbortError — это не отказ поиска, а снятие его защит. */
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
 }
 
 /** Русское склонение счётчика строк выдачи (1 чат, 2 чата, 5 чатов). */
@@ -259,7 +266,9 @@ export class SearchSession {
   private rowFromItem(item: ChatSearchItemDto, query: string): SearchRow | null {
     const chat = item.chat;
     if (chat === null || typeof chat.id !== 'string' || chat.id.length === 0) return null;
-    const name = typeof chat.name === 'string' && chat.name.length > 0 ? chat.name : 'Без названия';
+    // Подсветка считается по сырому имени: «Без названия» — подстановка кадра, в имени его нет.
+    const rawName = typeof chat.name === 'string' ? chat.name : '';
+    const name = rawName.length > 0 ? rawName : 'Без названия';
     const match = item.match ?? null;
     return {
       chatId: chat.id,
@@ -270,7 +279,7 @@ export class SearchSession {
           ? this.catalog.project(chat.projectId)?.name ?? chat.projectId
           : PERSONAL_NAME,
       dateText: relTimeText(typeof chat.updatedAt === 'string' ? chat.updatedAt : null, this.now()),
-      nameMatch: matchRange(name, query),
+      nameMatch: matchRange(rawName, query),
       snippet: match === null || match.parts === undefined ? null : snippetSegments(match.parts),
     };
   }
@@ -303,6 +312,15 @@ export class SearchSession {
       if (epoch !== this.epoch || this.disposed) return; // поздний ответ свежую выдачу не трогает
       this.applyResponse(response, append);
     } catch (err) {
+      if (isAbortError(err)) {
+        // Явная отмена — не отказ: ни замечания, ни «Ищу…» после неё не остаётся. Если этот
+        // запрос уже заменён новым (this.abort — не он), состояние трогает новый.
+        if (this.abort === controller) {
+          this.loading = false;
+          this.publish();
+        }
+        return;
+      }
       if (epoch !== this.epoch || controller.signal.aborted || this.disposed) return; // поздняя ошибка — тихо
       this.loading = false;
       this.notice = searchFailureText(err);
@@ -427,7 +445,6 @@ function fitRuns(runs: readonly RowRun[], maxWidth: number): RowRun[] {
 export class SearchRows extends View {
   private readonly items: Signal<SearchRow[]>;
   private readonly focusedSignal: Signal<number>;
-  private readonly selectedSignal: Signal<number>;
   private readonly onActivate: (row: SearchRow) => void;
   private readonly onPageEnd: () => void;
   private top = 0;
@@ -442,7 +459,6 @@ export class SearchRows extends View {
     super();
     this.items = opts.items;
     this.focusedSignal = opts.focused;
-    this.selectedSignal = signal(-1);
     this.onActivate = opts.onActivate;
     this.onPageEnd = opts.onPageEnd;
     this.focusable = false;
@@ -452,7 +468,6 @@ export class SearchRows extends View {
       this.bind(() => {
         this.items();
         this.focusedSignal();
-        this.selectedSignal();
       });
     });
   }
@@ -492,15 +507,23 @@ export class SearchRows extends View {
   override onEvent(ev: DispatchEvent): void {
     const inner = ev.event;
     if (inner.type === 'wheel') {
-      this.move(inner.dir === 'up' ? -1 : 1);
+      const range = this.items().length;
+      // Край выдачи колесом — тот же путь, что у PgDn: без этого прокрутка мышью до
+      // последней строки не догружала бы страницу при живом nextCursor.
+      if (inner.dir === 'down' && range > 0 && clampIndex(this.focusedSignal(), range) >= range - 1) {
+        this.onPageEnd();
+      } else {
+        this.move(inner.dir === 'up' ? -1 : 1);
+      }
       ev.handled = true;
       return;
     }
     if (inner.type === 'mouse' && inner.kind === 'down' && ev.local !== undefined) {
       const index = this.itemAtLine(this.top + ev.local.y);
+      // Клик ставит только выбор (focused): вторая метка подсвечивалась бы вместе с ним,
+      // а Enter открыл бы не её.
       if (index !== null) {
         this.focusedSignal.set(index);
-        this.selectedSignal.set(index);
         if (ev.clickCount === 2) this.activate();
         ev.handled = true;
       }
@@ -530,11 +553,10 @@ export class SearchRows extends View {
     if (focusStart < this.top) this.top = focusStart;
     else if (focusEnd >= this.top + height) this.top = Math.min(focusStart, focusEnd - height + 1);
     this.top = Math.max(0, Math.min(this.top, Math.max(0, lines.length - height)));
-    const selected = this.selectedSignal();
     for (let offset = 0; offset < height; offset += 1) {
       const at = this.top + offset;
       const line = at < lines.length ? lines[at]! : null;
-      const role = line !== null && (line.index === focused || line.index === selected) ? 'listSelected' : 'listNormal';
+      const role = line !== null && line.index === focused ? 'listSelected' : 'listNormal';
       const base = ctx.color(role);
       ctx.fillRect(0, offset, width, 1, ' ', base);
       if (line === null) continue;
@@ -586,7 +608,9 @@ export class SearchRows extends View {
   private drawName(ctx: DrawContext, row: SearchRow, textX: number, line: number, width: number, base: Style): void {
     const avail = width - textX;
     if (avail <= 0) return;
-    const meta = this.metaRuns(row, avail);
+    // Место под мету ограничено половиной строки: без потолка длинное имя проекта резало
+    // бы имя чата до нуля — имя слева важнее меты.
+    const meta = this.metaRuns(row, Math.floor(avail / 2));
     const metaWidth = meta.reduce((sum, run) => sum + stringWidth(run.text), 0);
     // Место под мету резервируется до обрезки имени: проект и дату не прячет длинное имя.
     const bodyMax = Math.max(0, avail - (metaWidth > 0 ? metaWidth + 1 : 0));
@@ -635,10 +659,27 @@ export class SearchRows extends View {
     return (row.snippet ?? []).map((segment) => ({ text: segment.text, match: segment.match }));
   }
 
-  /** Мета справа: проект и дата; на тесной ширине обрезается, но не исчезает целиком. */
+  /**
+   * Мета справа: проект и дата, целиком — если влезает в потолок. При обрезке многоточие
+   * несёт проект, а дата остаётся: по ней различаются одноимённые проекты. Дата вместе с
+   * разделителем не влезает даже без проекта — мета не рисуется вовсе (имя важнее).
+   */
   private metaRuns(row: SearchRow, maxWidth: number): RowRun[] {
-    const text = row.dateText.length > 0 ? `${row.scopeName} · ${row.dateText}` : row.scopeName;
-    return fitRuns([{ text, match: false, muted: true }], maxWidth);
+    const separator = row.dateText.length > 0 ? ' · ' : '';
+    const reserved = stringWidth(separator) + stringWidth(row.dateText);
+    if (reserved > maxWidth) return [];
+    const runs: RowRun[] = [];
+    const budget = maxWidth - reserved;
+    if (stringWidth(row.scopeName) <= budget) {
+      if (row.scopeName.length > 0) runs.push({ text: row.scopeName, match: false, muted: true });
+    } else {
+      const fitted = fitRuns([{ text: row.scopeName, match: false, muted: true }], Math.max(0, budget - 1));
+      const shown = fitted.reduce((sum, run) => sum + stringWidth(run.text), 0);
+      runs.push(...fitted);
+      if (shown + 1 <= budget) runs.push({ text: '…', match: false, muted: true });
+    }
+    if (row.dateText.length > 0) runs.push({ text: `${separator}${row.dateText}`, match: false, muted: true });
+    return runs;
   }
 }
 

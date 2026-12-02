@@ -39,6 +39,17 @@ export class ConnectionError extends ApiError {
   }
 }
 
+/**
+ * Ответ сервера пришёл, но не той формы (например, у поиска нет items/complete).
+ * Отдельный вид, хотя status тоже 0: «нет связи» и «сервер ответил не то» — разные
+ * отказы, и футер не должен называть второй первым (R-CS-6).
+ */
+export class InvalidResponseError extends ApiError {
+  constructor(message: string) {
+    super(0, message);
+  }
+}
+
 export type FetchImpl = typeof fetch;
 
 /** mode нового чата — единственный, который просит CLI (§4.3). */
@@ -127,7 +138,7 @@ export class ApiClient {
     if (typeof params.cursor === 'string' && params.cursor.length > 0) query.set('cursor', params.cursor);
     const data = await this.request<ChatSearchResponseDto>('GET', `/chats/search?${query.toString()}`, undefined, token, signal);
     if (!Array.isArray(data?.items) || typeof data.complete !== 'boolean') {
-      throw new ApiError(0, 'Сервер вернул неполный ответ поиска.');
+      throw new InvalidResponseError('Сервер вернул неполный ответ поиска.');
     }
     return data;
   }

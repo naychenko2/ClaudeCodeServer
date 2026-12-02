@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ApiClient, ApiError, type FetchImpl } from '../src/api/client.ts';
+import { ApiClient, ApiError, InvalidResponseError, type FetchImpl } from '../src/api/client.ts';
 import type { ChatSearchResponseDto } from '../src/api/types.ts';
 
 const SERVER = 'http://srv.test';
@@ -135,10 +135,11 @@ test('searchChats: title-only ответ без match и пустой cursor р�
   assert.equal(response.contentSearched, false);
 });
 
-test('searchChats: ответ без items/complete — ApiError, а не полупустая выдача', async () => {
+test('searchChats: ответ без items/complete — InvalidResponseError, а не «нет связи»', async () => {
   const { api } = clientWith({ items: [], indexState: 'ready' });
   await assert.rejects(() => api.searchChats(TOKEN, { q: 'кот' }), (err: unknown) => {
     assert.ok(err instanceof ApiError);
+    assert.ok(err instanceof InvalidResponseError, 'неполный ответ назван сетевым отказом');
     assert.equal(err.status, 0);
     return true;
   });

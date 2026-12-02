@@ -224,6 +224,74 @@ test('PgDn на краю загруженного догружает следу�
   assert.equal(pending.length, 2, 'PgUp зачем-то ходил в сеть');
 });
 
+test('окно выдачи в строках: 20 фрагментов, ↓ до последнего — он виден и открывается', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  openSearch(h);
+  h.feed('поиск');
+  await settle();
+  const items = Array.from({ length: 20 }, (_unused, index) => ({
+    id: `f-${index + 1}`,
+    name: `Результат ${index + 1}`,
+    projectId: 'p1',
+    // Фрагмент у каждой строки: чат занимает две строки кадра, а не одну.
+    parts: [{ text: 'до ', match: false }, { text: 'поиск', match: true }, { text: ' после', match: false }],
+  }));
+  pending[0]!.resolve(response(items));
+  await tick();
+
+  for (let step = 0; step < 19; step += 1) h.feed(KEY_DOWN);
+  await tick();
+
+  const buffer = h.buffer();
+  // Выбранная строка обязана быть в кадре: страница навигатора считается по строкам.
+  assert.ok(buffer.find('Результат 20'), 'выбранная строка ушла за нижний край кадра');
+  h.feed(KEY_ENTER);
+  await tick();
+  assert.deepEqual(h.log.commands.at(-1), { name: '/open', args: ['f-20'] }, 'Enter открыл не видимый чат');
+});
+
+test('футер честен: complete=false — «результаты неполные», complete=true — полнота', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  openSearch(h);
+  h.feed('кот');
+  await settle();
+
+  // Сервер прямо сказал, что выдача усечена: футер не имеет права обещать полноту.
+  pending[0]!.resolve(response([{ id: 'x1', name: 'Первый кот', projectId: 'p1' }], { complete: false }));
+  await tick();
+  assert.ok(h.buffer().find('1 чат · результаты неполные'), 'неполнота выдачи не показана');
+
+  // Новый запрос (смена охвата) — полный ответ по контракту CS-4.
+  h.feed(KEY_CTRL_G);
+  await settle();
+  pending[1]!.resolve(response([{ id: 'x1', name: 'Первый кот', projectId: 'p1' }], { complete: true }));
+  await tick();
+  const buffer = h.buffer();
+  assert.ok(buffer.find('1 чат · названия и сообщения'), 'полнота выдачи не показана');
+  assert.equal(buffer.find('результаты неполные'), null, 'complete=true назван неполным');
+});
+
+test('неполный ответ сервера — «Некорректный ответ поиска», а не «Нет связи»', async () => {
+  const fetchImpl: FetchImpl = () => Promise.resolve({
+    ok: true,
+    status: 200,
+    text: () => Promise.resolve(JSON.stringify({ items: [], indexState: 'ready' })),
+    headers: new Headers(),
+  } as Response);
+  const h = makeHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  openSearch(h);
+  h.feed('Личный');
+  await settle();
+  await tick();
+
+  const buffer = h.buffer();
+  assert.ok(buffer.find('! Некорректный ответ поиска'), 'нет отдельного текста для неполного ответа');
+  assert.equal(buffer.find('Нет связи'), null, 'ответ сервера назван «Нет связи»');
+  assert.ok(buffer.find('Личный чат'), 'title-fallback потерян при неполном ответе');
+});
+
 test('отказ сервера сохраняет title-fallback без unhandled rejection', async () => {
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown): void => {

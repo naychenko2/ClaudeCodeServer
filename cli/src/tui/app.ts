@@ -17,7 +17,7 @@
 
 import type { Readable } from 'node:stream';
 
-import { ApiError } from '../api/client.ts';
+import { ApiError, InvalidResponseError } from '../api/client.ts';
 import type { ChatSearchItemDto, ChatSearchParams, ChatSearchResponseDto } from '../api/types.ts';
 import { PERSONAL_SCOPE_KEY, RECENT_LIMIT, type CatalogChat, type SearchOutcome, type Unsubscribe } from '../catalog/store.ts';
 import type { RecentOpenRecord } from '../config.ts';
@@ -46,6 +46,7 @@ import {
   projectGlyph,
   relTimeText,
   renderApp,
+  searchPageSize,
   sidebarBudgets,
   type ChatRow,
   type HitEntry,
@@ -173,6 +174,8 @@ function snippetSegments(parts: readonly { text: string; match: boolean }[]): Se
 /** Текст футера при отказе сети/сервера: выдача остаётся title-fallback, БЕЗ потери. */
 function searchFailureText(err: unknown): string {
   if (err instanceof ApiError) {
+    // Сервер ответил, но не той формы — это не «нет связи»: status 0 у обоих отказов.
+    if (err instanceof InvalidResponseError) return 'Некорректный ответ поиска — показаны совпадения по названиям.';
     if (err.status === 429) return 'Слишком часто — показаны совпадения по названиям.';
     if (err.status === 503) return 'Поиск временно недоступен — показаны совпадения по названиям.';
     if (err.status === 0) return 'Нет связи — показаны совпадения по названиям.';
@@ -517,9 +520,20 @@ export class TuiApp {
     this.navProjects.setWindowSize(budgets.projects);
     this.navRecent.setWindowSize(budgets.recent);
     this.navChats.setWindowSize(budgets.chats);
-    // Окно выдачи: оверлей отдаёт три строки шапки/подсказки и строку футера.
+    this.applySearchWindowSize();
+  }
+
+  /**
+   * Окно выдачи — в строках кадра, а не в чатах (R-CS-6): оверлей отдаёт три строки
+   * шапки/подсказки и строку футера, а каждая строка выдачи занимает имя, фрагмент
+   * сообщения и заголовок группы. Страница ListNavigator — n чатов; n подбирается так,
+   * чтобы нарисовалась вся страница, иначе выбор уходил за нижний край, а Enter
+   * открывал чат, которого на экране нет.
+   */
+  private applySearchWindowSize(): void {
     const main = this.regions.find((region) => region.id === 'main');
-    if (main !== undefined) this.navSearch.setWindowSize(Math.max(1, main.height - 4));
+    if (main === undefined) return;
+    this.navSearch.setWindowSize(searchPageSize(this.searchRows, Math.max(0, main.height - 4)));
   }
 
   // ── intent'ы: ровно один вызов существующего пути на действие ──────────────
@@ -937,6 +951,7 @@ export class TuiApp {
       this.searchRows = [];
       this.searchScopesLoaded = 0;
       this.searchScopesTotal = 0;
+      this.applySearchWindowSize();
       return;
     }
     const outcome = this.catalog.searchChats(query);
@@ -949,6 +964,8 @@ export class TuiApp {
     this.searchScopesTotal = outcome.scopesTotal;
     this.searchIndexState = null;
     this.searchContentSearched = false;
+    // Строки сменились — окно пересчитывается по их строкам кадра (фрагменты у всех разные).
+    this.applySearchWindowSize();
   }
 
   /** Строка выдачи из каталога: имя и проект есть, фрагмента сообщения нет. */
@@ -1026,6 +1043,8 @@ export class TuiApp {
     this.searchLoading = false;
     this.searchNotice = null;
     this.searchUsedFallback = false;
+    // Новая выдача — новое число строк: окно в чатах пересчитывается по фрагментам.
+    this.applySearchWindowSize();
     this.scheduleFrame();
   }
 

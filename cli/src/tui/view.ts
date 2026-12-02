@@ -1162,6 +1162,53 @@ function searchFooterText(search: SearchSnapshot): { text: string; style: StyleI
   return { text: `${pluralChats(search.rows.length)} · названия и сообщения`, style: 'meta' };
 }
 
+/**
+ * Размер страницы выдачи в ЧАТАХ, посчитанный по строкам кадра (R-CS-6). Страница
+ * рисует заголовок группы (+1 при смене проекта), строку имени (+1) и, при совпадении
+ * в сообщении, фрагмент (+1). Окно навигатора задаётся в чатах, поэтому приравнивать
+ * его к числу строк нельзя: выбор уезжал за нижний край, а Enter открывал невидимый чат.
+ *
+ * Возвращается наибольшее n, при котором ЛЮБЫЕ n подряд идущих чатов помещаются в
+ * available строк: страница ListNavigator — ровно n подряд идущих пунктов, и такое n
+ * гарантирует, что нарисованы все её строки, включая выбранную.
+ */
+export function searchPageSize(rows: readonly SearchRow[], available: number): number {
+  if (available <= 0) return 1;
+  const total = rows.length;
+  if (total === 0) return available;
+  // Сколько подряд идущих чатов помещается в кадр, начиная с каждой позиции.
+  const fits: number[] = new Array<number>(total).fill(0);
+  for (let start = 0; start < total; start += 1) {
+    let lines = 0;
+    let scope: string | null = null;
+    let count = 0;
+    for (let at = start; at < total; at += 1) {
+      const row = rows[at]!;
+      const cost = 1
+        + (row.snippet !== null && row.snippet.length > 0 ? 1 : 0)
+        + (row.scopeName === scope ? 0 : 1);
+      if (lines + cost > available) break;
+      lines += cost;
+      scope = row.scopeName;
+      count += 1;
+    }
+    fits[start] = count;
+  }
+  // Страница — n подряд идущих чатов (последняя может быть короче). Берём наибольшее n,
+  // при котором помещается любая полная страница: хвост короче n — её часть и влезает.
+  for (let size = Math.min(available, total); size >= 1; size -= 1) {
+    let fitsAll = true;
+    for (let start = 0; start + size <= total; start += 1) {
+      if (fits[start]! < size) {
+        fitsAll = false;
+        break;
+      }
+    }
+    if (fitsAll) return size;
+  }
+  return 1;
+}
+
 function paintSearchOverlay(buffer: FrameBuffer, input: ViewInput, addHit: AddHit): void {
   const main = regionOf(input.regions, 'main') ?? { id: 'main', x: 0, y: 1, width: input.size.width, height: Math.max(0, input.size.height - 3) };
   if (main.height <= 2) return;

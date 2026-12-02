@@ -381,6 +381,33 @@ public class TaskExecutionServiceTests
             .Should().Contain(rule);
     }
 
+    // S2 фичи «Финальный прогон без дубля CI»: рабочая ветка постановки — шаблон правил,
+    // значит правило финала доезжает именно через него: один полный зелёный CI на точном
+    // кандидате (полные head/base — их отсутствие в файле делает тест красным, мутация c3)
+    // либо полный локальный; пустой вывод селектора ничего не отменяет; lint:design/Playwright —
+    // отдельно на том же SHA. Та же формулировка, что в SubtaskDescription (сторож
+    // SubtaskDescription_НесётПравилоФинала… в Team.Tests) и в docs/operations/testing.md.
+    [Fact]
+    public void RulesTemplate_НесётПравилоФинала_ТочныйКандидатИлиПолныйЛокальный()
+    {
+        var template = TaskExecutionService.ReadRulesTemplate(projectRoot: null);
+
+        template.Should().Contain("headRefOid").And.Contain("baseRefOid",
+            "reuse привязан к точному кандидату: полные head/base, а не к ветке или номеру PR");
+        template.Should().Contain("9603c039f622dc046d8245815cb766aad7c62961",
+            "полный base примера-кандидата");
+        template.Should().Contain("5b1dd77956bdc22c627f6953f358c91404979532",
+            "полный head примера-кандидата");
+        template.Should().Contain("обнуляют",
+            "новый коммит/amend/merge master/смена base обнуляют reuse");
+        template.Should().Contain("полный локальный",
+            "без подтверждённого CI действует прежний полный локальный финал");
+        template.Should().Contain("ничего не отменяет",
+            "пустой вывод селектора — не вердикт «тесты не нужны»");
+        template.Should().Contain("lint:design").And.Contain("Playwright",
+            "браузерный контур сохраняется отдельно, CI его не делает");
+    }
+
     // Механика подстановки: значения встают на место плейсхолдеров, а пустые убирают СТРОКУ
     // целиком — иначе в постановке остаётся пустая строка там, где у владельца нет алиасов
     // тиров или справочник категорий недоступен.

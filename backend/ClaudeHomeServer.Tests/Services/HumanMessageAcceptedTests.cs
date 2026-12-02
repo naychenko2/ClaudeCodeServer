@@ -1,5 +1,6 @@
 using System.Reflection;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Sessions;
@@ -316,5 +317,41 @@ public sealed class HumanMessageAcceptedTests : SessionManagerTestBase
         events.Select(e => e.Turn.TurnSeq).Distinct().Should().HaveCount(2,
             "второе событие — второй подачи, а не повтор первого");
         AssertTurnWasSent(adapter);
+    }
+
+    // R1-4: auto-steer в доказанный auto-ход исполнителя — не ответ человека. Приём состоялся
+    // (fenced-шов принял, история и live записаны), но HumanMessageAccepted не публикуется:
+    // отрицание не вакуумно, событие молчит именно из-за источника подачи, а не из-за того,
+    // что ничего не произошло.
+    [Fact]
+    public async Task Автоsteer_в_ход_исполнителя_события_не_даёт()
+    {
+        var session = await MkBusySessionAsync("auto-steer-event", SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = (SessionEntry)GetEntry(session.Id);
+        var adapter = new Mock<ILlmSessionAdapter>();
+        adapter.SetupGet(a => a.Info).Returns(session);
+        adapter.SetupGet(a => a.HasLiveTurn).Returns(true);
+        adapter.SetupGet(a => a.OrchestrationActive).Returns(false);
+        adapter.SetupGet(a => a.SubmittedTurnSeq).Returns(7L);
+        adapter.Setup(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>())).Returns(Task.CompletedTask);
+        var fenced = adapter.As<ITurnFencedSteeringAdapter>();
+        fenced.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
+            .ReturnsAsync(SteerOutcome.Accepted);
+        SetProcess(entry, adapter.Object);
+        entry.ActiveTaskExecutorAutoTurn = true;
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, "уточнение в auto-ход", TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
+            allowTaskExecutorAutoSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Steered>("допуск открыт — приём состоялся");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Once);
+        GetAccumulator(entry).GetAll().OfType<StoredUserMessage>().Should().ContainSingle(
+            "история приёма записана — событие молчит не из-за «ничего не произошло»");
+        Sent<UserMessageMessage>().Should().ContainSingle();
+        Events().Should().BeEmpty("auto-steer — не ответ человека");
     }
 }

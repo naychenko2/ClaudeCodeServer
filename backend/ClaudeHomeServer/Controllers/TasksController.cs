@@ -971,6 +971,7 @@ public class TasksController(
         // Публикация без гонки: ревизия ДО построения → снимок сессий → построение+сериализация →
         // перепроверка ревизии ПОСЛЕ. Расхождение — тело построено по меняющемуся стору, в кэш
         // оно не идёт; один повтор с новым ключом; второе расхождение — свежий ответ без кэширования.
+        var testHooks = FeatureIndexHooksForRequest;
         for (var attempt = 0; ; attempt++)
         {
             var contentRevision = tasks.ContentRevision;
@@ -983,7 +984,7 @@ public class TasksController(
             // Те же боевые опции, что у ETagJsonResult: кэшированные байты идентичны тем,
             // что ушли бы на wire без кэша (тест побайтовой стабильности прежний).
             var bytes = JsonSerializer.SerializeToUtf8Bytes(index, index.GetType(), MvcJsonOptionsOf());
-            FeatureIndexAfterBuildForTests?.Invoke(); // тестовый шов (null в проде)
+            testHooks?.AfterBuild?.Invoke(); // тестовый шов (в проде сервис не зарегистрирован → null)
             if (tasks.ContentRevision == contentRevision)
             {
                 FeatureIndexCache.Put(key, bytes);
@@ -998,11 +999,24 @@ public class TasksController(
     private JsonSerializerOptions MvcJsonOptionsOf() =>
         HttpContext.RequestServices.GetRequiredService<IOptions<MvcJsonOptions>>().Value.JsonSerializerOptions;
 
-    // Тестовый шов (образец — IndexSwapInterleaveHook в TaskManager): действие между
-    // построением+сериализацией и перепроверкой ревизии — детерминированная точка гонки
-    // мутации↔публикации (FeatureIndexByteCacheTests). internal static: контроллер живёт на
-    // запрос, шов — на процесс; в проде null.
-    internal static Action? FeatureIndexAfterBuildForTests;
+    // Тестовый шов (доработка R-2 D2): действие между построением+сериализацией и перепроверкой
+    // ревизии — детерминированная точка гонки мутации↔публикации (FeatureIndexByteCacheTests).
+    // Шов — точечный DI-сервис: контроллер резолвит его из контейнера ЗАПРОСА; в проде сервис
+    // нигде не зарегистрирован → null. Тест регистрирует свой экземпляр в своём хосте
+    // (ExtraServices фикстуры) — счётчик построений отражает только запросы этого класса:
+    // прежде static Action был общим на процесс и его дёргал любой запрос к эндпоинту в любом
+    // хосте, включая параллельный тестовый класс (ChatListConditionalGetTests).
+    // AsyncLocal как скоуп пробован первым и отвергнут измерением: значение, выставленное в
+    // тесте, не доезжает до запроса — TestServer изолирует контекст своего pipeline (own=0).
+    internal sealed class FeatureIndexTestHooks
+    {
+        public Action? AfterBuild { get; set; }
+    }
+
+    // Резолвится один раз на запрос, до цикла попыток. GetService (не GetRequiredService):
+    // отсутствие регистрации — штатный прод-путь (null), не ошибка.
+    private FeatureIndexTestHooks? FeatureIndexHooksForRequest =>
+        HttpContext.RequestServices.GetService<FeatureIndexTestHooks>();
 
     // Узкий снимок сессий владельца (id, taskId, projectId, archived, model, personaId) — единый
     // источник для индекса (GetFeaturesIndex) и ленты одной фичи (GetFeature): fail-closed, чужие/

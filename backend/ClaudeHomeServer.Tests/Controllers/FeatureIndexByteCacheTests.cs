@@ -18,25 +18,34 @@ namespace ClaudeHomeServer.Tests.Controllers;
 // Чистая (ключ/хеш/ведро/LRU) — FeatureIndexCacheTests в Tasks.Tests. Здесь — то, чего без
 // хоста не проверить:
 //  • попадание в кэш: неизменный опрос отдаёт то же тело и тот же тег без второго построения
-//    (шов FeatureIndexAfterBuildForTests считает построения);
+//    (шов FeatureIndexTestHooks.AfterBuild считает построения — точечный, хоста этого класса);
 //  • правка задачи (Title/голос) — новый ключ, новое тело, старый тег не даёт 304 (c1);
 //  • видимость: два владельца и участник общего проекта получают раздельные тела, чужое тело
 //    и чужой тег не отдаются (c2);
 //  • гонка мутации↔публикации: пролёт с расхождением ревизии не публикуется, один повтор,
 //    тело изменилось — другой тег, не 304 (c4);
 //  • 503 выключенной подсистемы — до кэша (c5).
-// Тесты класса идут последовательно (xUnit), но параллельны другим классам с таким же
-// пользователем: абсолютные счётчики построений не проверяются — только относительные
-// (построение было / его не было) и содержимое тела.
+// Тесты класса параллельны другим классам, дёргающим тот же эндпоинт (ChatListConditionalGetTests):
+// шов — точечный DI-сервис хоста этой фикстуры (TasksController.FeatureIndexTestHooks через
+// ExtraServices, доработка R-2 D2): хост на класс, тесты класса последовательны — счётчики
+// построений/мутаций считают только запросы этого класса.
 [Trait("Category", "Host")]
 public class FeatureIndexByteCacheTests : IClassFixture<TestWebApplicationFactory>
 {
     private readonly TestWebApplicationFactory _factory;
 
+    // Тестовый шов — синглтон хоста этой фикстуры (доработка R-2 D2): хост на класс, тесты класса
+    // последовательны — AfterBuild ставится и снимается каждым тестом явно. Запросы других классов
+    // идут в своих хостах и до этого экземпляра не доходят.
+    internal static TasksController.FeatureIndexTestHooks Hooks { get; } = new();
+
     public FeatureIndexByteCacheTests(TestWebApplicationFactory factory)
     {
         // Рубильник общих проектов — тесту участника (образец — ChatListConditionalGetTests).
         factory.ExtraConfig[SharedProjectsGate.SwitchKey] = "true";
+        // Регистрация действует только на первом билде хоста (первый тест): последующие вызовы
+        // конструктора хост не пересобирают — синглтон уже в контейнере, тот же экземпляр.
+        factory.ExtraServices = s => s.AddSingleton(Hooks);
         _factory = factory;
     }
 
@@ -94,7 +103,7 @@ public class FeatureIndexByteCacheTests : IClassFixture<TestWebApplicationFactor
     {
         FeatureIndexCache.Clear();
         var builds = 0;
-        TasksController.FeatureIndexAfterBuildForTests = () => builds++;
+        Hooks.AfterBuild = () => builds++;
         try
         {
             await CreateFeatureAsync(Client, "D2: неизменный опрос");
@@ -115,7 +124,7 @@ public class FeatureIndexByteCacheTests : IClassFixture<TestWebApplicationFactor
             b3.Should().BeEmpty("304 уходит без тела — прежняя логика ETagJsonResult");
             builds.Should().Be(1);
         }
-        finally { TasksController.FeatureIndexAfterBuildForTests = null; }
+        finally { Hooks.AfterBuild = null; }
     }
 
     // ─── c1: правка Title/голоса — новый ключ, новое тело, старый тег не 304 ──────────────────
@@ -204,7 +213,7 @@ public class FeatureIndexByteCacheTests : IClassFixture<TestWebApplicationFactor
         var epicId = await CreateFeatureAsync(Client, "D2: гонка");
 
         var mutations = 0;
-        TasksController.FeatureIndexAfterBuildForTests = () =>
+        Hooks.AfterBuild = () =>
         {
             // Первая мутация — после первого построения (тот построил старое содержимое);
             // вторая — после второго построения того же запроса (тот построил после первой).
@@ -219,7 +228,7 @@ public class FeatureIndexByteCacheTests : IClassFixture<TestWebApplicationFactor
             BodyHasTitle(b1, "D2: гонка (m1)").Should().BeTrue(
                 "ответ построен после первой мутации — и не отдан из кэша");
 
-            TasksController.FeatureIndexAfterBuildForTests = null;
+            Hooks.AfterBuild = null;
 
             // Третий запрос: содержимое (m2) спокойное → строится заново (провалы не кэшированы).
             var (s2, b2, tag2) = await GetIndexRawAsync(Client, tag1);
@@ -232,7 +241,7 @@ public class FeatureIndexByteCacheTests : IClassFixture<TestWebApplicationFactor
             s3.Should().Be(HttpStatusCode.NotModified);
             tag3.Should().Be(tag2);
         }
-        finally { TasksController.FeatureIndexAfterBuildForTests = null; }
+        finally { Hooks.AfterBuild = null; }
     }
 
     // ─── c5: 503 выключенной подсистемы — до кэша ─────────────────────────────────────────────

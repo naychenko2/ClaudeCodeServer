@@ -457,6 +457,68 @@ public class ChatHistorySegmentCacheTests : IDisposable
         window!.Total.Should().Be(18);
     }
 
+    // Регрессия на дыру финального ревью (хвост W3): «ПерекрёстныеСборкиДвухЧатов» не ловит
+    // возврат глобального учёта при живом SweepOrphans — чужой снос пытается удалить A-ное
+    // поколение в чужом каталоге (no-op), а свой снос его не видит: счёт по каталогу
+    // остаётся прежним. Дыра — снятое под активным читателем: при глобальном учёте чужая
+    // сборка роняет его в общий конец очереди, и следующая своя сборка A видит в keep только
+    // чужой конец — своё снятое сносится СВОИМ TrimRetired ДО следующей-за-следующей своей
+    // сборки. (Механизм включается, когда между двумя своими сборками ровно одна чужая:
+    // при двух и более чужих TrimRetired выталкивает A-ное из общей очереди без сноса —
+    // выживает сиротой, и дыра маскируется. Здесь — ровно та одна.) Жертва — читатель,
+    // закреплённый за снятым: его дочитывание не находится. Сценарий: gen1(A) под активным
+    // читателем → сборка B → сборка A (gen1 — снятый): gen1 переживает чужую сборку и свой
+    // снос, читатель дочитывает его ровно прежней историей (18), страница A на кэше — без
+    // 500. Обратная мутация: константный ключ учёта вместо csid (при живом SweepOrphans)
+    // краснит её: global keep — чужой последний, gen1(A) сносится своей сборкой A2, и
+    // дочитывание отвечает null.
+    [Fact]
+    public async Task СнятоеПодЧитателемA_ЧужаяСборкаИЕгоЖеСборкаЕгоНеСносят_ДочитываетБез500()
+    {
+        var csidA = await SaveHistoryAsync(6);
+        var csidB = await SaveHistoryAsync(6);
+
+        var genA1 = await _sut.BuildAsync(csidA);
+        genA1.Should().NotBeNull();
+
+        // Активный читатель A закрепился за gen1(A) — он указатель в момент начала
+        var current1 = await _sut.ReadCurrentAsync(csidA);
+        current1!.Generation.Should().Be(genA1);
+        var held1 = Path.Combine(CacheDirOf(csidA), genA1!, "00000000.json");
+        using var handle1 = new FileStream(held1, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+
+        // Чужая сборка: ни учёт A, ни его каталоги не тронуты
+        (await _sut.BuildAsync(csidB)).Should().NotBeNull();
+        _sut.ObservedGenerations(csidA).Should().Equal([genA1],
+            "чужая сборка не роняет учёт A и не сносит его живое поколение");
+
+        // Сборка A (источник мутирован): gen1(A) — самый свежий снятый СВОЕГО ключа,
+        // его храним под активным читателем
+        await _history.SaveAsync(csidA, History(10));
+        var genA2 = await _sut.BuildAsync(csidA);
+        genA2.Should().NotBeNull();
+        Directory.Exists(Path.Combine(CacheDirOf(csidA), genA1!)).Should().BeTrue(
+            "keep — самый свежий снятый своего ключа: снос отложен следующей своей сборкой");
+
+        // Читатель дочитывает gen1(A) целиком — ровно прежняя история (18 записей)
+        var read = await _sut.ReadAsync(csidA, genA1!);
+        read.Should().NotBeNull("снятое под активным читателем не сносится ни чужими, ни своими сборками");
+        read!.Messages.Count.Should().Be(18);
+        read.Messages[0].Should().BeOfType<StoredUserMessage>()
+            .Which.Text.Should().Be(new string('в', 150) + "0");
+
+        // Страница A остаётся на кэше: полное reset-окно материализовано и равно новой
+        // истории (полный путь без 500 — забота вызывающего при отказе кэша, не этого
+        // контракта)
+        var window = await _sut.ReadWindowAsync(csidA, after: -1, fp: null, limit: null, before: null);
+        window.Should().NotBeNull("кэш A жив: его текущее поколение — указатель");
+        window!.Reset.Should().BeTrue();
+        window.Messages.Count.Should().Be(30);
+        window.Messages[0].Should().BeOfType<StoredUserMessage>()
+            .Which.Text.Should().Be(new string('в', 150) + "0");
+    }
+
     // ——— C2: чтение окна страницы через сегменты ———
 
     // Ожидаемые чтения диска для окна [start,endExclusive): сегменты пересечения плюс

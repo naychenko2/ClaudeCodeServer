@@ -161,12 +161,12 @@
             { label: 'Плит~к~ой', command: 'tile', hint: 'Ctrl+F5' },
             { label: 'Кас~к~адом', command: 'cascade', hint: 'Ctrl+F6' },
             { label: 'Развернуть / восстановить', command: 'zoom', hint: 'F5' },
-          ] : [{ label: 'Сбросить ширину панели', command: 'reset-split', hint: 'F5' }]),
+          ] : this.variant === 'b' ? [] : [{ label: 'Сбросить ширину панели', command: 'reset-split', hint: 'F5' }]),
           { label: 'Сменить ~т~ему', command: 'theme', hint: 'Ctrl+T' },
         ] },
         { title: 'По~м~ощь', items: [
           { label: '~С~правка по контексту', command: 'help', hint: 'F1' },
-          { label: '~К~оманды', command: 'commands', hint: '/' },
+          { label: '~К~оманды', command: 'commands' },
         ] },
       ];
     }
@@ -288,7 +288,7 @@
       if (this.state.scenario === 'loading') {
         html = '<div class="loading-line"><span class="spinner">◐</span> Читаю снимок разговора… Действия появятся после загрузки.</div>';
       } else if (!items.length) {
-        html = `<div class="empty-chat"><h1>${this.state.newChat ? 'Новый чат' : 'В разговоре пока пусто'}</h1><p>Напишите первое сообщение в Memo ниже. Enter отправит, Shift+Enter добавит строку; Ctrl+K найдёт существующий чат.</p><button class="jv-command is-default" data-action="focus-composer">Начать сообщение</button></div>`;
+        html = `<div class="empty-chat"><h1>${this.state.newChat ? 'Новый чат' : 'В разговоре пока пусто'}</h1><p>Напишите первое сообщение в Memo ниже. Enter отправит. Терминал не различает Shift+Enter и Enter, поэтому отдельной клавиши переноса строки нет; Ctrl+K найдёт существующий чат.</p><button class="jv-command is-default" data-action="focus-composer">Начать сообщение</button></div>`;
       } else {
         html = items.map(item => {
           if (item.kind === 'tool') return `<div class="tool-event">✓ ${esc(item.text)}\n<span class="tool-status">${esc(item.status)}</span></div>`;
@@ -357,11 +357,11 @@
         chats: [{ key: '↑↓', label: 'Выбор', command: 'focus-chats' }, { key: 'Enter', label: 'Открыть', command: 'activate-chat' }, { key: 'Ctrl+K', label: 'Поиск', command: 'search' }, common],
         filter: [{ key: 'Enter', label: 'К списку', command: 'focus-projects' }, { key: 'Esc', label: 'Очистить', command: 'clear-filter' }, common],
         feed: [{ key: 'PgUp/Dn', label: 'Листать', command: 'focus-feed' }, { key: 'End', label: 'Вниз', command: 'latest' }, { key: 'Ctrl+K', label: 'Поиск', command: 'search' }, common],
-        composer: working ? [{ key: 'Enter', label: 'В очередь', command: 'focus-composer' }, { key: 'Esc', label: 'Стоп', command: 'stop' }, { key: 'Ctrl+U', label: 'Очередь', command: 'queue' }, common] : [{ key: 'Enter', label: 'Отправить', command: 'focus-composer' }, { key: 'Shift+Enter', label: 'Строка', command: 'focus-composer' }, { key: '/', label: 'Команды', command: 'commands' }, { key: 'Ctrl+K', label: 'Поиск', command: 'search' }],
-        tabs: [{ key: 'Ctrl+PgUp/Dn', label: 'Вкладки', command: 'next-tab' }, { key: 'Enter', label: 'Открыть', command: 'open-tab' }, common],
+        composer: working ? [{ key: 'Enter', label: 'В очередь', command: 'focus-composer' }, { key: 'Esc', label: 'Стоп', command: 'stop' }, { key: 'Ctrl+U', label: 'Очередь', command: 'queue' }, common] : [{ key: 'Enter', label: 'Отправить', command: 'focus-composer' }, { key: 'Ctrl+K', label: 'Поиск', command: 'search' }, common],
+        tabs: [{ key: 'Ctrl+PgUp/Dn', label: 'Вкладки', command: 'next-tab' }, { key: 'Alt+Р/О/К', label: 'Вкладки', command: 'next-tab' }, common],
         queue: [{ key: 'Ctrl+U', label: 'Очередь', command: 'queue' }, { key: 'Alt+2', label: 'Разговор', command: 'chat' }, common],
         context: [{ key: 'Alt+2', label: 'Разговор', command: 'chat' }, { key: 'Alt+1', label: 'Навигатор', command: 'navigator' }, common],
-        nav: [{ key: 'Alt+2', label: 'Разговор', command: 'chat' }, { key: 'F6', label: 'Следующее окно', command: 'next-window' }, common],
+        nav: this.variant === 'b' ? [{ key: 'Alt+2', label: 'Разговор', command: 'chat' }, common] : [{ key: 'Alt+2', label: 'Разговор', command: 'chat' }, { key: 'F6', label: 'Следующее окно', command: 'next-window' }, common],
         desktop: [{ key: 'Alt+1…3', label: 'Окна', command: 'next-window' }, { key: 'F5', label: 'Развернуть', command: 'zoom' }, { key: 'Ctrl+F5', label: 'Плиткой', command: 'tile' }, common],
         permission: [{ key: 'y', label: 'Один раз', command: 'allow' }, { key: 'n', label: 'Отклонить', command: 'deny' }, { key: 'Enter', label: 'Отклонить', command: 'deny' }],
         menu: [{ key: '←→', label: 'Меню', command: 'menu-next' }, { key: 'Enter', label: 'Выполнить', command: 'menu-activate' }, { key: 'Esc', label: 'Закрыть', command: 'close-menu' }],
@@ -832,7 +832,8 @@
         return;
       }
       if (event.target.id === 'composerInput') {
-        if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); this.send(); }
+        // В живом @jsvision Shift+Enter неотличим от Enter: вариант B не моделирует перенос, которого нет в терминале.
+        if (event.key === 'Enter' && (this.variant === 'b' || !event.shiftKey)) { event.preventDefault(); this.send(); }
         return;
       }
       if (event.target.id === 'filterInput' && event.key === 'Enter') { event.preventDefault(); $('#projectList').focus(); return; }
@@ -902,10 +903,10 @@
       if (event.ctrlKey && key === 'n') { event.preventDefault(); this.execute('new'); return; }
       if (event.ctrlKey && key === 't') { event.preventDefault(); this.execute('theme'); return; }
       if (event.ctrlKey && key === 'f') { event.preventDefault(); this.execute('filter'); return; }
-      if (event.ctrlKey && event.key === 'F5') { event.preventDefault(); this.execute(this.variant === 'c' ? 'tile' : 'reset-split'); return; }
-      if (event.ctrlKey && event.key === 'F6') { event.preventDefault(); this.execute('cascade'); return; }
-      if (event.key === 'F5') { event.preventDefault(); this.execute('zoom'); return; }
-      if (event.key === 'F6') { event.preventDefault(); this.execute(event.shiftKey ? 'prev-window' : 'next-window'); return; }
+      if (event.ctrlKey && event.key === 'F5') { event.preventDefault(); if (this.variant !== 'b') this.execute(this.variant === 'c' ? 'tile' : 'reset-split'); return; }
+      if (event.ctrlKey && event.key === 'F6') { event.preventDefault(); if (this.variant !== 'b') this.execute('cascade'); return; }
+      if (event.key === 'F5') { event.preventDefault(); if (this.variant !== 'b') this.execute('zoom'); return; }
+      if (event.key === 'F6') { event.preventDefault(); if (this.variant !== 'b') this.execute(event.shiftKey ? 'prev-window' : 'next-window'); return; }
       if (event.key === 'F1') { event.preventDefault(); this.execute('help'); return; }
       if (event.key === 'Escape') {
         if (this.state.scenario === 'stream') { event.preventDefault(); this.execute('stop'); }

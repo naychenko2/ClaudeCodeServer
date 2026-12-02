@@ -19,7 +19,7 @@ import type { FeedLine, SessionSnapshot } from '../../src/session/snapshot.ts';
 import { createCommandRegistry, ContextStore, type CommandContext } from '../../src/terminal/commands.ts';
 import { FeedBackedRenderer } from '../../src/terminal/feed-renderer.ts';
 import { TerminalRenderer } from '../../src/terminal/renderer.ts';
-import { JvApp } from '../../src/tui/jsvision/app.ts';
+import { JvApp, type JvTimer } from '../../src/tui/jsvision/app.ts';
 import type { CatalogLoader, LiveScreen } from '../../src/tui/contracts.ts';
 
 export type CallLog = {
@@ -59,6 +59,12 @@ export class FakeLive implements LiveScreen {
    * сохраняет прежнее). Чата нет — null.
    */
   private settingsView: { model: string | null; mode: string | null; personaId: string | null } | null = null;
+
+  /**
+   * Тестовый knob (CLI-W3-4): отказ отправки. Тот же путь живого контроллера, что
+   * отдаёт транспорт (бросает до ответа) — его ловит TuiActions и печатает строкой ленты.
+   */
+  sendError: Error | null = null;
 
   settings(): { model: string | null; mode: string | null; personaId: string | null } | null {
     return this.settingsView;
@@ -138,6 +144,7 @@ export class FakeLive implements LiveScreen {
   contextChanged(): void {}
 
   async send(text: string): Promise<void> {
+    if (this.sendError !== null) throw this.sendError;
     this.log.sends.push(text);
   }
 
@@ -262,6 +269,18 @@ export class FakeLive implements LiveScreen {
       listener(late);
     }
   }
+
+  /**
+   * Снимник прежнего чата с его номером и его содержимым, но НЕ старше текущего:
+   * revision-guard его пропускает (так же, как живой — чат жил после смены), и экран
+   * обязан по нему не менять состояние нового чата (CLI-W3-4: проверка sessionId).
+   */
+  publishLateOf(snapshot: SessionSnapshot): void {
+    const late: SessionSnapshot = { ...snapshot, revision: this.current.revision + 1 };
+    for (const listener of [...this.listeners]) {
+      listener(late);
+    }
+  }
 }
 
 function emptySnapshot(): SessionSnapshot {
@@ -378,6 +397,41 @@ const bodyOf = (url: string, method: string): unknown => {
   return [];
 };
 
+/**
+ * Управляемые часы анимации (CLI-W3-4): setInterval регистрирует тик, но сам ничего не
+ * ждёт — тики двигает тест своим advance(). Это «фейковые часы» c2: за 500 мс фиктивного
+ * времени после конца хода номер кадра не растёт — потому что тест не ждёт реальных 500 мс,
+ * а проверяет, что интервала больше нет.
+ */
+export class FakeTimer implements JvTimer {
+  private next = 1;
+  private readonly intervals = new Map<number, { callback: () => void; ms: number }>();
+
+  setInterval(callback: () => void, ms: number): unknown {
+    const id = this.next;
+    this.next += 1;
+    this.intervals.set(id, { callback, ms });
+    return id;
+  }
+
+  clearInterval(handle: unknown): void {
+    this.intervals.delete(Number(handle));
+  }
+
+  /** Прогнать фиктивное время ms: каждый живой интервал получает ровно свои тики. */
+  advance(ms: number): void {
+    for (const interval of [...this.intervals.values()]) {
+      const ticks = Math.floor(ms / interval.ms);
+      for (let i = 0; i < ticks; i += 1) interval.callback();
+    }
+  }
+
+  /** Живые интервалы: доказательство «два Enter не дают двух таймеров». */
+  activeCount(): number {
+    return this.intervals.size;
+  }
+}
+
 export type JvHarnessOptions = {
   width: number;
   height: number;
@@ -408,6 +462,8 @@ export type JvHarness = {
   store: CatalogStore;
   context: ContextStore;
   log: CallLog;
+  /** Управляемые часы анимации (CLI-W3-4): тест сам двигает тики и меряет их число. */
+  timer: FakeTimer;
   /** Строки кадра: буфер renderRoot без zero-width-ячеек. */
   frame(): string[];
   frameText(): string;
@@ -480,6 +536,9 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
     setProject: async (projectId: string | null) => { log.setProject.push(projectId); },
   };
 
+  // Управляемые часы — встроенные: экран получает их вместо реального setInterval,
+  // тики двигает только тест своим advance().
+  const timer = new FakeTimer();
   const app = new JvApp({
     live,
     registry,
@@ -492,6 +551,7 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
     searchDebounceMs: options.searchDebounceMs,
     theme: options.theme,
     startupNotice: options.startupNotice,
+    timer,
   });
   if (options.lazy !== true) app.start();
 
@@ -508,6 +568,7 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
     store,
     context,
     log,
+    timer,
     frame(): string[] {
       return rowsOf(app.loop.renderRoot.buffer());
     },

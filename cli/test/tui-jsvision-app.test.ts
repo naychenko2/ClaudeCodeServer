@@ -1312,3 +1312,215 @@ test('CLI-W3-2: у нижнего края лента следует за нов
     h.app.stop();
   }
 });
+
+// ── CLI-W3-4: индикатор ожидания до первого токена ─────────────────────────────────
+
+const ACK_TEXT = 'Ждём ответа';
+
+/** Открыть «Личный чат» двойным кликом — тот же путь навигатора, что в живом экране. */
+async function openPersonalChat(h: JvHarness): Promise<void> {
+  const chat = h.locate('Личный чат');
+  assert.ok(chat !== null, 'setup: «Личный чат» не найден в навигаторе');
+  h.doubleClick(chat.x, chat.y);
+  await settle();
+}
+
+/** Строка индикатора над композером: строка кадра с текстом или null. */
+function ackLineOf(h: JvHarness): string | null {
+  return h.frame().find((row) => row.includes(ACK_TEXT)) ?? null;
+}
+
+test('ack: индикатор от Enter до первого кадра хода; первый activity-кадр заменяет его фазой; терминальный — строка пуста', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    await openPersonalChat(h);
+    // Лента открытого чата: header + empty-state — их столько и до отправки. Индикатор
+    // не должен добавить в неё ни строки: он живёт только в своём слоте над композером.
+    const feedBefore = h.live.snapshot().feed.length;
+    h.app.focusComposer();
+    h.typeText('Привет');
+    h.key('enter');
+    await settle();
+
+    // Момент отправки: хба ещё нет — строка над композером говорит об ожидании.
+    const ack1 = ackLineOf(h);
+    assert.ok(ack1 !== null, 'в момент отправки индикатора в кадре нет');
+    assert.ok(ack1.includes(ACK_TEXT), 'строка ожидания не называет ожидание');
+    assert.deepEqual(h.log.sends, ['Привет'], 'ради индикатора отправка пропущена');
+    assert.equal(count(h.frameText(), ACK_TEXT), 1, 'индикатор занял не один слот');
+    assert.equal(h.live.snapshot().feed.length, feedBefore, 'индикатор добавил строку в ленту');
+    // Позиция: ровно строкой выше ряда композера (первая строка кнопки «Отправить» —
+    // верх ряда; слот живой строки — непосредственно над ним), без новых строк где-либо.
+    const composerRow = h.locate('Отправить');
+    const ackPos = h.locate(ACK_TEXT);
+    assert.ok(composerRow !== null && ackPos !== null, 'нет опоры для проверки позиции');
+    assert.equal(ackPos.y + 1, composerRow.y, 'индикатор не над композером');
+
+    // Принятый ход без шага, потока и разрешения: ожидание продолжается до первого кадра.
+    h.live.setBusy(true);
+    h.live.publish({});
+    await settle();
+    assert.ok(ackLineOf(h) !== null, 'после принятия до первого кадра индикатор пропал');
+
+    // Первый activity-кадр: фазу называет кадр, индикатор её не подменяет.
+    h.live.publish({ activity: { phase: 'thinking' } });
+    await settle();
+    const f2 = h.frameText();
+    assert.ok(f2.includes('Размышление…'), 'первый activity-кадр не стал фазой в строке');
+    assert.ok(!f2.includes(ACK_TEXT), 'индикатор остался во время шага');
+
+    // Терминальный кадр (конец хода): строка пустая — ни фазы, ни ожидания.
+    h.live.setBusy(false);
+    h.live.publish({ activity: null, feed: [{ kind: 'status', text: 'Итог: success · 1.0 с', style: 'muted', event: true }] });
+    await settle();
+    const f3 = h.frameText();
+    assert.ok(!f3.includes(ACK_TEXT), 'индикатор остался после конца хода');
+    assert.ok(!f3.includes('Размышление'), 'фаза осталась после конца хода');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('ack: глиф меняется между тиками управляемых часов; после конца хода тиков нет', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    await openPersonalChat(h);
+    h.app.focusComposer();
+    h.typeText('Привет');
+    h.key('enter');
+    await settle();
+    const frame1 = ackLineOf(h);
+    assert.ok(frame1 !== null, 'setup: индикатора нет');
+    // Первый тик управляемых часов (шаг 120 мс): тот же текст, другой глиф.
+    h.timer.advance(120);
+    await settle();
+    const frame2 = ackLineOf(h);
+    assert.ok(frame2 !== null, 'после первого тика индикатор пропал');
+    assert.equal(frame2.slice(-ACK_TEXT.length), frame1.slice(-ACK_TEXT.length), 'текст строки изменился тиком');
+    assert.notEqual(frame2, frame1, 'глиф не меняется между тиками');
+
+    // Конец хода (терминальный кадр без шага): индикатор снят, таймера нет.
+    h.live.setBusy(true);
+    h.live.publish({});
+    h.live.setBusy(false);
+    h.live.publish({ activity: null });
+    await settle();
+    assert.equal(ackLineOf(h), null, 'индикатор остался после конца хода');
+    assert.equal(h.timer.activeCount(), 0, 'таймер анимации остался после конца хода');
+    // 500 мс фиктивного времени: ничего не живёт — кадр не двигается.
+    const held = h.frameText();
+    h.timer.advance(500);
+    await settle();
+    assert.equal(h.frameText(), held, 'после конца хода тики продолжались');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('ack: отказ отправки и Stop во время ожидания снимают индикатор, без unhandled rejection', async () => {
+  const seen: unknown[] = [];
+  const onRejection = (reason: unknown): void => { seen.push(reason); };
+  process.on('unhandledRejection', onRejection);
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    await openPersonalChat(h);
+    h.app.focusComposer();
+    h.typeText('Привет');
+    h.key('enter');
+    await settle();
+    assert.ok(ackLineOf(h) !== null, 'setup: индикатора нет');
+
+    // Stop во время принятого хода без кадров: индикатор снят сразу при нажатии.
+    h.live.setBusy(true);
+    h.live.publish({});
+    await settle();
+    assert.ok(ackLineOf(h) !== null, 'setup: в принятом ходе индикатор пропал');
+    h.key('c', { ctrl: true }); // первая в ходе — Interrupt (тот же путь keymap, что в живом)
+    await settle();
+    assert.equal(ackLineOf(h), null, 'Stop во время ожидания не снял индикатор');
+    assert.equal(h.log.interrupts, 1, 'Stop дал не ровно один interrupt');
+    // Тиков больше нет: 500 мс фиктивного времени ничего не двигают.
+    const held = h.frameText();
+    h.timer.advance(500);
+    await settle();
+    assert.equal(h.frameText(), held, 'после Stop тики продолжались');
+    assert.equal(h.timer.activeCount(), 0, 'таймер анимации остался после Stop');
+
+    // Отказ отправки: индикатор снят, в ленте — строка отказа, rejection нет.
+    h.live.sendError = new Error('транспорт оборвался');
+    h.app.focusComposer();
+    h.typeText('Второе');
+    h.key('enter');
+    await settle();
+    assert.equal(ackLineOf(h), null, 'отказ отправки оставил индикатор');
+    const f = h.frameText();
+    assert.ok(f.includes('транспорт оборвался'), 'отказ отправки не стал строкой ленты');
+    await settle();
+    assert.equal(seen.length, 0, `unhandled rejection: ${JSON.stringify(seen.map(String))}`);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+    h.app.stop();
+  }
+});
+
+test('ack: два Enter — один таймер; поздний снимник прежнего чата индикатора нового не трогает', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    await openPersonalChat(h);
+    h.app.focusComposer();
+    h.typeText('Первое');
+    h.key('enter');
+    await settle();
+    // Быстрый второй Enter в том же чате, пока первое ещё ждёт: второго таймера нет.
+    h.typeText('Второе');
+    h.key('enter');
+    await settle();
+    assert.equal(h.timer.activeCount(), 1, 'два Enter дали два таймера');
+    assert.deepEqual(h.log.sends, ['Первое', 'Второе'], 'второй Enter не отправил текст');
+    assert.equal(count(h.frameText(), ACK_TEXT), 1, 'ожидание заняло больше одного слота');
+
+    // Ход c1 принят, кадров ещё нет — его вид (с его sessionId) станет поздним в новом
+    // чате: снимник берётся ДО смены — после неё live держит уже новый чат.
+    h.live.setBusy(true);
+    h.live.publish({});
+    await settle();
+    const lateOfC1 = h.live.snapshot();
+    assert.equal(lateOfC1.sessionId, 'c1', 'setup: поздний снимник взят не у прежнего чата');
+
+    // Смена чата: ожидание прежнего в новый не переходит. («Другой личный» брать нельзя —
+    // в harness это 404-ветка отказа открытия.)
+    const project = h.locate('AI Home');
+    assert.ok(project !== null);
+    h.click(project.x, project.y);
+    h.key('enter'); // активация проекта: его чаты становятся списком
+    await settle();
+    const chat2 = h.locate('Проектный чат');
+    assert.ok(chat2 !== null);
+    h.click(chat2.x, chat2.y);
+    h.key('enter');
+    await settle();
+    assert.equal(ackLineOf(h), null, 'индикатор прежнего чата перешёл в новый');
+
+    // Отправка в новом чате: его ожидание. Поздний снимник прежнего (проходит
+    // revision-guard, старше по номеру) не снимает и не двигает его: индикатор принадлежит
+    // чату отправки, а не тому, чей кадр пришёл последним. (Снимник с живой активностью
+    // старого чата — это уже его текущий вид, не «поздний кадр»: вытеснение индикатора
+    // фазой проверяет первый тест этого блока на снимниках своего чата.)
+    h.app.focusComposer();
+    h.typeText('Новое');
+    h.key('enter');
+    await settle();
+    const ackNew = ackLineOf(h);
+    assert.ok(ackNew !== null, 'ожидания нового чата нет');
+    h.live.publishLateOf(lateOfC1);
+    await settle();
+    h.live.publishLateOf({ ...lateOfC1, feed: [...lateOfC1.feed, { kind: 'print', text: 'ПОЗДНЯЯ СТРОКА', style: 'plain' }] });
+    await settle();
+    const after = ackLineOf(h);
+    assert.ok(after !== null, 'поздний снимник прежнего чата снял индикатор нового');
+    assert.equal(after, ackNew, 'поздний снимник прежнего чата изменил индикатор нового');
+    assert.equal(h.timer.activeCount(), 1, 'поздний снимник прежнего чата тронул таймер нового');
+  } finally {
+    h.app.stop();
+  }
+});

@@ -67,7 +67,7 @@ import { truncateToCells } from '../cells.ts';
 import type { CommandContext, CommandRegistry } from '../../terminal/commands.ts';
 import { sanitizeForTerminal } from '../../terminal/sanitize.ts';
 import type { CatalogLoader, CatalogSource, LiveScreen } from '../contracts.ts';
-import { TuiActions } from '../actions.ts';
+import { splitDraft, TuiActions } from '../actions.ts';
 import { SnapshotBinding } from '../snapshot-binding.ts';
 import { bindCatalog, type CatalogBinding, type ChatRow, type ScopeRow } from './catalog-adapter.ts';
 import { SearchRows, SearchSession, searchFooterText, type SearchScope } from './search.ts';
@@ -82,6 +82,9 @@ import { jvScreenShape, type JvScreenShape } from './layout.ts';
  */
 const ACTIVITY_TOOL_MAX_CELLS = 32;
 const ACTIVITY_LABEL_MAX_CELLS = 24;
+
+/** Шаг анимации индикатора ожидания (CLI-W3-4): только в ожидании, нигде больше. */
+const ACK_TICK_MS = 120;
 
 /** Строка очереди для DataGrid: серверный элемент плюс его позиция для колонки «№». */
 type QueueRow = { item: PendingMessage; index: number };
@@ -257,23 +260,37 @@ class LiveText extends View {
     super();
     this.getter = getter;
     this.roleOf = roleOf;
+    // Регистрация через onMount(fn) — так же, как библиотечные view (tree-rows.js):
+    // библиотека не вызывает onMount как метод-хук, и override-форма не выполнялась
+    // никогда — строка не подписывалась на свои сигналы и рисовалась только на полном
+    // перерисовывании экрана (дефект, который вскрыл индикатор ожидания CLI-W3-4).
+    this.onMount(() => { this.bind(() => this.getter()); });
   }
 
   override measure(): Size2D {
     return { width: 1, height: 1 };
   }
 
-  override onMount(): void {
-    this.bind(() => this.getter());
-  }
-
   override draw(ctx: DrawContext): void {
     const win = ctx.role('window');
     const status = this.roleOf?.();
     const fg = status === undefined ? win.fg : statusRole(ctx, status).fg;
+    // Строка очищается перед записью: пустой текст обязан снять прежний кадр, а не оставить
+    // его в ячейках (на частичном repaint буфер не пересобирается с нуля). Тот же смысл,
+    // что на полном перерисовывании, — и корректное очищение живой строки после конца хода.
+    ctx.fill(' ', { fg, bg: win.bg });
     ctx.text(0, 0, this.getter(), { fg, bg: win.bg });
   }
 }
+
+/**
+ * Таймер анимации индикатора (CLI-W3-4): в проде — обычный setInterval; headless-тест
+ * подставляет управляемый (тест сам двигает тики — «фейковые часы» без реальных пауз).
+ */
+export type JvTimer = {
+  setInterval(callback: () => void, ms: number): unknown;
+  clearInterval(handle: unknown): void;
+};
 
 export type JvAppOptions = {
   live: LiveScreen;
@@ -292,6 +309,8 @@ export type JvAppOptions = {
   theme?: 'light' | 'dark';
   /** Стартовое замечание ленты: первая строка при отказе наблюдателя каталога. */
   startupNotice?: string | null;
+  /** Таймер анимации ожидания; тест подставляет управляемый (см. JvTimer). */
+  timer?: JvTimer;
 };
 
 export class JvApp {
@@ -321,6 +340,19 @@ export class JvApp {
   private readonly queueSort: Signal<null>;
   /** Кадр вращения живой строки: двигается каждым принятым снимником, своего часа у экрана нет. */
   private readonly activityFrame: Signal<number>;
+  /**
+   * Индикатор ожидания до первого токена (CLI-W3-4): флаг отправки живёт от Enter до
+   * первого кадра шага/потока, конца, отказа или Stop; он принадлежит чату, открытому при
+   * отправке — поздний снимник другого чата его не снимает и не двигает. Состояние —
+   * сигнал: живая строка subscribed на него и снимается вместе с флагом.
+   */
+  private readonly awaitingAck: Signal<boolean>;
+  private ackSessionId: string | null = null;
+  /** Кадр глифа индикатора: двигает его таймер, только пока идёт ожидание. */
+  private readonly ackFrame: Signal<number>;
+  /** Таймер анимации: один на экран, не на отправку; живёт только в ожидании. */
+  private ackTimer: unknown = null;
+  private readonly timer: JvTimer;
 
   private themeMode: 'light' | 'dark';
   private shape: JvScreenShape;
@@ -394,6 +426,12 @@ export class JvApp {
     this.queueSelected = signal(-1);
     this.queueSort = signal(null);
     this.activityFrame = signal(0);
+    this.awaitingAck = signal(false);
+    this.ackFrame = signal(0);
+    this.timer = options.timer ?? {
+      setInterval: (callback: () => void, ms: number): unknown => setInterval(callback, ms),
+      clearInterval: (handle: unknown): void => { clearInterval(handle as ReturnType<typeof setInterval>); },
+    };
 
     this.catalogBinding = bindCatalog({
       catalog: options.catalog,
@@ -554,6 +592,8 @@ export class JvApp {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
+    // Таймер ожидания — служебный: его не остаётся после остановки экрана (CLI-W3-4).
+    this.endAwaitingAck();
     for (const off of this.offHandlers.splice(0)) off();
     for (const off of this.offSubscriptions.splice(0)) off();
     this.catalogBinding.dispose();
@@ -761,7 +801,9 @@ export class JvApp {
       this.searchScope = this.searchScope === 'current' ? 'global' : 'current';
     });
     handle(JvCommands.queue, () => { this.tabView.select(1); });
-    handle(JvCommands.stop, () => { void this.actions.interrupt(); });
+    // Stop во время ожидания снимает индикатор сразу при нажатии (CLI-W3-4): человек
+    // отказался ждать — строка не должна жить до ответа хаба.
+    handle(JvCommands.stop, () => { this.endAwaitingAck(); void this.actions.interrupt(); });
     handle(JvCommands.navigator, () => { this.openNavigator(); });
     handle(JvCommands.tabChat, () => { this.tabView.select(0); });
     handle(JvCommands.tabQueue, () => { this.tabView.select(1); });
@@ -821,16 +863,64 @@ export class JvApp {
       this.navFilter.set('');
       return;
     }
+    // Та же граница, что у jv.stop: Esc в ветке прерывания снимает индикатор ожидания
+    // сразу при нажатии (CLI-W3-4).
+    this.endAwaitingAck();
     void this.actions.interrupt();
   }
 
   // ————— отправка и разрешение —————
 
   private async submitDraft(): Promise<void> {
-    const outcome = await this.actions.submitText(this.draft.peek());
-    if (outcome.kind === 'help') {
-      void this.openHelpDialog();
+    const text = this.draft.peek();
+    // Флаг индикатора — до await, от самого Enter (CLI-W3-4): пауза «отправил → первый
+    // токен» закрывается строкой сразу, не после ответа хаба. Команде («/…») флаг не
+    // ставится: команда не начинает ход (тот же разбор строки, что у submitText).
+    if (text.trim() !== '' && splitDraft(text) === null) this.beginAwaitingAck();
+    try {
+      const outcome = await this.actions.submitText(text);
+      // Отказ отправки: ход не начался — индикатор снимается сразу, строку отказа несёт
+      // лента (тот же путь, что у REPL). Необработанного rejection здесь нет: submitText
+      // резолвится исходом.
+      if (outcome.kind === 'sent' && outcome.error !== null) this.endAwaitingAck();
+      if (outcome.kind === 'help') {
+        void this.openHelpDialog();
+      }
+    } catch {
+      // submitText резолвится исходом; этот catch — страховка: флаг не должен остаться
+      // ни на каком выходе отправки.
+      this.endAwaitingAck();
     }
+  }
+
+  /**
+   * Начать ожидание первого токена (CLI-W3-4): флаг + таймер анимации. Таймер — один на
+   * экран, не на отправку: второй Enter в том же чате во время ожидания только подтверждает
+   * флаг (второго таймера нет); в другом чате — переносит ожидание на него. Кадр начинается
+   * с нуля: новый глиф не продолжает анимацию прежнего ожидания.
+   */
+  private beginAwaitingAck(): void {
+    this.awaitingAck.set(true);
+    this.ackSessionId = this.snapshotBinding.snapshot().sessionId;
+    this.ackFrame.set(0);
+    if (this.ackTimer === null) {
+      // Тик двигает кадр только пока индикатор действительно виден: во время шага или
+      // потока (фазу называет кадр) анимации нигде нет — «шаг 120 мс только в ожидании».
+      this.ackTimer = this.timer.setInterval(() => {
+        const snapshot = this.snapshotSignal.peek();
+        if (this.awaitingAck.peek() && snapshot.activity === null && !snapshot.streaming && snapshot.permissionCount === 0) {
+          this.ackFrame.update((n) => n + 1);
+        }
+      }, ACK_TICK_MS);
+    }
+  }
+
+  /** Снять флаг и остановить его таймер. Идемпотентен: конец — с любой точки (кадр, отказ, Stop, stop()). */
+  private endAwaitingAck(): void {
+    this.awaitingAck.set(false);
+    if (this.ackTimer === null) return;
+    this.timer.clearInterval(this.ackTimer);
+    this.ackTimer = null;
   }
 
   private async openPermissionDialog(): Promise<void> {
@@ -1294,6 +1384,16 @@ export class JvApp {
     const frame = this.activityFrame();
     const snapshot = this.snapshotSignal();
     const activity = snapshot.activity;
+    // Индикатор ожидания до первого токена (CLI-W3-4): та же строка, что живая строка
+    // шага, — от Enter до первого кадра хода и дальше по принятому ходу без шага, потока
+    // и ожидающего разрешения. Условие «нет activity и нет потока» — граница вытеснения:
+    // первый кадр шага или потока называет фазу сам, индикатор её не подменяет. Глиф —
+    // тот же библиотечный набор SPINNERS.dots; его кадр двигает таймер ожидания
+    // (ACK_TICK_MS), а не снимник: в ожидании новых снимников как раз нет.
+    if (this.awaitingAck() && activity === null && !snapshot.streaming && snapshot.permissionCount === 0) {
+      const waitingFrames = SPINNERS.dots;
+      return `${waitingFrames[this.ackFrame() % waitingFrames.length] ?? '·'} Ждём ответа…`;
+    }
     if (activity === null) return '';
     const frames = SPINNERS.dots;
     const glyph = frames[frame % frames.length] ?? '·';
@@ -1326,6 +1426,14 @@ export class JvApp {
 
   private onSnapshot(snapshot: SessionSnapshot): void {
     this.snapshotSignal.set(snapshot);
+    // Индикатор ожидания (CLI-W3-4) принадлежит чату, открытому при отправке: снимник
+    // другого чата — поздний или нет — его не снимает и не двигает. Здесь снимается только
+    // конец: принятый снимник того же чата без идущего хода — это конец или отказ.
+    // Вытеснение первым кадром шага/потока делает условие живой строки (activityText):
+    // флаг живёт до конца хода, строка сама решает, что показать.
+    if (this.awaitingAck.peek() && snapshot.sessionId === this.ackSessionId && !this.options.live.isBusy()) {
+      this.endAwaitingAck();
+    }
     // Новый кадр вида двигает кадр живой строки: тот же ритм, что у ленты, своего часа нет.
     this.activityFrame.update((n) => n + 1);
     this.refreshState();
@@ -1453,6 +1561,9 @@ export class JvApp {
   }
 
   private onChatOpened(chatId: string): void {
+    // Смена чата снимает ожидание прежнего (CLI-W3-4): тот же смысл, что у acceptedSend
+    // контроллера — он гасится при смене чата; индикатор прежнего чата в новом не живёт.
+    this.endAwaitingAck();
     // Открытый чат — выделенная строка своего списка (тот же смысл, что navChats.select).
     const rows = this.catalogBinding.chats.peek();
     const index = rows.findIndex((row) => row.id === chatId);

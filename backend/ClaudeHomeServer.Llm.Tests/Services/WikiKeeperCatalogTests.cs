@@ -27,7 +27,7 @@ public class WikiKeeperCatalogTests
         // Слот по умолчанию места — то, что диалог показывает в маршруте (tier:medium / tier:weak)
         Assert.Equal(ModelTier.Medium, LocalActionCatalog.DefaultTierOf(LocalActionCatalog.WikiIngest));
         Assert.Equal(ModelTier.Weak, LocalActionCatalog.DefaultTierOf(LocalActionCatalog.WikiFact));
-        // Локальный лимит вывода места (Q1-S14: 16 384 → 8 192) — тот же снимок, что у ночи.
+        // Локальный лимит вывода места разбора (Q1-S14: 16 384 → 8 192) остаётся: 02.12 подняла только ночь.
         Assert.Equal(65_536, ingest.NumCtx);
         Assert.Equal(8_192, ingest.NumPredict);
     }
@@ -84,7 +84,7 @@ public class WikiKeeperCatalogTests
         Assert.True(nightly.DefaultLocal);
         Assert.Equal(ModelTier.Medium, nightly.Tier);
         Assert.Equal(65_536, nightly.NumCtx);
-        Assert.Equal(8_192, nightly.NumPredict); // Q1-S14: 16 384 → 8 192
+        Assert.Equal(16_384, nightly.NumPredict); // 02.12: 8 192 → 16 384 — потолок ночного вывода поднят
         Assert.Equal(600_000, nightly.TimeoutMs);
 
         var triage = LocalActionCatalog.Find(LocalActionCatalog.WikiTriage);

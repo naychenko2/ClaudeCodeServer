@@ -7,9 +7,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { PERSONAL_SCOPE_KEY } from '../src/catalog/store.ts';
 import type { PendingMessage } from '../src/protocol/serverMessages.ts';
 import { JvCommands } from '../src/tui/jsvision/commands.ts';
-import { makeJvHarness } from './helpers/jsvision-harness.ts';
+import { STATUS_ROLE_KEYS, aiHomeThemes } from '../src/tui/jsvision/theme.ts';
+import { makeJvHarness, type JvHarness } from './helpers/jsvision-harness.ts';
 
 /** Кадр очереди — тот же PendingMessage, что приносит сервер. */
 function pendingMsg(id: string, text: string): PendingMessage {
@@ -29,6 +31,12 @@ async function settle(): Promise<void> {
 }
 
 const count = (text: string, needle: string): number => text.split(needle).length - 1;
+
+/** Цвет ячейки кадра (1-based, как locate): доказательство «роль темы дорисована до экрана». */
+function cellColor(h: JvHarness, x: number, y: number): { fg: string; bg: string } {
+  const cell = h.app.loop.renderRoot.buffer().rows()[y - 1]![x - 1]!;
+  return { fg: String(cell.fg), bg: String(cell.bg) };
+}
 
 test('120×40: один Window, SplitView с разделителем, три вкладки', () => {
   const h = makeJvHarness({ width: 120, height: 40 });
@@ -338,9 +346,8 @@ test('навигатор: «Enter К списку» из фильтра ведё
     assert.ok(h.frameText().includes('Личный чат'), 'выбор «Личного» не показал его чаты');
     h.key('enter'); // фокус остался на списке проектов — следующий Enter снимает выбор
     await settle();
-    // Цепочка фокуса навигатора: проекты → «Недавние» → чаты.
-    h.key('tab'); // Tab от списка проектов — к «Недавним»
-    h.key('tab'); // Tab от «Недавних» — к списку чатов
+    // Цепочка фокуса навигатора: проекты → чаты («Недавних» больше нет, CLI-W2-3).
+    h.key('tab'); // Tab от списка проектов — сразу к списку чатов
     h.key('enter'); // Enter по фокусной строке чата — открытие
     await settle();
     assert.deepEqual(h.log.opened, ['c1'], 'Enter по строке чата не открыл её');
@@ -455,40 +462,52 @@ test('композер: «Shift+Enter Строка» из статуса сня�
 
 // ── доработка CLI-TUI-19 (финальное ревью dffa5720) ─────────────────────────────
 
-test('«Недавние» в навигаторе: записи показаны и открываются существующим /open, Enter и двойным кликом', async () => {
+test('навигатор без «Недавних» (120 колонок): раздела нет, чаты по активности, Enter открывает', async () => {
   const h = makeJvHarness({ width: 120, height: 40 });
   try {
-    assert.ok(h.locate('Недавние') !== null, 'в навигаторе нет раздела «Недавние»');
-    const row = h.locate('Чат мастерской');
-    assert.ok(row !== null, 'записи «Недавних» нет в списке');
-    h.click(row!.x, row!.y); // одиночный клик — только focus
-    assert.equal(h.log.opened.length, 0, 'одиночный клик открыл чат');
-    h.key('enter');
-    await settle();
-    assert.deepEqual(h.log.opened, ['c20'], 'Enter по строке «Недавних» не открыл чат');
     const f = h.frameText();
-    assert.ok(f.includes('Чат мастерской'), 'заголовок не о открытом чате');
-    assert.ok(f.includes('Enter Открыть'), 'статус не о выделенной строке «Недавних»');
+    assert.ok(!f.includes('Недавние'), 'в навигаторе остался раздел «Недавние»');
+    assert.ok(f.includes('Проекты') && f.includes('Чаты'), 'у навигатора пропала своя секция');
 
-    h.doubleClick(row!.x, row!.y); // второй вход — тот же путь, ровно один open
+    // Порядок чатов «Личного» — по активности (тот же compareRows, что в сторе):
+    // «Личный чат» (29.11) строкой выше «Другого личного» (28.11).
+    const first = h.locate('Личный чат');
+    const second = h.locate('Другой личный');
+    assert.ok(first !== null && second !== null, 'личных чатов нет в кадре');
+    assert.ok(first.y < second.y, 'чаты не по updated_at по убыванию');
+
+    h.key('1', { alt: true }); // фокус на фильтре навигатора
+    h.key('enter');            // «Enter К списку» — первый непустой: проекты («Личное»)
     await settle();
-    assert.deepEqual(h.log.opened, ['c20', 'c20'], 'двойной клик дал не ровно один open');
+    h.key('tab');              // цепочка фокуса: проекты → чаты, без промежуточной секции
+    h.key('enter');            // Enter по фокусной строке чата — существующий openChat
+    await settle();
+    assert.deepEqual(h.log.opened, ['c1'], 'Enter по строке чата не открыл её');
+    assert.ok(h.frameText().includes('Личное · Личный чат'), 'шапка не о открытом чате');
   } finally {
     h.app.stop();
   }
 });
 
-test('«Недавние» в компактном Dialog: двойной клик открывает чат и закрывает Dialog', async () => {
+test('навигатор без «Недавних» (50 колонок): в Dialog две секции, чаты по активности, открытие закрывает Dialog', async () => {
   const h = makeJvHarness({ width: 50, height: 24 });
   try {
     h.key('1', { alt: true }); // компактная форма — Dialog «Проекты и чаты»
     await settle();
-    assert.ok(h.frameText().includes('Недавние'), 'в Dialog нет раздела «Недавние»');
-    const row = h.locate('Чат мастерской');
-    assert.ok(row !== null, 'записи «Недавних» нет в Dialog');
-    h.doubleClick(row!.x, row!.y);
+    const f = h.frameText();
+    assert.ok(f.includes('Проекты и чаты'), 'Alt+1 не открыл Dialog');
+    assert.ok(!f.includes('Недавние'), 'в Dialog остался раздел «Недавние»');
+    assert.ok(f.includes('Чаты'), 'в Dialog нет своей секции чатов');
+
+    // Тот же порядок по активности и в Dialog: первый чат «Личного» — свежий.
+    const first = h.locate('Личный чат');
+    const second = h.locate('Другой личный');
+    assert.ok(first !== null && second !== null, 'личных чатов нет в Dialog');
+    assert.ok(first.y < second.y, 'чаты в Dialog не по updated_at по убыванию');
+
+    h.doubleClick(first.x, first.y);
     await settle();
-    assert.deepEqual(h.log.opened, ['c20'], 'двойной клик в Dialog не открыл «недавний» чат');
+    assert.deepEqual(h.log.opened, ['c1'], 'двойной клик в Dialog не открыл чат');
     assert.ok(!h.frameText().includes('Проекты и чаты'), 'открытие из Dialog не закрыло сам Dialog');
   } finally {
     h.app.stop();
@@ -519,7 +538,7 @@ test('guard открытия: пока первый /use в полёте, вто
     assert.ok(b !== null);
     h.doubleClick(b.x, b.y); // B: пока A в полёте — intent подавлен ДО побочных эффектов
     await settle();
-    // Список чатов остаётся на A: его второй чат — только в списке A (в «Недавних» его нет).
+    // Список чатов остаётся на A: его второй чат — только в списке A.
     assert.ok(h.frameText().includes('Второй проектный'), 'список чатов переключился на B от подавленного intent');
 
     release();
@@ -531,5 +550,550 @@ test('guard открытия: пока первый /use в полёте, вто
     assert.equal(useCalls, 1, 'подавленный intent дошёл до реестра');
   } finally {
     h.app.stop();
+  }
+});
+
+// ── CLI-W2-4: цветовые роли и конкурентность смены темы ─────────────────────────
+
+test('тема: 100 переключений light/dark не пересоздают дерево и не плодят слушателей; поздний кадр тему не откатывает', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const loop = h.app.loop;
+    const renderRoot = loop.renderRoot;
+    const rootView = (renderRoot as unknown as { rootView: unknown }).rootView;
+    const listenersBefore = h.live.listenerCount();
+    const frameBefore = h.frameText();
+
+    for (let i = 0; i < 100; i += 1) h.key('t', { ctrl: true });
+    await settle();
+
+    // Чётное число — исходная тема; цикл, render root и дерево — те же объекты:
+    // setTheme меняет карту ролей, а не конструкцию (мутация «пересобрать дерево
+    // при смене темы» краснит ровно эту проверку).
+    assert.equal(h.app.theme, 'light', 'чётное число переключений не вернуло исходную тему');
+    assert.equal(h.app.loop, loop, 'смена темы пересоздала цикл');
+    assert.equal(h.app.loop.renderRoot, renderRoot, 'смена темы пересоздала render root');
+    assert.equal((h.app.loop.renderRoot as unknown as { rootView: unknown }).rootView, rootView, 'смена темы пересоздала дерево');
+    assert.equal(h.live.listenerCount(), listenersBefore, 'смена темы приплодила слушателей');
+    assert.equal(h.frameText(), frameBefore, '100 переключений изменили кадр');
+
+    // Поздний кадр старого снимника не меняет выбранную тему.
+    h.key('t', { ctrl: true });
+    await settle();
+    assert.equal(h.app.theme, 'dark', 'Ctrl+T не сменил тему');
+    h.live.publishStale();
+    await settle();
+    assert.equal(h.app.theme, 'dark', 'поздний снимок откатил выбранную тему');
+    // Зонд — «П» из «Помощь»: не хоткей-буква (та красится hotkey-ролью), а обычный
+    // текст плашки.
+    const menu = h.locate('Помощь');
+    assert.ok(menu !== null, 'меню нет в кадре');
+    const dark = aiHomeThemes.dark;
+    const cell = cellColor(h, menu.x, menu.y);
+    assert.equal(cell.fg, dark.menuBar.fg, 'тёмная тема: текст меню не onNavInk');
+    assert.equal(cell.bg, dark.menuBar.bg, 'тёмная тема: плашка меню не navInk');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('статусные роли дорисованы до экрана: маркеры «! » «✓ » «· » в цветах ролей темы, working — на вкладке «Контекст»', async () => {
+  const h = makeJvHarness({ width: 120, height: 40, theme: 'light' });
+  try {
+    const light = aiHomeThemes.light;
+    h.live.presentExternal({ kind: 'print', text: 'Чат создан', style: 'success' });
+    h.live.presentExternal({ kind: 'print', text: 'Отказ хода', style: 'error' });
+    h.live.presentExternal({ kind: 'status', text: 'Связь потеряна', style: 'error', event: true });
+    h.live.presentExternal({ kind: 'status', text: 'Связь восстановлена', style: 'muted', event: true });
+    await settle();
+    const f = h.frameText();
+    // Маркер остаётся текстом строки при любом тоне — цвет добавляется, не заменяет.
+    assert.ok(f.includes('✓ Чат создан'), 'success-строка не с маркером «✓ »');
+    assert.ok(f.includes('! Отказ хода'), 'error-строка не с маркером «! »');
+    assert.ok(f.includes('· Связь потеряна'), 'status-событие не с маркером «· »');
+    assert.ok(f.includes('· Связь восстановлена'), 'status-событие пропало из ленты');
+    const at = (text: string): { x: number; y: number } => {
+      const pos = h.locate(text);
+      assert.ok(pos !== null, `«${text}» нет в кадре`);
+      return pos;
+    };
+    const successPos = at('Чат создан');
+    assert.equal(cellColor(h, successPos.x, successPos.y).fg, light[STATUS_ROLE_KEYS.success].fg, 'success-строка не в цвете роли statusSuccessText');
+    const failurePos = at('Отказ хода');
+    assert.equal(cellColor(h, failurePos.x, failurePos.y).fg, light[STATUS_ROLE_KEYS.error].fg, 'error-строка не в цвете роли statusErrorText');
+    const severePos = at('Связь потеряна');
+    assert.equal(cellColor(h, severePos.x, severePos.y).fg, light[STATUS_ROLE_KEYS.error].fg, 'error-status не в цвете роли statusErrorText');
+    const plainPos = at('Связь восстановлена');
+    assert.equal(cellColor(h, plainPos.x, plainPos.y).fg, light.windowInactive.fg, 'обычный status не приглушённый текст');
+
+    // Живая строка состояния — роль 'working': цвет активности при тексте,
+    // описывающем состояние.
+    h.live.setBusy(true);
+    h.live.publish({});
+    await settle();
+    h.key('3', { alt: true }); // вкладка «Контекст»
+    await settle();
+    const statePos = at('Модель отвечает');
+    assert.equal(cellColor(h, statePos.x, statePos.y).fg, light[STATUS_ROLE_KEYS.working].fg, 'строка состояния не в цвете роли statusWorkingText');
+  } finally {
+    h.app.stop();
+  }
+});
+
+// ── CLI-W2-5: живая строка активности, настройки чата, конкурентность смены ──────────
+
+/** Предельная длина имени в живой строке — та же константа, что держит экран. */
+const ACTIVITY_TOOL_MAX = 32;
+
+test('activity: живая строка показывает ход и sanitized/усечённый инструмент; терминальные кадры очищают её; tool_* добавляют 0 строк ленты', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    // Транзиентные status-строки tool_* — те же, что печатает контроллер в ходе:
+    // в ленту они не входят (event-отметки нет), активность — в живой строке.
+    h.live.setBusy(true);
+    h.live.publish({
+      feed: [
+        { kind: 'status', text: 'Ход · claude-sonnet-5-5 · default', style: 'muted' },
+        { kind: 'status', text: 'Размышление…', style: 'plain' },
+        { kind: 'status', text: 'Инструмент: Read…', style: 'plain' },
+      ],
+      activity: { phase: 'tool', toolName: 'Read' },
+    });
+    await settle();
+    const f = h.frameText();
+    assert.ok(f.includes('Инструмент: Read'), 'живая строка не показывает текущий инструмент');
+    assert.ok(!f.includes('· Инструмент: Read'), 'транзиентная status-строка инструмента попала в ленту');
+    assert.ok(!f.includes('· Размышление…'), 'транзиентная status-строка размышления попала в ленту');
+
+    // Санитизация: OSC/CSI имени до строки не доходят.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Bash\u001b[31m' } });
+    await settle();
+    const f2 = h.frameText();
+    assert.ok(f2.includes('Инструмент: Bash'), 'имя после санитизации не стало текстом');
+    assert.ok(!f2.includes('[31m'), 'CSI имени остался в строке');
+
+    // Усечение: длинное имя ограничено и помечено; метка этапа — тоже.
+    h.live.publish({ activity: { phase: 'progress', toolName: 'o'.repeat(60), label: 'этап ' + 'л'.repeat(40) } });
+    await settle();
+    const line = h.frame().find((row) => row.includes('Инструмент: o')) ?? '';
+    assert.ok(line.length > 0, 'усечённое имя не в строке');
+    const toolPart = /^(o+)/.exec(line.slice(line.indexOf('Инструмент: ') + 12))?.[1] ?? '';
+    assert.ok(toolPart.length <= ACTIVITY_TOOL_MAX, `имя не усечено (${toolPart.length} ячеек)`);
+    assert.ok(line.includes('…'), 'усечение не помечено');
+
+    // tool_result: строка говорит «завершён» без имени — кадр его не называет.
+    h.live.publish({ activity: { phase: 'completed', completedWith: 'ok' } });
+    await settle();
+    assert.ok(h.frameText().includes('Инструмент завершён'), 'завершённый шаг не показан');
+
+    // Терминальный кадр хода (result) снимает активность (controller: «за пределами хода
+    // текущего шага нет»): строка очищается, событие остаётся в ленте.
+    h.live.setBusy(false);
+    h.live.publish({ feed: [{ kind: 'status', text: 'Итог: success · 1.0 с', style: 'muted', event: true }], activity: null });
+    await settle();
+    const f3 = h.frameText();
+    assert.ok(f3.includes('· Итог: success'), 'итог хода не в ленте');
+    assert.ok(!f3.includes('Инструмент'), 'живая строка сохранила шаг после конца хода');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('settings: вкладка «Контекст» показывает persona/model/mode; смена идёт только командой и применяется живым видом', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null, 'личного чата нет в навигаторе');
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+    h.key('к', { alt: true });
+    await settle();
+    let f = h.frameText();
+    assert.ok(f.includes('Собеседник') && f.includes('pers-kira'), 'вкладка не показывает собеседника');
+    assert.ok(f.includes('Режим') && f.includes('default'), 'вкладка не показывает режим');
+    assert.ok(f.includes('Модель'), 'у вкладки нет строки модели');
+
+    // Диалог настроек: текущие значения и действия (Ctrl+E).
+    h.key('e', { ctrl: true });
+    await settle();
+    f = h.frameText();
+    assert.ok(f.includes('Настройки чата'), 'Ctrl+E не открыл диалог настроек');
+    // Список персон ещё не грузился: строка показывает укороченный id (дефект f27efd28).
+    assert.ok(f.includes('Собеседник: pers-kir…') && f.includes('Режим: default'), 'диалог не показывает текущие настройки');
+
+    // Режим: существующий picker; опасный режим подписан, умолчание не меняется.
+    const modeAction = h.locate('Сменить режим');
+    assert.ok(modeAction !== null, 'у диалога нет действия смены режима');
+    h.doubleClick(modeAction.x, modeAction.y);
+    await settle();
+    f = h.frameText();
+    assert.ok(f.includes('Режим прав чата'), 'picker режима не открылся');
+    assert.ok(f.includes('bypass') && f.includes('опасно'), 'опасный режим не подписан');
+    assert.ok(f.includes('auto · Авто'), 'режим auto нельзя выбрать из списка');
+    const accept = h.locate('acceptEdits');
+    assert.ok(accept !== null, 'в списке нет режима');
+    h.doubleClick(accept.x, accept.y);
+    await settle();
+    assert.deepEqual(h.log.requests.filter((r) => r === 'PUT /api/chats/c1/mode'), ['PUT /api/chats/c1/mode'], 'смена режима дала не ровно один запрос');
+    assert.ok(h.frameText().includes('acceptEdits'), 'новый режим не в вкладке «Контекст»');
+
+    // Модель: варианты — существующий GET /api/models; смена — один PUT и живой вид.
+    h.key('e', { ctrl: true });
+    await settle();
+    const modelAction = h.locate('Сменить модель');
+    assert.ok(modelAction !== null, 'у диалога нет действия смены модели');
+    h.doubleClick(modelAction.x, modelAction.y);
+    await settle();
+    const modelRow = h.locate('claude-haiku-4-5');
+    assert.ok(modelRow !== null, 'список моделей не из каталога сервера');
+    h.doubleClick(modelRow.x, modelRow.y);
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'PUT /api/chats/c1').length, 1, 'смена модели дала не ровно один запрос');
+    assert.ok(h.frameText().includes('claude-haiku-4-5'), 'новая модель не в вкладке');
+
+    // Собеседник: варианты — существующий GET /api/personas; смена — один POST.
+    h.key('e', { ctrl: true });
+    await settle();
+    const personaAction = h.locate('Сменить собеседника');
+    assert.ok(personaAction !== null, 'у диалога нет действия смены собеседника');
+    h.doubleClick(personaAction.x, personaAction.y);
+    await settle();
+    const maya = h.locate('Майя');
+    assert.ok(maya !== null, 'список персон не из сервера');
+    h.doubleClick(maya.x, maya.y);
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'POST /api/chats/c1/persona').length, 1, 'смена собеседника дала не ровно один запрос');
+    assert.ok(h.frameText().includes('pers-maya'), 'новый собеседник не в вкладке');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('settings: отказ сохраняет прежний выбор и не даёт unhandled rejection; повторный Enter — одна команда; диалог без выбора не трогает сервер', async () => {
+  const seen: unknown[] = [];
+  const onRejection = (reason: unknown): void => { seen.push(reason); };
+  process.on('unhandledRejection', onRejection);
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null);
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+
+    // Открыть и закрыть без выбора — ни одного запроса к серверу.
+    h.key('e', { ctrl: true });
+    await settle();
+    assert.ok(h.frameText().includes('Настройки чата'), 'диалог не открылся');
+    h.key('escape');
+    await settle();
+    assert.ok(!h.frameText().includes('Настройки чата'), 'Esc не закрыл диалог');
+    assert.equal(h.log.requests.filter((r) => r.startsWith('PUT') || r.startsWith('POST')).length, 0, 'закрытие без выбора дало запрос к серверу');
+
+    // Открыть picker режима и отказаться (Esc): прежний выбор («default») остался,
+    // ни одной команды и запроса, в ленте нет библиотечного 'cancel' как значения;
+    // цепочка ведёт к диалогу настроек (тот же шаг, что до открытия пикера).
+    h.key('e', { ctrl: true });
+    await settle();
+    const modeAction = h.locate('Сменить режим');
+    assert.ok(modeAction !== null);
+    const cmdBefore = h.log.commands.length; // открытие чата — своя команда, её не считаем
+    h.doubleClick(modeAction.x, modeAction.y);
+    await settle();
+    assert.ok(h.frameText().includes('Режим прав чата'), 'picker не открылся');
+    h.key('escape');
+    await settle();
+    assert.ok(!h.frameText().includes('Режим прав чата'), 'Esc не закрыл picker');
+    assert.ok(h.frameText().includes('Настройки чата'), 'отказ в пикере не вернул к диалогу');
+    assert.equal(h.log.commands.length, cmdBefore, `отказ в пикере дал команды: ${JSON.stringify(h.log.commands.slice(cmdBefore))}`);
+    assert.equal(h.log.requests.filter((r) => r === 'PUT /api/chats/c1/mode').length, 0, 'отказ изменил режим');
+    assert.ok(!h.frameText().includes('Неизвестный режим'), 'отказ дал ошибку в ленте');
+    h.key('escape');
+    await settle();
+    assert.ok(!h.frameText().includes('Настройки чата'), 'Esc не закрыл диалог');
+    h.key('к', { alt: true });
+    await settle();
+    assert.ok(h.frameText().includes('default'), 'отказ изменил показанный режим');
+
+    // Двойной клик и немедленный Enter по той же строке — ровно одна смена.
+    // Строку выбираем клавиатурой (фокус после открытия списка — на нём), а не мышью:
+    // в этом окне имя режима есть и в строке «Режим: …» самого диалога — locate по нему
+    // не различает строку состояния и пункт выбора.
+    h.key('e', { ctrl: true });
+    await settle();
+    const modeAction2 = h.locate('Сменить режим');
+    assert.ok(modeAction2 !== null);
+    h.click(modeAction2.x, modeAction2.y); // focus строки
+    h.key('enter'); // активация → picker режима
+    await settle();
+    assert.ok(h.frameText().includes('Режим прав чата'), 'picker режима не открылся');
+    const accept = h.locate('Авто-правки');
+    assert.ok(accept !== null, 'в списке нет режима');
+    h.click(accept.x, accept.y); // focus строки
+    h.key('enter'); // подтверждение
+    h.key('enter'); // второй intent того же подтверждения
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'PUT /api/chats/c1/mode').length, 1, 'двойное подтверждение дало не одну смену');
+
+    await settle();
+    assert.equal(seen.length, 0, `unhandled rejection: ${JSON.stringify(seen.map(String))}`);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+    h.app.stop();
+  }
+});
+
+// ── CLI-W2-5 доработка: отказ в пикере значения и строка собеседника (дефекты c8f50600, 11e26191) ──
+
+test('settings: Esc в каждом из трёх пикеров значения — отказ: 0 команд, 0 запросов, «cancel» в ленте нет', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null, 'личного чата нет в навигаторе');
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+    // Открытие чата — свои команды; чтение списков (GET /personas, GET /models) — штатная
+    // часть пикера. Считаем прирост команд и запросов СМЕНЫ (PUT/POST) после каждого отказа.
+    const cmdBase = h.log.commands.length;
+    const changeRequests = (): number => h.log.requests.filter((r) => r.startsWith('PUT') || r.startsWith('POST')).length;
+    const reqBase = changeRequests();
+
+    for (const action of ['Сменить собеседника', 'Сменить модель', 'Сменить режим']) {
+      h.key('e', { ctrl: true });
+      await settle();
+      const item = h.locate(action);
+      assert.ok(item !== null, `у диалога нет действия: ${action}`);
+      h.doubleClick(item.x, item.y);
+      await settle();
+      const title = action === 'Сменить собеседника' ? 'Собеседник чата' : action === 'Сменить модель' ? 'Модель чата' : 'Режим прав чата';
+      assert.ok(h.frameText().includes(title), `picker не открылся: ${action}`);
+      h.key('escape');
+      await settle();
+      const f = h.frameText();
+      assert.ok(!f.includes(title), `Esc не закрыл picker: ${action}`);
+      // Цепочка предсказуема: отказ возвращает к диалогу, тот же чат, те же значения.
+      assert.ok(f.includes('Настройки чата'), `отказ в пикере не вернул к диалогу: ${action}`);
+      // Тот же собеседник, что и до отказа: после загруженного списка — по имени (дефект f27efd28).
+      assert.ok(f.includes('Собеседник: Кира · kira') && f.includes('Режим: default'), `отказ изменил показанные значения: ${action}`);
+      // Библиотечный 'cancel' не стал значением: ни строки команды, ни ошибки «не найдена/неизвестный».
+      assert.ok(!f.includes('cancel'), `"cancel" попал в кадр: ${action}`);
+      assert.ok(!f.includes('не найдена') && !f.includes('Неизвестный режим'), `отказ дал ошибку в ленте: ${action}`);
+      assert.equal(h.log.commands.length, cmdBase, `отказ в пикере дал команды: ${JSON.stringify(h.log.commands.slice(cmdBase))}`);
+      assert.equal(changeRequests(), reqBase, `отказ в пикере дал запросы смены: ${JSON.stringify(h.log.requests.filter((r) => r.startsWith('PUT') || r.startsWith('POST')))}`);
+      // Возврат к диалогу закрыт Esc — тоже без команды и запроса.
+      h.key('escape');
+      await settle();
+      assert.ok(!h.frameText().includes('Настройки чата'), 'Esc не закрыл диалог');
+      assert.equal(h.log.commands.length, cmdBase, `закрытие диалога дало команды: ${JSON.stringify(h.log.commands.slice(cmdBase))}`);
+      assert.equal(changeRequests(), reqBase, `закрытие диалога дало запросы смены: ${JSON.stringify(h.log.requests.filter((r) => r.startsWith('PUT') || r.startsWith('POST')))}`);
+    }
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('settings: собеседника знает только DTO чата — строка «Собеседник» заполнена, не пуста', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null, 'личного чата нет в навигаторе');
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+    // Состояние дефекта 11e26191: живой канал знает режим (так его делает session_started —
+    // собеседника этот кадр на wire не несёт вовсе), а DTO этого же чата его имеет.
+    h.live.setSettingsForTest({ model: null, mode: 'plan', personaId: null });
+    h.key('e', { ctrl: true });
+    await settle();
+    const f = h.frameText();
+    assert.ok(f.includes('Настройки чата'), 'Ctrl+E не открыл диалог');
+    // Список ещё не грузился: значение берётся из DTO и показывается укороченным id.
+    assert.ok(f.includes('Собеседник: pers-kir…'), 'строка «Собеседник» пуста при personaId в DTO чата');
+    // Живое значение остаётся живым: режим из канала не подменяется DTO.
+    assert.ok(f.includes('Режим: plan'), 'живой режим не показан');
+  } finally {
+    h.app.stop();
+  }
+});
+
+// Дефект f27efd28: «Собеседник: » + 36-символьный UUID переносился на вторую строку
+// Text'а высотой 1 и уходил из кадра. Ширина терминала соответствует внутренней
+// ширине диалога 30/42/44 (clamp(окно−4, 30, 44), layout.ts).
+test('settings: длинный id персоны — строка «Собеседник» целиком в кадре при любой ширине диалога; загруженный список — имя', async () => {
+  const LONG_ID = '3ad87afa-4d2e-4c1b-9f8a-7e6d5c4b3a21'; // 36 символов, живая форма
+  for (const width of [34, 46, 48]) {
+    const h = makeJvHarness({ width, height: 18 });
+    try {
+      h.key('1', { alt: true });
+      await settle();
+      const chat = h.locate('Личный чат');
+      assert.ok(chat !== null, `Alt+1 не открыл список чатов (width ${width})`);
+      h.doubleClick(chat.x, chat.y);
+      await settle();
+      // Живое состояние: собеседник чата — персона с длинным id.
+      h.live.setSettingsForTest({ model: null, mode: 'default', personaId: LONG_ID });
+      h.key('e', { ctrl: true });
+      await settle();
+      const f = h.frameText();
+      // Маркер открытого диалога — его действие: при внутренней ширине 28 заголовок
+      // « Настройки чата » обрезан рамкой (чужая визуальная деталь, вне этой задачи).
+      assert.ok(f.includes('Сменить собеседника'), `Ctrl+E не открыл диалог (width ${width})`);
+      // Список вариантов ещё не грузился: строка показывает укороченный id — весь в кадре.
+      assert.ok(f.includes(`Собеседник: ${LONG_ID.slice(0, 8)}…`), `укороченный id не в кадре (width ${width})`);
+      assert.ok(!f.includes(LONG_ID), `полный id попал в кадр (width ${width})`);
+      // Пикер читает список вариантов (тот же GET, что его пикер); отказ — возврат к диалогу.
+      const action = h.locate('Сменить собеседника');
+      assert.ok(action !== null, `у диалога нет действия смены (width ${width})`);
+      h.doubleClick(action.x, action.y);
+      await settle();
+      assert.ok(h.frameText().includes('Кира · kira'), `пикер не открылся (width ${width})`);
+      h.key('escape');
+      await settle();
+      const f2 = h.frameText();
+      assert.ok(f2.includes('Сменить собеседника'), `отказ не вернул к диалогу (width ${width})`);
+      // Список загружен: то же значение показывается именем персоны.
+      assert.ok(f2.includes('Собеседник: Лев · lev'), `имя не показано при загруженном списке (width ${width})`);
+      assert.ok(!f2.includes(LONG_ID), `полный id вернулся после имени (width ${width})`);
+    } finally {
+      h.app.stop();
+    }
+  }
+});
+
+test('settings: вторая смена пока первая в полёте — отбита до запроса: один PUT и явная строка, не молчание', async () => {
+  let releasePut: () => void = () => {};
+  const putGate = new Promise<void>((resolve) => { releasePut = resolve; });
+  const h = makeJvHarness({
+    width: 120, height: 40,
+    gateFetch: (url) => (/\/api\/chats\/c1\/mode$/.test(url) ? putGate : null),
+  });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null);
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+
+    // Первая смена режима — её PUT на gate, «в полёте».
+    h.key('e', { ctrl: true });
+    await settle();
+    const modeAction = h.locate('Сменить режим');
+    assert.ok(modeAction !== null);
+    h.click(modeAction.x, modeAction.y);
+    h.key('enter');
+    await settle();
+    const accept = h.locate('Авто-правки');
+    assert.ok(accept !== null);
+    h.click(accept.x, accept.y);
+    h.key('enter');
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'PUT /api/chats/c1/mode').length, 1, 'первая смена не ушла на сервер');
+
+    // Вторая смена того же чата, пока первая в полёте: guard реестра отбивает её ДО fetch.
+    h.key('e', { ctrl: true });
+    await settle();
+    const modeAction2 = h.locate('Сменить режим');
+    assert.ok(modeAction2 !== null);
+    h.click(modeAction2.x, modeAction2.y);
+    h.key('enter');
+    await settle();
+    const pick2 = h.locate('Авто-правки');
+    assert.ok(pick2 !== null);
+    h.click(pick2.x, pick2.y);
+    h.key('enter');
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'PUT /api/chats/c1/mode').length, 1, 'вторая смена тоже ушла на сервер');
+    assert.ok(h.frameText().includes('Смена настроек этого чата уже выполняется'), 'отказ второй смены молчит');
+
+    releasePut();
+    await settle();
+    // Первая смена применилась: живой вид говорит новый режим.
+    assert.ok(h.frameText().includes('acceptEdits'), 'ответ первой смены не применился');
+  } finally {
+    releasePut();
+    h.app.stop();
+  }
+});
+
+test('settings: создание через диалог — один «/new» без флагов; старый снимник чата не меняет новый', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null);
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+    h.live.setBusy(true);
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read' } });
+    await settle();
+    assert.ok(h.frameText().includes('Инструмент: Read'), 'живая строка хода не появилась');
+    // Снимник прежнего чата — с его активностью и собеседником: он станет поздним.
+    const staleOfC1 = h.live.snapshot();
+
+    h.key('e', { ctrl: true });
+    await settle();
+    const create = h.locate('Создать новый чат');
+    assert.ok(create !== null, 'у диалога нет действия создания');
+    h.doubleClick(create.x, create.y);
+    await settle();
+    assert.deepEqual(h.log.opened, ['c1', 'c-created'], 'создание дало не ровно одно открытие созданного чата');
+    assert.equal(h.log.requests.filter((r) => r === 'POST /api/chats').length, 1, 'создание дало не ровно один POST');
+
+    // Новый чат: его настроек нет; поздний снимник прежнего (с его активностью) не применяется.
+    h.key('к', { alt: true });
+    await settle();
+    const f = h.frameText();
+    assert.ok(!f.includes('pers-kira'), 'настройки прежнего чата перешли в новый');
+    assert.ok(!f.includes('Инструмент: Read'), 'активность прежнего чата осталась в новом');
+    h.live.publishLate(staleOfC1);
+    await settle();
+    assert.ok(!h.frameText().includes('Инструмент: Read'), 'поздний снимник прежнего чата вернул его активность');
+    assert.ok(!h.frameText().includes('pers-kira'), 'поздний снимник прежнего чата вернул его собеседника');
+  } finally {
+    h.app.stop();
+  }
+});
+
+// ── CLI-W2-3 доработка: высота списков в compact Dialog (вердикт 4a5cc484) ──────────
+
+/** 12 личных чатов вместо двух: «Чат-01» — свежайший, порядок списка по updated_at. */
+function twelvePersonalChats() {
+  const base = new Date('2026-11-29T10:00:00.000Z').getTime();
+  return Array.from({ length: 12 }, (_unused, i) => ({
+    id: `w23c${String(i + 1)}`,
+    name: `Чат-${String(i + 1).padStart(2, '0')}`,
+    projectId: null,
+    updatedAt: new Date(base - i * 3600000).toISOString(),
+  }));
+}
+
+test('высота списков Dialog: 12 чатов — последняя строка списка выше нижней рамки (Dialog 19 и 20)', async () => {
+  // Терминалы 23 и 24 → Dialog 19 и 20 (потолок jvScreenShape): при прежней формуле
+  // (height-4)/2 последняя отрисованная строка списка вставала ровно на линию рамки —
+  // эта проверка её и ловит (в данных harness было два чата, регресс проходил).
+  for (const termHeight of [23, 24]) {
+    const dialogHeight = termHeight - 4;
+    const h = makeJvHarness({ width: 50, height: termHeight });
+    try {
+      const epoch = h.store.beginScopeLoad(PERSONAL_SCOPE_KEY);
+      assert.ok(h.store.applyScope(PERSONAL_SCOPE_KEY, epoch, twelvePersonalChats()), 'замена личного scope не прошла');
+      h.key('1', { alt: true });
+      await settle();
+
+      const title = h.locate('Проекты и чаты');
+      assert.ok(title !== null, 'Alt+1 не открыл Dialog');
+      const frame = h.frame();
+      const bottomRow = (title.y - 1) + dialogHeight - 1;
+      assert.ok(bottomRow < frame.length, 'Dialog не целиком в кадре');
+      assert.ok(frame[bottomRow]!.includes('┘'), 'нижней рамки Dialog на ожидаемой строке нет');
+
+      const chatRows: number[] = [];
+      for (let r = 0; r < frame.length; r += 1) {
+        if (frame[r]!.includes('Чат-')) chatRows.push(r);
+      }
+      assert.ok(chatRows.length > 0, 'в Dialog нет ни одной строки чатов');
+      // Инвариант: последняя отрисованная строка списка — строго выше строки рамки,
+      // и сама строка рамки — чистая рамка, без текста списка.
+      assert.ok(Math.max(...chatRows) < bottomRow, `последняя строка списка на рамке или ниже (Dialog ${dialogHeight})`);
+      assert.ok(!frame[bottomRow]!.includes('Чат-'), 'строка чата нарисована по рамке Dialog');
+    } finally {
+      h.app.stop();
+    }
   }
 });

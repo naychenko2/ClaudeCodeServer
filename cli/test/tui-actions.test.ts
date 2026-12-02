@@ -11,7 +11,7 @@ import { ApiClient, type FetchImpl } from '../src/api/client.ts';
 import { ContextStore, type CommandRegistry } from '../src/terminal/commands.ts';
 import { TerminalRenderer } from '../src/terminal/renderer.ts';
 import { TuiActions, type SubmitOutcome } from '../src/tui/actions.ts';
-import { FakeCatalog, FakeLive, FakeRecent, type CallLog } from './helpers/jsvision-harness.ts';
+import { FakeLive, type CallLog } from './helpers/jsvision-harness.ts';
 
 /** Пропустить микротask'ы: команды идут async-путём (тот же, что у REPL). */
 function tick(): Promise<void> {
@@ -26,7 +26,6 @@ type Fixture = {
   actions: TuiActions;
   log: CallLog;
   live: FakeLive;
-  recent: FakeRecent;
   context: ContextStore;
   /** Открытие «в полёте», пока gate не поднят: тот же await, что у настоящей команды. */
   releaseOpen: () => void;
@@ -39,12 +38,10 @@ type Fixture = {
 function makeFixture(options: { blockOpen?: boolean; rejectSend?: boolean } = {}): Fixture {
   const log: CallLog = {
     commands: [], sends: [], interrupts: 0, permissionAnswers: [], opened: [], sent: [],
-    deniedOnEof: 0, closed: 0, setProject: [],
+    deniedOnEof: 0, closed: 0, setProject: [], requests: [],
   };
   let releaseOpen: () => void = () => {};
   const openGate = new Promise<void>((resolve) => { releaseOpen = resolve; });
-  const catalog = new FakeCatalog();
-  const recent = new FakeRecent();
   const errors: string[] = [];
 
   const out = new Writable({
@@ -95,8 +92,6 @@ function makeFixture(options: { blockOpen?: boolean; rejectSend?: boolean } = {}
     registry,
     commandContext: { api, token: 'Т', ctx: context, renderer, session: live },
     loader: { setProject: async (projectId: string | null) => { log.setProject.push(projectId); } },
-    catalog,
-    recent,
     hooks: {
       chatOpened: (chatId: string) => { calls.chatOpened.push(chatId); },
       clearDraft: () => { calls.clearDraft += 1; calls.order.push('clearDraft'); },
@@ -109,7 +104,7 @@ function makeFixture(options: { blockOpen?: boolean; rejectSend?: boolean } = {}
   const realError = renderer.error.bind(renderer);
   renderer.error = (text: string): void => { errors.push(text); realError(text); };
 
-  return { actions, log, live, recent, context, releaseOpen, calls, errors };
+  return { actions, log, live, context, releaseOpen, calls, errors };
 }
 
 // ── один open на два входа ─────────────────────────────────────────────────────
@@ -132,10 +127,14 @@ test('два параллельных openChat дают ровно один live
   await Promise.all([first, second]);
   assert.deepEqual(f.log.opened, ['c1'], `live.open должен быть одним, есть ${f.log.opened.join(',')}`);
   assert.equal(f.log.commands.length, 1);
-  // Открытый чат: экран выделен по hook'у, «Недавние» записаны, scope чата поднят.
+  // Открытый чат: экран выделен по hook'у, scope чата поднят. Открытие без отказа:
+  // ни строки ленты об ошибке, ни необработанного rejection (после удаления «Недавних»
+  // у пути открытия не осталось ветки, которая могла бы бросить).
   assert.deepEqual(f.calls.chatOpened, ['c1']);
-  assert.deepEqual(f.recent.recorded, [{ chatId: 'c1', projectId: null }]);
   assert.deepEqual(f.log.setProject, [null]);
+  assert.deepEqual(f.errors, [], 'успешное open дало строку отказа');
+  await tick();
+  assert.deepEqual(unhandled, [], `наружу ушёл необработанный rejection: ${String(unhandled[0])}`);
 });
 
 test('после завершения открытия следующее open работает: pending-флаг снимается', async () => {

@@ -9,18 +9,55 @@
 //
 // Ширины и перенос — средствами библиотеки: wrapText/stringWidth мерят по code point
 // с шириной wide=2 (та же семантика, что у наших cells.ts; CJK и эмодзи включаются).
-// Прокрутка — родительский Scroller: wheel доставляется только hit-view без bubbling
-// (event/hit-test.js), поэтому единственная строка адаптации — передать событие
-// родителю. Отдельного глобального wheel-обработчика нет.
+// Markdown-разметка ответа (CLI-W2-1): текст блока проходит markdownSpans (marked как
+// токенизатор, без HTML-рендера), перенос остаётся библиотечным wrapText по полному
+// тексту строки, а attrs возвращаются по позиции кода — plain-путь (без markdown) даёт
+// ровно тот же перенос, что раньше. Прокрутка — родительский Scroller: wheel
+// доставляется только hit-view без bubbling (event/hit-test.js), поэтому единственная
+// строка адапровки — передать событие родителю. Отдельного глобального wheel-обработчика нет.
 
-import { Scroller, View, wrapText, type DispatchEvent, type DrawContext, type Signal, type Size2D } from '@jsvision/ui';
+import { Attr, Scroller, View, stringWidth, wrapText, type DispatchEvent, type DrawContext, type Signal, type Size2D } from '@jsvision/ui';
+import type { AttrMask, Color } from '@jsvision/core';
 import { sanitizeForTerminal } from '../../terminal/sanitize.ts';
 import type { SessionSnapshot } from '../../session/snapshot.ts';
+import type { RendererStyle } from '../../terminal/renderer.ts';
+import { statusRole } from './theme.ts';
+import { markdownSpans, type MarkdownSpan } from './markdown.ts';
 
-type FeedTone = 'primary' | 'muted' | 'error';
+/**
+ * Тон строки ленты — семантический, не цвет: цвет резолвится в draw из статусной роли
+ * темы (CLI-W2-4), смысл несёт маркер ('! ', '✓ ', '· ', '› ') и текст.
+ */
+type FeedTone = 'primary' | 'muted' | 'error' | 'success';
+
+/**
+ * Стиль строки снимка → тон ленты (CLI-W2-4): существующий словарь статусов
+ * (RendererStyle тех же префиксов, что у REPL-презентера: '! ', '✓ '), а не новая
+ * схема. Маркер print-строки следует тону: 'error' → '! ', 'success' → '✓ ' — тот же
+ * знак, что печатает inline-путь; status-событие сохраняет '· ' — его знак состояния,
+ * цвет добавляет серьёзность, текст — исход.
+ */
+const TONE_BY_STYLE: Partial<Record<RendererStyle, FeedTone>> = {
+  error: 'error',
+  success: 'success',
+  muted: 'muted',
+};
+/** Префикс print-строки по тону — те же маркеры, что у renderer.PREFIX. */
+const PRINT_PREFIX: Partial<Record<FeedTone, string>> = {
+  error: '! ',
+  success: '✓ ',
+};
+
+/** Фрагмент строки с атрибутом вывода; attrs — bitmask Attr (bold/italic/reverse для code). */
+export type FeedSpan = { text: string; attrs: AttrMask };
 
 /** Строка ленты после переноса; тон разрешает цвет в draw, из ролей темы — literal-цветов нет. */
-export type FeedRow = { text: string; tone: FeedTone };
+export type FeedRow = { spans: FeedSpan[]; tone: FeedTone };
+
+/** Плоский текст строки — для тестов и сверки ширины; порядок span'ов = порядок вывода. */
+export function feedRowText(row: FeedRow): string {
+  return row.spans.map((span) => span.text).join('');
+}
 
 /**
  * Строки ленты в порядке появления: print/status/error — готовые строки, последовательные
@@ -35,8 +72,9 @@ export type FeedRow = { text: string; tone: FeedTone };
 export function feedRows(snapshot: SessionSnapshot, width: number): FeedRow[] {
   const out: FeedRow[] = [];
   const emit = (prefix: string, rawText: string, tone: FeedTone): void => {
-    for (const raw of sanitizeForTerminal(rawText).split('\n')) {
-      for (const wrapped of wrapText(raw, Math.max(1, width - 2))) out.push({ text: prefix + wrapped, tone });
+    // Порядок тот же, что и был: сначала sanitizeForTerminal, потом разметка и замер.
+    for (const row of layoutSpans(markdownSpans(sanitizeForTerminal(rawText)), prefix, width)) {
+      out.push({ spans: row, tone });
     }
   };
   let stream = '';
@@ -51,24 +89,29 @@ export function feedRows(snapshot: SessionSnapshot, width: number): FeedRow[] {
   };
   for (const line of snapshot.feed) {
     switch (line.kind) {
-      case 'print':
+      case 'print': {
         // Гостевая строка приходит между кусками ответа: перед ней открытый поток
         // закрывается с кареткой — после строки он продолжится новой частью.
         flushStream(true);
-        emit('› ', line.text, line.style === 'muted' ? 'muted' : 'primary');
+        const tone = TONE_BY_STYLE[line.style] ?? 'primary';
+        emit(PRINT_PREFIX[tone] ?? '› ', line.text, tone);
         break;
+      }
       case 'error':
         flushStream(true);
         emit('! ', line.text, 'error');
         break;
-      case 'status':
+      case 'status': {
         // Транзиентный прогресс («Размышление…») в ленте не оставляют — только событие
         // (event-отметку знает контроллер, не рендер).
         // Поток перед событием закрывается без каретки: «Итог:» идёт после конца потока.
         if (!line.event) break;
         flushStream(false);
-        emit('· ', line.text, 'muted');
+        // Маркер статуса остаётся '· ' — знак состояния; серьёзность события (его
+        // style из словаря контроллера) добавляет цвет, не меняя знак.
+        emit('· ', line.text, TONE_BY_STYLE[line.style] ?? 'muted');
         break;
+      }
       case 'stream':
         stream += line.text;
         break;
@@ -81,6 +124,41 @@ export function feedRows(snapshot: SessionSnapshot, width: number): FeedRow[] {
   // строка с каретой. «▌ » + streamTail отдельной строкой — дубль тех же кусков.
   flushStream(true);
   return out;
+}
+
+/**
+ * Разкладка span'ов блока по строкам кадра. Перенос — библиотечный wrapText по полному
+ * тексту (каждая выходная строка — непрерывный срез источника), attrs возвращаются по
+ * позиции code point'а. Для plain-текста (attrs везде none) результат совпадает с прежним
+ * «split('\n') + wrapText на часть»: срез строки даёт ровно те же строки.
+ */
+function layoutSpans(spans: MarkdownSpan[], prefix: string, width: number): FeedSpan[][] {
+  const fullText = spans.map((span) => span.text).join('');
+  // attrs по code unit'ам UTF-16: indexOf/slice работают в тех же индексах.
+  const attrsAt: AttrMask[] = [];
+  for (const span of spans) {
+    for (const ch of span.text) {
+      for (let k = 0; k < ch.length; k += 1) attrsAt.push(span.attrs);
+    }
+  }
+  const rows: FeedSpan[][] = [];
+  let searchFrom = 0;
+  for (const line of wrapText(fullText, Math.max(1, width - 2))) {
+    // Срез непрерывен и идёт после предыдущего: первый вход не раньше уже пройденного места.
+    const at = line.length === 0 ? searchFrom : Math.max(searchFrom, fullText.indexOf(line, searchFrom));
+    const row: FeedSpan[] = [{ text: prefix, attrs: Attr.none }];
+    let i = 0;
+    while (i < line.length) {
+      const attrs = attrsAt[at + i] ?? Attr.none;
+      let j = i;
+      while (j < line.length && (attrsAt[at + j] ?? Attr.none) === attrs) j += 1;
+      row.push({ text: line.slice(i, j), attrs });
+      i = j;
+    }
+    rows.push(row);
+    searchFrom = at + line.length;
+  }
+  return rows;
 }
 
 /** Лента как view: рисует строки текущего снимка; цвета — из ролей темы кадра. */
@@ -113,14 +191,26 @@ export class FeedView extends View {
   draw(ctx: DrawContext): void {
     const win = ctx.role('window');
     const mutedFg = ctx.role('windowInactive').fg;
-    const errorFg = ctx.role('dangerText').fg;
+    // Статусные тона — из статусных ролей темы (CLI-W2-4): тот же текст, что рисует
+    // маркер и строка, цвет — только носитель серьёзности, никогда не единственный.
+    const statusFg: Record<FeedTone, Color> = {
+      primary: win.fg,
+      muted: mutedFg,
+      error: statusRole(ctx, 'error').fg,
+      success: statusRole(ctx, 'success').fg,
+    };
     ctx.fill(' ', { fg: win.fg, bg: win.bg });
     const rows = feedRows(this.snapshot(), ctx.size.width);
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i]!;
-      const fg = row.tone === 'muted' ? mutedFg : row.tone === 'error' ? errorFg : win.fg;
+      const fg = statusFg[row.tone];
       // ctx.text применяет библиотечный sanitize буфера: оставшиеся C1 до терминала не дойдут.
-      ctx.text(0, i, row.text, { fg, bg: win.bg });
+      // Span'ы кладутся по позиции: x двигается на display-width предыдущего фрагмента.
+      let x = 0;
+      for (const span of row.spans) {
+        ctx.text(x, i, span.text, { fg, bg: win.bg, attrs: span.attrs });
+        x += stringWidth(span.text);
+      }
     }
   }
 

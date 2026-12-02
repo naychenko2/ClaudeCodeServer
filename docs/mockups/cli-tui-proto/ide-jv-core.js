@@ -53,6 +53,9 @@
     return `<div class="chat-content">
       <div class="feed-shell"><div id="feed" class="feed" tabindex="0" data-area="feed" aria-label="Лента разговора"><div id="feedContent"></div></div>${scrollMarkup('feed')}</div>
       <button class="jv-command new-answer" data-action="latest" hidden>↓ Новый ответ</button>
+      <!-- Живая строка текущего шага (CLI-W2-5): одна строка над композером, вне ленты.
+           В демо источник — сценарий; в живом клиенте — snapshot.activity. -->
+      <p class="activity-line" data-activity aria-live="polite"></p>
       <div class="composer-zone"><form id="composer" class="composer"><label for="composerInput" class="prompt-label">› Сообщение</label><textarea id="composerInput" class="composer-input" data-area="composer" placeholder="Сообщение…  / — команды" aria-label="Сообщение"></textarea><div class="composer-actions"><button id="sendButton" class="jv-command is-default" type="submit"><span class="label-long">Отправить </span>Enter</button><button id="interruptButton" class="jv-command" type="button" data-command="stop">Стоп Esc</button></div></form></div>
     </div>`;
   }
@@ -62,7 +65,7 @@
   }
 
   function contextMarkup() {
-    return `<div class="context-page" data-area="context"><h2>Контекст хода</h2><dl><dt>Проект</dt><dd data-context="project"></dd><dt>Чат</dt><dd data-context="chat"></dd><dt>Модель</dt><dd data-context="model">claude-sonnet-5-5</dd><dt>Состояние</dt><dd data-context="state"></dd><dt>Очередь</dt><dd data-context="queue"></dd><dt>Снимок</dt><dd data-context="snapshot"></dd></dl><p class="context-note">Контекст — живое описание выбранного хода, а не вторая лента. На узком экране эта поверхность открывается через Alt+3 или вкладку.</p><h2>Доставка потока</h2><p class="context-note"><span class="progress-fill">██████████░░░░░</span> <span class="progress-track">получено событий: 12</span>\nSignalR → snapshot → один Scroller. Лента не хранит вторую копию сообщений.</p></div>`;
+    return `<div class="context-page" data-area="context"><h2>Контекст хода</h2><dl><dt>Проект</dt><dd data-context="project"></dd><dt>Чат</dt><dd data-context="chat"></dd><dt>Собеседник</dt><dd data-context="persona"></dd><dt>Модель</dt><dd data-context="model"></dd><dt>Режим</dt><dd data-context="mode"></dd><dt>Состояние</dt><dd data-context="state"></dd><dt>Очередь</dt><dd data-context="queue"></dd><dt>Снимок</dt><dd data-context="snapshot"></dd></dl><p class="context-note">Контекст — живое описание выбранного хода, а не вторая лента. На узком экране эта поверхность открывается через Alt+3 или вкладку.</p><h2>Доставка потока</h2><p class="context-note"><span class="progress-fill">██████████░░░░░</span> <span class="progress-track">получено событий: 12</span>\nSignalR → snapshot → один Scroller. Лента не хранит вторую копию сообщений.</p></div>`;
   }
 
   class JVApp {
@@ -146,6 +149,7 @@
       return [
         { title: '~П~роект', items: [
           { label: '~Н~овый чат', command: 'new', hint: 'Ctrl+N' },
+          { label: 'На~с~тройки чата', command: 'settings', hint: 'Ctrl+E' },
           { label: 'На~й~ти проект или чат', command: 'search', hint: 'Ctrl+K' },
           { label: '~О~чередь сообщений', command: 'queue', hint: 'Ctrl+U' },
           { separator: true },
@@ -175,6 +179,7 @@
       this.renderMenuBar();
       this.renderLists();
       this.renderFeed();
+      this.renderActivity();
       this.renderQueue();
       this.renderContext();
       this.renderStatus();
@@ -330,6 +335,22 @@
       $$('[data-scroll-step]', rail).forEach(button => { button.disabled = feed.scrollHeight <= feed.clientHeight; });
     }
 
+    /**
+     * Текст живой строки шага: в демо — по сценарию; в живом клиенте — ровно из
+     * snapshot.activity (фазы и имя называет кадр контроллера, имени у tool_result нет).
+     * Вне хода строка пустая: «текущего шага» за пределами хода не бывает.
+     */
+    activityText() {
+      if (this.state.scenario === 'stream') return '⠹ Размышление…';
+      if (this.state.scenario === 'permission') return '⠹ Инструмент: Read…';
+      return '';
+    }
+
+    renderActivity() {
+      const line = this.activityText();
+      $$('[data-activity]', this.terminal).forEach(node => { node.textContent = line; });
+    }
+
     renderQueue() {
       $$('[data-queue-summary]', this.terminal).forEach(node => { node.textContent = this.state.queue.length ? `Ожидают отправки: ${this.state.queue.length}. Enter в композере во время хода добавляет сюда, а не запускает параллельный ход.` : 'Очередь пуста. Во время работы модели Enter в композере поставит сообщение сюда.'; });
       $$('[data-queue-items]', this.terminal).forEach(container => {
@@ -339,10 +360,17 @@
     }
 
     renderContext() {
+      // Настройки чата (CLI-W2-5): собеседник/модель/режим — здесь же, где состояние.
+      // В демо значения фиксированы; в живом клиенте их несёт тот же снимник и DTO,
+      // что видит реестр команд.
+      const settings = this.state.newChat ? { persona: '—', model: '— (до первого хода)', mode: '— (умолчание сервера)' } : { persona: 'Кира · kira', model: 'claude-sonnet-5-5', mode: 'acceptEdits · авто-правки' };
       const values = {
         project: this.state.projectName,
         chat: this.selectedChat()?.title ?? 'Новый чат',
-        state: this.state.scenario === 'stream' ? 'Модель отвечает · Enter ставит в очередь' : this.state.scenario === 'permission' ? 'Ждёт решения по инструменту' : this.state.scenario === 'error' ? 'Ошибка соединения · черновик сохранён' : this.state.scenario === 'loading' ? 'Загрузка снимка' : 'Готов к сообщению',
+        persona: settings.persona,
+        model: settings.model,
+        mode: settings.mode,
+        state: this.activityText() || (this.state.scenario === 'stream' ? 'Модель отвечает · Enter ставит в очередь' : this.state.scenario === 'permission' ? 'Ждёт решения по инструменту' : this.state.scenario === 'error' ? 'Ошибка соединения · черновик сохранён' : this.state.scenario === 'loading' ? 'Загрузка снимка' : 'Готов к сообщению'),
         queue: `${this.state.queue.length} сообщ.`,
         snapshot: D.generatedAt,
       };
@@ -483,6 +511,11 @@
       } else if (modal.type === 'navigator') {
         title = 'Проекты и чаты';
         body = '<div id="navigatorDialogHost" style="height:calc(16 * var(--cell-h))"></div><p class="dialog-copy">Enter — открыть · Esc — вернуться к разговору</p>';
+      } else if (modal.type === 'settings') {
+        // Диалог настроек (CLI-W2-5): текущее состояние открытого чата и действия.
+        // Каждое действие — существующая команда; в демо они названы, а не исполняются.
+        title = 'Настройки чата';
+        body = `<dl class="help-grid"><dt>Собеседник</dt><dd>Кира · kira</dd><dt>Модель</dt><dd>claude-sonnet-5-5</dd><dt>Режим</dt><dd>acceptEdits · авто-правки</dd></dl><p class="dialog-copy">Смена — только существующие команды: /persona · /model · /mode. Создание — /new без флагов: умолчание режима остаётся серверному правилу. Опасный режим подписан: bypass · без ограничений · опасно.</p><p class="dialog-copy">Esc — закрыть без действия: прежний выбор не меняется.</p>`;
       }
       $('#overlayRoot').innerHTML = `<div class="modal-layer" data-modal="${modal.type}">${dialogShell(title, body, { close: modal.type !== 'permission' })}</div>`;
       if (modal.type === 'navigator') {
@@ -686,6 +719,7 @@
       if (!keepMenu.includes(command) && this.state.menu >= 0) this.closeMenu(false);
       switch (command) {
         case 'new': this.closeModal(false); this.state.newChat = true; this.state.scenario = 'empty'; this.state.extraFeed = []; this.renderAll(); $('#composerInput').focus(); break;
+        case 'settings': this.openModal('settings'); break;
         case 'search': this.openModal('search'); break;
         case 'commands': this.openModal('commands'); break;
         case 'queue': this.variant === 'b' ? (this.closeModal(false), this.selectTab(1)) : this.openModal('queue'); break;

@@ -1,8 +1,7 @@
 // CatalogAdapter (CLI-TUI-16): строки собираются ровно методами живого шва —
-// scopeKeys/project/projectChatCount, chatsOf/filterScope/chat, recentView поверх
-// RecentSource.forProfile, subscribe/dispose. Поиск в адаптере не живёт: им владеет
-// SearchSession (search.ts). Стор — настоящий CatalogStore: проверка на живой поверхности,
-// не на фикстуре.
+// scopeKeys/project/projectChatCount, chatsOf/filterScope/chat, subscribe/dispose.
+// Поиск в адаптере не живёт: им владеет SearchSession (search.ts). Стор — настоящий
+// CatalogStore: проверка на живой поверхности, не на фикстуре.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,12 +9,9 @@ import assert from 'node:assert/strict';
 import { effect } from '@jsvision/ui';
 
 import { PERSONAL_SCOPE_KEY, projectScopeKey, CatalogStore } from '../src/catalog/store.ts';
-import type { RecentOpenRecord } from '../src/config.ts';
 import { bindCatalog, relTimeText } from '../src/tui/jsvision/catalog-adapter.ts';
-import type { RecentSource } from '../src/tui/contracts.ts';
 
 const NOW = new Date('2026-12-01T12:00:00Z');
-const PROFILE = { serverUrl: 'http://127.0.0.1:5000', userId: 'u1' };
 
 /** Живой стор с загруженными personal и p1; p2 — в списке проектов, но не загружен. */
 function makeStore(): CatalogStore {
@@ -37,15 +33,8 @@ function makeStore(): CatalogStore {
   return store;
 }
 
-function makeRecent(records: RecentOpenRecord[]): RecentSource {
-  return {
-    forProfile: () => [...records],
-    record: () => {},
-  };
-}
-
-function makeBinding(store: CatalogStore, records: RecentOpenRecord[] = []) {
-  return bindCatalog({ catalog: store, recent: makeRecent(records), profile: PROFILE, now: () => NOW });
+function makeBinding(store: CatalogStore) {
+  return bindCatalog({ catalog: store, now: () => NOW });
 }
 
 test('scope-строки: «Личное» первой, счётчик — загруженные чаты, не sessionCount DTO', () => {
@@ -93,45 +82,9 @@ test('фильтр сужает текущий scope через filterScope', ()
   assert.equal(b.chats.peek().length, 2);
 });
 
-test('recent: только свои records текущего профиля и известные каталогу id', () => {
-  const records: RecentOpenRecord[] = [
-    { serverUrl: PROFILE.serverUrl, userId: PROFILE.userId, chatId: 'c1', projectId: 'p1', openedAt: '2026-12-01T11:30:00Z' },
-    { serverUrl: PROFILE.serverUrl, userId: PROFILE.userId, chatId: 'нет-такого', projectId: 'p1', openedAt: '2026-12-01T11:29:00Z' },
-    { serverUrl: PROFILE.serverUrl, userId: 'чужой', chatId: 'c0', projectId: null, openedAt: '2026-12-01T11:28:00Z' },
-    { serverUrl: 'http://other', userId: PROFILE.userId, chatId: 'c0', projectId: null, openedAt: '2026-12-01T11:27:00Z' },
-  ];
-  const b = makeBinding(makeStore(), records);
-  const rows = b.recent.peek();
-  assert.deepEqual(rows.map((r) => r.chatId), ['c1']); // неизвестный id и чужой профиль пропущены
-  assert.equal(rows[0]!.chatName, 'Первый');
-  assert.equal(rows[0]!.projectName, 'Альфа');
-});
-
-test('recent: тот же текст фильтра сужает по имени чата и имени проекта строки', () => {
-  const records: RecentOpenRecord[] = [
-    { serverUrl: PROFILE.serverUrl, userId: PROFILE.userId, chatId: 'c1', projectId: 'p1', openedAt: '2026-12-01T11:30:00Z' },
-    { serverUrl: PROFILE.serverUrl, userId: PROFILE.userId, chatId: 'c0', projectId: null, openedAt: '2026-12-01T11:29:00Z' },
-  ];
-  const b = makeBinding(makeStore(), records);
-  b.setFilter('альфа'); // по имени проекта строки
-  assert.deepEqual(b.recent.peek().map((r) => r.chatId), ['c1']);
-  b.setFilter('личный'); // по имени чата
-  assert.deepEqual(b.recent.peek().map((r) => r.chatId), ['c0']);
-  b.setFilter('нет-такого');
-  assert.equal(b.recent.peek().length, 0);
-  b.setFilter('');
-  assert.deepEqual(b.recent.peek().map((r) => r.chatId), ['c1', 'c0']);
-});
-
-test('recent личного чата: имя через chat(), проект — «Личное»', () => {
-  const records: RecentOpenRecord[] = [
-    { serverUrl: PROFILE.serverUrl, userId: PROFILE.userId, chatId: 'c0', projectId: null, openedAt: '2026-12-01T11:30:00Z' },
-  ];
-  const b = makeBinding(makeStore(), records);
-  const rows = b.recent.peek();
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0]!.chatName, 'Личный чат');
-  assert.equal(rows[0]!.projectName, 'Личное');
+test('recent-строк больше нет: у binding нет сигнала recent (CLI-W2-3)', () => {
+  const b = makeBinding(makeStore());
+  assert.equal('recent' in b, false, 'у CatalogBinding остался recent-сигнал');
 });
 
 test('subscribe один раз на binding: повторный не плодит второго слушателя, изменения доходят', () => {

@@ -25,7 +25,8 @@
   "dependencies": {
     "@jsvision/core": "1.7.1",
     "@jsvision/ui": "1.7.1",
-    "@microsoft/signalr": "^10.0.0"
+    "@microsoft/signalr": "^10.0.0",
+    "marked": "15.0.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

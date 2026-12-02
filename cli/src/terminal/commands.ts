@@ -10,16 +10,23 @@
 // idempotency key у этих ручек нет, автоповтор дал бы второй чат.
 //
 // Путь каждой команды к инварианту (§4.3): /projects → GET projects; /use → GET projects;
-// /chats → GET project sessions или GET chats; /new → POST project sessions или POST chats;
-// /personas → GET personas scope=context; /talk → POST persona chats; /open и --chat →
-// GET chat + соответствующая history; /history → только уже выбранная history-ручка.
+// /chats → GET project sessions или GET chats; /new → POST project sessions или POST chats
+// (с personaId/model/mode, если человек назвал их флагами); /personas → GET personas
+// scope=context; /talk → POST persona chats; /open и --chat → GET chat + соответствующая
+// history; /history → только уже выбранная history-ручка.
+//
+// Настройки открытого чата (CLI-W2-2): /persona → GET personas + POST …/persona,
+// /model → GET models + PUT чата с model, /mode → PUT /chats/{id}/mode. Путь — по типу
+// чата (тот же history-роутинг), кроме режима: он один общий. Одна смена на чат в полёте
+// (guard в ContextStore), ответ — обновлённый Session: он идёт в выбранный контекст и в
+// живой вид (LiveSession.settingsChanged), а не в повторный open.
 //
 // /use, /open и /talk без аргумента (CLI-UI-3e) читают ровно те же ручки, что их путь с
 // аргументом, и открывают тот же общий picker, что реестр команд и очередь: отдельного
 // списка, отдельной машины выбора и отдельного выбора «не как с аргументом» нет.
 
-import { ApiClient, ConnectionError } from '../api/client.ts';
-import type { PersonaDto, ProjectDto, SessionDto } from '../api/types.ts';
+import { ApiClient, type CreateChatOptions, ConnectionError } from '../api/client.ts';
+import { type ModelOptionDto, type PersonaDto, type ProjectDto, type SessionDto, SESSION_MODES, isSessionMode } from '../api/types.ts';
 import type { PendingMessage } from '../protocol/serverMessages.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
 import { formatQueueLines, userMessageLabel, type LiveSession } from '../session/controller.ts';
@@ -53,6 +60,8 @@ export type ContextState = {
 export class ContextStore {
   private generation = 0;
   private state: ContextState = { projectId: null, projectName: PERSONAL_LABEL, chat: null, history: [] };
+  /** id чата, чья смена настроек сейчас в полёте; null — никакой не идёт. */
+  private settingsInFlight: string | null = null;
 
   get current(): ContextState {
     return this.state;
@@ -95,6 +104,24 @@ export class ContextStore {
   closeChat(sessionId: string): void {
     if (this.state.chat?.id !== sessionId) return;
     this.state = { ...this.state, chat: null, history: [] };
+  }
+
+  /**
+   * Смена настроек этого чата в полёте (CLI-W2-2): одна на чат, REPL и TUI одного
+   * процесса — один guard (тот же смысл, что openInFlight в tui/actions.ts: он живёт
+   * в общем владельце контекста, а не в одном пути вызова). Вторая попытка отбивается
+   * ДО fetch: второй запрос на тех же настройках был бы вторым рассказом о том же,
+   * а их порядок на сервере не определён.
+   */
+  trySettingsChange(sessionId: string): boolean {
+    if (this.settingsInFlight === sessionId) return false;
+    this.settingsInFlight = sessionId;
+    return true;
+  }
+
+  /** Снять отметку смены этого чата (успех или отказ — обе снимают: автоповтора нет). */
+  endSettingsChange(sessionId: string): void {
+    if (this.settingsInFlight === sessionId) this.settingsInFlight = null;
   }
 }
 
@@ -678,15 +705,75 @@ async function runOpen(c: CommandContext, args: string[]): Promise<void> {
   await openChosenChat(c, generation, session);
 }
 
+/**
+ * Аргументы /new: флаги настроек, всё остальное — имя чата (тот же разбор, что был:
+ * join по пробелам). Флаг без значения и неизвестный режим — строка использования без
+ * обращения к серверу: опечатка в флаге не должна съедать слово имени.
+ */
+type NewChatArgs = { name: string; personaArg: string | null; model: string | null; mode: string | null };
+const NEW_CHAT_USAGE = 'Использование: /new [название] [--persona <n|id>] [--model <модель>] [--mode …]';
+
+function parseNewChatArgs(args: string[]): { parsed: NewChatArgs; error: string | null } {
+  const parsed: NewChatArgs = { name: '', personaArg: null, model: null, mode: null };
+  const nameParts: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token !== '--persona' && token !== '--model' && token !== '--mode') {
+      nameParts.push(token);
+      continue;
+    }
+    const value = args[i + 1];
+    if (value === undefined || value === '' || value.startsWith('--')) {
+      return { parsed, error: `Флаг ${token} требует значение. ${NEW_CHAT_USAGE}` };
+    }
+    if (token === '--persona') parsed.personaArg = value;
+    else if (token === '--model') parsed.model = value;
+    else parsed.mode = value;
+    i++;
+  }
+  parsed.name = nameParts.join(' ').trim();
+  if (parsed.mode !== null && !isSessionMode(parsed.mode)) {
+    return { parsed, error: `Неизвестный режим «${parsed.mode}». Допустимые: ${SESSION_MODES.join('/')}.` };
+  }
+  return { parsed, error: null };
+}
+
 async function runNew(c: CommandContext, args: string[]): Promise<void> {
   const { api, token, ctx, renderer } = c;
-  const name = args.join(' ').trim();
+  const { parsed, error } = parseNewChatArgs(args);
+  if (error !== null) {
+    renderer.print(error, 'muted');
+    return;
+  }
   const generation = ctx.nextGeneration();
   const context = ctx.current;
+  // Номер собеседника резолвится по его списку — тот же быстрый путь, что /talk и /open;
+  // id берётся как дан: о чужой или несуществующей персоне скажет сервер (404/400),
+  // локального обхода прав нет.
+  let personaId: string | null = null;
+  if (parsed.personaArg !== null) {
+    if (indexOf(parsed.personaArg) >= 0) {
+      const list = await api.personas(token, context.projectId ?? undefined);
+      if (!ctx.isCurrent(generation)) return;
+      const persona = resolveTarget(list, parsed.personaArg);
+      if (persona === null) {
+        renderer.error('Персона не найдена. Откройте список: /personas.');
+        return;
+      }
+      personaId = persona.id;
+    } else {
+      personaId = parsed.personaArg;
+    }
+  }
+  const options: CreateChatOptions = {};
+  if (parsed.name.length > 0) options.name = parsed.name;
+  if (personaId !== null) options.personaId = personaId;
+  if (parsed.model !== null) options.model = parsed.model;
+  if (parsed.mode !== null) options.mode = parsed.mode;
   // Ровно одна попытка POST: после неизвестного исхода автоповтора нет (§4.4).
   const created = context.projectId === null
-    ? await api.createChat(token, name.length > 0 ? name : undefined)
-    : await api.createProjectSession(token, context.projectId, name.length > 0 ? name : undefined);
+    ? await api.createChat(token, options)
+    : await api.createProjectSession(token, context.projectId, options);
   if (!ctx.isCurrent(generation)) return;
   renderer.print(`Чат создан: ${chatLabel(created)}.`, 'success');
   if (await openThroughLive(c, created, generation)) return;
@@ -766,6 +853,205 @@ async function runTalk(c: CommandContext, args: string[]): Promise<void> {
     personaId = persona.id;
   }
   await talkWithPersona(c, generation, personaId);
+}
+
+/* ─── Настройки открытого чата (CLI-W2-2): /persona, /model, /mode ─── */
+
+/** Открытый чат — условие любой смены настроек: это свойства конкретного чата. */
+function openChatOf(c: CommandContext): SessionDto | null {
+  const chat = c.ctx.current.chat;
+  return chat === undefined ? null : chat;
+}
+
+/** Доступность /persona, /model, /mode: только при открытом чате (тот же приём, что /queue). */
+function hasOpenChat(c: CommandContext): boolean {
+  return openChatOf(c) !== null;
+}
+
+const NO_OPEN_CHAT_HINT = 'Сначала откройте чат: /chats → /open 1 или создайте: /new.';
+
+type CurrentSettings = { model: string | null; mode: string | null; personaId: string | null };
+
+/**
+ * Текущие настройки открытого чата: то, что знает живой канал (он видел session_started
+ * и ответы смены), иначе — DTO момента открытия. Ничего не додумывается: null остаётся
+ * null, и строка говорит «неизвестно» — то, что действительно известно.
+ */
+function currentSettings(c: CommandContext): CurrentSettings {
+  const live = c.session?.settings?.();
+  if (live !== null && live !== undefined) return live;
+  const chat = openChatOf(c);
+  return {
+    model: typeof chat?.model === 'string' && chat.model !== '' ? chat.model : null,
+    mode: isSessionMode(chat?.mode) ? chat.mode : null,
+    personaId: typeof chat?.personaId === 'string' && chat.personaId !== '' ? chat.personaId : null,
+  };
+}
+
+function unknownValue(value: string | null): string {
+  return value === null ? 'неизвестно' : value;
+}
+
+/** Номер или value — тот же разбор, что у персон и чатов; дальше значение берётся как дано. */
+function resolveModelOption(list: readonly ModelOptionDto[], arg: string): ModelOptionDto | null {
+  const index = indexOf(arg);
+  if (index >= 0 && index < list.length) return list[index]!;
+  return list.find((item) => item.value === arg) ?? null;
+}
+
+/** Строка варианта модели: значение и, если сервер дал, его показное имя. */
+function modelOptionLine(item: ModelOptionDto): string {
+  return item.displayName === null || item.displayName === '' ? item.value : `${item.value} · ${item.displayName}`;
+}
+
+/**
+ * Одна смена настройки открытого чата: guard на чат (вторая попытка отбивается ДО
+ * fetch), ровно один запрос, ответ — обновлённый Session: он идёт в выбранный контекст
+ * (тот же порядок, что у переименования на сервере) и в живой вид (settingsChanged — без
+ * повторного open). Отказ не меняет текущий выбор и не повторяется сам: idempotency key
+ * у этих ручек нет; строку отказа печатает вызывающий (тот же путь, что у /new).
+ */
+async function changeChatSetting(
+  c: CommandContext,
+  chat: SessionDto,
+  describe: (updated: SessionDto) => string,
+  request: () => Promise<SessionDto>,
+): Promise<void> {
+  const { ctx, renderer } = c;
+  if (!ctx.trySettingsChange(chat.id)) {
+    renderer.error('Смена настроек этого чата уже выполняется: дождись её итога и повтори команду.');
+    return;
+  }
+  const generation = ctx.nextGeneration();
+  try {
+    const updated = await request();
+    ctx.endSettingsChange(chat.id);
+    // Поздний ответ не подменяет более поздний выбор (тот же generation-гейт, что у /open):
+    // snapshot нового чата остаётся новым.
+    if (!ctx.isCurrent(generation)) return;
+    ctx.apply(generation, { chat: updated });
+    c.session?.settingsChanged?.(updated);
+    renderer.print(describe(updated), 'success');
+  } catch (err) {
+    ctx.endSettingsChange(chat.id);
+    throw err;
+  }
+}
+
+async function runPersona(c: CommandContext, args: string[]): Promise<void> {
+  const { api, token, ctx, renderer } = c;
+  const chat = openChatOf(c);
+  if (chat === null) {
+    renderer.print(NO_OPEN_CHAT_HINT, 'muted');
+    return;
+  }
+  const current = currentSettings(c).personaId;
+  const arg = args[0];
+  if (arg === undefined) {
+    const list = await api.personas(token, ctx.current.projectId ?? undefined);
+    renderer.print(`Собеседник чата · ${unknownValue(current)}`, 'muted');
+    if (list.length === 0) {
+      renderer.print('Персон в этом контексте нет.', 'muted');
+      return;
+    }
+    renderer.print('Доступные:');
+    list.forEach((persona: PersonaDto, index: number) => {
+      renderer.print(`  ${index + 1}  ${personaLine(persona)}${persona.id === current ? ' · сейчас' : ''}`);
+    });
+    renderer.print('Назначить: /persona <n|id>', 'muted');
+    return;
+  }
+  // Номер — по списку контекста; id берётся как дан (тот же быстрый путь, что /talk):
+  // о чужой или несуществующей персоне скажет сервер (404/400), локального обхода нет.
+  let personaId = arg;
+  let named: PersonaDto | null = null;
+  if (indexOf(arg) >= 0) {
+    const list = await api.personas(token, ctx.current.projectId ?? undefined);
+    const persona = resolveTarget(list, arg);
+    if (persona === null) {
+      renderer.error('Персона не найдена. Откройте список: /personas.');
+      return;
+    }
+    personaId = persona.id;
+    named = persona;
+  }
+  await changeChatSetting(
+    c,
+    chat,
+    () => `Собеседник: ${named === null ? personaId : `${named.name} · ${personaId}`}.`,
+    () => api.setSessionPersona(token, chat, personaId),
+  );
+}
+
+async function runModel(c: CommandContext, args: string[]): Promise<void> {
+  const { api, token, renderer } = c;
+  const chat = openChatOf(c);
+  if (chat === null) {
+    renderer.print(NO_OPEN_CHAT_HINT, 'muted');
+    return;
+  }
+  const current = currentSettings(c).model;
+  const arg = args[0];
+  if (arg === undefined) {
+    // Варианты — каталог сервера (GET /api/models): своего списка моделей CLI не держит.
+    const options = await api.models(token);
+    renderer.print(`Модель чата · ${unknownValue(current)}`, 'muted');
+    if (options.length === 0) {
+      renderer.print('Каталог моделей пуст.', 'muted');
+      return;
+    }
+    renderer.print('Доступные:');
+    options.forEach((item: ModelOptionDto, index: number) => {
+      renderer.print(`  ${index + 1}  ${modelOptionLine(item)}${item.value === current ? ' · сейчас' : ''}`);
+    });
+    renderer.print('Выбрать: /model <n|значение>.', 'muted');
+    return;
+  }
+  let value = arg;
+  if (indexOf(arg) >= 0) {
+    const options = await api.models(token);
+    const option = resolveModelOption(options, arg);
+    if (option === null) {
+      renderer.error(`В каталоге нет модели ${arg}. Откройте список: /model.`);
+      return;
+    }
+    value = option.value;
+  }
+  await changeChatSetting(
+    c,
+    chat,
+    (updated) => `Модель: ${typeof updated.model === 'string' && updated.model !== '' ? updated.model : value}.`,
+    () => api.setSessionModel(token, chat, value),
+  );
+}
+
+async function runMode(c: CommandContext, args: string[]): Promise<void> {
+  const { api, token, renderer } = c;
+  const chat = openChatOf(c);
+  if (chat === null) {
+    renderer.print(NO_OPEN_CHAT_HINT, 'muted');
+    return;
+  }
+  const current = currentSettings(c).mode;
+  const arg = args[0];
+  if (arg === undefined) {
+    // Режимов ровно столько, сколько знает wire (api/types.ts: SESSION_MODES) — список
+    // берётся оттуда же, из чего и проверка значения.
+    renderer.print(`Режим прав · ${unknownValue(current)}`, 'muted');
+    for (const mode of SESSION_MODES) renderer.print(`  ${mode}${mode === current ? ' · сейчас' : ''}`);
+    renderer.print('Сменить: /mode <режим>.', 'muted');
+    return;
+  }
+  if (!isSessionMode(arg)) {
+    renderer.print(`Неизвестный режим «${arg}». Допустимые: ${SESSION_MODES.join('/')}.`, 'muted');
+    return;
+  }
+  await changeChatSetting(
+    c,
+    chat,
+    (updated) => `Режим: ${isSessionMode(updated.mode) ? updated.mode : arg}.`,
+    () => api.setSessionMode(token, chat, arg),
+  );
 }
 
 async function runHistory(c: CommandContext, args: string[]): Promise<void> {
@@ -906,6 +1192,12 @@ export function createCommandRegistry(): CommandRegistry {
     { name: '/new', usage: '/new [название]', description: 'создать новый чат', acceptsArgument: true, run: (c, a) => runNew(c, a) },
     { name: '/personas', usage: '/personas', description: 'список персон текущего контекста', acceptsArgument: false, run: (c) => runPersonas(c) },
     { name: '/talk', usage: '/talk [n|id]', description: 'новый чат с персоной: стрелками или по номеру/id', acceptsArgument: true, run: (c, a) => runTalk(c, a) },
+    // Настройки открытого чата (CLI-W2-2): без аргумента — текущее и варианты, с аргументом
+    // — одна смена. Доступны только при открытом чате: это свойства конкретного чата,
+    // и в /help о чате, которого нет, говорить не о чем (тот же приём, что у /queue).
+    { name: '/persona', usage: '/persona [n|id]', description: 'собеседник открытого чата: показать или назначить', acceptsArgument: true, available: hasOpenChat, run: (c, a) => runPersona(c, a) },
+    { name: '/model', usage: '/model [n|значение]', description: 'модель открытого чата: показать или выбрать', acceptsArgument: true, available: hasOpenChat, run: (c, a) => runModel(c, a) },
+    { name: '/mode', usage: '/mode <режим>', description: 'режим прав открытого чата: показать или сменить', acceptsArgument: true, available: hasOpenChat, run: (c, a) => runMode(c, a) },
     { name: '/history', usage: '/history [N]', description: 'показать последние сообщения открытого чата', acceptsArgument: true, run: (c, a) => runHistory(c, a) },
     // /stop живёт в реестре всегда, но доступен только при занятом ходе: в покое его
     // нет ни в подсказке, ни в /help, а прямой ввод отвечает строкой без hub.

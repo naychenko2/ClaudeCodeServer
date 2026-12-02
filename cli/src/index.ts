@@ -14,7 +14,7 @@ import { ApiClient } from './api/client.ts';
 import { ArgumentError, DEFAULT_SERVER_URL, parseArgs, type ParsedArgs } from './args.ts';
 import { AuthService, type Session } from './auth.ts';
 import { CatalogLive } from './catalog/live.ts';
-import { CatalogStore, RecentStore } from './catalog/store.ts';
+import { CatalogStore } from './catalog/store.ts';
 import { ConfigError, ConfigStore } from './config.ts';
 import { capabilitiesOf, resolveMode, type ProfileMode } from './mode.ts';
 import { SessionHubClient } from './hub/client.ts';
@@ -45,8 +45,9 @@ const HELP_LINES = [
   '  aih --help | --version',
   '',
   'Команды: /projects, /use <n|id> (0 — чаты без проекта), /chats, /open <n|id>,',
-  '/new [название], /personas, /talk <n|id>, /history [N], /stop, /queue [N], /restore,',
-  '/help, /quit. /restore — только при сохранённом тексте «Стопа».',
+  '/new [название] [--persona <n|id>] [--model <модель>] [--mode <режим>], /personas, /talk <n|id>,',
+  '/persona [n|id], /model [n|значение], /mode <режим> — настройки открытого чата (показать или сменить),',
+  '/history [N], /stop, /queue [N], /restore, /help, /quit. /restore — только при сохранённом тексте «Стопа».',
   'При вводе «/» список команд фильтруется по префиксу: Tab дописывает, ↑/↓ водят выбор,',
   '←/→ листают страницы, Enter выполняет, Esc скрывает. Тот же стрелочный выбор открывают',
   '/use, /open и /talk без аргумента — проекты, чаты текущего контекста и персоны;',
@@ -366,8 +367,6 @@ async function runTui(
   const catalogLive = new CatalogLive({
     api, hub: catalogHub, store: catalogStore, token: session.token, userId,
   });
-  const recent = new RecentStore(store, { serverUrl: session.serverUrl, userId });
-
   // Каталог поднимается до экрана и до флагов: start() — подписка и handshake (свои
   // epoch); выбор сообщает ему тот же реестр, что и REPL (live.ts: «выбора здесь нет»,
   // вызывающий только сообщает смену). Без start() список проектов пуст всегда:
@@ -427,8 +426,6 @@ async function runTui(
       commandContext: context,
       loader: catalogLive,
       catalog: catalogStore,
-      recent,
-      profile: { serverUrl: session.serverUrl, userId },
       viewport: { width: process.stdout.columns ?? 80, height: process.stdout.rows ?? 24 },
       caps: resolveCapabilities().profile,
       startupNotice,

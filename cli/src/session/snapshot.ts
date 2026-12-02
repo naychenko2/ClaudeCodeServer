@@ -34,6 +34,32 @@ export type FeedLine =
   | { kind: 'endStream' };
 
 /**
+ * Текущий шаг живого хода — то, что экран подписывает под строкой состояния (CLI-W2-2).
+ * Это не вторая копия ленты: его держит тот же автомат, что печатает status-строки
+ * tool_*, и снимает его на терминальном кадре хода (result/error/exited), при смене
+ * чата и при выходе — за пределами хода «текущего шага» нет, и выдумывать его нельзя.
+ *
+ * Фазы — ровно то, что различают кадры инструмента: `thinking` — размышление,
+ * `tool` — вызов назван (tool_use), `running` — выполняется (tool_started),
+ * `progress` — идёт с меткой этапа (tool_progress), `completed` — завершился
+ * (tool_result; `completedWith` — с ошибкой).
+ *
+ * Имя несёт только тот кадр, который его назвал. `tool_started` и `tool_progress`
+ * говорят лишь «тот же инструмент продолжает идти» — имя остаётся последним названным
+ * (без него фаза не ответила бы, какой именно инструмент). `tool_result` — исключение:
+ * он называет свой toolUseId, а доходит он до автомата чаще всего как раз про
+ * инструмент, которого этот клиент не видел (присоединился посреди хода), — имя прежнего
+ * инструмента было бы неправдой о нём.
+ */
+export type ActivityPhase = 'thinking' | 'tool' | 'running' | 'progress' | 'completed';
+export type Activity = {
+  phase: ActivityPhase;
+  toolName?: string;
+  label?: string;
+  completedWith?: 'ok' | 'error';
+};
+
+/**
  * Read-only снимок живого сессии. Все поля — состояние контроллера на момент `revision`.
  */
 export type SessionSnapshot = {
@@ -61,6 +87,15 @@ export type SessionSnapshot = {
   permission: { toolName: string; toolInput: unknown } | null;
   /** Модель текущего чата; null — до session_started. */
   model: string | null;
+  /**
+   * Режим прав текущего чата — wire-токен (api/types.ts: SESSION_MODES); null — неизвестен.
+   * Приходит open(SessionDto) и `session_started` (последний — факт идущего хода).
+   */
+  mode: string | null;
+  /** Собеседник текущего чата (id); null — не назначен. Имя резолвит потребитель по своему списку. */
+  personaId: string | null;
+  /** Текущий шаг хода (инструмент/размышление); null — шага нет. */
+  activity: Activity | null;
 };
 
 /** Подписчик снимка. Отказ слушателя не обрывает ход контроллера (он ловится на вызове). */

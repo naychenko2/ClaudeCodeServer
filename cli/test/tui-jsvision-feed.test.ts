@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { resolveCapabilities, type ScreenBuffer } from '@jsvision/core';
 import { at, createEventLoop, Group, signal, stringWidth } from '@jsvision/ui';
 
-import { createFeedScroller, feedRows } from '../src/tui/jsvision/feed-view.ts';
+import { createFeedScroller, feedRowText, feedRows } from '../src/tui/jsvision/feed-view.ts';
 import type { FeedLine, SessionSnapshot } from '../src/session/snapshot.ts';
 
 const caps = resolveCapabilities({ env: {}, platform: 'linux' }).profile;
@@ -16,7 +16,8 @@ const caps = resolveCapabilities({ env: {}, platform: 'linux' }).profile;
 function snapshotOf(feed: FeedLine[], extra: Partial<SessionSnapshot> = {}): SessionSnapshot {
   return {
     sessionId: 's1', revision: 1, epoch: 1, feed,
-    streaming: false, streamTail: '', pending: [], permissionCount: 0, permission: null, model: null,
+    streaming: false, streamTail: '', pending: [], permissionCount: 0, permission: null,
+    model: null, mode: null, personaId: null, activity: null,
     ...extra,
   };
 }
@@ -72,12 +73,12 @@ test('51 строка длинного текста/CJK/эмодзи при ши
     feed.push({ kind: 'print', text, style: 'plain' });
   }
   const rows = feedRows(snapshotOf(feed), 40);
-  const widths = rows.map((row) => stringWidth(row.text));
+  const widths = rows.map((row) => stringWidth(feedRowText(row)));
   const max = Math.max(...widths);
   assert.ok(max === 40, `max ширина ${max} — должна быть ровно 40`);
   assert.ok(widths.every((w) => w <= 40), 'есть строка шире области');
   assert.ok(rows.length > 51, 'длинные строки не перенесены');
-  assert.ok(rows.some((row) => row.text.includes('全角テスト')), 'CJK потерян');
+  assert.ok(rows.some((row) => feedRowText(row).includes('全角テスト')), 'CJK потерян');
 });
 
 test('колесо прокручивает ленту: без передачи события родителю delta не двигается', () => {

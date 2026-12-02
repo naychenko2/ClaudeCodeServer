@@ -29,6 +29,8 @@ export const JvCommands = {
   send: 'jv.send',
   queueRestore: 'jv.queue.restore',
   queueRemove: 'jv.queue.remove',
+  /** Диалог настроек чата (CLI-W2-5): текущее состояние и действия — только через runCommand. */
+  settings: 'jv.settings',
   /** Цепочка Ctrl+C (keymap) и внешнего Esc (preProcess окна): стоп хода / снятие черновика / выход. */
   escape: 'jv.escape',
   /** Ctrl+D — EOF прежнего TUI: отклонить ожидающие разрешения и выйти. */
@@ -65,6 +67,7 @@ export function jvKeymap(): Keymap {
     'ctrl+u': JvCommands.queue,
     'ctrl+t': JvCommands.theme,
     'ctrl+f': JvCommands.filter,
+    'ctrl+e': JvCommands.settings,
     'alt+1': JvCommands.navigator,
     'alt+2': JvCommands.tabChat,
     'alt+3': JvCommands.tabContext,
@@ -84,6 +87,7 @@ export function jvMenuItems(): MenuItem[] {
   return [
     subMenu('~П~роект', [
       item('~Н~овый чат', JvCommands.newChat, 'Ctrl+N'),
+      item('На~с~тройки чата', JvCommands.settings, 'Ctrl+E'),
       item('На~й~ти проект или чат', JvCommands.search, 'Ctrl+K'),
       item('~О~чередь сообщений', JvCommands.queue, 'Ctrl+U'),
       separator(),
@@ -109,19 +113,33 @@ export function jvMenuBar(): MenuBar {
 }
 
 /**
+ * Подписи режимов прав для диалога настроек (CLI-W2-5): ровно label из MODE_META
+ * веба (frontend/src/lib/modes.tsx) — один смысл одними словами в двух клиентах;
+ * полные описания режима остаются в /mode и README, строка списка держит имя.
+ * «Опасно» — ровно та отметка, что ставит веб (bypass), и она стоит сразу после
+ * имени: строка умещается в узкий Dialog целиком с отметкой, а не с описанием.
+ */
+export const MODE_CHOICES: ReadonlyArray<{ mode: string; label: string; danger?: boolean }> = [
+  { mode: 'default', label: 'Спросить' },
+  { mode: 'acceptEdits', label: 'Авто-правки' },
+  { mode: 'plan', label: 'План' },
+  { mode: 'auto', label: 'Авто' },
+  { mode: 'dontAsk', label: 'Только разрешённое' },
+  { mode: 'bypass', label: 'Без ограничений', danger: true },
+];
+
+/**
  * Модель контекстной строки статуса — по образцу statusModel() макета (ide-jv-core.js):
  * набор подсказок зависит от области с фокусом и от того, идёт ли ход. Пассивные подсказки
  * без command — текст; команды — те же имена JvCommands, их greying и активация —
  * за реестром цикла. Во время хода «Отправить» нет: Enter ставит в очередь.
  */
-export type StatusArea = 'projects' | 'recent' | 'chats' | 'filter' | 'feed' | 'composer' | 'tabs' | 'queue' | 'context' | 'nav' | 'permission';
+export type StatusArea = 'projects' | 'chats' | 'filter' | 'feed' | 'composer' | 'tabs' | 'queue' | 'context' | 'nav' | 'permission';
 
 export function statusItemsFor(area: StatusArea, busy: boolean): View[] {
   const common = statusItem('~F1~ Справка', JvCommands.help, 'F1');
   const models: Record<StatusArea, View[]> = {
     projects: [statusItem('↑↓ Выбор'), statusItem('Enter Открыть'), statusItem('~Ctrl+F~ Фильтр', JvCommands.filter, 'Ctrl+F'), common],
-    // «Недавние» — список чатов: та же модель, что у чатов (открытие — существующий /open).
-    recent: [statusItem('↑↓ Выбор'), statusItem('Enter Открыть'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
     chats: [statusItem('↑↓ Выбор'), statusItem('Enter Открыть'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
     filter: [statusItem('Enter К списку'), statusItem('Esc Очистить'), common],
     feed: [statusItem('PgUp/Dn Листать'), statusItem('End Вниз'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],

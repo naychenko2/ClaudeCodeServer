@@ -4,7 +4,6 @@
 // типы-швы; поведение над ними — в actions.ts и snapshot-binding.ts.
 
 import { type CatalogChat, type SearchOutcome, type Unsubscribe } from '../catalog/store.ts';
-import type { RecentOpenRecord } from '../config.ts';
 import type { LiveSession } from '../session/controller.ts';
 import type { SessionSnapshot, SnapshotListener } from '../session/snapshot.ts';
 
@@ -29,14 +28,7 @@ export type CatalogSource = {
   projectChatCount(projectId: string): number;
   chatsOf(scopeKey: string): string[];
   chat(id: string): Readonly<CatalogChat> | undefined;
-  recentView(records: readonly RecentOpenRecord[], serverUrl: string, userId: string): RecentOpenRecord[];
   filterScope(scopeKey: string, filter: string): string[];
   searchChats(query: string): SearchOutcome;
   subscribe(listener: () => void): Unsubscribe;
-};
-
-/** Срез «Недавних» текущего профиля (тот же, что даёт RecentStore). */
-export type RecentSource = {
-  forProfile(): RecentOpenRecord[];
-  record(chatId: string, projectId: string | null, openedAt: string): void;
 };

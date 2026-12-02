@@ -439,6 +439,9 @@ html[data-variant="c"] .jv-terminal {
 /* DataGrid — очередь как самостоятельная страница B и диалог A/C. */
 .queue-grid { min-width: 0; height: 100%; overflow: auto; padding: 0 1ch; background: var(--window-bg); }
 .queue-summary { min-height: var(--cell-h); margin: 0; color: var(--c-text-primary); }
+/* Живая строка текущего шага (CLI-W2-5): одна строка над композером, вне ленты;
+   цвет — роль «процесс» той же палитры, смысл несёт текст. Пустая строка — вне хода. */
+.activity-line { min-height: var(--cell-h); margin: 0; color: var(--c-plan-text); white-space: pre; }
 .queue-row { display: grid; grid-template-columns: 4ch minmax(20ch, 1fr) 12ch 10ch; align-items: start; min-width: 0; min-height: var(--cell-h); }
 .queue-row.header { color: var(--c-text-heading); font-weight: 700; background: var(--inset-bg); }
 .queue-cell { min-width: 0; padding: 0 1ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

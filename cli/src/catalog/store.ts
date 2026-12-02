@@ -19,10 +19,6 @@
 // «Личное» закреплено: personal-scope существует всегда и идёт первым в перечне.
 
 import { isSessionStatus, type ProjectDto, type SessionDto, type SessionStatusDto } from '../api/types.ts';
-import { UI_PREFS_VERSION, type ConfigStore, type RecentOpenRecord, type StoredUiPrefs } from '../config.ts';
-
-/** «Недавние» — ровно 6 последних успешных открытий (макет ide-minimal, RECENT_LIMIT). */
-export const RECENT_LIMIT = 6;
 
 export const PERSONAL_SCOPE_KEY = 'personal';
 
@@ -331,18 +327,6 @@ export class CatalogStore {
     this.#touch();
   }
 
-  /** Снимок «Недавних»: записи своего профиля, чей чат ещё известен каталогу. */
-  recentView(records: readonly RecentOpenRecord[], serverUrl: string, userId: string): RecentOpenRecord[] {
-    const known: RecentOpenRecord[] = [];
-    for (const record of records) {
-      if (known.length >= RECENT_LIMIT) break;
-      if (record.serverUrl !== serverUrl || record.userId !== userId) continue;
-      if (!this.#chats.has(record.chatId)) continue; // удалённый/недоступный id не показывается
-      known.push(record);
-    }
-    return known;
-  }
-
   // ── поиск и фильтр ────────────────────────────────────────────────────────
 
   /**
@@ -447,81 +431,3 @@ export class CatalogStore {
   }
 }
 
-/**
- * RecentStore — «Недавние» по последним УСПЕШНЫМ ОТКРЫТИЯМ пользователя, а не по
- * активности чата (CLI-TUI-3 §5; макет ide-minimal: ровно 6 строк). Хранение —
- * UI-prefs профиля через ConfigStore: под блокировкой пути читается-mergeется-
- * пишется целиком, поэтому две параллельные записи не затирают друг друга.
- *
- * Привязка к профилю — в самих записях: файл один на каталог профиля, а «Недавние»
- * принадлежат человеку и серверу, чьим открытием появились. Лимит 6 — на текущего;
- * записи чужого профиля в том же файле остаются как были.
- */
-export class RecentStore {
-  readonly #config: ConfigStore;
-  readonly #serverUrl: string;
-  readonly #userId: string;
-
-  constructor(config: ConfigStore, profile: { serverUrl: string; userId: string }) {
-    this.#config = config;
-    this.#serverUrl = profile.serverUrl;
-    this.#userId = profile.userId;
-  }
-
-  /** Записи текущего профиля, свежие сверху. */
-  forProfile(): RecentOpenRecord[] {
-    return this.#mine(this.#load()).sort((a, b) => openedMs(b) - openedMs(a));
-  }
-
-  /**
-   * Записать успешное открытие: тот же chatId переезжает наверх (одна строка на чат),
-   * список текущего профиля обрезается до 6. openedAt — момент открытия; невозможная
-   * дата — ошибка вызывающего, а не данные: молча сортировать нечем.
-   *
-   * Read-merge-write — под одним сдержанием lock (ConfigStore.updateUiPrefs): merge
-   * строится из состояния файла под блокировкой пути. Раздельные lock чтения и записи
-   * дали бы межпроцессный interleaving A.read → B.read → A.write → B.write, и B, чей
-   * merge построен на устаревшем чтении, затёр бы запись A (вердикт ревью CLI-TUI-8).
-   */
-  record(chatId: string, projectId: string | null, openedAt: string): void {
-    const ms = Date.parse(openedAt);
-    if (Number.isNaN(ms)) throw new RangeError('openedAt для «Недавних» обязан быть читаемым временем');
-    const entry: RecentOpenRecord = {
-      serverUrl: this.#serverUrl,
-      userId: this.#userId,
-      chatId,
-      projectId,
-      openedAt: new Date(ms).toISOString(),
-    };
-    this.#config.updateUiPrefs((current) => {
-      const prefs = current ?? { version: UI_PREFS_VERSION, recent: [] };
-      const merged = [entry, ...this.#mine(prefs).filter((r) => r.chatId !== chatId)];
-      merged.sort((a, b) => openedMs(b) - openedMs(a));
-      return {
-        version: UI_PREFS_VERSION,
-        // Настройка режима — не «недавняя»: она переживает любую запись открытия.
-        ...(prefs.mode !== undefined ? { mode: prefs.mode } : {}),
-        // Записи чужих профилей в том же файле не трогает: лимит — на профиль, не на файл.
-        recent: [...prefs.recent.filter((r) => !this.#isMine(r)), ...merged.slice(0, RECENT_LIMIT)],
-      };
-    });
-  }
-
-  #load(): StoredUiPrefs {
-    return this.#config.loadUiPrefs() ?? { version: UI_PREFS_VERSION, recent: [] };
-  }
-
-  #isMine(record: RecentOpenRecord): boolean {
-    return record.serverUrl === this.#serverUrl && record.userId === this.#userId;
-  }
-
-  #mine(prefs: StoredUiPrefs): RecentOpenRecord[] {
-    return prefs.recent.filter((record) => this.#isMine(record));
-  }
-}
-
-/** Нечитаемая дата не участвует в порядке: такая строка уходит за всех читаемых. */
-function openedMs(record: RecentOpenRecord): number {
-  const ms = Date.parse(record.openedAt);
-  return Number.isNaN(ms) ? -1 : ms;
-}

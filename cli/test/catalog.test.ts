@@ -1,28 +1,19 @@
 // Живой каталог: handshake без JoinSession, буфер между join и снимком, epoch-гард
-// поздних REST, reconnect-сверка, непрыгающий порядок и «Недавние» по открытиям.
+// поздних REST, reconnect-сверка, непрыгающий порядок чатов по активности.
 // Сеть и сервер заменены фейками той же поверхности, что использует CatalogLive;
 // настоящий TTY здесь не нужен нигде.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 
 import type { MeResponse, ProjectDto, SessionDto } from '../src/api/types.ts';
 import { CatalogLive, GLOBAL_LOAD_CONCURRENCY } from '../src/catalog/live.ts';
 import {
   CatalogStore,
   PERSONAL_SCOPE_KEY,
-  RecentStore,
-  RECENT_LIMIT,
   projectScopeKey,
 } from '../src/catalog/store.ts';
-import { ConfigStore, UI_PREFS_VERSION, type RecentOpenRecord } from '../src/config.ts';
 import { SessionHubClient } from '../src/hub/client.ts';
-import { profilePaths } from '../src/paths.ts';
 import type { LiveMessage } from '../src/protocol/serverMessages.ts';
 import { startCatalogSafely } from '../src/tui/startup.ts';
 
@@ -416,6 +407,26 @@ test('Каталог: порядок пересчитывается на сни�
   assert.deepEqual(store.chatsOf(PERSONAL_SCOPE_KEY), ['c-1', 'c-2'], 'refresh пересчитывает порядок');
 });
 
+test('Каталог: порядок чатов — updatedAt по убыванию, null в конце; при равных — по имени, затем id', () => {
+  // Порядок по активности — единственный порядок чатов навигатора (CLI-W2-3:
+  // «Недавних» больше нет). compareRows держит его на снимке; tie-break'ы
+  // детерминированы: равные даты — имя, равные имена — id; null — за всеми датами.
+  const store = new CatalogStore();
+  store.beginScopeLoad(PERSONAL_SCOPE_KEY);
+  store.applyScope(PERSONAL_SCOPE_KEY, 1, [
+    { id: 'c-mid', name: 'середина', projectId: null, status: 'active', updatedAt: '2026-11-02T00:00:00.000Z' },
+    { id: 'c-null-b', name: 'без даты', projectId: null, status: 'active', updatedAt: null as unknown as string },
+    { id: 'c-null-a', name: 'без даты', projectId: null, status: 'active', updatedAt: null as unknown as string },
+    { id: 'b-top', name: 'Бета', projectId: null, status: 'active', updatedAt: '2026-11-05T00:00:00.000Z' },
+    { id: 'a-top', name: 'Альфа', projectId: null, status: 'active', updatedAt: '2026-11-05T00:00:00.000Z' },
+  ]);
+  assert.deepEqual(
+    store.chatsOf(PERSONAL_SCOPE_KEY),
+    ['a-top', 'b-top', 'c-mid', 'c-null-a', 'c-null-b'],
+    'свежие сверху, null — в конце; равные даты — по имени, равные имена — по id',
+  );
+});
+
 test('чтение порядка — не событие: filterScope и searchChats не зовут подписчиков; изменение данных по-прежнему объявляет', () => {
   // Дефект Н1 живой приёмки CLI-TUI-18: TUI-подписчик стора строит строки навигатора
   // через filterScope. Если пересчёт порядка сам зовёт #touch, подписчик зовёт
@@ -715,191 +726,6 @@ test('Каталог: «Личное» закреплено — personal сущ�
   assert.deepEqual(store.scopeKeys(), [PERSONAL_SCOPE_KEY]);
   store.applyProjects(store.beginProjectsLoad(), [projectDto('p-1', 'проект')]);
   assert.deepEqual(store.scopeKeys(), [PERSONAL_SCOPE_KEY, 'project:p-1']);
-});
-
-// ── «Недавние» ───────────────────────────────────────────────────────────────
-
-function tempDir(prefix: string): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
-
-function storeIn(dir: string): ConfigStore {
-  return new ConfigStore(profilePaths({ XDG_CONFIG_HOME: dir }, 'linux', dir));
-}
-
-function recentRecord(chatId: string, openedAt: string, projectId: string | null = null): RecentOpenRecord {
-  return { serverUrl: SERVER_URL, userId: USER_ID, chatId, projectId, openedAt };
-}
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const RECENT_WORKER = path.join(HERE, 'helpers', 'recent-record-worker.ts');
-
-// Асинхронный запуск рабочего процесса: spawn, не spawnSync — spawnSync блокирует
-// родителя до выхода ребёнка, и межпроцессной гонки не выходит вовсе (тот же приём,
-// что в config.test.ts:39-58).
-function runWorker(worker: string, env: Record<string, string>): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [worker], { env: {
-      ...process.env,
-      ...(env.XDG_CONFIG_HOME ? { LOCALAPPDATA: env.XDG_CONFIG_HOME } : {}),
-      ...env,
-    } });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => { stdout += chunk; });
-    child.stderr.on('data', (chunk: string) => { stderr += chunk; });
-    const timer = setTimeout(() => { child.kill('SIGKILL'); }, 20_000);
-    child.on('close', (code) => { clearTimeout(timer); resolve({ status: code, stdout, stderr }); });
-  });
-}
-
-// Ждать, пока чужой процесс оставил маркер (или занял lock-каталог): сам факт файла.
-async function waitFile(target: string, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (fs.existsSync(target)) return true;
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  return false;
-}
-
-test('Недавние: ровно 6 последних открытий, повторный вход поднимает строку, порядок по openedAt', () => {
-  const dir = tempDir('aih-recent-');
-  const config = storeIn(dir);
-  const recent = new RecentStore(config, { serverUrl: SERVER_URL, userId: USER_ID });
-
-  for (let index = 1; index <= 7; index += 1) {
-    recent.record('c-' + index, null, '2026-11-0' + index + 'T10:00:00.000Z');
-  }
-  // Повторное открытие c-2 — не вторая строка, а переезд наверх.
-  recent.record('c-2', null, '2026-11-30T10:00:00.000Z');
-
-  const list = recent.forProfile();
-  assert.equal(list.length, RECENT_LIMIT);
-  assert.equal(list[0]?.chatId, 'c-2');
-  assert.deepEqual(list.map((r) => r.chatId), ['c-2', 'c-7', 'c-6', 'c-5', 'c-4', 'c-3']);
-
-  const onDisk = JSON.parse(fs.readFileSync(config.uiPrefsFile, 'utf8')) as { version: number; recent: RecentOpenRecord[] };
-  assert.equal(onDisk.version, UI_PREFS_VERSION, 'версия формата в файле — та, что читает reader');
-  assert.deepEqual(onDisk.recent[0], recentRecord('c-2', '2026-11-30T10:00:00.000Z'));
-});
-
-test('Недавние: порядок по открытию, а не по активности чата; чужой профиль не подмешивается', () => {
-  const dir = tempDir('aih-recent-scope-');
-  const config = storeIn(dir);
-  const mine = new RecentStore(config, { serverUrl: SERVER_URL, userId: USER_ID });
-  const other = new RecentStore(config, { serverUrl: 'http://other.test', userId: 'u-2' });
-
-  mine.record('c-old', null, '2026-11-01T10:00:00.000Z');
-  mine.record('c-new', null, '2026-11-02T10:00:00.000Z');
-  other.record('c-other', null, '2026-11-20T10:00:00.000Z');
-
-  const list = mine.forProfile();
-  assert.deepEqual(list.map((r) => r.chatId), ['c-new', 'c-old'], 'чужие записи не подмешиваются, свой порядок — по открытию');
-
-  // «Недавние» не сортируются по активности: в каталоге c-old свежее всех — порядок не изменился.
-  const store = new CatalogStore();
-  store.applyScope(PERSONAL_SCOPE_KEY, store.beginScopeLoad(PERSONAL_SCOPE_KEY), [
-    chatDto('c-old', { updatedAt: '2026-11-29T00:00:00.000Z' }),
-    chatDto('c-new', { updatedAt: '2026-11-02T00:00:00.000Z' }),
-  ]);
-  assert.deepEqual(
-    store.recentView(mine.forProfile(), SERVER_URL, USER_ID).map((r) => r.chatId),
-    ['c-new', 'c-old'],
-    'updated_at чата не переставляет «Недавние»',
-  );
-});
-
-test('Недавние: межпроцессная гонка — второй писатель не затирает первого (read-merge-write под одним lock)', async () => {
-  // Маска вердикта ревью (CLI-TUI-8): B.read → A.read → A.write → B.write, где merge B
-  // построен на устаревшем чтении. Ребёнок B читает UI-prefs, по снятию lock чтения
-  // сигналит «read» и ждёт записи родителя ровно AIH_WAIT мс — своё окно read→write
-  // (recent-record-worker.ts). Родитель A пишет ровно в это окно.
-  //
-  // При раздельных lock (мутация: loadUiPrefs+saveUiPrefs в record) окно открыто наружу:
-  // A проходит мгновенно, а merge B построен на пустом чтении — и затирает c-a:
-  // тест красный (проверено мутацией). С whole-владением (updateUiPrefs) B пишет
-  // раньше, чем освобождает lock: A читает уже c-b и merge даёт обе записи.
-  const dir = tempDir('aih-recent-interproc-');
-  const config = storeIn(dir);
-  const mine = new RecentStore(config, { serverUrl: SERVER_URL, userId: USER_ID });
-
-  const profileDir = path.join(dir, 'aih');
-  const readMarker = path.join(profileDir, 'recent-read.marker');
-  const parentMarker = path.join(profileDir, 'parent-wrote.marker');
-
-  const child = runWorker(RECENT_WORKER, {
-    XDG_CONFIG_HOME: dir,
-    AIH_CHAT: 'c-b',
-    AIH_OPENED_AT: '2026-11-11T10:00:00.000Z',
-    AIH_WAIT: '2000',
-  });
-  assert.ok(await waitFile(readMarker, 20_000), 'ребёнок не прошёл своё чтение UI-prefs');
-
-  // Запись родителя — в окно, открытое сигналом ребёнка. На правильном коде она
-  // сериализуется за whole-записью ребёнка; при раздельных lock проходит в окно.
-  mine.record('c-a', 'p-1', '2026-11-10T10:00:00.000Z');
-  fs.writeFileSync(parentMarker, 'written');
-
-  const result = await child;
-  assert.equal(result.status, 0, result.stderr);
-
-  // Инвариант: ни один из двух писателей одного профиля не потерял свою запись.
-  const list = mine.forProfile();
-  assert.deepEqual(list.map((r) => r.chatId), ['c-b', 'c-a'], 'поздняя запись не потеряла раннюю');
-  assert.deepEqual(list[1], recentRecord('c-a', '2026-11-10T10:00:00.000Z', 'p-1'));
-
-  // После гонки чужого следа не остаётся: lock и маркеры не должны доживать до следующего теста.
-  const leftovers = fs.readdirSync(profileDir).filter((name) => name.endsWith('.tmp') || name.endsWith('.lock') || name.endsWith('.marker'));
-  assert.deepEqual(leftovers, []);
-});
-
-test('Недавние: unavailable id отфильтрованы — в списке только живой', () => {
-  const dir = tempDir('aih-recent-unavailable-');
-  const config = storeIn(dir);
-  const mine = new RecentStore(config, { serverUrl: SERVER_URL, userId: USER_ID });
-
-  mine.record('c-a', 'p-1', '2026-11-10T10:00:00.000Z');
-  mine.record('c-b', null, '2026-11-11T10:00:00.000Z');
-  const list = mine.forProfile();
-  assert.deepEqual(list.map((r) => r.chatId), ['c-b', 'c-a'], 'последовательные записи одного профиля не затирают друг друга');
-
-  // unavailable id: c-a нет в каталоге (удалён), c-b есть — в списке только живой.
-  const store = new CatalogStore();
-  store.applyScope(PERSONAL_SCOPE_KEY, store.beginScopeLoad(PERSONAL_SCOPE_KEY), [chatDto('c-b')]);
-  assert.deepEqual(store.recentView(list, SERVER_URL, USER_ID).map((r) => r.chatId), ['c-b']);
-});
-
-test('Недавние: файл с незнакомой версией формата — управляемая ошибка, не пустой профиль', () => {
-  const dir = tempDir('aih-recent-version-');
-  const config = storeIn(dir);
-  fs.mkdirSync(path.dirname(config.uiPrefsFile), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(config.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION + 1, recent: [] }));
-  assert.throws(() => config.loadUiPrefs(), /незнакомая версия/);
-});
-
-test('Недавние: запись открытия не затирает ui.mode профиля', () => {
-  // Настройка режима — не «недавняя»: merge в RecentStore.record обязан перенести её
-  // в новый файл. Без строки переноса (store.ts) record пишет prefs без mode и
-  // настройка пропадает — тест красный (проверено мутацией).
-  const dir = tempDir('aih-recent-mode-');
-  const config = storeIn(dir);
-  const mine = new RecentStore(config, { serverUrl: SERVER_URL, userId: USER_ID });
-
-  config.saveUiPrefs({ version: UI_PREFS_VERSION, mode: 'tui', recent: [] });
-  mine.record('c-a', 'p-1', '2026-11-10T10:00:00.000Z');
-  // Второй вход — тот же merge, режим всё ещё на месте.
-  mine.record('c-b', null, '2026-11-11T10:00:00.000Z');
-
-  const loaded = config.loadUiPrefs();
-  assert.ok(loaded !== null);
-  assert.equal(loaded.mode, 'tui', 'запись «Недавних» не затёрла настройку режима');
-  assert.deepEqual(loaded.recent.map((r) => r.chatId), ['c-b', 'c-a']);
-
-  const onDisk = JSON.parse(fs.readFileSync(config.uiPrefsFile, 'utf8')) as { mode?: string };
-  assert.equal(onDisk.mode, 'tui', 'режима нет в файле на диске');
 });
 
 // ── TUI-старт: защищённый подъём каталога (доработка CLI-TUI-10) ────────────────

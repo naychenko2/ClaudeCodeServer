@@ -213,8 +213,6 @@ async function runApp(serverUrl: string): Promise<void> {
     commandContext,
     loader: { setProject: async () => {} },
     catalog: store,
-    recent: { forProfile: () => [], record: () => {} } as never,
-    profile: { serverUrl, userId: 'u-probe' },
     viewport: { width: process.stdout.columns ?? 80, height: process.stdout.rows ?? 24 },
     caps: resolveCapabilities().profile,
   });

@@ -34,6 +34,275 @@ import { sanitizeForTerminal, TerminalRenderer } from '../src/terminal/renderer.
 import { ChatSessionController, type LiveSession } from '../src/session/controller.ts';
 import { FakeHub } from './helpers/fake-hub.ts';
 
+/** Пункт каталога моделей (форма GET /api/models). */
+const MODELS = [{ value: 'opus', displayName: 'Opus 4.5' }, { value: 'sonnet', displayName: null }];
+
+/** Чат с настройками — тот же Session, что отдаёт список чатов или ответ смены. */
+function chatWithSettings(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 's1', name: 'Чат с настройками', projectId: 'p1', status: 'active', updatedAt: '2026-12-01T10:00:00Z',
+    model: 'sonnet', mode: 'acceptEdits', personaId: 'per1', ...over,
+  };
+}
+
+test('CLI-W2-2 c1: /new с флагами — тело создания с personaId/model/mode; номер резолвится по списку контекста', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/personas\?scope=context&projectId=p1/, method: 'GET', body: PERSONAS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'POST', body: chatWithSettings({ id: 'n1', name: 'Мой чат', personaId: 'per1', model: 'opus', mode: 'plan' }) },
+    { match: /\/api\/projects\/p1\/sessions\/n1\/history$/, method: 'GET', body: [] },
+    { match: /\/api\/chats$/, method: 'POST', body: { id: 'n2', name: null, projectId: null, status: 'starting', model: 'sonnet', mode: 'acceptEdits', personaId: 'per2' } },
+    { match: /\/api\/chats\/n2\/history$/, method: 'GET', body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const run = quietRunner(registry, c);
+
+  await run('/use', ['1']);
+  await run('/new', ['Мой', 'чат', '--persona', '1', '--model', 'opus', '--mode', 'plan']);
+  // Номер собеседника — по списку текущего контекста (тот же быстрый путь, что /talk).
+  assert.equal(calls[1]!.url, 'http://srv.test/api/personas?scope=context&projectId=p1', 'номер персоны не разрешён списком контекста');
+  assert.equal(calls[2]!.method, 'POST');
+  assert.equal(calls[2]!.url, 'http://srv.test/api/projects/p1/sessions', 'не та ручка создания проектного чата');
+  assert.deepEqual(calls[2]!.body, { mode: 'plan', name: 'Мой чат', personaId: 'per1', model: 'opus' }, 'имя не перебито флагами или флаги не вошли в тело');
+  for (const key of FORBIDDEN_CREATE_KEYS) assert.ok(!(key in (calls[2]!.body as object)), `в теле POST есть ${key}`);
+
+  // Личный путь: id берётся как дан (списка не было), mode без флага — прежний умолчание.
+  // (calls[3] — GET истории созданного проектного чата: он относится к первому /new.)
+  await run('/use', ['0']);
+  await run('/new', ['--persona', 'per2', '--model', 'sonnet']);
+  assert.equal(calls[4]!.method, 'POST');
+  assert.equal(calls[4]!.url, 'http://srv.test/api/chats', 'не та ручка создания чата вне проекта');
+  assert.deepEqual(calls[4]!.body, { mode: 'acceptEdits', personaId: 'per2', model: 'sonnet' }, 'имени нет в теле — оно и не было названо');
+
+  // Отказ разбора — строка использования, до всякого запроса: опечатка в флаге не съедает
+  // имя чата и не делает второй попытки на сервере.
+  const before = calls.length;
+  await run('/new', ['чат', '--mode', 'turbo']);
+  await run('/new', ['чат', '--model']);
+  assert.equal(calls.length, before, 'отказанный аргумент дошёл до сервера');
+  assert.match(out(), /Неизвестный режим «turbo»/);
+  assert.match(out(), /Флаг --model требует значение/);
+});
+
+test('CLI-W2-2 c1: /model, /persona и /mode меняются одной сменой; путь — по типу чата', async () => {
+  const PROJECT = chatWithSettings();
+  const PERSONAL = chatWithSettings({ id: 'c1', name: 'Личный', projectId: null, model: null, personaId: null, mode: 'default' });
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: [PROJECT] },
+    { match: /\/api\/projects\/p1\/sessions\/s1$/, method: 'PUT', body: { ...PROJECT, model: 'opus' } },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/persona$/, method: 'POST', body: { ...PROJECT, personaId: 'per2' } },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, method: 'GET', body: [] },
+    { match: /\/api\/chats$/, method: 'GET', body: [PERSONAL] },
+    { match: /\/api\/chats\/c1$/, method: 'PUT', body: { ...PERSONAL, model: 'opus' } },
+    { match: /\/api\/chats\/c1\/persona$/, method: 'POST', body: { ...PERSONAL, personaId: 'per2' } },
+    { match: /\/api\/chats\/c1\/history$/, method: 'GET', body: [] },
+    { match: /\/api\/chats\/s1\/mode$/, method: 'PUT', body: { ...PROJECT, mode: 'plan' } },
+    { match: /\/api\/models$/, method: 'GET', body: { models: MODELS } },
+    { match: /\/api\/personas\?scope=context&projectId=p1/, method: 'GET', body: PERSONAS },
+    { match: /\/api\/personas\?scope=context$/, method: 'GET', body: PERSONAS },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const run = quietRunner(registry, c);
+
+  await run('/use', ['1']);
+  await run('/open', ['1']);
+  const callsOfSettings = calls.length;
+
+  // Номер модели — по каталогу сервера (своего списка CLI не держит), затем ровно одна
+  // PUT проектной сессии: правки чата вне проекта живут на /chats/{id}, здесь — нет.
+  await run('/model', ['1']);
+  assert.equal(calls[callsOfSettings]!.url, 'http://srv.test/api/models', 'варианты модели не взяты из каталога сервера');
+  assert.equal(calls[callsOfSettings + 1]!.method, 'PUT');
+  assert.equal(calls[callsOfSettings + 1]!.url, 'http://srv.test/api/projects/p1/sessions/s1', 'не та ручка смены модели проектной сессии');
+  assert.deepEqual(calls[callsOfSettings + 1]!.body, { model: 'opus' }, 'в теле смены модели есть лишнее');
+  assert.equal(c.ctx.current.chat?.model, 'opus', 'ответ смены не применился к выбранному чату');
+
+  // Номер собеседника — по списку контекста; тело — с явным agentName:null (не .md-агент).
+  await run('/persona', ['2']);
+  assert.equal(calls[callsOfSettings + 2]!.url, 'http://srv.test/api/personas?scope=context&projectId=p1');
+  assert.equal(calls[callsOfSettings + 3]!.url, 'http://srv.test/api/projects/p1/sessions/s1/persona', 'не та ручка смены собеседника проектной сессии');
+  assert.deepEqual(calls[callsOfSettings + 3]!.body, { personaId: 'per2', agentName: null });
+  assert.equal(c.ctx.current.chat?.personaId, 'per2', 'ответ смены собеседника не применился');
+
+  // Режим прав — общий путь для чата любого типа (ChatsController.SetMode резолвит
+  // владельца через проект; своей ручки режима у SessionsController нет).
+  await run('/mode', ['plan']);
+  assert.equal(calls[callsOfSettings + 4]!.method, 'PUT');
+  assert.equal(calls[callsOfSettings + 4]!.url, 'http://srv.test/api/chats/s1/mode', 'не та ручка смены режима');
+  assert.deepEqual(calls[callsOfSettings + 4]!.body, { mode: 'plan' });
+  assert.equal(c.ctx.current.chat?.mode, 'plan', 'ответ смены режима не применился');
+
+  // Неизвестный режим — строка с допустимыми токенами, без запроса: их список и есть
+  // правило (api/types.ts: SESSION_MODES).
+  const afterSettings = calls.length;
+  await run('/mode', ['turbo']);
+  assert.equal(calls.length, afterSettings, 'неизвестный режим ушёл на сервер');
+  assert.match(out(), /Неизвестный режим «turbo»\. Допустимые: default\/acceptEdits\/plan\/auto\/dontAsk\/bypass/);
+
+  // Личный чат: те же команды — свои ручки.
+  await run('/use', ['0']);
+  await run('/open', ['1']);
+  const personalFrom = calls.length;
+  await run('/model', ['opus']);
+  assert.equal(calls[personalFrom]!.method, 'PUT');
+  assert.equal(calls[personalFrom]!.url, 'http://srv.test/api/chats/c1', 'не та ручка смены модели чата вне проекта');
+  await run('/persona', ['1']);
+  assert.equal(calls[personalFrom + 2]!.url, 'http://srv.test/api/chats/c1/persona', 'не та ручка смены собеседника чата вне проекта');
+});
+
+test('CLI-W2-2 c1: без аргумента — текущее и варианты; режима не спрашивают ни у кого', async () => {
+  const PROJECT = chatWithSettings();
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: [PROJECT] },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, method: 'GET', body: [] },
+    { match: /\/api\/models$/, method: 'GET', body: { models: MODELS } },
+    { match: /\/api\/personas\?scope=context&projectId=p1/, method: 'GET', body: PERSONAS },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const run = quietRunner(registry, c);
+  await run('/use', ['1']);
+  await run('/open', ['1']);
+  const opened = calls.length;
+
+  // Режим известен из DTO чата: его список — локальные wire-токены, сетевого вызова нет.
+  await run('/mode');
+  assert.equal(calls.length, opened, '/mode сделал сетевой вызов');
+  assert.match(out(), /Режим прав · acceptEdits/);
+  for (const mode of ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypass']) {
+    assert.ok(out().includes(mode), `в списке нет режима ${mode}`);
+  }
+  assert.match(out(), /acceptEdits · сейчас/);
+
+  await run('/model');
+  assert.equal(calls[opened]!.url, 'http://srv.test/api/models');
+  assert.match(out(), /Модель чата · sonnet/);
+  assert.match(out(), /opus · Opus 4\.5/);
+  assert.match(out(), /sonnet · сейчас/, 'текущее не отмечено в вариантах');
+
+  // Текущий собеседник — id в строке «сейчас» и имя в списке вариантов: id в каждой
+  // строке списка не нужен (тот же порядок, что у /personas).
+  await run('/persona');
+  assert.match(out(), /Собеседник чата · per1/);
+  assert.ok(out().includes('Софья'), 'варианты персон не показаны');
+  assert.match(out(), /Софья · sofya · проект · сейчас/, 'текущий собеседник не отмечен в вариантах');
+  assert.match(out(), /Назначить: \/persona <n\|id>/);
+});
+
+test('CLI-W2-2 c3: отказ смены не меняет текущий выбор, не повторяет запрос и не становится rejection', async () => {
+  const PROJECT = chatWithSettings();
+  let puts = 0;
+  const impl: FetchImpl = async (input, init) => {
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (method === 'PUT') {
+      puts += 1;
+      return jsonResponse({ error: 'Действие доступно только владельцу чата', code: 'owner_settings' }, 403);
+    }
+    if (String(input).endsWith('/api/projects/p1/sessions/s1/history')) return jsonResponse([]);
+    if (String(input).endsWith('/api/projects/p1/sessions')) return jsonResponse([PROJECT]);
+    if (String(input).endsWith('/api/projects')) return jsonResponse(PROJECTS);
+    return jsonResponse([]);
+  };
+  const registry = createCommandRegistry();
+  const { c, errs } = makeCtx(impl);
+  const run = quietRunner(registry, c);
+  await run('/use', ['1']);
+  await run('/open', ['1']);
+  await run('/mode', ['bypass']);
+  assert.equal(puts, 1, 'отказанный PUT повторился сам');
+  // Текст отказа — у сервера, в stderr (тот же путь reportCommandError, что у /new);
+  // локального обхода прав нет: текущий выбор остаётся прежним.
+  assert.ok(errs().includes('только владельцу чата'), 'текст отказа не взят у сервера');
+  assert.equal(c.ctx.current.chat?.mode, 'acceptEdits', 'отказ изменил текущий выбор');
+  // Отказ снимает guard: следующая попытка возможна — её делает только человек.
+  await run('/mode', ['plan']);
+  assert.equal(puts, 2, 'после отказа смена была невозможна навсегда');
+});
+
+test('CLI-W2-2 c4: две смены настроек одного чата — один запрос и понятный отказ второму', async () => {
+  const PROJECT = chatWithSettings();
+  // Гейт — само ожидание, а не один Response: тело ответа читается один раз, и вторая
+  // смена получила бы «пустой ответ» вместо ответа (fixture, не код).
+  let releasePut: () => void = () => {};
+  const putGate = new Promise<void>((resolve) => { releasePut = resolve; });
+  const puts: { url: string; body: unknown }[] = [];
+  const impl: FetchImpl = async (input, init) => {
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const url = String(input);
+    if (method === 'PUT') {
+      const raw = init?.body;
+      puts.push({ url, body: typeof raw === 'string' ? JSON.parse(raw) : undefined });
+      await putGate;
+      return jsonResponse({ ...PROJECT, mode: 'plan' });
+    }
+    if (url.endsWith('/api/projects/p1/sessions/s1/history')) return jsonResponse([]);
+    if (url.endsWith('/api/projects/p1/sessions')) return jsonResponse([PROJECT]);
+    if (url.endsWith('/api/projects')) return jsonResponse(PROJECTS);
+    return jsonResponse([]);
+  };
+  const registry = createCommandRegistry();
+  const { c, out, errs } = makeCtx(impl);
+  const run = quietRunner(registry, c);
+  await run('/use', ['1']);
+  await run('/open', ['1']);
+
+  const modeSpec = registry.find((spec) => spec.name === '/mode')!;
+  const first = modeSpec.run(c, ['plan']);
+  await settle();
+  // Вторая попытка — пока первая в полёте: она отбивается до fetch (второго PUT нет)
+  // и говорится строкой отказа, а не молчанием.
+  await modeSpec.run(c, ['bypass']);
+  assert.equal(puts.length, 1, 'вторая смена тоже ушла на сервер');
+  assert.match(errs(), /Смена настроек этого чата уже выполняется/);
+  assert.ok(out().includes('Чат с настройками'), 'отказ второй смены убрал открытый чат из вывода');
+
+  releasePut();
+  await first;
+  assert.deepEqual(puts[0]!.body, { mode: 'plan' });
+  assert.equal(c.ctx.current.chat?.mode, 'plan', 'ответ первой смены не применился');
+
+  // После конца — новая смена возможна: guard снят и успехом, и отказом.
+  await modeSpec.run(c, ['auto']);
+  assert.equal(puts.length, 2, 'после завершённой смены guard не снялся');
+});
+
+test('CLI-W2-2 c4: поздний ответ смены не перетирает более поздний выбор чата', async () => {
+  const FIRST = chatWithSettings();
+  const SECOND = chatWithSettings({ id: 's2', name: 'Другой чат' });
+  let releasePut: (response: Response) => void = () => {};
+  const putGate = new Promise<Response>((resolve) => { releasePut = resolve; });
+  const impl: FetchImpl = async (input, init) => {
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const url = String(input);
+    if (method === 'PUT') return await putGate;
+    if (url.includes('/history')) return jsonResponse([]);
+    if (url.endsWith('/api/projects/p1/sessions')) return jsonResponse([FIRST, SECOND]);
+    if (url.endsWith('/api/projects')) return jsonResponse(PROJECTS);
+    return jsonResponse([]);
+  };
+  const registry = createCommandRegistry();
+  const { c } = makeCtx(impl);
+  const run = quietRunner(registry, c);
+  await run('/use', ['1']);
+  await run('/open', ['1']);
+
+  const modelSpec = registry.find((spec) => spec.name === '/model')!;
+  const inFlight = modelSpec.run(c, ['opus']);
+  await settle();
+  // Пока смена в полёте, человек открыл другой чат: он и есть последний выбор.
+  await run('/open', ['2']);
+  assert.equal(c.ctx.current.chat?.id, 's2');
+
+  releasePut(jsonResponse({ ...FIRST, model: 'opus' }));
+  await inFlight;
+  assert.equal(c.ctx.current.chat?.id, 's2', 'устаревший ответ смены перетёр новый чат');
+  assert.notEqual(c.ctx.current.chat?.model, 'opus', 'ответ старого чата вошёл в новый выбор');
+});
+
 test('args: --help/-h/help и версия', () => {
   assert.deepEqual(parseArgs(['--help']), { kind: 'help' });
   assert.deepEqual(parseArgs(['-h']), { kind: 'help' });
@@ -115,8 +384,13 @@ const PROJECT_SESSIONS = [{ id: 's1', name: 'Макет терминала', pro
 const PERSONAL_CHATS = [{ id: 'c1', name: 'Планы на неделю', projectId: null, status: 'active', updatedAt: '2026-11-25T09:00:00Z' }];
 const PERSONAS = [{ id: 'per1', name: 'Софья', handle: 'sofya', projectId: 'p1' }, { id: 'per2', name: 'Алиса', handle: 'alisa' }];
 
-/** Тело POST создания: mode и имя; ничего про приватность, resume, модель и режим в нём нет. */
-const FORBIDDEN_CREATE_KEYS = ['private', 'resumeSessionId', 'model', 'agentName', 'effort'];
+/**
+ * Чего в теле POST создания быть не должно: приватность, resume и .md-агента выбирает
+ * или не принимает этот путь (§4.4). model и mode здесь с CLI-W2-2: их человек просит
+ * явно (--model/--mode), и отсутствие флага проверяется другим тестом — тело без них
+ * остаётся { mode: 'acceptEdits', name? }.
+ */
+const FORBIDDEN_CREATE_KEYS = ['private', 'resumeSessionId', 'agentName', 'effort'];
 
 type Call = { method: string; url: string; body: Record<string, unknown> | undefined };
 type Rule = { match: RegExp; method?: string; status?: number; body?: unknown };
@@ -287,7 +561,9 @@ test('реестр: в нём есть каждая команда S2; /help и 
 
 test('реестр: префикс оставляет только совпадения; дописывание даёт пробел только с аргументом', () => {
   const registry = createCommandRegistry();
-  assert.deepEqual(filterByPrefix(registry, '/p').map((spec) => spec.name), ['/projects', '/personas']);
+  // '/p' находит и /persona (настройка открытого чата, CLI-W2-2): без контекста фильтр
+  // читает только префикс — правило доступности к нему не применяется.
+  assert.deepEqual(filterByPrefix(registry, '/p').map((spec) => spec.name), ['/projects', '/personas', '/persona']);
   assert.deepEqual(filterByPrefix(registry, '/pr').map((spec) => spec.name), ['/projects']);
   assert.equal(filterByPrefix(registry, '/zz').length, 0);
   // С аргументом — дописывание с пробелом (сразу продолжается ввод), без аргумента — без него.

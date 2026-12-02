@@ -18,7 +18,7 @@ type Fixture = {
 function makeFixture(): Fixture {
   const log: CallLog = {
     commands: [], sends: [], interrupts: 0, permissionAnswers: [], opened: [], sent: [],
-    deniedOnEof: 0, closed: 0, setProject: [],
+    deniedOnEof: 0, closed: 0, setProject: [], requests: [],
   };
   const live = new FakeLive(log);
   const received: SessionSnapshot[] = [];
@@ -76,7 +76,7 @@ test('unsubscribeNow отписывает один раз: поздние publis
 test('начальный current — снимник live на момент создания: первый кадр не пустой', () => {
   const log: CallLog = {
     commands: [], sends: [], interrupts: 0, permissionAnswers: [], opened: [], sent: [],
-    deniedOnEof: 0, closed: 0, setProject: [],
+    deniedOnEof: 0, closed: 0, setProject: [], requests: [],
   };
   const live = new FakeLive(log);
   live.publish({ sessionId: 'c1', feed: [{ kind: 'print', text: 'ДО СТАРТА', style: 'plain' }] });

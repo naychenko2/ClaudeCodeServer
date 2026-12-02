@@ -246,15 +246,23 @@ for (const variant of ['b'] as const) {
 
     test('обе темы берут токены theme.css и держат текстовый контраст', async ({ page }) => {
       const pairs = [['c-plan-text', 'c-plan-light'], ['c-text-primary', 'c-plan-light'], ['c-text-heading', 'c-info-bg'], ['c-on-warning', 'c-warning']];
+      // Статусные тексты CLI-темы (CLI-W2-4) — фактические пары карты theme.ts:
+      // красный/зелёный светлой темы взяты из той же семантической пары «минус/плюс»
+      // (--c-diff-*-text), что даёт ≥5,2 на карточном фоне; янтарный светлой темы —
+      // зафиксированное исключение (самое тёмное янтарное значение палитры, AA).
+      const statusPairs: Record<'light' | 'dark', Array<[string, string, number]>> = {
+        light: [['c-diff-rem-text', 'c-bg-card', 5.2], ['c-diff-add-text', 'c-bg-card', 5.2], ['c-plan-text', 'c-bg-card', 5.2], ['c-warning-text', 'c-bg-card', 4.5]],
+        dark: [['c-danger-text', 'c-bg-card', 5.2], ['c-success-text', 'c-bg-card', 5.2], ['c-warning-text', 'c-bg-card', 5.2], ['c-plan-text', 'c-bg-card', 5.2]],
+      };
       for (const theme of ['dark', 'light'] as const) {
         if (await page.locator('html').getAttribute('data-theme') !== theme) await page.locator('#themeButton').click();
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
         const expected = themeTokens(theme);
         for (const [foreground, background] of pairs) {
-          expect(contrast(expected.get(foreground)!, expected.get(background)!), `${variant}/${theme}: ${foreground} на ${background}`).toBeGreaterThanOrEqual(4.5);
+          expect(contrast(expected.get(foreground)!, expected.get(background)!), `${variant}/${theme}: ${foreground} на ${background}`).toBeGreaterThanOrEqual(5.2);
         }
-        for (const [foreground, background] of [['c-warning-text', 'c-bg-card'], ['c-success-text', 'c-bg-card'], ['c-danger-text', 'c-bg-card']]) {
-          expect(contrast(expected.get(foreground)!, expected.get(background)!), `${variant}/${theme}: статусный текст`).toBeGreaterThanOrEqual(4.5);
+        for (const [foreground, background, min] of statusPairs[theme]) {
+          expect(contrast(expected.get(foreground)!, expected.get(background)!), `${variant}/${theme}: статусный текст`).toBeGreaterThanOrEqual(min);
         }
         const expectedMenu = ['c-plan-light', 'c-plan-text'];
         const actualMenu = await page.locator('#menuBar').evaluate(node => ({ background: getComputedStyle(node).backgroundColor, foreground: getComputedStyle(node).color, token: getComputedStyle(document.documentElement).getPropertyValue('--c-nav-ink'), theme: document.documentElement.dataset.theme }));
@@ -321,7 +329,8 @@ test.describe('JSVision B — схемы и состояния контроло�
           main: contrast(expected.get(roles.main[0])!, expected.get(roles.main[1])!),
           focus: contrast(expected.get('c-on-warning')!, expected.get('c-warning')!),
         };
-        for (const [role, ratio] of Object.entries(ratios)) expect(ratio, `${palette}/${theme}/${role}`).toBeGreaterThanOrEqual(4.5);
+        // Порог CLI-W2-4: 5,2:1 для каждой используемой текстовой пары обеих тем.
+        for (const [role, ratio] of Object.entries(ratios)) expect(ratio, `${palette}/${theme}/${role}`).toBeGreaterThanOrEqual(5.2);
         evidence.push({ palette, theme, ...ratios });
         await page.screenshot({ path: testInfo.outputPath(`ide-jv-b-${palette}-${theme}.png`) });
       }

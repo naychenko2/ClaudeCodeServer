@@ -14,6 +14,7 @@ import {
   PERSONAL_SCOPE_KEY, projectScopeKey, CatalogStore,
 } from '../../src/catalog/store.ts';
 import type { StoredMessage } from '../../src/protocol/storedMessages.ts';
+import { historyFeedLines } from '../../src/session/controller.ts';
 import type { FeedLine, SessionSnapshot } from '../../src/session/snapshot.ts';
 import { createCommandRegistry, ContextStore, type CommandContext } from '../../src/terminal/commands.ts';
 import { FeedBackedRenderer } from '../../src/terminal/feed-renderer.ts';
@@ -98,7 +99,7 @@ export class FakeLive implements LiveScreen {
     this.historyForOpen = history;
   }
 
-  async open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean } | null> {
+  async open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean; seeded: boolean } | null> {
     this.log.opened.push(session.id);
     // То же правило, что у настоящего контроллера: повторное открытие того же чата
     // ленту не трогает — вызывающий по sameChat не печатает историю заново.
@@ -111,9 +112,25 @@ export class FakeLive implements LiveScreen {
       mode: isSessionMode(session.mode) ? session.mode : null,
       personaId: typeof session.personaId === 'string' && session.personaId !== '' ? session.personaId : null,
     };
-    this.current = { ...this.current, sessionId: session.id, ...this.settingsView, activity: null, revision: this.current.revision + 1 };
+    // Тот же закон ленты, что у контроллера (controller.ts: «previous !== null &&
+    // previous !== session.id»): строки прежнего ОТКРЫТОГО чата в новый не переходят;
+    // первого открытия лента не трогает (на ней эхо команд и стартовое замечание).
+    // Смена чата заполняет ленту историей нового (seed, CLI-W3-2: полная история до
+    // живых событий, вызывающий по seeded не печатает хвост). Пустая история не сидит:
+    // empty-state печатает вызывающий.
+    const changesChat = this.current.sessionId !== null && !sameChat;
+    const seedFeed = !sameChat && this.historyForOpen.length > 0;
+    const feed = changesChat ? [] : this.current.feed;
+    this.current = {
+      ...this.current,
+      sessionId: session.id,
+      ...this.settingsView,
+      activity: null,
+      feed: seedFeed ? [...feed, ...historyFeedLines(this.historyForOpen)] : feed,
+      revision: this.current.revision + 1,
+    };
     this.publish();
-    return { history: this.historyForOpen, sameChat };
+    return { history: this.historyForOpen, sameChat, seeded: seedFeed };
   }
 
   flushBuffered(): void {}

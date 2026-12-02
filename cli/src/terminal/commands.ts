@@ -29,7 +29,7 @@ import { ApiClient, type CreateChatOptions, ConnectionError } from '../api/clien
 import { type ModelOptionDto, type PersonaDto, type ProjectDto, type SessionDto, SESSION_MODES, isSessionMode } from '../api/types.ts';
 import type { PendingMessage } from '../protocol/serverMessages.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
-import { formatQueueLines, userMessageLabel, type LiveSession } from '../session/controller.ts';
+import { formatQueueLines, historyFeedLines, type LiveSession } from '../session/controller.ts';
 import { cellWidth, truncateToCells } from '../tui/cells.ts';
 import { TerminalRenderer } from './renderer.ts';
 import { TextPicker } from './text-picker.ts';
@@ -396,7 +396,10 @@ async function openThroughLive(
   // избегать. Смена чата ленту снимает и заполняет его историей — тот же инвариант
   // «лента = текущий чат» при том же чате означает «не перепечатывать ничего».
   // Явно перечитать историю человек может /history — свой путь, он же и честный.
-  if (!opened.sameChat) printOpened(c, session, opened.history);
+  // seeded (CLI-W3-2): feed-backed канал положил полную историю в ленту сам
+  // (controller.open) — печать хвоста здесь дублировала бы те же записи в ленте.
+  // Путь без живого канала и путь презентера (REPL) печатают по-прежнему.
+  if (!opened.sameChat && opened.seeded !== true) printOpened(c, session, opened.history);
   live.flushBuffered();
   return true;
 }
@@ -426,40 +429,11 @@ function printHistory(c: CommandContext, history: StoredMessage[], count: number
   const { renderer } = c;
   const shown = history.slice(Math.max(0, history.length - count));
   renderer.print(`История: последние ${shown.length} из ${history.length}.`, 'muted');
-  for (const item of shown) {
-    // История приходит из REST без разбора (S2), поэтому поля читаются с запасным
-    // значением: форма записи проверена только типом, но не рантаймом.
-    switch (item.kind) {
-      case 'user_message':
-        // Та же подпись, что в живой ленте: реплика — «Вы: », доклад по имени чата —
-        // «Из «…»: », авто-доклад — «Авто: » (общая userMessageLabel, не дублируем).
-        renderer.print(`${userMessageLabel(item)}${item.text ?? ''}`);
-        break;
-      case 'text':
-        renderer.print(`Ответ: ${item.text ?? ''}`);
-        break;
-      case 'tool_use':
-        renderer.print(`· инструмент: ${item.name ?? '—'}`);
-        break;
-      case 'result':
-        renderer.print(`· итог: ${item.subtype ?? '—'}`);
-        break;
-      case 'error':
-        renderer.error(`Ошибка хода: ${item.text ?? ''}`);
-        break;
-      case 'interrupted':
-        renderer.print('· ход остановлен пользователем');
-        break;
-      case 'session_started':
-        renderer.print(`· ход: ${item.model ?? '—'} · ${item.mode ?? '—'}`, 'muted');
-        break;
-      case 'thinking':
-        renderer.print('· размышление (свёрнуто)', 'muted');
-        break;
-      default:
-        // Неизвестный kind — не ошибка и не падение REPL (§4.2).
-        break;
-    }
+  // Разметка записей — общая с лентой TUI (historyFeedLines, controller.ts): строки
+  // ровно те, что печатались здесь с S2; unknown kind — без строки (§4.2).
+  for (const line of historyFeedLines(shown)) {
+    if (line.kind === 'error') renderer.error(line.text);
+    else renderer.print(line.text, line.style);
   }
 }
 

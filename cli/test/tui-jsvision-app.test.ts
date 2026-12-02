@@ -224,17 +224,19 @@ test('DataGrid restore/remove — только через именованные
 test('cycle вкладок, resize 120→50→80 и смена темы: черновик и прокрутка ленты сохранены', async () => {
   const h = makeJvHarness({ width: 120, height: 40 });
   try {
-    // Длинная лента: прокрутим к концу и запомним первую видимую строку ленты.
+    // Длинная лента: лента открыта у конца (CLI-W3-2), поднялись выше конца колесом
+    // и запомним первую видимую строку — именно такая позиция обязана пережить цикл.
     const feed: Array<{ kind: 'print'; text: string; style: 'plain' }> = [];
     for (let i = 0; i < 40; i += 1) feed.push({ kind: 'print', text: `строка-ленты-${i + 1}`, style: 'plain' });
     h.live.publish({ feed });
     await settle();
-    for (let i = 0; i < 10; i += 1) h.wheel(60, 15, 'down');
+    for (let i = 0; i < 3; i += 1) h.wheel(60, 15, 'up');
     await settle();
     const token = (line: string): string => /› (строка-ленты-\d+)/.exec(line)?.[1] ?? '';
     const scrolled = h.frame();
     const firstFeedToken = scrolled.map(token).find((t) => t.length > 0) ?? '';
     assert.ok(firstFeedToken.length > 0, 'после прокрутки в ленте нет ни одной строки');
+    assert.ok(!scrolled.some((row) => row.includes('строка-ленты-40')), 'после ↑ колесом конец ленты всё ещё виден — позиция не выше конца');
 
     h.app.focusComposer();
     h.typeText('черновик');
@@ -1164,36 +1166,146 @@ test('высота списков Dialog: 12 чатов — последняя �
   }
 });
 
-// ── Репро дефекта CLI-W3-1 (прокрутка ленты клавишами). Продуктовый код здесь не
-// правится: тест измеряет сдвиг кадра на настоящем экране. Порядок такой же, что у
-// пользователя: длинная лента → колесо донесло до Scroller (это работает — репро
-// CLI-W3-1, гипотеза 3) → PgUp с фокуса композера (фокус на нём после сборки —
-// app.ts:533) → expected: лента поднялась.
+// ── CLI-W3-2: прокрутка ленты (FeedScroller). Репро CLI-W3-1 закрыт: PgUp/PgDn —
+// клавиши ленты из любого фокуса (preProcess-фаза FeedScroller), ↑/↓/Home/End — при
+// фокусе на ленте, в композере они остаются клавишами редактора; у нижнего края
+// лента следует за новыми строками, выше — маркер «↓ новые сообщения».
 
-test('репро CLI-W3-1: PgUp с фокуса композера должен поднимать ленту', async () => {
+/** Длинная лента настоящим путём внешних строк (тот же presentExternal контроллера). */
+function longFeed(h: JvHarness, n: number): void {
+  for (let i = 1; i <= n; i += 1) h.live.presentExternal({ kind: 'print', text: `строка ${i}`, style: 'plain' });
+}
+
+test('CLI-W3-2: PgUp/PgDn с фокуса композера листают ленту, фокус и черновик не тронуты', async () => {
   const h = makeJvHarness({ width: 80, height: 24 });
   try {
-    // Длинная лента — настоящим путём внешних строк (тот же presentExternal контроллера).
-    for (let i = 1; i <= 60; i += 1) {
-      h.live.presentExternal({ kind: 'print', text: `строка ${i}`, style: 'plain' });
-    }
+    longFeed(h, 60);
     await settle();
-    // Пользователь дошёл до середины ленты колесом — оно доходит до Scroller
-    // (FeedView.onEvent перешлёт родителю, feed-view.ts:221-223). Это setup, не проверка.
-    const pos = h.locate('строка 5');
-    assert.ok(pos !== null, 'лента не рисуется в кадре — setup не собран');
-    for (let i = 0; i < 5; i += 1) h.wheel(pos.x, pos.y, 'down');
-    await settle();
-    const scrolled = h.frame();
-    assert.ok(scrolled.some((row) => row.includes('строка 20')), 'колесо не сдвинуло ленту — setup не собран');
-    // Действие пользователя: PgUp, ничего не трогая — композер в фокусе.
+    // Лента открыта у конца (составлена из длинной ленты): конец виден без ввода.
+    const bottom = h.frame();
+    assert.ok(bottom.some((row) => row.includes('строка 60')), 'setup: конец ленты не виден');
+    // Черновик в композере — его сохранность проверяется после клавиш.
+    h.typeText('черновик');
     h.key('pageup');
     await settle();
+    const up = h.frame();
+    assert.notDeepStrictEqual(up, bottom, 'PgUp с фокуса композера не сдвинул ленту');
+    assert.ok(!up.some((row) => row.includes('строка 60')), 'PgUp не ушёл от конца ленты');
+    // Фокус остался на композере: набранный символ вошёл в черновик, прежний цел.
+    h.key('х');
+    assert.ok(h.app.draftText.startsWith('черновик'), `черновик потерян или изменён: «${h.app.draftText}»`);
+    h.key('pagedown');
+    await settle();
+    assert.ok(h.frame().some((row) => row.includes('строка 60')), 'PgDn не вернул к концу ленты');
+    assert.ok(h.app.draftText.startsWith('черновик'), 'черновик пострадал от прокрутки');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-2: Home/End в композере остаются клавишами редактора — лента не двигается', async () => {
+  const h = makeJvHarness({ width: 80, height: 24 });
+  try {
+    longFeed(h, 60);
+    await settle();
+    h.typeText('черновик');
+    const before = h.frame();
+    h.key('home');
+    h.key('end');
+    await settle();
+    assert.deepEqual(h.frame(), before, 'Home/End из композера сдвинули ленту');
+    assert.equal(h.app.draftText, 'черновик', 'Home/End изменили черновик');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-2: фокус на ленте — ↑/↓ по строке, Home/End к краям', async () => {
+  const h = makeJvHarness({ width: 80, height: 24 });
+  try {
+    longFeed(h, 60);
+    await settle();
+    const pos = h.locate('строка 60');
+    assert.ok(pos !== null, 'конец ленты не найден в кадре — клик поставить негде');
+    h.click(pos.x, pos.y); // фокус на ленте (hit-test → ближайший focusable — FeedScroller)
+    h.key('up');
+    await settle();
+    const upOne = h.frame();
+    assert.ok(!upOne.some((row) => row.includes('строка 60')), '↑ не сдвинула ленту на строку');
+    assert.ok(upOne.some((row) => row.includes('строка 59')), '↑ сдвинула больше чем на строку');
+    h.key('home');
+    await settle();
+    const top = h.frame();
+    assert.ok(top.some((row) => row.includes('строка 1 ')), 'Home не привёл к началу ленты');
+    h.key('end');
+    await settle();
+    assert.ok(h.frame().some((row) => row.includes('строка 60')), 'End не вернул к концу ленты');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-2: колесо над лентой работает и при фокусе композера', async () => {
+  const h = makeJvHarness({ width: 80, height: 24 });
+  try {
+    longFeed(h, 60);
+    await settle();
+    const pos = h.locate('строка 60');
+    assert.ok(pos !== null, 'конец ленты не найден в кадре');
+    const before = h.frame();
+    h.wheel(pos.x, pos.y, 'up');
+    await settle();
     const after = h.frame();
-    // Факт сейчас: 'pageup' не биндит jvKeymap (commands.ts:62-83), Scroller не участвует
-    // в pre/post-sweep и не в цепи фокуса композера (dispatch.js:144-169) — клавиша до него
-    // не доходит, сдвиг нулевой.
-    assert.notDeepStrictEqual(after, scrolled, 'dy=0, ожидался сдвиг: PgUp с фокуса композера ленту не двинул');
+    assert.notDeepStrictEqual(after, before, 'колесо при фокусе композера не сдвинуло ленту');
+    assert.ok(!after.some((row) => row.includes('строка 60')), 'колесо не ушло от конца');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-2: выше конца новые сообщения не двигают якорь, маркер «↓ новые сообщения» появляется; End снимает', async () => {
+  const h = makeJvHarness({ width: 80, height: 24 });
+  try {
+    longFeed(h, 60);
+    await settle();
+    h.key('pageup');
+    await settle();
+    const anchored = h.frame();
+    // Новое сообщение пришедшее, пока человек читает выше конца: якорь (первая
+    // видимая строка ленты) не прыгает; маркер занимает последнюю строку области.
+    h.live.presentExternal({ kind: 'print', text: 'строка 61', style: 'plain' });
+    await settle();
+    const held = h.frame();
+    const firstFeedRow = (rows: string[]): string =>
+      rows.map((r) => /› (строка \d+)/.exec(r)?.[1]).find((t) => t !== undefined) ?? '';
+    assert.equal(firstFeedRow(held), firstFeedRow(anchored), 'новое сообщение сдвинуло видимый якорь выше конца');
+    assert.ok(held.some((row) => row.includes('↓ новые сообщения')), 'маркер «↓ новые сообщения» не появился');
+    // Возврат к концу — End в ленте (фокус на ленте): последняя строка видна, маркера нет.
+    // Клик по первой видимой строке ленты: hit-test поднимается к focusable-родителю.
+    const visible = /› (строка \d+)/.exec(held.join('\n'))?.[1] ?? '';
+    const pos = h.locate(visible);
+    assert.ok(visible.length > 0 && pos !== null, 'строки ленты нет в кадре — клик поставить негде');
+    h.click(pos.x, pos.y);
+    h.key('end');
+    await settle();
+    const back = h.frame();
+    assert.ok(back.some((row) => row.includes('строка 61')), 'End не довёл до последней строки');
+    assert.ok(!back.some((row) => row.includes('↓ новые сообщения')), 'End не снял маркер');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-2: у нижнего края лента следует за новыми строками', async () => {
+  const h = makeJvHarness({ width: 80, height: 24 });
+  try {
+    longFeed(h, 60);
+    await settle();
+    assert.ok(h.frame().some((row) => row.includes('строка 60')), 'setup: конец ленты не виден');
+    h.live.presentExternal({ kind: 'print', text: 'строка 61', style: 'plain' });
+    await settle();
+    assert.ok(h.frame().some((row) => row.includes('строка 61')), 'лента не проследовала за новым сообщением у конца');
+    assert.ok(!h.frame().some((row) => row.includes('↓ новые сообщения')), 'маркер появился у нижнего края');
   } finally {
     h.app.stop();
   }

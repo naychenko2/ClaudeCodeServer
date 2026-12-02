@@ -142,7 +142,9 @@ export function statusItemsFor(area: StatusArea, busy: boolean): View[] {
     projects: [statusItem('↑↓ Выбор'), statusItem('Enter Открыть'), statusItem('~Ctrl+F~ Фильтр', JvCommands.filter, 'Ctrl+F'), common],
     chats: [statusItem('↑↓ Выбор'), statusItem('Enter Открыть'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
     filter: [statusItem('Enter К списку'), statusItem('Esc Очистить'), common],
-    feed: [statusItem('PgUp/Dn Листать'), statusItem('End Вниз'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
+    // Клавиши ленты (CLI-W3-2): PgUp/PgDn — из любого фокуса; ↑↓/Home/End — когда
+    // фокус на ленте (в композере они остаются клавишами редактора). FeedScroller, feed-view.ts.
+    feed: [statusItem('PgUp/Dn Листать'), statusItem('↑↓/Home/End Края'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
     // «Стоп» во время хода — команда, а не подсказка: её кликают из статуса и она та же,
     // что у меню и кнопки. Её greying — за реестром цикла (enableCommand).
     // «Shift+Enter Строка» здесь нет намеренно: живой терминал в этой сборке Shift+Enter

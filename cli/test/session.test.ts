@@ -82,6 +82,11 @@ function makeHarness(options: {
   interruptAckTimeoutMs?: number;
   /** Текущий выбранный контекст для строки контекста (CLI-UI-3a). */
   contextSource?: () => { projectId: string | null; projectName: string; chatName: string | null } | null;
+  /**
+   * Feed-backed вид (TUI-путь контроллера, CLI-W3-2): лента — единственный вывод,
+   * на нём проверяется seeding полной истории при открытии и его конкурентность.
+   */
+  feedBackedOutput?: boolean;
 } = {}): Harness {
   const hub = new FakeHub();
   const { renderer, out, errs } = makeRenderer();
@@ -121,6 +126,7 @@ function makeHarness(options: {
   const controller = new ChatSessionController({
     api, token: 'Т', hub, renderer, turns, events: options.events, verbose: options.verbose ?? false,
     interruptAckTimeoutMs: options.interruptAckTimeoutMs, contextSource: options.contextSource,
+    feedBackedOutput: options.feedBackedOutput,
   });
   return { controller, hub, renderer, out, errs, fetchCalls, historyReads: () => reads, turns };
 }
@@ -562,6 +568,94 @@ test('CLI-TUI-9: sameChat — повтор того же чата, а не см�
   assert.ok(other !== null);
   assert.equal(other.sameChat, false, 'смена чата помечена повтором');
   h.controller.flushBuffered();
+});
+
+// ── CLI-W3-2: снимок истории в ленту feed-backed вида и его конкурентность. ──
+
+/** Запись истории той же минимальной формы, что приносит GET …/history. */
+function storedUser(text: string, timestamp: number | null = null): StoredMessage {
+  return { kind: 'user_message', text, timestamp } as unknown as StoredMessage;
+}
+
+function feedTexts(h: Harness): string[] {
+  return h.controller.snapshot().feed
+    .filter((line) => line.kind === 'print')
+    .map((line) => String((line as { text: string }).text));
+}
+
+test('CLI-W3-2: feed-backed open кладёт полную историю в ленту и возвращает seeded; повтор того же чата её не добавляет', async () => {
+  const h = makeHarness({
+    feedBackedOutput: true,
+    history: [storedUser('запись 1', 101), storedUser('запись 2', 102), { kind: 'text', text: 'ответ' } as unknown as StoredMessage],
+  });
+
+  const first = await h.controller.open(SESSION);
+  assert.ok(first !== null);
+  assert.equal(first.sameChat, false);
+  assert.equal(first.seeded, true, 'полная история не была названа seeded для вызывающего');
+  h.controller.flushBuffered();
+  const texts = feedTexts(h);
+  // Вся история — по одному разу, в порядке истории; хвоста печати (OPEN_HISTORY_COUNT) здесь нет.
+  assert.ok(texts.includes('Вы: запись 1') && texts.includes('Вы: запись 2') && texts.includes('Ответ: ответ'), `история в ленту не пришла целиком: ${JSON.stringify(texts)}`);
+  assert.equal(texts.filter((t) => t === 'Вы: запись 1').length, 1, 'реплика задублирована');
+  assert.ok(texts.indexOf('Вы: запись 1') < texts.indexOf('Вы: запись 2'), 'порядок истории сбился');
+  assert.ok(!texts.some((t) => t.startsWith('История: последние')), 'REPL-шапка хвоста попала в feed-backed ленту');
+
+  // Повторное открытие того же чата: sameChat — лента осталась его, история не добавляется заново.
+  const again = await h.controller.open(SESSION);
+  assert.ok(again !== null);
+  assert.equal(again.sameChat, true);
+  assert.equal(again.seeded, false, 'повтор того же чата предложил ленте историю заново');
+  h.controller.flushBuffered();
+  assert.deepEqual(feedTexts(h), texts, 'повторное открытие изменил ленту того же чата');
+});
+
+test('CLI-W3-2: поздняя история прежнего чата не входит в ленту нового (гейт поколения)', async () => {
+  let releaseC1: (response: Response) => void = () => {};
+  const gateC1 = new Promise<Response>((resolve) => { releaseC1 = resolve; });
+  const h = makeHarness({
+    feedBackedOutput: true,
+    histories: new Map([
+      ['c1', [storedUser('запись старого чата', 201)]],
+      ['c2', [storedUser('запись нового чата', 202)]],
+    ]),
+    historyGates: new Map([['c1', gateC1]]),
+  });
+
+  const openOld = h.controller.open({ id: 'c1', projectId: null });
+  await tick();
+  const openNew = await h.controller.open({ id: 'c2', projectId: null });
+  assert.ok(openNew !== null);
+  assert.ok(feedTexts(h).includes('Вы: запись нового чата'), 'лента нового чата не заполнена его историей');
+
+  releaseC1(json([{ kind: 'user_message', text: 'запись старого чата', timestamp: 201 }]));
+  const late = await openOld;
+  assert.equal(late, null, 'перебитое открытие вернуло снимок вместо null');
+  h.controller.flushBuffered();
+  const texts = feedTexts(h);
+  assert.ok(!texts.some((t) => t.includes('запись старого чата')), 'поздняя история прежнего чата вошла в ленту нового');
+  assert.ok(texts.includes('Вы: запись нового чата'), 'снимок нового чата заменён поздним');
+});
+
+test('CLI-W3-2: живой кадр окна загрузки не дублируется с seeded-историей', async () => {
+  let release: (response: Response) => void = () => {};
+  const gate = new Promise<Response>((resolve) => { release = resolve; });
+  const h = makeHarness({ feedBackedOutput: true, historyGate: gate });
+
+  const opened = h.controller.open(SESSION);
+  await tick();
+  // Кадр живёт в буфере окна: та же реплика, что вернёт история (метка доставки одна).
+  h.hub.emit({
+    type: 'user_message', sessionId: 's1', text: 'та же реплика', attachedPaths: null, senderPersonaId: null,
+    auto: false, senderOrigin: null, senderChatName: null, staffNote: null, timestamp: 301, delegationTaskId: null, senderUserId: null,
+  });
+  release(json([{ kind: 'user_message', text: 'та же реплика', timestamp: 301 }]));
+  const result = await opened;
+  assert.ok(result !== null);
+  assert.equal(result.seeded, true);
+  h.controller.flushBuffered();
+  const texts = feedTexts(h);
+  assert.equal(texts.filter((t) => t === 'Вы: та же реплика').length, 1, `живой кадр или снимок дал дубль: ${JSON.stringify(texts)}`);
 });
 
 test('R-S3b (3): выход отклоняет ожидающие разрешения, пока соединение ещё живо', async () => {

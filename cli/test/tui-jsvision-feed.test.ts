@@ -9,6 +9,7 @@ import { resolveCapabilities, type ScreenBuffer } from '@jsvision/core';
 import { at, createEventLoop, Group, signal, stringWidth } from '@jsvision/ui';
 
 import type { StoredMessage } from '../src/protocol/storedMessages.ts';
+import { historyFeedLines } from '../src/session/controller.ts';
 import { createFeedScroller, feedRowText, feedRows } from '../src/tui/jsvision/feed-view.ts';
 import type { FeedLine, SessionSnapshot } from '../src/session/snapshot.ts';
 import { makeJvHarness } from './helpers/jsvision-harness.ts';
@@ -88,12 +89,14 @@ test('колесо прокручивает ленту: без передачи 
   for (let i = 0; i < 51; i += 1) feed.push({ kind: 'print', text: `строка ${i + 1}`, style: 'plain' });
   const st = stand(40, 10, snapshotOf(feed));
   const before = st.frame();
-  assert.equal(st.scroller.delta.y, 0);
+  // Лента открывается у нижнего края (CLI-W3-2): граница — extent−viewport = 51−10.
+  assert.equal(st.scroller.delta.y, 41, `delta.y=${st.scroller.delta.y} — лента открылась не у конца`);
+  assert.ok(before.some((row) => row.includes('строка 51')), 'первый кадр не показывает конец ленты');
   for (let i = 0; i < 3; i += 1) {
-    st.loop.dispatch({ type: 'wheel', dir: 'down', x: 10, y: 5, shift: false, alt: false, ctrl: false });
+    st.loop.dispatch({ type: 'wheel', dir: 'up', x: 10, y: 5, shift: false, alt: false, ctrl: false });
   }
   const after = st.frame();
-  assert.ok(st.scroller.delta.y > 0, `delta.y=${st.scroller.delta.y} — колесо не дошло до Scroller`);
+  assert.ok(st.scroller.delta.y < 41, `delta.y=${st.scroller.delta.y} — колесо не дошло до Scroller`);
   assert.notDeepStrictEqual(after, before, 'прокрутка ленты не изменилась');
 });
 
@@ -167,23 +170,70 @@ async function settle(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-test('репро CLI-W3-1: открытие чата с 60 записями — в ленте должны быть все 60, а не хвост', async () => {
+// CLI-W3-2 (закрыл репро CLI-W3-1): лента открытого чата = полная история, первый кадр
+// — у её конца, Home в ленте — к началу. Печать хвоста (OPEN_HISTORY_COUNT) остаётся
+// только в пути презентера (REPL), здесь её нет: seeded-снимок не печатается второй раз.
+
+test('CLI-W3-2: /open с 60 записями — все 60 в ленте по одному разу и в порядке истории', async () => {
   const h = makeJvHarness({ width: 80, height: 24 });
   try {
     // Живой канал «прочитал» 60 записей — тот же контракт, что controller.open
-    // (controller.ts:1036-1043: readHistory → { history, sameChat }).
+    // (readHistory → { history, sameChat, seeded }).
     h.live.setHistoryForTest(Array.from({ length: 60 }, (_, i) => userRecord(i + 1)));
     // Настоящий путь пользователя: набрал команду в композере — выполнил.
     h.typeText('/open c1');
     h.key('enter');
     await settle();
     const inFeed = h.live.snapshot().feed.filter(
-      (line) => line.kind === 'print' && typeof line.text === 'string' && line.text.startsWith('Вы: запись '),
-    ).length;
-    // Требование: лента = открытый чат целиком. Факт сейчас: printOpened печатает
-    // только хвост OPEN_HISTORY_COUNT (commands.ts:44, printHistory в printOpened — :422),
-    // а controller.open кладёт полную историю лишь в ключи дедупликации (controller.ts:1038).
-    assert.equal(inFeed, 60, `в ленте ${inFeed} записей из 60 — открытая история в ленту не попала целиком`);
+      (line): line is Extract<FeedLine, { kind: 'print' }> =>
+        line.kind === 'print' && line.text.startsWith('Вы: запись '),
+    );
+    assert.equal(inFeed.length, 60, `в ленте ${inFeed.length} записей из 60 — полная история не пришла`);
+    const texts = inFeed.map((line) => line.text);
+    for (let i = 0; i < 60; i += 1) {
+      assert.equal(texts[i], `Вы: запись ${i + 1}`, `запись ${i + 1} не на своём месте в ленте`);
+    }
+    // Дубля нет ни в начале, ни в хвосте: тот же текст ровно один раз.
+    const dup = texts.filter((t, i) => texts.indexOf(t) !== i);
+    assert.equal(dup.length, 0, `дубль в ленте: ${dup.join(', ')}`);
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-2: строки seeded-истории при 40 колонках остаются внутри области ленты', () => {
+  // Та же разметка и тот же перенос, что у живых строк: historyFeedLines → feedRows.
+  const history: StoredMessage[] = [
+    userRecord(1),
+    { ...userRecord(2), text: 'запись с длинным текстом '.repeat(20) } as StoredMessage,
+    { kind: 'text', text: 'ответ '.repeat(60) } as unknown as StoredMessage,
+  ];
+  const rows = feedRows(snapshotOf(historyFeedLines(history)), 40);
+  const widths = rows.map((row) => stringWidth(feedRowText(row)));
+  assert.ok(widths.every((w) => w <= 40), `есть строка шире области: max ${Math.max(...widths)}`);
+  assert.ok(rows.length > history.length, 'длинные строки истории не перенесены');
+});
+
+test('CLI-W3-2: первый кадр с историей показывает её конец; Home в ленте ведёт к началу', async () => {
+  const h = makeJvHarness({ width: 80, height: 24 });
+  try {
+    h.live.setHistoryForTest(Array.from({ length: 60 }, (_, i) => userRecord(i + 1)));
+    h.typeText('/open c1');
+    h.key('enter');
+    await settle();
+    const frame = h.frame();
+    assert.ok(frame.some((row) => row.includes('запись 60')), 'первый кадр не показывает последнюю запись');
+    // Начало не видно: 'запись 1 ' с хвостовым пробелом — не подстрока «запись 10»…
+    assert.ok(!frame.some((row) => row.includes('запись 1 ')), 'первый кадр показывает начало ленты');
+    // Фокус на ленте: клик по видимой строке (hit-test → ближайший focusable — сам Scroller).
+    const pos = h.locate('запись 60');
+    assert.ok(pos !== null, 'последняя запись не найдена в кадре — клик негде поставить');
+    h.click(pos.x, pos.y);
+    h.key('home');
+    await settle();
+    const after = h.frame();
+    assert.ok(after.some((row) => row.includes('запись 1 ')), 'Home в ленте не привёл к началу истории');
+    assert.ok(!after.some((row) => row.includes('запись 60')), 'Home не ушёл от конца');
   } finally {
     h.app.stop();
   }

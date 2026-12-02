@@ -127,7 +127,7 @@ public class SessionHubSteeringGateTests : IClassFixture<SessionHubSteeringGateT
         var ownerId = IdOf(TestWebApplicationFactory.TestUsername);
         _hosts.Services.GetRequiredService<UserStore>()
             .SetFeatureFlag(ownerId, FeatureFlagKeys.MidTurnSteering, true);
-        // У вызывающего (участника) override нет — его эффективное значение false
+        // У вызывающего (участника) override нет — его значение не решает: резолв по владельцу
 
         var hub = MakeHubFor(IdOf(TestWebApplicationFactory.SecondUsername));
         var outcome = await hub.SendMessage(chatId, "уточнение в идущий ход");
@@ -147,7 +147,10 @@ public class SessionHubSteeringGateTests : IClassFixture<SessionHubSteeringGateT
         var ownerId = IdOf(TestWebApplicationFactory.TestUsername);
         _hosts.Services.GetRequiredService<UserStore>()
             .SetFeatureFlag(IdOf(TestWebApplicationFactory.SecondUsername), FeatureFlagKeys.MidTurnSteering, true);
-        // У владельца override нет — его эффективное значение false (дефолт каталога)
+        // У владельца ЯВНЫЙ override=false: дефолт каталога с 02.12.2026 включён, поэтому
+        // «нет override» больше не означает ложь — тест держит именно приоритет владельца.
+        _hosts.Services.GetRequiredService<UserStore>()
+            .SetFeatureFlag(ownerId, FeatureFlagKeys.MidTurnSteering, false);
 
         var hub = MakeHubFor(IdOf(TestWebApplicationFactory.SecondUsername));
         var outcome = await hub.SendMessage(chatId, "уточнение от участника");

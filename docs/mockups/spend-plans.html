@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Планы и прогнозы — четыре варианта</title>
+<title>Планы и прогнозы — финальный макет</title>
 <style id="theme">
 /* Токены из frontend/src/lib/theme.css; встроены для просмотра без сервера. */
 :root {
@@ -123,6 +123,35 @@ button:disabled { cursor:not-allowed; opacity:.7 }
 .quota-plan .payment { display:flex; flex-wrap:wrap; justify-content:space-between; gap:var(--xs) var(--sm); width:100% }
 .quota-plan .btn { justify-self:end }
 [data-view="360"] .quota-plan .btn { justify-self:stretch }
+.forecast { display:grid; width:100%; min-width:0; gap:var(--xs); align-content:start }
+.forecast-summary { display:flex; align-items:baseline; gap:0 var(--sm); flex-wrap:wrap }
+.forecast-value,.quota-plan .forecast-value { font:700 var(--section)/1.35 var(--mono); color:var(--c-text-heading) }
+.forecast-dates { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--sm) }
+.forecast-event { display:grid; gap:var(--xxs) }
+.forecast-event:last-child { text-align:right }
+.forecast-event time { font:600 var(--base)/1.4 var(--mono); color:var(--c-text-heading) }
+.forecast-rail { display:flex; align-items:center; padding-bottom:var(--xs) }
+.forecast-marker { flex:none; width:var(--sm); height:var(--sm); border:2px solid var(--c-text-primary); border-radius:50%; background:var(--c-text-primary) }
+.forecast-marker:first-child { border-color:var(--c-danger-text); background:none }
+.forecast-link { flex:1; border-bottom:1px dashed var(--c-text-secondary) }
+.forecast .verdict { font-weight:600 }
+.history { margin:var(--xs) 0; display:grid; gap:var(--xs); min-width:0 }
+.history figcaption { font-weight:600 }
+.history-plot { display:grid; grid-template-columns:auto minmax(0,1fr); gap:var(--xxs) var(--sm); align-items:stretch }
+.history-scale { display:flex; flex-direction:column; justify-content:space-between; align-items:flex-end; line-height:1 }
+.history-plot svg { display:block; width:100%; height:calc(var(--xxl) + var(--lg)); overflow:visible }
+.history-grid { fill:none; stroke:var(--c-border); stroke-width:1; vector-effect:non-scaling-stroke }
+.history-line { fill:none; stroke:var(--c-text-secondary); stroke-width:2; stroke-dasharray:4 4; stroke-linecap:round; stroke-linejoin:round; vector-effect:non-scaling-stroke }
+.history-dates { grid-column:2; display:flex; justify-content:space-between; gap:var(--xs); font-variant-numeric:tabular-nums }
+.history-window .history-plot svg { height:calc(2 * var(--xxl)) }
+.history-fact { stroke:var(--c-text-primary); stroke-dasharray:none }
+.history-projection[data-crossing="true"] { stroke:var(--c-danger-text) }
+.history-marker { stroke:var(--c-danger-text); stroke-width:2; fill:var(--c-bg-card); vector-effect:non-scaling-stroke }
+.history-key { display:flex; flex-wrap:wrap; gap:var(--xs) var(--md) }
+.history-key span { display:inline-flex; align-items:center; gap:var(--xs) }
+.history-key i { width:var(--lg); border-top:2px solid currentColor }
+.history-key span:last-child i { border-top-style:dashed }
+.history-window figcaption { display:grid; gap:var(--xxs) }
 .tile { background:var(--c-bg-white); border:1px solid var(--c-border); border-radius:var(--r-lg); padding:var(--sm) var(--md); min-width:0 }
 .stat { display:block; font:700 var(--section)/1.4 var(--mono); color:var(--c-text-heading) }
 .lane { margin-top:var(--lg) }
@@ -218,9 +247,9 @@ body[data-narrow="true"] .date-pair,body[data-narrow="true"] .more { grid-templa
 </head>
 <body>
 <header class="bar">
-  <h1>Планы и прогнозы · сравнение макетов</h1>
+  <h1>Планы и прогнозы · финальный макет</h1>
   <div class="controls">
-    <label>Вариант <select id="variant"><option value="a">А · Компактный список</option><option value="b">Б · Карточки</option><option value="c">В · Сначала важное</option><option value="d">Г · В карточках квот</option></select></label>
+    <label>Макет <select id="variant"><option value="d">Г · Визуальный прогноз</option><optgroup label="Предыдущие варианты"><option value="a">А · Компактный список</option><option value="b">Б · Карточки</option><option value="c">В · Сначала важное</option></optgroup></select></label>
     <label>Тема <select id="theme-pick"><option value="light">Светлая</option><option value="dark">Тёмная</option></select></label>
     <label>Экран <select id="view"><option>1280</option><option>1120</option><option>900</option><option>601</option><option>360</option></select></label>
     <label>Сценарий <select id="scenario">
@@ -241,7 +270,7 @@ const options = {
   a:'Даты слева, вердикты посередине. Меньше высоты, удобнее сравнивать планы подряд.',
   b:'Две плитки на ряд, как у квот. Каждый план читается отдельно, но полоса выше.',
   c:'Проблемные планы наверху. Внутри каждой группы сохраняется порядок по дате оплаты.',
-  d:'Оплата и прогноз подписки — в её карточке квот. Планы API-провайдеров остаются в компактном списке.'
+  d:'Даты и ожидаемый остаток — у API-провайдеров. Средняя утилизация — внутри карточки подписки, отдельно от текущей квоты.'
 };
 const paths = {
   info:'<circle cx="12" cy="12" r="10"/><path d="M12 16v-4m0-4h.01"/>',
@@ -255,6 +284,16 @@ const quota = 'Ограничение — окна квоты провайдер
 const off = 'Прогноз недоступен: аналитика расхода выключена на сервере.';
 const fromProvider = 'Остаток по данным провайдера · по темпу последних 7 дней';
 const estimate = 'Прогноз — оценка по темпу последних 7 дней, не гарантия.';
+// Демоданные ответа: геометрия и значения не извлекаются из текста вердикта.
+const previews = {
+  short:{kind:'dates',limitDate:'2026-12-12',days:3},
+  unused:{kind:'remaining',amount:48,unit:'$',share:24},
+  quotaUnused:{kind:'average',percent:34,days:8,label:'Квота используется не полностью',history:[28,39,32,22,41,37,36,37]},
+  quotaHalf:{kind:'average',percent:57,days:7,label:'В пределах ожидаемого',history:[48,61,66,44,70,58,52],
+    window:{reset:'2026-12-06',samples:[['2026-11-29',6],['2026-11-30',16],['2026-12-01',31],['2026-12-02',48],['2026-12-03',53]],projectedAtReset:78}},
+  quotaNear:{kind:'average',percent:91,days:7,label:'Квота почти выбрана',history:[94,96,90,87,94,91,85],
+    window:{reset:'2026-12-06',samples:[['2026-11-29',9],['2026-11-30',28],['2026-12-01',59],['2026-12-02',76],['2026-12-03',84]],limitAt:'2026-12-05'}}
+};
 const data = [
   ['late','Alibaba Cloud','2026-11-28','оплата 28 нояб. · просрочено 5 дн.',120,'risk','Дата оплаты прошла. Обновите план, когда оплатите, — прогноз считается от неё.'],
   ['end','Claude · work','2026-11-30','оплата 30 нояб. · срок прошёл',20,'warn','Подписка не продлевается: план действует до 30 ноября.',quota],
@@ -271,7 +310,7 @@ const data = [
   ['currency','OpenAI','2027-01-10','оплата 10 янв. 2027 · через 38 дн.',20,'info','Валюта баланса не совпадает с планом — прогноз не считаем.'],
   ['limit','Qwen','2027-01-10','оплата 10 янв. 2027 · через 38 дн.',null,'info','Прогноз недоступен: не задан лимит или остаток.'],
   ['off','Fireworks','2027-01-11','оплата 11 янв. 2027 · через 39 дн.',20,'info',off]
-].map(([id,name,date,pay,amount,tone,text,source]) => ({id,name,date,pay,amount,tone,text,source,unit:name.startsWith('Claude ·')?'quota':'money',period:'month',limit:id==='limit'?null:100,remaining:null,renew:id!=='end'}));
+].map(([id,name,date,pay,amount,tone,text,source]) => ({id,name,date,pay,amount,tone,text,source,unit:name.startsWith('Claude ·')?'quota':'money',period:'month',limit:id==='limit'?null:100,remaining:null,renew:id!=='end',forecast:previews[id]}));
 const base = ['tight','short','ok','quotaNear'];
 const candidates = [{id:'groq',name:'Groq',unit:'money'},{id:'claude-test',name:'Claude · запасная',unit:'quota'}];
 // Аккаунт связывается с планом по ключу подписки, а не по подписи карточки.
@@ -294,16 +333,89 @@ const goodRisk = new Set(['late','end','short','tight','unused','quotaUnused','q
 const quotaEstimate = new Set(['quotaNear','quotaHalf','quotaUnused']);
 const rateEstimate = new Set(['short','ok','tight','unused']);
 function money(p) { return p.amount == null ? 'Сумма не задана' : `${num.format(p.amount)} $ / ${per[p.period]}`; }
+function dayWord(n) {
+  const mod = n % 100, last = n % 10;
+  return mod>=11&&mod<=14?'дней':last===1?'день':last>=2&&last<=4?'дня':'дней';
+}
+function quotaHistory(values) {
+  if(!values?.some((value,i)=>i>0&&Number.isFinite(value)&&Number.isFinite(values[i-1]))) return '';
+  // В макете последний день истории фиксирован, как и даты оплаты.
+  const end=Date.UTC(2026,11,2);
+  const dates=values.map((_,i)=>new Date(end-(values.length-1-i)*86400000).toISOString().slice(0,10));
+  const points=values.map((value,i)=>Number.isFinite(value)
+    ? `${(3+218*i/(values.length-1)).toFixed(2)} ${(3+42*(1-value/100)).toFixed(2)}` : null);
+  const path=points.map((point,i)=>point?`${points[i-1]?'L':'M'}${point}`:'').join(' ');
+  const label=dates.map((date,i)=>`${displayDate(date)}: ${Number.isFinite(values[i])?`${values[i]} %`:'нет снимков'}`).join('; ');
+  return `<figure class="history">
+    <figcaption class="meta">Пики недельной квоты по дням</figcaption>
+    <div class="history-plot">
+      <div class="history-scale meta" aria-hidden="true"><span>100 %</span><span>0 %</span></div>
+      <svg viewBox="0 0 224 48" preserveAspectRatio="none" role="img" aria-label="${h(label)}">
+        <path class="history-grid" d="M3 3H221 M3 45H221" />
+        <path class="history-line" d="${path}" />
+      </svg>
+      <div class="history-dates meta" aria-hidden="true"><time datetime="${dates[0]}">${h(displayDate(dates[0]))}</time><time datetime="${dates.at(-1)}">${h(displayDate(dates.at(-1)))}</time></div>
+    </div>
+  </figure>`;
+}
+function quotaWindowProjection(window) {
+  if(!window||window.samples.length<2) return '';
+  const {samples,reset,limitAt,projectedAtReset}=window;
+  const [first]=samples[0], [asOf,last]=samples.at(-1);
+  if(!(first<asOf&&asOf<reset&&last<100)) return '';
+  const crossing=Boolean(limitAt&&asOf<limitAt&&limitAt<reset);
+  if(limitAt&&!crossing||!crossing&&!(projectedAtReset>=last&&projectedAtReset<100)) return '';
+  const x=date=>3+218*(Date.parse(date)-Date.parse(first))/(Date.parse(reset)-Date.parse(first));
+  const point=(date,value)=>`${x(date).toFixed(2)} ${(3+42*(1-value/100)).toFixed(2)}`;
+  const fact=samples.map(([date,value],i)=>`${i?'L':'M'}${point(date,value)}`).join(' ');
+  const projectedDate=crossing?limitAt:reset;
+  const projectedValue=crossing?100:projectedAtReset;
+  const projection=`M${point(asOf,last)} L${point(projectedDate,projectedValue)}`;
+  const label=`Снимки текущего окна: ${samples.map(([date,value])=>`${displayDate(date)} — ${value} %`).join('; ')}.`;
+  return `<figure class="history history-window" data-quota-crossing="${crossing}">
+    <figcaption><span class="meta">Текущее недельное окно</span>
+      ${crossing?`<strong>Предел ≈ <time datetime="${h(limitAt)}">${h(displayDate(limitAt))}</time></strong>`:'<strong>Лимита должно хватить до сброса</strong>'}</figcaption>
+    <div class="history-plot">
+      <div class="history-scale meta" aria-hidden="true"><span>100 %</span><span>0 %</span></div>
+      <svg viewBox="0 0 224 48" preserveAspectRatio="none" role="img" aria-label="${h(label)}">
+        <path class="history-grid" d="M3 3H221V45H3" />
+        <path class="history-line history-fact" d="${fact}" />
+        <path class="history-line history-projection" data-crossing="${crossing}" d="${projection}" />
+        ${crossing?`<circle class="history-marker" cx="${x(limitAt).toFixed(2)}" cy="3" r="3" />`:''}
+      </svg>
+      <div class="history-dates meta"><time datetime="${h(first)}">${h(displayDate(first))}</time><span>Сброс <time datetime="${h(reset)}">${h(displayDate(reset))}</time></span></div>
+    </div>
+    <div class="history-key meta"><span><i aria-hidden="true"></i>Снимки</span><span><i aria-hidden="true"></i>Оценка при текущем темпе</span></div>
+  </figure>`;
+}
+function forecastView(p) {
+  const source=p.source?`<p class="meta">${h(p.source)}</p>`:'';
+  const verdict=text=>`<div class="verdict" data-tone="${p.tone}">${icon(p.tone)}<p>${h(text)}</p></div>`;
+  const m=$('variant').value==='d'&&!p.analyticsOff?p.forecast:null;
+  if(!m) return `<div class="verdict" data-tone="${p.tone}">${icon(p.tone)}<div><p>${h(p.text)}</p>${source}</div></div>`;
+  let summary;
+  if(m.kind==='dates') summary=`<div class="forecast-dates">
+    <div class="forecast-event"><span class="meta">Лимит закончится</span><time datetime="${h(m.limitDate)}">≈ ${h(displayDate(m.limitDate))}</time></div>
+    <div class="forecast-event"><span class="meta">Оплата</span><time datetime="${h(p.date)}">${h(displayDate(p.date))}</time></div>
+  </div><div class="forecast-rail" aria-hidden="true"><span class="forecast-marker"></span><span class="forecast-link"></span><span class="forecast-marker"></span></div>
+  ${verdict(`Не хватит примерно на ${m.days} ${dayWord(m.days)}`)}`;
+  else if(m.kind==='remaining') summary=`<div class="forecast-summary"><strong class="forecast-value">≈ ${num.format(m.amount)} ${h(m.unit)}</strong><span>останется к оплате</span></div>
+    <p class="meta">Около ${num.format(m.share)} % лимита</p>`;
+  else summary=`<div class="forecast-summary"><strong class="forecast-value">${num.format(m.percent)} %</strong><span>в среднем за ${m.days} ${dayWord(m.days)}</span></div>
+    ${quotaWindowProjection(m.window)||quotaHistory(m.history)||'<p class="meta">Использование недельной квоты</p>'}${verdict(m.label)}`;
+  return `<div class="forecast" data-forecast="${m.kind}">${summary}${source}</div>`;
+}
 function row(p) {
   return `<li class="surface plan" data-state="${p.id}">
     <div class="lead"><strong class="name">${h(p.name)}</strong><p class="meta">${h(p.pay)}</p><p class="amount">${h(money(p))}</p></div>
-    <div class="verdict" data-tone="${p.tone}">${icon(p.tone)}<div><p>${h(p.text)}</p>${p.source?`<p class="meta">${h(p.source)}</p>`:''}</div></div>
+    ${forecastView(p)}
     <button type="button" class="btn ghost action" data-edit="${p.id}" aria-label="Изменить план: ${h(p.name)}">Изменить</button></li>`;
 }
 function list(rows) { return `<ul class="plans">${rows.map(row).join('')}</ul>`; }
 function visiblePlans() {
   const sc=$('scenario').value;
-  const ids=sc==='all'?data:sc==='empty'||sc==='none'?[]:data.filter(p=>base.includes(p.id)||($('variant').value==='d'&&p.id==='quotaHalf'));
+  const main=$('variant').value==='d'?['short','unused','ok','quotaHalf','quotaNear']:base;
+  const ids=sc==='all'?data:sc==='empty'||sc==='none'?[]:data.filter(p=>main.includes(p.id));
   const plans=new Map(ids.map(p=>[p.id,p]));
   if(sc!=='none') for(const [id,p] of edited) { if(p) plans.set(id,p); else plans.delete(id); }
   return [...plans.values()];
@@ -324,7 +436,7 @@ function quotaLane(plans, guest, scenario) {
     const candidate=interactive&&available().find(p=>quotaKeys[p.id]===key);
     const payment=plan?`<div class="quota-plan">
       <div class="payment"><span class="meta">${h(plan.pay)}</span><strong>${h(money(plan))}</strong></div>
-      <div class="verdict" data-tone="${plan.tone}">${icon(plan.tone)}<div><p>${h(plan.text)}</p>${plan.source?`<p class="meta">${h(plan.source)}</p>`:''}</div></div>
+      ${forecastView(plan)}
       <button type="button" class="btn ghost" data-edit="${plan.id}" aria-label="Изменить план: ${h(name)}">Изменить план</button>
     </div>`:candidate?`<div class="quota-plan"><p class="meta">План оплаты не задан.</p><button class="btn ghost" type="button" data-new="${candidate.id}" aria-label="Задать план: ${h(name)}">Задать план</button></div>`:'';
     return `<article class="surface quota-card"><h4>${h(name)}</h4>${snapshot?windows('5 часов',snapshot.short)+windows('7 дней',snapshot.weekly):'<p class="meta">Нет снимков квоты.</p>'}${payment}</article>`;
@@ -362,7 +474,7 @@ function render() {
     const priority=rows.filter(p=>!p.analyticsOff&&goodRisk.has(p.id)), rest=rows.filter(p=>!priority.includes(p));
     body=(priority.length?`<h3 class="group-heading">Требуют внимания</h3>${list(priority)}`:'')+(rest.length?`${priority.length?'<h3 class="group-heading">Остальные планы</h3>':''}${list(rest)}`:'');
   } else body=list(rows);
-  const foot=[rows.some(p=>!p.analyticsOff&&rateEstimate.has(p.id))?estimate:'',rows.some(p=>quotaEstimate.has(p.id))?'Оценка квоты основана на снимках за указанные дни.':''].filter(Boolean);
+  const foot=[rows.some(p=>!p.analyticsOff&&!p.previewChanged&&rateEstimate.has(p.id))?estimate:'',rows.some(p=>!p.previewChanged&&quotaEstimate.has(p.id))?'Оценка квоты основана на снимках за указанные дни.':''].filter(Boolean);
   $('screen').innerHTML=`<div class="handle" aria-hidden="true"></div>
     <header class="head"><h2>Модели и расход</h2><span class="meta">${icon('x')}</span></header>
     <div class="tabs" aria-label="Вкладки существующего окна"><span aria-current="page">Расход</span><span>Модели</span><span>Применение</span><span>Цепочки</span></div>
@@ -447,13 +559,22 @@ function save() {
   if(remaining!==null&&(!Number.isFinite(remaining)||remaining<0)&&$('remaining')) errors.push(err('remaining','Введите остаток не меньше нуля'));
   if(!errors.length) for(const id of ['limit','remaining']) if(current.unit!=='money'&&$(id)&&value(id)!=null&&!Number.isInteger(value(id))) errors.push(err(id,'Введите целое число'));
   if(errors.length) { errors[0].focus(); return; }
-  const added=current.isNew;
-  edited.set(current.id,{...current,isNew:false,amount,limit,remaining,pay:current.date===data.find(p=>p.id===current.id)?.date?current.pay:payDate(current.date),
-    ...(added?{text:current.unit==='quota'?'Мало данных: квоту видим только за 0 дней — для вывода об оплаченном периоде этого мало.':'Мало данных для прогноза — накопим ещё несколько дней.',tone:'info',source:current.unit==='quota'?quota:null}:{})});
+  const old=edited.get(current.id)||data.find(p=>p.id===current.id);
+  const next={...current,isNew:false,amount,limit,remaining,pay:current.date===old?.date?current.pay:payDate(current.date)};
+  const changed=current.isNew||['date','period','unit','limit','remaining','renew'].some(k=>next[k]!==old?.[k]);
+  edited.set(current.id,changed?withoutPreview(next):next);
   closeEditor('План сохранён в макете');
 }
+function withoutPreview(p) {
+  return {...p,forecast:null,previewChanged:true,tone:'info',source:p.unit==='quota'?quota:null,
+    text:p.unit==='quota'?'Мало данных: квоту видим только за 0 дней — для вывода об оплаченном периоде этого мало.':'Мало данных для прогноза — накопим ещё несколько дней.'};
+}
 const dateFormat=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',timeZone:'UTC'});
-function displayDate(day) { return dateFormat.format(new Date(day+'T00:00:00Z')); }
+function displayDate(day) {
+  const date=new Date(day+'T00:00:00Z');
+  const year=date.getUTCFullYear();
+  return dateFormat.format(date)+(year===2026?'':` ${year}`);
+}
 function payDate(day) { const diff=Math.round((Date.parse(day)-Date.parse('2026-12-03'))/86400000); return `оплата ${displayDate(day)} · ${diff<0?`просрочено ${-diff} дн.`:diff===0?'срок наступил':`через ${diff} дн.`}`; }
 function nextDate(date,period) {
   const d=new Date(date+'T00:00:00Z');
@@ -500,7 +621,7 @@ $('editor').addEventListener('click',e=>{
   else if(a.hasAttribute('data-remove')) ask(`Удалить план «${current.name}»?`,'История закрытых периодов этого плана тоже удалится.','Удалить',true,()=>{edited.set(current.id,null);closeEditor('План удалён в макете');});
   else if(a.hasAttribute('data-paid')&&!dirty) {
     const next=nextDate(current.date,current.period);
-    ask('Закрыть текущий период?',`Период сохранится в истории. Следующая дата оплаты: ${displayDate(next)}.`,'Оплачено',false,()=>{edited.set(current.id,{...current,date:next,pay:payDate(next)});closeEditor('Период закрыт в макете');});
+    ask('Закрыть текущий период?',`Период сохранится в истории. Следующая дата оплаты: ${displayDate(next)}.`,'Оплачено',false,()=>{edited.set(current.id,withoutPreview({...current,date:next,pay:payDate(next)}));closeEditor('Период закрыт в макете');});
   }
 });
 $('editor').addEventListener('cancel',e=>{e.preventDefault();requestClose();});
@@ -511,7 +632,6 @@ window.addEventListener('resize',()=>{
   $('screen').dataset.view=width<=600?'360':width<800?'601':$('view').value;
   document.body.style.setProperty('--window',`${width}px`);
 });
-if(location.hash==='#g') $('variant').value='d';
 render();
 </script>
 </body>

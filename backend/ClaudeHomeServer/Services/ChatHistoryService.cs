@@ -14,8 +14,10 @@ public class ChatHistoryService
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
         // B1 (волна 3 «Быстродействие чатов»): у дефолтного энкодера любой не-ASCII уходит в
-        // \uXXXX — кириллическая буква стоит 6 байт вместо 2 в UTF-8. Замер W3-0a на продовом
-        // снимке: 68 МиБ файла при ~24 МиБ содержимого. В проде файл читает только
+        // \uXXXX — кириллическая буква стоит 6 байт вместо 2 в UTF-8. Прежний замер W3-0a на
+        // продовом снимке (68 МиБ файла при ~24 МиБ содержимого) невалиден и оставлен только как
+        // история: см. пересчёт на синтетике в docs/research/chat-perf-wave3-w3-0-2026-12-01.md.
+        // В проде файл читает только
         // System.Text.Json через этот сервис (скрипты замеров — не потребитель формата),
         // в HTML/JS он не встраивается — «Unsafe» в имени
         // ровно про HTML-контекст, которого здесь нет; та же логика, что у TaskManager.SaveOptions.

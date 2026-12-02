@@ -32,10 +32,13 @@ export const serverPrependHidden = (nodeCount: number, visibleBefore: number): n
   Math.max(0, nodeCount - visibleBefore - WINDOW_STEP);
 
 // Контролы «Показать предыдущие» (сентинел + кнопка) существуют, пока сверху есть
-// скрытые загруженные узлы ИЛИ у сервера есть более ранние записи (A3: при пустом
-// DOM-окне нажатие — запрос ранней страницы, а не локальное раскрытие)
-export const earlierControlVisible = (hidden: number, hasMore: boolean): boolean =>
-  hidden > 0 || hasMore;
+// скрытые загруженные узлы ИЛИ ранняя страница запросима (A3: при пустом DOM-окне
+// нажатие — запрос ранней страницы, а не локальное раскрытие). Запросимость — признак
+// earlierQuery() курсора: окно не у начала И есть якорь для сверки fp (доработка A3:
+// без якоря запроса нет — контрол неактивен, бесполезного клика нет; якорь приходит
+// со следующим снимком — контрол становится доступен без пересоздания ленты)
+export const earlierControlVisible = (hidden: number, earlierRequestable: boolean): boolean =>
+  hidden > 0 || earlierRequestable;
 
 // Компенсация prepend (layout-эффект до кадра): верх прокрутки после вставки =
 // прежний верх + высота вставленного блока — видимые до запроса карточки остаются

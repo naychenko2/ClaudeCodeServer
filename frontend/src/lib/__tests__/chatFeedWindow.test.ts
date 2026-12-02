@@ -61,11 +61,13 @@ describe('chatFeedWindow: серверный prepend (A3, c1)', () => {
 });
 
 describe('chatFeedWindow: контрол «Показать предыдущие» (c2)', () => {
-  it('существует, пока есть скрытые загруженные узлы или ранние записи у сервера', () => {
-    expect(earlierControlVisible(70, false)).toBe(true); // локальное раскрытие
+  it('существует, пока есть скрытые загруженные узлы или ранняя страница запросима (A3 доработка)', () => {
+    expect(earlierControlVisible(70, false)).toBe(true); // локальное раскрытие — без запроса
     expect(earlierControlVisible(0, true)).toBe(true); // A3: при пустом DOM-окне — запрос
     expect(earlierControlVisible(1, true)).toBe(true);
     expect(earlierControlVisible(0, false)).toBe(false); // раскрывать и просить нечего
+    // Доработка A3: «ранние записи есть, но без якоря нечем запросить» — признак уже
+    // учитывает якорь (earlierRequestable из earlierQuery), здесь это false → контрола нет
   });
 });
 
@@ -92,20 +94,21 @@ const CHAT_PANEL_SRC = readFileSync(fileURLToPath(new URL('../../components/Chat
 
 describe('ChatPanel дошит до арифметики окна (A3)', () => {
   const at = CHAT_PANEL_SRC.indexOf('const showEarlier = useCallback(');
-  it('showEarlier: локальная ветка при hidden>0, серверная — при hasMore и без полёта', () => {
+  it('showEarlier: локальная ветка при hidden>0, серверная — при запросимой ранней странице и без полёта', () => {
     expect(at, 'showEarlier не найден').toBeGreaterThanOrEqual(0);
     const body = CHAT_PANEL_SRC.slice(at, at + 1200);
     expect(body, 'локальная ветка «if (hidden > 0) … localExpandHidden» сломана').toContain('if (hidden > 0)');
     expect(body).toContain('localExpandHidden(hidden)');
-    // c1: при пустом DOM-окне с hasMore — запрос ранней страницы (loadEarlier), не локальное раскрытие
-    expect(body, 'серверная ветка «if (hasMore && !isEarlierLoading) … loadEarlier()» сломана').toContain('if (hasMore && !isEarlierLoading)');
+    // c1: при пустом DOM-окне с запросимой ранней страницей — запрос (loadEarlier), не
+    // локальное раскрытие; без якоря (не запросима) — ничего (доработка A3: мёртвого клика нет)
+    expect(body, 'серверная ветка «if (earlierRequestable && !isEarlierLoading) … loadEarlier()» сломана').toContain('if (earlierRequestable && !isEarlierLoading)');
     expect(body).toContain('void loadEarlier();');
   });
 
-  it('сентинел и кнопка живут признаком earlierControlVisible(hidden, hasMore)', () => {
+  it('сентинел и кнопка живут признаком earlierControlVisible(hidden, earlierRequestable)', () => {
     // c2: две точки — IntersectionObserver-гейт и рендер контрола
-    expect(CHAT_PANEL_SRC, 'гейт сентинела без earlierControlVisible').toContain('!earlierControlVisible(hidden, hasMore)) return;');
-    expect(CHAT_PANEL_SRC, 'контрол рендерится без earlierControlVisible').toContain('{earlierControlVisible(hidden, hasMore) && (');
+    expect(CHAT_PANEL_SRC, 'гейт сентинела без earlierControlVisible').toContain('!earlierControlVisible(hidden, earlierRequestable)) return;');
+    expect(CHAT_PANEL_SRC, 'контрол рендерится без earlierControlVisible').toContain('{earlierControlVisible(hidden, earlierRequestable) && (');
   });
 
   it('окно после серверного prepend ставится serverPrependHidden по видимому до запроса', () => {

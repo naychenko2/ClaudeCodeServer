@@ -113,7 +113,9 @@ const hasMoreOf = (reply: HistoryWindowEnvelope): boolean => reply.hasMore ?? (r
 // Ранняя страница окна: before — начало текущего окна, limit — размер страницы (A3),
 // fp — эхо своего якоря (сервер сверяет его со своим текущим anchorFp: не совпал — ответ
 // reset с хвостовой страницей). Без якоря раннюю страницу просить нечем: нечем сверять
-// абсолютные индексы — сначала начальный кадр
+// абсолютные индексы — сначала начальный кадр. Тот же признак — «запросимость» контрола
+// «Показать ранее» (доработка A3): null здесь — неактивный контрол в ChatPanel,
+// бесполезного клика и запроса нет
 export function earlierQuery(cursor: HistoryCursor | undefined): HistoryCursorQuery | null {
   if (!cursor || cursor.pageCursor === null || !cursor.hasMore || !cursor.anchorFp) return null;
   return { after: -1, before: cursor.pageCursor, limit: EARLIER_PAGE_LIMIT, fp: cursor.anchorFp };

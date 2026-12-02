@@ -243,6 +243,31 @@ describe('applyHistoryReply: сырое окно и курсор (W3 A2)', () =>
     expect(a2.cursor!.anchorIndex).toBe(1);
   });
 
+  it('якоря нет при hasMore (первый незавершённый ход на длинной истории): ранняя страница нечем запросима', () => {
+    // Доработка A3: 102 записи идущего хода, терминальной нет. Начальный кадр limit=100 →
+    // окно [2..101]: до начала не дошли (hasMore, курсор 2), но якоря нет — нечем сверять
+    // абсолютные индексы. Тот же признак, что гейтит контрол «Показать ранее»: запроса
+    // нет — неактивного контрола и бесполезного клика нет
+    const running: Rec[] = [
+      { kind: 'user_message', text: 'живой ход' },
+      ...Array.from({ length: 101 }, (_, i) => ({ kind: 'tool_use', id: `r${i}`, name: 'Bash', input: {} })),
+    ];
+    const q1 = { after: -1, limit: INITIAL_FRAME_LIMIT };
+    const a1 = applyHistoryReply(undefined, q1, serverWindow(running, q1), weight(running.slice(2)), false);
+    expect(a1.cursor!.start).toBe(2); // страховка: окно не у начала
+    expect(a1.cursor!.hasMore).toBe(true); // страховка: ранние записи есть
+    expect(a1.cursor!.anchorFp).toBeNull(); // страховка: якоря нет
+    expect(earlierQuery(a1.cursor)).toBeNull();
+
+    // Ход завершился: следующий начальный кадр (якоря же нет) даёт окно с якорем — окно
+    // всё ещё не у начала, ранняя страница запросима без пересоздания чата
+    const done = [...running, { kind: 'result', subtype: 'success' }]; // total 103
+    const q2 = cursorQuery(a1.cursor);
+    const a2 = applyHistoryReply(a1.cursor, q2, serverWindow(done, q2), weight(done.slice(3)), false);
+    expect(a2.cursor!.anchorFp).not.toBeNull(); // страховка: якорь есть
+    expect(earlierQuery(a2.cursor)).toEqual({ after: -1, before: 3, limit: EARLIER_PAGE_LIMIT, fp: expect.any(String) });
+  });
+
   it('reset от сервера (отпечаток не совпал): окно заменено хвостовой страницей, счётчик заново', () => {
     const full1 = turn1();
     const a1 = applyHistoryReply(undefined, { after: -1 }, serverWindow(full1, { after: -1 }), weight(full1), false);

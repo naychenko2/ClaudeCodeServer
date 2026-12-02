@@ -269,7 +269,7 @@ function memoizedCacheEntry(
 }
 
 export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader }: Props) {
-  const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, hasMore, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
+  const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
   const projectRef = useRef(project);
@@ -2772,14 +2772,15 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       setHiddenCount(localExpandHidden(hidden));
       return;
     }
-    // DOM-окно раскрыто до конца, но серверное окно не у начала (A3): запрос ранней
-    // страницы. Повторный вход в полёте блокируется isEarlierLoading и single-flight
-    // в сторе (loadEarlier вернёт тот же запрос)
-    if (hasMore && !isEarlierLoading) {
+    // DOM-окно раскрыто до конца, но ранняя страница запросима (A3 доработка): запрос
+    // ранней страницы — только когда он возможен (earlierRequestable: без якоря запроса
+    // нет, и бесполезного клика нет). Повторный вход в полёте блокируется isEarlierLoading
+    // и single-flight в сторе (loadEarlier вернёт тот же запрос)
+    if (earlierRequestable && !isEarlierLoading) {
       earlierVisibleRef.current = renderedItems.length - hidden;
       void loadEarlier();
     }
-  }, [hidden, hasMore, isEarlierLoading, loadEarlier, renderedItems.length, scrollRef]);
+  }, [hidden, earlierRequestable, isEarlierLoading, loadEarlier, renderedItems.length, scrollRef]);
   // Применение серверной докачки (A3): окно ставится так, чтобы видимые до запроса
   // узлы остались видимыми плюс один шаг WINDOW_STEP новой страницы. Пустой или
   // неудачный ответ (длина не изменилась) даёт 0 — окно прежнее.
@@ -2802,13 +2803,13 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // Авто-догрузка при прокрутке к верху: якорь-сентинел перед первым видимым узлом.
   // После вставки пачки компенсация уносит сентинел выше вьюпорта, поэтому цепочки
   // «загрузилось всё сразу» нет — каждая порция требует нового подхода к верху.
-  // Живёт вместе с контролом (A3): при пустом DOM-окне с hasMore касание верха —
-  // запрос ранней страницы, а не локальное раскрытие
+  // Живёт вместе с контролом (A3): при пустом DOM-окне с запросимой ранней страницей
+  // касание верха — запрос ранней страницы, а не локальное раскрытие
   const topSentinelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const sentinel = topSentinelRef.current;
     const root = scrollRef.current;
-    if (!sentinel || !root || !earlierControlVisible(hidden, hasMore)) return;
+    if (!sentinel || !root || !earlierControlVisible(hidden, earlierRequestable)) return;
     const io = new IntersectionObserver(
       entries => { if (entries.some(e => e.isIntersecting)) showEarlier(); },
       // небольшой верхний запас — пачка подгружается чуть раньше касания края
@@ -2816,7 +2817,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     );
     io.observe(sentinel);
     return () => io.disconnect();
-  }, [hidden, hasMore, showEarlier, scrollRef]);
+  }, [hidden, earlierRequestable, showEarlier, scrollRef]);
 
   // Фича — часть шапки (FP-C3): FeatureChatCard отдаёт ей три части (строка, кромка, тревога)
   // render-prop'ом; у чата без фичи — null, шапка как без неё, а дерево то же (без перемонтирования).
@@ -3026,10 +3027,12 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         )}
 
         {/* Окно рендера: якорь авто-догрузки и кнопка «Показать предыдущие» — видны, пока
-            сверху ленты есть скрытые загруженные узлы ИЛИ у сервера есть более ранние
-            записи (A3): при пустом DOM-окне нажатие — запрос ранней страницы, в полёте
-            запроса кнопка в состоянии загрузки (повторный вход блокируется на сторе) */}
-        {earlierControlVisible(hidden, hasMore) && (
+            сверху ленты есть скрытые загруженные узлы ИЛИ ранняя страница запросима
+            (A3 доработка: без якоря для сверки fp запроса нет — контрол скрыт, мёртвого
+            клика нет; якорь пришёл — контрол активен без пересоздания ленты). При пустом
+            DOM-окне нажатие — запрос ранней страницы, в полёте запроса кнопка в состоянии
+            загрузки (повторный вход блокируется на сторе) */}
+        {earlierControlVisible(hidden, earlierRequestable) && (
           <>
             {/* 1px-якорь для IntersectionObserver: пересечение с верхом ленты = догрузить пачку */}
             <div ref={topSentinelRef} style={{ height: 1 }} />

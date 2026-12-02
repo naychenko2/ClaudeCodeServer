@@ -865,9 +865,13 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
   }, [sessionId, projectId, isGroup]);
 
   const state = sessionId ? getState(sessionId) : { items: [] as ChatItem[], isWaiting: false, isJoined: false, isHistoryLoading: false, isEarlierLoading: false, rateLimits: {} as Record<string, RateLimitInfo>, isCompacting: false, compactNote: undefined as string | undefined, workLoop: undefined as WorkLoopState | undefined, teamImplement: undefined as TeamImplementState | undefined, teamPlanning: undefined as { startedAt: number; personaId?: string | null } | null | undefined, teamWavePulse: undefined as TeamWavePulse | undefined, promptSuggestion: null as string | null, pending: [] as PendingChatMessage[], composerRestore: null as ComposerRestore | null, historyBytes: 0 };
-  // До начала истории ещё не дошли (A3): признак курсора окна, живёт вместе с лентой
-  // (инвариант «курсор ⇔ лента»): нет ленты — нет окна — просить нечего
-  const hasMore = !!sessionId && _cursors.get(sessionId)?.hasMore === true;
+  // Ранняя страница запросима (доработка A3): тот же признак, что earlierQuery(), — окно
+  // не у начала И есть якорь для сверки fp. Без якоря (первый незавершённый ход на длинной
+  // истории) просить нечем: «Показать ранее» не должна быть активной — её клик был бы
+  // no-op. Живёт вместе с лентой (инвариант «курсор ⇔ лента»): нет ленты — нет окна —
+  // просить нечего. Якорь приходит со следующим снимком, флаг читается с каждого рендера —
+  // контрол становится запросим без пересоздания ленты
+  const earlierRequestable = !!sessionId && earlierQuery(_cursors.get(sessionId)) !== null;
 
   // Снять сообщение из очереди (крестик на карточке-призраке). Ответ сервера придёт
   // событием pending_messages — локально состояние не правим, чтобы не разъехалось.
@@ -1237,7 +1241,7 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
     sendSetMode(sessionId, mode).catch(() => {});
   }, [sessionId]);
 
-  return { items: state.items, isWaiting: state.isWaiting, isJoined: state.isJoined, isHistoryLoading: state.isHistoryLoading, isEarlierLoading: state.isEarlierLoading === true, hasMore, rateLimits: state.rateLimits, isCompacting: state.isCompacting, compactNote: state.compactNote, liveContextTokens: state.liveContextTokens, workLoop: state.workLoop, teamImplement: state.teamImplement, teamPlanning: state.teamPlanning, teamWavePulse: state.teamWavePulse, promptSuggestion: state.promptSuggestion, pending: state.pending, composerRestore: state.composerRestore, consumeRestore, send, allowPermission, denyPermission, allowAlways, answerQuestion, respondPlan, respondTeamPlan, respondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, changeMode, cancelPending, preemptForPending, loadEarlier };
+  return { items: state.items, isWaiting: state.isWaiting, isJoined: state.isJoined, isHistoryLoading: state.isHistoryLoading, isEarlierLoading: state.isEarlierLoading === true, earlierRequestable, rateLimits: state.rateLimits, isCompacting: state.isCompacting, compactNote: state.compactNote, liveContextTokens: state.liveContextTokens, workLoop: state.workLoop, teamImplement: state.teamImplement, teamPlanning: state.teamPlanning, teamWavePulse: state.teamWavePulse, promptSuggestion: state.promptSuggestion, pending: state.pending, composerRestore: state.composerRestore, consumeRestore, send, allowPermission, denyPermission, allowAlways, answerQuestion, respondPlan, respondTeamPlan, respondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, changeMode, cancelPending, preemptForPending, loadEarlier };
 }
 
 // Экспорт для тестов: доступ к модульному стору и константам

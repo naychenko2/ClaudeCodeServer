@@ -27,9 +27,10 @@ POST                /api/sessions/{sid}/messages      { text, wait?, timeoutSec?
     → steer, иначе прежний preempt (дефолт резолвит SessionMessagingService, вызывающий его не дублирует).
     steered — принято в текущий ход без прерывания: отдельного ответа нет, wait=turn чужой текущий ход
     не ждёт, ретраить не нужно; result хода получателя остаётся одним у существующего ожидателя.
-    steered возможен только в текущий awaited-ход (запущенный этим эндпоинтом/chats_send, с живым
-    ожидателем); явный deliver=steer работает в нём и при флаге OFF (флаг решает только дефолт).
-    В auto-ходе исполнителя, запущенного tasks_run_executor (без ожидателя), ответ — queued:
+    steered дополняет текущий awaited-ход (запущенный этим эндпоинтом/chats_send, с живым ожидателем)
+    либо, при включённом флаге mid-turn-steering владельца цели, обычный auto-ход исполнителя задачи
+    (запущенный tasks_run_executor); явный deliver=steer работает в awaited-ходе и при флаге OFF
+    (флаг решает дефолт и допуск auto-хода). При Waiting, ином ходе, гейте или неподдержке — queued:
     это принято, повторно не отправляй.
 GET                 /api/projects/{id}/files          ?path=
 GET                 /api/projects/{id}/files/search   ?q=

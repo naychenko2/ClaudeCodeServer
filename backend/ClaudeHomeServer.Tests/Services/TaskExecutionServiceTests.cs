@@ -362,27 +362,26 @@ public class TaskExecutionServiceTests
         TaskExecutionService.BuildPrompt(new TaskItem { Title = "t" }).Should().Contain(rule);
     }
 
-    // AG-5 (разрез 92e77822 §4) + R1-1 (docs-first): правило межагентной доставки обязано
+    // AG-5 (разрез 92e77822 §4) + R1-6 (разрез b5598943 §7): правило межагентной доставки обязано
     // доезжать до исполнителя теми же двумя путями, что и остальная дисциплина: серверным
     // файлом-шаблоном (рабочая ветка постановки) и встроенным фолбэком (когда файла нет).
     // По личным памятям персон текст не разносится — это была бы вторая точка правды.
-    // Содержание — фактическое поведение master: явный steer поддержан только в awaited-ход
-    // (агентский предикат требует живой ожидатель, TurnIntake.SteeringAdapterFor), auto-ход
-    // исполнителя запускается без ожидателя (TaskExecutionService, auto:true) — всегда очередь.
-    // Прежний совет «steer уже работающему исполнителю» убран: он обещал уточнение в его
-    // auto-ходе, чего сервер не выполняет никогда.
-    // R1-1 доработка (ревью 3715a708): в ту же строку возвращён предел «одно уточнение за
-    // ход» — на него указывают docs/architecture/features.md и mcp-servers.md, и он обязан
-    // жить в коде, а не только в документах: документ не имеет права ссылаться на дисциплину,
-    // которой в продукте нет. Серверного rate-limit по-прежнему нет — это дисциплина правила.
+    // Содержание — фактическое поведение линии: при включённом флаге mid-turn-steering цели
+    // steer дополняет и обычный auto-ход исполнителя (per-turn маркер + fenced-адаптер,
+    // TurnIntake), при недопуске — очередь. Временная формулировка R1-1 («только в
+    // awaited-ход… всегда queued») в источниках линии не остаётся.
+    // Предел «одно уточнение за ход» (ревью 3715a708) живёт в той же строке: на него
+    // указывают docs/architecture/features.md и mcp-servers.md, и он обязан жить в коде, а не
+    // только в документах: документ не имеет права ссылаться на дисциплину, которой в продукте
+    // нет. Серверного rate-limit по-прежнему нет — это дисциплина правила.
     [Fact]
-    public void TaskExecutorRules_AutoSteer_QueueOnly()
+    public void TaskExecutorRules_AutoSteer_SingleClarification()
     {
-        const string rule = "Срочную поправку через chats_send с deliver=\"steer\" — только в awaited-ход " +
-            "(запущенный chats_send/REST); auto-ход от tasks_run_executor — всегда queued. " +
-            "Не более одного уточнения от тебя в текущий ход адресата. " +
-            "Доклады и поручения — через deliver=\"queue\", не ретраить; " +
-            "preempt — только чтобы остановить работу.";
+        const string rule = "Срочную поправку работающему исполнителю через chats_send с " +
+            "deliver=\"steer\" — не более одного уточнения в его текущий ход; " +
+            "при включённом флаге mid-turn-steering цели дополнит обычный auto-ход, " +
+            "при недопуске — queued: принято, не ретраить. " +
+            "Доклады — через deliver=\"queue\"; preempt — только чтобы остановить.";
 
         TaskExecutionService.ReadRulesTemplate(projectRoot: null).Should().Contain(rule,
             "шаблон правил — рабочая ветка постановки");
@@ -392,19 +391,21 @@ public class TaskExecutionServiceTests
 
         // Предел отделённо: снятие его из строки правила краснит сторож даже при том, что
         // остальная часть строки цела (именно это и потерял коммит b64f8048c)
-        const string limit = "Не более одного уточнения от тебя в текущий ход адресата.";
+        const string limit = "не более одного уточнения в его текущий ход";
         TaskExecutionService.ReadRulesTemplate(projectRoot: null).Should().Contain(limit,
             "docs/architecture/features.md и mcp-servers.md называют этот предел дисциплиной правил");
         TaskExecutionService.BuildPrompt(new TaskItem { Title = "t" }, new Persona { Name = "Вера" })
             .Should().Contain(limit);
 
-        // Убранный совет не должен возвращаться ни в одну из веток: это ровно то обещание
-        // уточнения в auto-ходе, которого сервер не выполняет
+        // Временная формулировка R1-1 не должна возвращаться ни в одну из веток: она обещает
+        // ограничение («всегда queued»), которого линия уже не ставит — при флаге цели
+        // auto-ход исполнителя поддержан
         TaskExecutionService.ReadRulesTemplate(projectRoot: null)
-            .Should().NotContain("уже работающему исполнителю",
-                "правило не должно советовать steer работающему исполнителю: его auto-ход — всегда очередь");
+            .Should().NotContain("auto-ход от tasks_run_executor — всегда queued",
+                "временная формулировка R1-1 в источниках не остаётся: auto-ход исполнителя "
+                + "при включённом флаге цели больше не всегда очередь");
         TaskExecutionService.BuildPrompt(new TaskItem { Title = "t" }, new Persona { Name = "Вера" })
-            .Should().NotContain("уже работающему исполнителю");
+            .Should().NotContain("auto-ход от tasks_run_executor — всегда queued");
     }
 
     // Механика подстановки: значения встают на место плейсхолдеров, а пустые убирают СТРОКУ

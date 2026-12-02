@@ -319,8 +319,14 @@ public class ChatSearchIndexTests : IDisposable
         idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 4, CandidateOverfetch = 0 })
             .Complete.Should().BeFalse();
         // limit=4, overfetch=6: победителей (10) больше limit (4) — страница усечена, хотя
-        // потолок (10) не превышен. Раньше здесь врало true, и хвост терялся (M1).
+        // потолок (10) не превышен. Здесь старая формула «count < cap» совпадала с новой
+        // (count == cap == 10), поэтому различающий кейс — следующий.
         idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 4, CandidateOverfetch = 6 })
+            .Complete.Should().BeFalse();
+        // limit=9, overfetch=3: победителей (10) больше limit (9), но строго меньше потолка
+        // (12) — страница усечена, потолок не достигнут. Именно здесь старая формула
+        // «count < cap» врала true и теряла хвост под видом полного ответа (M1).
+        idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 9, CandidateOverfetch = 3 })
             .Complete.Should().BeFalse();
         // limit=10, overfetch=5: все победители (10) влезли и в страницу, и под потолок (15) — полный ответ.
         idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 10, CandidateOverfetch = 5 })

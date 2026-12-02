@@ -484,17 +484,17 @@ public class WikiIngestSynthTests : IDisposable
     public async Task НепарсимыйОтвет_ПричинаНазываетВыводПротивЛимита_ИНачалоОднойСтрокой()
     {
         // D3: «вывод N из лимита M» + начало ответа. N = M — ответ упёрся в потолок вывода места
-        // (NumPredict записи каталога wiki-nightly = 8 192, Q1-S14). Мутация «вернуть reason без
+        // (NumPredict записи каталога wiki-nightly = 16 384, поднят с 8 192 02.12). Мутация «вернуть reason без
         // WithUnparsedDiagnostics» → оба новых assert красные.
         var lines = Enumerable.Range(0, 40).Select(i => $"строка {i}: {new string('о', 20)}").ToList();
         var answer = string.Join("\n", lines); // ~1200 симв. с переводами строк: и не JSON, и длиннее 300
-        var llm = new FakeLlm(answer) { LocalOutputTokens = 8_192 };
+        var llm = new FakeLlm(answer) { LocalOutputTokens = 16_384 };
 
         var res = await Sut(llm).IngestAsync(User, Req(), actionKey: LocalActionCatalog.WikiNightly);
 
         res.Outcome.Should().Be(WikiIngestService.OutcomeRejected, res.Reason);
         res.Reason.Should().Contain("ответ модели не разобран");
-        res.Reason.Should().Contain("вывод 8192 ток. из лимита 8192",
+        res.Reason.Should().Contain("вывод 16384 ток. из лимита 16384",
             "N против M: по ним видно, обрезан ли ответ по лимиту вывода");
         var head = string.Join(" ", lines)[..300];
         res.Reason.Should().Contain($"начало ответа: «{head}»");
@@ -510,14 +510,14 @@ public class WikiIngestSynthTests : IDisposable
         // на :461 (копия дерева); здесь она краснит тем же снятым вызовом хелпера.
         var bad = WikiSynthJson.Append(PageTitle, Claim1, BadQuote);
         var lines = Enumerable.Range(0, 40).Select(i => $"строка {i}: {new string('о', 20)}").ToList();
-        var llm = new FakeLlm(bad, repair: string.Join("\n", lines)) { LocalOutputTokens = 8_192 };
+        var llm = new FakeLlm(bad, repair: string.Join("\n", lines)) { LocalOutputTokens = 16_384 };
 
         var res = await Sut(llm).IngestAsync(User, Req(), actionKey: LocalActionCatalog.WikiNightly);
 
         llm.Calls.Select(c => c.Pass).Should().Equal("S", "R");
         res.Outcome.Should().Be(WikiIngestService.OutcomeRejected, res.Reason);
         res.Reason.Should().Contain("ремонт не дал плана")
-            .And.Contain("вывод 8192 ток. из лимита 8192")
+            .And.Contain("вывод 16384 ток. из лимита 16384")
             .And.Contain($"начало ответа: «{string.Join(" ", lines)[..300]}»");
         PackagesOnDisk().Should().BeEmpty();
     }
@@ -529,12 +529,12 @@ public class WikiIngestSynthTests : IDisposable
         // только по хвосту: последние 200 симв. — с видимой пробелью (пробел → ·, \n → ⏎).
         // Мутация «не добавлять хвост» (WithUnparsedDiagnostics) → оба новых assert красные.
         var answer = new string('x', 700) + new string(' ', 250) + "\n" + new string(' ', 49);
-        var llm = new FakeLlm(answer) { LocalOutputTokens = 8_192 };
+        var llm = new FakeLlm(answer) { LocalOutputTokens = 16_384 };
 
         var res = await Sut(llm).IngestAsync(User, Req(), actionKey: LocalActionCatalog.WikiNightly);
 
         res.Outcome.Should().Be(WikiIngestService.OutcomeRejected, res.Reason);
-        res.Reason.Should().Contain("вывод 8192 ток. из лимита 8192");
+        res.Reason.Should().Contain("вывод 16384 ток. из лимита 16384");
         // Хвост (символы 800..999 ответа): 150 пробелов, перевод строки, 49 пробелов —
         // ровно 200 видимых символов.
         var tail = new string('·', 150) + "⏎" + new string('·', 49);
@@ -554,7 +554,7 @@ public class WikiIngestSynthTests : IDisposable
         var answer = new string('a', 299) + emoji + new string('b', 499) + emoji + new string('c', 199);
         // Длина 1001: эмодзи на 299–300 — ровно внутри границы головы (срез [..300));
         // эмодзи на 800–801 — ровно внутри границы хвоста (он начинается с 1001−200 = 801).
-        var llm = new FakeLlm(answer) { LocalOutputTokens = 8_192 };
+        var llm = new FakeLlm(answer) { LocalOutputTokens = 16_384 };
 
         var res = await Sut(llm).IngestAsync(User, Req(), actionKey: LocalActionCatalog.WikiNightly);
 
@@ -820,6 +820,158 @@ public class WikiIngestSynthTests : IDisposable
         WikiIngestService.BuildSectionIndex(Root, EmptySection, upChain, snapshot).Should().BeEmpty();
     }
 
+    // ── MG2-CAP: потолок страниц-кандидатов и бюджет входа места ──
+
+    // Конфигурация «нагруженной ночи»: раздел из 100 страниц с длинными сводками (каталог
+    // доходит до PromptCatalogMaxChars) + 5 страниц-кандидатов с телом ~12 000 симв. каждая
+    // (хвост тела помечен), окно с дословными заголовками кандидатов. Окно — 85 000 симв.:
+    // не потолок окна ночи (тот ~105 000), а верхний край, при котором нагруженный вход
+    // ВЛЕЗАЕТ ровно с потолком страниц (146 606 ≤ 147 200): без потолка та же конфигурация
+    // — уже за бюджетом (167 607).
+    // Все страницы формы раздела (сводки — в шапке: строка «Сводки» без сноски — нарушение
+    // WikiGate.cs:241, и проверка описала бы промпт шумом; тела кандидатов заканчиваются
+    // сноской на карточку, её цитата — дословно в окне). Окно содержит и цитату сноски [^s1]
+    // страницы «Сущность»: при append валидатор сверяет её с текстом источника (WikiGate.cs:272).
+    private static readonly string[] CandidateTitles =
+        ["Кандидат Один", "Кандидат Два", "Кандидат Три", "Кандидат Четыре", "Кандидат Пять"];
+
+    // Хвост тела кандидатов: дальше CandidatePageMaxChars — в промпт не доходит.
+    private const string BodyTailMarker = "ХВОСТ-ТЕЛА-ЗА-ПОТОЛКОМ";
+
+    // Страница-фон каталога: сводка в шапке (SummaryOf берёт её первым, WikiProjections.cs:208),
+    // секции пустые — ни одной строки утверждения без сноски.
+    private static string CatalogPage(string title, string summary) =>
+        $"""
+        ---
+        type: topic
+        summary: {summary}
+        aliases: []
+        owns: []
+        sources: []
+        status: active
+        ---
+
+        # {title}
+
+        ## Сводка
+
+        ## Хронология
+
+        ## Противоречия
+
+        ## История
+
+        """;
+
+    // Кандидат с телом ~12 000 симв.: строка «Хронологии» заканчивается сноской [^k] на
+    // карточку, её цитата — дословно в окне и НЕ равна цитате плана (мера «одна цитата —
+    // одна страница» иначе отклонила бы append: цитата уже стоит на странице-кандидате).
+    private static string BigCandidatePage(string title) =>
+        $"""
+        ---
+        type: topic
+        summary: служебная
+        aliases: []
+        owns: []
+        sources: []
+        status: active
+        ---
+
+        # {title}
+
+        ## Сводка
+
+        ## Хронология
+        {new string('а', 12_000 - BodyTailMarker.Length)}{BodyTailMarker} [^k]
+
+        ## Противоречия
+
+        ## История
+
+        [^k]: [[{CardTitle}]] — «Прежний план был остаться на Windows»
+        """;
+
+    private void WriteLoadedSection(int windowChars, out string window)
+    {
+        for (var i = 0; i < 100; i++)
+            Write(Section, $"Проекты/p1/К{i:000}.md", CatalogPage($"К{i:000}", new string('с', 150)));
+        foreach (var t in CandidateTitles)
+            Write(Section, $"Проекты/p1/{t.Replace(' ', '-')}.md", BigCandidatePage(t));
+        // «Прежний план был остаться на Windows» — цитата сноски [^s1] страницы «Сущность»,
+        // валидатор сверяет её с текстом окна при append.
+        var tail = "\n" + Quote1 + "\nПрежний план был остаться на Windows\n" + string.Join("\n", CandidateTitles);
+        window = new string('а', windowChars - tail.Length) + tail;
+    }
+
+    // Бюджет входа места — формула LlamaServerClient.InputBudgetChars, скопирована здесь
+    // (internal для сборочного Llm — из Notes.Tests не видна; живая точка формулы держится
+    // тестом Llm.Tests, CheapTextRunnerInputOverflowTests.cs:145). Числа — из записи
+    // каталога wiki-nightly; связь с записью проверяется отдельным assert'ом.
+    private static (int NumCtx, int NumPredict, int Budget) NightlyBudget()
+    {
+        var spec = LocalActionCatalog.Find(LocalActionCatalog.WikiNightly)!;
+        spec.NumCtx.Should().Be(65_536, "бюджет посчитан по этой записи каталога");
+        spec.NumPredict.Should().Be(16_384, "место изменилось — правь и тест");
+        return (spec.NumCtx!.Value, spec.NumPredict!.Value,
+            (spec.NumCtx!.Value - spec.NumPredict!.Value) * 3 - 256); // = 147 200
+    }
+
+    [Fact]
+    public async Task НагруженнаяНочь_ПятьКрупныхСтраниц_ПромптВБюджетеМеста_МодельЗвалась()
+    {
+        // MG2-CAP c3: с потолком CandidatePageMaxChars блок пяти страниц не больше
+        // 5×(8000+21) — подъём NumPredict (16384) не обменивается на отказ окон по входу.
+        // Мутация «снять потолок» (existingPages без обрезки, строка в WikiIngestService):
+        // тот же промпт вырастает с 146 606 до 167 607 симв. — над бюджетом 147 200, и
+        // LocalInputBudget в FakeLlm бросает LocalInputOverflowException как раннер: model
+        // не звалась, OutcomeApplied и все asserts блока красные (проверено на копии дерева,
+        // 02.12: «вход окна не влезает в контекст движка: 167607 симв. при бюджете 147200»).
+        var budget = NightlyBudget().Budget;
+        WriteLoadedSection(85_000, out var window);
+        var llm = new FakeLlm(WikiSynthJson.Append(PageTitle, Claim1, Quote1)) { LocalInputBudget = NightlyBudget() };
+
+        var res = await Sut(llm).IngestAsync(User,
+            new("session", "session:s1#m1-9", CardPath, window, Section, null),
+            actionKey: LocalActionCatalog.WikiNightly);
+
+        res.Outcome.Should().Be(WikiIngestService.OutcomeApplied, res.Reason);
+        llm.Calls.Should().ContainSingle().Which.Pass.Should().Be("S");
+        var prompt = llm.Calls[0].Prompt;
+        prompt.Length.Should().BeLessOrEqualTo(budget,
+            "весь вход — окно + каталог + блок страниц + инструкция — не больше бюджета места");
+        res.CatalogChars.Should().BeGreaterThan(13_000)
+            .And.BeLessOrEqualTo(WikiIngestService.PromptCatalogMaxChars,
+                "каталог дошёл до своего потолка — он тоже часть этого бюджета");
+        System.Text.RegularExpressions.Regex.Matches(prompt, "…\\(страница обрезана\\)").Count
+            .Should().Be(5, "каждая из пяти страниц обрезана по потолку, и обрезание видно модели");
+        prompt.Should().NotContain(BodyTailMarker, "тело дальше CandidatePageMaxChars в промпт не входит")
+            .And.Contain("## Хронология", "начало страниц (шапка, заголовок, сводка) — в промпте");
+    }
+
+    [Fact]
+    public async Task НагруженнаяНочь_ТотЖеРазделОкноКрупнее_ОтказВходаМодельНеЗвалась()
+    {
+        // Обратная проба к предыдущему тесту, на живом коде: та же конфигурация, окно +10 000 —
+        // промпт перерастает бюджет (156 606 > 147 200), и раннер отказывает до модели.
+        // FakeLlm с LocalInputBudget повторяет поведение раннера: настоящий
+        // LocalInputOverflowException с фактической длиной промпта, до ответа и до Calls.
+        // Смысл пары: при одном и том же разделе и страницах исход решает размер входа —
+        // с потолком страниц конфигурация 85k влезает (тест выше), без него она же была бы
+        // на этой стороне (мутация «снять потолок» красит тот тест, не этот).
+        var budget = NightlyBudget().Budget;
+        WriteLoadedSection(95_000, out var window);
+        var llm = new FakeLlm(WikiSynthJson.Append(PageTitle, Claim1, Quote1)) { LocalInputBudget = NightlyBudget() };
+
+        var res = await Sut(llm).IngestAsync(User,
+            new("session", "session:s1#m1-9", CardPath, window, Section, null),
+            actionKey: LocalActionCatalog.WikiNightly);
+
+        res.Outcome.Should().Be(WikiIngestService.OutcomeRejected, res.Reason);
+        res.Reason.Should().StartWith("синтез: вход окна не влезает в контекст движка")
+            .And.Contain($"при бюджете {budget}");
+        llm.Calls.Should().BeEmpty("переполнение отказывает до обращения к движку");
+    }
+
     // ── подмена модели ──
 
     private sealed class FakeLlm : ICheapTextRunner
@@ -836,6 +988,11 @@ public class WikiIngestSynthTests : IDisposable
         // usage=null, как тело по умолчанию шва, то есть прежнее поведение всех тестов файла.
         public Exception? ThrowOnLocal { get; init; }
         public long? LocalOutputTokens { get; init; }
+
+        // MG2-CAP: поведение fail-closed места (CheapTextRunner.RunOnClientAsync): промпт
+        // над бюджетом — настоящий LocalInputOverflowException с ФАКТИЧЕСКОЙ длиной промпта,
+        // до ответа и до записи в Calls. Числа кортежа — из записи каталога, их передаёт тест.
+        public (int NumCtx, int NumPredict, int Budget)? LocalInputBudget { get; init; }
 
         private readonly Dictionary<string, Queue<string>> _answers = new();
 
@@ -865,6 +1022,8 @@ public class WikiIngestSynthTests : IDisposable
         public Task<OneShotResult?> RunLocalOrChosenDetailedAsync(string actionKey, string prompt,
             string? ownerId = null, object? jsonFormat = null, CancellationToken ct = default)
         {
+            if (LocalInputBudget is ({ } ctx, { } pred, { } budget) && prompt.Length > budget)
+                throw new LocalInputOverflowException(prompt.Length, budget, ctx, pred);
             if (ThrowOnLocal is { } ex)
                 throw ex;
             var text = Answer(actionKey, prompt, "local");

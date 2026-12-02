@@ -12,6 +12,8 @@
 //    раз (это пишет хост JSVision, не наш код); Alt+X возвращает обычный терминал
 //    (exit-набор ровно один, код 0); SIGTERM во время экрана — тот же единственный
 //    exit-набор и conventional-код 143 (путь хоста: restore + выход);
+//  • второй Ctrl+C подряд в покое выходит кодом 0 (дефект Д1 живой приёмки: прямой
+//    stop() гасил цикл, а run() резолвится только quit-синком — процесс висел);
 //  • resize 50→80: на 50 колонках навигатора нет (компактная форма B с Dialog'ом),
 //    после смены размера панель «Проекты» снова на экране (полный кадр библиотеки);
 //  • wheel над лентой меняет прокрутку (нижние строки истории становятся видимыми);
@@ -272,6 +274,26 @@ async function checkSignalTerm(serverUrl: string, dir: string): Promise<Outcome>
 }
 
 /**
+ * Второй Ctrl+C подряд в покое выходит (дефект Д1 живой приёмки): первый снимает
+ * черновик, второй — выход кодом 0. До правки второй Ctrl+C гасил цикл (loop.dispose),
+ * а run() резолвится только quit-синком: процесс висел до таймаута и не давал rc=0.
+ */
+async function checkCtrlCPairExit(serverUrl: string, dir: string): Promise<Outcome> {
+  const cmd = [
+    'stty rows 24 cols 80 < /dev/tty',
+    `timeout --foreground 20 node ${INDEX_TS} --tui --server ${serverUrl}`,
+    'rc=$?',
+    'echo "rc=$rc"',
+  ].join('\n');
+  // Фокус после сборки — на композере: текст идёт в него, Ctrl+C (0x03) — цепочка.
+  const run = await runPty(cmd, { XDG_CONFIG_HOME: dir }, [[2000, 'привет'], [2500, '\x03'], [3000, '\x03']]);
+  const out = run.out;
+  if (!out.includes('\x1b[?1049h')) return { ok: false, note: 'TUI не открылся' };
+  if (!out.includes('rc=0')) return { ok: false, note: 'второй Ctrl+C не вышел кодом 0 (процесс висел до таймаута)' };
+  return { ok: true, note: 'второй Ctrl+C подряд в покое — выход кодом 0' };
+}
+
+/**
  * Форма B по размеру терминала — два прогона: «нет до / есть после» в одном
  * непрерывном потоке diff'ов не измерить (панель появилась бы в выводе и без
  * resize, просто её ещё не было в кадре).
@@ -374,6 +396,7 @@ async function main(): Promise<void> {
     checks.push(['login-before-alternate', await checkLoginOrder(server.url)]);
     checks.push(['exit-alt-x-once', await checkExitAltX(server.url, dir)]);
     checks.push(['sigterm-once', await checkSignalTerm(server.url, dir)]);
+    checks.push(['ctrl-c-pair-exit', await checkCtrlCPairExit(server.url, dir)]);
     checks.push(['compact-at-50', await checkCompactAt50(server.url, dir)]);
     checks.push(['resize-split-50-to-80', await checkResizeSplitView(server.url, dir)]);
     checks.push(['feed-wheel-memo', await checkFeedWheelMemo(server.url, dir)]);

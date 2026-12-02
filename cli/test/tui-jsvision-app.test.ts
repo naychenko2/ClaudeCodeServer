@@ -312,12 +312,140 @@ test('Stop через StatusItem — ровно один interrupt', async () =>
 test('команды экрана зарегистрированы в реестре цикла (enabled/disabled — общий)', () => {
   const h = makeJvHarness({ width: 120, height: 40 });
   try {
-    // Disabled по состоянию: во время покоя jv.stop выключен, jv.send — при пустом черновике.
+    // Disabled по состоянии: во время покоя jv.stop выключен, jv.send — при пустом черновике.
     assert.equal(h.app.loop.isCommandEnabled(JvCommands.stop), false, 'jv.stop не должен быть enabled в покое');
     assert.equal(h.app.loop.isCommandEnabled(JvCommands.send), false, 'jv.send не должен быть enabled при пустом черновике');
     h.app.focusComposer();
     h.typeText('x');
     assert.equal(h.app.loop.isCommandEnabled(JvCommands.send), true, 'jv.send не включился при непустом черновике');
+  } finally {
+    h.app.stop();
+  }
+});
+
+// ── доработка CLI-TUI-18: дефекты живой приёмки (8cf46456) ─────────────────────
+
+test('навигатор: «Enter К списку» из фильтра ведёт фокус к первому непустому списку, Enter открывает чат', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    h.key('1', { alt: true }); // Alt+1 — фокус в навигатор (его фильтр)
+    h.key('enter'); // «Enter К списку»: ↓ в однострочном Input водит каретку, не список
+    await settle();
+    const frame = h.frameText();
+    assert.ok(frame.includes('Enter Открыть'), 'после Enter из фильтра статус не о списке');
+    h.key('enter'); // первый непустой список — проекты, первая строка — «Личное»
+    await settle();
+    assert.ok(h.frameText().includes('Личный чат'), 'выбор «Личного» не показал его чаты');
+    h.key('enter'); // фокус остался на списке проектов — следующий Enter снимает выбор
+    await settle();
+    h.key('tab'); // Tab от списка проектов — к списку чатов
+    h.key('enter'); // Enter по фокусной строке чата — открытие
+    await settle();
+    assert.deepEqual(h.log.opened, ['c1'], 'Enter по строке чата не открыл её');
+    const opened = h.frameText();
+    assert.ok(opened.includes('Личное · Личный чат'), 'шапка не о открытом чате');
+    assert.ok(opened.includes('Enter Открыть'), 'статус не о выделенной строке чата');
+    assert.ok(!opened.includes('Ctrl+F Фильтр'), 'модель проектов при выделенной строке чата');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('навигатор: чат открывается и двойным кликом в Dialog’е на 50 колонках', async () => {
+  const h = makeJvHarness({ width: 50, height: 24 });
+  try {
+    h.key('1', { alt: true }); // компактная форма — Dialog «Проекты и чаты»
+    await settle();
+    assert.ok(h.frameText().includes('Проекты и чаты'), 'Alt+1 не открыл Dialog');
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null, 'чата нет в Dialog’е');
+    h.doubleClick(chat!.x, chat!.y);
+    await settle();
+    assert.deepEqual(h.log.opened, ['c1'], 'двойной клик в Dialog’е не открыл чат');
+    assert.ok(!h.frameText().includes('Проекты и чаты'), 'открытие из Dialog’а не закрыло сам Dialog');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('навигатор: «Личное» — personal-выбор реестра; шапка и статус без имени прежнего проекта', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const project = h.locate('AI Home');
+    assert.ok(project !== null);
+    h.doubleClick(project!.x, project!.y); // контекст — проект «AI Home»
+    await settle();
+    assert.ok(h.frameText().includes('AI Home · Новый чат'), 'шапка не о выбранном проекте');
+    const personal = h.locate('Личное');
+    assert.ok(personal !== null, '«Личного» нет в списке проектов');
+    h.doubleClick(personal!.x, personal!.y); // выбор «Личного» — /use personal, а не отказ
+    await settle();
+    // Выбор дошёл до реестра (тот же ContextStore, что читает REPL): пустой id личного
+    // ScopeRow в /use — «Проект не найден», и контекст остался бы о прежнем проекте.
+    assert.equal(h.context.current.projectId, null, 'выбор «Личного» не применился в контексте');
+    assert.ok(h.frameText().includes('Личное · Новый чат'), 'шапка осталась о прежнем проекте при списке личных чатов');
+    // Строка списка проектов «AI Home · 2» в кадре есть всегда — проверяем именно
+    // шапку и строку статуса, а не весь кадр.
+    const lines = h.frame();
+    const titleLine = lines.find((line) => line.includes('· Новый чат')) ?? '';
+    assert.ok(!titleLine.includes('AI Home'), 'имя прежнего проекта осталось в шапке');
+    const statusLineText = lines.find((line) => line.includes('в очереди')) ?? '';
+    assert.ok(statusLineText.includes('Личное'), 'строка статуса не о «Личном»');
+    assert.ok(!statusLineText.includes('AI Home'), 'имя прежнего проекта осталось в статусе');
+    assert.ok(h.frameText().includes('Личный чат'), 'чаты «Личного» не показаны');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('статус: пустой список чатов — область навигатора, а не «Enter Открыть» без строки', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const project = h.locate('Мастерская');
+    assert.ok(project !== null);
+    h.doubleClick(project!.x, project!.y); // «Мастерская» — один чат
+    await settle();
+    h.key('tab'); // фокус к списку чатов: там есть строка — модель чатов законна
+    await settle();
+    assert.ok(h.frameText().includes('Enter Открыть'), 'модель чатов при непустом списке');
+    // Пустой список при фокусе на списке: «Личное» без фильтра — два чата; с фильтром,
+    // не имеющим чата, — пуст. Текст ставится в буфер сигнала напрямую (тот же путь,
+    // что печать Input), не трогая фокус.
+    (h.app as unknown as { navFilter: { set(v: string): void } }).navFilter.set('нет-такого');
+    await settle();
+    const f = h.frameText();
+    assert.ok(!f.includes('Enter Открыть'), 'подсказка открытия при пустом списке');
+    assert.ok(f.includes('Alt+2 Разговор'), 'модель навигатора не показалась при пустом списке');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('фильтр: «Esc Очистить» в Dialog’е снимает текст, Dialog остаётся открытым', async () => {
+  const h = makeJvHarness({ width: 50, height: 24 });
+  try {
+    h.key('1', { alt: true });
+    await settle();
+    h.typeText('нет-такого'); // фокус после Alt+1 — на фильтре Dialog’а
+    await settle();
+    assert.ok(h.frameText().includes('Проекты и чаты'), 'фильтр закрыл Dialog раньше времени');
+    h.key('escape');
+    await settle();
+    const f = h.frameText();
+    assert.ok(f.includes('Проекты и чаты'), 'Esc закрыл Dialog вместо «Очистить»');
+    assert.ok(f.includes('AI Home'), 'текст фильтра не снялся — список остался пустым');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('композер: «Shift+Enter Строка» из статуса снята (живой терминал её не выполняет; поведение — в тесте Shift+Enter)', () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    h.app.focusComposer();
+    const f = h.frameText();
+    assert.ok(f.includes('Enter Отправить'), 'модель статуса композера не показана');
+    assert.ok(!f.includes('Shift+Enter'), 'подсказка переноса, которого живой терминал не даёт');
   } finally {
     h.app.stop();
   }

@@ -122,9 +122,13 @@ export function statusItemsFor(area: StatusArea, busy: boolean): View[] {
     feed: [statusItem('PgUp/Dn Листать'), statusItem('End Вниз'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
     // «Стоп» во время хода — команда, а не подсказка: её кликают из статуса и она та же,
     // что у меню и кнопки. Её greying — за реестром цикла (enableCommand).
+    // «Shift+Enter Строка» здесь нет намеренно: живой терминал в этой сборке Shift+Enter
+    // от Enter не отличает (декодер библиотеки даёт enter без shift, расширенный протокол
+    // клавиатуры хостом не включается) — обещать перенос, которого нет, значило бы
+    // врать про клавишу. Отправка — одна клавиша Enter; см. README, «Полноэкранный режим».
     composer: busy
       ? [statusItem('Enter В очередь'), statusItem('Esc Стоп', JvCommands.stop, 'Esc'), statusItem('~Ctrl+U~ Очередь', JvCommands.queue, 'Ctrl+U'), common]
-      : [statusItem('Enter Отправить'), statusItem('Shift+Enter Строка'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
+      : [statusItem('Enter Отправить'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
     tabs: [statusItem('Ctrl+PgUp/Dn Вкладки'), statusItem('Alt+Р/О/К Вкладки'), common],
     queue: [statusItem('Enter Вернуть в ввод'), statusItem('Del Убрать'), statusItem('~Alt+2~ Разговор', JvCommands.tabChat, 'Alt+2'), common],
     context: [statusItem('~Alt+2~ Разговор', JvCommands.tabChat, 'Alt+2'), statusItem('~Alt+1~ Навигатор', JvCommands.navigator, 'Alt+1'), common],

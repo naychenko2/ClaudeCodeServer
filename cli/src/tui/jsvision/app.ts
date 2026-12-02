@@ -57,6 +57,7 @@ import type {
 } from '@jsvision/ui';
 import type { Theme } from '@jsvision/core';
 
+import { PERSONAL_SCOPE_KEY } from '../../catalog/store.ts';
 import type { PendingMessage } from '../../protocol/serverMessages.ts';
 import type { SessionSnapshot } from '../../session/snapshot.ts';
 import type { CommandContext, CommandRegistry } from '../../terminal/commands.ts';
@@ -74,9 +75,12 @@ type QueueRow = { item: PendingMessage; index: number };
 
 /**
  * Композер: Enter экрана, а не редактора. Простой Enter не доходит до Editor.keymap
- * ('enter' → 'newLine') — он вызывает onEnter вызывающего; Shift+Enter идёт в super
- * и даёт строку (тот же смысл, что у Shift+Enter макета). Tab Memo пропускает сам
- * (memo.d.ts), поэтому Tab покидает композер и идёт по focusNext.
+ * ('enter' → 'newLine') — он вызывает onEnter вызывающего; Enter с флагом shift идёт
+ * в super и даёт строку — этот путь существует только там, где shift-флаг приходит
+ * (headless-прогон и тесты): живой терминал в этой сборке Shift+Enter от Enter не
+ * отличает (декодер библиотеки: CR → enter без shift; расширенный протокол клавиатуры
+ * хостом не включается), поэтому в живом клиенте отправка — одна клавиша. Tab Memo
+ * пропускает сам (memo.d.ts), поэтому Tab покидает композер и идёт по focusNext.
  */
 class ComposerMemo extends Memo {
   // Поля назначает вызывающий ПОСЛЕ конструктора: Memo в своём конструкторе уже зовёт
@@ -107,11 +111,13 @@ class ComposerMemo extends Memo {
 
 /**
  * Dialog разрешения: голые y/n — ответ (y — один раз, n — отклонить). Простой Enter —
- * default-кнопка «Отклонить»: безопасный Enter = deny. Esc и рамка-close — cancel,
- * который вызывающий тоже трактует как deny.
+ * отказ: он потребляется здесь явно, а не через default-кнопку библиотеки. Тот же
+ * смысл, что у REPL (пустой Enter = «отклонить»), и та же гарантия, что ответ уходит
+ * независимо от того, где в диалоге фокус и дошла ли клавиша до кнопки.
+ * Esc и рамка-close — cancel, который вызывающий тоже трактует как deny.
  */
 class PermissionDialog extends Dialog {
-  /** Голая y/n: модальный ответ без ожидания кнопки. Назначается после конструктора. */
+  /** y/n/Enter: модальный ответ без ожидания кнопки. Назначается после конструктора. */
   onAnswerKey: ((answer: 'y' | 'n') => void) | undefined = undefined;
 
   override onEvent(ev: DispatchEvent): void {
@@ -120,6 +126,45 @@ class PermissionDialog extends Dialog {
       ev.handled = true;
       this.onAnswerKey?.(inner.key);
       return;
+    }
+    // Enter — отказ, всегда. Голый Enter до кнопки доходит только когда его никто не
+    // съел раньше; здесь он не должен доходить ни до чего: ответ — этот шов.
+    if (inner.type === 'key' && inner.key === 'enter' && !inner.ctrl && !inner.alt) {
+      ev.handled = true;
+      this.onAnswerKey?.('n');
+      return;
+    }
+    super.onEvent(ev);
+  }
+}
+
+/**
+ * Фильтр навигатора (панель и Dialog): библиоте́чный Input не потребляет Enter/Esc, и
+ * они уходят мимо него: в панели — к окну (Esc — цепочка), в Dialog'е — к самому
+ * Dialog'у (Esc — закрыть слой). Статус обещает про фильтр «Enter К списку» и
+ * «Esc Очистить» — обе ветки здесь: пока фильтр в фокусе, Enter переносит фокус в
+ * первый непустой список, Esc снимает текст (диалог остаётся открытым). Без фокуса
+ * на фильтре клавиши ведут себя как прежде.
+ */
+class NavFilterInput extends Input {
+  /** Перенос фокуса в список. Назначает владелец фильтра. */
+  onEnterTo: (() => void) | undefined = undefined;
+  /** Снятие текста фильтра. Назначает владелец фильтра. */
+  onClear: (() => void) | undefined = undefined;
+
+  override onEvent(ev: DispatchEvent): void {
+    const inner = ev.event;
+    if (this.state.focused && inner.type === 'key' && !inner.ctrl && !inner.alt && !inner.shift) {
+      if (inner.key === 'enter' && this.onEnterTo !== undefined) {
+        ev.handled = true;
+        this.onEnterTo();
+        return;
+      }
+      if (inner.key === 'escape' && this.onClear !== undefined) {
+        ev.handled = true;
+        this.onClear();
+        return;
+      }
     }
     super.onEvent(ev);
   }
@@ -302,7 +347,7 @@ export class JvApp {
         // В этом экране кадр — следствие сигналов: отдельного планировщика кадра нет.
         // Обновление состояния (заголовок, очередь, строка статуса) — здесь.
         scheduleFrame: (): void => { this.refreshState(); },
-        requestStop: (): void => { this.stop(); },
+        requestStop: (): void => { this.requestExit(); },
       },
     });
     this.snapshotBinding = new SnapshotBinding({
@@ -427,6 +472,20 @@ export class JvApp {
     }
   }
 
+  /**
+   * Выход экрана — всегда через команду 'quit', не прямым stop(). Живой путь: run()
+   * резолвится только quit-синком библиотеки (app/run.js: quitState.resolve); stop()
+   * гасит цикл (dispose), но run() не резолвит — Promise.race в runTui не сходился,
+   * процесс висел с мёртвым вводом (дефект Д1 живой приёмки). Наш quit-хендлер делает
+   * stop(); headless-пути резолвера нет — там stop() вызывает тот же хендлер.
+   * Без запущенного цикла (ещё не собран) — stop() напрямую.
+   */
+  private requestExit(): void {
+    const loop = this.loopSafe();
+    if (loop === undefined) { this.stop(); return; }
+    loop.emitCommand(Commands.quit);
+  }
+
   /** Остановить экран: снять подписки и отсоединить дерево. Идемпотентен. */
   stop(): void {
     if (this.stopped) return;
@@ -472,7 +531,7 @@ export class JvApp {
   private buildNavigator(): Group {
     const host = new Group();
     host.setLayout({ direction: 'col' });
-    const filter = new Input({ value: this.navFilter, placeholder: 'Проект или чат…' });
+    const filter = new NavFilterInput({ value: this.navFilter, placeholder: 'Проект или чат…' });
     this.navFilterInput = filter;
     const projects = new ListView<ScopeRow>({
       items: this.catalogBinding.scopes,
@@ -491,6 +550,9 @@ export class JvApp {
     this.areaOf.set(filter, 'filter');
     this.areaOf.set(projects, 'projects');
     this.areaOf.set(chats, 'chats');
+    // «Enter К списку» из модели статуса: ↓ в однострочном Input водит каретку, а не
+    // список — без этой ветки Enter из фильтра не доходил до чатов (дефект Д2).
+    filter.onEnterTo = (): void => { this.focusFirstNavList(projects, chats); };
     // Смена фильтра — тот же путь, что сужает список в старом экране: setFilter перечитывает
     // сигналы текущего scope; поздний сигнал стора selected не меняет.
     filter.onMount(() => {
@@ -654,7 +716,7 @@ export class JvApp {
     } catch {
       // Отказ отклонения не меняет исход: экран всё равно выходит.
     }
-    this.loopSafe()?.emitCommand(Commands.quit);
+    this.requestExit();
   }
 
   /**
@@ -694,7 +756,11 @@ export class JvApp {
     dialog.add(at(new Text('Только этот запуск; «разрешить один раз» не создаёт правила.'), 1, 1, size.width - 2, 1));
     dialog.add(at(new Text(describe), 1, 3, size.width - 2, 1));
     const allow = at(new Button('~y~ Разрешить один раз', { command: Commands.yes }), 1, size.height - 4, Math.floor((size.width - 4) / 2), 2);
-    const deny = at(new Button('~n~ Отклонить Enter', { command: Commands.no, default: true }), Math.ceil((size.width - 2) / 2), size.height - 4, Math.floor((size.width - 4) / 2), 2);
+    // default: здесь нет намеренно: Enter — наш явный шов (PermissionDialog.onEvent), а не
+    // default-кнопка библиотеки. Живая приёмка (Д3) показала, что путь через кнопку в
+    // терминале не сработал, а путь клавиши 'n' — работал; ответ теперь идёт тем же
+    // швом, что работает. Кнопка кликабельна и без флага.
+    const deny = at(new Button('~n~ Отклонить Enter', { command: Commands.no }), Math.ceil((size.width - 2) / 2), size.height - 4, Math.floor((size.width - 4) / 2), 2);
     dialog.add(allow);
     dialog.add(deny);
     dialog.onAnswerKey = (answer: 'y' | 'n') => { this.loop.endModal<string>(answer === 'y' ? 'yes' : 'no'); };
@@ -716,6 +782,14 @@ export class JvApp {
   }
 
   // ————— Dialog'ы: поиск, навигатор, справка, команды —————
+
+  /** «Enter К списку»: фокус в первый непустой список навигатора (проекты, затем чаты). */
+  private focusFirstNavList(projects: View, chats: View): void {
+    const loop = this.loopSafe();
+    if (loop === undefined) return;
+    if (this.catalogBinding.scopes.peek().length > 0) { loop.focusInto(projects); return; }
+    if (this.catalogBinding.chats.peek().length > 0) { loop.focusInto(chats); }
+  }
 
   private async openSearchDialog(): Promise<void> {
     if (this.modalOpen) return;
@@ -763,12 +837,14 @@ export class JvApp {
     this.loop.focusInto(this.navHost);
   }
 
+  /** Ctrl+F — к фильтру (та же подсказка статуса): focusInto вернул бы прежний список. */
   private openFilter(): void {
     if (this.shape.mode === 'compact') {
       void this.openNavigatorDialog();
       return;
     }
-    this.loop.focusInto(this.navHost);
+    const filter = this.navFilterInput;
+    if (filter !== null) this.loop.focusView(filter);
   }
 
   private async openNavigatorDialog(): Promise<void> {
@@ -776,7 +852,7 @@ export class JvApp {
     this.modalOpen = true;
     const size = this.shape.dialog;
     const dialog = new Dialog({ title: ' Проекты и чаты ', width: size.width, height: size.height });
-    const input = at(new Input({ value: this.navFilter, placeholder: 'Проект или чат…' }), 1, 1, size.width - 2, 1);
+    const input = at(new NavFilterInput({ value: this.navFilter, placeholder: 'Проект или чат…' }), 1, 1, size.width - 2, 1);
     const projects = at(new ListView<ScopeRow>({
       items: this.catalogBinding.scopes,
       getText: (row) => `${row.name} · ${row.chatCount}`,
@@ -791,6 +867,15 @@ export class JvApp {
       selected: this.chatsSelected,
       onSelect: (_index, row) => { this.loop.endModal<string>('open'); void this.openChat(row.id); },
     }), 1, 4 + Math.floor((size.height - 5) / 2), size.width - 2, Math.floor((size.height - 5) / 2));
+    // Та же модель статуса, что у панели: области Dialog'а зарегистрированы на время Dialog'а
+    // и сняты с ним — статус говорит про выделенную строку, а не о прежней области.
+    this.areaOf.set(input, 'filter');
+    this.areaOf.set(projects, 'projects');
+    this.areaOf.set(chats, 'chats');
+    input.onEnterTo = (): void => { this.focusFirstNavList(projects, chats); };
+    // «Esc Очистить» в Dialog'е: пока фокус на фильтре, Esc снимает текст, а не закрывает
+    // слой (прежний путь — Esc Dialog'а, и он закрывал диалог: дефект Д2).
+    input.onClear = (): void => { this.navFilter.set(''); };
     dialog.add(input);
     dialog.add(projects);
     dialog.add(chats);
@@ -800,6 +885,7 @@ export class JvApp {
     } finally {
       this.window.remove(dialog);
       this.modalOpen = false;
+      for (const view of [input, projects, chats]) this.areaOf.delete(view);
     }
   }
 
@@ -814,8 +900,10 @@ export class JvApp {
       'Ctrl+K — глобальный поиск · Ctrl+U — очередь',
       'Ctrl+N — новый чат · Ctrl+T — сменить тему без потери состояния',
       'Alt+1…3 — навигатор / разговор / контекст',
-      'Enter в Memo — отправить; во время хода — в очередь. Shift+Enter — строка',
+      'Enter в композере — отправить; во время хода — в очередь (одна клавиша:',
+      'Shift+Enter живым терминалом от Enter не отличается — перенос не обещаем)',
       '↑↓ — фокус, Enter/двойной клик — открыть (фокус и выбор различны)',
+      'Фильтр навигатора: Enter — к списку, Esc — очистить',
       'Esc — закрыть слой; во время хода — остановить',
     ];
     let y = 1;
@@ -876,16 +964,18 @@ export class JvApp {
 
   /** Перечитать производное состояние: заголовок, очередь, строка статуса, доступность команд. */
   private refreshState(): void {
-    const context = this.options.commandContext.ctx.current;
-    const chatName = context.chat?.name ?? 'Новый чат';
-    // Заголовок окна — один владелец: Signal Window.title, его рисует рамка.
-    this.window.title.set(`${context.projectName} · ${chatName}`);
+    const chatName = this.options.commandContext.ctx.current.chat?.name ?? 'Новый чат';
+    const scopeName = this.titleScopeName();
+    // Заголовок окна — один владелец: Signal Window.title, его рисует рамка. Имя scope —
+    // текущий выбранный (тот же, чьи чаты показывает навигатор): при «Личном» в нём нет
+    // имени прежнего проекта (дефект Д2: шапка «QA-проект» при списке личных чатов).
+    this.window.title.set(`${scopeName} · ${chatName}`);
 
     const busy = this.options.live.isBusy();
     this.busySignal.set(busy);
     const pending = this.snapshotBinding.snapshot().pending;
     this.queueRows.set(pending.map((item, index) => ({ item, index })));
-    this.statusText.set(`${context.projectName} · ${pending.length} в очереди · ${this.options.catalog.searchChats('').chatIds.length} чатов`);
+    this.statusText.set(`${scopeName} · ${pending.length} в очереди · ${this.options.catalog.searchChats('').chatIds.length} чатов`);
 
     const loop = this.loopSafe();
     if (loop === undefined) return;
@@ -926,11 +1016,30 @@ export class JvApp {
     while (view !== null) {
       const area = this.areaOf.get(view);
       if (area !== undefined) {
-        if (area !== this.statusArea) this.setStatusArea(area);
+        const resolved = this.areaWithFocusedRow(area);
+        if (resolved !== this.statusArea) this.setStatusArea(resolved);
         return;
       }
       view = view.parent;
     }
+  }
+
+  /**
+   * Модель списка говорит про выделенную строку («Enter Открыть») — она уместна только
+   * когда строка есть. Пустой список (или фокус за его концом) — область навигатора,
+   * а не подсказка про открытие, которой нельзя воспользоваться (дефект Д2: статус
+   * оставался «проектов» при пустом списке чатов).
+   */
+  private areaWithFocusedRow(area: StatusArea): StatusArea {
+    if (area === 'projects') {
+      const index = this.projectsFocus.peek();
+      return index >= 0 && index < this.catalogBinding.scopes.peek().length ? 'projects' : 'nav';
+    }
+    if (area === 'chats') {
+      const index = this.chatsFocus.peek();
+      return index >= 0 && index < this.catalogBinding.chats.peek().length ? 'chats' : 'nav';
+    }
+    return area;
   }
 
   private setStatusArea(area: StatusArea): void {
@@ -943,13 +1052,29 @@ export class JvApp {
   private async selectScope(row: ScopeRow): Promise<void> {
     this.catalogBinding.selectScope(row.scopeKey);
     // Выбор scope в списке — это ещё и выбор контекста существующей /use:
-    // тот же реестр, что читает REPL.
-    await this.actions.openProject(row.projectId);
+    // тот же реестр, что читает REPL. «Личное» — personal-путь реестра ('/use personal'):
+    // строка личного ScopeRow несёт пустой projectId, а он в /use не «Личное» —
+    // выбор молча оставил бы контекст прежнего проекта (шапка не о показанных чатах).
+    const personal = row.scopeKey === PERSONAL_SCOPE_KEY;
+    await this.actions.openProject(personal ? PERSONAL_SCOPE_KEY : row.projectId);
   }
 
   private async openChat(chatId: string): Promise<void> {
     // Открытие в полёте и отказ — за TuiActions (isOpenInFlight, reportCommandError).
     await this.actions.openChat(chatId);
+  }
+
+  /**
+   * Имя текущего scope для шапки и строки статуса — тот же выбранный, чьи чаты
+   * показывает навигатор (selectedScope в catalog-adapter). «Личное» — короткая
+   * подпись личного scope (та же, что в списке и в старом экране), а не реестровый
+   * PERSONAL_LABEL с суффиксом «· чаты без проекта».
+   */
+  private titleScopeName(): string {
+    const scopeKey = this.catalogBinding.selectedScope();
+    if (scopeKey === PERSONAL_SCOPE_KEY) return 'Личное';
+    const projectId = scopeKey.slice('project:'.length);
+    return this.options.catalog.project(projectId)?.name ?? this.options.commandContext.ctx.current.projectName;
   }
 
   private onChatOpened(chatId: string): void {

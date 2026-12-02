@@ -9,6 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { PendingMessage } from '../src/protocol/serverMessages.ts';
+import { JvCommands } from '../src/tui/jsvision/commands.ts';
 import { makeJvHarness } from './helpers/jsvision-harness.ts';
 
 /** Строка очереди для DataGrid — тот же PendingMessage, что приносит сервер. */
@@ -122,6 +123,49 @@ test('lifecycle: в покое первый Ctrl+C снимает чернови
   }
 });
 
+test('lifecycle: выход по Ctrl+C/«/quit» идёт командой quit — живой run() резолвится только её sink’ом (Д1)', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    // Живой путь: run() резолвится quit-синком библиотеки; прямой stop() (loop.dispose)
+    // run() не резолвит — процесс висел с мёртвым вводом (дефект Д1 живой приёмки).
+    // Headless это видно по dispatch команды: без неё — выход не живым путём.
+    let quitDispatched = 0;
+    const off = h.app.loop.onCommand(JvCommands.quit, () => { quitDispatched += 1; });
+    try {
+      h.app.focusComposer();
+      h.typeText('черновик');
+      h.key('c', { ctrl: true }); // первый в покое — снять черновик
+      await settle();
+      assert.equal(quitDispatched, 0, 'первый Ctrl+C уже решил выход');
+      h.key('c', { ctrl: true }); // второй подряд — выход
+      await settle();
+      assert.equal(quitDispatched, 1, 'второй Ctrl+C не вышел через команду quit');
+      assert.equal(h.live.listenerCount(), 0, 'выход через quit не остановил экран');
+    } finally {
+      off();
+    }
+  } finally {
+    h.app.stop();
+  }
+  const h2 = makeJvHarness({ width: 120, height: 40 });
+  try {
+    let quitDispatched = 0;
+    const off = h2.app.loop.onCommand(JvCommands.quit, () => { quitDispatched += 1; });
+    try {
+      h2.app.focusComposer();
+      h2.typeText('/quit');
+      h2.key('enter'); // та же гарантия для «/quit» в композере
+      await settle();
+      assert.equal(quitDispatched, 1, '«/quit» в композере не вышел через команду quit');
+      assert.equal(h2.live.listenerCount(), 0, '«/quit» не остановил экран');
+    } finally {
+      off();
+    }
+  } finally {
+    h.app.stop();
+  }
+});
+
 test('lifecycle: permission — глобальный вход Esc не сломал безопасный ответ (Esc и Enter = deny, y = allow)', async () => {
   const h = makeJvHarness({ width: 120, height: 40 });
   try {
@@ -145,6 +189,32 @@ test('lifecycle: permission — глобальный вход Esc не слом�
     assert.deepEqual(h2.log.permissionAnswers, ['y'], 'голая y не ответила «разрешить один раз»');
   } finally {
     h2.app.stop();
+  }
+});
+
+test('lifecycle: после ответа разрешения лента продолжает обновляться новыми снимками (Д6)', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    h.live.setBusy(true);
+    h.live.publish({ permissionCount: 1, permission: { toolName: 'Write', toolInput: null } });
+    await settle();
+    assert.ok(h.frameText().includes('Разрешение инструмента'), 'карточка не открылась');
+    h.key('n');
+    await settle();
+    assert.deepEqual(h.log.permissionAnswers, ['n'], 'ответ не ушёл');
+    assert.ok(!h.frameText().includes('Разрешение инструмента'), 'карточка осталась после ответа');
+    // Следующий ход: снимник с его строками — они обязаны дойти до ленты.
+    h.live.setBusy(true);
+    h.live.publish({ feed: [
+      { kind: 'print', text: 'Вы: долгий ход', style: 'plain' },
+      { kind: 'status', text: 'Итог: success · 1.0 с', style: 'muted', event: true },
+    ] });
+    await settle();
+    const f = h.frameText();
+    assert.ok(f.includes('Вы: долгий ход'), 'реплика после ответа разрешения не вошла в ленту');
+    assert.ok(f.includes('Итог: success'), 'итог хода не в ленте');
+  } finally {
+    h.app.stop();
   }
 });
 

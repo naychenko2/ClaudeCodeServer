@@ -21,19 +21,30 @@ namespace ClaudeHomeServer.Controllers;
 [Authorize(Roles = "admin")]
 [Route("api/usage/plans")]
 [SubsystemUsage("llm")]
-public class UsagePlansController(ProviderPlanService plans) : ControllerBase
+public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore store) : ControllerBase
 {
     // Границы даты оплаты по разрезу: сегодня минус год / плюс три года. Текст 400 —
     // формулировка макета §2.6.
     private const int MaxFutureYears = 3;
     private const int MaxPastYears = 1;
 
+    private const string ScopeReminder = "reminder";
+
     // Карточки планов (план + расчёт) и кандидаты без плана — одним ответом; отдельного
     // запроса кандидатов нет. Spend выключена — analyticsAvailable=false и вердикт
     // «аналитика выключена» в строках, не 500.
+    // scope=reminder — ЛЁГКИЙ ответ для глобальной полосы-напоминания (прецедент
+    // GET /api/usage?scope=limits): только строки «платим в ближайшие сутки», без прогноза,
+    // балансов и кандидатов. Проекция — прямо из снимка стора: без балансов и прогноза
+    // идти в ProviderPlanService не за чем, а его «аналитика выключена» полосе не нужна.
+    // Серверный кэш здесь не заводим (осознанное отклонение от §8 макета): снимок стора
+    // неизменяем, проекция стоит микросекунды, а кэш заморозил бы today/daysUntil.
     [HttpGet]
-    public async Task<IActionResult> Get(CancellationToken ct) =>
-        Ok(await plans.GetSnapshotAsync(ct));
+    public async Task<IActionResult> Get([FromQuery] string? scope = null, CancellationToken ct = default) {
+        if (string.Equals(scope, ScopeReminder, StringComparison.OrdinalIgnoreCase))
+            return Ok(BuildReminder());
+        return Ok(await plans.GetSnapshotAsync(ct));
+    }
 
     // Создать или заменить план. Для правки существующего updatedAt обязателен: это версия
     // оптимистической конкуренции (свежая — из GET). Расхождение с хранимым — 409
@@ -106,6 +117,35 @@ public class UsagePlansController(ProviderPlanService plans) : ControllerBase
     // Машинный код ошибки стора → HTTP: конфликт версии — 409, нет плана — 404,
     // неваливная запись — 400, отказ диска — 500. Код наружу — как есть ("plan_conflict"):
     // по нему фронт различает «перезагрузить и править заново» и «исправь поле».
+    // Лёгкая проекция полосы-напоминания: только автопродлеваемые планы с датой оплаты
+    // «сегодня/завтра» (daysUntil ≤ 1, просрочка включается). Даты — UTC: сервер считает
+    // today и daysUntil, клиент из локальных часов «завтра/сегодня» не выводит.
+    // store.All — цельный неизменяемый снимок (стор заменяет его целиком при записи):
+    // частично записанного плана читатель не видит, блокировка не нужна. DTO-строки —
+    // новые объекты, живых ссылок стора в ответе нет.
+    private ReminderResponse BuildReminder() {
+        var asOf = DateTime.UtcNow;
+        var today = DateOnly.FromDateTime(asOf);
+        var due = new List<ReminderItem>();
+        foreach (var p in store.All) {
+            if (!p.AutoRenew) continue;
+            var daysUntil = p.NextPaymentDate.DayNumber - today.DayNumber;
+            if (daysUntil > 1) continue;
+            due.Add(new ReminderItem(
+                p.Kind, p.Key,
+                string.IsNullOrWhiteSpace(p.DisplayName) ? p.Key : p.DisplayName,
+                p.NextPaymentDate, p.Period, p.AutoRenew, p.Amount, p.Currency, daysUntil));
+        }
+        due.Sort((a, b) => {
+            var c = a.NextPaymentDate.CompareTo(b.NextPaymentDate);
+            if (c != 0) return c;
+            c = string.Compare(a.DisplayName, b.DisplayName, StringComparison.Ordinal);
+            if (c != 0) return c;
+            return string.Compare(a.Key, b.Key, StringComparison.Ordinal);
+        });
+        return new ReminderResponse(asOf, today, due, due.Count, HasMore: false);
+    }
+
     private IActionResult WriteError(string? error) => error switch {
         ProviderPlanStore.ConflictError => StatusCode(409, new { error }),
         "plan_not_found" => NotFound(new { error }),
@@ -132,4 +172,27 @@ public class UsagePlansController(ProviderPlanService plans) : ControllerBase
     // Тело close-period: только версия правки (для конкуренции с одновременным PUT).
     // Измеренные значения периода собирает сервер, не клиент.
     public sealed record ClosePeriodRequest(DateTime? UpdatedAt);
+
+    // Ответ scope=reminder: строки «платим в ближайшие сутки» для глобальной полосы.
+    // asOf — момент расчёта (ISO-UTC), today — дата UTC, по которой считается daysUntil;
+    // totalDue — ровно due.Count; hasMore — загotovка пагинации (в v1 всегда false).
+    public sealed record ReminderResponse(
+        DateTime AsOf,
+        DateOnly Today,
+        IReadOnlyList<ReminderItem> Due,
+        int TotalDue,
+        bool HasMore);
+
+    // Строка напоминания: daysUntil считает сервер (NextPaymentDate − today в UTC-датах);
+    // 0 — сегодня, 1 — завтра, <0 — просрочка. displayName — DisplayName плана, пусто — Key.
+    public sealed record ReminderItem(
+        string Kind,
+        string Key,
+        string DisplayName,
+        DateOnly NextPaymentDate,
+        string Period,
+        bool AutoRenew,
+        double Amount,
+        string? Currency,
+        int DaysUntil);
 }

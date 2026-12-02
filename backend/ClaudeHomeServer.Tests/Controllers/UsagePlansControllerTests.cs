@@ -66,8 +66,11 @@ public class UsagePlansControllerTests
 
     private static object PlanBody(string unit, DateOnly payDate, string period = "month",
         double? limit = null, double? remaining = null, double? amount = null,
-        string? currency = null, DateTime? updatedAt = null) =>
-        new { unit, period, nextPaymentDate = payDate, limit, remaining, amount, currency, updatedAt };
+        string? currency = null, DateTime? updatedAt = null, bool? autoRenew = null) =>
+        new { unit, period, nextPaymentDate = payDate, limit, remaining, amount, currency, updatedAt, autoRenew };
+
+    private static async Task<JsonElement> Reminder(HttpClient c) =>
+        await c.GetFromJsonAsync<JsonElement>("/api/usage/plans?scope=reminder");
 
     private static DateOnly Today(int plusDays = 10) => DateOnly.FromDateTime(DateTime.UtcNow).AddDays(plusDays);
 
@@ -407,5 +410,111 @@ public class UsagePlansControllerTests
         // сдвига зависит от порядка двух операций — она не критерий этого теста.
         FindPlan(await Snapshot(c), "deepseek").GetProperty("closedPeriods").EnumerateArray()
             .Should().HaveCount(1);
+    }
+
+    // === scope=reminder: лёгкая ветка для глобальной полосы-напоминания (Б5) ===
+
+    [Fact]
+    public async Task ЛёгкаяВетка_НеАдмину_403() {
+        using var f = NewFactory();
+        (await Plain(f).GetAsync("/api/usage/plans?scope=reminder")).StatusCode
+            .Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task ЛёгкаяВетка_БезПланов_ПустойDue_ИНепустыеМетки() {
+        using var f = NewFactory();
+        var r = await Reminder(Admin(f));
+
+        r.GetProperty("due").EnumerateArray().Should().BeEmpty();
+        r.GetProperty("totalDue").GetInt32().Should().Be(0);
+        r.GetProperty("hasMore").GetBoolean().Should().BeFalse();
+
+        // даже без планов полосе нужны даты: today — «yyyy-MM-dd» UTC,
+        // asOf — полная ISO-UTC-метка (тот же формат, что в ответе Б4).
+        var today = r.GetProperty("today").GetString();
+        today.Should().NotBeNullOrWhiteSpace();
+        Regex.IsMatch(today!, @"^\d{4}-\d{2}-\d{2}$").Should().BeTrue($"today: {today}");
+        AssertIsoUtc(r.GetProperty("asOf").GetString(), "asOf");
+    }
+
+    [Fact]
+    public async Task ЛёгкаяВетка_ФильтрИПорядок_РовноАвтопродлённыеДоЗавтра() {
+        using var f = NewFactory();
+        var c = Admin(f);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+
+        (await c.PutAsJsonAsync("/api/usage/plans/subscription/rem-tomorrow",
+            PlanBody("quota", today.AddDays(1)))).EnsureSuccessStatusCode();
+        (await c.PutAsJsonAsync("/api/usage/plans/subscription/rem-today",
+            PlanBody("quota", today))).EnsureSuccessStatusCode();
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/rem-overdue",
+            PlanBody("money", today.AddDays(-5), currency: "USD"))).EnsureSuccessStatusCode();
+        // tomorrow but without auto-renew — the server doesn't pay it itself, the strip doesn't remind;
+        // in three days — out of the window.
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/rem-no-auto",
+            PlanBody("money", today.AddDays(1), autoRenew: false))).EnsureSuccessStatusCode();
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/rem-far",
+            PlanBody("money", today.AddDays(3)))).EnsureSuccessStatusCode();
+
+        var r = await Reminder(c);
+        var due = r.GetProperty("due").EnumerateArray().ToList();
+        due.Should().HaveCount(3, "only auto-renew ones: rem-no-auto and rem-far are not included");
+        r.GetProperty("totalDue").GetInt32().Should().Be(3);
+
+        // order by nextPaymentDate, not by insertion order: overdue, today, tomorrow.
+        due[0].GetProperty("key").GetString().Should().Be("rem-overdue");
+        due[0].GetProperty("daysUntil").GetInt32().Should().Be(-5, "overdue — negative");
+        due[1].GetProperty("key").GetString().Should().Be("rem-today");
+        due[1].GetProperty("daysUntil").GetInt32().Should().Be(0, "today — zero");
+        due[2].GetProperty("key").GetString().Should().Be("rem-tomorrow");
+        due[2].GetProperty("daysUntil").GetInt32().Should().Be(1, "tomorrow — one");
+
+        // the payment line needs the plan's fields; empty DisplayName — Key (the strip
+        // doesn't come up with its own names).
+        due[0].GetProperty("kind").GetString().Should().Be("provider");
+        due[0].GetProperty("currency").GetString().Should().Be("USD");
+        due[2].GetProperty("displayName").GetString().Should().Be("rem-tomorrow");
+        due[2].GetProperty("period").GetString().Should().Be("month");
+        due[2].GetProperty("autoRenew").GetBoolean().Should().BeTrue();
+        due[2].GetProperty("nextPaymentDate").GetString()
+            .Should().Be(today.AddDays(1).ToString("yyyy-MM-dd"));
+    }
+
+    [Fact]
+    public async Task ЛёгкаяВетка_DaysUntil_ПоДнямАбсолютным_ГраницаМесяцаНеЛомает() {
+        using var f = NewFactory();
+        var c = Admin(f);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        // first day of next month: absolute daysUntil = (last day of month − today) + 1 —
+        // only ≤1 at the end of the month. the "month's number" difference is always 1−day ≤1,
+        // so this plan makes that calculation red: either an extra line or a negative daysUntil.
+        var firstNextMonth = today.AddMonths(1).AddDays(1 - today.Day);
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/rem-edge",
+            PlanBody("money", firstNextMonth))).EnsureSuccessStatusCode();
+
+        var due = (await Reminder(c)).GetProperty("due").EnumerateArray()
+            .Where(x => x.GetProperty("key").GetString() == "rem-edge").ToList();
+        var atMonthEnd = today.Day == DateTime.DaysInMonth(today.Year, today.Month);
+        due.Should().HaveCount(atMonthEnd ? 1 : 0,
+            "first day of next month is due only on the last day of the month");
+        if (atMonthEnd) due[0].GetProperty("daysUntil").GetInt32().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ЛёгкаяВетка_ДешевыйОтвет_БезТяжёлыхПолейБ4() {
+        using var f = NewFactory();
+        var c = Admin(f);
+        (await c.PutAsJsonAsync("/api/usage/plans/subscription/claude",
+            PlanBody("quota", DateOnly.FromDateTime(DateTime.UtcNow)))).EnsureSuccessStatusCode();
+
+        var raw = await (await c.GetAsync("/api/usage/plans?scope=reminder")).Content.ReadAsStringAsync();
+        foreach (var heavy in new[] { "windowForecast", "avgPct", "candidates", "balances" })
+            raw.Should().NotContain(heavy, "the lightweight response is not a full B4 DTO");
+
+        // the full branch on the same route — unchanged (the scope branch doesn't touch it).
+        var full = await Snapshot(c);
+        full.GetProperty("plans").EnumerateArray().Should().HaveCount(1);
+        full.GetProperty("candidates").ValueKind.Should().NotBe(JsonValueKind.Null);
     }
 }

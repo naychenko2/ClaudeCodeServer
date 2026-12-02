@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 
 import type { PendingMessage } from '../src/protocol/serverMessages.ts';
 import { JvCommands } from '../src/tui/jsvision/commands.ts';
-import { makeJvHarness } from './helpers/jsvision-harness.ts';
+import { STATUS_ROLE_KEYS, aiHomeThemes } from '../src/tui/jsvision/theme.ts';
+import { makeJvHarness, type JvHarness } from './helpers/jsvision-harness.ts';
 
 /** Кадр очереди — тот же PendingMessage, что приносит сервер. */
 function pendingMsg(id: string, text: string): PendingMessage {
@@ -29,6 +30,12 @@ async function settle(): Promise<void> {
 }
 
 const count = (text: string, needle: string): number => text.split(needle).length - 1;
+
+/** Цвет ячейки кадра (1-based, как locate): доказательство «роль темы дорисована до экрана». */
+function cellColor(h: JvHarness, x: number, y: number): { fg: string; bg: string } {
+  const cell = h.app.loop.renderRoot.buffer().rows()[y - 1]![x - 1]!;
+  return { fg: String(cell.fg), bg: String(cell.bg) };
+}
 
 test('120×40: один Window, SplitView с разделителем, три вкладки', () => {
   const h = makeJvHarness({ width: 120, height: 40 });
@@ -540,6 +547,93 @@ test('guard открытия: пока первый /use в полёте, вто
     assert.ok(after.includes('Проектный чат'), 'список не о A после release');
     assert.equal(h.context.current.projectId, 'p1', 'контекст не о A');
     assert.equal(useCalls, 1, 'подавленный intent дошёл до реестра');
+  } finally {
+    h.app.stop();
+  }
+});
+
+// ── CLI-W2-4: цветовые роли и конкурентность смены темы ─────────────────────────
+
+test('тема: 100 переключений light/dark не пересоздают дерево и не плодят слушателей; поздний кадр тему не откатывает', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const loop = h.app.loop;
+    const renderRoot = loop.renderRoot;
+    const rootView = (renderRoot as unknown as { rootView: unknown }).rootView;
+    const listenersBefore = h.live.listenerCount();
+    const frameBefore = h.frameText();
+
+    for (let i = 0; i < 100; i += 1) h.key('t', { ctrl: true });
+    await settle();
+
+    // Чётное число — исходная тема; цикл, render root и дерево — те же объекты:
+    // setTheme меняет карту ролей, а не конструкцию (мутация «пересобрать дерево
+    // при смене темы» краснит ровно эту проверку).
+    assert.equal(h.app.theme, 'light', 'чётное число переключений не вернуло исходную тему');
+    assert.equal(h.app.loop, loop, 'смена темы пересоздала цикл');
+    assert.equal(h.app.loop.renderRoot, renderRoot, 'смена темы пересоздала render root');
+    assert.equal((h.app.loop.renderRoot as unknown as { rootView: unknown }).rootView, rootView, 'смена темы пересоздала дерево');
+    assert.equal(h.live.listenerCount(), listenersBefore, 'смена темы приплодила слушателей');
+    assert.equal(h.frameText(), frameBefore, '100 переключений изменили кадр');
+
+    // Поздний кадр старого снимника не меняет выбранную тему.
+    h.key('t', { ctrl: true });
+    await settle();
+    assert.equal(h.app.theme, 'dark', 'Ctrl+T не сменил тему');
+    h.live.publishStale();
+    await settle();
+    assert.equal(h.app.theme, 'dark', 'поздний снимок откатил выбранную тему');
+    // Зонд — «П» из «Помощь»: не хоткей-буква (та красится hotkey-ролью), а обычный
+    // текст плашки.
+    const menu = h.locate('Помощь');
+    assert.ok(menu !== null, 'меню нет в кадре');
+    const dark = aiHomeThemes.dark;
+    const cell = cellColor(h, menu.x, menu.y);
+    assert.equal(cell.fg, dark.menuBar.fg, 'тёмная тема: текст меню не onNavInk');
+    assert.equal(cell.bg, dark.menuBar.bg, 'тёмная тема: плашка меню не navInk');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('статусные роли дорисованы до экрана: маркеры «! » «✓ » «· » в цветах ролей темы, working — на вкладке «Контекст»', async () => {
+  const h = makeJvHarness({ width: 120, height: 40, theme: 'light' });
+  try {
+    const light = aiHomeThemes.light;
+    h.live.presentExternal({ kind: 'print', text: 'Чат создан', style: 'success' });
+    h.live.presentExternal({ kind: 'print', text: 'Отказ хода', style: 'error' });
+    h.live.presentExternal({ kind: 'status', text: 'Связь потеряна', style: 'error', event: true });
+    h.live.presentExternal({ kind: 'status', text: 'Связь восстановлена', style: 'muted', event: true });
+    await settle();
+    const f = h.frameText();
+    // Маркер остаётся текстом строки при любом тоне — цвет добавляется, не заменяет.
+    assert.ok(f.includes('✓ Чат создан'), 'success-строка не с маркером «✓ »');
+    assert.ok(f.includes('! Отказ хода'), 'error-строка не с маркером «! »');
+    assert.ok(f.includes('· Связь потеряна'), 'status-событие не с маркером «· »');
+    assert.ok(f.includes('· Связь восстановлена'), 'status-событие пропало из ленты');
+    const at = (text: string): { x: number; y: number } => {
+      const pos = h.locate(text);
+      assert.ok(pos !== null, `«${text}» нет в кадре`);
+      return pos;
+    };
+    const successPos = at('Чат создан');
+    assert.equal(cellColor(h, successPos.x, successPos.y).fg, light[STATUS_ROLE_KEYS.success].fg, 'success-строка не в цвете роли statusSuccessText');
+    const failurePos = at('Отказ хода');
+    assert.equal(cellColor(h, failurePos.x, failurePos.y).fg, light[STATUS_ROLE_KEYS.error].fg, 'error-строка не в цвете роли statusErrorText');
+    const severePos = at('Связь потеряна');
+    assert.equal(cellColor(h, severePos.x, severePos.y).fg, light[STATUS_ROLE_KEYS.error].fg, 'error-status не в цвете роли statusErrorText');
+    const plainPos = at('Связь восстановлена');
+    assert.equal(cellColor(h, plainPos.x, plainPos.y).fg, light.windowInactive.fg, 'обычный status не приглушённый текст');
+
+    // Живая строка состояния — роль 'working': цвет активности при тексте,
+    // описывающем состояние.
+    h.live.setBusy(true);
+    h.live.publish({});
+    await settle();
+    h.key('3', { alt: true }); // вкладка «Контекст»
+    await settle();
+    const statePos = at('Модель отвечает');
+    assert.equal(cellColor(h, statePos.x, statePos.y).fg, light[STATUS_ROLE_KEYS.working].fg, 'строка состояния не в цвете роли statusWorkingText');
   } finally {
     h.app.stop();
   }

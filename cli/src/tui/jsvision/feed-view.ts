@@ -17,12 +17,36 @@
 // строка адапровки — передать событие родителю. Отдельного глобального wheel-обработчика нет.
 
 import { Attr, Scroller, View, stringWidth, wrapText, type DispatchEvent, type DrawContext, type Signal, type Size2D } from '@jsvision/ui';
-import type { AttrMask } from '@jsvision/core';
+import type { AttrMask, Color } from '@jsvision/core';
 import { sanitizeForTerminal } from '../../terminal/sanitize.ts';
 import type { SessionSnapshot } from '../../session/snapshot.ts';
+import type { RendererStyle } from '../../terminal/renderer.ts';
+import { statusRole } from './theme.ts';
 import { markdownSpans, type MarkdownSpan } from './markdown.ts';
 
-type FeedTone = 'primary' | 'muted' | 'error';
+/**
+ * Тон строки ленты — семантический, не цвет: цвет резолвится в draw из статусной роли
+ * темы (CLI-W2-4), смысл несёт маркер ('! ', '✓ ', '· ', '› ') и текст.
+ */
+type FeedTone = 'primary' | 'muted' | 'error' | 'success';
+
+/**
+ * Стиль строки снимка → тон ленты (CLI-W2-4): существующий словарь статусов
+ * (RendererStyle тех же префиксов, что у REPL-презентера: '! ', '✓ '), а не новая
+ * схема. Маркер print-строки следует тону: 'error' → '! ', 'success' → '✓ ' — тот же
+ * знак, что печатает inline-путь; status-событие сохраняет '· ' — его знак состояния,
+ * цвет добавляет серьёзность, текст — исход.
+ */
+const TONE_BY_STYLE: Partial<Record<RendererStyle, FeedTone>> = {
+  error: 'error',
+  success: 'success',
+  muted: 'muted',
+};
+/** Префикс print-строки по тону — те же маркеры, что у renderer.PREFIX. */
+const PRINT_PREFIX: Partial<Record<FeedTone, string>> = {
+  error: '! ',
+  success: '✓ ',
+};
 
 /** Фрагмент строки с атрибутом вывода; attrs — bitmask Attr (bold/italic/reverse для code). */
 export type FeedSpan = { text: string; attrs: AttrMask };
@@ -65,24 +89,29 @@ export function feedRows(snapshot: SessionSnapshot, width: number): FeedRow[] {
   };
   for (const line of snapshot.feed) {
     switch (line.kind) {
-      case 'print':
+      case 'print': {
         // Гостевая строка приходит между кусками ответа: перед ней открытый поток
         // закрывается с кареткой — после строки он продолжится новой частью.
         flushStream(true);
-        emit('› ', line.text, line.style === 'muted' ? 'muted' : 'primary');
+        const tone = TONE_BY_STYLE[line.style] ?? 'primary';
+        emit(PRINT_PREFIX[tone] ?? '› ', line.text, tone);
         break;
+      }
       case 'error':
         flushStream(true);
         emit('! ', line.text, 'error');
         break;
-      case 'status':
+      case 'status': {
         // Транзиентный прогресс («Размышление…») в ленте не оставляют — только событие
         // (event-отметку знает контроллер, не рендер).
         // Поток перед событием закрывается без каретки: «Итог:» идёт после конца потока.
         if (!line.event) break;
         flushStream(false);
-        emit('· ', line.text, 'muted');
+        // Маркер статуса остаётся '· ' — знак состояния; серьёзность события (его
+        // style из словаря контроллера) добавляет цвет, не меняя знак.
+        emit('· ', line.text, TONE_BY_STYLE[line.style] ?? 'muted');
         break;
+      }
       case 'stream':
         stream += line.text;
         break;
@@ -162,12 +191,19 @@ export class FeedView extends View {
   draw(ctx: DrawContext): void {
     const win = ctx.role('window');
     const mutedFg = ctx.role('windowInactive').fg;
-    const errorFg = ctx.role('dangerText').fg;
+    // Статусные тона — из статусных ролей темы (CLI-W2-4): тот же текст, что рисует
+    // маркер и строка, цвет — только носитель серьёзности, никогда не единственный.
+    const statusFg: Record<FeedTone, Color> = {
+      primary: win.fg,
+      muted: mutedFg,
+      error: statusRole(ctx, 'error').fg,
+      success: statusRole(ctx, 'success').fg,
+    };
     ctx.fill(' ', { fg: win.fg, bg: win.bg });
     const rows = feedRows(this.snapshot(), ctx.size.width);
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i]!;
-      const fg = row.tone === 'muted' ? mutedFg : row.tone === 'error' ? errorFg : win.fg;
+      const fg = statusFg[row.tone];
       // ctx.text применяет библиотечный sanitize буфера: оставшиеся C1 до терминала не дойдут.
       // Span'ы кладутся по позиции: x двигается на display-width предыдущего фрагмента.
       let x = 0;

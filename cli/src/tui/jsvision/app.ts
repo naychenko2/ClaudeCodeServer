@@ -67,7 +67,7 @@ import { TuiActions } from '../actions.ts';
 import { SnapshotBinding } from '../snapshot-binding.ts';
 import { bindCatalog, type CatalogBinding, type ChatRow, type ScopeRow, type SearchRow } from './catalog-adapter.ts';
 import { createFeedScroller } from './feed-view.ts';
-import { aiHomeThemes } from './theme.ts';
+import { aiHomeThemes, statusRole, type StatusRoleName } from './theme.ts';
 import { JV_COMMAND_NAMES, JvCommands, jvKeymap, jvMenuBar, statusItemsFor, type StatusArea } from './commands.ts';
 import { jvScreenShape, type JvScreenShape } from './layout.ts';
 
@@ -199,13 +199,19 @@ class JvWindow extends Window {
   }
 }
 
-/** Одна строка живого текста: рисуется из getter'а, перекрашивается на изменение сигналов. */
+/**
+ * Одна строка живого текста: рисуется из getter'а, перекрашивается на изменение сигналов.
+ * Необязательный roleOf (CLI-W2-4) даёт строке статусную роль темы — цвет живой
+ * строки состояния; смысл при этом всегда несёт текст строки, не цвет.
+ */
 class LiveText extends View {
   private readonly getter: () => string;
+  private readonly roleOf: (() => StatusRoleName | undefined) | undefined;
 
-  constructor(getter: () => string) {
+  constructor(getter: () => string, roleOf?: () => StatusRoleName | undefined) {
     super();
     this.getter = getter;
+    this.roleOf = roleOf;
   }
 
   override measure(): Size2D {
@@ -218,7 +224,9 @@ class LiveText extends View {
 
   override draw(ctx: DrawContext): void {
     const win = ctx.role('window');
-    ctx.text(0, 0, this.getter(), { fg: win.fg, bg: win.bg });
+    const status = this.roleOf?.();
+    const fg = status === undefined ? win.fg : statusRole(ctx, status).fg;
+    ctx.text(0, 0, this.getter(), { fg, bg: win.bg });
   }
 }
 
@@ -638,7 +646,9 @@ export class JvApp {
       { grow: 1 },
       new Text('Проект'), new LiveText(() => this.contextValue('project')),
       new Text('Чат'), new LiveText(() => this.contextValue('chat')),
-      new Text('Состояние'), new LiveText(() => this.contextValue('state')),
+      // Живая строка состояния красится ролью 'working' (CLI-W2-4): во время хода
+      // — цвет активности, в покое — обычный текст; смысл всегда в тексте строки.
+      new Text('Состояние'), new LiveText(() => this.contextValue('state'), () => (this.busySignal.peek() ? 'working' : undefined)),
       new Text('Очередь'), new LiveText(() => this.contextValue('queue')),
     ));
     this.areaOf.set(contextPage, 'context');

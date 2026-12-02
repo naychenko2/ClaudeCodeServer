@@ -57,10 +57,12 @@ Fast — **исключение категорий**, а не перечень �
 
 «Полный прогон перед мержем» — зелёный CI на PR ветки (оба прохода, `Slow` включён); без PR —
 `scripts/test-shards.py --run` монолита плюс `run_tests` по каждому проекту, а не один `run_tests` на slnx.
+Когда зелёный CI на точном кандидате заменяет локальный полный прогон, а когда нет — раздел
+«Финальный прогон: затронутый набор и CI на том же SHA» ниже.
 
 | Задача | Команда |
 |---|---|
-| Какие тестовые проекты задела правка | `scripts/tests-affected.sh` (по `git diff` и графу `ProjectReference`; только читает git) |
+| Какие тестовые проекты задела правка | `scripts/tests-affected.sh` (по `git diff` и графу `ProjectReference`, включая внешних владельцев файлов; только читает git) |
 | Один набор тестов | `dotnet test backend/ClaudeHomeServer.Tests --filter "FullyQualifiedName~Services.SessionManager"` |
 | Fast по решению | `dotnet test backend/ClaudeHomeServer.slnx --no-build --filter "Category!=Host&Category!=Slow&Category!=Integration&Category!=Node&Category!=Bench"` |
 | Монолит шардами локально | `python3 -I scripts/test-shards.py --run backend/ClaudeHomeServer.Tests --results .cc-attachments/test-shards` (`-n auto` по умолчанию, явное `-n 3` — фиксированно) |
@@ -109,6 +111,46 @@ Fast — **исключение категорий**, а не перечень �
   (16.11.2026, 232 потока `.NET File Watcher` при ~15 живых хостах). Проверка: число потоков
   testhost (`/proc/<pid>/task/*/comm`) и inotify-дескрипторов по ходу прогона не растёт, а
   держится около числа живых хостов.
+
+## Финальный прогон: затронутый набор и CI на том же SHA
+
+`scripts/tests-affected.sh` — выбор только для итераций и pre-CI. Его вывод — даже пустой —
+не вердикт: пустой означает лишь «`ProjectReference` и карта внешних владельцев ничего не
+нашли» и ничего не отменяет. Финал гоняется правилом ниже.
+
+**Один полный зелёный штатный CI на точном кандидате заменяет локальный полный прогон.**
+Свидетельство привязывается не к ветке и не к номеру PR, а к содержимому: полные `headRefOid`
+и `baseRefOid`, чистое дерево; для PR — подтверждённая связь run с этим head/base и фактически
+проверенные merge/tree. Обязательны на том же head: `backend-build`, `backend-checks`, все
+backend-шарды обоих проходов (Fast и Host/Slow/Integration/Bench), `DeviceAgent (windows)`,
+`Frontend (lint + typecheck + build)`; для диффа `cli/**` — обе ОС `cli.yml`. Зелёные части
+разных SHA не склеивать.
+
+Новый коммит, amend, новый merge master или смена base **обнуляют reuse**: diff и выбор
+пересчитываются, CI запускается заново. Нет CI/PR, jobs пропущены или отменены, состав или SHA
+не подтверждены — полный локальный финал по прежнему правилу (строка «Полный прогон перед
+мержем» выше).
+
+**Что CI не покрывает** — `lint:design` и Playwright: в ci.yml нет ни `lint:design`, ни
+`test:e2e`, а общий `npm run lint` информационный (`continue-on-error`). Их выполняют локально
+на том же SHA. Сборка допустима только как подготовка стенда, когда артефактов того SHA нет, —
+и не является вторым полным доказательством.
+
+**Пример кандидата.** base `9603c039f622dc046d8245815cb766aad7c62961`, head
+`5b1dd77956bdc22c627f6953f358c91404979532`: 97 файлов (96 frontend + `docs/design/guidelines.md`),
+backend нет. `git diff --name-status <base> <head> | scripts/tests-affected.sh -` на текущей карте
+даёт ровно `CodeGraph.Tests`, `Personas.Tests` и монолит — прежний пустой ответ был ошибочен как
+вердикт (repo-wide сторожа читают frontend/src). При полном зелёном CI ровно на этом кандидате
+полный .NET/Vitest/build локально не повторять; без него — полный локальный финал. Старый отчёт
+`2a795fc0` (40 локальных .NET-целей, другой SHA `a14528161`) для нового SHA не переиспользуется.
+
+**Обязанность автора нового теста.** Тест, который читает файлы репозитория вне `backend/` и
+`ProjectReference` (каталоги фронта, документы, файлы deploy), обязан дополнить селектор:
+точечную `case`-ветку `classify_file` в `scripts/tests-affected.sh` (по образцу
+`frontend/src/features/team/teamMechanics.ts`) и, если владельца там ещё нет, блок переменных
+«Точечные внешние владельцы» (`MONOLITH`, `PERSONAS_TESTS`, `GUARDS_TESTS`, `TEAM_TESTS`,
+`CODEGRAPH_TESTS`, …) того же скрипта — и его тест `scripts/test_tests_affected.py`.
+Без этого выбор затронутых неполон, а пустой вывод снова становится ложным сигналом.
 
 ## Шарды по классу
 

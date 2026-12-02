@@ -34,7 +34,14 @@ public class ChatHistoryService
     private const int DefaultReadCacheMaxFileMiB = 20;
     private readonly ChatHistoryReadCache _readCache;
 
-    public ChatHistoryService(IConfiguration config)
+    // Шов поиска по чатам (CS-3): ОПОЦИОНАЛЬНАЯ зависимость — null при выключенной
+    // подсистеме или в тестах без неё; запись идёт ровно как раньше. Вызов — только
+    // enqueue ключа (контракт IChatSearchChangeSink): без SQLite, файла и await здесь.
+    private readonly ClaudeHomeServer.Services.ChatSearch.IChatSearchChangeSink? _chatSearch;
+
+    public ChatHistoryService(
+        IConfiguration config,
+        ClaudeHomeServer.Services.ChatSearch.IChatSearchChangeSink? chatSearch = null)
     {
         var dataDir = Path.GetDirectoryName(
             config["DataPath"] ?? Path.Combine(AppContext.BaseDirectory, "data", "projects.json"))
@@ -43,6 +50,7 @@ public class ChatHistoryService
         _readCache = new ChatHistoryReadCache(
             ConfigInt(config, "History:ReadCacheBudgetMiB", DefaultReadCacheBudgetMiB),
             ConfigInt(config, "History:ReadCacheMaxFileMiB", DefaultReadCacheMaxFileMiB));
+        _chatSearch = chatSearch;
     }
 
     private static int ConfigInt(IConfiguration config, string key, int fallback) =>
@@ -316,7 +324,16 @@ public class ChatHistoryService
         // Запись истории инвалидирует ключ read-only кэша явно: проверка версии до/после
         // ловит гонку чтения, но не запись, случившуюся после публикации снимка.
         _readCache.Invalidate(claudeSessionId);
+        // Волна 3: выбить производные кэши (сегментный read-cache) хуком.
         _onKeyInvalidated?.Invoke(claudeSessionId);
+        // Уведомление поиска — ПОСЛЕ успешной записи (И2: внеходовые пути идут тем же
+        // SaveAsync; провал записи — не уведомление). Отказ наблюдателя не роняет запись:
+        // I3 — поиск не участвует в успехе сохранения чата.
+        if (_chatSearch is not null)
+        {
+            try { _chatSearch.OnHistorySaved(claudeSessionId); }
+            catch (Exception) { /* sink — наблюдатель: его сбой не становится сбоем записи */ }
+        }
         return Task.CompletedTask;
     }
 

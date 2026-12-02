@@ -129,6 +129,24 @@ public static class CoreSeamsGlue
         // Composition/NotesTasksGlue.cs (S6-1).
         services.AddNotesTaskBridge(config);
 
+        // Шов каркаса поиска по чатам (CS-1): Main-адаптер делегирует фасад SessionManager
+        // (GetAll/ResolveOwnerId) и ChatHistoryService. Регистрация БЕЗУСЛОВНАЯ (не в Register
+        // вертикали): шов живёт в DI при любом гейте `Subsystems:chat-search:Enabled`, потребляет
+        // его только активная вертикаль ChatSearch. Реализация sink'а IChatSearchChangeSink —
+        // вертикаль (CS-3), в ChatHistoryService он подключается опциональной зависимостью на
+        // шаге индексера, обязательной зависимости от ChatSearch вне вертикали нет.
+        // Фабрика с двумя Lazy<T> — не стиль, а разрыв DI-цикла: прямые конструкторные
+        // зависимости дали бы цепочку ChatSearchIndexer → IChatSearchSource → адаптер →
+        // ChatHistoryService → IChatSearchChangeSink → ChatSearchIndexer, и боевой резолв
+        // ChatHistoryService падал бы с циклом. Lazy создаёт адаптер без резолва, первый
+        // вызов ListAll/ReadTolerant получает уже собранные синглтоны (тот же приём, что у
+        // именованных Lazy в SessionCoreRegistration).
+        services.AddSingleton<ClaudeHomeServer.Services.ChatSearch.IChatSearchSource>(
+            sp => new ClaudeHomeServer.Services.Composition.ChatSearchSourceAdapter(
+                new Lazy<SessionManager>(() => sp.GetRequiredService<SessionManager>()),
+                new Lazy<ChatHistoryService>(() => sp.GetRequiredService<ChatHistoryService>()),
+                config));
+
         // Этап 5, Ф4: шов ISessionBroadcaster (Core) → SessionHubBroadcaster (Main, поверх
         // IHubContext<SessionHub>). Префиксы групп "user_"/"project_" собираются только здесь —
         // потребители больше не видят SignalR напрямую.

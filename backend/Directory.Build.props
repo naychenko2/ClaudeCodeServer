@@ -107,10 +107,12 @@
       на SQLitePCLRaw 3.0.x (новый поставщик нативки), с которым Microsoft.Data.Sqlite 10.0.x
       официально не завязан (просит core 2.1.11) — риск несовместимости.
 
-      Обоснование подавления: sqlite в проекте — это ЛОКАЛЬНЫЙ append-only лог событий
-      (ProjectEventLogService, project-events.db). Весь SQL свой и параметризованный,
-      произвольный SQL извне не исполняется — вектор эксплуатации этой уязвимости
-      (aggregate terms > columns в подконтрольном атакующему запросе) отсутствует.
+      Обоснование подавления: sqlite в проекте — ЛОКАЛЬНЫЙ append-only лог событий
+      (ProjectEventLogService, project-events.db) и производный поисковый индекс чатов
+      (ChatSearch, data/chat-search/index.db). Весь SQL свой и параметризованный:
+      FTS-выражение и исходный q идут в MATCH параметрами, произвольный SQL извне не
+      исполняется — вектор эксплуатации этой уязвимости (aggregate terms > columns в
+      подконтрольном атакующему запросе) отсутствует.
       Снять подавление, когда Microsoft.Data.Sqlite подтянет SQLitePCLRaw 3.x с SQLite >= 3.50.2.
     -->
     <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-2m69-gcr7-jv3q" />

@@ -34,6 +34,10 @@ import { showToast } from '../lib/toast';
 import { useSubsystem } from '../lib/subsystems';
 import { ChatFilterResetActions } from './FilterBar';
 import { ChatListToolbar } from './ChatListToolbar';
+import { ChatSearchResults, type ScopeChoice } from './ChatSearchResults';
+import { useChatSearch } from '../features/chat/useChatSearch';
+import type { SearchScope } from '../features/chat/search';
+import { useListAutoFocus } from '../lib/listAutoFocus';
 import { EmptyState } from './ui';
 import { useChatFilters, useSanitizePersonaFilter, matchChatFilter, loadChatFilters, isDefaultFilters, defaultChatFiltersKeepingView, buildHiddenReason, isArchivedChat, ARCHIVE_EMPTY_TITLE, ARCHIVE_EMPTY_SUBTITLE, type ChatGroupBy } from '../lib/chatFilters';
 import { buildChatTreeRows, splitChatTreeByRoots, rootChatForSection, rootResolver, useTreeCollapse, withAncestors, type ChatTreeRowData } from '../lib/chatTree';
@@ -815,6 +819,24 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
   const personaIdsInList = [...new Set(sessions.filter(s => s.personaId).map(s => s.personaId!))];
   useSanitizePersonaFilter(filters, patch, personaIdsInList, sessions.length > 0);
 
+  // === Поиск по чатам (принятый макет chat-search, вариант Б) ===
+  // Зона открывается на месте списка; q остаётся у фильтров этой области (их owner —
+  // useChatFilters). Охват: этот проект (дефолт) или явно все проекты. Открытие по тапу
+  // не поднимает клавиатуру (гейт A1 — по pointer: coarse, не по ширине).
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [scopeChoice, setScopeChoice] = useState<ScopeChoice>('project');
+  const searchScope: SearchScope = scopeChoice === 'global' ? { global: true } : { projectId: project.id };
+  const { state: searchState, retry: retrySearch } = useChatSearch({
+    q: filters.search, scope: searchScope, filters, active: searchOpen,
+  });
+  const canAutoFocus = useListAutoFocus();
+  // Крестик и повторный тап по лупе закрывают поиск и снимают запрос: за закрытой
+  // зоной не должен оставаться фильтрованный список.
+  const closeSearch = () => {
+    setSearchOpen(false);
+    if (filters.search) patch({ search: '' });
+  };
+
   // Применение фильтров (единый предикат — общий с глобальным списком чатов)
   const matchesFilters = matchChatFilter(filters);
   // Мемоизировано (L3): производные списка пересобираются по смене своих
@@ -1406,6 +1428,139 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     );
   };
 
+  // Обычная лента списка — переменная, а не инлайн в return: открытый поиск вставляет
+  // её своим title-only fallback (пустой ввод и отказ поиска), не копируя список.
+  const listArea = (
+    <div
+      // Скролл закрывает раскрытую свайпом карточку (механика ChatList)
+      onScroll={() => { if (openSwipeId !== null) setOpenSwipeId(null); }}
+      // Фон явный — по той же причине, что в ChatList: прозрачные строки и липкая
+      // подпись группы держатся на том, что под ними именно bgWhite
+      // Снизу — то же поле, что сбоку (SP.sm), считая от края последней карточки:
+      // её marginBottom и хвостовой отступ последней группы уже лежат под ней, и
+      // поверх полного padding'а они давали низ вдвое шире боковых полей
+      style={{
+        flex: 1, overflowY: 'auto', background: C.bgWhite,
+        padding: `${groupBy === 'none' ? SP.sm : SP.xxs}px ${SP.sm}px ${SP.sm - listTail}px`,
+      }}>
+      {/* Все чаты проекта в архиве — то же состояние, что у глобального списка:
+          иное пустое состояние молчит (чаты есть), и панель без этого блока
+          оставалась бы белой дырой. Кнопки создания нет — «Новый» в тулбаре панели */}
+      {loaded && !filters.archivedOnly && sessions.length > 0 && scoped.length === 0 && (
+        <div style={{ minHeight: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'center', boxSizing: 'border-box' }}>
+          <EmptyState
+            compact
+            icon={<Archive size={20} strokeWidth={2} />}
+            title="Все чаты в архиве"
+            subtitle="Список пуст: живых чатов нет, архив не считается."
+            action={
+              <Button variant="ghost" size="sm" style={{ whiteSpace: 'nowrap' }} onClick={() => patch({ archivedOnly: true })}>
+                Открыть архив
+              </Button>
+            }
+          />
+        </div>
+      )}
+      {/* Режим архива, а убранных чатов нет — рассказываем, откуда они берутся и
+          что архив ничего не теряет. Условие по scoped, а не по sessions: живые чаты
+          в scoped не попадают, и при непустом проекте с пустым архивом проверка
+          sessions.length === 0 не срабатывала бы — панель оставалась пустой */}
+      {loaded && filters.archivedOnly && scoped.length === 0 && (
+        <EmptyState
+          compact
+          icon={<Archive size={20} strokeWidth={2} />}
+          title={ARCHIVE_EMPTY_TITLE}
+          subtitle={ARCHIVE_EMPTY_SUBTITLE}
+        />
+      )}
+      {/* Чатов в проекте нет вовсе (список уже приехал) — не голая панель, а empty-state.
+          Условие по loaded, а не по длине: пустой стартовый массив ещё не значит «чатов
+          нет», и empty мигнул бы до загрузки. Кнопки создания тут нет — «Новый» живёт
+          в тулбаре панели сверху, дублировать его в empty незачем. В режиме «Фичи» с
+          неготовым индексом не рисуется: состоянием экрана в это время является одна
+          строка «Загружаем фичи…» (FI-2) — второе сообщение об этом же пустом экране
+          рядом с ней противоречит первому; empty придёт вместе с индексом. */}
+      {loaded && !filters.archivedOnly && sessions.length === 0 && !(featuresMode && !featuresReady) && (
+        <EmptyState
+          compact
+          icon={<MessageCircle size={20} strokeWidth={2} />}
+          title="Чатов пока нет"
+          subtitle="Начните первый чат по этому проекту."
+        />
+      )}
+      {tree.rows.length === 0 && scoped.length > 0 && (
+        <EmptyState
+          compact
+          icon={<FilterX size={20} strokeWidth={2} />}
+          title="Ничего не нашлось"
+          subtitle={buildHiddenReason(scoped.length, filters.search)}
+          action={
+            <ChatFilterResetActions
+              search={filters.search}
+              hasNonSearchFilters={!isDefaultFilters({ ...filters, search: '' })}
+              onResetSearch={() => patch({ search: '' })}
+              onResetAll={() => patch(defaultChatFiltersKeepingView(filters))}
+            />
+          }
+        />
+      )}
+      <ChatGroupingDnd chats={sessions} isMobile={isMobile} onEdited={handleSessionUpdated}>
+        {featureGroups ? (
+          renderFeaturesMode()
+        ) : featuresMode ? (
+          // Индекс фич ещё не приехал (первый вход в проект): одна короткая строка
+          // вместо «Без фичи»/«Фич пока нет» и вместо ветки «Дни» ниже — иначе
+          // приход индекса перемонтирует весь список из «no-feature» в группы.
+          <div style={{ padding: SP.sm, fontSize: FS.sm, color: C.textMuted, fontFamily: FONT.sans }}>
+            Загружаем фичи…
+          </div>
+        ) : subjectGroups ? (
+          subjectGroups.map(g => renderSubjectSection(g,
+            g.items.map(root => mountNodes(nestTreeRows(segByRootId.get(root.id) ?? [])).map(node => (
+              <ChatTreeBranch key={node.row.chat.id} node={node} isMobile={isMobile} onToggleCollapse={toggleCollapse} renderCard={renderCard} />
+            ))),
+          ))
+        ) : tagGroups ? (
+          tagGroups.map(g => (
+            <div key={g.tag ?? '__untagged__'} style={{ marginBottom: GROUP_GAP, display: 'flow-root' }}>
+              {renderTagSectionHeader(g)}
+              {g.items.map(root => mountNodes(nestTreeRows(segByRootId.get(root.id) ?? [])).map(node => (
+                // Корень с несколькими тегами дублируется в каждой своей секции —
+                // key несёт тег, иначе React сочтёт ветки одним узлом между секциями
+                <ChatTreeBranch key={`${g.tag ?? '__untagged__'}:${node.row.chat.id}`} node={node} isMobile={isMobile} onToggleCollapse={toggleCollapse} renderCard={renderCard} />
+              )))}
+            </div>
+          ))
+        ) : groupBy === 'none' ? (
+          treeSegments.map(({ seg }) => mountNodes(nestTreeRows(seg)).map(node => (
+            <ChatTreeBranch key={node.row.chat.id} node={node} isMobile={isMobile} onToggleCollapse={toggleCollapse} renderCard={renderCard} />
+          )))
+        ) : (
+          dayGroups.map(g => (
+            <div key={g.title} style={{ marginBottom: GROUP_GAP, display: 'flow-root' }}>
+              <ListDateDivider title={g.title} plain />
+              {g.items.map(root => mountNodes(nestTreeRows(segByRootId.get(root.id) ?? [])).map(node => (
+                <ChatTreeBranch key={node.row.chat.id} node={node} isMobile={isMobile} onToggleCollapse={toggleCollapse} renderCard={renderCard} />
+              )))}
+            </div>
+          ))
+        )}
+      </ChatGroupingDnd>
+      {windowRest > 0 && (
+        <div style={{ display: 'flex', justifyContent: 'center', padding: `${SP.xs + SP.xxs}px 0 0` }}>
+          {/* На мобиле — тач-высота text-кнопки как в соседних control'ах списка
+              (FilterBar «Сбросить всё»): не меньше 40 (замер ui_probe: 34) */}
+          <Button
+            variant="ghost" size="sm" onClick={showMore}
+            style={isMobile ? { minHeight: 40 } : undefined}
+          >
+            Показать ещё {Math.min(windowRest, ARCHIVE_PAGE)} из {windowRest}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     // Внешняя обёртка — flex-участник, а не height:100%. На планшете в PanelShell
     // одиночная панель идёт с fill=false (flex: '0 1 auto'), и родитель растёт
@@ -1428,141 +1583,36 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
         isMobile={isMobile}
         groupByOptions={groupByOptions}
         features={featuresIndex.features}
+        searchOpen={searchOpen}
+        onToggleSearch={() => { if (searchOpen) closeSearch(); else setSearchOpen(true); }}
       />
       {subjectsMode && <SubjectRunBar run={subjectRun} />}
 
-      {/* Сверху отступ ужимается только под разделитель группы («Сегодня»): свой
-          верхний padding у него есть, и вместе с общим набегало 18px пустоты под
-          шапкой. Без группировки список начинается сразу карточкой — ей нужен
-          обычный отступ, иначе она липнет к заголовку. */}
-      <div
-        // Скролл закрывает раскрытую свайпом карточку (механика ChatList)
-        onScroll={() => { if (openSwipeId !== null) setOpenSwipeId(null); }}
-        // Фон явный — по той же причине, что в ChatList: прозрачные строки и липкая
-        // подпись группы держатся на том, что под ними именно bgWhite
-        // Снизу — то же поле, что сбоку (SP.sm), считая от края последней карточки:
-        // её marginBottom и хвостовой отступ последней группы уже лежат под ней, и
-        // поверх полного padding'а они давали низ вдвое шире боковых полей
-        style={{
-          flex: 1, overflowY: 'auto', background: C.bgWhite,
-          padding: `${groupBy === 'none' ? SP.sm : SP.xxs}px ${SP.sm}px ${SP.sm - listTail}px`,
-        }}>
-        {/* Все чаты проекта в архиве — то же состояние, что у глобального списка:
-            иное пустое состояние молчит (чаты есть), и панель без этого блока
-            оставалась бы белой дырой. Кнопки создания нет — «Новый» в тулбаре панели */}
-        {loaded && !filters.archivedOnly && sessions.length > 0 && scoped.length === 0 && (
-          <div style={{ minHeight: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'center', boxSizing: 'border-box' }}>
-            <EmptyState
-              compact
-              icon={<Archive size={20} strokeWidth={2} />}
-              title="Все чаты в архиве"
-              subtitle="Список пуст: живых чатов нет, архив не считается."
-              action={
-                <Button variant="ghost" size="sm" style={{ whiteSpace: 'nowrap' }} onClick={() => patch({ archivedOnly: true })}>
-                  Открыть архив
-                </Button>
-              }
-            />
-          </div>
-        )}
-        {/* Режим архива, а убранных чатов нет — рассказываем, откуда они берутся и
-            что архив ничего не теряет. Условие по scoped, а не по sessions: живые чаты
-            в scoped не попадают, и при непустом проекте с пустым архивом проверка
-            sessions.length === 0 не срабатывала бы — панель оставалась пустой */}
-        {loaded && filters.archivedOnly && scoped.length === 0 && (
-          <EmptyState
-            compact
-            icon={<Archive size={20} strokeWidth={2} />}
-            title={ARCHIVE_EMPTY_TITLE}
-            subtitle={ARCHIVE_EMPTY_SUBTITLE}
+      {/* Открытый поиск занимает место списка целиком: поле и охват зафиксированы под
+          шапкой, выдача скроллится вместо ленты. Обычная лента остаётся доступна зоне
+          как title-only (пустой ввод и отказ поиска) — тем же renderFallback'ом. */}
+      {searchOpen ? (
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.bgWhite }}>
+          <ChatSearchResults
+            state={searchState}
+            q={filters.search}
+            scope={searchScope}
+            scopeChoice={scopeChoice}
+            scopeOptions={['project', 'global']}
+            projectName={project.name}
+            personas={personas}
+            isMobile={isMobile}
+            autoFocusField={canAutoFocus}
+            onQ={(v) => patch({ search: v })}
+            onClose={closeSearch}
+            onScope={setScopeChoice}
+            onOpenChat={(chat) => { setOpenSwipeId(null); onSelect(chat); }}
+            onClearQuery={() => patch({ search: '' })}
+            onRetry={retrySearch}
+            renderFallback={() => listArea}
           />
-        )}
-        {/* Чатов в проекте нет вовсе (список уже приехал) — не голая панель, а empty-state.
-            Условие по loaded, а не по длине: пустой стартовый массив ещё не значит «чатов
-            нет», и empty мигнул бы до загрузки. Кнопки создания тут нет — «Новый» живёт
-            в тулбаре панели сверху, дублировать его в empty незачем. В режиме «Фичи» с
-            неготовым индексом не рисуется: состоянием экрана в это время является одна
-            строка «Загружаем фичи…» (FI-2) — второе сообщение об этом же пустом экране
-            рядом с ней противоречит первому; empty придёт вместе с индексом. */}
-        {loaded && !filters.archivedOnly && sessions.length === 0 && !(featuresMode && !featuresReady) && (
-          <EmptyState
-            compact
-            icon={<MessageCircle size={20} strokeWidth={2} />}
-            title="Чатов пока нет"
-            subtitle="Начните первый чат по этому проекту."
-          />
-        )}
-        {tree.rows.length === 0 && scoped.length > 0 && (
-          <EmptyState
-            compact
-            icon={<FilterX size={20} strokeWidth={2} />}
-            title="Ничего не нашлось"
-            subtitle={buildHiddenReason(scoped.length, filters.search)}
-            action={
-              <ChatFilterResetActions
-                search={filters.search}
-                hasNonSearchFilters={!isDefaultFilters({ ...filters, search: '' })}
-                onResetSearch={() => patch({ search: '' })}
-                onResetAll={() => patch(defaultChatFiltersKeepingView(filters))}
-              />
-            }
-          />
-        )}
-          <ChatGroupingDnd chats={sessions} isMobile={isMobile} onEdited={handleSessionUpdated}>
-            {featureGroups ? (
-              renderFeaturesMode()
-            ) : featuresMode ? (
-              // Индекс фич ещё не приехал (первый вход в проект): одна короткая строка
-              // вместо «Без фичи»/«Фич пока нет» и вместо ветки «Дни» ниже — иначе
-              // приход индекса перемонтирует весь список из «no-feature» в группы.
-              <div style={{ padding: SP.sm, fontSize: FS.sm, color: C.textMuted, fontFamily: FONT.sans }}>
-                Загружаем фичи…
-              </div>
-            ) : subjectGroups ? (
-              subjectGroups.map(g => renderSubjectSection(g,
-                g.items.map(root => mountNodes(nestTreeRows(segByRootId.get(root.id) ?? [])).map(node => (
-                  <ChatTreeBranch key={node.row.chat.id} node={node} isMobile={isMobile} onToggleCollapse={toggleCollapse} renderCard={renderCard} />
-                ))),
-              ))
-            ) : tagGroups ? (
-              tagGroups.map(g => (
-                <div key={g.tag ?? '__untagged__'} style={{ marginBottom: GROUP_GAP, display: 'flow-root' }}>
-                  {renderTagSectionHeader(g)}
-                  {g.items.map(root => mountNodes(nestTreeRows(segByRootId.get(root.id) ?? [])).map(node => (
-                    // Корень с несколькими тегами дублируется в каждой своей секции —
-                    // key несёт тег, иначе React сочтёт ветки одним узлом между секциями
-                    <ChatTreeBranch key={`${g.tag ?? '__untagged__'}:${node.row.chat.id}`} node={node} isMobile={isMobile} onToggleCollapse={toggleCollapse} renderCard={renderCard} />
-                  )))}
-                </div>
-              ))
-            ) : groupBy === 'none' ? (
-              treeSegments.map(({ seg }) => mountNodes(nestTreeRows(seg)).map(node => (
-                <ChatTreeBranch key={node.row.chat.id} node={node} isMobile={isMobile} onToggleCollapse={toggleCollapse} renderCard={renderCard} />
-              )))
-            ) : (
-              dayGroups.map(g => (
-                <div key={g.title} style={{ marginBottom: GROUP_GAP, display: 'flow-root' }}>
-                  <ListDateDivider title={g.title} plain />
-                  {g.items.map(root => mountNodes(nestTreeRows(segByRootId.get(root.id) ?? [])).map(node => (
-                    <ChatTreeBranch key={node.row.chat.id} node={node} isMobile={isMobile} onToggleCollapse={toggleCollapse} renderCard={renderCard} />
-                  )))}
-                </div>
-              ))
-            )}
-          </ChatGroupingDnd>
-        {windowRest > 0 && (
-          <div style={{ display: 'flex', justifyContent: 'center', padding: `${SP.xs + SP.xxs}px 0 0` }}>
-            {/* На мобиле — тач-высота text-кнопки как в соседних control'ах списка
-                (FilterBar «Сбросить всё»): не меньше 40 (замер ui_probe: 34) */}
-            <Button
-              variant="ghost" size="sm" onClick={showMore}
-              style={isMobile ? { minHeight: 40 } : undefined}
-            >
-              Показать ещё {Math.min(windowRest, ARCHIVE_PAGE)} из {windowRest}
-            </Button>
-          </div>
-        )}
-      </div>
+        </div>
+      ) : listArea}
 
       {/* Меню маркировки чата общими тегами (fixed по якорю кнопки на карточке) */}
       {tagMenu && (() => {

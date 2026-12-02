@@ -65,7 +65,8 @@ import type { CommandContext, CommandRegistry } from '../../terminal/commands.ts
 import type { CatalogLoader, CatalogSource, LiveScreen, RecentSource } from '../contracts.ts';
 import { TuiActions } from '../actions.ts';
 import { SnapshotBinding } from '../snapshot-binding.ts';
-import { bindCatalog, type CatalogBinding, type ChatRow, type RecentRow, type ScopeRow, type SearchRow } from './catalog-adapter.ts';
+import { bindCatalog, type CatalogBinding, type ChatRow, type RecentRow, type ScopeRow } from './catalog-adapter.ts';
+import { SearchRows, SearchSession, searchFooterText, type SearchScope } from './search.ts';
 import { createFeedScroller } from './feed-view.ts';
 import { aiHomeThemes } from './theme.ts';
 import { JV_COMMAND_NAMES, JvCommands, jvKeymap, jvMenuBar, statusItemsFor, type StatusArea } from './commands.ts';
@@ -172,6 +173,39 @@ class NavFilterInput extends Input {
 }
 
 /**
+ * Dialog поиска: фокус остаётся в поле ввода (набор не рвётся), а навигация по выдаче
+ * приходит сюда и уходит в SearchRows. ↑/↓/PgUp/PgDn не потребляет Input (это не motion
+ * однострочного редактора), Enter он тоже не потребляет — все пять доходят до Dialog'а.
+ * Ctrl+G ловит keymap цикла (глобально, и в открытом поиске тоже) — командой jv.search.scope.
+ */
+class SearchDialog extends Dialog {
+  /** Навигация по выдаче: up/down/pageup/pagedown/enter — решение за владельцем списка. */
+  onNav: ((key: 'up' | 'down' | 'pageup' | 'pagedown' | 'enter') => void) | undefined = undefined;
+  /** Ctrl+G: во время модалки общий command sink цикла молчит, команду ловит сам диалог. */
+  onToggleScope: (() => void) | undefined = undefined;
+
+  override onEvent(ev: DispatchEvent): void {
+    const inner = ev.event;
+    // Команда охвата приезжает из keymap уже как command-событие; commandSink цикла во время
+    // модалки пропускается (event-loop: «handlers stay dormant during a modal»), поэтому
+    // единственный слушатель здесь — сам диалог.
+    if (inner.type === 'command' && inner.command === JvCommands.searchScope) {
+      ev.handled = true;
+      this.onToggleScope?.();
+      return;
+    }
+    if (inner.type === 'key' && !inner.ctrl && !inner.alt && !inner.shift) {
+      if (inner.key === 'up' || inner.key === 'down' || inner.key === 'pageup' || inner.key === 'pagedown' || inner.key === 'enter') {
+        ev.handled = true;
+        this.onNav?.(inner.key);
+        return;
+      }
+    }
+    super.onEvent(ev);
+  }
+}
+
+/**
  * Окно экрана B: внешний вход Esc (замечание ревью e07e03a1). preProcess ставит его
  * первым в outer-sweep: пока модалки нет, сырой Esc доходит до окна раньше любой
  * view и означает «стоп хода / снятие черновика». Когда модалка открыта, scope
@@ -235,6 +269,8 @@ export type JvAppOptions = {
   caps: CapabilityProfile;
   /** Часы для относительных времён списка (тест подставляет фиксированные). */
   clock?: () => Date;
+  /** Пауза удалённого поиска; тест подставляет короткую (по умолчанию SEARCH_DEBOUNCE_MS). */
+  searchDebounceMs?: number;
   /** Начальная тема; смена — командой jv.theme без пересоздания дерева. */
   theme?: 'light' | 'dark';
   /** Стартовое замечание ленты: первая строка при отказе наблюдателя каталога. */
@@ -299,6 +335,10 @@ export class JvApp {
 
   private permissionOpen = false;
   private modalOpen = false;
+  /** Открытый поиск: Ctrl+G бьёт в него, а не только в охват следующего Ctrl+K. */
+  private activeSearch: SearchSession | null = null;
+  /** Последнее нажатие Ctrl+G переживает закрытие диалога и задаёт охват следующего. */
+  private searchScope: SearchScope = 'current';
   /** Строка фильтра навигатора: по ней «Esc Очистить» опознаёт фокус на фильтре. */
   private navFilterInput: Input | null = null;
   /** Программная правка черновика (clear/restore): её не считать вводом человека. */
@@ -689,6 +729,15 @@ export class JvApp {
     };
     handle(JvCommands.newChat, () => { void this.actions.runCommand('/new', []); });
     handle(JvCommands.search, () => { void this.openSearchDialog(); });
+    // Ctrl+G: внутри открытого поиска — перезапрос его выдачи, вне — охват следующего Ctrl+K.
+    handle(JvCommands.searchScope, () => {
+      if (this.activeSearch !== null) {
+        this.activeSearch.toggleScope();
+        this.searchScope = this.activeSearch.scope;
+        return;
+      }
+      this.searchScope = this.searchScope === 'current' ? 'global' : 'current';
+    });
     handle(JvCommands.queue, () => { this.tabView.select(1); });
     handle(JvCommands.stop, () => { void this.actions.interrupt(); });
     handle(JvCommands.navigator, () => { this.openNavigator(); });
@@ -809,34 +858,59 @@ export class JvApp {
     if (this.catalogBinding.chats.peek().length > 0) { loop.focusInto(chats); }
   }
 
+  /**
+   * Поиск по чатам (CS-6 на JSVision): мгновенный title-fallback из каталога, удалённый
+   * запрос с debounce, Ctrl+G — охват (переживает закрытие), PgUp/PgDn — страницы и
+   * nextCursor, ↑/↓ — выбор без потери фокуса композера, Enter — открыть, Esc — закрыть.
+   * Состояние и запрос — в SearchSession; здесь только сборка Dialog'а и его сигналы.
+   */
   private async openSearchDialog(): Promise<void> {
     if (this.modalOpen) return;
     this.modalOpen = true;
     const size = this.shape.dialog;
+    const commandContext = this.options.commandContext;
+    const session = new SearchSession({
+      catalog: this.options.catalog,
+      context: () => ({
+        projectId: commandContext.ctx.current.projectId ?? null,
+        projectName: commandContext.ctx.current.projectName,
+      }),
+      transport: (query, params, signal) => commandContext.api.searchChats(commandContext.token, params, signal),
+      scope: this.searchScope,
+      debounceMs: this.options.searchDebounceMs,
+      now: this.options.clock,
+    });
+    this.activeSearch = session;
+
+    const dialog = new SearchDialog({ title: session.title.peek(), width: size.width, height: size.height });
     const query = signal('');
-    const rows = signal<SearchRow[]>([]);
-    const hint = signal('↑↓ выбор · Enter открыть · Esc назад');
-    const dialog = new Dialog({ title: ' Глобальный поиск ', width: size.width, height: size.height });
-    const input = at(new Input({ value: query, placeholder: 'Имя проекта или чата…' }), 1, 1, size.width - 2, 1);
-    const list = at(new ListView<SearchRow>({
-      items: rows,
-      getText: (row) => `${row.name} · ${row.scopeName}`,
-      onSelect: (_index, row) => { this.loop.endModal<string>('open'); void this.openChat(row.chatId); },
-    }), 1, 4, size.width - 2, size.height - 7);
-    const hintView = at(new LiveText(() => hint()), 1, 2, size.width - 2, 1);
+    const input = at(new Input({ value: query, placeholder: 'Название или фраза…' }), 1, 1, size.width - 2, 1);
+    const hintView = at(new Text('↑↓ выбор · PgUp/PgDn · Enter · Ctrl+G · Esc'), 1, 2, size.width - 2, 1);
+    const rows = at(new SearchRows({
+      items: session.rows,
+      focused: session.focused,
+      onActivate: (row) => { this.loop.endModal<string>('open'); void this.openChat(row.chatId); },
+      onPageEnd: () => { session.requestMore(); },
+    }), 1, 3, size.width - 2, Math.max(1, size.height - 6));
+    const footer = searchFooterText(session);
     dialog.add(input);
     dialog.add(hintView);
-    dialog.add(list);
-    // Живой поиск: каждая правка запроса перечитывает binding.runSearch (честный
-    // SearchOutcome остаётся честным); bind живёт в scope Dialog'а и снимается с ним.
+    dialog.add(rows);
+    // Последняя строка содержимого Dialog'а: рамка съедает по строке сверху и снизу.
+    dialog.add(at(footer, 1, size.height - 3, size.width - 2, 1));
+    dialog.onNav = (key) => {
+      if (key === 'up') rows.move(-1);
+      else if (key === 'down') rows.move(1);
+      else if (key === 'pageup') rows.pageUp();
+      else if (key === 'pagedown') rows.pageDown();
+      else rows.activate();
+    };
+    dialog.onToggleScope = () => { session.toggleScope(); };
+    // Живой поиск: каждая правка запроса заводит новый epoch сессии; заголовок dialog'а
+    // следует за охватом (Ctrl+G меняет его без пересоздания Dialog'а).
     dialog.onMount(() => {
-      dialog.bind(() => {
-        const q = query();
-        this.catalogBinding.runSearch(q);
-        const state = this.catalogBinding.search.peek();
-        rows.set(state?.rows ?? []);
-        if (q.trim().length > 0) hint.set(`${state?.rows.length ?? 0} результатов · Enter открыть · Esc назад`);
-      });
+      dialog.bind(() => { session.setQuery(query()); });
+      dialog.bind(() => { dialog.title.set(session.title()); });
     });
     this.window.add(dialog);
     try {
@@ -844,6 +918,9 @@ export class JvApp {
     } finally {
       this.window.remove(dialog);
       this.modalOpen = false;
+      this.searchScope = session.scope;
+      this.activeSearch = null;
+      session.dispose();
     }
   }
 
@@ -932,7 +1009,7 @@ export class JvApp {
     const lines = [
       'F10 / Alt+П, В, М — открыть меню',
       'Tab / Shift+Tab — следующая / предыдущая область',
-      'Ctrl+K — глобальный поиск · Ctrl+U — очередь',
+      'Ctrl+K — поиск чатов · Ctrl+G — охват (текущий/все проекты) · Ctrl+U — очередь',
       'Ctrl+N — новый чат · Ctrl+T — сменить тему без потери состояния',
       'Alt+1…3 — навигатор / разговор / контекст',
       'Enter в композере — отправить; во время хода — в очередь (одна клавиша:',

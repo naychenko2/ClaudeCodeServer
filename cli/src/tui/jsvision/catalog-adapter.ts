@@ -3,16 +3,19 @@
 // Ничего из наших типов не переписывает: строки собираются ровно теми же getters,
 // которые читает текущий экран (разбор jsvision-prototype README, «Стыковка с реальным
 // швом»): scopeKeys + project + projectChatCount; chatsOf/filterScope + chat(id);
-// recentView(records, serverUrl, userId) поверх RecentSource.forProfile(); searchChats
-// с честным SearchOutcome.complete. Имена и время — из CatalogChat.updatedAt;
-// sessionCount DTO — заглушка до загрузки scope, а не подмена projectChatCount.
+// recentView(records, serverUrl, userId) поверх RecentSource.forProfile(). Имена и время —
+// из CatalogChat.updatedAt; sessionCount DTO — заглушка до загрузки scope, а не подмена
+// projectChatCount.
+//
+// Поиск сюда не входит: удалённый запрос с epoch/abort и локальный title-fallback живут
+// в search.ts (SearchSession) — адаптер остаётся срезом каталога, без сети.
 //
 // Порядок строк — порядок стора (compareRows в CatalogStore), адаптер его не пересортировывает.
 // Обновление: subscribe стора → перечитать сигналы; повторный subscribe не плодит
 // слушателей, dispose идемпотентен и после него signal.set не происходит.
 
 import { signal, type Signal } from '@jsvision/ui';
-import { PERSONAL_SCOPE_KEY, type SearchOutcome } from '../../catalog/store.ts';
+import { PERSONAL_SCOPE_KEY } from '../../catalog/store.ts';
 import type { CatalogSource, RecentSource } from '../contracts.ts';
 
 const PERSONAL_NAME = 'Личное'; // подпись личного scope в списке чатов.
@@ -35,14 +38,11 @@ export function relTimeText(iso: string | null, now: Date): string {
 export type ScopeRow = { scopeKey: string; projectId: string; name: string; chatCount: number };
 export type ChatRow = { id: string; name: string; timeText: string };
 export type RecentRow = { chatId: string; projectId: string | null; chatName: string; projectName: string };
-export type SearchRow = { chatId: string; name: string; scopeName: string };
-export type SearchState = { query: string; outcome: SearchOutcome; rows: SearchRow[] };
 
 export type CatalogBinding = {
   scopes: Signal<ScopeRow[]>;
   chats: Signal<ChatRow[]>;
   recent: Signal<RecentRow[]>;
-  search: Signal<SearchState | null>;
   /** Текущий выбранный scope (начальный — личный, как в экране). */
   selectedScope(): string;
   selectScope(scopeKey: string): void;
@@ -50,8 +50,6 @@ export type CatalogBinding = {
   subscribe(): void;
   /** Локальный фильтр текущего scope (тот же текст, что сужает список чатов). */
   setFilter(text: string): void;
-  /** Глобальный поиск: результат — честный SearchOutcome (complete остаётся). */
-  runSearch(query: string): SearchOutcome;
   /** Отписаться от стора. Идемпотентен; после него сигналы больше не меняются. */
   dispose(): void;
 };
@@ -71,7 +69,6 @@ export function bindCatalog(options: BindCatalogOptions): CatalogBinding {
   const scopes = signal<ScopeRow[]>([]);
   const chats = signal<ChatRow[]>([]);
   const recentSignal = signal<RecentRow[]>([]);
-  const search = signal<SearchState | null>(null);
 
   let selected = PERSONAL_SCOPE_KEY;
   let filter = '';
@@ -143,7 +140,6 @@ export function bindCatalog(options: BindCatalogOptions): CatalogBinding {
     scopes,
     chats,
     recent: recentSignal,
-    search,
     selectedScope: () => selected,
     // Смена scope — граница перечитывания: сигналы всегда текущего selected; поздний
     // сигнал стора перечитывает тот же selected, а не прежний scope.
@@ -159,19 +155,6 @@ export function bindCatalog(options: BindCatalogOptions): CatalogBinding {
     subscribe: () => {
       if (subscribed !== null || disposed) return;
       subscribed = catalog.subscribe(publish);
-    },
-    runSearch: (query) => {
-      const outcome = catalog.searchChats(query);
-      const rows: SearchRow[] = [];
-      for (const id of outcome.chatIds) {
-        const chat = catalog.chat(id);
-        if (!chat) continue;
-        const scopeName = chat.projectId ? catalog.project(chat.projectId)?.name ?? chat.projectId : PERSONAL_NAME;
-        const row = chatRow(id, () => ''); // timeText поисковой строке не нужен — поле остаётся пустым.
-        if (row) rows.push({ chatId: id, name: row.name, scopeName });
-      }
-      if (!disposed) search.set({ query, outcome, rows });
-      return outcome;
     },
     dispose: () => {
       disposed = true;

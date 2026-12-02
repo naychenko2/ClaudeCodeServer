@@ -87,6 +87,9 @@ public class SubsystemBoundaryCoverageTests
         // Plugins (ADR-031) — отдельная сборка: без typeof проверка полноты Boundaries
         // по ней ничего не проверяет (PluginsSubsystem не попадёт в реестр вертикалей).
         _ = typeof(ClaudeHomeServer.Services.Plugins.PluginsSubsystem).Assembly;
+        // ChatSearch (CS-1) — отдельная сборка: без typeof проверка полноты Boundaries
+        // по ней ничего не проверяет (ChatSearchSubsystem не попадёт в реестр вертикалей).
+        _ = typeof(ClaudeHomeServer.Services.ChatSearch.ChatSearchSubsystem).Assembly;
     }
 
     [Fact]

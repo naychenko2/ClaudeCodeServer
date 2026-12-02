@@ -1098,7 +1098,7 @@ function fakeLiveSession(initialBusy: boolean, interruptGate?: Promise<void>): {
   const live: LiveSession = {
     async open() { return { history: [], sameChat: false }; },
     flushBuffered() {},
-    async send(text: string) { calls.push(`send:${text}`); },
+    async send(text: string) { calls.push(`send:${text}`); return 'started' as const; },
     async interrupt() {
       calls.push('interrupt');
       // Задержка ответа сервера: на ней проверяется порядок «дождаться Interrupt → close».

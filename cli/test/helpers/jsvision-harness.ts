@@ -107,8 +107,9 @@ export class FakeLive implements LiveScreen {
 
   contextChanged(): void {}
 
-  async send(text: string): Promise<void> {
+  async send(text: string): Promise<'started'> {
     this.log.sends.push(text);
+    return 'started';
   }
 
   async interrupt(): Promise<boolean> {

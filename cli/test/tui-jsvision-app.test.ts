@@ -1163,3 +1163,38 @@ test('высота списков Dialog: 12 чатов — последняя �
     }
   }
 });
+
+// ── Репро дефекта CLI-W3-1 (прокрутка ленты клавишами). Продуктовый код здесь не
+// правится: тест измеряет сдвиг кадра на настоящем экране. Порядок такой же, что у
+// пользователя: длинная лента → колесо донесло до Scroller (это работает — репро
+// CLI-W3-1, гипотеза 3) → PgUp с фокуса композера (фокус на нём после сборки —
+// app.ts:533) → expected: лента поднялась.
+
+test('репро CLI-W3-1: PgUp с фокуса композера должен поднимать ленту', async () => {
+  const h = makeJvHarness({ width: 80, height: 24 });
+  try {
+    // Длинная лента — настоящим путём внешних строк (тот же presentExternal контроллера).
+    for (let i = 1; i <= 60; i += 1) {
+      h.live.presentExternal({ kind: 'print', text: `строка ${i}`, style: 'plain' });
+    }
+    await settle();
+    // Пользователь дошёл до середины ленты колесом — оно доходит до Scroller
+    // (FeedView.onEvent перешлёт родителю, feed-view.ts:221-223). Это setup, не проверка.
+    const pos = h.locate('строка 5');
+    assert.ok(pos !== null, 'лента не рисуется в кадре — setup не собран');
+    for (let i = 0; i < 5; i += 1) h.wheel(pos.x, pos.y, 'down');
+    await settle();
+    const scrolled = h.frame();
+    assert.ok(scrolled.some((row) => row.includes('строка 20')), 'колесо не сдвинуло ленту — setup не собран');
+    // Действие пользователя: PgUp, ничего не трогая — композер в фокусе.
+    h.key('pageup');
+    await settle();
+    const after = h.frame();
+    // Факт сейчас: 'pageup' не биндит jvKeymap (commands.ts:62-83), Scroller не участвует
+    // в pre/post-sweep и не в цепи фокуса композера (dispatch.js:144-169) — клавиша до него
+    // не доходит, сдвиг нулевой.
+    assert.notDeepStrictEqual(after, scrolled, 'dy=0, ожидался сдвиг: PgUp с фокуса композера ленту не двинул');
+  } finally {
+    h.app.stop();
+  }
+});

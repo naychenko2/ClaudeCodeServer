@@ -13,6 +13,7 @@ import { isSessionMode, type SessionDto } from '../../src/api/types.ts';
 import {
   PERSONAL_SCOPE_KEY, projectScopeKey, CatalogStore,
 } from '../../src/catalog/store.ts';
+import type { StoredMessage } from '../../src/protocol/storedMessages.ts';
 import type { FeedLine, SessionSnapshot } from '../../src/session/snapshot.ts';
 import { createCommandRegistry, ContextStore, type CommandContext } from '../../src/terminal/commands.ts';
 import { FeedBackedRenderer } from '../../src/terminal/feed-renderer.ts';
@@ -85,7 +86,19 @@ export class FakeLive implements LiveScreen {
     return true;
   }
 
-  async open(session: SessionDto): Promise<{ history: never[]; sameChat: boolean } | null> {
+  /**
+   * Тестовый knob (репро CLI-W3-1): история, которую живой канал «прочитал» при открытии.
+   * open отдаёт её так же, как настоящий контроллер (controller.ts:1036-1043: readHistory →
+   * { history, sameChat }). Без него репро не может сказать «лента историю не получила»:
+   * подстава всегда возвращала пустой массив и обрезку печатать было бы не из чего.
+   */
+  private historyForOpen: StoredMessage[] = [];
+
+  setHistoryForTest(history: StoredMessage[]): void {
+    this.historyForOpen = history;
+  }
+
+  async open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean } | null> {
     this.log.opened.push(session.id);
     // То же правило, что у настоящего контроллера: повторное открытие того же чата
     // ленту не трогает — вызывающий по sameChat не печатает историю заново.
@@ -100,7 +113,7 @@ export class FakeLive implements LiveScreen {
     };
     this.current = { ...this.current, sessionId: session.id, ...this.settingsView, activity: null, revision: this.current.revision + 1 };
     this.publish();
-    return { history: [], sameChat };
+    return { history: this.historyForOpen, sameChat };
   }
 
   flushBuffered(): void {}

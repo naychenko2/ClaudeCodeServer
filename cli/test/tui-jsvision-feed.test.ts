@@ -8,8 +8,10 @@ import assert from 'node:assert/strict';
 import { resolveCapabilities, type ScreenBuffer } from '@jsvision/core';
 import { at, createEventLoop, Group, signal, stringWidth } from '@jsvision/ui';
 
+import type { StoredMessage } from '../src/protocol/storedMessages.ts';
 import { createFeedScroller, feedRowText, feedRows } from '../src/tui/jsvision/feed-view.ts';
 import type { FeedLine, SessionSnapshot } from '../src/session/snapshot.ts';
+import { makeJvHarness } from './helpers/jsvision-harness.ts';
 
 const caps = resolveCapabilities({ env: {}, platform: 'linux' }).profile;
 
@@ -144,4 +146,45 @@ test('stream-куски склеиваются в один блок ответа
   assert.ok(frame.includes('│ первая половина ответа'), 'поток не склеен в один блок');
   assert.ok(!frame.includes('Размышление…'), 'транзиентный status попал в ленту');
   assert.ok(frame.includes('· итог хода'), 'status-событие пропало из ленты');
+});
+
+// ── Репро дефекта CLI-W3-1 (обрезка истории при открытии). Продуктовый код здесь
+// не правится: тест измеряет фактическое число записей в ленте на настоящем пути
+// команды /open (реальный реестр → printOpened → FeedBackedRenderer → снимник).
+
+/** Запись истории той же формы, что приносит GET …/history (StoredUserMessage). */
+function userRecord(i: number): StoredMessage {
+  return {
+    kind: 'user_message', text: `запись ${i}`, attachedPaths: null, viaAgent: null,
+    senderPersonaId: null, systemDirective: null, auto: null, senderOrigin: null,
+    senderChatName: null, staffNote: null, timestamp: null, delegationTaskId: null,
+    senderUserId: null, promptSnapshotId: null, imageSnapshot: null,
+  };
+}
+
+/** Дать завершиться цепочке промисов (fetch → команда → снимник) и deferred-пейнту цикла. */
+async function settle(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+test('репро CLI-W3-1: открытие чата с 60 записями — в ленте должны быть все 60, а не хвост', async () => {
+  const h = makeJvHarness({ width: 80, height: 24 });
+  try {
+    // Живой канал «прочитал» 60 записей — тот же контракт, что controller.open
+    // (controller.ts:1036-1043: readHistory → { history, sameChat }).
+    h.live.setHistoryForTest(Array.from({ length: 60 }, (_, i) => userRecord(i + 1)));
+    // Настоящий путь пользователя: набрал команду в композере — выполнил.
+    h.typeText('/open c1');
+    h.key('enter');
+    await settle();
+    const inFeed = h.live.snapshot().feed.filter(
+      (line) => line.kind === 'print' && typeof line.text === 'string' && line.text.startsWith('Вы: запись '),
+    ).length;
+    // Требование: лента = открытый чат целиком. Факт сейчас: printOpened печатает
+    // только хвост OPEN_HISTORY_COUNT (commands.ts:44, printHistory в printOpened — :422),
+    // а controller.open кладёт полную историю лишь в ключи дедупликации (controller.ts:1038).
+    assert.equal(inFeed, 60, `в ленте ${inFeed} записей из 60 — открытая история в ленту не попала целиком`);
+  } finally {
+    h.app.stop();
+  }
 });

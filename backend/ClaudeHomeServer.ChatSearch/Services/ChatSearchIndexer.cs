@@ -48,7 +48,8 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
 {
     // Минимальный интервал обработки очереди = коалесцирующее окно (ограниченное, Арх-1 §3).
     private const int DefaultTickMs = 2000;
-    // Период reconcile и размер порции — предложение разреза (5 мин, ≤10 чатов/тик с yield).
+    // Период steady-state reconcile и размер порции — предложение разреза (5 мин, ≤10 чатов/тик
+    // с yield); первичный догон продолжается каждым тиком цикла, не интервалом (R-CS-3 major).
     private const int DefaultReconcileIntervalMinutes = 5;
     private const int DefaultReconcileBatchChats = 10;
     // Потолок backoff отказа: постоянно падающий чат перечитывается не чаще раза в период
@@ -219,7 +220,11 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
                 await Task.Delay(_tickMs, ct);
 
                 // Reconcile — до очереди: он ставит в неё missing/changed и вычищает сирот.
-                if (Environment.TickCount64 - _lastReconcileStartTicks >= _reconcileIntervalMs)
+                // Интервал — только для steady-state: пока первичный догон не исчерпан
+                // (tail>0), следующая порция идёт обычным тиком цикла — порция раз в период
+                // на замеренном корпусе (2203 чата) тянула бы полный индекс ~18 ч (R-CS-3 major).
+                if (Volatile.Read(ref _reconcileTail) > 0
+                    || Environment.TickCount64 - _lastReconcileStartTicks >= _reconcileIntervalMs)
                     await ReconcileTickAsync(ct);
 
                 await DrainQueueAsync(ct);
@@ -522,8 +527,8 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
         }
 
         // Порция не более batch за тик с yield (Арх-1 §3.3): первичный догон не душит диск
-        // и старт. Остальные — следующий тик: обработанные выпадут из кандидатов по штампу,
-        // хвост поднимется к голове сам.
+        // и старт. Остальные — следующий тик цикла (tail>0, R-CS-3 major): обработанные
+        // выпадут из кандидатов по штампу, хвост поднимется к голове сам.
         var take = Math.Min(newKeys.Count, _reconcileBatchChats);
         var enqueued = 0;
         for (var i = 0; i < take; i++)

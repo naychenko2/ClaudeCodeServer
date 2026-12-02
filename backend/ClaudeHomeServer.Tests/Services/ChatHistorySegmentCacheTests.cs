@@ -316,6 +316,147 @@ public class ChatHistorySegmentCacheTests : IDisposable
         Directory.Exists(Path.Combine(CacheDirOf(csid), gen2!)).Should().BeTrue();
     }
 
+    // ——— доработка финала W3: жизненный цикл поколений — на чат, уникальные имена, сироты ———
+
+    // Вердикт финала (returned, robustness): учёт снятых был глобальным на процесс.
+    // Сценарий вердикта — циклы «две сборки A → две сборки B»: глобальный _current/_retired
+    // путал чаты (имена по секундам совпадали), снос B удалял каталог A в чужом каталоге
+    // вслепую, и в каталоге A после циклов оставалось 2–3 поколения вместо одного.
+    // Инвариант починки: живое (указатель) поколение — ровно одно на чат; лишний каталог
+    // — ровно один и это снятый (отложенный снос следующей сборки своего ключа, policy
+    // «keep под активным читателем» — та же, что у ЧитательСтарогоПоколения...). Чужие
+    // сборки не роняют учёт ключа и не сносят его снятый. Мутация «вернуть глобальные
+    // _current/_retired» краснит это: после цикла B в каталоге A остаётся лишнее живое
+    // поколение (счёт растёт: 2,3,4…).
+    [Fact]
+    public async Task ПерекрёстныеСборкиДвухЧатов_ЖивоеПоколениеОдно_СнятоеСноситсяСвоимКлючом()
+    {
+        var csidA = await SaveHistoryAsync(6);
+        var csidB = await SaveHistoryAsync(6);
+
+        for (var cycle = 0; cycle < 4; cycle++)
+        {
+            // Две сборки каждого чата: вторая роняет предыдущее в очередь этого же
+            // ключа; сборки чужого чата не трогает ни очередь, ни каталоги.
+            (await _sut.BuildAsync(csidA)).Should().NotBeNull();
+            (await _sut.BuildAsync(csidA)).Should().NotBeNull();
+            (await _sut.BuildAsync(csidB)).Should().NotBeNull();
+            (await _sut.BuildAsync(csidB)).Should().NotBeNull();
+
+            var genA = await _sut.ReadCurrentAsync(csidA);
+            var genB = await _sut.ReadCurrentAsync(csidB);
+            genA.Should().NotBeNull();
+            genB.Should().NotBeNull();
+
+            // Ровно одно живое (указатель) плюс ровно один отложенный снос — и это не живое
+            _sut.ObservedGenerations(csidA).Should().HaveCount(2, $"цикл {cycle}: чужие сборки не роняют и не множат учёт A");
+            _sut.ObservedGenerations(csidA).Should().ContainSingle(g => g == genA!.Generation);
+            _sut.ObservedGenerations(csidA).Should().NotContain(genB!.Generation);
+            _sut.ObservedGenerations(csidB).Should().HaveCount(2, $"цикл {cycle}: свой снос не откладывается за чужими сборками");
+            _sut.ObservedGenerations(csidB).Should().ContainSingle(g => g == genB!.Generation);
+            _sut.ObservedGenerations(csidB).Should().NotContain(genA!.Generation);
+        }
+
+        // Снятое сносится своим ключом при следующем цикле: не выпавшее, не потерянное
+        var currentA = await _sut.ReadCurrentAsync(csidA);
+        var retiredA = _sut.ObservedGenerations(csidA).Except([currentA!.Generation]).Single();
+        (await _sut.BuildAsync(csidA)).Should().NotBeNull();
+        Directory.Exists(Path.Combine(CacheDirOf(csidA), retiredA)).Should().BeFalse();
+
+        // Указатели живы: оба чата читаются кэшем, оба — своим содержимым
+        var readA = await _sut.ReadAllAsync(csidA);
+        readA.Should().NotBeNull();
+        readA!.Manifest.Total.Should().Be(18);
+        var readB = await _sut.ReadAllAsync(csidB);
+        readB.Should().NotBeNull();
+        readB!.Manifest.Total.Should().Be(18);
+    }
+
+    // Имена поколений — уникальны в каталоге независимо от часов: две сборки подряд
+    // (одна секунда гарантированно) дают разные имена, указатель — на свежем.
+    // Мутация «вернуть счётку по секундам» краснит имена (стем один и тот же),
+    // а краснение указателя требует ещё и возврата глобального _current (тот же
+    // блок вердикта): при нём предыдущее поколение B, а не A.
+    [Fact]
+    public async Task ДвеСборкиВОднуСекунду_ИменаРазные_УказательНаСвоемСвежем()
+    {
+        var csid = await SaveHistoryAsync(6);
+        var first = await _sut.BuildAsync(csid);
+        var second = await _sut.BuildAsync(csid);
+        first.Should().NotBeNull();
+        second.Should().NotBeNull();
+        second.Should().NotBe(first);
+
+        var current = await _sut.ReadCurrentAsync(csid);
+        current.Should().NotBeNull();
+        current!.Generation.Should().Be(second, "указатель — на последнем опубликованном, имена не решают порядок");
+    }
+
+    // Сироты — каталоги вне текущего учёта: неопубликованные (обрыв прежней сборки:
+    // без манифеста) и прежнего формата (имена-счётки по секундам). Сносятся при первой
+    // сборке ключа: на старте процесса их не сносил никто, а для чата >20 МиБ сирота —
+    // десятки МиБ. Живой указатель при этом не сносится: он не сирота.
+    [Fact]
+    public async Task СиротыСносятсяПриПервойСборке_ЖивойУказательНеТронут()
+    {
+        var csid = await SaveHistoryAsync(6);
+        var gen = await _sut.BuildAsync(csid);
+        gen.Should().NotBeNull();
+        var cacheDir = CacheDirOf(csid);
+
+        // Сирота-неопубликованная: каталог с сегментом, но без манифеста (обрыв сборки)
+        var orphanDir = Path.Combine(cacheDir, "orphan-unpublished");
+        Directory.CreateDirectory(orphanDir);
+        File.WriteAllText(Path.Combine(orphanDir, "00000000.json"), "[]");
+        // Сирота прежнего формата: каталог с манифестом, имени которого нет ни в указателе,
+        // ни в очереди этого процесса (после перезапуска)
+        var legacyDir = Path.Combine(cacheDir, "20261202000000");
+        Directory.CreateDirectory(legacyDir);
+        File.WriteAllText(Path.Combine(legacyDir, "manifest.json"), "{}");
+
+        // Первая сборка ключа с сиротами на диске
+        var next = await _sut.BuildAsync(csid);
+        next.Should().NotBeNull();
+
+        Directory.Exists(orphanDir).Should().BeFalse("неопубликованное поколение больше никем не читается");
+        Directory.Exists(legacyDir).Should().BeFalse("каталог прежнего формата выпал из учёта — сносится при первой сборке");
+        // Живой указатель (снятый этой сборкой) — не сирота: его снос отложен, как всегда
+        Directory.Exists(Path.Combine(cacheDir, gen!)).Should().BeTrue();
+        _sut.ObservedGenerations(csid).Should().BeEquivalentTo(new[] { gen, next });
+
+        // Указатель жив: чтение — новым поколением
+        var current = await _sut.ReadCurrentAsync(csid);
+        current!.Generation.Should().Be(next);
+    }
+
+    // Single-flight держит в полёте только живую задачу: синхронно завершившаяся
+    // (сборка ниже порога — без единого await) не остаётся в _inFlight как ожидающая —
+    // иначе следующий вызов после записи источника присоединился бы к завершённой
+    // навсегда и пересборки не было бы вовсе. Мутация «присоединяться к любой записи
+    // полёта» (вернуть прежний `if (_inFlight.TryGetValue(...)) return existing;`)
+    // краснит её: BuildTasks остаётся 1, а окно — null навсегда.
+    [Fact]
+    public async Task СинхронноЗавершившаясяСборкаНеДержитсяВПолёте_ПослеЗаписиПересборкаЖивая()
+    {
+        var csid = Guid.NewGuid().ToString("N");
+        await _history.SaveAsync(csid, [new StoredUserMessage("короткая")]); // ниже порога: сборка завершается синхронно
+
+        var first = await _sut.BuildAsync(csid);
+        first.Should().BeNull();
+        _sut.ObservedBuildTasks.Should().Be(1);
+
+        // Источник записан поверх порога: следующая сборка обязана начаться, а не
+        // присоединиться к завершившейся
+        await _history.SaveAsync(csid, History(6));
+        var second = await _sut.BuildAsync(csid);
+        second.Should().NotBeNull("завершившаяся задача не держится в полёте как ожидающая");
+        _sut.ObservedBuildTasks.Should().Be(2);
+
+        var window = await _sut.ReadWindowAsync(csid, null, null, 3, null);
+        window.Should().NotBeNull();
+        window!.Total.Should().Be(18);
+    }
+
     // ——— C2: чтение окна страницы через сегменты ———
 
     // Ожидаемые чтения диска для окна [start,endExclusive): сегменты пересечения плюс

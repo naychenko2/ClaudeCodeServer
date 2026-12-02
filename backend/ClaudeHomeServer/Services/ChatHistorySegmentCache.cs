@@ -33,10 +33,14 @@ namespace ClaudeHomeServer.Services;
 // (GetOrAdd под lock) и получают её результат; провалившаяся задача уходит из полёта,
 // следующий вызов начнёт новую.
 //
-// Удаление старых поколений — отложенное: публикация нового только помечает предыдущее
-// снятым, а сносит его следующая сборка. Читатель, начавший чтение со старого поколения,
-// держит его файлы открытыми по handle — удаление их не вырывает из-под чтения;
-// дочитывает старое целиком, пока наружу уже опубликовано новое.
+// Удаление старых поколений — отложенное и на чат: текущее и снятые поколения ведутся
+// словарями по csid (очередь и «keep» на ключ чата) — сборка чата B не трогает очередь
+// чата A. Публикация нового помечает предыдущее снятым, а сносит его следующая сборка.
+// Читатель, начавший чтение со старого поколения, держит его файлы открытыми по handle —
+// удаление их не вырывает из-под чтения; дочитывает старое целиком, пока наружу уже
+// опубликовано новое. Сироты — каталоги вне текущего учёта (неопубликованные, от
+// прежних версий формата, выпавшие после перезапуска) — сносятся при первой сборке
+// ключа: TrimRetired их не касался вовсе, а поколение большого чата — десятки МиБ.
 //
 // Исключение сборки НЕ выходит из BuildAsync: это фоновая задача, её провал — null и
 // тихий лог; вызывающий (и источник) не должны страдать от сбоя кэша.
@@ -107,13 +111,15 @@ public sealed class ChatHistorySegmentCache
     private readonly object _gate = new();
     private readonly Dictionary<string, Task<string?>> _inFlight = new();
     // Текущее опубликованное поколение и снятые с указателя (ждут удаления следующей
-    // сборкой). Только метка: файлы существуют, пока их не снесла сборка, — активный
+    // сборки) — на ключ чата: сборка чата B не тронет очередь чата A (вердикт финала W3:
+    // глобальный учёт терял снятые поколения A при чужих сборках и сносил их под активным
+    // читателем). Только метка: файлы существуют, пока их не снесла сборка, — активный
     // читатель их не теряет.
-    private string? _current;
-    // Снятые с указателя поколения в порядке публикации: последний элемент — самый
-    // свежий. Очередь, не множество: «самый свежий снятый» — последний по публикации,
-    // а не лексически наибольший (при коллизии имён за одну секунду порядок не потеряется).
-    private readonly List<string> _retired = [];
+    private readonly Dictionary<string, string> _currentByCsid = [];
+    // Снятые с указателя поколения в порядке публикации на ключ чата: последний элемент —
+    // самый свежий. Очередь, не множество: «самый свежий снятый» — последний по публикации,
+    // а не лексически наибольший (имена поколений не упорядочены — порядок держит очередь).
+    private readonly Dictionary<string, List<string>> _retiredByCsid = [];
     // Ключи, чьё текущее поколение снято записью/удалением источника (метка до публикации
     // нового поколения на этой же сборке). «Текущий» путь чтения по метке не доверяет
     // диску: полный путь + пересборка. Явное чтение конкретного поколения (дочитывающий
@@ -171,8 +177,13 @@ public sealed class ChatHistorySegmentCache
             if (!SessionIdGuard.IsSafe(csid)) return Task.FromResult<string?>(null);
             lock (_gate)
             {
-                // Single-flight: уже строится — присоединяемся, второй задачи нет
-                if (_inFlight.TryGetValue(csid, out var existing)) return existing;
+                // Single-flight: уже строится — присоединяемся, второй задачи нет.
+                // Завершившаяся задача в полёте возможна только когда она завершилась
+                // синхронно и её ещё не снял finally (сборка ниже порога, пустая история):
+                // её результат отдаём как есть, но полёт держим за живой задачей — иначе
+                // следующий вызов присоединился бы к завершённой навсегда и не начал
+                // пересборку после записи источника.
+                if (_inFlight.TryGetValue(csid, out var existing) && !existing.IsCompleted) return existing;
                 var task = BuildOneAsync(csid);
                 _inFlight[csid] = task;
                 return task;
@@ -194,6 +205,13 @@ public sealed class ChatHistorySegmentCache
             var versionBefore = HistoryFileVersion.Of(path);
             if (versionBefore is null || versionBefore.Length <= _minFileBytes) return null;
 
+            // Уборка сирот при первой сборке ключа: снос на старте процесса их не касался
+            // вовсе (единственный снос — TrimRetired по своей очереди), а поколение
+            // большого чата — десятки МиБ. Выпавшие из учёта каталоги (не указатель, не
+            // наша очередь) больше никем не читаются — сносим до своей сборки.
+            var dir = CacheDirOf(csid);
+            if (Directory.Exists(dir)) SweepOrphans(csid, dir);
+
             var messages = await _history.LoadAsync(csid);
             if (messages.Count == 0) return null;
 
@@ -211,14 +229,13 @@ public sealed class ChatHistorySegmentCache
                 SchemaVersion, versionBefore, messages.Count, anchorIndex, anchorFp, prefixFps,
                 [.. segments.Select((s, i) => new SegmentInfo(SegmentFileName(i), s.Start, s.Count, s.Bytes.LongLength))]);
 
-            var dir = CacheDirOf(csid);
             Directory.CreateDirectory(dir);
             var generation = await PublishGenerationAsync(csid, dir, manifest, segments);
 
             // Отложенное удаление: снести снятые поколения ДО объявления своего снимания —
             // иначе две соседние сборки выстроили бы очередь удалений, в которой своё
             // только что опубликованное поколение стало бы «снятым».
-            TrimRetired(dir);
+            TrimRetired(csid, dir);
             return generation;
         }
         catch (Exception ex)
@@ -276,7 +293,7 @@ public sealed class ChatHistorySegmentCache
     // затем current.json (атомарно). Возвращает имя опубликованного поколения.
     private async Task<string> PublishGenerationAsync(string csid, string dir, Manifest manifest, List<BuiltSegment> segments)
     {
-        var generation = NextGenerationName(dir);
+        var generation = NextGenerationName();
         var genDir = Path.Combine(dir, generation);
         Directory.CreateDirectory(genDir);
         for (var i = 0; i < segments.Count; i++)
@@ -290,9 +307,11 @@ public sealed class ChatHistorySegmentCache
 
         lock (_gate)
         {
-            var previous = _current;
-            _current = generation;
-            if (previous is not null) _retired.Add(previous);
+            // Учёт на ключ чата: предыдущее поколение этого чата — в его очередь,
+            // чужие чаты при этом не тронуты.
+            if (_currentByCsid.TryGetValue(csid, out var previous))
+                RetiredQueueOf(csid).Add(previous);
+            _currentByCsid[csid] = generation;
             // Снятая метка снимается публикацией: новое поколение собрано из текущей
             // версии источника — с этой сборки снова читается кэш.
             _invalidatedKeys.Remove(csid);
@@ -300,17 +319,11 @@ public sealed class ChatHistorySegmentCache
         return generation;
     }
 
-    // Имя поколения — monotonic по времени UTC (счётка yyyyMMddHHmmss): новое поколение
-    // лексически позже любого прежнего — «снять с указателя» сравнивается порядком.
-    // Коллизия за ту же секунду — счётчиком: соседние сборки не столкнулись бы именами.
-    private static string NextGenerationName(string dir)
-    {
-        var stem = DateTime.UtcNow.ToString("yyyyMMddHHmmss");
-        var candidate = stem;
-        for (var i = 2; Directory.Exists(Path.Combine(dir, candidate)); i++)
-            candidate = $"{stem}-{i}";
-        return candidate;
-    }
+    // Имя поколения — GUID: уникально в каталоге чата независимо от часов и перезапусков.
+    // Счётка по секундам давала коллизию имён у разных чатов (имена совпадали) и требовала
+    // обхода коллизий; порядок снятия держит очередь по ключу, а не имена — монотонность
+    // имён нигде не сравнивается. Проходит SessionIdGuard (hex), как и имена чатов.
+    private static string NextGenerationName() => Guid.NewGuid().ToString("N");
 
     private static string SegmentFileName(int index) => index.ToString($"D{SegmentIndexDigits}") + ".json";
 
@@ -328,29 +341,83 @@ public sealed class ChatHistorySegmentCache
         File.Move(tmp, path);
     }
 
-    // Снесение снятых поколений — на один шаг позади самого свежего снятого: тот ещё
-    // принадлежит активному читателю (его файлы не удаляются, пока он не дочитал — на
-    // Windows занятой файл и вовсе не удалится, на Linux читатель держит handle).
+    // Снесение снятых поколений этого ключа — на один шаг позади самого свежего снятого:
+    // тот ещё принадлежит активному читателю (его файлы не удаляются, пока он не дочитал —
+    // на Windows занятой файл и вовсе не удалится, на Linux читатель держит handle).
     // Прочие снятые — старше любого возможного читателя (он закрепляется за поколением,
-    // которое было указателем в момент начала чтения): их сносим. Очередь _retired —
+    // которое было указателем в момент начала чтения): их сносим. Очередь по ключу —
     // по убыванию свежести: последний элемент — самый свежий снятый, его храним.
-    private void TrimRetired(string dir)
+    private void TrimRetired(string csid, string dir)
     {
         string[] doomed;
         lock (_gate)
         {
-            if (_retired.Count <= 1) return;
-            var keep = _retired[^1]; // самый свежий снятый — под активным читателем
-            doomed = [.. _retired[..^1]];
-            _retired.Clear();
-            _retired.Add(keep);
+            if (!_retiredByCsid.TryGetValue(csid, out var queue) || queue.Count <= 1) return;
+            var keep = queue[^1]; // самый свежий снятый — под активным читателем
+            doomed = [.. queue[..^1]];
+            queue.Clear();
+            queue.Add(keep);
         }
-        foreach (var g in doomed)
+        foreach (var g in doomed) DeleteGenerationDir(dir, g);
+    }
+
+    // Очередь снятых поколений ключа (под _gate).
+    private List<string> RetiredQueueOf(string csid) =>
+        _retiredByCsid.TryGetValue(csid, out var queue) ? queue : (_retiredByCsid[csid] = []);
+
+    // Уборка сирот при первой сборке ключа: каталоги поколений вне текущего учёта —
+    // не указатель current.json, не очередь этого процесса. Это неопубликованные
+    // (обрыв сборки: без манифеста или без указателя), каталоги прежнего формата
+    // (имена по секундам) и выпавшие после перезапуска — живой читатель закрепляется
+    // только за поколениями текущего учёта (указатель или самый свежий снятый), их
+    // сносим до своей сборки: для чата >20 МиБ сирота — десятки МиБ.
+    private void SweepOrphans(string csid, string dir)
+    {
+        List<string> orphans;
+        lock (_gate)
         {
-            try { Directory.Delete(Path.Combine(dir, g), recursive: true); }
-            catch (IOException) { /* занят читателем — попробуем при следующей сборке */ }
-            catch (UnauthorizedAccessException) { }
+            var onDisk = new HashSet<string>();
+            foreach (var name in Directory.GetDirectories(dir).Select(Path.GetFileName))
+                if (!string.IsNullOrEmpty(name)) onDisk.Add(name!);
+
+            var keep = new HashSet<string>();
+            var current = ReadCurrentPointerName(dir);
+            if (current is not null) keep.Add(current);
+            if (_currentByCsid.TryGetValue(csid, out var own)) keep.Add(own);
+            if (_retiredByCsid.TryGetValue(csid, out var queue)) keep.UnionWith(queue);
+            orphans = [.. onDisk.Where(n => !keep.Contains(n))];
+
+            // Выпавшее из очереди, чьего каталога уже нет на диске (снос внешним процессом
+            // или прошлой версией кода), выпало и из очереди: иначе имя осталось бы в ней
+            // навсегда, а его снос никогда бы не нашёл каталог.
+            if (_retiredByCsid.TryGetValue(csid, out var stale))
+            {
+                stale.RemoveAll(n => !onDisk.Contains(n));
+                if (stale.Count == 0) _retiredByCsid.Remove(csid);
+            }
         }
+        foreach (var g in orphans) DeleteGenerationDir(dir, g);
+    }
+
+    // Указатель на диске синхронно и только как имя: сироты — не содержимое кэша, а
+    // имена каталогов; невалидированное имя указателя не сносит каталоги вслепую
+    // (тот же отказ, что у ReadGenerationPointerAsync).
+    private static string? ReadCurrentPointerName(string dir)
+    {
+        try
+        {
+            var bytes = File.ReadAllBytes(Path.Combine(dir, CurrentFileName));
+            var generation = JsonSerializer.Deserialize<CurrentPointer>(bytes, SegmentOpts)?.Generation;
+            return string.IsNullOrEmpty(generation) || !SessionIdGuard.IsSafe(generation) ? null : generation;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
+    private static void DeleteGenerationDir(string dir, string generation)
+    {
+        try { Directory.Delete(Path.Combine(dir, generation), recursive: true); }
+        catch (IOException) { /* занят читателем — попробуем при следующей сборке */ }
+        catch (UnauthorizedAccessException) { }
     }
 
     // ——— Чтение опубликованного поколения ———

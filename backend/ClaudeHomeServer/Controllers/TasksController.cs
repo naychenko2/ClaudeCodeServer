@@ -999,25 +999,6 @@ public class TasksController(
     private JsonSerializerOptions MvcJsonOptionsOf() =>
         HttpContext.RequestServices.GetRequiredService<IOptions<MvcJsonOptions>>().Value.JsonSerializerOptions;
 
-    // Тестовый шов (доработка R-2 D2): действие между построением+сериализацией и перепроверкой
-    // ревизии — детерминированная точка гонки мутации↔публикации (FeatureIndexByteCacheTests).
-    // Шов — точечный DI-сервис: контроллер резолвит его из контейнера ЗАПРОСА; в проде сервис
-    // нигде не зарегистрирован → null. Тест регистрирует свой экземпляр в своём хосте
-    // (ExtraServices фикстуры) — счётчик построений отражает только запросы этого класса:
-    // прежде static Action был общим на процесс и его дёргал любой запрос к эндпоинту в любом
-    // хосте, включая параллельный тестовый класс (ChatListConditionalGetTests).
-    // AsyncLocal как скоуп пробован первым и отвергнут измерением: значение, выставленное в
-    // тесте, не доезжает до запроса — TestServer изолирует контекст своего pipeline (own=0).
-    internal sealed class FeatureIndexTestHooks
-    {
-        public Action? AfterBuild { get; set; }
-    }
-
-    // Резолвится один раз на запрос, до цикла попыток. GetService (не GetRequiredService):
-    // отсутствие регистрации — штатный прод-путь (null), не ошибка.
-    private FeatureIndexTestHooks? FeatureIndexHooksForRequest =>
-        HttpContext.RequestServices.GetService<FeatureIndexTestHooks>();
-
     // Узкий снимок сессий владельца (id, taskId, projectId, archived, model, personaId) — единый
     // источник для индекса (GetFeaturesIndex) и ленты одной фичи (GetFeature): fail-closed, чужие/
     // удалённые id чатов в снимок не попадают (GetAllOwnedBy — только живые сессии владельца). Model —
@@ -1066,6 +1047,34 @@ public class TasksController(
             var full = model is null ? "Авто" : $"Авто → {ModelDisplayName(model)}";
             return ("Авто", full);
         };
+    }
+
+    // Тестовый шов (доработка R-2 D2): действие между построением+сериализацией и перепроверкой
+    // ревизии — детерминированная точка гонки мутации↔публикации (FeatureIndexByteCacheTests).
+    // Шов — точечный DI-сервис: контроллер резолвит его из контейнера ЗАПРОСА; в проде сервис
+    // нигде не зарегистрирован → null. Тест регистрирует свой экземпляр в своём хосте
+    // (ExtraServices фикстуры) — счётчик построений отражает только запросы этого класса:
+    // прежде static Action был общим на процесс и его дёргал любой запрос к эндпоинту в любом
+    // хосте, включая параллельный тестовый класс (ChatListConditionalGetTests).
+    // AsyncLocal как скоуп пробован первым и отвергнут измерением: значение, выставленное в
+    // тесте, не доезжает до запроса — TestServer изолирует контекст своего pipeline (own=0).
+    //
+    // Резолвится один раз на запрос, до цикла попыток. GetService (не GetRequiredService):
+    // отсутствие регистрации — штатный прод-путь (null), не ошибка.
+    private FeatureIndexTestHooks? FeatureIndexHooksForRequest =>
+        HttpContext.RequestServices.GetService<FeatureIndexTestHooks>();
+
+    // DECLARATION PLACE — держится после тела ChatModelResolver (доработка D2, регрессия
+    // предгейта b8e295a4): PersonaScopeGuardTests — текстовый сторож, он приписывает инлайновый
+    // вызов PersonaManager последнему объявлению класса/метода перед позицией вызова. Вложенный
+    // класс между объявлением TasksController и телом ChatModelResolver сдвигал ключ легального
+    // вызова personas.Get(task.PersonaId, UserId) (allow-list «TasksController.ChatModelResolver») на
+    // «FeatureIndexTestHooks.ChatModelResolver» и красил сторож (c5d382f01). Порядок вложенных
+    // типов в C# на поведение не влияет; новый инлайновый резолв, ключованный вызывающим, —
+    // только через ResolvePersona (разрез §5 п.2).
+    internal sealed class FeatureIndexTestHooks
+    {
+        public Action? AfterBuild { get; set; }
     }
 
     // Полное имя модели для чипа: Claude → «Claude {Семейство}», иначе id модели как есть.

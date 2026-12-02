@@ -166,6 +166,33 @@ public class FeatureIndexCacheTests : IDisposable
         k1.TimeBucket.Should().NotBe(k2.TimeBucket);
     }
 
+    // Через полное ведро смена гарантирована с любой точки внутри него: кэш ответа не может
+    // отдать тело старше полного ведра — запаздывание зависящих от «сейчас» полей ≤60 с (c3).
+    [Fact]
+    public void Ведро_СменаГарантированаЧерезПолноеВедро()
+    {
+        var mid = DateTime.UnixEpoch.AddSeconds(60 * 7 + 30); // середина ведра
+        FeatureIndexCache.TimeBucket(mid.AddSeconds(60)).Should().BeGreaterThan(FeatureIndexCache.TimeBucket(mid));
+        FeatureIndexCache.TimeBucket(mid.AddSeconds(29)).Should().Be(FeatureIndexCache.TimeBucket(mid),
+            "остаток ведра внутри него — то же ведро: пересчёт не чаще ведра");
+    }
+
+    // Пороговое поле («тихо» ≥ 24 ч) флиппает по инжекции now в BuildIndex. С предыдущим
+    // тестом это и есть «запаздывание ≤60 с»: новый ключ — следующее ведро, то есть не позже
+    // полного ведра после пересечения порога.
+    [Fact]
+    public void ПорогТихого_ФлиппаетПоИнжекцииNow_ЗначитВСледующемВедре()
+    {
+        var epic = CreateEpic();
+        var projector = new FeatureProjector(_sut);
+        bool QuietAt(DateTime now) =>
+            projector.BuildIndex("u", [], null, now).Features.Single(f => f.FeatureId == epic.Id).Quiet;
+
+        QuietAt(epic.CreatedAt).Should().BeFalse("созданная только что фича не «тихо»");
+        QuietAt(epic.CreatedAt + FeatureProjector.QuietThreshold + TimeSpan.FromSeconds(1))
+            .Should().BeTrue("пересечение порога видно построению с этим now");
+    }
+
     // ─── c5: LRU на зрителя ───────────────────────────────────────────────────────────────────
 
     private static FeatureIndexCache.Key KeyOf(string userId, long rev) =>

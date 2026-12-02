@@ -329,8 +329,11 @@ public class ChatSearchReconcileTests : IDisposable
     {
         using var index = NewIndex();
         var src = new FakeSource();
-        // batch=3, reconcile раз в секунду: первая порция — ровно 3, следующие — позже,
-        // замер «не более batch» не зависит от скорости машины.
+        // batch=3: первая порция — ровно 3. Мерка — гейтом на чтении k3 (первого ключа
+        // второй порции): пока он держится, дальше первой порции догон не идёт, и замер
+        // «не более batch» не зависит от скорости машины. Раньше окно держал интервал
+        // reconcile (1 с); с догоном по тикам (R-CS-3 major) следующий батч идёт следующим
+        // тиком — интервальная мерка стала бы машинозависимой.
         var indexer = NewIndexer(src, index, reconcileMs: 1000, batch: 3);
         try
         {
@@ -340,17 +343,68 @@ public class ChatSearchReconcileTests : IDisposable
                 SetFile(src, $"k{i}", 1, new StoredUserMessage($"корпус догона {i}"));
             }
 
+            src.GateKey = "k3";
+
             await indexer.StartAsync(default);
 
-            // Первый тик: не более batch=3 (замеряется по первому появившемуся состоянию).
-            WaitUntil(() => index.ChatStates().Count >= 1).Should().BeTrue();
+            // Первый тик: не более batch=3 — к началу чтения четвёртого ключа в индексе
+            // ровно первая порция.
+            WaitUntil(() => src.ReadCounts.GetValueOrDefault("k3") > 0, 20000).Should().BeTrue(
+                "догон дошёл до первого ключа второй порции");
             index.ChatStates().Count.Should().BeLessThanOrEqualTo(3);
+
+            src.ReleaseGate();
 
             // Полный догон завершается за следующие тики — порция не обрезает полноту.
             WaitUntil(() => Search(index, "корпус").Count == 7, 20000).Should().BeTrue();
         }
         finally
         {
+            src.GateKey = null;
+            src.ReleaseGate(); // страховка: недержанный гейт не вешает раннер
+            await indexer.StopAsync(default);
+        }
+    }
+
+    [Fact]
+    public async Task ПервичныйДогон_СледующаяПорцияНаОбычномТике_БезЖданияReconcileИнтервала()
+    {
+        using var index = NewIndex();
+        var src = new FakeSource();
+        // Reconcile-интервал заведомо длиннее теста (60 с): при прежнем коде («порция
+        // раз в период») дошёл бы только первый батч — остальные ждали бы следующий
+        // периодический проход. Новый код: следующая порция обычным тиком, пока хвост
+        // не исчерпан (R-CS-3 major).
+        var indexer = NewIndexer(src, index, tickMs: 100, reconcileMs: 60_000, batch: 3);
+        try
+        {
+            for (var i = 0; i < 7; i++)
+            {
+                AddSession(src, $"s{i}", $"k{i}");
+                SetFile(src, $"k{i}", 1, new StoredUserMessage($"догон по тику {i}"));
+            }
+
+            // Гейт на чтении последнего ключа: пока тест не выпустил, полный догон не
+            // может завершиться — промежуточная «не готов» не зависит от загрузки машины.
+            src.GateKey = "k6";
+
+            await indexer.StartAsync(default);
+
+            // Середина догона: первая порция в индексе, признак полноты — честный false.
+            WaitUntil(() => SearchAll(index, "догон").Count >= 3, 15000).Should().BeTrue();
+            indexer.IndexReady.Should().BeFalse("первичный догон не завершён: хвост ещё в очереди");
+
+            // Конец догона без ожидания полного reconcile-интервала: весь корпус и
+            // признак true за следующие тики, а не через 60 с.
+            src.ReleaseGate();
+            WaitUntil(() => SearchAll(index, "догон").Count == 7, 15000).Should().BeTrue(
+                "следующие порции вышли обычными тиками, а не по истечении reconcile-периода");
+            WaitUntil(() => indexer.IndexReady, 15000).Should().BeTrue();
+        }
+        finally
+        {
+            src.GateKey = null;
+            src.ReleaseGate(); // страховка: недержанный гейт не вешает раннер
             await indexer.StopAsync(default);
         }
     }

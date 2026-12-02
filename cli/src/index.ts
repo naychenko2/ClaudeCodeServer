@@ -16,6 +16,7 @@ import { AuthService, type Session } from './auth.ts';
 import { CatalogLive } from './catalog/live.ts';
 import { CatalogStore } from './catalog/store.ts';
 import { ConfigError, ConfigStore } from './config.ts';
+import { runHeadlessMain } from './headless/run.ts';
 import { capabilitiesOf, resolveMode, type ProfileMode } from './mode.ts';
 import { SessionHubClient } from './hub/client.ts';
 import { ConfigPathError } from './paths.ts';
@@ -492,6 +493,25 @@ async function main(): Promise<number> {
     }
   }
 
+  // Headless-ход (CLI-HL-3): текст задан argv, интерактивного входа здесь нет. Авторизация
+  // отвечает кодами, а не приглашением: профиля нет или токен истёк — 4, offline — 2.
+  if (args.kind === 'run' && args.text !== null) {
+    const headlessResume = await auth.resume();
+    if (headlessResume.kind === 'session') {
+      return await runHeadlessPath(args, headlessResume.session);
+    }
+    if (headlessResume.kind === 'offline') {
+      renderer.error(`Нет связи с сервером ${headlessResume.serverUrl}.`);
+      return 2;
+    }
+    if (headlessResume.kind === 'expired') {
+      renderer.error('Токен истёк или был отозван (401).');
+    } else {
+      renderer.error('Профиль ещё не задан: сначала aih login.');
+    }
+    return 4;
+  }
+
   // run: тихий старт по сохранённому профилю; login при каждом запуске нет.
   const resume = await auth.resume();
   if (resume.kind === 'session') {
@@ -558,6 +578,26 @@ async function runSessionPath(
     default:
       return await runRepl(renderer, session, args);
   }
+}
+
+/**
+ * Путь headless-прогона (CLI-HL-3): те же зависимости, что у интерактивных путей
+ * (ApiClient, SessionHubClient), но режим не выбирается — интерактива нет вовсе.
+ * SIGINT ставится на процесс и снимается раннером; cleanup и закрытие канала — его дело.
+ */
+async function runHeadlessPath(args: Extract<ParsedArgs, { kind: 'run' }>, session: Session): Promise<number> {
+  const api = new ApiClient(session.serverUrl);
+  const hub = new SessionHubClient({ serverUrl: session.serverUrl, getAccessToken: () => session.token });
+  return await runHeadlessMain(args, session, {
+    api,
+    hub,
+    stdout: process.stdout,
+    stderr: process.stderr,
+    onSigint: (handler) => {
+      process.on('SIGINT', handler);
+      return () => { process.off('SIGINT', handler); };
+    },
+  });
 }
 
 main().then(

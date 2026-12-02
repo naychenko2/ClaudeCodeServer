@@ -45,6 +45,12 @@ public class ChatSearchReconcileTests : IDisposable
         internal readonly Dictionary<string, (DateTimeOffset Mtime, long Len)> Stamps = new(StringComparer.Ordinal);
         internal readonly Dictionary<string, int> ReadCounts = new(StringComparer.Ordinal);
 
+        // Гейт: чтение указанного ключа держится тестом (снимает сам) — пока держится,
+        // полный догон не может завершиться и признак полноты не ставится.
+        internal string? GateKey;
+        private readonly ManualResetEventSlim _gate = new(false);
+        internal void ReleaseGate() => _gate.Set();
+
         public IReadOnlyList<ChatSearchSessionEntry> ListAll() => Entries;
 
         public ChatHistoryStamp? Stamp(string historyKey) =>
@@ -53,6 +59,7 @@ public class ChatSearchReconcileTests : IDisposable
         public IReadOnlyList<StoredMessage> ReadTolerant(string historyKey)
         {
             ReadCounts[historyKey] = ReadCounts.GetValueOrDefault(historyKey) + 1;
+            if (historyKey == GateKey) _gate.Wait(TimeSpan.FromSeconds(30)); // страховка: тест выпускает сам
             return Files.TryGetValue(historyKey, out var f) ? f : [];
         }
     }
@@ -79,6 +86,11 @@ public class ChatSearchReconcileTests : IDisposable
 
     private static List<ChatSearchHit> Search(ChatSearchIndex idx, string q) =>
         idx.Search(new ChatSearchQuery { Q = q }).Hits.ToList();
+
+    // Выдача с потолком страницы: в тестах полного догона default limit (20) резал бы
+    // выдачу раньше, чем заканчивается догон.
+    private static List<ChatSearchHit> SearchAll(ChatSearchIndex idx, string q) =>
+        idx.Search(new ChatSearchQuery { Q = q, Limit = ChatSearchQuery.MaxLimit }).Hits.ToList();
 
     // Прямой доступ к файлу БД: проверка состава строк минуя API.
     private object? Scalar(string sql)
@@ -336,6 +348,89 @@ public class ChatSearchReconcileTests : IDisposable
 
             // Полный догон завершается за следующие тики — порция не обрезает полноту.
             WaitUntil(() => Search(index, "корпус").Count == 7, 20000).Should().BeTrue();
+        }
+        finally
+        {
+            await indexer.StopAsync(default);
+        }
+    }
+
+    [Fact]
+    public async Task ПервичныйДогон_40ЧатовБатч10_IndexReadyFalseПокаДогонНеЗавершён()
+    {
+        using var index = NewIndex();
+        var src = new FakeSource();
+        var indexer = NewIndexer(src, index, tickMs: 100, reconcileMs: 300, batch: 10);
+        try
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                AddSession(src, $"s{i}", $"k{i}");
+                SetFile(src, $"k{i}", 1, new StoredUserMessage($"корпус первичного догона {i}"));
+            }
+
+            // Гейт на чтении последнего ключа последней порции: пока тест не выпустил,
+            // полный догон не может завершиться — промежуточная «не готов» не зависит
+            // от загрузки машины.
+            src.GateKey = "k39";
+
+            await indexer.StartAsync(default);
+
+            // Дошёл первый батч из 40: признак полноты обязан быть false — прежний код
+            // ставил его после первого тика независимо от хвоста, и CS-4 отдал бы
+            // «индекс полный» при 10 из 40 (R-CS-3 minor 2).
+            WaitUntil(() => SearchAll(index, "корпус").Count >= 10, 30000).Should().BeTrue();
+            indexer.IndexReady.Should().BeFalse("первичный догон не завершён: дошла часть корпуса");
+
+            // Фактический конец догона — признак true, и весь корпус в индексе.
+            src.ReleaseGate();
+            WaitUntil(() => indexer.IndexReady, 30000).Should().BeTrue();
+            SearchAll(index, "корпус").Count.Should().Be(40);
+        }
+        finally
+        {
+            await indexer.StopAsync(default);
+        }
+    }
+
+    [Fact]
+    public async Task ReconcileПорциями_БатчМеритсяВУникальныхHistoryKey_ДвойникиНеЕдятПорцию()
+    {
+        using var index = NewIndex();
+        var src = new FakeSource();
+        // 24 resume-двойника (общий ключ на пару) = 24 уникальных чата / 48 сессий.
+        // batch=10: при мерке порции в уникальных ключах — ровно 10 чатов за тик, весь
+        // корпус — за 3 тика (при интервале 2 с — до ~5 с); при мерке в сессиях
+        // дубликаты съедают батч: 10 записей = 5 чатов за тик, весь корпус — за 5 тиков
+        // (не раньше ~8,5 с) (R-CS-3 minor 5). Окно 6,5 с разделяет 3-й и 5-й тик и с
+        // запасом выдерживает загрузку параллельного прогона.
+        var indexer = NewIndexer(src, index, tickMs: 300, reconcileMs: 2000, batch: 10);
+        try
+        {
+            for (var i = 0; i < 24; i++)
+            {
+                AddSession(src, $"t{i}a", $"k{i}");
+                AddSession(src, $"t{i}b", $"k{i}");
+                SetFile(src, $"k{i}", 1, new StoredUserMessage($"двойники догона {i}"));
+            }
+
+            await indexer.StartAsync(default);
+
+            // Догон дошёл до 10-го уникального ключа: при мерке в ключах это первый тик
+            // и ровно 10 прочитанных ключей; при мерке в сессиях k9 — из второго тика,
+            // и к его чтению прочитан уже 11-й ключ (k10).
+            WaitUntil(() => src.ReadCounts.GetValueOrDefault("k9") > 0, 20000).Should().BeTrue();
+            src.ReadCounts.Keys.Should().OnlyContain(k => int.Parse(k.Substring(1)) < 10,
+                "первый тик — ровно 10 уникальных historyKey, а не 10 сессий = 5 чатов");
+
+            // Весь корпус доходит за три тика (интервал 2 с): окно между 3-м и 5-м тиками
+            // не позволяет мере «в сессиях» (пять тиков) пройти тест.
+            WaitUntil(() => index.ChatStates().Count == 48, 6500).Should().BeTrue(
+                "24 уникальных чата при batch=10 — три тика; при мере в сессиях их было бы пять");
+
+            // Обе половинки каждой пары записаны: дубликаты индексируются per session_id.
+            index.ChatStates().Should().ContainKey("t0a").And.ContainKey("t0b");
+            WaitUntil(() => SearchAll(index, "двойники").Count == 48, 20000).Should().BeTrue();
         }
         finally
         {

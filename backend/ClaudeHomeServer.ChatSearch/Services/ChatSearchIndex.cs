@@ -362,9 +362,14 @@ public sealed class ChatSearchIndex : IDisposable
 
     // Открыть чату состояние без записи строк: индекс есть, строк нет (пустой чат),
     // или попытка не удалась — фиксируется отказ.
-    public void MarkIndexError(string sessionId, string error)
+    // historyKey — достоверный (R-CS-3 minor 4): состояние открывается под тем ключом,
+    // под которым чат реально читали, а не под session_id. Для уже записанного чата
+    // ключ не трогается (ON CONFLICT правит только last_error), для нового отказанного
+    // — остаётся тем ключом чтения, а не мусором из id.
+    public void MarkIndexError(string sessionId, string historyKey, string error)
     {
         if (!SessionIdGuard.IsSafe(sessionId)) throw new ArgumentException($"Небезопасный sessionId: {sessionId}");
+        if (!SessionIdGuard.IsSafe(historyKey)) throw new ArgumentException($"Небезопасный historyKey: {historyKey}");
         lock (_writeLock)
         {
             using var c = OpenConnection();
@@ -374,10 +379,11 @@ public sealed class ChatSearchIndex : IDisposable
                 using var cmd = c.CreateCommand();
                 cmd.CommandText = """
                     INSERT INTO chat_state(session_id, history_key, mtime_ms, length_bytes, indexed_count, content_hash, indexed_at, last_error)
-                    VALUES(@sid, @sid, NULL, NULL, 0, '', @at, @err)
+                    VALUES(@sid, @hk, NULL, NULL, 0, '', @at, @err)
                     ON CONFLICT(session_id) DO UPDATE SET last_error=excluded.last_error;
                     """;
                 cmd.Parameters.AddWithValue("@sid", sessionId);
+                cmd.Parameters.AddWithValue("@hk", historyKey);
                 cmd.Parameters.AddWithValue("@at", DateTime.UtcNow.ToString("O"));
                 cmd.Parameters.AddWithValue("@err", error);
                 cmd.ExecuteNonQuery();

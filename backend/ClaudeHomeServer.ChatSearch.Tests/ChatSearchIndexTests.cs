@@ -722,7 +722,7 @@ public class ChatSearchIndexTests : IDisposable
         idx.UpsertChat("s1", "s1", null, null, [new StoredTextMessage("содержание")]);
         idx.HasIndexErrors().Should().BeFalse();
 
-        idx.MarkIndexError("s2", "чтение истории дало пустой список при непустом файле");
+        idx.MarkIndexError("s2", "s2", "чтение истории дало пустой список при непустом файле");
         idx.HasIndexErrors().Should().BeTrue();
         idx.ChatStates()["s2"].LastError.Should().Be("чтение истории дало пустой список при непустом файле");
         idx.ChatStates()["s1"].LastError.Should().BeNull();
@@ -731,6 +731,26 @@ public class ChatSearchIndexTests : IDisposable
         idx.UpsertChat("s2", "s2", null, null, [new StoredTextMessage("содержание снова")]);
         idx.ChatStates()["s2"].LastError.Should().BeNull();
         idx.HasIndexErrors().Should().BeFalse();
+    }
+
+    [Fact]
+    public void MarkIndexErrorПишетДостоверныйHistoryKey_ДляНовогоИРанееЗаписанногоЧата()
+    {
+        using var idx = NewIndex();
+
+        // Ранее записанный чат: отказ не трогает его настоящий ключ (ON CONFLICT правит
+        // только last_error).
+        idx.UpsertChat("s1", "cs1", null, null, [new StoredTextMessage("содержание")]);
+        idx.MarkIndexError("s1", "cs1", "отказ чтения");
+        idx.ChatStates()["s1"].HistoryKey.Should().Be("cs1");
+
+        // Новый отказанный чат: ключ в состоянии — тот, под которым чат читали, а не
+        // session_id (R-CS-3 minor 4: VALUES(@sid, @sid) писал id вместо ключа).
+        idx.MarkIndexError("s2", "cs2", "чтение истории дало пустой список при непустом файле");
+        var st = idx.ChatStates()["s2"];
+        st.HistoryKey.Should().Be("cs2");
+        st.LastError.Should().Be("чтение истории дало пустой список при непустом файле");
+        idx.HasIndexErrors().Should().BeTrue();
     }
 
     [Fact]

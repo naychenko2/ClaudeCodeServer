@@ -82,6 +82,11 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
     // Старт «до начала времён»: первый тик цикла — стартовый reconcile (Арх-1 §3.1).
     private long _lastReconcileStartTicks;
     private int _initialReconcileDone;
+    // Хвост последнего reconcile: сколько уникальных чатов догона не попали в этот тик.
+    // -1 — ни одного reconcile ещё не было (признак полноты до него поставлен быть не может).
+    private int _reconcileTail = -1;
+    // Запрос, начатый, но не законченный: признак полноты не ставится, пока что-то обрабатывается.
+    private int _inFlight;
 
     private int _subscribed;
     private CancellationTokenSource? _cts;
@@ -191,10 +196,15 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
 
     private Task OnBusBranched(SessionBranched e)
     {
-        // Ветка — новая сессия с уже лежащей на диске историей (TurnEvents.cs:135):
-        // enqueue по её ключу. Ранний Save до регистрации Session может ещё не иметь
-        // mapping — живой статус проверится при обработке, а не здесь.
-        OnHistorySaved(e.Turn.SessionId);
+        // Ветка — новая сессия с уже лежащей на диске историей (TurnEvents.cs:135), но история
+        // лежит под своим ключом: ChatCreation.cs:272 пишет её под newCsid, а не под id ветки.
+        // Событие несёт только id — ключ берётся из живого перечня (событие публикуется после
+        // регистрации ветки, ChatCreation.cs:296) и enqueue идёт по historyKey, как любой
+        // другой запрос записи (R-CS-3 minor 3): по sessionId это было no-op для общего
+        // ключа и попадало только у локального чата (HistoryKey == Id). Если ветки ещё
+        // нет в перечне — enqueue нет; строки она не пишет, периодический reconcile — страховка.
+        var entry = _source.ListAll().FirstOrDefault(x => x.SessionId == e.Turn.SessionId);
+        if (entry is not null) OnHistorySaved(entry.HistoryKey);
         return Task.CompletedTask;
     }
 
@@ -213,6 +223,13 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
                     await ReconcileTickAsync(ct);
 
                 await DrainQueueAsync(ct);
+
+                // Честная полнота (R-CS-3 minor 2): отметка первичного догона — только когда
+                // последний reconcile enqueue'ил весь остаток (tail=0), очередь пуста и
+                // ничего не обрабатывается: всё записанное дошло до индекса. До первого
+                // reconcile tail=-1 — отметки нет ни при каких условиях.
+                if (Volatile.Read(ref _reconcileTail) == 0 && Volatile.Read(ref _inFlight) == 0 && QueueEmpty())
+                    Volatile.Write(ref _initialReconcileDone, 1);
             }
             catch (OperationCanceledException)
             {
@@ -233,6 +250,7 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
         {
             PendingRequest? req = TakeDueRequest();
             if (req is null) break;
+            Interlocked.Increment(ref _inFlight);
             try
             {
                 if (req.Kind == ReqKind.Write) await ProcessWriteAsync(req.Key);
@@ -243,6 +261,10 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
                 // Отказ отдельного чата не роняет цикл и не переносит очередь: соседние
                 // запросы продолжаются (Арх-1 §3.4).
                 _log.LogWarning(ex, "Индексер поиска: обработка {Kind} {Key} не удалась", req.Kind, req.Key);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _inFlight);
             }
         }
     }
@@ -334,7 +356,7 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
             catch (Exception ex)
             {
                 // Отказ записи этого чата — его last_error и его backoff; соседи продолжаются.
-                _index.MarkIndexError(e.SessionId, Truncate(ex.Message));
+                _index.MarkIndexError(e.SessionId, e.HistoryKey, Truncate(ex.Message));
                 failed = true;
                 _log.LogWarning(ex, "Индексер поиска: чат {SessionId} не записан", e.SessionId);
             }
@@ -365,7 +387,7 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
 
     private void MarkFailure(string sessionId, string historyKey, string reason)
     {
-        _index.MarkIndexError(sessionId, reason);
+        _index.MarkIndexError(sessionId, historyKey, reason);
         SetBackoff(historyKey);
         _log.LogWarning("Индексер поиска: чат {SessionId}: {Reason}", sessionId, reason);
     }
@@ -396,6 +418,14 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
         lock (_gate)
         {
             return IsBackedOffLocked(ReqKind.Write, key);
+        }
+    }
+
+    private bool QueueEmpty()
+    {
+        lock (_gate)
+        {
+            return _queue.Count == 0;
         }
     }
 
@@ -430,7 +460,8 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
     /// Тестовый шов (InternalsVisibleTo ChatSearch.Tests): в среде Testing hosted-цикл не
     /// поднимается (AddGatedHostedFrom), поэтому первичный reconcile не отмечается сам и
     /// IndexReady навсегда остался бы «indexing». Боевой код отметку ставит только
-    /// ReconcileTickAsync по завершении тика; тест выставляет её после прямой записи в индекс.
+    /// RunLoop — при пустом хвосте reconcile и пустой очереди; тест выставляет её после
+    /// прямой записи в индекс.
     /// </summary>
     internal void MarkInitialReconcileDoneForTests() => Volatile.Write(ref _initialReconcileDone, 1);
 
@@ -479,20 +510,37 @@ public sealed class ChatSearchIndexer : IChatSearchChangeSink, IHostedService
             candidates.Add(e);
         }
 
+        // Кандидаты считаются сессиями, а порция — уникальными чатами (R-CS-3 minor 5):
+        // у resume-двойников общий historyKey, очередь latest-wins схлопывает их в один
+        // запрос — мерить порцию в сессиях значит «дубликаты съедают батч» (batch 10 поверх
+        // 12 пар давал бы 5 реальных чатов за тик вместо 10).
+        var newKeys = new List<string>();
+        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var e in candidates)
+        {
+            if (seenKeys.Add(e.HistoryKey)) newKeys.Add(e.HistoryKey);
+        }
+
         // Порция не более batch за тик с yield (Арх-1 §3.3): первичный догон не душит диск
         // и старт. Остальные — следующий тик: обработанные выпадут из кандидатов по штампу,
         // хвост поднимется к голове сам.
-        var take = Math.Min(candidates.Count, _reconcileBatchChats);
+        var take = Math.Min(newKeys.Count, _reconcileBatchChats);
+        var enqueued = 0;
         for (var i = 0; i < take; i++)
         {
-            if (ct.IsCancellationRequested) return;
-            EnqueueWrite(candidates[i].HistoryKey);
+            if (ct.IsCancellationRequested) break;
+            EnqueueWrite(newKeys[i]);
+            enqueued++;
             await Task.Yield();
         }
-        var deferred = candidates.Count - take;
+        var deferred = newKeys.Count - enqueued;
         if (deferred > 0)
             _log.LogDebug("Индексер поиска: догон продолжается — {Deferred} чатов на следующих тиках", deferred);
 
-        Volatile.Write(ref _initialReconcileDone, 1);
+        // Хвост догона — мера честной полноты (R-CS-3 minor 2): отметку ставит RunLoop
+        // только при tail=0, пустой очереди и ничего не обрабатываемом; при хвосте
+        // IndexReady остаётся false — иначе CS-4 отдаёт «индекс полный», когда дошёл
+        // только первый батч.
+        Volatile.Write(ref _reconcileTail, deferred);
     }
 }

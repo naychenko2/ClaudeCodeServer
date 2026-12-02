@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Filter, Search, X, Pin, Clock, Users } from 'lucide-react';
+import { Filter, Pin, Clock, Users } from 'lucide-react';
 import type { Persona, Session } from '../types';
 import { C, R, FONT, FS, SHADOW, Z, SP } from '../lib/design';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
@@ -8,7 +8,6 @@ import { Modal, IconButton, Chip, usePanelElement, usePanelHeaderHold } from './
 import { clampPopupLeft } from './ui/Menu';
 import { personaLabel } from '../lib/personas';
 import { useCanHover } from '../lib/pointer';
-import { useListAutoFocus } from '../lib/listAutoFocus';
 import { PersonaAvatar } from '../features/personas/PersonaAvatar';
 import {
   ALL_ORIGINS, ALL_STATUS_CHIPS,
@@ -18,9 +17,10 @@ import {
 import type { FeatureIndexFeature } from '../types/featureIndex';
 
 // === Фильтр списка чатов: IconButton-триггер с бейджем скрытых + поповер (десктоп)
-// или мобильная шторка (ui/Modal). Секции: поиск → статус → тип → персона → показать
-// только. Поиск намертво живёт первой секцией поповера (макет chat-unified-view):
-// редкий жест не занимает тулбар, активный поиск виден бейджем скрытых.
+// или мобильная шторка (ui/Modal). Секции: статус → тип → персона → показать только.
+// Поиск из поповера вынесен в зону под шапкой рейла (принятый макет chat-search, Б),
+// но ВЛАДЕЛЕЦ q остался здесь: это filters.search (useChatFilters), и поповер держит
+// его сводку в title триггера — активный поиск по-прежнему виден бейджем скрытых.
 // Архив (чаты выполненных задач) прячется чипом «Завершён» в секции «Статус».
 // Текст переименован в плане «Архив чатов» v4, чтобы не путать с разделом «Архив»
 // и циклом «до готово»; ключ `'done'` оставлен прежним (входит в персистенцию
@@ -162,51 +162,15 @@ function FilterContent({
   const toggle = <T extends string>(arr: T[], v: T): T[] =>
     arr.includes(v) ? arr.filter(x => x !== v) : [...arr, v];
 
-  const q = filters.search;
   const hiddenOrigins = ORIGIN_OPTIONS.filter(o => !filters.origins.includes(o.value));
   const showPersona = personaIdsInList.length > 0;
-  const searchRef = useRef<HTMLInputElement>(null);
-  const canFocus = useListAutoFocus();
-
-  // Открыл поповер/шторку — фокус сразу в поле поиска (макет: «открыл → фокус уже в поле»)
-  useEffect(() => { if (canFocus) searchRef.current?.focus(); }, [canFocus]);
 
   return (
     <>
-      {/* Поиск по названию — первая секция, в тулбар НЕ выносится */}
-      <div style={{
-        display: 'flex', alignItems: 'center', gap: 7,
-        background: C.bgWhite, border: `1px solid ${C.border}`,
-        borderRadius: R.xl, padding: `0 ${SP.sm}`, marginBottom: SP.md,
-      }}>
-        <Search size={15} strokeWidth={2} style={{ color: C.textMuted, flexShrink: 0 }} />
-        <input
-          type="search"
-          autoComplete="off"
-          ref={searchRef}
-          value={q}
-          onChange={e => patch({ search: e.target.value })}
-          placeholder="Поиск по названию…"
-          style={{
-            flex: 1, height: large ? 40 : 34, minWidth: 0,
-            border: 'none', outline: 'none', background: 'transparent',
-            fontFamily: FONT.sans, fontSize: FS.md, color: C.textHeading,
-          }}
-        />
-        {q && (
-          <button
-            onClick={() => patch({ search: '' })}
-            aria-label="Очистить поиск"
-            style={{
-              border: 'none', background: 'transparent', cursor: 'pointer',
-              color: C.textMuted, display: 'flex', padding: 2, flexShrink: 0,
-            }}
-          >
-            <X size={15} strokeWidth={2} />
-          </button>
-        )}
-      </div>
-
+      {/* Поля поиска здесь больше нет (принятый макет поиска по чатам, вариант Б): поле
+          живёт в зоне под шапкой рейла (ChatSearchResults), а q остаётся здесь — в
+          фильтрах области. Сводка активных фильтров в title триггера по-прежнему
+          называет запрос: человек должен видеть, что список фильтрует и поиск. */}
       {/* Статус */}
       <div style={sectionStyle}>
         <SectionTitle>Статус</SectionTitle>

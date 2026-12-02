@@ -8,7 +8,15 @@
 // повторяется: idempotency key у этих ручек нет (автоповтор дал бы второй чат).
 
 import type { StoredMessage } from '../protocol/storedMessages.ts';
-import type { LoginResponse, MeResponse, PersonaDto, ProjectDto, SessionDto } from './types.ts';
+import type {
+  ChatSearchParams,
+  ChatSearchResponseDto,
+  LoginResponse,
+  MeResponse,
+  PersonaDto,
+  ProjectDto,
+  SessionDto,
+} from './types.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -26,6 +34,17 @@ export class BadRequestError extends ApiError {}
 export class UnauthorizedError extends ApiError {}
 export class RateLimitedError extends ApiError {}
 export class ConnectionError extends ApiError {
+  constructor(message: string) {
+    super(0, message);
+  }
+}
+
+/**
+ * Ответ сервера пришёл, но не той формы (например, у поиска нет items/complete).
+ * Отдельный вид, хотя status тоже 0: «нет связи» и «сервер ответил не то» — разные
+ * отказы, и футер не должен называть второй первым (R-CS-6).
+ */
+export class InvalidResponseError extends ApiError {
   constructor(message: string) {
     super(0, message);
   }
@@ -104,6 +123,26 @@ export class ApiClient {
     return await this.readHistory('GET', `/chats/${enc(id)}/history`, token);
   }
 
+  /**
+   * GET /api/chats/search — поиск по названиям и сообщениям (CS-4). Abort доходит до
+   * сети: его сигнал уходит в fetch, а отмена не превращается в ConnectionError —
+   * вызывающий различает «отменили» и «нет связи».
+   */
+  async searchChats(token: string, params: ChatSearchParams, signal?: AbortSignal): Promise<ChatSearchResponseDto> {
+    const query = new URLSearchParams();
+    query.set('q', params.q);
+    if (typeof params.projectId === 'string' && params.projectId.length > 0) query.set('projectId', params.projectId);
+    if (params.global === true) query.set('global', 'true');
+    if (params.archived !== undefined) query.set('archived', params.archived);
+    if (params.limit !== undefined) query.set('limit', String(params.limit));
+    if (typeof params.cursor === 'string' && params.cursor.length > 0) query.set('cursor', params.cursor);
+    const data = await this.request<ChatSearchResponseDto>('GET', `/chats/search?${query.toString()}`, undefined, token, signal);
+    if (!Array.isArray(data?.items) || typeof data.complete !== 'boolean') {
+      throw new InvalidResponseError('Сервер вернул неполный ответ поиска.');
+    }
+    return data;
+  }
+
   /** GET /api/personas?scope=context[&projectId=…] — персоны текущего контекста. */
   async personas(token: string, projectId?: string): Promise<PersonaDto[]> {
     const query = projectId !== undefined ? `?scope=context&projectId=${enc(projectId)}` : '?scope=context';
@@ -127,7 +166,7 @@ export class ApiClient {
     return payload as StoredMessage[];
   }
 
-  private async request<T>(method: string, path: string, body?: unknown, token?: string): Promise<T> {
+  private async request<T>(method: string, path: string, body?: unknown, token?: string, signal?: AbortSignal): Promise<T> {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (token !== undefined) headers.authorization = `Bearer ${token}`;
@@ -138,8 +177,11 @@ export class ApiClient {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
+        ...(signal !== undefined ? { signal } : {}),
       });
-    } catch {
+    } catch (err) {
+      // Отмена — не сетевая ошибка: её видит вызывающий, а не текст «нет связи».
+      if (signal?.aborted === true) throw err;
       // Текст сетевой ошибки fetch не содержит тела запроса — ни пароля, ни токена.
       // «Исход неизвестен» — часть смысла: после обрыва непонятно, дошёл ли запрос,
       // и сам он не повторяется (§4.4).

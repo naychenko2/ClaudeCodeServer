@@ -365,6 +365,13 @@ export type JvHarnessOptions = {
    * «открытое в полёте» на настоящем реестре (тот же приём, что blockOpen в tui-actions).
    */
   gateFetch?: (url: string) => Promise<void> | null;
+  /**
+   * Свой транспорт вместо встроенной подставы: очередь ответов поиска решает сам тест
+   * (поздние ответы, отказы, неполные тела). Встроенная подстава остаётся для прочих ручек.
+   */
+  fetchImpl?: FetchImpl;
+  /** Пауза удалённого поиска; тест берёт 1 мс вместо 250, чтобы не ждать. */
+  searchDebounceMs?: number;
 };
 
 export type JvHarness = {
@@ -411,7 +418,7 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
   const live = new FakeLive(log, commandRenderer);
   liveRef = live;
 
-  const fetchImpl: FetchImpl = async (url: RequestInfo | URL) => {
+  const fetchImpl: FetchImpl = options.fetchImpl ?? (async (url: RequestInfo | URL) => {
     const target = String(url);
     // c2: «чат, которого сервер не отдаёт» — путь отказа открытия (404 → строка ленты).
     if (/\/api\/chats\/c2$/.test(target)) {
@@ -430,7 +437,7 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
       text: () => Promise.resolve(JSON.stringify(bodyOf(target))),
       headers: new Headers(),
     } as Response;
-  };
+  });
   const api = new ApiClient(JV_PROFILE.serverUrl, fetchImpl);
 
   const context = new ContextStore();
@@ -452,6 +459,7 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
     viewport: { width: options.width, height: options.height },
     caps,
     clock: () => JV_NOW,
+    searchDebounceMs: options.searchDebounceMs,
     theme: options.theme,
     startupNotice: options.startupNotice,
   });

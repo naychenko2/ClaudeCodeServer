@@ -342,6 +342,8 @@
 <ProjectReference Include="..\ClaudeHomeServer.Personas\ClaudeHomeServer.Personas.csproj" />
     <!-- Plugins (ADR-031): вертикаль плагинов владельца; Program.cs подключает её в AddSubsystems -->
     <ProjectReference Include="..\ClaudeHomeServer.Plugins\ClaudeHomeServer.Plugins.csproj" />
+    <!-- ChatSearch (CS-1): каркас вертикали поиска по чатам; Program.cs подключает её в AddSubsystems -->
+    <ProjectReference Include="..\ClaudeHomeServer.ChatSearch\ClaudeHomeServer.ChatSearch.csproj" />
     <ProjectReference Include="..\ClaudeHomeServer.ProjectIcons\ClaudeHomeServer.ProjectIcons.csproj" />
     <ProjectReference Include="..\ClaudeHomeServer.ProjectServices\ClaudeHomeServer.ProjectServices.csproj" />
     <ProjectReference Include="..\ClaudeHomeServer.Prompts\ClaudeHomeServer.Prompts.csproj" />

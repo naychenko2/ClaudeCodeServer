@@ -91,6 +91,11 @@ public class BackupPathsTests
     [InlineData("prompt-snapshots/chat1/1700000000000-abcd.json.gz")]
     // Память прошлых сборок — подсказка процента, привязана к путям этой машины
     [InlineData("build-memory/app.csproj-0123456789abcdef-fedcba9876543210.json")]
+    // Производный поисковый индекс чатов (ChatSearch, CS-4): FTS5-кеш содержимого,
+    // после restore пересобирается reconcile'ом. WAL/SHM живут в том же корне.
+    [InlineData("chat-search/index.db")]
+    [InlineData("chat-search/index.db-wal")]
+    [InlineData("chat-search/index.db-shm")]
     [InlineData("backups/ccs-old.zip")]
     [InlineData("backups-secrets/ccs-secrets-1.zip")]
     [InlineData(".backup-staging/users.json")]

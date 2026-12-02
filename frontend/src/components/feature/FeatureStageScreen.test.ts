@@ -105,6 +105,13 @@ function clickTab(c: FNode, label: string) {
 
 const text = (c: FNode) => textNodes(c).join('|');
 
+// Наличие lucide-иконки внутри узла (lucide рендерит class="lucide lucide-<имя>"):
+// проверка глифа заменена проверкой значка (M9).
+const hasIcon = (c: FNode, name: string): boolean => {
+  const svgs = (c as unknown as { querySelectorAll: (s: string) => { getAttribute(n: string): string | null }[] }).querySelectorAll('svg');
+  return svgs.some(s => (s.getAttribute('class') ?? '').includes(name));
+};
+
 // Текст ряда ReviewKv по подписи (FeatureReviewParts: каждый ряд — отдельный узел).
 // null — блока или ряда нет.
 function kvRow(c: FNode, blockTestid: string, label: string): string | null {
@@ -409,7 +416,7 @@ describe('FeatureStageScreen', () => {
     };
     const q = (status: 'open' | 'answered') => ({ id: 'q' + status, status, askedBy: { personaId: null, name: 'Тимур' }, askedAt: '2026-11-12T10:00:00Z', text: 'вопрос', waitedMinutes: 3, answer: null });
 
-    it('шапка: «Этап · …», чип линии, тег «доработка» по роли, «↺ N возвраты», h2 serif', async () => {
+    it('шапка: «Этап · …», чип линии, тег «доработка» по роли, чип возвратов (RotateCcw + счёт), h2 serif', async () => {
       stageMock.mockResolvedValue(screen('A', { role: 'rework', stage: { templateId: 't', templateVersion: 1, role: 'rework', stageId: 's', lane: 'back', after: [] }, stageSummary: SUM }));
       const { container } = render([{ id: 'A', title: 'A' }], false, { featureTitle: 'Ф', stageTitle: 'Шаги', onBack: () => {}, onOpenChat: () => {} });
       await act(async () => { await flush(); });
@@ -417,7 +424,10 @@ describe('FeatureStageScreen', () => {
       expect(text(findNodeByAttr(c, 'data-testid', 'stage-head-eyebrow')!)).toContain('Этап · Шаги');
       expect(text(findNodeByAttr(c, 'data-testid', 'stage-head-lane')!)).toContain('бэк');
       expect(text(findNodeByAttr(c, 'data-testid', 'stage-head-tag')!)).toContain('доработка');
-      expect(text(findNodeByAttr(c, 'data-testid', 'stage-head-returns')!)).toContain('↺ 2 возврата');
+      // «↺»-глиф заменён lucide RotateCcw (M9): счёт — числом, знак возврата — иконкой.
+      const ret = findNodeByAttr(c, 'data-testid', 'stage-head-returns')!;
+      expect(text(ret)).toContain('2 возврата');
+      expect(hasIcon(ret, 'lucide-rotate-ccw'), 'значок RotateCcw на чипе возвратов').toBe(true);
       const h2 = findNodeByAttr(c, 'data-testid', 'stage-screen-title')!;
       expect(h2.tagName.toLowerCase()).toBe('h2');
       expect((h2 as { style?: Record<string, string> }).style?.fontFamily).toContain('PT Serif');
@@ -441,13 +451,19 @@ describe('FeatureStageScreen', () => {
       expect(text(findNodeByAttr(c, 'data-testid', 'stage-plate-tokens-value')!)).toContain('2 тыс.');
     });
 
-    it('чипы задач несут пометки ✓ и ●', async () => {
+    it('чипы задач несут пометки Check (done) и CircleSmall (идущая); глифов ✓/● нет', async () => {
       stageMock.mockImplementation((id: string) => Promise.resolve(screen(id, { stageSummary: SUM })));
       const { container } = render([{ id: 'A', title: 'A', stepRef: 'B1' }, { id: 'B', title: 'B', stepRef: 'B2' }]);
       await act(async () => { await flush(); });
       const c = container;
-      expect(text(findNodeByAttr(c, 'data-testid', 'stage-screen-pick-A')!)).toContain('B1 ✓');
-      expect(text(findNodeByAttr(c, 'data-testid', 'stage-screen-pick-B')!)).toContain('B2 ●');
+      const a = findNodeByAttr(c, 'data-testid', 'stage-screen-pick-A')!;
+      expect(text(a)).toContain('B1');
+      expect(hasIcon(a, 'lucide-check'), 'Check на выполненной задаче').toBe(true);
+      expect(hasIcon(a, 'lucide-circle-small'), 'на done точки нет').toBe(false);
+      const b = findNodeByAttr(c, 'data-testid', 'stage-screen-pick-B')!;
+      expect(text(b)).toContain('B2');
+      expect(hasIcon(b, 'lucide-circle-small'), 'CircleSmall на идущей задаче').toBe(true);
+      expect(hasIcon(b, 'lucide-check'), 'на идущей нет Check').toBe(false);
     });
 
     it('порядок вкладок макета, счётчики и точка при открытом вопросе', async () => {

@@ -722,7 +722,7 @@ describe('детали раскрытой карточки', () => {
     })],
   });
 
-  it('«Приёмка» — критерии последней задачи цепочки, ✓/○ по свидетельствам; вердикт последнего витка — строкой', () => {
+  it('«Приёмка» — критерии последней задачи цепочки, состояние по свидетельствам (sr-only); вердикт последнего витка — строкой', () => {
     const { container } = mount(createElement(FeatureProdCardsView, { run: detailsRun(), featureId: 'F' }));
     expand(container, 'Ш1');
     const acc = findNodeByAttr(container, 'data-testid', 'step-acceptance');

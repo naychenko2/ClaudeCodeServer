@@ -3079,6 +3079,8 @@ describe('FeaturePage: состояния без подтверждённого 
     // 'transparent'): «без рамки» у нативного button — не прозрачность, Chrome рисует buttonface.
     expect(st.border, 'спокойный тон — рамки нет').toBe('none');
     expect(st.background, 'спокойный тон — фона нет').toBe('transparent');
+    // Треть сброса UA — appearance: без неё мутация «убрать только appearance» была зелёной.
+    expect(st.appearance, 'спокойный тон — нативный вид кнопки сброшен').toBe('none');
   });
 
   it('легаси: строка «старая фича» + «Выбрать шаблон», графа нет, каталог не грузится до клика', async () => {
@@ -3521,6 +3523,8 @@ describe('Ш4б: состояния и тексты шапки', () => {
     const lst = (link as unknown as { style: Record<string, string> }).style;
     expect(lst.border, 'счётчики — без рамки').toBe('none');
     expect(lst.background, 'счётчики — без фона').toBe('transparent');
+    // Треть сброса UA — appearance: без неё мутация «убрать только appearance» была зелёной.
+    expect(lst.appearance, 'счётчики — нативный вид кнопки сброшен').toBe('none');
     await act(async () => { (reactProps(link)!.onClick as () => void)(); });
     expect(getFeatureMainTab(), 'переход назван целью и ведёт на «Разбор»').toBe('review');
   });

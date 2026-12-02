@@ -1,10 +1,13 @@
 // Шапка экрана этапа (F12, макет stage-screen.html S3–S12): «Этап · Шаги» + чип линии + тег
-// «доработка / в работе» + «↺ N возврат»; h2 «B3 · исполнение по этапу»; строка исполнителя
-// (аватар, «Имя · Должность», «Модель · молчит N мин → действие»); чипы задач «B1 ✓ B2 ✓ B3 ●»;
+// «доработка / в работе» + чип возвратов (иконка RotateCcw + счёт); h2 «B3 · исполнение по этапу»; строка исполнителя
+// (аватар, «Имя · Должность», «Модель · молчит N мин → действие»); чипы задач с пометками Check/CircleSmall;
 // полоса из пяти плиток. Всё рисуется по данным выбранной задачи (stageSummary), фронт только
 // подписывает: «доработка» — по роли задачи, а не по умолчанию (противоречие §2.3 п.2 макета).
 
+import type { ReactNode } from 'react';
+import { Check, CircleSmall, RotateCcw } from 'lucide-react';
 import { C, FONT, FS, R, SP, TB } from '../../lib/design';
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { plural } from '../../lib/plural';
@@ -36,11 +39,12 @@ export function executorModelLine(ex: StageSummaryExecutor): string {
   return parts.join(' · ');
 }
 
-// Пометка задачи в чипе: готово ✓, идёт/ждёт ●, не начата — без пометки.
-export function taskMark(state: string | null | undefined): string {
-  if (state === 'done') return ' ✓';
-  if (state === 'inProgress' || state === 'waiting') return ' ●';
-  return '';
+// Пометка задачи в чипе: готово — Check, идёт/ждёт — CircleSmall (залитая точка),
+// не начата — без пометки. Глифы «✓/●» убраны (M9): состояние рисует иконка.
+export function taskMark(state: string | null | undefined): ReactNode {
+  if (state === 'done') return <Check size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} aria-hidden />;
+  if (state === 'inProgress' || state === 'waiting') return <CircleSmall size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} aria-hidden />;
+  return null;
 }
 
 export interface KpiPlate { key: string; label: string; value: string }
@@ -74,7 +78,7 @@ export function StageHead({ s, stageTitle }: { s: StageScreen; stageTitle?: stri
         {tag && <span data-testid="stage-head-tag"><Badge size="xs" tone={tag === 'доработка' ? 'warning' : 'accent'} dot>{tag}</Badge></span>}
         {returns > 0 && (
           <span data-testid="stage-head-returns">
-            <Badge size="xs" tone="warning">{`↺ ${returns} ${plural(returns, 'возврат', 'возврата', 'возвратов')}`}</Badge>
+            <Badge size="xs" tone="warning" icon={<RotateCcw size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} aria-hidden />}>{`${returns} ${plural(returns, 'возврат', 'возврата', 'возвратов')}`}</Badge>
           </span>
         )}
       </div>
@@ -133,7 +137,7 @@ export function StageTaskPicker({ tasks, activeId, marks, isMobile, onPick }: {
           style={isMobile ? { minHeight: TB.iconHitMobile } : undefined}
           dataTestId={`stage-screen-pick-${t.id}`}
           onClick={() => onPick(t.id)}>
-          {(t.stepRef || t.title) + taskMark(marks?.find(m => m.taskId === t.id)?.state)}
+          {(t.stepRef || t.title)}{taskMark(marks?.find(m => m.taskId === t.id)?.state)}
         </Button>
       ))}
     </div>

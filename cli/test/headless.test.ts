@@ -56,6 +56,8 @@ type HarnessOptions = {
   apiFail?: { status: number; error: string };
   /** Задержка GET history: тест держит чтение открытым и ставит кадры в буфер открытого open. */
   historyGate?: Promise<Response>;
+  /** Потолок ожидания кадра после прерывания: по умолчанию короткий; длинный — чтобы дождаться позднего кадра в пределах grace. */
+  graceMs?: number;
 };
 
 type Harness = {
@@ -118,7 +120,8 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     stderr,
     onSigint: (handler: () => void) => { sigintHandler = handler; return () => { sigintHandler = null; }; },
     // Потолок ожидания после прерывания — короткий: тест не ждёт реальных 10 с.
-    graceMs: 50,
+    // Тестам, которым нужен поздний кадр в пределах grace, тест задаёт его сам.
+    graceMs: options.graceMs ?? 50,
   };
   // Тот же вывод, что делает runHeadlessMain: строка --json пишется после прогона.
   const run = async (args: RunArgs): Promise<HeadlessRun> => {
@@ -156,6 +159,15 @@ async function waitSettled(h: Harness): Promise<void> {
   throw new Error('раннер не завершил прогон');
 }
 
+/** Дождаться записи в хабе или в REST-журнале: порядок постановки задаёт этот ожидатель. */
+async function waitCall(h: Harness, needle: string): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    if (h.hub.calls.some((call) => call.startsWith(needle)) || h.fetchCalls.some((call) => call.startsWith(needle))) return;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  throw new Error(`${needle}: прогон не дошёл до этого вызова`);
+}
+
 const statusMsg = (sessionId: string, value: string): LiveMessage =>
   ({ type: 'status_changed', sessionId, status: value, lastMessage: null, messageCount: 0 });
 const textDelta = (sessionId: string, text: string): LiveMessage => ({ type: 'text_delta', sessionId, text });
@@ -165,6 +177,7 @@ const resultMsg = (sessionId: string, subtype: string, durationMs: number): Live
   usageModel: null, durationApiMs: null, promptCache: null, upstreamProvider: null, upstreamModel: null,
 });
 const exitedMsg = (sessionId: string): LiveMessage => ({ type: 'exited', sessionId });
+const chatDeletedMsg = (sessionId: string): LiveMessage => ({ type: 'chat_deleted', sessionId });
 const permissionMsg = (sessionId: string, requestId: string): LiveMessage =>
   ({ type: 'permission_request', sessionId, requestId, toolName: 'Bash', toolInput: { command: 'ls' } });
 
@@ -242,6 +255,39 @@ test('exited без Interrupt: код 2', async () => {
   assert.equal(r.code, EXIT_REFUSED);
 });
 
+// Чат удалён на сервере: ход снят, и onTurnEnd для него не придёт никогда (контракт HL-2).
+// Без правки раннер ждёт терминальный кадр, которого не будет: прогон не завершается, и
+// тест краснеет именно над этим — раннер гасит прогон как незавершённый (проверено на
+// копии дерева: без chatClosed здесь 'Promise resolution is still pending').
+test('чат удалён в середине хода: код 2, прогон завершился, строка об этом одна', async () => {
+  const h = makeHarness();
+  const p = h.run(makeArgs({ chatId: 'c1' }));
+  await waitSend(h.hub);
+  h.hub.emit(chatDeletedMsg('c1'));
+  const r = await p;
+  assert.equal(r.code, EXIT_REFUSED);
+  // Строка раннера об удалении — ровно одна, она же единственная точка выхода прогона.
+  const lines = h.errs().split('\n').filter((line) => line.includes('Чат удалён'));
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0]!.startsWith('! '));
+  // Исход прогона один; серверного терминального кадра не было — поле 'outcome' пустое.
+  assert.equal(r.envelope?.result, 'error');
+  assert.equal(r.envelope?.outcome, null);
+});
+
+// Соединение закрыто окончательно: терминального кадра этого хода больше не будет —
+// прогон не ждёт его до таймера, а честно отказывает работу (2) сразу.
+test('закрытый канал во время хода: код 2 без ожидания таймера', async () => {
+  const h = makeHarness();
+  const p = h.run(makeArgs());
+  await waitSend(h.hub);
+  h.hub.emitClose();
+  const r = await p;
+  assert.equal(r.code, EXIT_REFUSED);
+  assert.equal(r.envelope?.result, 'error');
+  assert.equal(r.envelope?.outcome, 'connection-closed');
+});
+
 test('сбой REST (не 401): код 2', async () => {
   // Сбой подготовки — не авторизация: любой статус, кроме 401, это отказ работы.
   const h = makeHarness({ apiFail: { status: 500, error: 'сервер не читается' } });
@@ -307,6 +353,20 @@ test('--project по имени: POST проектной сессии резол
   assert.ok(h.fetchCalls.some((call) => call.startsWith('POST /api/projects/p1/sessions')));
 });
 
+// --project принимает и id: сверка по id идёт раньше имени. Здесь то же значение, что
+// id одного проекта, совпадает с именем другого — и выбран должен быть тот, чей id.
+// Мутация «убрать сверку по id» краснит этот тест: ушёл бы p2, названный 'p1'.
+test('--project по id: выбран проект с этим id, а не проект с таким именем', async () => {
+  const h = makeHarness({ projects: [{ id: 'p1', name: 'Альфа' }, { id: 'p2', name: 'p1' }] });
+  const p = h.run(makeArgs({ projectId: 'p1' }));
+  await waitSend(h.hub);
+  h.hub.emit(resultMsg('c1', 'success', 10));
+  const r = await p;
+  assert.equal(r.code, EXIT_OK);
+  assert.ok(h.fetchCalls.some((call) => call.startsWith('POST /api/projects/p1/sessions')));
+  assert.ok(!h.fetchCalls.some((call) => call.startsWith('POST /api/projects/p2/')));
+});
+
 test('занятый чат: код 2, send не уходил', async () => {
   // Занятость открытого чата говорит status_changed — как после JoinSession на проде.
   // Чтение истории держится гейтом: кадр ставится в буфер открытого open и разбирается
@@ -368,18 +428,26 @@ test('--json: ровно одна строка в stdout, служебное —
 
 // ── конкурентность: ровно один исход ───────────────────────────────────────────
 
-test('гонка result+таймаут: один код и одна JSON-строка', async () => {
-  const h = makeHarness();
-  const p = h.run(makeArgs({ json: true, timeoutSec: 1 }));
+// Гонка «result+таймер» принимала оба исхода (0||3, success||timeout) и ничего не ловила:
+// снятие settled в finish() оставляло набор зелёным. Здесь — детерминированная постановка:
+// таймер сработал раньше кадра, поздний result пришёл в пределах grace. Прогон остановил
+// таймер: его код и его исход раннера ('timeout'), а серверный кадр остаётся в 'outcome'
+// как есть. Мутация «убрать stoppedByTimer из таймера» краснит этот тест: поздний кадр
+// дал бы 0/'success' вместо честных 3/'timeout'.
+test('таймер раньше кадра: поздний result в пределах grace не меняет исход', async () => {
+  // grace — длинный (10 с), как в бою: раннер обязан дождаться позднего кадра и не закрыть
+  // прогон раньше времени по короткому тестовому grace.
+  const h = makeHarness({ graceMs: 10_000 });
+  const p = h.run(makeArgs({ timeoutSec: 1 }));
   await waitSend(h.hub);
-  // result приходит ровно в момент срабатывания таймера — кто бы ни выиграл, исход один.
-  setTimeout(() => { h.hub.emit(resultMsg('c1', 'success', 900)); }, 1000);
+  // Кадр приходит после таймера (1 с) и раньше конца grace (11 с): он дошёл, но исход уже решён таймером.
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  h.hub.emit(resultMsg('c1', 'success', 900));
   const r = await p;
-  assert.ok(r.code === EXIT_OK || r.code === EXIT_INTERRUPTED, `один детерминированный код, получен ${r.code}`);
-  const outLines = h.out().split('\n').filter((line) => line !== '');
-  assert.equal(outLines.length, 1);
-  const payload = JSON.parse(outLines[0]!) as Record<string, unknown>;
-  assert.ok(payload.result === 'success' || payload.result === 'timeout');
+  assert.equal(r.code, EXIT_INTERRUPTED);
+  assert.equal(r.envelope?.result, 'timeout');
+  assert.equal(r.envelope?.outcome, 'success');
+  assert.ok(h.hub.calls.some((call) => call.startsWith('interrupt:')), 'таймер прервал висящий ход');
 });
 
 test('SIGINT: Interrupt и код 3; второй SIGINT не меняет исход', async () => {
@@ -394,10 +462,50 @@ test('SIGINT: Interrupt и код 3; второй SIGINT не меняет ис�
   assert.ok(h.hub.calls.some((call) => call.startsWith('interrupt:')));
 });
 
+// Раннер принимает только терминальные кадры своего хода: сверка с seq0, взятым до
+// отправки. Постановка — окно моего невернувшегося send: чат был занят чужим ходом
+// (виден в буфере открытого open), тот освободился, и мой seq0 — тот же номер 1.
+// Задержанный ответ хаба держит send до того, как реестр поднимется моим enter'ом:
+// поздний exited чужого хода приходит, когда реестр ещё на 1, — его номер равен моему.
+// Именно exited: result с subtype 'error' без наблюдаемого хода отсекает сам контроллер
+// (тот же guard observedTurn, что у печати «Итог»), а exited он отдаёт шву всегда.
+// Мутация «< вместо <=» краснит этот тест: раннер принял бы чужой конец хода и
+// закрыл прогон 2/'error' до своей отправки.
+test('чужой seq: терминальный кадр с номером не позже моего прогон не закрывает', async () => {
+  let releaseHistory: () => void = () => {};
+  const historyGate = new Promise<Response>((resolve) => { releaseHistory = () => resolve(json([])); });
+  let releaseSend: () => void = () => {};
+  const h = makeHarness({ historyGate });
+  h.hub.sendGates.push(new Promise<void>((resolve) => { releaseSend = resolve; }));
+  const p = h.run(makeArgs({ chatId: 'c1' }));
+  await waitCall(h, 'GET /api/chats/c1/history');
+  // Чужой ход — в буфере открытого open: начался и закончился до моей отправки.
+  h.hub.emit(statusMsg('c1', 'working'));
+  h.hub.emit(statusMsg('c1', 'active'));
+  releaseHistory();
+  await waitCall(h, 'send:c1:'); // моя отправка ушла, ответа нет: реестр ещё на 1, и seq0 был 1
+  h.hub.emit(exitedMsg('c1')); // поздний терминальный кадр чужого хода: его номер — тоже 1
+  releaseSend();
+  // Мой ход идёт и заканчивается своим кадром: он и решает прогон.
+  // Ждём эха своей реплики в stderr: это момент, когда send вернулся и ход зарегистрирован.
+  let echoed = false;
+  for (let i = 0; i < 500 && !echoed; i++) {
+    echoed = h.errs().includes('Вы: привет');
+    if (!echoed) await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  if (!echoed) throw new Error('эхо отправки не появился');
+  h.hub.emit(textDelta('c1', 'мой ответ'));
+  h.hub.emit(resultMsg('c1', 'success', 10));
+  const r = await p;
+  assert.equal(r.code, EXIT_OK);
+  assert.equal(r.envelope?.result, 'success');
+  assert.equal(h.out(), 'мой ответ\n'); // текст прогона — только мой; чужой ход ничего не добавил
+});
+
 // Мутация «снять флаг settled» краснеет здесь (проверяется на копии дерева): без
 // guard'а поздний SIGINT поднял бы stoppedBySignal и перетёр уже решённый прогон 0 → 3.
-// Гонка result+таймаут проверяет то же свойство со стороны вывода: один код и одна
-// JSON-строка при двух источниках завершения.
+// «Таймер раньше кадра» проверяет то же свойство со стороны таймера: один исход при
+// двух источниках завершения.
 test('settled: сигнал, пришедший вместе с итогом, не даёт второго исхода', async () => {
   const h = makeHarness();
   const p = h.run(makeArgs());
@@ -410,6 +518,8 @@ test('settled: сигнал, пришедший вместе с итогом, н
 });
 
 // Регрессия: finish() снимает таймеры — догнавший конец хода не перетерает исход.
+// Эта же постановка — вторая из пары «кто победил»: здесь кадр победил заранее, и
+// исход — кадра (0/'success'), таймер до него не доходит.
 test('таймер, догнавший уже решённый прогон, не даёт второго исхода', async () => {
   const h = makeHarness();
   const p = h.run(makeArgs({ timeoutSec: 1 }));
@@ -417,4 +527,5 @@ test('таймер, догнавший уже решённый прогон, н�
   h.hub.emit(resultMsg('c1', 'success', 10)); // ход закрыт задолго до таймера
   const r = await p;
   assert.equal(r.code, EXIT_OK);
+  assert.equal(r.envelope?.result, 'success');
 });

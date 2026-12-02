@@ -1170,13 +1170,17 @@ describe('SessionList: L3 мемоизация производных и дер�
     root.unmount();
   });
 
-  it('порция архива «Показать ещё»: ровно один пересчёт дерева; производные и группировка не тронуты', async () => {
-    // Архивных 41 > порции 40 — под списком кнопка «Показать ещё 1 из 1»
+  it('порция архива «Показать ещё»: ни одного пересчёта дерева и деревьев групп; производные не тронуты', async () => {
+    // Архивных 41 > порции 40 — под списком кнопка «Показать ещё 1 из 1».
+    // Инвариант после правки по вердикту ревью D1: дерево и деревья групп строятся на
+    // matchesFilters без окна (окно — только этап монтажа), догрузка порции их не
+    // пересчитывает. Мутация «окно внутри isVisible» (isVisible в tree/groupTreeOpts
+    // снова с windowShownIds): кейс красный на assert'е дерева «пересчёта нет».
     const archived = Array.from({ length: 41 }, (_, i) => sL3(`a${i}`, { isArchived: true }));
     const { container, root } = await mountL3({
       filters: { archivedOnly: true },
       sessions: archived,
-      index: { features: [], chats: {} }, // групп нет — группировка и её деревья не при чём
+      index: { features: [], chats: {} }, // групп фич нет; дерево строится в группе «Без фичи»
     });
     const base = snap();
     expect(base.tree, 'дерево построено').toBeGreaterThanOrEqual(1);
@@ -1184,12 +1188,12 @@ describe('SessionList: L3 мемоизация производных и дер�
     expect(btn, 'кнопки «Показать ещё» нет').toBeTruthy();
     await act(async () => { container.fireClick(btn!); });
     const after = snap();
-    expect(after.tree - base.tree, 'дерево — ровно один пересчёт на новую порцию').toBe(1);
+    expect(after.tree - base.tree, 'дерево не зависит от окна — пересчёта нет').toBe(0);
+    expect(after.gtree - base.gtree, 'деревья групп не зависят от окна — пересчёта нет').toBe(0);
     expect(after.filtered - base.filtered, 'состав filtered не изменился (порция — не фильтр)').toBe(0);
     expect(after.scoped - base.scoped).toBe(0);
     expect(after.numbers - base.numbers).toBe(0);
     expect(after.features - base.features).toBe(0);
-    expect(after.gtree - base.gtree, 'деревья групп зависят от порции — ровно один пересчёт').toBe(1);
     expect(parentOfText(container, 'Показать ещё'), 'после раскрытия порции кнопки нет').toBeNull();
     root.unmount();
   });
@@ -1233,6 +1237,260 @@ describe('SessionList: L3 мемоизация производных и дер�
     expect(after.scoped - base.scoped).toBe(0);
     expect(after.numbers - base.numbers).toBe(0);
     expect(hasTitleL3(container, 'L3 s1'), 'список держит то же имя').toBe(true);
+    root.unmount();
+  });
+});
+
+// === D1: окно монтажа (волна 3 «Быстродействие чатов») ===
+// Замер W3-0b: первый кадр списка 215 чатов монтировал ВСЕ 215 карточек на обеих
+// ширинах. Окно: первый монтаж ≤40 карточек на ось, «Показать ещё» догружает
+// следующие 40; свёрнутые ветки и закрытые фичи скрытых карточек не монтируют.
+// Полный массив — источник счётчиков (это держат L3-кейс «порция» и существующие
+// тесты фильтров); окно решает только DOM. Мутация «монтаж без окна»
+// (ARCHIVE_PAGE → 10_000 в SessionList.tsx): первый кейс краснеет на assert'е 40.
+describe('SessionList: D1 окно монтажа', () => {
+  const sD1 = (n: number, over: Partial<Session> = {}): Session => ({
+    id: `d${n}`, projectId: 'p1', name: `D1 ${n}`, mode: 'auto', status: 'waiting', messageCount: 0,
+    createdAt: '2026-10-18T10:00:00Z', updatedAt: '2026-10-18T10:00:00Z', origin: 'manual', ...over,
+  } as Session);
+  const featD1 = (id: string, title: string, kind: 'running' | 'closed') => ({
+    featureId: id, title, projectId: 'p1',
+    bucket: kind === 'closed' ? 'closed' as const : 'running' as const,
+    attention: null, rail: [], chips: kind === 'closed' ? ['closed' as const] : [], kind,
+    stepsAccepted: 0, stepsTotal: 0, loops: 0, now0: null, lastActivityAt: null, summary: null,
+    keySessionId: null, keyArchived: false, keyProjectId: 'p1', chatCount: 1,
+  });
+
+  async function mountD1(opts: {
+    sessions: Session[]; groupBy: string; isMobile?: boolean;
+    index?: import('../types/featureIndex').FeaturesIndex;
+  }) {
+    featuresIndexTest.reset();
+    const idx = opts.index ?? { features: [], chats: {} };
+    featuresIndexTest.setIndex('p1', idx);
+    mockIndex = idx;
+    mockSessions = opts.sessions;
+    store.clear();
+    store.set('cc_chat_filters:p1', JSON.stringify({ groupBy: opts.groupBy, sortOrder: 'newest' }));
+    const container = new _FakeNode();
+    const root = createRoot(container);
+    leakedRoots.push(root); // кейс снимает сам; при падении — снимет afterEach
+    await act(async () => {
+      root.render(createElement(SessionList, { project, activeSession: null, onSelect: () => {}, isMobile: opts.isMobile }));
+    });
+    return { container, root };
+  }
+
+  // Карточка в fake-DOM — span с title={displayName} (тот же признак, что hasTitleL3)
+  const countCards = (n: _FakeNode, prefix = 'D1 '): number => {
+    let c = 0;
+    const walk = (x: _FakeNode) => {
+      const t = x._attrs['title'];
+      if (typeof t === 'string' && t.startsWith(prefix)) c++;
+      for (const ch of x.childNodes) walk(ch);
+    };
+    walk(n);
+    return c;
+  };
+  const hasCardTitle = (n: _FakeNode, title: string): boolean => {
+    if (n._attrs['title'] === title) return true;
+    for (const c of n.childNodes) if (hasCardTitle(c, title)) return true;
+    return false;
+  };
+  // Актуальный текст узла: React создаёт текстовый узел через createTextNode
+  // (textContent), а обновляет через nodeValue — после перерисовки свеже значение
+  // только в nodeValue (тот же приём, что в FileViewer.test.ts)
+  const textValue = (n: _FakeNode): string =>
+    (n as { nodeValue?: string }).nodeValue ?? n.textContent ?? '';
+  const btnMore = (c: _FakeNode): _FakeNode | null => {
+    const walk = (n: _FakeNode): _FakeNode | null => {
+      if (n.nodeType === 3 && textValue(n).startsWith('Показать ещё')) return n.parentElement;
+      for (const ch of n.childNodes) { const r = walk(ch); if (r) return r; }
+      return null;
+    };
+    return walk(c);
+  };
+  const textOfNode = (n: _FakeNode): string => {
+    let out = n.nodeType === 3 ? textValue(n) : '';
+    for (const c of n.childNodes) out += textOfNode(c);
+    return out;
+  };
+
+  const manyD1 = (n: number) => Array.from({ length: n }, (_, i) => sD1(i + 1));
+
+  it('215 чатов, ось «Дни»: первый монтаж ровно 40 карточек и кнопка «Показать ещё 40 из 175»', async () => {
+    const { container, root } = await mountD1({ sessions: manyD1(215), groupBy: 'days' });
+    expect(countCards(container), 'карточек в первом кадре').toBe(40);
+    const btn = btnMore(container);
+    expect(btn, 'кнопки «Показать ещё» нет').toBeTruthy();
+    expect(textOfNode(btn!), 'подписи кнопки').toContain('40 из 175');
+    root.unmount();
+  });
+
+  it('215 чатов, плоская ось: первый монтаж ровно 40 карточек', async () => {
+    const { container, root } = await mountD1({ sessions: manyD1(215), groupBy: 'none' });
+    expect(countCards(container), 'карточек в первом кадре').toBe(40);
+    expect(btnMore(container), 'кнопки «Показать ещё» нет').toBeTruthy();
+    root.unmount();
+  });
+
+  it('215 чатов одной фичи, ось «Фичи»: первый монтаж ровно 40 карточек группы', async () => {
+    const idx: import('../types/featureIndex').FeaturesIndex = {
+      features: [featD1('DF', 'D1_GROUP', 'running')],
+      chats: Object.fromEntries(Array.from({ length: 215 }, (_, i) => [`d${i + 1}`, [{ featureId: 'DF', kind: 'executor' as const, taskRole: null, stepRef: null, lane: null }]])),
+    };
+    const { container, root } = await mountD1({ sessions: manyD1(215), groupBy: 'features', index: idx });
+    expect(countCards(container), 'карточек в первом кадре').toBe(40);
+    expect(btnMore(container), 'кнопки «Показать ещё» нет').toBeTruthy();
+    root.unmount();
+  });
+
+  it('«Показать ещё» догружает ровно +40 и доводит до полного списка', async () => {
+    const { container, root } = await mountD1({ sessions: manyD1(100), groupBy: 'days' });
+    expect(countCards(container)).toBe(40);
+    let btn = btnMore(container);
+    expect(btn, 'кнопки нет').toBeTruthy();
+    await act(async () => { container.fireClick(btn!); });
+    expect(countCards(container), 'первая догрузка').toBe(80);
+    btn = btnMore(container);
+    expect(btn, 'кнопки второй порции нет').toBeTruthy();
+    // Подписка собрана из нескольких текстовых узлов («{min} из {rest}» — выражения) —
+    // склеиваем текст кнопки целиком, как её видит пользователь
+    expect(textOfNode(btn!), 'остаток в подписи').toContain('из 20');
+    await act(async () => { container.fireClick(btn!); });
+    expect(countCards(container), 'полный список').toBe(100);
+    expect(btnMore(container), 'кнопки после полной догрузки нет').toBeNull();
+    root.unmount();
+  });
+
+  it('двойной клик «Показать ещё»: один прирост (+40), не двойной', async () => {
+    const { container, root } = await mountD1({ sessions: manyD1(100), groupBy: 'days' });
+    expect(countCards(container)).toBe(40);
+    const btn = btnMore(container);
+    expect(btn, 'кнопки нет').toBeTruthy();
+    // Оба клика до флша act: DOM ещё не пересобран, второй клик гарантированно
+    // доходит до обработчика и упирается в single-flight флаг
+    await act(async () => { container.fireClick(btn!); container.fireClick(btn!); });
+    expect(countCards(container), 'прироста ровно одна порция').toBe(80);
+    root.unmount();
+  });
+
+  // Проба вердикта ревью (D1, major): окно не входит в видимость дерева — метрики
+  // свёрнутых веток считаются по полному видимому составу; окно применяется только на
+  // этапе монтажа. Фикстура: 31 филлер + корень + 10 детей (42 > порции 40) — по
+  // плоской сортировке окно закрывает корень и первых 8 детей (k9, k10 — вне).
+  // Мутация «окно внутри isVisible» (windowShownIds обратно в предикате дерева и его
+  // deps): первый кейс красный на счётчике (chevron даёт 8), L3-кейс «порция архива» —
+  // на пересчёте дерева. Второй кейс держит этап монтажа: его мутация — отсутствие
+  // mountNodes (краснеют уже существующие кейсы «ровно 40 карточек»).
+  const d1TreeFix = () => {
+    const ts = (min: number) => new Date(Date.parse('2026-10-18T18:00:00Z') - min * 60000).toISOString();
+    const fillers = Array.from({ length: 31 }, (_, i) => sD1(i + 1, { updatedAt: ts(i + 1) }));
+    const treeRoot = sD1(101, { name: 'TREE root', updatedAt: ts(32) });
+    const kids = Array.from({ length: 10 }, (_, i) => sD1(102 + i, { name: `TREE k${i + 1}`, parentSessionId: 'd101', updatedAt: ts(33 + i) }));
+    return [...fillers, treeRoot, ...kids];
+  };
+  const d1Chevrons = (container: _FakeNode): _FakeNode[] => {
+    const out: _FakeNode[] = [];
+    const walk = (n: _FakeNode) => {
+      const a = n._attrs['aria-label'];
+      if (typeof a === 'string' && a.startsWith('Развернуть:')) out.push(n);
+      for (const c of n.childNodes) walk(c);
+    };
+    walk(container);
+    return out;
+  };
+
+  it('окно и дерево: chevron свёрнутой ветки — полный состав детей, не оконный', async () => {
+    const { container, root } = await mountD1({ sessions: d1TreeFix(), groupBy: 'days' });
+    expect(btnMore(container), 'окно режет состав — кнопки «Показать ещё» нет').toBeTruthy();
+    const before = d1Chevrons(container);
+    expect(before.length, 'один контроль свёрнутой ветки').toBe(1);
+    expect(String(before[0]._attrs['aria-label']), 'счётчик до догрузки — по полному составу').toContain('вложенных чатов 10');
+    // Догрузка без раскрытия ветки: счётчик тот же (дерево на окно не пересобирается)
+    const btn = btnMore(container);
+    expect(btn, 'кнопки «Показать ещё» нет').toBeTruthy();
+    await act(async () => { container.fireClick(btn!); });
+    const after = d1Chevrons(container);
+    expect(after.length, 'после догрузки тот же один контроль').toBe(1);
+    expect(String(after[0]._attrs['aria-label']), 'счётчик после догрузки не изменился').toContain('вложенных чатов 10');
+    // Раскрытие ветки (окно уже снято): все 10 детей в DOM
+    await act(async () => { container.fireClick(after[0]); });
+    for (let i = 1; i <= 10; i++) expect(hasCardTitle(container, `TREE k${i}`), `после раскрытия k${i} нет в DOM`).toBe(true);
+    root.unmount();
+  });
+
+  it('окно и рендер: раскрытая ветка монтирует только детей в окне, догрузка их показывает', async () => {
+    const { container, root } = await mountD1({ sessions: d1TreeFix(), groupBy: 'days' });
+    const chevrons = d1Chevrons(container);
+    expect(chevrons.length, 'один контроль свёрнутой ветки').toBe(1);
+    await act(async () => { container.fireClick(chevrons[0]); });
+    for (let i = 1; i <= 8; i++) expect(hasCardTitle(container, `TREE k${i}`), `ребёнок в окне k${i}`).toBe(true);
+    for (let i = 9; i <= 10; i++) expect(hasCardTitle(container, `TREE k${i}`), `ребёнок вне окна k${i} в DOM`).toBe(false);
+    const btn = btnMore(container);
+    expect(btn, 'кнопки «Показать ещё» нет').toBeTruthy();
+    await act(async () => { container.fireClick(btn!); });
+    for (let i = 9; i <= 10; i++) expect(hasCardTitle(container, `TREE k${i}`), `после догрузки k${i} нет в DOM`).toBe(true);
+    root.unmount();
+  });
+
+  // ui_probe-замер D1 на 360: кнопка «Показать ещё» вышла 34 px при пороге 40.
+  // Тач-высота text-кнопки на мобиле — тот же паттерн, что «Сбросить всё» в FilterBar.
+  // Мутация: убрать isMobile-ветку style у кнопки → кейс красный на assert'е minHeight.
+  it('360: кнопка «Показать ещё» высотой не меньше 40', async () => {
+    const { container, root } = await mountD1({ sessions: manyD1(100), groupBy: 'days', isMobile: true });
+    const btn = btnMore(container);
+    expect(btn, 'кнопки «Показать ещё» нет').toBeTruthy();
+    expect((btn!.style as { minHeight?: string }).minHeight, 'минимальной высоты кнопки на мобиле').toBe('40px');
+    root.unmount();
+  });
+
+  // C2: свёрнутая ветка не монтирует скрытых карточек (их нет в DOM). Ветка из 6
+  // детей свёрнута по умолчанию (AUTO_COLLAPSE_CHILDREN=5). Мутация: вернуть
+  // монтирование детей при collapsed в ChatTreeBranch → кейс красный на assert'е 0.
+  it('свёрнутая ветка: детей нет в DOM; раскрытие chevron’ом их показывает', async () => {
+    const sessions = [sD1(1, { name: 'TREE root' }),
+      ...Array.from({ length: 6 }, (_, i) => sD1(i + 2, { name: `TREE k${i + 1}`, parentSessionId: 'd1' }))];
+    const { container, root } = await mountD1({ sessions, groupBy: 'days' });
+    expect(hasCardTitle(container, 'TREE root'), 'корня в списке нет').toBe(true);
+    for (let i = 1; i <= 6; i++) expect(hasCardTitle(container, `TREE k${i}`), `скрытый ребёнок k${i} в DOM`).toBe(false);
+    // Контрол свёрнутой ветки — кнопка с aria-label «Развернуть: …»
+    const chevrons: _FakeNode[] = [];
+    const walkChevron = (n: _FakeNode) => {
+      const a = n._attrs['aria-label'];
+      if (typeof a === 'string' && a.startsWith('Развернуть:')) chevrons.push(n);
+      for (const c of n.childNodes) walkChevron(c);
+    };
+    walkChevron(container);
+    expect(chevrons.length, 'контрола свёрнутой ветки нет').toBe(1);
+    await act(async () => { container.fireClick(chevrons[0]); });
+    for (let i = 1; i <= 6; i++) expect(hasCardTitle(container, `TREE k${i}`), `после раскрытия k${i} нет в DOM`).toBe(true);
+    root.unmount();
+  });
+
+  // C2: закрытая фича не монтирует своих чатов — ни свёрнутая секция «Закрытые»,
+  // ни раскрытая секция со свёрнутой группой (дерево группы строится только при
+  // раскрытии группы). Мутация: давать rows закрытой группе без expanded
+  // (groupTrees в SessionList.tsx) — кейс красный на assert'е 0.
+  it('закрытая фича: её чат не в DOM ни при свёрнутой секции, ни при раскрытой секции', async () => {
+    const idx: import('../types/featureIndex').FeaturesIndex = {
+      features: [featD1('DC', 'D1_CLOSED', 'closed')],
+      chats: { d1: [{ featureId: 'DC', kind: 'executor' as const, taskRole: null, stepRef: null, lane: null }] },
+    };
+    const { container, root } = await mountD1({ sessions: [sD1(1, { name: 'D1 closed chat' })], groupBy: 'features', index: idx });
+    expect(hasCardTitle(container, 'D1 closed chat'), 'чата закрытой фичи в DOM').toBe(false);
+    const toggle = (() => {
+      const walk = (n: _FakeNode): _FakeNode | null => {
+        if (n._attrs['data-testid'] === 'closed-section-toggle') return n;
+        for (const c of n.childNodes) { const r = walk(c); if (r) return r; }
+        return null;
+      };
+      return walk(container);
+    })();
+    expect(toggle, 'строки «Закрытые» нет').toBeTruthy();
+    await act(async () => { container.fireClick(toggle!); });
+    expect(hasCardTitle(container, 'D1_CLOSED'), 'закрытой группы после раскрытия секции нет').toBe(true);
+    expect(hasCardTitle(container, 'D1 closed chat'), 'чата закрытой фичи в DOM после раскрытия секции').toBe(false);
     root.unmount();
   });
 });

@@ -20,7 +20,10 @@ using ClaudeHomeServer.Services.Tasks.Journal;
 using ClaudeHomeServer.Services.Tasks.Projector;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using MvcJsonOptions = Microsoft.AspNetCore.Mvc.JsonOptions;
 
 using ClaudeHomeServer.Services.ChildMode;
 
@@ -955,17 +958,46 @@ public class TasksController(
     [HttpGet("features/index")]
     public IActionResult GetFeaturesIndex([FromQuery] string? projectId = null)
     {
+        // 503 — до кэша: выключенная подсистема не читает и не пишет FeatureIndexCache (c5).
         if (features is null)
             return StatusCode(503, new { error = "Подсистема задач выключена на этом сервере" });
-        // Сессии владельца → узкий снимок (id, taskId, projectId, archived). GetAllOwnedBy
-        // отдаёт только живые сессии владельца: чужие/удалённые id чатов в снимок не попадают.
-        // Условный GET — тот же приём, что у списков чатов (ETagJsonResult): индекс перечитывается
-        // опросом. Переведён на ETag после замера побайтовой стабильности (профиль L2,
-        // docs/research/chat-perf-wave2-l2-profile-2026-11.md): 100 повторных сериализаций
-        // неизменного входа — 100/100 совпадений. Изменение задач/сессий меняет тело и тег;
-        // вход per-owner (UserId), межпользовательского кэша нет; 503 остаётся раньше всего.
-        return new ETagJsonResult(features.BuildIndex(UserId, SessionSnapshot(), projectId));
+
+        // Кэш готовых UTF-8 байтов ответа (D2): ключ — UserId + projectId + ContentRevision
+        // задач + hash видимого снимка сессий + timeBucket(≤60 с) + FormatVersion
+        // (FeatureIndexCache, там же пояснение каждой составляющей). Смена задач/сессий меняет
+        // ключ; зависящие от «сейчас» поля пересчитываются не чаще раза в ведро; межпользовательского
+        // кэша нет. Условный GET (ETagJsonResult) — прежний: тег по телу, 304 при совпадении.
+        //
+        // Публикация без гонки: ревизия ДО построения → снимок сессий → построение+сериализация →
+        // перепроверка ревизии ПОСЛЕ. Расхождение — тело построено по меняющемуся стору, в кэш
+        // оно не идёт; один повтор с новым ключом; второе расхождение — свежий ответ без кэширования.
+        var testHooks = FeatureIndexHooksForRequest;
+        for (var attempt = 0; ; attempt++)
+        {
+            var contentRevision = tasks.ContentRevision;
+            var snapshot = SessionSnapshot();
+            var key = FeatureIndexCache.KeyOf(UserId, projectId, contentRevision, snapshot, DateTime.UtcNow);
+            if (FeatureIndexCache.TryGet(key, out var cached))
+                return ETagJsonResult.Bytes(cached);
+
+            var index = features.BuildIndex(UserId, snapshot, projectId);
+            // Те же боевые опции, что у ETagJsonResult: кэшированные байты идентичны тем,
+            // что ушли бы на wire без кэша (тест побайтовой стабильности прежний).
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(index, index.GetType(), MvcJsonOptionsOf());
+            testHooks?.AfterBuild?.Invoke(); // тестовый шов (в проде сервис не зарегистрирован → null)
+            if (tasks.ContentRevision == contentRevision)
+            {
+                FeatureIndexCache.Put(key, bytes);
+                return ETagJsonResult.Bytes(bytes);
+            }
+            if (attempt > 0) return ETagJsonResult.Bytes(bytes); // второй пролёт тоже спорил — отдаём без кэша
+        }
     }
+
+    // Опции сериализации — те, что реально уходят на wire (их берёт ETagJsonResult из DI запроса):
+    // тело кэша и тело не-кэшированного пути побайтово одинаковы.
+    private JsonSerializerOptions MvcJsonOptionsOf() =>
+        HttpContext.RequestServices.GetRequiredService<IOptions<MvcJsonOptions>>().Value.JsonSerializerOptions;
 
     // Узкий снимок сессий владельца (id, taskId, projectId, archived, model, personaId) — единый
     // источник для индекса (GetFeaturesIndex) и ленты одной фичи (GetFeature): fail-closed, чужие/
@@ -1015,6 +1047,34 @@ public class TasksController(
             var full = model is null ? "Авто" : $"Авто → {ModelDisplayName(model)}";
             return ("Авто", full);
         };
+    }
+
+    // Тестовый шов (доработка R-2 D2): действие между построением+сериализацией и перепроверкой
+    // ревизии — детерминированная точка гонки мутации↔публикации (FeatureIndexByteCacheTests).
+    // Шов — точечный DI-сервис: контроллер резолвит его из контейнера ЗАПРОСА; в проде сервис
+    // нигде не зарегистрирован → null. Тест регистрирует свой экземпляр в своём хосте
+    // (ExtraServices фикстуры) — счётчик построений отражает только запросы этого класса:
+    // прежде static Action был общим на процесс и его дёргал любой запрос к эндпоинту в любом
+    // хосте, включая параллельный тестовый класс (ChatListConditionalGetTests).
+    // AsyncLocal как скоуп пробован первым и отвергнут измерением: значение, выставленное в
+    // тесте, не доезжает до запроса — TestServer изолирует контекст своего pipeline (own=0).
+    //
+    // Резолвится один раз на запрос, до цикла попыток. GetService (не GetRequiredService):
+    // отсутствие регистрации — штатный прод-путь (null), не ошибка.
+    private FeatureIndexTestHooks? FeatureIndexHooksForRequest =>
+        HttpContext.RequestServices.GetService<FeatureIndexTestHooks>();
+
+    // DECLARATION PLACE — держится после тела ChatModelResolver (доработка D2, регрессия
+    // предгейта b8e295a4): PersonaScopeGuardTests — текстовый сторож, он приписывает инлайновый
+    // вызов PersonaManager последнему объявлению класса/метода перед позицией вызова. Вложенный
+    // класс между объявлением TasksController и телом ChatModelResolver сдвигал ключ легального
+    // вызова personas.Get(task.PersonaId, UserId) (allow-list «TasksController.ChatModelResolver») на
+    // «FeatureIndexTestHooks.ChatModelResolver» и красил сторож (c5d382f01). Порядок вложенных
+    // типов в C# на поведение не влияет; новый инлайновый резолв, ключованный вызывающим, —
+    // только через ResolvePersona (разрез §5 п.2).
+    internal sealed class FeatureIndexTestHooks
+    {
+        public Action? AfterBuild { get; set; }
     }
 
     // Полное имя модели для чипа: Claude → «Claude {Семейство}», иначе id модели как есть.

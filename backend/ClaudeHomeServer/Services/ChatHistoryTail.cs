@@ -86,17 +86,36 @@ public static class ChatHistoryTail
 
     private static string Hex(byte[] hash) => Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
 
-    // Итог запроса с курсором. Reset=true — клиенту менять ленту целиком (Messages = полная
-    // история); Reset=false — дописывать хвост (Messages = записи после курсора, может быть
-    // пустым). AnchorIndex/AnchorFp — новый курсор для следующего запроса (последняя
-    // завершённая запись и отпечаток её префикса); -1/null — завершённого хода нет.
-    public sealed record Result(bool Reset, IReadOnlyList<StoredMessage> Messages, int AnchorIndex, string? AnchorFp);
+    // Общий оконный конверт обеих history-ручек (W3 A1): страница и хвост описаны одинаково.
+    // Reset=true — клиенту заменять своё окно (Messages = страница хвоста, а с limit — её
+    // последние записи); Reset=false — дописывать хвост или раннюю страницу.
+    // AnchorIndex/AnchorFp — новый курсор докачки (последняя завершённая запись и отпечаток
+    // её префикса); -1/null — завершённого хода нет. Они глобальные индексы всей истории,
+    // даже когда якорь лежит раньше выданного окна.
+    // Start — абсолютный индекс первой записи Messages; Total — сырая длина истории;
+    // HasMore — до start есть более ранние записи; Cursor — эксклюзивный before следующей
+    // ранней страницы (= Start, null когда дошли до начала).
+    public sealed record HistoryWindow(
+        bool Reset,
+        IReadOnlyList<StoredMessage> Messages,
+        int AnchorIndex,
+        string? AnchorFp,
+        int Start,
+        int Total,
+        bool HasMore,
+        int? Cursor);
 
     // after — индекс последней записи, которая у клиента уже есть; fp — отпечаток её
-    // префикса (от сервера). history — полная история сервера в момент запроса.
-    // prefixFps — готовые отпечатки всех префиксов (из PrefixFingerprintCache): atFp/anchorFp
-    // берутся из них за O(1) вместо пересчёта хэша; null — чистый путь (тесты, без кэша).
-    public static Result Compute(IReadOnlyList<StoredMessage> history, int? after, string? fp, string[]? prefixFps = null)
+    // префикса (от сервера). before — эксклюзивная верхняя граница ранней страницы; с fp
+    // (W3 A1) это проверка текущего якоря клиента: не совпал — абсолютные индексы больше
+    // нельзя склеивать, ответ — reset с хвостовой страницей; без fp — прежняя пагинация.
+    // limit — размер первой/reset-страницы и ранних страниц; успешный хвост после after
+    // никогда не режет (это потеряло бы новые события). history — полная история сервера
+    // в момент запроса. prefixFps — готовые отпечатки всех префиксов (из PrefixFingerprintCache):
+    // atFp/anchorFp берутся из них за O(1) вместо пересчёта хэша; null — чистый путь (тесты, без кэша).
+    public static HistoryWindow Compute(
+        IReadOnlyList<StoredMessage> history, int? after, string? fp,
+        int? limit = null, int? before = null, string[]? prefixFps = null)
     {
         var total = history.Count;
         var anchor = AnchorIndex(history);
@@ -107,30 +126,67 @@ public static class ChatHistoryTail
             : prefixFps is not null && i < prefixFps.Length ? prefixFps[i]
             : Hashes(history, i, i).AtFp;
 
-        // Курсора нет — прежний контракт: полная история, reset не ставим
-        if (after is null)
-            return new Result(false, history, anchor, FpAt(anchor));
+        // ——— after>=0: докачка хвоста по курсору ———
+        if (after is >= 0)
+        {
+            var at = after.Value;
 
-        var at = after.Value;
+            // Курсор вне истории — она стала короче (откат/обрезка). Отпечаток префикса не
+            // совпал — что-то до курсора переписано: индексы и содержимое нельзя считать
+            // общими. Оба — reset: с limit хвостовая страница, без limit — прежняя полная.
+            if (at >= total || !string.Equals(FpAt(at), fp, StringComparison.Ordinal))
+                return ResetWindow(history, limit, anchor, FpAt(anchor));
 
-        // Курсор вне истории — она стала короче (откат/обрезка) либо у клиента ленты ещё
-        // нет (after=-1: «дай всё и якорь»): полная история с признаком reset
-        if (at < 0 || at >= total)
-            return new Result(true, history, anchor, FpAt(anchor));
+            // Совпало — всё до курсора у клиента и на сервере одно и то же; отдаём только хвост,
+            // limit его не режет (срезанные хвостом новые события клиент бы потерял)
+            var tail = new List<StoredMessage>(total - at - 1);
+            for (var i = at + 1; i < total; i++)
+                tail.Add(history[i]);
+            var start = at + 1;
+            return new HistoryWindow(false, tail, anchor, FpAt(anchor), start, total,
+                start > 0, start > 0 ? start : null);
+        }
 
-        var atFp = FpAt(at);
-        var anchorFp = FpAt(anchor);
+        // after=-1 — «ленты нет»: без before это первый кадр (reset: с limit — хвостовая
+        // страница, без limit — прежняя полная история); с before — ранняя страница, как без after
+        if (after == -1 && before is null)
+            return ResetWindow(history, limit, anchor, FpAt(anchor));
 
-        // Отпечаток префикса не совпал — что-то до курсора переписано: индексы и содержимое
-        // нельзя считать общими, доверяем только полной истории
-        if (!string.Equals(atFp, fp, StringComparison.Ordinal))
-            return new Result(true, history, anchor, anchorFp);
+        // Ни after, ни before, ни limit — прежний контракт: полная история, reset не ставим
+        // (контроллеры этот случай отдают плоским массивом до вызова — здесь он сохранён
+        // как чистый смысл функции без курсора)
+        if (before is null && limit is null)
+            return new HistoryWindow(false, history, anchor, FpAt(anchor), 0, total, false, null);
 
-        // Совпало — всё до курсора у клиента и на сервере одно и то же; отдаём только хвост
-        var tail = new List<StoredMessage>(total - at - 1);
-        for (var i = at + 1; i < total; i++)
-            tail.Add(history[i]);
-        return new Result(false, tail, anchor, anchorFp);
+        // ——— ветка страницы: limit и/или before без живого курсора after ———
+        var page = ChatHistoryPaginator.Slice(history, limit, before);
+
+        // Новый клиент присылает fp своего якоря: он не сходится с теперешним anchorFp
+        // сервера — история за окном клиента переписана, абсолютные индексы не склеиваются:
+        // reset с хвостовой страницей. Без fp — прежняя пагинация без reset.
+        if (fp is not null && !string.Equals(fp, FpAt(anchor), StringComparison.Ordinal))
+            return ResetWindow(history, limit, anchor, FpAt(anchor));
+
+        return new HistoryWindow(false, page.Messages, anchor, FpAt(anchor),
+            page.Start, total, page.HasMore, page.Cursor);
+    }
+
+    // Ответ reset: без limit — прежняя полная история; с limit — хвостовая страница
+    // (последние min(clamp(limit), total) записи), ранние догружаются по cursor.
+    private static HistoryWindow ResetWindow(
+        IReadOnlyList<StoredMessage> history, int? limit, int anchor, string? anchorFp)
+    {
+        var total = history.Count;
+        if (limit is null)
+            return new HistoryWindow(true, history, anchor, anchorFp, 0, total, false, null);
+
+        var take = Math.Clamp(limit.Value, 1, ChatHistoryPaginator.MaxLimit);
+        var start = Math.Max(0, total - take);
+        var page = new List<StoredMessage>(total - start);
+        for (var i = start; i < total; i++)
+            page.Add(history[i]);
+        return new HistoryWindow(true, page, anchor, anchorFp, start, total,
+            start > 0, start > 0 ? start : null);
     }
 }
 

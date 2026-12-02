@@ -98,7 +98,8 @@ describe('прогрев историй чатов: потолок на прог
     await sync.runOfflineSnapshot();
 
     expect(apiMock.getHistoryTail).toHaveBeenCalledTimes(12);
-    for (const c of apiMock.getHistoryTail.mock.calls) expect(c[2]).toEqual({ after: -1 });
+    // Тот же ключ, что читает лента: начальный кадр after=-1&limit (W3 A2)
+    for (const c of apiMock.getHistoryTail.mock.calls) expect(c[2]).toEqual({ after: -1, limit: 100 });
   });
 
   it('приоритетный проект прогревается первым, внутри — самые свежие', async () => {

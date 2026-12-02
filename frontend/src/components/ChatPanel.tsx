@@ -37,6 +37,7 @@ import {
   buildProjectPresetOffer, resolvePresetCardState, type PresetCardState,
 } from '../features/onboarding/ProjectPresetOffer';
 import { teamPlanningIndicatorVisible, resolvePlannerPersonaId, itemIdxToNodePos, computeJumpHidden } from '../lib/teamImplement';
+import { WINDOW_FIRST, WINDOW_STEP, effectiveHidden, localExpandHidden, serverPrependHidden, earlierControlVisible, compensateScrollTop, targetTopFor, removedAboveBoundary, documentTop, pickAnchorIndex, sentinelFireGate } from '../lib/chatFeedWindow';
 import { EscalationStickyBanner, findOpenEscalations } from './chat/EscalationStickyBanner';
 import { setLastMechanic } from '../lib/lastMechanic';
 import { toRateWindows, worstWindow } from '../lib/rateLimit';
@@ -201,9 +202,9 @@ interface Props {
 // WINDOW_FIRST узлов — длинные чаты (тысячи элементов, десятки тысяч узлов DOM)
 // больше не держат главный поток секундами при открытии. Более ранняя история
 // догружается пачками по WINDOW_STEP: кнопкой «Показать предыдущие» или
-// прокруткой к самому верху (IntersectionObserver на якоре).
-const WINDOW_FIRST = 50;
-const WINDOW_STEP = 50;
+// прокруткой к самому верху (IntersectionObserver на якоре); когда загруженное
+// раскрыто, а у сервера есть более ранние записи (A3) — тот же шаг, но через
+// запрос ранней страницы (useSession.loadEarlier). Арифметика окна — lib/chatFeedWindow.
 
 // Порог показа спиннера истории: всё, что грузится быстрее, открывается сразу лентой
 const HISTORY_SPINNER_MS = 200;
@@ -267,8 +268,48 @@ function memoizedCacheEntry(
   return entry;
 }
 
+// Граница репера для компенсации prepend (дефект ee46c84d): нижний край ближайшей
+// помеченной (data-feed-upper) коробки над репером; своей верх, если такой коробки нет
+// или она вырождена (display:contents span без собственного бокса — его «прямоугольник»
+// служебные нули, позиция по ним мнимая). Несоседний элемент — контрол, гашенная
+// стопка sub-item — не граница. Всё, что физически стоит над границей, — ровно то,
+// чем сдвигается позиция репера
+function boundaryTopOf(anchor: HTMLElement): number {
+  const prev = anchor.previousElementSibling as HTMLElement | null;
+  if (prev && prev.dataset.feedUpper !== undefined) {
+    const r = prev.getBoundingClientRect();
+    if (r.bottom - r.top > 0) return r.bottom;
+  }
+  return anchor.getBoundingClientRect().top;
+}
+
+// Индексы item'ов, которые представляет элемент ленты (data-feed-upper): одиночный —
+// свой; элемент error-группы — все ошибки группы (подавленные группой дня items остаются
+// опознанными: репер мог быть error, склеенный группой после prepended-склейки).
+// Кандидатом репера выступает первый индекс (порядок items группы = порядок ленты)
+function feedUpperIdx(el: HTMLElement): number[] {
+  return (el.dataset.feedUpper ?? '').split(' ').map((s) => Number(s)).filter((n) => Number.isFinite(n));
+}
+
+// Кромки узлов в документных координатах (такт 2 компенсации, дефект ee46c84d): верх
+// узла — верх его первого элемента, а это элемент с data-feed-upper, равный start узла:
+// шапка группы, одиночный wrapper, первый внутренний элемент стопки sub-item, первый
+// внутренний элемент прижатого узла или exec-зоны — все они несут свой индекс и узел
+// начинается с них. Кромки телескопичны: суммарная высота срезанных узлов 0..k−1 —
+// tops[k] − tops[0], вместе с их маргинами и щелями
+function measureNodeTops(el: HTMLElement, nodes: Array<{ start: number }>, cRect: DOMRect): number[] {
+  const tops = new Map<number, number>();
+  for (const node of el.querySelectorAll<HTMLElement>('[data-feed-upper]')) {
+    for (const idx of feedUpperIdx(node)) {
+      if (tops.has(idx)) continue;
+      tops.set(idx, documentTop(el.scrollTop, node.getBoundingClientRect().top, cRect.top));
+    }
+  }
+  return nodes.map((nd) => tops.get(nd.start) ?? 0);
+}
+
 export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader }: Props) {
-  const { items, isWaiting, isJoined, isHistoryLoading, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
+  const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
   // вне композера идут через гейт в точке отправки, а не каждый со своей проверкой
   const projectRef = useRef(project);
@@ -924,11 +965,40 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     }
   }, [autoAllowTools, session.id, onSessionUpdated]);
 
+  // Компенсация scrollTop на высоту вставленного блока — layout-эффектом до кадра, чтобы
+  // видимая часть ленты не сдвигалась (иначе каждое раскрытие давало бы скачок контента и рос CLS).
+  // Доработка A3-2 (вердикт QA-2, дефект ee46c84d): для серверного prepend снимок держит репер —
+  // карточку ближайшую к центру вьюпорта: её индекс item'а (repIdx, из data-feed-upper),
+  // документную координату его границы и длину items на момент запроса. Репер ищется по
+  // data-feed-upper, а не по арифметике «data-feed-index+N»: data-feed-index несёт старт
+  // группы, а после prepended-склейки старт группы сдвигается не на N; data-feed-upper же
+  // у того же item'а ровно +N при любой перегруппировке. Компенсация двухтактна: на полной
+  // ленте (первый кадр после ответа) — по дельте границы репера; на окончательном окне
+  // (после среза) — по сохранённым на первом такте кромкам узлов: срез — ровно первые
+  // removed узлов, между тактами лента не пересобирается. Локальное раскрытие (те же узлы,
+  // те же метрики) — по приросту высоты.
+  const prependCompRef = useRef<{
+    h: number; top: number;
+    itemsLen?: number; repIdx?: number; boundary?: number; nodeTops?: number[];
+  } | null>(null);
+  // Сколько узлов было видимо в момент серверного запроса (A3): после ответа окно
+  // раскрывается только на WINDOW_STEP новой страницы — целая серверная страница
+  // (100 записей) в DOM разом не входит; остальное раскрывается локальным шагом
+  const earlierVisibleRef = useRef<number | null>(null);
+  // Цикл серверной докачки: от снимка запроса (showEarlier) до конца компенсации
+  // применённого ответа. Живёт на refs — читается каждым рендером: автоскролл к низу
+  // при изменении items (useChatScroll) в этом цикле гасится, позицию держит компенсация
+  // по реперу (дефект ee46c84d: два механизма тянули ленту в разные стороны)
+  const earlierCycleRef = useRef(false);
+  const earlierActive = isEarlierLoading || earlierCycleRef.current;
   // Скролл-механика ленты (прилипание к низу, восстановление позиции, кнопка «вниз») — hooks/useChatScroll
   const {
     bottomRef, scrollRef, contentRef, composerWrapRef, composerH,
-    showScrollDown, scrolled, atBottomRef, handleMessagesScroll, scrollToBottom,
-  } = useChatScroll(session.id, items, isHistoryLoading, online);
+    showScrollDown, scrolled, atBottomRef, handleMessagesScroll, scrollToBottom, scrollByUserRef,
+  } = useChatScroll(session.id, items, isHistoryLoading, online, earlierActive);
+  // Взведён ли сентинел авто-догрузки: снимается первой же автодокачкой и взводится только
+  // после выхода сентинела из вьюпорта (lib/chatFeedWindow.sentinelFireGate, A3-3)
+  const sentinelArmedRef = useRef(true);
   // Компенсация перекоса «боковое поле слева против полосы прокрутки справа» — см.
   // lib/chatGutter. В обычном чате она держит колонку сообщений по центру окна; на
   // стене центрировать нечего (лента идёт во всю ширину колонки), там хук только
@@ -2298,7 +2368,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           });
           return;
         }
-        childNodes.push({ start: i, node: <div key={itemKey(item, i)} data-feed-index={i}>{renderItem(item, i)}</div> });
+        childNodes.push({ start: i, node: <div key={itemKey(item, i)} data-feed-index={i} data-feed-upper={i}>{renderItem(item, i)}</div> });
       });
       return childNodes;
     }
@@ -2392,7 +2462,10 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       if (errorGroups.suppressed.has(i)) { i++; continue; }
       const errGroup = errorGroups.at.get(i);
       if (errGroup) {
-        pushNode(<div key={`sp-${i}`} style={{ marginTop: 3 }}>{renderItem(errGroup, i)}</div>, i);
+        // Метка по всем ошибкам группы: подавленные items остаются опознанными —
+        // элемент группы ищется по индексу любой из своих ошибок (репер мог быть
+        // error, склеенный группой дня после prepended-склейки)
+        pushNode(<div key={`sp-${i}`} data-feed-upper={errGroup.items.map((e) => display.indexOf(e)).join(' ')} style={{ marginTop: 3 }}>{renderItem(errGroup, i)}</div>, i);
         i++; prevNodeWasBlock = false; continue;
       }
       // Workflow-блок рендерим специальным компонентом. agents — стрим-субагенты
@@ -2401,7 +2474,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         const wf = display[i] as ToolUseItem;
         const wfAgents = (childrenByParentId.get(wf.id) ?? [])
           .filter(e => e.item.kind === 'tool_use').map(e => e.item as ToolUseItem);
-        pushNode(<WorkflowBlockView key={`wf-${wf.id}`} workflow={wf} agents={wfAgents} childrenByParentId={childrenByParentId} onOpenFile={onOpenFile} />, i);
+        // data-feed-upper на обёртке: узел без помеченного верха остался бы невидимым
+        // для кромок компенсации (такт 2) — plain-div в flex-колонке layout-нейтрален
+        pushNode(<div key={`wf-${wf.id}`} data-feed-upper={i}><WorkflowBlockView workflow={wf} agents={wfAgents} childrenByParentId={childrenByParentId} onOpenFile={onOpenFile} /></div>, i);
         i++; prevNodeWasBlock = false; continue;
       }
       // Выкатка прода (ADR-010) — тем же приёмом: на месте вызова инструмента стоит
@@ -2409,7 +2484,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       if (display[i].kind === 'tool_use' && isDeployStart((display[i] as ToolUseItem).name)) {
         const dep = display[i] as ToolUseItem;
         pushNode(
-          <div key={`dep-${dep.id}`} style={{ marginTop: 3 }}>
+          <div key={`dep-${dep.id}`} data-feed-upper={i} style={{ marginTop: 3 }}>
             <DeployProgressCard item={dep} sessionId={session.id} online={online} onOpenFile={onOpenFile} />
           </div>,
           i,
@@ -2443,7 +2518,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         const subDiv = (
           <div key={`sub-${itemKey(sub[0][0], start)}`} style={{ marginLeft: 8, paddingLeft: 14, borderLeft: `2px solid ${C.border}` }}>
             {sub.map(([it, idx], gi) => (
-              <div key={itemKey(it, idx)} style={gi === 0 ? undefined : { borderTop: `1px solid ${C.bgInset}` }}>{renderItem(it, idx)}</div>
+              <div key={itemKey(it, idx)} data-feed-upper={idx} style={gi === 0 ? undefined : { borderTop: `1px solid ${C.bgInset}` }}>{renderItem(it, idx)}</div>
             ))}
           </div>
         );
@@ -2570,7 +2645,7 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
             && !!findConsultedPersona(it, getPersonasSnapshot(), project?.id ?? null, sphereOf);
           return (
             <Fragment key={itemKey(it, idx)}>
-              <div data-feed-index={idx} style={topBorder ? { borderTop: `1px solid ${C.bgInset}` } : undefined}>
+              <div data-feed-index={idx} data-feed-upper={idx} style={topBorder ? { borderTop: `1px solid ${C.bgInset}` } : undefined}>
                 {it.kind === 'file_changed'
                   ? <FileChangedRow item={it} online={online} onOpenFile={onOpenFile} />
                   : renderItem(it, idx, isPersonaTask
@@ -2628,12 +2703,12 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           && !item.auto;
         pushNode(
           isUserBubble
-            ? <div key={`sp-${i}`} data-feed-index={i} style={{ marginTop: 3, display: 'flex', justifyContent: 'flex-end' }}>{node}</div>
+            ? <div key={`sp-${i}`} data-feed-index={i} data-feed-upper={i} style={{ marginTop: 3, display: 'flex', justifyContent: 'flex-end' }}>{node}</div>
             : (kind === 'user_message' || kind === 'result')
-              ? <div key={`sp-${i}`} data-feed-index={i} style={{ marginTop: 3, display: 'flex', justifyContent: 'center' }}>{node}</div>
+              ? <div key={`sp-${i}`} data-feed-index={i} data-feed-upper={i} style={{ marginTop: 3, display: 'flex', justifyContent: 'center' }}>{node}</div>
               : needsTopSpacing
-                ? <div key={`sp-${i}`} data-feed-index={i} style={{ marginTop: 3 }}>{node}</div>
-                : <Fragment key={`sp-${i}`}><span data-feed-index={i} style={{ display: 'contents' }}>{node}</span></Fragment>,
+                ? <div key={`sp-${i}`} data-feed-index={i} data-feed-upper={i} style={{ marginTop: 3 }}>{node}</div>
+                : <Fragment key={`sp-${i}`}><span data-feed-index={i} data-feed-upper={i} style={{ display: 'contents' }}>{node}</span></Fragment>,
           i
         );
         i++;
@@ -2711,15 +2786,22 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
   // start. null = «по умолчанию» (показать последние WINDOW_FIRST) — до первого действия
   // пользователя окно следует за концом ленты.
   const [hiddenCount, setHiddenCount] = useState<number | null>(null);
-  // Сброс окна при смене чата: панель переиспользуется между сессиями (без key), как и mode выше
-  useEffect(() => { setHiddenCount(null); }, [session.id]);
-  const hidden = Math.min(
-    hiddenCount ?? Math.max(0, renderedItems.length - WINDOW_FIRST),
-    Math.max(0, renderedItems.length - 1),
-  );
+  // Сброс окна при смене чата: панель переиспользуется между сессиями (без key), как и mode выше.
+  // Сбрасываются и метрики незавершённой серверной докачки (A3): ответ старого чата не должен
+  // ставить окно нового чата по чужому visibleBefore, и чужая компенсация — не двигать чужой scroll
+  useEffect(() => {
+    setHiddenCount(null);
+    earlierVisibleRef.current = null;
+    earlierCycleRef.current = false;
+    prependCompRef.current = null;
+    sentinelArmedRef.current = true;
+  }, [session.id]);
+  const hidden = effectiveHidden(hiddenCount, renderedItems.length);
   const visibleSlice = useMemo(
     // Срез окна остаётся на индексах renderedItems: hidden/jumpToEscalation смотрят
-    // на тот же массив (одна координата, рассинхронить нельзя)
+    // на тот же массив (одна координата, рассинхронить нельзя). Разделители дней
+    // (feedNodes ниже) строятся по тому же срезу: плашка — на первом видимом
+    // элементе своего дня, а не на скрытом узле границы.
     () => (hidden > 0 ? renderedItems.slice(hidden) : renderedItems),
     [renderedItems, hidden],
   );
@@ -2749,42 +2831,207 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
     return nodes;
   }, [visibleSlice, items, childFeedKinds]);
 
-  // Подгрузка более ранних сообщений. Компенсация scrollTop на высоту вставленного
-  // блока — layout-эффектом до кадра, чтобы видимая часть ленты не сдвигалась
-  // (иначе каждое раскрытие давало бы скачок контента и рос CLS).
-  const prependCompRef = useRef<{ h: number; top: number } | null>(null);
+  // Подгрузка более ранних сообщений: локальное раскрытие окна на шаг (когда сверху есть
+  // загруженные узлы) или, когда оно раскрыто, запрос ранней страницы у сервера (A3).
   const showEarlier = useCallback(() => {
+    // Любое явное/автоматическое раскрытие окна гасит признак «въезд сентинела вызван
+    // прокруткой человека»: следующий колбэк IO этого же въезда (устаревшая запись до
+    // компенсации) серверную докачку не запустит (A3-3)
+    scrollByUserRef.current = false;
+    // Цикл серверной докачки идёт — повторного входа нет (вердикт QA-2, п.3): сентинел
+    // во время цикла остаётся в вьюпорте, IntersectionObserver зовёт showEarlier снова,
+    // и новый вызов затирал полный снимок репера простым {h, top} — компенсация уходила
+    // в фолбэк по высоте и давала сдвиг свидетеля (холодный прогон: 39.9 px). Снимок
+    // и окно принадлежат циклу, пока он не закрыт
+    if (earlierCycleRef.current) return;
     const el = scrollRef.current;
     if (el) prependCompRef.current = { h: el.scrollHeight, top: el.scrollTop };
-    setHiddenCount(h => {
-      const cur = h ?? Math.max(0, renderedItems.length - WINDOW_FIRST);
-      return Math.max(0, cur - WINDOW_STEP);
-    });
-  }, [renderedItems.length, scrollRef]);
+    if (hidden > 0) {
+      // Сверху есть уже загруженные узлы: локальное раскрытие на шаг, как раньше
+      setHiddenCount(localExpandHidden(hidden));
+      return;
+    }
+    // DOM-окно раскрыто до конца, но ранняя страница запросима (A3 доработка): запрос
+    // ранней страницы — только когда он возможен (earlierRequestable: без якоря запроса
+    // нет, и бесполезного клика нет). Повторный вход в полёте блокируется isEarlierLoading
+    // и single-flight в сторе (loadEarlier вернёт тот же запрос)
+    if (earlierRequestable && !isEarlierLoading) {
+      earlierVisibleRef.current = renderedItems.length - hidden;
+      earlierCycleRef.current = true;
+      if (el) {
+        // Снимок репера (дефект ee46c84d, вердикт QA-2 п.2): карточка у низа вьюпорта —
+        // та, о позиции которой инвариант: всё выше неё может пересобранться, она — нет.
+        // Кандидаты — элементы с data-feed-upper (индекс
+        // их item'а; ставится рендером на каждом видимом элементе, включая внутренние
+        // в группе): он устойчив к prepended-склейке — у того же item'а он ровно +N,
+        // тогда как data-feed-index несёт старт группы и при перегруппировке сдвигается
+        // не на N. Граница репера (низ предшествующего элемента или верх самого репера)
+        // в документной координате — она переживает и прокрутку, и пересборку ленты
+        const cRect = el.getBoundingClientRect();
+        const boxes: Array<{ idx: number; top: number; bottom: number }> = [];
+        const byIdx = new Map<number, HTMLElement>();
+        for (const node of Array.from(el.querySelectorAll<HTMLElement>('[data-feed-upper]'))) {
+          const idx = feedUpperIdx(node)[0];
+          if (idx === undefined || byIdx.has(idx)) continue;
+          // error не бывает репером: ошибки одного дня рисуются одной группой на месте
+          // первой из них — prepended-страница могла принести первую ошибку этого дня
+          // раньше, и карточка-свидетель переедет вместе с группой (замер: 4397 px)
+          if (items[idx]?.kind === 'error') continue;
+          byIdx.set(idx, node);
+          const r = node.getBoundingClientRect();
+          boxes.push({ idx, top: r.top, bottom: r.bottom });
+        }
+        const repIdx = pickAnchorIndex(boxes, cRect.top, cRect.bottom, cRect.bottom);
+        if (repIdx !== null) {
+          const rep = byIdx.get(repIdx);
+          if (rep) {
+            prependCompRef.current = {
+              h: el.scrollHeight, top: el.scrollTop,
+              itemsLen: items.length, repIdx,
+              boundary: documentTop(el.scrollTop, boundaryTopOf(rep), cRect.top),
+            };
+          }
+        }
+      }
+      void loadEarlier();
+    }
+  }, [hidden, earlierRequestable, isEarlierLoading, loadEarlier, renderedItems.length, items, scrollRef, scrollByUserRef]);
+  // Применение серверной докачки (A3): окно ставится так, чтобы видимые до запроса
+  // узлы остались видимыми плюс один шаг WINDOW_STEP новой страницы. Пустой или
+  // неудачный ответ (длина не изменилась) даёт 0 — окно прежнее.
+  useEffect(() => {
+    const visibleBefore = earlierVisibleRef.current;
+    if (visibleBefore === null) return;
+    if (isEarlierLoading) return; // запрос ещё в полёте
+    earlierVisibleRef.current = null;
+    setHiddenCount(serverPrependHidden(renderedItems.length, visibleBefore));
+  }, [isEarlierLoading, renderedItems.length]);
+  // Якорь авто-догрузки (ниже, в эффекте сентинела) — объявлен здесь: нижний край
+  // контрола «Показать предыдущие» — нижняя кромка срезанной части для такта 2 компенсации
+  const topSentinelRef = useRef<HTMLDivElement>(null);
+  // Компенсация серверного prepend (дефект ee46c84d, доработка A3-2) — двухтактная,
+  // layout-эффектом до кадра.
+  // Такт 1 (первый коммит после ответа: items уже новые, окно ещё прежнее — лента
+  // полная). Репер — тот же item, ищется по data-feed-upper (собственный индекс item'а,
+  // +N при любой перегруппировке). По data-feed-index он не находится верно: атрибут
+  // несёт старт группы, а prepended-склейка склеивает первую группу старой страницы с
+  // последней новой — старт сдвигается не на N (замер QA-2: свидетель уезжал на
+  // 2471–3759 px). Позиция держится по цели позиции границы репера (targetTopFor),
+  // а не по дельте границы и не по высоте документа: при пересборке ленты высоты
+  // карточек внутри вьюпорта меняются, и ни та, ни другая не равны сдвигу свидетеля
+  // (прежние замеры — 66 px и 2471–3759 px).
+  // Здесь же, если окно будет срезано (та же арифметика, что в apply-эффекте выше),
+  // снимок остаётся для такта 2 и для него сохраняются кромки узлов полной ленты.
+  // Такт 2 (коммит после среза окна): между тактами лента не пересобирается — срез это
+  // ровно первые removed узлов, их суммарная высота — разность сохранённых кромок.
+  // Граница (а с ней и верх оставшегося окна) ушла вверх на эту сумму — верх
+  // поднимается на неё; репер для этого не нужен — он мог быть срезан вместе с
+  // верхними узлами. Снимок закрывается здесь: позиция точна на окончательном окне,
+  // и цепочка автодогрузки не начинается заново — после компенсации сентинел вне
+  // вьюпорта. Локальное раскрытие и фолбэк (репер не найден / пустой ответ) — по
+  // приросту высоты, как раньше.
   useLayoutEffect(() => {
     const p = prependCompRef.current;
     if (!p) return;
-    prependCompRef.current = null;
     const el = scrollRef.current;
-    if (el) el.scrollTop = p.top + (el.scrollHeight - p.h);
-  }, [hidden, scrollRef]);
+    if (!el) { prependCompRef.current = null; earlierCycleRef.current = false; return; }
+    if (p.repIdx !== undefined && p.boundary !== undefined && p.itemsLen !== undefined) {
+      if (isEarlierLoading) return; // запрос в полёте: снимок ждёт ответа
+      // Поиск репера: элемент, представляющий тот же item (для error-группы — по
+      // индексу любой из своих ошибок)
+      const wantIdx = p.repIdx + (items.length - p.itemsLen);
+      let rep: HTMLElement | null = null;
+      if (items.length > p.itemsLen) {
+        for (const node of Array.from(el.querySelectorAll<HTMLElement>('[data-feed-upper]'))) {
+          if (feedUpperIdx(node).includes(wantIdx)) { rep = node; break; }
+        }
+      }
+      if (rep) {
+        const cRect = el.getBoundingClientRect();
+        // Текущая координата границы репера (низ предшествующего элемента или верх
+        // самого репера) — та же величина, что снималась до запроса
+        const after = documentTop(el.scrollTop, boundaryTopOf(rep), cRect.top);
+        // Цель обоих тактов — прежняя позиция границы (posBefore из снимка): верх =
+        // текущая координата границы − та позиция. Дельта «то, что сдвинулось» при
+        // этом не нужна: срезание окна, авто-сворачивание новых групп и clamp верха
+        // браузером попадают в цель сами — они меняют либо координату границы, либо
+        // DOM над ней, а позиция держится прямо. Такт 1 (полная лента) ставит цель
+        // на промежуточном кадре; такт 2 (окно срезано) — на окончательном и закрывает
+        const targetTop = targetTopFor(after, p.boundary, p.top);
+        if (hidden > 0 && p.nodeTops) {
+          prependCompRef.current = null;
+          earlierCycleRef.current = false;
+          el.scrollTop = targetTop;
+          return;
+        }
+        const visibleBefore = earlierVisibleRef.current;
+        if (visibleBefore !== null && serverPrependHidden(renderedItems.length, visibleBefore) > 0) {
+          // Окно будет срезано — снимок живёт до такта 2; кромки узлов — фолбэк
+          // на случай, к которому репер не доживёт (item подавлен пересборкой).
+          // Граница в снимке НЕ меняется: цель абсолютна (позиция до запроса), и
+          // повторный проход такта 1 возвращает к ней же, компенсируя и дорендер,
+          // случившийся между проходами
+          prependCompRef.current = { ...p, nodeTops: measureNodeTops(el, renderedItems, cRect) };
+        } else {
+          // Окно не срезается (страница короче шага) — компенсация такта 1 окончательная
+          prependCompRef.current = null;
+          earlierCycleRef.current = false;
+        }
+        el.scrollTop = targetTop;
+        return;
+      }
+      // Репер не найден (item подавлен новым содержимым) или лента не выросла
+      // (пустой/неудачный ответ). Если окно уже срезано (такт 2) и кромки сняты —
+      // compensate по сумме срезанных узлов: нижняя кромка — низ контрола (он между
+      // срезанными и оставшимися, рендерится при nonzero среза), верхняя — из снимка
+      // такта 1. Иначе — фолбэк по высоте, как раньше
+      if (hidden > 0 && p.nodeTops) {
+        const control = topSentinelRef.current?.nextElementSibling as HTMLElement | null;
+        const tops = [...p.nodeTops];
+        if (control) tops[renderedItems.length - hidden] = documentTop(el.scrollTop, control.getBoundingClientRect().bottom, el.getBoundingClientRect().top);
+        const cut = removedAboveBoundary(tops, renderedItems.length - hidden);
+        prependCompRef.current = null;
+        earlierCycleRef.current = false;
+        el.scrollTop = Math.max(0, el.scrollTop - cut);
+        return;
+      }
+    }
+    prependCompRef.current = null;
+    earlierCycleRef.current = false;
+    el.scrollTop = compensateScrollTop(p.top, p.h, el.scrollHeight);
+  }, [hidden, items, isEarlierLoading, renderedItems, scrollRef]);
 
   // Авто-догрузка при прокрутке к верху: якорь-сентинел перед первым видимым узлом.
   // После вставки пачки компенсация уносит сентинел выше вьюпорта, поэтому цепочки
   // «загрузилось всё сразу» нет — каждая порция требует нового подхода к верху.
-  const topSentinelRef = useRef<HTMLDivElement>(null);
+  // Живёт вместе с контролом (A3): при пустом DOM-окне с запросимой ранней страницей
+  // касание верха — запрос ранней страницы, а не локальное раскрытие
   useEffect(() => {
     const sentinel = topSentinelRef.current;
     const root = scrollRef.current;
-    if (!sentinel || !root || hidden <= 0) return;
+    if (!sentinel || !root || !earlierControlVisible(hidden, earlierRequestable)) return;
     const io = new IntersectionObserver(
-      entries => { if (entries.some(e => e.isIntersecting)) showEarlier(); },
+      // Авто-докачка только по пользовательскому скроллу и только по фронту въезда
+      // (lib/chatFeedWindow.sentinelFireGate, A3-3): программный scrollIntoView контрола
+      // и повторные записи IO после нашей компенсации раннюю страницу не грузят
+      entries => {
+        let fire = false;
+        for (const e of entries) {
+          const step = sentinelFireGate(
+            { armed: sentinelArmedRef.current, userScroll: scrollByUserRef.current },
+            e.isIntersecting,
+          );
+          sentinelArmedRef.current = step.armed;
+          if (step.fire) fire = true;
+        }
+        if (fire) showEarlier();
+      },
       // небольшой верхний запас — пачка подгружается чуть раньше касания края
       { root, rootMargin: '240px 0px 0px 0px' },
     );
     io.observe(sentinel);
     return () => io.disconnect();
-  }, [hidden, showEarlier, scrollRef]);
+  }, [hidden, earlierRequestable, showEarlier, scrollRef, scrollByUserRef]);
 
   // Фича — часть шапки (FP-C3): FeatureChatCard отдаёт ей три части (строка, кромка, тревога)
   // render-prop'ом; у чата без фичи — null, шапка как без неё, а дерево то же (без перемонтирования).
@@ -2956,7 +3203,13 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
         // внешний отступ-компенсация (колонка остаётся по центру окна). На стене
         // компенсировать некуда, поэтому остаток до CHAT_GUTTER_L добирается
         // паддингом — величину считает useChatGutter замером полосы.
-        overflowY: 'auto', overflowX: 'hidden', position: 'relative', paddingTop: isMobile ? 16 : 20,
+        // Браузерный scroll anchoring выключен: при изменении контента над вьюпортом
+        // Chrome сам доводит scrollTop «чтобы видимое осталось», и этот второй якорь
+        // (со своей выбором элемента) двигает ленту между нашими компенсациями —
+        // замер доработки A3-2 дал расхождения 1881→3921→1122 без него необъяснимых.
+        // Единственный якорь позиции — компенсация по реперу (выше) и прилипание к
+        // низу (useChatScroll), они держат инвариант сами.
+        overflowY: 'auto', overflowX: 'hidden', overflowAnchor: 'none', position: 'relative', paddingTop: isMobile ? 16 : 20,
         paddingRight: isMobile ? CHAT_GUTTER_MOBILE : embedded ? `var(${VAR_PAD_R}, 0px)` : 0, paddingBottom: isMobile ? 8 : FEED_FADE_PX,
         // Лента заканчивается НАД композером, а не подлезает под него: раньше это был
         // paddingBottom, и контент прокручивался в прозрачных промежутках композера
@@ -2993,9 +3246,13 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
           )
         )}
 
-        {/* Окно рендера: якорь авто-догрузки и кнопка «Показать предыдущие» —
-            видны, только пока сверху ленты остаются скрытые узлы */}
-        {hidden > 0 && (
+        {/* Окно рендера: якорь авто-догрузки и кнопка «Показать предыдущие» — видны, пока
+            сверху ленты есть скрытые загруженные узлы ИЛИ ранняя страница запросима
+            (A3 доработка: без якоря для сверки fp запроса нет — контрол скрыт, мёртвого
+            клика нет; якорь пришёл — контрол активен без пересоздания ленты). При пустом
+            DOM-окне нажатие — запрос ранней страницы, в полёте запроса кнопка в состоянии
+            загрузки (повторный вход блокируется на сторе) */}
+        {earlierControlVisible(hidden, earlierRequestable) && (
           <>
             {/* 1px-якорь для IntersectionObserver: пересечение с верхом ленты = догрузить пачку */}
             <div ref={topSentinelRef} style={{ height: 1 }} />
@@ -3006,8 +3263,9 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
                 pill
                 leftIcon={<ArrowUp size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
                 onClick={showEarlier}
+                loading={isEarlierLoading}
               >
-                Показать предыдущие ({Math.min(WINDOW_STEP, hidden)})
+                {hidden > 0 ? `Показать предыдущие (${Math.min(WINDOW_STEP, hidden)})` : 'Показать предыдущие'}
               </Button>
             </div>
           </>

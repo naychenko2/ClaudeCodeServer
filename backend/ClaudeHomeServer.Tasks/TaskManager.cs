@@ -131,6 +131,21 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     private TaskIndexSnapshot _index = TaskIndexSnapshot.Empty;
     private readonly Lock _indexLock = new();
 
+    // ─── Ревизия содержимого стора (D2, кэш байтов индекса фич) ──────────────────────
+    // Отдельная от TaskIndexSnapshot.Revision: та поднимает только своп индексного ключа, а
+    // содержательные правки, ключа не касающиеся (Title, голос SetFeatureNote, удержание),
+    // обязаны инвалидировать кэш ответа — иначе индекс отдаст старое тело под прежним ключом.
+    // Точка подъёма — ScheduleSave: его зовёт каждая мутация стора (Create/Update/Delete/Mark*/…
+    // — см. их тела). Лишняя инвалидация на no-op правке допустима (счётчик растёт и при
+    // неизменном теле), пропуск содержательной — нет. Прямых присваиваний полей TaskItem вне
+    // методов стора в продкоде нет (проверено поиском по backend, кроме .Tests) — мутация
+    // возможна только через API TaskManager, поэтому точка одна.
+    private long _contentRevision;
+
+    /// <summary>Ревизия содержимого: читается ДО построения ответа и перепроверяется ПОСЛЕ
+    /// (публикация без гонки, TasksController.GetFeaturesIndex).</summary>
+    public long ContentRevision => Volatile.Read(ref _contentRevision);
+
     private readonly IProjectEventLogService? _events;
     private readonly ITaskNotificationDispatcher? _notif;
     // Узкий шов чтения персоны по id (Core): Tasks нужно только имя для лога
@@ -2944,6 +2959,10 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
                 if (IsHot(t, nowUtc)) splitNeeded = true; // переоткрытая, оставшаяся в архиве
             }
 
+        // Загрузка стора — смена содержимого (D2): то, что легло из файлов, отличается от
+        // пустого корпуса, с которым начал конструктор. Пустой стор (оба файла отсутствуют)
+        // сюда не доходит — early-return выше: там содержимого нет, счётчик не трогается.
+        Interlocked.Increment(ref _contentRevision);
         // Индекс строится после union hot/cold (T2): один полный проход по загруженному
         // словарию — ровно тот корпус, который видят читатели. Дальше индекс ведётся
         // только мутационными helper'ами; MigrateOrders ключей не меняет.
@@ -3333,6 +3352,9 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
     // При _saveDebounce <= 0 (Tasks:SaveDebounceMs=0) пишем синхронно, как раньше.
     private void ScheduleSave()
     {
+        // Содержимое стора изменилось (или позвал no-op — допустимо): ревизия вверх (D2).
+        // До early-return про взведённый таймер: правка, уехавшая в тот же сброс, — тоже правка.
+        Interlocked.Increment(ref _contentRevision);
         bool writeNow;
         lock (_dirtyLock)
         {

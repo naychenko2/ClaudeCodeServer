@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace ClaudeHomeServer.Services.Tasks.Projector;
 
 // Узкий снимок сессии владельца для индекса «чат → фичи» (контракт С0, шаг Б1).
@@ -187,3 +190,140 @@ public sealed record FeatureIndexSummary(
     double DurationMinutes,
     // Шагов не принято (Total − Accepted); у merged и closed — «закрыта вручную с непринятыми шагами».
     int StepsOpen);
+
+// ─── D2: кэш готовых UTF-8 байтов ответа индекса (GET /api/tasks/features/index) ─────────────
+// Значение — только сериализованное тело: граф TaskItem/FeatureRun не держится, тел —
+// не больше MaxPerViewer на зрителя. Ключ — всё, от чего тело зависит: viewer UserId +
+// projectId + ревизия содержимого задач (TaskManager.ContentRevision) + hash видимого снимка
+// сессий + timeBucket(≤60 с) + версия формата. Чужое или устаревшее тело под этим ключом
+// отдать нельзя — каждая составляющая отвечает за своё:
+//  • UserId — per-owner: у другого зрителя своё тело, межпользовательского кэша нет;
+//  • ContentRevision — любая мутация/загрузка стора; её нет в TaskIndexSnapshot.Revision
+//    (та поднимает только своп индексного ключа), поэтому ревизия отдельная;
+//  • hash снимка — видимость (SnapshotVisible), архив, Busy, Model, PersonaId чатов: смена
+//    любого поля меняет ключ;
+//  • timeBucket — только зависящие от «сейчас» поля (quiet ≥24 ч, длительность паузы,
+//    возраст голоса): их пересчёт не чаще раза в ведро; содержательная смена — не в ведре;
+//  • FormatVersion — ломающая смена формата ответа поднимает ключ: тела старого формата
+//    не переживают её.
+public static class FeatureIndexCache
+{
+    // Версия формата ответа (образец — FormatVersion сторов): инкремент при ломающем изменении
+    // контракта индекса.
+    public const int FormatVersion = 1;
+
+    // Ведро времени: 60 с, half-open [n·60, (n+1)·60) от Unix epoch.
+    public const int TimeBucketSeconds = 60;
+
+    // LRU на зрителя: не больше 64 тел; переполнение вытесняет наименее свежее.
+    internal const int MaxPerViewer = 64;
+
+    public sealed record Key(
+        string UserId, string? ProjectId, long TaskContentRevision,
+        string SnapshotHash, long TimeBucket, int FormatVersion);
+
+    // Ключ запроса — из того же набора, что строит ответ (TasksController.GetFeaturesIndex).
+    public static Key KeyOf(string userId, string? projectId, long taskContentRevision,
+        IReadOnlyCollection<FeatureIndexSession> snapshot, DateTime nowUtc) =>
+        new(userId, projectId, taskContentRevision, HashSnapshot(snapshot),
+            TimeBucket(nowUtc), FormatVersion);
+
+    public static long TimeBucket(DateTime nowUtc) =>
+        (nowUtc - DateTime.UnixEpoch).Ticks / (TimeBucketSeconds * TimeSpan.TicksPerSecond);
+
+    // Hash видимого снимка: все поля FeatureIndexSession (Id, TaskId, ProjectId, Archived,
+    // Model, PersonaId, Busy) — смена любого (архив/Busy/Model/PersonaId) меняет hash.
+    // Записи упорядочены по Id: hash не зависит от порядка перечисления словаря сессий —
+    // одно и то же содержание даёт один hash (иначе кэш просто не попадал бы). null и пустая
+    // строка — разные токены (NUL-разделитель), «a»+«bc» и «ab»+«c» — разные входы.
+    public static string HashSnapshot(IReadOnlyCollection<FeatureIndexSession> snapshot)
+    {
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var s in snapshot.OrderBy(s => s.Id, StringComparer.Ordinal))
+        {
+            HashField(sha, s.Id);
+            HashField(sha, s.TaskId);
+            HashField(sha, s.ProjectId);
+            HashField(sha, s.Archived ? "1" : "0");
+            HashField(sha, s.Model);
+            HashField(sha, s.PersonaId);
+            HashField(sha, s.Busy is null ? "n" : s.Busy.Value ? "1" : "0");
+        }
+        return Convert.ToHexString(sha.GetHashAndReset())[..32];
+    }
+
+    // null — один NUL; строка (любая, включая пустую) — байты + два NUL. Разделитель не
+    // встречается в id/именах, поэтому склейка полей однозначна.
+    private static void HashField(IncrementalHash sha, string? value)
+    {
+        if (value is null) { sha.AppendData("\0"u8); return; }
+        sha.AppendData(Encoding.UTF8.GetBytes(value));
+        sha.AppendData("\0\0"u8);
+    }
+
+    // LRU под одним локом: hit продвигает запись в конец, put ставит в конец, переполнение
+    // вытесняет голову (наименее недавно использованную). Clear — для тестов: словарь
+    // статический на процесс, числа между тестами не текутся (образец — FeatureTypical.ClearCache).
+    private static readonly Lock _lock = new();
+    private static readonly Dictionary<string, ViewerLru> _byViewer = new(StringComparer.Ordinal);
+
+    private sealed class ViewerLru
+    {
+        internal readonly Dictionary<Key, LinkedListNode<Entry>> ByKey = new();
+        internal readonly LinkedList<Entry> Order = new();
+    }
+
+    private sealed record Entry(Key Key, byte[] Bytes);
+
+    public static bool TryGet(Key key, out byte[] bytes)
+    {
+        lock (_lock)
+        {
+            if (_byViewer.TryGetValue(key.UserId, out var lru) && lru.ByKey.TryGetValue(key, out var node))
+            {
+                lru.Order.Remove(node);
+                lru.Order.AddLast(node);
+                bytes = node.Value.Bytes;
+                return true;
+            }
+            bytes = [];
+            return false;
+        }
+    }
+
+    public static void Put(Key key, byte[] bytes)
+    {
+        lock (_lock)
+        {
+            if (!_byViewer.TryGetValue(key.UserId, out var lru))
+                _byViewer[key.UserId] = lru = new ViewerLru();
+            if (lru.ByKey.TryGetValue(key, out var existing))
+            {
+                // Перезапись того же ключа: тело заменяется, позиция — самая свежая.
+                existing.Value = existing.Value with { Bytes = bytes };
+                lru.Order.Remove(existing);
+                lru.Order.AddLast(existing);
+                return;
+            }
+            var node = lru.Order.AddLast(new Entry(key, bytes));
+            lru.ByKey[key] = node;
+            while (lru.Order.Count > MaxPerViewer)
+            {
+                var head = lru.Order.First!;
+                lru.Order.RemoveFirst();
+                lru.ByKey.Remove(head.Value.Key);
+            }
+        }
+    }
+
+    public static void Clear()
+    {
+        lock (_lock) _byViewer.Clear();
+    }
+
+    // Для тестов: число тел зрителя (потолок LRU).
+    internal static int CountForTests(string userId)
+    {
+        lock (_lock) return _byViewer.TryGetValue(userId, out var lru) ? lru.Order.Count : 0;
+    }
+}

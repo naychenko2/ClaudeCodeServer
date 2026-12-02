@@ -156,6 +156,39 @@ public class ChatHistoryPaginatorTests
         page.Cursor.Should().BeNull();
     }
 
+    // --- Оконные поля страницы (W3 A1): start — абсолютный индекс первой записи, total — сырая длина ---
+
+    [Fact]
+    public void Slice_Tail_HasStartAndTotal()
+    {
+        var all = Messages(350);
+
+        var page = ChatHistoryPaginator.Slice(all, limit: 100, before: null);
+
+        page.Start.Should().Be(250, "start — абсолютный индекс первой записи страницы");
+        page.Total.Should().Be(350, "total — сырая длина истории");
+    }
+
+    [Fact]
+    public void Slice_EarlierBatch_HasStartAndTotal()
+    {
+        var all = Messages(350);
+
+        var page = ChatHistoryPaginator.Slice(all, limit: 100, before: 250);
+
+        page.Start.Should().Be(150);
+        page.Total.Should().Be(350);
+    }
+
+    [Fact]
+    public void Slice_EmptyHistory_StartZeroTotalZero()
+    {
+        var page = ChatHistoryPaginator.Slice(Array.Empty<StoredMessage>(), limit: 100, before: null);
+
+        page.Start.Should().Be(0);
+        page.Total.Should().Be(0);
+    }
+
     [Theory]
     [InlineData(350, 0, true)]      // нижний край — валиден (пустой результат, но не ошибка)
     [InlineData(350, 350, true)]    // верхний край — хвост

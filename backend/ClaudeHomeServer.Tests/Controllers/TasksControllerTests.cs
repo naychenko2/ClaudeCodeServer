@@ -4805,6 +4805,22 @@ public class TasksControllerTests : IClassFixture<TasksControllerTests.Host>
             .Which.StatusCode.Should().Be(503);
     }
 
+    // W3 B2 regression: features/index идёт глобальными MVC-опциями через ETagJsonResult и не
+    // тронут точечными history-опциями: кириллица в wire-теле экранируется как прежде —
+    // \uXXXX, не литералом.
+    [Fact]
+    public async Task GetFeaturesIndex_КириллицаЭкранируется_КакПрежде()
+    {
+        await CreateAgentTaskAsync(new { title = "кириллический эпик", role = "feature" });
+
+        var response = await _client.GetAsync("/api/tasks/features/index");
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var raw = await response.Content.ReadAsStringAsync();
+
+        raw.Should().Contain("\\u04", "глобальный энкодер не тронут: кириллица экранирована");
+        raw.Should().NotContain("кириллический эпик", "литерала в теле нет — как до шага");
+    }
+
     // Чужой (второго юзера) чат не попадает в chats (fail-closed: снимок — только живые сессии
     // владельца) и не становится ключевым (не жив → следующего звена нет → null).
     [Fact]

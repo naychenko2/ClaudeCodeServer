@@ -987,22 +987,35 @@ describe('useSession: дедуп запросов истории (перф-2 F4)
   });
 });
 
-describe('useSession: докачка истории по курсору (перф-2 B5)', () => {
-  type Rec = { kind: string; [k: string]: unknown };
-  type Q = { after: number; fp?: string };
-
-  // Фейковый сервер: тот же алгоритм, что ChatHistoryTail.Compute на бэке. Якорь — последняя
-  // завершающая запись хода; отпечаток — слепок префикса до неё (здесь сам JSON префикса)
-  function serverTail(history: Rec[], q: Q) {
-    let anchor = -1;
-    history.forEach((r, i) => { if (r.kind === 'result' || r.kind === 'error' || r.kind === 'interrupted') anchor = i; });
-    const fpOf = (i: number) => (i < 0 ? null : JSON.stringify(history.slice(0, i + 1)));
-    const anchorFp = fpOf(anchor);
-    if (q.after < 0 || q.after >= history.length || fpOf(q.after) !== q.fp)
-      return { reset: true, messages: history, anchorIndex: anchor, anchorFp };
-    return { reset: false, messages: history.slice(q.after + 1), anchorIndex: anchor, anchorFp };
+// Фейковый сервер: тот же оконный алгоритм, что ChatHistoryTail.Compute на бэке (W3 A1):
+// якорь — последняя завершающая запись хода; отпечаток — слепок префикса до неё (здесь
+// сам JSON префикса); start/total/cursor — окно ответа. reset с limit — хвостовая страница.
+// Общий: его же использует describe про раннюю страницу (A3) ниже
+type Rec = { kind: string; [k: string]: unknown };
+type Q = { after: number; fp?: string; limit?: number; before?: number };
+const MAX_LIMIT = 500; // backend ChatHistoryPaginator.MaxLimit
+function serverTail(history: Rec[], q: Q) {
+  let anchor = -1;
+  history.forEach((r, i) => { if (r.kind === 'result' || r.kind === 'error' || r.kind === 'interrupted') anchor = i; });
+  const fpOf = (i: number) => (i < 0 ? null : JSON.stringify(history.slice(0, i + 1)));
+  const anchorFp = fpOf(anchor);
+  const total = history.length;
+  if (q.after < 0 || q.after >= total || fpOf(q.after) !== q.fp) {
+    // Ранняя страница (A3): запрос без живого курсора. С fp — сверка текущего якоря:
+    // не совпал — ниже reset; совпал или fp нет — страница [before-limit..before-1]
+    if (q.before !== undefined && (q.fp === undefined || q.fp === anchorFp)) {
+      const start = Math.max(0, q.before - Math.max(1, Math.min(q.limit ?? 100, MAX_LIMIT)));
+      return { reset: false, messages: history.slice(start, q.before), anchorIndex: anchor, anchorFp, start, total, hasMore: start > 0, cursor: start > 0 ? start : null };
+    }
+    if (q.limit === undefined)
+      return { reset: true, messages: [...history], anchorIndex: anchor, anchorFp, start: 0, total, hasMore: false, cursor: null as number | null };
+    const start = Math.max(0, total - Math.max(1, Math.min(q.limit, MAX_LIMIT)));
+    return { reset: true, messages: history.slice(start), anchorIndex: anchor, anchorFp, start, total, hasMore: start > 0, cursor: start > 0 ? start : null };
   }
+  return { reset: false, messages: history.slice(q.after + 1), anchorIndex: anchor, anchorFp, start: q.after + 1, total, hasMore: q.after + 1 > 0, cursor: q.after + 1 };
+}
 
+describe('useSession: докачка истории по курсору (перф-2 B5)', () => {
   const toolRunning = (): Rec => ({ kind: 'tool_use', id: 't1', name: 'Bash', input: {}, result: null });
   const toolDone = (): Rec => ({ kind: 'tool_use', id: 't1', name: 'Bash', input: {}, result: 'ok', startedAt: 1, finishedAt: 2 });
 
@@ -1032,9 +1045,10 @@ describe('useSession: докачка истории по курсору (пер�
     let server: Rec[] = turn1();
     m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
 
-    // 1. первая загрузка — after=-1, сервер отдаёт всё и якорь
+    // 1. первая загрузка — начальный кадр after=-1&limit (W3 A2); история короче лимита —
+    // окно совпадает с выдачей целиком
     let chat = await reopen(null, sid);
-    expect(queries().at(-1)).toEqual({ after: -1 });
+    expect(queries().at(-1)).toEqual({ after: -1, limit: 100 });
     expect(chat.render().items).toEqual(normalizeHistory(server));
 
     // 2. пришёл идущий ход: инструмент без результата и недописанный текст (хвост после якоря)
@@ -1085,11 +1099,12 @@ describe('useSession: докачка истории по курсору (пер�
     chat.unmount();
   });
 
-  // H4: смена deriveSpeakers относительно курсора — префикс построен по другому правилу
-  // и хвостом не продолжается. Клиент обязан просить полную историю и править ей ленту
-  // без сверки «новее?» (старая нормализованная лента заведомо неверна, а по длине не
-  // отличается: derive-разделители не в PERSISTED_KINDS).
-  it('смена deriveSpeakers: полный запрос и пере-нормализация ленты с разделителями', async () => {
+  // W3 A2: смена deriveSpeakers относительно окна — сырых записей достаточно для
+  // перенормировки локально, сервера не спрашиваем (хвостовой ответ префикса не несёт,
+  // а просить ради этого весь файл — ровно то, что волна и убирает). Лента правится
+  // без сверки «новее?»: старая проекция заведомо неверна, а по длине не отличается
+  // (derive-разделители не в PERSISTED_KINDS).
+  it('смена deriveSpeakers: перенормировка окна локально, без нового запроса к серверу', async () => {
     const sid = nextSid();
     // Групповая история: в обоих ходах разные говорящие
     const server: Rec[] = [
@@ -1101,14 +1116,22 @@ describe('useSession: докачка истории по курсору (пер�
     // 1. Открытие как обычный чат: нормализация без разделителей, курсор с old-флагом
     let chat = await reopen(null, sid);
     expect(chat.render().items.some(it => it.kind === 'companion_switched')).toBe(false);
-    chat = await reopen(chat, sid); // хвост пуст, курсор live-флага не меняет
+    const callsBefore = m.getHistoryTail.mock.calls.length;
 
     // 2. Чат стал групповым (добавили участника): открытие с isGroup=true
     chat.unmount();
     chat = openChat(sid, undefined, true);
     await flush();
-    expect(queries().at(-1)).toEqual({ after: -1 }); // не хвост: полный запрос
+    expect(m.getHistoryTail.mock.calls.length).toBe(callsBefore); // ни одного нового запроса
     expect(chat.render().items).toEqual(normalizeHistory(server, { deriveSpeakers: true }));
+    chat.unmount();
+
+    // 3. Обратная смена — тоже локально: проекция без разделителей, окно цело
+    chat.unmount();
+    chat = openChat(sid, undefined, false);
+    await flush();
+    expect(m.getHistoryTail.mock.calls.length).toBe(callsBefore);
+    expect(chat.render().items).toEqual(normalizeHistory(server));
     chat.unmount();
   });
 
@@ -1176,6 +1199,302 @@ describe('useSession: докачка истории по курсору (пер�
     const cards = chat.render().items.filter(it => it.kind === 'permission_request');
     expect(cards).toHaveLength(1);
     expect(cards[0]).toMatchObject({ requestId: 'perm-1', resolved: false });
+    chat.unmount();
+  });
+
+  // W3 A2, холодный контракт: начальный кадр авторитетен — он заменяет ленту без сверки
+  // «новее?». Без этого окно проигрывает сверку по длине живой ленте с дельтами и лента
+  // остаётся с устаревшими (после якоря перезаписанными сервером) записями.
+  it('initial без курсора (холодный кадр): подмена без сверки, окно короче живой ленты', async () => {
+    const { _cursors } = __test;
+    const sid = nextSid();
+    const server: Rec[] = [...turn1()];
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+
+    const chat = await reopen(null, sid);
+    expect(chat.render().items).toEqual(normalizeHistory(server)); // страховка: окно = вся короткая история
+
+    // Живая лента ушла вперёд по live-дельтам (состояние посреди хода: карточки,
+    // новый текстовый блок) — она длиннее серверного окна
+    m.messageHandlers.forEach(h => h({ type: 'tool_use', sessionId: sid, id: 'x1', name: 'Bash', input: {} }));
+    m.messageHandlers.forEach(h => h({ type: 'tool_use', sessionId: sid, id: 'x2', name: 'Read', input: {} }));
+    m.messageHandlers.forEach(h => h({ type: 'text_delta', sessionId: sid, text: 'новый блок' }));
+    const live = chat.render().items;
+    expect(live.length).toBeGreaterThan(server.length); // страховка: живая лента длиннее окна
+
+    // Курсор снят (так делает выселение/оболочка): следующая загрузка — начальный кадр
+    _cursors.delete(sid);
+    emitStatus(sid, 'active'); // фоновая перезагрузка смотримого чата
+    await flush();
+
+    // Авторитетная подмена: лента = окно, несмотря на длину живой
+    expect(chat.render().items).toEqual(normalizeHistory(server));
+    chat.unmount();
+  });
+
+  // W3 A2, конкурентность: live-дельты во время начального кадра. Дельты применяются к
+  // ленте сразу и не делают ответ «устаревшим» (поколение мерится только курсором);
+  // пришедший кадр перестраивает ленту окном (после якоря сервер — источник), а
+  // live-only карточка разрешения — в середине хода — переносится adopt'ом.
+  it('live text/tool во время initial: поздний кадр применён, карточка переживает подмену', async () => {
+    const sid = nextSid();
+    // Сервер в середине второго хода: первый завершён, второй записан частично
+    const server: Rec[] = [...turn1(), user('второй'), text('печатает')];
+    const gate = deferred<unknown>();
+    m.getHistoryTail.mockImplementation(async (_s, q) => {
+      if (q.after < 0) return gate.promise; // начальный кадр «в полёте»
+      return serverTail(server, q);
+    });
+
+    const chat = openChat(sid);
+    await flush();
+
+    // Пока кадр в полёте, пришли live-дельты идущего хода: карточка инструмента и текст
+    m.messageHandlers.forEach(h => h({ type: 'tool_use', sessionId: sid, id: 'x1', name: 'Bash', input: {} }));
+    m.messageHandlers.forEach(h => h({ type: 'text_delta', sessionId: sid, text: 'печатает' }));
+    m.messageHandlers.forEach(h => h({ type: 'permission_request', sessionId: sid, requestId: 'perm-2', toolName: 'Bash', toolInput: {} }));
+    expect(chat.render().items.some(it => it.kind === 'tool_use' && it.id === 'x1')).toBe(true);
+
+    // Приходит начальный кадр: он не отброшен из-за ушедшей вперёд живой ленты
+    // (authoritative), окно — серверный состав; нерешённая карточка переносится
+    gate.resolve(serverTail(server, { after: -1 }));
+    await flush();
+
+    const items = chat.render().items;
+    expect(items).toEqual([...normalizeHistory(server), expect.objectContaining({ kind: 'permission_request', requestId: 'perm-2', resolved: false })]);
+    chat.unmount();
+  });
+
+  // W3 A2, тёплый хвост: serverHistoryNewer сохранён. Живая лента с неперсистентной
+  // карточкой и живой записью после якоря длиннее хвостового ответа — подмены нет,
+  // live-only не теряются. (Мутация «сравнивать и тёплый хвост без сверки» — красный.)
+  it('тёплый хвост: живая лента с live-only не подменяется более коротким ответом', async () => {
+    const sid = nextSid();
+    let server: Rec[] = [...DONE_TURN, user('второй'), text('делаю')]; // середина хода, якорь — первый ход
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+
+    const chat = await reopen(null, sid);
+    m.messageHandlers.forEach(h => h({ type: 'permission_request', sessionId: sid, requestId: 'perm-3', toolName: 'Bash', toolInput: {} }));
+    m.messageHandlers.forEach(h => h({ type: 'text_delta', sessionId: sid, text: ' и вот ещё живой хвост ответа' })); // живая дозапись после якоря
+    const live = chat.render().items;
+    expect(live.some(it => it.kind === 'permission_request' && it.requestId === 'perm-3')).toBe(true);
+
+    // Сервер дописал только tool_use (без текста): его окно не новее живой ленты
+    // (тот же счётный состав, живой последний текст длиннее серверного) — подмены нет,
+    // live-only целы
+    server = [...DONE_TURN, user('второй'), text('делаю'), { kind: 'tool_use', id: 't1', name: 'Bash', input: {} }];
+    emitStatus(sid, 'active');
+    await flush();
+
+    expect(chat.render().items).toBe(live); // та же лента: сравнение не дало подмены
+    expect(chat.render().items.some(it => it.kind === 'permission_request' && it.requestId === 'perm-3')).toBe(true);
+    chat.unmount();
+  });
+});
+
+// W3 A3: серверная докачка ранней страницы. Начальный кадр длинного чата — окно с лимитом
+// (100 сырых записей), до начала истории не дошли (hasMore=true) — ранняя часть запрашивается
+// через earlierQuery (before&limit&fp якоря). Конкурентность: single-flight на сторе.
+const doneTurn = (i: number): Rec[] => [
+  { kind: 'user_message', text: `ход ${i}` },
+  { kind: 'tool_use', id: `t${i}`, name: 'Bash', input: {}, result: 'ok', startedAt: 1, finishedAt: 2 },
+  { kind: 'text', text: `ответ ${i}` },
+  { kind: 'result', subtype: 'success', durationMs: 10, numTurns: 1 },
+];
+// 25 завершённых ходов (100 записей) + идущий ход (2 записи): начальный кадр limit=100 →
+// окно [2..101], ранняя часть [0..1] за окном; якорь — последний result (индекс 99)
+const longHistory = (): Rec[] => [
+  ...Array.from({ length: 25 }, (_, i) => doneTurn(i + 1)).flat(),
+  { kind: 'user_message', text: 'живой ход' }, { kind: 'text', text: 'печатается' },
+];
+
+describe('useSession: серверная докачка ранней страницы (W3 A3)', () => {
+  const earlierQueries = (sid: string) => m.getHistoryTail.mock.calls
+    .filter(c => c[0] === sid && (c[1] as Q).before !== undefined).map(c => c[1]);
+
+  async function openChat2(sid: string) { const chat = openChat(sid); await flush(); return chat; }
+
+  it('loadEarlier: запрос before=cursor&limit=100&fp=якоря; лента расширена целиком, hasMore погас', async () => {
+    const { normalizeHistory } = await import('../../lib/chatReducer');
+    const { _cursors } = __test;
+    const sid = nextSid();
+    const server = longHistory();
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+
+    const chat = await openChat2(sid);
+    // Страховка: начальный кадр — окно [2..101], ранняя часть за окном
+    expect(chat.render().items).toEqual(normalizeHistory(server.slice(2)));
+    expect(chat.render().earlierRequestable).toBe(true);
+
+    await chat.render().loadEarlier();
+    // c1: параметры запроса зафиксированы — before = курсор окна, limit = размер страницы,
+    // fp = эхо своего якоря (сервер сверит его со своим текущим)
+    expect(earlierQueries(sid)).toEqual([{ after: -1, before: 2, limit: 100, fp: expect.any(String) }]);
+    // Лента = проекция расширенного окна: префикс подтверждён отпечатком, состав серверный
+    expect(chat.render().items).toEqual(normalizeHistory(server));
+    // Дошли до начала: hasMore и курсор ранней страницы погасились
+    expect(chat.render().earlierRequestable).toBe(false);
+    expect(_cursors.get(sid)!.start).toBe(0);
+    expect(_cursors.get(sid)!.pageCursor).toBeNull();
+    expect(_cursors.get(sid)!.hasMore).toBe(false);
+
+    // Просить больше нечего: повторный вызов не идёт к серверу
+    const calls = m.getHistoryTail.mock.calls.length;
+    await chat.render().loadEarlier();
+    expect(m.getHistoryTail.mock.calls.length).toBe(calls);
+    chat.unmount();
+  });
+
+  it('single-flight: повторный loadEarlier в полёте — один запрос; isEarlierLoading погасается исходом', async () => {
+    const { normalizeHistory } = await import('../../lib/chatReducer');
+    const sid = nextSid();
+    const server = longHistory();
+    const gate = deferred<unknown>();
+    let capturedQ: Q | null = null;
+    m.getHistoryTail.mockImplementation(async (_s, q) => {
+      if (q.before !== undefined && !capturedQ) { capturedQ = q; return gate.promise; } // первый — в полёте
+      return serverTail(server, q);
+    });
+
+    const chat = await openChat2(sid);
+    expect(chat.render().earlierRequestable).toBe(true);
+
+    const p1 = chat.render().loadEarlier();
+    const p2 = chat.render().loadEarlier();
+    expect(p2).toBe(p1); // тот же promise: single-flight на сторе
+    expect(capturedQ, 'страховка: запрос ушёл').not.toBeNull();
+    expect(chat.render().isEarlierLoading).toBe(true); // видимый признак в полёте
+
+    gate.resolve(serverTail(server, capturedQ!));
+    await p1;
+    // c2: ровно один запрос ранней страницы на два входа
+    expect(earlierQueries(sid)).toHaveLength(1);
+    expect(chat.render().isEarlierLoading).toBe(false);
+    expect(chat.render().items).toEqual(normalizeHistory(server));
+    chat.unmount();
+  });
+
+  it('поздний ответ после замены курсора: не применяется, isEarlierLoading погашен', async () => {
+    const { normalizeHistory } = await import('../../lib/chatReducer');
+    const { _cursors } = __test;
+    const sid = nextSid();
+    const server = longHistory();
+    const gate = deferred<unknown>();
+    m.getHistoryTail.mockImplementation(async (_s, q) => (q.before !== undefined ? gate.promise : serverTail(server, q)));
+
+    const chat = await openChat2(sid);
+    const stale = _cursors.get(sid)!;
+    expect(stale.start).toBe(2); // страховка: окно не у начала
+
+    const p = chat.render().loadEarlier();
+    expect(chat.render().isEarlierLoading).toBe(true);
+
+    // Пока он летел: хвостовая докачка (replay active у смотримого чата) заменила курсор
+    emitStatus(sid, 'active');
+    await flush();
+    expect(_cursors.get(sid)).not.toBe(stale); // страховка: курсор заменён
+
+    // Ранняя страница приходит поздно: она просилась к другому окну — не применяется;
+    // флаг гасится на любом исходе полёта (иначе кнопка зависла бы в загрузке)
+    gate.resolve(serverTail(server, { after: -1, before: stale.pageCursor!, limit: 100, fp: stale.anchorFp! }));
+    await p;
+    expect(chat.render().items).toEqual(normalizeHistory(server.slice(2))); // лента — хвостового окна, не расширенная
+    expect(chat.render().isEarlierLoading).toBe(false);
+    chat.unmount();
+  });
+
+  it('несходится якорь (история переписана): reset вместо склейки, окно заменено хвостовой страницей', async () => {
+    const { normalizeHistory } = await import('../../lib/chatReducer');
+    const sid = nextSid();
+    let server = longHistory();
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+
+    const chat = await openChat2(sid);
+    expect(chat.render().earlierRequestable).toBe(true); // страховка
+
+    // Сервер переписал начало истории (правка/откат): отпечаток якоря другой —
+    // абсолютные индексы не склеиваются, ответ — reset с хвостовой страницей
+    server = [{ kind: 'user_message', text: 'ПЕРЕПИСАННЫЙ ХОД' }, ...server.slice(1)];
+    await chat.render().loadEarlier();
+    // Лента = окно-замена (хвостовая страница limit=100 = [2..101]), а не склейка с
+    // протухшим префиксом: переписанной записи в ней нет
+    expect(chat.render().items).toEqual(normalizeHistory(server.slice(2)));
+    expect(chat.render().items.some(it => it.kind === 'user_message' && it.text === 'ПЕРЕПИСАННЫЙ ХОД')).toBe(false);
+    chat.unmount();
+  });
+
+  it('live-only карточка разрешения переживает серверную докачку', async () => {
+    const { normalizeHistory } = await import('../../lib/chatReducer');
+    const sid = nextSid();
+    const server = longHistory(); // идущий ход без терминальной записи: карточка не «зомби»
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+
+    const chat = await openChat2(sid);
+    // Живая карточка разрешения (live-only, в историю не пишется) — в середине идущего хода
+    m.messageHandlers.forEach(h => h({ type: 'permission_request', sessionId: sid, requestId: 'perm-a3', toolName: 'Bash', toolInput: {} }));
+    expect(chat.render().items.some(it => it.kind === 'permission_request' && it.requestId === 'perm-a3')).toBe(true);
+
+    await chat.render().loadEarlier();
+    const cards = chat.render().items.filter(it => it.kind === 'permission_request');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ requestId: 'perm-a3', resolved: false });
+    // Остальное — ровно проекция расширенного окна
+    expect(chat.render().items.slice(0, -1)).toEqual(normalizeHistory(server));
+    chat.unmount();
+  });
+
+  it('нет курсора (короткий чат): loadEarlier не просит ничего', async () => {
+    const sid = nextSid();
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail([...DONE_TURN], q));
+
+    const chat = await openChat2(sid);
+    expect(chat.render().earlierRequestable).toBe(false); // окно у начала: весь чат в ленте
+    const calls = m.getHistoryTail.mock.calls.length;
+    await chat.render().loadEarlier();
+    expect(m.getHistoryTail.mock.calls.length).toBe(calls); // ни одного нового запроса
+    chat.unmount();
+  });
+
+  it('первый незавершённый ход (якоря нет): «Показать ранее» не запросима, запроса нет; снимок с якорем делает её запросимой', async () => {
+    // Доработка A3 (по ревью R-A3): первый идущий ход сам длиннее кадра — 102 записи без
+    // терминальной. Начальный кадр limit=100 → окно [2..101]: до начала не дошли (hasMore),
+    // но якоря нет — ранняя страница нечем запросима. Активный контрол с мёртвым кликом —
+    // ровно то, что запрещает решение владельца
+    const { _cursors } = __test;
+    const sid = nextSid();
+    let server: Rec[] = [
+      { kind: 'user_message', text: 'живой ход' },
+      ...Array.from({ length: 101 }, (_, i) => ({ kind: 'tool_use', id: `r${i}`, name: 'Bash', input: {} })),
+    ];
+    m.getHistoryTail.mockImplementation(async (_s, q) => serverTail(server, q));
+
+    const chat = await openChat2(sid);
+    // Страховки: окно не у начала, ранние записи есть, якоря нет
+    const cur = _cursors.get(sid)!;
+    expect(cur.start).toBe(2);
+    expect(cur.hasMore).toBe(true);
+    expect(cur.anchorFp).toBeNull();
+    // Признак стора = признак earlierQuery: без якоря контрол неактивен
+    expect(chat.render().earlierRequestable).toBe(false);
+
+    // Нажатие всё же случилось (например, авто-догрузка сентинелом): ни запроса, ни движения
+    const calls = m.getHistoryTail.mock.calls.length;
+    await chat.render().loadEarlier();
+    expect(m.getHistoryTail.mock.calls.length).toBe(calls);
+    expect(earlierQueries(sid)).toHaveLength(0);
+
+    // Ход завершился на сервере: реплей активного чата (тот же механизм, что в «позднем
+    // ответе») приносит снимок с якорем — без пересоздания чата и без новой ленты-заново
+    server = [...server, { kind: 'result', subtype: 'success', durationMs: 10, numTurns: 1 }];
+    emitStatus(sid, 'active');
+    await flush();
+    const cur2 = _cursors.get(sid)!;
+    expect(cur2.anchorFp).not.toBeNull(); // страховка: якорь есть
+    expect(chat.render().earlierRequestable).toBe(true); // контрол стал активен на живом чате
+
+    // Контрол работает: ранняя страница — со своим before и fp нового якоря
+    await chat.render().loadEarlier();
+    expect(earlierQueries(sid)).toEqual([{ after: -1, before: cur2.pageCursor, limit: 100, fp: expect.any(String) }]);
     chat.unmount();
   });
 });

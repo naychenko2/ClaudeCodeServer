@@ -3200,6 +3200,13 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
         return list;
     }
 
+    // Фасад page-входа (W3 C2): тонкая делегация SessionHistory. Досчёта цен здесь нет
+    // намеренно: окно страницы — витрина, полный читатель (GetHistoryAsync выше) остаётся
+    // единственной точкой склейки с журналом цен.
+    public async Task<ChatHistoryTail.HistoryWindow?> GetHistoryWindowAsync(
+        string sessionId, int? after, string? fp, int? limit, int? before) =>
+        await _sessionHistory.GetHistoryWindowAsync(sessionId, after, fp, limit, before);
+
     public IReadOnlyList<WorkflowProgressMessage> GetWorkflowProgress(string sessionId) =>
         _sessionHistory.GetWorkflowProgress(sessionId);
 

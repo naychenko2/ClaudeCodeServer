@@ -19,6 +19,10 @@ public sealed class SessionHistory
     private readonly ChatHistoryService _history;
     private readonly SessionStore _store;
     private readonly ILogger<SessionHistory> _log;
+    // Производный сегментный read-cache больших историй (волна 3, C2): единственный
+    // его потребитель-вход — page-метод ниже. null (тестовые сборки без него) —
+    // page-вход всегда отвечает «быстрого пути нет», чтение идёт полным как раньше.
+    private readonly ChatHistorySegmentCache? _segments;
     // Окно коалесцирования горячих снимков (H1): History:SnapshotCoalesceMs, дефолт 2000,
     // диапазон 0…5000 (границы — у SessionHistoryWriteQueue). Значение ЖДЁТ РЕШЕНИЯ АНДРЕЯ
     // (разрез §4); до него — рекомендация разреза. Конфиг вне диапазона берётся границей.
@@ -28,11 +32,12 @@ public sealed class SessionHistory
     private readonly HistoryWriteLagLog? _lagLog;
 
     public SessionHistory(ChatHistoryService history, SessionStore store, ILogger<SessionHistory> log,
-        IConfiguration? config = null)
+        IConfiguration? config = null, ChatHistorySegmentCache? segments = null)
     {
         _history = history;
         _store = store;
         _log = log;
+        _segments = segments;
         if (config is not null)
         {
             _snapshotCoalesceMs = config.GetValue("History:SnapshotCoalesceMs",
@@ -350,6 +355,24 @@ public sealed class SessionHistory
             list = await _history.LoadReadOnlyAsync(HistoryKeyOf(entry.Info));
 
         return list;
+    }
+
+    // Узкий page-вход для REST-страницы (волна 3, C2): окно истории большого холодного
+    // чата через сегментный read-cache — без чтения всего файла. Отдельный метод, а не
+    // ветка GetHistoryAsync: полный контракт фоновых потребителей не меняется (разрез §7).
+    // null — быстрого пути нет и вызывающий идёт прежним полным путём как есть:
+    // живой аккумулятор (его список и так в памяти), маленький файл (его территория —
+    // монолитный LRU), поколения нет или оно снято записью источника (полный штатный
+    // путь + single-flight пересборки внутри кэша). Досчёт цен fal/glif здесь не делается
+    // намеренно: он опирается на полный список записей, а page-вход от полного чтения
+    // и уходит; его место — фасад GetHistoryAsync (склейка с журналом цен).
+    internal async Task<ChatHistoryTail.HistoryWindow?> GetHistoryWindowAsync(
+        string sessionId, int? after, string? fp, int? limit, int? before)
+    {
+        if (_segments is null) return null;
+        if (!_store.Sessions.TryGetValue(sessionId, out var entry)) return null;
+        if (entry.Accumulator is not null) return null;
+        return await _segments.ReadWindowAsync(HistoryKeyOf(entry.Info), after, fp, limit, before);
     }
 
     public IReadOnlyList<WorkflowProgressMessage> GetWorkflowProgress(string sessionId)

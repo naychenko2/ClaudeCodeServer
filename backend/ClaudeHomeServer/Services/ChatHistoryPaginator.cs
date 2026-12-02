@@ -25,7 +25,9 @@ public static class ChatHistoryPaginator
     // before — эксклюзивная верхняя граница (null → хвост, последние limit сообщений).
     // Возвращает страницу с хвостом массива перед before; hasMore=true, если за этой пачкой
     // есть более ранние сообщения, и курсором = индекс самого старого сообщения в пачке
-    // (null, когда дошли до начала — дальше грузить нечего).
+    // (null, когда дошли до начала — дальше грузить нечего). Start/Total (W3 A1) — абсолютный
+    // индекс первой записи страницы и сырая длина истории: окно описано в тех же полях,
+    // что хвостовой конверт ChatHistoryTail.HistoryWindow.
     public static HistoryPage Slice(IReadOnlyList<StoredMessage> messages, int? limit, int? before)
     {
         var take = Math.Clamp(limit ?? DefaultLimit, 1, MaxLimit);
@@ -40,10 +42,11 @@ public static class ChatHistoryPaginator
             slice.Add(messages[i]);
 
         var hasMore = start > 0;
-        return new HistoryPage(slice, hasMore, hasMore ? start : null);
+        return new HistoryPage(slice, hasMore, hasMore ? start : null, start, total);
     }
 }
 
 // Страница истории для постраничного ответа эндпоинта. Сериализуется в camelCase
-// (System.Text.Json web defaults) → { messages, hasMore, cursor }.
-public sealed record HistoryPage(IReadOnlyList<StoredMessage> Messages, bool HasMore, int? Cursor);
+// (System.Text.Json web defaults) → { messages, hasMore, cursor, start, total }.
+public sealed record HistoryPage(
+    IReadOnlyList<StoredMessage> Messages, bool HasMore, int? Cursor, int Start, int Total);

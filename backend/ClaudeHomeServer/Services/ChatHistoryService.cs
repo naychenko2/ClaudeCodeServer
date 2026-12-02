@@ -13,6 +13,17 @@ public class ChatHistoryService
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        // B1 (волна 3 «Быстродействие чатов»): у дефолтного энкодера любой не-ASCII уходит в
+        // \uXXXX — кириллическая буква стоит 6 байт вместо 2 в UTF-8. Прежний замер W3-0a на
+        // продовом снимке (68 МиБ файла при ~24 МиБ содержимого) невалиден и оставлен только как
+        // история: см. пересчёт на синтетике в docs/research/chat-perf-wave3-w3-0-2026-12-01.md.
+        // В проде файл читает только
+        // System.Text.Json через этот сервис (скрипты замеров — не потребитель формата),
+        // в HTML/JS он не встраивается — «Unsafe» в имени
+        // ровно про HTML-контекст, которого здесь нет; та же логика, что у TaskManager.SaveOptions.
+        // Дефолт JsonFileStore не тронут (он общий для несвязанных сторов); отпечатки хвоста
+        // (ChatHistoryTail.FpOptions) считаются без Encoder и от этой правки не меняются.
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
     // Read-only LRU холодных чтений (H3). Бюджеты — из разреза chat-perf-wave2, числа ждут
@@ -299,12 +310,22 @@ public class ChatHistoryService
         return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null;
     }
 
+    // Ключевая запись источника (Save/Delete) обязана выбить ВСЕ производные кэши этой
+    // истории: и монолитный снимок (ниже, прямым Invalidate), и состояние сегментного
+    // read-cache (метку «текущее поколение снято» в ChatHistorySegmentCache). Сегментный
+    // кэш регистрирует свою инвалидацию здесь хуком: направление связи одна — производный
+    // кэш → сервис, поля с ссылкой на кэш у сервиса нет.
+    private Action<string>? _onKeyInvalidated;
+    internal void OnKeyInvalidated(Action<string> handler) => _onKeyInvalidated += handler;
+
     public virtual Task SaveAsync(string claudeSessionId, List<StoredMessage> messages)
     {
         JsonFileStore.Save(GetPath(claudeSessionId), messages, _opts);
         // Запись истории инвалидирует ключ read-only кэша явно: проверка версии до/после
         // ловит гонку чтения, но не запись, случившуюся после публикации снимка.
         _readCache.Invalidate(claudeSessionId);
+        // Волна 3: выбить производные кэши (сегментный read-cache) хуком.
+        _onKeyInvalidated?.Invoke(claudeSessionId);
         // Уведомление поиска — ПОСЛЕ успешной записи (И2: внеходовые пути идут тем же
         // SaveAsync; провал записи — не уведомление). Отказ наблюдателя не роняет запись:
         // I3 — поиск не участвует в успехе сохранения чата.
@@ -316,7 +337,9 @@ public class ChatHistoryService
         return Task.CompletedTask;
     }
 
-    // Удалить историю чата вместе с папкой сессии (при удалении чата)
+    // Удалить историю чата вместе с папкой сессии (при удалении чата). С папкой уходит и
+    // производный history-cache (он под папкой сессии) — снесение файла без явной метки
+    // оставило бы поколение «живым» в памяти процесса до следующей сборки.
     public void Delete(string claudeSessionId)
     {
         var dir = Path.Combine(_basePath, claudeSessionId);
@@ -327,7 +350,19 @@ public class ChatHistoryService
         catch (IOException) { /* файл занят — мусор дочистится при следующем удалении вручную */ }
         catch (UnauthorizedAccessException) { }
         _readCache.Invalidate(claudeSessionId);
+        _onKeyInvalidated?.Invoke(claudeSessionId);
     }
+
+    // Путь источника истории и корень папок сессий — часть контракта производного
+    // ChatHistorySegmentCache (он кладёт history-cache рядом с history.json и не должен
+    // дублировать layout). internal — для этой спины, не для новых вызовов вне её.
+    internal string HistoryPath(string id) => GetPath(id);
+    internal string SessionsBasePath => _basePath;
+
+    // Общий LRU-бюджет чтения — тот же держатель, что у монолитных снимков: сегментный
+    // read-cache публикует разобранные сегменты сюда же («общий бюджет 256 МиБ без
+    // второго независимого потолка», разрез §5.2). internal — для этой же спины.
+    internal ChatHistoryReadCache SharedReadCache => _readCache;
 
     private string GetPath(string id) => Path.Combine(_basePath, id, "history.json");
 

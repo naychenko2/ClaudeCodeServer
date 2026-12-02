@@ -43,8 +43,14 @@ internal sealed record HistoryFileVersion(DateTime Mtime, long Length)
 //
 // Вытеснение — LRU по размеру файла, с которого снят снимок: при переходе бюджета вытесняем
 // давно не затребованные до половины бюджета (та же гистерезис-схема, что у
-// PrefixFingerprintCache). Файл больше порога в кэш не помещается до шага S3
-// (сегментация >20 МиБ) — единичная гигантская история не должна съедать весь бюджет.
+// PrefixFingerprintCache). Файл больше порога в монолитный снимок не помещается — для него
+// работает сегментный read-cache (волна 3, C2): его разобранные сегменты публикуются здесь же,
+// в этих же _entries и под этим же бюджетом (TryGetSegment/PutSegment) — «общий бюджет
+// 256 МиБ без второго независимого потолка» держится по построению: один счётчик
+// _totalBytes и один TrimIfOverBudget на оба вида записей. Ключ сегментной записи —
+// «csid.имяСегмента»: csid валидирован SessionIdGuard (без точки), составной ключ не
+// путается с монолитным; версия записи — версия источника поколения, из которого сегмент
+// разобран (hit — только по ней, как у монолитного снимка).
 //
 // Бюджеты — из разреза chat-perf-wave2 (256 МиБ на процесс, 20 МиБ на файл); числа
 // ждут решения Андрея, конфиг History:ReadCacheBudgetMiB / History:ReadCacheMaxFileMiB.
@@ -125,11 +131,56 @@ internal sealed class ChatHistoryReadCache
         return entry.Snapshot;
     }
 
+    // Сегментная запись того же LRU (C2): hit только при совпадении версии источника
+    // поколения, из которого сегмент разобран. Размер — длина сегмента на диске (тот же
+    // учёт, что у монолитного снимка), бюджет и вытеснение — общие с ним.
+    internal bool TryGetSegment(string csid, HistoryFileVersion version, string segmentFile,
+        out IReadOnlyList<StoredMessage> messages)
+    {
+        messages = [];
+        if (_entries.TryGetValue(SegmentKey(csid, segmentFile), out var entry) && entry.Version == version)
+        {
+            entry.LastAccess = Interlocked.Increment(ref _accessCounter);
+            messages = entry.Snapshot;
+            return true;
+        }
+        return false;
+    }
+
+    // Публикация разобранного сегмента и его выдача: тот же разделяемый неизменяемый
+    // снимок, что у PutAndSnapshot. Бюджет 0 или сегмент больше всего бюджета — не
+    // кэшируются: вызывающий получает то, что разобрал.
+    internal IReadOnlyList<StoredMessage> PutSegment(string csid, HistoryFileVersion version,
+        string segmentFile, List<StoredMessage> messages, long segmentBytes)
+    {
+        if (Disabled || segmentBytes > _budgetBytes) return messages;
+        var key = SegmentKey(csid, segmentFile);
+        if (_entries.TryGetValue(key, out var old)) Interlocked.Add(ref _totalBytes, -old.Size);
+        var entry = new Entry(version, messages.AsReadOnly(), segmentBytes)
+        {
+            LastAccess = Interlocked.Increment(ref _accessCounter),
+        };
+        _entries[key] = entry;
+        Interlocked.Add(ref _totalBytes, segmentBytes);
+        TrimIfOverBudget();
+        return entry.Snapshot;
+    }
+
+    // csid валидирован SessionIdGuard (без «.») — составной ключ однозначен с монолитным.
+    private static string SegmentKey(string csid, string segmentFile) => csid + "." + segmentFile;
+
     // Запись/удаление истории инвалидирует ключ прямо: проверка версии до/после ловит
-    // гонку чтения, но не запись, случившуюся после публикации снимка.
+    // гонку чтения, но не запись, случившуюся после публикации снимка. Снимается и всё,
+    // что написано по этому ключу сегментным кэшем: без этого записи прежней версии
+    // отвечали бы stale-хитом при возврате mtime (тот же случай, что монолитный
+    // ReadCache_SaveSameLengthSameMtime_InvalidateWins — на сегментах его держит префикс).
     internal void Invalidate(string csid)
     {
         if (_entries.TryRemove(csid, out var removed)) Interlocked.Add(ref _totalBytes, -removed.Size);
+        var prefix = csid + ".";
+        foreach (var key in _entries.Keys)
+            if (key.StartsWith(prefix, StringComparison.Ordinal) &&
+                _entries.TryRemove(key, out var seg)) Interlocked.Add(ref _totalBytes, -seg.Size);
     }
 
     private void TrimIfOverBudget()

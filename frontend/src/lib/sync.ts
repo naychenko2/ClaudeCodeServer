@@ -13,6 +13,7 @@ import {
   onPassiveEvict, parseFileContentCacheKey, setKeptFilePaths, keepFilePath, unkeepFilePath,
   writePassiveRangeEntry, CHAT_CLASS_MAX_BYTES,
 } from './offline';
+import { INITIAL_FRAME_LIMIT } from './historyTail'; // начальный кадр истории: тот же ключ, что читает лента (W3 A2)
 import { idbGet, idbSet, idbKeys, idbDelete, idbRangeStamps } from './idb';
 import { isSubsystemEnabled } from './subsystems';
 import { warmNote, drainNotesOutbox } from './notesOffline';
@@ -568,9 +569,10 @@ export async function runOfflineSnapshot(priorityProjectId?: string): Promise<vo
       // нужны свободные сокеты (HTTP/1.1 даёт ~6 на origin).
       //
       // Два изменения против прежнего поведения:
-      // 1) По ТОМУ ЖЕ ключу, что читает лента (?after=-1). Прежде прогревался ключ без
-      //    параметров — его никто не читал: лента при загрузке берёт ?after=-1, то есть
-      //    история чата лежала в кэше впустую (мегабайты на чат).
+      // 1) По ТОМУ ЖЕ ключу, что читает лента. С W3 A2 лента при загрузке берёт начальный
+      //    кадр ?after=-1&limit=INITIAL_FRAME_LIMIT — прогрев просит ровно его (прежний
+      //    урок: прогревать ключ, который никто не читает, — мегабайты впустую; и офлайн-
+      //    открытие чата не попало бы в прогрев по своему ключу).
       // 2) С потолком по числу чатов: по-чатовой класс кэша всё равно держит последние
       //    чаты, а прогрев без потолка тянул истории всех чатов всех проектов — десятки
       //    МБ трафика впустую. Слагированные чаты просто достанутся следующим снимкам.
@@ -590,7 +592,7 @@ export async function runOfflineSnapshot(priorityProjectId?: string): Promise<vo
       const freshRevs: Record<string, string> = {};
       await mapLimit(staleChats, 2, async s => {
         let bytes = 0;
-        await api.sessions.getHistoryTail(p.id, s.id, { after: -1 }, (n) => { bytes = n; });
+        await api.sessions.getHistoryTail(p.id, s.id, { after: -1, limit: INITIAL_FRAME_LIMIT }, (n) => { bytes = n; });
         // Вес — из onBytes, та же мера, что у записи кэша (S4b): ответ тяжелее потолка
         // класса в кэш не ляжет — ему не место и в прогреве. Вес неизвестен (колбэк
         // не позван) — не тяжёлый: отсутствия меры не хватает, чтобы метить.

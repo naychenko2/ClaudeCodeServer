@@ -764,14 +764,22 @@ public class ChatsController(SessionManager sessions, ProjectManager projects, F
         catch (InvalidOperationException ex) { return Conflict(new { error = ex.Message }); }
     }
 
-    // История чата вне проекта. Без after — полный плоский массив (прежний контракт).
-    // С after (+ fp) — докачка хвоста (Перф-2 B5): объект { reset, messages, anchorIndex,
-    // anchorFp }, как у проектной сессии (SessionsController.GetHistory) — одна логика в
-    // ChatHistoryTail. Изоляция per-owner: взрослому — OwnedChat (чат вне проекта), ребёнку —
+    // История чата вне проекта — тот же оконный контракт, что у проектной сессии
+    // (SessionsController.GetHistory, W3 A1): без параметров — полный плоский массив; с after/fp —
+    // докачка хвоста, с limit/before — страницы; один конверт { reset, messages, anchorIndex,
+    // anchorFp, start, total, hasMore, cursor } и одна логика в ChatHistoryTail (паритет веток).
+    // after>=0 вместе с before — 400; limit успешный хвост не режет; reset с limit — хвостовая
+    // страница. before вне истории — 400.
+    // Изоляция per-owner: взрослому — OwnedChat (чат вне проекта), ребёнку —
     // GetOwnedVisible (Б9d: урок — чат проекта-предмета, граница — владение + ChildSpace).
     [ChildAllowed]
     [HttpGet("{id}/history")]
-    public async Task<IActionResult> GetHistory(string id, [FromQuery] int? after = null, [FromQuery] string? fp = null)
+    public async Task<IActionResult> GetHistory(
+        string id,
+        [FromQuery] int? limit = null,
+        [FromQuery] int? before = null,
+        [FromQuery] int? after = null,
+        [FromQuery] string? fp = null)
     {
         var child = ChildSubjectAccess.IsChild(HttpContext, UserId);
         var session = child ? sessions.GetOwnedVisible(id, UserId) : OwnedChat(id);
@@ -779,18 +787,34 @@ public class ChatsController(SessionManager sessions, ProjectManager projects, F
         if (session is null) return child ? ChildChatNotFound() : NotFound();
         // Ребёнку — только детские пространства (ADR-041): чат без ChildSpace неотличим от чужого
         if (child && session.ChildSpace is null) return ChildChatNotFound();
-        var history = await sessions.GetHistoryAsync(id);
-        if (after is null) return Ok(history);
-        // Ключ кэша — csid (HistoryKeyOf): отпечатки префиксов не пересчитываются на каждый запрос
-        var tail = ChatHistoryTail.Compute(history, after, fp,
-            _prefixFpCache.GetOrCompute(session.ClaudeSessionId ?? id, history));
-        return Ok(new
+
+        // after>=0 и before — два разных окна одного запроса: 400, а не молчаливый выбор ветки
+        if (after is >= 0 && before is not null)
+            return BadRequest(new { error = "after и before в одном запросе исключают друг друга" });
+
+        // Новый REST-путь страницы (W3 C2): та же ветка, что у проекной ручки (паритет
+        // оконных контрактов). null — быстрого пути нет, прежний полный путь ниже не
+        // меняется, включая 400 на before за пределами истории.
+        if (after is not null || limit is not null || before is not null)
         {
-            reset = tail.Reset,
-            messages = tail.Messages,
-            anchorIndex = tail.AnchorIndex,
-            anchorFp = tail.AnchorFp,
-        });
+            var pageWindow = await sessions.GetHistoryWindowAsync(id, after, fp, limit, before);
+            if (pageWindow is not null) return Ok(pageWindow);
+        }
+
+        var history = await sessions.GetHistoryAsync(id);
+
+        // Ни одного параметра окна (fp в одиночку — как раньше: не окно) — прежний плоский массив
+        if (after is null && limit is null && before is null)
+            return Ok(history);
+
+        // before — несуществующий индекс (за пределами истории или отрицательный) — 400
+        if (before is not null && !ChatHistoryPaginator.IsCursorValid(history.Count, before.Value))
+            return BadRequest(new { error = "Курсор before указывает за пределы истории" });
+
+        // Ключ кэша — csid (HistoryKeyOf): отпечатки префиксов не пересчитываются на каждый запрос
+        var window = ChatHistoryTail.Compute(history, after, fp, limit, before,
+            _prefixFpCache.GetOrCompute(session.ClaudeSessionId ?? id, history));
+        return Ok(window);
     }
 
     // Обновить название чата по текущей переписке (AI-хаб): в отличие от авто-имени по первому

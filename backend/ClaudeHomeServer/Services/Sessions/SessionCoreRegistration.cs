@@ -49,13 +49,35 @@ public static class SessionCoreRegistration
         // (общий сторож дублей фабрик не видит — слепота названа в его файле).
         services.AddSingleton(sp => new ArchivedTranscriptStore(sp.GetRequiredService<IConfiguration>()));
 
+        // Производный сегментный read-cache больших историй (волна 3, C1–C2): единственный
+        // вход к нему — page-метод SessionHistory; сам класс живёт в спине Services и
+        // регистрируется здесь, рядом со своим потребителем. Порог монолита/сегментов —
+        // одно число с монолитным кэшем (решение владельца 01.12: монолит до 20 МиБ,
+        // дальше — сегменты): тот же ключ History:ReadCacheMaxFileMiB, что читает
+        // ChatHistoryService; размер сегмента — History:SegmentSizeMiB (ориентир 4 МиБ,
+        // подтверждается замером). Мусорное значение конфига — дефолт (тот же порядок,
+        // что у ConfigInt в ChatHistoryService).
+        services.AddSingleton(sp =>
+        {
+            var config = sp.GetRequiredService<IConfiguration>();
+            var maxFileMiB = int.TryParse(config["History:ReadCacheMaxFileMiB"], out var m) && m >= 0
+                ? m : (int)(ChatHistorySegmentCache.DefaultMinFileBytes / (1024 * 1024));
+            var segmentMiB = int.TryParse(config["History:SegmentSizeMiB"], out var s) && s > 0
+                ? s : ChatHistorySegmentCache.DefaultSegmentBytes / (1024 * 1024);
+            return new ChatHistorySegmentCache(
+                sp.GetRequiredService<ChatHistoryService>(),
+                sp.GetRequiredService<ILogger<ChatHistorySegmentCache>>(),
+                minFileBytes: (long)maxFileMiB * 1024 * 1024,
+                segmentBytes: segmentMiB * 1024 * 1024);
+        });
         // Конфиг — для History:SnapshotCoalesceMs и журнала метрик очереди (H1); без него
         // стор живёт на дефолтах (тестовые сборки без конфига)
         services.AddSingleton(sp => new SessionHistory(
             sp.GetRequiredService<ChatHistoryService>(),
             sp.GetRequiredService<SessionStore>(),
             sp.GetRequiredService<ILogger<SessionHistory>>(),
-            sp.GetRequiredService<IConfiguration>()));
+            sp.GetRequiredService<IConfiguration>(),
+            sp.GetRequiredService<ChatHistorySegmentCache>()));
         // ISpendCollector опционален (Spend-подсистема может не быть): та же семантика, что у
         // параметра SessionManager — без него аналитика расхода просто не пишется.
         // LlmProviderRegistry — с S3-6: запись расхода хода (RecordTurnSpend) переехала в

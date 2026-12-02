@@ -279,10 +279,15 @@ export const chatsApi = {
     delete: (id: string) => request<void>(`/chats/${id}`, { method: 'DELETE' })
       .then(r => { forgetChatContextSession(id); return r; }),
     getHistory: (id: string) => request<unknown[]>(`/chats/${id}/history`, { chatScope: id }),
-    // То же, что api.sessions.getHistoryTail, для чата вне проекта
+    // То же, что api.sessions.getHistoryTail, для чата вне проекта: начальный кадр —
+    // по-чатовой кэш, хвост и ранняя страница — live (см. features/sessions/api.ts)
     getHistoryTail: (id: string, q: HistoryCursorQuery, onBytes?: (n: number) => void) =>
       request<HistoryReply>(`/chats/${id}/history?${historyCursorParams(q)}`,
-        { live: q.after >= 0, chatScope: q.after < 0 ? id : undefined, onBytes }),
+        {
+          live: q.after >= 0 || q.before !== undefined,
+          chatScope: q.after < 0 && q.before === undefined ? id : undefined,
+          onBytes,
+        }),
     // Вложение локального проекта ложится на машину проекта через агента: сервер на свой
     // маршрут для него отвечает отказом G1
     uploadFile: async (id: string, file: File, projectId?: string): Promise<{ path: string }> => {

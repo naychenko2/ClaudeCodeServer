@@ -310,37 +310,70 @@ public class ChatSearchIndexTests : IDisposable
     }
 
     [Fact]
-    public void Search_ДостигнутПотолокКандидатов_CompleteFalse_УложившиесяПодПотолом_True()
+    public void Search_Полнота_усечена_limit_или_потолком_false_всё_влезло_true()
     {
         using var idx = NewIndex();
         for (var i = 0; i < 10; i++) Upsert(idx, $"s{i}", new StoredTextMessage("общее слово корпуса"));
 
-        // cap = limit + overfetch = 4+0: победителей (10) больше потолка → усечён честно.
+        // limit=4, overfetch=0: cap=4 — упёрлись и в limit, и в потолок → усечение честное.
         idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 4, CandidateOverfetch = 0 })
             .Complete.Should().BeFalse();
-        // cap = 4+6 = 10: LIMIT вернул ровно потолок — полноту неотличить от усечения,
-        // честный ответ тот же: false (I6: частичность никогда не маскируется под полную).
+        // limit=4, overfetch=6: победителей (10) больше limit (4) — страница усечена, хотя
+        // потолок (10) не превышен. Раньше здесь врало true, и хвост терялся (M1).
         idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 4, CandidateOverfetch = 6 })
             .Complete.Should().BeFalse();
-        // cap = 4+10 = 14: все победители (10) под потолком — полный ответ.
-        idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 4, CandidateOverfetch = 10 })
+        // limit=10, overfetch=5: все победители (10) влезли и в страницу, и под потолок (15) — полный ответ.
+        idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 10, CandidateOverfetch = 5 })
             .Complete.Should().BeTrue();
     }
 
     [Fact]
-    public void Search_КандидатовБольшеLimitНоПодПотолом_CompleteTrue_ИХвостПодОверфетомНеТеряется()
+    public void Search_КандидатовБольшеLimitНоПодПотолом_CompleteFalse_ХвостДостаётсяСледующимиСтраницами()
     {
         using var idx = NewIndex();
         // тот же порядок выдачи, что без правки: 5 чатов, limit=2, overfetch=5 → cap=7.
         for (var i = 0; i < 5; i++) Upsert(idx, $"s{i}", new StoredTextMessage("общее слово корпуса", timestamp: 1000 + i));
 
-        var res = idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 2, CandidateOverfetch = 5 });
+        // Все 5 победителей под потолком (7), но страница (2) их не вмещает: первый ответ
+        // уже неполный (M1), хвост достаётся продолжением по OFFSET без пересечения.
+        var page1 = idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 2, CandidateOverfetch = 5 });
+        page1.Hits.Select(h => h.SessionId).Should().Equal("s4", "s3");
+        page1.Complete.Should().BeFalse("за страницей есть ещё кандидаты");
 
-        // выдача — первые 2 по общему порядку (recency: свежие выше); полнота — честная:
-        // все победители (5) под потолком (7), усечения нет — page, не обрезка.
-        res.Hits.Select(h => h.SessionId).Should().Equal("s4", "s3");
-        res.Complete.Should().BeTrue();
-        idx.SnippetComputations.Should().Be(2);
+        var page2 = idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 2, CandidateOverfetch = 5, Offset = 2 });
+        page2.Hits.Select(h => h.SessionId).Should().Equal("s2", "s1");
+        page2.Complete.Should().BeFalse();
+
+        var page3 = idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 2, CandidateOverfetch = 5, Offset = 4 });
+        page3.Hits.Select(h => h.SessionId).Should().Equal("s0");
+        page3.Complete.Should().BeTrue("последняя страница отдала всё, что осталось");
+
+        // snippet() посчитан только по выдаче трёх страниц — 2 + 2 + 1, не по всем совпадениям.
+        idx.SnippetComputations.Should().Be(5);
+    }
+
+    [Fact]
+    public void Search_ТриЧатаLimitОдин_СтраницыИдутДоПолнотыБезПотерь()
+    {
+        using var idx = NewIndex();
+        for (var i = 0; i < 3; i++) Upsert(idx, $"s{i}", new StoredTextMessage("общее слово корпуса"));
+
+        // Ровно проба M1: взято (1) меньше кандидатов (3) → не пустой курсор, Complete=false;
+        // последняя страница отдаёт остаток и только она объявляет полноту.
+        var first = idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 1 });
+        first.Hits.Should().ContainSingle();
+        first.Complete.Should().BeFalse();
+
+        var second = idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 1, Offset = 1 });
+        second.Hits.Should().ContainSingle();
+        second.Complete.Should().BeFalse();
+
+        var third = idx.Search(new ChatSearchQuery { Q = "корпуса", Limit = 1, Offset = 2 });
+        third.Hits.Should().ContainSingle();
+        third.Complete.Should().BeTrue();
+
+        new[] { first, second, third }.SelectMany(r => r.Hits).Select(h => h.SessionId)
+            .Should().OnlyHaveUniqueItems().And.BeEquivalentTo("s0", "s1", "s2");
     }
 
     // Корпус пишется прямым SQL пакетами multi-VALUES: тот же состав индекса (rowid

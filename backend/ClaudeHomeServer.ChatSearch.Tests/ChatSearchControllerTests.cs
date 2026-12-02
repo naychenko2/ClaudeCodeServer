@@ -344,6 +344,27 @@ public sealed class ChatSearchControllerTests : IClassFixture<ChatSearchControll
         body.GetProperty("contentSearched").GetBoolean().Should().BeFalse();
     }
 
+    [Fact]
+    public async Task Title_заполнила_limit_contentSearched_false_и_FTS_не_трогали()
+    {
+        var token = Token("толькозаголовок");
+        // Название с маркером занимает единственную строку страницы; у второго чата маркер
+        // только в содержимом. limit полон title-веткой → content не искался, и ответ не
+        // должен врать contentSearched=true (M3).
+        await PersonalChat("Заголовок " + token);
+        var contentOnly = await PersonalChat("Чат без маркера");
+        SeedContent(contentOnly, Msg("текст " + token));
+
+        var before = _index.RankRowsRead;
+        var body = await Body(await Search(Q(token) + "&limit=1"));
+
+        body.GetProperty("contentSearched").GetBoolean().Should().BeFalse(
+            "title-ветка заняла весь limit — content-ветка не применялась");
+        body.GetProperty("items").GetArrayLength().Should().Be(1);
+        body.GetProperty("items")[0].GetProperty("match").ValueKind.Should().Be(JsonValueKind.Null);
+        _index.RankRowsRead.Should().Be(before, "FTS не вызывался вовсе");
+    }
+
     // ───── ранжирование и cursor ─────
 
     [Fact]

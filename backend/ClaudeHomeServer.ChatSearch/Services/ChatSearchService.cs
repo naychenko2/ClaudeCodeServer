@@ -133,14 +133,17 @@ public sealed class ChatSearchService(
             : null;
 
         // Полнота: title-ветка полна, если все её совпадения на странице; content-ветка —
-        // только когда индекс готов, кандидаты не усечены потолком и все прочитанные строки
-        // пройдены. Усечённая страница (есть nextCursor) полной не считается никогда.
+        // только когда индекс готов, кандидаты не усечены (ни limit, ни потолком) и все
+        // прочитанные строки пройдены. Усечённая страница (есть nextCursor) полной не
+        // считается никогда.
         var complete = hasContent
             ? content is not null && content.Complete && contentExhausted && indexReady && !moreTitles
             : !moreTitles;
         if (nextCursor is not null) complete = false;
 
-        return new ChatSearchResponse(items, nextCursor, complete, state, hasContent);
+        // contentSearched — факт применения content-ветки (content != null), а не длина q:
+        // title-ветка могла занять весь limit, и тогда FTS не вызывался вовсе (M3).
+        return new ChatSearchResponse(items, nextCursor, complete, state, ContentSearched: content is not null);
     }
 
     // Живой набор чатов в scope: проект — его чаты, global — все доступные проекты плюс

@@ -33,9 +33,9 @@ public sealed record ChatSearchMatch(
     IReadOnlyList<SearchPart> Parts);
 
 // Итог поиска. complete=false никогда не маскируется под полный пустой результат:
-// идёт первичный догон/есть ошибки индексации, достигнут потолок кандидатов или страница
-// усечена потолком limit. contentSearched=false — content-ветка не применялась
-// (пустой q или один Unicode-символ): ответ честно title-only.
+// идёт первичный догон/есть ошибки индексации, страница усечена limit (есть nextCursor)
+// или достигнут потолок кандидатов. contentSearched=false — content-ветка не применялась
+// (пустой q, один Unicode-символ или title-ветка заняла весь limit): ответ честно title-only.
 public sealed record ChatSearchResponse(
     IReadOnlyList<ChatSearchItem> Items,
     string? NextCursor,

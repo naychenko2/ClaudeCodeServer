@@ -13,7 +13,8 @@ export interface SearchPart { text: string; match: boolean }
 export interface ChatSearchMatch {
   kind: string;
   messageIndex: number;
-  timestamp: string | null;
+  // Серверное long? (ChatSearchContracts.cs) — в JSON это число, не строка
+  timestamp: number | null;
   parts: SearchPart[];
 }
 export interface ChatSearchItem {

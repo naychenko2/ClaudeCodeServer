@@ -371,7 +371,11 @@ backend/ClaudeHomeServer/Controllers/SkillsController.cs|8
 # REST-адаптере start-feature: id чата-вызывающего — вход допуска двери (метод персон), тот же
 # класс мест, что у Execute (:826). Ключом хранилищ не служит: сага пишет чат/эпик/операцию под
 # арендатором из токена (StartRequest.TenantOwnerId = sub), не под подставляемым id.
-backend/ClaudeHomeServer/Controllers/TasksController.cs|108
+# W3-D2 (0e68cbde, кэш байтов индекса фич): TasksController 108→109 — «FeatureIndexCache.KeyOf(UserId, …)»
+# (per-viewer ключ кэша ответа) и «features.BuildIndex(UserId, …)» против одной снятой строки прежнего
+# вызова. Ключом хранилищ ничто не стало: индекс per-owner по контракту (BuildIndex → GetByOwner(UserId)),
+# ключ кэша ответа — производное от той же видимости, тот же класс мест, что S2d-4b (ChatAudience.Viewer).
+backend/ClaudeHomeServer/Controllers/TasksController.cs|109
 # Задача b078fa12 (блокер мержа, шаги P1e/P2b): TaskWorkflowController 0→1 — «FeatureOwnerGate.IsOwnerOf(access, UserId, epic)»
 # в EpicOfCaller (recommend/confirm маршрута эпика). id вызывающего — актор права «только владелец»
 # (владелец записи либо ProjectRight.Write через IProjectAccess), тот же предикат, что у двери правки

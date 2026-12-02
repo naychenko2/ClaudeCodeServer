@@ -4,7 +4,7 @@ import { joinSession, leaveSession, onMessage, onReconnected, sendMessage, respo
 import { setRecallManifest } from '../lib/recallManifest';
 import { requestWakeLock, releaseWakeLock } from '../lib/wakeLock';
 import { api } from '../lib/api';
-import { applyHistoryReply, applyRenormalize, cursorQuery, type HistoryCursor } from '../lib/historyTail';
+import { applyHistoryReply, applyRenormalize, cursorQuery, earlierQuery, type HistoryCursor } from '../lib/historyTail';
 import { denialCodeOf, denialTextOf } from '../features/projects/members/participantGate';
 import { getMeSnapshot } from '../lib/defaultPersona';
 import { applyServerMessage, serverHistoryNewer, resolveCardsFromHistory, adoptServerHistory, historyTurnFinished, initialChatState, consumeComposerRestore, teamImplementSnapshot, turnAlreadyEnded, type ChatState, type PendingChatMessage, type ComposerRestore } from '../lib/chatReducer';
@@ -20,6 +20,10 @@ interface SessionState extends ChatState {
   isJoined: boolean;
   projectId?: string;
   isHistoryLoading: boolean;
+  // Идёт запрос ранней страницы (W3 A3): видимый признак для ChatPanel (кнопка «Показать
+  // предыдущие» в состоянии загрузки, повторный вход блокируется). Живёт ровно время
+  // полёта: ставится перед запросом, снимается его концом (успех или ошибка).
+  isEarlierLoading?: boolean;
   // Групповой чат (participants > 1): в normalizeHistory включается derive
   // разделителей «Теперь отвечает…» по смене personaId между репликами
   isGroup?: boolean;
@@ -205,6 +209,78 @@ async function reloadHistory(sid: string, projectId?: string, fresh = false) {
   }
 }
 
+// Докачка ранней страницы (W3 A3): DOM-окно ChatPanel раскрыто до конца (hidden==0), но
+// окно не у начала истории — ранняя страница запрашивается у сервера (before=pageCursor&
+// limit&fp=эхо своего якоря — lib/historyTail.earlierQuery). Ответ расширяет окно назад
+// (historyTail: склейка earlier + окно) и лента подменяется проекцией расширенного окна.
+// single-flight: повторный вызов в полёте возвращает тот же promise (isEarlierLoading —
+// видимый признак, кнопка в состоянии загрузки). Параллельная хвостовая докачка не
+// блокируется: её ответ заменяет окно, а эта страница отбрасывается проверкой поколения
+// ниже (тот же H4, что у loadHistory).
+const _earlierInFlight = new Map<string, Promise<void>>();
+
+function loadEarlierOnce(sid: string, projectId?: string): Promise<void> {
+  const existing = _earlierInFlight.get(sid);
+  if (existing) return existing;
+  const p = loadEarlierInner(sid, projectId).finally(() => {
+    if (_earlierInFlight.get(sid) === p) _earlierInFlight.delete(sid);
+  });
+  _earlierInFlight.set(sid, p);
+  return p;
+}
+
+async function loadEarlierInner(sid: string, projectId?: string): Promise<void> {
+  const cur = _cursors.get(sid);
+  // Нечего просить: нет окна/курсора (новый чат обслуживает начальный кадр, не ранняя
+  // страница), нет якоря (абсолютные индексы нечем сверить) или до начала уже дошли
+  const q = earlierQuery(cur);
+  if (!q) return;
+  const derive = getState(sid).isGroup === true;
+  if (cur!.deriveSpeakers !== derive) {
+    // Окно нормализовано с другим флагом: сначала локальная перенормировка (A2) —
+    // склейка требует того же флага; ранняя страница запросится следующим вызовом
+    const r = applyRenormalize(cur!, derive);
+    _cursors.set(sid, r.cursor);
+    setState(sid, prev => ({ ...prev, items: adoptServerHistory(r.items, prev.items) }));
+    return;
+  }
+  setState(sid, s => s.isEarlierLoading ? s : { ...s, isEarlierLoading: true });
+  // Флаг обязан погаситься на любом исходе полёта — включая отброшенный поздний ответ:
+  // иначе кнопка осталась бы в состоянии загрузки до следующего запроса
+  const clearEarlier = () => {
+    if (getState(sid).isEarlierLoading) setState(sid, s => ({ ...s, isEarlierLoading: false }));
+  };
+  let replyBytes = 0;
+  const onBytes = (n: number) => { replyBytes = n; };
+  try {
+    // Ручка выбирается тем же снимком «я», что у loadHistory (К9a): ребёнку проектная
+    // /projects/.../history запрещена, разрешённая — /chats
+    const reply = await (projectId && !getMeSnapshot().isChild
+      ? api.sessions.getHistoryTail(projectId, sid, q, onBytes)
+      : api.chats.getHistoryTail(sid, q, onBytes));
+    // Проверка поколения (H4): пока запрос был в полёте, курсор заменён (хвостовая
+    // докачка или reset) или снят (выселение/оболочка) — страница просилась к другому
+    // окну, её абсолютные индексы его больше не описывают: не применяется
+    if (_cursors.get(sid) !== cur) { clearEarlier(); return; }
+    const applied = applyHistoryReply(cur, q, reply, replyBytes, derive);
+    if (!applied.cursor) { clearEarlier(); return; } // плоский ответ (старый сервер): окно снято, ранняя страница не к чему
+    _cursors.set(sid, applied.cursor);
+    // Вес ленты: счётчик полученного из курсора (та же запись без уведомления
+    // подписчиков, что у loadHistory — поле служебное, лента при этом та же)
+    const st = getState(sid);
+    if (st.historyBytes !== applied.receivedBytes) touch(sid, { ...st, historyBytes: applied.receivedBytes });
+    // Лента подменяется проекцией расширенного окна: авторитетно без сверки «новее?» —
+    // префикс подтверждён отпечатком, состав окна целиком серверный (сверка по длине
+    // здесь и не нужна: старая проекция — строгий префикс новой; и не безопасна: живая
+    // лента может быть длиннее окна). Нерешённые live-only карточки переносятся
+    // adoptServerHistory, как при начальном кадре
+    setState(sid, s => ({ ...s, items: adoptServerHistory(applied.items, s.items), isEarlierLoading: false }));
+  } catch {
+    // Запрос не удался: флаг гасится, окно не тронуто — следующий вызов спросит заново
+    clearEarlier();
+  }
+}
+
 // Авторитетное состояние режима «Командная реализация» с сервера (M10/M12).
 // JoinSession реплеит статус, но НЕ снапшот team_implement, а live-объект в сторе
 // «прилипает» после первого события навсегда: всё, что случилось за разрыв (смена
@@ -287,6 +363,10 @@ function evictColdSessions() {
   for (let i = 0; i < cold.length - 1 && (keep > MAX_CACHED_SESSIONS || coldBytes > COLD_BUDGET_BYTES); i++) {
     const [sid, , bytes] = cold[i];
     const s = _store.get(sid)!;
+    // Лента с летящим запросом ранней страницы не берется: ответ проверяет курсор по
+    // ссылке и после снятия отбрасывается (инвариант «курсор ⇔ лента» разъехался бы на
+    // время полёта). Следующая вычистка возьмёт её по новому кругу
+    if (_earlierInFlight.has(sid)) continue;
     const live = s.isWaiting || s.isJoined;
     if (live && s.isShell) continue; // живая оболочка брать нечего: вес уже 0, лента уже снята
     if (live) {
@@ -784,7 +864,10 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
     };
   }, [sessionId, projectId, isGroup]);
 
-  const state = sessionId ? getState(sessionId) : { items: [] as ChatItem[], isWaiting: false, isJoined: false, isHistoryLoading: false, rateLimits: {} as Record<string, RateLimitInfo>, isCompacting: false, compactNote: undefined as string | undefined, workLoop: undefined as WorkLoopState | undefined, teamImplement: undefined as TeamImplementState | undefined, teamPlanning: undefined as { startedAt: number; personaId?: string | null } | null | undefined, teamWavePulse: undefined as TeamWavePulse | undefined, promptSuggestion: null as string | null, pending: [] as PendingChatMessage[], composerRestore: null as ComposerRestore | null, historyBytes: 0 };
+  const state = sessionId ? getState(sessionId) : { items: [] as ChatItem[], isWaiting: false, isJoined: false, isHistoryLoading: false, isEarlierLoading: false, rateLimits: {} as Record<string, RateLimitInfo>, isCompacting: false, compactNote: undefined as string | undefined, workLoop: undefined as WorkLoopState | undefined, teamImplement: undefined as TeamImplementState | undefined, teamPlanning: undefined as { startedAt: number; personaId?: string | null } | null | undefined, teamWavePulse: undefined as TeamWavePulse | undefined, promptSuggestion: null as string | null, pending: [] as PendingChatMessage[], composerRestore: null as ComposerRestore | null, historyBytes: 0 };
+  // До начала истории ещё не дошли (A3): признак курсора окна, живёт вместе с лентой
+  // (инвариант «курсор ⇔ лента»): нет ленты — нет окна — просить нечего
+  const hasMore = !!sessionId && _cursors.get(sessionId)?.hasMore === true;
 
   // Снять сообщение из очереди (крестик на карточке-призраке). Ответ сервера придёт
   // событием pending_messages — локально состояние не правим, чтобы не разъехалось.
@@ -837,6 +920,14 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
     if (getState(sessionId).composerRestore === null) return; // гасить нечего — не будим подписчиков
     setState(sessionId, consumeComposerRestore);
   }, [sessionId]);
+
+  // Запросить раннюю страницу ленты (A3): DOM-окно раскрыто до конца, но серверное окно
+  // не у начала истории. single-flight: повторный вход в полёте возвращает тот же
+  // запрос; без курсора/якоря или уже у начала — no-op (earlierQuery решает)
+  const loadEarlier = useCallback((): Promise<void> => {
+    if (!sessionId) return Promise.resolve();
+    return loadEarlierOnce(sessionId, projectId);
+  }, [sessionId, projectId]);
 
   const send = useCallback(async (text: string, attachedPaths: string[] = [], mode?: string, opts?: { auto?: boolean }) => {
     if (!sessionId) return;
@@ -1146,8 +1237,8 @@ export function useSession(sessionId: string | null, projectId?: string, isGroup
     sendSetMode(sessionId, mode).catch(() => {});
   }, [sessionId]);
 
-  return { items: state.items, isWaiting: state.isWaiting, isJoined: state.isJoined, isHistoryLoading: state.isHistoryLoading, rateLimits: state.rateLimits, isCompacting: state.isCompacting, compactNote: state.compactNote, liveContextTokens: state.liveContextTokens, workLoop: state.workLoop, teamImplement: state.teamImplement, teamPlanning: state.teamPlanning, teamWavePulse: state.teamWavePulse, promptSuggestion: state.promptSuggestion, pending: state.pending, composerRestore: state.composerRestore, consumeRestore, send, allowPermission, denyPermission, allowAlways, answerQuestion, respondPlan, respondTeamPlan, respondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, changeMode, cancelPending, preemptForPending };
+  return { items: state.items, isWaiting: state.isWaiting, isJoined: state.isJoined, isHistoryLoading: state.isHistoryLoading, isEarlierLoading: state.isEarlierLoading === true, hasMore, rateLimits: state.rateLimits, isCompacting: state.isCompacting, compactNote: state.compactNote, liveContextTokens: state.liveContextTokens, workLoop: state.workLoop, teamImplement: state.teamImplement, teamPlanning: state.teamPlanning, teamWavePulse: state.teamWavePulse, promptSuggestion: state.promptSuggestion, pending: state.pending, composerRestore: state.composerRestore, consumeRestore, send, allowPermission, denyPermission, allowAlways, answerQuestion, respondPlan, respondTeamPlan, respondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, changeMode, cancelPending, preemptForPending, loadEarlier };
 }
 
 // Экспорт для тестов: доступ к модульному стору и константам
-export const __test = { _store, _cursors, _lastSeen, _warmed, MAX_CACHED_SESSIONS, COLD_BUDGET_BYTES };
+export const __test = { _store, _cursors, _lastSeen, _warmed, _earlierInFlight, MAX_CACHED_SESSIONS, COLD_BUDGET_BYTES };

@@ -28,6 +28,11 @@ import { normalizeHistory } from './chatReducer';
 // DOM-окно монтажа — дальше по ленте (50 карточек на ось); здесь — потолок ответа сервера.
 export const INITIAL_FRAME_LIMIT = 100;
 
+// Размер ранней страницы (W3 A3): тот же потолок, что у начального кадра (и backend
+// ChatHistoryPaginator.DefaultLimit). В DOM она целиком не входит — там шаг WINDOW_STEP
+// (lib/chatFeedWindow): серверное окно и DOM-окно разделены.
+export const EARLIER_PAGE_LIMIT = 100;
+
 // Оконный конверт history-ручки (W3 A1, backend/ChatHistoryTail.HistoryWindow):
 // start — абсолютный индекс первой записи messages; total — сырая длина истории;
 // hasMore — до start есть более ранние записи; cursor — эксклюзивный before следующей
@@ -74,6 +79,12 @@ export interface HistoryCursor {
   // Эксклюзивный before следующей ранней страницы (cursor ответа): null — до начала
   // истории дошли или окно построено без оконного курсора (старый формат)
   pageCursor: number | null;
+  // До начала истории ещё не дошли: ранняя страница запросаема (W3 A3 — признак кнопки
+  // «Показать предыдущие» при пустом DOM-окне). Равен hasMore ответа, а при старом формате
+  // без этого поля — «cursor есть» (по контракту сервера это то же самое: cursor=null
+  // ровно когда hasMore=false). Живёт вместе с pageCursor: хвостовая склейка начала окна
+  // не двигает — остаётся прежним, замена окна — из нового ответа.
+  hasMore: boolean;
 }
 
 // Запрос к history-ручке. after=-1 — «начала окна нет, дай начальный кадр» (с limit);
@@ -95,13 +106,17 @@ export function cursorQuery(cursor: HistoryCursor | undefined): HistoryCursorQue
   return { after: -1, limit: INITIAL_FRAME_LIMIT };
 }
 
-// Ранняя страница окна: before — начало текущего окна, fp — эхо своего якоря (сервер
-// сверяет его со своим текущим anchorFp: не совпал — ответ reset с хвостовой страницей).
-// Без якоря раннюю страницу просить нечем: нечем сверять абсолютные индексы —
-// сначала начальный кадр
+// Есть ли ранняя страница: hasMore ответа, а для старого формата без этого поля — наличие
+// курсора (по контракту сервера это одно и то же: cursor=null ровно когда hasMore=false)
+const hasMoreOf = (reply: HistoryWindowEnvelope): boolean => reply.hasMore ?? (reply.cursor ?? null) !== null;
+
+// Ранняя страница окна: before — начало текущего окна, limit — размер страницы (A3),
+// fp — эхо своего якоря (сервер сверяет его со своим текущим anchorFp: не совпал — ответ
+// reset с хвостовой страницей). Без якоря раннюю страницу просить нечем: нечем сверять
+// абсолютные индексы — сначала начальный кадр
 export function earlierQuery(cursor: HistoryCursor | undefined): HistoryCursorQuery | null {
-  if (!cursor || cursor.pageCursor === null || !cursor.anchorFp) return null;
-  return { after: -1, before: cursor.pageCursor, fp: cursor.anchorFp };
+  if (!cursor || cursor.pageCursor === null || !cursor.hasMore || !cursor.anchorFp) return null;
+  return { after: -1, before: cursor.pageCursor, limit: EARLIER_PAGE_LIMIT, fp: cursor.anchorFp };
 }
 
 // Конверт ли это (а не плоский массив старого контракта)
@@ -125,7 +140,7 @@ function windowFromReply(
     raw: reply.messages, start, rawLen: total,
     anchorIndex: anchored ? reply.anchorIndex : -1, anchorFp: anchored ? reply.anchorFp : null,
     deriveSpeakers, receivedBytes: replyBytes,
-    pageCursor: reply.cursor ?? null,
+    pageCursor: reply.cursor ?? null, hasMore: hasMoreOf(reply),
   };
 }
 
@@ -181,8 +196,8 @@ export function applyHistoryReply(
       raw, start, rawLen: total,
       anchorIndex: anchored ? reply.anchorIndex : -1, anchorFp: anchored ? reply.anchorFp : null,
       deriveSpeakers, receivedBytes: prev.receivedBytes + replyBytes,
-      // Курсор следующей ранней страницы — из ответа: null — до начала истории дошли
-      pageCursor: reply.cursor ?? null,
+      // Курсор следующей ранней страницы и признак «до начала не дошли» — из ответа
+      pageCursor: reply.cursor ?? null, hasMore: hasMoreOf(reply),
     };
     return { items: normalizeHistory(raw, { deriveSpeakers }), cursor, receivedBytes: cursor.receivedBytes };
   }
@@ -221,9 +236,10 @@ export function applyHistoryReply(
     raw, start: prev.start, rawLen: total,
     anchorIndex: anchored ? reply.anchorIndex : -1, anchorFp: anchored ? reply.anchorFp : null,
     deriveSpeakers, receivedBytes: prev.receivedBytes + replyBytes,
-    // Курсор ранней страницы остаётся прошлым: начало окна хвостовая склейка не двигает.
-    // cursor хвостового ответа описывает окно ответа (after+1), а не наше (start ≤ after)
-    pageCursor: prev.pageCursor,
+    // Курсор ранней страницы и признак «до начала не дошли» остаются прошлыми: начало
+    // окна хвостовая склейка не двигает. cursor хвостового ответа описывает окно ответа
+    // (after+1), а не наше (start ≤ after)
+    pageCursor: prev.pageCursor, hasMore: prev.hasMore,
   };
   return {
     items: normalizeHistory(raw, { deriveSpeakers }),

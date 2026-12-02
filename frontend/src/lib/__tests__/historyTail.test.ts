@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  applyHistoryReply, applyRenormalize, cursorQuery, earlierQuery, INITIAL_FRAME_LIMIT,
+  applyHistoryReply, applyRenormalize, cursorQuery, earlierQuery, EARLIER_PAGE_LIMIT, INITIAL_FRAME_LIMIT,
 } from '../historyTail';
 import { normalizeHistory } from '../chatReducer';
 
@@ -186,8 +186,10 @@ describe('applyHistoryReply: сырое окно и курсор (W3 A2)', () =>
     const q1 = { after: -1, limit: 4 };
     const a1 = applyHistoryReply(undefined, q1, serverWindow(hist, q1), weight(hist.slice(8)), false);
     expect(a1.cursor!.start).toBe(8); // страховка: окно — последние 4 записи
+    expect(a1.cursor!.hasMore).toBe(true); // страховка: до начала ещё не дошли (A3 — признак запроса)
     const q2 = earlierQuery(a1.cursor);
-    expect(q2).toEqual({ after: -1, before: 8, fp: expect.any(String) }); // страховка: запрос ранней страницы
+    // A3: запрос ранней страницы — before&limit&fp якоря, параметры зафиксированы (c1)
+    expect(q2).toEqual({ after: -1, before: 8, limit: EARLIER_PAGE_LIMIT, fp: expect.any(String) });
     const r2 = serverWindow(hist, { ...q2!, limit: 8 });
     expect(r2.reset).toBe(false); // страховка: якорь совпал — это страница, не reset
     const a2 = applyHistoryReply(a1.cursor, { ...q2!, limit: 8 }, r2, weight(r2.messages), false);
@@ -198,8 +200,9 @@ describe('applyHistoryReply: сырое окно и курсор (W3 A2)', () =>
     expect(a2.cursor!.rawLen).toBe(12);
     // c1: после prepend результат структурно равен normalizeHistory по объединённому raw
     expect(a2.items).toEqual(normalizeHistory(hist));
-    // Дальше назад уже некуда: курсор ранней страницы погас
+    // Дальше назад уже некуда: курсор ранней страницы погас вместе с признаком
     expect(a2.cursor!.pageCursor).toBeNull();
+    expect(a2.cursor!.hasMore).toBe(false);
     expect(earlierQuery(a2.cursor)).toBeNull();
   });
 

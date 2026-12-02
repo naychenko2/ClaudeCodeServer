@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru" data-theme="dark" data-variant="a">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JSVision A — два окна и SplitView</title>
+  <!-- featureId: 1c5a2169-4b83-40d9-8d82-cc6cd5e0675a; stepRef: CLI-TUI-4; role: design -->
+  <link rel="stylesheet" href="../../../frontend/src/lib/theme.css">
+  <link rel="stylesheet" href="ide-jv.css">
+</head>
+<body data-cols="120">
+  <header class="prototype-bar">
+    <span class="prototype-title">JSVision · A — два окна</span>
+    <nav class="variant-links" aria-label="Варианты интерфейса"><a href="ide-jv-a.html" aria-current="page">A · Классика</a><a href="ide-jv-b.html">B · Одно окно</a><a href="ide-jv-c.html">C · Desktop</a></nav>
+    <div class="prototype-controls">
+      <label>Сценарий <select id="scenarioSelect"><option value="chat">Разговор</option><option value="stream">Поток</option><option value="permission">Разрешение</option><option value="queue">Очередь</option><option value="empty">Пустой чат</option><option value="loading">Загрузка</option><option value="error">Ошибка</option></select></label>
+      <div class="size-switch" aria-label="Размер терминала"><button class="size-button" data-size="120" aria-pressed="true">120×40</button><button class="size-button" data-size="80" aria-pressed="false">80×24</button><button class="size-button" data-size="50" aria-pressed="false">50×24</button></div>
+      <button id="themeButton" class="demo-button" aria-pressed="false">Светлая тема</button><span data-size-label class="sr-only">120×40</span>
+    </div>
+  </header>
+  <main class="stage"><div id="terminal" class="jv-terminal" role="application" aria-label="AI Home, вариант A: два окна"></div></main>
+  <script src="ide-minimal-data.js"></script><script src="ide-jv-data.js"></script><script src="ide-jv-core.js"></script>
+  <script>window.JVMockup.mount('a');</script>
+</body>
+</html>

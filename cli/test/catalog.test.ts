@@ -416,6 +416,43 @@ test('Каталог: порядок пересчитывается на сни�
   assert.deepEqual(store.chatsOf(PERSONAL_SCOPE_KEY), ['c-1', 'c-2'], 'refresh пересчитывает порядок');
 });
 
+test('чтение порядка — не событие: filterScope и searchChats не зовут подписчиков; изменение данных по-прежнему объявляет', () => {
+  // Дефект Н1 живой приёмки CLI-TUI-18: TUI-подписчик стора строит строки навигатора
+  // через filterScope. Если пересчёт порядка сам зовёт #touch, подписчик зовёт
+  // filterScope снова — рекурсия до дна стека; RangeError гасится catch-ом в #touch,
+  // outer-signal остаётся со прежними строками, и поле фильтра отвечало только на
+  // первый символ (10–15 с «зависания» ввода, Alt+X не выходит).
+  const store = new CatalogStore();
+  store.beginProjectsLoad();
+  store.applyProjects(1, [projectDto('p-1', 'проект один')]);
+  store.beginScopeLoad(PERSONAL_SCOPE_KEY);
+  store.applyScope(PERSONAL_SCOPE_KEY, 1, [
+    chatDto('c-1', { name: 'личный чат', updatedAt: '2026-11-01T00:00:00.000Z' }),
+    chatDto('c-2', { name: 'другой чат', updatedAt: '2026-11-02T00:00:00.000Z' }),
+  ]);
+
+  let notified = 0;
+  store.subscribe(() => { notified += 1; });
+
+  assert.deepEqual(store.filterScope(PERSONAL_SCOPE_KEY, 'чат'), ['c-2', 'c-1'], 'фильтр читает актуальный порядок');
+  assert.deepEqual(store.searchChats('чат').chatIds, ['c-2', 'c-1'], 'поиск читает актуальный порядок');
+  assert.equal(notified, 0, `чтение порядка объявило изменение (${notified}) — подписчик зовёт чтение снова`);
+
+  // Настоящее изменение данных остаётся объявленным: без этого строки не обновятся.
+  store.applyRenamed(PERSONAL_SCOPE_KEY, 'c-1', 'переименованный чат');
+  assert.equal(notified, 1, 'изменение данных не объявлено подписчику');
+  assert.deepEqual(store.filterScope(PERSONAL_SCOPE_KEY, 'переименованный'), ['c-1'], 'после изменения порядок не актуален');
+
+  // Та же форма, что была в живом экране: подписчик, который на объявлении ЧИТАЕТ
+  // порядок (TUI строит строки через filterScope). Одно объявление от чтения даёт
+  // рекурсия читателя: она упиралась в дно стека, и outer-signal оставался с
+  // прежними строками — поле фильтра отвечало только на первый символ.
+  let reads = 0;
+  store.subscribe(() => { reads += 1; store.filterScope(PERSONAL_SCOPE_KEY, 'чат'); });
+  store.applyRenamed(PERSONAL_SCOPE_KEY, 'c-2', 'ещё один чат');
+  assert.ok(reads <= 1, `подписчик-читатель вызван ${reads} раз(а) — одно чтение породило рекурсию`);
+});
+
 // ── archive/visibility/unknown: инвалидация и debounced-сверка ───────────────
 
 test('Каталог: chat_archived и chat_visibility_changed делают scope stale и зовут одну сверку', async () => {

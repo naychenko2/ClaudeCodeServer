@@ -1,0 +1,572 @@
+/* Общая геометрия и роли трёх вариантов JSVision. Цвета — только ссылки на theme.css. */
+:root {
+  color-scheme: dark;
+  --cell-h: 20px;
+  --cols: 120;
+  --rows: 40;
+}
+:root[data-theme="light"] { color-scheme: light; }
+* { box-sizing: border-box; }
+html, body { margin: 0; min-width: 280px; min-height: 100%; }
+body {
+  background: var(--c-bg-main);
+  color: var(--c-text-primary);
+  font: 13px/1.45 "Hanken Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+body[data-cols="80"] { --cols: 80; --rows: 24; }
+body[data-cols="50"] { --cols: 50; --rows: 24; }
+button, input, textarea, select { font: inherit; }
+button, select { color: var(--c-text-heading); }
+button { touch-action: manipulation; }
+button:not(:disabled), select:not(:disabled) { cursor: pointer; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+button, input, textarea, select { border: 0; border-radius: 0; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: -2px;
+}
+[hidden] { display: none !important; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Обвязка прототипа не входит в терминальный интерфейс. */
+.prototype-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 6px 12px;
+  background: var(--c-bg-main);
+  flex-wrap: wrap;
+}
+.prototype-title { color: var(--c-text-heading); font-weight: 650; margin-right: 4px; }
+.variant-links, .prototype-controls, .size-switch { display: flex; gap: 4px; flex-wrap: wrap; }
+.variant-links a {
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 9px;
+  color: var(--c-text-primary);
+  text-decoration: none;
+}
+.variant-links a:hover, .demo-button:hover, .size-button:hover { background: var(--c-bg-selected); }
+.variant-links a[aria-current="page"], .size-button[aria-pressed="true"] { background: var(--c-accent-light); color: var(--c-text-heading); }
+.prototype-controls { align-items: center; gap: 6px; margin-left: auto; }
+.prototype-controls label { display: flex; align-items: center; gap: 5px; color: var(--c-text-secondary); }
+.prototype-controls select, .demo-button, .size-button { min-height: 40px; padding: 6px 9px; background: var(--c-bg-card); }
+.stage {
+  min-height: calc(100dvh - 53px);
+  max-width: 100%;
+  padding: 12px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  overflow: auto;
+}
+
+/* Семантические роли JSVision получают разные токены в каждом варианте. */
+.jv-terminal {
+  --desktop-bg: var(--c-bg-main);
+  --desktop-ink: var(--c-text-secondary);
+  --menu-bg: var(--c-nav-ink);
+  --menu-fg: var(--c-on-nav-ink);
+  --menu-active-bg: var(--c-accent-light);
+  --menu-active-fg: var(--c-text-heading);
+  --status-bg: var(--c-nav-ink);
+  --status-fg: var(--c-on-nav-ink);
+  --window-bg: var(--c-bg-card);
+  --window-fg: var(--c-text-primary);
+  --window-title: var(--c-text-heading);
+  --window-border: var(--c-accent);
+  --window-inactive-border: var(--c-text-secondary);
+  --panel-bg: var(--c-bg-panel);
+  --inset-bg: var(--c-bg-inset);
+  --input-bg: var(--c-bg-white);
+  --input-fg: var(--c-text-primary);
+  --list-focused-bg: var(--c-bg-selected);
+  --list-focused-fg: var(--c-text-heading);
+  --list-selected-bg: var(--c-accent-light);
+  --list-selected-fg: var(--c-text-heading);
+  --button-bg: var(--c-bg-selected);
+  --button-fg: var(--c-text-heading);
+  --button-default-bg: var(--c-accent-light);
+  --button-default-fg: var(--c-text-heading);
+  --muted-fg: var(--c-text-secondary);
+  position: relative;
+  display: grid;
+  grid-template-rows: var(--cell-h) minmax(0, 1fr) var(--cell-h);
+  flex: 0 0 auto;
+  width: calc(var(--cols) * 1ch);
+  height: calc(var(--rows) * var(--cell-h));
+  overflow: hidden;
+  background: var(--desktop-bg);
+  color: var(--window-fg);
+  font: 14px/var(--cell-h) "JetBrains Mono", "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  isolation: isolate;
+}
+.jv-terminal button, .jv-terminal input, .jv-terminal textarea, .jv-terminal select {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: var(--cell-h);
+}
+.jv-terminal button { min-width: 0; }
+.jv-terminal ::selection { background: var(--c-accent-muted); color: var(--c-text-heading); }
+
+/* B: три схемы собирают одни роли JSVision из существующих токенов AI Home. */
+html[data-variant="b"] .jv-terminal {
+  --desktop-bg: var(--c-info-bg);
+  --desktop-ink: var(--c-info);
+  --menu-bg: var(--c-plan-light);
+  --menu-fg: var(--c-plan-text);
+  --menu-active-bg: var(--c-warning);
+  --menu-active-fg: var(--c-on-warning);
+  --status-bg: var(--c-plan-light);
+  --status-fg: var(--c-plan-text);
+  --window-bg: var(--c-plan-light);
+  --window-fg: var(--c-text-primary);
+  --window-title: var(--c-text-heading);
+  --window-border: var(--c-info);
+  --window-inactive-border: var(--c-plan-border);
+  --panel-bg: var(--c-plan-light);
+  --inset-bg: var(--c-info-bg);
+  --input-bg: var(--c-bg-white);
+  --input-fg: var(--c-text-heading);
+  --input-edge: var(--c-info);
+  --input-focus: var(--c-warning);
+  --list-hover-bg: var(--c-info-bg);
+  --list-hover-fg: var(--c-text-heading);
+  --list-focused-bg: var(--c-warning);
+  --list-focused-fg: var(--c-on-warning);
+  --list-selected-bg: var(--c-plan);
+  --list-selected-fg: var(--c-on-accent);
+  --button-bg: var(--c-bg-selected);
+  --button-fg: var(--c-text-heading);
+  --button-edge: var(--c-info);
+  --button-hover-bg: var(--c-info-bg);
+  --button-hover-fg: var(--c-text-heading);
+  --button-focus-bg: var(--c-warning);
+  --button-focus-fg: var(--c-on-warning);
+  --button-active-bg: var(--c-accent-muted);
+  --button-active-fg: var(--c-text-heading);
+  --button-default-bg: var(--c-plan);
+  --button-default-fg: var(--c-on-accent);
+  --button-disabled-bg: var(--c-bg-inset);
+  --button-disabled-fg: var(--c-text-muted);
+  --scroll-bg: var(--c-info-bg);
+  --scroll-fg: var(--c-text-heading);
+  --scroll-thumb-bg: var(--c-warning);
+  --scroll-thumb-fg: var(--c-on-warning);
+  --hotkey: var(--c-warning);
+}
+html[data-variant="b"][data-palette="warm"] .jv-terminal {
+  --desktop-bg: var(--c-bg-main);
+  --desktop-ink: var(--c-accent);
+  --menu-bg: var(--c-nav-ink);
+  --menu-fg: var(--c-on-nav-ink);
+  --status-bg: var(--c-nav-ink);
+  --status-fg: var(--c-on-nav-ink);
+  --window-bg: var(--c-bg-card);
+  --window-border: var(--c-accent);
+  --window-inactive-border: var(--c-text-secondary);
+  --panel-bg: var(--c-bg-panel);
+  --inset-bg: var(--c-bg-inset);
+  --input-edge: var(--c-accent);
+  --list-hover-bg: var(--c-accent-light);
+  --list-selected-bg: var(--c-accent);
+  --list-selected-fg: var(--c-on-warning);
+  --button-edge: var(--c-accent);
+  --button-hover-bg: var(--c-accent-light);
+  --button-default-bg: var(--c-accent);
+  --button-default-fg: var(--c-on-warning);
+  --scroll-bg: var(--c-bg-inset);
+  --scroll-thumb-bg: var(--c-accent);
+  --scroll-thumb-fg: var(--c-on-warning);
+}
+html[data-variant="b"][data-palette="contrast"] .jv-terminal {
+  --desktop-bg: var(--c-term-bg);
+  --desktop-ink: var(--c-term-text);
+  --menu-bg: var(--c-nav-ink);
+  --menu-fg: var(--c-on-nav-ink);
+  --status-bg: var(--c-nav-ink);
+  --status-fg: var(--c-on-nav-ink);
+  --window-bg: var(--c-bg-white);
+  --window-border: var(--c-nav-ink);
+  --window-inactive-border: var(--c-text-secondary);
+  --panel-bg: var(--c-bg-card);
+  --inset-bg: var(--c-bg-selected);
+  --input-edge: var(--c-nav-ink);
+  --list-hover-bg: var(--c-bg-selected);
+  --list-selected-bg: var(--c-nav-ink);
+  --list-selected-fg: var(--c-on-nav-ink);
+  --button-bg: var(--c-nav-ink);
+  --button-fg: var(--c-on-nav-ink);
+  --button-edge: var(--c-nav-ink);
+  --button-hover-bg: var(--c-bg-selected);
+  --scroll-bg: var(--c-bg-selected);
+  --scroll-thumb-bg: var(--c-nav-ink);
+  --scroll-thumb-fg: var(--c-on-nav-ink);
+}
+/* C: Desktop и общая командная рамка — терминальные; рабочие окна остаются светлыми/тёмными по теме. */
+html[data-variant="c"] .jv-terminal {
+  --desktop-bg: var(--c-term-bg);
+  --desktop-ink: var(--c-text-secondary);
+  --menu-bg: var(--c-term-bg);
+  --menu-fg: var(--c-term-text);
+  --status-bg: var(--c-term-bg);
+  --status-fg: var(--c-term-text);
+}
+
+.menu-bar, .status-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--cell-h);
+  overflow: hidden;
+  background: var(--menu-bg);
+  color: var(--menu-fg);
+  white-space: nowrap;
+}
+.menu-title, .status-command {
+  flex: 0 0 auto;
+  height: var(--cell-h);
+  padding: 0 1ch;
+  background: transparent;
+  color: inherit;
+  white-space: nowrap;
+  text-align: left;
+}
+.menu-title:hover, .menu-title[aria-expanded="true"], .status-command:hover { background: var(--menu-active-bg); color: var(--menu-active-fg); }
+.accelerator { text-decoration: underline; text-decoration-color: var(--c-accent); text-underline-offset: 3px; }
+.menu-context {
+  min-width: 0;
+  margin-left: auto;
+  padding: 0 1ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: inherit;
+}
+.status-line { background: var(--status-bg); color: var(--status-fg); }
+.status-commands { display: flex; min-width: 0; overflow: hidden; }
+.status-command { color: inherit; }
+.status-command .key { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.status-command:disabled { color: var(--c-text-muted); }
+.status-passive { margin-left: auto; min-width: 0; padding: 0 1ch; overflow: hidden; text-overflow: ellipsis; color: inherit; }
+
+.jv-desktop { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--desktop-bg); color: var(--window-fg); }
+.desktop-pattern { position: absolute; inset: 0; overflow: hidden; white-space: pre; color: var(--desktop-ink); opacity: .36; pointer-events: none; user-select: none; }
+
+/* Window: рамка — символы роли window/windowInactive, а не CSS-border. */
+.jv-window {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: block;
+  background: var(--window-bg);
+  color: var(--window-fg);
+  overflow: visible;
+}
+.window-surface { position: relative; z-index: 1; width: 100%; height: 100%; min-width: 0; min-height: 0; display: grid; grid-template-rows: var(--cell-h) minmax(0, 1fr) var(--cell-h); background: var(--window-bg); overflow: hidden; }
+.window-title, .window-bottom {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--cell-h);
+  overflow: hidden;
+  color: var(--window-border);
+  background: var(--window-bg);
+  white-space: nowrap;
+  user-select: none;
+}
+.jv-window:not(.is-active) .window-title, .jv-window:not(.is-active) .window-bottom, .jv-window:not(.is-active) .window-side { color: var(--window-inactive-border); }
+.frame-cap { flex: 0 0 auto; }
+.frame-fill { flex: 1 1 0; min-width: 0; overflow: hidden; }
+.frame-caption { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--window-title); font-weight: 700; }
+.window-number { color: var(--window-border); }
+.window-control { flex: 0 0 auto; height: var(--cell-h); padding: 0; background: var(--window-bg); color: var(--window-title); }
+.window-control:hover { background: var(--list-focused-bg); }
+.window-middle { display: grid; grid-template-columns: 1ch minmax(0, 1fr) 1ch; min-width: 0; min-height: 0; overflow: hidden; }
+.window-side { height: 100%; overflow: hidden; color: var(--window-border); white-space: pre; text-align: center; user-select: none; }
+.window-content { min-width: 0; min-height: 0; overflow: hidden; background: var(--window-bg); }
+.window-shadow { position: absolute; z-index: 0; left: 2ch; top: var(--cell-h); right: -2ch; bottom: calc(-1 * var(--cell-h)); overflow: hidden; white-space: pre; color: var(--c-text-muted); opacity: .5; pointer-events: none; }
+
+/* A: два постоянных Window и настоящий Splitter между ними. */
+.desktop-a { display: grid; grid-template-columns: calc(var(--nav-w, 34) * 1ch) 1ch minmax(0, 1fr); }
+.desktop-a > .jv-window { height: 100%; }
+.splitter {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  background: var(--inset-bg);
+  color: var(--c-text-heading);
+  white-space: pre;
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}
+.splitter:hover, .splitter:focus-visible, .splitter.is-dragging { background: var(--list-selected-bg); color: var(--list-selected-fg); }
+
+/* B: один Window; SplitView и TabView живут внутри него. */
+.desktop-b { padding: 0; }
+.desktop-b > .jv-window { width: 100%; height: 100%; }
+.workspace-split { height: 100%; min-width: 0; min-height: 0; display: grid; grid-template-columns: calc(var(--nav-w, 32) * 1ch) 1ch minmax(0, 1fr); }
+.workspace { min-width: 0; min-height: 0; display: grid; grid-template-rows: var(--cell-h) minmax(0, 1fr); }
+.tab-strip { display: flex; min-width: 0; overflow: hidden; background: var(--inset-bg); }
+.tab {
+  flex: 0 0 auto;
+  height: var(--cell-h);
+  padding: 0 1ch;
+  background: var(--inset-bg);
+  color: var(--c-text-primary);
+  white-space: nowrap;
+}
+.tab:hover { background: var(--list-focused-bg); }
+.tab[aria-selected="true"] { background: var(--list-selected-bg); color: var(--list-selected-fg); font-weight: 700; }
+.tab-page { min-width: 0; min-height: 0; overflow: hidden; background: var(--window-bg); }
+.tab-page[hidden] { display: none; }
+
+/* C: Desktop владеет z-order, drag, zoom, tile/cascade. */
+.desktop-c .jv-window { position: absolute; left: calc(var(--x, 0) * 1ch); top: calc(var(--y, 0) * var(--cell-h)); width: calc(var(--w, 30) * 1ch); height: calc(var(--h, 12) * var(--cell-h)); z-index: var(--z, 1); }
+.desktop-c .window-title { cursor: move; touch-action: none; }
+.desktop-c .jv-window.is-zoomed { inset: 0; width: 100%; height: 100%; }
+
+/* Навигатор: Input + два виртуальных ListView с собственными ScrollBar. */
+.nav-panel { height: 100%; min-width: 0; min-height: 0; display: grid; grid-template-rows: calc(2 * var(--cell-h)) minmax(calc(6 * var(--cell-h)), .8fr) minmax(calc(8 * var(--cell-h)), 1.2fr); background: var(--panel-bg); }
+.filter-box { padding: 0 1ch; background: var(--inset-bg); }
+.filter-box label { display: block; color: var(--c-text-primary); }
+.text-input {
+  display: block;
+  width: 100%;
+  height: var(--cell-h);
+  padding: 0 1ch;
+  background: var(--input-bg);
+  color: var(--input-fg);
+  caret-color: var(--c-accent);
+}
+.text-input::placeholder, .composer-input::placeholder { color: var(--c-text-secondary); opacity: 1; }
+.nav-section { min-width: 0; min-height: 0; display: grid; grid-template-rows: var(--cell-h) minmax(0, 1fr) var(--cell-h); }
+.section-heading { display: flex; align-items: center; min-width: 0; margin: 0; padding: 0 1ch; font: inherit; color: var(--c-text-heading); background: var(--inset-bg); font-weight: 700; }
+.section-heading span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.count-badge { margin-left: auto; color: var(--c-text-primary); font-weight: 400; }
+.list-with-scroll, .feed-shell { min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 1ch; }
+.item-list { min-height: 0; overflow: hidden; background: var(--panel-bg); }
+.list-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: var(--cell-h);
+  padding: 0 1ch;
+  background: transparent;
+  color: var(--c-text-primary);
+  text-align: left;
+  white-space: nowrap;
+}
+.list-item:hover { background: var(--list-focused-bg); }
+.list-item.is-focused { background: var(--list-focused-bg); color: var(--list-focused-fg); }
+.list-item.is-selected { background: var(--list-selected-bg); color: var(--list-selected-fg); font-weight: 700; }
+.item-glyph { flex: 0 0 2ch; color: inherit; }
+.item-label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.item-meta { flex: 0 0 auto; margin-left: 1ch; color: inherit; font-weight: 400; }
+.list-indicator { padding: 0 1ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--c-text-primary); background: var(--inset-bg); }
+.empty-list { padding: var(--cell-h) 1ch; color: var(--c-text-primary); white-space: normal; }
+.scroll-rail { display: grid; grid-template-rows: var(--cell-h) minmax(0, 1fr) var(--cell-h); min-height: 0; background: var(--inset-bg); color: var(--c-text-heading); }
+.scroll-arrow { height: var(--cell-h); padding: 0; background: var(--inset-bg); color: inherit; }
+.scroll-arrow:hover { background: var(--list-focused-bg); }
+.scroll-track { position: relative; min-height: 0; overflow: hidden; }
+.scroll-track-fill { display: block; height: 100%; overflow: hidden; white-space: pre; line-height: var(--cell-h); color: var(--c-text-secondary); }
+.scroll-thumb { position: absolute; left: 0; top: 0; width: 1ch; min-height: var(--cell-h); padding: 0; background: var(--inset-bg); color: var(--c-text-heading); }
+
+/* Scroller с лентой и Memo-композером. */
+.chat-content { height: 100%; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; background: var(--window-bg); }
+.feed-shell { background: var(--window-bg); }
+.feed { min-width: 0; min-height: 0; overflow: auto; padding: 0 1ch; scrollbar-width: none; background: var(--window-bg); }
+.feed::-webkit-scrollbar, .item-list::-webkit-scrollbar { display: none; }
+.message { padding: var(--cell-h) 0 0; }
+.message-meta { color: var(--c-text-primary); font-weight: 700; }
+.message.assistant .message-meta { color: var(--c-text-heading); }
+.message p { margin: 0; max-width: 82ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-event { padding-top: var(--cell-h); color: var(--c-success-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-status { color: var(--c-text-primary); }
+.error-event { padding-top: var(--cell-h); color: var(--c-danger-text); white-space: pre-wrap; }
+.stream-cursor { color: var(--c-accent); }
+.empty-chat { min-height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; }
+.empty-chat h1 { margin: 0 0 var(--cell-h); font: inherit; color: var(--c-text-heading); font-weight: 700; }
+.empty-chat p { margin: 0 0 var(--cell-h); max-width: 48ch; white-space: pre-wrap; color: var(--c-text-primary); }
+.loading-line { padding: var(--cell-h) 1ch; color: var(--c-text-primary); }
+.spinner { display: inline-block; min-width: 2ch; color: var(--c-text-heading); }
+.new-answer { position: absolute; right: 2ch; bottom: calc(4 * var(--cell-h)); z-index: 4; }
+.composer-zone { position: relative; background: var(--panel-bg); }
+.composer { min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 1ch; padding: 0 1ch var(--cell-h); background: var(--panel-bg); }
+.prompt-label { height: var(--cell-h); color: var(--c-text-heading); font-weight: 700; }
+.composer-input { min-width: 0; width: 100%; height: calc(3 * var(--cell-h)); padding: 0 1ch; resize: none; overflow: auto; background: var(--input-bg); color: var(--input-fg); caret-color: var(--c-accent); }
+.composer-actions { display: grid; gap: 0; }
+.jv-command { height: var(--cell-h); padding: 0 1ch; background: var(--button-bg); color: var(--button-fg); white-space: nowrap; }
+.jv-command:hover { background: var(--list-focused-bg); }
+.jv-command.is-default { background: var(--button-default-bg); color: var(--button-default-fg); font-weight: 700; }
+.jv-command:active { background: var(--c-accent-muted); }
+
+/* Dialog, Button и permission: тот же командный контракт во всех вариантах. */
+.overlay-root { position: absolute; inset: 0; z-index: 80; pointer-events: none; }
+.modal-layer { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: var(--cell-h) 2ch; background: var(--c-overlay); pointer-events: auto; }
+.dialog-window { width: min(72ch, 100%); max-height: 100%; min-height: 0; background: var(--window-bg); }
+.dialog-window .window-content { padding: 0 1ch; }
+.dialog-copy { margin: 0; padding: var(--cell-h) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--c-text-primary); }
+.dialog-form { padding-top: var(--cell-h); }
+.dialog-actions { display: flex; gap: 2ch; padding: var(--cell-h) 0; }
+.push-button { display: grid; grid-template-rows: var(--cell-h) var(--cell-h); min-width: 12ch; }
+.push-face { height: var(--cell-h); padding: 0 1ch; background: var(--button-bg); color: var(--button-fg); white-space: nowrap; }
+.push-face:hover, .push-face:focus-visible { background: var(--list-focused-bg); color: var(--list-focused-fg); }
+.push-button.is-default .push-face { background: var(--button-default-bg); color: var(--button-default-fg); font-weight: 700; }
+.push-shadow { height: var(--cell-h); overflow: hidden; color: var(--c-text-muted); white-space: nowrap; pointer-events: none; }
+.permission-command { margin: 0; padding-top: var(--cell-h); color: var(--c-text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.permission-title { color: var(--c-warning-text); font-weight: 700; }
+.search-results { max-height: calc(12 * var(--cell-h)); overflow: auto; padding-top: var(--cell-h); }
+.search-results .list-item { background: var(--window-bg); }
+.search-results .list-item.is-focused { background: var(--list-focused-bg); }
+.help-grid { display: grid; grid-template-columns: minmax(12ch, auto) 1fr; gap: 0 2ch; padding-top: var(--cell-h); }
+.help-grid dt, .help-grid dd { margin: 0; min-width: 0; white-space: normal; }
+.help-grid dt { color: var(--c-text-heading); font-weight: 700; }
+
+/* DataGrid — очередь как самостоятельная страница B и диалог A/C. */
+.queue-grid { min-width: 0; height: 100%; overflow: auto; padding: 0 1ch; background: var(--window-bg); }
+.queue-summary { min-height: var(--cell-h); margin: 0; color: var(--c-text-primary); }
+.queue-row { display: grid; grid-template-columns: 4ch minmax(20ch, 1fr) 12ch 10ch; align-items: start; min-width: 0; min-height: var(--cell-h); }
+.queue-row.header { color: var(--c-text-heading); font-weight: 700; background: var(--inset-bg); }
+.queue-cell { min-width: 0; padding: 0 1ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-cell.wrap { white-space: normal; overflow-wrap: anywhere; }
+.queue-actions { display: flex; gap: 1ch; }
+.context-page { height: 100%; overflow: auto; padding: 0 1ch; background: var(--window-bg); }
+.context-page h2 { margin: 0; font: inherit; color: var(--c-text-heading); }
+.context-page dl { display: grid; grid-template-columns: 14ch minmax(0, 1fr); margin: 0; }
+.context-page dt, .context-page dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.context-page dt { color: var(--c-text-primary); }
+.context-page dd { color: var(--c-text-heading); }
+.context-note { margin: var(--cell-h) 0 0; color: var(--c-text-primary); white-space: pre-wrap; }
+.progress-track { color: var(--c-text-secondary); white-space: nowrap; }
+.progress-fill { color: var(--c-success-text); }
+
+/* Menu popup — overlay JSVision, не привязанная к ленте плашка. */
+.menu-popup { position: absolute; z-index: 90; top: var(--cell-h); left: calc(var(--menu-x, 0) * 1ch); width: 38ch; max-width: calc(100% - 2ch); max-height: calc(100% - 2 * var(--cell-h)); overflow: auto; background: var(--window-bg); color: var(--window-fg); pointer-events: auto; }
+.menu-popup .frame-caption { padding: 0 1ch; }
+.menu-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; min-height: var(--cell-h); padding: 0 1ch; background: var(--window-bg); color: var(--window-fg); text-align: left; }
+.menu-item:hover, .menu-item.is-focused { background: var(--menu-active-bg); color: var(--menu-active-fg); }
+.menu-item:disabled { color: var(--c-text-muted); background: var(--window-bg); }
+.menu-item .hint { padding-left: 2ch; color: inherit; }
+.menu-separator { height: var(--cell-h); overflow: hidden; color: var(--c-text-secondary); white-space: nowrap; }
+
+/* B: наглядные состояния контролов. Цвет дублируется маркером, рамкой или начертанием. */
+html[data-variant="b"] .jv-terminal button:disabled { opacity: 1; }
+html[data-variant="b"] .accelerator { text-decoration-color: var(--hotkey); text-decoration-thickness: 2px; }
+html[data-variant="b"] .text-input,
+html[data-variant="b"] .composer-input {
+  background: var(--input-bg);
+  color: var(--input-fg);
+  box-shadow: inset 0 0 0 1px var(--input-edge), inset 0 2px 0 var(--c-overlay);
+}
+html[data-variant="b"] .text-input:focus,
+html[data-variant="b"] .composer-input:focus {
+  outline: 2px solid var(--input-focus);
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 1px var(--input-edge);
+}
+html[data-variant="b"] .list-item { background: var(--panel-bg); color: var(--c-text-primary); }
+html[data-variant="b"] .item-glyph { flex-basis: 3ch; }
+html[data-variant="b"] .list-item:hover:not(.is-focused) { background: var(--list-hover-bg); color: var(--list-hover-fg); }
+html[data-variant="b"] .list-item.is-selected { background: var(--list-selected-bg); color: var(--list-selected-fg); font-weight: 700; }
+html[data-variant="b"] .list-item.is-focused { background: var(--list-focused-bg); color: var(--list-focused-fg); }
+html[data-variant="b"] .list-item.is-focused .item-label { text-decoration: underline; text-underline-offset: 3px; }
+html[data-variant="b"] .item-list:focus-visible { outline-color: var(--input-focus); }
+html[data-variant="b"] .jv-command,
+html[data-variant="b"] .push-face {
+  background: var(--button-bg);
+  color: var(--button-fg);
+  box-shadow: inset 0 0 0 1px var(--button-edge);
+}
+html[data-variant="b"] .jv-command.is-default,
+html[data-variant="b"] .push-button.is-default .push-face {
+  background: var(--button-default-bg);
+  color: var(--button-default-fg);
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px var(--button-edge);
+}
+html[data-variant="b"] .jv-command:hover:not(:disabled),
+html[data-variant="b"] .push-face:hover:not(:disabled) {
+  background: var(--button-hover-bg);
+  color: var(--button-hover-fg);
+  box-shadow: inset 0 0 0 2px var(--button-edge);
+}
+html[data-variant="b"] .jv-command:focus:not(:disabled),
+html[data-variant="b"] .push-face:focus:not(:disabled) {
+  background: var(--button-focus-bg);
+  color: var(--button-focus-fg);
+  outline: 2px solid var(--button-focus-bg);
+  outline-offset: -2px;
+  font-weight: 700;
+}
+html[data-variant="b"] .jv-command:active:not(:disabled),
+html[data-variant="b"] .push-face:active:not(:disabled) {
+  background: var(--button-active-bg);
+  color: var(--button-active-fg);
+  box-shadow: inset 0 0 0 2px var(--button-edge);
+  text-decoration: underline;
+}
+html[data-variant="b"] .jv-command:disabled,
+html[data-variant="b"] .push-face:disabled {
+  background: var(--button-disabled-bg);
+  color: var(--button-disabled-fg);
+  box-shadow: none;
+  text-decoration: line-through;
+}
+html[data-variant="b"] .tab:hover { background: var(--list-hover-bg); color: var(--list-hover-fg); }
+html[data-variant="b"] .tab[aria-selected="true"] { background: var(--list-selected-bg); color: var(--list-selected-fg); }
+html[data-variant="b"] .tab:focus { background: var(--button-focus-bg); color: var(--button-focus-fg); }
+html[data-variant="b"] .splitter { writing-mode: initial; text-orientation: initial; }
+html[data-variant="b"] .splitter:hover,
+html[data-variant="b"] .splitter:focus-visible,
+html[data-variant="b"] .splitter.is-dragging { background: var(--button-focus-bg); color: var(--button-focus-fg); }
+html[data-variant="b"] .scroll-rail,
+html[data-variant="b"] .scroll-arrow,
+html[data-variant="b"] .scroll-thumb { background: var(--scroll-bg); color: var(--scroll-fg); }
+html[data-variant="b"] .scroll-thumb { background: var(--scroll-thumb-bg); color: var(--scroll-thumb-fg); }
+html[data-variant="b"] .scroll-arrow:hover,
+html[data-variant="b"] .scroll-thumb:hover { background: var(--button-focus-bg); color: var(--button-focus-fg); }
+html[data-variant="b"] .menu-title:focus-visible,
+html[data-variant="b"] .status-command:focus-visible { background: var(--menu-active-bg); color: var(--menu-active-fg); }
+html[data-variant="b"] .menu-item:disabled { color: var(--c-text-muted); text-decoration: line-through; }
+
+/* 50×24 — одна активная поверхность; навигация не исчезает, а получает Dialog/Alt+1. */
+body[data-cols="50"] .desktop-a { grid-template-columns: minmax(0, 1fr); }
+body[data-cols="50"] .desktop-a > #navWindow, body[data-cols="50"] .desktop-a > .splitter { display: none; }
+body[data-cols="50"] .desktop-a > #chatWindow { grid-column: 1; }
+body[data-cols="50"] .workspace-split { grid-template-columns: minmax(0, 1fr); }
+body[data-cols="50"] .workspace-split > #navPanel, body[data-cols="50"] .workspace-split > .splitter { display: none; }
+body[data-cols="50"] .desktop-c .jv-window { inset: 0; width: 100%; height: 100%; display: none; }
+body[data-cols="50"] .desktop-c .jv-window.is-active { display: block; }
+body[data-cols="50"] .status-passive { display: none; }
+body[data-cols="50"] .menu-context { display: none; }
+body[data-cols="50"] .prompt-label { display: none; }
+body[data-cols="50"] .composer { grid-template-columns: minmax(0, 1fr) auto; }
+body[data-cols="50"] .label-long { display: none; }
+body[data-cols="50"] .queue-row { grid-template-columns: 3ch minmax(12ch, 1fr) 9ch; }
+body[data-cols="50"] .queue-row .optional-col { display: none; }
+body[data-cols="50"] .help-grid { grid-template-columns: 11ch 1fr; gap: 0 1ch; }
+body[data-cols="50"] .context-page dl { grid-template-columns: 10ch minmax(0, 1fr); }
+
+@media (max-width: 700px) {
+  .prototype-bar { align-items: flex-start; padding: 6px 8px; }
+  .prototype-title { width: 100%; }
+  .prototype-controls { margin-left: 0; }
+  .stage { justify-content: flex-start; padding: 8px; min-height: calc(100dvh - 150px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
+}

@@ -154,11 +154,14 @@ function makeCtx(fetchImpl: FetchImpl): { c: CommandContext; ctx: ContextStore; 
   return { c, ctx, out, errs };
 }
 
-/** Живой контроллер поверх тех же фикстур: /queue и /restore читают настоящий снимок. */
-function makeLiveHarness(): {
+/**
+ * Живой контроллер поверх тех же фикстур: /queue и /restore читают настоящий снимок.
+ * rules — необязательные стабы fetch: путь /open по id требует GET чата и его history.
+ */
+function makeLiveHarness(rules: Rule[] = [{ match: /.*/, body: [] }]): {
   c: CommandContext; controller: ChatSessionController; hub: FakeHub; out: () => string; errs: () => string;
 } {
-  const { fetch } = makeFetch([{ match: /.*/, body: [] }]);
+  const { fetch } = makeFetch(rules);
   const { renderer, out, errs } = makeRenderer();
   const hub = new FakeHub();
   const api = new ApiClient('http://srv.test', fetch);
@@ -719,6 +722,46 @@ test('history: /history подписывает доклад докладом, а
   assert.ok(shown.includes('Авто: авто-доклад'), 'авто-доклад не подписан как авто-доклад');
   assert.ok(!shown.includes('Вы: доклад'), 'доклад печатается как реплика человека');
   assert.ok(!shown.includes('Вы: авто-доклад'), 'авто-доклад печатается как реплика человека');
+});
+
+// CLI-TUI-19 (ревью 2871fcf3): потребитель sameChat. Флаг сам тестируется на контроллере
+// (session.test.ts, «CLI-TUI-9: sameChat»), но guard в openThroughLive —
+// `if (!opened.sameChat) printOpened(...)` (commands.ts) — держал только удалённый TUI-тест
+// из tui-command-output.test.ts: на пути S2 (makeCtx без живого канала) флага нет, а стаб
+// fakeLiveSession всегда возвращает false. Сценарий поломки без guard: повторное открытие
+// печатает снимок истории заново — «· итог:» из истории встаёт рядом с живым «Итог:» того
+// же хода. Здесь — настоящий контроллер с настоящим снимком, тот же путь, что у /open.
+test('CLI-TUI-19: /open того же чата второй раз историю не печатает; другого чата — печатает', async () => {
+  const { c, out } = makeLiveHarness([
+    { match: /\/api\/chats\/c1\/history$/, body: [
+      { kind: 'text', text: 'первый ответ' },
+      { kind: 'result', subtype: 'success' },
+    ] },
+    { match: /\/api\/chats\/c1$/, body: { id: 'c1', name: 'Планы', projectId: null, status: 'active' } },
+    { match: /\/api\/chats\/c2\/history$/, body: [{ kind: 'text', text: 'ответ второго' }] },
+    { match: /\/api\/chats\/c2$/, body: { id: 'c2', name: 'Второй', projectId: null, status: 'active' } },
+    { match: /.*/, body: [] },
+  ]);
+  const run = runner(createCommandRegistry(), c);
+  const count = (needle: string): number => out().split(needle).length - 1;
+
+  // Первое открытие: sameChat=false — guard разрешает печать: снимок и его «· итог:».
+  await run('/open', ['c1']);
+  assert.equal(count('История: последние 2 из 2'), 1, 'первое открытие не напечатало снимок');
+  assert.equal(count('· итог: success'), 1, 'итог снимка не напечатан');
+  assert.ok(out().includes('Ответ: первый ответ'), 'текст снимка не напечатан');
+
+  // Второе открытие того же чата: sameChat=true — guard запрещает повторную печать.
+  // Строки первого остаются в ленте ровно по одному разу: второго «· итог:» нет.
+  await run('/open', ['c1']);
+  assert.equal(count('История: последние 2 из 2'), 1, 'повторное открытие того же чата напечатало историю заново');
+  assert.equal(count('· итог: success'), 1, 'повторное открытие продублировало итог того же хода');
+  assert.ok(out().includes('Ответ: первый ответ'), 'повторное открытие сняло строки первого');
+
+  // Другой чат: sameChat=false — печать возвращается: guard не запрещает новый чат.
+  await run('/open', ['c2']);
+  assert.equal(count('История: последние'), 2, 'открытие другого чата не напечатало его историю');
+  assert.ok(out().includes('Ответ: ответ второго'), 'история нового чата не напечатана');
 });
 
 // --- S3b: живой REPL — Ctrl+C, /stop, /quit, разрешение и EOF ---

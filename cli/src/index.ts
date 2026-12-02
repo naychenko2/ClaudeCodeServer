@@ -8,6 +8,8 @@
 // → закрытие hub'ов и разрешения. Общие зависимости создаются один раз на выбранный
 // режим; второй точки к тем же ручкам нет.
 
+import { EssentialsNotMetError, resolveCapabilities } from '@jsvision/core';
+
 import { ApiClient } from './api/client.ts';
 import { ArgumentError, DEFAULT_SERVER_URL, parseArgs, type ParsedArgs } from './args.ts';
 import { AuthService, type Session } from './auth.ts';
@@ -23,9 +25,8 @@ import { FeedBackedRenderer } from './terminal/feed-renderer.ts';
 import { printStartupBanner } from './terminal/greeting.ts';
 import { Prompter, releaseRawMode, startRepl } from './terminal/repl.ts';
 import { TerminalRenderer } from './terminal/renderer.ts';
-import { TuiApp, type LiveScreen } from './tui/app.ts';
-import { TuiInput } from './tui/input.ts';
-import { TuiScreen } from './tui/screen.ts';
+import { JvApp } from './tui/jsvision/app.ts';
+import type { LiveScreen } from './tui/contracts.ts';
 import { startCatalogSafely } from './tui/startup.ts';
 
 const VERSION = '0.1.0';
@@ -60,10 +61,15 @@ const HELP_LINES = [
   'После «Стопа» возвращённый текст сохраняется: /restore вставит его в строку, когда та свободна.',
   'Живой режим требует интерактивного терминала (stdin и stdout — TTY).',
   '',
-  'Полноэкранный режим (по умолчанию): списки проектов и чатов слева, лента и строка ввода в центре;',
-  'Tab — переход фокуса, ↑/↓ — выбор, PgUp/PgDn — страница, Ctrl+K — поиск, Ctrl+F — фильтр,',
-  'мышь — клик по строке и колесо над списком или лентой. Выход — /quit, Ctrl+C дважды,',
-  'Ctrl+D; Ctrl+Z останавливает экран и возвращает shell (fg возвращает экран полным',
+  'Полноэкранный режим (по умолчанию): одно окно AI Home — навигатор проектов, «Недавних»',
+  'и чатов слева, вкладки «Разговор/Очередь/Контекст» и лента с композером в центре',
+  '(перенос строки живым терминалом не передаётся: Shift+Enter от Enter не отличается).',
+  'Клавиши: F10 — меню, Alt+Р/О/К — вкладки, Alt+1 — навигатор (на узком экране — Dialog),',
+  'Tab — переход фокуса, ↑/↓ — выбор, Enter/двойной клик — открыть, Ctrl+K — поиск,',
+  'Ctrl+U — очередь, Ctrl+N — новый чат, Ctrl+T — тема, Ctrl+F — фильтр; мышь — клик выделяет,',
+  'двойной клик открывает, колесо листает. Выход: «/quit» в композере, Alt+X, Ctrl+D;',
+  'во время хода Esc или первый Ctrl+C останавливает его, второй Ctrl+C подряд выходит;',
+  'Ctrl+Z останавливает процесс и возвращает shell (fg возвращает экран полным',
   'кадром; на Windows сворачивание не поддержано). Строковый клиент — по --no-tui;',
   'на неопознанном терминале без явного --tui клиент строковый автоматически.',
   '',
@@ -120,8 +126,11 @@ function runCleanup(): Promise<void> {
  * Сигналы — часть интерактивного пути, не процесса: listener'ы SIGINT/SIGTERM/SIGHUP
  * — активные ручки event loop, и оставленные после выхода они не дали бы процессу
  * завершиться. Сигнал не ждёт сеть: сначала терминал, потом закрытие — мёртвая сеть
- * не должна оставить сломанный терминал. SIGTSTP/SIGCONT — дело TuiScreen
- * (сворачивание и остановка не выход процесса), здесь их нет.
+ * не должна оставить сломанный терминал. В REPL путь именно такой. В TUI во время
+ * экрана сигналы доделывает хост JSVision: он же держит терминал (свой слушатель
+ * ставит run()) и завершает процесс conventional-кодом; SIGTSTP/SIGCONT — тоже его
+ * дело (сворачивание и остановка не выход процесса). Здесь эти слушатели — только
+ * окно до запуска экрана (флаги, handshake хаба), где терминала ещё нет.
  */
 const attachedSignals: Array<[string, () => void]> = [];
 function attachSignalHandlers(): void {
@@ -157,7 +166,7 @@ function createContext(
 ): CommandContext {
   const api = new ApiClient(session.serverUrl);
   const ctx = new ContextStore();
-  // В TUI единственный писатель экрана — кадр (TuiScreen): и контроллер, и команды
+  // В TUI единственный писатель экрана — кадр (JvApp): и контроллер, и команды
   // пользуются feed-backed писателем — его строки входят в ленту (presentExternal) или
   // в снимник (emit/flushOut контроллера) и рисуются кадром; в stdout мимо кадра не
   // идёт ничего. Тот же объект держит inputZone (prefill/permission) — шов, общий для
@@ -314,11 +323,17 @@ async function runRepl(
 }
 
 /**
- * Полноэкранный путь (CLI-TUI-10). Порядок: идентичность профиля → оба соединения
- * (session и catalog — разные, без JoinSession у каталога) → поднятие каталога
- * (защищённое: отказ — замечание экрана, не падение) → тот же реестр и тот же
- * ContextStore → startup-флаги до первого кадра → экран. Выход: один onExit, один
- * cleanup, закрытие обоих hub'ов.
+ * Полноэкранный путь (CLI-TUI-10, экран B — CLI-TUI-18). Порядок: идентичность профиля →
+ * оба соединения (session и catalog — разные, без JoinSession у каталога) → поднятие
+ * каталога (защищённое: отказ — замечание экрана, не падение) → тот же реестр и тот же
+ * ContextStore → startup-флаги и выбор scope до первого кадра → живой экран
+ * (JvApp.runLive). Выход: одна команда 'quit' (Alt+X, Ctrl+D, «/quit» в композере),
+ * один cleanup, закрытие обоих hub'ов.
+ *
+ * Терминал экрана берёт библиотека: run() включает raw-mode и alternate screen ровно
+ * один раз и возвращает их на любом выходе; SIGINT/SIGTERM/SIGHUP во время экрана
+ * доделывает хост (возврат терминала + conventional-код), SIGTSTP/SIGCONT и resize —
+ * тоже он. Своих слушателей enter/exit и сворачивания здесь нет.
  */
 async function runTui(
   session: Session,
@@ -362,38 +377,17 @@ async function runTui(
   // (test/catalog.test.ts, «TUI-старт»).
   let startupNotice = await startCatalogSafely(catalogLive);
 
-  // Внешний resize терминала — к владельцу геометрии: app пересчитает Rect'ы и окна
-  // и вызовет screen.resize() полным кадром (на старых областях 40→100 sidebar не появится).
-  const screen = new TuiScreen({ rawInput: process.stdin, onTerminalResize: () => { app.resize(); } });
-  const input = new TuiInput({ onEvent: (event) => { app.onEvent(event); } });
-  let appResolve: () => void = () => {};
-  const appClosed = new Promise<void>((resolve) => { appResolve = resolve; });
-  const app = new TuiApp({
-    screen,
-    input: { push: (chunk) => { input.push(chunk); }, attach: (stream) => { input.attach(stream); }, close: () => { input.close(); } },
-    catalog: catalogStore,
-    recent,
-    // Тот же контроллер, что читает реестр: экран получает его публичный шов
-    // LiveScreen (send/interrupt/permission + snapshot/subscribe), не копию состояния.
-    live: context.session as unknown as LiveScreen,
-    registry,
-    commandContext: context,
-    loader: catalogLive,
-    profile: { serverUrl: session.serverUrl, userId },
-    startupNotice,
-    onExit: () => { appResolve(); },
-  });
-
   let exitedResolve: (code: number) => void = () => {};
   const signalExited = new Promise<number>((resolve) => { exitedResolve = resolve; });
   attachSignalHandlers();
   wakeSignalExit = () => { exitedResolve(0); };
-  // Терминал — первым делом, без сети: TuiScreen.exit идемпотентен, повторный вызов
-  // (явный выход после сигнала) не пишет exit-последовательностей второй раз.
-  restoreCurrentTerminal = () => { screen.exit(); };
+  // Терминала до экрана нет — возвращать нечего; во время экрана его держит хост
+  // библиотеки и возвращает своим слушателем на любом выходе, включая сигнал.
+  restoreCurrentTerminal = () => {};
+  let app: JvApp | null = null;
   closeCurrentPath = async () => {
     removeSignalHandlers();
-    app.stop();
+    app?.stop();
     try {
       await context.session!.close();
     } catch {
@@ -407,26 +401,45 @@ async function runTui(
   };
 
   try {
-    // Startup-флаги — до первого кадра: экран стартует с уже выбранным контекстом,
-    // и каталог грузит его scope, а не тот, что был до флагов.
+    // Startup-флаги и выбор scope — до сборки экрана: первый кадр стартует с уже
+    // выбранным контекстом (тот же смысл, что «флаги до первого кадра» в старом
+    // пути). Отказ выбора — та же строка замечания; она известна до конструкции экрана и
+    // входит в startupNotice одним набором.
     await applyStartupFlags(context, registry, args, renderer);
     if (signalExitRequested) return 0;
     try {
       await catalogLive.setProject(context.ctx.current.projectId);
     } catch (err) {
       // Отказ выбора scope на мёртвом хабе: экран продолжается с тем, что есть.
-      // Причина — та же строка замечания; она родилась после конструкции app,
-      // поэтому сообщается через setStartupNotice (до app.start()).
       if (startupNotice === undefined) {
         startupNotice = `Каталог: ${errorText(err)}.`;
-        app.setStartupNotice(startupNotice);
       }
     }
 
-    input.attach(process.stdin);
-    app.start();
+    // Экран B (JSVision) — основной TUI клиента (CLI-TUI-18). Тот же контроллер, что
+    // читает реестр: он приходит через публичный шов LiveScreen (send/interrupt/
+    // permission + snapshot/subscribe), не копией состояния. Геометрию и возможности
+    // терминала определяет библиотека: viewport — текущий размер, caps — её же
+    // детекция; внешний resize и полный кадр делает она (своего onTerminalResize нет).
+    app = new JvApp({
+      live: context.session as unknown as LiveScreen,
+      registry,
+      commandContext: context,
+      loader: catalogLive,
+      catalog: catalogStore,
+      recent,
+      profile: { serverUrl: session.serverUrl, userId },
+      viewport: { width: process.stdout.columns ?? 80, height: process.stdout.rows ?? 24 },
+      caps: resolveCapabilities().profile,
+      startupNotice,
+    });
 
-    return await Promise.race([appClosed.then(() => 0), signalExited]);
+    return await Promise.race([app.runLive(), signalExited]);
+  } catch (err) {
+    // Терминал не принят библиотекой (EssentialsNotMetError): та же честная
+    // отказная строка, что у headless-решения mode.ts, а не текст самой ошибки.
+    if (err instanceof EssentialsNotMetError) return printHeadlessRefusal(renderer, session);
+    throw err;
   } finally {
     await runCleanup();
   }

@@ -14,6 +14,8 @@ import type { Keymap, MenuBar, MenuItem, View } from '@jsvision/ui';
 export const JvCommands = {
   newChat: 'jv.new',
   search: 'jv.search',
+  /** Ctrl+G — охват поиска: текущий контекст ↔ все проекты; запоминается до следующего Ctrl+K. */
+  searchScope: 'jv.search.scope',
   queue: 'jv.queue',
   stop: 'jv.stop',
   navigator: 'jv.navigator',
@@ -59,6 +61,7 @@ export function jvKeymap(): Keymap {
   return createKeymap({
     'ctrl+n': JvCommands.newChat,
     'ctrl+k': JvCommands.search,
+    'ctrl+g': JvCommands.searchScope,
     'ctrl+u': JvCommands.queue,
     'ctrl+t': JvCommands.theme,
     'ctrl+f': JvCommands.filter,

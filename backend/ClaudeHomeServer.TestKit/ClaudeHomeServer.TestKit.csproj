@@ -74,6 +74,12 @@
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>ClaudeHomeServer.Mcp.Tests</_Parameter1>
     </AssemblyAttribute>
+    <!-- ChatSearch.Tests (CS-4): TestEnvironmentBootstrap вызывает TestEnvironmentGuard
+         (internal) вместо копии строк — тот же шов, что у Mcp.Tests; допуск адресный, ровно
+         этой сборке. -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>ClaudeHomeServer.ChatSearch.Tests</_Parameter1>
+    </AssemblyAttribute>
     <!-- ChatContext.Tests (шаг 3.8, пачка F): ChatContextControllerTests использует TestImages
          (internal, ImageEditorFakes) — тот же шов, что у монолита. -->
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">

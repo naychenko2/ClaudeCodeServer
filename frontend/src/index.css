@@ -326,6 +326,17 @@ body {
   .cc-progress-run { animation: none; width: 100% !important; opacity: 0.5; }
 }
 
+/* === Skeleton-ряд (ui/SkeletonRow): строка-заполнитель, пока содержимое грузится.
+   Дыхание мягкое и медленное: загрузка не должна выглядеть событием. === */
+@keyframes cc-skeleton {
+  0%, 100% { opacity: .55; }
+  50%      { opacity: .95; }
+}
+.cc-skeleton { animation: cc-skeleton 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .cc-skeleton { animation: none; opacity: .7; }
+}
+
 /* === Живая точка LiveDot: идёт, а сколько осталось — неизвестно. Медленно и бледно:
    движение заметно краем глаза, но не тянет взгляд, как бегущая полоса === */
 @keyframes cc-live-dot {

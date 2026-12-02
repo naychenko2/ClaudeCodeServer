@@ -164,21 +164,21 @@ public class FeatureFlagServiceTests : IDisposable
                 FeatureFlagKeys.FeatureWorkflowAutoConfirm]);
     }
 
-    // Mid-turn steering (разрез 19ca5ac6 п. 8): dark launch — поведение меняет основной чат,
-    // поэтому дефолт false; включает только per-user override владельца (тот же механизм,
-    // что у прочих флагов: IsEnabled читает GetEffective).
+    // Mid-turn steering (разрез 19ca5ac6 п. 8): с 02.12.2026 включён по умолчанию (решение
+    // владельца после live smoke); флаг оставлен ради per-user override — тот же механизм,
+    // что у прочих флагов (IsEnabled читает GetEffective).
     [Fact]
-    public void МидТёрнСтиринг_ВКаталоге_ДефолтЛожный_ОверрайдВключает()
+    public void МидТёрнСтиринг_ВКаталоге_ДефолтВключён_ОверрайдВыключает()
     {
         var def = FeatureFlagCatalog.All.Should()
             .ContainSingle(f => f.Key == FeatureFlagKeys.MidTurnSteering)
             .Which;
-        def.Default.Should().BeFalse("dark launch до smoke на живых провайдерах");
+        def.Default.Should().BeTrue("фича включена всем решением владельца после live smoke");
         def.Stage.Should().Be("dev");
 
-        _sut.IsEnabled(_userId, FeatureFlagKeys.MidTurnSteering).Should().BeFalse("без override — дефолт каталога");
-        _users.SetFeatureFlag(_userId, FeatureFlagKeys.MidTurnSteering, true).Should().BeTrue();
-        _sut.IsEnabled(_userId, FeatureFlagKeys.MidTurnSteering).Should().BeTrue("override владельца важнее дефолта");
+        _sut.IsEnabled(_userId, FeatureFlagKeys.MidTurnSteering).Should().BeTrue("без override — дефолт каталога");
+        _users.SetFeatureFlag(_userId, FeatureFlagKeys.MidTurnSteering, false).Should().BeTrue();
+        _sut.IsEnabled(_userId, FeatureFlagKeys.MidTurnSteering).Should().BeFalse("override владельца важнее дефолта");
     }
 
     // Маршруты фич подтверждаются сами (разрез 6c51a42a): dark launch — меняет поведение создания

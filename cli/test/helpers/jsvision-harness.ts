@@ -62,6 +62,15 @@ export class FakeLive implements LiveScreen {
     return this.settingsView;
   }
 
+  /**
+   * Тестовый knob: какое «видел» живой канал. Нужен для состояния дефекта 11e26191 —
+   * режим канал знает (такой его делает session_started), собеседника тот кадр на wire
+   * не несёт вовсе, а DTO чата его имеет.
+   */
+  setSettingsForTest(settings: { model: string | null; mode: string | null; personaId: string | null } | null): void {
+    this.settingsView = settings;
+  }
+
   settingsChanged(session: SessionDto): boolean {
     if (this.current.sessionId !== session.id) return false;
     const prev = this.settingsView;
@@ -416,8 +425,16 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
 
   const context = new ContextStore();
   const commandContext: CommandContext = { api, token: 'Т', ctx: context, renderer: commandRenderer, session: live };
-  // Настоящий реестр: тот же путь /use и /open, что читает REPL.
-  const registry = createCommandRegistry();
+  // Настоящий реестр: тот же путь /use и /open, что читает REPL. Каждая выполненная
+  // запись пишется в log.commands — тест измеряет «ни одной команды» фактом реестра,
+  // а не только отсутствием запроса (отказ локального guard в ленте тоже виден).
+  const registry = createCommandRegistry().map((spec) => ({
+    ...spec,
+    run: (c: CommandContext, args: string[]): Promise<void> => {
+      log.commands.push({ name: spec.name, args });
+      return spec.run(c, args);
+    },
+  }));
   const loader: CatalogLoader = {
     setProject: async (projectId: string | null) => { log.setProject.push(projectId); },
   };

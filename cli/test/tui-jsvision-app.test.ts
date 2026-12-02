@@ -788,18 +788,27 @@ test('settings: отказ сохраняет прежний выбор и не 
     assert.ok(!h.frameText().includes('Настройки чата'), 'Esc не закрыл диалог');
     assert.equal(h.log.requests.filter((r) => r.startsWith('PUT') || r.startsWith('POST')).length, 0, 'закрытие без выбора дало запрос к серверу');
 
-    // Открыть picker режима и отказаться (Esc): прежний выбор («default») остался.
+    // Открыть picker режима и отказаться (Esc): прежний выбор («default») остался,
+    // ни одной команды и запроса, в ленте нет библиотечного 'cancel' как значения;
+    // цепочка ведёт к диалогу настроек (тот же шаг, что до открытия пикера).
     h.key('e', { ctrl: true });
     await settle();
     const modeAction = h.locate('Сменить режим');
     assert.ok(modeAction !== null);
+    const cmdBefore = h.log.commands.length; // открытие чата — своя команда, её не считаем
     h.doubleClick(modeAction.x, modeAction.y);
     await settle();
     assert.ok(h.frameText().includes('Режим прав чата'), 'picker не открылся');
     h.key('escape');
     await settle();
     assert.ok(!h.frameText().includes('Режим прав чата'), 'Esc не закрыл picker');
+    assert.ok(h.frameText().includes('Настройки чата'), 'отказ в пикере не вернул к диалогу');
+    assert.equal(h.log.commands.length, cmdBefore, `отказ в пикере дал команды: ${JSON.stringify(h.log.commands.slice(cmdBefore))}`);
     assert.equal(h.log.requests.filter((r) => r === 'PUT /api/chats/c1/mode').length, 0, 'отказ изменил режим');
+    assert.ok(!h.frameText().includes('Неизвестный режим'), 'отказ дал ошибку в ленте');
+    h.key('escape');
+    await settle();
+    assert.ok(!h.frameText().includes('Настройки чата'), 'Esc не закрыл диалог');
     h.key('к', { alt: true });
     await settle();
     assert.ok(h.frameText().includes('default'), 'отказ изменил показанный режим');
@@ -828,6 +837,76 @@ test('settings: отказ сохраняет прежний выбор и не 
     assert.equal(seen.length, 0, `unhandled rejection: ${JSON.stringify(seen.map(String))}`);
   } finally {
     process.off('unhandledRejection', onRejection);
+    h.app.stop();
+  }
+});
+
+// ── CLI-W2-5 доработка: отказ в пикере значения и строка собеседника (дефекты c8f50600, 11e26191) ──
+
+test('settings: Esc в каждом из трёх пикеров значения — отказ: 0 команд, 0 запросов, «cancel» в ленте нет', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null, 'личного чата нет в навигаторе');
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+    // Открытие чата — свои команды; чтение списков (GET /personas, GET /models) — штатная
+    // часть пикера. Считаем прирост команд и запросов СМЕНЫ (PUT/POST) после каждого отказа.
+    const cmdBase = h.log.commands.length;
+    const changeRequests = (): number => h.log.requests.filter((r) => r.startsWith('PUT') || r.startsWith('POST')).length;
+    const reqBase = changeRequests();
+
+    for (const action of ['Сменить собеседника', 'Сменить модель', 'Сменить режим']) {
+      h.key('e', { ctrl: true });
+      await settle();
+      const item = h.locate(action);
+      assert.ok(item !== null, `у диалога нет действия: ${action}`);
+      h.doubleClick(item.x, item.y);
+      await settle();
+      const title = action === 'Сменить собеседника' ? 'Собеседник чата' : action === 'Сменить модель' ? 'Модель чата' : 'Режим прав чата';
+      assert.ok(h.frameText().includes(title), `picker не открылся: ${action}`);
+      h.key('escape');
+      await settle();
+      const f = h.frameText();
+      assert.ok(!f.includes(title), `Esc не закрыл picker: ${action}`);
+      // Цепочка предсказуема: отказ возвращает к диалогу, тот же чат, те же значения.
+      assert.ok(f.includes('Настройки чата'), `отказ в пикере не вернул к диалогу: ${action}`);
+      assert.ok(f.includes('Собеседник: pers-kira') && f.includes('Режим: default'), `отказ изменил показанные значения: ${action}`);
+      // Библиотечный 'cancel' не стал значением: ни строки команды, ни ошибки «не найдена/неизвестный».
+      assert.ok(!f.includes('cancel'), `"cancel" попал в кадр: ${action}`);
+      assert.ok(!f.includes('не найдена') && !f.includes('Неизвестный режим'), `отказ дал ошибку в ленте: ${action}`);
+      assert.equal(h.log.commands.length, cmdBase, `отказ в пикере дал команды: ${JSON.stringify(h.log.commands.slice(cmdBase))}`);
+      assert.equal(changeRequests(), reqBase, `отказ в пикере дал запросы смены: ${JSON.stringify(h.log.requests.filter((r) => r.startsWith('PUT') || r.startsWith('POST')))}`);
+      // Возврат к диалогу закрыт Esc — тоже без команды и запроса.
+      h.key('escape');
+      await settle();
+      assert.ok(!h.frameText().includes('Настройки чата'), 'Esc не закрыл диалог');
+      assert.equal(h.log.commands.length, cmdBase, `закрытие диалога дало команды: ${JSON.stringify(h.log.commands.slice(cmdBase))}`);
+      assert.equal(changeRequests(), reqBase, `закрытие диалога дало запросы смены: ${JSON.stringify(h.log.requests.filter((r) => r.startsWith('PUT') || r.startsWith('POST')))}`);
+    }
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('settings: собеседника знает только DTO чата — строка «Собеседник» заполнена, не пуста', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null, 'личного чата нет в навигаторе');
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+    // Состояние дефекта 11e26191: живой канал знает режим (так его делает session_started —
+    // собеседника этот кадр на wire не несёт вовсе), а DTO этого же чата его имеет.
+    h.live.setSettingsForTest({ model: null, mode: 'plan', personaId: null });
+    h.key('e', { ctrl: true });
+    await settle();
+    const f = h.frameText();
+    assert.ok(f.includes('Настройки чата'), 'Ctrl+E не открыл диалог');
+    assert.ok(f.includes('Собеседник: pers-kira'), 'строка «Собеседник» пуста при personaId в DTO чата');
+    // Живое значение остаётся живым: режим из канала не подменяется DTO.
+    assert.ok(f.includes('Режим: plan'), 'живой режим не показан');
+  } finally {
     h.app.stop();
   }
 });

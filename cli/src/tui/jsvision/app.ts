@@ -1008,49 +1008,58 @@ export class JvApp {
    */
   private async openSettingsDialog(): Promise<void> {
     if (this.modalOpen) return;
-    this.modalOpen = true;
-    const size = this.shape.settingsDialog;
-    const settings = this.currentSettingsView();
-    const dialog = new Dialog({ title: ' Настройки чата ', width: size.width, height: size.height });
-    const rowAt = (text: string, y: number): void => {
-      dialog.add(at(new Text(text), 1, y, size.width - 2, 1));
-    };
-    type SettingsAction = { label: string; result: 'new' | 'persona' | 'model' | 'mode' };
-    const actions: SettingsAction[] = [{ label: 'Создать новый чат', result: 'new' }];
-    let listTop = 3;
-    if (settings === null) {
-      rowAt('Открытого чата нет: менять нечего. Создайте новый.', 1);
-    } else {
-      rowAt(`Собеседник: ${settings.personaId ?? '—'}`, 1);
-      rowAt(`Модель: ${settings.model ?? '—'}`, 2);
-      rowAt(`Режим: ${settings.mode ?? '—'}`, 3);
-      actions.push(
-        { label: 'Сменить собеседника', result: 'persona' },
-        { label: 'Сменить модель', result: 'model' },
-        { label: 'Сменить режим', result: 'mode' },
-      );
-      listTop = 5;
-    }
-    // Действия — существующий picker экрана (тот же ListView, что навигатор и поиск):
-    // выбор эмитит endModal, саму команду делает вызывающий — ровно одну, после закрытия.
-    const list = at(new ListView<SettingsAction>({
-      items: signal(actions),
-      getText: (item) => item.label,
-      onSelect: (_index, item) => { this.loop.endModal<string>(item.result); },
-    }), 1, listTop, size.width - 2, Math.max(1, size.height - 2 - listTop));
-    dialog.add(list);
-    this.window.add(dialog);
-    let result: string | undefined;
-    try {
-      result = await this.loop.execView<string>(dialog);
-    } finally {
-      this.window.remove(dialog);
-      this.modalOpen = false;
-    }
-    // Esc и закрытие без выбора — никакой команды: прежний выбор не меняется.
-    if (result === 'new') { void this.actions.runCommand('/new', []); return; }
-    if (result === 'persona' || result === 'model' || result === 'mode') {
-      await this.openSettingsPicker(result);
+    // Цепочка шагов: отказ в пикере значения возвращает к этому диалогу — цепочку заканчивает
+    // только выбор, создание или закрытие самого диалога. На любом отказе прежний выбор не
+    // меняется: команды не отправлено (дефект c8f50600).
+    for (;;) {
+      this.modalOpen = true;
+      const size = this.shape.settingsDialog;
+      const settings = this.currentSettingsView();
+      const dialog = new Dialog({ title: ' Настройки чата ', width: size.width, height: size.height });
+      const rowAt = (text: string, y: number): void => {
+        dialog.add(at(new Text(text), 1, y, size.width - 2, 1));
+      };
+      type SettingsAction = { label: string; result: 'new' | 'persona' | 'model' | 'mode' };
+      const actions: SettingsAction[] = [{ label: 'Создать новый чат', result: 'new' }];
+      let listTop = 3;
+      if (settings === null) {
+        rowAt('Открытого чата нет: менять нечего. Создайте новый.', 1);
+      } else {
+        rowAt(`Собеседник: ${settings.personaId ?? '—'}`, 1);
+        rowAt(`Модель: ${settings.model ?? '—'}`, 2);
+        rowAt(`Режим: ${settings.mode ?? '—'}`, 3);
+        actions.push(
+          { label: 'Сменить собеседника', result: 'persona' },
+          { label: 'Сменить модель', result: 'model' },
+          { label: 'Сменить режим', result: 'mode' },
+        );
+        listTop = 5;
+      }
+      // Действия — существующий picker экрана (тот же ListView, что навигатор и поиск):
+      // выбор эмитит endModal, саму команду делает вызывающий — ровно одну, после закрытия.
+      const list = at(new ListView<SettingsAction>({
+        items: signal(actions),
+        getText: (item) => item.label,
+        onSelect: (_index, item) => { this.loop.endModal<string>(item.result); },
+      }), 1, listTop, size.width - 2, Math.max(1, size.height - 2 - listTop));
+      dialog.add(list);
+      this.window.add(dialog);
+      let result: string | undefined;
+      try {
+        result = await this.loop.execView<string>(dialog);
+      } finally {
+        this.window.remove(dialog);
+        this.modalOpen = false;
+      }
+      // Esc и закрытие без выбора — никакой команды: прежний выбор не меняется. Библиотечный
+      // 'cancel' (Dialog.resolveCancel резолвит модалку им) — тот же отказ, не значение.
+      if (result === undefined || result === 'cancel') return;
+      if (result === 'new') { void this.actions.runCommand('/new', []); return; }
+      if (result === 'persona' || result === 'model' || result === 'mode') {
+        const outcome = await this.openSettingsPicker(result);
+        // Отказ в пикере — возврат к диалогу: тот же чат, те же значения, ни одной команды.
+        if (outcome === 'applied') return;
+      }
     }
   }
 
@@ -1059,13 +1068,13 @@ export class JvApp {
    * что навигатор и поиск. Варианты читаются теми же ручками, что команды «/persona» и
    * «/model» без аргумента (personas/models ApiClient), режим — константой реестра с
    * подписями MODE_CHOICES; опасный режим подписан опасным, а не молчит. Выбор — ровно
-   * один runCommand; отказ (Esc, закрытие, пустой список) — без команды и без изменения
-   * прежнего значения.
+   * один runCommand; отказ (Esc, закрытие, библиотечный 'cancel', пустой список) — без команды
+   * и без изменения прежнего значения: вызывающий по нему возвращается к диалогу.
    */
-  private async openSettingsPicker(kind: 'persona' | 'model' | 'mode'): Promise<void> {
-    if (this.modalOpen) return;
+  private async openSettingsPicker(kind: 'persona' | 'model' | 'mode'): Promise<'applied' | 'rejected'> {
+    if (this.modalOpen) return 'rejected';
     const chat = this.options.commandContext.ctx.current.chat;
-    if (chat === null || chat === undefined) return;
+    if (chat === null || chat === undefined) return 'rejected';
     const context = this.options.commandContext;
     const command = kind === 'persona' ? '/persona' : kind === 'model' ? '/model' : '/mode';
     let items: Array<{ label: string; value: string }>;
@@ -1086,11 +1095,11 @@ export class JvApp {
       // Отказ списка вариантов — существующий путь reportCommandError: строка ленты,
       // не необработанный rejection; прежние настройки при этом не меняются.
       void this.actions.runCommand(command, []);
-      return;
+      return 'applied';
     }
     if (items.length === 0) {
       this.options.live.presentExternal?.({ kind: 'print', text: 'Вариантов нет: список пуст.', style: 'muted' });
-      return;
+      return 'rejected';
     }
     this.modalOpen = true;
     const size = this.shape.settingsDialog;
@@ -1110,27 +1119,34 @@ export class JvApp {
       this.window.remove(dialog);
       this.modalOpen = false;
     }
-    if (value === undefined) return;
+    // Esc и закрытие без выбора — отказ. Библиотечный 'cancel' (Dialog.resolveCancel резолвит
+    // модалку им, defect c8f50600) — тоже отказ, а не значение: ни команды, ни строки ошибки
+    // в ленте, прежний выбор сохранён; вызывающий вернёт к диалогу.
+    if (value === undefined || value === 'cancel') return 'rejected';
     // Ровно одна смена: дальше — guard реестра (trySettingsChange) и settingsChanged
     // контроллера с ответом сервера; он же поднимает новый снимник — экран обновится
     // подпиской, повторного open и второй правки здесь нет.
     await this.actions.runCommand(command, [value]);
+    return 'applied';
   }
 
   /**
-   * Текущие настройки открытого чата: то, что знает живой канал (он видел session_started
-   * и ответы смены), иначе — DTO момента открытия. Тот же приоритет, что currentSettings()
-   * реестра; ничего не додумывается: null остаётся null.
+   * Текущие настройки открытого чата — по полям: живое поле (канал видел session_started
+   * и ответы смены) старше, неизвестное живому поле берётся из DTO этого же чата (момент
+   * открытия или последний ответ смены). Целиком один источник (дефект 11e26191): режим
+   * приходит живым кадром, собеседника тот кадр на wire не несёт вовсе — строка оставалась
+   * пустой при назначенной персоне. Чата нет — null. Ничего не додумывается: неизвестное
+   * в обоих источниках остаётся null.
    */
   private currentSettingsView(): { model: string | null; mode: string | null; personaId: string | null } | null {
-    const live = this.options.live.settings?.();
-    if (live !== null && live !== undefined) return live;
+    const live = this.options.live.settings?.() ?? null;
     const chat = this.options.commandContext.ctx.current.chat;
-    if (chat === null || chat === undefined) return null;
+    if (live === null && (chat === null || chat === undefined)) return null;
+    const known = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
     return {
-      model: typeof chat.model === 'string' && chat.model !== '' ? chat.model : null,
-      mode: typeof chat.mode === 'string' && chat.mode !== '' ? chat.mode : null,
-      personaId: typeof chat.personaId === 'string' && chat.personaId !== '' ? chat.personaId : null,
+      model: live?.model ?? known(chat?.model),
+      mode: live?.mode ?? known(chat?.mode),
+      personaId: live?.personaId ?? known(chat?.personaId),
     };
   }
 

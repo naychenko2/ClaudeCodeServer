@@ -741,6 +741,102 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
             "сообщение в очереди нового хода не начинает — признак идущего хода сохраняется");
     }
 
+    // ─── R1-3. Узкий auto-допуск fenced-steer в доказанный ход исполнителя ─────────────
+
+    // Тот же занятый чат, но адаптер дополнительно реализует fenced-шов. As<> обязан идти ДО
+    // первого обращения к Object (Moq добавляет интерфейс только до инициализации прокси),
+    // поэтому StubAdapter здесь не переиспользуется — он отдаёт Object сразу.
+    private async Task<(Session Session, SessionEntry Entry, Mock<ILlmSessionAdapter> Adapter,
+        Mock<ITurnFencedSteeringAdapter> Fenced)> MkFencedSteerChatAsync(string suffix)
+    {
+        var session = await MkBusySessionAsync(suffix, SessionStatus.Working);
+        session.Name = "есть имя";
+        var entry = EntryOf(session.Id);
+        var adapter = new Mock<ILlmSessionAdapter>();
+        adapter.SetupGet(a => a.Info).Returns(session);
+        adapter.SetupGet(a => a.HasLiveTurn).Returns(true);
+        adapter.SetupGet(a => a.OrchestrationActive).Returns(false);
+        adapter.SetupGet(a => a.SubmittedTurnSeq).Returns(7L);
+        adapter.Setup(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>())).Returns(Task.CompletedTask);
+        adapter.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync(SteerOutcome.Accepted);
+        var fenced = adapter.As<ITurnFencedSteeringAdapter>();
+        SetProcess(entry, adapter.Object);
+        return (session, entry, adapter, fenced);
+    }
+
+    // Доказанный auto-ход исполнителя идёт БЕЗ awaited-ожидателя, поэтому прежний агентский
+    // предикат его не пускал. Новый допуск узкий: Working + маркер auto-хода (R1-2) + флаг цели
+    // + fenced-адаптер. Принятие — Steered, без нового хода, очереди, прерывания и ожидателя.
+    [Fact]
+    public async Task TurnIntake_TaskExecutorAutoSteer_WorkingOnNoWaiter_Steered()
+    {
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("auto-steer-on");
+        entry.ActiveTaskExecutorAutoTurn = true;
+        // Номер хода — то, чем добавка привязана к ходу, раз ожидателя, который сделал бы это
+        // собой, здесь нет.
+        long? seenSeq = null;
+        fenced.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
+            .Callback<string, string, long>((_, _, seq) => seenSeq = seq)
+            .ReturnsAsync(SteerOutcome.Accepted);
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
+            allowTaskExecutorAutoSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Steered>("auto-ход исполнителя принял уточнение");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Once, "fenced-шов вызван ровно один раз");
+        seenSeq.Should().Be(7L, "fence получил снимок номера идущего хода");
+        AssertTrySteerNever(adapter); // старый двухаргументный путь не зовётся
+        _sut.GetPending(session.Id).Should().BeEmpty("Pending=0: сообщение не стояло в очереди");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "Interrupt=0: steer не рвёт рабочий ход");
+        entry.Process!.SubmittedTurnSeq.Should().Be(7L, "уточнение не начинает новый ход");
+        ((object?)GetTurnWaiter(entry)).Should().BeNull("ожидатель не заводится: его не было и не появилось");
+        UserMessagesInHistory(entry).Should().Be(1, "принятое уточнение записывается в историю");
+        Sent<UserMessageMessage>().Should().ContainSingle("live-баллон принятого уточнения");
+    }
+
+    [Fact]
+    public async Task TurnIntake_TaskExecutorAutoSteer_FlagOff_Queued()
+    {
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync("auto-steer-off");
+        entry.ActiveTaskExecutorAutoTurn = true;
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
+            allowTaskExecutorAutoSteer: false);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>("флаг цели выключен — прежняя очередь");
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Never, "без разрешения флага fence не зовётся");
+        AssertTrySteerNever(adapter);
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.Agent);
+        adapter.Verify(a => a.Interrupt(), Times.Never, "очередь steer'а ход не рвёт");
+        ((object?)GetTurnWaiter(entry)).Should().BeNull("ожидатель не заводится и здесь");
+    }
+
+    // Нет fenced-адаптера — допуск закрыт целиком: одна Agent-запись, ни fenced-, ни старый
+    // двухаргументный метод не зовутся. Unsupported здесь не «попытка стира»: добавка просто
+    // идёт прежней очередью.
+    [Fact]
+    public async Task TurnIntake_TaskExecutorAutoSteer_NoFence_Queued()
+    {
+        var (session, entry, adapter) = await MkSteerChatAsync("auto-steer-nofence");
+        entry.ActiveTaskExecutorAutoTurn = true;
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
+            allowTaskExecutorAutoSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>("без fence — Unsupported, прежняя очередь");
+        AssertTrySteerNever(adapter); // счётчик старого двухаргументного пути равен 0
+        _sut.GetPending(session.Id).Should().ContainSingle().Which.Kind.Should().Be(PendingKind.Agent,
+            "ровно одна Agent-запись");
+        adapter.Verify(a => a.Interrupt(), Times.Never);
+    }
+
     private async Task InvokePrivateAsync(string name, params object?[] args)
     {
         var result = InvokePrivate(name, args);

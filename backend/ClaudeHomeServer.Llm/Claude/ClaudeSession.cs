@@ -22,7 +22,7 @@ using WikiPaths = ClaudeHomeServer.Services.Notes.WikiPaths;
 
 namespace ClaudeHomeServer.Services.Llm.Claude;
 
-public class ClaudeSession : ILlmSessionAdapter
+public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
 {
     public Session Info { get; }
 
@@ -3807,9 +3807,16 @@ public class ClaudeSession : ILlmSessionAdapter
     // видим). «Не доказать» значит потерять добавку бесследно — прежняя очередь её сохранит.
     // Обёртка без ожидания: вся работа — запись в stdin под локом, асинхронного здесь нет;
     // Task — только контракт интерфейса.
-    public Task<SteerOutcome> TrySteerAsync(string text, string steerId) => Task.FromResult(TrySteerCore(text, steerId));
+    public Task<SteerOutcome> TrySteerAsync(string text, string steerId) => Task.FromResult(TrySteerCore(text, steerId, expectedTurnSeq: null));
 
-    private SteerOutcome TrySteerCore(string text, string steerId)
+    // R1-3: fenced-шов — добавка адресована конкретному ходу по номеру. Отличие от
+    // двухаргументного пути только в одной проверке, но она принципиальна: без неё добавка,
+    // прицеленная в auto-ход исполнителя, сможет уехать в следующий ход (между ними у
+    // прогона нет awaited-ожидателя, который сам по себе исключал бы это окно).
+    public Task<SteerOutcome> TrySteerAsync(string text, string steerId, long expectedTurnSeq)
+        => Task.FromResult(TrySteerCore(text, steerId, expectedTurnSeq));
+
+    private SteerOutcome TrySteerCore(string text, string steerId, long? expectedTurnSeq)
     {
         if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(steerId)) return SteerOutcome.Unsupported;
         if (!Capabilities.SupportsMidTurnInput || !_transcriptOnServer) return SteerOutcome.Unsupported;
@@ -3840,6 +3847,16 @@ public class ClaudeSession : ILlmSessionAdapter
             // SkipResults>0: наш submit пришёл, пока шло ход-продолжение CLI. Его хвост ещё
             // не вычитан, и наш ход ещё не начался — окно не для уточнения этого хода.
             if (Volatile.Read(ref run.SkipResults) > 0) return SteerOutcome.TurnEnded;
+            // Fenced-путь: добавка предъявляет номер хода, которому адресована. Номер обязан
+            // совпасть и с последним ХОДОМ сессии (SubmittedTurnSeq), и с номером, который
+            // прогон принял (LastTurnSeq). Обе записи идут под этим же _stdinLock (инкремент
+            // Submit в RunTurnAsync — до подачи, смена LastTurnSeq — в TrySubmitTurn и на старте
+            // процесса), поэтому проверка и запись ниже неделимы относительно подачи следующего
+            // хода: устаревший номер не запишет добавку в чужой (следующий) ход.
+            if (expectedTurnSeq is { } expected
+                && (Interlocked.Read(ref _turnSeq) != expected
+                    || Interlocked.Read(ref run.LastTurnSeq) != expected))
+                return SteerOutcome.TurnEnded;
             // Тот же id повторно — он уже в реестре и уже в stdin: повторная строка была бы
             // дублем для модели. Идемпотентность — на стороне адаптера, а не вызывающего.
             if (_acceptedSteers.ContainsKey(steerId)) return SteerOutcome.Accepted;

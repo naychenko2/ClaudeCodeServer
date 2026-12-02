@@ -835,4 +835,47 @@ public class ClaudeSessionSteerTests : IDisposable
                 BindingFlags.NonPublic | BindingFlags.Instance)!
             .GetValue(h2.Session).Should().Be(TimeSpan.FromMilliseconds(100));
     }
+
+    // ── R1-3. Fenced-шов: добавка привязана к номеру ХОДА ───────────────────────────────
+
+    // Номер хода — единственная привязка добавки там, где awaited-ожидателя нет (auto-ход
+    // исполнителя). Проверка и запись идут под одним _stdinLock, поэтому устаревший номер не
+    // может попасть в следующий ход. Обе половины сверки проверяются по отдельности:
+    //  • A: expected == run.LastTurnSeq, но != SubmittedTurnSeq — только сверка с номером
+    //       сессии не пускает запись;
+    //  • B: expected == SubmittedTurnSeq, но != run.LastTurnSeq — только сверка с номером
+    //       прогона не пускает запись.
+    // Мутация, убирающая любую из этих сверок, красит тест: оставшаяся половина совпадает,
+    // строка ушла бы в stdin.
+    [Fact]
+    public async Task ClaudeSession_FencedSteer_TurnSeqMismatch_NoWrite()
+    {
+        var h = NewHarness();
+        SessionField(h.Session, "_turnSeq", 5L);
+        var fenced = (ITurnFencedSteeringAdapter)h.Session;
+
+        // A: прогон принял ход №6, а сессия последним отдавала №5 — номер 6 не её.
+        SetField(h.Run, "LastTurnSeq", 6L);
+        (await fenced.TrySteerAsync("добавка будущего хода", NewSteerId(), 6L))
+            .Should().Be(SteerOutcome.TurnEnded, "SubmittedTurnSeq не совпал с предъявленным номером");
+
+        // B: сессия отдавала №5, прогон принял другой ход №6 — номер 5 не его.
+        (await fenced.TrySteerAsync("добавка прошлого хода", NewSteerId(), 5L))
+            .Should().Be(SteerOutcome.TurnEnded, "run.LastTurnSeq не совпал с предъявленным номером");
+
+        (await h.Cli.ReadLinesAsync(1, TimeSpan.FromMilliseconds(300)))
+            .Should().BeEmpty("mismatch — TurnEnded до записи, в stdin не ушло ничего");
+
+        // Все три номера совпали — обычное принятие: без положительного пути тест краснел бы
+        // и на «всегда TurnEnded», ничего не доказывая.
+        SetField(h.Run, "LastTurnSeq", 5L);
+        var acceptedId = NewSteerId();
+        (await fenced.TrySteerAsync("добавка в свой ход", acceptedId, 5L))
+            .Should().Be(SteerOutcome.Accepted);
+        var lines = await h.Cli.ReadLinesAsync(1, TimeSpan.FromSeconds(10));
+        lines.Should().ContainSingle();
+        using var doc = JsonDocument.Parse(lines[0]);
+        doc.RootElement.GetProperty("uuid").GetString().Should().Be(acceptedId);
+        Field<long>(h.Run, "LastTurnSeq").Should().Be(5L, "уточнение ход не начинает и номер не меняет");
+    }
 }

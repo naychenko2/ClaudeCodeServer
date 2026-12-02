@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.ProjectServices;
 using Microsoft.Extensions.Configuration;
@@ -265,23 +266,115 @@ public class DevServerServiceTests : IDisposable
     /// <summary>
     /// «Стоп» хода во время подъёма стенда (start_stand): процесс гасится и уходит из реестра
     /// сразу, а не по потолку ожидания порта.
+    ///
+    /// Событийный сценарий, без таймеров и замеров: дождаться события запуска процесса,
+    /// убедиться, что в реесте ровно одна запись «starting», и только тогда отменить вручную.
+    /// Дальше — события же подтверждают и конец: ровно один вызов Kill для того же процесса
+    /// и фактический его выход. Предел 30 с — только страховка от вечного зависания самих
+    /// ожиданий теста: он не подменяет ручную отмену и ничего не измеряет.
     /// </summary>
     [Fact]
     public async Task StartAsync_Cancelled_KillsStartingProcess()
     {
         // Процесс жив, но порта не объявляет — подъём висел бы до потолка
         var (command, args) = ShellPrinting("ещё собираюсь");
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(700));
-        var watch = System.Diagnostics.Stopwatch.StartNew();
 
-        var result = await _svc.StartAsync("proj", "user1", "svc", "Stand", command, args,
+        var started = new TaskCompletionSource<Process>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var killed = new TaskCompletionSource<(Process Process, string? TurnId)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var launcher = new ObservingLocalRunner(started, killed);
+        using var svc = NewService(new SingleProjectLauncherFactory(launcher));
+
+        // Отмена — только ручная, после события запуска и записи «starting»; по таймеру здесь нельзя
+        using var cts = new CancellationTokenSource();
+        var startTask = svc.StartAsync("proj", "user1", "svc", "Stand", command, args,
             readyTimeout: TimeSpan.FromSeconds(60), ct: cts.Token);
 
-        // Заглушка сама живёт ~10 с: без отмены подъём кончился бы её выходом, а не «Стопом»
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(6), "отмена прерывает ожидание порта");
-        result.Success.Should().BeFalse();
-        result.Error.Should().Contain("Стоп");
-        _svc.GetRunning("proj", "user1").Should().BeEmpty("стартующий процесс погашен и убран из реестра");
+        var guard = new CancellationTokenSource();
+        guard.CancelAfter(TimeSpan.FromSeconds(30)); // только против вечного зависания ожиданий
+        Process? process = null;
+        try
+        {
+            // Ждём события запуска и подписываемся на выход процесса ДО любой отмены
+            process = await started.Task.WaitAsync(guard.Token);
+            process.Exited += (_, _) => exited.TrySetResult();
+
+            // Реестр заполняется тем же вызовом StartAsync сразу после Start: ждём факта
+            // записи, а не угадываем по паузе (поллинг под guard'ом, не измерение времени)
+            while (true)
+            {
+                var seen = svc.GetRunning("proj", "user1");
+                if (seen.Count == 1 && seen[0].Status == "starting") break;
+                await Task.Delay(10, CancellationToken.None);
+                guard.Token.ThrowIfCancellationRequested();
+            }
+            svc.GetRunning("proj", "user1").Should().ContainSingle().Which.Status.Should().Be("starting");
+
+            // Только теперь ручная отмена подъёма
+            cts.Cancel();
+
+            var result = await startTask.WaitAsync(guard.Token);
+
+            // Ровно один вызов Kill для того же процесса и фактический его выход
+            var (killedProcess, _) = await killed.Task.WaitAsync(guard.Token);
+            killedProcess.Should().BeSameAs(process);
+            await exited.Task.WaitAsync(guard.Token);
+
+            result.Success.Should().BeFalse();
+            result.Status.Should().Be("error");
+            result.Error.Should().Contain("Стоп");
+            svc.GetRunning("proj", "user1").Should().BeEmpty("стартующий процесс погашен и убран из реестра");
+        }
+        finally
+        {
+            // Если проверка упала раньше — гарантированно гасим процесс, чтобы тест не оставил его на машине
+            if (process is not null)
+            {
+                try { if (!process.HasExited) ClaudeHomeServer.Services.Execution.LocalProcessRunner.Instance.Kill(process); }
+                catch { /* объект уже освобождён или процесс уже вышел */ }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Управляемая обёртка над настоящим локальным раннером: процессы живые, но каждое
+    /// событие (запуск, гашение) публикуется через TCS — тест ждёт событий, а не пауз.
+    /// Все TCS с RunContinuationsAsynchronously: продолжение теста не тормозит вызов продукта.
+    /// </summary>
+    private sealed class ObservingLocalRunner(
+        TaskCompletionSource<Process> started,
+        TaskCompletionSource<(Process Process, string? TurnId)> killed) : ClaudeHomeServer.Services.Execution.IProcessLauncher
+    {
+        public bool IsSandboxed => false;
+        public bool TargetIsWindows => OperatingSystem.IsWindows();
+        public ClaudeHomeServer.Services.Execution.IPathMapper Paths => ClaudeHomeServer.Services.Execution.IdentityPathMapper.Instance;
+        public string ClaudeCliCommand => "claude";
+        public string HostTempDir => Path.GetTempPath();
+        public string? McpApiUrlOverride => null;
+
+        public Process Start(ClaudeHomeServer.Services.Execution.ProcessSpec spec)
+        {
+            var process = ClaudeHomeServer.Services.Execution.LocalProcessRunner.Instance.Start(spec);
+            started.TrySetResult(process);
+            return process;
+        }
+
+        public void Kill(Process process, string? turnId = null)
+        {
+            killed.TrySetResult((process, turnId));
+            ClaudeHomeServer.Services.Execution.LocalProcessRunner.Instance.Kill(process, turnId);
+        }
+
+        public int EstimateCommandLineLength(ClaudeHomeServer.Services.Execution.ProcessSpec spec) => 0;
+    }
+
+    /// <summary>Фабрика, отдающая обёртку для проекта (свой экземпляр на тест).</summary>
+    private sealed class SingleProjectLauncherFactory(ClaudeHomeServer.Services.Execution.IProcessLauncher project)
+        : ClaudeHomeServer.Services.Execution.ILauncherFactory
+    {
+        public ClaudeHomeServer.Services.Execution.IProcessLauncher Local => ClaudeHomeServer.Services.Execution.LocalProcessRunner.Instance;
+        public ClaudeHomeServer.Services.Execution.IProcessLauncher ForOwner(string? ownerId) => ClaudeHomeServer.Services.Execution.LocalProcessRunner.Instance;
+        public ClaudeHomeServer.Services.Execution.IProcessLauncher ForProject(ClaudeHomeServer.Models.Project p) => project;
     }
 
     /// <summary>

@@ -1,24 +1,304 @@
 // Тестовый harness экрана B (CLI-TUI-17). Реального TTY нет: экран поднимается headless
 // (createApplication без run(), кадры читаются через app.loop.renderRoot.buffer()).
 // Адаптеры — настоящие: живой CatalogStore, настоящий CommandRegistry (тот же реестр,
-// что читает REPL), FeedBackedRenderer → presentExternal живой сессии. Подставы — только
-// живая сессия (FakeLive из tui-harness) и fake-fetch.
+// что читает REPL), FeedBackedRenderer → presentExternal живой сессии. Подставы —
+// живая сессия (FakeLive), каталог (FakeCatalog), «Недавние» (FakeRecent) и fake-fetch;
+// они перенесены сюда из уходящего tui-harness (CLI-TUI-19) без изменения поведения.
 
 import { resolveCapabilities } from '@jsvision/core';
 import type { ScreenBuffer } from '@jsvision/core';
 
 import { ApiClient, type FetchImpl } from '../../src/api/client.ts';
-import { PERSONAL_SCOPE_KEY, projectScopeKey, CatalogStore } from '../../src/catalog/store.ts';
+import type { SessionDto } from '../../src/api/types.ts';
+import {
+  PERSONAL_SCOPE_KEY, projectScopeKey, CatalogStore,
+  type CatalogChat, type Unsubscribe,
+} from '../../src/catalog/store.ts';
+import type { RecentOpenRecord } from '../../src/config.ts';
+import type { FeedLine, SessionSnapshot } from '../../src/session/snapshot.ts';
 import { createCommandRegistry, ContextStore, type CommandContext } from '../../src/terminal/commands.ts';
 import { FeedBackedRenderer } from '../../src/terminal/feed-renderer.ts';
+import { TerminalRenderer } from '../../src/terminal/renderer.ts';
 import { JvApp } from '../../src/tui/jsvision/app.ts';
-import type { CatalogLoader } from '../../src/tui/contracts.ts';
-import { FakeLive, FakeRecent, type CallLog } from './tui-harness.ts';
+import type { CatalogLoader, LiveScreen } from '../../src/tui/contracts.ts';
+
+export type CallLog = {
+  commands: Array<{ name: string; args: string[] }>;
+  sends: string[];
+  interrupts: number;
+  permissionAnswers: string[];
+  opened: string[];
+  sent: string[];
+  deniedOnEof: number;
+  closed: number;
+  setProject: Array<string | null>;
+};
+
+/** Живая сессия-подстава: только фиксирует вызовы и держит снимник. */
+export class FakeLive implements LiveScreen {
+  private current: SessionSnapshot;
+  private listeners: Array<(snapshot: SessionSnapshot) => void> = [];
+  private busy = false;
+  private seq = 0;
+
+  private readonly log: CallLog;
+  private readonly renderer: TerminalRenderer | undefined;
+
+  constructor(log: CallLog, renderer?: TerminalRenderer) {
+    this.log = log;
+    this.renderer = renderer;
+    this.current = emptySnapshot();
+  }
+
+  async open(session: SessionDto): Promise<{ history: never[]; sameChat: boolean } | null> {
+    this.log.opened.push(session.id);
+    // То же правило, что у настоящего контроллера: повторное открытие того же чата
+    // ленту не трогает — вызывающий по sameChat не печатает историю заново.
+    const sameChat = this.current.sessionId === session.id;
+    this.current = { ...this.current, sessionId: session.id, revision: this.current.revision + 1 };
+    this.publish();
+    return { history: [], sameChat };
+  }
+
+  flushBuffered(): void {}
+
+  contextChanged(): void {}
+
+  async send(text: string): Promise<void> {
+    this.log.sends.push(text);
+  }
+
+  async interrupt(): Promise<boolean> {
+    this.log.interrupts += 1;
+    return true;
+  }
+
+  isBusy(): boolean {
+    return this.busy;
+  }
+
+  setBusy(busy: boolean): void {
+    this.busy = busy;
+    if (busy) this.seq += 1;
+  }
+
+  turnSeq(): number {
+    return this.seq;
+  }
+
+  hasPendingPermission(): boolean {
+    return this.current.permissionCount > 0;
+  }
+
+  async answerPermission(line: string): Promise<boolean> {
+    this.log.permissionAnswers.push(line);
+    this.current = { ...this.current, permissionCount: 0, revision: this.current.revision + 1 };
+    this.publish();
+    return true;
+  }
+
+  async submitSelectedPermission(): Promise<boolean> {
+    return false;
+  }
+
+  permissionSelection(): null {
+    return null;
+  }
+
+  async denyPendingOnEof(): Promise<void> {
+    this.log.deniedOnEof += 1;
+  }
+
+  async close(): Promise<void> {
+    this.log.closed += 1;
+  }
+
+  get pendingSnapshot() {
+    return [];
+  }
+
+  get canRestore(): boolean {
+    return this.restoreText !== null;
+  }
+
+  restoreText: string | null = null;
+
+  /** Тот же путь, что у настоящего контроллера: prefill зоны ввода, только пустая строка. */
+  restoreComposer(): boolean {
+    if (this.restoreText === null) return false;
+    if (this.renderer?.inputZone?.prefill?.(this.restoreText) !== true) return false;
+    this.log.sent.push(this.restoreText);
+    this.restoreText = null;
+    return true;
+  }
+
+  snapshot(): SessionSnapshot {
+    return this.current;
+  }
+
+  subscribe(listener: (snapshot: SessionSnapshot) => void): () => void {
+    this.listeners.push(listener);
+    return () => {
+      this.listeners = this.listeners.filter((item) => item !== listener);
+    };
+  }
+
+  /** Активные подписки на снимник: тест меряет «дубля подписки нет» и «после stop отписан». */
+  listenerCount(): number {
+    return this.listeners.length;
+  }
+
+  /** Новый кадр вида: revision двигает вызывающий (как publishState в контроллере). */
+  publish(patch: Partial<SessionSnapshot> = {}): void {
+    this.current = { ...this.current, ...patch, revision: this.current.revision + 1 };
+    for (const listener of [...this.listeners]) {
+      listener(this.current);
+    }
+  }
+
+  /**
+   * Строка отчётности вне хода (тот же путь, что presentExternal контроллера): входит
+   * в ленту снимника и поднимает новый кадр — её рисует экран, не stdout.
+   */
+  presentExternal(line: FeedLine): void {
+    this.current = { ...this.current, feed: [...this.current.feed, line], revision: this.current.revision + 1 };
+    this.publish();
+  }
+
+  /** Кадр с older revision и другим содержимым: на него экран обязан не перерисовываться. */
+  publishStale(): void {
+    const stale: SessionSnapshot = {
+      ...this.current,
+      sessionId: 'чужой-старый',
+      revision: this.current.revision - 1,
+      feed: [{ kind: 'print', text: 'СТАРЫЙ-КАДР', style: 'plain' }],
+    };
+    for (const listener of [...this.listeners]) {
+      listener(stale);
+    }
+  }
+}
+
+function emptySnapshot(): SessionSnapshot {
+  return {
+    sessionId: null,
+    revision: 0,
+    epoch: 0,
+    feed: [],
+    streaming: false,
+    streamTail: '',
+    pending: [],
+    permissionCount: 0,
+    permission: null,
+    model: null,
+  };
+}
+
+/** Каталог-подстава: та же форма getters, что у CatalogStore, без его мутаций. */
+export class FakeCatalog {
+  private projects: Array<{ id: string; name: string; count: number }> = [];
+  private chats = new Map<string, CatalogChat>();
+  private idsByScope = new Map<string, string[]>();
+
+  constructor() {
+    this.idsByScope.set(PERSONAL_SCOPE_KEY, []);
+  }
+
+  /** Подписка на изменение снимка: подстава ни о чём не извещает — тест зовет app напрямую. */
+  subscribe(_listener: () => void): Unsubscribe {
+    return () => {};
+  }
+
+  setProjects(items: Array<{ id: string; name: string; count: number }>): void {
+    this.projects = items;
+    for (const item of items) {
+      if (!this.idsByScope.has(projectScopeKey(item.id))) this.idsByScope.set(projectScopeKey(item.id), []);
+    }
+  }
+
+  setChats(scopeKey: string, chats: Array<Partial<CatalogChat> & { id: string }>): void {
+    const ids: string[] = [];
+    for (const chat of chats) {
+      const full: CatalogChat = {
+        id: chat.id,
+        name: chat.name ?? null,
+        projectId: chat.projectId !== undefined ? chat.projectId : scopeKey === PERSONAL_SCOPE_KEY ? null : scopeKey.slice('project:'.length),
+        status: chat.status ?? null,
+        updatedAt: chat.updatedAt ?? null,
+      };
+      this.chats.set(full.id, full);
+      ids.push(full.id);
+    }
+    this.idsByScope.set(scopeKey, ids);
+  }
+
+  scopeKeys(): string[] {
+    return [PERSONAL_SCOPE_KEY, ...this.projects.map((project) => projectScopeKey(project.id))];
+  }
+
+  project(id: string) {
+    const found = this.projects.find((project) => project.id === id);
+    return found ? { id: found.id, name: found.name, sessionCount: found.count } : undefined;
+  }
+
+  projectChatCount(projectId: string): number {
+    if (projectId === '') return this.idsByScope.get(PERSONAL_SCOPE_KEY)?.length ?? 0;
+    const scope = this.idsByScope.get(projectScopeKey(projectId));
+    if (scope !== undefined) return scope.length;
+    return this.projects.find((project) => project.id === projectId)?.count ?? 0;
+  }
+
+  chatsOf(scopeKey: string): string[] {
+    return [...(this.idsByScope.get(scopeKey) ?? [])];
+  }
+
+  chat(id: string): Readonly<CatalogChat> | undefined {
+    return this.chats.get(id);
+  }
+
+  recentView(records: readonly RecentOpenRecord[]): RecentOpenRecord[] {
+    return records.filter((record) => this.chats.has(record.chatId)).slice(0, 6);
+  }
+
+  filterScope(scopeKey: string, filter: string): string[] {
+    const q = filter.trim().toLowerCase();
+    return this.chatsOf(scopeKey).filter((id) => (this.chats.get(id)?.name ?? '').toLowerCase().includes(q));
+  }
+
+  searchChats(query: string) {
+    const q = query.trim().toLowerCase();
+    const chatIds: string[] = [];
+    let scopesLoaded = 0;
+    const scopeKeys = this.scopeKeys();
+    for (const scopeKey of scopeKeys) {
+      scopesLoaded += 1;
+      for (const id of this.chatsOf(scopeKey)) {
+        const chat = this.chats.get(id);
+        if (chat && (chat.name ?? '').toLowerCase().includes(q)) chatIds.push(id);
+      }
+    }
+    return { chatIds, complete: scopesLoaded === scopeKeys.length, scopesLoaded, scopesTotal: scopeKeys.length };
+  }
+}
+
+/** «Недавние»-подстава: тот же срез, что читает экран. */
+export class FakeRecent {
+  records: RecentOpenRecord[] = [];
+  recorded: Array<{ chatId: string; projectId: string | null }> = [];
+
+  forProfile(): RecentOpenRecord[] {
+    return [...this.records];
+  }
+
+  record(chatId: string, projectId: string | null): void {
+    this.recorded.push({ chatId, projectId });
+  }
+}
 
 export const JV_NOW = new Date('2026-11-30T12:00:00.000Z');
 export const JV_PROFILE = { serverUrl: 'http://srv.test', userId: 'u1' };
 
-/** Живой стор: personal + p1 + p2 загружены; тот же набор, что в старом tui-harness. */
+/** Живой стор: personal + p1 + p2 загружены. */
 export function makeJvStore(): CatalogStore {
   const store = new CatalogStore();
   store.beginProjectsLoad();

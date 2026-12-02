@@ -1,7 +1,7 @@
-// Общий actions-шов (CLI-TUI-15): именованные вызовы без кадров и без TuiIntent —
-// ровно то, чем подключится будущий JSVision-экран. Проверяет инварианты, которые
-// обязан сохранить и новый экран: один open на два входа, отказ — строкой результата
-// и строкой ленты, а не необработанным rejection; цепочка Ctrl+C — одна на все входы.
+// Общий actions-шов (CLI-TUI-15): именованные вызовы без кадров —
+// ровно то, чем подключён экран B. Проверяет инварианты экрана: один open на два входа,
+// отказ — строкой результата и строкой ленты, а не необработанным rejection;
+// цепочка Ctrl+C — одна на все входы.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,7 +11,7 @@ import { ApiClient, type FetchImpl } from '../src/api/client.ts';
 import { ContextStore, type CommandRegistry } from '../src/terminal/commands.ts';
 import { TerminalRenderer } from '../src/terminal/renderer.ts';
 import { TuiActions, type SubmitOutcome } from '../src/tui/actions.ts';
-import { FakeCatalog, FakeLive, FakeRecent, type CallLog } from './helpers/tui-harness.ts';
+import { FakeCatalog, FakeLive, FakeRecent, type CallLog } from './helpers/jsvision-harness.ts';
 
 /** Пропустить микротask'ы: команды идут async-путём (тот же, что у REPL). */
 function tick(): Promise<void> {

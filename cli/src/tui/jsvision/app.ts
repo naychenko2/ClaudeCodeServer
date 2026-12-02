@@ -236,7 +236,7 @@ export type JvAppOptions = {
   clock?: () => Date;
   /** Начальная тема; смена — командой jv.theme без пересоздания дерева. */
   theme?: 'light' | 'dark';
-  /** Стартовое замечание ленты (тот же смысл, что TuiAppOptions.startupNotice). */
+  /** Стартовое замечание ленты: первая строка при отказе наблюдателя каталога. */
   startupNotice?: string | null;
 };
 
@@ -395,8 +395,8 @@ export class JvApp {
   }
 
   /**
-   * Headless-сборка: тот же экран без TTY (тестовый harness). Порядок — как у
-   * старого TuiApp: подписки → состояние → фокус → замечание.
+   * Headless-сборка: тот же экран без TTY (тестовый harness). Порядок:
+   * подписки → состояние → фокус → замечание.
    */
   start(): void {
     if (this.stopped) return;

@@ -1,7 +1,7 @@
 // DisplayCells (CLI-TUI-6): общая мера ширины — та, на которую перешли
-// context-line, списки команд и кадровый рендерер. Тест держит контракт:
-// кириллица 1, combining 0, CJK/emoji 2, ZWJ-сцепки считаются как одно целое,
-// половина surrogate pair не появляется никогда.
+// context-line и списки команд (REPL-путь terminal/commands.ts, context-line.ts).
+// Тест держит контракт: кириллица 1, combining 0, CJK/emoji 2, ZWJ-сцепки считаются
+// как одно целое, половина surrogate pair не появляется никогда.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';

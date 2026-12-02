@@ -10,8 +10,7 @@ import { effect } from '@jsvision/ui';
 
 import { PERSONAL_SCOPE_KEY, projectScopeKey, CatalogStore } from '../src/catalog/store.ts';
 import type { RecentOpenRecord } from '../src/config.ts';
-import { bindCatalog } from '../src/tui/jsvision/catalog-adapter.ts';
-import { relTimeText } from '../src/tui/view.ts';
+import { bindCatalog, relTimeText } from '../src/tui/jsvision/catalog-adapter.ts';
 import type { RecentSource } from '../src/tui/contracts.ts';
 
 const NOW = new Date('2026-12-01T12:00:00Z');
@@ -53,7 +52,7 @@ test('scope-строки: «Личное» первой, счётчик — за
   const scopes = b.scopes.peek();
   assert.equal(scopes[0]!.scopeKey, PERSONAL_SCOPE_KEY);
   assert.equal(scopes[0]!.name, 'Личное');
-  // Порядок списка — «Личное» первой, дальше по имени (тот же, что в tui/app.ts).
+  // Порядок списка — «Личное» первой, дальше по имени.
   assert.deepEqual(scopes.map((s) => s.scopeKey), [PERSONAL_SCOPE_KEY, projectScopeKey('p1'), projectScopeKey('p2')]);
   const p1 = scopes.find((s) => s.scopeKey === projectScopeKey('p1'))!;
   assert.equal(p1.name, 'Альфа');

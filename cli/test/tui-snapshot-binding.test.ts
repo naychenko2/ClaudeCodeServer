@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 
 import type { SessionSnapshot } from '../src/session/snapshot.ts';
 import { SnapshotBinding } from '../src/tui/snapshot-binding.ts';
-import { FakeLive, type CallLog } from './helpers/tui-harness.ts';
+import { FakeLive, type CallLog } from './helpers/jsvision-harness.ts';
 
 type Fixture = {
   binding: SnapshotBinding;

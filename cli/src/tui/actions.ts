@@ -1,8 +1,8 @@
-// TuiActions — общий шов обоих экранов к LiveSession и CommandRegistry (CLI-TUI-15).
+// TuiActions — шов экрана к LiveSession и CommandRegistry (CLI-TUI-15).
 // Наружу — именованные вызовы (openProject/openChat/runCommand/sendText/submitText/
-// answerPermission/interrupt), не TuiIntent и не Frame: новый экран сможет звать их
-// напрямую, старый — через тонкий адаптер. Pending-флаг открытия и цепочка Ctrl+C
-// живут здесь, а не в экземпляре View: два экрана одного процесса — один guard.
+// answerPermission/interrupt), не намерения и не кадры: экран зовёт их напрямую.
+// Pending-флаг открытия и цепочка Ctrl+C живут здесь, а не в экране:
+// REPL и TUI одного процесса — один guard.
 //
 // Отказ open/send/permission наружу не уходит необработанным rejection: он пишется в
 // ленту существующим reportCommandError и возвращается строкой результата вызова.

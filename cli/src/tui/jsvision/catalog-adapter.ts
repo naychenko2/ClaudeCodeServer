@@ -13,10 +13,24 @@
 
 import { signal, type Signal } from '@jsvision/ui';
 import { PERSONAL_SCOPE_KEY, type SearchOutcome } from '../../catalog/store.ts';
-import { relTimeText } from '../view.ts';
 import type { CatalogSource, RecentSource } from '../contracts.ts';
 
-const PERSONAL_NAME = 'Личное'; // та же подпись личного scope, что в tui/app.ts.
+const PERSONAL_NAME = 'Личное'; // подпись личного scope в списке чатов.
+
+/** Относительное время строки чата (тот же формат, что relTime в макете). */
+export function relTimeText(iso: string | null, now: Date): string {
+  if (!iso) return '';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  const date = new Date(ms);
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const pad = (value: number) => String(value).padStart(2, '0');
+  if (sameDay(date, now)) return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (sameDay(date, new Date(now.getTime() - 86400000))) return 'вчера';
+  if (now.getTime() - ms < 300 * 86400000) return `${pad(date.getDate())}.${pad(date.getMonth() + 1)}`;
+  return String(date.getFullYear());
+}
 
 export type ScopeRow = { scopeKey: string; projectId: string; name: string; chatCount: number };
 export type ChatRow = { id: string; name: string; timeText: string };
@@ -34,7 +48,7 @@ export type CatalogBinding = {
   selectScope(scopeKey: string): void;
   /** Подписаться на стор (один раз на binding): повторный вызов не плодит слушателя. */
   subscribe(): void;
-  /** Локальный фильтр текущего scope (тот же текст, что сужает список в tui/app.ts). */
+  /** Локальный фильтр текущего scope (тот же текст, что сужает список чатов). */
   setFilter(text: string): void;
   /** Глобальный поиск: результат — честный SearchOutcome (complete остаётся). */
   runSearch(query: string): SearchOutcome;
@@ -77,7 +91,7 @@ export function bindCatalog(options: BindCatalogOptions): CatalogBinding {
       // Счётчик — отдельный projectChatCount: до загрузки он сам опирается на sessionCount DTO.
       rows.push({ scopeKey, projectId, name: project.name, chatCount: catalog.projectChatCount(projectId) });
     }
-    // «Личное» первой, дальше по имени — тот же порядок списка, что в tui/app.ts.
+    // «Личное» первой, дальше по имени — порядок списка чатов.
     rows.sort((a, b) =>
       a.scopeKey === PERSONAL_SCOPE_KEY ? -1 : b.scopeKey === PERSONAL_SCOPE_KEY ? 1 : a.name < b.name ? -1 : 1,
     );

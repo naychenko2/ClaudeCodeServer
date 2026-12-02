@@ -1,8 +1,7 @@
 // SnapshotBinding — единственное место, где снимник живой сессии входит в экран
-// (CLI-TUI-15). Подписка на LiveScreen и revision-guard здесь, а не в экземпляре
-// View: старый TuiApp и будущий JSVision FeedView одного процесса получают снимки
-// через один binding, и поздний кадр старого поколения не перетирает свежий вид ни у
-// одного из них.
+// (CLI-TUI-15). Подписка на LiveScreen и revision-guard здесь, а не в экране:
+// экран получает снимки через один binding, и поздний кадр старого поколения не
+// перетирает свежий вид.
 //
 // Что binding НЕ делает: не рисует и не знает про кадры. Он держит current —
 // последний принятый снимник — и на каждый принятый зовит listener владельца.
@@ -54,7 +53,7 @@ export class SnapshotBinding {
 
   /**
    * Снимник применяется по revision: поздний кадр старого поколения для того же
-   * чата не перетирает вид. Это ровно тот guard, что был в TuiApp.onSnapshot.
+   * чата не перетирает вид.
    */
   private apply(snapshot: SessionSnapshot): void {
     if (snapshot.revision < this.current.revision) return;

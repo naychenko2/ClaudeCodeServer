@@ -873,18 +873,21 @@ const NO_OPEN_CHAT_HINT = 'Сначала откройте чат: /chats → /o
 type CurrentSettings = { model: string | null; mode: string | null; personaId: string | null };
 
 /**
- * Текущие настройки открытого чата: то, что знает живой канал (он видел session_started
- * и ответы смены), иначе — DTO момента открытия. Ничего не додумывается: null остаётся
- * null, и строка говорит «неизвестно» — то, что действительно известно.
+ * Текущие настройки открытого чата — по полям (тот же порядок, что currentSettingsView
+ * экрана): живое поле старше, неизвестное живому берётся из DTO этого же чата. Целиком
+ * один источник (прежняя форма) был дефектом: режим приходит живым кадром session_started,
+ * а тот кадр собеседника на wire не несёт вовсе — при персоне в DTO /persona говорила
+ * «неизвестно», хотя экран её показывал. Ничего не додумывается: неизвестное в обоих
+ * источниках остаётся null, и строка говорит «неизвестно» — то, что действительно известно.
  */
 function currentSettings(c: CommandContext): CurrentSettings {
-  const live = c.session?.settings?.();
-  if (live !== null && live !== undefined) return live;
+  const live = c.session?.settings?.() ?? null;
   const chat = openChatOf(c);
+  const known = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
   return {
-    model: typeof chat?.model === 'string' && chat.model !== '' ? chat.model : null,
-    mode: isSessionMode(chat?.mode) ? chat.mode : null,
-    personaId: typeof chat?.personaId === 'string' && chat.personaId !== '' ? chat.personaId : null,
+    model: live?.model ?? known(chat?.model),
+    mode: live?.mode ?? (isSessionMode(chat?.mode) ? chat.mode : null),
+    personaId: live?.personaId ?? known(chat?.personaId),
   };
 }
 

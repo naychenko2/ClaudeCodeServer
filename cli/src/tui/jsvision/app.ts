@@ -1155,22 +1155,24 @@ export class JvApp {
   }
 
   /**
-   * Текущие настройки открытого чата — по полям: живое поле (канал видел session_started
-   * и ответы смены) старше, неизвестное живому поле берётся из DTO этого же чата (момент
-   * открытия или последний ответ смены). Целиком один источник (дефект 11e26191): режим
-   * приходит живым кадром, собеседника тот кадр на wire не несёт вовсе — строка оставалась
-   * пустой при назначенной персоне. Чата нет — null. Ничего не додумывается: неизвестное
-   * в обоих источниках остаётся null.
+   * Текущие настройки открытого чата — по полям, из снимника (последний принятый кадр):
+   * его model/mode/personaId — состояние контроллера на момент revision (тот же источник,
+   * что settings()), но пришедший через единственный канал вида с revision-guard — второго
+   * обхода мимо guard'а здесь нет. Живое поле старше, неизвестное живому берётся из DTO
+   * этого же чата (момент открытия или последний ответ смены): Целиком один источник —
+   * дефект 11e26191, режим приходит живым кадром, собеседника тот кадр на wire не несёт
+   * вовсе. Чата нет ни в снимнике, ни в контексте — null. Ничего не додумывается:
+   * неизвестное в обоих источниках остаётся null.
    */
   private currentSettingsView(): { model: string | null; mode: string | null; personaId: string | null } | null {
-    const live = this.options.live.settings?.() ?? null;
+    const snapshot = this.snapshotSignal.peek();
     const chat = this.options.commandContext.ctx.current.chat;
-    if (live === null && (chat === null || chat === undefined)) return null;
+    if (snapshot.sessionId === null && (chat === null || chat === undefined)) return null;
     const known = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
     return {
-      model: live?.model ?? known(chat?.model),
-      mode: live?.mode ?? known(chat?.mode),
-      personaId: live?.personaId ?? known(chat?.personaId),
+      model: known(snapshot.model) ?? known(chat?.model),
+      mode: known(snapshot.mode) ?? known(chat?.mode),
+      personaId: known(snapshot.personaId) ?? known(chat?.personaId),
     };
   }
 

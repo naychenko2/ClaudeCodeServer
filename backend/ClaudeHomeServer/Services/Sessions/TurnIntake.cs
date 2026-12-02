@@ -198,7 +198,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // прежней очередью, где drain штатно применит RefuseTurnAsync с его же текстом.
             if (allowMidTurnSteering
                 && SteeringAdapterFor(entry, SteerSource.Human, auto, systemDirective, senderPersonaId,
-                    agentDepth, attachedPaths, statusSnapshot, loopActive) is { } steerAdapter
+                    agentDepth, attachedPaths, statusSnapshot, loopActive, entry.Process) is { } steerAdapter
                 && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null
                 // Имена человека на этой ветке гарантированно пустые (их отрезает предикат
                 // допуска) — нули явные, чтобы общий приём не доставал их из воздуха.
@@ -459,10 +459,12 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
     // делает ПОСЛЕ предиката — при допуске они не выполняются вовсе.
     // Поддержку уточнения (SupportsMidTurnInput/TranscriptOnServer) проверяет сам адаптер:
     // Unsupported/TurnEnded/WriteFailed ведут в прежнюю очередь.
+    // process — снимок entry.Process, взятый вызывающим ДО всякого await: в fence и в запись
+    // обязан идти один и тот же экземпляр адаптера, иначе номер страхует не тот ход.
     private ILlmSessionAdapter? SteeringAdapterFor(SessionEntry entry, SteerSource source,
         bool auto, bool systemDirective, string? senderPersonaId, int agentDepth,
         IReadOnlyList<string> attachedPaths, SessionStatus statusSnapshot, bool loopActive,
-        bool fencedAutoTurn = false)
+        ILlmSessionAdapter? process, bool fencedAutoTurn = false)
     {
         if (auto || systemDirective) return null;
         if (attachedPaths.Count != 0) return null;
@@ -490,7 +492,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // нет по построению, а привязку к нужному ходу даёт fenced-шов (номер хода) вместо
             // ожидателя. Допуск открывает только fenced-адаптер: нет его — прежняя очередь.
             if (entry.TurnWaiter is null
-                && !(fencedAutoTurn && entry.Process is ITurnFencedSteeringAdapter))
+                && !(fencedAutoTurn && process is ITurnFencedSteeringAdapter))
                 return null;
         }
         if (loopActive) return null;
@@ -503,7 +505,7 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
         if (entry.Info.TeamImplement is not null) return null;
         if (entry.Info.Participants is { Count: > 1 }) return null;
         if (_voice.ShouldRunLocalVoice(entry, auto: false, systemDirective: false, attachedPaths)) return null;
-        return entry.Process;
+        return process;
     }
 
     // W2-INTAKE: полный child-route вердикт, который SendDirectAsync применяет перед стартом
@@ -1286,19 +1288,28 @@ public sealed class TurnIntake : ITurnStarter, Team.ITeamTurnIntake
             // и fenced-адаптер. Ожидателя у такого хода нет, поэтому старый предикат его не
             // пускает: расслабление действует ровно на этот случай и ровно через fence, где
             // номер хода — единственная привязка вместо ожидателя.
+            // R1-3 (доработка ревью 76bf9684): снимок адаптера и его номера хода — ДО проверки
+            // маркера, которую номер страхует, и до всякого await. Позднее чтение
+            // entry.Process.SubmittedTurnSeq после SteeringRefusalAsync могло увидеть уже
+            // СЛЕДУЮЩИЙ ход B на том же адаптере: маркер A ещё пропускал допуск, а fence получал
+            // номер B и принимал запись в B (человеческий ход) — привязки к A не оставалось.
+            // Поэтому номер снимается первым, а тот же экземпляр адаптера уходит и в fence, и в
+            // запись (SteeringAdapterFor получает его снимком, а не перечитывает entry.Process).
+            var processSnapshot = entry.Process;
+            var fencedTurnSeq = processSnapshot?.SubmittedTurnSeq;
             var fencedAutoTurn = mode == DeliveryMode.Steer && allowTaskExecutorAutoSteer
                 && entry.ActiveTaskExecutorAutoTurn && status is SessionStatus.Working
-                && entry.Process is ITurnFencedSteeringAdapter;
+                && processSnapshot is ITurnFencedSteeringAdapter;
             if (mode == DeliveryMode.Steer
                 && SteeringAdapterFor(entry, SteerSource.Agent, auto: false, systemDirective,
                     senderPersonaId, agentDepth, [], status,
                     loopActive: entry.Info.WorkLoop is not null,
-                    fencedAutoTurn: fencedAutoTurn) is { } steerAdapter
+                    process: processSnapshot, fencedAutoTurn: fencedAutoTurn) is { } steerAdapter
                 && await SteeringRefusalAsync(sessionId, entry, senderUserId) is null
                 && await TrySteerIntakeAsync(sessionId, entry, SteerSource.Agent, steerAdapter, text,
                     [], senderPersonaId, senderOrigin, senderChatName, staffNote: null, senderUserId,
                     agentDepth, senderConnectionId: null,
-                    fencedExpectedTurnSeq: fencedAutoTurn ? entry.Process!.SubmittedTurnSeq : null))
+                    fencedExpectedTurnSeq: fencedAutoTurn ? fencedTurnSeq : null))
             {
                 // Блок явный: у if с многострочным условием одно предложение тела — любая
                 // вставленная позже строка сделала бы return безусловным (проверено на

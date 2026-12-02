@@ -1159,6 +1159,70 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
         ((object?)GetTurnWaiter(entry)).Should().BeNull();
     }
 
+    // ─── R1-3 (доработка ревью 76bf9684). Переход A→B до снимка expected: в B не пишем ──
+    // Один экземпляр адаптера ведёт сначала auto-ход A (seq=7, маркер взведён), затем ход B
+    // (seq=8). Переход A→B выполняется на SteeringRefusalAsync — это окно между проверкой
+    // маркера A и поздним чтением entry.Process.SubmittedTurnSeq старой версии. Снимок номера
+    // обязан быть снят ДО проверки маркера и относиться к тому же адаптеру, что уходит в запись:
+    // иначе fence получит номер B и примет уточнение в чужой ход. Проверяются оба варианта B:
+    //   • auto B (secondTurnIsAuto=true) — маркер снова взведён (другой auto-ход исполнителя);
+    //   • human B (secondTurnIsAuto=false) — маркер снят (не-auto ход).
+    // Исход один: одна Agent-очередь без Interrupt, нового ожидателя и нового хода.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TaskExecutorAutoSteer_NextTurnBeforeSnapshot_DoesNotWriteIntoB(bool secondTurnIsAuto)
+    {
+        var (session, entry, adapter, fenced) = await MkFencedSteerChatAsync(
+            "auto-next-before-snapshot-" + secondTurnIsAuto);
+        entry.ActiveTaskExecutorAutoTurn = true; // A — auto-ход исполнителя, seq=7
+        long? expectedSeen = null;
+        var written = new List<string>();
+        fenced.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()))
+            .Returns<string, string, long>((text, _, expected) =>
+            {
+                expectedSeen ??= expected; // fence зовётся ровно один раз
+                // Контракт ClaudeSession под _stdinLock: expected == SubmittedTurnSeq == LastTurnSeq.
+                if (expected != adapter.Object.SubmittedTurnSeq) return Task.FromResult(SteerOutcome.TurnEnded);
+                written.Add(text);
+                return Task.FromResult(SteerOutcome.Accepted);
+            });
+
+        // Переход A→B ровно в окне SteeringRefusalAsync. Один раз: B подан — номер стал 8,
+        // у не-auto хода маркер снят, у auto B — снова взведён.
+        var swapped = 0;
+        SetPrivateField(IntakeOwner, "_settings", new SteeringSettingsProbe
+        {
+            OnZoneRefusal = () =>
+            {
+                if (Interlocked.Exchange(ref swapped, 1) != 0) return;
+                adapter.SetupGet(a => a.SubmittedTurnSeq).Returns(8L); // B подан до записи
+                entry.ActiveTaskExecutorAutoTurn = secondTurnIsAuto;
+            },
+        });
+
+        var result = await _sut.SendMessageAndWaitAsync(session.Id, SteerText, TimeSpan.Zero,
+            agentDepth: 1, mode: DeliveryMode.Steer, senderUserId: TestUserId,
+            allowTaskExecutorAutoSteer: true);
+
+        result.Should().BeOfType<SendAndWaitResult.Queued>(
+            "переход A→B до сильной привязки устаревшего номера — прежняя очередь");
+        expectedSeen.Should().Be(7L, "fence получил номер хода A, а не B");
+        written.Should().BeEmpty("в ход B записи нет: stdin B пуст");
+        _sut.GetPending(session.Id).Should().ContainSingle(p => p.Kind == PendingKind.Agent,
+            "одна Agent-очередь — нового хода нет");
+        UserMessagesInHistory(entry).Should().Be(0);
+        Sent<UserMessageMessage>().Should().BeEmpty();
+        fenced.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>()),
+            Times.Once);
+        AssertTrySteerNever(adapter);
+        adapter.Verify(a => a.Interrupt(), Times.Never, "очередь steer'а ход не рвёт");
+        adapter.Verify(a => a.SendMessageAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<int>(), It.IsAny<bool>()), Times.Never,
+            "нового хода нет — внешний result задачи остаётся один");
+        ((object?)GetTurnWaiter(entry)).Should().BeNull("нового ожидателя нет");
+    }
+
     // Шина события «человек ответил» того же контейнера, что резолвит фасад: для R1-4 нужен
     // отрицательный факт «auto-steer не есть ответ человека» (образец — HumanMessageAcceptedTests).
     private List<ClaudeHomeServer.Services.Turn.HumanMessageAccepted> SubscribeHumanMessageAccepted()
@@ -1214,8 +1278,15 @@ public sealed class TurnIntakeSteeringTests : SessionManagerTestBase
     {
         public string? ZoneRefusal { get; init; }
         public string? ChildRouteRefusal { get; init; }
+        // Действие на момент вердикта зоны — окно SteeringRefusalAsync между проверкой маркера
+        // auto-хода и записью в stdin: им тест двигает состояние хода (A→B).
+        public Action? OnZoneRefusal { get; init; }
 
-        internal override string? ZoneRefusalForTurn(SessionEntry entry) => ZoneRefusal;
+        internal override string? ZoneRefusalForTurn(SessionEntry entry)
+        {
+            OnZoneRefusal?.Invoke();
+            return ZoneRefusal;
+        }
         internal override Task<bool> CatchUpChildChatAsync(string sessionId, string ownerId) =>
             Task.FromResult(true);
         internal override string? ChildTurnRefusalFor(string ownerId, Session session) => ChildRouteRefusal;

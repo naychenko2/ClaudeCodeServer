@@ -1214,6 +1214,41 @@ test('R-SRV-1: доклад по имени чата-отправителя не
   assert.ok(!out.includes('Вы: готово'), 'доклад выдан за реплику человека');
 });
 
+test('CLI-W3-3: стиль строки задаёт источник: реплика человека — «userMessage», доклад — обычная строка', async () => {
+  // Тон ленты определяется там, где известен смысл (userMessageStyle), а не рендером по
+  // строке: проверка — стиль FeedLine в снимке на всех путях реплики и доклада.
+  const h = makeHarness({
+    feedBackedOutput: true,
+    history: [
+      storedUser('запись истории', 101),
+      { ...storedUser('доклад истории', 102), auto: true, senderChatName: 'Задача: собрать' } as unknown as StoredMessage,
+      { kind: 'text', text: 'ответ' } as unknown as StoredMessage,
+    ],
+  });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  const styleOf = (text: string): string => {
+    const line = h.controller.snapshot().feed.find((l) => l.kind === 'print' && l.text === text);
+    return line && line.kind === 'print' ? line.style : '—нет строки—';
+  };
+
+  // Сохранённая реплика из истории и сохранённый же доклад — по признаку служебного, не по тексту.
+  assert.equal(styleOf('Вы: запись истории'), 'userMessage', 'сохранённая реплика не получила стиль реплики');
+  assert.equal(styleOf('Из «Задача: собрать»: доклад истории'), 'plain', 'сохранённый доклад помечен репликой человека');
+
+  // Живая локальная реплика (send → started) и живая доставка из другого клиента.
+  await h.controller.send('локальная');
+  assert.equal(styleOf('Вы: локальная'), 'userMessage', 'локальная реплика не получила стиль реплики');
+  h.hub.emit(userMessage('привет', 201));
+  assert.equal(styleOf('Вы: привет'), 'userMessage', 'живая реплика не получила стиль реплики');
+  h.hub.emit(userMessage('доклад', 202, { auto: true, senderChatName: 'Задача: собрать' }));
+  assert.equal(styleOf('Из «Задача: собрать»: доклад'), 'plain', 'живой доклад помечен репликой человека');
+
+  // Ответ и служебные строки — не реплики: их стиль остаётся прежним.
+  assert.equal(styleOf('Ответ: ответ'), 'plain', 'ответ истории помечен репликой человека');
+});
+
 test('R-Tail: live-доставка с маркером печатается без маркера и без «Авто:»', async () => {
   const h = makeHarness();
   await h.controller.open(SESSION);

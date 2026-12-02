@@ -114,14 +114,16 @@ export const STATUS_ROLE_KEYS: Record<StatusRoleName, 'statusSuccessText' | 'sta
   warning: 'statusWarningText',
   error: 'statusErrorText',
 };
-export type AiHomeTheme = Theme & Record<(typeof STATUS_ROLE_KEYS)[StatusRoleName], ThemeRole>;
+/** Имя роли реплики человека в ленте (CLI-W3-3) — вне STATUS_ROLE_KEYS: это не статус. */
+export const USER_MESSAGE_ROLE_KEY = 'userMessage';
+export type AiHomeTheme = Theme & Record<(typeof STATUS_ROLE_KEYS)[StatusRoleName] | typeof USER_MESSAGE_ROLE_KEY, ThemeRole>;
 
 // Роль-патчи обеих тем: известные роли библиотеки (меню, окна, выбор, кнопки, поля) —
 // явными значениями вместо производных от accent; статусные тексты — своими именами.
 // Форма патча — та же, что у неэкспортируемого RoleOverrides библиотеки: роль опциональна,
 // поле внутри роли — опционально; extra-поля window/desktop сохраняются через Theme[K].
 type RolePatches = { readonly [K in keyof Theme]?: Partial<Theme[K]> };
-type AiRoleOverrides = RolePatches & Record<(typeof STATUS_ROLE_KEYS)[StatusRoleName], ThemeRole>;
+type AiRoleOverrides = RolePatches & Record<(typeof STATUS_ROLE_KEYS)[StatusRoleName] | typeof USER_MESSAGE_ROLE_KEY, ThemeRole>;
 
 function aiRoleOverrides(mode: 'light' | 'dark', t: Tokens): AiRoleOverrides {
   // Хоткей глобальных плашек — тёплый accent-тон, читаемый на самой плашке:
@@ -181,6 +183,13 @@ function aiRoleOverrides(mode: 'light' | 'dark', t: Tokens): AiRoleOverrides {
     statusWorkingText: { fg: t.planText, bg: t.bgCard },
     statusWarningText: { fg: t.warningText, bg: t.bgCard },
     statusErrorText: { fg: t.dangerText, bg: t.bgCard },
+
+    // Реплика человека в ленте (CLI-W3-3): выделяется плашкой — bgSelected (та же
+    // плашка панели, что у кнопок: текст primary на ней 9,60/10,09) с основным текстом
+    // окна. Роль вне статусных: это не серьёзность, а принадлежность строки; знак
+    // строке не добавляется — различимость держит метка «Вы: » (userMessageLabel),
+    // фон и цвет — только носитель, никогда не единственный.
+    userMessage: { fg: t.textPrimary, bg: t.bgSelected },
   };
 }
 
@@ -237,4 +246,15 @@ export function statusRole(ctx: DrawContext, kind: StatusRoleName): ThemeRole {
   const own = (ctx.role as (name: string) => ThemeRole | undefined)(STATUS_ROLE_KEYS[kind]);
   if (own !== undefined) return own;
   return kind === 'warning' ? ctx.role('warningText') : kind === 'error' ? ctx.role('dangerText') : ctx.role('staticText');
+}
+
+/**
+ * Роль реплики человека в активном кадре (CLI-W3-3): та же схема читателя, что у
+ * statusRole. Чужая тема (тестовые стенды на defaultTheme) её не имеет — откат к face
+ * активного окна: фон тот же, что у остальных строк, и проверка фона в кадре краснеет
+ * ровно когда роли нет (тест темы поднимает кадр на aiHomeThemes).
+ */
+export function userMessageRole(ctx: DrawContext): ThemeRole {
+  const own = (ctx.role as (name: string) => ThemeRole | undefined)(USER_MESSAGE_ROLE_KEY);
+  return own ?? ctx.role('window');
 }

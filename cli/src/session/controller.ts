@@ -484,6 +484,16 @@ export function userMessageLabel(message: UserMessageOrigin): string {
 }
 
 /**
+ * Стиль строки реплики (CLI-W3-3): тон ленты определяется там, где известен смысл, —
+ * реплика человека несёт стиль 'userMessage' (в ленте — роль userMessage темы), служебный
+ * доклад — обычная строка. Различает тот же признак, что и подпись (isServiceMessage):
+ * рендер строку по тексту не распознаёт.
+ */
+export function userMessageStyle(message: UserMessageOrigin): RendererStyle {
+  return isServiceMessage(message) ? 'plain' : 'userMessage';
+}
+
+/**
  * Записи истории → строки ленты (CLI-W3-2): ОДНА разметка для снимка в ленту TUI и для
  * печати /history (terminal/commands.ts printHistory). Строки ровно те, что печатались
  * в REPL с S2 ('Вы: '/'Ответ: '/'· инструмент:'/'· итог:', 'Ошибка хода:'), — лента
@@ -500,7 +510,7 @@ export function historyFeedLines(history: readonly StoredMessage[]): HistoryFeed
     if (!isRecord(item)) continue;
     switch (item.kind) {
       case 'user_message':
-        out.push({ kind: 'print', text: `${userMessageLabel(item)}${textOf(item.text)}`, style: 'plain' });
+        out.push({ kind: 'print', text: `${userMessageLabel(item)}${textOf(item.text)}`, style: userMessageStyle(item) });
         break;
       case 'text':
         out.push({ kind: 'print', text: `Ответ: ${textOf(item.text)}`, style: 'plain' });
@@ -1194,7 +1204,7 @@ export class ChatSessionController implements LiveSession {
     this.turns.enter(sessionId);
     if (outcome === 'started') {
       // Отправитель своей реплики с сервера не получает (senderConnectionId) — печатаем сами.
-      this.printLine(`Вы: ${trimmed}`);
+      this.printLine(`Вы: ${trimmed}`, 'userMessage');
       this.flushOut();
       return;
     }
@@ -1777,7 +1787,7 @@ export class ChatSessionController implements LiveSession {
         // auto/senderChatName, а не по наличию метки времени (см. isServiceMessage).
         if (this.markUserMessage(message)) {
           const wasQueued = this.dropPending(message.text);
-          this.printLine(`${userMessageLabel(message)}${message.text}`);
+          this.printLine(`${userMessageLabel(message)}${message.text}`, userMessageStyle(message));
           // Сообщение снялось из снимка очереди: остаток очереди — то, что ещё ждёт.
           if (wasQueued) this.renderPendingQueue();
         }

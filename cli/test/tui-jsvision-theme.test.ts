@@ -94,6 +94,7 @@ const PAIRS: Record<'light' | 'dark', RolePair[]> = {
     { role: 'statusSelected', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
     { role: 'statusErrorText', fg: 'c-diff-rem-text', bg: 'c-bg-card', min: 5.2 },
     { role: 'statusSuccessText', fg: 'c-diff-add-text', bg: 'c-bg-card', min: 5.2 },
+    { role: 'userMessage', fg: 'c-text-primary', bg: 'c-bg-selected', min: 5.2 },
     { role: 'statusWarningText', fg: 'c-warning-text', bg: 'c-bg-card', min: 4.5, why: 'янтарного текста ≥5,2 на светлом карточном фоне в существующих токенах нет; смысл несёт маркер' },
     { role: 'statusWorkingText', fg: 'c-plan-text', bg: 'c-bg-card', min: 5.2 },
   ],
@@ -118,6 +119,7 @@ const PAIRS: Record<'light' | 'dark', RolePair[]> = {
     { role: 'statusSelected', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
     { role: 'statusErrorText', fg: 'c-danger-text', bg: 'c-bg-card', min: 5.2 },
     { role: 'statusSuccessText', fg: 'c-success-text', bg: 'c-bg-card', min: 5.2 },
+    { role: 'userMessage', fg: 'c-text-primary', bg: 'c-bg-selected', min: 5.2 },
     { role: 'statusWarningText', fg: 'c-warning-text', bg: 'c-bg-card', min: 5.2 },
     { role: 'statusWorkingText', fg: 'c-plan-text', bg: 'c-bg-card', min: 5.2 },
   ],
@@ -186,10 +188,11 @@ test('статус ленты дублирован маркером: цвет н
     { kind: 'error', text: 'отказ' },
   ]), 40);
   const marked = rows.map((row) => ({ text: feedRowText(row), tone: row.tone }));
+  // CLI-W3-3: рядовая строка — без маркера (запасной «› » убран); служебные знаки ровно те.
   const expect: Array<{ prefix: string; tone: string }> = [
     { prefix: '! ', tone: 'error' },
     { prefix: '✓ ', tone: 'success' },
-    { prefix: '› ', tone: 'primary' },
+    { prefix: '', tone: 'primary' },
     { prefix: '· ', tone: 'error' },
     { prefix: '· ', tone: 'muted' },
     { prefix: '! ', tone: 'error' },
@@ -200,4 +203,11 @@ test('статус ленты дублирован маркером: цвет н
     assert.ok(row.text.startsWith(want.prefix), `строка ${i}: маркер не «${want.prefix}» — ${JSON.stringify(row.text)}`);
     assert.equal(row.tone, want.tone, `строка ${i}: тон не ${want.tone}`);
   });
+  // Рядовая строка — ровно свой текст, без какого бы то ни было префикса (CLI-W3-3).
+  assert.equal(marked[2]!.text, 'обычная', 'рядовая строка получила префикс');
+});
+
+test('CLI-W3-3: рендер ленты не рисует цветовых литералов — цвета только из ролей темы', () => {
+  const source = fs.readFileSync(path.resolve(import.meta.dirname, '../src/tui/jsvision/feed-view.ts'), 'utf8');
+  assert.ok(!/['"`]#[0-9A-Fa-f]{3,8}['"`]/.test(source), 'в feed-view.ts найден цветовой литерал');
 });

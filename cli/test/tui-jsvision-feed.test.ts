@@ -5,13 +5,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { resolveCapabilities, type ScreenBuffer } from '@jsvision/core';
+import { resolveCapabilities, type Color, type ScreenBuffer, type Theme } from '@jsvision/core';
 import { at, createEventLoop, Group, signal, stringWidth } from '@jsvision/ui';
 
 import type { StoredMessage } from '../src/protocol/storedMessages.ts';
 import { historyFeedLines } from '../src/session/controller.ts';
 import { createFeedScroller, feedRowText, feedRows } from '../src/tui/jsvision/feed-view.ts';
 import type { FeedLine, SessionSnapshot } from '../src/session/snapshot.ts';
+import { aiHomeThemes } from '../src/tui/jsvision/theme.ts';
 import { makeJvHarness } from './helpers/jsvision-harness.ts';
 
 const caps = resolveCapabilities({ env: {}, platform: 'linux' }).profile;
@@ -33,14 +34,26 @@ function rowsToText(buffer: ScreenBuffer): string[] {
   });
 }
 
-function stand(width: number, height: number, snapshot: SessionSnapshot) {
+function stand(width: number, height: number, snapshot: SessionSnapshot, theme?: Theme) {
   const snap = signal(snapshot);
   const scroller = createFeedScroller(snap);
   const root = new Group();
   root.add(at(scroller, 0, 0, width, height));
-  const loop = createEventLoop({ width, height }, { caps });
+  const loop = createEventLoop({ width, height }, { caps, theme });
   loop.mount(root);
-  return { loop, scroller, snap, frame: (): string[] => rowsToText(loop.renderRoot.buffer()) };
+  const buffer = (): ScreenBuffer => loop.renderRoot.buffer();
+  return { loop, scroller, snap, buffer, frame: (): string[] => rowsToText(buffer()) };
+}
+
+/** Строка кадра и её колонка по тексту строки; bg клетки — фактический фон кадра. */
+function cellBg(buffer: ScreenBuffer, needle: string): Color {
+  const rows = rowsToText(buffer);
+  const y = rows.findIndex((row) => row.includes(needle));
+  assert.ok(y >= 0, `«${needle}» не в кадре`);
+  const x = rows[y]!.indexOf(needle);
+  const cell = buffer.get(x, y);
+  assert.ok(cell !== undefined, `клетка «${needle}» не найдена`);
+  return cell.bg;
 }
 
 test('строка ленты не оставляет OSC/CSI-мусора в кадре: report.txt, а не report]0;owned.txt', () => {
@@ -115,6 +128,7 @@ test('открытый поток в ленте: ответ ровно один 
   assert.equal(count('вторая часть'), 1, `«вторая часть» в кадре ${count('вторая часть')} раза`);
   const idx = (needle: string): number => frame.findIndex((row) => row.includes(needle));
   assert.ok(idx('первая') >= 0, 'первая часть ответа не в кадре');
+  // Гостевая строка — print без маркера (CLI-W3-3): её имя несёт текст «Гость: ».
   assert.ok(idx('Гость: привет') > idx('первая'), 'гостевая строка не после первой части ответа');
   assert.ok(idx('вторая часть') > idx('Гость: привет'), 'вторая часть не после гостевой строки');
   // Открытая часть помечена каретой на конце строки (эталон view.ts:231-235),
@@ -212,6 +226,68 @@ test('CLI-W3-2: строки seeded-истории при 40 колонках о
   const widths = rows.map((row) => stringWidth(feedRowText(row)));
   assert.ok(widths.every((w) => w <= 40), `есть строка шире области: max ${Math.max(...widths)}`);
   assert.ok(rows.length > history.length, 'длинные строки истории не перенесены');
+});
+
+// ── CLI-W3-3 (лента без «›», реплики — ролью, служебные — знаками).
+
+test('CLI-W3-3: рядовые строки и ответ без декоративного префикса; служебные — ровно «! », «✓ », «· »', () => {
+  const rows = feedRows(snapshotOf([
+    { kind: 'print', text: 'обычная строка', style: 'plain' },
+    { kind: 'print', text: 'Вы: реплика «›» в тексте остаётся', style: 'userMessage' },
+    { kind: 'print', text: 'упал', style: 'error' },
+    { kind: 'print', text: 'готово', style: 'success' },
+    { kind: 'status', text: 'обрыв связи', style: 'error', event: true },
+    { kind: 'stream', text: 'часть ответа' },
+    { kind: 'endStream' },
+  ]), 40);
+  const texts = rows.map((row) => feedRowText(row));
+  assert.ok(texts.includes('обычная строка'), 'рядовая строка получила префикс');
+  // «›» в тексте — содержимое, а не маркер: он остаётся ровно там, где был.
+  assert.ok(texts.includes('Вы: реплика «›» в тексте остаётся'), '«›» в тексте реплики вырезан');
+  assert.ok(texts.includes('! упал'), 'ошибка потеряла «! »');
+  assert.ok(texts.includes('✓ готово'), 'успех потерял «✓ »');
+  assert.ok(texts.includes('· обрыв связи'), 'status-событие потеряло «· »');
+  // Поток ответа — не print-строка: его маркер продолжения «│ » остаётся (он рисует
+  // границу потока, а не украшает рядовую строку).
+  assert.ok(texts.includes('│ часть ответа'), 'поток ответа потерял маркер продолжения');
+  assert.ok(!texts.some((t) => t.startsWith('› ')), 'лента добавила декоративный «› »');
+});
+
+test('CLI-W3-3: перенос по фактической ширине префикса: без маркера — вся ширина, маркер занимает 2 колонки', () => {
+  const text = 'а'.repeat(40);
+  const plain = feedRows(snapshotOf([{ kind: 'print', text, style: 'plain' }]), 40);
+  assert.equal(plain.length, 1, '40-символьная строка без маркера перенесена — замерил её по width-2');
+  assert.equal(stringWidth(feedRowText(plain[0]!)), 40, 'строка без маркера заняла не всю область');
+  const marked = feedRows(snapshotOf([{ kind: 'print', text, style: 'error' }]), 40);
+  assert.equal(marked.length, 2, 'строка с маркером не перенесена на width минус маркер');
+  assert.ok(marked.every((row) => stringWidth(feedRowText(row)) <= 40), 'строка с маркером вышла за область');
+});
+
+test('CLI-W3-3: реплика в кадре — «Вы:» текстом и фоном роли userMessage в обеих темах; доклады — без него', () => {
+  for (const mode of ['light', 'dark'] as const) {
+    const theme = aiHomeThemes[mode];
+    // Живая и сохранённая реплика приходят в ленту стилем 'userMessage' от источника
+    // (controller); доклады другого клиента и автосообщения — 'plain' (userMessageStyle).
+    const s = snapshotOf([
+      { kind: 'print', text: 'Вы: живая реплика', style: 'userMessage' },
+      { kind: 'print', text: 'Вы: реплика из истории', style: 'userMessage' },
+      { kind: 'print', text: 'Из «Задача: собрать».: доклад', style: 'plain' },
+      { kind: 'print', text: 'Авто: служебный доклад', style: 'plain' },
+      { kind: 'print', text: 'обычная строка', style: 'plain' },
+    ]);
+    const st = stand(40, 10, s, theme);
+    const buf = st.buffer();
+    assert.equal(cellBg(buf, 'Вы: живая реплика'), theme.userMessage.bg, `${mode}: живая реплика не получила фон роли userMessage`);
+    assert.equal(cellBg(buf, 'Вы: реплика из истории'), theme.userMessage.bg, `${mode}: сохранённая реплика не получила фон роли userMessage`);
+    for (const plain of ['Из «Задача: собрать».', 'Авто:', 'обычная строка']) {
+      assert.equal(cellBg(buf, plain), theme.window.bg, `${mode}: «${plain}» получила фон реплики человека`);
+    }
+    // При одинаковых цветах текста (role fg = текст окна) типы строк различимы метками.
+    const frame = st.frame();
+    assert.ok(frame.some((row) => row.trimStart().startsWith('Вы: ')), 'метка «Вы: » не в кадре');
+    assert.ok(frame.some((row) => row.trimStart().startsWith('Из «')), 'метка доклада «Из «…»» не в кадре');
+    assert.ok(frame.some((row) => row.trimStart().startsWith('Авто:')), 'метка «Авто:» не в кадре');
+  }
 });
 
 test('CLI-W3-2: первый кадр с историей показывает её конец; Home в ленте ведёт к началу', async () => {

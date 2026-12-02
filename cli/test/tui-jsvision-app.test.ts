@@ -232,7 +232,8 @@ test('cycle вкладок, resize 120→50→80 и смена темы: чер�
     await settle();
     for (let i = 0; i < 3; i += 1) h.wheel(60, 15, 'up');
     await settle();
-    const token = (line: string): string => /› (строка-ленты-\d+)/.exec(line)?.[1] ?? '';
+    // CLI-W3-3: строки ленты без маркера «› » — тонок сам текст строки.
+    const token = (line: string): string => /(строка-ленты-\d+)/.exec(line)?.[1] ?? '';
     const scrolled = h.frame();
     const firstFeedToken = scrolled.map(token).find((t) => t.length > 0) ?? '';
     assert.ok(firstFeedToken.length > 0, 'после прокрутки в ленте нет ни одной строки');
@@ -1276,13 +1277,14 @@ test('CLI-W3-2: выше конца новые сообщения не двиг�
     h.live.presentExternal({ kind: 'print', text: 'строка 61', style: 'plain' });
     await settle();
     const held = h.frame();
+    // CLI-W3-3: якорь ищется по тексту строки: маркера «› » в ленте больше нет.
     const firstFeedRow = (rows: string[]): string =>
-      rows.map((r) => /› (строка \d+)/.exec(r)?.[1]).find((t) => t !== undefined) ?? '';
+      rows.map((r) => /(строка \d+)/.exec(r)?.[1]).find((t) => t !== undefined) ?? '';
     assert.equal(firstFeedRow(held), firstFeedRow(anchored), 'новое сообщение сдвинуло видимый якорь выше конца');
     assert.ok(held.some((row) => row.includes('↓ новые сообщения')), 'маркер «↓ новые сообщения» не появился');
     // Возврат к концу — End в ленте (фокус на ленте): последняя строка видна, маркера нет.
     // Клик по первой видимой строке ленты: hit-test поднимается к focusable-родителю.
-    const visible = /› (строка \d+)/.exec(held.join('\n'))?.[1] ?? '';
+    const visible = /(строка \d+)/.exec(held.join('\n'))?.[1] ?? '';
     const pos = h.locate(visible);
     assert.ok(visible.length > 0 && pos !== null, 'строки ленты нет в кадре — клик поставить негде');
     h.click(pos.x, pos.y);

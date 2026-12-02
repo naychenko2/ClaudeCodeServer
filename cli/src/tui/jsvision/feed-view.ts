@@ -21,28 +21,33 @@ import type { AttrMask, Color } from '@jsvision/core';
 import { sanitizeForTerminal } from '../../terminal/sanitize.ts';
 import type { SessionSnapshot } from '../../session/snapshot.ts';
 import type { RendererStyle } from '../../terminal/renderer.ts';
-import { statusRole } from './theme.ts';
+import { statusRole, userMessageRole } from './theme.ts';
 import { markdownSpans, type MarkdownSpan } from './markdown.ts';
 
 /**
- * Тон строки ленты — семантический, не цвет: цвет резолвится в draw из статусной роли
- * темы (CLI-W2-4), смысл несёт маркер ('! ', '✓ ', '· ', '› ') и текст.
+ * Тон строки ленты — семантический, не цвет: цвет и фон резолвятся в draw из ролей темы
+ * (CLI-W2-4, CLI-W3-3), смысл несёт маркер ('! ', '✓ ', '· ') и текст. 'user' — реплика
+ * человека (CLI-W3-3): тон приходит со стилем 'userMessage' от источника строки
+ * (controller.userMessageStyle), а не распознаётся рендером по тексту.
  */
-type FeedTone = 'primary' | 'muted' | 'error' | 'success';
+type FeedTone = 'primary' | 'muted' | 'error' | 'success' | 'user';
 
 /**
  * Стиль строки снимка → тон ленты (CLI-W2-4): существующий словарь статусов
  * (RendererStyle тех же префиксов, что у REPL-презентера: '! ', '✓ '), а не новая
  * схема. Маркер print-строки следует тону: 'error' → '! ', 'success' → '✓ ' — тот же
  * знак, что печатает inline-путь; status-событие сохраняет '· ' — его знак состояния,
- * цвет добавляет серьёзность, текст — исход.
+ * цвет добавляет серьёзность, текст — исход. 'userMessage' → 'user': рядовые строки
+ * декоративного префикса не получают (CLI-W3-3: запасной '› ' убран) — реплика
+ * различима меткой «Вы: » и фоном роли, а не знаком.
  */
 const TONE_BY_STYLE: Partial<Record<RendererStyle, FeedTone>> = {
   error: 'error',
   success: 'success',
   muted: 'muted',
+  userMessage: 'user',
 };
-/** Префикс print-строки по тону — те же маркеры, что у renderer.PREFIX. */
+/** Префикс print-строки по тону — только служебные знаки, что у renderer.PREFIX. */
 const PRINT_PREFIX: Partial<Record<FeedTone, string>> = {
   error: '! ',
   success: '✓ ',
@@ -67,7 +72,9 @@ export function feedRowText(row: FeedRow): string {
  * streamTail снимка — тот же текст,
  * что куски в feed: отдельной строкой его нет — ответ в ленте ровно один раз.
  * Каждая внешняя строка проходит sanitizeForTerminal ДО переноса: мусор снимается до
- * замера ширины, иначе съел бы место под текст. Префикс 2 колонки; перенос — на width-2.
+ * замера ширины, иначе съел бы место под текст. Перенос — на width минус фактическая
+ * ширина префикса строки (CLI-W3-3): служебный маркер занимает 2 колонки, строка без
+ * маркера — все width.
  */
 export function feedRows(snapshot: SessionSnapshot, width: number): FeedRow[] {
   const out: FeedRow[] = [];
@@ -94,7 +101,7 @@ export function feedRows(snapshot: SessionSnapshot, width: number): FeedRow[] {
         // закрывается с кареткой — после строки он продолжится новой частью.
         flushStream(true);
         const tone = TONE_BY_STYLE[line.style] ?? 'primary';
-        emit(PRINT_PREFIX[tone] ?? '› ', line.text, tone);
+        emit(PRINT_PREFIX[tone] ?? '', line.text, tone);
         break;
       }
       case 'error':
@@ -143,7 +150,10 @@ function layoutSpans(spans: MarkdownSpan[], prefix: string, width: number): Feed
   }
   const rows: FeedSpan[][] = [];
   let searchFrom = 0;
-  for (const line of wrapText(fullText, Math.max(1, width - 2))) {
+  // Замер — по фактической ширине префикса (CLI-W3-3): строка без маркера получает
+  // всю область, с маркером — область минус маркер; глифы CJK меряются stringWidth.
+  const textWidth = Math.max(1, width - stringWidth(prefix));
+  for (const line of wrapText(fullText, textWidth)) {
     // Срез непрерывен и идёт после предыдущего: первый вход не раньше уже пройденного места.
     const at = line.length === 0 ? searchFrom : Math.max(searchFrom, fullText.indexOf(line, searchFrom));
     const row: FeedSpan[] = [{ text: prefix, attrs: Attr.none }];
@@ -191,24 +201,27 @@ export class FeedView extends View {
   draw(ctx: DrawContext): void {
     const win = ctx.role('window');
     const mutedFg = ctx.role('windowInactive').fg;
-    // Статусные тона — из статусных ролей темы (CLI-W2-4): тот же текст, что рисует
-    // маркер и строка, цвет — только носитель серьёзности, никогда не единственный.
-    const statusFg: Record<FeedTone, Color> = {
-      primary: win.fg,
-      muted: mutedFg,
-      error: statusRole(ctx, 'error').fg,
-      success: statusRole(ctx, 'success').fg,
+    // Тона — из ролей темы (CLI-W2-4): тот же текст, что рисует маркер и строка, цвет —
+    // только носитель серьёзности, никогда не единственный. Реплика человека (CLI-W3-3) —
+    // роль userMessage: её фон и текст, а не знак; без цвета строка различима меткой «Вы: ».
+    const user = userMessageRole(ctx);
+    const toneFace: Record<FeedTone, { fg: Color; bg: Color }> = {
+      primary: { fg: win.fg, bg: win.bg },
+      muted: { fg: mutedFg, bg: win.bg },
+      error: { fg: statusRole(ctx, 'error').fg, bg: win.bg },
+      success: { fg: statusRole(ctx, 'success').fg, bg: win.bg },
+      user: { fg: user.fg, bg: user.bg },
     };
     ctx.fill(' ', { fg: win.fg, bg: win.bg });
     const rows = feedRows(this.snapshot(), ctx.size.width);
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i]!;
-      const fg = statusFg[row.tone];
+      const face = toneFace[row.tone];
       // ctx.text применяет библиотечный sanitize буфера: оставшиеся C1 до терминала не дойдут.
       // Span'ы кладутся по позиции: x двигается на display-width предыдущего фрагмента.
       let x = 0;
       for (const span of row.spans) {
-        ctx.text(x, i, span.text, { fg, bg: win.bg, attrs: span.attrs });
+        ctx.text(x, i, span.text, { fg: face.fg, bg: face.bg, attrs: span.attrs });
         x += stringWidth(span.text);
       }
     }

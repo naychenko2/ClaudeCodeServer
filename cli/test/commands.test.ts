@@ -193,6 +193,45 @@ test('CLI-W2-2 c1: без аргумента — текущее и вариан�
   assert.match(out(), /Назначить: \/persona <n\|id>/);
 });
 
+test('Хвосты финала W2: currentSettings сливает по полям — живой режим жив, собеседник из DTO, когда его живой канал не знает', async () => {
+  // Состояние дефекта: чат открыт без собеседника; режим живой канал узнал из кадра
+  // session_started (тот кадр собеседника на wire не несёт вовсе), а собеседник появился
+  // в DTO этого же чата (смена на сервере, контекст перечитан). Целиком живой объект
+  // дал бы «неизвестно», хотя TUI эту персону показывает.
+  const CHAT: SessionDto = {
+    id: 's1', name: 'Чат с настройками', projectId: 'p1', status: 'active', updatedAt: '2026-12-01T10:00:00Z',
+    model: 'sonnet', mode: 'acceptEdits', personaId: null,
+  };
+  const { c, controller, hub, out } = makeLiveHarness([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: [CHAT] },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, method: 'GET', body: [] },
+    { match: /\/api\/personas\?scope=context&projectId=p1/, method: 'GET', body: PERSONAS },
+  ]);
+  const registry = createCommandRegistry();
+  const run = quietRunner(registry, c);
+  await run('/use', ['1']);
+  await run('/open', ['1']);
+  // Живой кадр идущего хода: режим факт сервера; собеседника этот кадр не несёт вовсе.
+  hub.emit({
+    type: 'session_started', sessionId: 's1', claudeSessionId: 'cs-1', isResume: false,
+    model: 'opus', mode: 'plan', cwd: null, toolCount: 0, mcpServers: null, provider: 'claude', capabilities: null, turnWorktree: null,
+  });
+  // Собеседник — в DTO этого же чата: ответ смены пришёл с другой стороны, контекст перечитан.
+  c.ctx.apply(c.ctx.nextGeneration(), { chat: { ...CHAT, personaId: 'per1' } });
+
+  await run('/persona');
+  assert.match(out(), /Собеседник чата · per1/, 'собеседник из DTO не показан');
+  assert.match(out(), /Софья · sofya · проект · сейчас/, 'текущий собеседник не отмечен в вариантах');
+  assert.ok(!out().includes('неизвестно'), 'живой объект целиком скрыл собеседника из DTO');
+
+  // Живое поле остаётся живым: режим из session_started не подменяется DTO.
+  await run('/mode');
+  assert.match(out(), /Режим прав · plan/, 'живой режим не показан');
+  assert.match(out(), /plan · сейчас/, 'живой режим не отмечен в вариантах');
+  assert.equal(controller.settings?.()?.mode, 'plan', 'живой режим не тот, что сказал ход');
+});
+
 test('CLI-W2-2 c3: отказ смены не меняет текущий выбор, не повторяет запрос и не становится rejection', async () => {
   const PROJECT = chatWithSettings();
   let puts = 0;

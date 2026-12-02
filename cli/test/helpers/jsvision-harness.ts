@@ -65,10 +65,12 @@ export class FakeLive implements LiveScreen {
   /**
    * Тестовый knob: какое «видел» живой канал. Нужен для состояния дефекта 11e26191 —
    * режим канал знает (такой его делает session_started), собеседника тот кадр на wire
-   * не несёт вовсе, а DTO чата его имеет.
+   * не несёт вовсе, а DTO чата его имеет. Тот же инвариант, что у контроллера: эти же
+   * поля входят в снимник и поднимают новый кадр (settings() и snapshot() не расходятся).
    */
   setSettingsForTest(settings: { model: string | null; mode: string | null; personaId: string | null } | null): void {
     this.settingsView = settings;
+    this.publish(settings ?? { model: null, mode: null, personaId: null });
   }
 
   settingsChanged(session: SessionDto): boolean {

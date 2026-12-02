@@ -11,8 +11,8 @@
 // Стенд — синтетика /srv/ccs/w3-synth (путь можно задать W3_DATA_DIR). Свои данные
 // спек подготавливает сам и возвращает как было в finally.
 
-import { test, expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
-import { api, collectConsoleErrors, login, type Api } from './helpers';
+import { test, expect, type APIRequestContext, type BrowserContext, type Page, type Response } from '@playwright/test';
+import { api, login, type Api } from './helpers';
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { dirname } from 'node:path';
@@ -62,12 +62,12 @@ async function setupAuth(context: BrowserContext, pid: string) {
 async function openChat(
   browser: any, sessionId: string,
   statuses?: { sessions: number[]; fidx: number[] },
-): Promise<{ context: BrowserContext; page: Page; historyResponses: any[]; ttfb: number | null }> {
+): Promise<{ context: BrowserContext; page: Page; historyResponses: any[]; ttfb: number | null; historyNames: string[] }> {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await setupAuth(context, projectId);
   const page = await context.newPage();
   const historyResponses: any[] = [];
-  page.on('response', async (res) => {
+  page.on('response', async (res: Response) => {
     const u = res.url();
     if (statuses && u.startsWith(BASE_URL)) {
       const path = new URL(u).pathname;

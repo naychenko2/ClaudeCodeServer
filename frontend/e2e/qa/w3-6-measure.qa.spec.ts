@@ -12,7 +12,7 @@
 // DOM-карточки первого кадра, JS heap, long tasks. Числа — в scripts/perf/artifacts/
 // w3-6-20261202/<сценарий>.jsonl.
 
-import { test, expect, type APIRequestContext, type Browser, type BrowserContext, type CDPSession, type Page } from '@playwright/test';
+import { test, expect, type APIRequestContext, type BrowserContext, type CDPSession, type Page } from '@playwright/test';
 import { api, collectConsoleErrors, login, type Api } from './helpers';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';

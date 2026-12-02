@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using ClaudeHomeServer.Protocol;
 using ClaudeHomeServer.Services.ChatSearch;
+using ClaudeHomeServer.Services.Turn;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ClaudeHomeServer.Tests.Services;
@@ -30,13 +31,14 @@ public class ChatSearchIndexerTests : IDisposable
     // Тайминги с запасом под загруженную машину: смысл проверок — порядок событий,
     // а не абсолютное время; тик 500 мс оставался бы «2 с» для снапшотов аккумулятора.
     private static ChatSearchIndexer NewIndexer(
-        IChatSearchSource source, ChatSearchIndex index, int tickMs = 500, int reconcileMs = 1000, int batch = 10) =>
+        IChatSearchSource source, ChatSearchIndex index, int tickMs = 500, int reconcileMs = 1000, int batch = 10,
+        ITurnEventBus? bus = null) =>
         new(source, index, new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ChatSearch:IndexerTickMs"] = tickMs.ToString(),
             ["ChatSearch:ReconcileIntervalMs"] = reconcileMs.ToString(),
             ["ChatSearch:ReconcileBatchChats"] = batch.ToString(),
-        }).Build(), NullLogger<ChatSearchIndexer>.Instance);
+        }).Build(), NullLogger<ChatSearchIndexer>.Instance, bus);
 
     // Источник истины тестов: живой перечень сессий, файлы «на диске» и счётчик чтений
     // по ключу — доказательство coalescing'а и отказа, а не косвенной выдачи.
@@ -334,5 +336,72 @@ public class ChatSearchIndexerTests : IDisposable
         {
             await indexer.StopAsync(default);
         }
+    }
+
+    // ---------- session/branched на шине ----------
+
+    [Fact]
+    public async Task SessionBranched_НеПлодитЗаписей_ИИндексируетВеткуПоЕёHistoryKey()
+    {
+        using var index = NewIndex();
+        var src = new FakeSource();
+        var bus = new FakeBus();
+        // reconcile — редкий: единственный стартовый прошёл до появления ветки, путь к
+        // индексу один — событие шины. Иначе тест прошёл бы и без события.
+        var indexer = NewIndexer(src, index, reconcileMs: 60000, bus: bus);
+        await indexer.StartAsync(default);
+        try
+        {
+            WaitUntil(() => indexer.IndexReady).Should().BeTrue("стартовый reconcile по пустому источнику завершён");
+
+            // Форма 1 — боевая форма ветки: история под своим ключом, а не под id ветки
+            // (ChatCreation.cs:160,272: newCsid ≠ id).
+            AddSession(src, "s1", "k1");
+            SetFile(src, "k1", new StoredUserMessage("оригинал ветвления"));
+            indexer.OnHistorySaved("k1");
+            WaitUntil(() => Search(index, "оригинал").Count == 1).Should().BeTrue();
+
+            AddSession(src, "branch-1", "cs-branch");
+            SetFile(src, "cs-branch", new StoredUserMessage("унаследованный префикс ветки"));
+            await bus.PublishAsync(new SessionBranched(new TurnContext("branch-1", "owner-1", 0, 0, "proj-1"), "s1"));
+
+            // Запись идёт по ключу, под которым история ветки реально лежит (R-CS-3 minor 3:
+            // enqueue по sessionId для общего ключа был no-op — ветка вообще не индексируется
+            // до периодического reconcile). Ничего лишнего событие не плодит: состояния под
+            // чужим ключом нет.
+            WaitUntil(() => Search(index, "унаследованный").Count == 1).Should().BeTrue();
+            Search(index, "унаследованный").Single().SessionId.Should().Be("branch-1");
+            index.ChatStates()["branch-1"].HistoryKey.Should().Be("cs-branch");
+            index.ChatStates().Should().NotContainKey("cs-branch");
+
+            // Форма 2 — локальный чат (HistoryKey == Id): поведение прежнее.
+            AddSession(src, "s2", "s2");
+            SetFile(src, "s2", new StoredUserMessage("локальная ветка"));
+            await bus.PublishAsync(new SessionBranched(new TurnContext("s2", "owner-1", 0, 0, "proj-1"), "s1"));
+            WaitUntil(() => Search(index, "локальная").Count == 1).Should().BeTrue();
+        }
+        finally
+        {
+            await indexer.StopAsync(default);
+        }
+    }
+
+    private sealed class FakeBus : ITurnEventBus
+    {
+        private readonly List<(Type Type, Func<object, Task> Handler)> _handlers = [];
+
+        public void OnNotification<T>(Func<T, Task> handler, string? name = null) where T : ITurnNotification =>
+            _handlers.Add((typeof(T), e => handler((T)e)));
+
+        public void OnFilter<T>(int order, TurnFilterHandler<T> handler, string? name = null) where T : ITurnFilter =>
+            throw new NotSupportedException();
+
+        public async Task PublishAsync<T>(T e) where T : ITurnNotification
+        {
+            foreach (var (type, handler) in _handlers.Where(h => h.Type == typeof(T)).ToList())
+                await handler(e!);
+        }
+
+        public Task<T> ApplyAsync<T>(T e) where T : ITurnFilter => throw new NotSupportedException();
     }
 }

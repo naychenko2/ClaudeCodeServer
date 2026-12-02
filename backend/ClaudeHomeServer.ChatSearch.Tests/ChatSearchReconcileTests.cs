@@ -45,6 +45,12 @@ public class ChatSearchReconcileTests : IDisposable
         internal readonly Dictionary<string, (DateTimeOffset Mtime, long Len)> Stamps = new(StringComparer.Ordinal);
         internal readonly Dictionary<string, int> ReadCounts = new(StringComparer.Ordinal);
 
+        // Гейт: чтение указанного ключа держится тестом (снимает сам) — пока держится,
+        // полный догон не может завершиться и признак полноты не ставится.
+        internal string? GateKey;
+        private readonly ManualResetEventSlim _gate = new(false);
+        internal void ReleaseGate() => _gate.Set();
+
         public IReadOnlyList<ChatSearchSessionEntry> ListAll() => Entries;
 
         public ChatHistoryStamp? Stamp(string historyKey) =>
@@ -53,6 +59,7 @@ public class ChatSearchReconcileTests : IDisposable
         public IReadOnlyList<StoredMessage> ReadTolerant(string historyKey)
         {
             ReadCounts[historyKey] = ReadCounts.GetValueOrDefault(historyKey) + 1;
+            if (historyKey == GateKey) _gate.Wait(TimeSpan.FromSeconds(30)); // страховка: тест выпускает сам
             return Files.TryGetValue(historyKey, out var f) ? f : [];
         }
     }
@@ -79,6 +86,11 @@ public class ChatSearchReconcileTests : IDisposable
 
     private static List<ChatSearchHit> Search(ChatSearchIndex idx, string q) =>
         idx.Search(new ChatSearchQuery { Q = q }).Hits.ToList();
+
+    // Выдача с потолком страницы: в тестах полного догона default limit (20) резал бы
+    // выдачу раньше, чем заканчивается догон.
+    private static List<ChatSearchHit> SearchAll(ChatSearchIndex idx, string q) =>
+        idx.Search(new ChatSearchQuery { Q = q, Limit = ChatSearchQuery.MaxLimit }).Hits.ToList();
 
     // Прямой доступ к файлу БД: проверка состава строк минуя API.
     private object? Scalar(string sql)
@@ -339,6 +351,114 @@ public class ChatSearchReconcileTests : IDisposable
         }
         finally
         {
+            await indexer.StopAsync(default);
+        }
+    }
+
+    [Fact]
+    public async Task ПервичныйДогон_40ЧатовБатч10_IndexReadyFalseПокаДогонНеЗавершён()
+    {
+        using var index = NewIndex();
+        var src = new FakeSource();
+        var indexer = NewIndexer(src, index, tickMs: 100, reconcileMs: 300, batch: 10);
+        try
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                AddSession(src, $"s{i}", $"k{i}");
+                SetFile(src, $"k{i}", 1, new StoredUserMessage($"корпус первичного догона {i}"));
+            }
+
+            // Гейт на чтении последнего ключа последней порции: пока тест не выпустил,
+            // полный догон не может завершиться — промежуточная «не готов» не зависит
+            // от загрузки машины.
+            src.GateKey = "k39";
+
+            await indexer.StartAsync(default);
+
+            // Дошёл первый батч из 40: признак полноты обязан быть false — прежний код
+            // ставил его после первого тика независимо от хвоста, и CS-4 отдал бы
+            // «индекс полный» при 10 из 40 (R-CS-3 minor 2).
+            WaitUntil(() => SearchAll(index, "корпус").Count >= 10, 30000).Should().BeTrue();
+            indexer.IndexReady.Should().BeFalse("первичный догон не завершён: дошла часть корпуса");
+
+            // Фактический конец догона — признак true, и весь корпус в индексе.
+            src.ReleaseGate();
+            WaitUntil(() => indexer.IndexReady, 30000).Should().BeTrue();
+            SearchAll(index, "корпус").Count.Should().Be(40);
+        }
+        finally
+        {
+            await indexer.StopAsync(default);
+        }
+    }
+
+    [Fact]
+    public async Task ReconcileПорциями_БатчМеритсяВУникальныхHistoryKey_ДвойникиНеЕдятПорцию()
+    {
+        using var index = NewIndex();
+        var src = new FakeSource();
+        // 12 resume-двойников (общий ключ на пару) = 12 уникальных чатов / 24 сессии.
+        // batch=5: при мерке порции в уникальных ключах первый тик — ровно k0..k4, а k5
+        // (шестой уникальный ключ) — первый ключ второго тика (R-CS-3 minor 5).
+        // Машинонезависимость — гейтом на чтении k5: пока он держится, processing FIFO
+        // остановлен ровно на k5, и тест измеряет состав порции состоянием, а не временем
+        // (окна времени из теста убраны).
+        var indexer = NewIndexer(src, index, tickMs: 300, reconcileMs: 1000, batch: 5);
+        try
+        {
+            for (var i = 0; i < 12; i++)
+            {
+                AddSession(src, $"t{i}a", $"k{i}");
+                AddSession(src, $"t{i}b", $"k{i}");
+                SetFile(src, $"k{i}", 1, new StoredUserMessage($"двойники догона {i}"));
+            }
+
+            src.GateKey = "k5";
+
+            await indexer.StartAsync(default);
+
+            // Первая мерка — верхняя граница порции: к началу чтения шестого ключа (k5)
+            // прочитан ровно batch=5 других (k0..k4), ни один не перечитан. Порядок чтения
+            // при мере в сессиях тот же (очередь FIFO по ключам), поэтому различает
+            // меры не она, а вторая мерка — состав порции ниже.
+            WaitUntil(() => src.ReadCounts.GetValueOrDefault("k5") > 0, 20000).Should().BeTrue(
+                "догон дошёл до шестого уникального ключа");
+            src.ReadCounts.Keys.Count.Should().Be(6,
+                "k5 начат, и к его началу прочитан ровно batch=5 других ключей (k0..k4) — "
+                + "никакой ключ не попал в порцию раньше времени");
+            src.ReadCounts.Values.Should().OnlyContain(c => c == 1,
+                "дубликаты (общий ключ пары) не съедают порцию: к k5 ни один ключ не перечитан");
+
+            // Состав порции — порядок её processing. Пока k5 держится, меняем уже
+            // обработанный k0: он обязан встать в очередь только следующим тиком — ПОСЛЕ
+            // остатка второй порции (k6..k9), который при мерке в ключах enqueue'ится
+            // тем же тиком, что и k5.
+            SetFile(src, "k0", 2, new StoredUserMessage("двойники догона 0 изменённый"));
+            src.GateKey = null;
+            src.ReleaseGate();
+
+            // Момент повторного чтения k0: весь остаток второй порции (k6..k9) уже прочитан.
+            // Мера в сессиях (take по candidates) не добирает k6..k9 вторым тиком — они
+            // едут за k0 или позже → красный. take=batch-1 — то же: хвоста k8,k9 нет.
+            WaitUntil(() => src.ReadCounts.GetValueOrDefault("k0") >= 2, 20000).Should().BeTrue(
+                "изменённый k0 догоняется периодическим проходом");
+            for (var i = 6; i <= 9; i++)
+                src.ReadCounts.GetValueOrDefault($"k{i}").Should().Be(1,
+                    $"k{i} — остаток второй порции (enqueue того же тика, что k5): "
+                    + "обработан до перечитывания изменённого k0");
+
+            // Полный догон завершается: обе половинки каждой пары индексируются
+            // per session_id, полнота порцией не обрезана; изменённый k0 перезаписан.
+            WaitUntil(() => index.ChatStates().Count == 24, 20000).Should().BeTrue();
+            index.ChatStates().Should().ContainKey("t0a").And.ContainKey("t0b");
+            WaitUntil(() => SearchAll(index, "двойники").Count == 24, 20000).Should().BeTrue();
+            SearchAll(index, "изменённый").Count.Should().Be(2);
+        }
+        finally
+        {
+            src.GateKey = null;
+            src.ReleaseGate(); // страховка: недержанный гейт не вешает раннер (StopAsync ждёт 5 с)
             await indexer.StopAsync(default);
         }
     }

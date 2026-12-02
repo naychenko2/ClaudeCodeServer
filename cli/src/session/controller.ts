@@ -355,11 +355,11 @@ function textOf(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
-/** Ключ дедупликации по id: один и тот же инструмент/запрос не печатается дважды. */
+/** Ключ дедупликации по id: вызов и результат — разные кадры одного инструмента. */
 function idKey(message: LiveMessage): string | null {
   switch (message.type) {
     case 'tool_use': return `tool:${message.id}`;
-    case 'tool_result': return `tool:${message.toolUseId}`;
+    case 'tool_result': return `result:${message.toolUseId}`;
     case 'permission_request': return `perm:${message.requestId}`;
     case 'plan_review': return `perm:${message.requestId}`;
     case 'ask_question': return `tool:${message.toolUseId}`;
@@ -419,7 +419,16 @@ function historyDedupKeys(history: readonly StoredMessage[]): SnapshotKeys {
       // опознаются как его продолжение (см. consumeTextTail).
       case 'text': if (inLastTurn) tails.set('text', (tails.get('text') ?? '') + textOf(item.text)); break;
       case 'thinking': if (inLastTurn) tails.set('thinking', (tails.get('thinking') ?? '') + textOf(item.text)); break;
-      case 'tool_use': ids.add(`tool:${textOf(item.id)}`); break;
+      case 'tool_use': {
+        const id = textOf(item.id);
+        ids.add(`tool:${id}`);
+        // История дописывает результат в запись вызова. Пустой результат тоже сохранён,
+        // а сами этапы прогресса ещё не означают, что результат пришёл.
+        if (typeof item.result === 'string' || typeof item.finishedAt === 'number' || item.isError === true) {
+          ids.add(`result:${id}`);
+        }
+        break;
+      }
       case 'ask_question': ids.add(`tool:${textOf(item.toolUseId)}`); break;
       case 'plan_review': ids.add(`perm:${textOf(item.requestId)}`); break;
       case 'team_plan': ids.add(`team:${textOf(item.planId)}`); break;
@@ -1277,8 +1286,11 @@ export class ChatSessionController implements LiveSession {
       return;
     }
     const key = idKey(message);
-    if (key !== null && this.seenIds.has(key)) return;
-    if (key !== null) this.seenIds.add(key);
+    if (key !== null) {
+      // Повтор результата может прийти уже после разбора буфера сверки.
+      if (this.seenIds.has(key) || (message.type === 'tool_result' && this.snapshotIds.has(key))) return;
+      this.seenIds.add(key);
+    }
     this.dispatch(message);
     // Точка входа live-событий: строки разобранного кадра выносятся здесь.
     this.flushOut();
@@ -1658,9 +1670,8 @@ export class ChatSessionController implements LiveSession {
       case 'tool_result':
         // Шаг инструмента закрыт (с ошибкой или без): он остаётся текущим до следующего
         // кадра — сам ход продолжается, и «шага нет» здесь было бы раньше времени.
-        // Имя НЕ переносится: кадр называет свой toolUseId, а доходит он до автомата
-        // чаще всего как раз про инструмент, которого этот клиент не видел (пришёл
-        // посреди хода) — имя прежнего инструмента было бы неправдой о нём.
+        // Кадр называет только toolUseId. При параллельных вызовах имя текущего шага
+        // может относиться к другому инструменту, поэтому не переносим его.
         this.setActivity({ phase: 'completed', completedWith: message.isError ? 'error' : 'ok' });
         this.statusLine(
           message.isError ? `Инструмент завершился ошибкой: ${message.content}` : 'Инструмент завершён.',

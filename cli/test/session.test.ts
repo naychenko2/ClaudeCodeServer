@@ -1719,14 +1719,14 @@ test('CLI-W2-2 c2: tool_* меняют текущий шаг; result, error и e
   h.hub.emit(toolProgressMessage('s1', 't1', { lastTool: 'Bash', label: 'сбор' }));
   assert.deepEqual(h.controller.snapshot().activity, { phase: 'progress', toolName: 'Bash', label: 'сбор' }, 'метка этапа не вошла в шаг');
 
-  // tool_result со своим toolUseId = id того же tool_use отбивается дедупом кадров
-  // (idKey даёт им один ключ 'tool:<id>') — это отдельный дефект, здесь он зафиксирован
-  // как есть: шаг остаётся последним названным, а не выдумывается из снятого кадра.
-  h.hub.emit(toolResultMessage('s1', 't1', 'готово', false));
-  assert.deepEqual(h.controller.snapshot().activity, { phase: 'progress', toolName: 'Bash', label: 'сбор' }, 'отброшенный дедупом кадр изменил шаг');
+  // Результат с тем же id — новый кадр, но повтор самого результата — дубль.
+  const success = toolResultMessage('s1', 't1', 'готово', false);
+  h.hub.emit(success);
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'completed', completedWith: 'ok' }, 'результат отброшен как дубль вызова');
+  h.hub.emit(success);
+  assert.equal(h.out().split('Инструмент завершён.').length - 1, 1, 'строка об успешном завершении должна появиться ровно один раз');
 
-  // Результат инструмента, которого этот клиент не видел (присоединился посреди хода):
-  // он доходит до автомата — и это ровно тот случай, где «шаг завершился» честно известно.
+  h.hub.emit(toolUseMessage('s1', 't9', 'Read'));
   h.hub.emit(toolResultMessage('s1', 't9', 'сбой', true));
   assert.deepEqual(h.controller.snapshot().activity, { phase: 'completed', completedWith: 'error' }, 'окончание шага не отмечено');
 
@@ -1749,6 +1749,36 @@ test('CLI-W2-2 c2: tool_* меняют текущий шаг; result, error и e
   assert.ok(text.includes('Инструмент выполняется…'), 'status-строка выполнения пропала');
   assert.ok(text.includes('Инструмент · сбор') || text.includes('Инструмент: Bash · сбор'), 'status-строка прогресса пропала');
   assert.ok(text.includes('Инструмент завершился ошибкой: сбой'), 'status-строка результата пропала');
+});
+
+test('CLI-W2-2 c2: reconnect гасит сохранённый результат, но пропускает ещё не сохранённый', async () => {
+  const h = makeHarness({ historyResponses: [[], [
+    { kind: 'tool_use', id: 't1', name: 'Bash', result: '', isError: false },
+    { kind: 'tool_use', id: 't2', name: 'Bash', isError: false, stages: [] },
+  ]] });
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+  const saved = toolResultMessage('s1', 't1', '', false);
+  const pending = toolResultMessage('s1', 't2', 'сбой после снимка', true);
+  h.hub.emit(toolUseMessage('s1', 't1', 'Bash'));
+  h.hub.emit(saved);
+  assert.equal(h.out().split('Инструмент завершён.').length - 1, 1);
+
+  h.hub.emitReconnecting();
+  h.hub.emitReconnected();
+  h.hub.emit(saved);
+  h.hub.emit(toolUseMessage('s1', 't2', 'Bash'));
+  h.hub.emit(pending);
+  await tick();
+
+  assert.equal(h.historyReads(), 2, 'сверка не перечитала историю');
+  assert.equal(h.out().split('Инструмент завершён.').length - 1, 1, 'буфер повторил сохранённый результат');
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'completed', completedWith: 'error' });
+  assert.ok(h.out().includes('Инструмент завершился ошибкой: сбой после снимка'));
+
+  h.hub.emit(saved);
+  assert.equal(h.out().split('Инструмент завершён.').length - 1, 1, 'поздний replay повторил сохранённый результат');
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'completed', completedWith: 'error' });
 });
 
 test('CLI-W2-2 c2: смена чата, выход и удаление чата снимают его настройки и шаг', async () => {

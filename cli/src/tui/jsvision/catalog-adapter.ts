@@ -1,10 +1,9 @@
 // CatalogAdapter — тонкий адаптер к живому шву (CLI-TUI-16): read-only срез
-// CatalogSource/RecentSource из tui/contracts.ts → сигналы списка для экрана @jsvision.
+// CatalogSource из tui/contracts.ts → сигналы списка для экрана @jsvision.
 // Ничего из наших типов не переписывает: строки собираются ровно теми же getters,
 // которые читает текущий экран (разбор jsvision-prototype README, «Стыковка с реальным
 // швом»): scopeKeys + project + projectChatCount; chatsOf/filterScope + chat(id);
-// recentView(records, serverUrl, userId) поверх RecentSource.forProfile(); searchChats
-// с честным SearchOutcome.complete. Имена и время — из CatalogChat.updatedAt;
+// searchChats с честным SearchOutcome.complete. Имена и время — из CatalogChat.updatedAt;
 // sessionCount DTO — заглушка до загрузки scope, а не подмена projectChatCount.
 //
 // Порядок строк — порядок стора (compareRows в CatalogStore), адаптер его не пересортировывает.
@@ -13,7 +12,7 @@
 
 import { signal, type Signal } from '@jsvision/ui';
 import { PERSONAL_SCOPE_KEY, type SearchOutcome } from '../../catalog/store.ts';
-import type { CatalogSource, RecentSource } from '../contracts.ts';
+import type { CatalogSource } from '../contracts.ts';
 
 const PERSONAL_NAME = 'Личное'; // подпись личного scope в списке чатов.
 
@@ -34,14 +33,12 @@ export function relTimeText(iso: string | null, now: Date): string {
 
 export type ScopeRow = { scopeKey: string; projectId: string; name: string; chatCount: number };
 export type ChatRow = { id: string; name: string; timeText: string };
-export type RecentRow = { chatId: string; projectId: string | null; chatName: string; projectName: string };
 export type SearchRow = { chatId: string; name: string; scopeName: string };
 export type SearchState = { query: string; outcome: SearchOutcome; rows: SearchRow[] };
 
 export type CatalogBinding = {
   scopes: Signal<ScopeRow[]>;
   chats: Signal<ChatRow[]>;
-  recent: Signal<RecentRow[]>;
   search: Signal<SearchState | null>;
   /** Текущий выбранный scope (начальный — личный, как в экране). */
   selectedScope(): string;
@@ -58,19 +55,16 @@ export type CatalogBinding = {
 
 export type BindCatalogOptions = {
   catalog: CatalogSource;
-  recent: RecentSource;
-  profile: { serverUrl: string; userId: string };
   /** Часы для relTimeText: тест подставляет фиксированные. */
   now?: () => Date;
 };
 
 export function bindCatalog(options: BindCatalogOptions): CatalogBinding {
-  const { catalog, recent, profile } = options;
+  const { catalog } = options;
   const now = options.now ?? (() => new Date());
 
   const scopes = signal<ScopeRow[]>([]);
   const chats = signal<ChatRow[]>([]);
-  const recentSignal = signal<RecentRow[]>([]);
   const search = signal<SearchState | null>(null);
 
   let selected = PERSONAL_SCOPE_KEY;
@@ -115,34 +109,15 @@ export function bindCatalog(options: BindCatalogOptions): CatalogBinding {
     return rows;
   };
 
-  const recentRows = (): RecentRow[] => {
-    const records = catalog.recentView(recent.forProfile(), profile.serverUrl, profile.userId);
-    const rows: RecentRow[] = [];
-    // Тот же текст фильтра, что сужает проекты и чаты (доработка CLI-TUI-12 старого
-    // экрана): по имени чата и имени проекта строки.
-    const q = filter.trim().toLowerCase();
-    for (const record of records) {
-      const chat = catalog.chat(record.chatId);
-      if (!chat) continue; // recentView уже отбросил неизвестный id; повтор — защита от гонки.
-      const projectName = record.projectId ? catalog.project(record.projectId)?.name ?? record.projectId : PERSONAL_NAME;
-      const chatName = chat.name ?? 'Без названия';
-      if (q.length > 0 && !chatName.toLowerCase().includes(q) && !projectName.toLowerCase().includes(q)) continue;
-      rows.push({ chatId: record.chatId, projectId: record.projectId, chatName, projectName });
-    }
-    return rows;
-  };
-
   const publish = (): void => {
     if (disposed) return;
     scopes.set(scopeRows());
     chats.set(chatRows());
-    recentSignal.set(recentRows());
   };
 
   const binding: CatalogBinding = {
     scopes,
     chats,
-    recent: recentSignal,
     search,
     selectedScope: () => selected,
     // Смена scope — граница перечитывания: сигналы всегда текущего selected; поздний

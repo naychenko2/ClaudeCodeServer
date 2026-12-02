@@ -330,10 +330,7 @@ test('Config: UI-prefs — round-trip с версией формата; отсу
   const store = storeIn(dir);
   assert.equal(store.loadUiPrefs(), null, 'файла нет — пустой профиль, не ошибка');
 
-  const prefs = {
-    version: UI_PREFS_VERSION,
-    recent: [{ serverUrl: 'http://srv.test', userId: 'u-1', chatId: 'c-1', projectId: null, openedAt: '2026-11-30T10:00:00.000Z' }],
-  };
+  const prefs = { version: UI_PREFS_VERSION };
   store.saveUiPrefs(prefs);
   const loaded = store.loadUiPrefs();
   assert.ok(loaded !== null);
@@ -341,20 +338,49 @@ test('Config: UI-prefs — round-trip с версией формата; отсу
   // Права 0600 держит общий writeAtomic — они уже проверены на credentials выше.
 });
 
-test('Config: UI-prefs с незнакомой версией или неполной записью — управляемая ошибка', () => {
+test('Config: старый UI-prefs с recent+mode читается; при записи mode сохраняется, recent исчезает', () => {
+  // «Недавние» убраны из возможности (CLI-W2-3), не из файла-чтения: профиль,
+  // написанный прежним писателем, читается как есть — содержимое recent не проверяется
+  // и не читается, mode читается как раньше. Полный цикл read→write: настройка
+  // человека доезжает до нового файла, recent больше не пишется, version тот же.
+  const dir = tempDir('aih-uiprefs-legacy-');
+  const store = storeIn(dir);
+  fs.mkdirSync(path.dirname(store.uiPrefsFile), { recursive: true, mode: 0o700 });
+
+  const legacy = {
+    version: UI_PREFS_VERSION,
+    recent: [
+      { serverUrl: 'http://srv.test', userId: 'u-1', chatId: 'c-1', projectId: null, openedAt: '2026-11-30T10:00:00.000Z' },
+      { serverUrl: 'http://srv.test', userId: 'u-1', chatId: 'c-2', projectId: 'p-1', openedAt: '2026-11-29T10:00:00.000Z' },
+    ],
+    mode: 'tui',
+  };
+  fs.writeFileSync(store.uiPrefsFile, JSON.stringify(legacy, null, 2) + '\n');
+  const loaded = store.loadUiPrefs();
+  assert.ok(loaded !== null, 'старый файл с recent не читается');
+  assert.equal(loaded.version, UI_PREFS_VERSION);
+  assert.equal(loaded.mode, 'tui', 'настройка режима не прочиталась из старого файла');
+  assert.equal('recent' in loaded, false, 'recent прочитался в StoredUiPrefs');
+
+  // Неполная и мусорная запись recent больше не отказ: поле не проверяется вовсе.
+  fs.writeFileSync(store.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION, recent: [{ chatId: 'c-1' }] }));
+  assert.ok(store.loadUiPrefs() !== null, 'неполная запись recent стала отказом');
+
+  // Запись писателя по прочитанному режиму: mode на диске остаётся, recent — нет.
+  store.saveUiPrefs({ version: UI_PREFS_VERSION, mode: 'tui' });
+  const onDisk = JSON.parse(fs.readFileSync(store.uiPrefsFile, 'utf8')) as Record<string, unknown>;
+  assert.equal(onDisk.version, UI_PREFS_VERSION, 'номер формата повышен при правке без изменения формата');
+  assert.equal(onDisk.mode, 'tui', 'режим потерян при перезаписи');
+  assert.equal('recent' in onDisk, false, 'писатель снова записал recent');
+});
+
+test('Config: UI-prefs с незнакомой версией — управляемая ошибка', () => {
   const dir = tempDir('aih-uiprefs-bad-');
   const store = storeIn(dir);
   fs.mkdirSync(path.dirname(store.uiPrefsFile), { recursive: true, mode: 0o700 });
 
   // Незнакомая версия — не «пустой профиль»: чужой формат не читается как свой.
-  fs.writeFileSync(store.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION + 1, recent: [] }));
-  assert.throws(() => store.loadUiPrefs(), ConfigError);
-
-  // Неполная запись (нет openedAt) — тоже управляемая ошибка, а не выбрасывание строки.
-  fs.writeFileSync(store.uiPrefsFile, JSON.stringify({
-    version: UI_PREFS_VERSION,
-    recent: [{ serverUrl: 'http://srv.test', userId: 'u-1', chatId: 'c-1', projectId: null }],
-  }));
+  fs.writeFileSync(store.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION + 1 }));
   assert.throws(() => store.loadUiPrefs(), ConfigError);
 });
 
@@ -362,40 +388,37 @@ test('Config: UI-prefs — ui.mode читается только из списк
   const dir = tempDir('aih-uiprefs-mode-');
   const store = storeIn(dir);
   fs.mkdirSync(path.dirname(store.uiPrefsFile), { recursive: true, mode: 0o700 });
-  const recent = [{ serverUrl: 'http://srv.test', userId: 'u-1', chatId: 'c-1', projectId: null, openedAt: '2026-11-30T10:00:00.000Z' }];
 
-  // Каждое значение из списка читается как своё; «Недавние» рядом с настройкой не теряются.
+  // Каждое значение из списка читается как своё.
   for (const mode of UI_MODES) {
-    fs.writeFileSync(store.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION, recent, mode }));
+    fs.writeFileSync(store.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION, mode }));
     const loaded = store.loadUiPrefs();
     assert.ok(loaded !== null);
     assert.equal(loaded.mode, mode);
-    assert.deepEqual(loaded.recent, recent, 'настройка режима не вытеснила «Недавние»');
   }
 
   // Запись писателем (не только ручная строка на диске): режим доезжает до чтения.
-  store.saveUiPrefs({ version: UI_PREFS_VERSION, recent, mode: 'auto' });
+  store.saveUiPrefs({ version: UI_PREFS_VERSION, mode: 'auto' });
   const saved = store.loadUiPrefs();
   assert.ok(saved !== null);
   assert.equal(saved.mode, 'auto');
-  assert.deepEqual(saved.recent, recent);
 
-  // Опечатка в профиле — управляемый отказ, а не молчаливый режим: весь файл, включая
-  // «Недавние», становится нечитаем (чужое значение не читается как своё).
-  fs.writeFileSync(store.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION, recent, mode: 'TUI' }));
+  // Опечатка в профиле — управляемый отказ, а не молчаливый режим: чужое значение
+  // не читается как своё.
+  fs.writeFileSync(store.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION, mode: 'TUI' }));
   assert.throws(() => store.loadUiPrefs(), ConfigError);
 
   // Нечитаемое значение того же поля — тот же отказ.
-  fs.writeFileSync(store.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION, recent, mode: 1 }));
+  fs.writeFileSync(store.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION, mode: 1 }));
   assert.throws(() => store.loadUiPrefs(), ConfigError);
 
-  // Старый файл без поля читается как раньше: mode отсутствует — это «настройки нет», не ошибка.
-  fs.writeFileSync(store.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION, recent }));
-  const legacy = store.loadUiPrefs();
-  assert.ok(legacy !== null);
-  assert.equal(legacy.mode, undefined);
-  assert.deepEqual(legacy.recent, recent);
+  // Файл без поля читается как раньше: mode отсутствует — это «настройки нет», не ошибка.
+  fs.writeFileSync(store.uiPrefsFile, JSON.stringify({ version: UI_PREFS_VERSION }));
+  const bare = store.loadUiPrefs();
+  assert.ok(bare !== null);
+  assert.equal(bare.mode, undefined);
 });
+
 
 test('Config: запись UI-prefs при занятом чужим lock — ConfigError по дедлайну, без временных файлов', () => {
   // Тот же механизм блокировки пути, что у credentials: без withPathLock в saveUiPrefs
@@ -406,7 +429,7 @@ test('Config: запись UI-prefs при занятом чужим lock — Co
   const lockDir = `${store.uiPrefsFile}.lock`;
   fs.mkdirSync(lockDir, { mode: 0o700 });
 
-  assert.throws(() => store.saveUiPrefs({ version: UI_PREFS_VERSION, recent: [] }), ConfigError);
+  assert.throws(() => store.saveUiPrefs({ version: UI_PREFS_VERSION }), ConfigError);
 
   const leftovers = fs.readdirSync(path.join(dir, 'aih')).filter((name) => name.endsWith('.tmp'));
   assert.deepEqual(leftovers, [], 'неудачная запись не оставила временный файл');

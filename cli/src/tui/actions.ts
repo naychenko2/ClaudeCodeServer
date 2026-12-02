@@ -17,7 +17,7 @@ import {
   type CommandRegistry,
 } from '../terminal/commands.ts';
 import { InterruptChain } from '../terminal/interrupt-chain.ts';
-import type { CatalogLoader, CatalogSource, LiveScreen, RecentSource } from './contracts.ts';
+import type { CatalogLoader, LiveScreen } from './contracts.ts';
 
 const PERSONAL_ID = PERSONAL_SCOPE_KEY;
 
@@ -47,8 +47,6 @@ export type TuiActionsOptions = {
   /** Тот же CommandContext, что читает REPL: одного реестра и одного контекста. */
   commandContext: CommandContext;
   loader: CatalogLoader;
-  catalog: CatalogSource;
-  recent: RecentSource;
   hooks: TuiActionsHooks;
 };
 
@@ -68,8 +66,6 @@ export class TuiActions {
   private readonly registry: CommandRegistry;
   private readonly commandContext: CommandContext;
   private readonly loader: CatalogLoader;
-  private readonly catalog: CatalogSource;
-  private readonly recent: RecentSource;
   private readonly hooks: TuiActionsHooks;
   private readonly interruptChain = new InterruptChain();
 
@@ -81,8 +77,6 @@ export class TuiActions {
     this.registry = options.registry;
     this.commandContext = options.commandContext;
     this.loader = options.loader;
-    this.catalog = options.catalog;
-    this.recent = options.recent;
     this.hooks = options.hooks;
   }
 
@@ -105,8 +99,8 @@ export class TuiActions {
   }
 
   /**
-   * Открыть чат существующим /open — тот же путь для строки списка, «Недавнего»
-   * (history-ручка и join идут по projectId самого чата) и результата поиска.
+   * Открыть чат существующим /open — тот же путь для строки списка и результата
+   * поиска (history-ручка и join идут по projectId самого чата).
    */
   openChat(chatId: string): Promise<string | null> {
     return this.runCommand('/open', [chatId]);
@@ -147,7 +141,6 @@ export class TuiActions {
           // порядок, по которому /open читает его history-ручку.
           await this.loader.setProject(opened.projectId ?? null);
           this.hooks.chatOpened(opened.id);
-          await this.recordRecent(opened.id);
         }
       }
       return null;
@@ -248,13 +241,4 @@ export class TuiActions {
     return 'ignored';
   }
 
-  /** Записать чат в «Недавние» текущего профиля. Отказ — отсутствие строки, не падение. */
-  async recordRecent(chatId: string): Promise<void> {
-    const chat = this.catalog.chat(chatId);
-    try {
-      this.recent.record(chatId, chat?.projectId ?? null, new Date().toISOString());
-    } catch {
-      // «Недавние» не должны ронять экран: отказ записи — отсутствие строки, не падение.
-    }
-  }
 }

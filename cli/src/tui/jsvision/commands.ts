@@ -111,14 +111,12 @@ export function jvMenuBar(): MenuBar {
  * без command — текст; команды — те же имена JvCommands, их greying и активация —
  * за реестром цикла. Во время хода «Отправить» нет: Enter ставит в очередь.
  */
-export type StatusArea = 'projects' | 'recent' | 'chats' | 'filter' | 'feed' | 'composer' | 'tabs' | 'queue' | 'context' | 'nav' | 'permission';
+export type StatusArea = 'projects' | 'chats' | 'filter' | 'feed' | 'composer' | 'tabs' | 'queue' | 'context' | 'nav' | 'permission';
 
 export function statusItemsFor(area: StatusArea, busy: boolean): View[] {
   const common = statusItem('~F1~ Справка', JvCommands.help, 'F1');
   const models: Record<StatusArea, View[]> = {
     projects: [statusItem('↑↓ Выбор'), statusItem('Enter Открыть'), statusItem('~Ctrl+F~ Фильтр', JvCommands.filter, 'Ctrl+F'), common],
-    // «Недавние» — список чатов: та же модель, что у чатов (открытие — существующий /open).
-    recent: [statusItem('↑↓ Выбор'), statusItem('Enter Открыть'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
     chats: [statusItem('↑↓ Выбор'), statusItem('Enter Открыть'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
     filter: [statusItem('Enter К списку'), statusItem('Esc Очистить'), common],
     feed: [statusItem('PgUp/Dn Листать'), statusItem('End Вниз'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],

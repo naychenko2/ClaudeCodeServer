@@ -27,32 +27,21 @@ export type StoredConfig = { serverUrl: string; username: string };
 export type StoredCredentials = { token: string; expiresAt: string; serverUrl: string; username: string };
 
 /**
- * Запись «Недавних» (CLI-TUI-3 §5): ровно {serverUrl,userId,chatId,projectId,openedAt}.
- * Привязка к профилю в самих записях: файл один на каталог профиля, а «Недавние» —
- * по человеку и серверу, чьим открытием они появились. openedAt — момент успешного
- * открытия, не активность чата: порядок «Недавних» строит он.
+ * Формат файла UI-prefs профиля; ломающее изменение формата — следующий номер.
+ * «Недавние» (CLI-W2-3, решение владельца 02.12) из формата убраны: старый файл с
+ * полем recent читается как есть — поле игнорируется и при ближайшей записи
+ * исчезает. Номер не повышается: чтение и запись прежних файлов (без recent или с
+ * ним) не менялись ломается — изменилось только то, что писатель больше не пишет.
  */
-export type RecentOpenRecord = {
-  serverUrl: string;
-  userId: string;
-  chatId: string;
-  /** null — чат вне проекта («личное пространство»). */
-  projectId: string | null;
-  openedAt: string;
-};
-
-/** Формат файла UI-prefs профиля; ломающее изменение формата — следующий номер. */
 export const UI_PREFS_VERSION = 1;
 
-/**
- * Настройка режима интерфейса в UI-prefs (CLI-TUI-10, разрез §4): опциональное поле —
- * старый файл без него читается как раньше (default решает mode.ts, не отсутствие поля),
- * поэтому номер формата не меняется. Незначение — управляемый ConfigError, не «не заметили».
- */
+// Настройка режима интерфейса (CLI-TUI-10, разрез §4): опциональное поле — старый
+// файл без него читается как раньше (default решает mode.ts, не отсутствие поля).
+// Незначение — управляемый ConfigError, не «не заметили».
 export const UI_MODES = ['tui', 'repl', 'auto'] as const;
 export type UiModeSetting = (typeof UI_MODES)[number];
 
-export type StoredUiPrefs = { version: number; recent: RecentOpenRecord[]; mode?: UiModeSetting };
+export type StoredUiPrefs = { version: number; mode?: UiModeSetting };
 
 // Синхронное ожидание без busy-wait (главный поток): Atomics.wait по общему SLAB.
 const SLEEP_SLAB = new Int32Array(new SharedArrayBuffer(4));
@@ -173,20 +162,6 @@ function readStoredConfig(target: string): StoredConfig | null {
   return { serverUrl, username };
 }
 
-function recentRecordOf(raw: unknown): RecentOpenRecord | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const o = raw as Record<string, unknown>;
-  const serverUrl = asString(o.serverUrl);
-  const userId = asString(o.userId);
-  const chatId = asString(o.chatId);
-  const openedAt = asString(o.openedAt);
-  if (!serverUrl || !userId || !chatId || !openedAt) return null;
-  // projectId: null — личное пространство; строка — проект. Всё остальное — не запись.
-  const projectId = o.projectId === null ? null : asString(o.projectId);
-  if (projectId === null && o.projectId !== null) return null;
-  return { serverUrl, userId, chatId, projectId, openedAt };
-}
-
 function readStoredUiPrefs(target: string): StoredUiPrefs | null {
   const raw = readJsonOrNull(target);
   if (raw === null) return null;
@@ -196,16 +171,10 @@ function readStoredUiPrefs(target: string): StoredUiPrefs | null {
   if (o.version !== UI_PREFS_VERSION) {
     throw new ConfigError(`чтение ${target}: незнакомая версия формата UI-prefs`);
   }
-  if (!Array.isArray(o.recent)) {
-    throw new ConfigError(`чтение ${target}: нет списка recent`);
-  }
-  const recent: RecentOpenRecord[] = [];
-  for (const item of o.recent) {
-    const record = recentRecordOf(item);
-    if (record === null) throw new ConfigError(`чтение ${target}: неполная запись recent`);
-    recent.push(record);
-  }
-  const prefs: StoredUiPrefs = { version: UI_PREFS_VERSION, recent };
+  // Поле recent (CLI-TUI-3) из формата убрано (CLI-W2-3): старый файл с ним
+  // читается как есть — содержимое поля не проверяется и не читается, при
+  // ближайшей записи поля не станет.
+  const prefs: StoredUiPrefs = { version: UI_PREFS_VERSION };
   // mode опционален: отсутствие — «настройки нет» (default REPL), не ошибка. Но если
   // поле есть — оно из списка: опечатка в профиле видна как управляемый отказ, а не
   // как молчаливый режим.
@@ -303,23 +272,6 @@ export class ConfigStore {
   saveUiPrefs(prefs: StoredUiPrefs): void {
     withPathLock(this.paths.uiPrefsPath, () => {
       writeAtomic(this.paths.uiPrefsPath, JSON.stringify(prefs, null, 2) + '\n');
-    });
-  }
-
-  /**
-   * Read-merge-write под одним сдержанием lock: transform получает состояние файла
-   * ровно под блокировкой пути (null — файла ещё нет) и возвращает замену целиком.
-   * Раздельные lock на чтении и записи (loadUiPrefs + saveUiPrefs) дают межпроцессный
-   * interleaving A.read → B.read → A.write → B.write: B, чей merge построен на
-   * устаревшем чтении, затирает запись A. Здесь такого окна нет: чужой процесс либо
-   * пишет до нашего чтения, либо ждёт нашего whole-владения. Форма — та же, что у
-   * removeCredentialsIfToken/clearCredentials: read+write внутри одного withPathLock.
-   */
-  updateUiPrefs(transform: (current: StoredUiPrefs | null) => StoredUiPrefs): StoredUiPrefs {
-    return withPathLock(this.paths.uiPrefsPath, () => {
-      const updated = transform(readStoredUiPrefs(this.paths.uiPrefsPath));
-      writeAtomic(this.paths.uiPrefsPath, JSON.stringify(updated, null, 2) + '\n');
-      return updated;
     });
   }
 

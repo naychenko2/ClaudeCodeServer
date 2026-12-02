@@ -2,8 +2,8 @@
 // (createApplication без run(), кадры читаются через app.loop.renderRoot.buffer()).
 // Адаптеры — настоящие: живой CatalogStore, настоящий CommandRegistry (тот же реестр,
 // что читает REPL), FeedBackedRenderer → presentExternal живой сессии. Подставы —
-// живая сессия (FakeLive), каталог (FakeCatalog), «Недавние» (FakeRecent) и fake-fetch:
-// они перенесены из прежнего tui-harness (CLI-TUI-19) без изменения поведения.
+// живая сессия (FakeLive), каталог (FakeCatalog) и fake-fetch: они перенесены из
+// прежнего tui-harness (CLI-TUI-19) без изменения поведения.
 
 import { resolveCapabilities } from '@jsvision/core';
 import type { ScreenBuffer } from '@jsvision/core';
@@ -12,9 +12,7 @@ import { ApiClient, type FetchImpl } from '../../src/api/client.ts';
 import type { SessionDto } from '../../src/api/types.ts';
 import {
   PERSONAL_SCOPE_KEY, projectScopeKey, CatalogStore,
-  type CatalogChat, type Unsubscribe,
 } from '../../src/catalog/store.ts';
-import type { RecentOpenRecord } from '../../src/config.ts';
 import type { FeedLine, SessionSnapshot } from '../../src/session/snapshot.ts';
 import { createCommandRegistry, ContextStore, type CommandContext } from '../../src/terminal/commands.ts';
 import { FeedBackedRenderer } from '../../src/terminal/feed-renderer.ts';
@@ -194,107 +192,6 @@ function emptySnapshot(): SessionSnapshot {
   };
 }
 
-/** Каталог-подстава: та же форма getters, что у CatalogStore, без его мутаций. */
-export class FakeCatalog {
-  private projects: Array<{ id: string; name: string; count: number }> = [];
-  private chats = new Map<string, CatalogChat>();
-  private idsByScope = new Map<string, string[]>();
-
-  constructor() {
-    this.idsByScope.set(PERSONAL_SCOPE_KEY, []);
-  }
-
-  /** Подписка на изменение снимка: подстава ни о чём не извещает — тест зовет app напрямую. */
-  subscribe(_listener: () => void): Unsubscribe {
-    return () => {};
-  }
-
-  setProjects(items: Array<{ id: string; name: string; count: number }>): void {
-    this.projects = items;
-    for (const item of items) {
-      if (!this.idsByScope.has(projectScopeKey(item.id))) this.idsByScope.set(projectScopeKey(item.id), []);
-    }
-  }
-
-  setChats(scopeKey: string, chats: Array<Partial<CatalogChat> & { id: string }>): void {
-    const ids: string[] = [];
-    for (const chat of chats) {
-      const full: CatalogChat = {
-        id: chat.id,
-        name: chat.name ?? null,
-        projectId: chat.projectId !== undefined ? chat.projectId : scopeKey === PERSONAL_SCOPE_KEY ? null : scopeKey.slice('project:'.length),
-        status: chat.status ?? null,
-        updatedAt: chat.updatedAt ?? null,
-      };
-      this.chats.set(full.id, full);
-      ids.push(full.id);
-    }
-    this.idsByScope.set(scopeKey, ids);
-  }
-
-  scopeKeys(): string[] {
-    return [PERSONAL_SCOPE_KEY, ...this.projects.map((project) => projectScopeKey(project.id))];
-  }
-
-  project(id: string) {
-    const found = this.projects.find((project) => project.id === id);
-    return found ? { id: found.id, name: found.name, sessionCount: found.count } : undefined;
-  }
-
-  projectChatCount(projectId: string): number {
-    if (projectId === '') return this.idsByScope.get(PERSONAL_SCOPE_KEY)?.length ?? 0;
-    const scope = this.idsByScope.get(projectScopeKey(projectId));
-    if (scope !== undefined) return scope.length;
-    return this.projects.find((project) => project.id === projectId)?.count ?? 0;
-  }
-
-  chatsOf(scopeKey: string): string[] {
-    return [...(this.idsByScope.get(scopeKey) ?? [])];
-  }
-
-  chat(id: string): Readonly<CatalogChat> | undefined {
-    return this.chats.get(id);
-  }
-
-  recentView(records: readonly RecentOpenRecord[]): RecentOpenRecord[] {
-    return records.filter((record) => this.chats.has(record.chatId)).slice(0, 6);
-  }
-
-  filterScope(scopeKey: string, filter: string): string[] {
-    const q = filter.trim().toLowerCase();
-    return this.chatsOf(scopeKey).filter((id) => (this.chats.get(id)?.name ?? '').toLowerCase().includes(q));
-  }
-
-  searchChats(query: string) {
-    const q = query.trim().toLowerCase();
-    const chatIds: string[] = [];
-    let scopesLoaded = 0;
-    const scopeKeys = this.scopeKeys();
-    for (const scopeKey of scopeKeys) {
-      scopesLoaded += 1;
-      for (const id of this.chatsOf(scopeKey)) {
-        const chat = this.chats.get(id);
-        if (chat && (chat.name ?? '').toLowerCase().includes(q)) chatIds.push(id);
-      }
-    }
-    return { chatIds, complete: scopesLoaded === scopeKeys.length, scopesLoaded, scopesTotal: scopeKeys.length };
-  }
-}
-
-/** «Недавние»-подстава: тот же срез, что читает экран. */
-export class FakeRecent {
-  records: RecentOpenRecord[] = [];
-  recorded: Array<{ chatId: string; projectId: string | null }> = [];
-
-  forProfile(): RecentOpenRecord[] {
-    return [...this.records];
-  }
-
-  record(chatId: string, projectId: string | null): void {
-    this.recorded.push({ chatId, projectId });
-  }
-}
-
 export const JV_NOW = new Date('2026-11-30T12:00:00.000Z');
 export const JV_PROFILE = { serverUrl: 'http://srv.test', userId: 'u1' };
 
@@ -371,7 +268,6 @@ export type JvHarness = {
   app: JvApp;
   live: FakeLive;
   store: CatalogStore;
-  recent: FakeRecent;
   context: ContextStore;
   log: CallLog;
   /** Строки кадра: буфер renderRoot без zero-width-ячеек. */
@@ -393,12 +289,6 @@ export type JvHarness = {
 export function makeJvHarness(options: JvHarnessOptions): JvHarness {
   const caps = resolveCapabilities({ env: {}, platform: 'linux' }).profile;
   const store = makeJvStore();
-
-  const recent = new FakeRecent();
-  recent.records = [
-    { serverUrl: JV_PROFILE.serverUrl, userId: JV_PROFILE.userId, chatId: 'c20', projectId: 'p2', openedAt: '2026-11-29T12:00:00.000Z' },
-    { serverUrl: JV_PROFILE.serverUrl, userId: JV_PROFILE.userId, chatId: 'c1', projectId: null, openedAt: '2026-11-28T12:00:00.000Z' },
-  ];
 
   const log: CallLog = {
     commands: [], sends: [], interrupts: 0, permissionAnswers: [], opened: [], sent: [],
@@ -447,8 +337,6 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
     commandContext,
     loader,
     catalog: store,
-    recent,
-    profile: JV_PROFILE,
     viewport: { width: options.width, height: options.height },
     caps,
     clock: () => JV_NOW,
@@ -468,7 +356,6 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
     app,
     live,
     store,
-    recent,
     context,
     log,
     frame(): string[] {

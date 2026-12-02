@@ -132,7 +132,8 @@ test('auth: повторный запуск не вызывает login', async 
   assert.equal(result.kind, 'session');
   assert.deepEqual(api.calls, ['GET http://srv.test/api/auth/me']);
   // Идентичность профиля приходит с той же проверкой me(): путь TUI не делает второго
-  // вызова, а «Недавние» без userId не связать с их человеком.
+  // вызова — JoinUser строится ровно по этому userId (без него каталог не с кем
+  // строить personal-подписку).
   if (result.kind !== 'session') throw new Error('unreachable');
   assert.equal(result.session.userId, 'u-1');
 });

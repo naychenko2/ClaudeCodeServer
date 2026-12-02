@@ -338,9 +338,8 @@ test('навигатор: «Enter К списку» из фильтра ведё
     assert.ok(h.frameText().includes('Личный чат'), 'выбор «Личного» не показал его чаты');
     h.key('enter'); // фокус остался на списке проектов — следующий Enter снимает выбор
     await settle();
-    // Цепочка фокуса навигатора: проекты → «Недавние» → чаты.
-    h.key('tab'); // Tab от списка проектов — к «Недавним»
-    h.key('tab'); // Tab от «Недавних» — к списку чатов
+    // Цепочка фокуса навигатора: проекты → чаты («Недавних» больше нет, CLI-W2-3).
+    h.key('tab'); // Tab от списка проектов — сразу к списку чатов
     h.key('enter'); // Enter по фокусной строке чата — открытие
     await settle();
     assert.deepEqual(h.log.opened, ['c1'], 'Enter по строке чата не открыл её');
@@ -455,40 +454,52 @@ test('композер: «Shift+Enter Строка» из статуса сня�
 
 // ── доработка CLI-TUI-19 (финальное ревью dffa5720) ─────────────────────────────
 
-test('«Недавние» в навигаторе: записи показаны и открываются существующим /open, Enter и двойным кликом', async () => {
+test('навигатор без «Недавних» (120 колонок): раздела нет, чаты по активности, Enter открывает', async () => {
   const h = makeJvHarness({ width: 120, height: 40 });
   try {
-    assert.ok(h.locate('Недавние') !== null, 'в навигаторе нет раздела «Недавние»');
-    const row = h.locate('Чат мастерской');
-    assert.ok(row !== null, 'записи «Недавних» нет в списке');
-    h.click(row!.x, row!.y); // одиночный клик — только focus
-    assert.equal(h.log.opened.length, 0, 'одиночный клик открыл чат');
-    h.key('enter');
-    await settle();
-    assert.deepEqual(h.log.opened, ['c20'], 'Enter по строке «Недавних» не открыл чат');
     const f = h.frameText();
-    assert.ok(f.includes('Чат мастерской'), 'заголовок не о открытом чате');
-    assert.ok(f.includes('Enter Открыть'), 'статус не о выделенной строке «Недавних»');
+    assert.ok(!f.includes('Недавние'), 'в навигаторе остался раздел «Недавние»');
+    assert.ok(f.includes('Проекты') && f.includes('Чаты'), 'у навигатора пропала своя секция');
 
-    h.doubleClick(row!.x, row!.y); // второй вход — тот же путь, ровно один open
+    // Порядок чатов «Личного» — по активности (тот же compareRows, что в сторе):
+    // «Личный чат» (29.11) строкой выше «Другого личного» (28.11).
+    const first = h.locate('Личный чат');
+    const second = h.locate('Другой личный');
+    assert.ok(first !== null && second !== null, 'личных чатов нет в кадре');
+    assert.ok(first.y < second.y, 'чаты не по updated_at по убыванию');
+
+    h.key('1', { alt: true }); // фокус на фильтре навигатора
+    h.key('enter');            // «Enter К списку» — первый непустой: проекты («Личное»)
     await settle();
-    assert.deepEqual(h.log.opened, ['c20', 'c20'], 'двойной клик дал не ровно один open');
+    h.key('tab');              // цепочка фокуса: проекты → чаты, без промежуточной секции
+    h.key('enter');            // Enter по фокусной строке чата — существующий openChat
+    await settle();
+    assert.deepEqual(h.log.opened, ['c1'], 'Enter по строке чата не открыл её');
+    assert.ok(h.frameText().includes('Личное · Личный чат'), 'шапка не о открытом чате');
   } finally {
     h.app.stop();
   }
 });
 
-test('«Недавние» в компактном Dialog: двойной клик открывает чат и закрывает Dialog', async () => {
+test('навигатор без «Недавних» (50 колонок): в Dialog две секции, чаты по активности, открытие закрывает Dialog', async () => {
   const h = makeJvHarness({ width: 50, height: 24 });
   try {
     h.key('1', { alt: true }); // компактная форма — Dialog «Проекты и чаты»
     await settle();
-    assert.ok(h.frameText().includes('Недавние'), 'в Dialog нет раздела «Недавние»');
-    const row = h.locate('Чат мастерской');
-    assert.ok(row !== null, 'записи «Недавних» нет в Dialog');
-    h.doubleClick(row!.x, row!.y);
+    const f = h.frameText();
+    assert.ok(f.includes('Проекты и чаты'), 'Alt+1 не открыл Dialog');
+    assert.ok(!f.includes('Недавние'), 'в Dialog остался раздел «Недавние»');
+    assert.ok(f.includes('Чаты'), 'в Dialog нет своей секции чатов');
+
+    // Тот же порядок по активности и в Dialog: первый чат «Личного» — свежий.
+    const first = h.locate('Личный чат');
+    const second = h.locate('Другой личный');
+    assert.ok(first !== null && second !== null, 'личных чатов нет в Dialog');
+    assert.ok(first.y < second.y, 'чаты в Dialog не по updated_at по убыванию');
+
+    h.doubleClick(first.x, first.y);
     await settle();
-    assert.deepEqual(h.log.opened, ['c20'], 'двойной клик в Dialog не открыл «недавний» чат');
+    assert.deepEqual(h.log.opened, ['c1'], 'двойной клик в Dialog не открыл чат');
     assert.ok(!h.frameText().includes('Проекты и чаты'), 'открытие из Dialog не закрыло сам Dialog');
   } finally {
     h.app.stop();
@@ -519,7 +530,7 @@ test('guard открытия: пока первый /use в полёте, вто
     assert.ok(b !== null);
     h.doubleClick(b.x, b.y); // B: пока A в полёте — intent подавлен ДО побочных эффектов
     await settle();
-    // Список чатов остаётся на A: его второй чат — только в списке A (в «Недавних» его нет).
+    // Список чатов остаётся на A: его второй чат — только в списке A.
     assert.ok(h.frameText().includes('Второй проектный'), 'список чатов переключился на B от подавленного intent');
 
     release();

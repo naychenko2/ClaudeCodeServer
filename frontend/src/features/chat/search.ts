@@ -76,12 +76,16 @@ export function searchKey(q: string, scope: SearchScope, archived: ArchivedAxis)
   return `${q.trim()}\u0000${scopeKey}\u0000${archived}`;
 }
 
-// Ось архива для сервера — из той же оси списка (archivedOnly) плюс чипа «Завершён»:
-// без него дефолтные статусы не содержат 'done', и сервер не должен был бы отдавать
-// архив, который клиент всё равно скрыл бы (та же ловушка, что в matchChatFilter).
+// Ось архива для сервера — ТОЛЬКО из режима списка (archivedOnly), чип статуса на неё
+// не влияет. Причина: вне режима архива клиентская ось (matchChatAxes) гарантированно
+// выбрасывает каждую архивную строку — просить у сервера 'include' означало бы
+// забить архивом серверную страницу (limit) и утопить живые совпадения за ней:
+// ложные «ничего не найдено»/«скрыто фильтрами» при живых совпадениях за пределом.
+// Чип «Завершён» работает и без архива: живые чаты выполненной задачи (taskDone) не
+// архивны, сервер отдаёт их при 'exclude'; в режиме архива чип работает через
+// клиентскую ось (ловушка статуса описана в matchChatAxes).
 export function archivedAxisOf(filters: ChatFilters): ArchivedAxis {
-  if (filters.archivedOnly) return 'only';
-  return filters.statuses.includes('done') ? 'include' : 'exclude';
+  return filters.archivedOnly ? 'only' : 'exclude';
 }
 
 // Отбор строк выдачей: ВСЕ оси обычного списка, кроме title-предиката по q.

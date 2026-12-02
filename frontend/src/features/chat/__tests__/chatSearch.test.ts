@@ -56,9 +56,15 @@ describe('ось архива', () => {
   it('режим архива — only', () => {
     expect(archivedAxisOf(filtersWith({ archivedOnly: true }))).toBe('only');
   });
-  it('чип «Завершён» — include, дефолт — exclude', () => {
-    expect(archivedAxisOf(filtersWith({ statuses: ['active', 'waiting', 'error', 'done'] }))).toBe('include');
+  it('чип «Завершён» в обычном режиме — всё ещё exclude', () => {
+    // Ось сервера определяет только режим: чип статуса не просит архив у сервера —
+    // клиентская ось (matchChatAxes) архив всё равно выбросила бы, а страница была
+    // бы занята строками, которые никогда не появятся в выдаче.
+    expect(archivedAxisOf(filtersWith({ statuses: ['active', 'waiting', 'error', 'done'] }))).toBe('exclude');
     expect(archivedAxisOf(filtersWith())).toBe('exclude');
+  });
+  it('в режиме архива ось — only независимо от чипа', () => {
+    expect(archivedAxisOf(filtersWith({ archivedOnly: true, statuses: ['active', 'waiting', 'error', 'done'] }))).toBe('only');
   });
 });
 

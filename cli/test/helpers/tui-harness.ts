@@ -412,6 +412,13 @@ export type HarnessOptions = {
   /** Ответы fake-fetch: путь URL → тело. */
   fetch?: (url: string) => unknown;
   /**
+   * Полностью подставной fetch (для поиска: ответы управляются из теста и приходят
+   * в обратном порядке). Сильнее `fetch`: используется вместо него.
+   */
+  fetchImpl?: FetchImpl;
+  /** Пауза удалённого запроса поиска (в тестах — короче 250 мс). */
+  searchDebounceMs?: number;
+  /**
    * Настоящий реестр команд вместо отметок: тесты отчётности проверяют реальные
    * строки и реальный путь команды (тот же реестр, что читает REPL/TUI).
    */
@@ -503,13 +510,13 @@ export function makeHarness(options: HarnessOptions): Harness {
 
   const bodyOf = options.fetch ?? DEFAULT_FETCH;
   // request() в ApiClient читает response.text(): подстава отдаёт тело как текст ответа.
-  const fetchImpl: FetchImpl = (url: RequestInfo | URL) =>
+  const fetchImpl: FetchImpl = options.fetchImpl ?? ((url: RequestInfo | URL) =>
     Promise.resolve({
       ok: true,
       status: 200,
       text: () => Promise.resolve(JSON.stringify(bodyOf(String(url)))),
       headers: new Headers(),
-    } as Response);
+    } as Response));
   const api = new ApiClient('http://srv.test', fetchImpl);
 
   const context = new ContextStore();
@@ -553,6 +560,7 @@ export function makeHarness(options: HarnessOptions): Harness {
     input: { push: (chunk) => input.push(chunk), attach: (stream) => input.attach(stream), close: () => input.close() },
     // Фиксированные часы: относительные времена строк предсказуемы в тесте.
     clock: () => new Date('2026-11-30T12:00:00.000Z'),
+    searchDebounceMs: options.searchDebounceMs,
     catalog,
     recent,
     live,

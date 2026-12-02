@@ -14,7 +14,7 @@ import { EMPTY_HISTORY_HINT, EMPTY_HISTORY_NOTICE, PERSONAL_LABEL, PERSONAL_NAME
 import type { RendererStyle } from '../terminal/renderer.ts';
 import type { FocusRegion, ModalKind } from './focus.ts';
 import { FrameBuffer, layoutDisplayLines, type Frame } from './frame.ts';
-import { cellWidth, fitLine } from './cells.ts';
+import { cellWidth, fitLine, graphemes } from './cells.ts';
 import type { Rect, RegionId, Size } from './layout.ts';
 import type { StyleId } from './palette.ts';
 import { RECENT_LIMIT } from '../catalog/store.ts';
@@ -52,6 +52,8 @@ export type TuiUiState = {
   filter: string;
   /** Текст глобального поиска (Ctrl+K). */
   search: string;
+  /** Охват открытого/следующего поиска (Ctrl+G): текущий контекст либо все проекты. */
+  searchScope: 'current' | 'global';
   /** Прокрутка ленты в строках от нижнего края; 0 — у конца. */
   scroll: number;
   /** Выбранный id каждого списка (идентичность, не индекс). */
@@ -64,13 +66,41 @@ export type TuiUiState = {
 export type ProjectRow = { id: string; name: string; glyph: string; count: number };
 export type RecentRow = { chatId: string; projectId: string | null; chatName: string; projectName: string };
 export type ChatRow = { id: string; name: string; timeText: string };
-export type SearchRow = { chatId: string; name: string; scopeName: string };
+
+/** Отрезок сниппета: текст уже без разметки, match — совпавшая часть запроса. */
+export type SearchSegment = { text: string; match: boolean };
+
+/** Строка выдачи поиска: чат, его проект/дата и (при content-совпадении) фрагмент. */
+export type SearchRow = {
+  chatId: string;
+  name: string;
+  scopeName: string;
+  dateText: string;
+  /** Подсветка совпадения в названии: диапазон в UTF-16; null — совпадения в имени нет. */
+  nameMatch: { start: number; end: number } | null;
+  /** Фрагмент найденного сообщения; null — чат найден только по названию. */
+  snippet: readonly SearchSegment[] | null;
+};
+
 export type SearchSnapshot = {
   query: string;
+  scope: 'current' | 'global';
+  /** «AI Home» либо «все проекты» — заголовок оверлея. */
+  scopeTitle: string;
   rows: readonly SearchRow[];
+  /** Видимое окно выдачи (ListNavigator.visibleIds) — рендер не пересчитывает страницы. */
+  visibleIds: readonly string[];
+  selectedId: string | null;
   complete: boolean;
+  indexState: string | null;
+  contentSearched: boolean;
+  loading: boolean;
+  /** «Неполные результаты»/отказ сервера; null — выдача полная и без замечаний. */
+  notice: string | null;
   scopesLoaded: number;
   scopesTotal: number;
+  /** true — показан мгновенный title-fallback каталога, не ответ сервера. */
+  usedFallback: boolean;
 };
 
 export type ViewInput = {
@@ -111,6 +141,7 @@ export type UiAction =
   | { type: 'toggleDrawer' }
   | { type: 'searchOpen' }
   | { type: 'filterOpen' }
+  | { type: 'scopeToggle' }
   /** Кнопка «Очистить фильтр» пустого списка: снять набранный фильтр. */
   | { type: 'clearFilter' }
   | { type: 'queueOpen' }
@@ -132,19 +163,20 @@ function regionOf(regions: readonly Rect[], id: RegionId): Rect | undefined {
 }
 
 /**
- * Служебные строки сайдбара, которые не относятся ни к одному списку: строка фильтра,
- * три заголовка секций и два индикатора страниц (проектов и чатов). Резервировать их
- * обязано целиком: при резерве 4 (прежнем) последние две строки любой полной загрузки
- * выезжали за нижний край области — в строку status и в композер, и их текст оставался
- * наложенным поверх чужого (blocker B2: «1–22 из 336 · стр 1/16 · PgDn» в строке композера).
+ * Служебные строки сайдбара, которые не относятся ни к одному списку: строки поиска
+ * и его охвата (CS-6, макет chat-search), строка фильтра, три заголовка секций и два
+ * индикатора страниц (проектов и чатов). Резервировать их обязано целиком: при резерве
+ * 4 (прежнем) последние две строки любой полной загрузки выезжали за нижний край
+ * области — в строку status и в композер, и их текст оставался наложенным поверх
+ * чужого (blocker B2: «1–22 из 336 · стр 1/16 · PgDn» в строке композера).
  *
  * Индикатор рисует только непустой список с ненулевым окном, поэтому при нулевом окне
- * чатов его строки нет: нижняя граница там — 5 (фильтр, три заголовка, индикатор
- * проектов), а не 6. Порог выбран так, что при любом содержимом сайдбара его строки
- * не выходят за нижний край: 4 служебные строки + не больше двух индикаторов.
+ * чатов его строки нет: нижняя граница там — 7 (поиск, охват, фильтр, три заголовка,
+ * индикатор проектов), а не 8. Порог выбран так, что при любом содержимом сайдбара
+ * его строки не выходят за нижний край: 6 служебных строк + не больше двух индикаторов.
  */
-const SIDEBAR_SERVICE_ROWS = 6;
-const SIDEBAR_SERVICE_ROWS_NO_CHAT_INDICATOR = 5;
+const SIDEBAR_SERVICE_ROWS = 8;
+const SIDEBAR_SERVICE_ROWS_NO_CHAT_INDICATOR = 7;
 
 /**
  * Высота окна каждого списка сайдбара (тот же расчёт, что ставит windowSize у
@@ -165,7 +197,10 @@ function divideSidebar(innerHeight: number, serviceRows: number): { projects: nu
   if (free <= 0) return { projects: 0, recent: 0, chats: 0 };
   const projects = Math.min(8, free);
   const afterProjects = free - projects;
-  const recent = Math.min(RECENT_LIMIT, Math.min(3, afterProjects));
+  // Последняя строка свободного места — «Недавним»; остаток — чатам. Так на низком
+  // экране (80×24) окно чатов не схлопывается в ноль из-за двух новых строк поиска:
+  // список чатов остаётся, хоть и в одну строку, и его индикатор страницы — тоже.
+  const recent = Math.min(RECENT_LIMIT, Math.min(3, Math.max(0, afterProjects - (afterProjects > 0 ? 1 : 0))));
   const chats = Math.max(0, afterProjects - recent);
   return { projects, recent, chats };
 }
@@ -491,6 +526,37 @@ function paintSidebar(buffer: FrameBuffer, area: Rect, input: ViewInput, addHit:
   const budgets = sidebarBudgets(area.height);
   let y = area.y;
 
+  // Строка поиска (CS-6, макет chat-search): та же форма, что у фильтра — метка,
+  // набранное либо placeholder, каретка при открытом слое. Клик открывает поиск.
+  const searchLabel = 'Поиск · Ctrl+K: ';
+  const searchLabelWidth = cellWidth(searchLabel);
+  buffer.paintText({ id: area.id, x: area.x, y, width: Math.min(area.width, searchLabelWidth), height: 1 }, searchLabel, 'meta');
+  const searchValueWidth = Math.max(0, area.width - searchLabelWidth);
+  if (searchValueWidth > 0) {
+    if (input.ui.search.length > 0) {
+      const caret = input.ui.modal === 'search' ? '▏' : '';
+      buffer.paintText(
+        { id: area.id, x: area.x + searchLabelWidth, y, width: searchValueWidth, height: 1 },
+        `${input.ui.search}${caret}`,
+        'primary',
+      );
+    } else if (searchValueWidth >= cellWidth(SEARCH_PLACEHOLDER)) {
+      buffer.paintText(
+        { id: area.id, x: area.x + searchLabelWidth, y, width: searchValueWidth, height: 1 },
+        SEARCH_PLACEHOLDER,
+        'muted',
+      );
+    }
+  }
+  addHit({ id: area.id, x: area.x, y, width: area.width, height: 1 }, { type: 'searchOpen' });
+  y += 1;
+
+  // Строка охвата: тихий индикатор, без акцентных заливок (макет: «AI Home · Ctrl+G → все»).
+  const scopeText = scopeLine(input);
+  buffer.paintText({ id: area.id, x: area.x, y, width: area.width, height: 1 }, scopeText, 'meta');
+  addHit({ id: area.id, x: area.x, y, width: area.width, height: 1 }, { type: 'scopeToggle' });
+  y += 1;
+
   // Строка фильтра: метка — служебный текст ('meta'), набранное — то, что написал
   // человек ('primary'); пустой placeholder — приглушённая подсказка ('muted'), а не
   // содержание. Одна строка, тот же порядок, что .search-box label + input в макете.
@@ -535,6 +601,20 @@ function sectionHeader(buffer: FrameBuffer, area: Rect, y: number, title: string
 
 /** Колонка глифа строки списка — 2 ячейки, как .item-glyph в образце. */
 const GLYPH_COLUMN = 2;
+
+/** Placeholder строки поиска (макет chat-search): подсказка, а не содержание. */
+const SEARCH_PLACEHOLDER = 'название или фраза';
+
+/** Тихий индикатор охвата поиска: текущий контекст либо все проекты плюс обратное действие. */
+function scopeLine(input: ViewInput): string {
+  if (input.ui.searchScope === 'global') return 'Все проекты · Ctrl+G → проект';
+  const scopeName = input.context.projectName === PERSONAL_LABEL
+    ? PERSONAL_NAME
+    : input.context.projectName !== ''
+      ? input.context.projectName
+      : 'AI Home';
+  return `${scopeName} · Ctrl+G → все`;
+}
 
 /**
  * Строка списка по образцу: глиф (2 ячейки) | имя | meta у правого края отдельной
@@ -983,6 +1063,105 @@ function paintComposer(buffer: FrameBuffer, input: ViewInput, addHit: AddHit): v
   addHit({ id: 'composer', x: rightX, y: composer.y, width: rightWidth, height: 1 }, buttonAction);
 }
 
+/**
+ * Сегменты строки заданной ширины: сегменты клеятся подряд, совпавшие — своим
+ * стилем; не поместившееся режется с «…». Остаток строки заливается основным стилем
+ * (заливка выбранной строки не рвётся пробелами).
+ */
+function paintSegments(
+  buffer: FrameBuffer,
+  rect: Rect,
+  segments: readonly SearchSegment[],
+  plainStyle: StyleId,
+  matchStyle: StyleId,
+): void {
+  if (rect.width <= 0) return;
+  type Piece = { ch: string; width: number; match: boolean };
+  const pieces: Piece[] = [];
+  for (const segment of segments) {
+    for (const cluster of graphemes(segment.text)) pieces.push({ ch: cluster.text, width: cluster.width, match: segment.match });
+  }
+  const visible: Piece[] = [];
+  let used = 0;
+  let truncated = false;
+  for (const piece of pieces) {
+    if (used + piece.width > rect.width) {
+      truncated = true;
+      break;
+    }
+    visible.push(piece);
+    used += piece.width;
+  }
+  if (truncated) {
+    while (used > 0 && used + 1 > rect.width) {
+      const last = visible.pop();
+      if (last === undefined) break;
+      used -= last.width;
+    }
+    visible.push({ ch: '…', width: 1, match: false });
+  }
+  let x = rect.x;
+  let index = 0;
+  while (index < visible.length) {
+    const match = visible[index]!.match;
+    let text = '';
+    while (index < visible.length && visible[index]!.match === match) {
+      text += visible[index]!.ch;
+      index += 1;
+    }
+    const width = cellWidth(text);
+    buffer.paintText({ id: rect.id, x, y: rect.y, width, height: 1 }, text, match ? matchStyle : plainStyle);
+    x += width;
+  }
+  const rest = rect.x + rect.width - x;
+  if (rest > 0) buffer.paintText({ id: rect.id, x, y: rect.y, width: rest, height: 1 }, ' '.repeat(rest), plainStyle);
+}
+
+/** Сегменты имени с подсветкой совпадения (title-совпадение или совпадение в названии). */
+function nameSegments(row: SearchRow): SearchSegment[] {
+  const range = row.nameMatch;
+  if (range === null) return [{ text: row.name, match: false }];
+  const segments: SearchSegment[] = [];
+  if (range.start > 0) segments.push({ text: row.name.slice(0, range.start), match: false });
+  segments.push({ text: row.name.slice(range.start, range.end), match: true });
+  if (range.end < row.name.length) segments.push({ text: row.name.slice(range.end), match: false });
+  return segments;
+}
+
+/** Русское склонение счётчика строк выдачи (1 чат, 2 чата, 5 чатов). */
+function pluralChats(count: number): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  const word = mod10 === 1 && mod100 !== 11
+    ? 'чат'
+    : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)
+      ? 'чата'
+      : 'чатов';
+  return `${count} ${word}`;
+}
+
+/** Футер выдачи: счётчик, честная неполнота и отказ сервера — без «больше нет» вранья. */
+function searchFooterText(search: SearchSnapshot): { text: string; style: StyleId } {
+  if (search.notice !== null) return { text: `! ${search.notice}`, style: 'warning' };
+  if (search.loading) return { text: 'Ищу по названиям и сообщениям…', style: 'meta' };
+  if (search.rows.length === 0) {
+    if (search.query.trim().length === 0) {
+      return { text: 'Введите название или фразу — поиск по названиям и сообщениям.', style: 'meta' };
+    }
+    return { text: `По «${search.query}» ничего не найдено. Ctrl+G расширяет охват.`, style: 'meta' };
+  }
+  if (!search.complete) {
+    if (search.usedFallback && search.scope === 'global') {
+      return {
+        text: `проверено ${search.scopesLoaded} из ${search.scopesTotal} проектов · результаты неполные`,
+        style: 'accent',
+      };
+    }
+    return { text: `${pluralChats(search.rows.length)} · результаты неполные`, style: 'accent' };
+  }
+  return { text: `${pluralChats(search.rows.length)} · названия и сообщения`, style: 'meta' };
+}
+
 function paintSearchOverlay(buffer: FrameBuffer, input: ViewInput, addHit: AddHit): void {
   const main = regionOf(input.regions, 'main') ?? { id: 'main', x: 0, y: 1, width: input.size.width, height: Math.max(0, input.size.height - 3) };
   if (main.height <= 2) return;
@@ -993,27 +1172,81 @@ function paintSearchOverlay(buffer: FrameBuffer, input: ViewInput, addHit: AddHi
   for (let row = 0; row < main.height; row += 1) {
     buffer.paintText({ id: 'main', x: main.x, y: main.y + row, width: main.width, height: 1 }, ' '.repeat(main.width));
   }
-  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, 'Поиск чата по всем проектам', 'heading');
+  const scopeTitle = search.scope === 'global' ? 'все проекты' : search.scopeTitle;
+  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, `Поиск чатов · ${scopeTitle}`, 'heading');
   y += 1;
-  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, `Имя чата или его часть: ${search.query}`, 'meta');
-  y += 1;
-  const rowsHeight = main.height - 3;
-  const rows = search.rows.slice(0, Math.max(0, rowsHeight));
+  const footerY = main.y + main.height - 1;
+  if (y < footerY) {
+    buffer.paintText(
+      { id: 'main', x: main.x, y, width: main.width, height: 1 },
+      `Название или текст сообщения: ${search.query}▏`,
+      'meta',
+    );
+    y += 1;
+  }
+  if (y < footerY) {
+    buffer.paintText(
+      { id: 'main', x: main.x, y, width: main.width, height: 1 },
+      '↑↓ выбор · Enter открыть · Ctrl+G охват · Esc закрыть',
+      'meta',
+    );
+    y += 1;
+  }
+
+  const visible = search.visibleIds;
+  const rows = visible.length > 0
+    ? visible.map((id) => search.rows.find((row) => row.chatId === id)).filter((row): row is SearchRow => row !== undefined)
+    : [];
+  let lastScope: string | null = null;
   for (const row of rows) {
-    const line = `› ${row.name} · ${row.scopeName}`;
-    buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, line);
-    addHit({ id: 'main', x: main.x, y, width: main.width, height: 1 }, { type: 'searchPick', chatId: row.chatId });
+    if (y >= footerY) break;
+    if (row.scopeName !== lastScope) {
+      const count = search.rows.filter((entry) => entry.scopeName === row.scopeName).length;
+      buffer.paintText(
+        { id: 'main', x: main.x, y, width: main.width, height: 1 },
+        `${row.scopeName.toLocaleUpperCase('ru-RU')} · ${count}`,
+        'meta',
+      );
+      lastScope = row.scopeName;
+      y += 1;
+      if (y >= footerY) break;
+    }
+    const selected = row.chatId === search.selectedId;
+    const dateWidth = cellWidth(row.dateText);
+    const width = main.width;
+    const dateX = main.x + width - dateWidth;
+    const nameWidth = Math.max(0, width - GLYPH_COLUMN - (dateWidth > 0 ? dateWidth + 1 : 0));
+    // Глиф строки — часть заливки выбранной строки.
+    buffer.paintText({ id: 'main', x: main.x, y, width: Math.min(GLYPH_COLUMN, width), height: 1 }, selected ? '› ' : '› ', selected ? 'selected' : 'default');
+    if (nameWidth > 0) {
+      paintSegments(
+        buffer,
+        { id: 'main', x: main.x + GLYPH_COLUMN, y, width: nameWidth, height: 1 },
+        nameSegments(row),
+        selected ? 'selected' : 'default',
+        selected ? 'matchSelected' : 'match',
+      );
+    }
+    if (dateWidth > 0) {
+      buffer.paintText({ id: 'main', x: dateX, y, width: dateWidth, height: 1 }, row.dateText, selected ? 'selected' : 'meta');
+    }
+    addHit({ id: 'main', x: main.x, y, width, height: 1 }, { type: 'searchPick', chatId: row.chatId });
     y += 1;
+    if (row.snippet !== null && row.snippet.length > 0 && y < footerY) {
+      paintSegments(
+        buffer,
+        { id: 'main', x: main.x + GLYPH_COLUMN, y, width: Math.max(0, main.width - GLYPH_COLUMN), height: 1 },
+        row.snippet,
+        selected ? 'selected' : 'meta',
+        selected ? 'matchSelected' : 'match',
+      );
+      addHit({ id: 'main', x: main.x, y, width: main.width, height: 1 }, { type: 'searchPick', chatId: row.chatId });
+      y += 1;
+    }
   }
-  if (rows.length === 0) {
-    const empty = search.query.length > 0 ? `По «${search.query}» чатов нет.` : 'Чатов нет.';
-    buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, empty, 'meta');
-    y += 1;
-  }
-  const progress = search.complete
-    ? '↑↓ — выбор · Enter — открыть · Esc — закрыть'
-    : `загружено ${search.scopesLoaded} из ${search.scopesTotal} · ↑↓ — выбор · Enter — открыть · Esc — закрыть`;
-  buffer.paintText({ id: 'main', x: main.x, y, width: main.width, height: 1 }, progress, 'meta');
+
+  const footer = searchFooterText(search);
+  buffer.paintText({ id: 'main', x: main.x, y: footerY, width: main.width, height: 1 }, footer.text, footer.style);
 }
 
 function paintHelpOverlay(buffer: FrameBuffer, main: Rect, size: Size, help: readonly string[]): void {

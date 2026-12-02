@@ -17,6 +17,8 @@
 
 import type { Readable } from 'node:stream';
 
+import { ApiError } from '../api/client.ts';
+import type { ChatSearchItemDto, ChatSearchParams, ChatSearchResponseDto } from '../api/types.ts';
 import { PERSONAL_SCOPE_KEY, RECENT_LIMIT, type CatalogChat, type SearchOutcome, type Unsubscribe } from '../catalog/store.ts';
 import type { RecentOpenRecord } from '../config.ts';
 import {
@@ -50,11 +52,17 @@ import {
   type ProjectRow,
   type RecentRow,
   type SearchRow,
+  type SearchSegment,
   type SearchSnapshot,
   type SectionId,
   type TuiUiState,
   type UiAction,
 } from './view.ts';
+
+/** Сколько строк выдачи просит TUI за страницу (серверный дефолт limit). */
+const SEARCH_LIMIT = 20;
+/** Debounce удалённого запроса: локальный fallback виден сразу, сеть — после паузы. */
+const SEARCH_DEBOUNCE_MS = 250;
 
 /** Загрузка каталога выбранного scope (совпадает с CatalogLive.setProject). */
 export type CatalogLoader = {
@@ -103,6 +111,8 @@ export type TuiAppOptions = {
   profile: { serverUrl: string; userId: string };
   /** Часы для относительных времён строк (в тестах — фиксированные). */
   clock?: () => Date;
+  /** Пауза перед удалённым запросом поиска; по умолчанию 250 мс (в тестах — короче). */
+  searchDebounceMs?: number;
   /**
    * Стартовое замечание, которое экран должен показать в ленте (доработка CLI-TUI-10):
    * вызывающий сообщает его до app.start() — до первого кадра. Отказ поднятия
@@ -125,6 +135,50 @@ function splitDraft(text: string): { name: string; args: string[] } | null {
   if (!trimmed.startsWith('/')) return null;
   const parts = trimmed.split(/\s+/);
   return { name: parts[0]!, args: parts.slice(1) };
+}
+
+/** Диапазон совпадения запроса в названии (регистронезависимо); null — не совпало. */
+function matchRange(name: string, query: string): { start: number; end: number } | null {
+  const needle = query.trim().toLowerCase();
+  if (needle.length === 0) return null;
+  const at = name.toLowerCase().indexOf(needle);
+  return at < 0 ? null : { start: at, end: at + needle.length };
+}
+
+/**
+ * Части серверного snippet в сегменты кадра: разметки нет по построению — только
+ * текст и флаг совпадения. Переводы строк/табы нормализуются в пробел (кадр строковый).
+ */
+function snippetSegments(parts: readonly { text: string; match: boolean }[]): SearchSegment[] {
+  // Пробелы частей сохраняются: части непрерывны, и граница совпадения может быть
+  // ровно на пробеле. Нормализуется только вид пробельных символов.
+  const merged: SearchSegment[] = [];
+  for (const part of parts) {
+    const text = String(part.text ?? '').replace(/\s+/g, ' ');
+    if (text.length === 0) continue;
+    const previous = merged[merged.length - 1];
+    if (previous !== undefined && previous.match === (part.match === true)) {
+      // Соседние части одного флага — один отрезок: лишних смен стиля в кадре нет.
+      previous.text += text;
+    } else {
+      merged.push({ text, match: part.match === true });
+    }
+  }
+  if (merged.length === 0) return merged;
+  merged[0]!.text = merged[0]!.text.replace(/^ +/, '');
+  merged[merged.length - 1]!.text = merged[merged.length - 1]!.text.replace(/ +$/, '');
+  return merged.filter((segment) => segment.text.length > 0);
+}
+
+/** Текст футера при отказе сети/сервера: выдача остаётся title-fallback, БЕЗ потери. */
+function searchFailureText(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 429) return 'Слишком часто — показаны совпадения по названиям.';
+    if (err.status === 503) return 'Поиск временно недоступен — показаны совпадения по названиям.';
+    if (err.status === 0) return 'Нет связи — показаны совпадения по названиям.';
+    return err.message;
+  }
+  return err instanceof Error ? err.message : 'Поиск недоступен — показаны совпадения по названиям.';
 }
 
 /** Последняя по построению запись, накрывающая точку: строка конкретнее области. */
@@ -160,6 +214,9 @@ export class TuiApp {
   private readonly navProjects: ListNavigator;
   private readonly navRecent: ListNavigator;
   private readonly navChats: ListNavigator;
+  /** Выбор в выдаче поиска — по stable id чата, а не по индексу живой страницы. */
+  private readonly navSearch: ListNavigator;
+  private readonly searchDebounceMs: number;
 
   // Интерфейсное состояние — ровно TuiUiState: ни ленты, ни серверного статуса.
   private drawer = false;
@@ -169,8 +226,22 @@ export class TuiApp {
   private draft = '';
   private draftCursor = 0;
 
-  private searchOutcome: SearchSnapshot | null = null;
-  private searchIndex = 0;
+  // Поиск (CS-6): охват, текущая выдача и её удалённый запрос. Локальный title-fallback
+  // показывается сразу; удалённый ответ заменяет его, только если его epoch ещё свежий.
+  private searchScope: 'current' | 'global' = 'current';
+  private searchRows: SearchRow[] = [];
+  private searchEpoch = 0;
+  private searchAbort: AbortController | null = null;
+  private searchTimer: ReturnType<typeof setTimeout> | null = null;
+  private searchCursor: string | null = null;
+  private searchComplete = true;
+  private searchIndexState: string | null = null;
+  private searchContentSearched = false;
+  private searchLoading = false;
+  private searchNotice: string | null = null;
+  private searchUsedFallback = false;
+  private searchScopesLoaded = 0;
+  private searchScopesTotal = 0;
   private helpShown: string[] | null = null;
   private layerKeys = new Map<string, LayerKey>();
 
@@ -200,6 +271,8 @@ export class TuiApp {
     this.navProjects = new ListNavigator(() => this.projectRows().map((row) => row.id));
     this.navRecent = new ListNavigator(() => this.recentRows().map((row) => row.chatId));
     this.navChats = new ListNavigator(() => this.chatRows().map((row) => row.id));
+    this.navSearch = new ListNavigator(() => this.searchRows.map((row) => row.chatId));
+    this.searchDebounceMs = options.searchDebounceMs ?? SEARCH_DEBOUNCE_MS;
 
     this.snapshotNow = this.live.snapshot();
   }
@@ -268,6 +341,8 @@ export class TuiApp {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
+    // Запрос поиска в полёте и его debounce не переживают экран: ответ никуда не рисуется.
+    this.cancelSearchRequest();
     for (const off of this.unsubscribers.splice(0)) {
       try {
         off();
@@ -393,6 +468,7 @@ export class TuiApp {
       drawer: this.drawer,
       filter: this.filterText,
       search: this.searchQuery,
+      searchScope: this.searchScope,
       scroll: this.scroll,
       selectedId: {
         projects: this.navProjects.selectedId(),
@@ -422,7 +498,7 @@ export class TuiApp {
       projects: this.projectRows(),
       recent: this.recentRows(),
       chats: this.chatRows(),
-      search: this.searchOutcome,
+      search: this.searchSnapshot(),
       help: this.helpShown,
       session: this.snapshotNow,
       busy: this.live.isBusy(),
@@ -441,6 +517,9 @@ export class TuiApp {
     this.navProjects.setWindowSize(budgets.projects);
     this.navRecent.setWindowSize(budgets.recent);
     this.navChats.setWindowSize(budgets.chats);
+    // Окно выдачи: оверлей отдаёт три строки шапки/подсказки и строку футера.
+    const main = this.regions.find((region) => region.id === 'main');
+    if (main !== undefined) this.navSearch.setWindowSize(Math.max(1, main.height - 4));
   }
 
   // ── intent'ы: ровно один вызов существующего пути на действие ──────────────
@@ -485,6 +564,9 @@ export class TuiApp {
         return;
       case 'searchOpen':
         this.openSearch();
+        return;
+      case 'scopeToggle':
+        this.toggleSearchScope();
         return;
       case 'filterOpen':
         this.openFilter();
@@ -537,9 +619,14 @@ export class TuiApp {
       return;
     }
     if (top === 'search') {
-      const rows = this.searchOutcome?.rows ?? [];
-      if (op === 'edge') this.searchIndex = arg === 'start' ? 0 : Math.max(0, rows.length - 1);
-      else this.searchIndex = Math.max(0, Math.min(rows.length - 1, this.searchIndex + (op === 'move' ? (arg as number) : (arg as number) * 8)));
+      // Выдача листается тем же ListNavigator, что и живые списки: выбор — по id чата,
+      // окно — страница, PgUp/PgDn и ↑/↓ сохраняют композер и его текст.
+      if (op === 'edge') this.navSearch.edge(arg as 'start' | 'end');
+      else if (op === 'move') this.navSearch.move(arg as number);
+      else {
+        this.navSearch.page(arg as number);
+        if ((arg as number) > 0) this.maybeLoadMoreSearch();
+      }
       this.scheduleFrame();
       return;
     }
@@ -641,8 +728,8 @@ export class TuiApp {
       return;
     }
     if (top === 'search') {
-      const row = this.searchOutcome?.rows[this.searchIndex];
-      if (row !== undefined) await this.dispatchCommand('/open', [row.chatId]);
+      const chatId = this.navSearch.selectedId();
+      if (chatId !== null) await this.dispatchCommand('/open', [chatId]);
       return;
     }
     if (top === 'help') {
@@ -734,7 +821,9 @@ export class TuiApp {
     if (top === 'search') {
       if (intent.op === 'insert') this.searchQuery += intent.text;
       else if (intent.op === 'backspace') this.searchQuery = this.searchQuery.slice(0, -1);
-      this.runSearch();
+      // Каждое изменение — новый epoch и новая пауза: удалённый ответ придёт не раньше
+      // debounce, а локальный title-fallback виден немедленно.
+      this.beginSearch();
       return;
     }
     if (top === 'filter') {
@@ -787,12 +876,25 @@ export class TuiApp {
 
   // ── модальные слои ────────────────────────────────────────────────────────
 
+  /**
+   * Открыть/перезапустить поиск. Ctrl+K — текущий контекст (макет chat-search): даже
+   * если поиск уже открыт, охват ставится на текущий проект, а выдача начинается заново.
+   * Второй слой поиска не открывается — слой переиспользуется.
+   */
   private openSearch(): void {
-    const key = this.stack.openLayer('search');
-    this.layerKeys.set('search', key);
-    this.searchOutcome = { query: '', rows: [], complete: false, scopesLoaded: 0, scopesTotal: 0 };
-    this.searchIndex = 0;
-    this.runSearch();
+    if (this.stack.top !== 'search') {
+      const key = this.stack.openLayer('search');
+      this.layerKeys.set('search', key);
+    }
+    this.searchScope = 'current';
+    this.beginSearch();
+  }
+
+  /** Ctrl+G: охват текущий ↔ все проекты; открытая выдача перезапрашивается. */
+  private toggleSearchScope(): void {
+    this.searchScope = this.searchScope === 'current' ? 'global' : 'current';
+    if (this.stack.top === 'search') this.beginSearch();
+    else this.scheduleFrame();
   }
 
   private openFilter(): void {
@@ -801,22 +903,212 @@ export class TuiApp {
     this.scheduleFrame();
   }
 
-  private runSearch(): void {
-    const outcome = this.catalog.searchChats(this.searchQuery);
-    const rows: SearchRow[] = outcome.chatIds.map((chatId) => {
-      const chat = this.catalog.chat(chatId);
-      const scopeName = chat?.projectId ? this.catalog.project(chat.projectId)?.name ?? chat.projectId : 'Личное';
-      return { chatId, name: chat?.name ?? 'Без названия', scopeName };
-    });
-    this.searchIndex = Math.max(0, Math.min(this.searchIndex, Math.max(0, rows.length - 1)));
-    this.searchOutcome = {
-      query: this.searchQuery,
-      rows,
-      complete: outcome.complete,
-      scopesLoaded: outcome.scopesLoaded,
-      scopesTotal: outcome.scopesTotal,
-    };
+  /**
+   * Начать поиск: новый epoch (поздние ответы прошлых запросов уже не применятся),
+   * отмена запроса в полёте, мгновенный локальный title-fallback и отложенный
+   * удалённый запрос. Пауза перезапускается на каждый ввод.
+   */
+  private beginSearch(): void {
+    this.searchEpoch += 1;
+    this.cancelSearchRequest();
+    this.searchCursor = null;
+    this.searchComplete = true;
+    this.searchIndexState = null;
+    this.searchContentSearched = false;
+    this.searchLoading = false;
+    this.searchNotice = null;
+    this.applySearchFallback();
     this.scheduleFrame();
+    if (this.searchQuery.trim().length === 0) return;
+    const epoch = this.searchEpoch;
+    this.searchTimer = setTimeout(() => {
+      this.searchTimer = null;
+      void this.runRemoteSearch(epoch, null, false);
+    }, this.searchDebounceMs);
+    // CLI живёт без таймеров: отложенный запрос не должен держать процесс.
+    (this.searchTimer as { unref?: () => void }).unref?.();
+  }
+
+  /** Мгновенный ответ без сети: совпадения по названию/проекту из загруженного каталога. */
+  private applySearchFallback(): void {
+    const query = this.searchQuery.trim();
+    this.searchUsedFallback = true;
+    if (query.length === 0) {
+      this.searchRows = [];
+      this.searchScopesLoaded = 0;
+      this.searchScopesTotal = 0;
+      return;
+    }
+    const outcome = this.catalog.searchChats(query);
+    const inScope = this.searchScope === 'current'
+      ? outcome.chatIds.filter((id) => this.catalog.chat(id)?.projectId === this.commandContext.ctx.current.projectId)
+      : outcome.chatIds;
+    this.searchRows = inScope.map((id) => this.rowFromCatalog(id, query));
+    this.searchComplete = outcome.complete;
+    this.searchScopesLoaded = outcome.scopesLoaded;
+    this.searchScopesTotal = outcome.scopesTotal;
+    this.searchIndexState = null;
+    this.searchContentSearched = false;
+  }
+
+  /** Строка выдачи из каталога: имя и проект есть, фрагмента сообщения нет. */
+  private rowFromCatalog(chatId: string, query: string): SearchRow {
+    const chat = this.catalog.chat(chatId);
+    return {
+      chatId,
+      name: chat?.name ?? 'Без названия',
+      scopeName: chat?.projectId
+        ? this.catalog.project(chat.projectId)?.name ?? chat.projectId
+        : 'Личное',
+      dateText: relTimeText(chat?.updatedAt ?? null, this.clock()),
+      nameMatch: matchRange(chat?.name ?? '', query),
+      snippet: null,
+    };
+  }
+
+  /** Параметры удалённого запроса по охвату: проект, «Личное» или все проекты. */
+  private searchParams(query: string, cursor: string | null): ChatSearchParams {
+    const projectId = this.commandContext.ctx.current.projectId;
+    if (this.searchScope === 'global') return { q: query, global: true, limit: SEARCH_LIMIT, cursor };
+    // «Личное» — без projectId и без global: сервер читает personal-scope.
+    if (projectId === null) return { q: query, limit: SEARCH_LIMIT, cursor };
+    return { q: query, projectId, limit: SEARCH_LIMIT, cursor };
+  }
+
+  /**
+   * Удалённый запрос. Ключ — epoch: ответ (и ошибка) применяется, только если epoch
+   * всё ещё текущий. Abort уходит в fetch, но поздний ответ, успевший прийти, тоже
+   * отбрасывается — снятие любой из двух защит делает выдачу гонкой.
+   */
+  private async runRemoteSearch(epoch: number, cursor: string | null, append: boolean): Promise<void> {
+    if (this.stopped || epoch !== this.searchEpoch) return;
+    const query = this.searchQuery.trim();
+    if (query.length === 0) return;
+    this.abortSearchRequest();
+    const controller = new AbortController();
+    this.searchAbort = controller;
+    this.searchLoading = true;
+    this.searchNotice = null;
+    this.scheduleFrame();
+    try {
+      const response = await this.commandContext.api.searchChats(
+        this.commandContext.token,
+        this.searchParams(query, cursor),
+        controller.signal,
+      );
+      if (epoch !== this.searchEpoch) return; // поздний ответ свежую выдачу не трогает
+      this.applySearchResponse(response, append);
+    } catch (err) {
+      if (epoch !== this.searchEpoch || controller.signal.aborted) return; // поздняя ошибка — тихо
+      this.searchLoading = false;
+      this.searchNotice = searchFailureText(err);
+    } finally {
+      if (this.searchAbort === controller) this.searchAbort = null;
+      this.scheduleFrame();
+    }
+  }
+
+  private applySearchResponse(response: ChatSearchResponseDto, append: boolean): void {
+    const query = this.searchQuery.trim();
+    const incoming = response.items
+      .map((item) => this.rowFromItem(item, query))
+      .filter((row): row is SearchRow => row !== null);
+    if (append) {
+      const known = new Set(this.searchRows.map((row) => row.chatId));
+      this.searchRows = [...this.searchRows, ...incoming.filter((row) => !known.has(row.chatId))];
+    } else {
+      this.searchRows = incoming;
+    }
+    this.searchCursor = typeof response.nextCursor === 'string' && response.nextCursor.length > 0 ? response.nextCursor : null;
+    this.searchComplete = response.complete;
+    this.searchIndexState = response.indexState;
+    this.searchContentSearched = response.contentSearched;
+    this.searchLoading = false;
+    this.searchNotice = null;
+    this.searchUsedFallback = false;
+    this.scheduleFrame();
+  }
+
+  /** Строка удалённой выдачи: имя, проект и (при content-совпадении) фрагмент сообщения. */
+  private rowFromItem(item: ChatSearchItemDto, query: string): SearchRow | null {
+    const chat = item.chat;
+    if (chat === null || typeof chat.id !== 'string' || chat.id.length === 0) return null;
+    const name = typeof chat.name === 'string' && chat.name.length > 0 ? chat.name : 'Без названия';
+    const match = item.match ?? null;
+    return {
+      chatId: chat.id,
+      name,
+      scopeName: typeof item.projectName === 'string' && item.projectName.length > 0
+        ? item.projectName
+        : chat.projectId
+          ? this.catalog.project(chat.projectId)?.name ?? chat.projectId
+          : 'Личное',
+      dateText: relTimeText(typeof chat.updatedAt === 'string' ? chat.updatedAt : null, this.clock()),
+      nameMatch: matchRange(name, query),
+      snippet: match === null ? null : snippetSegments(match.parts),
+    };
+  }
+
+  /** PgDn на последней загруженной строке и наличии cursor — догрузка следующей страницы. */
+  private maybeLoadMoreSearch(): void {
+    if (this.searchUsedFallback || this.searchLoading || this.searchCursor === null) return;
+    if (this.navSearch.selectedIndex() >= this.searchRows.length - 1) {
+      void this.runRemoteSearch(this.searchEpoch, this.searchCursor, true);
+    }
+  }
+
+  /** Отмена запроса в полёте и таймера debounce. Epoch двигает вызывающий. */
+  private abortSearchRequest(): void {
+    if (this.searchAbort !== null) {
+      this.searchAbort.abort();
+      this.searchAbort = null;
+    }
+  }
+
+  private cancelSearchRequest(): void {
+    this.abortSearchRequest();
+    if (this.searchTimer !== null) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+    }
+  }
+
+  /** Снимок выдачи для рендера: null — слой поиска не открыт. */
+  private searchSnapshot(): SearchSnapshot | null {
+    if (this.stack.top !== 'search') return null;
+    const projectId = this.commandContext.ctx.current.projectId;
+    const scopeTitle = projectId === null
+      ? 'Личное'
+      : this.commandContext.ctx.current.projectName !== ''
+        ? this.commandContext.ctx.current.projectName
+        : projectId;
+    return {
+      query: this.searchQuery,
+      scope: this.searchScope,
+      scopeTitle,
+      rows: this.searchRows,
+      visibleIds: this.navSearch.visibleIds(),
+      selectedId: this.navSearch.selectedId(),
+      complete: this.searchComplete,
+      indexState: this.searchIndexState,
+      contentSearched: this.searchContentSearched,
+      loading: this.searchLoading,
+      notice: this.searchNotice,
+      scopesLoaded: this.searchScopesLoaded,
+      scopesTotal: this.searchScopesTotal,
+      usedFallback: this.searchUsedFallback,
+    };
+  }
+
+  /** Закрыть поиск: снять запрос/таймер и очистить выдачу (слой снимет стек). */
+  private closeSearchState(): void {
+    this.searchEpoch += 1;
+    this.cancelSearchRequest();
+    this.searchRows = [];
+    this.searchQuery = '';
+    this.searchLoading = false;
+    this.searchNotice = null;
+    this.searchUsedFallback = false;
   }
 
   private showHelp(): void {
@@ -837,8 +1129,7 @@ export class TuiApp {
   /** Закрытие верхнего слоя (Esc прошёл через стек): снять то, что держал слой. */
   private afterLayerClosed(closedType: ModalKind | null): void {
     if (closedType === 'search') {
-      this.searchOutcome = null;
-      this.searchQuery = '';
+      this.closeSearchState();
     } else if (closedType === 'help') {
       this.helpShown = null;
     } else if (closedType === 'drawer') {
@@ -940,6 +1231,9 @@ export class TuiApp {
         return;
       case 'searchOpen':
         this.openSearch();
+        return;
+      case 'scopeToggle':
+        this.toggleSearchScope();
         return;
       case 'filterOpen':
         this.openFilter();

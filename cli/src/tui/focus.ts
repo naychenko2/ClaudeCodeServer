@@ -59,6 +59,8 @@ function isPermissionAnswerKey(text: string): boolean {
 export type TuiIntent =
   | { type: 'searchOpen' }
   | { type: 'filterOpen' }
+  /** Охват поиска (Ctrl+G): current ↔ global — глобальная клавиша, как Ctrl+C. */
+  | { type: 'scopeToggle' }
   | { type: 'open'; region: FocusRegion }
   | { type: 'move'; delta: number }
   /** ↑/↓ из composer: двигать выбор последнего активного списка, фокус composer не меняется. */
@@ -179,9 +181,14 @@ export class TuiModalStack {
     if (action.type === 'interrupt') return { type: 'interrupt' };
     if (action.type === 'eof') return { type: 'eof' };
     if (action.type === 'suspend') return { type: 'suspend' };
+    // Охват — состояние поиска, а не текст слоя: клавиша работает везде (как Ctrl+C).
+    if (action.type === 'scopeToggle') return { type: 'scopeToggle' };
     // Глобальные поиск/фильтр — до локальных клавиш, кроме занятого текстового ввода.
+    // Исключение — Ctrl+K в открытом поиске: он ставит охват на текущий контекст и
+    // перезапускает выдачу (постановка CS-6: последнее нажатие определяет scope).
     if (action.type === 'searchOpen' || action.type === 'filterOpen') {
       const top = this.top;
+      if (top === 'search') return action.type === 'searchOpen' ? { type: 'searchOpen' } : null;
       if (top !== null && TEXT_MODAL_KINDS.has(top)) return null;
       return action.type === 'searchOpen' ? { type: 'searchOpen' } : { type: 'filterOpen' };
     }

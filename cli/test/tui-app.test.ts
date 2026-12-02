@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { PERSONAL_SCOPE_KEY } from '../src/catalog/store.ts';
+import { PERSONAL_SCOPE_KEY, projectScopeKey } from '../src/catalog/store.ts';
 import { sidebarBudgets } from '../src/tui/view.ts';
 import { makeHarness, type Harness } from './helpers/tui-harness.ts';
 
@@ -690,7 +690,14 @@ test('hit-test клика — ровно Rect строки: последний �
   await tick();
   assert.deepEqual(inside.log.commands, [{ name: '/use', args: ['personal'] }]);
 
+  // Центр стартового состояния на той же высоте может нести свои кликабельные строки
+  // чатов — для проверки границы области их убираем: интересует только сайдбар.
   const outside = makeHarness({ width: 80, height: 24 });
+  outside.catalog.setChats(PERSONAL_SCOPE_KEY, []);
+  outside.catalog.setChats(projectScopeKey('p1'), []);
+  outside.catalog.setChats(projectScopeKey('p2'), []);
+  outside.live.publish(); // новый кадр: hitmap строится по актуальным спискам
+  await tick();
   const rowAt2 = outside.buffer().find('▸  Личное')!;
   outside.sgr(0, 27, rowAt2.row + 1);
   await tick();
@@ -863,7 +870,9 @@ test('счётчик секции — отдельный элемент у пр�
   const h = makeHarness({ width: 120, height: 36 });
   const b = h.buffer();
   const at = b.find('▸ Проекты')!;
-  const row = (b.lines[at.row] ?? '').trimEnd();
+  // Счётчик живёт внутри сайдбара; правее начинается центр, и его текст к счётчику
+  // секции отношения не имеет.
+  const row = (b.lines[at.row] ?? '').slice(0, 32).trimEnd();
   assert.ok(!row.includes('▸ Проекты 2'), 'счётчик приклеен к заголовку');
   assert.ok(/\s\d+$/.test(row), 'счётчика секции у правого края нет');
 });

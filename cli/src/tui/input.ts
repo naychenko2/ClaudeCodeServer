@@ -21,7 +21,7 @@ import type { Readable } from 'node:stream';
 export type TuiKey =
   | 'enter' | 'tab' | 'shiftTab' | 'escape' | 'backspace' | 'delete'
   | 'up' | 'down' | 'left' | 'right' | 'home' | 'end' | 'pageUp' | 'pageDown'
-  | 'ctrlC' | 'ctrlD' | 'ctrlK' | 'ctrlF' | 'ctrlZ';
+  | 'ctrlC' | 'ctrlD' | 'ctrlG' | 'ctrlK' | 'ctrlF' | 'ctrlZ';
 
 /** Что сказал терминал: сырое событие ввода, ещё не решение интерфейса. */
 export type TuiEvent =
@@ -50,6 +50,8 @@ export type TuiAction =
   | { type: 'cycleFocus'; delta: number }
   | { type: 'searchOpen' }
   | { type: 'filterOpen' }
+  /** Охват поиска: текущий проект ↔ все проекты (Ctrl+G). */
+  | { type: 'scopeToggle' }
   | { type: 'interrupt' }
   | { type: 'eof' }
   /** Сворачивание экрана (Ctrl+Z): в raw-режиме SIGTSTP терминалом не даётся, жест приходит байтом 0x1A. */
@@ -80,6 +82,7 @@ export const TUI_KEYMAP: ReadonlyMap<TuiKey, TuiAction> = new Map<TuiKey, TuiAct
   ['ctrlC', { type: 'interrupt' }],
   ['ctrlD', { type: 'eof' }],
   ['ctrlK', { type: 'searchOpen' }],
+  ['ctrlG', { type: 'scopeToggle' }],
   ['ctrlF', { type: 'filterOpen' }],
   ['ctrlZ', { type: 'suspend' }],
 ]);
@@ -114,7 +117,7 @@ export const ESCAPE_TIMEOUT_MS = 30;
 
 /** Управляющий байт → клавиша без escape. Всё, что не перечислено, — молчаливый пропуск. */
 const CONTROL_KEYS = new Map<number, TuiKey>([
-  [0x03, 'ctrlC'], [0x04, 'ctrlD'], [0x06, 'ctrlF'], [0x0b, 'ctrlK'], [0x1a, 'ctrlZ'],
+  [0x03, 'ctrlC'], [0x04, 'ctrlD'], [0x06, 'ctrlF'], [0x07, 'ctrlG'], [0x0b, 'ctrlK'], [0x1a, 'ctrlZ'],
 ]);
 
 /** CSI-последовательности xterm/vt100: финальный байт или параметр+`~` → клавиша. */

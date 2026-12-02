@@ -114,9 +114,10 @@ test('текстовый модальный ввод занят: глобаль�
   const stack = new TuiModalStack();
   assert.deepEqual(stack.route(act({ type: 'searchOpen' })), { type: 'searchOpen' });
   const search = stack.openLayer('search');
-  // В открытом поиске набранный символ — его запрос, а Ctrl+K/Ctrl+F не плодят второй слой.
+  // В открытом поиске набранный символ — его запрос, Ctrl+F не плодит второй слой, а
+  // Ctrl+K (CS-6) ставит охват на текущий контекст и перезапускает выдачу того же слоя.
   assert.deepEqual(stack.route(act({ type: 'text', text: 'кот' })), { type: 'edit', op: 'insert', text: 'кот' });
-  assert.equal(stack.route(act({ type: 'searchOpen' })), null);
+  assert.deepEqual(stack.route(act({ type: 'searchOpen' })), { type: 'searchOpen' });
   assert.equal(stack.route(act({ type: 'filterOpen' })), null);
   // Не-текстовый слой (help) глобальные не занимает: поиск остаётся доступен.
   const help = new TuiModalStack();

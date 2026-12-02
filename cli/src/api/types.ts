@@ -64,3 +64,58 @@ export type PersonaDto = {
   /** null/отсутствует — глобальная персона; иначе — персона проекта. */
   projectId?: string | null;
 };
+
+// ── поиск по чатам (CS-4, ChatSearchContracts.cs) ───────────────────────────
+// Сервер отдаёт snippet уже разобранным на части: сырой markup FTS-функции
+// (`<mark>`/`<b>`) клиенту не приходит никогда, клиент рисует текст и флаг.
+
+/** Непрерывный отрезок фрагмента: match=true — совпавшая часть запроса. */
+export type SearchPartDto = {
+  text: string;
+  match: boolean;
+};
+
+/** Content-совпадение: роль записки индекса, её номер в истории, время и части. */
+export type ChatSearchMatchDto = {
+  kind: string;
+  messageIndex: number;
+  /** null — порядок внутри истории задаёт messageIndex. */
+  timestamp: number | null;
+  parts: SearchPartDto[];
+};
+
+/** Одна строка выдачи — один чат. match=null — совпадение только по названию. */
+export type ChatSearchItemDto = {
+  chat: SessionDto;
+  /** Имя проекта; null — чат вне проекта («Личное»). */
+  projectName?: string | null;
+  match?: ChatSearchMatchDto | null;
+};
+
+/** GET /api/chats/search: честные признаки полноты и состояния индекса. */
+export type ChatSearchResponseDto = {
+  items: ChatSearchItemDto[];
+  nextCursor?: string | null;
+  complete: boolean;
+  /** ready | indexing | degraded — состояние индекса, а не результата. */
+  indexState: string;
+  /** false — content-ветка не применялась (пустой q или один символ): ответ title-only. */
+  contentSearched: boolean;
+};
+
+/** Охват поиска: текущий контекст (проект или «Личное») либо все доступные проекты. */
+export type ChatSearchScope = 'current' | 'global';
+
+/** Архив в выдаче: exclude (по умолчанию) | include | only. */
+export type ChatSearchArchived = 'exclude' | 'include' | 'only';
+
+/** Параметры запроса поиска; пустые поля в URL не попадают. */
+export type ChatSearchParams = {
+  q: string;
+  /** Текущий проект; вместе с global=true взаимоисключающи. */
+  projectId?: string | null;
+  global?: boolean;
+  archived?: ChatSearchArchived;
+  limit?: number;
+  cursor?: string | null;
+};

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import {
-  Plus, CalendarDays, Tags, Layers, List, Check, Sparkles,
+  Plus, CalendarDays, Tags, Layers, List, Check, Search, Sparkles,
   ArrowDownWideNarrow, ArrowUpNarrowWide, CalendarArrowDown, CalendarArrowUp,
   SlidersHorizontal, Archive, MessageSquarePlus, Lock,
 } from 'lucide-react';
@@ -13,9 +13,11 @@ import { FilterBar } from './FilterBar';
 import { ALL_SORT_ORDERS, type ChatFilters, type ChatGroupBy, type ChatSortOrder } from '../lib/chatFilters';
 import type { FeatureIndexFeature } from '../types/featureIndex';
 
-// === Однострочный тулбар списка чатов (макет chat-unified-view, вариант А) ===
-// [+] главное действие → группировка (PillSwitch) → фильтры с бейджем → сортировка →
-// архив. Список всегда деревом — переключателя иерархии нет. Поиска здесь нет — он первой секцией поповера фильтров.
+// === Однострочный тулбар списка чатов (макет chat-unified-view + принятый chat-search Б) ===
+// лупа → [+] главное действие → группировка (PillSwitch) → фильтры с бейджем → сортировка →
+// архив. Список всегда деревом — переключателя иерархии нет.
+// Лупа поиска — первой нейтральной иконкой ряда (принятый макет поиска по чатам): она
+// только открывает зону в теле панели; поле, охват и выдача — ChatSearchResults.
 // «Архивные» — не фильтр, а РЕЖИМ списка (ось filters.archivedOnly): включён — видно
 // только архивные чаты, поэтому переключатель стоит рядом с осями вида, а не в поповере.
 // Ступени по ширине панели (ResizeObserver):
@@ -82,6 +84,11 @@ interface ChatListToolbarProps {
   // Индекс фич проекта: секция «Фичи · что с ними» в поповере фильтров. Не задан —
   // секция не рисуется (глобальный список фич не знает).
   features?: FeatureIndexFeature[];
+  // Поиск по чатам (принятый вариант Б): лупа — первой нейтральной иконкой ряда,
+  // открытая подсвечена. Состояние зоны держит список (он же владелец q), тулбар
+  // даёт только триггер. Без onToggleSearch лупы нет вовсе (список без поиска).
+  searchOpen?: boolean;
+  onToggleSearch?: () => void;
 }
 
 // Заголовок секции в мобильной шторке «Вид»
@@ -226,11 +233,30 @@ function NewButton({ creating, onNew, onNewPrivate, size, label, icon, title, gl
 export function ChatListToolbar({
   onNew, onNewPrivate, creating, hideNew, sessions, filters, patch, allPersonas, hiddenCount,
   isMobile = false, groupByOptions = ['days', 'tags', 'none'], features,
+  searchOpen, onToggleSearch,
 }: ChatListToolbarProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   // Список живёт в карточке с шапкой — контролы уезжают туда (как у «Задач» и
   // «Изменений»), и собственная строка тулбара в теле не нужна вовсе
   const inHeader = useHasPanelHeader();
+  // Пока открыт поиск, человек работает в поле ТЕЛЕ панели, и курсор ушёл с шапки:
+  // без удержания шапка гасила бы лупу и соседние контролы под открытой зоной
+  // (тот же приём, что у меню этого тулбара).
+  usePanelHeaderHold(!!searchOpen);
+
+  // Лупа — первой нейтральной иконкой ряда (принятый вариант Б); открытая подсвечена,
+  // чтобы состояние поиска было видно и когда человек уже в поле.
+  const searchTrigger = (size: 'xs' | 'sm' | 'md' | 'lg', iconSize: number) => !onToggleSearch ? null : (
+    <IconButton
+      size={size}
+      active={!!searchOpen}
+      expanded={!!searchOpen}
+      title={searchOpen ? 'Закрыть поиск' : 'Поиск по чатам'}
+      onClick={onToggleSearch}
+    >
+      <Search size={iconSize} strokeWidth={ICON_STROKE} />
+    </IconButton>
+  );
   // Ширина панели для ступени; 288 — дефолт сайдбара, чтобы не моргнуть compact на старте
   const [width, setWidth] = useState(288);
   useEffect(() => {
@@ -279,6 +305,7 @@ export function ChatListToolbar({
               size="md" glow fullWidth isMobile label="Новый чат" icon={newIcon} />
           )}
         </div>
+        {searchTrigger('lg', ICON_SIZE.sm)}
         <FilterBar
           sessions={sessions} filters={filters} patch={patch} allPersonas={allPersonas}
           hiddenCount={hiddenCount} isMobile triggerSize="lg" features={features}
@@ -354,6 +381,7 @@ export function ChatListToolbar({
     return (
       <>
       <PanelHeaderSlot>
+        {searchTrigger('xs', ICON_SIZE.xs)}
         <FilterBar
           sessions={sessions} filters={filters} patch={patch} allPersonas={allPersonas}
           hiddenCount={hiddenCount} triggerSize="xs" features={features}
@@ -420,6 +448,7 @@ export function ChatListToolbar({
 
       <span style={{ flex: 1 }} />
 
+      {searchTrigger(iconBtnSize, iconBtnSize === 'md' ? ICON_SIZE.sm : ICON_SIZE.xs)}
       <FilterBar
         sessions={sessions} filters={filters} patch={patch} allPersonas={allPersonas}
         hiddenCount={hiddenCount} triggerSize={iconBtnSize} features={features}

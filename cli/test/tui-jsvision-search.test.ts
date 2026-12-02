@@ -11,7 +11,8 @@ import { Attr } from '@jsvision/ui';
 
 import type { FetchImpl } from '../src/api/client.ts';
 import type { ChatSearchResponseDto } from '../src/api/types.ts';
-import { makeJvHarness, type JvHarness } from './helpers/jsvision-harness.ts';
+import { relTimeText } from '../src/tui/jsvision/catalog-adapter.ts';
+import { JV_NOW, makeJvHarness, type JvHarness } from './helpers/jsvision-harness.ts';
 
 const DEBOUNCE = 1; // мс — тест не ждёт реальных 250
 
@@ -63,7 +64,15 @@ function queuedFetch(): { fetchImpl: FetchImpl; pending: Pending[] } {
 }
 
 function response(
-  items: Array<{ id: string; name: string; projectId?: string | null; parts?: Array<{ text: string; match: boolean }> }>,
+  items: Array<{
+    id: string;
+    name: string;
+    projectId?: string | null;
+    /** Имя проекта из ответа: у одноимённых проектов оно одинаковое. */
+    projectName?: string | null;
+    updatedAt?: string | null;
+    parts?: Array<{ text: string; match: boolean }>;
+  }>,
   patch: Partial<ChatSearchResponseDto> = {},
 ): ChatSearchResponseDto {
   return {
@@ -73,9 +82,11 @@ function response(
         name: item.name,
         projectId: item.projectId ?? null,
         status: 'active',
-        updatedAt: '2026-11-29T10:00:00Z',
+        updatedAt: item.updatedAt ?? '2026-11-29T10:00:00Z',
       },
-      projectName: item.projectId === undefined || item.projectId === null ? null : 'AI Home',
+      projectName: item.projectName !== undefined
+        ? item.projectName
+        : item.projectId === undefined || item.projectId === null ? null : 'AI Home',
       match: item.parts === undefined
         ? null
         : { kind: 'human', messageIndex: 1, timestamp: null, parts: item.parts },
@@ -185,6 +196,75 @@ test('Ctrl+G: охват переключается на «все проекты
     h.app.stop();
   }
 });
+
+test('проект виден в глобальной выдаче: одноимённые проекты различимы, Enter открывает чат своей строки', async () => {
+  const { fetchImpl, pending } = queuedFetch();
+  const h = makeJvHarness({ width: 120, height: 36, fetchImpl, searchDebounceMs: DEBOUNCE });
+  // Сценарий поломки: глобальный поиск «лиза» по стору с двумя проектами «Лиза» —
+  // строки с фрагментом обязаны нести проект и дату, иначе их не отличить.
+  const firstDate = relTimeText('2026-11-29T10:00:00Z', JV_NOW);
+  const secondDate = relTimeText('2026-11-20T10:00:00Z', JV_NOW);
+  const items = [
+    {
+      id: 'liza-a',
+      name: 'Лиза',
+      projectId: 'p1',
+      projectName: 'Лиза',
+      updatedAt: '2026-11-29T10:00:00Z',
+      parts: [{ text: 'письмо ', match: false }, { text: 'лиза', match: true }],
+    },
+    {
+      id: 'liza-b',
+      name: 'Лиза',
+      projectId: 'p2',
+      projectName: 'Лиза',
+      updatedAt: '2026-11-20T10:00:00Z',
+      parts: [{ text: 'письмо ', match: false }, { text: 'лиза', match: true }],
+    },
+  ];
+  try {
+    h.key('g', { ctrl: true }); // следующий Ctrl+K сразу ищет по всем проектам
+    await tick();
+    openSearch(h);
+    await tick();
+    h.typeText('лиза');
+    await settle();
+    assert.equal(pending.length, 1, 'запрос не ушёл');
+    assert.equal(new URL(pending[0]!.url).searchParams.get('global'), 'true', 'поиск не глобальный');
+    pending[0]!.resolve(response(items));
+    await settle();
+
+    // У каждой строки (первая линия чата) — свой проект и своя дата.
+    const lines = h.frameText().split('\n');
+    const nameLines = lines.filter((line) => line.includes('Лиза · '));
+    assert.equal(nameLines.length, 2, 'мета проекта и даты не на каждой строке выдачи');
+    assert.ok(nameLines[0]!.includes(`Лиза · ${firstDate}`), 'у первой строки нет проекта и даты');
+    assert.ok(nameLines[1]!.includes(`Лиза · ${secondDate}`), 'у второй строки нет проекта и даты');
+    assert.notEqual(nameLines[0], nameLines[1], 'строки одноимённых проектов неразличимы');
+    assert.ok(lines.some((line) => line.includes('письмо лиза')), 'фрагмент сообщения не показан');
+
+    // Enter открывает чат первой строки…
+    h.key('enter');
+    await settle();
+    assert.deepEqual(h.log.opened, ['liza-a'], 'Enter открыл чат не той строки');
+
+    // …а ↓ и Enter — чат второй.
+    openSearch(h);
+    await tick();
+    h.typeText('лиза');
+    await settle();
+    assert.equal(pending.length, 2, 'повторный запрос не ушёл');
+    pending[1]!.resolve(response(items));
+    await settle();
+    h.key('down');
+    h.key('enter');
+    await settle();
+    assert.deepEqual(h.log.opened, ['liza-a', 'liza-b'], 'Enter открыл чат не той строки');
+  } finally {
+    h.app.stop();
+  }
+});
+
 
 test('↑/↓ и Enter открывают выбранный чат; Esc закрывает поиск, черновик и фокус целы', async () => {
   const { fetchImpl, pending } = queuedFetch();

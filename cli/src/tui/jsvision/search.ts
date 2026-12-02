@@ -394,6 +394,9 @@ export class SearchSession {
 /** Один сегмент строки выдачи: совпадение подчёркивается, мета-текст приглушается. */
 type RowRun = { text: string; match: boolean; muted?: boolean };
 
+/** Строка кадра выдачи: первая линия чата (имя и мета) либо его фрагмент второй линией. */
+type RowLine = { row: SearchRow; index: number; snippet: boolean };
+
 /** Обрезка сегментов по ширине кадра без разрыва широких символов. */
 function fitRuns(runs: readonly RowRun[], maxWidth: number): RowRun[] {
   const out: RowRun[] = [];
@@ -414,9 +417,12 @@ function fitRuns(runs: readonly RowRun[], maxWidth: number): RowRun[] {
 }
 
 /**
- * Список выдачи: одна строка на чат, подчёркивание — только на совпавшем сегменте.
- * Фокус остаётся в поле ввода (focusable=false, grabsFocus=false): клавиши навигации
- * приходят из Dialog'а, и набор запроса не прерывается. ↑/↓, PgUp/PgDn, Enter, мышь.
+ * Список выдачи: строка чата занимает первую линию (имя слева, проект и дата справа),
+ * фрагмент найденного сообщения — вторую линию под ней. Мета не прячется за фрагментом:
+ * в глобальной выдаче по ней различаются одноимённые проекты. Подчёркивание — только на
+ * совпавшем сегменте. Фокус остаётся в поле ввода (focusable=false, grabsFocus=false):
+ * клавиши навигации приходят из Dialog'а, и набор запроса не прерывается. ↑/↓, PgUp/PgDn,
+ * Enter, мышь.
  */
 export class SearchRows extends View {
   private readonly items: Signal<SearchRow[]>;
@@ -491,8 +497,8 @@ export class SearchRows extends View {
       return;
     }
     if (inner.type === 'mouse' && inner.kind === 'down' && ev.local !== undefined) {
-      const index = this.top + ev.local.y;
-      if (index >= 0 && index < this.items().length) {
+      const index = this.itemAtLine(this.top + ev.local.y);
+      if (index !== null) {
         this.focusedSignal.set(index);
         this.selectedSignal.set(index);
         if (ev.clickCount === 2) this.activate();
@@ -511,41 +517,107 @@ export class SearchRows extends View {
       ctx.fill(' ', normal);
       return;
     }
+    const lines = this.buildLines(rows);
     const focused = clampIndex(this.focusedSignal(), range);
-    if (focused < this.top) this.top = focused;
-    else if (focused >= this.top + height) this.top = focused - height + 1;
-    this.top = Math.max(0, Math.min(this.top, Math.max(0, range - height)));
+    // Линии выбранного чата: имя видно всегда, фрагмент — если хватает высоты окна.
+    let focusStart = -1;
+    let focusEnd = -1;
+    for (let at = 0; at < lines.length; at += 1) {
+      if (lines[at]!.index !== focused) continue;
+      if (focusStart < 0) focusStart = at;
+      focusEnd = at;
+    }
+    if (focusStart < this.top) this.top = focusStart;
+    else if (focusEnd >= this.top + height) this.top = Math.min(focusStart, focusEnd - height + 1);
+    this.top = Math.max(0, Math.min(this.top, Math.max(0, lines.length - height)));
     const selected = this.selectedSignal();
-    for (let line = 0; line < height; line += 1) {
-      const index = this.top + line;
-      const isFocused = index === focused;
-      const role = isFocused || index === selected ? 'listSelected' : 'listNormal';
+    for (let offset = 0; offset < height; offset += 1) {
+      const at = this.top + offset;
+      const line = at < lines.length ? lines[at]! : null;
+      const role = line !== null && (line.index === focused || line.index === selected) ? 'listSelected' : 'listNormal';
       const base = ctx.color(role);
-      ctx.fillRect(0, line, width, 1, ' ', base);
-      if (index >= range) continue;
-      const row = rows[index]!;
-      // Маркер фокуса `>` в первой колонке, текст — с колонки 1 (с фокусом — со 2).
+      ctx.fillRect(0, offset, width, 1, ' ', base);
+      if (line === null) continue;
+      const isFocused = line.index === focused;
       const textX = isFocused ? 2 : 1;
-      if (isFocused) ctx.text(0, line, '>', base);
-      let x = textX;
-      for (const run of fitRuns(this.rowRuns(row), width - textX)) {
-        const style: Style = run.match
-          ? { ...base, attrs: (base.attrs ?? 0) | Attr.underline }
-          : run.muted === true
-            ? ctx.color('listDivider')
-            : base;
-        ctx.text(x, line, run.text, style);
-        x += stringWidth(run.text);
-      }
+      if (isFocused && !line.snippet) ctx.text(0, offset, '>', base);
+      if (line.snippet) this.drawSnippet(ctx, line.row, textX, offset, width, base);
+      else this.drawName(ctx, line.row, textX, offset, width, base);
     }
   }
 
-  private pageSize(): number {
-    return Math.max(1, this.bounds.height || 1);
+  /** Строки кадра: у чата с фрагментом их две — имя с метой и сам фрагмент. */
+  private buildLines(rows: readonly SearchRow[]): RowLine[] {
+    const lines: RowLine[] = [];
+    rows.forEach((row, index) => {
+      lines.push({ row, index, snippet: false });
+      if (hasSnippet(row)) lines.push({ row, index, snippet: true });
+    });
+    return lines;
   }
 
-  /** Сегменты строки: имя с подсветкой совпадения, затем фрагмент или проект с датой. */
-  private rowRuns(row: SearchRow): RowRun[] {
+  /** Номер чата по линии кадра: фрагмент кликается как та же строка. */
+  private itemAtLine(line: number): number | null {
+    if (line < 0) return null;
+    const rows = this.items();
+    let at = 0;
+    for (let index = 0; index < rows.length; index += 1) {
+      at += hasSnippet(rows[index]!) ? 2 : 1;
+      if (line < at) return index;
+    }
+    return null;
+  }
+
+  /** Сколько строк целиком помещается в окно: фрагмент занимает отдельную линию. */
+  private pageSize(): number {
+    const height = this.bounds.height || 1;
+    let used = 0;
+    let count = 0;
+    for (const row of this.items()) {
+      const span = hasSnippet(row) ? 2 : 1;
+      if (used + span > height) break;
+      used += span;
+      count += 1;
+    }
+    return Math.max(1, count);
+  }
+
+  /** Первая линия чата: имя слева, проект и дата — приглушённо у правого края. */
+  private drawName(ctx: DrawContext, row: SearchRow, textX: number, line: number, width: number, base: Style): void {
+    const avail = width - textX;
+    if (avail <= 0) return;
+    const meta = this.metaRuns(row, avail);
+    const metaWidth = meta.reduce((sum, run) => sum + stringWidth(run.text), 0);
+    // Место под мету резервируется до обрезки имени: проект и дату не прячет длинное имя.
+    const bodyMax = Math.max(0, avail - (metaWidth > 0 ? metaWidth + 1 : 0));
+    let x = textX;
+    for (const run of fitRuns(this.nameRuns(row), bodyMax)) {
+      ctx.text(x, line, run.text, this.runStyle(ctx, base, run));
+      x += stringWidth(run.text);
+    }
+    let metaX = textX + Math.max(0, avail - metaWidth);
+    for (const run of meta) {
+      ctx.text(metaX, line, run.text, this.runStyle(ctx, base, run));
+      metaX += stringWidth(run.text);
+    }
+  }
+
+  /** Вторая линия чата: фрагмент найденного сообщения, совпадение — подчёркнуто. */
+  private drawSnippet(ctx: DrawContext, row: SearchRow, textX: number, line: number, width: number, base: Style): void {
+    let x = textX;
+    for (const run of fitRuns(this.snippetRuns(row), width - textX)) {
+      ctx.text(x, line, run.text, this.runStyle(ctx, base, run));
+      x += stringWidth(run.text);
+    }
+  }
+
+  private runStyle(ctx: DrawContext, base: Style, run: RowRun): Style {
+    if (run.match) return { ...base, attrs: (base.attrs ?? 0) | Attr.underline };
+    return run.muted === true ? ctx.color('listDivider') : base;
+  }
+
+  /** Имя с подсветкой совпадения запроса. */
+  private nameRuns(row: SearchRow): RowRun[] {
     const runs: RowRun[] = [];
     const range = row.nameMatch;
     if (range === null) {
@@ -555,15 +627,24 @@ export class SearchRows extends View {
       runs.push({ text: row.name.slice(range.start, range.end), match: true });
       if (range.end < row.name.length) runs.push({ text: row.name.slice(range.end), match: false });
     }
-    if (row.snippet !== null && row.snippet.length > 0) {
-      runs.push({ text: ' · ', match: false, muted: true });
-      for (const segment of row.snippet) runs.push({ text: segment.text, match: segment.match });
-    } else {
-      const meta = row.dateText.length > 0 ? `  ${row.scopeName} · ${row.dateText}` : `  ${row.scopeName}`;
-      runs.push({ text: meta, match: false, muted: true });
-    }
     return runs;
   }
+
+  /** Фрагмент сообщения (null не встречается: вызывается только при наличии). */
+  private snippetRuns(row: SearchRow): RowRun[] {
+    return (row.snippet ?? []).map((segment) => ({ text: segment.text, match: segment.match }));
+  }
+
+  /** Мета справа: проект и дата; на тесной ширине обрезается, но не исчезает целиком. */
+  private metaRuns(row: SearchRow, maxWidth: number): RowRun[] {
+    const text = row.dateText.length > 0 ? `${row.scopeName} · ${row.dateText}` : row.scopeName;
+    return fitRuns([{ text, match: false, muted: true }], maxWidth);
+  }
+}
+
+/** Есть ли у строки фрагмент: у такого чата в кадре две линии. */
+function hasSnippet(row: SearchRow): boolean {
+  return row.snippet !== null && row.snippet.length > 0;
 }
 
 /** Живая строка футера: Text с getter'ом, чтобы перерисовываться на сигналах сессии. */

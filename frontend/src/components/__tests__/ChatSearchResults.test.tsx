@@ -12,6 +12,18 @@ import { PERSONAL_SCOPE, type ChatSearchItem, type SearchScope } from '../../../
 import { defaultChatFilters } from '../../../lib/chatFilters';
 import type { Session } from '../../../types';
 
+// Все узлы по data-атрибуту: findNodeByAttr отдаёт первый, а разделителей в выдаче несколько
+type Node = Parameters<typeof findNodeByAttr>[0];
+function allByAttr(root: Node, attr: string, value: string): Node[] {
+  const out: Node[] = [];
+  const walk = (x: Node) => {
+    if (x.nodeType === 1 && x.getAttribute(attr) === value) out.push(x);
+    for (const c of x.childNodes) walk(c);
+  };
+  walk(root);
+  return out;
+}
+
 function session(id: string, over: Partial<Session> = {}): Session {
   return {
     id, name: `Чат ${id}`, projectId: 'p1', personaId: null,
@@ -102,18 +114,21 @@ describe('выдача', () => {
 
   it('глобальный охват: группы проектов с разделителем и счётчиком', () => {
     const h = mountZone(
-      state({ items: [contentHit('a', 'AI Home', 'обсуждали'), contentHit('b', 'Личное', 'обсуждали'), contentHit('c', 'AI Home', 'обсуждали')] }),
+      // личные чаты: сервер отдаёт projectName = null — имени в данных нет вовсе
+      state({ items: [contentHit('a', 'AI Home', 'обсуждали'), contentHit('b', null, 'обсуждали'), contentHit('c', 'AI Home', 'обсуждали')] }),
       { scope: { global: true }, scopeChoice: 'global' },
     );
     const body = text(h);
     // Регистр поднимает CSS (textTransform), текст в узле — как пришло с сервера
     expect(body).toContain('AI Home');
+    // группа личных чатов именована так, как её называет макет
     expect(body).toContain('Личное');
     // порядок серверный: группы — это подрядные прогоны, а не пересборка по имени
     expect(body.indexOf('AI Home')).toBeLessThan(body.indexOf('Личное'));
     expect(body.indexOf('AI Home', body.indexOf('Личное'))).toBeGreaterThan(0);
-    // счётчик группы = длина её прогона
-    expect(body).toContain('2');
+    // счётчик группы = длина её прогона: читается узел разделителя, а не подстрока всей выдачи
+    const dividers = allByAttr(h.container, 'data-testid', 'project-divider');
+    expect(dividers.map(d => textNodes(d).join(''))).toEqual(['AI Home1', 'Личное1', 'AI Home1']);
   });
 
   it('проектный охват: имени проекта в строках нет', () => {

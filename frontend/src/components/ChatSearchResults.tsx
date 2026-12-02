@@ -134,7 +134,7 @@ function ResultsHead({ count, hiddenByFilters, searchedText, partial, scopeLabel
 // серверный, поэтому группа — это подряд идущие строки одного проекта (пересборки нет).
 function ProjectDivider({ name, count }: { name: string; count: number }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: SP.xs, padding: `${SP.sm}px ${SP.sm}px ${SP.xs}px`, color: C.textMuted, fontSize: FS.xs, fontFamily: FONT.sans }}>
+    <div data-testid="project-divider" style={{ display: 'flex', alignItems: 'center', gap: SP.xs, padding: `${SP.sm}px ${SP.sm}px ${SP.xs}px`, color: C.textMuted, fontSize: FS.xs, fontFamily: FONT.sans }}>
       <Folder size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />
       <span style={{ textTransform: 'uppercase', letterSpacing: '0.06em', fontWeight: 700 }}>{name}</span>
       <span style={{ fontFamily: FONT.mono, fontSize: FS.xxs }}>{count}</span>
@@ -261,6 +261,11 @@ type Block =
   | { kind: 'group'; name: string; count: number }
   | { kind: 'row'; item: ChatSearchItem; index: number };
 
+// Чат без проекта: сервер отдаёт projectName = null (ChatSearchService.cs), но имя у
+// группы обязано быть — пустой разделитель в «Искать во всех проектах» читается как
+// сбой. Макет (docs/mockups/chat-search) называет эту группу «Личное».
+const PERSONAL_GROUP_NAME = 'Личное';
+
 function blocksOf(items: ChatSearchItem[], isGlobal: boolean): Block[] {
   const out: Block[] = [];
   // Индекс блока-заголовка текущего прогона: его счётчик дописывается на месте —
@@ -269,7 +274,7 @@ function blocksOf(items: ChatSearchItem[], isGlobal: boolean): Block[] {
   let lastName: string | null = null;
   items.forEach((item, index) => {
     if (isGlobal) {
-      const name = item.projectName ?? '';
+      const name = item.projectName ?? PERSONAL_GROUP_NAME;
       if (name !== lastName) {
         lastName = name;
         groupAt = out.length;

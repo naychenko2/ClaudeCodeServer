@@ -718,7 +718,8 @@ test('settings: вкладка «Контекст» показывает persona
     await settle();
     f = h.frameText();
     assert.ok(f.includes('Настройки чата'), 'Ctrl+E не открыл диалог настроек');
-    assert.ok(f.includes('Собеседник: pers-kira') && f.includes('Режим: default'), 'диалог не показывает текущие настройки');
+    // Список персон ещё не грузился: строка показывает укороченный id (дефект f27efd28).
+    assert.ok(f.includes('Собеседник: pers-kir…') && f.includes('Режим: default'), 'диалог не показывает текущие настройки');
 
     // Режим: существующий picker; опасный режим подписан, умолчание не меняется.
     const modeAction = h.locate('Сменить режим');
@@ -871,7 +872,8 @@ test('settings: Esc в каждом из трёх пикеров значени�
       assert.ok(!f.includes(title), `Esc не закрыл picker: ${action}`);
       // Цепочка предсказуема: отказ возвращает к диалогу, тот же чат, те же значения.
       assert.ok(f.includes('Настройки чата'), `отказ в пикере не вернул к диалогу: ${action}`);
-      assert.ok(f.includes('Собеседник: pers-kira') && f.includes('Режим: default'), `отказ изменил показанные значения: ${action}`);
+      // Тот же собеседник, что и до отказа: после загруженного списка — по имени (дефект f27efd28).
+      assert.ok(f.includes('Собеседник: Кира · kira') && f.includes('Режим: default'), `отказ изменил показанные значения: ${action}`);
       // Библиотечный 'cancel' не стал значением: ни строки команды, ни ошибки «не найдена/неизвестный».
       assert.ok(!f.includes('cancel'), `"cancel" попал в кадр: ${action}`);
       assert.ok(!f.includes('не найдена') && !f.includes('Неизвестный режим'), `отказ дал ошибку в ленте: ${action}`);
@@ -903,11 +905,56 @@ test('settings: собеседника знает только DTO чата — 
     await settle();
     const f = h.frameText();
     assert.ok(f.includes('Настройки чата'), 'Ctrl+E не открыл диалог');
-    assert.ok(f.includes('Собеседник: pers-kira'), 'строка «Собеседник» пуста при personaId в DTO чата');
+    // Список ещё не грузился: значение берётся из DTO и показывается укороченным id.
+    assert.ok(f.includes('Собеседник: pers-kir…'), 'строка «Собеседник» пуста при personaId в DTO чата');
     // Живое значение остаётся живым: режим из канала не подменяется DTO.
     assert.ok(f.includes('Режим: plan'), 'живой режим не показан');
   } finally {
     h.app.stop();
+  }
+});
+
+// Дефект f27efd28: «Собеседник: » + 36-символьный UUID переносился на вторую строку
+// Text'а высотой 1 и уходил из кадра. Ширина терминала соответствует внутренней
+// ширине диалога 30/42/44 (clamp(окно−4, 30, 44), layout.ts).
+test('settings: длинный id персоны — строка «Собеседник» целиком в кадре при любой ширине диалога; загруженный список — имя', async () => {
+  const LONG_ID = '3ad87afa-4d2e-4c1b-9f8a-7e6d5c4b3a21'; // 36 символов, живая форма
+  for (const width of [34, 46, 48]) {
+    const h = makeJvHarness({ width, height: 18 });
+    try {
+      h.key('1', { alt: true });
+      await settle();
+      const chat = h.locate('Личный чат');
+      assert.ok(chat !== null, `Alt+1 не открыл список чатов (width ${width})`);
+      h.doubleClick(chat.x, chat.y);
+      await settle();
+      // Живое состояние: собеседник чата — персона с длинным id.
+      h.live.setSettingsForTest({ model: null, mode: 'default', personaId: LONG_ID });
+      h.key('e', { ctrl: true });
+      await settle();
+      const f = h.frameText();
+      // Маркер открытого диалога — его действие: при внутренней ширине 28 заголовок
+      // « Настройки чата » обрезан рамкой (чужая визуальная деталь, вне этой задачи).
+      assert.ok(f.includes('Сменить собеседника'), `Ctrl+E не открыл диалог (width ${width})`);
+      // Список вариантов ещё не грузился: строка показывает укороченный id — весь в кадре.
+      assert.ok(f.includes(`Собеседник: ${LONG_ID.slice(0, 8)}…`), `укороченный id не в кадре (width ${width})`);
+      assert.ok(!f.includes(LONG_ID), `полный id попал в кадр (width ${width})`);
+      // Пикер читает список вариантов (тот же GET, что его пикер); отказ — возврат к диалогу.
+      const action = h.locate('Сменить собеседника');
+      assert.ok(action !== null, `у диалога нет действия смены (width ${width})`);
+      h.doubleClick(action.x, action.y);
+      await settle();
+      assert.ok(h.frameText().includes('Кира · kira'), `пикер не открылся (width ${width})`);
+      h.key('escape');
+      await settle();
+      const f2 = h.frameText();
+      assert.ok(f2.includes('Сменить собеседника'), `отказ не вернул к диалогу (width ${width})`);
+      // Список загружен: то же значение показывается именем персоны.
+      assert.ok(f2.includes('Собеседник: Лев · lev'), `имя не показано при загруженном списке (width ${width})`);
+      assert.ok(!f2.includes(LONG_ID), `полный id вернулся после имени (width ${width})`);
+    } finally {
+      h.app.stop();
+    }
   }
 });
 

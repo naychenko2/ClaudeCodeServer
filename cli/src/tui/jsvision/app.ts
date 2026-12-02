@@ -316,6 +316,13 @@ export class JvApp {
 
   private permissionOpen = false;
   private modalOpen = false;
+  /**
+   * Имена персон из уже загруженного списка вариантов (тот же GET /api/personas, что
+   * читает пикер «Сменить собеседника»): id → «имя · handle». Пустой кэш — список ещё
+   * не грузился: строка настроек показывает укороченный id, нового запроса ради
+   * подписи здесь нет.
+   */
+  private readonly personaLabels = new Map<string, string>();
   /** Строка фильтра навигатора: по ней «Esc Очистить» опознаёт фокус на фильтре. */
   private navFilterInput: Input | null = null;
   /** Программная правка черновика (clear/restore): её не считать вводом человека. */
@@ -1025,7 +1032,11 @@ export class JvApp {
       if (settings === null) {
         rowAt('Открытого чата нет: менять нечего. Создайте новый.', 1);
       } else {
-        rowAt(`Собеседник: ${settings.personaId ?? '—'}`, 1);
+        // Значение влезает в строку Text'а на любой ширине диалога (дефект f27efd28):
+        // Text переносит длинное значение на вторую строку, а height строки — 1, и
+        // 36-символьный UUID целиком уходил за край. Полный UUID человеку бесполезен:
+        // имя из уже загруженного списка, иначе — укороченный id.
+        rowAt(`Собеседник: ${this.personaDisplay(settings.personaId, size.width - 2 - 'Собеседник: '.length)}`, 1);
         rowAt(`Модель: ${settings.model ?? '—'}`, 2);
         rowAt(`Режим: ${settings.mode ?? '—'}`, 3);
         actions.push(
@@ -1081,6 +1092,11 @@ export class JvApp {
     try {
       if (kind === 'persona') {
         const personas: PersonaDto[] = await context.api.personas(context.token, context.ctx.current.projectId ?? undefined);
+        // Тот же ответ, что уже пришёл для пикера, становится подписью строки «Собеседник»:
+        // отдельного запроса ради имени нет — кэш заполняется из уже прочитанного списка.
+        for (const persona of personas) {
+          this.personaLabels.set(persona.id, `${persona.name} · ${persona.handle ?? '—'}`);
+        }
         items = personas.map((persona) => ({ value: persona.id, label: `${persona.name} · ${persona.handle ?? '—'}` }));
       } else if (kind === 'model') {
         const options: ModelOptionDto[] = await context.api.models(context.token);
@@ -1148,6 +1164,21 @@ export class JvApp {
       mode: live?.mode ?? known(chat?.mode),
       personaId: live?.personaId ?? known(chat?.personaId),
     };
+  }
+
+  /**
+   * Значение строки «Собеседник» в диалоге настроек (дефект f27efd28): имя персоны из
+   * уже загруженного списка вариантов, иначе — укороченный id (8 символов + «…»):
+   * 9 ячеек, влезает без усечения и на минимальной проверяемой ширине (диалог 30 →
+   * внутренняя 28). Оба значения ограничиваются remaining — строка Text'а высотой 1
+   * не переносит значение в скрытую область ни на одной ширине диалога.
+   * Полный UUID в этой строке человеку бесполезен.
+   */
+  private personaDisplay(id: string | null, remaining: number): string {
+    if (id === null) return '—';
+    const named = this.personaLabels.get(id);
+    if (named !== undefined) return truncateToCells(named, remaining);
+    return truncateToCells(`${id.slice(0, 8)}…`, remaining);
   }
 
   /**

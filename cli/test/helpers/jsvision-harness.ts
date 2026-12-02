@@ -292,6 +292,8 @@ const CHATS_BY_ID: Record<string, { id: string; name: string; projectId: string 
 const PERSONAS_BY_ID = [
   { id: 'pers-kira', name: 'Кира', handle: 'kira', projectId: null },
   { id: 'pers-maya', name: 'Майя', handle: 'maya', projectId: null },
+  // Живая форма id персоны — 36-символьный UUID (дефект f27efd28 мерялся на нём).
+  { id: '3ad87afa-4d2e-4c1b-9f8a-7e6d5c4b3a21', name: 'Лев', handle: 'lev', projectId: null },
 ];
 
 /** Каталог моделей — та же форма ответа /api/models ({models:[…]}), что читает ApiClient. */

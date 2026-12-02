@@ -154,7 +154,10 @@ test('mode: readModeFlag не принимает подстроки и преф�
 // ── грамматика argv (args.ts): mode-флаг — не «неизвестный флаг» ──────────────
 
 test('mode: флаги режима проходят грамматику run и не лезут в login', () => {
-  assert.deepEqual(parseArgs(['--tui']), { kind: 'run', serverUrl: null, projectId: null, chatId: null, personaId: null });
+  assert.deepEqual(parseArgs(['--tui']), {
+    kind: 'run', serverUrl: null, projectId: null, chatId: null, personaId: null,
+    text: null, json: false, quiet: false, timeoutSec: null, mode: null, model: null,
+  });
   const withChoice = parseArgs(['--no-tui', '--chat', 'c1']) as Extract<ReturnType<typeof parseArgs>, { kind: 'run' }>;
   assert.equal(withChoice.kind, 'run');
   assert.equal(withChoice.chatId, 'c1');

@@ -196,6 +196,8 @@ public sealed class PendingQueueService
             // после стопа. Тот же состав, что у гейта ContinueWorkLoopAsync (SessionManager)
             // и у drain'а (TurnIntake.DrainNextPendingAsync): правило в одно место не сведено
             // намеренно — здесь «что форсит разбор», там «что держит директиву».
+            // AgentSteerRestore (AG-4) в этом составе нет намеренно: это агентская реплика,
+            // она ждёт конца ВСЕГО цикла, как Agent (решение владельца 2026-09-01).
             dispatchNow = position == 1
                 && !entry.QueueFrozen
                 && (entry.Info.WorkLoop is null
@@ -260,8 +262,10 @@ public sealed class PendingQueueService
                     WaitingForDevice: true,
                     SenderUserId: m.Route == DeviceWaitMessage.RouteUser ? m.SenderUserId : null)),
                 // SteerRestore человеку — его же реплика (W2-INTAKE): kind="user" и его поля;
-                // SteerId/HistoryRecorded/LivePublished/SenderConnectionId наружу не едут —
-                // это серверные ключи идемпотентности и флаги replay.
+                // AgentSteerRestore (AG-4) — реплика агента: обычная агентская карточка
+                // (имена отправителя через те же поля); SteerId/HistoryRecorded/LivePublished/
+                // SenderConnectionId наружу не едут — это серверные ключи идемпотентности и
+                // флаги replay.
                 .. entry.Pending.Where(p => !p.Silent).Select(p => new PendingMessageDto(
                     p.Id, p.Text, p.SenderPersonaId, p.SenderOrigin, p.EnqueuedAt, p.SenderChatName,
                     p.Kind is PendingKind.User or PendingKind.SteerRestore ? "user" : "agent",
@@ -285,6 +289,8 @@ public sealed class PendingQueueService
             // в счёт продолжений она пустила бы по result разбор, который при живом цикле
             // извлёк бы её и взвёл маркер, нечем не гасимый: цикл встал бы (дефект 001bea6d).
             // Тот же состав, что у гейта ContinueWorkLoopAsync и у drain'а (TurnIntake).
+            // AgentSteerRestore (AG-4) — агентская реплика: продолжением цикла не считается,
+            // как Agent.
             return entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report
                 || p is { Kind: PendingKind.SteerRestore, SteerModelReplay: true });
     }

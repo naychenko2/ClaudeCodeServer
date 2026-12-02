@@ -1222,20 +1222,24 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
 
     // Отправка сообщения с ожиданием завершения хода — REST-канал агентов (chats_send).
     // Занятая или ждущая человека сессия НЕ отвергает сообщение: оно встаёт в очередь
-    // (Queued). По умолчанию (preempt=true) обычный ход при этом прерывается — доставка
-    // сразу по его концу; preempt=false рабочего хода НЕ прерывает (сообщение ждёт
-    // штатного result — Kill процесса убил бы фоновых сабагентов внутри хода), но ход
-    // на карточке разрешения (Waiting) прерывается всегда. Цикл
+    // (Queued). Режим (DeliveryMode, AG-3) решает, что происходит с идущим ходом:
+    // Preempt — по умолчанию, обычный ход при этом прерывается, доставка сразу по его
+    // концу; Queue рабочего хода НЕ прерывает (сообщение ждёт штатного result — Kill
+    // процесса убил бы фоновых сабагентов внутри хода), но ход на карточке разрешения
+    // (Waiting) прерывается всегда; Steer — доверенное уточнение ИДУЩЕГО хода через его
+    // stdin (ни Working, ни Waiting не рвутся), исход — Steered, а при отказе приёма —
+    // ровно одна запись в очереди без прерывания. Цикл
     // «до готово» и штаб «Командной реализации» агентское НЕ рушит: в цикле сообщение ждёт
     // конца ВСЕГО цикла (гейт разбора очереди по WorkLoop), в штабе — штатного конца хода
     // координатора. Таймаут НЕ отменяет ход: вызывающий получает Running и позже читает
     // результат через историю (chats_history).
     public Task<SendAndWaitResult> SendMessageAndWaitAsync(string sessionId, string text,
         TimeSpan timeout, int agentDepth = 0, string? senderPersonaId = null,
-        string? senderOrigin = null, string? senderChatName = null, bool preempt = true,
+        string? senderOrigin = null, string? senderChatName = null,
+        DeliveryMode mode = DeliveryMode.Preempt,
         bool systemDirective = false, string? senderUserId = null)
         => _intake.SendMessageAndWaitAsync(sessionId, text, timeout, agentDepth, senderPersonaId,
-            senderOrigin, senderChatName, preempt, systemDirective, senderUserId);
+            senderOrigin, senderChatName, mode, systemDirective, senderUserId);
 
 
 
@@ -2871,6 +2875,8 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
             // ремонтную запись в состав включает — этот гейт её сознательно пропускает мимо.
             // Составы расходятся намеренно; сведение правила в одно место с согласованным
             // фильтром drain'а — дефект 001bea6d (перехват ремонтной записи самим drain'ом).
+            // AgentSteerRestore (AG-4) в составе нет: агентская реплика продолжением цикла не
+            // считается, как Agent.
             if (entry.Pending.Any(p => p.Kind is PendingKind.User or PendingKind.Report
                 || p is { Kind: PendingKind.SteerRestore, SteerModelReplay: true })) return;
             if (entry.LoopTurnInFlight) return;

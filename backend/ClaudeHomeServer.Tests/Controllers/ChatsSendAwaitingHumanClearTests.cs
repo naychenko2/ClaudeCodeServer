@@ -40,6 +40,11 @@ namespace ClaudeHomeServer.Tests.Controllers;
 //   (свежее ожидание, поднятое внутри хода адресата, снято прежним моментом);
 // • допустить дубль в условии снятия (убрать { Duplicate: false }) — краснеет «Дубль…»
 //   (новое ожидание снято rejected-ретраем, а не принятым сообщением).
+//
+// AG-2: здесь же — таблица резолвера режима (ResolveMode), прямые юнит-вызовы без ядра:
+// «Resolver_…». Мутация (c5): в ResolveMode flag-ON дефолт Steer заменить на Preempt —
+// краснеет ровно «Resolver_ФлагВключёнБезПараметров_ВозвращаетSteer». Сквозные Steered-тесты
+// и маппинг SendAndWaitResult.Steered — в AG-3 (ядро ещё не производит исход).
 [Trait("Category", "Host")]
 public class ChatsSendAwaitingHumanClearTests : IClassFixture<TestWebApplicationFactory>
 {
@@ -423,5 +428,170 @@ public class ChatsSendAwaitingHumanClearTests : IClassFixture<TestWebApplication
             .Select(m => m.Message as Protocol.TaskChangedMessage)
             .Where(t => t != null && t.Task.Id == taskId)
             .Should().BeEmpty("снятия не было — «updated» без изменения не шлём");
+    }
+
+    // --- AG-3: принятый Steered — действие адресата и квота ---
+
+    // Занятый получатель с допуском AG-3: Working + мокадтер (стир принимается) + живой
+    // TurnWaiter (без ожидателя агентский стир отрезан предикатом, и результат некому
+    // держать). Тот же рефлексивный приём, что у SetWorkingAdapter выше.
+    private Mock<ILlmSessionAdapter> SetSteerableWorking(string sessionId)
+    {
+        var entry = GetEntry(sessionId);
+        var info = (Session)entry.GetType().GetField("Info")!.GetValue(entry)!;
+        var adapter = new Mock<ILlmSessionAdapter>();
+        adapter.SetupGet(a => a.Info).Returns(info);
+        adapter.SetupGet(a => a.HasLiveTurn).Returns(true);
+        adapter.SetupGet(a => a.OrchestrationActive).Returns(false);
+        adapter.Setup(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()))
+            .ReturnsAsync(SteerOutcome.Accepted);
+        entry.GetType().GetField("Process")!.SetValue(entry, adapter.Object);
+        entry.GetType().GetField("TurnWaiter")!.SetValue(entry,
+            new TaskCompletionSource<TurnResult>(TaskCreationOptions.RunContinuationsAsynchronously));
+        Sessions.GetById(sessionId)!.Status = SessionStatus.Working;
+        return adapter;
+    }
+
+    // Чат-штаб: единственный вид цели, который расходует квоту пробуждения агентом.
+    // Форма — как в TeamWaveApiTests: координатор проекта + чат с ним + включение режима.
+    private async Task<string> MakeStabChatAsync(string projectId, string tag)
+    {
+        var personas = _factory.Services.GetRequiredService<PersonaManager>();
+        var coordinator = personas.Create(OwnerId, "Координатор-" + tag, "Тимлид", null, null, null, null,
+            PersonaScope.Project, projectId, null, null, memoryEnabled: false);
+        var chat = await Sessions.CreateAsync(projectId, ClaudeMode.Auto, personaId: coordinator.Id);
+        await Sessions.SetTeamImplementAsync(chat.Id, enabled: true,
+            coordinatorPersonaId: coordinator.Id, userId: OwnerId);
+        return chat.Id;
+    }
+
+    private int WakeupsUsed(string sessionId)
+    {
+        var used = 0;
+        ((ClaudeHomeServer.Services.Team.ITeamRunState)Sessions)
+            .WithTeamState(sessionId, t => { used = t.Budget.WakeupsUsed; return true; });
+        return used;
+    }
+
+    /// <summary>
+    /// AG-3: принятый Steered — такое же действие адресата, что Queued/Running: снимает
+    /// ожидание тем же acceptedAt и вещает снятое состояние. Отличается внешняя форма:
+    /// сообщения в очереди нет, отдельного хода-ответа нет. Мутация: убрать Steered из
+    /// условия снятия в SendAsync — краснеет «ожидание стоит»; убрать ветку маппинга —
+    /// краснеет на типе исхода.
+    /// </summary>
+    [Fact]
+    public async Task ChatsSend_Steered_СнимаетОжиданиеАдресата()
+    {
+        var (taskId, _, staff, exec) = await ExecutorScenarioAsync("steer-clear");
+        await SetAwaitingByBlockerAsync(taskId, exec);
+        var adapter = SetSteerableWorking(exec);
+
+        var bc = new TestSessionBroadcaster();
+        var messaging = Messaging(bc);
+
+        var caught = await bc.AssertBroadcasts("task_changed", taskId, OwnerId,
+            async () => (await messaging.SendAsync(OwnerId, exec,
+                    "Поправка к идущему ходу: миграцию не трогай.",
+                    callerSessionId: staff, senderSessionId: staff, agentDepthFallback: 0,
+                    wait: "none", timeoutSec: null, deliver: "steer"))
+                .Should().BeOfType<SessionMessagingService.SendOutcome.Steered>()
+                .Subject.Should().NotBeNull());
+
+        var stored = Tasks.GetById(taskId)!;
+        stored.AwaitingHumanSince.Should().BeNull(
+            "принятое в идущий ход уточнение — действие адресата, как queued/running");
+        stored.AwaitingHumanReason.Should().BeNull();
+
+        var msg = caught.Should().ContainSingle().Subject
+            .Should().BeAssignableTo<Protocol.TaskChangedMessage>().Subject;
+        msg.Task.AwaitingHumanSince.Should().BeNull("событие несёт снятое состояние");
+
+        Sessions.GetVisiblePending(exec).Should().BeEmpty("стир не ставит сообщение в очередь");
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Once);
+        adapter.Verify(a => a.Interrupt(), Times.Never, "стир не рвёт идущий ход");
+    }
+
+    /// <summary>
+    /// AG-3 + квота пробуждения (Э4): цель — чат-штаб, единственный, кто расходует единицу.
+    /// Сам штаб стир-допуска не имеет (TeamImplement — общий ограничительный гейт), поэтому
+    /// фолбэк — ровно одна агентская запись в очереди БЕЗ прерывания. Она — принятое
+    /// сообщение: списанная авансом единица обратно не возвращается (иначе поправки шли бы
+    /// бесплатно, и потолок Э4 не держал бы). Мутация: добавить Steered/этот фолбэк в
+    /// условие RefundTeamWakeup — краснеет ровно счётчик квоты.
+    /// </summary>
+    [Fact]
+    public async Task ChatsSend_Steer_КвотаШтабаНеВозвращается_ФолбэкПринятВОчередь()
+    {
+        var projectId = await CreateProjectAsync("quota");
+        var staff = await CreateSessionAsync(projectId);
+        var stab = await MakeStabChatAsync(projectId, "quota");
+        var adapter = SetSteerableWorking(stab);
+        WakeupsUsed(stab).Should().Be(0, "счётчик до вызова пуст — иначе проверка не проверяет");
+
+        var outcome = await Messaging(new TestSessionBroadcaster()).SendAsync(OwnerId, stab,
+            "Поправка к идущему ходу координатора.",
+            callerSessionId: staff, senderSessionId: staff, agentDepthFallback: 0,
+            wait: "none", timeoutSec: null, deliver: "steer");
+
+        outcome.Should().BeOfType<SessionMessagingService.SendOutcome.Queued>(
+            "штаб не стирится общим гейтом — фолбэк обычный, ровно одна запись");
+        Sessions.GetVisiblePending(stab).Should().ContainSingle();
+        adapter.Verify(a => a.TrySteerAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never,
+            "при отказе по гейту адаптера не зовут вовсе");
+        adapter.Verify(a => a.Interrupt(), Times.Never, "steer не рвёт ход и в фолбэке");
+        WakeupsUsed(stab).Should().Be(1, "единица не возвращена: сообщение дошло");
+    }
+
+    // --- AG-2: таблица резолвера режима — прямые юнит-вызовы (без ядра, без поднятия хоста) ---
+
+    // Ничего не передано + доверенный живой вызыватель + флаг владельца цели → steer
+    // (условный дефолт, разрез 92e77822 §2). Мутация c5: этот Steer заменить на Preempt —
+    // краснеет ровно этот тест.
+    [Fact]
+    public void Resolver_ФлагВключёнБезПараметров_ВозвращаетSteer()
+    {
+        SessionMessagingService.ResolveMode(null, null, trustedCaller: true, flagAllows: true)
+            .Should().Be(SessionMessagingService.Mode.Steer);
+    }
+
+    // Флаг выключен (flag dark) ИЛИ вызывателя нет — прежний preempt: dark launch ничего
+    // не меняет у владельцев без флага и у авто-сообщений без вызывателя.
+    [Fact]
+    public void Resolver_ФлагВыключенБезПараметров_ВозвращаетPreempt()
+    {
+        SessionMessagingService.ResolveMode(null, null, trustedCaller: true, flagAllows: false)
+            .Should().Be(SessionMessagingService.Mode.Preempt);
+        SessionMessagingService.ResolveMode(null, null, trustedCaller: false, flagAllows: true)
+            .Should().Be(SessionMessagingService.Mode.Preempt);
+    }
+
+    // Явные параметры старше флага и legacy-параметра: deliver задаёт режим при любом флаге
+    // и без доверенного вызывателя; legacy bool сохраняет прежнюю семантику целиком
+    // (true→preempt, false→queue — и при включённом флаге: явный параметр не перебивается);
+    // нераспознанный deliver трактуется как не переданный (внешний контракт валидирует enum,
+    // до сервиса мусор не доезжает; здесь это путь дефолта, а не новый режим).
+    [Fact]
+    public void Resolver_ЯвныеПараметры_СохраняютСемантику()
+    {
+        foreach (var flag in new[] { true, false })
+        {
+            SessionMessagingService.ResolveMode("steer", null, false, flag)
+                .Should().Be(SessionMessagingService.Mode.Steer);
+            SessionMessagingService.ResolveMode("queue", null, false, flag)
+                .Should().Be(SessionMessagingService.Mode.Queue);
+            SessionMessagingService.ResolveMode("preempt", null, false, flag)
+                .Should().Be(SessionMessagingService.Mode.Preempt);
+        }
+        SessionMessagingService.ResolveMode(null, true, false, true)
+            .Should().Be(SessionMessagingService.Mode.Preempt);
+        SessionMessagingService.ResolveMode(null, false, false, true)
+            .Should().Be(SessionMessagingService.Mode.Queue);
+        SessionMessagingService.ResolveMode(null, false, true, true)
+            .Should().Be(SessionMessagingService.Mode.Queue);
+        // нераспознанный deliver трактуется как не переданный: тот же путь, что у пустых
+        // параметров при том же флаге (здесь flag OFF → прежний preempt)
+        SessionMessagingService.ResolveMode("interrupt", null, true, false)
+            .Should().Be(SessionMessagingService.Mode.Preempt);
     }
 }

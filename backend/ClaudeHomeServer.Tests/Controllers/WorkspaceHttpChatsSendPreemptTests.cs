@@ -22,6 +22,11 @@ namespace ClaudeHomeServer.Tests.Controllers;
 /// Оси: параметр виден в tools/list (состав схем не режется — инвариант ADR-12),
 /// сквозная проводка false → без прерывания, дефолт → прерывание. Поведение очереди
 /// по result покрыто юнит-тестами SessionManagerTests (PreemptFalse_*).
+///
+/// AG-1 (межагентная доставка): рядом с legacy preempt живёт deliver (steer|queue|preempt).
+/// Здесь — внешний контур: конфликт deliver+preempt и неизвестное значение deliver отклоняются
+/// до вызова сервиса (MCP Deny / REST 400, без побочных эффектов); семантикой режима
+/// владеет SessionMessagingService (AG-2), ядро — AG-3.
 /// </summary>
 [Trait("Category", "Host")]
 public class WorkspaceHttpChatsSendPreemptTests : IDisposable
@@ -152,5 +157,58 @@ public class WorkspaceHttpChatsSendPreemptTests : IDisposable
         IsError(result).Should().BeFalse(TextOf(result));
         adapter.Verify(a => a.Interrupt(), Times.Once(),
             "явный preempt=true — то же, что дефолт");
+    }
+
+    /// <summary>
+    /// AG-1: deliver и legacy preempt — два способа назвать один режим, оба сразу это
+    /// противоречие, а не комбинация. Отказ — до вызова сервиса: ни очереди, ни прерывания
+    /// (побочных эффекты проверки «несуществовали» и служат доказательством). Обе ветки:
+    /// MCP Deny (isError) и REST 400 с той же формулировкой.
+    /// </summary>
+    [Fact]
+    public async Task ChatsSend_DeliverИPreempt_Отклонены()
+    {
+        var client = Client;
+        var caller = await CreateChatAsync(client);
+        var target = await CreateChatAsync(client);
+        var adapter = SetWorkingAdapter(target);
+
+        var mcp = await CallToolAsync(client, caller, "chats_send",
+            new { sessionId = target, text = "доклад", wait = "none", deliver = "queue", preempt = true });
+        IsError(mcp).Should().BeTrue("конфликт параметров — отказ, а не исход отправки");
+        TextOf(mcp).Should().Contain("вместе", "отказ обязан называть причину, а не тонуть в 500");
+
+        var rest = await client.PostAsJsonAsync($"/api/sessions/{target}/messages",
+            new { text = "доклад", deliver = "queue", preempt = false });
+        rest.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await rest.Content.ReadAsStringAsync()).Should().Contain("вместе");
+
+        Sessions.GetVisiblePending(target).Should().BeEmpty("отказ валидации не ставит сообщение в очередь");
+        adapter.Verify(a => a.Interrupt(), Times.Never(), "отказ валидации не трогает чужой ход");
+    }
+
+    /// <summary>
+    /// AG-1: неизвестное значение deliver не сводится к дефолту и не трактуется молча как
+    /// «не передано» — та же явная 400/Deny до сервиса в обеих ветках.
+    /// </summary>
+    [Fact]
+    public async Task ChatsSend_НеизвестныйDeliver_Отклонён()
+    {
+        var client = Client;
+        var caller = await CreateChatAsync(client);
+        var target = await CreateChatAsync(client);
+        var adapter = SetWorkingAdapter(target);
+
+        var mcp = await CallToolAsync(client, caller, "chats_send",
+            new { sessionId = target, text = "доклад", wait = "none", deliver = "now" });
+        IsError(mcp).Should().BeTrue(TextOf(mcp));
+        TextOf(mcp).Should().Contain("deliver");
+
+        var rest = await client.PostAsJsonAsync($"/api/sessions/{target}/messages",
+            new { text = "доклад", deliver = "now" });
+        rest.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        Sessions.GetVisiblePending(target).Should().BeEmpty();
+        adapter.Verify(a => a.Interrupt(), Times.Never());
     }
 }

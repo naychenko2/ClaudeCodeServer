@@ -27,6 +27,10 @@ internal static class SessionCoreFacadeContracts
             "enum режима записи очереди: аргумент SendOrEnqueueAsync и значение в ответе GetPending",
         [Ns + "DeliveryCause"] =
             "enum причины доставки хода (бывший SessionManager.DeliveryCause): аргумент cause при вызове фасада",
+        [Ns + "DeliveryMode"] =
+            "enum режима доставки сообщения занятому чату (AG-3, разрез 92e77822 §2): параметр mode "
+            + "фасада SendMessageAndWaitAsync; единственный резолвер режима — SessionMessagingService, "
+            + "ядро его исполняет и само не решает",
         [Ns + "SendUserOutcome"] =
             "enum исхода постановки пользовательского сообщения: результат SendMessageAsync",
         [Ns + "SendAndWaitResult"] =

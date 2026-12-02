@@ -6,7 +6,8 @@
 <title>AI Home · быстрый поиск по чатам</title>
 <!--
   Дизайн-1: три варианта поиска в веб-рейле, состояния и CLI/TUI.
-  featureId: 07d51fb9-f748-4afb-bfd6-5bd5b1943a81; stepRef: design-1; role: design.
+  Дизайн-2: на телефоне принят инлайн по варианту Б, bottom-sheet отклонён.
+  featureId: 07d51fb9-f748-4afb-bfd6-5bd5b1943a81; stepRef: design-2; role: design.
   Сырые значения живут только в блоке токенов ниже (копия theme.css/design.ts).
   Дальше — только var(--c-*), шкалы FS/SP/R/SHADOW и геометрия TB/ISLAND/MODAL_W.
   Файл самодостаточен: сеть, сборка и внешние ресурсы не нужны.
@@ -206,7 +207,7 @@ mark { padding:0 var(--sp-xxs); border-radius:var(--r-sm); background:var(--c-ac
 .skeleton span:last-child { width:88%; }
 .loading-label { margin-top:var(--sp-md); color:var(--c-text-muted); font-size:var(--fs-sm); text-align:center; }
 
-/* Вариант В — ui/Modal, MODAL_W.wide; на мобиле тот же поиск становится шторкой. */
+/* Вариант В — ui/Modal, MODAL_W.wide; мобильный кадр использует принятый инлайн Б. */
 .search-overlay { position:absolute; inset:0; z-index:var(--z-modal); display:flex; align-items:center; justify-content:center; padding:var(--sp-lg); background:var(--c-overlay); }
 .search-modal { width:var(--modal-wide); max-width:100%; max-height:100%; display:flex; flex-direction:column; overflow:hidden; border-radius:var(--r-modal); background:var(--c-bg-main); box-shadow:var(--shadow-modal); }
 .modal-title-row { display:flex; align-items:center; gap:var(--sp-sm); padding:var(--sp-lg) var(--sp-lg) 0; }
@@ -216,26 +217,20 @@ mark { padding:0 var(--sp-xxs); border-radius:var(--r-sm); background:var(--c-ac
 .modal-footer { display:flex; flex-wrap:wrap; gap:var(--sp-xs) var(--sp-lg); padding:var(--sp-sm) var(--sp-lg); border-top:1px solid var(--c-border-light); color:var(--c-text-muted); font-size:var(--fs-xs); }
 kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); border-radius:var(--r-sm); background:var(--c-bg-card); color:var(--c-text-heading); font:var(--fs-xxs) var(--font-mono); box-shadow:var(--shadow-thumb); }
 
-/* Мобильный кадр и ui/Modal bottom-sheet. */
-.phone { position:relative; width:360px; max-width:100%; height:720px; overflow:hidden; border:1px solid var(--c-border-light); border-radius:var(--r-xxl); background:var(--c-bg-white); box-shadow:var(--shadow-island); }
-.mobile-header { min-height:var(--tb-header-mobile); display:flex; align-items:center; gap:var(--sp-sm); padding:0 var(--sp-lg); background:var(--c-bg-card); border-bottom:1px solid var(--c-border-light); }
+/* Мобильный кадр: поиск раскрывается на месте списка, без отдельного модального слоя. */
+.phone { position:relative; display:flex; flex-direction:column; width:360px; max-width:100%; height:720px; overflow:hidden; border:1px solid var(--c-border-light); border-radius:var(--r-xxl); background:var(--c-bg-white); box-shadow:var(--shadow-island); }
+.mobile-header { flex:0 0 auto; min-height:var(--tb-header-mobile); display:flex; align-items:center; gap:var(--sp-sm); padding:0 var(--sp-lg); background:var(--c-bg-card); border-bottom:1px solid var(--c-border-light); }
 .mobile-header strong { flex:1; color:var(--c-text-heading); }
-.mobile-toolbar { display:flex; align-items:center; gap:var(--sp-sm); padding:var(--sp-sm) var(--sp-lg); border-bottom:1px solid var(--c-border-light); background:var(--c-bg-panel); }
+.mobile-toolbar { flex:0 0 auto; display:flex; align-items:center; gap:var(--sp-sm); padding:var(--sp-sm) var(--sp-lg); border-bottom:1px solid var(--c-border-light); background:var(--c-bg-panel); }
 .mobile-toolbar .new-chat { flex:1; }
 .mobile-toolbar .ui-button { min-height:var(--tb-hit-mobile); }
 .mobile-toolbar .ui-icon-button { width:var(--tb-hit-mobile); height:var(--tb-hit-mobile); }
-.mobile-list { padding:var(--sp-sm); }
-.sheet-overlay { position:absolute; inset:0; display:flex; align-items:flex-end; background:var(--c-overlay); }
-.search-sheet { width:100%; max-height:92%; display:flex; flex-direction:column; overflow:hidden; border-radius:var(--r-sheet) var(--r-sheet) 0 0; background:var(--c-bg-main); box-shadow:var(--shadow-sheet); }
-.sheet-handle-row { display:flex; align-items:center; justify-content:space-between; padding:var(--sp-md) var(--sp-md) var(--sp-xs) var(--sp-lg); }
-.sheet-handle { width:38px; height:var(--sp-xs); border-radius:var(--r-max); background:var(--c-track); }
-.sheet-handle-row .ui-icon-button { width:var(--tb-hit-mobile); height:var(--tb-hit-mobile); }
-.sheet-title { margin:0; padding:0 var(--sp-lg); color:var(--c-text-heading); font:500 21px/1.25 var(--font-serif); }
-.sheet-head { display:grid; gap:var(--sp-sm); padding:var(--sp-md) var(--sp-lg) var(--sp-lg); }
-.sheet-head .search-field,.sheet-head .search-field input { min-height:var(--tb-hit-mobile); }
-.sheet-head .scope-switch button { min-height:var(--tb-hit-mobile); }
-.sheet-results { min-height:0; overflow:auto; padding:0 var(--sp-lg) var(--sp-lg); }
-.sheet-footer { padding:var(--sp-sm) var(--sp-lg) calc(var(--sp-sm) + env(safe-area-inset-bottom)); border-top:1px solid var(--c-border-light); color:var(--c-text-muted); font-size:var(--fs-xs); }
+.phone .file-search-zone { flex:0 0 auto; }
+.phone .file-search-field input { height:var(--tb-hit-mobile); font-size:var(--fs-md); }
+.phone .file-search-close { width:var(--tb-hit-mobile); height:var(--tb-hit-mobile); }
+.phone .file-search-scope .scope-switch button { min-height:var(--tb-hit-mobile); }
+.mobile-list,.mobile-results { flex:1; min-height:0; overflow:auto; padding:var(--sp-sm); }
+.mobile-results { padding-top:0; }
 .mobile-gate-note { margin:var(--sp-md) 0 0; padding:var(--sp-md); border-radius:var(--r-xl); background:var(--c-bg-inset); color:var(--c-text-secondary); font-size:var(--fs-sm); }
 
 .keyboard-spec { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:var(--sp-sm); margin-top:var(--sp-xl); }
@@ -363,9 +358,9 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
         <div class="desktop-scroll"><div id="desktopApp"></div></div>
       </section>
       <section aria-label="Мобильный вариант">
-        <p class="caption">Мобила · 360 CSS · поиск шторкой ui/Modal</p>
+        <p class="caption">Мобила · 360 CSS · принятый инлайн на месте списка</p>
         <div id="mobilePhone"></div>
-        <p class="mobile-gate-note"><strong>Гейт A1:</strong> открытие шторки не фокусирует поле на touch. Фокус остаётся внутри диалога на кнопке «Закрыть»; в поле он попадает только явным тапом. На десктопе с клавиатурой поле получает фокус сразу.</p>
+        <p class="mobile-gate-note"><strong>Дизайн-2 · инлайн, гейт A1:</strong> лупа раскрывает поле и охват прямо в рейле; список не накрывается шторкой. На touch фокус остаётся на лупе, клавиатура появляется только после явного тапа по полю. Крестик очищает запрос и возвращает обычный список.</p>
       </section>
     </div>
     <section class="keyboard-spec" aria-label="Клавиатурный контракт">
@@ -412,7 +407,7 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
   const S = { view:'b', theme:'light', tier:'cozy', scope:'project', state:'results', query:'поиск', searchOpen:true, mobileOpen:true, selected:0 };
   const WIDTH = { comfort:440, cozy:320, compact:240 };
   const VARIANT = {
-    a:{ title:'А · Постоянная строка', description:'Поле всегда над списком: самый прямой путь для частого поиска, но две строки постоянно отнимают высоту у чатов. На мобиле постоянная строка заменяется кнопкой и той же шторкой.' },
+    a:{ title:'А · Постоянная строка', description:'Поле всегда над списком: самый прямой путь для частого поиска, но две строки постоянно отнимают высоту у чатов. Мобильный кадр справа показывает отдельно принятый инлайн по варианту Б.' },
     b:{ title:'Б · Как в «Файлах»', description:'Та же компактная строка под шапкой: лупа открывает поле, крестик справа закрывает поиск. Для чатов добавлены охват и фрагменты сообщений. С пустым полем обычный список остаётся на месте.' },
     c:{ title:'В · Оверлей Ctrl+K', description:'Отдельная палитра ui/Modal поверх рейла: больше места фрагментам и группам проектов, но сильнее отрывает от списка и требует аккуратного разведения с глобальной AI-палитрой.' },
   };
@@ -454,7 +449,7 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
     return `${esc(text.slice(0,at))}<mark>${esc(text.slice(at,at+q.length))}</mark>${esc(text.slice(at+q.length))}`;
   };
   function searchField(surface) {
-    const fileStyle = surface === 'desktop' && S.view === 'b';
+    const fileStyle = surface === 'mobile' || (surface === 'desktop' && S.view === 'b');
     const hasList = S.state === 'results' || (!fileStyle && S.state === 'empty');
     const listSemantics = hasList ? `aria-controls="results-${surface}" aria-activedescendant="result-${surface}-${S.selected}"` : '';
     return `<div class="${fileStyle ? 'file-search-field' : 'search-field'}" data-component="${fileStyle ? 'TextField' : 'IconField'}">
@@ -534,7 +529,7 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
     const searchPressed = S.mobileOpen;
     return `<div class="mobile-toolbar">
       <button type="button" class="ui-button new-chat" data-component="Button" data-action="new-chat">${icon('plus')}<span class="new-label">Новый чат</span></button>
-      ${iconButton('search','Поиск по чатам','mobile-open',searchPressed)}
+      ${iconButton('search','Поиск по чатам','mobile-open',searchPressed,`data-mobile-search-trigger aria-expanded="${searchPressed}" aria-controls="mobile-rail-search"`)}
       ${iconButton('filter','Фильтры чатов','demo-action')}
       ${iconButton('sliders','Вид списка','demo-action')}
     </div>`;
@@ -562,12 +557,21 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
   function desktopMarkup() {
     return `<div class="app" data-tier="${S.tier}" style="--rail-w:${WIDTH[S.tier]}px">${railMarkup()}${centerContent()}${overlayMarkup()}</div>`;
   }
-  function mobileSheet() {
+  function mobileSearchZone() {
     if (!S.mobileOpen) return '';
-    return `<div class="sheet-overlay"><section class="search-sheet" role="dialog" aria-modal="true" aria-label="Поиск по чатам"><div class="sheet-handle-row"><span class="sheet-handle" aria-hidden="true"></span>${iconButton('x','Закрыть','mobile-close',false,'data-sheet-close')}</div><h3 class="sheet-title">Поиск по чатам</h3><div class="sheet-head">${searchField('mobile')}${scopeSwitch()}</div><div class="sheet-results" data-results-host>${resultsMarkup('mobile')}</div><div class="sheet-footer">${isTouch() ? 'Тап по полю откроет клавиатуру' : '↑↓ выбор · Enter открыть · Esc сброс'}</div></section></div>`;
+    return `<div id="mobile-rail-search" class="file-search-zone">
+      <div class="file-search-row">${searchField('mobile')}${iconButton('x','Закрыть поиск','mobile-close',false,'','file-search-close')}</div>
+      <div class="file-search-scope">${scopeSwitch()}</div>
+    </div>`;
   }
   function mobileMarkup() {
-    return `<div class="phone"><div class="mobile-header">${iconButton('back','Назад к проекту','demo-action')}<strong>AI Home</strong><span class="count">24 чата</span></div>${toolbar()}${normalList(true)}${mobileSheet()}</div>`;
+    let content = normalList(true);
+    if (S.mobileOpen) {
+      content = S.state === 'empty'
+        ? normalList(true,'<p class="file-search-hint">Введите от 2 символов — поищем в названиях чатов и содержимом сообщений.</p>')
+        : `<div class="mobile-results" data-results-host>${resultsMarkup('mobile')}</div>`;
+    }
+    return `<div class="phone"><div class="mobile-header">${iconButton('back','Назад к проекту','demo-action')}<strong>AI Home</strong><span class="count">24 чата</span></div>${toolbar()}${mobileSearchZone()}${content}</div>`;
   }
   function stateCard(key,title,description,query) {
     const oldQuery = S.query;
@@ -672,7 +676,7 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
   function focusSearch(surface,explicitOpen=false) {
     requestAnimationFrame(() => {
       if (isTouch()) {
-        if (explicitOpen) document.querySelector('[data-sheet-close]')?.focus();
+        if (surface === 'mobile' && explicitOpen) document.querySelector('[data-mobile-search-trigger]')?.focus();
         return;
       }
       const input = document.querySelector(`[data-search-input][data-surface="${surface}"]`);
@@ -722,11 +726,18 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
     render();
     document.querySelector('.file-search-trigger')?.focus({preventScroll:true});
   }
+  function closeMobileSearch() {
+    S.mobileOpen = false;
+    setStateFromQuery('');
+    render();
+    document.querySelector('[data-mobile-search-trigger]')?.focus({preventScroll:true});
+  }
   document.addEventListener('click',event => {
     const button = event.target.closest('button[data-action]');
     if (!button) return;
     const action = button.dataset.action;
     const value = button.dataset.value;
+    const fromMobile = Boolean(button.closest('.phone'));
     if (action === 'view') { S.view = value; S.searchOpen = value !== 'b'; render(); }
     else if (action === 'theme') { S.theme = value; render(); }
     else if (action === 'tier') { S.tier = value; render(); }
@@ -745,9 +756,12 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
       } else if (S.view === 'a') focusSearch('desktop');
       else { S.searchOpen = !S.searchOpen; render(); if (S.searchOpen) focusSearch('overlay',true); }
     }
-    else if (action === 'mobile-open') { S.mobileOpen = true; render(); focusSearch('mobile',true); }
-    else if (action === 'mobile-close') { S.mobileOpen = false; render(); }
-    else if (action === 'clear-query') { setStateFromQuery(''); render(); focusSearch(S.view === 'c' ? 'overlay' : 'desktop'); }
+    else if (action === 'mobile-open') {
+      if (S.mobileOpen) closeMobileSearch();
+      else { S.mobileOpen = true; render(); focusSearch('mobile',true); }
+    }
+    else if (action === 'mobile-close') closeMobileSearch();
+    else if (action === 'clear-query') { setStateFromQuery(''); render(); focusSearch(fromMobile ? 'mobile' : S.view === 'c' ? 'overlay' : 'desktop'); }
     else if (action === 'global-from-empty') { S.scope = 'global'; S.state = 'results'; S.query = 'поиск'; render(); }
     else if (action === 'retry') { S.state = 'loading'; render(); setTimeout(() => { S.state = 'results'; render(); },700); }
     else if (action === 'open-result') {
@@ -794,6 +808,12 @@ kbd { padding:var(--sp-xxs) var(--sp-xs); border:1px solid var(--c-border); bord
           render();
           focusSearch('desktop');
         } else closeRailSearch();
+        return;
+      }
+      if (S.mobileOpen && event.target.closest?.('.phone')) {
+        event.preventDefault();
+        if (S.query) { setStateFromQuery(''); render(); focusSearch('mobile'); }
+        else closeMobileSearch();
         return;
       }
       if (S.query) setStateFromQuery('');

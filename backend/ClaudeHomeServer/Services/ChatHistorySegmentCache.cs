@@ -40,14 +40,17 @@ namespace ClaudeHomeServer.Services;
 //
 // Исключение сборки НЕ выходит из BuildAsync: это фоновая задача, её провал — null и
 // тихий лог; вызывающий (и источник) не должны страдать от сбоя кэша.
-internal sealed class ChatHistorySegmentCache
+// Класс public только потому, что его принимает публичный конструктор SessionHistory
+// (CS0051, тот же случай, что у ролей S3): вовне он не назван ни одним типом —
+// наружу остаются только internal-члены (тот же образец, что у SessionHistory).
+public sealed class ChatHistorySegmentCache
 {
     // Схема кэша: 1 — первая (эта). Нечитаемая/чужой версии манифест или указатель —
     // «кэша нет»: вызывающий читает источник. Смена формата = инкремент здесь, старые
     // поколения просто перестают читаться и сносятся следующей сборкой.
     internal const int SchemaVersion = 1;
 
-    public const string CacheDirName = "history-cache";
+    internal const string CacheDirName = "history-cache";
     private const string CurrentFileName = "current.json";
     private const string ManifestFileName = "manifest.json";
     private const int SegmentIndexDigits = 8;
@@ -111,8 +114,18 @@ internal sealed class ChatHistorySegmentCache
     // свежий. Очередь, не множество: «самый свежий снятый» — последний по публикации,
     // а не лексически наибольший (при коллизии имён за одну секунду порядок не потеряется).
     private readonly List<string> _retired = [];
+    // Ключи, чьё текущее поколение снято записью/удалением источника (метка до публикации
+    // нового поколения на этой же сборке). «Текущий» путь чтения по метке не доверяет
+    // диску: полный путь + пересборка. Явное чтение конкретного поколения (дочитывающий
+    // читатель) меткой не снимается — его файлы не перезаписываются никогда.
+    private readonly HashSet<string> _invalidatedKeys = [];
     // Для тестов: сколько задач сборки реально стартовало (в проде не читается)
     private long _buildTasksStarted;
+    // Для тестов: сколько сегментов реально прочитано с диска и сколько разобраных сегментов
+    // отдавал in-memory LRU (в проде не читается) — страница обязана читать сегменты
+    // пересечения диапазона, а не весь файл.
+    private long _segmentReads;
+    private long _segmentCacheHits;
 
     // Порог и размер сегмента — из решения владельца (01.12): монолитный предел 20 МиБ
     // остаётся, больше него — сегменты; ~4 МиБ — стартовый ориентир, подтверждается замером.
@@ -129,6 +142,18 @@ internal sealed class ChatHistorySegmentCache
         _logger = logger;
         _minFileBytes = minFileBytes;
         _segmentBytes = segmentBytes;
+        // Ключевая запись/удаление источника (Save/Delete в ChatHistoryService) снимает
+        // текущее поколение меткой до следующей сборки. Без этой метки доверие кэш
+        // держал бы только на совпадении версии — а запись той же длины с возвратом mtime
+        // версию не меняет (тот же известный случай, что у монолитного ключа H3):
+        // страница отвечалась бы старым поколением при живом источнике.
+        history.OnKeyInvalidated(InvalidateKey);
+    }
+
+    private void InvalidateKey(string csid)
+    {
+        if (!SessionIdGuard.IsSafe(csid)) return;
+        lock (_gate) _invalidatedKeys.Add(csid);
     }
 
     private string CacheDirOf(string csid) =>
@@ -139,7 +164,7 @@ internal sealed class ChatHistorySegmentCache
     // Собрать поколение по текущему history.json. null — ничего не опубликовано: файл
     // ниже порога, его нет, версия источника изменилась во время чтения, провал записи.
     // Исключение наружу не выходит никогда — это фоновая задача.
-    public Task<string?> BuildAsync(string csid)
+    internal Task<string?> BuildAsync(string csid)
     {
         try
         {
@@ -188,7 +213,7 @@ internal sealed class ChatHistorySegmentCache
 
             var dir = CacheDirOf(csid);
             Directory.CreateDirectory(dir);
-            var generation = await PublishGenerationAsync(dir, manifest, segments);
+            var generation = await PublishGenerationAsync(csid, dir, manifest, segments);
 
             // Отложенное удаление: снести снятые поколения ДО объявления своего снимания —
             // иначе две соседние сборки выстроили бы очередь удалений, в которой своё
@@ -249,7 +274,7 @@ internal sealed class ChatHistorySegmentCache
 
     // Публикация: сегменты (tmp+fsync+rename), затем манифест (последний файл поколения),
     // затем current.json (атомарно). Возвращает имя опубликованного поколения.
-    private async Task<string> PublishGenerationAsync(string dir, Manifest manifest, List<BuiltSegment> segments)
+    private async Task<string> PublishGenerationAsync(string csid, string dir, Manifest manifest, List<BuiltSegment> segments)
     {
         var generation = NextGenerationName(dir);
         var genDir = Path.Combine(dir, generation);
@@ -268,6 +293,9 @@ internal sealed class ChatHistorySegmentCache
             var previous = _current;
             _current = generation;
             if (previous is not null) _retired.Add(previous);
+            // Снятая метка снимается публикацией: новое поколение собрано из текущей
+            // версии источника — с этой сборки снова читается кэш.
+            _invalidatedKeys.Remove(csid);
         }
         return generation;
     }
@@ -329,11 +357,14 @@ internal sealed class ChatHistorySegmentCache
 
     // Указатель и манифест текущего поколения (без записей): для проверки актуальности
     // по версии и O(1)-выбора отпечатков курсора. null — кэша нет/он повреждён.
-    public async Task<GenerationInfo?> ReadCurrentAsync(string csid)
+    internal async Task<GenerationInfo?> ReadCurrentAsync(string csid)
     {
         try
         {
             if (!SessionIdGuard.IsSafe(csid)) return null;
+            // Метка записи источника: текущее поколение снято, каким бы ни был его манифест
+            // на диске. Вызывающий идёт полным путём; следующая сборка опубликует свежее.
+            lock (_gate) { if (_invalidatedKeys.Contains(csid)) return null; }
             var dir = CacheDirOf(csid);
             var generation = await ReadGenerationPointerAsync(dir);
             if (generation is null) return null;
@@ -350,7 +381,7 @@ internal sealed class ChatHistorySegmentCache
     // Полное чтение текущего поколения: записи всех сегментов, собранные по порядку
     // манифеста. null — кэша нет/он повреждён (битый указатель/манифест/сегмент) —
     // вызывающий читает источник.
-    public async Task<CachedGeneration?> ReadAllAsync(string csid)
+    internal async Task<CachedGeneration?> ReadAllAsync(string csid)
     {
         var current = await ReadCurrentAsync(csid);
         return current is null ? null : await ReadAsync(csid, current.Generation);
@@ -360,7 +391,7 @@ internal sealed class ChatHistorySegmentCache
     // указателем в момент начала): публикация нового посреди чтения его не пересекает,
     // читатель дочитывает своё — файлы поколения не перезаписываются никогда, а самый
     // свежий снятый не сносится до следующей-за-следующей сборки. null — нет/повреждён.
-    public async Task<CachedGeneration?> ReadAsync(string csid, string generation)
+    internal async Task<CachedGeneration?> ReadAsync(string csid, string generation)
     {
         try
         {
@@ -375,6 +406,170 @@ internal sealed class ChatHistorySegmentCache
         {
             LogError(ex, csid, "чтение поколения не удалось");
             return null;
+        }
+    }
+
+    // ——— Чтение окна страницы через сегменты (C2) ———
+
+    // Новый REST-путь страницы: верни ChatHistoryTail.HistoryWindow — тот же оконный
+    // контракт, что у полной ветки контроллеров (одна логика на обе ветки, паритет
+    // ChatsHistoryTailTests/SessionsControllerTests). null — быстрого пути нет: файл ниже
+    // порога (монолитный LRU — его территория), поколения нет или его версия не совпадает
+    // с текущей версией источника (никакого частичного ответа из stale-кэша — вызывающий
+    // идёт полным штатным путём; здесь же поднимается single-flight пересборка, и
+    // следующий запрос читает кэш).
+    // Чтение — только сегментов пересечения запрошенного диапазона: ленивый список
+    // ниже отдаёт Compute ровно те индексы, которые попадают в возвращаемое окно
+    // (полная выдача reset без limit — всё окно, и это тот полный ответ, который
+    // просил клиент), а отпечатки префиксов берутся из манифеста O(1) — ради этого
+    // они в нём и лежат (разрез §5.2).
+    internal async Task<ChatHistoryTail.HistoryWindow?> ReadWindowAsync(
+        string csid, int? after, string? fp, int? limit, int? before)
+    {
+        try
+        {
+            if (!SessionIdGuard.IsSafe(csid)) return null;
+            var path = _history.HistoryPath(csid);
+            var version = HistoryFileVersion.Of(path);
+            // Файла нет или он ниже порога — сегментного пути нет (малые истории —
+            // монолитный LRU, layout для них не создаётся)
+            if (version is null || version.Length <= _minFileBytes) return null;
+
+            var current = await ReadCurrentAsync(csid);
+            if (current is null)
+            {
+                _ = BuildAsync(csid); // single-flight: присоединяемся к идущей или начинаем
+                return null;
+            }
+            if (current.Manifest.HistoryFileVersion != version)
+            {
+                // Версия манифеста != версии источника: частичного ответа из старого кэша
+                // нет — полный штатный путь вызывающего + пересборка на следующую чтение
+                _ = BuildAsync(csid);
+                return null;
+            }
+
+            // Курсор за пределами истории — не окно: отказ сюда, чтобы вызывающий отдал
+            // прежний 400 (полная ветка проверяет before по длине истории). Без этого
+            // Slice молча подменил бы несуществующий курсор хвостовой страницей (200).
+            if (before is not null && !ChatHistoryPaginator.IsCursorValid(current.Manifest.Total, before.Value))
+                return null;
+
+            var reader = new SegmentPageReader(this, csid, CacheDirOf(csid), current);
+            var window = ChatHistoryTail.Compute(reader, after, fp, limit, before,
+                current.Manifest.PrefixFps);
+            return window;
+        }
+        catch (Exception ex)
+        {
+            // Сбой чтения сегментов (битый/отсутствующий файл, неожиданный): кэш не
+            // читается, источник не тронут — вызывающий идёт полным путём.
+            LogError(ex, csid, "чтение окна через сегменты не удалось");
+            return null;
+        }
+    }
+
+    // Ленивый список записей поколения над ChatHistoryTail.Compute: Count — из манифеста,
+    // запись разбирается только когда попадает в запрошенное окно (Compute трогает ровно
+    // его индексы; обратный проход якоря в норме упирается в последний сегмент). Разобранные
+    // сегменты кладутся в общий LRU (ChatHistoryReadCache, тот же бюджет, что у монолитных
+    // снимков) — повторная страница того же диапазона их не перебирает. Файл сегмента
+    // читается синхронно и поэлементно, как ReadTolerant: запросный поток не уходит в
+    // sync-over-async, а цена — ровно сегменты пересечения, не весь файл.
+    private sealed class SegmentPageReader : IReadOnlyList<StoredMessage>
+    {
+        private readonly ChatHistorySegmentCache _owner;
+        private readonly string _csid;
+        private readonly string _genDir;
+        private readonly Manifest _manifest;
+        private readonly Dictionary<int, IReadOnlyList<StoredMessage>> _segments = new();
+
+        internal SegmentPageReader(ChatHistorySegmentCache owner, string csid, string cacheDir, GenerationInfo current)
+        {
+            _owner = owner;
+            _csid = csid;
+            _genDir = Path.Combine(cacheDir, current.Generation);
+            _manifest = current.Manifest;
+        }
+
+        public int Count => _manifest.Total;
+
+        // Полная enumeration — полный проход по всем сегментам: ChatHistoryTail.Compute
+        // индексирует только окно, поэтому на боевом пути её нет; она есть как контракт
+        // IReadOnlyList и стоит ровно цены полного чтения.
+        public IEnumerator<StoredMessage> GetEnumerator()
+        {
+            for (var i = 0; i < _manifest.Total; i++) yield return this[i];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public StoredMessage this[int index]
+        {
+            get
+            {
+                if (index < 0 || index >= _manifest.Total)
+                    throw new ArgumentOutOfRangeException(nameof(index));
+                var si = SegmentIndexOf(index);
+                if (!_segments.TryGetValue(si, out var segment))
+                {
+                    segment = ReadSegment(si);
+                    _segments[si] = segment;
+                }
+                return segment[index - _manifest.Segments[si].Start];
+            }
+        }
+
+        // Сегменты идут подряд без пропусков (IsValid манифеста) — нижний поиск по Start.
+        private int SegmentIndexOf(int index)
+        {
+            var segments = _manifest.Segments;
+            var lo = 0;
+            var hi = segments.Length - 1;
+            while (lo < hi)
+            {
+                var mid = (lo + hi + 1) / 2;
+                if (segments[mid].Start <= index) lo = mid;
+                else hi = mid - 1;
+            }
+            return lo;
+        }
+
+        private IReadOnlyList<StoredMessage> ReadSegment(int si)
+        {
+            var segment = _manifest.Segments[si];
+            var cache = _owner._history.SharedReadCache;
+            if (cache is not null &&
+                cache.TryGetSegment(_csid, _manifest.HistoryFileVersion, segment.File, out var cached))
+            {
+                Interlocked.Increment(ref _owner._segmentCacheHits);
+                return cached;
+            }
+
+            Interlocked.Increment(ref _owner._segmentReads);
+            var bytes = ReadSegmentBytes(Path.Combine(_genDir, segment.File))
+                ?? throw new IOException($"сегмент {segment.File} не читается");
+            var parsed = ParseSegment(bytes);
+            if (parsed is null || parsed.Count != segment.Count)
+                throw new IOException($"сегмент {segment.File} не сходится с манифестом");
+            return cache is null
+                ? parsed
+                : cache.PutSegment(_csid, _manifest.HistoryFileVersion, segment.File, parsed, segment.Bytes);
+        }
+
+        // Тот же открытый FileStream с FileShare.Delete, что у асинхронного ReadBytesAsync:
+        // удаление поколения читателя из-под чтения не вырывает.
+        private static byte[]? ReadSegmentBytes(string path)
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                using var ms = new MemoryStream();
+                fs.CopyTo(ms);
+                return ms.ToArray();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         }
     }
 
@@ -477,6 +672,12 @@ internal sealed class ChatHistorySegmentCache
 
     // Для тестов: сколько задач сборки стартовало (в проде не читается)
     internal long ObservedBuildTasks => Volatile.Read(ref _buildTasksStarted);
+
+    // Для тестов: физические чтения сегментов с диска и hits in-memory LRU разобраных
+    // сегментов (в проде не читается) — «страница читает только сегменты пересечения
+    // диапазона» меряется здесь
+    internal long ObservedSegmentReads => Volatile.Read(ref _segmentReads);
+    internal long ObservedSegmentCacheHits => Volatile.Read(ref _segmentCacheHits);
 
     // Для тестов: поколения на диске (в проде не читается) — проверка «ничего не
     // опубликовано» и «старое поколение не снесено раньше времени».

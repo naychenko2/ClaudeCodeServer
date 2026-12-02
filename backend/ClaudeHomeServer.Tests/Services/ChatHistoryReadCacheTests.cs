@@ -213,6 +213,28 @@ public class ChatHistoryReadCacheTests : IDisposable
         sut.ObservedReadCacheCount.Should().Be(0);
     }
 
+    // Сегментные записи (C2) живут в тех же _entries и инвалидятся тем же Invalidate:
+    // ключ «csid.имяСегмента» снимается по префиксу вместе с монолитным ключом.
+    [Fact]
+    public void ReadCache_SegmentEntriesLiveInSameEntriesAndInvalidateWithKey()
+    {
+        var sid = Guid.NewGuid().ToString("N");
+        var sut = Sut(256, 20);
+        var cache = sut.SharedReadCache;
+        var version = new HistoryFileVersion(DateTime.UnixEpoch, 10);
+
+        var published = cache.PutSegment(sid, version, "00000000.json", [new StoredTextMessage("сегмент")], 10);
+        cache.TryGetSegment(sid, version, "00000000.json", out var hit).Should().BeTrue();
+        hit.Should().BeSameAs(published, "hit отдаёт разделяемый снимок сегмента");
+
+        // Мисс по чужой версии:hit только по версии источника поколения
+        cache.TryGetSegment(sid, new HistoryFileVersion(DateTime.UnixEpoch, 11), "00000000.json", out _).Should().BeFalse();
+
+        cache.Invalidate(sid);
+        cache.TryGetSegment(sid, version, "00000000.json", out _).Should().BeFalse(
+            "запись/удаление ключа снимает и сегментные записи (префикс «csid.»)");
+    }
+
     // Бюджет 0 — кэш выключен совсем: read-only путь = обычный LoadAsync.
     [Fact]
     public async Task ReadCache_ZeroBudgetTurnsOffCache()

@@ -316,6 +316,265 @@ public class ChatHistorySegmentCacheTests : IDisposable
         Directory.Exists(Path.Combine(CacheDirOf(csid), gen2!)).Should().BeTrue();
     }
 
+    // ——— C2: чтение окна страницы через сегменты ———
+
+    // Ожидаемые чтения диска для окна [start,endExclusive): сегменты пересечения плюс
+    // сегмент последней записи — обратный проход якоря в Compute останавливается на
+    // ней сразу (последняя запись нашего History — result).
+    private static int SegmentIndexFor(ChatHistorySegmentCache.Manifest m, int index)
+    {
+        for (var i = 0; i < m.Segments.Length; i++)
+            if (index >= m.Segments[i].Start && index < m.Segments[i].Start + m.Segments[i].Count) return i;
+        throw new InvalidOperationException($"индекс {index} вне сегментов манифеста");
+    }
+
+    private static int ExpectedReads(ChatHistorySegmentCache.Manifest m, params (int Start, int End)[] ranges)
+    {
+        var s = new HashSet<int>();
+        foreach (var (a, b) in ranges)
+            for (var i = a; i < b; i++) s.Add(SegmentIndexFor(m, i));
+        s.Add(SegmentIndexFor(m, m.Total - 1));
+        return s.Count;
+    }
+
+    [Fact]
+    public async Task ОкноХвоста_ЧитаетТолькоСегментыПересечения_НеВесьФайл()
+    {
+        var csid = await SaveHistoryAsync(6);
+        var generation = await _sut.BuildAsync(csid);
+        generation.Should().NotBeNull();
+        var manifest = ReadManifest(Path.Combine(CacheDirOf(csid), generation!, "manifest.json"));
+        manifest.Segments.Length.Should().BeGreaterThan(2, "есть сегменты, которых это чтение не касается");
+
+        // Первый кадр: хвост из 3 записей [15..18)
+        var window = await _sut.ReadWindowAsync(csid, after: null, fp: null, limit: 3, before: null);
+        window.Should().NotBeNull();
+        window!.Total.Should().Be(18);
+        window.Start.Should().Be(15);
+        window.Messages.Count.Should().Be(3);
+        window.HasMore.Should().BeTrue();
+        window.Cursor.Should().Be(15);
+        window.Reset.Should().BeFalse();
+        // Якорь и его отпечаток — из манифеста (тот же Compute-контракт, что у полной ветки)
+        window.AnchorIndex.Should().Be(17);
+        window.AnchorFp.Should().Be(manifest.AnchorFp);
+
+        _sut.ObservedSegmentReads.Should().Be(ExpectedReads(manifest, (15, 18)),
+            "страница читает ровно сегменты пересечения диапазона");
+        _sut.ObservedSegmentReads.Should().BeLessThan(manifest.Segments.Length, "не весь файл");
+    }
+
+    [Fact]
+    public async Task РанняяСтраницаПоКурсору_ТолькоПересечение_ИТотЖеКонтрактЧтоУПолнойВетки()
+    {
+        var csid = await SaveHistoryAsync(6);
+        var generation = await _sut.BuildAsync(csid);
+        var manifest = ReadManifest(Path.Combine(CacheDirOf(csid), generation!, "manifest.json"));
+
+        var window = await _sut.ReadWindowAsync(csid, after: null, fp: null, limit: 3, before: 6);
+        window.Should().NotBeNull();
+        window!.Start.Should().Be(3);
+        window.Messages.Count.Should().Be(3);
+        window.HasMore.Should().BeTrue();
+        window.Cursor.Should().Be(3);
+        // Тот же Compute и тот же список, что у полной ветки: окно идентично по построению
+        // (проверяется на уровне контроллеров — ChatsWindowParityTests), здесь — границы
+        // чтений: только сегменты окна плюс сегмент якоря (обратный проход).
+        _sut.ObservedSegmentReads.Should().Be(ExpectedReads(manifest, (3, 6)));
+        _sut.ObservedSegmentReads.Should().BeLessThan(manifest.Segments.Length, "не весь файл");
+    }
+
+    [Fact]
+    public async Task ПустаяИсторияЗаКурсоромAfter_ТотЖеХвостовойКонверт_БезЧтенияСегментов()
+    {
+        var csid = await SaveHistoryAsync(6);
+        var generation = await _sut.BuildAsync(csid);
+        var manifest = ReadManifest(Path.Combine(CacheDirOf(csid), generation!, "manifest.json"));
+        var anchorFp = manifest.PrefixFps[17];
+
+        // after=17, а после 17-й записи ничего нет: пустой хвост, reset=false —
+        // тот же ответ, что даёт полная ветка (тест GetHistory_WithAfterCursor_PустойХвост на ней)
+        var window = await _sut.ReadWindowAsync(csid, after: 17, fp: anchorFp, limit: null, before: null);
+        window.Should().NotBeNull();
+        window!.Reset.Should().BeFalse();
+        window.Messages.Should().BeEmpty();
+        window.AnchorIndex.Should().Be(17);
+        // Хвоста нет: из записей трогается только якорь (обратный проход), т.е. ровно его сегмент
+        _sut.ObservedSegmentReads.Should().Be(ExpectedReads(manifest, (18, 18)));
+    }
+
+    [Fact]
+    public async Task НесшедшийFpПриРаннейСтранице_ResetХвостовойСтраницей_КакПолнаяВетка()
+    {
+        var csid = await SaveHistoryAsync(6);
+        var generation = await _sut.BuildAsync(csid);
+        var manifest = ReadManifest(Path.Combine(CacheDirOf(csid), generation!, "manifest.json"));
+
+        var window = await _sut.ReadWindowAsync(csid, after: null, fp: "0000000000000000", limit: 3, before: 6);
+        window.Should().NotBeNull();
+        window!.Reset.Should().BeTrue();
+        window.Start.Should().Be(15);
+        window.Messages.Count.Should().Be(3);
+        _sut.ObservedSegmentReads.Should().Be(ExpectedReads(manifest, (3, 6), (15, 18)),
+            "reset читает и раннее окно (Slice до проверки fp), и хвостовую страницу");
+    }
+
+    [Fact]
+    public async Task МалыйФайл_OкнаЧерезКэшНет_LayoutНеСоздаётся()
+    {
+        var csid = Guid.NewGuid().ToString("N");
+        await _history.SaveAsync(csid, [new StoredUserMessage("короткая")]); // ниже порога 1 КБ
+
+        (await _sut.ReadWindowAsync(csid, null, null, 3, null)).Should().BeNull(
+            "малые истории — территория монолитного LRU, сегментного пути для них нет");
+        _sut.ObservedGenerations(csid).Should().BeEmpty("layout для них не создаётся");
+    }
+
+    [Fact]
+    public async Task ВерсияМанифестаНеТекущая_НикакогоЧастичногоОтвет_ПересборкаОднойЗадачей()
+    {
+        var csid = Guid.NewGuid().ToString("N");
+        // Первая сборка — свободным чтением, вторая (пересборка) стоит на gate: тест
+        // держит момент «пересборка идёт» и проверяет присоединение к ней, а не гонку
+        var fake = new ВтораяЗадержкаИстории(Config());
+        var sut = new ChatHistorySegmentCache(fake, minFileBytes: MinFileBytes, segmentBytes: SegmentBytes);
+        await fake.SaveAsync(csid, History(6));
+        (await sut.BuildAsync(csid)).Should().NotBeNull();
+
+        // Источник переписан: и метка снята, и версия манифеста больше не текущая
+        await fake.SaveAsync(csid, History(8));
+
+        var w1 = sut.ReadWindowAsync(csid, null, null, 3, null);
+        var w2 = sut.ReadWindowAsync(csid, null, null, 3, null);
+        (await w1).Should().BeNull("нет частичного ответа из stale-кэша — вызывающий идёт полным путём");
+        (await w2).Should().BeNull();
+
+        await fake.Entered; // пересборка идёт: её чтение источника стоит на gate
+        sut.ObservedBuildTasks.Should().Be(2, "ровно одна пересборка на две конкурентные попытки");
+
+        var joined = sut.BuildAsync(csid); // присоединение к идущей — не третья задача
+        fake.Release();
+        await joined;
+        sut.ObservedBuildTasks.Should().Be(2, "присоединение не начало новой задачи (single-flight)");
+
+        // После пересборки окно снова читается кэшем — и уже новым содержимым источника
+        var after = await sut.ReadWindowAsync(csid, null, null, 3, null);
+        after.Should().NotBeNull();
+        after!.Total.Should().Be(24, "новое поколение собрано из переписанного источника");
+    }
+
+    // Отдельно про самой проверке версии (не метке инвалидации): внешняя запись мимо
+    // сервиса метку не поднимает — defence остаётся только сверка версии манифеста.
+    // Мутация «отдать страницу из stale-кэша» (убрать отказ при несовпадении версий)
+    // краснит её.
+    [Fact]
+    public async Task ВнешняяМутацияИсточника_СтароеПоколениеНеОтвечает_ПересборкаОднойЗадачей()
+    {
+        var csid = await SaveHistoryAsync(6);
+        (await _sut.BuildAsync(csid)).Should().NotBeNull();
+
+        var path = _history.HistoryPath(csid);
+        var raw = File.ReadAllText(path);
+        File.WriteAllText(path, raw[..^1] + ",{\"kind\":\"text\",\"text\":\"added\"}]");
+
+        (await _sut.ReadWindowAsync(csid, null, null, 3, null)).Should().BeNull(
+            "версия манифеста != текущей версии источника: никакого частичного ответа из stale-кэша");
+        _sut.ObservedBuildTasks.Should().Be(2, "чтение подняло ровно одну single-flight пересборку");
+    }
+
+    // Тест на гонку read↔invalidate (c3): та же фактура, что у монолитного
+    // ReadCache_SaveSameLengthSameMtime_InvalidateWins, на сегментном пути.
+    // Мутация «снять инвалидацию» (history.OnKeyInvalidated из конструктора кэша)
+    // краснит её дважды: страница вернулась бы из stale-сегментов (версия-то та же),
+    // и монолитный снимок ответил бы stale-хитом.
+    [Fact]
+    public async Task ЗаписьТойЖеВерсииПослеЧтения_НиМонолитныйСнимокНиСегментыНеОтвечаютСтарым()
+    {
+        var csid = await SaveHistoryAsync(6); // выше порога сегментов (1 КБ) и ниже монолитного (20 МиБ)
+        var path = _history.HistoryPath(csid);
+        var generation = await _sut.BuildAsync(csid);
+        generation.Should().NotBeNull();
+        var manifest = ReadManifest(Path.Combine(CacheDirOf(csid), generation!, "manifest.json"));
+
+        // Прогрев обоих кэшей: монолитный снимок и разобранные сегменты
+        var monolith = await _history.LoadReadOnlyAsync(csid);
+        var first = await _sut.ReadWindowAsync(csid, null, null, 3, null);
+        first.Should().NotBeNull();
+        var hitsBefore = _sut.ObservedSegmentCacheHits;
+        var readsBefore = _sut.ObservedSegmentReads;
+        var second = await _sut.ReadWindowAsync(csid, null, null, 3, null);
+        second.Should().NotBeNull();
+        _sut.ObservedSegmentCacheHits.Should().Be(hitsBefore + ExpectedReads(manifest, (15, 18)),
+            "тот же диапазон отдаётся in-memory LRU разобраных сегментов");
+        _sut.ObservedSegmentReads.Should().Be(readsBefore, "повторного чтения диска нет");
+
+        // Запись той же длины с возвратом mtime: версия файла не изменилась, содержимое — да
+        var mtime = File.GetLastWriteTimeUtc(path);
+        await _history.SaveAsync(csid, HistorySameLen(6));
+        File.SetLastWriteTimeUtc(path, mtime);
+
+        // Монолитный ключ инвалидирован явно: старым снимком не отвечает
+        var afterMonolith = await _history.LoadReadOnlyAsync(csid);
+        afterMonolith.Should().NotBeSameAs(monolith);
+
+        // Сегментный путь: текущее поколение снято меткой — окна из него нет,
+        // и никакого чтения старых сегментов
+        (await _sut.ReadWindowAsync(csid, null, null, 3, null)).Should().BeNull(
+            "версия та же — только явная инвалидация не даёт старому поколению ответить");
+        _sut.ObservedSegmentReads.Should().Be(readsBefore, "старые сегменты не перечитываются");
+    }
+
+    // Та же длина записей байт-в-байт, другое содержимое: 150 кирилличных + один ASCII
+    // вместо цифры в конце (тот же приём, что у монолитного теста).
+    private static List<StoredMessage> HistorySameLen(int turns) =>
+        [.. Enumerable.Range(0, turns).SelectMany(i => new StoredMessage[]
+        {
+            new StoredUserMessage(new string('в', 150) + "x"),
+            new StoredTextMessage(new string('о', 150) + "x"),
+            new StoredResultMessage("success", 10, i),
+        })];
+
+    // C5: сегментный LRU живёт в том же бюджете, что и монолитные снимки (общий
+    // ChatHistoryReadCache, без второго независимого потолка). Масштаб: бюджет 3 МиБ,
+    // порог сегментов 2 МиБ, сегменты ~1 МиБ. Монолитный снимок (2,5 МиБ) вытесняется
+    // не другим монолитным снимком, а чтениями сегментов — это и есть общий учёт.
+    [Fact]
+    public async Task СегментыИМонолитныйСнимокВОдномБюджете_ПереполнениеВытесняетПоLRU()
+    {
+        var shared = new ChatHistoryService(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DataPath"] = Path.Combine(_tempDir, "projects.json"),
+            ["History:ReadCacheBudgetMiB"] = "3",
+            ["History:ReadCacheMaxFileMiB"] = "20",
+        }).Build());
+        var sut = new ChatHistorySegmentCache(shared, minFileBytes: 2L * 1024 * 1024, segmentBytes: 1024 * 1024);
+
+        // Файл ниже порога сегментов, но заметный для бюджета: его территория — монолитный LRU
+        var smallCsid = Guid.NewGuid().ToString("N");
+        await shared.SaveAsync(smallCsid, BigHistory(1_800)); // ~1,85 МиБ
+        var snapshot = await shared.LoadReadOnlyAsync(smallCsid);
+        snapshot.Should().HaveCount(1_800);
+
+        // Файл выше порога: ранняя страница читается сегментами (первый сегмент +
+        // сегмент якоря обратного прохода ≈ 1,6 МиБ)
+        var bigCsid = Guid.NewGuid().ToString("N");
+        await shared.SaveAsync(bigCsid, BigHistory(3_500)); // ~3,6 МиБ
+        (await sut.BuildAsync(bigCsid)).Should().NotBeNull();
+        var window = await sut.ReadWindowAsync(bigCsid, null, null, 500, 500);
+        window.Should().NotBeNull();
+        window!.Start.Should().Be(0);
+        window.Total.Should().Be(3_500);
+
+        // 1,85 МиБ снимка + ~1,6 МиБ сегментов > 3 МиБ бюджета: старый снимок вытеснен
+        // сегментными записями — тот же счётчик и та же гистерезис-trim, один на всех
+        var again = await shared.LoadReadOnlyAsync(smallCsid);
+        again.Should().NotBeSameAs(snapshot,
+            "сегментные записи живут в том же бюджете: переполнение вытесняет по LRU без второго потолка");
+
+        static List<StoredMessage> BigHistory(int n) =>
+            [.. Enumerable.Range(0, n).Select(i => (StoredMessage)new StoredTextMessage("r" + i + "-" + new string('x', 1_000)))];
+    }
+
     // ——— прод-порог и ~4 МиБ сегменты: настоящие числа решения владельца ———
 
     [Fact]
@@ -347,6 +606,31 @@ public class ChatHistorySegmentCacheTests : IDisposable
         // Файл ниже порога дефолтным конструктором не собирается вовсе
         var small = await SaveHistoryAsync(6);
         (await prod.BuildAsync(small)).Should().BeNull();
+    }
+
+    // История с gate на втором чтении: первая (свободная) — сборка начального поколения,
+    // вторая — пересборка после записи источника. Тест держит момент «пересборка идёт»
+    // и проверяет присоединение к ней, а не гонку.
+    private sealed class ВтораяЗадержкаИстории : ChatHistoryService
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _loadCount;
+
+        public ВтораяЗадержкаИстории(IConfiguration config) : base(config) { }
+
+        public Task Entered => _entered.Task;
+        public void Release() => _release.TrySetResult();
+
+        public override async Task<List<StoredMessage>> LoadAsync(string claudeSessionId)
+        {
+            if (System.Threading.Interlocked.Increment(ref _loadCount) == 2)
+            {
+                _entered.TrySetResult();
+                await _release.Task;
+            }
+            return await base.LoadAsync(claudeSessionId);
+        }
     }
 
     // История, чьё чтение стоит на gate: тест управляет моментом «снимок снят, файл

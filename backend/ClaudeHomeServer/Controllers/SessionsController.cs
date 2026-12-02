@@ -336,6 +336,17 @@ public class SessionsController(SessionManager sessions, ProjectManager projects
         if (after is >= 0 && before is not null)
             return BadRequest(new { error = "after и before в одном запросе исключают друг друга" });
 
+        // Новый REST-путь страницы (W3 C2): при запросе окна сначала пробуется сегментный
+        // read-cache — окно большого холодного чата читается сегментами пересечения
+        // диапазона, не всем файлом. null — быстрого пути нет (малый файл, живой
+        // аккумулятор, поколение отсутствует или снято записью): прежний полный путь
+        // ниже не меняется, включая 400 на before за пределами истории.
+        if (after is not null || limit is not null || before is not null)
+        {
+            var pageWindow = await sessions.GetHistoryWindowAsync(sessionId, after, fp, limit, before);
+            if (pageWindow is not null) return Ok(pageWindow);
+        }
+
         var history = await sessions.GetHistoryAsync(sessionId);
 
         // Ни одного параметра окна (fp в одиночку — как раньше: не окно) — прежний контракт:

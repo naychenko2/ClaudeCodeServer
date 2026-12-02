@@ -792,6 +792,15 @@ public class ChatsController(SessionManager sessions, ProjectManager projects, F
         if (after is >= 0 && before is not null)
             return BadRequest(new { error = "after и before в одном запросе исключают друг друга" });
 
+        // Новый REST-путь страницы (W3 C2): та же ветка, что у проекной ручки (паритет
+        // оконных контрактов). null — быстрого пути нет, прежний полный путь ниже не
+        // меняется, включая 400 на before за пределами истории.
+        if (after is not null || limit is not null || before is not null)
+        {
+            var pageWindow = await sessions.GetHistoryWindowAsync(id, after, fp, limit, before);
+            if (pageWindow is not null) return Ok(pageWindow);
+        }
+
         var history = await sessions.GetHistoryAsync(id);
 
         // Ни одного параметра окна (fp в одиночку — как раньше: не окно) — прежний плоский массив

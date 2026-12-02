@@ -37,7 +37,7 @@ function hasSelectionIn(el: HTMLElement | null): boolean {
 // Скролл-механика ленты чата: прилипание к низу, восстановление позиции чтения
 // после перезагрузки страницы, автоскролл в конец при открытии чата, измерение
 // высоты плавающего composer и кнопка «вниз».
-export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoading: boolean, online: boolean) {
+export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoading: boolean, online: boolean, earlierActive = false) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   // Внутренний контент-блок ленты — именно он растёт при дорендере (картинки base64,
@@ -248,7 +248,14 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
 
   // Автоскролл при новых сообщениях / приходе истории. Layout-эффект: конец ленты
   // выставляется до отрисовки кадра, поэтому пролёта от начала не видно.
+  // Доработка A3-2 (вердикт QA-2, дефект ee46c84d): в цикле серверной докачки ранней
+  // страницы (earlierActive — от снимка запроса до применения окна и компенсации)
+  // автоскролл не срабатывает: prepend — не новые сообщения в конце ленты, и прыжок к
+  // низу тянет ленту из-под читателя (замер: сдвиг свидетеля 2471–3759 px вместо ≤4).
+  // Позицию в этом цикле держит компенсация по реперу (ChatPanel); после цикла
+  // прилипание работает как раньше.
   useLayoutEffect(() => {
+    if (earlierActive) return;
     if (!restoredRef.current && pendingRestoreRef.current != null) { applyRestore(); return; }
     if (atBottomRef.current) {
       const el = scrollRef.current;
@@ -257,7 +264,7 @@ export function useChatScroll(sessionId: string, items: ChatItem[], isHistoryLoa
     } else {
       setShowScrollDown(true);
     }
-  }, [items, applyRestore]);
+  }, [items, applyRestore, earlierActive]);
 
   // Финал восстановления после загрузки истории: даём ленте дорасти, но не дольше 5с —
   // дальше чат живёт в обычном режиме (в конце ленты, если восстановиться не удалось).

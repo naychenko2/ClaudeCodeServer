@@ -338,6 +338,42 @@ describe('Ф1: ↑/↓ листание отправленных запросо�
     expect(field()).toBe('запрос-1');
   });
 
+  it('многострочный запрос в просмотре: ↑ с нижней строки и ↓ из середины — нативная каретка, просмотр жив', async () => {
+    // Репро П.3/П.4 финала: после подстановки многострочного запроса каретка — в его
+    // конце (нижняя визуальная строка), и ↑ больше НЕ должен перелистывать запись.
+    // В linkedom высоты не мерятся: многострочность задаём явными \n — фолбэк по ним
+    // честен. Само движение каретки браузером — на повторном финале (Playwright);
+    // здесь — что событие не отменено и значение поля не изменилось
+    const multi = 'многострочный\nзапрос-2\nхвост';
+    freshRender({ sessionId: 'h-14', userHistory: ['запрос-1', multi] });
+    await typeInto('мой черновик');
+    setCaret(0);
+    await press('ArrowUp');
+    expect(field()).toBe(multi); // вошли в просмотр; каретка — в конце (нижняя строка)
+    // П.3: ↑ ещё раз с нижней визуальной строки — не листание: событие не отменено,
+    // запрос не меняется, черновик не возвращается
+    const evUp = await press('ArrowUp');
+    expect(evUp.defaultPrevented).toBe(false);
+    expect(field()).toBe(multi);
+    // П.4: каретка в середине подставленного текста (вторая строка), ↓ — тоже нативно
+    setCaret(15);
+    const evDown = await press('ArrowDown');
+    expect(evDown.defaultPrevented).toBe(false);
+    expect(field()).toBe(multi);
+    // Просмотр не отменён этими стрелками: ↑ с верхней строки продолжает его — к старому
+    setCaret(0);
+    await press('ArrowUp');
+    expect(field()).toBe('запрос-1');
+    // ↓ с нижней строки продолжает к новым; за новейшим — черновик (сохранённые переходы)
+    setCaret(8);
+    await press('ArrowDown');
+    expect(field()).toBe(multi);
+    setCaret(multi.length);
+    await press('ArrowDown');
+    expect(field()).toBe('мой черновик');
+    expect(getDraft('h-14')).toBe('мой черновик');
+  });
+
   it('Enter, Shift+Enter и подсказка — прежнее поведение (листание их не трогает)', async () => {
     freshRender({ sessionId: 'h-12', userHistory: ['запрос-1'] });
     await typeInto('a\nb');

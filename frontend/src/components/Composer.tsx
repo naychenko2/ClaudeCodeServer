@@ -1686,10 +1686,11 @@ function AdultComposer({
     if ((el.selectionStart ?? 0) !== (el.selectionEnd ?? 0)) return false;
     const b = historyBrowseRef.current;
     if (up) {
+      // ↑ листает только с верхней визуальной строки (в т.ч. при soft-wrap) — и при
+      // старте просмотра, и внутри него: ↑ внутри подставленного многострочного
+      // запроса остаётся перемещением каретки, просмотр сохраняется
+      if (!caretLinesNow(el).first) return false;
       if (!b) {
-        // Старт просмотра — только с верхней визуальной строки (в т.ч. при soft-wrap);
-        // внутри текста ↑ остаётся перемещением каретки
-        if (!caretLinesNow(el).first) return false;
         historyBrowseRef.current = { index: userHistory!.length - 1, draft: text, requestedText: null };
         showHistoryText(userHistory![userHistory!.length - 1]);
         return true;
@@ -1704,6 +1705,9 @@ function AdultComposer({
       return true;
     }
     if (!b) return false; // ↓ вне просмотра — нативное поведение
+    // ↓ внутри просмотра — только с нижней визуальной строки: ↓ по середине
+    // подставленного запроса остаётся перемещением каретки
+    if (!caretLinesNow(el).last) return false;
     if (b.index < userHistory!.length - 1) {
       b.index += 1;
       showHistoryText(userHistory![b.index]);

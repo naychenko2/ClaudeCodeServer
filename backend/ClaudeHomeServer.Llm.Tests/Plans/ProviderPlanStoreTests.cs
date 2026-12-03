@@ -672,6 +672,78 @@ public class ProviderPlanStoreTests : IDisposable
     }
 
     [Fact]
+    public void БезМоделиИЦикла_ПравкаИСнятиеМеняютЛимитПрогноза() {
+        File.WriteAllText(Path.Combine(_tempDir, "provider-plans.json"), """
+            [{"kind":"provider","key":"glm","unit":"money","limit":100,"updatedAt":"2026-12-01T00:00:00Z"}]
+            """);
+        var store = Store();
+        foreach (var limit in new[] { 200d, ProviderPlanStore.ClearLimit }) {
+            var previous = store.All.Single();
+            store.TryUpsert(new ProviderPlan {
+                Kind = previous.Kind, Key = previous.Key, Unit = previous.Unit, Limit = limit,
+                UpdatedAt = previous.UpdatedAt.AddMinutes(1),
+            }, previous.UpdatedAt, out _).Should().BeTrue();
+            double? expected = limit == ProviderPlanStore.ClearLimit ? null : limit;
+            foreach (var plan in new[] { store.All.Single(), Store().All.Single() }) {
+                var forecast = PlanForecast.PredictUsage(plan, new DateOnly(2026, 12, 1), null, null, 0, 10, 5, 30);
+                forecast.Remaining.Should().Be(expected);
+                plan.UsageLimit.Should().Be(expected);
+                plan.Limit.Should().BeNull();
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("put")]
+    [InlineData("delete")]
+    [InlineData("close")]
+    public void ЗаписьПланаИНастройки_ОбаПорядкаБезЧастичнойЗаписи(string operation) {
+        var plans = Store();
+        var p = Plan();
+        plans.TryUpsert(p, null, out _).Should().BeTrue();
+        var billing = new ProviderBillingStore(Config());
+        var writer = new ProviderBillingStore(Config());
+        var v1 = p.UpdatedAt;
+        ProviderBilling Setting(DateTime version, string model) => new() { Key = p.Key, UpdatedAt = version, Model = model };
+        writer.TrySet(Setting(v1, ProviderBillingModels.Subscription), null, out _).Should().BeTrue();
+        bool Write(ProviderPlanStore.PlanWriteGate gate, out string? error) => operation switch {
+            "put" => plans.TryUpsert(Plan(amount: 25), v1, out error, modelGate: gate),
+            "delete" => plans.TryDelete(p.Kind, p.Key, v1, out error, gate),
+            _ => plans.TryClosePeriod(p.Kind, p.Key, p.NextPaymentDate!.Value.AddMonths(-1), 0, null, null, v1, out error, gate),
+        };
+        var path = Path.Combine(_tempDir, "provider-plans.json");
+        var before = File.ReadAllText(path);
+        // Настройку уже создал второй экземпляр стора; экран без версии устарел.
+        Write(save => billing.WritePlanAtVersion(p.Key, null, save), out var conflict).Should().BeFalse();
+        conflict.Should().Be(ProviderBillingStore.ConflictError);
+        File.ReadAllText(path).Should().Be(before);
+
+        // Теперь первым вошёл план. После сверки запускаем реального второго писателя.
+        // Ждём не паузу, а одно из двух состояний: он встал на замке или уже закончил.
+        using var started = new ManualResetEventSlim();
+        string? observed = null;
+        var thread = new Thread(() => {
+            started.Set();
+            if (writer.TrySet(Setting(v1.AddMinutes(1), ProviderBillingModels.Usage), v1, out _))
+                observed = File.ReadAllText(path);
+        }) { IsBackground = true };
+        var bound = TimeSpan.FromSeconds(10);
+        bool blocked = false;
+        Write(save => billing.WritePlanAtVersion(p.Key, v1, () => {
+            thread.Start();
+            started.Wait(bound).Should().BeTrue();
+            SpinWait.SpinUntil(() => !thread.IsAlive || thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin), bound)
+                .Should().BeTrue();
+            blocked = thread.IsAlive;
+            return save();
+        }), out var error).Should().BeTrue();
+        thread.Join(bound).Should().BeTrue();
+        error.Should().BeNull();
+        blocked.Should().BeTrue("смена настройки ждёт записи плана");
+        observed.Should().NotBe(before).And.Be(File.ReadAllText(path), "после смены настройки план уже на диске");
+    }
+
+    [Fact]
     public void Load_НеизвестныйKindИлиБитаяЗапись_ПропускаютсяОстальныеЧитаются()
     {
         var ts = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc).ToString("o");

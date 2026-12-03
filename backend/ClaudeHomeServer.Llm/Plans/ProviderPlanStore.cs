@@ -89,14 +89,13 @@ public sealed class ProviderPlanStore
     // Отсутствие поля сохраняется при любом режиме — условия неактивного режима молча
     // не теряются (вердикт ревью Б2/Б3, M1).
     //
-    // modelGate — проверка версии настройки оплаты, если у ключа она есть (вердикт финала
-    // F2 §4): вызывающий передаёт не результат сверки, а саму сверку — стор зовёт её под
-    // этим же замком, что и запись. Отдельная сверка «перед записью» не закрывает гонку:
-    // смена модели между сверкой вызывающего и входом в замок оставила бы запись по
-    // устаревшему состоянию. Под замом вызывающий держит и версию плана: обе версии
-    // оцениваются на одном состоянии.
+    // Стор держит замок файла планов от чтения до публикации. Для провайдера гейт берёт
+    // затем замок файла настроек, сверяет версию и выполняет сохранение, не отпуская его.
+    // Запись самой настройки замок планов не берёт.
+    public delegate string? PlanWriteGate(Func<string?> persist);
+
     public bool TryUpsert(ProviderPlan plan, DateTime? expectedUpdatedAt, out string? error,
-        string? activeModel = null, Func<string?>? modelGate = null)
+        string? activeModel = null, PlanWriteGate? modelGate = null)
     {
         error = null;
         if (plan is null || !plan.HasValidKindUnitPeriod() || string.IsNullOrWhiteSpace(plan.Key)) {
@@ -132,12 +131,6 @@ public sealed class ProviderPlanStore
                 error = ConflictError;
                 return false;
             }
-            // Версия настройки — под этим же замком, что и запись: отказ без записи, когда
-            // контекст клиента устарел (тот же контракт, что у версии плана выше).
-            if (modelGate?.Invoke() is string modelError) {
-                error = modelError;
-                return false;
-            }
             // Слияние под замком: правка несёт только поля своего режима — всё остальное
             // берётся из хранимого. История закрытых периодов и несказанный ручной остаток
             // — как прежде; с волны 2 к ним относятся и условия НЕактивного режима: дата и
@@ -152,13 +145,11 @@ public sealed class ProviderPlanStore
             // маркер своего режима (0 / epoch), его принимает только правка того режима,
             // чья форма это поле несёт. Валюта в обеих формах только чтение: явного
             // «снять валюту» нет ни у одной правки.
-            // Куда пришёл лимит правки — решает режим, по которому она пришла. Форма расхода
-            // двух лимитов не различает и несёт «свой» в общее поле (контроллер знает только
-            // limit): здесь он становится условием расхода; форма подписки пишет лимит за
-            // периода. Хранимое другого поля не трогается ни в одну сторону: условия режимов
-            // не делят одну запись — лимит подписки 500 переживает правку расхода с 80 и
-            // дату начала (вердикт F2 §2).
-            var incoming = activeModel == ProviderBillingModels.Usage && plan.Limit is not null
+            // На проводе поле одно. Без выбранной модели назначение лимита определяет
+            // цикл после слияния: пропуск даты и периода не снимает уже сохранённый цикл.
+            var legacyUsage = activeModel is null && (plan.Period ?? existing?.Period) is null
+                && (plan.NextPaymentDate ?? existing?.NextPaymentDate) is null;
+            var incoming = (activeModel == ProviderBillingModels.Usage || legacyUsage) && plan.Limit is not null
                 ? WithSplitLimits(plan, limit: null, usageLimit: plan.Limit)
                 : plan;
             var subscriptionForm = activeModel != ProviderBillingModels.Usage;
@@ -188,7 +179,10 @@ public sealed class ProviderPlanStore
                 NextPaymentDate = incoming.NextPaymentDate ?? existing.NextPaymentDate,
                 // Лимит за периода (условие режима подписки): отсутствие — не сказали
                 // (сохраняется, M1); маркер 0 правки подписки — явное снятие.
-                Limit = MergeCondition(existing.Limit, incoming.Limit, sameUnit, clearLimit),
+                // У старого бесциклового плана обе записи могли заполниться одной правкой.
+                // Не оставляем дубль: иначе после снятия UsageLimit чтение вернёт старый Limit.
+                Limit = legacyUsage && plan.Limit is not null ? null
+                    : MergeCondition(existing.Limit, incoming.Limit, sameUnit, clearLimit),
                 // Лимит расхода (своё поле): маркер 0 правки расхода — явное снятие своего
                 // условия; правка подписки его не видит и не трогает.
                 UsageLimit = MergeCondition(existing.UsageLimit, incoming.UsageLimit, sameUnit, clearUsageLimit),
@@ -209,12 +203,7 @@ public sealed class ProviderPlanStore
             var next = existing is null
                 ? [.. prev, merged]
                 : prev.ConvertAll(p => ReferenceEquals(p, existing) ? merged : p);
-            if (!Persist(next)) {
-                error = "save_failed";
-                return false;
-            }
-            _plans = next;
-            return true;
+            return TryCommit(next, modelGate, out error);
         } finally {
             gate.Release();
         }
@@ -265,7 +254,7 @@ public sealed class ProviderPlanStore
     // сверка здесь, под замом, видит состояние момента записи, а не момент до ожидания.
     public bool TryClosePeriod(
         string kind, string key, DateOnly periodStart, double? measuredSpend, double? measuredQuotaAvg,
-        string? verdictAtClose, DateTime? expectedUpdatedAt, out string? error, Func<string?>? modelGate = null)
+        string? verdictAtClose, DateTime? expectedUpdatedAt, out string? error, PlanWriteGate? modelGate = null)
     {
         error = null;
         var gate = FileGates.GetOrAdd(_storePath, static _ => new SemaphoreSlim(1, 1));
@@ -279,10 +268,6 @@ public sealed class ProviderPlanStore
             }
             if (expectedUpdatedAt is null || existing.UpdatedAt != expectedUpdatedAt) {
                 error = ConflictError;
-                return false;
-            }
-            if (modelGate?.Invoke() is string modelError) {
-                error = modelError;
                 return false;
             }
             // Закрыть можно только действующий датированный цикл: без даты и периода нет ни
@@ -328,12 +313,7 @@ public sealed class ProviderPlanStore
                 ClosedPeriods = closed,
             };
             var next = prev.ConvertAll(p => ReferenceEquals(p, existing) ? updated : p);
-            if (!Persist(next)) {
-                error = "save_failed";
-                return false;
-            }
-            _plans = next;
-            return true;
+            return TryCommit(next, modelGate, out error);
         } finally {
             gate.Release();
         }
@@ -349,7 +329,7 @@ public sealed class ProviderPlanStore
     // оплаты под тем же замом (вердикт F2 §4): смена модели после чужой сверки не должна
     // пропускать снос плана по устаревшему контексту.
     public bool TryDelete(string kind, string key, DateTime? expectedUpdatedAt, out string? error,
-        Func<string?>? modelGate = null)
+        PlanWriteGate? modelGate = null)
     {
         error = null;
         var gate = FileGates.GetOrAdd(_storePath, static _ => new SemaphoreSlim(1, 1));
@@ -365,20 +345,22 @@ public sealed class ProviderPlanStore
                 error = ConflictError;
                 return false;
             }
-            if (modelGate?.Invoke() is string modelError) {
-                error = modelError;
-                return false;
-            }
             var next = prev.Where(p => !ReferenceEquals(p, existing)).ToList();
-            if (!Persist(next)) {
-                error = "save_failed";
-                return false;
-            }
-            _plans = next;
-            return true;
+            return TryCommit(next, modelGate, out error);
         } finally {
             gate.Release();
         }
+    }
+
+    private bool TryCommit(List<ProviderPlan> next, PlanWriteGate? modelGate, out string? error)
+    {
+        string? Save() {
+            if (!Persist(next)) return "save_failed";
+            _plans = next;
+            return null;
+        }
+        error = modelGate is null ? Save() : modelGate(Save);
+        return error is null;
     }
 
     private bool Persist(List<ProviderPlan> snapshot)

@@ -131,8 +131,9 @@ public sealed class ProviderBillingResolver(
             && kindNorm == ProviderPlanKinds.Subscription;
 
         var keyKnown = isSubscription ? IsLiveClaudeKey(key) : providers.GetByKey(key) is not null;
-        var model = isSubscription ? null : store.Find(key)?.Model;
-        var version = isSubscription ? null : store.Find(key)?.UpdatedAt;
+        var entry = isSubscription ? null : store.Find(key);
+        var model = entry?.Model;
+        var version = entry?.UpdatedAt;
         var requiresModel = !isSubscription && model is null && plan is null;
 
         // Круг единиц: для аккаунта Claude — только окна (деньгами аккаунт не измеряется,
@@ -178,6 +179,10 @@ public sealed class ProviderBillingResolver(
         ProviderPlanKinds.TryParse(kind, out var kindNorm) && kindNorm == ProviderPlanKinds.Subscription
             ? null
             : store.Find(key)?.UpdatedAt;
+
+    internal ProviderPlanStore.PlanWriteGate? PlanWriteGate(string kind, string key, DateTime? version) =>
+        ProviderPlanKinds.TryParse(kind, out var normalized) && normalized == ProviderPlanKinds.Subscription
+            ? null : persist => store.WritePlanAtVersion(key, version, persist);
 
     /// <summary>
     /// Админский срез: кандидаты по ключу, с их состоянием и предложениями. Ничего не

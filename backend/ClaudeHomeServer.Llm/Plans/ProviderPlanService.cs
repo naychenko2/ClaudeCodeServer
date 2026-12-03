@@ -567,6 +567,10 @@ public sealed class ProviderPlanService(
             return false;
         }
         var scope = billing.ResolvePlanScope(kind, plan.Key, store.Find(kind, plan.Key));
+        if (kind == ProviderPlanKinds.Provider && scope.ModelVersion != expectedModelVersion) {
+            error = ProviderBillingStore.ConflictError;
+            return false;
+        }
         // Новый план платного провайдера без выбора модели не заводится: дефолта нет,
         // «все кроме DeepSeek» тоже нет — только явный выбор админа.
         if (scope.RequiresModel) {
@@ -584,7 +588,7 @@ public sealed class ProviderPlanService(
         // который стор зовёт под замом перед записью: она оценивает тот же снимок, по
         // которому пишется правка.
         return store.TryUpsert(plan, expectedUpdatedAt, out error, scope.Model,
-            () => ModelVersionError(kind, plan.Key, expectedModelVersion));
+            billing.PlanWriteGate(kind, plan.Key, expectedModelVersion));
     }
 
     // Версия — сквозная: контроллер принимает updatedAt из тела DELETE, стор проверяет её
@@ -594,7 +598,7 @@ public sealed class ProviderPlanService(
     public bool TryDelete(string kind, string key, DateTime? expectedUpdatedAt, DateTime? expectedModelVersion,
         out string? error) {
         return store.TryDelete(kind, key, expectedUpdatedAt, out error,
-            () => ModelVersionError(kind, key, expectedModelVersion));
+            billing.PlanWriteGate(kind, key, expectedModelVersion));
     }
 
     // Совпадение версии настройки: записи нет — версии нечего сверять (полный ответ резолвера
@@ -664,7 +668,7 @@ public sealed class ProviderPlanService(
         // истории (разрез d4041b9b §3, вердикт F2 §4).
         var ok = store.TryClosePeriod(kind, key, cycle.Start, measuredSpend, status.AvgPct,
             status.Verdict, expectedUpdatedAt, out var error,
-            () => ModelVersionError(kind, key, expectedModelVersion));
+            billing.PlanWriteGate(kind, key, expectedModelVersion));
         return (ok, error);
     }
 }

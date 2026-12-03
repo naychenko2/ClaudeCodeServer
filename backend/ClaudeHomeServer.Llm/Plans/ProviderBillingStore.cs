@@ -134,7 +134,7 @@ public sealed class ProviderBillingStore
             error = InvalidError;
             return false;
         }
-        var gate = FileGates.GetOrAdd(_storePath, static _ => new SemaphoreSlim(1, 1));
+        var gate = WriteGate;
         gate.Wait();
         try {
             // Снимок читается под тем же замом, под которым пишется: параллельная правка
@@ -172,6 +172,22 @@ public sealed class ProviderBillingStore
             gate.Release();
         }
     }
+
+    // Вызывается под замком планов. TrySet берёт только замок настроек, никогда наоборот.
+    internal string? WritePlanAtVersion(string key, DateTime? expected, Func<string?> persist)
+    {
+        var gate = WriteGate;
+        gate.Wait();
+        try {
+            // Записать настройку мог и другой экземпляр стора того же файла.
+            var version = ReadSnapshot().FirstOrDefault(e => KeyEquals(e.Key, key))?.UpdatedAt;
+            return version != expected ? ConflictError : persist();
+        } finally {
+            gate.Release();
+        }
+    }
+
+    private SemaphoreSlim WriteGate => FileGates.GetOrAdd(_storePath, static _ => new SemaphoreSlim(1, 1));
 
     private bool Persist(List<ProviderBilling> snapshot)
     {

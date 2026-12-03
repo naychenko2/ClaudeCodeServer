@@ -90,6 +90,13 @@ const PERSONA_AVATAR_TB = 28;
 // аватар остаётся 28 px в обеих ширинах (тот же приём, что аватар 28 в кнопке с
 // minHeight: 40). В ширину ряда идентичность берёт только свою видимую ширину.
 const IDENTITY_TARGET_PAD = (TB.iconHitMobile - PERSONA_AVATAR_TB) / 2; // 6
+// Зазор между тач-зоной «Назад» и зоной имени (дефект e20cf9d5): цель «Назад» заканчивается
+// ровно на левом краю зоны имени, а тач-цель аватара выступает за него на IDENTITY_TARGET_PAD
+// (отрицательный маргин, identity ниже) — без этого зазора цели пересекаются ровно на него.
+// Зазор = величине выступа: цели стоят граница к границе, пересечение 0 px; ряд растёт ровно
+// на зазор, бюджеты META_* и страж k6.6 не тронуты (мета-строка ограничена шириной самой
+// зоны имени, а не соседями слева от неё).
+const NAME_ZONE_GAP = IDENTITY_TARGET_PAD; // 6
 // Зазор ряда titleContent (идентичность ↔ текстовый блок) — один в разметке и в бюджете
 const TITLE_GAP = 9;
 // Аватар compact-стека группы (participantsStack): в отличие от персоны, аватары
@@ -2000,10 +2007,13 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     </ToolbarIconButton>
   ) : null;
   // Мобила: «назад» и имя чата — две раздельные цели. Стрелка уводит к списку, имя
-  // с шевроном открывает шторку переключателя чатов (ChatSwitcherTrigger)
+  // с шевроном открывает шторку переключателя чатов (ChatSwitcherTrigger).
+  // Дефект e20cf9d5: ряд несёт NAME_ZONE_GAP между ними — тач-цель аватара выступает
+  // за левый край зоны имени на IDENTITY_TARGET_PAD; без зазора она входила в цель
+  // «Назад» ровно на этот выступ (пересечение 6 px на 390).
   const titleEl = isMobile && onBack ? (
-    // Минимум ширины — тач-зона имени: правый кластер не вправе ужать её до нуля
-    <div style={{ display: 'flex', alignItems: 'center', flex: 1, minWidth: TB.iconHitMobile - SP.sm + CHAT_SWITCHER_MIN_W }}>
+    // Минимум ширины — тач-зона имени с зазором: правый кластер не вправе ужать её до нуля
+    <div style={{ display: 'flex', alignItems: 'center', gap: NAME_ZONE_GAP, flex: 1, minWidth: TB.iconHitMobile - SP.sm + NAME_ZONE_GAP + CHAT_SWITCHER_MIN_W }}>
       <IconButton size="lg" onClick={onBack} title="Назад к списку" style={{ marginLeft: -SP.sm }}>
         <ChevronLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
       </IconButton>

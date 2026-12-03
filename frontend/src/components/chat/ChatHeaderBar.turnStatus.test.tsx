@@ -92,7 +92,8 @@ vi.mock('../../lib/projectActivity', () => ({
 
 import { installFakeDom, findNodeByAttr, mount, reactProps, textNodes, uninstallFakeDom } from './__tests__/fakeDom';
 import { ChatHeaderBar, META_COMPACT_W, META_COMPACT_W_PERSONA, textW, TURN_DOT_W, TURN_TEXT_GAP, type CostStats, type FalCostStats } from './ChatHeaderBar';
-import { FS } from '../../lib/design';
+import { CHAT_SWITCHER_MIN_W } from '../../features/home/ChatSwitcherSheet';
+import { FS, SP, TB } from '../../lib/design';
 import type { GlifGenStats } from './glifStats';
 import type { ChatItem, Persona, Project, Session } from '../../types';
 
@@ -404,6 +405,38 @@ describe('V5+: мета — проект в обеих ширинах, перс�
     expect(btn.style.padding, 'цель достроена паддингом').toBe('6px');
     expect(btn.style.margin, 'паддинг возвращён соседним зазорам').toBe('-6px');
     expect(btn.children[0].style.width, 'визуальный аватар 28').toBe('28px');
+    act(() => { h.root.unmount(); });
+  });
+});
+
+// Дефект e20cf9d5 (возврат Веры 92bb6ec7, замер 390): тач-цель «Карточка персоны» (x 40…80)
+// перекрывала цель «Назад к списку» (x 6…46) на 6 px. Причина структурная: цель «Назад»
+// заканчивается ровно на левом краю зоны имени, а тач-цель аватара выступает за этот край на
+// IDENTITY_TARGET_PAD (отрицательный маргин, возврат R-Ф1) — пересечение равно ровно этому
+// выступу при любом маргине «Назад». Исправление: ряд titleEl несёт NAME_ZONE_GAP между
+// «Назад» и зоной имени — цели стоят граница к границе, пересечение 0 px; ряд растёт ровно
+// на зазор, META_* и страж k6.6 не тронуты (мета-строка ограничена шириной самой зоны имени).
+// Пиксели здесь не меряются (layout в jsdom нет) — проверяются прямые следы: зазор ряда между
+// именно этими двумя целями и его включение в минимум ширины; сами цели 40×40 держат
+// тест аватара выше и к5.x. Живой замер 390 — Вера (харнесс cf5176670, crossings=0).
+// Мутации (доказаны в копии дерева, в рабочем не остаются):
+//  • «вернуть ряд без зазора» (gap → 0) → тест красный: цели снова пересекаются на 6 px;
+//  • «узить зазор вдвое» (NAME_ZONE_GAP → 3) → красный: половина выступа остаётся.
+describe('Мобильная шапка: «Назад» и зона имени — раздельные тач-зоны (дефект e20cf9d5)', () => {
+  it('ряд «Назад» ↔ зона имени: зазор = выступ аватара, минимум ширины включает его', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ project, persona: projectPersona, isMobile: true, onBack: () => {} });
+    const back = mustNode(findNodeByAttr(h.container, 'aria-label', 'Назад к списку'), 'кнопка «Назад» в мобильной шапке на месте');
+    // Цель «Назад» — 40×40, её не меняем (тот же порог, что у аватара выше)
+    expect(back.style.width, 'тач-цель «Назад» 40 px').toBe('40px');
+    expect(back.style.height, 'тач-цель «Назад» 40 px').toBe('40px');
+    const row = mustNode(back.parentElement, 'ряд «Назад» ↔ зона имени — общий родитель');
+    // Зазор стоит ровно между двумя целями: следующий после «Назад» — триггер зоны имени
+    expect(row.children[1].getAttribute('class') ?? '', 'ряд несёт «Назад» и зону имени').toContain('cc-chat-switch');
+    // Без зазора (или с меньшим) левый выступ тач-цели аватара входит в цель «Назад»
+    expect(row.style.gap, 'зазор между целями = выступ аватара (6 px) — пересечение 0').toBe('6px');
+    // Минимум ряда — тач-зона имени вместе с зазором: кластер не вправе сжать его до пересечения
+    expect(row.style.minWidth, 'минимум ширины ряда — зона имени с зазором').toBe(`${TB.iconHitMobile - SP.sm + 6 + CHAT_SWITCHER_MIN_W}px`);
     act(() => { h.root.unmount(); });
   });
 });

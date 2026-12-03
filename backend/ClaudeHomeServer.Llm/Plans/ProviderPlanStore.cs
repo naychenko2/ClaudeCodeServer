@@ -98,6 +98,12 @@ public sealed class ProviderPlanStore
             // Слияние под замком: правка несёт только свои поля — история и несказанный
             // ручной остаток берутся из хранимого. RemainingAsOf живёт вместе со своим
             // Remaining: новый ручной — новая дата фиксации, без нового — прежняя дата.
+            //
+            // Единица решает совместимость остатка: денежный «60» — не 60 токенов. Смена
+            // Unit без нового остатка — прежний остаток снимается (форма намеренно чистит
+            // несовместные значения, PlanEditorDialog): «не заявляли» при той же единице —
+            // одно, «сменили единицу» — другое (вердикт F2 §2).
+            var sameUnit = existing is not null && plan.Unit == existing.Unit;
             var merged = existing is null ? plan : new ProviderPlan {
                 Kind = plan.Kind,
                 Key = plan.Key,
@@ -108,8 +114,10 @@ public sealed class ProviderPlanStore
                 Period = plan.Period,
                 NextPaymentDate = plan.NextPaymentDate,
                 Limit = plan.Limit,
-                Remaining = plan.Remaining ?? existing.Remaining,
-                RemainingAsOf = plan.Remaining is not null ? plan.RemainingAsOf : existing.RemainingAsOf,
+                Remaining = plan.Remaining ?? (sameUnit ? existing.Remaining : null),
+                RemainingAsOf = plan.Remaining is not null
+                    ? plan.RemainingAsOf
+                    : sameUnit ? existing.RemainingAsOf : null,
                 AutoRenew = plan.AutoRenew,
                 UpdatedAt = plan.UpdatedAt,
                 UpdatedBy = plan.UpdatedBy,

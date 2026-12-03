@@ -274,6 +274,39 @@ public class ProviderPlanStoreTests : IDisposable
     }
 
     [Fact]
+    public void Upsert_СменаЕдиницыБезНовогоОстатка_ПрежнийСнят_ТаЖеЕдиницаЕгоХранит() {
+        // Вердикт F2 §2: денежный «60» — не 60 токенов. Форма при смене единицы намеренно
+        // чистит остаток (PlanEditorDialog) — PUT новой единицы без остатка снимает прежний
+        // (пустое поле и «не трогали» — разные вещи). PUT той же единицы без остатка —
+        // «не заявляли»: прежний ручной сохранён (вердикт F1 §2). Мутация «sameUnit ? … :»
+        // в сторе краснеет на Remaining.Should().BeNull().
+        var store = Store();
+        var p = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "openrouter", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Amount = 10, Period = ProviderPlanPeriods.Month,
+            NextPaymentDate = new DateOnly(2026, 12, 15), Limit = 100,
+            Remaining = 60, RemainingAsOf = new DateOnly(2026, 12, 1),
+            UpdatedAt = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc),
+        };
+        store.TryUpsert(p, null, out _).Should().BeTrue();
+
+        // Та же единица, остатка нет — не заявляли: значение и дата живы.
+        var sameUnit = Plan(updatedAt: p.UpdatedAt.AddMinutes(1), amount: 20);
+        store.TryUpsert(sameUnit, p.UpdatedAt, out _).Should().BeTrue();
+        var kept = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
+        kept.Remaining.Should().Be(60);
+        kept.RemainingAsOf.Should().Be(new DateOnly(2026, 12, 1));
+
+        // Смена единицы на tokens без остатка — денежный остаток непереносим: null, и дата с ним.
+        var toTokens = Plan(updatedAt: sameUnit.UpdatedAt.AddMinutes(1), unit: ProviderPlanUnits.Tokens, currency: null);
+        store.TryUpsert(toTokens, sameUnit.UpdatedAt, out _).Should().BeTrue();
+        var after = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
+        after.Unit.Should().Be(ProviderPlanUnits.Tokens);
+        after.Remaining.Should().BeNull("смена единицы без нового остатка — несовместный прежний снят");
+        after.RemainingAsOf.Should().BeNull("дата фиксации живёт со своим остатком");
+    }
+
+    [Fact]
     public void TryDelete_БезВерсииИлиСоСтарой_КонфликтБезПравки_САктуальной_УдалёнСИсторией()
     {
         // Финальный вердикт F1 §3: клиент передаёт updatedAt, контроллер раньше его

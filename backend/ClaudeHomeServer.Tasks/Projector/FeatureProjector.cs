@@ -9,7 +9,7 @@ namespace ClaudeHomeServer.Services.Tasks.Projector;
 // <see cref="Build"/> — чистое ядро (эпик + дочерние → конвейер), на нём золотые тесты.
 // <see cref="Project"/>/<see cref="ProjectAll"/>/<see cref="ProjectForSession"/> — обёртки над
 // <see cref="TaskManager"/> для REST: без второго источника правды, только выборка задач.
-public sealed class FeatureProjector(TaskManager tasks)
+public sealed class FeatureProjector(TaskManager tasks, FeatureStartStore? starts = null)
 {
     // W4-ANB (разрез §4, решение Андрея 24.10): порог «тихо» — 24 часа без активности. Та же
     // длительность, что у NudgeWindow сторожа зависшего исполнителя (TaskExecutionService):
@@ -1822,7 +1822,39 @@ public sealed class FeatureProjector(TaskManager tasks)
         IReadOnlyCollection<FeatureIndexSession> sessions,
         string? projectId = null,
         DateTime? now = null)
-        => BuildIndexCore(tasks.GetByOwner(ownerId).ToList(), sessions, projectId, now);
+        => BuildIndexCore(tasks.GetByOwner(ownerId).ToList(), sessions, projectId, now, StartChatsFor(ownerId));
+
+    // Б1: карта «эпик → явный чат старта» владельца; null — стор не подключён (прямая сборка).
+    public IReadOnlyDictionary<string, string>? StartChatsFor(string ownerId) =>
+        starts is null ? null : ConfirmedStartChats(starts.All(ownerId));
+
+    // Б1: карта «эпик → явный выделенный чат старта» из записей саги (FeatureStartStore).
+    // Пара подтверждается в резолвере привязки: ReservedChatId обязан совпасть с
+    // epic.SourceSessionId, а чат — быть живым в снимке владельца. Состояние записи не
+    // фильтруем: пара материализуется вместе с эпиком (до его создания строки фичи нет),
+    // а смена State не меняет ни чат, ни эпик — кэш индекса от неё не зависит.
+    public static IReadOnlyDictionary<string, string> ConfirmedStartChats(IEnumerable<FeatureStartRecord> records)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var r in records)
+            if (!string.IsNullOrEmpty(r.ReservedEpicId) && !string.IsNullOrEmpty(r.ReservedChatId))
+                map.TryAdd(r.ReservedEpicId, r.ReservedChatId);
+        return map;
+    }
+
+    // Б1: ключевая привязка одной пары для старых входов переименования (шов IFeatureChatLinks).
+    // Тот же резолвер, что у строки индекса (второй копии правила нет): владелец — по задачам
+    // и снимку его сессий (машинный снимок: членству нужны все чаты владельца).
+    public static FeatureKeyChatBinding? KeyChatOf(
+        TaskItem epic,
+        IReadOnlyList<TaskItem> owner,
+        IReadOnlyCollection<FeatureIndexSession> snapshot,
+        IReadOnlyDictionary<string, string>? startChats)
+    {
+        var featureTasks = owner.Where(t => t.FeatureId == epic.Id).ToList();
+        var membership = FeatureChatMembership.Build(owner, snapshot);
+        return KeyChatBindingOf(epic, featureTasks, snapshot, membership, startChats);
+    }
 
     // Чистое ядро индекса (на нём золотые тесты, как на <see cref="Build"/>): задачи владельца
     // (owner) + узкий снимок сессий (sessions) → карта членства (Chats) и строки-заготовки фич
@@ -1836,7 +1868,8 @@ public sealed class FeatureProjector(TaskManager tasks)
         IReadOnlyList<TaskItem> owner,
         IReadOnlyCollection<FeatureIndexSession> sessions,
         string? projectId = null,
-        DateTime? now = null)
+        DateTime? now = null,
+        IReadOnlyDictionary<string, string>? startChats = null)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         var nowUtc = now ?? DateTime.UtcNow; // «сейчас» — для длительностей (Б2) и устаревания голоса (FS-O2c)
@@ -1858,6 +1891,9 @@ public sealed class FeatureProjector(TaskManager tasks)
         // sessionId → featureId → сильнейший Link (вид и сила) — единая точка правды
         // FeatureChatMembership (W4-CHT-B): локальной копии правил здесь больше нет.
         var map = FeatureChatMembership.BuildDetailed(owner, inScope);
+        // Б1: неоднозначность привязки имени судится по ВСЕМ чатам владельца, не по срезу
+        // проекта — чат, ведущий вторую фичу в другом проекте, тоже общий (защитный случай).
+        var bindingMembership = FeatureChatMembership.Build(owner, sessions);
 
         // Строки-заготовки фич (Features). Область фич: эпик в проекте ИЛИ хотя бы один чат
         // фичи в области (map). Эпик, которого нет в owner (удалён), строку не даёт — фича
@@ -1886,7 +1922,7 @@ public sealed class FeatureProjector(TaskManager tasks)
         ApplyQueue(runs, owner);
         var rows = OrderRuns(runs)
             .Select(run => BuildRow(run, FeatureTasks(run.Epic, byFeature), sessions,
-                ChatCount(map, run.FeatureId), nowUtc))
+                ChatCount(map, run.FeatureId), nowUtc, bindingMembership, startChats))
             .ToList();
         var featureOrder = new Dictionary<string, int>();
         for (var i = 0; i < rows.Count; i++)
@@ -1999,11 +2035,18 @@ public sealed class FeatureProjector(TaskManager tasks)
         IReadOnlyList<TaskItem> featureTasks,
         IReadOnlyCollection<FeatureIndexSession> sessions,
         int chatCount,
-        DateTime now)
+        DateTime now,
+        IReadOnlyDictionary<string, HashSet<string>>? membership = null,
+        IReadOnlyDictionary<string, string>? startChats = null)
     {
         // Ключевой чат: первое живое звено цепочки (удалённый/чужой чат → следующее звено).
         var key = KeySession(run.Epic, featureTasks, sessions);
         var keySession = key is null ? null : sessions.FirstOrDefault(s => s.Id == key);
+        // Б1: привязка для отображения имени. Пустая карта членства — данных для проверки
+        // неоднозначности нет (прямая сборка строки в тестах): fail-closed, привязки нет.
+        var keyChat = membership is null
+            ? null
+            : KeyChatBindingOf(run.Epic, featureTasks, sessions, membership, startChats);
         // FS-V4: категория — одна величина для поля Kind и для штампа голоса в NoteOf (тот же
         // FeatureBrief.KindOf, что у brief.kind); вне таблицы — null (строка не роняет индекс, Б-1.2 к.3).
         var kind = FeatureBrief.KindByState.ContainsKey(run.State) ? FeatureBrief.KindOf(run) : null;
@@ -2055,7 +2098,47 @@ public sealed class FeatureProjector(TaskManager tasks)
             // Состояние вне таблицы (только синтетический run) — категории нет: NoteOf без неё не
             // зовём, eta null (тот же fail-closed, что у Kind поля).
             Eta: kind is null ? null : FeatureBrief.EtaOf(FeatureBrief.NoteOf(run, kind, null, now), null,
-                FeatureBrief.ClockStoppedOf(run)));
+                FeatureBrief.ClockStoppedOf(run)),
+            KeyChat: keyChat);
+    }
+
+    // Б1: резолвер ключевой привязки имени (единственная точка правила, зовут и строка индекса,
+    // и старые входы переименования через FeatureProjector.KeyChatOf).
+    // Порядок источников: явный выделенный чат старта (пара подтверждена совпадением
+    // ReservedChatId с epic.SourceSessionId и живым чатом) → иначе единственное живое звено
+    // цепочки FeatureKeyChain (FeatureKeyChain не меняется: маршрут докладов прежний).
+    // Защитный случай: чат, состоящий более чем в одной фиче (или не в этой вовсе), привязки
+    // не даёт — у него обычное имя и связанные ссылки, эпик не переименовывается.
+    internal static FeatureKeyChatBinding? KeyChatBindingOf(
+        TaskItem epic,
+        IReadOnlyList<TaskItem> featureTasks,
+        IReadOnlyCollection<FeatureIndexSession> sessions,
+        IReadOnlyDictionary<string, HashSet<string>> membership,
+        IReadOnlyDictionary<string, string>? startChats)
+    {
+        // Повтор id в снимке не роняет индекс (прежний HashSet их терпел): берётся первая запись
+        var live = new Dictionary<string, FeatureIndexSession>(StringComparer.Ordinal);
+        foreach (var s in sessions) live.TryAdd(s.Id, s);
+        bool IsLive(string id) => live.ContainsKey(id);
+
+        string? chatId = null;
+        var source = FeatureKeyChatBinding.SourceChain;
+        if (startChats is not null && startChats.TryGetValue(epic.Id, out var startChat)
+            && string.Equals(startChat, epic.SourceSessionId, StringComparison.Ordinal) && IsLive(startChat))
+        {
+            chatId = startChat;
+            source = FeatureKeyChatBinding.SourceStart;
+        }
+        if (chatId is null)
+            chatId = FeatureKeyChain.FirstLive(FeatureKeyChain.Of(epic, featureTasks), IsLive);
+        if (chatId is null) return null;
+
+        // Общий/неоднозначный чат (|M[chat]| ≠ 1) — защитный случай: имя не берём у эпика.
+        if (!membership.TryGetValue(chatId, out var features)
+            || features.Count != 1 || !features.Contains(epic.Id))
+            return null;
+
+        return new FeatureKeyChatBinding(chatId, epic.Id, epic.Title, source);
     }
 
     // Ключевой чат фичи (контракт §1): первое ЖИВОЕ звено цепочки

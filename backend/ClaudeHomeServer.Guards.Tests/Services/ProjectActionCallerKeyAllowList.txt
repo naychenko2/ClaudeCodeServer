@@ -375,7 +375,13 @@ backend/ClaudeHomeServer/Controllers/SkillsController.cs|8
 # (per-viewer ключ кэша ответа) и «features.BuildIndex(UserId, …)» против одной снятой строки прежнего
 # вызова. Ключом хранилищ ничто не стало: индекс per-owner по контракту (BuildIndex → GetByOwner(UserId)),
 # ключ кэша ответа — производное от той же видимости, тот же класс мест, что S2d-4b (ChatAudience.Viewer).
-backend/ClaudeHomeServer/Controllers/TasksController.cs|109
+# Б1 (имя ключевого чата = название фичи): TasksController 109→112 — три строки ручки
+# RenameFeatureTitle: «featureNaming.RenameFromChatAsync(UserId, …)» (id вызывающего — только для
+# проверки видимости/права записи в чат и эпик, не ключ), «TaskView.ForWrite(epic, UserId)» и
+# «ChatAudience.Viewer(UserId)» (маска чужих приватных чатов в ответе). Ключом хранилищ ничто не
+# стало: эпик адресуется featureId, чат — chatId команды, запись и рассылка — под epic.OwnerId
+# (сервис берёт арендатора из области чата и сверяет OwnerId эпика).
+backend/ClaudeHomeServer/Controllers/TasksController.cs|112
 # Задача b078fa12 (блокер мержа, шаги P1e/P2b): TaskWorkflowController 0→1 — «FeatureOwnerGate.IsOwnerOf(access, UserId, epic)»
 # в EpicOfCaller (recommend/confirm маршрута эпика). id вызывающего — актор права «только владелец»
 # (владелец записи либо ProjectRight.Write через IProjectAccess), тот же предикат, что у двери правки

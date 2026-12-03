@@ -279,7 +279,11 @@ public class TasksController(
     ISessionMessageSender? messageSender = null,
     // Внутренний REST-адаптер stdio-ветки (B4): регистрируется подсистемой tasks — null
     // (подсистема выключена/прямая сборка тестов) — честный 503, не 500
-    FeatureStartService? featureStarts = null) : ControllerBase
+    FeatureStartService? featureStarts = null,
+    // Б1 «Имя ключевого чата = название фичи»: подтверждённое переименование эпика из чата.
+    // null (прямая сборка тестов без DI) — ручка отвечает честным 503, как остальные
+    // отключаемые швы этого контроллера.
+    FeatureChatNaming? featureNaming = null) : ControllerBase
 {
     private string UserId => User.FindFirstValue(JwtRegisteredClaimNames.Sub)!;
 
@@ -993,6 +997,49 @@ public class TasksController(
             if (attempt > 0) return ETagJsonResult.Bytes(bytes); // второй пролёт тоже спорил — отдаём без кэша
         }
     }
+
+    // Б1 «Имя ключевого чата = название фичи»: ОДНА подтверждённая команда переименования из
+    // чата — {chatId, featureId, expectedTitle, title} (featureId в маршруте). Меняет ровно
+    // одну запись эпика и публикует штатное task_changed; Session.Name чата не переписывается
+    // (имя для отображения — keyChat строки индекса, источник TaskItem.Title).
+    // Отказы — без единой записи: невидимый чат/фича 404; нет права записи в чат или эпик 403
+    // project_scope; чат не ключевой/общий 409 feature_chat_not_bound; исходное имя не совпало
+    // 409 feature_title_conflict (один победитель из двух одновременных команд); пустое/длинное
+    // название 400 invalid_feature_title. Сервис выключен (прямая сборка) — 503.
+    [HttpPut("features/{featureId}/title")]
+    public async Task<IActionResult> RenameFeatureTitle(string featureId, [FromBody] FeatureTitleRenameRequest? req)
+    {
+        if (featureNaming is null)
+            return StatusCode(503, new { error = "Подсистема задач выключена на этом сервере" });
+        if (!FeatureIdPattern.IsMatch(featureId))
+            return NotFound(new { error = "Фича не найдена" });
+        if (req is null)
+            return BadRequest(new { error = "Не передано тело команды", code = FeatureChatNaming.InvalidTitleCode });
+        var result = await featureNaming.RenameFromChatAsync(UserId, featureId,
+            new FeatureChatNaming.RenameRequest(req.ChatId, req.ExpectedTitle, req.Title));
+        return result.Outcome switch
+        {
+            FeatureChatNaming.RenameOutcome.Renamed => Ok(new
+            {
+                featureId,
+                chatId = result.Binding!.ChatId,
+                title = result.Epic!.Title,
+                keyChat = result.Binding,
+                task = TaskView.MaskForeignChats(TaskView.ForWrite(result.Epic, UserId),
+                    sessions, projects, ChatAudience.Viewer(UserId)),
+            }),
+            FeatureChatNaming.RenameOutcome.NotFound => NotFound(new { error = result.Error, code = result.Code }),
+            FeatureChatNaming.RenameOutcome.Forbidden => StatusCode(StatusCodes.Status403Forbidden,
+                new { error = result.Error, code = result.Code }),
+            FeatureChatNaming.RenameOutcome.Conflict => Conflict(new { error = result.Error, code = result.Code }),
+            _ => BadRequest(new { error = result.Error, code = result.Code }),
+        };
+    }
+
+    // Тело команды переименования фичи из чата (Б1). Поля названы как в контракте команды:
+    // chatId — чат, из которого пришло подтверждение; expectedTitle — исходное имя эпика
+    // (оптимистичная версия); title — новое имя.
+    public sealed record FeatureTitleRenameRequest(string? ChatId, string? ExpectedTitle, string? Title);
 
     // Опции сериализации — те, что реально уходят на wire (их берёт ETagJsonResult из DI запроса):
     // тело кэша и тело не-кэшированного пути побайтово одинаковы.

@@ -151,7 +151,10 @@ public static class SessionCoreRegistration
             sp.GetService<ICheapTextRunner>(),
             sp.GetRequiredService<IConfiguration>(),
             sp.GetRequiredService<ProjectManager>(),
-            sp.GetRequiredService<ILogger<ChatNaming>>()));
+            sp.GetRequiredService<ILogger<ChatNaming>>(),
+            // Б1: имя ключевого чата фичи — не через авто-уточнение/retitle (шов тот же, что
+            // у ChatVisibility; ленивый — цикл «ядро → Tasks → ядро» разрывается)
+            sp.GetRequiredService<Lazy<IFeatureChatLinks>>()));
 
         // --- Видимость чата (S3-3) ---
         // Шов «видимость → привязка чатов фиче»: ленивый на зарегистрированный FeatureChatLinks

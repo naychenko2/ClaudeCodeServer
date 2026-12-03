@@ -18,7 +18,9 @@ namespace ClaudeHomeServer.Services.Sessions;
 // живут в фасаде).
 // Класс public ТОЛЬКО потому, что он параметр публичного конструктора SessionManager (CS0051);
 // обход фасада закрывает сторож формы ядра (правило 4).
-// Зависимости (6): store, history, costs, cheap, config, projects. В таблице
+// Зависимости (7): store, history, costs, cheap, config, projects и ленивый шов
+// IFeatureChatLinks (Б1: имя ключевого чата фичи задаёт эпик — авто-уточнение и retitle его
+// не трогают; тот же приём, что у ChatVisibility). В таблице
 // S3-0 их четыре (store, history, cheap, config): Retitle/SetChatIcon строят транскрипт по
 // той же склейке чтения ленты, что фасад GetHistoryAsync (история + досчёт цен — без costs
 // поведение изменилось бы: досчёт не случался бы при явном переименовании), пакетный прогон
@@ -34,6 +36,9 @@ public sealed class ChatNaming
     private readonly Llm.ICheapTextRunner? _cheap;
     private readonly IConfiguration _config;
     private readonly ProjectManager _projects;
+    // Б1: шов «чат — ключевой для фичи?» (ленивый, как у ChatVisibility). null — прямой
+    // сборки тестов нет, поведение прежнее.
+    private readonly Lazy<IFeatureChatLinks>? _featureLinks;
     private readonly ILogger<ChatNaming> _log;
 
     public ChatNaming(
@@ -43,7 +48,8 @@ public sealed class ChatNaming
         Llm.ICheapTextRunner? cheap,
         IConfiguration config,
         ProjectManager projects,
-        ILogger<ChatNaming> log)
+        ILogger<ChatNaming> log,
+        Lazy<IFeatureChatLinks>? featureLinks = null)
     {
         _store = store;
         _history = history;
@@ -52,6 +58,17 @@ public sealed class ChatNaming
         _config = config;
         _projects = projects;
         _log = log;
+        _featureLinks = featureLinks;
+    }
+
+    // Б1: имя ключевого чата фичи задаёт название эпика — фоновое уточнение и явное
+    // переименование по переписке такой чат не трогают (переименование — только подтверждённой
+    // командой переименования фичи из чата). null — привязок нет.
+    private bool IsKeyFeatureChat(Session chat, string? ownerId)
+    {
+        if (_featureLinks is null) return false;
+        var owner = ownerId ?? _store.ResolveOwnerId(chat);
+        return owner is not null && _featureLinks.Value.KeyFeatureIdOf(owner, chat.Id) is not null;
     }
 
     // Заголовок чата из первого сообщения: первая строка, обрезанная до разумной длины.
@@ -169,6 +186,8 @@ public sealed class ChatNaming
             if (!_store.Sessions.TryGetValue(sessionId, out var entry)) return;
             // Пользователь мог переименовать вручную, пока модель думала — тогда не трогаем
             if (entry.Info.Name != expectedTitle) return;
+            // Б1: ключевой чат фичи фоновое уточнение не переименовывает — имя задаёт эпик
+            if (IsKeyFeatureChat(entry.Info, ownerId)) return;
             entry.Info.Name = line;
             if (iconName is not null) entry.Info.Topic = iconName;
             entry.Info.UpdatedAt = DateTime.UtcNow;
@@ -186,6 +205,9 @@ public sealed class ChatNaming
         // S1: участнику общего проекта отказ (GetOwned → 404): LLM-расход платит арендатор
         var session = _store.GetOwned(sessionId, userId);
         if (session is null) return null;
+        // Б1: ключевой чат фичи переименовывается только подтверждённой командой фичи —
+        // отказ до платного вызова модели, Session.Name не меняется.
+        if (IsKeyFeatureChat(session, userId)) throw new FeatureChatRenameRequiredException();
         if (_cheap is null) throw new InvalidOperationException("ИИ недоступен");
 
         var history = await GetHistoryAsync(sessionId);

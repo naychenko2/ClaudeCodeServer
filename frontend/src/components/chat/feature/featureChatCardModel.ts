@@ -91,16 +91,20 @@ export function featureChatLinkModel(
   const tag = featureRunStatusTag(feature.state, null, { holdReason: feature.holdReason, queue: feature.queue });
   const edgeColor = EDGE_COLOR[EDGE_TONE[tag.tone] ?? 'run'];
 
-  // Счёт и доля. Закрытая с итогом — «N шагов» (run.summary, как «Итоги» страницы);
-  // иначе — корзины бэка (run.stepProgress, фолбэк индекс); нет чисел — строки нет.
+  // Счёт и доля — РАЗНЫЕ источники (R-Ф2, Major 1): бэк даёт summary всем терминальным
+  // состояниям (closed без мержа тоже), поэтому summary — только СЧЁТ «N шагов» (как
+  // «Итоги» страницы); доля — всегда из корзин (run.stepProgress, фолбэк индекс), и для
+  // closed тоже: иначе закрытая без мержа доходила бы до кромки без чисел и выглядела
+  // сплошной («полной»), хотя принято, например, 1 из 2. Нет чисел — ни строки, ни доли.
   const summary = run?.summary ?? null;
-  const sp = summary ? null : run?.stepProgress ?? stepProgressFromIndex(feature);
+  const sp = run?.stepProgress ?? stepProgressFromIndex(feature);
   const count = summary
     ? `${summary.steps} ${plural(summary.steps, 'шаг', 'шага', 'шагов')}`
     : sp ? `${sp.accepted} из ${sp.total}` : null;
 
   // Доля кромки: смержена — полная (Д4 «полная зелёная кромка»); закрыта без мержа —
-  // фактическая; данных о шагах нет (нет знаменателя) — null: однотонная кромка.
+  // фактическая доля её корзин; данных о шагах нет (нет знаменателя) — null: однотонная
+  // кромка состояния, готовность не объявляется.
   const percent = feature.state === 'merged'
     ? 100
     : sp && sp.total > 0 ? trackerPercent(sp.accepted, sp.total) : null;

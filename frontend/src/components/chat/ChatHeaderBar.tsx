@@ -1619,11 +1619,14 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // в идентичности больше не участвует: он живёт в её аватаре, а имя, роль и зона —
   // в карточке по нажатию на аватар.
   // Ф2 (Д6): в ключевом чате фичи источник — проект самой фичи; тихие ссылки шага/
-  // исполнителя (metaLink) цвета не берут — остаются C.textSecondary. Палитры чужого
-  // проекта в шапке нет (Project объекта нет) — тон берётся из той же детерминированной
-  // функции, что фолбэк projectTone: projectColor(id).main; доводка до 4,5:1 общая.
+  // исполнителя (metaLink) цвета не берут — остаются C.textSecondary. Формула одна на
+  // весь продукт (R-Ф2, Major 3): проект фичи = текущий проект — тон берётся из его
+  // палитры, как обычный заголовок (projectTone: icon.color, иначе projectColor(id));
+  // иначе — чужой/невидимый проект: палитры его Project в шапке нет, тот же резерв
+  // projectColor(id).main. Доводка до 4,5:1 общая — toneOverride не обходит её.
   const titleFeature = feature?.titleFeature ?? null;
-  const featureTone = titleFeature?.projectId ? projectColor(titleFeature.projectId).main : null;
+  const featureTone = titleFeature?.projectId && titleFeature.projectId !== project?.id
+    ? projectColor(titleFeature.projectId).main : null;
   const titleColor = useTitleTone(project, featureTone);
   // Ф2 (Д4): «Назад» со страницы фичи возвращает фокус на исходную ссылку; в ключевом
   // чате этой ссылкой является заголовок. Тот же one-shot, что metaLink в FeatureChatCard,

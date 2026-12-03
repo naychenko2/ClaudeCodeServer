@@ -392,6 +392,25 @@ describe('FeatureChatCard: кромка 2 px, цвет — состояние (�
     expect(Number(rest.style.flex)).toBe(83);
   });
 
+  it('закрыта без мержа с итогом бэка (summary + 1 из 2) — 50%, не сплошная кромка (R-Ф2, Major 1)', async () => {
+    // Реальная фикстура терминальной фичи: бэк отдаёт closed ВСЕГДА с summary — без
+    // stepProgress в run. Прежняя кодша отбрасывала числа индекса при summary →
+    // однотонная полноширинная кромка («закрыта целиком») при 1 принятом из 2.
+    seedOne(feat({
+      featureId: 'f1', title: 'Закрыта с итогом', bucket: 'closed', state: 'closed', chips: ['closed'],
+      stepsAccepted: 1, stepsTotal: 2, stepsReview: 0, stepsWork: 0, stepsNotCreated: 0, planState: 'cut',
+      summary: { mergedAt: '2026-12-01T10:00:00Z', durationMinutes: 40 },
+    }));
+    data.runs = [run({ state: 'closed', closed: true, summary: { mergedAt: '2026-12-01T10:00:00Z', durationMinutes: 40, tasks: 3, steps: 2, loops: 0 } })];
+    const c = await renderCard();
+    const acc = findNodeByAttr(c, 'data-testid', 'feature-bar-accepted') as unknown as { style: Record<string, unknown> };
+    const rest = findNodeByAttr(c, 'data-testid', 'feature-bar-notCreated') as unknown as { style: Record<string, unknown> };
+    expect(rest, 'сплошной кромки нет: остаток обязан быть').not.toBeNull();
+    expect(Number(acc.style.flex), 'доля закрытой без мержа не фактическая').toBe(50);
+    expect(Number(rest.style.flex)).toBe(50);
+    expect(styleOf(acc!).background, 'тон — closed').toContain('var(--c-text-muted)');
+  });
+
   it('нет данных о шагах — однотонная кромка состояния, без выдуманного счёта', async () => {
     seedOne(feat());
     const c = await renderCard();
@@ -399,13 +418,21 @@ describe('FeatureChatCard: кромка 2 px, цвет — состояние (�
     expect(findNodeByAttr(c, 'data-testid', 'feature-bar-notCreated'), 'при отсутствии данных остатка не рисовать').toBeNull();
   });
 
-  it('доля 0% — тоже однотонная кромка состояния, а не сплошная дорожка', async () => {
+  it('известная доля 0% — заполнение нулевой длины и полная дорожка (одна формула с e2e-спекой, R-Ф2, Major 2)', async () => {
+    // Та же формула, что для любой известной доли: «длина = доля принятых». Сегмент
+    // 0% остаётся в DOM с цветом состояния (flex-basis 0 — невидим), остаток — дорожка:
+    // e2e-спека чата исполнителя (accepted 0) ждёт ровно этого: acc+rest=100, acc<100.
+    // Однотонная кромка — только когда данных нет (тест выше), «нечем заполнять» и
+    // «неизвестно» — разные состояния.
     seedOne(feat({ ...indexProgress, stepsAccepted: 0, stepsTotal: 10, stepsNotCreated: 10 }));
     const c = await renderCard();
-    const acc = findNodeByAttr(c, 'data-testid', 'feature-bar-accepted');
-    expect(acc, 'однотонной кромки нет').not.toBeNull();
-    expect(styleOf(acc!).background).toContain('var(--c-info)');
-    expect(findNodeByAttr(c, 'data-testid', 'feature-bar-notCreated'), 'нулевую долю не рисовать').toBeNull();
+    const acc = findNodeByAttr(c, 'data-testid', 'feature-bar-accepted') as unknown as { style: Record<string, unknown> };
+    const rest = findNodeByAttr(c, 'data-testid', 'feature-bar-notCreated') as unknown as { style: Record<string, unknown> };
+    expect(acc, 'нулевого заполнения нет').not.toBeNull();
+    expect(String(acc.style.background), 'тон — состояние').toContain('var(--c-info)');
+    expect(rest, 'остаток при 0% — полная дорожка').not.toBeNull();
+    expect(Number(acc.style.flex), '0% не должна выглядеть заполненной').toBe(0);
+    expect(Number(rest.style.flex)).toBe(100);
   });
 
   it('приход run дорисовывает долю (тот же узел кромки без перемонтирования)', async () => {

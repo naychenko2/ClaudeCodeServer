@@ -11,14 +11,23 @@
 // Первый div ответа в тулбарной ветке — корень Toolbar (при отсутствии кромки и контекста
 // возвращается ровно он), поэтому его style — то, что рисует линию шапки.
 
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
+import { setThemeMode } from '../../lib/themeMode';
 import { ChatHeaderBar } from './ChatHeaderBar';
+import { agentDotColor } from '../AgentSelector';
 import { C } from '../../lib/design';
 import { __test as backNav } from '../../lib/featureBackNav';
+import { projectColor } from '../../lib/tasks';
 import { CHAT_ACTION_ORDER, CHAT_ACTION_LABELS, CARD_ACTIONS_HIDDEN_BY_DEFAULT, HEADER_ACTIONS_HIDDEN_BY_DEFAULT } from '../../lib/chatActions';
 import type { Persona, Project, Session } from '../../types';
+
+// Значения темы — из theme.css (источник правды), как в projectTone.test: мок
+// согласованной темы держит ровно те значения, что вернул бы браузер после applyTheme.
+const THEME_CSS = fileURLToPath(new URL('../../lib/theme.css', import.meta.url));
 
 // Линия «при прокрутке» тулбара — маркер того, что шапка живёт как раньше: её ставит
 // ChatHeaderBar (transparent в начале ленты, C.borderLight при прокрутке). При кромке-трекере
@@ -36,6 +45,13 @@ const session = {
   id: 's-1', mode: 'default', status: 'active', messageCount: 0,
   createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z',
 } as Session;
+
+// Проект с выбранной палитрой (icon.color) — для теста цвета заголовка ключевого
+// чата: тон обязан идти из палитры проекта, а не из резервного хеша по id.
+const paletteProject = {
+  id: 'p1', name: 'П', rootPath: '', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z',
+  icon: { kind: 'initials', color: 'cyan' },
+} as Project;
 
 const base = {
   session,
@@ -130,6 +146,56 @@ describe('ChatHeaderBar: фича как часть шапки', () => {
     expect(html, 'тихой ссылки в ключевом чате нет').not.toContain('feature-meta');
     // Обычный чат (titleFeature=null) — заголовок именем чата, без ссылки-заголовка.
     expect(titleOf(render({ session: { ...session, name: 'Имя чата' }, feature: parts() }))).toBe('Имя чата');
+  });
+
+  it('цвет заголовка ключевого чата — палитра проекта фичи, не резервный хеш по id (R-Ф2, Major 3)', () => {
+    // Палитра проекта = текущий проект: тон идёт из общей формулы projectTone
+    // (icon.color → палитра, иначе projectColor(id)), как у обычного заголовка этого
+    // проекта. Прежний код для ключевой ссылки всегда брал projectColor(id).main —
+    // видимая рассогласованность внутри одного проекта.
+    // Доводка до 4,5:1 работает только с вычисленными значениями темы — здесь мок
+    // согласованной светлой темы (тот же приём, что projectTone.test): в markup
+    // остаётся тон-источник (сразу или внутри color-mix) — по нему и проверяем.
+    const cyan = agentDotColor('cyan');
+    const fallback = projectColor('p1').main;
+    expect(cyan === fallback, 'фикстура бессмысленна: палитровый цвет совпал с резервом').not.toBe(true);
+    const lightBg = /--c-bg-main:\s*(#[0-9a-f]{6})/i.exec(readFileSync(THEME_CSS, 'utf8'))?.[1] ?? '';
+    const lightHeading = /--c-text-heading:\s*(#[0-9a-f]{6})/i.exec(readFileSync(THEME_CSS, 'utf8'))?.[1] ?? '';
+    (globalThis as Record<string, unknown>).document = { documentElement: { dataset: { theme: 'light' } } };
+    (globalThis as Record<string, unknown>).getComputedStyle = () => ({
+      getPropertyValue: (v: string) => (v === '--c-bg-main' ? lightBg : v === '--c-text-heading' ? lightHeading : ''),
+    });
+    setThemeMode('light');
+    try {
+      const titleColorOf = (html: string) => /data-testid="chat-title"[^>]*style="[^"]*color:([^;"]+)/.exec(html)?.[1] ?? null;
+      const html = render({
+        project: paletteProject,
+        session: { ...session, name: 'Имя чата' },
+        feature: parts({ titleFeature, metaLink: null }),
+      });
+      const keyColor = titleColorOf(html);
+      expect(keyColor, 'у заголовка ключевого чата нет цвета').not.toBeNull();
+      expect(keyColor, 'заголовок ключевого чата не взял цвет палитры проекта').toContain(cyan);
+      expect(keyColor, 'резервный хеш по id вместо палитры').not.toContain(fallback);
+      // Тот же чат БЕЗ фичи — обычный заголовок берёт тот же тон палитры: внутри
+      // проекта один цвет, с фичей и без.
+      expect(titleColorOf(render({
+        project: paletteProject,
+        session: { ...session, name: 'Имя чата' },
+        feature: parts({ titleFeature: null }),
+      })), 'ключевой заголовок разошёлся с обычным заголовком того же проекта').toContain(cyan);
+      // Чужой проект (палитры его Project в шапке нет) — прежний резерв по id эпика.
+      const foreign = projectColor('p-outer').main;
+      expect(titleColorOf(render({
+        project: paletteProject,
+        session: { ...session, name: 'Имя чата' },
+        feature: parts({ titleFeature: { ...titleFeature, projectId: 'p-outer' }, metaLink: null }),
+      })), 'чужой проект не получил детерминированный тон по id').toContain(foreign);
+    } finally {
+      delete (globalThis as Record<string, unknown>).document;
+      delete (globalThis as Record<string, unknown>).getComputedStyle;
+      setThemeMode('system');
+    }
   });
 
   it('остров (hero) с фичей: кромка внутри колонки шапки вместо её линии, ссылка и тревога на местах', () => {

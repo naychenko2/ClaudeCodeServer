@@ -112,6 +112,24 @@ describe('featureChatLinkModel: кромка — пять тонов и доля
     expect(m.edge.percent).toBe(17);
   });
 
+  it('закрыта без мержа с итогом бэка (R-Ф2, Major 1): 1 из 2 → 50%, а не однотонная кромка', () => {
+    // Реальная фикстура: бэк отдаёт всем терминальным состояниям run с summary
+    // (FeatureProjector: terminal → TerminalState), и closed без мержа тоже. Прежняя
+    // кодша при summary оставляла sp=null → percent=null → сплошная кромка «полной
+    // готовности» при 1 принятом из 2. summary — только счёт; доля — из корзин/индекса.
+    const m = featureChatLinkModel(
+      feat({
+        state: 'closed', bucket: 'closed',
+        stepsAccepted: 1, stepsTotal: 2, stepsReview: 0, stepsWork: 0, stepsNotCreated: 0, planState: 'cut',
+        summary: { mergedAt: '2026-12-01T10:00:00Z', durationMinutes: 40 },
+      }),
+      run({ state: 'closed', closed: true, summary: { mergedAt: '2026-12-01T10:00:00Z', durationMinutes: 40, tasks: 3, steps: 2, loops: 0 } }),
+      's-me',
+    );
+    expect(m.edge.percent, 'однотонная кромка вместо фактической доли').toBe(50);
+    expect(m.count, 'счёт закрытой с итогом — «N шагов»').toBe('2 шага');
+  });
+
   it('нет данных о шагах (ни run, ни новых полей индекса) — percent null: однотонная кромка, готовность не объявлена', () => {
     const m = featureChatLinkModel(feat(), null, 's-me');
     expect(m.edge.percent).toBeNull();

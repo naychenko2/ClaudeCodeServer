@@ -867,6 +867,9 @@ async function applyChatProjectContext(
   // Там же и прежнее чтение имени: очереди нет, подтверждать нечего.
   if (result === null) {
     if (!c.ctx.isCurrent(generation)) return false;
+    // Область та же: имя не перевыдумываем и чат не чистим — /open в текущем проекте
+    // идёт прямо к чату, без лишнего GET списка проектов (регрессия --no-tui).
+    if (sameArea) return c.ctx.isCurrent(generation);
     let name = PERSONAL_LABEL;
     if (projectId !== null) {
       try {

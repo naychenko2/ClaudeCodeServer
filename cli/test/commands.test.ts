@@ -4207,3 +4207,39 @@ test('CLI-W3-6 rework: имя формы /new, совпадающее с фла�
   assert.ok(post !== undefined, 'обычное имя не создало чат');
   assert.equal(post.body?.name, 'Нормальный чат', 'имя не вошло в тело');
 });
+
+test('review-repl: /open в текущем проекте не ждёт списка проектов и не публикует область заново', async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let projects = 0;
+  let publications = 0;
+  const fetch: FetchImpl = async (input) => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/api/projects') {
+      projects += 1;
+      if (projects > 1) await held;
+      return jsonResponse(PROJECTS);
+    }
+    if (path === '/api/chats/s1') return jsonResponse(chatWithSettings());
+    if (path === '/api/projects/p1/sessions/s1/history') return jsonResponse([]);
+    throw new Error(`Неожиданный запрос: ${path}`);
+  };
+  const { c, ctx } = makeCtx(fetch);
+  const run = runner(createCommandRegistry(), c);
+  await run('/use', ['p1']);
+  assert.equal(ctx.current.projectId, 'p1');
+  const unsubscribe = ctx.onAreaPublished(() => { publications += 1; });
+  const opening = run('/open', ['s1']);
+  try {
+    await settle();
+    assert.deepEqual(
+      { projects, chat: ctx.current.chat?.id, publications },
+      { projects: 1, chat: 's1', publications: 0 },
+    );
+  } finally {
+    release();
+    await opening;
+    unsubscribe();
+  }
+  assert.equal(publications, 0, 'переоткрытие в той же области повторно опубликовало область');
+});

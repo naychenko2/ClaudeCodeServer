@@ -161,7 +161,9 @@ export function WindowPeakHistory({ trend }: { trend?: { t: number; u: number }[
   const segs: string[] = [];
   let prev: { t: number; u: number } | null = null;
   for (const p of trend) {
-    if (prev && p.t - prev.t > 36 * 3600_000) { prev = p; continue; } // пропуск дня — разрыв линии
+    // Пропуск дня — разрыв линии: первая точка после зазора начинает новый subpath (M),
+    // сама не теряется (R-К2, п.3)
+    if (prev && p.t - prev.t > 36 * 3600_000) { segs.push(`M ${x(p.t)} ${y(p.u)}`); prev = p; continue; }
     segs.push(`${prev ? 'L' : 'M'} ${x(p.t)} ${y(p.u)}`);
     prev = p;
   }

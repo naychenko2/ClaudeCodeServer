@@ -677,12 +677,16 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   useEffect(() => { if (shouldLoadPlans(isAdmin)) loadPlans(); }, [isAdmin, loadPlans]);
 
   // Мутирующий ответ диалога — обновлённый срез целиком; 403 — блоки скрыты;
-  // 409 — перечитать с серверных updatedAt, а не перезаписывать вслепую
+  // 409 — перечитать с серверных updatedAt, а не перезаписывать вслепую.
+  // Мутация поднимает счётчик, как любой новый запрос: load, начатый до сохранения,
+  // становится устаревщим и его поздний ответ не откатывает свежий срез (R-К2, п.2)
   const applyPlans = useCallback((resp: NonNullable<PlansUiState['data']>) => {
-    setPlansState(prev => applyPlanResult(prev, plansSeqRef.current, plansSeqRef.current, { status: 200, data: resp }));
+    const seq = ++plansSeqRef.current;
+    setPlansState(prev => applyPlanResult(prev, plansSeqRef.current, seq, { status: 200, data: resp }));
   }, []);
   const plansForbidden = useCallback(() => {
-    setPlansState(prev => applyPlanResult(prev, plansSeqRef.current, plansSeqRef.current, { status: 403 }));
+    const seq = ++plansSeqRef.current;
+    setPlansState(prev => applyPlanResult(prev, plansSeqRef.current, seq, { status: 403 }));
   }, []);
 
   const plansSplit = useMemo(() => (plansState.data ? splitPlansByKind(plansState.data) : null), [plansState.data]);

@@ -51,13 +51,63 @@ function parseNum(v: string): number | null | undefined {
 
 const fmtNum = (v: number | null | undefined): string => (v === null || v === undefined ? '' : String(v));
 
+// Календарная дата «ГГГГ-ММ-ДД» из локальных часов — формат, который читает бэковый
+// DateOnly? (полная ISO-строка на нём падает в JsonException → 400). Общая для
+// границ пикера и даты фиксации ручного остатка (R-К2).
+const fmtDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
 // Календарные границы из разреза: сегодня минус год / плюс три года (тот же коридор,
 // что валидирует сервер; native min/max держит пикер, validate — значение)
 function dateBounds(today: Date): { min: string; max: string } {
-  const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const min = new Date(today); min.setFullYear(min.getFullYear() - 1);
   const max = new Date(today); max.setFullYear(max.getFullYear() + 3);
-  return { min: iso(min), max: iso(max) };
+  return { min: fmtDay(min), max: fmtDay(max) };
+}
+
+// Черновик диалога — строки полей ровно как их держит форма (parseNum читает их же)
+export interface PlanDraft {
+  account: string;
+  unit: PlanUnit;
+  currency: string;
+  date: string;
+  period: PlanPeriod;
+  amount: string;
+  limit: string;
+  remaining: string;
+  autoRenew: boolean;
+}
+
+// Тело save/PUT — construction вынесена из компонента, чтобы формат тела проверялся
+// тестом без рендера диалога (R-К2, п.1)
+export function planUpsertBody(
+  draft: PlanDraft,
+  editing: PlanForecastDto | undefined,
+  initial: PlanDraft,
+  candidates: PlanCandidateDto[],
+  today: Date,
+): PlanUpsertDto {
+  const isQuotaUnit = draft.unit === 'quota';
+  const untouched = draft.remaining === initial.remaining && !!editing;
+  const rem = untouched ? editing!.remaining : parseNum(draft.remaining) ?? null;
+  return {
+    // Имя аккаунта несёт кандидат/план; своего поля имени в диалоге нет (макет)
+    displayName: editing?.displayName ?? candidates.find(c => ACC(c.kind, c.key) === draft.account)?.displayName ?? null,
+    unit: draft.unit,
+    currency: draft.unit === 'money' ? draft.currency : null,
+    amount: parseNum(draft.amount) ?? null,
+    period: draft.period,
+    nextPaymentDate: draft.date,
+    limit: isQuotaUnit ? null : parseNum(draft.limit) ?? null,
+    // Ноль отличается от пустого поля: parseNum('0') = 0 идёт как значение
+    remaining: isQuotaUnit ? null : rem,
+    // Момент фиксации ручного остатка — дата «ГГГГ-ММ-ДД», как nextPaymentDate:
+    // бэковый DateOnly? полный ISO не читает и весь запрос падает в 400 (R-К2)
+    remainingAsOf: isQuotaUnit ? null
+      : untouched ? editing!.remainingAsOf ?? null
+      : rem !== null ? fmtDay(today) : null,
+    autoRenew: draft.autoRenew,
+    updatedAt: editing?.updatedAt,
+  };
 }
 
 export function PlanEditorDialog({ open, candidates, existing, today, onClose, onApplied, onForbidden, onConflict }: {
@@ -147,27 +197,8 @@ export function PlanEditorDialog({ open, candidates, existing, today, onClose, o
     ref?.current?.focus();
   };
 
-  const body = (): PlanUpsertDto => {
-    const untouched = remaining === initial.remaining && !!editing;
-    const rem = untouched ? editing!.remaining : parseNum(remaining) ?? null;
-    return {
-      // Имя аккаунта несёт кандидат/план; своего поля имени в диалоге нет (макет)
-      displayName: editing?.displayName ?? candidates.find(c => ACC(c.kind, c.key) === account)?.displayName ?? null,
-      unit,
-      currency: unit === 'money' ? currency : null,
-      amount: parseNum(amount) ?? null,
-      period,
-      nextPaymentDate: date,
-      limit: isQuotaUnit ? null : parseNum(limit) ?? null,
-      // Ноль отличается от пустого поля: parseNum('0') = 0 идёт как значение
-      remaining: isQuotaUnit ? null : rem,
-      remainingAsOf: isQuotaUnit ? null
-        : untouched ? editing!.remainingAsOf ?? null
-        : rem !== null ? new Date().toISOString() : null,
-      autoRenew,
-      updatedAt: editing?.updatedAt,
-    };
-  };
+  const draft = (): PlanDraft => ({ account, unit, currency, date, period, amount, limit, remaining, autoRenew });
+  const body = (): PlanUpsertDto => planUpsertBody(draft(), editing, initial, candidates, today);
 
   const run = async (kind: 'save' | 'close' | 'delete') => {
     if (!acc) return;

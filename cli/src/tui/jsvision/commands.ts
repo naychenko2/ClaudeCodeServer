@@ -129,12 +129,22 @@ export const MODE_CHOICES: ReadonlyArray<{ mode: string; label: string; danger?:
 ];
 
 /**
+ * Подпись режима по его id (CLI-W3-5): ровно label из MODE_CHOICES — тот же список, что
+ * читает пикер настроек; знак «опасно» в строке рамки не дублируется (там нет места
+ * отметке, а режим виден по имени). Значение вне списка остаётся как есть: оно настоящее,
+ * просто не описано здесь; unknown-значение поля называет «—» сам владелец строки.
+ */
+export function modeLabel(mode: string): string {
+  return MODE_CHOICES.find((choice) => choice.mode === mode)?.label ?? mode;
+}
+
+/**
  * Модель контекстной строки статуса — по образцу statusModel() макета (ide-jv-core.js):
  * набор подсказок зависит от области с фокусом и от того, идёт ли ход. Пассивные подсказки
  * без command — текст; команды — те же имена JvCommands, их greying и активация —
  * за реестром цикла. Во время хода «Отправить» нет: Enter ставит в очередь.
  */
-export type StatusArea = 'projects' | 'chats' | 'filter' | 'feed' | 'composer' | 'tabs' | 'queue' | 'context' | 'nav' | 'permission';
+export type StatusArea = 'projects' | 'chats' | 'filter' | 'feed' | 'composer' | 'tabs' | 'queue' | 'context' | 'nav' | 'permission' | 'chatStatus';
 
 export function statusItemsFor(area: StatusArea, busy: boolean): View[] {
   const common = statusItem('~F1~ Справка', JvCommands.help, 'F1');
@@ -161,6 +171,12 @@ export function statusItemsFor(area: StatusArea, busy: boolean): View[] {
     // Подсказки permission — пассивные: пока модальный Dialog открыт, команды ограничены
     // его поддеревом (event/types.d.ts) и statusItem их всё равно бы не вызвал.
     permission: [statusItem('y Разрешить один раз'), statusItem('n/Enter Отклонить')],
+    // Строка настроек (CLI-W3-5): Enter/Space — клавиши самой строки (её onEvent),
+    // поэтому первая подсказка пассивная; Ctrl+E — общая команда, её statusItem вызывает
+    // и кликом по подсказке. Полный текст значений и порядок строки собирает владелец
+    // экрана (app.ts) по фактическому замеру: когда обе подсказки не умещаются рядом с
+    // текстом, он опускает их — здесь нет состояния чата, и не должно быть.
+    chatStatus: [statusItem('Enter Настройки'), statusItem('~Ctrl+E~ Настройки', JvCommands.settings, 'Ctrl+E')],
   };
   return models[area];
 }

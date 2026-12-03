@@ -63,7 +63,7 @@ import { PERSONAL_SCOPE_KEY } from '../../catalog/store.ts';
 import type { ModelOptionDto, PersonaDto } from '../../api/types.ts';
 import type { PendingMessage } from '../../protocol/serverMessages.ts';
 import type { SessionSnapshot } from '../../session/snapshot.ts';
-import { truncateToCells } from '../cells.ts';
+import { cellWidth, fitLine, truncateToCells } from '../cells.ts';
 import type { CommandContext, CommandRegistry } from '../../terminal/commands.ts';
 import { sanitizeForTerminal } from '../../terminal/sanitize.ts';
 import type { CatalogLoader, CatalogSource, LiveScreen } from '../contracts.ts';
@@ -72,8 +72,8 @@ import { SnapshotBinding } from '../snapshot-binding.ts';
 import { bindCatalog, type CatalogBinding, type ChatRow, type ScopeRow } from './catalog-adapter.ts';
 import { SearchRows, SearchSession, searchFooterText, type SearchScope } from './search.ts';
 import { createFeedScroller } from './feed-view.ts';
-import { aiHomeThemes, statusRole, type StatusRoleName } from './theme.ts';
-import { JV_COMMAND_NAMES, JvCommands, jvKeymap, jvMenuBar, MODE_CHOICES, statusItemsFor, type StatusArea } from './commands.ts';
+import { aiHomeThemes, chatSettingsBarRole, statusRole, type StatusRoleName } from './theme.ts';
+import { JV_COMMAND_NAMES, JvCommands, jvKeymap, jvMenuBar, MODE_CHOICES, modeLabel, statusItemsFor, type StatusArea } from './commands.ts';
 import { jvScreenShape, type JvScreenShape } from './layout.ts';
 
 /**
@@ -283,6 +283,104 @@ class LiveText extends View {
   }
 }
 
+/** Подпись персоны в списках и в диалоге настроек: «имя · handle» — одна форма на оба места. */
+function personaLabel(name: string, handle: string | null): string {
+  return `${name} · ${handle ?? '—'}`;
+}
+
+/**
+ * Подписи полей строки настроек (CLI-W3-5): полные — те же слова, что у вкладки «Контекст»
+ * и диалога настроек; короткие — для узкой строки, те же поля в том же порядке. Разделитель
+ * один на весь экран: « · », как в шапке окна и в строке статуса.
+ */
+const SETTINGS_LABELS_FULL = ['Модель', 'Собеседник', 'Режим'];
+const SETTINGS_LABELS_SHORT = ['Мод', 'Соб', 'Режим'];
+const SETTINGS_SEPARATOR = ' · ';
+
+/**
+ * Строка считается умещающейся с её же полями: statusItem рисуется с одной ячейкой
+ * запаса с каждой стороны, и «текст в кадре» равно фактической отрисовке только при
+ * замере вместе с полями. Без этого «умещается» расходилась бы с кадром на 2 ячейки.
+ */
+function statusItemFits(text: string, available: number): boolean {
+  return cellWidth(text) + 2 <= available;
+}
+
+/**
+ * Запас под обе подсказки области chatStatus: «Enter Настройки» 15+2 и «Ctrl+E Настройки»
+ * 16+2 — ровно те тексты, что ставит statusItemsFor('chatStatus'); items StatusLine'а
+ * стыкуются без зазоров, поэтому запас — сумма их натуральных ширин.
+ */
+const SETTINGS_HINTS_RESERVE = 35;
+
+/**
+ * Строка настроек под вкладками (CLI-W3-5): высотой в одну ячейку, живёт внутри окна под
+ * TabView — модель, собеседник и режим открытого чата. Её действие — существующий диалог
+ * настроек (onActivate владельца = jv.settings), ничего больше: своего диалога и своего
+ * источника настроек у строки нет (текст — из currentSettingsView()).
+ *
+ * Строка focusable: этим держится и клавишный путь (Tab → Enter/Space), и полный текст
+ * в нижней строке приложения при фокусе (область chatStatus в renderStatusItems).
+ * Отметки фокуса у неё нет намеренно: её роль — одна (chatSettingsBar), а знак фокуса
+ * по дизайну — смена плашки; вторая плашка этой строки — beyond-CLI-W3-7.
+ */
+class ChatSettingsBar extends View {
+  /** Текст строки на данной внутренней ширине: формат — забота владельца, здесь — механизм. */
+  private readonly lineFor: (width: number) => string;
+  /** Клик / Enter / Space: владелец открывает диалог настроек. */
+  private readonly onActivate: () => void;
+
+  constructor(lineFor: (width: number) => string, onActivate: () => void) {
+    super();
+    this.lineFor = lineFor;
+    this.onActivate = onActivate;
+    this.focusable = true;
+    // Подписка через onMount(fn) — тот же урок, что у LiveText (дефект CLI-W3-4):
+    // override-форму onMount библиотека не вызывает, и строка не перекрашивалась бы
+    // на новые снимники и на загруженный список персон.
+    this.onMount(() => { this.bind(() => this.lineFor(this.textWidth())); });
+  }
+
+  override measure(): Size2D {
+    return { width: 1, height: 1 };
+  }
+
+  override onEvent(ev: DispatchEvent): void {
+    const inner = ev.event;
+    // Клик — down: hit-test довёл бы focus и без этого (focusable), но действие строки
+    // — на down, как у кнопки: up не второй intent.
+    if (inner.type === 'mouse' && inner.kind === 'down') {
+      ev.handled = true;
+      this.onActivate();
+      return;
+    }
+    // Enter/Space — только на сфокусированной строке: key-события доходят до неё по
+    // focus-цепи, но guard от двойной доставки (тот же, что у ComposerMemo) здесь стоит.
+    if (inner.type === 'key' && !inner.ctrl && !inner.alt && !inner.shift && this.state.focused && (inner.key === 'enter' || inner.key === 'space' || inner.key === ' ')) {
+      ev.handled = true;
+      this.onActivate();
+      return;
+    }
+    super.onEvent(ev);
+  }
+
+  /**
+   * Ширина текста: по одной ячейке запаса с каждой стороны — строка не печатается
+   * вплотную к рамке окна (тот же воздух, что у содержимого вкладок).
+   */
+  private textWidth(): number {
+    return Math.max(0, this.bounds.width - 2);
+  }
+
+  override draw(ctx: DrawContext): void {
+    const role = chatSettingsBarRole(ctx);
+    const width = this.textWidth();
+    const text = fitLine(this.lineFor(width), width);
+    ctx.fill(' ', { fg: role.fg, bg: role.bg });
+    ctx.text(1, 0, text, { fg: role.fg, bg: role.bg });
+  }
+}
+
 /**
  * Таймер анимации индикатора (CLI-W3-4): в проде — обычный setInterval; headless-тест
  * подставляет управляемый (тест сам двигает тики — «фейковые часы» без реальных пауз).
@@ -389,12 +487,17 @@ export class JvApp {
   /** Последнее нажатие Ctrl+G переживает закрытие диалога и задаёт охват следующего. */
   private searchScope: SearchScope = 'current';
   /**
-   * Имена персон из уже загруженного списка вариантов (тот же GET /api/personas, что
-   * читает пикер «Сменить собеседника»): id → «имя · handle». Пустой кэш — список ещё
-   * не грузился: строка настроек показывает укороченный id, нового запроса ради
-   * подписи здесь нет.
+   * Имена персон открытого чата (CLI-W3-5): id → запись списка. Один GET /api/personas
+   * на открытие чата; кэш живёт от открытия до смены чата (смена — новый кэш и новый
+   * запрос), при отказе списка кэш остаётся пустым: строка показывает укороченный id,
+   * автоповтора нет. Signal, а не Map: строка настроек подписана на него и перекрашивается,
+   * когда список пришёл, — без «полного перерисовывания экрана вслепую».
    */
-  private readonly personaLabels = new Map<string, string>();
+  private readonly personaLabels: Signal<Map<string, { name: string; handle: string | null }>>;
+  /** Рев-сигнал кэша: его двигает каждая замена карты (загрузка, пикер, смена чата). */
+  private readonly personaRev: Signal<number>;
+  /** Чат, для которого список уже запрошен (или попытан): на его кадры нового GET нет. */
+  private personasSessionId: string | null = null;
   /** Строка фильтра навигатора: по ней «Esc Очистить» опознаёт фокус на фильтре. */
   private navFilterInput: Input | null = null;
   /** Программная правка черновика (clear/restore): её не считать вводом человека. */
@@ -428,6 +531,8 @@ export class JvApp {
     this.activityFrame = signal(0);
     this.awaitingAck = signal(false);
     this.ackFrame = signal(0);
+    this.personaLabels = signal(new Map());
+    this.personaRev = signal(0);
     this.timer = options.timer ?? {
       setInterval: (callback: () => void, ms: number): unknown => setInterval(callback, ms),
       clearInterval: (handle: unknown): void => { clearInterval(handle as ReturnType<typeof setInterval>); },
@@ -778,7 +883,21 @@ export class JvApp {
       onChange: (index: number) => { this.onTabChange(index); },
     });
     this.areaOf.set(tabView.strip, 'tabs');
-    workspace.add(cover(tabView));
+    // Колонка рабочей области: вкладки (grow) + строка настроек высотой в ячейку (CLI-W3-5).
+    // Строка внутри окна и под TabView — она видна на любой вкладке и при любом resize;
+    // её действие — существующий openSettingsDialog, источника настроек у неё своего нет.
+    const settingsBar = new ChatSettingsBar(
+      (width: number): string => {
+        // Сигналы читаются вызовом (не peek): строка подписана на них сама и перекрашивается
+        // на новый кадр и на загруженный список — тот же узор, что у activityText.
+        this.snapshotSignal();
+        this.personaRev();
+        return this.chatSettingsLine(width);
+      },
+      (): void => { void this.openSettingsDialog(); },
+    );
+    this.areaOf.set(settingsBar, 'chatStatus');
+    workspace.add(col({ grow: 1 }, grow(tabView), fixed(settingsBar, 1)));
     return { workspace, tabs, tabView, memo, queueGrid, queueColumns, feedScroller, sendButton, stopButton };
   }
 
@@ -1117,6 +1236,7 @@ export class JvApp {
       'Tab / Shift+Tab — следующая / предыдущая область',
       'Ctrl+K — поиск чатов · Ctrl+G — охват (текущий/все проекты) · Ctrl+U — очередь',
       'Ctrl+N — новый чат · Ctrl+E — настройки чата · Ctrl+T — сменить тему без потери состояния',
+      'Строка внизу рамки: модель · собеседник · режим; клик или Enter по ней — настройки',
       'Alt+1…3 — навигатор / разговор / контекст',
       'Enter в композере — отправить; во время хода — в очередь (одна клавиша:',
       'Shift+Enter живым терминалом от Enter не отличается — перенос не обещаем)',
@@ -1182,12 +1302,11 @@ export class JvApp {
    */
   private async openSettingsDialog(): Promise<void> {
     if (this.modalOpen) return;
-    // Кэш имён собеседника живёт одну цепочку диалога (minor ревью R-CLI-W2-5): персону
-    // могли переименовать на сервере, и прошлый список больше не источник имени — новый
-    // вход его перечитывает, а до перечитывания строка показывает id, не устаревшее имя.
-    // Внутри цепочки кэш остаётся: отказ в пикере возвращает к диалогу с только-что
-    // прочитанным списком, его значения свежи.
-    this.personaLabels.clear();
+    // Кэш имён открытого чата живёт от его открытия до смены чата (CLI-W3-5): он заполнен
+    // одним GET на открытие и обновляется пикером — явным действием человека. Диалог его
+    // не инвалидирует: строка настроек и диалог читают один кэш, и закрытый без выбора
+    // диалог не должен гасить имя в строке. Прежний смысл R-CLI-W2-5 («переименованную
+    // персону показывать по новому списку») держит пикер: он перечитывает список всегда.
     // Цепочка шагов: отказ в пикере значения возвращает к этому диалогу — цепочку заканчивает
     // только выбор, создание или закрытие самого диалога. На любом отказе прежний выбор не
     // меняется: команды не отправлено (дефект c8f50600).
@@ -1265,14 +1384,16 @@ export class JvApp {
     try {
       if (kind === 'persona') {
         const personas: PersonaDto[] = await context.api.personas(context.token, context.ctx.current.projectId ?? undefined);
-        // Тот же ответ, что уже пришёл для пикера, становится подписью строки «Собеседник»:
-        // отдельного запроса ради имени нет — кэш заполняется из уже прочитанного списка
-        // и живёт одну цепочку диалога: её открытый вход список перечитывает (minor ревью
-        // R-CLI-W2-5: после переименования персоны прошлые имена не должны доживать).
+        // Ответ пикера обновляет кэш строк (CLI-W3-5): тот же список, что читает строку
+        // настроек; смена собеседника приносит и его свежее имя. Кэш не заменяется целиком:
+        // список контекста может быть уже, чем уже прочитанный (per-owner рамки), —
+        // известные имена не теряются.
+        const map = new Map(this.personaLabels.peek());
         for (const persona of personas) {
-          this.personaLabels.set(persona.id, `${persona.name} · ${persona.handle ?? '—'}`);
+          map.set(persona.id, { name: persona.name, handle: persona.handle ?? null });
         }
-        items = personas.map((persona) => ({ value: persona.id, label: `${persona.name} · ${persona.handle ?? '—'}` }));
+        this.replacePersonaLabels(map);
+        items = personas.map((persona) => ({ value: persona.id, label: personaLabel(persona.name, persona.handle ?? null) }));
       } else if (kind === 'model') {
         const options: ModelOptionDto[] = await context.api.models(context.token);
         items = options.map((option) => ({ value: option.value, label: option.displayName === null || option.displayName === '' ? option.value : `${option.value} · ${option.displayName}` }));
@@ -1322,6 +1443,45 @@ export class JvApp {
   }
 
   /**
+   * Поля строки настроек (CLI-W3-5): тот же источник, что у диалога настроек
+   * (currentSettingsView — снимник старше DTO), и человекочитаемые значения: режим —
+   * подписью из MODE_CHOICES, собеседник — именем загруженного списка. Неизвестное —
+   * «—»: без чата и без загруженного списка значения не выдумываются.
+   */
+  private chatSettingsFields(): { model: string; persona: string; mode: string } {
+    const settings = this.currentSettingsView();
+    const personaId = settings?.personaId;
+    return {
+      model: settings?.model ?? '—',
+      persona: personaId === null || personaId === undefined ? '—' : this.personaName(personaId),
+      mode: settings?.mode === null || settings?.mode === undefined ? '—' : modeLabel(settings.mode),
+    };
+  }
+
+  /** Имя собеседника для строки: имя из загруженного списка, иначе укороченный id (то же правило, что у диалога, но без handle — строке нет места для деталей). */
+  private personaName(id: string): string {
+    const record = this.personaLabels.peek().get(id);
+    if (record !== undefined) return record.name;
+    return `${id.slice(0, 8)}…`;
+  }
+
+  private chatSettingsText(labels: readonly string[], fields: { model: string; persona: string; mode: string }): string {
+    return `${labels[0]}: ${fields.model}${SETTINGS_SEPARATOR}${labels[1]}: ${fields.persona}${SETTINGS_SEPARATOR}${labels[2]}: ${fields.mode}`;
+  }
+
+  /**
+   * Текст строки на данной внутренней ширине: полные подписи → короткие подписи →
+   * усечение по ячейкам (его делает draw через fitLine). Порог перехода — фактическая
+   * ширина строки: у неё нет полей statusItem, она рисется на всю свою ячейку.
+   */
+  private chatSettingsLine(width: number): string {
+    const fields = this.chatSettingsFields();
+    const full = this.chatSettingsText(SETTINGS_LABELS_FULL, fields);
+    if (cellWidth(full) <= width) return full;
+    return this.chatSettingsText(SETTINGS_LABELS_SHORT, fields);
+  }
+
+  /**
    * Текущие настройки открытого чата — по полям, из снимника (последний принятый кадр):
    * его model/mode/personaId — состояние контроллера на момент revision (тот же источник,
    * что settings()), но пришедший через единственный канал вида с revision-guard — второго
@@ -1354,9 +1514,43 @@ export class JvApp {
    */
   private personaDisplay(id: string | null, remaining: number): string {
     if (id === null) return '—';
-    const named = this.personaLabels.get(id);
-    if (named !== undefined) return truncateToCells(named, remaining);
+    const record = this.personaLabels.peek().get(id);
+    if (record !== undefined) return truncateToCells(personaLabel(record.name, record.handle), remaining);
     return truncateToCells(`${id.slice(0, 8)}…`, remaining);
+  }
+
+  /**
+   * Имена собеседника для строки настроек (CLI-W3-5): ровно один GET /api/personas на
+   * открытие чата — та же ручка и те же параметры, что читает пикер «Сменить собеседника».
+   * Ответ принадлежит чату, для которого запрошен: перед записью в кэш он сверяется с
+   * текущим sessionId — поздний ответ прежнего чата не даёт имён новому. Отказ не повторяется:
+   * якорь personasSessionId ставлен до запроса, строка при отказе показывает укороченный id;
+   * перечитать список может только человек — пикером.
+   */
+  private async loadPersonas(sessionId: string): Promise<void> {
+    const context = this.options.commandContext;
+    try {
+      const personas: PersonaDto[] = await context.api.personas(context.token, context.ctx.current.projectId ?? undefined);
+      if (this.stopped) return;
+      if (this.snapshotSignal.peek().sessionId !== sessionId) return;
+      const map = new Map<string, { name: string; handle: string | null }>();
+      for (const persona of personas) {
+        map.set(persona.id, { name: persona.name, handle: persona.handle ?? null });
+      }
+      this.replacePersonaLabels(map);
+    } catch {
+      // Отказ списка: кэш остаётся пустым — строка и диалог показывают укороченный id.
+    }
+  }
+
+  /** Замена кэша с рев-сигналом: строка настроек подписана на personaRev и перекрашивается на неё. */
+  private replacePersonaLabels(map: Map<string, { name: string; handle: string | null }>): void {
+    this.personaLabels.set(map);
+    this.personaRev.update((n) => n + 1);
+    // Полный текст в нижней строке при фокусе на строке читает этот же кэш: после его
+    // замены перегружаем items этой области (строка сама подписана на personaRev, а
+    // statusItem — нет).
+    if (this.statusArea === 'chatStatus') this.renderStatusItems();
   }
 
   /**
@@ -1455,6 +1649,18 @@ export class JvApp {
     this.queueRows.set(pending.map((item, index) => ({ item, index })));
     this.statusText.set(`${scopeName} · ${pending.length} в очереди · ${this.options.catalog.searchChats('').chatIds.length} чатов`);
 
+    // Загрузка имён для строки настроек (CLI-W3-5): ровно одна на открытие чата — на первом
+    // кадре с новым sessionId. Кадры того же чата нового GET не плодят; отказ списка не
+    // повторяется (якорь ставлен до запроса). Смена чата инвалидирует кэш сразу: поздний
+    // ответ прежнего чата в loadPersonas отбивается сверкой sessionId, и новый чат не
+    // получает имени старого. Чата нет — загрузки нет: строка не выдумывает значения.
+    const sessionId = this.snapshotBinding.snapshot().sessionId;
+    if (sessionId !== null && sessionId !== this.personasSessionId) {
+      this.personasSessionId = sessionId;
+      this.replacePersonaLabels(new Map());
+      void this.loadPersonas(sessionId);
+    }
+
     const loop = this.loopSafe();
     if (loop === undefined) return;
     loop.enableCommand(JvCommands.stop, busy);
@@ -1468,6 +1674,30 @@ export class JvApp {
   }
 
   private renderStatusItems(): void {
+    if (this.statusArea === 'chatStatus') {
+      // Строка настроек в фокусе (CLI-W3-5): нижняя строка приложения — то место, где
+      // значения полные. Состав строки решает фактический замер, а не пожелание: полный
+      // текст с полями (48) и обе подсказки (35) дают 83 — они живут вместе только на
+      // широком экране. Порядок: полный текст с подсказками модели области → короткий
+      // текст с ними → текст без подсказок (полный, если влезает он один, иначе
+      // короткий). Текст — первичен: без места подсказки опускаются (Ctrl+E остаётся
+      // в меню и F1). Обычный statusText здесь опущен намеренно: он вытеснил бы именно
+      // то, ради чего эта область существует.
+      const fields = this.chatSettingsFields();
+      const full = this.chatSettingsText(SETTINGS_LABELS_FULL, fields);
+      const short = this.chatSettingsText(SETTINGS_LABELS_SHORT, fields);
+      const width = this.currentSize.width;
+      const hints = (): View[] => statusItemsFor('chatStatus', this.options.live.isBusy());
+      if (statusItemFits(full, width - SETTINGS_HINTS_RESERVE)) {
+        this.statusLine.setItems([statusItem(() => full), spacer(), ...hints()]);
+      } else if (statusItemFits(short, width - SETTINGS_HINTS_RESERVE)) {
+        this.statusLine.setItems([statusItem(() => short), spacer(), ...hints()]);
+      } else {
+        const text = statusItemFits(full, width) ? full : short;
+        this.statusLine.setItems([statusItem(() => text)]);
+      }
+      return;
+    }
     this.statusLine.setItems([
       ...statusItemsFor(this.statusArea, this.options.live.isBusy()),
       spacer(),

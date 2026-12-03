@@ -1562,6 +1562,109 @@ test('ack: два Enter — один таймер; поздний снимник
   }
 });
 
+/**
+ * Глиф индикатора: строка — `${глиф} Ждём ответа…`, глиф стоит за два символа до текста
+ * (между ним пробел). Им меряют фазу анимации: тест проверяет «во время вытеснения
+ * тики кадр не двигали».
+ */
+function ackGlyphOf(h: JvHarness): string | null {
+  const line = ackLineOf(h);
+  if (line === null) return null;
+  const i = line.indexOf(ACK_TEXT);
+  return i >= 2 ? line[i - 2] ?? null : null;
+}
+
+test('ack: флаг ставит Enter, а не ответ хаба: пока ответ не разрешён — индикатор в кадре', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    await openPersonalChat(h);
+    // Управляемая задержка ответа (доработка д1): хаб ответит только когда разрешит тест.
+    let release: () => void = () => {};
+    h.live.sendGate = new Promise<void>((resolve) => { release = resolve; });
+    h.app.focusComposer();
+    h.typeText('Привет');
+    h.key('enter');
+    await settle();
+    // Запрос ушёл (log.sends), ответа нет: паузу «отправил → первый токен» закрывает
+    // индикатор в момент Enter, а не после разрешения хаба.
+    assert.deepEqual(h.log.sends, ['Привет'], 'запрос не дошёл до хаба');
+    const ack = ackLineOf(h);
+    assert.ok(ack !== null, 'пока ответ хаба не разрешён, индикатора в кадре нет');
+    assert.ok(ack.includes(ACK_TEXT), 'строка ожидания не называет ожидание');
+    // Разрешение ответа ожидание не заканчивает: первого кадра хода не было.
+    release();
+    await settle();
+    assert.ok(ackLineOf(h) !== null, 'разрешённый ответ закончил ожидание без хода');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('ack: поток вытесняет индикатор, а тики во время вытеснения кадр не двигают', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    await openPersonalChat(h);
+    let release: () => void = () => {};
+    h.live.sendGate = new Promise<void>((resolve) => { release = resolve; });
+    h.app.focusComposer();
+    h.typeText('Привет');
+    h.key('enter');
+    await settle();
+    const glyphBefore = ackGlyphOf(h);
+    assert.ok(glyphBefore !== null, 'setup: до потока индикатора нет');
+
+    // Потоковый кадр: фазу называет он, индикатор её не подменяет (доработка д2).
+    h.live.setBusy(true);
+    h.live.publish({ streaming: true, streamTail: 'начало ответа' });
+    await settle();
+    assert.equal(ackLineOf(h), null, 'индикатор остался во время потока');
+
+    // 240 мс вытеснения: анимация за кадром, которого нет, не идёт — после конца
+    // потока индикатор возвращается тем же кадром, что был до вытеснения.
+    h.timer.advance(240);
+    h.live.publish({ streaming: false });
+    await settle();
+    assert.ok(ackLineOf(h) !== null, 'индикатор не вернулся после конца потока');
+    assert.equal(ackGlyphOf(h), glyphBefore, 'анимация шла во время потока');
+    release();
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('ack: ожидающее разрешение вытесняет индикатор, а тики во время вытеснения кадр не двигают', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    await openPersonalChat(h);
+    let release: () => void = () => {};
+    h.live.sendGate = new Promise<void>((resolve) => { release = resolve; });
+    h.app.focusComposer();
+    h.typeText('Привет');
+    h.key('enter');
+    await settle();
+    const glyphBefore = ackGlyphOf(h);
+    assert.ok(glyphBefore !== null, 'setup: до разрешения индикатора нет');
+
+    // Ожидающее разрешение: просит инструмент, а не модель — «Ждём ответа» здесь ложь.
+    h.live.setBusy(true);
+    h.live.publish({ permissionCount: 1, permission: { toolName: 'Bash', toolInput: { command: 'ls' } } });
+    await settle();
+    assert.ok(h.frameText().includes('Разрешение инструмента'), 'setup: Dialog разрешения не открылся');
+    assert.equal(ackLineOf(h), null, 'индикатор остался при ожидающем разрешении');
+
+    // 240 мс ожидания ответа инструмента: анимация стоит; deny — и индикатор
+    // возвращается тем же кадром, что был до вытеснения.
+    h.timer.advance(240);
+    h.key('n');
+    await settle();
+    assert.ok(ackLineOf(h) !== null, 'индикатор не вернулся после ответа на разрешение');
+    assert.equal(ackGlyphOf(h), glyphBefore, 'анимация шла во время разрешения');
+    release();
+  } finally {
+    h.app.stop();
+  }
+});
+
 // ── CLI-W3-5: статус-строка внизу рамки и клик в настройки ──────────────────────
 
 /** Строка настроек под вкладками: строка кадра с подписью поля. */

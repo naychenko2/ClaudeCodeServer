@@ -66,6 +66,14 @@ export class FakeLive implements LiveScreen {
    */
   sendError: Error | null = null;
 
+  /**
+   * Тестовый knob (доработка CLI-W3-4, д1): управляемая задержка ответа хаба. Когда
+   * промис стоит, send() записывает запрос (log.sends — «отправил» уже факт) и ждёт его
+   * разрешения тестом — пауза «отправил → первый токен» длится ровно столько, сколько
+   * нужно проверяющему. Тот же приём, что gates в fake-hub. Без gate поведение не меняется.
+   */
+  sendGate: Promise<void> | null = null;
+
   settings(): { model: string | null; mode: string | null; personaId: string | null } | null {
     return this.settingsView;
   }
@@ -146,6 +154,8 @@ export class FakeLive implements LiveScreen {
   async send(text: string): Promise<void> {
     if (this.sendError !== null) throw this.sendError;
     this.log.sends.push(text);
+    // Запрос ушёл (log.sends — факт для теста), ответ — когда его разрешит тест.
+    if (this.sendGate !== null) await this.sendGate;
   }
 
   async interrupt(): Promise<boolean> {

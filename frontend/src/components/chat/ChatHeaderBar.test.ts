@@ -18,7 +18,7 @@ import { ChatHeaderBar } from './ChatHeaderBar';
 import { C } from '../../lib/design';
 import { __test as backNav } from '../../lib/featureBackNav';
 import { CHAT_ACTION_ORDER, CHAT_ACTION_LABELS, CARD_ACTIONS_HIDDEN_BY_DEFAULT, HEADER_ACTIONS_HIDDEN_BY_DEFAULT } from '../../lib/chatActions';
-import type { Session } from '../../types';
+import type { Persona, Project, Session } from '../../types';
 
 // Линия «при прокрутке» тулбара — маркер того, что шапка живёт как раньше: её ставит
 // ChatHeaderBar (transparent в начале ленты, C.borderLight при прокрутке). При кромке-трекере
@@ -181,6 +181,63 @@ describe('ChatHeaderBar: скрытие чипа возврата при стр�
   it('указатель на другую фичу (f2), строка на f1: чип рисуется', () => {
     backNav.recordFeatureReturn('f2', { kind: 'chat', id: 's-1' }, 'Другая фича');
     expect(renderWith({ ...withFeature, featureBarFeatureIds: ['f1'] })).toContain('feature-back-chip');
+  });
+});
+
+// V5+ (Д5–Д6): заголовок — имя чата (пустое/пробельное → «Новый чат»), мета — данные
+// чата (проект, теги, действующие служебные метки). Имя, роль и зона персоны строку
+// не занимают: имя — в доступном имени аватара, вход к карточке — сам аватар.
+// Мутации (доказаны в копии дерева): «вернуть собеседника в заголовок»
+// (titleText = personaLines…) — краснит тесты персоны и группы; «убрать aria-label
+// стека» — краснит тест группы; «вернуть !isCompact к слоту проекта» — краснит
+// тест меты на мобиле (в turnStatus-спеке).
+describe('V5+: заголовок — имя чата, мета — данные чата', () => {
+  const project = { id: 'p-1', name: 'Рабочая среда', rootPath: '', createdAt: '', updatedAt: '' } as Project;
+  const kira = { id: 'per-k', name: 'Кира', role: 'Фронтенд', scope: 'project', projectId: 'p-1', avatar: { kind: 'initials', color: 'purple' } } as Persona;
+  const egor = { id: 'per-e', name: 'Егор', role: 'Планировщик', scope: 'project', projectId: 'p-1' } as Persona;
+  // Текст заголовка — ровно содержимое узла chat-title (до первого тега): прежний
+  // хвост «· Имя» или список участников сделали бы его другим
+  const titleOf = (html: string) => /data-testid="chat-title"[^>]*>([^<]*)</.exec(html)?.[1] ?? null;
+
+  it('пустое или пробельное имя → «Новый чат»; дефолтное «Новый чат» остаётся как есть', () => {
+    for (const name of [undefined, '', '   ', 'Новый чат']) {
+      const html = render({ session: { ...session, name } });
+      expect(titleOf(html), `имя ${JSON.stringify(name)}`).toBe('Новый чат');
+    }
+  });
+
+  it('заголовок совпадает с именем чата: личный, проектный, групповой', () => {
+    expect(titleOf(render({ session: { ...session, name: 'Личный чат' } }))).toBe('Личный чат');
+    expect(titleOf(render({ session: { ...session, name: 'Проектный чат' }, project }))).toBe('Проектный чат');
+    expect(titleOf(render({ session: { ...session, name: 'Групповой чат' }, project, participants: [kira, egor] }))).toBe('Групповой чат');
+  });
+
+  it('имя персоны строку не занимает: заголовок — имя чата, имя персоны — в доступном имени аватара', () => {
+    const html = render({ session: { ...session, name: 'Сверка перед выпуском' }, project, persona: kira });
+    expect(titleOf(html)).toBe('Сверка перед выпуском');
+    expect(html, 'аватар — вход к карточке с именем персоны').toContain('aria-label="Карточка персоны: Кира"');
+    // в «Стене» (compact) аватар — просто лицо: вести отсюда некуда
+    const wall = render({ session: { ...session, name: 'Чат стены' }, project, persona: kira, compact: true });
+    expect(wall).not.toContain('aria-label="Карточка персоны: Кира"');
+  });
+
+  it('группа: заголовок — не список имён; доступное имя стека перечисляет участников', () => {
+    const html = render({ session: { ...session, name: 'Согласование шапки' }, project, participants: [kira, egor] });
+    expect(titleOf(html)).toBe('Согласование шапки');
+    expect(html).toContain('aria-label="Участники чата: Кира, Егор"');
+  });
+
+  it('мета: проект, теги и метка «В архиве»; при пустом содержимом второй строки нет', () => {
+    const archived = { ...session, name: 'Итоги прошлой недели', tags: ['Поиск'], isArchived: true } as Session;
+    const withMeta = render({ session: archived, project });
+    expect(withMeta).toContain('data-testid="chat-meta"');
+    expect(withMeta).toContain('Рабочая среда');
+    expect(withMeta).toContain('data-testid="chat-tag"');
+    expect(withMeta, 'архив — действующая служебная метка').toContain('В архиве');
+    const plain = render({ session: { ...session, name: 'Просто чат' } });
+    expect(plain, 'нет видимой меты — нет второй строки').not.toContain('data-testid="chat-meta"');
+    // живой (неархивный) чат метки «В архиве» не получает
+    expect(render({ session: { ...session, name: 'Живой чат' }, project })).not.toContain('В архиве');
   });
 });
 

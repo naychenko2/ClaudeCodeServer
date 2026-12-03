@@ -1,5 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
-import { api, collectConsoleErrors, login, seed, type Api } from './helpers';
+import { collectConsoleErrors, login } from './helpers';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,14 +23,12 @@ const FIXTURE = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8'));
 
 let request: APIRequestContext;
 let token: string;
-let client: Api;
 
 test.describe.configure({ mode: 'default' });
 
 test.beforeAll(async ({ playwright, baseURL }) => {
   request = await playwright.request.newContext({ baseURL });
   token = await login(request);
-  client = api(request, token);
 });
 
 test.afterAll(async () => {

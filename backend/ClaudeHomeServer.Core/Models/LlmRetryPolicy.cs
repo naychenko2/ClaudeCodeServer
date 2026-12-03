@@ -17,8 +17,16 @@ public class LlmRetryPolicy
     public int OverloadedRetryBaseDelayMs { get; set; }
     // Потолок задержки МЕЖДУ повторами перегрузки (CLAUDE_CODE_OVERLOADED_RETRY_MAX_DELAY_MS)
     public int OverloadedRetryMaxDelayMs { get; set; }
-    // Максимальное время ожидания retry-watchdog (CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS)
+    // Максимальное время ожидания retry-watchdog (CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS).
+    // ВНИМАНИЕ: окно повторов CLI (2.1.335) читает его только при включённом
+    // CLAUDE_CODE_RETRY_WATCHDOG, а его мы не включаем — само по себе ЧИСЛО повторов это
+    // значение не ограничивает. Число держит MaxRetries.
     public int RetryWatchdogMaxWaitMs { get; set; }
+    // Сколько раз CLI сам повторит упавший запрос к API (429/5xx/обрыв) прежде чем отдать
+    // ошибку нам (CLAUDE_CODE_MAX_RETRIES). Без неё CLI делает 10 повторов с паузой до 32 с
+    // (и дольше по Retry-After) — разбор 2026-12-03: квотный 429 Kimi/GLM доходил до цепочки
+    // фолбэка через 3–7 минут, ход при этом не сделал ни шага.
+    public int MaxRetries { get; set; }
     // Потолок повторных отпражей non-streaming fallback, упавшего по таймауту
     // (CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES)
     public int NonStreamingTimeoutRetries { get; set; }

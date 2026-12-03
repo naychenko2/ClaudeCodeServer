@@ -268,6 +268,8 @@ public class LlmProviderRegistryTests
         env["CLAUDE_CODE_OVERLOADED_RETRY_MAX_DELAY_MS"].Should().Be("10000");
         env["CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS"].Should().Be("30000");
         env["CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES"].Should().Be("2");
+        env["CLAUDE_CODE_MAX_RETRIES"].Should().Be("2",
+            "без потолка числа повторов CLI пережидает квотный 429 десятью попытками — минуты до фолбэка");
     }
 
     // Значения из конфига LlmProviders:Retry перебивают встроенные дефолты (0/отсутствует —
@@ -281,12 +283,14 @@ public class LlmProviderRegistryTests
             ["LlmProviders:Retry:OverloadedRetryMaxDelayMs"] = "8000",
             ["LlmProviders:Retry:RetryWatchdogMaxWaitMs"] = "45000",
             ["LlmProviders:Retry:NonStreamingTimeoutRetries"] = "3",
+            ["LlmProviders:Retry:MaxRetries"] = "4",
         });
         var env = reg.RetryCeilings;
         env["CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS"].Should().Be("1500");
         env["CLAUDE_CODE_OVERLOADED_RETRY_MAX_DELAY_MS"].Should().Be("8000");
         env["CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS"].Should().Be("45000");
         env["CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES"].Should().Be("3");
+        env["CLAUDE_CODE_MAX_RETRIES"].Should().Be("4");
     }
 
     // Паспорт хода обязан отражать, насколько долго CLI мог молча переждать 429/529:
@@ -309,7 +313,8 @@ public class LlmProviderRegistryTests
             .Contain("CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS")
             .And.Contain("CLAUDE_CODE_OVERLOADED_RETRY_MAX_DELAY_MS")
             .And.Contain("CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS")
-            .And.Contain("CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES");
+            .And.Contain("CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES")
+            .And.Contain("CLAUDE_CODE_MAX_RETRIES");
     }
 
     // Потолок параллельных агентов Workflow: только локальным провайдерам, значение из

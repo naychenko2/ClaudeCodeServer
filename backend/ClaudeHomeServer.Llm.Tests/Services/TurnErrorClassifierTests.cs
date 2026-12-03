@@ -646,6 +646,27 @@ public class TurnErrorClassifierTests
     // 429: более узкий маркер (код + фраза) решает раньше кода. До правки этот текст давал
     // RateLimit (по статусу) или None (при пустом) — провайдер долбился каждый ход.
 
+    // ===== Kimi: исчерпание квоты биллингового цикла (разбор 2026-12-03) =====
+    // Боевая формулировка Kimi приезжает с api_error_status=429. До правки ветка статусов
+    // давала RateLimit — без кулдауна, и каждый новый ход на Kimi заново пережидал повторы
+    // CLI. Маркер узкий и стоит в начале ошибки: цитата в разборе инцидента кулдаун не ставит.
+    private const string KimiMonthly =
+        "API Error: Request rejected (429) · You've reached your monthly usage limit for this billing cycle. "
+        + "Your quota will reset in the next cycle. To continue now, purchase extra usage or upgrade your plan: "
+        + "https://www.kimi.com/settings/subscription?tab=quota";
+
+    [Theory]
+    [InlineData("429", KimiMonthly, FallbackErrorClass.UsageLimit)]
+    [InlineData(null, KimiMonthly, FallbackErrorClass.UsageLimit)]
+    [InlineData("rate_limit", KimiMonthly, FallbackErrorClass.UsageLimit)]
+    [InlineData("429", "Предшествующая диагностика CLI\n" + KimiMonthly, FallbackErrorClass.UsageLimit)]
+    [InlineData("403", "Failed to authenticate. API Error: 403 You've reached your usage limit for this billing cycle.", FallbackErrorClass.UsageLimit)]
+    // Цитата в середине строки и обычный 429 — не квота.
+    [InlineData("429", "Предыдущая ошибка: " + KimiMonthly, FallbackErrorClass.RateLimit)]
+    [InlineData("429", "API Error: Request rejected (429) · Too many requests, slow down", FallbackErrorClass.RateLimit)]
+    public void KimiBillingCycleLimit_UsageLimitДоВеткиСтатусов(string? status, string text, FallbackErrorClass expected)
+        => TurnErrorClassifier.Classify(Result(status, text)).Should().Be(expected);
+
     [Theory]
     [InlineData("429", GlmQuotaSamples.ProductionError, FallbackErrorClass.UsageLimit)]
     [InlineData(null, GlmQuotaSamples.ProductionError, FallbackErrorClass.UsageLimit)]

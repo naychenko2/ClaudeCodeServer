@@ -1262,3 +1262,92 @@ test('CLI-W3 матрица: /open личного чата из p1 — один 
   });
 });
 
+
+// ── финал области: пробы ревьюера на настоящем экране (realLoader + управляемый хаб) ──
+
+test('Финал области: при задержанном Leave возвращаемся в p1 без раннего Join', async () => {
+  await reviewScreen(async ({ h, hub, submit, chooseProject }) => {
+    submit('/use p1');
+    await settle();
+    const leave = new Deferred();
+    hub.gates.set('leaveProject:p1', leave.promise);
+    try {
+      await chooseProject('Мастерская · 1 чат(ов)');
+      submit('/use p1');
+      await settle();
+      assert.deepEqual(hub.projectCalls(), ['joinProject:p1', 'leaveProject:p1']);
+      assert.deepEqual([...hub.members], ['p1']);
+      assert.equal(h.context.current.projectId, 'p1');
+      leave.resolve();
+      await settle();
+      assert.deepEqual(hub.projectCalls(), ['joinProject:p1', 'leaveProject:p1', 'joinProject:p1']);
+      assert.deepEqual([...hub.members], ['p1']);
+      assert.equal(h.context.current.projectId, 'p1');
+    } finally {
+      leave.resolve();
+    }
+  });
+});
+
+test('Финал области: /open после достоверного отказа повторяет вход ровно один раз', async () => {
+  await reviewScreen(async ({ h, hub, submit }) => {
+    hub.errors.set('joinProject:p2', new HubRejected('Вход отклонён'));
+    submit('/use p2');
+    await settle();
+    assert.equal(h.context.current.projectId, null);
+    assert.deepEqual([...hub.members], []);
+    hub.errors.delete('joinProject:p2');
+    submit('/open c20');
+    await settle();
+    assert.equal(h.context.current.chat?.id, 'c20');
+    assert.deepEqual(h.log.setProject, ['p2', 'p2']);
+    assert.deepEqual(hub.projectCalls(), ['joinProject:p2', 'joinProject:p2']);
+    assert.deepEqual([...hub.members], ['p2']);
+  });
+});
+
+test('Финал области: открытие и отмена списка чатов не отменяют принятый выбор проекта', async () => {
+  await reviewScreen(async ({ h, hub, submit, chooseProject }) => {
+    const gate = new Deferred();
+    hub.gates.set('joinProject:p2', gate.promise);
+    try {
+      await chooseProject('Мастерская · 1 чат(ов)');
+      assert.deepEqual(hub.projectCalls(), ['joinProject:p2']);
+      assert.equal(h.context.current.projectId, null);
+      submit('/chats');
+      await settle();
+      assert.ok(h.locate('Личный чат · active'), 'диалог личных чатов не открыт');
+      h.key('escape');
+      await settle();
+      assert.ok(!h.locate('Личный чат · active'), 'диалог не закрылся по Esc');
+      gate.resolve();
+      await settle();
+      assert.deepEqual([...hub.members], ['p2']);
+      assert.deepEqual(h.log.setProject, ['p2'], 'список не запрашивал смену области');
+      assert.equal(h.context.current.projectId, 'p2', 'экран обязан опубликовать подтверждённый выбор');
+    } finally {
+      gate.resolve();
+    }
+  });
+});
+
+test('Финал области: повтор в полёте разделяет отказ, но даёт одну строку ошибки', async () => {
+  await reviewScreen(async ({ h, hub, chooseProject, submit }) => {
+    const gate = new Deferred();
+    hub.gates.set('joinProject:p2', gate.promise);
+    try {
+      await chooseProject('Мастерская · 1 чат(ов)');
+      submit('/use p2');
+      await settle();
+      assert.deepEqual(h.log.setProject, ['p2', 'p2']);
+      assert.deepEqual(hub.projectCalls(), ['joinProject:p2']);
+      gate.reject(new HubRejected('Ошибка совместного входа'));
+      await settle();
+      assert.equal(h.context.current.projectId, null);
+      assert.deepEqual([...hub.members], []);
+      assert.equal(errorLines(h, 'Ошибка совместного входа'), 1);
+    } finally {
+      gate.resolve();
+    }
+  });
+});

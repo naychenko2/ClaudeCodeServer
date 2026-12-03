@@ -93,6 +93,17 @@ export class ContextStore {
   }
 
   /**
+   * Публикация подтверждённой области. Право публикации даёт исход согласования
+   * (e39de7b6), а не поколение команды: просмотр списка — `/chats`, `/projects` —
+   * поколение двигает, чтобы поздний ответ не открыл свой выбор поверх нового
+   * контекста, но принятое намерение сменить область этим не отменяет. Более поздний
+   * выбор области вытесняет цель в очереди и до этого места не доходит.
+   */
+  applyArea(patch: Pick<ContextState, 'projectId' | 'projectName' | 'chat' | 'history'>): void {
+    this.state = { ...this.state, ...patch };
+  }
+
+  /**
    * Сверенная с сервером история открытого чата (S4). Чат сверяет контроллер, поэтому
    * проверяется только совпадение id: снимок чужого чата выбранный контекст не меняет.
    */
@@ -624,9 +635,11 @@ async function requestProjectArea(
  * активным, а подтверждённое членство публикуется честно — если Leave уже снял прежнюю
  * группу, это «Личное». Область не менялась — чат и имя остаются как были.
  */
-function applyFactualArea(c: CommandContext, generation: number, area: string | null): void {
+function applyFactualArea(c: CommandContext, area: string | null): void {
   if (area === c.ctx.current.projectId) return;
-  c.ctx.apply(generation, {
+  // Факт подтверждён сервером — публикуется независимо от поколения команды: право
+  // даёт исход согласования, а не то, кем оно запрошено.
+  c.ctx.applyArea({
     projectId: area,
     projectName: area === null ? PERSONAL_LABEL : area,
     chat: null,
@@ -642,12 +655,20 @@ async function applyPersonalChoice(c: CommandContext, generation: number): Promi
   if (result !== null) {
     if (result.outcome === 'superseded') return false; // ведёт более поздний выбор
     if (result.outcome === 'refused' || result.outcome === 'unavailable') {
-      reportCommandError(c.renderer, result.error);
-      if (result.outcome === 'refused') applyFactualArea(c, generation, result.area);
+      // Итог и ошибку публикует владелец цели: присоединившийся к ней второй вызывающий
+      // (например /use, пока /projects ждёт вход) не печатает ту же строку повторно.
+      if (result.joined !== true) {
+        reportCommandError(c.renderer, result.error);
+        if (result.outcome === 'refused') applyFactualArea(c, result.area);
+      }
       return false;
     }
+    // Подтверждённую область публикует владелец: исход у наблюдателя тот же, но строку
+    // итога второй раз не печатаем.
+    if (result.joined === true) return false;
   }
-  if (!ctx.apply(generation, { projectId: null, projectName: PERSONAL_LABEL, chat: null, history: [] })) return false;
+  if (result === null && !ctx.isCurrent(generation)) return false;
+  ctx.applyArea({ projectId: null, projectName: PERSONAL_LABEL, chat: null, history: [] });
   // Строка контекста (если её держит живой контроллер) следует за выбором: тот же
   // источник правды, что и заголовок.
   c.session?.contextChanged?.();
@@ -671,12 +692,18 @@ async function applyProjectChoice(
   if (result !== null) {
     if (result.outcome === 'superseded') return false;
     if (result.outcome === 'refused' || result.outcome === 'unavailable') {
-      reportCommandError(c.renderer, result.error);
-      if (result.outcome === 'refused') applyFactualArea(c, generation, result.area);
+      // Один отказ — одна строка: владелец цели печатает её, присоединившийся молчит.
+      if (result.joined !== true) {
+        reportCommandError(c.renderer, result.error);
+        if (result.outcome === 'refused') applyFactualArea(c, result.area);
+      }
       return false;
     }
+    // Итог подтверждённого перехода публикует владелец цели.
+    if (result.joined === true) return false;
   }
-  if (!ctx.apply(generation, { projectId: choice.id, projectName: choice.name, chat: null, history: [] })) return false;
+  if (result === null && !ctx.isCurrent(generation)) return false;
+  ctx.applyArea({ projectId: choice.id, projectName: choice.name, chat: null, history: [] });
   c.session?.contextChanged?.();
   // Полный текст выбранного пункта — с id: в списке строк он не нужен, в итоге выбора — да.
   renderer.print(`Проект выбран: ${choice.name} · ${choice.id}.`, 'success');
@@ -799,8 +826,11 @@ async function applyChatProjectContext(
   if (result !== null) {
     if (result.outcome === 'superseded') return false;
     if (result.outcome === 'refused' || result.outcome === 'unavailable') {
-      reportCommandError(c.renderer, result.error);
-      if (result.outcome === 'refused') applyFactualArea(c, generation, result.area);
+      // Одна строка на отказ: присоединившийся к чужой цели её не повторяет.
+      if (result.joined !== true) {
+        reportCommandError(c.renderer, result.error);
+        if (result.outcome === 'refused') applyFactualArea(c, result.area);
+      }
       return false;
     }
   }
@@ -821,8 +851,12 @@ async function applyChatProjectContext(
     }
     if (!c.ctx.isCurrent(generation)) return false;
   }
-  c.ctx.apply(generation, { projectId, projectName: name, chat: null, history: [] });
-  c.session?.contextChanged?.();
+  // Присоединившийся к чужой цели область не публикует — это делает её владелец; чат
+  // он открывает своим поколением, а оно проверено выше.
+  if (result === null || result.joined !== true) {
+    c.ctx.applyArea({ projectId, projectName: name, chat: null, history: [] });
+    c.session?.contextChanged?.();
+  }
   return true;
 }
 

@@ -87,12 +87,20 @@ export type CatalogLiveOptions = {
  * прежнюю группу); unavailable — исход недоказан, область не публикуется, намерение
  * завершено (автоматического повтора больше нет).
  */
-export type ProjectTransitionResult =
+export type ProjectTransitionResult = (
   | { outcome: 'applied'; projectId: string | null }
   | { outcome: 'unchanged'; projectId: string | null }
   | { outcome: 'superseded'; projectId: string | null }
   | { outcome: 'refused'; projectId: string | null; area: string | null; error: Error }
-  | { outcome: 'unavailable'; projectId: string | null; area: string | null; error: Error };
+  | { outcome: 'unavailable'; projectId: string | null; area: string | null; error: Error }
+) & {
+  /**
+   * true — этот вызов присоединился к уже принятой чужой цели той же области и
+   * получил её исход как наблюдатель. Итог и строку ошибки публикует владелец цели;
+   * присоединившийся их не повторяет (иначе одно действие даёт две строки).
+   */
+  joined?: true;
+};
 
 /** Фактическое членство на текущей эпохе соединения. `unknown` — исход недоказан. */
 type Membership =
@@ -112,13 +120,19 @@ type Goal = {
    * явное действие заводит новую цель со своим бюджетом.
    */
   recoveries: number;
+  /**
+   * У цели есть вызывающий-владелец: он публикует итог и ошибку. Восстановительная
+   * цель после reconnect вызывающего не имеет; первый явный вызов, присоединившийся
+   * к ней, становится владельцем.
+   */
+  owner: boolean;
   done: { promise: Promise<ProjectTransitionResult>; resolve: (value: ProjectTransitionResult) => void };
 };
 
-function deferredGoal(projectId: string | null): Goal {
+function deferredGoal(projectId: string | null, owner: boolean): Goal {
   let resolve!: (value: ProjectTransitionResult) => void;
   const promise = new Promise<ProjectTransitionResult>((res) => { resolve = res; });
-  return { projectId, recoveries: 0, done: { promise, resolve } };
+  return { projectId, recoveries: 0, owner, done: { promise, resolve } };
 }
 
 function asError(err: unknown): Error {
@@ -217,7 +231,16 @@ export class CatalogLive {
   async setProject(projectId: string | null): Promise<ProjectTransitionResult> {
     const pending = this.#goal;
     if (pending !== null) {
-      if (pending.projectId === projectId) return pending.done.promise;
+      if (pending.projectId === projectId) {
+        // Та же цель в полёте: присоединяемся к её исходу. Владелец публикует итог и
+        // ошибку один раз; присоединившийся вызывающий получает их как наблюдатель.
+        // Цель восстановления вызывающего не имеет — первый присоединившийся и есть владелец.
+        if (!pending.owner) {
+          pending.owner = true;
+          return pending.done.promise;
+        }
+        return pending.done.promise.then((result) => ({ ...result, joined: true as const }));
+      }
       // Неподтверждённая прежняя цель вытеснена: её транспорт (если уже послан) не
       // отменяется — факт из него очередь учтёт при следующей сверке.
       this.#goal = null;
@@ -229,7 +252,7 @@ export class CatalogLive {
       this.#ensureScopeLoaded(projectId);
       return { outcome: 'unchanged', projectId };
     }
-    const goal = deferredGoal(projectId);
+    const goal = deferredGoal(projectId, true);
     this.#goal = goal;
     void this.#pump();
     return goal.done.promise;
@@ -660,7 +683,7 @@ export class CatalogLive {
     }
     if (this.#goal === null) {
       const target = this.#confirmedProjectId;
-      if (!this.#matches(target)) this.#goal = deferredGoal(target); // восстановление без вызывающего
+      if (!this.#matches(target)) this.#goal = deferredGoal(target, false); // восстановление без вызывающего
     }
     void this.#pump();
   }

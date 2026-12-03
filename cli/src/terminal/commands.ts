@@ -111,6 +111,18 @@ export class ContextStore {
     for (const listener of [...this.areaListeners]) listener();
   }
 
+  /**
+   * Уточнение имени уже опубликованной области. Позднее REST-имя — украшение, а не
+   * повторная публикация: применяется, только пока область та же, и не трогает чат
+   * (иначе поздний ответ стёр бы открытый следом чат). false — область уже сменилась,
+   * имя относится к прежнему выбору. Подписчиков не зовёт: смены области здесь нет.
+   */
+  renameArea(projectId: string | null, projectName: string): boolean {
+    if (this.state.projectId !== projectId) return false;
+    this.state = { ...this.state, projectName };
+    return true;
+  }
+
   /** Подписка на публикацию области (applyArea). Отписка идемпотентна. */
   onAreaPublished(listener: () => void): () => void {
     this.areaListeners.add(listener);
@@ -827,6 +839,9 @@ async function runChats(c: CommandContext): Promise<void> {
  *
  * Область подтверждает та же очередь, что `/use`, и для чата ТЕКУЩЕЙ области: после
  * отказа это явная повторная попытка, а совпавший факт очередь пропустит без транспорта.
+ * Публикуется она по подтверждению, НЕ дожидаясь REST за именем: пока GET в полёте,
+ * более новый выбор успевает подтвердиться, поэтому имя приходит позже украшением
+ * (renameArea) и прежнюю область не возвращает.
  * false — переход не подтвердился: чат чужой/неподтверждённой области не открываем.
  */
 async function applyChatProjectContext(
@@ -836,8 +851,6 @@ async function applyChatProjectContext(
 ): Promise<boolean> {
   const projectId = session.projectId ?? null;
   const sameArea = projectId === c.ctx.current.projectId;
-  // Шва нет (REPL, --no-tui): области-очереди нет, путь прежний.
-  const hasQueue = c.onProjectChosen !== undefined;
   const result = await requestProjectArea(c, projectId);
   if (result !== null) {
     if (result.outcome === 'superseded') return false;
@@ -851,31 +864,52 @@ async function applyChatProjectContext(
     }
   }
   // Шва нет (REPL, --no-tui): прежний путь и прежний generation-гейт всего перехода.
-  if (result === null && !c.ctx.isCurrent(generation)) return false;
+  // Там же и прежнее чтение имени: очереди нет, подтверждать нечего.
+  if (result === null) {
+    if (!c.ctx.isCurrent(generation)) return false;
+    let name = PERSONAL_LABEL;
+    if (projectId !== null) {
+      try {
+        // Имя — из того же списка, что читает /use. Отказ списка не отменяет переход:
+        // честно показываем идентификатор из SessionDto, прежний проект не подставляем.
+        name = (await projectChoices(c)).find((item) => item.id === projectId)?.name ?? projectId;
+      } catch {
+        return c.ctx.isCurrent(generation);
+      }
+      if (!c.ctx.isCurrent(generation)) return false;
+    }
+    c.ctx.applyArea({ projectId, projectName: name, chat: null, history: [] });
+    c.session?.contextChanged?.();
+    return c.ctx.isCurrent(generation);
+  }
   // Подтверждённую область очередь публикует независимо от поколения открытия чата:
   // список чатов и новый выбор двигают поколение, но принятое намерение сменить область
   // этим не отменяется. Поколение решает только сам чат — его право проверяется в конце.
   if (sameArea) return c.ctx.isCurrent(generation); // область та же: имя не перевыдумываем
-  let name: string;
-  if (projectId === null) {
-    name = PERSONAL_LABEL;
-  } else {
-    try {
-      // Имя — из того же списка, что читает /use. Отказ списка не отменяет переход:
-      // честно показываем идентификатор из SessionDto, прежний проект не подставляем.
-      name = (await projectChoices(c)).find((item) => item.id === projectId)?.name ?? projectId;
-    } catch {
-      // REPL без очереди: прежний контекст, чат всё равно открывается (граница --no-tui).
-      if (!hasQueue) return c.ctx.isCurrent(generation);
-      name = projectId;
-    }
-    if (result === null && !c.ctx.isCurrent(generation)) return false;
-  }
   // Присоединившийся к чужой цели область не публикует — это делает её владелец; чат
   // он открывает своим поколением, а оно проверено ниже.
-  if (result === null || result.joined !== true) {
-    c.ctx.applyArea({ projectId, projectName: name, chat: null, history: [] });
+  const published = result.joined !== true;
+  // Публикуем сразу, НЕ дожидаясь REST за именем: пока GET в полёте, более новый выбор
+  // области успевает подтвердиться, и поздняя публикация вернула бы прежний проект.
+  if (published) {
+    c.ctx.applyArea({
+      projectId,
+      projectName: projectId === null ? PERSONAL_LABEL : projectId,
+      chat: null,
+      history: [],
+    });
     c.session?.contextChanged?.();
+  }
+  // Имя — украшение уже опубликованной области: поздний ответ обновляет только подпись
+  // и только пока область та же; ни область, ни чат он не трогает.
+  if (published && projectId !== null) {
+    const areaId = projectId;
+    void projectChoices(c)
+      .then((items) => items.find((item) => item.id === areaId)?.name ?? areaId)
+      .catch(() => areaId)
+      .then((name) => {
+        c.ctx.renameArea(areaId, name);
+      });
   }
   return c.ctx.isCurrent(generation);
 }

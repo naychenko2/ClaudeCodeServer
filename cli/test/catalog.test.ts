@@ -1064,11 +1064,14 @@ function errorLines(h: ReviewFixture['h'], text: string): number {
   return h.frameText().split(text).length - 1;
 }
 
-async function reviewScreen(run: (fixture: ReviewFixture) => Promise<void>): Promise<void> {
+async function reviewScreen(
+  run: (fixture: ReviewFixture) => Promise<void>,
+  gateFetch: (url: string) => Promise<void> | null = () => null,
+): Promise<void> {
   const hub = new MembershipHub();
   const { live, api } = makeLive({ hub });
   await live.start();
-  const h = makeJvHarness({ width: 120, height: 40, realLoader: live });
+  const h = makeJvHarness({ width: 120, height: 40, realLoader: live, gateFetch });
   const submit = (line: string): void => {
     h.app.focusComposer();
     h.typeText(line);
@@ -1411,4 +1414,31 @@ test('Финал публикации: отмена /chats при /open отме
       join.resolve();
     }
   });
+});
+
+test('Финал публикации: позднее имя проекта из /open не откатывает более новый выбор', async () => {
+  const nameResponse = new Deferred();
+  let projectReads = 0;
+  await reviewScreen(async ({ h, hub, submit, chooseProject }) => {
+    try {
+      submit('/open c20');
+      await settle();
+      assert.equal(projectReads, 1, 'запрос имени проекта из /open не начался');
+      assert.deepEqual([...hub.members], ['p2']);
+      await chooseProject('AI Home · 2 чат(ов)');
+      assert.deepEqual(h.log.setProject, ['p2', 'p1']);
+      assert.deepEqual(hub.projectCalls(), ['joinProject:p2', 'leaveProject:p2', 'joinProject:p1']);
+      assert.equal(h.context.current.projectId, 'p1');
+      assert.equal(h.app['catalogBinding'].selectedScope(), projectScopeKey('p1'));
+      nameResponse.resolve();
+      await settle();
+      assert.equal(h.context.current.chat, null, 'устаревший чат не должен открыться');
+      assert.deepEqual(
+        { context: h.context.current.projectId, navigator: h.app['catalogBinding'].selectedScope(), groups: [...hub.members] },
+        { context: 'p1', navigator: projectScopeKey('p1'), groups: ['p1'] },
+      );
+    } finally {
+      nameResponse.resolve();
+    }
+  }, (url) => new URL(url).pathname === '/api/projects' && ++projectReads === 1 ? nameResponse.promise : null);
 });

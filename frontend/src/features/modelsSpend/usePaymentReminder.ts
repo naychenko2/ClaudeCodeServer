@@ -20,12 +20,14 @@ const VISIBILITY_MIN_MS = 5 * 60_000; // возврат в видимую вкл
 
 export interface PaymentReminderData {
   due: ReminderDue[]; // только видимые строки (daysUntil ≤ 1) — их отбирает visibleDue
-  fromCache: boolean; // показ из кэша (подпись «данные на HH:MM» — в К5)
+  fromCache: boolean; // показ из кэша (подпись «данные на HH:MM» — cacheCaption по asOf)
+  // Момент расчёта ответа (ISO UTC): живого или кэша — из него строится подпись кэша
+  asOf: string;
 }
 
 export interface PaymentReminderHandle {
   data: PaymentReminderData | null;
-  // Внеочередной опрос после close-period (макет §8); в К4 не вызывается — подтверждение в К5
+  // Внеочередной опрос после подтверждённой оплаты (макет §8)
   refresh: () => void;
 }
 
@@ -55,7 +57,7 @@ export function usePaymentReminder(): PaymentReminderHandle {
       if (!aliveRef.current || !shouldApply(generation, generationRef.current)) return;
       // успех: показываем живые строки и пишем кэш (asOf + due + savedAt — форма макета §8)
       const due = visibleDue(res.due ?? []);
-      setData({ due, fromCache: false });
+      setData({ due, fromCache: false, asOf: res.asOf ?? '' });
       const cache: ReminderCache = { asOf: res.asOf, due: res.due ?? [], savedAt: Date.now() };
       try {
         localStorage.setItem(REMINDER_CACHE_KEY, JSON.stringify(cache));
@@ -72,7 +74,7 @@ export function usePaymentReminder(): PaymentReminderHandle {
       // ошибка сети: показываем кэш, если он свежий (TTL 24 ч); старше — молчим
       const cached = parseCache(localStorage.getItem(REMINDER_CACHE_KEY));
       if (cached && cacheFresh(cached.savedAt, Date.now())) {
-        setData({ due: visibleDue(cached.due), fromCache: true });
+        setData({ due: visibleDue(cached.due), fromCache: true, asOf: cached.asOf });
       } else {
         setData(null);
       }

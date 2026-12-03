@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
-  cacheFresh, parseCache, reminderTone, shouldApply, singleReminderView, visibleDue,
+  applyClosePeriod, barLayout, cacheCaption, cacheFresh, multiReminderView, nextPeriodDate,
+  parseCache, reminderCaption, reminderTone, shouldApply, singleReminderView, visibleDue, worstTone,
   REMINDER_CACHE_TTL_MS, type ReminderCache,
 } from '../paymentReminder';
-import type { ReminderDue } from '../../spend/types';
+import type { PlanForecastDto, PlansResponse, ReminderDue } from '../../spend/types';
 
 // Каркас полосы-напоминания (макет spend-payment-reminder.md §3–§5, §8): чистые
 // функции — отбор видимых строк, тон, дословность текстов §5, разбор и свежесть кэша,
@@ -141,5 +142,149 @@ describe('shouldApply — применяется только последнее
     expect(shouldApply(1, 2)).toBe(false);
     // сам второй — принят
     expect(shouldApply(2, 2)).toBe(true);
+  });
+});
+
+describe('worstTone — тон сводки по худшей строке', () => {
+  it('сегодня/завтра — warning; просрочка в любой строке — danger', () => {
+    expect(worstTone([dueRow({ daysUntil: 1 }), dueRow({ daysUntil: 0 })])).toBe('warning');
+    expect(worstTone([dueRow({ daysUntil: 1 }), dueRow({ daysUntil: -4 })])).toBe('danger');
+  });
+
+  it('порядок входа не важен: худший daysUntil ищется по всем строкам', () => {
+    expect(worstTone([dueRow({ daysUntil: -4 }), dueRow({ daysUntil: 1 })])).toBe('danger');
+  });
+});
+
+describe('multiReminderView — сводка нескольких оплат (§5)', () => {
+  const many = (days: number[]) => days.map((d, i) => dueRow({ daysUntil: d, key: `p${i}` }));
+
+  it('«3 оплаты ждут подтверждения» + «просрочена 1 · сегодня 1 · завтра 1», подтверждения нет', () => {
+    const v = multiReminderView(many([-2, 0, 1]));
+    expect(v.title).toBe('3 оплаты ждут подтверждения');
+    expect(v.description).toBe('просрочена 1 · сегодня 1 · завтра 1');
+    expect(v.confirmable).toBe(false);
+  });
+
+  it('счёт по тонам, а не по входу: порядок групп фиксирован при любом порядке строк', () => {
+    expect(multiReminderView(many([1, -1, 0])).description).toBe('просрочена 1 · сегодня 1 · завтра 1');
+    expect(multiReminderView(many([0, 1])).description).toBe('сегодня 1 · завтра 1');
+  });
+
+  it('нулевых групп нет: только завтра — «завтра 2»', () => {
+    const v = multiReminderView(many([1, 1]));
+    expect(v.title).toBe('2 оплаты ждут подтверждения');
+    expect(v.description).toBe('завтра 2');
+  });
+
+  it('несколько просроченных считаются одной группой', () => {
+    expect(multiReminderView(many([-1, -3])).description).toBe('просрочена 2');
+  });
+
+  it('склонение числа: 5 оплат / 21 оплата', () => {
+    expect(multiReminderView(many(Array.from({ length: 5 }, () => 0))).title).toBe('5 оплат ждут подтверждения');
+    expect(multiReminderView(many(Array.from({ length: 21 }, () => 0))).title).toBe('21 оплата ждут подтверждения');
+  });
+
+  it('aria-label: заголовок и перечисление через запятую (не «·», который читается паузой)', () => {
+    expect(multiReminderView(many([-1, 1])).ariaLabel)
+      .toBe('Напоминание об оплате: 2 оплаты ждут подтверждения: просрочена 1, завтра 1');
+  });
+});
+
+describe('cacheCaption — «данные на HH:MM» (§5)', () => {
+  const p = (n: number) => String(n).padStart(2, '0');
+
+  it('asOf (ISO-UTC) показывается локальным временем браузера, с ведущим нулём', () => {
+    const iso = '2026-12-03T10:07:00Z';
+    const d = new Date(iso);
+    expect(cacheCaption(iso)).toBe(`данные на ${p(d.getHours())}:${p(d.getMinutes())}`);
+  });
+
+  it('нечитаемый asOf — пустая строка: подписи нет, полосу не роняем', () => {
+    expect(cacheCaption('')).toBe('');
+    expect(cacheCaption('не дата')).toBe('');
+  });
+
+  it('подпись — только при показе из кэша: живой ответ подписи не имеет (§3)', () => {
+    const iso = '2026-12-03T10:07:00Z';
+    const d = new Date(iso);
+    expect(reminderCaption(true, iso)).toBe(`данные на ${p(d.getHours())}:${p(d.getMinutes())}`);
+    expect(reminderCaption(false, iso)).toBe('');
+  });
+});
+
+describe('barLayout — раскладка по ширине (§7)', () => {
+  it('1280 — одна строка и широкая подпись «Оплачено — новый период»', () => {
+    expect(barLayout(1280)).toEqual({ twoLine: false, confirmLabel: 'Оплачено — новый период', ghostAsIcon: false, confirmFullWidth: false });
+  });
+
+  it('700 — одна строка, короткая «Оплачено», текстовый ghost', () => {
+    expect(barLayout(700)).toEqual({ twoLine: false, confirmLabel: 'Оплачено', ghostAsIcon: false, confirmFullWidth: false });
+  });
+
+  it('360 — две строки, кнопка на всю ширину, ghost — квадратная иконка', () => {
+    expect(barLayout(360)).toEqual({ twoLine: true, confirmLabel: 'Оплачено', ghostAsIcon: true, confirmFullWidth: true });
+  });
+
+  it('границы ровно по макету: 600/601 и 1199/1200', () => {
+    expect(barLayout(600).twoLine).toBe(true);
+    expect(barLayout(601).twoLine).toBe(false);
+    expect(barLayout(1199).confirmLabel).toBe('Оплачено');
+    expect(barLayout(1200).confirmLabel).toBe('Оплачено — новый период');
+  });
+});
+
+describe('nextPeriodDate — предварительная дата для подписи диалога (§5)', () => {
+  it('месяц: 15 декабря → 15 января следующего года', () => {
+    expect(nextPeriodDate('2026-12-15', 'month')).toBe('2027-01-15');
+  });
+
+  it('неделя и год: +7 дней и +1 год', () => {
+    expect(nextPeriodDate('2026-12-28', 'week')).toBe('2027-01-04');
+    expect(nextPeriodDate('2026-12-15', 'year')).toBe('2027-12-15');
+  });
+
+  it('клиппинг дня на конец месяца, как AddMonths/AddYears в бэке', () => {
+    expect(nextPeriodDate('2026-01-31', 'month')).toBe('2026-02-28');
+    expect(nextPeriodDate('2024-02-29', 'year')).toBe('2025-02-28');
+  });
+
+  it('неизвестный период и битая дата — null: дату не выдумываем', () => {
+    expect(nextPeriodDate('2026-12-15', 'десятилетие')).toBeNull();
+    expect(nextPeriodDate('не дата', 'month')).toBeNull();
+  });
+});
+
+describe('applyClosePeriod — дата тоста из ответа close-period (§5)', () => {
+  const row = (over: Partial<PlanForecastDto> = {}): PlanForecastDto => ({
+    kind: 'provider', key: 'deepseek', displayName: 'DeepSeek', hasPlan: true,
+    autoRenew: true, nextPaymentDate: '2027-01-15', ...over,
+  });
+  const resp = (plans: PlanForecastDto[]): PlansResponse => ({ analyticsAvailable: true, plans, candidates: [] });
+
+  it('дата того же плана (kind+key), а не первой строки ответа', () => {
+    const r = resp([row({ key: 'other', nextPaymentDate: '2026-12-20' }), row()]);
+    expect(applyClosePeriod(r, 'provider', 'deepseek')).toBe('2027-01-15');
+  });
+
+  it('плана другого kind в своей строке нет — берётся совпадение по kind и key', () => {
+    const r = resp([row({ kind: 'subscription' }), row()]);
+    expect(applyClosePeriod(r, 'provider', 'deepseek')).toBe('2027-01-15');
+  });
+
+  it('плана в ответе нет (его сняли) или даты нет — null: тост без даты', () => {
+    expect(applyClosePeriod(resp([]), 'provider', 'deepseek')).toBeNull();
+    expect(applyClosePeriod(resp([row({ nextPaymentDate: null })]), 'provider', 'deepseek')).toBeNull();
+  });
+
+  it('гонка подтверждений: опоздавший ответ раннего close-period не применяется — тот же shouldApply', () => {
+    // первое подтверждение (gen=1) отвечает после второго (gen=2): его дата не идёт в тост
+    const gen = 2;
+    const late = applyClosePeriod(resp([row({ nextPaymentDate: '2026-12-20' })]), 'provider', 'deepseek');
+    expect(shouldApply(1, gen)).toBe(false);
+    // принятое поколение — своё
+    expect(shouldApply(2, gen)).toBe(true);
+    expect(shouldApply(1, gen) ? late : null).toBeNull();
   });
 });

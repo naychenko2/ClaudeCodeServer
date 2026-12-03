@@ -419,6 +419,18 @@ export type PlanPeriod = 'week' | 'month' | 'year';
 export type PlanRemainingSource = 'balance' | 'manual' | 'computed';
 export type PlanRateBasis = 'balance' | 'spend';
 
+// Модель оплаты провайдера (волна 2, ProviderBillingModels): «как провайдер платит» —
+// фиксированной подпиской или по расходу. Отдельная ось от PlanKind («чей это план»);
+// null в строке — «выбор не сделан», это не третий тариф и не дефолт.
+export type ProviderBillingModel = 'subscription' | 'usage';
+
+// Причины состояния плана (ProviderBillingResolver.Reason*): активной проекции нет до
+// явного шага админа. Текст человеку собирает фронт по коду (REASON_TEXT в plans.ts),
+// диагноз из чисел не выводит
+export type PlanReasonCode =
+  | 'billing_model_required' | 'billing_model_not_selected' | 'billing_key_gone'
+  | 'billing_unit_not_allowed' | 'billing_cycle_incomplete';
+
 // Закрытый период плана (строка истории, добавляется только явным «Оплачено — новый
 // период»); значения — на момент закрытия, их позже не восстановить
 export interface PlanClosedPeriodDto {
@@ -471,11 +483,22 @@ export interface PlanForecastDto {
   // Дата следующей оплаты «ГГГГ-ММ-ДД»; двигает её только явный close-period
   nextPaymentDate?: string | null;
   limit?: number | null;
+  // Дата начала отсчёта лимита (режим «по расходу») — не «дата пополнения»:
+  // планового пополнения здесь нет
+  limitStartDate?: string | null;
   autoRenew: boolean;
   // Момент последней правки (ISO UTC) — версия оптимистической конкуренции: свежая
   // правка из GET отдаётся обратно в PUT/DELETE/close-period
   updatedAt?: string | null;
   closedPeriods?: PlanClosedPeriodDto[] | null;
+  // Модель оплаты и её версия — из резолвера, не из имени вида (волна 2). null model —
+  // выбор не сделан: для существующего плана это прежний режим (режим совместимости)
+  model?: ProviderBillingModel | string | null;
+  modelVersion?: string | null;
+  // Состояние требует явного шага админа (выбор модели, чужая матрице единица, неполный
+  // набор, выбывший ключ): ни прогноза, ни закрытия периода к такой строке нет
+  requiresConfirmation?: boolean;
+  reason?: PlanReasonCode | string | null;
   // Код статуса от сервера; неизвестный фронт читает нейтрально, без падения
   verdict?: PlanVerdictCode | string | null;
   remainingSource?: PlanRemainingSource | null;
@@ -498,11 +521,17 @@ export interface PlanForecastDto {
 }
 
 // Кандидат для нового плана: провайдер или подписка без завёденного плана. Отдельного
-// запроса кандидатов нет — приходят этим же ответом
+// запроса кандидатов нет — приходят этим же ответом. Матрицу кандидат несёт с волны 2:
+// эффективную модель, её версию, круг единиц и требование выбора — клиент не выводит их
+// из имени вида (круг единиц в редакторе — ровно allowedUnits)
 export interface PlanCandidateDto {
   kind: PlanKind;
   key: string;
   displayName: string;
+  model?: ProviderBillingModel | string | null;
+  modelVersion?: string | null;
+  allowedUnits?: PlanUnit[];
+  requiresModel?: boolean;
 }
 
 // Ответ GET /api/usage/plans (и тот же срез после PUT/DELETE/close-period).
@@ -548,18 +577,52 @@ export interface ReminderDue {
 
 // Тело PUT /api/usage/plans/{kind}/{key}: поля плана (составной ключ — в пути) +
 // updatedAt хранимой правки для конкуренции (новый план — без него; расхождение — 409
-// plan_conflict). Тело close-period — только updatedAt
+// plan_conflict). Тело close-period — только updatedAt.
+// С волны 2: дата и период — пара оплаченного цикла, у режима «по расходу» их нет вовсе
+// (их отсутствие — режим, а не ошибка формы); modelUpdatedAt — версия настройки оплаты,
+// которую видел редактор (тот же оптимистический контракт: форма после смены модели не
+// должна сохранить прежние условия — 409 без записи, форма перечитывает срез)
 export interface PlanUpsertDto {
   displayName?: string | null;
   unit?: PlanUnit | null;
   currency?: string | null;
   amount?: number | null;
   period?: PlanPeriod | null;
-  nextPaymentDate: string;
+  nextPaymentDate?: string | null;
   limit?: number | null;
+  limitStartDate?: string | null;
   remaining?: number | null;
   remainingAsOf?: string | null;
   autoRenew?: boolean | null;
+  updatedAt?: string | null;
+  modelUpdatedAt?: string | null;
+}
+
+// ===== Модель оплаты провайдера (волна 2, /api/usage/provider-billing) =====
+// Строка админского среза «кто по подписке, кто по расходу». Безопасный DTO без ключей
+// доступа, URL и env — их в типе нет по построению. model=null — «выбор не сделан»;
+// suggestion — предложение из машинной конфигурации, только для известных ненастроенных
+// ключей, само ничего не записывает; updatedAt — версия записи (для PUT) или null.
+export interface ProviderBillingRowDto {
+  key: string;
+  displayName: string;
+  // «Подключён» = живой провайдер (ключ доступа + базовый URL): без него выбор модели
+  // доступен, план и баланс — нет
+  connected: boolean;
+  model: ProviderBillingModel | string | null;
+  updatedAt: string | null;
+  suggestion: ProviderBillingModel | string | null;
+}
+
+// Ответ GET /api/usage/provider-billing (и тот же срез после PUT)
+export interface ProviderBillingSliceDto {
+  providers: ProviderBillingRowDto[];
+}
+
+// Тело PUT /api/usage/provider-billing/{key}: модель + версия хранимой записи
+// (первый выбор — без updatedAt; расхождение — 409 billing_conflict без изменения)
+export interface ProviderBillingSetBody {
+  model: ProviderBillingModel;
   updatedAt?: string | null;
 }
 

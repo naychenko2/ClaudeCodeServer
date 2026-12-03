@@ -17,7 +17,8 @@
 
 import { describe, it, expect } from 'vitest';
 import { planUpsertBody, type PlanDraft } from '../PlanEditorDialog';
-import type { PlanForecastDto } from '../../spend/types';
+import { allowedUnitsFor } from '../plans';
+import type { PlanCandidateDto, PlanForecastDto } from '../../spend/types';
 
 // Локальная 2026-12-03 — та же точка отсчёта, которую диалог получает как `today`
 const TODAY = new Date(2026, 11, 3);
@@ -32,6 +33,10 @@ const draft = (over: Partial<PlanDraft> = {}): PlanDraft => ({
   limit: '100',
   remaining: '40',
   autoRenew: true,
+  // Волна 2: источник остатка режима расхода и его даты (в mode «подписка» не участвуют)
+  usageSource: '',
+  remainingDate: '',
+  limitStartDate: '',
   ...over,
 });
 
@@ -111,5 +116,94 @@ describe('planUpsertBody — computed не замерзает как ручно�
     const b = planUpsertBody(draft(), { ...editing, remainingSource: 'manual' }, draft(), [], TODAY);
     expect(b.remaining).toBe(40);
     expect(b.remainingAsOf).toBe('2026-11-20');
+  });
+});
+
+// Волна 2 (К1, с1): режим «по расходу» определяется model в ответе (не именем и не
+// наличием даты): дата/период/сумма/автопродления в теле нет — их отсутствие это
+// режим, а не ошибка формы; сохранённые условия цикла держит merge стора.
+// modelUpdatedAt — версия настройки, которую видел редактор (тот же оптимистический
+// контракт, что updatedAt плана)
+describe('W2-К1: тело плана режима «по расходу»', () => {
+  const usageEditing: PlanForecastDto = {
+    ...editing, model: 'usage', modelVersion: '2026-12-02T09:00:00Z',
+  };
+  const usageDraft = (over: Partial<PlanDraft> = {}): PlanDraft => draft({ usageSource: 'manual', remainingDate: '2026-11-20', ...over });
+
+  it('расход сохраняется без даты оплаты, периода, суммы и автопродления', () => {
+    const b = planUpsertBody(usageDraft(), usageEditing, usageDraft(), [], TODAY);
+    expect(b.nextPaymentDate).toBeNull();
+    expect(b.period).toBeNull();
+    expect(b.amount).toBeNull();
+    expect(b.autoRenew).toBeNull();
+    // единица этой волны — только деньги USD
+    expect(b.unit).toBe('money');
+    expect(b.currency).toBe('USD');
+    expect(b.modelUpdatedAt).toBe('2026-12-02T09:00:00Z');
+  });
+
+  it('ручная пара расхода: остаток и явная дата фиксации (не «сегодня»)', () => {
+    const d = usageDraft({ remaining: '40', remainingDate: '2026-11-20' });
+    const b = planUpsertBody(d, usageEditing, d, [], TODAY);
+    expect(b.remaining).toBe(40);
+    expect(b.remainingAsOf).toBe('2026-11-20');
+  });
+
+  it('пара «лимит с даты»: лимит и дата начала; несказанный ручной untouched сохраняется', () => {
+    const d = usageDraft({ usageSource: 'limit', limit: '120', limitStartDate: '2026-11-01' });
+    const b = planUpsertBody(d, usageEditing, d, [], TODAY);
+    expect(b.limit).toBe(120);
+    expect(b.limitStartDate).toBe('2026-11-01');
+    // ручной не в выбранной паре, но не трогался — как ручное уходит только сохранённый ручной
+    expect(b.remaining).toBe(40);
+    expect(b.remainingAsOf).toBe('2026-11-20');
+  });
+
+  it('источник «баланс провайдера»: ни своей пары — несказанные поля не трогает', () => {
+    const balanceEditing: PlanForecastDto = { ...usageEditing, remainingSource: 'balance', remaining: 7 };
+    const d = usageDraft({ usageSource: 'balance', remaining: '40', remainingDate: '2026-11-20' });
+    const b = planUpsertBody(d, balanceEditing, d, [], TODAY);
+    // untouched + не выбранный источник → null: balance merge не замораживает как ручной
+    expect(b.remaining).toBeNull();
+    expect(b.remainingAsOf).toBeNull();
+    expect(b.limit).toBe(100); // сохранённый лимит untouched — не трогается
+  });
+
+  it('modelUpdatedAt нового плана — из кандидата (версию видел редактор)', () => {
+    const cands: PlanCandidateDto[] = [{
+      kind: 'provider', key: 'glm', displayName: 'GLM',
+      model: 'usage', modelVersion: '2026-12-02T09:00:00Z', allowedUnits: ['money'], requiresModel: false,
+    }];
+    const d = usageDraft();
+    const b = planUpsertBody(d, undefined, d, cands, TODAY);
+    expect(b.modelUpdatedAt).toBe('2026-12-02T09:00:00Z');
+  });
+
+  it('подписка и совместимость — прежняя пара даты/периода плюс версия настройки', () => {
+    const subModel: PlanForecastDto = { ...editing, model: 'subscription', modelVersion: '2026-12-01T09:00:00Z' };
+    const b = planUpsertBody(draft(), subModel, draft(), [], TODAY);
+    expect(b.nextPaymentDate).toBe('2026-12-10');
+    expect(b.period).toBe('month');
+    expect(b.modelUpdatedAt).toBe('2026-12-01T09:00:00Z');
+    // без записи настройки версии нечего сверять — null, не выдуманная
+    expect(planUpsertBody(draft(), editing, draft(), [], TODAY).modelUpdatedAt).toBeNull();
+  });
+});
+
+// К1, с1: «изменение allowedUnits и статуса в мок-ответе меняет форму без переименования
+// провайдера» — круг единиц редактора берётся из ответа, имя на него не влияет
+describe('W2-К1: круг единиц — из ответа, не из имени', () => {
+  it('allowedUnits кандидата берётся как есть (свой круг модели не пересчитывает)', () => {
+    expect(allowedUnitsFor('provider', 'subscription', ['tokens'])).toEqual(['tokens']);
+    expect(allowedUnitsFor('provider', 'usage', ['money'])).toEqual(['money']);
+  });
+  it('тот же ключ при другой модели — другой круг; без выбора — прежний круг волны 1', () => {
+    expect(allowedUnitsFor('provider', 'usage')).toEqual(['money']);
+    expect(allowedUnitsFor('provider', 'subscription')).toEqual(['money', 'tokens', 'requests']);
+    expect(allowedUnitsFor('provider', null)).toEqual(['money', 'tokens', 'requests']);
+  });
+  it('аккаунт Claude — только окна, при любой модели', () => {
+    expect(allowedUnitsFor('subscription', 'usage')).toEqual(['quota']);
+    expect(allowedUnitsFor('subscription', null)).toEqual(['quota']);
   });
 });

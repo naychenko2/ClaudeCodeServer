@@ -1,5 +1,5 @@
 import { request } from '../../lib/offline';
-import type { ModelUnavailableMark, PlanKind, PlanUpsertDto, PlansResponse, ReminderResponse, SpendBadgeResponse, SpendOverviewResponse, SpendPivotResponse, SpendTaskPromptResponse, SpendTurnDetailResponse, SpendTurnsResponse, SpendWidgetResponse, UsageResponse } from './types';
+import type { ModelUnavailableMark, PlanKind, PlanUpsertDto, PlansResponse, ProviderBillingSetBody, ProviderBillingSliceDto, ReminderResponse, SpendBadgeResponse, SpendOverviewResponse, SpendPivotResponse, SpendTaskPromptResponse, SpendTurnDetailResponse, SpendTurnsResponse, SpendWidgetResponse, UsageResponse } from './types';
 
 // Методы REST расхода токенов и лимитов подписок; lib/api.ts подмешивает их в объект api
 // spread'ом (адреса api.usage / api.spend остаются прежними).
@@ -55,5 +55,16 @@ export const spendApi = {
     closePeriod: (kind: PlanKind, key: string, updatedAt?: string | null) =>
       request<PlansResponse>(`/usage/plans/${encodeURIComponent(kind)}/${encodeURIComponent(key)}/close-period`,
         { method: 'POST', body: JSON.stringify({ updatedAt: updatedAt ?? null }) }),
+  },
+
+  // Модель оплаты провайдера (волна 2, ProviderBillingController): админский срез
+  // «кто по подписке, кто по расходу» и запись выбора по ключу. Тот же контракт
+  // конкуренции, что у планов: PUT несёт updatedAt хранимой записи (первый выбор —
+  // без него), 409 billing_conflict без изменения; mutating-ответ — свежий срез целиком.
+  providerBilling: {
+    get: () => request<ProviderBillingSliceDto>('/usage/provider-billing'),
+    set: (key: string, body: ProviderBillingSetBody) =>
+      request<ProviderBillingSliceDto>(`/usage/provider-billing/${encodeURIComponent(key)}`,
+        { method: 'PUT', body: JSON.stringify(body) }),
   },
 };

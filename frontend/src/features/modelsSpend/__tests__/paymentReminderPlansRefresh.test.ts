@@ -128,7 +128,11 @@ async function settle(times = 20): Promise<void> {
   for (let i = 0; i < times; i++) await act(async () => { await Promise.resolve(); });
 }
 
-const joined = (c: Node): string => textNodes(c).map(t => t.trim()).filter(Boolean).join(' ');
+// Modal (диалог настройки) рендерится порталом в document.body — поиск ведётся и в
+// контейнере, и в body: содержимое полосы — в контейнере, содержимое диалога — в body
+const bodyNode = (): Node => (globalThis as unknown as { document: { body: Node } }).document.body;
+
+const joined = (c: Node): string => [...textNodes(c), ...textNodes(bodyNode())].map(t => t.trim()).filter(Boolean).join(' ');
 
 // Кнопка по её тексту: текст → ближайший BUTTON-предок → его onClick из reactProps
 // (тот же хелпер, что в quotasPlansRace.test.ts)
@@ -144,7 +148,10 @@ function clickByText(c: Node, text: string): void {
     }
     for (const ch of x.childNodes) walk(ch);
   };
-  walk(c);
+  // сначала диалог (портал в body), потом фон: «Повторить» диалога не должно
+  // схлопываться с одноимённой кнопкой баннера ошибки
+  walk(bodyNode());
+  if (!btn) walk(c);
   const p = reactProps(btn!) as { onClick?: (e: unknown) => void };
   act(() => { p.onClick!(undefined); });
 }
@@ -155,6 +162,116 @@ const dialog = () => dialogHolder.props as { onApplied: (resp: PlansResponse) =>
 afterEach(() => {
   for (const root of roots.splice(0)) void root.unmount();
   uninstallFakeDom();
+});
+
+// W2-К1, с3: подтверждение модели оплаты («по подписке» → «по расходу») — та же
+// обязательность перечитывания, что у мутации плана: после успеха обновляются и срез
+// планов, и глобальная полоса, без перезагрузки страницы; датированная строка уходит
+// (сервер при режиме расхода её не даёт). 409 — данные не меняются оптимистически:
+// ни нового среза, ни новой полосы, пока админ явно не перечитал.
+const BILLING_URL = '/usage/provider-billing';
+
+const billingRow = (over: Record<string, unknown> = {}) => ({
+  key: 'deepseek', displayName: 'DeepSeek', connected: true,
+  model: 'subscription', updatedAt: '2026-12-01T09:00:00Z', suggestion: null,
+  ...over,
+});
+const billingSlice = (providers: unknown[]) => ({ providers });
+
+// gate() исходного файла держит только resolve; PUT-ответам нужен и reject
+type Gate2 = { p: Promise<unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void };
+function gate2(): Gate2 {
+  let resolve!: (v: unknown) => void;
+  let reject!: (e: unknown) => void;
+  const p = new Promise<unknown>((res, rej) => { resolve = res; reject = rej; });
+  return { p, resolve, reject };
+}
+let billingGates: Gate2[] = [];
+let putBillingGates: Gate2[] = [];
+
+// нативный Select диалога: поиск по title поля (диалог — в body портала)
+function selectTo(c: Node, title: string, value: string): void {
+  const s = (c.querySelector(`[title="${title}"]`) ?? bodyNode().querySelector(`[title="${title}"]`))!;
+  const p = reactProps(s) as { onChange?: (e: unknown) => void };
+  act(() => { p.onChange!({ target: { value } }); });
+}
+
+async function confirmUsageModel(c: Node): Promise<void> {
+  clickByText(c, 'Настроить модель оплаты');
+  await settle();
+  expect(joined(c), 'диалог настройки не открылся').toContain('Модель оплаты провайдера');
+  selectTo(c, 'Провайдер', 'deepseek');
+  await settle();
+  selectTo(c, 'Модель оплаты', 'usage');
+  await settle();
+  clickByText(c, 'Подтвердить смену');
+  await settle();
+  expect(putBillingGates.length, 'PUT настройки не ушёл').toBe(1);
+}
+
+describe('W2-К1 с3: подтверждение модели оплаты перечитывает срез и полосу', () => {
+  beforeEach(() => {
+    billingGates = [];
+    putBillingGates = [];
+    request.mockImplementation((url: string, opts?: { method?: string }) => {
+      if (url === '/auth/me') return Promise.resolve(ME);
+      if (url === '/usage/plans') return Promise.resolve(sliceOf());
+      if (url === REMINDER_URL) { const g = gate(); reminderGates.push(g); return g.p; }
+      if (url === BILLING_URL) { const g = gate2(); billingGates.push(g); return g.p; }
+      if ((opts as { method?: string })?.method === 'PUT' && typeof url === 'string' && url.startsWith(BILLING_URL)) {
+        const g = gate2(); putBillingGates.push(g); return g.p;
+      }
+      return Promise.reject(new Error('offline'));
+    });
+  });
+
+  it('успешная смена модели → новый запрос среза планов и напоминаний; датированная строка уходит', async () => {
+    const c = renderScene();
+    await settle();
+    billingGates[0].resolve(billingSlice([billingRow()]));
+    await settle();
+    expect(reminderCalls()).toBe(1);
+    reminderGates[0].resolve(reminderResp([dueTomorrow]));
+    await settle();
+    expect(barNode(c), 'полосы нет до смены модели').not.toBeNull();
+    expect(joined(c)).toContain('Оплата завтра');
+    const plansCallsBefore = request.mock.calls.filter(([u]) => u === '/usage/plans').length;
+
+    await confirmUsageModel(c);
+    putBillingGates[0].resolve(billingSlice([billingRow({ model: 'usage', updatedAt: '2026-12-03T12:00:00Z' })]));
+    await settle();
+
+    // Без перезагрузки страницы: срез планов и полоса перечитаны сами
+    expect(request.mock.calls.filter(([u]) => u === '/usage/plans').length, 'срез планов не перечитан').toBe(plansCallsBefore + 1);
+    expect(reminderCalls(), 'полоса не перечитана после смены модели').toBe(2);
+    // Сервер при режиме расхода датированной строки не даёт
+    reminderGates[1].resolve(reminderResp([]));
+    await settle();
+    expect(barNode(c), 'датированная строка осталась при режиме расхода').toBeNull();
+    expect(joined(c)).not.toContain('Оплата завтра');
+  });
+
+  it('409: данные не меняются оптимистически — ни нового среза, ни новой полосы, без автоповтора', async () => {
+    const c = renderScene();
+    await settle();
+    billingGates[0].resolve(billingSlice([billingRow()]));
+    await settle();
+    reminderGates[0].resolve(reminderResp([dueTomorrow]));
+    await settle();
+    expect(joined(c)).toContain('Оплата завтра');
+    const plansCallsBefore = request.mock.calls.filter(([u]) => u === '/usage/plans').length;
+
+    await confirmUsageModel(c);
+    putBillingGates[0].reject(Object.assign(new Error('billing_conflict'), { status: 409, body: { error: 'billing_conflict' } }));
+    await settle();
+
+    expect(joined(c), '409 не назван').toContain('Модель оплаты уже изменена');
+    expect(request.mock.calls.filter(([u]) => u === '/usage/plans').length, '409 перечитал срез сам').toBe(plansCallsBefore);
+    expect(reminderCalls(), '409 перечитал полосу сам').toBe(1);
+    // полоса остаётся на прежних данных, пока админ явно не перечитал
+    expect(barNode(c), 'полоса пропала при 409').not.toBeNull();
+    expect(joined(c)).toContain('Оплата завтра');
+  });
 });
 
 describe('К4-rework2: полоса перечитывается после мутации плана в разделе', () => {

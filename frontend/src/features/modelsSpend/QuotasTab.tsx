@@ -37,9 +37,16 @@ import { BalanceChip, type BalanceChipData } from './BalanceChip';
 import { ProviderPlansLane } from './ProviderPlansLane';
 import { PlanEditorDialog } from './PlanEditorDialog';
 import type { PlanOpen } from './PlanEditorDialog';
-import { applyPlanResult, isEmptyProvidersState, planForCard, PLANS_INITIAL, quotaCardGrid, shouldLoadPlans, splitPlansByKind } from './plans';
-import type { PlansUiState } from './plans';
+import { ProviderBillingDialog } from './ProviderBillingDialog';
+import type { BillingOpen } from './ProviderBillingDialog';
+import {
+  applyBillingResult, applyPlanResult, billingCardModeText, BILLING_INITIAL, isEmptyProvidersState,
+  planForCard, PLANS_INITIAL, quotaCardGrid, shouldLoadPlans, splitPlansByKind,
+} from './plans';
+import type { BillingUiState, PlansUiState } from './plans';
 import { notifyPlansMutated } from './plansEvents';
+import { onLogoutReset } from '../../lib/logoutReset';
+import type { ProviderBillingRowDto, ProviderBillingSliceDto } from '../spend/types';
 
 // === Локальные хелперы (не вынесены в lib — повторяем) ===
 
@@ -92,6 +99,15 @@ function sourceColor(key: string): string {
 
 type ProvUsage = { balance: ProviderBalanceInfo | null; snapshots: { timestamp: string; balance: number; currency: string }[] };
 type ProvState = ProvUsage | undefined | null;   // undefined=загрузка, null=ошибка
+
+// Эпоха админского входа (К1, «поздние ответы отбрасывать по поколению загрузки/
+// эпохе входа»): поднимается синхронно при выходе (тот же механизм, что у полосы-
+// напоминания). Запрос планов или настроек, начатый до подъёма, принадлежит
+// завершённой сессии: его поздний ответ не возвращает админские данные на экран и
+// не пишет админские блоки карточек. Модульная переменная — переживает remount'ы
+// вкладки внутри одной сессии и не переживает выход
+let adminSessionEpoch = 0;
+onLogoutReset(() => { adminSessionEpoch++; });
 
 // === Заголовок полосы ===
 function Lane({ title, hint, right }: { title: string; hint?: string; right?: ReactNode }) {
@@ -668,6 +684,8 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   const [plansState, setPlansState] = useState<PlansUiState>(PLANS_INITIAL);
   const plansSeqRef = useRef(0);
   const [planOpen, setPlanOpen] = useState<PlanOpen | null>(null);
+  // «Открыть заново» после 409 в редакторе: remount диалога на перечитанный срез
+  const [planNonce, setPlanNonce] = useState(0);
 
   const loadPlans = useCallback(() => {
     const seq = ++plansSeqRef.current;
@@ -676,6 +694,36 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       .catch((err: { status?: number }) => setPlansState(prev => applyPlanResult(prev, plansSeqRef.current, seq, { status: err?.status ?? 0 })));
   }, []);
   useEffect(() => { if (shouldLoadPlans(isAdmin)) loadPlans(); }, [isAdmin, loadPlans]);
+
+  // === Модель оплаты провайдера (волна 2) ===
+  // Тот же админский гейт и та же конкуренция, что у планов: до проверки роли запрос
+  // не уходит; ответ устаревшего запроса и поздний ответ завершённой сессии
+  // (adminSessionEpoch) отбрасываются; 403 гасит карточки, полосу и диалог.
+  const [billingState, setBillingState] = useState<BillingUiState>(BILLING_INITIAL);
+  const billingSeqRef = useRef(0);
+  const [billingOpen, setBillingOpen] = useState<BillingOpen | null>(null);
+
+  const loadBilling = useCallback(() => {
+    const seq = ++billingSeqRef.current;
+    const epoch = adminSessionEpoch;
+    spendApi.providerBilling.get()
+      .then(data => setBillingState(prev => applyBillingResult(prev, billingSeqRef.current, seq, epoch, adminSessionEpoch, { status: 200, data })))
+      .catch((err: { status?: number }) => setBillingState(prev => applyBillingResult(prev, billingSeqRef.current, seq, epoch, adminSessionEpoch, { status: err?.status ?? 0 })));
+  }, []);
+  useEffect(() => { if (shouldLoadPlans(isAdmin)) loadBilling(); }, [isAdmin, loadBilling]);
+
+  // Успешный PUT настройки — свежий срез целиком + перечитывание планов (модель меняет
+  // их проекцию) + внеочередной сигнал полосе-напоминанию (дата могла уйти из цикла)
+  const applyBillingSlice = useCallback((resp: ProviderBillingSliceDto) => {
+    const seq = ++billingSeqRef.current;
+    setBillingState(prev => applyBillingResult(prev, billingSeqRef.current, seq, adminSessionEpoch, adminSessionEpoch, { status: 200, data: resp }));
+    loadPlans();
+    notifyPlansMutated();
+  }, [loadPlans]);
+  const billingForbidden = useCallback(() => {
+    const seq = ++billingSeqRef.current;
+    setBillingState(prev => applyBillingResult(prev, billingSeqRef.current, seq, adminSessionEpoch, adminSessionEpoch, { status: 403 }));
+  }, []);
 
   // Мутирующий ответ диалога — обновлённый срез целиком; 403 — блоки скрыты;
   // 409 — перечитать с серверных updatedAt, а не перезаписывать вслепую.
@@ -701,6 +749,14 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   // До ответа о планах карточки не помечаем «без плана»: блок рисуется только по ответу
   const plansKnown = !!plansState.data || plansState.failed || plansState.forbidden;
   const showPlans = isAdmin && !plansState.forbidden;
+  // 403 настроек: карточки без админского блока, диалог закрыт («403 закрывает
+  // соответствующий диалог и убирает недоступные данные и действия»)
+  const showBilling = isAdmin && !billingState.forbidden;
+  const billingByKey = useMemo(() => {
+    const m = new Map<string, ProviderBillingRowDto>();
+    for (const r of billingState.data?.providers ?? []) m.set(r.key.toLowerCase(), r);
+    return m;
+  }, [billingState.data]);
   const openSubscriptionPlan = useCallback((key: string) => setPlanOpen({ scope: 'subscription', kind: 'subscription', key }), []);
 
   // Ширина содержимого окна «Использование», а не паспортное разрешение: на мобиле
@@ -869,7 +925,14 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
         continue;
       }
       if (isQuota) {
-        out.push(providerReadyCard(key, providerLabel(key), sourceColor(key), bal, data.snapshots ?? []));
+        const card = providerReadyCard(key, providerLabel(key), sourceColor(key), bal, data.snapshots ?? []);
+        // Волна 2: карточка платного провайдера несёт режим оплаты и вход в настройку
+        // (макет «Откуда открывается настройка»); сводка плана — по-прежнему в полосе
+        if (showBilling) {
+          const row = billingByKey.get(key.toLowerCase());
+          if (row) card.billing = { modeText: billingCardModeText(row), onConfigure: () => setBillingOpen({ key }) };
+        }
+        out.push(card);
       }
     }
     // Настроен, но квоту не отдаёт (Alibaba Cloud) — отдельная строка
@@ -881,7 +944,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prov, balanceKeys, providerKeys, loadProvider, retryAt, usage, usageError, isAdmin, recheckModel, showPlans, plansKnown, subscriptionPlans]);
+  }, [prov, balanceKeys, providerKeys, loadProvider, retryAt, usage, usageError, isAdmin, recheckModel, showPlans, plansKnown, subscriptionPlans, showBilling, billingByKey]);
 
   // Денежные плитки (админ): денежные CLI-провайдеры
   const moneyTiles: MoneyTileData[] = useMemo(() => {
@@ -1069,6 +1132,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
           today={new Date()}
           onEdit={p => setPlanOpen({ scope: 'provider', kind: 'provider', key: p.key })}
           onNewPlan={() => setPlanOpen({ scope: 'provider', kind: 'provider' })}
+          onConfigure={() => setBillingOpen({})}
           onRetry={loadPlans}
         />
       )}
@@ -1133,6 +1197,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
           перечитать с серверных updatedAt */}
       {planOpen && (
         <PlanEditorDialog
+          key={planNonce}
           open={planOpen}
           candidates={planCandidates}
           existing={[...providerPlans, ...subscriptionPlans]}
@@ -1140,7 +1205,27 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
           onClose={() => setPlanOpen(null)}
           onApplied={applyPlans}
           onForbidden={plansForbidden}
-          onConflict={loadPlans}
+          onConflict={() => { loadPlans(); loadBilling(); }}
+          onReopen={() => setPlanNonce(n => n + 1)}
+          onConfigureModel={(key) => { setPlanOpen(null); setBillingOpen({ key }); }}
+        />
+      )}
+
+      {/* Диалог «Модель оплаты провайдера»: общий вход из заголовка полосы и вход
+          из карточки. Состояние среза (загрузка/ошибка/409-перечитывание) здесь же —
+          диалог его только показывает; PUT делает сам и поднимает срез наверх */}
+      {showBilling && billingOpen && (
+        <ProviderBillingDialog
+          open={billingOpen}
+          slice={billingState.data}
+          loading={!billingState.data && !billingState.failed}
+          failed={billingState.failed}
+          plans={providerPlans}
+          onRetry={loadBilling}
+          onReload={loadBilling}
+          onClose={() => setBillingOpen(null)}
+          onApplied={applyBillingSlice}
+          onForbidden={billingForbidden}
         />
       )}
     </div>

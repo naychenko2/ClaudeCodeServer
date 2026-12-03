@@ -10,9 +10,9 @@
 
 import { EssentialsNotMetError, resolveCapabilities } from '@jsvision/core';
 
-import { ApiClient } from './api/client.ts';
+import { ApiClient, ApiError } from './api/client.ts';
 import { ArgumentError, DEFAULT_SERVER_URL, parseArgs, type ParsedArgs } from './args.ts';
-import { AuthService, type Session } from './auth.ts';
+import { AuthService, type ResumeResult, type Session } from './auth.ts';
 import { CatalogLive } from './catalog/live.ts';
 import { CatalogStore } from './catalog/store.ts';
 import { ConfigError, ConfigStore } from './config.ts';
@@ -25,7 +25,7 @@ import { createCommandRegistry, ContextStore, type CommandContext, reportCommand
 import { FeedBackedRenderer } from './terminal/feed-renderer.ts';
 import { printStartupBanner } from './terminal/greeting.ts';
 import { Prompter, releaseRawMode, startRepl } from './terminal/repl.ts';
-import { TerminalRenderer } from './terminal/renderer.ts';
+import { sanitizeForTerminal, TerminalRenderer } from './terminal/renderer.ts';
 import { JvApp } from './tui/jsvision/app.ts';
 import type { LiveScreen } from './tui/contracts.ts';
 import { startCatalogSafely } from './tui/startup.ts';
@@ -43,9 +43,13 @@ const HELP_LINES = [
   '  aih --tui | --no-tui       явный выбор режима: по умолчанию — полноэкранный,',
   '                           --no-tui — строковый (явный флаг сильнее настройки',
   '                           профиля ui.mode=tui|repl|auto)',
-  '  aih run <текст> [флаги]    один ход без интерактива: --json | --quiet | --timeout <сек> |',
+  '  aih run <текст> [флаги]    один ход без интерактива: --json | --quiet | --timeout <сек ≤ 2147483> |',
   '                           --project <id|имя> | --chat <id> | --persona <id> | --model <модель> |',
-  '                           --mode <режим>; «--» завершает флаги (текст может начинаться с «-»)',
+  '                           --mode <режим>; «--» завершает флаги (текст может начинаться с «-»);',
+  '                           текст обязателен; --server — только адрес сохранённого профиля',
+  '                           исход — кодом выхода: 0 успех · 2 отказ или ошибка · 3 ход остановлен',
+  '                           (таймер или Ctrl+C) · 4 нужен вход · 5 нужен человек (решение,',
+  '                           которого headless дать не может) · 1 сбой чтения профиля',
   '  aih --help | --version',
   '',
   'Команды: /projects, /use <n|id> (0 — чаты без проекта), /chats, /open <n|id>,',
@@ -504,7 +508,32 @@ async function main(): Promise<number> {
   // Headless-ход (CLI-HL-3): текст задан argv, интерактивного входа здесь нет. Авторизация
   // отвечает кодами, а не приглашением: профиля нет или токен истёк — 4, offline — 2.
   if (args.kind === 'run' && args.text !== null) {
-    const headlessResume = await auth.resume();
+    // --server headless-пути не переносит токен чужого профиля на другой адрес и не молчит
+    // о подменённом: явный адрес сверяется с профилем до всякого сетевого вызова.
+    // Своего профиля нет — сравнивать не с чем, и о нём скажет resume (код 4).
+    if (args.serverUrl !== null) {
+      const cfg = store.loadConfig();
+      if (cfg !== null && cfg.serverUrl !== args.serverUrl) {
+        renderer.error(
+          `Флаг --server (${args.serverUrl}) не совпадает с адресом сохранённого профиля (${cfg.serverUrl}). ` +
+          `Войдите на этот сервер: aih login --server ${args.serverUrl}`,
+        );
+        return 2;
+      }
+    }
+    // Сбой проверки профиля (не 401 и не обрыв связи — их resume описывает сама) —
+    // тот же разделитель кодов, что у остального headless-пути: отказ работы (2),
+    // а не общий код 1 за пределами пути: скрипт ветвит по коду, а не по месту сбоя.
+    let headlessResume: ResumeResult;
+    try {
+      headlessResume = await auth.resume();
+    } catch (err) {
+      if (err instanceof ApiError) {
+        renderer.error(err.message);
+        return 2;
+      }
+      throw err;
+    }
     if (headlessResume.kind === 'session') {
       return await runHeadlessPath(args, headlessResume.session);
     }
@@ -618,8 +647,10 @@ main().then(
       try { restoreCurrentTerminal(); } catch { /* терминал мог закрыться раньше */ }
     }
     releaseRawMode();
-    const text = err instanceof ConfigError || err instanceof Error ? err.message : String(err);
-    process.stderr.write(`! ${text}\n`);
+    // Строка без терминала: та же санитизация, что у строк рендерера — raw-текст
+    // исключения может нести управляющие последовательности, а вывод обещан машинным.
+    const raw = err instanceof ConfigError || err instanceof Error ? err.message : String(err);
+    process.stderr.write(`! ${sanitizeForTerminal(raw)}\n`);
     process.exitCode = 1;
     void runCleanup();
   },

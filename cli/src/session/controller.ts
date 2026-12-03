@@ -597,7 +597,12 @@ export class ChatSessionController implements LiveSession {
   private sessionId: string | null = null;
   private sessionDto: SessionDto | null = null;
   private buffering = false;
-  private buffer: LiveMessage[] = [];
+  /**
+   * Кадры открытого чата, накопленные на время чтения history: unknown-кадр (у него нет
+   * id чата) в буфер не попадает — его снимает точка входа handleLive, поэтому тип буфера
+   * — только кадры с id: разбор буфера сверяет id с текущим чатом.
+   */
+  private buffer: Extract<LiveMessage, { sessionId: string }>[] = [];
   /** Идентичности доставки снимка (user_message с отметкой). */
   private seen = new Set<string>();
   /** Id-ключи живых кадров этого поколения: тот же кадр не печатается дважды. */
@@ -1128,6 +1133,10 @@ export class ChatSessionController implements LiveSession {
     this.buffering = false;
     const pending = this.buffer.splice(0);
     for (const message of pending) {
+      // Кадр относится к открытому чату: тот же guard, что у точки входа live-событий,
+      // но сверяется ПОСЛЕ каждого кадра — сам разбор может закрыть чат (chat_deleted),
+      // и оставшиеся кадры мёртвой сессии (или второй chat_deleted) уже не разбираются.
+      if (this.sessionId === null || message.sessionId !== this.sessionId) continue;
       if (this.isBufferedDuplicate(message)) continue;
       this.dispatch(message);
     }
@@ -1842,6 +1851,10 @@ export class ChatSessionController implements LiveSession {
         // result — терминальный кадр и доказательство штатного конца: он побеждает
         // отложенный exited и поздний ответ Interrupt, второй строки уже не будет.
         const seq = this.turns.currentSeq(message.sessionId);
+        // Ход этого seq уже закрыт другим терминальным кадром (повторный result или
+        // поздний result после exited): тот же guard, что у 'exited' ниже. Исход
+        // принятого хода не меняется второй раз — ни строки «Итог:», ни fireTurnEnd.
+        if (this.finalizedSeq === seq) break;
         // «Итог:» — исход хода, который клиент действительно наблюдал: занятый реестр или
         // принятая отправка. result-кадр с subtype 'error' без наблюдаемого хода — серверное
         // закрытие отказанной реплики (его error+result+exited идут раньше ответа хаба

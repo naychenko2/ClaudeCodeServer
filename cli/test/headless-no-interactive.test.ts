@@ -9,7 +9,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -209,4 +209,83 @@ test('--help: справка знает headless — run и --json в вывод
   assert.equal(res.status, 0, res.stderr);
   assert.ok(res.stdout.includes('run'), 'в --help нет формы запуска aih run');
   assert.ok(res.stdout.includes('--json'), 'в --help нет флага --json');
+  // Граница --timeout и смысл кода 5 — в справке, а не только в README.
+  assert.ok(res.stdout.includes('2147483'), 'в --help нет верхней границы --timeout');
+  assert.ok(res.stdout.includes('нужен человек'), 'в --help нет смысла кода 5');
+});
+
+// ── контракт запуска: чужой адрес и пустой запрос ────────────────────────────────
+
+/** Каталог профиля с заданными файлами: тот же временный HOME/XDG, что в тесте без профиля. */
+function makeProfileDir(files: Record<string, string>): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'aih-profile-'));
+  const cfgDir = path.join(dir, 'aih');
+  mkdirSync(cfgDir, { recursive: true });
+  for (const [name, body] of Object.entries(files)) writeFileSync(path.join(cfgDir, name), body);
+  return dir;
+}
+
+/** Тот же запуск собранного пакета на временном профиле. */
+function runCli(argv: string[], home: string) {
+  return spawnSync(process.execPath, [DIST_INDEX, ...argv], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, XDG_CONFIG_HOME: home, LOCALAPPDATA: home },
+    timeout: 20_000,
+  });
+}
+
+const PROFILE_FILES = {
+  'config.json': JSON.stringify({ serverUrl: 'http://127.0.0.1:9', username: 'u' }),
+  'credentials.json': JSON.stringify({
+    token: 'Т', expiresAt: '2099-01-01T00:00:00Z', serverUrl: 'http://127.0.0.1:9', username: 'u',
+  }),
+};
+
+// Явный --server не молча подменяется адресом сохранённого профиля и не получает токен
+// чужого профиля: сверка — до всякого сетевого вызова. Без этой правки здесь был бы
+// «Нет связи с сервером http://127.0.0.1:9» — то есть прогон пошёл бы на сеть профиля,
+// а про запрос человека ничего не было бы сказано.
+test('run --server чужого профиля: понятный отказ до сети', () => {
+  requireBuilt();
+  const dir = makeProfileDir(PROFILE_FILES);
+  try {
+    const res = runCli(['run', 'привет', '--server', 'http://127.0.0.1:8'], dir);
+    assert.equal(res.status, 2, res.stderr);
+    assert.ok(res.stderr.includes('не совпадает'), `stderr не назвал подменённый адрес: ${res.stderr}`);
+    assert.ok(res.stderr.includes('http://127.0.0.1:8'), `в отказе нет адреса флага: ${res.stderr}`);
+    assert.ok(!res.stderr.includes('Нет связи'), `прогон всё же пошёл на сеть: ${res.stderr}`);
+    assert.ok(!res.stderr.includes('\x1b'), 'в stderr появилась ANSI-последовательность');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Явный «run» без текста — отказ разбора: ни профиля, ни сети, ни чата (прежде он уходил
+// в интерактивный путь, который на не-TTY ещё и успевал создать чат до своего отказа).
+test('run без текста: отказ использования, stdout пуст', () => {
+  requireBuilt();
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'aih-no-text-'));
+  try {
+    const res = runCli(['run', '--json'], dir);
+    assert.equal(res.status, 2, res.stderr);
+    assert.ok(res.stderr.includes('Использование:'), `нет строки использования: ${res.stderr}`);
+    assert.equal(res.stdout, '');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Сбой чтения профиля — общий код 1 (он вне таблицы кодов headless: это не исход хода),
+// строка — одна и без escape-последовательностей: её пишет тот же путь, что и raw-исключения.
+test('повреждённый профиль: код 1, stderr без ANSI', () => {
+  requireBuilt();
+  const dir = makeProfileDir({ 'config.json': '{' });
+  try {
+    const res = runCli(['run', 'привет'], dir);
+    assert.equal(res.status, 1, `stdout=${res.stdout} stderr=${res.stderr}`);
+    assert.ok(res.stderr.startsWith('! '), `нет строки отказа: ${res.stderr}`);
+    assert.ok(!res.stderr.includes('\x1b'), 'в stderr появилась ANSI-последовательность');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

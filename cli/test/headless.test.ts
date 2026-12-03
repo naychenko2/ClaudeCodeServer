@@ -181,6 +181,22 @@ const chatDeletedMsg = (sessionId: string): LiveMessage => ({ type: 'chat_delete
 const permissionMsg = (sessionId: string, requestId: string): LiveMessage =>
   ({ type: 'permission_request', sessionId, requestId, toolName: 'Bash', toolInput: { command: 'ls' } });
 
+/** Держать ответ истории открытым: кадры, поставленные в это окно, разбирает flushBuffered. */
+function makeGate(): { promise: Promise<Response>; release: () => void } {
+  let release: () => void = () => {};
+  const promise = new Promise<Response>((resolve) => { release = () => resolve(json([])); });
+  return { promise, release };
+}
+
+/** Дождаться, пока раннер дойдёт до снятия прогона (leave+stop). */
+async function waitLeave(h: Harness): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    if (h.hub.calls.some((call) => call.startsWith('leave:'))) return;
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  throw new Error('раннер не дошёл до закрытия канала');
+}
+
 // ── c1: успешный ход и --json ───────────────────────────────────────────────────
 
 test('успешный ход: код 0, stdout — только текст ответа, служебное — в stderr', async () => {
@@ -517,7 +533,7 @@ test('settled: сигнал, пришедший вместе с итогом, н
   assert.equal(r.code, EXIT_OK);
 });
 
-// Регрессия: finish() снимает таймеры — догнавший конец хода не перетерает исход.
+// Регрессия: decide() снимает таймеры — догнавший конец хода не перетерает исход.
 // Эта же постановка — вторая из пары «кто победил»: здесь кадр победил заранее, и
 // исход — кадра (0/'success'), таймер до него не доходит.
 test('таймер, догнавший уже решённый прогон, не даёт второго исхода', async () => {
@@ -528,4 +544,189 @@ test('таймер, догнавший уже решённый прогон, н�
   const r = await p;
   assert.equal(r.code, EXIT_OK);
   assert.equal(r.envelope?.result, 'success');
+});
+
+// ── единственный исход: повторы, порядок, неизменность принятого ────────────────
+
+// Повтор терминального кадра того же хода (двойная доставка, replay после reconnect):
+// guard finalizedSeq в контроллере снимает и строку «Итог:», и второй onTurnEnd.
+// Кадры — в буфере открытого open (после терминального live-кадра контроллер сам
+// буферит дошедшее до перечитки истории, поэтому повтор ставится здесь же).
+// Мутация «убрать guard в ветке result» краснит здесь: появилась бы вторая строка «Итог:».
+test('повтор result того же хода: строка «Итог» — одна', async () => {
+  const gate = makeGate();
+  const h = makeHarness({ historyGate: gate.promise });
+  const p = h.run(makeArgs({ chatId: 'c1' }));
+  await waitCall(h, 'GET /api/chats/c1/history');
+  h.hub.emit(statusMsg('c1', 'working')); // чат был занят: ход зарегистрирован
+  h.hub.emit(resultMsg('c1', 'success', 10));
+  h.hub.emit(resultMsg('c1', 'success', 10)); // повтор того же кадра: исхода не меняет
+  gate.release();
+  const r = await p;
+  assert.equal(r.code, EXIT_OK);
+  assert.equal(r.envelope?.result, 'success');
+  assert.equal(r.envelope?.outcome, 'success');
+  assert.equal(h.errs().split('\n').filter((line) => line.includes('Итог:')).length, 1);
+});
+
+// result после exited того же seq: exited закрыл ход (без прерывания — это отказ 2),
+// поздний терминальный кадр того же номера исхода не меняет и своей строки не печатает.
+// Мутация «убрать guard в ветке result» краснит здесь: появились бы «Итог: success»
+// и 'outcome': 'success' вместо честного 'no-interrupt'.
+test('result после exited того же хода: принятого исхода не меняет', async () => {
+  const gate = makeGate();
+  const h = makeHarness({ historyGate: gate.promise });
+  const p = h.run(makeArgs({ chatId: 'c1' }));
+  await waitCall(h, 'GET /api/chats/c1/history');
+  h.hub.emit(statusMsg('c1', 'working'));
+  h.hub.emit(exitedMsg('c1'));
+  h.hub.emit(resultMsg('c1', 'success', 10));
+  gate.release();
+  const r = await p;
+  assert.equal(r.code, EXIT_REFUSED);
+  assert.equal(r.envelope?.result, 'error');
+  assert.equal(r.envelope?.outcome, 'no-interrupt');
+  assert.ok(!h.errs().includes('Итог:'), `исход закрытого хода заявлен второй раз: ${h.errs()}`);
+});
+
+// Итог и интерактив в одном разбираемом пакете: чат был занят чужим ходом, его
+// терминальный кадр и запрос разрешения пришли в окно открытого open и разбираются
+// одним flushBuffered. Первый решённый исход остаётся: поздний запрос не превращает
+// успех в 5 и не зовёт Interrupt уже закрытого хода.
+// Мутация «разрешить decide() перетирать решение» или прежний послецловый branch
+// («if (interaction !== null) → 5») краснит здесь: стало бы 5/'needs-human'.
+test('result и разрешение в одном пакете буфера: принятый исход не меняется на 5', async () => {
+  const gate = makeGate();
+  const h = makeHarness({ historyGate: gate.promise });
+  const p = h.run(makeArgs({ chatId: 'c1' }));
+  await waitCall(h, 'GET /api/chats/c1/history');
+  // Порядок живой ленты чата, который был занят при входе: ход, его итог, запрос разрешения.
+  h.hub.emit(statusMsg('c1', 'working'));
+  h.hub.emit(resultMsg('c1', 'success', 10));
+  h.hub.emit(permissionMsg('c1', 'r1'));
+  gate.release();
+  const r = await p;
+  assert.equal(r.code, EXIT_OK);
+  assert.equal(r.envelope?.result, 'success');
+  assert.ok(!h.hub.calls.some((call) => call.startsWith('interrupt:')), 'хода нет — прерывать нечего');
+});
+
+// Два chat_deleted в буфере и кадр после удаления: разбор буфера сверяет чат ПОСЛЕ
+// каждого кадра — второй кадр мёртвой сессии не печатается, «Чат удалён.» остаётся
+// одной строкой, а текст, пришедший после удаления, в прогон не входит.
+// Мутация «убрать сверку sessionId в flushBuffered» краснит здесь: появилась бы вторая
+// строка «Чат удалён.», а 'после удаления' дописался бы к ответу.
+// Пустой positional (или один «--» без текста): headless-запроса нет — отказа хватает
+// до всякого хода: send не уходил, терминального кадра здесь уже не ждут.
+test('пустой текст: код 2, send не уходил', async () => {
+  const h = makeHarness();
+  const r = await h.run(makeArgs({ text: '' }));
+  assert.equal(r.code, EXIT_REFUSED);
+  assert.equal(r.envelope?.result, 'refused');
+  assert.ok(!h.hub.calls.some((call) => call.startsWith('send:')));
+});
+
+// Сырой текст исключения, который раннер пишет в stderr напрямую (сбой подготовки или
+// сбой хода — один textOfError), проходит ту же санитизацию, что и строки рендерера.
+// Мутация «вернуть textOfError без sanitizeForTerminal» краснит здесь: в stderr остался бы \x1b.
+test('ANSI в тексте отказа API не попадает ни в один поток', async () => {
+  const h = makeHarness({ apiFail: { status: 500, error: 'сбой\x1b[31m\x00сервера' } });
+  const r = await h.run(makeArgs({ json: true }));
+  assert.equal(r.code, EXIT_REFUSED);
+  assert.ok(h.errs().includes('сбой'), `stderr не сказал об отказе: ${h.errs()}`);
+  assert.ok(!h.errs().includes('\x1b'), 'в stderr headless-отказа появилась ANSI-последовательность');
+  assert.ok(!h.errs().includes('\x00'), 'в stderr headless-отказа остался управляющий символ');
+  // Отказа нет ни в --json-строке, ни в тексте ответа: stdout пуст.
+  assert.equal(h.out(), '');
+});
+
+// ── границы остановки: молчащая отправка, молчание снятия, Ctrl+C до хода ─────────
+
+// --timeout ограничивает и молчание отправки: ответа на SendMessage нет — своего хода
+// ещё нет, поэтому Interrupt не зовётся, а прогон заканчивается по таймеру (3/'timeout').
+// Мутация «ставить таймер после ответа send» (прежнее место) краснит здесь: раннер ждал
+// бы ответа без конца, и тест упал бы по таймауту прогона.
+test('--timeout в молчании отправки: 3 без Interrupt', async () => {
+  const h = makeHarness();
+  const never = new Promise<void>(() => { /* ответа на send нет никогда */ });
+  h.hub.sendGates.push(never);
+  const p = h.run(makeArgs({ timeoutSec: 1 }));
+  await waitSend(h.hub);
+  const r = await p;
+  assert.equal(r.code, EXIT_INTERRUPTED);
+  assert.equal(r.envelope?.result, 'timeout');
+  // До регистрации хода Interrupt не зовётся: его вызов дал бы и строку контроллера
+  // «Ход не идёт: прерывать нечего.» — шум вместо отказа. Мутация «звать Interrupt
+  // в таймере всегда» краснит именно на этой строке.
+  assert.ok(!h.hub.calls.some((call) => call.startsWith('interrupt:')), 'хода нет — прерывать нечего');
+  assert.ok(!h.errs().includes('Ход не идёт'), ` Interrupt ушёл в несуществующий ход: ${h.errs()}`);
+});
+
+// Ctrl+C в ожидании ответа send: ожидание снимается сразу (3), а Interrupt не уходит —
+// до регистрации хода за этот ход ещё ничего не уходило, и «Ход не идёт: прерывать
+// нечего» в не-терминальный вывод было бы шумом вместо отказа.
+// Мутация «звать Interrupt на первом Ctrl+C всегда» краснит здесь: появился бы interrupt:.
+test('Ctrl+C в ожидании send: 3 без Interrupt, прогон завершился', async () => {
+  const h = makeHarness();
+  const never = new Promise<void>(() => { /* ответа на send нет никогда */ });
+  h.hub.sendGates.push(never);
+  const p = h.run(makeArgs());
+  await waitSend(h.hub);
+  h.sigint();
+  const r = await p;
+  assert.equal(r.code, EXIT_INTERRUPTED);
+  assert.equal(r.envelope?.result, 'interrupted');
+  assert.ok(!h.hub.calls.some((call) => call.startsWith('interrupt:')), 'хода нет — прерывать нечего');
+  assert.ok(!h.errs().includes('Ход не идёт'), `Interrupt ушёл в несуществующий ход: ${h.errs()}`);
+});
+
+// Закрытый канал до отправки (соединение умерло между open и send): это отказ работы (2),
+// а не остановка прогона (3) и не «отправки не было» — ожидания терминального кадра здесь нет.
+test('закрытый канал до отправки: код 2', async () => {
+  const h = makeHarness();
+  const p = h.run(makeArgs());
+  // Ждём входа в чат: он идёт после того, как раннер подписался на onClose, — иначе
+  // закрытие канала пришло бы раньше подписки и прогон его бы не увидел.
+  await waitCall(h, 'join:c1');
+  h.hub.emitClose();
+  const r = await p;
+  assert.equal(r.code, EXIT_REFUSED);
+  assert.equal(r.envelope?.result, 'error');
+  assert.equal(r.envelope?.outcome, 'connection-closed');
+});
+
+// Молчащий LeaveSession не держит прогон: снятие (cleanup) имеет свой порог, и прогон
+// возвращается с уже решённым исходом. Мутация «ждать controller.close() без порога»
+// краснит здесь: run никогда не завершился бы (leave открыт навсегда).
+test('молчащий LeaveSession: прогон завершился с решённым исходом', async () => {
+  const h = makeHarness();
+  h.hub.leaveGates.set('c1', new Promise<void>(() => { /* LeaveSession не отвечает */ }));
+  const p = h.run(makeArgs({ chatId: 'c1' }));
+  await waitSend(h.hub);
+  h.hub.emit(resultMsg('c1', 'success', 10));
+  await waitLeave(h);
+  const r = await p;
+  assert.equal(r.code, EXIT_OK);
+  assert.equal(r.envelope?.result, 'success');
+});
+
+test('буфер после chat_deleted: чужих кадров и повтора удаления нет', async () => {
+  const gate = makeGate();
+  const h = makeHarness({ historyGate: gate.promise });
+  const p = h.run(makeArgs({ chatId: 'c1' }));
+  await waitCall(h, 'GET /api/chats/c1/history');
+  h.hub.emit(textDelta('c1', 'до удаления'));
+  h.hub.emit(chatDeletedMsg('c1'));
+  h.hub.emit(chatDeletedMsg('c1'));
+  h.hub.emit(textDelta('c1', 'после удаления'));
+  gate.release();
+  const r = await p;
+  assert.equal(r.code, EXIT_REFUSED);
+  assert.equal(r.envelope?.result, 'error');
+  // Строка об удалении — по одной от контроллера и от раннера: второй chat_deleted не разбирается.
+  assert.equal(h.errs().split('\n').filter((line) => line.includes('Чат удалён.')).length, 1);
+  assert.equal(h.errs().split('\n').filter((line) => line.includes('Чат удалён:')).length, 1);
+  // Кадр, пришедший после удаления, в прогон не входит (ленту мёртвой сессии контроллер
+  // снимает сам — «до удаления» здесь не assertion: это снятое, а не проверяемое).
+  assert.ok(!h.out().includes('после удаления'), `в выводе текст мёртвой сессии: ${h.out()}`);
 });

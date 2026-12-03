@@ -5,6 +5,11 @@ import { isSessionMode, SESSION_MODES } from './api/types.ts';
 
 export const DEFAULT_SERVER_URL = 'http://localhost:5000';
 
+// Верхняя граница --timeout в секундах: 2^31−1 мс — последний интервал setTimeout в Node,
+// дальше задержка превращается примерно в 1 мс — прогон оборвался бы почти сразу, а не
+// через то, что просил человек. 2_147_483 с — последнее целое секунд в этом пределе.
+const MAX_TIMEOUT_SEC = 2_147_483;
+
 // Строка использования для отказов разбора — до всякого сетевого вызова: человек видит,
 // как правильно, а не только что не так. Та же дисциплина, что у NEW_CHAT_USAGE.
 const RUN_USAGE = 'Использование: aih run <текст запроса> [флаги] — флаги: --server URL, --project id, --chat id, --persona id, --model модель, --mode режим, --timeout секунд, --json, --quiet, --verbose; «--» завершает флаги (текст может начинаться с «-»)';
@@ -31,7 +36,7 @@ export type ParsedArgs =
     json: boolean;
     /** Глушить текст ответа. */
     quiet: boolean;
-    /** Потолок хода в секундах; целое > 0, иначе ArgumentError. */
+    /** Потолок хода в секундах; целое в 1..MAX_TIMEOUT_SEC, иначе ArgumentError. */
     timeoutSec: number | null;
     /** Режим прав хода — прошёл isSessionMode (SESSION_MODES). */
     mode: string | null;
@@ -59,8 +64,18 @@ export function normalizeServerUrl(raw: string): string {
 
 export function parseArgs(argv: string[]): ParsedArgs {
   const first = argv[0];
-  if (first === undefined || first === 'run') {
-    return { kind: 'run', ...parseRunFlags(argv.slice(1)) };
+  if (first === 'run') {
+    const options = parseRunFlags(argv.slice(1));
+    // Явный «run» без непустого запроса — отказ разбора, а не интерактивный запуск:
+    // здесь он случается до всякой сети и до всякого чата. Без слова «run» (пустой argv,
+    // только флаги) — прежний путь: решение о REPL/TUI держит mode.ts.
+    if (options.text === null || options.text.trim() === '') {
+      throw new ArgumentError(`Команда run требует текст запроса. ${RUN_USAGE}`);
+    }
+    return { kind: 'run', ...options };
+  }
+  if (first === undefined) {
+    return { kind: 'run', ...parseRunFlags([]) };
   }
   if (first === '--help' || first === '-h' || first === 'help') return { kind: 'help' };
   if (first === '--version' || first === '-v' || first === 'version') return { kind: 'version' };
@@ -149,6 +164,11 @@ function parseRunFlags(rest: string[]): RunOptions {
       const raw = rest[i + 1];
       if (raw === undefined || !/^\d+$/.test(raw) || Number(raw) <= 0) {
         throw new ArgumentError(`Флаг --timeout требует целое число секунд больше 0: ${raw ?? ''}. ${RUN_USAGE}`);
+      }
+      // Длинное число здесь же: /^\d+$/ пропускает и 10^20 — за пределом таймера Node
+      // такое значение не «очень долго», а примерно мгновенно.
+      if (Number(raw) > MAX_TIMEOUT_SEC) {
+        throw new ArgumentError(`Флаг --timeout принимает не больше ${MAX_TIMEOUT_SEC} секунд: ${raw}. ${RUN_USAGE}`);
       }
       timeoutSec = Number(raw);
       i++;

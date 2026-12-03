@@ -25,9 +25,28 @@ test('headless: positional-текст после команды и без неё
   assert.deepEqual(runFields(['привет', 'мир']), { ...NO_SETTINGS, text: 'привет мир' });
   // Текст и флаги в одном argv: порядок не важен, текст остаётся текстом.
   assert.deepEqual(runFields(['run', 'привет', '--json', 'мир']), { ...NO_SETTINGS, text: 'привет мир', json: true });
-  // Пустой argv и одиночный run — текст null: запуск идёт как раньше (REPL/TUI решает mode.ts).
+  // Пустой argv — текст null: запуск без текста идёт как раньше (REPL/TUI решает mode.ts).
   assert.deepEqual(runFields([]), NO_SETTINGS);
-  assert.deepEqual(runFields(['run']), NO_SETTINGS);
+});
+
+// Явный «run» без непустого запроса — отказ разбора: он случается до всякой сети и до
+// всякого чата (интерактивный путь раньше успевал создать чат до своего отказа).
+// Без слова «run» те же формы остаются прежним запуском без текста.
+test('headless: явный run без текста — отказ с использованием', () => {
+  for (const argv of [['run'], ['run', '--json'], ['run', '--'], ['run', ''], ['run', '   '], ['run', '--chat', 'c1']]) {
+    let err: unknown = null;
+    try {
+      parseArgs(argv);
+    } catch (e) {
+      err = e;
+    }
+    assert.ok(err instanceof ArgumentError, `argv: ${argv.join(' ')}`);
+    assert.ok(err.message.includes('Использование:'), `нет строки использования: ${err.message}`);
+  }
+  assert.deepEqual(
+    parseArgs(['--chat', 'c1']),
+    { kind: 'run', serverUrl: null, projectId: null, chatId: 'c1', personaId: null, ...NO_SETTINGS },
+  );
 });
 
 test('headless: «--» завершает разбор флагов, текст может начинаться с «-»', () => {
@@ -43,10 +62,17 @@ test('headless: --json/--quiet — булевы флаги, совместимы
   assert.deepEqual(runFields(['run', 'привет', '--json', '--quiet']), { ...NO_SETTINGS, text: 'привет', json: true, quiet: true });
 });
 
-test('headless: --timeout — целое число секунд больше 0', () => {
+test('headless: --timeout — целое секунд в границах таймера Node', () => {
   assert.equal(runFields(['run', 'привет', '--timeout', '30']).timeoutSec, 30);
+  // Верхняя граница — 2^31−1 мс: 2_147_483 с ещё помещаются в интервал setTimeout.
+  assert.equal(runFields(['run', 'привет', '--timeout', '2147483']).timeoutSec, 2147483);
   for (const bad of ['0', '-1', 'abc', '1.5', '']) {
     assert.throws(() => parseArgs(['run', 'привет', '--timeout', bad]), ArgumentError, `--timeout ${bad}`);
+  }
+  // За пределом таймера Node задержка превращается примерно в 1 мс: «2147484» — не
+  // «почти месяц», а почти мгновенный обрыв; длинное число (/^\d+$/ пропускает и 10^20) — там же.
+  for (const over of ['2147484', '99999999999999999999']) {
+    assert.throws(() => parseArgs(['run', 'привет', '--timeout', over]), ArgumentError, `--timeout ${over}`);
   }
   assert.throws(() => parseArgs(['run', '--timeout']), ArgumentError, '--timeout без значения');
 });

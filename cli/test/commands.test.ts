@@ -379,7 +379,8 @@ test('args: ключ профиля канонический — один адр
   assert.equal(normalizeServerUrl(normalizeServerUrl('http://a.test///')), 'http://a.test');
   // Тот же адрес, записанный по-разному, — один ключ: флаг и сохранённый профиль совпадают.
   assert.equal(normalizeServerUrl('http://LOCALHOST:5000/app/'), DEFAULT_SERVER_URL);
-  assert.deepEqual(parseArgs(['run', '--server', 'http://LOCALHOST:5000/app/']), {
+  // Форма без слова run: явный «run» без текста — отказ разбора (его держит args-headless).
+  assert.deepEqual(parseArgs(['--server', 'http://LOCALHOST:5000/app/']), {
     ...PLAIN_RUN, serverUrl: DEFAULT_SERVER_URL,
   });
 });
@@ -396,7 +397,7 @@ test('args: флаги выбора контекста берут id, не те�
   assert.deepEqual(parseArgs(['--project', 'p1', '--chat', 'c1', '--persona', 'per1']), {
     ...PLAIN_RUN, projectId: 'p1', chatId: 'c1', personaId: 'per1',
   });
-  assert.deepEqual(parseArgs(['run', '--server', 'http://a.test', '--chat', 'c1']), {
+  assert.deepEqual(parseArgs(['--server', 'http://a.test', '--chat', 'c1']), {
     ...PLAIN_RUN, serverUrl: 'http://a.test', chatId: 'c1',
   });
   // Флаг без значения и неизвестный флаг — тот же отказ, что в S1 (--model теперь легален: args-headless).

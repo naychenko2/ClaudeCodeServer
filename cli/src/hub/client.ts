@@ -139,16 +139,29 @@ export function redactSecrets(text: string): string {
  * вызова исхода не доказывает: сервер мог применить действие до сбоя транспорта.
  *
  * В signalr v10 отдельного класса `HubException` нет: отказ метода и сбой транспорта
- * приходят обычным `Error`. Разделяем по состоянию соединения на момент отказа и
- * известным текстам транспортных сбоев (таймаут, отмена разрывом, negotiate) —
- * разбор ниже, в `#invokeHub`.
+ * приходят обычным `Error`. Отказ метода опознаём ПРЯМЫМ признаком — маркером
+ * `HubException: `, который SignalR ставит в текст ошибки серверного `HubException`
+ * (серверная константа `SessionHub.DenialMarker`). Отрицательная эвристика «живое
+ * соединение + не транспортный текст» подтверждала отказ там, где его не было:
+ * транспортные тексты SignalR перечислить нельзя, и незнакомый сбой принимался за отказ.
+ * Известные транспортные тексты и типы остаются исключением; всё прочее — недоказанный
+ * исход. Разбор ниже, в `#invokeHub`.
  */
 export class HubRejected extends Error {
   override readonly name = 'HubRejected';
 }
 
+/** Маркер серверного отказа метода в тексте ошибки SignalR (`SessionHub.DenialMarker`). */
+const HUB_DENIAL_MARKER = 'HubException: ';
+
 /** Текст ошибки вызова, которую транспорт породил сам (не отказ метода сервером). */
 const TRANSPORT_FAILURE_TEXT = /timeout|timed out|cancel(?:l)?ed|underlying connection|connection (?:was )?closed|failed to (?:invoke|send|negotiate|start|connect)|websocket|network/i;
+
+/** Сервер отверг вызов: SignalR обернул текст его `HubException` маркером отказа. */
+function isHubDenial(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes(HUB_DENIAL_MARKER);
+}
 
 /** Сбой транспорта, а не отказ метода: его исход неизвестен. */
 function isTransportFailure(error: unknown): boolean {
@@ -334,10 +347,12 @@ export class SessionHubClient {
     try {
       return await conn.invoke<T>(method, ...args);
     } catch (err) {
-      // Отказ самого метода отделён от сбоя транспорта: живое соединение + не
-      // транспортный текст = сервер отверг вызов (его исход известен). Текст так же
-      // чистится от секретов.
-      if (conn.state === STATE_CONNECTED && !isTransportFailure(err)) {
+      // Отказ самого метода отделён от сбоя транспорта прямым признаком: маркер
+      // `HubException: ` в тексте (его ставит серверный `HubException`). Транспортные
+      // тексты — исключение на случай, если маркер встретится в сбое канала. Всё
+      // остальное — недоказанный исход: сервер мог применить действие до сбоя. Текст
+      // отказа так же чистится от секретов.
+      if (conn.state === STATE_CONNECTED && isHubDenial(err) && !isTransportFailure(err)) {
         throw new HubRejected(redactSecrets(err instanceof Error ? err.message : String(err)));
       }
       throw safeError(err);

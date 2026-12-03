@@ -433,6 +433,43 @@ test('Каталог: неопределённый исход — канал о�
   assert.equal(api.calls.filter((call) => call === 'project:p-1').length, 1, 'подтверждённый scope перечитан');
 });
 
+test('Каталог: стойкий недоказанный отказ — одна переподписка, затем unavailable без висящего намерения', async () => {
+  // Сбой, не доказывающий отсутствие эффекта, не должен крутить автоматический повтор:
+  // после одной переподписки на новой эпохе намерение завершается недоступностью (разрез:
+  // автоматических повторов нет, промис намерения всегда завершается). Предохранитель
+  // пробы отдаёт отказом шестую попытку — чтобы автоповтор старого кода завершился и
+  // покраснел, а не повис.
+  class BoundedHub extends FakeCatalogHub {
+    override async joinProject(projectId: string): Promise<void> {
+      if (this.count('joinProject:' + projectId) >= 5) {
+        throw new HubRejected('предохранитель пробы: попыток больше границы');
+      }
+      return await super.joinProject(projectId);
+    }
+  }
+  const hub = new BoundedHub();
+  const { live, api } = makeLive({ hub });
+  api.projects = [projectDto('p-1', 'проект один')];
+  await live.start();
+  hub.errors.set('joinProject:p-1', new Error('ответ потерян'));
+
+  const result = await live.setProject('p-1');
+
+  assert.equal(result.outcome, 'unavailable', 'стойкий недоказанный отказ не завершил намерение');
+  assert.ok(result.outcome === 'unavailable' && result.error instanceof Error, 'ошибка исхода потеряна');
+  assert.deepEqual(
+    projectCalls(hub),
+    ['joinProject:p-1', 'joinProject:p-1'],
+    'автоповтор не ограничен одной переподпиской на новой эпохе',
+  );
+  assert.ok(hub.count('stop') >= 1, 'недостоверное соединение не опущено');
+
+  // Новое явное действие — новая попытка: после недоступности автомат не застрял.
+  hub.errors.delete('joinProject:p-1');
+  const retried = await live.setProject('p-1');
+  assert.equal(retried.outcome, 'applied', 'новое явное действие после недоступности не сработало');
+});
+
 // ── снимок + буфер ───────────────────────────────────────────────────────────
 
 test('Каталог: события окна «join … снимок» буферизуются и применяются поверх снимка', async () => {
@@ -782,6 +819,67 @@ test('Каталог: штатное закрытие сервером — ка�
   assert.equal(store.scopeState(projectScopeKey('p-1'))?.stale, false);
 
   await live.dispose();
+});
+
+test('Хаб: отказ метода — по маркеру HubException, незнакомый сбой и транспорт — не отказ', async () => {
+  // Серверный отказ доходит текстом «… on the server. HubException: <код>: <текст>»
+  // (SessionHub.DenialMarker). Именно маркер отделяет отказ метода (исход известен) от
+  // сбоя (исход недоказан): отрицательная эвристика «живое соединение + не транспортный
+  // текст» принимала за отказ любой незнакомый текст, а отказ без маркера — не отказ.
+  class ErroringConn {
+    state = 'Disconnected';
+    error: Error;
+
+    constructor(error: Error) {
+      this.error = error;
+    }
+
+    async start(): Promise<void> {
+      this.state = 'Connected';
+    }
+
+    async stop(): Promise<void> {
+      this.state = 'Disconnected';
+    }
+
+    invoke<T = void>(_method: string, ..._args: unknown[]): Promise<T> {
+      return Promise.reject(this.error);
+    }
+
+    on(_methodName: string, _handler: (...args: unknown[]) => void): void {}
+    off(_methodName: string, _handler?: (...args: unknown[]) => void): void {}
+    onreconnecting(_handler: (error?: Error) => void): void {}
+    onreconnected(_handler: (connectionId?: string) => void): void {}
+    onclose(_handler: (error?: Error) => void): void {}
+  }
+
+  const makeClient = (message: string): SessionHubClient =>
+    new SessionHubClient({
+      serverUrl: SERVER_URL,
+      getAccessToken: () => 'token-1',
+      createConnection: () => new ErroringConn(new Error(message)),
+    });
+
+  // Реальный отказ хаба: маркер есть — исход известен.
+  const denial = makeClient(
+    "An unexpected error occurred invoking 'JoinProject' on the server. HubException: Доступ запрещён",
+  );
+  await assert.rejects(denial.joinProject('p-1'), HubRejected, 'отказ хаба не опознан по маркеру');
+
+  // Обёртка сбоя метода без HubException: не отказ, исход недоказан.
+  const serverError = makeClient("An unexpected error occurred invoking 'JoinProject' on the server.");
+  await assert.rejects(serverError.joinProject('p-1'), (err: unknown) => {
+    assert.equal(err instanceof HubRejected, false, 'недоказанный сбой принят за достоверный отказ');
+    assert.equal((err as Error).name, 'HubTransportError');
+    return true;
+  });
+
+  // Транспортный текст — тоже не отказ метода.
+  const transport = makeClient('WebSocket closed with status code: 1006');
+  await assert.rejects(transport.joinProject('p-1'), (err: unknown) => {
+    assert.equal(err instanceof HubRejected, false, 'транспортный сбой принят за отказ метода');
+    return true;
+  });
 });
 
 test('Каталог: отказ REST не даёт unhandled rejection и оставляет честное состояние', async () => {

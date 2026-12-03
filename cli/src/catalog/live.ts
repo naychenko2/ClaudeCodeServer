@@ -32,8 +32,10 @@
 //    вызывающий (команда) применяет контекст из результата, а не оптимистично.
 //  • Неопределённый исход. Отказ, не доказывающий отсутствие эффекта, отмечает соединение
 //    недостоверным; очередь опускает каталоговое соединение существующим stop, и только
-//    после подтверждённого закрытия начинает новую эпоху (JoinUser перед проектом).
-//    Автоматического повтора завершившегося отказа нет: новое явное действие — новая цель.
+//    после подтверждённого закрытия начинает новую эпоху (JoinUser перед проектом). Одна
+//    переподписка на новой эпохе — восстановление после одиночного сбоя; повторный
+//    недоказанный исход завершает намерение недоступностью, и автоматических повторов
+//    больше нет: новое явное действие — новая цель.
 //
 // Выбора здесь нет: им владеет ContextStore (реестр команд), и вызывающий сообщает
 // автомату о смене, а экранный контекст применяет из результата этой очереди. Здесь же —
@@ -61,6 +63,13 @@ export const GLOBAL_LOAD_CONCURRENCY = 4;
 /** Окно debounce после archive/visibility: пачка таких событий даёт одну сверку. */
 const RECONCILE_DEBOUNCE_MS = 300;
 
+/**
+ * Предел автоматических переподписок цели после недоказанного исхода (разрез: автоматических
+ * повторов нет). Одна — восстановление после одиночного сбоя; дальше намерение завершается
+ * `unavailable`, а новую попытку даёт только новое явное действие.
+ */
+const MAX_GOAL_RECOVERIES = 1;
+
 export type CatalogLiveOptions = {
   api: CatalogApi;
   hub: CatalogHub;
@@ -75,7 +84,8 @@ export type CatalogLiveOptions = {
  * applied/unchanged — контекст этой области можно применять; superseded — действие
  * вытеснено более поздним (своего сообщения и контекста у него нет); refused — сервер
  * отказал, публикуется фактическая `area` (может быть «Личное», если Leave уже снял
- * прежнюю группу); unavailable — исход недоказан, область не публикуется.
+ * прежнюю группу); unavailable — исход недоказан, область не публикуется, намерение
+ * завершено (автоматического повтора больше нет).
  */
 export type ProjectTransitionResult =
   | { outcome: 'applied'; projectId: string | null }
@@ -96,13 +106,19 @@ type Step = { kind: 'join' | 'leave'; projectId: string };
 /** Принятое намерение и ожидающий его вызывающий (или восстановление без вызывающего). */
 type Goal = {
   projectId: string | null;
+  /**
+   * Сколько раз цель уже переиздавалась на новой эпохе после недоказанного исхода.
+   * Считается на цель, а не на соединение: стойкий сбой не крутит автоповтор, а новое
+   * явное действие заводит новую цель со своим бюджетом.
+   */
+  recoveries: number;
   done: { promise: Promise<ProjectTransitionResult>; resolve: (value: ProjectTransitionResult) => void };
 };
 
 function deferredGoal(projectId: string | null): Goal {
   let resolve!: (value: ProjectTransitionResult) => void;
   const promise = new Promise<ProjectTransitionResult>((res) => { resolve = res; });
-  return { projectId, done: { promise, resolve } };
+  return { projectId, recoveries: 0, done: { promise, resolve } };
 }
 
 function asError(err: unknown): Error {
@@ -357,6 +373,23 @@ export class CatalogLive {
       // Исход недоказан (потеря подтверждения, ошибка после возможного эффекта):
       // соединение недостоверно — опускаем канал и начинаем новую эпоху после закрытия.
       this.#membership = { kind: 'unknown' };
+      if (goal.recoveries >= MAX_GOAL_RECOVERIES) {
+        // Стойкий недоказанный исход: намерение завершается недоступностью, а
+        // автоматического повтора больше нет — новую попытку даёт только новое явное
+        // действие. Без этого промис намерения не резолвился ни одним путём и команда
+        // висела вечно, а повтор Join крутился без границы.
+        if (this.#goal === goal) {
+          this.#goal = null;
+          goal.done.resolve({
+            outcome: 'unavailable',
+            projectId: goal.projectId,
+            area: this.#confirmedProjectId,
+            error: asError(err),
+          });
+        }
+      } else {
+        goal.recoveries += 1;
+      }
       await this.#resetEpoch(goal);
     } finally {
       this.#inFlight = false;

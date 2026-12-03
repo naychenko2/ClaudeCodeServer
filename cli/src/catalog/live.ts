@@ -342,16 +342,17 @@ export class CatalogLive {
     return membership.projectId === projectId;
   }
 
-  /** Публикация подтверждённой области: снимок идёт своим путём, очередь уже свободна. */
+  /**
+   * Публикация подтверждённой области: очередь уже свободна, а снимок идёт своим путём.
+   * Исход отдан сразу по подтверждённому факту членства: задержанный или поздний
+   * REST-снимок не откладывает публикацию и не может вернуть прежнюю область после
+   * более нового выбора (откат контекста снимком — ровно этот дефект).
+   */
   #applyGoal(goal: Goal): void {
     if (this.#goal === goal) this.#goal = null;
     this.#confirmedProjectId = goal.projectId;
-    const scopeKey = scopeKeyOfProjectId(goal.projectId);
-    const loading = this.#loadScope(scopeKey);
-    // Ждёт только этот вызывающий: задержка снимка не блокирует следующий переход.
-    void loading.then(() => {
-      goal.done.resolve({ outcome: 'applied', projectId: goal.projectId });
-    });
+    void this.#loadScope(scopeKeyOfProjectId(goal.projectId));
+    goal.done.resolve({ outcome: 'applied', projectId: goal.projectId });
   }
 
   /** Ровно один транспортный шаг к цели: Leave лишней группы или Join нужной. */

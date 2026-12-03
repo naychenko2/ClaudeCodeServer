@@ -1325,6 +1325,8 @@ test('Финал области: открытие и отмена списка �
       assert.deepEqual([...hub.members], ['p2']);
       assert.deepEqual(h.log.setProject, ['p2'], 'список не запрашивал смену области');
       assert.equal(h.context.current.projectId, 'p2', 'экран обязан опубликовать подтверждённый выбор');
+      assert.equal(h.app['catalogBinding'].selectedScope(), projectScopeKey('p2'), 'навигатор не следует за подтверждённым выбором');
+      assert.ok(h.frameText().includes('Мастерская · 0 в очереди'), 'строка статуса не сменила область');
     } finally {
       gate.resolve();
     }
@@ -1348,6 +1350,65 @@ test('Финал области: повтор в полёте разделяет
       assert.equal(errorLines(h, 'Ошибка совместного входа'), 1);
     } finally {
       gate.resolve();
+    }
+  });
+});
+
+// ── финал публикации: единая публикация подтверждённой области ────────────────
+
+test('Финал публикации: поздний снимок p2 не откатывает экран после подтверждения p1', async () => {
+  // Снимок p2 держит REST, очередь его не ждёт: после подтверждения p1 поздний ответ
+  // p2 не возвращает ни контекст, ни навигатор к прежнему выбору.
+  await reviewScreen(async ({ h, hub, api, submit, chooseProject }) => {
+    const snapshot = new Deferred();
+    api.gates.set('project:p2', snapshot.promise);
+    try {
+      await chooseProject('Мастерская · 1 чат(ов)');
+      assert.deepEqual([...hub.members], ['p2']);
+      assert.equal(api.count('project:p2'), 1);
+      submit('/use p1');
+      await settle();
+      assert.deepEqual(hub.projectCalls(), ['joinProject:p2', 'leaveProject:p2', 'joinProject:p1']);
+      assert.deepEqual([...hub.members], ['p1']);
+      assert.equal(h.context.current.projectId, 'p1');
+      snapshot.resolve();
+      await settle();
+      assert.deepEqual(
+        { context: h.context.current.projectId, navigator: h.app['catalogBinding'].selectedScope(), groups: [...hub.members] },
+        { context: 'p1', navigator: projectScopeKey('p1'), groups: ['p1'] },
+      );
+    } finally {
+      snapshot.resolve();
+    }
+  });
+});
+
+test('Финал публикации: отмена /chats при /open отменяет чат, но не подтверждённую область', async () => {
+  // Открытие чата вытеснено списком (поколение), но область чата уже подтверждена
+  // очередью: публикуется область, а сам чат не применяется.
+  await reviewScreen(async ({ h, hub, submit }) => {
+    const join = new Deferred();
+    hub.gates.set('joinProject:p2', join.promise);
+    try {
+      submit('/open c20');
+      await settle();
+      assert.deepEqual(hub.projectCalls(), ['joinProject:p2']);
+      submit('/chats');
+      await settle();
+      assert.ok(h.locate('Личный чат · active'), 'диалог личных чатов не открыт');
+      h.key('escape');
+      await settle();
+      assert.ok(!h.locate('Личный чат · active'), 'диалог не закрылся по Esc');
+      join.resolve();
+      await settle();
+      assert.deepEqual(h.log.setProject, ['p2']);
+      assert.equal(h.context.current.chat, null);
+      assert.deepEqual(
+        { context: h.context.current.projectId, navigator: h.app['catalogBinding'].selectedScope(), groups: [...hub.members] },
+        { context: 'p2', navigator: projectScopeKey('p2'), groups: ['p2'] },
+      );
+    } finally {
+      join.resolve();
     }
   });
 });

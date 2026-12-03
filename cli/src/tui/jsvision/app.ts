@@ -61,7 +61,7 @@ import type {
 import type { Theme } from '@jsvision/core';
 
 import type { ProjectTransitionResult } from '../../catalog/live.ts';
-import { PERSONAL_SCOPE_KEY } from '../../catalog/store.ts';
+import { PERSONAL_SCOPE_KEY, scopeKeyOfProjectId } from '../../catalog/store.ts';
 import type { ModelOptionDto, PersonaDto, SessionStatusDto } from '../../api/types.ts';
 import type { PendingMessage } from '../../protocol/serverMessages.ts';
 import type { SessionSnapshot } from '../../session/snapshot.ts';
@@ -786,6 +786,14 @@ export class JvApp {
     // Чат применён командой — только тогда экран выделяет его строку (не по прежнему
     // ctx.current.chat: команда могла ничего не применить).
     commandContext.onChatOpened = (chatId: string): void => { this.onChatOpened(chatId); };
+
+    // Навигатор следует за подтверждённой областью — та же единственная публикация, что
+    // у контекста (applyArea по исходу очереди), а не оптимистичный выбор строки и не
+    // REST-снимок: поздний снимок прежнего выбора сюда не доходит вовсе.
+    this.offSubscriptions.push(commandContext.ctx.onAreaPublished(() => { this.showConfirmedArea(); }));
+    // Первый кадр — с уже подтверждённой областью: стартовые флаги (`--project`, `--chat`)
+    // применяются до сборки экрана, и навигатор не должен стартовать с чужого «Личного».
+    this.catalogBinding.selectScope(scopeKeyOfProjectId(commandContext.ctx.current.projectId));
 
     // Начальная видимость панелей — по начальной форме экрана.
     this.applyShape();
@@ -2170,18 +2178,25 @@ export class JvApp {
   // ————— действия списков и очереди —————
 
   private async selectScope(row: ScopeRow): Promise<void> {
-    // Открытие в полёте: экран consult'ит flag ДО своих побочных эффектов — выбор scope
-    // меняет список и шапку сразу (publish в адаптере), а runCommand вернул бы второй
-    // intent null уже после них: список показал бы B, контекст остался на A (вердикт
-    // финального ревью dffa5720, Blocker 1). Тот же порядок, что был в старом экране.
+    // Открытие в полёте: второй intent открытия не начинается. Навигатор здесь не
+    // двигается: его область публикует подтверждённый исход очереди (showConfirmedArea),
+    // иначе шапка и список показали бы проект, в который вход ещё не подтверждён.
     if (this.actions.isOpenInFlight()) return;
-    this.catalogBinding.selectScope(row.scopeKey);
     // Выбор scope в списке — это ещё и выбор контекста существующей /use:
     // тот же реестр, что читает REPL. «Личное» — personal-путь реестра ('/use personal'):
     // строка личного ScopeRow несёт пустой projectId, а он в /use не «Личное» —
     // выбор молча оставил бы контекст прежнего проекта (шапка не о показанных чатах).
     const personal = row.scopeKey === PERSONAL_SCOPE_KEY;
     await this.actions.openProject(personal ? PERSONAL_SCOPE_KEY : row.projectId);
+  }
+
+  /**
+   * Подтверждённая область — единственный источник для навигатора, шапки и строки
+   * статуса: контекст уже применён командой из того же исхода очереди.
+   */
+  private showConfirmedArea(): void {
+    this.catalogBinding.selectScope(scopeKeyOfProjectId(this.options.commandContext.ctx.current.projectId));
+    this.refreshState();
   }
 
   private async openChat(chatId: string): Promise<void> {

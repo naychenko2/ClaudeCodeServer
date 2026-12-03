@@ -70,6 +70,11 @@ export class ContextStore {
   private state: ContextState = { projectId: null, projectName: PERSONAL_LABEL, chat: null, history: [] };
   /** id чата, чья смена настроек сейчас в полёте; null — никакой не идёт. */
   private settingsInFlight: string | null = null;
+  /**
+   * Подписчики публикации области. Экран держит на них навигатор: одна публикация
+   * подтверждённого результата — и для контекста, и для навигатора.
+   */
+  private readonly areaListeners = new Set<() => void>();
 
   get current(): ContextState {
     return this.state;
@@ -101,6 +106,17 @@ export class ContextStore {
    */
   applyArea(patch: Pick<ContextState, 'projectId' | 'projectName' | 'chat' | 'history'>): void {
     this.state = { ...this.state, ...patch };
+    // Публикация одна: кто держит навигатор, узнаёт о подтверждённой области здесь же,
+    // а не из своего оптимистичного выбора строки или из REST-снимка.
+    for (const listener of [...this.areaListeners]) listener();
+  }
+
+  /** Подписка на публикацию области (applyArea). Отписка идемпотентна. */
+  onAreaPublished(listener: () => void): () => void {
+    this.areaListeners.add(listener);
+    return () => {
+      this.areaListeners.delete(listener);
+    };
   }
 
   /**
@@ -834,8 +850,12 @@ async function applyChatProjectContext(
       return false;
     }
   }
-  if (!c.ctx.isCurrent(generation)) return false;
-  if (sameArea) return true; // область та же: имя и открытый чат не перевыдумываем
+  // Шва нет (REPL, --no-tui): прежний путь и прежний generation-гейт всего перехода.
+  if (result === null && !c.ctx.isCurrent(generation)) return false;
+  // Подтверждённую область очередь публикует независимо от поколения открытия чата:
+  // список чатов и новый выбор двигают поколение, но принятое намерение сменить область
+  // этим не отменяется. Поколение решает только сам чат — его право проверяется в конце.
+  if (sameArea) return c.ctx.isCurrent(generation); // область та же: имя не перевыдумываем
   let name: string;
   if (projectId === null) {
     name = PERSONAL_LABEL;
@@ -846,18 +866,18 @@ async function applyChatProjectContext(
       name = (await projectChoices(c)).find((item) => item.id === projectId)?.name ?? projectId;
     } catch {
       // REPL без очереди: прежний контекст, чат всё равно открывается (граница --no-tui).
-      if (!hasQueue) return true;
+      if (!hasQueue) return c.ctx.isCurrent(generation);
       name = projectId;
     }
-    if (!c.ctx.isCurrent(generation)) return false;
+    if (result === null && !c.ctx.isCurrent(generation)) return false;
   }
   // Присоединившийся к чужой цели область не публикует — это делает её владелец; чат
-  // он открывает своим поколением, а оно проверено выше.
+  // он открывает своим поколением, а оно проверено ниже.
   if (result === null || result.joined !== true) {
     c.ctx.applyArea({ projectId, projectName: name, chat: null, history: [] });
     c.session?.contextChanged?.();
   }
-  return true;
+  return c.ctx.isCurrent(generation);
 }
 
 /**

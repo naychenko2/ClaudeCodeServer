@@ -549,16 +549,17 @@ test('guard открытия: пока первый /use в полёте, вто
   try {
     const a = h.locate('AI Home');
     assert.ok(a !== null);
-    h.doubleClick(a.x, a.y); // A: список уже A, реестр на gate
+    h.doubleClick(a.x, a.y); // A: реестр на gate — область ещё не подтверждена
     await settle();
-    assert.ok(h.frameText().includes('Проектный чат'), 'список не о A');
+    // Навигатор публикуется только подтверждённым исходом очереди: пока /use A в
+    // полёте, список и шапка остаются прежними (оптимистичного переключения нет).
+    assert.ok(!h.frameText().includes('Проектный чат'), 'навигатор переключился на A до подтверждения');
 
     const b = h.locate('Мастерская');
     assert.ok(b !== null);
     h.doubleClick(b.x, b.y); // B: пока A в полёте — intent подавлен ДО побочных эффектов
     await settle();
-    // Список чатов остаётся на A: его второй чат — только в списке A.
-    assert.ok(h.frameText().includes('Второй проектный'), 'список чатов переключился на B от подавленного intent');
+    assert.ok(!h.frameText().includes('Чат мастерской'), 'список чатов переключился на B от подавленного intent');
 
     release();
     await settle();

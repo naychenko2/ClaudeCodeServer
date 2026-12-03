@@ -50,19 +50,91 @@ public class ProviderPlanServiceTests : IDisposable
 
     private ProviderPlanService Service(
         IEnumerable<ProviderPlan> plans, ISpendProviderReader? reader = null, UsageService? usage = null,
-        Dictionary<string, string?>? extra = null, IProviderBalanceService? balance = null)
+        Dictionary<string, string?>? extra = null, IProviderBalanceService? balance = null,
+        bool seedPlanKeys = true)
     {
-        var config = Config(extra);
+        var d = extra is null ? new Dictionary<string, string?>() : new Dictionary<string, string?>(extra);
+        // План живёт по ключу реестра/пула: без живой связи с ним активной проекции нет
+        // (ReasonKeyGone), и тест о прогнозе проверял бы не прогноз. Заводим ключи самих
+        // заведённых планов; тест выбывшего ключа говорит seedPlanKeys: false явно.
+        if (seedPlanKeys)
+            foreach (var p in plans) {
+                foreach (var (k, v) in p.Kind == ProviderPlanKinds.Provider ? PaidKey(p.Key) : PoolKey(p.Key)) d[k] = v;
+            }
+        var config = Config(d);
         var store = new ProviderPlanStore(config);
         foreach (var p in plans)
             store.TryUpsert(p, null, out _).Should().BeTrue();
+        // Резолвер — настоящий, не подмена: матрица, круг ключей и версия настройки в тестах
+        // читаются из того же конфига, что и в бою.
+        var providers = new LlmProviderRegistry(config);
+        var pool = new ClaudeSubscriptionPool(config);
         return new ProviderPlanService(
             store,
-            new LlmProviderRegistry(config),
-            new ClaudeSubscriptionPool(config),
-            balance ?? new ProviderBalanceService(new NoHttpFactory(), new LlmProviderRegistry(config), config),
+            providers,
+            pool,
+            balance ?? new ProviderBalanceService(new NoHttpFactory(), providers, config),
             usage ?? new UsageService(config),
-            reader);
+            reader,
+            new ProviderBillingResolver(new ProviderBillingStore(config), providers, pool, config));
+    }
+
+    // Модель оплаты ключа — записью стора (тот же диск, что читает резолвер), а не конфигом:
+    // предложение Preview на запись плана не влияет, а писать через API здесь нечем.
+    // Версия записи настройки из SeedBilling: её же обязан принести клиент, который правит
+    // план при выбранной модели (тот же контракт, что updatedAt плана).
+    private static readonly DateTime ModelV = new(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+
+    private void SeedBilling(params (string Key, string Model)[] entries) =>
+        File.WriteAllText(Path.Combine(_tempDir, "provider-billing.json"),
+            System.Text.Json.JsonSerializer.Serialize(
+                entries.Select(e => new { key = e.Key, model = e.Model, updatedAt = ModelV }),
+                new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase }));
+
+    // План режима «по расходу»: ни даты оплаты, ни периода, ни суммы — только лимит с датой
+    // начала отсчёта и/или снимок остатка. Валюты нет — «не заявляли» (стор такие записи
+    // принимает): тогда чужая валюта провайдера даёт «остатка нет», а не «валюты разошлись».
+    private static ProviderPlan UsagePlan(
+        string key, double? limit = 100, DateOnly? limitFrom = null, double? remaining = null,
+        DateOnly? remainingAsOf = null, string? currency = null) => new()
+    {
+        Kind = ProviderPlanKinds.Provider,
+        Key = key,
+        Unit = ProviderPlanUnits.Money,
+        Currency = currency,
+        Limit = limit,
+        LimitStartDate = limitFrom,
+        Remaining = remaining,
+        RemainingAsOf = remainingAsOf,
+        UpdatedAt = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc),
+    };
+
+    // Ключ реестра, которого нет в конфиге: план по нему пишется, но активной проекции нет.
+    private static Dictionary<string, string?> PaidKey(string key) => new() {
+        [$"LlmProviders:{key}:ApiKey"] = "k",
+        [$"LlmProviders:{key}:AnthropicBaseUrl"] = "http://127.0.0.1:1",
+    };
+
+    // Аккаунт пула — тем же конфигом, что и в бою: «quota» разрешена живому ключу.
+    private static Dictionary<string, string?> PoolKey(string key) => new() {
+        [$"ClaudeSubscriptions:{key}:DisplayName"] = key,
+        [$"ClaudeSubscriptions:{key}:OAuthToken"] = "t",
+    };
+
+    // Баланс без HTTP: свежий (дата пробы — сейчас) или отсутствующий.
+    private sealed class FreshBalance(double value) : IProviderBalanceService
+    {
+        public LlmProviderConfig? GetSupported(string key) => null;
+        public Task<ProviderBalance?> GetAsync(string key, CancellationToken ct) =>
+            Task.FromResult<ProviderBalance?>(new ProviderBalance(true, "USD", value.ToString(System.Globalization.CultureInfo.InvariantCulture), DateTime.UtcNow));
+        public IReadOnlyList<ProviderBalanceSnapshot> GetSnapshots(string key) => [];
+    }
+
+    private sealed class NoBalance : IProviderBalanceService
+    {
+        public LlmProviderConfig? GetSupported(string key) => null;
+        public Task<ProviderBalance?> GetAsync(string key, CancellationToken ct) => Task.FromResult<ProviderBalance?>(null);
+        public IReadOnlyList<ProviderBalanceSnapshot> GetSnapshots(string key) => [];
     }
 
     // Подмена баланса без HTTP: денежный остаток «50 USD» доступен всегда и для любого ключа.
@@ -545,5 +617,344 @@ public class ProviderPlanServiceTests : IDisposable
 
         status.Verdict.Should().Be(PlanVerdicts.Overdue);
         status.EtaDate.Should().BeNull();
+    }
+
+    // === Матрица «модель оплаты × единица» (разрез d4041b9b §2) ===
+
+    [Fact]
+    public async Task Матрица_НовыйПланБезВыбраннойМодели_НеЗаводится_СВыбранной_Заводится() {
+        var extra = PaidKey("deepseek");
+        var svc = Service([], extra: extra);
+
+        // Без выбора: дефолта нет и «все кроме DeepSeek» нет — новый план не пишется.
+        svc.TryUpsert(Plan(ProviderPlanKinds.Provider, "deepseek", nextPayment: DateOnly.FromDateTime(DateTime.UtcNow.AddDays(10))),
+            null, null, out var noModel).Should().BeFalse();
+        noModel.Should().Be(ProviderBillingResolver.ReasonModelRequired);
+        svc.TryUpsert(Plan(ProviderPlanKinds.Provider, "deepseek", ProviderPlanUnits.Tokens, limit: 1000), null, null, out _)
+            .Should().BeFalse();
+        StoreNow().All.Should().BeEmpty("отказ — ничего не записано");
+
+        // Выбор админа (та же запись стора, что делает PUT настройки) — и план пишется.
+        SeedBilling(("deepseek", ProviderBillingModels.Subscription));
+        var withModel = Service([], extra: extra);
+        withModel.TryUpsert(Plan(ProviderPlanKinds.Provider, "deepseek", ProviderPlanUnits.Tokens, limit: 1000),
+            null, ModelV, out var err).Should().BeTrue();
+        err.Should().BeNull();
+        StoreNow().Find(ProviderPlanKinds.Provider, "deepseek")!.Unit.Should().Be(ProviderPlanUnits.Tokens);
+    }
+
+    [Fact]
+    public async Task Матрица_РасходТолькоДеньги_ТокеныИЗапросыОтвергнуты_БезАвтоконвертации() {
+        SeedBilling(("deepseek", ProviderBillingModels.Usage));
+        var svc = Service([], extra: PaidKey("deepseek"));
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+        var cand = snapshot.Candidates.Single(c => c.Key == "deepseek");
+        cand.Model.Should().Be(ProviderBillingModels.Usage);
+        cand.ModelVersion.Should().Be(new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc));
+        cand.AllowedUnits.Should().BeEquivalentTo([ProviderPlanUnits.Money]);
+
+        svc.TryUpsert(UsagePlan("deepseek"), null, ModelV, out _).Should().BeTrue();
+        // Единица вне матрицы выбранной модели — отказ с причиной, а не перевод денег в токены.
+        svc.TryUpsert(new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "deepseek", Unit = ProviderPlanUnits.Tokens,
+            Limit = 1000, UpdatedAt = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc),
+        }, StoreNow().Find(ProviderPlanKinds.Provider, "deepseek")!.UpdatedAt, ModelV, out var err).Should().BeFalse();
+        err.Should().Be(ProviderBillingResolver.ReasonUnitNotAllowed);
+        StoreNow().Find(ProviderPlanKinds.Provider, "deepseek")!.Unit.Should().Be(ProviderPlanUnits.Money);
+    }
+
+    [Fact]
+    public async Task Матрица_ПодпискаПровайдера_ДеньгиТокеныЗапросы_КвотаНикогда() {
+        SeedBilling(("deepseek", ProviderBillingModels.Subscription));
+        var svc = Service([], extra: PaidKey("deepseek"));
+
+        var cand = (await svc.GetSnapshotAsync(CancellationToken.None)).Candidates.Single(c => c.Key == "deepseek");
+        cand.AllowedUnits.Should().BeEquivalentTo(
+            ProviderPlanUnits.Money, ProviderPlanUnits.Tokens, ProviderPlanUnits.Requests);
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        svc.TryUpsert(Plan(ProviderPlanKinds.Provider, "deepseek", ProviderPlanUnits.Requests,
+            nextPayment: today.AddDays(10), limit: 500), null, ModelV, out _).Should().BeTrue();
+        // provider+quota не имеет режима ни при какой модели (вердикт F1 §6) — текст отказа
+        // тот же, что был до волны 2: идентичность раньше матрицы.
+        svc.TryUpsert(Plan(ProviderPlanKinds.Provider, "deepseek", ProviderPlanUnits.Quota,
+            nextPayment: today.AddDays(10)), StoreNow().Find(ProviderPlanKinds.Provider, "deepseek")!.UpdatedAt,
+            ModelV, out var err).Should().BeFalse();
+        err.Should().Be(ProviderPlanStore.KindUnitPairError);
+    }
+
+    [Fact]
+    public async Task МодельПодписки_БезДатыИПериода_ПричинаНеполногоНабора_БезПрогнозаИБезЗакрытия() {
+        // «По расходу → подписка»: сохранённых условий нет — «Проверьте дату, сумму и лимит
+        // подписки», без прогноза и без напоминания до проверки (разрез d4041b9b §3).
+        SeedBilling(("d1", ProviderBillingModels.Subscription));
+        var svc = Service([UsagePlan("d1", limit: 100)], null, balance: new FreshBalance(40));
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+        status.Model.Should().Be(ProviderBillingModels.Subscription);
+        status.RequiresConfirmation.Should().BeTrue();
+        status.Reason.Should().Be(ProviderBillingResolver.ReasonCycleIncomplete);
+        status.Verdict.Should().BeNull();
+        status.Remaining.Should().BeNull();
+
+        var (ok, err) = await svc.TryClosePeriodAsync(ProviderPlanKinds.Provider, "d1",
+            status.UpdatedAt, ModelV, CancellationToken.None);
+        ok.Should().BeFalse();
+        err.Should().Be(ProviderPlanService.CloseNotAllowedError);
+    }
+
+    [Fact]
+    public async Task КлючВыбыл_ПланВиденБезПрогноза_ИБезЗакрытия() {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        // План был, провайдер из каталога ушёл: строка остаётся видимой, расчёта нет.
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "gone-provider", nextPayment: today.AddDays(10), remaining: 50)],
+            seedPlanKeys: false);
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+        status.HasPlan.Should().BeTrue();
+        status.RequiresConfirmation.Should().BeTrue();
+        status.Reason.Should().Be(ProviderBillingResolver.ReasonKeyGone);
+        status.Verdict.Should().BeNull("активной проекции нет");
+        status.Remaining.Should().BeNull();
+        status.EtaDate.Should().BeNull();
+
+        var (ok, err) = await svc.TryClosePeriodAsync(ProviderPlanKinds.Provider, "gone-provider",
+            status.UpdatedAt, null, CancellationToken.None);
+        ok.Should().BeFalse();
+        err.Should().Be(ProviderPlanService.CloseNotAllowedError);
+        StoreNow().Find(ProviderPlanKinds.Provider, "gone-provider")!.NextPaymentDate.Should().Be(today.AddDays(10));
+        StoreNow().Find(ProviderPlanKinds.Provider, "gone-provider")!.ClosedPeriods.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ДваТочныхКлючаClaude_РазныеОкна_НеСмешиваются() {
+        var now = DateTime.UtcNow;
+        var reset = now.AddDays(3);
+        var prevReset = now.AddDays(-2);
+        // Два аккаунта, два порядка утилизации: средний и окно каждого — свои.
+        SeedUsageFile(
+            ("sub-1", prevReset.AddHours(-100), 0.55, prevReset),
+            ("sub-1", prevReset.AddHours(-75), 0.65, prevReset),
+            ("sub-1", prevReset.AddHours(-50), 0.75, prevReset),
+            ("sub-1", prevReset.AddHours(-25), 0.80, prevReset),
+            ("sub-1", now.AddHours(-44), 0.10, reset),
+            ("sub-1", now.AddHours(-30), 0.25, reset),
+            ("sub-1", now.AddHours(-16), 0.45, reset),
+            ("sub-2", prevReset.AddHours(-100), 0.20, prevReset),
+            ("sub-2", prevReset.AddHours(-75), 0.30, prevReset),
+            ("sub-2", prevReset.AddHours(-50), 0.35, prevReset),
+            ("sub-2", prevReset.AddHours(-25), 0.40, prevReset),
+            ("sub-2", now.AddHours(-44), 0.05, reset),
+            ("sub-2", now.AddHours(-30), 0.08, reset),
+            ("sub-2", now.AddHours(-16), 0.12, reset));
+        var usage = new UsageService(Config());
+        // Оба ключа — живые аккаунты пула (их заводит сам хелпер: без связи с пулом
+        // квотный план был бы «выбывшим»).
+        var svc = Service([
+            Plan(ProviderPlanKinds.Subscription, "sub-1", ProviderPlanUnits.Quota),
+            Plan(ProviderPlanKinds.Subscription, "sub-2", ProviderPlanUnits.Quota),
+        ], usage: usage);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+        var a = snapshot.Plans.Single(p => p.Key == "sub-1");
+        var b = snapshot.Plans.Single(p => p.Key == "sub-2");
+
+        a.RequiresConfirmation.Should().BeFalse("живой ключ пула");
+        a.AvgPct.Should().BeApproximately(80.0, 1e-6);
+        b.AvgPct.Should().BeApproximately(40.0, 1e-6);
+        a.WindowForecast.Should().NotBeNull();
+        b.WindowForecast.Should().NotBeNull();
+        a.WindowForecast!.Points.Should().HaveCount(3);
+        b.WindowForecast!.Points.Should().HaveCount(3);
+    }
+
+    // === Режим «по расходу»: цикла нет (разрез d4041b9b §2) ===
+
+    // Ридер расхода по датам для конкретного ключа (сумма — только за запрошенный диапазон).
+    // Ридер расхода по датам для одного или нескольких ключов: одинаковый дневный ряд для
+    // каждого (тест различает источники остатка, а не провайдеров). Сумма возвращается
+    // только за даты запрошенного диапазона (включительно — контракт ридера).
+    private sealed class FakeSpendOf(string[] providers, params (int OffsetFromToday, double Usd)[] byDay)
+        : ISpendProviderReader {
+        public IReadOnlyList<ProviderSpendBucket> SpendByProvider(DateOnly from, DateOnly to) {
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            return [.. providers.SelectMany(p => byDay
+                .Where(d => { var day = today.AddDays(d.OffsetFromToday); return day >= from && day <= to; })
+                .Select(d => new ProviderSpendBucket(p, 0, 0, 0, 0, d.Usd, 0, 0, 0, 0)))];
+        }
+    }
+
+    private ProviderPlanStore StoreNow() => new ProviderPlanStore(Config());
+
+    [Fact]
+    public async Task Расход_ТриИсточникаОстатка_ВУказанномПорядке_БезСуммирования() {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var keys = new[] { "d1", "d2", "d3" };
+        SeedBilling([.. keys.Select(k => (k, ProviderBillingModels.Usage))]);
+        var spend = new FakeSpendOf(keys, (-9, 3), (-8, 3), (-7, 3), (-6, 3), (-5, 3), (-4, 3), (-3, 3), (-2, 3), (-1, 3));
+
+        // 1. Свежий совместимый баланс — он остаток; расход к нему не прибавляется.
+        var byBalance = Service([UsagePlan("d1", limit: 100, limitFrom: today.AddDays(-10))], spend,
+            balance: new FreshBalance(40));
+        var s1 = (await byBalance.GetSnapshotAsync(CancellationToken.None)).Plans.Single(p => p.Key == "d1");
+        s1.Model.Should().Be(ProviderBillingModels.Usage);
+        s1.NextPaymentDate.Should().BeNull("режима оплаты здесь нет вовсе");
+        s1.RemainingSource.Should().Be("balance");
+        s1.Remaining.Should().Be(40);
+
+        // 2. Баланса нет — снимок остатка с датой.
+        var bySnapshot = Service([UsagePlan("d2", limit: 100, limitFrom: today.AddDays(-10),
+            remaining: 50, remainingAsOf: today.AddDays(-1))], spend, balance: new NoBalance());
+        var s2 = (await bySnapshot.GetSnapshotAsync(CancellationToken.None)).Plans.Single(p => p.Key == "d2");
+        s2.RemainingSource.Should().Be("manual");
+        s2.Remaining.Should().Be(50);
+
+        // 3. Ни баланса, ни снимка — лимит минус покрытый расход с даты начала.
+        var byComputed = Service([UsagePlan("d3", limit: 100, limitFrom: today.AddDays(-10))], spend,
+            balance: new NoBalance());
+        var s3 = (await byComputed.GetSnapshotAsync(CancellationToken.None)).Plans.Single(p => p.Key == "d3");
+        s3.RemainingSource.Should().Be("computed");
+        s3.Remaining.Should().BeApproximately(73.0, 1e-6, "100 − 9×3, с даты начала и до сегодня");
+    }
+
+    [Fact]
+    public async Task Расход_ЧужаяВалютаИПросроченныйСнимок_ЛожнойДатыНет() {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var keys = new[] { "d1", "d2" };
+        SeedBilling([.. keys.Select(k => (k, ProviderBillingModels.Usage))]);
+
+        // Кошелёк в другой валюте — не деньги плана: сумм нет и вымышленных нет.
+        var foreign = Service([UsagePlan("d1", limit: 100, limitFrom: today.AddDays(-10), currency: "USD")],
+            new FakeSpendOf(keys, (-3, 10), (-2, 10)),
+            balance: new FakeBalanceWithHistory("RUB", (-3, 7000.0), (-1, 6000.0)));
+        var sf = (await foreign.GetSnapshotAsync(CancellationToken.None)).Plans.Single(p => p.Key == "d1");
+        sf.Verdict.Should().Be(PlanVerdicts.CurrencyMismatch);
+        sf.Remaining.Should().BeNull();
+        sf.EtaDate.Should().BeNull();
+
+        // Просроченный снимок (40 дней) — не сегодняшний: даже с наблюдаемым темпом даты
+        // из него не выдумываем, и остатка он не даёт.
+        var stale = Service([UsagePlan("d2", limit: null, remaining: 20, remainingAsOf: today.AddDays(-40))],
+            new FakeSpendOf(keys, (-3, 10), (-2, 10)), balance: new NoBalance());
+        var ss = (await stale.GetSnapshotAsync(CancellationToken.None)).Plans.Single(p => p.Key == "d2");
+        ss.RemainingSource.Should().NotBe("manual", "снимок старше порога не источник остатка");
+        ss.Remaining.Should().BeNull();
+        ss.EtaDate.Should().BeNull("от старой цифры как от сегодняшней не считаем");
+    }
+
+    [Fact]
+    public async Task Расход_20USDПри10ВДень_ДваДня_Ноль_ИсчерпанНезависимоОтТемпа() {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var keys = new[] { "d1", "d2", "d3" };
+        SeedBilling([.. keys.Select(k => (k, ProviderBillingModels.Usage))]);
+
+        // Без наблюдения расхода темпа нет — и даты нет, хотя остаток известен.
+        var noRate = Service([UsagePlan("d1", limit: 100)], null, balance: new FreshBalance(20));
+        var s0r = (await noRate.GetSnapshotAsync(CancellationToken.None)).Plans.Single(p => p.Key == "d1");
+        s0r.Remaining.Should().Be(20);
+        s0r.EtaDate.Should().BeNull();
+
+        // Темп по окну наблюдения (не шире его; для лимита — не раньше его базы): базой
+        // служит вчера → 20 USD за два дня = 10 USD/день → остатка на два дня.
+        var withRate = Service([UsagePlan("d2", limit: 100, limitFrom: today.AddDays(-1))],
+            new FakeSpendOf(keys, (-1, 10), (0, 10)), balance: new FreshBalance(20));
+        var s2 = (await withRate.GetSnapshotAsync(CancellationToken.None)).Plans.Single(p => p.Key == "d2");
+        s2.Verdict.Should().Be(PlanVerdicts.ExhaustBeforePayment);
+        s2.EtaDate.Should().Be(today.AddDays(2), "20 USD при 10 USD/день — два дня, без сравнения с оплатой");
+        s2.RateDays.Should().Be(2);
+
+        // Ноль — исчерпание независимо от темпа: ни наблюдения, ни даты не нужно.
+        var zero = Service([UsagePlan("d3", limit: 100)], null, balance: new FreshBalance(0));
+        var s0 = (await zero.GetSnapshotAsync(CancellationToken.None)).Plans.Single(p => p.Key == "d3");
+        s0.Verdict.Should().Be(PlanVerdicts.ExhaustBeforePayment);
+        s0.EtaDate.Should().Be(today);
+    }
+
+    [Fact]
+    public async Task Расход_ДатыОплатыИПериодаНет_ИПросрочкиТожеНет_ИБезПятисотПриВыключенномРасходе() {
+        var extra = PaidKey("deepseek");
+        SeedBilling(("deepseek", ProviderBillingModels.Usage));
+        var svc = Service([UsagePlan("deepseek", limit: null, remaining: null)], null, extra: extra,
+            balance: new NoBalance());
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+        status.NextPaymentDate.Should().BeNull();
+        status.Period.Should().BeNull();
+        status.Verdict.Should().Be(PlanVerdicts.AnalyticsOff, "нечем мерить — честный статус, не 500");
+
+        var (ok, err) = await svc.TryClosePeriodAsync(ProviderPlanKinds.Provider, "deepseek",
+            status.UpdatedAt, ModelV, CancellationToken.None);
+        ok.Should().BeFalse("режима расхода «оплачено — новый период» не касается");
+        err.Should().Be(ProviderPlanService.CloseNotAllowedError);
+    }
+
+    // === Конкурентность записи и закрытия по версии настройки ===
+
+    [Fact]
+    public async Task Put_СУстаревшейВерсиейМодели_КонфликтБезЗаписи_САктуальной_Проходит() {
+        SeedBilling(("deepseek", ProviderBillingModels.Subscription));
+        var svc = Service([], extra: PaidKey("deepseek"));
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var staleModel = new DateTime(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);
+
+        svc.TryUpsert(Plan(ProviderPlanKinds.Provider, "deepseek", nextPayment: today.AddDays(10)),
+            null, staleModel, out var err).Should().BeFalse();
+        err.Should().Be(ProviderBillingStore.ConflictError);
+        StoreNow().All.Should().BeEmpty();
+
+        svc.TryUpsert(Plan(ProviderPlanKinds.Provider, "deepseek", nextPayment: today.AddDays(10)),
+            null, ModelV, out _).Should().BeTrue();
+    }
+
+    // Подмена баланса, которая меняет модель оплаты в момент ответа провайдера: ровно то,
+    // что случается в бою, пока сервер ждёт данные.
+    private sealed class BalanceThatSwitchesModel(
+        ProviderBillingStore billing, string key, string newModel, DateTime newVersion, DateTime currentVersion)
+        : IProviderBalanceService {
+        public LlmProviderConfig? GetSupported(string k) => null;
+        public async Task<ProviderBalance?> GetAsync(string k, CancellationToken ct) {
+            billing.TrySet(new ProviderBilling { Key = key, Model = newModel, UpdatedAt = newVersion }, currentVersion, out _);
+            await Task.Yield();
+            return null;
+        }
+        public IReadOnlyList<ProviderBalanceSnapshot> GetSnapshots(string k) => [];
+    }
+
+    [Fact]
+    public async Task ClosePeriod_КогдаМодельСмениласьМеждуРасчётомИЗаписью_КонфликтБезСдвигаДатыИИстории() {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var modelV = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+        var config = Config(PaidKey("deepseek"));
+        var store = new ProviderPlanStore(config);
+        store.TryUpsert(Plan(ProviderPlanKinds.Provider, "deepseek", nextPayment: today.AddDays(10), remaining: 50),
+            null, out _).Should().BeTrue();
+        var billingStore = new ProviderBillingStore(config);
+        billingStore.TrySet(new ProviderBilling { Key = "deepseek", Model = ProviderBillingModels.Subscription, UpdatedAt = modelV },
+            null, out _).Should().BeTrue();
+
+        var providers = new LlmProviderRegistry(config);
+        var pool = new ClaudeSubscriptionPool(config);
+        var resolver = new ProviderBillingResolver(billingStore, providers, pool, config);
+        var planVersion = store.Find(ProviderPlanKinds.Provider, "deepseek")!.UpdatedAt;
+        var svc = new ProviderPlanService(store, providers, pool,
+            new BalanceThatSwitchesModel(billingStore, "deepseek", ProviderBillingModels.Usage, modelV.AddMinutes(1), modelV),
+            new UsageService(config), null, resolver);
+
+        var file = Path.Combine(_tempDir, "provider-plans.json");
+        var before = File.ReadAllText(file);
+
+        // Версия клиента — та, с которой читался экран; пока сервер ждал баланс, модель
+        // сменили. Повторная проверка после ожидания данных и обязана это поймать
+        // (мутация «убрать вторую проверку» — здесь красный успех: дата сдвинулась бы).
+        var (ok, err) = await svc.TryClosePeriodAsync(ProviderPlanKinds.Provider, "deepseek", planVersion, modelV,
+            CancellationToken.None);
+        ok.Should().BeFalse();
+        err.Should().Be(ProviderBillingStore.ConflictError);
+
+        var after = StoreNow().Find(ProviderPlanKinds.Provider, "deepseek")!;
+        after.NextPaymentDate.Should().Be(today.AddDays(10), "дата не сдвинута");
+        after.ClosedPeriods.Should().BeEmpty("история не пополнена");
+        File.ReadAllText(file).Should().Be(before, "отказ — файл планов не тронут");
     }
 }

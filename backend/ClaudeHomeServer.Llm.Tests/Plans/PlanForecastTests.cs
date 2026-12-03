@@ -319,6 +319,158 @@ public class PlanForecastTests
         f.EtaDate.Should().Be(Today);
     }
 
+    // === Приёмочные примеры разреза d4041b9b §5: лимит 100, темп 10/день, 5 дней до оплаты ===
+
+    private static readonly DateOnly AcceptToday = new(2026, 12, 10);
+    private static readonly DateOnly AcceptPay = new(2026, 12, 15); // daysLeft = 5
+
+    [Fact]
+    public void Predict_Остаток70ПриТемпе10_ДвадцатьUSDНеиспользованногоЛимита() {
+        var f = PlanForecast.Predict(Plan(AcceptPay, limit: 100), AcceptToday, balanceRemaining: 70, null,
+            spentCycle: 30, spentRate: 30, rateDays: 3); // 10 USD/день
+
+        f.Verdict.Should().Be(PlanVerdicts.UnusedLimit);
+        f.RemainingAtPayment.Should().Be(20.0, "70 − 10·5");
+        f.UnusedShare.Should().BeApproximately(0.20, 1e-9, "порог неиспользованного — ровно 20 %");
+        f.EtaDate.Should().BeNull("до оплаты хватает — даты исчерпания нет");
+    }
+
+    [Fact]
+    public void Predict_Остаток20ПриТемпе10_ИсчераниеДоОплаты_СДатой() {
+        var f = PlanForecast.Predict(Plan(AcceptPay, limit: 100), AcceptToday, balanceRemaining: 20, null,
+            spentCycle: 80, spentRate: 30, rateDays: 3);
+
+        f.Verdict.Should().Be(PlanVerdicts.ExhaustBeforePayment);
+        f.EtaDate.Should().Be(AcceptToday.AddDays(2), "20 / 10 = два дня");
+        f.RemainingAtPayment.Should().Be(-30.0);
+    }
+
+    [Fact]
+    public void Predict_ТемпНулевойПриПолномНаблюдении_ДатыИсчерпанияНет() {
+        var f = PlanForecast.Predict(Plan(AcceptPay, limit: 100), AcceptToday, balanceRemaining: 70, null,
+            spentCycle: 30, spentRate: 0, rateDays: 3);
+
+        f.Verdict.Should().Be(PlanVerdicts.Ok);
+        f.EtaDate.Should().BeNull("при нулевом темпе остаток не тает — дату не выдумываем");
+        f.RemainingAtPayment.Should().Be(70.0);
+    }
+
+    [Fact]
+    public void Predict_ИнойДенежныйКошелёк_НеПодменяетОплаченныйПакет_СуммНет() {
+        // Кошелёк провайдера в другой валюте — не остаток оплаченного пакета в USD:
+        // ни взятой суммы, ни вымышленной (единицы и валюты не складываются).
+        var f = PlanForecast.Predict(Plan(AcceptPay, limit: 100, currency: "USD"), AcceptToday,
+            balanceRemaining: 70, balanceCurrency: "RUB", spentCycle: 30, spentRate: 30, rateDays: 3);
+
+        f.Verdict.Should().Be(PlanVerdicts.CurrencyMismatch);
+        f.Remaining.Should().BeNull();
+        f.RemainingAtPayment.Should().BeNull();
+        f.EtaDate.Should().BeNull();
+    }
+
+    // === Режим «по расходу»: цикла нет, только исчерпание ===
+
+    private static ProviderPlan UsagePlan(
+        DateOnly? limitFrom, double? limit = 100, double? remaining = null, DateOnly? remainingAsOf = null) => new()
+    {
+        Kind = ProviderPlanKinds.Provider,
+        Key = "deepseek",
+        Unit = ProviderPlanUnits.Money,
+        Currency = "USD",
+        Limit = limit,
+        LimitStartDate = limitFrom,
+        Remaining = remaining,
+        RemainingAsOf = remainingAsOf,
+    };
+
+    [Fact]
+    public void PredictUsage_ЛимитМинусПокрытыйРасходСДатыНачала_ДатаБезСравненияСОплатой() {
+        var today = new DateOnly(2026, 12, 10);
+        var f = PlanForecast.PredictUsage(
+            UsagePlan(limitFrom: today.AddDays(-10)), today, balanceRemaining: null, balanceCurrency: null,
+            coveredSpend: 30, spentRate: 20, rateDays: 2, staleManualDays: 30);
+
+        f.RemainingSource.Should().Be("computed");
+        f.Remaining.Should().Be(70.0);
+        f.Verdict.Should().Be(PlanVerdicts.ExhaustBeforePayment);
+        f.EtaDate.Should().Be(today.AddDays(7), "70 / 10 = семь дней, ни «до оплаты», ни просрочки здесь нет");
+        f.DaysLeft.Should().Be(0, "цикла нет — «дней до оплаты» тоже нет");
+    }
+
+    [Fact]
+    public void PredictUsage_ПросроченныйСнимок_НеИсточникОстатка_ДатыНет() {
+        var today = new DateOnly(2026, 12, 10);
+        var f = PlanForecast.PredictUsage(
+            UsagePlan(limitFrom: today.AddDays(-60), remaining: 20, remainingAsOf: today.AddDays(-40)),
+            today, null, null, coveredSpend: null, spentRate: 10, rateDays: 2, staleManualDays: 30);
+
+        f.RemainingSource.Should().NotBe("manual", "снимок старше порога — не сегодняшний остаток");
+        f.Remaining.Should().BeNull();
+        f.EtaDate.Should().BeNull("от старой цифры как от сегодняшней не считаем");
+    }
+
+    [Fact]
+    public void PredictUsage_СвежийСнимок_ИсточникManual_ИИспользуетсяКакЕсть() {
+        var today = new DateOnly(2026, 12, 10);
+        var f = PlanForecast.PredictUsage(
+            UsagePlan(limitFrom: today.AddDays(-60), remaining: 20, remainingAsOf: today.AddDays(-2)),
+            today, null, null, coveredSpend: null, spentRate: 20, rateDays: 2, staleManualDays: 30);
+
+        f.RemainingSource.Should().Be("manual");
+        f.Remaining.Should().Be(20.0);
+        f.EtaDate.Should().Be(today.AddDays(2));
+    }
+
+    [Fact]
+    public void PredictUsage_НулевойОстаток_ИсчерпанНезависимоОтТемпа() {
+        var today = new DateOnly(2026, 12, 10);
+        var f = PlanForecast.PredictUsage(UsagePlan(null), today, balanceRemaining: 0, balanceCurrency: "USD",
+            coveredSpend: null, spentRate: null, rateDays: 0, staleManualDays: 30);
+
+        f.Verdict.Should().Be(PlanVerdicts.ExhaustBeforePayment);
+        f.EtaDate.Should().Be(today, "ноль — факт источника, а не вывод из темпа");
+    }
+
+    [Fact]
+    public void PredictUsage_ТемпаНет_ДатыНет_НоОстатокПоказан() {
+        var today = new DateOnly(2026, 12, 10);
+        var noObservation = PlanForecast.PredictUsage(UsagePlan(null), today, 20.0, "USD",
+            null, null, 0, 30);
+        noObservation.Verdict.Should().Be(PlanVerdicts.InsufficientData);
+        noObservation.EtaDate.Should().BeNull();
+        noObservation.Remaining.Should().Be(20.0);
+
+        var observedButZero = PlanForecast.PredictUsage(UsagePlan(null), today, 20.0, "USD",
+            null, 0, 3, 30);
+        observedButZero.Verdict.Should().Be(PlanVerdicts.NoForecast);
+        observedButZero.EtaDate.Should().BeNull();
+    }
+
+    [Fact]
+    public void PredictUsage_БезЦиклаНетНиПросрочкиНиНепродления_ДажеСПрошедшейДатой() {
+        // Дата и период в плане режима расхода могут остаться от прежнего цикла — в этом
+        // прогнозе они не участвуют вовсе: просрочки и «до оплаты» здесь нет.
+        var today = new DateOnly(2026, 12, 10);
+        var plan = UsagePlan(null, remaining: 20);
+        typeof(ProviderPlan).GetProperty("NextPaymentDate")!.SetValue(plan, new DateOnly(2026, 12, 1));
+        typeof(ProviderPlan).GetProperty("Period")!.SetValue(plan, ProviderPlanPeriods.Month);
+
+        var f = PlanForecast.PredictUsage(plan, today, null, null, null, 10, 2, 30);
+        f.Verdict.Should().NotBe(PlanVerdicts.Overdue);
+        f.Verdict.Should().NotBe(PlanVerdicts.NotRenewed);
+        f.DaysLeft.Should().Be(0);
+    }
+
+    [Fact]
+    public void Predict_БезДатыИПериодаЦиклаНет_ПрогнозаЦиклаТожеНет() {
+        // Цикловой прогноз не вызывается для бесциклового плана; если кто-то вызовет —
+        // он не должен выдумать цикл из отсутствия даты.
+        var plan = UsagePlan(null, remaining: 20);
+        var f = PlanForecast.Predict(plan, new DateOnly(2026, 12, 10), null, null, null, null, 0);
+        f.Verdict.Should().Be(PlanVerdicts.NoForecast);
+        f.EtaDate.Should().BeNull();
+    }
+
     // === Средняя утилизация квоты: отдельный показатель, свои пороги ===
 
     [Fact]

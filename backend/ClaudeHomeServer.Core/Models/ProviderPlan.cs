@@ -114,12 +114,20 @@ public sealed class ProviderPlan
     public string? Currency { get; init; }
     // Сколько платим за период
     public double Amount { get; init; }
-    public string Period { get; init; } = "";
+    // Период цикла оплаты; null — цикла нет вовсе (модель оплаты «по расходу»: там нет ни
+    // периода, ни даты оплаты, ни суммы). Пустая строка на диске — не «нет периода», а
+    // неразборчивое значение: такая запись не превращается в план (аддитивная схема).
+    public string? Period { get; init; }
     // Дата следующей оплаты; двигает её только явный admin-POST close-period — сервер никогда
-    // не сдвигает дату сам (§2.8.6)
-    public DateOnly NextPaymentDate { get; init; }
+    // не сдвигает дату сам (§2.8.6). null — даты нет (режим расхода: напоминание и close-period
+    // к такой строке не применяются).
+    public DateOnly? NextPaymentDate { get; init; }
     // Лимит за период в единицах плана; null — не задан (тогда вердикт «прогноз недоступен»)
     public double? Limit { get; init; }
+    // Дата начала отсчёта лимита — только для режима «по расходу»: «лимит минус расход с
+    // явно указанной даты начала». Это НЕ дата пополнения и не дата оплаты: планового
+    // пополнения и его напоминания здесь нет (разрез d4041b9b §2).
+    public DateOnly? LimitStartDate { get; init; }
     // Ручной остаток; только когда провайдер не отдаёт баланс (§2.3, приоритет остатка:
     // баланс > ручной > расчётный, без усреднений)
     public double? Remaining { get; init; }
@@ -133,11 +141,17 @@ public sealed class ProviderPlan
     public IReadOnlyList<ProviderClosedPeriod>? ClosedPeriods { get; init; }
 
     // Проверка, что экземпляр пришёл из доменной сборки (константы прошли TryParse), а не
-    // собран кто-то сбоку с произвольными строками.
+    // собран кто-то сбоку с произвольными строками. Период здесь может отсутствовать (null —
+    // цикла нет, режим «по расходу»); отсутствующий — не «неизвестный»: пустая строка или
+    // неразборчивое значение по-прежнему не проходят.
     public bool HasValidKindUnitPeriod() =>
         ProviderPlanKinds.TryParse(Kind, out _)
         && ProviderPlanUnits.TryParse(Unit, out _)
-        && ProviderPlanPeriods.TryParse(Period, out _);
+        && (Period is null || ProviderPlanPeriods.TryParse(Period, out _));
+
+    // Дата и период — пара оплаченного цикла: либо оба, либо ни одного. Половина пары — не
+    // «цикла нет», а неполный набор: она не даёт ни цикла, ни напоминания, ни закрытия.
+    public bool HasCoherentCycle() => NextPaymentDate is null == Period is null;
 
     // Вид плана и единица — совместимая пара (вердикт F1 §6): план провайдера не бывает
     // квотой (окна квоты — свойство подписки, у провайдера окно — шкала % в балансе, не unit
@@ -161,14 +175,16 @@ public sealed class ProviderPlan
         || string.Equals(Currency, "USD", StringComparison.OrdinalIgnoreCase);
 
     // Толерантное превращение записи с диска в доменную модель: unknown kind/unit/period —
-    // false (стор пропускает такую запись с WARN, остальные читаются).
+    // false (стор пропускает такую запись с WARN, остальные читаются). Отсутствие периода и
+    // отсутствие даты — законотворное состояние «цикла нет» (режим расхода), а не битая
+    // запись: пустая строка или неразборчивое значение по-прежнему не превращаются в план.
     public static bool TryFromRecord(ProviderPlanRecord record, out ProviderPlan plan)
     {
         plan = null!;
         if (record is null) return false;
         if (!ProviderPlanKinds.TryParse(record.Kind, out var kind)) return false;
         if (!ProviderPlanUnits.TryParse(record.Unit, out var unit)) return false;
-        if (!ProviderPlanPeriods.TryParse(record.Period, out var period)) return false;
+        if (record.Period is not null && !ProviderPlanPeriods.TryParse(record.Period, out _)) return false;
         plan = new ProviderPlan {
             Kind = kind,
             Key = record.Key ?? "",
@@ -176,9 +192,10 @@ public sealed class ProviderPlan
             Unit = unit,
             Currency = record.Currency,
             Amount = record.Amount,
-            Period = period,
+            Period = record.Period,
             NextPaymentDate = record.NextPaymentDate,
             Limit = record.Limit,
+            LimitStartDate = record.LimitStartDate,
             Remaining = record.Remaining,
             RemainingAsOf = record.RemainingAsOf,
             AutoRenew = record.AutoRenew ?? true,
@@ -205,8 +222,10 @@ public sealed class ProviderPlanRecord
     public string? Currency { get; init; }
     public double Amount { get; init; }
     public string? Period { get; init; }
-    public DateOnly NextPaymentDate { get; init; }
+    public DateOnly? NextPaymentDate { get; init; }
     public double? Limit { get; init; }
+    // Дата начала отсчёта лимита (режим «по расходу»); null — не задана
+    public DateOnly? LimitStartDate { get; init; }
     public double? Remaining { get; init; }
     public DateOnly? RemainingAsOf { get; init; }
     public bool? AutoRenew { get; init; }
@@ -226,6 +245,7 @@ public sealed class ProviderPlanRecord
             Period = plan.Period,
             NextPaymentDate = plan.NextPaymentDate,
             Limit = plan.Limit,
+            LimitStartDate = plan.LimitStartDate,
             Remaining = plan.Remaining,
             RemainingAsOf = plan.RemainingAsOf,
             AutoRenew = plan.AutoRenew,

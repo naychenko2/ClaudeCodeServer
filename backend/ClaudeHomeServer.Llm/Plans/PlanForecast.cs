@@ -110,7 +110,12 @@ public static class PlanForecast
         ProviderPlan plan, DateOnly today, double? balanceRemaining, string? balanceCurrency,
         double? spentCycle, double? spentRate, int rateDays)
     {
-        var cycle = PlanCycle.ForPeriod(plan.NextPaymentDate, plan.Period, today);
+        // Этот прогноз — арифметика оплаченного цикла: без его даты и периода цикла нет,
+        // и ни «до оплаты», ни просрочки здесь быть не может (бесцикловой режим читает
+        // PredictUsage).
+        if (plan.NextPaymentDate is not DateOnly payDate || !ProviderPlanPeriods.TryParse(plan.Period, out var period))
+            return new MoneyForecast { Verdict = PlanVerdicts.NoForecast };
+        var cycle = PlanCycle.ForPeriod(payDate, period, today);
         var baseResult = new MoneyForecast {
             Verdict = PlanVerdicts.NoForecast,
             DaysElapsed = cycle.DaysElapsed,
@@ -211,6 +216,78 @@ public static class PlanForecast
             RemainingAtPayment = remainingAtPayment,
             UnusedShare = unusedShare,
         };
+    }
+
+    // Прогноз режима «по расходу»: цикла нет — ни даты оплаты, ни «до оплаты», ни доли
+    // неиспользованного к оплате. Остаток по тому же приоритету (баланс > снимок с датой >
+    // лимит минус покрытый расход с даты начала), но просроченный снимок — не сегодняшний:
+    // от него даты не выдумываем. Нулевой остаток — исчерпание независимо от темпа; нет
+    // темпа — нет даты. Пороги и «мало данных» — те же, что в цикле: один словарь вердиктов
+    // на оба режима.
+    public static MoneyForecast PredictUsage(
+        ProviderPlan plan, DateOnly today, double? balanceRemaining, string? balanceCurrency,
+        double? coveredSpend, double? spentRate, int rateDays, int staleManualDays)
+    {
+        var baseResult = new MoneyForecast { Verdict = PlanVerdicts.NoForecast };
+
+        // Валюта — те же границы, что в цикле: чужой кошелёк не подменяет оплаченный пакет
+        // и не складывается с лимитом в другой валюте (инвариант §2.8.2).
+        if (plan.Unit == ProviderPlanUnits.Money
+            && balanceCurrency is not null && !string.IsNullOrWhiteSpace(plan.Currency)
+            && !string.Equals(balanceCurrency, plan.Currency, StringComparison.OrdinalIgnoreCase))
+            return baseResult with { Verdict = PlanVerdicts.CurrencyMismatch };
+        if (plan.Unit == ProviderPlanUnits.Money && !string.IsNullOrWhiteSpace(plan.Currency)
+            && !string.Equals(plan.Currency, "USD", StringComparison.OrdinalIgnoreCase))
+            return baseResult with { Verdict = PlanVerdicts.CurrencyMismatch };
+
+        var (remainingOpt, source) = ResolveRemainingUsage(plan, today, balanceRemaining, coveredSpend, staleManualDays);
+        if (remainingOpt is not double remaining)
+            return baseResult with { Verdict = PlanVerdicts.RemainingUnknown, RemainingSource = source };
+        if (plan.Limit is not double limit || limit <= 0)
+            return baseResult with { Verdict = PlanVerdicts.NoForecast, Remaining = remaining, RemainingSource = source };
+
+        // Остаток нулевой/отрицательный — исчерпан сегодня: это факт источника, а не вывод
+        // из темпа, поэтому темпа здесь не требуется.
+        if (remaining <= 0)
+            return baseResult with {
+                Verdict = PlanVerdicts.ExhaustBeforePayment,
+                EtaDate = today,
+                Remaining = remaining,
+                RemainingSource = source,
+            };
+
+        if (rateDays < MinDataDays)
+            return baseResult with { Verdict = PlanVerdicts.InsufficientData, Remaining = remaining, RemainingSource = source };
+
+        // Наблюдение есть, расхода нет — дату не выдумываем: при нулевом темпе остаток не тает.
+        if (spentRate is not double spentValue || spentValue <= 0)
+            return baseResult with { Verdict = PlanVerdicts.NoForecast, Remaining = remaining, RemainingSource = source };
+
+        var rate = spentValue / rateDays;
+        // Дата исчерпания = сегодня + остаток/темп, вниз: «меньше суток» — это сегодня.
+        var daysToZero = (int)Math.Floor(remaining / rate);
+        return new MoneyForecast {
+            Verdict = PlanVerdicts.ExhaustBeforePayment,
+            EtaDate = today.AddDays(Math.Max(0, daysToZero)),
+            Remaining = remaining,
+            RemainingSource = source,
+            RatePerDay = rate,
+            RateDays = rateDays,
+        };
+    }
+
+    // Приоритет остатка режима расхода. Отличается от циклового одним: снимок старше
+    // staleManualDays — не сегодняшний, и в приоритет он не входит (ни значения, ни даты из
+    // него). Без даты снимок остаётся как в волне 1: «даты нет» — не «дата просрочена».
+    private static (double? Remaining, string Source) ResolveRemainingUsage(
+        ProviderPlan plan, DateOnly today, double? balanceRemaining, double? coveredSpend, int staleManualDays)
+    {
+        if (balanceRemaining is double b) return (b, "balance");
+        if (plan.Remaining is double m
+            && (plan.RemainingAsOf is not DateOnly asOf || today.DayNumber - asOf.DayNumber <= staleManualDays))
+            return (m, "manual");
+        if (plan.Limit is double l && coveredSpend is double s) return (l - s, "computed");
+        return (null, "");
     }
 
     // Средняя пиковая утилизация — отдельный показатель для unit=quota (квоты считаются по

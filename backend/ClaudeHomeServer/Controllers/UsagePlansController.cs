@@ -85,13 +85,17 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
             Period = period,
             NextPaymentDate = date,
             Limit = req.Limit,
+            LimitStartDate = req.LimitStartDate,
             Remaining = req.Remaining,
             RemainingAsOf = req.RemainingAsOf,
             AutoRenew = req.AutoRenew ?? true,
             UpdatedAt = DateTime.UtcNow,
             UpdatedBy = User.Identity?.Name,
         };
-        if (!plans.TryUpsert(plan, req.UpdatedAt, out var error))
+        // modelUpdatedAt — версия настройки оплаты, которую видел редактор (тот же
+        // оптимистический контракт, что updatedAt плана): форма после смены модели
+        // не должна сохранить прежние условия. Полная обвязка маршрута — шаг Б3.
+        if (!plans.TryUpsert(plan, req.UpdatedAt, req.ModelUpdatedAt, out var error))
             return WriteError(error);
         return Ok(await plans.GetSnapshotAsync(ct));
     }
@@ -105,7 +109,7 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
     public async Task<IActionResult> Delete(string kind, string key,
         [FromBody] DeleteRequest? req, CancellationToken ct)
     {
-        if (!plans.TryDelete(kind, key, req?.UpdatedAt, out var error))
+        if (!plans.TryDelete(kind, key, req?.UpdatedAt, req?.ModelUpdatedAt, out var error))
             return WriteError(error);
         return Ok(await plans.GetSnapshotAsync(ct));
     }
@@ -118,7 +122,7 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
     public async Task<IActionResult> ClosePeriod(string kind, string key,
         [FromBody] ClosePeriodRequest? req, CancellationToken ct)
     {
-        var (ok, error) = await plans.TryClosePeriodAsync(kind, key, req?.UpdatedAt, ct);
+        var (ok, error) = await plans.TryClosePeriodAsync(kind, key, req?.UpdatedAt, req?.ModelUpdatedAt, ct);
         if (!ok) return WriteError(error);
         return Ok(await plans.GetSnapshotAsync(ct));
     }
@@ -138,12 +142,17 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
         var due = new List<ReminderItem>();
         foreach (var p in store.All) {
             if (!p.AutoRenew) continue;
-            var daysUntil = p.NextPaymentDate.DayNumber - today.DayNumber;
+            // В напоминание попадают только датированные строки: у режима «по расходу» и у
+            // неполного набора даты нет вовсе — ни строки, ни просрочки (разрез d4041b9b §3).
+            // Полный фильтр состояния (модель, подтверждение) — шаг Б3.
+            if (p.NextPaymentDate is not DateOnly payDate || !ProviderPlanPeriods.TryParse(p.Period, out _))
+                continue;
+            var daysUntil = payDate.DayNumber - today.DayNumber;
             if (daysUntil > 1) continue;
             due.Add(new ReminderItem(
                 p.Kind, p.Key,
                 string.IsNullOrWhiteSpace(p.DisplayName) ? p.Key : p.DisplayName,
-                p.NextPaymentDate, p.Period, p.AutoRenew, p.Amount, p.Currency, daysUntil,
+                payDate, p.Period!, p.AutoRenew, p.Amount, p.Currency, daysUntil,
                 p.UpdatedAt));
         }
         due.Sort((a, b) => {
@@ -164,6 +173,16 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
         ProviderPlanStore.CurrencyError => BadRequest(new { error }),
         // Несовместная пара вида и единицы — отказ записи на вход, а не режим на чтении (вердикт F1 §6).
         ProviderPlanStore.KindUnitPairError => BadRequest(new { error }),
+        // Версия настройки оплаты не та: перечитать срез и править заново.
+        ProviderBillingStore.ConflictError => StatusCode(409, new { error }),
+        // Новый план без выбора модели и единица вне матрицы выбранной — 400 с машинным
+        // кодом причины: фронт по нему показывает, чего не хватает (шаг Б3/К1).
+        ProviderBillingResolver.ReasonModelRequired => BadRequest(new { error }),
+        ProviderBillingResolver.ReasonUnitNotAllowed => BadRequest(new { error }),
+        // Закрытие там, где нет действующего датированного цикла: состояние плана не
+        // совпадает с действием — 409, без списания и без сдвига даты.
+        ProviderPlanStore.NoCycleError => StatusCode(409, new { error }),
+        ProviderPlanService.CloseNotAllowedError => StatusCode(409, new { error }),
         _ => StatusCode(500, new { error }),
     };
 
@@ -179,18 +198,22 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
         string? Period,
         DateOnly? NextPaymentDate,
         double? Limit,
+        DateOnly? LimitStartDate,
         double? Remaining,
         DateOnly? RemainingAsOf,
         bool? AutoRenew,
-        DateTime? UpdatedAt);
+        DateTime? UpdatedAt,
+        // Версия настройки оплаты, которую видел редактор; null — «настройки не видел».
+        DateTime? ModelUpdatedAt);
 
-    // Тело close-period: только версия правки (для конкуренции с одновременным PUT).
-    // Измеренные значения периода собирает сервер, не клиент.
-    public sealed record ClosePeriodRequest(DateTime? UpdatedAt);
+    // Тело close-period: только версия правки (для конкуренции с одновременным PUT) и
+    // версия настройки, с которой читался экран. Измеренные значения периода собирает
+    // сервер, не клиент.
+    public sealed record ClosePeriodRequest(DateTime? UpdatedAt, DateTime? ModelUpdatedAt);
 
     // Тело DELETE: только версия хранимой правки (тот же клиент, что у close-period):
     // удаление с устаревшей версии — конфликт, а не снос более нового плана (вердикт F1 §3).
-    public sealed record DeleteRequest(DateTime? UpdatedAt);
+    public sealed record DeleteRequest(DateTime? UpdatedAt, DateTime? ModelUpdatedAt);
 
     // Ответ scope=reminder: строки «платим в ближайшие сутки» для глобальной полосы.
     // asOf — момент расчёта (ISO-UTC), today — дата UTC, по которой считается daysUntil;

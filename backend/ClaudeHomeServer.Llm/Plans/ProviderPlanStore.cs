@@ -28,6 +28,9 @@ public sealed class ProviderPlanStore
     // режима у такой пары нет, прогноз по unit молча считал бы не то, что записано (вердикт F1 §6).
     public const string KindUnitPairError =
         "Вид плана и единица несовместимы: план провайдера не бывает квотой, план подписки — денежным";
+    // Закрытие периода у плана без действующего датированного цикла (режим расхода, неполный
+    // набор) — отказ безопасным кодом, без списания и без сдвига даты (разрез d4041b9b §3).
+    public const string NoCycleError = "plan_no_cycle";
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> FileGates =
         new(StringComparer.OrdinalIgnoreCase);
@@ -72,6 +75,12 @@ public sealed class ProviderPlanStore
             error = "plan_invalid";
             return false;
         }
+        // Дата и период — пара: половина пары не «цикла нет», а неполный набор (синтетической
+        // даты или «периода по умолчанию» здесь быть не может).
+        if (!plan.HasCoherentCycle()) {
+            error = "plan_invalid";
+            return false;
+        }
         if (!plan.HasValidCurrency()) {
             error = CurrencyError;
             return false;
@@ -95,9 +104,12 @@ public sealed class ProviderPlanStore
                 error = ConflictError;
                 return false;
             }
-            // Слияние под замком: правка несёт только свои поля — история и несказанный
-            // ручной остаток берутся из хранимого. RemainingAsOf живёт вместе со своим
-            // Remaining: новый ручной — новая дата фиксации, без нового — прежняя дата.
+            // Слияние под замком: правка несёт только поля своего режима — всё остальное
+            // берётся из хранимого. История закрытых периодов и несказанный ручной остаток
+            // — как прежде; с волны 2 к ним относятся и условия НЕактивного режима: дата и
+            // период оплаченного цикла, дата начала отсчёта лимита (разрез d4041b9b §3:
+            // «при редактировании одного режима поля другого сохраняются под тем же ключом»).
+            // Смена модели при этом ничего в план не пишет — её делает запись настройки.
             //
             // Единица решает совместимость остатка: денежный «60» — не 60 токенов. Смена
             // Unit без нового остатка — прежний остаток снимается (форма намеренно чистит
@@ -110,10 +122,14 @@ public sealed class ProviderPlanStore
                 DisplayName = plan.DisplayName,
                 Unit = plan.Unit,
                 Currency = plan.Currency,
-                Amount = plan.Amount,
-                Period = plan.Period,
-                NextPaymentDate = plan.NextPaymentDate,
+                // Сумма — поле денежного цикла: в теле правки режима расхода её нет (0 —
+                // «не заявляли»), и прежняя цена другого режима сохраняется. Обнулить её
+                // правкой нельзя: нулевой цены оплаченного цикла не бывает.
+                Amount = plan.Amount > 0 ? plan.Amount : existing.Amount,
+                Period = plan.Period ?? existing.Period,
+                NextPaymentDate = plan.NextPaymentDate ?? existing.NextPaymentDate,
                 Limit = plan.Limit,
+                LimitStartDate = plan.LimitStartDate ?? existing.LimitStartDate,
                 Remaining = plan.Remaining ?? (sameUnit ? existing.Remaining : null),
                 RemainingAsOf = plan.Remaining is not null
                     ? plan.RemainingAsOf
@@ -164,10 +180,16 @@ public sealed class ProviderPlanStore
                 error = ConflictError;
                 return false;
             }
+            // Закрыть можно только действующий датированный цикл: без даты и периода нет ни
+            // периода, ни его конца — отказ без списания и без сдвига (разрез d4041b9b §3).
+            if (existing.NextPaymentDate is not DateOnly end || !ProviderPlanPeriods.TryParse(existing.Period, out var period)) {
+                error = NoCycleError;
+                return false;
+            }
             var closed = new List<ProviderClosedPeriod>(existing.ClosedPeriods ?? []) {
                 new() {
                     Start = periodStart,
-                    End = existing.NextPaymentDate,
+                    End = end,
                     Unit = existing.Unit,
                     Limit = existing.Limit,
                     Amount = existing.Amount,
@@ -187,8 +209,9 @@ public sealed class ProviderPlanStore
                 Currency = existing.Currency,
                 Amount = existing.Amount,
                 Period = existing.Period,
-                NextPaymentDate = PlanCycle.NextPeriod(existing.NextPaymentDate, existing.Period),
+                NextPaymentDate = PlanCycle.NextPeriod(end, period),
                 Limit = existing.Limit,
+                LimitStartDate = existing.LimitStartDate,
                 Remaining = existing.Remaining,
                 RemainingAsOf = existing.RemainingAsOf,
                 AutoRenew = existing.AutoRenew,

@@ -58,7 +58,8 @@ public class ProviderBillingStoreTests : IDisposable
     private ProviderBillingResolver Resolver(Dictionary<string, string?> extra)
     {
         var config = Config(extra);
-        return new(Store(extra), new LlmProviderRegistry(config), config);
+        var pool = new ClaudeSubscriptionPool(config);
+        return new(Store(extra), new LlmProviderRegistry(config), pool, config);
     }
 
     private static ProviderBilling Entry(string key, string model, DateTime at, string? by = "testuser") =>

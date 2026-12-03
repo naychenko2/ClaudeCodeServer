@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Check, GitBranch, Info, ListChecks, ListEnd, ListX, MessageSquare, Pause, Play, RotateCcw, Zap } from 'lucide-react';
-import { C, R, FS, SP, FONT, MODAL_W, TB } from '../../lib/design';
+import { C, R, FS, SP, FONT, MODAL_W, TB, SHADOW } from '../../lib/design';
 import { refetchFeaturePage } from '../../lib/featurePage';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { ToolbarOverflowMenu, type OverflowItem } from '../ToolbarOverflowMenu';
@@ -1237,6 +1237,11 @@ function RouteHeaderRow({ testId, tone, tag, children, actionLabel, onAction, is
 function RouteLinkRow({ label, awaiting, collapsed, open, onOpen, isMobile }: {
   label: string; awaiting: boolean; collapsed: boolean; open: boolean; onOpen: () => void; isMobile: boolean;
 }) {
+  // Hover/focus — состоянием, как у NavTargetButton на этой же странице: на наведении
+  // спокойная строка получает фон bgSelected (тот же приём, что chat-row/plan-card), на
+  // фокусе — токенное кольцо SHADOW.focus, а не только браузерный outline (QA 7a0e23e6).
+  const [hover, setHover] = useState(false);
+  const [focused, setFocused] = useState(false);
   // В строке — только «Маршрут: {имя} ›» (имя уже несёт короткую правку состояния, её
   // собирает вызывающий). Длинных служебных строк («снято: … · подтвердил человек») здесь
   // нет: они в раскрытом блоке.
@@ -1251,14 +1256,29 @@ function RouteLinkRow({ label, awaiting, collapsed, open, onOpen, isMobile }: {
       data-collapsed={collapsed ? 'true' : undefined}
       aria-expanded={open}
       onClick={onOpen}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
       style={{
+        // Сброс UA-стилей нативной кнопки: «без border и background» у нативного button
+        // — не прозрачность, Chrome рисует buttonface и 2px outset (светлая плашка).
+        appearance: 'none', background: 'transparent', border: 'none',
         display: 'inline-flex', alignItems: 'center', gap: SP.xs, flexWrap: 'wrap',
         // Тач-цель на мобиле (TB.iconHitMobile), как остальным строкам-ссылкам экрана.
         minHeight: isMobile ? TB.iconHitMobile : undefined,
         textAlign: 'left', fontFamily: FONT.sans, fontSize: FS.sm, color: C.textSecondary,
-        // Рамка и фон — только у ждущей решения строки (макет 01: у `.route` их нет).
-        // Тихая — без border и background вовсе: их нет ни в inline-стиле, ни в стиле класса.
+        // Рамка и фон — только у ждущей решения строки (макет 01: у `.route` их нет):
+        // ветка awaiting перекрывает прозрачный базовый сброс.
         padding: `${SP.xxs}px 0`,
+        // Подсветка hover — только спокойной ветки: горизонтальный паддинг под неё,
+        // отрицательный margin — текст не сдвигается (тот же приём, что chat-row).
+        // Ветка awaiting сохраняет свой фон и рамку.
+        ...(awaiting ? {} : {
+          background: hover ? C.bgSelected : 'transparent',
+          padding: `${SP.xxs}px ${SP.sm}px`, margin: `0 -${SP.sm}px`,
+        }),
+        boxShadow: focused ? SHADOW.focus : 'none',
         ...(awaiting ? { padding: `${SP.sm}px ${SP.md}px`, borderRadius: R.lg, background: C.planLight, border: `1px solid ${C.planBorder}` } : {}),
       }}
     >

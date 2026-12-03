@@ -346,7 +346,7 @@ export function FeaturePlanReader({ plan, mockups, isMobile = false, onOpenMocku
         </h1>
         <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap' }}>
           {authorName && (
-            <span style={{ fontSize: FS.sm, color: C.textSecondary, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <span style={{ fontSize: FS.sm, color: C.textSecondary, display: 'inline-flex', alignItems: 'center', gap: SP.xs }}>
               {authorName}
             </span>
           )}
@@ -379,10 +379,10 @@ export function FeaturePlanReader({ plan, mockups, isMobile = false, onOpenMocku
               data-testid="plan-reader-mockup-chip"
               onClick={() => onOpenMockup?.(m.path)}
               style={{
-                display: 'inline-flex', alignItems: 'center', gap: 4,
+                display: 'inline-flex', alignItems: 'center', gap: SP.xs,
                 height: isMobile ? TB.iconHitMobile : 26, padding: '0 8px',
                 border: `1px solid ${C.border}`, background: C.bgWhite, borderRadius: R.sm,
-                fontFamily: FONT.mono, fontSize: 12, color: C.accent, cursor: 'pointer',
+                fontFamily: FONT.mono, fontSize: FS.sm, color: C.accent, cursor: 'pointer',
               }}
             >
               {m.title}

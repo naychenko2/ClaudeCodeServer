@@ -96,9 +96,9 @@ export function MockupThumb({ large, preview, isMobile = false }: { large?: bool
       >
         {/* полосы-«рисунок» из токенов */}
         <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', gap: 8, padding: 16, opacity: 0.5 }}>
-          <div style={{ height: 8, width: '60%', background: C.accentMuted, borderRadius: R.sm }} />
-          <div style={{ height: 8, width: '80%', background: C.border, borderRadius: R.sm }} />
-          <div style={{ height: 8, width: '45%', background: C.border, borderRadius: R.sm }} />
+          <div style={{ height: SP.sm, width: '60%', background: C.accentMuted, borderRadius: R.sm }} />
+          <div style={{ height: SP.sm, width: '80%', background: C.border, borderRadius: R.sm }} />
+          <div style={{ height: SP.sm, width: '45%', background: C.border, borderRadius: R.sm }} />
         </div>
       </div>
     );
@@ -110,7 +110,7 @@ export function MockupThumb({ large, preview, isMobile = false }: { large?: bool
       style={{
         width: 32, height: 24, borderRadius: R.sm, flexShrink: 0,
         border: `1px solid ${C.border}`, background: C.bgCard,
-        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 2, padding: '0 4px', overflow: 'hidden',
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: SP.xxs, padding: '0 4px', overflow: 'hidden',
       }}
     >
       <span style={{ width: 6, height: 6, borderRadius: R.sm, background: C.accentMuted }} />
@@ -415,10 +415,10 @@ export function MockupCard({ mockup, plans, onOpenFile, isMobile = false, replac
               data-testid="mockup-file-chip"
               title={f.exists ? f.path : `${f.path} (не в master)`}
               style={{
-                display: 'inline-flex', alignItems: 'center', gap: 4,
+                display: 'inline-flex', alignItems: 'center', gap: SP.xs,
                 height: isMobile ? TB.iconHitMobile : 26, padding: '0 8px',
                 border: `1px solid ${C.border}`, background: C.bgWhite, borderRadius: R.sm,
-                fontFamily: FONT.mono, fontSize: 12, color: f.exists ? C.textSecondary : C.textMuted,
+                fontFamily: FONT.mono, fontSize: FS.sm, color: f.exists ? C.textSecondary : C.textMuted,
                 whiteSpace: 'nowrap',
               }}
             >

@@ -154,6 +154,12 @@ function textOf(node: unknown): string {
   return textNodes(node as never).join('');
 }
 
+// lucide-классы svg внутри узла: проверка глифа заменена проверкой значка (M9).
+function iconClasses(node: unknown): string[] {
+  const el = node as { querySelectorAll: (s: string) => { getAttribute(n: string): string | null }[] };
+  return el.querySelectorAll('svg').map(s => s.getAttribute('class') ?? '');
+}
+
 function styleOf(node: unknown): Record<string, string> {
   return (node as { style: Record<string, string> }).style;
 }
@@ -253,7 +259,7 @@ describe('карточка 2 — витки (к1, к2)', () => {
   // FP-H2: Loops — returned + замечания, слово карточки — «круги»; «возвраты» на
   // странице — только настоящие (verdicts.returned). Мутация (7): вернуть в подпись
   // и заголовок слово «возврат» — этот тест и «склонение» краснеют (проверено прогоном).
-  it('содержимое: «ST-F7 · 2 круга», контекст шага, значки ✓/↩ по числу витков, слова «возврат» нет', () => {
+  it('содержимое: «ST-F7 · 2 круга», контекст шага, значки Check/Undo2 по числу витков, слова «возврат» нет', () => {
     const run = mkRun({ stepChains: [mkChain()], stages: [mkStage()] });
     const { container } = mountLosses(run, mkStats());
     const card = findNodeByAttr(container, 'data-testid', 'loss-card-2');
@@ -266,8 +272,11 @@ describe('карточка 2 — витки (к1, к2)', () => {
     const rounds = findNodeByAttr(card!, 'data-testid', 'loss-rounds');
     expect(rounds, 'ряд витков не найден').toBeTruthy();
     expect(rounds!.children.length, 'число значков витков').toBe(2);
-    expect(text).toContain('✓');
-    expect(text).toContain('↩');
+    // «✓/↩»-глифы заменены lucide Check/Undo2 (M9): тот же смысл — значок принятного
+    // и возвращённого витка на месте.
+    const marks = rounds!.children.map(c => iconClasses(c).join(' '));
+    expect(marks.filter(m => m.includes('lucide-check')).length).toBe(1);
+    expect(marks.filter(m => m.includes('lucide-undo-2')).length).toBe(1);
   });
 
   it('склонение: 1 круг / 5 кругов', () => {

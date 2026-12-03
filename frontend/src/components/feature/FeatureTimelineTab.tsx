@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Info } from 'lucide-react';
+import { Info, ListChecks, Users } from 'lucide-react';
 import { useFeatureStageFocus, clearFeatureStageFocus, focusFeatureStage } from '../../lib/featurePage';
 import { EMPTY_NAV_MARKS, buildNavMarks, type NavMarks } from '../../lib/featureNavMarks';
 import { C, R, FS, SP, FONT, TB } from '../../lib/design';
@@ -8,6 +8,7 @@ import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { stepProgressFromRun } from '../../lib/featureProgress';
 import { Tooltip } from '../ui/Tooltip';
 import { Button } from '../ui/Button';
+import { FeatureEmptyLine } from './FeatureEmptyLine';
 import { getPersonaById } from '../../lib/personas';
 import { recordFeatureReturn, registerFeatureViewProvider, usePendingFeatureView, pendingFeatureView, commitFeatureViewApplied, lastAppliedFeatureView } from '../../lib/featureBackNav';
 import { openChatById } from '../../lib/openChat';
@@ -426,13 +427,14 @@ function StageRow({ stage, isLast, expanded, onToggle, taskMap, now, featureId, 
                 />
               ))
             ) : (
-              <div data-testid="feature-steps-empty" style={{ fontFamily: FONT.sans }}>
-                <div style={{ fontSize: FS.md, fontWeight: 700, color: C.textHeading, padding: `${SP.xs}px 0` }}>
-                  Шагов пока нет
-                </div>
-                <div style={{ fontSize: FS.sm, color: C.textMuted }}>
-                  Появятся, когда Егор составит план.
-                </div>
+              // Компактная строка, не полноразмерный EmptyState: плотный блок этапа
+              // не должен раздуваться на 121–174 px (QA 3a5fe079).
+              <div data-testid="feature-steps-empty">
+                <FeatureEmptyLine
+                  icon={<ListChecks size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+                  text="Шагов пока нет · появятся, когда Егор составит план"
+                  isMobile={isMobile}
+                />
               </div>
             ))
           ) : rows.length > 0 ? (
@@ -478,8 +480,12 @@ function StageRow({ stage, isLast, expanded, onToggle, taskMap, now, featureId, 
               )}
             </>
           ) : (
-            <div data-testid="timeline-stage-no-executors" style={{ fontSize: FS.sm, color: C.textMuted }}>
-              Исполнителей нет
+            <div data-testid="timeline-stage-no-executors">
+              <FeatureEmptyLine
+                icon={<Users size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+                text="Исполнителей нет"
+                isMobile={isMobile}
+              />
             </div>
           )}
         </div>

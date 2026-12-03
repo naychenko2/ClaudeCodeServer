@@ -205,11 +205,15 @@ describe('раскрытая часть', () => {
     expect(meta).toContain(`создана ${localDateTime(TASK.createdAt!)}`);
     expect(meta).toContain(`старт ${localDateTime(TASK.claudeStartedAt!)}`);
     expect(meta).toContain(`закрыта ${localDateTime(TASK.completedAt!)}`);
-    // FeatureStepDetails: «Приёмка» с текстом критерия и «✓» по свидетельству.
+    // FeatureStepDetails: «Приёмка» с текстом критерия и значком подтверждённости.
     const crit = findNodeByAttr(b, 'data-testid', 'step-crit-c1');
     expect(crit, 'строки критерия внутри нет').not.toBeNull();
     expect(textNodes(crit!).join('')).toContain('критерий приёмки один');
-    expect(textNodes(findNodeByAttr(crit!, 'data-testid', 'step-crit-glyph')!).join('')).toBe('✓');
+    // «✓»-глиф заменён lucide Check (M9): по свидетельству — значок Check.
+    const glyph = findNodeByAttr(crit!, 'data-testid', 'step-crit-glyph');
+    expect(glyph, 'значка критерия нет').not.toBeNull();
+    const svgs = (glyph as unknown as { querySelectorAll: (s: string) => { getAttribute(n: string): string | null }[] }).querySelectorAll('svg');
+    expect(svgs.some(s => (s.getAttribute('class') ?? '').includes('lucide-check')), 'Check по свидетельству').toBe(true);
     // Без колбэка подсветки — кнопки «Показать интервалы» нет.
     expect(findNodeByAttr(b, 'data-testid', 'step-show-intervals')).toBeNull();
     // Мета-данных нет — их строк нет (честно, не выдумываем).

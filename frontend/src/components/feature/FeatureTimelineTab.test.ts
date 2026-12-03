@@ -68,7 +68,7 @@ import {
   stepStatusView, stepModel, buildExecutorIndex, evaluatedLine, outsideLinksLabel, tasksCountLabel,
 } from './FeatureTimelineBits';
 import type { StepProgress } from '../../lib/featureProgress';
-import { C } from '../../lib/design';
+import { C, FS, TB } from '../../lib/design';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, textNodes, reactProps } from '../chat/__tests__/fakeDom';
 import { __test as backNavTest } from '../../lib/featureBackNav';
 import type { FeatureRun, FeatureStage, FeatureStageExecutor, FeatureStepChain, FeatureRound, FeatureTask } from '../../types/featureRun';
@@ -721,6 +721,41 @@ describe('FeatureTimelineTab: лента «Производства»', () => {
     expect(textNodes(empty!).join('')).toContain('Шагов пока нет');
     expect(findNodeByAttr(body, 'data-testid', 'prod-lane'), 'ленты нет').toBeNull();
     expect(findNodeByAttr(body, 'data-testid', 'timeline-executor'), 'строк исполнителей нет').toBeNull();
+    // QA 3a5fe079: компактная строка (текст + маленькая иконка), а не полноразмерный
+    // EmptyState: плотный блок этапа не раздувается на 121–174 px. Мутация «вернуть
+    // EmptyState compact inline» → fontSize чужой (у EmptyState его нет) → красный.
+    const inner = (empty as unknown as { children: { 0?: unknown } }).children[0];
+    expect(inner, 'внутри обёртки — строка').toBeTruthy();
+    const ist = (reactProps(inner as never)!.style ?? {}) as Record<string, string | number>;
+    expect(ist.fontSize, 'кегль строки, не блока').toBe(FS.sm);
+    expect(ist.minHeight, 'на десктопе фиксированной высоты нет').toBeUndefined();
+  });
+
+  // QA 3a5fe079: на 360 тач-цель пустой строки — TB.iconHitMobile, как у самой строки.
+  it('360: тач-цель пустой строки «Шагов пока нет» — TB.iconHitMobile', () => {
+    const stages = fullStages();
+    stages[2]!.executors = [];
+    const c = renderTab(mkRun(stages, { stepChains: [] }), true);
+    const body = findNodeByAttr(c, 'data-testid', 'timeline-stage-body-prod')!;
+    const empty = findNodeByAttr(body, 'data-testid', 'feature-steps-empty')!;
+    const inner = (empty as unknown as { children: { 0?: unknown } }).children[0];
+    const ist = (reactProps(inner as never)!.style ?? {}) as Record<string, string | number>;
+    expect(ist.minHeight, 'поле нажатия 40').toBe(TB.iconHitMobile);
+  });
+
+  // QA 3a5fe079: этап без исполнителей (кроме «Производства») — та же компактная строка,
+  // не полноразмерный EmptyState.
+  it('этап «Ревью» без исполнителей: компактная строка «Исполнителей нет», не полноразмерный EmptyState', () => {
+    const c = renderTab(mkRun(fullStages()));
+    const header = findNodeByAttr(c, 'data-testid', 'timeline-stage-header-review')!;
+    act(() => { (reactProps(header)!.onClick as () => void)(); });
+    const body = findNodeByAttr(c, 'data-testid', 'timeline-stage-body-review')!;
+    const empty = findNodeByAttr(body, 'data-testid', 'timeline-stage-no-executors');
+    expect(empty, 'пустое состояние есть').not.toBeNull();
+    expect(textNodes(empty!).join('')).toContain('Исполнителей нет');
+    const inner = (empty as unknown as { children: { 0?: unknown } }).children[0];
+    const ist = (reactProps(inner as never)!.style ?? {}) as Record<string, string | number>;
+    expect(ist.fontSize, 'кегль строки, не блока').toBe(FS.sm);
   });
 
   // === 3b. Сироты «Производства» (фикс R4e): задачи без цепочки не исчезают из вкладки ===

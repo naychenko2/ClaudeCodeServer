@@ -22,7 +22,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
-import { C, FONT, FS, R, SHADOW, SP, Z } from '../../lib/design';
+import { C, FONT, FS, MODAL_W, R, SHADOW, SP, Z } from '../../lib/design';
 import { Button } from '../ui/Button';
 import { IconButton } from '../ui/IconButton';
 import { Modal } from '../ui/Modal';
@@ -174,7 +174,7 @@ export function LaneIntervalDetailsView({ details, testId }: { details: LaneInte
       </div>
       <div>
         <SectionLabel>ЗАДАЧИ</SectionLabel>
-        <div data-testid={`${testId}-tasks`} style={{ fontSize: FS.sm, color: C.textPrimary, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <div data-testid={`${testId}-tasks`} style={{ fontSize: FS.sm, color: C.textPrimary, display: 'flex', flexDirection: 'column', gap: SP.xxs }}>
           {lines.map((line, i) => (
             <div key={i} style={{ overflowWrap: 'anywhere' }}>{line}</div>
           ))}
@@ -182,7 +182,7 @@ export function LaneIntervalDetailsView({ details, testId }: { details: LaneInte
       </div>
       <div>
         <SectionLabel>КТО РАБОТАЛ</SectionLabel>
-        <div data-testid={`${testId}-workers`} style={{ fontSize: FS.sm, color: C.textSecondary, display: 'flex', flexDirection: 'column', gap: 2 }}>
+        <div data-testid={`${testId}-workers`} style={{ fontSize: FS.sm, color: C.textSecondary, display: 'flex', flexDirection: 'column', gap: SP.xxs }}>
           {workers.length === 0
             ? <div>Исполнители не указаны</div>
             : workers.map((line, i) => <div key={i}>{line}</div>)}
@@ -455,7 +455,7 @@ export function FeatureLaneSheet({ items, selectedIndex, onSelect, onClose, onSh
     <Modal
       title={`${details.stageName} · интервал ${selectedIndex + 1} из ${items.length}`}
       onClose={onClose}
-      width={420}
+      width={MODAL_W.form}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: SP.md }}>
         <LaneIntervalDetailsView details={details} testId="lane-sheet" />

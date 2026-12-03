@@ -1,4 +1,5 @@
-import { C, R, FS, SP, FONT } from '../../lib/design';
+import { useState } from 'react';
+import { C, R, FS, SP, FONT, TB, SHADOW } from '../../lib/design';
 import { StatusTag, type FeatureRunTag } from './FeatureStatusTag';
 import type { FeatureHeaderModel } from './FeaturePageHeroModel';
 
@@ -13,18 +14,25 @@ import type { FeatureHeaderModel } from './FeaturePageHeroModel';
 // Смерженной/закрытой (Ш4б, макет 01 «стало»): мета = строка состояния («26 ноября · шла
 // 9 дн 8 ч» — без слова состояния, его говорит тег) + доработки; ниже — ОДНА строка
 // счётчиков со ссылкой на «Разбор» вместо трёх карточек героя. Полосы и срока у них нет.
-export function FeaturePageHero({ title, tag, model, onOpenReview }: {
+export function FeaturePageHero({ title, tag, model, onOpenReview, isMobile = false }: {
   title: string;
   tag: FeatureRunTag | null;
   model: FeatureHeaderModel;
   onOpenReview?: () => void;
+  // Тач-цель строки счётчиков на мобиле (TB.iconHitMobile) — как у строки маршрута (QA 9282572f).
+  isMobile?: boolean;
 }) {
+  // Hover/focus строки счётчиков — состоянием, как у RouteLinkRow и NavTargetButton на этой
+  // же странице: на наведении появляется фон bgSelected, на фокусе — токенное кольцо
+  // SHADOW.focus, а не только браузерный outline (QA 7a0e23e6).
+  const [hover, setHover] = useState(false);
+  const [focused, setFocused] = useState(false);
   const hasMeta = model.stepsLine != null || model.stagesLine != null || model.activeStageLine != null
     || model.closedStateLine != null || model.followUpLine != null;
   return (
     <div data-testid="feature-page-hero" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, marginBottom: SP.md }}>
       {tag && <div style={{ display: 'flex' }}><StatusTag tag={tag} testId="feature-page-status" /></div>}
-      <h1 data-testid="feature-page-hero-title" style={{ margin: 0, fontFamily: FONT.serif, fontSize: 22, fontWeight: 700, lineHeight: 1.25, color: C.textHeading, overflowWrap: 'anywhere' }}>
+      <h1 data-testid="feature-page-hero-title" style={{ margin: 0, fontFamily: FONT.serif, fontSize: FS.h2, fontWeight: 700, lineHeight: 1.25, color: C.textHeading, overflowWrap: 'anywhere' }}>
         {title}
       </h1>
       {hasMeta && (
@@ -41,9 +49,23 @@ export function FeaturePageHero({ title, tag, model, onOpenReview }: {
           type="button"
           data-testid="feature-counters-line"
           onClick={onOpenReview}
+          onMouseEnter={() => setHover(true)}
+          onMouseLeave={() => setHover(false)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           style={{
+            // Сброс UA-стилей нативной кнопки: без него Chrome рисует buttonface
+            // и 2px outset — светлая серая плашка на тёмной теме.
+            appearance: 'none', background: hover ? C.bgSelected : 'transparent', border: 'none',
+            // Тач-цель на мобиле (TB.iconHitMobile), как у строки маршрута: текст центрирован
+            // в поле нажатия, спокойный вид не меняется (QA 9282572f).
+            display: 'inline-flex', alignItems: 'center', minHeight: isMobile ? TB.iconHitMobile : undefined,
             alignSelf: 'flex-start', textAlign: 'left', cursor: 'pointer',
-            padding: `${SP.xxs}px 0`, fontFamily: FONT.sans, fontSize: FS.sm, color: C.textHeading,
+            // Горизонтальный паддинг — под подсветку hover; отрицательный margin — чтобы текст
+            // не сдвинулся (тот же приём, что у chat-row).
+            padding: `${SP.xxs}px ${SP.sm}px`, margin: `0 -${SP.sm}px`,
+            boxShadow: focused ? SHADOW.focus : 'none',
+            fontFamily: FONT.sans, fontSize: FS.sm, color: C.textHeading,
           }}
         >
           {`${model.countersLine} ›`}
@@ -63,7 +85,7 @@ export function FeaturePageHero({ title, tag, model, onOpenReview }: {
           aria-valuemax={100}
           aria-valuenow={model.progressPct}
           aria-label={`Принято ${model.stepsLine}`}
-          style={{ height: 4, borderRadius: R.sm, background: C.bgInset, overflow: 'hidden' }}
+          style={{ height: SP.xs, borderRadius: R.sm, background: C.progressTrack, overflow: 'hidden' }}
         >
           <div style={{ width: `${model.progressPct}%`, height: '100%', background: C.accent }} />
         </div>

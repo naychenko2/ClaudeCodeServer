@@ -65,7 +65,7 @@ export function FeatureVolumeCard({ progress, isMobile, onOpenSteps }: FeatureVo
             }}>{`${accepted} из ${total}`}</span>
             <span style={{ fontSize: FS.md, color: C.textSecondary }}>шагов приняты</span>
           </div>
-          <div data-testid="volume-bar" style={{ display: 'flex', gap: 2, height: 8, borderRadius: R.sm, overflow: 'hidden' }}>
+          <div data-testid="volume-bar" style={{ display: 'flex', gap: SP.xxs, height: SP.sm, borderRadius: R.sm, overflow: 'hidden' }}>
             {SEGMENTS.filter(s => progress[s.key] > 0).map(s => (
               <div
                 key={s.key}

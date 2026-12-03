@@ -6,8 +6,10 @@
 // якорь и секция ссылаются одним ключом (контракт «rz-<ключ REVIEW_SECTIONS>»).
 // Пустые состояния — как у «Статистики» (FeatureStatsTab.tsx:236–267): причина отсутствия, а не нули.
 
+import { BarChart3 } from 'lucide-react';
 import { FONT } from '../../lib/design';
 import { EmptyState } from '../ui/EmptyState';
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { usePersonas } from '../../lib/personas';
 import { type NavMarks, type FeatureNavCtx } from '../../lib/featureNavMarks';
 import { FeatureAnalysisLine } from './FeatureAnalysisLine';
@@ -70,7 +72,7 @@ export function FeatureReviewTab({
         {line}
         <EmptyState
           compact
-          icon="📊"
+          icon={<BarChart3 size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
           title="Статистики пока нет"
           subtitle="Появится, когда будет посчитано время фичи."
         />
@@ -88,7 +90,7 @@ export function FeatureReviewTab({
         {line}
         <EmptyState
           compact
-          icon="📊"
+          icon={<BarChart3 size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
           title="Считать пока нечего"
           subtitle="Статистика появится с первой задачей исполнителя."
         />

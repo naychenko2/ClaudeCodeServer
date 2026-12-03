@@ -1,5 +1,5 @@
 // Плитки «Пульса» (ST-F5). Рендер-тесты на fakeDom: состав сетки, отсутствие «Расхода»
-// без stats.spend, мобильная сетка 2 колонки, ряд ✓/↩ по учтённым виткам и склонение
+// без stats.spend, мобильная сетка 2 колонки, ряд значков Check/Undo2 по учтённым виткам и склонение
 // числительных. Числа не пересчитываем — проверяем, что рендер отдаёт ровно то, что
 // дал tilesModel (ST-F3).
 //
@@ -8,7 +8,7 @@
 //     «стена» и «сумма агентов» (к1);
 //   · spend = null → плитки «Расход» в DOM нет, в сетке три карточки (к1);
 //   · isMobile → gridTemplateColumns repeat(2, 1fr), десктоп — repeat(4, 1fr) (к2);
-//   · ряд витков: значок на каждый учтённый ход (returned → ↩, принятые → ✓), withdrawn
+//   · ряд витков: значок на каждый учтённый ход (returned → Undo2, принятые → Check), withdrawn
 //     и running не показываются; их число равно числу таких ходов в фикстуре (к3);
 //   · склонение: «1 возврат» / «2 возврата» / «5 возвратов», «1 токен» / «2 токена» /
 //     «5 токенов», «1 раз» / «2 раза» (к3);
@@ -136,6 +136,12 @@ function textOf(node: unknown): string {
   return textNodes(node as never).join('');
 }
 
+// lucide-классы svg внутри узла: проверка глифа заменена проверкой значка (M9).
+function iconClasses(node: unknown): string[] {
+  const el = node as { querySelectorAll: (s: string) => { getAttribute(n: string): string | null }[] };
+  return el.querySelectorAll('svg').map(s => s.getAttribute('class') ?? '');
+}
+
 function mountTiles(run: FeatureRun, stats: FeatureStats, isMobile?: boolean, only?: StatTile['key'][]) {
   return mount(createElement(FeatureStatsTiles, { run, stats, isMobile, only }));
 }
@@ -232,8 +238,8 @@ describe('раскладка (к2)', () => {
   });
 });
 
-describe('ряд ✓/↩ в «Возвраты» (к3)', () => {
-  it('значок на каждый учтённый ход: returned → ↩, принятые → ✓; withdrawn и running — нет', () => {
+describe('ряд значков Check/Undo2 в «Возвраты» (к3)', () => {
+  it('значок на каждый учтённый ход: returned → Undo2, принятые → Check; withdrawn и running — нет', () => {
     const run = mkRun({
       verdicts: { accepted: 1, acceptedWithRemarks: 1, returned: 1, withdrawn: 1, loops: 2 },
       stepChains: [mkChain(['returned', 'accepted', 'accepted_with_remarks', 'withdrawn', 'running'])],
@@ -241,11 +247,11 @@ describe('ряд ✓/↩ в «Возвраты» (к3)', () => {
     const { container } = mountTiles(run, mkStats());
     const rounds = findNodeByAttr(container, 'data-testid', 'tile-rounds');
     expect(rounds, 'ряд витков отсутствует').toBeTruthy();
-    // В фикстуре 5 витков, из них учтённых (по tilesModel) — 3: ↩, ✓, ✓.
-    const marks = rounds.children.map(c => textOf(c));
+    // В фикстуре 5 витков, из них учтённых (по tilesModel) — 3: Undo2, Check, Check.
+    const marks = rounds.children.map(c => iconClasses(c).join(' '));
     expect(marks.length).toBe(3);
-    expect(marks.filter(m => m === '↩').length).toBe(1);
-    expect(marks.filter(m => m === '✓').length).toBe(2);
+    expect(marks.filter(m => m.includes('lucide-undo-2')).length).toBe(1);
+    expect(marks.filter(m => m.includes('lucide-check')).length).toBe(2);
     // Тон значков — из токенов вердиктов макета.
     const first = rounds.children[0].style as Record<string, string>;
     expect(first.background).toBe(C.dangerBg);

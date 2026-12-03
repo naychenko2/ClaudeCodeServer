@@ -249,7 +249,7 @@ function ReadinessColumn({ view, stepProgress }: { view: BriefReadinessView; ste
           <div data-testid="brief-ready-legend" style={{ display: 'flex', flexWrap: 'wrap', gap: `${SP.xxs}px ${SP.sm}px`, marginTop: SP.xs, fontSize: FS.xs, color: C.textSecondary }}>
             {bar.segments.map(sg => (
               <span key={sg.key} data-testid={`brief-legend-${sg.key}`} style={{ display: 'inline-flex', alignItems: 'center', gap: SP.xxs }}>
-                <span aria-hidden style={{ width: 8, height: 8, borderRadius: R.max, background: sg.color, flexShrink: 0 }} />
+                <span aria-hidden style={{ width: SP.sm, height: SP.sm, borderRadius: R.max, background: sg.color, flexShrink: 0 }} />
                 <b style={{ ...MONO_STRONG, color: C.textHeading }}>{sg.count}</b> {sg.label}
               </span>
             ))}
@@ -354,6 +354,8 @@ function VoiceBlock({ note, kind, nameOf, genderOf, nowMs }: { note: NonNullable
 // ── Ветка: чип-кнопка, клик/тап копирует (раньше жила в мета-строке шапки) ─────────────
 function BranchRow({ branch, isMobile }: { branch: string; isMobile: boolean }) {
   const [copied, setCopied] = useState(false);
+  // Подсветка hover/focus — состояние (не JS-мутация style в обработчиках): вид решается рендером.
+  const [active, setActive] = useState(false);
   const copy = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
       void navigator.clipboard.writeText(branch).catch(() => {});
@@ -370,14 +372,14 @@ function BranchRow({ branch, isMobile }: { branch: string; isMobile: boolean }) 
         onClick={copy}
         title={copied ? 'Ветка скопирована' : 'Скопировать ветку'}
         aria-label={`Скопировать ветку ${branch}`}
-        onMouseEnter={e => { e.currentTarget.style.background = C.bgSelected; }}
-        onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
-        onFocus={e => { e.currentTarget.style.background = C.bgSelected; }}
-        onBlur={e => { e.currentTarget.style.background = 'transparent'; }}
+        onMouseEnter={() => setActive(true)}
+        onMouseLeave={() => setActive(false)}
+        onFocus={() => setActive(true)}
+        onBlur={() => setActive(false)}
         style={{
           display: 'inline-flex', alignItems: 'center', gap: SP.xs, minWidth: 0, maxWidth: '100%',
           height: isMobile ? TB.iconHitMobile : 24, padding: `0 ${SP.xs}px`, marginLeft: -SP.xs,
-          border: 'none', borderRadius: R.sm, background: 'transparent', cursor: 'pointer',
+          border: 'none', borderRadius: R.sm, background: active ? C.bgSelected : 'transparent', cursor: 'pointer',
           fontFamily: FONT.mono, fontSize: FS.xs, color: C.textSecondary,
         }}
       >
@@ -398,24 +400,24 @@ function BriefSkeleton({ isMobile }: { isMobile: boolean }) {
       aria-label="Сводка состояния фичи"
       style={{ background: C.bgCard, border: `1px solid ${C.borderLight}`, borderRadius: R.lg, padding: isMobile ? SP.md : SP.lg }}
     >
-      <div style={sk({ width: '40%', height: 8 })} />
+      <div style={sk({ width: '40%', height: SP.sm })} />
       <div style={sk({ width: '80%', height: 14, marginTop: SP.sm })} />
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1.4fr 1fr', gap: `${SP.md}px ${SP.xl}px`, marginTop: SP.md, paddingTop: SP.md, borderTop: `1px solid ${C.borderLight}` }}>
         <div>
-          <div style={sk({ width: 72, height: 8 })} />
-          <div style={sk({ height: 8, borderRadius: R.max, marginTop: SP.sm })} />
+          <div style={sk({ width: 72, height: SP.sm })} />
+          <div style={sk({ height: SP.sm, borderRadius: R.max, marginTop: SP.sm })} />
           <div style={sk({ width: '70%', marginTop: SP.sm })} />
         </div>
         <div>
-          <div style={sk({ width: 40, height: 8 })} />
+          <div style={sk({ width: 40, height: SP.sm })} />
           <div style={sk({ width: '60%', height: 14, marginTop: SP.sm })} />
           <div style={sk({ width: '80%', marginTop: SP.sm })} />
         </div>
       </div>
       <div style={sk({ height: 44, marginTop: SP.md, borderRadius: R.lg })} />
       <div style={{ marginTop: SP.md, paddingTop: SP.md, borderTop: `1px solid ${C.borderLight}` }}>
-        <div style={sk({ height: 8, borderRadius: R.max })} />
-        <div style={sk({ width: '60%', height: 8, marginTop: SP.md })} />
+        <div style={sk({ height: SP.sm, borderRadius: R.max })} />
+        <div style={sk({ width: '60%', height: SP.sm, marginTop: SP.md })} />
       </div>
     </section>
   );

@@ -29,7 +29,7 @@ import { formatDateTime } from './FeatureStatsBits';
 import type { StageArtifacts, StageCommit, StageCommitDiff, StageFile, StageFileDiff } from '../../types/featureStage';
 
 export const SEC_LABEL: CSSProperties = {
-  fontSize: FS.xxs, textTransform: 'uppercase', letterSpacing: 0.6, color: C.textMuted, fontFamily: FONT.sans,
+  fontSize: FS.xxs, textTransform: 'uppercase', letterSpacing: '0.06em', color: C.textMuted, fontFamily: FONT.sans,
 };
 
 type DiffState =

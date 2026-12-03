@@ -2,11 +2,13 @@
 // «Работали», «Ждали вас», «Возвраты», «Расход». Числа — из tilesModel (ST-F3), здесь
 // только рендер: ничего не пересчитываем. Плитки «Расход» в DOM нет, если бэк не дал
 // stats.spend (макет §A, п. 3) — она не стоит пустой. На 360 — сетка 2 колонки.
-// Ряд ✓/↩ в «Возвраты» — пометка на каждый учтённый виток: их даёт roundMarks (ST-F3),
+// Ряд значков (Check/Undo2) в «Возвраты» — пометка на каждый учтённый виток: их даёт roundMarks (ST-F3),
 // withdrawn и running в них не входят.
 
 import { type CSSProperties } from 'react';
+import { Check, Undo2 } from 'lucide-react';
 import { C, R, FS, SP, FONT, SHADOW } from '../../lib/design';
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { plural } from '../../lib/plural';
 import { formatDuration, kindBackground } from './FeatureStatsBits';
 import { formatUsd, formatTokens } from './FeatureStatsFormat';
@@ -62,7 +64,8 @@ function bigStyle(isMobile: boolean): CSSProperties {
 // Вторичная строка: FS.xs, textMuted.
 const HINT: CSSProperties = { fontSize: FS.xs, color: C.textMuted, fontFamily: FONT.sans };
 
-// Пометка витка: ✓ — successBg/successText, ↩ — dangerBg/dangerText (макет §Токены).
+// Пометка витка: иконка Check (принят) / Undo2 (возврат) — successBg/successText,
+// dangerBg/dangerText (макет §Токены); глифы «✓/↩» убраны (M9).
 // Размеры по макету feature-stats-5.html:161 (14×14, радиус 4, кегль 9, зазор 3,
 // отступ 6): точных значений в шкалах нет — взяты ближайшие (R.sm=6, FS.xxs=10,
 // SP.xs=4/SP.sm=8); 14×14 вне шкалы — literal из макета.
@@ -137,7 +140,7 @@ export function FeatureStatsTiles({ run, stats, isMobile = false, only }: Featur
               {kind && (
                 <span
                   aria-hidden
-                  style={{ width: 8, height: 8, borderRadius: R.full, background: kindBackground(kind), flexShrink: 0 }}
+                  style={{ width: SP.sm, height: SP.sm, borderRadius: R.full, background: kindBackground(kind), flexShrink: 0 }}
                 />
               )}
               {tile.label}
@@ -162,7 +165,9 @@ export function FeatureStatsTiles({ run, stats, isMobile = false, only }: Featur
                       color: mark === 'ok' ? C.successText : C.dangerText,
                     }}
                   >
-                    {mark === 'ok' ? '✓' : '↩'}
+                    {mark === 'ok'
+                      ? <Check size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
+                      : <Undo2 size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
                   </i>
                 ))}
               </div>

@@ -549,7 +549,12 @@ function printProjectChoices(c: CommandContext, items: ProjectChoice[]): void {
  * списка чатов.
  */
 async function runProjects(c: CommandContext): Promise<void> {
+  // Тот же generation-гейт, что у /use без аргумента: поздний список не открывает выбор
+  // поверх контекста, изменившегося, пока GET был в полёте, — тот выбор был бы выбором
+  // о покинутом контексте.
+  const generation = c.ctx.nextGeneration();
   const items = await projectChoices(c);
+  if (!c.ctx.isCurrent(generation)) return;
   if (items.length <= 1 || c.openList === undefined) {
     printProjectChoices(c, items);
     return;
@@ -657,7 +662,12 @@ function printChatsList(c: CommandContext, list: SessionDto[]): void {
  * ответа о выборе не бывает.
  */
 async function runChats(c: CommandContext): Promise<void> {
+  // Тот же generation-гейт, что у /open без аргумента: поздний список не открывает выбор
+  // чата поверх контекста, изменившегося, пока GET был в полёте, — выбор вернул бы в
+  // покинутый проект.
+  const generation = c.ctx.nextGeneration();
   const list = await listChatsOfContext(c);
+  if (!c.ctx.isCurrent(generation)) return;
   if (list.length === 0 || c.openList === undefined) {
     printChatsList(c, list);
     return;
@@ -840,7 +850,15 @@ async function runNew(c: CommandContext, args: string[]): Promise<void> {
     // Отказ создания — тот же путь reportCommandError, что у любого другого вызова
     // команды: наружу он не уходит необработанным rejection'ом.
     c.openNewChat((selection) => {
-      createNewChat(c, parseNewChatArgs(newChatArgsFromSelection(selection)).parsed)
+      // Разбор выбранных значений — тот же, что у явного ввода: имя, совпадающее с
+      // флагом, — флаг без значения, а не имя. Отказ разбора — строка отказа без
+      // создания: чат без имени был бы молчаливой потерей того, что человек назвал.
+      const { parsed, error } = parseNewChatArgs(newChatArgsFromSelection(selection));
+      if (error !== null) {
+        renderer.print(error, 'muted');
+        return;
+      }
+      createNewChat(c, parsed)
         .catch((err: unknown) => { reportCommandError(c.renderer, err); });
     });
     return;
@@ -1013,7 +1031,11 @@ async function runPersona(c: CommandContext, args: string[]): Promise<void> {
   const current = currentSettings(c).personaId;
   const arg = args[0];
   if (arg === undefined) {
+    // Тот же generation-гейт, что у /open без аргумента: поздний список не открывает
+    // диалог поверх изменившегося контекста.
+    const generation = ctx.nextGeneration();
     const list = await api.personas(token, ctx.current.projectId ?? undefined);
+    if (!ctx.isCurrent(generation)) return;
     // Строка текущего значения — и в тексте, и перед выбором: диалог и список говорят
     // одно и то же («сейчас» помечен, как в текстовой форме).
     renderer.print(`Собеседник чата · ${unknownValue(current)}`, 'muted');
@@ -1066,7 +1088,7 @@ async function runPersona(c: CommandContext, args: string[]): Promise<void> {
 }
 
 async function runModel(c: CommandContext, args: string[]): Promise<void> {
-  const { api, token, renderer } = c;
+  const { api, token, ctx, renderer } = c;
   const chat = openChatOf(c);
   if (chat === null) {
     renderer.print(NO_OPEN_CHAT_HINT, 'muted');
@@ -1076,7 +1098,11 @@ async function runModel(c: CommandContext, args: string[]): Promise<void> {
   const arg = args[0];
   if (arg === undefined) {
     // Варианты — каталог сервера (GET /api/models): своего списка моделей CLI не держит.
+    // Тот же generation-гейт, что у /open без аргумента: поздний каталог не открывает
+    // диалог поверх чата или контекста, изменившихся, пока GET был в полёте.
+    const generation = ctx.nextGeneration();
     const options = await api.models(token);
+    if (!ctx.isCurrent(generation)) return;
     renderer.print(`Модель чата · ${unknownValue(current)}`, 'muted');
     if (options.length === 0) {
       renderer.print('Каталог моделей пуст.', 'muted');
@@ -1123,7 +1149,7 @@ async function runModel(c: CommandContext, args: string[]): Promise<void> {
 }
 
 async function runMode(c: CommandContext, args: string[]): Promise<void> {
-  const { api, token, renderer } = c;
+  const { api, token, ctx, renderer } = c;
   const chat = openChatOf(c);
   if (chat === null) {
     renderer.print(NO_OPEN_CHAT_HINT, 'muted');
@@ -1134,7 +1160,12 @@ async function runMode(c: CommandContext, args: string[]): Promise<void> {
   if (arg === undefined) {
     // Режимов ровно столько, сколько знает wire (api/types.ts: SESSION_MODES) — список
     // берётся оттуда же, из чего и проверка значения.
+    // Тот же generation-гейт, что у остальных диалогов: сегодня между началом и открытием
+    // нет await, но правило одно для всех диалоговых команд — серверный список режимов
+    // не должен обойти его, когда появится.
+    const generation = ctx.nextGeneration();
     renderer.print(`Режим прав · ${unknownValue(current)}`, 'muted');
+    if (!ctx.isCurrent(generation)) return;
     if (c.openList !== undefined) {
       // Диалог режимов (CLI-W3-6): выбор — ровно та же смена, что `/mode <режим>`.
       // «Опасно» — та же отметка, что ставит веб и пикер настроек (bypass).

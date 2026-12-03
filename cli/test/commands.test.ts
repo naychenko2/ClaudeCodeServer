@@ -22,7 +22,7 @@ import type { LiveMessage, PendingMessage } from '../src/protocol/serverMessages
 import { isStoredMessageArray } from '../src/protocol/storedMessages.ts';
 import { profilePaths } from '../src/paths.ts';
 import {
-  type CommandContext, type CommandRegistry, type HelpState, type ListChoice, availableSpecs, chatLine, completionInput, createCommandRegistry,
+  type CommandContext, type CommandRegistry, type HelpState, type ListChoice, type NewChatSelection, availableSpecs, chatLine, completionInput, createCommandRegistry,
   ContextStore, filterByPrefix, formatCommandLines, formatHelpLines, helpLines, isCommandAvailable, openListPicker,
   openQueuePicker, personaLine, PERSONAL_LABEL, projectChoiceLine, reportCommandError,
 } from '../src/terminal/commands.ts';
@@ -4103,4 +4103,31 @@ test('CLI-W3-6 c2: /persona, /model и /mode при шве открывают в
   await personaReq!.choose(personaReq!.items.find((item) => personaReq!.render(item).includes('Алиса'))!);
   assert.equal(changes('POST', '/persona'), 1, 'выбор собеседника дал не ровно один POST');
   assert.ok(out().includes('Собеседник: Алиса · per2.'), 'смена собеседника не названа');
+});
+
+test('CLI-W3-6 rework: имя формы /new, совпадающее с флагом, — отказ строкой разбора, чат не создаётся', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/chats$/, method: 'POST', body: { id: 'n1', name: 'Нормальный чат', projectId: null, status: 'starting' } },
+    { match: /\/api\/chats\/n1\/history$/, method: 'GET', body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  // Шов формы: тест играет экран — держит переданный create и зовёт его с выбранным значением.
+  let create: ((selection: NewChatSelection) => void) | undefined;
+  c.openNewChat = (fn: (selection: NewChatSelection) => void): void => { create = fn; };
+  await runner(registry, c)('/new');
+  const callCreate = create;
+  assert.ok(callCreate !== undefined, 'шов формы не вызван');
+  // Имя, совпадающее с флагом: «--persona» в поле имени — флаг без значения, а не имя.
+  // Тот же отказ, что у явного ввода, а не молчаливое создание чата без имени.
+  callCreate({ name: '--persona' });
+  await settle();
+  assert.match(out(), /Флаг --persona требует значение/);
+  assert.equal(calls.filter((call) => call.method === 'POST').length, 0, 'отказанное имя дошло до сервера');
+  // Обычное имя — создание как прежде: отказ касается только ошибки разбора.
+  callCreate({ name: 'Нормальный чат' });
+  await settle();
+  const post = calls.find((call) => call.method === 'POST');
+  assert.ok(post !== undefined, 'обычное имя не создало чат');
+  assert.equal(post.body?.name, 'Нормальный чат', 'имя не вошло в тело');
 });

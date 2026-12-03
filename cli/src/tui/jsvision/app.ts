@@ -1773,6 +1773,11 @@ export class JvApp {
   ): Promise<void> {
     if (this.modalOpen) return;
     const context = this.options.commandContext;
+    // Тот же generation-гейт, что у /open без аргумента: список грузится по контексту
+    // момента запроса, и если контекст изменился, пока fetch был в полёте, поздний
+    // список не открывает пикер — форма остаётся своей, запрос можно повторить уже
+    // о новом контексте.
+    const generation = context.ctx.nextGeneration();
     let items: Array<{ value: string; label: string }>;
     try {
       if (kind === 'persona') {
@@ -1793,6 +1798,7 @@ export class JvApp {
       reportCommandError(this.options.commandContext.renderer, err);
       return;
     }
+    if (!context.ctx.isCurrent(generation)) return;
     if (items.length === 0) return;
     this.modalOpen = true;
     const size = this.shape.settingsDialog;

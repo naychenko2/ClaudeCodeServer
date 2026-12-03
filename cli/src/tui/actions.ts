@@ -21,6 +21,15 @@ import type { CatalogLoader, LiveScreen } from './contracts.ts';
 
 const PERSONAL_ID = PERSONAL_SCOPE_KEY;
 
+/**
+ * Диалоговые команды (диалог по таблице COMMAND_UI_TABLE): пока их await держится,
+ * повторный вызов без аргумента не начинает второй запрос и не добавляет второй слой —
+ * тот же смысл, что openInFlight для /use и /open. Только без аргумента: с аргументом
+ * эти команды диалог не открывают, а их собственный guard (например смены настроек)
+ * обязан отбивать повтор своей явной строкой, а не молчанием здесь.
+ */
+const DIALOG_COMMAND_NAMES = new Set(['/projects', '/chats', '/persona', '/model', '/mode']);
+
 /** Разбор строки composer: «/имя аргументы» или обычный текст. */
 export function splitDraft(text: string): { name: string; args: string[] } | null {
   const trimmed = text.trim();
@@ -71,6 +80,8 @@ export class TuiActions {
 
   /** Открытие в полёте: второй intent открытия не начинает второй запрос. */
   private openInFlight = false;
+  /** Выбор открыт (await диалоговой команды): повторный вызов не даёт второго слоя. */
+  private dialogInFlight = false;
 
   constructor(options: TuiActionsOptions) {
     this.live = options.live;
@@ -114,6 +125,10 @@ export class TuiActions {
     // Открытие в полёте: второй intent открытия не начинает второй запрос (один
     // физический клик может прийти и как две последовательности терминала).
     if ((name === '/use' || name === '/open') && this.openInFlight) return null;
+    // Выбор уже открыт: повторный вызов диалоговой команды без аргумента — второй слой
+    // поверх первого, с вторым GET того же списка. Он отбивается здесь же, где отбивается
+    // повторный open; вызовы с аргументом идут к своим guard'ам реестра.
+    if (DIALOG_COMMAND_NAMES.has(name) && args.length === 0 && this.dialogInFlight) return null;
     const spec = this.registry.find((item) => item.name === name);
     if (spec === undefined) {
       const text = `Неизвестная команда: ${name} — /help перечисляет доступное.`;
@@ -128,6 +143,7 @@ export class TuiActions {
       return text;
     }
     if (name === '/use' || name === '/open') this.openInFlight = true;
+    if (DIALOG_COMMAND_NAMES.has(name) && args.length === 0) this.dialogInFlight = true;
     try {
       await spec.run(this.commandContext, args);
       if (name === '/use') {
@@ -150,6 +166,7 @@ export class TuiActions {
       return err instanceof Error ? err.message : String(err);
     } finally {
       this.openInFlight = false;
+      this.dialogInFlight = false;
       this.hooks.scheduleFrame();
     }
   }

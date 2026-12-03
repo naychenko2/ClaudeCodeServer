@@ -2104,7 +2104,10 @@ test('CLI-W3-6 c2: /persona без аргумента — диалог собе�
     h.doubleClick(row.x, row.y);
     await settle();
     assert.equal(h.log.requests.filter((r) => r === 'POST /api/chats/c1/persona').length, 1, 'выбор дал не ровно один POST');
-    assert.ok(h.frameText().includes('Собеседник: Майя · maya · pers-maya') || h.frameText().includes('Собеседник:'), 'смена собеседника не названа');
+    // Ровно строка смены («Собеседник: <имя> · <id>») — не общее «Собеседник:»: команда
+    // сама печатает «Собеседник чата · …» перед диалогом, и общая проверка была бы
+    // истинна даже когда смена не названа.
+    assert.ok(h.frameText().includes('Собеседник: Майя · pers-maya'), 'смена собеседника не названа');
 
     runInComposer(h, '/persona');
     await settle();
@@ -2176,6 +2179,62 @@ test('CLI-W3-6 c3: текстовые команды не открывают м�
     assert.ok(h.frameText().includes('прежняя строка'), '/history 5 не напечатал историю');
     // /personas и /talk — текстовые списки персон (та же печать, что у REPL-пути).
     assert.ok(h.frameText().includes('Кира'), 'текстовый список персон не напечатан');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-6 rework: поздний список /chats после смены контекста не открывает диалог чата', async () => {
+  // GET чатов в полёте: ответ придёт только когда тест поднимет gate.
+  let release: (() => void) | null = null;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const h = makeJvHarness({
+    width: 120, height: 40,
+    gateFetch: (url) => (/\/api\/chats$/.test(url) ? gate : null),
+  });
+  try {
+    runInComposer(h, '/chats');
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'GET /api/chats').length, 1, 'запрос чатов не ушёл');
+    assert.ok(!dialogOpen(h, ' Чат '), 'диалог открылся до ответа');
+    // Пока GET в полёте, человек выбирает проект — то же изменение состояния, что делает
+    // выбор в навигаторе (тот же ContextStore и своё поколение).
+    h.context.apply(h.context.nextGeneration(), { projectId: 'p1', projectName: 'AI Home', chat: null, history: [] });
+    release!();
+    await settle();
+    // Поздний список — список о покинутом контексте: поверх нового он не открывает диалог
+    // и не делает из него никакого действия (тот же generation-гейт, что у /open).
+    assert.ok(!dialogOpen(h, ' Чат '), 'поздний список открыл диалог чата поверх нового контекста');
+    assert.deepEqual(h.log.opened, [], 'поздний список открыл чат');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-6 rework: повторный /chats, пока первый не доделан, — одного слоя и один запрос', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    // Два вызова до конца первого открытия (первый ещё в полёте): второй отбивается
+    // in-flight защитой — тот же смысл, что openInFlight для /open.
+    runInComposer(h, '/chats');
+    runInComposer(h, '/chats');
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'GET /api/chats').length, 1, 'повторный вызов дал второй GET того же списка');
+    assert.deepEqual(h.log.commands, [{ name: '/chats', args: [] }], 'повторный вызов дошёл до реестра вторым слоем');
+    assert.ok(dialogOpen(h, ' Чат '), 'первый диалог чатов не открылся');
+    // Выбор живого слоя работает как прежде.
+    const row = h.locate('Другой личный · active');
+    assert.ok(row !== null, 'чат нельзя выбрать');
+    h.doubleClick(row.x, row.y);
+    await settle();
+    assert.deepEqual(h.log.opened, ['c2'], 'выбор живого диалога не открыл чат');
+    // После конца первого вызова защита снята: команда работает снова.
+    runInComposer(h, '/chats');
+    await settle();
+    assert.ok(dialogOpen(h, ' Чат '), 'после закрытия /chats не открыл диалог снова');
+    assert.equal(h.log.requests.filter((r) => r === 'GET /api/chats').length, 2, 'вызов после конца дал не второй GET');
+    h.key('escape');
+    await settle();
   } finally {
     h.app.stop();
   }

@@ -129,10 +129,12 @@ const ROLE_PAIRS: RolePair[] = [
   { role: 'tabFocused', fg: 'onGray', bg: 'brightCyan' },
   { role: 'buttonFocused', fg: 'onGray', bg: 'brightCyan' },
   { role: 'userMessage', fg: 'userInk', bg: 'userBg' },
-  { role: 'inputNormal', fg: 'brightCyan', bg: 'blue' },
-  { role: 'inputSelected', fg: 'brightCyan', bg: 'blue' },
-  { role: 'inputPlaceholder', fg: 'brightCyan', bg: 'blue' },
-  { role: 'memoNormal', fg: 'brightCyan', bg: 'blue' },
+  // Поле — своей чёрной подложкой (row «inputNormal, memoNormal #55FFFF/#000000»,
+  // в образце — пара «input»): тот же чёрный, что плашка реплики.
+  { role: 'inputNormal', fg: 'brightCyan', bg: 'userBg' },
+  { role: 'inputSelected', fg: 'brightCyan', bg: 'userBg' },
+  { role: 'inputPlaceholder', fg: 'brightCyan', bg: 'userBg' },
+  { role: 'memoNormal', fg: 'brightCyan', bg: 'userBg' },
   { role: 'inputSelection', fg: 'blue', bg: 'ink' },
   { role: 'memoSelected', fg: 'blue', bg: 'ink' },
   { role: 'dialog', fg: 'onGray', bg: 'gray' },
@@ -197,6 +199,9 @@ for (const mode of ['light', 'dark'] as const) {
     // Placeholder — та же читаемая пара поля: отличие словом и позицией.
     assert.equal(roleOf(theme, 'inputPlaceholder').fg, roleOf(theme, 'inputNormal').fg, `${mode}: placeholder не пара поля`);
     assert.equal(roleOf(theme, 'inputPlaceholder').bg, roleOf(theme, 'inputNormal').bg, `${mode}: placeholder не фон поля`);
+    // Инвариант эталона: поле визуально отделено от ленты своей подложкой —
+    // bg поля не может быть фоном окна (row «#55FFFF/#000000», в образце — «input»).
+    assert.notEqual(roleOf(theme, 'inputNormal').bg, roleOf(theme, 'window').bg, `${mode}: фон поля совпадает с фоном окна`);
     // Графические линии — не текстовая пара: цвет и существование, контраст не меряем.
     assert.equal(roleOf(theme, 'navSectionDivider').fg, PALETTE.line, `${mode}: navSectionDivider должен быть белой линией (row «рамка окна»)`);
     assert.equal(roleOf(theme, 'window').border, PALETTE.line, `${mode}: window.border должен быть line`);

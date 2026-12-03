@@ -30,10 +30,10 @@
 //   «готово» — обычный текст). Роль держит пару основного текста; смысл строки
 //   несёт маркер '✓ ' — цвет не единственный носитель (инвариант ленты).
 //
-// Композер: синяя колонка не даёт отдельного фона поля — поле остаётся фоном окна,
-// текст поля — ярко-бирюзовый (строка inputNormal/memoNormal #55FFFF/#000000
-// живёт в образце на чёрной подложке диалога; на синем фоне окна тот же fg даёт
-// 10,84 — пара читаема без новой подложки).
+// Композер: синяя колонка даёт отдельный фон поля — чёрный (строка
+// «inputNormal, memoNormal #55FFFF/#000000» эталона, 17,13 → 87/0 17,23; в
+// образце — пара «input»: brightCyan на black). Чёрная подложка отделяет поле
+// от ленты: поле не тонет в синем окне.
 //
 // Роли и экспортируемые помощники (statusRole/visualRole/userMessageRole/
 // chatSettingsBarRole, *_ROLE_KEY) — прежние (CLI-W2-4/CLI-W3-5/CLI-W3-7).
@@ -180,15 +180,17 @@ function aiRoleOverrides(p: Palette): AiRoleOverrides {
     buttonDefault: { fg: p.onGray, bg: p.gray },
     // Хоткей обычной кнопки рисуется на её же плашке — держим пару face'а.
     buttonShortcut: { fg: p.onGray, bg: p.gray },
-    // Композер и memo: поле остаётся фоном окна (синяя колонка не даёт своего
-    // фона), текст поля — ярко-бирюзовый (10,84 на синем). Placeholder — та же
-    // читаемая пара поля: отличие словом и позицией, не контрастом. Выделение
-    // текста в поле — инверсия основной пары.
-    inputNormal: { fg: p.brightCyan, bg: p.blue },
-    inputSelected: { fg: p.brightCyan, bg: p.blue },
-    inputPlaceholder: { fg: p.brightCyan, bg: p.blue },
+    // Композер и memo: поле — своей чёрной подложкой (тот же чёрный, что плашка
+    // реплики), текст — ярко-бирюзовый: строка «inputNormal, memoNormal
+    // #55FFFF/#000000» эталона (17,13 → 87/0 17,23), в образце — пара «input».
+    // Подложка отличается от фона окна — поле визуально отделено от ленты.
+    // Placeholder — та же читаемая пара поля: отличие словом и позицией, не
+    // контрастом. Выделение текста в поле — инверсия основной пары.
+    inputNormal: { fg: p.brightCyan, bg: p.userBg },
+    inputSelected: { fg: p.brightCyan, bg: p.userBg },
+    inputPlaceholder: { fg: p.brightCyan, bg: p.userBg },
     inputSelection: { fg: p.blue, bg: p.ink },
-    memoNormal: { fg: p.brightCyan, bg: p.blue },
+    memoNormal: { fg: p.brightCyan, bg: p.userBg },
     memoSelected: { fg: p.blue, bg: p.ink },
 
     // Статусные текстовые роли (фактические пути проверены по коду потребителей):

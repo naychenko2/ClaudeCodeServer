@@ -12,6 +12,7 @@ import type { SessionStatusDto } from '../src/api/types.ts';
 import type { PendingMessage } from '../src/protocol/serverMessages.ts';
 import { createCommandRegistry } from '../src/terminal/commands.ts';
 import { COMMAND_UI_TABLE, JV_COMMAND_NAMES, JvCommands } from '../src/tui/jsvision/commands.ts';
+import { cellWidth } from '../src/tui/cells.ts';
 import { STATUS_ROLE_KEYS, aiHomeThemes } from '../src/tui/jsvision/theme.ts';
 import { makeJvHarness, type JvHarness } from './helpers/jsvision-harness.ts';
 
@@ -672,7 +673,9 @@ const ACTIVITY_TOOL_MAX = 32;
 const ACTIVITY_PATH_MAX = 48;
 
 test('activity: живая строка показывает ход и sanitized/усечённый инструмент; терминальные кадры очищают её; tool_* добавляют 0 строк ленты', async () => {
-  const h = makeJvHarness({ width: 120, height: 40 });
+  // Кадр 140 шире обычного: блок длинного пути требует, чтобы неусечённая строка (90
+  // ячеек) вмещалась в панель целиком — иначе «нет усечения» неотличимо от отсечения краем.
+  const h = makeJvHarness({ width: 140, height: 40 });
   try {
     // Транзиентные status-строки tool_* — те же, что печатает контроллер в ходе:
     // в ленту они не входят (event-отметки нет), активность — в живой строке.
@@ -748,13 +751,28 @@ test('activity: живая строка показывает ход и sanitized
     assert.ok(!fEmpty.includes('Инструмент: Read /'), 'пустой после очистки путь оставил разделитель');
 
     // Длинный путь усечён по ячейкам и помечен (тот же приём, что у имени).
+    // Срез — по длине фактического префикса строки, не по магическому смещению.
+    // Кадр 140: панель строки при 120 держит 83 ячейки, неусечённая строка (90)
+    // обрезалась бы её краем и «отсутствие усечения» выглядело отсечением; при 140 она
+    // влезает целиком — длина сегмента мерится сама, а не край панели.
     h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'docs/' + 'п'.repeat(60) + '.md' } });
     await settle();
-    const linePath = h.frame().find((row) => row.includes('Инструмент: Read / docs/')) ?? '';
+    const pathPrefix = 'Инструмент: Read / ';
+    const linePath = h.frame().find((row) => row.includes(pathPrefix)) ?? '';
     assert.ok(linePath.length > 0, 'длинный путь не усечён в строке');
-    const pathRun = /^(п+)/.exec(linePath.slice(linePath.indexOf('Инструмент: Read / ') + 17))?.[1] ?? '';
-    assert.ok(pathRun.length <= ACTIVITY_PATH_MAX, `путь не усечён (${pathRun.length} ячеек)`);
-    assert.ok(linePath.includes('…'), 'усечение пути не помечено');
+    // Сегмент пути — непрерывный токен сразу за префиксом (путь теста без пробелов):
+    // до первого пробела — за ним только дополнение строки и рамка панели.
+    const shownTail = linePath.slice(linePath.indexOf(pathPrefix) + pathPrefix.length).split(/\s/)[0];
+    // Фазовое многоточие ('tool' заканчивает строку «…» сама) снимается отдельно от метки
+    // усечения: после него остаётся весь показанный путь, включая 'docs/'.
+    assert.ok(shownTail.endsWith('…'), 'строка не заканчивается фазовым многоточием');
+    const shownPath = shownTail.slice(0, -1);
+    assert.ok(shownPath.startsWith('docs/'), 'показанный путь не начинается с «docs/»');
+    // Вход — 68 ячеек; показан ровно лимит: 47 содержимого + метка. Ровная длина и есть
+    // факт усечения: без неё сегмент был бы длиннее лимита (мутация это и ловит).
+    assert.equal(cellWidth(shownPath), ACTIVITY_PATH_MAX, `путь не усечён по лимиту (${cellWidth(shownPath)} ячеек)`);
+    // Своя метка усечения на конце пути — двойное «…» (метка + фаза), а не одно фазовое.
+    assert.ok(shownPath.endsWith('…'), 'усечение пути не помечено своей «…» (отличить от фазового)');
 
     // tool_result: строка говорит «завершён» без имени и без пути — кадр их не называет.
     h.live.publish({ activity: { phase: 'completed', completedWith: 'ok' } });

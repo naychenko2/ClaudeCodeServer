@@ -13,7 +13,7 @@ import { useIsMobile } from '../../lib/breakpoints';
 import { C, FONT, FS, SP } from '../../lib/design';
 import { Button } from '../../components/ui';
 import { formatAmount, formatPaymentDate, forecastSummary, planVerdict } from './plans';
-import { VerdictLine } from './ProviderPlanRow';
+import { NoteLine, VerdictLine } from './ProviderPlanRow';
 import { WindowForecastChart } from './WindowForecastChart';
 import type { PlanForecastDto } from '../spend/types';
 
@@ -67,7 +67,10 @@ export function QuotaPlanBlock({ plan, trend, onEditPlan, onNewPlan }: {
 
       <WindowForecastChart plan={plan} today={today} trend={trend} />
 
+      {/* Вердикт с основанием; сноска оценки квоты — под ним. Основания остатка/темпа
+          здесь нет: у квоты их роль несёт basis вердикта («По снимкам за N дней») */}
       <VerdictLine tone={v.tone} text={v.text} basis={v.basis} />
+      {v.note && <NoteLine text={v.note} />}
 
       <div><Button size="md" variant="ghost" fullWidth={isMobile} onClick={onEditPlan}>Изменить план</Button></div>
     </div>

@@ -24,13 +24,14 @@ function Lane({ title, right }: { title: string; right?: ReactNode }) {
   );
 }
 
-export function ProviderPlansLane({ loading, failed, data, candidates, narrow, today, onEdit, onNewPlan, onRetry }: {
+export function ProviderPlansLane({ loading, failed, data, candidates, contentWidth, today, onEdit, onNewPlan, onRetry }: {
   loading: boolean;
   failed: boolean;
   data: PlansResponseLike | null;
   candidates: PlanCandidateDto[];
-  // Ширина содержимого полосы уже MOBILE_MAX (решает QuotasTab по факту контейнера)
-  narrow: boolean;
+  // Фактическая ширина содержимого полосы (считает QuotasTab); раскладку строки по ней
+  // выбирает ProviderPlanRow через shouldStackProviderRow
+  contentWidth: number;
   today: Date;
   onEdit: (p: PlanForecastDto) => void;
   onNewPlan: () => void;
@@ -82,7 +83,7 @@ export function ProviderPlansLane({ loading, failed, data, candidates, narrow, t
 
       {!loading && plans.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
-          {plans.map(p => <ProviderPlanRow key={p.key} row={p} today={today} narrow={narrow} onEdit={() => onEdit(p)} />)}
+          {plans.map(p => <ProviderPlanRow key={p.key} row={p} today={today} contentWidth={contentWidth} onEdit={() => onEdit(p)} />)}
         </div>
       )}
     </div>

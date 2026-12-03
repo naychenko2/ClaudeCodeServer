@@ -9,7 +9,10 @@
 // единственное исключение по природе — unusedShare, доля 0..1 (серверная MoneyForecast.
 // UnusedShare), перевод в проценты — ровно в этом месте.
 
-import type { PlanCandidateDto, PlanForecastDto, PlanUnit, PlansResponse, WindowForecastDto } from '../spend/types';
+import { MOBILE_MAX } from '../../lib/breakpoints';
+import type {
+  PlanCandidateDto, PlanForecastDto, PlanRemainingSource, PlanUnit, PlanVerdictCode, PlansResponse, WindowForecastDto,
+} from '../spend/types';
 
 // Неразрывный пробел между числом и единицей (макет: «100 $», «91 %»)
 const NBSP = String.fromCharCode(0xA0);
@@ -27,10 +30,14 @@ export type PlanTone = 'success' | 'danger' | 'warning' | 'neutral';
 // Число-вердикт: текст + тон (иконка по тону — на стороне вёрстки, макет «Тон вердикта»).
 // basis — основание («По снимкам за N дней»), отдельная подпись под вердиктом, не часть
 // текста вердикта (примечание макета к «примерно наполовину»).
+// note — сноска под оценкой («Прогноз — оценка, не гарантия.»): только у состояний, где
+// сервер ДАЛ оценку (даты, сумма к оплате, средняя утилизация); у состояний без прогноза
+// сноски нет — она обещала бы оценку, которой нет
 export interface PlanVerdictView {
   text: string;
   tone: PlanTone;
   basis?: string;
+  note?: string;
 }
 
 export type ForecastSummaryKind = 'dates' | 'remaining' | 'quota' | 'none';
@@ -169,21 +176,44 @@ export function formatResetDate(iso: string, today: Date): string {
 
 // === Вердикты ===
 
+// Тон вердикта — по таблице «Тон вердикта» макета: success — «Хватит»; danger — «Кончится
+// раньше» и просрочка; warning — «Впритык», неиспользованный лимит, непродление, высокая и
+// низкая утилизация квоты, разошедшиеся валюты; neutral — нехватка данных и нейтральные
+// случаи. Неизвестный статус — neutral: новый код на бэке не должен кричать проблемой.
+// Иконка и цвет — на стороне вёрстки по тону; смысл несёт текст
+export function planTone(verdict: PlanVerdictCode | string | null | undefined): PlanTone {
+  switch (verdict) {
+    case 'ok': return 'success';
+    case 'exhaust_before_payment':
+    case 'overdue': return 'danger';
+    case 'tight':
+    case 'unused_limit':
+    case 'not_renewed':
+    case 'currency_mismatch':
+    case 'quota_high':
+    case 'quota_low': return 'warning';
+    default: return 'neutral';
+  }
+}
+
 // 16 строк таблицы «Состояния и тексты» — шаблоны дословно, переменные подставляются.
 // no_forecast для unit='quota' — строка «Подписка на окнах квоты»: к квотным планам
 // «не задан лимит или остаток» не относится. Неизвестный статус — нейтральная строка,
-// без падения и без выдуманного диагноза.
+// без падения и без выдуманного диагноза. Тон — planTone: единственный источник тона,
+// вердикт и иконка не могут разойтись
 export function planVerdict(row: PlanForecastDto, today: Date): PlanVerdictView {
   const payment = row.nextPaymentDate ? formatDate(row.nextPaymentDate, today) : null;
+  const tone = planTone(row.verdict);
   switch (row.verdict) {
     case 'ok': {
       // «Хватит до оплаты — к 15 декабря останется ≈ 32 $.»
       if (row.remainingAtPayment === null || row.remainingAtPayment === undefined || !payment) {
-        return { text: 'Хватит до оплаты.', tone: 'success' };
+        return { text: 'Хватит до оплаты.', tone, note: FORECAST_NOTE };
       }
       return {
         text: `Хватит до оплаты — к ${payment} останется ${formatAmount(row.remainingAtPayment, { unit: row.unit, currency: row.currency, approx: true })}.`,
-        tone: 'success',
+        tone,
+        note: FORECAST_NOTE,
       };
     }
     case 'exhaust_before_payment': {
@@ -193,13 +223,16 @@ export function planVerdict(row: PlanForecastDto, today: Date): PlanVerdictView 
         const gap = daysBetween(row.etaDate, row.nextPaymentDate);
         return {
           text: `Кончится раньше оплаты: около ${formatDate(row.etaDate, today)}, за ${gap} ${daysWord(gap)} до платежа.`,
-          tone: 'danger',
+          tone,
+          note: FORECAST_NOTE,
         };
       }
-      return { text: 'Кончится раньше оплаты.', tone: 'danger' };
+      return { text: 'Кончится раньше оплаты.', tone, note: FORECAST_NOTE };
     }
     case 'tight':
-      return { text: 'Впритык: хватит примерно до дня оплаты.', tone: 'warning' };
+      // Оценка «до дня оплаты» есть — даты исчерпания при этом нет («не получает
+      // вымышленную дату»)
+      return { text: 'Впритык: хватит примерно до дня оплаты.', tone, note: FORECAST_NOTE };
     case 'unused_limit': {
       // «К оплате останется неиспользованным ≈ 48 $ (около 24 % лимита).» — доля
       // неизвестна: вторая строка не дописывается
@@ -207,45 +240,45 @@ export function planVerdict(row: PlanForecastDto, today: Date): PlanVerdictView 
       const share = row.unusedShare !== null && row.unusedShare !== undefined
         ? ` (около ${Math.round(row.unusedShare * 100)}${NBSP}% лимита)`
         : '';
-      return { text: `К оплате останется неиспользованным ${amount}${share}.`, tone: 'warning' };
+      return { text: `К оплате останется неиспользованным ${amount}${share}.`, tone, note: FORECAST_NOTE };
     }
     case 'no_forecast':
-      if (row.unit === 'quota') return { text: 'Ограничение — окна квоты провайдера, а не сумма.', tone: 'neutral' };
-      return { text: 'Прогноз недоступен: не задан лимит или остаток.', tone: 'neutral' };
+      if (row.unit === 'quota') return { text: 'Ограничение — окна квоты провайдера, а не сумма.', tone };
+      return { text: 'Прогноз недоступен: не задан лимит или остаток.', tone };
     case 'insufficient_data':
-      return { text: 'Мало данных для прогноза — накопим ещё несколько дней.', tone: 'neutral' };
+      return { text: 'Мало данных для прогноза — накопим ещё несколько дней.', tone };
     case 'overdue':
-      return { text: 'Дата оплаты прошла. Обновите план, когда оплатите, — прогноз считается от неё.', tone: 'danger' };
+      return { text: 'Дата оплаты прошла. Обновите план, когда оплатите, — прогноз считается от неё.', tone };
     case 'not_renewed': {
       // «Подписка не продлевается: план действует до 15 декабря.» — дата из плана;
       // без неё — та же конструкция без даты (прошедший срок читается в строке даты)
-      if (!payment) return { text: 'Подписка не продлевается.', tone: 'warning' };
+      if (!payment) return { text: 'Подписка не продлевается.', tone };
       // дата месяца уже несёт точку («15 дек.») — конечная точка фразы не сдваивается
-      return { text: `Подписка не продлевается: план действует до ${payment}`, tone: 'warning' };
+      return { text: `Подписка не продлевается: план действует до ${payment}`, tone };
     }
     case 'remaining_unknown':
-      return { text: 'Остаток неизвестен: провайдер его не отдаёт, вручную он не задан.', tone: 'neutral' };
+      return { text: 'Остаток неизвестен: провайдер его не отдаёт, вручную он не задан.', tone };
     case 'analytics_off':
-      return { text: 'Прогноз недоступен: аналитика расхода выключена на сервере.', tone: 'neutral' };
+      return { text: 'Прогноз недоступен: аналитика расхода выключена на сервере.', tone };
     case 'currency_mismatch':
-      return { text: 'Валюта баланса не совпадает с планом — прогноз не считаем.', tone: 'warning' };
+      return { text: 'Валюта баланса не совпадает с планом — прогноз не считаем.', tone };
     case 'quota_expected': {
       // Фиксированный текст; «По снимкам за N дней» — отдельная подпись рядом, не в
       // вердикте (примечание макета)
-      const view: PlanVerdictView = { text: 'Недельная квота используется примерно наполовину — в пределах ожидаемого.', tone: 'neutral' };
+      const view: PlanVerdictView = { text: 'Недельная квота используется примерно наполовину — в пределах ожидаемого.', tone, note: QUOTA_NOTE };
       if (row.avgDays > 0) view.basis = `По снимкам за ${row.avgDays} ${daysWord(row.avgDays)}`;
       return view;
     }
     case 'quota_high':
-      return { text: `Квота почти выбрана: в среднем ${formatPct(row.avgPct)} за последние ${row.avgDays} ${daysWord(row.avgDays)}.`, tone: 'warning' };
+      return { text: `Квота почти выбрана: в среднем ${formatPct(row.avgPct)} за последние ${row.avgDays} ${daysWord(row.avgDays)}.`, tone, note: QUOTA_NOTE };
     case 'quota_low':
-      return { text: `Похоже, оплаченный период используется не полностью: в среднем ${formatPct(row.avgPct)} недельной квоты за последние ${row.avgDays} ${daysWord(row.avgDays)}.`, tone: 'warning' };
+      return { text: `Похоже, оплаченный период используется не полностью: в среднем ${formatPct(row.avgPct)} недельной квоты за последние ${row.avgDays} ${daysWord(row.avgDays)}.`, tone, note: QUOTA_NOTE };
     case 'quota_insufficient':
-      return { text: `Мало данных: квоту видим только за ${row.avgDays} ${daysWord(row.avgDays)} — для вывода об оплаченном периоде этого мало.`, tone: 'neutral' };
+      return { text: `Мало данных: квоту видим только за ${row.avgDays} ${daysWord(row.avgDays)} — для вывода об оплаченном периоде этого мало.`, tone };
     default:
       // Неизвестный статус — нейтральная строка без падения: новый код на бэке не
       // должен ронять карточку
-      return { text: 'Статус плана не распознан интерфейсом.', tone: 'neutral' };
+      return { text: 'Статус плана не распознан интерфейсом.', tone };
   }
 }
 
@@ -304,8 +337,11 @@ export function forecastSummary(row: PlanForecastDto, today: Date): ForecastSumm
 export function windowForecastView(w: WindowForecastDto | null | undefined, today: Date): WindowForecastView {
   if (!w) return { mode: 'none', crossingDate: null, enoughText: null, resetDate: null };
   const resetDate = formatDate(w.resetsAt, today);
-  if (w.crossingAt) {
-    // Пересечение 100% строго до сброса (полные метки сравнил сервер): «Предел ≈ 5 дек.»
+  // Дата 100 % — только при пересечении СТРОГО до сброса, по ПОЛНЫМ меткам (не по датам:
+  // «предел» в день сброса — уже не предел до сброса). Сервер обещает crossingAt раньше
+  // resetsAt, но клиент не принимает это на веру: равная или поздняя метка — не дата
+  // исчерпания, остаётся enough/pointsOnly без пунктира к 100 %
+  if (w.crossingAt && Date.parse(w.crossingAt) < Date.parse(w.resetsAt)) {
     return { mode: 'crossing', crossingDate: `Предел ≈ ${formatDate(w.crossingAt, today)}`, enoughText: null, resetDate };
   }
   if (w.pctAtReset !== null && w.pctAtReset !== undefined) {
@@ -313,6 +349,77 @@ export function windowForecastView(w: WindowForecastDto | null | undefined, toda
   }
   // Оба null — только фактические снимки: даты исчерпания нет
   return { mode: 'pointsOnly', crossingDate: null, enoughText: null, resetDate };
+}
+
+// === Остаток и темп (спецификация «Остаток и темп») ===
+// Источник остатка и возраст ручного — РЯДОМ с вердиктом, не вместо него; основание темпа —
+// по данным сервера, фронт его не догадывает. Сноска — нейтральная общая подпись: N стоит
+// в основании темпа, а не в сноске (макет: «при разных окнах строка содержит основание,
+// общая подпись нейтральная»)
+export const FORECAST_NOTE = 'Прогноз — оценка, не гарантия.';
+export const QUOTA_NOTE = 'Оценка квоты основана на снимках за указанные дни.';
+
+const REMAINING_SOURCE_TEXT: Record<PlanRemainingSource, string> = {
+  balance: 'Остаток по данным провайдера',
+  manual: 'Указано вручную',
+  computed: 'Остаток расчётный: лимит − расход',
+};
+
+export interface RemainingSourceView {
+  text: string;
+  // «остаток не обновлялся 43 дня» — отдельная подпись рядом с источником; вердикт она
+  // не заменяет и в текст вердикта не входит
+  ageText?: string;
+}
+
+// null — источника в строке нет (квотный план, лимит/остаток не заданы): источник не
+// называется, ноль не подставляется
+export function remainingSourceLabel(row: PlanForecastDto, today: Date): RemainingSourceView | null {
+  const src = row.remainingSource;
+  if (!src || !REMAINING_SOURCE_TEXT[src]) return null;
+  const view: RemainingSourceView = { text: REMAINING_SOURCE_TEXT[src] };
+  // Возраст — только у ручного: баланс и расчётный обновляет сам сервер. Строго больше
+  // 30 дней («старше 30 дней»); ровно 30 — ещё не отмечается
+  if (src === 'manual' && row.remainingAsOf) {
+    const age = daysBetween(row.remainingAsOf.slice(0, 10), ymd(today));
+    if (age > 30) view.ageText = `остаток не обновлялся ${age} ${daysWord(age)}`;
+  }
+  return view;
+}
+
+// Основание темпа — по данным сервера: «по темпу последних N дней» (по расходу) или «по
+// темпу с начала цикла» (по падению баланса). Основания нет — строки нет: темп не выдумывается
+export function rateBasisLabel(row: PlanForecastDto): string | null {
+  if (row.rateBasis === 'spend' && row.rateDays > 0) return `по темпу последних ${row.rateDays} ${daysWord(row.rateDays)}`;
+  if (row.rateBasis === 'balance') return 'по темпу с начала цикла';
+  return null;
+}
+
+// === Раскладка по фактической ширине содержимого ===
+// Граница — та же, что у мобильной раскладки (MOBILE_MAX): ориентироваться нужно на
+// фактическую ширину содержимого полосы, а не на паспортное разрешение устройства
+// (ширину содержимого считает QuotasTab: в модалке MODAL_W.wide это 664 CSS)
+
+// Строка «Планов провайдеров» целиком в одну колонку (имя/дата/сумма → прогноз с
+// основанием → кнопка на всю ширину) — только когда содержимее границы. При границе и
+// шире вердикт всё равно уходит под верхний ряд (макет «1120»: метаданные и действие —
+// верхний ряд, прогноз — на всю ширину под ним): в 664 CSS трёх читаемых колонок нет
+// ни при какой ширине окна
+export function shouldStackProviderRow(width: number): boolean {
+  return width < MOBILE_MAX;
+}
+
+export interface QuotaGridLayout {
+  columns: string;
+  tiles: 1 | 2;
+}
+
+// Карточки квот: при границе и шире (≥601) — две плитки (дата и сумма могут перенестись);
+// ниже — штатная одна колонка. Порог совпадает с useIsMobile и шторкой модалки
+export function quotaCardGrid(width: number): QuotaGridLayout {
+  return width > MOBILE_MAX
+    ? { columns: 'minmax(0, 1fr) minmax(0, 1fr)', tiles: 2 }
+    : { columns: 'minmax(0, 1fr)', tiles: 1 };
 }
 
 // === Разложение плана (инвариант «один план ровно в одном месте») ===

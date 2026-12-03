@@ -37,7 +37,7 @@ import { BalanceChip, type BalanceChipData } from './BalanceChip';
 import { ProviderPlansLane } from './ProviderPlansLane';
 import { PlanEditorDialog } from './PlanEditorDialog';
 import type { PlanOpen } from './PlanEditorDialog';
-import { applyPlanResult, isEmptyProvidersState, planForCard, PLANS_INITIAL, shouldLoadPlans, splitPlansByKind } from './plans';
+import { applyPlanResult, isEmptyProvidersState, planForCard, PLANS_INITIAL, quotaCardGrid, shouldLoadPlans, splitPlansByKind } from './plans';
 import type { PlansUiState } from './plans';
 
 // === Локальные хелперы (не вынесены в lib — повторяем) ===
@@ -696,9 +696,10 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
 
   // Ширина содержимого окна «Использование», а не паспортное разрешение: на мобиле
   // шторка во всю ширину минус паддинги её тела, на десктопе — карточка MODAL_W.wide
-  // с телом 28 с каждой стороны. Полоса планов судит по ней (граница MOBILE_MAX)
+  // с телом 28 с каждой стороны. По этой ширине судят раскладку полосы планов
+  // (shouldStackProviderRow) и сетка квот (quotaCardGrid) — граница MOBILE_MAX
   const winW = useWindowWidth();
-  const plansNarrow = winW <= MOBILE_MAX ? true : Math.min(MODAL_W.wide, winW - 32) - 56 < MOBILE_MAX;
+  const contentW = winW <= MOBILE_MAX ? winW - 32 : Math.min(MODAL_W.wide, winW - 32) - 56;
   // Ключ есть среди подписок сводки — у такой подписки уже есть карточка квоты
   const subsHasKey = (key: string) => !!usage?.subscriptions?.[key];
 
@@ -915,7 +916,9 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   // minmax(0, 1fr), а не 1fr: у grid-колонки min-width по умолчанию auto, и длинное
   // неразрывное содержимое (пилюли + свежесть в шапке, «в пределах нормы» в ряду окна)
   // раздувает колонку за пределы контейнера вместо того, чтобы сжаться и обрезаться
-  const qGridCols = isMobile ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)';
+  // Сетка квот — по фактической ширине содержимого: ≥601 — две плитки (дата и сумма
+  // могут перенестись), ниже — штатная одна колонка
+  const qGrid = quotaCardGrid(contentW);
 
   // === Рендер ===
 
@@ -1053,7 +1056,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
           failed={plansState.failed}
           data={plansState.data ? { plans: providerPlans } : null}
           candidates={planCandidates}
-          narrow={plansNarrow}
+          contentWidth={contentW}
           today={new Date()}
           onEdit={p => setPlanOpen({ scope: 'provider', kind: 'provider', key: p.key })}
           onNewPlan={() => setPlanOpen({ scope: 'provider', kind: 'provider' })}
@@ -1072,7 +1075,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
               <Button size="md" variant="ghost" onClick={() => setPlanOpen({ scope: 'subscription', kind: 'subscription' })}>Задать план подписки</Button>
             ) : undefined}
           />
-          <div style={{ display: 'grid', gridTemplateColumns: qGridCols, gap: SP.sm }}>
+          <div style={{ display: 'grid', gridTemplateColumns: qGrid.columns, gap: SP.sm }}>
             {quotaCards.map(c => <ProviderCard key={c.key} data={c} />)}
           </div>
         </>

@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   applyPlanResult, forecastSummary, formatDate, formatAmount, formatPaymentDate, formatPct,
-  formatResetDate, isEmptyProvidersState, planForCard, planVerdict, shouldLoadPlans,
-  splitPlansByKind, windowAxis, windowForecastView, PLANS_INITIAL,
+  formatResetDate, FORECAST_NOTE, isEmptyProvidersState, planForCard, planVerdict, PLANS_INITIAL,
+  QUOTA_NOTE, shouldLoadPlans, splitPlansByKind, windowAxis, windowForecastView,
 } from '../plans';
 import type { PlanCandidateDto, PlanForecastDto, PlansResponse, WindowForecastDto } from '../../spend/types';
 
@@ -39,29 +39,29 @@ const window = (over: Partial<WindowForecastDto> = {}): WindowForecastDto => ({
 describe('planVerdict — 16 строк таблицы «Состояния и тексты»', () => {
   it('ok — «Хватит до оплаты» с датой оплаты и остатком к ней', () => {
     expect(planVerdict(baseRow({ verdict: 'ok', remainingAtPayment: 32, unusedShare: 0.16 }), TODAY))
-      .toEqual({ text: `Хватит до оплаты — к 15 дек. останется ≈ 32${NBSP}$.`, tone: 'success' });
+      .toEqual({ text: `Хватит до оплаты — к 15 дек. останется ≈ 32${NBSP}$.`, tone: 'success', note: FORECAST_NOTE });
   });
 
   it('exhaust_before_payment — дата исчерпания и разница до платежа из данных сервера', () => {
     expect(planVerdict(baseRow({ verdict: 'exhaust_before_payment', etaDate: '2026-12-12', remaining: 40 }), TODAY))
-      .toEqual({ text: 'Кончится раньше оплаты: около 12 дек., за 3 дня до платежа.', tone: 'danger' });
+      .toEqual({ text: 'Кончится раньше оплаты: около 12 дек., за 3 дня до платежа.', tone: 'danger', note: FORECAST_NOTE });
   });
 
   it('exhaust_before_payment без даты — полный вердикт без отметок, дата не выдумывается', () => {
     expect(planVerdict(baseRow({ verdict: 'exhaust_before_payment', etaDate: null }), TODAY))
-      .toEqual({ text: 'Кончится раньше оплаты.', tone: 'danger' });
+      .toEqual({ text: 'Кончится раньше оплаты.', tone: 'danger', note: FORECAST_NOTE });
   });
 
   it('tight — фиксированная строка без даты исчерпания', () => {
     expect(planVerdict(baseRow({ verdict: 'tight', remainingAtPayment: 5 }), TODAY))
-      .toEqual({ text: 'Впритык: хватит примерно до дня оплаты.', tone: 'warning' });
+      .toEqual({ text: 'Впритык: хватит примерно до дня оплаты.', tone: 'warning', note: FORECAST_NOTE });
   });
 
   it('unused_limit — сумма и доля; без доли вторая строка не дописывается', () => {
     expect(planVerdict(baseRow({ verdict: 'unused_limit', remainingAtPayment: 48, unusedShare: 0.24 }), TODAY))
-      .toEqual({ text: `К оплате останется неиспользованным ≈ 48${NBSP}$ (около 24${NBSP}% лимита).`, tone: 'warning' });
+      .toEqual({ text: `К оплате останется неиспользованным ≈ 48${NBSP}$ (около 24${NBSP}% лимита).`, tone: 'warning', note: FORECAST_NOTE });
     expect(planVerdict(baseRow({ verdict: 'unused_limit', remainingAtPayment: 48, unusedShare: null }), TODAY))
-      .toEqual({ text: `К оплате останется неиспользованным ≈ 48${NBSP}$.`, tone: 'warning' });
+      .toEqual({ text: `К оплате останется неиспользованным ≈ 48${NBSP}$.`, tone: 'warning', note: FORECAST_NOTE });
   });
 
   it('no_forecast (money) — «не задан лимит или остаток»', () => {
@@ -110,17 +110,18 @@ describe('planVerdict — 16 строк таблицы «Состояния и �
         text: 'Недельная квота используется примерно наполовину — в пределах ожидаемого.',
         tone: 'neutral',
         basis: 'По снимкам за 8 дней',
+        note: QUOTA_NOTE,
       });
   });
 
   it('quota_high — процент из DTO без повторного умножения (91.4 → «91 %»)', () => {
     expect(planVerdict(quotaRow({ verdict: 'quota_high', avgPct: 91.4, avgDays: 7 }), TODAY))
-      .toEqual({ text: `Квота почти выбрана: в среднем 91${NBSP}% за последние 7 дней.`, tone: 'warning' });
+      .toEqual({ text: `Квота почти выбрана: в среднем 91${NBSP}% за последние 7 дней.`, tone: 'warning', note: QUOTA_NOTE });
   });
 
   it('quota_low — средняя утилизация и окно наблюдения', () => {
     expect(planVerdict(quotaRow({ verdict: 'quota_low', avgPct: 34, avgDays: 8 }), TODAY))
-      .toEqual({ text: `Похоже, оплаченный период используется не полностью: в среднем 34${NBSP}% недельной квоты за последние 8 дней.`, tone: 'warning' });
+      .toEqual({ text: `Похоже, оплаченный период используется не полностью: в среднем 34${NBSP}% недельной квоты за последние 8 дней.`, tone: 'warning', note: QUOTA_NOTE });
   });
 
   it('quota_insufficient — «квоту видим только за N дней»', () => {

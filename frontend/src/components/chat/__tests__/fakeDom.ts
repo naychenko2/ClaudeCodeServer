@@ -73,6 +73,9 @@ class FNode {
   }
   addEventListener(t: string, f: unknown) { (this.listeners[t] ??= new Set()).add(f); }
   removeEventListener(t: string, f: unknown) { this.listeners[t]?.delete(f); }
+  // select() у поля ввода (inline-редактор карточки чата выделяет текст при входе
+  // в правку): в fakeDom выделения нет — метод нужен, чтобы эффект правки не падал
+  select() {}
   setAttribute(n: string, v: unknown) { this.attributes[n] = String(v); }
   setAttributeNS() {}
   removeAttribute(n: string) { delete this.attributes[n]; }

@@ -16,6 +16,7 @@ import { FLAGS, setAllFlags } from '../lib/featureFlags';
 import { registerSubsystem } from '../lib/subsystems/registryCore';
 import type { ChatWikiMenuCtx } from '../lib/subsystems/registryCore';
 import { installFakeDom, uninstallFakeDom, mount, findNodeByAttr, textNodes, reactProps } from './chat/__tests__/fakeDom';
+import { __test as renameTest } from './chat/feature/featureChatRename';
 import type { FeatureIndexFeature, FeatureRailKey, FeatureRailSegment } from '../types/featureIndex';
 import type { Session } from '../types';
 
@@ -35,11 +36,20 @@ vi.mock('../lib/signalr', () => {
     joinPreviewLog: actP, leavePreviewLog: actP,
   };
 });
-const { mockIndexData } = vi.hoisted(() => ({ mockIndexData: null as unknown }));
+const { mockIndexData, renameFeatureMock } = vi.hoisted(() => ({
+  // контейнер, а не прямой const: Ф3-кейсам нужен свой индекс на каждый случай
+  mockIndexData: { value: null as unknown },
+  // Ф3: бэковая команда переименования фичи — мок под управлением теста
+  // (полёт/resolve/reject — в каждом случае свой mockImplementation/mockRejectedValue)
+  renameFeatureMock: vi.fn(),
+}));
 vi.mock('../lib/api', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../lib/api')>();
   return { ...orig, api: { ...orig.api,
-    tasks: { ...orig.api.tasks, featuresIndex: async () => (mockIndexData ?? { features: [], chats: {} }) },
+    tasks: { ...orig.api.tasks,
+      featuresIndex: async () => (mockIndexData.value ?? { features: [], chats: {} }),
+      renameFeatureTitle: (...a: unknown[]) => renameFeatureMock(...a),
+    },
     chats: { ...orig.api.chats, get: async () => null },
   } };
 });
@@ -609,5 +619,202 @@ describe('WM-4: пункт «Вики» в меню карточки', () => {
     expect(countTestId(c, 'test-wiki-menu'), 'повторное открытие дало больше одного экземпляра').toBe(1);
     expect(wikiCtx.length, 'вклад вызван не дважды за два открытия').toBe(2);
     expect(wikiCtx[1].open!.counter, 'counter при повторном открытии не вырос').toBeGreaterThan(wikiCtx[0].open!.counter);
+  });
+});
+
+// === Ф3: переименование ключевого чата из карточки (общая логика featureChatRename) ===
+// Ключевой чат (привязка keyChat индекса) не переименовывается собой: бэк отказывает
+// старый вход 409 feature_chat_rename_required (Session.Name не переписывается).
+// «Переименовать» в карточке открывает то же подтверждение, что шапка открытого чата:
+// объяснение, поле с именем фичи, кнопка «Переименовать фичу», одна подтверждённая
+// команда на пару chatId/featureId. Обычный чат — прежняя inline-правка (regression).
+describe('Ф3: подтверждение переименования ключевого чата', () => {
+  type FNodeT = Parameters<typeof findNodeByAttr>[0];
+  const KEY_TITLE = 'Имя фичи';
+
+  const session = (): Session => ({
+    id: 'chat-1', projectId: 'p1', name: 'Старое имя чата', mode: 'auto', status: 'finished',
+    messageCount: 5, createdAt: '2026-10-18T10:00:00Z', updatedAt: '2026-10-18T10:00:00Z',
+    origin: 'manual',
+  } as Session);
+
+  // Индекс: фича f1 с привязкой keyChat на chat-1 (бэковая форма FeatureKeyChatBinding)
+  const keyIndex = () => ({
+    features: [feat({
+      title: KEY_TITLE, keySessionId: 'chat-1', chatCount: 1,
+      keyChat: { chatId: 'chat-1', featureId: 'f1', title: KEY_TITLE, source: 'start' as const },
+    })],
+    chats: { 'chat-1': [{ featureId: 'f1', kind: 'curator' as const, taskRole: null, stepRef: null, lane: null }] },
+  });
+  // Тот же индекс без привязки: чат перестал быть ключевым (или она не подтверждена)
+  const plainIndex = () => ({
+    features: [feat({ title: KEY_TITLE })],
+    chats: {} as Record<string, never[]>,
+  });
+
+  beforeAll(() => { installFakeDom(); });
+  afterAll(() => { uninstallFakeDom(); });
+
+  const roots: { unmount: () => void }[] = [];
+  const unmountAll = () => { for (const r of roots) act(() => r.unmount()); roots.length = 0; };
+  const renameOn = vi.fn();
+  beforeEach(() => {
+    renameOn.mockReset();
+    renameFeatureMock.mockReset();
+    renameFeatureMock.mockResolvedValue({ featureId: 'f1', chatId: 'chat-1', title: '', keyChat: null });
+    mockIndexData.value = null;
+    renameTest.reset();
+  });
+  afterEach(() => { unmountAll(); mockIndexData.value = null; renameTest.reset(); });
+
+  const mountCard = (cardProps: Record<string, unknown> = {}) => {
+    const { root, container } = mount(createElement(ChatCard, {
+      session: session(), isActive: false, hovered: true, isMobile: false, online: true,
+      onSelect: () => {}, onHover: () => {}, onDelete: () => {}, onRename: renameOn, ...cardProps,
+    }));
+    roots.push(root);
+    return container;
+  };
+  const body = () => (globalThis as { document: { body: FNodeT } }).document.body;
+  const bodyText = () => textNodes(body()).join('');
+  const openCardMenu = (c: FNodeT) => {
+    const btn = findNodeByAttr(c, 'title', 'Действия с чатом');
+    expect(btn, 'кнопка «⋮» не найдена').not.toBeNull();
+    act(() => { (reactProps(btn!)!.onClick as (e: unknown) => void)({ stopPropagation: () => {}, currentTarget: btn }); });
+  };
+  const findButtonByText = (label: string): FNodeT | null => {
+    let hit: FNodeT | null = null;
+    const walk = (x: FNodeT) => {
+      if (hit) return;
+      if (x.nodeType === 1 && x.nodeName === 'BUTTON' && textNodes(x).join('').trim() === label) { hit = x; return; }
+      for (const c of x.childNodes) walk(c);
+    };
+    walk(body());
+    return hit;
+  };
+  const clickEl = (el: FNodeT | null, what: string) => {
+    expect(el, what).not.toBeNull();
+    act(() => { (reactProps(el!)!.onClick as (e: unknown) => void)({ stopPropagation: () => {} }); });
+  };
+  const startRenameFromMenu = (c: FNodeT) => {
+    openCardMenu(c);
+    clickEl(findButtonByText('Переименовать'), 'строки «Переименовать» в меню карточки нет');
+  };
+  const featureField = () => findNodeByAttr(body(), 'title', 'Название фичи');
+  const setDraft = (v: string) => {
+    const inp = featureField();
+    expect(inp, 'поля «Название фичи» в диалоге нет').not.toBeNull();
+    // onChange хоста input: Field.tsx зовёт потребительский onChange(e.target.value)
+    act(() => { (reactProps(inp!)!.onChange as (e: unknown) => void)({ target: { value: v } }); });
+  };
+  const flush = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+
+  it('ключевой чат: «Переименовать» открывает подтверждение фичи, а не правку имени чата', () => {
+    const idx = keyIndex(); mockIndexData.value = idx; featuresIndexTest.setIndex('p1', idx);
+    const c = mountCard();
+    startRenameFromMenu(c);
+    expect(bodyText(), 'пояснения «изменится имя фичи и ключевого чата» нет').toContain('Изменится имя фичи и её ключевого чата.');
+    const inp = featureField();
+    expect(inp, 'поля с именем фичи нет').not.toBeNull();
+    expect(reactProps(inp!)!.value, 'поле открыто не текущим именем фичи').toBe(KEY_TITLE);
+    expect(findButtonByText('Переименовать фичу'), 'кнопки подтверждения «Переименовать фичу» нет').not.toBeNull();
+    // прежнего inline-редактора имени чата нет
+    expect(findNodeByAttr(c, 'aria-label', 'Название чата'), 'открылась inline-правка имени чата').toBeNull();
+    // до подтверждения — ни одного запроса
+    expect(renameFeatureMock, 'запрос ушёл без подтверждения').not.toHaveBeenCalled();
+  });
+
+  it('отмена — 0 запросов, диалог закрыт', () => {
+    const idx = keyIndex(); mockIndexData.value = idx; featuresIndexTest.setIndex('p1', idx);
+    const c = mountCard();
+    startRenameFromMenu(c);
+    setDraft('Новое имя');
+    clickEl(findButtonByText('Отмена'), 'кнопки «Отмена» нет');
+    expect(featureField(), 'диалог не закрылся по отмене').toBeNull();
+    expect(renameFeatureMock, 'отмена послала запрос').not.toHaveBeenCalled();
+  });
+
+  it('подтверждение — одна команда пары {chatId, expectedTitle, title}; успех закрывает диалог', async () => {
+    const idx = keyIndex(); mockIndexData.value = idx; featuresIndexTest.setIndex('p1', idx);
+    const c = mountCard();
+    startRenameFromMenu(c);
+    setDraft('Новое имя');
+    clickEl(findButtonByText('Переименовать фичу'), 'кнопки подтверждения нет');
+    expect(renameFeatureMock).toHaveBeenCalledTimes(1);
+    expect(renameFeatureMock.mock.calls[0][0]).toBe('f1');
+    expect(renameFeatureMock.mock.calls[0][1]).toEqual({ chatId: 'chat-1', expectedTitle: KEY_TITLE, title: 'Новое имя' });
+    await flush();
+    expect(featureField(), 'после успеха диалог остался открытым').toBeNull();
+  });
+
+  it('двойное подтверждение до ответа — один запрос; кнопка заблокирована на время полёта', () => {
+    const idx = keyIndex(); mockIndexData.value = idx; featuresIndexTest.setIndex('p1', idx);
+    const c = mountCard();
+    startRenameFromMenu(c);
+    setDraft('Новое имя');
+    let pending: (v: unknown) => void = () => {};
+    renameFeatureMock.mockImplementationOnce(() => new Promise(r => { pending = r; }));
+    clickEl(findButtonByText('Переименовать фичу'), 'первое подтверждение не найдено');
+    const btn = findButtonByText('Переименовать фичу');
+    expect(reactProps(btn!)!.disabled, 'кнопка не заблокирована на время полёта').toBe(true);
+    clickEl(btn, 'второе подтверждение не найдено');
+    expect(renameFeatureMock, 'повторное подтверждение дало второй запрос').toHaveBeenCalledTimes(1);
+    pending({});
+  });
+
+  it('409 feature_title_conflict: диалог остаётся открытым с причиной, имя чата прежнее', async () => {
+    const idx = keyIndex(); mockIndexData.value = idx; featuresIndexTest.setIndex('p1', idx);
+    const c = mountCard();
+    startRenameFromMenu(c);
+    setDraft('Новое имя');
+    renameFeatureMock.mockRejectedValueOnce(Object.assign(new Error('server'), { status: 409, body: { code: 'feature_title_conflict', error: 'x' } }));
+    clickEl(findButtonByText('Переименовать фичу'), 'кнопки подтверждения нет');
+    await flush();
+    expect(featureField(), 'при отказе диалог закрылся как успех').not.toBeNull();
+    expect(bodyText(), 'отказа в диалоге нет').toContain('Название фичи уже изменилось');
+    expect(textNodes(c).join(' '), 'имя чата изменилось локально').toContain('Старое имя чата');
+    expect(textNodes(c).join(' '), 'имя фичи заменено локально до индекса').toContain(KEY_TITLE);
+    expect(renameFeatureMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('ответ старой пары не применим к карточке: привязка ушла в полёте — диалог не закрыт как успех, ложного отказа нет', async () => {
+    const idx = keyIndex(); mockIndexData.value = idx; featuresIndexTest.setIndex('p1', idx);
+    const c = mountCard();
+    startRenameFromMenu(c);
+    setDraft('Новое имя');
+    let pending: (v: unknown) => void = () => {};
+    renameFeatureMock.mockImplementationOnce(() => new Promise(r => { pending = r; }));
+    clickEl(findButtonByText('Переименовать фичу'), 'кнопки подтверждения нет');
+    // запрос в полёте; привязка исчезает ДО ответа: этот чат больше не ключевой
+    // (фоновый перезапрос индекса при mount уже отработан первым flush — он
+    // возвращает тот же idx с привязкой, поэтому гасим её явно после него)
+    await flush();
+    act(() => featuresIndexTest.setIndex('p1', plainIndex()));
+    pending({ featureId: 'f1', chatId: 'chat-1', title: 'Новое имя', keyChat: null });
+    await flush();
+    // результат старой пары не применён: диалог не закрыт как успех, чужой текст не показан;
+    // спиннер снят (ложного «идёт работа» нет)
+    expect(featureField(), 'ответ старой пары закрыл диалог как успех').not.toBeNull();
+    expect(bodyText()).not.toContain('Название фичи уже изменилось');
+    const btn = findButtonByText('Переименовать фичу');
+    expect(reactProps(btn!)!.disabled, 'спиннер остался после ответа старой пары').not.toBe(true);
+  });
+
+  it('обычный чат (без keyChat): прежняя inline-правка, колбэк списка, диалога фичи нет', async () => {
+    featuresIndexTest.setIndex('p1', plainIndex());
+    const c = mountCard();
+    startRenameFromMenu(c);
+    const inp = findNodeByAttr(c, 'aria-label', 'Название чата');
+    expect(inp, 'inline-правка имени чата не открылась').not.toBeNull();
+    expect(bodyText(), 'для обычного чата открылся диалог фичи').not.toContain('Изменится имя фичи и её ключевого чата.');
+    // имя меняем: при неизменённом имени карточка запрос не шлёт (это её прежнее поведение)
+    act(() => { (reactProps(inp!)!.onChange as (e: unknown) => void)({ target: { value: 'Новое имя' } }); });
+    act(() => {
+      (reactProps(inp!)!.onKeyDown as (e: unknown) => void)({ key: 'Enter', preventDefault: () => {}, stopPropagation: () => {} });
+    });
+    await flush();
+    expect(renameOn, 'колбэк onRename не позван').toHaveBeenCalledTimes(1);
+    expect(renameOn.mock.calls[0][0]).toBe('Новое имя');
+    expect(renameFeatureMock, 'обычный чат позвал команду фичи').not.toHaveBeenCalled();
   });
 });

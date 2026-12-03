@@ -41,6 +41,7 @@ import { Badge, Button, Dot, IconButton, ChatTopicIcon, Modal, ModalActions, Con
 import { FeatureBackChip } from './FeatureBackChip';
 import { clearFeatureLinkFocus, useFeatureLinkFocus } from '../../lib/featurePage';
 import { TITLE_LINK_CLASS, type FeatureHeaderParts } from './feature/FeatureChatCard';
+import { RENAME_FEATURE_UI, isSameRenamePair, requestFeatureChatRename, type FeatureChatRenameKey } from './feature/featureChatRename';
 import { createTask, projectColor } from '../../lib/tasks';
 import { showToast } from '../../lib/toast';
 import { chatActionDeniedReason, isNotChatAuthorError } from '../../features/projects/members/participantGate';
@@ -2189,31 +2190,46 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // Отказ бэка «только автор» (устаревшая роль на клиенте) показываем текстом ответа
   const failToast = (title: string, fallback: string) => (e: unknown) =>
     showToast(title, isNotChatAuthorError(e) ? (e as Error).message : fallback, 'info');
-  // Ф2 (Д4, правило 3 + R-Б1): ключевой чат фичи переименовывает ФИЧУ — заголовок и
-  // имя одной правды. Одна подтверждённая команда {chatId, featureId, expectedTitle,
-  // title}; expectedTitle — текущее показанное имя (оптимистичная версия). Отказы
-  // различаются по коду бэка и не смешиваются: 409 feature_title_conflict — имя
-  // изменилось («обновите»), 400 invalid_feature_title — недопустимое имя,
-  // 409 feature_chat_not_bound — этот чат не ключевой. 403/404 — общий текст команды.
-  const RENAME_FEATURE_TEXTS: Record<string, string> = {
-    feature_title_conflict: 'Название фичи уже изменилось — обновите и повторите',
-    invalid_feature_title: 'Недопустимое имя',
-    feature_chat_not_bound: 'Имя фичи меняется только из её однозначного ключевого чата',
-  };
+  // Ф2 (Д4, правило 3 + R-Б1) + Ф3: ключевой чат фичи переименовывает ФИЧУ — заголовок и
+  // имя одной правды. Общая логика — в featureChatRename: одна подтверждённая команда
+  // {chatId, featureId, expectedTitle, title} на пару, повторное подтверждение заблокировано
+  // до ответа, отказ различается по коду бэка. Диалог живёт до ответа: успешный ответ его
+  // закрывает (актуализация — через индекс по task_changed), при отказе диалог остаётся
+  // открытым с причиной — прежнее имя на месте, диалог не закрыт как успех.
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  // Текущая пара экрана (обновляется каждый рендер): ответ старой пары не применим к
+  // новому чату — результат проверяется с тем, кто на экране СЕЙЧАС, а не с тем, кто заказал.
+  const currentKey: FeatureChatRenameKey | null = titleFeature
+    ? { chatId: session.id, featureId: titleFeature.featureId, expectedTitle: titleFeature.name }
+    : null;
+  const currentKeyRef = useRef(currentKey);
+  useEffect(() => { currentKeyRef.current = currentKey; });
+  // Смена чата закрывает диалог: начатое переименование принадлежит чату, в котором начато
+  // (ChatPanel не перемонтирует шапку при смене сессии — состояние гасим здесь).
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- сброс диалога при смене чата
+  useEffect(() => { setRenameDialog(null); setRenameBusy(false); setRenameError(null); }, [session.id]);
   const saveRename = () => {
+    if (renameBusy) return; // повторное подтверждение заблокировано до ответа
     const next = (renameDialog ?? '').trim();
-    setRenameDialog(null);
     if (titleFeature) {
-      if (!next || next === titleFeature.name) return;
-      void api.tasks.renameFeatureTitle(titleFeature.featureId, {
-        chatId: session.id, expectedTitle: titleFeature.name, title: next,
-      }).catch(e => {
-        const code = (e as { body?: { code?: string } })?.body?.code;
-        showToast('Название фичи', (code && RENAME_FEATURE_TEXTS[code]) || 'Не удалось переименовать фичу', 'info');
+      if (!next || next === titleFeature.name) { setRenameDialog(null); return; }
+      const key = { chatId: session.id, featureId: titleFeature.featureId, expectedTitle: titleFeature.name };
+      setRenameError(null);
+      setRenameBusy(true);
+      void requestFeatureChatRename(key, next).then(r => {
+        // Старая пара (смена чата или привязки) — ответ не применяется: диалог этого
+        // чата уже закрыт его сменой, чужой результат на новый чат не льётся.
+        if (!isSameRenamePair(key, currentKeyRef.current)) return;
+        setRenameBusy(false);
+        if (r.ok) setRenameDialog(null);
+        else setRenameError(r.error);
       });
       return;
     }
-    if (!next || next === (session.name ?? '')) return;
+    // Обычный чат — прежний путь без нового гейта
+    if (!next || next === (session.name ?? '')) { setRenameDialog(null); return; }
+    setRenameDialog(null);
     void updateChatFields(session, { name: next })
       .then(s => onSessionUpdated?.(s))
       .catch(failToast('Чат', 'Не удалось переименовать чат'));
@@ -2624,14 +2640,16 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       {renameDialog !== null && (
         <Modal
           width={MODAL_W.form}
-          // Ф2 (Д4, правило 3): в ключевом чате действие меняет фичу — это явно и в
-          // заголовке, и в пояснении, и в кнопке («Переименовать фичу»).
-          title={titleFeature ? 'Переименовать фичу' : 'Переименовать чат'}
+          // Ф2 (Д4, правило 3) + Ф3: в ключевом чате действие меняет фичу — это явно и в
+          // заголовке, и в пояснении, и в кнопке («Переименовать фичу»); тексты общие с
+          // карточкой списка (featureChatRename) — одно подтверждение на оба входа.
+          title={titleFeature ? RENAME_FEATURE_UI.title : 'Переименовать чат'}
           onClose={() => setRenameDialog(null)}
           footer={
             <ModalActions
-              confirmLabel={titleFeature ? 'Переименовать фичу' : 'Сохранить'}
+              confirmLabel={titleFeature ? RENAME_FEATURE_UI.confirm : 'Сохранить'}
               confirmDisabled={!renameDialog.trim()}
+              loading={renameBusy}
               onConfirm={saveRename}
               onCancel={() => setRenameDialog(null)}
             />
@@ -2639,7 +2657,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         >
           {titleFeature && (
             <p style={{ margin: '0 0 10px', fontSize: 12.5, color: C.textSecondary, lineHeight: 1.45 }}>
-              Изменится имя фичи и её ключевого чата.
+              {RENAME_FEATURE_UI.explain}
             </p>
           )}
           {/* Enter сохраняет, Esc закрывает — в диалоге с кнопкой «Сохранить»
@@ -2650,8 +2668,16 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
             onChange={setRenameDialog}
             onEnter={saveRename}
             onEscape={() => setRenameDialog(null)}
-            title={titleFeature ? 'Название фичи' : 'Название чата'}
+            title={titleFeature ? RENAME_FEATURE_UI.field : 'Название чата'}
           />
+          {/* Видимый отказ (Ф3): диалог остаётся открытым с причиной — имя не изменено,
+              диалог не закрыт как успех; человек правит и повторяет */}
+          {renameError && (
+            <p data-testid="chat-rename-error" role="alert"
+              style={{ margin: '10px 0 0', fontSize: 12.5, color: C.dangerText, lineHeight: 1.45 }}>
+              {renameError}
+            </p>
+          )}
         </Modal>
       )}
       {deleteAsk && (

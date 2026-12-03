@@ -40,16 +40,19 @@ function isForbidden(e: unknown): boolean {
   return (e as { status?: number } | null)?.status === 403;
 }
 
-// Последний ключ кэша, который эта вкладка писала: к моменту runLogoutResets App уже
+// Последний ключ кэша, принадлежащий владельцу этой вкладки: регистрируется при
+// определении владельца, а не только при записи — вкладка, которая только читала
+// сохранённый кэш, тоже читатель его данных: данные оплат владельца не должны
+// пережить выход (F2-фронт, вердикт cc7a2728 п.1). К моменту runLogoutResets App уже
 // очистил владельца в storage — ключ не восстановить по месту, поэтому помним его.
 // onLogoutReset — та же регистрация, что у сторов модулей (useCharacters): App зовёт
 // runLogoutResets на обоих путях выхода (cc-unauthorized и logout), модуль в App не
 // импортируется. Снятый доступ (403) чистит ключ сам, в fetchNow.
-let lastCacheKey: string | null = null;
+let ownedCacheKey: string | null = null;
 onLogoutReset(() => {
-  if (!lastCacheKey) return;
-  try { localStorage.removeItem(lastCacheKey); } catch { /* хранилище отключено — нечего чистить */ }
-  lastCacheKey = null;
+  if (!ownedCacheKey) return;
+  try { localStorage.removeItem(ownedCacheKey); } catch { /* хранилище отключено — нечего чистить */ }
+  ownedCacheKey = null;
 });
 
 export function usePaymentReminder(): PaymentReminderHandle {
@@ -71,6 +74,9 @@ export function usePaymentReminder(): PaymentReminderHandle {
     // Кэш — по текущему владельцу вкладки: после смены аккаунта чужой кэш не читается
     // и не затирается; без владельца кэша нет вовсе
     const cacheKey = reminderCacheKey(readStoredUserId());
+    // Владелец определён: ключ принадлежит этой вкладке — пишет она его или только
+    // читает сохранённый (F2-фронт): при выходе данные владельца не должны остаться
+    if (cacheKey) ownedCacheKey = cacheKey;
     void spendApi.plans.reminder().then((res) => {
       if (!aliveRef.current || !shouldApply(generation, generationRef.current)) return;
       // успех: показываем живые строки и пишем кэш (asOf + due + savedAt — форма макета §8)
@@ -80,7 +86,6 @@ export function usePaymentReminder(): PaymentReminderHandle {
       const cache: ReminderCache = { asOf: res.asOf, due: res.due ?? [], savedAt: Date.now() };
       try {
         localStorage.setItem(cacheKey, JSON.stringify(cache));
-        lastCacheKey = cacheKey;
       } catch {
         // квота хранилища — не причина ронять полосу: показ живого ответа остаётся
       }
@@ -91,7 +96,7 @@ export function usePaymentReminder(): PaymentReminderHandle {
         // доступ снят: данные прежнего профиля не должны остаться в хранилище
         if (cacheKey) {
           try { localStorage.removeItem(cacheKey); } catch { /* хранилище отключено — нечего чистить */ }
-          lastCacheKey = null;
+          ownedCacheKey = null;
         }
         setData(null);
         return;

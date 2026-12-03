@@ -233,6 +233,10 @@ function CopyCommandButton({ cmd }: { cmd: string }) {
 export function ProviderCard({ data }: { data: ProviderCardData }) {
   const [open, setOpen] = useState(false);
   const [pressed, setPressed] = useState(false);
+  // Хук — безусловно наверху, как в QuotaPlanBlock: раньше он вызывался внутри
+  // {data.billing && ...} в JSX, и карточка, получившая срез настроек после первого
+  // рендера, добавляла пятый хук на ререндере — «Rendered more hooks» ронял всю вкладку
+  const isMobile = useIsMobile();
   const { name, color, state, isFree, retryAt, onRetry } = data;
 
   // Обратный отсчёт до авто-ретрая: тикает ежесекундно, только пока карточка в ошибке.
@@ -384,7 +388,7 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
           style={{ borderTop: `1px solid ${C.border}`, margin: `${SP.md}px 0`, display: 'flex', flexDirection: 'column', gap: SP.sm }}
         >
           <span style={{ fontSize: FS.sm, color: C.textSecondary }}>{data.billing.modeText ?? 'Модель оплаты не выбрана'}</span>
-          <div><Button size="md" variant="ghost" fullWidth={useIsMobile()} onClick={data.billing.onConfigure}>Настроить модель оплаты</Button></div>
+          <div><Button size="md" variant="ghost" fullWidth={isMobile} onClick={data.billing.onConfigure}>Настроить модель оплаты</Button></div>
         </div>
       )}
 

@@ -14,6 +14,7 @@
 // слушателей, dispose идемпотентен и после него signal.set не происходит.
 
 import { signal, type Signal } from '@jsvision/ui';
+import type { SessionStatusDto } from '../../api/types.ts';
 import { PERSONAL_SCOPE_KEY } from '../../catalog/store.ts';
 import type { CatalogSource } from '../contracts.ts';
 
@@ -35,7 +36,12 @@ export function relTimeText(iso: string | null, now: Date): string {
 }
 
 export type ScopeRow = { scopeKey: string; projectId: string; name: string; chatCount: number };
-export type ChatRow = { id: string; name: string; timeText: string };
+/**
+ * Строка списка чатов (CLI-W3-7): status — ровно тот, что знает стор (последний принятый
+ * status_changed или DTO; null — неизвестный, не выдуманный). Экран решает по нему признак
+ * хода; адаптер ничего не интерпретирует и не пересортировывает.
+ */
+export type ChatRow = { id: string; name: string; timeText: string; status: SessionStatusDto | null };
 
 export type CatalogBinding = {
   scopes: Signal<ScopeRow[]>;
@@ -93,7 +99,7 @@ export function bindCatalog(options: BindCatalogOptions): CatalogBinding {
   const chatRow = (id: string, timeText: (iso: string | null) => string): ChatRow | null => {
     const chat = catalog.chat(id);
     if (!chat) return null; // строка из id-списка без данных — не строка (тот же путь, что в экране).
-    return { id, name: chat.name ?? 'Без названия', timeText: timeText(chat.updatedAt) };
+    return { id, name: chat.name ?? 'Без названия', timeText: timeText(chat.updatedAt), status: chat.status };
   };
 
   const chatRows = (): ChatRow[] => {

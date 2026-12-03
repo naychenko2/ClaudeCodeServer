@@ -27,6 +27,10 @@ public class LlmProviderRegistry
     public const string EnvOverloadedRetryMaxDelayMs = "CLAUDE_CODE_OVERLOADED_RETRY_MAX_DELAY_MS";
     public const string EnvRetryWatchdogMaxWaitMs = "CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS";
     public const string EnvNonStreamingTimeoutRetries = "CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES";
+    // Число повторов запроса к API внутри CLI (дефолт CLI — 10, потолок без watchdog — 15).
+    // Главная ручка скорости фолбэка: паузы между повторами ограничивают задержку ОДНОГО шага,
+    // а время до отказа задаёт их ЧИСЛО (разбор 2026-12-03).
+    public const string EnvMaxRetries = "CLAUDE_CODE_MAX_RETRIES";
 
     // Встроенные дефолты «короткого backoff»: применяются, когда значение в конфиге 0/отсутствует.
     // Десятки секунд, не минуты: базовый повтор 2 с, потолок между повторами 10 с, watchdog 30 с,
@@ -36,6 +40,12 @@ public class LlmProviderRegistry
     internal const int DefaultOverloadedRetryMaxDelayMs = 10000;
     internal const int DefaultRetryWatchdogMaxWaitMs = 30000;
     internal const int DefaultNonStreamingTimeoutRetries = 2;
+    // Два повтора: разовый сбой сети/эндпоинта CLI переживёт сам (секунды), а устойчивый
+    // отказ (квота, перегрузка, мёртвый провайдер) уходит в цепочку за секунды, а не минуты.
+    internal const int DefaultMaxRetries = 2;
+    // 5 с: экспоненциальные паузы CLI на разовых сбоях (0,5–2 с при MaxRetries=2) под порогом,
+    // а просьба провайдера подождать десятки секунд — над ним.
+    internal const int DefaultAbortRetryDelayMs = 5000;
 
     // Заглушка токена для локального провайдера (vLLM/llama.cpp). Локальный сервер
     // авторизацию игнорирует, но claude CLI требует непустой ANTHROPIC_AUTH_TOKEN —
@@ -159,7 +169,7 @@ public class LlmProviderRegistry
     // Env-ручки внутренних повторов CLI, выставленные на каждом запуске. Глобальная
     // политика (не свойство провайдера): ClaudeSession склеивает её в envOverrides для
     // любого хода — и родного Claude, и стороннего. Значения из LlmProviders:Retry, 0/нет
-    // → встроенные дефолты (см. DefaultRetry*). Словарь всегда с четырьмя ключами: «выключить
+    // → встроенные дефолты (см. DefaultRetry*). Словарь всегда с пятью ключами: «выключить
     // потолок» — не наш случай, у нас он всегда «короткий».
     public IReadOnlyDictionary<string, string> RetryCeilings
     {
@@ -175,6 +185,8 @@ public class LlmProviderRegistry
                     RetryValue(_retry?.RetryWatchdogMaxWaitMs, DefaultRetryWatchdogMaxWaitMs).ToString(CultureInfo.InvariantCulture),
                 [EnvNonStreamingTimeoutRetries] =
                     RetryValue(_retry?.NonStreamingTimeoutRetries, DefaultNonStreamingTimeoutRetries).ToString(CultureInfo.InvariantCulture),
+                [EnvMaxRetries] =
+                    RetryValue(_retry?.MaxRetries, DefaultMaxRetries).ToString(CultureInfo.InvariantCulture),
             };
         }
     }
@@ -185,6 +197,11 @@ public class LlmProviderRegistry
     // секции: политика «короткий backoff» держится по умолчанию.
     public int RetryWatchdogMaxWaitMs =>
         RetryValue(_retry?.RetryWatchdogMaxWaitMs, DefaultRetryWatchdogMaxWaitMs);
+
+    // Порог ожидания повтора внутри CLI, с которого оркестратор фолбэка обрывает попытку
+    // (FallbackLlmSessionAdapter, ApiRetryMessage). Не env CLI — решение принимает сервер.
+    public int AbortRetryDelayMs =>
+        RetryValue(_retry?.AbortRetryDelayMs, DefaultAbortRetryDelayMs);
 
     // Значение из конфига (0/отсутствует → встроенный дефолт). int? потому что _retry?.X —
     // null, когда секция LlmProviders:Retry не задана.
@@ -597,6 +614,7 @@ public class LlmProviderRegistry
         EnvOverloadedRetryMaxDelayMs,
         EnvRetryWatchdogMaxWaitMs,
         EnvNonStreamingTimeoutRetries,
+        EnvMaxRetries,
     ];
 
     // Что реально вычищаем на запуске. Аварийный выключатель Claude:InheritSystemEnv=true

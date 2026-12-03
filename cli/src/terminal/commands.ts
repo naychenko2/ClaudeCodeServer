@@ -21,15 +21,23 @@
 // (guard в ContextStore), ответ — обновлённый Session: он идёт в выбранный контекст и в
 // живой вид (LiveSession.settingsChanged), а не в повторный open.
 //
-// /use, /open и /talk без аргумента (CLI-UI-3e) читают ровно те же ручки, что их путь с
+// /use, /open без аргумента (CLI-UI-3e) читают ровно те же ручки, что их путь с
 // аргументом, и открывают тот же общий picker, что реестр команд и очередь: отдельного
 // списка, отдельной машины выбора и отдельного выбора «не как с аргументом» нет.
+//
+// Таблица «команда → диалог/текст» (CLI-W3-6, правило владельца 04.12): есть список
+// значений — выбор при шве экрана/REPL (тот же общий picker), выбор отправает ровно ту
+// же команду с выбранным значением; свободный текст без списка остаётся текстом
+// (/talk, /personas, /history, /queue); указанный аргумент идёт прежним быстрым путём
+// без диалога. Полная таблица с причинами — в jv/commands.ts (COMMAND_UI_TABLE), её
+// сверяет с реестром тест.
 
 import { ApiClient, type CreateChatOptions, ConnectionError } from '../api/client.ts';
 import { type ModelOptionDto, type PersonaDto, type ProjectDto, type SessionDto, SESSION_MODES, isSessionMode } from '../api/types.ts';
+import type { ProjectTransitionResult } from '../catalog/live.ts';
 import type { PendingMessage } from '../protocol/serverMessages.ts';
 import type { StoredMessage } from '../protocol/storedMessages.ts';
-import { formatQueueLines, userMessageLabel, type LiveSession } from '../session/controller.ts';
+import { formatQueueLines, historyFeedLines, type LiveSession } from '../session/controller.ts';
 import { cellWidth, truncateToCells } from '../tui/cells.ts';
 import { TerminalRenderer } from './renderer.ts';
 import { TextPicker } from './text-picker.ts';
@@ -62,6 +70,11 @@ export class ContextStore {
   private state: ContextState = { projectId: null, projectName: PERSONAL_LABEL, chat: null, history: [] };
   /** id чата, чья смена настроек сейчас в полёте; null — никакой не идёт. */
   private settingsInFlight: string | null = null;
+  /**
+   * Подписчики публикации области. Экран держит на них навигатор: одна публикация
+   * подтверждённого результата — и для контекста, и для навигатора.
+   */
+  private readonly areaListeners = new Set<() => void>();
 
   get current(): ContextState {
     return this.state;
@@ -82,6 +95,40 @@ export class ContextStore {
     if (!this.isCurrent(generation)) return false;
     this.state = { ...this.state, ...patch };
     return true;
+  }
+
+  /**
+   * Публикация подтверждённой области. Право публикации даёт исход согласования
+   * (e39de7b6), а не поколение команды: просмотр списка — `/chats`, `/projects` —
+   * поколение двигает, чтобы поздний ответ не открыл свой выбор поверх нового
+   * контекста, но принятое намерение сменить область этим не отменяет. Более поздний
+   * выбор области вытесняет цель в очереди и до этого места не доходит.
+   */
+  applyArea(patch: Pick<ContextState, 'projectId' | 'projectName' | 'chat' | 'history'>): void {
+    this.state = { ...this.state, ...patch };
+    // Публикация одна: кто держит навигатор, узнаёт о подтверждённой области здесь же,
+    // а не из своего оптимистичного выбора строки или из REST-снимка.
+    for (const listener of [...this.areaListeners]) listener();
+  }
+
+  /**
+   * Уточнение имени уже опубликованной области. Позднее REST-имя — украшение, а не
+   * повторная публикация: применяется, только пока область та же, и не трогает чат
+   * (иначе поздний ответ стёр бы открытый следом чат). false — область уже сменилась,
+   * имя относится к прежнему выбору. Подписчиков не зовёт: смены области здесь нет.
+   */
+  renameArea(projectId: string | null, projectName: string): boolean {
+    if (this.state.projectId !== projectId) return false;
+    this.state = { ...this.state, projectName };
+    return true;
+  }
+
+  /** Подписка на публикацию области (applyArea). Отписка идемпотентна. */
+  onAreaPublished(listener: () => void): () => void {
+    this.areaListeners.add(listener);
+    return () => {
+      this.areaListeners.delete(listener);
+    };
   }
 
   /**
@@ -132,6 +179,8 @@ export class ContextStore {
  */
 export type ListChoice<T> = {
   items: readonly T[];
+  /** Заголовок окна выбора (CLI-W3-6): что именно выбирается. Его ставит экран; REPL его не рисует. */
+  title?: string;
   /** Текст строки пункта без маркера: «> » и отступ ставит picker. */
   render: (item: T) => string;
   /** Действо выбора — тот же путь, что команда с аргументом; синхронное или асинхронное. */
@@ -159,8 +208,43 @@ export type CommandContext = {
    * строки даёт команда; ↑/↓, ←/→, Enter и Esc читает REPL, Enter зовёт `choose` ровно для
    * выбранного пункта. Без REPL'а (тест команды напрямую) шва нет: команда печатает тот же
    * список текстом и подсказку о стрелочном входе.
+   *
+   * Таблица «команда → диалог/текст» (CLI-W3-6, jv/commands.ts) — контракт TUI: в нём шов
+   * зовут только команды с выбираемым значением — /projects, /use, /chats, /open,
+   * /persona, /model, /mode; /talk, /personas, /history, /queue — текст (решение
+   * владельца 04.12). Вне таблицы (REPL) живёт её прежний набор: /use, /open, /talk
+   * (CLI-UI-3e, возвращено 17cc4b83); остальные табличные команды здесь — текст.
    */
   openList?: <T>(request: ListChoice<T>) => void;
+  /**
+   * Хозяин говорит таблицей «команда → диалог/текст» (CLI-W3-6, jv/commands.ts): её ставит
+   * экран (TUI) — там таблица и есть UI-контракт. REPL (--no-tui) её не ставит никогда:
+   * границы финального ревью 17cc4b83 — в REPL таблица команд остаётся текстовыми списками,
+   * стрелочный выбор живут только его прежние команды /use, /open, /talk (CLI-UI-3e).
+   */
+  dialogTable?: boolean;
+  /**
+   * Запрос области проекта ДО применения экранного контекста (applyProjectChoice/
+   * applyPersonalChoice, а также /open). Экран передаёт явную цель очереди согласования
+   * каталога и возвращает её исход: только подтверждённая область попадает в ContextStore.
+   * Без шва (REPL, тест команды напрямую) выбора не происходит: в REPL навигатора нет.
+   * Отказ очереди возвращается исходом, а не rejection'ом.
+   */
+  onProjectChosen?: (projectId: string | null) => Promise<ProjectTransitionResult>;
+  /**
+   * Чат действительно применён командой этой сессии: экран выделяет его строку.
+   * Зовётся только после успешного apply — не по прежнему `ctx.current.chat`.
+   */
+  onChatOpened?: (chatId: string) => void;
+  /**
+   * Открыть форму «Новый чат» (CLI-W3-6): имя, собеседник, модель, режим. Шов ставит
+   * экран (тот же порядок, что openList: владелец диалога подключает свой шов). `create`
+   * — действие создания формы: ровно одна попытка POST с выбранными параметрами, тот же
+   * путь, что явный ввод с флагами, и он не возвращает человека в форму (повторный /new
+   * без аргументов открыл бы её снова). Без шва (тест команды напрямую, REPL) /new без
+   * аргументов создаёт чат напрямую, как прежде.
+   */
+  openNewChat?: (create: (selection: NewChatSelection) => void) => void;
 };
 
 export type CommandSpec = {
@@ -396,7 +480,10 @@ async function openThroughLive(
   // избегать. Смена чата ленту снимает и заполняет его историей — тот же инвариант
   // «лента = текущий чат» при том же чате означает «не перепечатывать ничего».
   // Явно перечитать историю человек может /history — свой путь, он же и честный.
-  if (!opened.sameChat) printOpened(c, session, opened.history);
+  // seeded (CLI-W3-2): feed-backed канал положил полную историю в ленту сам
+  // (controller.open) — печать хвоста здесь дублировала бы те же записи в ленте.
+  // Путь без живого канала и путь презентера (REPL) печатают по-прежнему.
+  if (!opened.sameChat && opened.seeded !== true) printOpened(c, session, opened.history);
   live.flushBuffered();
   return true;
 }
@@ -426,40 +513,11 @@ function printHistory(c: CommandContext, history: StoredMessage[], count: number
   const { renderer } = c;
   const shown = history.slice(Math.max(0, history.length - count));
   renderer.print(`История: последние ${shown.length} из ${history.length}.`, 'muted');
-  for (const item of shown) {
-    // История приходит из REST без разбора (S2), поэтому поля читаются с запасным
-    // значением: форма записи проверена только типом, но не рантаймом.
-    switch (item.kind) {
-      case 'user_message':
-        // Та же подпись, что в живой ленте: реплика — «Вы: », доклад по имени чата —
-        // «Из «…»: », авто-доклад — «Авто: » (общая userMessageLabel, не дублируем).
-        renderer.print(`${userMessageLabel(item)}${item.text ?? ''}`);
-        break;
-      case 'text':
-        renderer.print(`Ответ: ${item.text ?? ''}`);
-        break;
-      case 'tool_use':
-        renderer.print(`· инструмент: ${item.name ?? '—'}`);
-        break;
-      case 'result':
-        renderer.print(`· итог: ${item.subtype ?? '—'}`);
-        break;
-      case 'error':
-        renderer.error(`Ошибка хода: ${item.text ?? ''}`);
-        break;
-      case 'interrupted':
-        renderer.print('· ход остановлен пользователем');
-        break;
-      case 'session_started':
-        renderer.print(`· ход: ${item.model ?? '—'} · ${item.mode ?? '—'}`, 'muted');
-        break;
-      case 'thinking':
-        renderer.print('· размышление (свёрнуто)', 'muted');
-        break;
-      default:
-        // Неизвестный kind — не ошибка и не падение REPL (§4.2).
-        break;
-    }
+  // Разметка записей — общая с лентой TUI (historyFeedLines, controller.ts): строки
+  // ровно те, что печатались здесь с S2; unknown kind — без строки (§4.2).
+  for (const line of historyFeedLines(shown)) {
+    if (line.kind === 'error') renderer.error(line.text);
+    else renderer.print(line.text, line.style);
   }
 }
 
@@ -489,6 +547,32 @@ function resolveChoice<T extends { id: string | null }>(list: T[], arg: string):
 /** Число чатов проекта: поле читается с запасным значением (его форма проверена только типом). */
 function sessionCountOf(project: ProjectDto): number {
   return typeof project.sessionCount === 'number' ? project.sessionCount : 0;
+}
+
+/**
+ * Параметры, которые форма «Новый чат» (CLI-W3-6) собрала выбором человека: их строковый
+ * вид — тот же, что у явного ввода (--persona принимает id формы, он уже id).
+ */
+export type NewChatSelection = { name?: string; personaId?: string; model?: string; mode?: string };
+
+/** Аргументы команды из выбранных формы значений: тот же порядок, что у явного ввода с флагами. */
+function newChatArgsFromSelection(selection: NewChatSelection): string[] {
+  const args: string[] = [];
+  if (selection.name !== undefined && selection.name !== '') args.push(selection.name);
+  if (selection.personaId !== undefined) args.push('--persona', selection.personaId);
+  if (selection.model !== undefined) args.push('--model', selection.model);
+  if (selection.mode !== undefined) args.push('--mode', selection.mode);
+  return args;
+}
+
+/**
+ * Диалог команд таблицы (CLI-W3-6): таблица «команда → диалог/текст» — контракт TUI,
+ * её шов и отметку dialogTable ставит экран. В REPL (--no-tui) эти команды остаются
+ * текстовыми списками: граница финального ревью 17cc4b83, согласованного изменения
+ * границы не было.
+ */
+function tableDialogOpen(c: CommandContext): boolean {
+  return c.openList !== undefined && c.dialogTable === true;
 }
 
 /** Пункт стрелочного выбора проекта: id === null — «Личное» (тот же выбор, что `/use 0`). */
@@ -528,43 +612,140 @@ function printProjectChoices(c: CommandContext, items: ProjectChoice[]): void {
   renderer.print('Выбор: /use 1 · личные чаты: /use 0 · стрелками: /use без аргумента', 'muted');
 }
 
+/**
+ * /projects (CLI-W3-6): список с выбираемым значением — при диалоге таблицы (TUI) тот же
+ * стрелочный выбор, что /use без аргумента (тот же список, тот же choose: выбор — путь
+ * `/use <id>`); в REPL и без шва — прежний текстовый список с подсказкой (граница
+ * --no-tui, 17cc4b83). Проектов нет — выбор не открывают даже в TUI: единственная строка
+ * «Личное» не выбор, а empty-state («Проектов пока нет.») важнее окна из одного пункта —
+ * тот же смысл, что у пустого списка чатов.
+ */
 async function runProjects(c: CommandContext): Promise<void> {
-  printProjectChoices(c, await projectChoices(c));
+  // Тот же generation-гейт, что у /use без аргумента: поздний список не открывает выбор
+  // поверх контекста, изменившегося, пока GET был в полёте, — тот выбор был бы выбором
+  // о покинутом контексте.
+  const generation = c.ctx.nextGeneration();
+  const items = await projectChoices(c);
+  if (!c.ctx.isCurrent(generation)) return;
+  const openList = tableDialogOpen(c) ? c.openList : undefined;
+  if (items.length <= 1 || openList === undefined) {
+    printProjectChoices(c, items);
+    return;
+  }
+  openList({ title: 'Проект', items, render: projectChoiceLine, choose: (choice) => { chooseProject(c, choice); } });
+}
+
+/**
+ * Запрос области у очереди каталога — ДО применения экранного контекста. Возвращает
+ * исход очереди (null — шва нет: REPL, тест команды напрямую, навигатора там тоже нет).
+ * Отказ шва — та же одна строка reportCommandError, не необработанный rejection.
+ */
+async function requestProjectArea(
+  c: CommandContext,
+  projectId: string | null,
+): Promise<ProjectTransitionResult | null> {
+  if (c.onProjectChosen === undefined) return null;
+  try {
+    return await c.onProjectChosen(projectId);
+  } catch (err) {
+    reportCommandError(c.renderer, err);
+    return {
+      outcome: 'unavailable',
+      projectId,
+      area: c.ctx.current.projectId,
+      error: err instanceof Error ? err : new Error(String(err)),
+    };
+  }
+}
+
+/**
+ * Фактическая область после достоверного отказа: запрошенный проект не показывается
+ * активным, а подтверждённое членство публикуется честно — если Leave уже снял прежнюю
+ * группу, это «Личное». Область не менялась — чат и имя остаются как были.
+ */
+function applyFactualArea(c: CommandContext, area: string | null): void {
+  if (area === c.ctx.current.projectId) return;
+  // Факт подтверждён сервером — публикуется независимо от поколения команды: право
+  // даёт исход согласования, а не то, кем оно запрошено.
+  c.ctx.applyArea({
+    projectId: area,
+    projectName: area === null ? PERSONAL_LABEL : area,
+    chat: null,
+    history: [],
+  });
+  c.session?.contextChanged?.();
 }
 
 /** Выбор «Личного» (тот же путь, что `/use 0`): без серверного списка — он всегда доступен. */
-function applyPersonalChoice(c: CommandContext): void {
+async function applyPersonalChoice(c: CommandContext, generation: number): Promise<boolean> {
   const { ctx, renderer } = c;
-  const generation = ctx.nextGeneration();
-  ctx.apply(generation, { projectId: null, projectName: PERSONAL_LABEL, chat: null, history: [] });
+  const result = await requestProjectArea(c, null);
+  if (result !== null) {
+    if (result.outcome === 'superseded') return false; // ведёт более поздний выбор
+    if (result.outcome === 'refused' || result.outcome === 'unavailable') {
+      // Итог и ошибку публикует владелец цели: присоединившийся к ней второй вызывающий
+      // (например /use, пока /projects ждёт вход) не печатает ту же строку повторно.
+      if (result.joined !== true) {
+        reportCommandError(c.renderer, result.error);
+        if (result.outcome === 'refused') applyFactualArea(c, result.area);
+      }
+      return false;
+    }
+    // Подтверждённую область публикует владелец: исход у наблюдателя тот же, но строку
+    // итога второй раз не печатаем.
+    if (result.joined === true) return false;
+  }
+  if (result === null && !ctx.isCurrent(generation)) return false;
+  ctx.applyArea({ projectId: null, projectName: PERSONAL_LABEL, chat: null, history: [] });
   // Строка контекста (если её держит живой контроллер) следует за выбором: тот же
   // источник правды, что и заголовок.
   c.session?.contextChanged?.();
   renderer.print(`Контекст выбран: ${PERSONAL_NAME} — чаты без проекта.`, 'success');
   renderer.print('Дальше: /chats — список; /new [название] — новый чат.', 'muted');
+  return true;
 }
 
 /**
- * Применить выбор проекта своим generation: поздний ответ older выбора молча отбрасывается.
- * Строка контекста следует за выбором и без открытого чата (ContextStore.apply пассивен —
- * сам он не уведомляет).
+ * Применить выбор проекта: контекст меняется только ПОСЛЕ подтверждения области
+ * очередью каталога. Поздний исход вытесненного/older выбора молча отбрасывается
+ * generation-гейтом; отказ актуального запроса — одна строка ошибки.
  */
-function applyProjectChoice(c: CommandContext, generation: number, choice: ProjectChoice): void {
+async function applyProjectChoice(
+  c: CommandContext,
+  generation: number,
+  choice: ProjectChoice,
+): Promise<boolean> {
   const { ctx, renderer } = c;
-  if (!ctx.apply(generation, { projectId: choice.id, projectName: choice.name, chat: null, history: [] })) return;
+  const result = await requestProjectArea(c, choice.id);
+  if (result !== null) {
+    if (result.outcome === 'superseded') return false;
+    if (result.outcome === 'refused' || result.outcome === 'unavailable') {
+      // Один отказ — одна строка: владелец цели печатает её, присоединившийся молчит.
+      if (result.joined !== true) {
+        reportCommandError(c.renderer, result.error);
+        if (result.outcome === 'refused') applyFactualArea(c, result.area);
+      }
+      return false;
+    }
+    // Итог подтверждённого перехода публикует владелец цели.
+    if (result.joined === true) return false;
+  }
+  if (result === null && !ctx.isCurrent(generation)) return false;
+  ctx.applyArea({ projectId: choice.id, projectName: choice.name, chat: null, history: [] });
   c.session?.contextChanged?.();
   // Полный текст выбранного пункта — с id: в списке строк он не нужен, в итоге выбора — да.
   renderer.print(`Проект выбран: ${choice.name} · ${choice.id}.`, 'success');
   renderer.print('Дальше: /chats — список; /new [название] — новый чат.', 'muted');
+  return true;
 }
 
 /** Enter в picker'е — новый выбор контекста: свой generation, тот же путь, что `/use <номер|id>`. */
 function chooseProject(c: CommandContext, choice: ProjectChoice): void {
   if (choice.id === null) {
-    applyPersonalChoice(c);
+    void applyPersonalChoice(c, c.ctx.nextGeneration());
     return;
   }
-  applyProjectChoice(c, c.ctx.nextGeneration(), choice);
+  void applyProjectChoice(c, c.ctx.nextGeneration(), choice);
 }
 
 async function runUse(c: CommandContext, args: string[]): Promise<void> {
@@ -582,11 +763,11 @@ async function runUse(c: CommandContext, args: string[]): Promise<void> {
       printProjectChoices(c, items);
       return;
     }
-    c.openList({ items, render: projectChoiceLine, choose: (choice) => { chooseProject(c, choice); } });
+    c.openList({ title: 'Проект', items, render: projectChoiceLine, choose: (choice) => { chooseProject(c, choice); } });
     return;
   }
   if (arg === '0' || arg === 'personal') {
-    applyPersonalChoice(c);
+    await applyPersonalChoice(c, ctx.nextGeneration());
     return;
   }
   const generation = ctx.nextGeneration();
@@ -599,7 +780,7 @@ async function runUse(c: CommandContext, args: string[]): Promise<void> {
     renderer.error('Проект не найден. Откройте список: /projects.');
     return;
   }
-  applyProjectChoice(c, generation, choice);
+  await applyProjectChoice(c, generation, choice);
 }
 
 /**
@@ -625,44 +806,134 @@ function printChatsList(c: CommandContext, list: SessionDto[]): void {
   renderer.print('Открыть: /open 1 · стрелками: /open без аргумента · создать: /new · персона: /personas', 'muted');
 }
 
+/**
+ * /chats (CLI-W3-6): список с выбираемым значением — при диалоге таблицы (TUI) тот же
+ * стрелочный выбор чатов, что /open без аргумента (тот же список и тот же choose: выбор —
+ * путь `/open <id>`); в REPL, без шва или при пустом списке — прежний текстовый список:
+ * пустого ответа о выборе не бывает, граница --no-tui (17cc4b83) здесь тоже прежняя.
+ */
 async function runChats(c: CommandContext): Promise<void> {
-  printChatsList(c, await listChatsOfContext(c));
+  // Тот же generation-гейт, что у /open без аргумента: поздний список не открывает выбор
+  // чата поверх контекста, изменившегося, пока GET был в полёте, — выбор вернул бы в
+  // покинутый проект.
+  const generation = c.ctx.nextGeneration();
+  const list = await listChatsOfContext(c);
+  if (!c.ctx.isCurrent(generation)) return;
+  const openList = tableDialogOpen(c) ? c.openList : undefined;
+  if (list.length === 0 || openList === undefined) {
+    printChatsList(c, list);
+    return;
+  }
+  openList({
+    title: 'Чат',
+    items: list,
+    render: chatLine,
+    choose: (session) => openChosenChat(c, c.ctx.nextGeneration(), session),
+  });
 }
 
 /**
  * Контекст открытого чата — его проект, а не тот, что был до открытия: путь прямого
- * id (`/open <id>`, «Недавние») приходит без предварительного `/use`, и без
- * этого шага шапка и список чатов остаются «Личного» при проектном чате (дефект
- * 7eec53a4). Имя — из того же списка проектов, что читает `/use`; отказ списка или
- * отсутствие проекта в нём — прежнее поведение (чат открыт в текущем контексте),
- * локального выдумывания имени нет.
+ * id (`/open <id>`) приходит без предварительного `/use`, и без этого шага
+ * шапка и список чатов остаются «Личного» при проектном чате (дефект 7eec53a4).
+ *
+ * Область подтверждает та же очередь, что `/use`, и для чата ТЕКУЩЕЙ области: после
+ * отказа это явная повторная попытка, а совпавший факт очередь пропустит без транспорта.
+ * Публикуется она по подтверждению, НЕ дожидаясь REST за именем: пока GET в полёте,
+ * более новый выбор успевает подтвердиться, поэтому имя приходит позже украшением
+ * (renameArea) и прежнюю область не возвращает.
+ * false — переход не подтвердился: чат чужой/неподтверждённой области не открываем.
  */
-async function applyChatProjectContext(c: CommandContext, generation: number, session: SessionDto): Promise<void> {
-  const projectId = session.projectId;
-  if (typeof projectId !== 'string' || projectId === c.ctx.current.projectId) return;
-  let choice: ProjectChoice | null;
-  try {
-    choice = (await projectChoices(c)).find((item) => item.id === projectId) ?? null;
-  } catch {
-    // Отказ списка — не отказ открытия: контекст остаётся прежним.
-    return;
+async function applyChatProjectContext(
+  c: CommandContext,
+  generation: number,
+  session: SessionDto,
+): Promise<boolean> {
+  const projectId = session.projectId ?? null;
+  const sameArea = projectId === c.ctx.current.projectId;
+  const result = await requestProjectArea(c, projectId);
+  if (result !== null) {
+    if (result.outcome === 'superseded') return false;
+    if (result.outcome === 'refused' || result.outcome === 'unavailable') {
+      // Одна строка на отказ: присоединившийся к чужой цели её не повторяет.
+      if (result.joined !== true) {
+        reportCommandError(c.renderer, result.error);
+        if (result.outcome === 'refused') applyFactualArea(c, result.area);
+      }
+      return false;
+    }
   }
-  if (!c.ctx.isCurrent(generation) || choice === null) return;
-  applyProjectChoice(c, generation, choice);
+  // Шва нет (REPL, --no-tui): прежний путь и прежний generation-гейт всего перехода.
+  // Там же и прежнее чтение имени: очереди нет, подтверждать нечего.
+  if (result === null) {
+    if (!c.ctx.isCurrent(generation)) return false;
+    // Область та же: имя не перевыдумываем и чат не чистим — /open в текущем проекте
+    // идёт прямо к чату, без лишнего GET списка проектов (регрессия --no-tui).
+    if (sameArea) return c.ctx.isCurrent(generation);
+    let name = PERSONAL_LABEL;
+    if (projectId !== null) {
+      try {
+        // Имя — из того же списка, что читает /use. Отказ списка не отменяет переход:
+        // честно показываем идентификатор из SessionDto, прежний проект не подставляем.
+        name = (await projectChoices(c)).find((item) => item.id === projectId)?.name ?? projectId;
+      } catch {
+        return c.ctx.isCurrent(generation);
+      }
+      if (!c.ctx.isCurrent(generation)) return false;
+    }
+    c.ctx.applyArea({ projectId, projectName: name, chat: null, history: [] });
+    c.session?.contextChanged?.();
+    return c.ctx.isCurrent(generation);
+  }
+  // Подтверждённую область очередь публикует независимо от поколения открытия чата:
+  // список чатов и новый выбор двигают поколение, но принятое намерение сменить область
+  // этим не отменяется. Поколение решает только сам чат — его право проверяется в конце.
+  if (sameArea) return c.ctx.isCurrent(generation); // область та же: имя не перевыдумываем
+  // Присоединившийся к чужой цели область не публикует — это делает её владелец; чат
+  // он открывает своим поколением, а оно проверено ниже.
+  const published = result.joined !== true;
+  // Публикуем сразу, НЕ дожидаясь REST за именем: пока GET в полёте, более новый выбор
+  // области успевает подтвердиться, и поздняя публикация вернула бы прежний проект.
+  if (published) {
+    c.ctx.applyArea({
+      projectId,
+      projectName: projectId === null ? PERSONAL_LABEL : projectId,
+      chat: null,
+      history: [],
+    });
+    c.session?.contextChanged?.();
+  }
+  // Имя — украшение уже опубликованной области: поздний ответ обновляет только подпись
+  // и только пока область та же; ни область, ни чат он не трогает.
+  if (published && projectId !== null) {
+    const areaId = projectId;
+    void projectChoices(c)
+      .then((items) => items.find((item) => item.id === areaId)?.name ?? areaId)
+      .catch(() => areaId)
+      .then((name) => {
+        c.ctx.renameArea(areaId, name);
+      });
+  }
+  return c.ctx.isCurrent(generation);
 }
 
 /**
  * Открыть выбранный чат — тот же путь, что `/open <номер|id>` по найденному чату:
  * при живом канале через JoinSession, иначе через history-ручку своего контекста.
- * Сначала — контекст чата (applyChatProjectContext), затем сам чат.
+ * Сначала — подтверждение области чата (applyChatProjectContext), затем сам чат.
+ * Весть о применённом чате — только после успешного apply, не по старому ctx.current.
  */
 async function openChosenChat(c: CommandContext, generation: number, session: SessionDto): Promise<void> {
   const { api, token, ctx } = c;
-  await applyChatProjectContext(c, generation, session);
-  if (await openThroughLive(c, session, generation)) return;
+  if (!(await applyChatProjectContext(c, generation, session))) return;
+  if (await openThroughLive(c, session, generation)) {
+    if (ctx.current.chat?.id === session.id) c.onChatOpened?.(session.id);
+    return;
+  }
   const history = await readHistoryOf(api, token, session);
   // Поздний ответ older выбора не затирает новый: проверка перед печатью и перед apply().
   if (!ctx.apply(generation, { chat: session, history })) return;
+  c.onChatOpened?.(session.id);
   printOpened(c, session, history);
 }
 
@@ -681,6 +952,7 @@ async function runOpen(c: CommandContext, args: string[]): Promise<void> {
       return;
     }
     c.openList({
+      title: 'Чат',
       items: list,
       render: chatLine,
       choose: (session) => openChosenChat(c, ctx.nextGeneration(), session),
@@ -738,13 +1010,14 @@ function parseNewChatArgs(args: string[]): { parsed: NewChatArgs; error: string 
   return { parsed, error: null };
 }
 
-async function runNew(c: CommandContext, args: string[]): Promise<void> {
+/**
+ * Само создание чата по разобранным аргументам — тот же путь, что был у /new всегда:
+ * ровно одна попытка POST, открытие созданного. Его же зовёт действие «Создать» формы
+ * «Новый чат» (CLI-W3-6): выбор формы приходит уже разобранным и не проходит через
+ * ветку «нет аргументов» — иначе форма открывала бы саму себя.
+ */
+async function createNewChat(c: CommandContext, parsed: NewChatArgs): Promise<void> {
   const { api, token, ctx, renderer } = c;
-  const { parsed, error } = parseNewChatArgs(args);
-  if (error !== null) {
-    renderer.print(error, 'muted');
-    return;
-  }
   const generation = ctx.nextGeneration();
   const context = ctx.current;
   // Номер собеседника резолвится по его списку — тот же быстрый путь, что /talk и /open;
@@ -780,6 +1053,37 @@ async function runNew(c: CommandContext, args: string[]): Promise<void> {
   const history = await readHistoryOf(api, token, created);
   if (!ctx.apply(generation, { chat: created, history })) return;
   printOpened(c, created, history);
+}
+
+async function runNew(c: CommandContext, args: string[]): Promise<void> {
+  const { renderer } = c;
+  const { parsed, error } = parseNewChatArgs(args);
+  if (error !== null) {
+    renderer.print(error, 'muted');
+    return;
+  }
+  // /new без аргументов (CLI-W3-6): имя, собеседник, модель и режим — выбираемые значения,
+  // при шве экрана их даёт форма «Новый чат»; её «Создать» — ровно одно создание с
+  // выбранными параметрами (тот же путь, что явный ввод с флагами). Без шва и с любым
+  // аргументом/флагом — прямое создание, как прежде.
+  if (args.length === 0 && c.openNewChat !== undefined) {
+    // Отказ создания — тот же путь reportCommandError, что у любого другого вызова
+    // команды: наружу он не уходит необработанным rejection'ом.
+    c.openNewChat((selection) => {
+      // Разбор выбранных значений — тот же, что у явного ввода: имя, совпадающее с
+      // флагом, — флаг без значения, а не имя. Отказ разбора — строка отказа без
+      // создания: чат без имени был бы молчаливой потерей того, что человек назвал.
+      const { parsed, error } = parseNewChatArgs(newChatArgsFromSelection(selection));
+      if (error !== null) {
+        renderer.print(error, 'muted');
+        return;
+      }
+      createNewChat(c, parsed)
+        .catch((err: unknown) => { reportCommandError(c.renderer, err); });
+    });
+    return;
+  }
+  await createNewChat(c, parsed);
 }
 
 /** Строка пункта персоны: имя, handle и область. id — в итоге выбора, не в каждой строке окна. */
@@ -821,6 +1125,13 @@ async function runPersonas(c: CommandContext): Promise<void> {
   printPersonasList(c, await api.personas(token, ctx.current.projectId ?? undefined));
 }
 
+/**
+ * /talk без аргумента — стрелочный выбор персон (CLI-UI-3e): та граница --no-tui, что
+ * держал REPL до таблицы; финальный ревью 17cc4b83 вернул её — согласованного изменения
+ * границы не было. В хозяине таблицы (TUI, dialogTable) /talk остаётся текстом по
+ * решению владельца 04.12 — строка таблицы живёт. Прямой путь с аргументом сохранён
+ * в обеих формах.
+ */
 async function runTalk(c: CommandContext, args: string[]): Promise<void> {
   const { api, token, ctx, renderer } = c;
   const arg = args[0];
@@ -829,7 +1140,7 @@ async function runTalk(c: CommandContext, args: string[]): Promise<void> {
     const generation = ctx.nextGeneration();
     const list = await api.personas(token, ctx.current.projectId ?? undefined);
     if (!ctx.isCurrent(generation)) return; // поздний ответ не открывает picker поверх нового контекста
-    if (list.length === 0 || c.openList === undefined) {
+    if (list.length === 0 || c.openList === undefined || c.dialogTable === true) {
       printPersonasList(c, list);
       return;
     }
@@ -951,10 +1262,31 @@ async function runPersona(c: CommandContext, args: string[]): Promise<void> {
   const current = currentSettings(c).personaId;
   const arg = args[0];
   if (arg === undefined) {
+    // Тот же generation-гейт, что у /open без аргумента: поздний список не открывает
+    // диалог поверх изменившегося контекста.
+    const generation = ctx.nextGeneration();
     const list = await api.personas(token, ctx.current.projectId ?? undefined);
+    if (!ctx.isCurrent(generation)) return;
+    // Строка текущего значения — и в тексте, и перед выбором: диалог и список говорят
+    // одно и то же («сейчас» помечен, как в текстовой форме).
     renderer.print(`Собеседник чата · ${unknownValue(current)}`, 'muted');
     if (list.length === 0) {
       renderer.print('Персон в этом контексте нет.', 'muted');
+      return;
+    }
+    if (tableDialogOpen(c) && c.openList !== undefined) {
+      // Диалог собеседников (CLI-W3-6): выбор — ровно та же смена, что `/persona <id>`.
+      c.openList({
+        title: 'Собеседник',
+        items: list,
+        render: (persona: PersonaDto) => `${personaLine(persona)}${persona.id === current ? ' · сейчас' : ''}`,
+        choose: (persona: PersonaDto) => changeChatSetting(
+          c,
+          chat,
+          () => `Собеседник: ${persona.name} · ${persona.id}.`,
+          () => api.setSessionPersona(token, chat, persona.id),
+        ),
+      });
       return;
     }
     renderer.print('Доступные:');
@@ -987,7 +1319,7 @@ async function runPersona(c: CommandContext, args: string[]): Promise<void> {
 }
 
 async function runModel(c: CommandContext, args: string[]): Promise<void> {
-  const { api, token, renderer } = c;
+  const { api, token, ctx, renderer } = c;
   const chat = openChatOf(c);
   if (chat === null) {
     renderer.print(NO_OPEN_CHAT_HINT, 'muted');
@@ -997,10 +1329,29 @@ async function runModel(c: CommandContext, args: string[]): Promise<void> {
   const arg = args[0];
   if (arg === undefined) {
     // Варианты — каталог сервера (GET /api/models): своего списка моделей CLI не держит.
+    // Тот же generation-гейт, что у /open без аргумента: поздний каталог не открывает
+    // диалог поверх чата или контекста, изменившихся, пока GET был в полёте.
+    const generation = ctx.nextGeneration();
     const options = await api.models(token);
+    if (!ctx.isCurrent(generation)) return;
     renderer.print(`Модель чата · ${unknownValue(current)}`, 'muted');
     if (options.length === 0) {
       renderer.print('Каталог моделей пуст.', 'muted');
+      return;
+    }
+    if (tableDialogOpen(c) && c.openList !== undefined) {
+      // Диалог моделей (CLI-W3-6): выбор — ровно та же смена, что `/model <значение>`.
+      c.openList({
+        title: 'Модель',
+        items: options,
+        render: (item: ModelOptionDto) => `${modelOptionLine(item)}${item.value === current ? ' · сейчас' : ''}`,
+        choose: (item: ModelOptionDto) => changeChatSetting(
+          c,
+          chat,
+          (updated) => `Модель: ${typeof updated.model === 'string' && updated.model !== '' ? updated.model : item.value}.`,
+          () => api.setSessionModel(token, chat, item.value),
+        ),
+      });
       return;
     }
     renderer.print('Доступные:');
@@ -1029,7 +1380,7 @@ async function runModel(c: CommandContext, args: string[]): Promise<void> {
 }
 
 async function runMode(c: CommandContext, args: string[]): Promise<void> {
-  const { api, token, renderer } = c;
+  const { api, token, ctx, renderer } = c;
   const chat = openChatOf(c);
   if (chat === null) {
     renderer.print(NO_OPEN_CHAT_HINT, 'muted');
@@ -1040,7 +1391,28 @@ async function runMode(c: CommandContext, args: string[]): Promise<void> {
   if (arg === undefined) {
     // Режимов ровно столько, сколько знает wire (api/types.ts: SESSION_MODES) — список
     // берётся оттуда же, из чего и проверка значения.
+    // Тот же generation-гейт, что у остальных диалогов: сегодня между началом и открытием
+    // нет await, но правило одно для всех диалоговых команд — серверный список режимов
+    // не должен обойти его, когда появится.
+    const generation = ctx.nextGeneration();
     renderer.print(`Режим прав · ${unknownValue(current)}`, 'muted');
+    if (!ctx.isCurrent(generation)) return;
+    if (tableDialogOpen(c) && c.openList !== undefined) {
+      // Диалог режимов (CLI-W3-6): выбор — ровно та же смена, что `/mode <режим>`.
+      // «Опасно» — та же отметка, что ставит веб и пикер настроек (bypass).
+      c.openList({
+        title: 'Режим прав',
+        items: SESSION_MODES,
+        render: (mode: string) => `${mode}${mode === current ? ' · сейчас' : ''}${mode === 'bypass' ? ' · опасно' : ''}`,
+        choose: (mode: string) => changeChatSetting(
+          c,
+          chat,
+          (updated) => `Режим: ${isSessionMode(updated.mode) ? updated.mode : mode}.`,
+          () => api.setSessionMode(token, chat, mode),
+        ),
+      });
+      return;
+    }
     for (const mode of SESSION_MODES) renderer.print(`  ${mode}${mode === current ? ' · сейчас' : ''}`);
     renderer.print('Сменить: /mode <режим>.', 'muted');
     return;

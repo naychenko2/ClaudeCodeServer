@@ -395,6 +395,13 @@ public sealed class LlmSubsystem : IAppSubsystem
         // пометок исчерпания из снапшота после рестарта).
         services.AddSingleton<UsageService>();
 
+        // Планы провайдеров/подписок и их прогнозы (разрез bbe6f109 §3, вариант Г): стор
+        // data/provider-plans.json + чистая математика прогноза. Ридер расхода — опциональный
+        // шов ISpendProviderReader? (прецедент ISpendCollector): выключенная Spend — «аналитика
+        // выключена» в статусе, не отказ сервиса.
+        services.AddSingleton<Plans.ProviderPlanStore>();
+        services.AddSingleton<Plans.ProviderPlanService>();
+
         // Пул подписок с восстановлением пометок исчерпания из снапшотов usage.
         services.AddSingleton(sp => new ClaudeSubscriptionPool(
             sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<UsageService>()));

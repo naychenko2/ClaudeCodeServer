@@ -14,8 +14,9 @@
 // Счётчик вкладки — число НЕархивных чатов (считает FeaturePage.tsx, макет §4).
 
 import { useMemo, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, MessageSquare } from 'lucide-react';
 import { C, R, FS, SP, FONT } from '../../lib/design';
+import { EmptyState } from '../ui/EmptyState';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { getPersonaById } from '../../lib/personas';
 import { roleLabel } from '../../lib/roleLabel';
@@ -238,8 +239,13 @@ export function FeatureChatsTab({ page, keySessionId = null, featureId, marks: m
   // Пустое: нет чатов вовсе.
   if (all.length === 0) {
     return (
-      <div data-testid="chats-empty" style={{ padding: `${SP.xl}px 0`, textAlign: 'center', fontFamily: FONT.sans, fontSize: FS.sm, color: C.textMuted }}>
-        У фичи пока нет чатов
+      <div data-testid="chats-empty">
+        <EmptyState
+          compact
+          inline
+          icon={<MessageSquare size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+          title="У фичи пока нет чатов"
+        />
       </div>
     );
   }

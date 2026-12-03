@@ -13,11 +13,14 @@ import { isSessionMode, type SessionDto } from '../../src/api/types.ts';
 import {
   PERSONAL_SCOPE_KEY, projectScopeKey, CatalogStore,
 } from '../../src/catalog/store.ts';
+import type { SendOutcome } from '../../src/hub/client.ts';
+import type { StoredMessage } from '../../src/protocol/storedMessages.ts';
+import { historyFeedLines } from '../../src/session/controller.ts';
 import type { FeedLine, SessionSnapshot } from '../../src/session/snapshot.ts';
 import { createCommandRegistry, ContextStore, type CommandContext } from '../../src/terminal/commands.ts';
 import { FeedBackedRenderer } from '../../src/terminal/feed-renderer.ts';
 import { TerminalRenderer } from '../../src/terminal/renderer.ts';
-import { JvApp } from '../../src/tui/jsvision/app.ts';
+import { JvApp, type JvTimer } from '../../src/tui/jsvision/app.ts';
 import type { CatalogLoader, LiveScreen } from '../../src/tui/contracts.ts';
 
 export type CallLog = {
@@ -58,6 +61,20 @@ export class FakeLive implements LiveScreen {
    */
   private settingsView: { model: string | null; mode: string | null; personaId: string | null } | null = null;
 
+  /**
+   * Тестовый knob (CLI-W3-4): отказ отправки. Тот же путь живого контроллера, что
+   * отдаёт транспорт (бросает до ответа) — его ловит TuiActions и печатает строкой ленты.
+   */
+  sendError: Error | null = null;
+
+  /**
+   * Тестовый knob (доработка CLI-W3-4, д1): управляемая задержка ответа хаба. Когда
+   * промис стоит, send() записывает запрос (log.sends — «отправил» уже факт) и ждёт его
+   * разрешения тестом — пауза «отправил → первый токен» длится ровно столько, сколько
+   * нужно проверяющему. Тот же приём, что gates в fake-hub. Без gate поведение не меняется.
+   */
+  sendGate: Promise<void> | null = null;
+
   settings(): { model: string | null; mode: string | null; personaId: string | null } | null {
     return this.settingsView;
   }
@@ -85,7 +102,19 @@ export class FakeLive implements LiveScreen {
     return true;
   }
 
-  async open(session: SessionDto): Promise<{ history: never[]; sameChat: boolean } | null> {
+  /**
+   * Тестовый knob (репро CLI-W3-1): история, которую живой канал «прочитал» при открытии.
+   * open отдаёт её так же, как настоящий контроллер (controller.ts:1036-1043: readHistory →
+   * { history, sameChat }). Без него репро не может сказать «лента историю не получила»:
+   * подстава всегда возвращала пустой массив и обрезку печатать было бы не из чего.
+   */
+  private historyForOpen: StoredMessage[] = [];
+
+  setHistoryForTest(history: StoredMessage[]): void {
+    this.historyForOpen = history;
+  }
+
+  async open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean; seeded: boolean } | null> {
     this.log.opened.push(session.id);
     // То же правило, что у настоящего контроллера: повторное открытие того же чата
     // ленту не трогает — вызывающий по sameChat не печатает историю заново.
@@ -98,17 +127,36 @@ export class FakeLive implements LiveScreen {
       mode: isSessionMode(session.mode) ? session.mode : null,
       personaId: typeof session.personaId === 'string' && session.personaId !== '' ? session.personaId : null,
     };
-    this.current = { ...this.current, sessionId: session.id, ...this.settingsView, activity: null, revision: this.current.revision + 1 };
+    // Тот же закон ленты, что у контроллера (controller.ts: «previous !== null &&
+    // previous !== session.id»): строки прежнего ОТКРЫТОГО чата в новый не переходят;
+    // первого открытия лента не трогает (на ней эхо команд и стартовое замечание).
+    // Смена чата заполняет ленту историей нового (seed, CLI-W3-2: полная история до
+    // живых событий, вызывающий по seeded не печатает хвост). Пустая история не сидит:
+    // empty-state печатает вызывающий.
+    const changesChat = this.current.sessionId !== null && !sameChat;
+    const seedFeed = !sameChat && this.historyForOpen.length > 0;
+    const feed = changesChat ? [] : this.current.feed;
+    this.current = {
+      ...this.current,
+      sessionId: session.id,
+      ...this.settingsView,
+      activity: null,
+      feed: seedFeed ? [...feed, ...historyFeedLines(this.historyForOpen)] : feed,
+      revision: this.current.revision + 1,
+    };
     this.publish();
-    return { history: [], sameChat };
+    return { history: this.historyForOpen, sameChat, seeded: seedFeed };
   }
 
   flushBuffered(): void {}
 
   contextChanged(): void {}
 
-  async send(text: string): Promise<'started'> {
+  async send(text: string): Promise<SendOutcome | 'unknown'> {
+    if (this.sendError !== null) throw this.sendError;
     this.log.sends.push(text);
+    // Запрос ушёл (log.sends — факт для теста), ответ — когда его разрешит тест.
+    if (this.sendGate !== null) await this.sendGate;
     return 'started';
   }
 
@@ -233,6 +281,18 @@ export class FakeLive implements LiveScreen {
       listener(late);
     }
   }
+
+  /**
+   * Снимник прежнего чата с его номером и его содержимым, но НЕ старше текущего:
+   * revision-guard его пропускает (так же, как живой — чат жил после смены), и экран
+   * обязан по нему не менять состояние нового чата (CLI-W3-4: проверка sessionId).
+   */
+  publishLateOf(snapshot: SessionSnapshot): void {
+    const late: SessionSnapshot = { ...snapshot, revision: this.current.revision + 1 };
+    for (const listener of [...this.listeners]) {
+      listener(late);
+    }
+  }
 }
 
 function emptySnapshot(): SessionSnapshot {
@@ -278,6 +338,11 @@ export function makeJvStore(): CatalogStore {
   store.applyScope(projectScopeKey('p2'), 1, [
     { id: 'c20', name: 'Чат мастерской', projectId: 'p2', updatedAt: '2026-11-27T09:00:00.000Z' },
   ]);
+  // CLI-W3-7: два фоновых хода в списке — те же условные данные, что в макете
+  // (ide-jv-data.js: demoRunning у двух чатов AI Home). status — ровно тот, что
+  // знает стор; экран по нему рисует ◐ и подложку строки хода.
+  store.applyStatusChanged(projectScopeKey('p1'), 'c10', 'working');
+  store.applyStatusChanged(projectScopeKey('p1'), 'c11', 'waiting');
   return store;
 }
 
@@ -334,6 +399,11 @@ const bodyOf = (url: string, method: string): unknown => {
   if (method === 'POST' && /\/api\/chats$/.test(url)) {
     return { id: 'c-created', name: 'Новый чат', projectId: null, status: 'active' };
   }
+  // Список личных чатов (GET /api/chats) — те же данные, что у стора: /chats без аргумента
+  // читает ровно эту ручку (тот же путь, что REPL).
+  if (method === 'GET' && /\/api\/chats$/.test(url)) {
+    return [CHATS_BY_ID['c1'], CHATS_BY_ID['c2']];
+  }
   if (method === 'POST' && /\/api\/projects\/[^/]+\/sessions$/.test(url)) {
     return { id: 'c-created-proj', name: 'Новый чат', projectId: 'p1', status: 'active' };
   }
@@ -348,6 +418,41 @@ const bodyOf = (url: string, method: string): unknown => {
   }
   return [];
 };
+
+/**
+ * Управляемые часы анимации (CLI-W3-4): setInterval регистрирует тик, но сам ничего не
+ * ждёт — тики двигает тест своим advance(). Это «фейковые часы» c2: за 500 мс фиктивного
+ * времени после конца хода номер кадра не растёт — потому что тест не ждёт реальных 500 мс,
+ * а проверяет, что интервала больше нет.
+ */
+export class FakeTimer implements JvTimer {
+  private next = 1;
+  private readonly intervals = new Map<number, { callback: () => void; ms: number }>();
+
+  setInterval(callback: () => void, ms: number): unknown {
+    const id = this.next;
+    this.next += 1;
+    this.intervals.set(id, { callback, ms });
+    return id;
+  }
+
+  clearInterval(handle: unknown): void {
+    this.intervals.delete(Number(handle));
+  }
+
+  /** Прогнать фиктивное время ms: каждый живой интервал получает ровно свои тики. */
+  advance(ms: number): void {
+    for (const interval of [...this.intervals.values()]) {
+      const ticks = Math.floor(ms / interval.ms);
+      for (let i = 0; i < ticks; i += 1) interval.callback();
+    }
+  }
+
+  /** Живые интервалы: доказательство «два Enter не дают двух таймеров». */
+  activeCount(): number {
+    return this.intervals.size;
+  }
+}
 
 export type JvHarnessOptions = {
   width: number;
@@ -371,6 +476,12 @@ export type JvHarnessOptions = {
   fetchImpl?: FetchImpl;
   /** Пауза удалённого поиска; тест берёт 1 мс вместо 250, чтобы не ждать. */
   searchDebounceMs?: number;
+  /**
+   * Настоящий загрузчик области вместо записи в log.setProject. Нужен пробам
+   * согласования выбора и подписки: журнал членства и снимки ведёт живой CatalogLive,
+   * а экран остаётся настоящим (CLI-W3, доработка двойника).
+   */
+  realLoader?: Pick<CatalogLoader, 'setProject'>;
 };
 
 export type JvHarness = {
@@ -379,6 +490,8 @@ export type JvHarness = {
   store: CatalogStore;
   context: ContextStore;
   log: CallLog;
+  /** Управляемые часы анимации (CLI-W3-4): тест сам двигает тики и меряет их число. */
+  timer: FakeTimer;
   /** Строки кадра: буфер renderRoot без zero-width-ячеек. */
   frame(): string[];
   frameText(): string;
@@ -448,9 +561,18 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
     },
   }));
   const loader: CatalogLoader = {
-    setProject: async (projectId: string | null) => { log.setProject.push(projectId); },
+    setProject: async (projectId: string | null) => {
+      log.setProject.push(projectId);
+      // Живой загрузчик (пробы согласования) отдаёт свой исход; без него область
+      // считается подтверждённой: экранные пробы меряют UI, а не очередь каталога.
+      if (options.realLoader !== undefined) return await options.realLoader.setProject(projectId);
+      return { outcome: 'applied', projectId };
+    },
   };
 
+  // Управляемые часы — встроенные: экран получает их вместо реального setInterval,
+  // тики двигает только тест своим advance().
+  const timer = new FakeTimer();
   const app = new JvApp({
     live,
     registry,
@@ -463,6 +585,7 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
     searchDebounceMs: options.searchDebounceMs,
     theme: options.theme,
     startupNotice: options.startupNotice,
+    timer,
   });
   if (options.lazy !== true) app.start();
 
@@ -479,6 +602,7 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
     store,
     context,
     log,
+    timer,
     frame(): string[] {
       return rowsOf(app.loop.renderRoot.buffer());
     },

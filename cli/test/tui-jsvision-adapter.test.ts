@@ -112,6 +112,38 @@ test('два быстрых выбора scope: строки только тек
   assert.deepEqual(b.chats.peek().map((c) => c.id), ['c1', 'c2']); // состав текущего scope не изменился
 });
 
+// CLI-W3-7 (c1): цепочка status_changed → стор → адаптер. Строка несёт последний
+// принятый статус без запроса списка (адаптер — срез стора, сети у него нет), порядок
+// не двигается (стор меняет строку на месте), событие чужого проекта кадр текущего
+// списка не подменяет.
+test('status_changed доходит до ChatRow: два подряд — последний принятый, порядок тот же', () => {
+  const store = makeStore();
+  const b = makeBinding(store);
+  b.selectScope(projectScopeKey('p1'));
+  b.subscribe();
+  // До событий: статус строки — из DTO (в makeStore его нет) — null, не выдуманный.
+  assert.equal(b.chats.peek()[0]!.status, null);
+  store.applyStatusChanged(projectScopeKey('p1'), 'c1', 'working');
+  const afterFirst = b.chats.peek();
+  assert.equal(afterFirst[0]!.status, 'working', 'первый status_changed не дошёл до строки');
+  assert.deepEqual(afterFirst.map((c) => c.id), ['c1', 'c2'], 'первый статус сдвинул порядок');
+  store.applyStatusChanged(projectScopeKey('p1'), 'c1', 'finished');
+  const afterSecond = b.chats.peek();
+  assert.equal(afterSecond[0]!.status, 'finished', 'второй status_changed не перекрыл первый');
+  assert.deepEqual(afterSecond.map((c) => c.id), ['c1', 'c2'], 'второй статус сдвинул порядок');
+});
+
+test('status_changed чужого scope: список текущего не меняется', () => {
+  const store = makeStore();
+  const b = makeBinding(store);
+  b.selectScope(projectScopeKey('p1'));
+  b.subscribe();
+  store.applyStatusChanged(PERSONAL_SCOPE_KEY, 'c0', 'working');
+  const rows = b.chats.peek();
+  assert.deepEqual(rows.map((c) => c.id), ['c1', 'c2'], 'чужое событие подменило список');
+  assert.equal(rows[0]!.status, null, 'чужое событие дало статус своей строке');
+});
+
 test('dispose идемпотентен; после него signal.set не происходит', () => {
   const store = makeStore();
   const b = makeBinding(store);

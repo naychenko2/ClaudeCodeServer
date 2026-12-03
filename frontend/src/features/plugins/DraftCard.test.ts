@@ -838,6 +838,20 @@ describe('FilesDrawer: окно по макету', () => {
     uninstallFakeDom();
   });
 
+  // Полоса вкладок: линия — на обёртке вызывающего (дефект 01a1af3e перенёс её с
+  // кита на обёртки; окно черновика осталось без неё — сирота a7240ee8).
+  it('полоса вкладок: линия на обёртке, не на tablist (дефект-сирота a7240ee8)', () => {
+    installFakeDom();
+    const { container } = mount(createElement(FilesDrawer, { preview: PREVIEW, diff: DIFF, onClose: () => {} }));
+    const wrap = findNodeByAttr(container, 'data-testid', 'draft-files-tabs');
+    expect(wrap, 'обёртка полосы есть').not.toBeNull();
+    expect(wrap!.style.borderBottom, 'линия — на обёртке, 1 px тем же цветом, что у полос фичи/этапа/ребёнка').toContain(`1px solid ${C.borderLight}`);
+    const tl = wrap!.querySelector('[role="tablist"]');
+    expect(tl, 'tablist — первый ребёнок обёртки (просвета под линией нет)').toBeTruthy();
+    expect(tl!.style.borderBottom, 'линия не дублируется на tablist').toBeFalsy();
+    uninstallFakeDom();
+  });
+
   it('мобила 320: тач-цели 44px и без сайдбара 280px (двухуровневая раскладка)', () => {
     vi.stubGlobal('window', Object.assign(new EventTarget(), {
       innerWidth: 320, innerHeight: 640,

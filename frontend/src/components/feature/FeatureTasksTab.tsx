@@ -16,7 +16,10 @@
 
 import { useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
+import { Info, ListChecks } from 'lucide-react';
 import { C, R, FS, SP, FONT, TB } from '../../lib/design';
+import { EmptyState } from '../ui/EmptyState';
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { roleLabel } from '../../lib/roleLabel';
 import { openChatById } from '../../lib/openChat';
 import { openTaskInSection } from '../../lib/tasks';
@@ -344,7 +347,7 @@ function TasksNavNote() {
         fontSize: FS.xs, color: C.textSecondary, lineHeight: 1.45,
       }}
     >
-      <span aria-hidden style={{ flexShrink: 0, marginTop: 1 }}>ⓘ</span>
+      <Info size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} aria-hidden style={{ flexShrink: 0, marginTop: 1 }} />
       <span>
         Строка ведёт в задачу шага, кнопка «чат» — в чат исполнителя. Страница фичи скроется
         и вернётся по плашке на этой же вкладке.
@@ -392,9 +395,14 @@ export function FeatureTasksTab({ run, featureId, marks: marksProp, isMobile = f
   // Пустое: ни шагов, ни доработок, ни задач (фича создана, конвейер не запускался).
   if (model.steps.length === 0 && model.followUp.length === 0 && model.service.length === 0) {
     return (
-      <div data-testid="tasks-empty" style={{ padding: `${SP.xl}px 0`, textAlign: 'center', fontFamily: FONT.sans }}>
-        <div style={{ fontSize: FS.md, fontWeight: 700, color: C.textHeading, marginBottom: SP.xs }}>Шагов нет</div>
-        <div style={{ fontSize: FS.sm, color: C.textMuted }}>Фича создана, но конвейер ещё не запускался.</div>
+      <div data-testid="tasks-empty">
+        <EmptyState
+          compact
+          inline
+          icon={<ListChecks size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+          title="Шагов нет"
+          subtitle="Фича создана, но конвейер ещё не запускался."
+        />
       </div>
     );
   }

@@ -17,6 +17,7 @@ import { useVideoPlaying, useVideoCenter } from '../lib/videoStage';
 import { keyAllowed, pluginPanelKey, workspaceKeysFor, childWorkspaceKeys, type PanelKey, type RailBadgeInfo } from './workspace/panelCatalog';
 import { KnowledgePanel } from '../components/KnowledgePanel';
 import { ModelsSpendModal } from '../features/modelsSpend/ModelsSpendModal';
+import { PaymentReminderBar } from '../features/modelsSpend/PaymentReminderBar';
 import { ProjectIntroCard } from '../features/projects/ProjectIntroCard';
 import { hasPendingOpen, subscribeModelProvidersNav } from '../lib/modelProvidersNav';
 import { joinProject, leaveProject, onMessage, onReconnected } from '../lib/signalr';
@@ -2272,7 +2273,7 @@ const windowWidth = useWindowWidth();
       // Чат создаётся от лица дефолт-персоны проекта; ownerId и myRole обязательны: без них
       // участник общего проекта молча получил бы личный чат вне проекта (W3-F2a, W4-FB1)
       const s = await createChatWithContextPersona(
-        projectChatContextFor(project, projectDefaultIdRef.current), { mode: 'auto' });
+        projectChatContextFor(project, projectDefaultIdRef.current));
       handleSelectSession(s);
     } catch (e) {
       showToast('Чат', e instanceof Error ? e.message : 'Не удалось создать чат');
@@ -2290,7 +2291,7 @@ const windowWidth = useWindowWidth();
         if (where === 'chat' && activeSession) { handleSelectSession(activeSession, msg); return; }
         // Чат создаётся от лица дефолт-персоны проекта; ownerId и myRole обязательны — см. handleCreateSession
         const s = await createChatWithContextPersona(
-          projectChatContextFor(project, projectDefaultIdRef.current), { mode: 'auto' });
+          projectChatContextFor(project, projectDefaultIdRef.current));
         handleSelectSession(s, msg);
       } catch (e) {
         showToast('Чат', e instanceof Error ? e.message : 'Не удалось открыть чат');
@@ -2999,6 +3000,10 @@ const windowWidth = useWindowWidth();
             )}
           </div>
         )}
+        {/* Полоса-напоминание об оплате (макет spend-payment-reminder.md §2): на телефоне
+            HubHeader не монтируется — своя точка вставки между шапкой и контентной зоной.
+            Гейт роли снаружи: не-админу компонент не монтируется, запрос не делает */}
+        {auth.role === 'admin' && <PaymentReminderBar />}
         {/* Контентная зона телефона — общий контейнер с position:relative (тот же каркас,
             что тело десктопа): экраны состояния ребёнка (ниже) — дети этой зоны, а не
             центра: на 360 ребёнок входит в «сайдбар», центр display:none, и оверлей внутри

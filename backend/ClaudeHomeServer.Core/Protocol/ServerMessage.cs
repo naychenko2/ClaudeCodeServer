@@ -356,6 +356,14 @@ public record RateLimitMessage(string LimitType, string? ResetsAt, string? Statu
     string? OverageDisabledReason = null)
     : ServerMessage("rate_limit");
 
+// Служебное, клиенту не уходит: CLI собирается повторить упавший запрос к API (system/api_retry,
+// CLI 2.1.246+). Его поглощает FallbackLlmSessionAdapter: ожидание повтора длиннее порога
+// (LlmProviders:Retry:AbortRetryDelayMs) обрывает попытку и уводит ход по цепочке фолбэка, не
+// дожидаясь, пока CLI отсидит Retry-After провайдера (Kimi шлёт 30 с даже на месячную квоту).
+// DelayMs — сколько CLI собирается ждать; Status — HTTP-код ошибки (null у no_response).
+public record ApiRetryMessage(int Attempt, long DelayMs, string? Status, string? Error)
+    : ServerMessage("api_retry");
+
 // Граница компакции контекста: Claude свернул часть истории (system/compact_boundary).
 // PostTokens — размер свернутой истории после компакции (из compact_metadata.post_tokens)
 public record CompactBoundaryMessage(string Trigger, int? PreTokens, int? PostTokens = null)

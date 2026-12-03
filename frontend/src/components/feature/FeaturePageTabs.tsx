@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { C } from '../../lib/design';
+import { C, SP } from '../../lib/design';
 import { Tabs, type TabItem } from '../ui/Tabs';
 import { FEATURE_MAIN_TAB_LABEL, type FeatureMainTab } from '../../lib/featurePage';
 
@@ -12,7 +12,9 @@ import { FEATURE_MAIN_TAB_LABEL, type FeatureMainTab } from '../../lib/featurePa
 // есть только у «Материалов».
 //
 // Полоса липкая к верху тела (R-7: zIndex 1 в собственном контексте наложения
-// страницы), фон bgWhite, линия снизу borderLight, горизонтальная прокрутка БЕЗ
+// страницы), фон bgWhite, линия снизу borderLight — она на этой обёртке, не на
+// ките (01a1af3e: линия кита легла бы в 1 px от края вкладки и срезала бы кольцо
+// фокуса; кит даёт под вкладками запас SP.sm), горизонтальная прокрутка БЕЗ
 // полосы (класс-инжект). На 360 активная вкладка докручивается в видимость.
 const NO_SB_CLASS = 'cc-feature-page-tabs';
 if (typeof document !== 'undefined' && !document.getElementById('cc-feature-page-tabs-style')) {
@@ -57,8 +59,8 @@ export function FeaturePageTabs({ value, onChange, isMobile, progressLabel, plan
       ref={wrapRef}
       data-testid="feature-page-tabs"
       style={{
-        position: 'sticky', top: -16, zIndex: 1,
-        margin: '14px -16px', padding: '0 16px',
+        position: 'sticky', top: -SP.lg, zIndex: 1,
+        margin: `14px -${SP.lg}px`, padding: `0 ${SP.lg}px`,
         background: C.bgWhite, borderBottom: `1px solid ${C.borderLight}`,
       }}
     >

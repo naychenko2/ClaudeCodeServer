@@ -23,6 +23,13 @@ public static class TurnFailureText
     public const string Overloaded =
         "Модель перегружена — сервис временно не справляется. Попробуйте через минуту.";
 
+    // Провайдер отклонил запрос и попросил подождать дольше порога, а запасной пары в цепочке
+    // не нашлось (FallbackLlmSessionAdapter, обрыв по ApiRetryMessage). Модель не менялась.
+    public static string ProviderAsksToWait(string? status, long delayMs) =>
+        $"Провайдер отклонил запрос{(string.IsNullOrEmpty(status) ? "" : $" (HTTP {status})")} и просит подождать "
+        + $"{Math.Max(1, (delayMs + 999) / 1000)} с. Запасной модели в цепочке не нашлось — "
+        + "попробуйте позже или выберите другую модель.";
+
     // Процесс агента убит системой по нехватке памяти (exit 137, oom-kill). Модель и провайдер
     // ни при чём и не менялись — человеку нужно лишь повторить; формулировка уводит от «сменю модель».
     public const string ProcessKilled =

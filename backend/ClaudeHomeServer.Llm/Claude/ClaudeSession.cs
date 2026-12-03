@@ -7475,7 +7475,13 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
                 }
                 else if (sysSubtype == "task_notification") HandleStructuredTaskNotification(run, root);
                 else if (sysSubtype == "background_tasks_changed") HandleBackgroundTasksChanged(run, root);
-                else if (sysSubtype == "api_retry") run.CliRetry = Accumulate(run.CliRetry, root);
+                else if (sysSubtype == "api_retry")
+                {
+                    run.CliRetry = Accumulate(run.CliRetry, root);
+                    // Решение «ждать или уходить по цепочке» — у оркестратора фолбэка: он знает
+                    // порог и провайдера попытки. Повтор сабагента ход не обрывает.
+                    if (!HasParentToolUseId(root)) await _onMessage(ParseApiRetry(root));
+                }
                 break;
 
             case "stream_event":
@@ -9125,6 +9131,13 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
     // error_status — HTTP-код (529/429), приходит числом или null. no_response-ветка без
     // retry_delay_ms — повтор всё же был, просто без зафиксированной задержки (счётчик
     // растёт, сумма — нет).
+    // system/api_retry → ApiRetryMessage (служебное, его поглощает FallbackLlmSessionAdapter).
+    internal static ApiRetryMessage ParseApiRetry(JsonElement root) => new(
+        IntProp(root, "attempt"),
+        LongProp(root, "retry_delay_ms"),
+        StatusProp(root, "error_status"),
+        root.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null);
+
     internal static CliRetryStats Accumulate(CliRetryStats current, JsonElement root)
     {
         var delay = LongProp(root, "retry_delay_ms");

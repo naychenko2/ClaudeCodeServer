@@ -43,7 +43,7 @@ const BLOCK: CSSProperties = {
 // Подпись секции: FS.xxs UPPERCASE textMuted (как в других блоках), счётчик
 // «N чатов» — со склонением (plural), как «N чатов ›» в записке.
 const SEC_LABEL: CSSProperties = {
-  fontSize: FS.xxs, textTransform: 'uppercase', letterSpacing: 0.6,
+  fontSize: FS.xxs, textTransform: 'uppercase', letterSpacing: '0.06em',
   color: C.textMuted, fontFamily: FONT.sans, marginBottom: SP.xs,
 };
 

@@ -430,9 +430,11 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
                    появятся…» убрана: то же самое говорит Notice выше. */}
                 {proposalGraph ? (
                   <div data-testid="feature-page-unconfirmed">
+                    {/* Тач-цель 40 на 360 (дефект 5897d42a): размер остаётся xs, на мобиле
+                        только minHeight — тот же приём, что у кнопок «Разбора» и строки счётчиков. */}
                     <Notice
                       icon={Workflow}
-                      action={<Button size="xs" variant="ghost" dataTestId="feature-page-unconfirmed-confirm" onClick={openConfirm}>Подтвердить</Button>}
+                      action={<Button size="xs" variant="ghost" dataTestId="feature-page-unconfirmed-confirm" style={isMobile ? { minHeight: TB.iconHitMobile } : undefined} onClick={openConfirm}>Подтвердить</Button>}
                     >
                       Разрез готов, дальше работа стоит: исполнители не стартуют, пока маршрут не подтверждён.
                     </Notice>
@@ -540,7 +542,7 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
           {stageView ?? (<>
             {/* Шапка в теле: тег, название, мета (Ш4б: этап — здесь, один раз; у завершённой —
                строка состояния и счётчики со ссылкой на «Разбор»). */}
-            <FeaturePageHero title={title} tag={tag} model={headerModel} onOpenReview={() => setFeatureMainTab('review')} />
+            <FeaturePageHero title={title} tag={tag} model={headerModel} onOpenReview={() => setFeatureMainTab('review')} isMobile={isMobile} />
             {body}
           </>)}
         </div>

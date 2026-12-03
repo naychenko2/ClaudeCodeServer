@@ -4,7 +4,7 @@ import { ArrowLeft, Ban, Box, Cloud, Monitor, RefreshCw, Search, X } from 'lucid
 import { api } from '../../lib/api';
 import { Button, EmptyState, IconButton } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { C, FONT, FS, R, SP } from '../../lib/design';
+import { C, FONT, FS, R, SHADOW, SP } from '../../lib/design';
 import { useMe } from '../../lib/defaultPersona';
 import type { McpCatalogServer } from '../../types';
 
@@ -465,7 +465,9 @@ function SearchField({ value, onChange, loading }: {
       display: 'flex', alignItems: 'center', gap: SP.sm,
       background: C.bgWhite, border: `1px solid ${focused ? C.accent : C.border}`,
       borderRadius: R.xl, padding: '10px 13px',
-      boxShadow: focused ? '0 0 0 3px rgba(217, 119, 87, 0.14)' : 'none',
+      // Буквальная копия прежнего кольца в обход токена — свечена на SHADOW.focus
+      // (решение 85257ab5: общий двухслойный focus-ринг продукта).
+      boxShadow: focused ? SHADOW.focus : 'none',
       transition: 'border-color 0.15s, box-shadow 0.15s',
     }}>
       <Search size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} color={focused ? C.accent : C.textMuted} />

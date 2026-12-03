@@ -43,7 +43,7 @@ export interface FeatureLaneAxisProps {
   dense?: boolean;
   // Отступы шкалы под колонку дорожек (px): слева — отступ строки этапа + колонка
   // имени + зазор сетки, справа — колонка длительности + зазор (считает
-  // laneAxisInsets в FeatureTimelineTab). Подписи встают ровно над дорожкой
+  // laneAxisInsets в FeatureLaneGeometry). Подписи встают ровно над дорожкой
   // (GC-F5c: ось и дорожка — одна шкала; GC-F5cR — отступы по колонке дорожек).
   insetLeft?: number;
   insetRight?: number;

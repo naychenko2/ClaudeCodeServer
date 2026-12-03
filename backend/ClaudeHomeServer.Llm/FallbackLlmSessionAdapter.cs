@@ -474,11 +474,37 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             // аномален, но несёт данные хода; фильтровать только его рискованнее возможного дубля,
             // поэтому вниз пропускаем — а Exited это лишь факт смерти процесса, его потеря безопасна.
             if (msg is ExitedMessage) return Task.CompletedTask;
+            // Служебное сообщение оркестратора — клиенту не уходит ни при каком состоянии хода
+            if (msg is ApiRetryMessage) return Task.CompletedTask;
             return _downstream(msg);
         }
 
         switch (msg)
         {
+            case ApiRetryMessage ar:
+                // CLI собирается повторить упавший запрос. Ожидание длиннее порога (Retry-After
+                // провайдера: Kimi на исчерпанной квоте просит 30 с) — обрываем попытку и уходим
+                // по цепочке, как на rejected-окне подписки. Короткие паузы разовых сбоев CLI
+                // переживает сам. Вниз сообщение не идёт никогда.
+                lock (turn.Sync)
+                {
+                    if (turn.Settled || turn.AttemptResolved || !ShouldAbortRetryWait(ar)) return Task.CompletedTask;
+                    turn.RetryAbortStatus = ar.Status;
+                    turn.RetryAbortDelayMs = ar.DelayMs;
+                    // Время «сброса» = обещанная пауза: подписку пула Claude пул пропустит ровно на
+                    // столько, сколько просил провайдер, а не на DefaultExhaustion (30 мин) —
+                    // короткий 429 с Retry-After не выводит живую подписку из пула на полчаса.
+                    turn.RateLimitResetsAt ??= DateTime.UtcNow.AddMilliseconds(ar.DelayMs)
+                        .ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+                    var raw = $"API Error: {ar.Status} · CLI собирался ждать повтор {ar.DelayMs} мс "
+                        + $"(попытка {ar.Attempt}, {ar.Error ?? "—"}) — попытка прервана сервером, порог {_providers?.AbortRetryDelayMs} мс";
+                    turn.NoteErrorText(raw);
+                    turn.Hold(new ErrorMessage(TurnFailureText.ProviderAsksToWait(ar.Status, ar.DelayMs),
+                        ExpectResultFollows: true, Details: raw));
+                    turn.ResolveAttempt(AttemptEndKind.RetryWaitTooLong);
+                }
+                return Task.CompletedTask;
+
             case ResultMessage res:
                 lock (turn.Sync)
                 {
@@ -542,7 +568,11 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 lock (turn.Sync)
                 {
                     if (turn.Settled) return _downstream(msg);
-                    if (turn.SwallowCleanup) return Task.CompletedTask; // процесс убит ротацией — глотаем
+                    if (turn.SwallowCleanup)
+                    {
+                        turn.CleanupExited.TrySetResult(); // процесс убит ротацией — глотаем
+                        return Task.CompletedTask;
+                    }
                     // Терминал ЧУЖОГО прогона: ход этой попытки в нём не подавался (штатная смерть
                     // прогона предыдущего хода, доживавшего после своего result). Попытку не трогаем —
                     // иначе её исход становится ProcessGone → Unreachable → подмена модели на живой
@@ -1124,9 +1154,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
 
                 var outcome = new TurnAttemptOutcome
                 {
-                    HasResult = end.Kind == AttemptEndKind.Result,
-                    Subtype = end.Result?.Subtype,
-                    ApiErrorStatus = end.Result?.ApiErrorStatus,
+                    // Обрыв долгого ожидания повтора — это ответ провайдера с HTTP-кодом, а не
+                    // смерть процесса: классифицируем по статусу (429 → RateLimit, 5xx →
+                    // ProviderError), иначе «нет result» дал бы Unreachable.
+                    HasResult = end.Kind is AttemptEndKind.Result or AttemptEndKind.RetryWaitTooLong,
+                    Subtype = end.Kind == AttemptEndKind.RetryWaitTooLong ? "error" : end.Result?.Subtype,
+                    ApiErrorStatus = end.Result?.ApiErrorStatus ?? end.RetryAbortStatus,
                     ErrorText = end.ErrorText,
                     // Извлечён из префикса "[Win32:NNN]" в Details ErrorMessage (см.
                     // ClaudeSession → RunTurnAsync → catch). Прокидывается явно, чтобы
@@ -1145,6 +1178,10 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 };
                 var cls = TurnErrorClassifier.Classify(outcome);
                 lastClass = cls;
+                // CLI всё ещё сидит в паузе повтора: гасим процесс до любой ветки ниже (подмена,
+                // исчерпанная цепочка, лимит подмен) — иначе после финала хода он прислал бы
+                // запоздалый result. Вывод убитого процесса — уборка, его глотаем.
+                if (end.Kind == AttemptEndKind.RetryWaitTooLong) await StopRetryWaitAttemptAsync(turn);
                 // Прерывание пользователем — нейтральный финал: без ошибки, без ротации (даже если
                 // обрыв успел классифицироваться как None по InterruptedByUser).
                 if (outcome.InterruptedByUser) { turnOutcome = "interrupted"; MarkUnprovenCancelled(turn); await SettleAsync(turn); return; }
@@ -1671,6 +1708,36 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     // Ошибка доставки: всё, кроме чистого успеха. API-ошибка провайдера приходит как
     // subtype=success + is_error (в протоколе остаётся следом api_error_status и текстом
     // ошибки ErrorMessage(ExpectResultFollows=true)) — оба признака учтены.
+    // Обрывать ли попытку по ApiRetryMessage. Только ошибка с HTTP-кодом 429/5xx (no_response и
+    // сетевые обрывы лечит своя ветка — повтор той же пары при лежащем канале) и только ожидание
+    // не короче порога. Локальная модель не обрывается: занятый движок — штатная очередь, а
+    // ход с неё в облако уводит своя логика (pre-flight проба, LocalModelsPaused).
+    private bool ShouldAbortRetryWait(ApiRetryMessage ar)
+    {
+        if (_providers is not { } providers) return false;
+        if (!int.TryParse(ar.Status, out var code) || code is not (429 or >= 500 and <= 599)) return false;
+        if (ar.DelayMs < providers.AbortRetryDelayMs) return false;
+        return providers.ResolveByModel(string.IsNullOrWhiteSpace(Info.Model) ? null : Info.Model) is not { IsLocal: true };
+    }
+
+    // Гасит процесс попытки, оборванной в паузе повтора, и ждёт его выхода (не дольше
+    // StopRetryWaitTimeout): Exited убитого процесса глотается под SwallowCleanup и не уходит
+    // вниз лишним терминалом после финала хода. Interrupt здесь — не «Стоп» человека
+    // (_userInterrupted не трогаем), а тот же механизм, что снимает паузу rejected-окна.
+    private async Task StopRetryWaitAttemptAsync(FallbackTurn turn)
+    {
+        Task exited;
+        lock (turn.Sync)
+        {
+            turn.SwallowCleanup = true;
+            exited = turn.CleanupExited.Task;
+        }
+        _inner.Interrupt();
+        await Task.WhenAny(exited, Task.Delay(StopRetryWaitTimeout));
+    }
+
+    internal static readonly TimeSpan StopRetryWaitTimeout = TimeSpan.FromSeconds(3);
+
     private static bool IsDeliveryFailure(AttemptEnd end) => end.Kind switch
     {
         AttemptEndKind.Result => end.Result!.Subtype == "error"
@@ -2863,7 +2930,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         s.Length <= max ? s : s[..max] + "…";
 
     // Исход одной попытки
-    private enum AttemptEndKind { Result, ProcessGone, FatalError, RateLimited }
+    // RetryWaitTooLong — CLI собрался ждать повтор дольше порога (ApiRetryMessage), попытку
+    // оборвал сервер; статус ошибки — в AttemptEnd.RetryAbortStatus.
+    private enum AttemptEndKind { Result, ProcessGone, FatalError, RateLimited, RetryWaitTooLong }
 
     private sealed record AttemptEnd(
         AttemptEndKind Kind,
@@ -2874,7 +2943,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         // catch в RunTurnAsync → "[Win32:NNN]" префикс). Нужен классификатору, чтобы
         // отдать FallbackErrorClass.PromptOverflow на Win32:206 (ERROR_FILENAME_EXCED_RANGE)
         // и НЕ крутить фолбэк по живым моделям. null/0 — не Win32, или маркер не дошёл.
-        int? Win32ErrorCode = null);
+        int? Win32ErrorCode = null,
+        // HTTP-код ошибки, на которой CLI собрался долго ждать повтор (RetryWaitTooLong)
+        string? RetryAbortStatus = null);
 
     // След одной попытки для финального сообщения: модель и ключ — в лог (через
     // TraceLine), поставщик (ProviderLabel) и причина (UserClassLabel) — в ленту.
@@ -2930,6 +3001,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         // Win32-код из Details ErrorMessage (см. ClaudeSession → "[Win32:NNN]" префикс).
         // Хранится до outcome, чтобы TurnErrorClassifier увидел 206 и отдал PromptOverflow.
         public int? Win32ErrorCode;
+        // Обрыв долгого ожидания повтора (ApiRetryMessage): статус и обещанная пауза CLI
+        public string? RetryAbortStatus;
+        public long RetryAbortDelayMs;
+        // Процесс оборванной попытки вышел (Exited проглочен под SwallowCleanup). Ждём его
+        // перед финалом хода, чтобы терминал убитого процесса не ушёл вниз после финала.
+        public TaskCompletionSource CleanupExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
         // Прерывание хода («Стоп» / interrupt ради очереди). Живёт ровно ход, поэтому лежит
         // здесь, а не в поле адаптера: тот переживает много ходов, а CTS одноразовый.
         // Нужен, чтобы паузу перед повтором при лежащем канале рвал сам «Стоп».
@@ -3065,6 +3142,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             ErrorText = null;
             RateLimitResetsAt = null;
             Win32ErrorCode = null;
+            RetryAbortStatus = null;
+            RetryAbortDelayMs = 0;
+            CleanupExited = new(TaskCreationOptions.RunContinuationsAsynchronously);
             PrimaryResult = null;
             PrimaryHeld = false;
             SteerTail = null;
@@ -3094,7 +3174,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         {
             if (AttemptResolved) return;
             AttemptResolved = true;
-            AttemptTcs.TrySetResult(new AttemptEnd(kind, result, ErrorText, RateLimitResetsAt, Win32ErrorCode));
+            AttemptTcs.TrySetResult(new AttemptEnd(kind, result, ErrorText, RateLimitResetsAt, Win32ErrorCode, RetryAbortStatus));
         }
     }
 }

@@ -1,14 +1,14 @@
 // FeatureStepDetails (GC-F7, план «Гант на „Хронологии“», макет feature-gantt-7) — блоки
 // «Приёмка», «Итог», «Время шага на оси фичи».
 //
-// Покрытие (критерии GC-F7): 4 критерия и 3 свидетельства → 3 «✓» и 1 «○» по criterionId,
+// Покрытие (критерии GC-F7): 4 критерия и 3 свидетельства → 3 Check и 1 Circle по criterionId,
 // а не по индексу; ленивость «Итога»: до монтирования запроса нет, после — ровно один,
 // без повторов при ререндере; задача без итога (hasResult=false) — без запроса и без блока;
 // «Итог» — только первая строка; отказ загрузки — текстом, а не пустотой; left/width хода —
 // ровно axisFrac (±0.01 %), цвета по виду хода; закрытая ось — без «сейчас»; ход за краем
 // окна не рисуется; «Показать интервалы» — только с колбэком; хвост — с маркером.
 //
-// Покрытие (доработка GC-F7R, ревью GC-R-F7): состояние критерия — скринридеру (у глифа
+// Покрытие (доработка GC-F7R, ревью GC-R-F7): состояние критерия — скринридеру (у значка
 // нет aria-hidden, рядом — скрытый текст «подтверждён/не подтверждён»); «Повторить» в отказе
 // на мобильном ≥ 40 px (на десктопе — кит xs); легенда называет живой ход и цвета токенами,
 // а не словами.
@@ -18,7 +18,7 @@
 // без тика ререндеры вертикаль не двигают (нет Date.now() в теле рендера); проп nowMs
 // приоритетнее хука — в том числе на тике.
 //
-// Мутации (в отчёте): (1) ✓/○ по индексу строки → тест приёмки красный; (2) запрос «Итога»
+// Мутации (в отчёте): (1) Check/Circle по индексу строки → тест приёмки красный; (2) запрос «Итога»
 // в теле компонента вместо эффекта → ленивость красная; (3) доля без axisFrac (своя арифметика)
 // → тест оси красный; (4) вместо useNow — useState(() => Date.now()) (замершее на монтирование)
 // → тест «живое» красное; Date.now() обратно в теле рендера → тест «без тика» красный;
@@ -104,8 +104,8 @@ afterEach(() => {
 
 // === «Приёмка» ===
 
-describe('«Приёмка»: ✓/○ по criterionId, а не по индексу', () => {
-  it('4 критерия и 3 свидетельства → 3 «✓» и 1 «○» (свидетельства в другом порядке)', () => {
+describe('«Приёмка»: Check/Circle по criterionId, а не по индексу', () => {
+  it('4 критерия и 3 свидетельства → 3 Check и 1 Circle (свидетельства в другом порядке)', () => {
     const id = nextId();
     // Полная задача в сторе → «Итог» не мешает (без результата — без блока и без запроса).
     upsertTaskLocal(fullTask(id));
@@ -122,17 +122,21 @@ describe('«Приёмка»: ✓/○ по criterionId, а не по индек�
       { criterionId: 'c1', how: 'тест', result: 'ок' },
     ];
     const { container } = renderItem({ taskId: id, acceptance, evidence });
+    // «✓/○»-глифы заменены lucide Check/Circle (M9): проверка — класс значка внутри
+    // того же span step-crit-glyph.
     const glyph = (critId: string): string => {
       const row = findNodeByAttr(container, 'data-testid', `step-crit-${critId}`);
       expect(row, `строки критерия ${critId} нет`).not.toBeNull();
       const g = findNodeByAttr(row!, 'data-testid', 'step-crit-glyph');
-      expect(g, `глифа критерия ${critId} нет`).not.toBeNull();
-      return textNodes(g!).join('');
+      expect(g, `значка критерия ${critId} нет`).not.toBeNull();
+      const svgs = (g as unknown as { querySelectorAll: (s: string) => { getAttribute(n: string): string | null }[] }).querySelectorAll('svg');
+      return svgs.map(s => s.getAttribute('class') ?? '').join(' ');
     };
-    expect(glyph('c1')).toBe('✓');
-    expect(glyph('c2')).toBe('✓');
-    expect(glyph('c3')).toBe('○');
-    expect(glyph('c4')).toBe('✓');
+    expect(glyph('c1')).toContain('lucide-check');
+    expect(glyph('c2')).toContain('lucide-check');
+    expect(glyph('c3')).toContain('lucide-circle');
+    expect(glyph('c3')).not.toContain('lucide-check');
+    expect(glyph('c4')).toContain('lucide-check');
   });
 
   it('состояние — скринридеру: у глифа нет aria-hidden, рядом — скрытый текст состояния', () => {

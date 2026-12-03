@@ -175,4 +175,24 @@ public class OneShotClaudeRunnerSubscriptionTests : IDisposable
         public List<SpendRecord> Records { get; } = [];
         public void Record(SpendRecord record) => Records.Add(record);
     }
+
+    // --- Потолки повторов CLI в фоне (разбор 2026-12-03) ---
+    // Фоновые one-shot действия обязаны получать те же потолки повторов, что и ход чата:
+    // иначе ClearEnv вычищает ручки, и CLI пережидает квотный 429 десятью повторами (минуты).
+    [Fact]
+    public void WithRetryCeilings_ДобавляетПотолкиКМаршрутуИБезМаршрута()
+    {
+        var config = TestConfig.Build(new Dictionary<string, string?> { ["LlmProviders:Retry:MaxRetries"] = "3" });
+        var runner = new OneShotClaudeRunner(new LlmProviderRegistry(config), TestLauncherFactory.Instance, config);
+
+        runner.WithRetryCeilings(null)["CLAUDE_CODE_MAX_RETRIES"].Should().Be("3");
+        var routed = runner.WithRetryCeilings(new Dictionary<string, string>
+        {
+            ["ANTHROPIC_BASE_URL"] = "https://example.invalid",
+            ["CLAUDE_CODE_MAX_RETRIES"] = "10",
+        });
+        routed["ANTHROPIC_BASE_URL"].Should().Be("https://example.invalid");
+        routed["CLAUDE_CODE_MAX_RETRIES"].Should().Be("3", "потолок сервера перебивает значение маршрута");
+        routed.Should().ContainKey("CLAUDE_CODE_OVERLOADED_RETRY_MAX_DELAY_MS");
+    }
 }

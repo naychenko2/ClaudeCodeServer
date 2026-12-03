@@ -12,6 +12,8 @@ import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { fmtReset } from '../../lib/rateLimit';
 import { COST_TIER_PILL } from '../../lib/costTiers';
 import { QuotaWindow, CountSegments, type QuotaWindowView } from './QuotaWindow';
+import { QuotaPlanBlock } from './QuotaPlanBlock';
+import type { PlanForecastDto } from '../../types';
 
 export interface PillSpec { label: string; tone: 'plain' | 'danger' | 'free' | 'warn' | 'info' | 'expensive' }
 
@@ -50,6 +52,14 @@ export interface HealthSpec {
   platformsTotal?: number | null;
 }
 
+// Что карточка получает для блока плана: сам план подписки (null — плана нет, блок
+// «План оплаты не задан.») и действия диалога. trend карточки — общий с графиком окна
+export interface QuotaPlanSpec {
+  plan: PlanForecastDto | null;
+  onEditPlan: () => void;
+  onNewPlan: () => void;
+}
+
 export interface ProviderCardData {
   key: string;
   name: string;
@@ -84,6 +94,9 @@ export interface ProviderCardData {
   // Досрочный сброс пометки (админ); undefined — кнопки нет. Промис — чтобы кнопка
   // держала «загрузку» до фактического ответа сервера
   onRecheckModel?: (model: string) => Promise<void>;
+  // Админский блок плана подписки (вариант Г): под окнами, перед хинтом. Не-админу
+  // не передаётся вовсе; план уже соединён по точному ключу (planForCard в QuotasTab)
+  plan?: QuotaPlanSpec;
   // === раскрытие ===
   expandable: boolean;
   countWindows?: QuotaWindowView[];  // count-окна сегментами (провайдеры)
@@ -353,6 +366,14 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
       {data.windows.length > 0 && (
         <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5 }}>
           {data.windows.map((w, i) => <QuotaWindow key={i} w={w} labelWidth={data.labelWidth} />)}
+        </div>
+      )}
+
+      {/* Блок плана подписки — под окнами, перед хинтом (макет «Г · Как дополнить
+          карточку подписки»). Клик внутри блока не должен раскрывать карточку */}
+      {data.plan && (
+        <div onClick={e => e.stopPropagation()}>
+          <QuotaPlanBlock plan={data.plan.plan} trend={data.trend} onEditPlan={data.plan.onEditPlan} onNewPlan={data.plan.onNewPlan} />
         </div>
       )}
 

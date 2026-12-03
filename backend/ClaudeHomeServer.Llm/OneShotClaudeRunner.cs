@@ -131,6 +131,20 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
         return (native, sub!.Key);
     }
 
+    // Env запуска = маршрут модели + потолки внутренних повторов CLI (LlmProviders:Retry), как в
+    // ходе чата (ClaudeSession). Без них фон шёл на дефолтных 10 повторах CLI: ClearEnv вычищает
+    // ручки повторов из окружения, а поставить их было некому — квотный 429 провайдера держал
+    // фоновое действие минутами, прежде чем CheapTextRunner уводил его дальше по цепочке
+    // (разбор 2026-12-03). Ручки идут ПОСЛЕ маршрута: ExtraEnv провайдера их не перебивает.
+    internal IReadOnlyDictionary<string, string> WithRetryCeilings(IReadOnlyDictionary<string, string>? routeEnv)
+    {
+        var env = routeEnv is null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(routeEnv, StringComparer.Ordinal);
+        foreach (var (k, v) in llmProviders.RetryCeilings) env[k] = v;
+        return env;
+    }
+
     public async Task<string> RunAsync(string prompt, string? model = null,
         TimeSpan? timeout = null, CancellationToken ct = default,
         string? ownerId = null, string? effort = null, string? label = null) =>
@@ -195,7 +209,8 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
         if (launcher.LocalModelsPaused && llmProviders.ResolveByModel(model) is { IsLocal: true } paused)
             throw new LocalEngineBusyException(paused.Key);
 
-        var (env, poolSubKey) = ResolveEnv(model);
+        var (routeEnv, poolSubKey) = ResolveEnv(model);
+        var env = WithRetryCeilings(routeEnv);
 
         // Отсчёт простоя — от ПОПЫТКИ хода, а не от успеха (как идл-пинг): это фактическая
         // активность аккаунта, идл-пинг по нему до следующего порога не нужен.

@@ -89,7 +89,7 @@ const TD_TOTAL: CSSProperties = { ...TD, borderTop: `2px solid ${C.border}`, fon
 
 // Ячейка меры: полоса 8 px от максимума колонки + значение (mono) + доля (макет .c-cell).
 const CELL: CSSProperties = { display: 'flex', alignItems: 'center', gap: SP.sm };
-const BAR: CSSProperties = { flex: 1, minWidth: 16, height: 8, borderRadius: R.max, background: C.bgSelected, overflow: 'hidden' };
+const BAR: CSSProperties = { flex: 1, minWidth: 16, height: SP.sm, borderRadius: R.max, background: C.bgSelected, overflow: 'hidden' };
 const VAL: CSSProperties = {
   fontFamily: FONT.mono, fontSize: FS.sm, fontWeight: 600,
   color: C.textHeading, minWidth: 72, textAlign: 'right', whiteSpace: 'nowrap',

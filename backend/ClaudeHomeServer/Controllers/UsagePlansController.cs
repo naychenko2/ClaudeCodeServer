@@ -166,18 +166,22 @@ public class UsagePlansController(
             // Резолвер читает только стор настроек, реестр и пул: внешних запросов и
             // арифметики прогноза у него нет — лёгкий ответ по-прежнему не зовёт ни Spend,
             // ни баланс.
-            if (!billing.ResolvePlanScope(p.Kind, p.Key, p).CanClosePeriod) continue;
+            var scope = billing.ResolvePlanScope(p.Kind, p.Key, p);
+            if (!scope.CanClosePeriod) continue;
             // Значения строки — из той же пары «дата + период», которую проверяет резолвер:
             // без неё нет ни строки, ни просрочки.
             if (p.NextPaymentDate is not DateOnly payDate || !ProviderPlanPeriods.TryParse(p.Period, out _))
                 continue;
             var daysUntil = payDate.DayNumber - today.DayNumber;
             if (daysUntil > 1) continue;
+            // modelVersion — из того же разреза scope: полоса подтверждает close-period по
+            // обеим версиям (updatedAt + modelVersion), как редактор по полному DTO. Без
+            // неё строка при выбранной модели давала бы 409 billing_conflict (вердикт F2 §1).
             due.Add(new ReminderItem(
                 p.Kind, p.Key,
                 string.IsNullOrWhiteSpace(p.DisplayName) ? p.Key : p.DisplayName,
                 payDate, p.Period!, p.AutoRenew ?? true, p.Amount, p.Currency, daysUntil,
-                p.UpdatedAt));
+                p.UpdatedAt, scope.ModelVersion));
         }
         due.Sort((a, b) => {
             var c = a.NextPaymentDate.CompareTo(b.NextPaymentDate);
@@ -253,6 +257,9 @@ public class UsagePlansController(
     // 0 — сегодня, 1 — завтра, <0 — просрочка. displayName — DisplayName плана, пусто — Key.
     // updatedAt — версия плана: подтверждение оплаты (close-period) идёт по ней, как и
     // правка; без версии полоса подтверждала вслепую и сдвигала дату дважды (вердикт F1 §3).
+    // modelVersion — версия настройки оплаты того же ключа (та, что отдал бы полный срез в
+    // PlanStatus.modelVersion): close-period полосы идёт по обеим версиям, как правка
+    // редактора; для аккаунтов Claude и без настройки — null, «версии нет» (вердикт F2 §1).
     public sealed record ReminderItem(
         string Kind,
         string Key,
@@ -263,5 +270,6 @@ public class UsagePlansController(
         double Amount,
         string? Currency,
         int DaysUntil,
-        DateTime UpdatedAt);
+        DateTime UpdatedAt,
+        DateTime? ModelVersion);
 }

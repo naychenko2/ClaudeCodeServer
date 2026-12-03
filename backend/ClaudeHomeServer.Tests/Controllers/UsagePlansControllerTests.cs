@@ -862,6 +862,14 @@ public class UsagePlansControllerTests
         // версия плана в строке напоминания: подтверждение оплаты (close-period) идёт по ней,
         // без неё полоса подтверждала вслепую и сдвигала дату дважды (вердикт F1 §3)
         AssertIsoUtc(due[2].GetProperty("updatedAt").GetString(), "due[].updatedAt");
+        // версия настройки — та же, что отдал бы полный срез в modelVersion: без неё
+        // close-period строки при выбранной модели давал бы 409 (вердикт F2 §1).
+        ParseUtc(due[0].GetProperty("modelVersion").GetString()!).Should().Be(mOverdue,
+            "provider-строка несёт версию своей настройки");
+        due[0].GetProperty("modelVersion").ValueKind.Should().NotBe(JsonValueKind.Null);
+        // аккаунт Claude: настройки оплаты нет — версии нет, это не «забыли заполнить».
+        due[2].GetProperty("modelVersion").ValueKind.Should().Be(JsonValueKind.Null,
+            "у аккаунта пула версии настройки не существует");
     }
 
     [Fact]
@@ -1105,6 +1113,50 @@ public class UsagePlansControllerTests
         (await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
             new { updatedAt = v, modelUpdatedAt = m1 }))
             .StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task ОбеВерсииЛёгкогоСреза_CloseИзПолосы_ИУдалениеРедактора_Без409() {
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "strip-close");
+        using var f = NewFactory(cfg);
+        var c = Admin(f);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var modelV = await ChooseModel(c, "strip-close", "subscription");
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/strip-close",
+            PlanBody("money", today, limit: 100, amount: 20, currency: "USD", modelUpdatedAt: modelV)))
+            .EnsureSuccessStatusCode();
+
+        // Действие полосы — только лёгкий срез: полоса полный DTO не читает и другой версии
+        // взять не может. Строка «сегодня» в неё попадает (daysUntil = 0).
+        var row = (await Reminder(c)).GetProperty("due").EnumerateArray()
+            .First(x => x.GetProperty("key").GetString() == "strip-close");
+        var planV = ParseUtc(row.GetProperty("updatedAt").GetString()!);
+        var rowModelV = ParseUtc(row.GetProperty("modelVersion").GetString()!);
+        rowModelV.Should().Be(modelV, "версия в строке полосы — та же, что в полном срезе");
+
+        // Подтверждение оплаты из версии строки: 200, дата сдвинута на период, закрытая
+        // строка есть. С одной updatedAt (как было в контракте до правки) здесь был бы
+        // 409 billing_conflict (вердикт F2 §1).
+        var close = await c.PostAsJsonAsync("/api/usage/plans/provider/strip-close/close-period",
+            new { updatedAt = planV, modelUpdatedAt = rowModelV });
+        close.StatusCode.Should().Be(HttpStatusCode.OK, "close-period из версий лёгкого среза");
+        var after = FindPlan(await close.Content.ReadFromJsonAsync<JsonElement>(), "strip-close");
+        after.GetProperty("nextPaymentDate").GetString()
+            .Should().Be(today.AddMonths(1).ToString("yyyy-MM-dd"), "сдвиг даты на период и есть действие");
+        after.GetProperty("closedPeriods").EnumerateArray().Should().HaveCount(1);
+
+        // Редактор читает полный срез: удаление по его двум версиям — 200, план и его
+        // история закрытых периодов gone.
+        var full = FindPlan(await Snapshot(c), "strip-close");
+        full.GetProperty("modelVersion").ValueKind.Should().NotBe(JsonValueKind.Null,
+            "полный DTO версию уже отдавал — сверяем её с версией строки");
+        ParseUtc(full.GetProperty("modelVersion").GetString()!).Should().Be(modelV);
+        var del = await DeleteWithVersion(c, "/api/usage/plans/provider/strip-close",
+            ParseUtc(full.GetProperty("updatedAt").GetString()!), ParseUtc(full.GetProperty("modelVersion").GetString()!));
+        del.StatusCode.Should().Be(HttpStatusCode.OK, "удаление из версий полного среза");
+        (await Snapshot(c)).GetProperty("plans").EnumerateArray()
+            .Should().NotContain(p => p.GetProperty("key").GetString() == "strip-close");
     }
 
     [Fact]

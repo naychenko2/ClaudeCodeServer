@@ -241,3 +241,14 @@ export function applyClosePeriod(resp: PlansResponse, kind: string, key: string)
   const row = (resp.plans ?? []).find(p => p.kind === kind && p.key === key);
   return row?.nextPaymentDate ?? null;
 }
+
+// Текст ошибки close-period для диалога (§4): машинный код сервера (plan_not_found,
+// plan_conflict) в текст не идёт — человек читает, что произошло и что делать. Диалог
+// остаётся открытым, данные не меняются: конец фразы об этом говорит прямо.
+// Неизвестный код (пусто/чужой) — общий текст: машинный код в интерфейс не просачивается.
+export function closePeriodErrorText(code?: string | null): string {
+  const reason = code === 'plan_not_found' ? 'план уже удалён или недоступен'
+    : code === 'plan_conflict' ? 'данные изменились — перечитайте планы'
+    : 'сервер не ответил';
+  return `Не удалось отметить оплату: ${reason}. Данные не изменились.`;
+}

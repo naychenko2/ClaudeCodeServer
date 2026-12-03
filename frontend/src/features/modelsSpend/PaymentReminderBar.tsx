@@ -21,7 +21,7 @@ import { spendApi } from '../spend/api';
 import type { PlanKind } from '../spend/types';
 import { formatAmount } from './plans';
 import {
-  applyClosePeriod, barLayout, formatDateFull, multiReminderView, nextPeriodDate,
+  applyClosePeriod, barLayout, closePeriodErrorText, formatDateFull, multiReminderView, nextPeriodDate,
   reminderCaption, reminderTone, singleReminderView, worstTone, type ReminderTone,
 } from './paymentReminder';
 import { usePaymentReminder } from './usePaymentReminder';
@@ -96,10 +96,8 @@ export function PaymentReminderBar() {
       refresh(); // внеочередной опрос: полоса уходит, если других поводов нет
     } catch (e) {
       if (confirmGenRef.current !== generation) return;
-      const reason = (e as { body?: { error?: string } }).body?.error
-        || (e as Error | null)?.message || 'сервер не ответил';
-      // Диалог остаётся открытым, данные не меняются (макет §4)
-      setConfirmError(`Не удалось отметить оплату: ${reason}. Данные не изменились.`);
+      // Машинный код (plan_not_found/…) в текст не идёт: человек читает маппер (§4)
+      setConfirmError(closePeriodErrorText((e as { body?: { error?: string } }).body?.error));
     }
   };
 
@@ -150,23 +148,20 @@ export function PaymentReminderBar() {
         </div>
 
         <div style={{ flexShrink: 0, display: 'flex', gap: SP.sm, justifyContent: layout.twoLine ? 'stretch' : 'flex-end', alignItems: 'center' }}>
-          {/* Подтверждение — только для одиночной оплаты; при нескольких — в разделе (§4) */}
+          {/* Подтверждение — только для одиночной оплаты; при нескольких — в разделе (§4).
+              Одна кнопка на всех ширинах: видится только различие fullWidth (≤600 — на всю
+              строку). aria-label — безусловный: на 601–1199 видимая подпись короткая
+              («Оплачено»), полный смысл («новый период» + имя плана) несёт только он. */}
           {view.confirmable && (
-            layout.ghostAsIcon ? (
-              <Button
-                variant="primary"
-                size="md"
-                fullWidth={layout.confirmFullWidth}
-                ariaLabel={`Оплачено — новый период: ${due.displayName}`}
-                onClick={openConfirm}
-              >
-                {layout.confirmLabel}
-              </Button>
-            ) : (
-              <Button variant="primary" size="md" onClick={openConfirm}>
-                {layout.confirmLabel}
-              </Button>
-            )
+            <Button
+              variant="primary"
+              size="md"
+              fullWidth={layout.confirmFullWidth}
+              ariaLabel={`Оплачено — новый период: ${due.displayName}`}
+              onClick={openConfirm}
+            >
+              {layout.confirmLabel}
+            </Button>
           )}
           {layout.ghostAsIcon ? (
             <IconButton size="lg" ariaLabel="Открыть планы провайдеров" title="Открыть планы" onClick={() => requestOpenModelsSpend('quotas')}>

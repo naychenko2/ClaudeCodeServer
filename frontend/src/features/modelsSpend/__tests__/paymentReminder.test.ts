@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
-  applyClosePeriod, barLayout, cacheCaption, cacheFresh, multiReminderView, nextPeriodDate,
-  parseCache, reminderCaption, reminderTone, shouldApply, singleReminderView, visibleDue, worstTone,
-  REMINDER_CACHE_TTL_MS, type ReminderCache,
+  applyClosePeriod, barLayout, cacheCaption, cacheFresh, closePeriodErrorText, multiReminderView,
+  nextPeriodDate, parseCache, reminderCaption, reminderTone, shouldApply, singleReminderView,
+  visibleDue, worstTone, REMINDER_CACHE_TTL_MS, type ReminderCache,
 } from '../paymentReminder';
 import type { PlanForecastDto, PlansResponse, ReminderDue } from '../../spend/types';
 
@@ -286,5 +286,32 @@ describe('applyClosePeriod — дата тоста из ответа close-perio
     // принятое поколение — своё
     expect(shouldApply(2, gen)).toBe(true);
     expect(shouldApply(1, gen) ? late : null).toBeNull();
+  });
+});
+
+describe('closePeriodErrorText — человечный текст ошибки (§4)', () => {
+  it('plan_not_found → «план уже удалён или недоступен», машинного кода в тексте нет', () => {
+    const t = closePeriodErrorText('plan_not_found');
+    expect(t).toBe('Не удалось отметить оплату: план уже удалён или недоступен. Данные не изменились.');
+    expect(t).not.toContain('plan_not_found');
+  });
+
+  it('plan_conflict → «данные изменились — перечитайте планы», кода в тексте нет', () => {
+    const t = closePeriodErrorText('plan_conflict');
+    expect(t).toBe('Не удалось отметить оплату: данные изменились — перечитайте планы. Данные не изменились.');
+    expect(t).not.toContain('plan_conflict');
+  });
+
+  it('неизвестный код и пусто — общий «сервер не ответил»: чужой код в текст не просачивается', () => {
+    expect(closePeriodErrorText('weird_code')).toBe('Не удалось отметить оплату: сервер не ответил. Данные не изменились.');
+    expect(closePeriodErrorText('')).toBe('Не удалось отметить оплату: сервер не ответил. Данные не изменились.');
+    expect(closePeriodErrorText(undefined)).toBe('Не удалось отметить оплату: сервер не ответил. Данные не изменились.');
+    expect(closePeriodErrorText(null)).toBe('Не удалось отметить оплату: сервер не ответил. Данные не изменились.');
+  });
+
+  it('инвариант фразы: любой код заканчивается «Данные не изменились.» — диалог открыт, данные целы', () => {
+    for (const code of ['plan_not_found', 'plan_conflict', 'weird', '', undefined, null]) {
+      expect(closePeriodErrorText(code).endsWith('Данные не изменились.')).toBe(true);
+    }
   });
 });

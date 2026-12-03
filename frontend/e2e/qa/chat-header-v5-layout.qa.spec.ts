@@ -8,6 +8,9 @@ import { api, collectConsoleErrors, login, seed, type Api } from './helpers';
 // заголовок центрирован (отклонение ≤1 px); контраст цвета заголовка ≥4,5:1 на фактическом
 // фоне; горизонтальное переполнение 0; цели идентичности ≥40×40, пересечений целей нет;
 // на 390 лишние теги уступают, строка не переносится.
+// Возврат R-Ф1 (Major 1): здесь же чат с персоной — слот идентичности в живом замере
+// (цель ≥40×40 при визуальном аватаре 28, ряд без переполнения). Живой ход с индикатором
+// на узкой шапке — замер Веры (в vitest форма держится числом k6.6).
 // Стенд: PLAYWRIGHT_BASE_URL (docs/operations/qa-stand.md). Запуск:
 //   run_tests kind=playwright target=frontend/e2e/qa files=["frontend/e2e/qa/chat-header-v5-layout.qa.spec.ts"]
 // Мутации (доказательство живости проверок — в копии дерева или здесь, в последнем тесте):
@@ -27,6 +30,8 @@ let namedChatId = '';
 let taggedChatId = '';
 let archivedChatId = '';
 let personalChatId = '';
+let personaChatId = '';
+let personaId = '';
 
 test.beforeAll(async ({ playwright, baseURL }) => {
   request = await playwright.request.newContext({ baseURL });
@@ -45,9 +50,14 @@ test.beforeAll(async ({ playwright, baseURL }) => {
   // Личный чат без имени: «Новый чат» + нет проекта/тегов → мета пустая
   const personal = await client.post<{ id: string }>('/api/chats', {});
   personalChatId = personal.id;
+  // Чат с персоной (возврат R-Ф1): слот идентичности живёт только в нём
+  personaId = (await client.post<{ id: string }>('/api/personas', { name: `${PREFIX}персона`, scope: 'project', projectId })).id;
+  personaChatId = (await client.post<{ id: string }>(`/api/personas/${personaId}/chats`, { projectId, name: `${PREFIX}персонный` })).id;
 });
 
 test.afterAll(async () => {
+  try { await client?.del(`/api/chats/${personaChatId}`); } catch { /* best-effort */ }
+  try { await client?.del(`/api/personas/${personaId}`); } catch { /* best-effort */ }
   try { await client?.del(`/api/chats/${personalChatId}`); } catch { /* best-effort */ }
   await seeded?.cleanup();
   await request?.dispose();
@@ -152,6 +162,20 @@ for (const width of [1280, 390]) {
       const m3 = await measureHeader(page);
       expect(m3!.failures, 'геометрия архивного чата').toEqual([]);
 
+      // Чат с персоной (возврат R-Ф1, Major 1): слот идентичности в живом замере —
+      // цель ≥40×40 (достроена паддингом, визуальный аватар 28), ряд без переполнения,
+      // пересечений целей нет; метa и контраст заголовка — как в проектном чате
+      await openChat(page, `/#/project/${projectId}/chat/${personaChatId}`, width, theme);
+      await expect(page.locator('[data-testid="chat-title"]')).toHaveText(`${PREFIX}персонный`);
+      const m5 = await measureHeader(page);
+      expect(m5, 'шапка чата с персоной найдена').toBeTruthy();
+      expect(m5!.height, `фактическая высота ≥ ${width === 390 ? 56 : 76} px`).toBeGreaterThanOrEqual(width === 390 ? 56 : 76);
+      expect(m5!.failures, 'геометрия чата с персоной').toEqual([]);
+      expect(m5!.smallTargets, 'цель идентичности в чате с персоной ≥40×40').toBe(0);
+      expect(m5!.crossings, 'пересекающихся целей нет').toBe(0);
+      expect(m5!.ratio, 'контраст заголовка в чате с персоной ≥4,5:1').toBeGreaterThanOrEqual(4.5);
+      expect(m5!.hasMeta, 'проектный чат с персоной имеет мета-строку').toBe(true);
+
       // Личный чат без имени: «Новый чат»; без проекта/тегов — мета пустая, второй строки
       // нет, заголовок центрирован по вертикали (Д6)
       await openChat(page, `/#/chats/${personalChatId}`, width, theme);
@@ -166,6 +190,37 @@ for (const width of [1280, 390]) {
     });
   }
 }
+
+// Возврат R-Ф1 (Major 3): при режиме 'system' смена темы ОС пересчитывает тон
+// заголовка без перезагрузки. Проект с cyan-тоном: на светлом фоне он обязан
+// подмешиваться (2,8:1), на тёмном — допустим сам (5,2:1). Прежний код (подписка
+// на сохранённый режим 'system') держал бы светлый смешанный тон на тёмном фоне —
+// контраст под 4,5:1, тест красный. Тему переключаем emulateMedia — без reload.
+test('смена системной темы ОС пересчитывает тон заголовка без перезагрузки', async ({ page }) => {
+  const errors = collectConsoleErrors(page);
+  const stamp = Date.now();
+  const cyanProject = await seeded.project(`${PREFIX}cyan-${stamp}`, `/tmp/${PREFIX}cyan-${stamp}`);
+  // цвет из палитры ('cyan') — тот же путь, что у ProjectManager: Icon.Color = ключ палитры
+  await client.put(`/api/projects/${cyanProject.id}`, { color: 'cyan' });
+  const cyanChatId = (await seeded.session(cyanProject.id, `${PREFIX}циан`)).id;
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.context().addInitScript(tk => localStorage.setItem('cc_token', tk as string), token);
+  await page.evaluate(() => localStorage.setItem('theme-mode', 'system'));
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto(`/#/project/${cyanProject.id}/chat/${cyanChatId}`);
+  await page.locator('[data-testid="chat-title"]').waitFor({ state: 'visible', timeout: 60_000 });
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const mLight = await measureHeader(page);
+  expect(mLight, 'шапка найдена').toBeTruthy();
+  expect(mLight!.ratio, 'светлая системная тема: тон доведён до 4,5:1').toBeGreaterThanOrEqual(4.5);
+
+  // Та же страница, тот же экземпляр: ОС уходит в тёмную — без навигации и reload.
+  // Прежний тон (смешанный под светлую) на тёмном фоне ниже порога — poll ждёт
+  // перерисовку и краснеет по таймауту, если подписка на эффективную тему не работает
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect.poll(async () => (await measureHeader(page))!.ratio, 'тон пересчитан под тёмную тему без перезагрузки').toBeGreaterThanOrEqual(4.5);
+  expect(errors, 'ошибок консоли нет').toEqual([]);
+});
 
 test('мутация эталона: подмена цвета заголовка на цвет фона ломает контраст', async ({ page }) => {
   await openChat(page, `/#/project/${projectId}/chat/${namedChatId}`, 1280, 'light');

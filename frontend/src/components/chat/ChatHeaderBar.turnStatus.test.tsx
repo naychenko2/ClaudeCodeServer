@@ -91,7 +91,7 @@ vi.mock('../../lib/projectActivity', () => ({
 }));
 
 import { installFakeDom, findNodeByAttr, mount, reactProps, textNodes, uninstallFakeDom } from './__tests__/fakeDom';
-import { ChatHeaderBar, META_COMPACT_W, META_COMPACT_W_IDENTITY, textW, TURN_DOT_W, TURN_TEXT_GAP, type CostStats, type FalCostStats } from './ChatHeaderBar';
+import { ChatHeaderBar, META_COMPACT_W, META_COMPACT_W_PERSONA, textW, TURN_DOT_W, TURN_TEXT_GAP, type CostStats, type FalCostStats } from './ChatHeaderBar';
 import { FS } from '../../lib/design';
 import type { GlifGenStats } from './glifStats';
 import type { ChatItem, Persona, Project, Session } from '../../types';
@@ -187,6 +187,22 @@ function findAll(container: any, testid: string): any[] {
   };
   walk(container);
   return out;
+}
+
+// Сужение типа узла (возврат R-Ф1 Major 2): findNodeByAttr отдаёт null, а
+// expect().toBeTruthy() типа не сужает — дальнейшие reactProps(node)/node.style
+// требуют несnull-узел. Хелпер бросает с тем же текстом, что был в expect
+type FoundNode = NonNullable<ReturnType<typeof findNodeByAttr>>;
+function mustNode(n: FoundNode | null, why: string): FoundNode {
+  if (!n) throw new Error(why);
+  return n;
+}
+// Обработчик нажатия на узле (тот же путь, что openSheet в «Шторке»): reactProps
+// отдаёт Record|null, сам обработчик — unknown — сужается один раз в вызове
+function clickOn(n: FoundNode, e: unknown = {}): void {
+  const p = reactProps(n) as Record<string, unknown> | null;
+  expect(p?.onClick, 'обработчик нажатия на месте').toBeTypeOf('function');
+  act(() => { (p!.onClick as (ev: unknown) => void)(e); });
 }
 
 const header = (over: Record<string, unknown>) => {
@@ -358,9 +374,8 @@ describe('V5+: мета — проект в обеих ширинах, перс�
     const events: { detail?: { url?: string } }[] = [];
     (globalThis as { window?: { addEventListener: Function } }).window!.addEventListener('cc-open-url', (e: { detail: { url: string } }) => { events.push(e); });
     const h = header({ project, persona: projectPersona });
-    const btn = findNodeByAttr(h.container, 'aria-label', 'Карточка персоны: Проектная');
-    expect(btn, 'аватар — кнопка с доступным именем').toBeTruthy();
-    act(() => { reactProps(btn).onClick({ stopPropagation: () => {} }); });
+    const btn = mustNode(findNodeByAttr(h.container, 'aria-label', 'Карточка персоны: Проектная'), 'аватар — кнопка с доступным именем');
+    clickOn(btn, { stopPropagation: () => {} });
     expect(events.length, 'открылась карточка персоны проекта').toBe(1);
     expect(events[0].detail?.url).toContain('/project/p-turn/persona/per-proj');
     act(() => { h.root.unmount(); });
@@ -370,26 +385,31 @@ describe('V5+: мета — проект в обеих ширинах, перс�
     const p1 = { id: 'per-k', name: 'Кира', scope: 'project', projectId: 'p-turn' } as Persona;
     const p2 = { id: 'per-e', name: 'Егор', scope: 'project', projectId: 'p-turn' } as Persona;
     const h = header({ project, participants: [p1, p2] });
-    const btn = findNodeByAttr(h.container, 'aria-label', 'Участники чата: Кира, Егор');
-    expect(btn, 'стек — кнопка с перечислением участников').toBeTruthy();
+    const btn = mustNode(findNodeByAttr(h.container, 'aria-label', 'Участники чата: Кира, Егор'), 'стек — кнопка с перечислением участников');
     expect(btn.style.minHeight, 'тач-цель стека ≥40 px').toBe('40px');
-    act(() => { reactProps(btn).onClick({ stopPropagation: () => {} }); });
+    clickOn(btn, { stopPropagation: () => {} });
     expect(textNodes(h.container).join(''), 'поповер состава открылся').toContain('Участники ·');
     act(() => { h.root.unmount(); });
   });
 
-  it('аватар персоны на мобиле — тач-цель TB.iconHitMobile (40), не прежний 28', () => {
+  it('аватар персоны на мобиле: тач-цель 40×40 достроена паддингом, визуальный аватар 28 (возврат R-Ф1)', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const h = header({ project, persona: projectPersona, isMobile: true });
-    const btn = findNodeByAttr(h.container, 'aria-label', 'Карточка персоны: Проектная');
-    expect(btn, 'аватар — кнопка и на мобиле').toBeTruthy();
+    const btn = mustNode(findNodeByAttr(h.container, 'aria-label', 'Карточка персоны: Проектная'), 'аватар — кнопка и на мобиле');
+    // Цель 40×40 — minHeight + паддинг кнопки; отрицательный маргин возвращает
+    // горизонтальный паддинг соседним зазорам: в ширину ряда слот берёт только
+    // видимую ширину аватара — тот же бюджет, что считает k6.6
     expect(btn.style.minHeight, 'тач-цель 40 px').toBe('40px');
+    expect(btn.style.padding, 'цель достроена паддингом').toBe('6px');
+    expect(btn.style.margin, 'паддинг возвращён соседним зазорам').toBe('-6px');
+    expect(btn.children[0].style.width, 'визуальный аватар 28').toBe('28px');
     act(() => { h.root.unmount(); });
   });
 });
 
 // Дефект 7921835b (QA-2, замер 16-chat-turn-360.png): на 360 мета-строка ограничена
-// остатком тач-зоны имени (27…76 px с идентичностью V5+), и несжимаемые подписи —
+// остатком тач-зоны имени (39…76 px с персоной, 49…76 с группой — возврат R-Ф1:
+// тач-цель идентичности больше не тратит ширину ряда), и несжимаемые подписи —
 // имя проекта и чипы тегов — съедали его целиком: [chat-turn-status] оставался в DOM с шириной 0.
 // Исправление (доработка после возврата QA-3 ae83d97f): на МОБИЛЕ (≤ MOBILE_MAX) во
 // время живого хода вся мета-строка принадлежит индикатору (состав мет уступает ему
@@ -412,7 +432,10 @@ describe('V5+: мета — проект в обеих ширинах, перс�
 //  • «вернуть планшетное ограничение» (гейт бюджета isMobile → isCompact) → к6.5
 //    краснеет: на 800 мету активного чата снова режет бюджет тач-зоны;
 //  • «вернуть полную форму на мобиле» (budgetW не учитывать) → к6.6 краснеет:
-//    видимый текст снова шире строки и выходит поверх Ctx и «Расхода».
+//    видимый текст снова шире строки и выходит поверх Ctx и «Расхода»;
+//  • «вернуть резерв идентичности по тач-цели» (META_COMPACT_W_PERSONA → 49,
+//    как было в V5+ до возврата) → к6.6 краснеет: несжимаемая короткая форма
+//    индикатора (37 px) снова не умещается в бюджет (27) — страж Major 1.
 describe('Мета-строка: бюджет тач-зоны только на мобиле — индикатор не уступает места, планшет не режется', () => {
   // Длинное имя чата живёт только в заголовке (V5+); мета — проект и теги.
   // Берём чат с именем, проектом и глобальной персоной — тот же состав, что в замере Веры
@@ -453,7 +476,7 @@ describe('Мета-строка: бюджет тач-зоны только на 
     expect(h.turn().length, 'индикатор хода не вытесняется из шапки').toBe(1);
     const text = textNodes(h.turn()[0]).join('');
     expect(text).toContain('идёт');
-    // На 360 строка — 27 px (с слотом идентичности V5+): полная форма в неё не входит,
+    // На 360 строка — 39 px (с слотом персоны): полная форма в неё не входит,
     // секунды и действия — в title индикатора (к6.6 меряет это числом)
     expect(text, 'полная форма не выходит за пределы строки').not.toContain('1 действие');
     expect(h.turn()[0].getAttribute('title'), 'детали статуса читаются в title').toContain('1 действие');
@@ -542,26 +565,32 @@ describe('Мета-строка: бюджет тач-зоны только на 
   // (120.8 px по замеру) лёг поверх пилюль Ctx и «Расход». Форма собирается по
   // фактической ширине строки — это правило меряется здесь числом: видимое обязано
   // быть короче строки, а не «резервироваться про запас».
+  // Возврат R-Ф1 (Major 1): тот же порядок чисел держит и нижнюю границу — самая
+  // короткая несжимаемая форма индикатора обязана умещаться в минимальном бюджете
+  // строки. Прежний резерв по тач-цели идентичности (49) оставлял 27 px при форме
+  // 37 px — индикатор физически не мог уместиться (тот же дефект 7921835b).
   it('к6.6 · 360: форма статуса — по ширине строки: видимое умещается в строке, детали — в title', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const h = header({ isMobile: true, session: namedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
     const el = h.turn()[0];
     // Физическая ширина мета-строки на мобиле — остаток тач-зоны имени (те же
-    // константы, из которых её считает раскладка): с слотом идентичности V5+
-    // (аватар-тач-цель TB.iconHitMobile + зазор) — 27 px
-    const lineW = META_COMPACT_W - META_COMPACT_W_IDENTITY;
-    expect(lineW, 'бюджет строки на 360 — 27 px').toBe(27);
-    // Видимый текст — короткая форма: самая короткая из существующих. С аватаром-
-    // тач-целью V5+ она по оценке не умещается в ХУДШЕМ случае тач-зоны (96 px) —
-    // это принято и проверяет живой замер Веры (e2e-спека), а не это число; здесь —
-    // что короче «идёт» индикатор не делает и полная форма не выбрана
+    // константы, из которых её считает раскладка): со слотом персоны — визуальный
+    // аватар 28 + зазор (тач-цель 40 — вне ширины ряда, возврат R-Ф1) — 39 px
+    const lineW = META_COMPACT_W - META_COMPACT_W_PERSONA;
+    expect(lineW, 'бюджет строки на 360 — 39 px').toBe(39);
+    // Страж нижней границы (возврат R-Ф1): несжимаемая короткая форма — точка +
+    // зазор + «идёт» — умещается в минимальный бюджет. «Вернуть резерв по тач-цели»
+    // (49) краснит здесь
+    expect(textW('идёт', FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'короткая форма умещается в строку').toBeLessThanOrEqual(lineW);
+    // Видимый текст — короткая форма: самая короткая из существующих; короче
+    // индикатор не делает и полную форму не выбрал
     const text = textNodes(el).join('');
     expect(text, 'видимый статус на мобиле').toBe('идёт');
     // Полная форма — в строку не входит (поэтому она и не видимая), но читается
     // в title: без этого статуса в шапке не было бы вовсе
     const full = el.getAttribute('title');
     expect(full, 'полная форма — в title индикатора').toContain('1 действие');
-    expect(textW(full, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'полная форма шире строки — возврат QA-3 краснит здесь').toBeGreaterThan(lineW);
+    expect(textW(full, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'полная форма шире строки — вот почему видимая короткая').toBeGreaterThan(lineW);
     act(() => { h.root.unmount(); });
   });
 });

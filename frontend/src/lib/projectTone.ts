@@ -3,12 +3,12 @@
 // Формула одна на весь продукт — та же, что у ProjectIcon: цвет из палитры
 // (project.icon.color), иначе детерминированный projectColor(id). Отдельный
 // модуль нужен, чтобы «цвет проекта» не считался по-своему в каждом месте.
-import { useMemo } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import type { Project } from '../types';
 import { agentDotColor } from '../components/AgentSelector';
 import { C } from './design';
 import { projectColor } from './tasks';
-import { useThemeMode } from './themeMode';
+import { getEffectiveTheme, subscribeThemeMode, type EffectiveTheme } from './themeMode';
 
 export function projectTone(project?: Project | null): string | null {
   if (!project) return null;
@@ -60,14 +60,18 @@ export function toneMixPercent(tone: string, heading: string, background: string
   return 100;
 }
 
-// Фактическое значение токена темы ('var(--c-…)') из computed-стиля. В SSR и в
-// тестовой среде computed-значения нет: globalThis.document может быть подменён
+// Фактическое значение токена темы ('var(--c-…)') из computed-стиля — и только когда
+// документ держит данную эффективную тему: applyTheme() опережает emit() (themeMode),
+// поэтому при перерисовке dataset.theme уже новый; если документ отстаёт от
+// эффективной темы — основания для расчёта нет, чтение считается отсутствующим.
+// В SSR и в тестовой среде computed-значения нет: globalThis.document может быть подменён
 // тестом, поэтому опираемся на getComputedStyle — его нет ровно там, где нет и
 // вычисленных значений; вызывающий получает C.textHeading (цвет без риска).
-function readThemeColor(token: string): string {
+function readThemeColor(token: string, theme: EffectiveTheme): string {
   const m = /^var\((--[^),\s]+)\)$/.exec(token.trim());
   if (!m || typeof getComputedStyle !== 'function') return '';
   try {
+    if (document.documentElement?.dataset?.theme !== theme) return '';
     return getComputedStyle(document.documentElement).getPropertyValue(m[1]).trim();
   } catch {
     return '';
@@ -76,22 +80,25 @@ function readThemeColor(token: string): string {
 
 // Тон заголовка чата: цвет проекта, доведённый подмешиванием C.textHeading до
 // 4,5:1 на фактическом фоне шапки (в светлой — затемняется, в тёмной — осветляется).
-// Без проекта — C.textHeading. Значение пересчитывается при смене темы (useThemeMode).
+// Без проекта — C.textHeading. Значение пересчитывается при смене темы — по
+// эффективной теме (подписка на getEffectiveTheme), а не по сохранённому режиму:
+// в 'system' смена темы ОС меняет снимок и перерисовывает вызывающего без
+// перезагрузки (возврат R-Ф1; прежний useThemeMode отдавал тот же снимок 'system').
 export function useTitleTone(project?: Project | null): string {
-  const mode = useThemeMode();
+  const theme = useSyncExternalStore(subscribeThemeMode, getEffectiveTheme, getEffectiveTheme);
   const tone = projectTone(project);
   return useMemo(() => {
     if (!tone) return C.textHeading;
     // Тон может быть var (agentDotColor отдаёт C.textMuted для неизвестного
     // цвета) — резолвим и его; без вычисленных значений (SSR) считаем нечего
-    const toneHex = HEX.test(tone) ? tone : readThemeColor(tone);
-    const heading = readThemeColor(C.textHeading);
-    const bg = readThemeColor(C.bgMain);
+    const toneHex = HEX.test(tone) ? tone : readThemeColor(tone, theme);
+    const heading = readThemeColor(C.textHeading, theme);
+    const bg = readThemeColor(C.bgMain, theme);
     if (!HEX.test(toneHex) || !HEX.test(heading) || !HEX.test(bg)) return C.textHeading;
     const mix = toneMixPercent(toneHex, heading, bg);
     // Исходный цвет допустим — он и остаётся (Д6: допустимый исходный не меняется)
     if (mix === null) return tone;
     if (mix >= 100) return C.textHeading;
     return `color-mix(in srgb, ${tone} ${100 - mix}%, ${C.textHeading})`;
-  }, [tone, mode]);
+  }, [tone, theme]);
 }

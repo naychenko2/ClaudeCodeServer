@@ -2,7 +2,8 @@
 // до 4,5:1 на фактическом фоне. Проверяются оба звена: чистая формула toneMixPercent
 // (по hex обеих тем из theme.css — реальных значений, не копий в тесте) и хук
 // useTitleTone (без проекта и без вычисленных значений темы — C.textHeading; с
-// проектом — тон из палитры, исходный цвет не меняется, когда он допустим).
+// проектом — тон из палитры, исходный цвет не меняется, когда он допустим; тон
+// считается по эффективной теме, а не по значениям документа — возврат R-Ф1).
 // Живой замер контраста на стенде — e2e/qa/chat-header-v5-layout.qa.spec.ts.
 
 import { readFileSync } from 'node:fs';
@@ -13,6 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { toneMixPercent, useTitleTone } from './projectTone';
 import { C } from './design';
 import { projectColor } from './tasks';
+import { getEffectiveTheme, setThemeMode } from './themeMode';
 import { agentDotColor } from '../components/AgentSelector';
 import type { Project } from '../types';
 
@@ -85,13 +87,22 @@ const renderTone = (project?: Project | null) => {
   return /data-tone="([^"]*)"/.exec(html)?.[1] ?? '';
 };
 
-const withTheme = (name: 'light' | 'dark') => {
-  // Подменяем computed-стиль на значения нужной темы — тот же путь, что в браузере
+const mockThemeDoc = (name: 'light' | 'dark') => {
+  // Состояние документа после applyTheme(): маркер темы на documentElement +
+  // вычисленные значения этой темы. Отдельно от setThemeMode — чтобы тест мог
+  // собрать и несогласованное состояние (документ держит чужую тему)
   const values: Record<string, string> = { '--c-bg-main': THEMES[name].bg, '--c-text-heading': THEMES[name].heading };
-  (globalThis as Record<string, unknown>).document = { documentElement: {} };
+  (globalThis as Record<string, unknown>).document = { documentElement: { dataset: { theme: name } } };
   (globalThis as Record<string, unknown>).getComputedStyle = () => ({
     getPropertyValue: (v: string) => values[v] ?? '',
   });
+};
+const withTheme = (name: 'light' | 'dark') => {
+  // Согласованное состояние, как в браузере после applyTheme()+emit(): setThemeMode
+  // сам применяет эффективную тему к документу (applyTheme опережает emit) — после
+  // него mock держит ровно ту тему, что вернёт getEffectiveTheme
+  mockThemeDoc(name);
+  setThemeMode(name);
 };
 afterEach(() => {
   delete (globalThis as Record<string, unknown>).document;
@@ -124,6 +135,23 @@ describe('useTitleTone: тон заголовка', () => {
     withTheme('dark');
     const tone = agentDotColor('cyan')!; // на тёмном фоне 5,2:1 — менять нечего
     expect(renderTone({ id: 'p1', name: 'П', rootPath: '', createdAt: '', updatedAt: '', icon: { kind: 'initials', color: 'cyan' } } as Project)).toBe(tone);
+  });
+
+  it('R-Ф1: тон считается по эффективной теме; документ с чужой темой — не основание', () => {
+    const cyanProject = { id: 'p1', name: 'П', rootPath: '', createdAt: '', updatedAt: '', icon: { kind: 'initials', color: 'cyan' } } as Project;
+    // Режим 'system' без тёмного сигнала ОС (matchMedia в тестовой среде нет) →
+    // эффективная тема светлая. Документ подменён ПОСЛЕ setThemeMode и держит
+    // тёмную тему — состояние несогласованности, которого в браузере не даёт
+    // applyTheme (он опережает emit): расчёт по чужим значениям запрещён — цвет
+    // без риска. Прежний код не сверял тему вовсе и считал бы по значениям документа
+    setThemeMode('system');
+    mockThemeDoc('dark');
+    expect(getEffectiveTheme()).toBe('light');
+    expect(renderTone(cyanProject)).toBe(C.textHeading);
+    // Тема применена — документ и эффективная тема совпали — тон считается по
+    // тёмным значениям (тот же результат, что в тесте «тёмная тема» выше)
+    setThemeMode('dark');
+    expect(renderTone(cyanProject)).toBe(agentDotColor('cyan')!);
   });
 
   it('без icon.color — резерв projectColor(id) проходит ту же границу', () => {

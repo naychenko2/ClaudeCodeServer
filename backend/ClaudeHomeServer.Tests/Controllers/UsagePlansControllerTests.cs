@@ -69,6 +69,16 @@ public class UsagePlansControllerTests
         string? currency = null, DateTime? updatedAt = null, bool? autoRenew = null) =>
         new { unit, period, nextPaymentDate = payDate, limit, remaining, amount, currency, updatedAt, autoRenew };
 
+    // DELETE с телом: версия хранимой правки (тот же контракт, что у фронта: api.ts
+    // несёт updatedAt на DELETE). null — «без версии».
+    private static Task<HttpResponseMessage> DeleteWithVersion(HttpClient c, string path, DateTime? updatedAt) {
+        var req = new HttpRequestMessage(HttpMethod.Delete, path) { Content = JsonContent.Create(new { updatedAt }) };
+        return c.SendAsync(req);
+    }
+
+    private static async Task<string> ErrorOf(HttpResponseMessage r) =>
+        (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString()!;
+
     private static async Task<JsonElement> Reminder(HttpClient c) =>
         await c.GetFromJsonAsync<JsonElement>("/api/usage/plans?scope=reminder");
 
@@ -225,12 +235,23 @@ public class UsagePlansControllerTests
         (await c.PutAsJsonAsync("/api/usage/plans/subscription/claude", PlanBody("quota", Today(30))))
             .StatusCode.Should().Be(HttpStatusCode.Conflict, "новый PUT без версии по существующему ключу");
 
-        (await c.DeleteAsync("/api/usage/plans/subscription/claude")).StatusCode.Should().Be(HttpStatusCode.OK);
+        // DELETE без версии и со старой (updatedAt — из правки до последней записи) —
+        // тоже не вслепую: 409, план остаётся (вердикт F1 §3).
+        (await DeleteWithVersion(c, "/api/usage/plans/subscription/claude", null))
+            .StatusCode.Should().Be(HttpStatusCode.Conflict, "DELETE без версии");
+        var current = ParseUtc(FindPlan(await Snapshot(c), "claude").GetProperty("updatedAt").GetString()!);
+        current.Should().NotBe(updatedAt, "правка уже подняла версию — старая не актуальна");
+        (await DeleteWithVersion(c, "/api/usage/plans/subscription/claude", updatedAt))
+            .StatusCode.Should().Be(HttpStatusCode.Conflict, "DELETE со старой версией");
+        (await Snapshot(c)).GetProperty("plans").EnumerateArray().Should().HaveCount(1, "отказ по версии ничего не сносит");
+
+        (await DeleteWithVersion(c, "/api/usage/plans/subscription/claude", current))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
         (await Snapshot(c)).GetProperty("plans").EnumerateArray().Should().BeEmpty();
 
-        // Удаление несуществующего — 404, а не молчаливый успех.
-        (await c.DeleteAsync("/api/usage/plans/subscription/claude")).StatusCode
-            .Should().Be(HttpStatusCode.NotFound);
+        // Удаление несуществующего — 404 (и с версией), а не молчаливый успех.
+        (await DeleteWithVersion(c, "/api/usage/plans/subscription/claude", current))
+            .StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
     // === /api/usage не получил плановых полей (форма не изменилась) ===
@@ -435,26 +456,173 @@ public class UsagePlansControllerTests
     }
 
     [Fact]
-    public async Task ClosePeriodИPutОдновременно_СтрокаПериодаНеТеряется() {
+    public async Task ClosePeriodИPutСоСтаройВерсией_СтрокаПериодаНеТеряется() {
         using var f = NewFactory();
         var c = Admin(f);
         (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100, amount: 20)))
             .EnsureSuccessStatusCode();
-        var staleVersion = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
+        var v0 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
+        // Одна правка с актуальной версией — чтобы были «старая» (v0) и «актуальная» (v1)
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100, amount: 20, updatedAt: v0)))
+            .EnsureSuccessStatusCode();
+        var v1 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
 
-        // PUT со старой версией и close-period без версии идут одновременно. В любом
-        // порядке (под файловым замком стора) закрытая строка периода остаётся: либо
-        // close дописывает её поверх правки, либо PUT уходит в 409, не затёрив её.
+        // Close-period с актуальной версией и PUT со старой идут одновременно. В любом
+        // порядке под файловым замком стора: старая правка — 409 без записи, close
+        // проходит — строка закрытого периода не теряется и не дублируется.
         var put = c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
-            PlanBody("money", Today(20), limit: 100, updatedAt: staleVersion));
-        var close = c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { });
-        await Task.WhenAll(put, close);
+            PlanBody("money", Today(20), limit: 100, amount: 25, updatedAt: v0));
+        var close = c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { updatedAt = v1 });
+        var putResp = await put;
+        var closeResp = await close;
 
-        // В любом порядке под замком остаётся ровно одна закрытая строка периода: close
-        // дописывает её поверх правки либо PUT уходит в 409, не затёрив её. Дата после
-        // сдвига зависит от порядка двух операций — она не критерий этого теста.
-        FindPlan(await Snapshot(c), "deepseek").GetProperty("closedPeriods").EnumerateArray()
-            .Should().HaveCount(1);
+        putResp.StatusCode.Should().Be(HttpStatusCode.Conflict, "старая версия больше не перезаписывает план");
+        (await ErrorOf(putResp)).Should().Be("plan_conflict");
+        closeResp.StatusCode.Should().Be(HttpStatusCode.OK, "актуальная версия close проходит при любом порядке гонки");
+
+        var plan = FindPlan(await Snapshot(c), "deepseek");
+        plan.GetProperty("closedPeriods").EnumerateArray().Should().HaveCount(1);
+        plan.GetProperty("amount").GetDouble().Should().Be(20.0, "отказавшаяся старая правка не оставила следов");
+    }
+
+    // === Версия для close-period (вердикт F1 §3): без неё или с устаревшей — 409 без записи ===
+
+    [Fact]
+    public async Task ClosePeriod_БезВерсии_409_ИСтаройВерсии_409_БезЗаписи() {
+        using var f = NewFactory();
+        var c = Admin(f);
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100, amount: 20)))
+            .EnsureSuccessStatusCode();
+        var v0 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
+
+        // Полоса раньше посылала close без версии («подтверждение вслепую») — теперь отказ.
+        var noVersion = await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { });
+        noVersion.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await ErrorOf(noVersion)).Should().Be("plan_conflict");
+
+        var stale = await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
+            new { updatedAt = v0.AddMinutes(-1) });
+        stale.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await ErrorOf(stale)).Should().Be("plan_conflict");
+
+        // Ни одно отвергнутое подтверждение не сдвинуло дату и не дописало строку:
+        // у незакрытого плана истории нет — null (план из этой же записи) или пустой список
+        var plan = FindPlan(await Snapshot(c), "deepseek");
+        var closed = plan.GetProperty("closedPeriods");
+        closed.ValueKind.Should().BeOneOf(JsonValueKind.Null, JsonValueKind.Array);
+        if (closed.ValueKind == JsonValueKind.Array)
+            closed.EnumerateArray().Should().BeEmpty();
+        plan.GetProperty("nextPaymentDate").GetString().Should().Be(Today().ToString("yyyy-MM-dd"));
+
+        // Актуальная версия — проходит: ровно одна строка и дата +1 период
+        (await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { updatedAt = v0 }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        plan = FindPlan(await Snapshot(c), "deepseek");
+        plan.GetProperty("closedPeriods").EnumerateArray().Should().HaveCount(1);
+        plan.GetProperty("nextPaymentDate").GetString()
+            .Should().Be(Today().AddMonths(1).ToString("yyyy-MM-dd"), "дата сдвинута ровно на один период");
+    }
+
+    [Fact]
+    public async Task ДваCloseОднойВерсией_РовноОдинДваСотка_ДатаПлюсОдинПериод_ОднаСтрока() {
+        using var f = NewFactory();
+        var c = Admin(f);
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100, amount: 20)))
+            .EnsureSuccessStatusCode();
+        var v = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
+
+        // Два подтверждения одного уведомления из разных вкладок — с одной версией
+        // (вердикт F1 §3). Под замком стора второе читает уже сдвинутый state:
+        // ровно один 200 и один 409, дата +1 период (не два), одна строка истории.
+        var responses = await Task.WhenAll(
+            c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { updatedAt = v }),
+            c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { updatedAt = v }));
+
+        responses.Count(r => r.StatusCode == HttpStatusCode.OK).Should().Be(1);
+        var conflict = responses.Single(r => r.StatusCode == HttpStatusCode.Conflict);
+        (await ErrorOf(conflict)).Should().Be("plan_conflict");
+
+        var plan = FindPlan(await Snapshot(c), "deepseek");
+        plan.GetProperty("closedPeriods").EnumerateArray().Should().HaveCount(1);
+        plan.GetProperty("nextPaymentDate").GetString()
+            .Should().Be(Today().AddMonths(1).ToString("yyyy-MM-dd"), "не на два периода");
+    }
+
+    // === Версия для DELETE (вердикт F1 §3): устаревшая — 409, план и история не тронуты ===
+
+    [Fact]
+    public async Task Delete_СоСтаройВерсией_409_ПланИИсторияНеТронуты_САктуальной_УдалёнСИсторией() {
+        using var f = NewFactory();
+        var c = Admin(f);
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100, amount: 20)))
+            .EnsureSuccessStatusCode();
+        var v0 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
+        (await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { updatedAt = v0 }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        var v1 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
+
+        // Удаление с устаревшего экрана (v0 — версия до close) не должно сносить более
+        // новый план вместе с его историей.
+        var stale = await DeleteWithVersion(c, "/api/usage/plans/provider/deepseek", v0);
+        stale.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await ErrorOf(stale)).Should().Be("plan_conflict");
+
+        var plan = FindPlan(await Snapshot(c), "deepseek");
+        plan.GetProperty("closedPeriods").EnumerateArray().Should().HaveCount(1, "отказ по версии не тронул план и его историю");
+        plan.GetProperty("nextPaymentDate").GetString().Should().Be(Today().AddMonths(1).ToString("yyyy-MM-dd"));
+
+        // Актуальная версия — удаляет (история уходит вместе с планом — макет)
+        (await DeleteWithVersion(c, "/api/usage/plans/provider/deepseek", v1))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        (await Snapshot(c)).GetProperty("plans").EnumerateArray().Should().BeEmpty();
+    }
+
+    // === PUT не теряет историю и не превращает расчётный остаток в ручной (вердикт F1 §2) ===
+
+    [Fact]
+    public async Task PutПослеCloseПериода_ИсторияЦела_ИПравкаСуммыПрошла() {
+        using var f = NewFactory();
+        var c = Admin(f);
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100, amount: 20)))
+            .EnsureSuccessStatusCode();
+        var v0 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
+        (await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { updatedAt = v0 }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        var afterClose = FindPlan(await Snapshot(c), "deepseek");
+        var v1 = ParseUtc(afterClose.GetProperty("updatedAt").GetString()!);
+        var nextDate = DateOnly.Parse(afterClose.GetProperty("nextPaymentDate").GetString()!, CultureInfo.InvariantCulture);
+
+        // Правка суммы с актуальной версией и полями из свежего GET
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", nextDate, limit: 100, amount: 25, currency: "USD", updatedAt: v1)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var plan = FindPlan(await Snapshot(c), "deepseek");
+        plan.GetProperty("amount").GetDouble().Should().Be(25.0);
+        plan.GetProperty("closedPeriods").EnumerateArray().Should().HaveCount(1,
+            "PUT раньше заменял запись целиком и история исчезала — теперь она сохраняется сервером");
+    }
+
+    [Fact]
+    public async Task PutБезРучногоОстатка_ПрежнийРучнойСохранён_НеРасчётный() {
+        // Сценарий вердикта F1 §2: лимит 100, ручной остаток 50. Правка только суммы
+        // (поля остатка не заявлены) — ручной остаётся 50, а не расчётные 60.
+        using var f = NewFactory();
+        var c = Admin(f);
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, remaining: 50, amount: 20, currency: "USD")))
+            .EnsureSuccessStatusCode();
+        var v0 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
+
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, amount: 25, currency: "USD", updatedAt: v0)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var plan = FindPlan(await Snapshot(c), "deepseek");
+        plan.GetProperty("amount").GetDouble().Should().Be(25.0);
+        plan.GetProperty("remaining").GetDouble().Should().Be(50.0,
+            "несказанный ручной остаток сохраняется; расчётный Limit − spent не становится ручным");
+        plan.GetProperty("remainingSource").GetString().Should().Be("manual");
     }
 
     // === scope=reminder: лёгкая ветка для глобальной полосы-напоминания (Б5) ===
@@ -524,6 +692,9 @@ public class UsagePlansControllerTests
         due[2].GetProperty("autoRenew").GetBoolean().Should().BeTrue();
         due[2].GetProperty("nextPaymentDate").GetString()
             .Should().Be(today.AddDays(1).ToString("yyyy-MM-dd"));
+        // версия плана в строке напоминания: подтверждение оплаты (close-period) идёт по ней,
+        // без неё полоса подтверждала вслепую и сдвигала дату дважды (вердикт F1 §3)
+        AssertIsoUtc(due[2].GetProperty("updatedAt").GetString(), "due[].updatedAt");
     }
 
     [Fact]

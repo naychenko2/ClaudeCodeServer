@@ -49,6 +49,9 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
     // Создать или заменить план. Для правки существующего updatedAt обязателен: это версия
     // оптимистической конкуренции (свежая — из GET). Расхождение с хранимым — 409
     // plan_conflict: чужая правка не перезаписывается вслепую. Новый план — без updatedAt.
+    // Тело правки несёт только поля формы: история закрытых периодов и несказанный ручной
+    // остаток сохраняются сервером в сторе (там же, где файловый замок) — правка суммы их
+    // не трогает, и расчётный остаток не становится ручным (финальный вердикт F1 §2).
     [HttpPut("{kind}/{key}")]
     public async Task<IActionResult> Upsert(string kind, string key,
         [FromBody] PlanUpsertRequest req, CancellationToken ct)
@@ -95,18 +98,22 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
 
     // Удалить план; история закрытых периодов этого плана уходит вместе с ним (подтверждение
     // — на фронте). Нет плана — 404, а не молчаливый успех: опечатка в ключе не должна
-    // выглядеть как «удалили».
+    // выглядеть как «удалили». Версия в теле обязательна, как у close-period: устаревшая
+    // или отсутствующая — 409 plan_conflict, план и его история не тронуты (вердикт F1 §3):
+    // удаление с устаревшего экрана не сносит более новый план.
     [HttpDelete("{kind}/{key}")]
-    public async Task<IActionResult> Delete(string kind, string key, CancellationToken ct)
+    public async Task<IActionResult> Delete(string kind, string key,
+        [FromBody] DeleteRequest? req, CancellationToken ct)
     {
-        if (!plans.TryDelete(kind, key, out var error))
+        if (!plans.TryDelete(kind, key, req?.UpdatedAt, out var error))
             return WriteError(error);
         return Ok(await plans.GetSnapshotAsync(ct));
     }
 
     // Явное действие «Оплачено — новый период»: строка закрытого периода с фактическими
     // значениями на момент закрытия + сдвиг даты оплаты на период. Сервер сам дату не
-    // двигает — этот сдвиг и есть действие (разрез §2.8.6).
+    // двигает — этот сдвиг и есть действие (разрез §2.8.6). Версия в теле обязательна:
+    // без неё или с устаревшей — 409 plan_conflict без записи (вердикт F1 §3).
     [HttpPost("{kind}/{key}/close-period")]
     public async Task<IActionResult> ClosePeriod(string kind, string key,
         [FromBody] ClosePeriodRequest? req, CancellationToken ct)
@@ -136,7 +143,8 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
             due.Add(new ReminderItem(
                 p.Kind, p.Key,
                 string.IsNullOrWhiteSpace(p.DisplayName) ? p.Key : p.DisplayName,
-                p.NextPaymentDate, p.Period, p.AutoRenew, p.Amount, p.Currency, daysUntil));
+                p.NextPaymentDate, p.Period, p.AutoRenew, p.Amount, p.Currency, daysUntil,
+                p.UpdatedAt));
         }
         due.Sort((a, b) => {
             var c = a.NextPaymentDate.CompareTo(b.NextPaymentDate);
@@ -177,6 +185,10 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
     // Измеренные значения периода собирает сервер, не клиент.
     public sealed record ClosePeriodRequest(DateTime? UpdatedAt);
 
+    // Тело DELETE: только версия хранимой правки (тот же клиент, что у close-period):
+    // удаление с устаревшей версии — конфликт, а не снос более нового плана (вердикт F1 §3).
+    public sealed record DeleteRequest(DateTime? UpdatedAt);
+
     // Ответ scope=reminder: строки «платим в ближайшие сутки» для глобальной полосы.
     // asOf — момент расчёта (ISO-UTC), today — дата UTC, по которой считается daysUntil;
     // totalDue — ровно due.Count; hasMore — загotovка пагинации (в v1 всегда false).
@@ -189,6 +201,8 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
 
     // Строка напоминания: daysUntil считает сервер (NextPaymentDate − today в UTC-датах);
     // 0 — сегодня, 1 — завтра, <0 — просрочка. displayName — DisplayName плана, пусто — Key.
+    // updatedAt — версия плана: подтверждение оплаты (close-period) идёт по ней, как и
+    // правка; без версии полоса подтверждала вслепую и сдвигала дату дважды (вердикт F1 §3).
     public sealed record ReminderItem(
         string Kind,
         string Key,
@@ -198,5 +212,6 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
         bool AutoRenew,
         double Amount,
         string? Currency,
-        int DaysUntil);
+        int DaysUntil,
+        DateTime UpdatedAt);
 }

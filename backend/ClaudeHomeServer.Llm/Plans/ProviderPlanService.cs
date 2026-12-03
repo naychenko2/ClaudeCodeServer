@@ -329,8 +329,10 @@ public sealed class ProviderPlanService(
     public bool TryUpsert(ProviderPlan plan, DateTime? expectedUpdatedAt, out string? error) =>
         store.TryUpsert(plan, expectedUpdatedAt, out error);
 
-    public bool TryDelete(string kind, string key, out string? error) =>
-        store.TryDelete(kind, key, out error);
+    // Версия — сквозная: контроллер принимает updatedAt из тела DELETE, стор проверяет её
+    // под файловым замком (файла планов).
+    public bool TryDelete(string kind, string key, DateTime? expectedUpdatedAt, out string? error) =>
+        store.TryDelete(kind, key, expectedUpdatedAt, out error);
 
     // «Оплачено — новый период»: measuredSpend и measuredQuotaAvg — фактический замер на
     // момент закрытия (тот же расчёт, что строит статус: расход по полному циклу, средняя

@@ -93,50 +93,74 @@ public class ProviderPlanStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task ClosePeriod_ГонкаДвухДействий_ДвеСтрокиИДатаPlusДваПериода()
+    public async Task ClosePeriod_ДваОднойВерсией_РовноОдинПроходит_ДатаПлюсОдинПериодОднаСтрока()
     {
         var store = Store();
         var p = Plan(nextPayment: new DateOnly(2026, 12, 15));
         store.TryUpsert(p, null, out _).Should().BeTrue();
 
-        // Два одновременных close-period: под файловым замком read-modify-write
-        // сериализуются целиком — первый закрывает [.., 15 дек.), второй — следующий
-        // цикл. Порядок захода в гонке не детерминирован, поэтому проверка — по составу.
-        var t1 = Task.Run(() => store.TryClosePeriod(
-            ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), 40.0, null, "ok", null, out _));
-        var t2 = Task.Run(() => store.TryClosePeriod(
-            ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 12, 15), 50.0, null, "ok", null, out _));
-        var ok1 = await t1;
-        var ok2 = await t2;
-        ok1.Should().BeTrue();
-        ok2.Should().BeTrue();
+        // Два подтверждения одного уведомления из разных вкладок — с одной и той же
+        // версией (финальный вердикт F1 §3). Под файловым замком второй читает уже
+        // сдвинутый state: его версия не совпадает — plan_conflict без записи.
+        // Итог детерминирован по составу: ровно один успех, дата +1 период, одна строка.
+        var t1 = Task.Run(() => {
+            var ok = store.TryClosePeriod(
+                ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), 40.0, null, "ok", p.UpdatedAt, out var err);
+            return (ok, err);
+        });
+        var t2 = Task.Run(() => {
+            var ok = store.TryClosePeriod(
+                ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), 50.0, null, "ok", p.UpdatedAt, out var err);
+            return (ok, err);
+        });
+        var (ok1, err1) = await t1;
+        var (ok2, err2) = await t2;
+
+        new[] { ok1, ok2 }.Count(x => x).Should().Be(1);
+        new[] { ok1, ok2 }.Count(x => !x).Should().Be(1);
+        new[] { err1, err2 }.Where(e => e is not null).Should().BeEquivalentTo([ProviderPlanStore.ConflictError]);
 
         var after = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
-        after.ClosedPeriods.Should().HaveCount(2);
-        // Дата сдвинута дважды по периоду: 15 дек. → 15 янв. → 15 фев.
-        after.NextPaymentDate.Should().Be(new DateOnly(2027, 2, 15));
-        // Обе строки на месте, значения — на момент своего закрытия
-        after.ClosedPeriods!.Select(c => c.End).Should().BeEquivalentTo(new[] { new DateOnly(2026, 12, 15), new DateOnly(2027, 1, 15) });
-        after.ClosedPeriods!.Select(c => c.MeasuredSpend).Should().BeEquivalentTo(new double?[] { 40.0, 50.0 });
+        after.ClosedPeriods.Should().HaveCount(1);
+        // Дата сдвинута ровно на один период: 15 дек. → 15 янв.
+        after.NextPaymentDate.Should().Be(new DateOnly(2027, 1, 15));
+        after.ClosedPeriods![0].End.Should().Be(new DateOnly(2026, 12, 15));
     }
 
     [Fact]
     public void ClosePeriod_ИсторияСПотолком24_СтараяСтрокаУходит()
     {
         var store = Store();
-        var p = Plan(nextPayment: new DateOnly(2026, 12, 15), period: ProviderPlanPeriods.Week);
-        store.TryUpsert(p, null, out _).Should().BeTrue();
+        // 24 строки истории заводятся сразу (не 24 реальных close: после каждого close
+        // версия обязана, а DateTime.UtcNow в плотном цикле может совпасть — не про
+        // этот тест). Дальше — одна настоящая close поверх полного списка.
+        var seeded = Plan(nextPayment: new DateOnly(2026, 12, 15), period: ProviderPlanPeriods.Week);
+        var history = new List<ProviderClosedPeriod>();
+        for (var i = 0; i < 24; i++)
+            history.Add(new ProviderClosedPeriod {
+                Start = new DateOnly(2026, 6, 2).AddDays(7 * i),
+                End = new DateOnly(2026, 6, 9).AddDays(7 * i),
+                Unit = ProviderPlanUnits.Money,
+            });
+        store.TryUpsert(new ProviderPlan {
+            Kind = seeded.Kind, Key = seeded.Key, Unit = seeded.Unit, Currency = seeded.Currency,
+            Amount = seeded.Amount, Period = seeded.Period, NextPaymentDate = seeded.NextPaymentDate,
+            Limit = seeded.Limit, AutoRenew = seeded.AutoRenew,
+            UpdatedAt = seeded.UpdatedAt, ClosedPeriods = history,
+        }, null, out _).Should().BeTrue();
 
-        for (var i = 0; i < 26; i++)
-            store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 12, 15), null, null, null, null, out _).Should().BeTrue();
+        store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 12, 8),
+            null, null, null, seeded.UpdatedAt, out _).Should().BeTrue();
 
         var after = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
         after.ClosedPeriods.Should().HaveCount(24); // потолок MaxClosedPeriods
-        after.ClosedPeriods![0].End.Should().Be(new DateOnly(2026, 12, 29)); // три самых старых срезаны
+        after.ClosedPeriods![0].End.Should().Be(new DateOnly(2026, 6, 16)); // самая старая срезана
+        after.ClosedPeriods![^1].End.Should().Be(new DateOnly(2026, 12, 15)); // новая — на месте, дата сдвинута на неделю
+        after.NextPaymentDate.Should().Be(new DateOnly(2026, 12, 22));
     }
 
     [Fact]
-    public void ClosePeriod_НетПлана_ИлиСтарыйUpdatedAt_ОтказБезПравкиФайла()
+    public void ClosePeriod_НетПлана_БезВерсииИлиСтарыйUpdatedAt_ОтказБезПравкиФайла()
     {
         var store = Store();
         store.TryClosePeriod(ProviderPlanKinds.Provider, "ghost", new DateOnly(2026, 12, 1), null, null, null, null, out var err1)
@@ -145,10 +169,21 @@ public class ProviderPlanStoreTests : IDisposable
 
         var p = Plan();
         store.TryUpsert(p, null, out _).Should().BeTrue();
+        var filePath = Path.Combine(_tempDir, "provider-plans.json");
+        var before = File.ReadAllText(filePath);
+
+        // Старая версия — конфликт (как было)
         store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), null, null, null,
             p.UpdatedAt.AddMinutes(-1), out var err2).Should().BeFalse();
         err2.Should().Be(ProviderPlanStore.ConflictError);
+
+        // И без версии — тоже конфликт: close без версии подтверждает вслепую (вердикт F1 §3)
+        store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15), null, null, null,
+            null, out var err3).Should().BeFalse();
+        err3.Should().Be(ProviderPlanStore.ConflictError);
+
         Store().Find(ProviderPlanKinds.Provider, "openrouter")!.ClosedPeriods.Should().BeEmpty();
+        File.ReadAllText(filePath).Should().Be(before, "отказ — файл не тронут");
     }
 
     [Fact]
@@ -172,6 +207,95 @@ public class ProviderPlanStoreTests : IDisposable
         // Кто вошёл в гонку вторым, тот прочитал правку первого под замком: в его снимке оба
         // плана, у первого — только свой. Сумма детерминирована: 3.
         (store1.All.Count + store2.All.Count).Should().Be(3);
+    }
+
+    [Fact]
+    public void Upsert_ПослеCloseПериода_ИсторияЦела_ИПравкаСуммыПрошла()
+    {
+        // Финальный вердикт F1 §2: close → правка суммы с актуальной версией.
+        // PUT раньше заменял запись целиком и история исчезала; теперь она сохраняется
+        // сервером под тем же файловым замком. Мутация «вместо existing.ClosedPeriods
+        // подставить plan.ClosedPeriods» здесь краснеет (история пустеет).
+        var store = Store();
+        var p = Plan(nextPayment: new DateOnly(2026, 12, 15));
+        store.TryUpsert(p, null, out _).Should().BeTrue();
+        store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15),
+            40.0, null, "ok", p.UpdatedAt, out _).Should().BeTrue();
+
+        var afterClose = store.Find(ProviderPlanKinds.Provider, "openrouter")!;
+        // Правка как с живого фронта: поля из свежего GET, сдвинутая дата — как есть
+        var edited = Plan(updatedAt: afterClose.UpdatedAt, amount: 20, nextPayment: afterClose.NextPaymentDate);
+        store.TryUpsert(edited, afterClose.UpdatedAt, out _).Should().BeTrue();
+
+        var reloaded = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
+        reloaded.Amount.Should().Be(20, "поля правки применяются");
+        reloaded.ClosedPeriods.Should().HaveCount(1, "история close-period не затёрта правкой");
+        reloaded.ClosedPeriods![0].End.Should().Be(new DateOnly(2026, 12, 15));
+        reloaded.NextPaymentDate.Should().Be(new DateOnly(2027, 1, 15), "сдвинутая дата правкой не откатывается");
+    }
+
+    [Fact]
+    public void Upsert_БезРучногоОстатка_ПрежнийРучнойСохранён_ЯвныйПерезаписывает()
+    {
+        // Финальный вердикт F1 §2: ручной остаток — только явное значение. PUT суммы
+        // без остатка не должен превращать расчётный Limit − spent в ручной: лимит 100,
+        // ручной 50 → после правки суммы ручной остаётся 50. Мутация «Remaining =
+        // plan.Remaining без ?? existing.Remaining» краснеет на Remaining.Should().Be(50).
+        var store = Store();
+        var p = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "openrouter", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Amount = 10, Period = ProviderPlanPeriods.Month,
+            NextPaymentDate = new DateOnly(2026, 12, 15), Limit = 100,
+            Remaining = 50, RemainingAsOf = new DateOnly(2026, 12, 1),
+            UpdatedAt = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc),
+        };
+        store.TryUpsert(p, null, out _).Should().BeTrue();
+
+        var sumEdit = Plan(updatedAt: p.UpdatedAt.AddMinutes(1), amount: 20); // остатка нет — не заявляли
+        store.TryUpsert(sumEdit, p.UpdatedAt, out _).Should().BeTrue();
+
+        var after = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
+        after.Amount.Should().Be(20);
+        after.Remaining.Should().Be(50, "несказанный ручной остаток сохраняется, а не становится расчётным 60");
+        after.RemainingAsOf.Should().Be(new DateOnly(2026, 12, 1), "дата фиксации живёт со своим остатком");
+
+        // Явный новый ручной — перезаписывает и значение, и дату
+        var withManual = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "openrouter", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Amount = 20, Period = ProviderPlanPeriods.Month,
+            NextPaymentDate = new DateOnly(2026, 12, 15), Limit = 100,
+            Remaining = 30, RemainingAsOf = new DateOnly(2026, 12, 2),
+            UpdatedAt = sumEdit.UpdatedAt,
+        };
+        store.TryUpsert(withManual, sumEdit.UpdatedAt, out _).Should().BeTrue();
+        var again = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
+        again.Remaining.Should().Be(30);
+        again.RemainingAsOf.Should().Be(new DateOnly(2026, 12, 2));
+    }
+
+    [Fact]
+    public void TryDelete_БезВерсииИлиСоСтарой_КонфликтБезПравки_САктуальной_УдалёнСИсторией()
+    {
+        // Финальный вердикт F1 §3: клиент передаёт updatedAt, контроллер раньше его
+        // игнорировал и сносил более новый план с историей. Теперь версия обязательна
+        // под замком: нет/устаревшая — conflict, план и история не тронуты.
+        var store = Store();
+        var p = Plan(nextPayment: new DateOnly(2026, 12, 15));
+        store.TryUpsert(p, null, out _).Should().BeTrue();
+        store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15),
+            40.0, null, "ok", p.UpdatedAt, out _).Should().BeTrue();
+        var current = store.Find(ProviderPlanKinds.Provider, "openrouter")!;
+        var filePath = Path.Combine(_tempDir, "provider-plans.json");
+        var before = File.ReadAllText(filePath);
+
+        store.TryDelete(ProviderPlanKinds.Provider, "openrouter", null, out var errNull).Should().BeFalse();
+        errNull.Should().Be(ProviderPlanStore.ConflictError);
+        store.TryDelete(ProviderPlanKinds.Provider, "openrouter", p.UpdatedAt, out var errStale).Should().BeFalse();
+        errStale.Should().Be(ProviderPlanStore.ConflictError);
+        File.ReadAllText(filePath).Should().Be(before, "отказ по версии — файл не тронут");
+
+        store.TryDelete(ProviderPlanKinds.Provider, "openrouter", current.UpdatedAt, out _).Should().BeTrue();
+        Store().All.Should().BeEmpty();
     }
 
     [Fact]

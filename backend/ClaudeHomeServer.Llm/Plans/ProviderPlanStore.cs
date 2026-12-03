@@ -55,6 +55,12 @@ public sealed class ProviderPlanStore
     // Создать или заменить план. expectedUpdatedAt (PUT) — оптимистическая конкуренция:
     // не совпадает с хранимым — ConflictError, файл не меняется. Новый план (expected null)
     // при уже существующем ключе не перезаписывает чужую правку вслепую: тоже ConflictError.
+    //
+    // Замена — не слепая перезапись записи: под тем же замком поля правки сливаются с
+    // хранимым. История закрытых периодов рождается только close-period и никогда не
+    // приходит в теле PUT — она сохраняется сервером (финальный вердикт F1 §2). Ручной
+    // остаток без значения — «не заявляли», а не «стерли»: прежнее ручное сохраняется, и
+    // расчётный Limit − spent не может стать ручным через правку другой суммы (§2).
     public bool TryUpsert(ProviderPlan plan, DateTime? expectedUpdatedAt, out string? error)
     {
         error = null;
@@ -81,9 +87,29 @@ public sealed class ProviderPlanStore
                 error = ConflictError;
                 return false;
             }
+            // Слияние под замком: правка несёт только свои поля — история и несказанный
+            // ручной остаток берутся из хранимого. RemainingAsOf живёт вместе со своим
+            // Remaining: новый ручной — новая дата фиксации, без нового — прежняя дата.
+            var merged = existing is null ? plan : new ProviderPlan {
+                Kind = plan.Kind,
+                Key = plan.Key,
+                DisplayName = plan.DisplayName,
+                Unit = plan.Unit,
+                Currency = plan.Currency,
+                Amount = plan.Amount,
+                Period = plan.Period,
+                NextPaymentDate = plan.NextPaymentDate,
+                Limit = plan.Limit,
+                Remaining = plan.Remaining ?? existing.Remaining,
+                RemainingAsOf = plan.Remaining is not null ? plan.RemainingAsOf : existing.RemainingAsOf,
+                AutoRenew = plan.AutoRenew,
+                UpdatedAt = plan.UpdatedAt,
+                UpdatedBy = plan.UpdatedBy,
+                ClosedPeriods = existing.ClosedPeriods,
+            };
             var next = existing is null
-                ? [.. prev, plan]
-                : prev.ConvertAll(p => ReferenceEquals(p, existing) ? plan : p);
+                ? [.. prev, merged]
+                : prev.ConvertAll(p => ReferenceEquals(p, existing) ? merged : p);
             if (!Persist(next)) {
                 error = "save_failed";
                 return false;
@@ -100,6 +126,10 @@ public sealed class ProviderPlanStore
     // не двигает, §2.8.6 — этот сдвиг и есть явное действие). История — потолок MaxClosedPeriods,
     // старая строка уходит. Значения лимита/суммы/утилизации — на момент закрытия: их позже
     // не восстановить.
+    //
+    // Версия обязательна: close — действие над конкретным состоянием плана. Без версии или
+    // с устаревшей — ConflictError без записи: два подтверждения одного уведомления из
+    // разных вкладок не сдвигают дату на два периода (финальный вердикт F1 §3).
     public bool TryClosePeriod(
         string kind, string key, DateOnly periodStart, double? measuredSpend, double? measuredQuotaAvg,
         string? verdictAtClose, DateTime? expectedUpdatedAt, out string? error)
@@ -114,7 +144,7 @@ public sealed class ProviderPlanStore
                 error = "plan_not_found";
                 return false;
             }
-            if (expectedUpdatedAt is not null && existing.UpdatedAt != expectedUpdatedAt) {
+            if (expectedUpdatedAt is null || existing.UpdatedAt != expectedUpdatedAt) {
                 error = ConflictError;
                 return false;
             }
@@ -165,7 +195,11 @@ public sealed class ProviderPlanStore
     // Удаление плана (DELETE контроллера, шаг Б4): под тем же замком — «plan_not_found», если
     // плана нет; история закрытых периодов уходит вместе с планом (макет: «История закрытых
     // периодов этого плана тоже удалится»).
-    public bool TryDelete(string kind, string key, out string? error)
+    //
+    // Версия обязательна, как у close-period: удаление без версии или с устаревшей —
+    // ConflictError без правки файла — иначе клиент с устаревшего экрана сносит более новый
+    // план вместе с его историей (финальный вердикт F1 §3).
+    public bool TryDelete(string kind, string key, DateTime? expectedUpdatedAt, out string? error)
     {
         error = null;
         var gate = FileGates.GetOrAdd(_storePath, static _ => new SemaphoreSlim(1, 1));
@@ -175,6 +209,10 @@ public sealed class ProviderPlanStore
             var existing = prev.FirstOrDefault(p => KeyEquals(p.Kind, kind) && KeyEquals(p.Key, key));
             if (existing is null) {
                 error = "plan_not_found";
+                return false;
+            }
+            if (expectedUpdatedAt is null || existing.UpdatedAt != expectedUpdatedAt) {
+                error = ConflictError;
                 return false;
             }
             var next = prev.Where(p => !ReferenceEquals(p, existing)).ToList();

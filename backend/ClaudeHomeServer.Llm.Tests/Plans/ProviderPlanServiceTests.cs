@@ -222,6 +222,126 @@ public class ProviderPlanServiceTests : IDisposable
         joined.Remaining.Should().BeApproximately(85, 1e-6); // 100 − (10+5)
     }
 
+    // === Темп: расход цикла и окно темпа (вердикт F1 §4) ===
+
+    // Фейковый ридер по датам: сумма возвращается только за даты запрошенного диапазона
+    // (включительно — контракт ридера). Позиции — смещение от сегодня: тест не знает календаря.
+    private sealed class FakeSpendByDate(params (int OffsetFromToday, double Usd)[] byDay) : ISpendProviderReader {
+        public IReadOnlyList<ProviderSpendBucket> SpendByProvider(DateOnly from, DateOnly to) {
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            return [.. byDay
+                .Where(d => { var day = today.AddDays(d.OffsetFromToday); return day >= from && day <= to; })
+                .Select(d => new ProviderSpendBucket("openrouter", 0, 0, 0, 0, d.Usd, 0, 0, 0, 0))];
+        }
+    }
+
+    [Fact]
+    public async Task РасходЦиклаНеПодменяетсяТемпомОкна_ОстатокПоЦиклу_ПрогнозПоТемпуОкна() {
+        // Лимит 100, расход цикла 40: 30 — в первой половине цикла (за окном темпа),
+        // 10 — внутри 7-дневного окна (5 точек × 2). Остаток = 100 − 40 = 60, а не 100 − 10 = 90;
+        // темп — по окну: 10/7/день → к оплате 60 − 10/7·12 ≈ 42,9 (42,9 % лимита).
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var svc = Service(
+            [Plan(ProviderPlanKinds.Provider, "openrouter", limit: 100, remaining: null,
+                nextPayment: today.AddDays(12))],
+            new FakeSpendByDate((-9, 30), (-5, 2), (-4, 2), (-3, 2), (-2, 2), (-1, 2)));
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+
+        status.RemainingSource.Should().Be("computed");
+        status.Remaining.Should().BeApproximately(60, 1e-6);
+        status.RateBasis.Should().Be("spend");
+        status.RateDays.Should().Be(7);
+        status.Verdict.Should().Be(PlanVerdicts.UnusedLimit);
+        status.UnusedShare.Should().BeApproximately((60.0 - 10.0 / 7.0 * 12.0) / 100.0, 1e-9);
+    }
+
+    [Fact]
+    public async Task ОкноТемпаЗажатоГраницамиЦикла_РасходПрошлогоЦиклаНеУчаствует() {
+        // Недельный цикл (оплата через 2 дня, Start = today−5): 7-дневное окно достало бы
+        // на день за начало цикла — расход того дня не входит ни в остаток, ни в темп
+        // (старый код from = today−7 брал его: остаток стал бы −10 вместо 90).
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var svc = Service(
+            [Plan(ProviderPlanKinds.Provider, "openrouter", limit: 100, remaining: null,
+                nextPayment: today.AddDays(2), period: ProviderPlanPeriods.Week)],
+            new FakeSpendByDate((-6, 100), (-3, 10)));
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+
+        status.RemainingSource.Should().Be("computed");
+        status.Remaining.Should().BeApproximately(90, 1e-6); // 100 − 10, строка today−6 — до Start
+        status.RateDays.Should().Be(6); // [Start, today] — сжатый началом цикла
+    }
+
+    // === Денежный темп в чужой валюте (вердикт F1 §5) ===
+
+    // Баланс с историей и выбираемой валютой: подмена IProviderBalanceService без HTTP.
+    private sealed class FakeBalanceWithHistory(string currency, params (int OffsetDays, double Value)[] snaps)
+        : IProviderBalanceService {
+        public LlmProviderConfig? GetSupported(string key) => null;
+        public Task<ProviderBalance?> GetAsync(string key, CancellationToken ct) =>
+            Task.FromResult<ProviderBalance?>(snaps.Length > 0
+                ? new ProviderBalance(true, currency, snaps[^1].Value.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                : null);
+        public IReadOnlyList<ProviderBalanceSnapshot> GetSnapshots(string key) =>
+            [.. snaps.Select(s => new ProviderBalanceSnapshot(
+                DateTime.UtcNow.AddDays(s.OffsetDays), s.Value, currency))];
+    }
+
+    [Fact]
+    public async Task БалансНеUsd_ПриПланеUSD_ОстатокНеИзБаланса_ВердиктВалютыРазошлись() {
+        // Провайдер отвечает RUB: денежный остаток плана в USD из него не берётся,
+        // арифметики нет — «валюты разошлись», сумм нет и вымышленных нет.
+        var svc = Service(
+            [Plan(ProviderPlanKinds.Provider, "openrouter", limit: 100, remaining: 80)],
+            balance: new FakeBalanceWithHistory("RUB", (-5, 7000.0), (-1, 6000.0)));
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+
+        status.Verdict.Should().Be(PlanVerdicts.CurrencyMismatch);
+        status.Remaining.Should().BeNull();
+        status.RemainingSource.Should().BeNullOrEmpty();
+    }
+
+    [Fact]
+    public async Task ПланБезВалюты_БалансНеUsd_НеАрифметика_РучнойОстатокЦел_ТемпаНет() {
+        // План валюту не заявлял, провайдер отвечает RUB: валютного сравнения нет, но и
+        // арифметики нет — RUB-остаток не становится остатком плана, RUB-ряд не даёт темпа.
+        var plan = Plan(ProviderPlanKinds.Provider, "openrouter", limit: 100, remaining: 80);
+        typeof(ProviderPlan).GetProperty("Currency")!.SetValue(plan, null);
+
+        var svc = Service([plan], balance: new FakeBalanceWithHistory("RUB", (-5, 7000.0), (-1, 6000.0)));
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+
+        status.Verdict.Should().NotBe(PlanVerdicts.CurrencyMismatch);
+        status.RemainingSource.Should().Be("manual"); // 7000 RUB в остаток плана не превращается
+        status.Remaining.Should().Be(80);
+        status.RateBasis.Should().BeNull(); // ряд чужой валюты в темп не идёт
+    }
+
+    [Fact]
+    public async Task РядБалансаСПополнением_РядНеОтвергнут_ОстатокПоБалансу_ТемпаНет() {
+        // Прежняя ветка «пополнение в ряду — темпа нет» отвергнута (вердикт F1 §4): ряд
+        // читается целиком. Итог честный: остаток — по балансу (не Limit − расход),
+        // чистое падение ряда отрицательное → «темпа нет» → «хватит» без даты исчерпания.
+        // Мутация «вернуть отказ по last > first»: здесь был бы InsufficientData.
+        var svc = Service(
+            [Plan(ProviderPlanKinds.Provider, "openrouter", limit: 100, remaining: null)],
+            balance: new FakeBalanceWithHistory("USD", (-9, 100.0), (-1, 60.0), (0, 120.0)));
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+
+        status.RemainingSource.Should().Be("balance");
+        status.Remaining.Should().Be(120);
+        status.RateBasis.Should().Be("balance");
+        status.RateDays.Should().Be(0); // темпа нет — дней темпа в статусе тоже нет
+        status.Verdict.Should().Be(PlanVerdicts.Ok);
+        status.RemainingAtPayment.Should().Be(120);
+        status.EtaDate.Should().BeNull();
+    }
+
     // === Квота по снимкам: отдельный показатель + прогноз окна ===
 
     // Снимки с ПРОШЛЫМ timestamp: Record пишет текущее время (троттлинг/ retention — его),
@@ -289,6 +409,43 @@ public class ProviderPlanServiceTests : IDisposable
         status.Verdict.Should().Be(PlanVerdicts.QuotaInsufficient);
         status.AvgPct.Should().BeNull();
         // …а прогноз текущего окна — отдельный показатель, он считается
+        status.WindowForecast.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task КвотаСредняяТолькоПоОплаченномуЦиклу_СнимкиДоЕгоНачалаНеУчаствуют() {
+        var now = DateTime.UtcNow;
+        var today = DateOnly.FromDateTime(now);
+        var payDate = today.AddDays(2); // недельный цикл [today−5, today+2)
+        var oldReset = now.AddDays(-6); // окно сброшено ДО начала цикла (today−5)
+        var doneReset = now.AddDays(-1); // завершённое окно ВНУТРИ оплаченного цикла
+        var curReset = now.AddDays(1); // текущее окно
+        // Retention usage — 8 дней: все снимки в пределах читаемого.
+        SeedUsageFile(
+            // Прошлая жизнь до этого плана: пик 0.95 — если попадёт в среднее, вердикт съедет.
+            ("sub-1", oldReset.AddHours(-2), 0.95, oldReset),
+            ("sub-1", oldReset.AddHours(-50), 0.90, oldReset),
+            // Завершённое окно внутри оплаченного цикла: пик 0.80.
+            ("sub-1", doneReset.AddHours(-100), 0.55, doneReset),
+            ("sub-1", doneReset.AddHours(-75), 0.65, doneReset),
+            ("sub-1", doneReset.AddHours(-50), 0.75, doneReset),
+            ("sub-1", doneReset.AddHours(-25), 0.80, doneReset),
+            // Текущее окно: в среднее не входит, в прогноз — входит.
+            ("sub-1", now.AddHours(-18), 0.10, curReset),
+            ("sub-1", now.AddHours(-12), 0.30, curReset),
+            ("sub-1", now.AddHours(-6), 0.50, curReset),
+            ("sub-1", now.AddHours(-2), 0.70, curReset));
+        var usage = new UsageService(Config());
+        var svc = Service([Plan(ProviderPlanKinds.Subscription, "sub-1", ProviderPlanUnits.Quota,
+            nextPayment: payDate, period: ProviderPlanPeriods.Week)], usage: usage);
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+
+        // Среднее — только 0.80: окно с пиком 0.95 сброшено до начала цикла, оно не участвует
+        // и его дни в AvgDays не входят (вердикт F1 §6).
+        status.Verdict.Should().Be(PlanVerdicts.QuotaExpected);
+        status.AvgPct.Should().BeApproximately(80.0, 1e-6);
+        // Прогноз текущего окна — отдельный показатель, он как есть.
         status.WindowForecast.Should().NotBeNull();
     }
 

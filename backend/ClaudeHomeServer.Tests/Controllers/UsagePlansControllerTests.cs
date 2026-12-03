@@ -140,6 +140,26 @@ public class UsagePlansControllerTests
     }
 
     [Fact]
+    public async Task НесовместнаяПараВидИЕдиница_Put400_ИПланНеСел() {
+        // provider+quota и subscription+money не имеют режима: прогноз по unit молча считал бы
+        // не то, что записано (план провайдера не бывает квотой, подписка — денежной),
+        // поэтому пара отвергается на входе (вердикт F1 §6).
+        using var f = NewFactory();
+        var c = Admin(f);
+
+        var providerQuota = await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("quota", Today()));
+        providerQuota.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await providerQuota.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString()
+            .Should().Be("Вид плана и единица несовместимы: план провайдера не бывает квотой, план подписки — денежным");
+
+        (await c.PutAsJsonAsync("/api/usage/plans/subscription/claude", PlanBody("money", Today(), limit: 100)))
+            .StatusCode.Should().Be(HttpStatusCode.BadRequest, "обратная пара отвергнута так же");
+
+        // ни одна отвергнутая запись не села: стора нет вообще
+        (await Snapshot(c)).GetProperty("plans").EnumerateArray().Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task ВалютаНеUsd_Put400_ТекстCurrencyMismatch_ИПланНеСел() {
         // Валюта плана вне разрешённой — отказ записи (400), а не запись с «разошедшимся»
         // прогнозом: текстом наружу машинный код — по нему фронт подсвечивает поле валюты.

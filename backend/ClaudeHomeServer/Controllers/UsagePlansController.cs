@@ -162,12 +162,15 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
         "plan_invalid" => BadRequest(new { error }),
         // Валюта плана вне разрешённой (не USD) — отказ записи, не арифметика прогноза.
         ProviderPlanStore.CurrencyError => BadRequest(new { error }),
+        // Несовместная пара вида и единицы — отказ записи на вход, а не режим на чтении (вердикт F1 §6).
+        ProviderPlanStore.KindUnitPairError => BadRequest(new { error }),
         _ => StatusCode(500, new { error }),
     };
 
     // Тело PUT: поля плана (составной ключ — в маршруте, не в теле) + updatedAt хранимой
     // правки для конкуренции. Единицы и валюты не смешиваются: money несёт Currency,
-    // quota — нет (валидатор стора это не ловит, но и фронт по макету их не даёт вместе).
+    // quota — нет; совместность пары вида и единицы держит стор (KindUnitPairError → 400),
+    // и фронт по макету таких пар не даёт вовсе.
     public sealed record PlanUpsertRequest(
         string? DisplayName,
         string? Unit,

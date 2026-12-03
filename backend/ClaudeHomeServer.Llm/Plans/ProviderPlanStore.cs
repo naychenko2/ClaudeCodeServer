@@ -24,6 +24,10 @@ public sealed class ProviderPlanStore
     // Валюта плана вне разрешённой (не USD) — отказ записи: денежный план в другой валюте
     // смешивался бы с темпом в USD (Spend/balance).
     public const string CurrencyError = "currency_mismatch";
+    // Несовместная пара вида и единицы (provider+quota, subscription+money) — отказ записи:
+    // режима у такой пары нет, прогноз по unit молча считал бы не то, что записано (вердикт F1 §6).
+    public const string KindUnitPairError =
+        "Вид плана и единица несовместимы: план провайдера не бывает квотой, план подписки — денежным";
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> FileGates =
         new(StringComparer.OrdinalIgnoreCase);
@@ -70,6 +74,10 @@ public sealed class ProviderPlanStore
         }
         if (!plan.HasValidCurrency()) {
             error = CurrencyError;
+            return false;
+        }
+        if (!plan.HasValidKindUnitPair()) {
+            error = KindUnitPairError;
             return false;
         }
         var gate = FileGates.GetOrAdd(_storePath, static _ => new SemaphoreSlim(1, 1));

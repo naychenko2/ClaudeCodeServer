@@ -76,7 +76,7 @@ public class PlanForecastTests
         var today = new DateOnly(2026, 12, 3);
         var f = PlanForecast.Predict(
             Plan(new DateOnly(2026, 12, 15), limit: 100, unit: ProviderPlanUnits.Money, currency: "RUB"),
-            today, balanceRemaining: null, balanceCurrency: null, spent: 30, rateDays: 10);
+            today, balanceRemaining: null, balanceCurrency: null, spentCycle: 30, spentRate: 30, rateDays: 10);
 
         f.Verdict.Should().Be(PlanVerdicts.CurrencyMismatch);
         f.Remaining.Should().BeNull();
@@ -90,7 +90,7 @@ public class PlanForecastTests
         var today = new DateOnly(2026, 12, 10);
         var f = PlanForecast.Predict(
             Plan(new DateOnly(2026, 12, 15), limit: 100, remaining: 20, currency: ""),
-            today, balanceRemaining: null, balanceCurrency: null, spent: 10, rateDays: 10);
+            today, balanceRemaining: null, balanceCurrency: null, spentCycle: 10, spentRate: 10, rateDays: 10);
 
         f.Verdict.Should().NotBe(PlanVerdicts.CurrencyMismatch);
         f.Remaining.Should().Be(20);
@@ -107,7 +107,7 @@ public class PlanForecastTests
         var today = new DateOnly(2026, 12, 10);
         var f = PlanForecast.Predict(
             Plan(new DateOnly(2026, 12, 15), limit: 100, currency: ""),
-            today, balanceRemaining: 70, balanceCurrency: "USD", spent: 10, rateDays: 10);
+            today, balanceRemaining: 70, balanceCurrency: "USD", spentCycle: 10, spentRate: 10, rateDays: 10);
 
         f.Verdict.Should().NotBe(PlanVerdicts.CurrencyMismatch);
         f.Remaining.Should().Be(70);
@@ -120,7 +120,7 @@ public class PlanForecastTests
     public void Predict_ДатаОплатыПрошла_Просрочено_НеАвтоЗакрытие()
     {
         var today = new DateOnly(2026, 12, 3);
-        var f = PlanForecast.Predict(Plan(new DateOnly(2026, 12, 1)), today, null, null, null, 0);
+        var f = PlanForecast.Predict(Plan(new DateOnly(2026, 12, 1)), today, null, null, null, null, 0);
 
         f.Verdict.Should().Be(PlanVerdicts.Overdue);
         f.EtaDate.Should().BeNull();
@@ -130,7 +130,7 @@ public class PlanForecastTests
     public void Predict_БезАвтопродления_ДатаПрошла_НеПродлевается()
     {
         var today = new DateOnly(2026, 12, 3);
-        var f = PlanForecast.Predict(Plan(new DateOnly(2026, 12, 1), autoRenew: false), today, null, null, null, 0);
+        var f = PlanForecast.Predict(Plan(new DateOnly(2026, 12, 1), autoRenew: false), today, null, null, null, null, 0);
 
         f.Verdict.Should().Be(PlanVerdicts.NotRenewed);
     }
@@ -141,7 +141,7 @@ public class PlanForecastTests
         // [start, end): today == end — цикл истёк целиком, план требует обновления в день
         // оплаты; «прошлый» статус начинается ровно на границе, а не после неё.
         var today = new DateOnly(2026, 12, 3);
-        var f = PlanForecast.Predict(Plan(today), today, null, null, null, 0);
+        var f = PlanForecast.Predict(Plan(today), today, null, null, null, null, 0);
 
         f.Verdict.Should().Be(PlanVerdicts.Overdue);
         f.EtaDate.Should().BeNull();
@@ -177,11 +177,11 @@ public class PlanForecastTests
     {
         var today = new DateOnly(2026, 12, 3);
         var noLimit = PlanForecast.Predict(Plan(new DateOnly(2026, 12, 15), limit: null, remaining: 10),
-            today, null, null, 5, 10);
+            today, null, null, 5, 5, 10);
         noLimit.Verdict.Should().Be(PlanVerdicts.NoForecast);
 
         var noRemaining = PlanForecast.Predict(Plan(new DateOnly(2026, 12, 15), limit: null, remaining: null),
-            today, null, null, null, 0);
+            today, null, null, null, null, 0);
         noRemaining.Verdict.Should().Be(PlanVerdicts.RemainingUnknown);
     }
 
@@ -190,7 +190,7 @@ public class PlanForecastTests
     {
         var today = new DateOnly(2026, 12, 3);
         var f = PlanForecast.Predict(Plan(new DateOnly(2026, 12, 15), currency: "USD"),
-            today, balanceRemaining: 70, balanceCurrency: "RUB", 10, 10);
+            today, balanceRemaining: 70, balanceCurrency: "RUB", 10, 10, 10);
 
         f.Verdict.Should().Be(PlanVerdicts.CurrencyMismatch);
         f.Remaining.Should().BeNull(); // сумм нет, и вымышленных нет
@@ -203,7 +203,7 @@ public class PlanForecastTests
     {
         var today = new DateOnly(2026, 12, 3);
         // Наблюдение 1 дня (<2) при полном цикле — вывод о сумме не делается.
-        var f = PlanForecast.Predict(Plan(new DateOnly(2026, 12, 15)), today, 80, null, 10, 1);
+        var f = PlanForecast.Predict(Plan(new DateOnly(2026, 12, 15)), today, 80, null, 10, 10, 1);
 
         f.Verdict.Should().Be(PlanVerdicts.InsufficientData);
         f.EtaDate.Should().BeNull();
@@ -216,7 +216,7 @@ public class PlanForecastTests
         // Недельный цикл только начался (оплата 9 дек. → старт 2 дек.): дней цикла прошло 1 —
         // предсказывать нечего.
         var f = PlanForecast.Predict(
-            Plan(new DateOnly(2026, 12, 9), ProviderPlanPeriods.Week), today, 80, null, 10, 10);
+            Plan(new DateOnly(2026, 12, 9), ProviderPlanPeriods.Week), today, 80, null, 10, 10, 10);
 
         f.Verdict.Should().Be(PlanVerdicts.InsufficientData);
     }
@@ -227,9 +227,25 @@ public class PlanForecastTests
     private static readonly DateOnly Pay = new(2026, 12, 15); // daysLeft = 12
 
     [Fact]
+    public void Predict_РасходОкнаНеПодменяетРасходЦикла_ОстатокПоЦиклу_ТемпПоОкну() {
+        // Лимит 100, расход цикла 40, расход окна 10 за 5 дней (вердикт F1 §4):
+        // остаток = 100 − 40 = 60 (не 100 − 10 = 90), темп = 10/5 = 2/день.
+        var f = PlanForecast.Predict(Plan(Pay), Today, null, null, 40, 10, 5);
+
+        f.Remaining.Should().Be(60);
+        f.RemainingSource.Should().Be("computed");
+        f.RatePerDay.Should().Be(2.0);
+        f.RateDays.Should().Be(5);
+        // к оплате 60 − 2·12 = 36 из 100 → «неиспользованный лимит»
+        f.RemainingAtPayment.Should().Be(36);
+        f.UnusedShare.Should().BeApproximately(0.36, 1e-9);
+        f.Verdict.Should().Be(PlanVerdicts.UnusedLimit);
+    }
+
+    [Fact]
     public void Predict_ТемпX10_КончитсяРаньшеОплаты_СДатой()
     {
-        var f = PlanForecast.Predict(Plan(Pay), Today, 30, null, 100, 10); // rate=10/день
+        var f = PlanForecast.Predict(Plan(Pay), Today, 30, null, 100, 100, 10); // rate=10/день
 
         f.Verdict.Should().Be(PlanVerdicts.ExhaustBeforePayment);
         f.EtaDate.Should().Be(Today.AddDays(3)); // 30/10 = 3 дня
@@ -239,7 +255,7 @@ public class PlanForecastTests
     [Fact]
     public void Predict_РовноДневнойТемп_ИсчерпаниеЗавтра()
     {
-        var f = PlanForecast.Predict(Plan(Pay), Today, 10, null, 100, 10); // rate=10/день, остаток ровно сутки
+        var f = PlanForecast.Predict(Plan(Pay), Today, 10, null, 100, 100, 10); // rate=10/день, остаток ровно сутки
 
         f.Verdict.Should().Be(PlanVerdicts.ExhaustBeforePayment);
         f.EtaDate.Should().Be(Today.AddDays(1)); // floor(10/10)=1 — исчерпание завтра
@@ -248,7 +264,7 @@ public class PlanForecastTests
     [Fact]
     public void Predict_ОстатокМеньшеДневногоТемпа_ИсчерпаниеСегодня()
     {
-        var f = PlanForecast.Predict(Plan(Pay), Today, 5, null, 100, 10); // rate=10, остаток полдня
+        var f = PlanForecast.Predict(Plan(Pay), Today, 5, null, 100, 100, 10); // rate=10, остаток полдня
 
         f.Verdict.Should().Be(PlanVerdicts.ExhaustBeforePayment);
         f.EtaDate.Should().Be(Today); // ceil(0.5)=1, минус сутки за границыю — сегодня
@@ -257,7 +273,7 @@ public class PlanForecastTests
     [Fact]
     public void Predict_ХватитБезЗапаса_Впритык_БезДаты()
     {
-        var f = PlanForecast.Predict(Plan(Pay), Today, 125, null, 100, 10); // к оплате ровно 5
+        var f = PlanForecast.Predict(Plan(Pay), Today, 125, null, 100, 100, 10); // к оплате ровно 5
 
         f.Verdict.Should().Be(PlanVerdicts.Tight);
         f.EtaDate.Should().BeNull();
@@ -267,7 +283,7 @@ public class PlanForecastTests
     [Fact]
     public void Predict_ОстанетсяМеньшеПятойЛимита_Хватит()
     {
-        var f = PlanForecast.Predict(Plan(Pay), Today, 139, null, 100, 10); // к оплате 19 из 100 (19% < 20%)
+        var f = PlanForecast.Predict(Plan(Pay), Today, 139, null, 100, 100, 10); // к оплате 19 из 100 (19% < 20%)
 
         f.Verdict.Should().Be(PlanVerdicts.Ok);
         f.EtaDate.Should().BeNull(); // дата исчерпания дальше оплаты — не выдумываем
@@ -277,7 +293,7 @@ public class PlanForecastTests
     [Fact]
     public void Predict_ОстанетсяЧетвертьЛимита_НеиспользованныйЛимит()
     {
-        var f = PlanForecast.Predict(Plan(Pay), Today, 150, null, 100, 10); // к оплате 30 из 100
+        var f = PlanForecast.Predict(Plan(Pay), Today, 150, null, 100, 100, 10); // к оплате 30 из 100
 
         f.Verdict.Should().Be(PlanVerdicts.UnusedLimit);
         f.UnusedShare.Should().BeApproximately(0.30, 1e-9);
@@ -287,7 +303,7 @@ public class PlanForecastTests
     public void Predict_ТемпаНет_ДатуНеВыдумывает_Хватит()
     {
         // Наблюдение есть, расхода нет (rate=0) — остаток не тает; даты исчерпания нет.
-        var f = PlanForecast.Predict(Plan(Pay), Today, 80, null, 0, 10);
+        var f = PlanForecast.Predict(Plan(Pay), Today, 80, null, 0, 0, 10);
 
         f.Verdict.Should().Be(PlanVerdicts.Ok);
         f.EtaDate.Should().BeNull();
@@ -297,7 +313,7 @@ public class PlanForecastTests
     [Fact]
     public void Predict_ОстатокУжеНулевой_ИсчерпанСегодня()
     {
-        var f = PlanForecast.Predict(Plan(Pay), Today, 0, null, 100, 10);
+        var f = PlanForecast.Predict(Plan(Pay), Today, 0, null, 100, 100, 10);
 
         f.Verdict.Should().Be(PlanVerdicts.ExhaustBeforePayment);
         f.EtaDate.Should().Be(Today);

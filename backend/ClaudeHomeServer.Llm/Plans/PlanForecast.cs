@@ -99,13 +99,16 @@ public static class PlanForecast
         return (null, "");
     }
 
-    // Прогноз по остатку и темпу. rateDays — сколько дней наблюдения за расходом (0 — нет
-    // данных); spent — расход за эти дни в единицах плана. balanceCurrency — валюта баланса
-    // провайдера (для money-планов с Currency); расхождение валют → «Валюты разошлись»,
-    // прогноз не считаем (деньги в разных валютах не складываются).
+    // Прогноз по остатку и темпу. spentCycle — расход с начала цикла [Start, End) в единицах
+    // плана: он уходит в расчётный остаток (Limit − spentCycle). spentRate — расход окна
+    // темпа за rateDays дней: он даёт темп. РАЗНЫЕ числа: расход окна не подменяет расход
+    // цикла в остатке, иначе остаток первой половины выглядел бы как весь цикл, потраченный
+    // по темпу окна (вердикт F1 §4). rateDays — сколько дней наблюдался темп (0 — нет данных).
+    // balanceCurrency — валюта баланса провайдера (для money-планов с Currency); расхождение
+    // валют → «Валюты разошлись», прогноз не считаем (деньги в разных валютах не складываются).
     public static MoneyForecast Predict(
         ProviderPlan plan, DateOnly today, double? balanceRemaining, string? balanceCurrency,
-        double? spent, int rateDays)
+        double? spentCycle, double? spentRate, int rateDays)
     {
         var cycle = PlanCycle.ForPeriod(plan.NextPaymentDate, plan.Period, today);
         var baseResult = new MoneyForecast {
@@ -123,9 +126,10 @@ public static class PlanForecast
 
         // Пустая валюта плана — валюта не заявлена (стор такие записи принимает):
         // сравнивать не с чем — это не «разошлись», ниже.
-        // Валюта баланса и плана — разные деньги: сумм нет, и вымышленных нет.
+        // Валюта баланса и плана — разные деньги: сумм нет, и вымышленных нет. Признак —
+        // сам ответ провайдера, а не взятый ли из него остаток: вызывающий чужую валюту
+        // в остаток не берёт, но разнобой остаётся видимым (вердикт F1 §5).
         if (plan.Unit == ProviderPlanUnits.Money
-            && balanceRemaining is not null
             && balanceCurrency is not null && !string.IsNullOrWhiteSpace(plan.Currency)
             && !string.Equals(balanceCurrency, plan.Currency, StringComparison.OrdinalIgnoreCase))
             return baseResult with { Verdict = PlanVerdicts.CurrencyMismatch };
@@ -137,7 +141,7 @@ public static class PlanForecast
             && !string.Equals(plan.Currency, "USD", StringComparison.OrdinalIgnoreCase))
             return baseResult with { Verdict = PlanVerdicts.CurrencyMismatch };
 
-        var (remainingOpt, source) = ResolveRemaining(plan, balanceRemaining, spent);
+        var (remainingOpt, source) = ResolveRemaining(plan, balanceRemaining, spentCycle);
         if (remainingOpt is not double remaining)
             return baseResult with { Verdict = PlanVerdicts.RemainingUnknown, RemainingSource = source };
         if (plan.Limit is not double limit || limit <= 0)
@@ -159,9 +163,9 @@ public static class PlanForecast
         if (rateDays < MinDataDays)
             return baseResult with { Verdict = PlanVerdicts.InsufficientData, Remaining = remaining, RemainingSource = source };
 
-        // Наблюдение есть, расхода нет (rate=0) — дату не выдумываем: при нулевом темпе
+        // Наблюдение есть, расхода в окне нет (rate=0) — дату не выдумываем: при нулевом темпе
         // остаток к оплате не уменьшается, «хватит» — без даты исчерпания.
-        if (spent is not double spentValue || spentValue <= 0)
+        if (spentRate is not double spentValue || spentValue <= 0)
             return baseResult with {
                 Verdict = PlanVerdicts.Ok,
                 RemainingAtPayment = remaining,

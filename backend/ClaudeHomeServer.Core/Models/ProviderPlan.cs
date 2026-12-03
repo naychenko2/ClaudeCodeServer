@@ -139,6 +139,19 @@ public sealed class ProviderPlan
         && ProviderPlanUnits.TryParse(Unit, out _)
         && ProviderPlanPeriods.TryParse(Period, out _);
 
+    // Вид плана и единица — совместимая пара (вердикт F1 §6): план провайдера не бывает
+    // квотой (окна квоты — свойство подписки, у провайдера окно — шкала % в балансе, не unit
+    // плана), план подписки не бывает денежным (подписку оплачивают деньгами, а план измеряет
+    // её утилизацией окон). Несовместная пара не имеет режима: прогноз по unit молча считал
+    // бы не то, что записано, — поэтому пара отвергается на входе, а не выбирается на чтении.
+    public bool HasValidKindUnitPair() {
+        if (!ProviderPlanKinds.TryParse(Kind, out var kind) || !ProviderPlanUnits.TryParse(Unit, out var unit))
+            return false;
+        return kind == ProviderPlanKinds.Provider
+            ? unit != ProviderPlanUnits.Quota
+            : unit != ProviderPlanUnits.Money;
+    }
+
     // Валюта плана — только USD (v1): темп измеряется в USD (Spend/balance), и денежный
     // план в другой валюте смешивал бы единицы. Для не-money валюта не нужна вовсе;
     // money без валюты — можно (прогноз по ручному остатку валивается), чужая валюта — нет.

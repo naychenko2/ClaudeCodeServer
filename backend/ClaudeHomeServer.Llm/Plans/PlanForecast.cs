@@ -128,6 +128,12 @@ public static class PlanForecast
             && !string.Equals(balanceCurrency, plan.Currency, StringComparison.OrdinalIgnoreCase))
             return baseResult with { Verdict = PlanVerdicts.CurrencyMismatch };
 
+        // План не в USD (записан до запрета): темп всегда измеряется в USD (Spend/balance) —
+        // вычитать его из лимита в другой валюте нельзя, арифметики нет.
+        if (plan.Unit == ProviderPlanUnits.Money && plan.Currency is not null
+            && !string.Equals(plan.Currency, "USD", StringComparison.OrdinalIgnoreCase))
+            return baseResult with { Verdict = PlanVerdicts.CurrencyMismatch };
+
         var (remainingOpt, source) = ResolveRemaining(plan, balanceRemaining, spent);
         if (remainingOpt is not double remaining)
             return baseResult with { Verdict = PlanVerdicts.RemainingUnknown, RemainingSource = source };

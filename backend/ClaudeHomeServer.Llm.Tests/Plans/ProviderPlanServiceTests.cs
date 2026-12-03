@@ -50,7 +50,7 @@ public class ProviderPlanServiceTests : IDisposable
 
     private ProviderPlanService Service(
         IEnumerable<ProviderPlan> plans, ISpendProviderReader? reader = null, UsageService? usage = null,
-        Dictionary<string, string?>? extra = null)
+        Dictionary<string, string?>? extra = null, IProviderBalanceService? balance = null)
     {
         var config = Config(extra);
         var store = new ProviderPlanStore(config);
@@ -60,9 +60,18 @@ public class ProviderPlanServiceTests : IDisposable
             store,
             new LlmProviderRegistry(config),
             new ClaudeSubscriptionPool(config),
-            new ProviderBalanceService(new NoHttpFactory(), new LlmProviderRegistry(config), config),
+            balance ?? new ProviderBalanceService(new NoHttpFactory(), new LlmProviderRegistry(config), config),
             usage ?? new UsageService(config),
             reader);
+    }
+
+    // Подмена баланса без HTTP: денежный остаток «50 USD» доступен всегда и для любого ключа.
+    private sealed class FakeBalance : IProviderBalanceService
+    {
+        public LlmProviderConfig? GetSupported(string key) => null;
+        public Task<ProviderBalance?> GetAsync(string key, CancellationToken ct) =>
+            Task.FromResult<ProviderBalance?>(new ProviderBalance(true, "USD", "50"));
+        public IReadOnlyList<ProviderBalanceSnapshot> GetSnapshots(string key) => [];
     }
 
     private sealed class NoHttpFactory : System.Net.Http.IHttpClientFactory
@@ -153,6 +162,34 @@ public class ProviderPlanServiceTests : IDisposable
         status.RemainingSource.Should().Be("manual");
         status.Remaining.Should().Be(80);
         status.EtaDate.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task TokensПланСДенежнымБалансом_ОстатокНеИзБаланса_ЕдиницыНеСмешиваются()
+    {
+        // Денежный баланс («50 USD») — не остаток плана в токенах: без границы по unit
+        // (мутация: убрать проверку в BuildStatusAsync) здесь стал бы remaining=50 source=balance,
+        // и формула смешала бы токены с долларами.
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "openrouter", ProviderPlanUnits.Tokens,
+            limit: 1000, remaining: 800)], balance: new FakeBalance());
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+
+        status.RemainingSource.Should().Be("manual");
+        status.Remaining.Should().Be(800);
+    }
+
+    [Fact]
+    public async Task MoneyПланСДенежнымБалансом_ОстатокИзБаланса_КакИПрежде()
+    {
+        // Тот же баланс, денежный план: приоритет не сломан — balance > manual.
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "openrouter", ProviderPlanUnits.Money,
+            limit: 100, remaining: 800)], balance: new FakeBalance());
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+
+        status.RemainingSource.Should().Be("balance");
+        status.Remaining.Should().Be(50);
     }
 
     [Fact]

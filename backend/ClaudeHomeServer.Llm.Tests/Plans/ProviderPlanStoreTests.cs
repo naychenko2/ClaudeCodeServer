@@ -32,12 +32,13 @@ public class ProviderPlanStoreTests : IDisposable
     private static ProviderPlan Plan(
         string key = "openrouter", DateOnly? nextPayment = null,
         string kind = ProviderPlanKinds.Provider, string period = ProviderPlanPeriods.Month,
-        DateTime? updatedAt = null, double amount = 10) => new()
+        DateTime? updatedAt = null, double amount = 10,
+        string unit = ProviderPlanUnits.Money, string? currency = "USD") => new()
     {
         Kind = kind,
         Key = key,
-        Unit = ProviderPlanUnits.Money,
-        Currency = "USD",
+        Unit = unit,
+        Currency = currency,
         Amount = amount,
         Period = period,
         NextPaymentDate = nextPayment ?? new DateOnly(2026, 12, 15),
@@ -148,6 +149,52 @@ public class ProviderPlanStoreTests : IDisposable
             p.UpdatedAt.AddMinutes(-1), out var err2).Should().BeFalse();
         err2.Should().Be(ProviderPlanStore.ConflictError);
         Store().Find(ProviderPlanKinds.Provider, "openrouter")!.ClosedPeriods.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ГонкаДвухUpsertРазныхКлючей_ОбаПланаВФайлеИВAll()
+    {
+        // Два параллельных писателя разных планов одного файла (два экземпляра стора —
+        // самый жёсткий случай: их снимки в памяти не общие). Замок по пути файла, следующий
+        // снимок читается под тем же замком — независимо от порядка в гонке, оба плана останутся.
+        // С замком по ключу плана (мутация) второй писатель пишет свой старый снимок целиком
+        // и затирает первый: в файле остаётся один план, а сумма снимков 1 — тест красный.
+        var store1 = Store();
+        var store2 = Store();
+
+        var t1 = Task.Run(() => store1.TryUpsert(Plan(key: "openrouter"), null, out _));
+        var t2 = Task.Run(() => store2.TryUpsert(Plan(key: "glm"), null, out _));
+        (await t1).Should().BeTrue();
+        (await t2).Should().BeTrue();
+
+        var after = Store(); // чтение с диска — общая почва
+        after.All.Select(p => p.Key).Should().BeEquivalentTo("openrouter", "glm");
+        // Кто вошёл в гонку вторым, тот прочитал правку первого под замком: в его снимке оба
+        // плана, у первого — только свой. Сумма детерминирована: 3.
+        (store1.All.Count + store2.All.Count).Should().Be(3);
+    }
+
+    [Fact]
+    public void TryUpsert_ДенежныйПланНевUSD_CurrencyMismatch_ФайлНеТронут()
+    {
+        var store = Store();
+        var filePath = Path.Combine(_tempDir, "provider-plans.json");
+
+        var rubles = Plan(key: "openrouter", currency: "RUB");
+        store.TryUpsert(rubles, null, out var err).Should().BeFalse();
+        err.Should().Be(ProviderPlanStore.CurrencyError);
+        store.All.Should().BeEmpty();
+        File.Exists(filePath).Should().BeFalse();
+
+        // Не-денежный план валюты не требует: tokens без валюты пишется как есть
+        store.TryUpsert(Plan(key: "glm", unit: ProviderPlanUnits.Tokens, currency: null),
+            null, out var err2).Should().BeTrue();
+        err2.Should().BeNull();
+
+        // Money без валюты — тоже пишется: валюта не указана, но и не чужая (прогноз по
+        // ручному остатку валивается). Отказываем только чужую валюту.
+        store.TryUpsert(Plan(key: "nomoney-cur", currency: null), null, out var err3).Should().BeTrue();
+        err3.Should().BeNull();
     }
 
     [Fact]

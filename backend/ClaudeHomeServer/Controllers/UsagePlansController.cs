@@ -150,6 +150,8 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
         ProviderPlanStore.ConflictError => StatusCode(409, new { error }),
         "plan_not_found" => NotFound(new { error }),
         "plan_invalid" => BadRequest(new { error }),
+        // Валюта плана вне разрешённой (не USD) — отказ записи, не арифметика прогноза.
+        ProviderPlanStore.CurrencyError => BadRequest(new { error }),
         _ => StatusCode(500, new { error }),
     };
 

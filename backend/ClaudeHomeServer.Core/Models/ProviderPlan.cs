@@ -139,6 +139,14 @@ public sealed class ProviderPlan
         && ProviderPlanUnits.TryParse(Unit, out _)
         && ProviderPlanPeriods.TryParse(Period, out _);
 
+    // Валюта плана — только USD (v1): темп измеряется в USD (Spend/balance), и денежный
+    // план в другой валюте смешивал бы единицы. Для не-money валюта не нужна вовсе;
+    // money без валюты — можно (прогноз по ручному остатку валивается), чужая валюта — нет.
+    public bool HasValidCurrency() =>
+        Unit != ProviderPlanUnits.Money
+        || string.IsNullOrWhiteSpace(Currency)
+        || string.Equals(Currency, "USD", StringComparison.OrdinalIgnoreCase);
+
     // Толерантное превращение записи с диска в доменную модель: unknown kind/unit/period —
     // false (стор пропускает такую запись с WARN, остальные читаются).
     public static bool TryFromRecord(ProviderPlanRecord record, out ProviderPlan plan)

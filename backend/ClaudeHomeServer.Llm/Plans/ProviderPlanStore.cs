@@ -10,15 +10,20 @@ namespace ClaudeHomeServer.Services.Llm.Plans;
 // памяти — неизменяемый список, при записи заменяется ЦЕЛИКОМ (образец LocalActionOverridesStore):
 // читатели никогда не видят полумутированного состояния и не нуждаются в блокировке.
 //
-// Запись — под файловым замком по пути (образец SubsystemUsageStore.FileGates): под ним же
-// идёт read-modify-write close-period, поэтому два одновременных действия над одним планом
-// сериализуются целиком, а не только перенос файла.
+// Запись — под ОДНИМ файловым замком по пути файла (образец SubsystemUsageStore.FileGates):
+// замок на весь provider-plans.json, а не на ключ плана — пишется весь снимок, и замок обязан
+// покрывать ровно то, что перезаписывается. Под тем же замом читается и следующий снимок
+// (read-modify-write): две параллельные правки разных планов сериализуются целиком, вторая
+// не затирает первую молча.
 //
 // Оптимистическая конкуренция PUT: клиент приносит updatedAt своей правки; расхождение с
 // хранимым — "plan_conflict", файл не меняется (никто не теряет правку молча).
 public sealed class ProviderPlanStore
 {
     public const string ConflictError = "plan_conflict";
+    // Валюта плана вне разрешённой (не USD) — отказ записи: денежный план в другой валюте
+    // смешивался бы с темпом в USD (Spend/balance).
+    public const string CurrencyError = "currency_mismatch";
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> FileGates =
         new(StringComparer.OrdinalIgnoreCase);
@@ -47,8 +52,6 @@ public sealed class ProviderPlanStore
 
     private static bool KeyEquals(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
-    private static string GateKey(string kind, string key) => $"{kind}\n{key}";
-
     // Создать или заменить план. expectedUpdatedAt (PUT) — оптимистическая конкуренция:
     // не совпадает с хранимым — ConflictError, файл не меняется. Новый план (expected null)
     // при уже существующем ключе не перезаписывает чужую правку вслепую: тоже ConflictError.
@@ -59,10 +62,16 @@ public sealed class ProviderPlanStore
             error = "plan_invalid";
             return false;
         }
-        var gate = FileGates.GetOrAdd(GateKey(plan.Kind, plan.Key), static _ => new SemaphoreSlim(1, 1));
+        if (!plan.HasValidCurrency()) {
+            error = CurrencyError;
+            return false;
+        }
+        var gate = FileGates.GetOrAdd(_storePath, static _ => new SemaphoreSlim(1, 1));
         gate.Wait();
         try {
-            var prev = _plans;
+            // Снимок читается под тем же замом, под которым пишется: параллельная правка
+            // другого плана уже в нём — потеря правки невозможна при любом порядке гонки.
+            var prev = ReadSnapshot();
             var existing = prev.FirstOrDefault(p => KeyEquals(p.Kind, plan.Kind) && KeyEquals(p.Key, plan.Key));
             if (expectedUpdatedAt is not null && existing?.UpdatedAt != expectedUpdatedAt) {
                 error = ConflictError;
@@ -96,10 +105,10 @@ public sealed class ProviderPlanStore
         string? verdictAtClose, DateTime? expectedUpdatedAt, out string? error)
     {
         error = null;
-        var gate = FileGates.GetOrAdd(GateKey(kind, key), static _ => new SemaphoreSlim(1, 1));
+        var gate = FileGates.GetOrAdd(_storePath, static _ => new SemaphoreSlim(1, 1));
         gate.Wait();
         try {
-            var prev = _plans;
+            var prev = ReadSnapshot();
             var existing = prev.FirstOrDefault(p => KeyEquals(p.Kind, kind) && KeyEquals(p.Key, key));
             if (existing is null) {
                 error = "plan_not_found";
@@ -159,10 +168,10 @@ public sealed class ProviderPlanStore
     public bool TryDelete(string kind, string key, out string? error)
     {
         error = null;
-        var gate = FileGates.GetOrAdd(GateKey(kind, key), static _ => new SemaphoreSlim(1, 1));
+        var gate = FileGates.GetOrAdd(_storePath, static _ => new SemaphoreSlim(1, 1));
         gate.Wait();
         try {
-            var prev = _plans;
+            var prev = ReadSnapshot();
             var existing = prev.FirstOrDefault(p => KeyEquals(p.Kind, kind) && KeyEquals(p.Key, key));
             if (existing is null) {
                 error = "plan_not_found";
@@ -191,10 +200,15 @@ public sealed class ProviderPlanStore
         }
     }
 
-    private void Load()
+    private void Load() => _plans = ReadSnapshot();
+
+    // Чтение снимка с диска — тот же разбор, что при старте. Вызывается под файловым замом
+    // пути: read-modify-write строит следующий список из актуального содержимого файла,
+    // а не из снимка, застывшего в памяти этого экземпляра.
+    private List<ProviderPlan> ReadSnapshot()
     {
         var records = JsonFileStore.Load<List<ProviderPlanRecord>>(_storePath, _opts, _log);
-        if (records is null) return;
+        if (records is null) return [];
         var plans = new List<ProviderPlan>(records.Count);
         foreach (var r in records) {
             // Неизвестный kind/unit/period не роняет чтение файла: запись пропускается с WARN,
@@ -202,6 +216,6 @@ public sealed class ProviderPlanStore
             if (ProviderPlan.TryFromRecord(r, out var plan)) plans.Add(plan);
             else _log?.LogWarning("планы провайдеров: запись с неизвестным kind/unit/period пропущена (key={Key})", r.Key);
         }
-        _plans = plans;
+        return plans;
     }
 }

@@ -53,6 +53,36 @@ public class PlanForecastTests
         week.DaysElapsed.Should().Be(3);
     }
 
+    // === Единицы и валюта ===
+
+    [Fact]
+    public void ResolveRemaining_ПланВТокенах_ЕдиницНеСмотрит_ГраницуБалансаДержитВызывающий()
+    {
+        // Чистая функция единиц не различает: USD-баланс в tokens-план не должен приносить
+        // вызывающий (ProviderPlanService берёт баланс только для unit=money). Этот тест
+        // держит контракт функции: без проверки unit — что и ждёт вызывающий.
+        var tokens = Plan(new DateOnly(2026, 12, 15), unit: ProviderPlanUnits.Tokens, currency: null);
+        var r = PlanForecast.ResolveRemaining(tokens, balanceRemaining: 50, spentInCycle: null);
+        r.Remaining.Should().Be(50);
+        r.Source.Should().Be("balance");
+    }
+
+    [Fact]
+    public void Predict_ЛимитНевUSD_ТемпИзUSDНеВычитается_CurrencyMismatch()
+    {
+        // План, записанный до запрета валюты (старый файл): темп всегда измеряется в USD
+        // (Spend/balance), лимит — в RUB: арифметики нет даже при полном наборе данных,
+        // и вымышленных сумм нет.
+        var today = new DateOnly(2026, 12, 3);
+        var f = PlanForecast.Predict(
+            Plan(new DateOnly(2026, 12, 15), limit: 100, unit: ProviderPlanUnits.Money, currency: "RUB"),
+            today, balanceRemaining: null, balanceCurrency: null, spent: 30, rateDays: 10);
+
+        f.Verdict.Should().Be(PlanVerdicts.CurrencyMismatch);
+        f.Remaining.Should().BeNull();
+        f.RatePerDay.Should().BeNull();
+    }
+
     // === Просрочка и непродление ===
 
     [Fact]

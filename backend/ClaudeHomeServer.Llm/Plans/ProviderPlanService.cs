@@ -67,7 +67,10 @@ public sealed class ProviderPlanService(
     ProviderPlanStore store,
     LlmProviderRegistry providers,
     ClaudeSubscriptionPool pool,
-    ProviderBalanceService balance,
+    // Интерфейс, не конкретный класс: единственное, что сервис берёт у баланса, — контракт
+    // IProviderBalanceService (в DI — форвард на тот же синглтон). Тестам пробы единиц
+    // нужна подмена баланса без HTTP.
+    IProviderBalanceService balance,
     UsageService usage,
     ISpendProviderReader? spendReader = null)
 {
@@ -151,11 +154,13 @@ public sealed class ProviderPlanService(
         var isProvider = plan.Kind == ProviderPlanKinds.Provider;
 
         // Остаток по приоритету: баланс > ручной > расчётный. Баланс берётся только у
-        // provider-плана и только денежный: IsQuota — процент/счётчик провайдера, к деньгам
-        // плана он не применяется (единицы не смешиваются).
+        // provider-плана и только денежный: IsQuota — процент/счётчик провайдера, а денежный
+        // баланс — USD: к плану в токенах/запросах он не применяется (единицы не смешиваются,
+        // иначе tokens-план получал бы остаток «50 USD»).
+        var useBalance = isProvider && plan.Unit == ProviderPlanUnits.Money;
         ProviderBalance? balanceData = null;
         double? balanceRemaining = null;
-        if (isProvider) {
+        if (useBalance) {
             try {
                 balanceData = await balance.GetAsync(plan.Key, ct);
             } catch { /* отказ сервиса — как отказ провайдера: remainingUnknown наружу */ }
@@ -171,10 +176,12 @@ public sealed class ProviderPlanService(
 
         // Темп money/tokens/requests: сначала по падению баланса (≥2 точки в цикле без
         // пополнений), иначе по расходу (окно 7 дней при daysElapsed≥3, иначе с начала цикла).
+        // Падение баланса — тоже USD: темп по нему только для денежного плана, tokens/requests
+        // получают темп по Spend (в своих единицах).
         double? spent = null;
         int rateDays = 0;
         string? rateBasis = null;
-        if (isProvider) {
+        if (useBalance) {
             var (balanceSpent, balanceDays) = BalanceRate(balance, plan, cycle);
             if (balanceSpent is not null) {
                 spent = balanceSpent;
@@ -220,7 +227,7 @@ public sealed class ProviderPlanService(
     // Темп по истории баланса: ≥2 точек цикла и ни одного пополнения (баланс только убывает)
     // → расход = падение, дни = между первой и последней точкой. Иначе null — темп по расходу.
     private static (double? Spent, int Days) BalanceRate(
-        ProviderBalanceService balance, ProviderPlan plan, PlanCycle cycle)
+        IProviderBalanceService balance, ProviderPlan plan, PlanCycle cycle)
     {
         var snapshots = balance.GetSnapshots(plan.Key)
             .Where(s => s.Timestamp >= cycle.Start.ToDateTime(TimeOnly.MinValue)

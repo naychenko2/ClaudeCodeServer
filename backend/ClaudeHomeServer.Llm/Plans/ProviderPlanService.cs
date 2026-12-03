@@ -529,10 +529,12 @@ public sealed class ProviderPlanService(
     // измеренные значения периода из тех же статусов, что читает GET, и не даёт двум действиям
     // разойтись по разным состояниям. Конфликт/отказ — строка ошибки наружу, исключения нет.
 
-    // Матрица и версия настройки проверяются здесь (стор реестра и пула не знает): отказ —
-    // строка ошибки наружу, без записи. Матрица — по модели, которая есть сейчас: правка
-    // модели в плане не несёт, её несёт запись настройки. Новый план без выбора не
-    // заводится; несочетаемая с моделью единица — отказ без автоконвертации.
+    // Матрица проверяется здесь (стор реестра и пула не знает): отказ — строка ошибки
+    // наружу, без записи. Матрица — по модели, которая есть сейчас: правка модели в плане
+    // не несёт, её несёт запись настройки. Новый план без выбора не заводится; несочетаемая
+    // с моделью единица — отказ без автоконвертации. Версия настройки — не здесь: её
+    // проверяет стор под своим замом вместе с записью (вердикт финала F2 §4) — отдельная
+    // сверка перед вызовом стора оставила бы открытой гонку «сменили после сверки».
     public bool TryUpsert(ProviderPlan plan, DateTime? expectedUpdatedAt, DateTime? expectedModelVersion,
         out string? error) {
         error = null;
@@ -540,8 +542,6 @@ public sealed class ProviderPlanService(
             error = "plan_invalid";
             return false;
         }
-        if (!ModelVersionCurrent(kind, plan.Key, expectedModelVersion, out error))
-            return false;
         // Идентичность раньше матрицы: «Kind — не тариф» — инвариант без настройки и с
         // ней, и его текст наружу не должен меняться из-за выбранной модели (вердикт F1 §6).
         if (!plan.HasValidKindUnitPair()) {
@@ -562,28 +562,32 @@ public sealed class ProviderPlanService(
             return false;
         }
         // Слияние — режимное: стор получает модель, по которой пришла правка, и сохраняет
-        // условия неактивного режима (M1 вердикта ревью Б2/Б3).
-        return store.TryUpsert(plan, expectedUpdatedAt, out error, scope.Model);
+        // условия неактивного режима (M1 вердикта ревью Б2/Б3). Версия настройки — гейтом,
+        // который стор зовёт под замом перед записью: она оценивает тот же снимок, по
+        // которому пишется правка.
+        return store.TryUpsert(plan, expectedUpdatedAt, out error, scope.Model,
+            () => ModelVersionError(kind, plan.Key, expectedModelVersion));
     }
 
     // Версия — сквозная: контроллер принимает updatedAt из тела DELETE, стор проверяет её
-    // под файловым замком (файла планов). Версия настройки — здесь же: удалить план с
-    // устаревшего экрана после смены модели — тот же потерянный контекст, что и правка.
+    // под файловым замком (файла планов). Версия настройки — тем же гейтом под тем же
+    // замом (вердикт F2 §4): удалить план с устаревшего экрана после смены модели — тот же
+    // потерянный контекст, что и правка.
     public bool TryDelete(string kind, string key, DateTime? expectedUpdatedAt, DateTime? expectedModelVersion,
         out string? error) {
-        if (!ModelVersionCurrent(kind, key, expectedModelVersion, out error))
-            return false;
-        return store.TryDelete(kind, key, expectedUpdatedAt, out error);
+        return store.TryDelete(kind, key, expectedUpdatedAt, out error,
+            () => ModelVersionError(kind, key, expectedModelVersion));
     }
 
     // Совпадение версии настройки: записи нет — версии нечего сверять (полный ответ резолвера
     // и так отдаёт RequiresModel/Reason); есть — обязана совпасть с той, что клиент видел.
-    private bool ModelVersionCurrent(string kind, string key, DateTime? expectedModelVersion, out string? error) {
+    // Ответ — машинный код для стора/контроллера; сам вызов принадлежит гейту записи, а не
+    // отдельной сверке «перед записью» (вердикт F2 §4).
+    private string? ModelVersionError(string kind, string key, DateTime? expectedModelVersion) {
         var version = billing.ModelVersion(kind, key);
-        error = version is not null && version != expectedModelVersion
+        return version is not null && version != expectedModelVersion
             ? ProviderBillingStore.ConflictError
             : null;
-        return error is null;
     }
 
     // «Оплачено — новый период»: measuredSpend и measuredQuotaAvg — фактический замер на
@@ -593,8 +597,10 @@ public sealed class ProviderPlanService(
     public async Task<(bool Ok, string? Error)> TryClosePeriodAsync(
         string kind, string key, DateTime? expectedUpdatedAt, DateTime? expectedModelVersion, CancellationToken ct)
     {
-        // Версия настройки — до ожидания данных (тот же контекст, что у PUT/DELETE)…
-        if (!ModelVersionCurrent(kind, key, expectedModelVersion, out var versionError))
+        // Ранний отказ по версии настройки — до ожидания данных (тот же контекст, что у
+        // PUT/DELETE): явно устаревший экран не должен оплачивать долгий снимок ради отказа.
+        // Это не гарантия атомарности — ею становится гейт стора под вызовом TryClosePeriod.
+        if (ModelVersionError(kind, key, expectedModelVersion) is string versionError)
             return (false, versionError);
 
         var snapshot = await GetSnapshotAsync(ct);
@@ -605,10 +611,12 @@ public sealed class ProviderPlanService(
             return (false, "plan_not_found");
 
         // …и ещё раз после ожидания: пока ждали баланс и расход, модель могли сменить.
-        // Закрытие по устаревшему состоянию не сдвигает дату и не пишет строку истории —
-        // подтверждать оплату надо по тому срезу, который админ видел (разрез d4041b9b §3).
-        if (!ModelVersionCurrent(kind, key, expectedModelVersion, out versionError))
-            return (false, versionError);
+        // Устаревший контекст отвечает конфликтом, а не текущим состоянием («закрыть
+        // нельзя»): подтверждать оплату надо по тому срезу, который админ видел
+        // (разрез d4041b9b §3). Это порядок отказов, а не гарантия атомарности —
+        // гарантией становится гейт стора под записью (вердикт F2 §4).
+        if (ModelVersionError(kind, key, expectedModelVersion) is string lateVersionError)
+            return (false, lateVersionError);
 
         var plan = store.Find(kind, key);
         if (plan is null)
@@ -632,8 +640,13 @@ public sealed class ProviderPlanService(
 
         // MeasuredQuotaAvg — средняя утилизация из текущего статуса (тот же показатель, что
         // читает GET; для не-quota статуса AvgPct null по построению).
+        // Версия настройки — гейтом внутри стора: пока сервис ждал баланс и мерил расход,
+        // модель могли сменить, и стор проверяет её под своим замом по состоянию момента
+        // записи — закрытие по устаревшему контексту не сдвигает дату и не пишет строки
+        // истории (разрез d4041b9b §3, вердикт F2 §4).
         var ok = store.TryClosePeriod(kind, key, cycle.Start, measuredSpend, status.AvgPct,
-            status.Verdict, expectedUpdatedAt, out var error);
+            status.Verdict, expectedUpdatedAt, out var error,
+            () => ModelVersionError(kind, key, expectedModelVersion));
         return (ok, error);
     }
 }

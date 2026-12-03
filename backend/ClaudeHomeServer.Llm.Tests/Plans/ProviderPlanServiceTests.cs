@@ -970,11 +970,80 @@ public class ProviderPlanServiceTests : IDisposable
         var before = File.ReadAllText(file);
 
         // Версия клиента — та, с которой читался экран; пока сервер ждал баланс, модель
-        // сменили. Повторная проверка после ожидания данных и обязана это поймать
-        // (мутация «убрать вторую проверку» — здесь красный успех: дата сдвинулась бы).
+        // сменили. Это ловит повторная сверка после ожидания данных: устаревший контекст
+        // отвечает конфликтом, а не текущим состоянием (мутация «убрать вторую сверку» —
+        // здесь красный отказ plan_close_not_allowed вместо billing_conflict).
         var (ok, err) = await svc.TryClosePeriodAsync(ProviderPlanKinds.Provider, "deepseek", planVersion, modelV,
             CancellationToken.None);
         ok.Should().BeFalse();
+        err.Should().Be(ProviderBillingStore.ConflictError);
+
+        var after = StoreNow().Find(ProviderPlanKinds.Provider, "deepseek")!;
+        after.NextPaymentDate.Should().Be(today.AddDays(10), "дата не сдвинута");
+        after.ClosedPeriods.Should().BeEmpty("история не пополнена");
+        File.ReadAllText(file).Should().Be(before, "отказ — файл планов не тронут");
+    }
+
+    // Баланс с рядом цикла (≥2 точек в USD, без пополнения): темп снимка берётся из него,
+    // и ридер расхода в GetSnapshotAsync не зовётся вовсе — единственный его вызов в
+    // TryClosePeriodAsync — измерение закрываемого цикла, ровно после последней сверки
+    // сервиса и до записи.
+    private sealed class BalanceWithCycleRate : IProviderBalanceService {
+        public LlmProviderConfig? GetSupported(string key) => null;
+        public Task<ProviderBalance?> GetAsync(string key, CancellationToken ct) =>
+            Task.FromResult<ProviderBalance?>(new ProviderBalance(true, "USD", "50", DateTime.UtcNow));
+        public IReadOnlyList<ProviderBalanceSnapshot> GetSnapshots(string key) {
+            var now = DateTime.UtcNow;
+            return [
+                new ProviderBalanceSnapshot(now.AddDays(-2), 60.0, "USD"),
+                new ProviderBalanceSnapshot(now.AddDays(-1), 50.0, "USD"),
+            ];
+        }
+    }
+
+    // Ридер расхода, меняющий модель оплаты в момент измерения: ровно то, что случается
+    // в бою между последней сверкой сервиса и записью стора (пункт 4 финала F2).
+    private sealed class SpendThatSwitchesModel(
+        ProviderBillingStore billing, string key, string newModel, DateTime newVersion, DateTime currentVersion)
+        : ISpendProviderReader {
+        public IReadOnlyList<ProviderSpendBucket> SpendByProvider(DateOnly from, DateOnly to) {
+            billing.TrySet(new ProviderBilling { Key = key, Model = newModel, UpdatedAt = newVersion },
+                currentVersion, out _).Should().BeTrue();
+            return [];
+        }
+    }
+
+    [Fact]
+    public async Task ClosePeriod_СменаМоделиПослеСверкиПередГейтомЗаписи_КонфликтБезЧастичнойЗаписи() {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var modelV = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+        var config = Config(PaidKey("deepseek"));
+        var store = new ProviderPlanStore(config);
+        store.TryUpsert(Plan(ProviderPlanKinds.Provider, "deepseek", nextPayment: today.AddDays(10), remaining: 50),
+            null, out _).Should().BeTrue();
+        var billingStore = new ProviderBillingStore(config);
+        billingStore.TrySet(new ProviderBilling { Key = "deepseek", Model = ProviderBillingModels.Subscription, UpdatedAt = modelV },
+            null, out _).Should().BeTrue();
+
+        var providers = new LlmProviderRegistry(config);
+        var pool = new ClaudeSubscriptionPool(config);
+        var resolver = new ProviderBillingResolver(billingStore, providers, pool, config);
+        var planVersion = store.Find(ProviderPlanKinds.Provider, "deepseek")!.UpdatedAt;
+        var svc = new ProviderPlanService(store, providers, pool,
+            new BalanceWithCycleRate(), new UsageService(config), billing: resolver,
+            spendReader: new SpendThatSwitchesModel(billingStore, "deepseek",
+                ProviderBillingModels.Usage, modelV.AddMinutes(1), modelV));
+
+        var file = Path.Combine(_tempDir, "provider-plans.json");
+        var before = File.ReadAllText(file);
+
+        // Версия клиента актуальна на момент начала операции; модель меняют в измерении
+        // закрываемого цикла — после обеих сверок сервиса и до записи стора. Это окно
+        // закрывает только гейт стора под его замом (вердикт F2 §4): мутация «снять гейт
+        // версии из стора» даёт здесь Ok=true и сдвинутую дату.
+        var (ok, err) = await svc.TryClosePeriodAsync(ProviderPlanKinds.Provider, "deepseek",
+            planVersion, modelV, CancellationToken.None);
+        ok.Should().BeFalse("смена модели между сверкой и записью обязана останавливать операцию");
         err.Should().Be(ProviderBillingStore.ConflictError);
 
         var after = StoreNow().Find(ProviderPlanKinds.Provider, "deepseek")!;

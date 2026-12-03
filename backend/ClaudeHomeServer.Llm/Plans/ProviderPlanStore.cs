@@ -80,8 +80,15 @@ public sealed class ProviderPlanStore
     // принять (маркер чужой формы — случайный ноль в поле, а не действие админа).
     // Отсутствие поля сохраняется при любом режиме — условия неактивного режима молча
     // не теряются (вердикт ревью Б2/Б3, M1).
+    //
+    // modelGate — проверка версии настройки оплаты, если у ключа она есть (вердикт финала
+    // F2 §4): вызывающий передаёт не результат сверки, а саму сверку — стор зовёт её под
+    // этим же замком, что и запись. Отдельная сверка «перед записью» не закрывает гонку:
+    // смена модели между сверкой вызывающего и входом в замок оставила бы запись по
+    // устаревшему состоянию. Под замом вызывающий держит и версию плана: обе версии
+    // оцениваются на одном состоянии.
     public bool TryUpsert(ProviderPlan plan, DateTime? expectedUpdatedAt, out string? error,
-        string? activeModel = null)
+        string? activeModel = null, Func<string?>? modelGate = null)
     {
         error = null;
         if (plan is null || !plan.HasValidKindUnitPeriod() || string.IsNullOrWhiteSpace(plan.Key)) {
@@ -115,6 +122,12 @@ public sealed class ProviderPlanStore
             }
             if (expectedUpdatedAt is null && existing is not null) {
                 error = ConflictError;
+                return false;
+            }
+            // Версия настройки — под этим же замком, что и запись: отказ без записи, когда
+            // контекст клиента устарел (тот же контракт, что у версии плана выше).
+            if (modelGate?.Invoke() is string modelError) {
+                error = modelError;
                 return false;
             }
             // Слияние под замком: правка несёт только поля своего режима — всё остальное
@@ -195,9 +208,12 @@ public sealed class ProviderPlanStore
     // Версия обязательна: close — действие над конкретным состоянием плана. Без версии или
     // с устаревшей — ConflictError без записи: два подтверждения одного уведомления из
     // разных вкладок не сдвигают дату на два периода (финальный вердикт F1 §3).
+    // modelGate — та же граница для версии настройки оплаты (вердикт F2 §4): закрытие
+    // измеряет период по долгому снимку, и пока сервис ждал данные, модель могли сменить —
+    // сверка здесь, под замом, видит состояние момента записи, а не момент до ожидания.
     public bool TryClosePeriod(
         string kind, string key, DateOnly periodStart, double? measuredSpend, double? measuredQuotaAvg,
-        string? verdictAtClose, DateTime? expectedUpdatedAt, out string? error)
+        string? verdictAtClose, DateTime? expectedUpdatedAt, out string? error, Func<string?>? modelGate = null)
     {
         error = null;
         var gate = FileGates.GetOrAdd(_storePath, static _ => new SemaphoreSlim(1, 1));
@@ -211,6 +227,10 @@ public sealed class ProviderPlanStore
             }
             if (expectedUpdatedAt is null || existing.UpdatedAt != expectedUpdatedAt) {
                 error = ConflictError;
+                return false;
+            }
+            if (modelGate?.Invoke() is string modelError) {
+                error = modelError;
                 return false;
             }
             // Закрыть можно только действующий датированный цикл: без даты и периода нет ни
@@ -270,8 +290,11 @@ public sealed class ProviderPlanStore
     //
     // Версия обязательна, как у close-period: удаление без версии или с устаревшей —
     // ConflictError без правки файла — иначе клиент с устаревшего экрана сносит более новый
-    // план вместе с его историей (финальный вердикт F1 §3).
-    public bool TryDelete(string kind, string key, DateTime? expectedUpdatedAt, out string? error)
+    // план вместе с его историей (финальный вердикт F1 §3). modelGate — версия настройки
+    // оплаты под тем же замом (вердикт F2 §4): смена модели после чужой сверки не должна
+    // пропускать снос плана по устаревшему контексту.
+    public bool TryDelete(string kind, string key, DateTime? expectedUpdatedAt, out string? error,
+        Func<string?>? modelGate = null)
     {
         error = null;
         var gate = FileGates.GetOrAdd(_storePath, static _ => new SemaphoreSlim(1, 1));
@@ -285,6 +308,10 @@ public sealed class ProviderPlanStore
             }
             if (expectedUpdatedAt is null || existing.UpdatedAt != expectedUpdatedAt) {
                 error = ConflictError;
+                return false;
+            }
+            if (modelGate?.Invoke() is string modelError) {
+                error = modelError;
                 return false;
             }
             var next = prev.Where(p => !ReferenceEquals(p, existing)).ToList();

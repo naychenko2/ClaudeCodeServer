@@ -99,6 +99,11 @@ const IDENTITY_TARGET_PAD = (TB.iconHitMobile - PERSONA_AVATAR_TB) / 2; // 6
 const NAME_ZONE_GAP = IDENTITY_TARGET_PAD; // 6
 // Зазор ряда titleContent (идентичность ↔ текстовый блок) — один в разметке и в бюджете
 const TITLE_GAP = 9;
+// Кромка-трекер фичи — нижние 2 px шапки (макет chat-header-2026-12/feature .v5-edge:
+// position:absolute; inset:auto 0 0; pointer-events:none), а не строка в потоке: она стоит
+// на нижней кромке последнего ряда шапки внутри её же высоты (дефект 04277468: отдельная
+// строка под тулбаром делала блок 80.5/58 px вместо 76/56). Клик через неё не ловится.
+const EDGE_ABS = { position: 'absolute' as const, left: 0, right: 0, bottom: 0, pointerEvents: 'none' as const };
 // Аватар compact-стека группы (participantsStack): в отличие от персоны, аватары
 // группы занимают ряд целиком (стек перекрывается) — он же входит в её бюджет
 const GROUP_AVATAR_COMPACT = 24;
@@ -1227,8 +1232,9 @@ interface ChatHeaderBarProps {
   // Фича этого чата — часть шапки (Ф2, макет chat-header-2026-12/feature Д4–Д6): четыре
   // части от FeatureChatCard. titleFeature — заголовок ключевого чата становится именем
   // фичи-ссылкой (цвет — проект фичи, Д6); metaLink — тихая ссылка на фичу в ordinary-мете
-  // для чата шага/исполнителя + переключатель «1/N ›»; edge — нижняя кромка шапки 2 px на
-  // ширину колонки (заменяет линию «при прокрутке», рисуется после строки контекста);
+  // для чата шага/исполнителя + переключатель «1/N ›»; edge — нижние 2 px шапки на всю
+  // ширину колонки: абсолютная полоса на нижней кромке последнего ряда шапки (заменяет
+  // линию «при прокрутке»; не отдельная строка — высота шапки от неё не растёт);
   // alarm — кнопка тревоги первой в правом кластере (только 1280).
   // Контракт «задано» = «у чата есть фича»: НЕ задано (undefined/null) — шапка ровно как без
   // фичи (решает FeatureChatCard: у чата без фичи он зовёт children(null)).
@@ -2800,9 +2806,10 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         {/* Контекст чата — своей строкой под заголовком, в том же острове: материалы
             стоят над лентой, а не сбоку от неё */}
         {contextBar && <div style={{ padding: '0 18px 10px' }}>{contextBar}</div>}
-        {/* Кромка-трекер фичи: нижняя кромка шапки, 2 px на ширину колонки (макет А) —
-            последняя строка шапки, после строки контекста */}
-        {feature?.edge && <div data-testid="chat-feature-edge">{feature.edge}</div>}
+        {/* Кромка-трекер фичи: нижние 2 px шапки на всю ширину колонки (макет .v5-edge) —
+            абсолютная полоса на нижней кромке контейнера (он уже position:relative), а не
+            строка после строки контекста: высота шапки от неё не растёт (дефект 04277468) */}
+        {feature?.edge && <div data-testid="chat-feature-edge" style={EDGE_ABS}>{feature.edge}</div>}
         {tagMenuEl}
         {ctxMenuEl}
         {ctxExpiryMenuEl}
@@ -2811,12 +2818,18 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     );
   }
 
+  // Кромка фичи — нижние 2 px шапки (EDGE_ABS): её якорь — последний элемент шапки,
+  // тулбар (без строки контекста) или строка контекста. Отдельной строкой в потоке она
+  // не становится: высота шапки от кромки не растёт (дефект 04277468).
+  const edgeEl = feature?.edge
+    ? <div data-testid="chat-feature-edge" style={EDGE_ABS}>{feature.edge}</div>
+    : null;
   const toolbarEl = (
     // compact (колонка стены): фон прозрачный — подложку даёт стеклянный остров
     // колонки, плотный тулбар закрывал бы дудл-холст под шапкой. Линия снизу при этом
     // остаётся: она и отделяет шапку от ленты
-    // Кромка-трекер фичи под тулбаром — нижняя кромка шапки, поэтому у тулбара своя линия
-    // гасится — иначе она резала бы шапку пополам, над кромкой.
+    // Кромка-трекер фичи — на нижней кромке тулбара (внутри его же высоты), поэтому у тулбара
+    // своя линия гасится: две кромки разом не рисуем.
     <Toolbar isMobile={isCompact} noBorder={island || feature?.edge != null} bg={island || compact ? 'transparent' : undefined}
       // Правый клик по шапке — меню действий у курсора (desktop, см. ctxMenuEl)
       onContextMenu={isCompact ? undefined : e => {
@@ -2846,30 +2859,34 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         ...(isCompact
           ? { flexWrap: 'nowrap' as const }
           : { flexWrap: 'wrap' as const, height: 'auto', minHeight: compact ? TB.heightDesktop : TB.heightDesktop + SP.xl, padding: `6px ${TB.padX}px` }),
+        // Без строки контекста тулбар — последний элемент шапки и якорь абсолютной кромки.
+        // С позиционирующим тулбаром работают только anchor-меню (position:fixed на rect
+        // якоря) — их координатная система от этого не меняется.
+        ...(feature?.edge && !contextBar ? { position: 'relative' as const } : null),
       }}>
       {openBtn}{featureBackEl}{titleEl}{rightCluster}
       {tagMenuEl}
       {ctxMenuEl}
       {ctxExpiryMenuEl}
       {actionDialogsEl}
+      {!contextBar && edgeEl}
     </Toolbar>
   );
-  if (!feature?.edge && !contextBar) return toolbarEl;
-  // Контекст чата — строкой под тулбаром, до ленты. Кромка-трекер фичи — последней строкой
-  // шапки, после контекста; при кромке собственная линия строки контекста гасится (иначе двойная).
+  if (!contextBar) return toolbarEl;
+  // Контекст чата — строкой под тулбаром, до ленты. Кромка-трекер фичи — на нижней кромке
+  // шапки: при строке контекста она внутри неё (последний элемент), и собственная линия
+  // строки контекста гасится (иначе двойная).
   return (
     <>
       {toolbarEl}
-      {contextBar && (
-        <div style={{
-          flexShrink: 0, display: 'flex', alignItems: 'center',
-          padding: `${SP.xs}px ${isCompact ? TB.padXMobile : TB.padX}px`,
-          borderBottom: feature?.edge ? 'none' : `1px solid ${C.border}`,
-        }}>
-          {contextBar}
-        </div>
-      )}
-      {feature?.edge && <div data-testid="chat-feature-edge" style={{ flexShrink: 0 }}>{feature.edge}</div>}
+      <div style={{
+        position: 'relative', flexShrink: 0, display: 'flex', alignItems: 'center',
+        padding: `${SP.xs}px ${isCompact ? TB.padXMobile : TB.padX}px`,
+        borderBottom: feature?.edge ? 'none' : `1px solid ${C.border}`,
+      }}>
+        {contextBar}
+        {edgeEl}
+      </div>
     </>
   );
 }

@@ -644,8 +644,8 @@ describe('Мобильная шапка: одна строка при видим
   // как в замере Веры (чат с ходом); без неё тест проверял бы тривиально (пилюли нет)
   const ctxWithPct = { window: 200000, pct: 42, fresh: false, level: 'normal' as const };
 
-  // Корень тулбара — первый элементный ребёнок контейнера (при кромке шапка —
-  // [тулбар, кромка]; тулбар всегда первый)
+  // Корень тулбара — первый элементный ребёнок контейнера (без строки контекста шапка —
+  // ровно тулбар, кромка внутри него; тулбар всегда первый)
   function toolbarRoot(container: any): any {
     const el = container.children[0];
     expect(el?.nodeName).toBe('DIV');
@@ -673,11 +673,15 @@ describe('Мобильная шапка: одна строка при видим
     expect(root.style.minHeight).toBe('56px');
     // Ctx не скрыта и не уехала в «⋯»: пилюля в дереве
     expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
-    // Кромка-трекер — по-прежнему после тулбара (нижняя строка шапки, +2 px):
-    // обёртка chat-feature-edge — прямой ребёнок, маркер строки фичи — внутри неё
+    // Кромка-трекер — нижние 2 px шапки (дефект 04277468): не отдельная строка после
+    // тулбара, а абсолютная полоса на его нижней кромке (последний ребёнок тулбара,
+    // якорь — сам тулбар). Высота мобильной шапки от кромки не растёт: 56 держит тулбар.
     const edgeWrap = findAll(h.container, 'chat-feature-edge')[0];
     expect(edgeWrap, 'обёртка кромки на месте').toBeTruthy();
-    expect(h.container.children.indexOf(edgeWrap), 'кромка после тулбара').toBe(1);
+    expect(edgeWrap.parentNode, 'кромка внутри тулбара, а не второй строкой').toBe(root);
+    expect(edgeWrap.style.position, 'кромка абсолютная').toBe('absolute');
+    expect(parseFloat(edgeWrap.style.bottom), 'кромка на нижней кромке').toBe(0);
+    expect(root.style.position, 'тулбар — якорь кромки').toBe('relative');
     expect(findAll(edgeWrap, 'feature-edge').length, 'строка фичи внутри кромки').toBe(1);
     act(() => { h.root.unmount(); });
   });

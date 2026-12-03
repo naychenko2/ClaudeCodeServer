@@ -1,15 +1,19 @@
 // FP-C3: фича — часть шапки (вариант А макета chat-feature-fit-v1), а не отдельная полоса.
 // Проп feature = три части от FeatureChatCard: subtitle (на месте подзаголовка героя),
-// edge (нижняя кромка шапки — трекер 2 px), alarm (кнопка тревоги первой в правом кластере).
+// edge (нижние 2 px шапки — абсолютная полоса на нижней кромке последнего ряда, не строка
+// в потоке: высота шапки от неё не растёт, дефект 04277468), alarm (кнопка тревоги первой
+// в правом кластере).
 // «Задано» = «у чата есть фича»: чат БЕЗ фичи — шапка ровно как раньше (линия тулбара на
 // месте, подзаголовок со своими бейджами); у чата С фичей подзаголовок занят строкой фичи,
 // а линия «при прокрутке» заменена кромкой-трекером — две кромки разом не рисуем. У закрытой
 // фичи кромки нет (edge=null) — остаётся обычная линия шапки.
 //
 // Окружение node: renderToStaticMarkup. Пиксели высоты здесь не меряются — структурные
-// признаки (узлы частей, линия тулбара) их прямые следствия; живой замер — ui_probe.
-// Первый div ответа в тулбарной ветке — корень Toolbar (при отсутствии кромки и контекста
-// возвращается ровно он), поэтому его style — то, что рисует линию шапки.
+// признаки (узлы частей, линия тулбара, абсолютность кромки и её якорь) их прямые следствия;
+// живой замер — ui_probe/Playwright.
+// Первый div ответа в тулбарной ветке — корень Toolbar (без строки контекста возвращается
+// ровно он, и при кромке он же — кромка внутри него), поэтому его style — то, что рисует
+// линию шапки и держит якорь кромки.
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -70,10 +74,19 @@ const base = {
 };
 
 // Стиль ПЕРВОГО div ответа (корень тулбара в тулбарной ветке) — по нему видно, где линия.
+// Без строки контекста возвращается ровно тулбар, и при кромке он же — кромка внутри него.
 function rootStyle(html: string): string {
   const m = html.match(/^<div[^>]*style="([^"]*)"/);
   return m ? m[1] : '';
 }
+
+// Стиль обёртки кромки (chat-feature-edge) — по её открывающему тегу: по нему видно,
+// что кромка абсолютная на нижней кромке якоря, а не строка в потоке.
+function edgeStyle(html: string): string {
+  const m = html.match(/data-testid="chat-feature-edge"[^>]*style="([^"]*)"/);
+  return m ? m[1] : '';
+}
+const EDGE_ABS_MARKS = ['position:absolute', 'left:0', 'right:0', 'bottom:0', 'pointer-events:none'];
 
 function render(over: Record<string, unknown>): string {
   return renderToStaticMarkup(createElement(ChatHeaderBar, { ...base, ...over }));
@@ -96,6 +109,8 @@ describe('ChatHeaderBar: фича как часть шапки', () => {
     expect(html).not.toContain('chat-feature-edge');
     expect(html).not.toContain('feature-sub');
     expect(rootStyle(html)).toContain(SCROLL_LINE);
+    // Якорь под абсолютную кромку ставится только при кромке: без неё тулбар не позиционируется
+    expect(rootStyle(html)).not.toContain('position:relative');
   });
 
   it('фича передана как null (так делает FeatureChatCard у чата без фичи): то же, что «не задана»', () => {
@@ -110,7 +125,7 @@ describe('ChatHeaderBar: фича как часть шапки', () => {
     expect(rootStyle(html)).toContain(SCROLL_LINE);
   });
 
-  it('с фичей: тихая ссылка в мета-строке, кромка-трекер под тулбаром, тревога в правом кластере; своей линии у тулбара нет', () => {
+  it('с фичей: тихая ссылка в мета-строке, кромка на нижней кромке тулбара ВНУТРИ его высоты, тревога в правом кластере; своей линии у тулбара нет', () => {
     const html = render({ scrolled: true, feature: parts() });
     expect(html).toContain('data-testid="feature-meta"');
     expect(html).toContain('data-testid="feature-alarm"');
@@ -119,7 +134,12 @@ describe('ChatHeaderBar: фича как часть шапки', () => {
     const style = rootStyle(html);
     expect(style).toContain('border-bottom:none');
     expect(style).not.toContain(SCROLL_LINE);
-    // Кромка идёт ПОСЛЕ тулбара (нижняя кромка шапки), а не внутри него.
+    // Кромка — нижние 2 px шапки, а не строка под тулбаром (дефект 04277468): абсолютная
+    // полоса на нижней кромке тулбара; тулбар — её якорь (position:relative только при кромке).
+    expect(style).toContain('position:relative');
+    const edge = edgeStyle(html);
+    for (const mark of EDGE_ABS_MARKS) expect(edge, `кромка не абсолютная на нижней кромке: ${mark}`).toContain(mark);
+    // Кромка — последний ребёнок тулбара: её низ совпадает с низом шапки.
     expect(html.indexOf('data-testid="chat-feature-edge"')).toBeGreaterThan(html.indexOf('data-testid="feature-meta"'));
     expect(html.indexOf('data-testid="chat-feature-edge"')).toBeGreaterThan(html.indexOf('data-testid="feature-alarm"'));
   });
@@ -129,6 +149,7 @@ describe('ChatHeaderBar: фича как часть шапки', () => {
     expect(html).toContain('data-testid="feature-meta"');
     expect(html).not.toContain('chat-feature-edge');
     expect(rootStyle(html)).toContain(SCROLL_LINE);
+    expect(rootStyle(html)).not.toContain('position:relative');
   });
 
   it('мета чата фичи — ordinary: ссылка стоит В НЕЙ рядом со служебными метками, а не заменяет их', () => {
@@ -198,16 +219,20 @@ describe('ChatHeaderBar: фича как часть шапки', () => {
     }
   });
 
-  it('остров (hero) с фичей: кромка внутри колонки шапки вместо её линии, ссылка и тревога на местах', () => {
+  it('остров (hero) с фичей: кромка на нижней кромке колонки шапки ВНУТРИ её высоты вместо линии, ссылка и тревога на местах', () => {
     const html = render({ island: true, scrolled: true, feature: parts() });
     expect(html).toContain('data-testid="chat-feature-edge"');
     expect(html).toContain('data-testid="feature-meta"');
     expect(html).toContain('data-testid="feature-alarm"');
     expect(rootStyle(html)).toContain('border-bottom:none');
+    const edge = edgeStyle(html);
+    for (const mark of EDGE_ABS_MARKS) expect(edge, `кромка острова не абсолютная: ${mark}`).toContain(mark);
   });
 
-  // Кромка — последняя строка шапки: стоит ПОСЛЕ строки контекста (материалов), а не режет шапку
-  // между заголовком и чипами. Мутация «вернуть кромку до contextBar» краснит оба теста порядка.
+  // Кромка — нижние 2 px шапки: в DOM она последний элемент ПОСЛЕ строки контекста (материалов),
+  // а не режет шапку между заголовком и чипами; стоит абсолютной полосой на нижней кромке
+  // своего якоря (при контексте — строки контекста, без него — тулбара). Мутация «вернуть кромку
+  // до contextBar» или «вернуть кромку строкой в потоке» краснит эти тесты.
   const ctx = createElement('span', { 'data-testid': 'ctx' }, 'материалы');
   const EDGE = 'data-testid="chat-feature-edge"';
 
@@ -216,12 +241,16 @@ describe('ChatHeaderBar: фича как часть шапки', () => {
     expect(html.indexOf(EDGE)).toBeGreaterThan(html.indexOf('data-testid="ctx"'));
   });
 
-  it('тулбар: при feature.edge и contextBar кромка после строки контекста, у строки контекста нет своей линии', () => {
+  it('тулбар: при feature.edge и contextBar кромка после строки контекста ВНУТРИ её высоты, у строки контекста нет своей линии', () => {
     const html = render({ scrolled: true, feature: parts(), contextBar: ctx });
     expect(html.indexOf(EDGE)).toBeGreaterThan(html.indexOf('data-testid="ctx"'));
     const ctxRow = html.slice(0, html.indexOf('data-testid="ctx"')).match(/<div[^>]*style="([^"]*)"[^>]*>(?:(?!<div)[\s\S])*$/);
     expect(ctxRow?.[1]).toContain('border-bottom:none');
     expect(ctxRow?.[1]).not.toContain(`border-bottom:1px solid ${C.border}`);
+    // строка контекста — якорь кромки (position:relative), сама кромка — абсолютная на её низу
+    expect(ctxRow?.[1]).toContain('position:relative');
+    const edge = edgeStyle(html);
+    for (const mark of EDGE_ABS_MARKS) expect(edge, `кромка при контексте не абсолютная: ${mark}`).toContain(mark);
   });
 
   it('без feature.edge строка контекста сохраняет свою линию, порядок прежний', () => {

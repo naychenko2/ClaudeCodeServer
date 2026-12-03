@@ -1,8 +1,9 @@
 // Данные и состояния полосы-напоминания об оплате (макет spend-payment-reminder.md §8):
 // опрос лёгкого scope=reminder, кэш последнего успеха в localStorage, деградация при
 // ошибке. Гейт роли — снаружи (полосу монтируем только админу): не-админу даже запрос
-// не уходит. Всё под `alive` и счётчиком поколения: поздний ответ устаревшего запроса
-// или размонтированного хука не пишет ни состояние, ни кэш.
+// не уходит. Всё под `alive`, счётчиком поколения и эпохой сессии: поздний ответ
+// устаревшего запроса, размонтированного хука или завершённой выходом сессии не пишет
+// ни состояние, ни кэш.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 // Клиент зовём напрямую из features/spend: в lib/api.ts ключ api.plans занят
@@ -48,8 +49,15 @@ function isForbidden(e: unknown): boolean {
 // onLogoutReset — та же регистрация, что у сторов модулей (useCharacters): App зовёт
 // runLogoutResets на обоих путях выхода (cc-unauthorized и logout), модуль в App не
 // импортируется. Снятый доступ (403) чистит ключ сам, в fetchNow.
+// Эпоха сессии: поднимается синхронно при выходе. Запрос, начатый до подъёма, принад-
+// лежит завершённой сессии: его поздний ответ не должен писать ни состояние, ни кэш —
+// ни текущего, ни прежнего владельца (F3-фронт, вердикт c56752b1). Счётчик поколения
+// локален хуку, а при выходе хук ещё смонтирован и `alive` истинен — поэтому запрет
+// держится на уровне сессии, а не компонента.
+let sessionEpoch = 0;
 let ownedCacheKey: string | null = null;
 onLogoutReset(() => {
+  sessionEpoch++;
   if (!ownedCacheKey) return;
   try { localStorage.removeItem(ownedCacheKey); } catch { /* хранилище отключено — нечего чистить */ }
   ownedCacheKey = null;
@@ -70,6 +78,7 @@ export function usePaymentReminder(): PaymentReminderHandle {
   const fetchNow = useCallback(() => {
     if (stoppedRef.current) return;
     const generation = ++generationRef.current;
+    const epoch = sessionEpoch; // запрос принадлежит этой сессии: выход делает её завершённой
     lastFetchRef.current = Date.now();
     // Кэш — по текущему владельцу вкладки: после смены аккаунта чужой кэш не читается
     // и не затирается; без владельца кэша нет вовсе
@@ -78,7 +87,7 @@ export function usePaymentReminder(): PaymentReminderHandle {
     // читает сохранённый (F2-фронт): при выходе данные владельца не должны остаться
     if (cacheKey) ownedCacheKey = cacheKey;
     void spendApi.plans.reminder().then((res) => {
-      if (!aliveRef.current || !shouldApply(generation, generationRef.current)) return;
+      if (!aliveRef.current || !shouldApply(generation, generationRef.current) || epoch !== sessionEpoch) return;
       // успех: показываем живые строки и пишем кэш (asOf + due + savedAt — форма макета §8)
       const due = visibleDue(res.due ?? []);
       setData({ due, fromCache: false, asOf: res.asOf ?? '' });
@@ -90,7 +99,7 @@ export function usePaymentReminder(): PaymentReminderHandle {
         // квота хранилища — не причина ронять полосу: показ живого ответа остаётся
       }
     }).catch((e) => {
-      if (!aliveRef.current || !shouldApply(generation, generationRef.current)) return;
+      if (!aliveRef.current || !shouldApply(generation, generationRef.current) || epoch !== sessionEpoch) return;
       if (isForbidden(e)) {
         stoppedRef.current = true;
         // доступ снят: данные прежнего профиля не должны остаться в хранилище

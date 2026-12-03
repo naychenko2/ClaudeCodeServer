@@ -27,6 +27,9 @@
 //     без сети кэш пережил бы выход;
 // (8) регистрировать только при удачном (свежем) чтении → «устаревший кэш… тоже удалён»
 //     красный: данные старше TTL остались бы в хранилище после выхода.
+// (9) не поднимать эпоху сессии в onLogoutReset (sessionEpoch++)
+//     → «выход с незавершённым запросом… не восстанавливает кэш» красный: поздний ответ
+//     завершённой сессии вернул бы ключ в хранилище и применил состояние (F3-фронт, п.3).
 
 import { act, createElement } from 'react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -319,6 +322,28 @@ describe('кэш по владельцу: выход и смена аккаун�
 
     runLogoutResets();
     expect(lsStore.has(keyOf(ME)), 'после выхода прочитанный кэш прежнего владельца остался').toBe(false);
+    void root.unmount();
+  });
+
+  it('выход с незавершённым запросом: поздний ответ не восстанавливает кэш и не применяет состояние (F3-фронт п.3)', async () => {
+    // Запрос стартовал ДО выхода и ещё в полёте. Выход чистит ключ — но и делает
+    // завершённую сессию запретом для её ответов: резолв после сброса не должен ни
+    // вернуть ключ в хранилище, ни поднять показ (хук при этом ещё смонтирован).
+    let resolve1!: (v: ReminderResponse) => void;
+    reminder.mockImplementationOnce(() => new Promise<ReminderResponse>((r) => { resolve1 = r; }));
+
+    const { root } = mountProbe();
+    await settle();
+    expect(reminder).toHaveBeenCalledTimes(1);
+    expect(storedCache()).toBe(null); // фаза «до»: ответ ещё не пришёл, ключа нет
+
+    runLogoutResets(); // App: выход при незавершённом запросе
+    expect(lsStore.has(keyOf(ME))).toBe(false);
+    resolve1(resp({ due: [dueRow({ key: 'late', displayName: 'Поздний', daysUntil: 1 })] }));
+    await settle();
+
+    expect(lsStore.has(keyOf(ME)), 'поздний ответ завершённой сессии вернул кэш').toBe(false);
+    expect(shown).toBe(null); // и состояние не применено
     void root.unmount();
   });
 

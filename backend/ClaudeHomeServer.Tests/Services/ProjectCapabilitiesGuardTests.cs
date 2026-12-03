@@ -74,6 +74,10 @@ public class ProjectCapabilitiesGuardTests
         // Кандидаты планов расхода (Б3): локальный провайдер не кандидат — его план бесплатен.
         // IsLocal здесь — локальность LLM-поставщика, не проекта.
         ["backend/ClaudeHomeServer.Llm/Plans/ProviderPlanService.cs"] = (1, "IsLocal поставщика LLM, не проекта"),
+        // Одна точка модели оплаты (W2-G10, волна 2): тот же предикат исключения — локальный
+        // провайдер не платят, модель оплаты им не выбирается. Два вхождения: код IsEligible
+        // (p.IsLocal) и комментарий к нему — оба про LlmProviderConfig.IsLocal, не о проекте.
+        ["backend/ClaudeHomeServer.Llm/Plans/ProviderBillingResolver.cs"] = (2, "IsLocal поставщика LLM, не проекта"),
         // Ручка child-routes (Т2f): kind/priced маршрута пикера строятся из IsLocal поставщика
         // (код плюс два упоминания в комментарии ручки) — локальность поставщика, не проекта.
         ["backend/ClaudeHomeServer/Controllers/ChildRoutesController.cs"] = (4, "IsLocal поставщика LLM, не проекта"),

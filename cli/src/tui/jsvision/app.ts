@@ -455,8 +455,13 @@ class ChatListView extends ListView<ChatRow> {
       rows.topItem = rows.computeTop(focused, rowCount, range);
       const hasFocus = rows.state.focused;
       const selected = rows.selected();
-      const divider = ctx.color('listDivider');
-      const textWidth = Math.max(0, ctx.size.width - 1);
+      // Ширина текста — вся колонка строк, как у библиотечного рендера: он считает
+      // colWidth = width + 1 и ставит `│` на width — вне клипа, т.е. черты нет
+      // (list-rows.js:149-151). Ранняя копия сузила textWidth до width − 1 и рисовала
+      // черту явно — та встала видимой вплотную к бару списка; дизайн рамок списков
+      // не предусматривает (разделяют шапки и горизонтальная ─), поэтому черты нет и
+      // здесь: строка занимает всю колонку текста.
+      const textWidth = Math.max(0, ctx.size.width);
       for (let i = 0; i < rowCount; i += 1) {
         const index = i + rows.topItem;
         if (index >= range) {
@@ -480,7 +485,6 @@ class ChatListView extends ListView<ChatRow> {
         const name = truncateToCells(rowItem.name, Math.max(0, textWidth - 5 - statusW - timeW));
         const pad = ' '.repeat(Math.max(1, textWidth - 4 - cellWidth(name) - statusW - timeW));
         ctx.text(4, i, `${name}${pad}${statusText}${statusText.length > 0 ? '  ' : ''}${rowItem.timeText}`, { fg: base.fg, bg: base.bg });
-        ctx.text(ctx.size.width - 1, i, '│', divider);
       }
     };
   }

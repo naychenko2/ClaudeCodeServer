@@ -2413,6 +2413,202 @@ for (const mode of ['light', 'dark'] as const) {
   });
 }
 
+// ── CLI-W3-7 доработка (вердикт 20c668e8): нет видимой правой границы строк,
+// тесты реальной ширины панели, поведенческий тест плашки клавиши, переезд ▸,
+// раскладка Dialog высотой 8 (top = 0).
+
+test('CLI-W3-7 rework c1: строки чатов без правой границы — ни вертикальной черты у бара списка (120/80/50)', async () => {
+  for (const [width, height] of [[120, 40], [80, 24], [50, 24]] as const) {
+    const h = makeJvHarness({ width, height });
+    try {
+      if (width === 50) {
+        // В compact-режиме список чатов живёт в Dialog'е навигатора — та же проверка там.
+        h.key('1', { alt: true });
+        await settle();
+      }
+      // Открытие проекта загружает его чаты: строка чата с баром есть во всех трёх формах.
+      const projectAt = h.locate('AI Home');
+      assert.ok(projectAt !== null, `${width}×${height}: проекта нет в кадре`);
+      h.doubleClick(projectAt.x, projectAt.y);
+      await settle();
+      const frame = h.frame();
+      // Черта нашего раннего рисования стояла ровно перед баром (list-rows.js:149-151 —
+      // библиотечная черта вне клипа). Её нет: ни одного «│» вплотную перед глифом бара.
+      assert.ok(
+        !frame.some((row) => /[│][▲▼▓▒█]/.test(row)),
+        `${width}×${height}: вертикальная черта стоит вплотную к индикатору прокрутки`,
+      );
+      // Та же структура, что у библиотечного списка проектов: строка заканчивается
+      // текстом/пробелом у колонки бара, а не чертой.
+      // Строка списка проектов — с счётчиком ('AI Home · 2'); заголовок окна после
+      // выбора тоже называет проект ('AI Home · …'), его брать нельзя.
+      const projectRow = frame.find((row) => row.includes('AI Home · 2'));
+      assert.ok(projectRow !== undefined, `${width}×${height}: строки проекта нет в кадре`);
+      const barAt = /[▲▼▓▒█]/.exec(projectRow);
+      assert.ok(barAt !== null && barAt.index > 0, `${width}×${height}: у строки projects нет бара — сравнение не с чем`);
+      assert.notEqual(projectRow[barAt.index - 1], '│', `${width}×${height}: у строки projects черта стоит перед баром`);
+      const chatRow = frame.find((row) => row.includes('Проектный чат'));
+      assert.ok(chatRow !== undefined, `${width}×${height}: строки чатов нет в кадре`);
+      const chatBar = /[▲▼▓▒█]/.exec(chatRow);
+      assert.ok(chatBar !== null && chatBar.index > 0, `${width}×${height}: у строки чатов нет бара — сравнение не с чем`);
+      assert.notEqual(chatRow[chatBar.index - 1], '│', `${width}×${height}: у строки чатов стоит черта перед баром`);
+    } finally {
+      h.app.stop();
+    }
+  }
+});
+
+for (const mode of ['light', 'dark'] as const) {
+  test(`CLI-W3-7 rework c2 (${mode}): обычная строка хода в панели 120×40 и 80×24 — ◐, фон, имя, дата; статусного текста нет`, async () => {
+    for (const [width, height] of [[120, 40], [80, 24]] as const) {
+      const h = makeJvHarness({ width, height, theme: mode });
+      try {
+        // Строка хода без фокуса и без выбора: фокус остаётся на списке проектов
+        // (двойной клик выбирает проект, чат не открыт) — это и есть обычная строка.
+        const project = h.locate('AI Home');
+        assert.ok(project !== null, `${width}×${height}: проекта нет в панели`);
+        h.doubleClick(project.x, project.y);
+        await settle();
+        const frame = h.frame();
+        const working = rolePair(mode, 'chatWorkingRow');
+        const workingMark = rolePair(mode, 'chatWorkingMark');
+        for (const name of ['Проектный чат', 'Второй проектный']) {
+          // Ищем начало имени: на узкой панели имя усечено («Второй проект…») — строка
+          // от этого не перестаёт быть строкой хода.
+          const nameWord = name.split(' ')[0] ?? name;
+          const at = h.locate(nameWord);
+          assert.ok(at !== null, `${width}×${height}: строки «${name}» нет в кадре`);
+          const line = frame[at.y - 1]!;
+          assert.ok(line.includes('◐'), `${width}×${height}: у строки хода нет знака ◐`);
+          // Статусный текст измеряется по строке, а не по кадру: на 80×24 в кадре есть
+          // «Ждёт решения» строки очереди (свой статус), и он не имеет отношения к строке чата.
+          const inner = line.replace(/^[║│]+/, ''); // левая рамка окна — не часть строки
+          const rowText = inner.slice(0, inner.search(/[▲▼▓▒█]/));
+          // Структура строки хода в панели: знаки + имя (усечение длиной допустимо) +
+          // воздух + дата. Статусного текста между именем и датой нет — это зафиксировано
+          // структурно: на реальной ширине панели он не умещается вместе с именем, а смысл
+          // хода несут ◐ и фон (вердикт ревьюера принят, компромисс допустим).
+          const body = rowText.replace(/^[\s>●◐]+/, '');
+          const dateMatch = /(29\.11|28\.11|вчера)$/.exec(body);
+          assert.ok(dateMatch !== null, `${width}×${height}: строка хода потеряла дату`);
+          const beforeDate = body.slice(0, dateMatch.index).replace(/\s+$/, '');
+          const nameOk = beforeDate === name || (beforeDate.endsWith('…') && name.startsWith(beforeDate.slice(0, -1)));
+          assert.ok(nameOk, `${width}×${height}: между именем и датой появился текст строки хода или имя потеряно`);
+          const color = cellColor(h, at.x, at.y);
+          assert.equal(color.bg, working.bg, `${width}×${height}: фон строки хода не chatWorkingRow`);
+          assert.equal(color.fg, working.fg, `${width}×${height}: текст строки хода не chatWorkingRow`);
+          const mark = cellColor(h, line.indexOf('◐') + 1, at.y);
+          assert.equal(mark.fg, workingMark.fg, `${width}×${height}: знак хода не chatWorkingMark`);
+          assert.ok(line.includes(nameWord), `${width}×${height}: строка потеряла имя`);
+        }
+      } finally {
+        h.app.stop();
+      }
+    }
+  });
+}
+
+test('CLI-W3-7 rework c2: в Dialog 46 (50×24) статусный текст строк хода есть', async () => {
+  // Тот же Dialog, что в существующем тесте строки хода: там текст доказан — эта проба
+  // держит границу явно: в Dialog'е текст есть, в панели той же темы его нет.
+  const h = makeJvHarness({ width: 50, height: 24 });
+  try {
+    const epoch = h.store.beginScopeLoad(projectScopeKey('p1'));
+    assert.ok(h.store.applyScope(projectScopeKey('p1'), epoch, statusRows()), 'замена p1 не прошла');
+    h.key('1', { alt: true });
+    await settle();
+    const project = h.locate('AI Home');
+    assert.ok(project !== null, 'проект AI Home не в списке Dialog');
+    h.doubleClick(project.x, project.y);
+    await settle();
+    const frame = h.frame();
+    const rowOf = (name: string): string => {
+      const at = h.locate(name);
+      assert.ok(at !== null, `строки «${name}» нет в кадре`);
+      return frame[at.y - 1]!;
+    };
+    assert.ok(rowOf('Чат working').includes('Идёт работа'), 'в Dialog нет подписи «Идёт работа»');
+    assert.ok(rowOf('Чат waiting').includes('Ждёт решения'), 'в Dialog нет подписи «Ждёт решения»');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-7 rework c3: плашка клавиши в нижней полосе — тёплый фон, клавиша ровно на своей плашке (состав как у tildeSegments)', () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const frame = h.frame();
+    const statusBarRow = frame.length - 1; // нижняя полоса — последняя строка кадра
+    const line = frame[statusBarRow]!;
+    const at = line.indexOf('Enter Отправить');
+    assert.ok(at >= 0, 'в нижней полосе нет подсказки «Enter Отправить»');
+    const keycap = rolePair('light', 'statusKeycap');
+    const base = rolePair('light', 'statusBar');
+    // Клавиша — на своей плашке: весь сегмент «Enter» (5 клеток) в цветах statusKeycap.
+    for (let x = at; x < at + 'Enter'.length; x += 1) {
+      const color = cellColor(h, x + 1, statusBarRow + 1);
+      assert.equal(color.bg, keycap.bg, `клетка «${line[x]}» клавиши не на плашке statusKeycap`);
+      assert.equal(color.fg, keycap.fg, `текст клавиши «${line[x]}» не statusKeycap`);
+    }
+    // Плашка ровно ширины клавиши: клетка перед ней и клетка после неё — тёплый фон
+    // подписи, не чернильная плашка (т.е. ширина и состав = сегменты tildeParts).
+    assert.notEqual(cellColor(h, at, statusBarRow + 1).bg, keycap.bg, 'плашка началась раньше клавиши');
+    assert.equal(cellColor(h, at + 'Enter'.length + 1, statusBarRow + 1).bg, base.bg, 'плашка кончилась позже клавиши');
+    // Подпись — на тёплом фоне statusBar (клавиша отделена плашкой, а не тоном текста).
+    const labelColor = cellColor(h, at + 'Enter '.length + 1, statusBarRow + 1);
+    assert.equal(labelColor.bg, base.bg, 'подпись не на фоне statusBar');
+    assert.equal(labelColor.fg, base.fg, 'текст подписи не statusBar');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-7 rework c4: после Alt+О маркер ▸ ровно один и на новой активной вкладке', () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const before = h.frame().join('\n');
+    assert.equal(count(before, '▸'), 1, 'в начальном состоянии ▸ не один');
+    assert.ok(before.includes('▸ Разговор'), 'в начальном состоянии ▸ не на активной вкладке');
+    h.key('о', { alt: true });
+    const after = h.frame().join('\n');
+    assert.equal(count(after, '▸'), 1, 'после Alt+О ▸ не один');
+    assert.ok(after.includes('▸ Очередь'), 'после Alt+О ▸ не на новой активной вкладке');
+    assert.ok(!after.includes('▸ Разговор'), 'после Alt+О ▸ остался на прежней вкладке');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-7 rework c5: Dialog навигатора высотой 8 (top=0) — шапки и разделитель на месте, последняя строка списка выше нижней рамки', async () => {
+  // Терминал 12 → Dialog 8 (lower jvScreenShape, layout.ts:61,73): верхний «воздух»
+  // снимается (top=0) — иначе список встал бы на нижнюю рамку.
+  const dialogHeight = 8;
+  const h = makeJvHarness({ width: 50, height: dialogHeight + 4 });
+  try {
+    h.key('1', { alt: true });
+    await settle();
+    const title = h.locate('Проекты и чаты');
+    assert.ok(title !== null, 'Alt+1 не открыл Dialog');
+    const frame = h.frame();
+    const bottomRow = (title.y - 1) + dialogHeight - 1;
+    assert.ok(bottomRow < frame.length, 'Dialog не целиком в кадре');
+    assert.ok(frame[bottomRow]!.includes('╝'), 'нижней рамки Dialog на ожидаемой строке нет');
+    const joined = frame.join('\n');
+    assert.ok(joined.includes('Проекты'), 'нет шапки «Проекты»');
+    assert.ok(joined.includes('Чаты ·'), 'нет шапки «Чаты ·»');
+    assert.ok(frame.some((row) => row.includes('──────')), 'нет разделителя секций');
+    const chatRows: number[] = [];
+    for (let r = 0; r < frame.length; r += 1) {
+      if (frame[r]!.includes('Личный чат')) chatRows.push(r);
+    }
+    assert.ok(chatRows.length > 0, 'в Dialog нет ни одной строки чатов');
+    assert.ok(Math.max(...chatRows) < bottomRow, 'последняя строка списка на рамке или ниже');
+    assert.ok(!frame[bottomRow]!.includes('Личный чат'), 'строка чата нарисована по рамке Dialog');
+  } finally {
+    h.app.stop();
+  }
+});
+
 test('CLI-W3-7 c3: на 50×24 разделение секций живёт в Dialog навигатора (Alt+1), имя проекта не вытесняет шапку', async () => {
   const h = makeJvHarness({ width: 50, height: 24 });
   try {

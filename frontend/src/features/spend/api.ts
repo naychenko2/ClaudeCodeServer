@@ -1,5 +1,5 @@
 import { request } from '../../lib/offline';
-import type { ModelUnavailableMark, PlanKind, PlanUpsertDto, PlansResponse, SpendBadgeResponse, SpendOverviewResponse, SpendPivotResponse, SpendTaskPromptResponse, SpendTurnDetailResponse, SpendTurnsResponse, SpendWidgetResponse, UsageResponse } from './types';
+import type { ModelUnavailableMark, PlanKind, PlanUpsertDto, PlansResponse, ReminderResponse, SpendBadgeResponse, SpendOverviewResponse, SpendPivotResponse, SpendTaskPromptResponse, SpendTurnDetailResponse, SpendTurnsResponse, SpendWidgetResponse, UsageResponse } from './types';
 
 // Методы REST расхода токенов и лимитов подписок; lib/api.ts подмешивает их в объект api
 // spread'ом (адреса api.usage / api.spend остаются прежними).
@@ -42,6 +42,10 @@ export const spendApi = {
   // перезаписывают вслепую.
   plans: {
     list: () => request<PlansResponse>('/usage/plans'),
+    // Лёгкий ответ для глобальной полосы-напоминания (Б5): только строки «платим в
+    // ближайшие сутки», без прогноза, балансов и кандидатов — полоса висит на каждом
+    // экране и должна быть дешёвой (прецедент /usage?scope=limits)
+    reminder: () => request<ReminderResponse>('/usage/plans?scope=reminder'),
     save: (kind: PlanKind, key: string, body: PlanUpsertDto) =>
       request<PlansResponse>(`/usage/plans/${encodeURIComponent(kind)}/${encodeURIComponent(key)}`,
         { method: 'PUT', body: JSON.stringify(body) }),

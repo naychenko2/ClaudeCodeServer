@@ -18,6 +18,7 @@ import { ChangePasswordDialog } from './ChangePasswordDialog';
 import { ComponentsPage } from '../pages/ComponentsPage';
 import { FeatureFlagsModal } from './FeatureFlagsModal';
 import { ModelsSpendModal } from '../features/modelsSpend/ModelsSpendModal';
+import { PaymentReminderBar } from '../features/modelsSpend/PaymentReminderBar';
 import { McpServersModal } from '../features/mcp/McpServersModal';
 import { DevicesModal } from '../features/desktop/DevicesModal';
 import { useDevicesMenuVisible } from '../features/desktop/deviceOptions';
@@ -359,15 +360,19 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
   );
 
   return (
-    <div ref={headerRef} style={{
-      flexShrink: 0, display: 'flex', alignItems: 'center', gap: HEADER_GAP,
-      height: isMobile ? TB.heightMobile : TB.heightDesktop,
-      padding: `0 ${isMobile ? TB.padXMobile : isTablet ? TB.padXTablet : TB.padX}px`,
-      // Десктоп: шапка сливается с холстом (Islands) — граница не нужна, острова
-      // начинаются под ней с зазором. Мобилка: полноэкранные списки без островов,
-      // без границы шапка повисла бы в воздухе.
-      boxSizing: 'border-box', borderBottom: isMobile ? `1px solid ${C.border}` : 'none',
-    }}>
+    // Обёртка-колонка (макет spend-payment-reminder.md §2, вариант А): строка шапки +
+    // под ней полоса-напоминания. headerRef остаётся на СТРОКЕ — замер ширины таббара
+    // (RO выше) не меняется; модалки остаются в обёртке (они fixed-оверлеи, полосе не мешают).
+    <div style={{ flexShrink: 0, display: 'flex', flexDirection: 'column' }}>
+      <div ref={headerRef} style={{
+        flexShrink: 0, display: 'flex', alignItems: 'center', gap: HEADER_GAP,
+        height: isMobile ? TB.heightMobile : TB.heightDesktop,
+        padding: `0 ${isMobile ? TB.padXMobile : isTablet ? TB.padXTablet : TB.padX}px`,
+        // Десктоп: шапка сливается с холстом (Islands) — граница не нужна, острова
+        // начинаются под ней с зазором. Мобилка: полноэкранные списки без островов,
+        // без границы шапка повисла бы в воздухе.
+        boxSizing: 'border-box', borderBottom: isMobile ? `1px solid ${C.border}` : 'none',
+      }}>
       {/* Левая секция — логотип, он же вход на дашборд. На мобиле скрыт: место нужно
           вкладкам, а на дашборд там ведёт пункт «Домой» в «⋯ Разделы».
           Планшет и десктоп: боковые секции равны (`flex: 1` с нулевой базой), таббар
@@ -603,16 +608,23 @@ export function HubHeader({ value, onTab, auth, onLogout, historyActive, onOpenE
           notifActive: value === 'notifications',
         }, isSubsystemEnabled)} />
       </div>
+      </div>
 
-      {showUserMgmt && <UserManagementModal currentUserId={auth.id} onClose={() => setShowUserMgmt(false)} />}
-      {showSubsystems && <ComponentsPage onClose={() => setShowSubsystems(false)} />}
-      {showChangePassword && <ChangePasswordDialog onClose={() => setShowChangePassword(false)} />}
-      {showFeatureFlags && <FeatureFlagsModal onClose={() => setShowFeatureFlags(false)} />}
-      {showModelsSpend && <ModelsSpendModal onClose={() => setShowModelsSpend(false)} />}
-      {showMcpServers && <McpServersModal isAdmin={isAdmin} onClose={() => setShowMcpServers(false)} />}
-      {showDevices && <DevicesModal onClose={() => setShowDevices(false)} />}
-      {showPower && <PowerModal onClose={() => setShowPower(false)} />}
-      {showRemoteCommands && <RemoteCommandsModal onClose={() => setShowRemoteCommands(false)} />}
+    {/* Полоса-напоминание об оплате (макет spend-payment-reminder.md, вариант А): после
+        строки шапки, в обёртке-колонке. Гейт роли снаружи — не-админу компонент не
+        монтируется и запрос не делает; сама полоса решает, показывать ли её */}
+    {isAdmin && <PaymentReminderBar />}
+
+    {/* Модалки — в обёртке (fixed-оверлеи, полосе и шапке не мешают) */}
+    {showUserMgmt && <UserManagementModal currentUserId={auth.id} onClose={() => setShowUserMgmt(false)} />}
+    {showSubsystems && <ComponentsPage onClose={() => setShowSubsystems(false)} />}
+    {showChangePassword && <ChangePasswordDialog onClose={() => setShowChangePassword(false)} />}
+    {showFeatureFlags && <FeatureFlagsModal onClose={() => setShowFeatureFlags(false)} />}
+    {showModelsSpend && <ModelsSpendModal onClose={() => setShowModelsSpend(false)} />}
+    {showMcpServers && <McpServersModal isAdmin={isAdmin} onClose={() => setShowMcpServers(false)} />}
+    {showDevices && <DevicesModal onClose={() => setShowDevices(false)} />}
+    {showPower && <PowerModal onClose={() => setShowPower(false)} />}
+    {showRemoteCommands && <RemoteCommandsModal onClose={() => setShowRemoteCommands(false)} />}
     </div>
   );
 }

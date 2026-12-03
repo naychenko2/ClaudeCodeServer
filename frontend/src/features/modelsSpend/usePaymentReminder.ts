@@ -1,0 +1,97 @@
+// Данные и состояния полосы-напоминания об оплате (макет spend-payment-reminder.md §8):
+// опрос лёгкого scope=reminder, кэш последнего успеха в localStorage, деградация при
+// ошибке. Гейт роли — снаружи (полосу монтируем только админу): не-админу даже запрос
+// не уходит. Всё под `alive` и счётчиком поколения: поздний ответ устаревшего запроса
+// или размонтированного хука не пишет ни состояние, ни кэш.
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+// Клиент зовём напрямую из features/spend: в lib/api.ts ключ api.plans занят
+// доменом «карта плана» (features/plan, его spread идёт позже spendApi), поэтому
+// api.usage.plans.* через api недоступен; lib/api.ts по задаче не трогаем
+import { spendApi } from '../spend/api';
+import {
+  cacheFresh, parseCache, REMINDER_CACHE_KEY, shouldApply, visibleDue,
+  type ReminderCache,
+} from './paymentReminder';
+import type { ReminderDue } from '../spend/types';
+
+const REFRESH_MS = 15 * 60_000;      // плановый опрос — раз в 15 минут
+const VISIBILITY_MIN_MS = 5 * 60_000; // возврат в видимую вкладку — если прошло ≥5 минут
+
+export interface PaymentReminderData {
+  due: ReminderDue[]; // только видимые строки (daysUntil ≤ 1) — их отбирает visibleDue
+  fromCache: boolean; // показ из кэша (подпись «данные на HH:MM» — в К5)
+}
+
+export interface PaymentReminderHandle {
+  data: PaymentReminderData | null;
+  // Внеочередной опрос после close-period (макет §8); в К4 не вызывается — подтверждение в К5
+  refresh: () => void;
+}
+
+// Ошибку запроса читаем по attached status (как isConflict в lib/offline.ts):
+// 403 — не админ или доступ снят: опрос прекращаем полностью
+function isForbidden(e: unknown): boolean {
+  return (e as { status?: number } | null)?.status === 403;
+}
+
+export function usePaymentReminder(): PaymentReminderHandle {
+  const [data, setData] = useState<PaymentReminderData | null>(null);
+  const aliveRef = useRef(true);
+  const generationRef = useRef(0);
+  const stoppedRef = useRef(false);    // 403: опрос больше не делаем
+  const lastFetchRef = useRef(0);      // момент последнего запроса — для порога visibilitychange
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
+
+  const fetchNow = useCallback(() => {
+    if (stoppedRef.current) return;
+    const generation = ++generationRef.current;
+    lastFetchRef.current = Date.now();
+    void spendApi.plans.reminder().then((res) => {
+      if (!aliveRef.current || !shouldApply(generation, generationRef.current)) return;
+      // успех: показываем живые строки и пишем кэш (asOf + due + savedAt — форма макета §8)
+      const due = visibleDue(res.due ?? []);
+      setData({ due, fromCache: false });
+      const cache: ReminderCache = { asOf: res.asOf, due: res.due ?? [], savedAt: Date.now() };
+      try {
+        localStorage.setItem(REMINDER_CACHE_KEY, JSON.stringify(cache));
+      } catch {
+        // квота хранилища — не причина ронять полосу: показ живого ответа остаётся
+      }
+    }).catch((e) => {
+      if (!aliveRef.current || !shouldApply(generation, generationRef.current)) return;
+      if (isForbidden(e)) {
+        stoppedRef.current = true;
+        setData(null);
+        return;
+      }
+      // ошибка сети: показываем кэш, если он свежий (TTL 24 ч); старше — молчим
+      const cached = parseCache(localStorage.getItem(REMINDER_CACHE_KEY));
+      if (cached && cacheFresh(cached.savedAt, Date.now())) {
+        setData({ due: visibleDue(cached.due), fromCache: true });
+      } else {
+        setData(null);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    fetchNow();
+    const timer = setInterval(fetchNow, REFRESH_MS);
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastFetchRef.current >= VISIBILITY_MIN_MS) fetchNow();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [fetchNow]);
+
+  return { data, refresh: fetchNow };
+}

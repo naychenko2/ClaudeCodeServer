@@ -514,6 +514,34 @@ export interface PlansResponse {
   candidates: PlanCandidateDto[];
 }
 
+// Лёгкий ответ GET /api/usage/plans?scope=reminder для глобальной полосы-напоминания
+// (шаг Б5, макет spend-payment-reminder.md §8). Строки «платим в ближайшие сутки»:
+// due — только автопродлеваемые планы с daysUntil ≤ 1 (просрочка включается),
+// сортировка по дате, затем по имени. asOf — момент расчёта ISO-UTC, today — дата UTC,
+// по которой сервер считает daysUntil: клиент «завтра/сегодня» из локальных часов не выводит.
+// totalDue — ровно due.Count; hasMore — заготовка пагинации (в v1 всегда false).
+export interface ReminderResponse {
+  asOf: string;
+  today: string;
+  due: ReminderDue[];
+  totalDue: number;
+  hasMore: boolean;
+}
+
+// Строка напоминания: daysUntil считает сервер (NextPaymentDate − today в UTC-датах);
+// 0 — сегодня, 1 — завтра, <0 — просрочка. displayName — DisplayName плана, пусто — Key.
+export interface ReminderDue {
+  kind: string;
+  key: string;
+  displayName: string;
+  nextPaymentDate: string;
+  period: string;
+  autoRenew: boolean;
+  amount: number;
+  currency: string | null;
+  daysUntil: number;
+}
+
 // Тело PUT /api/usage/plans/{kind}/{key}: поля плана (составной ключ — в пути) +
 // updatedAt хранимой правки для конкуренции (новый план — без него; расхождение — 409
 // plan_conflict). Тело close-period — только updatedAt

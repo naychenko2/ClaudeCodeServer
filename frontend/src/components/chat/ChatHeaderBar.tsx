@@ -2201,6 +2201,22 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // открытым с причиной — прежнее имя на месте, диалог не закрыт как успех.
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
+  // Ф3-д: поколение диалога. Пара (chatId/featureId) НЕ различает сам диалог: после
+  // смены чата A→B→A экран снова несёт ту же пару, и поздний ответ оставленного заказа
+  // вернулся бы отказом в новый диалог. Ответ принадлежит тому открытому диалогу, который
+  // его заказал: закрытие диалога или смена чата делает заказ оставленным — его ответ
+  // не применяется. Новый диалог открывается чистым: без старого отказа и чужого спиннера.
+  const renameSeqRef = useRef(0);
+  const openRenameDialog = (initial: string) => {
+    renameSeqRef.current++; // прежний заказ, если ещё не отвечен, оставлен
+    setRenameError(null);
+    setRenameBusy(false);
+    setRenameDialog(initial);
+  };
+  const closeRenameDialog = () => {
+    renameSeqRef.current++;
+    setRenameDialog(null);
+  };
   // Текущая пара экрана (обновляется каждый рендер): ответ старой пары не применим к
   // новому чату — результат проверяется с тем, кто на экране СЕЙЧАС, а не с тем, кто заказал.
   const currentKey: FeatureChatRenameKey | null = titleFeature
@@ -2211,28 +2227,32 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // Смена чата закрывает диалог: начатое переименование принадлежит чату, в котором начато
   // (ChatPanel не перемонтирует шапку при смене сессии — состояние гасим здесь).
   // eslint-disable-next-line react-hooks/set-state-in-effect -- сброс диалога при смене чата
-  useEffect(() => { setRenameDialog(null); setRenameBusy(false); setRenameError(null); }, [session.id]);
+  useEffect(() => { renameSeqRef.current++; setRenameDialog(null); setRenameBusy(false); setRenameError(null); }, [session.id]);
   const saveRename = () => {
     if (renameBusy) return; // повторное подтверждение заблокировано до ответа
     const next = (renameDialog ?? '').trim();
     if (titleFeature) {
-      if (!next || next === titleFeature.name) { setRenameDialog(null); return; }
+      if (!next || next === titleFeature.name) { closeRenameDialog(); return; }
       const key = { chatId: session.id, featureId: titleFeature.featureId, expectedTitle: titleFeature.name };
+      const seq = renameSeqRef.current; // ответ применим, пока открыт этот же диалог
       setRenameError(null);
       setRenameBusy(true);
       void requestFeatureChatRename(key, next).then(r => {
+        // Диалог к ответу закрыт или открыт заново — заказ оставлен: его ответ не льётся
+        // на новый диалог (Ф3-д: «отказ видим, пока диалог открыт»).
+        if (seq !== renameSeqRef.current) return;
         // Старая пара (смена чата или привязки) — ответ не применяется: диалог этого
         // чата уже закрыт его сменой, чужой результат на новый чат не льётся.
         if (!isSameRenamePair(key, currentKeyRef.current)) return;
         setRenameBusy(false);
-        if (r.ok) setRenameDialog(null);
+        if (r.ok) closeRenameDialog();
         else setRenameError(r.error);
       });
       return;
     }
     // Обычный чат — прежний путь без нового гейта
-    if (!next || next === (session.name ?? '')) { setRenameDialog(null); return; }
-    setRenameDialog(null);
+    if (!next || next === (session.name ?? '')) { closeRenameDialog(); return; }
+    closeRenameDialog();
     void updateChatFields(session, { name: next })
       .then(s => onSessionUpdated?.(s))
       .catch(failToast('Чат', 'Не удалось переименовать чат'));
@@ -2241,8 +2261,8 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     if (actionDenied(key)) return;
     switch (key) {
       // Ключевой чат: поле открывается текущим именем фичи (его показывает заголовок) —
-      // expectedTitle команды сверяется с ним же.
-      case 'rename': setRenameDialog(titleFeature ? titleFeature.name : (session.name ?? '')); break;
+      // expectedTitle команды сверяется с ним же. Новый диалог — чистый (Ф3-д).
+      case 'rename': openRenameDialog(titleFeature ? titleFeature.name : (session.name ?? '')); break;
       case 'pin':
         void api.chats.update(session.id, { pinned: !session.isPinned })
           .then(s => onSessionUpdated?.(s))
@@ -2647,14 +2667,14 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
           // заголовке, и в пояснении, и в кнопке («Переименовать фичу»); тексты общие с
           // карточкой списка (featureChatRename) — одно подтверждение на оба входа.
           title={titleFeature ? RENAME_FEATURE_UI.title : 'Переименовать чат'}
-          onClose={() => setRenameDialog(null)}
+          onClose={closeRenameDialog}
           footer={
             <ModalActions
               confirmLabel={titleFeature ? RENAME_FEATURE_UI.confirm : 'Сохранить'}
               confirmDisabled={!renameDialog.trim()}
               loading={renameBusy}
               onConfirm={saveRename}
-              onCancel={() => setRenameDialog(null)}
+              onCancel={closeRenameDialog}
             />
           }
         >
@@ -2670,7 +2690,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
             value={renameDialog}
             onChange={setRenameDialog}
             onEnter={saveRename}
-            onEscape={() => setRenameDialog(null)}
+            onEscape={closeRenameDialog}
             title={titleFeature ? RENAME_FEATURE_UI.field : 'Название чата'}
           />
           {/* Видимый отказ (Ф3): диалог остаётся открытым с причиной — имя не изменено,

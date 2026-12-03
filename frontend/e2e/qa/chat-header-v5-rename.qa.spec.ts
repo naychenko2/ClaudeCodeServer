@@ -6,10 +6,12 @@ import { api, login, seed, type Api } from './helpers';
 // Проверяет: штатное «Переименовать» ключевого чата объясняет «Изменится имя фичи и её
 // ключевого чата» и заканчивается кнопкой «Переименовать фичу» (одна команда Б1); тот же
 // диалог из карточки списка; отмена = 0 изменений; 409 feature_title_conflict = видимый
-// отказ, диалог открыт, имена прежние; обычный чат = прежняя inline-правка; штатная правка
-// эпика (TaskEditForm) обновляет заголовок ключевого чата и ссылки чатов-шагов через индекс,
-// после перезагрузки имя сохраняется; имена чатов шагов не меняются; на 390 — диалог и
-// тач-цель подтверждения ≥40, Escape закрывает.
+// отказ, диалог открыт, имена прежние; Ф3-Д: отказ живёт только в открытом диалоге —
+// «409 → „Отмена“ → открыть снова» и поздний ответ после смены чата A→B→A не показывают
+// [data-testid="chat-rename-error"] в новом диалоге; обычный чат = прежняя inline-правка;
+// штатная правка эпика (TaskEditForm) обновляет заголовок ключевого чата и ссылки чатов-шагов
+// через индекс, после перезагрузки имя сохраняется; имена чатов шагов не меняются; на 390 —
+// диалог и тач-цель подтверждения ≥40, Escape закрывает.
 // Стенд: PLAYWRIGHT_BASE_URL (docs/operations/qa-stand.md). Запуск:
 //   run_tests kind=playwright target=frontend/e2e/qa files=["frontend/e2e/qa/chat-header-v5-rename.qa.spec.ts"]
 
@@ -163,6 +165,47 @@ test('409 feature_title_conflict: видимый отказ, диалог отк
   await expect(page.locator('[data-testid="chat-rename-error"]'), 'отказа 409 нет').toContainText('Название фичи уже изменилось', { timeout: 10_000 });
   await expect(dialogTitle(page), 'диалог закрылся как успех').toBeVisible();
   await expect(page.locator('[data-testid="chat-title"]')).toContainText(keyFeatureTitle);
+});
+
+// Ф3-Д: «отказ видим, пока диалог открыт; новый диалог чист» — живой случай на стенде
+test('Ф3-Д · 409 → «Отмена» → открыть снова: чистого диалога старый отказ не касается', async ({ page }) => {
+  await openChat(page, keyChatId, 1280);
+  await openRenameFromHeader(page);
+  // имя эпика меняется из другой точки, пока диалог открыт: expectedTitle устаревает
+  await client.put(`/api/tasks/${keyFeatureId}`, { title: `${keyFeatureTitle} raced2` });
+  const before = keyFeatureTitle;
+  keyFeatureTitle = `${keyFeatureTitle} raced2`;
+  await dialogField(page).fill(`${before} retry`);
+  await confirmBtn(page).click();
+  await expect(page.locator('[data-testid="chat-rename-error"]'), 'отказа 409 нет').toContainText('Название фичи уже изменилось', { timeout: 10_000 });
+  await page.getByRole('button', { name: 'Отмена' }).click();
+  await expect(dialogTitle(page)).toHaveCount(0);
+  // Новый диалог — чистый: отказ принадлежал закрытому
+  await openRenameFromHeader(page);
+  await expect(dialogTitle(page), 'диалог не открылся снова').toBeVisible();
+  await expect(page.locator('[data-testid="chat-rename-error"]'), 'старый отказ в новом диалоге').toHaveCount(0);
+  await page.getByRole('button', { name: 'Отмена' }).click();
+  const epic = await client.get<{ title: string }>(`/api/tasks/${keyFeatureId}`);
+  expect(epic.title, 'закрытый диалог изменил эпик').toBe(keyFeatureTitle);
+});
+
+test('Ф3-Д · поздний ответ после смены чата A→B→A: возврат — без оставленного отказа', async ({ page }) => {
+  await openChat(page, keyChatId, 1280); // A
+  await openRenameFromHeader(page);
+  await client.put(`/api/tasks/${keyFeatureId}`, { title: `${keyFeatureTitle} raced3` });
+  keyFeatureTitle = `${keyFeatureTitle} raced3`;
+  await dialogField(page).fill(`${keyFeatureTitle} late`);
+  await confirmBtn(page).click();
+  // Смена чата до ответа (A→B→A): диалог закрыт сменой, заказ оставлен
+  await page.getByText(stepChatName, { exact: true }).first().click();
+  await expect(page.locator('[data-testid="chat-title"]')).toContainText(stepChatName);
+  await page.getByText(keyChatName, { exact: true }).first().click();
+  await expect(page.locator('[data-testid="chat-title"]')).toContainText(keyFeatureTitle, { timeout: 15_000 });
+  // Поздний ответ прежнего заказа не льётся на новый диалог: открыть — чисто
+  await openRenameFromHeader(page);
+  await expect(dialogTitle(page), 'диалог не открылся').toBeVisible();
+  await expect(page.locator('[data-testid="chat-rename-error"]'), 'поздний отказ показался в новом диалоге').toHaveCount(0);
+  await page.getByRole('button', { name: 'Отмена' }).click();
 });
 
 test('обычный чат: прежняя inline-правка, диалога фичи нет', async ({ page }) => {

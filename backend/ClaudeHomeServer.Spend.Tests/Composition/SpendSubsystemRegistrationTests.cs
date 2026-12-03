@@ -58,6 +58,8 @@ public class SpendSubsystemRegistrationTests
         services.Should().Contain(s => s.ServiceType == typeof(TaskPromptMetricsStore));
         // Шов расхода по фиче (обзор фич, волна 3, шаг Б9a) — тоже в подсистеме.
         services.Should().Contain(s => s.ServiceType == typeof(ISpendFeatureReader));
+        // Шва агрегации расхода по провайдерам (планы и прогнозы, шаг Б2) — тоже здесь.
+        services.Should().Contain(s => s.ServiceType == typeof(ISpendProviderReader));
     }
 
     // Отключаемость (п.5 шага Б9a): при выключенной подсистеме Register не вызывается,
@@ -130,5 +132,7 @@ public class SpendSubsystemRegistrationTests
         sp.GetRequiredService<SpendAnalyticsService>();
         sp.GetRequiredService<TaskPromptMetricsStore>();
         sp.GetRequiredService<ISpendCollector>();
+        // Шва Б2 резолвится и в реальном DI-графе (ModuleLoader → SpendSubsystem.Register)
+        sp.GetRequiredService<ISpendProviderReader>();
     }
 }

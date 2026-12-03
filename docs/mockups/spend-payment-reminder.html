@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Фича ba1509e6-2db8-4f76-8118-1b061e7a8400 (экономика провайдеров), шаг D2:
+     индикатор-напоминание об оплате для админа. Спецификация — spend-payment-reminder.md. -->
+<title>Напоминание об оплате — четыре варианта</title>
+<style id="theme">
+/* Токены из frontend/src/lib/theme.css; встроены для просмотра без сервера. */
+:root {
+  --c-accent: #D97757; --c-accent-light: #F4ECE1; --c-accent-muted: #EAD3C5;
+  --c-bg-card: #FBF8F2; --c-bg-inset: #E7E0D2; --c-bg-main: #F4F0E8;
+  --c-bg-panel: #EDE7DC; --c-bg-selected: #E8E1D4; --c-bg-white: #FFFFFF;
+  --c-border: #E0D7C8; --c-border-light: #E8E1D4;
+  --c-danger: #B4452F; --c-danger-bg: #FBF1EC; --c-danger-border: #F5C6BF; --c-danger-text: #B4452F;
+  --c-info: #3E7CA6; --c-info-bg: #E7EFF5;
+  --c-on-accent: #FBF8F2; --c-on-dark: #FFFFFF;
+  --c-success: #5E8B4E; --c-success-text: #3F7A4F;
+  --c-text-heading: #2A251F; --c-text-primary: #39332B; --c-text-secondary: #756B5E; --c-text-muted: #9A8F7E;
+  --c-track: #D8CFBE; --c-warning: #C9923E; --c-warning-bg: #FBEFE0; --c-warning-text: #8A6A28; --c-on-warning: #201C18;
+  --shadow-island: 0 1px 2px rgba(60,50,35,.06), 0 6px 20px rgba(60,50,35,.10);
+  --shadow-modal: 0 24px 60px rgba(23,19,15,.40);
+  --shadow-focus: 0 0 0 3px rgba(217,119,87,.14);
+  --shadow-button: 0 4px 14px rgba(217,119,87,.30);
+}
+:root[data-theme="dark"] {
+  --c-accent: #E38A6A; --c-accent-light: #3A2E27; --c-accent-muted: #4A362C;
+  --c-bg-card: #2E2A25; --c-bg-inset: #1B1815; --c-bg-main: #201C18;
+  --c-bg-panel: #272320; --c-bg-selected: #38332D; --c-bg-white: #2E2A25;
+  --c-border: #3D3830; --c-border-light: #34302A;
+  --c-danger: #E8785E; --c-danger-bg: #331F1B; --c-danger-border: #5A302A; --c-danger-text: #EE8A72;
+  --c-info: #5FA0CC; --c-info-bg: #1E2A33;
+  --c-on-accent: #201C18; --c-on-dark: #FFFFFF;
+  --c-success: #7CB86A; --c-success-text: #8FCB79;
+  --c-text-heading: #F2ECE1; --c-text-primary: #EDE6DB; --c-text-secondary: #B3A897; --c-text-muted: #8A8072;
+  --c-track: #453F37; --c-warning: #E0AC5A; --c-warning-bg: #322717; --c-warning-text: #E7B96E; --c-on-warning: #201C18;
+  --shadow-island: 0 1px 2px rgba(0,0,0,.30), 0 8px 24px rgba(0,0,0,.45);
+  --shadow-modal: 0 28px 70px rgba(0,0,0,.65);
+  --shadow-focus: 0 0 0 3px rgba(227,138,106,.24);
+  --shadow-button: 0 4px 16px rgba(227,138,106,.34);
+}
+</style>
+<style>
+:root {
+  --xxs:2px; --xs:4px; --sm:8px; --md:12px; --lg:16px; --xl:24px; --xxl:32px;
+  --label:12px; --base:13px; --field:14px; --section:16px; --title:22px;
+  --r-md:8px; --r-lg:10px; --r-xl:12px; --r-modal:20px; --r-sheet:22px;
+  --sans:'Hanken Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  --serif:'PT Serif',Georgia,serif;
+  --mono:'JetBrains Mono','Courier New',monospace;
+  --scene:1280px;
+  color-scheme:light;
+}
+:root[data-theme="dark"] { color-scheme:dark }
+* { box-sizing:border-box }
+body { margin:0; background:var(--c-bg-inset); color:var(--c-text-primary); font:var(--base)/1.45 var(--sans) }
+h1,h2,h3,p,ul { margin:0 }
+h1,h2 { font:500 var(--title)/1.25 var(--serif); color:var(--c-text-heading) }
+h3 { font:700 var(--section)/1.25 var(--serif); color:var(--c-text-heading) }
+small,.meta { font-size:var(--label); color:var(--c-text-secondary) }
+strong { font-weight:600; color:var(--c-text-heading) }
+button { font:inherit; color:inherit; cursor:pointer }
+:focus-visible { outline:2px solid var(--c-accent); outline-offset:2px; box-shadow:var(--shadow-focus) }
+.sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+.bar { max-width:1240px; margin:auto; padding:var(--lg); display:grid; gap:var(--sm) }
+.controls { display:flex; flex-wrap:wrap; gap:var(--sm); align-items:end }
+.controls label { min-width:0; display:grid; gap:var(--xs); flex:1 1 180px }
+.controls .check { display:flex; align-items:center; gap:var(--sm); min-height:40px; flex:0 0 auto }
+.label { font-size:var(--label); font-weight:600; color:var(--c-text-secondary) }
+select { width:100%; min-height:40px; padding:var(--sm) var(--md); border:1px solid var(--c-border); border-radius:var(--r-xl); background:var(--c-bg-white); font:var(--field)/1.3 var(--sans); color:var(--c-text-primary) }
+
+/* === Сцена приложения === */
+.stage { width:min(var(--scene),100% - var(--xxl)); margin:var(--sm) auto var(--xl); border-radius:var(--r-modal); overflow:hidden; background:var(--c-bg-main); box-shadow:var(--shadow-modal); position:relative; display:flex; flex-direction:column; min-height:720px }
+:root[data-view="360"] .stage { width:min(360px,100%); min-height:680px; border-radius:var(--r-sheet) var(--r-sheet) 0 0 }
+:root[data-view="601"] .stage { width:min(601px,100% - var(--md)) }
+:root[data-view="900"] .stage { width:min(900px,100% - var(--md)) }
+
+.header { flex:none; height:52px; display:flex; align-items:center; gap:var(--md); padding:0 var(--lg); position:relative }
+:root[data-view="360"] .header { height:56px; padding:0 var(--md); gap:var(--sm) }
+.logo { display:flex; align-items:center; gap:var(--sm); padding:4px 12px 4px 7px; border-radius:var(--r-md); background:var(--c-bg-panel); flex:none }
+.logo img { width:24px; height:24px; display:block }
+.logo span { font:500 18px/1 var(--serif); color:var(--c-text-heading); white-space:nowrap }
+:root[data-view="360"] .logo span { display:none }
+:root[data-view="360"] .logo { padding:6px; background:var(--c-bg-panel) }
+.tabs { display:flex; gap:3px; flex:1; min-width:0; justify-content:center; overflow:hidden }
+.tabs b { display:inline-flex; align-items:center; gap:6px; padding:0 11px; height:34px; border-radius:9px; font-size:var(--base); font-weight:600; color:var(--c-text-secondary); white-space:nowrap }
+.tabs b[aria-current] { background:var(--c-bg-selected); color:var(--c-text-heading) }
+:root[data-view="360"] .tabs { justify-content:flex-start }
+:root[data-view="360"] .tabs b:not([aria-current]) { display:none }
+:root[data-view="360"] .tabs b { padding:0 10px; font-size:12px }
+.right { display:flex; align-items:center; gap:var(--sm); flex:none }
+.iconbtn { position:relative; width:32px; height:32px; border:0; background:none; border-radius:var(--r-md); color:var(--c-text-secondary); display:flex; align-items:center; justify-content:center }
+.iconbtn:hover { background:var(--c-bg-selected) }
+.iconbtn .dot { position:absolute; top:-3px; right:-5px; min-width:15px; height:15px; padding:0 4px; border-radius:8px; font-size:9.5px; font-weight:700; line-height:15px; text-align:center; color:var(--c-on-accent) }
+.dot.accent { background:var(--c-accent) }
+.dot.danger { background:var(--c-danger) }
+.avatar { position:relative; display:flex; align-items:center; gap:7px; padding:6px 11px 6px 7px; border-radius:20px; background:var(--c-bg-panel); border:0; min-width:0 }
+:root[data-view="360"] .avatar { padding:6px }
+.avatar .initials { width:22px; height:22px; border-radius:50%; background:var(--c-accent); color:var(--c-on-accent); font-size:11px; font-weight:700; display:flex; align-items:center; justify-content:center }
+.avatar .ring { position:absolute; left:6px; top:6px; width:28px; height:28px; border-radius:50%; border:2px solid var(--c-success); box-shadow:0 0 0 1px var(--c-bg-panel); pointer-events:none }
+:root[data-view="360"] .avatar .ring { left:6px; top:6px }
+.avatar .url { font-size:11px; color:var(--c-text-secondary) }
+:root[data-view="360"] .avatar .url { display:none }
+.avatar .reminder-dot { position:absolute; top:-3px; right:-5px; width:10px; height:10px; border-radius:50%; background:var(--c-warning); border:2px solid var(--c-bg-panel) }
+
+/* Меню аватара */
+.menu { position:absolute; top:calc(100% + 6px); right:0; width:220px; background:var(--c-bg-white); border:1px solid var(--c-border); border-radius:var(--r-xl); box-shadow:var(--shadow-island); padding:4px 0; z-index:40 }
+.menu .head { padding:8px 14px 6px; font-size:12px; color:var(--c-text-muted); border-bottom:1px solid var(--c-border-light); margin-bottom:4px }
+.menu button { display:flex; align-items:center; gap:9px; width:100%; padding:8px 14px; border:0; background:none; font-size:13.5px; font-weight:500; text-align:left; color:var(--c-text-primary) }
+.menu button b { margin-left:auto; min-width:18px; height:18px; padding:0 5px; border-radius:9px; background:var(--c-warning); color:var(--c-on-warning); font-size:11px; line-height:18px; text-align:center }
+
+/* Страница */
+.page { flex:1; min-height:0; overflow:auto; padding:var(--lg) var(--xl) var(--xxl); position:relative }
+:root[data-view="360"] .page { padding:var(--md) var(--md) var(--xl) }
+.page h2 { font-size:var(--title); margin-bottom:var(--xs) }
+.lead { color:var(--c-text-secondary); margin-bottom:var(--lg) }
+.grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:var(--md) }
+:root[data-view="900"] .grid { grid-template-columns:repeat(2,minmax(0,1fr)) }
+:root[data-view="601"] .grid, :root[data-view="360"] .grid { grid-template-columns:minmax(0,1fr) }
+.card { background:var(--c-bg-card); border:1px solid var(--c-border); border-radius:var(--r-xl); padding:var(--md) var(--lg); min-width:0 }
+.card h3 { font-size:var(--field); font-family:var(--sans); font-weight:700; margin-bottom:var(--sm) }
+.card p { color:var(--c-text-secondary); font-size:var(--label) }
+.card .rows { display:grid; gap:6px; margin-top:var(--sm) }
+.row-line { display:flex; justify-content:space-between; gap:var(--sm); font-size:var(--base) }
+.row-line span:last-child { color:var(--c-text-secondary) }
+
+/* Модалка «Модели и расход» */
+.modal { width:min(720px,100%); margin:0 auto; background:var(--c-bg-main); border:1px solid var(--c-border); border-radius:var(--r-modal); box-shadow:var(--shadow-island); overflow:hidden }
+.modal .head { display:flex; justify-content:space-between; align-items:start; gap:var(--sm); padding:var(--lg) var(--xl) var(--sm) }
+.modal .body { padding:var(--xs) var(--xl) var(--xl); display:grid; gap:var(--lg) }
+:root[data-view="360"] .modal .head, :root[data-view="360"] .modal .body { padding-inline:18px }
+.mtabs { display:flex; gap:2px; border-bottom:1px solid var(--c-border-light); margin-bottom:var(--md) }
+.mtabs span { padding:8px 12px; font-weight:600; font-size:var(--base); color:var(--c-text-secondary) }
+.mtabs [aria-current] { color:var(--c-text-heading); border-bottom:2px solid var(--c-accent) }
+.lane { display:grid; gap:var(--sm) }
+.lane h3 { font-family:var(--serif); font-size:var(--section); font-weight:700 }
+.lane .lane-head { display:flex; justify-content:space-between; align-items:center; gap:var(--sm) }
+.item { background:var(--c-bg-card); border:1px solid var(--c-border); border-radius:var(--r-xl); padding:var(--md) var(--lg); display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr) auto; gap:var(--sm) var(--md); align-items:start }
+.item .name { font-size:var(--field); font-weight:600; color:var(--c-text-heading) }
+.item .pay { font-size:var(--label); color:var(--c-text-secondary) }
+.item .amount { font-family:var(--mono); font-size:var(--base); font-weight:600; color:var(--c-text-heading) }
+.item .verdict { font-size:var(--base); color:var(--c-text-primary) }
+.item .verdict small { display:block }
+.item .act { align-self:center; justify-self:end }
+:root[data-view="601"] .item, :root[data-view="360"] .item { grid-template-columns:minmax(0,1fr) auto }
+:root[data-view="601"] .item .verdict, :root[data-view="360"] .item .verdict { grid-column:1/-1 }
+:root[data-view="360"] .item { grid-template-columns:minmax(0,1fr); }
+:root[data-view="360"] .item .act { justify-self:stretch }
+:root[data-view="360"] .item .act .btn { width:100% }
+.inline-note { display:flex; align-items:center; gap:var(--sm); background:var(--c-warning-bg); border:1px solid var(--c-warning); border-radius:var(--r-md); padding:var(--sm) var(--md); font-size:var(--base); color:var(--c-text-heading) }
+
+/* Кнопки */
+.btn { display:inline-flex; align-items:center; justify-content:center; gap:var(--sm); min-height:40px; min-width:40px; padding:0 var(--lg); border:1px solid transparent; border-radius:var(--r-xl); background:var(--c-bg-panel); color:var(--c-text-heading); font-size:var(--field); font-weight:600; white-space:nowrap }
+.btn.primary { background:var(--c-accent); color:var(--c-on-accent) }
+.btn.primary:hover:not(:disabled) { box-shadow:var(--shadow-button) }
+.btn.ghost { border-color:var(--c-border); background:transparent; color:var(--c-text-secondary) }
+.btn.ghost:hover { background:var(--c-bg-selected) }
+.btn.icon { padding:0; width:40px }
+.btn svg { width:16px; height:16px; flex:none }
+
+/* === Полоса-напоминание (вариант А) === */
+.banner { flex:none; display:flex; align-items:center; gap:var(--md); min-height:56px; padding:var(--sm) var(--lg); background:var(--c-warning-bg); border-bottom:1px solid var(--c-warning); position:relative; z-index:20 }
+:root[data-view="360"] .banner { padding:var(--sm) var(--md); gap:var(--sm); flex-wrap:wrap }
+.banner[data-tone="danger"] { background:var(--c-danger-bg); border-bottom-color:var(--c-danger-border) }
+.banner .lamp { position:relative; width:28px; height:28px; flex:none; display:flex; align-items:center; justify-content:center; border-radius:50%; background:var(--c-bg-card); color:var(--c-warning-text); border:1px solid var(--c-warning) }
+.banner[data-tone="danger"] .lamp { color:var(--c-danger-text); border-color:var(--c-danger) }
+.banner .halo { position:absolute; inset:-4px; border-radius:50%; border:2px solid var(--c-warning); animation:cc-payment-halo 2.4s ease-in-out infinite; pointer-events:none }
+.banner[data-tone="danger"] .halo { border-color:var(--c-danger) }
+@keyframes cc-payment-halo {
+  0%   { transform:scale(.92); opacity:.55 }
+  60%  { transform:scale(1.28); opacity:0 }
+  100% { transform:scale(1.28); opacity:0 }
+}
+@media (prefers-reduced-motion: reduce) {
+  .banner .halo { animation:none; transform:none; opacity:.5 }
+}
+.banner .txt { flex:1; min-width:0; display:grid; gap:1px }
+.banner .title { font-size:var(--field); font-weight:600; color:var(--c-text-heading); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.banner .desc { font-size:var(--label); color:var(--c-text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.banner .stale { font-size:11px; color:var(--c-text-secondary) }
+.banner .acts { display:flex; gap:var(--sm); flex:none; align-items:center }
+.banner .acts .gi-label { display:inline }
+:root[data-view="900"] .banner .acts .gi-label,
+:root[data-view="601"] .banner .acts .gi-label,
+:root[data-view="360"] .banner .acts .gi-label { display:none }
+:root[data-view="900"] .banner .acts .btn.ghost,
+:root[data-view="601"] .banner .acts .btn.ghost,
+:root[data-view="360"] .banner .acts .btn.ghost { width:40px; min-width:40px; padding:0 }
+:root[data-view="360"] .banner .acts .btn.ghost:only-child { width:100% }
+.banner .acts .narrow { display:none }
+:root[data-view="900"] .banner .acts .wide,
+:root[data-view="601"] .banner .acts .wide,
+:root[data-view="360"] .banner .acts .wide { display:none }
+:root[data-view="900"] .banner .acts .narrow,
+:root[data-view="601"] .banner .acts .narrow,
+:root[data-view="360"] .banner .acts .narrow { display:inline-flex }
+:root[data-view="360"] .banner .acts { width:100%; flex-wrap:wrap }
+:root[data-view="360"] .banner .acts .btn.primary { flex:1 }
+:root[data-view="360"] .banner .title, :root[data-view="360"] .banner .desc { white-space:normal }
+
+/* === Плавающая карточка (вариант Б) === */
+.float { position:absolute; top:64px; right:16px; width:min(380px,calc(100% - 32px)); z-index:30; background:var(--c-bg-card); border:1px solid var(--c-border); border-radius:var(--r-xl); box-shadow:var(--shadow-island); padding:var(--md); display:grid; gap:var(--sm) }
+:root[data-view="360"] .float { top:64px; right:8px; width:calc(100% - 16px) }
+.float .head { display:flex; gap:var(--sm); align-items:start }
+.float .head .title { font-size:var(--field); font-weight:600; color:var(--c-text-heading) }
+.float .head .desc { font-size:var(--label); color:var(--c-text-secondary) }
+.float .acts { display:flex; gap:var(--sm); justify-content:flex-end }
+:root[data-view="360"] .float .acts { flex-wrap:wrap }
+:root[data-view="360"] .float .acts .btn.primary { flex:1 }
+
+/* Тосты */
+.toasts { position:absolute; top:14px; right:14px; z-index:45; display:grid; gap:var(--sm); width:min(340px,calc(100% - 28px)); pointer-events:none }
+.toast { pointer-events:auto; background:var(--c-bg-card); border:1px solid var(--c-border); border-radius:var(--r-xl); box-shadow:var(--shadow-island); padding:var(--md); font-size:var(--base) }
+.toast strong { display:block; margin-bottom:2px }
+.toast .close { float:right; border:0; background:none; color:var(--c-text-muted); padding:0 0 0 var(--sm) }
+
+/* Диалог */
+dialog { padding:0; border:0; width:380px; max-width:calc(100% - var(--xxl)); color:var(--c-text-primary); background:var(--c-bg-main); border-radius:var(--r-modal); box-shadow:var(--shadow-modal) }
+dialog::backdrop { background:rgba(23,19,15,.42) }
+:root[data-theme="dark"] dialog::backdrop { background:rgba(0,0,0,.62) }
+dialog[open] { display:flex; flex-direction:column }
+.dlg-head { padding:var(--lg) var(--xl) var(--sm); font:700 var(--field)/1.3 var(--sans); color:var(--c-text-heading) }
+.dlg-body { padding:0 var(--xl) var(--lg); display:grid; gap:var(--sm); font-size:var(--base) }
+.dlg-body .err { color:var(--c-danger-text) }
+.dlg-foot { border-top:1px solid var(--c-border-light); padding:var(--md) var(--xl) var(--lg); display:flex; justify-content:flex-end; gap:var(--sm) }
+body[data-view="360"] dialog { margin:auto auto 0; width:100%; max-width:100%; border-radius:var(--r-sheet) var(--r-sheet) 0 0 }
+</style>
+</head>
+<body data-view="1200">
+<header class="bar">
+  <h1>Напоминание об оплате · сравнение вариантов</h1>
+  <div class="controls">
+    <label>Вариант
+      <select id="variant">
+        <option value="a">А · Полоса под шапкой (рекомендация)</option>
+        <option value="b">Б · Плавающая лампа у аватара</option>
+        <option value="c">В · Значок в меню + плашка в разделе</option>
+        <option value="d">Г · Виджет на дашборде</option>
+      </select>
+    </label>
+    <label>Тема
+      <select id="theme-pick"><option value="light">Светлая</option><option value="dark">Тёмная</option></select>
+    </label>
+    <label>Ширина
+      <select id="view"><option value="1200">1280</option><option value="900">900</option><option value="601">601</option><option value="360">360</option></select>
+    </label>
+    <label>Состояние
+      <select id="state">
+        <option value="tomorrow">Оплата завтра</option>
+        <option value="today">Оплата сегодня</option>
+        <option value="overdue">Просрочено 3 дня</option>
+        <option value="many">Несколько оплат</option>
+        <option value="loading">Загрузка (молчим)</option>
+        <option value="error">Ошибка, кэша нет (молчим)</option>
+        <option value="stale">Ошибка, показ из кэша</option>
+      </select>
+    </label>
+    <label>Экран
+      <select id="screen"><option value="home">Домой</option><option value="spend">Модели и расход</option></select>
+    </label>
+    <span class="check"><input type="checkbox" id="menu-open"><label for="menu-open" class="label">Меню аватара открыто</label></span>
+    <span class="check"><input type="checkbox" id="confirm-fail"><label for="confirm-fail" class="label">Ошибка подтверждения</label></span>
+  </div>
+  <p class="meta" id="tradeoff"></p>
+</header>
+
+<main class="stage" id="stage" aria-label="Предпросмотр приложения"></main>
+
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <div class="dlg-head" id="confirm-title">Отметить оплату?</div>
+  <div class="dlg-body" id="confirm-body"></div>
+  <div class="dlg-foot">
+    <button class="btn ghost" id="confirm-cancel">Отмена</button>
+    <button class="btn primary" id="confirm-ok">Оплачено</button>
+  </div>
+</dialog>
+<p id="announcer" class="sr" role="status"></p>
+
+<script>
+const $ = id => document.getElementById(id);
+const icons = {
+  bell: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/><path d="M21 8a2 2 0 0 0-1-1.7"/>',
+  warn: '<path d="M21.7 18 13.7 4a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3Z"/><path d="M12 9v4m0 4h.01"/>',
+  activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
+  coins: '<circle cx="8" cy="8" r="6"/><path d="M18.1 10.4A6 6 0 1 1 10.4 18"/><path d="M7 6h1v4"/>',
+  x: '<path d="m18 6-12 12M6 6l12 12"/>'
+};
+function ic(name, size = 16) {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name] || ''}</svg>`;
+}
+const h = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const plural = (n, one, few, many) => {
+  const n10 = n % 10, n100 = n % 100;
+  if (n10 === 1 && n100 !== 11) return one;
+  if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return few;
+  return many;
+};
+// Демо-«сегодня» сервера: 14 декабря 2026
+const TODAY = '2026-12-14';
+const PLANS = [
+  { kind:'provider', key:'deepseek', name:'DeepSeek', amount:'100 $ / мес.', daysUntil:1, date:'15 декабря', period:'month', tone:'warning' },
+  { kind:'subscription', key:'claude-3', name:'Claude · claude-3', amount:'20 $ / мес.', daysUntil:0, date:'14 декабря', period:'month', tone:'warning' },
+  { kind:'provider', key:'alibaba', name:'Alibaba Cloud', amount:'120 $ / мес.', daysUntil:-3, date:'11 декабря', period:'month', tone:'danger' }
+];
+const STATE_LABELS = {
+  tomorrow:'Один план, оплата завтра', today:'Один план, оплата сегодня',
+  overdue:'Один план просрочен на 3 дня', many:'Три плана ждут подтверждения',
+  loading:'Данные грузятся — индикатора нет', error:'Запрос упал, кэша нет — индикатора нет',
+  stale:'Запрос упал, показан кэш от 10:12'
+};
+function duePlans(state) {
+  if (state === 'tomorrow') return [PLANS[0]];
+  if (state === 'today') return [PLANS[1]];
+  if (state === 'overdue') return [PLANS[2]];
+  if (state === 'many') return PLANS;
+  if (state === 'stale') return [PLANS[0], PLANS[1]];
+  return [];
+}
+let undismissed = null; // какие планы ещё не подтверждены в демо
+function currentDue(state) {
+  if (undismissed === null) return duePlans(state);
+  return duePlans(state).filter(p => undismissed.includes(p.key));
+}
+function stateTone(due) {
+  return due.some(p => p.daysUntil < 0) ? 'danger' : 'warning';
+}
+function summary(due) {
+  if (due.length === 1) {
+    const p = due[0];
+    if (p.daysUntil > 0) return { title:'Оплата завтра', desc:`${p.name} · ${p.amount}` };
+    if (p.daysUntil === 0) return { title:'Оплата сегодня', desc:`${p.name} · ${p.amount}` };
+    const d = -p.daysUntil;
+    return { title:`Оплата просрочена на ${d} ${plural(d, 'день', 'дня', 'дней')}`, desc:`${p.name} · ${p.amount} · дата в плане — ${p.date}` };
+  }
+  const late = due.filter(p => p.daysUntil < 0).length;
+  const today = due.filter(p => p.daysUntil === 0).length;
+  const tomorrow = due.filter(p => p.daysUntil === 1).length;
+  const parts = [];
+  if (late) parts.push(`просрочен${late > 1 ? 'ы' : 'а'} ${late}`);
+  if (today) parts.push(`сегодня ${today}`);
+  if (tomorrow) parts.push(`завтра ${tomorrow}`);
+  return { title:`${due.length} ${plural(due.length, 'оплата ждёт', 'оплаты ждут', 'оплат ждут')} подтверждения`, desc:parts.join(' · ') };
+}
+const ariaSummary = (due) => {
+  if (due.length !== 1) return `Напоминание об оплате: ${due.length} планов ждут подтверждения`;
+  const p = due[0];
+  const when = p.daysUntil > 0 ? 'оплата завтра' : p.daysUntil === 0 ? 'оплата сегодня' : `оплата просрочена на ${-p.daysUntil} ${plural(-p.daysUntil, 'день', 'дня', 'дней')}`;
+  return `Напоминание об оплате: ${p.name}, ${p.amount.replace(' / мес.', ' в месяц')}, ${when}`;
+};
+
+function lamp(tone) {
+  return `<span class="lamp" aria-hidden="true">${ic(tone === 'danger' ? 'warn' : 'bell', 14)}<span class="halo"></span></span>`;
+}
+
+function bannerHtml(due, state) {
+  const tone = stateTone(due);
+  const s = summary(due);
+  const stale = state === 'stale' ? '<span class="stale">данные на 10:12</span>' : '';
+  const acts = due.length === 1
+    ? `<div class="acts">
+         <button class="btn ghost" data-open-plans aria-label="Открыть планы провайдеров">${ic('list', 16)}<span class="gi-label">Открыть планы</span></button>
+         <button class="btn primary wide" data-confirm="${h(due[0].key)}" aria-label="Оплачено — новый период: ${h(due[0].name)}">Оплачено — новый период</button>
+         <button class="btn primary narrow" data-confirm="${h(due[0].key)}" aria-label="Оплачено — новый период: ${h(due[0].name)}">Оплачено</button>
+       </div>`
+    : `<div class="acts"><button class="btn ghost" data-open-plans aria-label="Открыть планы провайдеров">${ic('list', 16)}<span class="gi-label">Открыть планы</span></button></div>`;
+  return `<section class="banner" role="status" aria-live="polite" aria-label="${h(ariaSummary(due))}" data-tone="${tone}">
+    ${lamp(tone)}
+    <span class="txt"><span class="title">${h(s.title)}</span><span class="desc">${h(s.desc)}</span>${stale}</span>
+    ${acts}
+  </section>`;
+}
+
+function floatHtml(due, state) {
+  const tone = stateTone(due);
+  const s = summary(due);
+  return `<section class="float" role="status" aria-live="polite" aria-label="${h(ariaSummary(due))}">
+    <div class="head">${lamp(tone)}<div style="min-width:0"><div class="title">${h(s.title)}</div><div class="desc">${h(s.desc)}</div>${state === 'stale' ? '<div class="desc">данные на 10:12</div>' : ''}</div></div>
+    <div class="acts">
+      <button class="btn ghost" data-open-plans>Открыть планы</button>
+      ${due.length === 1 ? `<button class="btn primary" data-confirm="${h(due[0].key)}">Оплачено</button>` : ''}
+    </div>
+  </section>`;
+}
+
+function headerHtml() {
+  const state = $('state').value;
+  const due = currentDue(state);
+  const variant = $('variant').value;
+  const menuOpen = $('menu-open').checked;
+  const dot = (variant === 'c' || variant === 'b') && due.length ? '<span class="reminder-dot" aria-hidden="true"></span>' : '';
+  const menu = menuOpen ? `<div class="menu" role="menu">
+    <div class="head"><strong>Андрей</strong> <span style="color:var(--c-accent);margin-left:6px;font-size:11px">admin</span></div>
+    <button>${ic('activity')}Телеметрия</button>
+    <button>${ic('coins')}Модели и расход${variant === 'c' && due.length ? `<b>${due.length}</b>` : ''}</button>
+    <button>${ic('users')}Пользователи</button>
+    <button>${ic('list')}Что нового</button>
+  </div>` : '';
+  return `<div class="header">
+    <div class="logo"><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23D97757'/%3E%3Cpath d='M7 17V7h2.6l2.4 4 2.4-4H17v10h-2.2v-6.2L12 15l-2.8-4.2V17Z' fill='%23FBF8F2'/%3E%3C/svg%3E" alt=""><span>Home AI</span></div>
+    <nav class="tabs" aria-label="Разделы">
+      <b aria-current="page">Домой</b><b>Чаты</b><b>Проекты</b><b>Календарь</b><b>Персоны</b>
+    </nav>
+    <div class="right">
+      <button class="iconbtn" title="Телеметрия" aria-label="Телеметрия — горит инцидентов: 2">${ic('activity')}<span class="dot danger">2</span></button>
+      <button class="iconbtn" title="Уведомления" aria-label="Уведомления (5)">${ic('bell')}<span class="dot accent">5</span></button>
+      <div style="position:relative">
+        <button class="avatar" aria-label="Меню пользователя, 5 непрочитанных уведомлений" aria-haspopup="menu" aria-expanded="${menuOpen}">
+          <span class="initials">АН</span><span class="ring" aria-hidden="true"></span><span class="url">localhost</span>${dot}
+        </button>
+        ${menu}
+      </div>
+    </div>
+  </div>`;
+}
+
+function homeHtml() {
+  const variant = $('variant').value;
+  const due = currentDue($('state').value);
+  const widget = variant === 'd' && due.length
+    ? `<div class="card" style="border-color:var(--c-warning)">
+         <div style="display:flex;align-items:center;gap:8px">${lamp(stateTone(due))}<h3 style="margin:0">${h(summary(due).title)}</h3></div>
+         <p style="margin-top:8px">${h(summary(due).desc)}</p>
+         <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+           <button class="btn ghost" data-open-plans style="min-height:32px;font-size:13px">Открыть планы</button>
+           ${due.length === 1 ? `<button class="btn primary" data-confirm="${h(due[0].key)}" style="min-height:32px;font-size:13px">Оплачено</button>` : ''}
+         </div>
+       </div>` : '';
+  return `<div class="page"><h2>Домой</h2><p class="lead">Сводка дня: чаты, задачи и расход.</p>
+    <div class="grid">
+      <div class="card"><h3>Недавние чаты</h3><div class="rows">
+        <div class="row-line"><span>Починить сборку</span><span>10:42</span></div>
+        <div class="row-line"><span>Макет напоминания</span><span>09:15</span></div>
+        <div class="row-line"><span>Спринт 12</span><span>вчера</span></div></div></div>
+      <div class="card"><h3>Задачи на сегодня</h3><div class="rows">
+        <div class="row-line"><span>Проверить оплату Claude</span><span>!</span></div>
+        <div class="row-line"><span>Ревью макета</span><span>14:00</span></div>
+        <div class="row-line"><span>Собрать отчёт</span><span>—</span></div></div></div>
+      <div class="card"><h3>Модели и расход</h3><p>Квоты подписок, планы провайдеров и прогноз исчерпания.</p>
+        <div style="margin-top:12px"><button class="btn ghost" data-open-spend style="min-height:32px;font-size:13px">Открыть</button></div></div>
+      ${widget}
+    </div></div>`;
+}
+
+function spendItem(p, variant, dueKeys) {
+  const tone = p.daysUntil < 0 ? 'danger' : p.daysUntil === 0 ? 'warning' : 'neutral';
+  const pay = p.daysUntil > 0 ? 'оплата завтра' : p.daysUntil === 0 ? 'оплата сегодня' : `просрочено ${-p.daysUntil} ${plural(-p.daysUntil, 'день', 'дня', 'дней')}`;
+  const verdict = p.daysUntil > 0
+    ? 'Хватит до оплаты — к 15 декабря останется ≈ 32 $.'
+    : p.daysUntil === 0
+      ? 'Хватит до оплаты — остаток сходится с планом.'
+      : 'Дата оплаты прошла. Обновите план, когда оплатите, — прогноз считается от неё.';
+  const lit = variant === 'c' && dueKeys.includes(p.key);
+  const bg = p.daysUntil < 0 ? 'var(--c-danger-bg)' : 'var(--c-warning-bg)';
+  const edge = p.daysUntil < 0 ? 'var(--c-danger-border)' : 'var(--c-warning)';
+  return `<div class="item"${lit ? ` style="border-color:${edge};background:${bg}"` : ''}>
+    <div><div class="name">${h(p.name)}</div><div class="pay">${h(pay)} · ${h(p.date)}</div><div class="amount">${h(p.amount)}</div></div>
+    <div class="verdict">${h(verdict)}<small>Прогноз — оценка по темпу последних 7 дней, не гарантия.</small></div>
+    <div class="act"><button class="btn ${lit ? 'primary' : 'ghost'}" data-confirm="${h(p.key)}" style="min-height:32px;font-size:13px">Оплачено</button></div>
+  </div>`;
+}
+
+function spendHtml() {
+  const variant = $('variant').value;
+  const state = $('state').value;
+  const due = currentDue(state);
+  const dueKeys = due.map(p => p.key);
+  return `<div class="page"><div class="modal">
+    <div class="head"><div><h2>Модели и расход</h2><p class="meta">Квоты, планы провайдеров и прогноз</p></div>
+      <button class="iconbtn" aria-label="Закрыть">${ic('x')}</button></div>
+    <div class="body">
+      <div class="mtabs"><span aria-current="page">Расход</span><span>Модели</span><span>Применение</span><span>Цепочки</span></div>
+      <div class="lane"><div class="lane-head"><h3>Оплата Claude</h3><span class="meta">до 15 декабря</span></div>
+        <div class="card"><div class="row-line"><span>Оплачено за период</span><span>20 $</span></div><div class="row-line"><span>Следующая оплата</span><span>15 декабря</span></div></div></div>
+      <div class="lane"><div class="lane-head"><h3>Планы и прогнозы</h3><span class="meta">только админ</span></div>
+        ${PLANS.map(p => spendItem(p, variant, dueKeys)).join('')}</div>
+      <div class="lane"><div class="lane-head"><h3>Квоты подписок · израсходовано</h3></div>
+        <div class="card"><div class="row-line"><span>Claude · claude-3</span><span>41 % недельной</span></div><div class="row-line"><span>Claude · claude-2</span><span>63 % недельной</span></div></div></div>
+    </div></div></div>`;
+}
+
+function render() {
+  const variant = $('variant').value;
+  const state = $('state').value;
+  const screen = $('screen').value;
+  const due = currentDue(state);
+  const show = due.length > 0;
+  let html = headerHtml();
+  if ((variant === 'a') && show) html += bannerHtml(due, state);
+  html += screen === 'spend' ? spendHtml() : homeHtml();
+  if (variant === 'b' && show) html += floatHtml(due, state);
+  if (variant === 'c' && screen === 'spend' && show) html += '';
+  html += '<div class="toasts" id="toasts"></div>';
+  $('stage').innerHTML = html;
+  document.body.dataset.view = $('view').value;
+  document.documentElement.dataset.view = $('view').value;
+  $('tradeoff').textContent = STATE_LABELS[state] + ' · ' + ({
+    a:'полоса в потоке под шапкой: видна везде, ничего не перекрывает',
+    b:'плавающая карточка в правом верхнем углу: угол занят, на телефоне закрывает ленту',
+    c:'на других экранах только точка на аватаре; развёрнутый вид — во вкладке «Расход»',
+    d:'виджет только на «Домой»: на остальных экранах сигнала нет'
+  }[variant]);
+  document.querySelectorAll('[data-open-plans]').forEach(b => b.addEventListener('click', () => { $('screen').value = 'spend'; render(); }));
+  document.querySelectorAll('[data-confirm]').forEach(b => b.addEventListener('click', () => openConfirm(b.dataset.confirm)));
+  document.querySelectorAll('[data-open-spend]').forEach(b => b.addEventListener('click', () => { $('screen').value = 'spend'; render(); }));
+  const closeMenu = document.querySelector('.avatar');
+  if (closeMenu) closeMenu.addEventListener('click', () => { $('menu-open').checked = !$('menu-open').checked; render(); });
+}
+
+let confirmKey = null;
+function nextPaymentLabel(p) {
+  const day = (p.date.match(/^\d+/) || ['15'])[0];
+  return `${day} января 2027`;
+}
+function openConfirm(key) {
+  const p = PLANS.find(x => x.key === key);
+  if (!p) return;
+  confirmKey = key;
+  $('confirm-body').innerHTML = `<p>${h(p.name)} · ${h(p.amount)} за период. Следующая оплата — ${nextPaymentLabel(p)}.</p>`;
+  $('confirm').showModal();
+}
+$('confirm-cancel').addEventListener('click', () => $('confirm').close());
+$('confirm-ok').addEventListener('click', () => {
+  const p = PLANS.find(x => x.key === confirmKey);
+  if ($('confirm-fail').checked) {
+    $('confirm-body').innerHTML = `<p>${h(p?.name || '')} · ${h(p?.amount || '')} за период. Следующая оплата — ${p ? nextPaymentLabel(p) : ''}.</p><p class="err" role="alert">Не удалось отметить оплату: сервер не ответил. Данные не изменились.</p>`;
+    return;
+  }
+  $('confirm').close();
+  const state = $('state').value;
+  const rest = currentDue(state).filter(x => x.key !== confirmKey);
+  undismissed = rest.map(x => x.key);
+  render();
+  const t = document.getElementById('toasts');
+  if (t) t.innerHTML = `<div class="toast" role="status"><button class="close" aria-label="Закрыть" onclick="this.parentNode.remove()">${ic('x', 14)}</button><strong>Оплата отмечена</strong>Следующая — ${p ? nextPaymentLabel(p) : ''}.</div>`;
+});
+
+['variant','theme-pick','view','state','screen','menu-open','confirm-fail'].forEach(id => {
+  $(id).addEventListener('change', () => {
+    if (id === 'theme-pick') document.documentElement.dataset.theme = $(id).value;
+    if (id === 'variant') undismissed = null;
+    if (id === 'state') undismissed = null;
+    render();
+  });
+});
+render();
+</script>
+</body>
+</html>

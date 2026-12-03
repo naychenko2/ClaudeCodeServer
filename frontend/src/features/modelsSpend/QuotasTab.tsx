@@ -6,10 +6,14 @@ import type { ReactNode } from 'react';
 import { AlertTriangle, ArrowUpCircle, ExternalLink } from 'lucide-react';
 import type { ClaudeBilling, ProviderBalanceInfo, SpendOverviewResponse, SubscriptionUsage, UsageResponse, UsageSnapshot } from '../../types';
 import { api } from '../../lib/api';
-import { C, FONT, FS, GROUP_COLORS, R, SP } from '../../lib/design';
+// Клиент планов зовём напрямую из features/spend: в lib/api.ts ключ api.plans занят
+// доменом «карта плана» (features/plan, его spread идёт позже spendApi) — тот же
+// приём, что в usePaymentReminder
+import { spendApi } from '../spend/api';
+import { C, FONT, FS, GROUP_COLORS, MODAL_W, R, SP } from '../../lib/design';
 import { Button, Dot, InlineSegmented, Notice } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { useIsMobile } from '../../lib/breakpoints';
+import { MOBILE_MAX, useIsMobile, useWindowWidth } from '../../lib/breakpoints';
 import {
   cliProviderKeys, getModels, getProviders, modelLabel, providerCapsByKey, providerLabel, useModels,
 } from '../../lib/models';
@@ -30,6 +34,12 @@ import { ProviderCard } from './ProviderCard';
 import type { FreshnessSpec, PillSpec, ProviderCardData, UnavailableModelRow } from './ProviderCard';
 import { parseQuotaWindow, type QuotaWindowView } from './QuotaWindow';
 import { BalanceChip, type BalanceChipData } from './BalanceChip';
+import { ProviderPlansLane } from './ProviderPlansLane';
+import { PlanEditorDialog } from './PlanEditorDialog';
+import type { PlanOpen } from './PlanEditorDialog';
+import { applyPlanResult, isEmptyProvidersState, planForCard, PLANS_INITIAL, quotaCardGrid, shouldLoadPlans, splitPlansByKind } from './plans';
+import type { PlansUiState } from './plans';
+import { notifyPlansMutated } from './plansEvents';
 
 // === Локальные хелперы (не вынесены в lib — повторяем) ===
 
@@ -651,6 +661,57 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   // costUsd нужен только админу — грузим, когда роль известна
   useEffect(() => { if (isAdmin) loadSpend(); }, [isAdmin, loadSpend]);
 
+  // === Планы (вариант Г) ===
+  // Только админу и один раз на вход в вкладку (плюс ручной «Повторить» и перечитывание
+  // после 409). Счётчик запросов: ответ на устаревший запрос отбрасывает applyPlanResult.
+  // Не-админу запрос не уходит вовсе (на бэке [Authorize(Roles="admin")]).
+  const [plansState, setPlansState] = useState<PlansUiState>(PLANS_INITIAL);
+  const plansSeqRef = useRef(0);
+  const [planOpen, setPlanOpen] = useState<PlanOpen | null>(null);
+
+  const loadPlans = useCallback(() => {
+    const seq = ++plansSeqRef.current;
+    spendApi.plans.list()
+      .then(data => setPlansState(prev => applyPlanResult(prev, plansSeqRef.current, seq, { status: 200, data })))
+      .catch((err: { status?: number }) => setPlansState(prev => applyPlanResult(prev, plansSeqRef.current, seq, { status: err?.status ?? 0 })));
+  }, []);
+  useEffect(() => { if (shouldLoadPlans(isAdmin)) loadPlans(); }, [isAdmin, loadPlans]);
+
+  // Мутирующий ответ диалога — обновлённый срез целиком; 403 — блоки скрыты;
+  // 409 — перечитать с серверных updatedAt, а не перезаписывать вслепую.
+  // Мутация поднимает счётчик, как любой новый запрос: load, начатый до сохранения,
+  // становится устаревщим и его поздний ответ не откатывает свежий срез (R-К2, п.2)
+  const applyPlans = useCallback((resp: NonNullable<PlansUiState['data']>) => {
+    const seq = ++plansSeqRef.current;
+    setPlansState(prev => applyPlanResult(prev, plansSeqRef.current, seq, { status: 200, data: resp }));
+    // Успешная мутация (save/close/delete) — единственный сигнал полосе-напоминанию:
+    // она перечитывается внеочередно, а не показывает старое «Оплата завтра» до
+    // планового опроса (дефект 58061fc1). Слушатель один — usePaymentReminder
+    notifyPlansMutated();
+  }, []);
+  const plansForbidden = useCallback(() => {
+    const seq = ++plansSeqRef.current;
+    setPlansState(prev => applyPlanResult(prev, plansSeqRef.current, seq, { status: 403 }));
+  }, []);
+
+  const plansSplit = useMemo(() => (plansState.data ? splitPlansByKind(plansState.data) : null), [plansState.data]);
+  const providerPlans = plansSplit?.providerPlans ?? [];
+  const subscriptionPlans = plansSplit?.subscriptionPlans ?? [];
+  const planCandidates = plansSplit?.candidates ?? [];
+  // До ответа о планах карточки не помечаем «без плана»: блок рисуется только по ответу
+  const plansKnown = !!plansState.data || plansState.failed || plansState.forbidden;
+  const showPlans = isAdmin && !plansState.forbidden;
+  const openSubscriptionPlan = useCallback((key: string) => setPlanOpen({ scope: 'subscription', kind: 'subscription', key }), []);
+
+  // Ширина содержимого окна «Использование», а не паспортное разрешение: на мобиле
+  // шторка во всю ширину минус паддинги её тела, на десктопе — карточка MODAL_W.wide
+  // с телом 28 с каждой стороны. По этой ширине судят раскладку полосы планов
+  // (shouldStackProviderRow) и сетка квот (quotaCardGrid) — граница MOBILE_MAX
+  const winW = useWindowWidth();
+  const contentW = winW <= MOBILE_MAX ? winW - 32 : Math.min(MODAL_W.wide, winW - 32) - 56;
+  // Ключ есть среди подписок сводки — у такой подписки уже есть карточка квоты
+  const subsHasKey = (key: string) => !!usage?.subscriptions?.[key];
+
   // Раз в минуту — свежие снимки и повтор упавших (без визуала раньше выглядело, будто
   // ждёт ручного «Повторить»: теперь карточка ошибки ведёт обратный отсчёт до этого тика)
   useEffect(() => {
@@ -761,7 +822,37 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       onRecheckModel: isAdmin ? recheckModel : undefined,
     };
     for (const [key, sub] of Object.entries(subs)) {
-      out.push(buildSubscriptionCard(key, sub, subCtx));
+      const card = buildSubscriptionCard(key, sub, subCtx);
+      // Блок плана — только админу и только по ответу о планах (до ответа карточку
+      // не помечаем «без плана»). Соединение — по точному ключу аккаунта (planForCard),
+      // не по отображаемому имени
+      if (showPlans && plansKnown) {
+        const plan = planForCard(subscriptionPlans, key);
+        card.plan = {
+          plan: plan ?? null,
+          onEditPlan: () => openSubscriptionPlan(key),
+          onNewPlan: () => openSubscriptionPlan(key),
+        };
+      }
+      out.push(card);
+    }
+    // План подписки без снимков — отдельная карточка в той же сетке: «Нет снимков
+    // квоты.» и тот же блок оплаты, без нулевых шкал
+    if (showPlans && plansKnown) {
+      for (const plan of subscriptionPlans) {
+        if (subs[plan.key]) continue;
+        out.push({
+          key: `plan:${plan.key}`, name: plan.displayName, color: sourceColor('claude'),
+          state: 'ready', isFree: false, onRetry: () => {},
+          windows: [], pills: [], hasExhausted: false, expandable: false,
+          hint: 'Нет снимков квоты.',
+          plan: {
+            plan,
+            onEditPlan: () => openSubscriptionPlan(plan.key),
+            onNewPlan: () => openSubscriptionPlan(plan.key),
+          },
+        });
+      }
     }
 
     // --- Квотные CLI-провайдеры ---
@@ -789,7 +880,8 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       out.push({ key, name: providerLabel(key), color: sourceColor(key), state: 'unavailable', isFree: isFreeProvider(key), onRetry: () => {}, windows: [], pills: [], hasExhausted: false, expandable: false });
     }
     return out;
-  }, [prov, balanceKeys, providerKeys, loadProvider, retryAt, usage, usageError, isAdmin, recheckModel]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prov, balanceKeys, providerKeys, loadProvider, retryAt, usage, usageError, isAdmin, recheckModel, showPlans, plansKnown, subscriptionPlans]);
 
   // Денежные плитки (админ): денежные CLI-провайдеры
   const moneyTiles: MoneyTileData[] = useMemo(() => {
@@ -833,7 +925,9 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   // minmax(0, 1fr), а не 1fr: у grid-колонки min-width по умолчанию auto, и длинное
   // неразрывное содержимое (пилюли + свежесть в шапке, «в пределах нормы» в ряду окна)
   // раздувает колонку за пределы контейнера вместо того, чтобы сжаться и обрезаться
-  const qGridCols = isMobile ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)';
+  // Сетка квот — по фактической ширине содержимого: ≥601 — две плитки (дата и сумма
+  // могут перенестись), ниже — штатная одна колонка
+  const qGrid = quotaCardGrid(contentW);
 
   // === Рендер ===
 
@@ -878,8 +972,19 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       </div>
     );
 
-  // Пустое состояние
-  if (!loading && !hasAny && quotaCards.length === 0 && moneyTiles.length === 0) {
+  // Пустое состояние. Админское — только по ответу о планах: «Ни один провайдер не
+  // подключён» не должен скрывать «Планы провайдеров» или кандидата claude при пустом
+  // пуле — данные этой полосы независимы от ошибки загрузки общей сводки
+  const emptyProvidersScreen = isEmptyProvidersState({
+    isAdmin: !!isAdmin,
+    hasAny,
+    quotaCards: quotaCards.length,
+    moneyTiles: moneyTiles.length,
+    plansLoaded: plansKnown,
+    providerPlans: providerPlans.length,
+    candidates: planCandidates.length,
+  });
+  if (!loading && emptyProvidersScreen) {
     return (
       <div style={{ paddingTop: SP.md }}>
         {cliLine}
@@ -952,11 +1057,34 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
           } />
       )}
 
-      {/* Квоты подписок — карточки-индикаторы */}
+      {/* Планы провайдеров (вариант Г, только админу): под «Оплата Claude», над квотами.
+          Состояния запроса — в самой полосе; при обновлении прочитанный список не гасится */}
+      {showPlans && (
+        <ProviderPlansLane
+          loading={!plansKnown}
+          failed={plansState.failed}
+          data={plansState.data ? { plans: providerPlans } : null}
+          candidates={planCandidates}
+          contentWidth={contentW}
+          today={new Date()}
+          onEdit={p => setPlanOpen({ scope: 'provider', kind: 'provider', key: p.key })}
+          onNewPlan={() => setPlanOpen({ scope: 'provider', kind: 'provider' })}
+          onRetry={loadPlans}
+        />
+      )}
+
+      {/* Квоты подписок — карточки-индикаторы. В шапке — «Задать план подписки», только
+          когда есть подписки-кандидаты без карточки и без плана (остальные выбираются
+          из карточек и из «Планы провайдеров») */}
       {quotaCards.length > 0 && (
         <>
-          <Lane title="Квоты подписок · израсходовано" />
-          <div style={{ display: 'grid', gridTemplateColumns: qGridCols, gap: SP.sm }}>
+          <Lane
+            title="Квоты подписок · израсходовано"
+            right={showPlans && plansKnown && planCandidates.some(c => c.kind === 'subscription' && !subsHasKey(c.key)) ? (
+              <Button size="md" variant="ghost" onClick={() => setPlanOpen({ scope: 'subscription', kind: 'subscription' })}>Задать план подписки</Button>
+            ) : undefined}
+          />
+          <div style={{ display: 'grid', gridTemplateColumns: qGrid.columns, gap: SP.sm }}>
             {quotaCards.map(c => <ProviderCard key={c.key} data={c} />)}
           </div>
         </>
@@ -998,6 +1126,22 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
         <div style={{ marginTop: SP.lg, fontSize: FS.xs, color: C.textMuted }}>
           Балансы и расход показываются только администратору.
         </div>
+      )}
+
+      {/* Общий диалог плана: один редактор для провайдера (из полосы) и подписки
+          (из карточки квот или шапки). 403 — блоки скрыты, диалог закрыт; 409 —
+          перечитать с серверных updatedAt */}
+      {planOpen && (
+        <PlanEditorDialog
+          open={planOpen}
+          candidates={planCandidates}
+          existing={[...providerPlans, ...subscriptionPlans]}
+          today={new Date()}
+          onClose={() => setPlanOpen(null)}
+          onApplied={applyPlans}
+          onForbidden={plansForbidden}
+          onConflict={loadPlans}
+        />
       )}
     </div>
   );

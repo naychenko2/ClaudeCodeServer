@@ -348,6 +348,20 @@ body {
   .cc-live-dot { animation: none; opacity: .7; }
 }
 
+/* === Ореол лампы напоминания об оплате (макет spend-payment-reminder.md §6): «дыхание»
+   только вокруг лампы, текст и полоса статичны. Частота — та же, что у cc-live-dot.
+   При reduced-motion ореол не движется, но остаётся видимым полупрозрачным кольцом:
+   состояние читается без движения === */
+@keyframes cc-payment-halo {
+  0%   { transform: scale(0.92); opacity: .55; }
+  60%  { transform: scale(1.28); opacity: 0; }
+  100% { transform: scale(1.28); opacity: 0; }
+}
+.cc-payment-halo { animation: cc-payment-halo 2.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .cc-payment-halo { animation: none; transform: none; opacity: .5; }
+}
+
 /* Кольцевая пилюля шапки чата: одиночный толчок иконки, когда уровень лимита
    вырос (норма → предупреждение → тревога). Запускается инлайном из RingIcon,
    при reduced-motion не ставится вовсе */

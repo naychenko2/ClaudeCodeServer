@@ -71,6 +71,9 @@ public class ProjectCapabilitiesGuardTests
         // цена не нужна), не локальность проекта. Два вхождения: Evaluate (своя модель не требует
         // цены) и IsChainStepAllowed (шаг цепочки от локального поставщика) — оба про поставщика.
         ["backend/ClaudeHomeServer.Llm/ChildRoute.cs"] = (2, "IsLocal поставщика LLM, не проекта"),
+        // Кандидаты планов расхода (Б3): локальный провайдер не кандидат — его план бесплатен.
+        // IsLocal здесь — локальность LLM-поставщика, не проекта.
+        ["backend/ClaudeHomeServer.Llm/Plans/ProviderPlanService.cs"] = (1, "IsLocal поставщика LLM, не проекта"),
         // Ручка child-routes (Т2f): kind/priced маршрута пикера строятся из IsLocal поставщика
         // (код плюс два упоминания в комментарии ручки) — локальность поставщика, не проекта.
         ["backend/ClaudeHomeServer/Controllers/ChildRoutesController.cs"] = (4, "IsLocal поставщика LLM, не проекта"),

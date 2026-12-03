@@ -47,6 +47,13 @@ public sealed class SpendSubsystem : IAppSubsystem
         // и потребитель (TasksController, шаг Б9b) берёт его опциональным.
         services.AddSingleton<ISpendFeatureReader, SpendFeatureReader>();
 
+        // Шва агрегации расхода по провайдерам (планы и прогнозы, шаг Б2): читает тот же
+        // SpendStore. Шов опционален у потребителя: при выключенной подсистеме (гейт
+        // Subsystems:spend:Enabled) Register не вызывается, шва нет — в Llm он приходит
+        // `ISpendProviderReader?` (прецедент ISpendCollector в Llm), это «аналитика
+        // выключена», не 500.
+        services.AddSingleton<ISpendProviderReader, ProviderSpendReader>();
+
         // Шва чтения расхода владельца (детский режим, шаг KM-B5a): читает тот же SpendStore.
         // Регистрация здесь, а не в Main: при выключенной подсистеме (гейт
         // Subsystems:spend:Enabled) Register не вызывается, швы нет (`null` у потребителя

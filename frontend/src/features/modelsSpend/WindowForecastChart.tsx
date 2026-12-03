@@ -158,19 +158,26 @@ export function WindowPeakHistory({ trend }: { trend?: { t: number; u: number }[
   const minT = trend[0].t;
   const x = (t: number) => (maxT > minT ? ((t - minT) / (maxT - minT)) * VB_W : 0);
   const y = (u: number) => HISTORY_H - Math.max(0, Math.min(1, u)) * HISTORY_H;
-  const segs: string[] = [];
-  let prev: { t: number; u: number } | null = null;
+  // Разбивка по зазорам: пропуск дня — разрыв линии, следующая точка начинает новую
+  // группу (R-К2, п.3). Одиночная точка группы ничего не даёт пути (одиночный M ничего
+  // не рисует), поэтому такая точка рисуется маркером, как в основном графике:
+  // точка после зазора остаётся видимой (R-К2-rework2)
+  const groups: { t: number; u: number }[][] = [];
   for (const p of trend) {
-    // Пропуск дня — разрыв линии: первая точка после зазора начинает новый subpath (M),
-    // сама не теряется (R-К2, п.3)
-    if (prev && p.t - prev.t > 36 * 3600_000) { segs.push(`M ${x(p.t)} ${y(p.u)}`); prev = p; continue; }
-    segs.push(`${prev ? 'L' : 'M'} ${x(p.t)} ${y(p.u)}`);
-    prev = p;
+    const lastGroup = groups[groups.length - 1];
+    if (lastGroup && p.t - lastGroup[lastGroup.length - 1].t <= 36 * 3600_000) lastGroup.push(p);
+    else groups.push([p]);
   }
+  const linked = groups.filter(g => g.length > 1);
+  const isolated = groups.filter(g => g.length === 1);
+  const d = linked.map(g => g.map((p, i) => `${i ? 'L' : 'M'} ${x(p.t)} ${y(p.u)}`).join(' ')).join(' ');
   return (
     <div style={{ height: HISTORY_H, border: `1px solid ${C.border}`, borderRadius: 4 }}>
       <svg viewBox={`0 0 ${VB_W} ${HISTORY_H}`} preserveAspectRatio="none" style={{ width: '100%', height: '100%', display: 'block' }} aria-hidden>
-        <path d={segs.join(' ')} fill="none" stroke={C.textPrimary} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+        {d && <path d={d} fill="none" stroke={C.textPrimary} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
+        {isolated.map((g, i) => (
+          <circle key={i} cx={x(g[0].t)} cy={y(g[0].u)} r={2.5} fill={C.textPrimary} />
+        ))}
       </svg>
     </div>
   );

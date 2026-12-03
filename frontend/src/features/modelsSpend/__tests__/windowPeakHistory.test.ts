@@ -1,9 +1,12 @@
-// R-К2, п.3: зазор истории дневных пиков >36 ч — разрыв линии, а не потеря точки.
-// Первая точка после зазора начинает новый subpath (M); прежняя ветка им не соединяется.
+// R-К2, п.3 + R-К2-rework2: зазор истории дневных пиков >36 ч — разрыв линии, а не потеря
+// точки. Первая точка после зазора начинает новую группу; одиночная точка группы ничего не
+// даёт пути (одиночный M не рисует геометрии), поэтому она рисуется <circle>-маркером.
 //
-// Мутация этого прогона (вывод — в отчёт задачи):
-// (1) вернуть в WindowPeakHistory `prev = p; continue;` без M-сегмента → «зазор»
-//     краснеет: subpath один и третья точка (72 ч) отсутствует в пути.
+// Мутации этого прогона (вывод — в отчёт задачи):
+// (1) убрать рисование маркера изолированной точки → «зазор 48 ч» и «зазор 72 ч» краснеют:
+//     в DOM нет circle;
+// (2) вернуть прежнее поведение (точка после зазора начинает subpath через M, без маркера) →
+//     «зазор 48 ч» краснеет: 72 ч нет ни на пути, ни маркером.
 
 import { createElement } from 'react';
 import type { Root } from 'react-dom/client';
@@ -23,16 +26,29 @@ function render(trend: { t: number; u: number }[]): Node {
   return container;
 }
 
-// Единственный <path> графика — его d и есть проверяемый путь
-function pathD(c: Node): string {
-  let hit: Node | null = null;
+// Все <path> графика — их d и есть проверяемые пути
+function pathsD(c: Node): string[] {
+  const out: string[] = [];
   const walk = (x: Node) => {
-    if (hit) return;
-    if (x.nodeType === 1 && x.nodeName === 'PATH') { hit = x; return; }
+    if (x.nodeType === 1 && x.nodeName === 'PATH') { out.push(x.getAttribute('d') ?? ''); return; }
     for (const ch of x.childNodes) walk(ch);
   };
   walk(c);
-  return (hit as Node).getAttribute('d') ?? '';
+  return out;
+}
+// Маркеры точек: <circle> с конечным радиусом
+function circleRadii(c: Node): number[] {
+  const out: number[] = [];
+  const walk = (x: Node) => {
+    if (x.nodeType === 1 && x.nodeName === 'CIRCLE') {
+      const r = Number(x.getAttribute('r'));
+      if (Number.isFinite(r)) out.push(r);
+      return;
+    }
+    for (const ch of x.childNodes) walk(ch);
+  };
+  walk(c);
+  return out;
 }
 const count = (d: string, cmd: string): number => (d.match(new RegExp(cmd, 'g')) ?? []).length;
 
@@ -41,18 +57,30 @@ afterEach(() => {
   uninstallFakeDom();
 });
 
-describe('WindowPeakHistory — разрыв без потери точки (R-К2)', () => {
-  it('зазор 48 ч: два subpath и все три точки на пути', () => {
-    const d = pathD(render([at(0, 0.2), at(24, 0.4), at(72, 0.6)]));
-    expect(count(d, 'M')).toBe(2);
-    expect(count(d, '[ML]')).toBe(3);
-    // разрыв именно здесь: после 24 ч идёт M, а не L
-    expect(d.split(' ').filter(s => s === 'M' || s === 'L')).toEqual(['M', 'L', 'M']);
-  });
-
-  it('без зазора (24 ч) — один subpath, преж поведен не меняется', () => {
-    const d = pathD(render([at(0, 0.2), at(24, 0.4)]));
+describe('WindowPeakHistory — разрыв без потери точки (R-К2, R-К2-rework2)', () => {
+  it('зазор 48 ч: линия не идёт через зазор; точка 72 ч видна маркером', () => {
+    const c = render([at(0, 0.2), at(24, 0.4), at(72, 0.6)]);
+    const [d] = pathsD(c);
+    // линия только 0 ч → 24 ч: 72 ч на пути нет — разрыв не рисует прямую через пропуск
     expect(count(d, 'M')).toBe(1);
     expect(count(d, '[ML]')).toBe(2);
+    // точка после зазора остаётся видимой: одиночный M геометрией не был, теперь — маркер
+    expect(circleRadii(c)).toEqual([2.5]);
+  });
+
+  it('зазор 72 ч: обе точки видны маркерами', () => {
+    const c = render([at(0, 0.2), at(72, 0.6)]);
+    // соединять нечего: путь не рисуется вовсе
+    expect(pathsD(c)).toEqual([]);
+    expect(circleRadii(c)).toEqual([2.5, 2.5]);
+  });
+
+  it('без зазора (24 ч) — один subpath, маркеров нет: прежнее поведение не меняется', () => {
+    const c = render([at(0, 0.2), at(24, 0.4)]);
+    const ds = pathsD(c);
+    expect(ds.length).toBe(1);
+    expect(count(ds[0], 'M')).toBe(1);
+    expect(count(ds[0], '[ML]')).toBe(2);
+    expect(circleRadii(c)).toEqual([]);
   });
 });

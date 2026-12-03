@@ -667,8 +667,9 @@ test('статусные роли дорисованы до экрана: мар
 
 // ── CLI-W2-5: живая строка активности, настройки чата, конкурентность смены ──────────
 
-/** Предельная длина имени в живой строке — та же константа, что держит экран. */
+/** Предельная длина имени и пути в живой строке — те же константы, что держит экран. */
 const ACTIVITY_TOOL_MAX = 32;
+const ACTIVITY_PATH_MAX = 48;
 
 test('activity: живая строка показывает ход и sanitized/усечённый инструмент; терминальные кадры очищают её; tool_* добавляют 0 строк ленты', async () => {
   const h = makeJvHarness({ width: 120, height: 40 });
@@ -706,10 +707,61 @@ test('activity: живая строка показывает ход и sanitized
     assert.ok(toolPart.length <= ACTIVITY_TOOL_MAX, `имя не усечено (${toolPart.length} ячеек)`);
     assert.ok(line.includes('…'), 'усечение не помечено');
 
-    // tool_result: строка говорит «завершён» без имени — кадр его не называет.
+    // Путь текущего вызова (CLI-W4-ACTIVITY): одна строка «Инструмент: Read / путь»,
+    // без дубликата и без записи в ленту.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' } });
+    await settle();
+    const fPath = h.frameText();
+    assert.ok(fPath.includes('Инструмент: Read / cli/README.md'), 'путь текущего вызова не в живой строке');
+    assert.equal(fPath.split('Инструмент: Read / cli/README.md').length - 1, 1, 'строка инструмента продублирована на экране');
+    assert.ok(!fPath.includes('· Инструмент: Read /'), 'строка инструмента с путём попала в ленту');
+
+    // «Контекст» сохраняет сведения о ходе, но не повторяет путь: он один на экран.
+    h.key('к', { alt: true });
+    await settle();
+    const fCtx = h.frameText();
+    assert.ok(fCtx.includes('Инструмент: Read'), 'вкладка «Контекст» не показывает текущий шаг');
+    assert.ok(!fCtx.includes('cli/README.md'), '«Контекст» повторяет путь вызова');
+    h.key('р', { alt: true });
+    await settle();
+    assert.ok(h.frameText().includes('Инструмент: Read / cli/README.md'), 'возврат в «Разговор» потерял строку с путём');
+
+    // Новый вызов без пути — только имя: ни разделителя, ни заглушки.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read' } });
+    await settle();
+    const fNo = h.frameText();
+    assert.ok(fNo.includes('Инструмент: Read'), 'имя без пути пропало из строки');
+    assert.ok(!fNo.includes('Инструмент: Read /'), 'разделитель пути появился при отсутствии пути');
+
+    // Небезопасный путь: управляющие символы вычищаются до текста.
+    h.live.publish({ activity: { phase: 'running', toolName: 'Read', toolPath: 'cli\u001b[31m/README.md' } });
+    await settle();
+    const fSan = h.frameText();
+    assert.ok(fSan.includes('Инструмент: Read / cli/README.md'), 'путь после санитизации не стал текстом');
+    assert.ok(!fSan.includes('[31m'), 'CSI пути остался в строке');
+
+    // Путь из одних управляющих символов — «пути нет»: ни разделителя, ни пустого хвоста.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: '\u001b[31m' } });
+    await settle();
+    const fEmpty = h.frameText();
+    assert.ok(fEmpty.includes('Инструмент: Read'), 'имя пропало из-за пустого после очистки пути');
+    assert.ok(!fEmpty.includes('Инструмент: Read /'), 'пустой после очистки путь оставил разделитель');
+
+    // Длинный путь усечён по ячейкам и помечен (тот же приём, что у имени).
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'docs/' + 'п'.repeat(60) + '.md' } });
+    await settle();
+    const linePath = h.frame().find((row) => row.includes('Инструмент: Read / docs/')) ?? '';
+    assert.ok(linePath.length > 0, 'длинный путь не усечён в строке');
+    const pathRun = /^(п+)/.exec(linePath.slice(linePath.indexOf('Инструмент: Read / ') + 17))?.[1] ?? '';
+    assert.ok(pathRun.length <= ACTIVITY_PATH_MAX, `путь не усечён (${pathRun.length} ячеек)`);
+    assert.ok(linePath.includes('…'), 'усечение пути не помечено');
+
+    // tool_result: строка говорит «завершён» без имени и без пути — кадр их не называет.
     h.live.publish({ activity: { phase: 'completed', completedWith: 'ok' } });
     await settle();
-    assert.ok(h.frameText().includes('Инструмент завершён'), 'завершённый шаг не показан');
+    const fDone = h.frameText();
+    assert.ok(fDone.includes('Инструмент завершён'), 'завершённый шаг не показан');
+    assert.ok(!fDone.includes('cli/README.md') && !fDone.includes('docs/п'), 'путь прежнего вызова остался в строке завершения');
 
     // Терминальный кадр хода (result) снимает активность (controller: «за пределами хода
     // текущего шага нет»): строка очищается, событие остаётся в ленте.
@@ -719,6 +771,44 @@ test('activity: живая строка показывает ход и sanitized
     const f3 = h.frameText();
     assert.ok(f3.includes('· Итог: success'), 'итог хода не в ленте');
     assert.ok(!f3.includes('Инструмент'), 'живая строка сохранила шаг после конца хода');
+  } finally {
+    h.app.stop();
+  }
+});
+
+// Сценарий c1 (CLI-W4-ACTIVITY): один реальный send → ожидание → одна строка
+// инструмента с путём → конец хода. Отправка ровно одна, строка ровно одна,
+// записей в ленту строка не добавляет.
+test('activity: один send — ожидание, затем ровно одна строка «Инструмент: Read / путь», после конца — ноль', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    await openPersonalChat(h);
+    const feedBefore = h.live.snapshot().feed.length;
+    h.app.focusComposer();
+    h.typeText('Привет');
+    h.key('enter');
+    await settle();
+    assert.deepEqual(h.log.sends, ['Привет'], 'отправка была не одной');
+    assert.ok(h.frameText().includes(ACK_TEXT), 'ожидание до первого кадра не показано');
+
+    // Первый кадр шага с явным путём: вытесняет ожидание, одна строка, без записей в ленту.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' } });
+    await settle();
+    const f = h.frameText();
+    assert.equal(count(f, 'Инструмент: Read / cli/README.md'), 1, 'строка инструмента заняла не один слот');
+    assert.ok(!f.includes(ACK_TEXT), 'ожидание осталось рядом с фазой шага');
+    assert.equal(h.live.snapshot().feed.length, feedBefore, 'строка инструмента добавила запись в ленту');
+
+    // Новый вызов без пути — имя без разделителя (тот же слот, по-прежнему один).
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read' } });
+    await settle();
+    const f2 = h.frameText();
+    assert.ok(f2.includes('Инструмент: Read') && !f2.includes('Инструмент: Read /'), 'имя без пути получило разделитель');
+
+    // Конец хода: строк инструмента ноль.
+    h.live.publish({ activity: null });
+    await settle();
+    assert.ok(!h.frameText().includes('Инструмент'), 'после конца хода осталась строка инструмента');
   } finally {
     h.app.stop();
   }
@@ -1201,10 +1291,10 @@ test('settings: создание через диалог — форма «Нов
     h.doubleClick(chat.x, chat.y);
     await settle();
     h.live.setBusy(true);
-    h.live.publish({ activity: { phase: 'tool', toolName: 'Read' } });
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' } });
     await settle();
-    assert.ok(h.frameText().includes('Инструмент: Read'), 'живая строка хода не появилась');
-    // Снимник прежнего чата — с его активностью и собеседником: он станет поздним.
+    assert.ok(h.frameText().includes('Инструмент: Read / cli/README.md'), 'живая строка хода с путём не появилась');
+    // Снимник прежнего чата — с его активностью (и её путём) и собеседником: он станет поздним.
     const staleOfC1 = h.live.snapshot();
 
     h.key('e', { ctrl: true });
@@ -1229,9 +1319,11 @@ test('settings: создание через диалог — форма «Нов
     const f = h.frameText();
     assert.ok(!f.includes('pers-kira'), 'настройки прежнего чата перешли в новый');
     assert.ok(!f.includes('Инструмент: Read'), 'активность прежнего чата осталась в новом');
+    assert.ok(!f.includes('cli/README.md'), 'путь прежнего вызова перешёл в новый чат');
     h.live.publishLate(staleOfC1);
     await settle();
     assert.ok(!h.frameText().includes('Инструмент: Read'), 'поздний снимник прежнего чата вернул его активность');
+    assert.ok(!h.frameText().includes('cli/README.md'), 'поздний снимник прежнего чата вернул его путь');
     assert.ok(!h.frameText().includes('pers-kira'), 'поздний снимник прежнего чата вернул его собеседника');
   } finally {
     h.app.stop();

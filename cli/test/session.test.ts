@@ -2035,8 +2035,8 @@ function startedMessage(sessionId: string, model: string, mode: string): LiveMes
   };
 }
 
-function toolUseMessage(sessionId: string, id: string, name: string): LiveMessage {
-  return { type: 'tool_use', sessionId, id, name, input: { command: 'ls' }, parentToolUseId: null, startedAt: null };
+function toolUseMessage(sessionId: string, id: string, name: string, over: { input?: unknown } = {}): LiveMessage {
+  return { type: 'tool_use', sessionId, id, name, input: over.input ?? { command: 'ls' }, parentToolUseId: null, startedAt: null };
 }
 
 function toolStartedMessage(sessionId: string, toolUseId: string): LiveMessage {
@@ -2142,6 +2142,48 @@ test('CLI-W2-2 c2: tool_* меняют текущий шаг; result, error и e
   assert.ok(text.includes('Инструмент выполняется…'), 'status-строка выполнения пропала');
   assert.ok(text.includes('Инструмент · сбор') || text.includes('Инструмент: Bash · сбор'), 'status-строка прогресса пропала');
   assert.ok(text.includes('Инструмент завершился ошибкой: сбой'), 'status-строка результата пропала');
+});
+
+test('CLI-W4-ACTIVITY: путь Read живёт рядом с шагом только у своего вызова', async () => {
+  const h = makeHarness();
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+
+  // Явный input.file_path у Read — в том же кадре, что имя.
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' }, 'явный путь вызова не стал частью шага');
+
+  // tool_started и tool_progress того же вызова наследуют путь.
+  h.hub.emit(toolStartedMessage('s1', 't1'));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'running', toolName: 'Read', toolPath: 'cli/README.md' }, 'путь того же вызова потерялся на started');
+  h.hub.emit(toolProgressMessage('s1', 't1', { label: 'чтение' }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'progress', toolName: 'Read', toolPath: 'cli/README.md', label: 'чтение' }, 'путь потерялся на progress того же вызова');
+
+  // Чужой toolUseId при живом пути текущего: параллельный вызов не получает чужой путь.
+  h.hub.emit(toolProgressMessage('s1', 't9', { label: 'чужой этап' }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'progress', toolName: 'Read', label: 'чужой этап' }, 'кадр чужого id дал пути текущего вызова');
+
+  // Результат закрывает шаг: завершённый кадр не называет ни имени, ни пути.
+  h.hub.emit(toolResultMessage('s1', 't1', 'готово', false));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'completed', completedWith: 'ok' }, 'путь остался в завершённом шаге');
+
+  // Новый вызов без пути — только имя; поздний кадр прежнего id не возвращает старый путь.
+  h.hub.emit(toolUseMessage('s1', 't2', 'Read', { input: {} }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read' }, 'новый вызов получил чужой путь');
+  h.hub.emit(toolProgressMessage('s1', 't1', { label: 'этап' }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'progress', toolName: 'Read', label: 'этап' }, 'чужой toolUseId вернул старый путь');
+
+  // Неподдержанный инструмент и нестроковое поле — пути нет, имя остаётся.
+  h.hub.emit(toolUseMessage('s1', 't3', 'Bash', { input: { file_path: 'cli/README.md' } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Bash' }, 'путь неподдержанного инструмента вошёл в шаг');
+  h.hub.emit(toolUseMessage('s1', 't4', 'Read', { input: { file_path: 7 } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read' }, 'нестроковое поле стало путём');
+  h.hub.emit(toolUseMessage('s1', 't5', 'Read', { input: { file_path: '' } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read' }, 'пустая строка поля стала путём');
+
+  // Терминальный кадр хода снимает шаг целиком — с путём.
+  h.hub.emit(resultMessage('s1'));
+  assert.equal(h.controller.snapshot().activity, null, 'путь остался после конца хода');
 });
 
 test('CLI-W2-2 c2: reconnect гасит сохранённый результат, но пропускает ещё не сохранённый', async () => {

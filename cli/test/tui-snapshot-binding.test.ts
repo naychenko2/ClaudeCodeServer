@@ -73,6 +73,22 @@ test('unsubscribeNow отписывает один раз: поздние publis
   f.binding.unsubscribeNow(); // повторный вызов идемпотентен
 });
 
+test('CLI-W4-ACTIVITY: новый кадр заменяет шаг целиком, поздний кадр не возвращает старый путь', () => {
+  const f = makeFixture();
+  f.binding.subscribe();
+  f.live.publish({ sessionId: 'c1', activity: { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' } });
+  const withPath = f.live.snapshot();
+  assert.deepEqual(f.binding.snapshot().activity, { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' }, 'binding потерял путь текущего вызова');
+
+  // Новый вызов без пути: current заменяется целиком — старого пути в нём нет.
+  f.live.publish({ sessionId: 'c1', activity: { phase: 'tool', toolName: 'Read' } });
+  assert.deepEqual(f.binding.snapshot().activity, { phase: 'tool', toolName: 'Read' }, 'старый путь перешёл в новый вызов');
+
+  // Поздний кадр того же чата с прежним путём: revision-guard его не пропускает.
+  f.live.publishLate(withPath);
+  assert.deepEqual(f.binding.snapshot().activity, { phase: 'tool', toolName: 'Read' }, 'поздний кадр вернул старый путь');
+});
+
 test('начальный current — снимник live на момент создания: первый кадр не пустой', () => {
   const log: CallLog = {
     commands: [], sends: [], interrupts: 0, permissionAnswers: [], opened: [], sent: [],

@@ -96,6 +96,13 @@ import { jvScreenShape, type JvScreenShape } from './layout.ts';
  */
 const ACTIVITY_TOOL_MAX_CELLS = 32;
 const ACTIVITY_LABEL_MAX_CELLS = 24;
+/**
+ * Предельная длина пути в живой строке (CLI-W4-ACTIVITY): при 80 колонках строка
+ * «Инструмент: Read / …» с полным путём оставляет подсказкам строки запас; длинный
+ * путь усечён по ячейкам. В «Контексте» путь не показан вовсе (там сведения о ходе
+ * без повторения пути) — это не второй показ того же значения.
+ */
+const ACTIVITY_PATH_MAX_CELLS = 48;
 
 /** Шаг анимации индикатора ожидания (CLI-W3-4): только в ожидании, нигде больше. */
 const ACK_TICK_MS = 120;
@@ -1082,7 +1089,7 @@ export class JvApp {
     // event-отметки остаётся за ней, feed-view.ts), и это — единственное место экрана,
     // где ход виден как ход. Пустой активности нет — строка пустая: она не выдумывает
     // состояние за пределами хода.
-    const activityLine = new LiveText(() => this.activityText(), () => this.activityRole());
+    const activityLine = new LiveText(() => this.activityText(true), () => this.activityRole());
     const memo = new ComposerMemo({ value: this.draft });
     memo.onEnter = () => { void this.submitDraft(); };
     memo.onChanged = (text: string): void => {
@@ -2069,21 +2076,26 @@ export class JvApp {
    * отвечает»: та же строка, что рисует строка над композером.
    */
   private stateText(): string {
-    const activity = this.activityText();
+    // Без пути (CLI-W4-ACTIVITY): «Контекст» сохраняет сведения о ходе, но не повторяет
+    // путь — он принадлежит живой строке над композером, один показ на экран.
+    const activity = this.activityText(false);
     if (activity.length > 0) return activity;
     return this.busySignal() ? 'Модель отвечает · Enter ставит в очередь' : 'Готов к сообщению';
   }
 
   /**
    * Текст живой строки шага (CLI-W2-5) — ровно из snapshot.activity: фазы называет кадр
-   * контроллера, здесь ничего не додумывается. Имя инструмента и метка этапа — из тех же
-   * кадров: сначала sanitizeForTerminal (OSC/CSI не должны дойти до строки), потом
-   * усечение по cells (длина чужого имени не вытесняет подсказки строки). Символ вращения
-   * — библиотечный набор SPINNERS.dots, его фаза — revision снимника: новый кадр вида
-   * двигает кадр строки, отдельного часа у экрана нет. Нет активности — пустая строка:
-   * за пределами хода «текущего шага» нет (тот же смысл, что у Activity в snapshot.ts).
+   * контроллера, здесь ничего не додумывается. Имя инструмента, путь вызова и метка этапа —
+   * из тех же кадров: сначала sanitizeForTerminal (OSC/CSI не должны дойти до строки), потом
+   * усечение по cells (длина чужого имени не вытесняет подсказки строки). Путь (с
+   * withPath — живая строка над композером) — только тот, что контроллер отдал текущему
+   * вызову (Activity.toolPath в snapshot.ts): пустой после очистки — пути нет, разделителя
+   * и заглушки тоже (CLI-W4-ACTIVITY). Символ вращения — библиотечный набор SPINNERS.dots,
+   * его фаза — revision снимника: новый кадр вида двигает кадр строки, отдельного часа у
+   * экрана нет. Нет активности — пустая строка: за пределами хода «текущего шага» нет
+   * (тот же смысл, что у Activity в snapshot.ts).
    */
-  private activityText(): string {
+  private activityText(withPath: boolean): string {
     // Сигналы читаются вызовом (не peek): строка подписана на них сама и перекрашивается
     // на каждый новый кадр, а не зависит от того, перерисовалось ли что-то другое.
     const frame = this.activityFrame();
@@ -2105,15 +2117,22 @@ export class JvApp {
     const tool = activity.toolName === undefined
       ? null
       : truncateToCells(sanitizeForTerminal(activity.toolName), ACTIVITY_TOOL_MAX_CELLS);
+    // Путь текущего вызова (CLI-W4-ACTIVITY): тот же sanitize и те же cells, что у имени.
+    // Пустой после очистки — «пути нет»: ни разделителя, ни заглушки. Без withPath —
+    // та же строка без пути («Контекст»).
+    const cleanPath = withPath && activity.toolPath !== undefined
+      ? truncateToCells(sanitizeForTerminal(activity.toolPath), ACTIVITY_PATH_MAX_CELLS)
+      : '';
+    const pathPart = cleanPath.length > 0 ? ` / ${cleanPath}` : '';
     switch (activity.phase) {
       case 'thinking': return `${glyph} Размышление…`;
-      case 'tool': return `${glyph} Инструмент${tool === null ? '' : `: ${tool}`}…`;
-      case 'running': return `${glyph} Инструмент${tool === null ? '' : `: ${tool}`} выполняется…`;
+      case 'tool': return `${glyph} Инструмент${tool === null ? '' : `: ${tool}${pathPart}`}…`;
+      case 'running': return `${glyph} Инструмент${tool === null ? '' : `: ${tool}${pathPart}`} выполняется…`;
       case 'progress': {
         const label = activity.label === undefined
           ? ''
           : ` · ${truncateToCells(sanitizeForTerminal(activity.label), ACTIVITY_LABEL_MAX_CELLS)}`;
-        return `${glyph} Инструмент${tool === null ? '' : `: ${tool}`}${label}…`;
+        return `${glyph} Инструмент${tool === null ? '' : `: ${tool}${pathPart}`}${label}…`;
       }
       case 'completed':
         // Кадр tool_result называет свой toolUseId, а не имя: при параллельных вызовах

@@ -39,12 +39,12 @@ const HELP_LINES = [
   '  aih                        вход по сохранённому профилю, иначе приглашение входа',
   '  aih login [--server URL]   явный вход; пароль спрашивается скрыто и не сохраняется',
   '  aih logout                 удалить локальные учётные данные этого профиля',
-  '  aih [--server URL] [--project id] [--chat id] [--persona id] [--verbose]',
+  '  aih [--server URL] [--project id] [--persona id] [--verbose]',
   '  aih --tui | --no-tui       явный выбор режима: по умолчанию — полноэкранный,',
   '                           --no-tui — строковый (явный флаг сильнее настройки',
   '                           профиля ui.mode=tui|repl|auto)',
   '  aih run <текст> [флаги]    один ход без интерактива: --json | --quiet | --timeout <сек ≤ 2147483> |',
-  '                           --project <id|имя> | --chat <id> | --persona <id> | --model <модель> |',
+  '                           --project <id|имя> | --persona <id> | --model <модель> |',
   '                           --mode <режим>; «--» завершает флаги (текст может начинаться с «-»);',
   '                           текст обязателен; --server — только адрес сохранённого профиля',
   '                           исход — кодом выхода: 0 успех · 2 отказ или ошибка · 3 ход остановлен',
@@ -223,7 +223,6 @@ async function applyStartupFlags(
 ): Promise<void> {
   const choices: Array<[string, string | null]> = [
     ['/use', args.projectId],
-    ['/open', args.chatId],
     ['/talk', args.personaId],
   ];
   for (const [name, value] of choices) {

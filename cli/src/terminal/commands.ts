@@ -12,7 +12,7 @@
 // Путь каждой команды к инварианту (§4.3): /projects → GET projects; /use → GET projects;
 // /chats → GET project sessions или GET chats; /new → POST project sessions или POST chats
 // (с personaId/model/mode, если человек назвал их флагами); /personas → GET personas
-// scope=context; /talk → POST persona chats; /open и --chat → GET chat + соответствующая
+// scope=context; /talk → POST persona chats; /open → GET chat + соответствующая
 // history; /history → только уже выбранная history-ручка.
 //
 // Настройки открытого чата (CLI-W2-2): /persona → GET personas + POST …/persona,
@@ -631,7 +631,7 @@ async function runChats(c: CommandContext): Promise<void> {
 
 /**
  * Контекст открытого чата — его проект, а не тот, что был до открытия: путь прямого
- * id (`--chat`, `/open <id>`, «Недавние») приходит без предварительного `/use`, и без
+ * id (`/open <id>`, «Недавние») приходит без предварительного `/use`, и без
  * этого шага шапка и список чатов остаются «Личного» при проектном чате (дефект
  * 7eec53a4). Имя — из того же списка проектов, что читает `/use`; отказ списка или
  * отсутствие проекта в нём — прежнее поведение (чат открыт в текущем контексте),

@@ -12,9 +12,10 @@ const MAX_TIMEOUT_SEC = 2_147_483;
 
 // Строка использования для отказов разбора — до всякого сетевого вызова: человек видит,
 // как правильно, а не только что не так. Та же дисциплина, что у NEW_CHAT_USAGE.
-const RUN_USAGE = 'Использование: aih run <текст запроса> [флаги] — флаги: --server URL, --project id, --chat id, --persona id, --model модель, --mode режим, --timeout секунд, --json, --quiet, --verbose; «--» завершает флаги (текст может начинаться с «-»)';
+const RUN_USAGE = 'Использование: aih run <текст запроса> [флаги] — флаги: --server URL, --project id, --persona id, --model модель, --mode режим, --timeout секунд, --json, --quiet, --verbose; «--» завершает флаги (текст может начинаться с «-»)';
 
-// Флаги --project/--chat/--persona выбирают контекст запуска (§7 разреза). Текст
+// Флаги --project/--persona выбирают контекст запуска (§7 разреза; открытие чата по id
+// не поддерживается — решение 03.12, «--chat» здесь обычный неизвестный флаг). Текст
 // positionalа — headless-запрос: здесь он только разобранный текст и настройки хода,
 // решение о режиме и сам раннер — вне args.ts (CLI-HL-2/CLI-HL-3).
 export type ParsedArgs =
@@ -26,7 +27,6 @@ export type ParsedArgs =
     kind: 'run';
     serverUrl: string | null;
     projectId: string | null;
-    chatId: string | null;
     personaId: string | null;
     /** Печатать типы неизвестных событий и детали ошибок; в JSON профиля не входит. */
     verbose?: boolean;
@@ -85,7 +85,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     if (rest.length > 0) throw new ArgumentError(`logout не принимает флагов: ${rest.join(' ')}`);
     return { kind: 'logout' };
   }
-  // Всё остальное — запуск: и флаги без слова run (`aih --chat id`), и positional-текст
+  // Всё остальное — запуск: и флаги без слова run (`aih --project id`), и positional-текст
   // headless-запроса (`aih привет мир`). Наличие текста само по себе ничего не запускает:
   // решение о режиме и раннер — вне args.ts (CLI-HL-2/CLI-HL-3).
   return { kind: 'run', ...parseRunFlags(argv) };
@@ -119,7 +119,6 @@ type RunOptions = Omit<Extract<ParsedArgs, { kind: 'run' }>, 'kind'>;
 function parseRunFlags(rest: string[]): RunOptions {
   let serverUrl: string | null = null;
   let projectId: string | null = null;
-  let chatId: string | null = null;
   let personaId: string | null = null;
   let model: string | null = null;
   let mode: string | null = null;
@@ -183,18 +182,17 @@ function parseRunFlags(rest: string[]): RunOptions {
       i++;
       continue;
     }
-    const slot = token === '--project' ? 'project' : token === '--chat' ? 'chat' : token === '--persona' ? 'persona' : token === '--model' ? 'model' : null;
+    const slot = token === '--project' ? 'project' : token === '--persona' ? 'persona' : token === '--model' ? 'model' : null;
     if (slot === null) throw new ArgumentError(`Неизвестный флаг: ${token}`);
     const value = rest[i + 1];
     if (value === undefined || value === '') throw new ArgumentError(`Флаг ${token} требует значение. ${RUN_USAGE}`);
     if (slot === 'project') projectId = value;
-    else if (slot === 'chat') chatId = value;
     else if (slot === 'persona') personaId = value;
     else model = value;
     i++;
   }
   const parsed: RunOptions = {
-    serverUrl, projectId, chatId, personaId,
+    serverUrl, projectId, personaId,
     text: textParts.length > 0 ? textParts.join(' ') : null,
     json, quiet, timeoutSec, mode, model,
   };

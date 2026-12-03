@@ -11,10 +11,10 @@ import { SESSION_MODES } from '../src/api/types.ts';
 type RunArgs = Extract<ReturnType<typeof parseArgs>, { kind: 'run' }>;
 
 /** Проверка по полям headless-вида: old-поля этих тестов не проверяют — их держат commands/mode. */
-function runFields(argv: string[]): Omit<RunArgs, 'kind' | 'serverUrl' | 'projectId' | 'chatId' | 'personaId' | 'verbose'> {
+function runFields(argv: string[]): Omit<RunArgs, 'kind' | 'serverUrl' | 'projectId' | 'personaId' | 'verbose'> {
   const parsed = parseArgs(argv);
   assert.equal(parsed.kind, 'run');
-  const { kind: _k, serverUrl: _s, projectId: _p, chatId: _c, personaId: _pe, verbose: _v, ...fields } = parsed as RunArgs;
+  const { kind: _k, serverUrl: _s, projectId: _p, personaId: _pe, verbose: _v, ...fields } = parsed as RunArgs;
   return fields;
 }
 
@@ -33,7 +33,7 @@ test('headless: positional-текст после команды и без неё
 // всякого чата (интерактивный путь раньше успевал создать чат до своего отказа).
 // Без слова «run» те же формы остаются прежним запуском без текста.
 test('headless: явный run без текста — отказ с использованием', () => {
-  for (const argv of [['run'], ['run', '--json'], ['run', '--'], ['run', ''], ['run', '   '], ['run', '--chat', 'c1']]) {
+  for (const argv of [['run'], ['run', '--json'], ['run', '--'], ['run', ''], ['run', '   '], ['run', '--project', 'p1']]) {
     let err: unknown = null;
     try {
       parseArgs(argv);
@@ -43,10 +43,21 @@ test('headless: явный run без текста — отказ с испол�
     assert.ok(err instanceof ArgumentError, `argv: ${argv.join(' ')}`);
     assert.ok(err.message.includes('Использование:'), `нет строки использования: ${err.message}`);
   }
-  assert.deepEqual(
-    parseArgs(['--chat', 'c1']),
-    { kind: 'run', serverUrl: null, projectId: null, chatId: 'c1', personaId: null, ...NO_SETTINGS },
-  );
+});
+
+// Открытие чата по id не поддерживается (решение 03.12): '--chat' — обычный
+// неизвестный флаг, та же форма отказа, что у '--private', без новой логики.
+test('headless: --chat — неизвестный флаг, штатный отказ без новой логики', () => {
+  for (const argv of [['--chat', 'c1'], ['--chat'], ['run', 'привет', '--chat', 'c1']]) {
+    let err: unknown = null;
+    try {
+      parseArgs(argv);
+    } catch (e) {
+      err = e;
+    }
+    assert.ok(err instanceof ArgumentError, `argv: ${argv.join(' ')}`);
+    assert.ok(err.message.includes('Неизвестный флаг: --chat'), `не штатная форма отказа: ${err.message}`);
+  }
 });
 
 test('headless: «--» завершает разбор флагов, текст может начинаться с «-»', () => {
@@ -93,7 +104,7 @@ test('headless: --model принимает строку без сетевой п
 
 test('headless: отказ разбора — с текстом использования и до всякой сети', () => {
   // ArgsError поднимается синхронно из чистого разбора: сетевого клиента здесь нет вовсе.
-  for (const argv of [['--timeout', '0'], ['--timeout', 'abc'], ['--mode', 'turbo'], ['--chat']]) {
+  for (const argv of [['--timeout', '0'], ['--timeout', 'abc'], ['--mode', 'turbo']]) {
     let err: unknown = null;
     try {
       parseArgs(argv);
@@ -115,8 +126,8 @@ test('headless: существующие ветки не изменились', 
   assert.deepEqual(parseArgs(['-v']), { kind: 'version' });
   // Запуск без текста: прежние поля плюс пустой headless-вид; --tui/--no-tui по-прежнему пропускаются.
   assert.deepEqual(
-    parseArgs(['--no-tui', '--chat', 'c1']),
-    { kind: 'run', serverUrl: null, projectId: null, chatId: 'c1', personaId: null, ...NO_SETTINGS },
+    parseArgs(['--no-tui', '--project', 'p1']),
+    { kind: 'run', serverUrl: null, projectId: 'p1', personaId: null, ...NO_SETTINGS },
   );
   // --verbose по-прежнему появляется только когда задан.
   const verbose = parseArgs(['--verbose']) as RunArgs;

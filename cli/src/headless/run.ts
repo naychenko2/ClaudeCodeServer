@@ -40,14 +40,10 @@ type RunArgs = Extract<ParsedArgs, { kind: 'run' }>;
  */
 export type HeadlessApi = Pick<
   ApiClient,
-  | 'chat'
   | 'projects'
   | 'createChat'
   | 'createPersonaChat'
   | 'createProjectSession'
-  | 'setSessionModel'
-  | 'setSessionPersona'
-  | 'setSessionMode'
   | 'chatHistory'
   | 'projectSessionHistory'
 >;
@@ -134,12 +130,7 @@ export async function runHeadless(args: RunArgs, session: Session, deps: Headles
     const options: CreateChatOptions = {};
     if (args.mode !== null) options.mode = args.mode;
     if (args.model !== null) options.model = args.model;
-    if (args.chatId !== null) {
-      chat = await deps.api.chat(session.token, args.chatId);
-      if (args.model !== null) chat = await deps.api.setSessionModel(session.token, chat, args.model);
-      if (args.personaId !== null) chat = await deps.api.setSessionPersona(session.token, chat, args.personaId);
-      if (args.mode !== null) chat = await deps.api.setSessionMode(session.token, chat, args.mode);
-    } else if (args.personaId !== null) {
+    if (args.personaId !== null) {
       chat = await deps.api.createPersonaChat(session.token, args.personaId, projectId ?? undefined, options);
     } else if (projectId !== null) {
       chat = await deps.api.createProjectSession(session.token, projectId, options);

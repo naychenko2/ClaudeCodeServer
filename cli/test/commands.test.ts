@@ -350,7 +350,7 @@ test('args: --help/-h/help и версия', () => {
 });
 
 // Общий снимок «run без настроек» — форма, которую сохраняют все ветки запуска.
-const PLAIN_RUN = { kind: 'run', serverUrl: null, projectId: null, chatId: null, personaId: null, text: null, json: false, quiet: false, timeoutSec: null, mode: null, model: null };
+const PLAIN_RUN = { kind: 'run', serverUrl: null, projectId: null, personaId: null, text: null, json: false, quiet: false, timeoutSec: null, mode: null, model: null };
 
 test('args: пустые argv — обычный запуск, login/logout — свои команды', () => {
   assert.deepEqual(parseArgs([]), PLAIN_RUN);
@@ -394,16 +394,18 @@ test('args: пароль и JWT не имеют места в argv — ни фл
 });
 
 test('args: флаги выбора контекста берут id, не текст и не настройки', () => {
-  assert.deepEqual(parseArgs(['--project', 'p1', '--chat', 'c1', '--persona', 'per1']), {
-    ...PLAIN_RUN, projectId: 'p1', chatId: 'c1', personaId: 'per1',
+  assert.deepEqual(parseArgs(['--project', 'p1', '--persona', 'per1']), {
+    ...PLAIN_RUN, projectId: 'p1', personaId: 'per1',
   });
-  assert.deepEqual(parseArgs(['--server', 'http://a.test', '--chat', 'c1']), {
-    ...PLAIN_RUN, serverUrl: 'http://a.test', chatId: 'c1',
+  assert.deepEqual(parseArgs(['--server', 'http://a.test', '--persona', 'per1']), {
+    ...PLAIN_RUN, serverUrl: 'http://a.test', personaId: 'per1',
   });
   // Флаг без значения и неизвестный флаг — тот же отказ, что в S1 (--model теперь легален: args-headless).
   assert.throws(() => parseArgs(['--project']), ArgumentError);
-  assert.throws(() => parseArgs(['--chat', '']), ArgumentError);
+  assert.throws(() => parseArgs(['--persona', '']), ArgumentError);
   assert.throws(() => parseArgs(['--private']), ArgumentError);
+  // '--chat' больше не флаг контекста (решение 03.12): тот же штатный неизвестный флаг.
+  assert.throws(() => parseArgs(['--chat', 'c1']), ArgumentError);
 });
 
 test('renderer: ANSI/OSC/DCS вырезаются, текст и перевод строк остаются', () => {
@@ -695,7 +697,7 @@ test('S2 /c1: личный путь — /api/chats без проектной п�
   assert.equal(calls[3]!.url, 'http://srv.test/api/personas?scope=context');
 });
 
-test('S2 /c2: --chat резолвит чат и выбирает history-ручку по его projectId', async () => {
+test('S2 /c2: /open резолвит чат и выбирает history-ручку по его projectId', async () => {
   const { fetch, calls } = makeFetch([
     { match: /\/api\/chats\/s1$/, method: 'GET', body: { id: 's1', name: 'Макет терминала', projectId: 'p1', status: 'active' } },
     { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },

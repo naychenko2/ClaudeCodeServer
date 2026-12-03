@@ -129,7 +129,7 @@ export class ApiClient {
     return await this.request<SessionDto>('POST', '/chats', chatBody(options), token);
   }
 
-  /** GET /api/chats/{id} — прямой --chat: чат любого типа; чужой/удалённый — 404 от сервера. */
+  /** GET /api/chats/{id} — /open <id>: чат любого типа; чужой/удалённый — 404 от сервера. */
   async chat(token: string, id: string): Promise<SessionDto> {
     return await this.request<SessionDto>('GET', `/chats/${enc(id)}`, undefined, token);
   }

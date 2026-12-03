@@ -48,7 +48,6 @@ function makeArgs(over: Partial<RunArgs> = {}): RunArgs {
     kind: 'run',
     serverUrl: null,
     projectId: null,
-    chatId: null,
     personaId: null,
     text: 'привет',
     json: false,

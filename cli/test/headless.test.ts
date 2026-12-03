@@ -27,7 +27,6 @@ function makeArgs(over: Partial<RunArgs> = {}): RunArgs {
     kind: 'run',
     serverUrl: null,
     projectId: null,
-    chatId: null,
     personaId: null,
     text: 'привет',
     json: false,
@@ -277,7 +276,7 @@ test('exited без Interrupt: код 2', async () => {
 // копии дерева: без chatClosed здесь 'Promise resolution is still pending').
 test('чат удалён в середине хода: код 2, прогон завершился, строка об этом одна', async () => {
   const h = makeHarness();
-  const p = h.run(makeArgs({ chatId: 'c1' }));
+  const p = h.run(makeArgs());
   await waitSend(h.hub);
   h.hub.emit(chatDeletedMsg('c1'));
   const r = await p;
@@ -333,18 +332,9 @@ test('onInteractionRequired: Interrupt и код 5', async () => {
 
 // ── c3: выбор чата ─────────────────────────────────────────────────────────────
 
-test('--chat: GET существующего чата, без create', async () => {
-  const h = makeHarness();
-  const p = h.run(makeArgs({ chatId: 'c1' }));
-  await waitSend(h.hub);
-  h.hub.emit(resultMsg('c1', 'success', 10));
-  const r = await p;
-  assert.equal(r.code, EXIT_OK);
-  assert.ok(h.fetchCalls.some((call) => call === 'GET /api/chats/c1'));
-  assert.ok(!h.fetchCalls.some((call) => call.startsWith('POST /api/chats')));
-});
-
-test('без --chat: POST нового чата с model/mode/personaId из флагов', async () => {
+// Открытие чата по id не поддерживается (решение 03.12): путь один — create-ручка
+// с model/mode/personaId из флагов; прямой GET существующего чата в headless нет.
+test('новый чат: POST с model/mode/personaId из флагов', async () => {
   const h = makeHarness();
   const p = h.run(makeArgs({ model: 'm1', mode: 'plan', personaId: 'p9' }));
   await waitSend(h.hub);
@@ -390,7 +380,7 @@ test('занятый чат: код 2, send не уходил', async () => {
   let releaseHistory: () => void = () => {};
   const gate = new Promise<Response>((resolve) => { releaseHistory = () => resolve(json([])); });
   const h = makeHarness({ historyGate: gate });
-  const p = h.run(makeArgs({ chatId: 'c1' }));
+  const p = h.run(makeArgs());
   for (let i = 0; i < 200 && !h.fetchCalls.some((call) => /history$/.test(call)); i++) {
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
@@ -493,7 +483,7 @@ test('чужой seq: терминальный кадр с номером не �
   let releaseSend: () => void = () => {};
   const h = makeHarness({ historyGate });
   h.hub.sendGates.push(new Promise<void>((resolve) => { releaseSend = resolve; }));
-  const p = h.run(makeArgs({ chatId: 'c1' }));
+  const p = h.run(makeArgs());
   await waitCall(h, 'GET /api/chats/c1/history');
   // Чужой ход — в буфере открытого open: начался и закончился до моей отправки.
   h.hub.emit(statusMsg('c1', 'working'));
@@ -556,7 +546,7 @@ test('таймер, догнавший уже решённый прогон, н�
 test('повтор result того же хода: строка «Итог» — одна', async () => {
   const gate = makeGate();
   const h = makeHarness({ historyGate: gate.promise });
-  const p = h.run(makeArgs({ chatId: 'c1' }));
+  const p = h.run(makeArgs());
   await waitCall(h, 'GET /api/chats/c1/history');
   h.hub.emit(statusMsg('c1', 'working')); // чат был занят: ход зарегистрирован
   h.hub.emit(resultMsg('c1', 'success', 10));
@@ -576,7 +566,7 @@ test('повтор result того же хода: строка «Итог» — 
 test('result после exited того же хода: принятого исхода не меняет', async () => {
   const gate = makeGate();
   const h = makeHarness({ historyGate: gate.promise });
-  const p = h.run(makeArgs({ chatId: 'c1' }));
+  const p = h.run(makeArgs());
   await waitCall(h, 'GET /api/chats/c1/history');
   h.hub.emit(statusMsg('c1', 'working'));
   h.hub.emit(exitedMsg('c1'));
@@ -598,7 +588,7 @@ test('result после exited того же хода: принятого исх
 test('result и разрешение в одном пакете буфера: принятый исход не меняется на 5', async () => {
   const gate = makeGate();
   const h = makeHarness({ historyGate: gate.promise });
-  const p = h.run(makeArgs({ chatId: 'c1' }));
+  const p = h.run(makeArgs());
   await waitCall(h, 'GET /api/chats/c1/history');
   // Порядок живой ленты чата, который был занят при входе: ход, его итог, запрос разрешения.
   h.hub.emit(statusMsg('c1', 'working'));
@@ -701,7 +691,7 @@ test('закрытый канал до отправки: код 2', async () => 
 test('молчащий LeaveSession: прогон завершился с решённым исходом', async () => {
   const h = makeHarness();
   h.hub.leaveGates.set('c1', new Promise<void>(() => { /* LeaveSession не отвечает */ }));
-  const p = h.run(makeArgs({ chatId: 'c1' }));
+  const p = h.run(makeArgs());
   await waitSend(h.hub);
   h.hub.emit(resultMsg('c1', 'success', 10));
   await waitLeave(h);
@@ -713,7 +703,7 @@ test('молчащий LeaveSession: прогон завершился с реш
 test('буфер после chat_deleted: чужих кадров и повтора удаления нет', async () => {
   const gate = makeGate();
   const h = makeHarness({ historyGate: gate.promise });
-  const p = h.run(makeArgs({ chatId: 'c1' }));
+  const p = h.run(makeArgs());
   await waitCall(h, 'GET /api/chats/c1/history');
   h.hub.emit(textDelta('c1', 'до удаления'));
   h.hub.emit(chatDeletedMsg('c1'));

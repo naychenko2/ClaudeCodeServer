@@ -29,7 +29,7 @@ import { JvApp } from './tui/jsvision/app.ts';
 import type { LiveScreen } from './tui/contracts.ts';
 import { startCatalogSafely } from './tui/startup.ts';
 
-const VERSION = '0.1.2';
+const VERSION = '0.2.0';
 
 const HELP_LINES = [
   'aih — текстовый клиент AI Home (S3: живой ход, разрешения, прерывание)',

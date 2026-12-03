@@ -308,6 +308,20 @@ function measureNodeTops(el: HTMLElement, nodes: Array<{ start: number }>, cRect
   return nodes.map((nd) => tops.get(nd.start) ?? 0);
 }
 
+// Тексты отправленных запросов пользователя для листания в композере (Ф1): те же
+// условия, что у isUserBubble в ленте (ниже) — настоящий пузырь, а не плашка-разделитель
+// (staffNote, systemDirective, auto) и не карточка viaAgent; пустые тексты не листаются.
+// Источник — items из useSession: всё загруженное окно истории (вместе с ранними
+// страницами loadEarlier), а НЕ окно ленты renderedItems — листать можно дальше того,
+// что сейчас видно на экране
+function userRequestHistory(items: ChatItem[]): string[] {
+  return items
+    .filter((it): it is Extract<ChatItem, { kind: 'user_message' }> => it.kind === 'user_message'
+      && !it.staffNote && !it.systemDirective && !it.viaAgent && !it.auto
+      && it.text.trim() !== '')
+    .map((it) => it.text);
+}
+
 export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpenReader, onOpenTaskAside, pendingMessage, onPendingMessageSent, onSessionUpdated, isMobile, onBack, onWorkflowRunning, onOpenSidebar, onAddToWall, onChatDeleted, skills, agents, attachedFiles, onAttachedFilesChange, greetingBubble, headerIsland, embedded, composerFocusSignal, contextBar, headerDragProps, availableChatIds, childFeatures, childFeedKinds, childHeader }: Props) {
   const { items, isWaiting, isJoined, isHistoryLoading, isEarlierLoading, earlierRequestable, loadEarlier, rateLimits, isCompacting, compactNote, liveContextTokens, workLoop: liveWorkLoop, teamImplement: liveTeamImplement, teamPlanning: liveTeamPlanning, teamWavePulse, promptSuggestion, pending, composerRestore, consumeRestore, send: rawSend, allowPermission: rawAllowPermission, denyPermission: rawDenyPermission, allowAlways: rawAllowAlways, answerQuestion: rawAnswerQuestion, respondPlan: rawRespondPlan, respondTeamPlan: rawRespondTeamPlan, respondTeamEscalation: rawRespondTeamEscalation, interrupt, compact, toggleThinking, noteCompanionSwitch, cancelPending, preemptForPending } = useSession(session.id, project?.id, (session.participants?.length ?? 0) > 1);
   // Участник общего проекта не запускает ходы и не отвечает агенту (бэк откажет): все входы
@@ -329,6 +343,11 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       respondTeamEscalation: guardTurnAction(get, rawRespondTeamEscalation, deny, ownerDecisionDeniedReason),
     };
   }, [rawSend, rawAllowPermission, rawDenyPermission, rawAllowAlways, rawAnswerQuestion, rawRespondPlan, rawRespondTeamPlan, rawRespondTeamEscalation]);
+  // История запросов для листания в композере (Ф1): из items этого чата (useSession
+  // привязан к session.id, а Composer ремоунтится по key={session.id}) — данных чужого
+  // чата под этот ключ не бывает. Memo по items: массив пересобирается только при
+  // изменении ленты (новая страница/сообщение), а не на каждый ререндер панели
+  const composerUserHistory = useMemo(() => userRequestHistory(items), [items]);
   // Открылся пустой чат (только что создан — своей истории у него нет) — курсор сразу
   // в поле ввода: сюда пришли писать, а не читать. Решение принимаем один раз на чат и
   // только ПОСЛЕ загрузки истории: до неё items пуст у любого чата, и фокус улетал бы
@@ -3606,6 +3625,13 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
             executorTask={executorTask}
             // Детский набор (Ф1j): как есть — детский композер решает по нему сам Composer (Ф1c)
             childFeatures={childFeatures}
+            // Листание отправленных запросов (Ф1): ↑/↓ в композере. История — из items
+            // (всё загруженное окно), догрузка — существующая loadEarlier стора: композер
+            // просит страницу только по ↑ на старейшем загруженном запросе
+            userHistory={composerUserHistory}
+            canLoadEarlier={earlierRequestable}
+            isLoadingEarlier={isEarlierLoading}
+            onLoadEarlier={loadEarlier}
           />
           </div>
         </div>

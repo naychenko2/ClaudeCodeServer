@@ -14,13 +14,17 @@ namespace ClaudeHomeServer.Tests.Controllers;
 
 /// <summary>
 /// Параметр preempt у chats_send (http-тулсет wsp): агент выбирает, прерывать ли идущий
-/// ход получателя. Дефолт true — прежнее поведение (обратная совместимость контракта:
+/// ход получателя. true — прежнее поведение (обратная совместимость контракта:
 /// существующие wait=turn-агенты не должны начать получать queued вместо ответа),
 /// false — сообщение встаёт в очередь без Interrupt (Kill процесса убивал фоновых
 /// сабагентов, работающих внутри чужого хода — диагностика обрывов 28.08).
 ///
+/// Когда параметр не передан, режим решает флаг владельца цели (резолвер AG-2,
+/// SessionMessagingService.ResolveMode): mid-turn-steering ON → steer, OFF → прежний
+/// preempt. С 02.12.2026 флаг ON по умолчанию — этот класс держит legacy-ось:
+/// явные параметры и дефолт при флаге OFF (ось «флаг ON» — WorkspaceHttpChatsSendSteeredTests).
 /// Оси: параметр виден в tools/list (состав схем не режется — инвариант ADR-12),
-/// сквозная проводка false → без прерывания, дефолт → прерывание. Поведение очереди
+/// сквозная проводка false → без прерывания. Поведение очереди
 /// по result покрыто юнит-тестами SessionManagerTests (PreemptFalse_*).
 ///
 /// AG-1 (межагентная доставка): рядом с legacy preempt живёт deliver (steer|queue|preempt).
@@ -69,6 +73,16 @@ public class WorkspaceHttpChatsSendPreemptTests : IDisposable
         rpc.GetProperty("result").TryGetProperty("isError", out var e) && e.GetBoolean();
 
     private SessionManager Sessions => _factory.Services.GetRequiredService<SessionManager>();
+
+    private string OwnerId => _factory.Services.GetRequiredService<UserStore>()
+        .FindByUsername(TestWebApplicationFactory.TestUsername)!.Id;
+
+    // Флаг mid-turn-steering — ось владельца цели (резолвер AG-2). Класс проверяет legacy-ось,
+    // поэтому ставит её явно: с 02.12.2026 дефолт флага ON, без явного OFF тест проверял бы
+    // не прежний дефолт, а стир-путь (он — в WorkspaceHttpChatsSendSteeredTests).
+    private void SetFlag(bool on) =>
+        _factory.Services.GetRequiredService<UserStore>()
+            .SetFeatureFlag(OwnerId, FeatureFlagKeys.MidTurnSteering, on);
 
     // Занятый получатель: статус Working + подставной адаптер на месте процесса —
     // Interrupt верифицируется на моке, реальный CLI не поднимается
@@ -126,10 +140,17 @@ public class WorkspaceHttpChatsSendPreemptTests : IDisposable
             .Which.Text.Should().Be("доклад без прерывания");
     }
 
+    /// <summary>
+    /// Флаг OFF (ставится явным SetFlag: с 02.12.2026 дефолт флага ON) + ни одного параметра —
+    /// прежний дефолт Preempt: очередь + Interrupt идущего хода. Та же проба в SteeredTests
+    /// (ФлагВыключенБезПараметров) — на адаптере, умеющем стир; здесь адаптер без TrySteerAsync,
+    /// т.е. прежний путь проверяется без всякой стир-машинерии в адаптере.
+    /// </summary>
     [Fact]
     public async Task ChatsSend_БезПараметра_ЗанятыйЧат_ПрерываетХод()
     {
         var client = Client;
+        SetFlag(false);
         var caller = await CreateChatAsync(client);
         var target = await CreateChatAsync(client);
         var adapter = SetWorkingAdapter(target);
@@ -140,7 +161,7 @@ public class WorkspaceHttpChatsSendPreemptTests : IDisposable
         IsError(result).Should().BeFalse(TextOf(result));
         TextOf(result).Should().Contain("queued");
         adapter.Verify(a => a.Interrupt(), Times.Once(),
-            "дефолт (параметр не передан) — прежнее поведение: ход прерывается");
+            "флаг OFF + параметров нет — прежнее поведение: ход прерывается");
     }
 
     [Fact]

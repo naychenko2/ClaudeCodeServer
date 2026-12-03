@@ -385,6 +385,57 @@ describe('W2-К1: гейт роли и диалог предложения', () 
   });
 });
 
+// W2-К1 с1: «Оплачено — новый период» — ровно разрешение сервера (canClosePeriod):
+// действующему датированному плану — да; несовместимому (requiresConfirmation) и
+// режиму расхода — нет. Контрольный случай (кнопка есть) делает первые два нетривиальными.
+describe('W2-К1 с1: подтверждение периода — только действующему датированному плану', () => {
+  const openPlanEditor = async (c: Node): Promise<void> => {
+    clickByText(c, 'Изменить');
+    await settle();
+    expect(joined(c), 'редактор плана не открылся').toContain('План «GLM»');
+  };
+
+  it('контроль: действующий датированный план — «Оплачено — новый период» есть', async () => {
+    const c = renderScene();
+    await settle();
+    plansGates[0].resolve(plansOf());
+    billingGates[0].resolve(sliceOf([row({ model: 'subscription' })]));
+    await settle();
+    await openPlanEditor(c);
+    expect(hasButton(c, 'Оплачено — новый период'), 'действующему плану нет подтверждения периода').toBe(true);
+  });
+
+  it('несовместимый (requiresConfirmation): причина названа в строке, подтверждения периода нет', async () => {
+    const c = renderScene();
+    await settle();
+    plansGates[0].resolve({
+      analyticsAvailable: true,
+      plans: [planOf({ requiresConfirmation: true, reason: 'billing_unit_not_allowed' })],
+      candidates: [],
+    });
+    billingGates[0].resolve(sliceOf([row({ model: 'subscription' })]));
+    await settle();
+    // Причина — серверная, в строке полосы (вердикт не подменяется клиентом)
+    expect(joined(c), 'несовместимость не названа').toContain('единица не совпадает с моделью оплаты');
+    await openPlanEditor(c);
+    expect(hasButton(c, 'Оплачено — новый период'), 'несовместимому плану есть подтверждение периода').toBe(false);
+  });
+
+  it('план режима расхода: подтверждения периода нет даже с сохранённой моделью', async () => {
+    const c = renderScene();
+    await settle();
+    plansGates[0].resolve({
+      analyticsAvailable: true,
+      plans: [planOf({ model: 'usage', modelVersion: '2026-12-03T12:00:00Z', nextPaymentDate: null, period: null, limit: 100, remaining: 40 })],
+      candidates: [],
+    });
+    billingGates[0].resolve(sliceOf([row({ model: 'usage' })]));
+    await settle();
+    await openPlanEditor(c);
+    expect(hasButton(c, 'Оплачено — новый период'), 'режиму расхода есть подтверждение периода').toBe(false);
+  });
+});
+
 describe('W2-К1 с4: LateBillingResponse_AfterLogout_Ignored', () => {
   // Порядок ответов меряется тем же механизмом, что и гонка планов (quotasPlansRace):
   // ответ на устаревший запрос (seq разошёлся) отбрасывается applyBillingResult целиком.

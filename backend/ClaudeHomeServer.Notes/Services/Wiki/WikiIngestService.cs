@@ -863,13 +863,19 @@ public sealed class WikiIngestService
     /// (синтез, повтор пустого раздела, ремонт: все судит ParseSynthPlan). Раньше сюда шла строка
     /// "json": LlamaServerClient отдавал её как response_format json_object, а грамматику
     /// llama-server строит только по json_schema — без грамматики модель отдавала синтаксически
-    /// битый JSON (ночь 03.12, разбор ad556624). Схема описывает ровно то, что принимает
-    /// ParseSynthPlan: обязательные поля операции — те, что валидатор отверг бы и так
-    /// (SynthFormError), enum op — перечень синтеза (не OpValues: merge/supersede в синтез не
-    /// входят), enum kind — CreatableTypeValues без source/chronicle (тот же фильтр
-    /// SynthFormError). as_of разрешён и не обязателен: парсер его игнорирует (дату ставит код,
-    /// WithCodeAsOf), ответ с ним остаётся разборным. Единственный источник контракта: из этого
-    /// же объекта строится и грамматика движка, и проверка формы в парсере (SchemaViolation).</summary>
+    /// битый JSON (ночь 03.12, разбор ad556624). Схема описывает ФОРМУ ОТВЕТА — структуру, которую
+    /// не может испортить одна операция: типы верхнего уровня, enum op, additionalProperties.
+    /// ФОРМУ ОПЕРАЦИИ (число цитат 1–3, kind для create, as_of для state) здесь нет намеренно:
+    /// её судит валидатор пооперационно (SynthFormError), и нарушение отклоняет ОДНУ операцию с
+    /// причиной, ведущей в ремонт (ревью S2-6, M5); в схеме та же строгость роняла бы весь ответ —
+    /// и на локальном пути не пускала бы такой ответ к модели вовсе (грамматика не умеет
+    /// пооперационного отказа). enum op — перечень синтеза (не OpValues: merge/supersede в синтез
+    /// не входят). kind — строка без enum: промпт требует его только для create
+    /// (WikiKeeperPrompts.cs:199), а значения судит валидатор (тот же фильтр SynthFormError).
+    /// as_of разрешён и не обязателен: парсер его игнорирует (дату ставит код, WithCodeAsOf),
+    /// ответ с ним остаётся разборным. Единственный источник контракта: из этого же объекта
+    /// строится и грамматика движка (локальный путь), и проверка формы в парсере
+    /// (SchemaViolation) — на облачном пути грамматики нет, см. комментарий места вызова.</summary>
     internal static readonly object SynthPlanSchema = new
     {
         type = "object",
@@ -889,19 +895,24 @@ public sealed class WikiIngestService
                     properties = new
                     {
                         op = new { @enum = new[] { WikiPackage.OpCreate, WikiPackage.OpAppend, WikiPackage.OpConflict, WikiPackage.OpLink } },
-                        kind = new { @enum = new[] { WikiFrontmatter.TypeDecision, WikiFrontmatter.TypeRule, WikiFrontmatter.TypeTerm, WikiFrontmatter.TypeState } },
+                        // Форма операции (наличие и число цитат, kind для create, as_of для state)
+                        // в схеме не названа: её судит валидатор пооперационно с причиной, ведущей
+                        // в ремонт (S2-6/M5) — схема роняла бы за неё весь ответ.
+                        kind = new { type = "string" },
                         page = new { type = "string" },
                         claim = new { type = "string" },
-                        quotes = new { type = "array", minItems = 1, maxItems = 3, items = new { type = "string" } },
+                        quotes = new { type = "array", items = new { type = "string" } },
                         target = new { type = "string" },
                         as_of = new { type = "string" },
                     },
-                    required = new[] { "op", "page", "claim", "quotes" },
+                    required = new[] { "op", "page", "claim" },
                     additionalProperties = false,
                 },
             },
         },
-        required = new[] { "outcome" },
+        // Верхнего required нет: ответ без outcome читается как прежде — планом или no-op
+        // (тест ОтветБезOutcome_ПланЧитаетсяКакПрежде); no-op-маркер — директива промпта,
+        // не контракт формы.
         additionalProperties = false,
     };
 
@@ -1150,14 +1161,14 @@ public sealed class WikiIngestService
 
     /// <summary>План синтеза: operations — массив объектов op/kind/page/claim/quotes/target.
     /// Ответ модели НЕ десериализуется в операцию пакета напрямую: поля читаются по одному.
-    /// Форма ответа проверяется схемой SynthPlanSchema (SchemaViolation): обязательные поля
-    /// операции и enum op/kind названы схемой, нарушение — «не разобран» (MG2-JSON-SCHEMA).
-    /// Опциональные поля (kind вне create, target, as_of) остаются мягкими: отсутствующее или
-    /// нераспознаваемое значение читается null и решается валидатором с причиной — вид create
-    /// вне перечня или операция без цели — вина плана, она ведёт в ремонт, а не отказ формы.
-    /// `as_of` модели игнорируется — дату state ставит код (WithCodeAsOf, решение Андрея 11.11).
-    /// Смысл (дословность цитат, числа, разрешение страниц) судит WikiPlanValidator.
-    /// nothing=true — маркер «нечего добавить».</summary>
+    /// Форма ответа проверяется схемой SynthPlanSchema (SchemaViolation): типы структуры, enum op,
+    /// поля вне контракта — нарушение формы всего ответа, «не разобран» (MG2-JSON-SCHEMA).
+    /// Форма операции здесь остаётся мягкой и судится валидатором
+    /// пооперационно: отсутствующие или лишние цитаты, вид create вне перечня, операция без цели
+    /// или без as_of у state — вина плана с причиной, ведущей в ремонт (S2-6/M5), а не отказ
+    /// формы всего ответа. `as_of` модели игнорируется — дату state ставит код (WithCodeAsOf,
+    /// решение Андрея 11.11). Смысл (дословность цитат, числа, разрешение страниц) судит
+    /// WikiPlanValidator. nothing=true — маркер «нечего добавить».</summary>
     private static WikiPlanValidator.SynthPlan? ParseSynthPlan(string raw, out bool nothing,
         out string? nothingReason, out string? error)
     {
@@ -1170,12 +1181,17 @@ public sealed class WikiIngestService
             return null;
         }
         // MG2-JSON-SCHEMA: форма ответа — по той же схеме, из которой на локальном пути строится
-        // грамматика движка. Этот шаг — для путей без грамматики (облако, старый движок) и как
-        // сторож самой схемы: ответ, нарушающий контракт, — «не разобран» (отказ, окно остаётся
-        // в дельте), а не молча читается планом или no-op. Прежняя мягкость парсера держала
-        // смысл: отсутствующее поле доезжало до валидатора с причиной ремонта; теперь обязательные
-        // поля названы схемой, а смысл (дословность цитат, числа, разрешение страниц) — как был,
-        // у валидатора.
+        // грамматика движка. Здесь судится только ФОРМА ОТВЕТА (типы, enum op, поля вне
+        // контракта): форма операции — цитаты 1–3, kind для create, as_of для state — доезжает
+        // до валидатора и отклоняет ОДНУ операцию с причиной, ведущей в ремонт (S2-6/M5); в
+        // схеме та строгость роняла бы весь ответ.
+        // Облачный путь (RunDetailedAsync → Claude CLI / direct): грамматики там НЕТ — jsonFormat
+        // до облака не доходит (OneShotClaudeRunner.RunDetailedAsync :139 — параметра нет в
+        // сигнатуре; облачный шаг цепочки зовёт раннер без него, CheapTextRunner.cs:662-668).
+        // Значит для облака это — единственная проверка формы, без страховки движка: модель
+        // отвечает по одному промпту-контракту, а строгость здесь та же, что для локали.
+        // Дневной разбор от этого не меняется (решение по доработке MG2-1): облачные ответы
+        // держит промпт, смягчать проверку для облака отдельно не решено.
         if (SchemaViolation(obj, SynthSchemaJson, "ответ") is { } violation)
         {
             error = SynthUnparsed + ": " + violation;
@@ -1227,12 +1243,14 @@ public sealed class WikiIngestService
         return new WikiPlanValidator.SynthPlan(ops);
     }
 
-    /// <summary>Проверка значения по JSON-схеме SynthPlanSchema — подмножество, которое описывает
-    /// сама схема и которое строит грамматику llama-server: type, enum, properties/required/
-    /// additionalProperties, items/minItems/maxItems. Возвращает текст первого нарушения или
-    /// null (форма верна). Понятые здесь ключи обязаны совпадать с поддержанным конвертером
-    /// движка: ключ, который понимает схема, но не понимает движок, роняет запрос 400 — таким
-    /// ключом схема не пользуется (проверено на живом движке, MG2-JSON-SCHEMA).</summary>
+    /// <summary>Проверка значения по JSON-схеме SynthPlanSchema — подмножество языка схем,
+    /// которое строит грамматику llama-server: type, enum, properties/required/
+    /// additionalProperties, items/minItems/maxItems. Сама схема minItems/maxItems не
+    /// использует: число цитат — пооперационная мера валидатора (S2-6/M5), не форма ответа.
+    /// Возвращает текст первого нарушения или null (форма верна). Понятые здесь ключи обязаны
+    /// совпадать с поддержанным конвертером движка: ключ, который понимает схема, но не
+    /// понимает движок, роняет запрос 400 — таким ключом схема не пользуется (проверено на
+    /// живом движке, MG2-JSON-SCHEMA).</summary>
     private static string? SchemaViolation(JsonElement value, JsonElement schema, string path)
     {
         if (schema.TryGetProperty("type", out var typeEl))

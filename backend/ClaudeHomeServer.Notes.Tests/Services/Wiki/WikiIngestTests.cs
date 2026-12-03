@@ -1088,10 +1088,14 @@ public class WikiIngestTests : IDisposable
         AssertSynthSchema(llm.CloudFormats.Should().ContainSingle().Which, "облачный путь");
     }
 
-    /// <summary>Контракт формата синтеза: объект-схема с обязательными полями операции, enum
-    /// op/kind и additionalProperties false. Мутация «убрать required из SynthPlanSchema»
-    /// (WikiIngestService): required-assert здесь красный; мутация «вернуть jsonFormat: "json"»
-    /// в любом из трёх мест CallModelAsync: NotBeOfType&lt;string&gt; красный.</summary>
+    /// <summary>Контракт формата синтеза: объект-схема ФОРМЫ ОТВЕТА — enum op, additionalProperties
+    /// false, обязательные op/page/claim. Формы операции в схеме нет (MG2-1 по вердикту 15aef86e):
+    /// верхнего required нет, quotes без minItems/maxItems, kind без enum — цитаты 1–3 и вид
+    /// для create судит валидатор пооперационно (S2-6/M5), в схеме они роняли бы весь ответ.
+    /// Мутация «вернуть required outcome / minItems maxItems / enum kind в SynthPlanSchema»
+    /// (WikiIngestService): соответствующий TryGetProperty-assert здесь красный; мутация
+    /// «вернуть jsonFormat: "json"» в любом из трёх мест CallModelAsync: NotBeOfType&lt;string&gt;
+    /// красный.</summary>
     private static void AssertSynthSchema(object? jsonFormat, string path)
     {
         jsonFormat.Should().NotBeNull($"{path}: формат вызова синтеза обязан быть передан");
@@ -1099,8 +1103,7 @@ public class WikiIngestTests : IDisposable
         using var doc = JsonDocument.Parse(JsonSerializer.Serialize(jsonFormat));
         var root = doc.RootElement;
         root.GetProperty("additionalProperties").GetBoolean().Should().BeFalse($"{path}: поля вне контракта");
-        root.GetProperty("required").EnumerateArray().Select(e => e.GetString())
-            .Should().Contain("outcome", $"{path}: outcome обязателен");
+        root.TryGetProperty("required", out _).Should().BeFalse($"{path}: верхнего нет: ответ без outcome читается планом");
         root.GetProperty("properties").GetProperty("outcome").GetProperty("enum")
             .EnumerateArray().Select(e => e.GetString())
             .Should().BeEquivalentTo("ok", WikiKeeperPrompts.NothingToAdd);
@@ -1108,14 +1111,17 @@ public class WikiIngestTests : IDisposable
         // BeEquivalentTo(params) смешивает строку-пояснение с ожидаемыми элементами —
         // ожидаемое передаю массивом, тогда строка читается как because.
         op.GetProperty("required").EnumerateArray().Select(e => e.GetString())
-            .Should().BeEquivalentTo(new[] { "op", "page", "claim", "quotes" }, $"{path}: обязательные поля операции");
+            .Should().BeEquivalentTo(new[] { "op", "page", "claim" }, $"{path}: обязательные поля операции");
         op.GetProperty("additionalProperties").GetBoolean().Should().BeFalse($"{path}: поля операции вне контракта");
         op.GetProperty("properties").GetProperty("op").GetProperty("enum").EnumerateArray().Select(e => e.GetString())
             .Should().BeEquivalentTo(new[] { "create", "append", "conflict", "link" }, $"{path}: перечень op синтеза");
-        op.GetProperty("properties").GetProperty("kind").GetProperty("enum").EnumerateArray().Select(e => e.GetString())
-            .Should().BeEquivalentTo(new[] { "decision", "rule", "term", "state" }, $"{path}: перечень kind");
-        op.GetProperty("properties").GetProperty("quotes").GetProperty("minItems").GetInt32().Should().Be(1);
-        op.GetProperty("properties").GetProperty("quotes").GetProperty("maxItems").GetInt32().Should().Be(3);
+        var kind = op.GetProperty("properties").GetProperty("kind");
+        kind.GetProperty("type").GetString().Should().Be("string", $"{path}: kind остаётся разборным");
+        kind.TryGetProperty("enum", out _).Should().BeFalse($"{path}: вид судит валидатор только для create (S2-6/M5)");
+        var quotes = op.GetProperty("properties").GetProperty("quotes");
+        quotes.GetProperty("type").GetString().Should().Be("array", $"{path}: quotes остаются массивом строк");
+        quotes.TryGetProperty("minItems", out _).Should().BeFalse($"{path}: «без цитат» — вина операции, не форма ответа");
+        quotes.TryGetProperty("maxItems", out _).Should().BeFalse($"{path}: «цитат: 4» — вина операции, не форма ответа");
     }
 
     // ── подменённый ICheapTextRunner: классифицирует вызов по промпту, помечает всё ──

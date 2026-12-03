@@ -279,22 +279,21 @@ public class WikiIngestSynthTests : IDisposable
     }
 
     [Theory]
-    [InlineData("""{"outcome":"ok","operations":[{"op":"append","page":"Сущность","claim":"Сборку решено перенести"}]}""", "нет обязательного «quotes»")]
-    [InlineData("""{"outcome":"ok","operations":[{"op":"append","page":"Сущность","claim":"Сборку решено перенести","quotes":[]}]}""", "элементов 0, обязательно не меньше 1")]
-    public async Task ОперацияБезQuotes_ОтветНеРазобран_БезРемента(string bad, string expectedReason)
+    [InlineData("""{"outcome":"ok","operations":[{"op":"append","page":"Сущность","claim":"Сборку решено перенести"}]}""")]
+    [InlineData("""{"outcome":"ok","operations":[{"op":"append","page":"Сущность","claim":"Сборку решено перенести","quotes":[]}]}""")]
+    public async Task ОперацияБезQuotes_НеВПакет_ПричинаВидаВРемонте(string noQuotes)
     {
-        // MG2-JSON-SCHEMA: quotes — обязательное поле операции (required + minItems 1 в схеме
-        // ответа). Прежде такой ответ читался планом, валидатор отбивал операцию «утверждение
-        // без цитат» и это вело в ремонт; теперь форма судится схемой: ответ «не разобран»,
-        // окно отказано, модель повторно не звалась. На локальном пути такая грамматика не
-        // пустила бы этот ответ к модели ни разу.
-        var llm = new FakeLlm(bad, repair: WikiSynthJson.Nothing("нечего"));
+        // Форма операции — вне схемы ответа (MG2-1, после вердикта 15aef86e): ключа quotes нет
+        // или он пуст — ParseSynthPlan отдаёт пустой список, ValidateSynth отказывает ОДНУ
+        // операцию «утверждение без цитат» и это ведёт в ремонт с причиной. Схема роняла бы
+        // за это весь ответ до валидатора — пооперационность S2-6/M5 перестала бы работать.
+        var llm = new FakeLlm(noQuotes, repair: WikiSynthJson.Nothing("нечего"));
 
         var res = await Sut(llm).IngestAsync(User, Req());
 
-        res.Outcome.Should().Be(WikiIngestService.OutcomeRejected, res.Reason);
-        res.Reason.Should().Contain("ответ модели не разобран").And.Contain(expectedReason);
-        llm.Calls.Should().ContainSingle("не разобранного ответа ремонт не касается");
+        llm.Calls.Select(c => c.Pass).Should().Equal("S", "R");
+        llm.Calls[1].Prompt.Should().Contain("утверждение без цитат");
+        res.Outcome.Should().Be(WikiIngestService.OutcomeNothingNew);
         PackagesOnDisk().Should().BeEmpty("операция без цитат в пакет не попала");
     }
 
@@ -320,6 +319,58 @@ public class WikiIngestSynthTests : IDisposable
         var pkg = WikiPackageStore.TryRead(Root, res.PackageId!).Package!;
         pkg.Operations.Select(o => o.Claim)
             .Should().BeEquivalentTo(new[] { Claim1, "Контейнер собран отдельно" }, "в пакете ровно две принятые операции");
+    }
+
+    // MG2-1 (вердикт 15aef86e): число цитат — форма ОПЕРАЦИИ, не форма ответа: схема
+    // SynthPlanSchema не называет minItems/maxItems quotes, и ответ с операцией из 4 цитат
+    // доезжает до валидатора, где S2-6/M5 работает как решено: отклонена ОДНА операция с
+    // причиной, соседние приняты, пакет собран из них. Мутация «вернуть maxItems в схему»:
+    // весь ответ «не разобран» → Dropped=0 и BeEquivalentTo красные.
+    [Fact]
+    public async Task Поштучно_ЦитатЧетыре_ОтклоненаОдна_СоседниеПриняты_ПакетСобран_БезРемента()
+    {
+        // Все четыре цитаты — дословные подстроки источника длиной в контракте 8–300:
+        // отклоняет операцию не мера 1, а ровно её число («цитат: 4, допустимо 1–3»).
+        var fourQuotes = new[] { "Решение: перенести", "сборку на Linux", "Контейнер собран", "на второй машине" };
+        var plan = WikiSynthJson.Ok(
+            WikiSynthJson.Op("append", PageTitle, "Сборка уходит на Linux", fourQuotes),
+            WikiSynthJson.Op("append", PageTitle, Claim1, [Quote1]),
+            WikiSynthJson.Op("append", PageTitle, "Контейнер собран отдельно", [Quote2]));
+        var llm = new FakeLlm(plan);
+
+        var res = await Sut(llm).IngestAsync(User, Req());
+
+        // BeEquivalentTo/Equal(params) смешивают строку-пояснение с ожидаемыми элементами —
+        // ожидаемое передаю массивом, тогда строка читается как because.
+        llm.Calls.Select(c => c.Pass).Should().Equal(new[] { "S" }, "отказ одной операции при принятых соседних в ремонт не ведёт");
+        res.Outcome.Should().NotBe(WikiIngestService.OutcomeRejected, res.Reason);
+        res.Dropped.Should().Be(1);
+        res.DropReasons.Should().ContainSingle().Which.Should().Contain("цитат: 4").And.Contain("допустимо 1–3");
+        var pkg = WikiPackageStore.TryRead(Root, res.PackageId!).Package!;
+        pkg.Operations.Select(o => o.Claim)
+            .Should().BeEquivalentTo(new[] { Claim1, "Контейнер собран отдельно" }, "пакет — ровно две принятые соседние операции");
+        WikiPackage.ShapeErrors(pkg).Should().BeEmpty("отклонение одной операции не касается формы пакета");
+    }
+
+    // Та же мера там, где не принято ничего: ремонт вызывается как прежде — по причине
+    // валидатора («цитат: 4»), а не по отказу формы ответа. Пакет после ремонта — во
+    // «Входящих» (PackageAfterModelRepair), как у других отказов плана.
+    [Fact]
+    public async Task Ремонт_ЦитатЧетыре_ПричинаВПромптеРемонта_ПослеРемонтаПакетВоВходящих()
+    {
+        var fourQuotes = new[] { "Решение: перенести", "сборку на Linux", "Контейнер собран", "на второй машине" };
+        var bad = WikiSynthJson.Ok(WikiSynthJson.Op("append", PageTitle, "Сборка уходит на Linux", fourQuotes));
+        var llm = new FakeLlm(bad, repair: WikiSynthJson.Append(PageTitle, Claim1, Quote1));
+
+        var res = await Sut(llm).IngestAsync(User, Req());
+
+        llm.Calls.Select(c => c.Pass).Should().Equal("S", "R");
+        llm.Calls[1].Prompt.Should().Contain("цитат: 4").And.Contain("допустимо 1–3",
+            "в ремонт ведёт причина отказа операции от валидатора, а не отказ формы ответа");
+        res.Outcome.Should().Be(WikiIngestService.OutcomeAwaitingHuman, res.Reason);
+        var pkg = WikiPackageStore.TryRead(Root, res.PackageId!).Package!;
+        pkg.Operations.Should().ContainSingle().Which.Decision.Should().Be(WikiPackage.DecisionInbox);
+        WikiPackage.ShapeErrors(pkg).Should().BeEmpty();
     }
 
     [Fact]
@@ -458,23 +509,26 @@ public class WikiIngestSynthTests : IDisposable
         PackagesOnDisk().Should().BeEmpty("частичного пакета нет");
     }
 
-    // ── MG2-JSON-SCHEMA: ответ, нарушающий схему, — «не разобран», а не молча принят ──
+    // ── MG2-JSON-SCHEMA: ответ, нарушающий ФОРМУ ОТВЕТА, — «не разобран», а не молча принят.
+    // Форма операции (цитаты, kind для create) здесь не судится: она ведёт валидатор
+    // пооперационно (S2-6/M5), см. ОперацияБезQuotes и ЦитатЧетыре… ниже. ──
 
     [Fact]
-    public async Task ОтветБезOutcome_НеРазобран_ANeNothingNew()
+    public async Task ОтветБезOutcome_ПланЧитаетсяКакПрежде_ОперацияПрименяется()
     {
-        // Ответ без outcome — валидный JSON с валидными операциями — прежде читался «планом без
-        // операций» (nothing_new: окно считается разобранным, курсор двигается, окно теряется).
-        // Окно, где модель нарушила контракт, не должно исчезать как «нечего добавить».
-        // Мутация «убрать required из схемы» (SynthPlanSchema): этот ответ перестаёт быть
-        // нарушением → исход становится nothing_new → тест красный.
+        // Верхнего required в схеме нет (решение MG2-1 по вердикту 15aef86e): ответ без outcome
+        // с валидной операцией читается планом и применяется — прежнее поведение парсера
+        // (ревьюер проверил мутацией: до правки схемы такой ответ давал applied). Прежний
+        // тест этого места описывал его неверно («планом без операций», nothing_new) —
+        // парсер без outcome читал operations как есть. Мутация «вернуть required outcome
+        // в схему»: ответ становится «не разобран» → applied красный.
         var llm = new FakeLlm("""{"operations":[{"op":"append","page":"Сущность","claim":"Сборку решено перенести","quotes":["Решение: перенести сборку на Linux"]}]}""");
 
         var res = await Sut(llm).IngestAsync(User, Req());
 
-        res.Outcome.Should().Be(WikiIngestService.OutcomeRejected, res.Reason);
-        res.Reason.Should().Contain("ответ модели не разобран").And.Contain("нет обязательного «outcome»");
-        PackagesOnDisk().Should().BeEmpty();
+        res.Outcome.Should().Be(WikiIngestService.OutcomeApplied, res.Reason);
+        var pkg = WikiPackageStore.TryRead(Root, res.PackageId!).Package!;
+        pkg.Operations.Should().ContainSingle().Which.Claim.Should().Be("Сборку решено перенести");
     }
 
     [Fact]

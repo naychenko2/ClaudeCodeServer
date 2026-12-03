@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Пульт — терминал AI Home</title>
+<style>
+:root { color-scheme: dark; --page: #17191c; --ink: #f6f3ed; --low: #c2c4c8; --edge: #51555d; --wash: #25282e; }
+:root[data-theme="light"] { color-scheme: light; --page: #f3f1ec; --ink: #202124; --low: #494d54; --edge: #8c8d91; --wash: #eae7e0; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 78rem; margin: auto; padding: clamp(16px, 4vw, 48px); }
+header { border-top: 1px solid var(--edge); padding-top: 16px; margin-bottom: 24px; }
+header p { max-width: 64ch; margin: 8px 0 0; color: var(--low); }
+h1 { font-size: clamp(2.25rem, 7vw, 4rem); font-weight: 690; line-height: 1; margin: 12px 0; letter-spacing: -.045em; }
+.controls { display: flex; flex-wrap: wrap; gap: 12px 20px; padding-block: 12px; border-block: 1px solid var(--edge); }
+label { display: grid; gap: 2px; font-size: .85rem; color: var(--low); }
+select { color: var(--ink); background: var(--wash); border: 1px solid var(--edge); border-radius: 4px; font: inherit; padding: 6px 8px; min-height: 40px; }
+:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+figure { margin: 16px 0 0; }
+figcaption, .note { font-size: .88rem; color: var(--low); margin: 10px 0; }
+.viewport { overflow-x: auto; padding: 4px; margin-inline: -4px; }
+.terminal { --cell-height: 17px; width: calc(var(--cols) * 1ch); background: var(--desktop-bg); color: var(--desktop-fg); outline: 1px solid var(--edge); font: 13px/var(--cell-height) 'DejaVu Sans Mono', 'Cascadia Mono', Consolas, monospace; font-variant-ligatures: none; }
+.row { display: flex; height: var(--cell-height); }
+.row span { display: inline-block; flex: 0 0 calc(var(--n) * 1ch); min-width: 0; color: var(--fg); background: var(--bg); white-space: pre; }
+.row .bold { font-weight: 700; }
+.row .under { text-decoration: underline; }
+</style>
+<main>
+<header>
+  <p>Терминал AI Home / проход 4 / 1 из 3</p>
+  <!-- Фича: 1c5a2169-4b83-40d9-8d82-cc6cd5e0675a; шаг: CLI-W4-D. -->
+  <h1>Пульт</h1>
+  <p>Проекты и чаты всегда слева, команды на виду. Двойная рамка обводит рабочее окно, а серая панель поверх него означает выбор, который прервёт ввод.</p>
+</header>
+<div class="controls">
+  <label>Кадр <select id="size"><option value="120">120 × 40</option><option value="80">80 × 24</option><option value="40">40 × 24</option></select></label>
+  <label>Тема <select id="theme"><option value="dark">Тёмная</option><option value="light">Светлая</option></select></label>
+  <label>Палитра <select id="depth"><option value="rgb">Полная</option><option value="256">256 цветов</option></select></label>
+  <label>Сцена <select id="scene">
+    <option value="chat">Разговор · ход идёт</option><option value="nav">Навигатор · Alt+1</option>
+    <option value="settings">Настройки · Ctrl+E</option><option value="picker">Выбор режима</option>
+    <option value="queue">Очередь · Ctrl+U</option><option value="context">Контекст · Alt+3</option>
+    <option value="error">Ошибка хода</option><option value="permission">Запрос разрешения</option>
+  </select></label>
+</div>
+<figure>
+  <figcaption id="caption" aria-live="polite"></figcaption>
+  <div class="viewport" tabindex="0" aria-label="Область просмотра терминала">
+    <div class="terminal" id="terminal" role="group" aria-label="Терминальный кадр"></div>
+  </div>
+</figure>
+<p class="note">Это раскадровка, не рабочий клиент. Пример: проверить, как подсказки поля ввода помещаются в 40 колонок. Клавиши внутри кадра показаны для сравнения; сцены меняются над кадром.</p>
+</main>
+<script>
+'use strict';
+const variant = 'console';
+const palettes = {"light":{"desktop":["#eef4ff","#EEEEEE",255],"nav":["#d9e8fb","#D7D7FF",189],"dialog":["#e6edf5","#EEEEEE",255],"input":["#cfd9e7","#DADADA",253],"user":["#e3ebf6","#EEEEEE",255],"busy":["#c8dbfb","#D7D7FF",189],"rule":["#253953","#3A3A3A",237],"ink":["#11233b","#262626",235],"quiet":["#3b4f69","#4E4E4E",239],"band":["#d4e5fc","#D7D7FF",189],"bandInk":["#173c69","#005F5F",23],"selected":["#112e51","#303030",236],"selectedInk":["#e9eff6","#EEEEEE",255],"focus":["#ffdd87","#FFD787",222],"focusInk":["#171d24","#1C1C1C",234],"alertInk":["#171d24","#1C1C1C",234],"warning":["#812a14","#870000",88],"error":["#8c2329","#870000",88],"success":["#145333","#3A3A3A",237],"work":["#123d67","#005F5F",23]},"dark":{"desktop":["#122549","#303030",236],"nav":["#0e203e","#262626",235],"dialog":["#172e53","#303030",236],"input":["#253d60","#444444",238],"user":["#203755","#3A3A3A",237],"busy":["#243e68","#444444",238],"rule":["#496697","#5F5F87",60],"ink":["#f0f4ff","#EEEEEE",255],"quiet":["#c2d2e7","#AFD7D7",152],"band":["#e9eef4","#EEEEEE",255],"bandInk":["#192c49","#303030",236],"selected":["#b9d3f6","#AFD7FF",153],"selectedInk":["#102140","#262626",235],"focus":["#ffdb89","#FFD787",222],"focusInk":["#17243a","#262626",235],"alertInk":["#17243a","#262626",235],"warning":["#ffc389","#FFAF87",216],"error":["#ffb5b3","#FFAFAF",217],"success":["#a3e8b3","#AFD7AF",151],"work":["#a6dafa","#AFD7FF",153]}};
+const pairs = {"desktop":["ink","desktop"],"body":["ink","desktop"],"quiet":["quiet","desktop"],"nav":["ink","nav"],"navHead":["bandInk","band"],"menu":["bandInk","band"],"tab":["quiet","desktop"],"settings":["bandInk","band"],"status":["bandInk","band"],"key":["selectedInk","selected"],"selected":["selectedInk","selected"],"focus":["focusInk","focus"],"busy":["ink","busy"],"busyMark":["work","busy"],"working":["work","desktop"],"user":["ink","user"],"input":["ink","input"],"code":["ink","input"],"dialog":["ink","dialog"],"tool":["work","busy"],"gutter":["quiet","desktop"],"warning":["warning","dialog"],"error":["error","desktop"],"success":["success","desktop"],"rule":["rule","desktop"],"shadow":["desktop","rule"]};
+const $ = (id) => document.getElementById(id);
+const selectors = ['size', 'theme', 'depth', 'scene'];
+const cut = (s, n) => s.length <= n ? s : n < 1 ? '' : s.slice(0, n - 1) + '…';
+const tabs = [['chat', 'Разговор'], ['queue', 'Очередь 2'], ['context', 'Контекст']];
+const projects = ['Терминал', 'Документация', 'Личное'];
+const chats = [['>●◐', 'Подсказки ввода', '14:32', 'focus'], ['  ◐', 'Поиск в чатах', '14:24', 'busy'], ['   ', 'Новый проект', 'Вчера', 'nav']];
+const captions = {
+  chat: 'Открытый чат и соседний ход в работе. Последний ответ, инструмент и следующий черновик.',
+  nav: 'Проекты и чаты не сливаются. Стрелка — фокус, точка — открыт, полукруг — ход не завершён.',
+  settings: 'Текущие настройки чата. Правки открываются отдельно; лента и черновик остаются за диалогом.',
+  picker: 'Выбор режима: фокус, сохранённое значение и предупреждение не зависят от одного цвета.',
+  queue: 'В очереди два сообщения. Вернуть — в черновик, удалить — только выбранную запись.',
+  context: 'Контекст отвечает «где, с кем и что происходит», не повторяя историю разговора.',
+  error: 'Ход не завершился. Ошибка видна рядом с лентой; сохранённый черновик не изображён отправленным.',
+  permission: 'Запрос относится к конкретному действию. По умолчанию выбран отказ.',
+};
+function render() {
+  const cols = Number($('size').value), rows = cols === 120 ? 40 : 24;
+  const wide = cols === 120, narrow = cols === 40;
+  const scene = $('scene').value, theme = $('theme').value, depth = $('depth').value;
+  const classic = variant === 'console', margin = variant === 'margins', log = variant === 'journal';
+  const error = scene === 'error', activeTab = scene === 'queue' || scene === 'context' ? scene : 'chat';
+  const permanentNav = !narrow && (classic || wide);
+  const shell = $('terminal');
+  document.documentElement.dataset.theme = theme;
+  $('caption').textContent = `${cols} × ${rows} — ${captions[scene]}`;
+  shell.style.setProperty('--cols', cols);
+  shell.dataset.scene = scene;
+  const palette = palettes[theme];
+  const color = (key) => palette[key][depth === '256' ? 1 : 0];
+  const grid = Array.from({length: rows}, () => Array.from({length: cols}, () => [' ', 'desktop', '']));
+  function put(x, y, text, role = 'body', attr = '') {
+    if (!grid[y]) return;
+    [...text].forEach((ch, i) => { if (grid[y][x + i]) grid[y][x + i] = [ch, role, attr]; });
+  }
+  function field(x, y, w, text, role, attr = '') { put(x, y, cut(text, w).padEnd(w), role, attr); }
+  function fill(x, y, w, h, role) { for (let i = 0; i < h; i++) field(x, y + i, w, '', role); }
+  function frame(x, y, w, h, title, inside, double = false) {
+    const [lt, rt, lb, rb, bar, side] = double ? '╔╗╚╝═║' : '┌┐└┘─│';
+    fill(x, y, w, h, inside);
+    put(x, y, lt + bar.repeat(w - 2) + rt, 'rule');
+    put(x, y + h - 1, lb + bar.repeat(w - 2) + rb, 'rule');
+    for (let i = 1; i < h - 1; i++) { put(x, y + i, side, 'rule'); put(x + w - 1, y + i, side, 'rule'); }
+    if (title) put(x + 2, y, ` ${cut(title, w - 6)} `, inside, 'bold');
+  }
+  function keys(y, items) {
+    field(0, y, cols, '', 'status');
+    let x = 1;
+    for (const [key, label] of items) {
+      const next = x + key.length + label.length + (narrow ? 3 : 4);
+      if (next > cols) continue;
+      put(x, y, narrow ? ` ${key}` : ` ${key} `, 'key', 'bold');
+      put(x + key.length + (narrow ? 1 : 2), y, ` ${label}`, 'status');
+      x = next;
+    }
+  }
+  function list(x, y, w, h, horizontal) {
+    fill(x, y, w, h, 'nav');
+    const offset = horizontal ? Math.min(29, Math.floor(w / 2)) : 0;
+    const projectW = horizontal ? offset - 1 : w;
+    field(x, y, projectW, ' Проекты', 'navHead', 'bold');
+    projects.forEach((p, i) => field(x, y + i + 1, projectW, ` ${i === 0 ? '▸' : ' '} ${p}`, i === 0 ? 'selected' : 'nav'));
+    const next = y + (horizontal ? 0 : 5);
+    if (!horizontal) field(x, y + 4, w, '─'.repeat(w), 'rule');
+    if (horizontal) for (let i = 0; i < h; i++) put(x + offset - 1, y + i, '│', 'rule');
+    const chatX = x + offset, chatW = w - offset;
+    field(chatX, next, chatW, ' Чаты · Терминал', 'navHead', 'bold');
+    chats.forEach(([marks, title, time, role], i) => {
+      const isOpen = i === 0;
+      const rowRole = isOpen ? (scene === 'nav' ? 'focus' : 'selected') : role;
+      const prefix = isOpen ? (error ? ' ● ' : scene === 'nav' ? marks : ' ●◐') : marks;
+      field(chatX, next + i + 1, chatW, ' ' + prefix + ' ' + title, rowRole, isOpen ? 'bold' : '');
+      if (i === 1) put(chatX + 3, next + i + 1, '◐', 'busyMark');
+      if (chatW >= 25) put(chatX + chatW - time.length - 1, next + i + 1, time, rowRole);
+    });
+    if (!horizontal && h >= 12) {
+      field(x, next + 5, w, ' ● открыт  ◐ в работе', 'nav');
+      if (h >= 13 && scene === 'nav') field(x, next + 6, w, ' > фокус клавиатуры', 'nav');
+    }
+  }
+  if (classic) {
+    field(0, 0, cols, ' Проект   Вид   Помощь', 'menu', 'bold');
+    put(cols - 10, 0, 'Терминал', 'menu');
+  } else {
+    field(0, 0, cols, ' Терминал / Подсказки ввода', 'menu', 'bold');
+    if (!narrow) {
+      const hint = log ? 'Хронология событий' : 'F10 Меню    F1 Справка';
+      put(cols - hint.length - 1, 0, hint, 'menu');
+    }
+  }
+  let x = 0, y = 1, w = cols, bottom = rows - 1;
+  if (classic) {
+    frame(0, 1, cols, rows - 2, 'Подсказки ввода', 'body', true);
+    x = 1; y = 2; w -= 2; bottom--;
+    if (permanentNav) {
+      const sidebar = wide ? 29 : 26;
+      list(x, y, sidebar, bottom - y, false);
+      for (let i = y; i < bottom; i++) put(x + sidebar, i, '│', 'rule');
+      x += sidebar + 1; w -= sidebar + 1;
+    }
+  } else if (margin && permanentNav) {
+    const sidebar = 29;
+    w -= sidebar + 1;
+    list(w + 1, y, sidebar, bottom - y, false);
+  } else if (log && permanentNav) {
+    list(0, y, cols, 4, true);
+    field(0, y + 4, cols, '─'.repeat(cols), 'rule');
+    y += 5;
+  }
+  fill(x, y, w, bottom - y, 'body');
+  let tx = x + 1;
+  for (const [id, name] of tabs) {
+    const active = activeTab === id;
+    const text = `${active ? '▸' : ' '} ${name} `;
+    put(tx, y, text, active ? 'selected' : 'tab', active ? 'bold' : '');
+    tx += text.length + (narrow ? 0 : 1);
+  }
+  const strip = w >= 74 ? ' Модель: Быстрая · Собеседник: Мира · Режим: Спросить' :
+    w >= 48 ? ' Быстрая · Мира · Спросить    Ctrl+E' : ' Быстрая · Мира · Спросить';
+  field(x, y + 1, w, strip, 'settings');
+  if (w >= 74) put(x + w - 9, y + 1, 'Ctrl+E', 'settings');
+  const start = y + 3;
+  const inset = margin ? (wide ? 3 : 2) : 1;
+  const left = x + inset, available = w - inset * 2;
+  const end = bottom - 4;
+  function prose(y, text, role = 'body', attr = '', marker = '') {
+    const gutter = log ? (wide ? 8 : 3) : 0;
+    const max = Math.min(available - gutter, margin ? 68 : 76);
+    const parts = text.split(' ');
+    let line = '';
+    let first = true;
+    const write = () => {
+      if (y < end) {
+        if (gutter) field(left, y, gutter, first ? marker : '│', 'gutter');
+        field(left + gutter, y, max, line, role, attr);
+      }
+      first = false;
+      y++;
+    };
+    for (const word of parts) {
+      if (line && line.length + word.length + 1 > max) { write(); line = ''; }
+      line += (line ? ' ' : '') + word;
+    }
+    if (line) write();
+    return y;
+  }
+  if (activeTab === 'chat') {
+    let fy = start;
+    if (wide) fy = prose(fy, 'Сегодня, 14:32', 'quiet') + 1;
+    fy = prose(fy, 'Вы: Что оставить в строке клавиш на 40 колонках?', 'user', 'bold', wide ? '14:32' : '1') + 1;
+    fy = prose(fy, 'Мира: Подсказки для узкого окна', 'body', 'bold', wide ? '14:32' : '2');
+    fy = prose(fy, 'Оставим отправку и остановку хода. Остальные клавиши — в справке.');
+    if (wide) {
+      fy++;
+      fy = prose(fy, '1. Enter — отправка или постановка в очередь.');
+      fy = prose(fy, '2. Esc — остановка текущего хода.');
+      fy = prose(fy, '3. Alt+1 — вернуться к списку чатов.');
+      fy++;
+      fy = prose(fy, 'Включить полноэкранный режим: ', 'quiet');
+      fy = prose(fy, 'aih --tui', 'code', 'bold');
+    } else {
+      fy = prose(fy, '• Enter — в очередь во время хода', 'body');
+      fy = prose(fy, '• Esc — остановить ход', 'body');
+    }
+    fy++;
+    if (log && !error) {
+      fy = prose(fy, 'Инструмент: Read', 'tool', 'bold', wide ? '14:32' : '3');
+      fy = prose(fy, 'cli/README.md', 'tool');
+      if (wide) prose(fy, 'Проверка подсказок клавиатуры', 'quiet');
+    } else if (wide && !error) {
+      prose(fy, 'Проверяю, какие сочетания уже описаны в справке.', 'quiet');
+    }
+  } else if (activeTab === 'queue') {
+    put(left, start, 'Ожидают отправки: 2', 'body', 'bold');
+    field(left, start + 2, available, ' > 1  Покажи пример для 40 колонок', 'focus');
+    field(left, start + 3, available, '   2  Сверь подсказки для очереди', 'body');
+    put(left, start + 5, 'Enter Вернуть  Del Удалить', 'quiet');
+  } else {
+    const facts = ['Проект       Терминал', 'Чат          Подсказки ввода', 'Собеседник   Мира', 'Модель       Быстрая', 'Режим        Спросить', 'Ход          Чтение справки', 'Очередь      2 сообщения'];
+    facts.forEach((text, i) => field(left, start + i, available, text, i === 5 ? 'tool' : 'body'));
+  }
+  if (activeTab === 'chat') {
+    const activity = error ? '! Ошибка: соединение потеряно' :
+      narrow ? '◐ Читает cli/README.md' : '◐ В работе: Read · cli/README.md';
+    field(x + 1, bottom - 4, w - 2, activity, error ? 'error' : 'working', 'bold');
+    if (error) field(x + 1, bottom - 3, w - 2, ' Переподключитесь и повторите ход.', 'body');
+    field(x + 1, bottom - 2, w - 2, '> И добавь пример для очереди', 'input');
+    put(x + 1 + '> И добавь пример для очереди'.length, bottom - 2, '▏', 'input');
+  }
+  const homeKeys = activeTab === 'queue' ? [['Enter', 'Вернуть'], ['Del', 'Удалить'], ['F1', 'Справка']] :
+    activeTab === 'context' ? [['Alt+2', 'Разговор'], ['Ctrl+E', 'Настройки'], ['F1', 'Справка']] :
+    error ? [['Alt+1', 'Чаты'], ['F1', 'Справка']] :
+    narrow ? [['Enter', 'В очередь'], ['Esc', 'Стоп'], ['Alt+1', 'Чаты']] :
+    [['Alt+1', 'Чаты'], ['Enter', 'В очередь'], ['Esc', 'Стоп'], ['Ctrl+U', 'Очередь'], ['F1', 'Справка']];
+  keys(rows - 1, homeKeys);
+  if (scene === 'nav' && permanentNav) {
+    keys(rows - 1, [['↑/↓', 'Выбор'], ['Enter', 'Открыть'], ['Ctrl+K', 'Поиск'], ['F1', 'Справка']]);
+  }
+  const modal = ['settings', 'picker', 'permission'].includes(scene) || (scene === 'nav' && !permanentNav);
+  if (modal) {
+    const dw = narrow ? 38 : wide ? (log ? 57 : 54) : 48;
+    const dh = scene === 'nav' ? 15 : scene === 'picker' ? 14 : scene === 'settings' ? 11 : 10;
+    const dx = log && !narrow ? cols - dw - 2 : Math.floor((cols - dw) / 2);
+    const dy = log && !narrow ? rows - dh - 2 : Math.floor((rows - dh) / 2);
+    const title = {nav: 'Проекты и чаты', settings: 'Настройки чата', picker: 'Выбор режима', permission: 'Запрос разрешения'}[scene];
+    if (classic && !narrow) {
+      fill(dx + 2, dy + dh, dw, 1, 'shadow');
+      fill(dx + dw, dy + 1, 2, dh, 'shadow');
+    }
+    if (margin) {
+      fill(dx, dy, dw, dh, 'dialog');
+      field(dx, dy, dw, ` ${title}`, 'selected', 'bold');
+      field(dx, dy + dh - 1, dw, '─'.repeat(dw), 'rule');
+    } else {
+      frame(dx, dy, dw, dh, title, 'dialog', classic);
+    }
+    const item = (i, text, role = 'dialog', attr = '') => field(dx + 2, dy + i, dw - 4, text, role, attr);
+    if (scene === 'nav') {
+      list(dx + 2, dy + 2, dw - 4, 12, false);
+    } else if (scene === 'settings') {
+      item(2, 'Собеседник    Мира');
+      item(4, 'Модель        Быстрая');
+      item(6, '> Режим       Спросить', 'focus', 'bold');
+      item(8, 'Изменения сохраняются для чата.');
+    } else if (scene === 'picker') {
+      item(2, ' ● Спросить', 'selected', 'bold');
+      item(3, '   Авто-правки');
+      item(4, ' > План', 'focus', 'bold');
+      item(5, '   Авто');
+      item(6, '   Только разрешённое');
+      item(7, ' ! Без ограничений — опасно', 'warning');
+      item(9, 'План: без изменений в файлах.');
+      item(11, '● текущий режим  > фокус');
+    } else {
+      item(2, 'Прочитать cli/README.md?');
+      item(3, 'Просит Мира во время этого хода.');
+      item(5, '> [ Не разрешать ]', 'focus', 'bold');
+      item(6, '  [ Разрешить один раз ]');
+    }
+    keys(rows - 1, scene === 'permission' ? [['Enter', 'Отказать'], ['y', 'Разрешить']] :
+      [['Enter', scene === 'settings' ? 'Изменить' : 'Выбрать'], ['Esc', 'Назад'], ['↑/↓', 'Фокус']]);
+  }
+  shell.style.setProperty('--desktop-bg', color('desktop'));
+  shell.style.setProperty('--desktop-fg', color('ink'));
+  shell.replaceChildren(...grid.map((cells) => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    for (let i = 0; i < cols;) {
+      const [, role, attr] = cells[i];
+      let j = i + 1;
+      while (j < cols && cells[j][1] === role && cells[j][2] === attr) j++;
+      const span = document.createElement('span');
+      const [fg, bg] = pairs[role];
+      span.textContent = cells.slice(i, j).map(([ch]) => ch).join('');
+      span.className = attr;
+      span.dataset.role = role;
+      span.style.setProperty('--n', j - i);
+      span.style.setProperty('--fg', color(fg));
+      span.style.setProperty('--bg', color(bg));
+      row.append(span);
+      i = j;
+    }
+    return row;
+  }));
+}
+selectors.forEach((id) => $(id).addEventListener('change', render));
+render();
+</script>
+</html>

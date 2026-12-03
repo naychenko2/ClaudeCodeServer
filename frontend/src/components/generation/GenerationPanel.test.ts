@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { C } from '../../lib/design';
 
 // Окружение node: окно с matchMedia для useIsMobile; шторку рисуем по layout явно
 vi.stubGlobal('window', Object.assign(new EventTarget(), {
@@ -115,6 +116,23 @@ describe('низ панели: состояния progress / result / stale', ()
 
   it('счётчик с count по-прежнему рисуется, как у «Картинок» и «Звука»', () => {
     expect(html({ ...run, count: 2, maxCount: 4, onCountChange: () => {}, price: ['≈ $1', '2 × $0.5'] })).toContain('Сколько вариантов');
+  });
+});
+
+// Полоса вкладок: линия — на обёртке вызывающего (дефект 01a1af3e перенёс её с
+// кита на обёртки; панель генерации осталась без неё — сирота a7240ee8).
+describe('полоса вкладок: линия на обёртке (дефект-сирота a7240ee8)', () => {
+  it('обёртка с линией 1 px обнимает tablist; на самом tablist линии нет', () => {
+    const html = renderToStaticMarkup(panel({ layout: 'column' }));
+    const w = html.indexOf('data-testid="gen-panel-tabs"');
+    expect(w, 'обёртка полосы есть').toBeGreaterThan(-1);
+    const tl = html.indexOf('role="tablist"', w);
+    expect(tl, 'tablist под обёрткой').toBeGreaterThan(w);
+    const wrapTag = html.slice(w, tl);
+    expect(wrapTag, 'линия — на обёртке, 1 px тем же цветом, что у полос фичи/этапа/ребёнка').toContain(`border-bottom:1px solid ${C.borderLight}`);
+    expect(wrapTag, 'tablist — первый ребёнок обёртки: просвета под линией нет').not.toContain('</div>');
+    const tlTag = html.slice(tl, html.indexOf('>', tl));
+    expect(tlTag, 'линия не дублируется на tablist').not.toContain('border-bottom');
   });
 });
 

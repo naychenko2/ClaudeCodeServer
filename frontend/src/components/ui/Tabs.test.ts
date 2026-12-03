@@ -19,6 +19,9 @@
 // Мутации (проверены прогоном): вернуть нижний padding 0 → «запас» красный;
 // вернуть tablist свою borderBottom → «линии нет на tablist» красный;
 // убрать полосу подчёркивания или поднять её на bottom:0 → «на линии» красный.
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { C, SP } from '../../lib/design';
@@ -149,5 +152,58 @@ describe('подчёркивание активной вкладки: на ли�
     expect(under, 'черта есть').not.toBeNull();
     expect(px(under!.style?.bottom), 'черта опущена ровно на запас — её низ на линии').toBe(-bottomPad(tl.style ?? {}));
     root.unmount();
+  });
+});
+
+// Страж (дефект-сирота a7240ee8): линия полосы — на обёртке вызывающего. Список
+// мест кита закреплён здесь: новый вызывающий без линии (или снятая с обёртки
+// линия) краснеет в этом тесте, а не находится глазами Веры следующим прогоном.
+describe('страж: каждый вызывающий кита держит линию полосы на обёртке', () => {
+  const SRC = fileURLToPath(new URL('../../', import.meta.url)); // frontend/src
+  // Продуктовые места (полоса фичи, экран этапа, панель генерации, окно настроек
+  // ребёнка, окно черновика): если место пропало из списка или появилось новое —
+  // тест красный, список правится осознанно.
+  const EXPECTED = [
+    'components/feature/FeaturePageTabs.tsx',
+    'components/feature/FeatureStageScreen.tsx',
+    'components/generation/GenerationPanel.tsx',
+    'features/childMode/ChildSettingsWindow.tsx',
+    'features/plugins/DraftCard.tsx',
+  ];
+  // Вне правила: сам кит (линии на tablist нет — тесты выше) и витрина кита
+  // (dev/UiKitPage показывает примитив отдельно: полосы продукта там нет, и
+  // обёртка с линией была бы правкой витрины, а не полосы).
+  const EXCLUDED = new Set(['components/ui/Tabs.tsx', 'dev/UiKitPage.tsx']);
+  // Обёртка с линией — открывающий <div> с borderLight, сразу за ним <Tabs>.
+  // Простого «borderLight где-то в файле» мало: в панели генерации и окнах есть
+  // свои разделители строк (контекст, низ) — сироту ловит только привязка к <Tabs>.
+  const WRAPPED = /<div[^>]*borderBottom:\s*`1px solid \$\{C\.borderLight\}`[^>]*>\s*<Tabs\b/g;
+  const USAGE = /<Tabs\b/g;
+
+  const usersOf = (): string[] => {
+    const out: string[] = [];
+    const walk = (dir: string, rel: string) => {
+      for (const e of readdirSync(dir)) {
+        const p = join(dir, e), r = rel ? `${rel}/${e}` : e;
+        if (statSync(p).isDirectory()) { walk(p, r); continue; }
+        if (!e.endsWith('.tsx') || e.endsWith('.test.tsx')) continue;
+        if (readFileSync(p, 'utf8').includes('<Tabs')) out.push(r);
+      }
+    };
+    walk(SRC, '');
+    return out;
+  };
+
+  it('список мест кита закрыт: EXPECTED весь найден, новых мест без линии нет', () => {
+    const files = usersOf();
+    for (const f of EXPECTED) expect(files, `место кита пропало: ${f}`).toContain(f);
+    const orphans = files.filter((f) => {
+      if (EXCLUDED.has(f)) return false;
+      const src = readFileSync(join(SRC, f), 'utf8');
+      const used = (src.match(USAGE) ?? []).length;
+      const wrapped = (src.match(WRAPPED) ?? []).length;
+      return wrapped !== used;
+    });
+    expect(orphans, `вызывающий без обёртки с линией: ${orphans.join(', ')}`).toEqual([]);
   });
 });

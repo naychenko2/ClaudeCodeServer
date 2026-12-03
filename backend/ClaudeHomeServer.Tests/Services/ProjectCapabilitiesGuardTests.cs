@@ -65,7 +65,9 @@ public class ProjectCapabilitiesGuardTests
         // Классификация расхода one-shot: IsLocal источника — локальный LLM-провайдер, не проект.
         ["backend/ClaudeHomeServer.Llm/CloudCheapClient.cs"] = (1, "LLM-провайдер"),
         // 4a3cc061a добавил четвёртое: пауза локальных моделей в гейте допуска хода.
-        ["backend/ClaudeHomeServer.Llm/FallbackLlmSessionAdapter.cs"] = (4, "LLM-провайдер"),
+        // 66e0be6e7 добавил пятое: обрыв ожидания повтора CLI — локальность провайдера
+        // (ResolveByModel(...) is not { IsLocal: true }), тот же смысл, что у четырёх прежних.
+        ["backend/ClaudeHomeServer.Llm/FallbackLlmSessionAdapter.cs"] = (5, "LLM-провайдер"),
         ["backend/ClaudeHomeServer.Llm/Gateway/UpstreamSelector.cs"] = (1, "LLM-провайдер"),
         // Маршрут хода ребёнка (Т5b): provider.IsLocal — локальность LLM-поставщика (своей модели
         // цена не нужна), не локальность проекта. Два вхождения: Evaluate (своя модель не требует

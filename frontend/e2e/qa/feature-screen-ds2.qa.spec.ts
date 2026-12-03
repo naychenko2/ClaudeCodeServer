@@ -123,7 +123,7 @@ async function geometry(locator: Locator): Promise<any> {
     const tr = range.getBoundingClientRect();
     const r = el.getBoundingClientRect();
     const cs = getComputedStyle(el);
-    const ring = 3;
+    const ring = 4;   // наружный радиус нового кольца (ядро 2 px + ореол 4 px, 14ecdcff8)
     const clippers: any[] = [];
     let n = el.parentElement;
     while (n) {

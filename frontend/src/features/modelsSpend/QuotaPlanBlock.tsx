@@ -52,7 +52,9 @@ export function QuotaPlanBlock({ plan, trend, onEditPlan, onNewPlan }: {
         )}
         {showAmount && (
           <span style={{ fontFamily: FONT.mono, fontSize: FS.base, color: C.textHeading }}>
-            {formatAmount(plan.amount, { unit: plan.unit, currency: plan.currency, period: plan.period })}
+            {/* Сумма оплаты — всегда деньги (ProviderPlan.Amount): unit плана не передаём,
+                он остаётся только у остатка и лимита (вердикты plans.ts), макет:105 */}
+            {formatAmount(plan.amount, { currency: plan.currency, period: plan.period })}
           </span>
         )}
       </div>

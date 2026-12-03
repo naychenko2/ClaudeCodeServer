@@ -149,7 +149,11 @@ export function ProviderPlanRow({ row, today, contentWidth, onEdit }: {
 }) {
   const stacked = shouldStackProviderRow(contentWidth);
   const payment = row.nextPaymentDate ? formatPaymentDate(row.nextPaymentDate, today) : 'дата оплаты не задана';
-  const amount = formatAmount(row.amount, { unit: row.unit, currency: row.currency, period: row.period });
+  // Сумма оплаты — всегда деньги (ProviderPlan.Amount = «сколько платим за период»): unit
+  // плана не передаём, иначе tokens/quota подменяли валюту («5000 токенов / мес.»).
+  // Единицы плана остаются только у остатка и лимита — в вердиктах plans.ts. Валюта —
+  // из плана (дефолт $), макет spend-plans.md:105: «100 $ / мес.», «Сумма не задана»
+  const amount = formatAmount(row.amount, { currency: row.currency, period: row.period });
   const meta = (
     <div style={{ minWidth: 0 }}>
       <div style={{ fontSize: FS.md, fontWeight: 600, color: C.textHeading, overflowWrap: 'anywhere' }}>{row.displayName}</div>

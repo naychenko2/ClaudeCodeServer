@@ -6,6 +6,7 @@ import {
   remainingSourceLabel, shouldStackProviderRow, windowForecastView,
 } from '../plans';
 import { ProviderPlanRow } from '../ProviderPlanRow';
+import { QuotaPlanBlock } from '../QuotaPlanBlock';
 import { MOBILE_MAX } from '../../../lib/breakpoints';
 import type { PlanForecastDto, WindowForecastDto } from '../../spend/types';
 
@@ -241,5 +242,39 @@ describe('ProviderPlanRow — DOM-порядок блоков по фактич�
     expect(button).toBeGreaterThan(meta);
     expect(verdict).toBeGreaterThan(button);
     expect(html).toContain('grid-template-columns:minmax(0,1fr) auto');
+  });
+});
+
+describe('Сумма оплаты — всегда деньги (дефект d0a7f6b5)', () => {
+  // Amount = «сколько платим за период» (ProviderPlan.cs:115-116) — всегда деньги; unit
+  // плана остаётся только у остатка и лимита (вердикты plans.ts). Макет spend-plans.md:105:
+  // «100 $ / мес.», отсутствующая сумма — «Сумма не задана»; сумма не подменяет лимит/остаток.
+  const NBSP = String.fromCharCode(0xA0);
+
+  const rowHtml = (row: PlanForecastDto) => renderToStaticMarkup(
+    createElement(ProviderPlanRow, { row, today: TODAY, contentWidth: 664, onEdit: () => {} }),
+  );
+  const blockHtml = (plan: PlanForecastDto) => renderToStaticMarkup(
+    createElement(QuotaPlanBlock, { plan, onEditPlan: () => {}, onNewPlan: () => {} }),
+  );
+
+  it('план в токенах: сумма строки «100 $ / мес.», а не «токенов»', () => {
+    const html = rowHtml(baseRow({ unit: 'tokens', currency: null, amount: 100, verdict: 'insufficient_data' }));
+    expect(html).toContain(`100${NBSP}$ / мес.`);
+    expect(html).not.toContain('токенов');
+  });
+
+  it('граница на этой стороне: остаток остаётся в единицах плана, сумма — в деньгах', () => {
+    const html = rowHtml(baseRow({ unit: 'tokens', currency: null, amount: 100, verdict: 'ok', remainingAtPayment: 5000 }));
+    expect(html).toContain(`100${NBSP}$ / мес.`);
+    expect(html).toContain(`≈ 5000${NBSP}токенов`);
+  });
+
+  it('квотная подписка: сумма «20 $ / мес.», даже когда у плана нет валюты', () => {
+    expect(blockHtml(quotaRow({ amount: 20, verdict: 'no_forecast' }))).toContain(`20${NBSP}$ / мес.`);
+  });
+
+  it('отсутствующая сумма денежного плана называется: «Сумма не задана»', () => {
+    expect(blockHtml(baseRow({ kind: 'subscription', amount: null, verdict: 'no_forecast' }))).toContain('Сумма не задана');
   });
 });

@@ -859,7 +859,57 @@ public sealed class WikiIngestService
     /// вызовам окна.</summary>
     private readonly record struct ModelAnswer(string? Text, string? Reason, long? OutputTokens = null);
 
-    /// <summary>Один one-shot вызов места разбора (без инструментов; формат — «json»):
+    /// <summary>MG2-JSON-SCHEMA: JSON-схема ответа синтеза — один объект для всех трёх проходов
+    /// (синтез, повтор пустого раздела, ремонт: все судит ParseSynthPlan). Раньше сюда шла строка
+    /// "json": LlamaServerClient отдавал её как response_format json_object, а грамматику
+    /// llama-server строит только по json_schema — без грамматики модель отдавала синтаксически
+    /// битый JSON (ночь 03.12, разбор ad556624). Схема описывает ровно то, что принимает
+    /// ParseSynthPlan: обязательные поля операции — те, что валидатор отверг бы и так
+    /// (SynthFormError), enum op — перечень синтеза (не OpValues: merge/supersede в синтез не
+    /// входят), enum kind — CreatableTypeValues без source/chronicle (тот же фильтр
+    /// SynthFormError). as_of разрешён и не обязателен: парсер его игнорирует (дату ставит код,
+    /// WithCodeAsOf), ответ с ним остаётся разборным. Единственный источник контракта: из этого
+    /// же объекта строится и грамматика движка, и проверка формы в парсере (SchemaViolation).</summary>
+    internal static readonly object SynthPlanSchema = new
+    {
+        type = "object",
+        properties = new
+        {
+            outcome = new { @enum = new[] { "ok", WikiKeeperPrompts.NothingToAdd } },
+            reason = new { type = "string" },
+            // Число операций в схеме не ограничено: потолок 12 — директива промпта и политика
+            // лимита новых страниц раздела (тест ФлагПоднимаетЛимитРаздела гоняет план из 16 —
+            // он разборен и решается политикой, а не отказом формы).
+            operations = new
+            {
+                type = "array",
+                items = new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        op = new { @enum = new[] { WikiPackage.OpCreate, WikiPackage.OpAppend, WikiPackage.OpConflict, WikiPackage.OpLink } },
+                        kind = new { @enum = new[] { WikiFrontmatter.TypeDecision, WikiFrontmatter.TypeRule, WikiFrontmatter.TypeTerm, WikiFrontmatter.TypeState } },
+                        page = new { type = "string" },
+                        claim = new { type = "string" },
+                        quotes = new { type = "array", minItems = 1, maxItems = 3, items = new { type = "string" } },
+                        target = new { type = "string" },
+                        as_of = new { type = "string" },
+                    },
+                    required = new[] { "op", "page", "claim", "quotes" },
+                    additionalProperties = false,
+                },
+            },
+        },
+        required = new[] { "outcome" },
+        additionalProperties = false,
+    };
+
+    // Та же схема как JsonElement — для проверки формы ответа (SchemaViolation): контракт один,
+    // его не переписывают двумя литералами.
+    private static readonly JsonElement SynthSchemaJson = JsonSerializer.SerializeToElement(SynthPlanSchema);
+
+    /// <summary>Один one-shot вызов места разбора (без инструментов; формат — схема ответа):
     /// actionKey — место заявки (N7a), null — прежний wiki-ingest; все вызовы передают его
     /// явно (default снят, чтобы вызов не мог остаться без места). Ключ проверен каталогом
     /// на входе IngestAsync. engine (W3) — названный локальный исполнитель: при не-null engine
@@ -910,7 +960,7 @@ public sealed class WikiIngestService
                     return new ModelAnswer(null, $"{passName}: {ReasonLocalUnavailable}");
                 var onEngine = await _llm.RunOnLocalEngineDetailedAsync(
                     engine!, actionKey ?? LocalActionCatalog.WikiNightly, prompt, ownerId,
-                    jsonFormat: "json", ct: ct);
+                    jsonFormat: SynthPlanSchema, ct: ct);
                 if (onEngine is null)
                     // Движок неизвестен, выключен, не готов или не ответил — и всё это null без
                     // исключения (CheapTextRunner.RunOnLocalEngineDetailedAsync): подмены другим
@@ -925,7 +975,7 @@ public sealed class WikiIngestService
             else if (noCloud)
             {
                 var viaLocal = await _llm.RunLocalOrChosenDetailedAsync(
-                    LocalActionCatalog.WikiNightly, prompt, ownerId, jsonFormat: "json", ct: ct);
+                    LocalActionCatalog.WikiNightly, prompt, ownerId, jsonFormat: SynthPlanSchema, ct: ct);
                 if (viaLocal is null)
                     // Мёртвый локальный движок даёт null БЕЗ исключения (CheapTextRunner: движок
                     // не готов или не ответил → (null, null), облачного шага нет) — ниже это
@@ -942,7 +992,7 @@ public sealed class WikiIngestService
             {
                 var result = await _llm.RunDetailedAsync(
                     actionKey ?? LocalActionCatalog.WikiIngest, prompt,
-                    fallbackModel: null, ownerId, jsonFormat: "json", ct: ct);
+                    fallbackModel: null, ownerId, jsonFormat: SynthPlanSchema, ct: ct);
                 text = result.Text;
                 used = result.Usage;
             }
@@ -1100,10 +1150,14 @@ public sealed class WikiIngestService
 
     /// <summary>План синтеза: operations — массив объектов op/kind/page/claim/quotes/target.
     /// Ответ модели НЕ десериализуется в операцию пакета напрямую: поля читаются по одному.
+    /// Форма ответа проверяется схемой SynthPlanSchema (SchemaViolation): обязательные поля
+    /// операции и enum op/kind названы схемой, нарушение — «не разобран» (MG2-JSON-SCHEMA).
+    /// Опциональные поля (kind вне create, target, as_of) остаются мягкими: отсутствующее или
+    /// нераспознаваемое значение читается null и решается валидатором с причиной — вид create
+    /// вне перечня или операция без цели — вина плана, она ведёт в ремонт, а не отказ формы.
     /// `as_of` модели игнорируется — дату state ставит код (WithCodeAsOf, решение Андрея 11.11).
-    /// Отсутствующее или нераспознаваемое поле остаётся null, отсутствующие quotes — пустой список (операцию не выбрасываем молча: ValidateSynth
-    /// откажет её «утверждение без цитат», причина видна в ремонте). Форму и вид судит
-    /// WikiPlanValidator. nothing=true — маркер «нечего добавить».</summary>
+    /// Смысл (дословность цитат, числа, разрешение страниц) судит WikiPlanValidator.
+    /// nothing=true — маркер «нечего добавить».</summary>
     private static WikiPlanValidator.SynthPlan? ParseSynthPlan(string raw, out bool nothing,
         out string? nothingReason, out string? error)
     {
@@ -1113,6 +1167,18 @@ public sealed class WikiIngestService
         if (!TryJsonObject(raw, out var obj))
         {
             error = SynthUnparsed + ": не читается как JSON (в том числе обрезан по лимиту вывода)";
+            return null;
+        }
+        // MG2-JSON-SCHEMA: форма ответа — по той же схеме, из которой на локальном пути строится
+        // грамматика движка. Этот шаг — для путей без грамматики (облако, старый движок) и как
+        // сторож самой схемы: ответ, нарушающий контракт, — «не разобран» (отказ, окно остаётся
+        // в дельте), а не молча читается планом или no-op. Прежняя мягкость парсера держала
+        // смысл: отсутствующее поле доезжало до валидатора с причиной ремонта; теперь обязательные
+        // поля названы схемой, а смысл (дословность цитат, числа, разрешение страниц) — как был,
+        // у валидатора.
+        if (SchemaViolation(obj, SynthSchemaJson, "ответ") is { } violation)
+        {
+            error = SynthUnparsed + ": " + violation;
             return null;
         }
         if (obj.TryGetProperty("outcome", out var outcome) &&
@@ -1159,6 +1225,67 @@ public sealed class WikiIngestService
             ops.Add(new WikiPlanValidator.SynthOp(op, kind, page, claim, quotes, target, null));
         }
         return new WikiPlanValidator.SynthPlan(ops);
+    }
+
+    /// <summary>Проверка значения по JSON-схеме SynthPlanSchema — подмножество, которое описывает
+    /// сама схема и которое строит грамматику llama-server: type, enum, properties/required/
+    /// additionalProperties, items/minItems/maxItems. Возвращает текст первого нарушения или
+    /// null (форма верна). Понятые здесь ключи обязаны совпадать с поддержанным конвертером
+    /// движка: ключ, который понимает схема, но не понимает движок, роняет запрос 400 — таким
+    /// ключом схема не пользуется (проверено на живом движке, MG2-JSON-SCHEMA).</summary>
+    private static string? SchemaViolation(JsonElement value, JsonElement schema, string path)
+    {
+        if (schema.TryGetProperty("type", out var typeEl))
+        {
+            var got = value.ValueKind switch
+            {
+                JsonValueKind.Object => "object",
+                JsonValueKind.Array => "array",
+                JsonValueKind.String => "string",
+                _ => value.ValueKind.ToString().ToLowerInvariant(),
+            };
+            if (typeEl.GetString() != got)
+                return $"{path}: ожидался {typeEl.GetString()}, пришёл {got}";
+        }
+        if (schema.TryGetProperty("enum", out var enumEl))
+        {
+            if (value.ValueKind != JsonValueKind.String)
+                return $"{path}: значение вне перечня (ожидалась строка)";
+            var v = value.GetString();
+            if (!enumEl.EnumerateArray().Any(c => c.ValueKind == JsonValueKind.String && c.GetString() == v))
+                return $"{path}: значение «{v}» вне перечня";
+        }
+        if (value.ValueKind == JsonValueKind.Object && schema.TryGetProperty("properties", out var props))
+        {
+            if (schema.TryGetProperty("required", out var req))
+                foreach (var name in req.EnumerateArray())
+                    if (!value.TryGetProperty(name.GetString()!, out _))
+                        return $"{path}: нет обязательного «{name.GetString()}»";
+            var allowExtra = !schema.TryGetProperty("additionalProperties", out var ap) || ap.GetBoolean();
+            foreach (var prop in value.EnumerateObject())
+            {
+                if (!props.TryGetProperty(prop.Name, out var propSchema))
+                {
+                    if (allowExtra) continue;
+                    return $"{path}: поле «{prop.Name}» вне контракта";
+                }
+                if (SchemaViolation(prop.Value, propSchema, $"{path}.{prop.Name}") is { } nested)
+                    return nested;
+            }
+        }
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            var count = value.GetArrayLength();
+            if (schema.TryGetProperty("minItems", out var min) && count < min.GetInt32())
+                return $"{path}: элементов {count}, обязательно не меньше {min.GetInt32()}";
+            if (schema.TryGetProperty("maxItems", out var max) && count > max.GetInt32())
+                return $"{path}: элементов {count}, допустимо не больше {max.GetInt32()}";
+            if (schema.TryGetProperty("items", out var items))
+                foreach (var item in value.EnumerateArray())
+                    if (SchemaViolation(item, items, path + "[]") is { } nested)
+                        return nested;
+        }
+        return null;
     }
 
     /// <summary>`as_of` операций ставит код: дата источника (у чата — последняя реплика окна,

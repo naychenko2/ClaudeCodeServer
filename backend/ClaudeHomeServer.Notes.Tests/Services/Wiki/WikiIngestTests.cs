@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Llm;
@@ -1048,6 +1049,75 @@ public class WikiIngestTests : IDisposable
         res.InputTokens.Should().Be(0);
     }
 
+    // ── MG2-JSON-SCHEMA: формат вызова синтеза — объект-схема, не строка "json" ──────────
+    // Строка "json" уходит в response_format json_object, а грамматику llama-server строит
+    // только по json_schema (LlamaServerClient.cs:294-306): без неё ночной ответ бывал
+    // синтаксически битым JSON (разбор ad556624). Все три пути CallModelAsync обязаны звать
+    // с той же схемой, по которой парсер судит форму ответа.
+
+    [Fact]
+    public async Task MG2_ФорматВызова_ПутьНазванногоИсполнителя_ОбъектСхема()
+    {
+        var llm = new FakeLlm(synth: SynthJson, nightly: true);
+        var res = await Sut(llm).IngestAsync(User, Req(),
+            actionKey: LocalActionCatalog.WikiNightly, engine: "gemma");
+        res.Outcome.Should().Be(WikiIngestService.OutcomeApplied, res.Reason);
+        AssertSynthSchema(llm.EngineCalls.Should().ContainSingle().Which.JsonFormat,
+            "путь названного исполнителя");
+    }
+
+    [Fact]
+    public async Task MG2_ФорматВызова_НочнойПутьБезИсполнителя_ОбъектСхема()
+    {
+        var llm = new FakeLlm(synth: SynthJson, nightly: true);
+        var res = await Sut(llm).IngestAsync(User, Req(), actionKey: LocalActionCatalog.WikiNightly);
+        res.Outcome.Should().Be(WikiIngestService.OutcomeApplied, res.Reason);
+        AssertSynthSchema(llm.LocalOrChosenFormats.Should().ContainSingle().Which,
+            "ночной путь без исполнителя");
+    }
+
+    [Fact]
+    public async Task MG2_ФорматВызова_ОблачныйПуть_ОбъектСхема()
+    {
+        // День («Разобрать», wiki_ingest): облачная цепочка локального шага не знает jsonFormat
+        // (он уходит в цепочку и живёт в её локальных шагах) — формат всё равно тот же:
+        // цепочка обязана уметь ответить схемой, если дойдёт до локали-страховки.
+        var llm = new FakeLlm(synth: SynthJson);
+        var res = await Sut(llm).IngestAsync(User, Req());
+        res.Outcome.Should().Be(WikiIngestService.OutcomeApplied, res.Reason);
+        AssertSynthSchema(llm.CloudFormats.Should().ContainSingle().Which, "облачный путь");
+    }
+
+    /// <summary>Контракт формата синтеза: объект-схема с обязательными полями операции, enum
+    /// op/kind и additionalProperties false. Мутация «убрать required из SynthPlanSchema»
+    /// (WikiIngestService): required-assert здесь красный; мутация «вернуть jsonFormat: "json"»
+    /// в любом из трёх мест CallModelAsync: NotBeOfType&lt;string&gt; красный.</summary>
+    private static void AssertSynthSchema(object? jsonFormat, string path)
+    {
+        jsonFormat.Should().NotBeNull($"{path}: формат вызова синтеза обязан быть передан");
+        jsonFormat.Should().NotBeOfType<string>($"{path}: строка \"json\" — это json_object без грамматики");
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(jsonFormat));
+        var root = doc.RootElement;
+        root.GetProperty("additionalProperties").GetBoolean().Should().BeFalse($"{path}: поля вне контракта");
+        root.GetProperty("required").EnumerateArray().Select(e => e.GetString())
+            .Should().Contain("outcome", $"{path}: outcome обязателен");
+        root.GetProperty("properties").GetProperty("outcome").GetProperty("enum")
+            .EnumerateArray().Select(e => e.GetString())
+            .Should().BeEquivalentTo("ok", WikiKeeperPrompts.NothingToAdd);
+        var op = root.GetProperty("properties").GetProperty("operations").GetProperty("items");
+        // BeEquivalentTo(params) смешивает строку-пояснение с ожидаемыми элементами —
+        // ожидаемое передаю массивом, тогда строка читается как because.
+        op.GetProperty("required").EnumerateArray().Select(e => e.GetString())
+            .Should().BeEquivalentTo(new[] { "op", "page", "claim", "quotes" }, $"{path}: обязательные поля операции");
+        op.GetProperty("additionalProperties").GetBoolean().Should().BeFalse($"{path}: поля операции вне контракта");
+        op.GetProperty("properties").GetProperty("op").GetProperty("enum").EnumerateArray().Select(e => e.GetString())
+            .Should().BeEquivalentTo(new[] { "create", "append", "conflict", "link" }, $"{path}: перечень op синтеза");
+        op.GetProperty("properties").GetProperty("kind").GetProperty("enum").EnumerateArray().Select(e => e.GetString())
+            .Should().BeEquivalentTo(new[] { "decision", "rule", "term", "state" }, $"{path}: перечень kind");
+        op.GetProperty("properties").GetProperty("quotes").GetProperty("minItems").GetInt32().Should().Be(1);
+        op.GetProperty("properties").GetProperty("quotes").GetProperty("maxItems").GetInt32().Should().Be(3);
+    }
+
     // ── подменённый ICheapTextRunner: классифицирует вызов по промпту, помечает всё ──
 
     private sealed class FakeLlm : ICheapTextRunner
@@ -1070,9 +1140,13 @@ public class WikiIngestTests : IDisposable
         // W3 (И3 путь 2): исполнитель назван аргументом. EngineCalls — что реально ушло на
         // движок (движок, место, промпт, проход); LocalOrChosenCalls/CloudCalls — входы,
         // которых этот путь не знает: на них держится тест пути 2 (их должно быть 0).
-        public List<(string Engine, string ActionKey, string Prompt, string Pass)> EngineCalls { get; } = [];
+        public List<(string Engine, string ActionKey, string Prompt, string Pass, object? JsonFormat)> EngineCalls { get; } = [];
         public int LocalOrChosenCalls;
         public int CloudCalls;
+        // MG2-JSON-SCHEMA: формат, с которым реально позван каждый путь (строка "json" или
+        // объект-схема) — на нём держится тест контракта вызова.
+        public List<object?> LocalOrChosenFormats { get; } = [];
+        public List<object?> CloudFormats { get; } = [];
         // Движок не ответил: null без исключения (неизвестный/выключенный/не готовый/пустой
         // ответ) — тот же контракт, что у LocalDown; вызов при этом зарегистрирован.
         public bool EngineDown;
@@ -1113,6 +1187,7 @@ public class WikiIngestTests : IDisposable
             int? maxTokens = null, object? jsonFormat = null, CancellationToken ct = default)
         {
             CloudCalls++;
+            CloudFormats.Add(jsonFormat);
             return Task.FromResult(new OneShotResult(
                 Answer(actionKey, prompt), new OneShotUsage(10, 0, 0, 5, 0.0, "fake"), 1));
         }
@@ -1123,7 +1198,7 @@ public class WikiIngestTests : IDisposable
         public Task<OneShotResult?> RunOnLocalEngineDetailedAsync(string engine, string actionKey,
             string prompt, string? ownerId = null, object? jsonFormat = null, CancellationToken ct = default)
         {
-            EngineCalls.Add((engine, actionKey, prompt, PassOf(prompt)));
+            EngineCalls.Add((engine, actionKey, prompt, PassOf(prompt), jsonFormat));
             var text = Answer(actionKey, prompt);
             return EngineDown
                 ? Task.FromResult<OneShotResult?>(null)
@@ -1138,6 +1213,7 @@ public class WikiIngestTests : IDisposable
             string? ownerId = null, object? jsonFormat = null, CancellationToken ct = default)
         {
             LocalOrChosenCalls++;
+            LocalOrChosenFormats.Add(jsonFormat);
             var text = Answer(actionKey, prompt);
             return LocalDown
                 ? Task.FromResult<OneShotResult?>(null)

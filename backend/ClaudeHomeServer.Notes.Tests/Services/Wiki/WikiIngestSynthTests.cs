@@ -279,18 +279,22 @@ public class WikiIngestSynthTests : IDisposable
     }
 
     [Theory]
-    [InlineData("""{"outcome":"ok","operations":[{"op":"append","page":"Сущность","claim":"Сборку решено перенести"}]}""")]
-    [InlineData("""{"outcome":"ok","operations":[{"op":"append","page":"Сущность","claim":"Сборку решено перенести","quotes":[]}]}""")]
-    public async Task ОперацияБезQuotes_НеВПакет_ПричинаВидаВРемонте(string noQuotes)
+    [InlineData("""{"outcome":"ok","operations":[{"op":"append","page":"Сущность","claim":"Сборку решено перенести"}]}""", "нет обязательного «quotes»")]
+    [InlineData("""{"outcome":"ok","operations":[{"op":"append","page":"Сущность","claim":"Сборку решено перенести","quotes":[]}]}""", "элементов 0, обязательно не меньше 1")]
+    public async Task ОперацияБезQuotes_ОтветНеРазобран_БезРемента(string bad, string expectedReason)
     {
-        // Ключа quotes нет или он пуст: ParseSynthPlan отдаёт пустой список, ValidateSynth отказывает.
-        var llm = new FakeLlm(noQuotes, repair: WikiSynthJson.Nothing("нечего"));
+        // MG2-JSON-SCHEMA: quotes — обязательное поле операции (required + minItems 1 в схеме
+        // ответа). Прежде такой ответ читался планом, валидатор отбивал операцию «утверждение
+        // без цитат» и это вело в ремонт; теперь форма судится схемой: ответ «не разобран»,
+        // окно отказано, модель повторно не звалась. На локальном пути такая грамматика не
+        // пустила бы этот ответ к модели ни разу.
+        var llm = new FakeLlm(bad, repair: WikiSynthJson.Nothing("нечего"));
 
         var res = await Sut(llm).IngestAsync(User, Req());
 
-        llm.Calls.Select(c => c.Pass).Should().Equal("S", "R");
-        llm.Calls[1].Prompt.Should().Contain("утверждение без цитат");
-        res.Outcome.Should().Be(WikiIngestService.OutcomeNothingNew);
+        res.Outcome.Should().Be(WikiIngestService.OutcomeRejected, res.Reason);
+        res.Reason.Should().Contain("ответ модели не разобран").And.Contain(expectedReason);
+        llm.Calls.Should().ContainSingle("не разобранного ответа ремонт не касается");
         PackagesOnDisk().Should().BeEmpty("операция без цитат в пакет не попала");
     }
 
@@ -452,6 +456,71 @@ public class WikiIngestSynthTests : IDisposable
         res.Reason.Should().Contain("ответ модели не разобран");
         llm.Calls.Should().HaveCount(1);
         PackagesOnDisk().Should().BeEmpty("частичного пакета нет");
+    }
+
+    // ── MG2-JSON-SCHEMA: ответ, нарушающий схему, — «не разобран», а не молча принят ──
+
+    [Fact]
+    public async Task ОтветБезOutcome_НеРазобран_ANeNothingNew()
+    {
+        // Ответ без outcome — валидный JSON с валидными операциями — прежде читался «планом без
+        // операций» (nothing_new: окно считается разобранным, курсор двигается, окно теряется).
+        // Окно, где модель нарушила контракт, не должно исчезать как «нечего добавить».
+        // Мутация «убрать required из схемы» (SynthPlanSchema): этот ответ перестаёт быть
+        // нарушением → исход становится nothing_new → тест красный.
+        var llm = new FakeLlm("""{"operations":[{"op":"append","page":"Сущность","claim":"Сборку решено перенести","quotes":["Решение: перенести сборку на Linux"]}]}""");
+
+        var res = await Sut(llm).IngestAsync(User, Req());
+
+        res.Outcome.Should().Be(WikiIngestService.OutcomeRejected, res.Reason);
+        res.Reason.Should().Contain("ответ модели не разобран").And.Contain("нет обязательного «outcome»");
+        PackagesOnDisk().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task OpVnePerechnyaSintesa_OtvetNeRazobran_BezRemonta()
+    {
+        // op:"merge" не входит в синтез (в перечне валидатора она есть, в синтезе — нет:
+        // «merge строит код подбора, не план модели»). Прежде — отказ операции с причиной ремонта;
+        // теперь — enum схемы, отказ формы до валидатора.
+        var llm = new FakeLlm("""{"outcome":"ok","operations":[{"op":"merge","page":"Сущность","claim":"Сборку решено перенести","quotes":["Решение: перенести сборку на Linux"]}]}""");
+
+        var res = await Sut(llm).IngestAsync(User, Req());
+
+        res.Outcome.Should().Be(WikiIngestService.OutcomeRejected, res.Reason);
+        res.Reason.Should().Contain("значение «merge» вне перечня");
+        llm.Calls.Should().ContainSingle("не разобранного ответа ремонт не касается");
+        PackagesOnDisk().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ПолеОперацииВнеКонтакта_OtvetNeRazobran()
+    {
+        // additionalProperties: false — поле, которого схема не называет («date»), — нарушение
+        // формы. Прежде молча игнорировалось, и план с ним читался обычным. as_of — наоборот,
+        // в схеме есть (парсер его игнорирует, дату ставит код): тот путь проверяют тесты
+        // ПервыйВызов_CreateState и Ремонт_…
+        var llm = new FakeLlm("""{"outcome":"ok","operations":[{"op":"append","page":"Сущность","claim":"Сборку решено перенести","quotes":["Решение: перенести сборку на Linux"],"date":"2026-11-10"}]}""");
+
+        var res = await Sut(llm).IngestAsync(User, Req());
+
+        res.Outcome.Should().Be(WikiIngestService.OutcomeRejected, res.Reason);
+        res.Reason.Should().Contain("поле «date» вне контракта");
+        PackagesOnDisk().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ПустойМассивOperations_ШтатныйNothingNew_СхемаЕгоНеЗапрещает()
+    {
+        // Схема не требует operations и не ставит minItems: «ok» без операций — тот же штатный
+        // nothing_new, что был (маркер no-op модель не поставила, но и не нарушила контракт).
+        var llm = new FakeLlm(WikiSynthJson.Ok());
+
+        var res = await Sut(llm).IngestAsync(User, Req());
+
+        res.Outcome.Should().Be(WikiIngestService.OutcomeNothingNew, res.Reason);
+        res.Reason.Should().Contain("план без операций");
+        PackagesOnDisk().Should().BeEmpty();
     }
 
     // ── Q1-S12: переполнение входа синтеза — отказ окна (D1) и описание непарсимого ответа (D3) ──

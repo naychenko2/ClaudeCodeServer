@@ -245,7 +245,10 @@ export function ProviderBillingDialog({ open, slice, loading, failed, plans, onR
               {suggestions.map(r => {
                 const st = rowStatus[r.key];
                 const old = plans.find(p => p.kind === 'provider' && p.key === r.key);
-                const warn = changeNoticeText(r.model === 'usage' ? 'subscription' : 'usage', r.suggestion as BillingModelCode, old);
+                // from — фактическая запись строки (у предложений она всегда null:
+                // «первая настройка к старому плану»), а не выдуманное 'usage':
+                // с выдуманным from то же to глушит предупреждение вовсе (макет, :257)
+                const warn = changeNoticeText(r.model, r.suggestion as BillingModelCode, old);
                 return (
                   <div key={r.key} style={{ minWidth: 0 }}>
                     <div style={{ display: 'flex', gap: SP.md, alignItems: 'baseline', minWidth: 0 }}>

@@ -144,7 +144,12 @@ public sealed class ProviderBillingResolver(
         else
             allowed = UnitMatrix.TryGetValue(model ?? "", out var row) ? [.. row] : [.. UnitMatrix[""]];
 
-        var hasCycle = plan?.HasCoherentCycle() == true && plan.NextPaymentDate is not null;
+        // Действующий платёжный цикл есть только там, где его требует модель оплаты. При
+        // режиме «по расходу» сохранённые дата и период прежнего цикла хранятся, но циклом не
+        // считаются: ни напоминания, ни закрытия периода к ним не применяется (разрез
+        // d4041b9b §3). Без этого остаток старой даты открывал бы close-period и полосу.
+        var hasCycle = model != ProviderBillingModels.Usage
+            && plan?.HasCoherentCycle() == true && plan.NextPaymentDate is not null;
         var unitAllowed = plan is null || Array.IndexOf(allowed, plan.Unit) >= 0;
         // Дата и период — пара оплаченного цикла: без неё нет ни цикла, ни напоминания,
         // ни закрытия. Для режима расхода её и не должно быть.

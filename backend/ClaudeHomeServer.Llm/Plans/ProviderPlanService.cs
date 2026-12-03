@@ -103,10 +103,12 @@ public sealed class ProviderPlanService(
     // нужна подмена баланса без HTTP.
     IProviderBalanceService balance,
     UsageService usage,
-    ISpendProviderReader? spendReader,
     // Одна точка матрицы и состояния плана: её же спрашивает запись (TryUpsert) и закрытие
     // (TryClosePeriodAsync) — чтение, запись и закрытие не могут разойтись по разным матрицам.
-    ProviderBillingResolver billing)
+    ProviderBillingResolver billing,
+    // Необязательный шв остаётся последним параметром с дефолтом: только так DI собирает
+    // сервис при снятой регистрации Spend («аналитика выключена», а не 500).
+    ISpendProviderReader? spendReader = null)
 {
     // Ручной остаток старше этого — показывается с пометкой («остаток не обновлялся N дней»).
     public const int StaleManualRemainingDays = 30;

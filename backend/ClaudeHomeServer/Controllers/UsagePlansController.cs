@@ -21,7 +21,13 @@ namespace ClaudeHomeServer.Controllers;
 [Authorize(Roles = "admin")]
 [Route("api/usage/plans")]
 [SubsystemUsage("llm")]
-public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore store) : ControllerBase
+public class UsagePlansController(
+    ProviderPlanService plans,
+    ProviderPlanStore store,
+    // Одна точка состояния плана (модель оплаты, живость ключа, действующий цикл, разрешение
+    // закрыть период). Лёгкая ветка обязана фильтровать тем же состоянием, что тяжёлая:
+    // две проекции одного плана — полоса и карточка — разошлись бы молча.
+    ProviderBillingResolver billing) : ControllerBase
 {
     // Границы даты оплаты по разрезу: сегодня минус год / плюс три года. Текст 400 —
     // формулировка макета §2.6.
@@ -60,13 +66,18 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
             return BadRequest(new { error = "Неизвестный вид плана" });
         if (!ProviderPlanUnits.TryParse(req.Unit, out var unit))
             return BadRequest(new { error = "Неизвестная единица плана" });
-        if (!ProviderPlanPeriods.TryParse(req.Period, out var period))
-            return BadRequest(new { error = "Период должен быть больше нуля" });
-
+        // Дата и период — пара оплаченного цикла; здесь проверяются только заявленные значения:
+        // границы даты и разбор периода. Требовать их или отвергать половину пары решает не
+        // контроллер (матрицу Б2 он не дублирует): у режима «по расходу» их нет вовсе, а
+        // неполный набор становится состоянием «требует настройки», а не 400 на входе.
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        if (req.NextPaymentDate is not DateOnly date
-            || date > today.AddYears(MaxFutureYears) || date < today.AddYears(-MaxPastYears))
+        if (req.NextPaymentDate is DateOnly date
+            && (date > today.AddYears(MaxFutureYears) || date < today.AddYears(-MaxPastYears)))
             return BadRequest(new { error = "Дата оплаты должна быть в пределах трёх лет от сегодня" });
+
+        string? period = null;
+        if (!string.IsNullOrWhiteSpace(req.Period) && !ProviderPlanPeriods.TryParse(req.Period, out period))
+            return BadRequest(new { error = "Период должен быть больше нуля" });
 
         if (req.Limit is double limit && limit <= 0)
             return BadRequest(new { error = "Лимит должен быть больше нуля" });
@@ -83,7 +94,7 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
             Currency = string.IsNullOrWhiteSpace(req.Currency) ? null : req.Currency,
             Amount = req.Amount ?? 0,
             Period = period,
-            NextPaymentDate = date,
+            NextPaymentDate = req.NextPaymentDate,
             Limit = req.Limit,
             LimitStartDate = req.LimitStartDate,
             Remaining = req.Remaining,
@@ -93,8 +104,8 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
             UpdatedBy = User.Identity?.Name,
         };
         // modelUpdatedAt — версия настройки оплаты, которую видел редактор (тот же
-        // оптимистический контракт, что updatedAt плана): форма после смены модели
-        // не должна сохранить прежние условия. Полная обвязка маршрута — шаг Б3.
+        // оптимистический контракт, что updatedAt плана): форма после смены модели не должна
+        // сохранить прежние условия — отказ 409 без записи, форма перечитывает срез.
         if (!plans.TryUpsert(plan, req.UpdatedAt, req.ModelUpdatedAt, out var error))
             return WriteError(error);
         return Ok(await plans.GetSnapshotAsync(ct));
@@ -130,8 +141,9 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
     // Машинный код ошибки стора → HTTP: конфликт версии — 409, нет плана — 404,
     // неваливная запись — 400, отказ диска — 500. Код наружу — как есть ("plan_conflict"):
     // по нему фронт различает «перезагрузить и править заново» и «исправь поле».
-    // Лёгкая проекция полосы-напоминания: только автопродлеваемые планы с датой оплаты
-    // «сегодня/завтра» (daysUntil ≤ 1, просрочка включается). Даты — UTC: сервер считает
+    // Лёгкая проекция полосы-напоминания: только автопродлеваемые планы с действующим
+    // датированным циклом подтверждённого состояния и датой оплаты «сегодня/завтра»
+    // (daysUntil ≤ 1, просрочка включается). Даты — UTC: сервер считает
     // today и daysUntil, клиент из локальных часов «завтра/сегодня» не выводит.
     // store.All — цельный неизменяемый снимок (стор заменяет его целиком при записи):
     // частично записанного плана читатель не видит, блокировка не нужна. DTO-строки —
@@ -142,9 +154,17 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
         var due = new List<ReminderItem>();
         foreach (var p in store.All) {
             if (!p.AutoRenew) continue;
-            // В напоминание попадают только датированные строки: у режима «по расходу» и у
-            // неполного набора даты нет вовсе — ни строки, ни просрочки (разрез d4041b9b §3).
-            // Полный фильтр состояния (модель, подтверждение) — шаг Б3.
+            // Полное состояние плана — тот же резолвер, что у записи и у карточки: в полосу
+            // идёт только действующий датированный цикл подтверждённого состояния. Режим
+            // «по расходу» (даже с остатком прежней даты), план «требует настройки» и выбывший
+            // ключ строкой оплаты не становятся; прежний план без модели остаётся — его
+            // поведение держат Kind/Unit плана (режим совместимости, разрез d4041b9b §3).
+            // Резолвер читает только стор настроек, реестр и пул: внешних запросов и
+            // арифметики прогноза у него нет — лёгкий ответ по-прежнему не зовёт ни Spend,
+            // ни баланс.
+            if (!billing.ResolvePlanScope(p.Kind, p.Key, p).CanClosePeriod) continue;
+            // Значения строки — из той же пары «дата + период», которую проверяет резолвер:
+            // без неё нет ни строки, ни просрочки.
             if (p.NextPaymentDate is not DateOnly payDate || !ProviderPlanPeriods.TryParse(p.Period, out _))
                 continue;
             var daysUntil = payDate.DayNumber - today.DayNumber;

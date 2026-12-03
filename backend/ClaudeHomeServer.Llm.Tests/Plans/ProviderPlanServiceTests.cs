@@ -75,8 +75,8 @@ public class ProviderPlanServiceTests : IDisposable
             pool,
             balance ?? new ProviderBalanceService(new NoHttpFactory(), providers, config),
             usage ?? new UsageService(config),
-            reader,
-            new ProviderBillingResolver(new ProviderBillingStore(config), providers, pool, config));
+            billing: new ProviderBillingResolver(new ProviderBillingStore(config), providers, pool, config),
+            spendReader: reader);
     }
 
     // Модель оплаты ключа — записью стора (тот же диск, что читает резолвер), а не конфигом:
@@ -728,6 +728,31 @@ public class ProviderPlanServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task РасходСОстаткомПрежнейДаты_НиЗакрытияНиЦиклаНет() {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        // Прежний датированный план, затем провайдеру выбрана модель «по расходу»: сохранённые
+        // дата, период и сумма хранятся, но платёжным циклом не считаются — ни закрытия
+        // периода, ни напоминания к ним не применяется (разрез d4041b9b §3). Мутация
+        // «hasCycle не учитывает модель» делает этот тест красным: close прошёл бы.
+        SeedBilling(("d1", ProviderBillingModels.Usage));
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "d1", nextPayment: today.AddDays(1), remaining: 50)]);
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+        status.Model.Should().Be(ProviderBillingModels.Usage);
+        status.NextPaymentDate.Should().Be(today.AddDays(1), "условия прежнего цикла сохранены, а не стёрты");
+        status.RequiresConfirmation.Should().BeFalse("это полный режим расхода, а не поломка набора");
+        status.Remaining.Should().Be(50, "режим работает: остаток читается, а не «проекции нет»");
+
+        var (ok, err) = await svc.TryClosePeriodAsync(ProviderPlanKinds.Provider, "d1",
+            status.UpdatedAt, ModelV, CancellationToken.None);
+        ok.Should().BeFalse();
+        err.Should().Be(ProviderPlanService.CloseNotAllowedError);
+        StoreNow().Find(ProviderPlanKinds.Provider, "d1")!.NextPaymentDate.Should().Be(today.AddDays(1),
+            "отказ не сдвигает дату");
+        StoreNow().Find(ProviderPlanKinds.Provider, "d1")!.ClosedPeriods.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task ДваТочныхКлючаClaude_РазныеОкна_НеСмешиваются() {
         var now = DateTime.UtcNow;
         var reset = now.AddDays(3);
@@ -939,7 +964,7 @@ public class ProviderPlanServiceTests : IDisposable
         var planVersion = store.Find(ProviderPlanKinds.Provider, "deepseek")!.UpdatedAt;
         var svc = new ProviderPlanService(store, providers, pool,
             new BalanceThatSwitchesModel(billingStore, "deepseek", ProviderBillingModels.Usage, modelV.AddMinutes(1), modelV),
-            new UsageService(config), null, resolver);
+            new UsageService(config), billing: resolver);
 
         var file = Path.Combine(_tempDir, "provider-plans.json");
         var before = File.ReadAllText(file);

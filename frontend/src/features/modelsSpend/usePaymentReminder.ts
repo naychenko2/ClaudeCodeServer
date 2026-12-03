@@ -13,6 +13,7 @@ import {
   cacheFresh, parseCache, REMINDER_CACHE_KEY, shouldApply, visibleDue,
   type ReminderCache,
 } from './paymentReminder';
+import { PLANS_MUTATED_EVENT } from './plansEvents';
 import type { ReminderDue } from '../spend/types';
 
 const REFRESH_MS = 15 * 60_000;      // плановый опрос — раз в 15 минут
@@ -88,10 +89,15 @@ export function usePaymentReminder(): PaymentReminderHandle {
       if (document.visibilityState !== 'visible') return;
       if (Date.now() - lastFetchRef.current >= VISIBILITY_MIN_MS) fetchNow();
     };
+    // Успешная мутация планов в разделе (дефект 58061fc1): внеочередной опрос тем же
+    // fetchNow, что и после подтверждения из полосы, — не ждать интервала и порога
+    const onPlansMutated = () => fetchNow();
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener(PLANS_MUTATED_EVENT, onPlansMutated);
     return () => {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener(PLANS_MUTATED_EVENT, onPlansMutated);
     };
   }, [fetchNow]);
 

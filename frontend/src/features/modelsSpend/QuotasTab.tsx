@@ -39,6 +39,7 @@ import { PlanEditorDialog } from './PlanEditorDialog';
 import type { PlanOpen } from './PlanEditorDialog';
 import { applyPlanResult, isEmptyProvidersState, planForCard, PLANS_INITIAL, quotaCardGrid, shouldLoadPlans, splitPlansByKind } from './plans';
 import type { PlansUiState } from './plans';
+import { notifyPlansMutated } from './plansEvents';
 
 // === Локальные хелперы (не вынесены в lib — повторяем) ===
 
@@ -683,6 +684,10 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   const applyPlans = useCallback((resp: NonNullable<PlansUiState['data']>) => {
     const seq = ++plansSeqRef.current;
     setPlansState(prev => applyPlanResult(prev, plansSeqRef.current, seq, { status: 200, data: resp }));
+    // Успешная мутация (save/close/delete) — единственный сигнал полосе-напоминанию:
+    // она перечитывается внеочередно, а не показывает старое «Оплата завтра» до
+    // планового опроса (дефект 58061fc1). Слушатель один — usePaymentReminder
+    notifyPlansMutated();
   }, []);
   const plansForbidden = useCallback(() => {
     const seq = ++plansSeqRef.current;

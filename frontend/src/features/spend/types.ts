@@ -573,11 +573,16 @@ export interface ReminderDue {
   // устаревшая версия даёт 409 plan_conflict, а не слепую запись поверх чужой правки.
   // Поля может не быть (старый бэк) — тогда close-period идёт без версии, как раньше
   updatedAt?: string | null;
+  // Версия настройки оплаты того же ключа — та же, что PlanForecastDto.modelVersion в полном
+  // срезе (W2-Ф1, вердикт F2 §1): close-period из полосы подтверждается по обеим версиям,
+  // как правка редактора. Для аккаунтов Claude и без настройки — null, «версии нет»;
+  // поля может не быть (старый бэк) — тогда полоса подтверждает без версии настройки (null)
+  modelVersion?: string | null;
 }
 
 // Тело PUT /api/usage/plans/{kind}/{key}: поля плана (составной ключ — в пути) +
 // updatedAt хранимой правки для конкуренции (новый план — без него; расхождение — 409
-// plan_conflict). Тело close-period — только updatedAt.
+// plan_conflict). Тело close-period и DELETE — PlanVersionBody (обе версии).
 // С волны 2: дата и период — пара оплаченного цикла, у режима «по расходу» их нет вовсе
 // (их отсутствие — режим, а не ошибка формы); modelUpdatedAt — версия настройки оплаты,
 // которую видел редактор (тот же оптимистический контракт: форма после смены модели не
@@ -594,6 +599,16 @@ export interface PlanUpsertDto {
   remaining?: number | null;
   remainingAsOf?: string | null;
   autoRenew?: boolean | null;
+  updatedAt?: string | null;
+  modelUpdatedAt?: string | null;
+}
+
+// Тело DELETE и close-period (серверные DeleteRequest / ClosePeriodRequest — одна форма):
+// версия хранимой правки плана (для конкуренции с одновременным PUT) и версия настройки
+// оплаты, с которой читался экран (null — «настройки не видел»). При существующей версии
+// отсутствие или устаревание — 409 без записи (plan_conflict / billing_conflict): план и
+// настройка не тронуты (вердикты F1 §3, F2 §1)
+export interface PlanVersionBody {
   updatedAt?: string | null;
   modelUpdatedAt?: string | null;
 }

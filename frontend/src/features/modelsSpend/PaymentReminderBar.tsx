@@ -85,9 +85,10 @@ export function PaymentReminderBar() {
     setConfirmError('');
     try {
       // ReminderDue.kind — строка лёгкого ответа; тот же клиент, что у планов.
-      // Версия — updatedAt из ответа reminder: устаревшая полоса не записывает вслепую,
-      // сервер отвечает 409 plan_conflict, текст — через маппер ниже
-      const resp = await spendApi.plans.closePeriod(due.kind as PlanKind, due.key, due.updatedAt);
+      // Обе версии — из ответа reminder: updatedAt плана и modelVersion настройки (W2-Ф1):
+      // устаревшая полоса не записывает вслепую, сервер отвечает 409, текст — через маппер ниже
+      const resp = await spendApi.plans.closePeriod(due.kind as PlanKind, due.key,
+        { updatedAt: due.updatedAt, modelUpdatedAt: due.modelVersion });
       if (confirmGenRef.current !== generation) return;
       // Дата тоста — авторитетная из ответа close-period (макет §5); текст — общий с диалогом плана
       const t = closePeriodToast(applyClosePeriod(resp, due.kind, due.key));

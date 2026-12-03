@@ -246,7 +246,10 @@ export function PlanEditorDialog({ open, candidates, existing, today, onClose, o
   const remainingRef = useRef<HTMLInputElement>(null);
 
   const acc = parseAcc(account);
-  const { model, candidate } = effectiveModelOf(acc, editing, candidates);
+  // version — версия настройки, которую видит форма (та же, что идёт в modelUpdatedAt тела
+  // save): close-period и DELETE несут её же — контекст подтверждения и удаления должен быть
+  // тот же, что у правки (вердикт F2 §1)
+  const { model, version, candidate } = effectiveModelOf(acc, editing, candidates);
   const usageMode = acc?.kind === 'provider' && model === 'usage';
   // Новый план платного провайдера без выбора модели не заводится (сервер:
   // billing_model_required) — поля плана не показываем до настройки
@@ -338,11 +341,15 @@ export function PlanEditorDialog({ open, candidates, existing, today, onClose, o
     setSaving(kind);
     setFormError('');
     try {
+      // close/delete — обе версии: плана (для конкуренции с одновременной правкой) и настройки,
+      // которую видел редактор. Без версии настройки запрос при выбранной модели даёт
+      // 409 billing_conflict (вердикт F2 §1)
+      const versions = { updatedAt: editing?.updatedAt ?? null, modelUpdatedAt: version };
       const resp = kind === 'save'
         ? await spendApi.plans.save(acc.kind, acc.key, body())
         : kind === 'close'
-          ? await spendApi.plans.closePeriod(acc.kind, acc.key, editing?.updatedAt)
-          : await spendApi.plans.remove(acc.kind, acc.key, editing?.updatedAt);
+          ? await spendApi.plans.closePeriod(acc.kind, acc.key, versions)
+          : await spendApi.plans.remove(acc.kind, acc.key, versions);
       onApplied(resp);
       // Подтверждение оплаты не должно отрабатывать молча: тот же тост, что в полосе
       if (kind === 'close') {

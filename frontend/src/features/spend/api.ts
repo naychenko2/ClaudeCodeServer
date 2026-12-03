@@ -1,5 +1,5 @@
 import { request } from '../../lib/offline';
-import type { ModelUnavailableMark, PlanKind, PlanUpsertDto, PlansResponse, ProviderBillingSetBody, ProviderBillingSliceDto, ReminderResponse, SpendBadgeResponse, SpendOverviewResponse, SpendPivotResponse, SpendTaskPromptResponse, SpendTurnDetailResponse, SpendTurnsResponse, SpendWidgetResponse, UsageResponse } from './types';
+import type { ModelUnavailableMark, PlanKind, PlanUpsertDto, PlanVersionBody, PlansResponse, ProviderBillingSetBody, ProviderBillingSliceDto, ReminderResponse, SpendBadgeResponse, SpendOverviewResponse, SpendPivotResponse, SpendTaskPromptResponse, SpendTurnDetailResponse, SpendTurnsResponse, SpendWidgetResponse, UsageResponse } from './types';
 
 // Методы REST расхода токенов и лимитов подписок; lib/api.ts подмешивает их в объект api
 // spread'ом (адреса api.usage / api.spend остаются прежними).
@@ -38,8 +38,10 @@ export const spendApi = {
   // ответов без плановых полей в /api/usage нет. Каждый mutating-маршрут возвращает
   // обновлённый срез целиком — повторный list после записи не нужен. Ключ — часть пути
   // (ключи аккаунтов не схлопываются, но кодируются как сегмент). Конфликт версии —
-  // 409 { error: "plan_conflict" }: правку перечитывают с серверного updatedAt, а не
-  // перезаписывают вслепую.
+  // 409 { error: "plan_conflict" } или { error: "billing_conflict" }: правку перечитывают
+  // с серверных версий, а не перезаписывают вслепую. Все mutating-тела несут обе версии:
+  // updatedAt плана и modelUpdatedAt настройки (вердикт F2 §1) — при выбранной модели запрос
+  // без версии настройки даёт 409.
   plans: {
     list: () => request<PlansResponse>('/usage/plans'),
     // Лёгкий ответ для глобальной полосы-напоминания (Б5): только строки «платим в
@@ -49,12 +51,15 @@ export const spendApi = {
     save: (kind: PlanKind, key: string, body: PlanUpsertDto) =>
       request<PlansResponse>(`/usage/plans/${encodeURIComponent(kind)}/${encodeURIComponent(key)}`,
         { method: 'PUT', body: JSON.stringify(body) }),
-    remove: (kind: PlanKind, key: string, updatedAt?: string | null) =>
+    // Тело — PlanVersionBody (обе версии): при выбранной модели запрос без modelUpdatedAt
+    // даёт 409 billing_conflict (вердикт F2 §1); нормализация в null — здесь, чтобы сервер
+    // всегда читал обе версии явно
+    remove: (kind: PlanKind, key: string, body: PlanVersionBody) =>
       request<PlansResponse>(`/usage/plans/${encodeURIComponent(kind)}/${encodeURIComponent(key)}`,
-        { method: 'DELETE', body: JSON.stringify({ updatedAt: updatedAt ?? null }) }),
-    closePeriod: (kind: PlanKind, key: string, updatedAt?: string | null) =>
+        { method: 'DELETE', body: JSON.stringify({ updatedAt: body.updatedAt ?? null, modelUpdatedAt: body.modelUpdatedAt ?? null }) }),
+    closePeriod: (kind: PlanKind, key: string, body: PlanVersionBody) =>
       request<PlansResponse>(`/usage/plans/${encodeURIComponent(kind)}/${encodeURIComponent(key)}/close-period`,
-        { method: 'POST', body: JSON.stringify({ updatedAt: updatedAt ?? null }) }),
+        { method: 'POST', body: JSON.stringify({ updatedAt: body.updatedAt ?? null, modelUpdatedAt: body.modelUpdatedAt ?? null }) }),
   },
 
   // Модель оплаты провайдера (волна 2, ProviderBillingController): админский срез

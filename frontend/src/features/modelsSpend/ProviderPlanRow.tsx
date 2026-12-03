@@ -169,10 +169,21 @@ export function ProviderPlanRow({ row, today, contentWidth, onEdit }: {
       gridTemplateColumns: stacked ? 'minmax(0,1fr)' : 'minmax(0,1fr) auto',
     }}>
       {meta}
-      {action}
-      {/* Прогноз с основаниями — под верхним рядом на всю ширину: при 664 CSS содержимого
-          модалки прогноз в своей колонке не читается ни при какой ширине окна */}
-      <div style={{ gridColumn: '1 / -1', minWidth: 0 }}><ForecastBlock row={row} today={today} /></div>
+      {stacked ? (
+        <>
+          {/* Одна колонка (360): имя/дата/сумма → прогноз с основанием → кнопка на всю
+              ширину — порядок спецификации «360», не «метаданные → действие → прогноз» */}
+          <div style={{ minWidth: 0 }}><ForecastBlock row={row} today={today} /></div>
+          {action}
+        </>
+      ) : (
+        <>
+          {action}
+          {/* Прогноз с основаниями — под верхним рядом на всю ширину: при 664 CSS содержимого
+              модалки прогноз в своей колонке не читается ни при какой ширине окна */}
+          <div style={{ gridColumn: '1 / -1', minWidth: 0 }}><ForecastBlock row={row} today={today} /></div>
+        </>
+      )}
     </div>
   );
 }

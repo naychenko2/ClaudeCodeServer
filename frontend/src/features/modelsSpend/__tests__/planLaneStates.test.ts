@@ -1,8 +1,11 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect } from 'vitest';
 import {
   FORECAST_NOTE, QUOTA_NOTE, planTone, planVerdict, quotaCardGrid, rateBasisLabel,
   remainingSourceLabel, shouldStackProviderRow, windowForecastView,
 } from '../plans';
+import { ProviderPlanRow } from '../ProviderPlanRow';
 import { MOBILE_MAX } from '../../../lib/breakpoints';
 import type { PlanForecastDto, WindowForecastDto } from '../../spend/types';
 
@@ -204,5 +207,39 @@ describe('сноски: оценка — не гарантия; оценка к�
     for (const v of ['quota_high', 'quota_low', 'quota_expected']) {
       expect(planVerdict(quotaRow({ verdict: v, avgPct: 50, avgDays: 8 }), TODAY).note).toBe(QUOTA_NOTE);
     }
+  });
+});
+
+describe('ProviderPlanRow — DOM-порядок блоков по фактической ширине', () => {
+  // Маркеры порядка в статическом размете строки: 'DeepSeek' — метаданные,
+  // 'Мало данных для прогноза' — вердикт блока прогноза (текстовое состояние без
+  // шкалы), 'Изменить' — кнопка действия. Спецификация «360»: имя/дата/сумма →
+  // вердикт с основанием → кнопка на всю ширину; при 664 порядок верхнего ряда
+  // (метаданные слева, действие справа) и прогноз под ним — не меняются.
+  const rowHtml = (contentWidth: number) => renderToStaticMarkup(
+    createElement(ProviderPlanRow, {
+      row: baseRow({ verdict: 'insufficient_data' }), today: TODAY, contentWidth, onEdit: () => {},
+    }),
+  );
+
+  it('324 (одна колонка): метаданные → вердикт → кнопка на всю ширину', () => {
+    const html = rowHtml(324);
+    const meta = html.indexOf('DeepSeek');
+    const verdict = html.indexOf('Мало данных для прогноза');
+    const button = html.indexOf('Изменить');
+    expect(meta).toBeGreaterThanOrEqual(0);
+    expect(verdict).toBeGreaterThan(meta);
+    expect(button).toBeGreaterThan(verdict);
+  });
+
+  it('664: верхний ряд не изменился — метаданные и действие, вердикт под ним на всю ширину', () => {
+    const html = rowHtml(664);
+    const meta = html.indexOf('DeepSeek');
+    const button = html.indexOf('Изменить');
+    const verdict = html.indexOf('Мало данных для прогноза');
+    expect(meta).toBeGreaterThanOrEqual(0);
+    expect(button).toBeGreaterThan(meta);
+    expect(verdict).toBeGreaterThan(button);
+    expect(html).toContain('grid-template-columns:minmax(0,1fr) auto');
   });
 });

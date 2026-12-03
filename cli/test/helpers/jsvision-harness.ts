@@ -392,6 +392,11 @@ const bodyOf = (url: string, method: string): unknown => {
   if (method === 'POST' && /\/api\/chats$/.test(url)) {
     return { id: 'c-created', name: 'Новый чат', projectId: null, status: 'active' };
   }
+  // Список личных чатов (GET /api/chats) — те же данные, что у стора: /chats без аргумента
+  // читает ровно эту ручку (тот же путь, что REPL).
+  if (method === 'GET' && /\/api\/chats$/.test(url)) {
+    return [CHATS_BY_ID['c1'], CHATS_BY_ID['c2']];
+  }
   if (method === 'POST' && /\/api\/projects\/[^/]+\/sessions$/.test(url)) {
     return { id: 'c-created-proj', name: 'Новый чат', projectId: 'p1', status: 'active' };
   }

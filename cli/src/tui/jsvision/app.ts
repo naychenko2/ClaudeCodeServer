@@ -64,7 +64,8 @@ import type { ModelOptionDto, PersonaDto } from '../../api/types.ts';
 import type { PendingMessage } from '../../protocol/serverMessages.ts';
 import type { SessionSnapshot } from '../../session/snapshot.ts';
 import { cellWidth, fitLine, truncateToCells } from '../cells.ts';
-import type { CommandContext, CommandRegistry } from '../../terminal/commands.ts';
+import { reportCommandError } from '../../terminal/commands.ts';
+import type { CommandContext, CommandRegistry, ListChoice, NewChatSelection } from '../../terminal/commands.ts';
 import { sanitizeForTerminal } from '../../terminal/sanitize.ts';
 import type { CatalogLoader, CatalogSource, LiveScreen } from '../contracts.ts';
 import { splitDraft, TuiActions } from '../actions.ts';
@@ -596,6 +597,16 @@ export class JvApp {
       spacer(),
       statusItem(() => this.statusText()),
     ]);
+
+    // Швы выбора команд (CLI-W3-6): владелец диалогов подключает свои швы к тому же
+    // CommandContext, что читает реестр (тот же порядок, что startRepl в REPL: владелец
+    // строки подключает свой шов, команда им пользуется). /projects, /use, /chats, /open,
+    // /persona, /model, /mode без аргумента открывают выбор в этом экране; /new без
+    // аргументов — форму «Новый чат». Таблица «команда → диалог/текст» — COMMAND_UI_TABLE
+    // (jv/commands.ts): текстовые команды своих шов не зовут никогда.
+    const commandContext = options.commandContext;
+    commandContext.openList = <T,>(request: ListChoice<T>): void => { void this.openCommandListDialog(request); };
+    commandContext.openNewChat = (create: (selection: NewChatSelection) => void): void => { void this.openNewChatDialog(create); };
 
     // Начальная видимость панелей — по начальной форме экрана.
     this.applyShape();
@@ -1296,9 +1307,11 @@ export class JvApp {
    * Диалог настроек чата (CLI-W2-5): текущее состояние открытого чата и действия.
    * Каждое действие — ровно один TuiActions.runCommand существующей команды («/new»,
    * «/persona», «/model», «/mode»): у экрана нет своего пути к серверу. Создать чат —
-   * «/new» без флагов: умолчание режима остаётся серверному правилу (для чата с персоной
-   * — AcceptEdits), диалог его не подменяет. Нет открытого чата — нет и смены: действий
-   * создания, список один.
+   * «/new» без аргументов (CLI-W3-6): при подключённом шве это форма «Новый чат» —
+   * имя/собеседник/модель/режим выбирают в ней, и её «Создать» — ровно один /new с
+   * выбранными параметрами; умолчание параметров остаётся серверному правилу (для чата
+   * с персоной — AcceptEdits), диалог его не подменяет. Нет открытого чата — нет и
+   * смены: действий создания, список один.
    */
   private async openSettingsDialog(): Promise<void> {
     if (this.modalOpen) return;
@@ -1440,6 +1453,184 @@ export class JvApp {
     // подпиской, повторного open и второй правки здесь нет.
     await this.actions.runCommand(command, [value]);
     return 'applied';
+  }
+
+  /**
+   * Диалог выбора списка команды (CLI-W3-6): тот же Dialog+ListView, что навигатор и
+   * пикер настроек, — отдельной машины под «выбор проекта/чата/собеседника/модели/режима»
+   * нет. Пункты, их строки и само действие выбора даёт команда (ListChoice из реестра):
+   * выбор зовёт request.choose ровно один раз — тот же путь, что та же команда с
+   * аргументом. Esc/закрытие без выбора — ни choose, ни запроса: прежний выбор контекста
+   * и чата цел. Пока слой открыт, второй вход того же шва не открывает второй слой
+   * (тот же modalOpen guard, что у остальных диалогов).
+   */
+  private async openCommandListDialog<T>(request: ListChoice<T>): Promise<void> {
+    if (this.modalOpen) return;
+    this.modalOpen = true;
+    const size = this.shape.dialog;
+    const title = request.title === undefined || request.title === '' ? 'Выбор' : request.title;
+    const dialog = new Dialog({ title: ` ${title} `, width: size.width, height: size.height });
+    const list = at(new ListView<T>({
+      items: signal([...request.items]),
+      getText: (item) => request.render(item),
+      // Выбор действует сразу (тот же порядок, что у диалога «Команды»): choose — ровно
+      // один раз для выбранного пункта, endModal — только маркер закрытия слоя.
+      onSelect: (_index, item) => { this.loop.endModal<string>('choose'); void request.choose(item); },
+    }), 1, 1, size.width - 2, size.height - 2);
+    dialog.add(list);
+    this.window.add(dialog);
+    try {
+      await this.loop.execView<string>(dialog);
+    } finally {
+      this.window.remove(dialog);
+      this.modalOpen = false;
+    }
+  }
+
+  /**
+   * Форма «Новый чат» (CLI-W3-6): имя, собеседник, модель и режим — выбираемые значения;
+   * «Создать» зовёт create реестра — ровно одно создание с выбранными параметрами (тот
+   * же путь, что явный ввод с флагами), «Создать без параметров» — без них; create не
+   * возвращает человека в форму (иначе /new без аргументов открыл бы её снова). Варианты
+   * читаются теми же ручками, что команды без аргумента (personas/models), режим —
+   * константой реестра с подписями MODE_CHOICES (опасный помечен). Отказ (Esc, закрытие,
+   * 'cancel') — ни команды, ни запроса; выбор параметра возвращает к форме с ним показанным.
+   */
+  private async openNewChatDialog(create: (selection: NewChatSelection) => void): Promise<void> {
+    if (this.modalOpen) return;
+    const size = this.shape.settingsDialog;
+    const name = signal('');
+    const persona = signal<{ id: string; label: string } | null>(null);
+    const model = signal<{ value: string; label: string } | null>(null);
+    const mode = signal<{ mode: string; label: string } | null>(null);
+    type NewChatAction = { label: string; result: 'create' | 'plain' | 'persona' | 'model' | 'mode' };
+    const actions: NewChatAction[] = [
+      { label: 'Создать', result: 'create' },
+      { label: 'Создать без параметров', result: 'plain' },
+      { label: 'Выбрать собеседника', result: 'persona' },
+      { label: 'Выбрать модель', result: 'model' },
+      { label: 'Выбрать режим', result: 'mode' },
+    ];
+    // Цепочка та же, что у диалога настроек: отказ в пикере значения возвращает к форме,
+    // заканчивают её только создание или закрытие самой формы.
+    for (;;) {
+      this.modalOpen = true;
+      const dialog = new Dialog({ title: ' Новый чат ', width: size.width, height: size.height });
+      const rowAt = (text: string, y: number): void => {
+        dialog.add(at(new Text(text), 1, y, size.width - 2, 1));
+      };
+      rowAt('Имя, собеседник, модель и режим — по желанию; «Создать» — ровно один /new.', 1);
+      // Имя — поле ввода (текст, не выбор из списка); значения — строки состояния
+      // формы: LiveText подписан на свои сигналы и заполняется с выбором.
+      dialog.add(at(new Input({ value: name, placeholder: 'Название чата…' }), 1, 2, size.width - 2, 1));
+      const valueAt = (label: string, y: number, value: () => string): void => {
+        dialog.add(at(new LiveText(() => `${label}: ${value()}`), 1, y, size.width - 2, 1));
+      };
+      valueAt('Собеседник', 3, () => persona()?.label ?? '—');
+      valueAt('Модель', 4, () => model()?.label ?? '—');
+      valueAt('Режим', 5, () => mode()?.label ?? '—');
+      const list = at(new ListView<NewChatAction>({
+        items: signal(actions),
+        getText: (item) => item.label,
+        onSelect: (_index, item) => { this.loop.endModal<string>(item.result); },
+      }), 1, 7, size.width - 2, Math.max(1, size.height - 2 - 7));
+      dialog.add(list);
+      this.window.add(dialog);
+      let result: string | undefined;
+      try {
+        result = await this.loop.execView<string>(dialog);
+      } finally {
+        this.window.remove(dialog);
+        this.modalOpen = false;
+      }
+      // Esc и закрытие без действия — отказ: ни команды, ни запроса.
+      if (result === undefined || result === 'cancel') return;
+      if (result === 'create' || result === 'plain') {
+        const selection: NewChatSelection = {};
+        if (result === 'create') {
+          const chatName = name.peek().trim();
+          if (chatName !== '') selection.name = chatName;
+          const chosenPersona = persona.peek();
+          if (chosenPersona !== null) selection.personaId = chosenPersona.id;
+          const chosenModel = model.peek();
+          if (chosenModel !== null) selection.model = chosenModel.value;
+          const chosenMode = mode.peek();
+          if (chosenMode !== null) selection.mode = chosenMode.mode;
+        }
+        // Действо создания — путь реестра (create): ровно одна попытка POST с
+        // выбранными параметрами; экран своего пути к серверу не имеет.
+        create(selection);
+        return;
+      }
+      if (result === 'persona' || result === 'model' || result === 'mode') {
+        await this.openNewChatPicker(result, persona, model, mode);
+      }
+    }
+  }
+
+  /**
+   * Выбор значения в форме нового чата: тот же пикер (ListView в Dialog), что у диалога
+   * настроек. Отказ (Esc, 'cancel', пустой список) — без значения, возврат к форме;
+   * выбор — заполняет строку формы и возвращает к ней: сама форма решает, когда создавать.
+   */
+  private async openNewChatPicker(
+    kind: 'persona' | 'model' | 'mode',
+    persona: Signal<{ id: string; label: string } | null>,
+    model: Signal<{ value: string; label: string } | null>,
+    mode: Signal<{ mode: string; label: string } | null>,
+  ): Promise<void> {
+    if (this.modalOpen) return;
+    const context = this.options.commandContext;
+    let items: Array<{ value: string; label: string }>;
+    try {
+      if (kind === 'persona') {
+        const personas: PersonaDto[] = await context.api.personas(context.token, context.ctx.current.projectId ?? undefined);
+        items = personas.map((item) => ({ value: item.id, label: personaLabel(item.name, item.handle ?? null) }));
+      } else if (kind === 'model') {
+        const options: ModelOptionDto[] = await context.api.models(context.token);
+        items = options.map((option) => ({ value: option.value, label: option.displayName === null || option.displayName === '' ? option.value : `${option.value} · ${option.displayName}` }));
+      } else {
+        items = MODE_CHOICES.map((choice) => ({
+          value: choice.mode,
+          label: choice.danger === true ? `${choice.mode} · ${choice.label} · опасно` : `${choice.mode} · ${choice.label}`,
+        }));
+      }
+    } catch (err) {
+      // Отказ списка вариантов — существующий путь reportCommandError: строка ленты,
+      // не необработанный rejection; форма при этом остаётся своей.
+      reportCommandError(this.options.commandContext.renderer, err);
+      return;
+    }
+    if (items.length === 0) return;
+    this.modalOpen = true;
+    const size = this.shape.settingsDialog;
+    const titles = { persona: ' Собеседник нового чата ', model: ' Модель нового чата ', mode: ' Режим прав нового чата ' };
+    const dialog = new Dialog({ title: titles[kind], width: size.width, height: size.height });
+    const list = at(new ListView<{ value: string; label: string }>({
+      items: signal(items),
+      getText: (item) => item.label,
+      onSelect: (_index, item) => { this.loop.endModal<string>(item.value); },
+    }), 1, 1, size.width - 2, size.height - 2);
+    dialog.add(list);
+    this.window.add(dialog);
+    let value: string | undefined;
+    try {
+      value = await this.loop.execView<string>(dialog);
+    } finally {
+      this.window.remove(dialog);
+      this.modalOpen = false;
+    }
+    if (value === undefined || value === 'cancel') return;
+    if (kind === 'persona') {
+      const chosen = items.find((item) => item.value === value);
+      if (chosen !== undefined) persona.set({ id: chosen.value, label: chosen.label });
+    } else if (kind === 'model') {
+      const chosen = items.find((item) => item.value === value);
+      if (chosen !== undefined) model.set({ value: chosen.value, label: chosen.label });
+    } else {
+      const choice = MODE_CHOICES.find((item) => item.mode === value);
+      if (choice !== undefined) mode.set({ mode: choice.mode, label: choice.danger === true ? `${choice.mode} · ${choice.label} · опасно` : `${choice.mode} · ${choice.label}` });
+    }
   }
 
   /**

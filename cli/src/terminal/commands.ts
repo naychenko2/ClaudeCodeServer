@@ -21,9 +21,16 @@
 // (guard в ContextStore), ответ — обновлённый Session: он идёт в выбранный контекст и в
 // живой вид (LiveSession.settingsChanged), а не в повторный open.
 //
-// /use, /open и /talk без аргумента (CLI-UI-3e) читают ровно те же ручки, что их путь с
+// /use, /open без аргумента (CLI-UI-3e) читают ровно те же ручки, что их путь с
 // аргументом, и открывают тот же общий picker, что реестр команд и очередь: отдельного
 // списка, отдельной машины выбора и отдельного выбора «не как с аргументом» нет.
+//
+// Таблица «команда → диалог/текст» (CLI-W3-6, правило владельца 04.12): есть список
+// значений — выбор при шве экрана/REPL (тот же общий picker), выбор отправает ровно ту
+// же команду с выбранным значением; свободный текст без списка остаётся текстом
+// (/talk, /personas, /history, /queue); указанный аргумент идёт прежним быстрым путём
+// без диалога. Полная таблица с причинами — в jv/commands.ts (COMMAND_UI_TABLE), её
+// сверяет с реестром тест.
 
 import { ApiClient, type CreateChatOptions, ConnectionError } from '../api/client.ts';
 import { type ModelOptionDto, type PersonaDto, type ProjectDto, type SessionDto, SESSION_MODES, isSessionMode } from '../api/types.ts';
@@ -132,6 +139,8 @@ export class ContextStore {
  */
 export type ListChoice<T> = {
   items: readonly T[];
+  /** Заголовок окна выбора (CLI-W3-6): что именно выбирается. Его ставит экран; REPL его не рисует. */
+  title?: string;
   /** Текст строки пункта без маркера: «> » и отступ ставит picker. */
   render: (item: T) => string;
   /** Действо выбора — тот же путь, что команда с аргументом; синхронное или асинхронное. */
@@ -159,8 +168,21 @@ export type CommandContext = {
    * строки даёт команда; ↑/↓, ←/→, Enter и Esc читает REPL, Enter зовёт `choose` ровно для
    * выбранного пункта. Без REPL'а (тест команды напрямую) шва нет: команда печатает тот же
    * список текстом и подсказку о стрелочном входе.
+   *
+   * Таблица «команда → диалог/текст» (CLI-W3-6, jv/commands.ts): шов зовут только команды
+   * с выбираемым значением — /projects, /use, /chats, /open, /persona, /model, /mode.
+   * /talk, /personas, /history, /queue — текстовый путь всегда (решение владельца 04.12).
    */
   openList?: <T>(request: ListChoice<T>) => void;
+  /**
+   * Открыть форму «Новый чат» (CLI-W3-6): имя, собеседник, модель, режим. Шов ставит
+   * экран (тот же порядок, что openList: владелец диалога подключает свой шов). `create`
+   * — действие создания формы: ровно одна попытка POST с выбранными параметрами, тот же
+   * путь, что явный ввод с флагами, и он не возвращает человека в форму (повторный /new
+   * без аргументов открыл бы её снова). Без шва (тест команды напрямую, REPL) /new без
+   * аргументов создаёт чат напрямую, как прежде.
+   */
+  openNewChat?: (create: (selection: NewChatSelection) => void) => void;
 };
 
 export type CommandSpec = {
@@ -465,6 +487,22 @@ function sessionCountOf(project: ProjectDto): number {
   return typeof project.sessionCount === 'number' ? project.sessionCount : 0;
 }
 
+/**
+ * Параметры, которые форма «Новый чат» (CLI-W3-6) собрала выбором человека: их строковый
+ * вид — тот же, что у явного ввода (--persona принимает id формы, он уже id).
+ */
+export type NewChatSelection = { name?: string; personaId?: string; model?: string; mode?: string };
+
+/** Аргументы команды из выбранных формы значений: тот же порядок, что у явного ввода с флагами. */
+function newChatArgsFromSelection(selection: NewChatSelection): string[] {
+  const args: string[] = [];
+  if (selection.name !== undefined && selection.name !== '') args.push(selection.name);
+  if (selection.personaId !== undefined) args.push('--persona', selection.personaId);
+  if (selection.model !== undefined) args.push('--model', selection.model);
+  if (selection.mode !== undefined) args.push('--mode', selection.mode);
+  return args;
+}
+
 /** Пункт стрелочного выбора проекта: id === null — «Личное» (тот же выбор, что `/use 0`). */
 type ProjectChoice = { id: string | null; name: string; meta: string };
 
@@ -502,8 +540,21 @@ function printProjectChoices(c: CommandContext, items: ProjectChoice[]): void {
   renderer.print('Выбор: /use 1 · личные чаты: /use 0 · стрелками: /use без аргумента', 'muted');
 }
 
+/**
+ * /projects (CLI-W3-6): список с выбираемым значением — при шве экрана/REPL тот же
+ * стрелочный выбор, что /use без аргумента (тот же список, тот же choose: выбор — путь
+ * `/use <id>`); без шва — прежний текстовый список с подсказкой. Проектов нет — выбор
+ * не открывают даже при шве: единственная строка «Личное» не выбор, а empty-state
+ * («Проектов пока нет.») важнее окна из одного пункта — тот же смысл, что у пустого
+ * списка чатов.
+ */
 async function runProjects(c: CommandContext): Promise<void> {
-  printProjectChoices(c, await projectChoices(c));
+  const items = await projectChoices(c);
+  if (items.length <= 1 || c.openList === undefined) {
+    printProjectChoices(c, items);
+    return;
+  }
+  c.openList({ title: 'Проект', items, render: projectChoiceLine, choose: (choice) => { chooseProject(c, choice); } });
 }
 
 /** Выбор «Личного» (тот же путь, что `/use 0`): без серверного списка — он всегда доступен. */
@@ -556,7 +607,7 @@ async function runUse(c: CommandContext, args: string[]): Promise<void> {
       printProjectChoices(c, items);
       return;
     }
-    c.openList({ items, render: projectChoiceLine, choose: (choice) => { chooseProject(c, choice); } });
+    c.openList({ title: 'Проект', items, render: projectChoiceLine, choose: (choice) => { chooseProject(c, choice); } });
     return;
   }
   if (arg === '0' || arg === 'personal') {
@@ -599,8 +650,24 @@ function printChatsList(c: CommandContext, list: SessionDto[]): void {
   renderer.print('Открыть: /open 1 · стрелками: /open без аргумента · создать: /new · персона: /personas', 'muted');
 }
 
+/**
+ * /chats (CLI-W3-6): список с выбираемым значением — при шве тот же стрелочный выбор
+ * чатов, что /open без аргумента (тот же список и тот же choose: выбор — путь
+ * `/open <id>`); без шва или при пустом списке — прежний текстовый список: пустого
+ * ответа о выборе не бывает.
+ */
 async function runChats(c: CommandContext): Promise<void> {
-  printChatsList(c, await listChatsOfContext(c));
+  const list = await listChatsOfContext(c);
+  if (list.length === 0 || c.openList === undefined) {
+    printChatsList(c, list);
+    return;
+  }
+  c.openList({
+    title: 'Чат',
+    items: list,
+    render: chatLine,
+    choose: (session) => openChosenChat(c, c.ctx.nextGeneration(), session),
+  });
 }
 
 /**
@@ -655,6 +722,7 @@ async function runOpen(c: CommandContext, args: string[]): Promise<void> {
       return;
     }
     c.openList({
+      title: 'Чат',
       items: list,
       render: chatLine,
       choose: (session) => openChosenChat(c, ctx.nextGeneration(), session),
@@ -712,13 +780,14 @@ function parseNewChatArgs(args: string[]): { parsed: NewChatArgs; error: string 
   return { parsed, error: null };
 }
 
-async function runNew(c: CommandContext, args: string[]): Promise<void> {
+/**
+ * Само создание чата по разобранным аргументам — тот же путь, что был у /new всегда:
+ * ровно одна попытка POST, открытие созданного. Его же зовёт действие «Создать» формы
+ * «Новый чат» (CLI-W3-6): выбор формы приходит уже разобранным и не проходит через
+ * ветку «нет аргументов» — иначе форма открывала бы саму себя.
+ */
+async function createNewChat(c: CommandContext, parsed: NewChatArgs): Promise<void> {
   const { api, token, ctx, renderer } = c;
-  const { parsed, error } = parseNewChatArgs(args);
-  if (error !== null) {
-    renderer.print(error, 'muted');
-    return;
-  }
   const generation = ctx.nextGeneration();
   const context = ctx.current;
   // Номер собеседника резолвится по его списку — тот же быстрый путь, что /talk и /open;
@@ -756,6 +825,29 @@ async function runNew(c: CommandContext, args: string[]): Promise<void> {
   printOpened(c, created, history);
 }
 
+async function runNew(c: CommandContext, args: string[]): Promise<void> {
+  const { renderer } = c;
+  const { parsed, error } = parseNewChatArgs(args);
+  if (error !== null) {
+    renderer.print(error, 'muted');
+    return;
+  }
+  // /new без аргументов (CLI-W3-6): имя, собеседник, модель и режим — выбираемые значения,
+  // при шве экрана их даёт форма «Новый чат»; её «Создать» — ровно одно создание с
+  // выбранными параметрами (тот же путь, что явный ввод с флагами). Без шва и с любым
+  // аргументом/флагом — прямое создание, как прежде.
+  if (args.length === 0 && c.openNewChat !== undefined) {
+    // Отказ создания — тот же путь reportCommandError, что у любого другого вызова
+    // команды: наружу он не уходит необработанным rejection'ом.
+    c.openNewChat((selection) => {
+      createNewChat(c, parseNewChatArgs(newChatArgsFromSelection(selection)).parsed)
+        .catch((err: unknown) => { reportCommandError(c.renderer, err); });
+    });
+    return;
+  }
+  await createNewChat(c, parsed);
+}
+
 /** Строка пункта персоны: имя, handle и область. id — в итоге выбора, не в каждой строке окна. */
 export function personaLine(persona: PersonaDto): string {
   const scope = persona.projectId ? 'проект' : 'глобальная';
@@ -772,7 +864,9 @@ function printPersonasList(c: CommandContext, list: PersonaDto[]): void {
   list.forEach((persona: PersonaDto, index: number) => {
     renderer.print(`  ${index + 1}  ${personaLine(persona)}`);
   });
-  renderer.print('Новый чат с персоной: /talk 1 · стрелками: /talk без аргумента', 'muted');
+  // Подсказка без стрелочного входа (CLI-W3-6): /talk — текстовый путь таблицы,
+  // выбор собеседника для нового чата даёт форма /new или его флаг --persona.
+  renderer.print('Новый чат с персоной: /talk 1 · или /new с выбором собеседника', 'muted');
 }
 
 /**
@@ -795,23 +889,17 @@ async function runPersonas(c: CommandContext): Promise<void> {
   printPersonasList(c, await api.personas(token, ctx.current.projectId ?? undefined));
 }
 
+/**
+ * /talk (CLI-W3-6): текстовый путь таблицы «команда → диалог/текст» — решение владельца
+ * (04.12): список персон здесь только для просмотра, выбора для отправки нет; прямой
+ * путь с аргументом сохранён. Без аргумента — тот же список, что /personas, с той же
+ * подсказкой; собеседника для нового чата выбирают формой /new или флагом --persona.
+ */
 async function runTalk(c: CommandContext, args: string[]): Promise<void> {
   const { api, token, ctx, renderer } = c;
   const arg = args[0];
   if (arg === undefined) {
-    // Без аргумента — стрелочный выбор персон текущего контекста (тот же список, что /personas).
-    const generation = ctx.nextGeneration();
-    const list = await api.personas(token, ctx.current.projectId ?? undefined);
-    if (!ctx.isCurrent(generation)) return; // поздний ответ не открывает picker поверх нового контекста
-    if (list.length === 0 || c.openList === undefined) {
-      printPersonasList(c, list);
-      return;
-    }
-    c.openList({
-      items: list,
-      render: personaLine,
-      choose: (persona) => talkWithPersona(c, ctx.nextGeneration(), persona.id),
-    });
+    await runPersonas(c);
     return;
   }
   const generation = ctx.nextGeneration();
@@ -926,9 +1014,26 @@ async function runPersona(c: CommandContext, args: string[]): Promise<void> {
   const arg = args[0];
   if (arg === undefined) {
     const list = await api.personas(token, ctx.current.projectId ?? undefined);
+    // Строка текущего значения — и в тексте, и перед выбором: диалог и список говорят
+    // одно и то же («сейчас» помечен, как в текстовой форме).
     renderer.print(`Собеседник чата · ${unknownValue(current)}`, 'muted');
     if (list.length === 0) {
       renderer.print('Персон в этом контексте нет.', 'muted');
+      return;
+    }
+    if (c.openList !== undefined) {
+      // Диалог собеседников (CLI-W3-6): выбор — ровно та же смена, что `/persona <id>`.
+      c.openList({
+        title: 'Собеседник',
+        items: list,
+        render: (persona: PersonaDto) => `${personaLine(persona)}${persona.id === current ? ' · сейчас' : ''}`,
+        choose: (persona: PersonaDto) => changeChatSetting(
+          c,
+          chat,
+          () => `Собеседник: ${persona.name} · ${persona.id}.`,
+          () => api.setSessionPersona(token, chat, persona.id),
+        ),
+      });
       return;
     }
     renderer.print('Доступные:');
@@ -977,6 +1082,21 @@ async function runModel(c: CommandContext, args: string[]): Promise<void> {
       renderer.print('Каталог моделей пуст.', 'muted');
       return;
     }
+    if (c.openList !== undefined) {
+      // Диалог моделей (CLI-W3-6): выбор — ровно та же смена, что `/model <значение>`.
+      c.openList({
+        title: 'Модель',
+        items: options,
+        render: (item: ModelOptionDto) => `${modelOptionLine(item)}${item.value === current ? ' · сейчас' : ''}`,
+        choose: (item: ModelOptionDto) => changeChatSetting(
+          c,
+          chat,
+          (updated) => `Модель: ${typeof updated.model === 'string' && updated.model !== '' ? updated.model : item.value}.`,
+          () => api.setSessionModel(token, chat, item.value),
+        ),
+      });
+      return;
+    }
     renderer.print('Доступные:');
     options.forEach((item: ModelOptionDto, index: number) => {
       renderer.print(`  ${index + 1}  ${modelOptionLine(item)}${item.value === current ? ' · сейчас' : ''}`);
@@ -1015,6 +1135,22 @@ async function runMode(c: CommandContext, args: string[]): Promise<void> {
     // Режимов ровно столько, сколько знает wire (api/types.ts: SESSION_MODES) — список
     // берётся оттуда же, из чего и проверка значения.
     renderer.print(`Режим прав · ${unknownValue(current)}`, 'muted');
+    if (c.openList !== undefined) {
+      // Диалог режимов (CLI-W3-6): выбор — ровно та же смена, что `/mode <режим>`.
+      // «Опасно» — та же отметка, что ставит веб и пикер настроек (bypass).
+      c.openList({
+        title: 'Режим прав',
+        items: SESSION_MODES,
+        render: (mode: string) => `${mode}${mode === current ? ' · сейчас' : ''}${mode === 'bypass' ? ' · опасно' : ''}`,
+        choose: (mode: string) => changeChatSetting(
+          c,
+          chat,
+          (updated) => `Режим: ${isSessionMode(updated.mode) ? updated.mode : mode}.`,
+          () => api.setSessionMode(token, chat, mode),
+        ),
+      });
+      return;
+    }
     for (const mode of SESSION_MODES) renderer.print(`  ${mode}${mode === current ? ' · сейчас' : ''}`);
     renderer.print('Сменить: /mode <режим>.', 'muted');
     return;

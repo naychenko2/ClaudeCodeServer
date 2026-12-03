@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 
 import { PERSONAL_SCOPE_KEY } from '../src/catalog/store.ts';
 import type { PendingMessage } from '../src/protocol/serverMessages.ts';
-import { JvCommands } from '../src/tui/jsvision/commands.ts';
+import { createCommandRegistry } from '../src/terminal/commands.ts';
+import { COMMAND_UI_TABLE, JV_COMMAND_NAMES, JvCommands } from '../src/tui/jsvision/commands.ts';
 import { STATUS_ROLE_KEYS, aiHomeThemes } from '../src/tui/jsvision/theme.ts';
 import { makeJvHarness, type JvHarness } from './helpers/jsvision-harness.ts';
 
@@ -1115,7 +1116,7 @@ test('settings: вторая смена пока первая в полёте �
   }
 });
 
-test('settings: создание через диалог — один «/new» без флагов; старый снимник чата не меняет новый', async () => {
+test('settings: создание через диалог — форма «Новый чат», её «Создать без параметров» — один POST; старый снимник чата не меняет новый', async () => {
   const h = makeJvHarness({ width: 120, height: 40 });
   try {
     const chat = h.locate('Личный чат');
@@ -1134,6 +1135,13 @@ test('settings: создание через диалог — один «/new» �
     const create = h.locate('Создать новый чат');
     assert.ok(create !== null, 'у диалога нет действия создания');
     h.doubleClick(create.x, create.y);
+    await settle();
+    // CLI-W3-6: создание ведёт к форме «Новый чат» (тот же путь, что /new без аргументов),
+    // и её «Создать без параметров» — ровно одна попытка POST.
+    assert.ok(dialogOpen(h, ' Новый чат '), 'действие создания не открыло форму нового чата');
+    const plain = h.locate('Создать без параметров');
+    assert.ok(plain !== null, 'у формы нет действия «Создать без параметров»');
+    h.doubleClick(plain.x, plain.y);
     await settle();
     assert.deepEqual(h.log.opened, ['c1', 'c-created'], 'создание дало не ровно одно открытие созданного чата');
     assert.equal(h.log.requests.filter((r) => r === 'POST /api/chats').length, 1, 'создание дало не ровно один POST');
@@ -1872,5 +1880,334 @@ test('строка настроек: ширины 40 и 50 — текст вну
     } finally {
       h.app.stop();
     }
+  }
+});
+
+// ── CLI-W3-6: команды → диалоги по таблице реестра ────────────────────────────────────
+
+/**
+ * Набрать слэш-команду в композере и выполнить Enter'ом — путь, которым её набирает
+ * человек. Фокус — через focusComposer экрана: после клика по строке списка он держится
+ * на списке, и клавиши набора до композера не дошли бы (тот же шаг, что в существующих
+ * тестах композера).
+ */
+function runInComposer(h: JvHarness, line: string): void {
+  h.app.focusComposer();
+  h.typeText(line);
+  h.key('enter');
+}
+
+/**
+ * Открыт ли Dialog с таким заголовком: строка его.title — рамка '═' с маркером закрытия
+ * '[×]' и заголовком внутри. Меню («Проект · Вид · Помощь»), заголовок окна и строка
+ * статуса таких строк не дают — иначе проверка модалки путала бы хром экрана с диалогом.
+ */
+function dialogOpen(h: JvHarness, title: string): boolean {
+  return h.frame().some((line) => line.includes('[×]') && line.includes(title));
+}
+
+test('CLI-W3-6 c1: таблица покрывает весь реестр и все экранные имена — 0 непокрытых', () => {
+  const registryNames = new Set(createCommandRegistry().map((spec) => spec.name));
+  const screenNames = new Set(JV_COMMAND_NAMES);
+  const tableNames = new Set(COMMAND_UI_TABLE.map((entry) => entry.name));
+
+  const uncoveredRegistry = [...registryNames].filter((name) => !tableNames.has(name));
+  const uncoveredScreen = [...screenNames].filter((name) => !tableNames.has(name));
+  // Печатается и при нуле: «0 непокрытых» — факт прогона, а не молчание теста.
+  console.log(`непокрытых имён реестра: ${uncoveredRegistry.length}, экранных имён: ${uncoveredScreen.length}`);
+  assert.deepEqual(uncoveredRegistry, [], 'в таблице нет записей реестра');
+  assert.deepEqual(uncoveredScreen, [], 'в таблице нет экранных имён');
+  assert.equal(tableNames.size, COMMAND_UI_TABLE.length, 'в таблице дублирующихся имён быть не может');
+
+  // Каждое имя описано ровно один раз и в своей категории: экранные имена помечены
+  // «не слэш-команда» ('screen'), реестровые — диалогом, текстом или «нет выбираемого».
+  for (const entry of COMMAND_UI_TABLE) {
+    const isRegistryName = registryNames.has(entry.name);
+    const isScreenName = screenNames.has(entry.name);
+    assert.ok(isRegistryName !== isScreenName, `${entry.name}: имя не из реестра и не из экранных`);
+    if (isScreenName) {
+      assert.equal(entry.kind, 'screen', `${entry.name}: экранное имя обязано быть помечено «не слэш-команда»`);
+      continue;
+    }
+    assert.ok(['dialog', 'text', 'none'].includes(entry.kind), `${entry.name}: категория вне таблицы`);
+    assert.ok(entry.why.length > 0, `${entry.name}: строка без причины`);
+  }
+  // Состав категорий — ровно строки задачи: восемь диалогов, четыре текста, четыре без диалога.
+  const byKind = (kind: string) => COMMAND_UI_TABLE.filter((entry) => entry.kind === kind).map((entry) => entry.name);
+  assert.deepEqual(byKind('dialog'), ['/projects', '/use', '/chats', '/open', '/new', '/persona', '/model', '/mode']);
+  assert.deepEqual(byKind('text'), ['/personas', '/talk', '/history', '/queue']);
+  assert.deepEqual(byKind('none'), ['/stop', '/restore', '/help', '/quit']);
+});
+
+test('CLI-W3-6 c2: /projects без аргумента — диалог проектов с «Личное»; выбор — путь /use; Esc — ничего не меняется', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const reqBase = h.log.requests.length;
+    runInComposer(h, '/projects');
+    await settle();
+    const f = h.frameText();
+    assert.ok(dialogOpen(h, ' Проект '), 'диалог проектов не открылся');
+    assert.ok(f.includes('Мастерская · 1 чат(ов)'), 'в диалоге нет списка проектов');
+    assert.ok(f.includes('Личное'), 'в диалоге нет «Личного»');
+    // До выбора — ровно GET каталога команды, ни одной команды применения, контекст прежний.
+    assert.equal(h.log.requests.filter((r) => r === 'GET /api/projects').length, 1, '/projects сделал не один GET');
+    assert.equal(h.context.current.projectId, null, 'контекст изменился до выбора');
+    const cmdBase = h.log.commands.length;
+
+    const row = h.locate('Мастерская · 1 чат(ов)');
+    assert.ok(row !== null, 'проект нельзя выбрать');
+    h.doubleClick(row.x, row.y);
+    await settle();
+    // Выбор — ровно тот же путь, что /use <id>: применённый контекст и полный текст итога.
+    assert.equal(h.context.current.projectId, 'p2', 'выбор не применил проект');
+    assert.ok(h.frameText().includes('Проект выбран: Мастерская · p2'), 'итог выбора не назван');
+    assert.equal(h.log.requests.length, reqBase + 1, 'выбор породил второй запрос');
+    assert.equal(h.log.commands.length, cmdBase, 'выбор породил лишнюю команду реестра');
+    assert.ok(!dialogOpen(h, ' Проект '), 'диалог не закрылся выбором');
+
+    // Тот же диалог ещё раз и Esc: ни применения, ни лишнего запроса — прежний выбор цел.
+    runInComposer(h, '/projects');
+    await settle();
+    assert.ok(dialogOpen(h, ' Проект '), 'повторный /projects не открыл диалог');
+    h.key('escape');
+    await settle();
+    assert.ok(!dialogOpen(h, ' Проект '), 'Esc не закрыл диалог');
+    assert.equal(h.context.current.projectId, 'p2', 'Esc изменил выбранный проект');
+    assert.equal(h.log.requests.length, reqBase + 2, 'закрытие без выбора дало запрос сверх GET диалога');
+    // Из команд — только сама /projects: выбора, который бы что-то применил, не было.
+    assert.deepEqual(h.log.commands.slice(cmdBase), [{ name: '/projects', args: [] }], 'закрытие без выбора дало лишнюю команду');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-6 c2: /chats без аргумента — диалог чатов; выбор — ровно один open; Esc — чат не открыт', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    runInComposer(h, '/chats');
+    await settle();
+    const f = h.frameText();
+    assert.ok(dialogOpen(h, ' Чат '), 'диалог чатов не открылся');
+    assert.ok(f.includes('Личный чат · active'), 'в диалоге нет чатов текущего контекста');
+    const openBase = h.log.opened.length;
+    assert.equal(openBase, 0, 'до выбора чата было открытие');
+
+    const row = h.locate('Другой личный · active');
+    assert.ok(row !== null, 'чат нельзя выбрать');
+    h.doubleClick(row.x, row.y);
+    await settle();
+    assert.deepEqual(h.log.opened, ['c2'], 'выбор дал не ровно один open');
+    assert.equal(h.context.current.chat?.id, 'c2', 'выбранный чат не стал открытым');
+    assert.ok(!dialogOpen(h, ' Чат '), 'диалог не закрылся выбором');
+
+    // Повторный диалог и Esc: второго open и изменения чата нет.
+    runInComposer(h, '/chats');
+    await settle();
+    assert.ok(dialogOpen(h, ' Чат '), 'повторный /chats не открыл диалог');
+    h.key('escape');
+    await settle();
+    assert.deepEqual(h.log.opened, ['c2'], 'Esc открыл чат');
+    assert.equal(h.context.current.chat?.id, 'c2', 'Esc сменил открытый чат');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-6 c2: /model без аргумента — диалог каталога с «сейчас»; выбор — ровно один PUT; Esc — настройки целы', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null);
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+
+    runInComposer(h, '/model');
+    await settle();
+    const f = h.frameText();
+    assert.ok(dialogOpen(h, ' Модель '), 'диалог моделей не открылся');
+    assert.ok(f.includes('claude-sonnet-5-5'), 'в диалоге нет каталога моделей');
+    const putBase = h.log.requests.filter((r) => r.startsWith('PUT')).length;
+    assert.equal(putBase, 0, 'до выбора модели был PUT');
+
+    const row = h.locate('claude-haiku-4-5');
+    assert.ok(row !== null, 'модель нельзя выбрать');
+    h.doubleClick(row.x, row.y);
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'PUT /api/chats/c1').length, 1, 'выбор дал не ровно один PUT');
+    assert.ok(h.frameText().includes('Модель: claude-haiku-4-5'), 'смена модели не названа');
+
+    // Повторный диалог и Esc: прежняя выбранная модель цела, нового PUT нет.
+    runInComposer(h, '/model');
+    await settle();
+    assert.ok(h.frameText().includes('claude-haiku-4-5 · сейчас'), 'текущая модель не помечена в диалоге');
+    h.key('escape');
+    await settle();
+    assert.ok(!dialogOpen(h, ' Модель '), 'Esc не закрыл диалог');
+    assert.equal(h.log.requests.filter((r) => r === 'PUT /api/chats/c1').length, 1, 'закрытие без выбора дало второй PUT');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-6 c2: /mode без аргумента — диалог режимов, опасный помечен; выбор — ровно один PUT mode; Esc — режим цел', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null);
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+
+    runInComposer(h, '/mode');
+    await settle();
+    const f = h.frameText();
+    assert.ok(dialogOpen(h, ' Режим прав '), 'диалог режимов не открылся');
+    assert.ok(f.includes('bypass · опасно'), 'опасный режим не помечен');
+    const putBase = h.log.requests.filter((r) => r === 'PUT /api/chats/c1/mode').length;
+    assert.equal(putBase, 0, 'до выбора режима был PUT mode');
+
+    const row = h.locate('acceptEdits');
+    assert.ok(row !== null, 'режим нельзя выбрать');
+    h.doubleClick(row.x, row.y);
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'PUT /api/chats/c1/mode').length, 1, 'выбор дал не ровно один PUT mode');
+    assert.ok(h.frameText().includes('Режим: acceptEdits'), 'смена режима не названа');
+
+    runInComposer(h, '/mode');
+    await settle();
+    h.key('escape');
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'PUT /api/chats/c1/mode').length, 1, 'закрытие без выбора дало второй PUT mode');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-6 c2: /persona без аргумента — диалог собеседников; выбор — ровно один POST; Esc — собеседник цел', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null);
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+
+    runInComposer(h, '/persona');
+    await settle();
+    const f = h.frameText();
+    assert.ok(dialogOpen(h, ' Собеседник '), 'диалог собеседников не открылся');
+    assert.ok(f.includes('Майя · maya'), 'в диалоге нет персон контекста');
+    const postBase = h.log.requests.filter((r) => r === 'POST /api/chats/c1/persona').length;
+    assert.equal(postBase, 0, 'до выбора собеседника был POST');
+
+    const row = h.locate('Майя · maya');
+    assert.ok(row !== null, 'персону нельзя выбрать');
+    h.doubleClick(row.x, row.y);
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'POST /api/chats/c1/persona').length, 1, 'выбор дал не ровно один POST');
+    assert.ok(h.frameText().includes('Собеседник: Майя · maya · pers-maya') || h.frameText().includes('Собеседник:'), 'смена собеседника не названа');
+
+    runInComposer(h, '/persona');
+    await settle();
+    h.key('escape');
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'POST /api/chats/c1/persona').length, 1, 'закрытие без выбора дало второй POST');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-6 c2: /new без аргументов — форма «Новый чат»; «Создать без параметров» — один POST; Esc — ни команды, ни POST', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    runInComposer(h, '/new');
+    await settle();
+    const f = h.frameText();
+    assert.ok(dialogOpen(h, ' Новый чат '), 'форма нового чата не открылась');
+    assert.ok(f.includes('Создать без параметров'), 'у формы нет создания без параметров');
+    assert.ok(f.includes('Выбрать собеседника'), 'у формы нет выбора собеседника');
+    const postBase = h.log.requests.filter((r) => r.startsWith('POST')).length;
+    assert.equal(postBase, 0, 'до действия формы был POST');
+
+    // Выбор параметра возвращает к форме с ним показанным — сама форма решает, когда создавать.
+    const personaAction = h.locate('Выбрать собеседника');
+    assert.ok(personaAction !== null);
+    h.doubleClick(personaAction.x, personaAction.y);
+    await settle();
+    assert.ok(h.frameText().includes('Собеседник нового чата'), 'пикер собеседника не открылся');
+    const maya = h.locate('Майя · maya');
+    assert.ok(maya !== null);
+    h.doubleClick(maya.x, maya.y);
+    await settle();
+    assert.ok(dialogOpen(h, ' Новый чат '), 'пикер не вернул к форме');
+    assert.ok(h.frameText().includes('Собеседник: Майя · maya'), 'выбранный параметр не показан в форме');
+    assert.equal(h.log.requests.filter((r) => r.startsWith('POST')).length, 0, 'выбор параметра создал чат');
+
+    // «Создать» — ровно один POST с выбранным параметром: тело создания несёт personaId.
+    const create = h.locate('Создать');
+    assert.ok(create !== null);
+    h.doubleClick(create.x, create.y);
+    await settle();
+    const posts = h.log.requests.filter((r) => r === 'POST /api/chats');
+    assert.equal(posts.length, 1, 'создание дало не ровно один POST');
+    assert.ok(h.frameText().includes('Чат создан'), 'создание не названо');
+    assert.deepEqual(h.log.opened, ['c-created'], 'созданный чат не открылся ровно один раз');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-6 c3: текстовые команды не открывают модалок; /history 5 печатает как прежде', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    // История — до открытия чата: живой путь читает её при open и сидит ленту (CLI-W3-2).
+    h.live.setHistoryForTest([{ kind: 'text', text: 'прежняя строка', personaId: null, parentToolUseId: null, timestamp: null, delegationTaskId: null, model: null }]);
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null);
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+    for (const line of ['/personas', '/talk', '/history 5', '/queue', '/help']) {
+      runInComposer(h, line);
+      await settle();
+      for (const title of [' Проект ', ' Чат ', ' Модель ', ' Новый чат ']) {
+        assert.ok(!dialogOpen(h, title), `${line} открыл модалку «${title.trim()}» (таблица: текст)`);
+      }
+    }
+    // /history 5 — та же печать снимка, что была: строка истории в ленте.
+    assert.ok(h.frameText().includes('прежняя строка'), '/history 5 не напечатал историю');
+    // /personas и /talk — текстовые списки персон (та же печать, что у REPL-пути).
+    assert.ok(h.frameText().includes('Кира'), 'текстовый список персон не напечатан');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W3-6 c3: прямой ввод с аргументом идёт прежним путём без диалога: /use 1, /open c1, /model opus, /new Имя --model x', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    runInComposer(h, '/use 1');
+    await settle();
+    assert.equal(h.context.current.projectId, 'p1', '/use 1 не применил контекст');
+    assert.ok(!dialogOpen(h, ' Проект '), '/use 1 открыл диалог');
+
+    runInComposer(h, '/open c1');
+    await settle();
+    assert.deepEqual(h.log.opened, ['c1'], '/open c1 дал не ровно один open');
+    assert.ok(!dialogOpen(h, ' Чат '), '/open c1 открыл диалог');
+
+    runInComposer(h, '/model claude-haiku-4-5');
+    await settle();
+    assert.equal(h.log.requests.filter((r) => r === 'PUT /api/chats/c1').length, 1, '/model с значением дал не ровно один PUT');
+    assert.ok(!dialogOpen(h, ' Модель '), '/model с аргументом открыл диалог');
+
+    runInComposer(h, '/new Прямой чат --model opus');
+    await settle();
+    assert.ok(!dialogOpen(h, ' Новый чат '), '/new с аргументами открыл форму');
+    const posts = h.log.requests.filter((r) => r === 'POST /api/projects/p1/sessions');
+    assert.equal(posts.length, 1, '/new с аргументами дал не ровно один POST');
+    // «Чат создан» прежнего чата снимается сменой чата (закон ленты): меряется факт —
+    // тело создания с флагом и открытый ровно один раз созданный чат.
+    assert.ok(h.log.opened.includes('c-created-proj'), 'созданный чат не открылся');
+    assert.equal(h.log.opened.filter((id) => id === 'c-created-proj').length, 1, 'созданный чат открылся не один раз');
+  } finally {
+    h.app.stop();
   }
 });

@@ -883,7 +883,7 @@ test('S2 /c5: «/» показывает доступные команды ок�
   assert.equal(calls.length, 0, 'навигация по подсказке сделала сетевой вызов');
 });
 
-test('S2 /c5: Tab дописывает выбранную команду, Enter выполняет её ровно один раз', async () => {
+test('S2 /c5: Tab дописывает выбранную команду, Enter выполняет её ровно один раз (CLI-W3-6: /projects при шве открывает выбор)', async () => {
   const { fetch, calls } = makeFetch([{ match: /\/api\/projects$/, body: PROJECTS }]);
   const registry = createCommandRegistry();
   const { c, out } = makeCtx(fetch);
@@ -894,11 +894,14 @@ test('S2 /c5: Tab дописывает выбранную команду, Enter 
   repl.send('\t');
   await settle();
   assert.ok(!out().includes('Проекты:'), 'Tab выполнил команду');
+  // Enter выполняет ровно один раз: при живом шве REPL'а /projects открывает стрелочный
+  // выбор (таблица CLI-W3-6) — ровно один GET projects и окно выбора, не текст списка.
   repl.send('\r');
-  assert.equal(await repl.done(), 0);
+  await settle();
   assert.equal(calls.filter((call) => call.url === 'http://srv.test/api/projects').length, 1, 'Enter выполнил не один раз');
-  assert.ok(out().includes('Проекты:'));
+  assert.ok(out().includes('> AI Home · 2 чат(ов)'), 'Enter не открыл выбор проектов');
   assert.ok(!out().includes('Неизвестная команда'));
+  assert.equal(await repl.done(), 0);
 });
 
 test('S2 /c5: Esc скрывает список и ничего не выполняет; повторный Enter — обычная ошибка', async () => {
@@ -3201,7 +3204,10 @@ test('CLI-UI-3e c1: /open без аргумента — чаты текущег�
   assert.equal(await repl.done(), 0);
 });
 
-test('CLI-UI-3e c1 c4: /talk без аргумента — персоны контекста; Enter создаёт ровно один чат', async () => {
+// /talk по таблице CLI-W3-6 — текстовый путь (решение владельца 04.12): без аргумента
+// это тот же список персон, что /personas, без стрелочного выбора; прямой путь с
+// аргументом сохранён и даёт ровно один чат.
+test('CLI-W3-6: /talk без аргумента — текстовый список персон, выбора нет; /talk с аргументом — ровно один чат', async () => {
   const { fetch, calls } = makeFetch([
     { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
     { match: /\/api\/personas\?scope=context&projectId=p1$/, method: 'GET', body: PERSONAS },
@@ -3215,18 +3221,16 @@ test('CLI-UI-3e c1 c4: /talk без аргумента — персоны кон
   const repl = openRepl(c, registry);
   repl.send('/talk');
   await settle();
-  assert.ok(out().includes('> Софья · sofya · проект'), 'персона не в окне выбора');
+  const shown = out();
+  assert.ok(shown.includes('1  Софья · sofya · проект'), 'список персон не напечатан');
+  assert.ok(!shown.includes('> Софья'), 'у /talk появился стрелочный выбор (таблица: текст)');
 
-  repl.send('\r');
+  // Прямой путь с аргументом — прежний: ровно один POST и открытый чат.
+  repl.send('/talk 1');
   await settle();
-  assert.equal(calls.filter((call) => call.method === 'POST').length, 1, 'Enter создал не один чат');
+  assert.equal(calls.filter((call) => call.method === 'POST').length, 1, 'создание дало не один чат');
   assert.equal(c.ctx.current.chat?.id, 'n2', 'созданный чат не стал открытым');
   assert.ok(out().includes('Новый чат с персоной создан.'), 'создание не сказано');
-
-  // Двойной Enter: выбор закрыт первым Enter'ом — второго POST создания нет никогда.
-  repl.send('\r');
-  await settle();
-  assert.equal(calls.filter((call) => call.method === 'POST').length, 1, 'двойной Enter создал второй чат');
 
   repl.send('/quit');
   assert.equal(await repl.done(), 0);
@@ -3378,7 +3382,10 @@ test('CLI-UI-3e c3: /projects, /chats и /personas остаются тексто
 
   await run('/personas');
   assert.ok(out().includes('1  Софья · sofya · проект'), 'список персон изменил формат');
-  assert.ok(out().includes('стрелками: /talk без аргумента'), '/personas не сказал про стрелочный вход');
+  // Подсказка по таблице CLI-W3-6: /talk — текст без стрелочного входа; собеседника для
+  // нового чата выбирают формой /new.
+  assert.ok(out().includes('или /new с выбором собеседника'), '/personas не сказал про выбор собеседника в /new');
+  assert.ok(!out().includes('стрелками: /talk'), '/personas обещает стрелочный выбор там, где его нет');
 
   // Без шва REPL'а (тест команды напрямую) стрелочного выбора нет: /use печатает тот же
   // список текстом и ту же подсказку — пустого ответа не бывает.
@@ -3415,26 +3422,35 @@ test('CLI-UI-3e c4: поздний ответ старого /use не откр�
   assert.ok(!out().includes('Проект выбран: AI Home'), 'поздний ответ всё же применил older выбор');
 });
 
-test('CLI-UI-3e c4: отказ API на пути выбора — строка renderer’а, живой REPL и ровно одна попытка POST', async () => {
+// Путь выбора с отказом API (CLI-UI-3e c4) держится командой с диалогом из таблицы
+// CLI-W3-6: /open без аргумента → выбор чата → его history-ручка отказывает.
+test('CLI-UI-3e c4: отказ API на пути выбора — строка renderer’а, живой REPL и ровно одна попытка запроса', async () => {
   const { fetch, calls } = makeFetch([
     { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
-    { match: /\/api\/personas\?scope=context&projectId=p1$/, method: 'GET', body: PERSONAS },
-    { match: /\/api\/personas\/per1\/chats$/, method: 'POST', status: 403, body: { error: 'Недостаточно прав для хода в этом проекте' } },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: PROJECT_SESSIONS },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, status: 500, body: { error: 'История недоступна' } },
   ]);
   const registry = createCommandRegistry();
   const { c, out, errs } = makeCtx(fetch);
   await runner(registry, c)('/use', ['1']);
 
   const repl = openRepl(c, registry);
-  repl.send('/talk');
+  repl.send('/open');
   await settle();
-  assert.ok(out().includes('> Софья · sofya · проект'), 'персона не в окне выбора');
+  assert.ok(out().includes('> Макет терминала · active'), 'чат не в окне выбора');
 
   repl.send('\r');
   await settle();
-  assert.ok(errs().includes('Недостаточно прав'), 'отказ выбора не напечатан строкой renderer’а');
-  assert.equal(calls.filter((call) => call.method === 'POST').length, 1, 'отказанный POST повторился сам');
+  assert.ok(errs().includes('История недоступна'), 'отказ выбора не напечатан строкой renderer’а');
+  assert.equal(calls.filter((call) => call.url.includes('/history')).length, 1, 'отказанный GET повторился сам');
   assert.equal(c.ctx.current.chat, null, 'отказанный чат стал открытым');
+
+  // Живой REPL: следующая команда работает как обычно (локальная — без новых запросов).
+  const before = calls.length;
+  repl.send('/history');
+  await settle();
+  assert.ok(out().includes('Сначала откройте чат'), 'REPL не продолжился после отказа выбора');
+  assert.equal(calls.length, before, 'отказ выбора породил повторный запрос');
 
   repl.send('/quit');
   assert.equal(await repl.done(), 0);
@@ -3980,4 +3996,111 @@ test('CLI-UI-3d/3f стык (raw-форма): набранный «?» не сн
 
   repl.send('/quit\r');
   assert.equal(await repl.done(), 0);
+});
+
+// ── CLI-W3-6: команда → диалог по таблице реестра ──────────────────────────────────────
+
+/**
+ * Ручной шов стрелочного выбора — та же подпись, что подключает startRepl: команда зовёт
+ * его, тест держит сам запрос и решает, что с ним сделать: `choose` — это Enter по
+ * выбранному пункту, отсутствие вызова — Esc.
+ */
+function captureList(c: CommandContext): { request: () => ListChoice<unknown> | null } {
+  let captured: ListChoice<unknown> | null = null;
+  c.openList = <T,>(request: ListChoice<T>) => { captured = request as unknown as ListChoice<unknown>; };
+  return { request: () => captured };
+}
+
+test('CLI-W3-6 c2: /projects и /chats при шве открывают выбор; выбор — путь /use и /open; без выбора — 0 действий', async () => {
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: PROJECT_SESSIONS },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, method: 'GET', body: [] },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const opened = captureList(c);
+  const projectsGet = () => calls.filter((call) => call.url.includes('/api/projects')).length;
+
+  // /projects: список с выбираемым значением — при шве это выбор, не текст.
+  await runner(registry, c)('/projects');
+  const projectsReq = opened.request();
+  assert.ok(projectsReq !== null, '/projects при шве не открыл выбор');
+  assert.equal(projectsReq.title, 'Проект', 'выбор не называет, что в нём выбирают');
+  assert.equal(projectsReq.items.length, PROJECTS.length + 1, '«Личное» не последний пункт выбора');
+  assert.equal(projectsGet(), 1, '/projects сделал не один GET projects');
+  // До выбора — ни действия, ни нового запроса: контекст прежний (путь Esc).
+  assert.equal(c.ctx.current.projectId, null, 'контекст изменился до выбора');
+  // Выбор — ровно тот же путь, что `/use <id>`: итог назван полным текстом пункта.
+  await projectsReq!.choose(projectsReq!.items[0]!);
+  assert.equal(c.ctx.current.projectId, 'p1', 'выбор не применил проект');
+  assert.ok(out().includes('Проект выбран: AI Home · p1'), 'итог выбора не назван');
+  assert.equal(projectsGet(), 1, 'выбор породил второй запрос');
+
+  // /chats: тот же выбор чатов, что /open без аргумента; выбор — тот же путь, что /open <id>.
+  await runner(registry, c)('/chats');
+  const chatsReq = opened.request();
+  assert.ok(chatsReq !== null, '/chats при шве не открыл выбор');
+  assert.equal(chatsReq.title, 'Чат', 'выбор чатов не назван');
+  const historyGet = () => calls.filter((call) => call.url.includes('/history')).length;
+  assert.equal(historyGet(), 0, 'до выбора чата был history-запрос');
+  await chatsReq!.choose(chatsReq!.items[0]!);
+  assert.equal(c.ctx.current.chat?.id, 's1', 'выбор не открыл чат');
+  assert.ok(out().includes('── AI Home / Макет терминала · s1'), 'открытый чат не назван полным текстом');
+  assert.equal(historyGet(), 1, 'выбор открыл чат не один раз');
+});
+
+test('CLI-W3-6 c2: /persona, /model и /mode при шве открывают выбор; выбор — ровно одна смена; без выбора — ничего не меняется', async () => {
+  const chatWithCurrent = {
+    id: 's1', name: 'Чат с настройками', projectId: 'p1', status: 'active', updatedAt: '2026-11-25T10:00:00Z',
+    model: 'sonnet', mode: 'acceptEdits', personaId: 'per1',
+  };
+  const { fetch, calls } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: [chatWithCurrent] },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, method: 'GET', body: [] },
+    { match: /\/api\/personas\?scope=context&projectId=p1$/, method: 'GET', body: PERSONAS },
+    { match: /\/api\/models$/, method: 'GET', body: { models: MODELS } },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/persona$/, method: 'POST', body: { ...chatWithCurrent, personaId: 'per2' } },
+    { match: /\/api\/projects\/p1\/sessions\/s1$/, method: 'PUT', body: { ...chatWithCurrent, model: 'opus' } },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  const opened = captureList(c);
+  const run = runner(registry, c);
+  const changes = (method: string, suffix: string) =>
+    calls.filter((call) => call.method === method && call.url.endsWith(suffix)).length;
+
+  await run('/use', ['1']);
+  // Открытие по номеру — по списку контекста: его чат и есть чат с текущими настройками.
+  await run('/open', ['1']);
+
+  // /model: диалог каталога с отметкой текущего; выбор — ровно та же смена, что /model <значение>.
+  await run('/model');
+  const modelReq = opened.request();
+  assert.ok(modelReq !== null, '/model при шве не открыл выбор');
+  assert.equal(modelReq.title, 'Модель', 'диалог моделей не назван');
+  const currentOption = modelReq.items.find((item) => modelReq.render(item).includes('· сейчас'));
+  assert.ok(currentOption !== undefined, 'текущая модель не помечена в диалоге');
+  const otherOption = modelReq.items.find((item) => !modelReq.render(item).includes('· сейчас'))!;
+  assert.equal(changes('PUT', '/s1'), 0, 'до выбора модели был PUT');
+  await modelReq.choose(otherOption);
+  assert.equal(changes('PUT', '/s1'), 1, 'выбор модели дал не ровно один PUT');
+  assert.ok(out().includes('Модель: opus.'), 'смена модели не названа');
+
+  // /mode: диалог режимов, опасный помечен; без выбора (путь Esc) — ни PUT, ни смены.
+  await run('/mode');
+  const modeReq = opened.request();
+  assert.ok(modeReq !== null, '/mode при шве не открыл выбор');
+  assert.ok(modeReq.items.some((item) => modeReq.render(item).includes('опасно')), 'опасный режим не помечен');
+  assert.equal(changes('PUT', '/mode'), 0, 'до выбора режима был PUT mode');
+  opened.request(); // здесь нет choose — тот же исход, что Esc: смена не уходит.
+
+  // /persona: выбор — ровно тот же POST, что /persona <id>.
+  await run('/persona');
+  const personaReq = opened.request();
+  assert.ok(personaReq !== null, '/persona при шве не открыл выбор');
+  await personaReq!.choose(personaReq!.items.find((item) => personaReq!.render(item).includes('Алиса'))!);
+  assert.equal(changes('POST', '/persona'), 1, 'выбор собеседника дал не ровно один POST');
+  assert.ok(out().includes('Собеседник: Алиса · per2.'), 'смена собеседника не названа');
 });

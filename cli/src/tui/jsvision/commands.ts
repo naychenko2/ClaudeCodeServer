@@ -44,6 +44,71 @@ export const JvCommands = {
 export const JV_COMMAND_NAMES: readonly string[] = Object.values(JvCommands);
 
 /**
+ * Таблица «команда → диалог/текст» (CLI-W3-6, правило владельца 04.12): единственное
+ * описание UI-поведения каждой слэш-команды реестра и каждого экранного имени этого
+ * файла. Её сверяет с реестром и JV_COMMAND_NAMES тест (0 непокрытых имён) — расхождение
+ * описания и кода краснеет как тест, а не живёт в комментарии.
+ *
+ * - 'dialog' — без аргумента команда открывает выбор (тот же общий picker/Dialog, что
+ *   навигатор и пикер настроек); выбор отправляет ровно ту же команду с выбранным
+ *   значением; Esc — ни команды, ни запроса.
+ * - 'text' — печать списка/числа, выбора нет; прямой путь с аргументом сохранён.
+ * - 'none' — выбираемого значения нет: диалога нет ни при каком шве.
+ * - 'screen' — экранное имя (JV_COMMAND_NAMES): не слэш-команда, его UI — контролы и
+ *   клавиши экрана; если оно зовёт слэш-команду, та описана своей строкой.
+ */
+export type CommandUiKind = 'dialog' | 'text' | 'none' | 'screen';
+
+export type CommandUiEntry = {
+  name: string;
+  kind: CommandUiKind;
+  /** Для 'dialog' — что отправляет выбор; для 'text'/'none' — причина; для 'screen' — что делает имя. */
+  why: string;
+};
+
+export const COMMAND_UI_TABLE: readonly CommandUiEntry[] = [
+  { name: '/projects', kind: 'dialog', why: 'выбор — /use <id> (тот же путь, что /use без аргумента)' },
+  { name: '/use', kind: 'dialog', why: 'выбор применяет контекст (тот же путь, что /use <id>)' },
+  { name: '/chats', kind: 'dialog', why: 'выбор — /open <id> (тот же путь, что /open без аргумента)' },
+  { name: '/open', kind: 'dialog', why: 'выбор открывает чат (тот же путь, что /open <id>)' },
+  { name: '/new', kind: 'dialog', why: 'форма «Новый чат»: имя, собеседник, модель, режим; выбор — /new с выбранными параметрами' },
+  { name: '/persona', kind: 'dialog', why: 'выбор — /persona <id>' },
+  { name: '/model', kind: 'dialog', why: 'выбор — /model <значение>' },
+  { name: '/mode', kind: 'dialog', why: 'выбор — /mode <режим>; опасный режим помечен' },
+  { name: '/personas', kind: 'text', why: 'список только для просмотра' },
+  { name: '/talk', kind: 'text', why: 'решение владельца (04.12); прямой путь с аргументом сохранён' },
+  { name: '/history', kind: 'text', why: 'аргумент — число, не выбор из списка' },
+  { name: '/queue', kind: 'text', why: 'просмотр; выбора для отправки нет — при живом канале ещё вкладка «Очередь»' },
+  { name: '/stop', kind: 'none', why: 'выбираемого значения нет' },
+  { name: '/restore', kind: 'none', why: 'выбираемого значения нет' },
+  { name: '/help', kind: 'none', why: 'выбираемого значения нет' },
+  { name: '/quit', kind: 'none', why: 'выбираемого значения нет' },
+  // Экранные имена — не слэш-команды (их учитываем при сверке отдельно): UI каждого —
+  // контрол или клавиша экрана, а не диалог реестра.
+  { name: JvCommands.newChat, kind: 'screen', why: 'экранное действие «Новый чат» (Ctrl+N): зовёт /new без аргументов — её форму описывает строка /new' },
+  { name: JvCommands.search, kind: 'screen', why: 'диалог поиска чатов (Ctrl+K): экранная модалка, не слэш-команда' },
+  { name: JvCommands.searchScope, kind: 'screen', why: 'охват поиска (Ctrl+G): меняет охват открытого поиска' },
+  { name: JvCommands.queue, kind: 'screen', why: 'вкладка «Очередь» (Ctrl+U): просмотр, не слэш-команда' },
+  { name: JvCommands.stop, kind: 'screen', why: 'кнопка/меню «Прервать ход»: зовёт цепочку Ctrl+C экрана' },
+  { name: JvCommands.navigator, kind: 'screen', why: 'навигатор (Alt+1): панель или её Dialog' },
+  { name: JvCommands.tabChat, kind: 'screen', why: 'вкладка «Разговор» (Alt+2/Alt+Р)' },
+  { name: JvCommands.tabQueue, kind: 'screen', why: 'вкладка «Очередь» (Alt+3/Alt+О)' },
+  { name: JvCommands.tabContext, kind: 'screen', why: 'вкладка «Контекст» (Alt+К)' },
+  { name: JvCommands.theme, kind: 'screen', why: 'смена темы (Ctrl+T)' },
+  { name: JvCommands.help, kind: 'screen', why: 'справка по контексту (F1): экранная модалка' },
+  { name: JvCommands.commands, kind: 'screen', why: 'диалог «Команды» (меню): список реестра, выбор зовёт runCommand' },
+  { name: JvCommands.filter, kind: 'screen', why: 'фильтр навигатора (Ctrl+F)' },
+  { name: JvCommands.send, kind: 'screen', why: 'кнопка «Отправить»: тот же submitText композера' },
+  { name: JvCommands.queueRestore, kind: 'screen', why: 'вернуть реплику очереди в ввод (Enter в DataGrid)' },
+  { name: JvCommands.queueRemove, kind: 'screen', why: 'убрать реплику из вида очереди (Del): клиент очередь не снимает' },
+  { name: JvCommands.settings, kind: 'screen', why: 'диалог настроек чата (Ctrl+E): существующая модалка, действия зовут /persona, /model, /mode, /new' },
+  { name: JvCommands.escape, kind: 'screen', why: 'цепочка Ctrl+C: стоп хода / снятие черновика / выход' },
+  { name: JvCommands.eof, kind: 'screen', why: 'Ctrl+D: отклонить ожидания и выйти' },
+  { name: JvCommands.suspend, kind: 'screen', why: 'Ctrl+Z: self-raise SIGTSTP' },
+  { name: JvCommands.quit, kind: 'screen', why: 'библиотечный quit (Alt+X): выход экрана' },
+];
+
+/**
  * Клавиши экрана. Alt+Р/О/К — здесь, а не через hotkey вкладок TabView: горячая клавиша
  * TabView действует, только когда вкладка владеет фокусом (tab-view.d.ts), а в макете
  * Alt+Р/О/К работают из любой области. Keymap поглощает клавишу до view — двойного

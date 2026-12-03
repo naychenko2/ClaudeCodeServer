@@ -9,6 +9,7 @@
 // Эффекты на стороне экрана (выделить строку, очистить черновик, перерисоваться)
 // приходят через hooks — их держит тот, кто создал контроллер.
 
+import type { ProjectTransitionResult } from '../catalog/live.ts';
 import { PERSONAL_SCOPE_KEY } from '../catalog/store.ts';
 import {
   isCommandAvailable,
@@ -21,6 +22,15 @@ import type { CatalogLoader, LiveScreen } from './contracts.ts';
 
 const PERSONAL_ID = PERSONAL_SCOPE_KEY;
 
+/**
+ * Диалоговые команды (диалог по таблице COMMAND_UI_TABLE): пока их await держится,
+ * повторный вызов без аргумента не начинает второй запрос и не добавляет второй слой —
+ * тот же смысл, что openInFlight для /use и /open. Только без аргумента: с аргументом
+ * эти команды диалог не открывают, а их собственный guard (например смены настроек)
+ * обязан отбивать повтор своей явной строкой, а не молчанием здесь.
+ */
+const DIALOG_COMMAND_NAMES = new Set(['/projects', '/chats', '/persona', '/model', '/mode']);
+
 /** Разбор строки composer: «/имя аргументы» или обычный текст. */
 export function splitDraft(text: string): { name: string; args: string[] } | null {
   const trimmed = text.trim();
@@ -31,8 +41,6 @@ export function splitDraft(text: string): { name: string; args: string[] } | nul
 
 /** Эффекты на стороне экрана: действия просят их после своей серверной части. */
 export type TuiActionsHooks = {
-  /** Открытый чат: экран выделяет его строку своего списка. */
-  chatOpened(chatId: string): void;
   /** Черновик отправлен или снят прерыванием: экран очищает строку ввода. */
   clearDraft(): void;
   /** Состояние могло измениться: экран перерисовывается. */
@@ -71,6 +79,17 @@ export class TuiActions {
 
   /** Открытие в полёте: второй intent открытия не начинает второй запрос. */
   private openInFlight = false;
+  /** Выбор открыт (await диалоговой команды): повторный вызов не даёт второго слоя. */
+  private dialogInFlight = false;
+  /**
+   * Токены владения флагов (17cc4b83): снять защиту обязан только вызов, который её
+   * выставил. Прежний безусловный сброс в finally давал регрессию: задержанный /chats,
+   * промежуточный /history (не диалоговая) завершается и снимает чужой dialogInFlight —
+   * повторный /chats проходит гейт со вторым GET. Токен свой для каждого вызова:
+   * чужой флаг он не трогает.
+   */
+  private openToken = 0;
+  private dialogToken = 0;
 
   constructor(options: TuiActionsOptions) {
     this.live = options.live;
@@ -91,6 +110,15 @@ export class TuiActions {
   /** Ввод текста (редактирование черновика, Esc-очистка) рвёт цепочку Ctrl+C. */
   resetInterruptChain(): void {
     this.interruptChain.reset();
+  }
+
+  /**
+   * Запрос области у очереди каталога: единственный путь выбора — и для диалога
+   * /projects, и для явной /use, и для /open (CommandContext.onProjectChosen).
+   * Возвращает исход очереди; экранный контекст команда применяет уже из него.
+   */
+  loadScope(projectId: string | null): Promise<ProjectTransitionResult> {
+    return this.loader.setProject(projectId);
   }
 
   /** Открыть проект существующим /use: тот же реестр, что читает REPL. */
@@ -114,6 +142,10 @@ export class TuiActions {
     // Открытие в полёте: второй intent открытия не начинает второй запрос (один
     // физический клик может прийти и как две последовательности терминала).
     if ((name === '/use' || name === '/open') && this.openInFlight) return null;
+    // Выбор уже открыт: повторный вызов диалоговой команды без аргумента — второй слой
+    // поверх первого, с вторым GET того же списка. Он отбивается здесь же, где отбивается
+    // повторный open; вызовы с аргументом идут к своим guard'ам реестра.
+    if (DIALOG_COMMAND_NAMES.has(name) && args.length === 0 && this.dialogInFlight) return null;
     const spec = this.registry.find((item) => item.name === name);
     if (spec === undefined) {
       const text = `Неизвестная команда: ${name} — /help перечисляет доступное.`;
@@ -127,29 +159,33 @@ export class TuiActions {
       this.hooks.scheduleFrame();
       return text;
     }
-    if (name === '/use' || name === '/open') this.openInFlight = true;
+    // Владение флагом — за своим токеном (17cc4b83): в finally снимается только тот,
+    // который выставил этот вызов; чужой флаг чужая завершившаяся команда не снимает.
+    let myOpenToken = 0;
+    let myDialogToken = 0;
+    if (name === '/use' || name === '/open') {
+      myOpenToken = ++this.openToken;
+      this.openInFlight = true;
+    }
+    if (DIALOG_COMMAND_NAMES.has(name) && args.length === 0) {
+      myDialogToken = ++this.dialogToken;
+      this.dialogInFlight = true;
+    }
     try {
+      // Смену области и весть об открытом чате команда проводит сама через
+      // CommandContext.onProjectChosen/onChatOpened: второго пути загрузчика и второго
+      // перехода на одно действие здесь нет.
       await spec.run(this.commandContext, args);
-      if (name === '/use') {
-        const projectId = this.commandContext.ctx.current.projectId;
-        await this.loader.setProject(projectId);
-      }
-      if (name === '/open') {
-        const opened = this.commandContext.ctx.current.chat;
-        if (opened !== null && opened !== undefined) {
-          // Scope открытого чата грузится по его собственному projectId — тот же
-          // порядок, по которому /open читает его history-ручку.
-          await this.loader.setProject(opened.projectId ?? null);
-          this.hooks.chatOpened(opened.id);
-        }
-      }
       return null;
     } catch (err) {
       // Отказ команды — существующий путь reportCommandError, без unhandled rejection.
       reportCommandError(this.commandContext.renderer, err);
       return err instanceof Error ? err.message : String(err);
     } finally {
-      this.openInFlight = false;
+      // Свой флаг — снимает свой вызов (токен ещё последний): чужой, выставленный позже,
+      // этот finally не трогает.
+      if (myOpenToken !== 0 && myOpenToken === this.openToken) this.openInFlight = false;
+      if (myDialogToken !== 0 && myDialogToken === this.dialogToken) this.dialogInFlight = false;
       this.hooks.scheduleFrame();
     }
   }

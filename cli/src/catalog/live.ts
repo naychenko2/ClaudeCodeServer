@@ -13,14 +13,38 @@
 // штатного закрытия сервером — hub/client.ts): rejoin текущих групп и полная сверка
 // проектов, personal и текущего scope; прочие — честно stale.
 //
-// Выбора здесь нет: им владеет ContextStore (реестр команд), и вызывающий (index.ts,
-// CLI-TUI-10) только сообщает автомату о его смене. Здесь же — единственный JoinUser
-// на соединение: personal-чаты одного человека, а не каждой операции.
+// Смена области — ОДНА очередь согласования (разрез e39de7b6):
+//
+//  • Намерение. setProject(projectId) — единственный внешний вход. Цель принимается до
+//    первого ожидания; неотправленная прежняя цель схлопывается (её вызывающий получает
+//    «superseded»), отправленный вызов сменой цели не отменяется, а повтор той же цели
+//    в полёте присоединяется к её результату.
+//  • Факт по эпохе. На эпоху соединения — одно состояние членства: none / joined(id) /
+//    unknown. Подтверждение своего вызова на живой эпохе всегда меняет факт, даже если
+//    цель инициатора уже вытеснена; позднее подтверждение другой эпохи не меняет ничего.
+//  • Переход. После каждого подтверждения очередь заново сверяет последнюю цель с фактом:
+//    подтверждена другая группа — Leave и его подтверждение, затем цель читается снова;
+//    групп нет и цель проектная — один Join; факт совпал — транспорта нет. REST-снимок
+//    в очередь не ставится: его задержка не блокирует следующий переход, а поздний
+//    ответ гасит epoch-guard своего scope.
+//  • Отказ. Публикуется только подтверждённая область: результат очереди несёт фактическую
+//    область (после снятого Leave это «Личное», после отказа Leave — прежний проект), и
+//    вызывающий (команда) применяет контекст из результата, а не оптимистично.
+//  • Неопределённый исход. Отказ, не доказывающий отсутствие эффекта, отмечает соединение
+//    недостоверным; очередь опускает каталоговое соединение существующим stop, и только
+//    после подтверждённого закрытия начинает новую эпоху (JoinUser перед проектом). Одна
+//    переподписка на новой эпохе — восстановление после одиночного сбоя; повторный
+//    недоказанный исход завершает намерение недоступностью, и автоматических повторов
+//    больше нет: новое явное действие — новая цель.
+//
+// Выбора здесь нет: им владеет ContextStore (реестр команд), и вызывающий сообщает
+// автомату о смене, а экранный контекст применяет из результата этой очереди. Здесь же —
+// единственный JoinUser на соединение: personal-чаты одного человека, а не каждой операции.
 
 import type { ApiClient } from '../api/client.ts';
-import type { SessionHubClient } from '../hub/client.ts';
+import { HubRejected, type SessionHubClient } from '../hub/client.ts';
 import type { LiveMessage } from '../protocol/serverMessages.ts';
-import { CatalogStore, PERSONAL_SCOPE_KEY, projectScopeKey, scopeKeyOfProjectId } from './store.ts';
+import { CatalogStore, PERSONAL_SCOPE_KEY, scopeKeyOfProjectId } from './store.ts';
 
 /** Ровно та поверхность хаба, которой пользуется каталог: членство и события, без JoinSession. */
 export type CatalogHub = Pick<
@@ -39,6 +63,13 @@ export const GLOBAL_LOAD_CONCURRENCY = 4;
 /** Окно debounce после archive/visibility: пачка таких событий даёт одну сверку. */
 const RECONCILE_DEBOUNCE_MS = 300;
 
+/**
+ * Предел автоматических переподписок цели после недоказанного исхода (разрез: автоматических
+ * повторов нет). Одна — восстановление после одиночного сбоя; дальше намерение завершается
+ * `unavailable`, а новую попытку даёт только новое явное действие.
+ */
+const MAX_GOAL_RECOVERIES = 1;
+
 export type CatalogLiveOptions = {
   api: CatalogApi;
   hub: CatalogHub;
@@ -47,6 +78,66 @@ export type CatalogLiveOptions = {
   /** userId профиля — из MeResponse; JoinUser принимает только своего. */
   userId: string;
 };
+
+/**
+ * Исход одного принятого действия смены области.
+ * applied/unchanged — контекст этой области можно применять; superseded — действие
+ * вытеснено более поздним (своего сообщения и контекста у него нет); refused — сервер
+ * отказал, публикуется фактическая `area` (может быть «Личное», если Leave уже снял
+ * прежнюю группу); unavailable — исход недоказан, область не публикуется, намерение
+ * завершено (автоматического повтора больше нет).
+ */
+export type ProjectTransitionResult = (
+  | { outcome: 'applied'; projectId: string | null }
+  | { outcome: 'unchanged'; projectId: string | null }
+  | { outcome: 'superseded'; projectId: string | null }
+  | { outcome: 'refused'; projectId: string | null; area: string | null; error: Error }
+  | { outcome: 'unavailable'; projectId: string | null; area: string | null; error: Error }
+) & {
+  /**
+   * true — этот вызов присоединился к уже принятой чужой цели той же области и
+   * получил её исход как наблюдатель. Итог и строку ошибки публикует владелец цели;
+   * присоединившийся их не повторяет (иначе одно действие даёт две строки).
+   */
+  joined?: true;
+};
+
+/** Фактическое членство на текущей эпохе соединения. `unknown` — исход недоказан. */
+type Membership =
+  | { kind: 'none' }
+  | { kind: 'joined'; projectId: string }
+  | { kind: 'unknown' };
+
+/** Шаг перехода: ровно один вызов транспорта. */
+type Step = { kind: 'join' | 'leave'; projectId: string };
+
+/** Принятое намерение и ожидающий его вызывающий (или восстановление без вызывающего). */
+type Goal = {
+  projectId: string | null;
+  /**
+   * Сколько раз цель уже переиздавалась на новой эпохе после недоказанного исхода.
+   * Считается на цель, а не на соединение: стойкий сбой не крутит автоповтор, а новое
+   * явное действие заводит новую цель со своим бюджетом.
+   */
+  recoveries: number;
+  /**
+   * У цели есть вызывающий-владелец: он публикует итог и ошибку. Восстановительная
+   * цель после reconnect вызывающего не имеет; первый явный вызов, присоединившийся
+   * к ней, становится владельцем.
+   */
+  owner: boolean;
+  done: { promise: Promise<ProjectTransitionResult>; resolve: (value: ProjectTransitionResult) => void };
+};
+
+function deferredGoal(projectId: string | null, owner: boolean): Goal {
+  let resolve!: (value: ProjectTransitionResult) => void;
+  const promise = new Promise<ProjectTransitionResult>((res) => { resolve = res; });
+  return { projectId, recoveries: 0, owner, done: { promise, resolve } };
+}
+
+function asError(err: unknown): Error {
+  return err instanceof Error ? err : new Error(String(err));
+}
 
 function projectIdOfScope(scopeKey: string): string {
   return scopeKey.slice('project:'.length);
@@ -64,10 +155,31 @@ export class CatalogLive {
   readonly #token: string;
   readonly #userId: string;
 
-  /** Выбранный проект (ContextStore владеет выбором; здесь только его значение). */
-  #currentProjectId: string | null = null;
-  /** Членство в project-группе, реально установленное на текущем соединении. */
-  #joinedProjectId: string | null = null;
+  /** Эпоха каталогового соединения: растёт на каждом обрыве/новом соединении. */
+  #epoch = 0;
+  /** Факт членства на текущей эпохе; `unknown` — исход вызова недоказан. */
+  #membership: Membership = { kind: 'none' };
+  /**
+   * Подъём текущей эпохи (connect + JoinUser). Один промис на эпоху: очередь и
+   * восстановление делят его, а не поднимают соединение дважды. Сбрасывается на
+   * обрыве эпохи и при отказе подъёма.
+   */
+  #ready: Promise<void> | null = null;
+  #readyEpoch = -1;
+  /** Последняя принятая цель; `null` — очередь свободна. */
+  #goal: Goal | null = null;
+  #pumping = false;
+  /**
+   * Вызов членства в полёте. Факт `#membership` в это время — ещё прежний (Leave не
+   * подтверждён, Join не подтверждён), поэтому быстрый путь setProject на нём молчит:
+   * иначе повторный выбор той же группы вернул бы «unchanged», а Leave через миг снял бы
+   * группу — контекст разошёлся бы с фактом.
+   */
+  #inFlight = false;
+  /** Идущее опускание недостоверного соединения (общее для всех ожидающих). */
+  #recovering: Promise<void> | null = null;
+  /** Последняя подтверждённая (опубликованная) область; null — «Личное». */
+  #confirmedProjectId: string | null = null;
   /** Scope с активным окном «join … снимок»: их события идут в буфер, не в store. */
   #buffering = new Set<string>();
   #buffer = new Map<string, LiveMessage[]>();
@@ -93,41 +205,57 @@ export class CatalogLive {
         this.#onLive(message);
       });
       this.#hub.onReconnecting(() => {
-        // Связь рвётся: достоверность данных под вопросом, пока нет rejoin и сверки.
+        // Связь рвётся: членство эпохи больше не достоверно, данные под вопросом.
+        this.#breakEpoch();
         this.#store.invalidateAllLoaded();
       });
       this.#hub.onReconnected(() => {
         void this.#onReconnected();
       });
       this.#hub.onClose(() => {
-        // Соединение закрыто окончательно: членство на нём больше не действует.
-        this.#joinedProjectId = null;
+        // Соединение закрыто: членство на нём не действует. Транспорт сам поднимет
+        // новое (hub/client.ts) — восстановление доведёт та же очередь.
+        this.#breakEpoch();
       });
     }
     await this.#handshake();
   }
 
   /**
-   * Смена выбранного проекта: Leave старого, Join нового, REST-сверка нового scope
-   * по новому epoch. ОтказLeave не блокирует вход в новый проект: чужая группа на
-   * чужом соединении не причина не показывать выбранный.
+   * Единственный вход смены области. Цель фиксируется до первого ожидания; повтор той
+   * же цели в полёте присоединяется к его результату; неотправленная прежняя цель
+   * схлопывается (её вызывающий получает «superseded»). Возвращает, что делать
+   * контексту: применить подтверждённую область (applied/unchanged), молчать
+   * (superseded) или показать одну ошибку (refused/unavailable).
    */
-  async setProject(projectId: string | null): Promise<void> {
-    if (projectId === this.#currentProjectId) return;
-    if (this.#joinedProjectId !== null) {
-      try {
-        await this.#hub.leaveProject(this.#joinedProjectId);
-      } catch {
-        // Отказ old-группы не отменяет новый выбор.
+  async setProject(projectId: string | null): Promise<ProjectTransitionResult> {
+    const pending = this.#goal;
+    if (pending !== null) {
+      if (pending.projectId === projectId) {
+        // Та же цель в полёте: присоединяемся к её исходу. Владелец публикует итог и
+        // ошибку один раз; присоединившийся вызывающий получает их как наблюдатель.
+        // Цель восстановления вызывающего не имеет — первый присоединившийся и есть владелец.
+        if (!pending.owner) {
+          pending.owner = true;
+          return pending.done.promise;
+        }
+        return pending.done.promise.then((result) => ({ ...result, joined: true as const }));
       }
-      this.#joinedProjectId = null;
+      // Неподтверждённая прежняя цель вытеснена: её транспорт (если уже послан) не
+      // отменяется — факт из него очередь учтёт при следующей сверке.
+      this.#goal = null;
+      pending.done.resolve({ outcome: 'superseded', projectId: pending.projectId });
     }
-    this.#currentProjectId = projectId;
-    if (projectId !== null) {
-      await this.#hub.joinProject(projectId);
-      this.#joinedProjectId = projectId;
+    // Факт уже соответствует цели (эпоха достоверна, вызова в полёте нет): транспорта нет.
+    if (!this.#inFlight && this.#matches(projectId)) {
+      this.#confirmedProjectId = projectId;
+      this.#ensureScopeLoaded(projectId);
+      return { outcome: 'unchanged', projectId };
     }
-    await this.#loadScope(projectId === null ? PERSONAL_SCOPE_KEY : projectScopeKey(projectId));
+    const goal = deferredGoal(projectId, true);
+    this.#goal = goal;
+    void this.#pump();
+    return goal.done.promise;
   }
 
   /** Явный refresh: новая загрузка своего epoch + пересчёт порядка. */
@@ -167,21 +295,234 @@ export class CatalogLive {
     await this.#hub.stop();
   }
 
+  // ── очередь согласования ─────────────────────────────────────────────────
+
+  /**
+   * Один исполнитель переходов. Пока цель не подтверждена, он повторяет сверку:
+   * факт совпал — публикация; иначе ровно один транспортный шаг за итерацию.
+   * Отправленный вызов не отменяется — следующая итерация начнётся после его ответа.
+   */
+  async #pump(): Promise<void> {
+    if (this.#pumping) return;
+    this.#pumping = true;
+    try {
+      while (this.#goal !== null) {
+        // Недостоверная эпоха: новый Join не шлём, пока восстановление не даст новую.
+        // При обрыве связи восстановление ведёт onReconnected (транспорт сам поднимает
+        // соединение); здесь очередь просто ждёт его и закончится.
+        if (this.#membership.kind === 'unknown') return;
+        const goal = this.#goal;
+        if (this.#matches(goal.projectId)) {
+          this.#applyGoal(goal);
+          continue; // goal снят; возможно, уже пришла следующая цель
+        }
+        await this.#step(goal);
+      }
+    } catch (err) {
+      const goal = this.#goal;
+      if (goal !== null) {
+        this.#goal = null;
+        goal.done.resolve({
+          outcome: 'unavailable',
+          projectId: goal.projectId,
+          area: this.#confirmedProjectId,
+          error: asError(err),
+        });
+      }
+    } finally {
+      this.#pumping = false;
+    }
+  }
+
+  /** Факт соответствует цели на достоверной эпохе. */
+  #matches(projectId: string | null): boolean {
+    const membership = this.#membership;
+    if (membership.kind === 'unknown') return false;
+    if (membership.kind === 'none') return projectId === null;
+    return membership.projectId === projectId;
+  }
+
+  /**
+   * Публикация подтверждённой области: очередь уже свободна, а снимок идёт своим путём.
+   * Исход отдан сразу по подтверждённому факту членства: задержанный или поздний
+   * REST-снимок не откладывает публикацию и не может вернуть прежнюю область после
+   * более нового выбора (откат контекста снимком — ровно этот дефект).
+   */
+  #applyGoal(goal: Goal): void {
+    if (this.#goal === goal) this.#goal = null;
+    this.#confirmedProjectId = goal.projectId;
+    void this.#loadScope(scopeKeyOfProjectId(goal.projectId));
+    goal.done.resolve({ outcome: 'applied', projectId: goal.projectId });
+  }
+
+  /** Ровно один транспортный шаг к цели: Leave лишней группы или Join нужной. */
+  async #step(goal: Goal): Promise<void> {
+    try {
+      await this.#ensureReady();
+    } catch (err) {
+      // Соединение не поднялось — вызов не отправлен, эффекта нет: одна ошибка наружу.
+      if (this.#goal === goal) {
+        this.#goal = null;
+        goal.done.resolve({
+          outcome: 'unavailable',
+          projectId: goal.projectId,
+          area: this.#confirmedProjectId,
+          error: asError(err),
+        });
+      }
+      return;
+    }
+    if (this.#ready === null || this.#readyEpoch !== this.#epoch) return; // эпоха сменилась
+    if (this.#goal !== goal) return; // цель вытеснена, пока поднимали соединение
+    const step = this.#nextStep(goal.projectId);
+    if (step === null) return; // факт совпал (сверка выше) — сюда не попадаем
+
+    const epoch = this.#epoch;
+    this.#inFlight = true;
+    try {
+      if (step.kind === 'join') await this.#hub.joinProject(step.projectId);
+      else await this.#hub.leaveProject(step.projectId);
+      if (epoch !== this.#epoch) return; // позднее подтверждение другой эпохи
+      this.#membership = step.kind === 'join'
+        ? { kind: 'joined', projectId: step.projectId }
+        : { kind: 'none' };
+    } catch (err) {
+      if (epoch !== this.#epoch) return; // поздний отказ другой эпохи ничего не меняет
+      if (err instanceof HubRejected) {
+        // Сервер отказал без изменения групп: факт прежний, повтор — только новым
+        // явным действием. Публикуется фактическая область (после снятого Leave — «Личное»).
+        if (this.#goal === goal) this.#refuseGoal(goal, err);
+        return;
+      }
+      // Исход недоказан (потеря подтверждения, ошибка после возможного эффекта):
+      // соединение недостоверно — опускаем канал и начинаем новую эпоху после закрытия.
+      this.#membership = { kind: 'unknown' };
+      if (goal.recoveries >= MAX_GOAL_RECOVERIES) {
+        // Стойкий недоказанный исход: намерение завершается недоступностью, а
+        // автоматического повтора больше нет — новую попытку даёт только новое явное
+        // действие. Без этого промис намерения не резолвился ни одним путём и команда
+        // висела вечно, а повтор Join крутился без границы.
+        if (this.#goal === goal) {
+          this.#goal = null;
+          goal.done.resolve({
+            outcome: 'unavailable',
+            projectId: goal.projectId,
+            area: this.#confirmedProjectId,
+            error: asError(err),
+          });
+        }
+      } else {
+        goal.recoveries += 1;
+      }
+      await this.#resetEpoch(goal);
+    } finally {
+      this.#inFlight = false;
+    }
+  }
+
+  #nextStep(projectId: string | null): Step | null {
+    const membership = this.#membership;
+    if (membership.kind === 'unknown') return null;
+    if (membership.kind === 'joined') {
+      if (membership.projectId === projectId) return null;
+      return { kind: 'leave', projectId: membership.projectId };
+    }
+    return projectId === null ? null : { kind: 'join', projectId };
+  }
+
+  /** Достоверный отказ: публикуется фактическая область, ошибка — одна строка вызывающему. */
+  #refuseGoal(goal: Goal, error: Error): void {
+    this.#goal = null;
+    const area = this.#factArea();
+    this.#confirmedProjectId = area;
+    this.#ensureScopeLoaded(area);
+    goal.done.resolve({ outcome: 'refused', projectId: goal.projectId, area, error });
+  }
+
+  /** Фактическая область членства: joined — проект, none — «Личное», unknown — прежняя. */
+  #factArea(): string | null {
+    const membership = this.#membership;
+    if (membership.kind === 'joined') return membership.projectId;
+    if (membership.kind === 'none') return null;
+    return this.#confirmedProjectId;
+  }
+
+  /**
+   * Неопределённый исход: опустить только каталоговое соединение (существующим stop).
+   * Новый Join не уходит до подтверждённого закрытия; после него — новая эпоха, а
+   * JoinUser перед проектом сделает очередь. Закрытие не подтвердилось — область не
+   * публикуется, вызывающий получает недоступность.
+   */
+  async #resetEpoch(goal: Goal): Promise<void> {
+    if (this.#recovering !== null) {
+      await this.#recovering;
+      return;
+    }
+    const run = (async () => {
+      try {
+        await this.#hub.stop();
+      } catch (err) {
+        if (this.#goal === goal) {
+          this.#goal = null;
+          goal.done.resolve({
+            outcome: 'unavailable',
+            projectId: goal.projectId,
+            area: this.#confirmedProjectId,
+            error: asError(err),
+          });
+        }
+        return;
+      }
+      this.#bumpEpoch();
+      this.#membership = { kind: 'none' };
+    })();
+    this.#recovering = run;
+    try {
+      await run;
+    } finally {
+      if (this.#recovering === run) this.#recovering = null;
+    }
+  }
+
   // ── служебное ─────────────────────────────────────────────────────────────
 
+  /** Обрыв/закрытие: факт эпохи недостоверен, подъём нужно пройти заново. */
+  #breakEpoch(): void {
+    this.#bumpEpoch();
+    this.#membership = { kind: 'unknown' };
+  }
+
+  #bumpEpoch(): void {
+    this.#epoch += 1;
+    this.#ready = null;
+    this.#readyEpoch = -1;
+  }
+
+  /** Поднять текущую эпоху один раз: connect + JoinUser перед любым проектным вызовом. */
+  #ensureReady(): Promise<void> {
+    if (this.#ready !== null && this.#readyEpoch === this.#epoch) return this.#ready;
+    const epoch = this.#epoch;
+    const promise = (async () => {
+      await this.#hub.connect();
+      await this.#hub.joinUser(this.#userId);
+    })();
+    this.#ready = promise;
+    this.#readyEpoch = epoch;
+    // Отказ сбрасывает подъём: следующая попытка (только по новому явному действию)
+    // пройдёт connect заново, а не воспользуется отвергнутым обещанием.
+    void promise.catch(() => {
+      if (this.#ready === promise) {
+        this.#ready = null;
+        this.#readyEpoch = -1;
+      }
+    });
+    return promise;
+  }
+
   async #handshake(): Promise<void> {
-    await this.#hub.connect();
-    // JoinUser — один раз на соединение: personal-чаты не меняются с каждой операцией.
-    await this.#hub.joinUser(this.#userId);
-    if (this.#currentProjectId !== null) {
-      await this.#hub.joinProject(this.#currentProjectId);
-      this.#joinedProjectId = this.#currentProjectId;
-    }
+    await this.#ensureReady();
     await this.#loadProjects();
     await this.#loadScope(PERSONAL_SCOPE_KEY);
-    if (this.#currentProjectId !== null) {
-      await this.#loadScope(projectScopeKey(this.#currentProjectId));
-    }
   }
 
   async #loadProjects(): Promise<void> {
@@ -192,6 +533,14 @@ export class CatalogLive {
     } catch {
       this.#store.markProjectsStale();
     }
+  }
+
+  /** Загрузка scope, если его ещё нет или он устарел (свой путь — #loadScope). */
+  #ensureScopeLoaded(projectId: string | null): void {
+    const scopeKey = scopeKeyOfProjectId(projectId);
+    const state = this.#store.scopeState(scopeKey);
+    if (state?.loaded === true && state.stale !== true) return;
+    void this.#loadScope(scopeKey);
   }
 
   /**
@@ -245,15 +594,23 @@ export class CatalogLive {
   }
 
   /**
-   * Отнесение кадра: известный id — по своему чату (row.projectId), незнакомый —
-   * к текущей подписке (личное или выбранный проект). Другого способа отнести
-   * невиданную строку нет, и она до ближайшего снимка дорисованной и остаётся.
+   * Отнесение кадра: известный id — по своему чату (row.projectId); незнакомый — к
+   * фактической подписке (состояние членства, а не желаемая цель: кадры приходят только
+   * из групп, в которых мы состоим). Недостоверная эпоха — к последней подтверждённой
+   * области; желаемому проекту незнакомый кадр не приписывается.
    */
   #scopeOfEvent(message: LiveMessage): string {
     const sessionId = sessionIdOf(message);
     const known = sessionId.length > 0 ? this.#store.chat(sessionId) : undefined;
     if (known) return scopeKeyOfProjectId(known.projectId);
-    return this.#currentProjectId === null ? PERSONAL_SCOPE_KEY : projectScopeKey(this.#currentProjectId);
+    return scopeKeyOfProjectId(this.#visibleArea());
+  }
+
+  /** Видимая фактическая область: подписка, а при недостоверной эпохе — подтверждённая. */
+  #visibleArea(): string | null {
+    return this.#membership.kind === 'joined'
+      ? this.#membership.projectId
+      : this.#confirmedProjectId;
   }
 
   #applyEvent(message: LiveMessage, scopeKey: string): void {
@@ -261,7 +618,7 @@ export class CatalogLive {
       // Неизвестный кадр: что изменилось вне наблюдаемых строк — неизвестно,
       // поэтому все загруженные scope честно помечаются stale и видимый сверяется.
       this.#store.invalidateAllLoaded();
-      this.#scheduleReconcile(this.#currentScopeKey());
+      this.#scheduleReconcile(scopeKeyOfProjectId(this.#visibleArea()));
       return;
     }
     if (message.sessionId.length === 0) return; // групповая рассылка без id чата — не строка каталога
@@ -294,10 +651,6 @@ export class CatalogLive {
     return known ? scopeKeyOfProjectId(known.projectId) : fallbackScopeKey;
   }
 
-  #currentScopeKey(): string {
-    return this.#currentProjectId === null ? PERSONAL_SCOPE_KEY : projectScopeKey(this.#currentProjectId);
-  }
-
   #scheduleReconcile(scopeKey: string): void {
     const existing = this.#reconcileTimers.get(scopeKey);
     if (existing) clearTimeout(existing);
@@ -311,29 +664,28 @@ export class CatalogLive {
   }
 
   async #onReconnected(): Promise<void> {
-    // Новое соединение не знает членства: rejoin, затем полная сверка — список
-    // проектов, текущий scope и personal; прочие scope — честно stale (их событий
-    // мы не видели).
+    // Новое соединение не знает членства: новая эпоха, rejoin пользователя, затем
+    // очередь доводит фактическую область до последней подтверждённой (или цели в полёте).
+    this.#bumpEpoch();
+    this.#membership = { kind: 'none' };
     try {
-      await this.#hub.joinUser(this.#userId);
-      if (this.#currentProjectId !== null) {
-        await this.#hub.joinProject(this.#currentProjectId);
-        this.#joinedProjectId = this.#currentProjectId;
-      }
+      await this.#ensureReady();
     } catch {
       this.#store.invalidateAllLoaded();
       return;
     }
     await this.#loadProjects();
     await this.#loadScope(PERSONAL_SCOPE_KEY);
-    if (this.#currentProjectId !== null) {
-      await this.#loadScope(projectScopeKey(this.#currentProjectId));
-    }
     for (const scopeKey of this.#store.scopeKeys()) {
       const state = this.#store.scopeState(scopeKey);
-      if (state?.loaded && scopeKey !== PERSONAL_SCOPE_KEY && scopeKey !== this.#currentScopeKey()) {
+      if (state?.loaded && scopeKey !== PERSONAL_SCOPE_KEY && scopeKey !== scopeKeyOfProjectId(this.#confirmedProjectId)) {
         this.#store.markScopeStale(scopeKey, true);
       }
     }
+    if (this.#goal === null) {
+      const target = this.#confirmedProjectId;
+      if (!this.#matches(target)) this.#goal = deferredGoal(target, false); // восстановление без вызывающего
+    }
+    void this.#pump();
   }
 }

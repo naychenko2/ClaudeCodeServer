@@ -236,8 +236,10 @@ export type LiveSession = {
   /**
    * Открыть чат; `sameChat` — этот чат был открыт и раньше: лента осталась его
    * (строки живого хода в ней), и вызывающий не печатает историю заново.
+   * `seeded` (CLI-W3-2) — лента уже содержит полную историю этого открытия: вызывающий
+   * не печатает её хвост (printOpened), иначе записи оказались бы в ленте дважды.
    */
-  open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean } | null>;
+  open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean; seeded?: boolean } | null>;
   /**
    * Применить ответ смены настроек этого же чата (CLI-W2-2): модель/режим/собеседник
    * обновляются из ответа сервера, без повторного open — лента, очередь и JoinSession
@@ -479,6 +481,70 @@ export function userMessageLabel(message: UserMessageOrigin): string {
   if (!isServiceMessage(message)) return 'Вы: ';
   const from = message.senderChatName;
   return typeof from === 'string' && from !== '' ? `Из «${from}»: ` : 'Авто: ';
+}
+
+/**
+ * Стиль строки реплики (CLI-W3-3): тон ленты определяется там, где известен смысл, —
+ * реплика человека несёт стиль 'userMessage' (в ленте — роль userMessage темы), служебный
+ * доклад — обычная строка. Различает тот же признак, что и подпись (isServiceMessage):
+ * рендер строку по тексту не распознаёт.
+ */
+export function userMessageStyle(message: UserMessageOrigin): RendererStyle {
+  return isServiceMessage(message) ? 'plain' : 'userMessage';
+}
+
+/**
+ * Записи истории → строки ленты (CLI-W3-2): ОДНА разметка для снимка в ленту TUI и для
+ * печати /history (terminal/commands.ts printHistory). Строки ровно те, что печатались
+ * в REPL с S2 ('Вы: '/'Ответ: '/'· инструмент:'/'· итог:', 'Ошибка хода:'), — лента
+ * открытого чата и срез /history говорят об одних записях одно и то же. Неизвестный
+ * kind — без строки (тот же смысл, что default в printHistory: не ошибка и не падение).
+ */
+type HistoryFeedLine = Extract<FeedLine, { kind: 'print' } | { kind: 'error' }>;
+
+export function historyFeedLines(history: readonly StoredMessage[]): HistoryFeedLine[] {
+  const out: HistoryFeedLine[] = [];
+  for (const item of history) {
+    // Форма записи проверена только типом (readHistory не разбирает поля) — поля
+    // читаются с запасным значением, как в printHistory.
+    if (!isRecord(item)) continue;
+    switch (item.kind) {
+      case 'user_message':
+        out.push({ kind: 'print', text: `${userMessageLabel(item)}${textOf(item.text)}`, style: userMessageStyle(item) });
+        break;
+      case 'text':
+        out.push({ kind: 'print', text: `Ответ: ${textOf(item.text)}`, style: 'plain' });
+        break;
+      case 'tool_use': {
+        const name = typeof item.name === 'string' ? item.name : '—';
+        out.push({ kind: 'print', text: `· инструмент: ${name}`, style: 'plain' });
+        break;
+      }
+      case 'result': {
+        const subtype = typeof item.subtype === 'string' ? item.subtype : '—';
+        out.push({ kind: 'print', text: `· итог: ${subtype}`, style: 'plain' });
+        break;
+      }
+      case 'error':
+        out.push({ kind: 'error', text: `Ошибка хода: ${textOf(item.text)}` });
+        break;
+      case 'interrupted':
+        out.push({ kind: 'print', text: '· ход остановлен пользователем', style: 'plain' });
+        break;
+      case 'session_started': {
+        const model = typeof item.model === 'string' ? item.model : '—';
+        const mode = typeof item.mode === 'string' ? item.mode : '—';
+        out.push({ kind: 'print', text: `· ход: ${model} · ${mode}`, style: 'muted' });
+        break;
+      }
+      case 'thinking':
+        out.push({ kind: 'print', text: '· размышление (свёрнуто)', style: 'muted' });
+        break;
+      default:
+        break;
+    }
+  }
+  return out;
 }
 
 /**
@@ -965,7 +1031,7 @@ export class ChatSessionController implements LiveSession {
    * `sameChat` — тот же чат открыт повторно: лента осталась его, и вызывающий не печатает
    * историю заново (решение доработки b5361b00 — см. openThroughLive в commands.ts).
    */
-  async open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean } | null> {
+  async open(session: SessionDto): Promise<{ history: StoredMessage[]; sameChat: boolean; seeded: boolean } | null> {
     const epoch = ++this.epoch;
     const previous = this.sessionId;
     const sameChat = previous === session.id;
@@ -1036,11 +1102,21 @@ export class ChatSessionController implements LiveSession {
       const history = await this.readHistory(session);
       if (epoch !== this.epoch) return null;
       this.applySnapshotKeys(history);
+      // Лента feed-backed вида (TUI) получает полную историю сама, до сброса живого
+      // буфера: TUI читает snapshot().feed напрямую, а печать вызывающего давала бы в
+      // ленте только хвост (дефект репро CLI-W3-1: 4 строки из 60). Ключи дедупа уже
+      // применены выше — живые кадры окна загрузки не дублируют seeded-записи.
+      // Путь презентера (REPL) не тронут: там историю печатает вызывающий (printOpened),
+      // и лента её не заполняется — прежний текстовый вывод остаётся прежним.
+      const seedFeed = this.feedBackedOutput && !sameChat && history.length > 0;
+      if (seedFeed) {
+        for (const line of historyFeedLines(history)) this.emit(line);
+      }
       // Строку открытого чата печатает вызывающий (openThroughLive → contextChanged):
       // сам open остаётся без вывода — снимок печатается один раз и в своём порядке.
       // Вид при этом сменился (новый sessionId, пустая лента и очередь) — кадр без строк.
       this.publishState();
-      return { history, sameChat };
+      return { history, sameChat, seeded: seedFeed };
     } catch (err) {
       if (epoch === this.epoch) {
         this.buffering = false;
@@ -1128,7 +1204,7 @@ export class ChatSessionController implements LiveSession {
     this.turns.enter(sessionId);
     if (outcome === 'started') {
       // Отправитель своей реплики с сервера не получает (senderConnectionId) — печатаем сами.
-      this.printLine(`Вы: ${trimmed}`);
+      this.printLine(`Вы: ${trimmed}`, 'userMessage');
       this.flushOut();
       return;
     }
@@ -1711,7 +1787,7 @@ export class ChatSessionController implements LiveSession {
         // auto/senderChatName, а не по наличию метки времени (см. isServiceMessage).
         if (this.markUserMessage(message)) {
           const wasQueued = this.dropPending(message.text);
-          this.printLine(`${userMessageLabel(message)}${message.text}`);
+          this.printLine(`${userMessageLabel(message)}${message.text}`, userMessageStyle(message));
           // Сообщение снялось из снимка очереди: остаток очереди — то, что ещё ждёт.
           if (wasQueued) this.renderPendingQueue();
         }

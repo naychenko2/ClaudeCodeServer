@@ -816,7 +816,10 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     if (context !== undefined) {
       context.openQueue = (source, isBusy) => { terminal.openQueue(source, isBusy); };
       // Тот же шов для стрелочного выбора списков (CLI-UI-3e): /use, /open, /talk без
-      // аргумента открывают окно в том же редакторе, что держит буфер.
+      // аргумента открывают окно в том же редакторе, что держит буфер. Это ровно его
+      // набор: таблица «команда → диалог» — контракт TUI, её отметку (dialogTable) REPL
+      // не ставит никогда (17cc4b83) — /projects, /chats, /persona, /model, /mode здесь
+      // остаются текстовыми списками с прежними подсказками.
       context.openList = <T,>(request: ListChoice<T>) => { terminal.openList(request); };
     }
     // В TTY-форме буфер и picker'ы держит редактор терминала: /help читает состояние него.
@@ -888,6 +891,7 @@ export async function startRepl(renderer: TerminalRenderer, options: ReplOptions
     context.openQueue = (source, isBusy) => { editor.openQueue(source, isBusy); };
     // Тот же шов выбора, что в raw-форме: /use, /open, /talk без аргумента открывают
     // стрелочный выбор в этом же редакторе (тот же TextPicker, та же клавиатура).
+    // И тот же его набор (17cc4b83): отметки таблицы REPL не ставит — её команды здесь текст.
     context.openList = <T,>(request: ListChoice<T>) => { editor.openList(request); };
   }
   // Та же замена, что в TTY-ветке: статичной строки входа нет; при живом контексте

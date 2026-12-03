@@ -250,7 +250,8 @@ test('lifecycle: resync сохраняет черновик, очередь и �
     await settle();
     for (let i = 0; i < 8; i += 1) h.wheel(60, 15, 'down');
     await settle();
-    const token = (line: string): string => /› (строка-ленты-\d+)/.exec(line)?.[1] ?? '';
+    // CLI-W3-3: строки ленты без маркера «› » — тонок сам текст строки.
+    const token = (line: string): string => /(строка-ленты-\d+)/.exec(line)?.[1] ?? '';
     const firstFeedToken = h.frame().map(token).find((t) => t.length > 0) ?? '';
     assert.ok(firstFeedToken.length > 0, 'после прокрутки в ленте нет ни одной строки');
 

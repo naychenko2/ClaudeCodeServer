@@ -211,7 +211,7 @@ async function runApp(serverUrl: string): Promise<void> {
     live: controller as never,
     registry,
     commandContext,
-    loader: { setProject: async () => {} },
+    loader: { setProject: async (projectId) => ({ outcome: 'applied', projectId }) },
     catalog: store,
     viewport: { width: process.stdout.columns ?? 80, height: process.stdout.rows ?? 24 },
     caps: resolveCapabilities().profile,

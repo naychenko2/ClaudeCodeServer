@@ -293,19 +293,27 @@ async function patchChild(page: Page) {
 function realErrors(errors: string[]): string[] {
   return errors.filter(e => !e.includes('ERR_NETWORK_CHANGED') && !e.includes('ERR_ABORTED'));
 }
-function failedOwnRequests(page: Page): string[] {
-  const own: string[] = [];
+/**
+ * Упавшие собственные запросы страницы: свои файлы (не /api/) упасть не должны.
+ * Подписка на КОНКРЕТНУЮ страницу — в тестах со своим контекстом на тему это cp/lp.
+ * Шум отмены навигации и обрыва соединения отбрасываем тем же правилом, что realErrors:
+ * иначе перезагрузки между итерациями дают ложный красный.
+ */
+function failedOwnRequests(page: Page, into: string[] = []): string[] {
   page.on('requestfailed', req => {
     const u = req.url();
-    if (u.startsWith(BASE) && !u.includes('/api/')) own.push(`${req.method()} ${u} — ${req.failure()?.errorText ?? ''}`);
+    const why = req.failure()?.errorText ?? '';
+    if (why.includes('ERR_ABORTED') || why.includes('ERR_NETWORK_CHANGED')) return;
+    if (u.startsWith(BASE) && !u.includes('/api/')) into.push(`${req.method()} ${u} — ${why}`);
   });
-  return own;
+  return into;
 }
 
 // ── 1. Полоса страницы фичи ─────────────────────────────────────────────────────────────
 
 test('полоса страницы фичи: линия, зазор черты, высота, запас кольца', async ({ page }) => {
   const errors = collectConsoleErrors(page);
+  const ownFailed = failedOwnRequests(page);
   const out: any = {};
   for (const theme of ['dark', 'light'] as const) {
     for (const width of [1280, 360] as const) {
@@ -317,13 +325,16 @@ test('полоса страницы фичи: линия, зазор черты,
   }
   console.log('STRIP-FEATURE', JSON.stringify(out));
   console.log('ERRORS', JSON.stringify(errors));
+  console.log('OWN-FAILED', JSON.stringify(ownFailed));
   expect(realErrors(errors), 'в консоли не должно быть ошибок').toEqual([]);
+  expect(ownFailed, 'свои файлы не должны падать').toEqual([]);
 });
 
 // ── 2. Полоса экрана этапа ───────────────────────────────────────────────────────────────
 
 test('полоса экрана этапа: линия, зазор черты, высота, запас кольца', async ({ page }) => {
   const errors = collectConsoleErrors(page);
+  const ownFailed = failedOwnRequests(page);
   await patchFeature(page);
   const out: any = {};
   for (const theme of ['dark', 'light'] as const) {
@@ -339,19 +350,24 @@ test('полоса экрана этапа: линия, зазор черты, �
   }
   console.log('STRIP-STAGE', JSON.stringify(out));
   console.log('ERRORS', JSON.stringify(errors));
+  console.log('OWN-FAILED', JSON.stringify(ownFailed));
   expect(realErrors(errors), 'в консоли не должно быть ошибок').toEqual([]);
+  expect(ownFailed, 'свои файлы не должны падать').toEqual([]);
 });
 
 // ── 3. Полоса окна настроек ребёнка ──────────────────────────────────────────────────────
 
 test('полоса окна настроек ребёнка: линия, зазор черты, высота, запас кольца', async ({ page }) => {
   const errors = collectConsoleErrors(page);
+  // Работа идёт на cp (свой контекст на тему), поэтому подписка — на каждую из них.
+  const ownFailed: string[] = [];
   const out: any = {};
 
   for (const theme of ['dark', 'light'] as const) {
     // Свой контекст на тему: меню аватара остаётся открытым между итерациями и мешает.
     const ctx = await page.context().browser()!.newContext({ viewport: { width: 1280, height: 900 } });
     const cp = await ctx.newPage();
+    failedOwnRequests(cp, ownFailed);
     await cp.addInitScript(t => localStorage.setItem('cc_token', t as string), token);
     await cp.addInitScript(() => {
       localStorage.setItem('cc_role', 'admin');
@@ -377,7 +393,9 @@ test('полоса окна настроек ребёнка: линия, заз�
 
   console.log('STRIP-CHILD', JSON.stringify(out));
   console.log('ERRORS', JSON.stringify(errors));
+  console.log('OWN-FAILED', JSON.stringify(ownFailed));
   expect(realErrors(errors), 'в консоли не должно быть ошибок').toEqual([]);
+  expect(ownFailed, 'свои файлы не должны падать').toEqual([]);
 });
 
 // ── 5. Чувствительность замера (проверка самого измерителя) ──────────────────────────────
@@ -451,11 +469,14 @@ function over(fg: string, bg: string): string {
 
 test('тумблер: включённый — кольцо фоном темы поверх accent-фона; выключенный — как было', async ({ page }) => {
   const errors = collectConsoleErrors(page);
+  // Тумблер живёт на lp (свой контекст на тему) — подписка на каждую из них.
+  const ownFailed: string[] = [];
   const out: any = {};
 
   for (const theme of ['dark', 'light'] as const) {
     const ctx = await page.context().browser()!.newContext({ viewport: { width: 1280, height: 900 } });
     const lp = await ctx.newPage();
+    failedOwnRequests(lp, ownFailed);
     await lp.addInitScript(t => localStorage.setItem('theme-mode', t), theme);
     await lp.goto(`${BASE}/?qa=${Date.now()}`);
     const sw = lp.locator('[role="switch"]').first();
@@ -499,5 +520,7 @@ test('тумблер: включённый — кольцо фоном темы 
 
   console.log('TOGGLE', JSON.stringify(out));
   console.log('ERRORS', JSON.stringify(errors));
+  console.log('OWN-FAILED', JSON.stringify(ownFailed));
   expect(realErrors(errors), 'в консоли не должно быть ошибок').toEqual([]);
+  expect(ownFailed, 'свои файлы не должны падать').toEqual([]);
 });

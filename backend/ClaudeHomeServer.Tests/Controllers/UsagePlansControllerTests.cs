@@ -129,6 +129,51 @@ public class UsagePlansControllerTests
         (await Snapshot(c)).GetProperty("plans").EnumerateArray().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task ВалютаНеUsd_Put400_ТекстCurrencyMismatch_ИПланНеСел() {
+        // Валюта плана вне разрешённой — отказ записи (400), а не запись с «разошедшимся»
+        // прогнозом: текстом наружу машинный код — по нему фронт подсвечивает поле валюты.
+        using var f = NewFactory();
+        var c = Admin(f);
+
+        var r = await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, currency: "RUB"));
+        r.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString()
+            .Should().Be("currency_mismatch");
+
+        // отвергнутый план не сел: стора нет вообще.
+        (await Snapshot(c)).GetProperty("plans").EnumerateArray().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ВалютаПуста_200_ИПрогнозПоРучномуОстатку_АНеВалютыРазошлись() {
+        // "" — «валюту не заявляли»: контроллер нормализует её до null до стора, прогноз
+        // идёт по ручному остатку. Мутация «убрать нормализацию/IsNullOrWhiteSpace» даёт
+        // здесь вердикт currency_mismatch.
+        using var f = NewFactory(new Dictionary<string, string?> {
+            // источник баланса на недоступном эндпоинте: баланса нет — остатка нет,
+            // как у «ОтказПровайдераБаланса» выше.
+            ["LlmProviders:deepseek:ApiKey"] = "test-key",
+            ["LlmProviders:deepseek:AnthropicBaseUrl"] = "http://127.0.0.1:1",
+            ["LlmProviders:deepseek:ApiBaseUrl"] = "http://127.0.0.1:1",
+            ["LlmProviders:deepseek:Balance"] = "deepseek",
+        });
+        var c = Admin(f);
+
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, remaining: 50, currency: "")))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var plan = FindPlan(await Snapshot(c), "deepseek");
+        plan.GetProperty("currency").ValueKind.Should().Be(JsonValueKind.Null,
+            "пустая валюта не хранится и не показывается как валюта \"\"");
+        plan.GetProperty("verdict").GetString().Should().NotBe("currency_mismatch",
+            "план валюту не заявлял — сравнивать не с чем");
+        plan.GetProperty("remaining").GetDouble().Should().Be(50);
+        plan.GetProperty("remainingSource").GetString().Should().Be("manual");
+    }
+
     // === GET без планов: пустой список + кандидаты (реестр и родная подписка) ===
 
     [Fact]

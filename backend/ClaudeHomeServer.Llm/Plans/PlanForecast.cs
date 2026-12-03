@@ -121,16 +121,19 @@ public static class PlanForecast
                 Verdict = plan.AutoRenew ? PlanVerdicts.Overdue : PlanVerdicts.NotRenewed,
             };
 
+        // Пустая валюта плана — валюта не заявлена (стор такие записи принимает):
+        // сравнивать не с чем — это не «разошлись», ниже.
         // Валюта баланса и плана — разные деньги: сумм нет, и вымышленных нет.
         if (plan.Unit == ProviderPlanUnits.Money
             && balanceRemaining is not null
-            && balanceCurrency is not null && plan.Currency is not null
+            && balanceCurrency is not null && !string.IsNullOrWhiteSpace(plan.Currency)
             && !string.Equals(balanceCurrency, plan.Currency, StringComparison.OrdinalIgnoreCase))
             return baseResult with { Verdict = PlanVerdicts.CurrencyMismatch };
 
         // План не в USD (записан до запрета): темп всегда измеряется в USD (Spend/balance) —
-        // вычитать его из лимита в другой валюте нельзя, арифметики нет.
-        if (plan.Unit == ProviderPlanUnits.Money && plan.Currency is not null
+        // вычитать его из лимита в другой валюте нельзя, арифметики нет. Пустая валюта —
+        // не «другая валюта»: план валюту не заявлял, остаток берётся как есть.
+        if (plan.Unit == ProviderPlanUnits.Money && !string.IsNullOrWhiteSpace(plan.Currency)
             && !string.Equals(plan.Currency, "USD", StringComparison.OrdinalIgnoreCase))
             return baseResult with { Verdict = PlanVerdicts.CurrencyMismatch };
 

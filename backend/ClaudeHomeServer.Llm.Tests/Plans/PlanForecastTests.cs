@@ -83,6 +83,37 @@ public class PlanForecastTests
         f.RatePerDay.Should().BeNull();
     }
 
+    [Fact]
+    public void Predict_ВалютаПуста_НечегоСравнивать_ПрогнозПоРучномуОстатку() {
+        // Пустая валюта — план её не заявлял (стор такие записи принимает): «разошлись» тут
+        // не про что — прогноз идёт по ручному остатку, как у плана без валюты.
+        var today = new DateOnly(2026, 12, 10);
+        var f = PlanForecast.Predict(
+            Plan(new DateOnly(2026, 12, 15), limit: 100, remaining: 20, currency: ""),
+            today, balanceRemaining: null, balanceCurrency: null, spent: 10, rateDays: 10);
+
+        f.Verdict.Should().NotBe(PlanVerdicts.CurrencyMismatch);
+        f.Remaining.Should().Be(20);
+        f.RemainingSource.Should().Be("manual");
+        // цикл 15.11–15.12: daysElapsed 25, daysLeft 5; темп 1/день → к оплате 15 из 100.
+        f.Verdict.Should().Be(PlanVerdicts.Ok);
+        f.RemainingAtPayment.Should().Be(15);
+    }
+
+    [Fact]
+    public void Predict_ВалютаПуста_БалансUSD_НеРазошлись_ОстатокПоБалансу() {
+        // Тот же класс по ветке «баланс против плана»: USD-баланс против плана без валюты —
+        // не конфликт валют, остаток берётся из баланса как обычно.
+        var today = new DateOnly(2026, 12, 10);
+        var f = PlanForecast.Predict(
+            Plan(new DateOnly(2026, 12, 15), limit: 100, currency: ""),
+            today, balanceRemaining: 70, balanceCurrency: "USD", spent: 10, rateDays: 10);
+
+        f.Verdict.Should().NotBe(PlanVerdicts.CurrencyMismatch);
+        f.Remaining.Should().Be(70);
+        f.RemainingSource.Should().Be("balance");
+    }
+
     // === Просрочка и непродление ===
 
     [Fact]

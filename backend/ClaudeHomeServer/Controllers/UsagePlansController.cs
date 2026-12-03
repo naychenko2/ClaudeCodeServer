@@ -75,7 +75,9 @@ public class UsagePlansController(ProviderPlanService plans, ProviderPlanStore s
             Key = key,
             DisplayName = req.DisplayName,
             Unit = unit,
-            Currency = req.Currency,
+            // Пустая строка валюты — «валюту не заявляли», а не валюта "": нормализуем до null
+            // до стора (стор "" принимает, а прогноз ниже сравнивал бы "" с USD).
+            Currency = string.IsNullOrWhiteSpace(req.Currency) ? null : req.Currency,
             Amount = req.Amount ?? 0,
             Period = period,
             NextPaymentDate = date,

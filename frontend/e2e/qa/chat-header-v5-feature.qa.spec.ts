@@ -60,7 +60,7 @@ test.beforeAll(async ({ playwright, baseURL }) => {
   keyFeatureTitle = `${PREFIX}имя эпика ${stamp}`;
   const r = await request.post('/api/tasks/start-feature', {
     headers: { Authorization: `Bearer ${token}`, 'X-Caller-Session-Id': keyChatId },
-    data: { projectId, title: keyFeatureTitle },
+    data: { projectId, title: keyFeatureTitle, briefText: `${PREFIX}бриф фикстуры для приёмки шапки чата` },
   });
   expect(r.ok(), `start-feature из чата с Coordinator должен пройти (${r.status()} ${await r.text()})`).toBeTruthy();
   keyFeatureId = (await r.json()).featureId as string;
@@ -115,8 +115,10 @@ test.afterAll(async () => {
 async function openChat(page: Page, url: string, width: number, theme: string) {
   await page.setViewportSize({ width, height: 900 });
   await page.context().addInitScript(tk => localStorage.setItem('cc_token', tk as string), token);
-  await page.evaluate(t => localStorage.setItem('theme-mode', t), theme);
-  await page.goto(url);
+  // Тему — init-скриптом: до goto документ about:blank, localStorage там недоступен (SecurityError)
+  await page.context().addInitScript(t => localStorage.setItem('theme-mode', t as string), theme);
+  // Переход только по хэшу не перечитывает диплинк — грузим документ заново
+  await page.goto(`/?qa=${Date.now()}${url}`);
   await page.locator('[data-testid="chat-title"]').waitFor({ state: 'visible', timeout: 60_000 });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
@@ -130,11 +132,19 @@ function measureHeader(page: Page) {
     const title = document.querySelector('[data-testid="chat-title"]') as HTMLElement | null;
     if (!panel || !title) return null;
     let header: HTMLElement | null = null;
-    for (const el of panel.querySelectorAll('div')) {
-      const mh = getComputedStyle(el).minHeight;
-      if (mh === '56px' || mh === '76px') { header = el; break; }
+    // Шапка — ближайший предок заголовка высотой ≥56 px (в продукте высота держится
+    // содержимым: min-height 76/56 не выставляется, признак искал композер).
+    for (let el = title.parentElement; el && el !== panel && el !== document.body; el = el.parentElement) {
+      if (el.getBoundingClientRect().height >= 56) { header = el; break; }
     }
     if (!header) return null;
+    const effectiveBg = (el: Element | null): string => {
+      for (let e = el; e; e = e.parentElement) {
+        const c = getComputedStyle(e).backgroundColor;
+        if (c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') return c;
+      }
+      return 'rgb(255, 255, 255)';
+    };
     const rect = (e: Element) => e.getBoundingClientRect();
     const overlap = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
     const overflows = (e: Element) => e.scrollWidth > e.clientWidth + 1;
@@ -171,7 +181,7 @@ function measureHeader(page: Page) {
     const luminance = (color: string) => channels(color).map(b => b / 255)
       .map(s => s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4)
       .reduce((sum, s, i) => sum + s * [0.2126, 0.7152, 0.0722][i], 0);
-    const bgL = luminance(getComputedStyle(header).backgroundColor);
+    const bgL = luminance(effectiveBg(header));
     const tl = luminance(getComputedStyle(title).color);
     const ratio = (Math.max(tl, bgL) + 0.05) / (Math.min(tl, bgL) + 0.05);
     return { height: hr.height, edgeH, hasMeta: !!meta, hasEdge: !!edge, smallTargets, crossings, ratio, failures };

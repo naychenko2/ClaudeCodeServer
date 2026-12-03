@@ -19,7 +19,8 @@ import { api, collectConsoleErrors, login, seed, type Api } from './helpers';
 
 const PREFIX = 'qa-chv5-';
 
-test.describe.configure({ mode: 'serial' });
+// QA: не serial — падение одного кейса не должно отменять остальные измерения
+test.describe.configure({ mode: 'default' });
 
 let request: APIRequestContext;
 let token: string;
@@ -66,8 +67,11 @@ test.afterAll(async () => {
 async function openChat(page: Page, url: string, width: number, theme: string) {
   await page.setViewportSize({ width, height: 900 });
   await page.context().addInitScript(tk => localStorage.setItem('cc_token', tk as string), token);
-  await page.evaluate((t) => localStorage.setItem('theme-mode', t), theme);
-  await page.goto(url);
+  // Тему — init-скриптом: до goto документ about:blank, localStorage там недоступен (SecurityError)
+  await page.context().addInitScript(t => localStorage.setItem('theme-mode', t as string), theme);
+  // Переход только по хэшу не перечитывает диплинк (#/chats/{id} остаётся списком) —
+  // поэтому грузим документ заново: query перед хэшем даёт полную перезагрузку страницы
+  await page.goto(`/?qa=${Date.now()}${url}`);
   await page.locator('[data-testid="chat-title"]').waitFor({ state: 'visible', timeout: 60_000 });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
@@ -89,12 +93,21 @@ async function measureHeader(page: Page) {
     const panel = document.querySelector('[data-testid="chat-panel"]');
     const title = document.querySelector('[data-testid="chat-title"]') as HTMLElement | null;
     if (!panel || !title) return null;
+    // Шапка — ближайший предок заголовка высотой ≥56 px (в продукте высота держится
+    // содержимым: min-height 76/56 не выставляется, признак искал композер).
     let header: HTMLElement | null = null;
-    for (const el of panel.querySelectorAll('div')) {
-      const mh = getComputedStyle(el).minHeight;
-      if (mh === '56px' || mh === '76px') { header = el; break; }
+    for (let el = title.parentElement; el && el !== panel && el !== document.body; el = el.parentElement) {
+      if (el.getBoundingClientRect().height >= 56) { header = el; break; }
     }
     if (!header) return null;
+    // Фактический фон шапки: её own background может быть прозрачным — идём вверх
+    const effectiveBg = (el: Element | null): string => {
+      for (let e = el; e; e = e.parentElement) {
+        const c = getComputedStyle(e).backgroundColor;
+        if (c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') return c;
+      }
+      return 'rgb(255, 255, 255)';
+    };
     const rect = (e: Element) => e.getBoundingClientRect();
     const overlap = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
     const overflows = (e: Element) => e.scrollWidth > e.clientWidth + 1;
@@ -104,8 +117,16 @@ async function measureHeader(page: Page) {
     const meta = header.querySelector('[data-testid="chat-meta"]');
     if (meta && overflows(meta)) failures.push('переполнение мета-строки');
     if (getComputedStyle(title).whiteSpace !== 'nowrap') failures.push('заголовок переносится');
-    if (meta && getComputedStyle(meta).whiteSpace !== 'nowrap') failures.push('мета переносится');
-    const bgL = luminance(getComputedStyle(header).backgroundColor);
+    // Мета — flex-ряд: перенос проверяем по факту (вторая строка/перенос текста),
+    // а не по whiteSpace контейнера: у flex-контейнера он всегда normal.
+    if (meta) {
+      const mr = rect(meta);
+      const kids = [...meta.children].map(c => rect(c));
+      const maxKidH = kids.length ? Math.max(...kids.map(k => k.height)) : 0;
+      if (getComputedStyle(meta).flexWrap !== 'nowrap') failures.push('мета переносится');
+      if (kids.length && mr.height > maxKidH + 2) failures.push('мета переносится');
+    }
+    const bgL = luminance(effectiveBg(header));
     const tl = luminance(getComputedStyle(title).color);
     const ratio = (Math.max(tl, bgL) + 0.05) / (Math.min(tl, bgL) + 0.05);
     // Цели идентичности (аватар/стек): ≥40×40 и без пересечений с другими целями шапки
@@ -132,59 +153,59 @@ for (const width of [1280, 390]) {
 
       // Именованный чат проекта: заголовок — имя, мета — проект; высота и геометрия по макету
       await openChat(page, `/#/project/${projectId}/chat/${namedChatId}`, width, theme);
-      await expect(page.locator('[data-testid="chat-title"]')).toHaveText(`${PREFIX}именованный`);
+      await expect.soft(page.locator('[data-testid="chat-title"]')).toHaveText(`${PREFIX}именованный`);
       const m1 = await measureHeader(page);
-      expect(m1, 'шапка найдена').toBeTruthy();
-      expect(m1!.height, `фактическая высота ≥ ${width === 390 ? 56 : 76} px`).toBeGreaterThanOrEqual(width === 390 ? 56 : 76);
-      expect(m1!.failures, 'геометрия').toEqual([]);
-      expect(m1!.ratio, 'контраст заголовка на фоне шапки ≥4,5:1').toBeGreaterThanOrEqual(4.5);
-      expect(m1!.crossings, 'пересекающихся целей нет').toBe(0);
-      expect(m1!.smallTargets, 'цели идентичности ≥40×40').toBe(0);
+      expect.soft(m1, 'шапка найдена').toBeTruthy();
+      expect.soft(m1!.height, `фактическая высота ≥ ${width === 390 ? 56 : 76} px`).toBeGreaterThanOrEqual(width === 390 ? 56 : 76);
+      expect.soft(m1!.failures, 'геометрия').toEqual([]);
+      expect.soft(m1!.ratio, 'контраст заголовка на фоне шапки ≥4,5:1').toBeGreaterThanOrEqual(4.5);
+      expect.soft(m1!.crossings, 'пересекающихся целей нет').toBe(0);
+      expect.soft(m1!.smallTargets, 'цели идентичности ≥40×40').toBe(0);
       // Проект — в мета-строке на обеих ширинах (Д5)
-      expect(m1!.hasMeta, 'проектный чат имеет мета-строку').toBe(true);
-      await expect(page.locator('[data-testid="chat-project-id"]')).toContainText(`${PREFIX}p-`);
+      expect.soft(m1!.hasMeta, 'проектный чат имеет мета-строку').toBe(true);
+      await expect.soft(page.locator('[data-testid="chat-project-id"]')).toContainText(`${PREFIX}p-`);
 
       // Теги: на 1280 — в мета-строке; на 390 лишние уступают (Д5), строка не переносится
       await openChat(page, `/#/project/${projectId}/chat/${taggedChatId}`, width, theme);
       const tags = page.locator('[data-testid="chat-tag"]');
       if (width === 390) {
-        expect(await tags.locator('[data-tag-extra]').count(), 'на 390 лишних тегов нет').toBe(0);
+        expect.soft(await tags.locator('[data-tag-extra]').count(), 'на 390 лишних тегов нет').toBe(0);
       } else {
-        expect(await tags.count(), 'на 1280 теги в мета-строке').toBeGreaterThanOrEqual(2);
+        expect.soft(await tags.count(), 'на 1280 теги в мета-строке').toBeGreaterThanOrEqual(2);
       }
       const m2 = await measureHeader(page);
-      expect(m2!.failures, 'геометрия с тегами').toEqual([]);
-      expect(m2!.ratio).toBeGreaterThanOrEqual(4.5);
+      expect.soft(m2!.failures, 'геометрия с тегами').toEqual([]);
+      expect.soft(m2!.ratio).toBeGreaterThanOrEqual(4.5);
 
       // Архивный чат: действующая служебная метка «В архиве»
       await openChat(page, `/#/project/${projectId}/chat/${archivedChatId}`, width, theme);
-      await expect(page.locator('[data-testid="chat-meta"]')).toContainText('В архиве');
+      await expect.soft(page.locator('[data-testid="chat-meta"]')).toContainText('В архиве');
       const m3 = await measureHeader(page);
-      expect(m3!.failures, 'геометрия архивного чата').toEqual([]);
+      expect.soft(m3!.failures, 'геометрия архивного чата').toEqual([]);
 
       // Чат с персоной (возврат R-Ф1, Major 1): слот идентичности в живом замере —
       // цель ≥40×40 (достроена паддингом, визуальный аватар 28), ряд без переполнения,
       // пересечений целей нет; метa и контраст заголовка — как в проектном чате
       await openChat(page, `/#/project/${projectId}/chat/${personaChatId}`, width, theme);
-      await expect(page.locator('[data-testid="chat-title"]')).toHaveText(`${PREFIX}персонный`);
+      await expect.soft(page.locator('[data-testid="chat-title"]')).toHaveText(`${PREFIX}персонный`);
       const m5 = await measureHeader(page);
-      expect(m5, 'шапка чата с персоной найдена').toBeTruthy();
-      expect(m5!.height, `фактическая высота ≥ ${width === 390 ? 56 : 76} px`).toBeGreaterThanOrEqual(width === 390 ? 56 : 76);
-      expect(m5!.failures, 'геометрия чата с персоной').toEqual([]);
-      expect(m5!.smallTargets, 'цель идентичности в чате с персоной ≥40×40').toBe(0);
-      expect(m5!.crossings, 'пересекающихся целей нет').toBe(0);
-      expect(m5!.ratio, 'контраст заголовка в чате с персоной ≥4,5:1').toBeGreaterThanOrEqual(4.5);
-      expect(m5!.hasMeta, 'проектный чат с персоной имеет мета-строку').toBe(true);
+      expect.soft(m5, 'шапка чата с персоной найдена').toBeTruthy();
+      expect.soft(m5!.height, `фактическая высота ≥ ${width === 390 ? 56 : 76} px`).toBeGreaterThanOrEqual(width === 390 ? 56 : 76);
+      expect.soft(m5!.failures, 'геометрия чата с персоной').toEqual([]);
+      expect.soft(m5!.smallTargets, 'цель идентичности в чате с персоной ≥40×40').toBe(0);
+      expect.soft(m5!.crossings, 'пересекающихся целей нет').toBe(0);
+      expect.soft(m5!.ratio, 'контраст заголовка в чате с персоной ≥4,5:1').toBeGreaterThanOrEqual(4.5);
+      expect.soft(m5!.hasMeta, 'проектный чат с персоной имеет мета-строку').toBe(true);
 
       // Личный чат без имени: «Новый чат»; без проекта/тегов — мета пустая, второй строки
       // нет, заголовок центрирован по вертикали (Д6)
       await openChat(page, `/#/chats/${personalChatId}`, width, theme);
-      await expect(page.locator('[data-testid="chat-title"]')).toHaveText('Новый чат');
+      await expect.soft(page.locator('[data-testid="chat-title"]')).toHaveText('Новый чат');
       const m4 = await measureHeader(page);
-      expect(m4!.hasMeta, 'без видимой меты второй строки нет').toBe(false);
-      expect(m4!.centerDeviation, 'заголовок центрирован (≤1 px)').not.toBeNull();
-      expect(m4!.centerDeviation!).toBeLessThanOrEqual(1);
-      expect(m4!.ratio, 'цвет без проекта (C.textHeading) контрастен').toBeGreaterThanOrEqual(4.5);
+      expect.soft(m4!.hasMeta, 'без видимой меты второй строки нет').toBe(false);
+      expect.soft(m4!.centerDeviation, 'заголовок центрирован (≤1 px)').not.toBeNull();
+      expect.soft(m4!.centerDeviation!).toBeLessThanOrEqual(1);
+      expect.soft(m4!.ratio, 'цвет без проекта (C.textHeading) контрастен').toBeGreaterThanOrEqual(4.5);
 
       expect(errors, 'ошибок консоли нет').toEqual([]);
     });
@@ -205,7 +226,7 @@ test('смена системной темы ОС пересчитывает т�
   const cyanChatId = (await seeded.session(cyanProject.id, `${PREFIX}циан`)).id;
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.context().addInitScript(tk => localStorage.setItem('cc_token', tk as string), token);
-  await page.evaluate(() => localStorage.setItem('theme-mode', 'system'));
+  await page.context().addInitScript(() => localStorage.setItem('theme-mode', 'system'));
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto(`/#/project/${cyanProject.id}/chat/${cyanChatId}`);
   await page.locator('[data-testid="chat-title"]').waitFor({ state: 'visible', timeout: 60_000 });
@@ -238,12 +259,22 @@ test('мутация эталона: подмена цвета заголовк�
       .map(s => s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4)
       .reduce((sum, s, i) => sum + s * [0.2126, 0.7152, 0.0722][i], 0);
     const title = document.querySelector('[data-testid="chat-title"]') as HTMLElement;
-    const header = ([...document.querySelectorAll('[data-testid="chat-panel"] div')] as HTMLElement[])
-      .find(el => ['56px', '76px'].includes(getComputedStyle(el).minHeight))!;
+    const panel = document.querySelector('[data-testid="chat-panel"]')!;
+    let header: HTMLElement | null = null;
+    for (let el = title.parentElement; el && el !== panel && el !== document.body; el = el.parentElement) {
+      if (el.getBoundingClientRect().height >= 56) { header = el; break; }
+    }
+    const effectiveBg = (el: Element | null): string => {
+      for (let e = el; e; e = e.parentElement) {
+        const c = getComputedStyle(e).backgroundColor;
+        if (c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') return c;
+      }
+      return 'rgb(255, 255, 255)';
+    };
     const prev = title.style.color;
-    title.style.color = getComputedStyle(header).backgroundColor;
+    title.style.color = effectiveBg(header);
     const t = luminance(getComputedStyle(title).color);
-    const b = luminance(getComputedStyle(header).backgroundColor);
+    const b = luminance(effectiveBg(header));
     const r = (Math.max(t, b) + 0.05) / (Math.min(t, b) + 0.05);
     title.style.color = prev;
     return r;

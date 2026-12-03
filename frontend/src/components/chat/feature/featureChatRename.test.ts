@@ -6,7 +6,9 @@
 //     получает тот же запрос, а не второй; после ответа пара свободна; ДРУГОЙ чат той же
 //     фичи — отдельный запрос (проверка пары по chatId И featureId);
 //   • отказ — результат-отказ с текстом по коду бэка, не исключение: 409/403/офлайн
-//     различимы, «ложного успеха» нет;
+//     различимы, «ложного успеха» нет. Тексты ОТКАЗОВ сверяются литералами, а не ссылкой
+//     на таблицу реализации: «отказы различимы по причине» — утверждение о самих текстах,
+//     сверка с таблицей её не проверяет (таблица и при смешении кодов осталась бы «зеленой»);
 //   • isSameRenamePair — ответ старой пары не применим к новому чату.
 //
 // Окружение node: индекс — через тестовый шов __test.setIndex, api.tasks — мок (сети нет).
@@ -16,12 +18,15 @@
 //  • «нет блокировки повтора» — убрать возврат running в requestFeatureChatRename →
 //    «повторный подтверждение до ответа — один запрос» красный;
 //  • «отказ без текста кода» — убрать lookup RENAME_FEATURE_REFUSALS → «409
-//    feature_title_conflict различается» красный.
+//    feature_title_conflict различается» красный;
+//  • «смешать тексты отказов» — в RENAME_FEATURE_REFUSALS заменить текст invalid_feature_title
+//    на текст feature_title_conflict → «400 invalid_feature_title» красный (буквальный
+//    текст в тесте — независимая проверка различимости, а не сверка с таблицей).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   featureChatRenameKeyOf, isSameRenamePair, requestFeatureChatRename,
-  RENAME_FEATURE_REFUSALS, renameFeatureRefusal, __test as renameTest,
+  renameFeatureRefusal, __test as renameTest,
 } from './featureChatRename';
 import { __test as featuresIndexTest } from '../../../lib/featuresIndex';
 import { api } from '../../../lib/api';
@@ -125,22 +130,25 @@ describe('requestFeatureChatRename: одна запрос-полёт на пар
 });
 
 describe('отказ — видимый и различимый, не исключение', () => {
+  // Тексты сверяются ЛИТЕРАЛАМИ: это проверка «отказы различимы по причине» — о самих
+  // текстах, независимая от таблицы реализации (Ф3-д: сверка с таблицей свою декларацию
+  // не проверяла — при смешении текстов в таблице тесты оставались «зелёными»)
   it('409 feature_title_conflict: текст про изменившееся имя — не общий', async () => {
     renameMock.mockRejectedValueOnce(Object.assign(new Error('server'), { status: 409, body: { code: 'feature_title_conflict', error: 'title conflict' } }));
     const r = await requestFeatureChatRename({ chatId: 'c1', featureId: 'f1', expectedTitle: 'Имя' }, 'Новое');
-    expect(r).toEqual({ ok: false, error: RENAME_FEATURE_REFUSALS.feature_title_conflict });
+    expect(r).toEqual({ ok: false, error: 'Название фичи уже изменилось — обновите и повторите' });
   });
 
   it('400 invalid_feature_title: «Недопустимое имя» — отдельный текст, не смешан с конфликтом', async () => {
     renameMock.mockRejectedValueOnce(Object.assign(new Error('server'), { status: 400, body: { code: 'invalid_feature_title', error: 'bad title' } }));
     const r = await requestFeatureChatRename({ chatId: 'c1', featureId: 'f1', expectedTitle: 'Имя' }, '   ');
-    expect(r).toEqual({ ok: false, error: RENAME_FEATURE_REFUSALS.invalid_feature_title });
+    expect(r).toEqual({ ok: false, error: 'Недопустимое имя' });
   });
 
   it('409 feature_chat_not_bound: «только из однозначного ключевого чата» — отдельный текст', async () => {
     renameMock.mockRejectedValueOnce(Object.assign(new Error('server'), { status: 409, body: { code: 'feature_chat_not_bound', error: 'not bound' } }));
     const r = await requestFeatureChatRename({ chatId: 'c1', featureId: 'f1', expectedTitle: 'Имя' }, 'Новое');
-    expect(r).toEqual({ ok: false, error: RENAME_FEATURE_REFUSALS.feature_chat_not_bound });
+    expect(r).toEqual({ ok: false, error: 'Имя фичи меняется только из её однозначного ключевого чата' });
   });
 
   it('403 без знакомого кода: серверный текст как есть', async () => {

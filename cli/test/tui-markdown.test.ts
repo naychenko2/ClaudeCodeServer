@@ -88,8 +88,9 @@ test('списки, fenced code и ссылка «текст <URL>» без OSC8
   ]), 60);
   const lines = rows.map(feedRowText);
   const plain = lines.join('\n');
-  assert.ok(lines.some((line) => line.startsWith('› - первый пункт')), `пункт списка без маркера: ${JSON.stringify(lines)}`);
-  assert.ok(lines.some((line) => line.startsWith('› - ')), 'второй пункт списка потерян');
+  // CLI-W3-3: print без маркера — строка начинается с содержимого.
+  assert.ok(lines.some((line) => line.startsWith('- первый пункт')), `пункт списка с маркером: ${JSON.stringify(lines)}`);
+  assert.ok(lines.some((line) => line.startsWith('- ')), 'второй пункт списка потерян');
   assert.ok(hasStyled(spansOf(rows), 'второй', Attr.bold), 'bold внутри списка не окрасился');
   assert.ok(plain.includes('const a = 1;'), 'fenced code потерян');
   assert.ok(!plain.includes('```'), 'рамки ``` остались в выводе');
@@ -144,7 +145,8 @@ test('дельта, разрезанная внутри ** и backticks, пос�
     { kind: 'stream', text: 'д внутри` конец' },
     { kind: 'endStream' },
   ]), 60);
-  // Сравнение без префикса строки: у потока «│ », у print «› » — разный тон, тот же рендер.
+  // Сравнение без префикса строки: у потока «│ », у print префикса нет (CLI-W3-3) —
+  // span'ы с позиции 1 у обоих: разный тон, тот же рендер.
   const body = (rows: FeedRow[]): FeedSpan[][] => rows.map((row) => row.spans.slice(1));
   assert.deepEqual(body(parted), body(whole), "склейка дельт изменила span'ы (текст/attrs/границы)");
 });

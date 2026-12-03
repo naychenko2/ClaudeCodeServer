@@ -12,7 +12,13 @@ import { sanitizeForTerminal } from './sanitize.ts';
 // существующих потребителей (permissions.ts, тесты).
 export { sanitizeForTerminal };
 
-export type RendererStyle = 'plain' | 'muted' | 'error' | 'success' | 'command' | 'selected';
+/**
+ * Словарь смыслов строки (общий для REPL и ленты). 'userMessage' (CLI-W3-3) — реплика
+ * человека: различает её источник (controller.userMessageStyle), а не рендер по строке.
+ * В REPL стиль ничего не добавляет: метку «Вы: » несёт сам текст, как печаталось всегда;
+ * в ленте TUI по нему строка получает фон/цвет роли userMessage (tui/jsvision/theme.ts).
+ */
+export type RendererStyle = 'plain' | 'muted' | 'error' | 'success' | 'command' | 'selected' | 'userMessage';
 
 /**
  * Зона ввода raw-REPL: подсказка и строка живут на экране между нажатиями. Внешняя
@@ -56,6 +62,9 @@ const PREFIX: Record<RendererStyle, string> = {
   command: '',
   // Выбранная строка всплывающей подсказки: знак, а не цвет — вывод остаётся текстом.
   selected: '> ',
+  // Реплика человека: метку «Вы: » несёт текст (userMessageLabel), префикса нет —
+  // REPL-вывод строки не меняется; различие видно ленте TUI через роль темы.
+  userMessage: '',
 };
 
 export class TerminalRenderer {

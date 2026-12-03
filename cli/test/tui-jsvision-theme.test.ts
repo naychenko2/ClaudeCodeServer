@@ -1,4 +1,4 @@
-// CLI-W2-4: цветовые роли и контраст темы @jsvision (AI Home).
+// CLI-W2-4 + CLI-W3-7: цветовые роли и контраст темы @jsvision (AI Home).
 //
 // Что проверяет файл:
 // 1. каждое значение карты ролей — ровно существующий токен --c-* theme.css
@@ -7,12 +7,17 @@
 //    зафиксированных в docs/mockups/cli-tui-proto/jsvision-analysis.md: statusWarningText
 //    светлой темы (янтарного текста ≥5,2 на карточном фоне в существующих токенах нет —
 //    AA пройдена, смысл несёт маркер) и приглушённых текстов (muted-строка ленты и
-//    placeholder поля — служебные, не статусные, всегда дублированы текстом/позицией);
+//    placeholder поля — служебные, не статусные, всегда дублированы текстом/позицией).
+//    Для новых пар CLI-W3-7 (visual-language.md) исключений нет: все ≥5,2:1 в обеих
+//    темах, включая знак ◐ на выбранной/фокусной строке — он наследует цвет текста
+//    своей заливки, а это пары listSelected/listFocused, уже в таблице;
 // 3. статусные роли различимы между собой и с основным текстом, а warningText/dangerText
 //    библиотеки держат те же значения, что наши статусные роли (путь Text severity и
 //    путь ленты не разъезжаются);
 // 4. статусная строка ленты сохраняет текстовый маркер ('! ', '✓ ', '· ') — цвет никогда
-//    не единственный носитель.
+//    не единственный носитель;
+// 5. графический разделитель секций (navSectionDivider) — в карте и не текстовая пара:
+//    его проверка — существование роли, контраст к нему не применяется.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -89,13 +94,23 @@ const PAIRS: Record<'light' | 'dark', RolePair[]> = {
     { role: 'inputSelected', fg: 'c-text-primary', bg: 'c-bg-inset', min: 5.2 },
     { role: 'inputPlaceholder', fg: 'c-text-muted', bg: 'c-bg-inset', min: 2.0, why: 'placeholder намеренно приглушён (не значение поля); дублируется пустотой ввода' },
     { role: 'menuBar', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
-    { role: 'statusBar', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
+    { role: 'statusBar', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
     { role: 'menuSelected', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
     { role: 'statusSelected', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
     { role: 'statusErrorText', fg: 'c-diff-rem-text', bg: 'c-bg-card', min: 5.2 },
     { role: 'statusSuccessText', fg: 'c-diff-add-text', bg: 'c-bg-card', min: 5.2 },
+    { role: 'chatSettingsBar', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
+    { role: 'userMessage', fg: 'c-text-primary', bg: 'c-bg-selected', min: 5.2 },
     { role: 'statusWarningText', fg: 'c-warning-text', bg: 'c-bg-card', min: 4.5, why: 'янтарного текста ≥5,2 на светлом карточном фоне в существующих токенах нет; смысл несёт маркер' },
     { role: 'statusWorkingText', fg: 'c-plan-text', bg: 'c-bg-card', min: 5.2 },
+    // CLI-W3-7: визуальный язык навигатора и строк чатов (visual-language.md).
+    // Знак ◐ на выбранной/фокусной строке наследует fg этих ролей — их пары уже выше.
+    { role: 'navProjectsHeading', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
+    { role: 'navChatsHeading', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
+    { role: 'chatWorkingRow', fg: 'c-text-primary', bg: 'c-plan-light', min: 5.2 },
+    { role: 'chatWorkingMark', fg: 'c-plan-text', bg: 'c-plan-light', min: 5.2 },
+    { role: 'tabFocused', fg: 'c-on-warning', bg: 'c-warning', min: 5.2 },
+    { role: 'statusKeycap', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
   ],
   dark: [
     { role: 'window', fg: 'c-text-primary', bg: 'c-bg-card', min: 5.2 },
@@ -113,13 +128,22 @@ const PAIRS: Record<'light' | 'dark', RolePair[]> = {
     { role: 'inputSelected', fg: 'c-text-primary', bg: 'c-bg-inset', min: 5.2 },
     { role: 'inputPlaceholder', fg: 'c-text-muted', bg: 'c-bg-inset', min: 4.5, why: 'placeholder намеренно приглушён (не значение поля)' },
     { role: 'menuBar', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
-    { role: 'statusBar', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
+    { role: 'statusBar', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
     { role: 'menuSelected', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
     { role: 'statusSelected', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
     { role: 'statusErrorText', fg: 'c-danger-text', bg: 'c-bg-card', min: 5.2 },
     { role: 'statusSuccessText', fg: 'c-success-text', bg: 'c-bg-card', min: 5.2 },
+    { role: 'chatSettingsBar', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
+    { role: 'userMessage', fg: 'c-text-primary', bg: 'c-bg-selected', min: 5.2 },
     { role: 'statusWarningText', fg: 'c-warning-text', bg: 'c-bg-card', min: 5.2 },
     { role: 'statusWorkingText', fg: 'c-plan-text', bg: 'c-bg-card', min: 5.2 },
+    // CLI-W3-7: те же роли тёмной темы (см. светлую часть таблицы).
+    { role: 'navProjectsHeading', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
+    { role: 'navChatsHeading', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
+    { role: 'chatWorkingRow', fg: 'c-text-primary', bg: 'c-plan-light', min: 5.2 },
+    { role: 'chatWorkingMark', fg: 'c-plan-text', bg: 'c-plan-light', min: 5.2 },
+    { role: 'tabFocused', fg: 'c-on-warning', bg: 'c-warning', min: 5.2 },
+    { role: 'statusKeycap', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
   ],
 };
 
@@ -140,17 +164,26 @@ for (const mode of ['light', 'dark'] as const) {
       const ratio = contrast(role.fg, role.bg);
       assert.ok(ratio >= pair.min, `${mode}: ${pair.role} ${pair.fg} на ${pair.bg} = ${ratio.toFixed(2)} < ${pair.min}${pair.why ? ` (${pair.why})` : ''}`);
     }
+    // Графический разделитель секций (CLI-W3-7): роль в карте есть, это линия --c-border,
+    // а не текст — текстовая пара к нему не применяется (спецификация шага).
+    const divider = roleOf(theme, 'navSectionDivider');
+    assert.equal(divider.fg, css.get('c-border'), `${mode}: navSectionDivider.fg должен быть --c-border`);
     // Заголовок окна — тоже используемая текстовая пара (его рисует рамка).
     const title = roleOf(theme, 'window').title!;
     assert.equal(title, css.get('c-text-heading'), `${mode}: window.title должен быть --c-text-heading`);
     assert.ok(contrast(title, css.get('c-bg-card')!) >= 5.2, `${mode}: window.title ниже 5,2`);
-    for (const chrome of ['menuBar', 'statusBar']) {
+    // Отдельный акцентный тон клавиш остаётся у меню-бара. У статус-строки (CLI-W3-7)
+    // его нет: её клавиши рисуются чернильными плашками statusKeycap, а не тоном текста.
+    for (const chrome of ['menuBar']) {
       const hot = roleOf(theme, chrome).hotkey!;
       const expected = CHROME_HOTKEY[mode];
       assert.equal(hot, css.get(expected.fg), `${mode}: hotkey ${chrome} должен быть --${expected.fg}`);
       const ratio = contrast(hot, css.get(expected.bg)!);
       assert.ok(ratio >= 5.2, `${mode}: hotkey ${chrome} = ${ratio.toFixed(2)} < 5.2`);
     }
+    // У тёплой статус-строки (CLI-W3-7) безплашечный ключ = текст самой плашки:
+    // производный accent-тон чужой тёплой полосе не берётся.
+    assert.equal(roleOf(theme, 'statusBar').hotkey, css.get('c-text-heading'), `${mode}: hotkey statusBar должен быть --c-text-heading`);
   });
 }
 
@@ -186,10 +219,11 @@ test('статус ленты дублирован маркером: цвет н
     { kind: 'error', text: 'отказ' },
   ]), 40);
   const marked = rows.map((row) => ({ text: feedRowText(row), tone: row.tone }));
+  // CLI-W3-3: рядовая строка — без маркера (запасной «› » убран); служебные знаки ровно те.
   const expect: Array<{ prefix: string; tone: string }> = [
     { prefix: '! ', tone: 'error' },
     { prefix: '✓ ', tone: 'success' },
-    { prefix: '› ', tone: 'primary' },
+    { prefix: '', tone: 'primary' },
     { prefix: '· ', tone: 'error' },
     { prefix: '· ', tone: 'muted' },
     { prefix: '! ', tone: 'error' },
@@ -200,4 +234,11 @@ test('статус ленты дублирован маркером: цвет н
     assert.ok(row.text.startsWith(want.prefix), `строка ${i}: маркер не «${want.prefix}» — ${JSON.stringify(row.text)}`);
     assert.equal(row.tone, want.tone, `строка ${i}: тон не ${want.tone}`);
   });
+  // Рядовая строка — ровно свой текст, без какого бы то ни было префикса (CLI-W3-3).
+  assert.equal(marked[2]!.text, 'обычная', 'рядовая строка получила префикс');
+});
+
+test('CLI-W3-3: рендер ленты не рисует цветовых литералов — цвета только из ролей темы', () => {
+  const source = fs.readFileSync(path.resolve(import.meta.dirname, '../src/tui/jsvision/feed-view.ts'), 'utf8');
+  assert.ok(!/['"`]#[0-9A-Fa-f]{3,8}['"`]/.test(source), 'в feed-view.ts найден цветовой литерал');
 });

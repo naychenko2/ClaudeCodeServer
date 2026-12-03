@@ -69,11 +69,13 @@ export class CatalogLive {
   /** Членство в project-группе, реально установленное на текущем соединении. */
   #joinedProjectId: string | null = null;
   /**
-   * Проект чьего join вызов ещё в полёте (послан, не подтверждён). Новый выбор
-   * помечает его отменённым; свою группу отменяет её собственное подтверждение —
-   * позднее подтверждение отменённого выбора не перетирает учёт подписки.
+   * Переход чьего выбора сейчас в полёте (Leave прежней группы и/или Join этого).
+   * Повторный выбор того же проекта переход не дублирует; отказ Join сюда не заходит
+   * (finally снимает) — повторный выбор входит заново.
    */
   #pendingProjectId: string | null = null;
+  /** Поколение перехода выбора: поздняя стадия прежнего вызова учёт нового не трогает. */
+  #choiceSeq = 0;
   /** Scope с активным окном «join … снимок»: их события идут в буфер, не в store. */
   #buffering = new Set<string>();
   #buffer = new Map<string, LiveMessage[]>();
@@ -119,41 +121,66 @@ export class CatalogLive {
    * группа на чужом соединении не причина не показывать выбранный.
    *
    * Одна очередь на все пути выбора (диалог /projects и явная /use идут через этот
-   * метод): пока join прежнего выбора в полёте, новый выбор не трогает его группу —
-   * своё подтверждение прежний вызов видит уже отменённым и опускает её сам, ровно
-   * один раз: позднее подтверждение не перетирает учёт подписки и не перечитывает
-   * свой scope.
+   * метод). Последний запрос фиксируется ДО ожидания транспорта: пока Leave прежней
+   * группы висит, выбор может вернуться к ней же (/projects → p2, затем явная /use p1) —
+   * и такой повтор не пропускается как «уже применённый». Переходы нумеруются: прежний
+   * вызов, переживший смену выбора, учёт не трогает (позднее подтверждение не перетирает
+   * подписку и не перечитывает свой scope), а свою уже посланную группу опускает сам.
+   *
+   * Повторный выбор того же проекта после отказа Join входит заново: «применён» только
+   * подтверждённый вход (или тот, чей переход ещё в полёте), — #pendingProjectId после
+   * отказа не залипает.
    */
   async setProject(projectId: string | null): Promise<void> {
-    if (projectId === this.#requestedProjectId) return;
-    // Отменяется только подтверждённая группа: незавершённый join прежнего выбора
-    // опустит своё же подтверждение (ниже) — второго leave той же группы не будет.
-    if (this.#joinedProjectId !== null) {
-      await this.#leaveProject(this.#joinedProjectId);
-      this.#joinedProjectId = null;
-    }
-    this.#requestedProjectId = projectId;
-    if (projectId !== null) {
-      this.#pendingProjectId = projectId;
-      try {
-        // Отказ join — прежний наружу: вызывающий пишет его существующим
-        // reportCommandError; группа при этом не считается подписанной.
-        await this.#hub.joinProject(projectId);
-      } finally {
-        if (this.#pendingProjectId === projectId) this.#pendingProjectId = null;
-      }
-      if (this.#requestedProjectId !== projectId) {
-        // Выбор сменился, пока этот join был в полёте: посланный вызов опустит
-        // свою группу сам — один leave, без записи в учёт и без своего снимка.
-        await this.#leaveProject(projectId);
-        return;
-      }
-      this.#joinedProjectId = projectId;
-      await this.#loadScope(projectScopeKey(projectId));
+    // Уже применённый выбор: подписка подтверждена или переход в полёте. Отказанный
+    // вход сюда не попадает — он обязан повториться на повторный выбор.
+    if (
+      projectId === this.#requestedProjectId &&
+      (this.#joinedProjectId === projectId || this.#pendingProjectId === projectId)
+    ) {
       return;
     }
-    this.#pendingProjectId = null;
-    await this.#loadScope(PERSONAL_SCOPE_KEY);
+
+    const generation = ++this.#choiceSeq;
+    // Запрос фиксируется до первого await: иначе повторный выбор того же проекта,
+    // пришедший пока висит Leave прежнего, пропустился бы как «уже применённый».
+    this.#requestedProjectId = projectId;
+    // Переход в полёте: повтор того же выбора второй транспорт не запускает.
+    this.#pendingProjectId = projectId;
+
+    // Владение прежней подтверждённой группой снимается до ожидания: следующая смена
+    // не повторит её leave, а отказ leave всё равно не отменяет новый выбор.
+    const previous = this.#joinedProjectId;
+    this.#joinedProjectId = null;
+    if (previous !== null) await this.#leaveProject(previous);
+
+    if (generation !== this.#choiceSeq) {
+      // Пока отпускали прежнюю группу, выбор сменился — учёт ведёт более поздний вызов.
+      return;
+    }
+
+    if (projectId === null) {
+      this.#pendingProjectId = null;
+      await this.#loadScope(PERSONAL_SCOPE_KEY);
+      return;
+    }
+
+    try {
+      // Отказ join — прежний наружу: вызывающий пишет его существующим
+      // reportCommandError; группа при этом не считается подписанной, а повторный
+      // выбор повторит вход.
+      await this.#hub.joinProject(projectId);
+    } finally {
+      if (this.#pendingProjectId === projectId) this.#pendingProjectId = null;
+    }
+    if (this.#requestedProjectId !== projectId) {
+      // Выбор сменился, пока этот join был в полёте: посланный вызов опустит
+      // свою группу сам — один leave, без записи в учёт и без своего снимка.
+      await this.#leaveProject(projectId);
+      return;
+    }
+    this.#joinedProjectId = projectId;
+    await this.#loadScope(projectScopeKey(projectId));
   }
 
   /** Явный refresh: новая загрузка своего epoch + пересчёт порядка. */

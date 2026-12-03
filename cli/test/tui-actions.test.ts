@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { Writable } from 'node:stream';
 
 import { ApiClient, type FetchImpl } from '../src/api/client.ts';
-import { ContextStore, type CommandRegistry } from '../src/terminal/commands.ts';
+import { ContextStore, type CommandContext, type CommandRegistry } from '../src/terminal/commands.ts';
 import { TerminalRenderer } from '../src/terminal/renderer.ts';
 import { TuiActions, type SubmitOutcome } from '../src/tui/actions.ts';
 import { FakeLive, type CallLog } from './helpers/jsvision-harness.ts';
@@ -62,6 +62,13 @@ function makeFixture(options: { blockOpen?: boolean; blockChats?: boolean; rejec
   } as Response);
   const api = new ApiClient('http://srv.test', fetchImpl);
   const context = new ContextStore();
+  // Тот же шов, что ставит экран: применённый выбор проекта уведомляет загрузчик
+  // области (onProjectChosen → loadScope). Явная /use идёт через него же — второй
+  // смены области из runCommand нет.
+  const commandContext: CommandContext = {
+    api, token: 'Т', ctx: context, renderer, session: live,
+    onProjectChosen: async (): Promise<void> => { log.setProject.push(context.current.projectId); },
+  };
 
   const registry: CommandRegistry = [
     {
@@ -71,6 +78,8 @@ function makeFixture(options: { blockOpen?: boolean; blockChats?: boolean; rejec
         if (options.blockOpen === true) await openGate;
         const generation = c.ctx.nextGeneration();
         c.ctx.apply(generation, { projectId: args[0] === 'personal' ? null : args[0] ?? null, projectName: `Проект ${args[0]}`, chat: null, history: [] });
+        // Тот же путь, что applyProjectChoice: весть экрану о применённом выборе.
+        await c.onProjectChosen?.();
       },
     },
     {
@@ -108,7 +117,7 @@ function makeFixture(options: { blockOpen?: boolean; blockChats?: boolean; rejec
   const actions = new TuiActions({
     live,
     registry,
-    commandContext: { api, token: 'Т', ctx: context, renderer, session: live },
+    commandContext,
     loader: { setProject: async (projectId: string | null) => { log.setProject.push(projectId); } },
     hooks: {
       chatOpened: (chatId: string) => { calls.chatOpened.push(chatId); },

@@ -114,9 +114,10 @@ export class TuiActions {
   }
 
   /**
-   * Поднять scope выбранного контекста (17cc4b83): тот же путь, что /use и /open в
-   * runCommand — им пользуется и весть экрана о выборе проекта из диалога. Повтор уже
-   * выбранного scope опускает сам CatalogLive.setProject — второго запроса нет.
+   * Поднять scope выбранного контекста (17cc4b83): им пользуется весть экрана о
+   * применённом выборе проекта (onProjectChosen) — один и тот же путь для диалога
+   * /projects и явной /use. Повтор уже выбранного scope опускает сам
+   * CatalogLive.setProject — второго запроса нет.
    */
   loadScope(projectId: string | null): Promise<void> {
     return this.loader.setProject(projectId);
@@ -174,10 +175,9 @@ export class TuiActions {
     }
     try {
       await spec.run(this.commandContext, args);
-      if (name === '/use') {
-        const projectId = this.commandContext.ctx.current.projectId;
-        await this.loader.setProject(projectId);
-      }
+      // /use смену области уже применил своим путём: applyProjectChoice уведомляет
+      // экран (onProjectChosen → loadScope) — второй вызов загрузчика дал бы два
+      // Leave/Join на одно действие. /open поднимает scope чата здесь же.
       if (name === '/open') {
         const opened = this.commandContext.ctx.current.chat;
         if (opened !== null && opened !== undefined) {

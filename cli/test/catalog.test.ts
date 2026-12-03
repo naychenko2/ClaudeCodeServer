@@ -316,6 +316,70 @@ test('Каталог: гонка смены области — поздний Jo
   assert.deepEqual(store.chatsOf(projectScopeKey('p-1')), ['c-1']);
 });
 
+test('Каталог: задержанный Leave прежнего выбора не съедает повторный выбор того же проекта', async () => {
+  // Проба вердикта «вернуть»: подписан p-1 → выбор p-2 (его Leave p-1 висит на
+  // транспорте) → явная /use p-1 до подтверждения Leave → отпускание Leave. Прежде
+  // новый выбор записывался ПОСЛЕ ожидания Leave, и /use p-1 пропускался как «уже
+  // применённый»: контекст оставался p-1, а подписка уезжала на отменённый p-2.
+  const { live, hub, api, store } = makeLive();
+  api.projects = [projectDto('p-1', 'проект один'), projectDto('p-2', 'проект два')];
+  api.chatsByProject.set('p-1', [chatDto('c-1', { projectId: 'p-1' })]);
+  api.chatsByProject.set('p-2', [chatDto('c-2', { projectId: 'p-2' })]);
+  await live.start();
+  await live.setProject('p-1'); // подписан p-1
+
+  const gate = new Deferred();
+  hub.gates.set('leaveProject:p-1', gate.promise);
+  const leaving = live.setProject('p-2'); // выбор p-2: Leave p-1 в полёте
+  await tick();
+  hub.gates.delete('leaveProject:p-1');
+
+  await live.setProject('p-1'); // явная /use p-1 раньше подтверждения Leave
+  gate.resolve();
+  await leaving;
+  await tick();
+
+  // Уход в «Личное» — проверка фактической подписки: отпускается именно p-1 (leave
+  // p-2 не было вовсе), то есть учёт совпал с последним выбором, а не с отменённым.
+  await live.setProject(null);
+
+  assert.deepEqual(
+    hub.calls.filter((call) => call.startsWith('joinProject') || call.startsWith('leaveProject')),
+    ['joinProject:p-1', 'leaveProject:p-1', 'joinProject:p-1', 'leaveProject:p-1'],
+    'поздний Leave отменил повторный выбор или подписка уехала на отменённый p-2',
+  );
+  assert.deepEqual(store.chatsOf(projectScopeKey('p-1')), ['c-1']);
+});
+
+test('Каталог: повторный выбор после отказа Join входит заново, подтверждённый — не дублируется', async () => {
+  // Прежний ранний выход сравнивал только запрошенный проект: после отказа Join тот
+  // же проект считался «уже применённым», и второго Join не было никогда. «Применён»
+  // только подтверждённый вход (или тот, чей join ещё в полёте).
+  const { live, hub, api } = makeLive();
+  api.projects = [projectDto('p-1', 'проект один')];
+  api.chatsByProject.set('p-1', [chatDto('c-1', { projectId: 'p-1' })]);
+  await live.start();
+
+  hub.errors.set('joinProject:p-1', new Error('транспорт отказал'));
+  await assert.rejects(live.setProject('p-1'), /транспорт отказал/);
+  assert.equal(hub.count('joinProject:p-1'), 1, 'первый вход не дошёл до транспорта');
+
+  hub.errors.delete('joinProject:p-1');
+  await live.setProject('p-1'); // повтор того же выбора после отказа
+  assert.equal(hub.count('joinProject:p-1'), 2, 'отказанный вход не повторился: выбор пропущен как «уже применённый»');
+
+  await live.setProject('p-1'); // уже подтверждённый проект
+  assert.equal(hub.count('joinProject:p-1'), 2, 'подтверждённый вход продублирован повторным выбором');
+
+  // Подписка подтверждена: уход опускает ровно p-1.
+  await live.setProject(null);
+  assert.equal(
+    hub.calls.filter((call) => call.startsWith('leaveProject')).at(-1),
+    'leaveProject:p-1',
+    'подтверждённой подписки p-1 не было — учёт подписки разошёлся с выбором',
+  );
+});
+
 // ── снимок + буфер ───────────────────────────────────────────────────────────
 
 test('Каталог: события окна «join … снимок» буферизуются и применяются поверх снимка', async () => {

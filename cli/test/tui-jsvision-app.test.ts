@@ -2014,6 +2014,26 @@ test('CLI-W3-6 c2: /projects без аргумента — диалог прое
   }
 });
 
+test('CLI-W3 (двойник) c2: явная /use — одна смена области на действие, не две', async () => {
+  // applyProjectChoice уже уведомляет экран (onProjectChosen → actions.loadScope), а
+  // TuiActions.runCommand звал загрузчик ещё раз: каждое /use давало ДВЕ смены области,
+  // то есть два Leave/Join на транспорте. Одно действие — один вызов загрузчика.
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    runInComposer(h, '/use 1'); // p1
+    await settle();
+    assert.equal(h.context.current.projectId, 'p1', '/use 1 не применил контекст');
+    assert.deepEqual(h.log.setProject, ['p1'], `одно действие дало ${h.log.setProject.length} смены области`);
+
+    runInComposer(h, '/use 2'); // p2
+    await settle();
+    assert.equal(h.context.current.projectId, 'p2', '/use 2 не применил контекст');
+    assert.deepEqual(h.log.setProject, ['p1', 'p2'], 'смена области на действие не одна');
+  } finally {
+    h.app.stop();
+  }
+});
+
 test('CLI-W3-6 c2: /chats без аргумента — диалог чатов; выбор — ровно один open; Esc — чат не открыт', async () => {
   const h = makeJvHarness({ width: 120, height: 40 });
   try {

@@ -242,6 +242,17 @@ export function applyClosePeriod(resp: PlansResponse, kind: string, key: string)
   return row?.nextPaymentDate ?? null;
 }
 
+// Тост об успешном close-period (§5): один текст для полосы и для диалога плана —
+// подтверждение оплаты в любом месте раздела выглядит одинаково (дефект 05bf1231).
+// Дата — авторитетная из ответа close-period; её нет (план снят) — про направление,
+// дату не выдумываем.
+export function closePeriodToast(nextDate: string | null): { title: string; body: string } {
+  return {
+    title: 'Оплата отмечена',
+    body: nextDate ? `Следующая — ${formatDateFull(nextDate, true)}.` : 'Следующая дата — в планах провайдеров.',
+  };
+}
+
 // Текст ошибки close-period для диалога (§4): машинный код сервера (plan_not_found,
 // plan_conflict) в текст не идёт — человек читает, что произошло и что делать. Диалог
 // остаётся открытым, данные не меняются: конец фразы об этом говорит прямо.

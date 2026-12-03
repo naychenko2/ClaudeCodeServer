@@ -21,8 +21,8 @@ import { spendApi } from '../spend/api';
 import type { PlanKind } from '../spend/types';
 import { formatAmount } from './plans';
 import {
-  applyClosePeriod, barLayout, closePeriodErrorText, formatDateFull, multiReminderView, nextPeriodDate,
-  reminderCaption, reminderTone, singleReminderView, worstTone, type ReminderTone,
+  applyClosePeriod, barLayout, closePeriodErrorText, closePeriodToast, formatDateFull, multiReminderView,
+  nextPeriodDate, reminderCaption, reminderTone, singleReminderView, worstTone, type ReminderTone,
 } from './paymentReminder';
 import { usePaymentReminder } from './usePaymentReminder';
 
@@ -87,11 +87,9 @@ export function PaymentReminderBar() {
       // ReminderDue.kind — строка лёгкого ответа; тот же клиент, что у планов
       const resp = await spendApi.plans.closePeriod(due.kind as PlanKind, due.key);
       if (confirmGenRef.current !== generation) return;
-      // Дата тоста — авторитетная из ответа close-period (макет §5)
-      const next = applyClosePeriod(resp, due.kind, due.key);
-      showToast('Оплата отмечена',
-        next ? `Следующая — ${formatDateFull(next, true)}.` : 'Следующая дата — в планах провайдеров.',
-        'success');
+      // Дата тоста — авторитетная из ответа close-period (макет §5); текст — общий с диалогом плана
+      const t = closePeriodToast(applyClosePeriod(resp, due.kind, due.key));
+      showToast(t.title, t.body, 'success');
       setConfirmOpen(false);
       refresh(); // внеочередной опрос: полоса уходит, если других поводов нет
     } catch (e) {

@@ -16,6 +16,10 @@ import { useIsMobile } from '../../lib/breakpoints';
 // usePaymentReminder: api.plans занят картой плана)
 import { spendApi } from '../spend/api';
 import type { PlanCandidateDto, PlanKind, PlanForecastDto, PlanPeriod, PlanUnit, PlanUpsertDto, PlansResponse } from '../spend/types';
+// Тост после «Оплачено» — тот же текст, что у полосы подтверждения (closePeriodToast):
+// дата авторитетная из ответа close-period, не из поля формы (дефект 05bf1231)
+import { showToast } from '../../lib/toast';
+import { applyClosePeriod, closePeriodToast } from './paymentReminder';
 
 // Точка открытия: scope решает группы выбора и фиксированный вид плана;
 // kind+key — правка или предвыбранный аккаунт (плана у него ещё нет)
@@ -211,6 +215,11 @@ export function PlanEditorDialog({ open, candidates, existing, today, onClose, o
           ? await spendApi.plans.closePeriod(acc.kind, acc.key, editing?.updatedAt)
           : await spendApi.plans.remove(acc.kind, acc.key, editing?.updatedAt);
       onApplied(resp);
+      // Подтверждение оплаты не должно отрабатывать молча: тот же тост, что в полосе
+      if (kind === 'close') {
+        const t = closePeriodToast(applyClosePeriod(resp, acc.kind, acc.key));
+        showToast(t.title, t.body, 'success');
+      }
       setConfirmClosePeriod(false);
       setConfirmDelete(false);
       onClose();

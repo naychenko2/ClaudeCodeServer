@@ -1124,9 +1124,31 @@ Details (по русской формулировке текста ход не �
 же пары, CLI маскирует дотягиванием. **Владелец фолбэка — наша цепочка (ADR-007 §4), CLI
 получает только короткий внутренний backoff**: на каждом запуске (и родному Claude, и
 стороннему) `LlmProviderRegistry.RetryCeilings` ставит `CLAUDE_CODE_OVERLOADED_RETRY_*_MS`,
-`CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS` и `CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES` — по
-умолчанию 2 с / 10 с / 30 с / 2 повтора, значения — в конфиге `LlmProviders:Retry`, не в коде.
-Итог: 429/529 доходит до классификатора за **десятки секунд, не минуты**, а passport хода
+`CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS`, `CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES` и
+**`CLAUDE_CODE_MAX_RETRIES`** — по умолчанию 2 с / 10 с / 30 с / 2 повтора / **2 повтора**,
+значения — в конфиге `LlmProviders:Retry`, не в коде.
+
+**Время до фолбэка задаёт ЧИСЛО повторов, а не паузы** (разбор 2026-12-03, CLI 2.1.335). Без
+`CLAUDE_CODE_MAX_RETRIES` CLI делает 10 повторов с экспоненциальной паузой до 32 с (и дольше
+по `Retry-After`), а окно headless-повторов — 20 минут. `CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS`
+это окно НЕ режет: CLI читает его только при включённом `CLAUDE_CODE_RETRY_WATCHDOG`, который мы
+не ставим. На проде квотный 429 Kimi доходил до цепочки через 6 мин 39 с, GLM — через 3 мин 18 с,
+при `numTurns=1`. Значение больше 15 CLI без watchdog молча режет до 15.
+
+Ручки ставятся в ДВУХ точках запуска CLI: ход чата (`ClaudeSession`, сюда же штаб, исполнители
+задач и workflow; субагенты наследуют env процесса) и фоновые one-shot действия
+(`OneShotClaudeRunner.WithRetryCeilings`). Вторая точка раньше их не ставила вовсе, а
+`ClearEnv` вычищал машинные значения — фон всегда шёл на 10 повторах CLI. В обеих точках
+потолки накладываются ПОСЛЕ env маршрута: `ExtraEnv` провайдера их не перебивает. Прямой
+HTTP (`direct:` → `CloudCheapClient`) своих повторов не делает и отказывает сразу.
+
+Второй множитель — **класс ошибки**. Квота биллингового окна обязана классифицироваться как
+`UsageLimit` (кулдаун провайдера, следующие ходы стартуют сразу на соседе), а не `RateLimit`:
+иначе КАЖДЫЙ новый ход заново пережидает повторы. Узкие маркеры квоты спрашиваются ДО ветки
+статусов, потому что провайдеры кладут 429 в `api_error_status`: GLM — `[1310] … Limit
+Exhausted`, Kimi — `You've reached your … usage limit for this billing cycle`.
+
+Итог: 429/529 доходит до классификатора за **секунды, не минуты**, а passport хода
 (`TurnRunPassport.CliRetries`/`CliRetryWaitMs`/`CliRetryLastStatus`) фиксирует ФАКТ: сколько раз
 CLI сам переждал 429/529 внутри процесса (событие system/api_retry), суммарное ожидание (мс)
 и последний HTTP-статус.

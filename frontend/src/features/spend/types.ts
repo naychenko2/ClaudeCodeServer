@@ -394,3 +394,140 @@ export interface ModelUnavailableMark {
   until: string;
 }
 
+// ===== Планы провайдеров и подписок и их прогнозы (вариант Г, /api/usage/plans) =====
+// Типы — ровно ответ бэка (UsagePlansController → ProviderPlanService.GetSnapshotAsync,
+// шаг Б4): имена полей camelCase как сериализует ASP.NET Core, коды статусов — словарь
+// PlanVerdicts, своих имён фронт не придумывает. Проценты DTO — 0..100 (та же шкала,
+// что points[].pct): повторного умножения на фронте нет. Даты DateOnly — строки
+// «ГГГГ-ММ-ДД» без времени; моменты — ISO UTC, как их отдаёт бэк.
+
+// Классы вердикта — серверный словарь (PlanVerdicts, PlanForecast.cs); новый класс на
+// бэке = новое состояние в макете. 16-я строка макета «Подписка на окнах квоты» — не
+// отдельный код: это no_forecast для unit='quota' (линия «нет лимита или остатка» к
+// квотным планам не относится).
+export type PlanVerdictCode =
+  | 'ok' | 'exhaust_before_payment' | 'tight' | 'unused_limit' | 'no_forecast'
+  | 'insufficient_data' | 'overdue' | 'not_renewed' | 'remaining_unknown'
+  | 'analytics_off' | 'currency_mismatch'
+  | 'quota_expected' | 'quota_high' | 'quota_low' | 'quota_insufficient';
+
+export type PlanKind = 'provider' | 'subscription';
+export type PlanUnit = 'money' | 'tokens' | 'requests' | 'quota';
+export type PlanPeriod = 'week' | 'month' | 'year';
+// Источник остатка (приоритет: баланс > ручной > расчётный, не усредняется) и основание
+// темпа (balance — по падению баланса, spend — по расходу). Оба — machine-codes сервера.
+export type PlanRemainingSource = 'balance' | 'manual' | 'computed';
+export type PlanRateBasis = 'balance' | 'spend';
+
+// Закрытый период плана (строка истории, добавляется только явным «Оплачено — новый
+// период»); значения — на момент закрытия, их позже не восстановить
+export interface PlanClosedPeriodDto {
+  start: string;
+  end: string;
+  unit: string;
+  limit?: number | null;
+  amount?: number | null;
+  // Измеренный расход за закрытый период в единицах плана; null — не измерено (не ноль)
+  measuredSpend?: number | null;
+  // Средняя пиковая утилизация недельного окна за период (только unit='quota')
+  measuredQuotaAvg?: number | null;
+  // Вердикт на момент закрытия — код класса
+  verdictAtClose?: string | null;
+}
+
+// Точка текущего недельного окна: полный момент снимка (UTC) и процент утилизации.
+// Момент полный, не дата: сравнение с сбросом идёт по полным меткам (макет «Г»)
+export interface WindowPointDto {
+  timestamp: string;
+  pct: number;
+}
+
+// Прогноз ТЕКУЩЕГО недельного окна (только unit='quota'; для provider-планов — null).
+// crossingAt заполнен ТОЛЬКО когда пересечение 100% строго раньше сброса; pctAtReset —
+// оценка к моменту сброса (0..100, та же шкала, что points[].pct). Пустых окон нет:
+// null — текущего окна нет, данных недостаточно или они ненадёжны (фронт тогда показывает
+// прежнюю историю дневных пиков, без пунктира и даты).
+export interface WindowForecastDto {
+  points: WindowPointDto[];
+  resetsAt: string;
+  crossingAt: string | null;
+  pctAtReset: number | null;
+  willLastToReset: boolean;
+}
+
+// Строка плана — всё, что нужно карточке: дата, сумма, вердикт и его основания, остаток
+// с источником, прогноз (дата/доля), средняя утилизация квоты (отдельный показатель) и
+// прогноз окна. Текстов человеку фронт собирает по verdict — диагноз из чисел не выводит
+export interface PlanForecastDto {
+  kind: PlanKind;
+  key: string;
+  displayName: string;
+  hasPlan: boolean;
+  unit?: PlanUnit | null;
+  // Только unit='money'
+  currency?: string | null;
+  amount?: number | null;
+  period?: PlanPeriod | null;
+  // Дата следующей оплаты «ГГГГ-ММ-ДД»; двигает её только явный close-period
+  nextPaymentDate?: string | null;
+  limit?: number | null;
+  autoRenew: boolean;
+  // Момент последней правки (ISO UTC) — версия оптимистической конкуренции: свежая
+  // правка из GET отдаётся обратно в PUT/DELETE/close-period
+  updatedAt?: string | null;
+  closedPeriods?: PlanClosedPeriodDto[] | null;
+  // Код статуса от сервера; неизвестный фронт читает нейтрально, без падения
+  verdict?: PlanVerdictCode | string | null;
+  remainingSource?: PlanRemainingSource | null;
+  remaining?: number | null;
+  remainingAsOf?: string | null;
+  // Дата исчерпания при текущем темпе; null — сервер даты не выдумывает
+  etaDate?: string | null;
+  // Проекция остатка к дате оплаты
+  remainingAtPayment?: number | null;
+  // Доля неиспользованного к оплате (0..1 — доля, не процент; в текст — «около N %»)
+  unusedShare?: number | null;
+  // Окно наблюдения темпа (для основания «по темпу последних N дней»)
+  rateDays: number;
+  rateBasis?: PlanRateBasis | null;
+  // Средняя пиковая утилизация недельного окна (0..100) — отдельный показатель
+  // unit='quota', с прогнозом окна не смешивается
+  avgPct?: number | null;
+  avgDays: number;
+  windowForecast?: WindowForecastDto | null;
+}
+
+// Кандидат для нового плана: провайдер или подписка без завёденного плана. Отдельного
+// запроса кандидатов нет — приходят этим же ответом
+export interface PlanCandidateDto {
+  kind: PlanKind;
+  key: string;
+  displayName: string;
+}
+
+// Ответ GET /api/usage/plans (и тот же срез после PUT/DELETE/close-period).
+// analyticsAvailable=false — Spend выключена: в строках вердикт «аналитика выключена»,
+// не 500 и не пустой список
+export interface PlansResponse {
+  analyticsAvailable: boolean;
+  plans: PlanForecastDto[];
+  candidates: PlanCandidateDto[];
+}
+
+// Тело PUT /api/usage/plans/{kind}/{key}: поля плана (составной ключ — в пути) +
+// updatedAt хранимой правки для конкуренции (новый план — без него; расхождение — 409
+// plan_conflict). Тело close-period — только updatedAt
+export interface PlanUpsertDto {
+  displayName?: string | null;
+  unit?: PlanUnit | null;
+  currency?: string | null;
+  amount?: number | null;
+  period?: PlanPeriod | null;
+  nextPaymentDate: string;
+  limit?: number | null;
+  remaining?: number | null;
+  remainingAsOf?: string | null;
+  autoRenew?: boolean | null;
+  updatedAt?: string | null;
+}
+

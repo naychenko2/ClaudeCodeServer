@@ -1,5 +1,5 @@
 import { request } from '../../lib/offline';
-import type { ModelUnavailableMark, SpendBadgeResponse, SpendOverviewResponse, SpendPivotResponse, SpendTaskPromptResponse, SpendTurnDetailResponse, SpendTurnsResponse, SpendWidgetResponse, UsageResponse } from './types';
+import type { ModelUnavailableMark, PlanKind, PlanUpsertDto, PlansResponse, SpendBadgeResponse, SpendOverviewResponse, SpendPivotResponse, SpendTaskPromptResponse, SpendTurnDetailResponse, SpendTurnsResponse, SpendWidgetResponse, UsageResponse } from './types';
 
 // Методы REST расхода токенов и лимитов подписок; lib/api.ts подмешивает их в объект api
 // spread'ом (адреса api.usage / api.spend остаются прежними).
@@ -32,5 +32,24 @@ export const spendApi = {
     // Суммарные токены за жизнь чата: значение устойчивое (не счётчик «сейчас»), поэтому
     // в офлайне показываем последнее известное — по-чатовой класс кэша.
     badge: (sessionId: string) => request<SpendBadgeResponse>(`/spend/sessions/${encodeURIComponent(sessionId)}/badge`, { chatScope: sessionId }),
+  },
+
+  // Планы провайдеров и подписок (вариант Г, UsagePlansController): админские маршруты,
+  // ответов без плановых полей в /api/usage нет. Каждый mutating-маршрут возвращает
+  // обновлённый срез целиком — повторный list после записи не нужен. Ключ — часть пути
+  // (ключи аккаунтов не схлопываются, но кодируются как сегмент). Конфликт версии —
+  // 409 { error: "plan_conflict" }: правку перечитывают с серверного updatedAt, а не
+  // перезаписывают вслепую.
+  plans: {
+    list: () => request<PlansResponse>('/usage/plans'),
+    save: (kind: PlanKind, key: string, body: PlanUpsertDto) =>
+      request<PlansResponse>(`/usage/plans/${encodeURIComponent(kind)}/${encodeURIComponent(key)}`,
+        { method: 'PUT', body: JSON.stringify(body) }),
+    remove: (kind: PlanKind, key: string, updatedAt?: string | null) =>
+      request<PlansResponse>(`/usage/plans/${encodeURIComponent(kind)}/${encodeURIComponent(key)}`,
+        { method: 'DELETE', body: JSON.stringify({ updatedAt: updatedAt ?? null }) }),
+    closePeriod: (kind: PlanKind, key: string, updatedAt?: string | null) =>
+      request<PlansResponse>(`/usage/plans/${encodeURIComponent(kind)}/${encodeURIComponent(key)}/close-period`,
+        { method: 'POST', body: JSON.stringify({ updatedAt: updatedAt ?? null }) }),
   },
 };

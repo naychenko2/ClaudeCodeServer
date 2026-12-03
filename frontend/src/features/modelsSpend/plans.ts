@@ -1,0 +1,316 @@
+// Форматирование планов и прогнозов (вариант Г, макет «Планы и прогнозы», разделы
+// «Г · Как показать прогноз», «Г · Как дополнить карточку подписки», «Состояния и
+// тексты»). ЧИСТЫЕ функции: ни DOM, ни сети — тексты и режимы рисуются по срезу
+// GET /api/usage/plans.
+//
+// Правило разреза: фронт НЕ выводит диагноз из чисел и НЕ пересчитывает прогноз —
+// статус, точки, crossingAt и pctAtReset приходят с сервера (PlanVerdicts /
+// WindowForecast, шаг Б3–Б4). Проценты DTO — 0..100: повторного умножения здесь нет;
+// единственное исключение по природе — unusedShare, доля 0..1 (серверная MoneyForecast.
+// UnusedShare), перевод в проценты — ровно в этом месте.
+
+import type { PlanForecastDto, PlanUnit, WindowForecastDto } from '../spend/types';
+
+// Неразрывный пробел между числом и единицей (макет: «100 $», «91 %»)
+const NBSP = String.fromCharCode(0xA0);
+
+const MONTHS_SHORT = ['янв.', 'фев.', 'мар.', 'апр.', 'мая', 'июн.', 'июл.', 'авг.', 'сент.', 'окт.', 'нояб.', 'дек.'];
+
+// Единицы плана → подпись суммы/лимита. Деньги — символ валюты плана (макет: «100 $
+// / мес.», выбор валюты USD c меткой «$»); неизвестный код — как есть, RUB зарезервирован
+const CURRENCY_SYMBOL: Record<string, string> = { USD: '$' };
+const UNIT_SUFFIX: Record<PlanUnit, string> = { money: '$', tokens: 'токенов', requests: 'запросов', quota: '' };
+const PERIOD_SUFFIX: Record<string, string> = { week: ' / нед.', month: ' / мес.', year: ' / год' };
+
+export type PlanTone = 'success' | 'danger' | 'warning' | 'neutral';
+
+// Число-вердикт: текст + тон (иконка по тону — на стороне вёрстки, макет «Тон вердикта»).
+// basis — основание («По снимкам за N дней»), отдельная подпись под вердиктом, не часть
+// текста вердикта (примечание макета к «примерно наполовину»).
+export interface PlanVerdictView {
+  text: string;
+  tone: PlanTone;
+  basis?: string;
+}
+
+export type ForecastSummaryKind = 'dates' | 'remaining' | 'quota' | 'none';
+
+// Сводка строки «Планы провайдеров» по варианту Г: даты исчерпания и оплаты, либо
+// ожидаемый остаток к оплате, либо средняя утилизация квоты, либо ничего. Диагноз не
+// выводится: kind берётся из серверного verdict.
+export interface ForecastSummary {
+  kind: ForecastSummaryKind;
+  // dates: дата исчерпания (etaDate) и дата оплаты
+  exhaustionDate?: string;
+  paymentDate?: string;
+  // «Не хватит примерно на N дней» — разница, которую дал сервер (etaDate→payment),
+  // не пересчёт фронта; при отсутствии пары — полная строка вердикта без отметок
+  gapText?: string;
+  // remaining: «≈ 48 $» и «Около N % лимита» — только когда значения есть
+  amountText?: string;
+  shareText?: string;
+  // quota: «91 %» и «в среднем за N дней»
+  pctText?: string;
+  avgText?: string;
+  // fallback для состояний без графической сводки и для «без достоверной пары»
+  verdictText?: string;
+}
+
+// Режим графика окна (макет «Г · Как показать прогноз»): none — без пунктира и даты
+// исчерпания (показывается прежняя история дневных пиков); crossing — пунктир до
+// пересечения 100%, точка обведена, «Предел ≈ 5 дек.»; enough — пунктир обрывается на
+// сбросе, «Лимита должно хватить до сброса»; pointsOnly — только фактические снимки.
+export type WindowForecastMode = 'crossing' | 'enough' | 'pointsOnly' | 'none';
+
+export interface WindowForecastView {
+  mode: WindowForecastMode;
+  crossingDate: string | null;
+  enoughText: string | null;
+  resetDate: string | null;
+}
+
+// === Даты ===
+// DateOnly-строка «ГГГГ-ММ-ДД» без времени: читаем полями, не Date — часовой пояс к
+// календарной дате не применяем (макет: «брать календарный день цикла от сервера, не
+// переводить DateOnly в пользовательский часовой пояс»).
+
+function dateParts(iso: string): { y: number; m: number; d: number } {
+  // DateOnly «ГГГГ-ММ-ДД» и ISO-момент «…T…Z» — дата всегда первые 10 символов
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  return { y, m, d };
+}
+
+function sameDay(a: { y: number; m: number; d: number }, b: Date): boolean {
+  return a.y === b.getFullYear() && a.m === b.getMonth() + 1 && a.d === b.getDate();
+}
+
+// Календарная разница в днях через Date.UTC — без тиражей времени и без DST
+function daysBetween(fromIso: string, toIso: string): number {
+  const a = dateParts(fromIso);
+  const b = dateParts(toIso);
+  return Math.round((Date.UTC(b.y, b.m - 1, b.d) - Date.UTC(a.y, a.m - 1, a.d)) / 86_400_000);
+}
+
+// Полная форма для текстов вердикта (макет: «за 3 дня до платежа», «за последние
+// 7 дней», «за 8 дней», «за 4 дня»)
+function daysWord(n: number): string {
+  const abs = Math.abs(n);
+  const tens = abs % 100;
+  const ones = tens % 10;
+  if (tens >= 11 && tens <= 14) return 'дней';
+  if (ones === 1) return 'день';
+  if (ones >= 2 && ones <= 4) return 'дня';
+  return 'дней';
+}
+
+// Сжатая форма для строки даты (макет: «через 12 дн.», «просрочено 3 дн.»);
+// «1 день» не сжимается
+function daysWordDate(n: number): string {
+  const abs = Math.abs(n);
+  return abs % 10 === 1 && abs % 100 !== 11 ? 'день' : 'дн.';
+}
+
+// «15 дек.»; год — только не текущий (текущий год в строке плана не нужен)
+export function formatDate(iso: string, today: Date): string {
+  const { y, m, d } = dateParts(iso);
+  const base = `${d} ${MONTHS_SHORT[m - 1]}`;
+  return y === today.getFullYear() ? base : `${base} ${y} г.`;
+}
+
+// «оплата 15 дек. · через 12 дн.»; для завершённого срока — «просрочено 3 дн.» /
+// «срок прошёл» (меньше суток просрочки — «срок прошёл», не «просрочено 0 дн.»)
+export function formatPaymentDate(iso: string, today: Date): string {
+  const date = formatDate(iso, today);
+  if (sameDay(dateParts(iso), today)) return `оплата ${date} · сегодня`;
+  const diff = daysBetween(ymd(today), iso);
+  if (diff > 0) return `оплата ${date} · через ${diff} ${daysWordDate(diff)}`;
+  const past = -diff;
+  if (past >= 1) return `оплата ${date} · просрочено ${past} ${daysWordDate(past)}`;
+  return `оплата ${date} · срок прошёл`;
+}
+
+function ymd(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+// === Суммы и проценты ===
+
+function trimNumber(v: number): string {
+  return String(v);
+}
+
+// «100 $ / мес.», «≈ 48 $», «0 $»; отсутствующая сумма — «Сумма не задана».
+// Ноль отличается от отсутствующей. Для money валюта — Currency плана (дефолт $);
+// tokens/requests — свои единицы, знак валюты к ним не применяется.
+export function formatAmount(value: number | null | undefined, opts: {
+  unit?: PlanUnit | null;
+  currency?: string | null;
+  approx?: boolean;
+  period?: string | null;
+} = {}): string {
+  if (value === null || value === undefined) return 'Сумма не задана';
+  const unit = opts.unit ?? 'money';
+  const suffix = unit === 'money' ? (opts.currency ? CURRENCY_SYMBOL[opts.currency] ?? opts.currency : '$') : UNIT_SUFFIX[unit];
+  const approx = opts.approx ? '≈ ' : '';
+  const period = opts.period ? PERIOD_SUFFIX[opts.period] ?? '' : '';
+  return `${approx}${trimNumber(value)}${NBSP}${suffix}${period}`;
+}
+
+// «91 %» — вход уже проценты 0..100 из DTO; умножения нет
+export function formatPct(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '';
+  return `${Math.round(value)}${NBSP}%`;
+}
+
+// «Сброс 5 дек.» — дата сброса окна
+export function formatResetDate(iso: string, today: Date): string {
+  return `Сброс ${formatDate(iso, today)}`;
+}
+
+// === Вердикты ===
+
+// 16 строк таблицы «Состояния и тексты» — шаблоны дословно, переменные подставляются.
+// no_forecast для unit='quota' — строка «Подписка на окнах квоты»: к квотным планам
+// «не задан лимит или остаток» не относится. Неизвестный статус — нейтральная строка,
+// без падения и без выдуманного диагноза.
+export function planVerdict(row: PlanForecastDto, today: Date): PlanVerdictView {
+  const payment = row.nextPaymentDate ? formatDate(row.nextPaymentDate, today) : null;
+  switch (row.verdict) {
+    case 'ok': {
+      // «Хватит до оплаты — к 15 декабря останется ≈ 32 $.»
+      if (row.remainingAtPayment === null || row.remainingAtPayment === undefined || !payment) {
+        return { text: 'Хватит до оплаты.', tone: 'success' };
+      }
+      return {
+        text: `Хватит до оплаты — к ${payment} останется ${formatAmount(row.remainingAtPayment, { unit: row.unit, currency: row.currency, approx: true })}.`,
+        tone: 'success',
+      };
+    }
+    case 'exhaust_before_payment': {
+      // «Кончится раньше оплаты: около 12 декабря, за 3 дня до платежа.» — дата и
+      // разница из данных прогноза; без достоверной пары — полный вердикт без отметок
+      if (row.etaDate && row.nextPaymentDate) {
+        const gap = daysBetween(row.etaDate, row.nextPaymentDate);
+        return {
+          text: `Кончится раньше оплаты: около ${formatDate(row.etaDate, today)}, за ${gap} ${daysWord(gap)} до платежа.`,
+          tone: 'danger',
+        };
+      }
+      return { text: 'Кончится раньше оплаты.', tone: 'danger' };
+    }
+    case 'tight':
+      return { text: 'Впритык: хватит примерно до дня оплаты.', tone: 'warning' };
+    case 'unused_limit': {
+      // «К оплате останется неиспользованным ≈ 48 $ (около 24 % лимита).» — доля
+      // неизвестна: вторая строка не дописывается
+      const amount = formatAmount(row.remainingAtPayment, { unit: row.unit, currency: row.currency, approx: true });
+      const share = row.unusedShare !== null && row.unusedShare !== undefined
+        ? ` (около ${Math.round(row.unusedShare * 100)}${NBSP}% лимита)`
+        : '';
+      return { text: `К оплате останется неиспользованным ${amount}${share}.`, tone: 'warning' };
+    }
+    case 'no_forecast':
+      if (row.unit === 'quota') return { text: 'Ограничение — окна квоты провайдера, а не сумма.', tone: 'neutral' };
+      return { text: 'Прогноз недоступен: не задан лимит или остаток.', tone: 'neutral' };
+    case 'insufficient_data':
+      return { text: 'Мало данных для прогноза — накопим ещё несколько дней.', tone: 'neutral' };
+    case 'overdue':
+      return { text: 'Дата оплаты прошла. Обновите план, когда оплатите, — прогноз считается от неё.', tone: 'danger' };
+    case 'not_renewed': {
+      // «Подписка не продлевается: план действует до 15 декабря.» — дата из плана;
+      // без неё — та же конструкция без даты (прошедший срок читается в строке даты)
+      if (!payment) return { text: 'Подписка не продлевается.', tone: 'warning' };
+      // дата месяца уже несёт точку («15 дек.») — конечная точка фразы не сдваивается
+      return { text: `Подписка не продлевается: план действует до ${payment}`, tone: 'warning' };
+    }
+    case 'remaining_unknown':
+      return { text: 'Остаток неизвестен: провайдер его не отдаёт, вручную он не задан.', tone: 'neutral' };
+    case 'analytics_off':
+      return { text: 'Прогноз недоступен: аналитика расхода выключена на сервере.', tone: 'neutral' };
+    case 'currency_mismatch':
+      return { text: 'Валюта баланса не совпадает с планом — прогноз не считаем.', tone: 'warning' };
+    case 'quota_expected': {
+      // Фиксированный текст; «По снимкам за N дней» — отдельная подпись рядом, не в
+      // вердикте (примечание макета)
+      const view: PlanVerdictView = { text: 'Недельная квота используется примерно наполовину — в пределах ожидаемого.', tone: 'neutral' };
+      if (row.avgDays > 0) view.basis = `По снимкам за ${row.avgDays} ${daysWord(row.avgDays)}`;
+      return view;
+    }
+    case 'quota_high':
+      return { text: `Квота почти выбрана: в среднем ${formatPct(row.avgPct)} за последние ${row.avgDays} ${daysWord(row.avgDays)}.`, tone: 'warning' };
+    case 'quota_low':
+      return { text: `Похоже, оплаченный период используется не полностью: в среднем ${formatPct(row.avgPct)} недельной квоты за последние ${row.avgDays} ${daysWord(row.avgDays)}.`, tone: 'warning' };
+    case 'quota_insufficient':
+      return { text: `Мало данных: квоту видим только за ${row.avgDays} ${daysWord(row.avgDays)} — для вывода об оплаченном периоде этого мало.`, tone: 'neutral' };
+    default:
+      // Неизвестный статус — нейтральная строка без падения: новый код на бэке не
+      // должен ронять карточку
+      return { text: 'Статус плана не распознан интерфейсом.', tone: 'neutral' };
+  }
+}
+
+// === Сводка строки (вариант Г) ===
+
+export function forecastSummary(row: PlanForecastDto, today: Date): ForecastSummary {
+  const verdictText = planVerdict(row, today).text;
+  switch (row.verdict) {
+    case 'exhaust_before_payment': {
+      if (row.etaDate && row.nextPaymentDate) {
+        const gap = daysBetween(row.etaDate, row.nextPaymentDate);
+        return {
+          kind: 'dates',
+          exhaustionDate: formatDate(row.etaDate, today),
+          paymentDate: formatDate(row.nextPaymentDate, today),
+          gapText: `Не хватит примерно на ${gap} ${daysWord(gap)}`,
+        };
+      }
+      // Без достоверной пары — полный вердикт без отметок
+      return { kind: 'none', verdictText };
+    }
+    case 'ok': {
+      // «≈ 48 $ останется к оплате» + «Около 24 % лимита», только если доля известна
+      if (row.remainingAtPayment !== null && row.remainingAtPayment !== undefined) {
+        const s: ForecastSummary = { kind: 'remaining', amountText: formatAmount(row.remainingAtPayment, { unit: row.unit, currency: row.currency, approx: true }) };
+        if (row.unusedShare !== null && row.unusedShare !== undefined) s.shareText = `Около ${Math.round(row.unusedShare * 100)}${NBSP}% лимита`;
+        return s;
+      }
+      return { kind: 'none', verdictText };
+    }
+    case 'unused_limit': {
+      if (row.remainingAtPayment !== null && row.remainingAtPayment !== undefined) {
+        const s: ForecastSummary = { kind: 'remaining', amountText: formatAmount(row.remainingAtPayment, { unit: row.unit, currency: row.currency, approx: true }) };
+        if (row.unusedShare !== null && row.unusedShare !== undefined) s.shareText = `Около ${Math.round(row.unusedShare * 100)}${NBSP}% лимита`;
+        return s;
+      }
+      return { kind: 'none', verdictText };
+    }
+    case 'quota_high':
+    case 'quota_low':
+    case 'quota_expected': {
+      // «91 %» крупно и «в среднем за 7 дней» рядом — средняя утилизация оплаченного
+      // периода, отдельный показатель; с прогнозом окна не смешивается
+      const s: ForecastSummary = { kind: 'quota', pctText: formatPct(row.avgPct) };
+      if (row.avgDays > 0) s.avgText = `в среднем за ${row.avgDays} ${daysWord(row.avgDays)}`;
+      return s;
+    }
+    default:
+      // Остальные состояния — текстовые: без пустой шкалы и без подстановки нуля
+      return { kind: 'none', verdictText };
+  }
+}
+
+// === График окна ===
+
+export function windowForecastView(w: WindowForecastDto | null | undefined, today: Date): WindowForecastView {
+  if (!w) return { mode: 'none', crossingDate: null, enoughText: null, resetDate: null };
+  const resetDate = formatDate(w.resetsAt, today);
+  if (w.crossingAt) {
+    // Пересечение 100% строго до сброса (полные метки сравнил сервер): «Предел ≈ 5 дек.»
+    return { mode: 'crossing', crossingDate: `Предел ≈ ${formatDate(w.crossingAt, today)}`, enoughText: null, resetDate };
+  }
+  if (w.pctAtReset !== null && w.pctAtReset !== undefined) {
+    return { mode: 'enough', crossingDate: null, enoughText: 'Лимита должно хватить до сброса', resetDate };
+  }
+  // Оба null — только фактические снимки: даты исчерпания нет
+  return { mode: 'pointsOnly', crossingDate: null, enoughText: null, resetDate };
+}

@@ -16,9 +16,11 @@
 // с «Повторить», необработанных rejection нет.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, ClipboardList } from 'lucide-react';
 import { SP, FS, C, TB } from '../../lib/design';
 import { Button } from '../ui/Button';
+import { FeatureEmptyLine } from './FeatureEmptyLine';
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { StageHead, StagePlates, StageTaskPicker } from './FeatureStageHead';
 import { Notice } from '../ui/Notice';
 import { Tabs } from '../ui/Tabs';
@@ -230,7 +232,7 @@ export function FeatureStageScreen({ tasks, isMobile, chrome }: { tasks: StageSc
     <div data-testid="stage-screen" style={{ display: 'flex', flexDirection: 'column', gap: SP.md, minWidth: 0 }}>
       {chrome && (
         <div data-testid="stage-screen-toolbar" style={{ display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap' }}>
-          <Button size="sm" variant="ghost" style={touch} dataTestId="stage-screen-back" onClick={chrome.onBack}>‹ Фича</Button>
+          <Button size="sm" variant="ghost" style={touch} dataTestId="stage-screen-back" onClick={chrome.onBack} leftIcon={<ChevronLeft size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}>Фича</Button>
           {!isMobile && (
             <span data-testid="stage-screen-feature-title" style={{ flex: '1 1 auto', minWidth: 0, fontSize: FS.sm, color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {chrome.featureTitle}
@@ -245,7 +247,14 @@ export function FeatureStageScreen({ tasks, isMobile, chrome }: { tasks: StageSc
       )}
       {tasks.length > 1 && <StageTaskPicker tasks={tasks} activeId={taskId} marks={chat?.marks ?? null} isMobile={isMobile} onPick={setPicked} />}
       {taskId ? <StageBody taskId={taskId} isMobile={isMobile} stageTitle={chrome?.stageTitle} onChat={onChat} onOpenChat={chrome?.onOpenChat} /> : (
-        <div data-testid="stage-screen-empty" style={{ fontSize: FS.sm, color: C.textSecondary }}>У этапа пока нет задач.</div>
+        // Компактная строка, не полноразмерный EmptyState (QA 3a5fe079).
+        <div data-testid="stage-screen-empty">
+          <FeatureEmptyLine
+            icon={<ClipboardList size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} />}
+            text="У этапа пока нет задач"
+            isMobile={isMobile}
+          />
+        </div>
       )}
     </div>
   );

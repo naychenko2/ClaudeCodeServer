@@ -8,8 +8,9 @@
 // Токены — только C.*/FS/SP/R; диск номера и значки витков — по шкале ICON_SIZE.
 
 import { type CSSProperties } from 'react';
+import { Check, Undo2 } from 'lucide-react';
 import { C, R, FS, SP, FONT, SHADOW } from '../../lib/design';
-import { ICON_SIZE } from '../ui/icons';
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { plural } from '../../lib/plural';
 import { formatDuration } from './FeatureStatsBits';
 import { formatTokens } from './FeatureStatsFormat';
@@ -36,7 +37,7 @@ export interface FeatureStatsLossesProps {
 
 // Подпись секции: FS.xxs, UPPERCASE, textMuted (макет .sec, как у плиток).
 const SEC_LABEL: CSSProperties = {
-  fontSize: FS.xxs, textTransform: 'uppercase', letterSpacing: 0.6,
+  fontSize: FS.xxs, textTransform: 'uppercase', letterSpacing: '0.06em',
   color: C.textMuted, fontFamily: FONT.sans, marginBottom: SP.xs,
 };
 
@@ -116,7 +117,7 @@ function bigStyle(isMobile: boolean): CSSProperties {
 // Контекст: FS.sm, textSecondary (макет .ctx).
 const CTX: CSSProperties = { fontSize: FS.sm, color: C.textSecondary, fontFamily: FONT.sans };
 
-// Значок витка ✓/↩: 14 px = ICON_SIZE.xs (макет .a-rounds i), цвета — как в плитке
+// Значок витка — иконка Check/Undo2 (глифы «✓/↩» убраны, M9): 14 px = ICON_SIZE.xs (макет .a-rounds i), цвета — как в плитке
 // «Возвраты»: successBg/successText, dangerBg/dangerText.
 const MARK: CSSProperties = {
   width: ICON_SIZE.xs, height: ICON_SIZE.xs, borderRadius: R.sm,
@@ -231,7 +232,9 @@ export function FeatureStatsLosses({ run, stats, isMobile = false, nav, nowMs }:
                           color: mark === 'ok' ? C.successText : C.dangerText,
                         }}
                       >
-                        {mark === 'ok' ? '✓' : '↩'}
+                        {mark === 'ok'
+                          ? <Check size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
+                          : <Undo2 size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
                       </i>
                     ))}
                   </div>

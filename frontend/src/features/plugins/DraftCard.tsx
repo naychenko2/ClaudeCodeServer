@@ -548,19 +548,25 @@ export function FilesDrawer({ preview, diff, diffError, onClose, onLoadDiff }: {
     </span>
   );
 
+  // Линия полосы — на этой обёртке, не на ките (дефект 01a1af3e; сирота a7240ee8:
+  // после переноса линии на вызывающих окно черновика осталось без неё). Та же,
+  // что у полос фичи, этапа и окна ребёнка: 1 px borderLight без нижнего поля —
+  // черта активной вкладки (опущена на запас кита) заканчивается на её внутреннем крае.
   const tabs = (
-    <Tabs
-      value={tab}
-      onChange={changeTab}
-      size="md"
-      isMobile={isMobile}
-      ariaLabel="Разделы черновика"
-      items={[
-        { value: 'files', label: 'Файлы', count: files.length },
-        { value: 'changes', label: 'Изменения', count: changedCount },
-        ...(preview.panels.length > 0 ? [{ value: 'panel' as const, label: 'Панель' }] : []),
-      ]}
-    />
+    <div data-testid="draft-files-tabs" style={{ borderBottom: `1px solid ${C.borderLight}` }}>
+      <Tabs
+        value={tab}
+        onChange={changeTab}
+        size="md"
+        isMobile={isMobile}
+        ariaLabel="Разделы черновика"
+        items={[
+          { value: 'files', label: 'Файлы', count: files.length },
+          { value: 'changes', label: 'Изменения', count: changedCount },
+          ...(preview.panels.length > 0 ? [{ value: 'panel' as const, label: 'Панель' }] : []),
+        ]}
+      />
+    </div>
   );
 
   // Сайдбар: «Файлы» — весь пакет; «Изменения» — сводка + только тронутые файлы.

@@ -30,6 +30,14 @@ if (typeof document !== 'undefined' && !document.getElementById('cc-tab-style'))
 // не литералом на странице.
 export type TabsSize = 'sm' | 'md';
 
+// Низ tablist — запас под кольцо фокуса (дефект 01a1af3e): у scroll-контейнера
+// (overflow-x:auto) обрезка идёт по padding-краю, при нижнем padding 0 нижние
+// 4 px кольца вкладки срезались (замер Веры: запас 1 px, снизу видно 2 px из 4).
+// Тот же запас задаёт, где лежит подчёркивание активной вкладки: кнопка поднята
+// от линии полосы на RING_CLEAR, а черта опущена на столько же — её нижний край
+// совпадает с внутренним краем линии (зазор 0, доработка замера c5c0578a).
+const RING_CLEAR = SP.sm;
+
 export function Tabs<T extends string>({ value, items, onChange, ariaLabel, transparent, size = 'sm', isMobile = false, className }: {
   value: T;
   items: TabItem<T>[];
@@ -66,9 +74,15 @@ export function Tabs<T extends string>({ value, items, onChange, ariaLabel, tran
       role="tablist"
       aria-label={ariaLabel}
       className={className}
+      // Низ — запас RING_CLEAR под кольцо фокуса (дефект 01a1af3e): у scroll-контейнера
+      // (overflow-x:auto) обрезка идёт по padding-краю, при нижнем padding 0 нижние
+      // 4 px кольца вкладки срезались (замер Веры: запас 1 px, снизу видно 2 px).
+      // Линия полосы — на вызывающем (у полосы фичи и экрана этапа она уже есть на
+      // обёртке, окно настроек ребёнка обёртывает свою): здесь она легла бы в 1 px
+      // от нижнего края вкладки и срезала бы кольцо.
       style={{
-        display: 'flex', gap: SP.xxs, padding: `${SP.xs}px ${SP.sm}px 0`,
-        background: transparent ? 'transparent' : C.bgInset, borderBottom: `1px solid ${C.borderLight}`,
+        display: 'flex', gap: SP.xxs, padding: `${SP.xs}px ${SP.sm}px ${RING_CLEAR}px`,
+        background: transparent ? 'transparent' : C.bgInset,
         overflowX: 'auto',
       }}
     >
@@ -86,14 +100,16 @@ export function Tabs<T extends string>({ value, items, onChange, ariaLabel, tran
             onClick={() => onChange(t.value)}
             onKeyDown={e => onKeyDown(e, i)}
             style={{
+              // position: relative — база для подчёркивания (ниже): черта меряется
+              // от кнопки, но лежит за её нижним краем, на линии полосы.
+              position: 'relative',
               display: 'inline-flex', alignItems: 'center', gap: SP.xs + 2, flexShrink: 0,
               height: tabHeight, padding: `0 ${tabPadX}px`, border: 'none',
-              borderBottom: `2px solid ${active ? C.accent : 'transparent'}`,
               borderRadius: `${R.sm}px ${R.sm}px 0 0`,
               background: 'transparent', cursor: 'pointer', fontFamily: FONT.sans,
               fontSize: FS.base, fontWeight: active ? 600 : 400,
               color: active ? C.accent : C.textSecondary,
-              transition: 'color 0.12s, border-color 0.12s',
+              transition: 'color 0.12s',
             }}
           >
             {t.icon}
@@ -111,6 +127,21 @@ export function Tabs<T extends string>({ value, items, onChange, ariaLabel, tran
               <span
                 aria-label="ждёт вашего ответа"
                 style={{ width: 6, height: 6, borderRadius: R.full, background: C.info, flexShrink: 0 }}
+              />
+            )}
+            {active && (
+              // Подчёркивание активной вкладки — НЕ borderBottom кнопки: та лежала бы
+              // на нижнем краю кнопки, в RING_CLEAR над линией полосы (дефект замера
+              // c5c0578a: черта висела в 7–8 px над линией). Отдельная полоса опущена
+              // на RING_CLEAR — её нижний край совпадает с внутренним краем линии
+              // обёртки (зазор 0), а запас под кольцо под линией остаётся.
+              <span
+                aria-hidden="true"
+                data-testid="tab-underline"
+                style={{
+                  position: 'absolute', left: 0, right: 0, bottom: -RING_CLEAR, height: 2,
+                  background: C.accent,
+                }}
               />
             )}
           </button>

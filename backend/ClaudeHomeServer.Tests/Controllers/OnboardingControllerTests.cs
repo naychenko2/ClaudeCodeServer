@@ -96,6 +96,8 @@ public class OnboardingControllerTests : IClassFixture<TestWebApplicationFactory
         first.GetProperty("onboardingKind").GetString().Should().Be("user");
         first.GetProperty("personaId").ValueKind.Should().Be(JsonValueKind.Null,
             "онбординг первого входа ведёт системный мастер, а не персона");
+        first.GetProperty("mode").GetString().Should().Be("acceptEdits",
+            "онбординг-чат — обычный новый чат: умолчание AcceptEdits, а не Auto");
 
         // Двойной start (две вкладки) не плодит вторую сессию
         var second = await PostJsonAsync("/api/onboarding/user/start");
@@ -246,6 +248,8 @@ public class OnboardingControllerTests : IClassFixture<TestWebApplicationFactory
         first.GetProperty("projectId").GetString().Should().Be(projectId);
         first.GetProperty("personaId").GetString().Should().Be(personaId,
             "онбординг проекта ведёт личная дефолт-персона");
+        first.GetProperty("mode").GetString().Should().Be("acceptEdits",
+            "онбординг-чат — обычный новый чат: умолчание AcceptEdits, а не Auto");
 
         // Идемпотентность double-start
         var second = await PostJsonAsync($"/api/onboarding/project/{projectId}/start");

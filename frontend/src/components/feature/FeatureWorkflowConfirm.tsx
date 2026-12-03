@@ -32,7 +32,9 @@
 // Встраивание в шапку страницы фичи и мини-граф — вне этого шага (C3b / хвосты).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Info } from 'lucide-react';
 import { C, FONT, FS, R, SP, TB } from '../../lib/design';
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { markdownToPlain } from '../../lib/markdownPlain';
 import { Badge, Button, Select } from '../../components/ui';
 import { WorkflowLadder } from './WorkflowLadder';
@@ -345,7 +347,7 @@ export function FeatureWorkflowConfirm({
   const confirmedRow = (withChange: boolean) => (
     <div data-testid="feature-workflow-confirm-confirmed" style={{ display: 'flex', flexDirection: 'column', gap: SP.xs }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap' }}>
-        <Badge tone="success" size="xs">✓ маршрут</Badge>
+        <Badge tone="success" size="xs" icon={<Check size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}>маршрут</Badge>
         {isAutoSelection(confirmed!) && <Badge tone="plan" size="xs">авто</Badge>}
         <span data-testid="feature-workflow-confirm-line" style={{ fontSize: FS.sm, color: C.textSecondary, minWidth: 0 }}>
           {confirmedLineText(confirmed!, confirmedTemplate)}
@@ -614,7 +616,7 @@ export function FeatureWorkflowConfirm({
                 <Button variant="ghost" size="sm" style={{ minHeight: TB.iconHitMobile, alignSelf: 'flex-start' }}
                   ariaExpanded={infoOpen} dataTestId="feature-workflow-confirm-info"
                   onClick={() => setInfoOpen(v => !v)}>
-                  ⓘ Почему так
+                  <Info size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} style={{ verticalAlign: -3 }} /> Почему так
                 </Button>
                 {infoOpen && (
                   <div data-testid="feature-workflow-confirm-rationale">

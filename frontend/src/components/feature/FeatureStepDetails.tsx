@@ -9,7 +9,7 @@
 // поэтому «Итог» догружается лениво через useEnsureFullTask — только пока блок смонтирован
 // (закрытая карточка не запрашивает ничего).
 //
-// «✓»/«○» — по criterionId, а не по индексу (живой контракт 26.10, GC-R-F7): критерий
+// Иконки Check/Circle (глифы «✓/○» убраны, M9) — по criterionId, а не по индексу (живой контракт 26.10, GC-R-F7): критерий
 // считается подтверждённым, если есть хотя бы одна запись свидетельства с этим criterionId.
 //
 // Хвост шага (открытая задача после мержа): его ходы ВХОДЯТ в интервалы своей стадии —
@@ -17,7 +17,9 @@
 // «хвост после мержа»: это не обычная работа стадии (живой контракт GC-F7).
 
 import { type CSSProperties, type ReactElement } from 'react';
+import { Check, Circle } from 'lucide-react';
 import { C, R, FS, SP, FONT, TB } from '../../lib/design';
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { Button } from '../ui/Button';
 import { axisFrac, type LaneAxis } from './FeatureLaneModel';
 import { formatClock, formatDateTime } from './FeatureStatsBits';
@@ -43,7 +45,7 @@ export interface FeatureStepDetailsProps {
   taskId: string;
   // Критерии приёмки (FeatureTask.acceptance из run). Нет/пусто — блока «Приёмка» нет.
   acceptance?: AcceptanceCriterion[] | null;
-  // Свидетельства по критериям (FeatureTask.evidence). «✓» — по наличию записи с этим
+  // Свидетельства по критериям (FeatureTask.evidence). Check — по наличию записи с этим
   // criterionId, а не по индексу строки.
   evidence?: AcceptanceEvidence[] | null;
   // Строка вердикта — готовая фраза вызывающего («Ревью {id}: принял · {Имя} · {дата}»).
@@ -67,12 +69,12 @@ export interface FeatureStepDetailsProps {
 
 // Подпись секции — та же, что у блоков «Статистики» (FeatureStatsLosses).
 const SEC_LABEL: CSSProperties = {
-  fontSize: FS.xxs, textTransform: 'uppercase', letterSpacing: 0.6,
+  fontSize: FS.xxs, textTransform: 'uppercase', letterSpacing: '0.06em',
   color: C.textMuted, fontFamily: FONT.sans,
 };
 
-// Визуально скрытый текст (sr-only): состояние читается скринридеру словом, глиф при
-// этом остаётся декоративным (GC-R-F7: «✓/○» без подписи для AT — просто список текстов).
+// Визуально скрытый текст (sr-only): состояние читается скринридеру словом, иконка при
+// этом остаётся декоративной (GC-R-F7: Check/Circle без подписи для AT — просто список текстов).
 const SR_ONLY: CSSProperties = {
   position: 'absolute', width: 1, height: 1, overflow: 'hidden',
   clipPath: 'inset(50%)', whiteSpace: 'nowrap',
@@ -95,11 +97,13 @@ function AcceptanceBlock({ taskId, acceptance, evidence, verdictLine }: {
           <div key={c.id} data-testid={`step-crit-${c.id}`} style={{ display: 'flex', gap: SP.sm, alignItems: 'baseline', padding: '2px 0' }}>
             <span
               data-testid="step-crit-glyph"
-              style={{ width: 14, flexShrink: 0, fontSize: FS.sm, fontWeight: 700, color: ok ? C.successText : C.textMuted }}
+              style={{ width: 14, flexShrink: 0, display: 'inline-flex', alignItems: 'center', color: ok ? C.successText : C.textMuted }}
             >
-              {ok ? '✓' : '○'}
+              {ok
+                ? <Check size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />
+                : <Circle size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} />}
             </span>
-            {/* состояние — словом, рядом с глифом (GC-R-F7): скринридеру «подтверждён/не подтверждён» */}
+            {/* состояние — словом, рядом со значком (GC-R-F7): скринридеру «подтверждён/не подтверждён» */}
             <span data-testid="step-crit-state" style={SR_ONLY}>{ok ? 'подтверждён' : 'не подтверждён'}</span>
             <span style={{ fontSize: FS.sm, color: C.textPrimary, minWidth: 0, overflowWrap: 'anywhere' }}>{markdownToPlain(c.text)}</span>
           </div>
@@ -183,7 +187,7 @@ function TimeBlock({ turns, axis, isTail, isMobile, nowMs }: {
               key={`${t.from}-${i}`}
               data-testid="step-turn"
               data-kind={t.kind}
-              style={{ position: 'absolute', top: 3, height: 8, left: `${left}%`, width: `${width}%`, borderRadius: R.sm, background: color(t.kind) }}
+              style={{ position: 'absolute', top: 3, height: SP.sm, left: `${left}%`, width: `${width}%`, borderRadius: R.sm, background: color(t.kind) }}
             />
           );
         })}

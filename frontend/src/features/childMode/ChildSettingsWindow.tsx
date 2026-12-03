@@ -327,16 +327,20 @@ export function ChildSettingsWindow({
   // Полоса разделов — в слоте header Modal'а: она не уезжает при прокрутке тела (тот же
   // смысл, что «tabs» вне mbody в макете). На мобиле — тот же ряд вкладок сверху: вариант A
   // макета на телефоне (четыре подписи влезают и на 360, полоса прокручивается).
+  // Линия под полосой — на этой обёртке, не на ките (01a1af3e): у кита линия легла бы
+  // в 1 px от края вкладки и срезала бы кольцо фокуса.
   const tabs = (
-    <Tabs
-      value={section}
-      items={SECTIONS.map((s) => ({ value: s.key, label: s.label }))}
-      onChange={openSection}
-      ariaLabel="Разделы настроек ребёнка"
-      size="md"
-      isMobile={isMobile}
-      transparent
-    />
+    <div style={{ borderBottom: `1px solid ${C.borderLight}` }}>
+      <Tabs
+        value={section}
+        items={SECTIONS.map((s) => ({ value: s.key, label: s.label }))}
+        onChange={openSection}
+        ariaLabel="Разделы настроек ребёнка"
+        size="md"
+        isMobile={isMobile}
+        transparent
+      />
+    </div>
   );
 
   const slot = (key: ChildSettingsSection, label: string, fn?: ChildSettingsSlot) => fn ? fn({ profile: profile!, dirty, saving, patch, saveError }) : (

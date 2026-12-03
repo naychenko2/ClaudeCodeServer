@@ -210,7 +210,14 @@ export function GenerationPanel<T extends string = string>(p: Props<T>) {
     <>
       {p.returnLink && <ReturnRow link={p.returnLink} />}
       {p.tabs && p.tab !== undefined && p.onTabChange && (
-        <Tabs ariaLabel={`Панель «${p.title}»`} value={p.tab} items={p.tabs} onChange={p.onTabChange} transparent={sheet} />
+        // Линия полосы — на этой обёртке, не на ките (дефект 01a1af3e; сирота
+        // a7240ee8: после переноса линии на вызывающих панель осталась без неё).
+        // Кит даёт под вкладками запас SP.sm, черта активной вкладки опущена на
+        // него — её низ совпадает с внутренним краем этой линии (зазор 0, как у
+        // полос фичи, этапа и окна ребёнка).
+        <div data-testid="gen-panel-tabs" style={{ borderBottom: `1px solid ${C.borderLight}` }}>
+          <Tabs ariaLabel={`Панель «${p.title}»`} value={p.tab} items={p.tabs} onChange={p.onTabChange} transparent={sheet} />
+        </div>
       )}
       {p.context && (
         <div style={{

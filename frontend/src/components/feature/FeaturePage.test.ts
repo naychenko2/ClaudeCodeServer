@@ -23,7 +23,7 @@ import { __test as backNavTest, recordBackNav, clearBackNav } from '../../lib/fe
 import { setAllFlags } from '../../lib/featureFlags';
 import { KEY_SESSION_TOOLTIP, STAGE_NAME } from '../../lib/chatGroups';
 import { setMeFromServer, clearMe } from '../../lib/defaultPersona';
-import { C, SHADOW } from '../../lib/design';
+import { C, SHADOW, TB } from '../../lib/design';
 import { api } from '../../lib/api';
 import { mount, installFakeDom, uninstallFakeDom, findNodeByAttr, textNodes, reactProps } from '../chat/__tests__/fakeDom';
 import type { FeatureIndexFeature, FeaturesIndex } from '../../types/featureIndex';
@@ -3062,6 +3062,24 @@ describe('FeaturePage: состояния без подтверждённого 
     expect(sheet(), 'шторка открылась снова').not.toBeNull();
   });
 
+  // Дефект 5897d42a: на 360 «Подтвердить» была 24 px (xs) — тач-цель ниже TB.iconHitMobile.
+  // Приём как у кнопок «Разбора» и строки счётчиков: размер остаётся xs, на мобиле только
+  // minHeight; на десктопе — прежние 24.
+  it('360: тач-цель «Подтвердить» — TB.iconHitMobile по высоте; на 1280 — прежний xs без minHeight', async () => {
+    setRun({ workflowProposal: proposal }, proposedStages());
+    const m = render({ isMobile: true });
+    await settle();
+    const btnM = findNodeByAttr(m, 'data-testid', 'feature-page-unconfirmed-confirm')!;
+    const stM = (reactProps(btnM)!.style ?? {}) as Record<string, unknown>;
+    expect(stM.minHeight, 'тач-цель 40 на мобиле').toBe(TB.iconHitMobile);
+    const d = render({});
+    await settle();
+    const btnD = findNodeByAttr(d, 'data-testid', 'feature-page-unconfirmed-confirm')!;
+    const stD = (reactProps(btnD)!.style ?? {}) as Record<string, unknown>;
+    // На десктопе override не применяется: остаётся штатный xs (minHeight 24 из SIZE.xs).
+    expect(stD.minHeight, 'на десктопе — штатный xs, override не применяется').toBe(24);
+  });
+
   it('подтверждённый маршрут: Notice и граф предложения не рисуются, область этапа на месте', async () => {
     setRun({ workflow: { templateId: 't', scope: 'global', stages: [], skipped: [], confirmedVersion: 1 }, workflowProposal: proposal }, proposedStages().map(s => ({ ...s, proposed: false })));
     const c = render({});
@@ -3075,8 +3093,39 @@ describe('FeaturePage: состояния без подтверждённого 
     expect(row.getAttribute('data-tone')).toBe('calm');
     expect(textNodes(row).join('')).toBe('Маршрут: t v1 ›');
     const st = (row as unknown as { style: Record<string, string> }).style;
-    expect(st.border, 'спокойный тон — рамки нет').toBeUndefined();
-    expect(st.background, 'спокойный тон — фона нет').toBeUndefined();
+    // Тихая строка явно снимает UA-стили нативной кнопки (border 'none', background
+    // 'transparent'): «без рамки» у нативного button — не прозрачность, Chrome рисует buttonface.
+    expect(st.border, 'спокойный тон — рамки нет').toBe('none');
+    expect(st.background, 'спокойный тон — фона нет').toBe('transparent');
+    // Треть сброса UA — appearance: без неё мутация «убрать только appearance» была зелёной.
+    expect(st.appearance, 'спокойный тон — нативный вид кнопки сброшен').toBe('none');
+  });
+
+  // QA 7a0e23e6: hover спокойной строки меняет вид (bgSelected, как chat-row), focus —
+  // токенное кольцо SHADOW.focus; ветка awaiting сохраняет свой фон и рамку (не ломать).
+  it('route-row: hover — фон bgSelected, focus — кольцо SHADOW.focus; awaiting сохраняет фон и рамку', async () => {
+    setRun({ workflow: { templateId: 't', scope: 'global', stages: [], skipped: [], confirmedVersion: 1 }, workflowProposal: proposal }, proposedStages().map(s => ({ ...s, proposed: false })));
+    const c = render({});
+    await settle();
+    const row = findNodeByAttr(c, 'data-testid', 'feature-route-row')!;
+    const st = () => (reactProps(row)!.style ?? {}) as Record<string, string>;
+    expect(st().background, 'спокойный тон — фона нет').toBe('transparent');
+    expect(st().boxShadow, 'кольца до фокуса нет').toBe('none');
+    act(() => { (reactProps(row)!.onMouseEnter as () => void)(); });
+    expect(st().background, 'hover — фон из токена').toBe(C.bgSelected);
+    act(() => { (reactProps(row)!.onMouseLeave as () => void)(); });
+    expect(st().background, 'hover снялся').toBe('transparent');
+    act(() => { (reactProps(row)!.onFocus as () => void)(); });
+    expect(st().boxShadow, 'focus — токенное кольцо').toBe(SHADOW.focus);
+    // Ждущая решения ветка: наведение не трогает её план-фон и рамку.
+    setRun({ workflowProposal: proposal }, proposedStages());
+    const c2 = render({});
+    await settle();
+    const row2 = findNodeByAttr(c2, 'data-testid', 'feature-route-row')!;
+    act(() => { (reactProps(row2)!.onMouseEnter as () => void)(); });
+    const st2 = (reactProps(row2)!.style ?? {}) as Record<string, string>;
+    expect(st2.background, 'awaiting — свой план-фон').toBe(C.planLight);
+    expect(st2.border, 'awaiting — рамка цела').toBe(`1px solid ${C.planBorder}`);
   });
 
   it('легаси: строка «старая фича» + «Выбрать шаблон», графа нет, каталог не грузится до клика', async () => {
@@ -3514,8 +3563,48 @@ describe('Ш4б: состояния и тексты шапки', () => {
     expect(line).toContain('319 шагов · 63 возврата · 22 открыто после мержа ›');
     expect(findTab(c, 'Разбор'), 'вкладки «Разбор» нет').not.toBeNull();
     const link = findNodeByAttr(c, 'data-testid', 'feature-counters-line')!;
+    // Строка счётчиков — текстовая ссылка, не UA-плашка: стили нативной кнопки сняты явно
+    // (иначе Chrome рисует buttonface и 2px outset — светлая плашка на тёмной теме).
+    const lst = (link as unknown as { style: Record<string, string> }).style;
+    expect(lst.border, 'счётчики — без рамки').toBe('none');
+    expect(lst.background, 'счётчики — без фона').toBe('transparent');
+    // Треть сброса UA — appearance: без неё мутация «убрать только appearance» была зелёной.
+    expect(lst.appearance, 'счётчики — нативный вид кнопки сброшен').toBe('none');
     await act(async () => { (reactProps(link)!.onClick as () => void)(); });
     expect(getFeatureMainTab(), 'переход назван целью и ведёт на «Разбор»').toBe('review');
+  });
+
+  // QA 7a0e23e6: базовый вид и hover совпадали, focus — только браузерный outline.
+  // Hover меняет вид (bgSelected), focus — токенное кольцо SHADOW.focus (как NavTargetButton).
+  it('счётчики: hover — фон bgSelected, focus — кольцо SHADOW.focus; спокойный вид — прозрачный', async () => {
+    mockGetFeature.result = finished('merged');
+    const c = render({});
+    await settle();
+    const link = findNodeByAttr(c, 'data-testid', 'feature-counters-line')!;
+    const st = () => (reactProps(link)!.style ?? {}) as Record<string, string>;
+    expect(st().background, 'спокойный вид — фона нет').toBe('transparent');
+    expect(st().boxShadow, 'кольца до фокуса нет').toBe('none');
+    act(() => { (reactProps(link)!.onMouseEnter as () => void)(); });
+    expect(st().background, 'hover — фон из токена').toBe(C.bgSelected);
+    act(() => { (reactProps(link)!.onMouseLeave as () => void)(); });
+    expect(st().background, 'hover снялся').toBe('transparent');
+    act(() => { (reactProps(link)!.onFocus as () => void)(); });
+    expect(st().boxShadow, 'focus — токенное кольцо').toBe(SHADOW.focus);
+    act(() => { (reactProps(link)!.onBlur as () => void)(); });
+    expect(st().boxShadow, 'кольцо снялось').toBe('none');
+  });
+
+  // QA 9282572f: тач-цель строки счётчиков на 360 была 21 px — не меньше TB.iconHitMobile,
+  // спокойный вид (без фона и рамки) не меняется: расширяем поле нажатия, не рисуем коробку.
+  it('360: тач-цель счётчиков — TB.iconHitMobile по высоте, спокойный вид не меняется', async () => {
+    mockGetFeature.result = finished('merged');
+    const c = render({ isMobile: true });
+    await settle();
+    const link = findNodeByAttr(c, 'data-testid', 'feature-counters-line')!;
+    const st = (reactProps(link)!.style ?? {}) as Record<string, string | number>;
+    expect(st.minHeight, 'поле нажатия 40').toBe(TB.iconHitMobile);
+    expect(st.background, 'спокойный вид — без фона').toBe('transparent');
+    expect(st.border, 'спокойный вид — без рамки').toBe('none');
   });
 
   it('закрытой без мержа: «28 шагов · 8 возвратов · 0 открыто ›» — без «после мержа»', async () => {

@@ -71,12 +71,12 @@ const SEG: CSSProperties = { height: '100%', transition: 'opacity 0.15s' };
 const LEG: CSSProperties = { display: 'flex', flexWrap: 'wrap', gap: `${SP.xs}px ${SP.sm}px` };
 const LEG_MOBILE: CSSProperties = { flexDirection: 'column' };
 const CHIP: CSSProperties = {
-  justifyContent: 'flex-start', gap: SP.xs, padding: `0 ${SP.sm}px`, borderRadius: R.max, minHeight: 32,
+  justifyContent: 'flex-start', gap: SP.xs, padding: `0 ${SP.sm}px`, borderRadius: R.max, minHeight: TB.iconHitDesktop,
   background: C.bgWhite, border: `1px solid ${C.borderLight}`, color: C.textPrimary, fontWeight: 400,
 };
 const CHIP_SELECTED: CSSProperties = { background: C.bgSelected, border: `1px solid ${C.textSecondary}` };
 const CHIP_MOBILE: CSSProperties = { width: '100%', minHeight: TB.iconHitMobile };
-const DOT: CSSProperties = { width: 8, height: 8, borderRadius: R.max, flexShrink: 0 };
+const DOT: CSSProperties = { width: SP.sm, height: SP.sm, borderRadius: R.max, flexShrink: 0 };
 const COUNT: CSSProperties = { color: C.textHeading, fontWeight: 600, fontVariantNumeric: 'tabular-nums' };
 const PCT: CSSProperties = { marginLeft: 'auto', paddingLeft: SP.sm, color: C.textMuted, fontVariantNumeric: 'tabular-nums' };
 

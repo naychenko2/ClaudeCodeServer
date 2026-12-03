@@ -15,7 +15,10 @@
 // Формулировка строится на фронте из `kind` + `stepRef`/`role` (бэк не подписывает).
 
 import { useMemo } from 'react';
+import { History } from 'lucide-react';
 import { C, R, FS, SP, FONT, TB } from '../../lib/design';
+import { EmptyState } from '../ui/EmptyState';
+import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 import { getPersonaById } from '../../lib/personas';
 import { roleLabel } from '../../lib/roleLabel';
 import { markdownToPlain } from '../../lib/markdownPlain';
@@ -258,8 +261,13 @@ export function FeatureEventsTab({ events, eventsTotal, featureId, featureTitle 
   // Пустое: событий нет вовсе.
   if (events.length === 0) {
     return (
-      <div data-testid="events-empty" style={{ padding: `${SP.xl}px 0`, textAlign: 'center', fontFamily: FONT.sans, fontSize: FS.sm, color: C.textMuted }}>
-        Событий пока нет
+      <div data-testid="events-empty">
+        <EmptyState
+          compact
+          inline
+          icon={<History size={ICON_SIZE.lg} strokeWidth={ICON_STROKE} />}
+          title="Событий пока нет"
+        />
       </div>
     );
   }

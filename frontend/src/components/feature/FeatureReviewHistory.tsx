@@ -23,7 +23,7 @@ import { stageName, stageDurationLabel } from './FeatureTimelineBits';
 import { FeatureStageLane } from './FeatureStageLane';
 import { FeatureLaneAxis } from './FeatureLaneAxis';
 import { buildStageLanes, type StageLane } from './FeatureLaneModel';
-import { laneAxisInsets, laneScaleWidth, MIN_SCALE_W } from './FeatureTimelineTab';
+import { laneAxisInsets, laneScaleWidth, MIN_SCALE_W } from './FeatureLaneGeometry';
 import { FeatureEventsTab } from './FeatureEventsTab';
 import { EMPTY_NAV_MARKS, type NavMarks } from '../../lib/featureNavMarks';
 import { formatDuration } from './FeatureStatsBits';
@@ -48,8 +48,8 @@ export interface FeatureReviewStageLanesProps {
 
 // Дорожки этапов для секции «Время и срок» (F18b; макет M33 «Время и срок · дорожки этапов»):
 // по одной строке на этап, в порядке run.stages (порядок жизненного цикла, своей сортировки
-// нет), ось времени — над ними. Вызовы те же, что у вкладки «Хронология» (FeatureTimelineTab),
-// но без строк исполнителей, без раскрытия этапа и без поповеров: здесь интервал — статичная
+// нет), ось времени — над ними. Вызовы те же, что у снятой вкладки «Хронология»
+// (839625718), но без строк исполнителей, без раскрытия этапа и без поповеров: здесь интервал — статичная
 // картинка (interactive={false}), открывать в нём нечего.
 // Геометрия шкалы — та же, что у строки этапа: отступы оси — экспортируемые laneAxisInsets,
 // сетка строки строится из тех же отступов (колонка имени = левый отступ, колонка
@@ -59,7 +59,7 @@ export interface FeatureReviewStageLanesProps {
 export function FeatureReviewStageLanes({
   run, stats, isMobile = false,
 }: FeatureReviewStageLanesProps) {
-  // «Сейчас» — тот же паттерн, что у «Хронологии» (FeatureTimelineTab.tsx:597): useNow(60_000);
+  // «Сейчас» — тот же паттерн, что у снятой «Хронологии»: useNow(60_000);
   // дорожки и ось только читают это значение.
   const now = useNow(60_000);
   const lanesModel = useMemo(() => buildStageLanes(run, stats, now), [run, stats, now]);
@@ -68,7 +68,7 @@ export function FeatureReviewStageLanes({
   // Тот же признак, что у модели (FeatureLaneModel.ts:255-261).
   const noScale = axis === null || stats?.timeline?.intervalsByStage == null;
   // Дорожка есть у этапа, у которого есть и ось, и данные журнала (тот же laneOf,
-  // что FeatureTimelineTab.tsx:619-626).
+  // что у снятой «Хронологии»).
   const laneOf = (key: StageKey): StageLane | null => {
     const l = lanesModel.lanes[key];
     if (!l || !axis || l.approx) return null;
@@ -78,7 +78,7 @@ export function FeatureReviewStageLanes({
   const laneStages = (run.stages ?? []).filter((s) => laneOf(s.key) !== null);
   const hasLanes = laneStages.length > 0;
 
-  // «Сейчас» на оси — только у открытой фичи (тот же контракт, что FeatureTimelineTab.tsx:633-636).
+  // «Сейчас» на оси — только у открытой фичи (тот же контракт, что у снятой «Хронологии»).
   const finished = run.closed === true || run.state === 'merged' || run.state === 'closed';
   const nowIso = finished ? null : new Date(now).toISOString();
 
@@ -86,11 +86,11 @@ export function FeatureReviewStageLanes({
   // laneAxisInsets; десктопная сетка строится из тех же отступов (колонка имени = левый отступ,
   // колонка длительности = правый, дорожка между ними) — ось лежит ровно над дорожкой.
   // На 360 строка одноколонная (имя, под ним дорожка, под ней длительность) и сдвинута на
-  // левый отступ оси — как строка этапа FeatureTimelineTab на мобиле.
+  // левый отступ оси — как строка этапа снятой «Хронологии» на мобиле.
   const insets = laneAxisInsets(isMobile);
 
   // Ширина контейнера — для узкой шкалы (часовые отметки прячутся; тот же dense, что
-  // FeatureTimelineTab.tsx:743-757). Без ResizeObserver (тестовый фейк-DOM, SSR) ширины нет —
+  // снятой «Хронологии»). Без ResizeObserver (тестовый фейк-DOM, SSR) ширины нет —
   // шкала считается широкой.
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [containerW, setContainerW] = useState<number | null>(null);
@@ -106,7 +106,7 @@ export function FeatureReviewStageLanes({
   const scaleW = containerW === null ? null : laneScaleWidth(containerW, isMobile);
   const dense = !isMobile && scaleW !== null && scaleW < MIN_SCALE_W;
 
-  // Подпись этапа — та же, что у заголовка строки этапа (FeatureTimelineTab.tsx:282),
+  // Подпись этапа — та же, что у заголовка строки этапа снятой «Хронологии»,
   // без кнопки: здесь этапа не раскрывают.
   const nameStyle = (stage: FeatureStage): CSSProperties => {
     const muted = stage.state === 'pending' || stage.state === 'absent';
@@ -134,7 +134,7 @@ export function FeatureReviewStageLanes({
           {laneStages.map((stage) => {
             const lane = laneOf(stage.key)!;
             // Длительность: факт времени модели (когда есть интервалы), иначе — приблизительная
-            // оценка бэка (тот же fallback, что FeatureTimelineTab.tsx:236-238).
+            // оценка бэка (тот же fallback, что у снятой «Хронологии»).
             const duration = lane.count > 0 ? formatDuration(lane.totalMinutes) : stageDurationLabel(stage.approxMinutes);
             return (
               <div

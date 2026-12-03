@@ -68,7 +68,10 @@ export const Toggle = forwardRef<HTMLDivElement, ToggleProps>(function Toggle(
         transition: 'background .2s', flexShrink: 0,
         cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.7 : 1,
         outline: 'none',
-        boxShadow: focusable && focused ? SHADOW.focus : undefined,
+        // Включённый тумблер залит accent: обычное ядро кольца — того же тона (1.00:1 в
+        // тёмной теме — кольца не видно вовсе). На accent-фоне ядро — фон темы
+        // (SHADOW.focusOnAccent), ореол остаётся accent: он за границей элемента.
+        boxShadow: focusable && focused ? (checked ? SHADOW.focusOnAccent : SHADOW.focus) : undefined,
       }}
     >
       <div style={{

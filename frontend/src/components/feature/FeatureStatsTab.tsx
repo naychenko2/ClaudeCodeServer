@@ -93,7 +93,7 @@ function TaskButtons({ model, run, nav, isMobile }: { model: TimelineModel; run?
       style={{ display: 'flex', alignItems: 'center', gap: SP.sm, flexWrap: 'wrap', marginTop: SP.md }}
     >
       {[...byStage.entries()].map(([stage, taskId]) => (
-        <span key={stage} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: FS.xs, color: C.textMuted }}>
+        <span key={stage} style={{ display: 'inline-flex', alignItems: 'center', gap: SP.xs, fontSize: FS.xs, color: C.textMuted }}>
           {stageLabelShort(stage)}
           <NavTargetButton
             kind="task"

@@ -782,7 +782,8 @@ describe('SessionList: W4-FB3 «Приватный чат» при создан�
     createChatMock.mockImplementation(async () => created);
     await act(async () => { props.onNewPrivate!(); });
     expect(createChatMock, 'приватный чат создаётся одним запросом').toHaveBeenCalledTimes(1);
-    expect(createChatMock).toHaveBeenCalledWith(pr, { mode: 'auto', private: true });
+    // Режим не передаём — применяется серверное умолчание (AcceptEdits)
+    expect(createChatMock).toHaveBeenCalledWith(pr, { private: true });
     expect(onSelect, 'созданный чат сразу открывается').toHaveBeenCalledWith(created);
     unmount();
   });

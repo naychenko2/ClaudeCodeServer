@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { CSSProperties } from 'react';
 import { ListChecks, MessageCircle } from 'lucide-react';
-import { C, R, FS, FONT, SHADOW } from '../../lib/design';
+import { C, R, FS, FONT, SHADOW, SP } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
 
 // Цель навигации «чат / задача» (волна 3, макет features-overview-3-final §9а,
@@ -58,6 +58,8 @@ export function NavTargetButton({
   chatId, chatArchived, taskId, taskClosed,
 }: NavTargetButtonProps) {
   const [hover, setHover] = useState(false);
+  // Кольцо фокуса — тоже состояние (не JS-мутация style в onFocus/onBlur): вид решается рендером.
+  const [focused, setFocused] = useState(false);
   const isChat = kind === 'chat';
   const Icon = isChat ? MessageCircle : ListChecks;
 
@@ -91,7 +93,7 @@ export function NavTargetButton({
   const aria = marked ? `${base} (${isChat ? 'чат в архиве' : 'задача закрыта'})` : base;
 
   const style: CSSProperties = {
-    display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0,
+    display: 'inline-flex', alignItems: 'center', gap: SP.xs, flexShrink: 0,
     height: isMobile ? 44 : 24, minHeight: isMobile ? 44 : undefined,
     padding: '0 7px',
     border: `1px ${marked ? 'dashed' : 'solid'} ${hover ? (isChat ? C.accentMuted : C.borderLight) : (marked ? C.dashed : C.borderLight)}`,
@@ -99,6 +101,7 @@ export function NavTargetButton({
     borderRadius: R.sm,
     fontFamily: FONT.sans, fontSize: FS.xs, fontWeight: 600,
     color: isChat ? C.accent : (hover ? C.textHeading : C.textSecondary),
+    boxShadow: focused ? SHADOW.focus : 'none',
     cursor: 'pointer',
   };
   // На 360 в плотных строках — только иконка (макет §9а, minor 8): подпись в aria-label,
@@ -113,8 +116,8 @@ export function NavTargetButton({
       aria-label={aria}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
-      onFocus={e => { e.currentTarget.style.boxShadow = SHADOW.focus; }}
-      onBlur={e => { e.currentTarget.style.boxShadow = 'none'; }}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
       style={style}
     >
       <Icon size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />
@@ -169,7 +172,7 @@ export function NavTargetPair({
   const hasTask = taskId != null;
   if (!hasChat && !hasTask && !showNoChat) return null;
   return (
-    <span data-testid="nav-target-pair" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+    <span data-testid="nav-target-pair" style={{ display: 'inline-flex', alignItems: 'center', gap: SP.xs }}>
       {(hasChat || (showNoChat && !hasChat)) && (
         <NavTargetButton
           kind="chat"

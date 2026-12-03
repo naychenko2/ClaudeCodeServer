@@ -464,8 +464,8 @@ export function SessionList({ project, activeSession, onSelect, onSessionUpdated
     if (creating) return null;
     setCreating(true);
     try {
-      // Чат создаётся от лица дефолт-персоны проекта
-      const s = await createChatWithContextPersona(project, { mode: 'auto', private: opts?.private });
+      // Чат создаётся от лица дефолт-персоны проекта; режим не передаём — серверное умолчание (AcceptEdits)
+      const s = await createChatWithContextPersona(project, { private: opts?.private });
       // Чужую (глобальную) сессию в список этого проекта не добавляем — поллинг сам синхронит
       if (s.projectId === project.id) setSessions(prev => [s, ...prev]);
       onSelect(s);

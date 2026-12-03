@@ -12,14 +12,15 @@
 // 3. значения палитры — канонические RGB 16 базовых цветов: nearest16 той же
 //    библиотеки отображает их ровно в имена blue/brightBlack/brightWhite/black/
 //    cyan/brightCyan/red — на 16 цветах имена точны, оттенок задаёт терминал;
-// 4. живые сочетания статусного текста: лента и живая строка берут fg статусной
-//    роли, а фон — фона окна (feed-view.ts:211-212, app.ts:295-296); маркер
-//    «↓ новые сообщения» берёт пару 'working' целиком (feed-view.ts:264-265).
-//    Каждый статусный fg на фоне окна — ≥5,2:1 в RGB и 256. warningText/dangerText
-//    рисует библиотека через Text severity парой целиком (controls/text.js:75-78) —
-//    их declared-пары и есть реальные. statusSuccessText: синяя колонка не даёт
-//    цвета успеха — роль держит пару основного текста, смысл несёт маркер '✓ '
-//    (исключение зафиксировано здесь и в комментарии темы);
+// 4. живые сочетания статусного текста: лента и живая строка берут статусную роль
+//    парой целиком (R-CLI-W4-THEME, major 2: feed-view.ts toneFace, app.ts LiveText) —
+//    белая ошибка на красном фоне своей роли; каждая статусная пара ≥5,2:1 в RGB и
+//    256; bg 'working'/'success' = фон окна (рабочая строка не меняет подложку ленты);
+//    маркер «↓ новые сообщения» берёт пару 'working' целиком (feed-view.ts).
+//    warningText/dangerText рисует библиотека через Text severity парой целиком
+//    (controls/text.js:75-78) — их declared-пары и есть реальные. statusSuccessText:
+//    синяя колонка не даёт цвета успеха — роль держит пару основного текста, смысл
+//    несёт маркер '✓ ' (исключение зафиксировано здесь и в комментарии темы);
 // 5. статусные роли с своим цветом (working/error/warning) различимы между собой
 //    и с основным текстом; warningText/dangerText держат значения статусных ролей;
 // 6. статусная строка ленты сохраняет текстовый маркер ('! ', '✓ ', '· ') — цвет
@@ -220,21 +221,26 @@ for (const mode of ['light', 'dark'] as const) {
     }
   });
 
-  test(`${mode}: живые сочетания статусных текстов на фоне окна — ≥${WCAG_MIN}:1`, () => {
+  test(`${mode}: живые сочетания статусных текстов — свои пары целиком, ≥${WCAG_MIN}:1`, () => {
     const theme = aiHomeThemes[mode] as unknown as Record<string, ThemeRoleView>;
-    // Лента и живая строка состояния рисуют fg статусной роли на фоне окна
-    // (feed-view.ts:211-212, app.ts:295-296); маркер «новые сообщения» берёт
-    // пару 'working' целиком (feed-view.ts:264-265) — её bg обязан быть фоном
-    // окна, иначе живая пара разъедется с declared. warning в ленте нет
-    // (FeedTone не содержит 'warning'); его реальный путь — Text severity
-    // парой целиком (проверен declared-парой выше).
+    // Лента и живая строка состояния рисуют статусную роль парой целиком
+    // (R-CLI-W4-THEME, major 2: feed-view.ts toneFace, app.ts LiveText): строка
+    // ошибки — белым на красном фоне своей роли (фактический фон ошибки), а не
+    // fg на фоне окна. Каждая статусная пара — ≥WCAG_MIN и в RGB, и в 256.
+    // 'working' и 'success' держат фон окна (bg этих ролей = фон окна): рабочая
+    // строка не меняет подложку ленты. Маркер «новые сообщения» берёт пару
+    // 'working' целиком (feed-view.ts) — её bg обязан быть фоном окна, иначе
+    // живая пара разъедется с declared. warning в ленте нет (FeedTone не
+    // содержит 'warning'); его реальный путь — Text severity парой целиком
+    // (проверен declared-парой выше).
     for (const kind of ['error', 'success', 'working'] as const) {
       const role = roleOf(theme, STATUS_ROLE_KEYS[kind]);
-      const rgbRatio = contrastRatio(role.fg, roleOf(theme, 'window').bg);
-      assert.ok(rgbRatio >= WCAG_MIN, `${mode}: статусный текст ${kind} на фоне окна = ${rgbRatio.toFixed(2)} < ${WCAG_MIN}`);
-      const xtermRatio = contrastRatio(as256(role.fg), as256(roleOf(theme, 'window').bg));
-      assert.ok(xtermRatio >= WCAG_MIN, `${mode}: статусный текст ${kind} на фоне окна в xterm-256 = ${xtermRatio.toFixed(2)} < ${WCAG_MIN}`);
+      const rgbRatio = contrastRatio(role.fg, role.bg);
+      assert.ok(rgbRatio >= WCAG_MIN, `${mode}: статусная пара ${kind} ${role.fg}/${role.bg} = ${rgbRatio.toFixed(2)} < ${WCAG_MIN}`);
+      const xtermRatio = contrastRatio(as256(role.fg), as256(role.bg));
+      assert.ok(xtermRatio >= WCAG_MIN, `${mode}: статусная пара ${kind} в xterm-256 = ${xtermRatio.toFixed(2)} < ${WCAG_MIN}`);
     }
+    assert.equal(roleOf(theme, STATUS_ROLE_KEYS.error).bg, PALETTE.red, `${mode}: фон ошибки не красный (row «statusErrorText, dangerText»)`);
     assert.equal(roleOf(theme, STATUS_ROLE_KEYS.working).bg, roleOf(theme, 'window').bg, `${mode}: bg 'working' разъезжается с фоном ленты`);
   });
 }

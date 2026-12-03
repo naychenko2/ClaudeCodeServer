@@ -314,8 +314,12 @@ export function statusItemsFor(area: StatusArea, busy: boolean): View[] {
     // от Enter не отличает (декодер библиотеки даёт enter без shift, расширенный протокол
     // клавиатуры хостом не включается) — обещать перенос, которого нет, значило бы
     // врать про клавишу. Отправка — одна клавиша Enter; см. README, «Полноэкранный режим».
+    // Полоса во время хода — по образцу «Синяя классика» (w4-borland.html, сцена chat):
+    // «Alt+1 Чаты · Enter В очередь · Esc Стоп · Ctrl+U Очередь · F1 Справка». Alt+1 здесь
+    // намеренно: на узком экране это единственный путь к спискам, и при 40 из полосы
+    // остаются именно Enter/Esc/Alt+1 (остальное не умещается — Section «40 колонок»).
     composer: busy
-      ? [hintItem('~Enter~ В очередь'), hintItem('~Esc~ Стоп', JvCommands.stop, 'Esc'), hintItem('~Ctrl+U~ Очередь', JvCommands.queue, 'Ctrl+U'), common]
+      ? [hintItem('~Alt+1~ Чаты', JvCommands.navigator, 'Alt+1'), hintItem('~Enter~ В очередь'), hintItem('~Esc~ Стоп', JvCommands.stop, 'Esc'), hintItem('~Ctrl+U~ Очередь', JvCommands.queue, 'Ctrl+U'), common]
       : [hintItem('~Enter~ Отправить'), hintItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
     tabs: [hintItem('~Ctrl+PgUp/Dn~ Вкладки'), hintItem('~Alt+Р/О/К~ Вкладки'), common],
     queue: [hintItem('~Enter~ Вернуть в ввод'), hintItem('~Del~ Убрать'), hintItem('~Alt+2~ Разговор', JvCommands.tabChat, 'Alt+2'), common],

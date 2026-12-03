@@ -22,7 +22,9 @@
 //    runLive() в pty с настоящим контроллером и фейковым хабом) — блокёр приёмки
 //    CLI-TUI-18;
 //  • Ctrl+F и набор «zzzy» + Backspace в поле фильтра навигатора — в кадре ровно «zzz»,
-//    Alt+X после этого выходит (дефект Н1: до правки доходил только первый символ).
+//    Alt+X после этого выходит (дефект Н1: до правки доходил только первый символ);
+//  • NO_COLOR: живой кадр собирается без краски (SGR-установок fg/bg нет), меню и вкладки
+//    читаемы — состояния различимы знаками и текстом (CLI-W4).
 //
 // Запуск: AIH_PTY=1 node test/helpers/pty-smoke.ts
 
@@ -435,6 +437,32 @@ async function checkLiveTurnAnswer(): Promise<Outcome> {
   return { ok: true, note: `живой ход: «Вы:», ответ и «Итог:» в кадре — ${verdict.trim()}` };
 }
 
+/**
+ * NO_COLOR в живом терминале (CLI-W4, c3): экран собирается и читается — рамка, меню
+ * и вкладки на месте; краски (SGR-установки fg/bg) в потоке нет. Состояния при этом
+ * различимы знаками и текстом — это и проверяет отсутствие краски при живом кадре.
+ * Выход — Alt+X, код 0.
+ */
+async function checkNoColorTui(serverUrl: string, dir: string): Promise<Outcome> {
+  const cmd = [
+    'stty rows 24 cols 80 < /dev/tty',
+    `timeout --foreground 20 node ${INDEX_TS} --tui --server ${serverUrl}`,
+    'rc=$?',
+    'echo "rc=$rc"',
+  ].join('\n');
+  const run = await runPty(cmd, { XDG_CONFIG_HOME: dir, NO_COLOR: '1' }, [[2000, '\x1bx']]);
+  const out = run.out;
+  if (!out.includes('\x1b[?1049h')) return { ok: false, note: 'под NO_COLOR TUI не открылся' };
+  if (!out.includes('Проект') || !out.includes('Разговор')) return { ok: false, note: 'под NO_COLOR в кадре нет меню/вкладок — экран нечитаем' };
+  // Краска — SGR-установки fg/bg (30–37m, 40–47m, 38;/48; extended). Атрибуты (bold,
+  // underline) и декараторные сбросы (39m/49m) — не краска: знаки остаются.
+  // eslint-disable-next-line no-control-regex -- управление здесь и есть предмет: ищем ESC-[ в потоке терминала.
+  const paint = /\x1b\[(3[0-7]|4[0-7])m|\x1b\[3[89];[25];/.exec(out);
+  if (paint !== null) return { ok: false, note: `под NO_COLOR в потоке краска: ${JSON.stringify(paint[0])}` };
+  if (!out.includes('rc=0')) return { ok: false, note: 'под NO_COLOR экран не завершил работы кодом 0' };
+  return { ok: true, note: 'NO_COLOR: живой кадр без краски, меню/вкладки читаемы; Alt+X → код 0' };
+}
+
 async function main(): Promise<void> {
   const skip = skipReason();
   if (skip !== null) {
@@ -457,6 +485,7 @@ async function main(): Promise<void> {
     checks.push(['feed-wheel-memo', await checkFeedWheelMemo(server.url, dir)]);
     checks.push(['live-turn-answer', await checkLiveTurnAnswer()]);
     checks.push(['filter-typing', await checkFilterTyping(server.url, dir)]);
+    checks.push(['no-color-tui', await checkNoColorTui(server.url, dir)]);
   } finally {
     server.close();
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* временный каталог */ }

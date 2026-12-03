@@ -38,7 +38,9 @@ for (const [id, label] of [[D, 'Ход']] as const) {
     } else {
       const btns = await p.getByTestId('feature-page').getByRole('button').allInnerTexts();
       console.log(label, 'кнопки страницы:', JSON.stringify(btns.slice(0, 40)));
-      const rows = p.locator('[data-testid^="timeline-stage-"], [data-testid^="feature-task-"], [data-testid*="step-row"]');
+      // Живые строки хода: дорожки этапов в «Времени и сроке» (review-stage-lane-) и
+      // строки шагов на вкладке «Задачи» (step-row-). «Хронология» (timeline-stage-) снята.
+      const rows = p.locator('[data-testid^="review-stage-lane-"], [data-testid*="step-row"]');
       console.log(label, 'строки хода:', await rows.count());
       const task = p.getByTestId('feature-page').getByText(/qa-wf/).first();
       console.log(label, 'qa-wf текстов:', await task.count());

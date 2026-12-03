@@ -300,11 +300,13 @@ public sealed class ProviderPlanService(
         // Пик каждой недели: группировка по разобранному resetsAt (UTC); вердикт средней —
         // по ЗАВЕРШЁННЫМ окнам ОПЛАЧЕННОГО цикла: оплаченный цикл — [Start, NextPayment)
         // (план действует с начала купленного периода). Окно, чей сброс раньше начала
-        // цикла, — прошлая жизнь подписки до этого плана: в среднее и в дни наблюдения не
-        // входит (вердикт F1 §6). Текущее окно — это прогноз ниже.
+        // цикла, — прошлая жизнь подписки до этого плана; окно с сбросом на дате оплаты и
+        // позже — уже следующий цикл: оба не входят в среднее и в дни наблюдения (вердикт
+        // F1 §6, F2 §3). Снимки и дни пересекающего границу окна — только его часть внутри
+        // цикла. Текущее окно — это прогноз ниже.
         // Дни наблюдения («квоту видим только за N дней») — покрытие оплаченных окон, в
-        // которых есть снимки: от первого снимка (или начала окна, если оно застало
-        // целиком) до сброса, будущее и время до начала цикла не считаются.
+        // которых есть снимки: от первого снимка (или начала окна/цикла, если оно застало
+        // целиком) до сброса (или даты оплаты), будущее и время за границами цикла не считаются.
         var nowUtc = DateTime.UtcNow;
         var paidFrom = cycle.Start.ToDateTime(TimeOnly.MinValue);
         var byReset = new Dictionary<DateTime, List<UsageSnapshot>>();
@@ -319,14 +321,24 @@ public sealed class ProviderPlanService(
         }
         var observed = new HashSet<DateTime>();
         var peakByReset = new Dictionary<DateTime, double>();
+        var paidUntil = cycle.End.ToDateTime(TimeOnly.MinValue);
         foreach (var (reset, bucket) in byReset) {
-            // несброшенное (текущее — это прогноз) или сброшенное не позже начала оплаченного цикла:
-            // цикл [paidFrom, …), окно с reset ровно на границе — ещё прошлый период
-            if (reset > nowUtc || reset <= paidFrom) continue;
-            var firstTs = bucket.Min(s => s.Timestamp);
+            // несброшенное (текущее — это прогноз) или сброшенное вне оплаченного цикла:
+            // цикл [paidFrom, paidUntil) закрыт обеими границами — окно с reset ровно на
+            // границе с началом ещё прошлый период, ровно на дате оплаты и позже — уже
+            // следующий цикл (вердикт F1 §6, F2 §3)
+            if (reset > nowUtc || reset <= paidFrom || reset >= paidUntil) continue;
+            // Снимки и дни — только внутри оплаченного цикла: окно, пересекающее границу,
+            // даёт свою часть внутри неё, а не всю семидневку (вердикт F2 §3: «6 вместо 4»
+            // — дни до начала, «2 вместо 0» — дни за датой оплаты). Дни после этого
+            // автоматически в [paidFrom, paidUntil): первый снимок не раньше начала,
+            // reset ровно раньше даты оплаты.
+            var inCycle = bucket.Where(s => s.Timestamp >= paidFrom && s.Timestamp < paidUntil).ToList();
+            if (inCycle.Count == 0) continue;
+            var firstTs = inCycle.Min(s => s.Timestamp);
             var from = (reset.AddDays(-7) > firstTs ? reset.AddDays(-7) : firstTs).Date;
             for (var d = from; d <= reset.Date; d = d.AddDays(1)) observed.Add(d);
-            peakByReset[reset] = bucket.Max(s => s.Utilization!.Value);
+            peakByReset[reset] = inCycle.Max(s => s.Utilization!.Value);
         }
         var observedDays = observed.Count;
 

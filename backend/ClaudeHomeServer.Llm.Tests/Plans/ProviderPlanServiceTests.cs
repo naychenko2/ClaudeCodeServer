@@ -450,6 +450,72 @@ public class ProviderPlanServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task КвотаОкноПересекаетНачалоЦикла_СнимкиИДниТолькоВнутриЦикла() {
+        // Вердикт F2 §3: «6 вместо 4» — окно, начатое до оплаченного цикла и сброшенное
+        // внутри него: раньше в среднее и в дни входила вся семидневка. Снимки и дни —
+        // только часть [Start, End): пик до начала не в среднем, дни до начала не в AvgDays.
+        var now = DateTime.UtcNow;
+        var today = DateOnly.FromDateTime(now);
+        var payDate = today.AddDays(2); // недельный цикл [today−5, today+2)
+        var doneReset = now.AddDays(-1); // завершённое окно внутри цикла, пересекает его начало
+        SeedUsageFile(
+            // Часть окна ДО начала цикла (−150 ч < Start−5 d): пик 0.95 — не в среднем и не в днях.
+            ("sub-1", now.AddHours(-150), 0.95, doneReset),
+            // Часть окна внутри цикла: ≥4 разных UTC-дней (зазоры 24 ч), пик 0.80.
+            ("sub-1", now.AddHours(-96), 0.55, doneReset),
+            ("sub-1", now.AddHours(-72), 0.65, doneReset),
+            ("sub-1", now.AddHours(-48), 0.75, doneReset),
+            ("sub-1", now.AddHours(-24), 0.80, doneReset));
+        var usage = new UsageService(Config());
+        var svc = Service([Plan(ProviderPlanKinds.Subscription, "sub-1", ProviderPlanUnits.Quota,
+            nextPayment: payDate, period: ProviderPlanPeriods.Week)], usage: usage);
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+
+        // Дни наблюдения — только свои дни цикла: ровно четыре внутри [Start, End);
+        // дни окна до начала цикла не считаются («6 вместо 4»). Четыре < порога 5 —
+        // вердикт «мало данных», а не выдуманная средняя.
+        // Без границы: 6 дней, пик 0.95 и AvgPct 95 — краснеют и дни, и вердикт.
+        status.Verdict.Should().Be(PlanVerdicts.QuotaInsufficient);
+        status.AvgPct.Should().BeNull("средняя по 4 наблюдаемым дням не выносится");
+        status.AvgDays.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task КвотаОкноСоСбросомЗаДатойОплаты_ЗаЦикломНичегоНеУчаствует() {
+        // Вердикт F2 §3: «2 вместо 0» — завершённое окно, чей сброс за датой оплаты:
+        // раньше оно отсекалось только по «не сброшено» (reset > now) и попадало в
+        // среднее и дни. Граница [Start, End) закрыта и сверху: за циклом — ничего,
+        // это «мало данных», а не выдуманная средняя.
+        var now = DateTime.UtcNow;
+        var today = DateOnly.FromDateTime(now);
+        var payDate = today.AddDays(-1); // просроченный недельный цикл [today−8, today−1)
+        SeedUsageFile(
+            // Завершённое окно со сбросом после End (now−6h ≥ today−1 00:00 при любом
+            // времени «сейчас»): снимки и дни за датой оплаты — вне цикла.
+            ("sub-1", now.AddHours(-14), 0.90, now.AddHours(-6)),
+            ("sub-1", now.AddHours(-10), 0.70, now.AddHours(-6)),
+            // Текущее окно (несброшенное): три точки с размахом 8 ч — прогноз отдельный.
+            ("sub-1", now.AddHours(-10), 0.30, now.AddDays(1)),
+            ("sub-1", now.AddHours(-6), 0.50, now.AddDays(1)),
+            ("sub-1", now.AddHours(-2), 0.70, now.AddDays(1)));
+        var usage = new UsageService(Config());
+        var svc = Service([Plan(ProviderPlanKinds.Subscription, "sub-1", ProviderPlanUnits.Quota,
+            nextPayment: payDate, period: ProviderPlanPeriods.Week)], usage: usage);
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+
+        // Просрочка читается и у квоты — вердикт тот же, что раньше.
+        status.Verdict.Should().Be(PlanVerdicts.Overdue);
+        // За End ничего не участвует: средней и дней нет («2 вместо 0»; без границы —
+        // ≥1 день за датой оплаты входит в AvgDays — тест краснеет на нём).
+        status.AvgPct.Should().BeNull();
+        status.AvgDays.Should().Be(0);
+        // Прогноз текущего окна — отдельный показатель, он не меняется.
+        status.WindowForecast.Should().NotBeNull();
+    }
+
+    [Fact]
     public async Task ПланПровайдера_ПрогнозаНедельногоОкнаНет()
     {
         var now = DateTime.UtcNow;

@@ -27,6 +27,11 @@ public class LlmRetryPolicy
     // (и дольше по Retry-After) — разбор 2026-12-03: квотный 429 Kimi/GLM доходил до цепочки
     // фолбэка через 3–7 минут, ход при этом не сделал ни шага.
     public int MaxRetries { get; set; }
+    // Порог ожидания повтора (мс), с которого сервер сам обрывает попытку и уходит по цепочке
+    // фолбэка (событие system/api_retry, поле retry_delay_ms). Нужен из-за Retry-After: CLI
+    // ждёт столько, сколько попросил провайдер, и ручки на это у CLI нет — Kimi на исчерпанной
+    // квоте просит 30 с, и даже два повтора стоили минуту (разбор 2026-12-03).
+    public int AbortRetryDelayMs { get; set; }
     // Потолок повторных отпражей non-streaming fallback, упавшего по таймауту
     // (CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES)
     public int NonStreamingTimeoutRetries { get; set; }

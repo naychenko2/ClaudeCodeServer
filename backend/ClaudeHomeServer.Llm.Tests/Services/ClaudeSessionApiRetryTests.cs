@@ -1,3 +1,4 @@
+using ClaudeHomeServer.Protocol;
 using System.Text.Json;
 using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Llm.Claude;
@@ -67,5 +68,31 @@ public class ClaudeSessionApiRetryTests
         stats.Count.Should().Be(2);
         stats.WaitMs.Should().Be(7000, "сумма retry_delay_ms всех повторов хода");
         stats.LastStatus.Should().Be("529", "последний непустой статус, а не первый");
+    }
+
+    // ApiRetryMessage для оркестратора фолбэка: живая строка CLI 2.1.335 (заглушка 429 с
+    // Retry-After: 30) — обещанная пауза, статус числом и тип ошибки.
+    [Fact]
+    public void ParseApiRetry_ЖиваяСтрокаCli()
+    {
+        var evt = Event("""
+            {"type":"system","subtype":"api_retry","attempt":1,"max_retries":2,"retry_delay_ms":30811,
+             "error_status":429,"error":"rate_limit","session_id":"s","uuid":"u"}
+            """);
+
+        ClaudeSession.ParseApiRetry(evt).Should().Be(new ApiRetryMessage(1, 30811, "429", "rate_limit"));
+    }
+
+    [Fact]
+    public void ParseApiRetry_NoResponse_БезСтатусаИПаузы()
+    {
+        var evt = Event("""
+            {"type":"system","subtype":"api_retry","attempt":2,"max_retries":2,
+             "error_status":null,"no_response":{"waited_ms":3000}}
+            """);
+
+        var msg = ClaudeSession.ParseApiRetry(evt);
+        msg.Status.Should().BeNull();
+        msg.DelayMs.Should().Be(0);
     }
 }

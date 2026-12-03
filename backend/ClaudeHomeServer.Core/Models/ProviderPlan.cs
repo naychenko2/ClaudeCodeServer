@@ -133,10 +133,10 @@ public sealed class ProviderPlan
     public double? Remaining { get; init; }
     // Дата, на которую остаток указан; старше 30 дней — показывается с пометкой
     public DateOnly? RemainingAsOf { get; init; }
-    // null — «автопродления не заявляли» (правка режима расхода его не несёт): значение
-    // решает слияние стора (для нового плана — true, как прежде); на диске всегда есть
-    // (FromPlan дописывает дефолт), и явный false сохраняется.
-    public bool? AutoRenew { get; init; } = true;
+    // null — «автопродления не заявляли» (дефолта в модели нет: отсутствие значения и
+    // есть отсутствие поля). Значение решает слияние стора (для нового плана — true, как
+    // прежде); на диске всегда есть (FromPlan дописывает дефолт), и явный false сохраняется.
+    public bool? AutoRenew { get; init; }
     // Момент последней правки (UTC) и кто правил — для прозрачности админской записи
     public DateTime UpdatedAt { get; init; }
     public string? UpdatedBy { get; init; }

@@ -79,6 +79,8 @@ public class UsagePlansController(
         if (!string.IsNullOrWhiteSpace(req.Period) && !ProviderPlanPeriods.TryParse(req.Period, out period))
             return BadRequest(new { error = "Период должен быть больше нуля" });
 
+        // Граница прежнее: ноль на API — не значение и не маркер (400). Явное снятие
+        // условия — отдельный контракт запроса (не поднят до решения постановщика).
         if (req.Limit is double limit && limit <= 0)
             return BadRequest(new { error = "Лимит должен быть больше нуля" });
         if (req.Remaining is double remaining && req.Limit is double lim && remaining > lim)

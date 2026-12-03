@@ -69,11 +69,17 @@ public sealed class ProviderPlanStore
     // остаток без значения — «не заявляли», а не «стерли»: прежнее ручное сохраняется, и
     // расчётный Limit − spent не может стать ручным через правку другой суммы (§2).
     //
+    // Явное снятие условия — отдельное действие, а не отсутствие поля: его выражают
+    // значения, которые ни одна форма не записывает (лимит 0, дата начала отсчёта epoch).
+    // Пустое поле формы прислать их не может; отсутствие же поля (null) — «не сказали».
+    public const double ClearLimit = 0;
+    public static readonly DateOnly ClearLimitStartDate = DateOnly.MinValue;
+
     // activeModel — модель оплаты, по которой пришла правка («subscription» | «usage»,
-    // null — режима не сказали): она решает, какие поля форма этого режима НЕСЁТ, а какие
-    // физически не может принести. Без неё слияние слепо к режиму и не отличает «не
-    // заявляли» от «заменили» — условия неактивного режима терялись молча (вердикт
-    // ревью Б2/Б3, M1).
+    // null — режима не сказали): она решает, какой форме какой маркер снятия разрешает
+    // принять (маркер чужой формы — случайный ноль в поле, а не действие админа).
+    // Отсутствие поля сохраняется при любом режиме — условия неактивного режима молча
+    // не теряются (вердикт ревью Б2/Б3, M1).
     public bool TryUpsert(ProviderPlan plan, DateTime? expectedUpdatedAt, out string? error,
         string? activeModel = null)
     {
@@ -118,15 +124,17 @@ public sealed class ProviderPlanStore
             // «при редактировании одного режима поля другого сохраняются под тем же ключом»).
             // Смена модели при этом ничего в план не пишет — её делает запись настройки.
             //
-            // Режимные поля (M1 вердикта ревью Б2/Б3): форма «по расходу» физически не несёт
-            // лимит за период, дату/период/сумму цикла и автопродление; форма подписки не
-            // несёт дату начала отсчёта. Пришедший null в таком поле — «поля этого режима
-            // нет», а не «условие сняли»: хранимое условие неактивного режима сохраняется.
-            // Явно снять условие может только правка своего режима: лимит подписки — пустым
-            // полем её формы, дату начала — пустым полем формы расхода. Валюта в обеих
-            // формах только чтение: явного «снять валюту» нет ни у одной правки.
-            var usageEdit = activeModel == ProviderBillingModels.Usage;
-            var subscriptionEdit = activeModel == ProviderBillingModels.Subscription;
+            // M1 вердикта ревью Б2/Б3: форма «по расходу» физически не несёт лимит за
+            // период, дату/период/сумму цикла и автопродление; форма подписки не несёт дату
+            // начала отсчёта. Пришедший null в любом поле — «не сказали»: хранимое
+            // (в том числе условие неактивного режима) сохраняется всегда. Явное снятие —
+            // маркер своего режима (0 / epoch), его принимает только правка того режима,
+            // чья форма это поле несёт. Валюта в обеих формах только чтение: явного
+            // «снять валюту» нет ни у одной правки.
+            var subscriptionForm = activeModel != ProviderBillingModels.Usage;
+            var usageForm = activeModel != ProviderBillingModels.Subscription;
+            var clearLimit = subscriptionForm && plan.Limit == ClearLimit;
+            var clearLimitStart = usageForm && plan.LimitStartDate == ClearLimitStartDate;
             // Единица решает совместимость остатка: денежный «60» — не 60 токенов. Смена
             // Unit без нового остатка — прежний остаток снимается (форма намеренно чистит
             // несовместные значения, PlanEditorDialog): «не заявляли» при той же единице —
@@ -147,18 +155,19 @@ public sealed class ProviderPlanStore
                 Amount = plan.Amount > 0 ? plan.Amount : existing.Amount,
                 Period = plan.Period ?? existing.Period,
                 NextPaymentDate = plan.NextPaymentDate ?? existing.NextPaymentDate,
-                // Лимит за период — поле формы подписки: правка расхода его не несёт,
-                // прежний сохраняется; явное снятие — правка подписки без лимита (M1).
-                Limit = usageEdit ? existing.Limit : plan.Limit,
-                // Дата начала отсчёта — поле формы расхода: правка подписки её не несёт.
-                LimitStartDate = subscriptionEdit ? existing.LimitStartDate : plan.LimitStartDate,
+                // Лимит за период: отсутствие — не сказали (сохраняется, M1); маркер 0
+                // правки подписки — явное снятие.
+                Limit = clearLimit ? null : plan.Limit ?? existing.Limit,
+                // Дата начала отсчёта: отсутствие — сохраняется; маркер epoch правки
+                // расхода — явное снятие.
+                LimitStartDate = clearLimitStart ? null : plan.LimitStartDate ?? existing.LimitStartDate,
                 Remaining = plan.Remaining ?? (sameUnit ? existing.Remaining : null),
                 RemainingAsOf = plan.Remaining is not null
                     ? plan.RemainingAsOf
                     : sameUnit ? existing.RemainingAsOf : null,
-                // Автопродление — поле формы подписки: правка расхода его не несёт (контроллер
-                // не подставляет дефолт), прежнее решение админа сохраняется (M1).
-                AutoRenew = usageEdit ? existing.AutoRenew : plan.AutoRenew ?? existing.AutoRenew,
+                // Автопродление: отсутствие — не сказали, прежнее решение админа
+                // сохраняется (M1); явное значение правки подписки применяется.
+                AutoRenew = plan.AutoRenew ?? existing.AutoRenew,
                 UpdatedAt = plan.UpdatedAt,
                 UpdatedBy = plan.UpdatedBy,
                 ClosedPeriods = existing.ClosedPeriods,

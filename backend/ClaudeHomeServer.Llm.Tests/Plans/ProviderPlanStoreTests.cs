@@ -478,8 +478,8 @@ public class ProviderPlanStoreTests : IDisposable
         // автопродления — их отсутствие в теле не обнуляет и не включает хранимое (макет:
         // «При переходе на расход: … автопродление, лимит за период … сохранятся»;
         // «Условия подписки при правке расхода … не сбрасывать»). Мутация
-        // «Limit = plan.Limit ?? existing.Limit» здесь краснеет на ЯВНОМ снятии: пустое поле
-        // лимита в правке подписки — действие её режима, и оно остаётся возможным.
+        // «Limit = plan.Limit ?? existing.Limit» здесь краснеет на ЯВНОМ снятии: маркер
+        // снятия (0) — действие режима подписки, и оно остаётся возможным.
         var store = Store();
         var p = new ProviderPlan {
             Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Money,
@@ -508,19 +508,19 @@ public class ProviderPlanStoreTests : IDisposable
         after.Period.Should().Be(ProviderPlanPeriods.Month);
         after.LimitStartDate.Should().Be(new DateOnly(2026, 11, 1), "поля активного режима применены");
 
-        // Явное снятие лимита — правка подписки с пустым полем (форма подписки его несёт):
-        // это действие своего режима, а не «не сказали» — оно применяется.
+        // Явное снятие лимита — отдельный сигнал: маркер стора (0), который ни одна форма
+        // значением не присылает. Это действие режима подписки, а не «не сказали».
         var clearLimit = new ProviderPlan {
             Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Money,
             Amount = 20, Period = ProviderPlanPeriods.Month, NextPaymentDate = new DateOnly(2026, 12, 15),
-            AutoRenew = false,
+            Limit = ProviderPlanStore.ClearLimit, AutoRenew = false,
             UpdatedAt = after.UpdatedAt.AddMinutes(1),
         };
         store.TryUpsert(clearLimit, after.UpdatedAt, out var err2, ProviderBillingModels.Subscription).Should().BeTrue();
         err2.Should().BeNull();
 
         var cleared = Store().Find(ProviderPlanKinds.Provider, "glm")!;
-        cleared.Limit.Should().BeNull("пустое поле формы подписки — явное снятие");
+        cleared.Limit.Should().BeNull("маркер 0 правки подписки — явное снятие");
         cleared.Currency.Should().Be("USD", "валюту явным снятием лимита не задевает");
         cleared.AutoRenew.Should().BeFalse();
         cleared.LimitStartDate.Should().Be(new DateOnly(2026, 11, 1), "условие режима расхода живёт при правке подписки");

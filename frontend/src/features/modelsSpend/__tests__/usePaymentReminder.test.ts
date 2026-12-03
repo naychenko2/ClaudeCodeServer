@@ -1,17 +1,24 @@
-// К4-rework (вердикт R-К4, п.1): ПОВЕДЕНИЕ хука опроса полосы — раньше были покрыты
-// только чистые функции paymentReminder.ts, сам usePaymentReminder — нет.
+// К4-rework (вердикт R-К4, п.1) + F1-фронт (вердикт 5afa1462, п.1): ПОВЕДЕНИЕ хука опроса
+// полосы — раньше были покрыты только чистые функции paymentReminder.ts, сам usePaymentReminder — нет.
 // Проверяем: успех пишет кэш; ошибка показывает свежий кэш (fromCache) и молчит при
-// старом (TTL 24 ч); 403 останавливает опрос полностью; опоздавший ответ — ни состояние,
-// ни кэш — не пишет (ни устаревшее поколение, ни размонтированный хук); порог возврата
-// в видимую вкладку — ровно 5 минут.
+// старом (TTL 24 ч); 403 останавливает опрос полностью и чистит ключ; опоздавший ответ —
+// ни состояние, ни кэш — не пишет (ни устаревшее поколение, ни размонтированный хук); порог
+// возврата в видимую вкладку — ровно 5 минут.
+// Кэш — по владельцу (F1-фронт п.1): смена аккаунта → чужой кэш не читается; 403 → ключ
+// удалён; выход (runLogoutResets, та же точка, что у сторов модулей) → ключ удалён.
 //
 // Мутации этого прогона (вывод — в отчёт задачи):
-// (1) перенести запись кэша (setItem) ПЕРЕД проверкой поколения в usePaymentReminder.ts:62
+// (1) перенести запись кэша (setItem) ПЕРЕД проверкой поколения в usePaymentReminder.ts
 //     → «опоздавший ответ… не пишет кэш» краснеет: устаревший ответ затёр бы свежий;
-// (2) порог visibilitychange `>=` → `<=` (usePaymentReminder.ts:89)
+// (2) порог visibilitychange `>=` → `<=`
 //     → «возврат в видимую вкладку: ровно 5 минут» краснеет: на границе опроса бы не было;
-// (3) снять `!aliveRef` (usePaymentReminder.ts:57)
-//     → «размонтированный хук… не пишет кэш» краснеет: поздний ответ записал бы кэш.
+// (3) снять `!aliveRef`
+//     → «размонтированный хук… не пишет кэш» краснеет: поздний ответ записал бы кэш;
+// (4) заменить `reminderCacheKey(readStoredUserId())` на общий ключ 'cc_payment_reminder_v1'
+//     → «успех… в кэш владельца», «свежий кэш», «интервал», «опоздавший ответ» краснеют:
+//     свой кэш не находится и пишется в общий;
+// (5) снять removeItem в ветке 403 → «403 … ключ кэша удалён» красный;
+// (6) снять removeItem в onLogoutReset → «выход … ключ удалён» красный.
 
 import { act, createElement } from 'react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -37,13 +44,20 @@ vi.mock('../../spend/api', () => ({
 }));
 
 import { usePaymentReminder, type PaymentReminderData } from '../usePaymentReminder';
-import { REMINDER_CACHE_KEY, type ReminderCache } from '../paymentReminder';
+import { reminderCacheKey, type ReminderCache } from '../paymentReminder';
+import { runLogoutResets } from '../../../lib/logoutReset';
 import type { ReminderDue, ReminderResponse } from '../../spend/types';
 
 // Момент «сейчас» фиксирован: TTL кэша и порог visibilitychange меряются Date.now()
 const T0 = Date.UTC(2026, 11, 3, 12, 0, 0);
 const AS_OF = '2026-12-03T12:00:00Z';
 const CACHED_AS_OF = '2026-12-03T11:00:00Z';
+
+// Владелец вкладки: readStoredUserId (реальный, из lib/offline) читает пару
+// «cc_token + cc_user_id» из одного хранилища — без токена владельца нет вовсе
+const ME = 'u1';
+const OTHER = 'u2';
+const keyOf = (owner: string) => reminderCacheKey(owner)!;
 
 const dueRow = (over: Partial<ReminderDue> = {}): ReminderDue => ({
   kind: 'provider', key: 'deepseek', displayName: 'DeepSeek',
@@ -97,14 +111,20 @@ async function fireVisibility(): Promise<void> {
   });
 }
 
-const storedCache = (): ReminderCache | null => {
-  const raw = lsStore.get(REMINDER_CACHE_KEY);
+const storedCache = (key = keyOf(ME)): ReminderCache | null => {
+  const raw = lsStore.get(key);
   return raw ? (JSON.parse(raw) as ReminderCache) : null;
 };
 
 beforeEach(() => {
   shown = undefined;
   lsStore.clear();
+  // Вход админа: токен и владелец в storage (без них readStoredUserId — null, кэша нет)
+  lsStore.set('cc_token', 't');
+  lsStore.set('cc_user_id', ME);
+  // Сброс меж тестами: модульный lastCacheKey хука переживает тест — снимаем его тем же
+  // путём, что и реальный выход из аккаунта (App зовёт runLogoutResets на logout)
+  runLogoutResets();
   reminder.mockReset();
   vi.useFakeTimers();
   vi.setSystemTime(T0);
@@ -116,7 +136,7 @@ afterEach(() => {
 });
 
 describe('usePaymentReminder — кэш, деградация и остановка опроса (R-К4)', () => {
-  it('успех: показывает только видимые строки и пишет полный ответ в кэш', async () => {
+  it('успех: показывает только видимые строки и пишет полный ответ в кэш владельца', async () => {
     reminder.mockResolvedValue(resp({ due: [dueRow({ daysUntil: 1 }), dueRow({ key: 'far', daysUntil: 2 })] }));
     const { root } = mountProbe();
     await settle();
@@ -131,7 +151,7 @@ describe('usePaymentReminder — кэш, деградация и останов�
   });
 
   it('ошибка сети при свежем кэше: показ из кэша с fromCache и его asOf', async () => {
-    lsStore.set(REMINDER_CACHE_KEY, JSON.stringify(cacheOf()));
+    lsStore.set(keyOf(ME), JSON.stringify(cacheOf()));
     reminder.mockRejectedValue(err());
     const { root } = mountProbe();
     await settle();
@@ -141,7 +161,7 @@ describe('usePaymentReminder — кэш, деградация и останов�
   });
 
   it('ошибка сети при кэше старше 24 ч: молчим (полосы нет, а не вчерашние данные)', async () => {
-    lsStore.set(REMINDER_CACHE_KEY, JSON.stringify(cacheOf({ savedAt: T0 - 24 * 3_600_000 - 60_000 })));
+    lsStore.set(keyOf(ME), JSON.stringify(cacheOf({ savedAt: T0 - 24 * 3_600_000 - 60_000 })));
     reminder.mockRejectedValue(err());
     const { root } = mountProbe();
     await settle();
@@ -150,12 +170,15 @@ describe('usePaymentReminder — кэш, деградация и останов�
     void root.unmount();
   });
 
-  it('403 (не админ / доступ снят): полосы нет и дальнейших запросов нет вовсе', async () => {
+  it('403 (не админ / доступ снят): полосы нет, дальнейших запросов нет и ключ кэша удалён', async () => {
+    // Кэш прежнего профиля есть — при снятом доступе он не должен остаться в хранилище
+    lsStore.set(keyOf(ME), JSON.stringify(cacheOf()));
     reminder.mockRejectedValue(err(403));
     const { root } = mountProbe();
     await settle();
     expect(shown).toBe(null);
     expect(reminder).toHaveBeenCalledTimes(1);
+    expect(lsStore.has(keyOf(ME)), '403 оставил кэш в хранилище').toBe(false);
 
     await advance(15 * 60_000); // плановый опрос по интервалу
     setVisibility('visible');
@@ -247,5 +270,33 @@ describe('usePaymentReminder — кэш, деградация и останов�
     await settle();
     expect(shown).toBe(null);
     expect(storedCache()).toBe(null);
+  });
+});
+
+describe('кэш по владельцу: выход и смена аккаунта (F1-фронт п.1)', () => {
+  it('смена аккаунта: чужой свежий кэш не читается (полосы нет, а не данные прежнего профиля)', async () => {
+    // Кэш u1 свежий; вкладка теперь принадлежит u2 (то же изменение storage, что за
+    // реальным повторным входом) — при ошибке сети u1-кэш показан быть не может
+    lsStore.set(keyOf(ME), JSON.stringify(cacheOf()));
+    lsStore.set('cc_user_id', OTHER);
+    reminder.mockRejectedValue(err());
+    const { root } = mountProbe();
+    await settle();
+
+    expect(shown).toBe(null);
+    // и не затирается: чужой ключ нетронут (запись шла бы под ключом u2)
+    expect(storedCache()?.savedAt).toBe(T0 - 3_600_000);
+    void root.unmount();
+  });
+
+  it('выход (runLogoutResets — тот же путь, что у сторов модулей): ключ удалён', async () => {
+    reminder.mockResolvedValue(resp({ due: [dueRow({ daysUntil: 1 })] }));
+    const { root } = mountProbe();
+    await settle();
+    expect(storedCache()).not.toBe(null); // фаза «до»: кэш этого владельца записан
+
+    runLogoutResets(); // App: cc-unauthorized и logout зовут ровно это после чистки storage
+    expect(lsStore.has(keyOf(ME)), 'после выхода кэш прежнего владельца остался').toBe(false);
+    void root.unmount();
   });
 });

@@ -13,8 +13,15 @@ import type { PlansResponse, ReminderDue } from '../spend/types';
 
 export type ReminderTone = 'warning' | 'danger';
 
-// Ключ кэша последнего успешного ответа (макет §8): { asOf, due, savedAt }
-export const REMINDER_CACHE_KEY = 'cc_payment_reminder_v1';
+// Ключ кэша последнего успешного ответа (макет §8): { asOf, due, savedAt }.
+// Ключ — по владельцу: имена, даты и суммы прежнего аккаунта не должны пережить
+// выход и смену аккаунта (тот же приём, что пассивный кэш: id владельца кодируется,
+// «:» в нём не сливает диапазоны двух владельцев). Нет владельца — нет кэша:
+// читать и писать некому, чужой кэш под общим ключом не подменяет свой.
+export const REMINDER_CACHE_BASE = 'cc_payment_reminder_v1';
+export function reminderCacheKey(owner: string | null): string | null {
+  return owner ? `${REMINDER_CACHE_BASE}:${encodeURIComponent(owner)}` : null;
+}
 // TTL кэша: при ошибке показываем кэш младше 24 ч, старше — молчим
 export const REMINDER_CACHE_TTL_MS = 24 * 3_600_000;
 

@@ -540,6 +540,10 @@ export interface ReminderDue {
   amount: number;
   currency: string | null;
   daysUntil: number;
+  // Момент последней правки плана (ISO UTC) — версия для close-period из полосы:
+  // устаревшая версия даёт 409 plan_conflict, а не слепую запись поверх чужой правки.
+  // Поля может не быть (старый бэк) — тогда close-period идёт без версии, как раньше
+  updatedAt?: string | null;
 }
 
 // Тело PUT /api/usage/plans/{kind}/{key}: поля плана (составной ключ — в пути) +

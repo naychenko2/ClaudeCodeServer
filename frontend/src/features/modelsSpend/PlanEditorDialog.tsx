@@ -92,7 +92,13 @@ export function planUpsertBody(
 ): PlanUpsertDto {
   const isQuotaUnit = draft.unit === 'quota';
   const untouched = draft.remaining === initial.remaining && !!editing;
-  const rem = untouched ? editing!.remaining : parseNum(draft.remaining) ?? null;
+  // В поле предзаполнен остаток сервера — любого источника (баланс/расчётный).
+  // Как ручное уходит только сохранённый ручной (remainingSource='manual') или то, что
+  // ввёл человек; untouched computed/balance — null: правка только суммы не должна
+  // замораживать расчётный остаток как ручной (он живёт до следующего расчёта).
+  const rem = untouched
+    ? (editing!.remainingSource === 'manual' ? editing!.remaining ?? null : null)
+    : parseNum(draft.remaining) ?? null;
   return {
     // Имя аккаунта несёт кандидат/план; своего поля имени в диалоге нет (макет)
     displayName: editing?.displayName ?? candidates.find(c => ACC(c.kind, c.key) === draft.account)?.displayName ?? null,
@@ -105,10 +111,13 @@ export function planUpsertBody(
     // Ноль отличается от пустого поля: parseNum('0') = 0 идёт как значение
     remaining: isQuotaUnit ? null : rem,
     // Момент фиксации ручного остатка — дата «ГГГГ-ММ-ДД», как nextPaymentDate:
-    // бэковый DateOnly? полный ISO не читает и весь запрос падает в 400 (R-К2)
+    // бэковый DateOnly? полный ISO не читает и весь запрос падает в 400 (R-К2).
+    // Без ручного остатка (rem=null, в т.ч. untouched computed) даты нет — дата
+    // без своего остатка на бэке бессмысленна
     remainingAsOf: isQuotaUnit ? null
+      : rem === null ? null
       : untouched ? editing!.remainingAsOf ?? null
-      : rem !== null ? fmtDay(today) : null,
+      : fmtDay(today),
     autoRenew: draft.autoRenew,
     updatedAt: editing?.updatedAt,
   };

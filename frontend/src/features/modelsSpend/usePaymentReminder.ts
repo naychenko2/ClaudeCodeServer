@@ -9,8 +9,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 // доменом «карта плана» (features/plan, его spread идёт позже spendApi), поэтому
 // api.usage.plans.* через api недоступен; lib/api.ts по задаче не трогаем
 import { spendApi } from '../spend/api';
+import { readStoredUserId } from '../../lib/offline';
+import { onLogoutReset } from '../../lib/logoutReset';
 import {
-  cacheFresh, parseCache, REMINDER_CACHE_KEY, shouldApply, visibleDue,
+  cacheFresh, parseCache, reminderCacheKey, shouldApply, visibleDue,
   type ReminderCache,
 } from './paymentReminder';
 import { PLANS_MUTATED_EVENT } from './plansEvents';
@@ -38,6 +40,18 @@ function isForbidden(e: unknown): boolean {
   return (e as { status?: number } | null)?.status === 403;
 }
 
+// Последний ключ кэша, который эта вкладка писала: к моменту runLogoutResets App уже
+// очистил владельца в storage — ключ не восстановить по месту, поэтому помним его.
+// onLogoutReset — та же регистрация, что у сторов модулей (useCharacters): App зовёт
+// runLogoutResets на обоих путях выхода (cc-unauthorized и logout), модуль в App не
+// импортируется. Снятый доступ (403) чистит ключ сам, в fetchNow.
+let lastCacheKey: string | null = null;
+onLogoutReset(() => {
+  if (!lastCacheKey) return;
+  try { localStorage.removeItem(lastCacheKey); } catch { /* хранилище отключено — нечего чистить */ }
+  lastCacheKey = null;
+});
+
 export function usePaymentReminder(): PaymentReminderHandle {
   const [data, setData] = useState<PaymentReminderData | null>(null);
   const aliveRef = useRef(true);
@@ -54,14 +68,19 @@ export function usePaymentReminder(): PaymentReminderHandle {
     if (stoppedRef.current) return;
     const generation = ++generationRef.current;
     lastFetchRef.current = Date.now();
+    // Кэш — по текущему владельцу вкладки: после смены аккаунта чужой кэш не читается
+    // и не затирается; без владельца кэша нет вовсе
+    const cacheKey = reminderCacheKey(readStoredUserId());
     void spendApi.plans.reminder().then((res) => {
       if (!aliveRef.current || !shouldApply(generation, generationRef.current)) return;
       // успех: показываем живые строки и пишем кэш (asOf + due + savedAt — форма макета §8)
       const due = visibleDue(res.due ?? []);
       setData({ due, fromCache: false, asOf: res.asOf ?? '' });
+      if (!cacheKey) return;
       const cache: ReminderCache = { asOf: res.asOf, due: res.due ?? [], savedAt: Date.now() };
       try {
-        localStorage.setItem(REMINDER_CACHE_KEY, JSON.stringify(cache));
+        localStorage.setItem(cacheKey, JSON.stringify(cache));
+        lastCacheKey = cacheKey;
       } catch {
         // квота хранилища — не причина ронять полосу: показ живого ответа остаётся
       }
@@ -69,11 +88,16 @@ export function usePaymentReminder(): PaymentReminderHandle {
       if (!aliveRef.current || !shouldApply(generation, generationRef.current)) return;
       if (isForbidden(e)) {
         stoppedRef.current = true;
+        // доступ снят: данные прежнего профиля не должны остаться в хранилище
+        if (cacheKey) {
+          try { localStorage.removeItem(cacheKey); } catch { /* хранилище отключено — нечего чистить */ }
+          lastCacheKey = null;
+        }
         setData(null);
         return;
       }
-      // ошибка сети: показываем кэш, если он свежий (TTL 24 ч); старше — молчим
-      const cached = parseCache(localStorage.getItem(REMINDER_CACHE_KEY));
+      // ошибка сети: показываем кэш этого владельца, если он свежий (TTL 24 ч); старше — молчим
+      const cached = cacheKey ? parseCache(localStorage.getItem(cacheKey)) : null;
       if (cached && cacheFresh(cached.savedAt, Date.now())) {
         setData({ due: visibleDue(cached.due), fromCache: true, asOf: cached.asOf });
       } else {

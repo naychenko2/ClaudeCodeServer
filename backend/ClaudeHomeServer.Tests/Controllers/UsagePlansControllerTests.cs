@@ -947,6 +947,80 @@ public class UsagePlansControllerTests
     }
 
     [Fact]
+    public async Task ПравкаРасходнойМоделиБезВалютыИАвтопродления_УсловияПодпискиСохраняются() {
+        // M1 вердикта ревью Б2/Б3 (сторона контроллера): форма расхода не несёт валюты и
+        // автопродления — контроллер раньше обнулял первую (пустая строка → null) и молча
+        // включал второе (отсутствующее → true), а слияние стора к тому же затирало лимит.
+        // Сценарий админа: план «подписки» (20 USD, лимит 100, «не продлевается») правят
+        // моделью «по расходу» — условия остаются, как их записывали.
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "glm");
+        using var f = NewFactory(cfg);
+        var c = Admin(f);
+        var subV = await ChooseModel(c, "glm", "subscription");
+
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/glm",
+            PlanBody("money", DateOnly.FromDateTime(DateTime.UtcNow).AddDays(12), limit: 100,
+                amount: 20, currency: "USD", autoRenew: false, modelUpdatedAt: subV)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        var plan = FindPlan(await Snapshot(c), "glm");
+        plan.GetProperty("currency").GetString().Should().Be("USD");
+        plan.GetProperty("autoRenew").GetBoolean().Should().BeFalse();
+        var payDate = plan.GetProperty("nextPaymentDate").GetString();
+        // Версия плана для правки: смена настройки ничего в план не пишет — она жива.
+        var planV = ParseUtc(plan.GetProperty("updatedAt").GetString()!);
+
+        // Модель меняет настройка (не правка плана): правка существующей записи — по её
+        // версии. Затем правка идёт формой расхода: ни валюты, ни суммы, ни даты с периодом,
+        // ни автопродления — только лимит с датой начала.
+        var switchModel = await c.PutAsJsonAsync("/api/usage/provider-billing/glm",
+            new { model = "usage", updatedAt = subV });
+        switchModel.StatusCode.Should().Be(HttpStatusCode.OK, "смена существующей настройки — по её версии");
+        var usageV = ModelVersionOf(await switchModel.Content.ReadFromJsonAsync<JsonElement>(), "glm")!.Value;
+        var start = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-3);
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/glm",
+            PlanBody("money", null, period: null, limitStartDate: start,
+                updatedAt: planV, modelUpdatedAt: usageV)))
+            .StatusCode.Should().Be(HttpStatusCode.OK, "отсутствующих полей формы — не отказ");
+
+        var after = FindPlan(await Snapshot(c), "glm");
+        after.GetProperty("currency").GetString().Should().Be("USD", "валюту правка расхода не обнуляет");
+        after.GetProperty("autoRenew").GetBoolean().Should().BeFalse("автопродление молча не включается");
+        after.GetProperty("limit").GetDouble().Should().Be(100, "лимит неактивного режима не затёрт");
+        after.GetProperty("amount").GetDouble().Should().Be(20);
+        after.GetProperty("nextPaymentDate").GetString().Should().Be(payDate, "сохранённую дату не двигают");
+        after.GetProperty("limitStartDate").GetString().Should().Be(start.ToString("yyyy-MM-dd"),
+            "поля активного режима применены");
+    }
+
+    [Fact]
+    public async Task ПравкаАккаунтаБезПоляАвтопродления_ПрежнееРешениеНеВключаетсяМолча() {
+        // Вторая сторона M1: контроллер раньше подставлял дефолт там, где поля не было
+        // (`AutoRenew = req.AutoRenew ?? true`) — правка без поля молча включала
+        // автопродление. У плана аккаунта Claude режима оплаты нет, и режимная защита
+        // стора здесь не работает: тест краснеет на возврате `?? true` в контроллере.
+        var cfg = new Dictionary<string, string?>();
+        Pool(cfg, "acc-x");
+        using var f = NewFactory(cfg);
+        var c = Admin(f);
+
+        (await c.PutAsJsonAsync("/api/usage/plans/subscription/acc-x",
+            PlanBody("quota", DateOnly.FromDateTime(DateTime.UtcNow).AddDays(10), limit: 100, autoRenew: false)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        var plan = FindPlan(await Snapshot(c), "acc-x");
+        plan.GetProperty("autoRenew").GetBoolean().Should().BeFalse();
+
+        // Правка даты без поля автопродления: «не заявляли», а не «включить».
+        var v = ParseUtc(plan.GetProperty("updatedAt").GetString()!);
+        (await c.PutAsJsonAsync("/api/usage/plans/subscription/acc-x",
+            PlanBody("quota", DateOnly.FromDateTime(DateTime.UtcNow).AddDays(20), limit: 100, updatedAt: v)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        FindPlan(await Snapshot(c), "acc-x").GetProperty("autoRenew").GetBoolean()
+            .Should().BeFalse("решение «не продлевается» правкой без поля не переворачивается");
+    }
+
+    [Fact]
     public async Task НеполныйНаборПодписки_ПланСПричиной_ЗакрытьПериод_409БезЗаписи() {
         var cfg = new Dictionary<string, string?>();
         Paid(cfg, "glm");

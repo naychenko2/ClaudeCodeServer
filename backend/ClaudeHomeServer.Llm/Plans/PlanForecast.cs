@@ -126,7 +126,8 @@ public static class PlanForecast
         // Без автопродления план просто действует до даты — отдельный класс.
         if (cycle.End <= today)
             return baseResult with {
-                Verdict = plan.AutoRenew ? PlanVerdicts.Overdue : PlanVerdicts.NotRenewed,
+                // Несказанное читается как прежде (default true): явный «не продлевается» — false.
+                Verdict = plan.AutoRenew != false ? PlanVerdicts.Overdue : PlanVerdicts.NotRenewed,
             };
 
         // Пустая валюта плана — валюта не заявлена (стор такие записи принимает):

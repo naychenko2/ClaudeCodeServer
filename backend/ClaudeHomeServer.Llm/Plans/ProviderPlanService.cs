@@ -198,7 +198,8 @@ public sealed class ProviderPlanService(
             NextPaymentDate = plan.NextPaymentDate,
             Limit = plan.Limit,
             LimitStartDate = plan.LimitStartDate,
-            AutoRenew = plan.AutoRenew,
+            // Наружу — resolved значение: несказанное читается как прежде (true).
+            AutoRenew = plan.AutoRenew ?? true,
             UpdatedAt = plan.UpdatedAt,
             ClosedPeriods = plan.ClosedPeriods,
             Model = scope.Model,
@@ -514,7 +515,7 @@ public sealed class ProviderPlanService(
 
         // Просрочка/непродление читаются и у квоты: без автопродления план действует до даты.
         if (cycle.End <= today)
-            verdict = plan.AutoRenew ? PlanVerdicts.Overdue : PlanVerdicts.NotRenewed;
+            verdict = plan.AutoRenew != false ? PlanVerdicts.Overdue : PlanVerdicts.NotRenewed;
 
         return status with {
             Verdict = verdict,
@@ -560,7 +561,9 @@ public sealed class ProviderPlanService(
             error = ProviderBillingResolver.ReasonUnitNotAllowed;
             return false;
         }
-        return store.TryUpsert(plan, expectedUpdatedAt, out error);
+        // Слияние — режимное: стор получает модель, по которой пришла правка, и сохраняет
+        // условия неактивного режима (M1 вердикта ревью Б2/Б3).
+        return store.TryUpsert(plan, expectedUpdatedAt, out error, scope.Model);
     }
 
     // Версия — сквозная: контроллер принимает updatedAt из тела DELETE, стор проверяет её

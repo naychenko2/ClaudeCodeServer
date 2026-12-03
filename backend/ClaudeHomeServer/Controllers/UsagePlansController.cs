@@ -99,7 +99,9 @@ public class UsagePlansController(
             LimitStartDate = req.LimitStartDate,
             Remaining = req.Remaining,
             RemainingAsOf = req.RemainingAsOf,
-            AutoRenew = req.AutoRenew ?? true,
+            // Отсутствие поля — «автопродления не заявляли», а не «включить»: молча
+            // включать его правкой нельзя (прежнее решение админа сохраняет стор; M1).
+            AutoRenew = req.AutoRenew,
             UpdatedAt = DateTime.UtcNow,
             UpdatedBy = User.Identity?.Name,
         };
@@ -153,7 +155,7 @@ public class UsagePlansController(
         var today = DateOnly.FromDateTime(asOf);
         var due = new List<ReminderItem>();
         foreach (var p in store.All) {
-            if (!p.AutoRenew) continue;
+            if (p.AutoRenew == false) continue;
             // Полное состояние плана — тот же резолвер, что у записи и у карточки: в полосу
             // идёт только действующий датированный цикл подтверждённого состояния. Режим
             // «по расходу» (даже с остатком прежней даты), план «требует настройки» и выбывший
@@ -172,7 +174,7 @@ public class UsagePlansController(
             due.Add(new ReminderItem(
                 p.Kind, p.Key,
                 string.IsNullOrWhiteSpace(p.DisplayName) ? p.Key : p.DisplayName,
-                payDate, p.Period!, p.AutoRenew, p.Amount, p.Currency, daysUntil,
+                payDate, p.Period!, p.AutoRenew ?? true, p.Amount, p.Currency, daysUntil,
                 p.UpdatedAt));
         }
         due.Sort((a, b) => {

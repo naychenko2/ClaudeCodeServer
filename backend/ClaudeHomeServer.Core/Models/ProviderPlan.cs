@@ -133,7 +133,10 @@ public sealed class ProviderPlan
     public double? Remaining { get; init; }
     // Дата, на которую остаток указан; старше 30 дней — показывается с пометкой
     public DateOnly? RemainingAsOf { get; init; }
-    public bool AutoRenew { get; init; } = true;
+    // null — «автопродления не заявляли» (правка режима расхода его не несёт): значение
+    // решает слияние стора (для нового плана — true, как прежде); на диске всегда есть
+    // (FromPlan дописывает дефолт), и явный false сохраняется.
+    public bool? AutoRenew { get; init; } = true;
     // Момент последней правки (UTC) и кто правил — для прозрачности админской записи
     public DateTime UpdatedAt { get; init; }
     public string? UpdatedBy { get; init; }
@@ -248,7 +251,9 @@ public sealed class ProviderPlanRecord
             LimitStartDate = plan.LimitStartDate,
             Remaining = plan.Remaining,
             RemainingAsOf = plan.RemainingAsOf,
-            AutoRenew = plan.AutoRenew,
+            // На диске значение всегда есть: несказанное дописывается дефолтом (с той же
+            // семантикой, что у чтения), явный false сохраняется.
+            AutoRenew = plan.AutoRenew ?? true,
             UpdatedAt = plan.UpdatedAt,
             UpdatedBy = plan.UpdatedBy,
             ClosedPeriods = plan.ClosedPeriods is { Count: > 0 } periods

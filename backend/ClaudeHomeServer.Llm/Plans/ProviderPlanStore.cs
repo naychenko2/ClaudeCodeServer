@@ -68,7 +68,14 @@ public sealed class ProviderPlanStore
     // приходит в теле PUT — она сохраняется сервером (финальный вердикт F1 §2). Ручной
     // остаток без значения — «не заявляли», а не «стерли»: прежнее ручное сохраняется, и
     // расчётный Limit − spent не может стать ручным через правку другой суммы (§2).
-    public bool TryUpsert(ProviderPlan plan, DateTime? expectedUpdatedAt, out string? error)
+    //
+    // activeModel — модель оплаты, по которой пришла правка («subscription» | «usage»,
+    // null — режима не сказали): она решает, какие поля форма этого режима НЕСЁТ, а какие
+    // физически не может принести. Без неё слияние слепо к режиму и не отличает «не
+    // заявляли» от «заменили» — условия неактивного режима терялись молча (вердикт
+    // ревью Б2/Б3, M1).
+    public bool TryUpsert(ProviderPlan plan, DateTime? expectedUpdatedAt, out string? error,
+        string? activeModel = null)
     {
         error = null;
         if (plan is null || !plan.HasValidKindUnitPeriod() || string.IsNullOrWhiteSpace(plan.Key)) {
@@ -111,6 +118,15 @@ public sealed class ProviderPlanStore
             // «при редактировании одного режима поля другого сохраняются под тем же ключом»).
             // Смена модели при этом ничего в план не пишет — её делает запись настройки.
             //
+            // Режимные поля (M1 вердикта ревью Б2/Б3): форма «по расходу» физически не несёт
+            // лимит за период, дату/период/сумму цикла и автопродление; форма подписки не
+            // несёт дату начала отсчёта. Пришедший null в таком поле — «поля этого режима
+            // нет», а не «условие сняли»: хранимое условие неактивного режима сохраняется.
+            // Явно снять условие может только правка своего режима: лимит подписки — пустым
+            // полем её формы, дату начала — пустым полем формы расхода. Валюта в обеих
+            // формах только чтение: явного «снять валюту» нет ни у одной правки.
+            var usageEdit = activeModel == ProviderBillingModels.Usage;
+            var subscriptionEdit = activeModel == ProviderBillingModels.Subscription;
             // Единица решает совместимость остатка: денежный «60» — не 60 токенов. Смена
             // Unit без нового остатка — прежний остаток снимается (форма намеренно чистит
             // несовместные значения, PlanEditorDialog): «не заявляли» при той же единице —
@@ -121,20 +137,28 @@ public sealed class ProviderPlanStore
                 Key = plan.Key,
                 DisplayName = plan.DisplayName,
                 Unit = plan.Unit,
-                Currency = plan.Currency,
+                // Валюта — поле денежного цикла подписки, в форме только чтение: явного
+                // «снять валюту» ни одна форма не выражает, и пришедший null — всегда «не
+                // сказали» (правка расхода её не несёт вовсе): прежняя сохраняется (M1).
+                Currency = plan.Currency ?? existing.Currency,
                 // Сумма — поле денежного цикла: в теле правки режима расхода её нет (0 —
                 // «не заявляли»), и прежняя цена другого режима сохраняется. Обнулить её
                 // правкой нельзя: нулевой цены оплаченного цикла не бывает.
                 Amount = plan.Amount > 0 ? plan.Amount : existing.Amount,
                 Period = plan.Period ?? existing.Period,
                 NextPaymentDate = plan.NextPaymentDate ?? existing.NextPaymentDate,
-                Limit = plan.Limit,
-                LimitStartDate = plan.LimitStartDate ?? existing.LimitStartDate,
+                // Лимит за период — поле формы подписки: правка расхода его не несёт,
+                // прежний сохраняется; явное снятие — правка подписки без лимита (M1).
+                Limit = usageEdit ? existing.Limit : plan.Limit,
+                // Дата начала отсчёта — поле формы расхода: правка подписки её не несёт.
+                LimitStartDate = subscriptionEdit ? existing.LimitStartDate : plan.LimitStartDate,
                 Remaining = plan.Remaining ?? (sameUnit ? existing.Remaining : null),
                 RemainingAsOf = plan.Remaining is not null
                     ? plan.RemainingAsOf
                     : sameUnit ? existing.RemainingAsOf : null,
-                AutoRenew = plan.AutoRenew,
+                // Автопродление — поле формы подписки: правка расхода его не несёт (контроллер
+                // не подставляет дефолт), прежнее решение админа сохраняется (M1).
+                AutoRenew = usageEdit ? existing.AutoRenew : plan.AutoRenew ?? existing.AutoRenew,
                 UpdatedAt = plan.UpdatedAt,
                 UpdatedBy = plan.UpdatedBy,
                 ClosedPeriods = existing.ClosedPeriods,

@@ -16,6 +16,7 @@ import {
 import { SessionHubClient } from '../src/hub/client.ts';
 import type { LiveMessage } from '../src/protocol/serverMessages.ts';
 import { startCatalogSafely } from '../src/tui/startup.ts';
+import { makeJvHarness } from './helpers/jsvision-harness.ts';
 
 const SERVER_URL = 'http://srv.test';
 const USER_ID = 'u-1';
@@ -334,9 +335,13 @@ test('Каталог: задержанный Leave прежнего выбора
   await tick();
   hub.gates.delete('leaveProject:p-1');
 
-  await live.setProject('p-1'); // явная /use p-1 раньше подтверждения Leave
+  // Ожидающий Leave p-1: повторный Join той же группы ждёт его завершения, поэтому
+  // вызов не дожидается здесь — иначе тест держал бы собственный транспорт.
+  const rejoining = live.setProject('p-1');
+  await tick();
   gate.resolve();
   await leaving;
+  await rejoining;
   await tick();
 
   // Уход в «Личное» — проверка фактической подписки: отпускается именно p-1 (leave
@@ -869,3 +874,160 @@ test('TUI-старт: отказ хаба — непустое замечани�
   assert.ok(notice.includes('Каталог не поднят'), 'замечание не говорит, что сломалось');
   assert.ok(notice.includes('хаб недоступен'), 'в замечании нет причины отказа');
 });
+
+// ── CLI-W3, доработка двойника: согласование выбора и подписки на экране ──────
+// Пробы ревьюера четвёртого финала (fee7b0df, HEAD a74ef9037) на настоящем экране:
+// живой CatalogLive за швом загрузчика, фактическое членство хаба и журнал вызовов.
+
+/** Хаб с фактическим членством: join/leave меняют набор групп, как настоящий сервер. */
+class MembershipHub extends FakeCatalogHub {
+  readonly members = new Set<string>();
+
+  override async joinProject(id: string): Promise<void> {
+    await super.joinProject(id);
+    this.members.add(id);
+  }
+
+  override async leaveProject(id: string): Promise<void> {
+    await super.leaveProject(id);
+    this.members.delete(id);
+  }
+
+  projectCalls(): string[] {
+    return this.calls.filter((call) => /^(join|leave)Project:/.test(call));
+  }
+}
+
+type ReviewFixture = {
+  h: ReturnType<typeof makeJvHarness>;
+  hub: MembershipHub;
+  api: FakeCatalogApi;
+  submit: (line: string) => void;
+  chooseP2: () => Promise<void>;
+};
+
+/** Экран поверх живого каталога: ввод через композер, как это делает человек. */
+async function reviewScreen(run: (fixture: ReviewFixture) => Promise<void>): Promise<void> {
+  const hub = new MembershipHub();
+  const { live, api } = makeLive({ hub });
+  await live.start();
+  const h = makeJvHarness({ width: 120, height: 40, realLoader: live });
+  const submit = (line: string): void => {
+    h.app.focusComposer();
+    h.typeText(line);
+    h.key('enter');
+  };
+  const chooseP2 = async (): Promise<void> => {
+    submit('/projects');
+    await tick();
+    const p2 = h.locate('Мастерская · 1 чат(ов)');
+    assert.ok(p2, 'диалог не показал второй проект');
+    h.doubleClick(p2.x, p2.y);
+    await tick();
+    assert.equal(h.context.current.projectId, 'p2');
+  };
+  try {
+    await run({ h, hub, api, submit, chooseP2 });
+  } finally {
+    h.app.stop();
+    await live.dispose();
+  }
+}
+
+test('CLI-W3 (двойник) c1: задержанный Leave не допускает повторный Join той же группы', async () => {
+  // Подписан p1 → выбор p2 (Leave p1 висит на транспорте) → явная /use p1 до снятия
+  // Leave. Прежде Join p1 уходил раньше ожидающего Leave и терялся при отпускании
+  // транспорта: журнал join,leave,join, а групп после отпускания нет.
+  await reviewScreen(async ({ h, hub, submit, chooseP2 }) => {
+    submit('/use p1');
+    await tick();
+    assert.deepEqual([...hub.members], ['p1']);
+    const gate = new Deferred();
+    hub.gates.set('leaveProject:p1', gate.promise);
+    try {
+      await chooseP2();
+      submit('/use p1');
+      await tick();
+      assert.equal(h.context.current.projectId, 'p1');
+      const before = hub.projectCalls();
+      gate.resolve();
+      await tick();
+      assert.deepEqual({ before, after: hub.projectCalls(), members: [...hub.members] }, {
+        before: ['joinProject:p1', 'leaveProject:p1'],
+        after: ['joinProject:p1', 'leaveProject:p1', 'joinProject:p1'],
+        members: ['p1'],
+      });
+    } finally {
+      gate.resolve();
+      await tick();
+    }
+  });
+});
+
+test('CLI-W3 (двойник) c2: отказ старшего поколения не снимает защиту ожидающего Join', async () => {
+  // p1 → p2 → p1: первая попытка p1 висит, отменённый выбор p2 проходит, повторный p1
+  // ждёт свой ответ. Отказ старшей попытки не должен снимать #pendingProjectId младшей:
+  // иначе следующий /use p1 слал третий Join. Ровно два Join.
+  await reviewScreen(async ({ h, hub, submit }) => {
+    const old = new Deferred();
+    const current = new Deferred();
+    hub.gates.set('joinProject:p1', old.promise);
+    try {
+      submit('/use p1');
+      await tick();
+      submit('/use p2');
+      await tick();
+      hub.gates.set('joinProject:p1', current.promise);
+      submit('/use p1');
+      await tick();
+      assert.equal(h.context.current.projectId, 'p1');
+      assert.equal(hub.count('joinProject:p1'), 2);
+      old.reject(new Error('Первая попытка отклонена'));
+      await tick();
+      submit('/use p1');
+      await tick();
+      assert.equal(
+        hub.count('joinProject:p1'),
+        2,
+        `текущий Join ещё ждёт ответ; журнал: ${JSON.stringify(hub.projectCalls())}`,
+      );
+    } finally {
+      old.resolve();
+      current.resolve();
+      await tick();
+    }
+  });
+});
+
+for (const result of ['успех', 'отказ'] as const) {
+  test(`CLI-W3 (двойник) c3: /open со сменой проекта — один Join (${result})`, async () => {
+    // applyProjectChoice уже уведомил экран (onProjectChosen → loadScope), а runCommand
+    // звал загрузчик ещё раз: при раннем отказе первого Join на одно действие уходил
+    // второй Join без действия пользователя.
+    await reviewScreen(async ({ h, hub, submit }) => {
+      submit('/use p1');
+      await tick();
+      const chat = new Deferred();
+      const open = h.live.open.bind(h.live);
+      h.live.open = async (session) => {
+        await chat.promise;
+        return open(session);
+      };
+      if (result === 'отказ') hub.errors.set('joinProject:p2', new Error('Подписка временно недоступна'));
+      try {
+        submit('/open c20');
+        await tick();
+        assert.equal(h.context.current.projectId, 'p2');
+        assert.deepEqual(hub.projectCalls(), ['joinProject:p1', 'leaveProject:p1', 'joinProject:p2']);
+        if (result === 'отказ') assert.ok(h.locate('Подписка временно недоступна'));
+        chat.resolve();
+        await tick();
+        assert.equal(h.context.current.chat?.id, 'c20');
+        assert.deepEqual(hub.projectCalls(), ['joinProject:p1', 'leaveProject:p1', 'joinProject:p2']);
+      } finally {
+        chat.resolve();
+        await tick();
+      }
+    });
+  });
+}

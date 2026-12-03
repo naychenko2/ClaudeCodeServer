@@ -474,6 +474,12 @@ export type JvHarnessOptions = {
   fetchImpl?: FetchImpl;
   /** Пауза удалённого поиска; тест берёт 1 мс вместо 250, чтобы не ждать. */
   searchDebounceMs?: number;
+  /**
+   * Настоящий загрузчик области вместо записи в log.setProject. Нужен пробам
+   * согласования выбора и подписки: журнал членства и снимки ведёт живой CatalogLive,
+   * а экран остаётся настоящим (CLI-W3, доработка двойника).
+   */
+  realLoader?: Pick<CatalogLoader, 'setProject'>;
 };
 
 export type JvHarness = {
@@ -553,7 +559,10 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
     },
   }));
   const loader: CatalogLoader = {
-    setProject: async (projectId: string | null) => { log.setProject.push(projectId); },
+    setProject: async (projectId: string | null) => {
+      log.setProject.push(projectId);
+      await options.realLoader?.setProject(projectId);
+    },
   };
 
   // Управляемые часы — встроенные: экран получает их вместо реального setInterval,

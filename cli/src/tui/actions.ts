@@ -91,6 +91,13 @@ export class TuiActions {
    */
   private openToken = 0;
   private dialogToken = 0;
+  /**
+   * Сколько раз выбор проекта уже поднял область (onProjectChosen → loadScope).
+   * `/open` после своей команды поднимает scope чата только если вести о смене проекта
+   * не было: иначе одно действие давало второй Leave/Join, а после раннего отказа
+   * первого Join — ещё один Join без действия пользователя.
+   */
+  private scopeNotifications = 0;
 
   constructor(options: TuiActionsOptions) {
     this.live = options.live;
@@ -120,6 +127,7 @@ export class TuiActions {
    * CatalogLive.setProject — второго запроса нет.
    */
   loadScope(projectId: string | null): Promise<void> {
+    this.scopeNotifications += 1;
     return this.loader.setProject(projectId);
   }
 
@@ -173,17 +181,24 @@ export class TuiActions {
       myDialogToken = ++this.dialogToken;
       this.dialogInFlight = true;
     }
+    // Снимок до команды: по нему видно, подняла ли область весть о смене проекта.
+    const scopeNotificationsBefore = this.scopeNotifications;
     try {
       await spec.run(this.commandContext, args);
       // /use смену области уже применил своим путём: applyProjectChoice уведомляет
       // экран (onProjectChosen → loadScope) — второй вызов загрузчика дал бы два
-      // Leave/Join на одно действие. /open поднимает scope чата здесь же.
+      // Leave/Join на одно действие. /open со сменой проекта идёт тем же путём;
+      // загрузчик здесь нужен только там, где вести о смене проекта не было (чат
+      // того же scope, отказ списка проектов). Повтор после отказа Join — отдельное
+      // действие пользователя, не второй путь одной команды.
       if (name === '/open') {
         const opened = this.commandContext.ctx.current.chat;
         if (opened !== null && opened !== undefined) {
-          // Scope открытого чата грузится по его собственному projectId — тот же
-          // порядок, по которому /open читает его history-ручку.
-          await this.loader.setProject(opened.projectId ?? null);
+          if (this.scopeNotifications === scopeNotificationsBefore) {
+            // Scope открытого чата грузится по его собственному projectId — тот же
+            // порядок, по которому /open читает его history-ручку.
+            await this.loader.setProject(opened.projectId ?? null);
+          }
           this.hooks.chatOpened(opened.id);
         }
       }

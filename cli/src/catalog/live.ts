@@ -76,6 +76,12 @@ export class CatalogLive {
   #pendingProjectId: string | null = null;
   /** Поколение перехода выбора: поздняя стадия прежнего вызова учёт нового не трогает. */
   #choiceSeq = 0;
+  /**
+   * Leave группы, который сейчас в полёте. Повторный Join той же группы ждёт его:
+   * иначе join уходил раньше leave, и после отпускания транспорта фактическое
+   * членство оставалось пустым (join:p1, leave:p1, join:p1 → групп нет).
+   */
+  #leavingGroups = new Map<string, Promise<void>>();
   /** Scope с активным окном «join … снимок»: их события идут в буфер, не в store. */
   #buffering = new Set<string>();
   #buffer = new Map<string, LiveMessage[]>();
@@ -152,7 +158,7 @@ export class CatalogLive {
     // не повторит её leave, а отказ leave всё равно не отменяет новый выбор.
     const previous = this.#joinedProjectId;
     this.#joinedProjectId = null;
-    if (previous !== null) await this.#leaveProject(previous);
+    if (previous !== null) await this.#leaveGroup(previous);
 
     if (generation !== this.#choiceSeq) {
       // Пока отпускали прежнюю группу, выбор сменился — учёт ведёт более поздний вызов.
@@ -165,18 +171,32 @@ export class CatalogLive {
       return;
     }
 
+    // Операции одной группы сериализуются: Join не уходит раньше ожидающего Leave
+    // этой же группы — иначе подтверждённый вход снимается отпусканием транспорта
+    // после него, и фактическое членство пусто при выбранном проекте.
+    const leaving = this.#leavingGroups.get(projectId);
+    if (leaving !== undefined) {
+      await leaving;
+      if (generation !== this.#choiceSeq) return; // пока ждали, выбор сменился
+    }
+
     try {
       // Отказ join — прежний наружу: вызывающий пишет его существующим
       // reportCommandError; группа при этом не считается подписанной, а повторный
       // выбор повторит вход.
       await this.#hub.joinProject(projectId);
     } finally {
-      if (this.#pendingProjectId === projectId) this.#pendingProjectId = null;
+      // Снятие защиты — только своим поколением: отказ старшего не должен разрешить
+      // третий join, пока младшее подтверждение той же группы ещё ждёт ответа.
+      if (generation === this.#choiceSeq && this.#pendingProjectId === projectId) {
+        this.#pendingProjectId = null;
+      }
     }
-    if (this.#requestedProjectId !== projectId) {
-      // Выбор сменился, пока этот join был в полёте: посланный вызов опустит
-      // свою группу сам — один leave, без записи в учёт и без своего снимка.
-      await this.#leaveProject(projectId);
+    if (generation !== this.#choiceSeq) {
+      // Подтверждение прежнего поколения: учёт нового не трогает. Свою уже посланную
+      // группу опускает сам — но только если новый выбор хочет другую: ту же группу
+      // подтвердит своим join младшее поколение.
+      if (this.#requestedProjectId !== projectId) await this.#leaveGroup(projectId);
       return;
     }
     this.#joinedProjectId = projectId;
@@ -368,6 +388,21 @@ export class CatalogLive {
     } catch {
       // Отказ не отменяет новый выбор.
     }
+  }
+
+  /**
+   * Leave группы без дублей: пока снятие в полёте, второй вызов ждёт то же самое.
+   * Через этот шов идут и ожидание прежней группы, и повторный выбор той же группы:
+   * его Join обязан дождаться именно этого Leave.
+   */
+  #leaveGroup(projectId: string): Promise<void> {
+    const existing = this.#leavingGroups.get(projectId);
+    if (existing !== undefined) return existing;
+    const promise = this.#leaveProject(projectId).finally(() => {
+      if (this.#leavingGroups.get(projectId) === promise) this.#leavingGroups.delete(projectId);
+    });
+    this.#leavingGroups.set(projectId, promise);
+    return promise;
   }
 
   #scheduleReconcile(scopeKey: string): void {

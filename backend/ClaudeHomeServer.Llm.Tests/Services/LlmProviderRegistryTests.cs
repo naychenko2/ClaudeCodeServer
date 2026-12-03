@@ -297,6 +297,14 @@ public class LlmProviderRegistryTests
     // RetryWatchdogMaxWaitMs — то же значение, что уходит в env, и по умолчанию (без секции)
     // держит встроенный дефолт, а не null.
     [Fact]
+    public void AbortRetryDelayMs_ПоУмолчанию5сИИзКонфига()
+    {
+        Create().AbortRetryDelayMs.Should().Be(5000);
+        Create(new() { ["LlmProviders:Retry:AbortRetryDelayMs"] = "12000" }).AbortRetryDelayMs.Should().Be(12000);
+        Create().RetryCeilings.Should().NotContainKey("AbortRetryDelayMs", "порог решает сервер, в env CLI он не едет");
+    }
+
+    [Fact]
     public void RetryWatchdogMaxWaitMs_ПоУмолчаниюИИзКонфига()
     {
         Create().RetryWatchdogMaxWaitMs.Should().Be(30000);

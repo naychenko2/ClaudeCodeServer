@@ -4342,4 +4342,123 @@ public class FallbackLlmSessionAdapterTests
             && !d.StartsWith(TurnErrorClassifier.LocalFileMissingMarker),
             "маркер снят, сырой stderr «file not found» человек видит в «Подробностях»");
     }
+
+    // ===== Обрыв долгого ожидания повтора CLI (ApiRetryMessage, разбор 2026-12-03) =====
+    // Kimi на исчерпанной квоте отвечает 429 с Retry-After: 30, и CLI честно ждёт его перед каждым
+    // повтором: даже при CLAUDE_CODE_MAX_RETRIES=2 подмена приходила через минуту. Ожидание длиннее
+    // порога (LlmProviders:Retry:AbortRetryDelayMs, 5 с) обрывает попытку сервером.
+
+    // Процесс, убитый обрывом, досылает exited — в ленту он не уходит (уборка)
+    private static void ExitOnInterrupt(FakeInnerAdapter inner) =>
+        inner.OnInterrupt = () => inner.Emit(new ExitedMessage(inner.SubmittedTurnSeq));
+
+    [Fact]
+    public async Task ДолгийRetryAfter_ОбрываетПопыткуИУходитПоЦепочке()
+    {
+        var pool = BuildPool("acc-a");
+        var (sut, inner) = BuildSut(pool, BuildProviders(), model: "deepseek-chat", provider: "deepseek",
+            chain: ["deepseek-chat", "sonnet"]);
+        ExitOnInterrupt(inner);
+        inner.Scripts.Enqueue(() => inner.Emit(new ApiRetryMessage(1, 30_811, "429", "rate_limit")));
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал хода");
+
+        inner.Interrupts.Should().Be(1, "пауза CLI перед повтором снимается убийством процесса");
+        inner.Attempts.Should().HaveCount(2);
+        inner.Attempts[1].Model.Should().Be("sonnet", "следующий шаг цепочки");
+        var marker = Downstream().OfType<ProviderSwitchedMessage>().Single();
+        marker.Reason.Should().Be("rate_limit", "429 по статусу, а не Unreachable по «нет result»");
+        marker.ErrorDetails.Should().Contain("30811");
+        Downstream().OfType<ApiRetryMessage>().Should().BeEmpty("служебное — клиенту не уходит");
+        Downstream().OfType<ExitedMessage>().Should().BeEmpty("exited убитой попытки — уборка");
+        Downstream().OfType<ErrorMessage>().Should().BeEmpty("подмена состоялась — красной карточки нет");
+        Downstream().OfType<ResultMessage>().Should().ContainSingle().Which.Subtype.Should().Be("success");
+    }
+
+    // Разовые сбои CLI переживает сам: пауза короче порога, и сетевой повтор без HTTP-кода
+    // (no_response — его лечит своя ветка «лежит канал») попытку не обрывают.
+    [Theory]
+    [InlineData(1_500L, "429")]
+    [InlineData(4_999L, "529")]
+    [InlineData(60_000L, null)]
+    [InlineData(60_000L, "400")]
+    public async Task КороткаяПаузаИлиБезСтатуса_ПопыткаНеОбрывается(long delayMs, string? status)
+    {
+        var pool = BuildPool("acc-a");
+        var (sut, inner) = BuildSut(pool, BuildProviders(), model: "deepseek-chat", provider: "deepseek",
+            chain: ["deepseek-chat", "sonnet"]);
+        inner.Scripts.Enqueue(() =>
+        {
+            inner.Emit(new ApiRetryMessage(1, delayMs, status, "rate_limit"));
+            inner.Emit(Success());
+        });
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал хода");
+
+        inner.Interrupts.Should().Be(0);
+        inner.Attempts.Should().ContainSingle();
+        Downstream().OfType<ApiRetryMessage>().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ДолгийRetryAfter5xx_ProviderErrorИКулдаунПровайдера()
+    {
+        var pool = BuildPool("acc-a");
+        var health = new ProviderHealthRegistry();
+        var (sut, inner) = BuildSut(pool, BuildProviders(), model: "deepseek-chat", provider: "deepseek",
+            chain: ["deepseek-chat", "sonnet"], health: health);
+        ExitOnInterrupt(inner);
+        inner.Scripts.Enqueue(() => inner.Emit(new ApiRetryMessage(1, 20_000, "503", "server_error")));
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал хода");
+
+        Downstream().OfType<ProviderSwitchedMessage>().Single().Reason.Should().Be("provider_error");
+        health.IsUnavailable("deepseek").Should().BeTrue("5xx стороннего провайдера — кулдаун, как и без обрыва");
+    }
+
+    // Цепочка исчерпана: ход завершается честной ошибкой с текстом «просит подождать», а
+    // процесс в паузе повтора гасится ДО финала — запоздалого result и exited в ленте нет.
+    [Fact]
+    public async Task ДолгийRetryAfter_ЦепочкаИсчерпана_ЧестнаяОшибкаБезХвоста()
+    {
+        var pool = BuildPool("acc-a");
+        var (sut, inner) = BuildSut(pool, BuildProviders(), model: "deepseek-chat", provider: "deepseek",
+            chain: ["deepseek-chat"]);
+        ExitOnInterrupt(inner);
+        inner.Scripts.Enqueue(() => inner.Emit(new ApiRetryMessage(1, 30_000, "429", "rate_limit")));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал хода");
+
+        inner.Interrupts.Should().Be(1, "процесс в паузе повтора гасится и без подмены");
+        Downstream().OfType<ErrorMessage>().Should().ContainSingle()
+            .Which.Text.Should().Contain("просит подождать 30 с");
+        Downstream().OfType<ResultMessage>().Should().ContainSingle().Which.Subtype.Should().Be("error");
+        Downstream().OfType<ExitedMessage>().Should().BeEmpty();
+    }
+
+    // Подписка пула Claude: обрыв помечает её исчерпанной на обещанную паузу, а не на
+    // DefaultExhaustion (30 мин) — короткий 429 не выводит живой аккаунт из пула на полчаса.
+    [Fact]
+    public async Task ДолгийRetryAfter_ПодпискаПула_ПометкаНаОбещаннуюПаузу()
+    {
+        var pool = BuildPool("acc-a", "acc-b");
+        var (sut, inner) = BuildSut(pool, BuildProviders(), provider: "acc-a");
+        ExitOnInterrupt(inner);
+        inner.Scripts.Enqueue(() => inner.Emit(new ApiRetryMessage(1, 6_000, "429", "rate_limit")));
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финал хода");
+
+        inner.Attempts.Should().HaveCount(2);
+        inner.Attempts[1].Provider.Should().Be("acc-b", "ротация пула, как на rejected-окне");
+        pool.IsExhausted("acc-a").Should().BeTrue();
+        await WaitForAsync(() => !pool.IsExhausted("acc-a"), "пометка снимается по обещанной паузе", timeoutMs: 15_000);
+    }
 }

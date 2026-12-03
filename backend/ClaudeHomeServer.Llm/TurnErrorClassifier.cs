@@ -199,6 +199,11 @@ public static class TurnErrorClassifier
         // (MarkQuotaExhausted), следующие ходы и шаги цепочки пропускают его до сброса окна.
         // Обычный 429 (без кода и фразы) остаётся RateLimit: его лечит ожидание окна, не кулдаун.
         if (LooksGlmQuotaExhausted(outcome.ErrorText)) return FallbackErrorClass.UsageLimit;
+        // То же для Kimi (Moonshot): «You've reached your monthly usage limit for this billing
+        // cycle» приезжает с api_error_status=429, и ветка статусов раньше текста давала RateLimit —
+        // без кулдауна. Разбор 2026-12-03: каждый новый ход на Kimi заново пережидал повторы CLI
+        // и только потом уходил по цепочке. Маркер узкий и привязан к началу ошибки (как у GLM).
+        if (LooksBillingCycleUsageLimit(outcome.ErrorText)) return FallbackErrorClass.UsageLimit;
 
         // Мягкий лимит: rejected по окну исчерпания (five_hour/seven_day) — CLI
         // приостановил ход до сброса окна
@@ -586,6 +591,18 @@ public static class TurnErrorClassifier
 
     private static bool LooksGlmQuotaExhausted(string? text) =>
         text is not null && GlmQuotaError.IsMatch(text);
+
+    // Исчерпание квоты биллингового цикла (Kimi): «[Failed to authenticate.] API Error:
+    // [Request rejected (429) ·|403] You've reached your [monthly ]usage limit for this
+    // billing cycle». Только в начале строки ошибки — цитата в середине текста не ставит кулдаун.
+    private static readonly Regex BillingCycleUsageLimit = new(
+        @"^[ \t]*(?:Failed[ \t]+to[ \t]+authenticate\.?[ \t]*)?(?:API[ \t]+Error[ \t]*:[ \t]*)?"
+        + @"(?:(?:Request[ \t]+rejected[ \t]*)?\(?(?:429|403)\)?[ \t]*[\p{Pd}·•|:]?[ \t]*)?"
+        + @"You(?:'|’)?ve[ \t]+reached[ \t]+your[ \t]+(?:(?:monthly|weekly|daily)[ \t]+)?usage[ \t]+limit[ \t]+for[ \t]+this[ \t]+billing[ \t]+cycle\b",
+        RegexOptions.Compiled | RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool LooksBillingCycleUsageLimit(string? text) =>
+        text is not null && BillingCycleUsageLimit.IsMatch(text);
 
     private static bool LooksUnreachable(string? value)
     {

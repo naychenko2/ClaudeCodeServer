@@ -46,6 +46,9 @@ public class FeatureChatNamingTests : IClassFixture<TestWebApplicationFactory>
     public FeatureChatNamingTests(TestWebApplicationFactory factory)
     {
         _factory = factory;
+        // Рубильник общих проектов — до первого билда хоста: без него участник не видит чат
+        // проекта (SharedProjectsGate), и отказ по праву был бы 404 вместо 403.
+        factory.ExtraConfig[SharedProjectsGate.SwitchKey] = "true";
         _bc.Clear();
         var sp = factory.Services;
         _tasks = sp.GetRequiredService<TaskManager>();
@@ -86,6 +89,24 @@ public class FeatureChatNamingTests : IClassFixture<TestWebApplicationFactory>
     private TaskItem NewEpic(string title, string? sourceSessionId, string? owner = null) =>
         _tasks.Create(null, owner ?? _owner,
             new CreateTaskRequest(title, Role: TaskRoles.Feature, SourceSessionId: sourceSessionId));
+
+    // Общий проект владельца-арендатора, где seconduser — участник с указанной ролью.
+    // Видимость участника требует обоих замков, как в проде (SharedProjectsGate): рубильник
+    // инстанса ставится в конструкторе класса, личный флаг — здесь.
+    private Project NewSharedProject(ProjectRole role)
+    {
+        _factory.Services.GetRequiredService<UserStore>()
+            .SetFeatureFlag(_secondOwner, FeatureFlagKeys.SharedProjects, true);
+        var project = _projects.Create("Общий проект " + Guid.NewGuid().ToString("N")[..8],
+            Path.Combine(_factory.TempDir, "shared_project_" + Guid.NewGuid().ToString("N")),
+            _owner, TestWebApplicationFactory.TestUsername, createDirectory: true);
+        _projects.SetMembers(project.Id,
+            [new ProjectMember { UserId = _secondOwner, Role = role, AddedBy = _owner }]);
+        return project;
+    }
+
+    private Task<Session> NewProjectChat(Project project) =>
+        _sessions.CreateAsync(project.Id, ClaudeMode.AcceptEdits, name: "Старое имя", createdByUserId: _owner);
 
     private FeatureIndexRow IndexRow(string featureId)
     {
@@ -224,6 +245,62 @@ public class FeatureChatNamingTests : IClassFixture<TestWebApplicationFactory>
         result.Outcome.Should().Be(FeatureChatNaming.RenameOutcome.NotFound);
         _tasks.GetById(foreignEpic.Id)!.Title.Should().Be("Чужая фича");
         _bc.Owner.Should().BeEmpty();
+    }
+
+    // ── Отказы по правам общего проекта: 403 project_scope, 0 изменений, 0 рассылок ──────────
+
+    // Участник общего проекта чата в роли «читатель» видит чат, но права записи в него не имеет:
+    // первый гейт сервиса (GetWithRight WriteContent) отказывает ещё до чтения эпика. Эпик
+    // лежит в проекте, где участник редактор, — иначе его отказ маскировал бы этот гейт.
+    [Fact]
+    public async Task УчастникОбщегоПроектаБезПраваЗаписиВЧат_403projectScope_НольИзменений()
+    {
+        var chatProject = NewSharedProject(ProjectRole.Reader);
+        var epicProject = NewSharedProject(ProjectRole.Editor);
+        var chat = await NewProjectChat(chatProject);
+        var epic = _tasks.Create(epicProject.Id, _owner,
+            new CreateTaskRequest("Название фичи", Role: TaskRoles.Feature, SourceSessionId: chat.Id));
+        _bc.Clear();
+
+        var result = await _naming.RenameFromChatAsync(_secondOwner, epic.Id, Command(chat, epic, "Новое"));
+
+        result.Outcome.Should().Be(FeatureChatNaming.RenameOutcome.Forbidden);
+        result.Code.Should().Be(ProjectScopeAttribute.ErrorCode, "машинный код отказа — контракт Ф2");
+        _tasks.GetById(epic.Id)!.Title.Should().Be("Название фичи");
+        _sessions.GetById(chat.Id)!.Name.Should().Be("Старое имя");
+        _bc.Owner.Should().BeEmpty("отказ права ничего не рассылает");
+
+        // Провод: та же команда участнику ручкой — 403 и тот же код (на него опирается фронт).
+        using var member = _factory.CreateAuthenticatedClient(
+            TestWebApplicationFactory.SecondUsername, TestWebApplicationFactory.SecondPassword);
+        var response = await member.PutAsJsonAsync($"/api/tasks/features/{epic.Id}/title",
+            new { chatId = chat.Id, expectedTitle = epic.Title, title = "Новое" });
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("code").GetString().Should().Be(ProjectScopeAttribute.ErrorCode);
+        _tasks.GetById(epic.Id)!.Title.Should().Be("Название фичи");
+    }
+
+    // Право записи в чат есть (редактор проекта чата), а права на проект эпика нет (читатель
+    // в другом проекте): отказывает второй гейт — access.Resolve(caller, projectId эпика, WriteContent).
+    [Fact]
+    public async Task НетПраваНаПроектЭпика_403projectScope_НольИзменений()
+    {
+        var chatProject = NewSharedProject(ProjectRole.Editor);
+        var epicProject = NewSharedProject(ProjectRole.Reader);
+        var chat = await NewProjectChat(chatProject);
+        var epic = _tasks.Create(epicProject.Id, _owner,
+            new CreateTaskRequest("Название фичи", Role: TaskRoles.Feature, SourceSessionId: chat.Id));
+        _bc.Clear();
+
+        var result = await _naming.RenameFromChatAsync(_secondOwner, epic.Id, Command(chat, epic, "Новое"));
+
+        result.Outcome.Should().Be(FeatureChatNaming.RenameOutcome.Forbidden,
+            "право записи в чат есть, но права на проект эпика — нет");
+        result.Code.Should().Be(ProjectScopeAttribute.ErrorCode);
+        _tasks.GetById(epic.Id)!.Title.Should().Be("Название фичи");
+        _sessions.GetById(chat.Id)!.Name.Should().Be("Старое имя");
+        _bc.Owner.Should().BeEmpty("отказ права ничего не рассылает");
     }
 
     [Fact]

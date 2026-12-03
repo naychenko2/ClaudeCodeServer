@@ -561,7 +561,10 @@ export function makeJvHarness(options: JvHarnessOptions): JvHarness {
   const loader: CatalogLoader = {
     setProject: async (projectId: string | null) => {
       log.setProject.push(projectId);
-      await options.realLoader?.setProject(projectId);
+      // Живой загрузчик (пробы согласования) отдаёт свой исход; без него область
+      // считается подтверждённой: экранные пробы меряют UI, а не очередь каталога.
+      if (options.realLoader !== undefined) return await options.realLoader.setProject(projectId);
+      return { outcome: 'applied', projectId };
     },
   };
 

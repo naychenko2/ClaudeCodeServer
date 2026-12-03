@@ -13,7 +13,7 @@ import {
   PERSONAL_SCOPE_KEY,
   projectScopeKey,
 } from '../src/catalog/store.ts';
-import { SessionHubClient } from '../src/hub/client.ts';
+import { HubRejected, SessionHubClient } from '../src/hub/client.ts';
 import type { LiveMessage } from '../src/protocol/serverMessages.ts';
 import { startCatalogSafely } from '../src/tui/startup.ts';
 import { makeJvHarness } from './helpers/jsvision-harness.ts';
@@ -38,6 +38,11 @@ class Deferred {
 
 const tick = (): Promise<void> => new Promise<void>((resolve) => setImmediate(resolve));
 
+/** Только проектные вызовы членства: connect/JoinUser/stop в журнале не мешают. */
+function projectCalls(hub: FakeCatalogHub): string[] {
+  return hub.calls.filter((call) => /^(join|leave)Project:/.test(call));
+}
+
 async function waitMs(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -53,6 +58,8 @@ class FakeCatalogHub {
   readonly gates = new Map<string, Promise<void>>();
   /** Ошибки по имени вызова: отказ транспорта проверяется без сети. */
   readonly errors = new Map<string, Error>();
+  /** Одноразовая ошибка: снимается первым обращением (проверка восстановления). */
+  readonly onceErrors = new Map<string, Error>();
 
   #messageHandlers: Array<(message: LiveMessage) => void> = [];
   #reconnectingHandlers: Array<() => void> = [];
@@ -139,6 +146,11 @@ class FakeCatalogHub {
   }
 
   #gateOrError(key: string): Promise<void> {
+    const once = this.onceErrors.get(key);
+    if (once !== undefined) {
+      this.onceErrors.delete(key);
+      return Promise.reject(once);
+    }
     const error = this.errors.get(key);
     if (error !== undefined) return Promise.reject(error);
     const gate = this.gates.get(key);
@@ -256,72 +268,66 @@ test('Каталог: выбранный проект — Join после сме
   api.projects = [projectDto('p-1', 'проект один'), projectDto('p-2', 'проект два')];
   api.chatsByProject.set('p-1', [chatDto('c-1', { projectId: 'p-1' })]);
   api.chatsByProject.set('p-2', [chatDto('c-2', { projectId: 'p-2' })]);
+  await live.start();
 
   await live.setProject('p-1');
-  assert.deepEqual(hub.calls, ['joinProject:p-1']);
+  assert.deepEqual(projectCalls(hub), ['joinProject:p-1']);
   assert.deepEqual(store.chatsOf(projectScopeKey('p-1')), ['c-1']);
 
   await live.setProject('p-2');
-  assert.deepEqual(hub.calls, ['joinProject:p-1', 'leaveProject:p-1', 'joinProject:p-2']);
+  assert.deepEqual(projectCalls(hub), ['joinProject:p-1', 'leaveProject:p-1', 'joinProject:p-2']);
   assert.deepEqual(store.chatsOf(projectScopeKey('p-2')), ['c-2']);
 
   // Тот же проект повторно: ни второго join, ни перечитывания.
-  await live.setProject('p-2');
+  const repeat = await live.setProject('p-2');
+  assert.equal(repeat.outcome, 'unchanged');
   assert.equal(hub.count('joinProject:p-2'), 1);
   assert.equal(api.count('project:p-2'), 1);
 });
 
-test('Каталог: гонка смены области — поздний Join отменённого выбора не перетирает подписку', async () => {
-  // Проба ревьюера финала ffce1917, та же, что воспроизводилась на экране с живым
-  // транспортом: первый выбор («пункт /projects») держит JoinProject на транспорте,
-  // второй выбор («явная /use») идёт, не дожидаясь первого; подтверждение первого
-  // приходит позднее. Измеряется учёт подписки: после последнего выбора контекст и
-  // фактическая подписка совпадают, лишние leave одного проекта схлопнуты.
+test('Каталог: гонка смены области — позднее подтверждение вытесненной цели доводит подписку до последней', async () => {
+  // Первый выбор держит JoinProject на транспорте; второй выбор идёт, не дожидаясь
+  // первого (но вторая отправка ждёт ответа первой: одна операция в полёте). Позднее
+  // подтверждение вытесненной цели МЕНЯЕТ факт — и очередь честно отпускает её группу,
+  // а затем входит в последнюю цель. Желаемому проекту поздний кадр не приписывается.
   const { live, hub, api, store } = makeLive();
   api.projects = [projectDto('p-1', 'проект один'), projectDto('p-2', 'проект два')];
   api.chatsByProject.set('p-1', [chatDto('c-1', { projectId: 'p-1' })]);
   api.chatsByProject.set('p-2', [chatDto('c-2', { projectId: 'p-2' })]);
   await live.start();
 
-  // Первый выбор: join p-2 держится гейтом транспорта. Гейт по имени вызова снимается
-  // сразу после старта вызова — следующий join той же группы (если бы он случился)
-  // уже не держится: в полёте остаётся ровно этот.
   const gate = new Deferred();
   hub.gates.set('joinProject:p-2', gate.promise);
   const first = live.setProject('p-2');
   await tick();
   hub.gates.delete('joinProject:p-2');
 
-  // Второй выбор — другим путём, без ожидания первого.
-  await live.setProject('p-1');
-  // Отпускание первого: его подтверждение — позднее.
+  // Второй выбор — другим путём, без ожидания первого: ждать его ошибочно (первый
+  // вызов не отменяется сменой цели, и гейт отпустит только тест).
+  const second = live.setProject('p-1');
   gate.resolve();
-  await first;
-  // Выход в «Личное».
-  await live.setProject(null);
+  const [firstResult, secondResult] = await Promise.all([first, second]);
 
-  // Порядок и состав журнала членства — точные: отмена отменённого выбора — одна
-  // (её собственное подтверждение), без второго leave и без возобновления подписки;
-  // подписанного p-1 никто не бросил незакрытым.
+  assert.equal(firstResult.outcome, 'superseded', 'вытесненная цель получила не свой исход');
+  assert.equal(secondResult.outcome, 'applied');
   assert.deepEqual(
-    hub.calls.filter((call) => call.startsWith('joinProject') || call.startsWith('leaveProject')),
-    ['joinProject:p-2', 'joinProject:p-1', 'leaveProject:p-2', 'leaveProject:p-1'],
-    'учёт подписки не совпал с последним выбором',
+    projectCalls(hub),
+    ['joinProject:p-2', 'leaveProject:p-2', 'joinProject:p-1'],
+    'подтверждённая группа вытесненной цели не отпущена или ушёл лишний переход',
   );
-  // Подписка p-1 жила ровно между своим join и своим leave: подтверждение p-2 его не трогало.
-  assert.ok(hub.calls.indexOf('joinProject:p-1') < hub.calls.indexOf('leaveProject:p-1'));
-  // Область следует за выбором, а не за поздним подтверждением: снимок p-2 после
-  // второго выбора не перечитывался, личные чаты — загружены (выход в «Личное»).
+  // Вытесненный выбор свой scope не перечитывал; последняя цель — загружена.
   assert.equal(api.count('project:p-2'), 0, 'отменённый выбор перечитал свой scope');
-  assert.ok(api.calls.includes('personal'), 'выход в «Личное» не загрузил personal');
   assert.deepEqual(store.chatsOf(projectScopeKey('p-1')), ['c-1']);
+
+  await live.setProject(null);
+  assert.equal(projectCalls(hub).at(-1), 'leaveProject:p-1', 'выход в «Личное» не опустил последнюю группу');
 });
 
 test('Каталог: задержанный Leave прежнего выбора не съедает повторный выбор того же проекта', async () => {
-  // Проба вердикта «вернуть»: подписан p-1 → выбор p-2 (его Leave p-1 висит на
-  // транспорте) → явная /use p-1 до подтверждения Leave → отпускание Leave. Прежде
-  // новый выбор записывался ПОСЛЕ ожидания Leave, и /use p-1 пропускался как «уже
-  // применённый»: контекст оставался p-1, а подписка уезжала на отменённый p-2.
+  // Подписан p-1 → выбор p-2 (его Leave p-1 висит на транспорте) → возврат /use p-1
+  // до подтверждения Leave. Факт до подтверждения — ещё joined(p-1), но публиковать
+  // его нельзя: отправленный Leave уже в полёте. После подтверждения — повторный Join
+  // той же группы (матрица: J1, L1, J1; ни J2, ни второго L1).
   const { live, hub, api, store } = makeLive();
   api.projects = [projectDto('p-1', 'проект один'), projectDto('p-2', 'проект два')];
   api.chatsByProject.set('p-1', [chatDto('c-1', { projectId: 'p-1' })]);
@@ -335,54 +341,96 @@ test('Каталог: задержанный Leave прежнего выбора
   await tick();
   hub.gates.delete('leaveProject:p-1');
 
-  // Ожидающий Leave p-1: повторный Join той же группы ждёт его завершения, поэтому
-  // вызов не дожидается здесь — иначе тест держал бы собственный транспорт.
+  // Возврат к p-1: вытесняет p-2, но свою отправку ждёт ответа Leave.
   const rejoining = live.setProject('p-1');
-  await tick();
   gate.resolve();
-  await leaving;
-  await rejoining;
-  await tick();
-
-  // Уход в «Личное» — проверка фактической подписки: отпускается именно p-1 (leave
-  // p-2 не было вовсе), то есть учёт совпал с последним выбором, а не с отменённым.
-  await live.setProject(null);
+  const [leftResult, returnResult] = await Promise.all([leaving, rejoining]);
+  assert.equal(leftResult.outcome, 'superseded');
+  assert.equal(returnResult.outcome, 'applied');
 
   assert.deepEqual(
-    hub.calls.filter((call) => call.startsWith('joinProject') || call.startsWith('leaveProject')),
-    ['joinProject:p-1', 'leaveProject:p-1', 'joinProject:p-1', 'leaveProject:p-1'],
-    'поздний Leave отменил повторный выбор или подписка уехала на отменённый p-2',
+    projectCalls(hub),
+    ['joinProject:p-1', 'leaveProject:p-1', 'joinProject:p-1'],
+    'поздний Leave отменил повторный выбор или ушёл вход в отменённый p-2',
   );
   assert.deepEqual(store.chatsOf(projectScopeKey('p-1')), ['c-1']);
+
+  await live.setProject(null);
+  assert.equal(projectCalls(hub).at(-1), 'leaveProject:p-1');
 });
 
 test('Каталог: повторный выбор после отказа Join входит заново, подтверждённый — не дублируется', async () => {
-  // Прежний ранний выход сравнивал только запрошенный проект: после отказа Join тот
-  // же проект считался «уже применённым», и второго Join не было никогда. «Применён»
-  // только подтверждённый вход (или тот, чей join ещё в полёте).
+  // «Применён» только подтверждённый вход: достоверный отказ (HubRejected) оставляет
+  // факт прежним, и повторное явное действие входит заново. Подтверждённый вход
+  // повторный выбор не дублирует.
   const { live, hub, api } = makeLive();
   api.projects = [projectDto('p-1', 'проект один')];
   api.chatsByProject.set('p-1', [chatDto('c-1', { projectId: 'p-1' })]);
   await live.start();
 
-  hub.errors.set('joinProject:p-1', new Error('транспорт отказал'));
-  await assert.rejects(live.setProject('p-1'), /транспорт отказал/);
+  hub.errors.set('joinProject:p-1', new HubRejected('доступ к проекту отклонён'));
+  const refused = await live.setProject('p-1');
+  assert.ok(refused.outcome === 'refused', 'достоверный отказ не отличён от прочих исходов');
+  assert.equal(refused.area, null, 'после отказа без снятой группы факт остался пустым');
   assert.equal(hub.count('joinProject:p-1'), 1, 'первый вход не дошёл до транспорта');
 
   hub.errors.delete('joinProject:p-1');
-  await live.setProject('p-1'); // повтор того же выбора после отказа
+  const retried = await live.setProject('p-1'); // повтор того же выбора после отказа
+  assert.equal(retried.outcome, 'applied');
   assert.equal(hub.count('joinProject:p-1'), 2, 'отказанный вход не повторился: выбор пропущен как «уже применённый»');
 
-  await live.setProject('p-1'); // уже подтверждённый проект
+  assert.equal((await live.setProject('p-1')).outcome, 'unchanged'); // уже подтверждённый
   assert.equal(hub.count('joinProject:p-1'), 2, 'подтверждённый вход продублирован повторным выбором');
 
   // Подписка подтверждена: уход опускает ровно p-1.
   await live.setProject(null);
   assert.equal(
-    hub.calls.filter((call) => call.startsWith('leaveProject')).at(-1),
+    projectCalls(hub).at(-1),
     'leaveProject:p-1',
     'подтверждённой подписки p-1 не было — учёт подписки разошёлся с выбором',
   );
+});
+
+test('Каталог: достоверный отказ Leave — прежняя область, вход в новую не уходит', async () => {
+  const { live, hub, api } = makeLive();
+  api.projects = [projectDto('p-1', 'проект один'), projectDto('p-2', 'проект два')];
+  api.chatsByProject.set('p-1', [chatDto('c-1', { projectId: 'p-1' })]);
+  await live.start();
+  await live.setProject('p-1');
+
+  hub.errors.set('leaveProject:p-1', new HubRejected('выход отклонён'));
+  const refused = await live.setProject('p-2');
+  assert.ok(refused.outcome === 'refused', 'отказ Leave не отличён от прочих исходов');
+  assert.equal(refused.area, 'p-1', 'факт прежней группы потерян');
+  assert.equal(hub.count('joinProject:p-2'), 0, 'после отказа Leave ушёл вход в новый проект');
+  assert.deepEqual(projectCalls(hub), ['joinProject:p-1', 'leaveProject:p-1']);
+});
+
+test('Каталог: неопределённый исход — канал опускается, новая эпоха с JoinUser перед проектом', async () => {
+  // Отказ, не доказывающий отсутствие эффекта, — не отказ: соединение недостоверно.
+  // Опускаем только каталоговый канал (stop), до подтверждённого закрытия новый Join
+  // не уходит; на новой эпохе — JoinUser, затем проект по актуальному намерению.
+  const { live, hub, api } = makeLive();
+  api.projects = [projectDto('p-1', 'проект один')];
+  api.chatsByProject.set('p-1', [chatDto('c-1', { projectId: 'p-1' })]);
+  await live.start();
+
+  hub.onceErrors.set('joinProject:p-1', new Error('ответ потерян'));
+  const result = await live.setProject('p-1');
+
+  assert.equal(result.outcome, 'applied', 'намерение не восстановлено на новой эпохе');
+  assert.deepEqual(
+    hub.calls,
+    [
+      'connect', 'joinUser:' + USER_ID,
+      'joinProject:p-1',            // исход неизвестен
+      'stop',                        // канал опущен
+      'connect', 'joinUser:' + USER_ID, // новая эпоха: пользователь перед проектом
+      'joinProject:p-1',
+    ],
+    'восстановление не отделило закрытие старой эпохи от входа на новой',
+  );
+  assert.equal(api.calls.filter((call) => call === 'project:p-1').length, 1, 'подтверждённый scope перечитан');
 });
 
 // ── снимок + буфер ───────────────────────────────────────────────────────────
@@ -875,9 +923,10 @@ test('TUI-старт: отказ хаба — непустое замечани�
   assert.ok(notice.includes('хаб недоступен'), 'в замечании нет причины отказа');
 });
 
-// ── CLI-W3, доработка двойника: согласование выбора и подписки на экране ──────
-// Пробы ревьюера четвёртого финала (fee7b0df, HEAD a74ef9037) на настоящем экране:
-// живой CatalogLive за швом загрузчика, фактическое членство хаба и журнал вызовов.
+// ── CLI-W3 · матрица разреза e39de7b6 на настоящем экране ─────────────────────
+// Экран B с живым CatalogLive за швом загрузчика, хаб с фактическим членством.
+// Сравниваются журнал проектных вызовов, множество групп и активный контекст в
+// промежуточных точках. Синхронизация — управляемыми обещаниями, не паузами.
 
 /** Хаб с фактическим членством: join/leave меняют набор групп, как настоящий сервер. */
 class MembershipHub extends FakeCatalogHub {
@@ -903,10 +952,20 @@ type ReviewFixture = {
   hub: MembershipHub;
   api: FakeCatalogApi;
   submit: (line: string) => void;
-  chooseP2: () => Promise<void>;
+  /** Выбор строки диалога /projects — тот же applyProjectChoice, что у /use. */
+  chooseProject: (label: string) => Promise<void>;
 };
 
-/** Экран поверх живого каталога: ввод через композер, как это делает человек. */
+/** Один макротаск гарантированно после накопившихся микротасков (транспорт → команда). */
+async function settle(): Promise<void> {
+  await tick();
+  await tick();
+}
+
+function errorLines(h: ReviewFixture['h'], text: string): number {
+  return h.frameText().split(text).length - 1;
+}
+
 async function reviewScreen(run: (fixture: ReviewFixture) => Promise<void>): Promise<void> {
   const hub = new MembershipHub();
   const { live, api } = makeLive({ hub });
@@ -917,117 +976,191 @@ async function reviewScreen(run: (fixture: ReviewFixture) => Promise<void>): Pro
     h.typeText(line);
     h.key('enter');
   };
-  const chooseP2 = async (): Promise<void> => {
+  const chooseProject = async (label: string): Promise<void> => {
     submit('/projects');
-    await tick();
-    const p2 = h.locate('Мастерская · 1 чат(ов)');
-    assert.ok(p2, 'диалог не показал второй проект');
-    h.doubleClick(p2.x, p2.y);
-    await tick();
-    assert.equal(h.context.current.projectId, 'p2');
+    await settle();
+    const row = h.locate(label);
+    assert.ok(row, `диалог /projects не показал пункт «${label}»`);
+    h.doubleClick(row.x, row.y);
+    await settle();
   };
   try {
-    await run({ h, hub, api, submit, chooseP2 });
+    await run({ h, hub, api, submit, chooseProject });
   } finally {
     h.app.stop();
     await live.dispose();
   }
 }
 
-test('CLI-W3 (двойник) c1: задержанный Leave не допускает повторный Join той же группы', async () => {
-  // Подписан p1 → выбор p2 (Leave p1 висит на транспорте) → явная /use p1 до снятия
-  // Leave. Прежде Join p1 уходил раньше ожидающего Leave и терялся при отпускании
-  // транспорта: журнал join,leave,join, а групп после отпускания нет.
-  await reviewScreen(async ({ h, hub, submit, chooseP2 }) => {
+test('CLI-W3 матрица: явные /use последовательно; повтор текущего и «Личного» — без транспорта', async () => {
+  await reviewScreen(async ({ h, hub, submit }) => {
     submit('/use p1');
-    await tick();
+    await settle();
     assert.deepEqual([...hub.members], ['p1']);
-    const gate = new Deferred();
-    hub.gates.set('leaveProject:p1', gate.promise);
-    try {
-      await chooseP2();
-      submit('/use p1');
-      await tick();
-      assert.equal(h.context.current.projectId, 'p1');
-      const before = hub.projectCalls();
-      gate.resolve();
-      await tick();
-      assert.deepEqual({ before, after: hub.projectCalls(), members: [...hub.members] }, {
-        before: ['joinProject:p1', 'leaveProject:p1'],
-        after: ['joinProject:p1', 'leaveProject:p1', 'joinProject:p1'],
-        members: ['p1'],
-      });
-    } finally {
-      gate.resolve();
-      await tick();
-    }
+    assert.equal(h.context.current.projectId, 'p1');
+
+    submit('/use p2');
+    await settle();
+    assert.deepEqual(hub.projectCalls(), ['joinProject:p1', 'leaveProject:p1', 'joinProject:p2']);
+    assert.deepEqual([...hub.members], ['p2']);
+    assert.equal(h.context.current.projectId, 'p2');
+
+    const afterSwitch = hub.projectCalls().length;
+    submit('/use p2'); // повтор текущего проекта
+    await settle();
+    assert.equal(hub.projectCalls().length, afterSwitch, 'повтор текущего проекта дал транспорт');
+
+    submit('/use 0');
+    await settle();
+    assert.deepEqual([...hub.members], []);
+    assert.equal(h.context.current.projectId, null);
+    const afterPersonal = hub.projectCalls().length;
+    submit('/use 0'); // повтор «Личного»
+    await settle();
+    assert.equal(hub.projectCalls().length, afterPersonal, 'повтор «Личного» дал транспорт');
   });
 });
 
-test('CLI-W3 (двойник) c2: отказ старшего поколения не снимает защиту ожидающего Join', async () => {
-  // p1 → p2 → p1: первая попытка p1 висит, отменённый выбор p2 проходит, повторный p1
-  // ждёт свой ответ. Отказ старшей попытки не должен снимать #pendingProjectId младшей:
-  // иначе следующий /use p1 слал третий Join. Ровно два Join.
+test('CLI-W3 матрица: блокер p1 → p2 → p1 при задержанном Join(p1) — второго Join нет', async () => {
+  // Первый Join(p1) ещё в полёте (его вытеснили p2 и вернули p1), затем подтверждается.
+  // p2 членство не успел изменить, поэтому второй Join(p1) не нужен — его отправка была
+  // бы отказом транспорта и потеряла бы подтверждённую подписку (пятый финал).
+  await reviewScreen(async ({ h, hub, submit, chooseProject }) => {
+    const gate = new Deferred();
+    hub.gates.set('joinProject:p1', gate.promise);
+    await chooseProject('AI Home · 2 чат(ов)');
+    assert.equal(hub.count('joinProject:p1'), 1, 'первый Join(p1) не дошёл до транспорта');
+    hub.gates.delete('joinProject:p1');
+
+    await chooseProject('Мастерская · 1 чат(ов)'); // намерение p2
+    await chooseProject('AI Home · 2 чат(ов)');    // намерение p1 (вытесняет p2)
+    // Транспорт отклонил бы повторный Join(p1) — проверяем, что его не отправили.
+    hub.errors.set('joinProject:p1', new HubRejected('повторное подписание отклонено'));
+    gate.resolve();
+    await settle();
+
+    assert.equal(
+      hub.count('joinProject:p1'),
+      1,
+      `второй Join(p1) отправлен при подтверждённом первом: ${JSON.stringify(hub.projectCalls())}`,
+    );
+    assert.deepEqual([...hub.members], ['p1']);
+    assert.equal(h.context.current.projectId, 'p1');
+
+    // Новый уход на p2: отпускание p1 и вход в p2 ровно по разу.
+    hub.errors.delete('joinProject:p1');
+    submit('/use p2');
+    await settle();
+    assert.deepEqual(hub.projectCalls(), ['joinProject:p1', 'leaveProject:p1', 'joinProject:p2']);
+    assert.deepEqual([...hub.members], ['p2']);
+    assert.equal(h.context.current.projectId, 'p2');
+  });
+});
+
+test('CLI-W3 матрица: p2 применён между входами — уход снимает p2, отказ J1 оставляет «Личное»', async () => {
   await reviewScreen(async ({ h, hub, submit }) => {
-    const old = new Deferred();
-    const current = new Deferred();
-    hub.gates.set('joinProject:p1', old.promise);
-    try {
-      submit('/use p1');
-      await tick();
-      submit('/use p2');
-      await tick();
-      hub.gates.set('joinProject:p1', current.promise);
-      submit('/use p1');
-      await tick();
-      assert.equal(h.context.current.projectId, 'p1');
-      assert.equal(hub.count('joinProject:p1'), 2);
-      old.reject(new Error('Первая попытка отклонена'));
-      await tick();
-      submit('/use p1');
-      await tick();
-      assert.equal(
-        hub.count('joinProject:p1'),
-        2,
-        `текущий Join ещё ждёт ответ; журнал: ${JSON.stringify(hub.projectCalls())}`,
-      );
-    } finally {
-      old.resolve();
-      current.resolve();
-      await tick();
-    }
+    submit('/use p1');
+    await settle();
+    submit('/use p2');
+    await settle();
+    assert.deepEqual([...hub.members], ['p2'], 'p2 не применён до проверки');
+
+    hub.errors.set('joinProject:p1', new HubRejected('Подписка отклонена сервером'));
+    submit('/use p1'); // L2 ✓, J1 ×
+    await settle();
+    assert.deepEqual(
+      hub.projectCalls(),
+      ['joinProject:p1', 'leaveProject:p1', 'joinProject:p2', 'leaveProject:p2', 'joinProject:p1'],
+    );
+    assert.deepEqual([...hub.members], [], 'после снятого Leave отказ не должен оставить группу');
+    assert.equal(h.context.current.projectId, null, 'отказанный проект показан активным');
+    assert.equal(errorLines(h, 'Подписка отклонена сервером'), 1, 'не одна строка ошибки');
+
+    // Явный повтор — новое действие: входит заново и без Leave (групп нет).
+    hub.errors.delete('joinProject:p1');
+    submit('/use p2');
+    await settle();
+    assert.deepEqual(hub.projectCalls().at(-1), 'joinProject:p2');
+    assert.deepEqual([...hub.members], ['p2']);
+    assert.equal(h.context.current.projectId, 'p2');
+  });
+});
+
+test('CLI-W3 матрица: задержанный Join(p2) из /projects, затем /use p1 — уход отпускает p2', async () => {
+  await reviewScreen(async ({ h, hub, submit, chooseProject }) => {
+    const gate = new Deferred();
+    hub.gates.set('joinProject:p2', gate.promise);
+    await chooseProject('Мастерская · 1 чат(ов)');
+    assert.equal(hub.count('joinProject:p2'), 1, 'Join(p2) не ушёл');
+    hub.gates.delete('joinProject:p2');
+
+    submit('/use p1'); // не блокирован выбором диалога: это другой вход
+    await settle();
+    gate.resolve();
+    await settle();
+
+    assert.deepEqual(hub.projectCalls(), ['joinProject:p2', 'leaveProject:p2', 'joinProject:p1']);
+    assert.deepEqual([...hub.members], ['p1'], 'p2 не отпущен или p1 не подписан');
+    assert.equal(h.context.current.projectId, 'p1');
+
+    submit('/use 0');
+    await settle();
+    assert.deepEqual([...hub.members], []);
+    assert.equal(h.context.current.projectId, null);
+    assert.equal(hub.projectCalls().at(-1), 'leaveProject:p1', 'выход в «Личное» не опустил p1');
   });
 });
 
 for (const result of ['успех', 'отказ'] as const) {
-  test(`CLI-W3 (двойник) c3: /open со сменой проекта — один Join (${result})`, async () => {
-    // applyProjectChoice уже уведомил экран (onProjectChosen → loadScope), а runCommand
-    // звал загрузчик ещё раз: при раннем отказе первого Join на одно действие уходил
-    // второй Join без действия пользователя.
+  test(`CLI-W3 матрица: /open c20 со сменой проекта — один переход (${result})`, async () => {
     await reviewScreen(async ({ h, hub, submit }) => {
       submit('/use p1');
-      await tick();
-      const chat = new Deferred();
-      const open = h.live.open.bind(h.live);
-      h.live.open = async (session) => {
-        await chat.promise;
-        return open(session);
-      };
-      if (result === 'отказ') hub.errors.set('joinProject:p2', new Error('Подписка временно недоступна'));
-      try {
-        submit('/open c20');
-        await tick();
+      await settle();
+      if (result === 'отказ') hub.errors.set('joinProject:p2', new HubRejected('Подписка отклонена сервером'));
+
+      submit('/open c20');
+      await settle();
+
+      assert.deepEqual(
+        hub.projectCalls(),
+        ['joinProject:p1', 'leaveProject:p1', 'joinProject:p2'],
+        'одно действие /open дало не один переход',
+      );
+      if (result === 'успех') {
         assert.equal(h.context.current.projectId, 'p2');
-        assert.deepEqual(hub.projectCalls(), ['joinProject:p1', 'leaveProject:p1', 'joinProject:p2']);
-        if (result === 'отказ') assert.ok(h.locate('Подписка временно недоступна'));
-        chat.resolve();
-        await tick();
         assert.equal(h.context.current.chat?.id, 'c20');
-        assert.deepEqual(hub.projectCalls(), ['joinProject:p1', 'leaveProject:p1', 'joinProject:p2']);
-      } finally {
-        chat.resolve();
-        await tick();
+        assert.deepEqual(h.log.opened, ['c20']);
+        // Одна команда — один запрос области: запасной вызов загрузчика из runCommand
+        // дал бы второй (пусть и совпавший) `setProject` на то же действие.
+        assert.equal(
+          h.log.setProject.filter((id) => id === 'p2').length,
+          1,
+          `одно действие /open дало ${h.log.setProject.length} запросов области`,
+        );
+      } else {
+        assert.deepEqual([...hub.members], [], 'отказанный вход оставил группу');
+        assert.equal(h.context.current.projectId, null, 'чат другой области применён после отказа');
+        assert.equal(h.context.current.chat?.id ?? null, null, 'чат применён без подписки');
+        assert.deepEqual(h.log.opened, [], 'серверный open вызван без подтверждённой области');
+        assert.equal(errorLines(h, 'Подписка отклонена сервером'), 1, 'не одна строка ошибки');
       }
     });
   });
 }
+
+test('CLI-W3 матрица: /open личного чата из p1 — один Leave, без JoinProject', async () => {
+  await reviewScreen(async ({ h, hub, submit }) => {
+    submit('/use p1');
+    await settle();
+
+    submit('/open c1');
+    await settle();
+
+    assert.deepEqual(hub.projectCalls(), ['joinProject:p1', 'leaveProject:p1']);
+    assert.deepEqual([...hub.members], []);
+    assert.equal(h.context.current.projectId, null);
+    assert.equal(h.context.current.chat?.id, 'c1');
+    assert.deepEqual(h.log.opened, ['c1']);
+  });
+});
+

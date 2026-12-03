@@ -4,12 +4,13 @@
 // типы-швы; поведение над ними — в actions.ts и snapshot-binding.ts.
 
 import { type CatalogChat, type SearchOutcome, type Unsubscribe } from '../catalog/store.ts';
+import type { ProjectTransitionResult } from '../catalog/live.ts';
 import type { LiveSession } from '../session/controller.ts';
 import type { SessionSnapshot, SnapshotListener } from '../session/snapshot.ts';
 
 /** Загрузка каталога выбранного scope (совпадает с CatalogLive.setProject). */
 export type CatalogLoader = {
-  setProject(projectId: string | null): Promise<void>;
+  setProject(projectId: string | null): Promise<ProjectTransitionResult>;
 };
 
 /**

@@ -28,6 +28,10 @@ import { defaultConnectionFactory, redactSecrets, SessionHubClient, type Connect
 const TIMEOUT_MS = 20_000;
 /** Живой ход идёт через настоящую модель: ожидание длиннее обычных REST-проверок. */
 const TURN_TIMEOUT_MS = 180_000;
+/** Ожидание события проекта (filesChanged) после входа/правки файла. */
+const PROJECT_EVENT_WAIT_MS = 8_000;
+/** Окно тишины после LeaveProject: событие проекта приходить не должно. */
+const LEAVE_SILENCE_MS = 4_000;
 
 const TURN_PROMPT = 'Проверка CLI: ответь одним коротким словом «ок».';
 
@@ -232,11 +236,57 @@ function countingConnection(inner: HubConnectionLike, calls: string[]): HubConne
   };
 }
 
+/** Ждать условие не дольше потолка (внешнее событие — опрос редкий). */
+async function waitUntil(condition: () => boolean, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (condition()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return condition();
+}
+
+/**
+ * Раздражитель project-группы без правки хаба: запись командной памяти проекта
+ * рассылается `TeamMemoryChangedMessage` в `project_{id}`. Добавление возвращает id
+ * записи — уборка ею же.
+ */
+async function addTeamMemory(base: string, token: string, projectId: string, text: string): Promise<string> {
+  const response = await fetch(`${base}/api/projects/${encodeURIComponent(projectId)}/team-memory`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${token}` },
+    body: JSON.stringify({ text, type: 'fact' }),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (!response.ok) throw new ContractError(`запись командной памяти ответила ${response.status}`);
+  const body = await response.json();
+  if (!isRecord(body) || typeof body.id !== 'string' || body.id.length === 0) {
+    throw new ContractError('командная память не вернула id записи');
+  }
+  return body.id;
+}
+
+async function removeTeamMemory(base: string, token: string, projectId: string, entryId: string): Promise<void> {
+  try {
+    await fetch(`${base}/api/projects/${encodeURIComponent(projectId)}/team-memory/${encodeURIComponent(entryId)}`, {
+      method: 'DELETE',
+      headers: { accept: 'application/json', authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch {
+    // Уборка пробы не меняет вердикт.
+  }
+}
+
 /**
  * Сценарий catalog: живой каталог на настоящем соединении. Вердикты — по реальным
  * командам транспорта: JoinUser ровно один (личное — один раз на соединение),
  * JoinProject ровно выбранный проект (не веер на все проекты), JoinSession ноль
  * (каталог не входит в группы чатов — разрез §5).
+ *
+ * Сверх счёта вызовов проверяется ФАКТ группы без правки хаба: запись командной
+ * памяти проекта рассылается в `project_{id}` сообщением `team_memory_changed` —
+ * после JoinProject оно обязано прийти, после LeaveProject — нет.
  */
 async function runCatalogScenario(config: Config, token: string, report: (line: string) => void): Promise<void> {
   const headers = { accept: 'application/json', authorization: `Bearer ${token}` };
@@ -269,6 +319,14 @@ async function runCatalogScenario(config: Config, token: string, report: (line: 
     token,
     userId,
   });
+
+  let projectEvents = 0;
+  const unsubscribe = hub.onMessage((message) => {
+    // Групповые рассылки проекта не входят в union известных кадров CLI — приходят как
+    // unknown с именем события сервера; имя и есть признак принадлежности группе.
+    if (message.type === 'unknown' && message.originalType === 'team_memory_changed') projectEvents += 1;
+  });
+  const probes: string[] = [];
   try {
     await catalog.start();
     await catalog.setProject(projectId);
@@ -284,7 +342,29 @@ async function runCatalogScenario(config: Config, token: string, report: (line: 
     if (joinProject.length !== 1 || joinProject[0] !== `JoinProject ${projectId}`) {
       throw new ContractError(`JoinProject должен быть ровно один и по выбранному проекту, было: ${joinProject.join(' | ') || 'ни одного'}`);
     }
+
+    // Событие группы после входа: запись командной памяти уходит в project_{id}.
+    const afterJoin = projectEvents;
+    probes.push(await addTeamMemory(config.url, token, projectId, 'contract probe: join ' + Date.now()));
+    if (!(await waitUntil(() => projectEvents > afterJoin, PROJECT_EVENT_WAIT_MS))) {
+      throw new ContractError('после успешного JoinProject событие project-группы не пришло');
+    }
+    report('project-events=ok');
+
+    // Выход: то же событие в группу приходить не должно — мы в ней больше не состоим.
+    const left = await catalog.setProject(null);
+    if (left.outcome !== 'applied') {
+      throw new ContractError(`выход из проекта не подтвердился: ${left.outcome}`);
+    }
+    const afterLeave = projectEvents;
+    probes.push(await addTeamMemory(config.url, token, projectId, 'contract probe: leave ' + Date.now()));
+    if (await waitUntil(() => projectEvents > afterLeave, LEAVE_SILENCE_MS)) {
+      throw new ContractError('после LeaveProject событие project-группы всё ещё приходит');
+    }
+    report('leave-silent=ok');
   } finally {
+    for (const entryId of probes) await removeTeamMemory(config.url, token, projectId, entryId);
+    unsubscribe();
     try {
       await catalog.dispose();
     } catch {

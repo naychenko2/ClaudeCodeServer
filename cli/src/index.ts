@@ -226,11 +226,6 @@ async function applyStartupFlags(
   }
 }
 
-/** Текст причины для строки замечания: та же форма, что читает общий сбой процесса. */
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 /**
  * Отказ живого режима без интерактивного терминала (headless): строка входа остаётся
  * (профиль проверен), живой UI не начинается, ANSI и alternate screen в выводе их нет.
@@ -374,7 +369,7 @@ async function runTui(
   // startCatalogSafely (tui/startup.ts): экран входит в любом случае, отказ хаба —
   // первая строка ленты (startupNotice), не падение; инвариант держат тесты
   // (test/catalog.test.ts, «TUI-старт»).
-  let startupNotice = await startCatalogSafely(catalogLive);
+  const startupNotice = await startCatalogSafely(catalogLive);
 
   let exitedResolve: (code: number) => void = () => {};
   const signalExited = new Promise<number>((resolve) => { exitedResolve = resolve; });
@@ -400,20 +395,17 @@ async function runTui(
   };
 
   try {
+    // Тот же шов очереди, что поставит экран, — ДО startup-флагов: `--project` и
+    // `--chat` идут через реестр и получают подтверждённую область из очереди, а не
+    // оптимистично. Догоняющий setProject после флагов не нужен (и давал бы второй
+    // переход на одно действие).
+    context.onProjectChosen = (projectId: string | null) => catalogLive.setProject(projectId);
     // Startup-флаги и выбор scope — до сборки экрана: первый кадр стартует с уже
     // выбранным контекстом (тот же смысл, что «флаги до первого кадра» в старом
     // пути). Отказ выбора — та же строка замечания; она известна до конструкции экрана и
     // входит в startupNotice одним набором.
     await applyStartupFlags(context, registry, args, renderer);
     if (signalExitRequested) return 0;
-    try {
-      await catalogLive.setProject(context.ctx.current.projectId);
-    } catch (err) {
-      // Отказ выбора scope на мёртвом хабе: экран продолжается с тем, что есть.
-      if (startupNotice === undefined) {
-        startupNotice = `Каталог: ${errorText(err)}.`;
-      }
-    }
 
     // Экран B (JSVision) — основной TUI клиента (CLI-TUI-18). Тот же контроллер, что
     // читает реестр: он приходит через публичный шов LiveScreen (send/interrupt/

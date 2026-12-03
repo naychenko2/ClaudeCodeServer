@@ -2751,7 +2751,7 @@ test('CLI-W3-7 c3: на 50×24 разделение секций живёт в D
   }
 });
 
-test('CLI-W3-6 c3: прямой ввод с аргументом идёт прежним путём без диалога: /use 1, /open c1, /model opus, /new Имя --model x', async () => {
+test('CLI-W3-6 c3: прямой ввод с аргументом идёт прежним путём без диалога: /use 1, /open c10, /model, /new Имя --model x', async () => {
   const h = makeJvHarness({ width: 120, height: 40 });
   try {
     runInComposer(h, '/use 1');
@@ -2759,14 +2759,21 @@ test('CLI-W3-6 c3: прямой ввод с аргументом идёт пре
     assert.equal(h.context.current.projectId, 'p1', '/use 1 не применил контекст');
     assert.ok(!dialogOpen(h, ' Проект '), '/use 1 открыл диалог');
 
-    runInComposer(h, '/open c1');
+    // Чат той же области: открытие не меняет проект контекста (явный запрос области
+    // совпадёт с фактом и не даст транспорта), а /new остаётся в проекте p1.
+    runInComposer(h, '/open c10');
     await settle();
-    assert.deepEqual(h.log.opened, ['c1'], '/open c1 дал не ровно один open');
-    assert.ok(!dialogOpen(h, ' Чат '), '/open c1 открыл диалог');
+    assert.deepEqual(h.log.opened, ['c10'], '/open c10 дал не ровно один open');
+    assert.ok(!dialogOpen(h, ' Чат '), '/open c10 открыл диалог');
+    assert.equal(h.context.current.projectId, 'p1', '/open чата той же области сменил проект');
 
     runInComposer(h, '/model claude-haiku-4-5');
     await settle();
-    assert.equal(h.log.requests.filter((r) => r === 'PUT /api/chats/c1').length, 1, '/model с значением дал не ровно один PUT');
+    assert.equal(
+      h.log.requests.filter((r) => r === 'PUT /api/projects/p1/sessions/c10').length,
+      1,
+      '/model с значением дал не ровно один PUT проектного чата',
+    );
     assert.ok(!dialogOpen(h, ' Модель '), '/model с аргументом открыл диалог');
 
     runInComposer(h, '/new Прямой чат --model opus');

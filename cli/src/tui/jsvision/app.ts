@@ -60,6 +60,7 @@ import type {
 } from '@jsvision/ui';
 import type { Theme } from '@jsvision/core';
 
+import type { ProjectTransitionResult } from '../../catalog/live.ts';
 import { PERSONAL_SCOPE_KEY } from '../../catalog/store.ts';
 import type { ModelOptionDto, PersonaDto, SessionStatusDto } from '../../api/types.ts';
 import type { PendingMessage } from '../../protocol/serverMessages.ts';
@@ -717,7 +718,6 @@ export class JvApp {
       commandContext: options.commandContext,
       loader: options.loader,
       hooks: {
-        chatOpened: (chatId: string): void => { this.onChatOpened(chatId); },
         clearDraft: (): void => { this.setDraftExternal(''); },
         // В этом экране кадр — следствие сигналов: отдельного планировщика кадра нет.
         // Обновление состояния (заголовок, очередь, строка статуса) — здесь.
@@ -777,12 +777,15 @@ export class JvApp {
     commandContext.dialogTable = true;
     commandContext.openList = <T,>(request: ListChoice<T>): void => { void this.openCommandListDialog(request); };
     commandContext.openNewChat = (create: (selection: NewChatSelection) => void): void => { void this.openNewChatDialog(create); };
-    // Выбор проекта применён (диалог /projects или /use без аргумента): навигатор меняет
-    // область тем же путём, что явная /use через TuiActions (17cc4b83). CatalogLive.setProject
-    // сам опускает повтор уже выбранного scope — второго запроса каталога нет.
-    commandContext.onProjectChosen = async (): Promise<void> => {
-      await this.actions.loadScope(commandContext.ctx.current.projectId);
-    };
+    // Выбор проекта (диалог /projects, /use, /open) — запрос области ДО применения
+    // экранного контекста: команда передаёт явную цель очереди каталога и применяет
+    // контекст только из её подтверждённого исхода. Отказанная подписка активной не
+    // показывается; совпавший факт очередь пропускает без транспорта.
+    commandContext.onProjectChosen = (projectId: string | null): Promise<ProjectTransitionResult> =>
+      this.actions.loadScope(projectId);
+    // Чат применён командой — только тогда экран выделяет его строку (не по прежнему
+    // ctx.current.chat: команда могла ничего не применить).
+    commandContext.onChatOpened = (chatId: string): void => { this.onChatOpened(chatId); };
 
     // Начальная видимость панелей — по начальной форме экрана.
     this.applyShape();

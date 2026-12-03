@@ -9,6 +9,7 @@
 // Эффекты на стороне экрана (выделить строку, очистить черновик, перерисоваться)
 // приходят через hooks — их держит тот, кто создал контроллер.
 
+import type { ProjectTransitionResult } from '../catalog/live.ts';
 import { PERSONAL_SCOPE_KEY } from '../catalog/store.ts';
 import {
   isCommandAvailable,
@@ -40,8 +41,6 @@ export function splitDraft(text: string): { name: string; args: string[] } | nul
 
 /** Эффекты на стороне экрана: действия просят их после своей серверной части. */
 export type TuiActionsHooks = {
-  /** Открытый чат: экран выделяет его строку своего списка. */
-  chatOpened(chatId: string): void;
   /** Черновик отправлен или снят прерыванием: экран очищает строку ввода. */
   clearDraft(): void;
   /** Состояние могло измениться: экран перерисовывается. */
@@ -91,13 +90,6 @@ export class TuiActions {
    */
   private openToken = 0;
   private dialogToken = 0;
-  /**
-   * Сколько раз выбор проекта уже поднял область (onProjectChosen → loadScope).
-   * `/open` после своей команды поднимает scope чата только если вести о смене проекта
-   * не было: иначе одно действие давало второй Leave/Join, а после раннего отказа
-   * первого Join — ещё один Join без действия пользователя.
-   */
-  private scopeNotifications = 0;
 
   constructor(options: TuiActionsOptions) {
     this.live = options.live;
@@ -121,13 +113,11 @@ export class TuiActions {
   }
 
   /**
-   * Поднять scope выбранного контекста (17cc4b83): им пользуется весть экрана о
-   * применённом выборе проекта (onProjectChosen) — один и тот же путь для диалога
-   * /projects и явной /use. Повтор уже выбранного scope опускает сам
-   * CatalogLive.setProject — второго запроса нет.
+   * Запрос области у очереди каталога: единственный путь выбора — и для диалога
+   * /projects, и для явной /use, и для /open (CommandContext.onProjectChosen).
+   * Возвращает исход очереди; экранный контекст команда применяет уже из него.
    */
-  loadScope(projectId: string | null): Promise<void> {
-    this.scopeNotifications += 1;
+  loadScope(projectId: string | null): Promise<ProjectTransitionResult> {
     return this.loader.setProject(projectId);
   }
 
@@ -181,27 +171,11 @@ export class TuiActions {
       myDialogToken = ++this.dialogToken;
       this.dialogInFlight = true;
     }
-    // Снимок до команды: по нему видно, подняла ли область весть о смене проекта.
-    const scopeNotificationsBefore = this.scopeNotifications;
     try {
+      // Смену области и весть об открытом чате команда проводит сама через
+      // CommandContext.onProjectChosen/onChatOpened: второго пути загрузчика и второго
+      // перехода на одно действие здесь нет.
       await spec.run(this.commandContext, args);
-      // /use смену области уже применил своим путём: applyProjectChoice уведомляет
-      // экран (onProjectChosen → loadScope) — второй вызов загрузчика дал бы два
-      // Leave/Join на одно действие. /open со сменой проекта идёт тем же путём;
-      // загрузчик здесь нужен только там, где вести о смене проекта не было (чат
-      // того же scope, отказ списка проектов). Повтор после отказа Join — отдельное
-      // действие пользователя, не второй путь одной команды.
-      if (name === '/open') {
-        const opened = this.commandContext.ctx.current.chat;
-        if (opened !== null && opened !== undefined) {
-          if (this.scopeNotifications === scopeNotificationsBefore) {
-            // Scope открытого чата грузится по его собственному projectId — тот же
-            // порядок, по которому /open читает его history-ручку.
-            await this.loader.setProject(opened.projectId ?? null);
-          }
-          this.hooks.chatOpened(opened.id);
-        }
-      }
       return null;
     } catch (err) {
       // Отказ команды — существующий путь reportCommandError, без unhandled rejection.

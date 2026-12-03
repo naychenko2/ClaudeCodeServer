@@ -707,9 +707,12 @@ export function usageRemainingText(row: PlanForecastDto, today: Date): string | 
 }
 
 // === Приоритеты выбора в редакторе режима расхода ===
-// Повторное открытие: сохранённый ручной → сохранённый лимит с датой → доступный баланс;
-// ни одного — пустой выбор. Источник в форме выбирает, какие условия правит админ,
-// а не переопределяет расчёт: «баланс провайдера» доступен только живому балансу
+// Повторное открытие: сохранённый ручной → сохранённый лимит расхода с датой → доступный
+// баланс; ни одного — пустой выбор. Лимит здесь — своего режима (usageLimit): лимит за
+// периода (limit) — условие подписки, к расходу оно не относится и в источник расхода
+// не подставляется (вердикт F2 §2, контракт 6292a9155). Источник в форме выбирает, какие
+// условия правит админ, а не переопределяет расчёт: «баланс провайдера» доступен только
+// живому балансу
 export type UsageSourceOption = 'balance' | 'manual' | 'limit';
 export const USAGE_SOURCE_TEXT: Record<UsageSourceOption, string> = {
   balance: 'Баланс провайдера',
@@ -720,7 +723,7 @@ export const USAGE_SOURCE_TEXT: Record<UsageSourceOption, string> = {
 export function initialUsageSource(row: PlanForecastDto | undefined): UsageSourceOption | null {
   if (!row) return null;
   if (row.remainingSource === 'manual') return 'manual';
-  if (row.limit !== null && row.limit !== undefined) return 'limit';
+  if (row.usageLimit !== null && row.usageLimit !== undefined) return 'limit';
   if (row.remainingSource === 'balance') return 'balance';
   return null;
 }
@@ -747,7 +750,9 @@ export function changeNoticeText(
   }
   const parts: string[] = [];
   if (plan.remainingSource === 'manual' && plan.remainingAsOf) parts.push('Ручной баланс с датой фиксации');
-  if (plan.limit !== null && plan.limit !== undefined && plan.limitStartDate) parts.push('денежный лимит с датой начала');
+  // Денежный лимит с датой начала — условие режима расхода (usageLimit): при переходе
+  // в подписку неактивным становится именно оно, а не лимит за периода (вердикт F2 §2)
+  if (plan.usageLimit !== null && plan.usageLimit !== undefined && plan.limitStartDate) parts.push('денежный лимит с датой начала');
   if (!parts.length) return null;
   return `${parts.join(', ')} сохранятся, но не будут учитываться. Баланс кошелька не заменяет остаток подписки.`;
 }

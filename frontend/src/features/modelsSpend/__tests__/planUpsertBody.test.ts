@@ -125,8 +125,11 @@ describe('planUpsertBody — computed не замерзает как ручно�
 // modelUpdatedAt — версия настройки, которую видел редактор (тот же оптимистический
 // контракт, что updatedAt плана)
 describe('W2-К1: тело плана режима «по расходу»', () => {
+  // Контракт 6292a9155: у строки два условия — limit (подписка, 100) и usageLimit (расход, 80).
+  // Тело расхода несёт своё: untouched-сохранение читает usageLimit, не limit (вердикт F2 §2)
   const usageEditing: PlanForecastDto = {
     ...editing, model: 'usage', modelVersion: '2026-12-02T09:00:00Z',
+    limit: 100, usageLimit: 80,
   };
   const usageDraft = (over: Partial<PlanDraft> = {}): PlanDraft => draft({ usageSource: 'manual', remainingDate: '2026-11-20', ...over });
 
@@ -166,7 +169,9 @@ describe('W2-К1: тело плана режима «по расходу»', () 
     // untouched + не выбранный источник → null: balance merge не замораживает как ручной
     expect(b.remaining).toBeNull();
     expect(b.remainingAsOf).toBeNull();
-    expect(b.limit).toBe(100); // сохранённый лимит untouched — не трогается
+    // сохранённый лимит untouched — своего режима (80), а не лимит за периода (100):
+    // на бэке пришедший limit становится условием расхода
+    expect(b.limit).toBe(80);
   });
 
   it('modelUpdatedAt нового плана — из кандидата (версию видел редактор)', () => {

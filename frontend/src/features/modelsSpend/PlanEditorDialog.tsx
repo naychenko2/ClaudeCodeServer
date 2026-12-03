@@ -149,8 +149,11 @@ export function planUpsertBody(
       amount: null,
       period: null,
       nextPaymentDate: null,
+      // Тело расхода несёт один лимит в прежнем поле limit (формат запроса не меняется):
+      // untouched сохраняет значение своего режима (usageLimit), а не лимит за периода —
+      // на бэке пришедший limit становится условием расхода (вердикт F2 §2)
       limit: draft.usageSource === 'limit' ? parseNum(draft.limit) ?? null
-        : untouchedLimit ? editing?.limit ?? null : null,
+        : untouchedLimit ? editing?.usageLimit ?? null : null,
       limitStartDate: draft.usageSource === 'limit' ? draft.limitStartDate || null
         : untouchedLimit ? editing?.limitStartDate ?? null : null,
       remaining: draft.usageSource === 'manual' ? rem
@@ -227,7 +230,10 @@ export function PlanEditorDialog({ open, candidates, existing, today, onClose, o
   const [date, setDate] = useState(editing?.nextPaymentDate ?? '');
   const [period, setPeriod] = useState<PlanPeriod>(editing?.period ?? 'month');
   const [amount, setAmount] = useState(fmtNum(editing?.amount));
-  const [limit, setLimit] = useState(fmtNum(editing?.limit));
+  // Лимит предполняется значением своего режима (вердикт F2 §2, контракт 6292a9155):
+  // форма расхода — из usageLimit (лимит за периода — условие подписки, в расход он
+  // не подставляется), форма подписки и совместимости — из limit
+  const [limit, setLimit] = useState(fmtNum(editing?.model === 'usage' ? editing?.usageLimit : editing?.limit));
   const [remaining, setRemaining] = useState(fmtNum(editing?.remaining));
   const [autoRenew, setAutoRenew] = useState(editing?.autoRenew ?? true);
   const [usageSource, setUsageSource] = useState<UsageSourceOption | ''>(initialUsageSource(editing) ?? '');

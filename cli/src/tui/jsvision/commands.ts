@@ -7,8 +7,10 @@
 // место свои проверки. Здесь — имена, меню, клавиши и модель статуса как данные;
 // применение — в app.ts.
 
-import { Commands, createKeymap, item, menuBar, separator, statusItem, subMenu } from '@jsvision/ui';
-import type { Keymap, MenuBar, MenuItem, View } from '@jsvision/ui';
+import { Attr, Commands, createKeymap, item, menuBar, separator, statusItem, StatusItemView, subMenu } from '@jsvision/ui';
+import type { DrawContext, Keymap, MenuBar, MenuItem, Style, View } from '@jsvision/ui';
+
+import { STATUS_KEYCAP_ROLE_KEY, visualRole } from './theme.ts';
 
 /** Имена команд экрана. Библиотечные (quit/yes/no/cancel) — через Commands. */
 export const JvCommands = {
@@ -204,6 +206,85 @@ export function modeLabel(mode: string): string {
 }
 
 /**
+ * Пункт нижней полосы с чернильной плашкой клавиши (CLI-W3-7, макет «Стало»):
+ * `~…~`-часть подписи рисуется плашкой statusKeycap (on-nav-ink на nav-ink), подпись —
+ * на тёплой плашке statusBar. Статусный статус-бар был чернильной плашкой целиком —
+ * теперь клавиша отделена от подписи плашкой, а не тоном текста. Состояния — ровно
+ * библиотечные: pressed/enabled ставит StatusLine (wireEnablement), грининг — тот же;
+ * нажатая/выбранная плашка statusSelected гасит плашку клавиши (клавиша становится
+ * текстом выбора — как в макете :hover/:focus). Чужая тема (defaultTheme) не имеет
+ * statusKeycap — visualRole откатывает к staticText: плашка остаётся, цвет — темы.
+ */
+class KeycapStatusItem extends StatusItemView {
+  override draw(ctx: DrawContext): void {
+    const base = ctx.color('statusBar');
+    const selected = ctx.color('statusSelected');
+    const dimFg = ctx.role('shadow').fg;
+    const keycap = visualRole(ctx, STATUS_KEYCAP_ROLE_KEY, 'staticText');
+    const enabled = this.command === undefined || this.isEnabled(this.command);
+    const style = this.pressed ? (enabled ? selected : { fg: dimFg, bg: selected.bg }) : enabled ? base : { fg: dimFg, bg: base.bg };
+    const raw = typeof this.text === 'function' ? this.text() : this.text;
+    const segments = tildeParts(raw);
+    const width = segments.reduce((sum, seg) => sum + seg.text.length, 0) + 2;
+    ctx.fillRect(0, 0, width, 1, ' ', style);
+    for (const seg of segments) {
+      if (!seg.hot || !enabled) {
+        ctx.text(1 + seg.col, 0, seg.text, style);
+        continue;
+      }
+      if (this.pressed) {
+        ctx.text(1 + seg.col, 0, seg.text, revealAccent({ fg: selected.fg, bg: selected.bg }, ctx.revealAccelerators));
+        continue;
+      }
+      const keyStyle = revealAccent(keycap, ctx.revealAccelerators);
+      ctx.fillRect(1 + seg.col, 0, seg.text.length, 1, ' ', keyStyle);
+      ctx.text(1 + seg.col, 0, seg.text, keyStyle);
+    }
+  }
+}
+
+/**
+ * Разбор ~…~-сегментов — ровно тот же алгоритм, что у библиотечного tildeSegments
+ * (внутренний модуль, entry его не экспортирует): позиции сегментов — по тексту без
+ * маркеров, поэтому плашки стоят ровно там, где measure() родителя отвела место.
+ */
+function tildeParts(label: string): Array<{ text: string; hot: boolean; col: number }> {
+  const segments: Array<{ text: string; hot: boolean; col: number }> = [];
+  let hot = false;
+  let col = 0;
+  let current = '';
+  let startCol = 0;
+  const flush = (): void => {
+    if (current.length > 0) {
+      segments.push({ text: current, hot, col: startCol });
+      current = '';
+    }
+  };
+  for (const ch of label) {
+    if (ch === '~') {
+      flush();
+      hot = !hot;
+      continue;
+    }
+    if (current.length === 0) startCol = col;
+    current += ch;
+    col += 1;
+  }
+  flush();
+  return segments;
+}
+
+/** Подчёркивание/жирный клавиши при revealed-оверлее — ровно тот же приём, что у accentStyle. */
+function revealAccent<T extends Style>(base: T, reveal: boolean): T {
+  return reveal ? { ...base, attrs: (base.attrs ?? Attr.none) | Attr.bold | Attr.underline } : base;
+}
+
+/** Пункт статуса с ключем-плашкой: та же сигнатура, что у statusItem. */
+function keycapItem(text: string | (() => string), command?: string, key?: string): View {
+  return new KeycapStatusItem(text, command, key);
+}
+
+/**
  * Модель контекстной строки статуса — по образцу statusModel() макета (ide-jv-core.js):
  * набор подсказок зависит от области с фокусом и от того, идёт ли ход. Пассивные подсказки
  * без command — текст; команды — те же имена JvCommands, их greying и активация —
@@ -211,15 +292,22 @@ export function modeLabel(mode: string): string {
  */
 export type StatusArea = 'projects' | 'chats' | 'filter' | 'feed' | 'composer' | 'tabs' | 'queue' | 'context' | 'nav' | 'permission' | 'chatStatus';
 
+// Пункт с чернильной плашкой клавиши (CLI-W3-7): любой пункт полосы с клавишей —
+// команда это или пассивная подсказка — рисуется одинаково: клавиша на плашке,
+// подпись на тёплом фоне. Пункт без клавиши (statusText справа) остаётся statusItem'ом.
+function hintItem(text: string, command?: string, key?: string): View {
+  return text.includes('~') ? keycapItem(text, command, key) : statusItem(text, command, key);
+}
+
 export function statusItemsFor(area: StatusArea, busy: boolean): View[] {
-  const common = statusItem('~F1~ Справка', JvCommands.help, 'F1');
+  const common = hintItem('~F1~ Справка', JvCommands.help, 'F1');
   const models: Record<StatusArea, View[]> = {
-    projects: [statusItem('↑↓ Выбор'), statusItem('Enter Открыть'), statusItem('~Ctrl+F~ Фильтр', JvCommands.filter, 'Ctrl+F'), common],
-    chats: [statusItem('↑↓ Выбор'), statusItem('Enter Открыть'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
-    filter: [statusItem('Enter К списку'), statusItem('Esc Очистить'), common],
+    projects: [hintItem('~↑↓~ Выбор'), hintItem('~Enter~ Открыть'), hintItem('~Ctrl+F~ Фильтр', JvCommands.filter, 'Ctrl+F'), common],
+    chats: [hintItem('~↑↓~ Выбор'), hintItem('~Enter~ Открыть'), hintItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
+    filter: [hintItem('~Enter~ К списку'), hintItem('~Esc~ Очистить'), common],
     // Клавиши ленты (CLI-W3-2): PgUp/PgDn — из любого фокуса; ↑↓/Home/End — когда
     // фокус на ленте (в композере они остаются клавишами редактора). FeedScroller, feed-view.ts.
-    feed: [statusItem('PgUp/Dn Листать'), statusItem('↑↓/Home/End Края'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
+    feed: [hintItem('~PgUp/Dn~ Листать'), hintItem('~↑↓/Home/End~ Края'), hintItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
     // «Стоп» во время хода — команда, а не подсказка: её кликают из статуса и она та же,
     // что у меню и кнопки. Её greying — за реестром цикла (enableCommand).
     // «Shift+Enter Строка» здесь нет намеренно: живой терминал в этой сборке Shift+Enter
@@ -227,21 +315,21 @@ export function statusItemsFor(area: StatusArea, busy: boolean): View[] {
     // клавиатуры хостом не включается) — обещать перенос, которого нет, значило бы
     // врать про клавишу. Отправка — одна клавиша Enter; см. README, «Полноэкранный режим».
     composer: busy
-      ? [statusItem('Enter В очередь'), statusItem('Esc Стоп', JvCommands.stop, 'Esc'), statusItem('~Ctrl+U~ Очередь', JvCommands.queue, 'Ctrl+U'), common]
-      : [statusItem('Enter Отправить'), statusItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
-    tabs: [statusItem('Ctrl+PgUp/Dn Вкладки'), statusItem('Alt+Р/О/К Вкладки'), common],
-    queue: [statusItem('Enter Вернуть в ввод'), statusItem('Del Убрать'), statusItem('~Alt+2~ Разговор', JvCommands.tabChat, 'Alt+2'), common],
-    context: [statusItem('~Alt+2~ Разговор', JvCommands.tabChat, 'Alt+2'), statusItem('~Alt+1~ Навигатор', JvCommands.navigator, 'Alt+1'), common],
-    nav: [statusItem('~Alt+2~ Разговор', JvCommands.tabChat, 'Alt+2'), common],
+      ? [hintItem('~Enter~ В очередь'), hintItem('~Esc~ Стоп', JvCommands.stop, 'Esc'), hintItem('~Ctrl+U~ Очередь', JvCommands.queue, 'Ctrl+U'), common]
+      : [hintItem('~Enter~ Отправить'), hintItem('~Ctrl+K~ Поиск', JvCommands.search, 'Ctrl+K'), common],
+    tabs: [hintItem('~Ctrl+PgUp/Dn~ Вкладки'), hintItem('~Alt+Р/О/К~ Вкладки'), common],
+    queue: [hintItem('~Enter~ Вернуть в ввод'), hintItem('~Del~ Убрать'), hintItem('~Alt+2~ Разговор', JvCommands.tabChat, 'Alt+2'), common],
+    context: [hintItem('~Alt+2~ Разговор', JvCommands.tabChat, 'Alt+2'), hintItem('~Alt+1~ Навигатор', JvCommands.navigator, 'Alt+1'), common],
+    nav: [hintItem('~Alt+2~ Разговор', JvCommands.tabChat, 'Alt+2'), common],
     // Подсказки permission — пассивные: пока модальный Dialog открыт, команды ограничены
     // его поддеревом (event/types.d.ts) и statusItem их всё равно бы не вызвал.
-    permission: [statusItem('y Разрешить один раз'), statusItem('n/Enter Отклонить')],
+    permission: [hintItem('~y~ Разрешить один раз'), hintItem('~n/Enter~ Отклонить')],
     // Строка настроек (CLI-W3-5): Enter/Space — клавиши самой строки (её onEvent),
     // поэтому первая подсказка пассивная; Ctrl+E — общая команда, её statusItem вызывает
     // и кликом по подсказке. Полный текст значений и порядок строки собирает владелец
     // экрана (app.ts) по фактическому замеру: когда обе подсказки не умещаются рядом с
     // текстом, он опускает их — здесь нет состояния чата, и не должно быть.
-    chatStatus: [statusItem('Enter Настройки'), statusItem('~Ctrl+E~ Настройки', JvCommands.settings, 'Ctrl+E')],
+    chatStatus: [hintItem('~Enter~ Настройки'), hintItem('~Ctrl+E~ Настройки', JvCommands.settings, 'Ctrl+E')],
   };
   return models[area];
 }

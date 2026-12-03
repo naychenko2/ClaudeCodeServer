@@ -7,7 +7,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { PERSONAL_SCOPE_KEY } from '../src/catalog/store.ts';
+import { PERSONAL_SCOPE_KEY, projectScopeKey } from '../src/catalog/store.ts';
+import type { SessionStatusDto } from '../src/api/types.ts';
 import type { PendingMessage } from '../src/protocol/serverMessages.ts';
 import { createCommandRegistry } from '../src/terminal/commands.ts';
 import { COMMAND_UI_TABLE, JV_COMMAND_NAMES, JvCommands } from '../src/tui/jsvision/commands.ts';
@@ -2175,6 +2176,205 @@ test('CLI-W3-6 c3: текстовые команды не открывают м�
     assert.ok(h.frameText().includes('прежняя строка'), '/history 5 не напечатал историю');
     // /personas и /talk — текстовые списки персон (та же печать, что у REPL-пути).
     assert.ok(h.frameText().includes('Кира'), 'текстовый список персон не напечатан');
+  } finally {
+    h.app.stop();
+  }
+});
+
+// ── CLI-W3-7: визуальный язык — активные чаты, панели, цвет (макет ide-jv-b «Стало»).
+// Цвета читаются из карты aiHomeThemes (как в тесте темы), а не литералами: правка
+// карты краснит эти тесты. Маркеры и шапки — текстовые проверки кадра.
+
+/** Пара роли из карты темы (тот же читатель, что в tui-jsvision-theme). */
+function rolePair(mode: 'light' | 'dark', role: string): { fg: string; bg: string } {
+  const theme = aiHomeThemes[mode] as unknown as Record<string, { fg: string; bg: string }>;
+  const value = theme[role];
+  assert.ok(value !== undefined, `роли ${role} нет в карте темы`);
+  return { fg: value.fg, bg: value.bg };
+}
+
+/**
+ * Пять строк p1 со всеми проверяемыми статусами: working/waiting — идущий ход,
+ * starting/active/finished — нет. Порядок по updatedAt: working первой.
+ */
+function statusRows(): Array<{ id: string; name: string; projectId: string; status: SessionStatusDto; updatedAt: string }> {
+  const base = new Date('2026-11-29T10:00:00.000Z').getTime();
+  const mk = (i: number, status: SessionStatusDto) => ({
+    id: `w37c${i}`, name: `Чат ${status}`, projectId: 'p1', status,
+    updatedAt: new Date(base - i * 3600000).toISOString(),
+  });
+  return [mk(1, 'working'), mk(2, 'waiting'), mk(3, 'active'), mk(4, 'finished'), mk(5, 'starting')];
+}
+
+for (const mode of ['light', 'dark'] as const) {
+  test(`CLI-W3-7 c2 (${mode}): строка хода — фон/знак/подпись; открытая строка в фокусе и без`, async () => {
+    const h = makeJvHarness({ width: 50, height: 24, theme: mode });
+    try {
+      const epoch = h.store.beginScopeLoad(projectScopeKey('p1'));
+      assert.ok(h.store.applyScope(projectScopeKey('p1'), epoch, statusRows()), 'замена p1 не прошла');
+      // Открыть проект и его чаты в Dialog'е (тот же путь, что существующий тест
+      // открытия двойным кликом на 50 колонках).
+      h.key('1', { alt: true });
+      await settle();
+      const project = h.locate('AI Home');
+      assert.ok(project !== null, 'проект AI Home не в списке Dialog');
+      h.doubleClick(project.x, project.y);
+      await settle();
+
+      const working = rolePair(mode, 'chatWorkingRow');
+      const workingMark = rolePair(mode, 'chatWorkingMark');
+
+      const frame = h.frame();
+      const rowOf = (name: string): { x: number; y: number; line: string } => {
+        const at = h.locate(name);
+        assert.ok(at !== null, `строки «${name}» нет в кадре`);
+        return { x: at.x, y: at.y, line: frame[at.y - 1]! };
+      };
+
+      // working вне фокуса и выбора: индиго-фон имени, ◐ своего цвета, подпись строки.
+      const w = rowOf('Чат working');
+      assert.ok(w.line.includes('◐'), 'у строки хода нет знака ◐');
+      assert.ok(w.line.includes('Идёт работа'), 'у строки хода нет подписи «Идёт работа»');
+      const wColor = cellColor(h, w.x, w.y);
+      assert.equal(wColor.bg, working.bg, 'фон строки хода не chatWorkingRow');
+      assert.equal(wColor.fg, working.fg, 'текст строки хода не chatWorkingRow');
+      const wMark = cellColor(h, w.line.indexOf('◐') + 1, w.y);
+      assert.equal(wMark.fg, workingMark.fg, 'знак хода не chatWorkingMark на своём фоне');
+      assert.equal(wMark.bg, working.bg, 'знак хода не на фоне строки');
+
+      // waiting: та же заливка, своя подпись.
+      const q = rowOf('Чат waiting');
+      assert.ok(q.line.includes('◐'), 'у ожидающей строки нет знака ◐');
+      assert.ok(q.line.includes('Ждёт решения'), 'у ожидающей строки нет подписи «Ждёт решения»');
+      assert.equal(cellColor(h, q.x, q.y).bg, working.bg, 'фон ожидающей строки не chatWorkingRow');
+
+      // starting/active/finished — не идущий ход: ни знака, ни подписи, ни индиго-фона.
+      for (const name of ['Чат active', 'Чат finished', 'Чат starting']) {
+        const plain = rowOf(name);
+        assert.ok(!plain.line.includes('◐'), `${name}: завершённое/не-ходовое состояние получило ◐`);
+        assert.ok(!plain.line.includes('Идёт работа') && !plain.line.includes('Ждёт решения'), `${name}: получило подпись хода`);
+        assert.notEqual(cellColor(h, plain.x, plain.y).bg, working.bg, `${name}: получило фон строки хода`);
+      }
+
+      // Дата строки хода не потерялась под заливкой и подписью.
+      assert.ok(w.line.includes('29.11') || w.line.includes('вчера'), 'строка хода потеряла дату');
+    } finally {
+      h.app.stop();
+    }
+  });
+
+  test(`CLI-W3-7 c2 (${mode}): открытая строка в фокусе и без — приоритет заливки и знаков`, async () => {
+    // Открытие проверяется на панели 120×40: в Dialog'е открытие закрывает слой,
+    // а открытая строка должна оставаться в списке.
+    const h = makeJvHarness({ width: 120, height: 40, theme: mode });
+    try {
+      const project = h.locate('AI Home');
+      assert.ok(project !== null, 'проект AI Home не в панели');
+      h.doubleClick(project.x, project.y);
+      await settle();
+
+      const focusedRole = rolePair(mode, 'listFocused');
+      const selectedRole = rolePair(mode, 'listSelected');
+
+      const chat = h.locate('Проектный чат');
+      assert.ok(chat !== null, 'строк чатов проекта нет в кадре');
+      h.click(chat.x, chat.y); // фокус на строке хода
+      h.key('enter'); // открыть чат — строка становится выбранной, фокус остаётся
+      await settle();
+      const frameAfter = h.frame();
+      // После открытия имя чата есть и в заголовке окна: строку списка ищет маркер хода.
+      const at = h.locate('◐Проектный чат');
+      assert.ok(at !== null, 'открытая строка пропала из списка');
+      const openLine = frameAfter[at.y - 1]!;
+      assert.ok(openLine.includes('>'), 'в фокусной строке нет маркера >');
+      assert.ok(openLine.includes('●'), 'в открытой строке нет маркера ●');
+      assert.ok(openLine.includes('◐'), 'открытая строка потеряла знак хода');
+      const openColor2 = cellColor(h, at.x, at.y);
+      assert.equal(openColor2.bg, focusedRole.bg, 'открытая строка в фокусе не на listFocused');
+      // Знак на чужой заливке наследует её цвет текста (не planText).
+      const openMark = cellColor(h, openLine.indexOf('◐') + 1, at.y);
+      assert.equal(openMark.fg, focusedRole.fg, '◐ на фокусной заливке не наследует её цвет');
+
+      // Открытая строка без фокуса: фон listSelected, ● и ◐ остаются, > уходит.
+      h.key('tab'); // фокус уходит из списка
+      const after = h.frame();
+      const still = h.locate('◐Проектный чат');
+      assert.ok(still !== null);
+      const leftLine = after[still.y - 1]!;
+      assert.ok(leftLine.includes('●'), 'открытая строка без фокуса потеряла ●');
+      assert.ok(leftLine.includes('◐'), 'открытая строка без фокуса потеряла знак хода');
+      assert.ok(!leftLine.includes('>'), 'маркер > остался без фокуса');
+      assert.equal(cellColor(h, still.x, still.y).bg, selectedRole.bg, 'открытая строка без фокуса не на listSelected');
+      // И дата не потерялась ни при одной из заливок.
+      assert.ok(openLine.includes('вчера') || openLine.includes('29.11'), 'открытая строка в фокусе потеряла дату');
+      assert.ok(leftLine.includes('вчера') || leftLine.includes('29.11'), 'открытая строка без фокуса потеряла дату');
+    } finally {
+      h.app.stop();
+    }
+  });
+}
+
+for (const mode of ['light', 'dark'] as const) {
+  test(`CLI-W3-7 c3 (${mode}): шапки секций со счётчиками, разделитель, ▸ вкладки, > за фокусом`, () => {
+    for (const [width, height] of [[120, 40], [80, 24]] as const) {
+      const h = makeJvHarness({ width, height, theme: mode });
+      try {
+        const frame = h.frame();
+        const joined = frame.join('\n');
+        // Шапки: имена секций и счётчики (счётчик — длина текущего списка).
+        assert.ok(joined.includes('Проекты'), `${width}×${height}: нет шапки «Проекты»`);
+        assert.ok(joined.includes('Чаты ·'), `${width}×${height}: нет шапки «Чаты ·»`);
+        assert.ok(/Проекты\s+3/.test(joined), `${width}×${height}: у шапки проектов нет счётчика`);
+        assert.ok(/Чаты · Личное\s+2/.test(joined), `${width}×${height}: у шапки чатов нет счётчика`);
+        // Видимый разделитель секций.
+        assert.ok(frame.some((row) => row.includes('──────')), `${width}×${height}: нет разделителя секций`);
+        // Текущая вкладка помечена ▸ (ровно одна).
+        assert.equal(count(joined, '▸'), 1, `${width}×${height}: маркер ▸ не один`);
+        assert.ok(frame.some((row) => row.includes('▸ ') && row.includes('Разговор')), `${width}×${height}: ▸ не на активной вкладке`);
+
+        // Фокус следует за >: ↑ по списку чатов переносит маркер, ● (выбора) нет.
+        const heading = h.locate('Чаты ·');
+        assert.ok(heading !== null);
+        const firstChat = h.locate('Личный чат');
+        assert.ok(firstChat !== null, 'нет первой строки чатов');
+        h.click(firstChat.x, firstChat.y);
+        const afterDown = h.frame();
+        const focusedLine = afterDown[firstChat.y - 1]!;
+        assert.ok(focusedLine.includes('>'), 'после клика на строке нет маркера >');
+        h.key('down');
+        const moved = h.frame();
+        const nextLine = moved[firstChat.y]!; // следующая строка списка
+        assert.ok(nextLine.includes('>'), 'маркер > не следует за фокусом после ↓');
+        assert.ok(!moved[firstChat.y - 1]!.includes('>'), '> остался на прежней строке');
+        assert.ok(!nextLine.includes('●'), 'у неоткрытой строки появился ●');
+      } finally {
+        h.app.stop();
+      }
+    }
+  });
+}
+
+test('CLI-W3-7 c3: на 50×24 разделение секций живёт в Dialog навигатора (Alt+1), имя проекта не вытесняет шапку', async () => {
+  const h = makeJvHarness({ width: 50, height: 24 });
+  try {
+    // Длинное имя проекта: шапка «Чаты ·» и счётчик должны остаться, вытесняется имя.
+    const epoch = h.store.beginProjectsLoad();
+    assert.ok(h.store.applyProjects(epoch, [
+      { id: 'p1', name: 'Очень длинное имя проекта для проверки усечения', sessionCount: 2 },
+    ]), 'замена проектов не прошла');
+    h.key('1', { alt: true });
+    await settle();
+    const frame = h.frame();
+    const joined = frame.join('\n');
+    assert.ok(joined.includes('Проекты'), 'в Dialog нет шапки «Проекты»');
+    assert.ok(joined.includes('Чаты ·'), 'в Dialog нет слова «Чаты ·»');
+    assert.ok(frame.some((row) => row.includes('──────')), 'в Dialog нет разделителя секций');
+    // Счётчики при длинном имени остаются.
+    assert.ok(/Проекты\s+\d/.test(joined), 'у шапки проектов пропал счётчик');
+    const chatsHeading = frame.find((row) => row.includes('Чаты ·'));
+    assert.ok(chatsHeading !== undefined, 'шапка чатов пропала целиком');
+    // Имя проекта в этом тесте без цифр: цифра на строке шапки — её счётчик.
+    assert.ok(/\d/.test(chatsHeading), 'у шапки чатов пропал счётчик');
   } finally {
     h.app.stop();
   }

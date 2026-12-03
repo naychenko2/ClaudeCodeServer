@@ -52,6 +52,7 @@ import type {
   Column,
   DispatchEvent,
   DrawContext,
+  ListViewOptions,
   Size2D,
   Signal,
   StatusLine,
@@ -60,7 +61,7 @@ import type {
 import type { Theme } from '@jsvision/core';
 
 import { PERSONAL_SCOPE_KEY } from '../../catalog/store.ts';
-import type { ModelOptionDto, PersonaDto } from '../../api/types.ts';
+import type { ModelOptionDto, PersonaDto, SessionStatusDto } from '../../api/types.ts';
 import type { PendingMessage } from '../../protocol/serverMessages.ts';
 import type { SessionSnapshot } from '../../session/snapshot.ts';
 import { cellWidth, fitLine, truncateToCells } from '../cells.ts';
@@ -73,7 +74,18 @@ import { SnapshotBinding } from '../snapshot-binding.ts';
 import { bindCatalog, type CatalogBinding, type ChatRow, type ScopeRow } from './catalog-adapter.ts';
 import { SearchRows, SearchSession, searchFooterText, type SearchScope } from './search.ts';
 import { createFeedScroller } from './feed-view.ts';
-import { aiHomeThemes, chatSettingsBarRole, statusRole, type StatusRoleName } from './theme.ts';
+import {
+  aiHomeThemes,
+  chatSettingsBarRole,
+  CHAT_WORKING_MARK_ROLE_KEY,
+  CHAT_WORKING_ROW_ROLE_KEY,
+  NAV_CHATS_HEADING_ROLE_KEY,
+  NAV_PROJECTS_HEADING_ROLE_KEY,
+  NAV_SECTION_DIVIDER_ROLE_KEY,
+  statusRole,
+  visualRole,
+  type StatusRoleName,
+} from './theme.ts';
 import { JV_COMMAND_NAMES, JvCommands, jvKeymap, jvMenuBar, MODE_CHOICES, modeLabel, statusItemsFor, type StatusArea } from './commands.ts';
 import { jvScreenShape, type JvScreenShape } from './layout.ts';
 
@@ -380,6 +392,157 @@ class ChatSettingsBar extends View {
     ctx.fill(' ', { fg: role.fg, bg: role.bg });
     ctx.text(1, 0, text, { fg: role.fg, bg: role.bg });
   }
+}
+
+/**
+ * Статусы строки чата, означающие идущий ход (CLI-W3-7): ровно BUSY_STATES контроллера
+ * (session/controller.ts:79) — working/waiting; знак один на оба — ◐ незавершённого хода.
+ * «starting», «active» и завершённые идущего хода не означают. text — статусный текст
+ * самой строки: смысл строки несёт знак и текст, а не только индиго-фон (тот же
+ * инвариант, что у статусов ленты). В нижней полосе его нет: там только клавиши
+ * области (statusItemsFor), состояние чата — не её данные.
+ */
+const CHAT_TURN_STATUSES: Partial<Record<SessionStatusDto, { text: string }>> = {
+  working: { text: 'Идёт работа' },
+  waiting: { text: 'Ждёт решения' },
+};
+
+/**
+ * Внутренние поля библиотечного рендера строк, которые читает наш draw (класс ListRows
+ * не экспортирован из entry пакета — доступ через структурный тип ровно по его d.ts).
+ * Это не обходной путь вокруг списка: сам список — библиотечный, со своими фокусом,
+ * прокруткой, активацией, кликами и колесом; заменяется только рисование видимых строк.
+ */
+type ListRowsInternals = {
+  draw(ctx: DrawContext): void;
+  displayItems(): ChatRow[];
+  focused: Signal<number>;
+  selected: Signal<number>;
+  topItem: number;
+  computeTop(focused: number, rowCount: number, range: number): number;
+  state: { focused: boolean };
+  bar?: { setRange(min: number, max: number, page: number): void };
+};
+
+/**
+ * Список чатов (CLI-W3-7, макет ide-jv-b «Стало»): у библиотечного рендера строк нет
+ * ролей и знаков по отдельной строке, а переписывать список собой — потерять его
+ * проверенное поведение (на этот список опираются существующие тесты клика/Enter/фокуса).
+ * Поэтому список остаётся библиотечным, а draw его rows — наш.
+ *
+ * Приоритет заливки (спецификация шага): фактический фокус `>` → открытый чат `●` →
+ * ход `◐` → обычная строка. Знаки составляются в том же порядке; ◐ на чужой заливке
+ * наследует её цвет текста, на своём индиго-фоне — свой planText. Название и дата не
+ * теряются ни при какой заливке: строка режется только своей шириной (дата — правой
+ * границей, имя — усечением).
+ */
+class ChatListView extends ListView<ChatRow> {
+  constructor(opts: ListViewOptions<ChatRow>) {
+    super(opts);
+    const rows = this.rows as unknown as ListRowsInternals;
+    rows.draw = (ctx: DrawContext): void => {
+      const rowCount = ctx.size.height;
+      const display = rows.displayItems();
+      const range = display.length;
+      rows.bar?.setRange(0, Math.max(0, range - 1), Math.max(1, rowCount - 1));
+      const normal = ctx.color('listNormal');
+      if (range === 0) {
+        ctx.fill(' ', normal);
+        ctx.text(1, 0, '<empty>', normal);
+        return;
+      }
+      const focused = Math.max(0, Math.min(rows.focused(), range - 1));
+      rows.topItem = rows.computeTop(focused, rowCount, range);
+      const hasFocus = rows.state.focused;
+      const selected = rows.selected();
+      const divider = ctx.color('listDivider');
+      const textWidth = Math.max(0, ctx.size.width - 1);
+      for (let i = 0; i < rowCount; i += 1) {
+        const index = i + rows.topItem;
+        if (index >= range) {
+          ctx.fillRect(0, i, ctx.size.width, 1, ' ', normal);
+          continue;
+        }
+        const rowItem = display[index]!;
+        const isFocused = index === focused && hasFocus;
+        const isOpen = index === selected;
+        const turn = rowItem.status === null ? undefined : CHAT_TURN_STATUSES[rowItem.status];
+        const base = isFocused ? ctx.color('listFocused') : isOpen ? ctx.color('listSelected') : turn !== undefined ? visualRole(ctx, CHAT_WORKING_ROW_ROLE_KEY, 'window') : normal;
+        ctx.fillRect(0, i, ctx.size.width, 1, ' ', base);
+        const markColor = turn !== undefined && !isFocused && !isOpen ? visualRole(ctx, CHAT_WORKING_MARK_ROLE_KEY, 'window').fg : base.fg;
+        ctx.text(1, i, `${isFocused ? '>' : ' '}${isOpen ? '●' : ' '}${turn !== undefined ? '◐' : ' '}`, { fg: markColor, bg: base.bg });
+        const timeW = cellWidth(rowItem.timeText);
+        // Статусный текст строки — когда умещается целиком вместе с полным именем и
+        // датой: на узкой панели он опускается, а смысл хода несут ◐ и фон (знак
+        // остаётся; текст — не единственный носитель, но и не вытесняющий имя).
+        const statusText = turn !== undefined && cellWidth(rowItem.name) + cellWidth(turn.text) + 2 + timeW + 5 <= textWidth ? turn.text : '';
+        const statusW = statusText.length > 0 ? cellWidth(statusText) + 2 : 0;
+        const name = truncateToCells(rowItem.name, Math.max(0, textWidth - 5 - statusW - timeW));
+        const pad = ' '.repeat(Math.max(1, textWidth - 4 - cellWidth(name) - statusW - timeW));
+        ctx.text(4, i, `${name}${pad}${statusText}${statusText.length > 0 ? '  ' : ''}${rowItem.timeText}`, { fg: base.fg, bg: base.bg });
+        ctx.text(ctx.size.width - 1, i, '│', divider);
+      }
+    };
+  }
+}
+
+/**
+ * Шапка секции навигатора (CLI-W3-7): полноширинная плашка роли с именем слева и
+ * счётчиком у правой границы. Живая — читает сигналы списков (счётчик = их длина,
+ * имя проекта — тот же titleScopeName, что у заголовка окна): при «Личном» имени
+ * проекта нет (дефект Д2). Длинное имя проекта усечением, а не вытеснением: слова
+ * «Чаты ·» и счётчик остаются на любой проверяемой ширине — сокращается имя, не
+ * название секции.
+ */
+class NavHeading extends View {
+  private readonly roleKey: typeof NAV_PROJECTS_HEADING_ROLE_KEY | typeof NAV_CHATS_HEADING_ROLE_KEY;
+  private readonly content: () => { name: string; count: number };
+
+  constructor(roleKey: typeof NAV_PROJECTS_HEADING_ROLE_KEY | typeof NAV_CHATS_HEADING_ROLE_KEY, content: () => { name: string; count: number }) {
+    super();
+    this.roleKey = roleKey;
+    this.content = content;
+  }
+
+  override measure(): Size2D {
+    return { width: 1, height: 1 };
+  }
+
+  override draw(ctx: DrawContext): void {
+    const role = visualRole(ctx, this.roleKey, 'window');
+    const width = ctx.size.width;
+    ctx.fill(' ', { fg: role.fg, bg: role.bg });
+    const { name, count } = this.content();
+    const countText = String(count);
+    const countW = cellWidth(countText);
+    // Счётчик — правая граница плашки, он не вытесняется никогда: вытесняется имя.
+    ctx.text(width - countW, 0, countText, { fg: role.fg, bg: role.bg });
+    const nameText = truncateToCells(name, Math.max(0, width - countW - 1));
+    ctx.text(0, 0, nameText, { fg: role.fg, bg: role.bg });
+  }
+}
+
+/**
+ * Графическая граница секций (CLI-W3-7): строка `─` цвета --c-border, без текста —
+ * разделитель списков, у которых нет рамок.
+ */
+class NavSectionDivider extends View {
+  override measure(): Size2D {
+    return { width: 1, height: 1 };
+  }
+
+  override draw(ctx: DrawContext): void {
+    const role = visualRole(ctx, NAV_SECTION_DIVIDER_ROLE_KEY, 'staticText');
+    ctx.fill('─', { fg: role.fg, bg: role.bg });
+  }
+}
+
+/**
+ * Вкладки с маркером текущей (CLI-W3-7): `▸ ` перед title активной вкладки. Имена с
+ * ~x~-акселераторами не меняются; content — ровно те же объекты (страницы retained).
+ */
+function withActiveTabMark(base: readonly Tab[], active: number): Tab[] {
+  return base.map((tab, index) => (index === active ? { ...tab, title: `▸ ${tab.title}` } : tab));
 }
 
 /**
@@ -760,7 +923,9 @@ export class JvApp {
       selected: this.projectsSelected,
       onSelect: (_index, row) => { void this.selectScope(row); },
     });
-    const chats = new ListView<ChatRow>({
+    // Список чатов — свой рендер строк (CLI-W3-7): та же композиция и те же сигналы
+    // фокуса/выбора, что у панели и Dialog'а; знаки и заливки — его draw().
+    const chats = new ChatListView({
       items: this.catalogBinding.chats,
       getText: (row) => `${row.name}  ${row.timeText}`,
       focused: this.chatsFocus,
@@ -778,10 +943,21 @@ export class JvApp {
     filter.onMount(() => {
       filter.bind(() => { this.catalogBinding.setFilter(this.navFilter()); });
     });
+    // Секции навигатора (CLI-W3-7): две полноширинные шапки со счётчиками и видимая
+    // граница между ними — у списков нет своих рамок, шапка и ─ и есть граница.
+    // Счётчик — длина текущего (отфильтрованного) сигнала; имя чатов — тот же
+    // titleScopeName, что у заголовка окна: при «Личном» имени проекта нет (дефект Д2).
+    // Живая привязка шапки — тот же путь подписки, что у LiveText (onMount-метод + bind):
+    // без неё шапка осталась бы с числом первого кадра.
     host.add(fixed(filter, 1));
-    host.add(new Text('Проекты'));
+    const projectsHeading = new NavHeading(NAV_PROJECTS_HEADING_ROLE_KEY, () => ({ name: 'Проекты', count: this.catalogBinding.scopes().length }));
+    projectsHeading.onMount(() => { projectsHeading.bind(() => this.catalogBinding.scopes().length); });
+    const chatsHeading = new NavHeading(NAV_CHATS_HEADING_ROLE_KEY, () => ({ name: `Чаты · ${this.titleScopeName()}`, count: this.catalogBinding.chats().length }));
+    chatsHeading.onMount(() => { chatsHeading.bind(() => `${this.titleScopeName()}#${this.catalogBinding.chats().length}`); });
+    host.add(fixed(projectsHeading, 1));
     host.add(grow(projects));
-    host.add(new Text('Чаты'));
+    host.add(fixed(new NavSectionDivider(), 1));
+    host.add(fixed(chatsHeading, 1));
     host.add(grow(chats));
     return host;
   }
@@ -883,16 +1059,23 @@ export class JvApp {
     ));
     this.areaOf.set(contextPage, 'context');
 
-    const tabs = signal<Tab[]>([
+    // Вкладки (CLI-W3-7): текущая помечена `▸` — знак выбранной вкладки (тот же смысл,
+    // что ● открытого чата), её плашка — tabActive; неактивные — tabInactive. Signal
+    // перечитывается при смене активной (bind на activeTab): content — те же Group'ы,
+    // TabView ключует страницы по идентичности content, поэтому смена title не пересобирает
+    // страницу и не теряет её состояние (черновик/прокрутка retained).
+    const baseTabs: Tab[] = [
       { title: '~Р~азговор', content: chatPage },
       { title: '~О~чередь', content: queuePage },
       { title: '~К~онтекст', content: contextPage },
-    ]);
+    ];
+    const tabs = signal<Tab[]>(withActiveTabMark(baseTabs, this.activeTab.peek()));
     const tabView = new TabView({
       tabs,
       active: this.activeTab,
       onChange: (index: number) => { this.onTabChange(index); },
     });
+    tabView.onMount(() => { tabView.bind(() => tabs.set(withActiveTabMark(baseTabs, this.activeTab()))); });
     this.areaOf.set(tabView.strip, 'tabs');
     // Колонка рабочей области: вкладки (grow) + строка настроек высотой в ячейку (CLI-W3-5).
     // Строка внутри окна и под TabView — она видна на любой вкладке и при любом resize;
@@ -1189,30 +1372,34 @@ export class JvApp {
     this.modalOpen = true;
     const size = this.shape.dialog;
     const dialog = new Dialog({ title: ' Проекты и чаты ', width: size.width, height: size.height });
-    const input = at(new NavFilterInput({ value: this.navFilter, placeholder: 'Проект или чат…' }), 1, 1, size.width - 2, 1);
-    // Два списка под равными height'ами: заголовок каждой секции — разделитель (у списков
-    // нет рамок, это единственная граница между ними). Раскладка: фильтр y=1, заголовки
-    // y=2 и y=3+listH, списки y=3 и y=4+listH; последняя отрисованная строка списка чатов —
-    // на y=4+2·listH. Инвариант: она строго выше нижней рамки Dialog'а (y=height-1):
-    // 4+2·listH ≤ height-2 → listH = floor((height-6)/2). Прежняя формула (height-4)/2
-    // ставила последнюю строку ровно на линию рамки (регресс шага — вердикт 4a5cc484).
-    // На минимальном height=8 формула даёт 1: обе секции влезают, последняя строка —
-    // ровно над рамкой.
-    const listH = Math.max(1, Math.floor((size.height - 6) / 2));
+    // Два списка под равными height'ами с шапками и разделителем (CLI-W3-7 — тот же
+    // визуальный язык, что у панели: разделение секций живёт и в Dialog'е на 50×24).
+    // Раскладка (y — от верхнего края content'а): фильтр y=top, шапка проектов y=top+1,
+    // список y=top+2..top+1+listH, разделитель y=top+2+listH, шапка чатов y=top+3+listH,
+    // список y=top+4+listH..top+3+2·listH. Инвариант прежний (регресс шага — вердикт
+    // 4a5cc484): последняя отрисованная строка списка чатов строго выше нижней рамки.
+    // В frame-координатах (рамка Dialog'а — y=height-1, последний внутренний ряд —
+    // y=height-2 от верхнего края Dialog'а) условие: top+6+2·listH ≤ height.
+    // Верхний край usual-раскладки — y=1 (воздух под заголовком). На минимальном
+    // height=8 шести строк с воздухом не хватает (нужен y=0) — там воздух снимается,
+    // иначе список лезет на нижнюю рамку.
+    const top = size.height >= 9 ? 1 : 0;
+    const listH = Math.max(1, Math.floor((size.height - 6 - top) / 2));
+    const input = at(new NavFilterInput({ value: this.navFilter, placeholder: 'Проект или чат…' }), 1, top, size.width - 2, 1);
     const projects = at(new ListView<ScopeRow>({
       items: this.catalogBinding.scopes,
       getText: (row) => `${row.name} · ${row.chatCount}`,
       focused: this.projectsFocus,
       selected: this.projectsSelected,
       onSelect: (_index, row) => { void this.selectScope(row); },
-    }), 1, 3, size.width - 2, listH);
-    const chats = at(new ListView<ChatRow>({
+    }), 1, top + 2, size.width - 2, listH);
+    const chats = at(new ChatListView({
       items: this.catalogBinding.chats,
       getText: (row) => `${row.name}  ${row.timeText}`,
       focused: this.chatsFocus,
       selected: this.chatsSelected,
       onSelect: (_index, row) => { this.loop.endModal<string>('open'); void this.openChat(row.id); },
-    }), 1, 4 + listH, size.width - 2, listH);
+    }), 1, top + 4 + listH, size.width - 2, listH);
     // Та же модель статуса, что у панели: области Dialog'а зарегистрированы на время Dialog'а
     // и сняты с ним — статус говорит про выделенную строку, а не о прежней области.
     this.areaOf.set(input, 'filter');
@@ -1223,9 +1410,14 @@ export class JvApp {
     // слой (прежний путь — Esc Dialog'а, и он закрывал диалог: дефект Д2).
     input.onClear = (): void => { this.navFilter.set(''); };
     dialog.add(input);
-    dialog.add(at(new Text('Проекты'), 1, 2, size.width - 2, 1));
+    const dialogProjectsHeading = at(new NavHeading(NAV_PROJECTS_HEADING_ROLE_KEY, () => ({ name: 'Проекты', count: this.catalogBinding.scopes().length })), 1, top + 1, size.width - 2, 1);
+    dialogProjectsHeading.onMount(() => { dialogProjectsHeading.bind(() => this.catalogBinding.scopes().length); });
+    const dialogChatsHeading = at(new NavHeading(NAV_CHATS_HEADING_ROLE_KEY, () => ({ name: `Чаты · ${this.titleScopeName()}`, count: this.catalogBinding.chats().length })), 1, top + 3 + listH, size.width - 2, 1);
+    dialogChatsHeading.onMount(() => { dialogChatsHeading.bind(() => `${this.titleScopeName()}#${this.catalogBinding.chats().length}`); });
+    dialog.add(dialogProjectsHeading);
     dialog.add(projects);
-    dialog.add(at(new Text('Чаты'), 1, 3 + listH, size.width - 2, 1));
+    dialog.add(at(new NavSectionDivider(), 1, top + 2 + listH, size.width - 2, 1));
+    dialog.add(dialogChatsHeading);
     dialog.add(chats);
     this.window.add(dialog);
     try {

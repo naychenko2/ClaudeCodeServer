@@ -336,6 +336,11 @@ export function makeJvStore(): CatalogStore {
   store.applyScope(projectScopeKey('p2'), 1, [
     { id: 'c20', name: 'Чат мастерской', projectId: 'p2', updatedAt: '2026-11-27T09:00:00.000Z' },
   ]);
+  // CLI-W3-7: два фоновых хода в списке — те же условные данные, что в макете
+  // (ide-jv-data.js: demoRunning у двух чатов AI Home). status — ровно тот, что
+  // знает стор; экран по нему рисует ◐ и подложку строки хода.
+  store.applyStatusChanged(projectScopeKey('p1'), 'c10', 'working');
+  store.applyStatusChanged(projectScopeKey('p1'), 'c11', 'waiting');
   return store;
 }
 

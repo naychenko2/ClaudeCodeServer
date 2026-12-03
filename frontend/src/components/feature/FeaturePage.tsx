@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { Inbox, Workflow } from 'lucide-react';
 import { R, FS, SP, TB } from '../../lib/design';
 import { ICON_SIZE, ICON_STROKE } from '../ui/icons';
-import { useFeaturePage, refetchFeaturePage, useFeatureMainTab, setFeatureMainTab, stepsTabCount, featureMainTabLabel, hasRouteOfRun, hasProposalGraph, type FeatureBrief } from '../../lib/featurePage';
+import { useFeaturePage, refetchFeaturePage, useFeatureMainTab, setFeatureMainTab, stepsTabCount, featureMainTabLabel, hasRouteOfRun, hasProposalGraph, requestFeatureLinkFocus, type FeatureBrief } from '../../lib/featurePage';
 import { useMe } from '../../lib/defaultPersona';
 import { buildNavMarks } from '../../lib/featureNavMarks';
 import { getBackNav, clearBackNav, registerFeaturePage, recordFeatureReturn } from '../../lib/featureBackNav';
@@ -216,7 +216,9 @@ export function FeaturePage({ featureId, projectId, projectOwnerId, isMobile = f
   }
   // Esc закрывает страницу — общим хуком useEscapeClose (в CenterViewShell): не
   // перехватываем, если печатают в поле/редакторе или уже открыт диалог/меню.
-  const goBack = () => { onBack(target); clearBackNav(); };
+  // Ф2 (Д4): возврат к исходному чату возвращает фокус на исходную ссылку — сигнал
+  // ставится здесь, где известен chatId источника; применяет его шапка чата.
+  const goBack = () => { if (fromChat) requestFeatureLinkFocus(fromChat); onBack(target); clearBackNav(); };
   const closeStageScreen = () => setStageOpen(null);
 
   // === Мерж (Ф6): общая модалка подтверждения → POST /merge ===

@@ -130,9 +130,10 @@ const toolUse = (id: string): ChatItem => ({ kind: 'tool_use', id, name: 'Bash',
 const subagentTool = (id: string): ChatItem => ({ kind: 'tool_use', id, name: 'Read', input: {}, parentToolUseId: 't-old' });
 const resultItem = { kind: 'result', subtype: 'success', durationMs: 1000, numTurns: 1 } as ChatItem;
 
-// Три части фичи — маркеры (их рисует FeatureChatCard; тут важно ЧТО и ГДЕ, как в ChatHeaderBar.test.ts)
+// Части фичи — маркеры (их рисует FeatureChatCard; тут важно ЧТО и ГДЕ, как в ChatHeaderBar.test.ts)
 const featureParts = {
-  subtitle: createElement('span', { 'data-testid': 'feature-sub' }, 'строка фича'),
+  titleFeature: null,
+  metaLink: { node: createElement('span', { 'data-testid': 'feature-sub' }, 'ссылка фича'), title: 'Моя фича', hasCycle: false },
   edge: createElement('i', { 'data-testid': 'feature-edge' }),
   alarm: createElement('b', {}, 'Ответить'),
 };

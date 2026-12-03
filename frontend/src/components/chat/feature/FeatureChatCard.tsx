@@ -1,37 +1,102 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Diamond } from 'lucide-react';
 import { useFeaturesIndex, featureOf } from '../../../lib/featuresIndex';
 import { useFeatureRuns } from '../../../lib/featureRuns';
 import { openChatById } from '../../../lib/openChat';
 import { useFeatureBackNav } from '../../../lib/featureBackNav';
-import { setFeatureMainTab } from '../../../lib/featurePage';
+import { clearFeatureLinkFocus, setFeatureMainTab, useFeatureLinkFocus } from '../../../lib/featurePage';
 import { returnToFeature } from '../FeatureBackChip';
 import { Button } from '../../ui';
-import { FeatureTrackerBar, trackerBarAria } from './FeatureTrackerBar';
-import { featureTruthBar, type TruthBar } from './featureTruthModel';
-import { featureChatCardModel } from './featureChatCardModel';
-import { FeatureChatSubtitle, MOBILE_ROW_H } from './FeatureChatSubtitle';
-import { FeatureChatPopover } from './FeatureChatPopover';
-import { stepProgressFromIndex } from '../../../lib/featureProgress';
+import { C, FS, SHADOW, SP, TB } from '../../../lib/design';
+import { FeatureTrackerBar } from './FeatureTrackerBar';
+import { featureChatLinkModel } from './featureChatCardModel';
+import type { TruthBar } from './featureTruthModel';
 
-// FP-C3 · фича как часть шапки чата (макет chat-feature-fit-v1, вариант А; записка
-// docs/mockups/chat-feature-fit-v1-proposal.md §3 «А», §5). Отдельной полосы больше нет:
-// контейнер отдаёт ШАПКЕ три части, а шапка (ChatHeaderBar) ставит каждую на своё место —
-//   subtitle — строка FeatureChatSubtitle на месте подзаголовка героя (вместе с поповером
-//              1280 / шторкой 360 — состояние «открыт» живёт здесь);
-//   edge     — кромка-трекер 2 px на ширину колонки шапки (нет у закрытой фичи);
-//   alarm    — кнопка действия тревоги в правом кластере (только 1280; на 360 действие
-//              живёт в шторке).
+// Ф2 (макет chat-header-2026-12/feature, Д4–Д6): фича в шапке чата — ссылкой, а не строкой
+// с поповером. Контейнер отдаёт ШАПКЕ четыре части, шапка (ChatHeaderBar) ставит каждую
+// на своё место:
+//   titleFeature — данные заголовка-ссылки для КЛЮЧЕВОГО чата (имя фичи из keyChat, цвет —
+//     из проекта фичи, клик открывает страницу); обычного заголовка в таком чате нет;
+//   metaLink     — тихая ссылка на фичу в мета-строке для чата шага/исполнителя +
+//     переключатель «1/N ›» (в ключевом чате ссылки в мете нет — имя уже заголовок);
+//   edge         — кромка-трекер 2 px на нижнюю кромку шапки (после строки контекста):
+//     одно заполнение цветом состояния, длина — доля принятых (Д4);
+//   alarm        — кнопка действия тревоги в правом кластере (только 1280).
 // Контракт render-prop: children(parts) зовётся ВСЕГДА, у чата без фичи — с null (шапка
 // ровно как без фичи, а дерево не меняется — ChatHeaderBar не перемонтируется).
 //
-// Источник правды — БЭК: строка индекса + run чата; слова, счёт, срок, тон — модель
-// featureChatCardModel, компонент ничего не выводит сам. Конкурентность: run приходит
-// позже индекса — первый рендер честно деградирует до чисел индекса без срока; приход run
-// дорисовывает срок и трекер через стор, без перемонтирования строки. Смена чата — сброс
-// выбора фичи и закрытие поповера.
+// Привязка и имя — только из keyChat индекса (Б1/R-Б1): модель featureChatLinkModel.
+// До прихода индекса — обычная шапка (titleFeature=null, metaLink=null): случай реален,
+// он защищён тестом «до индекса обычная шапка».
+//
+// Конкурентность (постановка Ф2): переключатель пишет лишь локальный выбор по паре
+// sessionId/featureId. Смена чата или исчезновение связи сбрасывает выбор ДО первого
+// кадра (тот же щит, что у FeatureBanner); поздний индекс/прогон не переносят выбранную
+// фичу и не монтируют второй таймер. Старый поповер фичи из шапки не открывается вовсе.
+
+// Тихая ссылка (Д4/Д5): в покое — без рамки и подложки, тихое подчёркивание C.textMuted;
+// при наведении — цвет текущего текста, клавиатурный фокус — SHADOW.focus. Паттерн —
+// HOVER_CSS FeatureBanner: фон только в классе, :hover — под @media (hover:hover)
+// (на таче hover залипает без него).
+// Класс заголовка-ссылки ключевого чата (Д6): в покое — без подчёркивания (заголовок
+// не выглядит ссылкой), при наведении — подчёркивание текущим цветом, при фокусе —
+// SHADOW.focus. Рисует его ChatHeaderBar, CSS — здесь (одна точка для обеих ссылок).
+export const TITLE_LINK_CLASS = 'cc-feature-title-link';
+const LINK_CLASS = 'cc-feature-link';
+const LINK_CSS = [
+  `.${LINK_CLASS}{text-decoration:underline;text-decoration-color:${C.textMuted};text-underline-offset:${SP.xxs}px}@media (hover:hover){.${LINK_CLASS}:hover{text-decoration-color:currentColor}}.${LINK_CLASS}:focus{outline:none;box-shadow:${SHADOW.focus}}`,
+  `.${TITLE_LINK_CLASS}{text-decoration:none}@media (hover:hover){.${TITLE_LINK_CLASS}:hover{text-decoration:underline;text-decoration-color:currentColor}}.${TITLE_LINK_CLASS}:focus{outline:none;box-shadow:${SHADOW.focus}}`,
+].join('');
+if (typeof document !== 'undefined' && !document.getElementById('cc-feature-link-style')) {
+  const el = document.createElement('style');
+  el.id = 'cc-feature-link-style';
+  el.textContent = LINK_CSS;
+  (document.head ?? document.body).appendChild(el);
+}
+
+// Тач-цель ссылки ≥ TB.iconHitMobile создаётся паддингом с компенсирующим маргином
+// (тот же приём, что аватар идентичности и прежняя строка): раскладка и высота шапки
+// не растут. Вниз зона тянется на запас под блоком заголовка до низа тулбара (9 px),
+// остальное — вверх (FeatureChatSubtitle.MOBILE_ZONE_* того же размера).
+const MOBILE_ROW_H = 16;
+const MOBILE_ZONE_BELOW = 9;
+const MOBILE_ZONE_ABOVE = TB.iconHitMobile - MOBILE_ROW_H - MOBILE_ZONE_BELOW;
+const DESKTOP_ZONE_ABOVE = (TB.iconHitMobile - FS.sm) / 2;
+
+const linkHit = (isMobile: boolean) => {
+  const above = isMobile ? MOBILE_ZONE_ABOVE : DESKTOP_ZONE_ABOVE;
+  const below = isMobile ? MOBILE_ZONE_BELOW : DESKTOP_ZONE_ABOVE;
+  return {
+    padding: `${above}px 0 ${below}px`,
+    margin: `-${above}px 0 -${below}px`,
+    minHeight: TB.iconHitMobile,
+    boxSizing: 'border-box' as const,
+  };
+};
+
+export interface FeatureTitleData {
+  // Имя фичи (keyChat.title) — шапка ставит его вместо имени чата.
+  name: string;
+  // Эпик, чьё имя показывает заголовок: переименование ключевого чата — команда
+  // переименования фичи (D4, правило 3), id нужен для неё.
+  featureId: string;
+  // Проект ЭПИКА — источник цвета заголовка (Д6).
+  projectId: string | null;
+  ariaLabel: string;
+  open: () => void;
+}
+
+export interface FeatureMetaLinkData {
+  node: ReactNode;
+  // Материал для бюджета мета-строки: шапка считает ширину сама (textW), компонент
+  // даёт только название и признак переключателя.
+  title: string;
+  hasCycle: boolean;
+}
 
 export interface FeatureHeaderParts {
-  subtitle: ReactNode;
+  titleFeature: FeatureTitleData | null;
+  metaLink: FeatureMetaLinkData | null;
   edge: ReactNode;
   alarm: ReactNode;
 }
@@ -45,47 +110,62 @@ export interface FeatureChatCardProps {
   children: (parts: FeatureHeaderParts | null) => ReactNode;
 }
 
-const EMPTY_BAR: TruthBar = { percent: 0, segments: [], inMaster: 0, masterDraw: 0 };
-
 export function FeatureChatCard({ sessionId, projectId, isMobile, onFocusComposer, children }: FeatureChatCardProps) {
-  // Индекс — строки фич и связь «чат × фича» (стор, один запрос на проект).
+  // Индекс — строки фич и связь «чат × фича» со связкой keyChat (стор, один запрос на проект).
   useFeaturesIndex(projectId);
-  // Run'ы чата — счёт/срок/полоса; приходят позже индекса (стор, не props).
+  // Run'ы чата — счёт/доля; приходят позже индекса (стор, не props): первый рендер честно
+  // деградирует до чисел индекса, приход run дорисовывает кромку без перемонтирования.
   const runs = useFeatureRuns(sessionId);
-  // Указатель «со страницы фичи → этот чат» — живой стор (useSyncExternalStore):
-  // запись после рендера перекрашивает подпись «К фиче» без перемонтирования.
+  // Указатель «со страницы фичи → этот чат»: ссылка возврата обязана вести на ту же
+  // вкладку, с которой ушли (returnToFeature), а не ставить «Ход» заново.
   const featureBack = useFeatureBackNav(sessionId);
-  const [selIdx, setSelIdx] = useState(0);
-  // Поповер «открыт» хранит id чата, в котором открыт: смена чата на том же экземпляре
-  // (ChatPanel в воркспейсе не перемонтируется) закрывает его В ТОМ ЖЕ рендере, без кадра
-  // с чужим поповером. Строка-триггер — якорь поповера (state, а не ref: Menu читает rect).
-  const [openFor, setOpenFor] = useState<string | null>(null);
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const open = openFor === sessionId;
-  // Смена чата — сброс выбора фичи: иначе после «ещё N» в чате A шапка чата B показала бы
-  // его N-ю фичу вместо первой. Тот же щит, что у FeatureBanner.
-  useEffect(() => { setSelIdx(0); setOpenFor(null); }, [sessionId]);
+  // Локальный выбор фичи для переключателя — только пара «этот чат × i-я его связь»:
+  // выбор хранится С КЛЮЧОМ чата и читается, только если ключ совпадает. Смена чата или
+  // исчезновение связи гасит его ДО первого кадра (сравнение в рендере, не в эффекте):
+  // иначе после «1/2 ›» в чате A первый же кадр чата B показал бы его вторую фичу.
+  const [sel, setSel] = useState<{ chatId: string; idx: number }>({ chatId: sessionId, idx: 0 });
+  const selIdx = sel.chatId === sessionId ? sel.idx : 0;
+  // Ф2 (Д4): «Назад» со страницы фичи возвращает фокус на исходную ссылку. One-shot
+  // сигнал ставит FeaturePage («К чату»), здесь он читается для СВОЕГО чата и гасится.
+  // Ключевой чат: ссылка — заголовок, он в ChatHeaderBar (та же подписка там).
+  const linkRef = useRef<HTMLButtonElement | null>(null);
+  const linkFocus = useFeatureLinkFocus();
+  useEffect(() => {
+    if (!linkFocus || linkFocus.chatId !== sessionId) return;
+    // Гасит сигнал ТОТ, кто применил: ключевой чат (ссылки здесь нет — она заголовок
+    // в ChatHeaderBar) сигнал отдаётся шапке, она читает его раньше нашего clear.
+    if (!linkRef.current) return;
+    linkRef.current.focus();
+    clearFeatureLinkFocus();
+  }, [linkFocus, sessionId]);
 
-  // Ключ: первая фича из featureOf, если не выбрана через «ещё N» (цикл — локальный индекс).
   const entries = featureOf(sessionId);
+  // Ключ: первая связь из featureOf, если не выбрана через «1/N ›» (цикл — локальный индекс).
   const idx = Math.min(selIdx, Math.max(0, entries.length - 1));
-  const feature = entries[idx]?.feature;
+  const entry = entries[idx];
+  const feature = entry?.feature;
   if (!feature) return <>{children(null)}</>;
 
   const run = runs.find(r => r.featureId === feature.featureId) ?? null;
-  const model = featureChatCardModel(feature, run, sessionId, isMobile, Date.now());
-  const more = Math.max(0, entries.length - 1);
+  const model = featureChatLinkModel(feature, run, sessionId);
+  const total = entries.length;
+  const canSwitch = !model.isKey && total > 1;
 
-  // Полоса: из run (с inMaster), фолбэк — строка индекса (те же числа без inMaster).
-  // У закрытой модели полосы нет (showTracker=false).
-  const sp = run?.stepProgress ?? stepProgressFromIndex(feature);
-  const bar = model.showTracker ? featureTruthBar(sp, run?.stepProgress?.inMaster ?? null) : null;
-
-  // «К фиче» = чип возврата: берём указатель, только если он на эту фичу.
-  const backHere = featureBack != null && featureBack.featureId === feature.featureId ? featureBack : null;
-  // Имя вкладки — из записи возврата (дефект 762b7c03): то же, что у страницы и чипа
-  // («Ход» независимо от маршрута, решение Ш12); без указателя имя не показывается вовсе.
-  const backTabName = backHere ? backHere.tabLabel : '';
+  // Кромка (Д4): одно заполнение цветом состояния + дорожка C.progressTrack.
+  // Percent из модели; данных о шагах нет — однотонная кромка состояния (не выдуманный счёт).
+  // Нулевой доли не рисовать: при 0% полоса была бы вся дорожкой — «фича без начала»
+  // читается однотонной кромкой состояния (тот же смысл, что «нулевых корзин на полосе нет»).
+  const p = model.edge.percent;
+  const bar: TruthBar = p == null || p === 0
+    ? { percent: 0, segments: [{ key: 'accepted', count: 1, color: model.edge.color, label: 'состояние' }], inMaster: 0, masterDraw: 0 }
+    : {
+        percent: p,
+        segments: [
+          { key: 'accepted', count: p, color: model.edge.color, label: 'принято' },
+          ...(p < 100 ? [{ key: 'notCreated' as const, count: 100 - p, color: C.progressTrack, label: 'осталось' }] : []),
+        ],
+        inMaster: 0, masterDraw: 0,
+      };
 
   const openFeaturePage = () => {
     // Вкладка ставится явно: без возврата всегда ведём на «Ход».
@@ -94,7 +174,7 @@ export function FeatureChatCard({ sessionId, projectId, isMobile, onFocusCompose
       { featureId: feature.featureId, fromChatId: sessionId, fromChat: true };
     window.dispatchEvent(new CustomEvent('cc-open-feature', { detail }));
     // Вне проекта (раздел «Чаты») воркспейса нет, и событие никто не принял: открываем
-    // проект фичи со страницей фичи — тот же запасный путь, что у returnToFeature.
+    // проект фичи со страницей фичи — тот же запасной путь, что у returnToFeature.
     if (!detail.handled) {
       const pid = projectId ?? feature.projectId;
       if (pid) {
@@ -105,17 +185,16 @@ export function FeatureChatCard({ sessionId, projectId, isMobile, onFocusCompose
     }
   };
 
-  const onToFeature = () => {
+  // Клик по ссылке: с указателем на эту фичу — возврат на записанную вкладку (тот же
+  // маршрут, что чип FeatureBackChip); без него — переход на страницу.
+  const backHere = featureBack != null && featureBack.featureId === feature.featureId ? featureBack : null;
+  const onOpen = () => {
     if (backHere) { returnToFeature(backHere, projectId ?? feature.projectId ?? '', sessionId); return; }
     openFeaturePage();
   };
 
-  // Ключевой чат: openChatById, указатель возврата не пишем — в ключевом чате своя
-  // строка с «К фиче», а системное «назад» вернёт в прежний чат.
-  const onToKey = () => { if (model.keySessionId) void openChatById(model.keySessionId); };
-
-  // Действие тревоги — тот же маршрут, что onAction в FeatureBanner (M2): цель — чат
-  // тревоги; «К мержу» ведёт на страницу; ждут в ЭТОМ чате — фокус поля.
+  // Действие тревоги — тот же маршрут, что был (M2): цель — чат тревоги; «К мержу»
+  // ведёт на страницу; ждут в ЭТОМ чате — фокус поля.
   const onAction = () => {
     const action = model.action;
     if (!action) return;
@@ -125,60 +204,77 @@ export function FeatureChatCard({ sessionId, projectId, isMobile, onFocusCompose
     openFeaturePage();
   };
 
-  const close = () => setOpenFor(null);
-  // Переход из поповера закрывает его: страница/чат меняются, висящая карточка не нужна.
-  const thenClose = (fn: () => void) => () => { close(); fn(); };
-
-  const toFeatureLabel = isMobile
-    ? 'К фиче'
-    : backHere ? `‹ К фиче${backHere.showTab ? ` · ${backTabName}` : ''}` : 'К фиче ›';
-
-  // Строка + поповер/шторка под одним якорем. Строка стоит ВНУТРИ блока заголовка: на 360 это
-  // кнопка переключателя чатов, на 1280 у чата с персоной — ссылка на её карточку
-  // (personaCardLink). Клик по строке и по поповеру/шторке (React-события всплывают и через
-  // портал) не должен уходить выше — иначе откроется ещё и переключатель / карточка персоны.
-  // Клавиши гасим тем же щитом, КРОМЕ Escape и Tab: Escape слушает Modal/Menu на document
-  // (stopPropagation React-события обрывает его на корне), а Tab — обход фокуса.
-  // Высота слота на 360 — подпись 11 px (16), цель 40 растёт padding'ом, не раздувая тулбар.
+  // Тихая ссылка + переключатель — соседние цели, не вложенные (порядовый щит гасит
+  // всплытие к тач-зоне имени на мобиле и к ссылке персоны; Escape/Tab не гасятся —
+  // обход фокуса и закрытие модальных на document).
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
   const stopKey = (e: { key: string; stopPropagation: () => void }) => {
     if (e.key !== 'Escape' && e.key !== 'Tab') e.stopPropagation();
   };
-  const subtitle = (
+  const nextEntry = entries[(idx + 1) % total];
+  const metaLink: FeatureMetaLinkData | null = model.isKey ? null : {
+    title: model.title,
+    hasCycle: canSwitch,
+    node: (
     <span
-      ref={setAnchor}
-      data-testid="feature-chat-subtitle-slot"
+      data-testid="feature-chat-link-slot"
       onClick={stop}
       onKeyDown={stopKey}
       style={isMobile
-        ? { display: 'flex', alignItems: 'flex-start', height: MOBILE_ROW_H, minWidth: 0 }
-        : { display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}
+        ? { display: 'inline-flex', alignItems: 'flex-start', height: MOBILE_ROW_H, minWidth: 0 }
+        : { display: 'inline-flex', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}
     >
-      <FeatureChatSubtitle model={model} isMobile={isMobile} expanded={open} onOpen={() => setOpenFor(open ? null : sessionId)} />
-      {open && (
-        <FeatureChatPopover
-          model={model}
-          bar={bar ?? EMPTY_BAR}
-          isMobile={isMobile}
-          anchor={anchor}
-          onClose={close}
-          onAction={model.action ? thenClose(onAction) : null}
-          onKeyChat={!model.isKeyChat && model.keySessionId ? thenClose(onToKey) : null}
-          onToFeature={thenClose(onToFeature)}
-          toFeatureLabel={toFeatureLabel}
-          more={more > 0 ? { count: more, onNext: () => setSelIdx(i => (i + 1) % entries.length) } : null}
-        />
+      <button
+        ref={linkRef}
+        type="button"
+        className={LINK_CLASS}
+        data-testid="feature-chat-link"
+        aria-label={model.ariaLabel}
+        title={model.title}
+        onClick={onOpen}
+        style={{
+          ...linkHit(isMobile),
+          display: 'inline-flex', alignItems: 'center', gap: SP.xs, minWidth: 0, maxWidth: '100%',
+          border: 'none', background: 'none', cursor: 'pointer',
+          appearance: 'none', font: 'inherit', color: C.textSecondary, fontSize: isMobile ? FS.xs : FS.sm,
+        }}
+      >
+        <Diamond aria-hidden size={12} strokeWidth={1.5} style={{ flexShrink: 0 }} />
+        <span data-testid="feature-chat-link-name" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {model.title}
+        </span>
+      </button>
+      {canSwitch && (
+        <button
+          type="button"
+          data-testid="feature-chat-cycle"
+          aria-label={`Следующая фича: ${nextEntry.feature.title}. Сейчас ${idx + 1} из ${total}`}
+          title={`Следующая фича: ${nextEntry.feature.title}`}
+          onClick={() => setSel({ chatId: sessionId, idx: (idx + 1) % total })}
+          style={{
+            ...linkHit(isMobile),
+            display: 'inline-flex', alignItems: 'center', gap: SP.xxs, flexShrink: 0,
+            border: 'none', background: 'none', cursor: 'pointer', appearance: 'none',
+            font: 'inherit', color: C.textSecondary, fontSize: FS.xs,
+          }}
+        >
+          {`${idx + 1}/${total} ›`}
+        </button>
       )}
     </span>
-  );
+    ),
+  };
 
   // Кромка шапки: трекер 2 px без зазоров и скругления (вместо линии шапки).
-  const edge = bar ? (
-    <FeatureTrackerBar
-      bar={bar} ariaLabel={trackerBarAria(bar)} testId="feature-card-bar"
-      style={{ height: 2, gap: 0, borderRadius: 0, width: '100%' }}
-    />
-  ) : null;
+  // Доступным именем не озвучивается (Д4): состояние и счёт говорит ссылка.
+  const edge = (
+    <span data-testid="feature-card-edge" aria-hidden style={{ display: 'block' }}>
+      <FeatureTrackerBar
+        bar={bar} testId="feature-card-bar"
+        style={{ height: 2, gap: 0, borderRadius: 0, width: '100%' }}
+      />
+    </span>
+  );
 
   const alarm = !isMobile && model.action ? (
     <Button variant="primary" size="xs" dataTestId="feature-card-action" onClick={onAction} style={{ flexShrink: 0 }}>
@@ -186,5 +282,11 @@ export function FeatureChatCard({ sessionId, projectId, isMobile, onFocusCompose
     </Button>
   ) : null;
 
-  return <>{children({ subtitle, edge, alarm })}</>;
+  // Ключевой чат: заголовок-ссылка (имя из keyChat, цвет — проект фичи). Тихой ссылки
+  // в мете нет: имя уже заголовок, дубль не рисуется (Д4).
+  const titleFeature: FeatureTitleData | null = model.isKey
+    ? { name: model.title, featureId: model.featureId, projectId: model.projectId, ariaLabel: model.ariaLabel, open: onOpen }
+    : null;
+
+  return <>{children({ titleFeature, metaLink, edge, alarm })}</>;
 }

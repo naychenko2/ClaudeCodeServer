@@ -1,172 +1,117 @@
-// FS-FCm · карточка фичи в шапке чата (макет feature-page-simplify-v5-chat-header, §2–§3, §6):
-// ЧИСТАЯ модель — две строки FeatureChatCard без DOM, запросов и новой семантики. Компонент
-// (FS-FC) рисует только по этой модели. FS-FCb добавил три величины от бэка: текст вопроса
-// с подписью ASK_LABEL (row.ask), «часы стоят» (eta.clockStopped) и «обещали ≈ N» у закрытой
-// (run.epic.initialEtaMinutes) — все три читаются только из полей бэка, фронт состояние не выводит.
+// F2 (макет chat-header-2026-12/feature, Д4–Д6 + R-Б1): данные фичей-ссылки в шапке чата.
+// ЧИСТАЯ модель — ни DOM, ни запросов, ни новой семантики: компонент (FeatureChatCard)
+// рисует только по ней, ChatHeaderBar ставит части на свои места.
 //
-// Вход — строка индекса (FeatureIndexFeature) и run чата (FeatureRun | null): features/{id}
-// не читаем (записка §6). Все величины — бэковые (run.stepProgress / фолбэк индекса
-// stepProgressFromIndex / epic.note.estimate через featureEstimateView); фронт не пересчитывает
-// — как в FeatureBanner. Фраза строится из featureRowModel (общие слова строки, не копия):
-// приоритет тот же — тревога → закрыта → «Сейчас» → слово состояния.
+// Привязка берётся ТОЛЬКО из keyChat индекса (Б1): isKey = keyChat.chatId === sessionId;
+// фронт привязку сам не пересчитывает. keySessionId — маршрут докладов
+// (FeatureIndex.cs:182-185), для отображения имени не используется. keyChat нет
+// (старый ответ, общий неоднозначный чат, чат не видимый владельцу — это норма, не
+// ошибка) — компонент рисует обычную шапку без фичи в заголовке.
 //
-// Инвариант макета §3: в чате, где ждут или стоит, карточка не имеет кнопки перехода
-// в этот же чат: wait → «Ответить здесь» (компонент фокусирует поле ввода),
-// stopped → действия нет вовсе («Перезапустить шаг» уже стоит в ленте). «К мержу» ведёт
-// на страницу фичи, не в чат, — остаётся и в своём чате (toMerge — маршрут компонента).
+// Имя — из индекса: у ключевого чата keyChat.title (Title эпика — имя, которое бэк
+// подтвердил привязкой), у тихой ссылки feature.title. Тот же источник, разные поля.
+//
+// Слово состояния — общий словарь (featureRunStatusTag / chatGroups), счёт — бэковые
+// корзины (run.stepProgress, фолбэк — строка индекса). Нет чисел — нет счёта (не нули).
+//
+// Кромка (Д4): одно заполнение — цвет это состояние (пять тонов: идёт / ждёт тебя /
+// пауза / смержена / закрыта без мержа), длина — доля принятых шагов. Смержена —
+// полная; закрыта без мержа — фактическая доля; данных о шагах нет — однотонная
+// кромка состояния, и готовность не объявляется в доступном имени.
+//
+// Действие тревоги — прежний маршрут (featureRowModel + attention): «Ответить здесь»
+// — фокус в ЭТОМ чате, «К мержу» — страница; у стоящего в своём чате действия нет
+// (инвариант «Перезапустить шаг» уже стоит в ленте).
 
-import { featurePageStatusTag, shortRunTagLabel, type FeatureRunTag } from '../../feature/FeatureStatusTag';
-// Общий словарь подписей тревоги (FS-FY): карточка и плашка страницы говорят одними словами.
-import { ASK_LABEL } from '../../feature/FeatureAskBlock';
-// Общая метка merge_pending и словарь слов состояния RUN_WORDS (chatGroups, доработка Ш9):
-// та же строка и те же слова, что у тега, строки индекса и строки списка.
-import { MERGE_PENDING_STATUS, RUN_WORDS } from '../../../lib/chatGroups';
-import { formatDuration } from '../../feature/FeatureStatsBits';
-import { getPersonaById } from '../../../lib/personas';
+import { C } from '../../../lib/design';
+import { featureRunStatusTag, type FeatureRunTagTone } from '../../feature/FeatureStatusTag';
 import { plural } from '../../../lib/plural';
-import { stepProgressFromIndex } from '../../../lib/featureProgress';
+import { stepProgressFromIndex, trackerPercent } from '../../../lib/featureProgress';
 import { featureRowModel } from './FeatureBanner';
-import { featureEstimateView } from './featureTruthModel';
 import type { FeatureIndexFeature } from '../../../types/featureIndex';
 import type { FeatureRun } from '../../../types/featureRun';
 
-// Глиф карточки (макет §2 «Элемент → компонент», «info / warning / danger / success по
-// состоянию»): warning — ждёт/ждёт согласия, danger — стоит, success — закрыта, info — всё
-// остальное (идёт/очередь/пауза/черновик). Компонент рисует соответствующий FeatureGlyph.
-export type ChatCardGlyph = 'info' | 'warning' | 'danger' | 'success';
+// Тон кромки (Д4): ровно пять, по состоянию. Тон тега → цвет кромки: тревожные тоны
+// (ждёт/стоит/ждёт согласия) — «ждёт тебя», пауза/очередь — «пауза», всё остальное
+// открытое — «идёт». Своего состояния модель не выводит: тон — из тега состояния.
+export type FeatureEdgeTone = 'run' | 'wait' | 'paused' | 'merged' | 'closed';
 
-export interface FeatureChatCardPhrase {
-  // «Нужно от тебя» / «Что мешает» — только ASK_LABEL (общий словарь плашки страницы,
-  // FeatureAskBlock) и только по бэковому row.ask (FS-FCb); без ask — null.
-  label: string | null;
-  text: string;
-  tone: 'muted' | 'warn' | 'danger';
-  // Имя, которое компонент выделает <b> внутри текста («Сейчас {Имя} — …»); null — имени нет.
-  name: string | null;
-}
+const EDGE_TONE: Record<FeatureRunTagTone, FeatureEdgeTone> = {
+  notStarted: 'run', run: 'run', loop: 'run', draft: 'run',
+  wait: 'wait', stop: 'wait', merge: 'wait',
+  hold: 'paused',
+  merged: 'merged', closed: 'closed',
+};
 
-export interface FeatureChatCardAction {
+// Цвет заполнения (макет v4/v5 `tones`): ровно пять, из токенов темы.
+const EDGE_COLOR: Record<FeatureEdgeTone, string> = {
+  run: C.info, wait: C.warning, paused: C.plan, merged: C.success, closed: C.textMuted,
+};
+
+export interface FeatureChatLinkAction {
   label: string;
   // Чат тревоги (feature.attention.sessionId); null — чата нет (компонент ведёт на страницу).
   sessionId: string | null;
-  // true — кнопка ведёт на страницу фичи («К мержу»), не в чат.
+  // true — действие ведёт на страницу фичи («К мержу»), не в чат.
   toMerge: boolean;
 }
 
-export interface FeatureChatCardModel {
+export interface FeatureChatLinkModel {
+  featureId: string;
+  // Проект ЭПИКА — источник цвета заголовка ключевого чата (Д6) и запасного перехода.
+  projectId: string | null;
+  // true — этот чат ключевой (привязка keyChat на нём): имя фичи становится заголовком.
+  isKey: boolean;
+  // Имя фичи: keyChat.title для ключевого, feature.title для тихой ссылки.
   title: string;
-  glyph: ChatCardGlyph;
-  // Тег статуса строки 1 (тот же, что в шапке страницы v4); на мобиле тега нет (макет §2:
-  // «тон фразы ниже уже говорит о состоянии»).
-  tag: FeatureRunTag | null;
-  // «6 из 44»; у закрытой с итогом — «12 шагов»; null — чисел нет (старые ответы).
+  // Слово состояния — общий словарь (featureRunStatusTag.label), для доступного имени.
+  stateWord: string;
+  // «6 из 44»; у закрытой с итогом — «12 шагов»; null — чисел нет (не объявляется).
   count: string | null;
-  // «≈ 2 д» по оценке оркестратора; у закрытой с итогом — длительность; без run — null.
-  // «часы стоят» — по бэковому eta.clockStopped (FS-FCb).
-  eta: string | null;
-  // true — срок «часы стоят»: компонент красит его C.warningText (макет §2).
-  etaPaused: boolean;
-  phrase: FeatureChatCardPhrase;
-  // Вид тревоги (Ш9): у «ждёт вас» и «ждёт согласия на мерж» один глиф warning, но разные
-  // слова словаря — различие держит поле модели, а не разбор текста фразы. null — тревоги нет.
-  alarmKind: 'wait' | 'merge' | 'stop' | null;
-  // Единственный источник кнопки тревоги карточки (компонент сам ничего не выводит).
-  action: FeatureChatCardAction | null;
-  isKeyChat: boolean;
-  keySessionId: string | null;
-  showTracker: boolean;
+  // Доступное имя ссылки: сначала полное имя, затем назначение, состояние и точный
+  // счёт, если он известен (Д4). Кромка отдельно не озвучивается.
+  ariaLabel: string;
+  // Кромка: color — состояние (один из пяти токенов); percent — доля принятых (0..100)
+  // или null — данных о шагах нет: однотонная кромка состояния (Д4).
+  edge: { color: string; percent: number | null };
+  // Единственный источник кнопки тревоги (компонент сам ничего не выводит).
+  action: FeatureChatLinkAction | null;
 }
 
-export function featureChatCardModel(
-  feature: FeatureIndexFeature, run: FeatureRun | null,
-  sessionId: string, isMobile: boolean, nowMs: number,
-): FeatureChatCardModel {
-  const closed = feature.state === 'merged' || feature.state === 'closed';
-  // Модель строки — существующая (FeatureBanner): слова тревоги/«Сейчас»/состояния общие.
-  const row = featureRowModel(feature, run, isMobile);
+export function featureChatLinkModel(
+  feature: FeatureIndexFeature, run: FeatureRun | null, sessionId: string,
+): FeatureChatLinkModel {
+  // Привязка — только keyChat (R-Б1). isKey по chatId, не по keySessionId.
+  const keyChat = feature.keyChat ?? null;
+  const isKey = keyChat != null && keyChat.chatId === sessionId;
+  const title = isKey ? keyChat.title : feature.title;
 
-  const glyph: ChatCardGlyph =
-    feature.state === 'stopped' ? 'danger'
-      : feature.state === 'waiting' || feature.state === 'merge_pending' ? 'warning'
-        : closed ? 'success'
-          : 'info';
+  // Состояние — общий тег (11 состояний + «статус неизвестен» для нового бэка):
+  // слово и тон одни с тегом страницы; своей копии слов нет.
+  const tag = featureRunStatusTag(feature.state, null, { holdReason: feature.holdReason, queue: feature.queue });
+  const edgeColor = EDGE_COLOR[EDGE_TONE[tag.tone] ?? 'run'];
 
-  // Вид тревоги — тот же признак состояния, что у row.alarm, но с различием wait/merge:
-  // у них один глиф, а слова словаря разные (Ш9).
-  const alarmKind: FeatureChatCardModel['alarmKind'] =
-    feature.state === 'stopped' ? 'stop'
-      : feature.state === 'merge_pending' ? 'merge'
-        : feature.state === 'waiting' ? 'wait' : null;
-
-  // Тег — общий с шапкой страницы (featurePageStatusTag); очередь/пауза — по hold-полям
-  // индекса (holdReason/queue), своей копии слов нет.
-  const tag = isMobile
-    ? null
-    : featurePageStatusTag(feature.state, { holdReason: feature.holdReason, queue: feature.queue });
-
-  // Счёт и срок. Закрытая с итогом — «N шагов · длительность» (run.summary, как «Итоги»
-  // страницы); иначе — корзины бэка (run.stepProgress, фолбэк индекс); нет чисел — строки
-  // нет (не нули). Итога у закрытой нет (старые ответы) — честный фолбэк по корзинам.
-  const summary = closed ? run?.summary ?? null : null;
+  // Счёт и доля. Закрытая с итогом — «N шагов» (run.summary, как «Итоги» страницы);
+  // иначе — корзины бэка (run.stepProgress, фолбэк индекс); нет чисел — строки нет.
+  const summary = run?.summary ?? null;
   const sp = summary ? null : run?.stepProgress ?? stepProgressFromIndex(feature);
   const count = summary
     ? `${summary.steps} ${plural(summary.steps, 'шаг', 'шага', 'шагов')}`
     : sp ? `${sp.accepted} из ${sp.total}` : null;
-  // «часы стоят» — только по бэковому eta.clockStopped (макет §6 «Б», «ключи»): при живом
-  // сроке часы не идут (ждёт/стоит); своей догадки о состоянии нет.
-  const etaPaused = feature.eta?.clockStopped != null;
-  const eta = etaPaused
-    ? 'часы стоят'
-    : summary
-      ? formatDuration(summary.durationMinutes)
-      : run ? featureEstimateView(run, nowMs)?.rowEta ?? null : null;
 
-  // Фраза: приоритет тот же, что у featureRowModel (тревога → закрыта → «Сейчас» → состояние),
-  // но слово бэкового ask важнее слов alarmView (макет §6 «Б»): десктоп — подпись ASK_LABEL и
-  // вопрос как есть (бэк режет text ≤ 120, строка компонента — с многоточием); мобила — подписи
-  // и вопроса нет, короткая фраза FS-FCm (на 360 вопрос не помещается). Нет ask — как в FS-FCm.
-  const ask = isMobile ? null : feature.ask ?? null;
-  let phrase: FeatureChatCardPhrase;
-  if (ask) {
-    // Тон — по виду тревоги, тот же, что у плашки страницы: wait/merge — warn, stopped — danger.
-    phrase = {
-      label: ask.source === 'stopped' ? ASK_LABEL.blocker : ASK_LABEL.need,
-      text: ask.text,
-      tone: ask.source === 'stopped' ? 'danger' : 'warn',
-      name: ask.personaId ? getPersonaById(ask.personaId)?.name ?? null : null,
-    };
-  } else if (row.alarm) {
-    // Тревога — тоном целиком (имя уже внутри alarmText, отдельного <b> нет).
-    phrase = { label: null, text: row.alarmText, tone: row.alarm === 'wait' ? 'warn' : 'danger', name: null };
-  } else if (closed) {
-    // «Смержена 19 октября» — тот же формат даты, что у «Итогов» страницы (FeatureClosedSummary);
-    // даты мержа нет — слово состояния («закрыта без мержа»), выдуманной даты нет.
-    const at = summary?.mergedAt ? new Date(summary.mergedAt) : null;
-    // «обещали ≈ N» — первая оценка оркестратора (бэк: TaskItem.InitialEtaMinutes, пишется один
-    // раз): хвост только при дате мержа и живом поле; нет поля — без хвоста.
-    const promised = run?.epic?.initialEtaMinutes;
-    const promisedTail = promised != null && promised > 0 ? ` · обещали ≈ ${formatDuration(promised)}` : '';
-    phrase = {
-      label: null,
-      text: at && !Number.isNaN(at.getTime())
-        ? `Смержена ${at.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}${promisedTail}`
-        : `${row.statusWord ?? ''}${row.statusWordPost}`,
-      tone: 'muted', name: null,
-    };
-  } else if (row.nowName) {
-    // «Сейчас {Имя} — {шаг} +N»; на мобиле без шага (как нынешняя строка).
-    phrase = {
-      label: null,
-      text: `Сейчас ${row.nowName}${!isMobile && row.nowWhat ? ` — ${row.nowWhat}` : ''}${row.nowRest > 0 ? ` +${row.nowRest}` : ''}`,
-      tone: 'muted', name: row.nowName,
-    };
-  } else {
-    phrase = { label: null, text: `${row.statusWord ?? ''}${row.statusWordPost}`, tone: 'muted', name: null };
-  }
+  // Доля кромки: смержена — полная (Д4 «полная зелёная кромка»); закрыта без мержа —
+  // фактическая; данных о шагах нет (нет знаменателя) — null: однотонная кромка.
+  const percent = feature.state === 'merged'
+    ? 100
+    : sp && sp.total > 0 ? trackerPercent(sp.accepted, sp.total) : null;
 
-  // Действие тревоги: цель — чат тревоги. В этом чате: wait → «Ответить здесь», stopped → null
-  // (инвариант §3). «К мержу» — переход на страницу, не в чат: инвариант его не касается.
-  let action: FeatureChatCardAction | null = null;
+  const purpose = isKey ? 'ключевой чат фичи, открыть страницу фичи' : 'открыть страницу фичи';
+  const ariaLabel = `Фича «${title}» — ${purpose}. Состояние: ${tag.label}${count ? `. Прогресс: ${count}` : ''}`;
+
+  // Действие тревоги: цель — чат тревоги. В этом чате: wait → «Ответить здесь»,
+  // stopped → null (инвариант). «К мержу» — переход на страницу, не в чат.
+  const row = featureRowModel(feature, run, false);
+  let action: FeatureChatLinkModel['action'] = null;
   if (row.alarm) {
     const target = feature.attention?.sessionId ?? null;
     const toMerge = row.actionLabel === 'К мержу';
@@ -178,54 +123,14 @@ export function featureChatCardModel(
   }
 
   return {
-    title: feature.title,
-    glyph,
-    tag,
+    featureId: feature.featureId,
+    projectId: feature.projectId,
+    isKey,
+    title,
+    stateWord: tag.label,
     count,
-    eta,
-    etaPaused,
-    phrase,
-    alarmKind,
+    ariaLabel,
+    edge: { color: edgeColor, percent },
     action,
-    isKeyChat: feature.keySessionId != null && feature.keySessionId === sessionId,
-    keySessionId: feature.keySessionId ?? null,
-    // Полосы нет только у закрытой (макет §5: «закрытой — 65/71, полосы нет»).
-    showTracker: !closed,
   };
-}
-
-// FP-C1 (макет chat-feature-fit-v1, вариант А, §5 «Слово состояния») + Ш9: короткое слово
-// состояния для строки-подзаголовка шапки. Главное слово — из единого словаря
-// (chatGroups.RUN_WORDS и короткие формы shortRunTagLabel): у строки чата своего
-// словаря нет — прежние «ждёт тебя»/«стоит: {имя}» были вторым словарём и расходились с
-// плашкой страницы («ждёт вас») и тегом. Признак состояния — model.glyph и model.alarmKind,
-// НЕ разбор текста фразы:
-// · warning → «ждёт вас: {phrase.name}» (имени нет — без двоеточия); merge_pending →
-//   «ждёт согласия на мерж» (та же метка, что тег страницы и строка индекса, без дубля);
-// · danger → «стоит: {phrase.name}»;
-// · info/success → короткая форма метки тега (те же слова, что у узкой шапки 360);
-// · тега нет (мобильная модель) → слова info/success нет (''): 360-строка показывает
-//   счёт/срок или слово тревоги (тревоге тег не нужен — она из glyph/alarmKind).
-// Служебная подпись (имя ожидающего) к слову добавляется, слово не заменяет.
-export interface ChatCardStateWord {
-  text: string;
-  tone: 'muted' | 'warn' | 'danger' | 'success';
-}
-
-export function chatCardStateWord(model: FeatureChatCardModel): ChatCardStateWord {
-  const name = model.phrase.name;
-  // Служебная подпись имени — через двоеточие; без имени её нет вовсе.
-  const withName = (word: string): string => (name ? `${word}: ${name}` : word);
-  switch (model.glyph) {
-    case 'warning':
-      return model.alarmKind === 'merge'
-        ? { text: MERGE_PENDING_STATUS, tone: 'warn' }
-        : { text: withName(RUN_WORDS.waiting), tone: 'warn' };
-    case 'danger':
-      return { text: withName(RUN_WORDS.stopped), tone: 'danger' };
-    case 'success':
-      return { text: model.tag ? shortRunTagLabel(model.tag.label) : '', tone: 'success' };
-    default:
-      return { text: model.tag ? shortRunTagLabel(model.tag.label) : '', tone: 'muted' };
-  }
 }

@@ -5,7 +5,7 @@
 import { request } from '../../lib/offline';
 import type { BoardItem, CreateTaskDto, FeatureSummaryResult, Task, UpdateTaskDto } from './types';
 import type { FeatureRun, MergeTailDecision } from '../../types/featureRun';
-import type { FeaturesIndex, FeaturePage } from '../../types/featureIndex';
+import type { FeatureKeyChatBinding, FeaturesIndex, FeaturePage } from '../../types/featureIndex';
 import type { StageScreen, StageCommitDiff, StageFileDiff, StageQuestion } from '../../types/featureStage';
 
 export const tasksApi = {
@@ -119,6 +119,17 @@ export const tasksApi = {
         method: 'POST',
         ...(tail ? { body: JSON.stringify({ tail }) } : {}),
       }),
+    // Б1 «Имя ключевого чата = название фичи» (PUT /api/tasks/features/{fid}/title):
+    // ОДНА подтверждённая команда переименования из чата {chatId, expectedTitle, title}.
+    // Меняет ровно одну запись эпика (Session.Name не переписывается); publishes task_changed.
+    // 200 — { featureId, chatId, title, keyChat, task }. Отказы — без единой записи:
+    // 404 (невидимый чат/фича), 403 project_scope (нет права записи), 409 feature_chat_not_bound
+    // (чат не ключевой/общий), 409 feature_title_conflict (имя уже изменилось — оптимистичная
+    // версия не совпала), 400 invalid_feature_title (пустое/длинное имя) — код в err.body.code,
+    // тексты разные (Ф2/R-Б1): их не смешать.
+    renameFeatureTitle: (fid: string, body: { chatId: string; expectedTitle: string; title: string }) =>
+      request<{ featureId: string; chatId: string; title: string; keyChat: FeatureKeyChatBinding }>(
+        `/tasks/features/${encodeURIComponent(fid)}/title`, { method: 'PUT', body: JSON.stringify(body) }),
     // Пауза/черновик фичи (W4-HOLD-F2, ручки W4-HOLD-B2): POST hold {reason} —
     // удержание (reason: 'manual' — пауза человека, 'draft' — черновик), DELETE — снять.
     // Fail-closed: 403 (сервисный токен — удержание ставит только человек), 404, 409

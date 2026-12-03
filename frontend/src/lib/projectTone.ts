@@ -84,9 +84,13 @@ function readThemeColor(token: string, theme: EffectiveTheme): string {
 // эффективной теме (подписка на getEffectiveTheme), а не по сохранённому режиму:
 // в 'system' смена темы ОС меняет снимок и перерисовывает вызывающего без
 // перезагрузки (возврат R-Ф1; прежний useThemeMode отдавал тот же снимок 'system').
-export function useTitleTone(project?: Project | null): string {
+//
+// toneOverride (Ф2/Д6): явный цвет-источник для заголовка — тон проекта фичи в
+// ключевом чате. Палитры проекта фичи у фронта нет (Project объекта нет в шапке
+// чата вне проекта) — источник projectColor(id).main; доводка до 4,5:1 та же.
+export function useTitleTone(project?: Project | null, toneOverride?: string | null): string {
   const theme = useSyncExternalStore(subscribeThemeMode, getEffectiveTheme, getEffectiveTheme);
-  const tone = projectTone(project);
+  const tone = toneOverride ?? projectTone(project);
   return useMemo(() => {
     if (!tone) return C.textHeading;
     // Тон может быть var (agentDotColor отдаёт C.textMuted для неизвестного

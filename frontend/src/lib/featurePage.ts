@@ -449,6 +449,58 @@ export function clearFeatureStageFocus() {
   emit();
 }
 
+// === Фокус перехода «чат ⇄ страница фичи» (Ф2/Д4) ===
+// «Enter или тап сразу открывают страницу; фокус переходит на её заголовок, «Назад»
+// возвращает фокус на исходную ссылку». Оба направления — one-shot сигналы того же
+// стора страницы: их ставит тот, кто исполняет переход, и гасит тот, кто применил.
+// Прочитанность — по seq (тот же паттерн, что якорь этапа): повторный переход даёт
+// новый сигнал, старый не перечитывается.
+
+let _titleFocusSeq = 0;
+let _titleFocus: { seq: number } | null = null;
+
+// Открыли страницу из чата (fromChat): фокус на её заголовке при монтировании.
+export function requestFeatureTitleFocus() {
+  _titleFocusSeq += 1;
+  _titleFocus = { seq: _titleFocusSeq };
+  emit();
+}
+export function useFeatureTitleFocus(): { seq: number } | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => _titleFocus,
+    () => _titleFocus,
+  );
+}
+export function clearFeatureTitleFocus() {
+  if (!_titleFocus) return;
+  _titleFocus = null;
+  emit();
+}
+
+let _linkFocusSeq = 0;
+let _linkFocus: { chatId: string; seq: number } | null = null;
+
+// Вернулись со страницы к чату: фокус на исходной ссылке этого чата.
+export function requestFeatureLinkFocus(chatId: string) {
+  if (!chatId) return;
+  _linkFocusSeq += 1;
+  _linkFocus = { chatId, seq: _linkFocusSeq };
+  emit();
+}
+export function useFeatureLinkFocus(): { chatId: string; seq: number } | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => _linkFocus,
+    () => _linkFocus,
+  );
+}
+export function clearFeatureLinkFocus() {
+  if (!_linkFocus) return;
+  _linkFocus = null;
+  emit();
+}
+
 // Живой перезапрос по task_changed: дебаунс 1,5 с. Если перезапрос уже в очереди —
 // новый событие не плодит (серия → один запрос).
 function scheduleRefresh(fid: string) {
@@ -581,12 +633,22 @@ export const __test = {
     _expandError = false;
     _stageFocus = null;
     _stageFocusSeq = 0;
+    _titleFocus = null;
+    _titleFocusSeq = 0;
+    _linkFocus = null;
+    _linkFocusSeq = 0;
     _listeners.clear();
     _realtimeWired = false;
   },
   focusFeatureStage,
   clearFeatureStageFocus,
   stageFocus: () => _stageFocus,
+  requestFeatureTitleFocus,
+  clearFeatureTitleFocus,
+  titleFocus: () => _titleFocus,
+  requestFeatureLinkFocus,
+  clearFeatureLinkFocus,
+  linkFocus: () => _linkFocus,
   // Выбранная вкладка (M4: клик по точке ставит 'timeline' явно).
   tab: () => _tab,
   // Мейн-вкладка (FS-FTABS) и подписка на emit — для счётчика уведомлений в тестах.

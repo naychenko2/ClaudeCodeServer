@@ -39,8 +39,9 @@ import { Toolbar, ToolbarIconButton } from '../Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from '../ToolbarOverflowMenu';
 import { Badge, Button, Dot, IconButton, ChatTopicIcon, Modal, ModalActions, ConfirmDialog, TextField, Menu, MenuItem, MenuSep, Tooltip } from '../ui';
 import { FeatureBackChip } from './FeatureBackChip';
-import type { FeatureHeaderParts } from './feature/FeatureChatCard';
-import { createTask } from '../../lib/tasks';
+import { clearFeatureLinkFocus, useFeatureLinkFocus } from '../../lib/featurePage';
+import { TITLE_LINK_CLASS, type FeatureHeaderParts } from './feature/FeatureChatCard';
+import { createTask, projectColor } from '../../lib/tasks';
 import { showToast } from '../../lib/toast';
 import { chatActionDeniedReason, isNotChatAuthorError } from '../../features/projects/members/participantGate';
 import { readStoredUserId } from '../../lib/offline';
@@ -1215,11 +1216,12 @@ interface ChatHeaderBarProps {
   // Полоса контекста чата (фича chat-context): отдельная строка ПОД заголовком —
   // и в hero-шапке, и в тулбарной. Не задана — шапка ровно такая, как была
   contextBar?: ReactNode;
-  // Фича этого чата — часть шапки (FP-C3, вариант А макета chat-feature-fit-v1): три части от
-  // FeatureChatCard. subtitle встаёт на место подзаголовка (проект/бейджи у чата фичи уходят —
-  // проект есть в хлебных крошках); edge — нижняя кромка шапки, трекер 2 px на ширину колонки
-  // (линия «при прокрутке» на её месте не рисуется; у закрытой фичи edge нет — линия как у
-  // всякого чата); alarm — кнопка тревоги первой в правом кластере (только 1280).
+  // Фича этого чата — часть шапки (Ф2, макет chat-header-2026-12/feature Д4–Д6): четыре
+  // части от FeatureChatCard. titleFeature — заголовок ключевого чата становится именем
+  // фичи-ссылкой (цвет — проект фичи, Д6); metaLink — тихая ссылка на фичу в ordinary-мете
+  // для чата шага/исполнителя + переключатель «1/N ›»; edge — нижняя кромка шапки 2 px на
+  // ширину колонки (заменяет линию «при прокрутке», рисуется после строки контекста);
+  // alarm — кнопка тревоги первой в правом кластере (только 1280).
   // Контракт «задано» = «у чата есть фича»: НЕ задано (undefined/null) — шапка ровно как без
   // фичи (решает FeatureChatCard: у чата без фичи он зовёт children(null)).
   feature?: FeatureHeaderParts | null;
@@ -1615,7 +1617,23 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // до 4,5:1 на фактическом фоне шапки; без проекта — C.textHeading. Цвет персоны
   // в идентичности больше не участвует: он живёт в её аватаре, а имя, роль и зона —
   // в карточке по нажатию на аватар.
-  const titleColor = useTitleTone(project);
+  // Ф2 (Д6): в ключевом чате фичи источник — проект самой фичи; тихие ссылки шага/
+  // исполнителя (metaLink) цвета не берут — остаются C.textSecondary. Палитры чужого
+  // проекта в шапке нет (Project объекта нет) — тон берётся из той же детерминированной
+  // функции, что фолбэк projectTone: projectColor(id).main; доводка до 4,5:1 общая.
+  const titleFeature = feature?.titleFeature ?? null;
+  const featureTone = titleFeature?.projectId ? projectColor(titleFeature.projectId).main : null;
+  const titleColor = useTitleTone(project, featureTone);
+  // Ф2 (Д4): «Назад» со страницы фичи возвращает фокус на исходную ссылку; в ключевом
+  // чате этой ссылкой является заголовок. Тот же one-shot, что metaLink в FeatureChatCard,
+  // взаимно исключительный: ключевой чат — заголовок, шаг/исполнитель — мета.
+  const titleElRef = useRef<HTMLButtonElement | null>(null);
+  const linkFocus = useFeatureLinkFocus();
+  useEffect(() => {
+    if (!linkFocus || linkFocus.chatId !== session.id || !titleFeature || !titleElRef.current) return;
+    titleElRef.current.focus();
+    clearFeatureLinkFocus();
+  }, [linkFocus, session.id, titleFeature]);
   // Происхождение чата (задача/автоматизация) — рисуется в мета-строке заголовка
   // (см. metaLine): на мобиле компактной иконкой, на десктопе коротким бейджем.
   const origin = resolveChatOrigin(session);
@@ -1701,7 +1719,9 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // (архив → устройство → происхождение) → усилие; название чата в ней не дублируется.
   const isGroup = !!participants && participants.length > 1;
   const chatName = session.name?.trim() || null;
-  const titleText = chatName ?? 'Новый чат';
+  // Ф2 (Д4): в ключевом чате фичи заголовок и есть имя фичи (keyChat.title из индекса Б1) —
+  // второго имени в шапке нет. До прихода индекса (titleFeature=null) — обычное имя чата.
+  const titleText = titleFeature ? titleFeature.name : chatName ?? 'Новый чат';
 
   // Ш5: состояние хода — ОДНО на шапку (useTurnStatus: один интервал на текущий ход),
   // из него живут и индикатор шапки, и строка подробностей в шторке переключателя
@@ -1780,6 +1800,17 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         <Badge size="xs" title={t} style={{ paddingInline: SP.xs, maxWidth: '100%' }}>{t}</Badge>
       </span>,
     });
+    // Ф2 (Д4–Д6): тихая ссылка на фичу + переключатель «1/N ›» — часть ordinary-меты
+    // после проекта и тегов (тот же порядок Д6: «проект, теги, связанная фича»). При
+    // живом ходе на мобиле строка целиком принадлежит индикатору (room =0 ниже) —
+    // ссылка уступает место, как теги (приоритет индикатора Ф1 сохранён).
+    if (feature?.metaLink) {
+      const ml = feature.metaLink;
+      cands.push({
+        key: 'feature', prio: 2, w: 14 + textW(ml.title, fs) + (ml.hasCycle ? 44 : 0), say: ml.title,
+        node: ml.node,
+      });
+    }
     // Архив — действующая служебная метка: чат убран из списка, и шапка открытого
     // архивного чата говорит об этом прямо (признак — isArchivedChat, не archivedAt)
     if (isArchivedChat(session)) cands.push({
@@ -1852,14 +1883,13 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     );
   };
 
-  // Подзаголовок блока заголовка: строка фичи (чат фичи) → мета-строка (обычный чат).
+  // Подзаголовок блока заголовка — ordinary-мета во всех чатах, включая чат фичи
+  // (Ф2/Д5: «во второй — только обычная мета, без повтора имени фичи»; фича в ней —
+  // тихая ссылкой, если это чат шага/исполнителя). Строки-поповера фичи больше нет.
   // Отдельной мобильной строки хода больше нет: индикатор резервирует себе место в
   // мета-строке (см. metaLine), поэтому он в ней всегда, а не второй строкой под
   // заголовком — высота шапки (TB.heightMobile 56, с фичевой кромкой 58) не растёт.
-  const subtitleRow = (hero: boolean): ReactNode => {
-    if (feature) return <div style={{ marginTop: hero ? 3 : 1, minWidth: 0 }}>{feature.subtitle}</div>;
-    return metaLine(hero, turnLive);
-  };
+  const subtitleRow = (hero: boolean): ReactNode => metaLine(hero, turnLive);
 
   // Слот идентичности слева: стек участников (группа), аватар персоны, иначе пусто.
   // В hero у персоны — фото скруглённым квадратом с чётким краем (вариант A).
@@ -1915,17 +1945,44 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         <div style={{ display: 'flex', alignItems: 'center', gap: hero ? 8 : 6, minWidth: 0 }}>
           {/* Значок темы — атрибут чата, а заголовок теперь всегда имя чата */}
           <ChatTopicIcon topic={session.topic} size={hero ? 20 : 15} />
-          <div
-            data-testid="chat-title"
-            title={titleText}
-            style={{
-              fontFamily: FONT.serif, fontSize: hero ? 28 : 16, fontWeight: hero ? 500 : 600,
-              color: titleColor, letterSpacing: '-0.01em', lineHeight: hero ? 1.25 : 1.3,
-              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
-            }}
-          >
-            {titleText}
-          </div>
+          {titleFeature ? (
+            /* Ф2 (Д4): заголовок ключевого чата — ссылка на страницу фичи: Enter/тап
+               открывает её без поповера. Тач-цель ≥40 создаётся паддингом с компенсирующим
+               маргином (тот же приём, что аватар идентичности): раскладка не растёт.
+               На мобиле заголовок живёт внутри тач-зоны переключателя чатов — клик по
+               ссылке гасится (stopPropagation), шторка остаётся своей зоне (соседние цели,
+               не вложенные). Полное имя — в aria (title не дублирует: макет v4). */
+            <button
+              ref={titleElRef}
+              type="button"
+              className={TITLE_LINK_CLASS}
+              data-testid="chat-title"
+              aria-label={titleFeature.ariaLabel}
+              onClick={e => { e.stopPropagation(); titleFeature.open(); }}
+              style={{
+                appearance: 'none', border: 'none', background: 'none', cursor: 'pointer',
+                font: 'inherit', textAlign: 'left',
+                padding: `10px 0`, margin: `-10px 0`, boxSizing: 'border-box', minHeight: TB.iconHitMobile,
+                fontFamily: FONT.serif, fontSize: hero ? 28 : 16, fontWeight: hero ? 500 : 600,
+                color: titleColor, letterSpacing: '-0.01em', lineHeight: hero ? 1.25 : 1.3,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
+              }}
+            >
+              {titleText}
+            </button>
+          ) : (
+            <div
+              data-testid="chat-title"
+              title={titleText}
+              style={{
+                fontFamily: FONT.serif, fontSize: hero ? 28 : 16, fontWeight: hero ? 500 : 600,
+                color: titleColor, letterSpacing: '-0.01em', lineHeight: hero ? 1.25 : 1.3,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
+              }}
+            >
+              {titleText}
+            </div>
+          )}
         </div>
         {subtitleRow(hero)}
       </div>
@@ -2132,9 +2189,30 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // Отказ бэка «только автор» (устаревшая роль на клиенте) показываем текстом ответа
   const failToast = (title: string, fallback: string) => (e: unknown) =>
     showToast(title, isNotChatAuthorError(e) ? (e as Error).message : fallback, 'info');
+  // Ф2 (Д4, правило 3 + R-Б1): ключевой чат фичи переименовывает ФИЧУ — заголовок и
+  // имя одной правды. Одна подтверждённая команда {chatId, featureId, expectedTitle,
+  // title}; expectedTitle — текущее показанное имя (оптимистичная версия). Отказы
+  // различаются по коду бэка и не смешиваются: 409 feature_title_conflict — имя
+  // изменилось («обновите»), 400 invalid_feature_title — недопустимое имя,
+  // 409 feature_chat_not_bound — этот чат не ключевой. 403/404 — общий текст команды.
+  const RENAME_FEATURE_TEXTS: Record<string, string> = {
+    feature_title_conflict: 'Название фичи уже изменилось — обновите и повторите',
+    invalid_feature_title: 'Недопустимое имя',
+    feature_chat_not_bound: 'Имя фичи меняется только из её однозначного ключевого чата',
+  };
   const saveRename = () => {
     const next = (renameDialog ?? '').trim();
     setRenameDialog(null);
+    if (titleFeature) {
+      if (!next || next === titleFeature.name) return;
+      void api.tasks.renameFeatureTitle(titleFeature.featureId, {
+        chatId: session.id, expectedTitle: titleFeature.name, title: next,
+      }).catch(e => {
+        const code = (e as { body?: { code?: string } })?.body?.code;
+        showToast('Название фичи', (code && RENAME_FEATURE_TEXTS[code]) || 'Не удалось переименовать фичу', 'info');
+      });
+      return;
+    }
     if (!next || next === (session.name ?? '')) return;
     void updateChatFields(session, { name: next })
       .then(s => onSessionUpdated?.(s))
@@ -2143,7 +2221,9 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   const runAction = (key: ChatActionKey, anchor?: DOMRect) => {
     if (actionDenied(key)) return;
     switch (key) {
-      case 'rename': setRenameDialog(session.name ?? ''); break;
+      // Ключевой чат: поле открывается текущим именем фичи (его показывает заголовок) —
+      // expectedTitle команды сверяется с ним же.
+      case 'rename': setRenameDialog(titleFeature ? titleFeature.name : (session.name ?? '')); break;
       case 'pin':
         void api.chats.update(session.id, { pinned: !session.isPinned })
           .then(s => onSessionUpdated?.(s))
@@ -2544,17 +2624,24 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       {renameDialog !== null && (
         <Modal
           width={MODAL_W.form}
-          title="Переименовать чат"
+          // Ф2 (Д4, правило 3): в ключевом чате действие меняет фичу — это явно и в
+          // заголовке, и в пояснении, и в кнопке («Переименовать фичу»).
+          title={titleFeature ? 'Переименовать фичу' : 'Переименовать чат'}
           onClose={() => setRenameDialog(null)}
           footer={
             <ModalActions
-              confirmLabel="Сохранить"
+              confirmLabel={titleFeature ? 'Переименовать фичу' : 'Сохранить'}
               confirmDisabled={!renameDialog.trim()}
               onConfirm={saveRename}
               onCancel={() => setRenameDialog(null)}
             />
           }
         >
+          {titleFeature && (
+            <p style={{ margin: '0 0 10px', fontSize: 12.5, color: C.textSecondary, lineHeight: 1.45 }}>
+              Изменится имя фичи и её ключевого чата.
+            </p>
+          )}
           {/* Enter сохраняет, Esc закрывает — в диалоге с кнопкой «Сохранить»
               клавиша обязана делать то же, что кнопка */}
           <TextField
@@ -2563,7 +2650,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
             onChange={setRenameDialog}
             onEnter={saveRename}
             onEscape={() => setRenameDialog(null)}
-            title="Название чата"
+            title={titleFeature ? 'Название фичи' : 'Название чата'}
           />
         </Modal>
       )}

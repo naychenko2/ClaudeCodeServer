@@ -55,7 +55,7 @@ import { navPush, navReplace, parseHash, getNav, type NavSnapshot } from '../lib
 import { FeatureCenter } from '../components/feature/FeatureCenter';
 import type { FeaturePageBackTarget } from '../components/feature/FeaturePage';
 import { recordBackNav, clearBackNav, getBackNav } from '../lib/featureBackNav';
-import { focusFeatureStage, setFeaturePageTab } from '../lib/featurePage';
+import { focusFeatureStage, setFeaturePageTab, requestFeatureTitleFocus } from '../lib/featurePage';
 import { centerFingerprint as computeCenterFingerprint } from '../lib/centerOccupancy';
 import type { CenterOccupancy } from '../lib/centerOccupancy';
 import { useFeature, FLAGS } from '../lib/featureFlags';
@@ -2507,6 +2507,9 @@ const windowWidth = useWindowWidth();
         setFeaturePageTab('timeline');
         focusFeatureStage(d.stage);
       }
+      // Ф2 (Д4): открыли страницу из чата (ссылки шапки или «К фиче») — фокус на её
+      // заголовке; применяет FeaturePageHero (one-shot, гасится при чтении).
+      if (d.fromChat) requestFeatureTitleFocus();
       // «Открыли» — в момент действия, даже повторное открытие той же фичи (seq, не вывод
       // из сравнения id): повторный «Фича →» возвращает страницу поверх ранее открытого файла.
       setFeatureOpenedAt(bumpOpenSeq());

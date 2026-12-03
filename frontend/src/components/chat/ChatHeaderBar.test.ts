@@ -63,12 +63,16 @@ function render(over: Record<string, unknown>): string {
   return renderToStaticMarkup(createElement(ChatHeaderBar, { ...base, ...over }));
 }
 
-// Три части фичи — маркеры вместо настоящих (их рисует FeatureChatCard, тут важно ЧТО и ГДЕ).
-const sub = createElement('span', { 'data-testid': 'feature-sub' }, 'строка фичи');
+// Части фичи — маркеры вместо настоящих (их рисует FeatureChatCard, тут важно ЧТО и ГДЕ).
+const metaNode = createElement('span', { 'data-testid': 'feature-meta' }, 'ссылка на фичу');
 const edge = createElement('i', { 'data-testid': 'feature-edge' });
 const alarm = createElement('b', { 'data-testid': 'feature-alarm' }, 'Ответить');
-const parts = (over: Partial<{ subtitle: unknown; edge: unknown; alarm: unknown }> = {}) =>
-  ({ subtitle: sub, edge, alarm, ...over });
+const titleFeature = {
+  name: 'Имя фичи из keyChat', featureId: 'f1', projectId: 'p1',
+  ariaLabel: 'Фича «Имя фичи из keyChat» — ключевой чат фичи, открыть страницу фичи. Состояние: идёт', open: () => {},
+};
+const parts = (over: Partial<{ titleFeature: unknown; metaLink: unknown; edge: unknown; alarm: unknown }> = {}) =>
+  ({ titleFeature: null, metaLink: { node: metaNode, title: 'Моя фича', hasCycle: false }, edge, alarm, ...over });
 
 describe('ChatHeaderBar: фича как часть шапки', () => {
   it('без фичи: ни кромки, ни частей фичи — ответ это один тулбар со своей линией', () => {
@@ -90,9 +94,9 @@ describe('ChatHeaderBar: фича как часть шапки', () => {
     expect(rootStyle(html)).toContain(SCROLL_LINE);
   });
 
-  it('с фичей: строка на месте подзаголовка, кромка-трекер под тулбаром, тревога в правом кластере; своей линии у тулбара нет', () => {
+  it('с фичей: тихая ссылка в мета-строке, кромка-трекер под тулбаром, тревога в правом кластере; своей линии у тулбара нет', () => {
     const html = render({ scrolled: true, feature: parts() });
-    expect(html).toContain('data-testid="feature-sub"');
+    expect(html).toContain('data-testid="feature-meta"');
     expect(html).toContain('data-testid="feature-alarm"');
     expect(html).toContain('data-testid="chat-feature-edge"');
     expect(html).not.toContain('chat-feature-bar'); // отдельной полосы больше нет
@@ -100,29 +104,38 @@ describe('ChatHeaderBar: фича как часть шапки', () => {
     expect(style).toContain('border-bottom:none');
     expect(style).not.toContain(SCROLL_LINE);
     // Кромка идёт ПОСЛЕ тулбара (нижняя кромка шапки), а не внутри него.
-    expect(html.indexOf('data-testid="chat-feature-edge"')).toBeGreaterThan(html.indexOf('data-testid="feature-sub"'));
+    expect(html.indexOf('data-testid="chat-feature-edge"')).toBeGreaterThan(html.indexOf('data-testid="feature-meta"'));
     expect(html.indexOf('data-testid="chat-feature-edge"')).toBeGreaterThan(html.indexOf('data-testid="feature-alarm"'));
   });
 
-  it('закрытая фича (кромки нет): строка есть, а обычная линия шапки при прокрутке остаётся', () => {
+  it('кромки нет (edge=null): обычная линия шапки при прокрутке остаётся', () => {
     const html = render({ scrolled: true, feature: parts({ edge: null, alarm: null }) });
-    expect(html).toContain('data-testid="feature-sub"');
+    expect(html).toContain('data-testid="feature-meta"');
     expect(html).not.toContain('chat-feature-edge');
     expect(rootStyle(html)).toContain(SCROLL_LINE);
   });
 
-  it('строка фичи заменяет мета-подзаголовок (метки агента и пр.): у чата без фичи они на месте', () => {
+  it('мета чата фичи — ordinary: ссылка стоит В НЕЙ рядом со служебными метками, а не заменяет их', () => {
     const agent = { name: 'Агент-Икс', color: 'blue' };
-    expect(render({ agent })).toContain('Агент-Икс');
     const html = render({ agent, feature: parts() });
-    expect(html).not.toContain('Агент-Икс');
-    expect(html).toContain('feature-sub');
+    expect(html, 'метка агента не вытеснена фичей').toContain('Агент-Икс');
+    expect(html).toContain('feature-meta');
   });
 
-  it('остров (hero) с фичей: кромка внутри колонки шапки вместо её линии, строка и тревога на местах', () => {
+  it('ключевой чат: заголовок — имя фичи со ссылкой и полным aria; тихой ссылки в мете нет (дубль)', () => {
+    const titleOf = (html: string) => /data-testid="chat-title"[^>]*>([^<]*)</.exec(html)?.[1] ?? null;
+    const html = render({ session: { ...session, name: 'Имя чата' }, feature: parts({ titleFeature, metaLink: null }) });
+    expect(titleOf(html), 'заголовок остался именем чата').toBe('Имя фичи из keyChat');
+    expect(html).toContain('aria-label="Фича «Имя фичи из keyChat» — ключевой чат фичи');
+    expect(html, 'тихой ссылки в ключевом чате нет').not.toContain('feature-meta');
+    // Обычный чат (titleFeature=null) — заголовок именем чата, без ссылки-заголовка.
+    expect(titleOf(render({ session: { ...session, name: 'Имя чата' }, feature: parts() }))).toBe('Имя чата');
+  });
+
+  it('остров (hero) с фичей: кромка внутри колонки шапки вместо её линии, ссылка и тревога на местах', () => {
     const html = render({ island: true, scrolled: true, feature: parts() });
     expect(html).toContain('data-testid="chat-feature-edge"');
-    expect(html).toContain('data-testid="feature-sub"');
+    expect(html).toContain('data-testid="feature-meta"');
     expect(html).toContain('data-testid="feature-alarm"');
     expect(rootStyle(html)).toContain('border-bottom:none');
   });

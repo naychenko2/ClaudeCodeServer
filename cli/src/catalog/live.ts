@@ -64,10 +64,16 @@ export class CatalogLive {
   readonly #token: string;
   readonly #userId: string;
 
-  /** Выбранный проект (ContextStore владеет выбором; здесь только его значение). */
-  #currentProjectId: string | null = null;
+  /** Последний запрошенный проект (ContextStore владеет выбором; здесь только его значение). */
+  #requestedProjectId: string | null = null;
   /** Членство в project-группе, реально установленное на текущем соединении. */
   #joinedProjectId: string | null = null;
+  /**
+   * Проект чьего join вызов ещё в полёте (послан, не подтверждён). Новый выбор
+   * помечает его отменённым; свою группу отменяет её собственное подтверждение —
+   * позднее подтверждение отменённого выбора не перетирает учёт подписки.
+   */
+  #pendingProjectId: string | null = null;
   /** Scope с активным окном «join … снимок»: их события идут в буфер, не в store. */
   #buffering = new Set<string>();
   #buffer = new Map<string, LiveMessage[]>();
@@ -108,26 +114,46 @@ export class CatalogLive {
   }
 
   /**
-   * Смена выбранного проекта: Leave старого, Join нового, REST-сверка нового scope
-   * по новому epoch. ОтказLeave не блокирует вход в новый проект: чужая группа на
-   * чужом соединении не причина не показывать выбранный.
+   * Смена выбранного проекта: Leave прежнего (или отменяемого), Join нового, REST-сверка
+   * нового scope по новому epoch. ОтказLeave не блокирует вход в новый проект: чужая
+   * группа на чужом соединении не причина не показывать выбранный.
+   *
+   * Одна очередь на все пути выбора (диалог /projects и явная /use идут через этот
+   * метод): пока join прежнего выбора в полёте, новый выбор не трогает его группу —
+   * своё подтверждение прежний вызов видит уже отменённым и опускает её сам, ровно
+   * один раз: позднее подтверждение не перетирает учёт подписки и не перечитывает
+   * свой scope.
    */
   async setProject(projectId: string | null): Promise<void> {
-    if (projectId === this.#currentProjectId) return;
+    if (projectId === this.#requestedProjectId) return;
+    // Отменяется только подтверждённая группа: незавершённый join прежнего выбора
+    // опустит своё же подтверждение (ниже) — второго leave той же группы не будет.
     if (this.#joinedProjectId !== null) {
-      try {
-        await this.#hub.leaveProject(this.#joinedProjectId);
-      } catch {
-        // Отказ old-группы не отменяет новый выбор.
-      }
+      await this.#leaveProject(this.#joinedProjectId);
       this.#joinedProjectId = null;
     }
-    this.#currentProjectId = projectId;
+    this.#requestedProjectId = projectId;
     if (projectId !== null) {
-      await this.#hub.joinProject(projectId);
+      this.#pendingProjectId = projectId;
+      try {
+        // Отказ join — прежний наружу: вызывающий пишет его существующим
+        // reportCommandError; группа при этом не считается подписанной.
+        await this.#hub.joinProject(projectId);
+      } finally {
+        if (this.#pendingProjectId === projectId) this.#pendingProjectId = null;
+      }
+      if (this.#requestedProjectId !== projectId) {
+        // Выбор сменился, пока этот join был в полёте: посланный вызов опустит
+        // свою группу сам — один leave, без записи в учёт и без своего снимка.
+        await this.#leaveProject(projectId);
+        return;
+      }
       this.#joinedProjectId = projectId;
+      await this.#loadScope(projectScopeKey(projectId));
+      return;
     }
-    await this.#loadScope(projectId === null ? PERSONAL_SCOPE_KEY : projectScopeKey(projectId));
+    this.#pendingProjectId = null;
+    await this.#loadScope(PERSONAL_SCOPE_KEY);
   }
 
   /** Явный refresh: новая загрузка своего epoch + пересчёт порядка. */
@@ -173,14 +199,14 @@ export class CatalogLive {
     await this.#hub.connect();
     // JoinUser — один раз на соединение: personal-чаты не меняются с каждой операцией.
     await this.#hub.joinUser(this.#userId);
-    if (this.#currentProjectId !== null) {
-      await this.#hub.joinProject(this.#currentProjectId);
-      this.#joinedProjectId = this.#currentProjectId;
+    if (this.#requestedProjectId !== null) {
+      const joined = await this.#joinProject(this.#requestedProjectId);
+      if (joined) this.#joinedProjectId = this.#requestedProjectId;
     }
     await this.#loadProjects();
     await this.#loadScope(PERSONAL_SCOPE_KEY);
-    if (this.#currentProjectId !== null) {
-      await this.#loadScope(projectScopeKey(this.#currentProjectId));
+    if (this.#requestedProjectId !== null) {
+      await this.#loadScope(projectScopeKey(this.#requestedProjectId));
     }
   }
 
@@ -253,7 +279,7 @@ export class CatalogLive {
     const sessionId = sessionIdOf(message);
     const known = sessionId.length > 0 ? this.#store.chat(sessionId) : undefined;
     if (known) return scopeKeyOfProjectId(known.projectId);
-    return this.#currentProjectId === null ? PERSONAL_SCOPE_KEY : projectScopeKey(this.#currentProjectId);
+    return this.#requestedProjectId === null ? PERSONAL_SCOPE_KEY : projectScopeKey(this.#requestedProjectId);
   }
 
   #applyEvent(message: LiveMessage, scopeKey: string): void {
@@ -295,7 +321,26 @@ export class CatalogLive {
   }
 
   #currentScopeKey(): string {
-    return this.#currentProjectId === null ? PERSONAL_SCOPE_KEY : projectScopeKey(this.#currentProjectId);
+    return this.#requestedProjectId === null ? PERSONAL_SCOPE_KEY : projectScopeKey(this.#requestedProjectId);
+  }
+
+  /** Join группы: подтверждение — true, отказ — false (отказанная группа не считается подписанной). */
+  async #joinProject(projectId: string): Promise<boolean> {
+    try {
+      await this.#hub.joinProject(projectId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Leave группы: отказ чужой группы не меняет учёт — группа не считается подписанной. */
+  async #leaveProject(projectId: string): Promise<void> {
+    try {
+      await this.#hub.leaveProject(projectId);
+    } catch {
+      // Отказ не отменяет новый выбор.
+    }
   }
 
   #scheduleReconcile(scopeKey: string): void {
@@ -316,9 +361,9 @@ export class CatalogLive {
     // мы не видели).
     try {
       await this.#hub.joinUser(this.#userId);
-      if (this.#currentProjectId !== null) {
-        await this.#hub.joinProject(this.#currentProjectId);
-        this.#joinedProjectId = this.#currentProjectId;
+      if (this.#requestedProjectId !== null) {
+        const joined = await this.#joinProject(this.#requestedProjectId);
+        this.#joinedProjectId = joined ? this.#requestedProjectId : null;
       }
     } catch {
       this.#store.invalidateAllLoaded();
@@ -326,8 +371,8 @@ export class CatalogLive {
     }
     await this.#loadProjects();
     await this.#loadScope(PERSONAL_SCOPE_KEY);
-    if (this.#currentProjectId !== null) {
-      await this.#loadScope(projectScopeKey(this.#currentProjectId));
+    if (this.#requestedProjectId !== null) {
+      await this.#loadScope(projectScopeKey(this.#requestedProjectId));
     }
     for (const scopeKey of this.#store.scopeKeys()) {
       const state = this.#store.scopeState(scopeKey);

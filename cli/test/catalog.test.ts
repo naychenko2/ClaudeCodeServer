@@ -270,6 +270,52 @@ test('Каталог: выбранный проект — Join после сме
   assert.equal(api.count('project:p-2'), 1);
 });
 
+test('Каталог: гонка смены области — поздний Join отменённого выбора не перетирает подписку', async () => {
+  // Проба ревьюера финала ffce1917, та же, что воспроизводилась на экране с живым
+  // транспортом: первый выбор («пункт /projects») держит JoinProject на транспорте,
+  // второй выбор («явная /use») идёт, не дожидаясь первого; подтверждение первого
+  // приходит позднее. Измеряется учёт подписки: после последнего выбора контекст и
+  // фактическая подписка совпадают, лишние leave одного проекта схлопнуты.
+  const { live, hub, api, store } = makeLive();
+  api.projects = [projectDto('p-1', 'проект один'), projectDto('p-2', 'проект два')];
+  api.chatsByProject.set('p-1', [chatDto('c-1', { projectId: 'p-1' })]);
+  api.chatsByProject.set('p-2', [chatDto('c-2', { projectId: 'p-2' })]);
+  await live.start();
+
+  // Первый выбор: join p-2 держится гейтом транспорта. Гейт по имени вызова снимается
+  // сразу после старта вызова — следующий join той же группы (если бы он случился)
+  // уже не держится: в полёте остаётся ровно этот.
+  const gate = new Deferred();
+  hub.gates.set('joinProject:p-2', gate.promise);
+  const first = live.setProject('p-2');
+  await tick();
+  hub.gates.delete('joinProject:p-2');
+
+  // Второй выбор — другим путём, без ожидания первого.
+  await live.setProject('p-1');
+  // Отпускание первого: его подтверждение — позднее.
+  gate.resolve();
+  await first;
+  // Выход в «Личное».
+  await live.setProject(null);
+
+  // Порядок и состав журнала членства — точные: отмена отменённого выбора — одна
+  // (её собственное подтверждение), без второго leave и без возобновления подписки;
+  // подписанного p-1 никто не бросил незакрытым.
+  assert.deepEqual(
+    hub.calls.filter((call) => call.startsWith('joinProject') || call.startsWith('leaveProject')),
+    ['joinProject:p-2', 'joinProject:p-1', 'leaveProject:p-2', 'leaveProject:p-1'],
+    'учёт подписки не совпал с последним выбором',
+  );
+  // Подписка p-1 жила ровно между своим join и своим leave: подтверждение p-2 его не трогало.
+  assert.ok(hub.calls.indexOf('joinProject:p-1') < hub.calls.indexOf('leaveProject:p-1'));
+  // Область следует за выбором, а не за поздним подтверждением: снимок p-2 после
+  // второго выбора не перечитывался, личные чаты — загружены (выход в «Личное»).
+  assert.equal(api.count('project:p-2'), 0, 'отменённый выбор перечитал свой scope');
+  assert.ok(api.calls.includes('personal'), 'выход в «Личное» не загрузил personal');
+  assert.deepEqual(store.chatsOf(projectScopeKey('p-1')), ['c-1']);
+});
+
 // ── снимок + буфер ───────────────────────────────────────────────────────────
 
 test('Каталог: события окна «join … снимок» буферизуются и применяются поверх снимка', async () => {

@@ -66,9 +66,15 @@ export function Tabs<T extends string>({ value, items, onChange, ariaLabel, tran
       role="tablist"
       aria-label={ariaLabel}
       className={className}
+      // Низ — запас SP.sm под кольцо фокуса (дефект 01a1af3e): у scroll-контейнера
+      // (overflow-x:auto) обрезка идёт по padding-краю, при нижнем padding 0 нижние
+      // 4 px кольца вкладки срезались (замер Веры: запас 1 px, снизу видно 2 px).
+      // Линия полосы — на вызывающем (у полосы фичи и экрана этапа она уже есть на
+      // обёртке, окно настроек ребёнка обёртывает свою): здесь она легла бы в 1 px
+      // от нижнего края вкладки и срезала бы кольцо.
       style={{
-        display: 'flex', gap: SP.xxs, padding: `${SP.xs}px ${SP.sm}px 0`,
-        background: transparent ? 'transparent' : C.bgInset, borderBottom: `1px solid ${C.borderLight}`,
+        display: 'flex', gap: SP.xxs, padding: `${SP.xs}px ${SP.sm}px ${SP.sm}px`,
+        background: transparent ? 'transparent' : C.bgInset,
         overflowX: 'auto',
       }}
     >

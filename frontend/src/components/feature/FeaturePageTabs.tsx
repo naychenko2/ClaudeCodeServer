@@ -12,7 +12,9 @@ import { FEATURE_MAIN_TAB_LABEL, type FeatureMainTab } from '../../lib/featurePa
 // есть только у «Материалов».
 //
 // Полоса липкая к верху тела (R-7: zIndex 1 в собственном контексте наложения
-// страницы), фон bgWhite, линия снизу borderLight, горизонтальная прокрутка БЕЗ
+// страницы), фон bgWhite, линия снизу borderLight — она на этой обёртке, не на
+// ките (01a1af3e: линия кита легла бы в 1 px от края вкладки и срезала бы кольцо
+// фокуса; кит даёт под вкладками запас SP.sm), горизонтальная прокрутка БЕЗ
 // полосы (класс-инжект). На 360 активная вкладка докручивается в видимость.
 const NO_SB_CLASS = 'cc-feature-page-tabs';
 if (typeof document !== 'undefined' && !document.getElementById('cc-feature-page-tabs-style')) {

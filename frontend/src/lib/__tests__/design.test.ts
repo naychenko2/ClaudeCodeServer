@@ -73,5 +73,22 @@ describe('focus-ring (--shadow-focus)', () => {
         expect(ratio, `${name}: контраст ядра ${core} к ${bgName} ${bg}`).toBeGreaterThanOrEqual(3);
       }
     });
+
+    // Кольцо на accent-заполненном контроле (включённый Toggle, замер e9f3f875):
+    // обычное ядро на своём accent-фоне — 1.00 (тёмная) / 1.59 (светлая). На accent-фоне
+    // ядро — один из фонов темы (карточки/«белого» поля), его контраст к accent ≥3:1.
+    it(`${name}: кольцо на accent-фоне — ядро цветом фона темы, контраст к accent ≥3:1`, () => {
+      const m = block.match(/--shadow-focus-on-accent:\s*0 0 0 2px (#[0-9A-Fa-f]{6}),\s*0 0 0 (\d+)px ([^;]+);/);
+      expect(m, `${name}: accent-вариант кольца — сплошное ядро + ореол`).not.toBeNull();
+      const core = m![1];
+      const outer = Number(m![2]);
+      expect(outer, `${name}: наружный радиус accent-кольца`).toBeLessThanOrEqual(4);
+      const bgs = ['--c-bg-card', '--c-bg-white'].map((n) => block.match(new RegExp(`${n}:\\s*(#[0-9A-Fa-f]{6})`))?.[1]);
+      const accent = block.match(/--c-accent:\s*(#[0-9A-Fa-f]{6})/)?.[1];
+      expect(bgs.every(Boolean) && accent, `${name}: фоны и accent темы`).toBeTruthy();
+      expect(bgs, `${name}: ядро accent-кольца — фон темы (карточки/белого поля)`).toContain(core);
+      const ratio = contrast(core, accent!);
+      expect(ratio, `${name}: контраст ядра ${core} к accent ${accent}`).toBeGreaterThanOrEqual(3);
+    });
   }
 });

@@ -162,6 +162,7 @@ export const SP = {
 // Значения — CSS-переменные (theme.css): на тёмной теме тени усилены.
 export const SHADOW = {
   focus:    'var(--shadow-focus)',      // focus-ring контролов
+  focusOnAccent: 'var(--shadow-focus-on-accent)', // focus-ring на accent-заполненном контроле (включённый Toggle): ядро — фон темы, контрастно к accent
   focusDanger: 'var(--shadow-focus-danger)', // focus-ring ошибочного поля (цвет danger)
   card:     'var(--shadow-card)',       // лёгкая тень карточек
   selected: 'var(--shadow-selected)',   // кольцо выбранной карточки или строки (акцентная подсветка)

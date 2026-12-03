@@ -5,7 +5,7 @@
 // Возврат на главную БЕЗ перезагрузки: полоса показывает прежнее «Оплата завтра» —
 // человек только что отметил оплату, а полоса всё ещё требует её подтвердить.
 
-import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { test, expect, type APIRequestContext } from '@playwright/test';
 import { api, type Api } from './helpers';
 
 const BASE = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:5500';

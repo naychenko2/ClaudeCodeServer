@@ -4,7 +4,7 @@
 //  • claude — растущая утилизация: пересечение 100 % наступает до сброса → «Предел ≈ …»;
 //  • qa2 — плоская утилизация: хватит до сброса → «Предел» быть НЕ должно.
 
-import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { test, expect, type APIRequestContext } from '@playwright/test';
 import { api, type Api } from './helpers';
 import path from 'node:path';
 
@@ -61,7 +61,6 @@ test('график окна: пересечение → «Предел», хва
   await page.waitForTimeout(2500);
 
   // Карточка «QA Claude» — растущий график: «Предел ≈ …» есть.
-  const claudeCard = page.locator('div').filter({ hasText: 'QA Claude' }).last();
   await expect(page.getByText('QA Claude', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
   const limitCount = await page.getByText(/^Предел ≈/).count();
   console.log('ЧИСЛО «Предел ≈» НА РАЗДЕЛЕ:', limitCount);

@@ -139,7 +139,6 @@ test('1. Планы: создание, правка, «Оплачено — но
   await expect(dialog).toBeHidden({ timeout: 20_000 });
 
   // Строка плана видна: имя, кнопка «Изменить».
-  const row = page.locator('div').filter({ hasText: /^QA-провайдер/ }).last();
   await expect(page.getByText('QA-провайдер', { exact: true }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Изменить', exact: true }).first()).toBeVisible();
   await page.screenshot({ path: path.join(SHOTS, '01-plans-created.png'), fullPage: false });
@@ -173,7 +172,7 @@ test('1. Планы: создание, правка, «Оплачено — но
   await expect(close).toBeHidden({ timeout: 20_000 });
 
   // Дата оплаты сдвинулась на период (завтра + месяц).
-  const plans = await client.get<{ plans: Array<{ nextPaymentDate: string }> }>('/api/usage/plans');
+  const plans = await client.get<{ plans: Array<{ key: string; nextPaymentDate: string }> }>('/api/usage/plans');
   const plan = plans.plans.find(p => p.key === 'qa');
   expect(plan, 'план провайдера остался в срезе').toBeTruthy();
   expect(plan!.nextPaymentDate, 'дата оплаты сдвинулась').not.toBe(utcTomorrow());

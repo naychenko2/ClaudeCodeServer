@@ -16,7 +16,6 @@ import { act } from 'react';
 import { createElement } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { FeatureStatsTab, MORE_OPEN_KEY } from './FeatureStatsTab';
-import { FeatureTimelineTab } from './FeatureTimelineTab';
 import {
   formatDuration, formatClock, formatDateTime, kindLabel, kindBackground,
   buildTimelineModel, nowFraction, nowCompressedFraction, PAUSE_BREAK_MIN,

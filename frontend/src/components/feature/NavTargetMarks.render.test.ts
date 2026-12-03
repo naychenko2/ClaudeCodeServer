@@ -8,8 +8,7 @@
 //   C — чат живой,  задача ЗАКРЫТА   → только «задача закрыта».
 // Разведённые строки ловят оба дефекта по отдельности (A/B/C не дают «всё или ничего»).
 //
-// Места: Хронология (исполнители этапов · меню карточек «Производства», W4-2F3),
-// Чаты (живые · архивные), Шаги, События,
+// Места: Чаты (живые · архивные), Шаги, События,
 // Статистика (кнопки задач · «Дольше всех» · разрез), Планы (читалка · макет), тревога
 // страницы (FeaturePageAlert). (F2: попап/панель и шторка из чата убраны.)
 //
@@ -22,7 +21,6 @@
 import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { FeatureTimelineTab } from './FeatureTimelineTab';
 import { FeatureChatsTab } from './FeatureChatsTab';
 import { FeatureTasksTab } from './FeatureTasksTab';
 import { FeatureEventsTab } from './FeatureEventsTab';
@@ -195,73 +193,8 @@ afterEach(() => {
   uninstallFakeDom();
 });
 
-// Компактная карточка свёрнута: кнопка кода с меню живёт в раскрытой части — сначала раскрываем.
-function openCardMenu(c: N, stepRef: string) {
-  act(() => { (reactProps(byId(c, `prod-card-${stepRef}`)[0] as never)!.onClick as () => void)(); });
-  act(() => { (reactProps(byId(c, `prod-code-${stepRef}`)[0] as never)!.onClick as () => void)(); });
-}
-
-// ═══ Хронология ══════════════════════════════════════════════════════════════
-// «Производство» — лента карточек (W4-2F3): строки исполнителей остаются в других
-// этапах, переходы шага живут в меню карточки («старт · чат · задача») — пометки
-// проверяются там.
-describe('пометки: Хронология', () => {
-  const EXEC = [
-    ex('t-a', 'Ш1', 'c-live', false, 'running'),
-    ex('t-b', 'Ш2', 'c-arch', true, 'running'),
-    ex('t-c', 'Ш3', 'c-live', false, 'done'),
-  ];
-
-  it('исполнители этапа «Ревью»: A / B / C из данных run (без marks — из самого агрегата)', () => {
-    const run = mkRun({
-      stages: [
-        { key: 'prod', state: 'active', tone: 'run', passes: 1, taskIds: ['t-a', 't-b', 't-c'], rounds: [],
-          firstStartedAt: null, lastCompletedAt: null, barEnd: null, approxMinutes: 0, overlapsActive: false, executors: EXEC },
-        { key: 'review', state: 'active', tone: 'run', passes: 0, taskIds: [], rounds: [],
-          firstStartedAt: null, lastCompletedAt: null, barEnd: null, approxMinutes: 0, overlapsActive: false, executors: EXEC },
-      ],
-    });
-    const c = render(createElement(FeatureTimelineTab, { run }));
-    // «Производство» раскрыто (текущий): строк исполнителей там нет — лента карточек,
-    // по одной карточке на цепочку.
-    const prodBody = byId(c, 'timeline-stage-body-prod')[0];
-    expect(byId(prodBody, 'timeline-executor').length).toBe(0);
-    expect(byId(prodBody, 'prod-card-Ш1').length + byId(prodBody, 'prod-card-Ш2').length + byId(prodBody, 'prod-card-Ш3').length).toBe(3);
-    // «Ревью» открываем кликом (один этап за раз) — строки исполнителей здесь.
-    act(() => { (reactProps(byId(c, 'timeline-stage-header-review')[0] as never)!.onClick as () => void)(); });
-    const rows = byId(byId(c, 'timeline-stage-body-review')[0], 'timeline-executor');
-    expect(rows.length).toBe(3);
-    expectFlags(rows[0], A, 'исполнитель Ш1');
-    expectFlags(rows[1], B, 'исполнитель Ш2');
-    expectFlags(rows[2], C, 'исполнитель Ш3');
-  });
-
-  it('меню карточки: «чат» помечен «в архиве» (чат шага архивный в агрегате)', () => {
-    const c = render(createElement(FeatureTimelineTab, { run: mkRun() }));
-    // Ш2: чат шага c-arch — chatArchived исполнителя в агрегате.
-    openCardMenu(c, 'Ш2');
-    const body = (globalThis as { document: { body: never } }).document.body as N;
-    expect(textOf(byId(body, 'prod-menu-chat')[0]).includes('в архиве'), 'Ш2: видимое «в архиве»').toBe(true);
-  });
-
-  it('меню карточки: «задача» помечена «закрыта» (задача шага done)', () => {
-    const c = render(createElement(FeatureTimelineTab, { run: mkRun() }));
-    // Ш3: задача шага t-c — status done → «закрыта».
-    openCardMenu(c, 'Ш3');
-    const body = (globalThis as { document: { body: never } }).document.body as N;
-    expect(textOf(byId(body, 'prod-menu-task')[0]).includes('закрыта'), 'Ш3: видимое «закрыта»').toBe(true);
-  });
-
-  it('marks из страницы (с chats) перекрывают расчёт по агрегату: чат без executors помечен по chats[]', () => {
-    // В агрегате c-extra не встречается — архивность известна только из chats страницы.
-    const run = mkRun({ stepChains: [chain('Ш1', 't-a', 'c-extra')] });
-    const marks = buildNavMarks(run, [chatLink('c-extra', 't-a', true)]);
-    const c = render(createElement(FeatureTimelineTab, { run, marks }));
-    openCardMenu(c, 'Ш1');
-    const body = (globalThis as { document: { body: never } }).document.body as N;
-    expect(textOf(byId(body, 'prod-menu-chat')[0]).includes('в архиве'), 'меню: «в архиве» по marks страницы').toBe(true);
-  });
-});
+// (Блок «Хронология» снят с мёртвой вкладкой: переходы «чат/задача» с пометками живут
+// в «Шагах», «Чатах», «Событиях», «Статистике» и «Планах» — их места проверяются ниже.)
 
 // ═══ Чаты ════════════════════════════════════════════════════════════════════
 describe('пометки: Чаты', () => {

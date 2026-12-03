@@ -54,7 +54,7 @@ function makeFixture(options: { blockOpen?: boolean; blockChats?: boolean; rejec
   const renderer = new TerminalRenderer(out, out);
   const live = new FakeLive(log, renderer);
   if (options.rejectSend === true) {
-    live.send = async (): Promise<void> => { throw new Error('сервер не принял сообщение'); };
+    live.send = async (): Promise<'started'> => { throw new Error('сервер не принял сообщение'); };
   }
 
   const fetchImpl: FetchImpl = () => Promise.resolve({
@@ -273,7 +273,7 @@ test('submitText: пустая строка — «empty», черновик не
 
 test('submitText: текст — черновик снят ДО отправки (тот же порядок, что у REPL: prefill видит пустую строку)', async () => {
   const f = makeFixture();
-  f.live.send = async (text: string): Promise<void> => { f.calls.order.push('send'); f.log.sends.push(text); };
+  f.live.send = async (text: string): Promise<'started'> => { f.calls.order.push('send'); f.log.sends.push(text); return 'started'; };
   const outcome = await f.actions.submitText('привет');
   assert.equal(outcome.kind, 'sent');
   assert.equal((outcome as Extract<SubmitOutcome, { kind: 'sent' }>).error, null);

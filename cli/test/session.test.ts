@@ -13,7 +13,7 @@ import { ApiClient, type FetchImpl } from '../src/api/client.ts';
 import type { SessionDto } from '../src/api/types.ts';
 import { parseLiveMessage, type LiveMessage, type PendingMessage } from '../src/protocol/serverMessages.ts';
 import type { StoredMessage } from '../src/protocol/storedMessages.ts';
-import { ChatSessionController, type LiveSessionEvents, TurnRegistry } from '../src/session/controller.ts';
+import { ChatSessionController, type InteractionKind, type LiveSessionEvents, type TurnEndInfo, TurnRegistry } from '../src/session/controller.ts';
 import type { SessionSnapshot } from '../src/session/snapshot.ts';
 import { type CommandContext, ContextStore, createCommandRegistry, reportCommandError } from '../src/terminal/commands.ts';
 import { DEFAULT_CHOICE_INDEX } from '../src/terminal/permissions.ts';
@@ -87,6 +87,10 @@ function makeHarness(options: {
    * на нём проверяется seeding полной истории при открытии и его конкурентность.
    */
   feedBackedOutput?: boolean;
+  /** Шов исхода хода (CLI-HL-2): тест собирает вызовы. */
+  onTurnEnd?: (info: TurnEndInfo) => void;
+  /** Шов «нужен человек» (CLI-HL-2): тест собирает вызовы. */
+  onInteractionRequired?: (kind: InteractionKind, detail: unknown) => void;
 } = {}): Harness {
   const hub = new FakeHub();
   const { renderer, out, errs } = makeRenderer();
@@ -127,6 +131,7 @@ function makeHarness(options: {
     api, token: 'Т', hub, renderer, turns, events: options.events, verbose: options.verbose ?? false,
     interruptAckTimeoutMs: options.interruptAckTimeoutMs, contextSource: options.contextSource,
     feedBackedOutput: options.feedBackedOutput,
+    onTurnEnd: options.onTurnEnd, onInteractionRequired: options.onInteractionRequired,
   });
   return { controller, hub, renderer, out, errs, fetchCalls, historyReads: () => reads, turns };
 }
@@ -1019,9 +1024,268 @@ test('S3b: unknown игнорируется, в --verbose печатается �
   assert.ok(verbose.out().includes('terminal_output'));
 });
 
-function resultFrame(): LiveMessage {
+// --- CLI-HL-2: швы headless-раннера — исход хода и «нужен человек» ---
+//
+// Оба шва аддитивны: без опций поведение контроллера прежнее (это же проверяют все
+// существующие тесты этого файла). Ровно один onTurnEnd на терминальный кадр:
+// 'result' побеждает отложенный 'exited' (тот же guard finalizedSeq, что у печати
+// итога); снятый ход (смена чата, chat_deleted, close) исхода не получает.
+
+test('CLI-HL-2 c1: result — ровно один onTurnEnd с subtype, durationMs и seq', async () => {
+  const ends: TurnEndInfo[] = [];
+  const h = makeHarness({ onTurnEnd: (info) => { ends.push(info); } });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+  const seq = h.controller.turnSeq();
+  h.hub.emit({ ...resultFrame(), durationMs: 1234 });
+  await tick();
+
+  assert.equal(ends.length, 1, 'onTurnEnd вызван не ровно один раз');
+  const info = ends[0]!;
+  assert.equal(info.kind, 'result', 'исход описан не как result');
+  if (info.kind === 'result') {
+    assert.equal(info.subtype, 'success', 'subtype потерян');
+    assert.equal(info.durationMs, 1234, 'durationMs не из result-кадра');
+    assert.equal(info.seq, seq, 'seq не соответствует номеру хода');
+  }
+});
+
+test('CLI-HL-2 c1: result затем exited — один onTurnEnd, result побеждает', async () => {
+  const ends: TurnEndInfo[] = [];
+  const h = makeHarness({ onTurnEnd: (info) => { ends.push(info); } });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+  h.hub.emit(resultFrame());
+  // Тот же ход догоняет exited: он не даёт второго исхода (тот же guard, что у печати).
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  await tick();
+
+  assert.equal(ends.length, 1, 'два терминальных кадра одного хода дали не один исход');
+  assert.equal(ends[0]!.kind, 'result', 'exited заменил успешный исход');
+});
+
+test('CLI-HL-2 c1: exited без result — kind exited с исходом Interrupt', async () => {
+  const ends: TurnEndInfo[] = [];
+  const h = makeHarness({ onTurnEnd: (info) => { ends.push(info); } });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+  const seq = h.controller.turnSeq();
+  // Хаб отвечает сразу: к моменту exited исход Interrupt уже известен ('accepted').
+  assert.equal(await h.controller.interrupt(), true);
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+
+  assert.equal(ends.length, 1, 'exited не дал исхода или дал его дважды');
+  const info = ends[0]!;
+  assert.equal(info.kind, 'exited', 'исход описан не как exited');
+  if (info.kind === 'exited') {
+    assert.equal(info.outcome, 'accepted', 'исход Interrupt не пронесён');
+    assert.equal(info.seq, seq, 'seq не соответствует номеру хода');
+  }
+});
+
+test('CLI-HL-2: exited без Interrupt — outcome null', async () => {
+  const ends: TurnEndInfo[] = [];
+  const h = makeHarness({ onTurnEnd: (info) => { ends.push(info); } });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+
+  assert.equal(ends.length, 1, 'самостоятельное падение не дало исхода');
+  const info = ends[0]!;
+  assert.equal(info.kind, 'exited');
+  if (info.kind === 'exited') assert.equal(info.outcome, null, 'несуществовавший Interrupt выдуман исходом');
+});
+
+test('CLI-HL-2: отказанная реплика (result без наблюдаемого хода) исхода не даёт', async () => {
+  // Закрытие отказа — кадры сервера раньше ответа хаба 'refused' (тот же сценарий, что
+  // S-CLI-REFUSED-1): итоговая строка не печатается, и исхода несуществовавшего хода
+  // нет — раннер знает его по исходу send 'refused'.
+  const ends: TurnEndInfo[] = [];
+  const h = makeHarness({ onTurnEnd: (info) => { ends.push(info); } });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.sendOutcome = 'refused';
+
+  const sending = h.controller.send('привет');
+  h.hub.emit({ type: 'error', sessionId: 's1', text: 'отказ', expectResultFollows: true, details: null, action: 'change-companion' });
+  h.hub.emit({ ...resultFrame(), subtype: 'error', durationMs: 0 });
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  assert.equal(await sending, 'refused', 'refused не вернулся исходом send');
+  await tick();
+
+  assert.equal(ends.length, 0, 'исход заявлен для хода, которого не было');
+});
+
+test('CLI-HL-2 c2: send возвращает исход по исходу хаба', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  assert.equal(await h.controller.send('раз'), 'started', 'started не вернулся исходом');
+  h.hub.sendOutcome = 'queued';
+  assert.equal(await h.controller.send('два'), 'queued', 'queued не вернулся исходом');
+  h.hub.sendOutcome = 'queued-preempted';
+  assert.equal(await h.controller.send('три'), 'queued-preempted', 'queued-preempted не вернулся исходом');
+  h.hub.sendOutcome = 'refused';
+  assert.equal(await h.controller.send('четыре'), 'refused', 'refused не вернулся исходом');
+});
+
+test('CLI-HL-2 c2: сбой транспорта — unknown без исключения и без unhandled rejection', async () => {
+  const h = makeHarness();
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.sendError = new Error('Нет связи с сервером: исход неизвестен.');
+
+  // Проброса наружу нет: await проходит, значение — 'unknown'.
+  assert.equal(await h.controller.send('проверка'), 'unknown', 'сбой транспорта не стал unknown');
+  assert.ok(h.out().includes('Исход отправки неизвестен'), 'строка предупреждения потеряна');
+  assert.equal(h.hub.count('send:'), 1);
+
+  // Пустой текст — отправки не было: тот же 'unknown' без обращения к хабу.
+  assert.equal(await h.controller.send('   '), 'unknown', 'пустой текст выдан не как отсутствие отправки');
+  assert.equal(h.hub.count('send:'), 1, 'пустой текст всё же ушёл на сервер');
+
+  // Без открытого чата — без проброса и без отправки.
+  const bare = makeHarness();
+  assert.equal(await bare.controller.send('без чата'), 'unknown', 'отправка без чата выбросила исключение');
+  assert.equal(bare.hub.count('send:'), 0, 'отправка без чата всё же ушла на сервер');
+});
+
+test('CLI-HL-2 c3: permission_request идёт колбэку, очередь молчит', async () => {
+  const calls: Array<{ kind: InteractionKind; detail: unknown }> = [];
+  const h = makeHarness({ onInteractionRequired: (kind, detail) => { calls.push({ kind, detail }); } });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  h.hub.emit({ type: 'permission_request', sessionId: 's1', requestId: 'req-hl', toolName: 'Bash', toolInput: { command: 'ls' } });
+
+  assert.equal(calls.length, 1, 'permission не дошёл до колбэка');
+  assert.equal(calls[0]!.kind, 'permission');
+  assert.deepEqual(calls[0]!.detail, { sessionId: 's1', requestId: 'req-hl', toolName: 'Bash', toolInput: { command: 'ls' } }, 'детали запроса потеряны');
+  // Карточки нет: очередь пуста, RespondPermission не уходил, диалога в ленте нет.
+  assert.equal(h.controller.snapshot().permissionCount, 0, 'разрешение всё же село в очередь');
+  assert.equal(h.controller.hasPendingPermission(), false);
+  assert.equal(h.hub.count('perm:'), 0, 'RespondPermission ушёл без человека');
+  assert.ok(!h.out().includes('Разрешение'), 'интерактивная карточка напечатана в headless-пути');
+});
+
+test('CLI-HL-2 c3: веб-интерактивные кадры дают свой kind вместо строки «Сервер ждёт решения»', async () => {
+  const calls: Array<{ kind: InteractionKind; detail: unknown }> = [];
+  const h = makeHarness({ onInteractionRequired: (kind, detail) => { calls.push({ kind, detail }); } });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+
+  const webOnly: LiveMessage[] = [
+    { type: 'ask_question', sessionId: 's1', toolUseId: 'q1', input: {} },
+    { type: 'plan_review', sessionId: 's1', requestId: 'p1', plan: 'план' },
+    { type: 'team_plan', sessionId: 's1', planId: 'tp1', plan: { id: 'tp1', request: '', summary: '', version: 1, assumptions: [], changes: [], intent: '', planFilePath: null, subtasks: [] }, resolved: false, approved: null, supersededBy: null },
+    { type: 'team_escalation', sessionId: 's1', escalationId: 'e1', kind: 'stop', title: 'Стоп', details: '', actions: [], taskId: null, wave: 1, resolved: false, chosenActionId: null, personaId: null, resolutionNote: null, taskTitle: null },
+    { type: 'provider_limit', sessionId: 's1', resetsAt: null, providers: [] },
+  ];
+  for (const message of webOnly) h.hub.emit(message);
+
+  assert.deepEqual(calls.map((c) => c.kind), ['question', 'plan', 'team', 'team', 'provider-limit'], 'вид интерактива не пронесён');
+  assert.equal(calls[0]!.detail, webOnly[0], 'detail не является исходным кадром');
+  assert.ok(!h.out().includes('Сервер ждёт решения'), 'веб-строка напечатана вместо колбэка');
+});
+
+test('CLI-HL-2: exited ждёт ответа Interrupt — settled даёт ровно один исход', async () => {
+  const ends: TurnEndInfo[] = [];
+  const h = makeHarness({ interruptAckTimeoutMs: 1_000, onTurnEnd: (info) => { ends.push(info); } });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+
+  const ack = deferred();
+  h.hub.interruptGates.push(ack.promise);
+  const interrupting = h.controller.interrupt();
+  await tick();
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  await tick();
+  assert.equal(ends.length, 0, 'исход дан до ответа на Interrupt');
+
+  ack.resolve();
+  await interrupting;
+  await tick();
+
+  assert.equal(ends.length, 1, 'settled Interrupt не дал исхода или дал его дважды');
+  assert.equal(ends[0]!.kind, 'exited');
+  if (ends[0]!.kind === 'exited') assert.equal(ends[0]!.outcome, 'accepted', 'исход Interrupt не дошёл до шва');
+});
+
+test('CLI-HL-2: chat_deleted снятого хода не даёт onTurnEnd', async () => {
+  // exited ждёт ответа на Interrupt; пока он в пути, чат удалён: снятый ход исхода
+  // не получает — поздний settle видит снятый pendingExit и молчит.
+  const ends: TurnEndInfo[] = [];
+  const h = makeHarness({ interruptAckTimeoutMs: 1_000, onTurnEnd: (info) => { ends.push(info); } });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+
+  const ack = deferred();
+  h.hub.interruptGates.push(ack.promise);
+  const interrupting = h.controller.interrupt();
+  await tick();
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  await tick();
+  assert.equal(ends.length, 0, 'исход дан до ответа на Interrupt');
+
+  h.hub.emit({ type: 'chat_deleted', sessionId: 's1' });
+  await tick();
+  ack.resolve();
+  await interrupting;
+  await tick();
+
+  assert.equal(ends.length, 0, 'удалённый чат дал исход снятого хода');
+});
+
+test('CLI-HL-2: close снятого хода не даёт onTurnEnd', async () => {
+  const ends: TurnEndInfo[] = [];
+  const h = makeHarness({ interruptAckTimeoutMs: 1_000, onTurnEnd: (info) => { ends.push(info); } });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+
+  const ack = deferred();
+  h.hub.interruptGates.push(ack.promise);
+  const interrupting = h.controller.interrupt();
+  await tick();
+  h.hub.emit({ type: 'exited', sessionId: 's1' });
+  await tick();
+  assert.equal(ends.length, 0);
+
+  await h.controller.close();
+  ack.resolve();
+  await interrupting;
+  await tick();
+
+  assert.equal(ends.length, 0, 'после close поздний settle дал исход снятого хода');
+});
+
+test('CLI-HL-2: отказ колбэка не роняет контроллер', async () => {
+  const h = makeHarness({
+    onTurnEnd: () => { throw new Error('колбэк отказа'); },
+    onInteractionRequired: () => { throw new Error('колбэк отказа'); },
+  });
+  await h.controller.open(SESSION);
+  h.controller.flushBuffered();
+  h.hub.emit(status('s1', 'working'));
+  h.hub.emit({ type: 'permission_request', sessionId: 's1', requestId: 'req-x', toolName: 'Bash', toolInput: {} });
+  h.hub.emit(resultFrame());
+  await tick();
+
+  // Контроллер дожил до конца хода: печать итога и состояние — как без колбэка.
+  assert.ok(h.out().includes('Итог: success'), 'отказ колбэка оборвал ход');
+  assert.equal(h.controller.isBusy(), false);
+});
+
+function resultFrame() {
   return {
-    type: 'result', sessionId: 's1', subtype: 'success', durationMs: 1000, numTurns: 1, usage: null,
+    type: 'result' as const, sessionId: 's1', subtype: 'success', durationMs: 1000, numTurns: 1, usage: null,
     totalCostUsd: null, apiErrorStatus: null, permissionDenials: null, contextTokens: null, usageModel: null,
     durationApiMs: null, promptCache: null, upstreamProvider: null, upstreamModel: null,
   };

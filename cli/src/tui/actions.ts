@@ -82,6 +82,15 @@ export class TuiActions {
   private openInFlight = false;
   /** Выбор открыт (await диалоговой команды): повторный вызов не даёт второго слоя. */
   private dialogInFlight = false;
+  /**
+   * Токены владения флагов (17cc4b83): снять защиту обязан только вызов, который её
+   * выставил. Прежний безусловный сброс в finally давал регрессию: задержанный /chats,
+   * промежуточный /history (не диалоговая) завершается и снимает чужой dialogInFlight —
+   * повторный /chats проходит гейт со вторым GET. Токен свой для каждого вызова:
+   * чужой флаг он не трогает.
+   */
+  private openToken = 0;
+  private dialogToken = 0;
 
   constructor(options: TuiActionsOptions) {
     this.live = options.live;
@@ -102,6 +111,15 @@ export class TuiActions {
   /** Ввод текста (редактирование черновика, Esc-очистка) рвёт цепочку Ctrl+C. */
   resetInterruptChain(): void {
     this.interruptChain.reset();
+  }
+
+  /**
+   * Поднять scope выбранного контекста (17cc4b83): тот же путь, что /use и /open в
+   * runCommand — им пользуется и весть экрана о выборе проекта из диалога. Повтор уже
+   * выбранного scope опускает сам CatalogLive.setProject — второго запроса нет.
+   */
+  loadScope(projectId: string | null): Promise<void> {
+    return this.loader.setProject(projectId);
   }
 
   /** Открыть проект существующим /use: тот же реестр, что читает REPL. */
@@ -142,8 +160,18 @@ export class TuiActions {
       this.hooks.scheduleFrame();
       return text;
     }
-    if (name === '/use' || name === '/open') this.openInFlight = true;
-    if (DIALOG_COMMAND_NAMES.has(name) && args.length === 0) this.dialogInFlight = true;
+    // Владение флагом — за своим токеном (17cc4b83): в finally снимается только тот,
+    // который выставил этот вызов; чужой флаг чужая завершившаяся команда не снимает.
+    let myOpenToken = 0;
+    let myDialogToken = 0;
+    if (name === '/use' || name === '/open') {
+      myOpenToken = ++this.openToken;
+      this.openInFlight = true;
+    }
+    if (DIALOG_COMMAND_NAMES.has(name) && args.length === 0) {
+      myDialogToken = ++this.dialogToken;
+      this.dialogInFlight = true;
+    }
     try {
       await spec.run(this.commandContext, args);
       if (name === '/use') {
@@ -165,8 +193,10 @@ export class TuiActions {
       reportCommandError(this.commandContext.renderer, err);
       return err instanceof Error ? err.message : String(err);
     } finally {
-      this.openInFlight = false;
-      this.dialogInFlight = false;
+      // Свой флаг — снимает свой вызов (токен ещё последний): чужой, выставленный позже,
+      // этот finally не трогает.
+      if (myOpenToken !== 0 && myOpenToken === this.openToken) this.openInFlight = false;
+      if (myDialogToken !== 0 && myDialogToken === this.dialogToken) this.dialogInFlight = false;
       this.hooks.scheduleFrame();
     }
   }

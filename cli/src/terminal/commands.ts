@@ -169,11 +169,28 @@ export type CommandContext = {
    * выбранного пункта. Без REPL'а (тест команды напрямую) шва нет: команда печатает тот же
    * список текстом и подсказку о стрелочном входе.
    *
-   * Таблица «команда → диалог/текст» (CLI-W3-6, jv/commands.ts): шов зовут только команды
-   * с выбираемым значением — /projects, /use, /chats, /open, /persona, /model, /mode.
-   * /talk, /personas, /history, /queue — текстовый путь всегда (решение владельца 04.12).
+   * Таблица «команда → диалог/текст» (CLI-W3-6, jv/commands.ts) — контракт TUI: в нём шов
+   * зовут только команды с выбираемым значением — /projects, /use, /chats, /open,
+   * /persona, /model, /mode; /talk, /personas, /history, /queue — текст (решение
+   * владельца 04.12). Вне таблицы (REPL) живёт её прежний набор: /use, /open, /talk
+   * (CLI-UI-3e, возвращено 17cc4b83); остальные табличные команды здесь — текст.
    */
   openList?: <T>(request: ListChoice<T>) => void;
+  /**
+   * Хозяин говорит таблицей «команда → диалог/текст» (CLI-W3-6, jv/commands.ts): её ставит
+   * экран (TUI) — там таблица и есть UI-контракт. REPL (--no-tui) её не ставит никогда:
+   * границы финального ревью 17cc4b83 — в REPL таблица команд остаётся текстовыми списками,
+   * стрелочный выбор живут только его прежние команды /use, /open, /talk (CLI-UI-3e).
+   */
+  dialogTable?: boolean;
+  /**
+   * Проект выбран (applyProjectChoice/applyPersonalChoice): экран сообщает свой ответ —
+   * тот же путь применения, что явная `/use <id>` через TuiActions (смена scope загрузчика
+   * навигатора и обновление экрана). Поставляет экран; без него (REPL, тест команды
+   * напрямую) выбора не происходит: в REPL навигатора нет. Вызов не ждёт выборующий:
+   * отказ экрана — строка reportCommandError, не необработанный rejection.
+   */
+  onProjectChosen?: () => Promise<void>;
   /**
    * Открыть форму «Новый чат» (CLI-W3-6): имя, собеседник, модель, режим. Шов ставит
    * экран (тот же порядок, что openList: владелец диалога подключает свой шов). `create`
@@ -503,6 +520,16 @@ function newChatArgsFromSelection(selection: NewChatSelection): string[] {
   return args;
 }
 
+/**
+ * Диалог команд таблицы (CLI-W3-6): таблица «команда → диалог/текст» — контракт TUI,
+ * её шов и отметку dialogTable ставит экран. В REPL (--no-tui) эти команды остаются
+ * текстовыми списками: граница финального ревью 17cc4b83, согласованного изменения
+ * границы не было.
+ */
+function tableDialogOpen(c: CommandContext): boolean {
+  return c.openList !== undefined && c.dialogTable === true;
+}
+
 /** Пункт стрелочного выбора проекта: id === null — «Личное» (тот же выбор, что `/use 0`). */
 type ProjectChoice = { id: string | null; name: string; meta: string };
 
@@ -541,12 +568,12 @@ function printProjectChoices(c: CommandContext, items: ProjectChoice[]): void {
 }
 
 /**
- * /projects (CLI-W3-6): список с выбираемым значением — при шве экрана/REPL тот же
+ * /projects (CLI-W3-6): список с выбираемым значением — при диалоге таблицы (TUI) тот же
  * стрелочный выбор, что /use без аргумента (тот же список, тот же choose: выбор — путь
- * `/use <id>`); без шва — прежний текстовый список с подсказкой. Проектов нет — выбор
- * не открывают даже при шве: единственная строка «Личное» не выбор, а empty-state
- * («Проектов пока нет.») важнее окна из одного пункта — тот же смысл, что у пустого
- * списка чатов.
+ * `/use <id>`); в REPL и без шва — прежний текстовый список с подсказкой (граница
+ * --no-tui, 17cc4b83). Проектов нет — выбор не открывают даже в TUI: единственная строка
+ * «Личное» не выбор, а empty-state («Проектов пока нет.») важнее окна из одного пункта —
+ * тот же смысл, что у пустого списка чатов.
  */
 async function runProjects(c: CommandContext): Promise<void> {
   // Тот же generation-гейт, что у /use без аргумента: поздний список не открывает выбор
@@ -555,11 +582,22 @@ async function runProjects(c: CommandContext): Promise<void> {
   const generation = c.ctx.nextGeneration();
   const items = await projectChoices(c);
   if (!c.ctx.isCurrent(generation)) return;
-  if (items.length <= 1 || c.openList === undefined) {
+  const openList = tableDialogOpen(c) ? c.openList : undefined;
+  if (items.length <= 1 || openList === undefined) {
     printProjectChoices(c, items);
     return;
   }
-  c.openList({ title: 'Проект', items, render: projectChoiceLine, choose: (choice) => { chooseProject(c, choice); } });
+  openList({ title: 'Проект', items, render: projectChoiceLine, choose: (choice) => { chooseProject(c, choice); } });
+}
+
+/**
+ * Экрану — весть о применённом выборе проекта: навигатор меняет область тем же путём,
+ * что явная `/use <id>` через TuiActions (17cc4b83: выбор без этой вести оставлял
+ * загрузчика в прежней области). Отказ экрана — строка reportCommandError, не rejection;
+ * без шва (REPL, тест команды напрямую) ничего нет: в REPL навигатора нет.
+ */
+function notifyProjectChosen(c: CommandContext): void {
+  c.onProjectChosen?.().catch((err: unknown) => { reportCommandError(c.renderer, err); });
 }
 
 /** Выбор «Личного» (тот же путь, что `/use 0`): без серверного списка — он всегда доступен. */
@@ -570,6 +608,7 @@ function applyPersonalChoice(c: CommandContext): void {
   // Строка контекста (если её держит живой контроллер) следует за выбором: тот же
   // источник правды, что и заголовок.
   c.session?.contextChanged?.();
+  notifyProjectChosen(c);
   renderer.print(`Контекст выбран: ${PERSONAL_NAME} — чаты без проекта.`, 'success');
   renderer.print('Дальше: /chats — список; /new [название] — новый чат.', 'muted');
 }
@@ -583,6 +622,7 @@ function applyProjectChoice(c: CommandContext, generation: number, choice: Proje
   const { ctx, renderer } = c;
   if (!ctx.apply(generation, { projectId: choice.id, projectName: choice.name, chat: null, history: [] })) return;
   c.session?.contextChanged?.();
+  notifyProjectChosen(c);
   // Полный текст выбранного пункта — с id: в списке строк он не нужен, в итоге выбора — да.
   renderer.print(`Проект выбран: ${choice.name} · ${choice.id}.`, 'success');
   renderer.print('Дальше: /chats — список; /new [название] — новый чат.', 'muted');
@@ -656,10 +696,10 @@ function printChatsList(c: CommandContext, list: SessionDto[]): void {
 }
 
 /**
- * /chats (CLI-W3-6): список с выбираемым значением — при шве тот же стрелочный выбор
- * чатов, что /open без аргумента (тот же список и тот же choose: выбор — путь
- * `/open <id>`); без шва или при пустом списке — прежний текстовый список: пустого
- * ответа о выборе не бывает.
+ * /chats (CLI-W3-6): список с выбираемым значением — при диалоге таблицы (TUI) тот же
+ * стрелочный выбор чатов, что /open без аргумента (тот же список и тот же choose: выбор —
+ * путь `/open <id>`); в REPL, без шва или при пустом списке — прежний текстовый список:
+ * пустого ответа о выборе не бывает, граница --no-tui (17cc4b83) здесь тоже прежняя.
  */
 async function runChats(c: CommandContext): Promise<void> {
   // Тот же generation-гейт, что у /open без аргумента: поздний список не открывает выбор
@@ -668,11 +708,12 @@ async function runChats(c: CommandContext): Promise<void> {
   const generation = c.ctx.nextGeneration();
   const list = await listChatsOfContext(c);
   if (!c.ctx.isCurrent(generation)) return;
-  if (list.length === 0 || c.openList === undefined) {
+  const openList = tableDialogOpen(c) ? c.openList : undefined;
+  if (list.length === 0 || openList === undefined) {
     printChatsList(c, list);
     return;
   }
-  c.openList({
+  openList({
     title: 'Чат',
     items: list,
     render: chatLine,
@@ -882,9 +923,7 @@ function printPersonasList(c: CommandContext, list: PersonaDto[]): void {
   list.forEach((persona: PersonaDto, index: number) => {
     renderer.print(`  ${index + 1}  ${personaLine(persona)}`);
   });
-  // Подсказка без стрелочного входа (CLI-W3-6): /talk — текстовый путь таблицы,
-  // выбор собеседника для нового чата даёт форма /new или его флаг --persona.
-  renderer.print('Новый чат с персоной: /talk 1 · или /new с выбором собеседника', 'muted');
+  renderer.print('Новый чат с персоной: /talk 1 · стрелками: /talk без аргумента', 'muted');
 }
 
 /**
@@ -908,16 +947,29 @@ async function runPersonas(c: CommandContext): Promise<void> {
 }
 
 /**
- * /talk (CLI-W3-6): текстовый путь таблицы «команда → диалог/текст» — решение владельца
- * (04.12): список персон здесь только для просмотра, выбора для отправки нет; прямой
- * путь с аргументом сохранён. Без аргумента — тот же список, что /personas, с той же
- * подсказкой; собеседника для нового чата выбирают формой /new или флагом --persona.
+ * /talk без аргумента — стрелочный выбор персон (CLI-UI-3e): та граница --no-tui, что
+ * держал REPL до таблицы; финальный ревью 17cc4b83 вернул её — согласованного изменения
+ * границы не было. В хозяине таблицы (TUI, dialogTable) /talk остаётся текстом по
+ * решению владельца 04.12 — строка таблицы живёт. Прямой путь с аргументом сохранён
+ * в обеих формах.
  */
 async function runTalk(c: CommandContext, args: string[]): Promise<void> {
   const { api, token, ctx, renderer } = c;
   const arg = args[0];
   if (arg === undefined) {
-    await runPersonas(c);
+    // Без аргумента — стрелочный выбор персон текущего контекста (тот же список, что /personas).
+    const generation = ctx.nextGeneration();
+    const list = await api.personas(token, ctx.current.projectId ?? undefined);
+    if (!ctx.isCurrent(generation)) return; // поздний ответ не открывает picker поверх нового контекста
+    if (list.length === 0 || c.openList === undefined || c.dialogTable === true) {
+      printPersonasList(c, list);
+      return;
+    }
+    c.openList({
+      items: list,
+      render: personaLine,
+      choose: (persona) => talkWithPersona(c, ctx.nextGeneration(), persona.id),
+    });
     return;
   }
   const generation = ctx.nextGeneration();
@@ -1043,7 +1095,7 @@ async function runPersona(c: CommandContext, args: string[]): Promise<void> {
       renderer.print('Персон в этом контексте нет.', 'muted');
       return;
     }
-    if (c.openList !== undefined) {
+    if (tableDialogOpen(c) && c.openList !== undefined) {
       // Диалог собеседников (CLI-W3-6): выбор — ровно та же смена, что `/persona <id>`.
       c.openList({
         title: 'Собеседник',
@@ -1108,7 +1160,7 @@ async function runModel(c: CommandContext, args: string[]): Promise<void> {
       renderer.print('Каталог моделей пуст.', 'muted');
       return;
     }
-    if (c.openList !== undefined) {
+    if (tableDialogOpen(c) && c.openList !== undefined) {
       // Диалог моделей (CLI-W3-6): выбор — ровно та же смена, что `/model <значение>`.
       c.openList({
         title: 'Модель',
@@ -1166,7 +1218,7 @@ async function runMode(c: CommandContext, args: string[]): Promise<void> {
     const generation = ctx.nextGeneration();
     renderer.print(`Режим прав · ${unknownValue(current)}`, 'muted');
     if (!ctx.isCurrent(generation)) return;
-    if (c.openList !== undefined) {
+    if (tableDialogOpen(c) && c.openList !== undefined) {
       // Диалог режимов (CLI-W3-6): выбор — ровно та же смена, что `/mode <режим>`.
       // «Опасно» — та же отметка, что ставит веб и пикер настроек (bypass).
       c.openList({

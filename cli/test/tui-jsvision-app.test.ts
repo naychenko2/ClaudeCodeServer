@@ -32,6 +32,20 @@ async function settle(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/**
+ * Дождаться строки в кадре — а не паузы: цепочка выбора (fetch → смена → отказ → лента
+ * → кадр) длиннее одного макротаска, и «подождать settle()» держит тест на скорости
+ * машины. Не дождёмся за потолок — false: тест краснеет сам, а не висит.
+ */
+async function waitForFrame(h: JvHarness, needle: string, timeoutMs = 2_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (h.frameText().includes(needle)) return true;
+    await settle();
+  }
+  return h.frameText().includes(needle);
+}
+
 const count = (text: string, needle: string): number => text.split(needle).length - 1;
 
 /** Цвет ячейки кадра (1-based, как locate): доказательство «роль темы дорисована до экрана». */
@@ -1955,8 +1969,11 @@ test('CLI-W3-6 c2: /projects без аргумента — диалог прое
     assert.equal(h.context.current.projectId, null, 'контекст изменился до выбора');
     const cmdBase = h.log.commands.length;
 
+    // Пункт «Мастерская» — в диалоге, не в строке навигатора: у строки навигатора
+    // другой формат («1 чат»), и locate по строке диалога ('1 чат(ов)') берёт окно.
     const row = h.locate('Мастерская · 1 чат(ов)');
     assert.ok(row !== null, 'проект нельзя выбрать');
+    assert.ok(dialogOpen(h, ' Проект '), 'пункт найден вне диалога');
     h.doubleClick(row.x, row.y);
     await settle();
     // Выбор — ровно тот же путь, что /use <id>: применённый контекст и полный текст итога.
@@ -1965,6 +1982,10 @@ test('CLI-W3-6 c2: /projects без аргумента — диалог прое
     assert.equal(h.log.requests.length, reqBase + 1, 'выбор породил второй запрос');
     assert.equal(h.log.commands.length, cmdBase, 'выбор породил лишнюю команду реестра');
     assert.ok(!dialogOpen(h, ' Проект '), 'диалог не закрылся выбором');
+    // …и та же смена области навигатора (17cc4b83): прежде выбор менял ContextStore,
+    // а загрузчик оставался в прежней области. Без второго запроса каталога.
+    assert.deepEqual(h.log.setProject, ['p2'], 'выбор проекта не переключил область навигатора');
+    assert.equal(h.log.requests.length, reqBase + 1, 'смена области навигатора дала второй запрос');
 
     // Тот же диалог ещё раз и Esc: ни применения, ни лишнего запроса — прежний выбор цел.
     runInComposer(h, '/projects');
@@ -1977,6 +1998,17 @@ test('CLI-W3-6 c2: /projects без аргумента — диалог прое
     assert.equal(h.log.requests.length, reqBase + 2, 'закрытие без выбора дало запрос сверх GET диалога');
     // Из команд — только сама /projects: выбора, который бы что-то применил, не было.
     assert.deepEqual(h.log.commands.slice(cmdBase), [{ name: '/projects', args: [] }], 'закрытие без выбора дало лишнюю команду');
+
+    // «Личное» — тот же путь, что /use 0: и контекст, и область навигатора (17cc4b83).
+    runInComposer(h, '/projects');
+    await settle();
+    assert.ok(dialogOpen(h, ' Проект '), 'диалог проектов не открылся');
+    const personalRow = h.locate('Личное · чаты без проекта');
+    assert.ok(personalRow !== null, '«Личное» нельзя выбрать');
+    h.doubleClick(personalRow.x, personalRow.y);
+    await settle();
+    assert.equal(h.context.current.projectId, null, 'выбор «Личного» не применил контекст');
+    assert.deepEqual(h.log.setProject, ['p2', null], 'выбор «Личного» не переключил область навигатора');
   } finally {
     h.app.stop();
   }
@@ -2010,6 +2042,70 @@ test('CLI-W3-6 c2: /chats без аргумента — диалог чатов;
     assert.deepEqual(h.log.opened, ['c2'], 'Esc открыл чат');
     assert.equal(h.context.current.chat?.id, 'c2', 'Esc сменил открытый чат');
   } finally {
+    h.app.stop();
+  }
+});
+
+// Выбор в диалоге команды идёт через openCommandListDialog: его отказ обязан идти тем же
+// путём reportCommandError, что отказ любой другой команды (17cc4b83). Прежний `void
+// request.choose(item)` оставлял обрыв запроса смены режима unhandledRejection — без строки
+// отказа в ленте.
+test('CLI-W3 rework (17cc4b83): отказ смены режима из диалога /mode — строка ленты, не unhandled rejection', async () => {
+  const seen: unknown[] = [];
+  const onRejection = (reason: unknown): void => { seen.push(reason); };
+  process.on('unhandledRejection', onRejection);
+  // Свой транспорт не пишет в log.requests harness'а — попытки смены считает сам тест.
+  let putMode = 0;
+  const h = makeJvHarness({
+    width: 120, height: 40,
+    fetchImpl: async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      const method = String(init?.method ?? 'GET').toUpperCase();
+      if (method === 'PUT' && /\/mode$/.test(target)) {
+        putMode += 1;
+        // Тот же отказ, что даёт живой сервер: текст из тела, статус 500.
+        return {
+          ok: false, status: 500,
+          text: () => Promise.resolve(JSON.stringify({ error: 'смена режима оборвалась' })),
+          headers: new Headers(),
+        } as Response;
+      }
+      const chatMatch = /\/api\/chats\/([^/?]+)$/.exec(target);
+      if (method === 'GET' && chatMatch !== null) {
+        // Тот же ответ, что у встроенной подставы harness'а: чат открывается по своему DTO.
+        const id = chatMatch[1] ?? '';
+        const body = id === 'c1'
+          ? { id: 'c1', name: 'Личный чат', projectId: null, status: 'active', mode: 'default', personaId: 'pers-kira' }
+          : id === 'c2'
+            ? { id: 'c2', name: 'Другой личный', projectId: null, status: 'active' }
+            : id === 'c10'
+              ? { id: 'c10', name: 'Проектный чат', projectId: 'p1', status: 'active' }
+              : { id: 'c11', name: 'Второй проектный', projectId: 'p1', status: 'active' };
+        return { ok: true, status: 200, text: () => Promise.resolve(JSON.stringify(body)), headers: new Headers() } as Response;
+      }
+      return { ok: true, status: 200, text: () => Promise.resolve('[]'), headers: new Headers() } as Response;
+    },
+  });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null);
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+
+    runInComposer(h, '/mode');
+    const opened = await waitForFrame(h, ' Режим прав ');
+    assert.ok(opened, 'диалог режимов не открылся');
+    const row = h.locate('acceptEdits');
+    assert.ok(row !== null, 'режим нельзя выбрать');
+    h.doubleClick(row.x, row.y);
+    const refused = await waitForFrame(h, 'смена режима оборвалась');
+    // Ровно одна попытка смены и её отказ — штатная строка ленты (тот же путь, что у /new).
+    assert.ok(refused, 'отказ выбора не стал строкой ленты');
+    assert.equal(putMode, 1, 'отказанный PUT mode повторился сам');
+    await settle();
+    assert.equal(seen.length, 0, `unhandled rejection: ${JSON.stringify(seen.map(String))}`);
+  } finally {
+    process.off('unhandledRejection', onRejection);
     h.app.stop();
   }
 });

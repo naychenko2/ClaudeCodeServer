@@ -29,19 +29,23 @@ type Fixture = {
   context: ContextStore;
   /** Открытие «в полёте», пока gate не поднят: тот же await, что у настоящей команды. */
   releaseOpen: () => void;
+  /** Диалоговая /chats «в полёте», пока gate не поднят (17cc4b83): та же задержка. */
+  releaseChats: () => void;
   /** Эффекты экрана, которые звал шов: по ним видно, что он просил у View и в каком порядке. */
   calls: { chatOpened: string[]; clearDraft: number; scheduleFrame: number; requestStop: number; order: string[] };
   /** Строки, ушедшие в renderer (путь ленты): по ним проверяется отказ. */
   errors: string[];
 };
 
-function makeFixture(options: { blockOpen?: boolean; rejectSend?: boolean } = {}): Fixture {
+function makeFixture(options: { blockOpen?: boolean; blockChats?: boolean; rejectSend?: boolean } = {}): Fixture {
   const log: CallLog = {
     commands: [], sends: [], interrupts: 0, permissionAnswers: [], opened: [], sent: [],
     deniedOnEof: 0, closed: 0, setProject: [], requests: [],
   };
   let releaseOpen: () => void = () => {};
   const openGate = new Promise<void>((resolve) => { releaseOpen = resolve; });
+  let releaseChats: () => void = () => {};
+  const chatsGate = new Promise<void>((resolve) => { releaseChats = resolve; });
   const errors: string[] = [];
 
   const out = new Writable({
@@ -84,6 +88,20 @@ function makeFixture(options: { blockOpen?: boolean; rejectSend?: boolean } = {}
       name: '/boom', usage: '/boom', description: '', acceptsArgument: false,
       run: async () => { throw new Error('команда отказала'); },
     },
+    // Диалоговая команда из DIALOG_COMMAND_NAMES (actions.ts): держится её in-flight
+    // защита; с задержкой — это та же «работа в полёте», что у blockOpen.
+    {
+      name: '/chats', usage: '/chats', description: '', acceptsArgument: false,
+      run: async () => {
+        log.commands.push({ name: '/chats', args: [] });
+        if (options.blockChats === true) await chatsGate;
+      },
+    },
+    // Не диалоговая: её завершение не должно снимать чужой in-flight (17cc4b83).
+    {
+      name: '/history', usage: '/history [n]', description: '', acceptsArgument: true,
+      run: async (_c, args) => { log.commands.push({ name: '/history', args }); },
+    },
   ];
 
   const calls = { chatOpened: [] as string[], clearDraft: 0, scheduleFrame: 0, requestStop: 0, order: [] as string[] };
@@ -104,7 +122,7 @@ function makeFixture(options: { blockOpen?: boolean; rejectSend?: boolean } = {}
   const realError = renderer.error.bind(renderer);
   renderer.error = (text: string): void => { errors.push(text); realError(text); };
 
-  return { actions, log, live, context, releaseOpen, calls, errors };
+  return { actions, log, live, context, releaseOpen, releaseChats, calls, errors };
 }
 
 // ── один open на два входа ─────────────────────────────────────────────────────
@@ -143,6 +161,34 @@ test('после завершения открытия следующее open �
   assert.equal(f.actions.isOpenInFlight(), false, 'флаг открытия не снят после завершения');
   await f.actions.openChat('c2');
   assert.deepEqual(f.log.opened, ['c1', 'c2'], 'после завершения второе open не прошло');
+});
+
+// ── владение in-flight (17cc4b83) ──────────────────────────────────────────────
+
+test('завершившаяся не-диалоговая команда не снимает чужой in-flight: повторный /chats отбит', async () => {
+  // Проба ревьюера: задержанный /chats, между ними /history 5, затем повторный /chats.
+  // Прежде finally любой завершившейся команды сбрасывал оба флага — /history снимал
+  // чужой dialogInFlight, и повторный /chats давал второй вызов (второй GET).
+  const f = makeFixture({ blockChats: true });
+  const first = f.actions.runCommand('/chats', []); // в полёте: держит dialogInFlight
+  await tick();
+  await f.actions.runCommand('/history', ['5']); // завершилась — чужой флаг не трогает
+  const second = f.actions.runCommand('/chats', []); // должен быть отбит гейтом: null, без реестра
+  // Gate поднимается до ожидания второго: если мутация пустила его к реестру, он дождётся
+  // и будет виден в commands — тест краснеет утверждением, а не висит.
+  f.releaseChats();
+  const secondResult = await second;
+  await first;
+  assert.deepEqual(
+    f.log.commands,
+    [{ name: '/chats', args: [] }, { name: '/history', args: ['5'] }],
+    `повторный /chats дошёл до реестра вторым слоем: ${JSON.stringify(f.log.commands)}`,
+  );
+  assert.equal(secondResult, null, 'отбитый вызов вернул не null');
+
+  // Свой флаг снимает свой вызов: после конца первого /chats следующий работает.
+  await f.actions.runCommand('/chats', []);
+  assert.equal(f.log.commands.filter((call) => call.name === '/chats').length, 2, 'после завершения следующий /chats не прошёл');
 });
 
 // ── отказ возвращается результатом, не rejection'ом ────────────────────────────

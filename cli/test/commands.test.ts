@@ -517,6 +517,19 @@ function settle(): Promise<void> {
 }
 
 /**
+ * Дождаться строки в выводе — а не паузы: «подождать settle()» держит тест на скорости
+ * машины. Не дождёмся за потолок — false: тест краснеет сам, а не висит.
+ */
+function waitForLine(snapshot: () => string, needle: string, timeoutMs = 2_000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setInterval(() => {
+      if (snapshot().includes(needle)) { clearTimeout(timer); resolve(true); }
+    }, 10);
+    setTimeout(() => { clearInterval(timer); resolve(snapshot().includes(needle)); }, timeoutMs);
+  });
+}
+
+/**
  * Дождаться клавишного события на вводе терминала — а не паузы: одиночный Esc
  * распознаётся только по истечении escapeCodeTimeout (repl.ts), и «подождать 60 мс»
  * держит тест на скорости машины, а не на самом событии. Не дождёмся за потолок —
@@ -883,7 +896,7 @@ test('S2 /c5: «/» показывает доступные команды ок�
   assert.equal(calls.length, 0, 'навигация по подсказке сделала сетевой вызов');
 });
 
-test('S2 /c5: Tab дописывает выбранную команду, Enter выполняет её ровно один раз (CLI-W3-6: /projects при шве открывает выбор)', async () => {
+test('S2 /c5: Tab дописывает выбранную команду, Enter выполняет её ровно один раз (--no-tui: /projects — текст, 17cc4b83)', async () => {
   const { fetch, calls } = makeFetch([{ match: /\/api\/projects$/, body: PROJECTS }]);
   const registry = createCommandRegistry();
   const { c, out } = makeCtx(fetch);
@@ -894,12 +907,13 @@ test('S2 /c5: Tab дописывает выбранную команду, Enter 
   repl.send('\t');
   await settle();
   assert.ok(!out().includes('Проекты:'), 'Tab выполнил команду');
-  // Enter выполняет ровно один раз: при живом шве REPL'а /projects открывает стрелочный
-  // выбор (таблица CLI-W3-6) — ровно один GET projects и окно выбора, не текст списка.
+  // Enter выполняет ровно один раз: в REPL таблица не действует (её отметку ставит только
+  // TUI) — /projects печатает прежний текст: ровно один GET projects и список, не окно выбора.
   repl.send('\r');
   await settle();
   assert.equal(calls.filter((call) => call.url === 'http://srv.test/api/projects').length, 1, 'Enter выполнил не один раз');
-  assert.ok(out().includes('> AI Home · 2 чат(ов)'), 'Enter не открыл выбор проектов');
+  assert.ok(out().includes('Проекты:'), 'Enter не напечатал список проектов');
+  assert.ok(!out().includes('> AI Home · 2 чат(ов)'), 'у /projects в REPL появился стрелочный выбор (граница --no-tui)');
   assert.ok(!out().includes('Неизвестная команда'));
   assert.equal(await repl.done(), 0);
 });
@@ -3204,10 +3218,10 @@ test('CLI-UI-3e c1: /open без аргумента — чаты текущег�
   assert.equal(await repl.done(), 0);
 });
 
-// /talk по таблице CLI-W3-6 — текстовый путь (решение владельца 04.12): без аргумента
-// это тот же список персон, что /personas, без стрелочного выбора; прямой путь с
-// аргументом сохранён и даёт ровно один чат.
-test('CLI-W3-6: /talk без аргумента — текстовый список персон, выбора нет; /talk с аргументом — ровно один чат', async () => {
+// /talk без аргумента — стрелочный выбор персон (CLI-UI-3e): граница --no-tui, возвращённая
+// финальным ревью 17cc4b83. Таблица «команда → диалог/текст» — контракт TUI (там /talk —
+// текст, см. tui-jsvision-app.test.ts); в REPL его прежний путь и прежний тест живы.
+test('CLI-UI-3e c1 c4: /talk без аргумента — персоны контекста; Enter создаёт ровно один чат', async () => {
   const { fetch, calls } = makeFetch([
     { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
     { match: /\/api\/personas\?scope=context&projectId=p1$/, method: 'GET', body: PERSONAS },
@@ -3221,16 +3235,77 @@ test('CLI-W3-6: /talk без аргумента — текстовый спис�
   const repl = openRepl(c, registry);
   repl.send('/talk');
   await settle();
-  const shown = out();
-  assert.ok(shown.includes('1  Софья · sofya · проект'), 'список персон не напечатан');
-  assert.ok(!shown.includes('> Софья'), 'у /talk появился стрелочный выбор (таблица: текст)');
+  assert.ok(out().includes('> Софья · sofya · проект'), 'персона не в окне выбора');
 
-  // Прямой путь с аргументом — прежний: ровно один POST и открытый чат.
-  repl.send('/talk 1');
+  repl.send('\r');
   await settle();
-  assert.equal(calls.filter((call) => call.method === 'POST').length, 1, 'создание дало не один чат');
+  assert.equal(calls.filter((call) => call.method === 'POST').length, 1, 'Enter создал не один чат');
   assert.equal(c.ctx.current.chat?.id, 'n2', 'созданный чат не стал открытым');
   assert.ok(out().includes('Новый чат с персоной создан.'), 'создание не сказано');
+
+  // Двойной Enter: выбор закрыт первым Enter'ом — второго POST создания нет никогда.
+  repl.send('\r');
+  await settle();
+  assert.equal(calls.filter((call) => call.method === 'POST').length, 1, 'двойной Enter создал второй чат');
+
+  repl.send('/quit');
+  assert.equal(await repl.done(), 0);
+});
+
+// Граница --no-tui (17cc4b83): таблица «команда → диалог» — контракт TUI, REPL её отметку
+// не ставит. Здесь проверяется ровно её смысл: табличные команды в живом REPL печатают
+// текст, а стрелочный выбор живут только прежние команды CLI-UI-3e (/use, /open, /talk).
+test('--no-tui: табличные команды в REPL остаются текстом; стрелочный выбор — только /use, /open, /talk (17cc4b83)', async () => {
+  const { fetch } = makeFetch([
+    { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
+    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: [chatWithSettings()] },
+    { match: /\/api\/projects\/p1\/sessions\/s1$/, method: 'GET', body: chatWithSettings() },
+    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, method: 'GET', body: [] },
+    { match: /\/api\/personas\?scope=context&projectId=p1$/, method: 'GET', body: PERSONAS },
+    { match: /\/api\/models$/, method: 'GET', body: { models: MODELS } },
+  ]);
+  const registry = createCommandRegistry();
+  const { c, out } = makeCtx(fetch);
+  // Живой контекст — до открытия REPL: startRepl ставит свои швы (openList) при входе,
+  // шов до его создания был бы затёртым (тот же порядок, что у живой формы).
+  const repl = openRepl(c, registry);
+  await runner(registry, c)('/use', ['1']);
+  await runner(registry, c)('/open', ['1']);
+  assert.equal(c.ctx.current.chat?.id, 's1', 'тест без открытого чата: /persona, /model, /mode недоступны');
+  // Причина прямо здесь: /persona без открытого чата отвечает «Сначала откройте чат» и
+  // не делает ни одной строки списка — весь тест тогда падает на первой подсказке.
+  assert.ok(!out().includes('Сначала откройте чат'), 'REPL отвечает «нет открытого чата»');
+
+  // Табличные команды: текст, не окно выбора (прежний формат и прежние подсказки).
+  // Окно выбора рисуется «> …» сразу после строки — «…\n> …»; в печатном списке та же
+  // строка идёт с отступом «   …» — проверка различает их по началу строки.
+  const textOf = async (cmd: string, marker: string, hint: string): Promise<void> => {
+    const before = out();
+    // «Выполнить как набрано» — тот же путь человека, который закрыл подсказку Esc'ом:
+    // Enter по открытому списку completion'а выполняет первый пункт (штатный смысл
+    // редактора CLI-UI-3b), а после Esc выполняется набранный текст (тот же приём,
+    // что в тесте S2 /c5 «Esc … повторный Enter — обычная ошибка»).
+    repl.send(`\x1e${cmd}`);
+    await settle();
+    repl.send('\x1b');
+    await settle();
+    repl.send('\r');
+    const ran = await waitForLine(out, hint);
+    assert.ok(ran, `${cmd} не дал прежней подсказки; вывод: ${JSON.stringify(out().slice(before.length))}`);
+    const added = out().slice(before.length);
+    assert.ok(!added.includes(`\n> ${marker}`), `${cmd} открыл стрелочный выбор в REPL (граница --no-tui)`);
+  };
+  // /talk — стрелочный выбор прежних команд живёт (CLI-UI-3e): его окно видно сразу.
+  repl.send('/talk');
+  const picked = await waitForLine(out, '> Софья · sofya · проект');
+  assert.ok(picked, 'REPL не показал окно выбора /talk: строки композера не доходят до реестра');
+  await textOf('/projects', 'AI Home', 'стрелками: /use без аргумента');
+  await textOf('/chats', 'Чат с настройками', 'стрелками: /open без аргумента');
+  await textOf('/persona', 'Софья', 'Назначить: /persona <n|id>');
+  await textOf('/model', 'opus', 'Выбрать: /model <n|значение>.');
+  await textOf('/mode', 'bypass', 'Сменить: /mode <режим>.');
+  assert.ok(out().includes('Проекты:'), '/projects не напечатал список');
+  assert.ok(out().includes('Модель чата · sonnet'), '/model не назвал текущее значение текстом');
 
   repl.send('/quit');
   assert.equal(await repl.done(), 0);
@@ -3382,10 +3457,8 @@ test('CLI-UI-3e c3: /projects, /chats и /personas остаются тексто
 
   await run('/personas');
   assert.ok(out().includes('1  Софья · sofya · проект'), 'список персон изменил формат');
-  // Подсказка по таблице CLI-W3-6: /talk — текст без стрелочного входа; собеседника для
-  // нового чата выбирают формой /new.
-  assert.ok(out().includes('или /new с выбором собеседника'), '/personas не сказал про выбор собеседника в /new');
-  assert.ok(!out().includes('стрелками: /talk'), '/personas обещает стрелочный выбор там, где его нет');
+  // Подсказка — прежняя (CLI-UI-3e, возвращена 17cc4b83): /talk в REPL — стрелочный выбор.
+  assert.ok(out().includes('стрелками: /talk без аргумента'), '/personas не сказал про стрелочный вход');
 
   // Без шва REPL'а (тест команды напрямую) стрелочного выбора нет: /use печатает тот же
   // список текстом и ту же подсказку — пустого ответа не бывает.
@@ -3422,27 +3495,28 @@ test('CLI-UI-3e c4: поздний ответ старого /use не откр�
   assert.ok(!out().includes('Проект выбран: AI Home'), 'поздний ответ всё же применил older выбор');
 });
 
-// Путь выбора с отказом API (CLI-UI-3e c4) держится командой с диалогом из таблицы
-// CLI-W3-6: /open без аргумента → выбор чата → его history-ручка отказывает.
-test('CLI-UI-3e c4: отказ API на пути выбора — строка renderer’а, живой REPL и ровно одна попытка запроса', async () => {
+// Путь выбора с отказом API (CLI-UI-3e c4) — прежний /talk-путь: он держит границу
+// --no-tui, возвращённую финальным ревью 17cc4b83 (таблица — контракт TUI, её тесты —
+// в tui-jsvision-app.test.ts).
+test('CLI-UI-3e c4: отказ API на пути выбора — строка renderer’а, живой REPL и ровно одна попытка POST', async () => {
   const { fetch, calls } = makeFetch([
     { match: /\/api\/projects$/, method: 'GET', body: PROJECTS },
-    { match: /\/api\/projects\/p1\/sessions$/, method: 'GET', body: PROJECT_SESSIONS },
-    { match: /\/api\/projects\/p1\/sessions\/s1\/history$/, status: 500, body: { error: 'История недоступна' } },
+    { match: /\/api\/personas\?scope=context&projectId=p1$/, method: 'GET', body: PERSONAS },
+    { match: /\/api\/personas\/per1\/chats$/, method: 'POST', status: 403, body: { error: 'Недостаточно прав для хода в этом проекте' } },
   ]);
   const registry = createCommandRegistry();
   const { c, out, errs } = makeCtx(fetch);
   await runner(registry, c)('/use', ['1']);
 
   const repl = openRepl(c, registry);
-  repl.send('/open');
+  repl.send('/talk');
   await settle();
-  assert.ok(out().includes('> Макет терминала · active'), 'чат не в окне выбора');
+  assert.ok(out().includes('> Софья · sofya · проект'), 'персона не в окне выбора');
 
   repl.send('\r');
   await settle();
-  assert.ok(errs().includes('История недоступна'), 'отказ выбора не напечатан строкой renderer’а');
-  assert.equal(calls.filter((call) => call.url.includes('/history')).length, 1, 'отказанный GET повторился сам');
+  assert.ok(errs().includes('Недостаточно прав'), 'отказ выбора не напечатан строкой renderer’а');
+  assert.equal(calls.filter((call) => call.method === 'POST').length, 1, 'отказанный POST повторился сам');
   assert.equal(c.ctx.current.chat, null, 'отказанный чат стал открытым');
 
   // Живой REPL: следующая команда работает как обычно (локальная — без новых запросов).
@@ -4001,13 +4075,15 @@ test('CLI-UI-3d/3f стык (raw-форма): набранный «?» не сн
 // ── CLI-W3-6: команда → диалог по таблице реестра ──────────────────────────────────────
 
 /**
- * Ручной шов стрелочного выбора — та же подпись, что подключает startRepl: команда зовёт
- * его, тест держит сам запрос и решает, что с ним сделать: `choose` — это Enter по
- * выбранному пункту, отсутствие вызова — Esc.
+ * Ручной шов стрелочного выбора — та же подпись, что подключает экран (TUI): openList плюс
+ * отметка таблицы dialogTable — их ставит только он (17cc4b83). Команда зовёт шов, тест
+ * держит сам запрос и решает, что с ним сделать: `choose` — это Enter по выбранному пункту,
+ * отсутствие вызова — Esc.
  */
 function captureList(c: CommandContext): { request: () => ListChoice<unknown> | null } {
   let captured: ListChoice<unknown> | null = null;
   c.openList = <T,>(request: ListChoice<T>) => { captured = request as unknown as ListChoice<unknown>; };
+  c.dialogTable = true;
   return { request: () => captured };
 }
 

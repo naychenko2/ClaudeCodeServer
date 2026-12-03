@@ -772,8 +772,17 @@ export class JvApp {
     // аргументов — форму «Новый чат». Таблица «команда → диалог/текст» — COMMAND_UI_TABLE
     // (jv/commands.ts): текстовые команды своих шов не зовут никогда.
     const commandContext = options.commandContext;
+    // Таблица «команда → диалог/текст» — контракт этого экрана: её отметку ставит только
+    // TUI (17cc4b83: в REPL --no-tui табличные команды остаются текстовыми, здесь — диалоги).
+    commandContext.dialogTable = true;
     commandContext.openList = <T,>(request: ListChoice<T>): void => { void this.openCommandListDialog(request); };
     commandContext.openNewChat = (create: (selection: NewChatSelection) => void): void => { void this.openNewChatDialog(create); };
+    // Выбор проекта применён (диалог /projects или /use без аргумента): навигатор меняет
+    // область тем же путём, что явная /use через TuiActions (17cc4b83). CatalogLive.setProject
+    // сам опускает повтор уже выбранного scope — второго запроса каталога нет.
+    commandContext.onProjectChosen = async (): Promise<void> => {
+      await this.actions.loadScope(commandContext.ctx.current.projectId);
+    };
 
     // Начальная видимость панелей — по начальной форме экрана.
     this.applyShape();
@@ -1671,7 +1680,14 @@ export class JvApp {
       getText: (item) => request.render(item),
       // Выбор действует сразу (тот же порядок, что у диалога «Команды»): choose — ровно
       // один раз для выбранного пункта, endModal — только маркер закрытия слоя.
-      onSelect: (_index, item) => { this.loop.endModal<string>('choose'); void request.choose(item); },
+      // Его отказ — существующий путь reportCommandError (17cc4b83): обрыв запроса смены
+      // режима из /mode давал unhandledRejection вместо штатной строки отказа.
+      onSelect: (_index, item) => {
+        this.loop.endModal<string>('choose');
+        void Promise.resolve(request.choose(item)).catch((err: unknown) => {
+          reportCommandError(this.options.commandContext.renderer, err);
+        });
+      },
     }), 1, 1, size.width - 2, size.height - 2);
     dialog.add(list);
     this.window.add(dialog);

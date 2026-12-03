@@ -122,11 +122,18 @@ public sealed class ProviderPlan
     // не сдвигает дату сам (§2.8.6). null — даты нет (режим расхода: напоминание и close-period
     // к такой строке не применяются).
     public DateOnly? NextPaymentDate { get; init; }
-    // Лимит за период в единицах плана; null — не задан (тогда вердикт «прогноз недоступен»)
+    // Лимит за период в единицах плана; null — не задан (тогда вердикт «прогноз недоступен»).
+    // Это условие режима «по подписке» (и прежнего режима совместимости): режима расхода здесь
+    // нет — он в UsageLimit (вердикт F2 §2).
     public double? Limit { get; init; }
+    // Лимит режима «по расходу»: «лимит минус расход с даты начала». Отдельное поле от лимита
+    // за периода: одна запись на оба режима делала бы правку расхода правкой условия подписки
+    // (лимит 500 → 80 в расходе → обратно в подписку 80 вместо 500) и переносила бы число в
+    // новую шкалу при смене единицы. Дату ведёт LimitStartDate.
+    public double? UsageLimit { get; init; }
     // Дата начала отсчёта лимита — только для режима «по расходу»: «лимит минус расход с
     // явно указанной даты начала». Это НЕ дата пополнения и не дата оплаты: планового
-    // пополнения и его напоминания здесь нет (разрез d4041b9b §2).
+    // пополнения и его напоминания здесь нет (разрез d4041b9b §2). Дата одна на UsageLimit.
     public DateOnly? LimitStartDate { get; init; }
     // Ручной остаток; только когда провайдер не отдаёт баланс (§2.3, приоритет остатка:
     // баланс > ручной > расчётный, без усреднений)
@@ -188,6 +195,11 @@ public sealed class ProviderPlan
         if (!ProviderPlanKinds.TryParse(record.Kind, out var kind)) return false;
         if (!ProviderPlanUnits.TryParse(record.Unit, out var unit)) return false;
         if (record.Period is not null && !ProviderPlanPeriods.TryParse(record.Period, out _)) return false;
+        // Прежняя форма (до разделения условий режимов) писала лимит режима расхода в общее
+        // поле. У записи без цикла нет периода, чьим лимитом она могла бы быть, — её лимит и
+        // есть лимит расхода: старое поле читается новым, файл при этом не переписывается.
+        var legacyUsageLimit = record.Period is null && record.NextPaymentDate is null
+            && record.UsageLimit is null && record.Limit is double;
         plan = new ProviderPlan {
             Kind = kind,
             Key = record.Key ?? "",
@@ -197,7 +209,8 @@ public sealed class ProviderPlan
             Amount = record.Amount,
             Period = record.Period,
             NextPaymentDate = record.NextPaymentDate,
-            Limit = record.Limit,
+            Limit = legacyUsageLimit ? null : record.Limit,
+            UsageLimit = legacyUsageLimit ? record.Limit : record.UsageLimit,
             LimitStartDate = record.LimitStartDate,
             Remaining = record.Remaining,
             RemainingAsOf = record.RemainingAsOf,
@@ -226,7 +239,11 @@ public sealed class ProviderPlanRecord
     public double Amount { get; init; }
     public string? Period { get; init; }
     public DateOnly? NextPaymentDate { get; init; }
+    // Лимит за период (условие режима «по подписке»)
     public double? Limit { get; init; }
+    // Лимит режима «по расходу»; null — не задан. Прежние записи без цикла держали его в
+    // limit — TryFromRecord читает его оттуда (вердикт F2 §2)
+    public double? UsageLimit { get; init; }
     // Дата начала отсчёта лимита (режим «по расходу»); null — не задана
     public DateOnly? LimitStartDate { get; init; }
     public double? Remaining { get; init; }
@@ -248,6 +265,7 @@ public sealed class ProviderPlanRecord
             Period = plan.Period,
             NextPaymentDate = plan.NextPaymentDate,
             Limit = plan.Limit,
+            UsageLimit = plan.UsageLimit,
             LimitStartDate = plan.LimitStartDate,
             Remaining = plan.Remaining,
             RemainingAsOf = plan.RemainingAsOf,

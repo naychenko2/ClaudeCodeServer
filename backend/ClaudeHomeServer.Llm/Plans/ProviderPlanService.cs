@@ -28,8 +28,11 @@ public sealed record PlanStatus
     public string? Period { get; init; }
     public DateOnly? NextPaymentDate { get; init; }
     public double? Limit { get; init; }
+    // Лимит режима «по расходу» — отдельное значение от лимита за периода: карточка берёт то
+    // из них, что относится к активной модели (вердикт F2 §2).
+    public double? UsageLimit { get; init; }
     // Дата начала отсчёта лимита (режим расхода) — не «дата пополнения»: планового
-    // пополнения здесь нет.
+    // пополнения здесь нет. Дата живёт со своим лимитом (UsageLimit).
     public DateOnly? LimitStartDate { get; init; }
     public bool AutoRenew { get; init; }
     public DateTime? UpdatedAt { get; init; }
@@ -72,7 +75,12 @@ public sealed record PlansSnapshot(
 // ранний возврат «Ни один провайдер не подключён» не должен скрыть планы).
 //
 // Остаток по приоритету: баланс провайдера > ручной из плана > расчётный Limit − расход;
-// источник подписан, ничего не усредняется. Отказ провайдера баланса — remainingUnknown
+// источник подписан, ничего не усредняется. Явная модель «по подписке» — исключение:
+// денежный кошелёк аккаунта не является остатком оплаченного пакета, а его ряд — темпом
+// расхода купленного периода, поэтому при выбранной модели подписки кошелёк в расчёт не
+// берётся вовсе (остаток — ручной снимок или расчёт по лимиту; вердикт F2 §3). Режим
+// совместимости волны 1 (модель не выбрана) держит прежний приоритет.
+// Отказ провайдера баланса — remainingUnknown
 // наружу, исключение не летит. Денежный остаток и ряд темпа — только в USD (валюте темпа):
 // %/count и чужая валюта провайдера — не деньги плана; явный разнобой (план заявил USD,
 // провайдер ответил другим) остаётся вердиктом «валюты разошлись» в прогнозе.
@@ -197,6 +205,7 @@ public sealed class ProviderPlanService(
             Period = plan.Period,
             NextPaymentDate = plan.NextPaymentDate,
             Limit = plan.Limit,
+            UsageLimit = plan.UsageLimit,
             LimitStartDate = plan.LimitStartDate,
             // Наружу — resolved значение: несказанное читается как прежде (true).
             AutoRenew = plan.AutoRenew ?? true,
@@ -221,11 +230,16 @@ public sealed class ProviderPlanService(
         var usageMode = scope.Model == ProviderBillingModels.Usage;
 
         // Остаток по приоритету: баланс > ручной > расчётный. Баланс берётся только у
-        // provider-плана, только денежный и только в USD: %/count — шкала квоты провайдера,
-        // чужая валюта — не деньги плана (темп и Spend измеряются в USD; единицы и валюты
-        // нигде не складываются). Валюта ответа идёт в Predict как есть: план заявил USD,
-        // провайдер ответил другим — там это вердикт «валюты разошлись», не арифметика.
-        var useBalance = isProvider && plan.Unit == ProviderPlanUnits.Money;
+        // provider-плана, только денежный, только в USD и не берётся при явной модели
+        // «по подписке»: %/count — шкала квоты провайдера, чужая валюта — не деньги плана
+        // (темп и Spend измеряются в USD; единицы и валюты нигде не складываются), а
+        // TotalBalance — деньги кошелька аккаунта, не остаток оплаченного пакета: при
+        // выбранной подписке кошелёк не становится остатком и его ряд — темпом (вердикт
+        // F2 §3). Без выбора модели — прежний приоритет волны 1. Валюта ответа идёт в
+        // Predict как есть: план заявил USD, провайдер ответил другим — там это вердикт
+        // «валюты разошлись», не арифметика.
+        var useBalance = isProvider && plan.Unit == ProviderPlanUnits.Money
+            && scope.Model != ProviderBillingModels.Subscription;
         ProviderBalance? balanceData = null;
         double? balanceRemaining = null;
         if (useBalance) {
@@ -325,12 +339,16 @@ public sealed class ProviderPlanService(
         PlanStatus status, ProviderPlan plan, DateOnly today,
         double? balanceRemaining, ProviderBalance? balanceData)
     {
-        var rateFrom = MaxDate(
-            today.AddDays(-(RateWindowDays - 1)),
-            plan.LimitStartDate ?? today.AddDays(-(RateWindowDays - 1)));
+        // Окно темпа шире горизонта наблюдения только ради лимита: его нижняя граница — дата
+        // начала этого же лимита. Лимита расхода нет — расширять окно нечем.
+        var rateFrom = plan.UsageLimit is null
+            ? today.AddDays(-(RateWindowDays - 1))
+            : MaxDate(
+                today.AddDays(-(RateWindowDays - 1)),
+                plan.LimitStartDate ?? today.AddDays(-(RateWindowDays - 1)));
 
         // Покрытый расход — с даты начала отсчёта и до сегодня включительно: он уходит в
-        // расчётный остаток (Limit − spent). Дату начала нет — расчётного остатка нет:
+        // расчётный остаток (UsageLimit − spent). Даты начала нет — расчётного остатка нет:
         // без начала нечего вычитать, а не «вычитаем всё, что видели».
         double? spentCycle = null;
         if (spendReader is not null && plan.LimitStartDate is DateOnly start && start < today.AddDays(1))

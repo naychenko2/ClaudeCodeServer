@@ -370,6 +370,8 @@ public class PlanForecastTests
 
     // === Режим «по расходу»: цикла нет, только исчерпание ===
 
+    // План режима «по расходу»: цикла нет, и лимит здесь — своего режима (UsageLimit):
+    // лимита за периода у этого режима нет (вердикт F2 §2).
     private static ProviderPlan UsagePlan(
         DateOnly? limitFrom, double? limit = 100, double? remaining = null, DateOnly? remainingAsOf = null) => new()
     {
@@ -377,7 +379,7 @@ public class PlanForecastTests
         Key = "deepseek",
         Unit = ProviderPlanUnits.Money,
         Currency = "USD",
-        Limit = limit,
+        UsageLimit = limit,
         LimitStartDate = limitFrom,
         Remaining = remaining,
         RemainingAsOf = remainingAsOf,

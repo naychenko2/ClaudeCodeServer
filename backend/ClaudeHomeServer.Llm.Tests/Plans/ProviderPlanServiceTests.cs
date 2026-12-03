@@ -91,9 +91,10 @@ public class ProviderPlanServiceTests : IDisposable
                 entries.Select(e => new { key = e.Key, model = e.Model, updatedAt = ModelV }),
                 new System.Text.Json.JsonSerializerOptions { PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase }));
 
-    // План режима «по расходу»: ни даты оплаты, ни периода, ни суммы — только лимит с датой
-    // начала отсчёта и/или снимок остатка. Валюты нет — «не заявляли» (стор такие записи
-    // принимает): тогда чужая валюта провайдера даёт «остатка нет», а не «валюты разошлись».
+    // План режима «по расходу»: ни даты оплаты, ни периода, ни суммы — только лимит своего
+    // режима с датой начала отсчёта и/или снимок остатка. Валюты нет — «не заявляли» (стор
+    // такие записи принимает): тогда чужая валюта провайдера даёт «остатка нет», а не
+    // «валюты разошлись». Лимит здесь — UsageLimit: общего поля у этого режима нет (F2 §2).
     private static ProviderPlan UsagePlan(
         string key, double? limit = 100, DateOnly? limitFrom = null, double? remaining = null,
         DateOnly? remainingAsOf = null, string? currency = null) => new()
@@ -102,7 +103,7 @@ public class ProviderPlanServiceTests : IDisposable
         Key = key,
         Unit = ProviderPlanUnits.Money,
         Currency = currency,
-        Limit = limit,
+        UsageLimit = limit,
         LimitStartDate = limitFrom,
         Remaining = remaining,
         RemainingAsOf = remainingAsOf,
@@ -254,7 +255,9 @@ public class ProviderPlanServiceTests : IDisposable
     [Fact]
     public async Task MoneyПланСДенежнымБалансом_ОстатокИзБаланса_КакИПрежде()
     {
-        // Тот же баланс, денежный план: приоритет не сломан — balance > manual.
+        // Тот же баланс, денежный план без выбранной модели оплаты: режим совместимости
+        // волны 1 не меняется — приоритет balance > manual держится здесь (при явной
+        // подписке — следующий тест, там кошелёк не источник).
         var svc = Service([Plan(ProviderPlanKinds.Provider, "openrouter", ProviderPlanUnits.Money,
             limit: 100, remaining: 800)], balance: new FakeBalance());
 
@@ -262,6 +265,43 @@ public class ProviderPlanServiceTests : IDisposable
 
         status.RemainingSource.Should().Be("balance");
         status.Remaining.Should().Be(50);
+    }
+
+    [Fact]
+    public async Task ЯвнаяПодписка_КошелёкНеПодменяетОстатокПакета_ИЕгоРядНеТемпом()
+    {
+        // Вердикт F2 §3: «по подписке» описывает оплаченный пакет (лимит 500, ручной снимок
+        // его остатка 320). Кошелёк аккаунта (42 USD и его ряд) не становится ни остатком
+        // пакета, ни темпом расхода купленного периода. Мутация — снять условие
+        // «scope.Model != Subscription» в useBalance: красный здесь на Remaining = 320
+        // (было бы 42 source=balance) и на RateBasis = "spend" (было бы "balance").
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        // Два ключа — два сценария одного правила: один файл, вторая запись не конфликтует
+        // с первой (новый план по занятому ключу — plan_conflict).
+        var keys = new[] { "openrouter", "glm" };
+        SeedBilling([.. keys.Select(k => (k, ProviderBillingModels.Subscription))]);
+        var spend = new FakeSpendOf(keys, (-3, 10), (-2, 10));
+        var wallet = new FakeBalanceWithHistory("USD", (-5, 400.0), (-1, 42.0));
+
+        var withManual = Service(
+            [Plan(ProviderPlanKinds.Provider, keys[0], ProviderPlanUnits.Money,
+                limit: 500, remaining: 320, nextPayment: today.AddDays(10))], spend, balance: wallet);
+        var status = (await withManual.GetSnapshotAsync(CancellationToken.None)).Plans.Single(p => p.Key == keys[0]);
+
+        status.Model.Should().Be(ProviderBillingModels.Subscription);
+        status.RemainingSource.Should().Be("manual", "ручной остаток пакета 320 не подменяется балансом 42");
+        status.Remaining.Should().Be(320);
+        status.RateBasis.Should().Be("spend", "ряд кошелька — не темп расхода купленного периода");
+        status.RateDays.Should().Be(7, "окно темпа — своё, а не расстояние между точками кошелька");
+
+        // Без ручного снимка остаток — расчёт по лимиту пакета: 500 − 20 расхода цикла,
+        // а не цифра кошелька.
+        var noManual = Service(
+            [Plan(ProviderPlanKinds.Provider, keys[1], ProviderPlanUnits.Money,
+                limit: 500, remaining: null, nextPayment: today.AddDays(10))], spend, balance: wallet);
+        var computed = (await noManual.GetSnapshotAsync(CancellationToken.None)).Plans.Single(p => p.Key == keys[1]);
+        computed.RemainingSource.Should().Be("computed");
+        computed.Remaining.Should().BeApproximately(480.0, 1e-6, "500 − 20, а не 42 из кошелька");
     }
 
     [Fact]
@@ -932,20 +972,6 @@ public class ProviderPlanServiceTests : IDisposable
             null, ModelV, out _).Should().BeTrue();
     }
 
-    // Подмена баланса, которая меняет модель оплаты в момент ответа провайдера: ровно то,
-    // что случается в бою, пока сервер ждёт данные.
-    private sealed class BalanceThatSwitchesModel(
-        ProviderBillingStore billing, string key, string newModel, DateTime newVersion, DateTime currentVersion)
-        : IProviderBalanceService {
-        public LlmProviderConfig? GetSupported(string k) => null;
-        public async Task<ProviderBalance?> GetAsync(string k, CancellationToken ct) {
-            billing.TrySet(new ProviderBilling { Key = key, Model = newModel, UpdatedAt = newVersion }, currentVersion, out _);
-            await Task.Yield();
-            return null;
-        }
-        public IReadOnlyList<ProviderBalanceSnapshot> GetSnapshots(string k) => [];
-    }
-
     [Fact]
     public async Task ClosePeriod_КогдаМодельСмениласьМеждуРасчётомИЗаписью_КонфликтБезСдвигаДатыИИстории() {
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
@@ -962,14 +988,18 @@ public class ProviderPlanServiceTests : IDisposable
         var pool = new ClaudeSubscriptionPool(config);
         var resolver = new ProviderBillingResolver(billingStore, providers, pool, config);
         var planVersion = store.Find(ProviderPlanKinds.Provider, "deepseek")!.UpdatedAt;
+        // Прогноз перед закрытием при явной подписке кошелёк не зовёт (вердикт F2 §3), поэтому
+        // данные, которых ждёт операция, — расход: ридер обращения 1 меняет модель ровно в
+        // этом ожидании. Окно гонки от этого не меняется.
         var svc = new ProviderPlanService(store, providers, pool,
-            new BalanceThatSwitchesModel(billingStore, "deepseek", ProviderBillingModels.Usage, modelV.AddMinutes(1), modelV),
-            new UsageService(config), billing: resolver);
+            new NoBalance(), new UsageService(config), billing: resolver,
+            spendReader: new SpendThatSwitchesModel(billingStore, "deepseek", ProviderBillingModels.Usage,
+                modelV.AddMinutes(1), modelV, onCall: 1));
 
         var file = Path.Combine(_tempDir, "provider-plans.json");
         var before = File.ReadAllText(file);
 
-        // Версия клиента — та, с которой читался экран; пока сервер ждал баланс, модель
+        // Версия клиента — та, с которой читался экран; пока сервер ждал данные, модель
         // сменили. Это ловит повторная сверка после ожидания данных: устаревший контекст
         // отвечает конфликтом, а не текущим состоянием (мутация «убрать вторую сверку» —
         // здесь красный отказ plan_close_not_allowed вместо billing_conflict).
@@ -984,10 +1014,10 @@ public class ProviderPlanServiceTests : IDisposable
         File.ReadAllText(file).Should().Be(before, "отказ — файл планов не тронут");
     }
 
-    // Баланс с рядом цикла (≥2 точек в USD, без пополнения): темп снимка берётся из него,
-    // и ридер расхода в GetSnapshotAsync не зовётся вовсе — единственный его вызов в
-    // TryClosePeriodAsync — измерение закрываемого цикла, ровно после последней сверки
-    // сервиса и до записи.
+    // Баланс с рядом цикла (≥2 точек в USD, без пополнения): при явной модели «по подписке»
+    // он не зовётся вовсе (вердикт F2 §3) — темп берётся из ридера расхода, и тот обращается
+    // дважды: прогноз перед операцией и измерение закрываемого цикла, ровно после последней
+    // сверки сервиса и до записи.
     private sealed class BalanceWithCycleRate : IProviderBalanceService {
         public LlmProviderConfig? GetSupported(string key) => null;
         public Task<ProviderBalance?> GetAsync(string key, CancellationToken ct) =>
@@ -1003,12 +1033,18 @@ public class ProviderPlanServiceTests : IDisposable
 
     // Ридер расхода, меняющий модель оплаты в момент измерения: ровно то, что случается
     // в бою между последней сверкой сервиса и записью стора (пункт 4 финала F2).
+    // Обращений ровно два: первое — прогноз перед операцией, второе — измерение закрываемого
+    // цикла, последний шаг перед записью. onCall выбирает, в каком из них меняют модель:
+    // в первом — это ловит вторая сверка сервиса, во втором — только гейт стора.
     private sealed class SpendThatSwitchesModel(
-        ProviderBillingStore billing, string key, string newModel, DateTime newVersion, DateTime currentVersion)
+        ProviderBillingStore billing, string key, string newModel, DateTime newVersion,
+        DateTime currentVersion, int onCall = 2)
         : ISpendProviderReader {
+        private int calls;
         public IReadOnlyList<ProviderSpendBucket> SpendByProvider(DateOnly from, DateOnly to) {
-            billing.TrySet(new ProviderBilling { Key = key, Model = newModel, UpdatedAt = newVersion },
-                currentVersion, out _).Should().BeTrue();
+            if (++calls == onCall)
+                billing.TrySet(new ProviderBilling { Key = key, Model = newModel, UpdatedAt = newVersion },
+                    currentVersion, out _).Should().BeTrue();
             return [];
         }
     }

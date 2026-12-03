@@ -933,6 +933,10 @@ public class UsagePlansControllerTests
         plan.GetProperty("model").GetString().Should().Be("usage");
         plan.GetProperty("nextPaymentDate").ValueKind.Should().Be(JsonValueKind.Null, "цикла нет — даты нет");
         plan.GetProperty("period").ValueKind.Should().Be(JsonValueKind.Null);
+        // Лимит режима расхода наружу — своим полем: запрос одного поля не различает режимы,
+        // их различает сервер (вердикт F2 §2).
+        plan.GetProperty("usageLimit").GetDouble().Should().Be(100);
+        plan.GetProperty("limit").ValueKind.Should().Be(JsonValueKind.Null, "лимита за периода здесь нет");
         plan.GetProperty("requiresConfirmation").GetBoolean().Should().BeFalse(
             "полный режим расхода: явного шага админа не требуется");
 
@@ -1207,10 +1211,12 @@ public class UsagePlansControllerTests
         var balance = new CountingBalance();
         var spend = new CountingSpend();
         var cfg = new Dictionary<string, string?>();
-        Paid(cfg, "p-money");
+        Paid(cfg, "p-money", "p-legacy");
         cfg["LlmProviders:p-money:ApiKey"] = "k";
         cfg["LlmProviders:p-money:AnthropicBaseUrl"] = "http://127.0.0.1:1";
         cfg["LlmProviders:p-money:ApiBaseUrl"] = "http://127.0.0.1:1";
+        cfg["LlmProviders:p-legacy:ApiKey"] = "k";
+        cfg["LlmProviders:p-legacy:AnthropicBaseUrl"] = "http://127.0.0.1:1";
         using var f = NewFactory(cfg);
         f.ExtraServices = services => {
             services.RemoveAll<IProviderBalanceService>();
@@ -1219,9 +1225,20 @@ public class UsagePlansControllerTests
             services.AddSingleton<ISpendProviderReader>(spend);
         };
         var c = Admin(f);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var modelV = await ChooseModel(c, "p-money", "subscription");
+        // Второй план — без выбранной модели: таким его мог оставить только файл прежнего
+        // поколения (новый план без выбора не пишется). Это режим совместимости волны 1, где
+        // кошелёк остаётся источником остатка: на нём и проверяется, что тяжёлые швы полного
+        // среза живы — при явной модели «по подписке» кошелёк не зовётся вовсе (F2 §3).
+        SeedPlans(f, $$"""
+            [
+              {"kind":"provider","key":"p-legacy","unit":"money","period":"month",
+               "nextPaymentDate":"{{today.ToString("yyyy-MM-dd")}}","amount":10,"currency":"USD","limit":100}
+            ]
+            """);
         (await c.PutAsJsonAsync("/api/usage/plans/provider/p-money",
-            PlanBody("money", DateOnly.FromDateTime(DateTime.UtcNow), limit: 100, amount: 20,
+            PlanBody("money", today, limit: 100, amount: 20,
                 currency: "USD", modelUpdatedAt: modelV)))
             .EnsureSuccessStatusCode();
 
@@ -1230,14 +1247,16 @@ public class UsagePlansControllerTests
         balance.Reset();
         spend.Reset();
 
-        (await Reminder(c)).GetProperty("due").EnumerateArray().Should().HaveCount(1,
+        var due = (await Reminder(c)).GetProperty("due").EnumerateArray()
+            .Select(x => x.GetProperty("key").GetString()!).ToList();
+        due.Should().Contain("p-money",
             "сам план в полосу попадает — отказ другой: ни баланса, ни расхода, ни прогноза");
         balance.Calls.Should().Be(0, "лёгкий срез не пробует баланс");
         spend.Calls.Should().Be(0, "лёгкий срез не агрегирует расход и не считает прогноз");
 
-        // Тот же план полным срезом — тяжёлые швы зовутся: нули выше не от того, что подмены
-        // не получилось.
-        (await Snapshot(c)).GetProperty("plans").EnumerateArray().Should().HaveCount(1);
+        // Тот же полный срез — тяжёлые швы зовутся: нули выше не от того, что подмены не
+        // получилось. Кошелёк зовёт план без выбранной модели, расход — оба.
+        (await Snapshot(c)).GetProperty("plans").EnumerateArray().Should().HaveCount(2);
         balance.Calls.Should().BeGreaterThan(0);
         spend.Calls.Should().BeGreaterThan(0);
     }

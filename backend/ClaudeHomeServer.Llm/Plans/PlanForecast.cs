@@ -221,7 +221,7 @@ public static class PlanForecast
 
     // Прогноз режима «по расходу»: цикла нет — ни даты оплаты, ни «до оплаты», ни доли
     // неиспользованного к оплате. Остаток по тому же приоритету (баланс > снимок с датой >
-    // лимит минус покрытый расход с даты начала), но просроченный снимок — не сегодняшний:
+    // лимит своего режима минус покрытый расход с даты начала), но просроченный снимок — не сегодняшний:
     // от него даты не выдумываем. Нулевой остаток — исчерпание независимо от темпа; нет
     // темпа — нет даты. Пороги и «мало данных» — те же, что в цикле: один словарь вердиктов
     // на оба режима.
@@ -244,7 +244,9 @@ public static class PlanForecast
         var (remainingOpt, source) = ResolveRemainingUsage(plan, today, balanceRemaining, coveredSpend, staleManualDays);
         if (remainingOpt is not double remaining)
             return baseResult with { Verdict = PlanVerdicts.RemainingUnknown, RemainingSource = source };
-        if (plan.Limit is not double limit || limit <= 0)
+        // Лимит здесь — своего режима (UsageLimit): лимита за периода у этого режима нет, и
+        // вычитать расход из условия другого режима нельзя (вердикт F2 §2).
+        if (plan.UsageLimit is not double limit || limit <= 0)
             return baseResult with { Verdict = PlanVerdicts.NoForecast, Remaining = remaining, RemainingSource = source };
 
         // Остаток нулевой/отрицательный — исчерпан сегодня: это факт источника, а не вывод
@@ -287,7 +289,7 @@ public static class PlanForecast
         if (plan.Remaining is double m
             && (plan.RemainingAsOf is not DateOnly asOf || today.DayNumber - asOf.DayNumber <= staleManualDays))
             return (m, "manual");
-        if (plan.Limit is double l && coveredSpend is double s) return (l - s, "computed");
+        if (plan.UsageLimit is double l && coveredSpend is double s) return (l - s, "computed");
         return (null, "");
     }
 

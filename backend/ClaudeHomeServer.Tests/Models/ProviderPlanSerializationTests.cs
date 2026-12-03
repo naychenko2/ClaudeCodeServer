@@ -173,7 +173,7 @@ public class ProviderPlanSerializationTests
             Key = "deepseek",
             Unit = ProviderPlanUnits.Money,
             Amount = 0,
-            Limit = 100.0,
+            UsageLimit = 100.0,
             LimitStartDate = new DateOnly(2026, 12, 1),
             Remaining = 42.5,
             RemainingAsOf = new DateOnly(2026, 12, 3),
@@ -182,11 +182,14 @@ public class ProviderPlanSerializationTests
         var json = JsonSerializer.Serialize(ProviderPlanRecord.FromPlan(plan), PlansJson);
         json.Should().Contain("\"nextPaymentDate\":null", "цикла нет — на диске нет даты, а не выдуманная");
         json.Should().Contain("\"limitStartDate\":\"2026-12-01\"");
+        json.Should().Contain("\"usageLimit\":100", "лимит расхода — своё поле, а не лимит за периода");
 
         var restored = JsonSerializer.Deserialize<ProviderPlanRecord>(json, PlansJson)!;
         ProviderPlan.TryFromRecord(restored, out var back).Should().BeTrue();
         back.NextPaymentDate.Should().BeNull();
         back.Period.Should().BeNull();
+        back.UsageLimit.Should().Be(100.0);
+        back.Limit.Should().BeNull("у режима без цикла лимита за периода нет");
         back.LimitStartDate.Should().Be(new DateOnly(2026, 12, 1));
         back.HasValidKindUnitPeriod().Should().BeTrue("отсутствующий период — не «неизвестный»");
         back.HasCoherentCycle().Should().BeTrue("ни даты, ни периода — это цикл «его нет»");
@@ -227,6 +230,10 @@ public class ProviderPlanSerializationTests
         ProviderPlan.TryFromRecord(records[1], out var usage).Should().BeTrue();
         usage.HasCoherentCycle().Should().BeTrue();
         usage.LimitStartDate.Should().Be(new DateOnly(2026, 12, 1));
+        // Прежняя форма режима расхода (лимит в общем поле) читается новым полем: у записи
+        // без цикла нет периода, чей лимит она держала бы (вердикт F2 §2).
+        usage.UsageLimit.Should().Be(100.0);
+        usage.Limit.Should().BeNull();
     }
 
     // Прежняя (до волны 2) форма записи: дата и период — несъёмные поля. Новый файл с null в

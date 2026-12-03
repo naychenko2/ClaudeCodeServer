@@ -69,9 +69,17 @@ public sealed class ProviderPlanStore
     // остаток без значения — «не заявляли», а не «стерли»: прежнее ручное сохраняется, и
     // расчётный Limit − spent не может стать ручным через правку другой суммы (§2).
     //
+    // Условия двух режимов живут в отдельных полях (вердикт F2 §2): лимит за периода —
+    // условие режима «по подписке», лимит с датой начала — режима «по расходу». Одна запись на
+    // оба режима делала бы правку расхода правкой условия подписки: 500 → 80 в расходе →
+    // обратно в подписку 80 вместо 500. Режим правки решает, в какое поле идёт пришедший
+    // лимит; хранимое другого поля при этом не трогается.
+    //
     // Явное снятие условия — отдельное действие, а не отсутствие поля: его выражают
     // значения, которые ни одна форма не записывает (лимит 0, дата начала отсчёта epoch).
     // Пустое поле формы прислать их не может; отсутствие же поля (null) — «не сказали».
+    // Смена единицы — третье, не второе: число в новую шкалу не переносится ни у лимита,
+    // ни у остатка.
     public const double ClearLimit = 0;
     public static readonly DateOnly ClearLimitStartDate = DateOnly.MinValue;
 
@@ -144,45 +152,58 @@ public sealed class ProviderPlanStore
             // маркер своего режима (0 / epoch), его принимает только правка того режима,
             // чья форма это поле несёт. Валюта в обеих формах только чтение: явного
             // «снять валюту» нет ни у одной правки.
+            // Куда пришёл лимит правки — решает режим, по которому она пришла. Форма расхода
+            // двух лимитов не различает и несёт «свой» в общее поле (контроллер знает только
+            // limit): здесь он становится условием расхода; форма подписки пишет лимит за
+            // периода. Хранимое другого поля не трогается ни в одну сторону: условия режимов
+            // не делят одну запись — лимит подписки 500 переживает правку расхода с 80 и
+            // дату начала (вердикт F2 §2).
+            var incoming = activeModel == ProviderBillingModels.Usage && plan.Limit is not null
+                ? WithSplitLimits(plan, limit: null, usageLimit: plan.Limit)
+                : plan;
             var subscriptionForm = activeModel != ProviderBillingModels.Usage;
             var usageForm = activeModel != ProviderBillingModels.Subscription;
-            var clearLimit = subscriptionForm && plan.Limit == ClearLimit;
-            var clearLimitStart = usageForm && plan.LimitStartDate == ClearLimitStartDate;
-            // Единица решает совместимость остатка: денежный «60» — не 60 токенов. Смена
-            // Unit без нового остатка — прежний остаток снимается (форма намеренно чистит
-            // несовместные значения, PlanEditorDialog): «не заявляли» при той же единице —
-            // одно, «сменили единицу» — другое (вердикт F2 §2).
+            var clearLimit = subscriptionForm && incoming.Limit == ClearLimit;
+            var clearUsageLimit = usageForm && incoming.UsageLimit == ClearLimit;
+            var clearLimitStart = usageForm && incoming.LimitStartDate == ClearLimitStartDate;
+            // Единица решает совместимость числа: денежный «60» — не 60 токенов. Смена
+            // Unit без нового значения — прежнее снимается (форма намеренно чистит
+            // несовместные поля, PlanEditorDialog.changeUnit): «не заявляли» при той же
+            // единице — одно, «сменили единицу» — другое (вердикт F2 §2).
             var sameUnit = existing is not null && plan.Unit == existing.Unit;
-            var merged = existing is null ? plan : new ProviderPlan {
-                Kind = plan.Kind,
-                Key = plan.Key,
-                DisplayName = plan.DisplayName,
-                Unit = plan.Unit,
+            var merged = existing is null ? incoming : new ProviderPlan {
+                Kind = incoming.Kind,
+                Key = incoming.Key,
+                DisplayName = incoming.DisplayName,
+                Unit = incoming.Unit,
                 // Валюта — поле денежного цикла подписки, в форме только чтение: явного
                 // «снять валюту» ни одна форма не выражает, и пришедший null — всегда «не
                 // сказали» (правка расхода её не несёт вовсе): прежняя сохраняется (M1).
-                Currency = plan.Currency ?? existing.Currency,
+                Currency = incoming.Currency ?? existing.Currency,
                 // Сумма — поле денежного цикла: в теле правки режима расхода её нет (0 —
                 // «не заявляли»), и прежняя цена другого режима сохраняется. Обнулить её
                 // правкой нельзя: нулевой цены оплаченного цикла не бывает.
-                Amount = plan.Amount > 0 ? plan.Amount : existing.Amount,
-                Period = plan.Period ?? existing.Period,
-                NextPaymentDate = plan.NextPaymentDate ?? existing.NextPaymentDate,
-                // Лимит за период: отсутствие — не сказали (сохраняется, M1); маркер 0
-                // правки подписки — явное снятие.
-                Limit = clearLimit ? null : plan.Limit ?? existing.Limit,
+                Amount = incoming.Amount > 0 ? incoming.Amount : existing.Amount,
+                Period = incoming.Period ?? existing.Period,
+                NextPaymentDate = incoming.NextPaymentDate ?? existing.NextPaymentDate,
+                // Лимит за периода (условие режима подписки): отсутствие — не сказали
+                // (сохраняется, M1); маркер 0 правки подписки — явное снятие.
+                Limit = MergeCondition(existing.Limit, incoming.Limit, sameUnit, clearLimit),
+                // Лимит расхода (своё поле): маркер 0 правки расхода — явное снятие своего
+                // условия; правка подписки его не видит и не трогает.
+                UsageLimit = MergeCondition(existing.UsageLimit, incoming.UsageLimit, sameUnit, clearUsageLimit),
                 // Дата начала отсчёта: отсутствие — сохраняется; маркер epoch правки
                 // расхода — явное снятие.
-                LimitStartDate = clearLimitStart ? null : plan.LimitStartDate ?? existing.LimitStartDate,
-                Remaining = plan.Remaining ?? (sameUnit ? existing.Remaining : null),
-                RemainingAsOf = plan.Remaining is not null
-                    ? plan.RemainingAsOf
+                LimitStartDate = clearLimitStart ? null : incoming.LimitStartDate ?? existing.LimitStartDate,
+                Remaining = incoming.Remaining ?? (sameUnit ? existing.Remaining : null),
+                RemainingAsOf = incoming.Remaining is not null
+                    ? incoming.RemainingAsOf
                     : sameUnit ? existing.RemainingAsOf : null,
                 // Автопродление: отсутствие — не сказали, прежнее решение админа
                 // сохраняется (M1); явное значение правки подписки применяется.
-                AutoRenew = plan.AutoRenew ?? existing.AutoRenew,
-                UpdatedAt = plan.UpdatedAt,
-                UpdatedBy = plan.UpdatedBy,
+                AutoRenew = incoming.AutoRenew ?? existing.AutoRenew,
+                UpdatedAt = incoming.UpdatedAt,
+                UpdatedBy = incoming.UpdatedBy,
                 ClosedPeriods = existing.ClosedPeriods,
             };
             var next = existing is null
@@ -198,6 +219,37 @@ public sealed class ProviderPlanStore
             gate.Release();
         }
     }
+
+    // Копия правки с другим распределением лимитов по полям режимов: все прочие поля —
+    // как пришли. Нужна ровно для одного случая: правка режима расхода несёт свой лимит в
+    // общем поле API (другого поля у запроса нет) — оно становится полем расхода.
+    private static ProviderPlan WithSplitLimits(ProviderPlan p, double? limit, double? usageLimit) => new() {
+        Kind = p.Kind,
+        Key = p.Key,
+        DisplayName = p.DisplayName,
+        Unit = p.Unit,
+        Currency = p.Currency,
+        Amount = p.Amount,
+        Period = p.Period,
+        NextPaymentDate = p.NextPaymentDate,
+        Limit = limit,
+        UsageLimit = usageLimit,
+        LimitStartDate = p.LimitStartDate,
+        Remaining = p.Remaining,
+        RemainingAsOf = p.RemainingAsOf,
+        AutoRenew = p.AutoRenew,
+        UpdatedAt = p.UpdatedAt,
+        UpdatedBy = p.UpdatedBy,
+        ClosedPeriods = p.ClosedPeriods,
+    };
+
+    // Одно числовое условие одного режима. Отсутствие правки — «не сказали»: хранимое живо.
+    // Маркер снятия (0) — явное действие, и только правки того режима, чья форма несёт поле.
+    // Смена единицы — число в новую шкалу не переносится: остаётся ровно то, что принесли
+    // (ничего — снято). Три случая разные, и ни один не выводится из двух других
+    // (вердикт F2 §2).
+    private static double? MergeCondition(double? stored, double? incoming, bool sameUnit, bool clear) =>
+        clear || !sameUnit ? incoming == ClearLimit ? null : incoming : incoming ?? stored;
 
     // Явное действие админа «Оплачено — новый период» (close-period): read-modify-write под
     // тем же замком — строка закрытого периода + сдвиг даты оплаты на период (сервер сам дату
@@ -263,7 +315,10 @@ public sealed class ProviderPlanStore
                 Amount = existing.Amount,
                 Period = existing.Period,
                 NextPaymentDate = PlanCycle.NextPeriod(end, period),
+                // Условия обоих режимов и история — как были: закрытие двигает только дату
+                // оплаты и дописывает строку периода.
                 Limit = existing.Limit,
+                UsageLimit = existing.UsageLimit,
                 LimitStartDate = existing.LimitStartDate,
                 Remaining = existing.Remaining,
                 RemainingAsOf = existing.RemainingAsOf,

@@ -9,7 +9,7 @@
 // единственное исключение по природе — unusedShare, доля 0..1 (серверная MoneyForecast.
 // UnusedShare), перевод в проценты — ровно в этом месте.
 
-import type { PlanForecastDto, PlanUnit, WindowForecastDto } from '../spend/types';
+import type { PlanCandidateDto, PlanForecastDto, PlanUnit, PlansResponse, WindowForecastDto } from '../spend/types';
 
 // Неразрывный пробел между числом и единицей (макет: «100 $», «91 %»)
 const NBSP = String.fromCharCode(0xA0);
@@ -313,4 +313,111 @@ export function windowForecastView(w: WindowForecastDto | null | undefined, toda
   }
   // Оба null — только фактические снимки: даты исчерпания нет
   return { mode: 'pointsOnly', crossingDate: null, enoughText: null, resetDate };
+}
+
+// === Разложение плана (инвариант «один план ровно в одном месте») ===
+
+export interface SplitPlans {
+  providerPlans: PlanForecastDto[];
+  subscriptionPlans: PlanForecastDto[];
+  candidates: PlanCandidateDto[];
+}
+
+// Разбор по kind: план провайдера живёт только в полосе «Планы провайдеров», план
+// подписки — только в карточке своей квоты. Строка попадает ровно в одну группу;
+// кандидатов разрез несёт тем же ответом, отдельного запроса нет
+export function splitPlansByKind(resp: PlansResponse): SplitPlans {
+  const providerPlans: PlanForecastDto[] = [];
+  const subscriptionPlans: PlanForecastDto[] = [];
+  for (const p of resp.plans ?? []) (p.kind === 'provider' ? providerPlans : subscriptionPlans).push(p);
+  return { providerPlans, subscriptionPlans, candidates: resp.candidates ?? [] };
+}
+
+// Порядок полосы «Планы провайдеров»: дата оплаты по возрастанию, затем имя. Строки
+// без даты (план её не несёт) — после дат: порядок строится по существующим датам,
+// выдуманной даты нет
+export function sortPlansByPayment(list: PlanForecastDto[]): PlanForecastDto[] {
+  return [...list].sort((a, b) => {
+    const da = a.nextPaymentDate ?? '';
+    const db = b.nextPaymentDate ?? '';
+    if (da !== db) {
+      if (!da) return 1;
+      if (!db) return -1;
+      return da < db ? -1 : 1;
+    }
+    return a.displayName.localeCompare(b.displayName, 'ru');
+  });
+}
+
+// Соединение плана подписки с карточкой квоты — только по точному ключу аккаунта.
+// displayName — отображаемый текст интерфейса, не идентификатор: две подписки могут
+// называться одинаково, но это разные аккаунты; по имени план уехал бы не в свою карточку
+export function planForCard(subscriptionPlans: PlanForecastDto[], key: string): PlanForecastDto | undefined {
+  return subscriptionPlans.find(p => p.key === key);
+}
+
+// === Ось графика окна ===
+
+// Ось текущего окна плана: от первого снимка до известного сброса. Дата оплаты в ось
+// НЕ входит (её наличие в сигнатуре — ловушка: её нельзя подставлять в конец): она не
+// обнуляет окно, а прогноз через сброс не продолжают — два плана с одним windowForecast
+// и разными датами оплаты дают одну и ту же ось
+export function windowAxis(plan: PlanForecastDto): { from: string; to: string } | null {
+  const w = plan.windowForecast;
+  if (!w || !w.points.length) return null;
+  return { from: w.points[0].timestamp, to: w.resetsAt };
+}
+
+// === Состояние запроса планов ===
+
+// Планы — админская view: запрос уходит, только когда роль ровно admin — до ответа
+// о роли и всем остальным /usage/plans не нужен (на бэке [Authorize(Roles="admin")])
+export function shouldLoadPlans(isAdmin: boolean | null | undefined): boolean {
+  return isAdmin === true;
+}
+
+export interface PlansUiState {
+  data: PlansResponse | null;
+  // Запрос не удался: «Не удалось загрузить планы» + «Повторить» вместо пустого состояния
+  failed: boolean;
+  // 403: блоки планов скрыты, диалог закрыт — не «пусто», а «запрещено»
+  forbidden: boolean;
+}
+
+export const PLANS_INITIAL: PlansUiState = { data: null, failed: false, forbidden: false };
+
+// Применение ответа по счётчику запросов: ответ на устаревший запрос (respSeq разошёлся
+// с текущим) отбрасывается целиком — состояние как было, свежий запрос ещё ждут.
+// status 0 — сетевой сбой без ответа. Успешный ответ — единственный, кто гасит failed
+export function applyPlanResult(
+  prev: PlansUiState,
+  currentSeq: number,
+  respSeq: number,
+  result: { status: number; data?: PlansResponse },
+): PlansUiState {
+  if (respSeq !== currentSeq) return prev;
+  if (result.status === 403) return { data: null, failed: false, forbidden: true };
+  if (result.status !== 200 || !result.data) return { ...prev, failed: true };
+  return { data: result.data, failed: false, forbidden: false };
+}
+
+// === Ранний возврат пустой вкладки ===
+
+// «Ни один провайдер не подключён» не должен скрывать «Планы провайдеров» или
+// кандидата claude при пустом пуле: админскому экран не показываем, пока планы не
+// ответили (их состояние видно в собственной полосе), и только по ответу — если нет
+// ни планов, ни кандидатов. Не-админу экран прежний: планов у него нет по построению
+export function isEmptyProvidersState(opts: {
+  isAdmin: boolean;
+  hasAny: boolean;
+  quotaCards: number;
+  moneyTiles: number;
+  plansLoaded: boolean;
+  providerPlans: number;
+  candidates: number;
+}): boolean {
+  if (opts.hasAny || opts.quotaCards > 0 || opts.moneyTiles > 0) return false;
+  if (!opts.isAdmin) return true;
+  if (!opts.plansLoaded) return false;
+  return opts.providerPlans === 0 && opts.candidates === 0;
 }

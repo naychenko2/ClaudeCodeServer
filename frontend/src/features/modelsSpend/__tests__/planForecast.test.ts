@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
-  forecastSummary, formatDate, formatAmount, formatPaymentDate, formatPct, formatResetDate,
-  planVerdict, windowForecastView,
+  applyPlanResult, forecastSummary, formatDate, formatAmount, formatPaymentDate, formatPct,
+  formatResetDate, isEmptyProvidersState, planForCard, planVerdict, shouldLoadPlans,
+  splitPlansByKind, windowAxis, windowForecastView, PLANS_INITIAL,
 } from '../plans';
-import type { PlanForecastDto, WindowForecastDto } from '../../spend/types';
+import type { PlanCandidateDto, PlanForecastDto, PlansResponse, WindowForecastDto } from '../../spend/types';
 
 // Форматирование плана и прогноза (вариант Г, «Состояния и тексты» + «Г · Как показать
 // прогноз»). Проверяем чистые функции: дословность 16 строк таблицы, шаблоны с
@@ -266,5 +267,133 @@ describe('форматирование сумм и процентов', () => {
     expect(formatPct(91)).toBe(`91${NBSP}%`);
     expect(formatPct(91.4)).toBe(`91${NBSP}%`);
     expect(formatPct(null)).toBe('');
+  });
+});
+
+// === Разложение плана (К2): инвариант «один план ровно в одном месте» ===
+
+const plansResp = (over: Partial<PlansResponse> = {}): PlansResponse => ({
+  analyticsAvailable: true,
+  plans: [baseRow(), quotaRow({ key: 'max5x' }), quotaRow({ key: 'work', displayName: 'Рабочая' })],
+  candidates: [{ kind: 'provider', key: 'kimi', displayName: 'Kimi' } as PlanCandidateDto],
+  ...over,
+});
+
+describe('splitPlansByKind — строка попадает ровно в одну группу', () => {
+  it('провайдер — только в providerPlans, подписки — только в subscriptionPlans', () => {
+    const s = splitPlansByKind(plansResp());
+    expect(s.providerPlans.map(p => p.key)).toEqual(['deepseek']);
+    expect(s.subscriptionPlans.map(p => p.key)).toEqual(['max5x', 'work']);
+    expect(s.candidates).toHaveLength(1);
+  });
+
+  it('пустой ответ — пустые группы, без падения', () => {
+    const s = splitPlansByKind({ analyticsAvailable: false, plans: [], candidates: [] });
+    expect(s.providerPlans).toEqual([]);
+    expect(s.subscriptionPlans).toEqual([]);
+  });
+});
+
+describe('planForCard — соединение карточки квоты только по точному ключу', () => {
+  it('находит план по точному ключу аккаунта', () => {
+    const s = splitPlansByKind(plansResp());
+    expect(planForCard(s.subscriptionPlans, 'max5x')?.key).toBe('max5x');
+  });
+
+  it('не соединяет по отображаемому имени: displayName «max5x» не даёт плана ключу «max5x»', () => {
+    const lookalike = [quotaRow({ key: 'work', displayName: 'max5x' })];
+    expect(planForCard(lookalike, 'max5x')).toBeUndefined();
+  });
+
+  it('ключа нет среди планов подписки — undefined (карточка «без плана»)', () => {
+    const s = splitPlansByKind(plansResp());
+    expect(planForCard(s.subscriptionPlans, 'kimi')).toBeUndefined();
+  });
+});
+
+describe('windowAxis — ось окна не зависит от даты оплаты', () => {
+  it('ось = [первый снимок, resetsAt]', () => {
+    const axis = windowAxis(baseRow({ unit: 'quota', windowForecast: window() }));
+    expect(axis).toEqual({ from: '2026-12-01T08:00:00Z', to: '2026-12-05T18:00:00Z' });
+  });
+
+  it('оплата и окно не смешаны: два плана с одним windowForecast и разными датами оплаты дают одну ось, конец оси — resetsAt', () => {
+    const w = window();
+    const a = windowAxis(baseRow({ unit: 'quota', nextPaymentDate: '2026-12-04', windowForecast: w }));
+    const b = windowAxis(baseRow({ unit: 'quota', nextPaymentDate: '2027-06-30', windowForecast: w }));
+    expect(a).toEqual(b);
+    expect(a?.to).toBe('2026-12-05T18:00:00Z');
+  });
+
+  it('пустого окна нет: windowForecast null или без точек — null, без выдуманной оси', () => {
+    expect(windowAxis(baseRow({ unit: 'quota', windowForecast: null }))).toBeNull();
+    expect(windowAxis(baseRow({ unit: 'quota', windowForecast: window({ points: [] }) }))).toBeNull();
+  });
+});
+
+describe('shouldLoadPlans — запрос только админу', () => {
+  it('admin — да; роль неизвестна (null/undefined) или не admin — нет', () => {
+    expect(shouldLoadPlans(true)).toBe(true);
+    expect(shouldLoadPlans(false)).toBe(false);
+    expect(shouldLoadPlans(null)).toBe(false);
+    expect(shouldLoadPlans(undefined)).toBe(false);
+  });
+});
+
+describe('applyPlanResult — устаревший ответ и 403', () => {
+  const ok = { status: 200, data: plansResp() };
+
+  it('ответ текущего запроса применяется и гасит failed', () => {
+    const failed = { ...PLANS_INITIAL, failed: true };
+    const next = applyPlanResult(failed, 2, 2, ok);
+    expect(next.data).toBe(ok.data);
+    expect(next.failed).toBe(false);
+  });
+
+  it('ответ устаревшего запроса отбрасывается: данные не меняются, свежий запрос ещё ждут', () => {
+    const withData = applyPlanResult(PLANS_INITIAL, 2, 2, ok);
+    const stale = { status: 200, data: plansResp({ plans: [] }) };
+    const kept = applyPlanResult(withData, 2, 1, stale);
+    expect(kept).toBe(withData);
+    expect(kept.data?.plans).toHaveLength(3);
+  });
+
+  it('403 — блоки планов скрыты: data=null, forbidden=true, не failed', () => {
+    const withData = applyPlanResult(PLANS_INITIAL, 1, 1, ok);
+    const forbidden = applyPlanResult(withData, 1, 1, { status: 403 });
+    expect(forbidden).toEqual({ data: null, failed: false, forbidden: true });
+  });
+
+  it('сбой (0/500) — failed при сохранённых данных: список не гасим', () => {
+    const withData = applyPlanResult(PLANS_INITIAL, 1, 1, ok);
+    const failed = applyPlanResult(withData, 1, 1, { status: 0 });
+    expect(failed.failed).toBe(true);
+    expect(failed.data).toBe(withData.data);
+  });
+});
+
+describe('isEmptyProvidersState — ранний возврат не скрывает планы', () => {
+  const emptyPool = { isAdmin: true, hasAny: false, quotaCards: 0, moneyTiles: 0 };
+
+  it('при пустых провайдерах и непустых планах/кандидатах ранний возврат не срабатывает', () => {
+    expect(isEmptyProvidersState({ ...emptyPool, plansLoaded: true, providerPlans: 1, candidates: 0 })).toBe(false);
+    expect(isEmptyProvidersState({ ...emptyPool, plansLoaded: true, providerPlans: 0, candidates: 1 })).toBe(false);
+  });
+
+  it('админу до ответа о планах экран не показываем: состояние запроса видно в полосе', () => {
+    expect(isEmptyProvidersState({ ...emptyPool, plansLoaded: false, providerPlans: 0, candidates: 0 })).toBe(false);
+  });
+
+  it('по ответу без планов и кандидатов — экран как прежде', () => {
+    expect(isEmptyProvidersState({ ...emptyPool, plansLoaded: true, providerPlans: 0, candidates: 0 })).toBe(true);
+  });
+
+  it('не-админу экран прежний: планов у него нет по построению', () => {
+    expect(isEmptyProvidersState({ ...emptyPool, isAdmin: false, plansLoaded: false, providerPlans: 0, candidates: 0 })).toBe(true);
+  });
+
+  it('есть хоть карточка/баланс/подписка — экран не показываем ни при каких планах', () => {
+    expect(isEmptyProvidersState({ ...emptyPool, hasAny: true, plansLoaded: true, providerPlans: 0, candidates: 0 })).toBe(false);
+    expect(isEmptyProvidersState({ ...emptyPool, quotaCards: 1, plansLoaded: true, providerPlans: 0, candidates: 0 })).toBe(false);
   });
 });

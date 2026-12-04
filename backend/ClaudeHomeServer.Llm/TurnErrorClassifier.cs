@@ -303,6 +303,7 @@ public static class TurnErrorClassifier
             // api_error_status). AuthFailure запускает эскалацию по пулу и цепочке (P29), а не
             // обрывает ход. «Failed to authenticate» без «usage limit» — auth, не квота.
             if (LooksAuthFailure(outcome.ErrorText)) return FallbackErrorClass.AuthFailure;
+            if (LooksAccountRegionBlocked(outcome.ErrorText)) return FallbackErrorClass.AuthFailure;
             // Ошибка провайдера (5xx/перегрузка) перед лимитом запросов: перегруженный эндпоинт
             // уходит в кулдаун, а не ждёт сброса секундного окна — тяжелее по последствиям.
             // Маркеры — канонические reason phrases/type 5xx, не общие слова (см. LooksProviderError):
@@ -333,6 +334,11 @@ public static class TurnErrorClassifier
         // статус шёл в «прочие 4xx» → None, и фолбэк по цепочке не запускался вовсе. Повтор той
         // же пары не лечит до пополнения или сброса — UsageLimit (кулдаун провайдера + цепочка).
         if (status == "402") return FallbackErrorClass.UsageLimit;
+        // Аккаунт не допущен к модели настройками своей организации (OpenCode Go: «This OpenCode Go
+        // model is hosted outside Europe and the United States. Select Global…», 400
+        // invalid_request_error). Это свойство АККАУНТА, как негодный ключ: ему ставится пауза, ход
+        // уходит на соседний аккаунт или по цепочке (инцидент 2026-12-04, второй ключ без Global).
+        if (LooksAccountRegionBlocked(outcome.ErrorText)) return FallbackErrorClass.AuthFailure;
         // authentication_error (OpenAI-совместимый skin) — та же природа, что у 401: AuthFailure.
         if (status == "authentication_error") return FallbackErrorClass.AuthFailure;
         // Класс «5xx» целиком
@@ -625,6 +631,12 @@ public static class TurnErrorClassifier
         "insufficient balance",
         "your balance is empty",
     ];
+
+    // Каноническая фраза отказа OpenCode Go по региону размещения модели — узкая, вместе с «Select Global».
+    private static bool LooksAccountRegionBlocked(string? text) =>
+        text is not null
+        && text.Contains("hosted outside Europe and the United States", StringComparison.OrdinalIgnoreCase)
+        && text.Contains("Select Global", StringComparison.OrdinalIgnoreCase);
 
     private static bool LooksPaymentRequired(string? text)
     {

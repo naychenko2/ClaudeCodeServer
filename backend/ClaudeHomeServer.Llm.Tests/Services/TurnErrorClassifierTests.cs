@@ -260,6 +260,16 @@ public class TurnErrorClassifierTests
     public void Ошибка402_ПустойСтатус_ПоТексту_КлассUsageLimit(string text)
         => TurnErrorClassifier.Classify(Result(null, text)).Should().Be(FallbackErrorClass.UsageLimit);
 
+    // Второй ключ OpenCode Go без региона Global: свойство аккаунта → AuthFailure (пауза аккаунту).
+    [Theory]
+    [InlineData("400")]
+    [InlineData("invalid_request_error")]
+    [InlineData(null)]
+    public void OpenCodeGoРегионНеGlobal_КлассAuthFailure(string? status)
+        => TurnErrorClassifier.Classify(Result(status,
+                "API Error: 400 This OpenCode Go model is hosted outside Europe and the United States. Select Global at https://opencode.ai/console/org_x/settings/privacy#regions to use it."))
+            .Should().Be(FallbackErrorClass.AuthFailure);
+
     [Fact]
     public void Цитата402_ВСерединеТекста_НеКлассифицируется()
         => TurnErrorClassifier.Classify(Result(null, "В логе соседнего сервиса был 402, разбираем"))

@@ -92,16 +92,22 @@ public class UpstreamSelector(
             : new(tokens.Issue(ownerId, sessionId, deviceId, decision.Route, lifetime), null);
     }
 
-    public GatewayUpstreamDecision ResolveUpstream(GatewayRoute route)
+    // sessionId — чей ход: аккаунт провайдера, выданный запросу, запоминается для паузы фолбэка.
+    public GatewayUpstreamDecision ResolveUpstream(GatewayRoute route, string? sessionId = null)
     {
         if (route.Kind == GatewayUpstreamKind.Provider)
         {
             var p = providers.GetByKey(route.ProviderKey);
             if (p is null || !p.Enabled)
                 return new(null, StatusCodes.Status503ServiceUnavailable, TurnFailureText.GatewayProviderNotConfigured);
-            var credential = string.IsNullOrWhiteSpace(p.ApiKey) && p.IsLocal
+            // Аккаунт — на КАЖДЫЙ запрос (тот же выбор, что у прямого запуска CLI): аккаунт, ушедший
+            // на паузу посреди хода, следующий запрос уже обходит.
+            var account = providers.PickAccount(p);
+            if (account is not null) providers.RememberAccount(sessionId, account.Key);
+            var apiKey = account?.ApiKey ?? p.ApiKey;
+            var credential = string.IsNullOrWhiteSpace(apiKey) && p.IsLocal
                 ? LlmProviderRegistry.LocalNoAuthToken
-                : p.ApiKey;
+                : apiKey;
             return new(new GatewayUpstream(p.AnthropicBaseUrl, credential, route));
         }
 

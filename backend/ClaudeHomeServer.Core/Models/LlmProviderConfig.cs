@@ -97,7 +97,40 @@ public class LlmProviderConfig
     public string? StatsEngine { get; set; }
 
     public bool Enabled =>
-        (IsLocal || !string.IsNullOrWhiteSpace(ApiKey)) && !string.IsNullOrWhiteSpace(AnthropicBaseUrl);
+        (IsLocal || !string.IsNullOrWhiteSpace(ApiKey) || Accounts.Any(a => a.Enabled))
+        && !string.IsNullOrWhiteSpace(AnthropicBaseUrl);
+
+    // Дополнительные аккаунты (подписки/ключи) того же провайдера — резерв основного ApiKey.
+    // Порядок — приоритет: ход идёт на первый аккаунт не на паузе (основной, затем Accounts по
+    // порядку), исчерпанный/негодный аккаунт уходит на паузу один, а не весь провайдер.
+    // Каталог моделей, эндпоинт и профиль CLI общие: транскрипт при смене аккаунта не переносится.
+    public List<LlmProviderAccount> Accounts { get; set; } = [];
+
+    // Разделитель ключа аккаунта: «opencode-go#2». Основной аккаунт — ключ самого провайдера,
+    // поэтому у провайдера с одним ключом пауза ключуется ровно как раньше.
+    public const char AccountSeparator = '#';
+
+    // Аккаунты с ключом в порядке приоритета. Основной — первым, если у него есть ключ
+    // (или провайдер локальный: ключ ему не нужен).
+    public IReadOnlyList<LlmProviderAccountRef> EffectiveAccounts()
+    {
+        var list = new List<LlmProviderAccountRef>();
+        if (IsLocal || !string.IsNullOrWhiteSpace(ApiKey))
+            list.Add(new LlmProviderAccountRef(Key, ApiKey, DisplayName));
+        foreach (var a in Accounts)
+            if (a.Enabled && !string.IsNullOrWhiteSpace(a.Id))
+                list.Add(new LlmProviderAccountRef(
+                    $"{Key}{AccountSeparator}{a.Id.Trim()}", a.ApiKey,
+                    string.IsNullOrWhiteSpace(a.DisplayName) ? $"{DisplayName} · {a.Id.Trim()}" : a.DisplayName));
+        return list;
+    }
+
+    // Ключ провайдера из ключа аккаунта («opencode-go#2» → «opencode-go»); прочее — как есть.
+    public static string ProviderKeyOf(string accountKey)
+    {
+        var i = accountKey.IndexOf(AccountSeparator);
+        return i < 0 ? accountKey : accountKey[..i];
+    }
 
     // Список усилий рассуждений, которые Anthropic-совместимый эндпойнт провайдера реально
     // принимает в поле effort. Пустой — реестр не трогает значение (fail-open для glm/kimi/
@@ -271,6 +304,19 @@ public class LlmProviderConfig
     public bool SupportsImagesFor(string? model) =>
         FindModelIgnoringWindow(model)?.SupportsImages ?? SupportsImages;
 }
+
+// Дополнительный аккаунт провайдера (LlmProviders:{key}:Accounts[]). Id — короткий суффикс
+// ключа аккаунта («2» → «opencode-go#2»): по нему пауза, логи и паспорт хода.
+public class LlmProviderAccount
+{
+    public string Id { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string ApiKey { get; set; } = "";
+    public bool Enabled => !string.IsNullOrWhiteSpace(ApiKey);
+}
+
+// Развёрнутый аккаунт: ключ паузы (основной = ключ провайдера), ключ API, подпись.
+public sealed record LlmProviderAccountRef(string Key, string ApiKey, string Label);
 
 // Запись каталога моделей провайдера. Модели меняются (алиасы deepseek-chat/reasoner
 // выведены 24.07.2026) — список строго из конфига, без хардкода в коде.

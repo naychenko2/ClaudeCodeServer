@@ -10,12 +10,13 @@
 
 import { EssentialsNotMetError, resolveCapabilities } from '@jsvision/core';
 
-import { ApiClient } from './api/client.ts';
+import { ApiClient, ApiError } from './api/client.ts';
 import { ArgumentError, DEFAULT_SERVER_URL, parseArgs, type ParsedArgs } from './args.ts';
-import { AuthService, type Session } from './auth.ts';
+import { AuthService, type ResumeResult, type Session } from './auth.ts';
 import { CatalogLive } from './catalog/live.ts';
 import { CatalogStore } from './catalog/store.ts';
 import { ConfigError, ConfigStore } from './config.ts';
+import { runHeadlessMain } from './headless/run.ts';
 import { capabilitiesOf, resolveMode, type ProfileMode } from './mode.ts';
 import { SessionHubClient } from './hub/client.ts';
 import { ConfigPathError } from './paths.ts';
@@ -24,7 +25,7 @@ import { createCommandRegistry, ContextStore, type CommandContext, reportCommand
 import { FeedBackedRenderer } from './terminal/feed-renderer.ts';
 import { printStartupBanner } from './terminal/greeting.ts';
 import { Prompter, releaseRawMode, startRepl } from './terminal/repl.ts';
-import { TerminalRenderer } from './terminal/renderer.ts';
+import { sanitizeForTerminal, TerminalRenderer } from './terminal/renderer.ts';
 import { JvApp } from './tui/jsvision/app.ts';
 import type { LiveScreen } from './tui/contracts.ts';
 import { startCatalogSafely } from './tui/startup.ts';
@@ -38,10 +39,17 @@ const HELP_LINES = [
   '  aih                        вход по сохранённому профилю, иначе приглашение входа',
   '  aih login [--server URL]   явный вход; пароль спрашивается скрыто и не сохраняется',
   '  aih logout                 удалить локальные учётные данные этого профиля',
-  '  aih [--server URL] [--project id] [--chat id] [--persona id] [--verbose]',
+  '  aih [--server URL] [--project id] [--persona id] [--verbose]',
   '  aih --tui | --no-tui       явный выбор режима: по умолчанию — полноэкранный,',
   '                           --no-tui — строковый (явный флаг сильнее настройки',
   '                           профиля ui.mode=tui|repl|auto)',
+  '  aih run <текст> [флаги]    один ход без интерактива: --json | --quiet | --timeout <сек ≤ 2147483> |',
+  '                           --project <id|имя> | --persona <id> | --model <модель> |',
+  '                           --mode <режим>; «--» завершает флаги (текст может начинаться с «-»);',
+  '                           текст обязателен; --server — только адрес сохранённого профиля',
+  '                           исход — кодом выхода: 0 успех · 2 отказ или ошибка · 3 ход остановлен',
+  '                           (таймер или Ctrl+C) · 4 нужен вход · 5 нужен человек (решение,',
+  '                           которого headless дать не может) · 1 сбой чтения профиля',
   '  aih --help | --version',
   '',
   'Команды: /projects, /use <n|id> (0 — чаты без проекта), /chats, /open <n|id>,',
@@ -73,6 +81,11 @@ const HELP_LINES = [
   'Ctrl+Z останавливает процесс и возвращает shell (fg возвращает экран полным',
   'кадром; на Windows сворачивание не поддержано). Строковый клиент — по --no-tui;',
   'на неопознанном терминале без явного --tui клиент строковый автоматически.',
+  '',
+  'Headless (aih run): ни карточек разрешения, ни вопросов — «нужен человек» это код 5;',
+  'ANSI в потоках нет; --json — одна итоговая строка {chatId,text,result,outcome,durationMs,error}.',
+  'Коды выхода headless: 0 — успех · 2 — отказ или ошибка · 3 — таймаут или Ctrl+C ·',
+  '4 — нужен вход · 5 — нужен человек (ответить на разрешение headless не может).',
   '',
   `Адрес сервера по умолчанию: ${DEFAULT_SERVER_URL}`,
   'Профиль: $XDG_CONFIG_HOME/aih или ~/.config/aih (Windows: %LOCALAPPDATA%\\aih);',
@@ -210,7 +223,6 @@ async function applyStartupFlags(
 ): Promise<void> {
   const choices: Array<[string, string | null]> = [
     ['/use', args.projectId],
-    ['/open', args.chatId],
     ['/talk', args.personaId],
   ];
   for (const [name, value] of choices) {
@@ -484,6 +496,50 @@ async function main(): Promise<number> {
     }
   }
 
+  // Headless-ход (CLI-HL-3): текст задан argv, интерактивного входа здесь нет. Авторизация
+  // отвечает кодами, а не приглашением: профиля нет или токен истёк — 4, offline — 2.
+  if (args.kind === 'run' && args.text !== null) {
+    // --server headless-пути не переносит токен чужого профиля на другой адрес и не молчит
+    // о подменённом: явный адрес сверяется с профилем до всякого сетевого вызова.
+    // Своего профиля нет — сравнивать не с чем, и о нём скажет resume (код 4).
+    if (args.serverUrl !== null) {
+      const cfg = store.loadConfig();
+      if (cfg !== null && cfg.serverUrl !== args.serverUrl) {
+        renderer.error(
+          `Флаг --server (${args.serverUrl}) не совпадает с адресом сохранённого профиля (${cfg.serverUrl}). ` +
+          `Войдите на этот сервер: aih login --server ${args.serverUrl}`,
+        );
+        return 2;
+      }
+    }
+    // Сбой проверки профиля (не 401 и не обрыв связи — их resume описывает сама) —
+    // тот же разделитель кодов, что у остального headless-пути: отказ работы (2),
+    // а не общий код 1 за пределами пути: скрипт ветвит по коду, а не по месту сбоя.
+    let headlessResume: ResumeResult;
+    try {
+      headlessResume = await auth.resume();
+    } catch (err) {
+      if (err instanceof ApiError) {
+        renderer.error(err.message);
+        return 2;
+      }
+      throw err;
+    }
+    if (headlessResume.kind === 'session') {
+      return await runHeadlessPath(args, headlessResume.session);
+    }
+    if (headlessResume.kind === 'offline') {
+      renderer.error(`Нет связи с сервером ${headlessResume.serverUrl}.`);
+      return 2;
+    }
+    if (headlessResume.kind === 'expired') {
+      renderer.error('Токен истёк или был отозван (401).');
+    } else {
+      renderer.error('Профиль ещё не задан: сначала aih login.');
+    }
+    return 4;
+  }
+
   // run: тихий старт по сохранённому профилю; login при каждом запуске нет.
   const resume = await auth.resume();
   if (resume.kind === 'session') {
@@ -552,6 +608,26 @@ async function runSessionPath(
   }
 }
 
+/**
+ * Путь headless-прогона (CLI-HL-3): те же зависимости, что у интерактивных путей
+ * (ApiClient, SessionHubClient), но режим не выбирается — интерактива нет вовсе.
+ * SIGINT ставится на процесс и снимается раннером; cleanup и закрытие канала — его дело.
+ */
+async function runHeadlessPath(args: Extract<ParsedArgs, { kind: 'run' }>, session: Session): Promise<number> {
+  const api = new ApiClient(session.serverUrl);
+  const hub = new SessionHubClient({ serverUrl: session.serverUrl, getAccessToken: () => session.token });
+  return await runHeadlessMain(args, session, {
+    api,
+    hub,
+    stdout: process.stdout,
+    stderr: process.stderr,
+    onSigint: (handler) => {
+      process.on('SIGINT', handler);
+      return () => { process.off('SIGINT', handler); };
+    },
+  });
+}
+
 main().then(
   (code) => { process.exitCode = code; },
   (err) => {
@@ -562,8 +638,10 @@ main().then(
       try { restoreCurrentTerminal(); } catch { /* терминал мог закрыться раньше */ }
     }
     releaseRawMode();
-    const text = err instanceof ConfigError || err instanceof Error ? err.message : String(err);
-    process.stderr.write(`! ${text}\n`);
+    // Строка без терминала: та же санитизация, что у строк рендерера — raw-текст
+    // исключения может нести управляющие последовательности, а вывод обещан машинным.
+    const raw = err instanceof ConfigError || err instanceof Error ? err.message : String(err);
+    process.stderr.write(`! ${sanitizeForTerminal(raw)}\n`);
     process.exitCode = 1;
     void runCleanup();
   },

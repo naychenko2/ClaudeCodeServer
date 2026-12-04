@@ -213,6 +213,19 @@ export interface ComposerProps {
   // бейдж «к постановщику» справа — чтобы с одного взгляда было видно, что пишешь не в основной чат.
   // title = null — задача ещё не подгрузилась; onOpenParent нет — постановщик неизвестен
   executorTask?: { title: string | null; onOpenParent?: () => void } | null;
+  // Листание отправленных запросов (Ф1): тексты сообщений пользователя текущего чата в
+  // порядке ленты — строит ChatPanel из useSession.items (всё загруженное окно, не окно
+  // ленты). Только текст: вложения не восстанавливаются. Не задан — листания нет.
+  userHistory?: string[];
+  // Ранняя страница запросима (useSession.earlierRequestable): по ↑ на старейшем
+  // загруженном запросе можно попросить ещё одну страницу
+  canLoadEarlier?: boolean;
+  // Запрос ранней страницы в полёте (useSession.isEarlierLoading): повторные ↑ не
+  // дублируют запрос
+  isLoadingEarlier?: boolean;
+  // Запрос ранней страницы (useSession.loadEarlier): зовётся только по ↑ на старейшем,
+  // никогда заранее или циклом
+  onLoadEarlier?: () => Promise<void> | void;
 }
 
 // Раскладка полосы контролов — номиналы блоков и лестница ступеней живут в
@@ -584,6 +597,49 @@ function VoiceStatusRow({ icon, text, isMobile }: {
   );
 }
 
+// --- Листание отправленных запросов (Ф1): чистая часть ---
+// Состояние просмотра живёт в refs компонента (HistoryBrowse); индекс — в userHistory,
+// draft — черновик, который был в поле на старте просмотра (↓ за новейшим возвращает его),
+// requestedText — текст поля на момент последнего запроса страницы (поздняя страница
+// применяется только когда поле с тех пор не менялось).
+interface HistoryBrowse {
+  index: number;
+  draft: string;
+  requestedText: string | null;
+}
+
+// Визуальная строка каретки в textarea: measureHeight меряет высоту текста (px),
+// lineHeight — высоту одной строки. В префикс на позицию каретки ставится маркер
+// нулевой ширины — он падает на ту же визуальную строку, что и каретка (с soft-wrap
+// длина строки не выводится из \n: только измерением). Когда измерение недоступно
+// (среды без layout — высоты не считаются): счёт по явным \n — без переноса он
+// точен, с переносом консервативен: ↑ в конце перенесённого абзаца краем не считается.
+export function caretVisualLines(
+  value: string, selStart: number, measureHeight: (text: string) => number, lineHeight: number,
+): { first: boolean; last: boolean } {
+  const byLogicalLines = () => {
+    const upto = (s: string) => (s.match(/\n/g)?.length ?? 0) + 1;
+    const caret = upto(value.slice(0, selStart));
+    const total = Math.max(upto(value), caret);
+    return { first: caret === 1, last: caret === total };
+  };
+  if (!(lineHeight > 0) || value.length === 0) return byLogicalLines();
+  const hPrefix = measureHeight(value.slice(0, selStart) + '\u200b');
+  const hTotal = measureHeight(value);
+  if (!Number.isFinite(hPrefix) || !Number.isFinite(hTotal) || hPrefix <= 0 || hTotal <= 0) return byLogicalLines();
+  // Допуск 0.1 строки — на округление высоты в браузере: пограничная строка не должна
+  // сдвигать номер каретки
+  const caretLine = Math.max(1, Math.ceil(hPrefix / lineHeight - 0.1));
+  const totalLines = Math.max(caretLine, Math.ceil(hTotal / lineHeight - 0.1));
+  return { first: caretLine === 1, last: caretLine === totalLines };
+}
+
+// Стрелка без модификаторов и не в IME-составлении: Shift+↑ расширяет выделение (нативное
+// поведение поля), стрелки состава IME принадлежат меню кандидатов
+function isPlainArrowKey(e: React.KeyboardEvent<HTMLTextAreaElement>, key: 'ArrowUp' | 'ArrowDown'): boolean {
+  return e.key === key && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.nativeEvent.isComposing;
+}
+
 function AdultComposer({
   sessionId,
   voicePersonaId,
@@ -650,6 +706,10 @@ function AdultComposer({
   auroraColorHex,
   childFeatures,
   executorTask = null,
+  userHistory,
+  canLoadEarlier = false,
+  isLoadingEarlier = false,
+  onLoadEarlier,
 }: ComposerProps) {
   // Детский набор (ADR-041 ред. 8): фича показывается, только если её ключ в списке
   // (default-deny). childSet === null — взрослый композер: ни один гейт ниже не действует.
@@ -662,7 +722,17 @@ function AdultComposer({
   // Здесь — только write-through: сохраняем набранный текст в стор черновиков этого чата,
   // чтобы он пережил переключение и возвращение.
   const [text, setText] = useState(() => getDraft(sessionId));
+  // Состояние листания отправленных запросов (Ф1, ↑/↓): индекс в userHistory + снимок
+  // черновика. Ref, а не state: в поле показывается text, само листание не рисуется.
+  // Сбрасывается: отправка (resetInput), смена чата (полное перемонтирование по key),
+  // новый ввод (onChange). Состояние объявлено здесь, логика — у handleKeyDown.
+  const historyBrowseRef = useRef<HistoryBrowse | null>(null);
+  // Длина userHistory прошлого рендера: прирост = пришла ранняя страница
+  const histLenRef = useRef(0);
   useEffect(() => {
+    // Просматриваемый текст — не черновик: просмотренное сообщение не должно при
+    // переключении чата записать черновик того чата (там свой черновик или пустое поле)
+    if (historyBrowseRef.current) return;
     setDraft(sessionId, text);
   }, [sessionId, text]);
   // Режим поля ввода — выбранное run-действие основного объекта контекста («Нарисовать», «Песня»):
@@ -1166,6 +1236,9 @@ function AdultComposer({
   }, [text, autoResize]);
 
   const resetInput = () => {
+    // Отправка завершает просмотр (Ф1): послать просмотренное как есть — это решение,
+    // а не черновик; следующий ↑ начинает просмотр заново, с новой истории
+    historyBrowseRef.current = null;
     setText('');
     setDraft(sessionId, '');
     if (textareaRef.current) {
@@ -1527,6 +1600,125 @@ function AdultComposer({
     }, 0);
   }, [promptSuggestion]);
 
+  // --- Листание отправленных запросов (Ф1): ↑ к старым, ↓ к новым, только с края поля ---
+  // Листание есть только в обычном режиме чата: у режима подсистемы свой буфер (modeText),
+  // а история запросов — история чата. На мобиле листания нет (там стрелки — навигация
+  // экранной клавиатуры). У читающего участника поля ввода нет (disabled) — обработчик не
+  // достигается вовсе. Открытые меню @ и / владеют стрелками: их capture-листенеры на
+  // document preventDefault-ят их раньше, но до textarea событие всё равно доходит —
+  // поэтому снимаем открытые меню своим гейтом: при открытом меню композер не решает ничего.
+  // readerOnly объявлен ниже (у контролов), а historyEnabled считается сейчас —
+  // читающего участника гейтим прямо по participantGate: у него поле disabled,
+  // обработчик не достигается, но и стейт листания заводить не нужно
+  const historyEnabled = !!userHistory && userHistory.length > 0 && !activeMode && !isMobile
+    && !showSkillsDropdown && !showMentions
+    && !(participantGate.blocked && participantGate.role === 'reader');
+
+  // Параметры поля для замера визуальных строк: тот же computed style, что браузер
+  // применяет к тексту. В средах без layout высоты не считаются — fallback на явные \n
+  // (см. caretVisualLines). Замер — императивный DOM-сонда, рендер-данных не создаёт
+  const caretLinesNow = (el: HTMLTextAreaElement): { first: boolean; last: boolean } => {
+    const cs = getComputedStyle(el);
+    const lh = parseFloat(cs.lineHeight);
+    if (!(lh > 0)) return caretVisualLines(el.value, el.selectionStart ?? 0, () => NaN, 0);
+    const measure = (t: string): number => {
+      const probe = document.createElement('span');
+      probe.style.position = 'absolute';
+      probe.style.visibility = 'hidden';
+      probe.style.whiteSpace = 'pre-wrap';
+      probe.style.wordBreak = 'break-word';
+      probe.style.font = cs.font;
+      probe.style.lineHeight = cs.lineHeight;
+      // Ширина текстовой области: бокс textarea минус горизонтальные паддинги
+      const w = el.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      if (w > 0) probe.style.width = `${w}px`;
+      probe.textContent = t;
+      document.body.appendChild(probe);
+      const h = probe.offsetHeight;
+      probe.remove();
+      return typeof h === 'number' ? h : NaN;
+    };
+    return caretVisualLines(el.value, el.selectionStart ?? 0, measure, lh);
+  };
+
+  // Подставить текст в поле и увести каретку в конец — то же действие, что при возврате
+  // прерванного сообщения (restore выше): продолжение пишут с конца
+  const showHistoryText = (t: string) => {
+    setText(t);
+    setTimeout(() => {
+      const el = textareaRef.current;
+      if (el) { el.focus(); el.setSelectionRange(t.length, t.length); }
+    }, 0);
+  };
+
+  // Одна страница по запросу, никогда заранее и не циклом: в полёте (isLoadingEarlier) —
+  // повторный ↑ не дублирует; отказ (ничего не пришло) оставляет текст и позицию —
+  // следующий ↑ спросит заново
+  const requestEarlierPage = () => {
+    if (!onLoadEarlier || !canLoadEarlier || isLoadingEarlier) return;
+    if (historyBrowseRef.current) historyBrowseRef.current.requestedText = text;
+    void onLoadEarlier();
+  };
+
+  // Приход ранней страницы: сдвиг индекса просмотра на добавленные записи — поле НЕ
+  // трогаем: поздний результат не меняет его ни после ввода, ни после отправки.
+  // Сдвигаем только когда поле с момента запроса не менялось (requestedText)
+  useEffect(() => {
+    const prevLen = histLenRef.current;
+    const len = userHistory?.length ?? 0;
+    histLenRef.current = len;
+    const b = historyBrowseRef.current;
+    if (!b || len <= prevLen) return;
+    if (b.requestedText !== null && b.requestedText !== text) return; // поле изменилось за время полёта
+    b.index += len - prevLen;
+  }, [userHistory, text]);
+
+  const browseHistoryKey = (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    if (!historyEnabled) return false;
+    const up = isPlainArrowKey(e, 'ArrowUp');
+    const down = isPlainArrowKey(e, 'ArrowDown');
+    if (!up && !down) return false;
+    // Не currentTarget синтетического события: в тестовой среде (linkedom) он не
+    // заполняется; textareaRef — тот же узел, обработчик навешен только на него
+    const el = textareaRef.current;
+    if (!el) return false;
+    // Выделение — нативное поведение поля (стрелки двигают границу выделения)
+    if ((el.selectionStart ?? 0) !== (el.selectionEnd ?? 0)) return false;
+    const b = historyBrowseRef.current;
+    if (up) {
+      // ↑ листает только с верхней визуальной строки (в т.ч. при soft-wrap) — и при
+      // старте просмотра, и внутри него: ↑ внутри подставленного многострочного
+      // запроса остаётся перемещением каретки, просмотр сохраняется
+      if (!caretLinesNow(el).first) return false;
+      if (!b) {
+        historyBrowseRef.current = { index: userHistory!.length - 1, draft: text, requestedText: null };
+        showHistoryText(userHistory![userHistory!.length - 1]);
+        return true;
+      }
+      if (b.index > 0) {
+        b.index -= 1;
+        showHistoryText(userHistory![b.index]);
+        return true;
+      }
+      // Старейший загруженный: ↑ не очищает поле; можно попросить одну страницу
+      requestEarlierPage();
+      return true;
+    }
+    if (!b) return false; // ↓ вне просмотра — нативное поведение
+    // ↓ внутри просмотра — только с нижней визуальной строки: ↓ по середине
+    // подставленного запроса остаётся перемещением каретки
+    if (!caretLinesNow(el).last) return false;
+    if (b.index < userHistory!.length - 1) {
+      b.index += 1;
+      showHistoryText(userHistory![b.index]);
+      return true;
+    }
+    // За новейшим — исходный черновик; просмотр закончен
+    historyBrowseRef.current = null;
+    showHistoryText(b.draft);
+    return true;
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Принятие подсказки: → или Tab при пустом поле. Tab при открытых дропдаунах @ и /
     // до textarea не доходит — их capture-листенеры на document перехватывают раньше
@@ -1539,6 +1731,11 @@ function AdultComposer({
     if (suggestionVisible && e.key === 'Escape') {
       e.preventDefault();
       setSuggestionDismissed(true);
+      return;
+    }
+    // Листание отправленных запросов: только ↑/↓ без модификаторов у края поля
+    if (browseHistoryKey(e)) {
+      e.preventDefault();
       return;
     }
     // На мобиле Enter переносит строку, отправка — только кнопкой (десктоп: Enter отправляет)
@@ -1930,6 +2127,9 @@ function AdultComposer({
         value={fieldValue}
         onChange={(e) => {
           if (activeMode) { setModeText(e.target.value); return; }
+          // Новый ввод завершает просмотр (Ф1): набранное становится черновиком,
+          // поздняя страница на него уже не влияет
+          historyBrowseRef.current = null;
           setText(e.target.value);
           updateSkillDropdown(e.target.value, e.target.selectionStart ?? e.target.value.length);
         }}

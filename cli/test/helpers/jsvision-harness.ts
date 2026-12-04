@@ -13,6 +13,7 @@ import { isSessionMode, type SessionDto } from '../../src/api/types.ts';
 import {
   PERSONAL_SCOPE_KEY, projectScopeKey, CatalogStore,
 } from '../../src/catalog/store.ts';
+import type { SendOutcome } from '../../src/hub/client.ts';
 import type { StoredMessage } from '../../src/protocol/storedMessages.ts';
 import { historyFeedLines } from '../../src/session/controller.ts';
 import type { FeedLine, SessionSnapshot } from '../../src/session/snapshot.ts';
@@ -151,11 +152,12 @@ export class FakeLive implements LiveScreen {
 
   contextChanged(): void {}
 
-  async send(text: string): Promise<void> {
+  async send(text: string): Promise<SendOutcome | 'unknown'> {
     if (this.sendError !== null) throw this.sendError;
     this.log.sends.push(text);
     // Запрос ушёл (log.sends — факт для теста), ответ — когда его разрешит тест.
     if (this.sendGate !== null) await this.sendGate;
+    return 'started';
   }
 
   async interrupt(): Promise<boolean> {

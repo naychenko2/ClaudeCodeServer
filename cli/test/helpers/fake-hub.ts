@@ -15,6 +15,8 @@ export class FakeHub implements SessionHub {
   interruptError: Error | null = null;
   /** Задержки ответа на Interrupt по порядку вызовов: тест держит вызов открытым. */
   readonly interruptGates: Array<Promise<void>> = [];
+  /** Задержки ответа на SendMessage по порядку вызовов: та же постановка для отправки. */
+  readonly sendGates: Array<Promise<void>> = [];
   /** Задержки транспорта по id чата: тест держит вход/выход открытым, пока идёт второй open. */
   readonly joinGates = new Map<string, Promise<void>>();
   readonly leaveGates = new Map<string, Promise<void>>();
@@ -36,6 +38,9 @@ export class FakeHub implements SessionHub {
 
   async sendMessage(sessionId: string, text: string): Promise<SendOutcome> {
     this.calls.push(`send:${sessionId}:${text}`);
+    // Управляемая задержка ответа: тест держит отправку открытой, пока реестр ещё не поднят.
+    const gate = this.sendGates.shift();
+    if (gate !== undefined) await gate;
     if (this.sendError !== null) throw this.sendError;
     return this.sendOutcome;
   }

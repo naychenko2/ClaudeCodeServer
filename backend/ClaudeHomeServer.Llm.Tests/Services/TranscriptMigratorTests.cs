@@ -372,6 +372,32 @@ public class TranscriptMigratorTests : IDisposable
     private static System.Text.Json.Nodes.JsonArray? ContentOf(string line) =>
         System.Text.Json.Nodes.JsonNode.Parse(line)?["message"]?["content"] as System.Text.Json.Nodes.JsonArray;
 
+    // Инцидент 2026-12-04: DeepSeek (OpenCode Go) записал thinking из одного пробела, и после
+    // переноса на подписку Claude каждый ход и компакция падали 400 «each thinking block must
+    // contain non-whitespace thinking». Блок остаётся (строка не должна опустеть), текст — заглушка.
+    private const string BlankThinkingLine =
+        "{\"parentUuid\":\"u1\",\"type\":\"assistant\",\"message\":{\"id\":\"msg-ds\",\"role\":\"assistant\"," +
+        "\"model\":\"deepseek-v4.1-flash\",\"content\":[{\"type\":\"thinking\",\"thinking\":\" \",\"signature\":\"\"}]}}";
+
+    [Fact]
+    public void TryMigrate_ПустойThinking_ПолучаетЗаглушку_ПрочиеНеТрогаются()
+    {
+        SeedTranscript(_src, content: JoinLines(BlankThinkingLine, McpUseLine, PlainCyrillicLine));
+
+        TranscriptMigrator.TryMigrate(_src, _dst, Cwd, SessionId, out var error, normalizeMcpBlocks: true)
+            .Should().BeTrue(error);
+
+        var dstFile = Path.Combine(_dst, "projects", TranscriptMigrator.FlattenCwd(Cwd), SessionId + ".jsonl");
+        var lines = File.ReadAllLines(dstFile);
+        var blank = ContentOf(lines[0]);
+        blank.Should().NotBeNull();
+        blank!.Count.Should().Be(1);
+        blank[0]!["type"]!.GetValue<string>().Should().Be("thinking");
+        blank[0]!["thinking"]!.GetValue<string>().Should().Be(TranscriptMigrator.BlankThinkingPlaceholder);
+        ContentOf(lines[1])![0]!["thinking"]!.GetValue<string>().Should().Be("смотрю страницу");
+        lines[2].Should().Be(PlainCyrillicLine);
+    }
+
     [Fact]
     public void TryMigrate_НормализуетMcpПаруВЦелевойКопии()
     {

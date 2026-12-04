@@ -243,6 +243,38 @@ public class TurnErrorClassifierTests
             .Should().Be(FallbackErrorClass.UsageLimit,
                 "фраза «usage limit» доминирует над «Failed to authenticate» — это исчерпание квоты, не auth (LooksUsageLimited спрашивается раньше LooksAuthFailure)");
 
+    // Инцидент 2026-12-04 (deepseek через OpenCode Go): 402 Payment Required — кончились лимит
+    // плана и баланс. Раньше 402 шёл в «прочие 4xx» → None, и фолбэк по цепочке не стартовал.
+    private const string OpenCodeGo402 =
+        "API Error: 402 Your OpenCode Go limit is used up. Extra usage is on, but your balance is empty. Add balance at https://opencode.ai/console/org_x/billing?credits=1 to keep going, or wait until the limit resets.";
+
+    [Fact]
+    public void Статус402_КлассUsageLimit()
+        => TurnErrorClassifier.Classify(Result("402", OpenCodeGo402))
+            .Should().Be(FallbackErrorClass.UsageLimit, "402 — всегда биллинг: кулдаун провайдера и шаг цепочки");
+
+    [Theory]
+    [InlineData(OpenCodeGo402)]
+    [InlineData("API Error: 402 Insufficient Balance")]
+    [InlineData("Insufficient Balance")]
+    public void Ошибка402_ПустойСтатус_ПоТексту_КлассUsageLimit(string text)
+        => TurnErrorClassifier.Classify(Result(null, text)).Should().Be(FallbackErrorClass.UsageLimit);
+
+    // Второй ключ OpenCode Go без региона Global: свойство аккаунта → AuthFailure (пауза аккаунту).
+    [Theory]
+    [InlineData("400")]
+    [InlineData("invalid_request_error")]
+    [InlineData(null)]
+    public void OpenCodeGoРегионНеGlobal_КлассAuthFailure(string? status)
+        => TurnErrorClassifier.Classify(Result(status,
+                "API Error: 400 This OpenCode Go model is hosted outside Europe and the United States. Select Global at https://opencode.ai/console/org_x/settings/privacy#regions to use it."))
+            .Should().Be(FallbackErrorClass.AuthFailure);
+
+    [Fact]
+    public void Цитата402_ВСерединеТекста_НеКлассифицируется()
+        => TurnErrorClassifier.Classify(Result(null, "В логе соседнего сервиса был 402, разбираем"))
+            .Should().Be(FallbackErrorClass.None);
+
     // Ошибка аутентификации — AuthFailure: она не лечится сменой модели, НО лечится переходом
     // на другую подписку пула (свой токен) или шаг цепочки (свой ключ). Поэтому это отдельный
     // класс, а не None: оркестратор по нему эскалирует, а не обрывает ход (P29, инцидент

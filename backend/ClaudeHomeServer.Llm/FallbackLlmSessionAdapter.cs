@@ -719,6 +719,9 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
         // Повтор той же пары при пропавшем файле аргумента (--agents / --mcp-config): один,
         // как и egressRetries. CLI перезапускается и пересобирает файлы; повтор не помог — финал.
         var localFileRetries = 0;
+        // Повторы той же пары на соседнем аккаунте стороннего провайдера (ротация аккаунтов,
+        // аналог уровня 1 пула Claude): не больше числа аккаунтов провайдера за ход.
+        var accountRetries = 0;
         FallbackErrorClass? lastClass = null;
 
         // Цепочка хода (ADR-007 §4): конкретные модели пресета, первый = основной, остальные
@@ -809,7 +812,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
             // Отсечь её здесь значило бы молча подменить выбор пользователя до любой ошибки.
             // Если стартовый шаг мал и контекст велик — первый ход упадёт с ContextOverflow, и
             // тогда оркестратор пойдёт по цепочке уже с фильтром WouldFit (см. ResolveNextTarget).
-            if (_health is not null && chain.Count > 1 && _health.IsUnavailable(currentKey))
+            if (_health is not null && chain.Count > 1 && ProviderInCooldown(currentKey))
             {
                 var stepIdx = -1;
                 // Ключ найденного шага запоминаем сразу: ProviderKeyFor у нативной модели
@@ -863,7 +866,8 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                         // когда кулдаун был только про обрыв связи, и при исчерпании квоты подсказка
                         // врала («Сервис не отвечает»). Label — нейтрален: точную формулировку фронт
                         // берёт из Reason (providerSwitchReasonLabel предпочитает его перед Label).
-                        var switchReason = _health?.UnavailableReason(origProvider) ?? "unreachable";
+                        var switchReason = _providers?.ProviderUnavailableReason(origProvider, _health)
+                            ?? _health?.UnavailableReason(origProvider) ?? "unreachable";
                         await _downstream(new ProviderSwitchedMessage(currentKey, currentModel,
                             $"Старт на «{slabel}»: исходный провайдер временно исключён",
                             Auto: true, Reason: switchReason));
@@ -1119,7 +1123,13 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // Подписок пула здесь нет (мы их не помечаем), так что Clear для них — no-op.
                 if (!IsDeliveryFailure(end))
                 {
-                    _health?.Clear(currentKey);
+                    // У провайдера с аккаунтами ключ провайдера = ключ ОСНОВНОГО аккаунта: успех на
+                    // соседнем аккаунте не должен снимать паузу исчерпанного основного — снимаем
+                    // только паузу аккаунта попытки.
+                    if (IsExternalProvider(currentKey) && _providers?.GetByKey(currentKey) is { Accounts.Count: > 0 })
+                        _health?.Clear(_providers.AttemptAccountKey(currentKey, Info.Id));
+                    else
+                        _health?.Clear(currentKey);
                     // Успешный ход этой модели на этой подписке снимает пометку «пара недоступна»
                     // немедленно (как Reset снимает исчерпание): TTL — верхняя граница «скорее
                     // всего ещё недоступна», а прямой успех — факт «уже доступна».
@@ -1339,21 +1349,57 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
                 // транзитный 529 на «claude» уводил бы все новые ходы с цепочкой на сторонний шаг 2
                 // мимо живой «claude-2» (Major 2 ревью). Стартовая подмена для нативного ключа тогда
                 // не срабатывает (IsUnavailable всегда false) — пул отработает уровень 1 штатно.
+                // Аккаунты стороннего провайдера (LlmProviders:{key}:Accounts): квота, auth и окно
+                // запросов — свойства АККАУНТА, поэтому пауза ставится ключу аккаунта попытки
+                // (основной = ключ провайдера — у провайдера с одним ключом всё как раньше).
+                // Мёртвый эндпоинт общий для всех аккаунтов — пауза всем.
+                var attemptAccount = IsExternalProvider(currentKey) && _providers is not null
+                    ? _providers.AttemptAccountKey(currentKey, Info.Id)
+                    : currentKey;
+                var multiAccount = IsExternalProvider(currentKey)
+                    && _providers?.GetByKey(currentKey) is { Accounts.Count: > 0 };
                 if (IsExternalProvider(currentKey))
                 {
                     if (cls is FallbackErrorClass.Unreachable or FallbackErrorClass.ProviderError)
+                    {
                         _health?.MarkUnavailable(currentKey, cls);
+                        if (multiAccount)
+                            foreach (var a in _providers!.GetByKey(currentKey)!.EffectiveAccounts())
+                                _health?.MarkUnavailable(a.Key, cls);
+                    }
                     // Исчерпанная квота стороннего провайдера (инцидент 2026-08-11, kimi): без отметки
                     // каждый следующий ход снова стартовал бы на нём, тратил попытку и падал до конца
                     // биллингового цикла. MarkExhausted — механизм пула Claude, стороннего он не знает,
                     // поэтому память об исчерпании ведём здесь, длинным TTL (QuotaCooldownMinutes).
                     else if (cls == FallbackErrorClass.UsageLimit)
-                        _health?.MarkQuotaExhausted(currentKey);
+                        _health?.MarkQuotaExhausted(attemptAccount);
                     // Негодный auth стороннего провайдера (401/протухший ключ, P29): помечаем ключ
-                    // длинным кулдауном и уходим на следующий шаг цепочки ниже. Смена модели auth не
-                    // лечит, но у следующего шага свой ключ — это и есть лечение.
+                    // длинным кулдауном и уходим на соседний аккаунт или следующий шаг цепочки ниже.
+                    // Смена модели auth не лечит, но у соседа свой ключ — это и есть лечение.
                     else if (cls == FallbackErrorClass.AuthFailure)
-                        _health?.MarkAuthDead(currentKey);
+                        _health?.MarkAuthDead(attemptAccount);
+                    // Окно запросов аккаунта: у провайдера с одним ключом не помечаем (окно отпускает
+                    // быстро, решает цепочка), с несколькими — короткая пауза, чтобы ход ушёл на соседа.
+                    else if (cls == FallbackErrorClass.RateLimit && multiAccount)
+                        _health?.MarkUnavailable(attemptAccount, cls);
+                }
+
+                // Ротация аккаунтов стороннего провайдера (уровень 1 для сторонних, как пул у Claude):
+                // квота/auth/окно одного аккаунта лечатся соседним аккаунтом ТОЙ ЖЕ пары — модель,
+                // эндпоинт, профиль CLI и транскрипт те же, подмена не тратится, маркера в ленте нет
+                // (ротация тихая, как у подписок пула). Новый процесс CLI поднимется сам: ключ входит
+                // в env, а env — в сигнатуру запуска; через шлюз аккаунт выбирается на каждый запрос.
+                if (multiAccount
+                    && cls is FallbackErrorClass.UsageLimit or FallbackErrorClass.AuthFailure or FallbackErrorClass.RateLimit
+                    && accountRetries < _providers!.GetByKey(currentKey)!.EffectiveAccounts().Count - 1
+                    && _providers.HasOtherLiveAccount(currentKey, attemptAccount))
+                {
+                    accountRetries++;
+                    LogInfo($"Ротация аккаунта провайдера ({Info.Id}): «{currentModel}» × «{attemptAccount}» — {TurnErrorClassifier.WireName(cls)}, "
+                        + $"повтор {accountRetries} той же пары на соседнем аккаунте; шаги цепочки и подмены не тратим");
+                    trace.Add(new AttemptTrace(currentModel, attemptAccount, cls));
+                    if (end.Kind == AttemptEndKind.RateLimited) _inner.Interrupt();
+                    continue;
                 }
 
                 // ContextOverflow: модель не приняла контекст — запоминаем наблюдённый потолок
@@ -1952,7 +1998,7 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
 
     private bool StepUnavailable(string stepKey) =>
         IsExternalProvider(stepKey)
-            ? _health?.IsUnavailable(stepKey) is true
+            ? ProviderInCooldown(stepKey)
             : _pool.IsExhausted(stepKey) || _pool.IsAuthDead(stepKey);
 
     // Сторонний ли провайдер (есть в реестре LlmProviderRegistry), а не подписка пула Claude.
@@ -1960,6 +2006,12 @@ public sealed class FallbackLlmSessionAdapter : ILlmSessionAdapter, ITurnFencedS
     // ClaudeSubscriptionPool (Major 2).
     private bool IsExternalProvider(string? key) =>
         _providers is not null && _providers.GetByKey(key ?? "") is not null;
+
+    // Сторонний провайдер на паузе целиком (все его аккаунты). Без реестра — пауза по ключу.
+    private bool ProviderInCooldown(string? key) =>
+        _providers is not null
+            ? _providers.IsProviderUnavailable(key, _health)
+            : _health?.IsUnavailable(key) is true;
 
     // Оценка размера контекста текущего хода. Составная (собирается фабрикой): живое значение
     // (ClaudeSession.LastContextTokens — usage последнего assistant-сообщения), а при его

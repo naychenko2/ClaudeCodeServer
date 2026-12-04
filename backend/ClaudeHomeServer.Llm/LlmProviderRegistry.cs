@@ -70,9 +70,20 @@ public class LlmProviderRegistry
     // RetryCeilings/RetryWatchdogMaxWaitMs подставят встроенные дефолты.
     private readonly LlmRetryPolicy? _retry;
 
-    public LlmProviderRegistry(IConfiguration config, ILocalEndpointProbe? localProbe = null)
+    // Пауза аккаунтов провайдера (ProviderHealthRegistry): по ней PickAccount выбирает живой
+    // аккаунт. null — тесты без DI: всегда первый аккаунт, как до появления Accounts.
+    private readonly ProviderHealthRegistry? _health;
+
+    // Последний аккаунт, выданный запуску CLI сессии (id сессии → ключ аккаунта): по нему
+    // фолбэк ставит паузу ИМЕННО тому аккаунту, на котором упала попытка, а не тому, что
+    // выбрался бы сейчас (соседний чат мог успеть поставить паузу основному).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _lastAccount = new();
+
+    public LlmProviderRegistry(IConfiguration config, ILocalEndpointProbe? localProbe = null,
+        ProviderHealthRegistry? health = null)
     {
         _localProbe = localProbe;
+        _health = health;
         _providers = new Dictionary<string, LlmProviderConfig>(StringComparer.OrdinalIgnoreCase);
         foreach (var child in config.GetSection(Section).GetChildren())
         {
@@ -254,6 +265,75 @@ public class LlmProviderRegistry
 
     public LlmProviderConfig? GetByKey(string? key) =>
         key is not null && _providers.TryGetValue(key, out var p) ? p : null;
+
+    // Аккаунт провайдера для запуска: первый по приоритету не на паузе. Все на паузе — тот, чья
+    // пауза кончится раньше (fail-open, как у шагов цепочки: пауза — наблюдение, а не запрет).
+    // null — у провайдера нет ни одного аккаунта с ключом.
+    public LlmProviderAccountRef? PickAccount(LlmProviderConfig p)
+    {
+        var accounts = p.EffectiveAccounts();
+        if (accounts.Count == 0) return null;
+        if (_health is null || accounts.Count == 1) return accounts[0];
+        foreach (var a in accounts)
+            if (!_health.IsUnavailable(a.Key)) return a;
+        return accounts.OrderBy(a => _health.UnavailableUntil(a.Key) ?? DateTimeOffset.MinValue).First();
+    }
+
+    // Аккаунт, выданный последнему запуску CLI сессии; null — не запускалась на стороннем.
+    public string? LastAccountOf(string? sessionId) =>
+        sessionId is not null && _lastAccount.TryGetValue(sessionId, out var k) ? k : null;
+
+    // Запомнить аккаунт запуска (зовёт BuildCliEnv и шлюз при выборе upstream).
+    public void RememberAccount(string? sessionId, string accountKey)
+    {
+        if (!string.IsNullOrWhiteSpace(sessionId)) _lastAccount[sessionId] = accountKey;
+    }
+
+    // Аккаунт попытки сессии на провайдере: запомненный запуском, если он этого провайдера,
+    // иначе текущий выбор. Для провайдера с одним ключом — всегда ключ провайдера.
+    public string AttemptAccountKey(string providerKey, string? sessionId)
+    {
+        var p = GetByKey(providerKey);
+        if (p is null || p.Accounts.Count == 0) return providerKey;
+        var last = LastAccountOf(sessionId);
+        if (last is not null && string.Equals(LlmProviderConfig.ProviderKeyOf(last), p.Key, StringComparison.OrdinalIgnoreCase)
+            && p.EffectiveAccounts().Any(a => string.Equals(a.Key, last, StringComparison.OrdinalIgnoreCase)))
+            return last;
+        return PickAccount(p)?.Key ?? providerKey;
+    }
+
+    // Есть ли у провайдера живой аккаунт, кроме данного: тогда ход повторяется на нём, а не
+    // идёт по цепочке.
+    public bool HasOtherLiveAccount(string providerKey, string accountKey)
+    {
+        var p = GetByKey(providerKey);
+        if (p is null || _health is null) return false;
+        return p.EffectiveAccounts().Any(a =>
+            !string.Equals(a.Key, accountKey, StringComparison.OrdinalIgnoreCase) && !_health.IsUnavailable(a.Key));
+    }
+
+    // Провайдер на паузе целиком: на паузе ВСЕ его аккаунты. Ключ вне реестра (подписка пула)
+    // или провайдер с одним ключом — ровно прежняя проверка паузы по ключу.
+    public bool IsProviderUnavailable(string? key, ProviderHealthRegistry? health)
+    {
+        if (health is null || string.IsNullOrWhiteSpace(key)) return false;
+        var p = GetByKey(key);
+        if (p is null || p.Accounts.Count == 0) return health.IsUnavailable(key);
+        var accounts = p.EffectiveAccounts();
+        return accounts.Count == 0 ? health.IsUnavailable(key) : accounts.All(a => health.IsUnavailable(a.Key));
+    }
+
+    // Причина паузы провайдера wire-именем: у провайдера с аккаунтами — причина основного, иначе
+    // первого аккаунта на паузе.
+    public string? ProviderUnavailableReason(string? key, ProviderHealthRegistry? health)
+    {
+        if (health is null || string.IsNullOrWhiteSpace(key)) return null;
+        var p = GetByKey(key);
+        if (p is null || p.Accounts.Count == 0) return health.UnavailableReason(key);
+        foreach (var a in p.EffectiveAccounts())
+            if (health.UnavailableReason(a.Key) is { } r) return r;
+        return health.UnavailableReason(key);
+    }
 
     // Один и тот же «тип поставщика» для решения о нормализации транскрипта при переносе
     // (инцидент 21.11, GLM → Kimi): обе стороны — подписки одного пула Claude (реестр
@@ -626,22 +706,27 @@ public class LlmProviderRegistry
 
     // Env процесса claude CLI для стороннего провайдера (per-turn: модель может меняться).
     // null → модель родная Claude, env не нужны.
-    public IReadOnlyDictionary<string, string>? BuildCliEnv(string? model)
+    // sessionId — чей запуск: выданный аккаунт запоминается (LastAccountOf) для паузы фолбэка.
+    public IReadOnlyDictionary<string, string>? BuildCliEnv(string? model, string? sessionId = null)
     {
         var p = ResolveByModel(model);
         if (p is null) return null;
         if (!p.Enabled)
             throw new ProviderNotConfiguredException(
                 $"Провайдер «{p.DisplayName}» не настроен: задай LlmProviders:{p.Key}:ApiKey в appsettings.Local.json");
+        // Аккаунт запуска: первый живой (основной, затем Accounts). Ключ API — его.
+        var account = PickAccount(p);
+        var apiKey = account?.ApiKey ?? p.ApiKey;
+        if (account is not null) RememberAccount(sessionId, account.Key);
 
         var main = string.IsNullOrWhiteSpace(model) ? p.Models.FirstOrDefault()?.Id ?? "" : model!;
         var medium = string.IsNullOrWhiteSpace(p.MediumModel) ? main : p.MediumModel;
         var small = string.IsNullOrWhiteSpace(p.SmallModel) ? main : p.SmallModel;
         // Локальный провайдер без ApiKey: подставляем заглушку (см. LocalNoAuthToken).
         // CLI на пустой строке отбивает «Not logged in» — это и был блокер этапа 1.
-        var authToken = string.IsNullOrWhiteSpace(p.ApiKey) && p.IsLocal
+        var authToken = string.IsNullOrWhiteSpace(apiKey) && p.IsLocal
             ? LocalNoAuthToken
-            : p.ApiKey;
+            : apiKey;
         var env = new Dictionary<string, string>
         {
             // Изолированный профиль CLI: при живом OAuth-логине по подписке CLI предпочитает

@@ -336,7 +336,8 @@ public sealed class LlmSubsystem : IAppSubsystem
         services.AddSingleton<LlmProviderRegistry>(sp =>
             new LlmProviderRegistry(
                 sp.GetRequiredService<IConfiguration>(),
-                sp.GetRequiredService<ILocalEndpointProbe>()));
+                sp.GetRequiredService<ILocalEndpointProbe>(),
+                sp.GetRequiredService<ProviderHealthRegistry>()));
 
         // Медиа-задание после хода локального провайдера, делящего GPU с ComfyUI (YieldsGpuToMedia):
         // ждёт локальный драйвер картинок. Нет вертикали Llm — шлюза нет, драйвер шлёт задания сразу.

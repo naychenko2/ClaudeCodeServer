@@ -295,11 +295,15 @@ public static class TurnErrorClassifier
             // фразой «Failed to authenticate», но это исчерпание квоты — оно обязано остаться
             // UsageLimit, а не уходить в AuthFailure, поэтому спрашивается ПЕРЕД LooksAuthFailure.
             if (LooksUsageLimited(outcome.ErrorText)) return FallbackErrorClass.UsageLimit;
+            // 402 Payment Required при пустом статусе — код остался только в тексте ошибки
+            // (паритет «статус ↔ текст» с веткой status == "402" ниже).
+            if (LooksPaymentRequired(outcome.ErrorText)) return FallbackErrorClass.UsageLimit;
             // Auth-ошибка при пустом статусе (инцидент 2026-08-13, Claude OAuth: «Failed to
             // authenticate: OAuth session expired and could not be refreshed» пришло БЕЗ кода в
             // api_error_status). AuthFailure запускает эскалацию по пулу и цепочке (P29), а не
             // обрывает ход. «Failed to authenticate» без «usage limit» — auth, не квота.
             if (LooksAuthFailure(outcome.ErrorText)) return FallbackErrorClass.AuthFailure;
+            if (LooksAccountRegionBlocked(outcome.ErrorText)) return FallbackErrorClass.AuthFailure;
             // Ошибка провайдера (5xx/перегрузка) перед лимитом запросов: перегруженный эндпоинт
             // уходит в кулдаун, а не ждёт сброса секундного окна — тяжелее по последствиям.
             // Маркеры — канонические reason phrases/type 5xx, не общие слова (см. LooksProviderError):
@@ -324,6 +328,17 @@ public static class TurnErrorClassifier
         // провайдера); invalid key/авторизация — AuthFailure (ротация подписки пула / fail-closed).
         if (status == "403")
             return LooksUsageLimited(outcome.ErrorText) ? FallbackErrorClass.UsageLimit : FallbackErrorClass.AuthFailure;
+        // 402 Payment Required — всегда биллинг: кончился лимит плана и баланс на докупку
+        // (инцидент 2026-12-04, OpenCode Go: «API Error: 402 Your OpenCode Go limit is used up…
+        // your balance is empty»; DeepSeek напрямую отдаёт 402 «Insufficient Balance»). Раньше
+        // статус шёл в «прочие 4xx» → None, и фолбэк по цепочке не запускался вовсе. Повтор той
+        // же пары не лечит до пополнения или сброса — UsageLimit (кулдаун провайдера + цепочка).
+        if (status == "402") return FallbackErrorClass.UsageLimit;
+        // Аккаунт не допущен к модели настройками своей организации (OpenCode Go: «This OpenCode Go
+        // model is hosted outside Europe and the United States. Select Global…», 400
+        // invalid_request_error). Это свойство АККАУНТА, как негодный ключ: ему ставится пауза, ход
+        // уходит на соседний аккаунт или по цепочке (инцидент 2026-12-04, второй ключ без Global).
+        if (LooksAccountRegionBlocked(outcome.ErrorText)) return FallbackErrorClass.AuthFailure;
         // authentication_error (OpenAI-совместимый skin) — та же природа, что у 401: AuthFailure.
         if (status == "authentication_error") return FallbackErrorClass.AuthFailure;
         // Класс «5xx» целиком
@@ -603,6 +618,34 @@ public static class TurnErrorClassifier
 
     private static bool LooksBillingCycleUsageLimit(string? text) =>
         text is not null && BillingCycleUsageLimit.IsMatch(text);
+
+    // 402 Payment Required в тексте ошибки CLI («API Error: 402 …») — только в начале строки
+    // ошибки, как у GLM/Kimi: цитата «402» в середине разбора инцидента кулдаун не ставит.
+    // Канонические фразы баланса — запасной маркер для провайдеров, у которых код потерялся.
+    private static readonly Regex PaymentRequiredError = new(
+        @"^[ \t]*API[ \t]+Error[ \t]*:[ \t]*(?:Request[ \t]+rejected[ \t]*)?\(?402\b",
+        RegexOptions.Compiled | RegexOptions.Multiline | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly string[] PaymentRequiredPhrases =
+    [
+        "insufficient balance",
+        "your balance is empty",
+    ];
+
+    // Каноническая фраза отказа OpenCode Go по региону размещения модели — узкая, вместе с «Select Global».
+    private static bool LooksAccountRegionBlocked(string? text) =>
+        text is not null
+        && text.Contains("hosted outside Europe and the United States", StringComparison.OrdinalIgnoreCase)
+        && text.Contains("Select Global", StringComparison.OrdinalIgnoreCase);
+
+    private static bool LooksPaymentRequired(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        if (PaymentRequiredError.IsMatch(text)) return true;
+        foreach (var phrase in PaymentRequiredPhrases)
+            if (text.Contains(phrase, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
 
     private static bool LooksUnreachable(string? value)
     {

@@ -231,6 +231,29 @@ export type LiveSessionEvents = {
  */
 export type LiveContextSource = () => { projectId: string | null; projectName: string; chatName: string | null } | null;
 
+/**
+ * Исход хода для headless-раннера (CLI-HL-2): ровно один вызов на терминальный кадр.
+ * 'result' — ход закрылся result-кадром (subtype и длительность — его собственные);
+ * 'exited' — процесс закрылся без result; outcome — исход Interrupt этого хода
+ * (null — Interrupt не отправлялся), то же различение, что у итоговой строки печати.
+ */
+export type TurnEndInfo =
+  | { kind: 'result'; subtype: string; durationMs: number; seq: number }
+  | { kind: 'exited'; outcome: InterruptOutcome | null; seq: number };
+
+/** Интерактив, которого клиент сам ответить не может: решение — за человеком (CLI-HL-2). */
+export type InteractionKind = 'permission' | 'question' | 'plan' | 'team' | 'provider-limit';
+
+/** Веб-интерактивный кадр → вид решения, которое нужно человеку (CLI-HL-2). */
+function interactionKindFor(type: string): InteractionKind {
+  switch (type) {
+    case 'ask_question': return 'question';
+    case 'plan_review': return 'plan';
+    case 'team_plan': case 'team_escalation': return 'team';
+    default: return 'provider-limit';
+  }
+}
+
 /** Шов контроллера для REPL: всё, что нужно построчному вводу. */
 export type LiveSession = {
   /**
@@ -254,7 +277,8 @@ export type LiveSession = {
    * на ближайшем событии чата.
    */
   contextChanged?(): void;
-  send(text: string): Promise<void>;
+  /** Отправить реплику и вернуть её исход (CLI-HL-2); 'unknown' — исход неизвестен. */
+  send(text: string): Promise<SendOutcome | 'unknown'>;
   interrupt(): Promise<boolean>;
   isBusy(): boolean;
   /**
@@ -341,6 +365,21 @@ export type ChatSessionControllerOptions = {
    * → presentExternal.
    */
   feedBackedOutput?: boolean;
+  /**
+   * Исход хода для headless-раннера (CLI-HL-2): ровно один вызов на терминальный кадр
+   * хода; 'result' побеждает отложенный 'exited' (тот же guard finalizedSeq, что у печати
+   * итога). После смены чата, 'chat_deleted' и 'close' для снятого хода не вызывается;
+   * отказ колбэка не роняет контроллер. Без опции — поведение прежнее.
+   */
+  onTurnEnd?: (info: TurnEndInfo) => void;
+  /**
+   * «Нужен человек» вместо интерактивной карточки (CLI-HL-2). При заданной:
+   * permission_request НЕ ставится в PermissionQueue (карточка не печатается,
+   * RespondPermission не отправляется), а отдаётся колбэку; ask_question/plan_review/
+   * team_plan/team_escalation/provider_limit идут колбэку вместо строки «Сервер ждёт
+   * решения…». Без опции — поведение прежнее бит-в-бит.
+   */
+  onInteractionRequired?: (kind: InteractionKind, detail: unknown) => void;
 };
 
 /**
@@ -616,12 +655,20 @@ export class ChatSessionController implements LiveSession {
   private readonly interruptAckTimeoutMs: number;
   /** true — вид рисует кадр, не терминал (см. ChatSessionControllerOptions.feedBackedOutput). */
   private readonly feedBackedOutput: boolean;
+  /** Швы headless-раннера (CLI-HL-2): исход хода и «нужен человек» вместо карточки. */
+  private readonly onTurnEndCb: ((info: TurnEndInfo) => void) | null;
+  private readonly onInteractionRequiredCb: ((kind: InteractionKind, detail: unknown) => void) | null;
 
   private epoch = 0;
   private sessionId: string | null = null;
   private sessionDto: SessionDto | null = null;
   private buffering = false;
-  private buffer: LiveMessage[] = [];
+  /**
+   * Кадры открытого чата, накопленные на время чтения history: unknown-кадр (у него нет
+   * id чата) в буфер не попадает — его снимает точка входа handleLive, поэтому тип буфера
+   * — только кадры с id: разбор буфера сверяет id с текущим чатом.
+   */
+  private buffer: Extract<LiveMessage, { sessionId: string }>[] = [];
   /** Идентичности доставки снимка (user_message с отметкой). */
   private seen = new Set<string>();
   /** Id-ключи живых кадров этого поколения: тот же кадр не печатается дважды. */
@@ -741,6 +788,8 @@ export class ChatSessionController implements LiveSession {
     this.contextSource = options.contextSource ?? null;
     this.interruptAckTimeoutMs = options.interruptAckTimeoutMs ?? DEFAULT_INTERRUPT_ACK_TIMEOUT_MS;
     this.feedBackedOutput = options.feedBackedOutput === true;
+    this.onTurnEndCb = options.onTurnEnd ?? null;
+    this.onInteractionRequiredCb = options.onInteractionRequired ?? null;
     this.permissions = options.permissions ?? new PermissionQueue(
       this.renderer,
       async (sessionId, requestId, behavior) => {
@@ -1160,22 +1209,33 @@ export class ChatSessionController implements LiveSession {
     this.buffering = false;
     const pending = this.buffer.splice(0);
     for (const message of pending) {
+      // Кадр относится к открытому чату: тот же guard, что у точки входа live-событий,
+      // но сверяется ПОСЛЕ каждого кадра — сам разбор может закрыть чат (chat_deleted),
+      // и оставшиеся кадры мёртвой сессии (или второй chat_deleted) уже не разбираются.
+      if (this.sessionId === null || message.sessionId !== this.sessionId) continue;
       if (this.isBufferedDuplicate(message)) continue;
       this.dispatch(message);
     }
     this.flushOut();
   }
 
-  /** Строка хода: тот же SendMessage, что у веб-морды (пути/режим/auto клиент не выставляет). */
-  async send(text: string): Promise<void> {
+  /**
+   * Строка хода: тот же SendMessage, что у веб-морды (пути/режим/auto клиент не выставляет).
+   * Возвращает исход отправки (CLI-HL-2): headless-раннеру нужен достоверный исход без
+   * исключения — сбой транспорта есть 'unknown' (та же строка предупреждения), а не проброс
+   * наружу; отправки не было (чата нет, пустой текст) — тоже 'unknown': исхода нет, и
+   * честное значение для этого — только оно. Вызовы REPL/TUI, игнорирующие результат,
+   * от этого не меняются.
+   */
+  async send(text: string): Promise<SendOutcome | 'unknown'> {
     const sessionId = this.sessionId;
     if (sessionId === null) {
       this.printLine('Сначала откройте чат: /chats → /open 1 или создайте: /new.', 'muted');
       this.flushOut();
-      return;
+      return 'unknown';
     }
     const trimmed = text.trim();
-    if (trimmed === '') return;
+    if (trimmed === '') return 'unknown';
     let outcome: SendOutcome;
     try {
       outcome = await this.hub.sendMessage(sessionId, trimmed);
@@ -1188,13 +1248,13 @@ export class ChatSessionController implements LiveSession {
         'muted',
       );
       this.flushOut();
-      return;
+      return 'unknown';
     }
     if (outcome === 'refused') {
       // Реплика отклонена ДО принятия: ход не начинался — ни баллона, ни занятости хода,
       // ни автоповтора. Причина отказа — в серверном error-кадре: он и есть единственная
       // строка клиента об этом отказе (та же одна точка правды, что в веб-морде — b49bb364).
-      return;
+      return outcome;
     }
     // Сервер принял сообщение: ход занят сразу, не дожидаясь status_changed — Ctrl+C
     // сразу после отправки должен прерывать ход, а не сообщать «Ход не идёт».
@@ -1206,7 +1266,7 @@ export class ChatSessionController implements LiveSession {
       // Отправитель своей реплики с сервера не получает (senderConnectionId) — печатаем сами.
       this.printLine(`Вы: ${trimmed}`, 'userMessage');
       this.flushOut();
-      return;
+      return outcome;
     }
     this.printLine(
       outcome === 'queued-preempted'
@@ -1215,6 +1275,7 @@ export class ChatSessionController implements LiveSession {
       'muted',
     );
     this.flushOut();
+    return outcome;
   }
 
   /**
@@ -1699,6 +1760,31 @@ export class ChatSessionController implements LiveSession {
     this.activity = clean;
   }
 
+  /**
+   * Исход хода — шву headless-раннера (CLI-HL-2). Ровно один вызов на терминальный
+   * кадр: обе точки вызова стоят за guard'ом finalizedSeq (там же, где печать итога),
+   * поэтому 'result' закрыл ход — 'exited' того же seq уже не придёт. Отказ колбэка —
+   * не отказ хода: потребитель исхода не владеет контроллером (тот же порядок, что у subscribe).
+   */
+  private fireTurnEnd(info: TurnEndInfo): void {
+    if (this.onTurnEndCb === null) return;
+    try {
+      this.onTurnEndCb(info);
+    } catch {
+      // Колбэк отвечает за себя; контроллер продолжает.
+    }
+  }
+
+  /** Нужен человек вместо карточки — шву headless-раннера (CLI-HL-2). Тот же лов отказ. */
+  private fireInteractionRequired(kind: InteractionKind, detail: unknown): void {
+    if (this.onInteractionRequiredCb === null) return;
+    try {
+      this.onInteractionRequiredCb(kind, detail);
+    } catch {
+      // Колбэк отвечает за себя; контроллер продолжает.
+    }
+  }
+
   private dispatch(message: LiveMessage): void {
     switch (message.type) {
       case 'status_changed': this.applyStatus(message.status, message.lastMessage); break;
@@ -1755,6 +1841,17 @@ export class ChatSessionController implements LiveSession {
         );
         break;
       case 'permission_request':
+        if (this.onInteractionRequiredCb !== null) {
+          // Интерактивной карточки нет (CLI-HL-2): очередь не заводится — ни печати диалога,
+          // ни RespondPermission; нужда решения идёт шву, человек решает вне ленты.
+          this.fireInteractionRequired('permission', {
+            sessionId: message.sessionId,
+            requestId: message.requestId,
+            toolName: message.toolName,
+            toolInput: message.toolInput,
+          });
+          break;
+        }
         // Диалог разрешения печатает сама очередь: строки этого метода должны
         // предшествовать ей — тот же порядок, что был при прямом выводе.
         this.flushOut();
@@ -1830,6 +1927,10 @@ export class ChatSessionController implements LiveSession {
         // result — терминальный кадр и доказательство штатного конца: он побеждает
         // отложенный exited и поздний ответ Interrupt, второй строки уже не будет.
         const seq = this.turns.currentSeq(message.sessionId);
+        // Ход этого seq уже закрыт другим терминальным кадром (повторный result или
+        // поздний result после exited): тот же guard, что у 'exited' ниже. Исход
+        // принятого хода не меняется второй раз — ни строки «Итог:», ни fireTurnEnd.
+        if (this.finalizedSeq === seq) break;
         // «Итог:» — исход хода, который клиент действительно наблюдал: занятый реестр или
         // принятая отправка. result-кадр с subtype 'error' без наблюдаемого хода — серверное
         // закрытие отказанной реплики (его error+result+exited идут раньше ответа хаба
@@ -1846,6 +1947,9 @@ export class ChatSessionController implements LiveSession {
             message.subtype === 'success' ? 'success' : 'muted',
             true,
           );
+          // Тот же круг, что у печати итога: закрытие отказанной реплики (несуществовавший
+          // ход) исходом не заявляется — раннер знает его по исходу send 'refused'.
+          this.fireTurnEnd({ kind: 'result', subtype: message.subtype, durationMs: message.durationMs, seq });
         }
         this.scheduleVerify();
         // Ход закончен: его содержимое уже в истории сервера. Снимок перечитывается,
@@ -1884,15 +1988,20 @@ export class ChatSessionController implements LiveSession {
             if (this.pendingExit !== seq) {
               this.pendingExit = seq;
               void pending.then((outcome) => {
+                // Смена чата, chat_deleted и close снимают pendingExit: снятый ход
+                // исхода не получает (CLI-HL-2) — тот же guard, что у печати итога.
                 if (this.pendingExit !== seq || this.finalizedSeq === seq) return;
                 this.pendingExit = null;
                 this.finalizedSeq = seq;
                 this.renderInterruptOutcome(outcome);
+                this.fireTurnEnd({ kind: 'exited', outcome, seq });
               });
             }
           } else {
             this.finalizedSeq = seq;
-            this.renderInterruptOutcome(this.turns.interruptOutcome(message.sessionId, seq));
+            const outcome = this.turns.interruptOutcome(message.sessionId, seq);
+            this.renderInterruptOutcome(outcome);
+            this.fireTurnEnd({ kind: 'exited', outcome, seq });
           }
         }
         this.scheduleVerify();
@@ -1944,6 +2053,12 @@ export class ChatSessionController implements LiveSession {
       case 'team_plan':
       case 'team_escalation':
       case 'provider_limit':
+        if (this.onInteractionRequiredCb !== null) {
+          // Нужен человек, а карточки, которая бы его позвала, здесь нет (CLI-HL-2):
+          // нужда решения идёт шву вместо строки «в веб-морде».
+          this.fireInteractionRequired(interactionKindFor(message.type), message);
+          break;
+        }
         // В MVP ответить нельзя: честная деградация вместо молчаливого зависания.
         this.printLine(
           'Сервер ждёт решения, которое в MVP доступно в веб-морде; здесь можно прервать ход (/stop или Ctrl+C).',

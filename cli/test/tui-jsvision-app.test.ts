@@ -762,7 +762,7 @@ test('activity: живая строка показывает ход и sanitized
     assert.ok(linePath.length > 0, 'длинный путь не усечён в строке');
     // Сегмент пути — непрерывный токен сразу за префиксом (путь теста без пробелов):
     // до первого пробела — за ним только дополнение строки и рамка панели.
-    const shownTail = linePath.slice(linePath.indexOf(pathPrefix) + pathPrefix.length).split(/\s/)[0];
+    const shownTail = linePath.slice(linePath.indexOf(pathPrefix) + pathPrefix.length).split(/\s/)[0] ?? '';
     // Фазовое многоточие ('tool' заканчивает строку «…» сама) снимается отдельно от метки
     // усечения: после него остаётся весь показанный путь, включая 'docs/'.
     assert.ok(shownTail.endsWith('…'), 'строка не заканчивается фазовым многоточием');
@@ -827,6 +827,46 @@ test('activity: один send — ожидание, затем ровно одн
     h.live.publish({ activity: null });
     await settle();
     assert.ok(!h.frameText().includes('Инструмент'), 'после конца хода осталась строка инструмента');
+  } finally {
+    h.app.stop();
+  }
+});
+
+// Доработка 00201d74: второй tool_use того же id контроллер сливает в ту же активность
+// (фазу сохраняет, путь добавляет, status-строку не печатает, в ленту не входит).
+// Стык через экран: строка инструмента — по-прежнему ровно одна, с путём.
+test('activity: обновление шага повтором кадра — одна строка «Инструмент: Read / путь», лента не тронута', async () => {
+  const h = makeJvHarness({ width: 80, height: 24 });
+  try {
+    await openPersonalChat(h);
+    h.live.setBusy(true);
+    const feedBefore = h.live.snapshot().feed.length;
+
+    // Кадр 1 (ранняя карточка сервера): имя без пути + его транзиентная status-строка.
+    h.live.publish({
+      feed: [...h.live.snapshot().feed, { kind: 'status', text: 'Инструмент: Read…', style: 'plain' }],
+      activity: { phase: 'tool', toolName: 'Read' },
+    });
+    await settle();
+    let f = h.frameText();
+    assert.ok(f.includes('Инструмент: Read'), 'первый кадр не стал живой строкой');
+    assert.ok(!f.includes('· Инструмент: Read'), 'транзиентная status-строка попала в ленту');
+
+    // Кадр 2 того же id: контроллер не диспатчит повтор — он обновляет активность на
+    // месте (тот же кадр вида, без новых строк). Экран обязан показать ровно одну строку с путём.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' } });
+    await settle();
+    f = h.frameText();
+    assert.equal(count(f, 'Инструмент: Read / cli/README.md'), 1, 'строка с путём не одна на экране');
+    assert.ok(!f.includes('· Инструмент: Read'), 'повтор кадра добавил строку в ленту');
+    assert.equal(h.live.snapshot().feed.length, feedBefore + 1, 'повтор кадра дал запись в ленту снимника');
+
+    // Повторный кадр того же состояния (контроллер поднимает тот же снимник): строка
+    // не наслаивается второй раз — с путём она остаётся ровно одна.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' } });
+    await settle();
+    f = h.frameText();
+    assert.equal(count(f, 'Инструмент: Read / cli/README.md'), 1, 'повтор того же шага наслоил строку');
   } finally {
     h.app.stop();
   }

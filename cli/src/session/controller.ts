@@ -1219,7 +1219,7 @@ export class ChatSessionController implements LiveSession {
       // но сверяется ПОСЛЕ каждого кадра — сам разбор может закрыть чат (chat_deleted),
       // и оставшиеся кадры мёртвой сессии (или второй chat_deleted) уже не разбираются.
       if (this.sessionId === null || message.sessionId !== this.sessionId) continue;
-      if (this.isBufferedDuplicate(message)) continue;
+      if (this.isBufferedDuplicate(message)) { this.mergeToolUseRepeat(message); continue; }
       this.dispatch(message);
     }
     this.flushOut();
@@ -1432,7 +1432,10 @@ export class ChatSessionController implements LiveSession {
     const key = idKey(message);
     if (key !== null) {
       // Повтор результата может прийти уже после разбора буфера сверки.
-      if (this.seenIds.has(key) || (message.type === 'tool_result' && this.snapshotIds.has(key))) return;
+      if (this.seenIds.has(key) || (message.type === 'tool_result' && this.snapshotIds.has(key))) {
+        this.mergeToolUseRepeat(message);
+        return;
+      }
       this.seenIds.add(key);
     }
     this.dispatch(message);
@@ -1777,6 +1780,29 @@ export class ChatSessionController implements LiveSession {
     if (name !== 'Read' || typeof input !== 'object' || input === null) return undefined;
     const raw = (input as Record<string, unknown>).file_path;
     return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
+  }
+
+  /**
+   * Повтор вызова того же id (доработка 00201d74): сервер шлёт сначала tool_use с пустым
+   * input (ранняя карточка content_block_start), затем повторяет тот же id с заполненным
+   * input — именно этот кадр несёт file_path. Ключ дедупа не снимается: повтор не входит в
+   * ленту и не печатает status-строку — имя и путь живого шага того же id обновляются на
+   * месте, фаза сохраняется (одна строка инструмента на вызов). Чужой id, шаг вне живой
+   * фазы — без изменений; повтор без пути не стирает уже названный (путь не регрессит
+   * после сверки).
+   */
+  private mergeToolUseRepeat(message: LiveMessage): void {
+    if (message.type !== 'tool_use') return;
+    const current = this.activity;
+    if (current === null || message.id !== this.activityToolUseId) return;
+    const phase = current.phase;
+    if (phase !== 'tool' && phase !== 'running' && phase !== 'progress') return;
+    this.setActivity({
+      phase,
+      toolName: message.name,
+      toolPath: this.toolPathOf(message.name, message.input) ?? current.toolPath,
+      label: current.label,
+    });
   }
 
   /**

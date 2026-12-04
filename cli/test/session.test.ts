@@ -2186,6 +2186,69 @@ test('CLI-W4-ACTIVITY: путь Read живёт рядом с шагом тол�
   assert.equal(h.controller.snapshot().activity, null, 'путь остался после конца хода');
 });
 
+test('CLI-W4-ACTIVITY доработка 00201d74: второй tool_use того же id даёт путь, не вторую строку', async () => {
+  const h = makeHarness();
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+
+  // Живой стык, замеренный на стенде qa/cli-w4-accept: сервер шлёт tool_use с пустым
+  // input (ранняя карточка), затем повторяет тот же id с заполненным input — именно
+  // этот кадр несёт file_path.
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: {} }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read' }, 'первый кадр стал чем-то иным, чем шаг');
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' }, 'второй кадр не дал путь');
+
+  // Повтор не печатает status-строку и не входит в ленту: строка инструмента — ровно одна на вызов.
+  assert.equal(h.out().split('Инструмент: Read').length - 1, 1, 'повтор продублировал строку инструмента');
+
+  // Фаза сохраняется: повтор после tool_started не откатывает шаг на 'tool' и обновляет путь.
+  h.hub.emit(toolStartedMessage('s1', 't1'));
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'docs/notes.md' } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'running', toolName: 'Read', toolPath: 'docs/notes.md' }, 'повтор откатил фазу или не обновил путь');
+  assert.equal(h.out().split('Инструмент: Read').length - 1, 1, 'повтор напечатал status-строку');
+
+  // Чужой id: повтор не трогает текущий вызов (наследование по живому id не снимается).
+  h.hub.emit(toolUseMessage('s1', 't2', 'Bash'));
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Bash' }, 'повтор чужого id изменил текущий вызов');
+
+  // Завершённый шаг: повтор не возвращает ни шаг, ни путь.
+  h.hub.emit(toolResultMessage('s1', 't2', 'готово', false));
+  h.hub.emit(toolUseMessage('s1', 't2', 'Bash'));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'completed', completedWith: 'ok' }, 'повтор оживил завершённый шаг');
+});
+
+test('CLI-W4-ACTIVITY доработка 00201d74: resync даёт путь буферному кадру и не регрессит его', async () => {
+  const h = makeHarness({ historyResponses: [[], [
+    { kind: 'tool_use', id: 't1', name: 'Read', isError: false, stages: [] },
+  ]] });
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+
+  // Первый кадр живьём: шага с пути ещё нет.
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: {} }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read' }, 'первый кадр стал чем-то иным, чем шаг');
+
+  // Второй кадр (с путём) буферизуется во время сверки: он опознан дублем по снимку,
+  // но путь доходит до активности — ключ дедупа при этом не снимается.
+  h.hub.emitReconnecting();
+  h.hub.emitReconnected();
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+  await tick();
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' }, 'буферный второй кадр не дал путь');
+
+  // Буферный первый кадр (input {}) после названного пути его не стирает.
+  h.hub.emitReconnecting();
+  h.hub.emitReconnected();
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: {} }));
+  await tick();
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' }, 'сверка регрессила путь');
+
+  // Ни один буферный повтор не печатал второй строки инструмента.
+  assert.equal(h.out().split('Инструмент: Read').length - 1, 1, 'буферные повторы повторили строку инструмента');
+});
+
 test('CLI-W2-2 c2: reconnect гасит сохранённый результат, но пропускает ещё не сохранённый', async () => {
   const h = makeHarness({ historyResponses: [[], [
     { kind: 'tool_use', id: 't1', name: 'Bash', result: '', isError: false },

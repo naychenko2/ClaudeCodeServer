@@ -40,7 +40,10 @@ public class ProjectCapabilitiesGuardTests
         ["backend/ClaudeHomeServer.Llm/Gateway/TurnTokenService.cs"] = (1, "привязка токена хода к устройству"),
         ["backend/ClaudeHomeServer.DeviceAgent/Pairing/DevicePairing.cs"] = (1, "ответ сопряжения устройства, не проект"),
         // IsLocal — признак локального LLM-провайдера, к проектам не относится
-        ["backend/ClaudeHomeServer.Core/Models/LlmProviderConfig.cs"] = (4, "LLM-провайдер"), // четвёртое — комментарий к StatsEngine про основной локальный провайдер
+        // b4f7c4e1c (ротация аккаунтов сторонних провайдеров) добавил пятое: проверка «есть
+        // аккаунты» в том же условии готовности провайдера — тот же смысл «локальный
+        // провайдер», что у четырёх прежних.
+        ["backend/ClaudeHomeServer.Core/Models/LlmProviderConfig.cs"] = (5, "LLM-провайдер"),
         ["backend/ClaudeHomeServer.Core/Services/Mcp/Http/LoopbackProxyBypass.cs"] = (1, "LLM-провайдер"),
         ["backend/ClaudeHomeServer.Llm/LocalEndpointProbe.cs"] = (2, "LLM-провайдер"),
         ["backend/ClaudeHomeServer.Llm/LlmSessionContext.cs"] = (1, "LLM-провайдер"),

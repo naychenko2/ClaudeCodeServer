@@ -2249,6 +2249,78 @@ test('CLI-W4-ACTIVITY доработка 00201d74: resync даёт путь бу
   assert.equal(h.out().split('Инструмент: Read').length - 1, 1, 'буферные повторы повторили строку инструмента');
 });
 
+test('CLI-W4-ACTIVITY доработка: пуш повторного tool_use публикует кадр с путём', async () => {
+  const h = makeHarness();
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+
+  const frames: SessionSnapshot[] = [];
+  const unsubscribe = h.controller.subscribe((frame) => { frames.push(frame); });
+  try {
+    h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: {} }));
+    const feedBefore = h.controller.snapshot().feed.length;
+
+    // Повтор того же id с заполненным input доходит до вида отдельным кадром: без
+    // публикации на повтор TUI показывал бы шаг без пути до следующего события.
+    h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+    assert.deepEqual(
+      frames.at(-1)?.activity,
+      { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' },
+      'повтор не дал кадра вида с путём',
+    );
+    // Ключ дедупа не снят: ни строки в ленте, ни второй status-строки.
+    assert.equal(h.controller.snapshot().feed.length, feedBefore, 'повтор записал строку в ленту');
+    assert.equal(h.out().split('Инструмент: Read').length - 1, 1, 'повтор продублировал строку инструмента');
+
+    // Повтор без новых данных не плодит пустых кадров.
+    const count = frames.length;
+    h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+    assert.equal(frames.length, count, 'повтор без новых данных дал кадр');
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('CLI-W4-ACTIVITY доработка: буферный повтор tool_use публикует кадр до строки сверки', async () => {
+  // В снимке сверки вызов уже есть: буферный повтор опознаётся дублем (а не новым
+  // вызовом), поэтому сливается в шаг, а не печатает вторую строку инструмента.
+  const h = makeHarness({ historyResponses: [[], [
+    { kind: 'tool_use', id: 't1', name: 'Read', isError: false, stages: [] },
+  ]] });
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+
+  // Живой первый кадр: шаг назван, пути ещё нет.
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: {} }));
+
+  const frames: SessionSnapshot[] = [];
+  const unsubscribe = h.controller.subscribe((frame) => { frames.push(frame); });
+  try {
+    // Сверка после reconnect: повтор с путём приходит в буфер и ждёт flushBuffered.
+    h.hub.emitReconnecting();
+    h.hub.emitReconnected();
+    frames.length = 0;
+    h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+    assert.equal(frames.length, 0, 'буферный повтор дал кадр до сверки');
+
+    // Честный subscribe, а не jsvision-harness (тот сам двигает revision): кадр вида
+    // обязан опубликовать контроллер.
+    for (let i = 0; i < 50 && !frames.some((f) => f.activity?.toolPath === 'cli/README.md'); i += 1) await tick();
+
+    const withPath = frames.filter((frame) => frame.activity?.toolPath === 'cli/README.md');
+    assert.ok(withPath.length > 0, 'буферный повтор не дал кадра вида с путём');
+    // Кадр слива приходит ДО итоговой строки сверки: иначе публикации на повтор нет,
+    // и путь виден лишь потому, что следом напечатали другую строку.
+    const standalone = withPath.some(
+      (frame) => !frame.feed.some((line) => 'text' in line && line.text.includes('Лента сверена')),
+    );
+    assert.ok(standalone, 'кадр с путём пришёл только вместе со строкой сверки — повтор не опубликовал состояние');
+    assert.equal(h.out().split('Инструмент: Read').length - 1, 1, 'буферный повтор продублировал строку инструмента');
+  } finally {
+    unsubscribe();
+  }
+});
+
 test('CLI-W2-2 c2: reconnect гасит сохранённый результат, но пропускает ещё не сохранённый', async () => {
   const h = makeHarness({ historyResponses: [[], [
     { kind: 'tool_use', id: 't1', name: 'Bash', result: '', isError: false },

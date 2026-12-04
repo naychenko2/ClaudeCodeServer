@@ -1214,15 +1214,23 @@ export class ChatSessionController implements LiveSession {
     if (!this.buffering) return;
     this.buffering = false;
     const pending = this.buffer.splice(0);
+    let merged = false;
     for (const message of pending) {
       // Кадр относится к открытому чату: тот же guard, что у точки входа live-событий,
       // но сверяется ПОСЛЕ каждого кадра — сам разбор может закрыть чат (chat_deleted),
       // и оставшиеся кадры мёртвой сессии (или второй chat_deleted) уже не разбираются.
       if (this.sessionId === null || message.sessionId !== this.sessionId) continue;
-      if (this.isBufferedDuplicate(message)) { this.mergeToolUseRepeat(message); continue; }
+      if (this.isBufferedDuplicate(message)) {
+        // Слив шага — изменение состояния без строк: кадр публикует хвост метода.
+        merged = this.mergeToolUseRepeat(message) || merged;
+        continue;
+      }
       this.dispatch(message);
     }
-    this.flushOut();
+    // Изменившийся шаг (путь повторного tool_use) без строк обновил бы вид молча —
+    // публикуем штатным publishState. Совпавший повтор кадра не даёт вовсе.
+    if (merged) this.publishState();
+    else this.flushOut();
   }
 
   /**
@@ -1433,7 +1441,9 @@ export class ChatSessionController implements LiveSession {
     if (key !== null) {
       // Повтор результата может прийти уже после разбора буфера сверки.
       if (this.seenIds.has(key) || (message.type === 'tool_result' && this.snapshotIds.has(key))) {
-        this.mergeToolUseRepeat(message);
+        // Повтор с новыми данными (путь того же вызова) — новое состояние вида: его
+        // публикует штатный publishState. Без смены шага кадра нет.
+        if (this.mergeToolUseRepeat(message)) this.publishState();
         return;
       }
       this.seenIds.add(key);
@@ -1790,19 +1800,34 @@ export class ChatSessionController implements LiveSession {
    * месте, фаза сохраняется (одна строка инструмента на вызов). Чужой id, шаг вне живой
    * фазы — без изменений; повтор без пути не стирает уже названный (путь не регрессит
    * после сверки).
+   *
+   * Возвращает true, только когда шаг действительно изменился: на этом признаке точки
+   * входа (handleLive, flushBuffered) публикуют новый кадр вида (publishState) — иначе
+   * повтор остаётся немым и кадров «на всякий случай» не появляется.
    */
-  private mergeToolUseRepeat(message: LiveMessage): void {
-    if (message.type !== 'tool_use') return;
+  private mergeToolUseRepeat(message: LiveMessage): boolean {
+    if (message.type !== 'tool_use') return false;
     const current = this.activity;
-    if (current === null || message.id !== this.activityToolUseId) return;
+    if (current === null || message.id !== this.activityToolUseId) return false;
     const phase = current.phase;
-    if (phase !== 'tool' && phase !== 'running' && phase !== 'progress') return;
-    this.setActivity({
+    if (phase !== 'tool' && phase !== 'running' && phase !== 'progress') return false;
+    const next: Activity = {
       phase,
       toolName: message.name,
       toolPath: this.toolPathOf(message.name, message.input) ?? current.toolPath,
       label: current.label,
-    });
+    };
+    // Сравнение по всем полям шага: повтор с теми же данными — не изменение вида.
+    if (
+      current.phase === next.phase
+      && current.toolName === next.toolName
+      && current.toolPath === next.toolPath
+      && current.label === next.label
+    ) {
+      return false;
+    }
+    this.setActivity(next);
+    return true;
   }
 
   /**

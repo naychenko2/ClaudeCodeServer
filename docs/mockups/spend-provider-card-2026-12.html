@@ -206,6 +206,28 @@ button:disabled,input:disabled,select:disabled { cursor:not-allowed; opacity:.6 
 .subrow { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--sm); padding:var(--sm) var(--md); border-radius:var(--r-lg); background:var(--c-bg-card); border:1px solid var(--c-border-light); font-size:var(--label) }
 .subrow b { font-family:var(--mono) }
 
+/* Компактная карточка: только главное, кнопок нет (кроме «не настроено») */
+.card[data-alert="warn"] { border-color:var(--c-warning); box-shadow:inset 3px 0 0 var(--c-warning) }
+.card[data-alert="risk"] { border-color:var(--c-danger-border); box-shadow:inset 3px 0 0 var(--c-danger) }
+.card-toggle { all:unset; box-sizing:border-box; display:flex; align-items:center; gap:var(--sm); width:100%; min-height:40px; cursor:pointer; border-radius:var(--r-md) }
+.card-toggle:focus-visible { outline:2px solid var(--c-accent); outline-offset:2px; box-shadow:var(--shadow-focus) }
+.card-toggle .chev-i { flex:none; width:32px; display:grid; place-items:center; color:var(--c-text-muted) }
+.c-line { margin-top:var(--xs); font:600 var(--label)/1.5 var(--mono); color:var(--c-text-heading) }
+.c-line span[data-tone="warn"] { color:var(--c-warning-text) } .c-line span[data-tone="risk"] { color:var(--c-danger-text) }
+.c-line i { font-style:normal; color:var(--c-text-muted); padding:0 var(--xs) }
+.c-tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(88px,1fr)); gap:var(--xs); margin-top:var(--sm) }
+.c-tile { min-width:0; padding:var(--xs) var(--sm); border-radius:var(--r-md); background:var(--c-bg-card); border:1px solid var(--c-border-light); display:grid; gap:0 }
+.c-tile span { font-size:var(--fs-xs); color:var(--c-text-secondary) }
+.c-tile b { font:600 var(--base)/1.4 var(--mono); color:var(--c-text-heading) }
+.c-tile[data-tone="warn"] { background:var(--c-warning-bg); border-color:var(--c-warning) } .c-tile[data-tone="warn"] b { color:var(--c-warning-text) }
+.c-tile[data-tone="risk"] { background:var(--c-danger-bg); border-color:var(--c-danger-border) } .c-tile[data-tone="risk"] b { color:var(--c-danger-text) }
+.c-alert { margin-top:var(--sm); display:flex; gap:var(--xs); align-items:start; font-size:var(--label); font-weight:600; color:var(--c-text-heading) }
+.c-alert svg { flex:none; margin-top:var(--xxs); width:14px; height:14px; color:var(--status,var(--c-text-secondary)) }
+.c-alert[data-tone="risk"] { --status:var(--c-danger-text) } .c-alert[data-tone="warn"] { --status:var(--c-warning-text) }
+.c-alert[data-tone="info"] { font-weight:400; color:var(--c-text-secondary) }
+.c-cta { margin-top:var(--sm); display:flex; justify-content:space-between; align-items:center; gap:var(--sm); flex-wrap:wrap }
+[data-view="360"] .c-cta .btn { width:100% }
+
 /* Notice / пусто / скелет */
 .notice { display:grid; gap:var(--sm); justify-items:start; padding:var(--md) var(--lg); border-radius:var(--r-xl); border:1px solid var(--c-border); background:var(--c-bg-card) }
 .notice[data-tone="risk"] { background:var(--c-danger-bg); border-color:var(--c-danger-border) }
@@ -273,7 +295,17 @@ body[data-sheet="true"] .actions,body[data-sheet="true"] .dlg-more { grid-templa
   <h1>Одна карточка провайдера · макет</h1>
   <p class="meta">Вкладка «Расход» без полосы «Планы провайдеров»: всё про провайдера — в его карточке, настройка — один диалог в два шага.</p>
   <div class="controls">
+    <label>Карточки <select id="density">
+      <option value="compact">Компактно (свёрнуты)</option>
+      <option value="full">Развёрнуто</option>
+    </select></label>
+    <label>Вариант компактной <select id="compact-variant">
+      <option value="b">Б · Плитки (рек.)</option>
+      <option value="a">А · Строка</option>
+      <option value="c">В · Шкалы</option>
+    </select></label>
     <label>Кейс <select id="case">
+      <option value="all">Обзор · все провайдеры</option>
       <option value="1">1 · Claude с окнами</option>
       <option value="2">2 · Подписка не-Claude</option>
       <option value="3">3 · По расходу: лимит и прогноз</option>
@@ -375,8 +407,69 @@ const P={
       verdict:['info','Окна квоты пока не пришли','Дата и сумма оплаты работают; вердикт по загрузке появится после первого снимка.']}}
 };
 
+/* Свёрнутый вид: 2–3 ключевых числа оплаты + один сигнал. Окно квоты добавляется само — самое загруженное.
+   Сигнал: risk — окно ≥ 90%, лимит/остаток кончится до оплаты, оплата просрочена;
+           warn — окно ≥ 80%, исчерпание ≤ 7 дней, оплата ≤ 3 дней, ручной остаток старше 5 дней;
+           info — нейтральное (нет снимков, выбыл из каталога). Ровно один сигнал — самый тяжёлый. */
+const COMPACT={
+  claudeMax:{m:[['Оплата','18 дек'],['Сумма','$200/мес']]},
+  claudePro:{m:[],cta:'Задать план',ctaText:'План не задан'},
+  glm:{m:[['Лимит','38 / 60 млн','warn'],['Оплата','3 янв']],bar:['Лимит',63,'warn'],alert:['risk','Лимит кончится 27 дек — за 7 дней до оплаты']},
+  deepseek:{m:[['Остаток','$14,20','warn'],['Хватит до','≈ 9 дек','warn']],bar:['Лимит $50',72,'warn'],alert:['warn','Лимит кончится через ~5 дней']},
+  kimi:{m:[],cta:'Настроить оплату',ctaText:'Оплата не настроена',primary:true},
+  deepseekWallet:{m:[['Баланс','$23,10'],['Хватит до','≈ 12 янв']]},
+  openrouterSub:{m:[['Лимит','32%'],['Оплата','20 дек']],bar:['Лимит $20',32,'ok']},
+  mistral:{m:[['Остаток','$8,00','warn'],['Хватит до','≈ 11 дек']],alert:['warn','Остаток устарел: вводили 6 дней назад']},
+  orphanKey:{m:[['Оплата','12 дек'],['Сумма','$15/мес']],alert:['info','Выбыл из каталога — только чтение']},
+  orphanSnap:{m:[['Оплата','25 дек'],['Сумма','$150/мес']],alert:['info','Окна квоты пока не пришли']},
+  claudeCrit:{m:[['Оплата','через 2 дня','warn'],['Сумма','$100/мес']],alert:['risk','Окно 5 часов почти исчерпано: 94%']}
+};
+P.claudeCrit={key:'claude-max5',name:'Claude · рабочий (Max 5×)',dot:'warn',fresh:'1 мин назад',pills:[['Тариф: Max 5×']],
+  windows:[['5 часов',94,'risk','сброс через 38 мин'],['Неделя',57,'ok','сброс в ср 10:00']],
+  pay:{mode:'subscription',kind:'subscription',date:'6 дек',amount:'$100',period:'в месяц',renew:true,util:'83%',chart:true,
+    verdict:['warn','Оплата через 2 дня, окна на пределе','Окно 5 часов на 94%; средняя загрузка 83% — тариф используется почти полностью. Основание: 3 закрытых периода.']},
+  expand:{cmd:'claude setup-token --profile work',link:'Кабинет Anthropic'}};
+const TONE_RANK={risk:3,warn:2,info:1};
+function topWindow(p){ if(!p.windows.length) return null; const w=[...p.windows].sort((a,b)=>b[1]-a[1])[0]; return [w[0],w[1]+'%',w[1]>=90?'risk':w[1]>=80?'warn':'']; }
+function compactSignal(id,p,admin){
+  const load=$('#load').value, c=COMPACT[id.replace(/-2$/,'')]||{m:[]};
+  const cands=[];
+  if(load==='usage-err'&&p.windows.length) cands.push(['warn','Квоты не обновились — снимок '+p.fresh]);
+  // Сбой запроса — один на всех: в карточке нейтрально, тревога — общим Notice над сеткой
+  if(admin&&load==='plans-err') cands.push(['info','Оплата не загрузилась']);
+  if(admin&&load==='billing-err'&&p.pay.kind==='provider') cands.push(['info','Модель оплаты не загрузилась']);
+  const planKnown=admin&&load!=='plans-err'&&!(load==='billing-err'&&p.pay.kind==='provider');
+  const tw=topWindow(p); if(tw&&tw[2]&&!(planKnown&&c.alert)) cands.push([tw[2],`Окно «${tw[0]}» на ${tw[1]}`]);
+  if(planKnown&&c.alert) cands.push(c.alert);
+  return cands.sort((a,b)=>TONE_RANK[b[0]]-TONE_RANK[a[0]])[0]||null;
+}
+function compactHtml(id,p,admin){
+  const v=$('#compact-variant').value, c=COMPACT[id.replace(/-2$/,'')]||{m:[]}, load=$('#load').value;
+  const tw=topWindow(p), payOk=admin&&!['plans-err'].includes(load)&&!(load==='billing-err'&&p.pay.kind==='provider');
+  const metrics=[...(tw?[tw]:[]),...(payOk?c.m:[])];
+  const sig=compactSignal(id,p,admin);
+  const alertTone=sig&&sig[0]!=='info'?sig[0]:'';
+  let body='';
+  if(v==='a') body=metrics.length?`<p class="c-line">${metrics.map(([l,val,t])=>`<span ${t?`data-tone="${t}"`:''}>${h(l)} ${h(val)}</span>`).join('<i>·</i>')}</p>`:'';
+  else if(v==='b') body=metrics.length?`<div class="c-tiles">${metrics.map(([l,val,t])=>`<div class="c-tile" ${t?`data-tone="${t}"`:''}><span>${h(l)}</span><b>${h(val)}</b></div>`).join('')}</div>`:'';
+  else {
+    const bars=[...p.windows.slice().sort((a,b)=>b[1]-a[1]).slice(0,2).map(w=>[w[0],w[1],w[1]>=90?'risk':w[1]>=80?'warn':'ok']),...(payOk&&c.bar?[c.bar]:[])].slice(0,2);
+    const rest=payOk?c.m.filter(([l])=>!/Лимит/.test(l)):[];
+    body=(bars.length?`<div class="windows">${bars.map(([n,val,t])=>`<div class="qw" data-tone="${t}"><span>${h(n)}</span><div class="track"><i style="width:${val}%"></i></div><strong>${val}%</strong></div>`).join('')}</div>`:'')
+      +(rest.length?`<p class="c-line">${rest.map(([l,val,t])=>`<span ${t?`data-tone="${t}"`:''}>${h(l)} ${h(val)}</span>`).join('<i>·</i>')}</p>`:'');
+  }
+  const cta=admin&&c.cta&&load!=='plans-err'&&!(load==='billing-err'&&p.pay.kind==='provider')?`<div class="c-cta"><span class="meta">${h(c.ctaText)}</span><button class="btn ${c.primary?'primary':'ghost'} sm" data-act="setup" data-id="${id}">${c.primary?icon('settings'):''}${h(c.cta)}</button></div>`:'';
+  return `<article class="card" ${p.ghost?'data-tone="ghost"':''} ${alertTone?`data-alert="${alertTone}"`:''} aria-labelledby="n-${id}">
+    <button class="card-toggle" aria-expanded="false" data-act="exp" data-id="${id}" aria-label="${h(p.name)}${sig?'. '+h(sig[1]):''}. Развернуть"><span class="dot" data-tone="${alertTone==='risk'?'risk':alertTone==='warn'?'warn':p.dot==='ok'?'':'off'}"></span><span class="card-name" id="n-${id}">${h(p.name)}</span>${p.fresh?`<span class="fresh">${h(p.fresh)}</span>`:''}<span class="chev-i">${icon('chev')}</span></button>
+    ${body}
+    ${sig?`<p class="c-alert" data-tone="${sig[0]}">${icon(verdictIcon[sig[0]])}<span>${h(sig[1])}</span></p>`:''}
+    ${cta}
+  </article>`;
+}
+
 /* Кейсы: что на экране и что объяснить */
 const CASES={
+  'all':{cards:['claudeCrit','claudeMax','glm','deepseek','mistral','openrouterSub','kimi','claudePro','orphanKey'],note:'<b>Обзор.</b> Все провайдеры в компактном виде — так вкладка выглядит по умолчанию. Тревожные карточки видно сразу: цветная кромка, цветная плитка с числом и одна строка сигнала. Кнопки есть только у ненастроенных. Нажмите на заголовок карточки — она развернётся во всю секцию оплаты с действиями.'},
   '1':{cards:['claudeMax','claudePro'],note:'<b>Кейс 1.</b> Подписка Claude: окна квоты наверху, ниже — секция оплаты из QuotaPlanBlock: дата, сумма, средняя загрузка, график окна, вердикт с основанием. Второй аккаунт без плана: «План не задан» и «Задать план».',open:'claudeMax'},
   '2':{cards:['glm','openrouterSub'],note:'<b>Кейс 2.</b> Подписка не-Claude: дата и сумма, лимит за период и прогноз, когда он кончится относительно даты оплаты. Ручной остаток показан с датой фиксации.',open:'glm'},
   '3':{cards:['deepseek'],note:'<b>Кейс 3.</b> По расходу: даты оплаты нет; лимит с даты начала, остаток и прогноз исчерпания.',fork:'account',open:'deepseek'},
@@ -388,7 +481,7 @@ const CASES={
   '403':{cards:['claudeMax','deepseek'],note:'<b>Не админ.</b> Окна квоты видны, секция оплаты, кошелёк и кнопки настройки скрыты целиком — без заглушек «нет доступа». До ответа о роли запросов планов нет.',admin:false}
 };
 
-const state={case:'1',open:{},admin:true};
+const state={case:'all',open:{},exp:{},admin:true};
 
 /* ===== Карточка ===== */
 function windowsHtml(p){
@@ -447,10 +540,12 @@ function accountsHtml(p){
   return `<div class="subrows" aria-label="Аккаунты провайдера">${p.accounts.map(([n,s,w])=>`<div class="subrow"><span>${h(n)} <span class="muted">· ${h(w)}</span></span><b>${h(s)}</b></div>`).join('')}<span class="muted">План и модель оплаты — общие на провайдера; расход — по ключам.</span></div>`;
 }
 function cardHtml(id,p,admin){
-  const open=!!state.open[id], usageErr=$('#load').value==='usage-err';
+  const compact=$('#density').value==='compact';
+  if(compact && !state.exp[id]) return compactHtml(id,p,admin);
+  const open=compact?true:!!state.open[id], usageErr=$('#load').value==='usage-err';
   return `<article class="card" ${p.ghost?'data-tone="ghost"':''} aria-labelledby="n-${id}">
     <div class="card-head"><span class="dot" data-tone="${p.dot==='ok'?'':p.dot==='warn'?'warn':'off'}"></span><h4 class="card-name" id="n-${id}">${h(p.name)}</h4>${p.fresh?`<span class="fresh">${h(p.fresh)}</span>`:''}
-      <button class="chev" aria-expanded="${open}" aria-controls="x-${id}" aria-label="Подробнее: ${h(p.name)}" data-act="toggle" data-id="${id}">${icon('chev')}</button></div>
+      <button class="chev" aria-expanded="${open}" aria-controls="x-${id}" aria-label="${compact?'Свернуть':'Подробнее'}: ${h(p.name)}" data-act="${compact?'exp':'toggle'}" data-id="${id}">${icon('chev')}</button></div>
     <div class="pills">${p.pills.map(([l,t])=>`<span class="pill" ${t?`data-tone="${t}"`:''}>${h(l)}</span>`).join('')}</div>
     ${usageErr&&p.windows.length?`<p class="meta" style="margin-top:var(--md);color:var(--c-warning-text)">Окна квоты не обновились — показан снимок ${h(p.fresh)}</p>`:''}
     ${windowsHtml(p)}${accountsHtml(p)}
@@ -479,7 +574,8 @@ function render(){
   else {
     const cards=c.cards.flatMap(id=>splitAccounts(id,P[id])).map(([id,p])=>cardHtml(id,p,admin)).join('');
     const usageNotice=load==='usage-err'?`<div class="notice" data-tone="warn" role="alert" style="margin-bottom:var(--sm)"><strong>Квоты не обновились</strong><span class="meta">Показываем последний снимок. Оплата и прогнозы считаются отдельно и актуальны.</span><button class="btn ghost sm" data-act="retry">Обновить</button></div>`:'';
-    body=usageNotice+`<div class="grid">${cards}</div>`;
+    const reqNotice=$('#density').value==='compact'&&admin&&(load==='plans-err'||load==='billing-err')?`<div class="notice" data-tone="risk" role="alert" style="margin-bottom:var(--sm)"><strong>${load==='plans-err'?'Планы не загрузились':'Модели оплаты не загрузились'}</strong><span class="meta">Окна квоты актуальны; даты оплаты и прогнозы покажем после повтора.</span><button class="btn ghost sm" data-act="retry">Повторить</button></div>`:'';
+    body=usageNotice+reqNotice+`<div class="grid">${cards}</div>`;
   }
   $('#screen').innerHTML=`<div class="handle"></div><h2>Модели и расход</h2><nav class="tabs" aria-label="Разделы"><span>Модели</span><span aria-current="page">Расход</span><span>Внешние сервисы</span></nav>${head}${chips}${body}`;
 }
@@ -578,6 +674,7 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('[data-act]'); if(!b) return;
   const a=b.dataset.act, id=b.dataset.id;
   if(a==='toggle'){ state.open[id]=!state.open[id]; render(); }
+  else if(a==='exp'){ state.exp[id]=!state.exp[id]; render(); const t=document.querySelector(`[data-act=exp][data-id="${id}"]`); t&&t.focus(); }
   else if(a==='setup') openSetup(id);
   else if(a==='close') $('#setup').close();
   else if(a==='next'){ dlg.step=2; renderSetup(); }
@@ -595,11 +692,12 @@ function alertCard(r){ $('#case-note').insertAdjacentHTML('beforeend',`<div clas
 document.addEventListener('change',e=>{
   if(e.target.name==='mode'){ dlg.mode=e.target.value; renderSetup(); return; }
   if(e.target.name==='src'){ dlg.source=e.target.value; renderSetup(); return; }
-  if(e.target.id==='case'){ state.case=e.target.value; const c=CASES[state.case]; state.open={}; if(c.open) state.open[c.open]=false;
+  if(e.target.id==='density'){ state.exp={}; }
+  if(e.target.id==='case'){ state.case=e.target.value; const c=CASES[state.case]; state.open={}; state.exp={}; if(c.open) state.open[c.open]=false;
     $('#view').value=c.view||(state.case==='7'?'360':$('#view').value==='360'?'1280':$('#view').value); $('#server').value=c.server||'ok'; applyView(); }
   if(e.target.id==='theme-pick') document.documentElement.dataset.theme=e.target.value;
   if(e.target.id==='view') applyView();
-  if(['case','load','fork-account','fork-entry','fork-actions'].includes(e.target.id)) render();
+  if(['case','load','fork-account','fork-entry','fork-actions','density','compact-variant'].includes(e.target.id)) render();
 });
 function applyView(){ const v=$('#view').value; $('#screen').dataset.view=v; document.body.dataset.sheet=v==='360'; document.body.dataset.narrow=v==='360'; }
 applyView(); render();

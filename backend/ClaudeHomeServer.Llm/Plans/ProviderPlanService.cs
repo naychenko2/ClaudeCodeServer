@@ -62,6 +62,18 @@ public sealed record PlanStatus
     public int AvgDays { get; init; }
     // Прогноз ТЕКУЩЕГО недельного окна (вариант Г): только unit=quota; для provider — null.
     public WindowForecast? WindowForecast { get; init; }
+
+    // Круг единиц выбранной модели оплаты — та же матрица резолвера, что проверяет запись
+    // (TryUpsert) и отдаёт кандидатам: редактор не выводит её из имени вида, второй копии
+    // матрицы в ответе нет.
+    public IReadOnlyList<string>? AllowedUnits { get; init; }
+    // Сигнал свёрнутой карточки (тон+код, PlanSignal): считается ОДНИМ пост-проходом
+    // GetSnapshotAsync по готовому статусу — не в ветках возврата BuildStatusAsync.
+    public PlanSignal? Signal { get; init; }
+    // Сколько процентов оплаченного периода прошло (0..100) — та же календарная арифметика
+    // PlanCycle, что у прогноза (месяц календарный, не 30 дней). null без датированного
+    // цикла: режим расхода и неполный набор. Фронт календарь не повторяет.
+    public double? PeriodElapsedPct { get; init; }
 }
 
 public sealed record PlansSnapshot(
@@ -147,10 +159,15 @@ public sealed class ProviderPlanService(
                 ? usage.GetAllBySubscription()
                 : null;
 
+        // Сигнал — пост-проход по ГОТОВОМУ статусу: одна точка оценки на весь срез, а не
+        // вставка в каждую ветку возврата BuildStatusAsync (RequiresConfirmation / квота /
+        // расход / основной путь). Чистая функция без внешних запросов — см. PlanSignal.
         var statuses = new List<PlanStatus>(plans.Count);
-        foreach (var plan in plans)
-            statuses.Add(await BuildStatusAsync(
-                plan, billing.ResolvePlanScope(plan.Kind, plan.Key, plan), today, usageBySub, ct));
+        foreach (var plan in plans) {
+            var status = await BuildStatusAsync(
+                plan, billing.ResolvePlanScope(plan.Kind, plan.Key, plan), today, usageBySub, ct);
+            statuses.Add(status with { Signal = PlanSignal.Evaluate(status, today) });
+        }
 
         return new PlansSnapshot(
             AnalyticsAvailable: spendReader is not null,
@@ -216,6 +233,9 @@ public sealed class ProviderPlanService(
             RequiresConfirmation = scope.RequiresConfirmation,
             Reason = scope.Reason,
             RemainingAsOf = plan.Remaining is not null ? plan.RemainingAsOf : null,
+            // Круг единиц — из той же матрицы резолвера, что проверяет запись и отдаёт
+            // кандидатам: статус несёт её ссылкой, отдельной проекции матрицы нет.
+            AllowedUnits = scope.AllowedUnits,
         };
 
         // План требует явного шага админа: активной проекции нет — ни прогноза, ни закрытия,
@@ -262,6 +282,12 @@ public sealed class ProviderPlanService(
             && ProviderPlanPeriods.TryParse(plan.Period, out var period)
             ? PlanCycle.ForPeriod(payDate, period, today)
             : null;
+
+        // Прогресс оплаченного периода — та же календарная арифметика PlanCycle, что у
+        // прогноза: ни своей версии календаря у фронта, ни «30 дней» здесь нет. Без
+        // датированного цикла (режим расхода, неполный набор) — null, не ноль.
+        if (cycle is not null)
+            status = status with { PeriodElapsedPct = 100.0 * cycle.DaysElapsed / cycle.DaysTotal };
 
         if (plan.Unit == ProviderPlanUnits.Quota)
             return WithQuota(status, plan, today, cycle, usageBySub);

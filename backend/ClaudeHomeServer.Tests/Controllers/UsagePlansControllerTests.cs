@@ -1260,4 +1260,46 @@ public class UsagePlansControllerTests
         balance.Calls.Should().BeGreaterThan(0);
         spend.Calls.Should().BeGreaterThan(0);
     }
+
+    // === Шаг Б1: JSON-контракт allowedUnits / signal / periodElapsedPct ===
+    // Поля только добавляются: существующие (verdict, etaDate, remainingSource…) не
+    // переименованы и не сменили тип — проверяется на том же живом HTTP-JSON.
+
+    [Fact]
+    public async Task JsonContract_AllowedUnitsSignalPeriodElapsedPct() {
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        Pool(cfg, "sub-1");
+        using var f = NewFactory(cfg);
+        var c = Admin(f);
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(12), limit: 100, modelUpdatedAt: modelV)))
+            .EnsureSuccessStatusCode();
+        (await c.PutAsJsonAsync("/api/usage/plans/subscription/sub-1",
+            PlanBody("quota", Today(12)))).EnsureSuccessStatusCode();
+
+        var snapshot = await Snapshot(c);
+        var deepseek = FindPlan(snapshot, "deepseek");
+        var sub = FindPlan(snapshot, "sub-1");
+
+        // allowedUnits — массив строк, та же матрица резолвера (подписка → только quota).
+        deepseek.GetProperty("allowedUnits").EnumerateArray().Select(u => u.GetString())
+            .Should().Equal("money", "tokens", "requests");
+        sub.GetProperty("allowedUnits").EnumerateArray().Select(u => u.GetString())
+            .Should().Equal("quota");
+
+        // periodElapsedPct — число 0..100 у датированного цикла (оплата через 12 дней).
+        var pct = deepseek.GetProperty("periodElapsedPct").GetDouble();
+        pct.Should().BeInRange(0.0, 100.0);
+
+        // signal — объект {tone, code} или null. Квота без снимков — info/no_snapshot;
+        // у денежного плана без признаков срочности сигнала нет.
+        var subSignal = sub.GetProperty("signal");
+        subSignal.ValueKind.Should().Be(JsonValueKind.Object);
+        subSignal.GetProperty("tone").GetString().Should().Be("info");
+        subSignal.GetProperty("code").GetString().Should().Be("no_snapshot");
+        deepseek.GetProperty("signal").ValueKind.Should().Be(JsonValueKind.Null,
+            "платёж через 12 дней, прогноза нет — сигнала нет");
+    }
 }

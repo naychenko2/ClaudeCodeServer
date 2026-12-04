@@ -25,6 +25,7 @@ import {
   allowedUnitsOf, changeNoticeText, dateBounds, initialUsageSource, planUpsertBody,
 } from './plans';
 import type { BillingModelCode, PlanDraft, UsageSourceOption } from './plans';
+import type { PaymentWalletView } from './ProviderPaymentSection';
 import type {
   PlanCandidateDto, PlanForecastDto, PlanKind, PlanPeriod, PlanUnit, PlansResponse, ProviderBillingSliceDto,
 } from '../spend/types';
@@ -102,11 +103,16 @@ function RadioCard({ checked, disabled, label, hint, onPick }: {
   );
 }
 
-export function ProviderPaymentDialog({ open, slice, plans, candidates, today, onClose, onAppliedPlans, onAppliedBilling, onForbidden, onReload }: {
+export function ProviderPaymentDialog({ open, slice, wallet, plans, candidates, today, onClose, onAppliedPlans, onAppliedBilling, onForbidden, onReload }: {
   open: PaymentDialogOpen;
   // Срез настроек оплаты (QuotasTab грузит на вход вкладки): строка провайдера даёт
   // сохранённую модель и её версию для PUT. У подписки не нужен
   slice: ProviderBillingSliceDto | null;
+  // Кошелёк провайдера из среза баланса (тот же, что показывает карточка): по нему
+  // диалог определяет доступность источника «Баланс провайдера» (D1) — не по
+  // сохранённому плану, у нового плана remainingSource нет и прежняя проверка
+  // всегда давала «источник недоступен» при живом кошельке на карточке
+  wallet?: PaymentWalletView | null;
   // Планы и кандидаты — для правки, имени и версии настройки (modelVersion)
   plans: PlanForecastDto[];
   candidates: PlanCandidateDto[];
@@ -195,9 +201,11 @@ export function ProviderPaymentDialog({ open, slice, plans, candidates, today, o
   const isChange = !isSub && !!savedModel && !!chosen && chosen !== savedModel;
   const notice = isChange ? changeNoticeText(savedModel, chosen, editing) : null;
 
-  // Ручной остаток гасится, когда провайдер отдаёт баланс (сопоставимую единицу
-  // определил сервер при сборке среза); сохранённый ручной при этом не стирается
-  const balanceGiven = !!editing && editing.remainingSource === 'balance';
+  // Ручной остаток гасится, когда провайдер отдаёт баланс. Признак — данные среза
+  // баланса (кошелёк, который показывает карточка), а не сохранённый план: у нового
+  // плана remainingSource нет, и прежняя проверка отключала «Баланс провайдера» даже
+  // при живом кошельке (D1). Сохранённый ручной при этом не стирается
+  const balanceGiven = !isSub && wallet != null;
   // Единицы — ровно из ответа сервера (строка плана, затем кандидат); у подписки
   // Claude круг фиксирован вёрсткой (окна квоты)
   const unitOptions = isSub ? (['quota'] as PlanUnit[]) : allowedUnitsOf(editing, candidate);
@@ -577,7 +585,7 @@ export function ProviderPaymentDialog({ open, slice, plans, candidates, today, o
 
               {balanceGiven && (
                 <div style={{ fontSize: FS.sm, color: C.textSecondary, marginBottom: SP.sm }}>
-                  Остаток по данным провайдера: {fmtNum(editing?.remaining)} {editing?.remainingAsOf ? ` · ${editing.remainingAsOf}` : ''}
+                  Остаток по данным провайдера: {fmtNum(editing?.remaining ?? wallet?.amount ?? null)} {editing?.remainingAsOf ? ` · ${editing.remainingAsOf}` : ''}
                 </div>
               )}
 

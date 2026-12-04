@@ -37,6 +37,7 @@ import { parseQuotaWindow, type QuotaWindowView } from './QuotaWindow';
 import { BalanceChip, type BalanceChipData } from './BalanceChip';
 import { ProviderPaymentDialog } from './ProviderPaymentDialog';
 import type { PaymentDialogOpen } from './ProviderPaymentDialog';
+import type { PaymentWalletView } from './ProviderPaymentSection';
 import {
   applyBillingResult, applyPlanResult, BILLING_INITIAL, gridPlaceholders, isEmptyProvidersState,
   planForCard, PLANS_INITIAL, providerPlanForCard, quotaCardGrid, shouldLoadPlans,
@@ -71,6 +72,22 @@ const isStale = (iso?: string | null) => {
   if (!iso) return false;
   const t = new Date(iso).getTime();
   return !isNaN(t) && Date.now() - t > STALE_MS;
+};
+// Кошелёк провайдера — из того же среза баланса, что и карточка (не второй запрос).
+// Не деньги ('%') или нечисло — строки кошелька нет. Общая для карточки и диалога
+// настройки (D1: диалог определяет доступность источника «Баланс провайдера» по
+// данным среза провайдера, а не по сохранённому плану)
+const walletOf = (bal: ProviderBalanceInfo): PaymentWalletView | null => {
+  if (bal.currency === '%') return null;
+  const amount = parseFloat(bal.totalBalance);
+  if (!Number.isFinite(amount)) return null;
+  return {
+    amount,
+    currency: bal.currency,
+    freshnessText: bal.asOf
+      ? (isStale(bal.asOf) ? `на ${fmtClock(bal.asOf)}` : fmtAgo(bal.asOf) ?? undefined)
+      : undefined,
+  };
 };
 const TOPUP_URL: Record<string, string> = {
   deepseek: 'https://platform.deepseek.com/top_up',
@@ -640,6 +657,16 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   // Единый диалог настройки (Ф4): одно состояние на провайдера и подписку —
   // входы из карточек (настроить / задать / изменить) ведут сюда
   const [paymentOpen, setPaymentOpen] = useState<PaymentDialogOpen | null>(null);
+  // Кошелёк для диалога (D1): из того же среза баланса, что и карточка. Диалог по
+  // нему определяет доступность источника «Баланс провайдера» — не по сохранённому
+  // плану (у нового плана его нет, и прежняя проверка всегда давала «недоступен»)
+  const dialogWallet = useMemo(() => {
+    if (!paymentOpen || paymentOpen.kind !== 'provider') return null;
+    for (const [key, data] of Object.entries(prov)) {
+      if (providerKeyOf(key) === paymentOpen.key && data?.balance) return walletOf(data.balance);
+    }
+    return null;
+  }, [prov, paymentOpen]);
 
   const loadBilling = useCallback(() => {
     const seq = ++billingSeqRef.current;
@@ -839,21 +866,6 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
     const out: ProviderCardData[] = [];
     // Планы не ответили — карточки не помечаем «без плана»; ошибка — Notice в секции
     const plansFailed = plansState.failed;
-    // Кошелёк провайдера — из того же среза баланса, что и карточка (не второй запрос).
-    // Не деньги ('%') или нечисло — строки кошелька нет
-    const walletOf = (bal: ProviderBalanceInfo) => {
-      if (bal.currency === '%') return null;
-      const amount = parseFloat(bal.totalBalance);
-      if (!Number.isFinite(amount)) return null;
-      return {
-        amount,
-        currency: bal.currency,
-        freshnessText: bal.asOf
-          ? (isStale(bal.asOf) ? `на ${fmtClock(bal.asOf)}` : fmtAgo(bal.asOf) ?? undefined)
-          : undefined,
-      };
-    };
-
     // --- Подписки Claude (данные из сводки usage, не из balanceKeys) ---
     const subs = usage?.subscriptions ?? {};
     const subCtx: SubCtx = {
@@ -1288,6 +1300,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
         <ProviderPaymentDialog
           open={paymentOpen}
           slice={billingState.data}
+          wallet={dialogWallet}
           plans={[...providerPlans, ...subscriptionPlans]}
           candidates={planCandidates}
           today={today}

@@ -226,8 +226,9 @@ public static class TranscriptMigrator
     // Разрез строго по постановке: трогаются ТОЛЬКО блоки content-массивов сообщений
     // (root.message.content[]) с type mcp_tool_use/mcp_tool_result — type переименовывается
     // в tool_use/tool_result, служебное server_name удаляется, id/name/input и прочие поля
-    // блока (tool_use_id, content, is_error…) сохраняются. Thinking, тексты и любые другие
-    // блоки не трогаются; строки без подстроки остаются исходными байтами (файл перезаписывается
+    // блока (tool_use_id, content, is_error…) сохраняются. Thinking из одних пробелов получает
+    // непустую заглушку (инцидент 2026-12-04, DeepSeek → Claude); прочие thinking, тексты и любые
+    // другие блоки не трогаются; строки без подстроки остаются исходными байтами (файл перезаписывается
     // только если что-то реально изменилось). Строка, которую не удалось разобрать как JSON-объект
     // с message.content-массивом, остаётся как есть — нормализация не имеет права ломать resume.
     private static void NormalizeMcpBlocksInPlace(string file)
@@ -245,7 +246,8 @@ public static class TranscriptMigrator
         {
             // Быстрый фильтр по подстроке: почти все строки транскрипта пропускаются без JSON-парса
             if (!lines[i].Contains("mcp_tool_use", StringComparison.Ordinal)
-                && !lines[i].Contains("mcp_tool_result", StringComparison.Ordinal))
+                && !lines[i].Contains("mcp_tool_result", StringComparison.Ordinal)
+                && !BlankThinkingHint.IsMatch(lines[i]))
                 continue;
             var replaced = TryNormalizeLine(lines[i]);
             if (replaced is null) continue;
@@ -264,6 +266,19 @@ public static class TranscriptMigrator
             sb.Append(line).Append('\n');
         File.WriteAllText(file, sb.ToString(), new UTF8Encoding(false));
     }
+
+    // Заглушка вместо пустого thinking стороннего провайдера (см. TryNormalizeLine).
+    internal const string BlankThinkingPlaceholder = "…";
+
+    // Быстрый фильтр строки: значение "thinking" из одних пробелов/экранированных пробельных
+    // символов. Ложное срабатывание безвредно — строку всё равно разбирает JSON-парс.
+    private static readonly Regex BlankThinkingHint = new(
+        @"""thinking""\s*:\s*""(?:\s|\\[nrt])*""", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static bool IsBlankThinking(JsonObject block) =>
+        block["thinking"] is not JsonValue v
+        || !v.TryGetValue<string>(out var text)
+        || string.IsNullOrWhiteSpace(text);
 
     // Одна строка JSONL: переименование type + удаление server_name в блоках message.content[].
     // null — строка не JSON-объект с message.content-массивом (битая/мусорная или блоков там нет).
@@ -292,6 +307,17 @@ public static class TranscriptMigrator
                 {
                     obj["type"] = JsonValue.Create("tool_result");
                     obj.Remove("server_name");
+                    changed = true;
+                }
+                else if (type == "thinking" && IsBlankThinking(obj))
+                {
+                    // Инцидент 2026-12-04 (DeepSeek через OpenCode Go → подписка Claude): сторонний
+                    // провайдер пишет thinking-блок из одних пробелов (" ", signature ""). Anthropic
+                    // отвергает историю 400 «each thinking block must contain non-whitespace
+                    // thinking» на КАЖДОМ ходе и на компакции. Блок не удаляем: CLI склеивает строки
+                    // одного message.id, и строка из одного блока осталась бы с пустым content —
+                    // тоже 400. Ставим непустую заглушку: прошлые thinking API в контекст не берёт.
+                    obj["thinking"] = JsonValue.Create(BlankThinkingPlaceholder);
                     changed = true;
                 }
             }

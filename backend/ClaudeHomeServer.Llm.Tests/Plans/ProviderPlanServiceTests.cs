@@ -1175,4 +1175,45 @@ public class ProviderPlanServiceTests : IDisposable
         snapshot.Plans.Should().ContainSingle().Which.Signal
             .Should().Be(new PlanSignal(PlanSignal.ToneRisk, PlanSignal.PaymentOverdue));
     }
+
+    [Fact]
+    public async Task Signal_ВыбывшийКлюч_InfoNeedsConfirmation_NeRisk() {
+        // Ключ выбыл из реестра (seedPlanKeys: false): строка требует явного шага админа,
+        // её прошедшая дата оплаты недействующая — сигнал info/needs_confirmation, не risk
+        // (критерий Б1/c3). Причина — тем же машинным кодом, что читает фронт.
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var svc = Service(
+            [Plan(ProviderPlanKinds.Provider, "deepseek", nextPayment: today.AddDays(-3), remaining: 50)],
+            seedPlanKeys: false);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        var plan = snapshot.Plans.Should().ContainSingle().Subject;
+        plan.Reason.Should().Be("billing_key_gone");
+        plan.Signal.Should().Be(new PlanSignal(PlanSignal.ToneInfo, PlanSignal.NeedsConfirmation));
+    }
+
+    [Fact]
+    public async Task PeriodElapsedPct_ОплатаСегодня_СтоПроцентов() {
+        // День оплаты: цикл [оплата − месяц, оплата] пройден полностью — 100, не «почти».
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "deepseek", nextPayment: today)]);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        snapshot.Plans.Should().ContainSingle().Which.PeriodElapsedPct.Should().Be(100.0);
+    }
+
+    [Fact]
+    public async Task PeriodElapsedPct_СерединаПериода_ОколоПоловины() {
+        // Середина периода: оплата через 15 дней при месячном периоде — доля около половины
+        // (календарный месяц 28–31 день, поэтому диапазон, а не точное число).
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "deepseek", nextPayment: today.AddDays(15))]);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        snapshot.Plans.Should().ContainSingle().Which.PeriodElapsedPct
+            .Should().BeInRange(45.0, 55.0);
+    }
 }

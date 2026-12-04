@@ -190,10 +190,20 @@ public class PlanSignalTests
     }
 
     [Fact]
-    public void InfoSlabeeWarn_IWarnPerebivaetConfirmation() {
-        // Тон warn сильнее info: платёж через 2 дня при requiresConfirmation — payment_3d.
+    public void RequiresConfirmationPerebivaetPayment3d_Info() {
+        // «Требует шага админа» читается ПЕРВЫМ: у строки без активной проекции дата
+        // оплаты недействующая — платёж «через 2 дня» её не касается (критерий Б1/c3).
         var s = PlanSignal.Evaluate(Base(nextPayment: Today.AddDays(2), requiresConfirmation: true), Today);
-        s.Should().Be(new PlanSignal(PlanSignal.ToneWarn, PlanSignal.Payment3d));
+        s.Should().Be(new PlanSignal(PlanSignal.ToneInfo, PlanSignal.NeedsConfirmation));
+    }
+
+    [Fact]
+    public void ProsrochkaSRequiresConfirmation_Info_NeRisk() {
+        // Выбывший ключ с прошедшей датой оплаты — info/needs_confirmation, НЕ risk:
+        // просрочка по недействующей дате не звучит (критерий Б1/c3).
+        var s = PlanSignal.Evaluate(
+            Base(nextPayment: Today.AddDays(-3), requiresConfirmation: true), Today);
+        s.Should().Be(new PlanSignal(PlanSignal.ToneInfo, PlanSignal.NeedsConfirmation));
     }
 
     // === Пустой статус ===

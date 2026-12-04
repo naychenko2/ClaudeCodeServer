@@ -40,8 +40,15 @@ public sealed record PlanSignal(string Tone, string Code)
     public const int ManualStaleDays = 5;
 
     public static PlanSignal? Evaluate(PlanStatus status, DateOnly today) {
+        // «Требует явного шага админа» — ПЕРВЫМ и как info, не risk (критерий Б1/c3):
+        // у такой строки активной проекции нет (выбывший ключ, чужая единица, неполный
+        // набор), её дата оплаты — недействующая память плана: ни напоминания, ни
+        // просрочки по ней нет. Ждущий внимания выбор читается раньше срочности расхода.
+        if (status.RequiresConfirmation) return new PlanSignal(ToneInfo, NeedsConfirmation);
+
         // Просрочка: дата оплаты уже прошла, а подтверждения оплаты не было (авто-закрытия
-        // нет, §2.8.6) — самый сильный сигнал, читается и без прогноза (вердикт overdue).
+        // нет, §2.8.6) — самый сильный сигнал активной строки, читается и без прогноза
+        // (вердикт overdue).
         if (status.NextPaymentDate is DateOnly payDate && payDate < today)
             return new PlanSignal(ToneRisk, PaymentOverdue);
 
@@ -75,11 +82,6 @@ public sealed record PlanSignal(string Tone, string Code)
         if (status.RemainingSource == "manual" && status.RemainingAsOf is DateOnly asOf
             && today.DayNumber - asOf.DayNumber >= ManualStaleDays)
             return new PlanSignal(ToneWarn, Manual5d);
-
-        // Состояние «требует явного шага админа» — info: это не срочность расхода,
-        // это ждущий внимания выбор (не risk, даже с просроченной датой — её здесь нет:
-        // без активной проекции вердикта overdue тоже нет).
-        if (status.RequiresConfirmation) return new PlanSignal(ToneInfo, NeedsConfirmation);
 
         // Квота живого плана без единого снимка (ни окна, ни средней) — смотреть не на что:
         // info, не warn: absence данных — не угроза расхода.

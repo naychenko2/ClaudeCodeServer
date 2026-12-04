@@ -1217,6 +1217,16 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
         // Без limits[] живём на одном недельном окне — и подписываем его неделей, а не пятью
         // часами: длительность корневого usage задана контрактом эндпоинта
         var fromLimits = primary is not null;
+        // Новый блок usages (наблюдён 04.12.2026): { limit_5h, limit_month_total, limit_month_code }
+        // с used_ratio 0..1. В нём живут лимиты, которых нет в limits[]/usage, — месячные.
+        // Без них карточка показывала свободные 5 часов при исчерпанном месяце
+        var extra = KimiUsagesWindows(root);
+        var fromUsages5h = false;
+        if (primary is null && extra.FirstOrDefault(e => e.Kind == "5h") is { Kind: "5h", Window: var w5 })
+        {
+            primary = w5;
+            fromUsages5h = true;
+        }
         primary ??= weekly;
         if (primary is not { } p) return null;
 
@@ -1228,6 +1238,13 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
         // совпавшее окно то задваивалось, то пропадало
         if (weekly is { } wk && (wk.RemainingPct != p.RemainingPct || wk.ResetsAt != p.ResetsAt))
             windows.Add(new ProviderQuotaWindow(WindowLabel(wk.Minutes), fmt(wk.RemainingPct), wk.ResetsAt, "percent"));
+        // Окна из usages, которых ещё нет: 5 часов уже есть основным, неделя — из корневого usage
+        foreach (var (kind, label, win) in extra)
+        {
+            if (kind == "5h") continue;
+            if (kind == "week" && weekly is not null) continue;
+            windows.Add(new ProviderQuotaWindow(label, fmt(win.RemainingPct), win.ResetsAt, "percent"));
+        }
         // Параллельные сессии — отдельное count-окно последним (после квотных): «занято/лимит».
         // limit и занятость (details.length) приходят строками — через ReadNumber, как весь ответ Kimi
         var parallel = KimiParallelWindow(root);
@@ -1237,7 +1254,38 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
         // История — только по окну из limits[]: свалившись на недельное, мы писали бы в тот же
         // ряд проценты другого окна
         return new ProviderBalance(true, "%", fmt(p.RemainingPct), ResetsAt: p.ResetsAt, Windows: windows,
-            TrackHistory: fromLimits, PlanLabel: plan);
+            TrackHistory: fromLimits || fromUsages5h, PlanLabel: plan);
+    }
+
+    // Окна блока usages Kimi: { "<имя>": { used_ratio: 0..1, reset_time: ISO } }. Вид окна —
+    // по имени: 5h → пятичасовое, week → неделя, month → месяц (суффикс после month_ — уточнение
+    // подписи: total — общий, code — кодовый). Неразобранная доля — окно пропускаем
+    private static List<(string Kind, string Label, KimiWindow Window)> KimiUsagesWindows(JsonElement root)
+    {
+        var list = new List<(string, string, KimiWindow)>();
+        if (!root.TryGetProperty("usages", out var usages) || usages.ValueKind != JsonValueKind.Object)
+            return list;
+        foreach (var prop in usages.EnumerateObject())
+        {
+            if (prop.Value.ValueKind != JsonValueKind.Object) continue;
+            var ratio = ReadNumber(prop.Value, "used_ratio");
+            if (double.IsNaN(ratio)) continue;
+            DateTime? resetsAt = prop.Value.TryGetProperty("reset_time", out var rt) && rt.ValueKind == JsonValueKind.String
+                && DateTimeOffset.TryParse(rt.GetString(), System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal
+                    | System.Globalization.DateTimeStyles.AdjustToUniversal, out var parsed)
+                    ? parsed.UtcDateTime : null;
+            var name = prop.Name.ToLowerInvariant();
+            var (kind, minutes, label) =
+                name.Contains("5h") ? ("5h", 300.0, "5 часов")
+                : name.Contains("week") ? ("week", WeekMinutes, "Неделя")
+                : name.Contains("month") ? ("month", 30.0 * 24 * 60,
+                    name.Contains("code") ? "Месяц · код" : "Месяц")
+                : ("other", double.NaN, prop.Name);
+            list.Add((kind, label, new KimiWindow(Math.Clamp((1 - ratio) * 100, 0, 100), resetsAt,
+                double.IsNaN(minutes) ? null : minutes)));
+        }
+        return list;
     }
 
     // Одно окно квоты Kimi: остаток в процентах (нормализуем к 0..100, даже если limit ≠ 100),

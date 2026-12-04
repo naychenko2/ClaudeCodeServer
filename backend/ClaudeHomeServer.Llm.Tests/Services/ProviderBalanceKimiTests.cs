@@ -228,4 +228,39 @@ public class ProviderBalanceKimiTests
             """;
         Parse(json)!.PlanLabel.Should().BeNull();
     }
+
+    [Fact]
+    public void Usages_МесячныеЛимиты_ДобавляютсяОкнами_ИсчерпанныйМесяцВиден()
+    {
+        // Живой ответ 04.12.2026: limits[] — только 5 часов, месячные лимиты — в usages
+        const string json = """
+            {"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},
+                        "detail":{"limit":"100","remaining":"100","resetTime":"2026-12-04T13:51:55.774344Z"}}],
+             "usages":{"limit_5h":{"used_ratio":0,"reset_time":"2026-12-04T13:51:55Z"},
+                       "limit_month_total":{"used_ratio":1,"reset_time":"2026-12-24T00:00:00Z"},
+                       "limit_month_code":{"used_ratio":0.25,"reset_time":"2026-12-24T00:00:00Z"}}}
+            """;
+        var b = ProviderBalanceService.ParseKimiUsages(System.Text.Json.JsonDocument.Parse(json).RootElement)!;
+
+        b.Windows!.Select(w => w.Label).Should().Equal("5 часов", "Месяц", "Месяц · код");
+        b.Windows![1].Value.Should().Be("0");
+        b.Windows![2].Value.Should().Be("75");
+        b.Windows![1].ResetsAt.Should().Be(new DateTime(2026, 12, 24, 0, 0, 0, DateTimeKind.Utc));
+        b.TotalBalance.Should().Be("100");
+        b.TrackHistory.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Usages_БезLimits_ПятьЧасовОсновным()
+    {
+        const string json = """
+            {"usages":{"limit_5h":{"used_ratio":0.4,"reset_time":"2026-12-04T13:51:55Z"},
+                       "limit_month_total":{"used_ratio":0.5,"reset_time":"2026-12-24T00:00:00Z"}}}
+            """;
+        var b = ProviderBalanceService.ParseKimiUsages(System.Text.Json.JsonDocument.Parse(json).RootElement)!;
+
+        b.Windows!.Select(w => w.Label).Should().Equal("5 часов", "Месяц");
+        b.TotalBalance.Should().Be("60");
+        b.TrackHistory.Should().BeTrue();
+    }
 }

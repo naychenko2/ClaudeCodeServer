@@ -3045,6 +3045,32 @@ test('CLI-W4 c1: F10 открывает меню, F1 — справку по к�
   }
 });
 
+test('CLI-W4-THEME доработка (B1): F10 → ↓ — фон подсвеченной строки попапа отличается от полосы меню; Enter берёт второй пункт', async () => {
+  const h = makeJvHarness({ width: 80, height: 24, theme: 'light' });
+  try {
+    h.key('f10');
+    await settle();
+    h.key('down');
+    await settle();
+    // Второй пункт «Проект» — «Настройки чата» (commands.ts:157): библиотека
+    // закрашивает подсвеченную строку попапа menuSelected без какого-либо знака
+    // (popup.js:112-115) — отличить её от полосы можно только цветом пары.
+    const item = h.locate('Настройки чата');
+    assert.ok(item !== null, 'второй пункт меню «Настройки чата» не в кадре');
+    const bar = cellColor(h, 1, 1); // полоса меню залита menuBar по всей первой строке (menubar.js:76)
+    assert.equal(bar.bg, aiHomeThemes.light.menuBar.bg, 'первая строка кадра — не полоса меню');
+    const cell = cellColor(h, item.x, item.y);
+    assert.notEqual(cell.bg, bar.bg, 'фон подсвеченной строки попапа совпадает с фоном полосы меню');
+    // Дальше — фактическое действие: Enter после ↓ активирует второй пункт —
+    // открывается диалог настроек (тот же, что Ctrl+E).
+    h.key('enter');
+    await settle();
+    assert.ok(dialogOpen(h, ' Настройки чата '), 'Enter после ↓ не активировал второй пункт меню');
+  } finally {
+    h.app.stop();
+  }
+});
+
 test('CLI-W4 c1: 40×24 — ни панели, ни крапинки; Alt+1 — списки поверх ленты, без тени; строки ≤40', async () => {
   const h = makeJvHarness({ width: 40, height: 24, theme: 'light' });
   try {

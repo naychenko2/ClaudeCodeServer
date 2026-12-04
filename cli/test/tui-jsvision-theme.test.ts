@@ -26,7 +26,11 @@
 // 6. статусная строка ленты сохраняет текстовый маркер ('! ', '✓ ', '· ') — цвет
 //    никогда не единственный носитель;
 // 7. графические линии (рамки, разделитель, тень) — не текстовая пара: проверка —
-//    существование роли и её цвет, контраст не применяется.
+//    существование роли и её цвет, контраст не применяется;
+// 8. выбор и отклик нажатия (menuSelected/statusSelected/buttonDefault) — пара,
+//    отличная от полосы/обычной кнопки: библиотека рисует их только заливкой,
+//    без знака (B1 возврата финала aa77854d; рендер-доказательство —
+//    tui-jsvision-app.test.ts, кадр 80×24, F10 → ↓).
 //
 // Знак ◐ на выбранной/фокусной строке наследует fg её заливки (app.ts:478) — эти
 // пары (listSelected/listFocused) уже в списке.
@@ -117,15 +121,18 @@ const ROLE_PAIRS: RolePair[] = [
   { role: 'chatSettingsBar', fg: 'ink', bg: 'blue' },
   { role: 'menuBar', fg: 'onGray', bg: 'gray' },
   { role: 'statusBar', fg: 'onGray', bg: 'gray' },
-  { role: 'menuSelected', fg: 'onGray', bg: 'gray' },
-  { role: 'statusSelected', fg: 'onGray', bg: 'gray' },
+  // Выбор и отклик нажатия — инверсия полосы чёрным по белому: библиотека
+  // рисует фокус попапа только заливкой без знака (popup.js:112-115), поэтому
+  // его пара не может совпадать с полосой (B1 возврата финала aa77854d).
+  { role: 'menuSelected', fg: 'onGray', bg: 'ink' },
+  { role: 'statusSelected', fg: 'onGray', bg: 'ink' },
   { role: 'statusKeycap', fg: 'onGray', bg: 'cyan' },
   { role: 'chatWorkingRow', fg: 'onGray', bg: 'cyan' },
   { role: 'chatWorkingMark', fg: 'onGray', bg: 'cyan' },
   { role: 'listSelected', fg: 'onGray', bg: 'gray' },
   { role: 'tabActive', fg: 'onGray', bg: 'gray' },
   { role: 'gridSelectedRow', fg: 'onGray', bg: 'gray' },
-  { role: 'buttonDefault', fg: 'onGray', bg: 'gray' },
+  { role: 'buttonDefault', fg: 'onGray', bg: 'ink' },
   { role: 'listFocused', fg: 'onGray', bg: 'brightCyan' },
   { role: 'tabFocused', fg: 'onGray', bg: 'brightCyan' },
   { role: 'buttonFocused', fg: 'onGray', bg: 'brightCyan' },
@@ -197,6 +204,12 @@ for (const mode of ['light', 'dark'] as const) {
     // Акселератор — цвет своей пары; отдельного акцентного тона схема не даёт.
     assert.equal(roleOf(theme, 'menuBar').hotkey, PALETTE.onGray, `${mode}: hotkey menuBar должен быть цветом пары`);
     assert.equal(roleOf(theme, 'statusBar').hotkey, PALETTE.onGray, `${mode}: hotkey statusBar должен быть цветом пары`);
+    // Выбор отличим от полосы: пары menuSelected/statusSelected/buttonDefault —
+    // не пары полосы/обычной кнопки (библиотека различает их только заливкой:
+    // popup.js:112-115, menubar.js:79-80, button.js:112-114 — знака нет).
+    assert.notEqual(roleOf(theme, 'menuSelected').bg, roleOf(theme, 'menuBar').bg, `${mode}: фон выбранной строки попапа совпадает с фоном меню-бара`);
+    assert.notEqual(roleOf(theme, 'statusSelected').bg, roleOf(theme, 'statusBar').bg, `${mode}: фон нажатого пункта статуса совпадает с фоном полосы`);
+    assert.notEqual(roleOf(theme, 'buttonDefault').bg, roleOf(theme, 'button').bg, `${mode}: плашка default-кнопки совпадает с обычной кнопкой`);
     // Placeholder — та же читаемая пара поля: отличие словом и позицией.
     assert.equal(roleOf(theme, 'inputPlaceholder').fg, roleOf(theme, 'inputNormal').fg, `${mode}: placeholder не пара поля`);
     assert.equal(roleOf(theme, 'inputPlaceholder').bg, roleOf(theme, 'inputNormal').bg, `${mode}: placeholder не фон поля`);

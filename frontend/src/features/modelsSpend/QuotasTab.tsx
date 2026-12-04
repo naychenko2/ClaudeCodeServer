@@ -11,7 +11,7 @@ import { api } from '../../lib/api';
 // приём, что в usePaymentReminder
 import { spendApi } from '../spend/api';
 import { C, FONT, FS, GROUP_COLORS, MODAL_W, R, SP } from '../../lib/design';
-import { Button, Dot, InlineSegmented, Notice } from '../../components/ui';
+import { Button, ConfirmDialog, Dot, InlineSegmented, Notice } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { MOBILE_MAX, useIsMobile, useWindowWidth } from '../../lib/breakpoints';
 import {
@@ -40,13 +40,14 @@ import type { PlanOpen } from './PlanEditorDialog';
 import { ProviderBillingDialog } from './ProviderBillingDialog';
 import type { BillingOpen } from './ProviderBillingDialog';
 import {
-  applyBillingResult, applyPlanResult, billingCardModeText, BILLING_INITIAL, isEmptyProvidersState,
-  planForCard, PLANS_INITIAL, quotaCardGrid, shouldLoadPlans, splitPlansByKind,
+  applyBillingResult, applyPlanResult, BILLING_INITIAL, isEmptyProvidersState,
+  planForCard, PLANS_INITIAL, providerPlanForCard, quotaCardGrid, shouldLoadPlans, splitPlansByKind,
 } from './plans';
 import type { BillingUiState, PlansUiState } from './plans';
+import { applyClosePeriod, closePeriodErrorText, closePeriodToast } from './paymentReminder';
 import { notifyPlansMutated } from './plansEvents';
 import { onLogoutReset } from '../../lib/logoutReset';
-import type { ProviderBillingRowDto, ProviderBillingSliceDto } from '../spend/types';
+import type { PlanForecastDto, ProviderBillingRowDto, ProviderBillingSliceDto } from '../spend/types';
 
 // === Локальные хелперы (не вынесены в lib — повторяем) ===
 
@@ -765,6 +766,44 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   }, [billingState.data]);
   const openSubscriptionPlan = useCallback((key: string) => setPlanOpen({ scope: 'subscription', kind: 'subscription', key }), []);
 
+  // Дата секции оплаты — одна на открытие вкладки (не new Date() в рендере карточек)
+  const today = useMemo(() => new Date(), []);
+
+  // «Оплачено — новый период» и «Удалить план» с карточки: сначала подтверждение, затем
+  // одна запись с обеими версиями (плана и настройки). Ответ — свежий срез целиком;
+  // 409 — перечитываем планы и не повторяем запрос
+  const [confirmPlan, setConfirmPlan] = useState<{ kind: 'close' | 'delete'; plan: PlanForecastDto } | null>(null);
+  const runConfirmedPlan = useCallback(async () => {
+    const action = confirmPlan;
+    if (!action) return;
+    const versions = { updatedAt: action.plan.updatedAt ?? null, modelUpdatedAt: action.plan.modelVersion ?? null };
+    try {
+      const resp = action.kind === 'close'
+        ? await spendApi.plans.closePeriod(action.plan.kind, action.plan.key, versions)
+        : await spendApi.plans.remove(action.plan.kind, action.plan.key, versions);
+      applyPlans(resp);
+      if (action.kind === 'close') {
+        const t = closePeriodToast(applyClosePeriod(resp, action.plan.kind, action.plan.key));
+        showToast(t.title, t.body, 'success');
+      } else {
+        showToast('План удалён', 'Модель оплаты провайдера осталась.', 'success');
+      }
+      setConfirmPlan(null);
+    } catch (e) {
+      const err = e as { status?: number; body?: { error?: string } };
+      if (err.status === 403) { plansForbidden(); setConfirmPlan(null); return; }
+      if (err.status === 409) {
+        // Срез изменили в другой вкладке: перечитываем, автоповтора нет
+        loadPlans();
+        showToast('Модель или план изменились', 'Планы перечитаны — проверьте дату и повторите.', 'error');
+        setConfirmPlan(null);
+        return;
+      }
+      showToast('Не удалось выполнить', closePeriodErrorText(err.body?.error), 'error');
+      setConfirmPlan(null);
+    }
+  }, [confirmPlan, applyPlans, plansForbidden, loadPlans]);
+
   // Ширина содержимого окна «Использование», а не паспортное разрешение: на мобиле
   // шторка во всю ширину минус паддинги её тела, на десктопе — карточка MODAL_W.wide
   // с телом 28 с каждой стороны. По этой ширине судят раскладку полосы планов
@@ -861,6 +900,22 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   // Карточки квот (qgrid): подписки Claude + квотные провайдеры + ненастроенные-без-баланса (Alibaba)
   const quotaCards: ProviderCardData[] = useMemo(() => {
     const out: ProviderCardData[] = [];
+    // Планы не ответили — карточки не помечаем «без плана»; ошибка — Notice в секции
+    const plansFailed = plansState.failed;
+    // Кошелёк провайдера — из того же среза баланса, что и карточка (не второй запрос).
+    // Не деньги ('%') или нечисло — строки кошелька нет
+    const walletOf = (bal: ProviderBalanceInfo) => {
+      if (bal.currency === '%') return null;
+      const amount = parseFloat(bal.totalBalance);
+      if (!Number.isFinite(amount)) return null;
+      return {
+        amount,
+        currency: bal.currency,
+        freshnessText: bal.asOf
+          ? (isStale(bal.asOf) ? `на ${fmtClock(bal.asOf)}` : fmtAgo(bal.asOf) ?? undefined)
+          : undefined,
+      };
+    };
 
     // --- Подписки Claude (данные из сводки usage, не из balanceKeys) ---
     const subs = usage?.subscriptions ?? {};
@@ -885,21 +940,26 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
     };
     for (const [key, sub] of Object.entries(subs)) {
       const card = buildSubscriptionCard(key, sub, subCtx);
-      // Блок плана — только админу и только по ответу о планах (до ответа карточку
+      // Секция оплаты — только админу и только по ответу о планах (до ответа карточку
       // не помечаем «без плана»). Соединение — по точному ключу аккаунта (planForCard),
       // не по отображаемому имени
       if (showPlans && plansKnown) {
         const plan = planForCard(subscriptionPlans, key);
-        card.plan = {
+        card.payment = {
+          modeKnown: true, mode: 'subscription',
+          plansKnown, plansFailed, onRetryPlans: loadPlans,
           plan: plan ?? null,
-          onEditPlan: () => openSubscriptionPlan(key),
+          today,
           onNewPlan: () => openSubscriptionPlan(key),
+          onEditPlan: () => openSubscriptionPlan(key),
+          onClosePeriod: plan && !plansFailed ? () => setConfirmPlan({ kind: 'close', plan }) : undefined,
+          onDeletePlan: plan && !plansFailed ? () => setConfirmPlan({ kind: 'delete', plan }) : undefined,
         };
       }
       out.push(card);
     }
     // План подписки без снимков — отдельная карточка в той же сетке: «Нет снимков
-    // квоты.» и тот же блок оплаты, без нулевых шкал
+    // квоты.» и та же секция оплаты, без нулевых шкал
     if (showPlans && plansKnown) {
       for (const plan of subscriptionPlans) {
         if (subs[plan.key]) continue;
@@ -908,10 +968,15 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
           state: 'ready', isFree: false, onRetry: () => {},
           windows: [], pills: [], hasExhausted: false, expandable: false,
           hint: 'Нет снимков квоты.',
-          plan: {
+          payment: {
+            modeKnown: true, mode: 'subscription',
+            plansKnown, plansFailed, onRetryPlans: loadPlans,
             plan,
-            onEditPlan: () => openSubscriptionPlan(plan.key),
+            today,
             onNewPlan: () => openSubscriptionPlan(plan.key),
+            onEditPlan: () => openSubscriptionPlan(plan.key),
+            onClosePeriod: !plansFailed ? () => setConfirmPlan({ kind: 'close', plan }) : undefined,
+            onDeletePlan: !plansFailed ? () => setConfirmPlan({ kind: 'delete', plan }) : undefined,
           },
         });
       }
@@ -932,13 +997,33 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       }
       if (isQuota) {
         const card = providerReadyCard(key, providerLabel(key), sourceColor(key), bal, data.snapshots ?? []);
-        // Волна 2: карточка платного провайдера несёт режим оплаты и вход в настройку
-        // (макет «Откуда открывается настройка»); сводка плана — по-прежнему в полосе
+        // Секция оплаты (Ф1): режим — из настройки оплаты провайдера (общая для всех его
+        // аккаунтов), план — соединён по ключу провайдера (providerPlanForCard), кошелёк —
+        // из того же среза баланса
         if (showBilling) {
-          // Режим оплаты — настройка провайдера, общая для всех его аккаунтов
           const providerKey = providerKeyOf(key);
           const row = billingByKey.get(providerKey.toLowerCase());
-          if (row) card.billing = { modeText: billingCardModeText(row), onConfigure: () => setBillingOpen({ key: providerKey }) };
+          const modeKnown = !!billingState.data;
+          const mode = row?.model === 'subscription' || row?.model === 'usage' ? row.model : null;
+          // Срез настроек ответил, а строки провайдера в нём нет — модель оплаты ему не
+          // выбирается (локальный/бесплатный): секции оплаты нет вовсе
+          const eligible = !modeKnown || !!row;
+          if (eligible) {
+            const plan = plansState.data ? (providerPlanForCard(providerPlans, key) ?? null) : null;
+            card.payment = {
+              modeKnown, mode,
+              billingFailed: billingState.failed, onRetryBilling: loadBilling,
+              plansKnown, plansFailed, onRetryPlans: loadPlans,
+              plan,
+              wallet: walletOf(bal),
+              today,
+              onConfigure: () => setBillingOpen({ key: providerKey }),
+              onNewPlan: () => setPlanOpen({ scope: 'provider', kind: 'provider', key: providerKey }),
+              onEditPlan: () => setPlanOpen({ scope: 'provider', kind: 'provider', key: plan?.key ?? providerKey }),
+              onClosePeriod: plan && !plansFailed ? () => setConfirmPlan({ kind: 'close', plan }) : undefined,
+              onDeletePlan: plan && !plansFailed ? () => setConfirmPlan({ kind: 'delete', plan }) : undefined,
+            };
+          }
         }
         out.push(card);
       }
@@ -952,7 +1037,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prov, balanceKeys, providerKeys, loadProvider, retryAt, usage, usageError, isAdmin, recheckModel, showPlans, plansKnown, subscriptionPlans, showBilling, billingByKey]);
+  }, [prov, balanceKeys, providerKeys, loadProvider, retryAt, usage, usageError, isAdmin, recheckModel, showPlans, plansKnown, subscriptionPlans, providerPlans, showBilling, billingByKey, billingState.data, billingState.failed, plansState.data, plansState.failed, loadPlans, loadBilling, today]);
 
   // Денежные плитки (админ): денежные CLI-провайдеры
   const moneyTiles: MoneyTileData[] = useMemo(() => {
@@ -1198,6 +1283,22 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
         <div style={{ marginTop: SP.lg, fontSize: FS.xs, color: C.textMuted }}>
           Балансы и расход показываются только администратору.
         </div>
+      )}
+
+      {/* Подтверждение действий секции оплаты на карточке: «Оплачено — новый период»
+          и «Удалить план» (у выбывшего ключа). Одна запись с обеими версиями, 409 —
+          перечитывание планов без автоповтора */}
+      {confirmPlan && (
+        <ConfirmDialog
+          title={confirmPlan.kind === 'close' ? 'Оплачено — начать новый период?' : 'Удалить план?'}
+          subtitle={confirmPlan.kind === 'close'
+            ? 'Закроем текущий период и сдвинем дату следующей оплаты на период вперёд.'
+            : 'План и история его периодов удалятся. Модель оплаты провайдера останется.'}
+          confirmLabel={confirmPlan.kind === 'close' ? 'Начать новый период' : 'Удалить'}
+          confirmVariant={confirmPlan.kind === 'close' ? 'primary' : 'danger'}
+          onConfirm={runConfirmedPlan}
+          onCancel={() => setConfirmPlan(null)}
+        />
       )}
 
       {/* Общий диалог плана: один редактор для провайдера (из полосы) и подписки

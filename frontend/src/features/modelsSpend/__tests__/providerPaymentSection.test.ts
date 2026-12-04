@@ -1,0 +1,209 @@
+// Секция оплаты карточки (Ф1, макет spend-provider-card-2026-12: «Анатомия карточки»
+// п.4, «Факты секции оплаты по режимам», «Состояния — сводка»). Проверяем состояния
+// рендера, факты по режимам и чистые функции соединения плана и роли кошелька.
+//
+// Мутация этого прогона (вывод — в отчёт задачи): в блоке «по расходу» брать `limit`
+// вместо `usageLimit` → «лимит режима расхода — usageLimit» краснеет: на экране
+// появится «999 $» (лимит подписки) вместо «50 $» (лимит расхода).
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { ProviderPaymentSection, type PaymentSectionSpec } from '../ProviderPaymentSection';
+import { providerPlanForCard, walletRoleText } from '../plans';
+import type { PlanForecastDto } from '../../spend/types';
+
+const TODAY = new Date(2026, 11, 3);
+const NBSP = String.fromCharCode(0xA0);
+// Неразрывный пробел между числом и единицей — нормализуем: проверяем текст, не вёрстку
+const clean = (s: string) => s.split(NBSP).join(' ');
+
+const basePlan = (over: Partial<PlanForecastDto> = {}): PlanForecastDto => ({
+  kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
+  unit: 'money', currency: 'USD', amount: 30, period: 'month',
+  nextPaymentDate: '2026-12-18', limit: 200, autoRenew: true,
+  updatedAt: '2026-12-01T10:00:00Z', verdict: 'ok', rateDays: 7, rateBasis: 'spend', avgDays: 0,
+  ...over,
+});
+
+const spec = (over: Partial<PaymentSectionSpec> = {}): PaymentSectionSpec => ({
+  modeKnown: true, mode: 'subscription', plansKnown: true, plan: basePlan(), today: TODAY,
+  onConfigure: () => {}, onNewPlan: () => {}, onEditPlan: () => {},
+  onClosePeriod: () => {}, onDeletePlan: () => {},
+  ...over,
+});
+
+const html = (s: PaymentSectionSpec): string =>
+  clean(renderToStaticMarkup(createElement(ProviderPaymentSection, { spec: s })));
+
+describe('состояния режима: не выбрана модель оплаты, нет ответа настроек', () => {
+  it('modeKnown=true, mode=null — фраза и primary «Настроить оплату»', () => {
+    const h = html(spec({ mode: null }));
+    expect(h).toContain('Модель оплаты не выбрана — не знаем, когда платить и сколько осталось');
+    expect(h).toContain('Настроить оплату');
+  });
+
+  it('modeKnown=false — секции и кнопки нет (до ответа настроек)', () => {
+    const h = html(spec({ modeKnown: false, mode: null }));
+    expect(h).not.toContain('Настроить оплату');
+    expect(h).not.toContain('Модель оплаты не выбрана');
+    expect(h.trim()).toBe('');
+  });
+
+  it('сбой настроек — Notice «Не узнали модель оплаты» и повтор, план не показываем', () => {
+    const h = html(spec({ modeKnown: false, billingFailed: true, onRetryBilling: () => {} }));
+    expect(h).toContain('Не узнали модель оплаты');
+    expect(h).toContain('Повторить');
+    expect(h).not.toContain('Следующая оплата');
+  });
+
+  it('сбой планов — Notice «План не загрузился», окна выше живые', () => {
+    const h = html(spec({ plansFailed: true, onRetryPlans: () => {} }));
+    expect(h).toContain('План не загрузился');
+    expect(h).toContain('Повторить');
+  });
+});
+
+describe('подписка: без плана и с планом', () => {
+  it('подписка без плана — пилюля «План не задан» и ghost «Задать план»', () => {
+    const h = html(spec({ plan: null }));
+    expect(h).toContain('План не задан');
+    expect(h).toContain('Задать план');
+    expect(h).not.toContain('Следующая оплата');
+  });
+
+  it('факты: дата, сумма, «X из лимита», ручной остаток с датой, продление', () => {
+    const h = html(spec({
+      plan: basePlan({ limit: 60, remaining: 22, remainingSource: 'manual', remainingAsOf: '2026-12-01' }),
+    }));
+    expect(h).toContain('Следующая оплата');
+    expect(h).toContain('18 дек.');
+    expect(h).toContain('Сумма');
+    expect(h).toContain('30 $ / мес.');
+    expect(h).toContain('Лимит за период');
+    expect(h).toContain('38 $ из 60 $');
+    expect(h).toContain('Израсходовано 63% лимита за период');
+    expect(h).toContain('Остаток · ручной');
+    expect(h).toContain('зафиксирован 1 дек.');
+    expect(h).toContain('Продление');
+    expect(h).toContain('автоматически');
+  });
+
+  it('действия подписки: «Оплачено — новый период» и «Изменить план»', () => {
+    const h = html(spec({ plan: basePlan({ verdict: 'ok' }) }));
+    expect(h).toContain('Оплачено — новый период');
+    expect(h).toContain('Изменить план');
+  });
+
+  it('подписка Claude: пилюля «квота», средняя загрузка и пояснение про окна', () => {
+    const h = html(spec({
+      plan: basePlan({
+        unit: 'quota', currency: null, amount: 100, limit: null,
+        verdict: 'quota_expected', avgPct: 61, avgDays: 7,
+      }),
+    }));
+    expect(h).toContain('квота');
+    expect(h).toContain('Средняя загрузка');
+    expect(h).toContain('61 %');
+    expect(h).toContain('Лимит у подписки Claude — окна квоты, их присылает сервер');
+    expect(h).toContain('Изменить план');
+  });
+
+  it('выбывший ключ — только чтение, только «Удалить план»', () => {
+    const h = html(spec({ plan: basePlan({ requiresConfirmation: true, reason: 'billing_key_gone' }) }));
+    expect(h).toContain('Удалить план');
+    expect(h).not.toContain('Изменить план');
+    expect(h).not.toContain('Оплачено — новый период');
+  });
+});
+
+describe('режим «по расходу»: факты, лимит расхода и действия', () => {
+  const usagePlan = (over: Partial<PlanForecastDto> = {}) => basePlan({
+    unit: 'money', amount: null, period: null, nextPaymentDate: null,
+    limit: 999, usageLimit: 50, limitStartDate: '2026-12-01',
+    remaining: 14.2, remainingSource: 'computed',
+    verdict: 'exhaust_before_payment', etaDate: '2026-12-09', rateDays: 4,
+    ...over,
+  });
+
+  it('лимит режима расхода — usageLimit, а не лимит периода подписки', () => {
+    const h = html(spec({ mode: 'usage', plan: usagePlan() }));
+    expect(h).toContain('50 $');
+    expect(h).not.toContain('999 $');
+    expect(h).toContain('с 1 дек.');
+  });
+
+  it('остаток, источник и потраченное — по условиям расхода', () => {
+    const h = html(spec({ mode: 'usage', plan: usagePlan() }));
+    expect(h).toContain('Остаток');
+    expect(h).toContain('14.2 $');
+    expect(h).toContain('Откуда остаток');
+    expect(h).toContain('Остаток расчётный: лимит − расход');
+    expect(h).toContain('Потрачено');
+    expect(h).toContain('35.8 $');
+    expect(h).toContain('Израсходовано 72% лимита');
+  });
+
+  it('нет даты оплаты, суммы и продления; действие — «Изменить условия»', () => {
+    const h = html(spec({ mode: 'usage', plan: usagePlan() }));
+    expect(h).not.toContain('Следующая оплата');
+    expect(h).not.toContain('Сумма');
+    expect(h).not.toContain('Продление');
+    expect(h).not.toContain('Оплачено — новый период');
+    expect(h).toContain('Изменить условия');
+  });
+
+  it('ручной остаток — с датой фиксации', () => {
+    const h = html(spec({
+      mode: 'usage',
+      plan: usagePlan({ remainingSource: 'manual', remainingAsOf: '2026-11-28', remaining: 8, verdict: 'no_forecast', etaDate: null }),
+    }));
+    expect(h).toContain('Остаток');
+    expect(h).toContain('8 $');
+    expect(h).toContain('зафиксирован 28 нояб.');
+  });
+});
+
+describe('Сумма оплаты — всегда деньги (дефект d0a7f6b5)', () => {
+  it('план в токенах: сумма — деньги «100 $ / мес.», лимит — в единицах плана', () => {
+    const h = html(spec({ plan: basePlan({ unit: 'tokens', currency: null, amount: 100 }) }));
+    expect(h).toContain('100 $ / мес.');
+    expect(h).toContain('200 токенов');
+  });
+
+  it('отсутствующая сумма денежного плана называется: «Сумма не задана»', () => {
+    const h = html(spec({ plan: basePlan({ amount: null }) }));
+    expect(h).toContain('Сумма не задана');
+  });
+
+  it('квотная подписка без суммы строки суммы не рисует', () => {
+    const h = html(spec({ plan: basePlan({ unit: 'quota', currency: null, amount: null, limit: null, verdict: 'quota_expected', avgPct: 50, avgDays: 7 }) }));
+    expect(h).not.toContain('Сумма не задана');
+  });
+});
+
+describe('providerPlanForCard — план провайдера на все его аккаунты (c3)', () => {
+  const plans = [
+    basePlan({ key: 'opencode-go', displayName: 'opencode-go' }),
+    basePlan({ key: 'other', displayName: 'other' }),
+  ];
+
+  it('план opencode-go виден на карточках opencode-go#1 и opencode-go#2', () => {
+    expect(providerPlanForCard(plans, 'opencode-go#1')?.key).toBe('opencode-go');
+    expect(providerPlanForCard(plans, 'opencode-go#2')?.key).toBe('opencode-go');
+  });
+
+  it('план другого провайдера в карточку opencode-go#2 не попадает', () => {
+    expect(providerPlanForCard([basePlan({ key: 'other' })], 'opencode-go#2')).toBeUndefined();
+    expect(providerPlanForCard(plans, 'opencode-go#2')?.key).not.toBe('other');
+  });
+});
+
+describe('walletRoleText — роль кошелька в карточке', () => {
+  it('«по расходу» — кошелёк идёт в остаток', () => {
+    expect(walletRoleText('usage')).toBe('Идёт в остаток: режим «по расходу», источник — баланс провайдера');
+  });
+
+  it('подписка — кошелёк не остаток подписки', () => {
+    expect(walletRoleText('subscription')).toBe('Кошелёк провайдера — не остаток подписки: при подписке в план не идёт');
+  });
+});

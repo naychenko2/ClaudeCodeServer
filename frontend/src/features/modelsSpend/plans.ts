@@ -10,6 +10,7 @@
 // UnusedShare), перевод в проценты — ровно в этом месте.
 
 import { MOBILE_MAX } from '../../lib/breakpoints';
+import { providerKeyOf } from '../../lib/models';
 import type {
   PlanCandidateDto, PlanForecastDto, PlanKind, PlanPeriod, PlanReasonCode, PlanRemainingSource, PlanUnit, PlanVerdictCode, PlansResponse,
   ProviderBillingModel, ProviderBillingRowDto, ProviderBillingSliceDto, WindowForecastDto,
@@ -484,6 +485,23 @@ export function sortPlansByPayment(list: PlanForecastDto[]): PlanForecastDto[] {
 // называться одинаково, но это разные аккаунты; по имени план уехал бы не в свою карточку
 export function planForCard(subscriptionPlans: PlanForecastDto[], key: string): PlanForecastDto | undefined {
   return subscriptionPlans.find(p => p.key === key);
+}
+
+// Соединение плана провайдера с карточкой аккаунта — по ключу ПРОВАЙДЕРА: план и модель
+// оплаты общие на провайдера, окна и баланс — на аккаунт. Карточки «opencode-go#1» и
+// «opencode-go#2» получают план «opencode-go»; план другого провайдера в карточку не
+// попадает (не по ключу аккаунта и не по отображаемому имени).
+export function providerPlanForCard(providerPlans: PlanForecastDto[], accountKey: string): PlanForecastDto | undefined {
+  const provider = providerKeyOf(accountKey);
+  return providerPlans.find(p => providerKeyOf(p.key) === provider);
+}
+
+// Подпись роли кошелька в карточке — чтобы его не приняли за остаток подписки: в режиме
+// «по расходу» кошелёк и есть остаток, при подписке в план он не идёт (инвариант 4 разреза)
+export function walletRoleText(mode: 'subscription' | 'usage' | null): string {
+  return mode === 'usage'
+    ? 'Идёт в остаток: режим «по расходу», источник — баланс провайдера'
+    : 'Кошелёк провайдера — не остаток подписки: при подписке в план не идёт';
 }
 
 // === Ось графика окна ===

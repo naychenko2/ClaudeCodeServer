@@ -1,26 +1,14 @@
-// Строка полосы «Планы провайдеров» (вариант Г): имя, «оплата 15 дек. · через 12 дн.»
-// и сумма слева; прогноз — по таблице «Г · Как показать прогноз»: даты исчерпания и
-// оплаты, ожидаемый остаток к оплате, средняя утилизация — или текстовый вердикт с
-// иконкой по тону. Источник остатка, возраст ручного и основание темпа — рядом с
-// вердиктом, не вместо него; сноска «Прогноз — оценка, не гарантия.» — под оценкой.
-// Сводку, вердикт, тона и основания собирает plans.ts (чистые функции); здесь — только
-// размещение.
-//
-// Раскладка — по ФАКТИЧЕСКОЙ ширине содержимого полосы (shouldStackProviderRow), не по
-// паспортному устройству:
-// • содержимее MOBILE_MAX (360): одна колонка — имя/дата/сумма → прогноз с основанием →
-//   кнопка на всю ширину;
-// • MOBILE_MAX..720 (планшет 1120×608 и десктоп 1280: в модалке MODAL_W.wide содержимое
-//   664 CSS — трёх читаемых колонок не даёт ни одна ширина окна): метаданные и действие —
-//   верхний ряд (действие справа), прогноз с основанием — под ним на всю ширину.
+// Чистые блоки оплаты (Ф1): перенесены из прежней строки полосы, чтобы ими пользовались
+// и секция оплаты в карточке (ProviderPaymentSection), и пока живая полоса «Планы
+// провайдеров» (её снимет Ф2). Ни сети, ни собственного состояния: только разметка по
+// срезу плана; тексты, тона и режимы собирает plans.ts.
 import { CircleCheck, CircleX, Info, TriangleAlert } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
-import { Button } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import {
   billingModeText, formatAmount, formatPaymentDate, forecastSummary, isUsageModel,
   periodForAmount, planReasonText, rateBasisLabel, remainingSourceLabel, rowVerdictView,
-  shouldStackProviderRow, usageRemainingText,
+  usageRemainingText,
 } from './plans';
 import type { PlanTone } from './plans';
 import type { PlanForecastDto } from '../spend/types';
@@ -34,15 +22,30 @@ const VERDICT_ICON = {
   neutral: { icon: Info, color: C.textSecondary },
 } as const;
 
+// Плашка вердикта (макет «Вердикт»): иконка и две строки — заголовок и основание,
+// которое всегда начинается с «Основание: …». Тон задаёт фон, рамку и иконку:
+// danger — risk, warning — warn, success — check, neutral — info.
+const VERDICT_STYLE: Record<PlanTone, { background: string; border: string }> = {
+  success: { background: C.bgCard, border: C.border },
+  danger: { background: C.dangerBg, border: C.dangerBorder },
+  warning: { background: C.warningBg, border: C.warning },
+  neutral: { background: C.bgCard, border: C.border },
+};
+
 export function VerdictLine({ tone, text, basis }: { tone: PlanTone; text: string; basis?: string }) {
   const { icon: Icon, color } = VERDICT_ICON[tone];
+  const style = VERDICT_STYLE[tone];
   return (
-    <div style={{ display: 'flex', alignItems: 'baseline', gap: SP.sm, minWidth: 0 }}>
-      <Icon size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ color, flexShrink: 0, alignSelf: 'center' }} aria-hidden />
-      <span style={{ minWidth: 0 }}>
-        <span style={{ fontSize: FS.base, color: C.textPrimary }}>{text}</span>
-        {basis && <span style={{ marginLeft: SP.sm, fontSize: FS.sm, color: C.textSecondary }}>{basis}</span>}
-      </span>
+    <div style={{
+      display: 'flex', gap: SP.sm, alignItems: 'flex-start',
+      padding: `${SP.sm}px ${SP.md}px`, borderRadius: R.lg,
+      background: style.background, border: `1px solid ${style.border}`,
+    }}>
+      <Icon size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ color, flexShrink: 0, marginTop: SP.xxs }} aria-hidden />
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontWeight: 600, color: C.textHeading }}>{text}</div>
+        {basis && <div style={{ fontSize: FS.sm, color: C.textSecondary }}>Основание: {basis}</div>}
+      </div>
     </div>
   );
 }
@@ -76,7 +79,7 @@ export function NoteLine({ text }: { text: string }) {
 // remaining — сумма крупно и доля второй строкой; quota — средняя утилизация крупно и
 // окно наблюдения рядом; none — текстовый вердикт с иконкой. Пустой шкалы и нуля нет;
 // «впритык» и «хватит до оплаты» не получают вымышленную дату исчерпания
-function ForecastBlock({ row, today }: { row: PlanForecastDto; today: Date }) {
+export function ForecastBlock({ row, today }: { row: PlanForecastDto; today: Date }) {
   const s = forecastSummary(row, today);
   // Вердикт или, если сервер требует явного шага админа, — причина состояния без прогноза
   const v = rowVerdictView(row, today);
@@ -146,7 +149,7 @@ function ForecastBlock({ row, today }: { row: PlanForecastDto; today: Date }) {
 // «оплата», пустой платёжной колонки и срока платежа — даже если у сохранённого плана
 // осталась дата; режим и дата/сумма или остаток/источник — FS.sm/C.textSecondary,
 // сумма и остаток — FONT.mono/C.textHeading
-function MetaBlock({ row, today }: { row: PlanForecastDto; today: Date }) {
+export function MetaBlock({ row, today }: { row: PlanForecastDto; today: Date }) {
   const mode = billingModeText(row.model);
   const usage = isUsageModel(row);
   const meta = (
@@ -187,50 +190,6 @@ function MetaBlock({ row, today }: { row: PlanForecastDto; today: Date }) {
       <div style={{ marginTop: SP.xs, fontSize: FS.sm, color: C.textSecondary }}>
         {payment} · <span style={{ fontFamily: FONT.mono, fontWeight: 600, color: C.textHeading }}>{amount}</span>
       </div>
-    </div>
-  );
-}
-
-export function ProviderPlanRow({ row, today, contentWidth, onEdit }: {
-  row: PlanForecastDto;
-  today: Date;
-  // Фактическая ширина содержимого полосы (решает QuotasTab); раскладку выбирает
-  // shouldStackProviderRow по ней, а не по ширине окна
-  contentWidth: number;
-  onEdit: () => void;
-}) {
-  const stacked = shouldStackProviderRow(contentWidth);
-  const meta = <MetaBlock row={row} today={today} />;
-  // Выбывший из каталога ключ: строка только для чтения — создания/изменения плана нет
-  // (макет «Провайдер без ключа или удалён из каталога»)
-  const readOnly = row.reason === 'billing_key_gone';
-  const action = readOnly ? null : <Button size="md" variant="ghost" fullWidth={stacked} onClick={onEdit}>Изменить</Button>;
-  const oneColumn = stacked || !action;
-  return (
-    <div style={{
-      background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: R.xl,
-      padding: stacked ? SP.md : `${SP.md}px ${SP.lg}px`,
-      display: 'grid', gap: SP.sm, alignItems: 'start',
-      // minmax(0,·): длинный вердикт и длинное имя сжимаются и переносятся, а не выносят
-      // колонку за пределы модалки
-      gridTemplateColumns: oneColumn ? 'minmax(0,1fr)' : 'minmax(0,1fr) auto',
-    }}>
-      {meta}
-      {oneColumn ? (
-        <>
-          {/* Одна колонка (360): имя/дата/сумма → прогноз с основанием → кнопка на всю
-              ширину — порядок спецификации «360», не «метаданные → действие → прогноз» */}
-          <div style={{ minWidth: 0 }}><ForecastBlock row={row} today={today} /></div>
-          {action}
-        </>
-      ) : (
-        <>
-          {action}
-          {/* Прогноз с основаниями — под верхним рядом на всю ширину: при 664 CSS содержимого
-              модалки прогноз в своей колонке не читается ни при какой ширине окна */}
-          <div style={{ gridColumn: '1 / -1', minWidth: 0 }}><ForecastBlock row={row} today={today} /></div>
-        </>
-      )}
     </div>
   );
 }

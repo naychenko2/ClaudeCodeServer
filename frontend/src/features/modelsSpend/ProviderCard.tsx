@@ -5,16 +5,15 @@
 // FreeLLM; count-окна, тренд, кабинет, тариф и подписка-специфика — в раскрытии.
 import { useEffect, useState } from 'react';
 import type { CSSProperties, MouseEvent, ReactNode } from 'react';
-import { Check, ChevronRight, Copy, ExternalLink, RotateCw } from 'lucide-react';
+import { Check, ChevronRight, Copy, ExternalLink, RotateCw, Wallet } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { Button, Dot, IconButton } from '../../components/ui';
-import { useIsMobile } from '../../lib/breakpoints';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { fmtReset } from '../../lib/rateLimit';
 import { COST_TIER_PILL } from '../../lib/costTiers';
 import { QuotaWindow, CountSegments, type QuotaWindowView } from './QuotaWindow';
-import { QuotaPlanBlock } from './QuotaPlanBlock';
-import type { PlanForecastDto } from '../../types';
+import { ProviderPaymentSection, type PaymentSectionSpec } from './ProviderPaymentSection';
+import { formatAmount, walletRoleText } from './plans';
 
 export interface PillSpec { label: string; tone: 'plain' | 'danger' | 'free' | 'warn' | 'info' | 'expensive' }
 
@@ -53,13 +52,10 @@ export interface HealthSpec {
   platformsTotal?: number | null;
 }
 
-// Что карточка получает для блока плана: сам план подписки (null — плана нет, блок
-// «План оплаты не задан.») и действия диалога. trend карточки — общий с графиком окна
-export interface QuotaPlanSpec {
-  plan: PlanForecastDto | null;
-  onEditPlan: () => void;
-  onNewPlan: () => void;
-}
+// Проп секции оплаты (Ф1): план (или null), режим из настройки оплаты, кошелёк провайдера,
+// флаги ошибок/403 и обработчики. Карточка ничего не хранит — всё приходит одним срезом
+// QuotasTab; секцию и строку кошелька рисует ProviderPaymentSection и оболочка ниже
+export type { PaymentSectionSpec } from './ProviderPaymentSection';
 
 export interface ProviderCardData {
   key: string;
@@ -95,14 +91,10 @@ export interface ProviderCardData {
   // Досрочный сброс пометки (админ); undefined — кнопки нет. Промис — чтобы кнопка
   // держала «загрузку» до фактического ответа сервера
   onRecheckModel?: (model: string) => Promise<void>;
-  // Админский блок плана подписки (вариант Г): под окнами, перед хинтом. Не-админу
-  // не передаётся вовсе; план уже соединён по точному ключу (planForCard в QuotasTab)
-  plan?: QuotaPlanSpec;
-  // Волна 2: модель оплаты платного провайдера — под основными данными карточки,
-  // после разделителя: текущий режим текстом и «Настроить модель оплаты». Сводка
-  // плана при этом остаётся в полосе — дубля на карточке нет. Карточкам подписок
-  // Claude не передаётся (их план — QuotaPlanBlock)
-  billing?: { modeText: string | null; onConfigure: () => void };
+  // Секция оплаты (Ф1): единый блок для всех режимов — под окнами, перед здоровьем.
+  // Не-админу не передаётся вовсе; план уже соединён с карточкой (planForCard /
+  // providerPlanForCard в QuotasTab). Строка кошелька — из того же пропа.
+  payment?: PaymentSectionSpec;
   // === раскрытие ===
   expandable: boolean;
   countWindows?: QuotaWindowView[];  // count-окна сегментами (провайдеры)
@@ -233,10 +225,8 @@ function CopyCommandButton({ cmd }: { cmd: string }) {
 export function ProviderCard({ data }: { data: ProviderCardData }) {
   const [open, setOpen] = useState(false);
   const [pressed, setPressed] = useState(false);
-  // Хук — безусловно наверху, как в QuotaPlanBlock: раньше он вызывался внутри
-  // {data.billing && ...} в JSX, и карточка, получившая срез настроек после первого
-  // рендера, добавляла пятый хук на ререндере — «Rendered more hooks» ронял всю вкладку
-  const isMobile = useIsMobile();
+  // Секция оплаты и её раскладка на мобиле — собственный компонент со своими хуками:
+  // карточка, получившая срез оплаты после первого рендера, состав хуков не меняет
   const { name, color, state, isFree, retryAt, onRetry } = data;
 
   // Обратный отсчёт до авто-ретрая: тикает ежесекундно, только пока карточка в ошибке.
@@ -387,24 +377,38 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
         </div>
       )}
 
-      {/* Волна 2: режим оплаты платного провайдера — под основными данными, после
-          разделителя (макет «Г · Волна 2», «Откуда открывается настройка»). Клик
-          внутри блока не раскрывает карточку */}
-      {data.billing && (
-        <div
-          onClick={e => e.stopPropagation()}
-          style={{ borderTop: `1px solid ${C.border}`, margin: `${SP.md}px 0`, display: 'flex', flexDirection: 'column', gap: SP.sm }}
-        >
-          <span style={{ fontSize: FS.sm, color: C.textSecondary }}>{data.billing.modeText ?? 'Модель оплаты не выбрана'}</span>
-          <div><Button size="md" variant="ghost" fullWidth={isMobile} onClick={data.billing.onConfigure}>Настроить модель оплаты</Button></div>
+      {/* Секция оплаты (Ф1) — между окнами и здоровьем; клик внутри не раскрывает
+          карточку. План, режим и кошелёк приходят одним срезом QuotasTab */}
+      {data.payment && (
+        <div onClick={e => e.stopPropagation()}>
+          <ProviderPaymentSection spec={data.payment} trend={data.trend} />
         </div>
       )}
 
-      {/* Блок плана подписки — под окнами, перед хинтом (макет «Г · Как дополнить
-          карточку подписки»). Клик внутри блока не должен раскрывать карточку */}
-      {data.plan && (
-        <div onClick={e => e.stopPropagation()}>
-          <QuotaPlanBlock plan={data.plan.plan} trend={data.trend} onEditPlan={data.plan.onEditPlan} onNewPlan={data.plan.onNewPlan} />
+      {/* Строка кошелька провайдера (макет, п.5 «Анатомии карточки»): сумма, свежесть и
+          роль кошелька — чтобы его не приняли за остаток подписки */}
+      {data.payment?.wallet && (
+        <div
+          onClick={e => e.stopPropagation()}
+          style={{
+            marginTop: SP.sm, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between',
+            gap: `${SP.xs}px ${SP.sm}px`, padding: `${SP.sm}px ${SP.md}px`, borderRadius: R.lg,
+            background: C.bgCard, border: `1px solid ${C.borderLight}`, fontSize: FS.sm,
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: SP.sm, minWidth: 0, flex: '1 1 auto' }}>
+            <Wallet size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ color: C.textMuted, flexShrink: 0, marginTop: SP.xxs }} aria-hidden />
+            <span style={{ display: 'grid', gap: SP.xxs, minWidth: 0 }}>
+              <span style={{ color: C.textSecondary }}>
+                Кошелёк провайдера
+                {data.payment.wallet.freshnessText && <span style={{ color: C.textMuted }}> · {data.payment.wallet.freshnessText}</span>}
+              </span>
+              <span style={{ color: C.textMuted }}>{walletRoleText(data.payment.mode)}</span>
+            </span>
+          </span>
+          <span style={{ fontFamily: FONT.mono, fontSize: FS.base, fontWeight: 600, color: C.textHeading, flexShrink: 0 }}>
+            {formatAmount(data.payment.wallet.amount, { unit: 'money', currency: data.payment.wallet.currency })}
+          </span>
         </div>
       )}
 

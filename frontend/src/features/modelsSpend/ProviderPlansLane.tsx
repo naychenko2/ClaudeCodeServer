@@ -6,11 +6,11 @@
 // прочитанный список при обновлении не гасим.
 import type { ReactNode } from 'react';
 import { AlertTriangle, CalendarPlus } from 'lucide-react';
-import { C, FONT, FS, SP } from '../../lib/design';
+import { C, FONT, FS, R, SP } from '../../lib/design';
 import { Button, EmptyState, Notice, SkeletonRow } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { sortPlansByPayment } from './plans';
-import { ProviderPlanRow } from './ProviderPlanRow';
+import { shouldStackProviderRow, sortPlansByPayment } from './plans';
+import { ForecastBlock, MetaBlock } from './paymentBlocks';
 import type { PlanCandidateDto, PlanForecastDto } from '../spend/types';
 
 // Тот же Lane, что в QuotasTab: FONT.serif FS.lg 700 C.textHeading, SP.lg сверху,
@@ -30,7 +30,7 @@ export function ProviderPlansLane({ loading, failed, data, candidates, contentWi
   data: PlansResponseLike | null;
   candidates: PlanCandidateDto[];
   // Фактическая ширина содержимого полосы (считает QuotasTab); раскладку строки по ней
-  // выбирает ProviderPlanRow через shouldStackProviderRow
+  // выбирает PlanRow через shouldStackProviderRow
   contentWidth: number;
   today: Date;
   onEdit: (p: PlanForecastDto) => void;
@@ -98,8 +98,48 @@ export function ProviderPlansLane({ loading, failed, data, candidates, contentWi
 
       {!loading && plans.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: SP.sm }}>
-          {plans.map(p => <ProviderPlanRow key={p.key} row={p} today={today} contentWidth={contentWidth} onEdit={() => onEdit(p)} />)}
+          {plans.map(p => <PlanRow key={p.key} row={p} today={today} contentWidth={contentWidth} onEdit={() => onEdit(p)} />)}
         </div>
+      )}
+    </div>
+  );
+}
+
+// Строка полосы: раскладка по фактической ширине содержимого — та же, что была у
+// прежней строки (в Ф1 она снята, блоки переехали в paymentBlocks.tsx). Полоса живёт до
+// Ф2, поэтому единственный потребитель этих блоков здесь — данный компонент.
+// • уже MOBILE_MAX (360): имя/дата/сумма → прогноз с основанием → кнопка на всю ширину;
+// • шире: метаданные и действие — верхний ряд, прогноз с основанием — под ним.
+function PlanRow({ row, today, contentWidth, onEdit }: {
+  row: PlanForecastDto;
+  today: Date;
+  contentWidth: number;
+  onEdit: () => void;
+}) {
+  const stacked = shouldStackProviderRow(contentWidth);
+  const meta = <MetaBlock row={row} today={today} />;
+  // Выбывший из каталога ключ: строка только для чтения — создания/изменения плана нет
+  const readOnly = row.reason === 'billing_key_gone';
+  const action = readOnly ? null : <Button size="md" variant="ghost" fullWidth={stacked} onClick={onEdit}>Изменить</Button>;
+  const oneColumn = stacked || !action;
+  return (
+    <div style={{
+      background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: R.xl,
+      padding: stacked ? SP.md : `${SP.md}px ${SP.lg}px`,
+      display: 'grid', gap: SP.sm, alignItems: 'start',
+      gridTemplateColumns: oneColumn ? 'minmax(0,1fr)' : 'minmax(0,1fr) auto',
+    }}>
+      {meta}
+      {oneColumn ? (
+        <>
+          <div style={{ minWidth: 0 }}><ForecastBlock row={row} today={today} /></div>
+          {action}
+        </>
+      ) : (
+        <>
+          {action}
+          <div style={{ gridColumn: '1 / -1', minWidth: 0 }}><ForecastBlock row={row} today={today} /></div>
+        </>
       )}
     </div>
   );

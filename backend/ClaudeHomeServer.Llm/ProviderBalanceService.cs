@@ -987,11 +987,16 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
         foreach (var (key, label) in map)
         {
             if (!usage.TryGetProperty(key, out var w) || w.ValueKind != JsonValueKind.Object) continue;
-            // status != "ok" — окно недействительно: значение не выдумываем, окно пропускаем
-            if (w.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String
-                && !string.Equals(st.GetString(), "ok", StringComparison.OrdinalIgnoreCase))
+            // Статус окна: "ok" — рабочее; "rate-limited" (и родня: limited/exceeded) — лимит
+            // ИСЧЕРПАН, окно показываем как израсходованное целиком (живой ответ 04.12.2026:
+            // {"status":"rate-limited","percent":100} у недели, при этом ходы ловили 402).
+            // Прочие статусы — окно недействительно: значение не выдумываем, окно пропускаем
+            var status = w.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String
+                ? st.GetString() ?? "" : "ok";
+            var limited = IsOpenCodeLimitedStatus(status);
+            if (!limited && !string.Equals(status, "ok", StringComparison.OrdinalIgnoreCase))
                 continue;
-            var pct = ReadNumber(w, "percent");
+            var pct = limited ? 100 : ReadNumber(w, "percent");
             if (double.IsNaN(pct)) continue;
             // percent — израсходовано; показываем остаток, как у GLM/ChatGPT
             var remaining = Math.Clamp(100 - pct, 0, 100)
@@ -1007,6 +1012,11 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
         return new ProviderBalance(true, "%", primary.Value, ResetsAt: primary.ResetsAt,
             Windows: windows, TrackHistory: primaryKey == "rolling");
     }
+
+    private static bool IsOpenCodeLimitedStatus(string status) =>
+        status.Contains("limit", StringComparison.OrdinalIgnoreCase)
+        || status.Contains("exceed", StringComparison.OrdinalIgnoreCase)
+        || status.Contains("exhaust", StringComparison.OrdinalIgnoreCase);
 
     // ISO-8601 время из строкового поля (OpenCode присылает resetsAt строкой, а не unix-числом).
     // Отсутствует/не разобрать — null: гасим только срок сброса, а не всё окно

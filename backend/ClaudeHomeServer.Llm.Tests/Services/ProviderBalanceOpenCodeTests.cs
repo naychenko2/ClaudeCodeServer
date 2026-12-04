@@ -6,7 +6,7 @@ namespace ClaudeHomeServer.Tests.Services;
 
 // Разбор ответа GET {BalanceUrl} OpenCode Go (/inference/go/v1/usage). Контракт фиксируем
 // тестами: три окна rolling/weekly/monthly, percent — ИЗРАСХОДОВАНО (показываем остаток),
-// resetsAt приходит ISO-8601 строкой (не unix), status != "ok" — окно недействительно.
+// resetsAt приходит ISO-8601 строкой (не unix), status "ok" — рабочее окно, "rate-limited"/limited/exceeded — исчерпанное (остаток 0), прочие — недействительно.
 // Порядок окон в ответе произвольный, но в выдаче он фиксирован контрактом
 // rolling → weekly → monthly: основным считается самое короткое окно, по нему идёт история.
 public class ProviderBalanceOpenCodeTests
@@ -77,9 +77,31 @@ public class ProviderBalanceOpenCodeTests
     }
 
     [Theory]
-    [InlineData("exceeded")]
+    [InlineData("rate-limited")]
     [InlineData("limited")]
+    [InlineData("exceeded")]
+    public void StatusЛимит_ОкноИсчерпано(string status)
+    {
+        // Живой ответ 04.12.2026: неделя {"status":"rate-limited","percent":100}, ходы ловят 402.
+        // Окно не прячем: показываем его израсходованным целиком (остаток 0) — карточка ставит «Предел»
+        const string template = """
+            {"usage":{
+              "rolling":{"status":"ok","percent":0,"resetsAt":"2026-12-04T17:14:54.324Z"},
+              "weekly":{"status":"__STATUS__","percent":40,"resetsAt":"2026-12-07T00:00:00.000Z"},
+              "monthly":{"status":"ok","percent":61,"resetsAt":"2026-12-26T06:37:46.000Z"}}}
+            """;
+        var b = Parse(template.Replace("__STATUS__", status))!;
+
+        b.Windows!.Select(w => w.Label).Should().Equal("5 часов", "Неделя", "Месяц");
+        b.Windows![1].Value.Should().Be("0");
+        b.Windows![1].ResetsAt.Should().Be(Iso("2026-12-07T00:00:00Z"));
+        b.TotalBalance.Should().Be("100", "основное окно — по-прежнему пятичасовое");
+        b.TrackHistory.Should().BeTrue();
+    }
+
+    [Theory]
     [InlineData("unavailable")]
+    [InlineData("error")]
     public void StatusНеOk_ОкноПропускается(string status)
     {
         // Окно с нерабочим статусом не показываем: значение из него не выдумываем
@@ -102,7 +124,7 @@ public class ProviderBalanceOpenCodeTests
     {
         const string json = """
             {"usage":{
-              "rolling":{"status":"limited","percent":25},
+              "rolling":{"status":"unavailable","percent":25},
               "weekly":{"status":"ok","percent":40,"resetsAt":"2026-11-28T00:00:00Z"}}}
             """;
         var b = Parse(json);

@@ -402,7 +402,7 @@ const P={
     pay:{mode:'usage',kind:'provider',source:'limit',limit:'$50',since:'1 дек',spent:'$35,80',remaining:'$14,20',usedPct:72,
       rail:['сегодня','4 дек','≈ 9 дек','лимит исчерпан'],
       verdict:['warn','Лимит кончится примерно 9 дек','Средний расход $2,90/день за 4 дня; остаётся $14,20 из $50. Основание: лимит с 1 дек и расход по ходам.']}},
-  kimi:{key:'kimi',name:'Kimi · Moonshot',suggest:'usage',dot:'off',fresh:'5 мин назад',pills:[['Подключён']],windows:[],
+  kimi:{key:'kimi',name:'Kimi · Moonshot',dot:'off',fresh:'5 мин назад',pills:[['Подключён']],windows:[],
     pay:{mode:'none',kind:'provider'}},
   deepseekWallet:{key:'deepseek',name:'DeepSeek',dot:'ok',fresh:'2 мин назад',pills:[['По расходу']],windows:[],
     pay:{mode:'usage',kind:'provider',source:'balance',remaining:'$23,10',usedPct:null,
@@ -594,7 +594,6 @@ function skeleton(){ return `<article class="card" aria-busy="true"><div class="
 function render(){
   const c=CASES[state.case], admin=c.admin!==false, load=$('#load').value, entry=$('#fork-entry').value;
   $('#case-note').innerHTML=`<p>${c.note}</p>`+(c.fork==='account'?'<p class="fork meta">Развилка 1 переключается в пульте: одна карточка провайдера с подстроками ключей — или карточка на ключ с пометкой «план общий».</p>':'')+(c.fork==='entry'?'<p class="fork meta">Развилка 3 — в пульте. Рекомендую без кнопок: ненастроенный провайдер настраивается из своей карточки, неподключённый — после подключения. Альтернативы: кнопка «Оплата провайдеров» в шапке или ряд чипов «Все провайдеры».</p>':'');
-  // «Предложенные модели» убраны: предложение сервера живёт в шаге 1 диалога
   const head=`<div class="lane-head"><h3>Расход</h3>${admin&&entry==='head'?`<div class="lane-actions"><button class="btn ghost sm" data-act="setup" data-id="pick">${icon('settings')}Оплата провайдеров</button></div>`:''}</div>`;
   const chips=admin&&entry==='chips'?`<div class="chips" aria-label="Все провайдеры"><span class="chip">Claude · 2</span><span class="chip">DeepSeek</span><span class="chip">z.ai</span><button class="chip" data-off="true" data-act="setup" data-id="pick">Mistral · не подключён</button><button class="chip" data-off="true" data-act="setup" data-id="pick">Kimi · настроить</button></div>`:'';
   let body;
@@ -616,12 +615,10 @@ function openSetup(id){
   else {
     const p=P[id.replace(/-2$/,'')]; const saved=p.pay.mode==='subscription'||p.pay.mode==='none-plan'?'subscription':p.pay.mode==='usage'?'usage':null;
     dlg={id:id.replace(/-2$/,''),saved,mode:saved,step:saved?2:1,source:p.pay.source||(p.wallet?'balance':'limit'),renew:p.pay.renew??true,err:null};
-    if(!saved && p.suggest){ dlg.mode=p.suggest; dlg.suggested=p.suggest; }
     if(p.pay.kind==='subscription'){ dlg.mode='subscription'; dlg.saved='subscription'; dlg.claude=true; dlg.step=2; }
   }
   renderSetup(); const d=$('#setup'); if(!d.open) d.showModal();
 }
-function sugg(m){ return dlg.suggested===m?' <span class="pill" data-tone="info">предложено</span>':''; }
 function stepsHtml(){
   if(dlg.claude) return '';
   return `<div class="steps" aria-label="Шаги"><span ${dlg.step===1?'aria-current="step"':''}>1 · Как платите</span><span>→</span><span ${dlg.step===2?'aria-current="step"':''}>2 · Условия</span></div>`;
@@ -652,9 +649,9 @@ function renderSetup(){
   let body='';
   if(dlg.step===1){
     body=`<fieldset class="radios" style="border:0;padding:0;margin:0"><legend class="meta" style="margin-bottom:var(--sm)">Как вы платите этому провайдеру? Сам выбор ничего не сохраняет.</legend>
-      <label class="radio-card"><input type="radio" name="mode" value="subscription" ${dlg.mode==='subscription'?'checked':''}><b>Подписка${sugg('subscription')}</b><span class="meta">Фиксированная сумма раз в период; можно указать лимит за период.</span></label>
-      <label class="radio-card"><input type="radio" name="mode" value="usage" ${dlg.mode==='usage'?'checked':''}><b>По расходу${sugg('usage')}</b><span class="meta">Платите за потраченное: баланс, ручной остаток или лимит с даты.</span></label></fieldset>
-      ${dlg.suggested?'<p class="meta">Отмеченный вариант предложен по конфигурации сервера. Проверьте его — сохранится только после шага «Условия».</p>':''}${changeNotice()}`;
+      <label class="radio-card"><input type="radio" name="mode" value="subscription" ${dlg.mode==='subscription'?'checked':''}><b>Подписка</b><span class="meta">Фиксированная сумма раз в период; можно указать лимит за период.</span></label>
+      <label class="radio-card"><input type="radio" name="mode" value="usage" ${dlg.mode==='usage'?'checked':''}><b>По расходу</b><span class="meta">Платите за потраченное: баланс, ручной остаток или лимит с даты.</span></label></fieldset>
+      ${changeNotice()}`;
   } else if(dlg.mode==='subscription'){
     const walletLock=!!p.wallet;
     body=`${dlg.claude?'':`<p class="meta">Режим: <strong>подписка</strong> · <button class="btn ghost sm" data-act="back">Сменить</button></p>`}${changeNotice()}

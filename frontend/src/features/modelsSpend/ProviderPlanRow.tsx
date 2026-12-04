@@ -18,8 +18,9 @@ import { C, FONT, FS, R, SP } from '../../lib/design';
 import { Button } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import {
-  formatAmount, formatPaymentDate, forecastSummary, planVerdict, rateBasisLabel,
-  remainingSourceLabel, shouldStackProviderRow,
+  billingModeText, formatAmount, formatPaymentDate, forecastSummary, isUsageModel,
+  periodForAmount, planReasonText, rateBasisLabel, remainingSourceLabel, rowVerdictView,
+  shouldStackProviderRow, usageRemainingText,
 } from './plans';
 import type { PlanTone } from './plans';
 import type { PlanForecastDto } from '../spend/types';
@@ -77,7 +78,8 @@ export function NoteLine({ text }: { text: string }) {
 // «впритык» и «хватит до оплаты» не получают вымышленную дату исчерпания
 function ForecastBlock({ row, today }: { row: PlanForecastDto; today: Date }) {
   const s = forecastSummary(row, today);
-  const v = planVerdict(row, today);
+  // Вердикт или, если сервер требует явного шага админа, — причина состояния без прогноза
+  const v = rowVerdictView(row, today);
   switch (s.kind) {
     case 'dates':
       return (
@@ -139,6 +141,56 @@ function ForecastBlock({ row, today }: { row: PlanForecastDto; today: Date }) {
   }
 }
 
+// Мета-ряд строки по модели оплаты (макет «Г · Волна 2», порядок строки: имя → режим →
+// дата/сумма или остаток/источник → вердикт → действие). В сводке расхода нет слова
+// «оплата», пустой платёжной колонки и срока платежа — даже если у сохранённого плана
+// осталась дата; режим и дата/сумма или остаток/источник — FS.sm/C.textSecondary,
+// сумма и остаток — FONT.mono/C.textHeading
+function MetaBlock({ row, today }: { row: PlanForecastDto; today: Date }) {
+  const mode = billingModeText(row.model);
+  const usage = isUsageModel(row);
+  const meta = (
+    <div style={{ minWidth: 0 }}>
+      <div style={{ fontSize: FS.md, fontWeight: 600, color: C.textHeading, overflowWrap: 'anywhere' }}>{row.displayName}</div>
+      {mode && (
+        <div style={{ marginTop: SP.xs, fontSize: FS.sm, color: C.textSecondary }}>{mode}</div>
+      )}
+      {!mode && row.reason && (
+        // «Прежний план, модель не задана» / выбывший ключ / чужая матрице единица —
+        // причина от сервера, режим не выдумывается
+        <div style={{ marginTop: SP.xs, fontSize: FS.sm, color: C.textSecondary }}>{planReasonText(row.reason)}</div>
+      )}
+    </div>
+  );
+  if (usage) {
+    const rem = usageRemainingText(row, today);
+    return (
+      <div style={{ minWidth: 0 }}>
+        {meta}
+        {rem && (
+          <div style={{ marginTop: SP.xs, fontSize: FS.sm, color: C.textSecondary }}>
+            Остаток <span style={{ fontFamily: FONT.mono, fontWeight: 600, color: C.textHeading }}>{rem}</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+  const payment = row.nextPaymentDate ? formatPaymentDate(row.nextPaymentDate, today) : 'дата оплаты не задана';
+  // Сумма оплаты — всегда деньги (ProviderPlan.Amount = «сколько платим за период»): unit
+  // плана не передаём, иначе tokens/quota подменяли валюту («5000 токенов / мес.»).
+  // Единицы плана остаются только у остатка и лимита — в вердиктах plans.ts. Валюта —
+  // из плана (дефолт $), макет spend-plans.md:105: «100 $ / мес.», «Сумма не задана»
+  const amount = formatAmount(row.amount, { currency: row.currency, period: periodForAmount(row) });
+  return (
+    <div style={{ minWidth: 0 }}>
+      {meta}
+      <div style={{ marginTop: SP.xs, fontSize: FS.sm, color: C.textSecondary }}>
+        {payment} · <span style={{ fontFamily: FONT.mono, fontWeight: 600, color: C.textHeading }}>{amount}</span>
+      </div>
+    </div>
+  );
+}
+
 export function ProviderPlanRow({ row, today, contentWidth, onEdit }: {
   row: PlanForecastDto;
   today: Date;
@@ -148,21 +200,12 @@ export function ProviderPlanRow({ row, today, contentWidth, onEdit }: {
   onEdit: () => void;
 }) {
   const stacked = shouldStackProviderRow(contentWidth);
-  const payment = row.nextPaymentDate ? formatPaymentDate(row.nextPaymentDate, today) : 'дата оплаты не задана';
-  // Сумма оплаты — всегда деньги (ProviderPlan.Amount = «сколько платим за период»): unit
-  // плана не передаём, иначе tokens/quota подменяли валюту («5000 токенов / мес.»).
-  // Единицы плана остаются только у остатка и лимита — в вердиктах plans.ts. Валюта —
-  // из плана (дефолт $), макет spend-plans.md:105: «100 $ / мес.», «Сумма не задана»
-  const amount = formatAmount(row.amount, { currency: row.currency, period: row.period });
-  const meta = (
-    <div style={{ minWidth: 0 }}>
-      <div style={{ fontSize: FS.md, fontWeight: 600, color: C.textHeading, overflowWrap: 'anywhere' }}>{row.displayName}</div>
-      <div style={{ marginTop: SP.xs, fontSize: FS.sm, color: C.textSecondary }}>
-        {payment} · <span style={{ fontFamily: FONT.mono, fontWeight: 600, color: C.textHeading }}>{amount}</span>
-      </div>
-    </div>
-  );
-  const action = <Button size="md" variant="ghost" fullWidth={stacked} onClick={onEdit}>Изменить</Button>;
+  const meta = <MetaBlock row={row} today={today} />;
+  // Выбывший из каталога ключ: строка только для чтения — создания/изменения плана нет
+  // (макет «Провайдер без ключа или удалён из каталога»)
+  const readOnly = row.reason === 'billing_key_gone';
+  const action = readOnly ? null : <Button size="md" variant="ghost" fullWidth={stacked} onClick={onEdit}>Изменить</Button>;
+  const oneColumn = stacked || !action;
   return (
     <div style={{
       background: C.bgCard, border: `1px solid ${C.border}`, borderRadius: R.xl,
@@ -170,10 +213,10 @@ export function ProviderPlanRow({ row, today, contentWidth, onEdit }: {
       display: 'grid', gap: SP.sm, alignItems: 'start',
       // minmax(0,·): длинный вердикт и длинное имя сжимаются и переносятся, а не выносят
       // колонку за пределы модалки
-      gridTemplateColumns: stacked ? 'minmax(0,1fr)' : 'minmax(0,1fr) auto',
+      gridTemplateColumns: oneColumn ? 'minmax(0,1fr)' : 'minmax(0,1fr) auto',
     }}>
       {meta}
-      {stacked ? (
+      {oneColumn ? (
         <>
           {/* Одна колонка (360): имя/дата/сумма → прогноз с основанием → кнопка на всю
               ширину — порядок спецификации «360», не «метаданные → действие → прогноз» */}

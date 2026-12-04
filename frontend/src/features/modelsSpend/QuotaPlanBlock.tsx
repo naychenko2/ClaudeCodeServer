@@ -12,7 +12,7 @@
 import { useIsMobile } from '../../lib/breakpoints';
 import { C, FONT, FS, SP } from '../../lib/design';
 import { Button } from '../../components/ui';
-import { formatAmount, formatPaymentDate, forecastSummary, planVerdict } from './plans';
+import { formatAmount, formatPaymentDate, forecastSummary, rowVerdictView } from './plans';
 import { NoteLine, VerdictLine } from './ProviderPlanRow';
 import { WindowForecastChart } from './WindowForecastChart';
 import type { PlanForecastDto } from '../spend/types';
@@ -39,7 +39,10 @@ export function QuotaPlanBlock({ plan, trend, onEditPlan, onNewPlan }: {
   }
 
   const s = forecastSummary(plan, today);
-  const v = planVerdict(plan, today);
+  // Состояние с запросом подтверждения (выбывший ключ и т. п.) — причина вместо вердикта,
+  // без прогноза и без действий правки: строка только для чтения
+  const v = rowVerdictView(plan, today);
+  const readOnly = plan.reason === 'billing_key_gone';
   // Сумма квотной подписки не выдумывается: price не задан — строки суммы нет
   // (для денежных планов отсутствующая сумма называется: «Сумма не задана»)
   const showAmount = plan.amount != null || (plan.unit ?? 'money') !== 'quota';
@@ -74,7 +77,9 @@ export function QuotaPlanBlock({ plan, trend, onEditPlan, onNewPlan }: {
       <VerdictLine tone={v.tone} text={v.text} basis={v.basis} />
       {v.note && <NoteLine text={v.note} />}
 
-      <div><Button size="md" variant="ghost" fullWidth={isMobile} onClick={onEditPlan}>Изменить план</Button></div>
+      {!readOnly && (
+        <div><Button size="md" variant="ghost" fullWidth={isMobile} onClick={onEditPlan}>Изменить план</Button></div>
+      )}
     </div>
   );
 }

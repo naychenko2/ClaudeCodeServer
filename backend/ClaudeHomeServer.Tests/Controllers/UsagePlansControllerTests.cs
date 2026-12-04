@@ -4,10 +4,12 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ClaudeHomeServer.Models;
+using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Spend;
 using ClaudeHomeServer.Tests.Helpers;
 using FluentAssertions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace ClaudeHomeServer.Tests.Controllers;
 
@@ -64,15 +66,89 @@ public class UsagePlansControllerTests
         snapshot.GetProperty("plans").EnumerateArray()
             .First(p => p.GetProperty("key").GetString() == key);
 
-    private static object PlanBody(string unit, DateOnly payDate, string period = "month",
+    // Тело PUT. Дата и период — пара оплаченного цикла: null у обоих — «цикла нет» (режим
+    // «по расходу»), половина пары — неполный набор, его отвергает не контроллер.
+    // modelUpdatedAt — версия настройки оплаты, которую видел редактор (свежая — из среза).
+    private static object PlanBody(string unit, DateOnly? payDate, string? period = "month",
         double? limit = null, double? remaining = null, double? amount = null,
-        string? currency = null, DateTime? updatedAt = null, bool? autoRenew = null) =>
-        new { unit, period, nextPaymentDate = payDate, limit, remaining, amount, currency, updatedAt, autoRenew };
+        string? currency = null, DateTime? updatedAt = null, bool? autoRenew = null,
+        DateOnly? limitStartDate = null, DateTime? modelUpdatedAt = null) =>
+        new {
+            unit, period, nextPaymentDate = payDate, limit, remaining, amount, currency,
+            updatedAt, autoRenew, limitStartDate, modelUpdatedAt,
+        };
+
+    // Конфиг платного провайдера реестра: ключ известен (без ключа доступа — «не подключён»,
+    // модель оплаты выбрать можно). Локальный и «бесплатный» freellm* — вне этого круга.
+    private static void Paid(Dictionary<string, string?> cfg, params string[] keys) {
+        foreach (var k in keys) cfg[$"LlmProviders:{k}:DisplayName"] = "П " + k;
+    }
+
+    // Живой аккаунт пула Claude: его план живёт по ключу пула, чужой ключ — «выбывший».
+    private static void Pool(Dictionary<string, string?> cfg, params string[] keys) {
+        foreach (var k in keys) cfg[$"ClaudeSubscriptions:{k}:OAuthToken"] = "token-" + k;
+    }
+
+    private static async Task<JsonElement> BillingSlice(HttpClient c) =>
+        await c.GetFromJsonAsync<JsonElement>("/api/usage/provider-billing");
+
+    private static DateTime? ModelVersionOf(JsonElement slice, string key) {
+        var row = slice.GetProperty("providers").EnumerateArray()
+            .FirstOrDefault(p => p.GetProperty("key").GetString() == key);
+        return row.ValueKind == JsonValueKind.Undefined || row.GetProperty("updatedAt").ValueKind != JsonValueKind.String
+            ? null
+            : ParseUtc(row.GetProperty("updatedAt").GetString()!);
+    }
+
+    // Выбрать модель оплаты провайдера и вернуть её актуальную версию. Без выбора новый план
+    // платного провайдера не заводится (400 billing_model_required); с выбранной — каждая
+    // правка плана обязана нести версию настройки (тот же контракт, что updatedAt плана).
+    private static async Task<DateTime> ChooseModel(HttpClient c, string key, string model) {
+        var r = await c.PutAsJsonAsync($"/api/usage/provider-billing/{key}", new { model });
+        r.StatusCode.Should().Be(HttpStatusCode.OK, $"выбор модели для {key}");
+        return ModelVersionOf(await r.Content.ReadFromJsonAsync<JsonElement>(), key)!.Value;
+    }
+
+    // Плановый стор до подъёма хоста (тот же приём, что SeedUsage для окон): сюда попадают
+    // записи, которые PUT не пропустил бы — выбывший ключ и единица вне матрицы выбранной
+    // модели. Так проверяется чтение состояния, а не только его запись.
+    private static void SeedPlans(TestWebApplicationFactory f, string json) {
+        Directory.CreateDirectory(f.TempDir);
+        File.WriteAllText(Path.Combine(f.TempDir, "provider-plans.json"), json);
+    }
+
+    // Счётчики тяжёлых швов: баланс и расход зовёт только полный срез. Сброс после записи —
+    // потому что PUT/DELETE/close сами отвечают полным срезом (это его вызовы, не лёгкого).
+    private sealed class CountingBalance : IProviderBalanceService {
+        public int Calls;
+        public void Reset() => Calls = 0;
+        public LlmProviderConfig? GetSupported(string key) => null;
+        public Task<ProviderBalance?> GetAsync(string key, CancellationToken ct) {
+            Calls++;
+            return Task.FromResult<ProviderBalance?>(null);
+        }
+        public IReadOnlyList<ProviderBalanceSnapshot> GetSnapshots(string key) {
+            Calls++;
+            return [];
+        }
+    }
+
+    private sealed class CountingSpend : ISpendProviderReader {
+        public int Calls;
+        public void Reset() => Calls = 0;
+        public IReadOnlyList<ProviderSpendBucket> SpendByProvider(DateOnly from, DateOnly to) {
+            Calls++;
+            return [new ProviderSpendBucket("p-money", 0, 0, 0, 0, 5.0, 0, 0, 0, 0)];
+        }
+    }
 
     // DELETE с телом: версия хранимой правки (тот же контракт, что у фронта: api.ts
-    // несёт updatedAt на DELETE). null — «без версии».
-    private static Task<HttpResponseMessage> DeleteWithVersion(HttpClient c, string path, DateTime? updatedAt) {
-        var req = new HttpRequestMessage(HttpMethod.Delete, path) { Content = JsonContent.Create(new { updatedAt }) };
+    // несёт updatedAt на DELETE) и версия настройки, с которой читался экран. null — «без версии».
+    private static Task<HttpResponseMessage> DeleteWithVersion(HttpClient c, string path, DateTime? updatedAt,
+        DateTime? modelUpdatedAt = null) {
+        var req = new HttpRequestMessage(HttpMethod.Delete, path) {
+            Content = JsonContent.Create(new { updatedAt, modelUpdatedAt }),
+        };
         return c.SendAsync(req);
     }
 
@@ -103,7 +179,9 @@ public class UsagePlansControllerTests
         using var f = NewFactory();
         var c = Plain(f);
 
-        (await c.GetAsync("/api/usage/plans")).StatusCode.Should().Be(HttpStatusCode.Forbidden, "GET");
+        (await c.GetAsync("/api/usage/plans")).StatusCode.Should().Be(HttpStatusCode.Forbidden, "GET полный срез");
+        (await c.GetAsync("/api/usage/plans?scope=reminder")).StatusCode
+            .Should().Be(HttpStatusCode.Forbidden, "GET лёгкий срез полосы");
         (await c.PutAsJsonAsync("/api/usage/plans/subscription/claude",
             PlanBody("quota", Today()))).StatusCode.Should().Be(HttpStatusCode.Forbidden, "PUT");
         (await c.DeleteAsync("/api/usage/plans/subscription/claude")).StatusCode
@@ -163,11 +241,14 @@ public class UsagePlansControllerTests
     public async Task ВалютаНеUsd_Put400_ТекстCurrencyMismatch_ИПланНеСел() {
         // Валюта плана вне разрешённой — отказ записи (400), а не запись с «разошедшимся»
         // прогнозом: текстом наружу машинный код — по нему фронт подсвечивает поле валюты.
-        using var f = NewFactory();
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        using var f = NewFactory(cfg);
         var c = Admin(f);
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
 
         var r = await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
-            PlanBody("money", Today(), limit: 100, currency: "RUB"));
+            PlanBody("money", Today(), limit: 100, currency: "RUB", modelUpdatedAt: modelV));
         r.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await r.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString()
             .Should().Be("currency_mismatch");
@@ -191,8 +272,9 @@ public class UsagePlansControllerTests
         });
         var c = Admin(f);
 
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
         (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
-            PlanBody("money", Today(), limit: 100, remaining: 50, currency: "")))
+            PlanBody("money", Today(), limit: 100, remaining: 50, currency: "", modelUpdatedAt: modelV)))
             .StatusCode.Should().Be(HttpStatusCode.OK);
 
         var plan = FindPlan(await Snapshot(c), "deepseek");
@@ -291,10 +373,15 @@ public class UsagePlansControllerTests
 
     [Fact]
     public async Task БезШваСпенд_ДваСотка_ИВердиктАналитикаВыключена() {
-        using var f = NewFactory(withoutSpend: true);
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        using var f = NewFactory(cfg, withoutSpend: true);
         var c = Admin(f);
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
 
-        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today())))
+        // Выключенная Spend — «аналитика выключена» в статусе: ни 500, ни исключения плана.
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), modelUpdatedAt: modelV)))
             .StatusCode.Should().Be(HttpStatusCode.OK);
 
         var snap = await Snapshot(c);
@@ -316,9 +403,11 @@ public class UsagePlansControllerTests
             ["LlmProviders:deepseek:Balance"] = "deepseek",
         });
         var c = Admin(f);
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
 
         (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
-            PlanBody("money", Today(), limit: 100, remaining: 50, amount: 20, currency: "USD")))
+            PlanBody("money", Today(), limit: 100, remaining: 50, amount: 20, currency: "USD",
+                modelUpdatedAt: modelV)))
             .StatusCode.Should().Be(HttpStatusCode.OK);
 
         var plan = FindPlan(await Snapshot(c), "deepseek");
@@ -341,12 +430,16 @@ public class UsagePlansControllerTests
     public async Task WindowForecast_ПодпискаСОценкой_ПолныеМеткиИПроценты_УПровайдераНалл() {
         var now = DateTime.UtcNow;
         var reset = now.AddDays(3);
-        using var f = NewFactory();
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        using var f = NewFactory(cfg);
         SeedUsage(f, RisingWindow(now, reset));
         var c = Admin(f);
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
 
         (await c.PutAsJsonAsync("/api/usage/plans/subscription/claude", PlanBody("quota", Today()))).EnsureSuccessStatusCode();
-        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100))).EnsureSuccessStatusCode();
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, modelUpdatedAt: modelV))).EnsureSuccessStatusCode();
 
         var snap = await Snapshot(c);
 
@@ -418,7 +511,11 @@ public class UsagePlansControllerTests
     public async Task ОплатаИОкноНеСмешаны_РазныеДатыОплаты_ПрогнозОкнаОдинаков_ОсьДоРесетса() {
         var now = DateTime.UtcNow;
         var reset = now.AddDays(3);
-        using var f = NewFactory();
+        // Живые ключи пула: план подписки живёт по ключу аккаунта (чужой ключ — «выбывший»,
+        // активной проекции нет, и тест описывал бы не окно).
+        var cfg = new Dictionary<string, string?>();
+        Pool(cfg, "sub-a", "sub-b");
+        using var f = NewFactory(cfg);
         // Один и тот же ряд для двух подписок — окна идентичны, планы различаются только
         // датой оплаты (today+10 дн. и today+40 дн.).
         SeedUsage(f,
@@ -458,13 +555,17 @@ public class UsagePlansControllerTests
 
     [Fact]
     public async Task ДваОдновременныхPut_СОднойВерсией_РовноОдинДваСотка_ОдинКонфликт() {
-        using var f = NewFactory();
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        using var f = NewFactory(cfg);
         var c = Admin(f);
-        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100)))
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, modelUpdatedAt: modelV)))
             .EnsureSuccessStatusCode();
         var updatedAt = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
 
-        var body = PlanBody("money", Today(20), limit: 200, updatedAt: updatedAt);
+        var body = PlanBody("money", Today(20), limit: 200, updatedAt: updatedAt, modelUpdatedAt: modelV);
         var responses = await Task.WhenAll(
             c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", body),
             c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", body));
@@ -477,13 +578,18 @@ public class UsagePlansControllerTests
 
     [Fact]
     public async Task ClosePeriodИPutСоСтаройВерсией_СтрокаПериодаНеТеряется() {
-        using var f = NewFactory();
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        using var f = NewFactory(cfg);
         var c = Admin(f);
-        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100, amount: 20)))
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, amount: 20, modelUpdatedAt: modelV)))
             .EnsureSuccessStatusCode();
         var v0 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
         // Одна правка с актуальной версией — чтобы были «старая» (v0) и «актуальная» (v1)
-        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100, amount: 20, updatedAt: v0)))
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, amount: 20, updatedAt: v0, modelUpdatedAt: modelV)))
             .EnsureSuccessStatusCode();
         var v1 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
 
@@ -491,8 +597,9 @@ public class UsagePlansControllerTests
         // порядке под файловым замком стора: старая правка — 409 без записи, close
         // проходит — строка закрытого периода не теряется и не дублируется.
         var put = c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
-            PlanBody("money", Today(20), limit: 100, amount: 25, updatedAt: v0));
-        var close = c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { updatedAt = v1 });
+            PlanBody("money", Today(20), limit: 100, amount: 25, updatedAt: v0, modelUpdatedAt: modelV));
+        var close = c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
+            new { updatedAt = v1, modelUpdatedAt = modelV });
         var putResp = await put;
         var closeResp = await close;
 
@@ -509,19 +616,25 @@ public class UsagePlansControllerTests
 
     [Fact]
     public async Task ClosePeriod_БезВерсии_409_ИСтаройВерсии_409_БезЗаписи() {
-        using var f = NewFactory();
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        using var f = NewFactory(cfg);
         var c = Admin(f);
-        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100, amount: 20)))
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, amount: 20, modelUpdatedAt: modelV)))
             .EnsureSuccessStatusCode();
         var v0 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
 
         // Полоса раньше посылала close без версии («подтверждение вслепую») — теперь отказ.
-        var noVersion = await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { });
+        // Версия настройки здесь актуальная: отказ обязан быть именно по версии плана.
+        var noVersion = await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
+            new { modelUpdatedAt = modelV });
         noVersion.StatusCode.Should().Be(HttpStatusCode.Conflict);
         (await ErrorOf(noVersion)).Should().Be("plan_conflict");
 
         var stale = await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
-            new { updatedAt = v0.AddMinutes(-1) });
+            new { updatedAt = v0.AddMinutes(-1), modelUpdatedAt = modelV });
         stale.StatusCode.Should().Be(HttpStatusCode.Conflict);
         (await ErrorOf(stale)).Should().Be("plan_conflict");
 
@@ -535,7 +648,8 @@ public class UsagePlansControllerTests
         plan.GetProperty("nextPaymentDate").GetString().Should().Be(Today().ToString("yyyy-MM-dd"));
 
         // Актуальная версия — проходит: ровно одна строка и дата +1 период
-        (await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { updatedAt = v0 }))
+        (await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
+                new { updatedAt = v0, modelUpdatedAt = modelV }))
             .StatusCode.Should().Be(HttpStatusCode.OK);
         plan = FindPlan(await Snapshot(c), "deepseek");
         plan.GetProperty("closedPeriods").EnumerateArray().Should().HaveCount(1);
@@ -545,9 +659,13 @@ public class UsagePlansControllerTests
 
     [Fact]
     public async Task ДваCloseОднойВерсией_РовноОдинДваСотка_ДатаПлюсОдинПериод_ОднаСтрока() {
-        using var f = NewFactory();
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        using var f = NewFactory(cfg);
         var c = Admin(f);
-        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100, amount: 20)))
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, amount: 20, modelUpdatedAt: modelV)))
             .EnsureSuccessStatusCode();
         var v = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
 
@@ -555,8 +673,10 @@ public class UsagePlansControllerTests
         // (вердикт F1 §3). Под замком стора второе читает уже сдвинутый state:
         // ровно один 200 и один 409, дата +1 период (не два), одна строка истории.
         var responses = await Task.WhenAll(
-            c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { updatedAt = v }),
-            c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { updatedAt = v }));
+            c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
+                new { updatedAt = v, modelUpdatedAt = modelV }),
+            c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
+                new { updatedAt = v, modelUpdatedAt = modelV }));
 
         responses.Count(r => r.StatusCode == HttpStatusCode.OK).Should().Be(1);
         var conflict = responses.Single(r => r.StatusCode == HttpStatusCode.Conflict);
@@ -572,18 +692,23 @@ public class UsagePlansControllerTests
 
     [Fact]
     public async Task Delete_СоСтаройВерсией_409_ПланИИсторияНеТронуты_САктуальной_УдалёнСИсторией() {
-        using var f = NewFactory();
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        using var f = NewFactory(cfg);
         var c = Admin(f);
-        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100, amount: 20)))
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, amount: 20, modelUpdatedAt: modelV)))
             .EnsureSuccessStatusCode();
         var v0 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
-        (await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { updatedAt = v0 }))
+        (await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
+                new { updatedAt = v0, modelUpdatedAt = modelV }))
             .StatusCode.Should().Be(HttpStatusCode.OK);
         var v1 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
 
         // Удаление с устаревшего экрана (v0 — версия до close) не должно сносить более
         // новый план вместе с его историей.
-        var stale = await DeleteWithVersion(c, "/api/usage/plans/provider/deepseek", v0);
+        var stale = await DeleteWithVersion(c, "/api/usage/plans/provider/deepseek", v0, modelV);
         stale.StatusCode.Should().Be(HttpStatusCode.Conflict);
         (await ErrorOf(stale)).Should().Be("plan_conflict");
 
@@ -592,7 +717,7 @@ public class UsagePlansControllerTests
         plan.GetProperty("nextPaymentDate").GetString().Should().Be(Today().AddMonths(1).ToString("yyyy-MM-dd"));
 
         // Актуальная версия — удаляет (история уходит вместе с планом — макет)
-        (await DeleteWithVersion(c, "/api/usage/plans/provider/deepseek", v1))
+        (await DeleteWithVersion(c, "/api/usage/plans/provider/deepseek", v1, modelV))
             .StatusCode.Should().Be(HttpStatusCode.OK);
         (await Snapshot(c)).GetProperty("plans").EnumerateArray().Should().BeEmpty();
     }
@@ -601,12 +726,17 @@ public class UsagePlansControllerTests
 
     [Fact]
     public async Task PutПослеCloseПериода_ИсторияЦела_ИПравкаСуммыПрошла() {
-        using var f = NewFactory();
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        using var f = NewFactory(cfg);
         var c = Admin(f);
-        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek", PlanBody("money", Today(), limit: 100, amount: 20)))
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, amount: 20, modelUpdatedAt: modelV)))
             .EnsureSuccessStatusCode();
         var v0 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
-        (await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period", new { updatedAt = v0 }))
+        (await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
+                new { updatedAt = v0, modelUpdatedAt = modelV }))
             .StatusCode.Should().Be(HttpStatusCode.OK);
         var afterClose = FindPlan(await Snapshot(c), "deepseek");
         var v1 = ParseUtc(afterClose.GetProperty("updatedAt").GetString()!);
@@ -614,7 +744,8 @@ public class UsagePlansControllerTests
 
         // Правка суммы с актуальной версией и полями из свежего GET
         (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
-            PlanBody("money", nextDate, limit: 100, amount: 25, currency: "USD", updatedAt: v1)))
+            PlanBody("money", nextDate, limit: 100, amount: 25, currency: "USD", updatedAt: v1,
+                modelUpdatedAt: modelV)))
             .StatusCode.Should().Be(HttpStatusCode.OK);
 
         var plan = FindPlan(await Snapshot(c), "deepseek");
@@ -627,15 +758,20 @@ public class UsagePlansControllerTests
     public async Task PutБезРучногоОстатка_ПрежнийРучнойСохранён_НеРасчётный() {
         // Сценарий вердикта F1 §2: лимит 100, ручной остаток 50. Правка только суммы
         // (поля остатка не заявлены) — ручной остаётся 50, а не расчётные 60.
-        using var f = NewFactory();
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        using var f = NewFactory(cfg);
         var c = Admin(f);
+        var modelV = await ChooseModel(c, "deepseek", "subscription");
         (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
-            PlanBody("money", Today(), limit: 100, remaining: 50, amount: 20, currency: "USD")))
+            PlanBody("money", Today(), limit: 100, remaining: 50, amount: 20, currency: "USD",
+                modelUpdatedAt: modelV)))
             .EnsureSuccessStatusCode();
         var v0 = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
 
         (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
-            PlanBody("money", Today(), limit: 100, amount: 25, currency: "USD", updatedAt: v0)))
+            PlanBody("money", Today(), limit: 100, amount: 25, currency: "USD", updatedAt: v0,
+                modelUpdatedAt: modelV)))
             .StatusCode.Should().Be(HttpStatusCode.OK);
 
         var plan = FindPlan(await Snapshot(c), "deepseek");
@@ -673,22 +809,33 @@ public class UsagePlansControllerTests
 
     [Fact]
     public async Task ЛёгкаяВетка_ФильтрИПорядок_РовноАвтопродлённыеДоЗавтра() {
-        using var f = NewFactory();
+        // Подписки — живыми ключами пула, провайдеры — с выбранной моделью: иначе строки
+        // не состоялись бы (новый план платного провайдера без выбора не заводится) или
+        // были бы «выбывшим ключом».
+        var cfg = new Dictionary<string, string?>();
+        Pool(cfg, "rem-tomorrow", "rem-today");
+        Paid(cfg, "rem-overdue", "rem-no-auto", "rem-far");
+        using var f = NewFactory(cfg);
         var c = Admin(f);
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var mOverdue = await ChooseModel(c, "rem-overdue", "subscription");
+        var mNoAuto = await ChooseModel(c, "rem-no-auto", "subscription");
+        var mFar = await ChooseModel(c, "rem-far", "subscription");
 
         (await c.PutAsJsonAsync("/api/usage/plans/subscription/rem-tomorrow",
             PlanBody("quota", today.AddDays(1)))).EnsureSuccessStatusCode();
         (await c.PutAsJsonAsync("/api/usage/plans/subscription/rem-today",
             PlanBody("quota", today))).EnsureSuccessStatusCode();
         (await c.PutAsJsonAsync("/api/usage/plans/provider/rem-overdue",
-            PlanBody("money", today.AddDays(-5), currency: "USD"))).EnsureSuccessStatusCode();
+            PlanBody("money", today.AddDays(-5), currency: "USD", modelUpdatedAt: mOverdue)))
+            .EnsureSuccessStatusCode();
         // tomorrow but without auto-renew — the server doesn't pay it itself, the strip doesn't remind;
         // in three days — out of the window.
         (await c.PutAsJsonAsync("/api/usage/plans/provider/rem-no-auto",
-            PlanBody("money", today.AddDays(1), autoRenew: false))).EnsureSuccessStatusCode();
+            PlanBody("money", today.AddDays(1), autoRenew: false, modelUpdatedAt: mNoAuto)))
+            .EnsureSuccessStatusCode();
         (await c.PutAsJsonAsync("/api/usage/plans/provider/rem-far",
-            PlanBody("money", today.AddDays(3)))).EnsureSuccessStatusCode();
+            PlanBody("money", today.AddDays(3), modelUpdatedAt: mFar))).EnsureSuccessStatusCode();
 
         var r = await Reminder(c);
         var due = r.GetProperty("due").EnumerateArray().ToList();
@@ -715,19 +862,30 @@ public class UsagePlansControllerTests
         // версия плана в строке напоминания: подтверждение оплаты (close-period) идёт по ней,
         // без неё полоса подтверждала вслепую и сдвигала дату дважды (вердикт F1 §3)
         AssertIsoUtc(due[2].GetProperty("updatedAt").GetString(), "due[].updatedAt");
+        // версия настройки — та же, что отдал бы полный срез в modelVersion: без неё
+        // close-period строки при выбранной модели давал бы 409 (вердикт F2 §1).
+        ParseUtc(due[0].GetProperty("modelVersion").GetString()!).Should().Be(mOverdue,
+            "provider-строка несёт версию своей настройки");
+        due[0].GetProperty("modelVersion").ValueKind.Should().NotBe(JsonValueKind.Null);
+        // аккаунт Claude: настройки оплаты нет — версии нет, это не «забыли заполнить».
+        due[2].GetProperty("modelVersion").ValueKind.Should().Be(JsonValueKind.Null,
+            "у аккаунта пула версии настройки не существует");
     }
 
     [Fact]
     public async Task ЛёгкаяВетка_DaysUntil_ПоДнямАбсолютным_ГраницаМесяцаНеЛомает() {
-        using var f = NewFactory();
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "rem-edge");
+        using var f = NewFactory(cfg);
         var c = Admin(f);
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         // first day of next month: absolute daysUntil = (last day of month − today) + 1 —
         // only ≤1 at the end of the month. the "month's number" difference is always 1−day ≤1,
         // so this plan makes that calculation red: either an extra line or a negative daysUntil.
         var firstNextMonth = today.AddMonths(1).AddDays(1 - today.Day);
+        var mEdge = await ChooseModel(c, "rem-edge", "subscription");
         (await c.PutAsJsonAsync("/api/usage/plans/provider/rem-edge",
-            PlanBody("money", firstNextMonth))).EnsureSuccessStatusCode();
+            PlanBody("money", firstNextMonth, modelUpdatedAt: mEdge))).EnsureSuccessStatusCode();
 
         var due = (await Reminder(c)).GetProperty("due").EnumerateArray()
             .Where(x => x.GetProperty("key").GetString() == "rem-edge").ToList();
@@ -752,5 +910,354 @@ public class UsagePlansControllerTests
         var full = await Snapshot(c);
         full.GetProperty("plans").EnumerateArray().Should().HaveCount(1);
         full.GetProperty("candidates").ValueKind.Should().NotBe(JsonValueKind.Null);
+    }
+
+    // === Волна 2: модель оплаты, состояние плана и версия настройки (шаг Б3) ===
+
+    [Fact]
+    public async Task PutРасходнойМоделиБезДатыИПериода_200_ЦиклаНет_ЗакрытьПериодНельзя() {
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        using var f = NewFactory(cfg);
+        var c = Admin(f);
+        var modelV = await ChooseModel(c, "deepseek", "usage");
+
+        // «По расходу»: ни даты оплаты, ни периода, ни суммы — только лимит с датой начала
+        // отсчёта. Контроллер даты не требует: её отсутствие здесь — режим, а не ошибка формы.
+        var start = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-3);
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", null, period: null, limit: 100, limitStartDate: start, modelUpdatedAt: modelV)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var plan = FindPlan(await Snapshot(c), "deepseek");
+        plan.GetProperty("model").GetString().Should().Be("usage");
+        plan.GetProperty("nextPaymentDate").ValueKind.Should().Be(JsonValueKind.Null, "цикла нет — даты нет");
+        plan.GetProperty("period").ValueKind.Should().Be(JsonValueKind.Null);
+        // Лимит режима расхода наружу — своим полем: запрос одного поля не различает режимы,
+        // их различает сервер (вердикт F2 §2).
+        plan.GetProperty("usageLimit").GetDouble().Should().Be(100);
+        plan.GetProperty("limit").ValueKind.Should().Be(JsonValueKind.Null, "лимита за периода здесь нет");
+        plan.GetProperty("requiresConfirmation").GetBoolean().Should().BeFalse(
+            "полный режим расхода: явного шага админа не требуется");
+
+        // Единица вне матрицы выбранной модели — отказ с машинным кодом резолвера: API матрицу
+        // Б2 не дублирует и сам её не чинит. Отвергнутая правка не оставила второй записи.
+        var tokens = await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("tokens", null, modelUpdatedAt: modelV));
+        tokens.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await ErrorOf(tokens)).Should().Be("billing_unit_not_allowed");
+
+        // Закрыть нечего: действующего датированного цикла нет — 409 без сдвига и без строки.
+        var v = ParseUtc(plan.GetProperty("updatedAt").GetString()!);
+        var close = await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
+            new { updatedAt = v, modelUpdatedAt = modelV });
+        close.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await ErrorOf(close)).Should().Be("plan_close_not_allowed");
+
+        // И строки в полосу-напоминание расходный план не даёт, хоть у него и остался лимит.
+        (await Reminder(c)).GetProperty("due").EnumerateArray().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ПравкаРасходнойМоделиБезВалютыИАвтопродления_УсловияПодпискиСохраняются() {
+        // M1 вердикта ревью Б2/Б3 (сторона контроллера): форма расхода не несёт валюты и
+        // автопродления — контроллер раньше обнулял первую (пустая строка → null) и молча
+        // включал второе (отсутствующее → true), а слияние стора к тому же затирало лимит.
+        // Сценарий админа: план «подписки» (20 USD, лимит 100, «не продлевается») правят
+        // моделью «по расходу» — условия остаются, как их записывали.
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "glm");
+        using var f = NewFactory(cfg);
+        var c = Admin(f);
+        var subV = await ChooseModel(c, "glm", "subscription");
+
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/glm",
+            PlanBody("money", DateOnly.FromDateTime(DateTime.UtcNow).AddDays(12), limit: 100,
+                amount: 20, currency: "USD", autoRenew: false, modelUpdatedAt: subV)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        var plan = FindPlan(await Snapshot(c), "glm");
+        plan.GetProperty("currency").GetString().Should().Be("USD");
+        plan.GetProperty("autoRenew").GetBoolean().Should().BeFalse();
+        var payDate = plan.GetProperty("nextPaymentDate").GetString();
+        // Версия плана для правки: смена настройки ничего в план не пишет — она жива.
+        var planV = ParseUtc(plan.GetProperty("updatedAt").GetString()!);
+
+        // Модель меняет настройка (не правка плана): правка существующей записи — по её
+        // версии. Затем правка идёт формой расхода: ни валюты, ни суммы, ни даты с периодом,
+        // ни автопродления — только лимит с датой начала.
+        var switchModel = await c.PutAsJsonAsync("/api/usage/provider-billing/glm",
+            new { model = "usage", updatedAt = subV });
+        switchModel.StatusCode.Should().Be(HttpStatusCode.OK, "смена существующей настройки — по её версии");
+        var usageV = ModelVersionOf(await switchModel.Content.ReadFromJsonAsync<JsonElement>(), "glm")!.Value;
+        var start = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-3);
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/glm",
+            PlanBody("money", null, period: null, limitStartDate: start,
+                updatedAt: planV, modelUpdatedAt: usageV)))
+            .StatusCode.Should().Be(HttpStatusCode.OK, "отсутствующих полей формы — не отказ");
+
+        var after = FindPlan(await Snapshot(c), "glm");
+        after.GetProperty("currency").GetString().Should().Be("USD", "валюту правка расхода не обнуляет");
+        after.GetProperty("autoRenew").GetBoolean().Should().BeFalse("автопродление молча не включается");
+        after.GetProperty("limit").GetDouble().Should().Be(100, "лимит неактивного режима не затёрт");
+        after.GetProperty("amount").GetDouble().Should().Be(20);
+        after.GetProperty("nextPaymentDate").GetString().Should().Be(payDate, "сохранённую дату не двигают");
+        after.GetProperty("limitStartDate").GetString().Should().Be(start.ToString("yyyy-MM-dd"),
+            "поля активного режима применены");
+    }
+
+    [Fact]
+    public async Task ПравкаАккаунтаБезПоляАвтопродления_ПрежнееРешениеНеВключаетсяМолча() {
+        // Вторая сторона M1: контроллер раньше подставлял дефолт там, где поля не было
+        // (`AutoRenew = req.AutoRenew ?? true`) — правка без поля молча включала
+        // автопродление. У плана аккаунта Claude режима оплаты нет, и режимная защита
+        // стора здесь не работает: тест краснеет на возврате `?? true` в контроллере.
+        var cfg = new Dictionary<string, string?>();
+        Pool(cfg, "acc-x");
+        using var f = NewFactory(cfg);
+        var c = Admin(f);
+
+        (await c.PutAsJsonAsync("/api/usage/plans/subscription/acc-x",
+            PlanBody("quota", DateOnly.FromDateTime(DateTime.UtcNow).AddDays(10), limit: 100, autoRenew: false)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        var plan = FindPlan(await Snapshot(c), "acc-x");
+        plan.GetProperty("autoRenew").GetBoolean().Should().BeFalse();
+
+        // Правка даты без поля автопродления: «не заявляли», а не «включить».
+        var v = ParseUtc(plan.GetProperty("updatedAt").GetString()!);
+        (await c.PutAsJsonAsync("/api/usage/plans/subscription/acc-x",
+            PlanBody("quota", DateOnly.FromDateTime(DateTime.UtcNow).AddDays(20), limit: 100, updatedAt: v)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        FindPlan(await Snapshot(c), "acc-x").GetProperty("autoRenew").GetBoolean()
+            .Should().BeFalse("решение «не продлевается» правкой без поля не переворачивается");
+    }
+
+    [Fact]
+    public async Task НеполныйНаборПодписки_ПланСПричиной_ЗакрытьПериод_409БезЗаписи() {
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "glm");
+        using var f = NewFactory(cfg);
+        var c = Admin(f);
+        var modelV = await ChooseModel(c, "glm", "subscription");
+
+        // Дата и период — пара оплаченного цикла. Без неё план «по подписке» пишется и остаётся
+        // состоянием «требует настройки»: не 400 на входе и не выдуманная сервером дата.
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/glm",
+            PlanBody("money", null, period: null, limit: 100, amount: 20, currency: "USD",
+                modelUpdatedAt: modelV)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var plan = FindPlan(await Snapshot(c), "glm");
+        plan.GetProperty("requiresConfirmation").GetBoolean().Should().BeTrue();
+        plan.GetProperty("reason").GetString().Should().Be("billing_cycle_incomplete");
+        plan.GetProperty("verdict").ValueKind.Should().Be(JsonValueKind.Null, "активной проекции нет");
+
+        var v = ParseUtc(plan.GetProperty("updatedAt").GetString()!);
+        var close = await c.PostAsJsonAsync("/api/usage/plans/provider/glm/close-period",
+            new { updatedAt = v, modelUpdatedAt = modelV });
+        close.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await ErrorOf(close)).Should().Be("plan_close_not_allowed");
+
+        // Ни списания, ни сдвига: план и его пустая история не тронуты.
+        plan = FindPlan(await Snapshot(c), "glm");
+        plan.GetProperty("nextPaymentDate").ValueKind.Should().Be(JsonValueKind.Null);
+        var closed = plan.GetProperty("closedPeriods");
+        if (closed.ValueKind == JsonValueKind.Array)
+            closed.EnumerateArray().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task StaleBillingVersion_PlanWritesConflict() {
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "deepseek");
+        using var f = NewFactory(cfg);
+        var c = Admin(f);
+        var m0 = await ChooseModel(c, "deepseek", "subscription");
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(), limit: 100, amount: 20, currency: "USD", modelUpdatedAt: m0)))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+        var v = ParseUtc(FindPlan(await Snapshot(c), "deepseek").GetProperty("updatedAt").GetString()!);
+
+        // Смена записи настройки поднимает её версию; та же модель, что была, — тоже правка.
+        var r = await c.PutAsJsonAsync("/api/usage/provider-billing/deepseek",
+            new { model = "subscription", updatedAt = m0 });
+        r.StatusCode.Should().Be(HttpStatusCode.OK);
+        var m1 = ModelVersionOf(await r.Content.ReadFromJsonAsync<JsonElement>(), "deepseek")!.Value;
+        m1.Should().NotBe(m0, "запись настройки имеет свою версию");
+
+        async Task<string> Refused(Func<Task<HttpResponseMessage>> send, string because) {
+            var resp = await send();
+            resp.StatusCode.Should().Be(HttpStatusCode.Conflict, because);
+            return await ErrorOf(resp);
+        }
+
+        var beforeDate = FindPlan(await Snapshot(c), "deepseek").GetProperty("nextPaymentDate").GetString();
+
+        // Форма, оставшаяся с прежней версией настройки, — 409 без записи на всех трёх
+        // маршрутах: контекст, с которым читался экран, потерян, а не «случайно совпало».
+        (await Refused(() => c.PutAsJsonAsync("/api/usage/plans/provider/deepseek",
+            PlanBody("money", Today(20), limit: 100, amount: 25, currency: "USD", updatedAt: v,
+                modelUpdatedAt: m0)), "PUT с устаревшей версией настройки"))
+            .Should().Be("billing_conflict");
+        (await Refused(() => DeleteWithVersion(c, "/api/usage/plans/provider/deepseek", v, m0),
+            "DELETE с устаревшей версией настройки")).Should().Be("billing_conflict");
+        (await Refused(() => c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
+            new { updatedAt = v, modelUpdatedAt = m0 }), "close-period с устаревшей версией настройки"))
+            .Should().Be("billing_conflict");
+
+        var after = FindPlan(await Snapshot(c), "deepseek");
+        ParseUtc(after.GetProperty("updatedAt").GetString()!).Should().Be(v, "отказ по версии не поднял версию плана");
+        after.GetProperty("amount").GetDouble().Should().Be(20.0, "отказ по версии ничего не записал");
+        after.GetProperty("nextPaymentDate").GetString().Should().Be(beforeDate, "дата не сдвинута");
+        var closed = after.GetProperty("closedPeriods");
+        if (closed.ValueKind == JsonValueKind.Array)
+            closed.EnumerateArray().Should().BeEmpty();
+
+        // Актуальная версия — проходит: отказ был именно по версии, а не по состоянию плана.
+        (await c.PostAsJsonAsync("/api/usage/plans/provider/deepseek/close-period",
+            new { updatedAt = v, modelUpdatedAt = m1 }))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task ОбеВерсииЛёгкогоСреза_CloseИзПолосы_ИУдалениеРедактора_Без409() {
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "strip-close");
+        using var f = NewFactory(cfg);
+        var c = Admin(f);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var modelV = await ChooseModel(c, "strip-close", "subscription");
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/strip-close",
+            PlanBody("money", today, limit: 100, amount: 20, currency: "USD", modelUpdatedAt: modelV)))
+            .EnsureSuccessStatusCode();
+
+        // Действие полосы — только лёгкий срез: полоса полный DTO не читает и другой версии
+        // взять не может. Строка «сегодня» в неё попадает (daysUntil = 0).
+        var row = (await Reminder(c)).GetProperty("due").EnumerateArray()
+            .First(x => x.GetProperty("key").GetString() == "strip-close");
+        var planV = ParseUtc(row.GetProperty("updatedAt").GetString()!);
+        var rowModelV = ParseUtc(row.GetProperty("modelVersion").GetString()!);
+        rowModelV.Should().Be(modelV, "версия в строке полосы — та же, что в полном срезе");
+
+        // Подтверждение оплаты из версии строки: 200, дата сдвинута на период, закрытая
+        // строка есть. С одной updatedAt (как было в контракте до правки) здесь был бы
+        // 409 billing_conflict (вердикт F2 §1).
+        var close = await c.PostAsJsonAsync("/api/usage/plans/provider/strip-close/close-period",
+            new { updatedAt = planV, modelUpdatedAt = rowModelV });
+        close.StatusCode.Should().Be(HttpStatusCode.OK, "close-period из версий лёгкого среза");
+        var after = FindPlan(await close.Content.ReadFromJsonAsync<JsonElement>(), "strip-close");
+        after.GetProperty("nextPaymentDate").GetString()
+            .Should().Be(today.AddMonths(1).ToString("yyyy-MM-dd"), "сдвиг даты на период и есть действие");
+        after.GetProperty("closedPeriods").EnumerateArray().Should().HaveCount(1);
+
+        // Редактор читает полный срез: удаление по его двум версиям — 200, план и его
+        // история закрытых периодов gone.
+        var full = FindPlan(await Snapshot(c), "strip-close");
+        full.GetProperty("modelVersion").ValueKind.Should().NotBe(JsonValueKind.Null,
+            "полный DTO версию уже отдавал — сверяем её с версией строки");
+        ParseUtc(full.GetProperty("modelVersion").GetString()!).Should().Be(modelV);
+        var del = await DeleteWithVersion(c, "/api/usage/plans/provider/strip-close",
+            ParseUtc(full.GetProperty("updatedAt").GetString()!), ParseUtc(full.GetProperty("modelVersion").GetString()!));
+        del.StatusCode.Should().Be(HttpStatusCode.OK, "удаление из версий полного среза");
+        (await Snapshot(c)).GetProperty("plans").EnumerateArray()
+            .Should().NotContain(p => p.GetProperty("key").GetString() == "strip-close");
+    }
+
+    [Fact]
+    public async Task ЛёгкаяВетка_ФильтрСостояния_ТолькоДатированныйЦиклПодтверждённогоСостояния() {
+        var d = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(1).ToString("yyyy-MM-dd");
+        var cfg = new Dictionary<string, string?>();
+        // Все шесть планов — «завтра» и с автопродлением: разделяет их только состояние.
+        Paid(cfg, "p-old", "p-sub", "p-usage", "p-unit");
+        Pool(cfg, "sub-live");
+        using var f = NewFactory(cfg);
+        // Записи, которых PUT не пропустил бы: выбывший ключ и единица вне матрицы выбранной
+        // модели. Чтение состояния проверяется на них, а не только запись.
+        SeedPlans(f, $$"""
+            [
+              {"kind":"provider","key":"p-old","unit":"money","period":"month","nextPaymentDate":"{{d}}","amount":10,"currency":"USD"},
+              {"kind":"provider","key":"p-sub","unit":"money","period":"month","nextPaymentDate":"{{d}}","amount":10,"currency":"USD"},
+              {"kind":"provider","key":"p-usage","unit":"money","period":"month","nextPaymentDate":"{{d}}","amount":10,"currency":"USD"},
+              {"kind":"provider","key":"p-unit","unit":"tokens","period":"month","nextPaymentDate":"{{d}}","amount":1},
+              {"kind":"provider","key":"p-gone","unit":"money","period":"month","nextPaymentDate":"{{d}}","amount":10,"currency":"USD"},
+              {"kind":"subscription","key":"sub-live","unit":"quota","period":"month","nextPaymentDate":"{{d}}","amount":0}
+            ]
+            """);
+        var c = Admin(f);
+        await ChooseModel(c, "p-sub", "subscription");
+        await ChooseModel(c, "p-usage", "usage");
+        await ChooseModel(c, "p-unit", "usage");
+
+        // Порядок — прежний: дата, имя, ключ; здесь он и есть порядок ключей.
+        var due = (await Reminder(c)).GetProperty("due").EnumerateArray()
+            .Select(x => x.GetProperty("key").GetString()!).ToList();
+        due.Should().Equal("p-old", "p-sub", "sub-live");
+
+        // Причина отказа строки — в полном срезе тем же машинным кодом, что читает фронт.
+        var plans = (await Snapshot(c)).GetProperty("plans").EnumerateArray()
+            .ToDictionary(p => p.GetProperty("key").GetString()!, p => p);
+        // Прежний план без модели — режим совместимости: причина есть, но явного шага она не
+        // требует, и строка остаётся.
+        plans["p-old"].GetProperty("reason").GetString().Should().Be("billing_model_not_selected");
+        plans["p-old"].GetProperty("requiresConfirmation").GetBoolean().Should().BeFalse();
+        plans["p-usage"].GetProperty("model").GetString().Should().Be("usage",
+            "остаток прежней даты при режиме расхода циклом не считается");
+        plans["p-unit"].GetProperty("reason").GetString().Should().Be("billing_unit_not_allowed");
+        plans["p-gone"].GetProperty("reason").GetString().Should().Be("billing_key_gone");
+    }
+
+    [Fact]
+    public async Task ЛёгкаяВетка_НеЗовётБалансРасходИПрогноз() {
+        var balance = new CountingBalance();
+        var spend = new CountingSpend();
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "p-money", "p-legacy");
+        cfg["LlmProviders:p-money:ApiKey"] = "k";
+        cfg["LlmProviders:p-money:AnthropicBaseUrl"] = "http://127.0.0.1:1";
+        cfg["LlmProviders:p-money:ApiBaseUrl"] = "http://127.0.0.1:1";
+        cfg["LlmProviders:p-legacy:ApiKey"] = "k";
+        cfg["LlmProviders:p-legacy:AnthropicBaseUrl"] = "http://127.0.0.1:1";
+        using var f = NewFactory(cfg);
+        f.ExtraServices = services => {
+            services.RemoveAll<IProviderBalanceService>();
+            services.AddSingleton<IProviderBalanceService>(balance);
+            services.RemoveAll<ISpendProviderReader>();
+            services.AddSingleton<ISpendProviderReader>(spend);
+        };
+        var c = Admin(f);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var modelV = await ChooseModel(c, "p-money", "subscription");
+        // Второй план — без выбранной модели: таким его мог оставить только файл прежнего
+        // поколения (новый план без выбора не пишется). Это режим совместимости волны 1, где
+        // кошелёк остаётся источником остатка: на нём и проверяется, что тяжёлые швы полного
+        // среза живы — при явной модели «по подписке» кошелёк не зовётся вовсе (F2 §3).
+        SeedPlans(f, $$"""
+            [
+              {"kind":"provider","key":"p-legacy","unit":"money","period":"month",
+               "nextPaymentDate":"{{today.ToString("yyyy-MM-dd")}}","amount":10,"currency":"USD","limit":100}
+            ]
+            """);
+        (await c.PutAsJsonAsync("/api/usage/plans/provider/p-money",
+            PlanBody("money", today, limit: 100, amount: 20,
+                currency: "USD", modelUpdatedAt: modelV)))
+            .EnsureSuccessStatusCode();
+
+        // Запись отвечает полным срезом — её вызовы к счётчику не относятся: обнуляем перед
+        // лёгким запросом и меряем только его.
+        balance.Reset();
+        spend.Reset();
+
+        var due = (await Reminder(c)).GetProperty("due").EnumerateArray()
+            .Select(x => x.GetProperty("key").GetString()!).ToList();
+        due.Should().Contain("p-money",
+            "сам план в полосу попадает — отказ другой: ни баланса, ни расхода, ни прогноза");
+        balance.Calls.Should().Be(0, "лёгкий срез не пробует баланс");
+        spend.Calls.Should().Be(0, "лёгкий срез не агрегирует расход и не считает прогноз");
+
+        // Тот же полный срез — тяжёлые швы зовутся: нули выше не от того, что подмены не
+        // получилось. Кошелёк зовёт план без выбранной модели, расход — оба.
+        (await Snapshot(c)).GetProperty("plans").EnumerateArray().Should().HaveCount(2);
+        balance.Calls.Should().BeGreaterThan(0);
+        spend.Calls.Should().BeGreaterThan(0);
     }
 }

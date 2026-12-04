@@ -8,6 +8,7 @@ import type { CSSProperties, MouseEvent, ReactNode } from 'react';
 import { Check, ChevronRight, Copy, ExternalLink, RotateCw } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { Button, Dot, IconButton } from '../../components/ui';
+import { useIsMobile } from '../../lib/breakpoints';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { fmtReset } from '../../lib/rateLimit';
 import { COST_TIER_PILL } from '../../lib/costTiers';
@@ -97,6 +98,11 @@ export interface ProviderCardData {
   // Админский блок плана подписки (вариант Г): под окнами, перед хинтом. Не-админу
   // не передаётся вовсе; план уже соединён по точному ключу (planForCard в QuotasTab)
   plan?: QuotaPlanSpec;
+  // Волна 2: модель оплаты платного провайдера — под основными данными карточки,
+  // после разделителя: текущий режим текстом и «Настроить модель оплаты». Сводка
+  // плана при этом остаётся в полосе — дубля на карточке нет. Карточкам подписок
+  // Claude не передаётся (их план — QuotaPlanBlock)
+  billing?: { modeText: string | null; onConfigure: () => void };
   // === раскрытие ===
   expandable: boolean;
   countWindows?: QuotaWindowView[];  // count-окна сегментами (провайдеры)
@@ -227,6 +233,10 @@ function CopyCommandButton({ cmd }: { cmd: string }) {
 export function ProviderCard({ data }: { data: ProviderCardData }) {
   const [open, setOpen] = useState(false);
   const [pressed, setPressed] = useState(false);
+  // Хук — безусловно наверху, как в QuotaPlanBlock: раньше он вызывался внутри
+  // {data.billing && ...} в JSX, и карточка, получившая срез настроек после первого
+  // рендера, добавляла пятый хук на ререндере — «Rendered more hooks» ронял всю вкладку
+  const isMobile = useIsMobile();
   const { name, color, state, isFree, retryAt, onRetry } = data;
 
   // Обратный отсчёт до авто-ретрая: тикает ежесекундно, только пока карточка в ошибке.
@@ -366,6 +376,19 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
       {data.windows.length > 0 && (
         <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5 }}>
           {data.windows.map((w, i) => <QuotaWindow key={i} w={w} labelWidth={data.labelWidth} />)}
+        </div>
+      )}
+
+      {/* Волна 2: режим оплаты платного провайдера — под основными данными, после
+          разделителя (макет «Г · Волна 2», «Откуда открывается настройка»). Клик
+          внутри блока не раскрывает карточку */}
+      {data.billing && (
+        <div
+          onClick={e => e.stopPropagation()}
+          style={{ borderTop: `1px solid ${C.border}`, margin: `${SP.md}px 0`, display: 'flex', flexDirection: 'column', gap: SP.sm }}
+        >
+          <span style={{ fontSize: FS.sm, color: C.textSecondary }}>{data.billing.modeText ?? 'Модель оплаты не выбрана'}</span>
+          <div><Button size="md" variant="ghost" fullWidth={isMobile} onClick={data.billing.onConfigure}>Настроить модель оплаты</Button></div>
         </div>
       )}
 

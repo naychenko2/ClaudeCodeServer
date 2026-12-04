@@ -403,6 +403,14 @@ public sealed class LlmSubsystem : IAppSubsystem
         services.AddSingleton<Plans.ProviderPlanStore>();
         services.AddSingleton<Plans.ProviderPlanService>();
 
+        // Модель оплаты провайдера (фича ba1509e6, волна 2, шаг Б1): стор
+        // data/provider-billing.json + одна точка круга кандидатов, админского среза и
+        // записи выбора. Внешних запросов нет; предложение — только из необязательной
+        // машинной конфигурации (ProviderBilling:Preview), на GET и при старте ничего не
+        // пишется.
+        services.AddSingleton<Plans.ProviderBillingStore>();
+        services.AddSingleton<Plans.ProviderBillingResolver>();
+
         // Пул подписок с восстановлением пометок исчерпания из снапшотов usage.
         services.AddSingleton(sp => new ClaudeSubscriptionPool(
             sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<UsageService>()));

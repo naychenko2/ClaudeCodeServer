@@ -355,6 +355,395 @@ public class ProviderPlanStoreTests : IDisposable
     }
 
     [Fact]
+    public void СтарыйФорматБезНовыхПолей_Читается_ИЧтениеНичегоНеДописывает() {
+        // Файл волны 1: дата и период есть, limitStartDate нет. Читается как есть;
+        // миграции при старте нет — чтения не порождают записи (аддитивная схема).
+        var ts = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc).ToString("o");
+        var json = $$"""
+        [
+            { "kind": "provider", "key": "openrouter", "unit": "money", "currency": "USD",
+              "amount": 10, "period": "month", "nextPaymentDate": "2026-12-15", "limit": 100,
+              "remaining": 50, "remainingAsOf": "2026-12-01", "updatedAt": "{{ts}}" }
+        ]
+        """;
+        var path = Path.Combine(_tempDir, "provider-plans.json");
+        File.WriteAllText(path, json);
+
+        var plan = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
+        plan.NextPaymentDate.Should().Be(new DateOnly(2026, 12, 15));
+        plan.Period.Should().Be(ProviderPlanPeriods.Month);
+        plan.LimitStartDate.Should().BeNull();
+
+        var reloaded = Store();
+        reloaded.All.Should().ContainSingle();
+        File.ReadAllText(path).Should().Be(json, "чтение не переписывает файл и не дописывает новых полей");
+    }
+
+    [Fact]
+    public void ПланБезДатыИПериода_ПишетсяИЧитается_ПолупараОтвергнута_ЗакрытиеОтказано() {
+        var store = Store();
+        var usage = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "deepseek", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Limit = 100, LimitStartDate = new DateOnly(2026, 11, 1),
+            UpdatedAt = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc),
+        };
+        store.TryUpsert(usage, null, out var err).Should().BeTrue();
+        err.Should().BeNull();
+
+        var after = Store().Find(ProviderPlanKinds.Provider, "deepseek")!;
+        after.NextPaymentDate.Should().BeNull();
+        after.Period.Should().BeNull();
+        after.Amount.Should().Be(0);
+        after.LimitStartDate.Should().Be(new DateOnly(2026, 11, 1));
+
+        // Половина пары — не «цикла нет», а неполный набор: синтетической даты или
+        // «периода по умолчанию» здесь быть не может.
+        var half = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "deepseek", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Limit = 100, Period = ProviderPlanPeriods.Month,
+            UpdatedAt = after.UpdatedAt.AddMinutes(1),
+        };
+        store.TryUpsert(half, after.UpdatedAt, out var errHalf).Should().BeFalse();
+        errHalf.Should().Be("plan_invalid");
+
+        // Закрыть период нечего: ни списания, ни сдвига даты.
+        store.TryClosePeriod(ProviderPlanKinds.Provider, "deepseek", new DateOnly(2026, 11, 1),
+            null, null, null, after.UpdatedAt, out var errClose).Should().BeFalse();
+        errClose.Should().Be(ProviderPlanStore.NoCycleError);
+        Store().Find(ProviderPlanKinds.Provider, "deepseek")!.ClosedPeriods.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void ВозвратКПрежнемуРежиму_УсловияОбехРежимовИИсторияЦела() {
+        // Правка активного режима не трогает условия другого, возврат к прежним значениям
+        // их восстанавливает, и ни одно поле не обнуляется и не придумывается; история
+        // закрытых периодов жива в обе стороны (разрез d4041b9b §3).
+        var store = Store();
+        var p = Plan(nextPayment: new DateOnly(2026, 12, 15));
+        store.TryUpsert(p, null, out _).Should().BeTrue();
+        store.TryClosePeriod(ProviderPlanKinds.Provider, "openrouter", new DateOnly(2026, 11, 15),
+            40.0, null, "ok", p.UpdatedAt, out _).Should().BeTrue();
+        var afterClose = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
+
+        var usageEdit = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "openrouter", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Limit = 100, LimitStartDate = new DateOnly(2026, 11, 1),
+            UpdatedAt = afterClose.UpdatedAt.AddMinutes(1),
+        };
+        store.TryUpsert(usageEdit, afterClose.UpdatedAt, out _).Should().BeTrue();
+
+        var back = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "openrouter", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Amount = afterClose.Amount, Period = afterClose.Period,
+            NextPaymentDate = afterClose.NextPaymentDate, Limit = 100,
+            UpdatedAt = Store().Find(ProviderPlanKinds.Provider, "openrouter")!.UpdatedAt.AddMinutes(1),
+        };
+        store.TryUpsert(back, Store().Find(ProviderPlanKinds.Provider, "openrouter")!.UpdatedAt, out _).Should().BeTrue();
+
+        var restored = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
+        restored.ClosedPeriods.Should().HaveCount(1, "история не потерялась ни в одну сторону");
+        restored.NextPaymentDate.Should().Be(new DateOnly(2027, 1, 15));
+        restored.Period.Should().Be(ProviderPlanPeriods.Month);
+        restored.Amount.Should().Be(10);
+        // Ни одно поле не обнулено и не придумано: дата начала отсчёта, записанная в режиме
+        // расхода, остаётся хранённым условием другого режима (как и дата/период/сумма — их).
+        restored.LimitStartDate.Should().Be(new DateOnly(2026, 11, 1));
+    }
+
+    [Fact]
+    public void ПравкаБезДатыИПериода_ПрежниеУсловияЦела_ИДатаОплатыНеДвигается() {
+        // «При редактировании одного режима поля другого сохраняются под тем же ключом»:
+        // правка режима расхода не несёт даты и периода — и не обнуляет их (разрез d4041b9b §3).
+        var store = Store();
+        var p = Plan(nextPayment: new DateOnly(2026, 12, 15));
+        store.TryUpsert(p, null, out _).Should().BeTrue();
+
+        var usageEdit = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "openrouter", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Limit = 100, LimitStartDate = new DateOnly(2026, 11, 1),
+            UpdatedAt = p.UpdatedAt.AddMinutes(1),
+        };
+        store.TryUpsert(usageEdit, p.UpdatedAt, out _).Should().BeTrue();
+
+        var after = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
+        after.NextPaymentDate.Should().Be(new DateOnly(2026, 12, 15), "сохранены, а не обнулены");
+        after.Period.Should().Be(ProviderPlanPeriods.Month);
+        after.Amount.Should().Be(10);
+        after.LimitStartDate.Should().Be(new DateOnly(2026, 11, 1), "новое поле применено");
+    }
+
+    [Fact]
+    public void ПравкаРасхода_ЛимитВалютуАвтопродлениеПодпискиСохраняет_ЯвноеСнятиеЛимитаОстаетсяПравкойПодписки() {
+        // M1 вердикта ревью Б2/Б3: форма расхода не несёт лимита за период, валюты и
+        // автопродления — их отсутствие в теле не обнуляет и не включает хранимое (макет:
+        // «При переходе на расход: … автопродление, лимит за период … сохранятся»;
+        // «Условия подписки при правке расхода … не сбрасывать»). Мутация
+        // «Limit = plan.Limit ?? existing.Limit» здесь краснеет на ЯВНОМ снятии: маркер
+        // снятия (0) — действие режима подписки, и оно остаётся возможным.
+        var store = Store();
+        var p = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Amount = 20, Period = ProviderPlanPeriods.Month,
+            NextPaymentDate = new DateOnly(2026, 12, 15), Limit = 100, AutoRenew = false,
+            UpdatedAt = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc),
+        };
+        store.TryUpsert(p, null, out _).Should().BeTrue();
+
+        // Правка расхода такой, какой её приносит форма: ни валюты, ни лимита, ни
+        // автопродления, ни суммы — только дата начала отсчёта.
+        var usageEdit = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Money,
+            LimitStartDate = new DateOnly(2026, 11, 1),
+            UpdatedAt = p.UpdatedAt.AddMinutes(1),
+        };
+        store.TryUpsert(usageEdit, p.UpdatedAt, out var err, ProviderBillingModels.Usage).Should().BeTrue();
+        err.Should().BeNull();
+
+        var after = Store().Find(ProviderPlanKinds.Provider, "glm")!;
+        after.Limit.Should().Be(100, "лимит за период — условие неактивного режима, правкой расхода не обнуляется");
+        after.Currency.Should().Be("USD", "валюта оплаченного цикла сохранена");
+        after.AutoRenew.Should().BeFalse("решение «не продлевается» молча не включается");
+        after.Amount.Should().Be(20);
+        after.NextPaymentDate.Should().Be(new DateOnly(2026, 12, 15));
+        after.Period.Should().Be(ProviderPlanPeriods.Month);
+        after.LimitStartDate.Should().Be(new DateOnly(2026, 11, 1), "поля активного режима применены");
+
+        // Явное снятие лимита — отдельный сигнал: маркер стора (0), который ни одна форма
+        // значением не присылает. Это действие режима подписки, а не «не сказали».
+        var clearLimit = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Money,
+            Amount = 20, Period = ProviderPlanPeriods.Month, NextPaymentDate = new DateOnly(2026, 12, 15),
+            Limit = ProviderPlanStore.ClearLimit, AutoRenew = false,
+            UpdatedAt = after.UpdatedAt.AddMinutes(1),
+        };
+        store.TryUpsert(clearLimit, after.UpdatedAt, out var err2, ProviderBillingModels.Subscription).Should().BeTrue();
+        err2.Should().BeNull();
+
+        var cleared = Store().Find(ProviderPlanKinds.Provider, "glm")!;
+        cleared.Limit.Should().BeNull("маркер 0 правки подписки — явное снятие");
+        cleared.Currency.Should().Be("USD", "валюту явным снятием лимита не задевает");
+        cleared.AutoRenew.Should().BeFalse();
+        cleared.LimitStartDate.Should().Be(new DateOnly(2026, 11, 1), "условие режима расхода живёт при правке подписки");
+    }
+
+    [Fact]
+    public void ЛимитыДвухРежимовНеДелятОднуЗапись_ВозвратВПодпискуДаёт500АНе80() {
+        // Контрольный сценарий вердикта F2 §2: лимит подписки 500 → в расходе сохранить лимит
+        // 80 с датой начала → вернуться в подписку. На одной общей записи здесь остаётся 80:
+        // форма подписки предзаполняется тем, что стор отдаёт, и приносит 80 обратно.
+        // Мутация «Limit = MergeCondition(...) → plan.Limit ?? existing.Limit» краснеет на
+        // inUsage.Limit = 500 (правка расхода заменяла бы условие подписки).
+        var store = Store();
+        var sub = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Amount = 20, Period = ProviderPlanPeriods.Month,
+            NextPaymentDate = new DateOnly(2026, 12, 15), Limit = 500,
+            UpdatedAt = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc),
+        };
+        store.TryUpsert(sub, null, out _, ProviderBillingModels.Subscription).Should().BeTrue();
+
+        // Форма расхода двух лимитов не различает и несёт свой в общем поле запроса —
+        // стор кладёт его в поле расхода, а не в лимит за периода.
+        var usageEdit = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Limit = 80, LimitStartDate = new DateOnly(2026, 11, 1),
+            UpdatedAt = sub.UpdatedAt.AddMinutes(1),
+        };
+        store.TryUpsert(usageEdit, sub.UpdatedAt, out var err, ProviderBillingModels.Usage).Should().BeTrue();
+        err.Should().BeNull();
+
+        var inUsage = Store().Find(ProviderPlanKinds.Provider, "glm")!;
+        inUsage.UsageLimit.Should().Be(80, "лимит расхода — своего режима поле");
+        inUsage.Limit.Should().Be(500, "условие оплаченного цикла правкой расхода не заменяется");
+        inUsage.NextPaymentDate.Should().Be(new DateOnly(2026, 12, 15), "и его дата — тоже");
+
+        // Возврат в подписку: форма приносит то, что в плане и видно — 500.
+        var back = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Amount = 20, Period = ProviderPlanPeriods.Month,
+            NextPaymentDate = inUsage.NextPaymentDate, Limit = 500,
+            UpdatedAt = inUsage.UpdatedAt.AddMinutes(1),
+        };
+        store.TryUpsert(back, inUsage.UpdatedAt, out _, ProviderBillingModels.Subscription).Should().BeTrue();
+
+        var restored = Store().Find(ProviderPlanKinds.Provider, "glm")!;
+        restored.Limit.Should().Be(500, "не 80: режимы не делят изменяемое поле");
+        restored.UsageLimit.Should().Be(80, "обратное тоже: условие расхода живёт при правке подписки");
+        restored.LimitStartDate.Should().Be(new DateOnly(2026, 11, 1));
+    }
+
+    [Fact]
+    public void СменаЕдиницыЛимитВНовуюШкалуНеПереносит_ТаЖеЕдиницаЕгоХранит() {
+        // Вердикт F2 §2: форма при смене единицы чистит поле лимита (PlanEditorDialog.
+        // changeUnit), а стор подставлял старое число: 100 USD становились 100 токенами.
+        // Мутация «sameUnit» в MergeCondition (всегда true) краснеет на after.Limit = null.
+        var store = Store();
+        var money = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "openrouter", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Amount = 10, Period = ProviderPlanPeriods.Month,
+            NextPaymentDate = new DateOnly(2026, 12, 15), Limit = 100,
+            UpdatedAt = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc),
+        };
+        store.TryUpsert(money, null, out _).Should().BeTrue();
+
+        // Та же единица, лимита нет — «не сказали»: прежнее живо (вердикт F1 §2 не тронут).
+        var sameUnit = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "openrouter", Unit = ProviderPlanUnits.Money,
+            Amount = 20, Period = ProviderPlanPeriods.Month, NextPaymentDate = new DateOnly(2026, 12, 15),
+            UpdatedAt = money.UpdatedAt.AddMinutes(1),
+        };
+        store.TryUpsert(sameUnit, money.UpdatedAt, out _).Should().BeTrue();
+        Store().Find(ProviderPlanKinds.Provider, "openrouter")!.Limit.Should().Be(100);
+
+        // Смена единицы без нового числа — несовместное в новую шкалу не переносится.
+        var toTokens = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "openrouter", Unit = ProviderPlanUnits.Tokens,
+            Amount = 20, Period = ProviderPlanPeriods.Month, NextPaymentDate = new DateOnly(2026, 12, 15),
+            UpdatedAt = sameUnit.UpdatedAt.AddMinutes(1),
+        };
+        store.TryUpsert(toTokens, sameUnit.UpdatedAt, out _).Should().BeTrue();
+
+        var after = Store().Find(ProviderPlanKinds.Provider, "openrouter")!;
+        after.Unit.Should().Be(ProviderPlanUnits.Tokens);
+        after.Limit.Should().BeNull("100 USD — не 100 токенов: число в новую шкалу не переносится");
+    }
+
+    [Fact]
+    public void ЯвноеСнятиеЛимитаРасходаКасаетсяТолькоЕго_ЛимитПодпискиИДатаНачальнойЖивы() {
+        // Маркер 0 — действие того режима, чья форма несёт поле: снятие условия расхода не
+        // снимает условие подписки, и наоборот. Мутация «clearUsageLimit → subscriptionForm»
+        // краснеет на inUsage.Limit = 500.
+        var store = Store();
+        var seeded = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Amount = 20, Period = ProviderPlanPeriods.Month,
+            NextPaymentDate = new DateOnly(2026, 12, 15), Limit = 500,
+            UpdatedAt = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc),
+        };
+        store.TryUpsert(seeded, null, out _).Should().BeTrue();
+        var withUsage = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", Limit = 80, LimitStartDate = new DateOnly(2026, 11, 1),
+            UpdatedAt = seeded.UpdatedAt.AddMinutes(1),
+        };
+        store.TryUpsert(withUsage, seeded.UpdatedAt, out _, ProviderBillingModels.Usage).Should().BeTrue();
+
+        var clearUsage = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Money,
+            Currency = "USD", UsageLimit = ProviderPlanStore.ClearLimit,
+            UpdatedAt = Store().Find(ProviderPlanKinds.Provider, "glm")!.UpdatedAt.AddMinutes(1),
+        };
+        store.TryUpsert(clearUsage, Store().Find(ProviderPlanKinds.Provider, "glm")!.UpdatedAt,
+            out _, ProviderBillingModels.Usage).Should().BeTrue();
+
+        var after = Store().Find(ProviderPlanKinds.Provider, "glm")!;
+        after.UsageLimit.Should().BeNull("маркер 0 правки расхода — снятие своего условия");
+        after.Limit.Should().Be(500, "условие другого режима не затронуто");
+        after.NextPaymentDate.Should().Be(new DateOnly(2026, 12, 15));
+    }
+
+    [Fact]
+    public void ПрежняяЗаписьБезЦикла_ЛимитЧитаетсяНовымПолем_ЛимитДатированнойНеТронут() {
+        // Файл до разделения условий: режим расхода держал свой лимит в общем поле. Он
+        // читается новым полем (файл при этом не переписывается); у датированной записи
+        // лимит остаётся лимитом за периода.
+        var ts = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc).ToString("o");
+        var path = Path.Combine(_tempDir, "provider-plans.json");
+        var json = $$"""
+        [
+            { "kind": "provider", "key": "deepseek", "unit": "money", "amount": 0,
+              "limit": 100, "limitStartDate": "2026-11-01", "updatedAt": "{{ts}}" },
+            { "kind": "provider", "key": "openrouter", "unit": "money", "currency": "USD",
+              "amount": 10, "period": "month", "nextPaymentDate": "2026-12-15", "limit": 500,
+              "updatedAt": "{{ts}}" }
+        ]
+        """;
+        File.WriteAllText(path, json);
+
+        var store = Store();
+        var usage = store.Find(ProviderPlanKinds.Provider, "deepseek")!;
+        usage.UsageLimit.Should().Be(100, "запись без цикла не имеет периода, чей лимит она держала бы");
+        usage.Limit.Should().BeNull();
+        usage.LimitStartDate.Should().Be(new DateOnly(2026, 11, 1));
+        store.Find(ProviderPlanKinds.Provider, "openrouter")!.Limit.Should().Be(500);
+        store.Find(ProviderPlanKinds.Provider, "openrouter")!.UsageLimit.Should().BeNull();
+
+        File.ReadAllText(path).Should().Be(json, "чтение не переписывает файл и не дописывает новых полей");
+    }
+
+    [Fact]
+    public void БезМоделиИЦикла_ПравкаИСнятиеМеняютЛимитПрогноза() {
+        File.WriteAllText(Path.Combine(_tempDir, "provider-plans.json"), """
+            [{"kind":"provider","key":"glm","unit":"money","limit":100,"updatedAt":"2026-12-01T00:00:00Z"}]
+            """);
+        var store = Store();
+        foreach (var limit in new[] { 200d, ProviderPlanStore.ClearLimit }) {
+            var previous = store.All.Single();
+            store.TryUpsert(new ProviderPlan {
+                Kind = previous.Kind, Key = previous.Key, Unit = previous.Unit, Limit = limit,
+                UpdatedAt = previous.UpdatedAt.AddMinutes(1),
+            }, previous.UpdatedAt, out _).Should().BeTrue();
+            double? expected = limit == ProviderPlanStore.ClearLimit ? null : limit;
+            foreach (var plan in new[] { store.All.Single(), Store().All.Single() }) {
+                var forecast = PlanForecast.PredictUsage(plan, new DateOnly(2026, 12, 1), null, null, 0, 10, 5, 30);
+                forecast.Remaining.Should().Be(expected);
+                plan.UsageLimit.Should().Be(expected);
+                plan.Limit.Should().BeNull();
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("put")]
+    [InlineData("delete")]
+    [InlineData("close")]
+    public void ЗаписьПланаИНастройки_ОбаПорядкаБезЧастичнойЗаписи(string operation) {
+        var plans = Store();
+        var p = Plan();
+        plans.TryUpsert(p, null, out _).Should().BeTrue();
+        var billing = new ProviderBillingStore(Config());
+        var writer = new ProviderBillingStore(Config());
+        var v1 = p.UpdatedAt;
+        ProviderBilling Setting(DateTime version, string model) => new() { Key = p.Key, UpdatedAt = version, Model = model };
+        writer.TrySet(Setting(v1, ProviderBillingModels.Subscription), null, out _).Should().BeTrue();
+        bool Write(ProviderPlanStore.PlanWriteGate gate, out string? error) => operation switch {
+            "put" => plans.TryUpsert(Plan(amount: 25), v1, out error, modelGate: gate),
+            "delete" => plans.TryDelete(p.Kind, p.Key, v1, out error, gate),
+            _ => plans.TryClosePeriod(p.Kind, p.Key, p.NextPaymentDate!.Value.AddMonths(-1), 0, null, null, v1, out error, gate),
+        };
+        var path = Path.Combine(_tempDir, "provider-plans.json");
+        var before = File.ReadAllText(path);
+        // Настройку уже создал второй экземпляр стора; экран без версии устарел.
+        Write(save => billing.WritePlanAtVersion(p.Key, null, save), out var conflict).Should().BeFalse();
+        conflict.Should().Be(ProviderBillingStore.ConflictError);
+        File.ReadAllText(path).Should().Be(before);
+
+        // Теперь первым вошёл план. После сверки запускаем реального второго писателя.
+        // Ждём не паузу, а одно из двух состояний: он встал на замке или уже закончил.
+        using var started = new ManualResetEventSlim();
+        string? observed = null;
+        var thread = new Thread(() => {
+            started.Set();
+            if (writer.TrySet(Setting(v1.AddMinutes(1), ProviderBillingModels.Usage), v1, out _))
+                observed = File.ReadAllText(path);
+        }) { IsBackground = true };
+        var bound = TimeSpan.FromSeconds(10);
+        bool blocked = false;
+        Write(save => billing.WritePlanAtVersion(p.Key, v1, () => {
+            thread.Start();
+            started.Wait(bound).Should().BeTrue();
+            SpinWait.SpinUntil(() => !thread.IsAlive || thread.ThreadState.HasFlag(ThreadState.WaitSleepJoin), bound)
+                .Should().BeTrue();
+            blocked = thread.IsAlive;
+            return save();
+        }), out var error).Should().BeTrue();
+        thread.Join(bound).Should().BeTrue();
+        error.Should().BeNull();
+        blocked.Should().BeTrue("смена настройки ждёт записи плана");
+        observed.Should().NotBe(before).And.Be(File.ReadAllText(path), "после смены настройки план уже на диске");
+    }
+
+    [Fact]
     public void Load_НеизвестныйKindИлиБитаяЗапись_ПропускаютсяОстальныеЧитаются()
     {
         var ts = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc).ToString("o");

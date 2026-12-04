@@ -46,6 +46,10 @@ public class BackupRoundTripTests : IDisposable
         // Стор задач из двух частей (T1, hot/cold): обе обязаны попасть в архив и вернуться
         File.WriteAllText(Path.Combine(DataDir, "tasks.json"), """[{"Id":"warm","Title":"горячая"}]""");
         File.WriteAllText(Path.Combine(DataDir, "tasks-cold.json"), """[{"Id":"old","Title":"холодная"}]""");
+        // Планы провайдеров (data/provider-plans.json): обычный стор данных, датированный план
+        // прежней формы — он обязан ездить в архиве и возвращаться, как задачи.
+        File.WriteAllText(Path.Combine(DataDir, "provider-plans.json"),
+            """[{"kind":"provider","key":"deepseek","unit":"money","period":"month","nextPaymentDate":"2026-12-15","amount":20,"currency":"USD","limit":100}]""");
         // Секреты — их не должно быть в основном архиве, но они обязаны пережить restore
         File.WriteAllText(Path.Combine(DataDir, "jwt-secret.txt"), "секрет-инстанса");
         File.WriteAllText(Path.Combine(DataDir, "vapid-keys.json"), "{\"pub\":\"x\"}");
@@ -245,6 +249,68 @@ public class BackupRoundTripTests : IDisposable
             .Should().Contain("после-снимка");
         File.ReadAllText(Path.Combine(result.MovedDataTo!, "tasks-cold.json"))
             .Should().Contain("после-снимка");
+    }
+
+    // Планы и модели оплаты (фича ba1509e6, шаг Б3): оба файла — обычные данные data/, они
+    // едут в обычный архив и возвращаются им же. Новый формат (план без даты и периода +
+    // закрытые периоды прежнего цикла) читается без потерь.
+    [Fact]
+    public void СнимокИВосстановление_ФайлыПлановИМоделейОплатыВозвращаются() {
+        File.WriteAllText(Path.Combine(DataDir, "provider-plans.json"), """
+            [{"kind":"provider","key":"deepseek","unit":"money","period":null,
+              "nextPaymentDate":null,"amount":0,"limit":100,"limitStartDate":"2026-12-01",
+              "closedPeriods":[{"start":"2026-11-15","end":"2026-12-15","unit":"money",
+                                "limit":100,"amount":20,"measuredSpend":12.5,"verdictAtClose":"ok"}]}]
+            """);
+        File.WriteAllText(Path.Combine(DataDir, "provider-billing.json"),
+            """[{"key":"deepseek","model":"usage","updatedAt":"2026-12-03T10:00:00Z"}]""");
+
+        var archive = BackupCore.Snapshot(Context()).ArchivePath!;
+        var entries = EntriesOf(archive);
+        entries.Should().Contain("provider-plans.json", "планы — обычный стор данных");
+        entries.Should().Contain("provider-billing.json", "модели оплаты — обычный стор данных");
+
+        // Данные после снимка меняются: вернуть обязан снимок, а не текущее состояние.
+        File.WriteAllText(Path.Combine(DataDir, "provider-plans.json"), "[]");
+        File.Delete(Path.Combine(DataDir, "provider-billing.json"));
+
+        var result = BackupRestore.Restore(Context(), archive, null, force: false);
+        result.Ok.Should().BeTrue(result.Error);
+
+        var plans = File.ReadAllText(Path.Combine(DataDir, "provider-plans.json"));
+        plans.Should().Contain("\"limitStartDate\"", "план режима расхода вернулся без даты и периода");
+        plans.Should().Contain("measuredSpend", "закрытые периоды — строки истории, они тоже возвращаются");
+        File.ReadAllText(Path.Combine(DataDir, "provider-billing.json")).Should().Contain("\"usage\"");
+    }
+
+    // Возврат к предволновому снимку: правки, сделанные после включения новой волны, в
+    // восстановленные данные не переносятся (в макете — «Перед включением сделайте резервную
+    // копию. При возврате к прежней версии новые настройки и правки планов не перенесутся»).
+    // Конвертера новой формы в прежнюю нет: поздние правки остаются только в data.old.
+    [Fact]
+    public void Восстановление_ПредволновогоСнимка_НеПереноситПоздниеПравкиПланов() {
+        var archive = BackupCore.Snapshot(Context()).ArchivePath!;
+
+        // «После включения»: план режима расхода и запись модели оплаты.
+        File.WriteAllText(Path.Combine(DataDir, "provider-plans.json"), """
+            [{"kind":"provider","key":"deepseek","unit":"money","period":null,
+              "nextPaymentDate":null,"amount":0,"limit":100,"limitStartDate":"2026-12-01"}]
+            """);
+        File.WriteAllText(Path.Combine(DataDir, "provider-billing.json"),
+            """[{"key":"deepseek","model":"usage","updatedAt":"2026-12-03T10:00:00Z"}]""");
+
+        var result = BackupRestore.Restore(Context(), archive, null, force: false);
+        result.Ok.Should().BeTrue(result.Error);
+
+        var restored = File.ReadAllText(Path.Combine(DataDir, "provider-plans.json"));
+        restored.Should().Contain("2026-12-15", "вернулся предволновой датированный план");
+        restored.Should().NotContain("limitStartDate", "поздняя правка плана не перенеслась");
+        File.Exists(Path.Combine(DataDir, "provider-billing.json")).Should().BeFalse(
+            "поздней настройки в снимке не было — в восстановленные данные она не входит");
+
+        // И она не потеряна: прежнее состояние лежит рядом — путь назад, если откат не туда.
+        File.ReadAllText(Path.Combine(result.MovedDataTo!, "provider-plans.json")).Should().Contain("limitStartDate");
+        File.ReadAllText(Path.Combine(result.MovedDataTo!, "provider-billing.json")).Should().Contain("\"usage\"");
     }
 
     [Fact]

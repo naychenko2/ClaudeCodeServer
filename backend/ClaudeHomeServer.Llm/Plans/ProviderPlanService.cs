@@ -5,8 +5,12 @@ using ClaudeHomeServer.Services.Spend;
 namespace ClaudeHomeServer.Services.Llm.Plans;
 
 // Кандидат для нового плана: провайдер или подписка без завёденного плана. Фронт по этому
-// списку даёт «Задать план» и выбор подписки; отдельного запроса кандидатов нет.
-public sealed record PlanCandidate(string Kind, string Key, string DisplayName);
+// списку даёт «Задать план» и выбор подписки; отдельного запроса кандидатов нет. Матрицу
+// кандидат несёт с волны 2: эффективную модель, её версию, круг единиц и требование выбора
+// — клиент не выводит их из имени вида (разрез d4041b9b §3).
+public sealed record PlanCandidate(
+    string Kind, string Key, string DisplayName,
+    string? Model, DateTime? ModelVersion, IReadOnlyList<string> AllowedUnits, bool RequiresModel);
 
 // Статус одного плана — всё, что нужно карточке: дата, сумма, вердикт и его основания,
 // остаток с источником, прогноз (дата/доля), средняя утилизация квоты (отдельный показатель)
@@ -24,9 +28,24 @@ public sealed record PlanStatus
     public string? Period { get; init; }
     public DateOnly? NextPaymentDate { get; init; }
     public double? Limit { get; init; }
+    // Лимит режима «по расходу» — отдельное значение от лимита за периода: карточка берёт то
+    // из них, что относится к активной модели (вердикт F2 §2).
+    public double? UsageLimit { get; init; }
+    // Дата начала отсчёта лимита (режим расхода) — не «дата пополнения»: планового
+    // пополнения здесь нет. Дата живёт со своим лимитом (UsageLimit).
+    public DateOnly? LimitStartDate { get; init; }
     public bool AutoRenew { get; init; }
     public DateTime? UpdatedAt { get; init; }
     public IReadOnlyList<ProviderClosedPeriod>? ClosedPeriods { get; init; }
+
+    // Модель оплаты и её версия — из резолвера, не из имени вида. RequiresConfirmation с
+    // Reason: активной проекции нет до явного шага админа (выбор модели, исправление
+    // единицы, полный набор подписки, возвращение ключа); прогноз и закрытие к такой
+    // строке не применяются.
+    public string? Model { get; init; }
+    public DateTime? ModelVersion { get; init; }
+    public bool RequiresConfirmation { get; init; }
+    public string? Reason { get; init; }
 
     public string? Verdict { get; init; }
     public string? RemainingSource { get; init; }
@@ -56,7 +75,12 @@ public sealed record PlansSnapshot(
 // ранний возврат «Ни один провайдер не подключён» не должен скрыть планы).
 //
 // Остаток по приоритету: баланс провайдера > ручной из плана > расчётный Limit − расход;
-// источник подписан, ничего не усредняется. Отказ провайдера баланса — remainingUnknown
+// источник подписан, ничего не усредняется. Явная модель «по подписке» — исключение:
+// денежный кошелёк аккаунта не является остатком оплаченного пакета, а его ряд — темпом
+// расхода купленного периода, поэтому при выбранной модели подписки кошелёк в расчёт не
+// берётся вовсе (остаток — ручной снимок или расчёт по лимиту; вердикт F2 §3). Режим
+// совместимости волны 1 (модель не выбрана) держит прежний приоритет.
+// Отказ провайдера баланса — remainingUnknown
 // наружу, исключение не летит. Денежный остаток и ряд темпа — только в USD (валюте темпа):
 // %/count и чужая валюта провайдера — не деньги плана; явный разнобой (план заявил USD,
 // провайдер ответил другим) остаётся вердиктом «валюты разошлись» в прогнозе.
@@ -66,6 +90,15 @@ public sealed record PlansSnapshot(
 // расход цикла в остатке.
 // Подписка — quota-режим: средняя пиковая утилизация по ОПЛАЧЕННЫМ циклам (снимки до
 // начала текущего — в историю, текущего — в прогноз окна), с расходом не джойнится.
+//
+// Модель оплаты (шаг Б2, разрез d4041b9b §2–3) читается через ProviderBillingResolver и
+// меняет только расчёт, а не ключ и не запись: без настройки действующий план даёт прежнюю
+// проекцию волны 1 (с причиной «модель не выбрана»), новый план без выбора не заводится.
+// «По подписке» — прежняя арифметика календарного цикла [начало, оплата). «По расходу» —
+// цикла нет вовсе: остаток по балансу/снимку/лимит-минус-расход-с-даты-начала, прогноз только
+// исчерпания, ни даты оплаты, ни напоминания, ни закрытия периода. Состояние, которое требует
+// явного шага админа (выбор модели, чужая матрице единица, неполный набор подписки, выбывший
+// ключ), видно в строке с причиной и без прогноза: молча не превращается в «не хватает».
 //
 // Инварианты: дату оплаты сервер сам не двигает (только явный close-period в сторе); валюты
 // и единицы не складываются; Spend выключена — статус «аналитика выключена», не исключение.
@@ -78,10 +111,21 @@ public sealed class ProviderPlanService(
     // нужна подмена баланса без HTTP.
     IProviderBalanceService balance,
     UsageService usage,
+    // Одна точка матрицы и состояния плана: её же спрашивает запись (TryUpsert) и закрытие
+    // (TryClosePeriodAsync) — чтение, запись и закрытие не могут разойтись по разным матрицам.
+    ProviderBillingResolver billing,
+    // Необязательный шв остаётся последним параметром с дефолтом: только так DI собирает
+    // сервис при снятой регистрации Spend («аналитика выключена», а не 500).
     ISpendProviderReader? spendReader = null)
 {
     // Ручной остаток старше этого — показывается с пометкой («остаток не обновлялся N дней»).
     public const int StaleManualRemainingDays = 30;
+    // Баланс режима «по расходу» старше этого — не сегодняшний: без цикла старая цифра
+    // выглядела бы сегодняшней (тот же горизонт наблюдения, что у окна темпа).
+    private const int FreshBalanceDays = 7;
+    // «Оплачено — новый период» вне действующего датированного цикла (режим расхода,
+    // состояние «требует настройки») — отказ безопасным кодом: ни списания, ни сдвига даты.
+    public const string CloseNotAllowedError = "plan_close_not_allowed";
     // Длина окна темпа, дней: окно заканчивается сегодня и зажимается границами цикла —
     // молодой цикл сам сжимает его до своих границ, отдельной ветки «цикл короткий» нет.
     private const int RateWindowDays = 7;
@@ -105,7 +149,8 @@ public sealed class ProviderPlanService(
 
         var statuses = new List<PlanStatus>(plans.Count);
         foreach (var plan in plans)
-            statuses.Add(await BuildStatusAsync(plan, today, usageBySub, ct));
+            statuses.Add(await BuildStatusAsync(
+                plan, billing.ResolvePlanScope(plan.Kind, plan.Key, plan), today, usageBySub, ct));
 
         return new PlansSnapshot(
             AnalyticsAvailable: spendReader is not null,
@@ -120,24 +165,33 @@ public sealed class ProviderPlanService(
         {
             if (!p.Enabled || p.IsLocal || SpendSources.IsFreeProviderKey(p.Key)) continue;
             if (byKey.ContainsKey($"{ProviderPlanKinds.Provider}\n{p.Key}")) continue;
-            list.Add(new PlanCandidate(ProviderPlanKinds.Provider, p.Key,
-                string.IsNullOrWhiteSpace(p.DisplayName) ? p.Key : p.DisplayName));
+            var scope = billing.ResolvePlanScope(ProviderPlanKinds.Provider, p.Key, null);
+            list.Add(new PlanCandidate(
+                ProviderPlanKinds.Provider, p.Key,
+                string.IsNullOrWhiteSpace(p.DisplayName) ? p.Key : p.DisplayName,
+                scope.Model, scope.ModelVersion, scope.AllowedUnits, scope.RequiresModel));
         }
         foreach (var s in pool.All)
         {
             if (byKey.ContainsKey($"{ProviderPlanKinds.Subscription}\n{s.Key}")) continue;
-            list.Add(new PlanCandidate(ProviderPlanKinds.Subscription, s.Key,
-                string.IsNullOrWhiteSpace(s.DisplayName) ? s.Key : s.DisplayName));
+            var scope = billing.ResolvePlanScope(ProviderPlanKinds.Subscription, s.Key, null);
+            list.Add(new PlanCandidate(
+                ProviderPlanKinds.Subscription, s.Key,
+                string.IsNullOrWhiteSpace(s.DisplayName) ? s.Key : s.DisplayName,
+                scope.Model, scope.ModelVersion, scope.AllowedUnits, scope.RequiresModel));
         }
         // Пустой пул — родная подписка всё равно существует (её окна видны в usage как "claude"):
         // план для неё должен быть доступен, иначе полоса пустая на машине без доп. подписок.
-        if (pool.All.Count == 0 && !byKey.ContainsKey($"{ProviderPlanKinds.Subscription}\nclaude"))
-            list.Add(new PlanCandidate(ProviderPlanKinds.Subscription, "claude", "Claude"));
+        if (pool.All.Count == 0 && !byKey.ContainsKey($"{ProviderPlanKinds.Subscription}\nclaude")) {
+            var scope = billing.ResolvePlanScope(ProviderPlanKinds.Subscription, "claude", null);
+            list.Add(new PlanCandidate(ProviderPlanKinds.Subscription, "claude", "Claude",
+                scope.Model, scope.ModelVersion, scope.AllowedUnits, scope.RequiresModel));
+        }
         return list;
     }
 
     private async Task<PlanStatus> BuildStatusAsync(
-        ProviderPlan plan, DateOnly today,
+        ProviderPlan plan, PlanScope scope, DateOnly today,
         Dictionary<string, List<UsageSnapshot>>? usageBySub, CancellationToken ct)
     {
         var status = new PlanStatus {
@@ -151,36 +205,71 @@ public sealed class ProviderPlanService(
             Period = plan.Period,
             NextPaymentDate = plan.NextPaymentDate,
             Limit = plan.Limit,
-            AutoRenew = plan.AutoRenew,
+            UsageLimit = plan.UsageLimit,
+            LimitStartDate = plan.LimitStartDate,
+            // Наружу — resolved значение: несказанное читается как прежде (true).
+            AutoRenew = plan.AutoRenew ?? true,
             UpdatedAt = plan.UpdatedAt,
             ClosedPeriods = plan.ClosedPeriods,
+            Model = scope.Model,
+            ModelVersion = scope.ModelVersion,
+            RequiresConfirmation = scope.RequiresConfirmation,
+            Reason = scope.Reason,
             RemainingAsOf = plan.Remaining is not null ? plan.RemainingAsOf : null,
         };
 
+        // План требует явного шага админа: активной проекции нет — ни прогноза, ни закрытия,
+        // ни напоминания. Строка остаётся видимой с причиной: выбывший ключ и чужая матрице
+        // единица не превращаются молча в «не хватает» и не чинятся автоконвертацией.
+        if (scope.RequiresConfirmation)
+            return status;
+
         var isProvider = plan.Kind == ProviderPlanKinds.Provider;
+        // Режим расхода цикла не имеет вовсе; сохранённые условия прежнего цикла при нём
+        // хранятся, но в расчёт не берутся («цена и дата скрываются», разрез d4041b9b §3).
+        var usageMode = scope.Model == ProviderBillingModels.Usage;
 
         // Остаток по приоритету: баланс > ручной > расчётный. Баланс берётся только у
-        // provider-плана, только денежный и только в USD: %/count — шкала квоты провайдера,
-        // чужая валюта — не деньги плана (темп и Spend измеряются в USD; единицы и валюты
-        // нигде не складываются). Валюта ответа идёт в Predict как есть: план заявил USD,
-        // провайдер ответил другим — там это вердикт «валюты разошлись», не арифметика.
-        var useBalance = isProvider && plan.Unit == ProviderPlanUnits.Money;
+        // provider-плана, только денежный, только в USD и не берётся при явной модели
+        // «по подписке»: %/count — шкала квоты провайдера, чужая валюта — не деньги плана
+        // (темп и Spend измеряются в USD; единицы и валюты нигде не складываются), а
+        // TotalBalance — деньги кошелька аккаунта, не остаток оплаченного пакета: при
+        // выбранной подписке кошелёк не становится остатком и его ряд — темпом (вердикт
+        // F2 §3). Без выбора модели — прежний приоритет волны 1. Валюта ответа идёт в
+        // Predict как есть: план заявил USD, провайдер ответил другим — там это вердикт
+        // «валюты разошлись», не арифметика.
+        var useBalance = isProvider && plan.Unit == ProviderPlanUnits.Money
+            && scope.Model != ProviderBillingModels.Subscription;
         ProviderBalance? balanceData = null;
         double? balanceRemaining = null;
         if (useBalance) {
             try {
                 balanceData = await balance.GetAsync(plan.Key, ct);
             } catch { /* отказ сервиса — как отказ провайдера: remainingUnknown наружу */ }
+            // Режим расхода не имеет цикла, который ограничивал бы пробу временем: баланс
+            // старше горизонта наблюдения — не сегодняшний остаток, он в приоритет не входит
+            // (свежий снимок или расчёт с даты — честнее просроченной цифры).
             if (balanceData is { Available: true } b
                 && string.Equals(b.Currency, "USD", StringComparison.OrdinalIgnoreCase)
-                && double.TryParse(b.TotalBalance, CultureInfo.InvariantCulture, out var br))
+                && double.TryParse(b.TotalBalance, CultureInfo.InvariantCulture, out var br)
+                && (!usageMode || IsFreshBalance(b.AsOf, today)))
                 balanceRemaining = br;
         }
 
-        var cycle = PlanCycle.ForPeriod(plan.NextPaymentDate, plan.Period, today);
+        // Цикл есть только там, где есть его дата и период и где их требует модель оплаты.
+        var cycle = !usageMode
+            && plan.NextPaymentDate is DateOnly payDate
+            && ProviderPlanPeriods.TryParse(plan.Period, out var period)
+            ? PlanCycle.ForPeriod(payDate, period, today)
+            : null;
 
         if (plan.Unit == ProviderPlanUnits.Quota)
             return WithQuota(status, plan, today, cycle, usageBySub);
+
+        // Цикла нет (режим расхода или неполный набор) — арифметики оплаты здесь нет вовсе:
+        // только прогноз исчерпания по остатку и темпу.
+        if (cycle is null)
+            return WithUsage(status, plan, today, balanceRemaining, balanceData);
 
         // Темп money/tokens/requests: сначала по ряду баланса (≥2 точек цикла), иначе по
         // расходу Spend. Ряд баланса не сечётся по дням (дневных сумм у него нет) — его
@@ -233,6 +322,86 @@ public sealed class ProviderPlanService(
             RateDays = forecast.RateDays,
             RateBasis = rateBasis,
         };
+    }
+
+    // «Свежий» баланс режима расхода: не старше горизонта наблюдения (тот же, что у окна
+    // темпа). AsOf = default — дата пробы неизвестна: называть её сегодняшней нельзя.
+    private static bool IsFreshBalance(DateTime asOf, DateOnly today) =>
+        asOf != default && today.DayNumber - DateOnly.FromDateTime(asOf).DayNumber <= FreshBalanceDays;
+
+    // Режим «по расходу» (разрез d4041b9b §2): цикла нет вовсе. Остаток по приоритету:
+    // свежий совместимый баланс → ручной снимок с датой → лимит минус покрытый расход с явно
+    // указанной даты начала. Темп — последние наблюдаемые дни (не шире окна темпа), для
+    // лимита — не раньше его базы; ряд с известным пополнением темпом не считается, тогда
+    // берется расход Spend (это «оценка»). Баланс и Spend не суммируются: двойного учёта нет.
+    // Нулевой остаток — исчерпание независимо от темпа; нет темпа — нет даты.
+    private PlanStatus WithUsage(
+        PlanStatus status, ProviderPlan plan, DateOnly today,
+        double? balanceRemaining, ProviderBalance? balanceData)
+    {
+        // Окно темпа шире горизонта наблюдения только ради лимита: его нижняя граница — дата
+        // начала этого же лимита. Лимита расхода нет — расширять окно нечем.
+        var rateFrom = plan.UsageLimit is null
+            ? today.AddDays(-(RateWindowDays - 1))
+            : MaxDate(
+                today.AddDays(-(RateWindowDays - 1)),
+                plan.LimitStartDate ?? today.AddDays(-(RateWindowDays - 1)));
+
+        // Покрытый расход — с даты начала отсчёта и до сегодня включительно: он уходит в
+        // расчётный остаток (UsageLimit − spent). Даты начала нет — расчётного остатка нет:
+        // без начала нечего вычитать, а не «вычитаем всё, что видели».
+        double? spentCycle = null;
+        if (spendReader is not null && plan.LimitStartDate is DateOnly start && start < today.AddDays(1))
+            (spentCycle, _, _) = SpendRate(spendReader, plan, start, today.AddDays(1));
+
+        double? spentRate = null;
+        int rateDays = 0;
+        string? rateBasis = null;
+        var (br, bd) = UsageBalanceRate(plan, rateFrom, today);
+        if (br is not null) {
+            spentRate = br;
+            rateDays = bd;
+            rateBasis = "balance";
+        } else if (spendReader is not null) {
+            (spentRate, rateDays, _) = SpendRate(spendReader, plan, rateFrom, today.AddDays(1));
+            rateBasis = "spend";
+        }
+
+        var forecast = PlanForecast.PredictUsage(
+            plan, today, balanceRemaining, balanceData is { Available: true } ab ? ab.Currency : null,
+            spentCycle, spentRate, rateDays, StaleManualRemainingDays);
+
+        // Ни баланса, ни снимка, ни расчёта и мерить нечем — «аналитика выключена», не 500
+        // и не исключение строки из списка (тот же случай, что в цикле).
+        if (spendReader is null && balanceRemaining is null && plan.Remaining is null
+            && forecast.Verdict is PlanVerdicts.RemainingUnknown or PlanVerdicts.NoForecast)
+            return status with { Verdict = PlanVerdicts.AnalyticsOff };
+
+        return status with {
+            Verdict = forecast.Verdict,
+            RemainingSource = string.IsNullOrEmpty(forecast.RemainingSource) ? null : forecast.RemainingSource,
+            Remaining = forecast.Remaining,
+            EtaDate = forecast.EtaDate,
+            RateDays = forecast.RateDays,
+            RateBasis = rateBasis,
+        };
+    }
+
+    // Ряд баланса режима расхода за окно наблюдения: ≥2 точек и ни одной отметки вверх —
+    // иначе в ряду есть пополнение, и чистое падение через него темпом быть не может
+    // (кошелёк пополняли — это не расход). Падение ≤ 0 — «темпа нет», решают ниже.
+    private (double? Spent, int Days) UsageBalanceRate(ProviderPlan plan, DateOnly from, DateOnly to) {
+        var snaps = balance.GetSnapshots(plan.Key)
+            .Where(s => s.Timestamp >= from.ToDateTime(TimeOnly.MinValue)
+                && s.Timestamp < to.ToDateTime(TimeOnly.MinValue)
+                && string.Equals(s.Currency, "USD", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(s => s.Timestamp)
+            .ToList();
+        if (snaps.Count < 2) return (null, 0);
+        for (var i = 1; i < snaps.Count; i++)
+            if (snaps[i].Balance > snaps[i - 1].Balance) return (null, 0);
+        var days = Math.Max(1, (int)Math.Ceiling((snaps[^1].Timestamp - snaps[0].Timestamp).TotalDays));
+        return (snaps[0].Balance - snaps[^1].Balance, days);
     }
 
     // Темп по истории баланса: ≥2 точек цикла → расход = падение ряда, дни = между первой
@@ -290,12 +459,21 @@ public sealed class ProviderPlanService(
     // наличия ключа в пуле не требуем). С расходом не джойнится: квоты считаются по
     // снимкам, а не по Spend.
     private static PlanStatus WithQuota(
-        PlanStatus status, ProviderPlan plan, DateOnly today, PlanCycle cycle,
+        PlanStatus status, ProviderPlan plan, DateOnly today, PlanCycle? cycle,
         Dictionary<string, List<UsageSnapshot>>? usageBySub)
     {
         var snapshots = usageBySub is not null && usageBySub.TryGetValue(plan.Key, out var list)
             ? list
             : [];
+
+        // Датированного цикла нет — нет и «оплаченного периода», по которому считается
+        // средняя утилизация, и даты, за которой просрочка. Прогноз текущего окна —
+        // отдельный показатель, он не зависит от оплаты и считается как есть.
+        if (cycle is null)
+            return status with {
+                Verdict = PlanVerdicts.NoForecast,
+                WindowForecast = WindowForecast.Build(snapshots, DateTime.UtcNow),
+            };
 
         // Пик каждой недели: группировка по разобранному resetsAt (UTC); вердикт средней —
         // по ЗАВЕРШЁННЫМ окнам ОПЛАЧЕННОГО цикла: оплаченный цикл — [Start, NextPayment)
@@ -355,7 +533,7 @@ public sealed class ProviderPlanService(
 
         // Просрочка/непродление читаются и у квоты: без автопродления план действует до даты.
         if (cycle.End <= today)
-            verdict = plan.AutoRenew ? PlanVerdicts.Overdue : PlanVerdicts.NotRenewed;
+            verdict = plan.AutoRenew != false ? PlanVerdicts.Overdue : PlanVerdicts.NotRenewed;
 
         return status with {
             Verdict = verdict,
@@ -369,32 +547,110 @@ public sealed class ProviderPlanService(
     // измеренные значения периода из тех же статусов, что читает GET, и не даёт двум действиям
     // разойтись по разным состояниям. Конфликт/отказ — строка ошибки наружу, исключения нет.
 
-    public bool TryUpsert(ProviderPlan plan, DateTime? expectedUpdatedAt, out string? error) =>
-        store.TryUpsert(plan, expectedUpdatedAt, out error);
+    // Матрица проверяется здесь (стор реестра и пула не знает): отказ — строка ошибки
+    // наружу, без записи. Матрица — по модели, которая есть сейчас: правка модели в плане
+    // не несёт, её несёт запись настройки. Новый план без выбора не заводится; несочетаемая
+    // с моделью единица — отказ без автоконвертации. Версия настройки — не здесь: её
+    // проверяет стор под своим замом вместе с записью (вердикт финала F2 §4) — отдельная
+    // сверка перед вызовом стора оставила бы открытой гонку «сменили после сверки».
+    public bool TryUpsert(ProviderPlan plan, DateTime? expectedUpdatedAt, DateTime? expectedModelVersion,
+        out string? error) {
+        error = null;
+        if (plan is null || !ProviderPlanKinds.TryParse(plan.Kind, out var kind) || string.IsNullOrWhiteSpace(plan.Key)) {
+            error = "plan_invalid";
+            return false;
+        }
+        // Идентичность раньше матрицы: «Kind — не тариф» — инвариант без настройки и с
+        // ней, и его текст наружу не должен меняться из-за выбранной модели (вердикт F1 §6).
+        if (!plan.HasValidKindUnitPair()) {
+            error = ProviderPlanStore.KindUnitPairError;
+            return false;
+        }
+        var scope = billing.ResolvePlanScope(kind, plan.Key, store.Find(kind, plan.Key));
+        if (kind == ProviderPlanKinds.Provider && scope.ModelVersion != expectedModelVersion) {
+            error = ProviderBillingStore.ConflictError;
+            return false;
+        }
+        // Новый план платного провайдера без выбора модели не заводится: дефолта нет,
+        // «все кроме DeepSeek» тоже нет — только явный выбор админа.
+        if (scope.RequiresModel) {
+            error = ProviderBillingResolver.ReasonModelRequired;
+            return false;
+        }
+        // Единица вне матрицы выбранной модели — отказ без автоконвертации: молча
+        // переводить деньги в токены никто не вправе.
+        if (!scope.AllowedUnits.Contains(plan.Unit)) {
+            error = ProviderBillingResolver.ReasonUnitNotAllowed;
+            return false;
+        }
+        // Слияние — режимное: стор получает модель, по которой пришла правка, и сохраняет
+        // условия неактивного режима (M1 вердикта ревью Б2/Б3). Версия настройки — гейтом,
+        // который стор зовёт под замом перед записью: она оценивает тот же снимок, по
+        // которому пишется правка.
+        return store.TryUpsert(plan, expectedUpdatedAt, out error, scope.Model,
+            billing.PlanWriteGate(kind, plan.Key, expectedModelVersion));
+    }
 
     // Версия — сквозная: контроллер принимает updatedAt из тела DELETE, стор проверяет её
-    // под файловым замком (файла планов).
-    public bool TryDelete(string kind, string key, DateTime? expectedUpdatedAt, out string? error) =>
-        store.TryDelete(kind, key, expectedUpdatedAt, out error);
+    // под файловым замком (файла планов). Версия настройки — тем же гейтом под тем же
+    // замом (вердикт F2 §4): удалить план с устаревшего экрана после смены модели — тот же
+    // потерянный контекст, что и правка.
+    public bool TryDelete(string kind, string key, DateTime? expectedUpdatedAt, DateTime? expectedModelVersion,
+        out string? error) {
+        return store.TryDelete(kind, key, expectedUpdatedAt, out error,
+            billing.PlanWriteGate(kind, key, expectedModelVersion));
+    }
+
+    // Совпадение версии настройки: записи нет — версии нечего сверять (полный ответ резолвера
+    // и так отдаёт RequiresModel/Reason); есть — обязана совпасть с той, что клиент видел.
+    // Ответ — машинный код для стора/контроллера; сам вызов принадлежит гейту записи, а не
+    // отдельной сверке «перед записью» (вердикт F2 §4).
+    private string? ModelVersionError(string kind, string key, DateTime? expectedModelVersion) {
+        var version = billing.ModelVersion(kind, key);
+        return version is not null && version != expectedModelVersion
+            ? ProviderBillingStore.ConflictError
+            : null;
+    }
 
     // «Оплачено — новый период»: measuredSpend и measuredQuotaAvg — фактический замер на
     // момент закрытия (тот же расчёт, что строит статус: расход по полному циклу, средняя
     // утилизация по снимкам), вердикт — текущий из статуса. Нечем измерить — null, не ноль.
     // (ok, ошибка) кортежем: async-метод не может иметь out-параметр (CS1988).
     public async Task<(bool Ok, string? Error)> TryClosePeriodAsync(
-        string kind, string key, DateTime? expectedUpdatedAt, CancellationToken ct)
+        string kind, string key, DateTime? expectedUpdatedAt, DateTime? expectedModelVersion, CancellationToken ct)
     {
+        // Ранний отказ по версии настройки — до ожидания данных (тот же контекст, что у
+        // PUT/DELETE): явно устаревший экран не должен оплачивать долгий снимок ради отказа.
+        // Это не гарантия атомарности — ею становится гейт стора под вызовом TryClosePeriod.
+        if (ModelVersionError(kind, key, expectedModelVersion) is string versionError)
+            return (false, versionError);
+
         var snapshot = await GetSnapshotAsync(ct);
         var status = snapshot.Plans.FirstOrDefault(p =>
             string.Equals(p.Kind, kind, StringComparison.OrdinalIgnoreCase)
             && string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase));
         if (status is null)
             return (false, "plan_not_found");
+
+        // …и ещё раз после ожидания: пока ждали баланс и расход, модель могли сменить.
+        // Устаревший контекст отвечает конфликтом, а не текущим состоянием («закрыть
+        // нельзя»): подтверждать оплату надо по тому срезу, который админ видел
+        // (разрез d4041b9b §3). Это порядок отказов, а не гарантия атомарности —
+        // гарантией становится гейт стора под записью (вердикт F2 §4).
+        if (ModelVersionError(kind, key, expectedModelVersion) is string lateVersionError)
+            return (false, lateVersionError);
+
         var plan = store.Find(kind, key);
         if (plan is null)
             return (false, "plan_not_found");
+        // Закрыть можно только действующий датированный цикл подтверждённого состояния:
+        // режим расхода и план «требует настройки» отказывают без списания и без сдвига.
+        if (!billing.ResolvePlanScope(kind, key, plan).CanClosePeriod)
+            return (false, CloseNotAllowedError);
+        if (plan.NextPaymentDate is not DateOnly payDate || !ProviderPlanPeriods.TryParse(plan.Period, out _))
+            return (false, ProviderPlanStore.NoCycleError);
 
-        var cycle = PlanCycle.ForPeriod(plan.NextPaymentDate, plan.Period, DateOnly.FromDateTime(DateTime.UtcNow));
+        var cycle = PlanCycle.ForPeriod(payDate, plan.Period!, DateOnly.FromDateTime(DateTime.UtcNow));
 
         // Измеренный расход — только для provider-плана в денежных/единичных единицах и только
         // когда есть чем мерить (ридер Spend): за весь закрываемый цикл [Start, End), End —
@@ -402,12 +658,17 @@ public sealed class ProviderPlanService(
         double? measuredSpend = null;
         if (plan.Kind == ProviderPlanKinds.Provider && plan.Unit != ProviderPlanUnits.Quota
             && spendReader is not null)
-            (measuredSpend, _, _) = SpendRate(spendReader, plan, cycle.Start, plan.NextPaymentDate);
+            (measuredSpend, _, _) = SpendRate(spendReader, plan, cycle.Start, payDate);
 
         // MeasuredQuotaAvg — средняя утилизация из текущего статуса (тот же показатель, что
         // читает GET; для не-quota статуса AvgPct null по построению).
+        // Версия настройки — гейтом внутри стора: пока сервис ждал баланс и мерил расход,
+        // модель могли сменить, и стор проверяет её под своим замом по состоянию момента
+        // записи — закрытие по устаревшему контексту не сдвигает дату и не пишет строки
+        // истории (разрез d4041b9b §3, вердикт F2 §4).
         var ok = store.TryClosePeriod(kind, key, cycle.Start, measuredSpend, status.AvgPct,
-            status.Verdict, expectedUpdatedAt, out var error);
+            status.Verdict, expectedUpdatedAt, out var error,
+            billing.PlanWriteGate(kind, key, expectedModelVersion));
         return (ok, error);
     }
 }

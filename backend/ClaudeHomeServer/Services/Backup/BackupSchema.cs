@@ -35,5 +35,12 @@ public static class BackupSchema
     //     десериализацию personas.json при восстановлении (тот же кейс, что инкременты 4 и 7: новые значения PersonaSpecialty)
     // (не инкремент) — удалены Session.DesktopChat и Project.DesktopAgentEnabled (руки ADR-008):
     //     аддитивные bool с дефолтом false, старый архив читается новым кодом, новый — старым.
-    public const int Version = 10;
+    // 11 — ProviderPlan.NextPaymentDate и Period в provider-plans.json стали nullable (дата и
+    //     период — пара оплаченного цикла; у модели оплаты «по расходу» их нет вовсе): старый
+    //     код десериализует null в DateOnly и роняет чтение всего файла (JsonFileStore →
+    //     .corrupt-*.bak → пустой стор планов). Добавление рядом provider-billing.json само
+    //     по себе не ломающее — старый код его не читает; ломающее — именно null в несъёмном
+    //     поле. Конвертера в прежнюю форму нет: при возврате к старому коду восстанавливают
+    //     предволновой снимок, а новые настройки и правки планов не переносятся.
+    public const int Version = 11;
 }

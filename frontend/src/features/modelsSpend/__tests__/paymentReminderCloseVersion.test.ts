@@ -6,9 +6,13 @@
 // Пара non-vacuous: вторым тестом — успех (та же версия, диалог закрыт, тост есть).
 // Без него «диалог открыт» проходил бы и при сломанном потоке подтверждения вовсе.
 //
+// С W2-Ф3 (вердикт F2 §1) тело — обе версии: updatedAt плана и modelVersion настройки из
+// строки reminder (W2-Ф1). Без версии настройки close-period при выбранной модели даёт
+// 409 billing_conflict — подтверждение из полосы ломалось целиком.
+
 // Мутация этого прогона (вывод — в отчёт задачи):
-// (1) снять третий аргумент в closePeriod(due.kind, due.key, due.updatedAt)
-//     → оба теста краснеют: версия не уходит.
+// (1) убрать modelUpdatedAt из тела closePeriod в PaymentReminderBar
+//     → оба теста краснеют: версия настройки не уходит.
 
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,13 +37,16 @@ import type { PlansResponse, ReminderDue, ReminderResponse } from '../../spend/t
 
 type Node = ReturnType<typeof mount>['container'];
 
-// Версия плана из ответа reminder — её полоса обязана отнести в close-period
+// Обе версии строки reminder — их полоса обязана отнести в close-period (вердикт F2 §1):
+// версия плана и версия настройки оплаты (её в старом лёгком срезе не было — W2-Ф1)
 const REMINDER_UPDATED_AT = '2026-12-01T00:00:00Z';
+const REMINDER_MODEL_VERSION = '2026-11-20T00:00:00Z';
 
 const dueRow: ReminderDue = {
   kind: 'provider', key: 'deepseek', displayName: 'DeepSeek',
   nextPaymentDate: '2026-12-04', period: 'month', autoRenew: true,
   amount: 100, currency: 'USD', daysUntil: 1, updatedAt: REMINDER_UPDATED_AT,
+  modelVersion: REMINDER_MODEL_VERSION,
 };
 const reminderResp = (): ReminderResponse => ({
   asOf: '2026-12-03T12:00:00Z', today: '2026-12-03', due: [dueRow], totalDue: 1, hasMore: false,
@@ -119,7 +126,8 @@ describe('подтверждение из полосы: версия плана 
 
     // Версия — из ответа reminder, не пустая (иначе сервер не увидел бы устаревание)
     expect(closePeriod).toHaveBeenCalledTimes(1);
-    expect(closePeriod.mock.calls[0]).toEqual(['provider', 'deepseek', REMINDER_UPDATED_AT]);
+    expect(closePeriod.mock.calls[0]).toEqual(['provider', 'deepseek',
+      { updatedAt: REMINDER_UPDATED_AT, modelUpdatedAt: REMINDER_MODEL_VERSION }]);
 
     // Диалог открыт и говорит по-человечески (маппер §4), а не машинным кодом
     expect(bodyText(), 'конфликт закрыл диалог').toContain('Отметить оплату?');
@@ -141,7 +149,8 @@ describe('подтверждение из полосы: версия плана 
     clickByLabel(body(), 'Оплачено');
     await settle();
 
-    expect(closePeriod.mock.calls[0]).toEqual(['provider', 'deepseek', REMINDER_UPDATED_AT]);
+    expect(closePeriod.mock.calls[0]).toEqual(['provider', 'deepseek',
+      { updatedAt: REMINDER_UPDATED_AT, modelUpdatedAt: REMINDER_MODEL_VERSION }]);
     expect(bodyText(), 'успех оставил диалог открытым').not.toContain('Отметить оплату?');
     expect(showToast).toHaveBeenCalledTimes(1);
     expect(showToast.mock.calls[0][0]).toBe('Оплата отмечена');

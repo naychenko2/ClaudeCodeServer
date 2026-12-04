@@ -11,7 +11,8 @@
 
 import { MOBILE_MAX } from '../../lib/breakpoints';
 import type {
-  PlanCandidateDto, PlanForecastDto, PlanRemainingSource, PlanUnit, PlanVerdictCode, PlansResponse, WindowForecastDto,
+  PlanCandidateDto, PlanForecastDto, PlanKind, PlanPeriod, PlanReasonCode, PlanRemainingSource, PlanUnit, PlanVerdictCode, PlansResponse,
+  ProviderBillingModel, ProviderBillingRowDto, ProviderBillingSliceDto, WindowForecastDto,
 } from '../spend/types';
 
 // Неразрывный пробел между числом и единицей (макет: «100 $», «91 %»)
@@ -202,6 +203,9 @@ export function planTone(verdict: PlanVerdictCode | string | null | undefined): 
 // без падения и без выдуманного диагноза. Тон — planTone: единственный источник тона,
 // вердикт и иконка не могут разойтись
 export function planVerdict(row: PlanForecastDto, today: Date): PlanVerdictView {
+  // Режим «по расходу» — свой словарь текстов: ни слова «оплата», ни «до оплаты»,
+  // ни сравнения с платежом (макет «Полоса и переходные состояния», волна 2)
+  if (isUsageModel(row)) return usageVerdict(row, today);
   const payment = row.nextPaymentDate ? formatDate(row.nextPaymentDate, today) : null;
   const tone = planTone(row.verdict);
   switch (row.verdict) {
@@ -282,10 +286,29 @@ export function planVerdict(row: PlanForecastDto, today: Date): PlanVerdictView 
   }
 }
 
+// Что показать вместо вердикта: состояние, требующее явного шага админа, сервер даёт
+// без прогноза (BuildStatusAsync ранний возврат) — строка несёт причину, а не
+// выдуманный диагноз. Выбывший ключ — нейтральный тон («нет данных»), остальные —
+// предупреждающий («нужен шаг админа»)
+export function rowVerdictView(row: PlanForecastDto, today: Date): PlanVerdictView {
+  if (row.requiresConfirmation) {
+    return {
+      text: planReasonText(row.reason),
+      tone: row.reason === 'billing_key_gone' ? 'neutral' : 'warning',
+    };
+  }
+  return planVerdict(row, today);
+}
+
 // === Сводка строки (вариант Г) ===
 
 export function forecastSummary(row: PlanForecastDto, today: Date): ForecastSummary {
+  // Состояние с запросом подтверждения: графической сводки нет вовсе — только причина
+  if (row.requiresConfirmation) return { kind: 'none', verdictText: rowVerdictView(row, today).text };
   const verdictText = planVerdict(row, today).text;
+  // Режим расхода: сводка — текстовая (остаток с источником и прогноз исчерпания),
+  // без даты оплаты и без «≈ X останется к оплате» — этого показателя здесь нет
+  if (isUsageModel(row)) return { kind: 'none', verdictText };
   switch (row.verdict) {
     case 'exhaust_before_payment': {
       if (row.etaDate && row.nextPaymentDate) {
@@ -508,6 +531,42 @@ export function applyPlanResult(
   return { data: result.data, failed: false, forbidden: false };
 }
 
+// === Состояние запроса настроек оплаты (волна 2) ===
+// Та же форма, что у планов: админский запрос до проверки роли не уходит; 403 гасит
+// все админские блоки; ответ на устаревший запрос (seq разошёлся) отбрасывается.
+// epoch — эпоха входа (adminSessionEpoch в QuotasTab, поднимается на выходе): ответ
+// запроса, начатого до выхода, не возвращает админские данные на экран (К1, «поздние
+// ответы отбрасывать по поколению загрузки/эпохе входа»)
+export interface BillingUiState {
+  data: ProviderBillingSliceDto | null;
+  failed: boolean;
+  forbidden: boolean;
+}
+
+export const BILLING_INITIAL: BillingUiState = { data: null, failed: false, forbidden: false };
+
+export function applyBillingResult(
+  prev: BillingUiState,
+  currentSeq: number,
+  respSeq: number,
+  epoch: number,
+  currentEpoch: number,
+  result: { status: number; data?: ProviderBillingSliceDto },
+): BillingUiState {
+  if (respSeq !== currentSeq || epoch !== currentEpoch) return prev;
+  if (result.status === 403) return { data: null, failed: false, forbidden: true };
+  if (result.status !== 200 || !result.data) return { ...prev, failed: true };
+  return { data: result.data, failed: false, forbidden: false };
+}
+
+// Метка режима оплаты для карточки провайдера: из строки среза; «Не подключён» —
+// отдельная метка в диалоге, не здесь. null — «Модель оплаты не выбрана» рисует
+// сама карточка (свой текст), не эта функция
+export function billingCardModeText(row: ProviderBillingRowDto | undefined): string | null {
+  if (!row) return null;
+  return billingModeText(row.model);
+}
+
 // === Ранний возврат пустой вкладки ===
 
 // «Ни один провайдер не подключён» не должен скрывать «Планы провайдеров» или
@@ -527,4 +586,222 @@ export function isEmptyProvidersState(opts: {
   if (!opts.isAdmin) return true;
   if (!opts.plansLoaded) return false;
   return opts.providerPlans === 0 && opts.candidates === 0;
+}
+
+// ============================================================================
+// Волна 2: модель оплаты провайдера (макет spend-plans.md «Г · Волна 2»).
+// Режим берётся из model в ответе сервера, никогда из имени провайдера, ключа или
+// наличия даты в плане. Фронт только форматирует: вердикт и источник задаёт сервер.
+// ============================================================================
+
+export type BillingModelCode = ProviderBillingModel;
+
+// Метка режима в строке и в диалоге. null/неизвестный код — метки нет: режим не
+// выдумывается (для «прежнего плана без модели» несёт текст причины)
+export function billingModeText(model: string | null | undefined): string | null {
+  switch (model) {
+    case 'subscription': return 'Подписка';
+    case 'usage': return 'По расходу';
+    default: return null;
+  }
+}
+
+// Словарь текстов «без цикла» (usage) применяется ровно там, где бэк берёт usage-
+// арифметику (ProviderPlanService.BuildStatusAsync: cycle is null → WithUsage):
+// модель «по расходу» — или план без даты и периода (их сохранённая пара не считается
+// при model='usage'; «по расходу» их нет вовсе). Квотный план к этому не относится:
+// его вердикты — снимки окон, не деньги. «до оплаты» в тексте бесциклового плана нет
+export function isUsageModel(row: PlanForecastDto): boolean {
+  if (row.model === 'usage') return true;
+  return row.unit !== 'quota' && !row.nextPaymentDate && !row.period;
+}
+
+// Тексты причин (макет «Полоса и переходные состояния»). Причина — машинный код
+// резолвера; текст — постоянный, без переменных. Unknown-код — общая формулировка:
+// новый код на бэке не должен ронять строку и не может кричать выдуманным диагнозом
+export const REASON_TEXT: Record<PlanReasonCode, string> = {
+  billing_model_required: 'Модель оплаты не выбрана',
+  billing_model_not_selected: 'Модель оплаты не выбрана',
+  billing_key_gone: 'Провайдер недоступен',
+  billing_unit_not_allowed: 'Проверьте условия плана: единица не совпадает с моделью оплаты',
+  billing_cycle_incomplete: 'Проверьте дату, сумму и лимит',
+};
+
+export function planReasonText(reason: string | null | undefined): string {
+  if (reason && REASON_TEXT[reason as PlanReasonCode]) return REASON_TEXT[reason as PlanReasonCode];
+  return 'Проверьте условия плана';
+}
+
+// «Оплачено — новый период» — ровно то, что разрешает сервер (ProviderBillingResolver.
+// ResolvePlanScope: CanClosePeriod = нет запроса подтверждения + действующий датированный
+// цикл + модель не «по расходу»). Все три условия — поля ответа, матрицу клиент не повторяет:
+// при 409 plan_close_not_allowed форма всё равно перечитает срез
+export function canClosePeriod(row: PlanForecastDto): boolean {
+  return !row.requiresConfirmation
+    && !isUsageModel(row)
+    && !!row.nextPaymentDate && !!row.period;
+}
+
+// === Словарь текстов режима «по расходу» ===
+// Нулевой остаток — факт источника («исчерпан»), а не вывод из темпа: без темпа тоже
+// исчерпание. Положительный без темпа/данных — «мало данных», даты не выдумываем.
+// Остаток с датой старше порола стора (30 дн.) — не сегодняшний: «обновите остаток».
+// Ни даты оплаты, ни даты пополнения здесь нет: дата фиксации — не дата платежа.
+export function usageVerdict(row: PlanForecastDto, today: Date): PlanVerdictView {
+  const tone = planTone(row.verdict);
+  const has = (v: number | null | undefined): v is number => v !== null && v !== undefined;
+  switch (row.verdict) {
+    case 'exhaust_before_payment': {
+      // нуль по источнику (eta == сегодня, остаток ≤ 0) — исчерпание без темпа
+      if (has(row.remaining) && row.remaining <= 0) {
+        return { text: row.remainingSource === 'balance' ? 'Баланс исчерпан.' : 'Лимит исчерпан.', tone };
+      }
+      // дата исчерпания по темпу — единственный случай режима с датой
+      if (row.etaDate) {
+        return {
+          text: `При текущем темпе хватит примерно до ${formatDate(row.etaDate, today)}.`,
+          tone,
+          note: FORECAST_NOTE,
+        };
+      }
+      return { text: 'Кончится раньше ожидаемого.', tone };
+    }
+    case 'insufficient_data':
+      return { text: 'Мало данных для прогноза.', tone };
+    case 'no_forecast': {
+      // остаток есть, темпа или лимита нет: старый снимок — «обновите», свежий без темпа —
+      // «мало данных»
+      if (has(row.remaining) && row.remaining > 0) {
+        if (row.remainingSource === 'manual' && row.remainingAsOf
+          && daysBetween(row.remainingAsOf.slice(0, 10), ymd(today)) > 30) {
+          return { text: 'Обновите остаток, чтобы получить прогноз.', tone };
+        }
+        return { text: 'Мало данных для прогноза.', tone };
+      }
+      return { text: 'Укажите баланс или лимит с датой начала.', tone };
+    }
+    case 'remaining_unknown':
+      // «нет остатка» в режиме расхода — не «провайдер его не отдаёт», а «админ его не задал»
+      return { text: 'Укажите баланс или лимит с датой начала.', tone };
+    case 'currency_mismatch':
+      return { text: 'Баланс не в долларах — прогноз недоступен.', tone };
+    case 'analytics_off':
+      return { text: 'Прогноз недоступен: аналитика расхода выключена на сервере.', tone };
+    default:
+      // Предсказуемых цикл-вердиктов (ok/tight/unused_limit/overdue/not_renewed) usage-
+      // арифметика не даёт вовсе; неизвестный код — нейтральная строка без выдуманного
+      // диагноза и без возврата в цикл-словарь (у бесциклового плана нет «оплаты»)
+      return { text: 'Статус плана не распознан интерфейсом.', tone };
+  }
+}
+
+// Остаток режима расхода — всегда деньги (единица этой волны USD); дата фиксации или
+// начала отсчёта — часть источника, не дата платежа
+export function usageRemainingText(row: PlanForecastDto, today: Date): string | null {
+  if (row.remaining === null || row.remaining === undefined) return null;
+  const amount = formatAmount(row.remaining, { unit: 'money', currency: row.currency ?? 'USD' });
+  if (row.remainingSource === 'manual' && row.remainingAsOf) {
+    return `${amount} · ручной остаток на ${formatDate(row.remainingAsOf, today)}`;
+  }
+  return amount;
+}
+
+// === Приоритеты выбора в редакторе режима расхода ===
+// Повторное открытие: сохранённый ручной → сохранённый лимит расхода с датой → доступный
+// баланс; ни одного — пустой выбор. Лимит здесь — своего режима (usageLimit): лимит за
+// периода (limit) — условие подписки, к расходу оно не относится и в источник расхода
+// не подставляется (вердикт F2 §2, контракт 6292a9155). Источник в форме выбирает, какие
+// условия правит админ, а не переопределяет расчёт: «баланс провайдера» доступен только
+// живому балансу
+export type UsageSourceOption = 'balance' | 'manual' | 'limit';
+export const USAGE_SOURCE_TEXT: Record<UsageSourceOption, string> = {
+  balance: 'Баланс провайдера',
+  manual: 'Ручной остаток',
+  limit: 'Лимит с даты',
+};
+
+export function initialUsageSource(row: PlanForecastDto | undefined): UsageSourceOption | null {
+  if (!row) return null;
+  if (row.remainingSource === 'manual') return 'manual';
+  if (row.usageLimit !== null && row.usageLimit !== undefined) return 'limit';
+  if (row.remainingSource === 'balance') return 'balance';
+  return null;
+}
+
+// === Предупреждения диалога настройки (макет §«Диалог „Модель оплаты провайдера“», п.3) ===
+// Называются только те поля, которые есть в старом плане и станут неактивными;
+// остальные условия и история не стираются, автоматических конвертаций нет
+export function changeNoticeText(
+  from: string | null | undefined, to: BillingModelCode, plan: PlanForecastDto | undefined,
+): string | null {
+  // «Применение первой настройки к старому плану» — это и from=null (план волны 1 без
+  // модели): предупреждение нужно, если у старого плана есть поля, которые станут
+  // неактивными. Без старого плана — нечего предупреждать (первый выбор сам подтверждает)
+  if (from === to || !plan) return null;
+  if (to === 'usage') {
+    const parts: string[] = [];
+    if (plan.nextPaymentDate || plan.period) parts.push('Дата оплаты, период');
+    if (plan.amount !== null && plan.amount !== undefined) parts.push('сумма');
+    if (plan.autoRenew) parts.push('автопродление');
+    if (plan.limit !== null && plan.limit !== undefined) parts.push('лимит за период');
+    if (plan.remainingSource === 'manual') parts.push('ручной остаток');
+    if (!parts.length) return null;
+    return `${parts.join(', ')} сохранятся, но не будут учитываться. Лимит подписки не станет балансом.`;
+  }
+  const parts: string[] = [];
+  if (plan.remainingSource === 'manual' && plan.remainingAsOf) parts.push('Ручной баланс с датой фиксации');
+  // Денежный лимит с датой начала — условие режима расхода (usageLimit): при переходе
+  // в подписку неактивным становится именно оно, а не лимит за периода (вердикт F2 §2)
+  if (plan.usageLimit !== null && plan.usageLimit !== undefined && plan.limitStartDate) parts.push('денежный лимит с датой начала');
+  if (!parts.length) return null;
+  return `${parts.join(', ')} сохранятся, но не будут учитываться. Баланс кошелька не заменяет остаток подписки.`;
+}
+
+// Предупреждение перед первым подтверждением (групповым или индивидуальным) — постоянное
+export const ROLLBACK_WARNING = 'Перед включением сделайте резервную копию. При возврате к прежней версии новые настройки и правки планов не перенесутся.';
+
+// Текст 409 в настройке модели: без автоповтора — перечитать и подтвердить заново
+export const BILLING_CONFLICT_TEXT = 'Модель оплаты уже изменена';
+
+// === Предложение моделей: применение и частичный отказ ===
+// Строка применима, пока в свежем срезе она всё ещё предложение и запись не появилась:
+// «уже настроено» (чужая правка или свой успех) не перезаписывается; предложение
+// изменилось — показываем новое и снова просим подтверждение
+export function applicableRetryRows<M extends string>(
+  confirmed: { key: string; model: M }[], fresh: ProviderBillingRowDto[],
+): { key: string; model: M }[] {
+  const byKey = new Map(fresh.map(r => [r.key, r]));
+  const out: { key: string; model: M }[] = [];
+  for (const c of confirmed) {
+    const row = byKey.get(c.key);
+    if (!row) continue;
+    if (row.model) continue;
+    if (row.suggestion !== c.model) continue;
+    out.push({ key: c.key, model: c.model });
+  }
+  return out;
+}
+
+// === Матрица редактора (единицы — ровно allowedUnits из ответа) ===
+// Круг единиц для редактора. У кандидата круг несёт сам ответ (allowedUnits) —
+// клиент его не пересчитывает. У правки плана строка плана круга не несёт (его нет
+// в PlanStatus): круг выводится из model этой строки — той же матрицы резолвера,
+// которую сервер применил при записи (unit вне матрицы он отвергает 400). Без
+// выбора — прежний круг волны 1. Имя провайдера на круг не влияет никогда
+export function allowedUnitsFor(
+  kind: PlanKind,
+  model: string | null,
+  candidateAllowed?: PlanUnit[],
+): PlanUnit[] {
+  if (candidateAllowed?.length) return candidateAllowed;
+  if (kind === 'subscription') return ['quota'];
+  if (model === 'usage') return ['money'];
+  if (model === 'subscription') return ['money', 'tokens', 'requests'];
+  return ['money', 'tokens', 'requests'];
+}
+
+// Метка периода в теле плана расхода не ставится: там нет «/ мес.» — сумма там не
+// платёж за период. Для формата суммы период — только у цикла
+export function periodForAmount(row: PlanForecastDto): PlanPeriod | null {
+  return isUsageModel(row) ? null : row.period ?? null;
 }

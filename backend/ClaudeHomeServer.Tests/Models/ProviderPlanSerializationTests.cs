@@ -165,6 +165,109 @@ public class ProviderPlanSerializationTests
     }
 
     [Fact]
+    public void НедатированныйПланБезПериода_ПереживаетКруг_ИПоловинаПарыНеЦиклом() {
+        // Режим «по расходу»: ни даты оплаты, ни периода; дата начала отсчёта лимита — не дата
+        // платежа. Отсутствие пары — законотворное состояние, а не битая запись.
+        var plan = new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider,
+            Key = "deepseek",
+            Unit = ProviderPlanUnits.Money,
+            Amount = 0,
+            UsageLimit = 100.0,
+            LimitStartDate = new DateOnly(2026, 12, 1),
+            Remaining = 42.5,
+            RemainingAsOf = new DateOnly(2026, 12, 3),
+            UpdatedAt = new DateTime(2026, 12, 3, 10, 0, 0, DateTimeKind.Utc),
+        };
+        var json = JsonSerializer.Serialize(ProviderPlanRecord.FromPlan(plan), PlansJson);
+        json.Should().Contain("\"nextPaymentDate\":null", "цикла нет — на диске нет даты, а не выдуманная");
+        json.Should().Contain("\"limitStartDate\":\"2026-12-01\"");
+        json.Should().Contain("\"usageLimit\":100", "лимит расхода — своё поле, а не лимит за периода");
+
+        var restored = JsonSerializer.Deserialize<ProviderPlanRecord>(json, PlansJson)!;
+        ProviderPlan.TryFromRecord(restored, out var back).Should().BeTrue();
+        back.NextPaymentDate.Should().BeNull();
+        back.Period.Should().BeNull();
+        back.UsageLimit.Should().Be(100.0);
+        back.Limit.Should().BeNull("у режима без цикла лимита за периода нет");
+        back.LimitStartDate.Should().Be(new DateOnly(2026, 12, 1));
+        back.HasValidKindUnitPeriod().Should().BeTrue("отсутствующий период — не «неизвестный»");
+        back.HasCoherentCycle().Should().BeTrue("ни даты, ни периода — это цикл «его нет»");
+
+        // Половина пары — не «цикла нет», а неполный набор: он не даёт ни цикла, ни напоминания.
+        new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "k", Unit = ProviderPlanUnits.Money,
+            NextPaymentDate = new DateOnly(2026, 12, 15),
+        }.HasCoherentCycle().Should().BeFalse("дата без периода");
+        new ProviderPlan {
+            Kind = ProviderPlanKinds.Provider, Key = "k", Unit = ProviderPlanUnits.Money,
+            Period = ProviderPlanPeriods.Month,
+        }.HasCoherentCycle().Should().BeFalse("период без даты");
+    }
+
+    [Fact]
+    public void ФайлСПрежнимиДатированнымиПланамиИНовымиБезДаты_ЧитаетсяВесь() {
+        // Один файл, два поколения записей: прежняя волна с датой, периодом и закрытым
+        // периодом и режим расхода без них. Ни одна не роняет чтение другой.
+        var json = """
+            [
+              {"kind":"provider","key":"old-wave","unit":"money","period":"month",
+               "nextPaymentDate":"2026-12-15","amount":20,"currency":"USD","limit":100,
+               "closedPeriods":[{"start":"2026-11-15","end":"2026-12-15","unit":"money",
+                                 "limit":100,"amount":20,"measuredSpend":12.5,"verdictAtClose":"ok"}]},
+              {"kind":"provider","key":"usage-wave","unit":"money","period":null,
+               "nextPaymentDate":null,"amount":0,"limit":100,"limitStartDate":"2026-12-01"}
+            ]
+            """;
+        var records = JsonSerializer.Deserialize<List<ProviderPlanRecord>>(json, PlansJson)!;
+
+        ProviderPlan.TryFromRecord(records[0], out var dated).Should().BeTrue();
+        dated.NextPaymentDate.Should().Be(new DateOnly(2026, 12, 15));
+        dated.HasCoherentCycle().Should().BeTrue();
+        dated.ClosedPeriods.Should().HaveCount(1, "история закрытых периодов прежней записи цела");
+        dated.ClosedPeriods![0].MeasuredSpend.Should().Be(12.5);
+
+        ProviderPlan.TryFromRecord(records[1], out var usage).Should().BeTrue();
+        usage.HasCoherentCycle().Should().BeTrue();
+        usage.LimitStartDate.Should().Be(new DateOnly(2026, 12, 1));
+        // Прежняя форма режима расхода (лимит в общем поле) читается новым полем: у записи
+        // без цикла нет периода, чей лимит она держала бы (вердикт F2 §2).
+        usage.UsageLimit.Should().Be(100.0);
+        usage.Limit.Should().BeNull();
+    }
+
+    // Прежняя (до волны 2) форма записи: дата и период — несъёмные поля. Новый файл с null в
+    // них этот тип прочитать не может: System.Text.Json не ставит null в DateOnly, и на этом
+    // JsonFileStore переименовал бы файл в .corrupt-*.bak и отдал пустой стор. Поэтому
+    // BackupSchema.Version поднят (11): старый код новый архив не открывает.
+    private sealed class LegacyPlanRecord
+    {
+        public string? Kind { get; init; }
+        public string? Key { get; init; }
+        public string? Unit { get; init; }
+        public string Period { get; init; } = "";
+        public DateOnly NextPaymentDate { get; init; }
+        public double Amount { get; init; }
+    }
+
+    [Fact]
+    public void НесъёмнаяПрежняяФорма_NullВДатеНеЧитает_ОтсюдаБампСхемы() {
+        var json = """
+            {"kind":"provider","key":"usage-wave","unit":"money","period":null,
+             "nextPaymentDate":null,"amount":0}
+            """;
+
+        var parse = () => JsonSerializer.Deserialize<LegacyPlanRecord>(json, PlansJson);
+        parse.Should().Throw<JsonException>()
+            .WithMessage("*DateOnly*", "null в несъёмном DateOnly — отказ десериализации всего файла");
+
+        // Новая форма читает то же: отсутствие пары — состояние, а не ошибка.
+        var current = JsonSerializer.Deserialize<ProviderPlanRecord>(json, PlansJson)!;
+        ProviderPlan.TryFromRecord(current, out var plan).Should().BeTrue();
+        plan.HasCoherentCycle().Should().BeTrue();
+    }
+
+    [Fact]
     public void РазборОсей_ТолерантенКРегиструИПробелам_НоНеКМусору()
     {
         ProviderPlanKinds.TryParse("  Provider ", out var kind).Should().BeTrue();

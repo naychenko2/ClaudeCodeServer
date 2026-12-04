@@ -523,6 +523,12 @@ export interface PlanForecastDto {
   avgPct?: number | null;
   avgDays: number;
   windowForecast?: WindowForecastDto | null;
+  // Сигнал свёрнутой карточки (Б1, PlanSignal): ровно один тон+код на строку, пороги
+  // серверные — фронт их не дублирует. null — сигнала нет (в т.ч. у строк без плана)
+  signal?: { tone: 'risk' | 'warn' | 'info' | string; code: string } | null;
+  // Сколько процентов оплаченного периода прошло (0..100) — календарная арифметика
+  // сервера (PlanCycle); null без датированного цикла. Фронт календарь не считает
+  periodElapsedPct?: number | null;
 }
 
 // Кандидат для нового плана: провайдер или подписка без завёденного плана. Отдельного

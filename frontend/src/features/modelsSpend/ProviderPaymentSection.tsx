@@ -333,8 +333,12 @@ export function ProviderPaymentSection({ spec, trend }: {
   // Лимит режима расхода — usageLimit (лимит периода `limit` — условие подписки и к режиму
   // расхода не относится)
   const usageLimit = plan.usageLimit ?? null;
-  const spent = usageLimit != null && plan.remaining != null
-    ? formatAmount(Math.max(0, usageLimit - plan.remaining), { unit, currency })
+  // Хвост ревью Ф1 (п.1): «Потрачено» считается от ТОГО ЖЕ остатка, что «Остаток» и
+  // полоса заполнения (remainingNumber с фолбэком на кошелёк при remainingSource=
+  // 'balance'). Раньше — от plan.remaining: при balance-источнике и remaining=null
+  // «Потрачено» пропадало, хотя остаток и полоса на экране были
+  const spent = usageLimit != null && remainingNumber != null
+    ? formatAmount(Math.max(0, usageLimit - remainingNumber), { unit, currency })
     : null;
   const fillPct = usageLimit != null && usageLimit > 0 && remainingNumber != null
     ? ((usageLimit - remainingNumber) / usageLimit) * 100

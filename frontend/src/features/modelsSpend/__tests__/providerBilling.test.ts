@@ -164,6 +164,9 @@ function route(me: unknown) {
 const roots: Root[] = [];
 async function renderScene(): Promise<Node> {
   installFakeDom();
+  // Сцена проверяет ПОЛНУЮ карточку (кнопки периода, причина несовместимости): режим
+  // ленты по умолчанию compact (Ф3) — сеем full до монтирования
+  lsStore.set('spend-cards-mode', 'full');
   (globalThis as { window: { innerWidth?: number } }).window.innerWidth = 1280;
   // Каталог — до монтирования: QuotasTab считает cliProviderKeys() один раз (useMemo [])
   await act(async () => { await loadModels(); });
@@ -492,7 +495,12 @@ describe('W2-К1 с4: LateBillingResponse_AfterLogout_Ignored', () => {
     expect(joined(c), 'поздний ответ вернул админские данные на экран').not.toContain('ГЛЭМ-ОЧЕНЬ-ДЛИННОЕ-ИМЯ');
     expect(findSelect(c, 'Провайдер'), 'поздний ответ поднял форму настроек').toBeNull();
     expect(calls(REMINDER_URL), 'поздний ответ поднял перечитывание полосы').toBe(1);
-    expect(lsStore.size, 'данные владельца вернулись в хранилище').toBe(0);
+    // Ключ режима ленты (Ф3) — настройка устройства, не данные владельца: при выходе
+    // он остаётся, в счёте участвуют только остальные ключи
+    expect(
+      [...lsStore.keys()].filter(k => k !== 'spend-cards-mode').length,
+      'данные владельца вернулись в хранилище',
+    ).toBe(0);
     // Устаревший ответ (#1) — тоже молча: ни перечитывания, ни новой формы
     billingGates[0].resolve(sliceOf([row({ model: 'subscription', updatedAt: '2026-12-01T10:00:00Z' })]));
     await settle();

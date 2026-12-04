@@ -26,6 +26,19 @@ const { request, dialogHolder } = vi.hoisted(() => ({
   dialogHolder: { props: null as null | Record<string, unknown> },
 }));
 
+// Окружение node не несёт localStorage: хук режима ленты (Ф3) читает ключи напрямую.
+// Сцена проверяет ПОЛНУЮ карточку (кнопки плана в секции оплаты) — режим ленты по
+// умолчанию compact, сеем full до монтирования
+const { lsStore } = vi.hoisted(() => {
+  const lsStore = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => lsStore.get(k) ?? null,
+    setItem: (k: string, v: string) => { lsStore.set(k, String(v)); },
+    removeItem: (k: string) => { lsStore.delete(k); },
+  } as Storage);
+  return { lsStore };
+});
+
 vi.mock('../../../lib/offline', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../lib/offline')>();
   return { ...orig, request };
@@ -91,6 +104,7 @@ beforeEach(() => {
 const roots: Root[] = [];
 function renderTab(): Node {
   installFakeDom();
+  lsStore.set('spend-cards-mode', 'full');
   const { root, container } = mount(createElement(QuotasTab, { onClose: () => {} }));
   roots.push(root);
   return container;

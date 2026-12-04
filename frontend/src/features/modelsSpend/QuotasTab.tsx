@@ -46,6 +46,7 @@ import {
 import type { BillingUiState, PlansUiState } from './plans';
 import { applyClosePeriod, closePeriodErrorText, closePeriodToast } from './paymentReminder';
 import { notifyPlansMutated } from './plansEvents';
+import { useCardViewMode, type CardViewMode } from './useCardViewMode';
 import { onLogoutReset } from '../../lib/logoutReset';
 import type { PlanForecastDto, ProviderBillingRowDto, ProviderBillingSliceDto } from '../spend/types';
 
@@ -516,6 +517,9 @@ function providerReadyCard(
 export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[]; onClose: () => void }) {
   const isMobile = useIsMobile();
   useModels();   // ре-рендер, когда каталог моделей догрузится (для pgrid-счётчика)
+  // Режим ленты карточек (Ф3): по умолчанию compact; режим и развёрнутые карточки —
+  // в localStorage устройства (хук читает в момент действия, две вкладки не затирают)
+  const cardView = useCardViewMode();
 
   const [me, setMe] = useState<Awaited<ReturnType<typeof api.auth.me>> | null>(null);
   const [usage, setUsage] = useState<UsageResponse | null>(null);
@@ -1215,9 +1219,20 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
           в карточках той же сетки. Вход в план — из карточки, кнопка в шапке не нужна */}
       {quotaCards.length > 0 && (
         <>
-          <Lane title="Квоты подписок · израсходовано" />
+          <Lane title="Квоты подписок · израсходовано"
+            right={
+              <InlineSegmented<CardViewMode> value={cardView.mode} onChange={cardView.setMode} isMobile={isMobile}
+                options={[{ value: 'compact', label: 'Компактно' }, { value: 'full', label: 'Развёрнуто' }]} />
+            } />
           <div style={{ display: 'grid', gridTemplateColumns: qGrid.columns, gap: SP.sm }}>
-            {quotaCards.map(c => <ProviderCard key={c.key} data={c} />)}
+            {quotaCards.map(c => (
+              <ProviderCard key={c.key} data={{
+                ...c,
+                compact: cardView.mode === 'compact',
+                expanded: cardView.isExpanded(c.key),
+                onToggleExpanded: () => cardView.toggleExpanded(c.key),
+              }} />
+            ))}
           </div>
         </>
       )}

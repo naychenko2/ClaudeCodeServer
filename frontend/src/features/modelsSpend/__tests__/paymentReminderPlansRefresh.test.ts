@@ -133,6 +133,9 @@ beforeEach(() => {
 const roots: Root[] = [];
 async function renderScene(): Promise<Node> {
   installFakeDom();
+  // Сцена проверяет ПОЛНУЮ карточку (кнопки периода, секция оплаты): режим ленты по
+  // умолчанию compact (Ф3) — сеем full до монтирования
+  lsStore.set('spend-cards-mode', 'full');
   // Десктопная ветка полосы (не мобильная): полная ширина окна — как в paymentReminderRoleGate.test.ts
   (globalThis as { window: { innerWidth?: number } }).window.innerWidth = 1280;
   // Каталог — до монтирования: QuotasTab считает cliProviderKeys() один раз (useMemo [])

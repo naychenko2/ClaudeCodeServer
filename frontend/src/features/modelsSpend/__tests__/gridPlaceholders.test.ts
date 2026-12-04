@@ -24,6 +24,19 @@ import {
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
 
+// Окружение node не несёт localStorage: хук режима ленты (Ф3) читает ключи напрямую.
+// Сцена проверяет ПОЛНУЮ карточку (кошелёк, хинт-строки) — режим ленты по умолчанию
+// compact, сеем full до монтирования
+const { lsStore } = vi.hoisted(() => {
+  const lsStore = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => lsStore.get(k) ?? null,
+    setItem: (k: string, v: string) => { lsStore.set(k, String(v)); },
+    removeItem: (k: string) => { lsStore.delete(k); },
+  } as Storage);
+  return { lsStore };
+});
+
 vi.mock('../../../lib/offline', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../lib/offline')>();
   return { ...orig, request };
@@ -172,6 +185,7 @@ beforeEach(() => {
 const roots: Root[] = [];
 async function renderTab(): Promise<ReturnType<typeof mount>['container']> {
   installFakeDom();
+  lsStore.set('spend-cards-mode', 'full');
   (globalThis as { window: { innerWidth?: number } }).window.innerWidth = 1280;
   // Каталог — до монтирования: QuotasTab считает cliProviderKeys() один раз (useMemo [])
   await act(async () => { await loadModels(); });

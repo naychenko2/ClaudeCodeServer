@@ -3,17 +3,18 @@
 // в общую вью-модель (см. ProviderCardData); здесь — только размещение и общие
 // состояния: загрузка/ошибка/недоступно/готово. Поверхность — percent-окна и здоровье
 // FreeLLM; count-окна, тренд, кабинет, тариф и подписка-специфика — в раскрытии.
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type { CSSProperties, MouseEvent, ReactNode } from 'react';
-import { Check, ChevronRight, Copy, ExternalLink, RotateCw, Wallet } from 'lucide-react';
+import { AlertTriangle, Check, ChevronRight, Copy, ExternalLink, Info, RotateCw, Wallet } from 'lucide-react';
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { Button, Dot, IconButton } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { fmtReset } from '../../lib/rateLimit';
 import { COST_TIER_PILL } from '../../lib/costTiers';
-import { QuotaWindow, CountSegments, type QuotaWindowView } from './QuotaWindow';
+import { QuotaWindow, CountSegments, barTextTone, barTone, type QuotaWindowView } from './QuotaWindow';
 import { ProviderPaymentSection, type PaymentSectionSpec } from './ProviderPaymentSection';
 import { formatAmount, walletRoleText } from './plans';
+import { pickCompactBars, pickCompactNumbers, signalGuiltyKey, signalText, signalTone } from './compactCard';
 
 export interface PillSpec { label: string; tone: 'plain' | 'danger' | 'free' | 'warn' | 'info' | 'expensive' }
 
@@ -107,6 +108,13 @@ export interface ProviderCardData {
     grantedBalance?: number | null;
     weeklySpend?: number | null;
   } | null;
+  // === компактный режим (Ф3) ===
+  // Режим ленты: compact — карточка свёрнута (если не в множестве развёрнутых);
+  // expanded — эта карточка развёрнута (режим full или ключ в множестве устройства).
+  // onToggleExpanded — переключает развёрнутость карточки (хук useCardViewMode)
+  compact?: boolean;
+  expanded?: boolean;
+  onToggleExpanded?: () => void;
   // === раскрытие ===
   expandable: boolean;
   countWindows?: QuotaWindowView[];  // count-окна сегментами (провайдеры)
@@ -234,6 +242,140 @@ function CopyCommandButton({ cmd }: { cmd: string }) {
   );
 }
 
+// Свёрнутая карточка (Ф3, вариант «Г · Гибрид»): шапка — кнопка разворота, до двух
+// полосок, строка подписанных чисел, одна строка сигнала и кнопки только ненастроенных.
+// Тон (кромка, точка, плитка числа-виновника) — ТОЛЬКО из plan.signal.tone: пороги
+// серверные (Б1), фронт их не дублирует. Полоски и числа — чистый compactCard.ts.
+function CompactCard({ data }: { data: ProviderCardData }) {
+  const payment = data.payment;
+  const plan = payment?.plan ?? null;
+  const tone = signalTone(plan);
+  const bars = pickCompactBars({ windows: data.windows, payment });
+  const numbers = pickCompactNumbers({ windows: data.windows, payment, today: payment?.today ?? new Date() });
+  const signal = plan?.signal ?? null;
+  const signalBody = signalText(signal);
+  const guiltyKey = signalGuiltyKey(signal);
+  // Кромка: risk/warn — inset 3 px и рамка тона; info кромку НЕ красит (макет §«Компактный
+  // режим»: info — «требует внимания, но не срочности»)
+  const edge: CSSProperties = tone === 'risk'
+    ? { borderColor: C.dangerBorder, boxShadow: `inset 3px 0 0 0 ${C.danger}` }
+    : tone === 'warn'
+      ? { borderColor: C.warning, boxShadow: `inset 3px 0 0 0 ${C.warning}` }
+      : {};
+  const dotColor = tone === 'risk' ? C.danger : tone === 'warn' ? C.warning : tone === 'info' ? C.info : data.color;
+  // Кнопки только ненастроенных: «Настроить оплату» — модель оплаты известна и не выбрана;
+  // «Задать план» — подписка без плана (по ответу планов). При неизвестном режиме оплаты
+  // (ошибка настроек, modeKnown=false) кнопок нет вовсе
+  const showConfigure = !!payment?.modeKnown && payment.mode === null && !payment.billingFailed && !!payment.onConfigure;
+  const showNewPlan = !!payment?.modeKnown && payment.mode === 'subscription' && !!payment.plansKnown && !payment.plan && !!payment.onNewPlan;
+
+  return (
+    <div style={{ ...cardBase, ...edge, opacity: data.dim ? 0.55 : 1, minWidth: 0, overflow: 'hidden' }}>
+      {/* Шапка целиком — кнопка разворота: точка · имя · свежесть · шеврон. Из пилюль
+          не показывается ни одна; строка не ниже 40 px (тач-цель) */}
+      <button
+        type="button"
+        aria-expanded={false}
+        onClick={data.onToggleExpanded}
+        style={{
+          display: 'flex', alignItems: 'center', gap: 7, width: '100%', minHeight: 40,
+          background: 'none', border: 'none', padding: 0, font: 'inherit',
+          cursor: 'pointer', textAlign: 'left', color: 'inherit',
+        }}
+      >
+        <Dot color={dotColor} size={7} />
+        <span style={{ ...nameStyle, flex: '0 1 auto', minWidth: 80, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{data.name}</span>
+        {data.freshness && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: SP.xs, flexShrink: 0, fontSize: FS.xs, color: data.freshness.textTone ?? C.textMuted, whiteSpace: 'nowrap' }}>
+            {data.freshness.text}
+          </span>
+        )}
+        <span style={{ marginLeft: 'auto', flexShrink: 0, display: 'inline-flex', color: C.textMuted }}>
+          <ChevronRight size={15} strokeWidth={ICON_STROKE} />
+        </span>
+      </button>
+
+      {/* Полоски: подпись · шкала 8 px · значение моноширинным, одной сеткой 3 колонки.
+          Сверху более загруженная (порядок задал compactCard.pickCompactBars) */}
+      {bars.length > 0 && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(24px, 1fr) auto', gap: `${SP.xs}px ${SP.sm}px`, alignItems: 'center', marginTop: SP.xs }}>
+          {bars.map((b, i) => (
+            <Fragment key={i}>
+              <span style={{ fontSize: FS.xs, color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 120 }} title={b.label}>{b.label}</span>
+              {/* Шкала 8 px; риска темпа — только у лимита с периодом: вертикальная черта
+                  2×14 px в точке periodElapsedPct (сервер, Б1). Заливка правее риски —
+                  расход опережает время */}
+              <span style={{ position: 'relative', minWidth: 24 }}>
+                <span role="progressbar" aria-label={b.ariaLabel} aria-valuenow={b.pct} aria-valuemin={0} aria-valuemax={100}
+                  style={{ display: 'block', height: 8, borderRadius: 4, background: C.track, overflow: 'hidden' }}>
+                  <span style={{ display: 'block', width: `${Math.min(100, Math.max(2, b.pct))}%`, height: '100%', background: barTone(b.pct) }} />
+                </span>
+                {b.periodElapsedPct != null && (
+                  <span aria-hidden style={{
+                    position: 'absolute', top: -3, height: 14, width: 2, borderRadius: 1,
+                    left: `calc(${Math.min(100, Math.max(0, b.periodElapsedPct))}% - 1px)`,
+                    background: C.textHeading,
+                  }} />
+                )}
+              </span>
+              <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, fontWeight: 700, color: barTextTone(b.pct), whiteSpace: 'nowrap', textAlign: 'right' }}>{b.valueText}</span>
+            </Fragment>
+          ))}
+        </div>
+      )}
+
+      {/* Строка подписанных чисел — то, что не попало в полоски. Плитка числа-виновника
+          окрашена тоном сигнала (risk → danger, warn → warning) */}
+      {numbers.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: `${SP.xs}px ${SP.md}px`, marginTop: SP.sm }}>
+          {numbers.map(n => {
+            const guilty = guiltyKey != null && n.key === guiltyKey && tone !== 'info';
+            const guiltyBg = tone === 'risk' ? C.dangerBg : C.warningBg;
+            const guiltyFg = tone === 'risk' ? C.dangerText : C.warningText;
+            return (
+              <span key={n.key} style={{
+                display: 'inline-flex', alignItems: 'baseline', gap: SP.xs,
+                padding: guilty ? `1px ${SP.xs}px` : undefined,
+                borderRadius: guilty ? R.md : undefined,
+                background: guilty ? guiltyBg : undefined,
+              }}>
+                <span style={{ fontSize: FS.xs, color: C.textSecondary }}>{n.label}</span>
+                <span style={{ fontFamily: FONT.mono, fontSize: FS.sm, fontWeight: 600, color: guilty ? guiltyFg : C.textHeading }}>{n.text}</span>
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Одна строка сигнала под числами: текст собирает фронт по коду сервера */}
+      {signalBody && (
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: SP.xs, marginTop: SP.sm,
+          fontSize: FS.xs, fontWeight: 600,
+          color: tone === 'risk' ? C.dangerText : tone === 'warn' ? C.warningText : C.textSecondary,
+        }}>
+          {tone === 'info'
+            ? <Info size={12} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />
+            : <AlertTriangle size={12} strokeWidth={ICON_STROKE} style={{ flexShrink: 0 }} />}
+          {signalBody}
+        </div>
+      )}
+
+      {/* Кнопки только ненастроенных — больше в свёрнутой карточке действий нет */}
+      {(showConfigure || showNewPlan) && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: SP.sm, marginTop: SP.sm }}>
+          {showConfigure && (
+            <Button size="xs" variant="primary" onClick={payment!.onConfigure}>Настроить оплату</Button>
+          )}
+          {showNewPlan && (
+            <Button size="xs" variant="ghost" onClick={payment!.onNewPlan}>Задать план</Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ProviderCard({ data }: { data: ProviderCardData }) {
   const [open, setOpen] = useState(false);
   const [pressed, setPressed] = useState(false);
@@ -306,6 +448,12 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
   }
 
   // --- Готово ---
+  // Свёрнутый вид (Ф3): режим compact и карточка не в множестве развёрнутых — рисуется
+  // CompactCard; разворот возвращает ту же полную карточку (ниже), кнопка «Свернуть»
+  // в шапке сворачивает обратно
+  if (data.compact && !data.expanded && data.onToggleExpanded) {
+    return <CompactCard data={data} />;
+  }
   const clickable = data.expandable;
   const pointerProps = clickable ? {
     onPointerDown: () => setPressed(true),
@@ -364,6 +512,20 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
           {tierPill && <Pill tone={tierPill.tone}>{tierPill.label}</Pill>}
           {data.routingBadge && <RoutingPill tone={data.routingBadge.tone} label={data.routingBadge.label} />}
         </div>
+        {/* «Свернуть» (Ф3): карточка в компактном режиме развёрнута — кнопка сворачивает
+            её обратно; клик не должен заодно дёргать раскрытие полной карточки */}
+        {(() => {
+          const collapsible = !!data.compact && !!data.expanded && !!data.onToggleExpanded;
+          if (!collapsible) return null;
+          return (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexShrink: 0, marginLeft: 'auto' }}>
+              <Button size="xs" variant="ghost" ariaExpanded
+                onClick={e => { e.stopPropagation(); data.onToggleExpanded!(); }}>
+                Свернуть
+              </Button>
+            </div>
+          );
+        })()}
         {(data.freshness || clickable) && (
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexShrink: 0, marginLeft: 'auto' }}>
             {data.freshness && (
@@ -405,8 +567,11 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
       )}
 
       {/* Строка кошелька провайдера (макет, п.5 «Анатомии карточки»): сумма, свежесть и
-          роль кошелька — чтобы его не приняли за остаток подписки */}
-      {data.payment?.wallet && (
+          роль кошелька — чтобы его не приняли за остаток подписки. Хвост ревью Ф1 (п.2):
+          до ответа настроек (modeKnown=false) и при сбое (billingFailed) секция оплаты
+          вернула null, а роль кошелька при неизвестном режиме читается как «не остаток
+          подписки» — строку скрываем до ответа, а не подписываем вслепую */}
+      {data.payment?.wallet && data.payment.modeKnown && !data.payment.billingFailed && (
         <div
           onClick={e => e.stopPropagation()}
           style={{

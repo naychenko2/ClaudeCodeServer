@@ -58,21 +58,30 @@ if (typeof document !== 'undefined' && !document.getElementById('cc-feature-link
 // (тот же приём, что аватар идентичности и прежняя строка): раскладка и высота шапки
 // не растут. Вниз зона тянется на запас под блоком заголовка до низа тулбара (9 px),
 // остальное — вверх (FeatureChatSubtitle.MOBILE_ZONE_* того же размера).
+// lineHeight 1 обязателен: от строки «normal» (шрифт и запасной глиф «›») строка вырастала
+// выше соседней мета-строки проекта, и блок шапки связанного чата на 1280 был 78,5 вместо 76.
 const MOBILE_ROW_H = 16;
 const MOBILE_ZONE_BELOW = 9;
 const MOBILE_ZONE_ABOVE = TB.iconHitMobile - MOBILE_ROW_H - MOBILE_ZONE_BELOW;
 const DESKTOP_ZONE_ABOVE = (TB.iconHitMobile - FS.sm) / 2;
 
-const linkHit = (isMobile: boolean) => {
+const linkHit = (isMobile: boolean, padX = 0) => {
   const above = isMobile ? MOBILE_ZONE_ABOVE : DESKTOP_ZONE_ABOVE;
   const below = isMobile ? MOBILE_ZONE_BELOW : DESKTOP_ZONE_ABOVE;
   return {
-    padding: `${above}px 0 ${below}px`,
+    padding: `${above}px ${padX}px ${below}px`,
     margin: `-${above}px 0 -${below}px`,
     minHeight: TB.iconHitMobile,
     boxSizing: 'border-box' as const,
+    lineHeight: 1,
   };
 };
+
+// Тач-цель переключателя по ширине: текст «1/N ›» уже 40 px (≈23). Недостающее — горизонтальный
+// паддинг БЕЗ компенсирующего маргина: цель честно занимает свои 40 px, не заходит на соседнюю
+// ссылку (пересечений нет), а бюджет мета-строки (14 + текст + 44) её вмещает.
+const CYCLE_MIN_W = TB.iconHitMobile;
+const CYCLE_PAD_X = 8;
 
 export interface FeatureTitleData {
   // Имя фичи (keyChat.title) — шапка ставит его вместо имени чата.
@@ -253,7 +262,8 @@ export function FeatureChatCard({ sessionId, projectId, isMobile, onFocusCompose
           title={`Следующая фича: ${nextEntry.feature.title}`}
           onClick={() => setSel({ chatId: sessionId, idx: (idx + 1) % total })}
           style={{
-            ...linkHit(isMobile),
+            ...linkHit(isMobile, isMobile ? CYCLE_PAD_X : 0),
+            ...(isMobile ? { minWidth: CYCLE_MIN_W, justifyContent: 'center' } : null),
             display: 'inline-flex', alignItems: 'center', gap: SP.xxs, flexShrink: 0,
             border: 'none', background: 'none', cursor: 'pointer', appearance: 'none',
             font: 'inherit', color: C.textSecondary, fontSize: FS.xs,

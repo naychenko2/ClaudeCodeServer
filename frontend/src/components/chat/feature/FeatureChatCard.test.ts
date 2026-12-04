@@ -290,6 +290,23 @@ describe('FeatureChatCard: переключатель «1/N ›»', () => {
     expect(countTestId(c, 'feature-chat-link'), 'ссылей должна быть ровно одна').toBe(1);
   });
 
+  it('1280: строка кнопок ссылки и переключателя задана lineHeight 1 — блок шапки не вырастает выше мета-строки (78,5 → 76)', async () => {
+    seedTwo();
+    const c = await renderCard();
+    expect(styleOf(linkOf(c)!).lineHeight, 'ссылка без lineHeight 1').toBe('1');
+    expect(styleOf(findNodeByAttr(c, 'data-testid', 'feature-chat-cycle')!).lineHeight, 'переключатель без lineHeight 1').toBe('1');
+  });
+
+  it('390: цель переключателя ≥40×40 без компенсирующего горизонтального маргина (не заходит на ссылку)', async () => {
+    seedTwo();
+    const c = await renderCard({ isMobile: true });
+    const st = styleOf(findNodeByAttr(c, 'data-testid', 'feature-chat-cycle')!);
+    expect(parseFloat(st.minWidth), 'ширина цели ниже 40').toBeGreaterThanOrEqual(40);
+    expect(parseFloat(st.minHeight), 'высота цели ниже 40').toBeGreaterThanOrEqual(40);
+    expect(st.margin.split(' ')[1], 'горизонтальный маргин наложит цель на соседа').toBe('0');
+    expect(st.padding.split(' ')[1], 'ширину цели нечем набрать').toBe('8px');
+  });
+
   it('в ключевом чате переключателя нет: имя закреплено за фичей, вторичные связи его не подменяют', async () => {
     seedIndex(
       [feat({ featureId: 'f1', title: 'Ключевая фича', keyChat: { chatId: 's-me', featureId: 'f1', title: 'Ключевая фича', source: 'start' }, ...indexProgress }),

@@ -1663,7 +1663,12 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // Доступное имя стека перечисляет участников (Д5: их имена не занимают заголовок);
   // цель — не меньше TB.iconHitMobile даже с компактным аватаром.
   const participantsStack = (avatarSize: number) => participants && participants.length > 1 ? (
-    <div style={{ position: 'relative', flexShrink: 0 }} onClick={e => e.stopPropagation()}>
+    // Вертикальный маргин возвращает ряду разницу между тач-целью кнопки (minHeight 40) и видимым
+    // стеком (аватар + рамка 2×2): в строку тулбара обёртка вносит только видимую высоту, как
+    // аватар персоны (identity). Без этого цель 40 при бюджете содержимого мобильной шапки
+    // 39 px (56 − паддинги 16 − кромка 1) раздувала шапку группы до 57 (дефект 43063f0a).
+    // Сама кнопка остаётся 40 px: цель не уменьшается, маргин влияет только на раскладку.
+    <div style={{ position: 'relative', flexShrink: 0, marginTop: -Math.max(0, (TB.iconHitMobile - (avatarSize + 4)) / 2), marginBottom: -Math.max(0, (TB.iconHitMobile - (avatarSize + 4)) / 2) }} onClick={e => e.stopPropagation()}>
       <button
         type="button"
         onClick={e => { e.stopPropagation(); setParticipantsOpen(o => !o); }}
@@ -2856,8 +2861,13 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         // Высота полной шапки чата (не колонки стены) — 76 px по утверждённому макету
         // V4/V5 (TB.heightDesktop + SP.xl): две строки с воздухом, без переноса.
         // Мобильная и планшетная ветки остаются своими (56, см. Toolbar.tsx).
+        // Телефон (isMobile): высота держится жёстко, а не minHeight — тач-цели внутри
+        // (переключатель 40, «Назад» 40, стек группы) стоят вплотную к бюджету содержимого,
+        // и любой субпиксельный излишек (индикатор хода, стек группы) давал 57 вместо 56
+        // (дефект 43063f0a). overflow не трогаем: содержимое не обрезается, а цели остаются
+        // 40 px и центрируются. minHeight Toolbar'а остаётся — тест 56 живой.
         ...(isCompact
-          ? { flexWrap: 'nowrap' as const }
+          ? { flexWrap: 'nowrap' as const, ...(isMobile ? { height: TB.heightMobile } : null) }
           : { flexWrap: 'wrap' as const, height: 'auto', minHeight: compact ? TB.heightDesktop : TB.heightDesktop + SP.xl, padding: `6px ${TB.padX}px` }),
         // Без строки контекста тулбар — последний элемент шапки и якорь абсолютной кромки.
         // С позиционирующим тулбаром работают только anchor-меню (position:fixed на rect

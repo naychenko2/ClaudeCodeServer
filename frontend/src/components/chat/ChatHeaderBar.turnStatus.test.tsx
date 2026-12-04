@@ -394,6 +394,21 @@ describe('V5+: мета — проект в обеих ширинах, перс�
     act(() => { h.root.unmount(); });
   });
 
+  it('высота шапки группы (дефект 43063f0a): обёртка стека вносит в ряд только видимую высоту, цель остаётся 40', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 390;
+    const p1 = { id: 'per-k', name: 'Кира', scope: 'project', projectId: 'p-turn' } as Persona;
+    const p2 = { id: 'per-e', name: 'Егор', scope: 'project', projectId: 'p-turn' } as Persona;
+    const h = header({ project, participants: [p1, p2], isMobile: true });
+    const btn = mustNode(findNodeByAttr(h.container, 'aria-label', 'Участники чата: Кира, Егор'), 'стек — кнопка');
+    // Кнопка 40 px — тач-цель не уменьшена
+    expect(btn.style.minHeight).toBe('40px');
+    // Видимый стек = аватар 24 + рамка 2×2 = 28 → обёртка гасит 12 px (по 6 сверху и снизу)
+    const wrap = mustNode(btn.parentNode as typeof btn | null, 'обёртка стека');
+    expect(wrap.style.marginTop, 'верх: 40 − 28 пополам').toBe('-6px');
+    expect(wrap.style.marginBottom, 'низ: 40 − 28 пополам').toBe('-6px');
+    act(() => { h.root.unmount(); });
+  });
+
   it('аватар персоны на мобиле: тач-цель 40×40 достроена паддингом, визуальный аватар 28 (возврат R-Ф1)', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const h = header({ project, persona: projectPersona, isMobile: true });
@@ -684,6 +699,22 @@ describe('Мобильная шапка: одна строка при видим
     expect(root.style.position, 'тулбар — якорь кромки').toBe('relative');
     expect(findAll(edgeWrap, 'feature-edge').length, 'строка фичи внутри кромки').toBe(1);
     act(() => { h.root.unmount(); });
+  });
+
+  it('к5.5 · телефон: высота шапки жёстко 56 при живом ходе (дефект 43063f0a), планшет — по-прежнему minHeight', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 390;
+    const live = header({ isMobile: true, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    const root = toolbarRoot(live.container);
+    expect(root.style.height, 'при ходе высота 56, а не 57').toBe('56px');
+    expect(root.style.minHeight, 'minHeight Toolbar\'а не тронут').toBe('56px');
+    act(() => { live.root.unmount(); });
+    const idle = header({ isMobile: true });
+    expect(toolbarRoot(idle.container).style.height, 'и без хода 56').toBe('56px');
+    act(() => { idle.root.unmount(); });
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 800;
+    const tablet = header({ isMobile: false });
+    expect(toolbarRoot(tablet.container).style.height, 'планшет жёсткой высоты не получает').not.toBe('56px');
+    act(() => { tablet.root.unmount(); });
   });
 
   it('к5.2 · обычный чат, 360, Ctx видима: второй строки нет; индикатор хода сохранён', () => {

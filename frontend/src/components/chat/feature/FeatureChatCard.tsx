@@ -78,8 +78,9 @@ const linkHit = (isMobile: boolean, padX = 0) => {
 };
 
 // Тач-цель переключателя по ширине: текст «1/N ›» уже 40 px (≈23). Недостающее — горизонтальный
-// паддинг БЕЗ компенсирующего маргина: цель честно занимает свои 40 px, не заходит на соседнюю
-// ссылку (пересечений нет), а бюджет мета-строки (14 + текст + 44) её вмещает.
+// паддинг БЕЗ компенсирующего маргина: цель честно занимает свои 40 px и не заходит на соседнюю
+// ссылку (пересечений нет). Пара целей в мета-строке — 40 (ссылка) + 40 (переключатель): слот
+// держит эти 80 px, а имя ссылки при тесноте уступает — обрезается многоточием.
 const CYCLE_MIN_W = TB.iconHitMobile;
 const CYCLE_PAD_X = 8;
 
@@ -230,8 +231,10 @@ export function FeatureChatCard({ sessionId, projectId, isMobile, onFocusCompose
       data-testid="feature-chat-link-slot"
       onClick={stop}
       onKeyDown={stopKey}
+      // Мин-ширина слота на мобиле — сумма целей, а не 0: иначе ссылка сжимается ниже 40
+      // (дефект e99741fa: 27,4 при переключателе 40). Уступает имя ссылки, не цель.
       style={isMobile
-        ? { display: 'inline-flex', alignItems: 'flex-start', height: MOBILE_ROW_H, minWidth: 0 }
+        ? { display: 'inline-flex', alignItems: 'flex-start', height: MOBILE_ROW_H, minWidth: canSwitch ? CYCLE_MIN_W * 2 : CYCLE_MIN_W }
         : { display: 'inline-flex', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}
     >
       <button
@@ -243,10 +246,15 @@ export function FeatureChatCard({ sessionId, projectId, isMobile, onFocusCompose
         title={model.title}
         onClick={onOpen}
         style={{
+          // font — ДО spread: shorthand font включает line-height и сбрасывает его;
+          // lineHeight:1 из linkHit обязан примениться ПОСЛЕ (дефект 1c63b3de:
+          // в бандле lineHeight:1 был, computed — normal).
+          font: 'inherit',
           ...linkHit(isMobile),
-          display: 'inline-flex', alignItems: 'center', gap: SP.xs, minWidth: 0, maxWidth: '100%',
+          display: 'inline-flex', alignItems: 'center', gap: SP.xs,
+          minWidth: isMobile ? TB.iconHitMobile : 0, maxWidth: '100%',
           border: 'none', background: 'none', cursor: 'pointer',
-          appearance: 'none', font: 'inherit', color: C.textSecondary, fontSize: isMobile ? FS.xs : FS.sm,
+          appearance: 'none', color: C.textSecondary, fontSize: isMobile ? FS.xs : FS.sm,
         }}
       >
         <Diamond aria-hidden size={12} strokeWidth={1.5} style={{ flexShrink: 0 }} />
@@ -262,11 +270,13 @@ export function FeatureChatCard({ sessionId, projectId, isMobile, onFocusCompose
           title={`Следующая фича: ${nextEntry.feature.title}`}
           onClick={() => setSel({ chatId: sessionId, idx: (idx + 1) % total })}
           style={{
+            // Порядок тот же, что у ссылки: font сбрасывает line-height, поэтому он до spread.
+            font: 'inherit',
             ...linkHit(isMobile, isMobile ? CYCLE_PAD_X : 0),
             ...(isMobile ? { minWidth: CYCLE_MIN_W, justifyContent: 'center' } : null),
             display: 'inline-flex', alignItems: 'center', gap: SP.xxs, flexShrink: 0,
             border: 'none', background: 'none', cursor: 'pointer', appearance: 'none',
-            font: 'inherit', color: C.textSecondary, fontSize: FS.xs,
+            color: C.textSecondary, fontSize: FS.xs,
           }}
         >
           {`${idx + 1}/${total} ›`}

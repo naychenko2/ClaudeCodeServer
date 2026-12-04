@@ -1829,7 +1829,10 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     if (feature?.metaLink) {
       const ml = feature.metaLink;
       cands.push({
-        key: 'feature', prio: 2, w: 14 + textW(ml.title, fs) + (ml.hasCycle ? 44 : 0), say: ml.title,
+        // Ширина пары целей: ссылка не уже 40 (имя обрезается), переключатель — свои 40.
+        key: 'feature', prio: 2,
+        w: Math.max(TB.iconHitMobile, 14 + textW(ml.title, fs)) + (ml.hasCycle ? TB.iconHitMobile : 0),
+        say: ml.title,
         node: ml.node,
       });
     }
@@ -1854,7 +1857,10 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     // ряду длинный заголовок задачи выдавливал чипы и резался на 220px
     if (origin) cands.push({
       key: 'origin', prio: 1, w: isCompact ? 26 : 60,
-      node: <ChatOriginBadge origin={origin} compact iconOnly={isCompact} style={{ flexShrink: 0, maxWidth: 260 }} />,
+      // lineHeight — только в шапке: у общего бейджа 1.5 × 11 px + паддинг 2 = 18,5 держал
+      // мета-строку выше 16 и блок шапки 78,5 вместо 76 (дефект 1c63b3de). 1.25 × 11 + 2 = 15,75.
+      // Сам ChatOriginBadge общий (список чатов, панель артефактов) и не меняется.
+      node: <ChatOriginBadge origin={origin} compact iconOnly={isCompact} style={{ flexShrink: 0, maxWidth: 260, lineHeight: 1.25 }} />,
     });
     // .md-агент чата — лёгкая пометка: цветная точка + имя (не персона-блок)
     if (agent && !persona && !isGroup) cands.push({

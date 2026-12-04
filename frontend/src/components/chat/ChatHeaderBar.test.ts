@@ -22,6 +22,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { setThemeMode } from '../../lib/themeMode';
 import { ChatHeaderBar } from './ChatHeaderBar';
+import { ChatOriginBadge } from '../ChatOriginBadge';
 import { agentDotColor } from '../AgentSelector';
 import { C } from '../../lib/design';
 import { __test as backNav } from '../../lib/featureBackNav';
@@ -346,6 +347,28 @@ describe('V5+: заголовок — имя чата, мета — данные
     expect(plain, 'нет видимой меты — нет второй строки').not.toContain('data-testid="chat-meta"');
     // живой (неархивный) чат метки «В архиве» не получает
     expect(render({ session: { ...session, name: 'Живой чат' }, project })).not.toContain('В архиве');
+  });
+
+  // Дефект 1c63b3de: бейдж происхождения с общей строкой 1.5 × 11 + паддинг 2 = 18,5
+  // держал мета-строку чата исполнителя выше 16, и блок шапки на 1280 был 78,5 вместо 76.
+  // Правка — только в шапке (style поверх общего бейджа); сам ChatOriginBadge не меняется.
+  // Тест считает ИТОГОВЫЙ бокс бейджа из его же inline-стиля: убрать lineHeight в шапке —
+  // красный (18,5 > 16), поменять общий бейдж — красный второй проверкой.
+  it('бейдж происхождения в шапке не выше 16 px, общий бейдж не тронут (78,5 → 76)', () => {
+    const html = render({ session: { ...session, name: 'Чат исполнителя', origin: 'task', taskId: 't-none' } as Session });
+    const st = /<span style="([^"]*)"[^>]*aria-label="Задача/.exec(html)?.[1];
+    expect(st, 'бейджа происхождения в мета-строке нет').toBeTruthy();
+    const num = (prop: string) => parseFloat(new RegExp(`${prop}:([0-9.]+)`).exec(st!)?.[1] ?? 'NaN');
+    const fs = num('font-size');
+    const lh = num('line-height');
+    const padY = parseFloat(/(?:^|;)padding:([0-9.]+)px/.exec(st!)?.[1] ?? 'NaN');
+    expect(Number.isFinite(fs) && Number.isFinite(lh) && Number.isFinite(padY), `не разобрал стиль бейджа: ${st}`).toBe(true);
+    const box = lh * fs + padY * 2;
+    expect(box, `мета-строка вырастет до ${box} px вместо 16`).toBeLessThanOrEqual(16);
+    const shared = renderToStaticMarkup(createElement(ChatOriginBadge, {
+      origin: { kind: 'task', label: 'Задача', shortLabel: 'Задача', tone: 'info' },
+    }));
+    expect(shared, 'общий ChatOriginBadge изменён — затронуты список чатов и панель артефактов').toContain('line-height:1.5');
   });
 });
 

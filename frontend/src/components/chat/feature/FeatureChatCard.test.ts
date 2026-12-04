@@ -290,9 +290,29 @@ describe('FeatureChatCard: переключатель «1/N ›»', () => {
     expect(countTestId(c, 'feature-chat-link'), 'ссылей должна быть ровно одна').toBe(1);
   });
 
-  it('1280: строка кнопок ссылки и переключателя задана lineHeight 1 — блок шапки не вырастает выше мета-строки (78,5 → 76)', async () => {
+  // Итоговый line-height так, как его применит браузер: shorthand font выводится в
+  // longhands и СБРАСЫВАЕТ line-height. В fakeDom shorthand не раскрывается, поэтому
+  // итог собираем сами по порядку ключей объекта style — он же порядок присвоений.
+  function cssLineHeight(style: Record<string, unknown>): string | undefined {
+    let lh: string | undefined;
+    for (const [k, v] of Object.entries(style)) {
+      if (k === 'font') lh = undefined;
+      else if (k === 'lineHeight') lh = String(v);
+    }
+    return lh;
+  }
+
+  it('1280: lineHeight 1 доживает до рендера — font: inherit стоит ДО него и не сбрасывает строку (78,5 → 76)', async () => {
     seedTwo();
     const c = await renderCard();
+    const linkStyle = reactProps(linkOf(c)!)!.style as Record<string, unknown>;
+    const cycleStyle = reactProps(findNodeByAttr(c, 'data-testid', 'feature-chat-cycle')!)!.style as Record<string, unknown>;
+    // font обязателен обеим кнопкам (наследование шрифта), но shorthand не должен
+    // стоять после lineHeight: именно возврат порядка и покраснит тест.
+    expect(Object.keys(linkStyle), 'font ссылки потерян').toContain('font');
+    expect(Object.keys(cycleStyle), 'font переключателя потерян').toContain('font');
+    expect(cssLineHeight(linkStyle), 'font: inherit после lineHeight сбрасывает строку ссылки в normal').toBe('1');
+    expect(cssLineHeight(cycleStyle), 'font: inherit после lineHeight сбрасывает строку переключателя в normal').toBe('1');
     expect(styleOf(linkOf(c)!).lineHeight, 'ссылка без lineHeight 1').toBe('1');
     expect(styleOf(findNodeByAttr(c, 'data-testid', 'feature-chat-cycle')!).lineHeight, 'переключатель без lineHeight 1').toBe('1');
   });
@@ -305,6 +325,11 @@ describe('FeatureChatCard: переключатель «1/N ›»', () => {
     expect(parseFloat(st.minHeight), 'высота цели ниже 40').toBeGreaterThanOrEqual(40);
     expect(st.margin.split(' ')[1], 'горизонтальный маргин наложит цель на соседа').toBe('0');
     expect(st.padding.split(' ')[1], 'ширину цели нечем набрать').toBe('8px');
+    // Вторая цель — ссылка — тоже не уже 40 (дефект e99741fa: 27,4), пара целиком 80:
+    // слот не даёт сжать ссылку, уступает только имя (обрезается многоточием).
+    expect(parseFloat(styleOf(linkOf(c)!).minWidth), 'цель ссылки ниже 40').toBeGreaterThanOrEqual(40);
+    const slot = styleOf(findNodeByAttr(c, 'data-testid', 'feature-chat-link-slot')!);
+    expect(parseFloat(slot.minWidth), 'слот уже пары целей — ссылка сожмётся').toBeGreaterThanOrEqual(80);
   });
 
   it('в ключевом чате переключателя нет: имя закреплено за фичей, вторичные связи его не подменяют', async () => {

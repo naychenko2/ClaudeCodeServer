@@ -379,6 +379,14 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
         </div>
       )}
 
+      {/* Сброс исчерпанного окна (провайдеры) — когда именно отпустит. Сразу под окнами,
+          а не в самом низу: под блоком оплаты строку не находили */}
+      {exhausted && data.exhaustedResetAt && (
+        <div style={{ marginTop: 6, fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted }}>
+          сброс {fmtReset(data.exhaustedResetAt ?? undefined)}
+        </div>
+      )}
+
       {/* Волна 2: режим оплаты платного провайдера — под основными данными, после
           разделителя (макет «Г · Волна 2», «Откуда открывается настройка»). Клик
           внутри блока не раскрывает карточку */}
@@ -463,12 +471,6 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
         </div>
       )}
 
-      {/* Сброс исчерпанного окна (провайдеры) — когда именно отпустит */}
-      {exhausted && data.exhaustedResetAt && (
-        <div style={{ marginTop: 6, fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted }}>
-          сброс {fmtReset(data.exhaustedResetAt ?? undefined)}
-        </div>
-      )}
     </div>
   );
 }

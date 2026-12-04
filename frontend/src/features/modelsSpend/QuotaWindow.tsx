@@ -9,6 +9,7 @@
 // percent без доли (подписка «в пределах нормы») — без шкалы, значение sans/muted.
 import type { ProviderQuotaWindow } from '../../types';
 import { C, FONT, FS, SP } from '../../lib/design';
+import { fmtReset, fmtResetShort } from '../../lib/rateLimit';
 
 // Тон шкалы по израсходованной доле (тот же порог, что на экране «Использование»)
 export const barTone = (used: number) => (used >= 90 ? C.danger : used >= 70 ? C.warning : C.success);
@@ -91,6 +92,11 @@ const valueStyle: React.CSSProperties = {
 // sans/muted без minWidth, иначе разорвёт ряд моно-значений («в пределах нормы»
 // рядом с «78%» уезжало бы и ломало выравнивание). Формулировка та же, что у
 // UsageWidget.WindowRow — язык у продукта один.
+const resetStyle: React.CSSProperties = {
+  flexShrink: 0, minWidth: 56, textAlign: 'right', whiteSpace: 'nowrap',
+  fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted,
+};
+
 const calmValueStyle: React.CSSProperties = {
   flexShrink: 0, textAlign: 'right',
   fontFamily: FONT.sans, fontSize: FS.xs, color: C.textMuted,
@@ -143,6 +149,7 @@ export function QuotaWindow({ w, dim, labelWidth = 64 }: { w: QuotaWindowView; d
   // minWidth дорожки страхует от схлопывания в ноль на 320px при длинном значении
   const hasBar = w.kind !== 'count' && w.kind !== 'alive' && w.usedPct !== null;
   const pct = w.usedPct;
+  const resetShort = fmtResetShort(w.resetsAt);
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm }} title={consumedTitle(w)}>
       <span style={{ ...labelStyle, width: labelWidth }} title={w.label}>{w.label}</span>
@@ -161,6 +168,13 @@ export function QuotaWindow({ w, dim, labelWidth = 64 }: { w: QuotaWindowView; d
         <span style={{ flex: 1 }} />
       )}
       <span style={calmValue ? calmValueStyle : { ...valueStyle, color }}>{w.valueText}</span>
+      {/* Сколько ждать до сброса окна — коротко; полная дата в подсказке. Колонка
+          фиксированной ширины, чтобы шкалы соседних окон стояли ровно */}
+      {resetShort && (
+        <span style={resetStyle} title={`Сброс ${fmtReset(w.resetsAt ?? undefined)}`}>
+          ↻ {resetShort}
+        </span>
+      )}
     </div>
   );
 }

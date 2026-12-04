@@ -365,3 +365,20 @@ export function fmtReset(resetsAt?: string): string {
     ? `в ${hhmm}`
     : `${d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}, ${hhmm}`;
 }
+
+// Короткий остаток до сброса окна для строки квоты: «45м», «3ч 20м», «2д 11ч»; прошло — «скоро».
+// Пусто — срока нет или не разобрать. Полную дату даёт fmtReset (подсказка строки)
+export function fmtResetShort(resetsAt?: string | null, now: number = Date.now()): string {
+  if (!resetsAt) return '';
+  const t = new Date(resetsAt).getTime();
+  if (isNaN(t)) return '';
+  const diff = t - now;
+  if (diff <= 0) return 'скоро';
+  const totalMin = Math.max(1, Math.floor(diff / 60_000));
+  const d = Math.floor(totalMin / 1440);
+  const h = Math.floor((totalMin % 1440) / 60);
+  const m = totalMin % 60;
+  if (d > 0) return h > 0 ? `${d}д ${h}ч` : `${d}д`;
+  if (h > 0) return m > 0 ? `${h}ч ${m}м` : `${h}ч`;
+  return `${m}м`;
+}

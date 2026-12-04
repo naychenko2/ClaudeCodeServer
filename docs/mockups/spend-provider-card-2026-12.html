@@ -228,6 +228,22 @@ button:disabled,input:disabled,select:disabled { cursor:not-allowed; opacity:.6 
 .c-cta { margin-top:var(--sm); display:flex; justify-content:space-between; align-items:center; gap:var(--sm); flex-wrap:wrap }
 [data-view="360"] .c-cta .btn { width:100% }
 
+/* Гибрид: полоски (окна, лимит с риской темпа) + строка подписанных чисел */
+.hb { display:grid; grid-template-columns:auto minmax(var(--xxl),1fr) auto; gap:var(--xs) var(--sm); align-items:center; margin-top:var(--sm); font-size:var(--fs-xs) }
+.hb-row { display:contents }
+.hb-row > span:first-child { color:var(--c-text-secondary); white-space:nowrap }
+.hb-row strong { font:700 var(--fs-xs)/1 var(--mono); text-align:right; white-space:nowrap }
+.hb-row[data-tone="warn"] strong { color:var(--c-warning-text) } .hb-row[data-tone="risk"] strong { color:var(--c-danger-text) }
+.hb-row[data-tone="warn"] .track i { background:var(--c-warning) } .hb-row[data-tone="risk"] .track i { background:var(--c-danger) }
+.hb-row .track { position:relative; overflow:visible; height:8px }
+.hb-row .track i { border-radius:var(--xs) }
+.tick { position:absolute; top:-3px; bottom:-3px; width:2px; margin-left:-1px; border-radius:var(--xxs); background:var(--c-text-heading) }
+.hb-facts { display:flex; flex-wrap:wrap; gap:var(--xxs) var(--md); margin-top:var(--xs); font-size:var(--fs-xs); color:var(--c-text-secondary) }
+.hb-facts b { font:600 var(--label)/1.4 var(--mono); color:var(--c-text-heading); margin-left:var(--xs) }
+.hb-facts [data-tone="warn"] b { color:var(--c-warning-text) } .hb-facts [data-tone="risk"] b { color:var(--c-danger-text) }
+.hb-key { display:flex; align-items:center; gap:var(--xs); font-size:var(--fs-xs); color:var(--c-text-muted) }
+.hb-key i { display:inline-block; width:2px; height:10px; border-radius:var(--xxs); background:var(--c-text-heading) }
+
 /* Notice / пусто / скелет */
 .notice { display:grid; gap:var(--sm); justify-items:start; padding:var(--md) var(--lg); border-radius:var(--r-xl); border:1px solid var(--c-border); background:var(--c-bg-card) }
 .notice[data-tone="risk"] { background:var(--c-danger-bg); border-color:var(--c-danger-border) }
@@ -300,7 +316,8 @@ body[data-sheet="true"] .actions,body[data-sheet="true"] .dlg-more { grid-templa
       <option value="full">Развёрнуто</option>
     </select></label>
     <label>Вариант компактной <select id="compact-variant">
-      <option value="b">Б · Плитки (рек.)</option>
+      <option value="h">Г · Гибрид (рек.)</option>
+      <option value="b">Б · Плитки</option>
       <option value="a">А · Строка</option>
       <option value="c">В · Шкалы</option>
     </select></label>
@@ -414,11 +431,11 @@ const P={
 const COMPACT={
   claudeMax:{m:[['Оплата','18 дек'],['Сумма','$200/мес']]},
   claudePro:{m:[],cta:'Задать план',ctaText:'План не задан'},
-  glm:{m:[['Лимит','38 / 60 млн','warn'],['Оплата','3 янв']],bar:['Лимит',63,'warn'],alert:['risk','Лимит кончится 27 дек — за 7 дней до оплаты']},
-  deepseek:{m:[['Остаток','$14,20','warn'],['Хватит до','≈ 9 дек','warn']],bar:['Лимит $50',72,'warn'],alert:['warn','Лимит кончится через ~5 дней']},
+  glm:{m:[['Лимит','38 / 60 млн','warn'],['Оплата','3 янв']],bar:['Лимит',63,'warn',45,'38 / 60 млн'],alert:['risk','Лимит кончится 27 дек — за 7 дней до оплаты']},
+  deepseek:{m:[['Остаток','$14,20','warn'],['Хватит до','≈ 9 дек','warn']],bar:['Лимит $50',72,'warn',null,'$35,80 / $50'],alert:['warn','Лимит кончится через ~5 дней']},
   kimi:{m:[],cta:'Настроить оплату',ctaText:'Оплата не настроена',primary:true},
   deepseekWallet:{m:[['Баланс','$23,10'],['Хватит до','≈ 12 янв']]},
-  openrouterSub:{m:[['Лимит','32%'],['Оплата','20 дек']],bar:['Лимит $20',32,'ok']},
+  openrouterSub:{m:[['Лимит','32%'],['Оплата','20 дек']],bar:['Лимит $20',32,'ok',50,'$6,40 / $20']},
   mistral:{m:[['Остаток','$8,00','warn'],['Хватит до','≈ 11 дек']],alert:['warn','Остаток устарел: вводили 6 дней назад']},
   orphanKey:{m:[['Оплата','12 дек'],['Сумма','$15/мес']],alert:['info','Выбыл из каталога — только чтение']},
   orphanSnap:{m:[['Оплата','25 дек'],['Сумма','$150/мес']],alert:['info','Окна квоты пока не пришли']},
@@ -451,6 +468,15 @@ function compactHtml(id,p,admin){
   const alertTone=sig&&sig[0]!=='info'?sig[0]:'';
   let body='';
   if(v==='a') body=metrics.length?`<p class="c-line">${metrics.map(([l,val,t])=>`<span ${t?`data-tone="${t}"`:''}>${h(l)} ${h(val)}</span>`).join('<i>·</i>')}</p>`:'';
+  else if(v==='h'){
+    // Гибрид: до двух полосок (лимит плана важнее второго окна) + строка подписанных чисел
+    const planBar=payOk&&c.bar?c.bar:null;
+    const wins=p.windows.slice().sort((a,b)=>b[1]-a[1]).slice(0,planBar?1:2).map(w=>[w[0],w[1],w[1]>=90?'risk':w[1]>=80?'warn':'ok',null,w[1]+'%']);
+    const bars=[...wins,...(planBar?[planBar]:[])].sort((a,b)=>b[1]-a[1]);
+    const facts=payOk?c.m.filter(([l])=>!/Лимит/.test(l)):[];
+    body=(bars.length?`<div class="hb">${bars.map(([n,val,t,tick,txt])=>`<div class="hb-row" data-tone="${t}"><span>${h(n)}</span><div class="track" role="progressbar" aria-label="${h(n)}${tick!=null?`, прошло ${tick}% периода`:''}" aria-valuenow="${val}" aria-valuemin="0" aria-valuemax="100"><i style="width:${val}%"></i>${tick!=null?`<span class="tick" style="left:${tick}%" aria-hidden="true"></span>`:''}</div><strong>${h(txt||val+'%')}</strong></div>`).join('')}</div>`:'')
+      +(facts.length?`<p class="hb-facts">${facts.map(([l,val,t])=>`<span ${t?`data-tone="${t}"`:''}>${h(l)}<b>${h(val)}</b></span>`).join('')}</p>`:'');
+  }
   else if(v==='b') body=metrics.length?`<div class="c-tiles">${metrics.map(([l,val,t])=>`<div class="c-tile" ${t?`data-tone="${t}"`:''}><span>${h(l)}</span><b>${h(val)}</b></div>`).join('')}</div>`:'';
   else {
     const bars=[...p.windows.slice().sort((a,b)=>b[1]-a[1]).slice(0,2).map(w=>[w[0],w[1],w[1]>=90?'risk':w[1]>=80?'warn':'ok']),...(payOk&&c.bar?[c.bar]:[])].slice(0,2);
@@ -469,7 +495,7 @@ function compactHtml(id,p,admin){
 
 /* Кейсы: что на экране и что объяснить */
 const CASES={
-  'all':{cards:['claudeCrit','claudeMax','glm','deepseek','mistral','openrouterSub','kimi','claudePro','orphanKey'],note:'<b>Обзор.</b> Все провайдеры в компактном виде — так вкладка выглядит по умолчанию. Тревожные карточки видно сразу: цветная кромка, цветная плитка с числом и одна строка сигнала. Кнопки есть только у ненастроенных. Нажмите на заголовок карточки — она развернётся во всю секцию оплаты с действиями.'},
+  'all':{cards:['claudeCrit','claudeMax','glm','deepseek','mistral','openrouterSub','kimi','claudePro','orphanKey'],note:'<b>Обзор.</b> Все провайдеры в компактном виде — так вкладка выглядит по умолчанию. Тревожные карточки видно сразу: цветная кромка, цветная полоска или число и одна строка сигнала. В гибриде на полоске лимита стоит риска «сколько прошло периода». Кнопки есть только у ненастроенных. Нажмите на заголовок карточки — она развернётся во всю секцию оплаты с действиями.'},
   '1':{cards:['claudeMax','claudePro'],note:'<b>Кейс 1.</b> Подписка Claude: окна квоты наверху, ниже — секция оплаты из QuotaPlanBlock: дата, сумма, средняя загрузка, график окна, вердикт с основанием. Второй аккаунт без плана: «План не задан» и «Задать план».',open:'claudeMax'},
   '2':{cards:['glm','openrouterSub'],note:'<b>Кейс 2.</b> Подписка не-Claude: дата и сумма, лимит за период и прогноз, когда он кончится относительно даты оплаты. Ручной остаток показан с датой фиксации.',open:'glm'},
   '3':{cards:['deepseek'],note:'<b>Кейс 3.</b> По расходу: даты оплаты нет; лимит с даты начала, остаток и прогноз исчерпания.',fork:'account',open:'deepseek'},
@@ -575,7 +601,8 @@ function render(){
     const cards=c.cards.flatMap(id=>splitAccounts(id,P[id])).map(([id,p])=>cardHtml(id,p,admin)).join('');
     const usageNotice=load==='usage-err'?`<div class="notice" data-tone="warn" role="alert" style="margin-bottom:var(--sm)"><strong>Квоты не обновились</strong><span class="meta">Показываем последний снимок. Оплата и прогнозы считаются отдельно и актуальны.</span><button class="btn ghost sm" data-act="retry">Обновить</button></div>`:'';
     const reqNotice=$('#density').value==='compact'&&admin&&(load==='plans-err'||load==='billing-err')?`<div class="notice" data-tone="risk" role="alert" style="margin-bottom:var(--sm)"><strong>${load==='plans-err'?'Планы не загрузились':'Модели оплаты не загрузились'}</strong><span class="meta">Окна квоты актуальны; даты оплаты и прогнозы покажем после повтора.</span><button class="btn ghost sm" data-act="retry">Повторить</button></div>`:'';
-    body=usageNotice+reqNotice+`<div class="grid">${cards}</div>`;
+    const key=$('#density').value==='compact'&&$('#compact-variant').value==='h'&&admin?`<p class="hb-key" style="margin-bottom:var(--sm)"><i aria-hidden="true"></i>сколько прошло периода оплаты — заливка правее риски: тратите быстрее, чем идёт время</p>`:'';
+    body=usageNotice+reqNotice+key+`<div class="grid">${cards}</div>`;
   }
   $('#screen').innerHTML=`<div class="handle"></div><h2>Модели и расход</h2><nav class="tabs" aria-label="Разделы"><span>Модели</span><span aria-current="page">Расход</span><span>Внешние сервисы</span></nav>${head}${chips}${body}`;
 }

@@ -319,6 +319,12 @@ export function PlanEditorDialog({ open, candidates, existing, today, onClose, o
         if (l <= 0) e.limit = 'Лимит должен быть больше нуля';
         else if (unit !== 'money' && !Number.isInteger(l)) e.limit = 'Токены и запросы — целые числа';
       }
+      // Серверный остаток (баланс/расчётный), показанный в поле и не тронутый человеком, —
+      // не ручной снимок: в тело он не едет (planUpsertBody шлёт null), даты у него нет,
+      // и проверки ручного ввода к нему не применяются
+      const shownServerRemaining = !!editing && editing.remainingSource !== 'manual'
+        && remaining === initial.remaining && remainingDate === initial.remainingDate;
+      if (shownServerRemaining) return e;
       const r = parseNum(remaining);
       if (r === undefined) e.remaining = 'Остаток должен быть числом';
       else if (r !== null) {

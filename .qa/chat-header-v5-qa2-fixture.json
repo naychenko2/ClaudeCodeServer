@@ -1,0 +1,52 @@
+{
+  "projectId": "8968f19f-61e1-46af-b20a-bafbc830a8b1",
+  "keyChats": {
+    "run": "a0366376-5cfe-40b0-87f0-ba33684c8f86",
+    "closed_part": "a84555af-9bf2-45a3-86ee-77c2054e504f",
+    "closed_zero": "3deecf56-7026-4e42-a43b-3af7489bf625",
+    "closed_none": "cc5d9274-0d24-4b4a-b514-1f2ce2f089bf",
+    "merged": "516266be-a1f8-4c81-9073-8c2a4095d27d",
+    "merge_pending": "3c1eceeb-358d-4f5f-976f-5a6e8c6870f9",
+    "paused": "71798e66-f6ff-476e-9e6d-97e155327154",
+    "wait": "2afdbbe1-974e-4500-abde-c7e7c217a402"
+  },
+  "relChatId": "c9665d14-3864-4b73-ab8a-531cfd91f251",
+  "switchChatId": "207a0989-69bb-415f-b5c3-ffd0df422cb3",
+  "ordinaryChatId": "256769a5-b69d-498d-ace2-39edcd78210e",
+  "personaChatId": "91fcf77c-3523-48f3-8245-20c14823de2b",
+  "groupChatId": "f993f851-7c7e-4391-be50-49401ecc3fbd",
+  "personaIds": [
+    "ade55358-c1bb-41d7-a074-bb56689c71de",
+    "f8b48d65-84a6-4953-afd5-ee54c244725e"
+  ],
+  "extraPersonaId": "9342cffa-683f-4efe-b27b-af3d64ca74aa",
+  "ids": {
+    "run": "3cddb8e7-c7cc-463c-99f2-e723a608c28f",
+    "run_s1": "69602916-590d-4b57-91fd-d2608f182f80",
+    "sw1": "c020ccbf-0905-4070-a253-6806e310a308",
+    "sw1_s1": "466a403b-cf37-40b9-a995-a92a3f80bd1b",
+    "sw2": "0f4249f7-eba0-4bd6-9939-43c2fe7cf36b",
+    "sw2_s1": "675f2f26-9cae-4d80-8050-8aff7a4ff25f",
+    "closed_part": "069dcb70-b5d6-41db-a008-8dffaf9d8c45",
+    "closed_part_s1": "ae14d981-a236-4673-bd39-b3d1a9766686",
+    "closed_part_r1": "8394ce8b-4793-4266-9fff-802eeb7a6b05",
+    "closed_part_s2": "23048b36-b62f-427b-b43b-cfc21805386c",
+    "closed_zero": "df4fb7ba-bb37-4ad1-aa2e-a31d249371ab",
+    "closed_zero_s1": "ef36a73a-0fb2-4b91-b0b3-a156d46d1b00",
+    "closed_none": "433c966b-2a2b-4204-abc1-4625cc44e4eb",
+    "merged": "bb41908c-6147-4010-b337-b3321cc720ed",
+    "merged_s1": "cf294085-b43e-49c7-a56f-bf211765d1ba",
+    "merged_r1": "1d18d081-376b-44c7-a22f-383d900945e3",
+    "merged_f": "8b4eac06-7833-4325-b790-002a0bcf8cc8",
+    "merged_m": "1fdf9abc-1042-40e5-add8-eb8c4beabc5d",
+    "merge_pending": "edaa29b7-9399-405a-b218-38435d969238",
+    "merge_pending_s1": "38282ca3-7957-4de2-a6ea-f057e08f87d7",
+    "merge_pending_r1": "154ad872-9db8-4f0b-9c2a-33d912ca5e1d",
+    "merge_pending_f": "b7672591-d0c4-44ae-9c07-ba8dded8782b",
+    "paused": "eec8e156-5af8-4e9d-bcea-3ac60d04dbdb",
+    "paused_s1": "b383badb-9135-47a8-b3e1-185ee1952be7",
+    "wait": "15420c99-e8e6-4976-b824-3cde7cc020d9",
+    "wait_s1": "fef6659f-126b-4e44-a5e1-977694aebd79"
+  },
+  "dataDir": "/home/an/Sources/ClaudeCodeServer-chat-header-v5/backend/ClaudeHomeServer/bin/Debug/net10.0/data"
+}

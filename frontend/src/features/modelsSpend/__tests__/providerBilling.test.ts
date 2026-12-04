@@ -472,7 +472,7 @@ describe('Ф4 c3: 409 — ни одной записи, «Перечитать»
     expect(calls(BILLING_URL), '«Перечитать» не перечитало срез').toBe(getsBefore + 1);
   });
 
-  it('409 на PUT плана после успеха настройки: ровно одна попытка, повторного запроса нет', async () => {
+  it('409 на PUT плана после успеха настройки: текст говорит «модель сохранена, план не записан», ровно одна попытка, повторного запроса нет', async () => {
     const c = await sceneConfigured({ plan: { remainingSource: 'manual', remaining: 40, remainingAsOf: '2026-11-20' } });
     await openFromConfigured(c);
     clickByText(c, 'Сменить');
@@ -491,7 +491,10 @@ describe('Ф4 c3: 409 — ни одной записи, «Перечитать»
 
     plansPutGates[0].reject(httpErr(409, 'billing_conflict'));
     await settle();
-    expect(joined(c), '409 не назван').toContain('Мы ничего не записали');
+    // Настройка уже записана — текст конфликта не может утверждать «ничего не записали»
+    expect(joined(c), '409 на плане не назван').toContain('Модель оплаты сохранена, план не записан');
+    expect(joined(c), '409 на плане врёт о записанной настройке').not.toContain('Мы ничего не записали');
+    expect(joined(c), 'тело Notice не говорит правду о записи').toContain('модель оплаты уже сохранена, план не записан');
     expect(plansPutGates.length, '409 на плане вызвал автоповтор').toBe(1);
     expect(joined(c), 'подтверждение висит после 409').not.toContain('Сменить модель оплаты?');
   });

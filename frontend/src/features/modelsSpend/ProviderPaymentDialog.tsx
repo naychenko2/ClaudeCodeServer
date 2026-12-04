@@ -3,8 +3,9 @@
 // «Подписка»/«По расходу», выбор ничего не пишет) и шаг 2 «Условия» (поля режима).
 // У подписки Claude шаг 1 пропускается — режим зафиксирован. Запись последовательная:
 // при смене сохранённого режима сначала PUT /usage/provider-billing/{key}, затем PUT
-// /usage/plans/... с modelUpdatedAt = updatedAt из ответа настройки. При 409 на любом
-// шаге — ни одной записи, «Перечитать», автоповтора нет.
+// /usage/plans/... с modelUpdatedAt = updatedAt из ответа настройки. При 409 —
+// «Перечитать», автоповтора нет; текст конфликта честный: 409 на настройке — «ничего
+// не записали», 409 на плане после успеха настройки — «модель сохранена, план нет».
 //
 // «Удалить план» живёт здесь; «Оплачено — новый период» остаётся на карточке
 // (решение Андрея, развилка 6 макета). Единицы шага 2 — ровно allowedUnits из ответа
@@ -46,8 +47,12 @@ const UNIT_SUFFIX: Record<PlanUnit, string> = { money: '$', tokens: 'токен�
 // RUB зарезервирован (тот же список, что в планах), в первой версии не предлагается
 const CURRENCIES = [{ value: 'USD', label: 'USD ($)' }];
 
-// 409 на любом шаге записи: чужая правка не перезаписывается вслепую, автоповтора нет
+// 409 до записи (на настройке или удалении): чужая правка не перезаписывается вслепую,
+// автоповтора нет — и ничего не записано
 const CONFLICT_TEXT = 'Модель или план изменились. Пока диалог был открыт, условия поменяли в другой вкладке. Мы ничего не записали — перечитайте данные и подтвердите заново.';
+// 409 на плане ПОСЛЕ успешной записи настройки: настройка уже записана, поэтому текст
+// не утверждает «ничего не записали» (вердикт R-Ф4)
+const CONFLICT_PARTIAL_TEXT = 'Модель или план изменились. Пока диалог был открыт, условия поменяли в другой вкладке. Модель оплаты сохранена, план не записан — перечитайте данные и подтвердите заново.';
 
 // '' → null (не задано); число → число; иначе undefined — не читается (тело и validate)
 function parseNum(v: string): number | null | undefined {
@@ -157,7 +162,9 @@ export function ProviderPaymentDialog({ open, slice, plans, candidates, today, o
 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState('');
-  const [conflict, setConflict] = useState(false);
+  // Вариант конфликта: 'nothing' — 409 до записи (настройка или удаление),
+  // 'partial' — 409 на плане после успешной записи настройки
+  const [conflict, setConflict] = useState<'' | 'nothing' | 'partial'>('');
   const [saving, setSaving] = useState<'' | 'save' | 'delete'>('');
   const [confirmChange, setConfirmChange] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -265,13 +272,15 @@ export function ProviderPaymentDialog({ open, slice, plans, candidates, today, o
   };
 
   // Порядок записи при смене режима: provider-billing → ответ даёт updatedAt модели →
-  // plans с modelUpdatedAt = этот updatedAt. 409 на любом шаге — ни одной записи,
-  // подтверждение закрывается (хвост 0f993786), автоповтора нет
+  // plans с modelUpdatedAt = этот updatedAt. 409 — подтверждение закрывается (хвост
+  // 0f993786), автоповтора нет; текст конфликта зависит от того, успела ли записаться
+  // настройка (billingWritten): «ничего не записали» — только если не успела
   const runSave = async () => {
     const gen = modeGenRef.current;
+    let billingWritten = false;
     setSaving('save');
     setFormError('');
-    setConflict(false);
+    setConflict('');
     try {
       let modelVersion = editing?.modelVersion ?? candidate?.modelVersion ?? null;
       let effModel = savedModel;
@@ -280,6 +289,7 @@ export function ProviderPaymentDialog({ open, slice, plans, candidates, today, o
         // Устаревший ответ (режим сменили снова) — не применяется к новой форме
         if (modeGenRef.current !== gen) return;
         onAppliedBilling(fresh);
+        billingWritten = true;
         modelVersion = (fresh.providers ?? []).find(r => r.key === open.key)?.updatedAt ?? null;
         effModel = chosen;
       }
@@ -292,7 +302,7 @@ export function ProviderPaymentDialog({ open, slice, plans, candidates, today, o
       const err = e as Error & { status?: number; body?: { error?: string } };
       if (err.status === 403) { onForbidden(); onClose(); return; }
       if (err.status === 409) {
-        setConflict(true);
+        setConflict(billingWritten ? 'partial' : 'nothing');
         setConfirmChange(false);
         setConfirmDelete(false);
         return;
@@ -308,7 +318,7 @@ export function ProviderPaymentDialog({ open, slice, plans, candidates, today, o
   const runDelete = async () => {
     setSaving('delete');
     setFormError('');
-    setConflict(false);
+    setConflict('');
     try {
       const resp = await spendApi.plans.remove(open.kind, open.key, {
         updatedAt: editing?.updatedAt ?? null,
@@ -320,7 +330,7 @@ export function ProviderPaymentDialog({ open, slice, plans, candidates, today, o
       const err = e as Error & { status?: number; body?: { error?: string } };
       if (err.status === 403) { onForbidden(); onClose(); return; }
       if (err.status === 409) {
-        setConflict(true);
+        setConflict('nothing');
         setConfirmChange(false);
         setConfirmDelete(false);
         return;
@@ -659,10 +669,13 @@ export function ProviderPaymentDialog({ open, slice, plans, candidates, today, o
       >
         {conflict && (
           <Notice
-            tone="danger" icon={AlertTriangle} title={CONFLICT_TEXT}
+            tone="danger" icon={AlertTriangle}
+            title={conflict === 'partial' ? CONFLICT_PARTIAL_TEXT : CONFLICT_TEXT}
             action={<Button size="sm" onClick={onReload}>Перечитать</Button>}
           >
-            Введённое осталось в форме — ничего не записано.
+            {conflict === 'partial'
+              ? 'Введённое осталось в форме — модель оплаты уже сохранена, план не записан.'
+              : 'Введённое осталось в форме — ничего не записано.'}
           </Notice>
         )}
         {formError && (

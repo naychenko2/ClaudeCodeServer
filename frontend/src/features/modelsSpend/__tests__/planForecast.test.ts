@@ -3,7 +3,7 @@ import {
   applyPlanResult, forecastSummary, formatDate, formatAmount, formatPaymentDate, formatPct,
   formatResetDate, FORECAST_NOTE, isEmptyProvidersState, planForCard, planTone, planVerdict, PLANS_INITIAL,
   quotaCardGrid, QUOTA_NOTE, rateBasisLabel, remainingSourceLabel, shouldLoadPlans, shouldStackProviderRow,
-  splitPlansByKind, windowAxis, windowForecastView,
+  windowAxis, windowForecastView,
 } from '../plans';
 import { MOBILE_MAX } from '../../../lib/breakpoints';
 import type { PlanCandidateDto, PlanForecastDto, PlansResponse, WindowForecastDto } from '../../spend/types';
@@ -282,25 +282,11 @@ const plansResp = (over: Partial<PlansResponse> = {}): PlansResponse => ({
   ...over,
 });
 
-describe('splitPlansByKind — строка попадает ровно в одну группу', () => {
-  it('провайдер — только в providerPlans, подписки — только в subscriptionPlans', () => {
-    const s = splitPlansByKind(plansResp());
-    expect(s.providerPlans.map(p => p.key)).toEqual(['deepseek']);
-    expect(s.subscriptionPlans.map(p => p.key)).toEqual(['max5x', 'work']);
-    expect(s.candidates).toHaveLength(1);
-  });
-
-  it('пустой ответ — пустые группы, без падения', () => {
-    const s = splitPlansByKind({ analyticsAvailable: false, plans: [], candidates: [] });
-    expect(s.providerPlans).toEqual([]);
-    expect(s.subscriptionPlans).toEqual([]);
-  });
-});
-
 describe('planForCard — соединение карточки квоты только по точному ключу', () => {
+  const subPlans = () => plansResp().plans.filter(p => p.kind !== 'provider');
+
   it('находит план по точному ключу аккаунта', () => {
-    const s = splitPlansByKind(plansResp());
-    expect(planForCard(s.subscriptionPlans, 'max5x')?.key).toBe('max5x');
+    expect(planForCard(subPlans(), 'max5x')?.key).toBe('max5x');
   });
 
   it('не соединяет по отображаемому имени: displayName «max5x» не даёт плана ключу «max5x»', () => {
@@ -309,8 +295,7 @@ describe('planForCard — соединение карточки квоты то�
   });
 
   it('ключа нет среди планов подписки — undefined (карточка «без плана»)', () => {
-    const s = splitPlansByKind(plansResp());
-    expect(planForCard(s.subscriptionPlans, 'kimi')).toBeUndefined();
+    expect(planForCard(subPlans(), 'kimi')).toBeUndefined();
   });
 });
 
@@ -375,15 +360,19 @@ describe('applyPlanResult — устаревший ответ и 403', () => {
   });
 });
 
-describe('isEmptyProvidersState — ранний возврат не скрывает планы', () => {
-  const emptyPool = { isAdmin: true, hasAny: false, quotaCards: 0, moneyTiles: 0 };
+describe('isEmptyProvidersState — ранний возврат не скрывает карточки сетки (Ф2)', () => {
+  const emptyPool = { isAdmin: true, hasAny: false, quotaCards: 0, walletCards: 0 };
 
   it('при пустых провайдерах и непустых планах/кандидатах ранний возврат не срабатывает', () => {
     expect(isEmptyProvidersState({ ...emptyPool, plansLoaded: true, providerPlans: 1, candidates: 0 })).toBe(false);
     expect(isEmptyProvidersState({ ...emptyPool, plansLoaded: true, providerPlans: 0, candidates: 1 })).toBe(false);
   });
 
-  it('админу до ответа о планах экран не показываем: состояние запроса видно в полосе', () => {
+  it('карточка кошелька денежного провайдера держит экран от раннего возврата', () => {
+    expect(isEmptyProvidersState({ ...emptyPool, walletCards: 1, plansLoaded: true, providerPlans: 0, candidates: 0 })).toBe(false);
+  });
+
+  it('админу до ответа о планах экран не показываем: заглушек ещё нет, карточку не помечаем', () => {
     expect(isEmptyProvidersState({ ...emptyPool, plansLoaded: false, providerPlans: 0, candidates: 0 })).toBe(false);
   });
 

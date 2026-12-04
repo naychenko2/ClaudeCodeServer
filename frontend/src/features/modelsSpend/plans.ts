@@ -446,38 +446,56 @@ export function quotaCardGrid(width: number): QuotaGridLayout {
     : { columns: 'minmax(0, 1fr)', tiles: 1 };
 }
 
-// === Разложение плана (инвариант «один план ровно в одном месте») ===
+// === Заглушки сетки карточек (Ф2) ===
+// Список карточек и заглушек — производная от трёх срезов (/usage, /usage/plans,
+// /usage/provider-billing): собственного состояния и своих запросов нет. До ответа
+// планов (plansKnown=false) заглушек нет и ни одна карточка не помечается «без
+// плана»; ошибка планов не превращает заглушки в пустоту: applyPlanResult при сбое
+// сохраняет прочитанный срез, и список перестраивается из него же
 
-export interface SplitPlans {
+export type GridPlaceholderKind = 'orphanPlan' | 'noSnapshots' | 'candidate';
+
+export interface GridPlaceholder {
+  kind: GridPlaceholderKind;
+  key: string;
+  name: string;
+  // orphanPlan / noSnapshots: план, ради которого заглушка нужна (только чтение + «Удалить план»)
+  plan: PlanForecastDto | null;
+  // candidate: кандидат подписки без карточки («Задать план»)
+  candidate: PlanCandidateDto | null;
+}
+
+// Список заглушек сетки карточек:
+// • orphanPlan — план провайдера без карточки его провайдера (ключ выбыл из каталога):
+//   пунктирная «Провайдер недоступен», только чтение + «Удалить план»;
+// • noSnapshots — план подписки без снимков квоты: карточка «Нет снимков квоты.»
+//   и та же секция оплаты;
+// • candidate — кандидат подписки без карточки (пустой пул): пунктирная с «Задать план».
+// До ответа планов список пуст: карточку не помечаем «без плана» раньше ответа
+export function gridPlaceholders(opts: {
+  plansKnown: boolean;
   providerPlans: PlanForecastDto[];
   subscriptionPlans: PlanForecastDto[];
   candidates: PlanCandidateDto[];
-}
-
-// Разбор по kind: план провайдера живёт только в полосе «Планы провайдеров», план
-// подписки — только в карточке своей квоты. Строка попадает ровно в одну группу;
-// кандидатов разрез несёт тем же ответом, отдельного запроса нет
-export function splitPlansByKind(resp: PlansResponse): SplitPlans {
-  const providerPlans: PlanForecastDto[] = [];
-  const subscriptionPlans: PlanForecastDto[] = [];
-  for (const p of resp.plans ?? []) (p.kind === 'provider' ? providerPlans : subscriptionPlans).push(p);
-  return { providerPlans, subscriptionPlans, candidates: resp.candidates ?? [] };
-}
-
-// Порядок полосы «Планы провайдеров»: дата оплаты по возрастанию, затем имя. Строки
-// без даты (план её не несёт) — после дат: порядок строится по существующим датам,
-// выдуманной даты нет
-export function sortPlansByPayment(list: PlanForecastDto[]): PlanForecastDto[] {
-  return [...list].sort((a, b) => {
-    const da = a.nextPaymentDate ?? '';
-    const db = b.nextPaymentDate ?? '';
-    if (da !== db) {
-      if (!da) return 1;
-      if (!db) return -1;
-      return da < db ? -1 : 1;
-    }
-    return a.displayName.localeCompare(b.displayName, 'ru');
-  });
+  // есть ли у провайдера плана карточка в сетке — по ключу ПРОВАЙДЕРА (план и модель
+  // оплаты общие на провайдера, карточки — на аккаунт: «opencode-go#1» и «#2» — один план)
+  hasProviderCard: (plan: PlanForecastDto) => boolean;
+  // есть ли у подписки карточка — по точному ключу аккаунта (карточки живут в
+  // usage.subscriptions; displayName — отображаемый текст, не идентификатор)
+  hasSubCard: (key: string) => boolean;
+}): GridPlaceholder[] {
+  if (!opts.plansKnown) return [];
+  const out: GridPlaceholder[] = [];
+  for (const p of opts.providerPlans) {
+    if (!opts.hasProviderCard(p)) out.push({ kind: 'orphanPlan', key: p.key, name: p.displayName, plan: p, candidate: null });
+  }
+  for (const p of opts.subscriptionPlans) {
+    if (!opts.hasSubCard(p.key)) out.push({ kind: 'noSnapshots', key: p.key, name: p.displayName, plan: p, candidate: null });
+  }
+  for (const c of opts.candidates) {
+    if (c.kind === 'subscription' && !opts.hasSubCard(c.key)) out.push({ kind: 'candidate', key: c.key, name: c.displayName, plan: null, candidate: c });
+  }
+  return out;
 }
 
 // Соединение плана подписки с карточкой квоты — только по точному ключу аккаунта.
@@ -587,20 +605,21 @@ export function billingCardModeText(row: ProviderBillingRowDto | undefined): str
 
 // === Ранний возврат пустой вкладки ===
 
-// «Ни один провайдер не подключён» не должен скрывать «Планы провайдеров» или
-// кандидата claude при пустом пуле: админскому экран не показываем, пока планы не
-// ответили (их состояние видно в собственной полосе), и только по ответу — если нет
-// ни планов, ни кандидатов. Не-админу экран прежний: планов у него нет по построению
+// «Ни один провайдер не подключён» не должен скрывать карточки сетки (Ф2): ни
+// карточку квоты, ни карточку кошелька денежного провайдера, ни осиротевший план,
+// ни кандидата подписки. Админскому экран не показываем, пока планы не ответили
+// (до ответа заглушек нет и карточку не помечаем «без плана»), и только по ответу —
+// если сетка пуста. Не-админу экран прежний: планов у него нет по построению
 export function isEmptyProvidersState(opts: {
   isAdmin: boolean;
   hasAny: boolean;
   quotaCards: number;
-  moneyTiles: number;
+  walletCards: number;
   plansLoaded: boolean;
   providerPlans: number;
   candidates: number;
 }): boolean {
-  if (opts.hasAny || opts.quotaCards > 0 || opts.moneyTiles > 0) return false;
+  if (opts.hasAny || opts.quotaCards > 0 || opts.walletCards > 0) return false;
   if (!opts.isAdmin) return true;
   if (!opts.plansLoaded) return false;
   return opts.providerPlans === 0 && opts.candidates === 0;

@@ -66,7 +66,7 @@ export interface ProviderCardData {
   // Ценовой класс провайдера (free | cheap | expensive) — с бэка (/api/models,
   // costTier). null/неизвестный — пилюли класса нет.
   costTier?: string | null;
-  dim?: boolean;            // притушение: данные устарели при ошибке сводки (как MoneyTile при stale)
+  dim?: boolean;            // притушение: данные устарели при ошибке сводки
   retryAt?: number | null;
   onRetry: () => void;
   // === state === 'ready' ===
@@ -95,6 +95,18 @@ export interface ProviderCardData {
   // Не-админу не передаётся вовсе; план уже соединён с карточкой (planForCard /
   // providerPlanForCard в QuotasTab). Строка кошелька — из того же пропа.
   payment?: PaymentSectionSpec;
+  // Пунктирная карточка-заглушка (Ф2): план провайдера без карточки его провайдера,
+  // кандидат подписки без карточки. Только чтение: действий сверх секции оплаты нет
+  dashed?: boolean;
+  // Денежный провайдер (Ф2): детали кошелька из снятой плитки «Деньги» — предел
+  // ключа, подарочная часть, недельный расход, ссылка пополнения. Рядом с кабинетом
+  // в раскрытии: ничего из плитки не теряется молча
+  money?: {
+    topupUrl?: string;
+    keyLimit?: { remaining: number; total: number } | null;
+    grantedBalance?: number | null;
+    weeklySpend?: number | null;
+  } | null;
   // === раскрытие ===
   expandable: boolean;
   countWindows?: QuotaWindowView[];  // count-окна сегментами (провайдеры)
@@ -310,6 +322,10 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
   const freeNamed = data.pills.some(p => p.label === COST_TIER_PILL.free);
   const tierPill = freeNamed ? null : costTierPill(data.costTier);
   const hasCountTrend = !data.countWindows || data.countWindows.length === 0;
+  // Денежный провайдер (Ф2): предел ключа «низкий» при остатке ≤20% или <1$ —
+  // правило прежней плитки «Деньги», тон текста несёт тревогу
+  const keyLimit = data.money?.keyLimit;
+  const keyLimitLow = !!keyLimit && (keyLimit.remaining / Math.max(0.0001, keyLimit.total) <= 0.2 || keyLimit.remaining < 1);
 
   return (
     <div
@@ -318,9 +334,12 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
       {...pointerProps}
       style={{
         ...cardBase,
+        // Пунктирная заглушка (Ф2): рамка C.dashed вместо сплошной — карточка есть,
+        // но данных провайдера за ней нет
+        borderStyle: data.dashed ? 'dashed' : 'solid',
         background: pressed ? C.bgSelected : C.bgWhite,
         cursor: clickable ? 'pointer' : 'default',
-        borderColor: exhausted ? C.warning : C.border,
+        borderColor: exhausted ? C.warning : data.dashed ? C.dashed : C.border,
         opacity: data.dim ? 0.55 : 1,
         // Карточка живёт в grid-колонке: без этого её содержимое (шапка с пилюлями,
         // ряды окон) диктует ширину и выносит колонку за пределы модалки
@@ -465,6 +484,34 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
               <div style={{ fontSize: FS.xs, color: C.textSecondary }}>Расход окна во времени</div>
               <Sparkline points={data.trend} />
             </>
+          )}
+          {/* Денежный провайдер (Ф2): предел ключа, подарочная часть, недельный расход
+              и ссылка пополнения — рядом с кабинетом. Это то, что показывала снятая
+              плитка «Деньги»: факты не теряются при переезде в карточку */}
+          {data.money && (
+            <div style={{ display: 'grid', gap: SP.xs, fontSize: FS.xs }}>
+              {keyLimit && (
+                <span style={{ color: keyLimitLow ? C.dangerText : C.textMuted }}>
+                  Лимит ключа: осталось {formatAmount(keyLimit.remaining, { unit: 'money' })} из {formatAmount(keyLimit.total, { unit: 'money' })}
+                </span>
+              )}
+              {data.money.grantedBalance != null && data.money.grantedBalance > 0 && (
+                <span style={{ color: C.textMuted }}>
+                  Из них {formatAmount(data.money.grantedBalance, { unit: 'money' })} подарочных
+                </span>
+              )}
+              {data.money.weeklySpend != null && (
+                <span style={{ color: C.textMuted }}>
+                  Расход за неделю: {formatAmount(data.money.weeklySpend, { unit: 'money' })}
+                </span>
+              )}
+              {data.money.topupUrl && (
+                <a href={data.money.topupUrl} target="_blank" rel="noreferrer"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: FS.xs, color: C.accent, textDecoration: 'none' }}>
+                  Пополнить <ExternalLink size={12} strokeWidth={ICON_STROKE} />
+                </a>
+              )}
+            </div>
           )}
           {data.cabinetUrl && (
             <a href={data.cabinetUrl} target="_blank" rel="noreferrer"

@@ -1,6 +1,7 @@
 // Вкладка «Квоты и деньги» раздела «Модели и расход» (макет docs/mockups/models-spend-v3.html §1).
-// KPI-лента → переход в аналитику → карточки квот → денежные балансы (админ) → все провайдеры.
-// Состояния §4: скелетон, ошибка-баннер, протухшие данные, пусто, недоступная/исчерпанная квота.
+// KPI-лента → переход в аналитику → единая сетка карточек (квоты, кошельки, заглушки планов)
+// → все провайдеры. Состояния §4: скелетон, ошибка-баннер, протухшие данные, пусто,
+// недоступная/исчерпанная квота.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { AlertTriangle, ArrowUpCircle, ExternalLink } from 'lucide-react';
@@ -34,14 +35,13 @@ import { ProviderCard } from './ProviderCard';
 import type { FreshnessSpec, PillSpec, ProviderCardData, UnavailableModelRow } from './ProviderCard';
 import { parseQuotaWindow, type QuotaWindowView } from './QuotaWindow';
 import { BalanceChip, type BalanceChipData } from './BalanceChip';
-import { ProviderPlansLane } from './ProviderPlansLane';
 import { PlanEditorDialog } from './PlanEditorDialog';
 import type { PlanOpen } from './PlanEditorDialog';
 import { ProviderBillingDialog } from './ProviderBillingDialog';
 import type { BillingOpen } from './ProviderBillingDialog';
 import {
-  applyBillingResult, applyPlanResult, BILLING_INITIAL, isEmptyProvidersState,
-  planForCard, PLANS_INITIAL, providerPlanForCard, quotaCardGrid, shouldLoadPlans, splitPlansByKind,
+  applyBillingResult, applyPlanResult, BILLING_INITIAL, gridPlaceholders, isEmptyProvidersState,
+  planForCard, PLANS_INITIAL, providerPlanForCard, quotaCardGrid, shouldLoadPlans,
 } from './plans';
 import type { BillingUiState, PlansUiState } from './plans';
 import { applyClosePeriod, closePeriodErrorText, closePeriodToast } from './paymentReminder';
@@ -73,8 +73,6 @@ const isStale = (iso?: string | null) => {
   const t = new Date(iso).getTime();
   return !isNaN(t) && Date.now() - t > STALE_MS;
 };
-const money = (c: number) => (c < 0.01 ? c.toFixed(4) : c < 1 ? c.toFixed(3) : c.toFixed(2));
-
 const TOPUP_URL: Record<string, string> = {
   deepseek: 'https://platform.deepseek.com/top_up',
   openrouter: 'https://openrouter.ai/settings/credits',
@@ -121,74 +119,6 @@ function Lane({ title, hint, right }: { title: string; hint?: string; right?: Re
         {hint && <div style={{ marginTop: 2, fontSize: FS.xs, color: C.textMuted }}>{hint}</div>}
       </div>
       {right}
-    </div>
-  );
-}
-
-// === Денежная плитка (.mtile) — только админ ===
-interface MoneyTileData {
-  key: string; name: string; color: string;
-  amount: number; asOf?: string | null;
-  grantedBalance?: number | null;
-  keyLimit?: { remaining: number; total: number } | null;
-  spend?: { daily: number; weekly: number; monthly: number } | null;
-  topupUrl?: string;
-}
-function MoneyTile({ d, stale }: { d: MoneyTileData; stale: boolean }) {
-  // Предел ключа: осталось ≤20% ИЛИ <1$ → .low (dangerBg/border)
-  const limit = d.keyLimit;
-  const limitLow = limit && (limit.remaining / Math.max(0.0001, limit.total) <= 0.2 || limit.remaining < 1);
-  const low = !!limitLow;
-  const limitUsed = limit ? Math.min(100, Math.max(0, (1 - limit.remaining / Math.max(0.0001, limit.total)) * 100)) : null;
-
-  const actionUrl = d.topupUrl ?? CABINET_URL[d.key];
-  const actionLabel = limit ? 'поднять лимит ↗' : d.topupUrl ? 'пополнить ↗' : actionUrl ? `кабинет ${d.name} ↗` : null;
-
-  return (
-    <div style={{
-      flex: '1 1 190px', minWidth: 170, maxWidth: 360,
-      background: low ? C.dangerBg : C.bgCard, border: `1px solid ${low ? C.dangerBorder : C.border}`,
-      borderRadius: R.xl, padding: `${SP.md}px ${SP.lg}px`, opacity: stale ? 0.55 : 1,
-    }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: SP.sm, marginBottom: 4 }}>
-        <Dot color={d.color} size={9} />
-        <span style={{ flex: 1, fontSize: FS.base, fontWeight: 600, color: C.textHeading }}>{d.name}</span>
-        {d.asOf && (
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: SP.xs, fontSize: FS.xs, color: stale ? C.warningText : C.textMuted, whiteSpace: 'nowrap' }}>
-            <Dot color={stale ? C.warning : C.success} size={6} />
-            {stale ? `на ${fmtClock(d.asOf)}` : fmtAgo(d.asOf)}
-          </span>
-        )}
-      </div>
-      <div style={{ fontFamily: FONT.mono, fontSize: FS.h2, fontWeight: 700, color: low ? C.dangerText : C.textHeading }}>
-        <span style={{ fontSize: FS.lg, color: C.textMuted }}>$</span>{money(d.amount)}
-      </div>
-      <div style={{ marginTop: 3, fontSize: FS.xs, color: C.textMuted }}>
-        {limit
-          ? `осталось из $${money(limit.total)} лимита ключа`
-          : `баланс${d.grantedBalance ? ` · из них $${money(d.grantedBalance)} подарочных` : ''}`}
-      </div>
-      {/* Шкала лимита ключа (только когда есть предел) */}
-      {limitUsed !== null && (
-        <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: SP.sm }}>
-          <span style={{ flex: 1, display: 'block', height: 6, borderRadius: 3, background: C.track, overflow: 'hidden' }}>
-            <span style={{ display: 'block', width: `${Math.max(2, limitUsed)}%`, height: '100%', background: limitLow ? C.danger : C.warning }} />
-          </span>
-        </div>
-      )}
-      {/* Расход по данным провайдера */}
-      {d.spend && (
-        <div style={{ marginTop: 8, fontSize: FS.sm, color: C.textSecondary }}>
-          ${money(d.spend.weekly)} расход за неделю
-          {d.key === 'openrouter' && <span style={{ marginLeft: 4, fontSize: FS.xs, color: C.textMuted }}>по данным OpenRouter</span>}
-        </div>
-      )}
-      {actionUrl && actionLabel && (
-        <a href={actionUrl} target="_blank" rel="noreferrer"
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginTop: 8, fontSize: FS.xs, color: C.accent, textDecoration: 'none' }}>
-          {actionLabel.replace(' ↗', '')} <ExternalLink size={12} strokeWidth={ICON_STROKE} />
-        </a>
-      )}
     </div>
   );
 }
@@ -749,10 +679,18 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
     setPlansState(prev => applyPlanResult(prev, plansSeqRef.current, seq, { status: 403 }));
   }, []);
 
-  const plansSplit = useMemo(() => (plansState.data ? splitPlansByKind(plansState.data) : null), [plansState.data]);
-  const providerPlans = plansSplit?.providerPlans ?? [];
-  const subscriptionPlans = plansSplit?.subscriptionPlans ?? [];
-  const planCandidates = plansSplit?.candidates ?? [];
+  // Разбор ответа по kind — производная среза планов (Ф2): план провайдера живёт
+  // в карточке своего провайдера, план подписки — в карточке своей квоты; строка
+  // попадает ровно в одну группу. Кандидатов разрез несёт тем же ответом
+  const providerPlans = useMemo(
+    () => (plansState.data?.plans ?? []).filter(p => p.kind === 'provider'),
+    [plansState.data],
+  );
+  const subscriptionPlans = useMemo(
+    () => (plansState.data?.plans ?? []).filter(p => p.kind !== 'provider'),
+    [plansState.data],
+  );
+  const planCandidates = plansState.data?.candidates ?? [];
   // До ответа о планах карточки не помечаем «без плана»: блок рисуется только по ответу
   const plansKnown = !!plansState.data || plansState.failed || plansState.forbidden;
   const showPlans = isAdmin && !plansState.forbidden;
@@ -806,12 +744,10 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
 
   // Ширина содержимого окна «Использование», а не паспортное разрешение: на мобиле
   // шторка во всю ширину минус паддинги её тела, на десктопе — карточка MODAL_W.wide
-  // с телом 28 с каждой стороны. По этой ширине судят раскладку полосы планов
-  // (shouldStackProviderRow) и сетка квот (quotaCardGrid) — граница MOBILE_MAX
+  // с телом 28 с каждой стороны. По этой ширине судят сетку карточек (quotaCardGrid) —
+  // граница MOBILE_MAX
   const winW = useWindowWidth();
   const contentW = winW <= MOBILE_MAX ? winW - 32 : Math.min(MODAL_W.wide, winW - 32) - 56;
-  // Ключ есть среди подписок сводки — у такой подписки уже есть карточка квоты
-  const subsHasKey = (key: string) => !!usage?.subscriptions?.[key];
 
   // Раз в минуту — свежие снимки и повтор упавших (без визуала раньше выглядело, будто
   // ждёт ручного «Повторить»: теперь карточка ошибки ведёт обратный отсчёт до этого тика)
@@ -958,31 +894,35 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       }
       out.push(card);
     }
-    // План подписки без снимков — отдельная карточка в той же сетке: «Нет снимков
-    // квоты.» и та же секция оплаты, без нулевых шкал
-    if (showPlans && plansKnown) {
-      for (const plan of subscriptionPlans) {
-        if (subs[plan.key]) continue;
-        out.push({
-          key: `plan:${plan.key}`, name: plan.displayName, color: sourceColor('claude'),
-          state: 'ready', isFree: false, onRetry: () => {},
-          windows: [], pills: [], hasExhausted: false, expandable: false,
-          hint: 'Нет снимков квоты.',
-          payment: {
-            modeKnown: true, mode: 'subscription',
-            plansKnown, plansFailed, onRetryPlans: loadPlans,
-            plan,
-            today,
-            onNewPlan: () => openSubscriptionPlan(plan.key),
-            onEditPlan: () => openSubscriptionPlan(plan.key),
-            onClosePeriod: !plansFailed ? () => setConfirmPlan({ kind: 'close', plan }) : undefined,
-            onDeletePlan: !plansFailed ? () => setConfirmPlan({ kind: 'delete', plan }) : undefined,
-          },
-        });
-      }
-    }
+    // Секция оплаты (Ф1): режим — из настройки оплаты провайдера (общая для всех его
+    // аккаунтов), план — соединён по ключу провайдера (providerPlanForCard), кошелёк —
+    // из того же среза баланса. Срез настроек ответил, а строки провайдера в нём нет —
+    // модель оплаты ему не выбирается (локальный/бесплатный): секции оплаты нет вовсе
+    const attachPayment = (card: ProviderCardData, accountKey: string, bal: ProviderBalanceInfo) => {
+      if (!showBilling) return;
+      const providerKey = providerKeyOf(accountKey);
+      const row = billingByKey.get(providerKey.toLowerCase());
+      const modeKnown = !!billingState.data;
+      const mode = row?.model === 'subscription' || row?.model === 'usage' ? row.model : null;
+      const eligible = !modeKnown || !!row;
+      if (!eligible) return;
+      const plan = plansState.data ? (providerPlanForCard(providerPlans, accountKey) ?? null) : null;
+      card.payment = {
+        modeKnown, mode,
+        billingFailed: billingState.failed, onRetryBilling: loadBilling,
+        plansKnown, plansFailed, onRetryPlans: loadPlans,
+        plan,
+        wallet: walletOf(bal),
+        today,
+        onConfigure: () => setBillingOpen({ key: providerKey }),
+        onNewPlan: () => setPlanOpen({ scope: 'provider', kind: 'provider', key: providerKey }),
+        onEditPlan: () => setPlanOpen({ scope: 'provider', kind: 'provider', key: plan?.key ?? providerKey }),
+        onClosePeriod: plan && !plansFailed ? () => setConfirmPlan({ kind: 'close', plan }) : undefined,
+        onDeletePlan: plan && !plansFailed ? () => setConfirmPlan({ kind: 'delete', plan }) : undefined,
+      };
+    };
 
-    // --- Квотные CLI-провайдеры ---
+    // --- CLI-провайдеры: квотные и денежные ---
     for (const key of balanceKeys) {
       const data = prov[key];
       const bal = data?.balance ?? null;
@@ -997,34 +937,37 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       }
       if (isQuota) {
         const card = providerReadyCard(key, providerLabel(key), sourceColor(key), bal, data.snapshots ?? []);
-        // Секция оплаты (Ф1): режим — из настройки оплаты провайдера (общая для всех его
-        // аккаунтов), план — соединён по ключу провайдера (providerPlanForCard), кошелёк —
-        // из того же среза баланса
-        if (showBilling) {
-          const providerKey = providerKeyOf(key);
-          const row = billingByKey.get(providerKey.toLowerCase());
-          const modeKnown = !!billingState.data;
-          const mode = row?.model === 'subscription' || row?.model === 'usage' ? row.model : null;
-          // Срез настроек ответил, а строки провайдера в нём нет — модель оплаты ему не
-          // выбирается (локальный/бесплатный): секции оплаты нет вовсе
-          const eligible = !modeKnown || !!row;
-          if (eligible) {
-            const plan = plansState.data ? (providerPlanForCard(providerPlans, key) ?? null) : null;
-            card.payment = {
-              modeKnown, mode,
-              billingFailed: billingState.failed, onRetryBilling: loadBilling,
-              plansKnown, plansFailed, onRetryPlans: loadPlans,
-              plan,
-              wallet: walletOf(bal),
-              today,
-              onConfigure: () => setBillingOpen({ key: providerKey }),
-              onNewPlan: () => setPlanOpen({ scope: 'provider', kind: 'provider', key: providerKey }),
-              onEditPlan: () => setPlanOpen({ scope: 'provider', kind: 'provider', key: plan?.key ?? providerKey }),
-              onClosePeriod: plan && !plansFailed ? () => setConfirmPlan({ kind: 'close', plan }) : undefined,
-              onDeletePlan: plan && !plansFailed ? () => setConfirmPlan({ kind: 'delete', plan }) : undefined,
-            };
-          }
-        }
+        attachPayment(card, key, bal);
+        out.push(card);
+      } else if (isAdmin) {
+        // Денежный CLI-провайдер (Ф2): карточка со строкой кошелька вместо снятой
+        // плитки «Деньги». Кошелёк и секция оплаты — из того же среза баланса;
+        // ссылка пополнения и предел ключа — в раскрытии рядом с кабинетом (data.money)
+        const num = parseFloat(bal.totalBalance);
+        if (isNaN(num)) continue;
+        const pkey = providerKeyOf(key);
+        const caps = providerCapsByKey(pkey);
+        const costTier = caps.costTier ?? null;
+        const isLocal = caps.isLocal ?? false;
+        const card: ProviderCardData = {
+          key, name: providerLabel(key), color: sourceColor(key), state: 'ready',
+          isFree: isFreeProviderKey(pkey, costTier, isLocal),
+          costTier,
+          windows: [], labelWidth: 64,
+          pills: [...providerPricePills(key, costTier, isLocal)],
+          freshness: providerFreshness(bal.asOf),
+          hasExhausted: false,
+          expandable: true,
+          onRetry: () => loadProvider(key),
+          cabinetUrl: CABINET_URL[pkey],
+          money: {
+            topupUrl: TOPUP_URL[pkey],
+            keyLimit: bal.keyLimit ?? null,
+            grantedBalance: bal.grantedBalance ?? null,
+            weeklySpend: bal.spend?.weekly ?? null,
+          },
+        };
+        attachPayment(card, key, bal);
         out.push(card);
       }
     }
@@ -1035,30 +978,82 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       if (balanceKeys.includes(key)) continue;
       out.push({ key, name: providerLabel(key), color: sourceColor(key), state: 'unavailable', isFree: isFreeProvider(key), onRetry: () => {}, windows: [], pills: [], hasExhausted: false, expandable: false });
     }
-    return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prov, balanceKeys, providerKeys, loadProvider, retryAt, usage, usageError, isAdmin, recheckModel, showPlans, plansKnown, subscriptionPlans, providerPlans, showBilling, billingByKey, billingState.data, billingState.failed, plansState.data, plansState.failed, loadPlans, loadBilling, today]);
 
-  // Денежные плитки (админ): денежные CLI-провайдеры
-  const moneyTiles: MoneyTileData[] = useMemo(() => {
-    if (!isAdmin) return [];
-    const out: MoneyTileData[] = [];
-    for (const key of balanceKeys) {
-      const data = prov[key];
-      const bal = data?.balance ?? null;
-      if (!bal) continue;
-      const isQuota = bal.currency === '%' || (bal.windows?.length ?? 0) > 0;
-      if (isQuota) continue;   // источник с квотой И деньгами — в «Деньгах» только сумма
-      const num = parseFloat(bal.totalBalance);
-      if (isNaN(num)) continue;
-      out.push({
-        key, name: providerLabel(key), color: sourceColor(key), amount: num, asOf: bal.asOf ?? null,
-        grantedBalance: bal.grantedBalance ?? null, keyLimit: bal.keyLimit ?? null, spend: bal.spend ?? null,
-        topupUrl: TOPUP_URL[providerKeyOf(key)],
-      });
+    // Заглушки той же сетки (Ф2): план провайдера без карточки (ключ выбыл из каталога),
+    // план подписки без снимков, кандидат подписки без карточки (пустой пул). До ответа
+    // планов список пуст — карточку не помечаем «без плана» раньше ответа; при ошибке
+    // планов прочитанный срез сохраняется (applyPlanResult), заглушки не исчезают
+    if (showPlans) {
+      for (const ph of gridPlaceholders({
+        plansKnown,
+        providerPlans,
+        subscriptionPlans,
+        candidates: planCandidates,
+        // Карточка провайдера есть, если его ключ среди балансовых провайдеров:
+        // карточки — на аккаунт, план — на провайдера
+        hasProviderCard: (p) => balanceKeys.some(k => providerKeyOf(k) === providerKeyOf(p.key)),
+        hasSubCard: (k) => !!subs[k],
+      })) {
+        if (ph.kind === 'orphanPlan' && ph.plan) {
+          const plan = ph.plan;
+          out.push({
+            key: `ph:plan:${ph.key}`, name: ph.name, color: sourceColor(ph.key),
+            state: 'ready', isFree: false, onRetry: () => {},
+            windows: [], pills: [], hasExhausted: false, expandable: false,
+            dashed: true,
+            hint: 'Провайдер недоступен.',
+            // Только чтение: ни изменения плана, ни закрытия периода — только удаление
+            payment: {
+              modeKnown: true,
+              mode: plan.model === 'usage' ? 'usage' : 'subscription',
+              plansKnown: true,
+              plan,
+              today,
+              onDeletePlan: () => setConfirmPlan({ kind: 'delete', plan }),
+            },
+          });
+        } else if (ph.kind === 'noSnapshots' && ph.plan) {
+          const plan = ph.plan;
+          out.push({
+            key: `plan:${ph.key}`, name: ph.name, color: sourceColor('claude'),
+            state: 'ready', isFree: false, onRetry: () => {},
+            windows: [], pills: [], hasExhausted: false, expandable: false,
+            hint: 'Нет снимков квоты.',
+            payment: {
+              modeKnown: true, mode: 'subscription',
+              plansKnown, plansFailed, onRetryPlans: loadPlans,
+              plan,
+              today,
+              onNewPlan: () => openSubscriptionPlan(plan.key),
+              onEditPlan: () => openSubscriptionPlan(plan.key),
+              onClosePeriod: !plansFailed ? () => setConfirmPlan({ kind: 'close', plan }) : undefined,
+              onDeletePlan: !plansFailed ? () => setConfirmPlan({ kind: 'delete', plan }) : undefined,
+            },
+          });
+        } else if (ph.kind === 'candidate' && ph.candidate) {
+          const cand = ph.candidate;
+          out.push({
+            key: `ph:cand:${ph.key}`, name: ph.name, color: sourceColor('claude'),
+            state: 'ready', isFree: false, onRetry: () => {},
+            windows: [], pills: [], hasExhausted: false, expandable: false,
+            dashed: true,
+            hint: 'Подписки нет в пуле — задайте план, чтобы следить за оплатой.',
+            payment: {
+              modeKnown: true, mode: 'subscription', plansKnown: true, plan: null,
+              today,
+              onNewPlan: () => openSubscriptionPlan(cand.key),
+            },
+          });
+        }
+      }
     }
     return out;
-  }, [prov, balanceKeys, isAdmin]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prov, balanceKeys, providerKeys, loadProvider, retryAt, usage, usageError, isAdmin, recheckModel, showPlans, plansKnown, subscriptionPlans, providerPlans, planCandidates, showBilling, billingByKey, billingState.data, billingState.failed, plansState.data, plansState.failed, loadPlans, loadBilling, today]);
+
+  // Карточки кошельков (Ф2): денежные CLI-провайдеры живут в той же сетке квот —
+  // считаем их для пустого состояния (плитка «Деньги» снята)
+  const walletCards = quotaCards.filter(c => c.money).length;
 
   // Все провайдеры (pgrid) — счётчик моделей из каталога
   const allProviders = useMemo(() => {
@@ -1129,13 +1124,14 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
     );
 
   // Пустое состояние. Админское — только по ответу о планах: «Ни один провайдер не
-  // подключён» не должен скрывать «Планы провайдеров» или кандидата claude при пустом
-  // пуле — данные этой полосы независимы от ошибки загрузки общей сводки
+  // подключён» не должен скрывать карточки сетки (Ф2) — ни карточку кошелька, ни
+  // осиротевший план, ни кандидата claude при пустом пуле: данные сетки независимы
+  // от ошибки загрузки общей сводки
   const emptyProvidersScreen = isEmptyProvidersState({
     isAdmin: !!isAdmin,
     hasAny,
     quotaCards: quotaCards.length,
-    moneyTiles: moneyTiles.length,
+    walletCards,
     plansLoaded: plansKnown,
     providerPlans: providerPlans.length,
     candidates: planCandidates.length,
@@ -1213,46 +1209,15 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
           } />
       )}
 
-      {/* Планы провайдеров (вариант Г, только админу): под «Оплата Claude», над квотами.
-          Состояния запроса — в самой полосе; при обновлении прочитанный список не гасится */}
-      {showPlans && (
-        <ProviderPlansLane
-          loading={!plansKnown}
-          failed={plansState.failed}
-          data={plansState.data ? { plans: providerPlans } : null}
-          candidates={planCandidates}
-          contentWidth={contentW}
-          today={new Date()}
-          onEdit={p => setPlanOpen({ scope: 'provider', kind: 'provider', key: p.key })}
-          onNewPlan={() => setPlanOpen({ scope: 'provider', kind: 'provider' })}
-          onConfigure={() => setBillingOpen({})}
-          onRetry={loadPlans}
-        />
-      )}
-
-      {/* Квоты подписок — карточки-индикаторы. В шапке — «Задать план подписки», только
-          когда есть подписки-кандидаты без карточки и без плана (остальные выбираются
-          из карточек и из «Планы провайдеров») */}
+      {/* Единая сетка карточек (Ф2): квоты подписок и провайдеров, карточки кошельков
+          денежных провайдеров и заглушки (план без карточки, кандидат без карточки).
+          Полосы «Планы провайдеров» и «Деньги» сняты: всё, что они показывали, живёт
+          в карточках той же сетки. Вход в план — из карточки, кнопка в шапке не нужна */}
       {quotaCards.length > 0 && (
         <>
-          <Lane
-            title="Квоты подписок · израсходовано"
-            right={showPlans && plansKnown && planCandidates.some(c => c.kind === 'subscription' && !subsHasKey(c.key)) ? (
-              <Button size="md" variant="ghost" onClick={() => setPlanOpen({ scope: 'subscription', kind: 'subscription' })}>Задать план подписки</Button>
-            ) : undefined}
-          />
+          <Lane title="Квоты подписок · израсходовано" />
           <div style={{ display: 'grid', gridTemplateColumns: qGrid.columns, gap: SP.sm }}>
             {quotaCards.map(c => <ProviderCard key={c.key} data={c} />)}
-          </div>
-        </>
-      )}
-
-      {/* Деньги — балансы (только админ) */}
-      {isAdmin && moneyTiles.length > 0 && (
-        <>
-          <Lane title="Деньги" />
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: SP.sm }}>
-            {moneyTiles.map(d => <MoneyTile key={d.key} d={d} stale={isStale(d.asOf)} />)}
           </div>
         </>
       )}
@@ -1301,9 +1266,9 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
         />
       )}
 
-      {/* Общий диалог плана: один редактор для провайдера (из полосы) и подписки
-          (из карточки квот или шапки). 403 — блоки скрыты, диалог закрыт; 409 —
-          перечитать с серверных updatedAt */}
+      {/* Общий диалог плана: один редактор для провайдера и подписки — вход из карточки
+          (секция оплаты) и из заглушек сетки. 403 — блоки скрыты, диалог закрыт;
+          409 — перечитать с серверных updatedAt */}
       {planOpen && (
         <PlanEditorDialog
           key={planNonce}
@@ -1320,9 +1285,9 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
         />
       )}
 
-      {/* Диалог «Модель оплаты провайдера»: общий вход из заголовка полосы и вход
-          из карточки. Состояние среза (загрузка/ошибка/409-перечитывание) здесь же —
-          диалог его только показывает; PUT делает сам и поднимает срез наверх */}
+      {/* Диалог «Модель оплаты провайдера»: вход из секции оплаты карточки. Состояние
+          среза (загрузка/ошибка/409-перечитывание) здесь же — диалог его только
+          показывает; PUT делает сам и поднимает срез наверх */}
       {showBilling && billingOpen && (
         <ProviderBillingDialog
           open={billingOpen}

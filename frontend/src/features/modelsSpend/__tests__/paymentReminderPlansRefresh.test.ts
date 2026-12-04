@@ -3,10 +3,11 @@
 // Раньше она обновлялась только своим подтверждением, интервалом 15 минут или
 // visibilitychange — после save/close/delete в «Расходе» висело старое «Оплата завтра».
 //
-// Сценарий — реальный путь раздела: QuotasTab + настоящая полоса в одном дереве (тот же
-// канал, что на экране): первая load → полоса «Оплата завтра» → «Изменить» → успешный
-// onApplied диалога (путь save/close/delete, QuotasTab.applyPlans) → повторный запрос
-// scope=reminder → пустой due → полосы нет.
+// С Ф2 вход в план — из карточки провайдера («Изменить план»), общего входа в заголовке
+// полосы больше нет. Сценарий — реальный путь раздела: QuotasTab + настоящая полоса в одном
+// дереве (тот же канал, что на экране): первая load → полоса «Оплата завтра» → карточка
+// «Изменить план» → успешный onApplied диалога (путь save/close/delete,
+// QuotasTab.applyPlans) → повторный запрос scope=reminder → пустой due → полосы нет.
 //
 // Мутации этого прогона (вывод — в отчёт задачи):
 // (1) снять notifyPlansMutated() в QuotasTab.applyPlans (QuotasTab.tsx)
@@ -41,11 +42,6 @@ vi.mock('../../../lib/offline', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../lib/offline')>();
   return { ...orig, request };
 });
-// Каталог не догружается: cliProviderKeys() пуст — провайдер-запросы не уходят вовсе
-vi.mock('../../../lib/models', async (importOriginal) => {
-  const orig = await importOriginal<typeof import('../../../lib/models')>();
-  return { ...orig, loadModels: vi.fn(async () => {}), useModels: () => [] };
-});
 // Диалог — заглушка, держащая props: проверяется сигнал после успешного onApplied,
 // не редактор плана (тот же приём, что quotasPlansRace.test.ts)
 vi.mock('../PlanEditorDialog', () => ({
@@ -55,6 +51,7 @@ vi.mock('../PlanEditorDialog', () => ({
 
 import { QuotasTab } from '../QuotasTab';
 import { PaymentReminderBar } from '../PaymentReminderBar';
+import { loadModels } from '../../../lib/models';
 import type { PlanForecastDto, PlansResponse, ReminderDue, ReminderResponse } from '../../spend/types';
 
 type Node = ReturnType<typeof mount>['container'];
@@ -62,6 +59,25 @@ type Node = ReturnType<typeof mount>['container'];
 const ME = { userId: 'u1', username: 'an', role: 'admin' };
 const REMINDER_URL = '/usage/plans?scope=reminder';
 const AS_OF = '2026-12-03T12:00:00Z';
+
+// Каталог (Ф2): deepseek — CLI-провайдер с балансом; карточка сетки строится из него,
+// и вход в план («Изменить план») живёт в её секции оплаты
+const CATALOG = {
+  models: [{ value: 'deepseek-chat', displayName: 'DeepSeek Chat', provider: 'deepseek' }],
+  providers: {
+    deepseek: {
+      provider: 'deepseek', displayName: 'DeepSeek',
+      supportsPlanMode: true, supportsCompact: true, supportsMcp: true,
+      supportsEffort: true, supportsPermissionModes: true, supportsImages: true,
+      supportsAgents: true, hasBalance: true, configured: true,
+    },
+  },
+};
+// Баланс денежного провайдера (не квота: currency ≠ '%', окон нет) — карточка с кошельком
+const BALANCE = {
+  balance: { available: true, currency: 'USD', totalBalance: '100.00', asOf: new Date().toISOString() },
+  snapshots: [],
+};
 
 const planOf = (): PlanForecastDto => ({
   kind: 'provider', key: 'deepseek', displayName: 'DeepSeek', hasPlan: true,
@@ -97,23 +113,30 @@ beforeEach(() => {
   request.mockReset();
   request.mockImplementation((url: string) => {
     if (url === '/auth/me') return Promise.resolve(ME);
+    if (url === '/models') return Promise.resolve(CATALOG);
+    if (url === '/usage') return Promise.resolve({ subscriptions: {} });
+    if (url === '/providers/deepseek/usage') return Promise.resolve(BALANCE);
     if (url === '/usage/plans') return Promise.resolve(sliceOf());
     if (url === REMINDER_URL) {
       const g = gate();
       reminderGates.push(g);
       return g.p;
     }
-    // Всё остальное (usage, spend, settings, claude-cli) — отказ: consumers' catch'и
+    // Настройка оплаты: модель выбрана — карточка показывает вход «Изменить план» (Ф2)
+    if (url === BILLING_URL) return Promise.resolve(billingSlice([billingRow()]));
+    // Всё остальное (spend, settings, claude-cli) — отказ: consumers' catch'и
     // штатные и на профиле проверки (полоса планов и полоса напоминания от них не зависят)
     return Promise.reject(new Error('offline'));
   });
 });
 
 const roots: Root[] = [];
-function renderScene(): Node {
+async function renderScene(): Promise<Node> {
   installFakeDom();
   // Десктопная ветка полосы (не мобильная): полная ширина окна — как в paymentReminderRoleGate.test.ts
   (globalThis as { window: { innerWidth?: number } }).window.innerWidth = 1280;
+  // Каталог — до монтирования: QuotasTab считает cliProviderKeys() один раз (useMemo [])
+  await act(async () => { await loadModels(); });
   const { root, container } = mount(
     createElement('div', null,
       createElement(QuotasTab, { onClose: () => {} }),
@@ -182,7 +205,7 @@ const billingSlice = (providers: unknown[]) => ({ providers });
 type Gate2 = { p: Promise<unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void };
 function gate2(): Gate2 {
   let resolve!: (v: unknown) => void;
-  let reject!: (e: unknown) => void;
+  let reject!: (v: unknown) => void;
   const p = new Promise<unknown>((res, rej) => { resolve = res; reject = rej; });
   return { p, resolve, reject };
 }
@@ -196,12 +219,16 @@ function selectTo(c: Node, title: string, value: string): void {
   act(() => { p.onChange!({ target: { value } }); });
 }
 
+// Вход в диалог настройки для настроенного провайдера (Ф2): карточка «Изменить план» →
+// редактор плана (заглушка держит props) → его onConfigureModel открывает диалог настройки
+// с предзаполненным ключом. Общий заголовочный вход снят вместе с полосой.
 async function confirmUsageModel(c: Node): Promise<void> {
-  clickByText(c, 'Настроить модель оплаты');
+  clickByText(c, 'Изменить план');
+  await settle();
+  expect(dialogHolder.props, 'редактор плана не открылся').toBeTruthy();
+  (dialogHolder.props as { onConfigureModel: (key: string) => void }).onConfigureModel('deepseek');
   await settle();
   expect(joined(c), 'диалог настройки не открылся').toContain('Модель оплаты провайдера');
-  selectTo(c, 'Провайдер', 'deepseek');
-  await settle();
   selectTo(c, 'Модель оплаты', 'usage');
   await settle();
   clickByText(c, 'Подтвердить смену');
@@ -215,6 +242,9 @@ describe('W2-К1 с3: подтверждение модели оплаты пе�
     putBillingGates = [];
     request.mockImplementation((url: string, opts?: { method?: string }) => {
       if (url === '/auth/me') return Promise.resolve(ME);
+      if (url === '/models') return Promise.resolve(CATALOG);
+      if (url === '/usage') return Promise.resolve({ subscriptions: {} });
+      if (url === '/providers/deepseek/usage') return Promise.resolve(BALANCE);
       if (url === '/usage/plans') return Promise.resolve(sliceOf());
       if (url === REMINDER_URL) { const g = gate(); reminderGates.push(g); return g.p; }
       if (url === BILLING_URL) { const g = gate2(); billingGates.push(g); return g.p; }
@@ -226,7 +256,7 @@ describe('W2-К1 с3: подтверждение модели оплаты пе�
   });
 
   it('успешная смена модели → новый запрос среза планов и напоминаний; датированная строка уходит', async () => {
-    const c = renderScene();
+    const c = await renderScene();
     await settle();
     billingGates[0].resolve(billingSlice([billingRow()]));
     await settle();
@@ -252,7 +282,7 @@ describe('W2-К1 с3: подтверждение модели оплаты пе�
   });
 
   it('409: данные не меняются оптимистически — ни нового среза, ни новой полосы, без автоповтора', async () => {
-    const c = renderScene();
+    const c = await renderScene();
     await settle();
     billingGates[0].resolve(billingSlice([billingRow()]));
     await settle();
@@ -276,8 +306,9 @@ describe('W2-К1 с3: подтверждение модели оплаты пе�
 
 describe('К4-rework2: полоса перечитывается после мутации плана в разделе', () => {
   it('успешный onApplied → повторный scope=reminder → пустой due → полосы нет', async () => {
-    const c = renderScene();
+    const c = await renderScene();
     await settle();
+    // Карточка провайдера с планом: секция оплаты даёт вход «Изменить план» (Ф2)
 
     // Фаза «до»: полоса на первом ответе — «Оплата завтра» (пара non-vacuous:
     // без этой фазы «полосы нет» после мутации проходила бы и при пустом экране)
@@ -287,9 +318,9 @@ describe('К4-rework2: полоса перечитывается после му
     expect(barNode(c), 'полоса не показана до мутации').not.toBeNull();
     expect(joined(c)).toContain('Оплата завтра');
 
-    // Путь диалога: «Изменить» → успешный mutating-ответ (save/close/delete — все
-    // идут через onApplied → QuotasTab.applyPlans)
-    clickByText(c, 'Изменить');
+    // Путь карточки (Ф2): «Изменить план» → успешный mutating-ответ (save/close/delete —
+    // все идут через onApplied → QuotasTab.applyPlans)
+    clickByText(c, 'Изменить план');
     await settle();
     expect(dialogHolder.props, 'диалог не открылся').toBeTruthy();
     dialog().onApplied(sliceOf());

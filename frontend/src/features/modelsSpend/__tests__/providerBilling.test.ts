@@ -1,18 +1,18 @@
-// W2-К1: настройка «модель оплаты провайдера» — админский гейт, диалог предложения и
+// W2-К1: настройка «модель оплаты провайдера» — админский гейт, диалог и
 // конкурентность (макет spend-plans.md «Г · Волна 2»; критерии К1 с1–с2, с4).
+// С Ф2 вход в настройку — из карточки провайдера: «Настроить оплату» есть у провайдера
+// без выбранной модели оплаты (ключ диалога предзаполнен из карточки). У настроенного
+// карточка даёт «Изменить план»/«Изменить условия» (редактор плана); вход в смену
+// уже сохранённой модели — предмет Ф4. Полосы «Планы провайдеров» и её заголовочных
+// кнопок больше нет; шаг «Предложенные модели» снят фичей (Ф4).
 //
 // Что проверяется живым сценарием QuotasTab + настоящего ProviderBillingDialog:
 // 1. без роли админские запросы (/usage/plans, /usage/provider-billing) не уходят вовсе;
-// 2. открытие, просмотр предложения и «Назад»/«Отмена» дают ровно ноль PUT;
+// 2. открытие диалога из карточки и «Отмена» дают ровно ноль PUT;
 // 3. первый явный выбор показывает предупреждение об откате; сам выбор ничего не пишет;
 // 4. неподключённому провайдеру модель выбирается, плана и баланса в диалоге нет;
-// 5. предложение «По расходу» к датированному плану показывает под строкой то же
-//    предупреждение о полях старого плана (макет spend-plans.md:257); «Подписка» к нему —
-//    нет;
-// 6. частичный отказ группового применения: «Повторить» сначала перечитывает срез,
-//    затем шлёт только несохранённые строки;
-// 7. 409 — «Модель оплаты уже изменена» + «Перечитать настройки», без автоповтора;
-// 8. LateBillingResponse_AfterLogout_Ignored — два ответа в обратном порядке и выход
+// 5. 409 — «Модель оплаты уже изменена» + «Перечитать настройки», без автоповтора;
+// 6. LateBillingResponse_AfterLogout_Ignored — два ответа в обратном порядке и выход
 //    во время запроса: ни админских данных на экран (диалог держит актуальную модель),
 //    ни возврата данных в кэш (полоса не перечитывается поздним сигналом).
 //
@@ -21,19 +21,16 @@
 //     «без роли нет админских запросов» красный: /usage/provider-billing уходит не-админу;
 // (2) убрать Notice с ROLLBACK_WARNING в ProviderBillingDialog.tsx →
 //     «первый явный выбор показывает предупреждение» красный;
-// (3) в ProviderBillingDialog «Повторить» отправлять сразу по текущему slice, без
-//     onReload и ожидания свежего среза (retryFailed: сразу applySuggestions) →
-//     «повтор перечитывает и шлёт только несохранённые» красный: PUT идёт до второго GET;
-// (4) не поднимать adminSessionEpoch в onLogoutReset (QuotasTab.tsx) →
+// (3) не поднимать adminSessionEpoch в onLogoutReset (QuotasTab.tsx) →
 //     LateBillingResponse…AfterLogout красный: поздний ответ завершённой сессии
 //     применился бы к живой вкладке (диалог показал бы «По расходу») и поднял бы
 //     перечитывание полосы и кэш.
-// (5) снять проверку поколения (respSeq !== currentSeq) в applyBillingResult (plans.ts) →
+// (4) снять проверку поколения (respSeq !== currentSeq) в applyBillingResult (plans.ts) →
 //     «два ответа в обратном порядке» красный: поздний ответ устаревшей перечитки
-//     вернул бы на экран срез A («Подписка»), откатив уже применённый успешный срез B.
-// (6) в шаге предложения передавать в changeNoticeText выдуманный from вместо r.model
-//     (ProviderBillingDialog.tsx) → «предложение usage показывает предупреждение»
-//     красный: from всегда 'usage', то же to — предупреждения нет вовсе.
+//     вернул бы секцию оплаты карточки к срезу A («модель не выбрана»), откатив
+//     уже применённый успешный срез B («по расходу»).
+// (5) не класть onConfigure в секцию оплаты карточки (QuotasTab.tsx attachPayment) →
+//     «открытие из карточки» красный: входа в диалог у провайдера без модели нет.
 
 import { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
@@ -59,15 +56,11 @@ vi.mock('../../../lib/offline', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../lib/offline')>();
   return { ...orig, request };
 });
-// Каталог не догружается: cliProviderKeys() пуст — провайдер-запросы не уходят вовсе
-vi.mock('../../../lib/models', async (importOriginal) => {
-  const orig = await importOriginal<typeof import('../../../lib/models')>();
-  return { ...orig, loadModels: vi.fn(async () => {}), useModels: () => [] };
-});
 
 import { QuotasTab } from '../QuotasTab';
 import { PaymentReminderBar } from '../PaymentReminderBar';
 import { ROLLBACK_WARNING } from '../plans';
+import { loadModels } from '../../../lib/models';
 import { runLogoutResets } from '../../../lib/logoutReset';
 import type {
   PlanForecastDto, PlansResponse, ProviderBillingRowDto, ProviderBillingSliceDto, ReminderDue, ReminderResponse,
@@ -79,6 +72,34 @@ const ADMIN = { userId: 'u1', username: 'an', role: 'admin' };
 const PLANS_URL = '/usage/plans';
 const REMINDER_URL = '/usage/plans?scope=reminder';
 const BILLING_URL = '/usage/provider-billing';
+
+// Каталог (Ф2): glm и deepseek — CLI-провайдеры с балансом, карточки сетки строятся
+// из него; без каталога карточки нет и входа в настройку тоже
+const CATALOG = {
+  models: [
+    { value: 'glm-4.7', displayName: 'GLM 4.7', provider: 'glm' },
+    { value: 'deepseek-chat', displayName: 'DeepSeek Chat', provider: 'deepseek' },
+  ],
+  providers: {
+    glm: {
+      provider: 'glm', displayName: 'GLM',
+      supportsPlanMode: true, supportsCompact: true, supportsMcp: true,
+      supportsEffort: true, supportsPermissionModes: true, supportsImages: true,
+      supportsAgents: true, hasBalance: true, configured: true,
+    },
+    deepseek: {
+      provider: 'deepseek', displayName: 'DeepSeek',
+      supportsPlanMode: true, supportsCompact: true, supportsMcp: true,
+      supportsEffort: true, supportsPermissionModes: true, supportsImages: true,
+      supportsAgents: true, hasBalance: true, configured: true,
+    },
+  },
+};
+// Баланс денежного провайдера (не квота: currency ≠ '%', окон нет) — карточка с кошельком
+const BALANCE = {
+  balance: { available: true, currency: 'USD', totalBalance: '10.00', asOf: new Date().toISOString() },
+  snapshots: [],
+};
 
 const row = (over: Partial<ProviderBillingRowDto> = {}): ProviderBillingRowDto => ({
   key: 'glm', displayName: 'GLM', connected: true, model: null, updatedAt: null, suggestion: null,
@@ -107,7 +128,7 @@ const reminderResp = (due: ReminderDue[]): ReminderResponse => ({
 type Gate = { p: Promise<unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void };
 function gate(): Gate {
   let resolve!: (v: unknown) => void;
-  let reject!: (e: unknown) => void;
+  let reject!: (v: unknown) => void;
   const p = new Promise<unknown>((res, rej) => { resolve = res; reject = rej; });
   return { p, resolve, reject };
 }
@@ -124,6 +145,10 @@ const httpErr = (status: number, error = 'boom') => Object.assign(new Error(erro
 function route(me: unknown) {
   request.mockImplementation((url: string) => {
     if (url === '/auth/me') return Promise.resolve(me);
+    if (url === '/models') return Promise.resolve(CATALOG);
+    if (url === '/usage') return Promise.resolve({ subscriptions: {} });
+    if (url === '/providers/glm/usage') return Promise.resolve(BALANCE);
+    if (url === '/providers/deepseek/usage') return Promise.resolve(BALANCE);
     if (url === PLANS_URL) { const g = gate(); plansGates.push(g); return g.p; }
     if (url === REMINDER_URL) { const g = gate(); reminderGates.push(g); return g.p; }
     if (url === BILLING_URL) { const g = gate(); billingGates.push(g); return g.p; }
@@ -131,16 +156,17 @@ function route(me: unknown) {
       const key = decodeURIComponent(url.slice(BILLING_URL.length + 1));
       const g = gate(); (putGates[key] ??= []).push(g); return g.p;
     }
-    // Всё остальное (usage, spend, settings, claude-cli, providers) — отказ: consumers'
-    // catch'и штатные; админские полосы и диалог от них не зависят
+    // Всё остальное (spend, settings, claude-cli) — отказ: consumers' catch'и штатные
     return Promise.reject(new Error('offline'));
   });
 }
 
 const roots: Root[] = [];
-function renderScene(): Node {
+async function renderScene(): Promise<Node> {
   installFakeDom();
   (globalThis as { window: { innerWidth?: number } }).window.innerWidth = 1280;
+  // Каталог — до монтирования: QuotasTab считает cliProviderKeys() один раз (useMemo [])
+  await act(async () => { await loadModels(); });
   const { root, container } = mount(
     createElement('div', null,
       createElement(QuotasTab, { onClose: () => {} }),
@@ -218,11 +244,13 @@ function selectValue(c: Node, title: string): string {
   return typeof p.value === 'string' ? p.value : '';
 }
 
-async function openBillingDialog(c: Node): Promise<void> {
-  clickByText(c, 'Настроить модель оплаты');
+// Вход в диалог настройки из карточки провайдера без модели оплаты (Ф2)
+async function openBillingFromCard(c: Node): Promise<void> {
+  clickByText(c, 'Настроить оплату');
   await settle();
   expect(joined(c), 'диалог настройки не открылся').toContain('Модель оплаты провайдера');
 }
+
 
 beforeEach(() => {
   billingGates = [];
@@ -239,49 +267,41 @@ afterEach(() => {
   uninstallFakeDom();
 });
 
-describe('W2-К1: гейт роли и диалог предложения', () => {
+describe('W2-К1: гейт роли и вход из карточки', () => {
   it('без роли админских запросов нет вовсе — ни планов, ни настроек', async () => {
     route({ userId: 'u2', username: 'guest', role: 'user' });
-    const c = renderScene();
+    const c = await renderScene();
     await settle();
     expect(calls(PLANS_URL), 'плановый запрос ушёл не-админу').toBe(0);
     expect(calls(BILLING_URL), 'запрос настроек ушёл не-админу').toBe(0);
-    expect(hasButton(c, 'Настроить модель оплаты')).toBe(false);
+    expect(hasButton(c, 'Настроить оплату')).toBe(false);
   });
 
-  it('открытие, просмотр предложения, «Назад» и «Отмена» — ноль PUT', async () => {
-    const c = renderScene();
-    await settle();
-    plansGates[0].resolve(plansOf());
-    billingGates[0].resolve(sliceOf([row({ suggestion: 'subscription' })]));
-    await settle();
-
-    await openBillingDialog(c);
-    clickByText(c, 'Предложенные модели');
-    await settle();
-    expect(joined(c)).toContain('Подтвердите модели оплаты');
-    expect(joined(c)).toContain('GLM');
-    expect(putCalls(), 'просмотр предложения что-то записал').toBe(0);
-
-    clickByText(c, 'Назад');
-    await settle();
-    expect(joined(c)).toContain('Модель оплаты провайдера');
-    clickByText(c, 'Отмена');
-    await settle();
-    expect(joined(c), 'диалог не закрылся «Отменой»').not.toContain('Модель оплаты провайдера');
-    expect(putCalls(), 'открытие/просмотр/отмена что-то записали').toBe(0);
-  });
-
-  it('первый явный выбор показывает предупреждение об откате; сам выбор ничего не пишет', async () => {
-    const c = renderScene();
+  it('открытие диалога из карточки и «Отмена» — ноль PUT', async () => {
+    const c = await renderScene();
     await settle();
     plansGates[0].resolve(plansOf());
     billingGates[0].resolve(sliceOf([row()]));
     await settle();
 
-    await openBillingDialog(c);
-    selectTo(c, 'Провайдер', 'glm');
+    await openBillingFromCard(c);
+    expect(putCalls(), 'открытие диалога что-то записало').toBe(0);
+    clickByText(c, 'Отмена');
     await settle();
+    expect(joined(c), 'диалог не закрылся «Отменой»').not.toContain('Модель оплаты провайдера');
+    expect(putCalls(), 'открытие/отмена что-то записали').toBe(0);
+  });
+
+  it('первый явный выбор показывает предупреждение об откате; сам выбор ничего не пишет', async () => {
+    const c = await renderScene();
+    await settle();
+    plansGates[0].resolve(plansOf());
+    billingGates[0].resolve(sliceOf([row()]));
+    await settle();
+
+    await openBillingFromCard(c);
+    // Провайдер предзаполнен из карточки: шага выбора в Select нет
+    expect(selectValue(c, 'Провайдер'), 'провайдер не предзаполнен из карточки').toBe('glm');
     expect(joined(c), 'предупреждение до выбора модели').not.toContain('резервную копию');
     selectTo(c, 'Модель оплаты', 'subscription');
     await settle();
@@ -297,121 +317,42 @@ describe('W2-К1: гейт роли и диалог предложения', () 
   });
 
   it('неподключённому провайдеру модель выбирается; плана и баланса в диалоге нет', async () => {
-    const c = renderScene();
+    const c = await renderScene();
     await settle();
     plansGates[0].resolve(plansOf());
     billingGates[0].resolve(sliceOf([row({ key: 'deepseek', displayName: 'DeepSeek', connected: false })]));
     await settle();
 
-    await openBillingDialog(c);
-    selectTo(c, 'Провайдер', 'deepseek');
-    await settle();
+    // Вход — из карточки DeepSeek (у карточки GLM строки среза нет — секции оплаты нет)
+    const providerCallsBefore = request.mock.calls.filter(([u]) => typeof u === 'string' && u.startsWith('/providers/')).length;
+    await openBillingFromCard(c);
+    expect(selectValue(c, 'Провайдер'), 'провайдер не предзаполнен из карточки').toBe('deepseek');
     expect(joined(c), '«Не подключён» не назван').toContain('Не подключён');
     expect(joined(c), 'подсказка про план после подключения не дана').toContain('План и баланс доступны после подключения');
-    // ни плановых форм (дата оплаты — поле редактора плана, не настройки), ни запросов баланса
+    // ни плановых форм (дата оплаты — поле редактора плана, не настройки), ни новых запросов баланса
     expect(joined(c)).not.toContain('Дата следующей оплаты');
-    const providerCalls = request.mock.calls.filter(([u]) => typeof u === 'string' && u.startsWith('/providers/')).length;
-    expect(providerCalls, 'диалог запросил баланс').toBe(0);
+    const providerCallsAfter = request.mock.calls.filter(([u]) => typeof u === 'string' && u.startsWith('/providers/')).length;
+    expect(providerCallsAfter, 'диалог запросил баланс').toBe(providerCallsBefore);
     // модель выбрать и сохранить можно
     selectTo(c, 'Модель оплаты', 'usage');
     await settle();
     expect(hasButton(c, 'Сохранить модель')).toBe(true);
   });
 
-  // П.2 доработки: у строк предложения model всегда null — предупреждение должно
-  // считаться от неё (первая настройка к старому плану), а не от выдуманного 'usage'
-  it('предложение «По расходу» к датированному плану показывает предупреждение о полях старого плана', async () => {
-    const c = renderScene();
-    await settle();
-    plansGates[0].resolve({
-      analyticsAvailable: true,
-      plans: [
-        planOf({ key: 'deepseek', displayName: 'DeepSeek' }),
-        planOf({ key: 'kimi', displayName: 'Kimi' }),
-      ],
-      candidates: [],
-    });
-    billingGates[0].resolve(sliceOf([
-      row({ key: 'deepseek', displayName: 'DeepSeek', suggestion: 'usage' }),
-      row({ key: 'kimi', displayName: 'Kimi', suggestion: 'subscription' }),
-    ]));
-    await settle();
-
-    await openBillingDialog(c);
-    clickByText(c, 'Предложенные модели');
-    await settle();
-    // Ровно под строкой «usage» — те же поля датированного плана, что станут неактивными
-    expect(joined(c), 'предложение usage без предупреждения о полях старого плана').toContain(
-      'Дата оплаты, период, сумма, автопродление, лимит за период сохранятся, но не будут учитываться. Лимит подписки не станет балансом.',
-    );
-    // Контроль нетривиальности: «Подписка» к тому же датированному плану ничего не
-    // выключает — предупреждение ровно одно, под строкой «usage»
-    const warnCount = joined(c).split('сохранятся, но не будут учитываться').length - 1;
-    expect(warnCount, 'предложение subscription тоже получило предупреждение').toBe(1);
-    expect(putCalls(), 'просмотр предложения что-то записал').toBe(0);
-  });
-
-  it('частичный отказ: «Повторить» перечитывает срез и шлёт только несохранённые', async () => {
-    const c = renderScene();
-    await settle();
-    plansGates[0].resolve(plansOf());
-    billingGates[0].resolve(sliceOf([
-      row({ suggestion: 'subscription' }),
-      row({ key: 'kimi', displayName: 'Kimi', suggestion: 'subscription' }),
-    ]));
-    await settle();
-
-    await openBillingDialog(c);
-    clickByText(c, 'Предложенные модели');
-    await settle();
-    clickByText(c, 'Применить модели');
-    await settle();
-    expect(putGates['glm']?.length, 'первый PUT не ушёл').toBe(1);
-    // glm сохраняется (свежий срез), kimi — отказ
-    putGates['glm'][0].resolve(sliceOf([
-      row({ model: 'subscription', updatedAt: '2026-12-03T12:00:00Z', suggestion: null }),
-      row({ key: 'kimi', displayName: 'Kimi', suggestion: 'subscription' }),
-    ]));
-    await settle();
-    expect(putGates['kimi']?.length, 'второй PUT не ушёл').toBe(1);
-    putGates['kimi'][0].reject(httpErr(500, 'save_failed'));
-    await settle();
-    expect(joined(c), 'частичный отказ не назван по строкам').toContain('Сохранено');
-    expect(joined(c)).toContain('Не удалось сохранить');
-
-    // «Повторить»: сначала перечитывание (новый GET), и только по его приходе — PUT
-    clickByText(c, 'Повторить');
-    await settle();
-    expect(calls(BILLING_URL), 'повтор не перечитал срез').toBe(2);
-    expect(putGates['kimi']?.length, 'PUT ушёл до перечитывания').toBe(1);
-    billingGates[1].resolve(sliceOf([
-      row({ model: 'subscription', updatedAt: '2026-12-03T12:00:00Z' }),
-      row({ key: 'kimi', displayName: 'Kimi', suggestion: 'subscription' }),
-    ]));
-    await settle();
-    expect(putGates['kimi']?.length, 'несохранённая строка не отправлена').toBe(2);
-    expect(putGates['glm']?.length, 'сохранённая строка ушла повторно').toBe(1);
-    putGates['kimi'][1].resolve(sliceOf([
-      row({ model: 'subscription', updatedAt: '2026-12-03T12:00:00Z' }),
-      row({ key: 'kimi', displayName: 'Kimi', model: 'subscription', updatedAt: '2026-12-03T12:05:00Z', suggestion: null }),
-    ]));
-    await settle();
-  });
-
   it('409 в одиночной записи: «Модель оплаты уже изменена» + «Перечитать настройки», без автоповтора', async () => {
-    const c = renderScene();
+    const c = await renderScene();
     await settle();
     plansGates[0].resolve(plansOf());
-    billingGates[0].resolve(sliceOf([row({ model: 'subscription', updatedAt: '2026-12-01T10:00:00Z' })]));
+    // Модель не выбрана — вход в диалог из карточки («Настроить оплату», ключ предзаполнен);
+    // общего заголовочного входа у Ф2 больше нет
+    billingGates[0].resolve(sliceOf([row()]));
     await settle();
 
-    await openBillingDialog(c);
-    selectTo(c, 'Провайдер', 'glm');
-    await settle();
+    await openBillingFromCard(c);
     selectTo(c, 'Модель оплаты', 'usage');
     await settle();
-    // смена сохранённой модели — «Подтвердить смену»
-    clickByText(c, 'Подтвердить смену');
+    // первый явный выбор при отсутствующей модели — «Подтвердить модель»
+    clickByText(c, 'Подтвердить модель');
     await settle();
     expect(putGates['glm']?.length).toBe(1);
     putGates['glm'][0].reject(httpErr(409, 'billing_conflict'));
@@ -428,14 +369,14 @@ describe('W2-К1: гейт роли и диалог предложения', () 
 // действующему датированному плану — да; несовместимому (requiresConfirmation) и
 // режиму расхода — нет. Контрольный случай (кнопка есть) делает первые два нетривиальными.
 describe('W2-К1 с1: подтверждение периода — только действующему датированному плану', () => {
-  const openPlanEditor = async (c: Node): Promise<void> => {
-    clickByText(c, 'Изменить');
+  const openPlanEditor = async (c: Node, editLabel = 'Изменить план'): Promise<void> => {
+    clickByText(c, editLabel);
     await settle();
     expect(joined(c), 'редактор плана не открылся').toContain('План «GLM»');
   };
 
   it('контроль: действующий датированный план — «Оплачено — новый период» есть', async () => {
-    const c = renderScene();
+    const c = await renderScene();
     await settle();
     plansGates[0].resolve(plansOf());
     billingGates[0].resolve(sliceOf([row({ model: 'subscription' })]));
@@ -444,8 +385,8 @@ describe('W2-К1 с1: подтверждение периода — только
     expect(hasButton(c, 'Оплачено — новый период'), 'действующему плану нет подтверждения периода').toBe(true);
   });
 
-  it('несовместимый (requiresConfirmation): причина названа в строке, подтверждения периода нет', async () => {
-    const c = renderScene();
+  it('несовместимый (requiresConfirmation): причина названа в карточке, подтверждения периода нет', async () => {
+    const c = await renderScene();
     await settle();
     plansGates[0].resolve({
       analyticsAvailable: true,
@@ -454,14 +395,14 @@ describe('W2-К1 с1: подтверждение периода — только
     });
     billingGates[0].resolve(sliceOf([row({ model: 'subscription' })]));
     await settle();
-    // Причина — серверная, в строке полосы (вердикт не подменяется клиентом)
+    // Причина — серверная, в секции оплаты карточки (вердикт не подменяется клиентом)
     expect(joined(c), 'несовместимость не названа').toContain('единица не совпадает с моделью оплаты');
     await openPlanEditor(c);
     expect(hasButton(c, 'Оплачено — новый период'), 'несовместимому плану есть подтверждение периода').toBe(false);
   });
 
   it('план режима расхода: подтверждения периода нет даже с сохранённой моделью', async () => {
-    const c = renderScene();
+    const c = await renderScene();
     await settle();
     plansGates[0].resolve({
       analyticsAvailable: true,
@@ -470,7 +411,8 @@ describe('W2-К1 с1: подтверждение периода — только
     });
     billingGates[0].resolve(sliceOf([row({ model: 'usage' })]));
     await settle();
-    await openPlanEditor(c);
+    // Режим расхода — вход «Изменить условия» (не «Изменить план»)
+    await openPlanEditor(c, 'Изменить условия');
     expect(hasButton(c, 'Оплачено — новый период'), 'режиму расхода есть подтверждение периода').toBe(false);
   });
 });
@@ -478,24 +420,22 @@ describe('W2-К1 с1: подтверждение периода — только
 describe('W2-К1 с4: LateBillingResponse_AfterLogout_Ignored', () => {
   // Порядок ответов меряется тем же механизмом, что и гонка планов (quotasPlansRace):
   // ответ на устаревший запрос (seq разошёлся) отбрасывается applyBillingResult целиком.
-  // Гонка строится реальным путём диалога: 409 → «Перечитать настройки» (GET в полёте)
+  // Гонка строится реальным путём карточки: 409 → «Перечитать настройки» (GET в полёте)
   // → успешное подтверждение (срез B применён, его seq поднят) → поздний ответ
   // перечитки (срез A) → экран остаётся на B.
   it('два ответа в обратном порядке: устаревший срез не возвращает прежнюю модель на экран', async () => {
-    const c = renderScene();
+    const c = await renderScene();
     await settle();
     plansGates[0].resolve(plansOf());
-    // GET#1 (с mount): срез A — «Подписка» с версией 01.12
-    billingGates[0].resolve(sliceOf([row({ model: 'subscription', updatedAt: '2026-12-01T10:00:00Z' })]));
+    // GET#1 (с mount): срез A — модель не выбрана (вход в диалог — из карточки)
+    billingGates[0].resolve(sliceOf([row()]));
     await settle();
 
     // Первая попытка — 409; «Перечитать настройки» поднимает GET#2, он остаётся в полёте
-    await openBillingDialog(c);
-    selectTo(c, 'Провайдер', 'glm');
-    await settle();
+    await openBillingFromCard(c);
     selectTo(c, 'Модель оплаты', 'usage');
     await settle();
-    clickByText(c, 'Подтвердить смену');
+    clickByText(c, 'Подтвердить модель');
     await settle();
     expect(putGates['glm']?.length, 'первый PUT не ушёл').toBe(1);
     putGates['glm'][0].reject(httpErr(409, 'billing_conflict'));
@@ -506,27 +446,26 @@ describe('W2-К1 с4: LateBillingResponse_AfterLogout_Ignored', () => {
 
     // Пока перечитка в полёте — вторая попытка подтверждается: срез B («По расходу»,
     // 03.12) применён и поднял счётчик — ответ GET#2 стал устаревшим
-    clickByText(c, 'Подтвердить смену');
+    clickByText(c, 'Подтвердить модель');
     await settle();
     expect(putGates['glm']?.length, 'вторая попытка не ушла').toBe(2);
     putGates['glm'][1].resolve(sliceOf([row({ model: 'usage', updatedAt: '2026-12-03T12:00:00Z' })]));
     await settle();
 
-    // Фаза «до»: диалог снова открыт — сохранённая модель из B
-    await openBillingDialog(c);
-    selectTo(c, 'Провайдер', 'glm');
-    await settle();
-    expect(selectValue(c, 'Модель оплаты'), 'срез B не применился').toBe('usage');
+    // Фаза «до»: срез B применён — секция оплаты карточки показывает «по расходу»
+    // (после успеха диалог закрыт; повторный вход для настроенной модели — это Ф4)
+    expect(joined(c), 'срез B не применился').toContain('по расходу');
 
-    // Поздний ответ устаревшей перечитки (срез A) — молча: ни модель, ни её версия
-    billingGates[1].resolve(sliceOf([row({ model: 'subscription', updatedAt: '2026-12-01T10:00:00Z' })]));
+    // Поздний ответ устаревшей перечитки (срез A — «модель не выбрана») — молча:
+    // секция оплаты карточки не возвращается к «Модель оплаты не выбрана»
+    billingGates[1].resolve(sliceOf([row()]));
     await settle();
-    expect(selectValue(c, 'Модель оплаты'), 'устаревший срез вернулся на экран').toBe('usage');
-    expect(joined(c), 'устаревшая версия вернулась на экран').not.toContain('2026-12-01');
+    expect(joined(c), 'устаревший срез вернулся на экран').toContain('по расходу');
+    expect(joined(c), 'устаревший срез вернул экран к «не выбрана»').not.toContain('Модель оплаты не выбрана');
   });
 
   it('выход во время запроса: поздний ответ не возвращает админские данные на экран и в кэш', async () => {
-    const c = renderScene();
+    const c = await renderScene();
     await settle();
     // фаза «до»: напоминание показано и записано в кэш владельца
     plansGates[0].resolve(plansOf());
@@ -534,10 +473,10 @@ describe('W2-К1 с4: LateBillingResponse_AfterLogout_Ignored', () => {
     await settle();
     expect(findNodeByAttr(c, 'data-testid', 'payment-reminder'), 'полосы нет до мутации').not.toBeNull();
     expect(joined(c)).toContain('Оплата завтра');
-    // первый срез ответов не дал — диалог с скелетоном; «Повторить» поднимает GET#2
+    // первый срез ответов не дал — секция оплаты карточки на ошибке; «Повторить» поднимает GET#2
     billingGates[0].reject(httpErr(500, 'boom'));
     await settle();
-    await openBillingDialog(c);
+    expect(joined(c), 'сбой настройки не назван в карточке').toContain('Не узнали модель оплаты');
     clickByText(c, 'Повторить');
     await settle();
     expect(calls(BILLING_URL), 'второй запрос не ушёл').toBe(2);
@@ -546,8 +485,8 @@ describe('W2-К1 с4: LateBillingResponse_AfterLogout_Ignored', () => {
     // runLogoutResets; здесь — тот же порядок)
     runLogoutResets();
 
-    // Поздний ответ завершённой сессии: ни на экран (диалог остаётся на состоянии
-    // ошибки — его список настроек не построился), ни сигнал полосе, ни в кэш
+    // Поздний ответ завершённой сессии: ни на экран (карточка остаётся на ошибке —
+    // её список настроек не построился), ни сигнал полосе, ни в кэш
     billingGates[1].resolve(sliceOf([row({ key: 'glm', displayName: 'ГЛЭМ-ОЧЕНЬ-ДЛИННОЕ-ИМЯ', model: 'usage', updatedAt: '2026-12-03T12:00:00Z' })]));
     await settle();
     expect(joined(c), 'поздний ответ вернул админские данные на экран').not.toContain('ГЛЭМ-ОЧЕНЬ-ДЛИННОЕ-ИМЯ');

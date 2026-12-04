@@ -3,9 +3,10 @@
 // новый запрос: ответ load, начатого до сохранения, старше свежего среза и отбрасывается
 // applyPlanResult (plans.ts).
 //
-// Сценарий — реальный путь диалога: первый load → ответ (полоса видна) → «Изменить» →
-// 409 → onConflict перечитывает (load в полёте) → сохранение (срез B применён) →
-// поздний ответ перечитки (срез A) → UI остаётся на B.
+// Сценарий — реальный путь диалога: первый load → ответ (карточка-заглушка плана
+// подписки без снимков видна в сетке) → «Изменить план» → 409 → onConflict
+// перечитывает (load в полёте) → сохранение (срез B применён) → поздний ответ
+// перечитки (срез A) → UI остаётся на B.
 //
 // Мутации этого прогона (вывод — в отчёт задачи):
 // (1) снять `++plansSeqRef.current` в applyPlans → «поздний ответ load не откатывает»
@@ -47,8 +48,10 @@ type Node = ReturnType<typeof mount>['container'];
 
 const ME = { userId: 'u1', username: 'an', role: 'admin' };
 
+// План подписки без снимков: карточка-заглушка «Нет снимков квоты.» в единой сетке
+// (Ф2) — её секция оплаты и есть вход в диалог плана
 const plan = (displayName: string): PlanForecastDto => ({
-  kind: 'provider', key: 'glm', displayName, hasPlan: true,
+  kind: 'subscription', key: 'glm', displayName, hasPlan: true,
   unit: 'money', currency: 'USD', amount: 10, period: 'month',
   nextPaymentDate: '2026-12-10', limit: 100, autoRenew: true,
   remaining: 40, remainingAsOf: '2026-11-20', rateDays: 7, avgDays: 7,
@@ -130,7 +133,7 @@ async function openDialogWithPendingReload(c: Node): Promise<Gate> {
   plansGates[0].resolve(slice('GLM-старый'));
   await settle();
   expect(joined(c)).toContain('GLM-старый');
-  clickByText(c, 'Изменить');
+  clickByText(c, 'Изменить план');
   await settle();
   expect(dialogHolder.props).toBeTruthy();
   dialog().onConflict(); // 409-путь диалога: перечитать с серверных updatedAt
@@ -158,16 +161,15 @@ describe('QuotasTab · гонка load и мутации (R-К2)', () => {
     expect(joined(c)).not.toContain('GLM-старый');
   });
 
-  it('403 после сохранения тоже поднимает счётчик: устаревший load не возвращает полосу', async () => {
+  it('403 после сохранения тоже поднимает счётчик: устаревший load не возвращает карточку', async () => {
     const c = renderTab();
     const stale = await openDialogWithPendingReload(c);
-    dialog().onForbidden(); // 403: блоки скрыты
+    dialog().onForbidden(); // 403: блоки скрыты — карточка-заглушка плана уходит из сетки
     await settle();
-    expect(joined(c)).not.toContain('Планы провайдеров');
+    expect(joined(c)).not.toContain('GLM-старый');
 
     stale.resolve(slice('GLM-старый')); // поздний 200-ответ старше сохранения
     await settle();
-    expect(joined(c)).not.toContain('Планы провайдеров');
     expect(joined(c)).not.toContain('GLM-старый');
   });
 });

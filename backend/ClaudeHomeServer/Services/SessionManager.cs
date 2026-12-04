@@ -1491,9 +1491,29 @@ private Task HandleTeamTurnCompletedShim(TurnCompleted e) =>
     // мутирующая точка, где его раньше не было: смена провайдера уходит в
     // MigrateProviderAsync, а тот проверяет владение — брать владельца из самой сессии
     // означало бы сверять её саму с собой.
-    public Task<Session?> UpdateAsync(string sessionId, string ownerId, string? name, string? model,
-        string? effort, List<string>? tags = null) =>
-        _settings.UpdateAsync(sessionId, ownerId, name, model, effort, tags);
+    public async Task<Session?> UpdateAsync(string sessionId, string ownerId, string? name, string? model,
+        string? effort, List<string>? tags = null)
+    {
+        // Б1: имя ключевого чата фичи задаёт название эпика. Старый вход переименования не пишет
+        // Session.Name такого чата и не трогает эпик — понятное требование подтверждения
+        // (REST-двери отвечают 409 feature_chat_rename_required, MCP — тем же текстом).
+        // Проверка ДО первой мутации: смешанный запрос не применяет половину. Шов резолвится
+        // лениво из контейнера (как IProjectAccess/ISessionDirectory) — роль ChatSettings его не
+        // тянет: 11-й параметр конструктора нарушил бы потолок формы ядра.
+        if (name is not null && IsKeyFeatureChat(sessionId, ownerId))
+            throw new FeatureChatRenameRequiredException();
+        return await _settings.UpdateAsync(sessionId, ownerId, name, model, effort, tags);
+    }
+
+    // Б1: чат — ключевой для имени фичи (шов IFeatureChatLinks; нет подсистемы задач или шва —
+    // false, поведение прежнее). Владелец — по записи чата: редактор общего проекта
+    // переименовывает чужой чат, а привязка принадлежит арендатору.
+    private bool IsKeyFeatureChat(string sessionId, string callerOwnerId)
+    {
+        if (_services?.GetService<IFeatureChatLinks>() is not { } links) return false;
+        if (_store.GetById(sessionId) is not { } chat) return false;
+        return links.KeyFeatureIdOf(_store.ResolveOwnerId(chat) ?? callerOwnerId, sessionId) is not null;
+    }
 
     /// <summary>Явно перевести чат с окна 1M на базовое (200K): срезать суффикс [1m] у модели.</summary>
     /// Единственный путь, которым суффикс окна снимается по воле человека — кнопка «продолжить в

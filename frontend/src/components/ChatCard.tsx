@@ -1,8 +1,8 @@
 import { memo, useCallback, useState, useRef, useEffect, useLayoutEffect, type CSSProperties, type ReactNode } from 'react';
 import { AlertCircle, AlarmClock, Archive, ArchiveRestore, Bell, BellOff, Bot, BookOpen, CheckCircle2, Clock, Columns3, FileText, GitCommitVertical, History, Hourglass, Eye, EyeOff, Layers, MoreVertical, Pencil, Pin, Tags, Terminal, Trash2, Users, Wrench } from 'lucide-react';
 import type { Session } from '../types';
-import { C, R, SHADOW, FONT, FS } from '../lib/design';
-import { ChatTopicBackdrop, ChatTopicIcon, IconButton, Menu, MenuItem, Tooltip, handlePressableKey } from './ui';
+import { C, R, SHADOW, FONT, FS, MODAL_W } from '../lib/design';
+import { ChatTopicBackdrop, ChatTopicIcon, IconButton, Menu, MenuItem, Modal, ModalActions, TextField, Tooltip, handlePressableKey } from './ui';
 import { ICON_SIZE, ICON_STROKE } from './ui/icons';
 import { STATUS_CONFIG, STATUS_GLOW, type VisualStatus } from './StatusIndicator';
 import { useAgentsRunning, useBgCommandRunning } from '../lib/agentsPresence';
@@ -37,6 +37,7 @@ import type { ChatCardBadgeApi, ChatCardBadgeCtx, ChatWikiMenuCtx } from '../lib
 import { featureOf, useFeaturesIndex } from '../lib/featuresIndex';
 import { featureDisplayState, KEY_SESSION_TOOLTIP } from '../lib/chatGroups';
 import { FeatureGlyph } from './chat/feature/FeatureGlyphs';
+import { featureChatRenameKeyOf, isSameRenamePair, requestFeatureChatRename, RENAME_FEATURE_UI, RENAME_FEATURE_REFUSALS, type FeatureChatRenameKey } from './chat/feature/featureChatRename';
 import type { FeatureIndexFeature } from '../types/featureIndex';
 
 // Единый focus-visible ring (клавиатура) для карточки-строки (m1): корень —
@@ -368,6 +369,36 @@ function ChatCardView({
   // «показывать ли метку» (null — нет)
   useFeaturesIndex(s.projectId ?? null);
   const feature = featureLabelFor(s.id);
+  // Ф3 (Д4, правило 3): ключевой чат фичи переименовывает ФИЧУ, а не себя: обычный
+  // inline-редактор здесь ему не подходит — бэк отказывает его 409 feature_chat_rename_required
+  // (Session.Name ключевого чата не переписывается). Действие «Переименовать» открывает
+  // подтверждение с именем фичи (тексты общие с шапкой — featureChatRename). Ключ — из
+  // привязки keyChat индекса; привязки нет — обычный чат, прежняя inline-правка.
+  const [renameFeatureKey, setRenameFeatureKey] = useState<FeatureChatRenameKey | null>(null);
+  const [featureDraft, setFeatureDraft] = useState('');
+  const [featureRenameBusy, setFeatureRenameBusy] = useState(false);
+  const [featureRenameError, setFeatureRenameError] = useState<string | null>(null);
+  const closeFeatureRename = () => { setRenameFeatureKey(null); setFeatureRenameBusy(false); setFeatureRenameError(null); };
+  const commitFeatureRename = () => {
+    if (!renameFeatureKey || featureRenameBusy) return; // повторное подтверждение заблокировано до ответа
+    const next = featureDraft.trim();
+    if (!next || next === renameFeatureKey.expectedTitle) { closeFeatureRename(); return; }
+    const key = renameFeatureKey;
+    setFeatureRenameError(null);
+    setFeatureRenameBusy(true);
+    void requestFeatureChatRename(key, next).then(r => {
+      // Ответ старой пары не применим к новому чату: применяем, только если привязка
+      // этой карточки та же (смена индекса/чата — результат не льётся на неё).
+      // Состояние диалога гасится и для старой пары: владелица заказа ушла — висящий
+      // спиннер на чужом исходе был бы ложным «идёт работа».
+      if (!isSameRenamePair(key, featureChatRenameKeyOf(s.id))) { setFeatureRenameBusy(false); return; }
+      // Успех: диалог закрыт; имя обновит индекс по task_changed (список и шапка — через него).
+      // Отказ: диалог остаётся открытым с причиной — прежние имена на месте.
+      setFeatureRenameBusy(false);
+      if (r.ok) setRenameFeatureKey(null);
+      else setFeatureRenameError(r.error);
+    });
+  };
   // Открытое меню действий: rect кнопки-триггера (null — закрыто)
   const [menu, setMenu] = useState<DOMRect | null>(null);
   // M1: фокус на карточке-строке — подсказка «что значит ключевой» (Tooltip) поднимается
@@ -695,7 +726,12 @@ function ChatCardView({
   const [startName, setStartName] = useState<string | null>(null);
   const externalName = editing && (s.name ?? '') !== (startName ?? '') ? (s.name ?? '') : null;
 
-  const startRename = () => { setStartName(s.name ?? ''); setDraft(s.name ?? ''); setEditing(true); };
+  const startRename = () => {
+    // Ключевой чат (Ф3): не inline-правка имени чата, а подтверждение переименования фичи
+    const key = featureChatRenameKeyOf(s.id);
+    if (key) { setRenameFeatureKey(key); setFeatureDraft(key.expectedTitle); setFeatureRenameError(null); return; }
+    setStartName(s.name ?? ''); setDraft(s.name ?? ''); setEditing(true);
+  };
   const cancelRename = () => { setEditing(false); setSaving(false); };
   const commitRename = async () => {
     if (!onRename || !editing || saving) return;
@@ -706,7 +742,13 @@ function ChatCardView({
     try {
       await onRename(next);
       setEditing(false);
-    } catch { /* сохранить не вышло — остаёмся в правке, набранный текст на месте */ }
+    } catch (e) {
+      /* сохранить не вышло — остаёмся в правке, набранный текст на месте */
+      // Серверный отказ главнее клиента (Ф3): старый путь отказал как ключевой чат
+      // (индекс ещё не дошёл или keyChat не виден) — отказ показан, а не молчит
+      const code = (e as { body?: { code?: string } })?.body?.code;
+      if (code === 'feature_chat_rename_required') showToast('Переименование', RENAME_FEATURE_REFUSALS[code], 'info');
+    }
     setSaving(false);
   };
 
@@ -1536,6 +1578,47 @@ function ChatCardView({
             )}
           </div>
         </Menu>
+      )}
+
+      {/* Ф3 (Д4, правило 3): подтверждение переименования ключевого чата — то же, что в
+          шапке открытого чата (тексты общие, featureChatRename): объяснение, поле с
+          именем фичи, кнопка «Переименовать фичу». Одна подтверждённая команда на пару;
+          отказ — видимый, диалог не закрыт как успех. Клик по диалогу не открывает чат */}
+      {renameFeatureKey && (
+        <span style={{ display: 'contents' }} onClick={e => e.stopPropagation()}>
+          <Modal
+            width={MODAL_W.form}
+            title={RENAME_FEATURE_UI.title}
+            onClose={closeFeatureRename}
+            footer={
+              <ModalActions
+                confirmLabel={RENAME_FEATURE_UI.confirm}
+                confirmDisabled={!featureDraft.trim()}
+                loading={featureRenameBusy}
+                onConfirm={commitFeatureRename}
+                onCancel={closeFeatureRename}
+              />
+            }
+          >
+            <p style={{ margin: '0 0 10px', fontSize: 12.5, color: C.textSecondary, lineHeight: 1.45 }}>
+              {RENAME_FEATURE_UI.explain}
+            </p>
+            <TextField
+              autoFocus
+              value={featureDraft}
+              onChange={setFeatureDraft}
+              onEnter={commitFeatureRename}
+              onEscape={closeFeatureRename}
+              title={RENAME_FEATURE_UI.field}
+            />
+            {featureRenameError && (
+              <p data-testid="chat-rename-error" role="alert"
+                style={{ margin: '10px 0 0', fontSize: 12.5, color: C.dangerText, lineHeight: 1.45 }}>
+                {featureRenameError}
+              </p>
+            )}
+          </Modal>
+        </span>
       )}
 
     </div>

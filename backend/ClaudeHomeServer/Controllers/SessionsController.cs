@@ -230,6 +230,12 @@ public class SessionsController(SessionManager sessions, ProjectManager projects
             return updated == null ? NotFound() : Ok(updated);
         }
         catch (KeyNotFoundException) { return NotFound(); }
+        // Б1: имя ключевого чата фичи меняется подтверждённой командой переименования фичи —
+        // этот вход Session.Name и эпик не трогает (409 с машинным кодом).
+        catch (FeatureChatRenameRequiredException ex)
+        {
+            return Conflict(new { error = ex.Message, code = FeatureChatRenameRequiredException.Code });
+        }
         catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
     }
 

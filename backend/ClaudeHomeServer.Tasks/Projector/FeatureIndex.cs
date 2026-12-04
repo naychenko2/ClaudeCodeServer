@@ -39,6 +39,26 @@ public sealed record FeatureChat(
     string? ModelFull,
     string? ProjectId);
 
+// Ключевая привязка чата к фиче для ОТОБРАЖЕНИЯ имени (Б1 «Имя ключевого чата = название
+// фичи»): заголовок ключевого чата — Title эпика (TaskItem.Title), Session.Name при этом НЕ
+// переписывается. Источник привязки:
+//  · start — явный выделенный чат старта при подтверждённой паре (запись FeatureStartStore
+//    указывает на этот эпик и на этот чат, оба живы);
+//  · chain — иначе единственное живое звено цепочки FeatureKeyChain (то же правило, что у
+//    маршрута докладов; сам FeatureKeyChain не меняется).
+// Привязка выдаётся, только если чат состоит РОВНО в одной фиче (|M[chat]| = 1): общий
+// неоднозначный чат — защитный случай, у него обычное имя и связанные ссылки, без
+// переименования эпика. null — привязки нет (нет живого чата, чат общий/удалён/чужой).
+public sealed record FeatureKeyChatBinding(
+    string ChatId,
+    string FeatureId,
+    string Title,
+    string Source)
+{
+    public const string SourceStart = "start";
+    public const string SourceChain = "chain";
+}
+
 // Индекс «чат → фичи» (GET /api/tasks/features/index, контракт С0 §1).
 // Б1 строит карту членства (Chats) и строки-заготовки фич (Features); Б2 дополнит строки
 // статусами (bucket/rail/chips/attention/summary/ключевой чат/chatCount) и пересортирует
@@ -158,7 +178,11 @@ public sealed record FeatureIndexRow(
     // source = "note" или null: срок по истории в индексе не считаем (он требует FeatureTypical
     // и журналов, а индекс обязан оставаться лёгким — ADR-031 §3.4). Нет оценки оркестратора —
     // null: карточка фронта тогда срока не показывает; новых правил здесь нет.
-    FeatureBrief.BriefEta? Eta = null);
+    FeatureBrief.BriefEta? Eta = null,
+    // Б1: привязка ключевого чата для отображения имени (Title эпика — источник имени).
+    // null — отображать обычное имя чата; KeySessionId при этом остаётся маршрутом докладов
+    // и может отличаться (общий неоднозначный чат: доклад идёт по цепочке, имя — своё).
+    FeatureKeyChatBinding? KeyChat = null);
 
 // Тревога фичи (контракт §1): kind: stopped | wait | merge; merge — только когда merge-задачи
 // нет (финал принят), reason у merge — null (на бэке, AttentionOf); sessionId — чат исполнителя

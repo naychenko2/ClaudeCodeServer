@@ -2050,6 +2050,11 @@ public class SubsystemBoundaryTests
         // Шов «чат привязан к фиче?» (S2d-7b-2): SetChatVisibility ядра не делает приватным чат фичи;
         // реализация — в Main (FeatureChatLinks), резолв лениво из IServiceProvider, без цикла DI
         "ClaudeHomeServer.Services.IFeatureChatLinks",
+        // Б1 «Имя ключевого чата = название фичи»: отказ старого входа переименования чата.
+        // Живёт рядом со швом (тот же namespace): его бросает ядро сессий (ChatNaming/SessionManager
+        // по шву) и ловят REST-двери (409) и MCP-тулсет (текст с кодом). Тип — часть контракта
+        // шва (наследник InvalidOperationException, как прочие отказы ядра), не вертикаль.
+        "ClaudeHomeServer.Services.FeatureChatRenameRequiredException",
         "ClaudeHomeServer.Services.IDataBackupService",
         "ClaudeHomeServer.Services.IKnowledgeHubNotifier",
         "ClaudeHomeServer.Services.IModelCatalog",

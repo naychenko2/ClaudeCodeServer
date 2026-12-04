@@ -294,6 +294,12 @@ public class ChatsController(SessionManager sessions, ProjectManager projects, F
             return updated is null ? NotFound() : Ok(updated);
         }
         catch (KeyNotFoundException) { return NotFound(); }
+        // Б1: имя ключевого чата фичи меняется подтверждённой командой переименования фичи
+        // (ни Session.Name, ни эпик этим входом не трогаются) — понятное требование, 409.
+        catch (FeatureChatRenameRequiredException ex)
+        {
+            return Conflict(new { error = ex.Message, code = FeatureChatRenameRequiredException.Code });
+        }
         catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
     }
 
@@ -833,6 +839,12 @@ public class ChatsController(SessionManager sessions, ProjectManager projects, F
         {
             var updated = await sessions.RetitleAsync(scope.TenantOwnerId, id, ct);
             return updated is null ? NotFound() : Ok(updated);
+        }
+        // Б1: ключевой чат фичи переименовывается только подтверждённой командой фичи —
+        // переименование по переписке имя не меняет.
+        catch (FeatureChatRenameRequiredException ex)
+        {
+            return Conflict(new { error = ex.Message, code = FeatureChatRenameRequiredException.Code });
         }
         catch (InvalidOperationException ex) { return StatusCode(502, new { error = ex.Message }); }
     }

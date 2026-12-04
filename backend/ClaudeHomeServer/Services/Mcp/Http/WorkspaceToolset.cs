@@ -1687,6 +1687,12 @@ public sealed partial class WorkspaceToolset(
                     updated = await sessions.UpdateAsync(sid, context.OwnerId, name,
                         model: null, effort: null);
                 }
+                // Б1: имя ключевого чата фичи задаёт название эпика — старый вход чата его не
+                // меняет, нужна подтверждённая команда переименования фичи из чата.
+                catch (FeatureChatRenameRequiredException ex)
+                {
+                    return Deny($"{ex.Message} ({FeatureChatRenameRequiredException.Code})");
+                }
                 catch (InvalidOperationException ex) { return Deny(ex.Message); }
                 catch (KeyNotFoundException) { return Deny($"Сессия {sid} не найдена."); }
                 return updated is null

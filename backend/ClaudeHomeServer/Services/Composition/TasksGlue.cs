@@ -65,6 +65,9 @@ public static class TasksGlue
         // Старт фичи (B1 разреза «Персоны заводят фичи сами»): контракт, гейты и persisted-операция.
         // Сага (чат → эпик → инициатор) — B2 этого же сервиса; MCP-вход — TasksToolset.
         services.AddSingleton<FeatureStartService>();
+        // Б1 «Имя ключевого чата = название фичи»: подтверждённое переименование эпика из чата
+        // (одна запись эпика + штатное task_changed). Рядом со стартом — тот же слой Composition.
+        services.AddSingleton<FeatureChatNaming>();
         // Продолжение после записи маршрута (B3 того же разреза): единственный подписчик
         // TaskManager.WorkflowRouteRecorded. Подписка — в конструкторе синглтона, поэтому hosted
         // ставится из него же фабрикой: startup recovery работает только в Production (гейт

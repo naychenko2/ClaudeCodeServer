@@ -168,6 +168,10 @@ public class FeatureStartSagaTests : IClassFixture<TestWebApplicationFactory>
         // CreatedByHuman=false (CreatedByUserId — актор), SourceNoteId пуст
         var epic = Tasks.GetById(epicId)!;
         epic.Role.Should().Be(TaskRoles.Feature);
+        // Б1: старт создаёт ОДНОИМЁННУЮ пару чат/эпик — чат заводится с названием фичи,
+        // эпик с тем же Title; дальше имя ключевого чата берётся из Title эпика.
+        chat.Name.Should().Be(epic.Title, "старт создаёт одноимённую пару чат/эпик");
+        epic.Title.Should().Be("Фича из саги");
         epic.SourceSessionId.Should().Be(chatId, "эпик связан с чатом фичи");
         epic.CreatedByPersonaId.Should().Be(leadIdOf(projectId));
         epic.SourceNoteId.Should().BeNull("SourceNoteId пуст: снимок в Description, а не ссылка");

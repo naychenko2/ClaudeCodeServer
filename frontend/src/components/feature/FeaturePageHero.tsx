@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { C, R, FS, SP, FONT, TB, SHADOW } from '../../lib/design';
 import { StatusTag, type FeatureRunTag } from './FeatureStatusTag';
+import { clearFeatureTitleFocus, useFeatureTitleFocus } from '../../lib/featurePage';
 import type { FeatureHeaderModel } from './FeaturePageHeroModel';
 
 // «Шапка в теле» страницы фичи (Ш4а, макет chat-redesign-2026-11/01-feature-header «стало»):
@@ -27,12 +28,23 @@ export function FeaturePageHero({ title, tag, model, onOpenReview, isMobile = fa
   // SHADOW.focus, а не только браузерный outline (QA 7a0e23e6).
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
+  // Ф2 (Д4): переход из чата сразу ставит фокус на заголовке страницы. One-shot
+  // сигнал ставит исполнитель перехода (WorkspacePage / FeaturePage «К фиче»),
+  // здесь он читается ровно один раз на открытие и гасится (тот же паттерн, что
+  // якорь этапа): повторный монтаж страницы без сигнала фокус не забирает.
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const titleFocus = useFeatureTitleFocus();
+  useEffect(() => {
+    if (!titleFocus) return;
+    titleRef.current?.focus();
+    clearFeatureTitleFocus();
+  }, [titleFocus]);
   const hasMeta = model.stepsLine != null || model.stagesLine != null || model.activeStageLine != null
     || model.closedStateLine != null || model.followUpLine != null;
   return (
     <div data-testid="feature-page-hero" style={{ display: 'flex', flexDirection: 'column', gap: SP.sm, marginBottom: SP.md }}>
       {tag && <div style={{ display: 'flex' }}><StatusTag tag={tag} testId="feature-page-status" /></div>}
-      <h1 data-testid="feature-page-hero-title" style={{ margin: 0, fontFamily: FONT.serif, fontSize: FS.h2, fontWeight: 700, lineHeight: 1.25, color: C.textHeading, overflowWrap: 'anywhere' }}>
+      <h1 ref={titleRef} tabIndex={-1} data-testid="feature-page-hero-title" style={{ margin: 0, outline: 'none', fontFamily: FONT.serif, fontSize: FS.h2, fontWeight: 700, lineHeight: 1.25, color: C.textHeading, overflowWrap: 'anywhere' }}>
         {title}
       </h1>
       {hasMeta && (

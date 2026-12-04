@@ -15,7 +15,7 @@
 //  • «не убирать после завершения» — убрать ветку `if (ended)` → тест к1 красный;
 //  • «не очищать» — убрать clearInterval в финале и в unmount-cleanup → тест к2 красный;
 //  • «без проверки текущего хода» — убрать `st.key !== key` → тест к2 красный;
-//  • «не скрывать id на мобиле» — убрать `&& !isCompact` у слота проекта → тест к3 красный.
+//  • «вернуть скрытие id на мобиле» — вернуть `&& !isCompact` к слоту проекта → к3 красный.
 
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -91,8 +91,9 @@ vi.mock('../../lib/projectActivity', () => ({
 }));
 
 import { installFakeDom, findNodeByAttr, mount, reactProps, textNodes, uninstallFakeDom } from './__tests__/fakeDom';
-import { ChatHeaderBar, META_COMPACT_W, META_COMPACT_W_IDENTITY, textW, TURN_DOT_W, TURN_TEXT_GAP, type CostStats, type FalCostStats } from './ChatHeaderBar';
-import { FS } from '../../lib/design';
+import { ChatHeaderBar, META_COMPACT_W, META_COMPACT_W_PERSONA, textW, TURN_DOT_W, TURN_TEXT_GAP, type CostStats, type FalCostStats } from './ChatHeaderBar';
+import { CHAT_SWITCHER_MIN_W } from '../../features/home/ChatSwitcherSheet';
+import { FS, SP, TB } from '../../lib/design';
 import type { GlifGenStats } from './glifStats';
 import type { ChatItem, Persona, Project, Session } from '../../types';
 
@@ -130,9 +131,10 @@ const toolUse = (id: string): ChatItem => ({ kind: 'tool_use', id, name: 'Bash',
 const subagentTool = (id: string): ChatItem => ({ kind: 'tool_use', id, name: 'Read', input: {}, parentToolUseId: 't-old' });
 const resultItem = { kind: 'result', subtype: 'success', durationMs: 1000, numTurns: 1 } as ChatItem;
 
-// Три части фичи — маркеры (их рисует FeatureChatCard; тут важно ЧТО и ГДЕ, как в ChatHeaderBar.test.ts)
+// Части фичи — маркеры (их рисует FeatureChatCard; тут важно ЧТО и ГДЕ, как в ChatHeaderBar.test.ts)
 const featureParts = {
-  subtitle: createElement('span', { 'data-testid': 'feature-sub' }, 'строка фича'),
+  titleFeature: null,
+  metaLink: { node: createElement('span', { 'data-testid': 'feature-sub' }, 'ссылка фича'), title: 'Моя фича', hasCycle: false },
   edge: createElement('i', { 'data-testid': 'feature-edge' }),
   alarm: createElement('b', {}, 'Ответить'),
 };
@@ -187,6 +189,22 @@ function findAll(container: any, testid: string): any[] {
   };
   walk(container);
   return out;
+}
+
+// Сужение типа узла (возврат R-Ф1 Major 2): findNodeByAttr отдаёт null, а
+// expect().toBeTruthy() типа не сужает — дальнейшие reactProps(node)/node.style
+// требуют несnull-узел. Хелпер бросает с тем же текстом, что был в expect
+type FoundNode = NonNullable<ReturnType<typeof findNodeByAttr>>;
+function mustNode(n: FoundNode | null, why: string): FoundNode {
+  if (!n) throw new Error(why);
+  return n;
+}
+// Обработчик нажатия на узле (тот же путь, что openSheet в «Шторке»): reactProps
+// отдаёт Record|null, сам обработчик — unknown — сужается один раз в вызове
+function clickOn(n: FoundNode, e: unknown = {}): void {
+  const p = reactProps(n) as Record<string, unknown> | null;
+  expect(p?.onClick, 'обработчик нажатия на месте').toBeTypeOf('function');
+  act(() => { (p!.onClick as (ev: unknown) => void)(e); });
 }
 
 const header = (over: Record<string, unknown>) => {
@@ -300,7 +318,11 @@ describe('Ш5: чат фичи — строки хода нет, подзаго�
   });
 });
 
-describe('Ш5: id проекта и «Глобальный»', () => {
+// V5+ (Д5): мета-строка — проект, теги, служебные метки; имени, роли и зоны персоны
+// в строке нет ни на одной ширине: имя читается в доступном имени аватара, роль и
+// зона — в карточке по нажатию. Проект — в обеих ширинах (раньше на мобиле его не
+// было вовсе — прежнее правило снято решением Д5).
+describe('V5+: мета — проект в обеих ширинах, персоны в строке нет', () => {
   it('к3 · 1280, чат проекта: id проекта в мета-строке ровно один', () => {
     const h = header({ project });
     expect(h.projectId().length).toBe(1);
@@ -308,10 +330,10 @@ describe('Ш5: id проекта и «Глобальный»', () => {
     act(() => { h.root.unmount(); });
   });
 
-  it('к3 · 360 (isMobile): id проекта скрыт; без гейта !isCompact в слоте тест красный', () => {
+  it('к3 · 360 (isMobile): id проекта в мета-строке (Д5: мета — проект, теги…)', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const h = header({ project, isMobile: true });
-    expect(h.projectId().length, 'на 360 id проекта не рисуется').toBe(0);
+    expect(h.projectId().length, 'на 360 проект остаётся в мета-строке').toBe(1);
     act(() => { h.root.unmount(); });
   });
 
@@ -324,32 +346,120 @@ describe('Ш5: id проекта и «Глобальный»', () => {
     act(() => { b.root.unmount(); });
   });
 
-  it('к3 · «Глобальный» — только у персоны вне проекта: у глобальной в проектном чате есть, у проектной нигде нет', () => {
-    const inProjectChat = header({ project, persona: globalPersona });
-    expect(textNodes(inProjectChat.container).join('')).toContain('Глобальный');
-    act(() => { inProjectChat.root.unmount(); });
+  it('к3 · имени, роли и зоны персоны в шапке нет ни на какой ширине; имя — в доступном имени аватара', () => {
+    for (const over of [{}, { isMobile: true }] as Record<string, unknown>[]) {
+      const inProjectChat = header({ project, persona: globalPersona, ...over });
+      const text = textNodes(inProjectChat.container).join('');
+      expect(text, 'зона «Глобальный» из строки убрана').not.toContain('Глобальный');
+      expect(text, 'имя персоны строку не занимает').not.toContain('Глобальная');
+      // имя и вход в карточку — на аватаре
+      const avatar = findNodeByAttr(inProjectChat.container, 'aria-label', 'Карточка персоны: Глобальная');
+      expect(avatar, 'доступное имя аватара несёт имя персоны').toBeTruthy();
+      act(() => { inProjectChat.root.unmount(); });
 
-    const ownProject = header({ project, persona: projectPersona });
-    expect(textNodes(ownProject.container).join('')).not.toContain('Глобальный');
-    act(() => { ownProject.root.unmount(); });
-
-    const outsideProject = header({ persona: projectPersona });
-    expect(textNodes(outsideProject.container).join('')).not.toContain('Глобальный');
-    act(() => { outsideProject.root.unmount(); });
+      const ownProject = header({ project, persona: projectPersona, ...over });
+      expect(textNodes(ownProject.container).join('')).not.toContain('Глобальный');
+      expect(textNodes(ownProject.container).join('')).not.toContain('Проектная');
+      act(() => { ownProject.root.unmount(); });
+    }
   });
 
-  it('360: «Глобальный» у глобальной персоны остаётся (его место в строке — вместо id проекта)', () => {
+  it('360: с глобальной персоной проект остаётся (мета-строка — данные чата, не persona)', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const h = header({ project, persona: globalPersona, isMobile: true });
-    expect(textNodes(h.container).join('')).toContain('Глобальный');
-    expect(h.projectId().length).toBe(0);
+    expect(h.projectId().length).toBe(1);
+    expect(textNodes(h.container).join('')).not.toContain('Глобальный');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к1 · клик по аватару открывает карточку персоны (тот же переход, что был у блока)', () => {
+    const events: { detail?: { url?: string } }[] = [];
+    (globalThis as { window?: { addEventListener: Function } }).window!.addEventListener('cc-open-url', (e: { detail: { url: string } }) => { events.push(e); });
+    const h = header({ project, persona: projectPersona });
+    const btn = mustNode(findNodeByAttr(h.container, 'aria-label', 'Карточка персоны: Проектная'), 'аватар — кнопка с доступным именем');
+    clickOn(btn, { stopPropagation: () => {} });
+    expect(events.length, 'открылась карточка персоны проекта').toBe(1);
+    expect(events[0].detail?.url).toContain('/project/p-turn/persona/per-proj');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('к1 · групповой стек: клик открывает поповер состава; тач-цель не меньше 40×40', () => {
+    const p1 = { id: 'per-k', name: 'Кира', scope: 'project', projectId: 'p-turn' } as Persona;
+    const p2 = { id: 'per-e', name: 'Егор', scope: 'project', projectId: 'p-turn' } as Persona;
+    const h = header({ project, participants: [p1, p2] });
+    const btn = mustNode(findNodeByAttr(h.container, 'aria-label', 'Участники чата: Кира, Егор'), 'стек — кнопка с перечислением участников');
+    expect(btn.style.minHeight, 'тач-цель стека ≥40 px').toBe('40px');
+    clickOn(btn, { stopPropagation: () => {} });
+    expect(textNodes(h.container).join(''), 'поповер состава открылся').toContain('Участники ·');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('высота шапки группы (дефект 43063f0a): обёртка стека вносит в ряд только видимую высоту, цель остаётся 40', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 390;
+    const p1 = { id: 'per-k', name: 'Кира', scope: 'project', projectId: 'p-turn' } as Persona;
+    const p2 = { id: 'per-e', name: 'Егор', scope: 'project', projectId: 'p-turn' } as Persona;
+    const h = header({ project, participants: [p1, p2], isMobile: true });
+    const btn = mustNode(findNodeByAttr(h.container, 'aria-label', 'Участники чата: Кира, Егор'), 'стек — кнопка');
+    // Кнопка 40 px — тач-цель не уменьшена
+    expect(btn.style.minHeight).toBe('40px');
+    // Видимый стек = аватар 24 + рамка 2×2 = 28 → обёртка гасит 12 px (по 6 сверху и снизу)
+    const wrap = mustNode(btn.parentNode as typeof btn | null, 'обёртка стека');
+    expect(wrap.style.marginTop, 'верх: 40 − 28 пополам').toBe('-6px');
+    expect(wrap.style.marginBottom, 'низ: 40 − 28 пополам').toBe('-6px');
+    act(() => { h.root.unmount(); });
+  });
+
+  it('аватар персоны на мобиле: тач-цель 40×40 достроена паддингом, визуальный аватар 28 (возврат R-Ф1)', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ project, persona: projectPersona, isMobile: true });
+    const btn = mustNode(findNodeByAttr(h.container, 'aria-label', 'Карточка персоны: Проектная'), 'аватар — кнопка и на мобиле');
+    // Цель 40×40 — minHeight + паддинг кнопки; отрицательный маргин возвращает
+    // горизонтальный паддинг соседним зазорам: в ширину ряда слот берёт только
+    // видимую ширину аватара — тот же бюджет, что считает k6.6
+    expect(btn.style.minHeight, 'тач-цель 40 px').toBe('40px');
+    expect(btn.style.padding, 'цель достроена паддингом').toBe('6px');
+    expect(btn.style.margin, 'паддинг возвращён соседним зазорам').toBe('-6px');
+    expect(btn.children[0].style.width, 'визуальный аватар 28').toBe('28px');
+    act(() => { h.root.unmount(); });
+  });
+});
+
+// Дефект e20cf9d5 (возврат Веры 92bb6ec7, замер 390): тач-цель «Карточка персоны» (x 40…80)
+// перекрывала цель «Назад к списку» (x 6…46) на 6 px. Причина структурная: цель «Назад»
+// заканчивается ровно на левом краю зоны имени, а тач-цель аватара выступает за этот край на
+// IDENTITY_TARGET_PAD (отрицательный маргин, возврат R-Ф1) — пересечение равно ровно этому
+// выступу при любом маргине «Назад». Исправление: ряд titleEl несёт NAME_ZONE_GAP между
+// «Назад» и зоной имени — цели стоят граница к границе, пересечение 0 px; ряд растёт ровно
+// на зазор, META_* и страж k6.6 не тронуты (мета-строка ограничена шириной самой зоны имени).
+// Пиксели здесь не меряются (layout в jsdom нет) — проверяются прямые следы: зазор ряда между
+// именно этими двумя целями и его включение в минимум ширины; сами цели 40×40 держат
+// тест аватара выше и к5.x. Живой замер 390 — Вера (харнесс cf5176670, crossings=0).
+// Мутации (доказаны в копии дерева, в рабочем не остаются):
+//  • «вернуть ряд без зазора» (gap → 0) → тест красный: цели снова пересекаются на 6 px;
+//  • «узить зазор вдвое» (NAME_ZONE_GAP → 3) → красный: половина выступа остаётся.
+describe('Мобильная шапка: «Назад» и зона имени — раздельные тач-зоны (дефект e20cf9d5)', () => {
+  it('ряд «Назад» ↔ зона имени: зазор = выступ аватара, минимум ширины включает его', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
+    const h = header({ project, persona: projectPersona, isMobile: true, onBack: () => {} });
+    const back = mustNode(findNodeByAttr(h.container, 'aria-label', 'Назад к списку'), 'кнопка «Назад» в мобильной шапке на месте');
+    // Цель «Назад» — 40×40, её не меняем (тот же порог, что у аватара выше)
+    expect(back.style.width, 'тач-цель «Назад» 40 px').toBe('40px');
+    expect(back.style.height, 'тач-цель «Назад» 40 px').toBe('40px');
+    const row = mustNode(back.parentElement, 'ряд «Назад» ↔ зона имени — общий родитель');
+    // Зазор стоит ровно между двумя целями: следующий после «Назад» — триггер зоны имени
+    expect(row.children[1].getAttribute('class') ?? '', 'ряд несёт «Назад» и зону имени').toContain('cc-chat-switch');
+    // Без зазора (или с меньшим) левый выступ тач-цели аватара входит в цель «Назад»
+    expect(row.style.gap, 'зазор между целями = выступ аватара (6 px) — пересечение 0').toBe('6px');
+    // Минимум ряда — тач-зона имени вместе с зазором: кластер не вправе сжать его до пересечения
+    expect(row.style.minWidth, 'минимум ширины ряда — зона имени с зазором').toBe(`${TB.iconHitMobile - SP.sm + 6 + CHAT_SWITCHER_MIN_W}px`);
     act(() => { h.root.unmount(); });
   });
 });
 
 // Дефект 7921835b (QA-2, замер 16-chat-turn-360.png): на 360 мета-строка ограничена
-// остатком тач-зоны имени (39…76 px), и несжимаемые подписи — имя чата и пилюля зоны
-// персоны — съедали его целиком: [chat-turn-status] оставался в DOM с шириной 0.
+// остатком тач-зоны имени (39…76 px с персоной, 49…76 с группой — возврат R-Ф1:
+// тач-цель идентичности больше не тратит ширину ряда), и несжимаемые подписи —
+// имя проекта и чипы тегов — съедали его целиком: [chat-turn-status] оставался в DOM с шириной 0.
 // Исправление (доработка после возврата QA-3 ae83d97f): на МОБИЛЕ (≤ MOBILE_MAX) во
 // время живого хода вся мета-строка принадлежит индикатору (состав мет уступает ему
 // всё и читается в title строки), а форма индикатора собирается по физической ширине
@@ -366,15 +476,18 @@ describe('Ш5: id проекта и «Глобальный»', () => {
 // форма строки, её title и состав. Живой замер 360/390/800/1280 — Вера.
 // Мутации (доказаны в копии дерева, в рабочем не остаются):
 //  • «вернуть прежний приоритет» (room → ∞, бюджет не действует) → к6.1 краснеет:
-//    имя и зона снова стоят в строке, индикатору не остаётся места;
+//    проект и теги снова стоят в строке, индикатору не остаётся места;
 //  • «вернуть индикатору сжимаемый базис» (flex: '0 1 auto') → к6.2 краснеет;
 //  • «вернуть планшетное ограничение» (гейт бюджета isMobile → isCompact) → к6.5
 //    краснеет: на 800 мету активного чата снова режет бюджет тач-зоны;
 //  • «вернуть полную форму на мобиле» (budgetW не учитывать) → к6.6 краснеет:
-//    видимый текст снова шире строки и выходит поверх Ctx и «Расхода».
+//    видимый текст снова шире строки и выходит поверх Ctx и «Расхода»;
+//  • «вернуть резерв идентичности по тач-цели» (META_COMPACT_W_PERSONA → 49,
+//    как было в V5+ до возврата) → к6.6 краснеет: несжимаемая короткая форма
+//    индикатора (37 px) снова не умещается в бюджет (27) — страж Major 1.
 describe('Мета-строка: бюджет тач-зоны только на мобиле — индикатор не уступает места, планшет не режется', () => {
-  // Имя чата живёт в мета-строке только когда заголовок занят собеседником (персона),
-  // поэтому берём чат с глобальной персоной и именем — тот же состав, что в замере Веры
+  // Длинное имя чата живёт только в заголовке (V5+); мета — проект и теги.
+  // Берём чат с именем, проектом и глобальной персоной — тот же состав, что в замере Веры
   const namedSession = { ...session, name: 'Рабочий чат перенумерации файлов проекта' } as Session;
   // Та же оценка контекста, что в замере Веры: пилюля Ctx обязана остаться в шапке
   const ctxVisible = { window: 200000, pct: 42, fresh: false, level: 'normal' as const };
@@ -402,25 +515,27 @@ describe('Мета-строка: бюджет тач-зоны только на 
     return hit;
   }
 
-  it('к6.1 · 360, персона + длинное имя + идущий ход: статус в шапке, зона уступает и читается в title', () => {
+  it('к6.1 · 360, проект + теги + длинное имя + идущий ход: статус в шапке, мета уступает и читается в title', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
-    const h = header({ isMobile: true, session: namedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    const taggedSession = { ...namedSession, tags: ['Поиск'] } as Session;
+    const h = header({ isMobile: true, session: taggedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
     // Ctx не вытесняется из шапки никогда — уступает только второстепенный текст
     expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
     // Индикатор хода остаётся единственным смысловым слотом мета-строки
     expect(h.turn().length, 'индикатор хода не вытесняется из шапки').toBe(1);
     const text = textNodes(h.turn()[0]).join('');
     expect(text).toContain('идёт');
-    // На 360 строка — 39 px (с слотом идентичности): полная форма в неё не входит,
+    // На 360 строка — 39 px (с слотом персоны): полная форма в неё не входит,
     // секунды и действия — в title индикатора (к6.6 меряет это числом)
     expect(text, 'полная форма не выходит за пределы строки').not.toContain('1 действие');
     expect(h.turn()[0].getAttribute('title'), 'детали статуса читаются в title').toContain('1 действие');
-    // Второстепенное (пилюля зоны) уступает первым: в строке её нет…
-    expect(textNodes(h.container).join(''), 'зона персоны не съедает место индикатора').not.toContain('Глобальный');
+    // Второстепенное (проект и теги) уступает всё: в строке их нет…
+    expect(textNodes(h.container).join(''), 'мета не съедает место индикатора').not.toContain('Проект-Тест');
+    expect(findAll(h.container, 'chat-tag').length, 'тегов при ходе нет').toBe(0);
     // …и не теряется: состав строки читается целиком в её title
-    const row = findByTitlePart(h.container, 'Глобальный');
+    const row = findByTitlePart(h.container, 'Проект-Тест');
     expect(row, 'состав мета-строки остаётся в title').toBeTruthy();
-    expect(row.getAttribute('title')).toContain('Рабочий чат перенумерации файлов проекта');
+    expect(row.getAttribute('title')).toContain('Поиск');
     act(() => { h.root.unmount(); });
   });
 
@@ -443,16 +558,21 @@ describe('Мета-строка: бюджет тач-зоны только на 
       } as never));
     });
     expect(h.turn().length, 'после финала строки хода нет').toBe(0);
-    // без индикатора его резерв свободен: зона персоны снова в строке
-    expect(textNodes(h.container).join(''), 'без хода второстепенное не вытесняется').toContain('Глобальный');
+    // без индикатора его резерв свободен: проект снова в строке
+    expect(textNodes(h.container).join(''), 'без хода мета не вытесняется').toContain('Проект-Тест');
     act(() => { h.root.unmount(); });
   });
 
-  it('к6.4 · 1280: бюджет не действует — имя и зона остаются в строке целиком', () => {
-    const h = header({ session: namedSession, project, persona: globalPersona, isWaiting: true, items: [userMsg, toolUse('t1')] });
+  it('к6.4 · 1280: бюджет не действует — проект и теги в строке; имя чата в шапке ровно один раз (в заголовке)', () => {
+    const taggedSession = { ...namedSession, tags: ['Поиск', 'Дизайн'] } as Session;
+    const h = header({ session: taggedSession, project, persona: globalPersona, isWaiting: true, items: [userMsg, toolUse('t1')] });
     const text = textNodes(h.container).join('');
-    expect(text, 'имя чата на десктопе в мета-строке').toContain('Рабочий чат перенумерации файлов проекта');
-    expect(text, 'зона персоны на десктопе в мета-строке').toContain('Глобальный');
+    expect(text, 'проект на десктопе в мета-строке').toContain('Проект-Тест');
+    expect(text, 'теги на десктопе в мета-строке').toContain('Поиск');
+    expect(text, 'теги на десктопе в мета-строке').toContain('Дизайн');
+    // имя чата — только в заголовке: в мета-строке оно не дублируется (Д5)
+    const nameHits = text.match(/Рабочий чат перенумерации файлов проекта/g)?.length ?? 0;
+    expect(nameHits, 'имя чата в шапке встречается ровно один раз').toBe(1);
     expect(h.projectId().length, 'id проекта на десктопе на месте').toBe(1);
     expect(h.turn().length).toBe(1);
     act(() => { h.root.unmount(); });
@@ -461,22 +581,23 @@ describe('Мета-строка: бюджет тач-зоны только на 
   // Возврат e9bfbccd: фиксированный бюджет тач-зоны действовал на всём isCompact,
   // включая планшет 601–999, где тач-зоны имени нет и строка получает фактическую
   // ширину шапки. На 800 это резало мету активного чата при пустом месте.
-  it('к6.5 · 800 (планшет, активный ход): статус в структуре строки; имя, зона и агент — в строке, не в title', () => {
+  it('к6.5 · 800 (планшет, активный ход): статус в структуре строки; проект, теги и агент — в строке, не в title', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 800;
     // Та же шапка, что в к6.1, но на планшете: isMobile не ставится — планшет
     // компонент выводит сам по ширине окна (isTablet), как в живой раскладке
-    const p = header({ session: namedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    const taggedSession = { ...namedSession, tags: ['Поиск'] } as Session;
+    const p = header({ session: taggedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
     // Статус виден по структуре: элемент на месте, текст читается
     expect(p.turn().length, 'индикатор хода на планшете на месте').toBe(1);
     const turnText = textNodes(p.turn()[0]).join('');
     expect(turnText).toContain('идёт');
     expect(turnText).toContain('1 действие');
-    // Имя и зона — в самой строке, а не в её title: при планшете ничего не уступает места
+    // Проект и теги — в самой строке, а не в её title: на планшете ничего не уступает места
     // (title строки появляется только когда что-то вытеснено; title заголовка с именем
     // чата — штатен на любой ширине и здесь не проверяется)
     const text = textNodes(p.container).join('');
-    expect(text, 'имя чата на планшете в мета-строке').toContain('Рабочий чат перенумерации файлов проекта');
-    expect(text, 'зона персоны на планшете в мета-строке').toContain('Глобальный');
+    expect(text, 'проект на планшете в мета-строке').toContain('Проект-Тест');
+    expect(text, 'тег на планшете в мета-строке').toContain('Поиск');
     expect(p.turn()[0].parentNode?.getAttribute('title'), 'мету не прячут в title строки').toBeFalsy();
     act(() => { p.root.unmount(); });
 
@@ -493,24 +614,32 @@ describe('Мета-строка: бюджет тач-зоны только на 
   // (120.8 px по замеру) лёг поверх пилюль Ctx и «Расход». Форма собирается по
   // фактической ширине строки — это правило меряется здесь числом: видимое обязано
   // быть короче строки, а не «резервироваться про запас».
+  // Возврат R-Ф1 (Major 1): тот же порядок чисел держит и нижнюю границу — самая
+  // короткая несжимаемая форма индикатора обязана умещаться в минимальном бюджете
+  // строки. Прежний резерв по тач-цели идентичности (49) оставлял 27 px при форме
+  // 37 px — индикатор физически не мог уместиться (тот же дефект 7921835b).
   it('к6.6 · 360: форма статуса — по ширине строки: видимое умещается в строке, детали — в title', () => {
     (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 360;
     const h = header({ isMobile: true, session: namedSession, project, persona: globalPersona, ctxEstimate: ctxVisible, isWaiting: true, items: [userMsg, toolUse('t1')] });
     const el = h.turn()[0];
     // Физическая ширина мета-строки на мобиле — остаток тач-зоны имени (те же
-    // константы, из которых её считает раскладка): с слотом идентичности — 39 px
-    const lineW = META_COMPACT_W - META_COMPACT_W_IDENTITY;
+    // константы, из которых её считает раскладка): со слотом персоны — визуальный
+    // аватар 28 + зазор (тач-цель 40 — вне ширины ряда, возврат R-Ф1) — 39 px
+    const lineW = META_COMPACT_W - META_COMPACT_W_PERSONA;
     expect(lineW, 'бюджет строки на 360 — 39 px').toBe(39);
-    // Видимый текст — короткая форма, и её ширина по той же оценке, что у состава
-    // строки (textW + точка + зазор), умещается в строке
+    // Страж нижней границы (возврат R-Ф1): несжимаемая короткая форма — точка +
+    // зазор + «идёт» — умещается в минимальный бюджет. «Вернуть резерв по тач-цели»
+    // (49) краснит здесь
+    expect(textW('идёт', FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'короткая форма умещается в строку').toBeLessThanOrEqual(lineW);
+    // Видимый текст — короткая форма: самая короткая из существующих; короче
+    // индикатор не делает и полную форму не выбрал
     const text = textNodes(el).join('');
     expect(text, 'видимый статус на мобиле').toBe('идёт');
-    expect(textW(text, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'форма умещается в строке').toBeLessThanOrEqual(lineW);
     // Полная форма — в строку не входит (поэтому она и не видимая), но читается
     // в title: без этого статуса в шапке не было бы вовсе
     const full = el.getAttribute('title');
     expect(full, 'полная форма — в title индикатора').toContain('1 действие');
-    expect(textW(full, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'полная форма шире строки — возврат QA-3 краснит здесь').toBeGreaterThan(lineW);
+    expect(textW(full, FS.xs) + TURN_DOT_W + TURN_TEXT_GAP, 'полная форма шире строки — вот почему видимая короткая').toBeGreaterThan(lineW);
     act(() => { h.root.unmount(); });
   });
 });
@@ -530,8 +659,8 @@ describe('Мобильная шапка: одна строка при видим
   // как в замере Веры (чат с ходом); без неё тест проверял бы тривиально (пилюли нет)
   const ctxWithPct = { window: 200000, pct: 42, fresh: false, level: 'normal' as const };
 
-  // Корень тулбара — первый элементный ребёнок контейнера (при кромке шапка —
-  // [тулбар, кромка]; тулбар всегда первый)
+  // Корень тулбара — первый элементный ребёнок контейнера (без строки контекста шапка —
+  // ровно тулбар, кромка внутри него; тулбар всегда первый)
   function toolbarRoot(container: any): any {
     const el = container.children[0];
     expect(el?.nodeName).toBe('DIV');
@@ -559,13 +688,33 @@ describe('Мобильная шапка: одна строка при видим
     expect(root.style.minHeight).toBe('56px');
     // Ctx не скрыта и не уехала в «⋯»: пилюля в дереве
     expect(hasCtxPill(h.container), 'пилюля Ctx остаётся в шапке').toBe(true);
-    // Кромка-трекер — по-прежнему после тулбара (нижняя строка шапки, +2 px):
-    // обёртка chat-feature-edge — прямой ребёнок, маркер строки фичи — внутри неё
+    // Кромка-трекер — нижние 2 px шапки (дефект 04277468): не отдельная строка после
+    // тулбара, а абсолютная полоса на его нижней кромке (последний ребёнок тулбара,
+    // якорь — сам тулбар). Высота мобильной шапки от кромки не растёт: 56 держит тулбар.
     const edgeWrap = findAll(h.container, 'chat-feature-edge')[0];
     expect(edgeWrap, 'обёртка кромки на месте').toBeTruthy();
-    expect(h.container.children.indexOf(edgeWrap), 'кромка после тулбара').toBe(1);
+    expect(edgeWrap.parentNode, 'кромка внутри тулбара, а не второй строкой').toBe(root);
+    expect(edgeWrap.style.position, 'кромка абсолютная').toBe('absolute');
+    expect(parseFloat(edgeWrap.style.bottom), 'кромка на нижней кромке').toBe(0);
+    expect(root.style.position, 'тулбар — якорь кромки').toBe('relative');
     expect(findAll(edgeWrap, 'feature-edge').length, 'строка фичи внутри кромки').toBe(1);
     act(() => { h.root.unmount(); });
+  });
+
+  it('к5.5 · телефон: высота шапки жёстко 56 при живом ходе (дефект 43063f0a), планшет — по-прежнему minHeight', () => {
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 390;
+    const live = header({ isMobile: true, isWaiting: true, items: [userMsg, toolUse('t1')] });
+    const root = toolbarRoot(live.container);
+    expect(root.style.height, 'при ходе высота 56, а не 57').toBe('56px');
+    expect(root.style.minHeight, 'minHeight Toolbar\'а не тронут').toBe('56px');
+    act(() => { live.root.unmount(); });
+    const idle = header({ isMobile: true });
+    expect(toolbarRoot(idle.container).style.height, 'и без хода 56').toBe('56px');
+    act(() => { idle.root.unmount(); });
+    (globalThis as { window?: { innerWidth?: number } }).window!.innerWidth = 800;
+    const tablet = header({ isMobile: false });
+    expect(toolbarRoot(tablet.container).style.height, 'планшет жёсткой высоты не получает').not.toBe('56px');
+    act(() => { tablet.root.unmount(); });
   });
 
   it('к5.2 · обычный чат, 360, Ctx видима: второй строки нет; индикатор хода сохранён', () => {
@@ -617,11 +766,13 @@ describe('Мобильная шапка: одна строка при видим
     act(() => { h.root.unmount(); });
   });
 
-  it('1280: поведение десктопа не тронуто — тулбар по-прежнему умеет перенос кластера', () => {
+  it('1280: десктопный перенос кластера остаётся; высота полной шапки — 76 px по макету V4/V5', () => {
     const h = header({ feature: featureParts, ctxEstimate: ctxWithPct });
     const root = toolbarRoot(h.container);
     expect(root.style.flexWrap, 'десктопный перенос остаётся').toBe('wrap');
-    expect(root.style.minHeight).toBe('52px');
+    // TB.heightDesktop + SP.xl = 52 + 24 = 76 — две строки с воздухом (Д5);
+    // мутация «вернуть TB.heightDesktop» краснит здесь
+    expect(root.style.minHeight).toBe('76px');
     act(() => { h.root.unmount(); });
   });
 });

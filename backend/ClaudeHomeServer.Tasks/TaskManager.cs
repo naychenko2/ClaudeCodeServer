@@ -1937,6 +1937,36 @@ public class TaskManager : ClaudeHomeServer.Services.Composition.ITaskStatusRead
         return task;
     }
 
+    // ─── Б1 «Имя ключевого чата = название фичи»: подтверждённое переименование эпика ───────────
+    // Одна команда из чата {chatId, featureId, expectedTitle, title} меняет РОВНО одну запись
+    // эпика. expectedTitle — оптимистичная версия: при несовпадении с текущим названием запись
+    // не идёт (второй из двух одновременных переименований получает Conflict). Проверка и
+    // запись — под одним замком: иначе двое с одинаковым ожиданием оба прошли бы проверку и
+    // последний молча затёр первого. Рассылка task_changed — забота вызывающего (сервис).
+    private readonly Lock _featureTitleLock = new();
+
+    public enum FeatureTitleRenameStatus { Renamed, NotFound, Conflict }
+
+    public sealed record FeatureTitleRenameResult(FeatureTitleRenameStatus Status, TaskItem? Epic);
+
+    public FeatureTitleRenameResult RenameFeatureFromChat(
+        string featureId, string expectedTitle, string title, string ownerId)
+    {
+        lock (_featureTitleLock)
+        {
+            var epic = GetById(featureId);
+            // Чужой/не-эпик — для вызывающего «фичи нет» (существование не различаем).
+            if (epic is null || epic.Role != TaskRoles.Feature || epic.OwnerId != ownerId)
+                return new(FeatureTitleRenameStatus.NotFound, null);
+            if (!string.Equals(epic.Title, expectedTitle, StringComparison.Ordinal))
+                return new(FeatureTitleRenameStatus.Conflict, epic);
+            var updated = Update(featureId, new UpdateTaskRequest(Title: title), tenantOwnerId: ownerId);
+            return updated is null
+                ? new(FeatureTitleRenameStatus.NotFound, null)
+                : new(FeatureTitleRenameStatus.Renamed, updated);
+        }
+    }
+
     // Лок на featureId для снятия закрытого хвоста (FS-XT1): два нажатия «Мерж» сериализуются —
     // второе видит уже снятые вердикты и не пишет ни повторных записей, ни повторного журнала.
     // Отдельный от _planLocks: тот держит пересечение планов, здесь — состав фичи при мерже.

@@ -203,3 +203,6 @@ cli/dist/
 cli/*.tgz
 cli/pack.json
 cli/coverage/
+
+# Фикстура приёмки шапки чата V5+ — id живого стенда, в репозиторий не едет
+.qa/chat-header-v5-fixture.json

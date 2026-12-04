@@ -19,10 +19,7 @@ import { expiresAt, formatTimeLeft, formatExpiryDate } from '../../lib/expiry';
 import { PersonaAvatar } from '../../features/personas/PersonaAvatar';
 import { PersonaFace } from '../../features/personas/PersonaFace';
 import { GroupParticipantsPopover } from '../../features/personas/GroupParticipantsPopover';
-import { personaTitleLines } from '../../lib/personas';
-import { isProjectPersona, isSpherePersona, zoneLabel } from '../../lib/personaZone';
-import { useSpheres } from '../../lib/useSpheres';
-import { useFeature, FLAGS } from '../../lib/featureFlags';
+import { useTitleTone } from '../../lib/projectTone';
 import { useWikiChatAvailable } from '../../hooks/useWikiChatAvailable';
 import { useLocalModelLive, type LocalModelLiveState } from '../../features/localModel/useLocalModelLive';
 import { useLocalModelAdmin } from '../../features/localModel/useLocalModelStats';
@@ -42,8 +39,10 @@ import { Toolbar, ToolbarIconButton } from '../Toolbar';
 import { ToolbarOverflowMenu, type OverflowItem } from '../ToolbarOverflowMenu';
 import { Badge, Button, Dot, IconButton, ChatTopicIcon, Modal, ModalActions, ConfirmDialog, TextField, Menu, MenuItem, MenuSep, Tooltip } from '../ui';
 import { FeatureBackChip } from './FeatureBackChip';
-import type { FeatureHeaderParts } from './feature/FeatureChatCard';
-import { createTask } from '../../lib/tasks';
+import { clearFeatureLinkFocus, useFeatureLinkFocus } from '../../lib/featurePage';
+import { TITLE_LINK_CLASS, type FeatureHeaderParts } from './feature/FeatureChatCard';
+import { RENAME_FEATURE_UI, isSameRenamePair, requestFeatureChatRename, type FeatureChatRenameKey } from './feature/featureChatRename';
+import { createTask, projectColor } from '../../lib/tasks';
 import { showToast } from '../../lib/toast';
 import { chatActionDeniedReason, isNotChatAuthorError } from '../../features/projects/members/participantGate';
 import { readStoredUserId } from '../../lib/offline';
@@ -84,12 +83,34 @@ function useNarrowHeader(): boolean {
 }
 
 // Аватар персоны в тулбарной шапке (слот идентичности) — он же входит в бюджет
-// мета-строки ниже, поэтому держится здесь, а не как литерал в identity()
+// мета-строки ниже, поэтому держается здесь, а не как литерал в identity()
 const PERSONA_AVATAR_TB = 28;
+// Возврат R-Ф1 (Major 1): 40-px тач-цель слота идентичности создаётся паддингом
+// кнопки с компенсирующим отрицательным маргином, а не размером аватара: визуальный
+// аватар остаётся 28 px в обеих ширинах (тот же приём, что аватар 28 в кнопке с
+// minHeight: 40). В ширину ряда идентичность берёт только свою видимую ширину.
+const IDENTITY_TARGET_PAD = (TB.iconHitMobile - PERSONA_AVATAR_TB) / 2; // 6
+// Зазор между тач-зоной «Назад» и зоной имени (дефект e20cf9d5): цель «Назад» заканчивается
+// ровно на левом краю зоны имени, а тач-цель аватара выступает за него на IDENTITY_TARGET_PAD
+// (отрицательный маргин, identity ниже) — без этого зазора цели пересекаются ровно на него.
+// Зазор = величине выступа: цели стоят граница к границе, пересечение 0 px; ряд растёт ровно
+// на зазор, бюджеты META_* и страж k6.6 не тронуты (мета-строка ограничена шириной самой
+// зоны имени, а не соседями слева от неё).
+const NAME_ZONE_GAP = IDENTITY_TARGET_PAD; // 6
+// Зазор ряда titleContent (идентичность ↔ текстовый блок) — один в разметке и в бюджете
+const TITLE_GAP = 9;
+// Кромка-трекер фичи — нижние 2 px шапки (макет chat-header-2026-12/feature .v5-edge:
+// position:absolute; inset:auto 0 0; pointer-events:none), а не строка в потоке: она стоит
+// на нижней кромке последнего ряда шапки внутри её же высоты (дефект 04277468: отдельная
+// строка под тулбаром делала блок 80.5/58 px вместо 76/56). Клик через неё не ловится.
+const EDGE_ABS = { position: 'absolute' as const, left: 0, right: 0, bottom: 0, pointerEvents: 'none' as const };
+// Аватар compact-стека группы (participantsStack): в отличие от персоны, аватары
+// группы занимают ряд целиком (стек перекрывается) — он же входит в её бюджет
+const GROUP_AVATAR_COMPACT = 24;
 // Ширина, которую правый кластер оставляет мета-строке МОБИЛЬНОЙ шапки (≤ MOBILE_MAX):
 // строка живёт внутри тач-зоны имени, т.е. ограничена её минимумом (CHAT_SWITCHER_MIN_W)
-// за вычетом шеврона зоны и зазора, а у чата с собеседником — ещё его аватара с
-// отступом: 96 − 4 − 16 = 76 px без слота идентичности и 39 px с ним. Это сходится
+// за вычетом шеврона зоны и зазора: 96 − 4 − 16 = 76 px без слота идентичности,
+// 39 px с персоной и 49 px с группой (см. META_COMPACT_W_PERSONA / _GROUP ниже). Это сходится
 // с замером Веры на 360 (нулевая ширина индикатора при x=171.6): на мобиле мета-строка
 // шире не бывает ни при каком составе шапки. Поэтому её состав там собирается по
 // этому бюджету, а не по ширине окна: иначе несжимаемые подписи съедают всё и
@@ -99,9 +120,20 @@ const PERSONA_AVATAR_TB = 28;
 // фактическую ширину шапки. Бюджет тач-зоны её лишь ложно ограничивал: мета активного
 // чата резалась на 800 при пустой половине экрана (возврат e9bfbccd).
 export const META_COMPACT_W = CHAT_SWITCHER_MIN_W - SP.xs - ICON_SIZE.sm;
-// Стек участников (компакт) чуть уже аватара персоны — берём большее: бюджет не
-// должен оптимистично обещать лишнего
-export const META_COMPACT_W_IDENTITY = Math.max(PERSONA_AVATAR_TB, 24) + 9;
+// Слот идентичности на мобиле (V5+, Д5; возврат R-Ф1):
+//  • персона — визуальный аватар 28 + зазор: 40-px тач-цель — вне ширины ряда
+//    (паддинг кнопки с отрицательным маргином, identity ниже). Прежний резерв по
+//    тач-цели (49) оставлял строке 27 px — меньше несжимаемой формы индикатора
+//    (37), и та выходила за ряд поверх Ctx и «Расхода» (тот же дефект 7921835b).
+//  • группа — аватары в ряду: два 24-px со смещением −8 = 40 + зазор. Для группы
+//    это нижняя оценка: реальный стек участников шире (плюс «+» управления) —
+//    та же оговорка Р0, что раньше: значения это расчёт, живой замер за Верой.
+//    Открытый случай (не эта доработка, о нём доложено Софье): в группе строка
+//    остаётся 27 px при несжимаемой форме индикатора 37 — та же граница, что
+//    Major 1 для персоны, но аватары группы визуальны и в ряд, и в цель сразу;
+//    решения (компактнее стек или форма без слова) вне вердикта R-Ф1.
+export const META_COMPACT_W_PERSONA = PERSONA_AVATAR_TB + TITLE_GAP; // 37
+export const META_COMPACT_W_GROUP = GROUP_AVATAR_COMPACT * 2 - Math.round(GROUP_AVATAR_COMPACT / 3) + TITLE_GAP; // 49
 
 // Оценка ширины текста: живую раскладку в тесте мерить нечем (layout в jsdom нет),
 // поэтому состав мета-строки и форма статуса считаются приближением — 0.56 кегля
@@ -1169,9 +1201,11 @@ interface ChatHeaderBarProps {
   canCompact: boolean;
   compactNote?: string;
   onCompact: () => void;
-  // Персона чата — идентификация встроена прямо в тулбар
+  // Персона чата — в шапке только её аватар: имя, роль и зона читаются в карточке
+  // по нажатию (V5+), в строке шапки не занимают места
   persona?: Persona | null;
-  personaZoneName?: string | null;         // имя проекта для бейджа зоны проектной персоны
+  /** Не используется с V5+: зона персоны — в её карточке, не в шапке */
+  personaZoneName?: string | null;
   // .md-агент чата (когда персоны нет) — компактная точка + имя в подзаголовке
   agent?: { name: string; color?: string } | null;
   // Участники группового чата (2-8): стек аватаров вместо одиночного блока персоны;
@@ -1195,11 +1229,13 @@ interface ChatHeaderBarProps {
   // Полоса контекста чата (фича chat-context): отдельная строка ПОД заголовком —
   // и в hero-шапке, и в тулбарной. Не задана — шапка ровно такая, как была
   contextBar?: ReactNode;
-  // Фича этого чата — часть шапки (FP-C3, вариант А макета chat-feature-fit-v1): три части от
-  // FeatureChatCard. subtitle встаёт на место подзаголовка (проект/бейджи у чата фичи уходят —
-  // проект есть в хлебных крошках); edge — нижняя кромка шапки, трекер 2 px на ширину колонки
-  // (линия «при прокрутке» на её месте не рисуется; у закрытой фичи edge нет — линия как у
-  // всякого чата); alarm — кнопка тревоги первой в правом кластере (только 1280).
+  // Фича этого чата — часть шапки (Ф2, макет chat-header-2026-12/feature Д4–Д6): четыре
+  // части от FeatureChatCard. titleFeature — заголовок ключевого чата становится именем
+  // фичи-ссылкой (цвет — проект фичи, Д6); metaLink — тихая ссылка на фичу в ordinary-мете
+  // для чата шага/исполнителя + переключатель «1/N ›»; edge — нижние 2 px шапки на всю
+  // ширину колонки: абсолютная полоса на нижней кромке последнего ряда шапки (заменяет
+  // линию «при прокрутке»; не отдельная строка — высота шапки от неё не растёт);
+  // alarm — кнопка тревоги первой в правом кластере (только 1280).
   // Контракт «задано» = «у чата есть фича»: НЕ задано (undefined/null) — шапка ровно как без
   // фичи (решает FeatureChatCard: у чата без фичи он зовёт children(null)).
   feature?: FeatureHeaderParts | null;
@@ -1427,10 +1463,11 @@ function useTurnStatus(chatId: string, isWaiting: boolean, items: ChatItem[], en
 // резерв на 160 px при строке 39 px — несжимаемый текст в 120.8 px по замеру лёг
 // поверх Ctx и «Расхода»). Полная форма — от ~160 px по этой же оценке (минимальная
 // «идёт · 0 с · 0 действий», 24 знака; по замеру — 120.8 px); мобильная строка —
-// ≤ 76 px (с слотом идентичности — 39), поэтому на мобиле остаётся «идёт»: секунды
-// и действия — в title и в шторке переключателя (решение «Шторка»). На планшете и
-// десктопе строка получает фактическую ширину шапки: там всегда полная форма.
-// Читаемость короткой формы живая — Вера.
+// ≤ 76 px (с персоной — 39: возврат R-Ф1, страж k6.6 — самая короткая несжимаемая
+// форма индикатора, 37 px, обязана умещаться в неё), поэтому на мобиле остаётся
+// «идёт»: секунды и действия — в title и в шторке переключателя (решение «Шторка»).
+// На планшете и десктопе строка получает фактическую ширину шапки: там всегда полная
+// форма. Читаемость короткой формы живая — Вера.
 function ChatTurnStatus({ turn, isCompact, budgetW }: {
   turn: TurnSnapshot;
   isCompact: boolean;
@@ -1451,7 +1488,7 @@ function ChatTurnStatus({ turn, isCompact, budgetW }: {
       aria-live="polite"
       aria-atomic="true"
       title={turn.full}
-      // Место в строке индикатор не уступает никогда: metaRow отдаёт ему всю строку,
+      // Место в строке индикатор не уступает никогда: metaLine отдаёт ему всю строку,
       // а в flex'е он несжимаемый — иначе соседние подписи сжимали бы его в нуль
       style={{ display: 'inline-flex', alignItems: 'center', gap: TURN_TEXT_GAP, flexShrink: 0 }}
     >
@@ -1463,7 +1500,7 @@ function ChatTurnStatus({ turn, isCompact, budgetW }: {
   );
 }
 
-export function ChatHeaderBar({ session, project, hasMessages, online, cost, falCost, glifCost, billing, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, personaZoneName, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, featureBarFeatureIds, scrolled }: ChatHeaderBarProps) {
+export function ChatHeaderBar({ session, project, hasMessages, online, cost, falCost, glifCost, billing, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, featureBarFeatureIds, scrolled }: ChatHeaderBarProps) {
   // Вклады слота chat-header-action: невидимый слушатель «Итог сессии в заметку»
   // и его пункт в правом клик-меню. Нет подсистемы — нет и вкладов, остальные
   // AI-действия чата к заметкам не относятся и остаются.
@@ -1547,10 +1584,9 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // показывать стейт предыдущего чата в новом — дефект UX
   // eslint-disable-next-line react-hooks/set-state-in-effect -- сброс стейтов попапов тулбара при смене чата
   useEffect(() => { setTagMenu(null); setParticipantsOpen(false); setCtxMenu(null); setExpiryMenu(null); }, [session.id]);
-  // Клик по блоку персоны — карточка персоны: в проектном чате открывается в контентной зоне
+  // Клик по аватару — карточка персоны: в проектном чате открывается в контентной зоне
   // проекта (вкладка «Команда», #/project/{id}/persona/{pid}), в глобальном — раздел «Персоны».
-  // На мобиле блок вложен в тач-зону переключателя чатов — там клик остаётся за ней.
-  const [personaHover, setPersonaHover] = useState(false);
+  // Имя, роль и зона читаются там, а не в строке шапки (V5+, Д5).
   const openPersonaCard = persona
     ? () => {
         const url = project
@@ -1559,16 +1595,10 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         window.dispatchEvent(new CustomEvent('cc-open-url', { detail: { url } }));
       }
     : null;
-  // compact (колонка стены): блок персоны — просто подпись, без перехода. Уводить
+  // compact (колонка стены): аватар персоны — просто лицо, без перехода. Уводить
   // с экрана из шапки колонки нельзя: единственный выход отсюда — кнопка перехода
   // в ярлыке колонки, и она ведёт к самому чату, а не в чужой раздел.
-  const personaCardLink = openPersonaCard && !compact && !(isCompact && onBack) ? {
-    role: 'button' as const, tabIndex: 0,
-    onClick: openPersonaCard,
-    onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPersonaCard(); } },
-    onMouseEnter: () => setPersonaHover(true),
-    onMouseLeave: () => setPersonaHover(false),
-  } : null;
+  const personaCardLink = openPersonaCard && !compact;
   const asstName = assistantName(session.model);
   const providerKey = session.provider ?? modelProvider(session.model);
   // Сторонний провайдер — только ключ из каталога провайдеров. Дополнительные подписки пула
@@ -1597,19 +1627,32 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       .catch(() => { /* баланс — необязательная информация */ });
     return () => { alive = false; };
   }, [session.model, providerKey, isCliProvider]);
-  // Цвет персоны (её акцент бренда) — тонирует заголовок, пилюлю зоны и левую границу тулбара.
-  const personaAccent = persona ? (AGENT_COLORS[persona.avatar?.color ?? ''] ?? C.accent) : null;
-  const personaIsProject = isProjectPersona(persona);
-  const personaIsSphere = isSpherePersona(persona);
-  const spheresOn = useFeature(FLAGS.spheres);
-  const spheres = useSpheres(spheresOn);
-  const personaZoneText = personaIsSphere && persona
-    ? zoneLabel(persona, { sphereName: id => spheres.find(x => x.id === id)?.name }, true)
-    : personaIsProject
-      ? (personaZoneName ? `Проект · ${personaZoneName}` : 'Проект')
-      : 'Глобальный';
+  // V5+ (Д6): цвет заголовка — тон проекта, доведённый подмешиванием C.textHeading
+  // до 4,5:1 на фактическом фоне шапки; без проекта — C.textHeading. Цвет персоны
+  // в идентичности больше не участвует: он живёт в её аватаре, а имя, роль и зона —
+  // в карточке по нажатию на аватар.
+  // Ф2 (Д6): в ключевом чате фичи источник — проект самой фичи; тихие ссылки шага/
+  // исполнителя (metaLink) цвета не берут — остаются C.textSecondary. Формула одна на
+  // весь продукт (R-Ф2, Major 3): проект фичи = текущий проект — тон берётся из его
+  // палитры, как обычный заголовок (projectTone: icon.color, иначе projectColor(id));
+  // иначе — чужой/невидимый проект: палитры его Project в шапке нет, тот же резерв
+  // projectColor(id).main. Доводка до 4,5:1 общая — toneOverride не обходит её.
+  const titleFeature = feature?.titleFeature ?? null;
+  const featureTone = titleFeature?.projectId && titleFeature.projectId !== project?.id
+    ? projectColor(titleFeature.projectId).main : null;
+  const titleColor = useTitleTone(project, featureTone);
+  // Ф2 (Д4): «Назад» со страницы фичи возвращает фокус на исходную ссылку; в ключевом
+  // чате этой ссылкой является заголовок. Тот же one-shot, что metaLink в FeatureChatCard,
+  // взаимно исключительный: ключевой чат — заголовок, шаг/исполнитель — мета.
+  const titleElRef = useRef<HTMLButtonElement | null>(null);
+  const linkFocus = useFeatureLinkFocus();
+  useEffect(() => {
+    if (!linkFocus || linkFocus.chatId !== session.id || !titleFeature || !titleElRef.current) return;
+    titleElRef.current.focus();
+    clearFeatureLinkFocus();
+  }, [linkFocus, session.id, titleFeature]);
   // Происхождение чата (задача/автоматизация) — рисуется в мета-строке заголовка
-  // (см. metaRow): на мобиле компактной иконкой, на десктопе коротким бейджем.
+  // (см. metaLine): на мобиле компактной иконкой, на десктопе коротким бейджем.
   const origin = resolveChatOrigin(session);
   const deviceBadge = projectDeviceBadge(project);
   // Блок названия чата. На мобиле он целиком открывает переключатель чатов.
@@ -1617,13 +1660,21 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // кольцом) + поповер управления составом. Размер аватара параметром: компактный
   // в тулбарной шапке, крупнее в hero-шапке. stopPropagation — на мобиле стек
   // живёт внутри тач-зоны имени, клики не должны открывать шторку переключателя.
+  // Доступное имя стека перечисляет участников (Д5: их имена не занимают заголовок);
+  // цель — не меньше TB.iconHitMobile даже с компактным аватаром.
   const participantsStack = (avatarSize: number) => participants && participants.length > 1 ? (
-    <div style={{ position: 'relative', flexShrink: 0 }} onClick={e => e.stopPropagation()}>
+    // Вертикальный маргин возвращает ряду разницу между тач-целью кнопки (minHeight 40) и видимым
+    // стеком (аватар + рамка 2×2): в строку тулбара обёртка вносит только видимую высоту, как
+    // аватар персоны (identity). Без этого цель 40 при бюджете содержимого мобильной шапки
+    // 39 px (56 − паддинги 16 − кромка 1) раздувала шапку группы до 57 (дефект 43063f0a).
+    // Сама кнопка остаётся 40 px: цель не уменьшается, маргин влияет только на раскладку.
+    <div style={{ position: 'relative', flexShrink: 0, marginTop: -Math.max(0, (TB.iconHitMobile - (avatarSize + 4)) / 2), marginBottom: -Math.max(0, (TB.iconHitMobile - (avatarSize + 4)) / 2) }} onClick={e => e.stopPropagation()}>
       <button
         type="button"
         onClick={e => { e.stopPropagation(); setParticipantsOpen(o => !o); }}
+        aria-label={`Участники чата: ${participants.map(p => p.name).join(', ')}`}
         title="Участники чата — нажмите, чтобы добавить или убрать"
-        style={{ display: 'flex', alignItems: 'center', border: 'none', background: 'none', cursor: 'pointer', padding: 0 }}
+        style={{ display: 'flex', alignItems: 'center', border: 'none', background: 'none', cursor: 'pointer', padding: 0, minHeight: TB.iconHitMobile }}
       >
         {participants.map((p, i) => {
           const active = p.id === persona?.id;
@@ -1681,34 +1732,18 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // при нехватке места правый кластер бейджей уходит второй строкой (flexWrap ряда)
   const titleMinW = isCompact ? 0 : 180;
 
-  // === Единая формула шапки: одна разметка на все типы чата и оба размера ===
-  // Заголовок — собеседник, когда он есть: персона «Роль · Имя», команда — имена
-  // участников. У чата без собеседника заголовок занимает название чата. Вторая
-  // строка (мета) везде одного состава и порядка: название чата → происхождение →
-  // активный спикер (команда) → зона → агент → усилие. Раньше здесь жили шесть
-  // разных разметок с тремя разными правилами «что главное», и название чата в
-  // паре с персоной не показывалось вовсе — только тултипом.
+  // === Единая формула шапки (V5+, Д5–Д6): одна разметка на все типы чата и оба размера ===
+  // Заголовок — имя чата; пустое или пробельное даёт «Новый чат», дефолтное «Новый чат»
+  // остаётся как есть. Имя, роль и зона персоны строку не занимают: имя читается в
+  // доступном имени и подсказке аватара, роль и зона — в карточке по нажатию. Группа:
+  // заголовок — название чата, не список участников; состав — в стеке аватаров и поповере.
+  // Мета-строка везде одного состава и порядка: проект → теги → служебные метки
+  // (архив → устройство → происхождение) → усилие; название чата в ней не дублируется.
   const isGroup = !!participants && participants.length > 1;
   const chatName = session.name?.trim() || null;
-  const personaLines = persona ? personaTitleLines(persona) : null;
-  // Состав команды в заголовке: имена участников, при переполнении — «и ещё N»
-  // (кто именно — читается по стеку аватаров слева и через поповер состава)
-  const groupNames = isGroup ? participants!.map(p => p.name) : null;
-  const groupTitle = groupNames
-    ? (groupNames.length > 3
-        ? `${groupNames.slice(0, 3).join(', ')} и ещё ${groupNames.length - 3}`
-        : groupNames.join(', '))
-    : null;
-  const titleText = groupTitle ?? personaLines?.primary ?? chatName ?? 'Новый чат';
-  // Имя персоны — приглушённый хвост заголовка: роль ведёт, имя уточняет
-  const titleSuffix = groupTitle ? null : personaLines?.secondary ?? null;
-  // В мете название чата нужно, только когда заголовок занят собеседником
-  const metaChatName = (groupTitle || personaLines) ? chatName : null;
-  // Пилюля зоны — только когда зона персоны ОТЛИЧАЕТСЯ от контекста чата
-  // (глобальная персона в проектном чате и т.п.): совпадающая зона — шум,
-  // проект и так виден в сайдбаре воркспейса
-  const zoneDiffers = personaIsProject ? !project : personaIsSphere ? false : !!project;
-  const speakerName = personaLines ? personaLines.secondary ?? personaLines.primary : null;
+  // Ф2 (Д4): в ключевом чате фичи заголовок и есть имя фичи (keyChat.title из индекса Б1) —
+  // второго имени в шапке нет. До прихода индекса (titleFeature=null) — обычное имя чата.
+  const titleText = titleFeature ? titleFeature.name : chatName ?? 'Новый чат';
 
   // Ш5: состояние хода — ОДНО на шапку (useTurnStatus: один интервал на текущий ход),
   // из него живут и индикатор шапки, и строка подробностей в шторке переключателя
@@ -1721,11 +1756,13 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // индикатор остаётся активным по своему счёту — и остаётся владельцем строки
   const turn = useTurnStatus(session.id, isWaiting, items ?? [], !feature);
   const turnLive = turn.active;
-  // Физическая ширина мета-строки на мобиле — остаток тач-зоны имени (39…76 px):
-  // во время живого хода вся строка принадлежит индикатору (metaRow), поэтому его
-  // форма собирается по этому числу. Вне мобили строка получает фактическую ширину
-  // шапки — ограничения нет (тот же предел, что у room ниже)
-  const turnBudgetW = isMobile ? META_COMPACT_W - (isGroup || persona ? META_COMPACT_W_IDENTITY : 0) : Number.POSITIVE_INFINITY;
+  // Физическая ширина мета-строки на мобиле — остаток тач-зоны имени (39…76 px с
+  // персоной, 49…76 с группой): во время живого хода строка принадлежит индикатору
+  // (metaLine), поэтому его форма собирается по этому числу. Вне мобили строка
+  // получает фактическую ширину шапки — ограничения нет (тот же предел, что у room ниже)
+  const turnBudgetW = isMobile
+    ? META_COMPACT_W - (isGroup ? META_COMPACT_W_GROUP : persona ? META_COMPACT_W_PERSONA : 0)
+    : Number.POSITIVE_INFINITY;
   const turnStatus = feature ? null : <ChatTurnStatus turn={turn} isCompact={isCompact} budgetW={turnBudgetW} />;
   // Подробностей в шторке нет без живого хода и в чате фичи (тот же turn и тот же
   // feature-гейт, что у индикатора)
@@ -1738,14 +1775,18 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // подписи съедали его целиком — индикатор хода сжимался в нуль (дефект 7921835b:
   // «Глобальный» + имя ≈ 150 px при 39). Поэтому там слоты берутся по приоритету;
   // всё, что не вошло, остаётся в title строки (состав мета-строки — то, что она
-  // сообщает).
-  const metaRow = (hero: boolean) => {
+  // сообщает). turnLive — тот же снимок состояния хода, что держит индикатор
+  // (turn выше): строка уступает место ровно тогда, когда индикатор действительно
+  // нарисован.
+  const metaLine = (hero: boolean, turnLive: boolean) => {
     const fs = hero ? 12 : 11.5;
     // Во время живого хода на мобиле вся строка принадлежит индикатору: слоты меты
-    // уступают ему всё. Резерва «на худший случай» больше нет — форма индикатора
-    // собрана по ширине этой строки (ChatTurnStatus), поэтому он физически
-    // умещается в ней и не выходит поверх Ctx и «Расхода» (возврат QA-3: резерв
-    // 160 px при строке 39 px дал несжимаемый текст 120.8 px поверх пилюль).
+    // уступают ему всё. Резерва «на худший случай» нет — форма индикатора собрана по
+    // ширине этой строки (ChatTurnStatus), поэтому он физически умещается в ней и
+    // не выходит поверх Ctx и «Расхода» (возврат QA-3: резерв 160 px при строке
+    // 39 px дал несжимаемый текст 120.8 px поверх пилюль; возврат R-Ф1: сам бюджет
+    // стал 39, а не 27 — тач-цель идентичности больше не тратит ширину ряда, и
+    // самая короткая форма индикатора, 37 px, умещается в него — страж k6.6).
     // Вне живого хода и вне мобили ограничение не действует: состав прежний.
     // Полоса действия — ровно мобил (isMobile, ≤ MOBILE_MAX): тач-зона имени
     // существует только там (titleEl с ChatSwitcherTrigger рисуется при
@@ -1754,31 +1795,52 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     // месте (возврат e9bfbccd)
     const room = isMobile && turnLive ? 0 : Number.POSITIVE_INFINITY;
     // Кандидаты строки — в её визуальном порядке; prio решает, кто берётся при
-    // тесноте (меньше — раньше): короткая служебная метка выше названия чата, имя
-    // уступает последним (тот же порядок, что у flexShrink 100 на десктопе)
+    // тесноте (меньше — раньше). Порядок Д5–Д6: проект → теги → служебные метки;
+    // на мобиле лишние теги уступают первыми, при живом ходе строка целиком
+    // принадлежит индикатору (room = 0 ниже)
     type MetaCand = { key: string; w: number; say?: string; prio: number; node: ReactNode };
     const cands: MetaCand[] = [];
-    // Тема идёт со своим именем: у чата с собеседником имя живёт здесь, в мете.
-    // flexShrink 100 — при тесноте строки имя режется первым (Ш5): статус хода и
-    // короткие пилюли места не уступают, имя — уступает
-    if (metaChatName) cands.push({
-      key: 'name', prio: 3, w: 18 + textW(metaChatName, fs), say: metaChatName,
-      node: <span style={{ display: 'flex', alignItems: 'center', gap: 4, flex: '0 100 auto', minWidth: 0 }}>
-        <ChatTopicIcon topic={session.topic} size={14} />
-        <span style={{ minWidth: 0, fontSize: fs, color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {metaChatName}
-        </span>
-      </span>,
-    });
-    // Ш5 (аудит 1.8 п.3): id проекта — plain-текст в мета-строке, только на десктопе.
-    // На 360 его нет: проект виден в верхних хлебных крошках и в настройках чата, а
-    // строка на мобиле не должна расти ради него
-    if (project && !isCompact) cands.push({
-      key: 'project', prio: 3, w: 8 + textW(project.name, fs),
+    // Имя проекта — plain-текст в мета-строке в ОБОИХ ширинах (Д5: «мета: проект,
+    // теги…»; макет держит его и на 390, при тесноте — с многоточием). Раньше на
+    // мобиле его не было вовсе (Ш5/аудит 1.8 п.3) — с заголовком-именем чата
+    // вопрос «какой чат» без проекта остаётся без ответа
+    if (project) cands.push({
+      key: 'project', prio: 2, w: 8 + textW(project.name, fs), say: project.name,
       node: <span data-testid="chat-project-id" title={project.name}
         style={{ flex: '0 1 auto', minWidth: 0, fontSize: fs, color: C.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
         {project.name}
       </span>,
+    });
+    // Теги чата — чипы в мета-строке (их назначает действие «Теги» в правом кластере).
+    // Каждый тег — свой кандидат (Д5: «на 390 теги уступают»): первый с prio 4,
+    // лишние с prio 5 — при тесноте тач-зоны лишние не берутся вовсе; вне тесноты
+    // берутся все и режутся flex'ом
+    const chatTags = session.tags ?? [];
+    for (const [i, t] of chatTags.entries()) cands.push({
+      key: `tag-${i}`, prio: i === 0 ? 4 : 5, w: 14 + textW(t, fs), say: t,
+      node: <span data-testid="chat-tag" data-tag-extra={i > 0 ? '1' : undefined} style={{ display: 'inline-flex', flex: '0 1 auto', minWidth: 0 }}>
+        <Badge size="xs" title={t} style={{ paddingInline: SP.xs, maxWidth: '100%' }}>{t}</Badge>
+      </span>,
+    });
+    // Ф2 (Д4–Д6): тихая ссылка на фичу + переключатель «1/N ›» — часть ordinary-меты
+    // после проекта и тегов (тот же порядок Д6: «проект, теги, связанная фича»). При
+    // живом ходе на мобиле строка целиком принадлежит индикатору (room =0 ниже) —
+    // ссылка уступает место, как теги (приоритет индикатора Ф1 сохранён).
+    if (feature?.metaLink) {
+      const ml = feature.metaLink;
+      cands.push({
+        // Ширина пары целей: ссылка не уже 40 (имя обрезается), переключатель — свои 40.
+        key: 'feature', prio: 2,
+        w: Math.max(TB.iconHitMobile, 14 + textW(ml.title, fs)) + (ml.hasCycle ? TB.iconHitMobile : 0),
+        say: ml.title,
+        node: ml.node,
+      });
+    }
+    // Архив — действующая служебная метка: чат убран из списка, и шапка открытого
+    // архивного чата говорит об этом прямо (признак — isArchivedChat, не archivedAt)
+    if (isArchivedChat(session)) cands.push({
+      key: 'archived', prio: 1, w: 22, say: 'В архиве',
+      node: <Badge size="xs" tone="neutral" icon={<Archive size={11} strokeWidth={ICON_STROKE} aria-hidden />}>В архиве</Badge>,
     });
     // Локальный проект (ADR-016): где живут файлы и в сети ли устройство — иначе
     // закрытый гейт хода и пропавшие панели выглядят поломкой
@@ -1795,26 +1857,10 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     // ряду длинный заголовок задачи выдавливал чипы и резался на 220px
     if (origin) cands.push({
       key: 'origin', prio: 1, w: isCompact ? 26 : 60,
-      node: <ChatOriginBadge origin={origin} compact iconOnly={isCompact} style={{ flexShrink: 0, maxWidth: 260 }} />,
-    });
-    // Состав команды в группе — короткая строка: имена участников видны и в стеке
-    // слева, поэтому она выше названия чата, но не выше индикатора хода
-    if (groupTitle) cands.push({
-      key: 'speaker', prio: 1, w: textW(`отвечает ${speakerName ?? '—'}`, fs), say: `отвечает ${speakerName ?? '—'}`,
-      node: <span style={{ flexShrink: 0, fontSize: fs, color: C.textMuted, whiteSpace: 'nowrap' }}>
-        отвечает {speakerName ?? '—'}
-      </span>,
-    });
-    // Зона персоны — короткая метка: где живёт собеседник важнее, как назван чат
-    if (persona && personaAccent && zoneDiffers) cands.push({
-      key: 'zone', prio: 1, w: 14 + textW(personaZoneText, 10), say: personaZoneText,
-      node: <span style={{
-        flexShrink: 0, fontSize: 10, fontWeight: 600, letterSpacing: '0.02em',
-        padding: '1px 7px', borderRadius: R.pill,
-        background: `${personaAccent}${personaIsProject || personaIsSphere ? '2E' : '17'}`, color: personaAccent,
-      }}>
-        {personaZoneText}
-      </span>,
+      // lineHeight — только в шапке: у общего бейджа 1.5 × 11 px + паддинг 2 = 18,5 держал
+      // мета-строку выше 16 и блок шапки 78,5 вместо 76 (дефект 1c63b3de). 1.25 × 11 + 2 = 15,75.
+      // Сам ChatOriginBadge общий (список чатов, панель артефактов) и не меняется.
+      node: <ChatOriginBadge origin={origin} compact iconOnly={isCompact} style={{ flexShrink: 0, maxWidth: 260, lineHeight: 1.25 }} />,
     });
     // .md-агент чата — лёгкая пометка: цветная точка + имя (не персона-блок)
     if (agent && !persona && !isGroup) cands.push({
@@ -1847,12 +1893,15 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     }
     // Порядок на экране — порядок кандидатов, а не порядок выбора
     const side: ReactNode[] = cands.filter(c => keep.has(c.key)).map(c => <Fragment key={c.key}>{c.node}</Fragment>);
-    // Ш5: индикатор хода — последний слот строки. Пустых слотов не бывает во время хода,
-    // но проверка остаётся: строка не должна превращаться в пустой div без слотов
-    if (turnStatus) side.push(<Fragment key="turn">{turnStatus}</Fragment>);
+    // Ш5: индикатор хода — последний слот строки. Гейт по turn.active, а не по факту
+    // JSX-элемента: элемент ChatTurnStatus «истинен» и при неактивном ходе (он сам
+    // вернул бы null), и строка рождалась пустым div'ом — Д6: при пустом содержимом
+    // второй строки нет вовсе (заголовок центрируется в шапке)
+    if (turn.active && !feature) side.push(<Fragment key="turn">{turnStatus}</Fragment>);
     if (!side.length) return null;
     return (
       <div
+        data-testid="chat-meta"
         // Состав строки целиком: то, что уступило место, читается по наведению
         title={hidden.length ? hidden.join(' · ') : undefined}
         style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, marginTop: hero ? 3 : 1 }}
@@ -1862,21 +1911,25 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     );
   };
 
-  // Подзаголовок блока заголовка: строка фичи (чат фичи) → мета-строка (обычный чат).
+  // Подзаголовок блока заголовка — ordinary-мета во всех чатах, включая чат фичи
+  // (Ф2/Д5: «во второй — только обычная мета, без повтора имени фичи»; фича в ней —
+  // тихая ссылкой, если это чат шага/исполнителя). Строки-поповера фичи больше нет.
   // Отдельной мобильной строки хода больше нет: индикатор резервирует себе место в
-  // мета-строке (см. metaRow), поэтому он в ней всегда, а не второй строкой под
+  // мета-строке (см. metaLine), поэтому он в ней всегда, а не второй строкой под
   // заголовком — высота шапки (TB.heightMobile 56, с фичевой кромкой 58) не растёт.
-  const subtitleRow = (hero: boolean): ReactNode => {
-    if (feature) return <div style={{ marginTop: hero ? 3 : 1, minWidth: 0 }}>{feature.subtitle}</div>;
-    return metaRow(hero);
-  };
+  const subtitleRow = (hero: boolean): ReactNode => metaLine(hero, turnLive);
 
-  // Слот идентичности слева: стек участников (команда), аватар персоны, иначе пусто.
+  // Слот идентичности слева: стек участников (группа), аватар персоны, иначе пусто.
   // В hero у персоны — фото скруглённым квадратом с чётким краем (вариант A).
+  // Аватар — вход к карточке: персоны — её карточка, группы — поповер состава (Д5).
+  // Доступное имя несёт имя персоны: в шапке её имени больше нет. Тач-цель —
+  // не меньше 40×40 в обеих ширинах; на мобиле она создаётся паддингом кнопки с
+  // отрицательным маргином (возврат R-Ф1), а не размером аватара: визуальный
+  // аватар 28 и в ширину ряда слот берёт только его.
   const identity = (hero: boolean) => {
-    if (isGroup) return participantsStack(hero ? 34 : (isCompact ? 24 : 26));
+    if (isGroup) return participantsStack(hero ? 34 : (isCompact ? GROUP_AVATAR_COMPACT : 26));
     if (!persona) return null;
-    return hero ? (
+    const face = hero ? (
       <PersonaFace
         persona={persona} align="center" fontSize={24}
         style={{
@@ -1885,40 +1938,79 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         }}
       />
     ) : <PersonaAvatar persona={persona} size={PERSONA_AVATAR_TB} />;
+    if (!personaCardLink) return face;
+    // stopPropagation — на мобиле аватар живёт внутри тач-зоны имени (как стек группы):
+    // клик по аватару открывает карточку, а не шторку переключателя.
+    // Возврат R-Ф1 (Major 1): тач-цель 40×40 создаётся паддингом кнопки, а
+    // отрицательный маргин возвращает его горизонталь соседним зазорам: в ширину
+    // ряда слот берёт только видимую ширину аватара (28) — как и бюджет
+    // META_COMPACT_W_PERSONA (дефект 7921835b: резерв по тач-цели оставлял
+    // индикатору 27 px при несжимаемой форме 37 px).
+    return (
+      <button
+        type="button"
+        onClick={e => { e.stopPropagation(); openPersonaCard?.(); }}
+        aria-label={`Карточка персоны: ${persona.name}`}
+        title={`Карточка персоны: ${persona.name}`}
+        style={{ display: 'flex', alignItems: 'center', border: 'none', background: 'none', cursor: 'pointer', padding: IDENTITY_TARGET_PAD, margin: -IDENTITY_TARGET_PAD, minHeight: TB.iconHitMobile, flexShrink: 0 }}
+      >
+        {face}
+      </button>
+    );
   };
 
   // Заголовок целиком. hero — крупная шапка-остров на холсте, иначе тулбарная строка.
-  // У чата с персоной весь блок — ссылка на её карточку (personaCardLink): клик, Enter/Space
-  // и подчёркивание заголовка по наведению.
+  // V5+ (Д5): заголовок — имя чата, а не вход к карточке персоны: вход — аватар
+  // (identity выше). В строке нет имени, роли и зоны персоны; мета — только данные
+  // чата (metaLine). При пустой мета-строке второй строки нет: текстовый блок
+  // однострочный, и alignItems: center шапки центрирует его по вертикали (Д6).
   const titleContent = (hero: boolean) => (
-    <div
-      {...(persona ? (personaCardLink ?? {}) : {})}
-      title={persona && personaCardLink
-        ? `${chatName ? `${chatName} · ` : ''}Открыть карточку персоны`
-        : (chatName ?? undefined)}
-      style={{
-        minWidth: hero ? 240 : titleMinW, flex: 1, display: 'flex', alignItems: 'center', gap: hero ? 12 : 9,
-        cursor: persona && personaCardLink ? 'pointer' : undefined,
-      }}
-    >
+    <div style={{
+      minWidth: hero ? 240 : titleMinW, flex: 1, display: 'flex', alignItems: 'center', gap: hero ? 12 : TITLE_GAP,
+    }}>
       {identity(hero)}
       <div style={{ minWidth: 0, flex: 1 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: hero ? 8 : 6, minWidth: 0 }}>
-          {/* Значок темы — только когда титул занят именем чата: у персоны и группы
-              там собеседник, и тема уезжает в мета-строку вместе со своим именем.
-              Стоит ВНЕ текстового блока, иначе flex снял бы с него обрезку многоточием */}
-          {!metaChatName && <ChatTopicIcon topic={session.topic} size={hero ? 20 : 15} />}
-          <div style={{
-            fontFamily: FONT.serif, fontSize: hero ? 28 : 16, fontWeight: hero ? 500 : 600,
-            color: personaAccent ?? C.textHeading, letterSpacing: '-0.01em', lineHeight: hero ? 1.25 : 1.3,
-            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
-            textDecoration: persona && personaHover ? 'underline' : undefined,
-          }}>
-            {titleText}
-            {titleSuffix && (
-              <span style={{ color: C.textMuted, fontSize: hero ? 21 : 13.5 }}> · {titleSuffix}</span>
-            )}
-          </div>
+          {/* Значок темы — атрибут чата, а заголовок теперь всегда имя чата */}
+          <ChatTopicIcon topic={session.topic} size={hero ? 20 : 15} />
+          {titleFeature ? (
+            /* Ф2 (Д4): заголовок ключевого чата — ссылка на страницу фичи: Enter/тап
+               открывает её без поповера. Тач-цель ≥40 создаётся паддингом с компенсирующим
+               маргином (тот же приём, что аватар идентичности): раскладка не растёт.
+               На мобиле заголовок живёт внутри тач-зоны переключателя чатов — клик по
+               ссылке гасится (stopPropagation), шторка остаётся своей зоне (соседние цели,
+               не вложенные). Полное имя — в aria (title не дублирует: макет v4). */
+            <button
+              ref={titleElRef}
+              type="button"
+              className={TITLE_LINK_CLASS}
+              data-testid="chat-title"
+              aria-label={titleFeature.ariaLabel}
+              onClick={e => { e.stopPropagation(); titleFeature.open(); }}
+              style={{
+                appearance: 'none', border: 'none', background: 'none', cursor: 'pointer',
+                font: 'inherit', textAlign: 'left',
+                padding: `10px 0`, margin: `-10px 0`, boxSizing: 'border-box', minHeight: TB.iconHitMobile,
+                fontFamily: FONT.serif, fontSize: hero ? 28 : 16, fontWeight: hero ? 500 : 600,
+                color: titleColor, letterSpacing: '-0.01em', lineHeight: hero ? 1.25 : 1.3,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
+              }}
+            >
+              {titleText}
+            </button>
+          ) : (
+            <div
+              data-testid="chat-title"
+              title={titleText}
+              style={{
+                fontFamily: FONT.serif, fontSize: hero ? 28 : 16, fontWeight: hero ? 500 : 600,
+                color: titleColor, letterSpacing: '-0.01em', lineHeight: hero ? 1.25 : 1.3,
+                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
+              }}
+            >
+              {titleText}
+            </div>
+          )}
         </div>
         {subtitleRow(hero)}
       </div>
@@ -1932,10 +2024,13 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     </ToolbarIconButton>
   ) : null;
   // Мобила: «назад» и имя чата — две раздельные цели. Стрелка уводит к списку, имя
-  // с шевроном открывает шторку переключателя чатов (ChatSwitcherTrigger)
+  // с шевроном открывает шторку переключателя чатов (ChatSwitcherTrigger).
+  // Дефект e20cf9d5: ряд несёт NAME_ZONE_GAP между ними — тач-цель аватара выступает
+  // за левый край зоны имени на IDENTITY_TARGET_PAD; без зазора она входила в цель
+  // «Назад» ровно на этот выступ (пересечение 6 px на 390).
   const titleEl = isMobile && onBack ? (
-    // Минимум ширины — тач-зона имени: правый кластер не вправе ужать её до нуля
-    <div style={{ display: 'flex', alignItems: 'center', flex: 1, minWidth: TB.iconHitMobile - SP.sm + CHAT_SWITCHER_MIN_W }}>
+    // Минимум ширины — тач-зона имени с зазором: правый кластер не вправе ужать её до нуля
+    <div style={{ display: 'flex', alignItems: 'center', gap: NAME_ZONE_GAP, flex: 1, minWidth: TB.iconHitMobile - SP.sm + NAME_ZONE_GAP + CHAT_SWITCHER_MIN_W }}>
       <IconButton size="lg" onClick={onBack} title="Назад к списку" style={{ marginLeft: -SP.sm }}>
         <ChevronLeft size={ICON_SIZE.md} strokeWidth={ICON_STROKE} />
       </IconButton>
@@ -2125,10 +2220,66 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   // Отказ бэка «только автор» (устаревшая роль на клиенте) показываем текстом ответа
   const failToast = (title: string, fallback: string) => (e: unknown) =>
     showToast(title, isNotChatAuthorError(e) ? (e as Error).message : fallback, 'info');
-  const saveRename = () => {
-    const next = (renameDialog ?? '').trim();
+  // Ф2 (Д4, правило 3 + R-Б1) + Ф3: ключевой чат фичи переименовывает ФИЧУ — заголовок и
+  // имя одной правды. Общая логика — в featureChatRename: одна подтверждённая команда
+  // {chatId, featureId, expectedTitle, title} на пару, повторное подтверждение заблокировано
+  // до ответа, отказ различается по коду бэка. Диалог живёт до ответа: успешный ответ его
+  // закрывает (актуализация — через индекс по task_changed), при отказе диалог остаётся
+  // открытым с причиной — прежнее имя на месте, диалог не закрыт как успех.
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  // Ф3-д: поколение диалога. Пара (chatId/featureId) НЕ различает сам диалог: после
+  // смены чата A→B→A экран снова несёт ту же пару, и поздний ответ оставленного заказа
+  // вернулся бы отказом в новый диалог. Ответ принадлежит тому открытому диалогу, который
+  // его заказал: закрытие диалога или смена чата делает заказ оставленным — его ответ
+  // не применяется. Новый диалог открывается чистым: без старого отказа и чужого спиннера.
+  const renameSeqRef = useRef(0);
+  const openRenameDialog = (initial: string) => {
+    renameSeqRef.current++; // прежний заказ, если ещё не отвечен, оставлен
+    setRenameError(null);
+    setRenameBusy(false);
+    setRenameDialog(initial);
+  };
+  const closeRenameDialog = () => {
+    renameSeqRef.current++;
     setRenameDialog(null);
-    if (!next || next === (session.name ?? '')) return;
+  };
+  // Текущая пара экрана (обновляется каждый рендер): ответ старой пары не применим к
+  // новому чату — результат проверяется с тем, кто на экране СЕЙЧАС, а не с тем, кто заказал.
+  const currentKey: FeatureChatRenameKey | null = titleFeature
+    ? { chatId: session.id, featureId: titleFeature.featureId, expectedTitle: titleFeature.name }
+    : null;
+  const currentKeyRef = useRef(currentKey);
+  useEffect(() => { currentKeyRef.current = currentKey; });
+  // Смена чата закрывает диалог: начатое переименование принадлежит чату, в котором начато
+  // (ChatPanel не перемонтирует шапку при смене сессии — состояние гасим здесь).
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- сброс диалога при смене чата
+  useEffect(() => { renameSeqRef.current++; setRenameDialog(null); setRenameBusy(false); setRenameError(null); }, [session.id]);
+  const saveRename = () => {
+    if (renameBusy) return; // повторное подтверждение заблокировано до ответа
+    const next = (renameDialog ?? '').trim();
+    if (titleFeature) {
+      if (!next || next === titleFeature.name) { closeRenameDialog(); return; }
+      const key = { chatId: session.id, featureId: titleFeature.featureId, expectedTitle: titleFeature.name };
+      const seq = renameSeqRef.current; // ответ применим, пока открыт этот же диалог
+      setRenameError(null);
+      setRenameBusy(true);
+      void requestFeatureChatRename(key, next).then(r => {
+        // Диалог к ответу закрыт или открыт заново — заказ оставлен: его ответ не льётся
+        // на новый диалог (Ф3-д: «отказ видим, пока диалог открыт»).
+        if (seq !== renameSeqRef.current) return;
+        // Старая пара (смена чата или привязки) — ответ не применяется: диалог этого
+        // чата уже закрыт его сменой, чужой результат на новый чат не льётся.
+        if (!isSameRenamePair(key, currentKeyRef.current)) return;
+        setRenameBusy(false);
+        if (r.ok) closeRenameDialog();
+        else setRenameError(r.error);
+      });
+      return;
+    }
+    // Обычный чат — прежний путь без нового гейта
+    if (!next || next === (session.name ?? '')) { closeRenameDialog(); return; }
+    closeRenameDialog();
     void updateChatFields(session, { name: next })
       .then(s => onSessionUpdated?.(s))
       .catch(failToast('Чат', 'Не удалось переименовать чат'));
@@ -2136,7 +2287,9 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
   const runAction = (key: ChatActionKey, anchor?: DOMRect) => {
     if (actionDenied(key)) return;
     switch (key) {
-      case 'rename': setRenameDialog(session.name ?? ''); break;
+      // Ключевой чат: поле открывается текущим именем фичи (его показывает заголовок) —
+      // expectedTitle команды сверяется с ним же. Новый диалог — чистый (Ф3-д).
+      case 'rename': openRenameDialog(titleFeature ? titleFeature.name : (session.name ?? '')); break;
       case 'pin':
         void api.chats.update(session.id, { pinned: !session.isPinned })
           .then(s => onSessionUpdated?.(s))
@@ -2537,17 +2690,26 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       {renameDialog !== null && (
         <Modal
           width={MODAL_W.form}
-          title="Переименовать чат"
-          onClose={() => setRenameDialog(null)}
+          // Ф2 (Д4, правило 3) + Ф3: в ключевом чате действие меняет фичу — это явно и в
+          // заголовке, и в пояснении, и в кнопке («Переименовать фичу»); тексты общие с
+          // карточкой списка (featureChatRename) — одно подтверждение на оба входа.
+          title={titleFeature ? RENAME_FEATURE_UI.title : 'Переименовать чат'}
+          onClose={closeRenameDialog}
           footer={
             <ModalActions
-              confirmLabel="Сохранить"
+              confirmLabel={titleFeature ? RENAME_FEATURE_UI.confirm : 'Сохранить'}
               confirmDisabled={!renameDialog.trim()}
+              loading={renameBusy}
               onConfirm={saveRename}
-              onCancel={() => setRenameDialog(null)}
+              onCancel={closeRenameDialog}
             />
           }
         >
+          {titleFeature && (
+            <p style={{ margin: '0 0 10px', fontSize: 12.5, color: C.textSecondary, lineHeight: 1.45 }}>
+              {RENAME_FEATURE_UI.explain}
+            </p>
+          )}
           {/* Enter сохраняет, Esc закрывает — в диалоге с кнопкой «Сохранить»
               клавиша обязана делать то же, что кнопка */}
           <TextField
@@ -2555,9 +2717,17 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
             value={renameDialog}
             onChange={setRenameDialog}
             onEnter={saveRename}
-            onEscape={() => setRenameDialog(null)}
-            title="Название чата"
+            onEscape={closeRenameDialog}
+            title={titleFeature ? RENAME_FEATURE_UI.field : 'Название чата'}
           />
+          {/* Видимый отказ (Ф3): диалог остаётся открытым с причиной — имя не изменено,
+              диалог не закрыт как успех; человек правит и повторяет */}
+          {renameError && (
+            <p data-testid="chat-rename-error" role="alert"
+              style={{ margin: '10px 0 0', fontSize: 12.5, color: C.dangerText, lineHeight: 1.45 }}>
+              {renameError}
+            </p>
+          )}
         </Modal>
       )}
       {deleteAsk && (
@@ -2647,9 +2817,10 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         {/* Контекст чата — своей строкой под заголовком, в том же острове: материалы
             стоят над лентой, а не сбоку от неё */}
         {contextBar && <div style={{ padding: '0 18px 10px' }}>{contextBar}</div>}
-        {/* Кромка-трекер фичи: нижняя кромка шапки, 2 px на ширину колонки (макет А) —
-            последняя строка шапки, после строки контекста */}
-        {feature?.edge && <div data-testid="chat-feature-edge">{feature.edge}</div>}
+        {/* Кромка-трекер фичи: нижние 2 px шапки на всю ширину колонки (макет .v5-edge) —
+            абсолютная полоса на нижней кромке контейнера (он уже position:relative), а не
+            строка после строки контекста: высота шапки от неё не растёт (дефект 04277468) */}
+        {feature?.edge && <div data-testid="chat-feature-edge" style={EDGE_ABS}>{feature.edge}</div>}
         {tagMenuEl}
         {ctxMenuEl}
         {ctxExpiryMenuEl}
@@ -2658,12 +2829,18 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
     );
   }
 
+  // Кромка фичи — нижние 2 px шапки (EDGE_ABS): её якорь — последний элемент шапки,
+  // тулбар (без строки контекста) или строка контекста. Отдельной строкой в потоке она
+  // не становится: высота шапки от кромки не растёт (дефект 04277468).
+  const edgeEl = feature?.edge
+    ? <div data-testid="chat-feature-edge" style={EDGE_ABS}>{feature.edge}</div>
+    : null;
   const toolbarEl = (
     // compact (колонка стены): фон прозрачный — подложку даёт стеклянный остров
     // колонки, плотный тулбар закрывал бы дудл-холст под шапкой. Линия снизу при этом
     // остаётся: она и отделяет шапку от ленты
-    // Кромка-трекер фичи под тулбаром — нижняя кромка шапки, поэтому у тулбара своя линия
-    // гасится — иначе она резала бы шапку пополам, над кромкой.
+    // Кромка-трекер фичи — на нижней кромке тулбара (внутри его же высоты), поэтому у тулбара
+    // своя линия гасится: две кромки разом не рисуем.
     <Toolbar isMobile={isCompact} noBorder={island || feature?.edge != null} bg={island || compact ? 'transparent' : undefined}
       // Правый клик по шапке — меню действий у курсора (desktop, см. ctxMenuEl)
       onContextMenu={isCompact ? undefined : e => {
@@ -2671,7 +2848,8 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         setCtxMenu(new DOMRect(e.clientX, e.clientY, 0, 0));
       }}
       style={{
-        ...(personaAccent ? { borderLeft: `3px solid ${personaAccent}` } : null),
+        // Цветной левого края больше нет: он был тоном персоны в идентичности,
+        // а идентичность V5+ тонирована проектом (цвет — у заголовка, Д6).
         // Линия к ленте — только когда лента прокручена, и тоном мягче обычной границы:
         // это разделитель ВНУТРИ одной поверхности, а не край панели. Место под неё
         // занято всегда (прозрачный цвет), поэтому шапка не дёргается по высоте.
@@ -2686,31 +2864,45 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
         // ронял весь правый кластер на вторую строку при несжимаемой пилюле Ctx: 96+2=98 px
         // вместо 56+2=58 (дефект замера Веры на 360). Однорядность держится на pack'е,
         // уступание внутри ряда — контейником бейджей выше и тач-зоной имени.
-        ...(isCompact ? { flexWrap: 'nowrap' as const } : { flexWrap: 'wrap' as const, height: 'auto', minHeight: TB.heightDesktop, padding: `6px ${TB.padX}px` }),
+        // Высота полной шапки чата (не колонки стены) — 76 px по утверждённому макету
+        // V4/V5 (TB.heightDesktop + SP.xl): две строки с воздухом, без переноса.
+        // Мобильная и планшетная ветки остаются своими (56, см. Toolbar.tsx).
+        // Телефон (isMobile): высота держится жёстко, а не minHeight — тач-цели внутри
+        // (переключатель 40, «Назад» 40, стек группы) стоят вплотную к бюджету содержимого,
+        // и любой субпиксельный излишек (индикатор хода, стек группы) давал 57 вместо 56
+        // (дефект 43063f0a). overflow не трогаем: содержимое не обрезается, а цели остаются
+        // 40 px и центрируются. minHeight Toolbar'а остаётся — тест 56 живой.
+        ...(isCompact
+          ? { flexWrap: 'nowrap' as const, ...(isMobile ? { height: TB.heightMobile } : null) }
+          : { flexWrap: 'wrap' as const, height: 'auto', minHeight: compact ? TB.heightDesktop : TB.heightDesktop + SP.xl, padding: `6px ${TB.padX}px` }),
+        // Без строки контекста тулбар — последний элемент шапки и якорь абсолютной кромки.
+        // С позиционирующим тулбаром работают только anchor-меню (position:fixed на rect
+        // якоря) — их координатная система от этого не меняется.
+        ...(feature?.edge && !contextBar ? { position: 'relative' as const } : null),
       }}>
       {openBtn}{featureBackEl}{titleEl}{rightCluster}
       {tagMenuEl}
       {ctxMenuEl}
       {ctxExpiryMenuEl}
       {actionDialogsEl}
+      {!contextBar && edgeEl}
     </Toolbar>
   );
-  if (!feature?.edge && !contextBar) return toolbarEl;
-  // Контекст чата — строкой под тулбаром, до ленты. Кромка-трекер фичи — последней строкой
-  // шапки, после контекста; при кромке собственная линия строки контекста гасится (иначе двойная).
+  if (!contextBar) return toolbarEl;
+  // Контекст чата — строкой под тулбаром, до ленты. Кромка-трекер фичи — на нижней кромке
+  // шапки: при строке контекста она внутри неё (последний элемент), и собственная линия
+  // строки контекста гасится (иначе двойная).
   return (
     <>
       {toolbarEl}
-      {contextBar && (
-        <div style={{
-          flexShrink: 0, display: 'flex', alignItems: 'center',
-          padding: `${SP.xs}px ${isCompact ? TB.padXMobile : TB.padX}px`,
-          borderBottom: feature?.edge ? 'none' : `1px solid ${C.border}`,
-        }}>
-          {contextBar}
-        </div>
-      )}
-      {feature?.edge && <div data-testid="chat-feature-edge" style={{ flexShrink: 0 }}>{feature.edge}</div>}
+      <div style={{
+        position: 'relative', flexShrink: 0, display: 'flex', alignItems: 'center',
+        padding: `${SP.xs}px ${isCompact ? TB.padXMobile : TB.padX}px`,
+        borderBottom: feature?.edge ? 'none' : `1px solid ${C.border}`,
+      }}>
+        {contextBar}
+        {edgeEl}
+      </div>
     </>
   );
 }

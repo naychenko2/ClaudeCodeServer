@@ -5,10 +5,15 @@
 // Форма подписки — только limit. Тело save прежнего формата (одно поле limit), но несёт
 // своё значение: после открытия расходной формы без правки — usageLimit.
 //
+// Ф4: проверка перенесена в единый диалог настройки ProviderPaymentDialog — форма
+// расхода показывает сохранённый лимит активного режима (контракт 6292a9155: ответ
+// несёт два условия — limit за периода и usageLimit расхода; форма расхода читает
+// только usageLimit, при пустом usageLimit — пустой выбор).
+//
 // Мутации этого прогона (вывод — в отчёт задачи):
-// (1) в префолите PlanEditorDialog вернуть fmtNum(editing?.limit) для любой модели →
-//     «расходная форма показывает свой лимит» и «тело сохранения» краснеют: в расход
-//     уехал бы 500 вместо 80;
+// (1) в префолите ProviderPaymentDialog вернуть fmtNum(editing?.limit) для любой
+//     модели → «расходная форма показывает свой лимит» и «тело сохранения» краснеют:
+//     в расход уехал бы 500 вместо 80;
 // (2) в initialUsageSource (plans.ts) вернуть row.limit вместо row.usageLimit →
 //     «при пустом usageLimit нет подстановки» красный: источник 'limit' выбрался бы
 //     по подписочному 500 и форма показалась бы с полем;
@@ -29,11 +34,14 @@ const { save, showToast } = vi.hoisted(() => ({ save: vi.fn(), showToast: vi.fn(
 
 vi.mock('../../spend/api', () => ({
   __esModule: true,
-  spendApi: { plans: { save, closePeriod: vi.fn(), remove: vi.fn() } },
+  spendApi: {
+    plans: { save, closePeriod: vi.fn(), remove: vi.fn() },
+    providerBilling: { get: vi.fn(), set: vi.fn() },
+  },
 }));
 vi.mock('../../../lib/toast', () => ({ __esModule: true, showToast }));
 
-import { PlanEditorDialog } from '../PlanEditorDialog';
+import { ProviderPaymentDialog } from '../ProviderPaymentDialog';
 import { changeNoticeText } from '../plans';
 import type { PlanForecastDto, PlansResponse } from '../../spend/types';
 
@@ -87,16 +95,17 @@ async function settle(times = 20): Promise<void> {
 const roots: { unmount: () => void }[] = [];
 function openEditor(plan: PlanForecastDto): void {
   installFakeDom();
-  const { root } = mount(createElement(PlanEditorDialog, {
-    open: { scope: 'provider', kind: 'provider', key: 'glm' },
+  const { root } = mount(createElement(ProviderPaymentDialog, {
+    open: { kind: 'provider', key: 'glm' },
+    slice: null,
     candidates: [],
-    existing: [plan],
+    plans: [plan],
     today: new Date(2026, 11, 3),
     onClose: () => {},
-    onApplied: () => {},
+    onAppliedPlans: () => {},
+    onAppliedBilling: () => {},
     onForbidden: () => {},
-    onConflict: () => {},
-    onReopen: () => {},
+    onReload: () => {},
   }));
   roots.push(root);
 }

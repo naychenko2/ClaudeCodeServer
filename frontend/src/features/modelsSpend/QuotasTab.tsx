@@ -35,10 +35,8 @@ import { ProviderCard } from './ProviderCard';
 import type { FreshnessSpec, PillSpec, ProviderCardData, UnavailableModelRow } from './ProviderCard';
 import { parseQuotaWindow, type QuotaWindowView } from './QuotaWindow';
 import { BalanceChip, type BalanceChipData } from './BalanceChip';
-import { PlanEditorDialog } from './PlanEditorDialog';
-import type { PlanOpen } from './PlanEditorDialog';
-import { ProviderBillingDialog } from './ProviderBillingDialog';
-import type { BillingOpen } from './ProviderBillingDialog';
+import { ProviderPaymentDialog } from './ProviderPaymentDialog';
+import type { PaymentDialogOpen } from './ProviderPaymentDialog';
 import {
   applyBillingResult, applyPlanResult, BILLING_INITIAL, gridPlaceholders, isEmptyProvidersState,
   planForCard, PLANS_INITIAL, providerPlanForCard, quotaCardGrid, shouldLoadPlans,
@@ -624,9 +622,6 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   // Не-админу запрос не уходит вовсе (на бэке [Authorize(Roles="admin")]).
   const [plansState, setPlansState] = useState<PlansUiState>(PLANS_INITIAL);
   const plansSeqRef = useRef(0);
-  const [planOpen, setPlanOpen] = useState<PlanOpen | null>(null);
-  // «Открыть заново» после 409 в редакторе: remount диалога на перечитанный срез
-  const [planNonce, setPlanNonce] = useState(0);
 
   const loadPlans = useCallback(() => {
     const seq = ++plansSeqRef.current;
@@ -642,7 +637,9 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   // (adminSessionEpoch) отбрасываются; 403 гасит карточки, полосу и диалог.
   const [billingState, setBillingState] = useState<BillingUiState>(BILLING_INITIAL);
   const billingSeqRef = useRef(0);
-  const [billingOpen, setBillingOpen] = useState<BillingOpen | null>(null);
+  // Единый диалог настройки (Ф4): одно состояние на провайдера и подписку —
+  // входы из карточек (настроить / задать / изменить) ведут сюда
+  const [paymentOpen, setPaymentOpen] = useState<PaymentDialogOpen | null>(null);
 
   const loadBilling = useCallback(() => {
     const seq = ++billingSeqRef.current;
@@ -706,7 +703,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
     for (const r of billingState.data?.providers ?? []) m.set(r.key.toLowerCase(), r);
     return m;
   }, [billingState.data]);
-  const openSubscriptionPlan = useCallback((key: string) => setPlanOpen({ scope: 'subscription', kind: 'subscription', key }), []);
+  const openSubscriptionPlan = useCallback((key: string) => setPaymentOpen({ kind: 'subscription', key }), []);
 
   // Дата секции оплаты — одна на открытие вкладки (не new Date() в рендере карточек)
   const today = useMemo(() => new Date(), []);
@@ -918,9 +915,12 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
         plan,
         wallet: walletOf(bal),
         today,
-        onConfigure: () => setBillingOpen({ key: providerKey }),
-        onNewPlan: () => setPlanOpen({ scope: 'provider', kind: 'provider', key: providerKey }),
-        onEditPlan: () => setPlanOpen({ scope: 'provider', kind: 'provider', key: plan?.key ?? providerKey }),
+        // Все входы ведут в единый диалог настройки (Ф4): и «Настроить оплату» у
+        // ненастроенного, и «Задать план»/«Изменить условия»/«Изменить план» у
+        // настроенного — смена сохранённой модели через карточку достижима
+        onConfigure: () => setPaymentOpen({ kind: 'provider', key: providerKey }),
+        onNewPlan: () => setPaymentOpen({ kind: 'provider', key: providerKey }),
+        onEditPlan: () => setPaymentOpen({ kind: 'provider', key: providerKey }),
         onClosePeriod: plan && !plansFailed ? () => setConfirmPlan({ kind: 'close', plan }) : undefined,
         onDeletePlan: plan && !plansFailed ? () => setConfirmPlan({ kind: 'delete', plan }) : undefined,
       };
@@ -1281,40 +1281,21 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
         />
       )}
 
-      {/* Общий диалог плана: один редактор для провайдера и подписки — вход из карточки
-          (секция оплаты) и из заглушек сетки. 403 — блоки скрыты, диалог закрыт;
-          409 — перечитать с серверных updatedAt */}
-      {planOpen && (
-        <PlanEditorDialog
-          key={planNonce}
-          open={planOpen}
-          candidates={planCandidates}
-          existing={[...providerPlans, ...subscriptionPlans]}
-          today={new Date()}
-          onClose={() => setPlanOpen(null)}
-          onApplied={applyPlans}
-          onForbidden={plansForbidden}
-          onConflict={() => { loadPlans(); loadBilling(); }}
-          onReopen={() => setPlanNonce(n => n + 1)}
-          onConfigureModel={(key) => { setPlanOpen(null); setBillingOpen({ key }); }}
-        />
-      )}
-
-      {/* Диалог «Модель оплаты провайдера»: вход из секции оплаты карточки. Состояние
-          среза (загрузка/ошибка/409-перечитывание) здесь же — диалог его только
-          показывает; PUT делает сам и поднимает срез наверх */}
-      {showBilling && billingOpen && (
-        <ProviderBillingDialog
-          open={billingOpen}
+      {/* Единый диалог настройки (Ф4): один на провайдера и подписку — шаг «Как платите»
+          и шаг «Условия». Вход из карточек сетки и заглушек; после успешной записи
+          обновляются оба среза (планы и настройки) */}
+      {paymentOpen && (
+        <ProviderPaymentDialog
+          open={paymentOpen}
           slice={billingState.data}
-          loading={!billingState.data && !billingState.failed}
-          failed={billingState.failed}
-          plans={providerPlans}
-          onRetry={loadBilling}
-          onReload={loadBilling}
-          onClose={() => setBillingOpen(null)}
-          onApplied={applyBillingSlice}
-          onForbidden={billingForbidden}
+          plans={[...providerPlans, ...subscriptionPlans]}
+          candidates={planCandidates}
+          today={today}
+          onClose={() => setPaymentOpen(null)}
+          onAppliedPlans={applyPlans}
+          onAppliedBilling={applyBillingSlice}
+          onForbidden={() => { plansForbidden(); billingForbidden(); }}
+          onReload={() => { loadPlans(); loadBilling(); }}
         />
       )}
     </div>

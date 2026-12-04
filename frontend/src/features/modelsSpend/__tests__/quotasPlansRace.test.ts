@@ -4,7 +4,7 @@
 // applyPlanResult (plans.ts).
 //
 // Сценарий — реальный путь диалога: первый load → ответ (карточка-заглушка плана
-// подписки без снимков видна в сетке) → «Изменить план» → 409 → onConflict
+// подписки без снимков видна в сетке) → «Изменить план» → 409 → onReload
 // перечитывает (load в полёте) → сохранение (срез B применён) → поздний ответ
 // перечитки (срез A) → UI остаётся на B.
 //
@@ -48,10 +48,10 @@ vi.mock('../../../lib/models', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../lib/models')>();
   return { ...orig, loadModels: vi.fn(async () => {}), useModels: () => [] };
 });
-// Диалог — заглушка, держащая props: проверяется гонка QuotasTab, не редактор плана
-vi.mock('../PlanEditorDialog', () => ({
+// Диалог — заглушка, держащая props: проверяется гонка QuotasTab, не диалог настройки
+vi.mock('../ProviderPaymentDialog', () => ({
   __esModule: true,
-  PlanEditorDialog: (props: Record<string, unknown>) => { dialogHolder.props = props; return null; },
+  ProviderPaymentDialog: (props: Record<string, unknown>) => { dialogHolder.props = props; return null; },
 }));
 
 import { QuotasTab } from '../QuotasTab';
@@ -135,9 +135,9 @@ function clickByText(c: Node, text: string): void {
 }
 
 const dialog = () => dialogHolder.props as {
-  onApplied: (resp: PlansResponse) => void;
+  onAppliedPlans: (resp: PlansResponse) => void;
   onForbidden: () => void;
-  onConflict: () => void;
+  onReload: () => void;
 };
 
 // Сценарий до момента сохранения: первый load отвечен, диалог открыт, перечитка в полёте
@@ -150,7 +150,7 @@ async function openDialogWithPendingReload(c: Node): Promise<Gate> {
   clickByText(c, 'Изменить план');
   await settle();
   expect(dialogHolder.props).toBeTruthy();
-  dialog().onConflict(); // 409-путь диалога: перечитать с серверных updatedAt
+  dialog().onReload(); // 409-путь диалога: перечитать с серверных updatedAt
   await settle();
   expect(plansGates.length).toBe(2);
   return plansGates[1];
@@ -165,7 +165,7 @@ describe('QuotasTab · гонка load и мутации (R-К2)', () => {
   it('поздний ответ load, начатого до сохранения, не откатывает свежий срез', async () => {
     const c = renderTab();
     const stale = await openDialogWithPendingReload(c);
-    dialog().onApplied(slice('GLM-новый'));
+    dialog().onAppliedPlans(slice('GLM-новый'));
     await settle();
     expect(joined(c)).toContain('GLM-новый');
 

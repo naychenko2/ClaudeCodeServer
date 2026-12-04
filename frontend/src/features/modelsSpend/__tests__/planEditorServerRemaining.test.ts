@@ -15,11 +15,14 @@ const { save, showToast } = vi.hoisted(() => ({ save: vi.fn(), showToast: vi.fn(
 
 vi.mock('../../spend/api', () => ({
   __esModule: true,
-  spendApi: { plans: { save, closePeriod: vi.fn(), remove: vi.fn() } },
+  spendApi: {
+    plans: { save, closePeriod: vi.fn(), remove: vi.fn() },
+    providerBilling: { get: vi.fn(), set: vi.fn() },
+  },
 }));
 vi.mock('../../../lib/toast', () => ({ __esModule: true, showToast }));
 
-import { PlanEditorDialog } from '../PlanEditorDialog';
+import { ProviderPaymentDialog } from '../ProviderPaymentDialog';
 import type { PlanForecastDto, PlansResponse } from '../../spend/types';
 
 type Node = ReturnType<typeof mount>['container'];
@@ -72,16 +75,17 @@ async function settle(times = 20): Promise<void> {
 const roots: { unmount: () => void }[] = [];
 function openEditor(plan: PlanForecastDto): void {
   installFakeDom();
-  const { root } = mount(createElement(PlanEditorDialog, {
-    open: { scope: 'provider', kind: 'provider', key: 'glm' },
+  const { root } = mount(createElement(ProviderPaymentDialog, {
+    open: { kind: 'provider', key: 'glm' },
+    slice: null,
     candidates: [],
-    existing: [plan],
+    plans: [plan],
     today: new Date(2026, 11, 3),
     onClose: () => {},
-    onApplied: () => {},
+    onAppliedPlans: () => {},
+    onAppliedBilling: () => {},
     onForbidden: () => {},
-    onConflict: () => {},
-    onReopen: () => {},
+    onReload: () => {},
   }));
   roots.push(root);
 }

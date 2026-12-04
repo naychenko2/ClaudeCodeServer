@@ -12,7 +12,7 @@
 import { MOBILE_MAX } from '../../lib/breakpoints';
 import { providerKeyOf } from '../../lib/models';
 import type {
-  PlanCandidateDto, PlanForecastDto, PlanKind, PlanPeriod, PlanReasonCode, PlanRemainingSource, PlanUnit, PlanVerdictCode, PlansResponse,
+  PlanCandidateDto, PlanForecastDto, PlanKind, PlanPeriod, PlanReasonCode, PlanRemainingSource, PlanUnit, PlanUpsertDto, PlanVerdictCode, PlansResponse,
   ProviderBillingModel, ProviderBillingRowDto, ProviderBillingSliceDto, WindowForecastDto,
 } from '../spend/types';
 
@@ -800,45 +800,181 @@ export const ROLLBACK_WARNING = 'Перед включением сделайт�
 // Текст 409 в настройке модели: без автоповтора — перечитать и подтвердить заново
 export const BILLING_CONFLICT_TEXT = 'Модель оплаты уже изменена';
 
-// === Предложение моделей: применение и частичный отказ ===
-// Строка применима, пока в свежем срезе она всё ещё предложение и запись не появилась:
-// «уже настроено» (чужая правка или свой успех) не перезаписывается; предложение
-// изменилось — показываем новое и снова просим подтверждение
-export function applicableRetryRows<M extends string>(
-  confirmed: { key: string; model: M }[], fresh: ProviderBillingRowDto[],
-): { key: string; model: M }[] {
-  const byKey = new Map(fresh.map(r => [r.key, r]));
-  const out: { key: string; model: M }[] = [];
-  for (const c of confirmed) {
-    const row = byKey.get(c.key);
-    if (!row) continue;
-    if (row.model) continue;
-    if (row.suggestion !== c.model) continue;
-    out.push({ key: c.key, model: c.model });
-  }
-  return out;
-}
-
-// === Матрица редактора (единицы — ровно allowedUnits из ответа) ===
-// Круг единиц для редактора. У кандидата круг несёт сам ответ (allowedUnits) —
-// клиент его не пересчитывает. У правки плана строка плана круга не несёт (его нет
-// в PlanStatus): круг выводится из model этой строки — той же матрицы резолвера,
-// которую сервер применил при записи (unit вне матрицы он отвергает 400). Без
-// выбора — прежний круг волны 1. Имя провайдера на круг не влияет никогда
-export function allowedUnitsFor(
-  kind: PlanKind,
-  model: string | null,
-  candidateAllowed?: PlanUnit[],
+// === Круг единиц редактора (единицы — ровно из ответа сервера, Б1) ===
+// Круг берётся из строки плана (allowedUnits, PlanStatus с Б1), иначе из кандидата.
+// Клиент матрицу не повторяет: имя провайдера и модель на круг не влияют. Пустой
+// ответ (старый бэк) — единица волны: деньги; у подписки Claude круг фиксирован
+// вёрсткой (окна квоты), до редактора он не доходит
+export function allowedUnitsOf(
+  plan: PlanForecastDto | undefined,
+  candidate: PlanCandidateDto | undefined,
 ): PlanUnit[] {
-  if (candidateAllowed?.length) return candidateAllowed;
-  if (kind === 'subscription') return ['quota'];
-  if (model === 'usage') return ['money'];
-  if (model === 'subscription') return ['money', 'tokens', 'requests'];
-  return ['money', 'tokens', 'requests'];
+  const fromPlan = plan?.allowedUnits;
+  if (fromPlan && fromPlan.length) return fromPlan;
+  const fromCand = candidate?.allowedUnits;
+  if (fromCand && fromCand.length) return fromCand;
+  return ['money'];
 }
 
 // Метка периода в теле плана расхода не ставится: там нет «/ мес.» — сумма там не
 // платёж за период. Для формата суммы период — только у цикла
 export function periodForAmount(row: PlanForecastDto): PlanPeriod | null {
   return isUsageModel(row) ? null : row.period ?? null;
+}
+
+// ============================================================================
+// Тело записи плана (Ф4: перенесено из PlanEditorDialog — диалог настройки и
+// редактор плана объединены в один, тело остаётся единственным сборщиком PUT)
+// ============================================================================
+
+const ACC_SEP = '|';
+const accOf = (kind: PlanKind, key: string) => `${kind}${ACC_SEP}${key}`;
+function parseAcc(v: string): { kind: PlanKind; key: string } | null {
+  const i = v.indexOf(ACC_SEP);
+  if (i <= 0) return null;
+  const kind = v.slice(0, i);
+  return kind === 'provider' || kind === 'subscription' ? { kind, key: v.slice(i + 1) } : null;
+}
+
+// '' → null (не задано); число → число; иначе undefined — не читается.
+// Деньги допускают запятую; токены и запросы — целые (проверка в validate)
+function parseNum(v: string): number | null | undefined {
+  const t = v.trim().replace(',', '.');
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+// Календарная дата «ГГГГ-ММ-ДД» из локальных часов — формат, который читает бэковый
+// DateOnly? (полная ISO-строка на нём падает в JsonException → 400). Общая для
+// границ пикера, даты фиксации ручного остатка и даты начала отсчёта лимита (R-К2).
+const fmtDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+// Календарные границы из разреза: сегодня минус год / плюс три года (тот же коридор,
+// что валидирует сервер; native min/max держит пикер, validate — значение)
+export function dateBounds(today: Date): { min: string; max: string } {
+  const min = new Date(today); min.setFullYear(min.getFullYear() - 1);
+  const max = new Date(today); max.setFullYear(max.getFullYear() + 3);
+  return { min: fmtDay(min), max: fmtDay(max) };
+}
+
+// Черновик диалога — строки полей ровно как их держит форма (parseNum читает их же).
+// Источник остатка режима расхода и две его даты — фиксации и начала отсчёта
+// (пара выбранного источника, не скрытые поля)
+export interface PlanDraft {
+  account: string;
+  unit: PlanUnit;
+  currency: string;
+  date: string;
+  period: PlanPeriod;
+  amount: string;
+  limit: string;
+  remaining: string;
+  autoRenew: boolean;
+  usageSource: UsageSourceOption | '';
+  remainingDate: string;
+  limitStartDate: string;
+}
+
+// Эффективная модель аккаунта: у правки — из строки плана, для нового плана — из
+// кандидата. null — выбора нет: режим совместимости для существующего плана,
+// «требуется выбор» для нового. Никогда не имя провайдера и не наличие даты
+function effectiveModelOf(
+  acc: { kind: PlanKind; key: string } | null,
+  editing: PlanForecastDto | undefined,
+  candidates: PlanCandidateDto[],
+): { model: string | null; version: string | null; candidate: PlanCandidateDto | undefined } {
+  if (!acc) return { model: null, version: null, candidate: undefined };
+  if (editing) return { model: editing.model ?? null, version: editing.modelVersion ?? null, candidate: undefined };
+  const cand = candidates.find(c => c.kind === acc.kind && c.key === acc.key);
+  return { model: cand?.model ?? null, version: cand?.modelVersion ?? null, candidate: cand };
+}
+
+// Тело save/PUT. override — версия и модель, которые диалог увидел НЕ в срезе, а в
+// ответе только что сделанной записи настройки (Ф4: смена режима пишет сначала
+// provider-billing, затем план с modelUpdatedAt из этого ответа). Без override —
+// модель и версия из среза (правка без смены режима)
+export function planUpsertBody(
+  draft: PlanDraft,
+  editing: PlanForecastDto | undefined,
+  initial: PlanDraft,
+  candidates: PlanCandidateDto[],
+  today: Date,
+  override?: { model?: string | null; modelVersion?: string | null },
+): PlanUpsertDto {
+  const acc = parseAcc(draft.account);
+  const seen = effectiveModelOf(acc, editing, candidates);
+  const model = override?.model !== undefined ? override.model : seen.model;
+  const version = override?.modelVersion !== undefined ? override.modelVersion : seen.version;
+  const usageMode = acc?.kind === 'provider' && model === 'usage';
+
+  if (usageMode) {
+    // Режим «по расходу»: ни даты оплаты, ни периода, ни суммы, ни автопродления —
+    // их отсутствие — режим, а не ошибка формы; сохранённые условия цикла сервер
+    // держит сам (merge в сторе). Единица этой волны — только деньги (USD).
+    // Несказанные поля другого источника сохраняются merge'ом: в теле идёт ровно
+    // выбранная пара; untouched ручной — только сохранённый ручной (F1-фронт п.2)
+    const untouchedRem = draft.remaining === initial.remaining && draft.remainingDate === initial.remainingDate && !!editing;
+    const rem = untouchedRem
+      ? (editing!.remainingSource === 'manual' ? editing!.remaining ?? null : null)
+      : parseNum(draft.remaining) ?? null;
+    const untouchedLimit = draft.limit === initial.limit && draft.limitStartDate === initial.limitStartDate;
+    return {
+      displayName: editing?.displayName ?? candidates.find(c => accOf(c.kind, c.key) === draft.account)?.displayName ?? null,
+      unit: 'money',
+      currency: 'USD',
+      amount: null,
+      period: null,
+      nextPaymentDate: null,
+      // Тело расхода несёт один лимит в прежнем поле limit (формат запроса не меняется):
+      // untouched сохраняет значение своего режима (usageLimit), а не лимит за периода —
+      // на бэке пришедший limit становится условием расхода (вердикт F2 §2)
+      limit: draft.usageSource === 'limit' ? parseNum(draft.limit) ?? null
+        : untouchedLimit ? editing?.usageLimit ?? null : null,
+      limitStartDate: draft.usageSource === 'limit' ? draft.limitStartDate || null
+        : untouchedLimit ? editing?.limitStartDate ?? null : null,
+      remaining: draft.usageSource === 'manual' ? rem
+        : untouchedRem ? (editing?.remainingSource === 'manual' ? editing?.remaining ?? null : null) : null,
+      // дата — только при своём остатке-источнике: balance/computed untouched — не «ручной»,
+      // и его дата в тело не едет (дата без своего остатка на бэке бессмысленна)
+      remainingAsOf: draft.usageSource === 'manual' ? rem === null ? null : draft.remainingDate || null
+        : untouchedRem && editing?.remainingSource === 'manual' ? editing?.remainingAsOf ?? null : null,
+      autoRenew: null,
+      updatedAt: editing?.updatedAt,
+      modelUpdatedAt: version ?? null,
+    };
+  }
+
+  // Подписка и режим совместимости — прежняя форма волны 1; дата и период — пара
+  const isQuotaUnit = draft.unit === 'quota';
+  const untouched = draft.remaining === initial.remaining && draft.remainingDate === initial.remainingDate && !!editing;
+  // В поле предзаполнен остаток сервера — любого источника (баланс/расчётный).
+  // Как ручное уходит только сохранённый ручной (remainingSource='manual') или то, что
+  // ввёл человек; untouched computed/balance — null: правка только суммы не должна
+  // замораживать расчётный остаток как ручной (он живёт до следующего расчёта).
+  const rem = untouched
+    ? (editing!.remainingSource === 'manual' ? editing!.remaining ?? null : null)
+    : parseNum(draft.remaining) ?? null;
+  return {
+    // Имя аккаунта несёт кандидат/план; своего поля имени в диалоге нет (макет)
+    displayName: editing?.displayName ?? candidates.find(c => accOf(c.kind, c.key) === draft.account)?.displayName ?? null,
+    unit: draft.unit,
+    currency: draft.unit === 'money' ? draft.currency : null,
+    amount: parseNum(draft.amount) ?? null,
+    period: draft.period,
+    nextPaymentDate: draft.date,
+    limit: isQuotaUnit ? null : parseNum(draft.limit) ?? null,
+    limitStartDate: null,
+    // Ноль отличается от пустого поля: parseNum('0') = 0 идёт как значение.
+    // Дата фиксации — явное поле волны 2 (оба пустые либо заполнены вместе, validate);
+    // untouched сохранённого ручного — его дата, не сегодняшняя
+    remaining: isQuotaUnit ? null : rem,
+    remainingAsOf: isQuotaUnit ? null
+      : rem === null ? null
+      : untouched ? editing!.remainingAsOf ?? null
+      : draft.remainingDate || fmtDay(today),
+    autoRenew: draft.autoRenew,
+    updatedAt: editing?.updatedAt,
+    modelUpdatedAt: version ?? null,
+  };
 }

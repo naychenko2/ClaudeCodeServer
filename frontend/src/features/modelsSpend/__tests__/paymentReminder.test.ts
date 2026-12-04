@@ -302,6 +302,14 @@ describe('closePeriodErrorText — человечный текст ошибки 
     expect(t).not.toContain('plan_conflict');
   });
 
+  it('billing_conflict → «модель оплаты изменилась — перечитайте планы» (Ф4, хвост 902eae43)', () => {
+    const t = closePeriodErrorText('billing_conflict');
+    expect(t).toBe('Не удалось отметить оплату: модель оплаты изменилась — перечитайте планы. Данные не изменились.');
+    expect(t).toContain('модель оплаты');
+    expect(t).not.toContain('сервер не ответил');
+    expect(t).not.toContain('billing_conflict');
+  });
+
   it('неизвестный код и пусто — общий «сервер не ответил»: чужой код в текст не просачивается', () => {
     expect(closePeriodErrorText('weird_code')).toBe('Не удалось отметить оплату: сервер не ответил. Данные не изменились.');
     expect(closePeriodErrorText('')).toBe('Не удалось отметить оплату: сервер не ответил. Данные не изменились.');

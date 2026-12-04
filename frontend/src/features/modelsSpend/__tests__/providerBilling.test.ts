@@ -1,36 +1,35 @@
-// W2-К1: настройка «модель оплаты провайдера» — админский гейт, диалог и
-// конкурентность (макет spend-plans.md «Г · Волна 2»; критерии К1 с1–с2, с4).
-// С Ф2 вход в настройку — из карточки провайдера: «Настроить оплату» есть у провайдера
-// без выбранной модели оплаты (ключ диалога предзаполнен из карточки). У настроенного
-// карточка даёт «Изменить план»/«Изменить условия» (редактор плана); вход в смену
-// уже сохранённой модели — предмет Ф4. Полосы «Планы провайдеров» и её заголовочных
-// кнопок больше нет; шаг «Предложенные модели» снят фичей (Ф4).
+// Ф4: единый диалог настройки оплаты (ProviderPaymentDialog) — критерии c1–c5 карточки
+// + вход у НАСТРОЕННОГО провайдера (решение Андрея: настройка идёт из карточки,
+// «Изменить условия»/«Изменить план» — точка открытия диалога; смена сохранённой
+// модели через UI достижима). С Ф2 полос и шага «Предложенные модели» нет.
 //
-// Что проверяется живым сценарием QuotasTab + настоящего ProviderBillingDialog:
+// Что проверяется живым сценарием QuotasTab + настоящего диалога:
 // 1. без роли админские запросы (/usage/plans, /usage/provider-billing) не уходят вовсе;
 // 2. открытие диалога из карточки и «Отмена» дают ровно ноль PUT;
-// 3. первый явный выбор показывает предупреждение об откате; сам выбор ничего не пишет;
-// 4. неподключённому провайдеру модель выбирается, плана и баланса в диалоге нет;
-// 5. 409 — «Модель оплаты уже изменена» + «Перечитать настройки», без автоповтора;
-// 6. LateBillingResponse_AfterLogout_Ignored — два ответа в обратном порядке и выход
-//    во время запроса: ни админских данных на экран (диалог держит актуальную модель),
-//    ни возврата данных в кэш (полоса не перечитывается поздним сигналом).
+// 3. c1: без выбранного режима «Далее» disabled; выбор режима не делает ни одного
+//    запроса; смена сохранённого режима даёт Notice «Что изменится» и подтверждение
+//    «Сменить модель оплаты?»;
+// 4. c2: при смене режима providerBilling.set раньше plans.save, modelUpdatedAt =
+//    updatedAt из ответа настройки (порядок вызовов и тело);
+// 5. c3: 409 billing_conflict — ни одной успешной записи, Notice + «Перечитать»,
+//    ровно один запрос, подтверждение закрыто (0f993786), автоповтора нет;
+// 6. c4: кнопок/пометок «Предложенные модели» нет; единицы шага 2 — из allowedUnits
+//    ответа (сервер вернул ['requests'] → список из одного «запросы») (#9);
+// 7. LateBillingResponse_AfterLogout_Ignored — два ответа в обратном порядке и выход
+//    во время запроса: ни админских данных на экран, ни возврата данных в кэш.
 //
 // Мутации этого прогона (вывод — в отчёт задачи):
 // (1) снять гейт shouldLoadPlans в подписке loadBilling (QuotasTab.tsx) →
 //     «без роли нет админских запросов» красный: /usage/provider-billing уходит не-админу;
-// (2) убрать Notice с ROLLBACK_WARNING в ProviderBillingDialog.tsx →
-//     «первый явный выбор показывает предупреждение» красный;
-// (3) не поднимать adminSessionEpoch в onLogoutReset (QuotasTab.tsx) →
+// (2) в ProviderPaymentDialog.runSave поменять порядок PUT (план раньше настройки) →
+//     «порядок записи» красный: modelUpdatedAt плана ушёл бы из старого среза;
+// (3) взять modelUpdatedAt из старого среза (editing.modelVersion вместо ответа) →
+//     «порядок и версии» красный: версия настройки не из ответа;
+// (4) не закрывать подтверждение в ветке 409 (setConfirmChange) → «409» красный:
+//     подтверждение висит открытым (хвост 0f993786);
+// (5) не поднимать adminSessionEpoch в onLogoutReset (QuotasTab.tsx) →
 //     LateBillingResponse…AfterLogout красный: поздний ответ завершённой сессии
-//     применился бы к живой вкладке (диалог показал бы «По расходу») и поднял бы
-//     перечитывание полосы и кэш.
-// (4) снять проверку поколения (respSeq !== currentSeq) в applyBillingResult (plans.ts) →
-//     «два ответа в обратном порядке» красный: поздний ответ устаревшей перечитки
-//     вернул бы секцию оплаты карточки к срезу A («модель не выбрана»), откатив
-//     уже применённый успешный срез B («по расходу»).
-// (5) не класть onConfigure в секцию оплаты карточки (QuotasTab.tsx attachPayment) →
-//     «открытие из карточки» красный: входа в диалог у провайдера без модели нет.
+//     применился бы к живой вкладке.
 
 import { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
@@ -59,7 +58,6 @@ vi.mock('../../../lib/offline', async (importOriginal) => {
 
 import { QuotasTab } from '../QuotasTab';
 import { PaymentReminderBar } from '../PaymentReminderBar';
-import { ROLLBACK_WARNING } from '../plans';
 import { loadModels } from '../../../lib/models';
 import { runLogoutResets } from '../../../lib/logoutReset';
 import type {
@@ -72,6 +70,8 @@ const ADMIN = { userId: 'u1', username: 'an', role: 'admin' };
 const PLANS_URL = '/usage/plans';
 const REMINDER_URL = '/usage/plans?scope=reminder';
 const BILLING_URL = '/usage/provider-billing';
+const BILLING_PUT = '/usage/provider-billing/glm';
+const PLANS_PUT = '/usage/plans/provider/glm';
 
 // Каталог (Ф2): glm и deepseek — CLI-провайдеры с балансом, карточки сетки строятся
 // из него; без каталога карточки нет и входа в настройку тоже
@@ -128,34 +128,33 @@ const reminderResp = (due: ReminderDue[]): ReminderResponse => ({
 type Gate = { p: Promise<unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void };
 function gate(): Gate {
   let resolve!: (v: unknown) => void;
-  let reject!: (v: unknown) => void;
+  let reject!: (e: unknown) => void;
   const p = new Promise<unknown>((res, rej) => { resolve = res; reject = rej; });
   return { p, resolve, reject };
 }
 
 let billingGates: Gate[] = [];
-let putGates: Record<string, Gate[]> = {};
+let billingPutGates: Gate[] = [];
 let plansGates: Gate[] = [];
+let plansPutGates: Gate[] = [];
 let reminderGates: Gate[] = [];
 
 const calls = (url: string) => request.mock.calls.filter(([u]) => u === url).length;
-const putCalls = () => request.mock.calls.filter(([, o]) => (o as { method?: string })?.method === 'PUT').length;
+const putCalls = (url: string) => request.mock.calls.filter(([u, o]) => u === url && (o as { method?: string })?.method === 'PUT').length;
 const httpErr = (status: number, error = 'boom') => Object.assign(new Error(error), { status, body: { error } });
 
 function route(me: unknown) {
-  request.mockImplementation((url: string) => {
+  request.mockImplementation((url: string, opts?: { method?: string }) => {
     if (url === '/auth/me') return Promise.resolve(me);
     if (url === '/models') return Promise.resolve(CATALOG);
     if (url === '/usage') return Promise.resolve({ subscriptions: {} });
     if (url === '/providers/glm/usage') return Promise.resolve(BALANCE);
     if (url === '/providers/deepseek/usage') return Promise.resolve(BALANCE);
-    if (url === PLANS_URL) { const g = gate(); plansGates.push(g); return g.p; }
+    if (url === PLANS_URL && !opts?.method) { const g = gate(); plansGates.push(g); return g.p; }
     if (url === REMINDER_URL) { const g = gate(); reminderGates.push(g); return g.p; }
-    if (url === BILLING_URL) { const g = gate(); billingGates.push(g); return g.p; }
-    if (typeof url === 'string' && url.startsWith(`${BILLING_URL}/`)) {
-      const key = decodeURIComponent(url.slice(BILLING_URL.length + 1));
-      const g = gate(); (putGates[key] ??= []).push(g); return g.p;
-    }
+    if (url === BILLING_URL && !opts?.method) { const g = gate(); billingGates.push(g); return g.p; }
+    if (url === BILLING_PUT) { const g = gate(); billingPutGates.push(g); return g.p; }
+    if (url === PLANS_PUT && opts?.method === 'PUT') { const g = gate(); plansPutGates.push(g); return g.p; }
     // Всё остальное (spend, settings, claude-cli) — отказ: consumers' catch'и штатные
     return Promise.reject(new Error('offline'));
   });
@@ -190,8 +189,7 @@ const bodyNode = (): Node => (globalThis as unknown as { document: { body: Node 
 
 const joined = (c: Node): string => [...textNodes(c), ...textNodes(bodyNode())].map(t => t.trim()).filter(Boolean).join(' ');
 
-// Поиск начинается с body (диалог-портал), потом идёт в контейнер: «Повторить»
-// диалога не должен схлопываться с одноимённой кнопкой баннера ошибки под ним
+// Поиск начинается с body (диалог-портал), потом идёт в контейнер
 function clickByText(c: Node, text: string): void {
   let btn: Node | null = null;
   const walk = (x: Node) => {
@@ -218,6 +216,7 @@ function hasButton(c: Node, text: string): boolean {
       for (let n: Node | null = x.parentElement; n; n = n.parentElement) {
         if (n.nodeName === 'BUTTON') { found = true; return; }
       }
+      return;
     }
     for (const ch of x.childNodes) walk(ch);
   };
@@ -226,39 +225,88 @@ function hasButton(c: Node, text: string): boolean {
   return found;
 }
 
-// нативный Select (components/ui/Select): поиск по title поля, значение — value,
-// которое React пишет на элемент
-function findSelect(c: Node, title: string): Node | null {
-  return c.querySelector(`[title="${title}"]`) ?? bodyNode().querySelector(`[title="${title}"]`);
-}
-function selectTo(c: Node, title: string, value: string): void {
-  const s = findSelect(c, title)!;
-  const p = reactProps(s) as { onChange?: (e: unknown) => void };
-  act(() => { p.onChange!({ target: { value } }); });
-}
-// Значение controlled <select> читаем из props элемента: React в controlled select
-// не пишет node.value (он управляет selected у option-ов), а в fakeDom у option нет
-// value-свойства — React не может сопоставить пункты и помечает первый. Props — то,
-// что компонент реально запросил на рендере; именно это и проверяется
-function selectValue(c: Node, title: string): string {
-  const s = findSelect(c, title);
-  if (!s) return '';
-  const p = reactProps(s) as { value?: unknown };
-  return typeof p.value === 'string' ? p.value : '';
+// Кнопка по точному тексту с проверкой disabled (шаг 1: «Далее» до выбора режима)
+function buttonState(c: Node, text: string): { found: boolean; disabled: boolean } {
+  let btn: Node | null = null;
+  const walk = (x: Node) => {
+    if (btn) return;
+    if (x.nodeType === 3 && x.nodeValue?.trim() === text) {
+      for (let n: Node | null = x.parentElement; n; n = n.parentElement) {
+        if (n.nodeName === 'BUTTON') { btn = n; break; }
+      }
+      return;
+    }
+    for (const ch of x.childNodes) walk(ch);
+  };
+  walk(bodyNode());
+  if (!btn) walk(c);
+  if (!btn) return { found: false, disabled: true };
+  return { found: true, disabled: Boolean((reactProps(btn) as { disabled?: boolean }).disabled) };
 }
 
-// Вход в диалог настройки из карточки провайдера без модели оплаты (Ф2)
-async function openBillingFromCard(c: Node): Promise<void> {
+// Радио-карточка выбора режима (role="radio"): клик по тексту метки
+function clickRadio(c: Node, label: string): void {
+  let found = false;
+  const walk = (x: Node) => {
+    if (found) return;
+    if (x.nodeName === 'BUTTON' && (reactProps(x) as { role?: string }).role === 'radio') {
+      const txt = textNodes(x).map(t => t.trim()).join(' ');
+      if (txt.startsWith(label)) {
+        const p = reactProps(x) as { onClick?: (e: unknown) => void };
+        act(() => { p.onClick!(undefined); });
+        found = true;
+        return;
+      }
+    }
+    for (const ch of x.childNodes) walk(ch);
+  };
+  walk(bodyNode());
+  if (!found) walk(c);
+  if (!found) throw new Error(`радио «${label}» не найдено`);
+}
+
+// Значение поля по aria-label ('' когда поля в текущем режиме нет)
+function inputValue(ariaLabel: string): string | null {
+  const el = findNodeByAttr(bodyNode(), 'aria-label', ariaLabel);
+  if (!el) return null;
+  return String((reactProps(el) as { value?: unknown }).value ?? '');
+}
+
+function setField(ariaLabel: string, value: string): void {
+  const el = findNodeByAttr(bodyNode(), 'aria-label', ariaLabel)!;
+  act(() => { (reactProps(el) as { onChange: (e: unknown) => void }).onChange({ target: { value } }); });
+}
+
+// Вход в диалог настройки из карточки провайдера БЕЗ модели оплаты (кнопка «Настроить оплату»)
+async function openFromUnconfigured(c: Node): Promise<void> {
   clickByText(c, 'Настроить оплату');
   await settle();
-  expect(joined(c), 'диалог настройки не открылся').toContain('Модель оплаты провайдера');
+  expect(joined(c), 'диалог настройки не открылся').toContain('Оплата · GLM');
 }
 
+// Вход у НАСТРОЕННОГО провайдера (решение Андрея, Ф4): «Изменить план» (подписка) /
+// «Изменить условия» (расход) — точка открытия единого диалога
+async function openFromConfigured(c: Node, editLabel = 'Изменить план'): Promise<void> {
+  clickByText(c, editLabel);
+  await settle();
+  expect(joined(c), 'диалог настройки не открылся').toContain('Оплата · GLM');
+}
+
+// Сцена: админ, план GLM (подписка), срез настроек с сохранённой моделью
+async function sceneConfigured(over: { model?: string | null; plan?: Partial<PlanForecastDto> } = {}): Promise<Node> {
+  const c = await renderScene();
+  await settle();
+  plansGates[0].resolve({ analyticsAvailable: true, plans: [planOf(over.plan)], candidates: [] });
+  billingGates[0].resolve(sliceOf([row(over.model === undefined ? { model: 'subscription' } : { model: over.model })]));
+  await settle();
+  return c;
+}
 
 beforeEach(() => {
   billingGates = [];
-  putGates = {};
+  billingPutGates = [];
   plansGates = [];
+  plansPutGates = [];
   reminderGates = [];
   lsStore.clear();
   request.mockReset();
@@ -270,7 +318,7 @@ afterEach(() => {
   uninstallFakeDom();
 });
 
-describe('W2-К1: гейт роли и вход из карточки', () => {
+describe('Ф4: гейт роли и вход из карточки', () => {
   it('без роли админских запросов нет вовсе — ни планов, ни настроек', async () => {
     route({ userId: 'u2', username: 'guest', role: 'user' });
     const c = await renderScene();
@@ -280,111 +328,211 @@ describe('W2-К1: гейт роли и вход из карточки', () => {
     expect(hasButton(c, 'Настроить оплату')).toBe(false);
   });
 
-  it('открытие диалога из карточки и «Отмена» — ноль PUT', async () => {
-    const c = await renderScene();
+  it('открытие диалога из карточки настроенного провайдера и закрытие — ноль PUT', async () => {
+    const c = await sceneConfigured();
+    await openFromConfigured(c);
+    expect(putCalls(BILLING_PUT), 'открытие диалога что-то записало').toBe(0);
+    expect(putCalls(PLANS_PUT), 'открытие диалога что-то записало').toBe(0);
+    // Настроенный провайдер — сразу шаг 2 «Условия» (режим сохранён)
+    expect(joined(c), 'настроенному провайдеру диалог открылся не на условиях').toContain('Режим: подписка');
+    // Шаг 2: «Назад» → шаг 1 → «Отмена» — диалог закрыт, запросов не было
+    clickByText(c, 'Назад');
     await settle();
-    plansGates[0].resolve(plansOf());
-    billingGates[0].resolve(sliceOf([row()]));
-    await settle();
-
-    await openBillingFromCard(c);
-    expect(putCalls(), 'открытие диалога что-то записало').toBe(0);
     clickByText(c, 'Отмена');
     await settle();
-    expect(joined(c), 'диалог не закрылся «Отменой»').not.toContain('Модель оплаты провайдера');
-    expect(putCalls(), 'открытие/отмена что-то записали').toBe(0);
-  });
-
-  it('первый явный выбор показывает предупреждение об откате; сам выбор ничего не пишет', async () => {
-    const c = await renderScene();
-    await settle();
-    plansGates[0].resolve(plansOf());
-    billingGates[0].resolve(sliceOf([row()]));
-    await settle();
-
-    await openBillingFromCard(c);
-    // Провайдер предзаполнен из карточки: шага выбора в Select нет
-    expect(selectValue(c, 'Провайдер'), 'провайдер не предзаполнен из карточки').toBe('glm');
-    expect(joined(c), 'предупреждение до выбора модели').not.toContain('резервную копию');
-    selectTo(c, 'Модель оплаты', 'subscription');
-    await settle();
-    expect(joined(c), 'первый явный выбор без предупреждения об откате').toContain(ROLLBACK_WARNING);
-    expect(putCalls(), 'выбор модели сам записал').toBe(0);
-    // явное подтверждение — единственное, что пишет
-    clickByText(c, 'Сохранить модель');
-    await settle();
-    expect(putCalls()).toBe(1);
-    putGates['glm'][0].resolve(sliceOf([row({ model: 'subscription', updatedAt: '2026-12-03T12:00:00Z' })]));
-    await settle();
-    expect(joined(c), 'диалог не закрылся после успеха').not.toContain('Модель оплаты провайдера');
-  });
-
-  it('неподключённому провайдеру модель выбирается; плана и баланса в диалоге нет', async () => {
-    const c = await renderScene();
-    await settle();
-    plansGates[0].resolve(plansOf());
-    billingGates[0].resolve(sliceOf([row({ key: 'deepseek', displayName: 'DeepSeek', connected: false })]));
-    await settle();
-
-    // Вход — из карточки DeepSeek (у карточки GLM строки среза нет — секции оплаты нет)
-    const providerCallsBefore = request.mock.calls.filter(([u]) => typeof u === 'string' && u.startsWith('/providers/')).length;
-    await openBillingFromCard(c);
-    expect(selectValue(c, 'Провайдер'), 'провайдер не предзаполнен из карточки').toBe('deepseek');
-    expect(joined(c), '«Не подключён» не назван').toContain('Не подключён');
-    expect(joined(c), 'подсказка про план после подключения не дана').toContain('План и баланс доступны после подключения');
-    // ни плановых форм (дата оплаты — поле редактора плана, не настройки), ни новых запросов баланса
-    expect(joined(c)).not.toContain('Дата следующей оплаты');
-    const providerCallsAfter = request.mock.calls.filter(([u]) => typeof u === 'string' && u.startsWith('/providers/')).length;
-    expect(providerCallsAfter, 'диалог запросил баланс').toBe(providerCallsBefore);
-    // модель выбрать и сохранить можно
-    selectTo(c, 'Модель оплаты', 'usage');
-    await settle();
-    expect(hasButton(c, 'Сохранить модель')).toBe(true);
-  });
-
-  it('409 в одиночной записи: «Модель оплаты уже изменена» + «Перечитать настройки», без автоповтора', async () => {
-    const c = await renderScene();
-    await settle();
-    plansGates[0].resolve(plansOf());
-    // Модель не выбрана — вход в диалог из карточки («Настроить оплату», ключ предзаполнен);
-    // общего заголовочного входа у Ф2 больше нет
-    billingGates[0].resolve(sliceOf([row()]));
-    await settle();
-
-    await openBillingFromCard(c);
-    selectTo(c, 'Модель оплаты', 'usage');
-    await settle();
-    // первый явный выбор при отсутствующей модели — «Подтвердить модель»
-    clickByText(c, 'Подтвердить модель');
-    await settle();
-    expect(putGates['glm']?.length).toBe(1);
-    putGates['glm'][0].reject(httpErr(409, 'billing_conflict'));
-    await settle();
-    expect(joined(c), '409 не назван человеческим текстом').toContain('Модель оплаты уже изменена');
-    expect(calls(BILLING_URL), '409 вызвал автоперечитывание').toBe(1);
-    clickByText(c, 'Перечитать настройки');
-    await settle();
-    expect(calls(BILLING_URL), 'явное перечитывание не ушло').toBe(2);
+    expect(joined(c), 'диалог не закрылся').not.toContain('Оплата · GLM');
+    expect(putCalls(BILLING_PUT) + putCalls(PLANS_PUT), 'открытие/закрытие что-то записали').toBe(0);
   });
 });
 
-// W2-К1 с1: «Оплачено — новый период» — ровно разрешение сервера (canClosePeriod):
-// действующему датированному плану — да; несовместимому (requiresConfirmation) и
-// режиму расхода — нет. Контрольный случай (кнопка есть) делает первые два нетривиальными.
-describe('W2-К1 с1: подтверждение периода — только действующему датированному плану', () => {
-  const openPlanEditor = async (c: Node, editLabel = 'Изменить план'): Promise<void> => {
-    clickByText(c, editLabel);
-    await settle();
-    expect(joined(c), 'редактор плана не открылся').toContain('План «GLM»');
-  };
-
-  it('контроль: действующий датированный план — «Оплачено — новый период» есть', async () => {
+describe('Ф4 c1: поток «Как платите»', () => {
+  it('без выбранного режима «Далее» disabled; выбор режима не делает ни одного запроса', async () => {
     const c = await renderScene();
     await settle();
     plansGates[0].resolve(plansOf());
-    billingGates[0].resolve(sliceOf([row({ model: 'subscription' })]));
+    billingGates[0].resolve(sliceOf([row()]));
     await settle();
-    await openPlanEditor(c);
+
+    await openFromUnconfigured(c);
+    // Шаг 1: радио-карточки, ничего не выбрано — «Далее» выключена
+    expect(joined(c), 'шаг 1 «Как платите» не открылся').toContain('Как платите');
+    expect(buttonState(c, 'Далее').found, 'кнопки «Далее» нет').toBe(true);
+    expect(buttonState(c, 'Далее').disabled, '«Далее» не выключена до выбора режима').toBe(true);
+    // Выбор режима — ничего не пишет (spy пуст)
+    clickRadio(c, 'По расходу');
+    await settle();
+    expect(putCalls(BILLING_PUT), 'выбор режима записал настройку').toBe(0);
+    expect(putCalls(PLANS_PUT), 'выбор режима записал план').toBe(0);
+    expect(buttonState(c, 'Далее').disabled, '«Далее» не включилась после выбора').toBe(false);
+    // Первый выбор при отсутствующей модели — без предупреждения и подтверждений:
+    // предупреждать нечего (менять нечего)
+    expect(joined(c), 'первому выбору приписано предупреждение').not.toContain('Что изменится');
+    clickByText(c, 'Далее');
+    await settle();
+    expect(joined(c), 'шаг 2 не открылся').toContain('Откуда брать остаток');
+    // Кнопка шага 2 — «Сохранить» (действие «записать», не «сменить»)
+    expect(hasButton(c, 'Сохранить'), 'нет кнопки «Сохранить»').toBe(true);
+    expect(hasButton(c, 'Сменить и сохранить'), 'первому выбору приписана метка «Сменить»').toBe(false);
+  });
+
+  it('смена сохранённого режима: Notice «Что изменится» и подтверждение «Сменить модель оплаты?»', async () => {
+    // План с ручным остатком — у расхода есть что назвать в предупреждении
+    const c = await sceneConfigured({ plan: { remainingSource: 'manual', remaining: 40, remainingAsOf: '2026-11-20' } });
+    await openFromConfigured(c);
+    // На шаг 1 — через «Сменить» в строке режима
+    clickByText(c, 'Сменить');
+    await settle();
+    expect(joined(c), 'шаг 1 не открылся').toContain('Как платите');
+    // До выбора — предупреждения нет (выбор не сделан)
+    clickRadio(c, 'По расходу');
+    await settle();
+    expect(joined(c), 'смена сохранённого режима без предупреждения «Что изменится»').toContain('Что изменится');
+    clickByText(c, 'Далее');
+    await settle();
+    // Метка кнопки — по действию (хвост #16): режим меняется → «Сменить и сохранить»
+    expect(hasButton(c, 'Сменить и сохранить'), 'нет метки «Сменить и сохранить»').toBe(true);
+    clickByText(c, 'Сменить и сохранить');
+    await settle();
+    // Подтверждение «Сменить модель оплаты?» — до записи
+    expect(joined(c), 'подтверждение смены модели не открылось').toContain('Сменить модель оплаты?');
+    expect(putCalls(BILLING_PUT), 'до подтверждения что-то записалось').toBe(0);
+    clickByText(c, 'Отмена');
+    await settle();
+    expect(joined(c), 'подтверждение не закрылось «Отменой»').not.toContain('Сменить модель оплаты?');
+    expect(putCalls(BILLING_PUT) + putCalls(PLANS_PUT), 'отмена подтверждения что-то записала').toBe(0);
+  });
+});
+
+describe('Ф4 c2: порядок записи и версии', () => {
+  it('при смене режима providerBilling.set раньше plans.save; modelUpdatedAt = updatedAt из ответа настройки', async () => {
+    const c = await sceneConfigured({ plan: { remainingSource: 'manual', remaining: 40, remainingAsOf: '2026-11-20' } });
+    await openFromConfigured(c);
+    clickByText(c, 'Сменить');
+    await settle();
+    clickRadio(c, 'По расходу');
+    await settle();
+    clickByText(c, 'Далее');
+    await settle();
+    clickByText(c, 'Сменить и сохранить');
+    await settle();
+    clickByText(c, 'Подтвердить');
+    await settle();
+
+    // Порядок: сначала PUT настройки
+    expect(billingPutGates.length, 'PUT настройки не ушёл').toBe(1);
+    expect(plansPutGates.length, 'PUT плана ушёл раньше настройки').toBe(0);
+    billingPutGates[0].resolve(sliceOf([row({ model: 'usage', updatedAt: '2026-12-05T08:00:00Z' })]));
+    await settle();
+
+    // Теперь PUT плана — с modelUpdatedAt из ответа настройки, не из старого среза
+    expect(plansPutGates.length, 'PUT плана не ушёл после настройки').toBe(1);
+    const planBody = JSON.parse((request.mock.calls.find(([u, o]) => u === PLANS_PUT && (o as { method?: string })?.method === 'PUT')![1] as { body: string }).body) as Record<string, unknown>;
+    expect(planBody.modelUpdatedAt, 'modelUpdatedAt не из ответа настройки').toBe('2026-12-05T08:00:00Z');
+    expect(planBody.modelUpdatedAt).not.toBe('2026-12-01T09:00:00Z');
+    // Тело расхода: ни даты оплаты, ни периода, ни суммы, ни автопродления
+    expect(planBody.nextPaymentDate).toBeNull();
+    expect(planBody.period).toBeNull();
+    expect(planBody.amount).toBeNull();
+    expect(planBody.autoRenew).toBeNull();
+    expect(planBody.unit).toBe('money');
+
+    plansPutGates[0].resolve(plansOf());
+    await settle();
+    expect(joined(c), 'диалог не закрылся после успеха').not.toContain('Оплата · GLM');
+  });
+});
+
+describe('Ф4 c3: 409 — ни одной записи, «Перечитать», автоповтора нет', () => {
+  it('409 на PUT настройки: подтверждение закрыто, Notice + «Перечитать», ровно один запрос', async () => {
+    const c = await sceneConfigured({ plan: { remainingSource: 'manual', remaining: 40, remainingAsOf: '2026-11-20' } });
+    await openFromConfigured(c);
+    clickByText(c, 'Сменить');
+    await settle();
+    clickRadio(c, 'По расходу');
+    await settle();
+    clickByText(c, 'Далее');
+    await settle();
+    clickByText(c, 'Сменить и сохранить');
+    await settle();
+    clickByText(c, 'Подтвердить');
+    await settle();
+    expect(billingPutGates.length, 'PUT настройки не ушёл').toBe(1);
+
+    billingPutGates[0].reject(httpErr(409, 'billing_conflict'));
+    await settle();
+    // Подтверждение не висит открытым (хвост 0f993786)
+    expect(joined(c), 'подтверждение висит после 409').not.toContain('Сменить модель оплаты?');
+    // Notice конфликта + «Перечитать»; плана не записано вовсе
+    expect(joined(c), '409 не назван').toContain('Мы ничего не записали');
+    expect(putCalls(PLANS_PUT), 'после 409 настройки план записался').toBe(0);
+    expect(billingPutGates.length, '409 вызвал автоповтор').toBe(1);
+    const getsBefore = calls(BILLING_URL);
+    clickByText(c, 'Перечитать');
+    await settle();
+    expect(calls(BILLING_URL), '«Перечитать» не перечитало срез').toBe(getsBefore + 1);
+  });
+
+  it('409 на PUT плана после успеха настройки: ровно одна попытка, повторного запроса нет', async () => {
+    const c = await sceneConfigured({ plan: { remainingSource: 'manual', remaining: 40, remainingAsOf: '2026-11-20' } });
+    await openFromConfigured(c);
+    clickByText(c, 'Сменить');
+    await settle();
+    clickRadio(c, 'По расходу');
+    await settle();
+    clickByText(c, 'Далее');
+    await settle();
+    clickByText(c, 'Сменить и сохранить');
+    await settle();
+    clickByText(c, 'Подтвердить');
+    await settle();
+    billingPutGates[0].resolve(sliceOf([row({ model: 'usage', updatedAt: '2026-12-05T08:00:00Z' })]));
+    await settle();
+    expect(plansPutGates.length, 'PUT плана не ушёл').toBe(1);
+
+    plansPutGates[0].reject(httpErr(409, 'billing_conflict'));
+    await settle();
+    expect(joined(c), '409 не назван').toContain('Мы ничего не записали');
+    expect(plansPutGates.length, '409 на плане вызвал автоповтор').toBe(1);
+    expect(joined(c), 'подтверждение висит после 409').not.toContain('Сменить модель оплаты?');
+  });
+});
+
+describe('Ф4 c4: единицы из ответа; «Предложенных моделей» нет', () => {
+  it('сервер вернул allowedUnits ["requests"] — список единиц из одного «запросы»', async () => {
+    const c = await sceneConfigured({ plan: { allowedUnits: ['requests'], unit: 'requests' } });
+    await openFromConfigured(c);
+    // Шаг 2, подписочная форма: Select «Вид плана» — ровно один пункт ответа
+    const selectNode = findSelectByTitle('Вид плана');
+    expect(selectNode, 'Select «Вид плана» не найден').toBeTruthy();
+    const options = (selectNode as unknown as { options: Node[] }).options;
+    expect(options.length, 'круг единиц не из ответа').toBe(1);
+    expect(textNodes(options[0]).join(' ')).toContain('запросов');
+  });
+
+  it('кнопок и пометок «Предложенные модели» нет — ни в диалоге, ни на карточке', async () => {
+    const c = await renderScene();
+    await settle();
+    plansGates[0].resolve({
+      analyticsAvailable: true,
+      plans: [planOf()],
+      candidates: [],
+    });
+    billingGates[0].resolve(sliceOf([row({ suggestion: 'usage' })]));
+    await settle();
+    expect(joined(c), 'пометка «Предложенные модели» на карточке').not.toContain('Предложенные модели');
+    await openFromUnconfigured(c);
+    expect(joined(c), 'кнопка «Предложенные модели» в диалоге').not.toContain('Предложенные модели');
+  });
+});
+
+// нативный Select (components/ui/Select): поиск по title поля
+function findSelectByTitle(title: string): Node | null {
+  return bodyNode().querySelector(`[title="${title}"]`) ?? null;
+}
+
+describe('W2-К1 с1: подтверждение периода — только действующему датированному плану (карточка)', () => {
+  it('контроль: действующий датированный план — «Оплачено — новый период» есть на карточке', async () => {
+    const c = await sceneConfigured();
     expect(hasButton(c, 'Оплачено — новый период'), 'действующему плану нет подтверждения периода').toBe(true);
   });
 
@@ -400,7 +548,6 @@ describe('W2-К1 с1: подтверждение периода — только
     await settle();
     // Причина — серверная, в секции оплаты карточки (вердикт не подменяется клиентом)
     expect(joined(c), 'несовместимость не названа').toContain('единица не совпадает с моделью оплаты');
-    await openPlanEditor(c);
     expect(hasButton(c, 'Оплачено — новый период'), 'несовместимому плану есть подтверждение периода').toBe(false);
   });
 
@@ -415,56 +562,63 @@ describe('W2-К1 с1: подтверждение периода — только
     billingGates[0].resolve(sliceOf([row({ model: 'usage' })]));
     await settle();
     // Режим расхода — вход «Изменить условия» (не «Изменить план»)
-    await openPlanEditor(c, 'Изменить условия');
+    expect(hasButton(c, 'Изменить условия'), 'входа «Изменить условия» у расхода нет').toBe(true);
     expect(hasButton(c, 'Оплачено — новый период'), 'режиму расхода есть подтверждение периода').toBe(false);
   });
 });
 
-describe('W2-К1 с4: LateBillingResponse_AfterLogout_Ignored', () => {
+describe('Ф4 с4: LateBillingResponse_AfterLogout_Ignored', () => {
   // Порядок ответов меряется тем же механизмом, что и гонка планов (quotasPlansRace):
   // ответ на устаревший запрос (seq разошёлся) отбрасывается applyBillingResult целиком.
-  // Гонка строится реальным путём карточки: 409 → «Перечитать настройки» (GET в полёте)
-  // → успешное подтверждение (срез B применён, его seq поднят) → поздний ответ
+  // Гонка строится реальным путём настроенного провайдера: 409 → «Перечитать» (GET в
+  // полёте) → успешное подтверждение (срез B применён, его seq поднят) → поздний ответ
   // перечитки (срез A) → экран остаётся на B.
   it('два ответа в обратном порядке: устаревший срез не возвращает прежнюю модель на экран', async () => {
-    const c = await renderScene();
-    await settle();
-    plansGates[0].resolve(plansOf());
-    // GET#1 (с mount): срез A — модель не выбрана (вход в диалог — из карточки)
-    billingGates[0].resolve(sliceOf([row()]));
-    await settle();
+    // План с ручным остатком — форма расхода валидна без правки (источник предзаполнен)
+    const c = await sceneConfigured({ plan: { remainingSource: 'manual', remaining: 40, remainingAsOf: '2026-11-20' } });
+    // GET#1 (с mount): срез A — модель «подписка» (вход — из карточки настроенного)
 
-    // Первая попытка — 409; «Перечитать настройки» поднимает GET#2, он остаётся в полёте
-    await openBillingFromCard(c);
-    selectTo(c, 'Модель оплаты', 'usage');
+    // Первая попытка смены режима — 409; «Перечитать» поднимает GET#2, он в полёте
+    await openFromConfigured(c);
+    clickByText(c, 'Сменить');
     await settle();
-    clickByText(c, 'Подтвердить модель');
+    clickRadio(c, 'По расходу');
     await settle();
-    expect(putGates['glm']?.length, 'первый PUT не ушёл').toBe(1);
-    putGates['glm'][0].reject(httpErr(409, 'billing_conflict'));
+    clickByText(c, 'Далее');
     await settle();
-    clickByText(c, 'Перечитать настройки');
+    clickByText(c, 'Сменить и сохранить');
+    await settle();
+    clickByText(c, 'Подтвердить');
+    await settle();
+    expect(billingPutGates.length, 'первый PUT не ушёл').toBe(1);
+    billingPutGates[0].reject(httpErr(409, 'billing_conflict'));
+    await settle();
+    clickByText(c, 'Перечитать');
     await settle();
     expect(calls(BILLING_URL), 'перечитка не ушла').toBe(2);
 
     // Пока перечитка в полёте — вторая попытка подтверждается: срез B («По расходу»,
-    // 03.12) применён и поднял счётчик — ответ GET#2 стал устаревшим
-    clickByText(c, 'Подтвердить модель');
+    // 05.12) применён и поднял счётчик — ответ GET#2 стал устаревшим
+    clickByText(c, 'Сменить и сохранить');
     await settle();
-    expect(putGates['glm']?.length, 'вторая попытка не ушла').toBe(2);
-    putGates['glm'][1].resolve(sliceOf([row({ model: 'usage', updatedAt: '2026-12-03T12:00:00Z' })]));
+    clickByText(c, 'Подтвердить');
+    await settle();
+    expect(billingPutGates.length, 'вторая попытка не ушла').toBe(2);
+    billingPutGates[1].resolve(sliceOf([row({ model: 'usage', updatedAt: '2026-12-05T08:00:00Z' })]));
+    await settle();
+    // PUT плана после успеха настройки — отвечен, диалог закрыт
+    expect(plansPutGates.length, 'PUT плана не ушёл').toBe(1);
+    plansPutGates[0].resolve(plansOf());
     await settle();
 
     // Фаза «до»: срез B применён — секция оплаты карточки показывает «по расходу»
-    // (после успеха диалог закрыт; повторный вход для настроенной модели — это Ф4)
     expect(joined(c), 'срез B не применился').toContain('по расходу');
 
-    // Поздний ответ устаревшей перечитки (срез A — «модель не выбрана») — молча:
-    // секция оплаты карточки не возвращается к «Модель оплаты не выбрана»
-    billingGates[1].resolve(sliceOf([row()]));
+    // Поздний ответ устаревшей перечитки (срез A — «подписка») — молча:
+    // секция оплаты карточки не возвращается к прежней модели
+    billingGates[1].resolve(sliceOf([row({ model: 'subscription' })]));
     await settle();
     expect(joined(c), 'устаревший срез вернулся на экран').toContain('по расходу');
-    expect(joined(c), 'устаревший срез вернул экран к «не выбрана»').not.toContain('Модель оплаты не выбрана');
   });
 
   it('выход во время запроса: поздний ответ не возвращает админские данные на экран и в кэш', async () => {
@@ -488,12 +642,10 @@ describe('W2-К1 с4: LateBillingResponse_AfterLogout_Ignored', () => {
     // runLogoutResets; здесь — тот же порядок)
     runLogoutResets();
 
-    // Поздний ответ завершённой сессии: ни на экран (карточка остаётся на ошибке —
-    // её список настроек не построился), ни сигнал полосе, ни в кэш
+    // Поздний ответ завершённой сессии: ни на экран, ни сигнал полосе, ни в кэш
     billingGates[1].resolve(sliceOf([row({ key: 'glm', displayName: 'ГЛЭМ-ОЧЕНЬ-ДЛИННОЕ-ИМЯ', model: 'usage', updatedAt: '2026-12-03T12:00:00Z' })]));
     await settle();
     expect(joined(c), 'поздний ответ вернул админские данные на экран').not.toContain('ГЛЭМ-ОЧЕНЬ-ДЛИННОЕ-ИМЯ');
-    expect(findSelect(c, 'Провайдер'), 'поздний ответ поднял форму настроек').toBeNull();
     expect(calls(REMINDER_URL), 'поздний ответ поднял перечитывание полосы').toBe(1);
     // Ключ режима ленты (Ф3) — настройка устройства, не данные владельца: при выходе
     // он остаётся, в счёте участвуют только остальные ключи
@@ -505,6 +657,5 @@ describe('W2-К1 с4: LateBillingResponse_AfterLogout_Ignored', () => {
     billingGates[0].resolve(sliceOf([row({ model: 'subscription', updatedAt: '2026-12-01T10:00:00Z' })]));
     await settle();
     expect(calls(REMINDER_URL), 'устаревший ответ поднял перечитывание').toBe(1);
-    expect(findSelect(c, 'Провайдер'), 'устаревший ответ поднял форму настроек').toBeNull();
   });
 });

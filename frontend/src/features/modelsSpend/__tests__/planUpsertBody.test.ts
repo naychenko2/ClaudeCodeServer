@@ -16,8 +16,7 @@
 //     дата без своего остатка.
 
 import { describe, it, expect } from 'vitest';
-import { planUpsertBody, type PlanDraft } from '../PlanEditorDialog';
-import { allowedUnitsFor } from '../plans';
+import { allowedUnitsOf, planUpsertBody, type PlanDraft } from '../plans';
 import type { PlanCandidateDto, PlanForecastDto } from '../../spend/types';
 
 // Локальная 2026-12-03 — та же точка отсчёта, которую диалог получает как `today`
@@ -195,20 +194,66 @@ describe('W2-К1: тело плана режима «по расходу»', () 
   });
 });
 
-// К1, с1: «изменение allowedUnits и статуса в мок-ответе меняет форму без переименования
-// провайдера» — круг единиц редактора берётся из ответа, имя на него не влияет
-describe('W2-К1: круг единиц — из ответа, не из имени', () => {
-  it('allowedUnits кандидата берётся как есть (свой круг модели не пересчитывает)', () => {
-    expect(allowedUnitsFor('provider', 'subscription', ['tokens'])).toEqual(['tokens']);
-    expect(allowedUnitsFor('provider', 'usage', ['money'])).toEqual(['money']);
+// Ф4 (#9): круг единиц — ровно из ответа сервера (строка плана, затем кандидат);
+// клиент матрицу не повторяет, имя провайдера и модель на круг не влияют
+describe('Ф4: круг единиц — из ответа (allowedUnitsOf)', () => {
+  const planOf = (over: Partial<PlanForecastDto> = {}): PlanForecastDto => ({
+    kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
+    unit: 'money', currency: 'USD', amount: 10, period: 'month',
+    nextPaymentDate: '2026-12-15', limit: 100, autoRenew: true,
+    rateDays: 7, avgDays: 0, ...over,
   });
-  it('тот же ключ при другой модели — другой круг; без выбора — прежний круг волны 1', () => {
-    expect(allowedUnitsFor('provider', 'usage')).toEqual(['money']);
-    expect(allowedUnitsFor('provider', 'subscription')).toEqual(['money', 'tokens', 'requests']);
-    expect(allowedUnitsFor('provider', null)).toEqual(['money', 'tokens', 'requests']);
+
+  it('сервер вернул круг — берётся как есть (один элемент «запросы»)', () => {
+    expect(allowedUnitsOf(planOf({ allowedUnits: ['requests'] }), undefined)).toEqual(['requests']);
+    expect(allowedUnitsOf(undefined, { kind: 'provider', key: 'glm', displayName: 'GLM', allowedUnits: ['tokens'] })).toEqual(['tokens']);
   });
-  it('аккаунт Claude — только окна, при любой модели', () => {
-    expect(allowedUnitsFor('subscription', 'usage')).toEqual(['quota']);
-    expect(allowedUnitsFor('subscription', null)).toEqual(['quota']);
+
+  it('у плана круга нет — берётся у кандидата', () => {
+    expect(allowedUnitsOf(planOf(), { kind: 'provider', key: 'glm', displayName: 'GLM', allowedUnits: ['money', 'tokens'] })).toEqual(['money', 'tokens']);
+  });
+
+  it('ни у плана, ни у кандидата — единица волны (деньги), матрицы нет', () => {
+    expect(allowedUnitsOf(planOf(), undefined)).toEqual(['money']);
+    expect(allowedUnitsOf(undefined, undefined)).toEqual(['money']);
+  });
+
+  it('пустой массив в ответе — не круг: откат к кандидату/волне', () => {
+    expect(allowedUnitsOf(planOf({ allowedUnits: [] }), { kind: 'provider', key: 'glm', displayName: 'GLM', allowedUnits: ['money'] })).toEqual(['money']);
+  });
+});
+
+// Ф4: override — модель и версия из ответа только что сделанной записи настройки
+// (смена режима: сначала provider-billing, затем план с modelUpdatedAt из ответа)
+describe('Ф4: override модели и версии в теле (смена режима)', () => {
+  it('смена на «по расходу»: тело расхода при override model=usage, версия — из ответа настройки', () => {
+    const subEditing: PlanForecastDto = {
+      kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
+      unit: 'money', currency: 'USD', amount: 10, period: 'month',
+      nextPaymentDate: '2026-12-10', limit: 100, autoRenew: true,
+      remainingSource: 'manual', remaining: 40, remainingAsOf: '2026-11-20', rateDays: 7, avgDays: 7,
+      model: 'subscription', modelVersion: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T10:00:00Z',
+    };
+    const d = draft({ usageSource: 'manual', remaining: '40', remainingDate: '2026-11-20' });
+    const b = planUpsertBody(d, subEditing, d, [], TODAY, { model: 'usage', modelVersion: '2026-12-05T08:00:00Z' });
+    // Тело расхода: ни даты оплаты, ни периода, ни суммы, ни автопродления
+    expect(b.nextPaymentDate).toBeNull();
+    expect(b.period).toBeNull();
+    expect(b.amount).toBeNull();
+    expect(b.autoRenew).toBeNull();
+    // Версия настройки — из ответа PUT provider-billing, не из старого среза
+    expect(b.modelUpdatedAt).toBe('2026-12-05T08:00:00Z');
+  });
+
+  it('без override — модель и версия из среза (правка без смены режима)', () => {
+    const subEditing: PlanForecastDto = {
+      kind: 'provider', key: 'glm', displayName: 'GLM', hasPlan: true,
+      unit: 'money', currency: 'USD', amount: 10, period: 'month',
+      nextPaymentDate: '2026-12-10', limit: 100, autoRenew: true, rateDays: 7, avgDays: 7,
+      model: 'subscription', modelVersion: '2026-12-01T09:00:00Z',
+    };
+    const b = planUpsertBody(draft(), subEditing, draft(), [], TODAY);
+    expect(b.modelUpdatedAt).toBe('2026-12-01T09:00:00Z');
+    expect(b.nextPaymentDate).toBe('2026-12-10');
   });
 });

@@ -2035,8 +2035,8 @@ function startedMessage(sessionId: string, model: string, mode: string): LiveMes
   };
 }
 
-function toolUseMessage(sessionId: string, id: string, name: string): LiveMessage {
-  return { type: 'tool_use', sessionId, id, name, input: { command: 'ls' }, parentToolUseId: null, startedAt: null };
+function toolUseMessage(sessionId: string, id: string, name: string, over: { input?: unknown } = {}): LiveMessage {
+  return { type: 'tool_use', sessionId, id, name, input: over.input ?? { command: 'ls' }, parentToolUseId: null, startedAt: null };
 }
 
 function toolStartedMessage(sessionId: string, toolUseId: string): LiveMessage {
@@ -2142,6 +2142,183 @@ test('CLI-W2-2 c2: tool_* меняют текущий шаг; result, error и e
   assert.ok(text.includes('Инструмент выполняется…'), 'status-строка выполнения пропала');
   assert.ok(text.includes('Инструмент · сбор') || text.includes('Инструмент: Bash · сбор'), 'status-строка прогресса пропала');
   assert.ok(text.includes('Инструмент завершился ошибкой: сбой'), 'status-строка результата пропала');
+});
+
+test('CLI-W4-ACTIVITY: путь Read живёт рядом с шагом только у своего вызова', async () => {
+  const h = makeHarness();
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+
+  // Явный input.file_path у Read — в том же кадре, что имя.
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' }, 'явный путь вызова не стал частью шага');
+
+  // tool_started и tool_progress того же вызова наследуют путь.
+  h.hub.emit(toolStartedMessage('s1', 't1'));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'running', toolName: 'Read', toolPath: 'cli/README.md' }, 'путь того же вызова потерялся на started');
+  h.hub.emit(toolProgressMessage('s1', 't1', { label: 'чтение' }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'progress', toolName: 'Read', toolPath: 'cli/README.md', label: 'чтение' }, 'путь потерялся на progress того же вызова');
+
+  // Чужой toolUseId при живом пути текущего: параллельный вызов не получает чужой путь.
+  h.hub.emit(toolProgressMessage('s1', 't9', { label: 'чужой этап' }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'progress', toolName: 'Read', label: 'чужой этап' }, 'кадр чужого id дал пути текущего вызова');
+
+  // Результат закрывает шаг: завершённый кадр не называет ни имени, ни пути.
+  h.hub.emit(toolResultMessage('s1', 't1', 'готово', false));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'completed', completedWith: 'ok' }, 'путь остался в завершённом шаге');
+
+  // Новый вызов без пути — только имя; поздний кадр прежнего id не возвращает старый путь.
+  h.hub.emit(toolUseMessage('s1', 't2', 'Read', { input: {} }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read' }, 'новый вызов получил чужой путь');
+  h.hub.emit(toolProgressMessage('s1', 't1', { label: 'этап' }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'progress', toolName: 'Read', label: 'этап' }, 'чужой toolUseId вернул старый путь');
+
+  // Неподдержанный инструмент и нестроковое поле — пути нет, имя остаётся.
+  h.hub.emit(toolUseMessage('s1', 't3', 'Bash', { input: { file_path: 'cli/README.md' } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Bash' }, 'путь неподдержанного инструмента вошёл в шаг');
+  h.hub.emit(toolUseMessage('s1', 't4', 'Read', { input: { file_path: 7 } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read' }, 'нестроковое поле стало путём');
+  h.hub.emit(toolUseMessage('s1', 't5', 'Read', { input: { file_path: '' } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read' }, 'пустая строка поля стала путём');
+
+  // Терминальный кадр хода снимает шаг целиком — с путём.
+  h.hub.emit(resultMessage('s1'));
+  assert.equal(h.controller.snapshot().activity, null, 'путь остался после конца хода');
+});
+
+test('CLI-W4-ACTIVITY доработка 00201d74: второй tool_use того же id даёт путь, не вторую строку', async () => {
+  const h = makeHarness();
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+
+  // Живой стык, замеренный на стенде qa/cli-w4-accept: сервер шлёт tool_use с пустым
+  // input (ранняя карточка), затем повторяет тот же id с заполненным input — именно
+  // этот кадр несёт file_path.
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: {} }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read' }, 'первый кадр стал чем-то иным, чем шаг');
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' }, 'второй кадр не дал путь');
+
+  // Повтор не печатает status-строку и не входит в ленту: строка инструмента — ровно одна на вызов.
+  assert.equal(h.out().split('Инструмент: Read').length - 1, 1, 'повтор продублировал строку инструмента');
+
+  // Фаза сохраняется: повтор после tool_started не откатывает шаг на 'tool' и обновляет путь.
+  h.hub.emit(toolStartedMessage('s1', 't1'));
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'docs/notes.md' } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'running', toolName: 'Read', toolPath: 'docs/notes.md' }, 'повтор откатил фазу или не обновил путь');
+  assert.equal(h.out().split('Инструмент: Read').length - 1, 1, 'повтор напечатал status-строку');
+
+  // Чужой id: повтор не трогает текущий вызов (наследование по живому id не снимается).
+  h.hub.emit(toolUseMessage('s1', 't2', 'Bash'));
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Bash' }, 'повтор чужого id изменил текущий вызов');
+
+  // Завершённый шаг: повтор не возвращает ни шаг, ни путь.
+  h.hub.emit(toolResultMessage('s1', 't2', 'готово', false));
+  h.hub.emit(toolUseMessage('s1', 't2', 'Bash'));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'completed', completedWith: 'ok' }, 'повтор оживил завершённый шаг');
+});
+
+test('CLI-W4-ACTIVITY доработка 00201d74: resync даёт путь буферному кадру и не регрессит его', async () => {
+  const h = makeHarness({ historyResponses: [[], [
+    { kind: 'tool_use', id: 't1', name: 'Read', isError: false, stages: [] },
+  ]] });
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+
+  // Первый кадр живьём: шага с пути ещё нет.
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: {} }));
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read' }, 'первый кадр стал чем-то иным, чем шаг');
+
+  // Второй кадр (с путём) буферизуется во время сверки: он опознан дублем по снимку,
+  // но путь доходит до активности — ключ дедупа при этом не снимается.
+  h.hub.emitReconnecting();
+  h.hub.emitReconnected();
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+  await tick();
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' }, 'буферный второй кадр не дал путь');
+
+  // Буферный первый кадр (input {}) после названного пути его не стирает.
+  h.hub.emitReconnecting();
+  h.hub.emitReconnected();
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: {} }));
+  await tick();
+  assert.deepEqual(h.controller.snapshot().activity, { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' }, 'сверка регрессила путь');
+
+  // Ни один буферный повтор не печатал второй строки инструмента.
+  assert.equal(h.out().split('Инструмент: Read').length - 1, 1, 'буферные повторы повторили строку инструмента');
+});
+
+test('CLI-W4-ACTIVITY доработка: пуш повторного tool_use публикует кадр с путём', async () => {
+  const h = makeHarness();
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+
+  const frames: SessionSnapshot[] = [];
+  const unsubscribe = h.controller.subscribe((frame) => { frames.push(frame); });
+  try {
+    h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: {} }));
+    const feedBefore = h.controller.snapshot().feed.length;
+
+    // Повтор того же id с заполненным input доходит до вида отдельным кадром: без
+    // публикации на повтор TUI показывал бы шаг без пути до следующего события.
+    h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+    assert.deepEqual(
+      frames.at(-1)?.activity,
+      { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' },
+      'повтор не дал кадра вида с путём',
+    );
+    // Ключ дедупа не снят: ни строки в ленте, ни второй status-строки.
+    assert.equal(h.controller.snapshot().feed.length, feedBefore, 'повтор записал строку в ленту');
+    assert.equal(h.out().split('Инструмент: Read').length - 1, 1, 'повтор продублировал строку инструмента');
+
+    // Повтор без новых данных не плодит пустых кадров.
+    const count = frames.length;
+    h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+    assert.equal(frames.length, count, 'повтор без новых данных дал кадр');
+  } finally {
+    unsubscribe();
+  }
+});
+
+test('CLI-W4-ACTIVITY доработка: буферный повтор tool_use публикует кадр до строки сверки', async () => {
+  // В снимке сверки вызов уже есть: буферный повтор опознаётся дублем (а не новым
+  // вызовом), поэтому сливается в шаг, а не печатает вторую строку инструмента.
+  const h = makeHarness({ historyResponses: [[], [
+    { kind: 'tool_use', id: 't1', name: 'Read', isError: false, stages: [] },
+  ]] });
+  await h.controller.open(SETTINGS_SESSION);
+  h.controller.flushBuffered();
+
+  // Живой первый кадр: шаг назван, пути ещё нет.
+  h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: {} }));
+
+  const frames: SessionSnapshot[] = [];
+  const unsubscribe = h.controller.subscribe((frame) => { frames.push(frame); });
+  try {
+    // Сверка после reconnect: повтор с путём приходит в буфер и ждёт flushBuffered.
+    h.hub.emitReconnecting();
+    h.hub.emitReconnected();
+    frames.length = 0;
+    h.hub.emit(toolUseMessage('s1', 't1', 'Read', { input: { file_path: 'cli/README.md' } }));
+    assert.equal(frames.length, 0, 'буферный повтор дал кадр до сверки');
+
+    // Честный subscribe, а не jsvision-harness (тот сам двигает revision): кадр вида
+    // обязан опубликовать контроллер.
+    for (let i = 0; i < 50 && !frames.some((f) => f.activity?.toolPath === 'cli/README.md'); i += 1) await tick();
+
+    const withPath = frames.filter((frame) => frame.activity?.toolPath === 'cli/README.md');
+    assert.ok(withPath.length > 0, 'буферный повтор не дал кадра вида с путём');
+    // Кадр слива приходит ДО итоговой строки сверки: иначе публикации на повтор нет,
+    // и путь виден лишь потому, что следом напечатали другую строку.
+    const standalone = withPath.some(
+      (frame) => !frame.feed.some((line) => 'text' in line && line.text.includes('Лента сверена')),
+    );
+    assert.ok(standalone, 'кадр с путём пришёл только вместе со строкой сверки — повтор не опубликовал состояние');
+    assert.equal(h.out().split('Инструмент: Read').length - 1, 1, 'буферный повтор продублировал строку инструмента');
+  } finally {
+    unsubscribe();
+  }
 });
 
 test('CLI-W2-2 c2: reconnect гасит сохранённый результат, но пропускает ещё не сохранённый', async () => {

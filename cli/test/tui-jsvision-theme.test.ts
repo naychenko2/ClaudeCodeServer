@@ -1,60 +1,96 @@
-// CLI-W2-4 + CLI-W3-7: цветовые роли и контраст темы @jsvision (AI Home).
+// CLI-W4-THEME: палитра «Turbo Vision — Синяя классика» темы @jsvision и её контраст.
 //
 // Что проверяет файл:
-// 1. каждое значение карты ролей — ровно существующий токен --c-* theme.css
-//    соответствующей темы (новой палитры нет);
-// 2. каждая используемая текстовая пара ≥5,2:1 в light и dark — за исключением двух
-//    зафиксированных в docs/mockups/cli-tui-proto/jsvision-analysis.md: statusWarningText
-//    светлой темы (янтарного текста ≥5,2 на карточном фоне в существующих токенах нет —
-//    AA пройдена, смысл несёт маркер) и приглушённых текстов (muted-строка ленты и
-//    placeholder поля — служебные, не статусные, всегда дублированы текстом/позицией).
-//    Для новых пар CLI-W3-7 (visual-language.md) исключений нет: все ≥5,2:1 в обеих
-//    темах, включая знак ◐ на выбранной/фокусной строке — он наследует цвет текста
-//    своей заливки, а это пары listSelected/listFocused, уже в таблице;
-// 3. статусные роли различимы между собой и с основным текстом, а warningText/dangerText
-//    библиотеки держат те же значения, что наши статусные роли (путь Text severity и
-//    путь ленты не разъезжаются);
-// 4. статусная строка ленты сохраняет текстовый маркер ('! ', '✓ ', '· ') — цвет никогда
-//    не единственный носитель;
-// 5. графический разделитель секций (navSectionDivider) — в карте и не текстовая пара:
-//    его проверка — существование роли, контраст к нему не применяется.
+// 1. фактические текстовые пары карты темы — пары синей колонки — ≥5,2:1 в RGB
+//    и после downsampling в xterm-256 реальными nearest256/rgb256 установленного
+//    JSVision 1.7.1;
+// 2. значения карты — ровно синяя колонка таблицы «Turbo Vision — Синяя классика»
+//    (docs/mockups/cli-tui-proto/w4-turbovision.md; образец — w4-borland.html,
+//    палитра «dark»). Обе темы карты держат одну схему (решение владельца: серая
+//    тема — сравнение в HTML, палитра «Поля» не внедрена) — их значения равны
+//    построчно;
+// 3. значения палитры — канонические RGB 16 базовых цветов: nearest16 той же
+//    библиотеки отображает их ровно в имена blue/brightBlack/brightWhite/black/
+//    cyan/brightCyan/red — на 16 цветах имена точны, оттенок задаёт терминал;
+// 4. живые сочетания статусного текста: лента и живая строка берут статусную роль
+//    парой целиком (R-CLI-W4-THEME, major 2: feed-view.ts toneFace, app.ts LiveText) —
+//    белая ошибка на красном фоне своей роли; каждая статусная пара ≥5,2:1 в RGB и
+//    256; bg 'working'/'success' = фон окна (рабочая строка не меняет подложку ленты);
+//    маркер «↓ новые сообщения» берёт пару 'working' целиком (feed-view.ts).
+//    warningText/dangerText рисует библиотека через Text severity парой целиком
+//    (controls/text.js:75-78) — их declared-пары и есть реальные. statusSuccessText:
+//    синяя колонка не даёт цвета успеха — роль держит пару основного текста, смысл
+//    несёт маркер '✓ ' (исключение зафиксировано здесь и в комментарии темы);
+// 5. статусные роли с своим цветом (working/error/warning) различимы между собой
+//    и с основным текстом; warningText/dangerText держат значения статусных ролей;
+// 6. статусная строка ленты сохраняет текстовый маркер ('! ', '✓ ', '· ') — цвет
+//    никогда не единственный носитель;
+// 7. графические линии (рамки, разделитель, тень) — не текстовая пара: проверка —
+//    существование роли и её цвет, контраст не применяется;
+// 8. выбор и отклик нажатия (menuSelected/statusSelected/buttonDefault) — пара,
+//    отличная от полосы/обычной кнопки: библиотека рисует их только заливкой,
+//    без знака (B1 возврата финала aa77854d; рендер-доказательство —
+//    tui-jsvision-app.test.ts, кадр 80×24, F10 → ↓).
+//
+// Знак ◐ на выбранной/фокусной строке наследует fg её заливки (app.ts:478) — эти
+// пары (listSelected/listFocused) уже в списке.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { ANSI16_ORDER, contrastRatio, nearest16, nearest256, rgb256, toRgb, type Color } from '@jsvision/core';
+
 import type { SessionSnapshot } from '../src/session/snapshot.ts';
 import { feedRowText, feedRows } from '../src/tui/jsvision/feed-view.ts';
 import { STATUS_ROLE_KEYS, aiHomeThemes } from '../src/tui/jsvision/theme.ts';
 
-const WCAG_WEIGHTS = [0.2126, 0.7152, 0.0722];
+const WCAG_MIN = 5.2;
 
-function luminance(hex: string): number {
-  let sum = 0;
-  [1, 3, 5].forEach((offset, i) => {
-    const v = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
-    sum += (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4) * WCAG_WEIGHTS[i]!;
-  });
-  return sum;
+// «Синяя классика»: значения — ровно синяя колонка таблицы и палитра «dark»
+// образца w4-borland.html. Одна схема на обе темы карты.
+const PALETTE = {
+  ink: '#FFFFFF',
+  blue: '#0000AA',
+  dim: '#AAAAAA',
+  gray: '#AAAAAA',
+  onGray: '#000000',
+  cyan: '#00AAAA',
+  brightCyan: '#55FFFF',
+  userInk: '#AAAAAA',
+  userBg: '#000000',
+  red: '#AA0000',
+  line: '#FFFFFF',
+} as const satisfies Record<string, Color>;
+
+type PaletteKey = keyof typeof PALETTE;
+
+// Канонические имена 16 базовых цветов для значений палитры (ANSI16_ORDER библиотеки).
+const ANSI16_NAMES: Partial<Record<PaletteKey, string>> = {
+  ink: 'brightWhite',
+  blue: 'blue',
+  dim: 'brightBlack',
+  onGray: 'black',
+  cyan: 'cyan',
+  brightCyan: 'brightCyan',
+  red: 'red',
+};
+
+/**
+ * Стояно-цветной стенд значения в эталонной палитре xterm-256: nearest256 →
+ * rgb256 → hex. Те же функции библиотеки, что использует рендер, — не приближение
+ * по цветам браузера.
+ */
+function as256(hex: Color): Color {
+  const rgb = toRgb(hex);
+  assert.ok(rgb !== null, `цвет ${hex} не разлагается в RGB`);
+  const stand = rgb256(nearest256(rgb));
+  return `#${[stand.r, stand.g, stand.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 }
 
-function contrast(fg: string, bg: string): number {
-  const values = [luminance(fg), luminance(bg)].sort((a, b) => b - a);
-  return (values[0]! + 0.05) / (values[1]! + 0.05);
-}
-
-/** --c-* токены соответствующего блока theme.css — источник значений карты ролей. */
-function cssTokens(mode: 'light' | 'dark'): Map<string, string> {
-  const source = fs.readFileSync(path.resolve(import.meta.dirname, '../../frontend/src/lib/theme.css'), 'utf8');
-  const start = mode === 'dark' ? source.indexOf(':root[data-theme="dark"] {') : source.indexOf(':root {');
-  assert.ok(start >= 0, `theme.css: блок ${mode} не найден`);
-  const end = source.indexOf('\n}', start);
-  return new Map([...source.slice(start, end).matchAll(/--(c-[\w-]+):\s*(#[\dA-Fa-f]{6});/g)].map((m) => [m[1]!, m[2]!]));
-}
-
-/** Проект role-объекта карты, каким его видит тест (поля интересующие нас). */
-type ThemeRoleView = { fg: string; bg: string; hotkey?: string; title?: string };
+/** Проект role-объекта карты темы, каким его видит тест (поля интересующие нас). */
+type ThemeRoleView = { fg: Color; bg: Color; hotkey?: Color; title?: Color; border?: Color; pattern?: string };
 
 function roleOf(theme: Record<string, ThemeRoleView>, name: string): ThemeRoleView {
   const role = theme[name];
@@ -65,137 +101,181 @@ function roleOf(theme: Record<string, ThemeRoleView>, name: string): ThemeRoleVi
 type RolePair = {
   /** Роль карты темы. */
   role: string;
-  /** Имя токена theme.css для fg. */
-  fg: string;
-  /** Имя токена theme.css для bg. */
-  bg: string;
-  /** Минимальный контраст пары. */
-  min: number;
-  /** Основание сниженного минимума (для исключений). */
-  why?: string;
+  /** Ключ палитры для fg. */
+  fg: PaletteKey;
+  /** Ключ палитры для bg. */
+  bg: PaletteKey;
 };
 
-// Пары обеих тем: текст на своей поверхности. Порядок строк = порядок карты макета
-// (окно/выбор/вкладки/кнопки/поля/плашки/статусы) — сверка с jsvision-analysis.md построчная.
-const PAIRS: Record<'light' | 'dark', RolePair[]> = {
-  light: [
-    { role: 'window', fg: 'c-text-primary', bg: 'c-bg-card', min: 5.2 },
-    { role: 'windowInactive', fg: 'c-text-secondary', bg: 'c-bg-card', min: 4.5, why: 'приглушённая строка ленты: служебный текст, не статус; дублируется маркером и позицией' },
-    { role: 'listFocused', fg: 'c-on-warning', bg: 'c-warning', min: 5.2 },
-    { role: 'listSelected', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
-    { role: 'gridSelectedRow', fg: 'c-text-primary', bg: 'c-accent-light', min: 5.2 },
-    { role: 'tabActive', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
-    { role: 'tabInactive', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
-    { role: 'button', fg: 'c-text-heading', bg: 'c-bg-selected', min: 5.2 },
-    { role: 'buttonFocused', fg: 'c-on-warning', bg: 'c-warning', min: 5.2 },
-    { role: 'buttonDefault', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
-    { role: 'buttonShortcut', fg: 'c-text-heading', bg: 'c-bg-selected', min: 5.2 },
-    { role: 'inputNormal', fg: 'c-text-primary', bg: 'c-bg-inset', min: 5.2 },
-    { role: 'inputSelected', fg: 'c-text-primary', bg: 'c-bg-inset', min: 5.2 },
-    { role: 'inputPlaceholder', fg: 'c-text-muted', bg: 'c-bg-inset', min: 2.0, why: 'placeholder намеренно приглушён (не значение поля); дублируется пустотой ввода' },
-    { role: 'menuBar', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
-    { role: 'statusBar', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
-    { role: 'menuSelected', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
-    { role: 'statusSelected', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
-    { role: 'statusErrorText', fg: 'c-diff-rem-text', bg: 'c-bg-card', min: 5.2 },
-    { role: 'statusSuccessText', fg: 'c-diff-add-text', bg: 'c-bg-card', min: 5.2 },
-    { role: 'chatSettingsBar', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
-    { role: 'userMessage', fg: 'c-text-primary', bg: 'c-bg-selected', min: 5.2 },
-    { role: 'statusWarningText', fg: 'c-warning-text', bg: 'c-bg-card', min: 4.5, why: 'янтарного текста ≥5,2 на светлом карточном фоне в существующих токенах нет; смысл несёт маркер' },
-    { role: 'statusWorkingText', fg: 'c-plan-text', bg: 'c-bg-card', min: 5.2 },
-    // CLI-W3-7: визуальный язык навигатора и строк чатов (visual-language.md).
-    // Знак ◐ на выбранной/фокусной строке наследует fg этих ролей — их пары уже выше.
-    { role: 'navProjectsHeading', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
-    { role: 'navChatsHeading', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
-    { role: 'chatWorkingRow', fg: 'c-text-primary', bg: 'c-plan-light', min: 5.2 },
-    { role: 'chatWorkingMark', fg: 'c-plan-text', bg: 'c-plan-light', min: 5.2 },
-    { role: 'tabFocused', fg: 'c-on-warning', bg: 'c-warning', min: 5.2 },
-    { role: 'statusKeycap', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
-  ],
-  dark: [
-    { role: 'window', fg: 'c-text-primary', bg: 'c-bg-card', min: 5.2 },
-    { role: 'windowInactive', fg: 'c-text-secondary', bg: 'c-bg-card', min: 5.2 },
-    { role: 'listFocused', fg: 'c-on-warning', bg: 'c-warning', min: 5.2 },
-    { role: 'listSelected', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
-    { role: 'gridSelectedRow', fg: 'c-text-primary', bg: 'c-accent-light', min: 5.2 },
-    { role: 'tabActive', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
-    { role: 'tabInactive', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
-    { role: 'button', fg: 'c-text-heading', bg: 'c-bg-selected', min: 5.2 },
-    { role: 'buttonFocused', fg: 'c-on-warning', bg: 'c-warning', min: 5.2 },
-    { role: 'buttonDefault', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
-    { role: 'buttonShortcut', fg: 'c-text-heading', bg: 'c-bg-selected', min: 5.2 },
-    { role: 'inputNormal', fg: 'c-text-primary', bg: 'c-bg-inset', min: 5.2 },
-    { role: 'inputSelected', fg: 'c-text-primary', bg: 'c-bg-inset', min: 5.2 },
-    { role: 'inputPlaceholder', fg: 'c-text-muted', bg: 'c-bg-inset', min: 4.5, why: 'placeholder намеренно приглушён (не значение поля)' },
-    { role: 'menuBar', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
-    { role: 'statusBar', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
-    { role: 'menuSelected', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
-    { role: 'statusSelected', fg: 'c-on-warning', bg: 'c-accent', min: 5.2 },
-    { role: 'statusErrorText', fg: 'c-danger-text', bg: 'c-bg-card', min: 5.2 },
-    { role: 'statusSuccessText', fg: 'c-success-text', bg: 'c-bg-card', min: 5.2 },
-    { role: 'chatSettingsBar', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
-    { role: 'userMessage', fg: 'c-text-primary', bg: 'c-bg-selected', min: 5.2 },
-    { role: 'statusWarningText', fg: 'c-warning-text', bg: 'c-bg-card', min: 5.2 },
-    { role: 'statusWorkingText', fg: 'c-plan-text', bg: 'c-bg-card', min: 5.2 },
-    // CLI-W3-7: те же роли тёмной темы (см. светлую часть таблицы).
-    { role: 'navProjectsHeading', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
-    { role: 'navChatsHeading', fg: 'c-text-heading', bg: 'c-accent-muted', min: 5.2 },
-    { role: 'chatWorkingRow', fg: 'c-text-primary', bg: 'c-plan-light', min: 5.2 },
-    { role: 'chatWorkingMark', fg: 'c-plan-text', bg: 'c-plan-light', min: 5.2 },
-    { role: 'tabFocused', fg: 'c-on-warning', bg: 'c-warning', min: 5.2 },
-    { role: 'statusKeycap', fg: 'c-on-nav-ink', bg: 'c-nav-ink', min: 5.2 },
-  ],
-};
-
-// Хоткей глобальных плашек — отдельная пара (accent-тон на самой плашке, по теме).
-const CHROME_HOTKEY: Record<'light' | 'dark', { fg: string; bg: string }> = {
-  light: { fg: 'c-accent-soft', bg: 'c-nav-ink' },
-  dark: { fg: 'c-accent-muted', bg: 'c-nav-ink' },
-};
+// Текстовые пары карты: порядок строк = порядок синей колонки таблицы
+// (поле/окно/вторичный/шапки-меню-полосы/клавиши-ход/выбор/фокус/реплика/поля/
+// диалог-кнопки/статусы).
+const ROLE_PAIRS: RolePair[] = [
+  { role: 'window', fg: 'ink', bg: 'blue' },
+  { role: 'staticText', fg: 'ink', bg: 'blue' },
+  { role: 'listNormal', fg: 'ink', bg: 'blue' },
+  { role: 'windowInactive', fg: 'dim', bg: 'blue' },
+  { role: 'tabInactive', fg: 'dim', bg: 'blue' },
+  { role: 'navProjectsHeading', fg: 'ink', bg: 'blue' },
+  { role: 'navChatsHeading', fg: 'ink', bg: 'blue' },
+  { role: 'chatSettingsBar', fg: 'ink', bg: 'blue' },
+  { role: 'menuBar', fg: 'onGray', bg: 'gray' },
+  { role: 'statusBar', fg: 'onGray', bg: 'gray' },
+  // Выбор и отклик нажатия — инверсия полосы чёрным по белому: библиотека
+  // рисует фокус попапа только заливкой без знака (popup.js:112-115), поэтому
+  // его пара не может совпадать с полосой (B1 возврата финала aa77854d).
+  { role: 'menuSelected', fg: 'onGray', bg: 'ink' },
+  { role: 'statusSelected', fg: 'onGray', bg: 'ink' },
+  { role: 'statusKeycap', fg: 'onGray', bg: 'cyan' },
+  { role: 'chatWorkingRow', fg: 'onGray', bg: 'cyan' },
+  { role: 'chatWorkingMark', fg: 'onGray', bg: 'cyan' },
+  { role: 'listSelected', fg: 'onGray', bg: 'gray' },
+  { role: 'tabActive', fg: 'onGray', bg: 'gray' },
+  { role: 'gridSelectedRow', fg: 'onGray', bg: 'gray' },
+  { role: 'buttonDefault', fg: 'onGray', bg: 'ink' },
+  { role: 'listFocused', fg: 'onGray', bg: 'brightCyan' },
+  { role: 'tabFocused', fg: 'onGray', bg: 'brightCyan' },
+  { role: 'buttonFocused', fg: 'onGray', bg: 'brightCyan' },
+  { role: 'userMessage', fg: 'userInk', bg: 'userBg' },
+  // Поле — своей чёрной подложкой (row «inputNormal, memoNormal #55FFFF/#000000»,
+  // в образце — пара «input»): тот же чёрный, что плашка реплики.
+  { role: 'inputNormal', fg: 'brightCyan', bg: 'userBg' },
+  { role: 'inputSelected', fg: 'brightCyan', bg: 'userBg' },
+  { role: 'inputPlaceholder', fg: 'brightCyan', bg: 'userBg' },
+  { role: 'memoNormal', fg: 'brightCyan', bg: 'userBg' },
+  { role: 'inputSelection', fg: 'blue', bg: 'ink' },
+  { role: 'memoSelected', fg: 'blue', bg: 'ink' },
+  { role: 'dialog', fg: 'onGray', bg: 'gray' },
+  { role: 'label', fg: 'onGray', bg: 'gray' },
+  { role: 'button', fg: 'onGray', bg: 'gray' },
+  { role: 'buttonShortcut', fg: 'onGray', bg: 'gray' },
+  { role: 'statusWarningText', fg: 'red', bg: 'ink' },
+  { role: 'warningText', fg: 'red', bg: 'ink' },
+  { role: 'statusErrorText', fg: 'ink', bg: 'red' },
+  { role: 'dangerText', fg: 'ink', bg: 'red' },
+  { role: 'statusWorkingText', fg: 'brightCyan', bg: 'blue' },
+  // success: синяя колонка не даёт цвета успеха — роль держит пару основного
+  // текста (смысл несёт маркер '✓ '); пара = окно, проверена как текстовая.
+  { role: 'statusSuccessText', fg: 'ink', bg: 'blue' },
+];
 
 for (const mode of ['light', 'dark'] as const) {
-  test(`${mode}: значения ролей — токены theme.css, текстовые пары — порога контраста`, () => {
-    const css = cssTokens(mode);
+  test(`${mode}: текстовые пары карты — ≥${WCAG_MIN}:1 в RGB и после nearest256/rgb256`, () => {
     const theme = aiHomeThemes[mode] as unknown as Record<string, ThemeRoleView>;
-    for (const pair of PAIRS[mode]) {
+    for (const pair of ROLE_PAIRS) {
       const role = roleOf(theme, pair.role);
-      assert.equal(role.fg, css.get(pair.fg), `${mode}: ${pair.role}.fg должен быть --${pair.fg}`);
-      assert.equal(role.bg, css.get(pair.bg), `${mode}: ${pair.role}.bg должен быть --${pair.bg}`);
-      const ratio = contrast(role.fg, role.bg);
-      assert.ok(ratio >= pair.min, `${mode}: ${pair.role} ${pair.fg} на ${pair.bg} = ${ratio.toFixed(2)} < ${pair.min}${pair.why ? ` (${pair.why})` : ''}`);
+      // Контраст измеряется по фактическим значениям карты (не по ожидающей
+      // палитре): подмена текста цветом его фона даёт 1:1 и краснит именно здесь.
+      const rgbRatio = contrastRatio(role.fg, role.bg);
+      assert.ok(rgbRatio >= WCAG_MIN, `${mode}: ${pair.role} ${role.fg} на ${role.bg} = ${rgbRatio.toFixed(2)} < ${WCAG_MIN}`);
+      const fg256 = as256(role.fg);
+      const bg256 = as256(role.bg);
+      const xtermRatio = contrastRatio(fg256, bg256);
+      assert.ok(xtermRatio >= WCAG_MIN, `${mode}: ${pair.role} в xterm-256 ${fg256} на ${bg256} = ${xtermRatio.toFixed(2)} < ${WCAG_MIN}`);
     }
-    // Графический разделитель секций (CLI-W3-7): роль в карте есть, это линия --c-border,
-    // а не текст — текстовая пара к нему не применяется (спецификация шага).
-    const divider = roleOf(theme, 'navSectionDivider');
-    assert.equal(divider.fg, css.get('c-border'), `${mode}: navSectionDivider.fg должен быть --c-border`);
-    // Заголовок окна — тоже используемая текстовая пара (его рисует рамка).
-    const title = roleOf(theme, 'window').title!;
-    assert.equal(title, css.get('c-text-heading'), `${mode}: window.title должен быть --c-text-heading`);
-    assert.ok(contrast(title, css.get('c-bg-card')!) >= 5.2, `${mode}: window.title ниже 5,2`);
-    // Отдельный акцентный тон клавиш остаётся у меню-бара. У статус-строки (CLI-W3-7)
-    // его нет: её клавиши рисуются чернильными плашками statusKeycap, а не тоном текста.
-    for (const chrome of ['menuBar']) {
-      const hot = roleOf(theme, chrome).hotkey!;
-      const expected = CHROME_HOTKEY[mode];
-      assert.equal(hot, css.get(expected.fg), `${mode}: hotkey ${chrome} должен быть --${expected.fg}`);
-      const ratio = contrast(hot, css.get(expected.bg)!);
-      assert.ok(ratio >= 5.2, `${mode}: hotkey ${chrome} = ${ratio.toFixed(2)} < 5.2`);
+  });
+
+  test(`${mode}: значения карты — ровно синяя колонка; обе темы держат одну схему`, () => {
+    const theme = aiHomeThemes[mode] as unknown as Record<string, ThemeRoleView>;
+    for (const pair of ROLE_PAIRS) {
+      const role = roleOf(theme, pair.role);
+      assert.equal(role.fg, PALETTE[pair.fg], `${mode}: ${pair.role}.fg должен быть ${pair.fg} (${PALETTE[pair.fg]})`);
+      assert.equal(role.bg, PALETTE[pair.bg], `${mode}: ${pair.role}.bg должен быть ${pair.bg} (${PALETTE[pair.bg]})`);
     }
-    // У тёплой статус-строки (CLI-W3-7) безплашечный ключ = текст самой плашки:
-    // производный accent-тон чужой тёплой полосе не берётся.
-    assert.equal(roleOf(theme, 'statusBar').hotkey, css.get('c-text-heading'), `${mode}: hotkey statusBar должен быть --c-text-heading`);
+    // Одна синяя схема на обе темы: значения light и dark равны построчно —
+    // серая тема макета и палитра «Поля» в карту не входили.
+    const other = aiHomeThemes[mode === 'light' ? 'dark' : 'light'] as unknown as Record<string, ThemeRoleView>;
+    for (const pair of ROLE_PAIRS) {
+      assert.deepEqual(roleOf(theme, pair.role), roleOf(other, pair.role), `${mode}: ${pair.role} разъезжается с другой темой`);
+    }
+    // Desktop — синее поле с крапинкой светлым по синему (row «desktop (крапинка)»).
+    const desktop = roleOf(theme, 'desktop');
+    assert.equal(desktop.bg, PALETTE.blue, `${mode}: desktop.bg должен быть blue`);
+    assert.equal(desktop.fg, PALETTE.dim, `${mode}: узор крапинки должен быть dim`);
+    assert.equal(desktop.pattern, '░', `${mode}: desktop обязан быть с крапинкой`);
+    assert.ok(contrastRatio(desktop.fg, desktop.bg) >= WCAG_MIN, `${mode}: крапинка desktop ниже ${WCAG_MIN}`);
+    // Заголовки в рамках — по той же паре, что и фон рамки (сноска таблицы).
+    const winTitle = roleOf(theme, 'window').title!;
+    const dlgTitle = roleOf(theme, 'dialog').title!;
+    assert.equal(winTitle, PALETTE.ink, `${mode}: window.title должен быть парой рамки`);
+    assert.ok(contrastRatio(winTitle, PALETTE.blue) >= WCAG_MIN, `${mode}: window.title на blue ниже ${WCAG_MIN}`);
+    assert.equal(dlgTitle, PALETTE.onGray, `${mode}: dialog.title должен быть парой диалога`);
+    assert.ok(contrastRatio(dlgTitle, PALETTE.gray) >= WCAG_MIN, `${mode}: dialog.title на gray ниже ${WCAG_MIN}`);
+    // Акселератор — цвет своей пары; отдельного акцентного тона схема не даёт.
+    assert.equal(roleOf(theme, 'menuBar').hotkey, PALETTE.onGray, `${mode}: hotkey menuBar должен быть цветом пары`);
+    assert.equal(roleOf(theme, 'statusBar').hotkey, PALETTE.onGray, `${mode}: hotkey statusBar должен быть цветом пары`);
+    // Выбор отличим от полосы: пары menuSelected/statusSelected/buttonDefault —
+    // не пары полосы/обычной кнопки (библиотека различает их только заливкой:
+    // popup.js:112-115, menubar.js:79-80, button.js:112-114 — знака нет).
+    assert.notEqual(roleOf(theme, 'menuSelected').bg, roleOf(theme, 'menuBar').bg, `${mode}: фон выбранной строки попапа совпадает с фоном меню-бара`);
+    assert.notEqual(roleOf(theme, 'statusSelected').bg, roleOf(theme, 'statusBar').bg, `${mode}: фон нажатого пункта статуса совпадает с фоном полосы`);
+    assert.notEqual(roleOf(theme, 'buttonDefault').bg, roleOf(theme, 'button').bg, `${mode}: плашка default-кнопки совпадает с обычной кнопкой`);
+    // Placeholder — та же читаемая пара поля: отличие словом и позицией.
+    assert.equal(roleOf(theme, 'inputPlaceholder').fg, roleOf(theme, 'inputNormal').fg, `${mode}: placeholder не пара поля`);
+    assert.equal(roleOf(theme, 'inputPlaceholder').bg, roleOf(theme, 'inputNormal').bg, `${mode}: placeholder не фон поля`);
+    // Инвариант эталона: поле визуально отделено от ленты своей подложкой —
+    // bg поля не может быть фоном окна (row «#55FFFF/#000000», в образце — «input»).
+    assert.notEqual(roleOf(theme, 'inputNormal').bg, roleOf(theme, 'window').bg, `${mode}: фон поля совпадает с фоном окна`);
+    // Графические линии — не текстовая пара: цвет и существование, контраст не меряем.
+    assert.equal(roleOf(theme, 'navSectionDivider').fg, PALETTE.line, `${mode}: navSectionDivider должен быть белой линией (row «рамка окна»)`);
+    assert.equal(roleOf(theme, 'window').border, PALETTE.line, `${mode}: window.border должен быть line`);
+    assert.equal(roleOf(theme, 'dialog').border, PALETTE.onGray, `${mode}: dialog.border должен быть чёрным (row «рамка диалога»)`);
+    assert.equal(roleOf(theme, 'shadow').fg, PALETTE.onGray, `${mode}: тень окна должна быть чёрной (row «shadow» образца)`);
+  });
+
+  test(`${mode}: значения палитры — канонические имена 16 базовых цветов`, () => {
+    for (const [key, hex] of Object.entries(PALETTE) as Array<[PaletteKey, Color]>) {
+      const want = ANSI16_NAMES[key];
+      if (want === undefined) continue;
+      const rgb = toRgb(hex);
+      assert.ok(rgb !== null, `${hex} не разлагается в RGB`);
+      const name = ANSI16_ORDER[nearest16(rgb)];
+      assert.equal(name, want, `${key} (${hex}) на 16 цветах должен быть ${want}, а не ${name}`);
+    }
+  });
+
+  test(`${mode}: живые сочетания статусных текстов — свои пары целиком, ≥${WCAG_MIN}:1`, () => {
+    const theme = aiHomeThemes[mode] as unknown as Record<string, ThemeRoleView>;
+    // Лента и живая строка состояния рисуют статусную роль парой целиком
+    // (R-CLI-W4-THEME, major 2: feed-view.ts toneFace, app.ts LiveText): строка
+    // ошибки — белым на красном фоне своей роли (фактический фон ошибки), а не
+    // fg на фоне окна. Каждая статусная пара — ≥WCAG_MIN и в RGB, и в 256.
+    // 'working' и 'success' держат фон окна (bg этих ролей = фон окна): рабочая
+    // строка не меняет подложку ленты. Маркер «новые сообщения» берёт пару
+    // 'working' целиком (feed-view.ts) — её bg обязан быть фоном окна, иначе
+    // живая пара разъедется с declared. warning в ленте нет (FeedTone не
+    // содержит 'warning'); его реальный путь — Text severity парой целиком
+    // (проверен declared-парой выше).
+    for (const kind of ['error', 'success', 'working'] as const) {
+      const role = roleOf(theme, STATUS_ROLE_KEYS[kind]);
+      const rgbRatio = contrastRatio(role.fg, role.bg);
+      assert.ok(rgbRatio >= WCAG_MIN, `${mode}: статусная пара ${kind} ${role.fg}/${role.bg} = ${rgbRatio.toFixed(2)} < ${WCAG_MIN}`);
+      const xtermRatio = contrastRatio(as256(role.fg), as256(role.bg));
+      assert.ok(xtermRatio >= WCAG_MIN, `${mode}: статусная пара ${kind} в xterm-256 = ${xtermRatio.toFixed(2)} < ${WCAG_MIN}`);
+    }
+    assert.equal(roleOf(theme, STATUS_ROLE_KEYS.error).bg, PALETTE.red, `${mode}: фон ошибки не красный (row «statusErrorText, dangerText»)`);
+    assert.equal(roleOf(theme, STATUS_ROLE_KEYS.working).bg, roleOf(theme, 'window').bg, `${mode}: bg 'working' разъезжается с фоном ленты`);
   });
 }
 
-test('статусные роли различимы между собой и с основным текстом', () => {
+test('статусные роли различимы парами; success и error в ленте несут смысл маркером', () => {
   for (const mode of ['light', 'dark'] as const) {
     const theme = aiHomeThemes[mode] as unknown as Record<string, ThemeRoleView>;
-    const statusFg = (Object.keys(STATUS_ROLE_KEYS) as Array<keyof typeof STATUS_ROLE_KEYS>).map((k) => roleOf(theme, STATUS_ROLE_KEYS[k]).fg);
-    assert.equal(new Set(statusFg).size, statusFg.length, `${mode}: статусные роли совпадают цветом между собой`);
-    for (const fg of statusFg) {
-      assert.notEqual(fg, roleOf(theme, 'window').fg, `${mode}: статусная роль совпадает с основным текстом`);
-      assert.notEqual(fg, roleOf(theme, 'windowInactive').fg, `${mode}: статусная роль совпадает с приглушённым текстом`);
+    // Различимость меряется парой (fg+bg), а не только fg: в синей схеме error —
+    // белый текст на красном (красный несёт bg пути Text severity), а в ленте
+    // его различит маркер '! ' — цвет там не носитель. working/warning имеют
+    // свои fg; success исключён осознанно: синяя колонка не даёт цвета успеха,
+    // роль держит пару основного текста, смысл несёт маркер '✓ '.
+    const pairOf = (name: string) => `${roleOf(theme, name).fg}/${roleOf(theme, name).bg}`;
+    const statusPairs = (['working', 'warning', 'error'] as const).map((k) => pairOf(STATUS_ROLE_KEYS[k]));
+    assert.equal(new Set(statusPairs).size, statusPairs.length, `${mode}: статусные пары совпадают между собой`);
+    for (const p of statusPairs) {
+      assert.notEqual(p, pairOf('window'), `${mode}: статусная пара совпадает с окном`);
+      assert.notEqual(p, pairOf('windowInactive'), `${mode}: статусная пара совпадает с приглушённым текстом`);
     }
+    assert.notEqual(roleOf(theme, STATUS_ROLE_KEYS.warning).fg, roleOf(theme, 'window').fg, `${mode}: warning должен иметь свой fg`);
+    assert.notEqual(roleOf(theme, STATUS_ROLE_KEYS.working).fg, roleOf(theme, 'window').fg, `${mode}: working должен иметь свой fg`);
+    assert.equal(pairOf(STATUS_ROLE_KEYS.success), pairOf('window'), `${mode}: success должен быть парой окна (в схеме цвета успеха нет)`);
     // Путь severity библиотеки и наш путь ленты держат одни значения.
     assert.equal(roleOf(theme, 'warningText').fg, roleOf(theme, 'statusWarningText').fg, `${mode}: warningText разъезжается с statusWarningText`);
     assert.equal(roleOf(theme, 'dangerText').fg, roleOf(theme, 'statusErrorText').fg, `${mode}: dangerText разъезжается с statusErrorText`);

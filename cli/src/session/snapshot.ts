@@ -55,6 +55,14 @@ export type ActivityPhase = 'thinking' | 'tool' | 'running' | 'progress' | 'comp
 export type Activity = {
   phase: ActivityPhase;
   toolName?: string;
+  /**
+   * Явный путь поддержанного вызова (CLI-W4-ACTIVITY): строковый `input.file_path` из
+   * принятого `tool_use` у Read — не догадка по строке прогресса, не весь `input`, и файл
+   * не читается. Живёт только у идущего вызова того же `toolUseId`: `tool_started`/
+   * `tool_progress` наследуют его по совпадению id, `tool_result` и новый вызов не несут
+   * чужой путь (терминальный кадр хода и смена чата снимают весь шаг).
+   */
+  toolPath?: string;
   label?: string;
   completedWith?: 'ok' | 'error';
 };

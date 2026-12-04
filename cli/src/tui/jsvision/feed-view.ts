@@ -205,11 +205,15 @@ export class FeedView extends View {
     // только носитель серьёзности, никогда не единственный. Реплика человека (CLI-W3-3) —
     // роль userMessage: её фон и текст, а не знак; без цвета строка различима меткой «Вы: ».
     const user = userMessageRole(ctx);
+    // Статусные тона — парой целиком (R-CLI-W4-THEME, major 2): строка ошибки получает
+    // свой красный фон (белая ошибка на красном — row «statusErrorText, dangerText» и
+    // строка «error» образца), а не fg на фоне окна; 'success' в синей схеме держит
+    // пару основного текста (её bg и есть фон окна). primary/muted — по-прежнему окно.
     const toneFace: Record<FeedTone, { fg: Color; bg: Color }> = {
       primary: { fg: win.fg, bg: win.bg },
       muted: { fg: mutedFg, bg: win.bg },
-      error: { fg: statusRole(ctx, 'error').fg, bg: win.bg },
-      success: { fg: statusRole(ctx, 'success').fg, bg: win.bg },
+      error: statusRole(ctx, 'error'),
+      success: statusRole(ctx, 'success'),
       user: { fg: user.fg, bg: user.bg },
     };
     ctx.fill(' ', { fg: win.fg, bg: win.bg });

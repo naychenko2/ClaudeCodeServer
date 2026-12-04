@@ -748,6 +748,11 @@ export class ChatSessionController implements LiveSession {
    * за пределами хода текущего шага нет (см. session/snapshot.ts: Activity).
    */
   private activity: Activity | null = null;
+  /**
+   * id вызова текущего шага (CLI-W4-ACTIVITY): путь наследуют только кадры того же
+   * вызова — `tool_started`/`tool_progress` с другим `toolUseId` чужой путь не несут.
+   */
+  private activityToolUseId: string | null = null;
   /** Отправка принята сервером: ход занят, пока не закончился (см. преамбулу). */
   private acceptedSend = false;
   /** seq хода, чей итог уже напечатан: повторный терминальный кадр не даёт второй строки. */
@@ -1114,6 +1119,7 @@ export class ChatSessionController implements LiveSession {
     this.personaId = typeof session.personaId === 'string' && session.personaId !== '' ? session.personaId : null;
     // Текущего шага ещё нет: он начнётся первыми кадрами хода (или буфера этого окна).
     this.activity = null;
+    this.activityToolUseId = null;
     this.acceptedSend = false;
     // Лента нового чата начинается с чистого листа: итог прежнего хода к ней не относится,
     // а seq у другого чата может совпасть числом.
@@ -1208,15 +1214,23 @@ export class ChatSessionController implements LiveSession {
     if (!this.buffering) return;
     this.buffering = false;
     const pending = this.buffer.splice(0);
+    let merged = false;
     for (const message of pending) {
       // Кадр относится к открытому чату: тот же guard, что у точки входа live-событий,
       // но сверяется ПОСЛЕ каждого кадра — сам разбор может закрыть чат (chat_deleted),
       // и оставшиеся кадры мёртвой сессии (или второй chat_deleted) уже не разбираются.
       if (this.sessionId === null || message.sessionId !== this.sessionId) continue;
-      if (this.isBufferedDuplicate(message)) continue;
+      if (this.isBufferedDuplicate(message)) {
+        // Слив шага — изменение состояния без строк: кадр публикует хвост метода.
+        merged = this.mergeToolUseRepeat(message) || merged;
+        continue;
+      }
       this.dispatch(message);
     }
-    this.flushOut();
+    // Изменившийся шаг (путь повторного tool_use) без строк обновил бы вид молча —
+    // публикуем штатным publishState. Совпавший повтор кадра не даёт вовсе.
+    if (merged) this.publishState();
+    else this.flushOut();
   }
 
   /**
@@ -1381,6 +1395,7 @@ export class ChatSessionController implements LiveSession {
     this.mode = null;
     this.personaId = null;
     this.activity = null;
+    this.activityToolUseId = null;
     this.acceptedSend = false;
     this.finalizedSeq = null;
     this.pendingExit = null;
@@ -1425,7 +1440,12 @@ export class ChatSessionController implements LiveSession {
     const key = idKey(message);
     if (key !== null) {
       // Повтор результата может прийти уже после разбора буфера сверки.
-      if (this.seenIds.has(key) || (message.type === 'tool_result' && this.snapshotIds.has(key))) return;
+      if (this.seenIds.has(key) || (message.type === 'tool_result' && this.snapshotIds.has(key))) {
+        // Повтор с новыми данными (путь того же вызова) — новое состояние вида: его
+        // публикует штатный publishState. Без смены шага кадра нет.
+        if (this.mergeToolUseRepeat(message)) this.publishState();
+        return;
+      }
       this.seenIds.add(key);
     }
     this.dispatch(message);
@@ -1755,9 +1775,59 @@ export class ChatSessionController implements LiveSession {
   private setActivity(next: Activity): void {
     const clean: Activity = { phase: next.phase };
     if (next.toolName !== undefined) clean.toolName = next.toolName;
+    if (next.toolPath !== undefined) clean.toolPath = next.toolPath;
     if (next.label !== undefined) clean.label = next.label;
     if (next.completedWith !== undefined) clean.completedWith = next.completedWith;
     this.activity = clean;
+  }
+
+  /**
+   * Путь из явного поля поддержанного инструмента (CLI-W4-ACTIVITY): у Read — строковый
+   * `input.file_path`. Ничего не додумывается: другой инструмент, нестроковое или
+   * отсутствующее поле — пути нет; сам файл не читается и его локация не угадывается.
+   */
+  private toolPathOf(name: string, input: unknown): string | undefined {
+    if (name !== 'Read' || typeof input !== 'object' || input === null) return undefined;
+    const raw = (input as Record<string, unknown>).file_path;
+    return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
+  }
+
+  /**
+   * Повтор вызова того же id (доработка 00201d74): сервер шлёт сначала tool_use с пустым
+   * input (ранняя карточка content_block_start), затем повторяет тот же id с заполненным
+   * input — именно этот кадр несёт file_path. Ключ дедупа не снимается: повтор не входит в
+   * ленту и не печатает status-строку — имя и путь живого шага того же id обновляются на
+   * месте, фаза сохраняется (одна строка инструмента на вызов). Чужой id, шаг вне живой
+   * фазы — без изменений; повтор без пути не стирает уже названный (путь не регрессит
+   * после сверки).
+   *
+   * Возвращает true, только когда шаг действительно изменился: на этом признаке точки
+   * входа (handleLive, flushBuffered) публикуют новый кадр вида (publishState) — иначе
+   * повтор остаётся немым и кадров «на всякий случай» не появляется.
+   */
+  private mergeToolUseRepeat(message: LiveMessage): boolean {
+    if (message.type !== 'tool_use') return false;
+    const current = this.activity;
+    if (current === null || message.id !== this.activityToolUseId) return false;
+    const phase = current.phase;
+    if (phase !== 'tool' && phase !== 'running' && phase !== 'progress') return false;
+    const next: Activity = {
+      phase,
+      toolName: message.name,
+      toolPath: this.toolPathOf(message.name, message.input) ?? current.toolPath,
+      label: current.label,
+    };
+    // Сравнение по всем полям шага: повтор с теми же данными — не изменение вида.
+    if (
+      current.phase === next.phase
+      && current.toolName === next.toolName
+      && current.toolPath === next.toolPath
+      && current.label === next.label
+    ) {
+      return false;
+    }
+    this.setActivity(next);
+    return true;
   }
 
   /**
@@ -1809,26 +1879,38 @@ export class ChatSessionController implements LiveSession {
         this.setActivity({ phase: 'thinking' });
         this.statusLine('Размышление…');
         break;
-      case 'tool_use':
-        this.setActivity({ phase: 'tool', toolName: message.name });
+      case 'tool_use': {
+        // Путь — только явный и только у поддержанного инструмента (toolPathOf): новый
+        // вызов начинается без чужого пути, его id — граница наследования для будущих кадров.
+        this.activityToolUseId = message.id;
+        this.setActivity({ phase: 'tool', toolName: message.name, toolPath: this.toolPathOf(message.name, message.input) });
         this.statusLine(`Инструмент: ${message.name}…`);
         break;
+      }
       case 'tool_started':
         // Кадр несёт только toolUseId: имя текущего шага остаётся — фаза без имени не
-        // ответила бы, какой именно инструмент выполняется.
-        this.setActivity({ phase: 'running', toolName: this.activity?.toolName });
+        // ответила бы, какой именно инструмент выполняется. Путь — только у того же
+        // вызова: чужой toolUseId не получает чужой путь (CLI-W4-ACTIVITY).
+        this.setActivity({
+          phase: 'running',
+          toolName: this.activity?.toolName,
+          toolPath: message.toolUseId === this.activityToolUseId ? this.activity?.toolPath : undefined,
+        });
         this.statusLine('Инструмент выполняется…');
         break;
-      case 'tool_progress':
+      case 'tool_progress': {
         // Кадр может не нести ни имени, ни метки (lastTool/label опциональны): тот же
         // инструмент продолжает идти — берётся то, что сказал последний названный кадр.
+        // И путь — только того же вызова: при параллельных вызовах чужой был бы неправдой.
         this.setActivity({
           phase: 'progress',
           toolName: message.lastTool ?? this.activity?.toolName,
           label: message.label ?? this.activity?.label,
+          toolPath: message.toolUseId === this.activityToolUseId ? this.activity?.toolPath : undefined,
         });
         this.statusLine(`Инструмент${message.lastTool ? `: ${message.lastTool}` : ''}${message.label ? ` · ${message.label}` : ''}`);
         break;
+      }
       case 'tool_result':
         // Шаг инструмента закрыт (с ошибкой или без): он остаётся текущим до следующего
         // кадра — сам ход продолжается, и «шага нет» здесь было бы раньше времени.
@@ -1962,6 +2044,7 @@ export class ChatSessionController implements LiveSession {
         // Ошибка оборвала попытку: её последний шаг — не текущий (тот же смысл, что у
         // deltaSinceTurnEnd ниже: обрыв после этого не должен выдаваться за пропуск).
         this.activity = null;
+        this.activityToolUseId = null;
         this.errorLine(message.text);
         this.pushContext({ kind: 'error', stateText: 'ошибка хода' });
         // Поток оборван ошибкой — это конец попытки, а не висящий посередине поток.
@@ -2029,6 +2112,7 @@ export class ChatSessionController implements LiveSession {
         this.mode = null;
         this.personaId = null;
         this.activity = null;
+        this.activityToolUseId = null;
         // Лента была у удалённого чата: с ним она уходит — снимок не должен нести
         // строки мёртвой сессии; ниже начинаются только строки нового состояния.
         this.feedLines = [];
@@ -2139,6 +2223,7 @@ export class ChatSessionController implements LiveSession {
     // Ход закончен: «текущего шага» больше нет — держать последний инструмент в виде
     // после result/exited значило бы показывать шаг мёртвого хода.
     this.activity = null;
+    this.activityToolUseId = null;
     // Ход закончен: строка выходит из «ход идёт». «Готов» (маркер ✓) заявит только
     // status=active или result — их здесь нет; «ожидание» — то, что действительно известно.
     this.pushContext({ kind: 'idle', stateText: 'ожидание' });

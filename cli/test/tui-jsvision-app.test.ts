@@ -12,6 +12,7 @@ import type { SessionStatusDto } from '../src/api/types.ts';
 import type { PendingMessage } from '../src/protocol/serverMessages.ts';
 import { createCommandRegistry } from '../src/terminal/commands.ts';
 import { COMMAND_UI_TABLE, JV_COMMAND_NAMES, JvCommands } from '../src/tui/jsvision/commands.ts';
+import { cellWidth } from '../src/tui/cells.ts';
 import { STATUS_ROLE_KEYS, aiHomeThemes } from '../src/tui/jsvision/theme.ts';
 import { makeJvHarness, type JvHarness } from './helpers/jsvision-harness.ts';
 
@@ -641,8 +642,13 @@ test('статусные роли дорисованы до экрана: мар
     assert.equal(cellColor(h, successPos.x, successPos.y).fg, light[STATUS_ROLE_KEYS.success].fg, 'success-строка не в цвете роли statusSuccessText');
     const failurePos = at('Отказ хода');
     assert.equal(cellColor(h, failurePos.x, failurePos.y).fg, light[STATUS_ROLE_KEYS.error].fg, 'error-строка не в цвете роли statusErrorText');
+    // Статусная роль — парой целиком (R-CLI-W4-THEME, major 2): белая ошибка на красном
+    // фоне своей роли (row «statusErrorText, dangerText»), а не белым по фону окна;
+    // маркер «! » при этом остаётся текстом строки — без цвета строка различима им.
+    assert.equal(cellColor(h, failurePos.x, failurePos.y).bg, light[STATUS_ROLE_KEYS.error].bg, 'error-строка не на красном фоне своей роли');
     const severePos = at('Связь потеряна');
     assert.equal(cellColor(h, severePos.x, severePos.y).fg, light[STATUS_ROLE_KEYS.error].fg, 'error-status не в цвете роли statusErrorText');
+    assert.equal(cellColor(h, severePos.x, severePos.y).bg, light[STATUS_ROLE_KEYS.error].bg, 'error-status не на красном фоне своей роли');
     const plainPos = at('Связь восстановлена');
     assert.equal(cellColor(h, plainPos.x, plainPos.y).fg, light.windowInactive.fg, 'обычный status не приглушённый текст');
 
@@ -662,11 +668,14 @@ test('статусные роли дорисованы до экрана: мар
 
 // ── CLI-W2-5: живая строка активности, настройки чата, конкурентность смены ──────────
 
-/** Предельная длина имени в живой строке — та же константа, что держит экран. */
+/** Предельная длина имени и пути в живой строке — те же константы, что держит экран. */
 const ACTIVITY_TOOL_MAX = 32;
+const ACTIVITY_PATH_MAX = 48;
 
 test('activity: живая строка показывает ход и sanitized/усечённый инструмент; терминальные кадры очищают её; tool_* добавляют 0 строк ленты', async () => {
-  const h = makeJvHarness({ width: 120, height: 40 });
+  // Кадр 140 шире обычного: блок длинного пути требует, чтобы неусечённая строка (90
+  // ячеек) вмещалась в панель целиком — иначе «нет усечения» неотличимо от отсечения краем.
+  const h = makeJvHarness({ width: 140, height: 40 });
   try {
     // Транзиентные status-строки tool_* — те же, что печатает контроллер в ходе:
     // в ленту они не входят (event-отметки нет), активность — в живой строке.
@@ -701,10 +710,76 @@ test('activity: живая строка показывает ход и sanitized
     assert.ok(toolPart.length <= ACTIVITY_TOOL_MAX, `имя не усечено (${toolPart.length} ячеек)`);
     assert.ok(line.includes('…'), 'усечение не помечено');
 
-    // tool_result: строка говорит «завершён» без имени — кадр его не называет.
+    // Путь текущего вызова (CLI-W4-ACTIVITY): одна строка «Инструмент: Read / путь»,
+    // без дубликата и без записи в ленту.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' } });
+    await settle();
+    const fPath = h.frameText();
+    assert.ok(fPath.includes('Инструмент: Read / cli/README.md'), 'путь текущего вызова не в живой строке');
+    assert.equal(fPath.split('Инструмент: Read / cli/README.md').length - 1, 1, 'строка инструмента продублирована на экране');
+    assert.ok(!fPath.includes('· Инструмент: Read /'), 'строка инструмента с путём попала в ленту');
+
+    // «Контекст» сохраняет сведения о ходе, но не повторяет путь: он один на экран.
+    h.key('к', { alt: true });
+    await settle();
+    const fCtx = h.frameText();
+    assert.ok(fCtx.includes('Инструмент: Read'), 'вкладка «Контекст» не показывает текущий шаг');
+    assert.ok(!fCtx.includes('cli/README.md'), '«Контекст» повторяет путь вызова');
+    h.key('р', { alt: true });
+    await settle();
+    assert.ok(h.frameText().includes('Инструмент: Read / cli/README.md'), 'возврат в «Разговор» потерял строку с путём');
+
+    // Новый вызов без пути — только имя: ни разделителя, ни заглушки.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read' } });
+    await settle();
+    const fNo = h.frameText();
+    assert.ok(fNo.includes('Инструмент: Read'), 'имя без пути пропало из строки');
+    assert.ok(!fNo.includes('Инструмент: Read /'), 'разделитель пути появился при отсутствии пути');
+
+    // Небезопасный путь: управляющие символы вычищаются до текста.
+    h.live.publish({ activity: { phase: 'running', toolName: 'Read', toolPath: 'cli\u001b[31m/README.md' } });
+    await settle();
+    const fSan = h.frameText();
+    assert.ok(fSan.includes('Инструмент: Read / cli/README.md'), 'путь после санитизации не стал текстом');
+    assert.ok(!fSan.includes('[31m'), 'CSI пути остался в строке');
+
+    // Путь из одних управляющих символов — «пути нет»: ни разделителя, ни пустого хвоста.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: '\u001b[31m' } });
+    await settle();
+    const fEmpty = h.frameText();
+    assert.ok(fEmpty.includes('Инструмент: Read'), 'имя пропало из-за пустого после очистки пути');
+    assert.ok(!fEmpty.includes('Инструмент: Read /'), 'пустой после очистки путь оставил разделитель');
+
+    // Длинный путь усечён по ячейкам и помечен (тот же приём, что у имени).
+    // Срез — по длине фактического префикса строки, не по магическому смещению.
+    // Кадр 140: панель строки при 120 держит 83 ячейки, неусечённая строка (90)
+    // обрезалась бы её краем и «отсутствие усечения» выглядело отсечением; при 140 она
+    // влезает целиком — длина сегмента мерится сама, а не край панели.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'docs/' + 'п'.repeat(60) + '.md' } });
+    await settle();
+    const pathPrefix = 'Инструмент: Read / ';
+    const linePath = h.frame().find((row) => row.includes(pathPrefix)) ?? '';
+    assert.ok(linePath.length > 0, 'длинный путь не усечён в строке');
+    // Сегмент пути — непрерывный токен сразу за префиксом (путь теста без пробелов):
+    // до первого пробела — за ним только дополнение строки и рамка панели.
+    const shownTail = linePath.slice(linePath.indexOf(pathPrefix) + pathPrefix.length).split(/\s/)[0] ?? '';
+    // Фазовое многоточие ('tool' заканчивает строку «…» сама) снимается отдельно от метки
+    // усечения: после него остаётся весь показанный путь, включая 'docs/'.
+    assert.ok(shownTail.endsWith('…'), 'строка не заканчивается фазовым многоточием');
+    const shownPath = shownTail.slice(0, -1);
+    assert.ok(shownPath.startsWith('docs/'), 'показанный путь не начинается с «docs/»');
+    // Вход — 68 ячеек; показан ровно лимит: 47 содержимого + метка. Ровная длина и есть
+    // факт усечения: без неё сегмент был бы длиннее лимита (мутация это и ловит).
+    assert.equal(cellWidth(shownPath), ACTIVITY_PATH_MAX, `путь не усечён по лимиту (${cellWidth(shownPath)} ячеек)`);
+    // Своя метка усечения на конце пути — двойное «…» (метка + фаза), а не одно фазовое.
+    assert.ok(shownPath.endsWith('…'), 'усечение пути не помечено своей «…» (отличить от фазового)');
+
+    // tool_result: строка говорит «завершён» без имени и без пути — кадр их не называет.
     h.live.publish({ activity: { phase: 'completed', completedWith: 'ok' } });
     await settle();
-    assert.ok(h.frameText().includes('Инструмент завершён'), 'завершённый шаг не показан');
+    const fDone = h.frameText();
+    assert.ok(fDone.includes('Инструмент завершён'), 'завершённый шаг не показан');
+    assert.ok(!fDone.includes('cli/README.md') && !fDone.includes('docs/п'), 'путь прежнего вызова остался в строке завершения');
 
     // Терминальный кадр хода (result) снимает активность (controller: «за пределами хода
     // текущего шага нет»): строка очищается, событие остаётся в ленте.
@@ -714,6 +789,84 @@ test('activity: живая строка показывает ход и sanitized
     const f3 = h.frameText();
     assert.ok(f3.includes('· Итог: success'), 'итог хода не в ленте');
     assert.ok(!f3.includes('Инструмент'), 'живая строка сохранила шаг после конца хода');
+  } finally {
+    h.app.stop();
+  }
+});
+
+// Сценарий c1 (CLI-W4-ACTIVITY): один реальный send → ожидание → одна строка
+// инструмента с путём → конец хода. Отправка ровно одна, строка ровно одна,
+// записей в ленту строка не добавляет.
+test('activity: один send — ожидание, затем ровно одна строка «Инструмент: Read / путь», после конца — ноль', async () => {
+  const h = makeJvHarness({ width: 120, height: 40 });
+  try {
+    await openPersonalChat(h);
+    const feedBefore = h.live.snapshot().feed.length;
+    h.app.focusComposer();
+    h.typeText('Привет');
+    h.key('enter');
+    await settle();
+    assert.deepEqual(h.log.sends, ['Привет'], 'отправка была не одной');
+    assert.ok(h.frameText().includes(ACK_TEXT), 'ожидание до первого кадра не показано');
+
+    // Первый кадр шага с явным путём: вытесняет ожидание, одна строка, без записей в ленту.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' } });
+    await settle();
+    const f = h.frameText();
+    assert.equal(count(f, 'Инструмент: Read / cli/README.md'), 1, 'строка инструмента заняла не один слот');
+    assert.ok(!f.includes(ACK_TEXT), 'ожидание осталось рядом с фазой шага');
+    assert.equal(h.live.snapshot().feed.length, feedBefore, 'строка инструмента добавила запись в ленту');
+
+    // Новый вызов без пути — имя без разделителя (тот же слот, по-прежнему один).
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read' } });
+    await settle();
+    const f2 = h.frameText();
+    assert.ok(f2.includes('Инструмент: Read') && !f2.includes('Инструмент: Read /'), 'имя без пути получило разделитель');
+
+    // Конец хода: строк инструмента ноль.
+    h.live.publish({ activity: null });
+    await settle();
+    assert.ok(!h.frameText().includes('Инструмент'), 'после конца хода осталась строка инструмента');
+  } finally {
+    h.app.stop();
+  }
+});
+
+// Доработка 00201d74: второй tool_use того же id контроллер сливает в ту же активность
+// (фазу сохраняет, путь добавляет, status-строку не печатает, в ленту не входит).
+// Стык через экран: строка инструмента — по-прежнему ровно одна, с путём.
+test('activity: обновление шага повтором кадра — одна строка «Инструмент: Read / путь», лента не тронута', async () => {
+  const h = makeJvHarness({ width: 80, height: 24 });
+  try {
+    await openPersonalChat(h);
+    h.live.setBusy(true);
+    const feedBefore = h.live.snapshot().feed.length;
+
+    // Кадр 1 (ранняя карточка сервера): имя без пути + его транзиентная status-строка.
+    h.live.publish({
+      feed: [...h.live.snapshot().feed, { kind: 'status', text: 'Инструмент: Read…', style: 'plain' }],
+      activity: { phase: 'tool', toolName: 'Read' },
+    });
+    await settle();
+    let f = h.frameText();
+    assert.ok(f.includes('Инструмент: Read'), 'первый кадр не стал живой строкой');
+    assert.ok(!f.includes('· Инструмент: Read'), 'транзиентная status-строка попала в ленту');
+
+    // Кадр 2 того же id: контроллер не диспатчит повтор — он обновляет активность на
+    // месте (тот же кадр вида, без новых строк). Экран обязан показать ровно одну строку с путём.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' } });
+    await settle();
+    f = h.frameText();
+    assert.equal(count(f, 'Инструмент: Read / cli/README.md'), 1, 'строка с путём не одна на экране');
+    assert.ok(!f.includes('· Инструмент: Read'), 'повтор кадра добавил строку в ленту');
+    assert.equal(h.live.snapshot().feed.length, feedBefore + 1, 'повтор кадра дал запись в ленту снимника');
+
+    // Повторный кадр того же состояния (контроллер поднимает тот же снимник): строка
+    // не наслаивается второй раз — с путём она остаётся ровно одна.
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' } });
+    await settle();
+    f = h.frameText();
+    assert.equal(count(f, 'Инструмент: Read / cli/README.md'), 1, 'повтор того же шага наслоил строку');
   } finally {
     h.app.stop();
   }
@@ -939,8 +1092,8 @@ test('settings: собеседника знает только DTO чата — 
 });
 
 // Дефект f27efd28: «Собеседник: » + 36-символьный UUID переносился на вторую строку
-// Text'а высотой 1 и уходил из кадра. Терминалы 34/46/48 дают диалоги 30/42/44
-// (clamp(окно−4, 30, 44), layout.ts:65) и внутренние ширины 28/40/42: рамка Dialog'а
+// Text'а высотой 1 и уходил из кадра. Терминалы 34/46/48 дают диалоги 32/38/38
+// (compact: 38, при экране уже — width−2; internal 30/36/36): рамка Dialog'а
 // занимает по клетке с каждой стороны. Под новой политикой имён (CLI-W3-5) список
 // загружен на открытии чата: известный id показывается именем, неизвестный — укороченным
 // id; оба значения обязаны умещаться в строку.
@@ -992,6 +1145,62 @@ test('settings: длинный id — именем загруженного сп
     } finally {
       h.app.stop();
     }
+  }
+});
+
+// R-CLI-W4-THEME (major 3): обычный текст внутри диалога — чёрным по серому (пара
+// диалога), а не белым по синему; пары текста вне диалога не меняются. Строки «dialog»
+// и «settings»/«Новый чат» образца w4-borland.html.
+test('текст внутри диалога — чёрным по серому; текстовые пары вне диалога не изменены', async () => {
+  const h = makeJvHarness({ width: 80, height: 24, theme: 'light' });
+  try {
+    const pairOf = (role: string): { fg: string; bg: string } => {
+      const value = (aiHomeThemes.light as unknown as Record<string, { fg: string; bg: string }>)[role];
+      assert.ok(value !== undefined, `роли ${role} нет в карте темы`);
+      return value;
+    };
+    const dialogPair = pairOf('dialog');
+    const staticPair = pairOf('staticText');
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null, 'личного чата нет в навигаторе');
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+
+    // Диалог «Настройки чата»: строки состояния — пара диалога.
+    h.key('e', { ctrl: true });
+    await settle();
+    assert.ok(dialogOpen(h, ' Настройки чата '), 'диалог настроек не открылся');
+    const valueAt = h.locate('Собеседник: Кира · kira');
+    assert.ok(valueAt !== null, 'в диалоге нет строки значения');
+    const valueCell = cellColor(h, valueAt.x, valueAt.y);
+    assert.equal(valueCell.fg, dialogPair.fg, 'текст диалога не fg пары диалога (чёрный)');
+    assert.equal(valueCell.bg, dialogPair.bg, 'текст диалога не bg пары диалога (серый)');
+    h.key('escape');
+    await settle();
+
+    // Форма «Новый чат»: живые значения (LiveText) — та же пара диалога.
+    runInComposer(h, '/new');
+    await settle();
+    assert.ok(dialogOpen(h, ' Новый чат '), 'форма нового чата не открылась');
+    const formAt = h.locate('Режим: —');
+    assert.ok(formAt !== null, 'в форме нет строки значения');
+    const formCell = cellColor(h, formAt.x, formAt.y);
+    assert.equal(formCell.fg, dialogPair.fg, 'текст формы не fg пары диалога');
+    assert.equal(formCell.bg, dialogPair.bg, 'текст формы не bg пары диалога');
+    h.key('escape');
+    await settle();
+
+    // Вне диалога пары не тронуты: подписи вкладки «Контекст» — основной текст экрана
+    // (staticText), он же фон окна.
+    h.key('3', { alt: true });
+    await settle();
+    const labelAt = h.locate('Состояние');
+    assert.ok(labelAt !== null, 'на вкладке контекста нет подписи поля');
+    const labelCell = cellColor(h, labelAt.x, labelAt.y);
+    assert.equal(labelCell.fg, staticPair.fg, 'подпись вне диалога потеряла fg staticText');
+    assert.equal(labelCell.bg, staticPair.bg, 'подпись вне диалога потеряла bg staticText');
+  } finally {
+    h.app.stop();
   }
 });
 
@@ -1140,10 +1349,10 @@ test('settings: создание через диалог — форма «Нов
     h.doubleClick(chat.x, chat.y);
     await settle();
     h.live.setBusy(true);
-    h.live.publish({ activity: { phase: 'tool', toolName: 'Read' } });
+    h.live.publish({ activity: { phase: 'tool', toolName: 'Read', toolPath: 'cli/README.md' } });
     await settle();
-    assert.ok(h.frameText().includes('Инструмент: Read'), 'живая строка хода не появилась');
-    // Снимник прежнего чата — с его активностью и собеседником: он станет поздним.
+    assert.ok(h.frameText().includes('Инструмент: Read / cli/README.md'), 'живая строка хода с путём не появилась');
+    // Снимник прежнего чата — с его активностью (и её путём) и собеседником: он станет поздним.
     const staleOfC1 = h.live.snapshot();
 
     h.key('e', { ctrl: true });
@@ -1168,9 +1377,11 @@ test('settings: создание через диалог — форма «Нов
     const f = h.frameText();
     assert.ok(!f.includes('pers-kira'), 'настройки прежнего чата перешли в новый');
     assert.ok(!f.includes('Инструмент: Read'), 'активность прежнего чата осталась в новом');
+    assert.ok(!f.includes('cli/README.md'), 'путь прежнего вызова перешёл в новый чат');
     h.live.publishLate(staleOfC1);
     await settle();
     assert.ok(!h.frameText().includes('Инструмент: Read'), 'поздний снимник прежнего чата вернул его активность');
+    assert.ok(!h.frameText().includes('cli/README.md'), 'поздний снимник прежнего чата вернул его путь');
     assert.ok(!h.frameText().includes('pers-kira'), 'поздний снимник прежнего чата вернул его собеседника');
   } finally {
     h.app.stop();
@@ -1190,12 +1401,13 @@ function twelvePersonalChats() {
   }));
 }
 
-test('высота списков Dialog: 12 чатов — последняя строка списка выше нижней рамки (Dialog 19 и 20)', async () => {
-  // Терминалы 23 и 24 → Dialog 19 и 20 (потолок jvScreenShape): при прежней формуле
-  // (height-4)/2 последняя отрисованная строка списка вставала ровно на линию рамки —
-  // эта проверка её и ловит (в данных harness было два чата, регресс проходил).
+test('высота списков Dialog: 12 чатов — последняя строка списка выше нижней рамки (Dialog 13 и 14)', async () => {
+  // Терминалы 23 и 24 → Dialog 13 и 14 (формула jvScreenShape «на 10 ниже экрана»,
+  // CLI-W4: «диалог поверх ленты» образца): при прежней формуле (height-4)/2 последняя
+  // отрисованная строка списка вставала ровно на линию рамки — эта проверка её и ловит
+  // (в данных harness было два чата, регресс проходил).
   for (const termHeight of [23, 24]) {
-    const dialogHeight = termHeight - 4;
+    const dialogHeight = termHeight - 10;
     const h = makeJvHarness({ width: 50, height: termHeight });
     try {
       const epoch = h.store.beginScopeLoad(PERSONAL_SCOPE_KEY);
@@ -2384,7 +2596,10 @@ function statusRows(): Array<{ id: string; name: string; projectId: string; stat
 
 for (const mode of ['light', 'dark'] as const) {
   test(`CLI-W3-7 c2 (${mode}): строка хода — фон/знак/подпись; открытая строка в фокусе и без`, async () => {
-    const h = makeJvHarness({ width: 50, height: 24, theme: mode });
+    // 50×30: Dialog 20 строк (формула «на 10 ниже экрана») — в его список чатов
+    // помещаются все пять проверяемых статусов; на 24 строках терминала их было бы
+    // меньше списка и часть строк ушла бы за прокрутку.
+    const h = makeJvHarness({ width: 50, height: 30, theme: mode });
     try {
       const epoch = h.store.beginScopeLoad(projectScopeKey('p1'));
       assert.ok(h.store.applyScope(projectScopeKey('p1'), epoch, statusRows()), 'замена p1 не прошла');
@@ -2599,7 +2814,8 @@ for (const mode of ['light', 'dark'] as const) {
           assert.ok(line.includes('◐'), `${width}×${height}: у строки хода нет знака ◐`);
           // Статусный текст измеряется по строке, а не по кадру: на 80×24 в кадре есть
           // «Ждёт решения» строки очереди (свой статус), и он не имеет отношения к строке чата.
-          const inner = line.replace(/^[║│]+/, ''); // левая рамка окна — не часть строки
+          // левая рамка окна и полоса крапинки перед ней — не часть строки (CLI-W4)
+          const inner = line.replace(/^[░║│]+/, '');
           const rowText = inner.slice(0, inner.search(/[▲▼▓▒█]/));
           // Структура строки хода в панели: знаки + имя (усечение длиной допустимо) +
           // воздух + дата. Статусного текста между именем и датой нет — это зафиксировано
@@ -2786,6 +3002,183 @@ test('CLI-W3-6 c3: прямой ввод с аргументом идёт пре
     // тело создания с флагом и открытый ровно один раз созданный чат.
     assert.ok(h.log.opened.includes('c-created-proj'), 'созданный чат не открылся');
     assert.equal(h.log.opened.filter((id) => id === 'c-created-proj').length, 1, 'созданный чат открылся не один раз');
+  } finally {
+    h.app.stop();
+  }
+});
+
+// ── CLI-W4-LAYOUT: раскладка «Синей классики» (образец w4-borland.html) ──────────────
+// 80×24 и 120×40 — левый навигатор; окно отставлено на ячейку, в зазоре — крапинка;
+// рамка двойная с x=1. 40×24 — ни панели, ни крапинки, ни тени; Alt+1 — списки поверх
+// ленты; строки кадра ≤40 ячеек. F10 — меню (MenuBar сам), F1 — справка (jvKeymap).
+
+for (const [width, height] of [[80, 24], [120, 40]] as const) {
+  test(`CLI-W4 c1 (${width}×${height}): левый навигатор, крапинка по краям, двойная рамка с x=1`, async () => {
+    const h = makeJvHarness({ width, height, theme: 'light' });
+    try {
+      const f = h.frame();
+      assert.equal(f[1]![0], '░', `${width}×${height}: на левом краю нет крапинки`);
+      assert.equal(f[1]![width - 1], '░', `${width}×${height}: на правом краю нет крапинки`);
+      assert.equal(f[1]![1], '╔', `${width}×${height}: двойная рамка окна не на месте (x=1)`);
+      const nav = h.locate('Проекты');
+      assert.ok(nav !== null, `${width}×${height}: навигатора нет в кадре`);
+      assert.ok(nav.x - 1 < width / 2, `${width}×${height}: навигатор не слева`);
+    } finally {
+      h.app.stop();
+    }
+  });
+}
+
+test('CLI-W4 c1: F10 открывает меню, F1 — справку по контексту', async () => {
+  const h = makeJvHarness({ width: 80, height: 24, theme: 'light' });
+  try {
+    h.key('f10');
+    await settle();
+    assert.ok(h.frameText().includes('Настройки чата'), 'F10 не открыл меню');
+    h.key('escape');
+    await settle();
+    h.key('f1');
+    await settle();
+    assert.ok(dialogOpen(h, ' Справка по текущему контексту '), 'F1 не открыл справку');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W4-THEME доработка (B1): F10 → ↓ — фон подсвеченной строки попапа отличается от полосы меню; Enter берёт второй пункт', async () => {
+  const h = makeJvHarness({ width: 80, height: 24, theme: 'light' });
+  try {
+    h.key('f10');
+    await settle();
+    h.key('down');
+    await settle();
+    // Второй пункт «Проект» — «Настройки чата» (commands.ts:157): библиотека
+    // закрашивает подсвеченную строку попапа menuSelected без какого-либо знака
+    // (popup.js:112-115) — отличить её от полосы можно только цветом пары.
+    const item = h.locate('Настройки чата');
+    assert.ok(item !== null, 'второй пункт меню «Настройки чата» не в кадре');
+    const bar = cellColor(h, 1, 1); // полоса меню залита menuBar по всей первой строке (menubar.js:76)
+    assert.equal(bar.bg, aiHomeThemes.light.menuBar.bg, 'первая строка кадра — не полоса меню');
+    const cell = cellColor(h, item.x, item.y);
+    assert.notEqual(cell.bg, bar.bg, 'фон подсвеченной строки попапа совпадает с фоном полосы меню');
+    // Дальше — фактическое действие: Enter после ↓ активирует второй пункт —
+    // открывается диалог настроек (тот же, что Ctrl+E).
+    h.key('enter');
+    await settle();
+    assert.ok(dialogOpen(h, ' Настройки чата '), 'Enter после ↓ не активировал второй пункт меню');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W4 c1: 40×24 — ни панели, ни крапинки; Alt+1 — списки поверх ленты, без тени; строки ≤40', async () => {
+  const h = makeJvHarness({ width: 40, height: 24, theme: 'light' });
+  try {
+    const f = h.frame();
+    assert.ok(f.every((row) => row.length <= 40), 'строка кадра шире 40 ячеек');
+    assert.ok(!f.some((row) => row.includes('░')), 'на 40 в кадре есть крапинка');
+    assert.equal(f[1]![0], '╔', 'рамка окна не во всю ширину');
+    assert.ok(h.locate('Проекты') === null, 'боковая панель есть на 40');
+
+    h.key('1', { alt: true });
+    await settle();
+    assert.ok(dialogOpen(h, ' Проекты и чаты '), 'Alt+1 не открыл списки');
+    const f2 = h.frame();
+    const y = f2.findIndex((row) => row.includes('Проекты и чаты'));
+    assert.ok(y >= 0, 'заголовка Dialog нет');
+    const right0 = f2[y]!.lastIndexOf('╗');
+    assert.ok(right0 >= 0, 'правой рамки Dialog нет');
+    // Тени нет (образец narrow): полоса тени — на строку ниже верхнего края (геометрия
+    // drawDropShadow); её ячейка — фон окна, не тень.
+    const cell = cellColor(h, right0 + 2, y + 2);
+    assert.equal(cell.bg, aiHomeThemes.light.window.bg, 'за рамкой Dialog на 40 — тень');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W4 c2: 80→40→80 сохраняет черновик, курсор списка и якорь ленты; повторное Alt+1 — один слой', async () => {
+  const h = makeJvHarness({ width: 80, height: 24, theme: 'light' });
+  try {
+    longFeed(h, 60);
+    await settle();
+    h.app.focusComposer();
+    h.typeText('черновик W4');
+    await settle();
+    h.key('pageup');
+    await settle();
+    const firstFeedRow = (rows: string[]): string =>
+      rows.map((r) => /(строка \d+)/.exec(r)?.[1]).find((t) => t !== undefined) ?? '';
+    const anchorBefore = firstFeedRow(h.frame());
+    assert.ok(anchorBefore !== '', 'якорь ленты не установлен');
+
+    // Курсор на строке списка: Alt+1 → Enter (к списку) → ↓ — строка «AI Home» красится
+    // listFocused (знак фокуса списка — цветом, глифа у библиотечного списка нет).
+    h.key('1', { alt: true });
+    await settle();
+    h.key('enter');
+    await settle();
+    h.key('down');
+    await settle();
+    const cursorBg = (needle: string): string => {
+      const f = h.frame();
+      const y = f.findIndex((r) => r.includes(needle));
+      if (y < 0) return '';
+      return cellColor(h, f[y]!.indexOf(needle) + 1, y + 1).bg;
+    };
+    assert.equal(cursorBg('AI Home'), aiHomeThemes.light.listFocused.bg, 'курсор списка не с выбранной строки');
+
+    // 40: черновик жив; повторное Alt+1 при открытом слое не плодит второй Dialog.
+    h.resize(40, 24);
+    await settle();
+    assert.equal(h.app.draftText, 'черновик W4', 'на 40 черновик затёрся');
+    h.key('1', { alt: true });
+    await settle();
+    assert.equal(h.frame().filter((r) => r.includes('Проекты и чаты')).length, 1, 'повторное Alt+1 открыло второй слой');
+
+    // Закрытие слоя (Tab с фильтра на список — Esc на фильтре намеренно «Очистить»):
+    // фокус возвращается живому view, а не остаётся на снятом.
+    h.key('tab');
+    await settle();
+    h.key('escape');
+    await settle();
+    assert.ok(!h.frameText().includes('Проекты и чаты'), 'Esc не закрыл слой');
+
+    // 80: та же подтверждённая картина — черновик, якорь и позиция курсора не тронуты;
+    // ↓ двигает курсор с сохранённой строки («AI Home» → «Мастерская»).
+    h.resize(80, 24);
+    await settle();
+    assert.equal(h.app.draftText, 'черновик W4', '80→40→80 затёр черновик');
+    assert.equal(firstFeedRow(h.frame()), anchorBefore, '80→40→80 сбил якорь ленты');
+    h.key('1', { alt: true });
+    await settle();
+    h.key('down');
+    await settle();
+    assert.equal(cursorBg('Мастерская'), aiHomeThemes.light.listFocused.bg, 'курсор после 80→40→80 не с сохранённой строки');
+    assert.notEqual(cursorBg('AI Home'), aiHomeThemes.light.listFocused.bg, 'курсор не сдвинулся с сохранённой позиции');
+  } finally {
+    h.app.stop();
+  }
+});
+
+test('CLI-W4 c1: тень диалога остаётся на 80 (образец: «жёсткая тень»)', async () => {
+  const h = makeJvHarness({ width: 80, height: 24, theme: 'light' });
+  try {
+    const chat = h.locate('Личный чат');
+    assert.ok(chat !== null, 'личного чата нет в навигаторе');
+    h.doubleClick(chat.x, chat.y);
+    await settle();
+    h.key('e', { ctrl: true });
+    await settle();
+    assert.ok(dialogOpen(h, ' Настройки чата '), 'диалог настроек не открылся');
+    const f = h.frame();
+    const y = f.findIndex((row) => row.includes('Настройки чата'));
+    assert.ok(y >= 0);
+    const right0 = f[y]!.lastIndexOf('╗');
+    assert.ok(right0 >= 0);
+    // Полоса тени — на строку ниже верхнего края (геометрия drawDropShadow).
+    const cell = cellColor(h, right0 + 2, y + 2);
+    assert.equal(cell.bg, aiHomeThemes.light.shadow.bg, 'справа от диалога на 80 нет тени');
   } finally {
     h.app.stop();
   }

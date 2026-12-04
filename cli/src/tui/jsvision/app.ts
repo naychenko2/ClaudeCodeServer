@@ -96,6 +96,13 @@ import { jvScreenShape, type JvScreenShape } from './layout.ts';
  */
 const ACTIVITY_TOOL_MAX_CELLS = 32;
 const ACTIVITY_LABEL_MAX_CELLS = 24;
+/**
+ * Предельная длина пути в живой строке (CLI-W4-ACTIVITY): при 80 колонках строка
+ * «Инструмент: Read / …» с полным путём оставляет подсказкам строки запас; длинный
+ * путь усечён по ячейкам. В «Контексте» путь не показан вовсе (там сведения о ходе
+ * без повторения пути) — это не второй показ того же значения.
+ */
+const ACTIVITY_PATH_MAX_CELLS = 48;
 
 /** Шаг анимации индикатора ожидания (CLI-W3-4): только в ожидании, нигде больше. */
 const ACK_TICK_MS = 120;
@@ -262,9 +269,28 @@ class JvWindow extends Window {
 }
 
 /**
+ * Ближайший диалог-предок строки: «внутри диалога» — это факт дерева (parent-цепь),
+ * а не место создания view. Им рисующий различает пару поверхности: в Dialog'е —
+ * её собственная (чёрным по серому), вне — окна (белым по синему).
+ */
+function insideDialog(view: View): boolean {
+  for (let node: View | null = view.parent; node !== null; node = node.parent) {
+    if (node instanceof Dialog) return true;
+  }
+  return false;
+}
+
+/**
  * Одна строка живого текста: рисуется из getter'а, перекрашивается на изменение сигналов.
  * Необязательный roleOf (CLI-W2-4) даёт строке статусную роль темы — цвет живой
  * строки состояния; смысл при этом всегда несёт текст строки, не цвет.
+ *
+ * Статусная роль берётся парой целиком (R-CLI-W4-THEME, major 2): строка ошибки
+ * получает свой красный фон — белая ошибка на красном, строка «error» образца, —
+ * а не fg на фоне окна; 'working' при этом не меняется (её bg и есть фон окна).
+ * Base-поверхность без статусной роли — ближайший диалог: в диалогах «Настройки» и
+ * «Новый чат» обычный текст чёрным по серому (R-CLI-W4-THEME, major 3), вне диалога —
+ * как было, пара окна.
  */
 class LiveText extends View {
   private readonly getter: () => string;
@@ -286,14 +312,56 @@ class LiveText extends View {
   }
 
   override draw(ctx: DrawContext): void {
-    const win = ctx.role('window');
+    const surface = insideDialog(this) ? ctx.role('dialog') : ctx.role('window');
     const status = this.roleOf?.();
-    const fg = status === undefined ? win.fg : statusRole(ctx, status).fg;
+    const face = status === undefined ? { fg: surface.fg, bg: surface.bg } : statusRole(ctx, status);
     // Строка очищается перед записью: пустой текст обязан снять прежний кадр, а не оставить
     // его в ячейках (на частичном repaint буфер не пересобирается с нуля). Тот же смысл,
     // что на полном перерисовывании, — и корректное очищение живой строки после конца хода.
-    ctx.fill(' ', { fg, bg: win.bg });
-    ctx.text(0, 0, this.getter(), { fg, bg: win.bg });
+    ctx.fill(' ', face);
+    ctx.text(0, 0, this.getter(), face);
+  }
+}
+
+/**
+ * Строка статического текста внутри диалога: пара диалога — чёрным по серому
+ * (R-CLI-W4-THEME, major 3). Библиотечный Text рисует ролью 'staticText' — основным
+ * текстом экрана (белым по синему); в сером диалоге это белый текст на сером.
+ * Строка диалога — на его же фоне (строки «dialog»/«settings»/«Новый чат» образца).
+ * Пара staticText вне диалога не меняется: этот класс живёт только в диалогах.
+ */
+class DialogText extends View {
+  private readonly getter: () => string;
+
+  constructor(content: string | (() => string)) {
+    super();
+    this.getter = typeof content === 'function' ? content : () => content;
+    this.onMount(() => { this.bind(() => this.getter()); });
+  }
+
+  override measure(): Size2D {
+    return { width: 1, height: 1 };
+  }
+
+  override draw(ctx: DrawContext): void {
+    const face = ctx.role('dialog');
+    ctx.fill(' ', face);
+    ctx.text(0, 0, fitLine(this.getter(), ctx.size.width), face);
+  }
+}
+
+/**
+ * Подложка рабочего окна (CLI-W4, образец «Синяя классика»): узкая крапинка desktop
+ * по краям экрана. Родитель рисует фон до детей, поэтому узор виден ровно в отступе,
+ * который задала форма (layout.ts windowInset): при 0 окно закрывает подложку всю —
+ * крапинки нет (образец на 40). Сам узор и его цвет — роль desktop темы; здесь —
+ * только рисование.
+ */
+class DitherStage extends Group {
+  override draw(ctx: DrawContext): void {
+    const desktop = ctx.role('desktop');
+    const pattern = desktop.pattern ?? ' ';
+    ctx.fill(pattern, { fg: desktop.fg, bg: desktop.bg });
   }
 }
 
@@ -626,7 +694,10 @@ export class JvApp {
   private currentSize: Size2D;
 
   // Дерево экрана. Навигатор и рабочая область живут один раз: узкий режим их прячет,
-  // не пересоздаёт (retained-требование сценария B).
+  // не пересоздаёт (retained-требование сценария B). Подложка (DitherStage) — content
+  // приложения: окно живёт в её отступе (windowInset), и в этом отступе виден узор
+  // крапинки; при отступе 0 (узкий режим) окно закрывает подложку всю — крапинки нет.
+  private readonly stage: DitherStage;
   private readonly window: JvWindow;
   private readonly menuBar = jvMenuBar();
   private readonly statusLine: StatusLine;
@@ -731,7 +802,10 @@ export class JvApp {
     });
 
     // Окно B — одно, без оконных affordance: кнопки сворачивания и zoom в нём нет по
-    // постановке. Оно же держит внешний вход Esc (JvWindow).
+    // постановке. Оно же держит внешний вход Esc (JvWindow). Окно — child подложки
+    // (DitherStage), та — content приложения: отступ подложки (applyShape по windowInset)
+    // оставляет крапинке полосу по краям экрана; окно — cover подложки, как было content.
+    this.stage = new DitherStage();
     this.window = new JvWindow('AI Home');
     this.window.movable = false;
     this.window.resizable = false;
@@ -758,6 +832,9 @@ export class JvApp {
     // Единственный child окна — явный 'fill' на весь content-box (Group с absolute-детьми
     // получил бы position:'fill'; здесь оверлей — сам splitView).
     this.window.add(cover(this.splitView));
+    // Окно — единственный child подложки, тоже 'fill': её content-box минус отступ
+    // (padding), который ставит applyShape по windowInset формы.
+    this.stage.add(cover(this.window));
 
     this.statusLine = statusLine([
       ...statusItemsFor('composer', false),
@@ -844,7 +921,7 @@ export class JvApp {
       keymap: jvKeymap(),
       menuBar: this.menuBar,
       statusLine: this.statusLine,
-      content: this.window,
+      content: this.stage,
       // headless — без TTY (тест); live — требовать интерактивный терминал
       // (EssentialsNotMetError ловит вызывающий и предлагает --no-tui).
       requireTty,
@@ -854,8 +931,10 @@ export class JvApp {
     });
     this.app = app;
     // createApplication очищает layout content'а (в т.ч. padding — application.js:162);
-    // рамка окна требует inset 1, поэтому padding — только после сборки.
+    // рамка окна требует inset 1, поэтому padding — только после сборки. Отступ
+    // подложки — тоже после: он ставит не окно, а свою форму (applyShape).
     this.window.setLayout({ padding: 1 });
+    this.applyShape();
 
     const loop = app.loop;
     // Единственный способ отследить смену фокуса без своего dispatch-обёртывания:
@@ -1010,7 +1089,7 @@ export class JvApp {
     // event-отметки остаётся за ней, feed-view.ts), и это — единственное место экрана,
     // где ход виден как ход. Пустой активности нет — строка пустая: она не выдумывает
     // состояние за пределами хода.
-    const activityLine = new LiveText(() => this.activityText(), () => this.activityRole());
+    const activityLine = new LiveText(() => this.activityText(true), () => this.activityRole());
     const memo = new ComposerMemo({ value: this.draft });
     memo.onEnter = () => { void this.submitDraft(); };
     memo.onChanged = (text: string): void => {
@@ -1265,12 +1344,14 @@ export class JvApp {
     this.permissionOpen = true;
     const size = this.shape.permissionDialog;
     const dialog = new PermissionDialog({ title: ' Разрешение инструмента ', width: size.width, height: size.height });
+    this.applyDialogChrome(dialog);
     const request = this.snapshotSignal.peek().permission;
     const describe = request === null
       ? 'Инструмент просит доступ.'
       : `Инструмент: ${request.toolName}${request.toolInput === null || request.toolInput === undefined ? '' : ` · ${JSON.stringify(request.toolInput)}`}`;
-    dialog.add(at(new Text('Только этот запуск; «разрешить один раз» не создаёт правила.'), 1, 1, size.width - 2, 1));
-    dialog.add(at(new Text(describe), 1, 3, size.width - 2, 1));
+    // Строки запроса — текст внутри диалога: пара диалога (R-CLI-W4-THEME, major 3).
+    dialog.add(at(new DialogText('Только этот запуск; «разрешить один раз» не создаёт правила.'), 1, 1, size.width - 2, 1));
+    dialog.add(at(new DialogText(describe), 1, 3, size.width - 2, 1));
     const allow = at(new Button('~y~ Разрешить один раз', { command: Commands.yes }), 1, size.height - 4, Math.floor((size.width - 4) / 2), 2);
     // default: здесь нет намеренно: Enter — наш явный шов (PermissionDialog.onEvent), а не
     // default-кнопка библиотеки. Живая приёмка (Д3) показала, что путь через кнопку в
@@ -1332,9 +1413,10 @@ export class JvApp {
     this.activeSearch = session;
 
     const dialog = new SearchDialog({ title: session.title.peek(), width: size.width, height: size.height });
+    this.applyDialogChrome(dialog);
     const query = signal('');
     const input = at(new Input({ value: query, placeholder: 'Название или фраза…' }), 1, 1, size.width - 2, 1);
-    const hintView = at(new Text('↑↓ выбор · PgUp/PgDn · Enter · Ctrl+G · Esc'), 1, 2, size.width - 2, 1);
+    const hintView = at(new DialogText('↑↓ выбор · PgUp/PgDn · Enter · Ctrl+G · Esc'), 1, 2, size.width - 2, 1);
     const rows = at(new SearchRows({
       items: session.rows,
       focused: session.focused,
@@ -1396,6 +1478,7 @@ export class JvApp {
     this.modalOpen = true;
     const size = this.shape.dialog;
     const dialog = new Dialog({ title: ' Проекты и чаты ', width: size.width, height: size.height });
+    this.applyDialogChrome(dialog);
     // Два списка под равными height'ами с шапками и разделителем (CLI-W3-7 — тот же
     // визуальный язык, что у панели: разделение секций живёт и в Dialog'е на 50×24).
     // Раскладка (y — от верхнего края content'а): фильтр y=top, шапка проектов y=top+1,
@@ -1458,6 +1541,7 @@ export class JvApp {
     this.modalOpen = true;
     const size = this.shape.dialog;
     const dialog = new Dialog({ title: ' Справка по текущему контексту ', width: size.width, height: size.height });
+    this.applyDialogChrome(dialog);
     const lines = [
       'F10 / Alt+П, В, М — открыть меню',
       'Tab / Shift+Tab — следующая / предыдущая область',
@@ -1473,7 +1557,8 @@ export class JvApp {
     ];
     let y = 1;
     for (const line of lines) {
-      dialog.add(at(new Text(line), 1, y, size.width - 2, 1));
+      // Строка справки — текст внутри диалога: пара диалога (R-CLI-W4-THEME, major 3).
+      dialog.add(at(new DialogText(line), 1, y, size.width - 2, 1));
       y += 1;
     }
     this.window.add(dialog);
@@ -1492,6 +1577,7 @@ export class JvApp {
     const query = signal('');
     const rows = signal<Array<{ name: string; description: string }>>([]);
     const dialog = new Dialog({ title: ' Команды ', width: size.width, height: size.height });
+    this.applyDialogChrome(dialog);
     const input = at(new Input({ value: query, placeholder: 'Что сделать: новый, поиск, очередь…' }), 1, 1, size.width - 2, 1);
     const list = at(new ListView<{ name: string; description: string }>({
       items: rows,
@@ -1544,8 +1630,11 @@ export class JvApp {
       const size = this.shape.settingsDialog;
       const settings = this.currentSettingsView();
       const dialog = new Dialog({ title: ' Настройки чата ', width: size.width, height: size.height });
+      this.applyDialogChrome(dialog);
+      // Строки состояния — текст внутри диалога: пара диалога, чёрным по серому
+      // (R-CLI-W4-THEME, major 3; строки «dialog» образца).
       const rowAt = (text: string, y: number): void => {
-        dialog.add(at(new Text(text), 1, y, size.width - 2, 1));
+        dialog.add(at(new DialogText(text), 1, y, size.width - 2, 1));
       };
       type SettingsAction = { label: string; result: 'new' | 'persona' | 'model' | 'mode' };
       const actions: SettingsAction[] = [{ label: 'Создать новый чат', result: 'new' }];
@@ -1643,9 +1732,12 @@ export class JvApp {
       return 'rejected';
     }
     this.modalOpen = true;
-    const size = this.shape.settingsDialog;
+    // Пикер варианта — своя форма диалога выбора (pickerDialog): список вариантов выше
+    // списка действий (образец: «picker» 14 строк против «settings» 11).
+    const size = this.shape.pickerDialog;
     const titles = { persona: ' Собеседник чата ', model: ' Модель чата ', mode: ' Режим прав чата ' };
     const dialog = new Dialog({ title: titles[kind], width: size.width, height: size.height });
+    this.applyDialogChrome(dialog);
     const list = at(new ListView<{ label: string; value: string }>({
       items: signal(items),
       getText: (item) => item.label,
@@ -1686,6 +1778,7 @@ export class JvApp {
     const size = this.shape.dialog;
     const title = request.title === undefined || request.title === '' ? 'Выбор' : request.title;
     const dialog = new Dialog({ title: ` ${title} `, width: size.width, height: size.height });
+    this.applyDialogChrome(dialog);
     const list = at(new ListView<T>({
       items: signal([...request.items]),
       getText: (item) => request.render(item),
@@ -1721,7 +1814,9 @@ export class JvApp {
    */
   private async openNewChatDialog(create: (selection: NewChatSelection) => void): Promise<void> {
     if (this.modalOpen) return;
-    const size = this.shape.settingsDialog;
+    // Форма держит пять действий списком — ей нужна высота списка вариантов (pickerDialog),
+    // а не компактного диалога состояния (settingsDialog с четырьмя действиями).
+    const size = this.shape.pickerDialog;
     const name = signal('');
     const persona = signal<{ id: string; label: string } | null>(null);
     const model = signal<{ value: string; label: string } | null>(null);
@@ -1739,8 +1834,10 @@ export class JvApp {
     for (;;) {
       this.modalOpen = true;
       const dialog = new Dialog({ title: ' Новый чат ', width: size.width, height: size.height });
+      this.applyDialogChrome(dialog);
+      // Строки формы — текст внутри диалога: пара диалога (R-CLI-W4-THEME, major 3).
       const rowAt = (text: string, y: number): void => {
-        dialog.add(at(new Text(text), 1, y, size.width - 2, 1));
+        dialog.add(at(new DialogText(text), 1, y, size.width - 2, 1));
       };
       rowAt('Имя, собеседник, модель и режим — по желанию; «Создать» — ровно один /new.', 1);
       // Имя — поле ввода (текст, не выбор из списка); значения — строки состояния
@@ -1832,9 +1929,10 @@ export class JvApp {
     if (!context.ctx.isCurrent(generation)) return;
     if (items.length === 0) return;
     this.modalOpen = true;
-    const size = this.shape.settingsDialog;
+    const size = this.shape.pickerDialog;
     const titles = { persona: ' Собеседник нового чата ', model: ' Модель нового чата ', mode: ' Режим прав нового чата ' };
     const dialog = new Dialog({ title: titles[kind], width: size.width, height: size.height });
+    this.applyDialogChrome(dialog);
     const list = at(new ListView<{ value: string; label: string }>({
       items: signal(items),
       getText: (item) => item.label,
@@ -1978,21 +2076,26 @@ export class JvApp {
    * отвечает»: та же строка, что рисует строка над композером.
    */
   private stateText(): string {
-    const activity = this.activityText();
+    // Без пути (CLI-W4-ACTIVITY): «Контекст» сохраняет сведения о ходе, но не повторяет
+    // путь — он принадлежит живой строке над композером, один показ на экран.
+    const activity = this.activityText(false);
     if (activity.length > 0) return activity;
     return this.busySignal() ? 'Модель отвечает · Enter ставит в очередь' : 'Готов к сообщению';
   }
 
   /**
    * Текст живой строки шага (CLI-W2-5) — ровно из snapshot.activity: фазы называет кадр
-   * контроллера, здесь ничего не додумывается. Имя инструмента и метка этапа — из тех же
-   * кадров: сначала sanitizeForTerminal (OSC/CSI не должны дойти до строки), потом
-   * усечение по cells (длина чужого имени не вытесняет подсказки строки). Символ вращения
-   * — библиотечный набор SPINNERS.dots, его фаза — revision снимника: новый кадр вида
-   * двигает кадр строки, отдельного часа у экрана нет. Нет активности — пустая строка:
-   * за пределами хода «текущего шага» нет (тот же смысл, что у Activity в snapshot.ts).
+   * контроллера, здесь ничего не додумывается. Имя инструмента, путь вызова и метка этапа —
+   * из тех же кадров: сначала sanitizeForTerminal (OSC/CSI не должны дойти до строки), потом
+   * усечение по cells (длина чужого имени не вытесняет подсказки строки). Путь (с
+   * withPath — живая строка над композером) — только тот, что контроллер отдал текущему
+   * вызову (Activity.toolPath в snapshot.ts): пустой после очистки — пути нет, разделителя
+   * и заглушки тоже (CLI-W4-ACTIVITY). Символ вращения — библиотечный набор SPINNERS.dots,
+   * его фаза — revision снимника: новый кадр вида двигает кадр строки, отдельного часа у
+   * экрана нет. Нет активности — пустая строка: за пределами хода «текущего шага» нет
+   * (тот же смысл, что у Activity в snapshot.ts).
    */
-  private activityText(): string {
+  private activityText(withPath: boolean): string {
     // Сигналы читаются вызовом (не peek): строка подписана на них сама и перекрашивается
     // на каждый новый кадр, а не зависит от того, перерисовалось ли что-то другое.
     const frame = this.activityFrame();
@@ -2014,15 +2117,22 @@ export class JvApp {
     const tool = activity.toolName === undefined
       ? null
       : truncateToCells(sanitizeForTerminal(activity.toolName), ACTIVITY_TOOL_MAX_CELLS);
+    // Путь текущего вызова (CLI-W4-ACTIVITY): тот же sanitize и те же cells, что у имени.
+    // Пустой после очистки — «пути нет»: ни разделителя, ни заглушки. Без withPath —
+    // та же строка без пути («Контекст»).
+    const cleanPath = withPath && activity.toolPath !== undefined
+      ? truncateToCells(sanitizeForTerminal(activity.toolPath), ACTIVITY_PATH_MAX_CELLS)
+      : '';
+    const pathPart = cleanPath.length > 0 ? ` / ${cleanPath}` : '';
     switch (activity.phase) {
       case 'thinking': return `${glyph} Размышление…`;
-      case 'tool': return `${glyph} Инструмент${tool === null ? '' : `: ${tool}`}…`;
-      case 'running': return `${glyph} Инструмент${tool === null ? '' : `: ${tool}`} выполняется…`;
+      case 'tool': return `${glyph} Инструмент${tool === null ? '' : `: ${tool}${pathPart}`}…`;
+      case 'running': return `${glyph} Инструмент${tool === null ? '' : `: ${tool}${pathPart}`} выполняется…`;
       case 'progress': {
         const label = activity.label === undefined
           ? ''
           : ` · ${truncateToCells(sanitizeForTerminal(activity.label), ACTIVITY_LABEL_MAX_CELLS)}`;
-        return `${glyph} Инструмент${tool === null ? '' : `: ${tool}`}${label}…`;
+        return `${glyph} Инструмент${tool === null ? '' : `: ${tool}${pathPart}`}${label}…`;
       }
       case 'completed':
         // Кадр tool_result называет свой toolUseId, а не имя: при параллельных вызовах
@@ -2311,6 +2421,19 @@ export class JvApp {
       // Те же веса, что задала политика формы (layout.ts), — на каждый resize.
       this.splitSizes.set([...this.shape.splitWeights]);
     }
+    // Отступ подложки — по windowInset формы: 1 оставляет крапинке полосу по краям
+    // экрана (образец 80/120), 0 (узкий режим) — окно во всю ширину, крапинки нет.
+    const inset = this.shape.windowInset;
+    this.stage.setLayout({ padding: { top: 0, right: inset, bottom: 0, left: inset } });
+  }
+
+  /**
+   * Хром модалки по форме экрана: тень диалога остаётся на 80/120 (образец: «центральный
+   * диалог с жёсткой тенью»), на узком снимается — «на 40 крапинка и тень исчезают».
+   * Библиотечный Dialog ставит castsShadow сам; здесь — только явный отказ для compact.
+   */
+  private applyDialogChrome(dialog: Dialog): void {
+    if (this.shape.mode === 'compact') dialog.castsShadow = false;
   }
 
   private toggleTheme(): void {

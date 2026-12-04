@@ -5165,7 +5165,7 @@ public class ClaudeSession : ILlmSessionAdapter, ITurnFencedSteeringAdapter
 
         // Сторонний провайдер (DeepSeek/GLM): перенаправляем CLI на его Anthropic-совместимый
         // эндпоинт. Env считаются каждый ход — модель сессии могла смениться между ходами.
-        var cliEnv = _providers?.BuildCliEnv(EffectiveModel);
+        var cliEnv = _providers?.BuildCliEnv(EffectiveModel, Info.Id);
         if (cliEnv is not null)
         {
             foreach (var (k, v) in cliEnv)

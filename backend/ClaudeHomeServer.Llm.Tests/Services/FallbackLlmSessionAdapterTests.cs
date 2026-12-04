@@ -3248,6 +3248,70 @@ public class FallbackLlmSessionAdapterTests
         public override DateTimeOffset GetUtcNow() => _now;
     }
 
+    // ===== Аккаунты стороннего провайдера (LlmProviders:{key}:Accounts) =====
+    // Инцидент 2026-12-04: у OpenCode Go кончился лимит (402), второй подписки провайдер не знал —
+    // ход шёл сразу по цепочке. Теперь квота/auth/окно — свойство аккаунта: пауза ставится аккаунту
+    // попытки, ход повторяется на соседнем аккаунте ТОЙ ЖЕ пары (тихо, без подмены и маркера).
+    private static LlmProviderRegistry TwoAccountRegistry(ProviderHealthRegistry health) =>
+        new(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["LlmProviders:opencode-go:ApiKey"] = "oc-main",
+            ["LlmProviders:opencode-go:AnthropicBaseUrl"] = "https://oc.example.com",
+            ["LlmProviders:opencode-go:Models:0:Id"] = "oc-model",
+            ["LlmProviders:opencode-go:Accounts:0:Id"] = "2",
+            ["LlmProviders:opencode-go:Accounts:0:ApiKey"] = "oc-second",
+            ["LlmProviders:deepseek:ApiKey"] = "sk-test",
+            ["LlmProviders:deepseek:AnthropicBaseUrl"] = "https://api.example.com",
+            ["LlmProviders:deepseek:Models:0:Id"] = "deepseek-chat",
+        }).Build(), health: health);
+
+    [Fact]
+    public async Task АккаунтыПровайдера_402НаОсновном_ПовторНаВтором_БезПодменыИЦепочки()
+    {
+        var health = new ProviderHealthRegistry();
+        var providers = TwoAccountRegistry(health);
+        var (sut, inner) = BuildSut(BuildPool("acc-a"), providers, model: "oc-model", provider: "opencode-go",
+            chain: ["oc-model", "deepseek-chat"], health: health);
+
+        inner.Scripts.Enqueue(() => inner.Emit(ApiError("402")));
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        await WaitForAsync(() => !sut.FallbackTurnActive, "завершение оркестрации");
+
+        inner.Attempts.Should().Equal([("opencode-go", "oc-model"), ("opencode-go", "oc-model")],
+            "повтор той же пары на соседнем аккаунте, цепочка не тронута");
+        Downstream().OfType<ProviderSwitchedMessage>().Should().BeEmpty("ротация аккаунтов тихая");
+        health.UnavailableReason("opencode-go").Should().Be("usage_limit", "пауза — основному аккаунту");
+        health.IsUnavailable("opencode-go#2").Should().BeFalse("второй аккаунт ответил и жив");
+        providers.IsProviderUnavailable("opencode-go", health).Should().BeFalse("провайдер жив, пока жив хоть один аккаунт");
+        providers.PickAccount(providers.GetByKey("opencode-go")!)!.Key.Should().Be("opencode-go#2",
+            "следующие ходы стартуют на живом аккаунте");
+    }
+
+    [Fact]
+    public async Task АккаунтыПровайдера_ОбаИсчерпаны_ХодИдётПоЦепочке()
+    {
+        var health = new ProviderHealthRegistry();
+        var providers = TwoAccountRegistry(health);
+        var (sut, inner) = BuildSut(BuildPool("acc-a"), providers, model: "oc-model", provider: "opencode-go",
+            chain: ["oc-model", "deepseek-chat"], health: health);
+
+        inner.Scripts.Enqueue(() => inner.Emit(ApiError("402")));
+        inner.Scripts.Enqueue(() => inner.Emit(ApiError("402")));
+        inner.Scripts.Enqueue(() => inner.Emit(Success()));
+
+        await sut.SendMessageAsync("сделай");
+        await WaitForAsync(() => Downstream().OfType<ResultMessage>().Any(), "финальный result");
+        await WaitForAsync(() => !sut.FallbackTurnActive, "завершение оркестрации");
+
+        inner.Attempts.Should().Equal([("opencode-go", "oc-model"), ("opencode-go", "oc-model"), ("deepseek", "deepseek-chat")]);
+        Downstream().OfType<ProviderSwitchedMessage>().Should().ContainSingle()
+            .Which.Reason.Should().Be("usage_limit");
+        providers.IsProviderUnavailable("opencode-go", health).Should().BeTrue("оба аккаунта на паузе");
+    }
+
     // ===== GLM-Q1: [1310] Weekly/Monthly Limit Exhausted → UsageLimit → общий кулдаун GLM =====
     // Цепочка: glm-a → glm-b (ОДНА ключевая запись «glm», одна квота) → deepseek. Первая попытка
     // на GLM — боевой обезличенный [1310]… с статусом 429: класс UsageLimit → штатный

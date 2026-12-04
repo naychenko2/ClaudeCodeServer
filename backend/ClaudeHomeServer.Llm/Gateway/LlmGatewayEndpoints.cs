@@ -91,7 +91,7 @@ public static class LlmGatewayEndpoints
             return;
         }
 
-        var decision = selector.ResolveUpstream(grant.Route);
+        var decision = selector.ResolveUpstream(grant.Route, grant.SessionId);
         if (decision.Upstream is not { } upstream)
         {
             await WriteErrorAsync(ctx, decision.FailureStatus, decision.FailureText ?? "Шлюз отказал.");

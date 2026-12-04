@@ -31,7 +31,14 @@ public sealed record LlmCapabilities(
     // (CLI), а не модели: таблицы по моделям нет — через Claude CLI идут и сторонние
     // провайдеры, они наследуют её в LlmProviderRegistry.CapabilitiesOf. Решающая
     // проверка — на точке приёма по адаптеру (флаг mid-turn-steering — ось владельца).
-    bool SupportsMidTurnInput = false);
+    bool SupportsMidTurnInput = false,
+    // Аккаунты провайдера (LlmProviders:{key}:Accounts) — только когда их больше одного.
+    // Фронт рисует по карточке лимитов на аккаунт (/api/providers/{ключ аккаунта}/usage).
+    // Ключи доступа сюда не попадают никогда: только ключ аккаунта и подпись.
+    IReadOnlyList<LlmAccountInfo>? Accounts = null);
+
+// Аккаунт провайдера для UI: ключ («opencode-go#2», у основного — ключ провайдера) и подпись.
+public sealed record LlmAccountInfo(string Key, string Label);
 
 public static class LlmCapabilitiesCatalog
 {

@@ -656,6 +656,9 @@ public class LlmProviderRegistry
         TierStrong = p.TierStrong,
         TierMedium = p.TierMedium,
         TierWeak = p.TierWeak,
+        Accounts = p.EffectiveAccounts() is { Count: > 1 } accounts
+            ? accounts.Select(a => new LlmAccountInfo(a.Key, a.Label)).ToList()
+            : null,
     };
 
     // Переменные «провайдерского режима» — те, которыми мы САМИ рулим маршрутом CLI

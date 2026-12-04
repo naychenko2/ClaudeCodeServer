@@ -6,12 +6,12 @@ import type { JudgeProbeResponse, ModelPreviewResponse, PlacePresetRef, PresetUs
 // в объект api spread'ом (адреса api.providers / api.models / api.localActions прежние).
 export const modelsApi = {
   providers: {
-    balance: (key: string) => request<ProviderBalanceInfo>(`/providers/${key}/balance`),
+    balance: (key: string) => request<ProviderBalanceInfo>(`/providers/${encodeURIComponent(key)}/balance`),
     usage: (key: string) =>
       request<{
         balance: ProviderBalanceInfo | null;
         snapshots: { timestamp: string; balance: number; currency: string }[];
-      }>(`/providers/${key}/usage`),
+      }>(`/providers/${encodeURIComponent(key)}/usage`),
   },
 
   models: {

@@ -125,6 +125,18 @@ public class LlmProviderConfig
         return list;
     }
 
+    // Копия конфига под один аккаунт: свой ключ доступа, ключ «opencode-go#2» и подпись аккаунта.
+    // Нужна потребителям, которые ходят к провайдеру ОТ ИМЕНИ аккаунта (опрос лимитов в «Расходе»);
+    // остальное (эндпоинты, каталог моделей) у аккаунтов общее.
+    public LlmProviderConfig ForAccount(LlmProviderAccountRef account)
+    {
+        var copy = (LlmProviderConfig)MemberwiseClone();
+        copy.Key = account.Key;
+        copy.ApiKey = account.ApiKey;
+        copy.DisplayName = account.Label;
+        return copy;
+    }
+
     // Ключ провайдера из ключа аккаунта («opencode-go#2» → «opencode-go»); прочее — как есть.
     public static string ProviderKeyOf(string accountKey)
     {

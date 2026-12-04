@@ -76,6 +76,42 @@ public class LlmProviderAccountsTests
         reg.BuildCliEnv("oc-model")!["ANTHROPIC_AUTH_TOKEN"].Should().Be("k-second");
     }
 
+    [Fact]
+    public void Расход_КлючАккаунта_СвойКлючДоступа_АккаунтыВВозможностях()
+    {
+        var dict = new Dictionary<string, string?>
+        {
+            ["LlmProviders:opencode-go:ApiKey"] = "k-main",
+            ["LlmProviders:opencode-go:DisplayName"] = "OpenCode Go",
+            ["LlmProviders:opencode-go:AnthropicBaseUrl"] = "https://oc.example.com",
+            ["LlmProviders:opencode-go:Balance"] = "opencode-go",
+            ["LlmProviders:opencode-go:BalanceUrl"] = "https://oc.example.com/usage",
+            ["LlmProviders:opencode-go:Models:0:Id"] = "oc-model",
+            ["LlmProviders:opencode-go:Accounts:0:Id"] = "2",
+            ["LlmProviders:opencode-go:Accounts:0:ApiKey"] = "k-second",
+        };
+        var config = new ConfigurationBuilder().AddInMemoryCollection(dict).Build();
+        var reg = new LlmProviderRegistry(config);
+        var balance = new ProviderBalanceService(new NoHttp(), reg, config);
+
+        balance.GetSupported("opencode-go")!.ApiKey.Should().Be("k-main");
+        var second = balance.GetSupported("opencode-go#2")!;
+        second.ApiKey.Should().Be("k-second");
+        second.Key.Should().Be("opencode-go#2");
+        second.DisplayName.Should().Be("OpenCode Go · 2");
+        reg.GetByKey("opencode-go")!.ApiKey.Should().Be("k-main", "копия не трогает конфиг провайдера");
+        balance.GetSupported("opencode-go#3").Should().BeNull();
+
+        var accounts = LlmProviderRegistry.CapabilitiesOf(reg.GetByKey("opencode-go")!).Accounts!;
+        accounts.Select(a => a.Key).Should().Equal("opencode-go", "opencode-go#2");
+        accounts.Select(a => a.Label).Should().Equal("OpenCode Go", "OpenCode Go · 2");
+    }
+
+    private sealed class NoHttp : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => throw new InvalidOperationException("сеть в тесте не нужна");
+    }
+
     private sealed class StepTime : TimeProvider
     {
         private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;

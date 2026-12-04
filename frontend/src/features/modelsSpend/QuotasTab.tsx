@@ -15,7 +15,7 @@ import { Button, Dot, InlineSegmented, Notice } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { MOBILE_MAX, useIsMobile, useWindowWidth } from '../../lib/breakpoints';
 import {
-  cliProviderKeys, getModels, getProviders, modelLabel, providerCapsByKey, providerLabel, useModels,
+  balanceAccountKeys, cliProviderKeys, getModels, getProviders, modelLabel, providerCapsByKey, providerKeyOf, providerLabel, useModels,
 } from '../../lib/models';
 import type { ProviderCapabilities } from '../../lib/models';
 import { modelUnavailableText, unavailableModelName } from '../../lib/providerLimit';
@@ -89,7 +89,9 @@ const CABINET_URL: Record<string, string> = {
 const SOURCE_IDX: Record<string, number> = {
   glm: 0, minimax: 1, claude: 2, alibabacloud: 3, deepseek: 5, kimi: 6,
 };
-function sourceColor(key: string): string {
+function sourceColor(accountKey: string): string {
+  // Аккаунты одного провайдера («opencode-go#2») — цвета провайдера, различаются подписью
+  const key = providerKeyOf(accountKey);
   const idx = SOURCE_IDX[key];
   if (idx != null) return GROUP_COLORS[idx];
   let h = 0;
@@ -503,7 +505,8 @@ export function buildSubscriptionCard(key: string, sub: SubscriptionUsage, ctx: 
 // При неизвестном классе (каталог /api/models не пришёл) — признак локальности с бэка
 // (isLocal) и откат на локальное правило по ключу (lib/spendSources), чтобы карточка
 // и бейдж полосы не противоречили друг другу.
-function isFreeProvider(key: string): boolean {
+function isFreeProvider(accountKey: string): boolean {
+  const key = providerKeyOf(accountKey);
   const caps = providerCapsByKey(key);
   return isFreeProviderKey(key, caps.costTier, caps.isLocal);
 }
@@ -537,7 +540,7 @@ function providerReadyCard(
   // цену (бесплатно / дёшево / дорого) и по нему же определяется бесплатность.
   // Признак локальности — тоже с бэка (isLocal): машин-специфичные локальные ключи
   // фронту неизвестны, свой список на фронте не заводим.
-  const caps = providerCapsByKey(key);
+  const caps = providerCapsByKey(providerKeyOf(key));
   const costTier = caps.costTier ?? null;
   const isLocal = caps.isLocal ?? false;
   const pills: PillSpec[] = [];
@@ -611,7 +614,10 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
 
   const providerKeys = useMemo(() => cliProviderKeys(), []);
   const balanceKeys = useMemo(
-    () => providerKeys.filter(k => { const c = providerCapsByKey(k); return c.hasBalance && c.configured !== false; }),
+    // Несколько подписок одного провайдера — по ключу (и карточке) на аккаунт
+    () => providerKeys
+      .filter(k => { const c = providerCapsByKey(k); return c.hasBalance && c.configured !== false; })
+      .flatMap(balanceAccountKeys),
     [providerKeys],
   );
 
@@ -929,8 +935,10 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
         // Волна 2: карточка платного провайдера несёт режим оплаты и вход в настройку
         // (макет «Откуда открывается настройка»); сводка плана — по-прежнему в полосе
         if (showBilling) {
-          const row = billingByKey.get(key.toLowerCase());
-          if (row) card.billing = { modeText: billingCardModeText(row), onConfigure: () => setBillingOpen({ key }) };
+          // Режим оплаты — настройка провайдера, общая для всех его аккаунтов
+          const providerKey = providerKeyOf(key);
+          const row = billingByKey.get(providerKey.toLowerCase());
+          if (row) card.billing = { modeText: billingCardModeText(row), onConfigure: () => setBillingOpen({ key: providerKey }) };
         }
         out.push(card);
       }
@@ -961,7 +969,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       out.push({
         key, name: providerLabel(key), color: sourceColor(key), amount: num, asOf: bal.asOf ?? null,
         grantedBalance: bal.grantedBalance ?? null, keyLimit: bal.keyLimit ?? null, spend: bal.spend ?? null,
-        topupUrl: TOPUP_URL[key],
+        topupUrl: TOPUP_URL[providerKeyOf(key)],
       });
     }
     return out;

@@ -918,8 +918,13 @@ Cloud sessions, IDE) скрыты, считается только их числ
   (не больше N−1 раз за ход): шаг цепочки не тратится, `substitutions` не растёт. Провайдер
   считается выключенным для стартовой подмены и шагов цепочки, только когда на паузе ВСЕ его
   аккаунты (`IsProviderUnavailable`). У провайдера без `Accounts` всё работает как раньше.
-- **Пока не покрыто.** Баланс (`ProviderBalanceService`), `GET /models` (`ModelCatalogService`) и
-  дешёвые фоновые HTTP-вызовы (`CloudCheapClient`) видят только основной `ApiKey`.
+- **Лимиты в «Расходе» — по аккаунту.** `GET /api/providers/{ключ аккаунта}/balance|usage`
+  (`opencode-go#2`, в URL `%23`): `ProviderBalanceService.GetSupported` отдаёт копию конфига
+  с ключом этого аккаунта (`LlmProviderConfig.ForAccount`), кэш и история у каждого свои
+  (`provider-usage-opencode-go--2.json`). Список аккаунтов фронт берёт из `accounts` в
+  возможностях провайдера (`/api/models`, только при двух и больше; ключей доступа там нет).
+- **Пока не покрыто.** `GET /models` (`ModelCatalogService`) и дешёвые фоновые HTTP-вызовы
+  (`CloudCheapClient`) видят только основной `ApiKey`.
 
 ## Пул подписок Claude и опрос usage
 

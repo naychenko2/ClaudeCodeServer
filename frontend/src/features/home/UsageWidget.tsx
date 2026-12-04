@@ -4,7 +4,7 @@ import type { UsageResponse } from '../../types';
 import { api } from '../../lib/api';
 import { C, FONT } from '../../lib/design';
 import { type RateWindow, RATE_COLORS, windowLabel, fmtReset, latestPerWindow, worstWindow } from '../../lib/rateLimit';
-import { cliProviderKeys, providerCapsByKey, providerLabel } from '../../lib/models';
+import { balanceAccountKeys, cliProviderKeys, providerCapsByKey, providerLabel } from '../../lib/models';
 import { BalanceChip, type BalanceChipData } from '../modelsSpend/BalanceChip';
 import { ModelsSpendModal } from '../modelsSpend/ModelsSpendModal';
 import { WidgetCard, WidgetAction, WidgetEmpty } from './WidgetCard';
@@ -71,12 +71,13 @@ export function UsageWidget() {
       api.usage.get()
         .then(d => { if (!cancelled) setUsage(d); })
         .catch(() => { if (!cancelled) setUsage({ snapshots: [] }); });
-      for (const key of cliProviderKeys()) {
+      for (const provider of cliProviderKeys()) {
         // Ненастроенный провайдер (configured === false) не запрашиваем — без ключа
         // баланс вернёт 404 и забьёт консоль (та же проверка, что в QuotasTab)
-        const caps = providerCapsByKey(key);
+        const caps = providerCapsByKey(provider);
         if (!caps.hasBalance || caps.configured === false) continue;
-        api.providers.usage(key)
+        // Несколько подписок одного провайдера — по плашке на аккаунт
+        for (const key of balanceAccountKeys(provider)) api.providers.usage(key)
           .then(d => {
             const v = d.balance ? parseFloat(d.balance.totalBalance) : NaN;
             if (cancelled || isNaN(v)) return;

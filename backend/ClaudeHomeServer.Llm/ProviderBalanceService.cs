@@ -122,11 +122,19 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
     // Провайдер с настроенным источником баланса (и ключом) — иначе null.
     // ApiBaseUrl либо BalanceUrl: у alibabacloud ApiBaseUrl пуст (ход идёт через
     // AnthropicBaseUrl, а квота — на отдельном хосте консоли в BalanceUrl)
-    public LlmProviderConfig? GetSupported(string key) =>
-        providers.GetByKey(key) is { Enabled: true } p
-        && !string.IsNullOrWhiteSpace(p.Balance)
-        && (!string.IsNullOrWhiteSpace(p.ApiBaseUrl) || !string.IsNullOrWhiteSpace(p.BalanceUrl))
-            ? p : null;
+    // Ключ аккаунта («opencode-go#2») даёт копию конфига провайдера с ключом доступа этого
+    // аккаунта: у каждой подписки свои лимиты, свой кэш и своя история (файл по ключу аккаунта).
+    public LlmProviderConfig? GetSupported(string key)
+    {
+        var providerKey = LlmProviderConfig.ProviderKeyOf(key);
+        if (providers.GetByKey(providerKey) is not { Enabled: true } p
+            || string.IsNullOrWhiteSpace(p.Balance)
+            || (string.IsNullOrWhiteSpace(p.ApiBaseUrl) && string.IsNullOrWhiteSpace(p.BalanceUrl)))
+            return null;
+        if (providerKey.Length == key.Length) return p;
+        return p.EffectiveAccounts().FirstOrDefault(a => string.Equals(a.Key, key, StringComparison.OrdinalIgnoreCase))
+            is { } account ? p.ForAccount(account) : null;
+    }
 
     public async Task<ProviderBalance?> GetAsync(string key, CancellationToken ct)
     {
@@ -1304,7 +1312,9 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
 
     // Регистр ключа приводим здесь: реестр провайдеров регистронезависим, и без этого
     // /api/providers/MiniMax/usage писал бы один файл, а читал другой (на Linux — пустой график)
-    private string UsagePath(string key) => Path.Combine(_dataDir, $"provider-usage-{key.ToLowerInvariant()}.json");
+    // «#» аккаунта в имени файла заменяем: «provider-usage-opencode-go--2.json»
+    private string UsagePath(string key) => Path.Combine(_dataDir,
+        $"provider-usage-{key.ToLowerInvariant().Replace(LlmProviderConfig.AccountSeparator.ToString(), "--")}.json");
     // Прежнее имя файла истории DeepSeek — читаем, если нового ещё нет
     private string LegacyDeepSeekPath => Path.Combine(_dataDir, "deepseek-usage.json");
 

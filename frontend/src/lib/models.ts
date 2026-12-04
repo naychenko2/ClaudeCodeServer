@@ -47,6 +47,10 @@ export interface ProviderCapabilities {
   // LlmCapabilities.IsLocal). Машин-специфичные локальные ключи фронту неизвестны,
   // поэтому признак локальности берём с бэка, а не угадываем по ключу.
   isLocal?: boolean;
+  // Аккаунты провайдера (несколько подписок одного провайдера) — только когда их больше
+  // одного. Ключ аккаунта «opencode-go#2», у основного — ключ провайдера. У каждого свои
+  // лимиты: «Расход» рисует по карточке на аккаунт (/api/providers/{ключ аккаунта}/usage).
+  accounts?: { key: string; label: string }[] | null;
 }
 
 // У Claude доступно всё — это и дефолт до загрузки списка с бэка
@@ -252,8 +256,26 @@ const VIRTUAL_PROVIDER_LABELS: Record<string, string> = {
   'openrouter-direct': 'OpenRouter · прямой вызов',
 };
 
-// Подпись провайдера по ключу (для группировки в ModelPicker, вкладок и т.п.)
+// Ключ провайдера из ключа аккаунта («opencode-go#2» → «opencode-go»); прочее — как есть
+export function providerKeyOf(key: string): string {
+  const i = key.indexOf('#');
+  return i < 0 ? key : key.slice(0, i);
+}
+
+// Ключи, по которым запрашиваются лимиты провайдера: по ключу на аккаунт, если подписок
+// несколько, иначе сам провайдер
+export function balanceAccountKeys(key: string): string[] {
+  const accounts = _providers[key]?.accounts;
+  return accounts && accounts.length > 1 ? accounts.map(a => a.key) : [key];
+}
+
+// Подпись провайдера по ключу (для группировки в ModelPicker, вкладок и т.п.).
+// Ключ аккаунта («opencode-go#2») получает подпись аккаунта («OpenCode Go · 2»).
 export function providerLabel(key: string): string {
+  const base = providerKeyOf(key);
+  if (base !== key) {
+    return _providers[base]?.accounts?.find(a => a.key === key)?.label ?? key;
+  }
   return VIRTUAL_PROVIDER_LABELS[key]
     ?? _providers[key]?.displayName
     ?? (key === 'claude' ? 'Claude' : key.charAt(0).toUpperCase() + key.slice(1));

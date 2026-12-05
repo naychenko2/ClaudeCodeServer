@@ -265,8 +265,11 @@ export function closePeriodToast(nextDate: string | null): { title: string; body
 // остаётся открытым, данные не меняются: конец фразы об этом говорит прямо.
 // Неизвестный код (пусто/чужой) — общий текст: машинный код в интерфейс не просачивается.
 export function closePeriodErrorText(code?: string | null): string {
+  // billing_conflict — не «сервер не ответил»: модель оплаты изменилась, и причина
+  // называется (хвост 902eae43)
   const reason = code === 'plan_not_found' ? 'план уже удалён или недоступен'
     : code === 'plan_conflict' ? 'данные изменились — перечитайте планы'
+    : code === 'billing_conflict' ? 'модель оплаты изменилась — перечитайте планы'
     : 'сервер не ответил';
   return `Не удалось отметить оплату: ${reason}. Данные не изменились.`;
 }

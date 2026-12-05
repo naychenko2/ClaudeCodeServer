@@ -1087,4 +1087,133 @@ public class ProviderPlanServiceTests : IDisposable
         after.ClosedPeriods.Should().BeEmpty("история не пополнена");
         File.ReadAllText(file).Should().Be(before, "отказ — файл планов не тронут");
     }
+
+    // === Круг единиц, прогресс периода и сигнал (шаг Б1) ===
+
+    [Fact]
+    public async Task AllowedUnits_ПровайдерБезВыбораМодели_КругВолны1() {
+        // Без записи настройки статус несёт прежний круг волны 1 (money/tokens/requests):
+        // та же матрица резолвера, что проверяет запись, — второй копии в ответе нет.
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "deepseek")]);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        snapshot.Plans.Should().ContainSingle(p => p.Key == "deepseek").Which.AllowedUnits
+            .Should().BeEquivalentTo(
+                ProviderPlanUnits.Money, ProviderPlanUnits.Tokens, ProviderPlanUnits.Requests);
+    }
+
+    [Fact]
+    public async Task AllowedUnits_МодельUsage_ТолькоДеньги() {
+        // Запись настройки — до создания сервиса: резолвер читает её из того же диска.
+        SeedBilling(("deepseek", ProviderBillingModels.Usage));
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "deepseek")]);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        snapshot.Plans.Should().ContainSingle().Which.AllowedUnits
+            .Should().Equal(ProviderPlanUnits.Money);
+    }
+
+    [Fact]
+    public async Task AllowedUnits_Подписка_ТолькоQuota() {
+        var svc = Service([Plan(ProviderPlanKinds.Subscription, "sub-1", unit: ProviderPlanUnits.Quota)]);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        snapshot.Plans.Should().ContainSingle().Which.AllowedUnits
+            .Should().Equal(ProviderPlanUnits.Quota);
+    }
+
+    [Fact]
+    public async Task PeriodElapsedPct_ДатированныйЦикл_КалендарныеПроценты() {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var pay = today.AddDays(12);
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "deepseek", nextPayment: pay)]);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        // Та же календарная арифметика PlanCycle: [оплата − месяц, оплата), доли — проценты.
+        var start = pay.AddMonths(-1);
+        var expected = 100.0 * (today.DayNumber - start.DayNumber) / (pay.DayNumber - start.DayNumber);
+        var pct = snapshot.Plans.Should().ContainSingle().Which.PeriodElapsedPct;
+        pct.Should().NotBeNull("датированный цикл есть");
+        pct!.Value.Should().BeApproximately(expected, 1e-9);
+        pct.Should().BeInRange(0.0, 100.0);
+    }
+
+    [Fact]
+    public async Task PeriodElapsedPct_РежимРасхода_Null() {
+        // Цикла у режима расхода нет вовсе — прогресс не выдумывается (null, не ноль).
+        var svc = Service([UsagePlan("deepseek", remaining: 50)]);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        snapshot.Plans.Should().ContainSingle().Which.PeriodElapsedPct.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Signal_ПостПроходПоГотовомуСтатусу_КвотаБезСнимков_Info() {
+        // Сигнал считается ОДНИМ пост-проходом GetSnapshotAsync: квота живого плана без
+        // снимков даёт info/no_snapshot на готовом статусе (не в ветке WithQuota).
+        var svc = Service([Plan(ProviderPlanKinds.Subscription, "sub-1", unit: ProviderPlanUnits.Quota)]);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        snapshot.Plans.Should().ContainSingle().Which.Signal
+            .Should().Be(new PlanSignal(PlanSignal.ToneInfo, PlanSignal.NoSnapshot));
+    }
+
+    [Fact]
+    public async Task Signal_ПросрочкаОплаты_Risk() {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "deepseek",
+            nextPayment: today.AddDays(-1), remaining: 50)]);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        snapshot.Plans.Should().ContainSingle().Which.Signal
+            .Should().Be(new PlanSignal(PlanSignal.ToneRisk, PlanSignal.PaymentOverdue));
+    }
+
+    [Fact]
+    public async Task Signal_ВыбывшийКлюч_InfoNeedsConfirmation_NeRisk() {
+        // Ключ выбыл из реестра (seedPlanKeys: false): строка требует явного шага админа,
+        // её прошедшая дата оплаты недействующая — сигнал info/needs_confirmation, не risk
+        // (критерий Б1/c3). Причина — тем же машинным кодом, что читает фронт.
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var svc = Service(
+            [Plan(ProviderPlanKinds.Provider, "deepseek", nextPayment: today.AddDays(-3), remaining: 50)],
+            seedPlanKeys: false);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        var plan = snapshot.Plans.Should().ContainSingle().Subject;
+        plan.Reason.Should().Be("billing_key_gone");
+        plan.Signal.Should().Be(new PlanSignal(PlanSignal.ToneInfo, PlanSignal.NeedsConfirmation));
+    }
+
+    [Fact]
+    public async Task PeriodElapsedPct_ОплатаСегодня_СтоПроцентов() {
+        // День оплаты: цикл [оплата − месяц, оплата] пройден полностью — 100, не «почти».
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "deepseek", nextPayment: today)]);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        snapshot.Plans.Should().ContainSingle().Which.PeriodElapsedPct.Should().Be(100.0);
+    }
+
+    [Fact]
+    public async Task PeriodElapsedPct_СерединаПериода_ОколоПоловины() {
+        // Середина периода: оплата через 15 дней при месячном периоде — доля около половины
+        // (календарный месяц 28–31 день, поэтому диапазон, а не точное число).
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "deepseek", nextPayment: today.AddDays(15))]);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        snapshot.Plans.Should().ContainSingle().Which.PeriodElapsedPct
+            .Should().BeInRange(45.0, 55.0);
+    }
 }

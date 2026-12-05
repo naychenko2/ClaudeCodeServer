@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
   applyPlanResult, forecastSummary, formatDate, formatAmount, formatPaymentDate, formatPct,
-  formatResetDate, FORECAST_NOTE, isEmptyProvidersState, planForCard, planVerdict, PLANS_INITIAL,
-  QUOTA_NOTE, shouldLoadPlans, splitPlansByKind, windowAxis, windowForecastView,
+  formatResetDate, FORECAST_NOTE, isEmptyProvidersState, planForCard, planTone, planVerdict, PLANS_INITIAL,
+  quotaCardGrid, QUOTA_NOTE, rateBasisLabel, remainingSourceLabel, shouldLoadPlans, shouldStackProviderRow,
+  windowAxis, windowForecastView,
 } from '../plans';
+import { MOBILE_MAX } from '../../../lib/breakpoints';
 import type { PlanCandidateDto, PlanForecastDto, PlansResponse, WindowForecastDto } from '../../spend/types';
 
 // Форматирование плана и прогноза (вариант Г, «Состояния и тексты» + «Г · Как показать
@@ -280,25 +282,11 @@ const plansResp = (over: Partial<PlansResponse> = {}): PlansResponse => ({
   ...over,
 });
 
-describe('splitPlansByKind — строка попадает ровно в одну группу', () => {
-  it('провайдер — только в providerPlans, подписки — только в subscriptionPlans', () => {
-    const s = splitPlansByKind(plansResp());
-    expect(s.providerPlans.map(p => p.key)).toEqual(['deepseek']);
-    expect(s.subscriptionPlans.map(p => p.key)).toEqual(['max5x', 'work']);
-    expect(s.candidates).toHaveLength(1);
-  });
-
-  it('пустой ответ — пустые группы, без падения', () => {
-    const s = splitPlansByKind({ analyticsAvailable: false, plans: [], candidates: [] });
-    expect(s.providerPlans).toEqual([]);
-    expect(s.subscriptionPlans).toEqual([]);
-  });
-});
-
 describe('planForCard — соединение карточки квоты только по точному ключу', () => {
+  const subPlans = () => plansResp().plans.filter(p => p.kind !== 'provider');
+
   it('находит план по точному ключу аккаунта', () => {
-    const s = splitPlansByKind(plansResp());
-    expect(planForCard(s.subscriptionPlans, 'max5x')?.key).toBe('max5x');
+    expect(planForCard(subPlans(), 'max5x')?.key).toBe('max5x');
   });
 
   it('не соединяет по отображаемому имени: displayName «max5x» не даёт плана ключу «max5x»', () => {
@@ -307,8 +295,7 @@ describe('planForCard — соединение карточки квоты то�
   });
 
   it('ключа нет среди планов подписки — undefined (карточка «без плана»)', () => {
-    const s = splitPlansByKind(plansResp());
-    expect(planForCard(s.subscriptionPlans, 'kimi')).toBeUndefined();
+    expect(planForCard(subPlans(), 'kimi')).toBeUndefined();
   });
 });
 
@@ -373,15 +360,19 @@ describe('applyPlanResult — устаревший ответ и 403', () => {
   });
 });
 
-describe('isEmptyProvidersState — ранний возврат не скрывает планы', () => {
-  const emptyPool = { isAdmin: true, hasAny: false, quotaCards: 0, moneyTiles: 0 };
+describe('isEmptyProvidersState — ранний возврат не скрывает карточки сетки (Ф2)', () => {
+  const emptyPool = { isAdmin: true, hasAny: false, quotaCards: 0, walletCards: 0 };
 
   it('при пустых провайдерах и непустых планах/кандидатах ранний возврат не срабатывает', () => {
     expect(isEmptyProvidersState({ ...emptyPool, plansLoaded: true, providerPlans: 1, candidates: 0 })).toBe(false);
     expect(isEmptyProvidersState({ ...emptyPool, plansLoaded: true, providerPlans: 0, candidates: 1 })).toBe(false);
   });
 
-  it('админу до ответа о планах экран не показываем: состояние запроса видно в полосе', () => {
+  it('карточка кошелька денежного провайдера держит экран от раннего возврата', () => {
+    expect(isEmptyProvidersState({ ...emptyPool, walletCards: 1, plansLoaded: true, providerPlans: 0, candidates: 0 })).toBe(false);
+  });
+
+  it('админу до ответа о планах экран не показываем: заглушек ещё нет, карточку не помечаем', () => {
     expect(isEmptyProvidersState({ ...emptyPool, plansLoaded: false, providerPlans: 0, candidates: 0 })).toBe(false);
   });
 
@@ -396,5 +387,126 @@ describe('isEmptyProvidersState — ранний возврат не скрыв�
   it('есть хоть карточка/баланс/подписка — экран не показываем ни при каких планах', () => {
     expect(isEmptyProvidersState({ ...emptyPool, hasAny: true, plansLoaded: true, providerPlans: 0, candidates: 0 })).toBe(false);
     expect(isEmptyProvidersState({ ...emptyPool, quotaCards: 1, plansLoaded: true, providerPlans: 0, candidates: 0 })).toBe(false);
+  });
+});
+
+// === Перенесено из planLaneStates (Ф1): чистые функции plans.ts остаются, файл с
+// испытуемым удалённой строки полосы снят вместе с ней ===
+
+describe('planTone — тон по таблице «Тон вердикта», все 16 состояний', () => {
+  it('success — только «Хватит»', () => {
+    expect(planTone('ok')).toBe('success');
+  });
+
+  it('danger — «Кончится раньше» и просрочка', () => {
+    expect(planTone('exhaust_before_payment')).toBe('danger');
+    expect(planTone('overdue')).toBe('danger');
+  });
+
+  it('warning — «Впритык», неиспользованный лимит, непродление, валюта, высокая и низкая утилизация квоты', () => {
+    expect(planTone('tight')).toBe('warning');
+    expect(planTone('unused_limit')).toBe('warning');
+    expect(planTone('not_renewed')).toBe('warning');
+    expect(planTone('currency_mismatch')).toBe('warning');
+    expect(planTone('quota_high')).toBe('warning');
+    expect(planTone('quota_low')).toBe('warning');
+  });
+
+  it('neutral — нехватка данных и нейтральные случаи', () => {
+    for (const v of ['no_forecast', 'insufficient_data', 'remaining_unknown', 'analytics_off', 'quota_expected', 'quota_insufficient']) {
+      expect(planTone(v)).toBe('neutral');
+    }
+  });
+
+  it('пустой и неизвестный код — neutral, без падения; tone вердикта и planTone не расходятся', () => {
+    expect(planTone(null)).toBe('neutral');
+    expect(planTone(undefined)).toBe('neutral');
+    expect(planTone('some_future_state')).toBe('neutral');
+    // единый источник тона: любой вердикт несёт ровно planTone от своего кода
+    for (const v of ['ok', 'exhaust_before_payment', 'tight', 'unused_limit', 'no_forecast', 'insufficient_data', 'overdue', 'not_renewed', 'remaining_unknown', 'analytics_off', 'currency_mismatch', 'quota_expected', 'quota_high', 'quota_low', 'quota_insufficient']) {
+      expect(planVerdict(baseRow({ verdict: v }), TODAY).tone).toBe(planTone(v));
+      expect(planVerdict(quotaRow({ verdict: v }), TODAY).tone).toBe(planTone(v));
+    }
+  });
+});
+
+describe('shouldStackProviderRow — строка полосы по фактической ширине содержимого', () => {
+  it('ниже границы (360: содержимое 324) — одна колонка', () => {
+    expect(shouldStackProviderRow(324)).toBe(true);
+    expect(shouldStackProviderRow(599)).toBe(true);
+  });
+
+  it('при границе и шире — вердикт под верхним рядом: 600, 664, 1280', () => {
+    expect(shouldStackProviderRow(MOBILE_MAX)).toBe(false);
+    expect(shouldStackProviderRow(664)).toBe(false);
+    expect(shouldStackProviderRow(1280)).toBe(false);
+  });
+});
+
+describe('quotaCardGrid — сетка карточек квот', () => {
+  it('≥601 — две плитки (дата и сумма могут перенестись)', () => {
+    expect(quotaCardGrid(601).tiles).toBe(2);
+    expect(quotaCardGrid(664)).toEqual({ columns: 'minmax(0, 1fr) minmax(0, 1fr)', tiles: 2 });
+    expect(quotaCardGrid(1120).tiles).toBe(2);
+  });
+
+  it('при границе и ниже — одна колонка (тот же порог, что у шторки и useIsMobile)', () => {
+    expect(quotaCardGrid(MOBILE_MAX)).toEqual({ columns: 'minmax(0, 1fr)', tiles: 1 });
+    expect(quotaCardGrid(324)).toEqual({ columns: 'minmax(0, 1fr)', tiles: 1 });
+  });
+});
+
+describe('remainingSourceLabel — источник остатка рядом с вердиктом', () => {
+  it('balance / computed — тексты спецификации', () => {
+    expect(remainingSourceLabel(baseRow({ remainingSource: 'balance', remaining: 40 }), TODAY))
+      .toEqual({ text: 'Остаток по данным провайдера' });
+    expect(remainingSourceLabel(baseRow({ remainingSource: 'computed', remaining: 40 }), TODAY))
+      .toEqual({ text: 'Остаток расчётный: лимит − расход' });
+  });
+
+  it('manual старше 30 дней — возраст рядом с источником, не вместо вердикта', () => {
+    const v = remainingSourceLabel(baseRow({ remainingSource: 'manual', remaining: 40, remainingAsOf: '2026-10-21T00:00:00Z' }), TODAY);
+    expect(v).toEqual({ text: 'Указано вручную', ageText: 'остаток не обновлялся 43 дня' });
+    expect(planVerdict(baseRow({ verdict: 'ok', remainingAtPayment: 32, remainingSource: 'manual', remainingAsOf: '2026-10-21T00:00:00Z' }), TODAY).text)
+      .toBe(`Хватит до оплаты — к 15 дек. останется ≈ 32${NBSP}$.`);
+  });
+
+  it('ровно 30 дней — ещё не отмечается; будущего возраста нет; без источника — null', () => {
+    expect(remainingSourceLabel(baseRow({ remainingSource: 'manual', remainingAsOf: '2026-11-03T00:00:00Z' }), TODAY))
+      .toEqual({ text: 'Указано вручную' });
+    expect(remainingSourceLabel(baseRow({ remainingSource: 'manual', remainingAsOf: '2026-12-10T00:00:00Z' }), TODAY))
+      .toEqual({ text: 'Указано вручную' });
+    expect(remainingSourceLabel(baseRow({ remainingSource: null }), TODAY)).toBeNull();
+    expect(remainingSourceLabel(quotaRow(), TODAY)).toBeNull();
+  });
+});
+
+describe('rateBasisLabel — основание темпа по данным сервера', () => {
+  it('spend — «по темпу последних N дней»; balance — «по темпу с начала цикла»', () => {
+    expect(rateBasisLabel(baseRow({ rateBasis: 'spend', rateDays: 7 }))).toBe('по темпу последних 7 дней');
+    expect(rateBasisLabel(baseRow({ rateBasis: 'spend', rateDays: 1 }))).toBe('по темпу последних 1 день');
+    expect(rateBasisLabel(baseRow({ rateBasis: 'balance' }))).toBe('по темпу с начала цикла');
+  });
+
+  it('основания нет (null, spend без дней) — строки нет: темп не выдумывается', () => {
+    expect(rateBasisLabel(baseRow({ rateBasis: null }))).toBeNull();
+    expect(rateBasisLabel(baseRow({ rateBasis: 'spend', rateDays: 0 }))).toBeNull();
+  });
+});
+
+describe('сноски: оценка — не гарантия; оценка квоты — по снимкам', () => {
+  it('оценочные состояния несут FORECAST_NOTE, состояния без прогноза — без сноски', () => {
+    for (const v of ['ok', 'exhaust_before_payment', 'tight', 'unused_limit']) {
+      expect(planVerdict(baseRow({ verdict: v }), TODAY).note).toBe(FORECAST_NOTE);
+    }
+    for (const v of ['no_forecast', 'insufficient_data', 'overdue', 'not_renewed', 'remaining_unknown', 'analytics_off', 'currency_mismatch', 'quota_insufficient']) {
+      expect(planVerdict(baseRow({ verdict: v }), TODAY).note).toBeUndefined();
+    }
+  });
+
+  it('квотные оценки несут QUOTA_NOTE', () => {
+    for (const v of ['quota_high', 'quota_low', 'quota_expected']) {
+      expect(planVerdict(quotaRow({ verdict: v, avgPct: 50, avgDays: 8 }), TODAY).note).toBe(QUOTA_NOTE);
+    }
   });
 });

@@ -3,9 +3,10 @@
 // новый запрос: ответ load, начатого до сохранения, старше свежего среза и отбрасывается
 // applyPlanResult (plans.ts).
 //
-// Сценарий — реальный путь диалога: первый load → ответ (полоса видна) → «Изменить» →
-// 409 → onConflict перечитывает (load в полёте) → сохранение (срез B применён) →
-// поздний ответ перечитки (срез A) → UI остаётся на B.
+// Сценарий — реальный путь диалога: первый load → ответ (карточка-заглушка плана
+// подписки без снимков видна в сетке) → «Изменить план» → 409 → onReload
+// перечитывает (load в полёте) → сохранение (срез B применён) → поздний ответ
+// перечитки (срез A) → UI остаётся на B.
 //
 // Мутации этого прогона (вывод — в отчёт задачи):
 // (1) снять `++plansSeqRef.current` в applyPlans → «поздний ответ load не откатывает»
@@ -25,6 +26,19 @@ const { request, dialogHolder } = vi.hoisted(() => ({
   dialogHolder: { props: null as null | Record<string, unknown> },
 }));
 
+// Окружение node не несёт localStorage: хук режима ленты (Ф3) читает ключи напрямую.
+// Сцена проверяет ПОЛНУЮ карточку (кнопки плана в секции оплаты) — режим ленты по
+// умолчанию compact, сеем full до монтирования
+const { lsStore } = vi.hoisted(() => {
+  const lsStore = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => lsStore.get(k) ?? null,
+    setItem: (k: string, v: string) => { lsStore.set(k, String(v)); },
+    removeItem: (k: string) => { lsStore.delete(k); },
+  } as Storage);
+  return { lsStore };
+});
+
 vi.mock('../../../lib/offline', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../lib/offline')>();
   return { ...orig, request };
@@ -34,10 +48,10 @@ vi.mock('../../../lib/models', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../../../lib/models')>();
   return { ...orig, loadModels: vi.fn(async () => {}), useModels: () => [] };
 });
-// Диалог — заглушка, держащая props: проверяется гонка QuotasTab, не редактор плана
-vi.mock('../PlanEditorDialog', () => ({
+// Диалог — заглушка, держащая props: проверяется гонка QuotasTab, не диалог настройки
+vi.mock('../ProviderPaymentDialog', () => ({
   __esModule: true,
-  PlanEditorDialog: (props: Record<string, unknown>) => { dialogHolder.props = props; return null; },
+  ProviderPaymentDialog: (props: Record<string, unknown>) => { dialogHolder.props = props; return null; },
 }));
 
 import { QuotasTab } from '../QuotasTab';
@@ -47,8 +61,10 @@ type Node = ReturnType<typeof mount>['container'];
 
 const ME = { userId: 'u1', username: 'an', role: 'admin' };
 
+// План подписки без снимков: карточка-заглушка «Нет снимков квоты.» в единой сетке
+// (Ф2) — её секция оплаты и есть вход в диалог плана
 const plan = (displayName: string): PlanForecastDto => ({
-  kind: 'provider', key: 'glm', displayName, hasPlan: true,
+  kind: 'subscription', key: 'glm', displayName, hasPlan: true,
   unit: 'money', currency: 'USD', amount: 10, period: 'month',
   nextPaymentDate: '2026-12-10', limit: 100, autoRenew: true,
   remaining: 40, remainingAsOf: '2026-11-20', rateDays: 7, avgDays: 7,
@@ -88,6 +104,7 @@ beforeEach(() => {
 const roots: Root[] = [];
 function renderTab(): Node {
   installFakeDom();
+  lsStore.set('spend-cards-mode', 'full');
   const { root, container } = mount(createElement(QuotasTab, { onClose: () => {} }));
   roots.push(root);
   return container;
@@ -118,9 +135,9 @@ function clickByText(c: Node, text: string): void {
 }
 
 const dialog = () => dialogHolder.props as {
-  onApplied: (resp: PlansResponse) => void;
+  onAppliedPlans: (resp: PlansResponse) => void;
   onForbidden: () => void;
-  onConflict: () => void;
+  onReload: () => void;
 };
 
 // Сценарий до момента сохранения: первый load отвечен, диалог открыт, перечитка в полёте
@@ -130,10 +147,10 @@ async function openDialogWithPendingReload(c: Node): Promise<Gate> {
   plansGates[0].resolve(slice('GLM-старый'));
   await settle();
   expect(joined(c)).toContain('GLM-старый');
-  clickByText(c, 'Изменить');
+  clickByText(c, 'Изменить план');
   await settle();
   expect(dialogHolder.props).toBeTruthy();
-  dialog().onConflict(); // 409-путь диалога: перечитать с серверных updatedAt
+  dialog().onReload(); // 409-путь диалога: перечитать с серверных updatedAt
   await settle();
   expect(plansGates.length).toBe(2);
   return plansGates[1];
@@ -148,7 +165,7 @@ describe('QuotasTab · гонка load и мутации (R-К2)', () => {
   it('поздний ответ load, начатого до сохранения, не откатывает свежий срез', async () => {
     const c = renderTab();
     const stale = await openDialogWithPendingReload(c);
-    dialog().onApplied(slice('GLM-новый'));
+    dialog().onAppliedPlans(slice('GLM-новый'));
     await settle();
     expect(joined(c)).toContain('GLM-новый');
 
@@ -158,16 +175,15 @@ describe('QuotasTab · гонка load и мутации (R-К2)', () => {
     expect(joined(c)).not.toContain('GLM-старый');
   });
 
-  it('403 после сохранения тоже поднимает счётчик: устаревший load не возвращает полосу', async () => {
+  it('403 после сохранения тоже поднимает счётчик: устаревший load не возвращает карточку', async () => {
     const c = renderTab();
     const stale = await openDialogWithPendingReload(c);
-    dialog().onForbidden(); // 403: блоки скрыты
+    dialog().onForbidden(); // 403: блоки скрыты — карточка-заглушка плана уходит из сетки
     await settle();
-    expect(joined(c)).not.toContain('Планы провайдеров');
+    expect(joined(c)).not.toContain('GLM-старый');
 
     stale.resolve(slice('GLM-старый')); // поздний 200-ответ старше сохранения
     await settle();
-    expect(joined(c)).not.toContain('Планы провайдеров');
     expect(joined(c)).not.toContain('GLM-старый');
   });
 });

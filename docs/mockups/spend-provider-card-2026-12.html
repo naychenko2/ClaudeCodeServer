@@ -1,0 +1,734 @@
+<!doctype html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Одна карточка провайдера и поток настройки — макет</title>
+<!--
+  Фича: эпик a5c50e5c44ed414db57a34e403c1dffb («Одна карточка провайдера в „Расходе“»).
+  Шаг: design, задача 79f398d9; разрез — задача 77bcb4c4. Спецификация — spend-provider-card-2026-12.md.
+  База — карточка ProviderCard и блок QuotaPlanBlock (spend-plans.html, вариант Г), а не с нуля.
+  Цвета — только токены theme.css (C.* в design.ts), размеры — шкалы SP/FS/R/SHADOW/MODAL_W.
+-->
+<style id="theme">
+/* Токены из frontend/src/lib/theme.css; встроены для просмотра без сервера. */
+:root {
+  --c-accent: #D97757;
+  --c-bg-card: #FBF8F2;
+  --c-bg-inset: #E7E0D2;
+  --c-bg-main: #F4F0E8;
+  --c-bg-panel: #EDE7DC;
+  --c-bg-selected: #E8E1D4;
+  --c-bg-white: #FFFFFF;
+  --c-border: #E0D7C8;
+  --c-border-light: #E8E1D4;
+  --c-dashed: #D0C6B4;
+  --c-danger: #B4452F;
+  --c-danger-bg: #FBF1EC;
+  --c-danger-border: #F5C6BF;
+  --c-danger-text: #B4452F;
+  --c-info: #3E7CA6;
+  --c-info-bg: #E7EFF5;
+  --c-on-accent: #FBF8F2;
+  --c-on-dark: #FFFFFF;
+  --c-overlay: rgba(23, 19, 15, 0.42);
+  --c-success: #5E8B4E;
+  --c-success-bg: #E9F1E8;
+  --c-success-text: #3F7A4F;
+  --c-text-heading: #2A251F;
+  --c-text-primary: #39332B;
+  --c-text-secondary: #756B5E;
+  --c-text-muted: #9A8F7E;
+  --c-track: #D8CFBE;
+  --c-warning: #C9923E;
+  --c-warning-bg: #FBEFE0;
+  --c-warning-text: #8A6A28;
+  --shadow-button: 0 4px 14px rgba(217, 119, 87, 0.30);
+  --shadow-focus: 0 0 0 3px rgba(217, 119, 87, 0.14);
+  --shadow-modal: 0 24px 60px rgba(23, 19, 15, 0.40);
+  --shadow-sheet: 0 -8px 40px rgba(23, 19, 15, 0.22);
+  --shadow-thumb: 0 1px 3px rgba(42, 37, 31, 0.12);
+}
+:root[data-theme="dark"] {
+  --c-accent: #E38A6A;
+  --c-bg-card: #2E2A25;
+  --c-bg-inset: #1B1815;
+  --c-bg-main: #201C18;
+  --c-bg-panel: #272320;
+  --c-bg-selected: #38332D;
+  --c-bg-white: #2E2A25;
+  --c-border: #3D3830;
+  --c-border-light: #34302A;
+  --c-dashed: #4A443B;
+  --c-danger: #E8785E;
+  --c-danger-bg: #331F1B;
+  --c-danger-border: #5A302A;
+  --c-danger-text: #EE8A72;
+  --c-info: #5FA0CC;
+  --c-info-bg: #1E2A33;
+  --c-on-accent: #201C18;
+  --c-on-dark: #FFFFFF;
+  --c-overlay: rgba(0, 0, 0, 0.62);
+  --c-success: #7CB86A;
+  --c-success-bg: #232E20;
+  --c-success-text: #8FCB79;
+  --c-text-heading: #F2ECE1;
+  --c-text-primary: #EDE6DB;
+  --c-text-secondary: #B3A897;
+  --c-text-muted: #8A8072;
+  --c-track: #453F37;
+  --c-warning: #E0AC5A;
+  --c-warning-bg: #322717;
+  --c-warning-text: #E7B96E;
+  --shadow-button: 0 4px 16px rgba(227, 138, 106, 0.34);
+  --shadow-focus: 0 0 0 3px rgba(227, 138, 106, 0.24);
+  --shadow-modal: 0 28px 70px rgba(0, 0, 0, 0.65);
+  --shadow-sheet: 0 -10px 46px rgba(0, 0, 0, 0.55);
+  --shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+</style>
+<style>
+/* Шкалы SP / FS / R / MODAL_W из design.ts */
+:root {
+  --xxs:2px; --xs:4px; --sm:8px; --md:12px; --lg:16px; --xl:24px; --xxl:32px;
+  --fs-xs:11px; --label:12px; --base:13px; --field:14px; --section:16px; --title:22px;
+  --r-sm:6px; --r-md:8px; --r-lg:10px; --r-xl:12px; --r-modal:20px; --r-sheet:22px; --r-full:999px;
+  --wide:720px; --form:440px; --confirm:380px;
+  --sans:'Hanken Grotesk',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  --serif:'PT Serif',Georgia,serif;
+  --mono:'JetBrains Mono','Courier New',monospace;
+  color-scheme:light;
+}
+:root[data-theme="dark"] { color-scheme:dark }
+* { box-sizing:border-box }
+body { margin:0; background:var(--c-bg-inset); color:var(--c-text-primary); font:var(--base)/1.45 var(--sans) }
+h1,h2,h3,h4,p,ul { margin:0 }
+h1,h2 { font:500 var(--title)/1.25 var(--serif); color:var(--c-text-heading) }
+h3 { font:700 var(--section)/1.25 var(--serif); color:var(--c-text-heading) }
+small,.meta { font-size:var(--label); color:var(--c-text-secondary) }
+.muted { font-size:var(--fs-xs); color:var(--c-text-muted) }
+strong { font-weight:600; color:var(--c-text-heading) }
+button,input,select { font:inherit; color:inherit }
+button { cursor:pointer }
+button:disabled,input:disabled,select:disabled { cursor:not-allowed; opacity:.6 }
+:focus-visible { outline:2px solid var(--c-accent); outline-offset:2px; box-shadow:var(--shadow-focus) }
+.sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+
+/* Пульт макета — не часть продукта */
+.bar { max-width:var(--wide); margin:auto; padding:var(--lg); display:grid; gap:var(--sm) }
+.controls { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:var(--sm) }
+.controls label { display:grid; gap:var(--xs); font-size:var(--label); font-weight:600; color:var(--c-text-secondary) }
+.case-note { background:var(--c-bg-card); border:1px solid var(--c-border); border-radius:var(--r-xl); padding:var(--md) var(--lg); display:grid; gap:var(--xs) }
+.case-note .fork { color:var(--c-text-primary) }
+.case-note b { color:var(--c-text-heading) }
+
+/* Окно «Модели и расход» */
+[data-view] { --pad:28px; --window:1280px; background:var(--c-bg-main); box-shadow:var(--shadow-modal); border-radius:var(--r-modal); width:min(var(--wide),100% - var(--xxl)); margin:var(--sm) auto var(--xl); padding:var(--xl) var(--pad) var(--pad) }
+[data-view="601"] { --window:601px; width:min(var(--window) - var(--xxl),100% - var(--xxl)) }
+[data-view="360"] { --pad:18px; --window:360px; width:min(var(--window),100%); border-radius:var(--r-sheet) var(--r-sheet) 0 0; padding-top:var(--sm) }
+.handle { display:none; width:38px; height:4px; background:var(--c-track); border-radius:var(--xxs); margin:var(--sm) auto var(--lg) }
+[data-view="360"] .handle { display:block }
+.tabs { display:flex; gap:var(--xxs); border-bottom:1px solid var(--c-border-light); margin:var(--sm) 0 var(--lg); color:var(--c-text-secondary); font-weight:600 }
+.tabs span { padding:var(--sm) var(--md) }
+.tabs [aria-current] { color:var(--c-text-heading); border-bottom:2px solid var(--c-accent) }
+.lane-head { display:flex; align-items:center; justify-content:space-between; gap:var(--sm); flex-wrap:wrap; margin-bottom:var(--sm) }
+.lane-actions { display:flex; gap:var(--sm); flex-wrap:wrap }
+[data-view="360"] .lane-actions,[data-view="360"] .lane-actions .btn { width:100% }
+.grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--sm); align-items:start }
+[data-view="601"] .grid,[data-view="360"] .grid { grid-template-columns:minmax(0,1fr) }
+.chips { display:flex; flex-wrap:wrap; gap:var(--xs); margin-bottom:var(--md) }
+.chip { display:inline-flex; align-items:center; gap:var(--xs); min-height:32px; padding:var(--xs) var(--md); border:1px solid var(--c-border); border-radius:var(--r-full); background:var(--c-bg-white); font-size:var(--label); font-weight:600 }
+.chip[data-off="true"] { border-style:dashed; color:var(--c-text-secondary) }
+
+/* Карточка провайдера (ProviderCard): фон C.bgWhite, рамка C.border, R.xl */
+.card { min-width:0; overflow-wrap:anywhere; background:var(--c-bg-white); border:1px solid var(--c-border); border-radius:var(--r-xl); padding:var(--md) var(--lg) }
+.card[data-tone="ghost"] { border-style:dashed; background:var(--c-bg-card) }
+.card-head { display:flex; align-items:center; gap:var(--sm); min-width:0 }
+.dot { width:7px; height:7px; flex:none; border-radius:var(--r-full); background:var(--c-success) }
+.dot[data-tone="warn"] { background:var(--c-warning) } .dot[data-tone="off"] { background:var(--c-track) } .dot[data-tone="risk"] { background:var(--c-danger) }
+.card-name { font-size:var(--base); font-weight:600; color:var(--c-text-heading); flex:1 1 auto; min-width:0 }
+.fresh { flex:none; font-size:var(--fs-xs); color:var(--c-text-muted); white-space:nowrap }
+.chev { flex:none; width:32px; height:32px; display:grid; place-items:center; border:0; background:none; color:var(--c-text-muted); border-radius:var(--r-md) }
+.chev svg { transition:transform .15s }
+.chev[aria-expanded="true"] svg { transform:rotate(90deg) }
+.pills { display:flex; flex-wrap:wrap; gap:var(--xs); margin-top:var(--sm) }
+.pill { display:inline-flex; align-items:center; padding:var(--xxs) var(--sm); border-radius:var(--r-full); font-size:var(--fs-xs); font-weight:600; background:var(--c-bg-card); border:1px solid var(--c-border); color:var(--c-text-secondary) }
+.pill[data-tone="free"],.pill[data-tone="check"] { background:var(--c-success-bg); border-color:var(--c-success); color:var(--c-success-text) }
+.pill[data-tone="warn"] { background:var(--c-warning-bg); border-color:var(--c-warning); color:var(--c-warning-text) }
+.pill[data-tone="risk"] { background:var(--c-danger-bg); border-color:var(--c-danger-border); color:var(--c-danger-text) }
+.pill[data-tone="info"] { background:var(--c-info-bg); border-color:var(--c-info); color:var(--c-text-primary) }
+
+/* Окна квоты (QuotaWindow) */
+.windows { display:grid; gap:var(--xs); margin-top:var(--md) }
+.qw { display:grid; grid-template-columns:minmax(64px,1fr) minmax(var(--xl),2fr) auto; gap:var(--sm); align-items:center; font-size:var(--fs-xs) }
+.qw span:first-child { color:var(--c-text-secondary) }
+.qw strong { font:700 var(--fs-xs)/1 var(--mono); min-width:34px; text-align:right }
+.track { height:6px; border-radius:var(--xs); background:var(--c-track); overflow:hidden }
+.track i { display:block; height:100%; background:var(--c-success) }
+.qw[data-tone="warn"] i,.bar-fill[data-tone="warn"] i { background:var(--c-warning) }
+.qw[data-tone="risk"] i,.bar-fill[data-tone="risk"] i { background:var(--c-danger) }
+.reset { grid-column:1/-1; color:var(--c-text-muted) }
+
+/* Секция оплаты (ProviderPaymentSection = QuotaPlanBlock + строка полосы) */
+.pay { margin-top:var(--md); padding-top:var(--md); border-top:1px solid var(--c-border); display:grid; gap:var(--sm) }
+.pay-head { display:flex; justify-content:space-between; align-items:center; gap:var(--sm); flex-wrap:wrap }
+.pay-head .label { font-size:var(--label); font-weight:600; color:var(--c-text-secondary) }
+.facts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--sm) }
+[data-view="360"] .facts { grid-template-columns:minmax(0,1fr) }
+.fact { display:grid; gap:var(--xxs); min-width:0 }
+.fact b { font:600 var(--base)/1.4 var(--mono); color:var(--c-text-heading) }
+.bar-fill { display:grid; gap:var(--xxs) }
+.rail { display:flex; align-items:center; gap:0 }
+.rail i { flex:none; width:var(--sm); height:var(--sm); border:2px solid var(--c-text-primary); border-radius:50%; background:var(--c-text-primary) }
+.rail i.end { border-color:var(--c-danger-text); background:none }
+.rail span { flex:1; border-bottom:1px dashed var(--c-text-secondary) }
+.rail-dates { display:flex; justify-content:space-between; gap:var(--sm); font:600 var(--fs-xs)/1.4 var(--mono); color:var(--c-text-heading) }
+.chart { display:grid; gap:var(--xs) }
+.chart svg { display:block; width:100%; height:64px; overflow:visible }
+.chart .grid-line { stroke:var(--c-border); stroke-width:1; vector-effect:non-scaling-stroke }
+.chart .fact-line { fill:none; stroke:var(--c-text-primary); stroke-width:2; vector-effect:non-scaling-stroke }
+.chart .proj { fill:none; stroke:var(--c-text-secondary); stroke-width:2; stroke-dasharray:4 4; vector-effect:non-scaling-stroke }
+.chart .proj[data-crossing="true"] { stroke:var(--c-danger-text) }
+.verdict { display:flex; gap:var(--sm); align-items:start; padding:var(--sm) var(--md); border-radius:var(--r-lg); background:var(--c-bg-card); border:1px solid var(--c-border) }
+.verdict svg { flex:none; margin-top:var(--xxs); color:var(--status,var(--c-text-secondary)) }
+.verdict p:first-child { font-weight:600; color:var(--c-text-heading) }
+.verdict[data-tone="risk"] { --status:var(--c-danger-text); background:var(--c-danger-bg); border-color:var(--c-danger-border) }
+.verdict[data-tone="warn"] { --status:var(--c-warning-text); background:var(--c-warning-bg); border-color:var(--c-warning) }
+.verdict[data-tone="check"] { --status:var(--c-success-text) }
+.pay-actions { display:flex; flex-wrap:wrap; gap:var(--sm); justify-content:flex-end }
+[data-view="360"] .pay-actions { display:grid; grid-template-columns:minmax(0,1fr) }
+.wallet { margin-top:var(--sm); display:flex; flex-wrap:wrap; justify-content:space-between; gap:var(--xs) var(--sm); padding:var(--sm) var(--md); border-radius:var(--r-lg); background:var(--c-bg-card); border:1px solid var(--c-border-light); font-size:var(--label) }
+.wallet b { font:600 var(--base)/1.4 var(--mono); color:var(--c-text-heading) }
+.notes { margin-top:var(--sm); padding-top:var(--sm); border-top:1px dashed var(--c-dashed); display:grid; gap:var(--xs) }
+.expand { margin-top:var(--md); padding-top:var(--md); border-top:1px dashed var(--c-dashed); display:grid; gap:var(--sm) }
+.cmd { font:var(--fs-xs)/1.4 var(--mono); color:var(--c-text-secondary); background:var(--c-bg-inset); padding:var(--xs) var(--sm); border-radius:var(--r-md); word-break:break-all }
+.subrows { margin-top:var(--md); display:grid; gap:var(--xs) }
+.subrow { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--sm); padding:var(--sm) var(--md); border-radius:var(--r-lg); background:var(--c-bg-card); border:1px solid var(--c-border-light); font-size:var(--label) }
+.subrow b { font-family:var(--mono) }
+
+/* Компактная карточка: только главное, кнопок нет (кроме «не настроено») */
+.card[data-alert="warn"] { border-color:var(--c-warning); box-shadow:inset 3px 0 0 var(--c-warning) }
+.card[data-alert="risk"] { border-color:var(--c-danger-border); box-shadow:inset 3px 0 0 var(--c-danger) }
+.card-toggle { all:unset; box-sizing:border-box; display:flex; align-items:center; gap:var(--sm); width:100%; min-height:40px; cursor:pointer; border-radius:var(--r-md) }
+.card-toggle:focus-visible { outline:2px solid var(--c-accent); outline-offset:2px; box-shadow:var(--shadow-focus) }
+.card-toggle .chev-i { flex:none; width:32px; display:grid; place-items:center; color:var(--c-text-muted) }
+.c-line { margin-top:var(--xs); font:600 var(--label)/1.5 var(--mono); color:var(--c-text-heading) }
+.c-line span[data-tone="warn"] { color:var(--c-warning-text) } .c-line span[data-tone="risk"] { color:var(--c-danger-text) }
+.c-line i { font-style:normal; color:var(--c-text-muted); padding:0 var(--xs) }
+.c-tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(88px,1fr)); gap:var(--xs); margin-top:var(--sm) }
+.c-tile { min-width:0; padding:var(--xs) var(--sm); border-radius:var(--r-md); background:var(--c-bg-card); border:1px solid var(--c-border-light); display:grid; gap:0 }
+.c-tile span { font-size:var(--fs-xs); color:var(--c-text-secondary) }
+.c-tile b { font:600 var(--base)/1.4 var(--mono); color:var(--c-text-heading) }
+.c-tile[data-tone="warn"] { background:var(--c-warning-bg); border-color:var(--c-warning) } .c-tile[data-tone="warn"] b { color:var(--c-warning-text) }
+.c-tile[data-tone="risk"] { background:var(--c-danger-bg); border-color:var(--c-danger-border) } .c-tile[data-tone="risk"] b { color:var(--c-danger-text) }
+.c-alert { margin-top:var(--sm); display:flex; gap:var(--xs); align-items:start; font-size:var(--label); font-weight:600; color:var(--c-text-heading) }
+.c-alert svg { flex:none; margin-top:var(--xxs); width:14px; height:14px; color:var(--status,var(--c-text-secondary)) }
+.c-alert[data-tone="risk"] { --status:var(--c-danger-text) } .c-alert[data-tone="warn"] { --status:var(--c-warning-text) }
+.c-alert[data-tone="info"] { font-weight:400; color:var(--c-text-secondary) }
+.c-cta { margin-top:var(--sm); display:flex; justify-content:space-between; align-items:center; gap:var(--sm); flex-wrap:wrap }
+[data-view="360"] .c-cta .btn { width:100% }
+
+/* Гибрид: полоски (окна, лимит с риской темпа) + строка подписанных чисел */
+.hb { display:grid; grid-template-columns:auto minmax(var(--xxl),1fr) auto; gap:var(--xs) var(--sm); align-items:center; margin-top:var(--sm); font-size:var(--fs-xs) }
+.hb-row { display:contents }
+.hb-row > span:first-child { color:var(--c-text-secondary); white-space:nowrap }
+.hb-row strong { font:700 var(--fs-xs)/1 var(--mono); text-align:right; white-space:nowrap }
+.hb-row[data-tone="warn"] strong { color:var(--c-warning-text) } .hb-row[data-tone="risk"] strong { color:var(--c-danger-text) }
+.hb-row[data-tone="warn"] .track i { background:var(--c-warning) } .hb-row[data-tone="risk"] .track i { background:var(--c-danger) }
+.hb-row .track { position:relative; overflow:visible; height:8px }
+.hb-row .track i { border-radius:var(--xs) }
+.tick { position:absolute; top:-3px; bottom:-3px; width:2px; margin-left:-1px; border-radius:var(--xxs); background:var(--c-text-heading) }
+.hb-facts { display:flex; flex-wrap:wrap; gap:var(--xxs) var(--md); margin-top:var(--xs); font-size:var(--fs-xs); color:var(--c-text-secondary) }
+.hb-facts b { font:600 var(--label)/1.4 var(--mono); color:var(--c-text-heading); margin-left:var(--xs) }
+.hb-facts [data-tone="warn"] b { color:var(--c-warning-text) } .hb-facts [data-tone="risk"] b { color:var(--c-danger-text) }
+.hb-key { display:flex; align-items:center; gap:var(--xs); font-size:var(--fs-xs); color:var(--c-text-muted) }
+.hb-key i { display:inline-block; width:2px; height:10px; border-radius:var(--xxs); background:var(--c-text-heading) }
+
+/* Notice / пусто / скелет */
+.notice { display:grid; gap:var(--sm); justify-items:start; padding:var(--md) var(--lg); border-radius:var(--r-xl); border:1px solid var(--c-border); background:var(--c-bg-card) }
+.notice[data-tone="risk"] { background:var(--c-danger-bg); border-color:var(--c-danger-border) }
+.notice[data-tone="warn"] { background:var(--c-warning-bg); border-color:var(--c-warning) }
+.notice[data-tone="info"] { background:var(--c-info-bg); border-color:var(--c-info) }
+.notice ul { padding-left:var(--lg); display:grid; gap:var(--xxs) }
+.skel { height:var(--md); border-radius:var(--r-sm); background:var(--c-bg-selected) }
+.stack { display:grid; gap:var(--sm) }
+
+/* Контролы кита: Button / Input / Select / Toggle / RadioCard */
+.btn { display:inline-flex; align-items:center; justify-content:center; gap:var(--sm); min-height:40px; min-width:40px; padding:var(--sm) var(--lg); border:1px solid transparent; border-radius:var(--r-xl); background:var(--c-bg-panel); color:var(--c-text-heading); font-size:var(--field); font-weight:600 }
+.btn.sm { min-height:32px; padding:var(--xs) var(--md); font-size:var(--base) }
+.btn.ghost { border-color:var(--c-border); background:transparent }
+.btn.ghost:hover:not(:disabled),.btn.secondary:hover:not(:disabled) { background:var(--c-bg-selected) }
+.btn.primary { background:var(--c-accent); color:var(--c-on-accent) }
+.btn.primary:hover:not(:disabled) { box-shadow:var(--shadow-button) }
+.btn.danger { background:var(--c-danger); color:var(--c-on-accent) }
+.btn.remove { color:var(--c-danger-text) }
+.btn.icon { padding:var(--sm) }
+.btn svg,.verdict svg { width:14px; height:14px }
+input,select { width:100%; min-width:0; min-height:40px; padding:var(--sm) var(--md); border:1px solid var(--c-border); border-radius:var(--r-xl); background:var(--c-bg-white); font-size:var(--field) }
+.field { display:grid; gap:var(--xs); min-width:0 }
+.field > .label { font-size:var(--label); font-weight:600; color:var(--c-text-secondary); text-transform:uppercase; letter-spacing:.05em }
+.pair { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--sm); align-items:end }
+.money { grid-template-columns:minmax(0,1fr) 96px }
+body[data-narrow="true"] .pair:not(.money) { grid-template-columns:minmax(0,1fr) }
+.radios { display:grid; gap:var(--sm) }
+.radio-card { display:grid; grid-template-columns:auto minmax(0,1fr); gap:var(--xxs) var(--md); align-items:start; padding:var(--md); border:1px solid var(--c-border); border-radius:var(--r-xl); background:var(--c-bg-white); cursor:pointer }
+.radio-card input { width:auto; min-height:0; margin:var(--xxs) 0 0; accent-color:var(--c-accent) }
+.radio-card:has(input:checked) { border-color:var(--c-accent); background:var(--c-bg-card) }
+.radio-card:has(input:disabled) { cursor:not-allowed; opacity:.6 }
+.radio-card span { grid-column:2 }
+.radio-card b { color:var(--c-text-heading) }
+.toggle { min-height:40px; width:100%; display:flex; align-items:center; justify-content:space-between; gap:var(--sm); text-align:left }
+.switch { flex:none; position:relative; width:42px; height:25px; border-radius:var(--r-full); background:var(--c-track) }
+.switch::before { content:''; position:absolute; inset:3px auto 3px 3px; aspect-ratio:1; background:var(--c-on-dark); border-radius:50%; box-shadow:var(--shadow-thumb) }
+[aria-checked="true"] .switch { background:var(--c-accent) }
+[aria-checked="true"] .switch::before { inset-inline:auto 3px }
+
+/* Диалог (Modal / шторка на мобиле) */
+dialog { padding:0; border:0; width:var(--form); max-width:calc(100% - var(--xxl)); max-height:calc(100dvh - var(--xxl)); overflow:hidden; color:var(--c-text-primary); background:var(--c-bg-main); border-radius:var(--r-modal); box-shadow:var(--shadow-modal) }
+dialog#confirm { width:var(--confirm) }
+dialog::backdrop { background:var(--c-overlay) }
+dialog[open] { display:flex; flex-direction:column }
+.dlg-head,.dlg-foot { flex:none; padding:var(--lg) 28px }
+.dlg-head { display:flex; justify-content:space-between; align-items:start; gap:var(--sm); padding-bottom:var(--sm) }
+.dlg-body { padding:var(--xs) 28px var(--xl); overflow-y:auto; min-height:0; overscroll-behavior:contain; display:grid; gap:var(--md) }
+.dlg-foot { border-top:1px solid var(--c-border-light); display:grid; gap:var(--sm) }
+.actions { display:grid; grid-template-columns:1fr 1.5fr; gap:var(--sm) }
+.steps { display:flex; gap:var(--sm); font-size:var(--label); font-weight:600; color:var(--c-text-muted) }
+.steps [aria-current] { color:var(--c-accent) }
+.dlg-more { display:flex; flex-wrap:wrap; gap:var(--sm) }
+body[data-sheet="true"] dialog { margin:auto auto 0; max-width:min(var(--window),100%); width:var(--window); max-height:92dvh; border-radius:var(--r-sheet) var(--r-sheet) 0 0; box-shadow:var(--shadow-sheet) }
+body[data-sheet="true"] .dlg-head,body[data-sheet="true"] .dlg-body,body[data-sheet="true"] .dlg-foot { padding-inline:18px }
+body[data-sheet="true"] .actions,body[data-sheet="true"] .dlg-more { grid-template-columns:minmax(0,1fr); display:grid }
+@media (max-width:600px) {
+  [data-view] { --pad:18px; width:100%; border-radius:var(--r-sheet) var(--r-sheet) 0 0 }
+  .grid,.facts { grid-template-columns:minmax(0,1fr) }
+  .pay-actions { display:grid; grid-template-columns:minmax(0,1fr) }
+}
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>Одна карточка провайдера · макет</h1>
+  <p class="meta">Вкладка «Расход» без полосы «Планы провайдеров»: всё про провайдера — в его карточке, настройка — один диалог в два шага.</p>
+  <div class="controls">
+    <label>Карточки <select id="density">
+      <option value="compact">Компактно (свёрнуты)</option>
+      <option value="full">Развёрнуто</option>
+    </select></label>
+    <label>Вариант компактной <select id="compact-variant">
+      <option value="h">Г · Гибрид (рек.)</option>
+      <option value="b">Б · Плитки</option>
+      <option value="a">А · Строка</option>
+      <option value="c">В · Шкалы</option>
+    </select></label>
+    <label>Кейс <select id="case">
+      <option value="all">Обзор · все провайдеры</option>
+      <option value="1">1 · Claude с окнами</option>
+      <option value="2">2 · Подписка не-Claude</option>
+      <option value="3">3 · По расходу: лимит и прогноз</option>
+      <option value="4">4 · Не настроено</option>
+      <option value="5">5 · Кошелёк от сервера</option>
+      <option value="6">6 · Ручной остаток и 409</option>
+      <option value="7">7 · Мобила 360</option>
+      <option value="orphan">+ План без карточки</option>
+      <option value="403">+ Не админ (403)</option>
+    </select></label>
+    <label>Тема <select id="theme-pick"><option value="light">Светлая</option><option value="dark">Тёмная</option></select></label>
+    <label>Экран <select id="view"><option>1280</option><option>601</option><option>360</option></select></label>
+    <label>Данные <select id="load">
+      <option value="ok">Загружено</option>
+      <option value="loading">Загрузка</option>
+      <option value="usage-err">Ошибка квот (/usage)</option>
+      <option value="plans-err">Ошибка планов</option>
+      <option value="billing-err">Ошибка настроек оплаты</option>
+    </select></label>
+    <label>Ответ сервера при сохранении <select id="server">
+      <option value="ok">200 · сохранено</option>
+      <option value="409">409 · billing_conflict</option>
+      <option value="net">Сеть недоступна</option>
+    </select></label>
+    <label>Развилка 1: несколько аккаунтов <select id="fork-account">
+      <option value="provider">Одна карточка провайдера (рек.)</option>
+      <option value="account">Карточка на аккаунт</option>
+    </select></label>
+    <label>Развилка 3: вход в настройку <select id="fork-entry">
+      <option value="none">Без кнопок: настройка из карточки (рек.)</option>
+      <option value="head">Кнопка «Оплата провайдеров» в шапке</option>
+      <option value="chips">Чипы «Все провайдеры»</option>
+    </select></label>
+    <label>Развилка 6: «Оплачено» и «Удалить» <select id="fork-actions">
+      <option value="card">«Оплачено» на карточке (рек.)</option>
+      <option value="dialog">Всё в диалоге</option>
+    </select></label>
+  </div>
+  <div class="case-note" id="case-note" aria-live="polite"></div>
+</header>
+<main id="screen" data-view="1280" aria-label="Предпросмотр окна «Модели и расход»"></main>
+<dialog id="setup" aria-labelledby="setup-title"></dialog>
+<dialog id="confirm" aria-labelledby="confirm-title"></dialog>
+<p id="announcer" class="sr" role="status"></p>
+<script>
+const $=s=>document.querySelector(s);
+const h=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ICONS={
+  chev:'<path d="m9 18 6-6-6-6"/>', x:'<path d="M18 6 6 18M6 6l12 12"/>',
+  check:'<path d="M20 6 9 17l-5-5"/>', alert:'<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
+  info:'<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>', wallet:'<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+  settings:'<path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 7 19.4a1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3.6 15H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 9 4.6V4a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'
+};
+const icon=(n,s=14)=>`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
+const verdictIcon={risk:'alert',warn:'alert',check:'check',info:'info'};
+
+/* ===== Данные провайдеров (вымышленные, формой как в API) ===== */
+const P={
+  claudeMax:{key:'claude-max',name:'Claude · основной (Max 20×)',dot:'ok',fresh:'1 мин назад',pills:[['Тариф: Max 20×'],['Opus доступен','check']],
+    windows:[['5 часов',42,'ok','сброс через 2 ч 14 мин'],['Неделя',68,'warn','сброс в пн 09:00'],['Неделя · Opus',31,'ok','сброс в пн 09:00']],
+    pay:{mode:'subscription',kind:'subscription',unitLabel:'квота',date:'18 дек',amount:'$200',period:'в месяц',renew:true,util:'61%',chart:true,
+      verdict:['check','Тариф окупается','Средняя загрузка 61%; недельное окно упиралось в потолок 2 раза за 30 дней. Основание: 4 закрытых периода, график текущего окна.']},
+    expand:{cmd:'claude setup-token --profile main',link:'Кабинет Anthropic'}},
+  claudePro:{key:'claude-pro',name:'Claude · ночные задачи (Pro)',dot:'ok',fresh:'3 мин назад',pills:[['Тариф: Pro']],
+    windows:[['5 часов',9,'ok','сброс через 4 ч 40 мин'],['Неделя',14,'ok','сброс в чт 12:00']],
+    pay:{mode:'none-plan',kind:'subscription'}},
+  glm:{key:'zai',name:'GLM Coding Plan · z.ai',dot:'warn',fresh:'12 мин назад',pills:[['Подписка'],['Лимит ближе к концу','warn']],
+    windows:[['5 часов · запросы',55,'ok','сброс через 1 ч 05 мин']],
+    pay:{mode:'subscription',kind:'provider',date:'3 янв',amount:'$30',period:'в месяц',renew:true,
+      limit:'60 млн токенов',used:'38 млн',usedPct:63,remainingManual:'22 млн',asOf:'1 дек',
+      rail:['27 дек','кончится лимит','3 янв','оплата'],
+      verdict:['risk','Лимит кончится за 7 дней до оплаты','Расход 1,9 млн/день за последние 7 дней; к 27 дек выберете 60 млн. Основание: остаток 22 млн на 1 дек и средний расход.']},
+    notes:['Модель glm-4.6-air не отвечает 2 ч — ход переходит на glm-4.6']},
+  deepseek:{key:'deepseek',name:'DeepSeek',dot:'warn',fresh:'2 мин назад',pills:[['По расходу'],['дёшево','check']],
+    windows:[],
+    accounts:[['основной ключ','$9,10','за 7 дней'],['ночные задачи','$11,20','за 7 дней']],
+    pay:{mode:'usage',kind:'provider',source:'limit',limit:'$50',since:'1 дек',spent:'$35,80',remaining:'$14,20',usedPct:72,
+      rail:['сегодня','4 дек','≈ 9 дек','лимит исчерпан'],
+      verdict:['warn','Лимит кончится примерно 9 дек','Средний расход $2,90/день за 4 дня; остаётся $14,20 из $50. Основание: лимит с 1 дек и расход по ходам.']}},
+  kimi:{key:'kimi',name:'Kimi · Moonshot',dot:'off',fresh:'5 мин назад',pills:[['Подключён']],windows:[],
+    pay:{mode:'none',kind:'provider'}},
+  deepseekWallet:{key:'deepseek',name:'DeepSeek',dot:'ok',fresh:'2 мин назад',pills:[['По расходу']],windows:[],
+    pay:{mode:'usage',kind:'provider',source:'balance',remaining:'$23,10',usedPct:null,
+      rail:['сегодня','4 дек','≈ 12 янв','баланс кончится'],
+      verdict:['check','Баланса хватит больше чем на месяц','Средний расход $0,62/день; баланс $23,10 по данным провайдера. Основание: кошелёк провайдера, 3 мин назад.']},
+    wallet:{sum:'$23,10',fresh:'3 мин назад',note:'Идёт в остаток: режим «по расходу», источник — баланс провайдера'}},
+  openrouterSub:{key:'openrouter',name:'OpenRouter',dot:'ok',fresh:'4 мин назад',pills:[['Подписка']],windows:[],
+    pay:{mode:'subscription',kind:'provider',date:'20 дек',amount:'$20',period:'в месяц',renew:false,limit:'$20 кредитов',used:'$6,40',usedPct:32,
+      verdict:['check','Укладываетесь в лимит','Израсходовано 32% к середине периода. Основание: расход по ходам за 14 дней.']},
+    wallet:{sum:'$41,70',fresh:'4 мин назад',note:'Кошелёк провайдера — не остаток подписки: при подписке в план не идёт'}},
+  mistral:{key:'mistral',name:'Mistral',dot:'ok',fresh:'7 мин назад',pills:[['По расходу'],['ручной остаток','info']],windows:[],
+    pay:{mode:'usage',kind:'provider',source:'manual',remaining:'$8,00',asOf:'28 ноя',stale:true,
+      rail:['28 ноя','остаток $8,00','≈ 11 дек','кончится'],
+      verdict:['warn','Остаток мог устареть','Зафиксирован 6 дней назад; с тех пор потрачено ≈ $3,10 по ходам. Основание: ручной остаток на 28 ноя и расход по ходам.']}},
+  orphanKey:{key:'moonshot-legacy',name:'moonshot-legacy',dot:'off',fresh:'',ghost:true,pills:[['Выбыл из каталога','warn']],windows:[],
+    pay:{mode:'subscription',kind:'provider',readonly:true,date:'12 дек',amount:'$15',period:'в месяц',
+      verdict:['info','Провайдера больше нет в каталоге','План сохранён с историей. Изменить нельзя — только удалить.']}},
+  orphanSnap:{key:'claude-team',name:'Claude · команда (Team)',dot:'off',fresh:'',ghost:true,pills:[['Нет снимков квоты']],windows:[],
+    pay:{mode:'subscription',kind:'subscription',date:'25 дек',amount:'$150',period:'в месяц',renew:true,
+      verdict:['info','Окна квоты пока не пришли','Дата и сумма оплаты работают; вердикт по загрузке появится после первого снимка.']}}
+};
+
+/* Свёрнутый вид: 2–3 ключевых числа оплаты + один сигнал. Окно квоты добавляется само — самое загруженное.
+   Сигнал: risk — окно ≥ 90%, лимит/остаток кончится до оплаты, оплата просрочена;
+           warn — окно ≥ 80%, исчерпание ≤ 7 дней, оплата ≤ 3 дней, ручной остаток старше 5 дней;
+           info — нейтральное (нет снимков, выбыл из каталога). Ровно один сигнал — самый тяжёлый. */
+const COMPACT={
+  claudeMax:{m:[['Оплата','18 дек'],['Сумма','$200/мес']]},
+  claudePro:{m:[],cta:'Задать план',ctaText:'План не задан'},
+  glm:{m:[['Лимит','38 / 60 млн','warn'],['Оплата','3 янв']],bar:['Лимит',63,'warn',45,'38 / 60 млн'],alert:['risk','Лимит кончится 27 дек — за 7 дней до оплаты']},
+  deepseek:{m:[['Остаток','$14,20','warn'],['Хватит до','≈ 9 дек','warn']],bar:['Лимит $50',72,'warn',null,'$35,80 / $50'],alert:['warn','Лимит кончится через ~5 дней']},
+  kimi:{m:[],cta:'Настроить оплату',ctaText:'Оплата не настроена',primary:true},
+  deepseekWallet:{m:[['Баланс','$23,10'],['Хватит до','≈ 12 янв']]},
+  openrouterSub:{m:[['Лимит','32%'],['Оплата','20 дек']],bar:['Лимит $20',32,'ok',50,'$6,40 / $20']},
+  mistral:{m:[['Остаток','$8,00','warn'],['Хватит до','≈ 11 дек']],alert:['warn','Остаток устарел: вводили 6 дней назад']},
+  orphanKey:{m:[['Оплата','12 дек'],['Сумма','$15/мес']],alert:['info','Выбыл из каталога — только чтение']},
+  orphanSnap:{m:[['Оплата','25 дек'],['Сумма','$150/мес']],alert:['info','Окна квоты пока не пришли']},
+  claudeCrit:{m:[['Оплата','через 2 дня','warn'],['Сумма','$100/мес']],alert:['risk','Окно 5 часов почти исчерпано: 94%']}
+};
+P.claudeCrit={key:'claude-max5',name:'Claude · рабочий (Max 5×)',dot:'warn',fresh:'1 мин назад',pills:[['Тариф: Max 5×']],
+  windows:[['5 часов',94,'risk','сброс через 38 мин'],['Неделя',57,'ok','сброс в ср 10:00']],
+  pay:{mode:'subscription',kind:'subscription',date:'6 дек',amount:'$100',period:'в месяц',renew:true,util:'83%',chart:true,
+    verdict:['warn','Оплата через 2 дня, окна на пределе','Окно 5 часов на 94%; средняя загрузка 83% — тариф используется почти полностью. Основание: 3 закрытых периода.']},
+  expand:{cmd:'claude setup-token --profile work',link:'Кабинет Anthropic'}};
+const TONE_RANK={risk:3,warn:2,info:1};
+function topWindow(p){ if(!p.windows.length) return null; const w=[...p.windows].sort((a,b)=>b[1]-a[1])[0]; return [w[0],w[1]+'%',w[1]>=90?'risk':w[1]>=80?'warn':'']; }
+function compactSignal(id,p,admin){
+  const load=$('#load').value, c=COMPACT[id.replace(/-2$/,'')]||{m:[]};
+  const cands=[];
+  if(load==='usage-err'&&p.windows.length) cands.push(['warn','Квоты не обновились — снимок '+p.fresh]);
+  // Сбой запроса — один на всех: в карточке нейтрально, тревога — общим Notice над сеткой
+  if(admin&&load==='plans-err') cands.push(['info','Оплата не загрузилась']);
+  if(admin&&load==='billing-err'&&p.pay.kind==='provider') cands.push(['info','Модель оплаты не загрузилась']);
+  const planKnown=admin&&load!=='plans-err'&&!(load==='billing-err'&&p.pay.kind==='provider');
+  const tw=topWindow(p); if(tw&&tw[2]&&!(planKnown&&c.alert)) cands.push([tw[2],`Окно «${tw[0]}» на ${tw[1]}`]);
+  if(planKnown&&c.alert) cands.push(c.alert);
+  return cands.sort((a,b)=>TONE_RANK[b[0]]-TONE_RANK[a[0]])[0]||null;
+}
+function compactHtml(id,p,admin){
+  const v=$('#compact-variant').value, c=COMPACT[id.replace(/-2$/,'')]||{m:[]}, load=$('#load').value;
+  const tw=topWindow(p), payOk=admin&&!['plans-err'].includes(load)&&!(load==='billing-err'&&p.pay.kind==='provider');
+  const metrics=[...(tw?[tw]:[]),...(payOk?c.m:[])];
+  const sig=compactSignal(id,p,admin);
+  const alertTone=sig&&sig[0]!=='info'?sig[0]:'';
+  let body='';
+  if(v==='a') body=metrics.length?`<p class="c-line">${metrics.map(([l,val,t])=>`<span ${t?`data-tone="${t}"`:''}>${h(l)} ${h(val)}</span>`).join('<i>·</i>')}</p>`:'';
+  else if(v==='h'){
+    // Гибрид: до двух полосок (лимит плана важнее второго окна) + строка подписанных чисел
+    const planBar=payOk&&c.bar?c.bar:null;
+    const wins=p.windows.slice().sort((a,b)=>b[1]-a[1]).slice(0,planBar?1:2).map(w=>[w[0],w[1],w[1]>=90?'risk':w[1]>=80?'warn':'ok',null,w[1]+'%']);
+    const bars=[...wins,...(planBar?[planBar]:[])].sort((a,b)=>b[1]-a[1]);
+    const facts=payOk?c.m.filter(([l])=>!/Лимит/.test(l)):[];
+    body=(bars.length?`<div class="hb">${bars.map(([n,val,t,tick,txt])=>`<div class="hb-row" data-tone="${t}"><span>${h(n)}</span><div class="track" role="progressbar" aria-label="${h(n)}${tick!=null?`, прошло ${tick}% периода`:''}" aria-valuenow="${val}" aria-valuemin="0" aria-valuemax="100"><i style="width:${val}%"></i>${tick!=null?`<span class="tick" style="left:${tick}%" aria-hidden="true"></span>`:''}</div><strong>${h(txt||val+'%')}</strong></div>`).join('')}</div>`:'')
+      +(facts.length?`<p class="hb-facts">${facts.map(([l,val,t])=>`<span ${t?`data-tone="${t}"`:''}>${h(l)}<b>${h(val)}</b></span>`).join('')}</p>`:'');
+  }
+  else if(v==='b') body=metrics.length?`<div class="c-tiles">${metrics.map(([l,val,t])=>`<div class="c-tile" ${t?`data-tone="${t}"`:''}><span>${h(l)}</span><b>${h(val)}</b></div>`).join('')}</div>`:'';
+  else {
+    const bars=[...p.windows.slice().sort((a,b)=>b[1]-a[1]).slice(0,2).map(w=>[w[0],w[1],w[1]>=90?'risk':w[1]>=80?'warn':'ok']),...(payOk&&c.bar?[c.bar]:[])].slice(0,2);
+    const rest=payOk?c.m.filter(([l])=>!/Лимит/.test(l)):[];
+    body=(bars.length?`<div class="windows">${bars.map(([n,val,t])=>`<div class="qw" data-tone="${t}"><span>${h(n)}</span><div class="track"><i style="width:${val}%"></i></div><strong>${val}%</strong></div>`).join('')}</div>`:'')
+      +(rest.length?`<p class="c-line">${rest.map(([l,val,t])=>`<span ${t?`data-tone="${t}"`:''}>${h(l)} ${h(val)}</span>`).join('<i>·</i>')}</p>`:'');
+  }
+  const cta=admin&&c.cta&&load!=='plans-err'&&!(load==='billing-err'&&p.pay.kind==='provider')?`<div class="c-cta"><span class="meta">${h(c.ctaText)}</span><button class="btn ${c.primary?'primary':'ghost'} sm" data-act="setup" data-id="${id}">${c.primary?icon('settings'):''}${h(c.cta)}</button></div>`:'';
+  return `<article class="card" ${p.ghost?'data-tone="ghost"':''} ${alertTone?`data-alert="${alertTone}"`:''} aria-labelledby="n-${id}">
+    <button class="card-toggle" aria-expanded="false" data-act="exp" data-id="${id}" aria-label="${h(p.name)}${sig?'. '+h(sig[1]):''}. Развернуть"><span class="dot" data-tone="${alertTone==='risk'?'risk':alertTone==='warn'?'warn':p.dot==='ok'?'':'off'}"></span><span class="card-name" id="n-${id}">${h(p.name)}</span>${p.fresh?`<span class="fresh">${h(p.fresh)}</span>`:''}<span class="chev-i">${icon('chev')}</span></button>
+    ${body}
+    ${sig?`<p class="c-alert" data-tone="${sig[0]}">${icon(verdictIcon[sig[0]])}<span>${h(sig[1])}</span></p>`:''}
+    ${cta}
+  </article>`;
+}
+
+/* Кейсы: что на экране и что объяснить */
+const CASES={
+  'all':{cards:['claudeCrit','claudeMax','glm','deepseek','mistral','openrouterSub','kimi','claudePro','orphanKey'],note:'<b>Обзор.</b> Все провайдеры в компактном виде — так вкладка выглядит по умолчанию. Тревожные карточки видно сразу: цветная кромка, цветная полоска или число и одна строка сигнала. В гибриде на полоске лимита стоит риска «сколько прошло периода». Кнопки есть только у ненастроенных. Нажмите на заголовок карточки — она развернётся во всю секцию оплаты с действиями.'},
+  '1':{cards:['claudeMax','claudePro'],note:'<b>Кейс 1.</b> Подписка Claude: окна квоты наверху, ниже — секция оплаты из QuotaPlanBlock: дата, сумма, средняя загрузка, график окна, вердикт с основанием. Второй аккаунт без плана: «План не задан» и «Задать план».',open:'claudeMax'},
+  '2':{cards:['glm','openrouterSub'],note:'<b>Кейс 2.</b> Подписка не-Claude: дата и сумма, лимит за период и прогноз, когда он кончится относительно даты оплаты. Ручной остаток показан с датой фиксации.',open:'glm'},
+  '3':{cards:['deepseek'],note:'<b>Кейс 3.</b> По расходу: даты оплаты нет; лимит с даты начала, остаток и прогноз исчерпания.',fork:'account',open:'deepseek'},
+  '4':{cards:['kimi'],note:'<b>Кейс 4.</b> Модель оплаты не выбрана: в карточке одна кнопка «Настроить оплату». Неподключённые провайдеры карточки не имеют — их настраивают через вход ленты (развилка 3).',fork:'entry',open:'kimi'},
+  '5':{cards:['deepseekWallet','openrouterSub'],note:'<b>Кейс 5.</b> Кошелёк от сервера: строка кошелька отдельно от условий. В режиме «по расходу» он и есть остаток; при подписке кошелёк в план не идёт и подписан так прямо. В диалоге поля ручного остатка выключены.',open:'deepseekWallet',dialog:'deepseekWallet'},
+  '6':{cards:['mistral'],note:'<b>Кейс 6.</b> Ручной остаток с датой фиксации; устаревший — с предупреждением. Пульт «Ответ сервера» выставлен на 409: сохраните в диалоге или нажмите «Оплачено» — увидите billing_conflict без записи.',open:'mistral',server:'409'},
+  '7':{cards:['claudeMax','deepseek'],note:'<b>Кейс 7.</b> Мобила 360: одна колонка, кнопки на всю ширину, диалог — шторка снизу. Переключите «Данные»: загрузка, ошибки каждого из трёх запросов. Тему — пультом.',view:'360'},
+  'orphan':{cards:['orphanKey','orphanSnap'],note:'<b>План без карточки (развилка 2).</b> Рекомендую карточку-заглушку в той же сетке, пунктиром: выбывший ключ — только чтение и «Удалить план»; подписка без снимков — дата и сумма без вердикта по загрузке. Альтернатива — свернуть такие планы в строку «Ещё 2 плана без данных» внизу ленты.',open:'orphanKey'},
+  '403':{cards:['claudeMax','deepseek'],note:'<b>Не админ.</b> Окна квоты видны, секция оплаты, кошелёк и кнопки настройки скрыты целиком — без заглушек «нет доступа». До ответа о роли запросов планов нет.',admin:false}
+};
+
+const state={case:'all',open:{},exp:{},admin:true};
+
+/* ===== Карточка ===== */
+function windowsHtml(p){
+  if(!p.windows.length) return '';
+  return `<div class="windows">${p.windows.map(([n,v,t,r])=>`<div class="qw" data-tone="${t}"><span>${h(n)}</span><div class="track" role="progressbar" aria-label="${h(n)}" aria-valuenow="${v}" aria-valuemin="0" aria-valuemax="100"><i style="width:${v}%"></i></div><strong>${v}%</strong><span class="reset">${h(r)}</span></div>`).join('')}</div>`;
+}
+function verdictHtml([tone,title,basis]){
+  return `<div class="verdict" data-tone="${tone}">${icon(verdictIcon[tone])}<div><p>${h(title)}</p><p class="meta">${h(basis)}</p></div></div>`;
+}
+function chartHtml(){
+  return `<figure class="chart" style="margin:0"><figcaption class="meta">Текущее недельное окно: факт и прогноз до сброса</figcaption>
+  <svg viewBox="0 0 100 40" preserveAspectRatio="none" role="img" aria-label="Загрузка окна 68%, к сбросу прогноз 94%">
+    <line class="grid-line" x1="0" y1="4" x2="100" y2="4"/><line class="grid-line" x1="0" y1="36" x2="100" y2="36"/>
+    <polyline class="fact-line" points="0,36 12,31 25,27 38,22 52,15"/>
+    <polyline class="proj" points="52,15 76,9 100,6"/></svg>
+  <span class="muted">пн 09:00 · сейчас · сброс пн 09:00</span></figure>`;
+}
+function railHtml(r){ return `<div class="stack"><div class="rail" aria-hidden="true"><i></i><span></span><i class="end"></i></div><div class="rail-dates"><span>${h(r[0])}<br><small>${h(r[1])}</small></span><span style="text-align:right">${h(r[2])}<br><small>${h(r[3])}</small></span></div></div>`; }
+function usageBar(p){ return p.usedPct==null?'':`<div class="bar-fill" data-tone="${p.usedPct>70?'warn':'ok'}"><div class="track"><i style="width:${p.usedPct}%"></i></div></div>`; }
+
+function payHtml(p,id){
+  const pay=p.pay, load=$('#load').value, actionsOnCard=$('#fork-actions').value==='card';
+  if(load==='plans-err') return `<div class="pay"><div class="notice" data-tone="risk" role="alert"><strong>План не загрузился</strong><span class="meta">Окна квоты выше актуальны. Дату оплаты и прогноз покажем после повтора.</span><button class="btn ghost sm" data-act="retry">Повторить</button></div></div>`;
+  if(load==='billing-err' && pay.kind==='provider') return `<div class="pay"><div class="notice" data-tone="risk" role="alert"><strong>Не узнали модель оплаты</strong><span class="meta">Настройка недоступна, пока сервер не ответит. План не показываем, чтобы не перепутать режим.</span><button class="btn ghost sm" data-act="retry">Повторить</button></div></div>`;
+  if(pay.mode==='none') return `<div class="pay"><div class="pay-head"><span class="label">Оплата</span></div><p class="meta">Модель оплаты не выбрана — не знаем, когда платить и сколько осталось.</p><div class="pay-actions"><button class="btn primary" data-act="setup" data-id="${id}">${icon('settings')}Настроить оплату</button></div></div>`;
+  if(pay.mode==='none-plan') return `<div class="pay"><div class="pay-head"><span class="label">Оплата · подписка</span><span class="pill">План не задан</span></div><p class="meta">Задайте дату и сумму — покажем, окупается ли тариф.</p><div class="pay-actions"><button class="btn ghost" data-act="setup" data-id="${id}">Задать план</button></div></div>`;
+  const modeLabel=pay.mode==='subscription'?'подписка':'по расходу';
+  let facts='';
+  if(pay.mode==='subscription'){
+    facts=`<div class="facts"><div class="fact"><span class="meta">Следующая оплата</span><b>${h(pay.date)}</b></div><div class="fact"><span class="meta">Сумма</span><b>${h(pay.amount)} <small>${h(pay.period)}</small></b></div>
+      ${pay.util?`<div class="fact"><span class="meta">Средняя загрузка</span><b>${h(pay.util)}</b></div>`:''}
+      ${pay.limit?`<div class="fact"><span class="meta">Лимит за период</span><b>${h(pay.used)} из ${h(pay.limit)}</b></div>`:''}
+      ${pay.remainingManual?`<div class="fact"><span class="meta">Остаток · ручной</span><b>${h(pay.remainingManual)}</b><span class="muted">зафиксирован ${h(pay.asOf)}</span></div>`:''}
+      ${pay.renew!=null?`<div class="fact"><span class="meta">Продление</span><b>${pay.renew?'автоматически':'вручную'}</b></div>`:''}</div>`;
+  } else {
+    const src={limit:`Лимит ${pay.limit} с ${pay.since}`,balance:'Баланс провайдера',manual:'Ручной остаток'}[pay.source];
+    facts=`<div class="facts"><div class="fact"><span class="meta">Остаток</span><b>${h(pay.remaining)}</b>${pay.asOf?`<span class="muted" ${pay.stale?'style="color:var(--c-warning-text)"':''}>зафиксирован ${h(pay.asOf)}${pay.stale?' · 6 дней назад':''}</span>`:''}</div>
+      <div class="fact"><span class="meta">Откуда остаток</span><b style="font-family:var(--sans)">${h(src)}</b></div>
+      ${pay.spent?`<div class="fact"><span class="meta">Потрачено</span><b>${h(pay.spent)}</b></div>`:''}</div>`;
+  }
+  const acts=[];
+  if(!pay.readonly){
+    if(pay.mode==='subscription' && actionsOnCard) acts.push(`<button class="btn ghost" data-act="paid" data-id="${id}">Оплачено — новый период</button>`);
+    acts.push(`<button class="btn ghost" data-act="setup" data-id="${id}">${pay.mode==='subscription'?'Изменить план':'Изменить условия'}</button>`);
+  } else acts.push(`<button class="btn ghost remove" data-act="remove" data-id="${id}">Удалить план</button>`);
+  return `<div class="pay"><div class="pay-head"><span class="label">Оплата · ${modeLabel}</span>${pay.kind==='subscription'?'<span class="pill">квота</span>':''}</div>
+    ${facts}${usageBar(pay)}${pay.chart?chartHtml():''}${pay.rail?railHtml(pay.rail):''}${verdictHtml(pay.verdict)}
+    <div class="pay-actions">${acts.join('')}</div></div>`;
+}
+function walletHtml(p){
+  if(!p.wallet) return '';
+  return `<div class="wallet">${icon('wallet')}<span style="flex:1 1 auto">Кошелёк провайдера · <span class="muted">${h(p.wallet.fresh)}</span><br><span class="muted">${h(p.wallet.note)}</span></span><b>${h(p.wallet.sum)}</b></div>`;
+}
+function accountsHtml(p){
+  if(!p.accounts || $('#fork-account').value!=='provider') return '';
+  return `<div class="subrows" aria-label="Аккаунты провайдера">${p.accounts.map(([n,s,w])=>`<div class="subrow"><span>${h(n)} <span class="muted">· ${h(w)}</span></span><b>${h(s)}</b></div>`).join('')}<span class="muted">План и модель оплаты — общие на провайдера; расход — по ключам.</span></div>`;
+}
+function cardHtml(id,p,admin){
+  const compact=$('#density').value==='compact';
+  if(compact && !state.exp[id]) return compactHtml(id,p,admin);
+  const open=compact?true:!!state.open[id], usageErr=$('#load').value==='usage-err';
+  return `<article class="card" ${p.ghost?'data-tone="ghost"':''} aria-labelledby="n-${id}">
+    <div class="card-head"><span class="dot" data-tone="${p.dot==='ok'?'':p.dot==='warn'?'warn':'off'}"></span><h4 class="card-name" id="n-${id}">${h(p.name)}</h4>${p.fresh?`<span class="fresh">${h(p.fresh)}</span>`:''}
+      <button class="chev" aria-expanded="${open}" aria-controls="x-${id}" aria-label="${compact?'Свернуть':'Подробнее'}: ${h(p.name)}" data-act="${compact?'exp':'toggle'}" data-id="${id}">${icon('chev')}</button></div>
+    <div class="pills">${p.pills.map(([l,t])=>`<span class="pill" ${t?`data-tone="${t}"`:''}>${h(l)}</span>`).join('')}</div>
+    ${usageErr&&p.windows.length?`<p class="meta" style="margin-top:var(--md);color:var(--c-warning-text)">Окна квоты не обновились — показан снимок ${h(p.fresh)}</p>`:''}
+    ${windowsHtml(p)}${accountsHtml(p)}
+    ${admin?payHtml(p,id)+walletHtml(p):''}
+    ${p.notes?`<div class="notes">${p.notes.map(n=>`<span class="meta">${h(n)}</span>`).join('')}</div>`:''}
+    ${open?`<div class="expand" id="x-${id}">${p.expand?`<span class="meta">Команда входа для PowerShell</span><span class="cmd">${h(p.expand.cmd)}</span><a class="meta" href="#" style="color:var(--c-accent)">${h(p.expand.link)} ↗</a>`:'<span class="meta">Тренд расхода за 30 дней, кабинет провайдера и окна-счётчики живут здесь, как в текущей карточке.</span>'}</div>`:''}
+  </article>`;
+}
+function splitAccounts(id,p){
+  // Развилка 1, альтернатива: карточка на аккаунт, план — только на основном аккаунте
+  if(!p.accounts || $('#fork-account').value!=='account') return [[id,p]];
+  const main={...p,name:`${p.name} · ${p.accounts[0][0]}`,accounts:null};
+  const second={...p,name:`${p.name} · ${p.accounts[1][0]}`,accounts:null,wallet:null,
+    pay:{mode:'usage',kind:'provider',source:'limit',limit:p.pay.limit,since:p.pay.since,remaining:p.pay.remaining,verdict:['info','План общий с основным ключом','Модель оплаты и лимит заданы на провайдера; цифры здесь те же, что в карточке основного ключа.']}};
+  return [[id,main],[id+'-2',second]];
+}
+function skeleton(){ return `<article class="card" aria-busy="true"><div class="card-head"><span class="dot" data-tone="off"></span><span class="skel" style="width:40%"></span></div><div class="stack" style="margin-top:var(--md)"><span class="skel" style="width:80%;height:var(--sm)"></span><span class="skel" style="width:62%;height:var(--sm)"></span></div><div class="pay"><span class="skel" style="width:50%"></span><span class="skel" style="width:70%;height:var(--sm)"></span></div></article>`; }
+
+function render(){
+  const c=CASES[state.case], admin=c.admin!==false, load=$('#load').value, entry=$('#fork-entry').value;
+  $('#case-note').innerHTML=`<p>${c.note}</p>`+(c.fork==='account'?'<p class="fork meta">Развилка 1 переключается в пульте: одна карточка провайдера с подстроками ключей — или карточка на ключ с пометкой «план общий».</p>':'')+(c.fork==='entry'?'<p class="fork meta">Развилка 3 — в пульте. Рекомендую без кнопок: ненастроенный провайдер настраивается из своей карточки, неподключённый — после подключения. Альтернативы: кнопка «Оплата провайдеров» в шапке или ряд чипов «Все провайдеры».</p>':'');
+  const head=`<div class="lane-head"><h3>Расход</h3>${admin&&entry==='head'?`<div class="lane-actions"><button class="btn ghost sm" data-act="setup" data-id="pick">${icon('settings')}Оплата провайдеров</button></div>`:''}</div>`;
+  const chips=admin&&entry==='chips'?`<div class="chips" aria-label="Все провайдеры"><span class="chip">Claude · 2</span><span class="chip">DeepSeek</span><span class="chip">z.ai</span><button class="chip" data-off="true" data-act="setup" data-id="pick">Mistral · не подключён</button><button class="chip" data-off="true" data-act="setup" data-id="pick">Kimi · настроить</button></div>`:'';
+  let body;
+  if(load==='loading') body=`<div class="grid">${skeleton()}${skeleton()}</div><p class="sr">Загружаем квоты и планы</p>`;
+  else {
+    const cards=c.cards.flatMap(id=>splitAccounts(id,P[id])).map(([id,p])=>cardHtml(id,p,admin)).join('');
+    const usageNotice=load==='usage-err'?`<div class="notice" data-tone="warn" role="alert" style="margin-bottom:var(--sm)"><strong>Квоты не обновились</strong><span class="meta">Показываем последний снимок. Оплата и прогнозы считаются отдельно и актуальны.</span><button class="btn ghost sm" data-act="retry">Обновить</button></div>`:'';
+    const reqNotice=$('#density').value==='compact'&&admin&&(load==='plans-err'||load==='billing-err')?`<div class="notice" data-tone="risk" role="alert" style="margin-bottom:var(--sm)"><strong>${load==='plans-err'?'Планы не загрузились':'Модели оплаты не загрузились'}</strong><span class="meta">Окна квоты актуальны; даты оплаты и прогнозы покажем после повтора.</span><button class="btn ghost sm" data-act="retry">Повторить</button></div>`:'';
+    const key=$('#density').value==='compact'&&$('#compact-variant').value==='h'&&admin?`<p class="hb-key" style="margin-bottom:var(--sm)"><i aria-hidden="true"></i>сколько прошло периода оплаты — заливка правее риски: тратите быстрее, чем идёт время</p>`:'';
+    body=usageNotice+reqNotice+key+`<div class="grid">${cards}</div>`;
+  }
+  $('#screen').innerHTML=`<div class="handle"></div><h2>Модели и расход</h2><nav class="tabs" aria-label="Разделы"><span>Модели</span><span aria-current="page">Расход</span><span>Внешние сервисы</span></nav>${head}${chips}${body}`;
+}
+
+/* ===== Диалог настройки: шаг 1 «Как платите», шаг 2 «Условия» ===== */
+let dlg={};
+function openSetup(id){
+  if(id==='pick'){ dlg={id:'kimi',pick:true,step:0}; }
+  else {
+    const p=P[id.replace(/-2$/,'')]; const saved=p.pay.mode==='subscription'||p.pay.mode==='none-plan'?'subscription':p.pay.mode==='usage'?'usage':null;
+    dlg={id:id.replace(/-2$/,''),saved,mode:saved,step:saved?2:1,source:p.pay.source||(p.wallet?'balance':'limit'),renew:p.pay.renew??true,err:null};
+    if(p.pay.kind==='subscription'){ dlg.mode='subscription'; dlg.saved='subscription'; dlg.claude=true; dlg.step=2; }
+  }
+  renderSetup(); const d=$('#setup'); if(!d.open) d.showModal();
+}
+function stepsHtml(){
+  if(dlg.claude) return '';
+  return `<div class="steps" aria-label="Шаги"><span ${dlg.step===1?'aria-current="step"':''}>1 · Как платите</span><span>→</span><span ${dlg.step===2?'aria-current="step"':''}>2 · Условия</span></div>`;
+}
+function changeNotice(){
+  if(!dlg.saved || dlg.mode===dlg.saved) return '';
+  const toUsage=dlg.mode==='usage';
+  return `<div class="notice" data-tone="warn" role="status"><strong>Что изменится</strong><ul class="meta">
+    ${toUsage?'<li>Дата оплаты, сумма, период и автопродление перестанут учитываться.</li><li>Лимит подписки не перенесётся в лимит расхода — задайте его заново.</li>':'<li>Источник остатка «по расходу» перестанет учитываться, кошелёк в план не пойдёт.</li><li>Понадобятся дата оплаты и сумма.</li>'}
+    <li>История прошлых периодов сохранится.</li><li>Ничего не сохранится, пока вы не нажмёте «Сохранить» и не подтвердите смену.</li></ul></div>`;
+}
+function errHtml(){
+  if(!dlg.err) return '';
+  if(dlg.err==='409') return `<div class="notice" data-tone="risk" role="alert"><strong>Модель или план изменились</strong><span class="meta">Пока диалог был открыт, условия поменяли в другой вкладке. Мы ничего не записали. Откройте план заново — подтянем свежие значения.</span><button class="btn ghost sm" data-act="reload">Перечитать</button></div>`;
+  return `<div class="notice" data-tone="risk" role="alert"><strong>Сервер не ответил</strong><span class="meta">Изменения не сохранены, введённое осталось в форме.</span></div>`;
+}
+function fld(id,label,ctrl,hint=''){ return `<div class="field"><label class="label" for="${id}">${label}</label>${ctrl}${hint?`<p class="meta" id="${id}-h">${hint}</p>`:''}</div>`; }
+function renderSetup(){
+  const d=$('#setup'), p=P[dlg.id];
+  if(dlg.step===0){ // выбор провайдера из входа ленты
+    d.innerHTML=`<header class="dlg-head"><h2 id="setup-title">Оплата провайдеров</h2><button class="btn ghost icon" data-act="close" aria-label="Закрыть">${icon('x')}</button></header>
+      <div class="dlg-body"><p class="meta">Выберите провайдера — дальше два шага: как платите и условия. Неподключённому можно выбрать режим заранее; план и баланс появятся после подключения.</p>
+      ${fld('prov','Провайдер',`<select id="prov"><optgroup label="Без настройки"><option value="kimi">Kimi · Moonshot</option><option value="kimi">Mistral · не подключён</option></optgroup><optgroup label="Настроены"><option value="deepseek">DeepSeek · по расходу</option><option value="glm">z.ai · подписка</option></optgroup></select>`)}</div>
+      <form method="dialog" class="dlg-foot"><div class="actions"><button class="btn secondary" value="cancel">Отмена</button><button type="button" class="btn primary" data-act="pick-next">Далее</button></div></form>`;
+    return;
+  }
+  const title=dlg.claude?`План «${p.name}»`:`Оплата · ${p.name}`;
+  let body='';
+  if(dlg.step===1){
+    body=`<fieldset class="radios" style="border:0;padding:0;margin:0"><legend class="meta" style="margin-bottom:var(--sm)">Как вы платите этому провайдеру? Сам выбор ничего не сохраняет.</legend>
+      <label class="radio-card"><input type="radio" name="mode" value="subscription" ${dlg.mode==='subscription'?'checked':''}><b>Подписка</b><span class="meta">Фиксированная сумма раз в период; можно указать лимит за период.</span></label>
+      <label class="radio-card"><input type="radio" name="mode" value="usage" ${dlg.mode==='usage'?'checked':''}><b>По расходу</b><span class="meta">Платите за потраченное: баланс, ручной остаток или лимит с даты.</span></label></fieldset>
+      ${changeNotice()}`;
+  } else if(dlg.mode==='subscription'){
+    const walletLock=!!p.wallet;
+    body=`${dlg.claude?'':`<p class="meta">Режим: <strong>подписка</strong> · <button class="btn ghost sm" data-act="back">Сменить</button></p>`}${changeNotice()}
+      <div class="pair">${fld('date','Следующая оплата',`<input id="date" type="date" value="2026-12-18">`)}${fld('period','Период',`<select id="period"><option>месяц</option><option>год</option></select>`)}</div>
+      <div class="pair money">${fld('amount','Сумма',`<input id="amount" inputmode="decimal" value="${h((p.pay.amount||'').replace('$',''))}">`)}${fld('cur','Валюта',`<select id="cur" disabled><option>USD</option></select>`)}</div>
+      ${dlg.claude?'<p class="meta">Лимит у подписки Claude — окна квоты, их присылает сервер.</p>':`<div class="pair">${fld('limit','Лимит за период',`<input id="limit" inputmode="decimal" placeholder="необязательно" value="${p.pay.limit?h(p.pay.limit.split(' ')[0]):''}">`)}${fld('unit','Единицы',`<select id="unit"><option>$</option><option ${p.pay.limit&&/токен/.test(p.pay.limit)?'selected':''}>млн токенов</option><option>запросы</option></select>`)}</div>
+      <div class="pair">${fld('rem','Остаток сейчас',`<input id="rem" inputmode="decimal" ${walletLock?'disabled aria-describedby="rem-h"':''} value="${walletLock?'':h(p.pay.remainingManual||'')}">`,walletLock?'Выключено: у провайдера есть кошелёк, но при подписке он не остаток плана.':'')}${fld('asof','Дата фиксации',`<input id="asof" type="date" ${walletLock?'disabled':''}>`)}</div>`}
+      <button type="button" class="btn ghost toggle" role="switch" aria-checked="${dlg.renew}" data-act="renew">Продлевается автоматически<span class="switch" aria-hidden="true"></span></button>`;
+  } else {
+    const hasWallet=!!p.wallet;
+    body=`<p class="meta">Режим: <strong>по расходу</strong> · <button class="btn ghost sm" data-act="back">Сменить</button></p>${changeNotice()}
+      <fieldset class="radios" style="border:0;padding:0;margin:0"><legend class="label" style="font-size:var(--label);font-weight:600;color:var(--c-text-secondary);margin-bottom:var(--sm)">ОТКУДА БРАТЬ ОСТАТОК</legend>
+      <label class="radio-card"><input type="radio" name="src" value="balance" ${dlg.source==='balance'?'checked':''} ${hasWallet?'':'disabled'}><b>Баланс провайдера</b><span class="meta">${hasWallet?`Сервер видит кошелёк: ${h(p.wallet.sum)}, ${h(p.wallet.fresh)}.`:'Провайдер не отдаёт баланс — вариант недоступен.'}</span></label>
+      <label class="radio-card"><input type="radio" name="src" value="manual" ${dlg.source==='manual'?'checked':''}><b>Ввести остаток вручную</b><span class="meta">Сумма и дата, на которую она верна.</span></label>
+      <label class="radio-card"><input type="radio" name="src" value="limit" ${dlg.source==='limit'?'checked':''}><b>Лимит с даты</b><span class="meta">Сколько готовы потратить, начиная с даты.</span></label></fieldset>
+      ${dlg.source==='manual'?`<div class="pair">${fld('rem','Остаток, $',`<input id="rem" inputmode="decimal" value="${h((p.pay.remaining||'').replace('$',''))}">`)}${fld('asof','Дата фиксации',`<input id="asof" type="date" value="2026-11-28">`)}</div>`:''}
+      ${dlg.source==='limit'?`<div class="pair">${fld('limit','Лимит, $',`<input id="limit" inputmode="decimal" value="${h((p.pay.limit||'').replace('$',''))}">`)}${fld('since','С даты',`<input id="since" type="date" value="2026-12-01">`)}</div>`:''}
+      ${dlg.source==='balance'?'<p class="meta">Поля остатка выключены: цифру присылает провайдер.</p>':''}`;
+  }
+  const isSaved=dlg.saved && !dlg.claude ? true : !!(p.pay.mode!=='none-plan' && p.pay.mode!=='none');
+  const more=$('#fork-actions').value==='dialog' && dlg.step===2 && isSaved && dlg.mode==='subscription' ? `<div class="dlg-more"><button type="button" class="btn ghost" data-act="paid" data-id="${dlg.id}">Оплачено — новый период</button><button type="button" class="btn ghost remove" data-act="remove" data-id="${dlg.id}">Удалить план</button></div>`
+    : dlg.step===2 && isSaved && $('#fork-actions').value==='card' ? `<div class="dlg-more"><button type="button" class="btn ghost remove" data-act="remove" data-id="${dlg.id}">Удалить план</button></div>`:'';
+  const foot=dlg.step===1
+    ? `<div class="actions"><button type="button" class="btn secondary" data-act="close">Отмена</button><button type="button" class="btn primary" data-act="next" ${dlg.mode?'':'disabled'}>Далее</button></div>`
+    : `${more}<div class="actions"><button type="button" class="btn secondary" data-act="${dlg.claude?'close':'back'}">${dlg.claude?'Отмена':'Назад'}</button><button type="button" class="btn primary" data-act="save">${dlg.saved&&dlg.mode!==dlg.saved?'Сменить и сохранить':'Сохранить'}</button></div>`;
+  d.innerHTML=`<header class="dlg-head"><div class="stack" style="gap:var(--xs)"><h2 id="setup-title">${h(title)}</h2>${stepsHtml()}</div><button class="btn ghost icon" data-act="close" aria-label="Закрыть">${icon('x')}</button></header>
+    <div class="dlg-body">${errHtml()}${body}</div><div class="dlg-foot">${foot}</div>`;
+}
+function confirmBox(title,text,label,danger,onOk){
+  const d=$('#confirm');
+  d.innerHTML=`<header class="dlg-head"><h2 id="confirm-title">${h(title)}</h2></header><div class="dlg-body"><p>${h(text)}</p></div><form method="dialog" class="dlg-foot"><div class="actions"><button class="btn secondary" value="cancel" autofocus>Отмена</button><button class="btn ${danger?'danger':'primary'}" value="ok">${h(label)}</button></div></form>`;
+  d.onclose=()=>{ if(d.returnValue==='ok') onOk(); };
+  d.returnValue=''; d.showModal();
+}
+function serverResult(okMsg){
+  const s=$('#server').value;
+  if(s==='ok'){ announce(okMsg); return true; }
+  return s;
+}
+function announce(t){ $('#announcer').textContent=t; const n=$('#case-note'); n.insertAdjacentHTML('beforeend',`<p class="meta" style="color:var(--c-success-text)">✓ ${h(t)}</p>`); }
+function save(){
+  const go=()=>{ const r=serverResult(dlg.saved&&dlg.mode!==dlg.saved?'Модель оплаты сменена, условия сохранены (сначала модель, затем план с новой версией)':'Условия сохранены');
+    if(r===true){ $('#setup').close(); } else { dlg.err=r; renderSetup(); } };
+  if(dlg.saved && dlg.mode!==dlg.saved) confirmBox('Сменить модель оплаты?',dlg.mode==='usage'?'Подписка перестанет учитываться: дата, сумма и лимит периода уйдут из расчёта. История периодов останется.':'Источник остатка «по расходу» перестанет учитываться. История останется.','Сменить',false,go);
+  else go();
+}
+
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-act]'); if(!b) return;
+  const a=b.dataset.act, id=b.dataset.id;
+  if(a==='toggle'){ state.open[id]=!state.open[id]; render(); }
+  else if(a==='exp'){ state.exp[id]=!state.exp[id]; render(); const t=document.querySelector(`[data-act=exp][data-id="${id}"]`); t&&t.focus(); }
+  else if(a==='setup') openSetup(id);
+  else if(a==='close') $('#setup').close();
+  else if(a==='next'){ dlg.step=2; renderSetup(); }
+  else if(a==='back'){ dlg.step=1; dlg.err=null; renderSetup(); }
+  else if(a==='pick-next'){ const v=$('#prov').value; openSetup(v); }
+  else if(a==='renew'){ dlg.renew=!dlg.renew; renderSetup(); }
+  else if(a==='save') save();
+  else if(a==='reload'){ dlg.err=null; dlg.mode=dlg.saved; renderSetup(); announce('План перечитан с сервера'); }
+  else if(a==='paid') confirmBox('Оплачено — начать новый период?','Закроем текущий период и сдвинем дату следующей оплаты на период вперёд.','Начать новый период',false,()=>{ const r=serverResult('Новый период начат'); if(r!==true) alertCard(r); });
+  else if(a==='remove') confirmBox('Удалить план?','План и история его периодов удалятся. Модель оплаты провайдера останется.','Удалить',true,()=>{ const r=serverResult('План удалён'); if(r!==true) alertCard(r); });
+  else if(a==='retry') { $('#load').value='ok'; render(); }
+});
+function alertCard(r){ $('#case-note').insertAdjacentHTML('beforeend',`<div class="notice" data-tone="risk" role="alert" style="margin-top:var(--sm)"><strong>${r==='409'?'Модель или план изменились':'Сервер не ответил'}</strong><span class="meta">${r==='409'?'Ничего не записали. Карточка перечитана — проверьте дату и повторите.':'Период не закрыт. Повторите позже.'}</span></div>`); }
+document.addEventListener('change',e=>{
+  if(e.target.name==='mode'){ dlg.mode=e.target.value; renderSetup(); return; }
+  if(e.target.name==='src'){ dlg.source=e.target.value; renderSetup(); return; }
+  if(e.target.id==='density'){ state.exp={}; }
+  if(e.target.id==='case'){ state.case=e.target.value; const c=CASES[state.case]; state.open={}; state.exp={}; if(c.open) state.open[c.open]=false;
+    $('#view').value=c.view||(state.case==='7'?'360':$('#view').value==='360'?'1280':$('#view').value); $('#server').value=c.server||'ok'; applyView(); }
+  if(e.target.id==='theme-pick') document.documentElement.dataset.theme=e.target.value;
+  if(e.target.id==='view') applyView();
+  if(['case','load','fork-account','fork-entry','fork-actions','density','compact-variant'].includes(e.target.id)) render();
+});
+function applyView(){ const v=$('#view').value; $('#screen').dataset.view=v; document.body.dataset.sheet=v==='360'; document.body.dataset.narrow=v==='360'; }
+applyView(); render();
+</script>
+</body>
+</html>

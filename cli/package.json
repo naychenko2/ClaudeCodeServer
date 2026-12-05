@@ -1,6 +1,6 @@
 {
   "name": "ai-home-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "AI Home CLI — текстовый клиент AI Home: вход, профиль и построчный REPL",
   "type": "module",
   "bin": {

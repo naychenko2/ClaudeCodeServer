@@ -1,0 +1,21 @@
+/* У фичи нет собственного блока: используем свободную часть того же тулбара. */
+.v4-identity { flex: 1; min-width: 0; display: grid; align-content: center; justify-items: start; }
+.v4 .v4-title { display: flex; width: 100%; margin: 0; }
+.v4-meta { display: flex; align-items: center; gap: var(--sp-xs); min-width: 0; max-width: 100%; font-size: var(--fs-sm); color: var(--c-text-secondary); }
+.v4-meta a { min-width: var(--tb-iconHitMobile); }
+.v4-link-text { text-decoration: underline; text-decoration-color: var(--c-text-muted); text-underline-offset: var(--sp-xxs); padding-bottom: var(--sp-xxs); }
+.v4 :is(.v4-title, .v4-meta) a:hover .v4-link-text { text-decoration-color: currentColor; }
+.v4-meta button:hover { background: var(--c-bg-selected) !important; }
+.v4 .v4-edge { position: absolute; inset: auto 0 0; pointer-events: none; }
+/* На телефоне заголовок и мета стоят рядом, не под друг другом. */
+.v4.phone .v4-identity { display: flex; align-items: center; gap: var(--sp-xs); }
+.v4.phone .v4-title { flex: 1; }
+.v4.phone [data-kind=step] .v4-title, .v4.phone [data-kind=executor] .v4-title { font-size: var(--fs-base); }
+.v4.phone .v4-meta { flex: 0 1 auto; max-width: 55%; font-size: var(--fs-xs); }
+.v4 .v4-version { margin-bottom: var(--sp-xs); font-size: var(--fs-sm); }
+.v4 .toggles [aria-pressed=true] { background: var(--c-bg-selected) !important; }
+.v4-naming { max-width: var(--chat); margin-inline: auto; padding: var(--sp-xl) var(--tb-padX); }
+.v4-naming h2 { margin: 0; color: var(--c-text-heading); font-size: var(--fs-lg); }
+.v4-naming p { max-width: 60ch; color: var(--c-text-secondary); overflow-wrap: anywhere; }
+.v4-naming label { display: grid; gap: var(--sp-xs); max-width: calc(var(--chat) / 2); }
+.v4-naming button { height: auto; max-width: 100%; }

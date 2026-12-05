@@ -130,7 +130,9 @@ public class ProjectCapabilitiesGuardTests
         // — про провайдера, не про локальность проекта.
         ["frontend/src/lib/models.ts"] = (1, "LLM-провайдер"),
         ["frontend/src/lib/spendSources.ts"] = (6, "LLM-провайдер"),
-        ["frontend/src/features/modelsSpend/QuotasTab.tsx"] = (10, "LLM-провайдер"),
+        // Фича «одна карточка провайдера» (spend-provider-card) добавила четыре вхождения:
+        // ценовые подписи и карточки строятся по caps.isLocal провайдера, не по проекту.
+        ["frontend/src/features/modelsSpend/QuotasTab.tsx"] = (14, "LLM-провайдер"),
         // Пикер модели в композере: группа «Локальные» собирается по isLocal провайдера
         // (providerCapsByKey(...).isLocal) — локальность провайдера, не проекта.
         ["frontend/src/components/ComposerModelPicker.tsx"] = (2, "LLM-провайдер"),

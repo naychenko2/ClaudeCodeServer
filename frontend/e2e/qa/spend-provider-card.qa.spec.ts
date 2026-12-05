@@ -426,20 +426,19 @@ test('4. Единый диалог: шаг «Как платите» ничег�
   await expect(dialog.getByText('Режим:', { exact: false })).toBeVisible();
   await page.screenshot({ path: path.join(SHOTS, '04-dialog-step2.png') });
 
-  // Кейс 5 — кошелёк от сервера. Ожидание макета: источник «Баланс провайдера» доступен
-  // (провайдер отдаёт баланс — он виден в карточке), ручные поля при нём скрыты.
-  // ФАКТ (дефект D1): источник выключен, потому что признак «провайдер отдаёт баланс»
-  // берётся из сохранённого плана, а у нового плана его нет; в тексте — ложная причина.
+  // Кейс 5 — кошелёк от сервера (D1 исправлен, 022409499): источник «Баланс провайдера»
+  // определяется срезом баланса (кошелёк на карточке), а не сохранённым планом.
+  // У провайдера с кошельком радио доступно, ложной подсказки «Провайдер не отдаёт
+  // баланс» нет, при выборе источника ручные поля и дата фиксации скрыты.
   const balanceRadio = dialog.getByRole('radio', { name: /Баланс провайдера/ });
-  const balanceDisabled = await balanceRadio.isDisabled();
-  console.log('D1: «Баланс провайдера» выключен =', balanceDisabled);
-  console.log('D1: причина в диалоге =', JSON.stringify(await dialog.innerText()));
-  expect(balanceDisabled, 'D1: источник «Баланс провайдера» недоступен — дефект, заведён в отчёте').toBeTruthy();
-  await expect(dialog.getByText('Провайдер не отдаёт баланс', { exact: false })).toBeVisible();
-  test.info().annotations.push({
-    type: 'defect',
-    description: 'D1: в режиме «по расходу» источник «Баланс провайдера» выключен у провайдера с кошельком; причина «Провайдер не отдаёт баланс» ложна',
-  });
+  await expect(balanceRadio, 'D1 исправлен: радио «Баланс провайдера» доступно').toBeEnabled();
+  await expect(dialog.getByText('Провайдер не отдаёт баланс', { exact: false }),
+    'D1 исправлен: ложной подсказки нет').toHaveCount(0);
+  await balanceRadio.click();
+  await expect(dialog.getByLabel('Ручной остаток'),
+    'при источнике «баланс» поле ручного остатка скрыто').toHaveCount(0);
+  await expect(dialog.getByLabel('Дата фиксации остатка'),
+    'при источнике «баланс» дата фиксации скрыта').toHaveCount(0);
   await page.screenshot({ path: path.join(SHOTS, '04c-dialog-balance-source.png') });
 
   // Назад на шаг 1 и отмена — настройка не изменилась.
@@ -449,6 +448,19 @@ test('4. Единый диалог: шаг «Как платите» ничег�
   await expect(dialog).toBeHidden({ timeout: 20_000 });
   const after = await client.get<{ providers: Array<{ key: string; model: string | null; updatedAt: string | null }> }>('/api/usage/provider-billing');
   expect(after.providers.find(p => p.key === 'wallet2')?.model, 'настройка не тронута').toBeNull();
+
+  // Контроль без кошелька (обратная сторона D1): qa — баланс в процентах, денежного
+  // кошелька нет. Радио «Баланс провайдера» недоступно, причина честная.
+  await (await buttonInCard(page, 'Изменить условия', 'QA-квоты')).click();
+  const dialogNoWallet = paymentDialog(page);
+  await expect(dialogNoWallet).toBeVisible({ timeout: 20_000 });
+  await expect(dialogNoWallet.getByRole('radio', { name: /Баланс провайдера/ }),
+    'без кошелька радио «Баланс провайдера» недоступно').toBeDisabled();
+  await expect(dialogNoWallet.getByText('Провайдер не отдаёт баланс — источник недоступен', { exact: false }),
+    'честная причина на месте').toBeVisible();
+  await dialogNoWallet.getByRole('button', { name: 'Назад', exact: true }).click();
+  await dialogNoWallet.getByRole('button', { name: 'Отмена', exact: true }).click();
+  await expect(dialogNoWallet).toBeHidden({ timeout: 20_000 });
 
   // Смена СОХРАНЁННОЙ модели достижима с карточки настроенного провайдера: диалог
   // открывается сразу на «Условия», режим меняется кнопкой «Сменить».

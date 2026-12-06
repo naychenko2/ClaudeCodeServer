@@ -58,6 +58,7 @@ import { setPersonasChildMode } from './lib/personas'
 import { useWallFocusProject, resetWallOwner } from './features/wall/wallStore'
 import { setCtxThresholdsFromServer } from './lib/contextPrefs'
 import { resetCacheWarnOnLogout, setCacheWarnThresholdsFromServer } from './lib/cacheWarnPrefs'
+import { resetSpendTokenMode, setSpendTokenModeFromServer } from './features/spend/spendTokenMode'
 import { resetFeaturesIndexOwner } from './lib/featuresIndex'
 import { useIsMobile } from './lib/breakpoints'
 import { loadModels } from './lib/models'
@@ -533,6 +534,9 @@ export default function App() {
         // Личные пороги предупреждения об остывании кэша (F-3) — тем же ответом /me:
         // при смене пользователя старый набор перезаписывается, а null — сброс.
         setCacheWarnThresholdsFromServer(me?.cacheWarnThresholds)
+        // Режим учёта веса токенов в аналитике (Ф1) — тем же ответом /me: без поля
+        // сервер отдаёт 'full', смена пользователя перезаписывает режим.
+        setSpendTokenModeFromServer(me?.spendTokenMode)
         // Стор дефолт-персоны/онбординга — от него живут приглашение первого входа
         // и резолвер аватаров
         if (me) setMeFromServer(me)
@@ -601,6 +605,8 @@ export default function App() {
       // Личные пороги остывания кэша (F-3r2) — тоже состояние владельца: без сброса
       // следующий вход поднял бы пороги прежнего до ответа нового /me
       resetCacheWarnOnLogout()
+      // Режим токенов прежнего владельца — тоже состояние профиля (см. комментарий выше)
+      resetSpendTokenMode()
       resetWallOwner()
       setPersonasChildMode(false) // детская оболочка могла не успеть размонтироваться
       setChildSurface(undefined) // снимок поверхности прежнего ребёнка не должен течь следующему входу
@@ -1477,6 +1483,7 @@ export default function App() {
     idbClear() // чистим кэш при смене аккаунта/сервера
     clearMe()
     resetCacheWarnOnLogout() // пороги кэша прежнего владельца — см. cc-unauthorized выше
+    resetSpendTokenMode() // режим токенов прежнего владельца — см. cc-unauthorized выше
     resetWallOwner()
     setPersonasChildMode(false)
     setChildSurface(undefined) // см. cc-unauthorized выше: снимок прежнего ребёнка не течёт следующему входу

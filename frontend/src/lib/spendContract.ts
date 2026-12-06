@@ -4,6 +4,11 @@
 // features/spend/spendModel.ts.
 export type SpendDim = 'user' | 'project' | 'chat' | 'task' | 'persona' | 'provider' | 'model' | 'source';
 
+// Режим учёта веса токенов в аналитике расхода: 'full' — вход + выход + чтение и запись
+// кэша, 'effective' — чтение кэша весит 0. Ключи совпадают с бэковыми SpendTokenModes
+// (backend/ClaudeHomeServer.Core/Models/SpendTokenMode.cs); null на сервере = 'full'.
+export type SpendTokenMode = 'full' | 'effective';
+
 // Активный фильтр среза; label — читаемое имя значения для чипа (val может быть id)
 export interface SpendFilter {
   dim: SpendDim;

@@ -28,6 +28,7 @@ public static class TurnAutoResumeEligibility
     public const string ReasonDeviceOffline = "device_offline_v1_excluded";
     public const string ReasonDeployLoop = "deploy_loop";
     public const string ReasonArchived = "archived";
+    public const string ReasonTaskMovedOn = "task_moved_on";
 
     /// <summary>
     /// Проверяет, eligible ли сессия для авто-возобновления.
@@ -36,7 +37,9 @@ public static class TurnAutoResumeEligibility
     /// <param name="project">Проект сессии (null — чат вне проекта, считается серверным).</param>
     /// <param name="deviceOnline">Онлайн ли устройство локального проекта (для серверного проекта не учитывается).</param>
     /// <param name="lastTurnWasDeployOrRollback">Последний tool_use без result — deploy_start или deploy_rollback (петля выкатки).</param>
-    public static EligibilityResult Check(Session session, Project? project, bool deviceOnline, bool lastTurnWasDeployOrRollback)
+    /// <param name="taskMovedOn">Чат-исполнитель, чья задача уже закрыта или перезапущена в другом чате.</param>
+    public static EligibilityResult Check(Session session, Project? project, bool deviceOnline, bool lastTurnWasDeployOrRollback,
+        bool taskMovedOn = false)
     {
         // 1. Уже была попытка возобновления — crash-loop guard.
         if (session.RestartResumeAttempts >= 1)
@@ -61,6 +64,11 @@ public static class TurnAutoResumeEligibility
         // 6. Чат в архиве.
         if (session.IsArchived)
             return EligibilityResult.Exclude(ReasonArchived);
+
+        // 7. Задача исполнителя уже живёт дальше без этого чата: оркестратор перезапустил её
+        //    новым чатом (LinkedSessionId сменился) или закрыл — возобновление дало бы дубль.
+        if (taskMovedOn)
+            return EligibilityResult.Exclude(ReasonTaskMovedOn);
 
         return EligibilityResult.Ok;
     }

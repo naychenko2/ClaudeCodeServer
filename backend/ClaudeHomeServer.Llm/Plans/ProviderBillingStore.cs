@@ -26,7 +26,8 @@ public static class ProviderBillingModels
     }
 }
 
-// Одна настройка оплаты: канонический ключ реестра → модель. UpdatedAt — версия записи:
+// Одна настройка оплаты: ключ аккаунта (основной = ключ провайдера, остальные provider#id)
+// → модель. UpdatedAt — версия записи:
 // тем же клиент подтверждает, что правит актуальное состояние (та же оптимистическая
 // конкуренция, что у плана). UpdatedBy — аудит админской правки (кто и когда выбрал).
 public sealed class ProviderBilling
@@ -70,8 +71,9 @@ public sealed class ProviderBillingRecord
     };
 }
 
-// Стор моделей оплаты провайдеров: data/provider-billing.json — одна запись на ключ реестра
-// (серверный, не per-owner — как планы). Пустой конфиг не порождает файла: стор читает при
+// Стор моделей оплаты провайдеров: data/provider-billing.json — одна запись на ключ аккаунта
+// (основной = ключ провайдера, остальные provider#id; серверный, не per-owner — как планы).
+// Пустой конфиг не порождает файла: стор читает при
 // старте и никогда не пишет «для порядка» (пустой файл — не состояние, а мусор).
 //
 // Чтение — через JsonFileStore (битая запись пропускается с WARN, файл остаётся). Снимок в
@@ -154,7 +156,7 @@ public sealed class ProviderBillingStore
                     Key = entry.Key, Model = model, UpdatedAt = entry.UpdatedAt, UpdatedBy = entry.UpdatedBy,
                 }]
                 : prev.ConvertAll(e => ReferenceEquals(e, existing) ? new ProviderBilling {
-                    // Ключ остаётся хранимый (канонический, из реестра): правка не должна
+                    // Ключ остаётся хранимый (канонический ключ аккаунта): правка не должна
                     // привести регистр или опечатку в регистровом написании.
                     Key = existing.Key, Model = model, UpdatedAt = entry.UpdatedAt, UpdatedBy = entry.UpdatedBy,
                 } : e);

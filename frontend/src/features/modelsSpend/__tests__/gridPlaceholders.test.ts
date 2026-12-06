@@ -43,7 +43,7 @@ vi.mock('../../../lib/offline', async (importOriginal) => {
 });
 
 import { QuotasTab } from '../QuotasTab';
-import { gridPlaceholders } from '../plans';
+import { gridPlaceholders, placeholderHint } from '../plans';
 import { loadModels } from '../../../lib/models';
 import type { PlanCandidateDto, PlanForecastDto, PlansResponse } from '../../spend/types';
 
@@ -63,13 +63,15 @@ const subCand = (over: Partial<PlanCandidateDto> = {}): PlanCandidateDto => ({
   kind: 'subscription', key: 'work', displayName: 'Рабочая', ...over,
 });
 
-// Карточка есть у deepseek; у glm и work — нет
+// Карточка есть у deepseek; у glm и work — нет. Провайдеры deepseek и glm каталогу
+// известны, kimi — выбыл
 const opts = (over: Partial<Parameters<typeof gridPlaceholders>[0]> = {}) => ({
   plansKnown: true,
   providerPlans: [] as PlanForecastDto[],
   subscriptionPlans: [] as PlanForecastDto[],
   candidates: [] as PlanCandidateDto[],
   hasProviderCard: (p: PlanForecastDto) => p.key === 'deepseek',
+  hasProvider: (providerKey: string) => providerKey === 'deepseek' || providerKey === 'glm' || providerKey === 'claude',
   hasSubCard: (k: string) => k === 'max5x',
   ...over,
 });
@@ -101,6 +103,29 @@ describe('gridPlaceholders — список заглушек сетки (Ф2)', 
   it('план провайдера с карточкой → заглушки нет (план живёт в карточке)', () => {
     const list = gridPlaceholders(opts({ providerPlans: [provPlan({ key: 'deepseek' })] }));
     expect(list).toEqual([]);
+  });
+
+  it('план аккаунта без карточки при известном провайдере — «Нет карточки аккаунта…»', () => {
+    const list = gridPlaceholders(opts({ providerPlans: [provPlan({ key: 'glm#2', providerKey: 'glm' })] }));
+    expect(list).toHaveLength(1);
+    expect(list[0].providerGone).toBe(false);
+    expect(placeholderHint(list[0])).toBe(
+      'Нет карточки аккаунта — по нему не пришли окна и баланс. План сохранён: дату и сумму оплаты показываем.',
+    );
+  });
+
+  it('план выбывшего провайдера — «Провайдер недоступен.»', () => {
+    const list = gridPlaceholders(opts({ providerPlans: [provPlan({ key: 'kimi#2', providerKey: 'kimi' })] }));
+    expect(list).toHaveLength(1);
+    expect(list[0].providerGone).toBe(true);
+    expect(placeholderHint(list[0])).toBe('Провайдер недоступен.');
+  });
+
+  it('карточка одного аккаунта не закрывает заглушку другого: соединение по точному ключу', () => {
+    const list = gridPlaceholders(opts({ providerPlans: [provPlan({ key: 'deepseek#2', providerKey: 'deepseek' })] }));
+    expect(list).toHaveLength(1);
+    expect(list[0].kind).toBe('orphanPlan');
+    expect(list[0].key).toBe('deepseek#2');
   });
 
   it('план подписки без снимков → noSnapshots; план с карточкой — без заглушки', () => {

@@ -166,6 +166,67 @@ public class ResumeAfterRestartAsyncTests : IDisposable
             UpdatedAt = DateTime.UtcNow,
         };
 
+    // --- Ход, упавший транспортным таймаутом на зависшем сервере (инцидент 06.12.2026) ---
+
+    [Fact]
+    public async Task ТранспортныйТаймаут_СвежийError_КандидатИВозобновлён()
+    {
+        var session = MakeSession(SessionStatus.Error);
+        session.TransportTimeoutAt = DateTime.UtcNow.AddMinutes(-20);
+        WriteSessions([session]);
+        var sut = CreateSpySessionManager();
+
+        sut.TakeRestartResumeCandidates().Should().Contain(session.Id,
+            "ход упал таймаутом незадолго до старта — кандидат наравне с оборванным");
+        var result = await sut.ResumeAfterRestartAsync(session.Id);
+
+        result.Sent.Should().BeTrue();
+        sut.GetById(session.Id)!.TransportTimeoutAt.Should().BeNull("метка отработала");
+    }
+
+    [Fact]
+    public async Task ТранспортныйТаймаут_СтарыйError_НеКандидат()
+    {
+        var session = MakeSession(SessionStatus.Error);
+        session.TransportTimeoutAt = DateTime.UtcNow.AddHours(-3);
+        WriteSessions([session]);
+        var sut = CreateSpySessionManager();
+
+        sut.TakeRestartResumeCandidates().Should().NotContain(session.Id);
+        (await sut.ResumeAfterRestartAsync(session.Id)).Sent.Should().BeFalse();
+        sut.SendCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ОбычныйError_БезМетки_НеКандидат()
+    {
+        var session = MakeSession(SessionStatus.Error);
+        WriteSessions([session]);
+        var sut = CreateSpySessionManager();
+
+        sut.TakeRestartResumeCandidates().Should().NotContain(session.Id);
+        (await sut.ResumeAfterRestartAsync(session.Id)).Sent.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ТранспортныйТаймаут_ErrorСтавитМетку_УспешныйResultСнимает()
+    {
+        var session = MakeSession(SessionStatus.Orphaned);
+        WriteSessions([session]);
+        var sut = CreateSpySessionManager();
+        (await sut.ResumeAfterRestartAsync(session.Id)).Sent.Should().BeTrue();
+        var acc = SessionManagerTestAccess.AccumulatorOf(sut, session.Id);
+
+        await sut.OnMessageAsync(session.Id, acc, new ErrorMessage(
+            "Request timed out. If the API is slow to answer, or a proxy or gateway holds responses, set API_TIMEOUT_MS above the limit in force (600000 by default).",
+            ExpectResultFollows: true));
+        await sut.OnMessageAsync(session.Id, acc, new ResultMessage("error", 100, 1, null, null));
+        sut.GetById(session.Id)!.TransportTimeoutAt.Should().NotBeNull("error-result метку не снимает");
+
+        await sut.OnMessageAsync(session.Id, acc, new ResultMessage("success", 100, 1, null, null));
+        sut.GetById(session.Id)!.TransportTimeoutAt.Should().BeNull("успешный ход снимает метку");
+    }
+
     // --- 1. Карточка server_restart в истории ДО user_message ---
 
     [Fact]

@@ -562,13 +562,21 @@ public sealed class TurnCompletion : ITurnMessageSink
                 // Active (не Finished): клиент по active перезагружает историю хода;
                 // финальный Finished выставится по ExitedMessage ниже
                 newStatus = rm.Subtype == "error" ? SessionStatus.Error : SessionStatus.Active;
+                // Успешный ход снимает метку транспортного таймаута; error-result её не трогает
+                // (он идёт следом за самим ErrorMessage с таймаутом)
+                if (rm.Subtype != "error") entry.Info.TransportTimeoutAt = null;
                 // Result хода: сбрасываем счётчик auto-resume (B2). Поле служебное — UpdatedAt
                 // не двигаем сами (сдвинет ApplyStatusAsync ниже, как при любой смене статуса).
                 // Персистится тем же SaveSessions внутри ApplyStatusAsync.
                 entry.Info.RestartResumeAttempts = 0;
             }
-            else if (msg is ErrorMessage)
+            else if (msg is ErrorMessage em)
+            {
                 newStatus = SessionStatus.Error;
+                // Кандидат на авто-возобновление после рестарта (SessionStore.Load)
+                if (Llm.TurnErrorClassifier.IsTransportTimeout(em.Text))
+                    entry.Info.TransportTimeoutAt = DateTime.UtcNow;
+            }
             else if (msg is ExitedMessage)
                 newStatus = entry.Info.Status switch
                 {

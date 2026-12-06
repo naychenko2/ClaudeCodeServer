@@ -639,6 +639,12 @@ public class Session
     // already_attempted (не «порог» — первый повтор уже не проходит). Аддитивное
     // int-поле с дефолтом 0: старые записи читаются штатно.
     public int RestartResumeAttempts { get; set; }
+    // Ход оборвался ТРАНСПОРТНЫМ таймаутом CLI («Request timed out», «No data arrived…»):
+    // момент обрыва. Так выглядит ход, чей запрос к модели повис на зависшем сервере (шлюз
+    // /gw живёт в нашем же процессе, инцидент 06.12.2026): статус Error, а не Working, и
+    // без этого признака авто-возобновление после рестарта такой чат не видит. Снимается
+    // успешным result. Аддитивное поле с дефолтом null: старые записи читаются штатно.
+    public DateTime? TransportTimeoutAt { get; set; }
     public DateTime CreatedAt { get; init; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     // Теги сессии (из реестра проекта) — per-owner изоляция

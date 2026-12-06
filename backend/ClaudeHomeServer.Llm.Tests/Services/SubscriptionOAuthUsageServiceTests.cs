@@ -517,6 +517,21 @@ public class SubscriptionOAuthUsageServiceTests : IDisposable
         log.Should().NotContain("refresh-dead", "refresh-токен не должен утекать в журнал");
     }
 
+    // Прод 2026-11-30: .credentials.json профиля — bind-mount, rename поверх него → EBUSY.
+    // Свежая пара должна лечь в файл на месте, иначе израсходованный refresh-токен убивает логин.
+    [Fact]
+    public async Task ЗаписьКредов_RenameЗанят_ПишетНаМестеИУбираетTmp()
+    {
+        var path = Path.Combine(_tempDir, ".credentials.json");
+        File.WriteAllText(path, "old");
+
+        await SubscriptionOAuthUsageService.WriteCredentialsAsync(path, "fresh", CancellationToken.None,
+            move: (_, _) => throw new IOException("Device or resource busy"));
+
+        File.ReadAllText(path).Should().Be("fresh");
+        File.Exists(path + ".tmp").Should().BeFalse();
+    }
+
     [Fact]
     public async Task ВосстановлениеПосле403_СтатусСноваOk()
     {

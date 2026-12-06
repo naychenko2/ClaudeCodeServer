@@ -23,6 +23,11 @@ export interface CompactBar {
   periodElapsedPct?: number | null;
   // aria-label полоски: у лимита с периодом — «Лимит, прошло N% периода»
   ariaLabel?: string;
+  // Сброс окна — только у оконных полосок (у лимита плана сброса нет). resetsAt приходит
+  // с сервера; exhausted — признак исчерпанности из разбора серверного значения, НЕ
+  // вычисляется по pct здесь
+  resetsAt?: string | null;
+  exhausted?: boolean;
 }
 
 // Число строки свёрнутого вида — то, что не попало в полоски. key нужен сигналу,
@@ -142,6 +147,8 @@ function windowBars(windows: QuotaWindowView[]): CompactBar[] {
       pct: w.usedPct as number,
       valueText: w.valueText,
       ariaLabel: `${w.label}: ${w.valueText}`,
+      resetsAt: w.resetsAt,
+      exhausted: w.exhausted,
     }));
 }
 

@@ -236,6 +236,41 @@ describe('строка чисел', () => {
   });
 });
 
+describe('сброс исчерпанных окон в компакте (Ф1)', () => {
+  // +2 дня с запасом в минуту: fmtResetShort округляет вниз до минут, без запаса
+  // «2д» превратилось бы в «1д 23ч» на гонке со временем
+  const resetIn2Days = new Date(Date.now() + 2 * 86_400_000 + 60_000).toISOString();
+
+  it('исчерпанное окно со сроком — «↻ 2д» под значением; сроки доходят до полоски', () => {
+    const w: QuotaWindowView = { ...win('5 часов', 100), resetsAt: resetIn2Days, exhausted: true };
+    const bars = pickCompactBars({ windows: [w], payment: undefined });
+    expect(bars[0].resetsAt).toBe(resetIn2Days);
+    expect(bars[0].exhausted).toBe(true);
+    const h = html(cardData({ windows: [w] }));
+    expect(h).toContain('↻ 2д');
+    expect(h).toContain('Сброс ');
+  });
+
+  it('неисчерпанное окно со сроком — «↻» нет', () => {
+    const w: QuotaWindowView = { ...win('5 часов', 40), resetsAt: resetIn2Days, exhausted: false };
+    expect(html(cardData({ windows: [w] }))).not.toContain('↻');
+  });
+
+  it('исчерпанное окно без срока — «↻» нет', () => {
+    const w: QuotaWindowView = { ...win('5 часов', 100), resetsAt: null, exhausted: true };
+    expect(html(cardData({ windows: [w] }))).not.toContain('↻');
+  });
+
+  it('полоска лимита при 100% — «↻» нет (у лимита плана сброса нет)', () => {
+    const h = html(cardData({
+      windows: [],
+      payment: payment({ plan: plan({ limit: 60, remaining: 0 }) }),
+    }));
+    expect(h).toContain('100%');
+    expect(h).not.toContain('↻');
+  });
+});
+
 describe('рендер свёрнутой карточки', () => {
   it('c4: signal=null при окне 99% — кромка не красная (порогов на фронте нет)', () => {
     const h = html(cardData({

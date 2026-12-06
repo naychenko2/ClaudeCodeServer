@@ -290,6 +290,16 @@ public class LlmProviderConfig
     // тела как есть.
     public bool ScrubLateToolBlocks { get; set; }
 
+    // Локальная thinking-модель на движке с байтовым префиксным кэшем (vLLM): CLI 2.1.337
+    // шлёт первый запрос нового процесса (--resume после выгрузки/рестарта CCS) без
+    // thinking-блоков истории, а после первого ответа возвращает их в последующие запросы —
+    // рестарт процесса рвал префиксный кэш на первом assistant-сообщении с thinking
+    // (дефект c5266392, замер на копии сессии: 0 → 197 блоков, расхождение на блоке 16 из 640).
+    // Шлюз LLM вычищает thinking-блоки из messages, делая все запросы беседы префиксными
+    // друг другу. Ответ CCS видит только на пути через шлюз, поэтому серверные ходы такого
+    // провайдера идут через него же, как и ScrubLateToolBlocks. false — байты тела как есть.
+    public bool ScrubHistoryThinking { get; set; }
+
     public string EffectiveModelPrefix => string.IsNullOrWhiteSpace(ModelPrefix) ? Key : ModelPrefix;
 
     // Все префиксы для резолва по id модели (см. ModelPrefixes). Пустые строки

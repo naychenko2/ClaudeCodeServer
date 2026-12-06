@@ -102,8 +102,15 @@ public static class LlmGatewayEndpoints
 
         var normalize = selector.NormalizesToolInput(upstream.Route);
         var scrub = selector.ScrubsLateToolBlocks(upstream.Route);
-        var (request, requestBody, scrubStats) = await BuildRequestAsync(ctx, path, upstream, selector, normalize, scrub);
+        var scrubThinking = selector.ScrubsHistoryThinking(upstream.Route);
+        var (request, requestBody, scrubStats, thinkingBlocks) = await BuildRequestAsync(ctx, path, upstream, selector, normalize, scrub, scrubThinking);
         using var _ = request;
+        if (scrubThinking && IsMessagesPath(path) && thinkingBlocks > 0)
+        {
+            loggers.CreateLogger(LogCategory).LogWarning(
+                "Шлюз LLM вычистил thinking-блоки истории для стабильности префиксного кэша: провайдер {Provider}, блоков {Blocks}, ход {TurnId}",
+                upstream.Route.ProviderKey, thinkingBlocks, grant.TurnId);
+        }
         if (scrubStats.RemovedBlocks > 0)
         {
             var scrubLog = loggers.CreateLogger(LogCategory);
@@ -412,14 +419,15 @@ public static class LlmGatewayEndpoints
         }
     }
 
-    private static async Task<(HttpRequestMessage Request, byte[]? Body, LateToolScrubStats ScrubStats)> BuildRequestAsync(HttpContext ctx, string path,
-        GatewayUpstream upstream, UpstreamSelector selector, bool normalize, bool scrub)
+    private static async Task<(HttpRequestMessage Request, byte[]? Body, LateToolScrubStats ScrubStats, int ThinkingBlocks)> BuildRequestAsync(HttpContext ctx, string path,
+        GatewayUpstream upstream, UpstreamSelector selector, bool normalize, bool scrub, bool scrubThinking)
     {
         var target = upstream.BaseUrl.TrimEnd('/') + "/" + path + ctx.Request.QueryString.Value;
         var request = new HttpRequestMessage(new HttpMethod(ctx.Request.Method), target);
 
         byte[]? bytes = null;
         var scrubStats = default(LateToolScrubStats);
+        var thinkingScrubBlocks = 0;
         if (ctx.Request.ContentLength > 0 || ctx.Request.Headers.TransferEncoding.Count > 0)
         {
             using var ms = new MemoryStream();
@@ -429,6 +437,11 @@ public static class LlmGatewayEndpoints
                 bytes = RewriteModel(bytes, upstream.Route, selector);
             if (scrub)
                 bytes = LateToolBlockFilter.Scrub(bytes, out scrubStats);
+            if (scrubThinking && IsMessagesPath(path))
+            {
+                bytes = ThinkingHistoryScrubber.Scrub(bytes, out var scrubThinkingStats);
+                thinkingScrubBlocks = scrubThinkingStats.RemovedBlocks;
+            }
             request.Content = new ByteArrayContent(bytes);
         }
 
@@ -469,8 +482,12 @@ public static class LlmGatewayEndpoints
         }
         if (betas.Count > 0)
             request.Headers.TryAddWithoutValidation("anthropic-beta", string.Join(",", betas));
-        return (request, bytes, scrubStats);
+        return (request, bytes, scrubStats, thinkingScrubBlocks);
     }
+
+    // /v1/messages — единственный путь с телом messages; чистка thinking касается только его.
+    private static bool IsMessagesPath(string path) =>
+        path.Equals("v1/messages", StringComparison.OrdinalIgnoreCase);
 
     // Поле model тела запроса переписывается по маршруту хода; не JSON или без model — как есть.
     private static byte[] RewriteModel(byte[] body, GatewayRoute route, UpstreamSelector selector)

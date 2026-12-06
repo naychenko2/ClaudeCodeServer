@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { test, expect, type APIRequestContext } from '@playwright/test';
 import { api, login, type Api } from './helpers';
 
 // Повторная приёмка D1 (ff0fe7e2): проверка руками, без опоры на спеку приёмки.

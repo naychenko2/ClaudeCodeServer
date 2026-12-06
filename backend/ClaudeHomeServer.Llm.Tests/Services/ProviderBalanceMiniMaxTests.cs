@@ -77,6 +77,34 @@ public class ProviderBalanceMiniMaxTests
     }
 
     [Fact]
+    public void OknaMiniMax_NesutDlinuOknaDlyaPrognoza()
+    {
+        // SpanMinutes: интервальное окно — по фактическим границам start_time..end_time (5 часов),
+        // недельное — по weekly_* (10080): по длине прогноз дорисовывается поверх кэша
+        var b = Parse(RealPayload);
+
+        b!.Windows![0].SpanMinutes.Should().Be(5 * 60.0);
+        b.Windows[1].SpanMinutes.Should().Be(7 * 24 * 60.0);
+    }
+
+    [Fact]
+    public void GranicNedeliNet_DlinaFallbackNedelya()
+    {
+        // Границы недельного окна не разобраны (нет weekly_end_time) — длина не выдумывается
+        // из воздуха, но fallback-неделя (10080) остаётся: семантика окна задана именем полей
+        const string json = """
+            {"model_remains":[{"model_name":"general","start_time":1785819600000,
+            "end_time":1785837600000,"weekly_start_time":1785715200000,
+            "current_interval_remaining_percent":95,"current_weekly_remaining_percent":90}],
+            "base_resp":{"status_code":0}}
+            """;
+        var b = Parse(json);
+
+        b!.Windows![0].SpanMinutes.Should().Be(5 * 60.0);
+        b.Windows[1].SpanMinutes.Should().Be(7 * 24 * 60.0);
+    }
+
+    [Fact]
     public void ТолькоНедельноеОкно_ПодписьНеВрётПроПятьЧасов()
     {
         // Провайдер перестал отдавать интервальный процент: единственное окно — недельное,

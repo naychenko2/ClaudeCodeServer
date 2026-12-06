@@ -96,6 +96,46 @@ public class ProviderBalanceForecastTests : IDisposable
         b.Windows[2].Forecast.Should().BeNull();
     }
 
+    [Fact]
+    public void AbsurdnayaDlinaOkna_PrognozaNull_BezOverflowException()
+    {
+        // Провайдер (или прокси) присылает мусор: SpanMinutes = 1e11 > TimeSpan.MaxValue.TotalMinutes
+        // (~1.5e10 мин). TimeSpan.FromMinutes кидает OverflowException, а ApplyForecast
+        // вызывается вне try/catch — без ограничения длины это 500 на /api/providers/{key}/balance.
+        // Окно с абсурдной длиной прогноза не получает, исключения наружу нет
+        var balance = new ProviderBalance(true, "%", "50", Windows:
+        [
+            new ProviderQuotaWindow("Окно квоты", "50", DateTime.UtcNow.AddHours(2), "percent",
+                SpanMinutes: 1e11),
+        ]);
+
+        var result = ProviderBalanceService.ApplyForecast(balance, DateTime.UtcNow);
+
+        result!.Windows.Should().HaveCount(1);
+        result.Windows![0].Forecast.Should().BeNull();
+    }
+
+    [Fact]
+    public void NePercentOkna_PrognozaNePoluchayut()
+    {
+        // Прогноз — только percent-окнам: count (параллельные сессии Kimi), consumed (веб-вызовы
+        // GLM) и alive (платформы FreeLLM) его не получают. Значения ЧИСЛОВЫЕ и длина со сбросом
+        // разобраны — единственная преграда прогнозу юнит: в реальных окнах эти юниты носят
+        // «N/M» (не парсится как double), но полагаться на это нельзя — юнит режет сам ApplyForecast
+        var reset = DateTime.UtcNow.AddHours(2);
+        var balance = new ProviderBalance(true, "%", "50", Windows:
+        [
+            new ProviderQuotaWindow("Параллельные сессии", "50", reset, "count", SpanMinutes: 300),
+            new ProviderQuotaWindow("Веб-вызовы", "80", reset, "consumed", SpanMinutes: 43200),
+            new ProviderQuotaWindow("Провайдеры", "90", reset, "alive", SpanMinutes: 1440),
+        ]);
+
+        var result = ProviderBalanceService.ApplyForecast(balance, DateTime.UtcNow);
+
+        result!.Windows.Should().HaveCount(3);
+        result.Windows.Should().OnlyContain(w => w.Forecast == null);
+    }
+
     // HttpClient с фиксированным JSON-ответом — сеть в тесте нет
     private sealed class FixedJsonHandler(string json) : HttpMessageHandler
     {

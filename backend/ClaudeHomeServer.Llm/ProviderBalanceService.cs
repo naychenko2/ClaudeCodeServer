@@ -211,7 +211,14 @@ public class ProviderBalanceService(IHttpClientFactory httpFactory, LlmProviderR
         var updated = new List<ProviderQuotaWindow>(windows.Count);
         foreach (var w in windows) {
             WindowPaceInfo? forecast = null;
-            if (w.Unit == "percent" && w.SpanMinutes is > 0 && w.ResetsAt is { } reset
+            // Ограничение длины: TimeSpan.FromMinutes кидает OverflowException при SpanMinutes
+            // больше TimeSpan.MaxValue.TotalMinutes (~1.5e10 мин) — провайдер (или прокси перед
+            // ним) может прислать мусор (GLM unit=3 × number > 2.6e8). Окно с абсурдной длиной
+            // прогноза не получает, исключение наружу не выходит (ApplyForecast вне try/catch —
+            // иначе 500 на /api/providers/{key}/balance)
+            if (w.Unit == "percent" && w.SpanMinutes is > 0
+                && w.SpanMinutes <= TimeSpan.MaxValue.TotalMinutes
+                && w.ResetsAt is { } reset
                 && double.TryParse(w.Value, System.Globalization.NumberStyles.Float,
                     System.Globalization.CultureInfo.InvariantCulture, out var remaining))
                 // Value — остаток: израсходовано = 100 − остаток

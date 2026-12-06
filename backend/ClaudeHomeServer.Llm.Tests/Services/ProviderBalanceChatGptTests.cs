@@ -59,6 +59,17 @@ public class ProviderBalanceChatGptTests
     }
 
     [Fact]
+    public void OknaChatGpt_NesutDlinuIzLimitWindowSeconds()
+    {
+        // SpanMinutes = limit_window_seconds / 60: 18000 с → 5 часов, 604800 с → неделя.
+        // По длине прогноз дорисовывается поверх кэша
+        var b = Parse(RealPayload);
+
+        b!.Windows![0].SpanMinutes.Should().Be(300.0);
+        b.Windows[1].SpanMinutes.Should().Be(7 * 24 * 60.0);
+    }
+
+    [Fact]
     public void ЖивойОтвет_PlanLabel_ТипПодпискиСБольшойБуквы()
     {
         Parse(RealPayload)!.PlanLabel.Should().Be("Plus");
@@ -155,6 +166,7 @@ public class ProviderBalanceChatGptTests
         var b = Parse(json);
 
         b!.Windows![0].Label.Should().Be("Окно квоты");
+        b.Windows[0].SpanMinutes.Should().BeNull(); // длины нет — прогноза не будет
         b.Windows[0].ResetsAt.Should().Be(Unix(1763740800));
     }
 

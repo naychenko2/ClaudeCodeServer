@@ -486,7 +486,10 @@ public sealed class ProviderPlanService(
     // оплаченным циклам» снят (шаг П1).
     // Прогноз окна — ТОЛЬКО у подписок (хвост ревью П1): у провайдера прогноз живёт лишь
     // в окнах карточки баланса (ProviderQuotaWindow.Forecast), по снимкам стора он не
-    // строится. internal — под тестами ограничения.
+    // строится. Ветка isSubscription=false — оборона от ЛЕГАСИ-записей стора (провайдер+quota):
+    // извне она недостижима, пару режут матрица единиц (ProviderBillingResolver.cs, круг
+    // провайдера без quota) и HasValidKindUnitPair (ProviderPlanStore.cs). internal —
+    // под тестами ограничения.
     internal static PlanStatus WithQuota(
         PlanStatus status, ProviderPlan plan, DateOnly today, PlanCycle? cycle,
         Dictionary<string, List<UsageSnapshot>>? usageBySub)

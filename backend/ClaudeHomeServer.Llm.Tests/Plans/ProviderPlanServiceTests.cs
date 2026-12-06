@@ -567,10 +567,14 @@ public class ProviderPlanServiceTests : IDisposable
     [Fact]
     public void КвотаХвост1_ПровайдерСнимкамиSevenDay_ПрогнозаОкнаНет()
     {
-        // Легаси-запись provider+quota (стор её больше не пишет — HasValidKindUnitPair
-        // отклоняет): прогноз окна строится ТОЛЬКО по подпискам. У провайдера прогноз
-        // живёт лишь в окнах карточки баланса (ProviderQuotaWindow.Forecast), по снимкам
-        // стора он не строится — иначе два источника окна у одного провайдера.
+        // Оборона от ЛЕГАСИ-записи provider+quota в сторе — извне ветка недостижима: пару
+        // режут матрица единиц (ProviderBillingResolver.cs:141-147 — круг провайдера без
+        // quota) и HasValidKindUnitPair (ProviderPlanStore.cs:115), а реальный путь
+        // GetSnapshotAsync до WithQuota вообще не доводит провайдера с квотой. Тест зовёт
+        // internal напрямую намеренно: защита живая, но наблюдаемого поведения не меняет.
+        // Прогноз окна строится ТОЛЬКО по подпискам: у провайдера он живёт лишь в окнах
+        // карточки баланса (ProviderQuotaWindow.Forecast) — иначе два источника окна
+        // у одного провайдера.
         var now = DateTime.UtcNow;
         var snapshots = new Dictionary<string, List<UsageSnapshot>>
         {

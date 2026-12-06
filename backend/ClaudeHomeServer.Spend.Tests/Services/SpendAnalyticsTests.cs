@@ -702,4 +702,105 @@ public class SpendAnalyticsTests : IDisposable
         // Вырожденные случаи: пустой интервал → from (и гарантированно < t0 при t0 > from)
         Assert.Equal(from, SpendMaintenanceService.Spread(from, from, 0, 5));
     }
+
+    // --- режим токенов: проекция чтения (Б4) ---
+
+    [Fact]
+    public void Tokens_ОбзорЭффективный_ЧтениеКэшаОбнулено_БезРежимаПрежниеЧисла()
+    {
+        var store = NewStore();
+        var ts = new DateTime(2026, 7, 20, 12, 0, 0, DateTimeKind.Utc);
+        store.Record(Rec(ts, input: 10, output: 5, cacheRead: 100, cacheCreate: 20));
+
+        var analytics = NewAnalytics(store);
+        var day = new DateOnly(2026, 7, 20);
+
+        // Без режима (дефолт full) — прежние числа: все компоненты, total со всеми токенами
+        var full = analytics.Overview(day, day, new SpendFilter(), allUsers: false, currentUserId: "u1");
+        Assert.Equal(100, full.Totals.CacheRead);
+        Assert.Equal(135, full.Totals.Total);
+
+        // Эффективный режим: чтение кэша обнулено, total == вход + выход + запись кэша
+        var eff = analytics.Overview(day, day,
+            new SpendFilter { TokenMode = SpendTokenMode.Effective },
+            allUsers: false, currentUserId: "u1");
+        Assert.Equal(10, eff.Totals.Input);
+        Assert.Equal(5, eff.Totals.Output);
+        Assert.Equal(0, eff.Totals.CacheRead);
+        Assert.Equal(20, eff.Totals.CacheCreation);
+        Assert.Equal(eff.Totals.Input + eff.Totals.Output + eff.Totals.CacheCreation, eff.Totals.Total);
+        Assert.Equal(35, eff.Totals.Total);
+    }
+
+    [Fact]
+    public void Tokens_ПорядокТопХодовИTurns_ЗависитОтРежима()
+    {
+        var store = NewStore();
+        // A: много чтения кэша (большой полный вес, малый эффективный); B: кэша нет.
+        // Порядок в full: A, B. В effective: B, A — порядок зависит от cacheRead.
+        var t1 = new DateTime(2026, 7, 20, 12, 0, 0, DateTimeKind.Utc);
+        var t2 = t1.AddMinutes(-1);
+        store.Record(Rec(t1, input: 100, output: 10, cacheRead: 1000, cacheCreate: 5, id: "a"));
+        store.Record(Rec(t2, input: 200, output: 50, cacheRead: 0, cacheCreate: 10, id: "b"));
+
+        var analytics = NewAnalytics(store);
+        var day = new DateOnly(2026, 7, 20);
+        var full = new SpendFilter();
+        var eff = new SpendFilter { TokenMode = SpendTokenMode.Effective };
+
+        // topTurns обзора
+        Assert.Equal(new[] { "a", "b" },
+            analytics.Overview(day, day, full, allUsers: false, currentUserId: "u1")
+                .TopTurns.Select(t => t.Id));
+        Assert.Equal(new[] { "b", "a" },
+            analytics.Overview(day, day, eff, allUsers: false, currentUserId: "u1")
+                .TopTurns.Select(t => t.Id));
+
+        // Turns sort=tokens (дефолтная сортировка по весу)
+        Assert.Equal(new[] { "a", "b" },
+            analytics.Turns(day, day, full, limit: 10, offset: 0, sort: null, currentUserId: "u1")
+                .Items.Select(t => t.Id));
+        Assert.Equal(new[] { "b", "a" },
+            analytics.Turns(day, day, eff, limit: 10, offset: 0, sort: null, currentUserId: "u1")
+                .Items.Select(t => t.Id));
+    }
+
+    [Fact]
+    public void Tokens_ПаспортЭффективный_КомпонентыИСоседиПоЭффективномуВесу()
+    {
+        var store = NewStore();
+        // Записи внутри детального окна (соседи паспорта берутся от WindowStart)
+        var now = DateTime.UtcNow;
+        store.Record(Rec(now.AddMinutes(-2), input: 10, output: 5, cacheRead: 100, cacheCreate: 20, id: "a"));
+        store.Record(Rec(now.AddMinutes(-1), input: 7, output: 3, cacheRead: 50, cacheCreate: 4, id: "b"));
+
+        var analytics = NewAnalytics(store);
+
+        // Дефолт — полный режим: прежние числа
+        var full = analytics.Passport("a", "u1", isAdmin: false);
+        Assert.Equal(100, full!.Turn.Tokens.CacheRead);
+        Assert.Equal(135, full.Turn.Tokens.Total);
+        Assert.Equal(new long[] { 135, 64 }, full.Neighbors.Select(n => n.Total));
+
+        // Эффективный: у хода и соседей чтение кэша обнулено, total по эффективному весу
+        var eff = analytics.Passport("a", "u1", isAdmin: false, SpendTokenMode.Effective);
+        Assert.Equal(0, eff!.Turn.Tokens.CacheRead);
+        Assert.Equal(eff.Turn.Tokens.Input + eff.Turn.Tokens.Output + eff.Turn.Tokens.CacheCreation,
+            eff.Turn.Tokens.Total);
+        Assert.Equal(35, eff.Turn.Tokens.Total);
+        Assert.Equal(new long[] { 35, 14 }, eff.Neighbors.Select(n => n.Total));
+    }
+
+    [Fact]
+    public void Tokens_ВнеРаздела_BadgeСчитаетПолныйВес()
+    {
+        var store = NewStore();
+        store.Record(Rec(DateTime.UtcNow, input: 10, output: 5, cacheRead: 100, cacheCreate: 20));
+
+        var analytics = NewAnalytics(store);
+        // Бейдж строит свой фильтр без режима — инвариант «вне раздела full»
+        var badge = analytics.Badge("s1");
+        Assert.Equal(100, badge.Total.CacheRead);
+        Assert.Equal(135, badge.Total.Total);
+    }
 }

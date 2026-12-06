@@ -74,23 +74,44 @@ public sealed class SpendAnalyticsService(SpendStore store, ISessionDirectory se
 
     // --- базовый слой: слайсы периода с фильтрами ---
 
+    // Компоненты токенов записи под режим фильтра: в эффективном режиме чтение кэша
+    // обнуляется (SpendTokenWeight.Project). Сумма компонент всегда равна весу строки,
+    // поэтому все агрегаты ниже (Acc.Tokens, TotalOf, ByTierOf) подхватывают режим
+    // автоматически — пересчитывать их не нужно.
+    private static SpendTokenProjection Project(SpendRecord r, SpendTokenMode mode) =>
+        SpendTokenWeight.Project(mode, r.InputTokens, r.OutputTokens,
+            r.CacheReadTokens, r.CacheCreationTokens);
+
+    private static SpendTokenProjection Project(DailySpendRow r, SpendTokenMode mode) =>
+        SpendTokenWeight.Project(mode, r.InputTokens, r.OutputTokens,
+            r.CacheReadTokens, r.CacheCreationTokens);
+
+    // Вес записи под режим — для сортировок (топ ходов, turns?sort=tokens, соседи паспорта)
+    private static long WeightOf(SpendRecord r, SpendTokenMode mode) => Project(r, mode).Total;
+
     public List<SpendSlice> Slices(DateOnly from, DateOnly to, SpendFilter f)
     {
         var result = new List<SpendSlice>();
         foreach (var r in store.DetailsBetween(from, to))
             if (Match(r, f))
+            {
+                var p = Project(r, f.TokenMode);
                 result.Add(new SpendSlice(r.Date, r.OwnerId, r.ProjectId, r.SessionId, r.TaskId,
                     r.PersonaId, r.ActorUserId, r.Provider, ResolveModel(r.Model, r.Provider), r.Source,
-                    r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheCreationTokens,
+                    p.Input, p.Output, p.CacheRead, p.CacheCreation,
                     r.CostUsd ?? 0, r.CostRub ?? 0, r.Generations, 1, Detailed: true,
                     Tier: SpendCostTiers.Of(r.Source, r.Provider, r.Model)));
+            }
         foreach (var d in store.DailyBetween(from, to))
             if (Match(d, f) && DateOnly.TryParse(d.Date, out var date))
+            {
+                var p = Project(d, f.TokenMode);
                 result.Add(new SpendSlice(date, d.OwnerId, d.ProjectId, d.SessionId, d.TaskId,
                     d.PersonaId, d.ActorUserId, d.Provider, ResolveModel(d.Model, d.Provider), d.Source,
-                    d.InputTokens, d.OutputTokens, d.CacheReadTokens, d.CacheCreationTokens,
+                    p.Input, p.Output, p.CacheRead, p.CacheCreation,
                     d.CostUsd, d.CostRub, d.Generations, d.Turns, Detailed: false,
                     Tier: SpendCostTiers.Of(d.Source, d.Provider, d.Model)));
+            }
         return result;
     }
 
@@ -174,9 +195,9 @@ public sealed class SpendAnalyticsService(SpendStore store, ISessionDirectory se
         // f.Owner пуст, а при сужении user=X равен чужому владельцу (ревью Глеба, major-2)
         var topTurns = store.DetailsBetween(from, to)
             .Where(r => Match(r, f) && !SpendSources.IsTokenless(r.Source))
-            .OrderByDescending(r => r.TotalTokens)
+            .OrderByDescending(r => WeightOf(r, f.TokenMode))
             .Take(TopTurnsLimit)
-            .Select(r => ToTurnDto(r, currentUserId))
+            .Select(r => ToTurnDto(r, currentUserId, f.TokenMode))
             .ToList();
 
         return new SpendOverviewDto(
@@ -367,15 +388,16 @@ public sealed class SpendAnalyticsService(SpendStore store, ISessionDirectory se
         var items = store.DetailsBetween(from, to).Where(r => Match(r, f));
         items = sort == "time"
             ? items.OrderByDescending(r => r.Timestamp)
-            : items.OrderByDescending(r => r.TotalTokens);
+            : items.OrderByDescending(r => WeightOf(r, f.TokenMode));
         var list = items.ToList();
         var page = list.Skip(offset).Take(limit)
-            .Select(r => ToTurnDto(r, currentUserId))
+            .Select(r => ToTurnDto(r, currentUserId, f.TokenMode))
             .ToList();
         return new SpendTurnsPageDto(list.Count, clamped, page);
     }
 
-    public SpendPassportDto? Passport(string id, string? currentUserId, bool isAdmin)
+    public SpendPassportDto? Passport(string id, string? currentUserId, bool isAdmin,
+        SpendTokenMode mode = SpendTokenMode.Full)
     {
         var r = store.FindTurn(id);
         if (r is null) return null;
@@ -387,9 +409,9 @@ public sealed class SpendAnalyticsService(SpendStore store, ISessionDirectory se
             neighbors = store.DetailsBetween(store.WindowStart, DateOnly.FromDateTime(DateTime.UtcNow))
                 .Where(x => x.SessionId == r.SessionId && x.Source == r.Source)
                 .OrderBy(x => x.Timestamp)
-                .Select(x => new SpendNeighborDto(x.Id, x.Timestamp, x.TotalTokens))
+                .Select(x => new SpendNeighborDto(x.Id, x.Timestamp, WeightOf(x, mode)))
                 .ToList();
-        return new SpendPassportDto(ToTurnDto(r, currentUserId), neighbors);
+        return new SpendPassportDto(ToTurnDto(r, currentUserId, mode), neighbors);
     }
 
     // --- виджет «Домой» и бейдж чата ---
@@ -437,8 +459,9 @@ public sealed class SpendAnalyticsService(SpendStore store, ISessionDirectory se
             .Where(r => r.SessionId == sessionId && !SpendSources.IsTokenless(r.Source))
             .OrderByDescending(r => r.Timestamp)
             .FirstOrDefault();
+        // Бейдж — вне раздела «аналитика»: режим не передаётся, всегда полный вес
         return new SpendBadgeDto(sessionId, acc.Tokens(), acc.Turns,
-            last is null ? null : ToTurnDto(last, currentUserId: null));
+            last is null ? null : ToTurnDto(last, currentUserId: null, SpendTokenMode.Full));
     }
 
     // --- общее ---
@@ -448,20 +471,21 @@ public sealed class SpendAnalyticsService(SpendStore store, ISessionDirectory se
     private static long TotalOf(SpendSlice s) =>
         SpendCostTiers.WeightOf(s.Input, s.Output, s.CacheRead, s.CacheCreation);
 
-    private SpendTurnDto ToTurnDto(SpendRecord r, string? currentUserId)
+    private SpendTurnDto ToTurnDto(SpendRecord r, string? currentUserId, SpendTokenMode mode)
     {
         var session = r.SessionId is null ? null : sessions.GetById(r.SessionId);
         var project = r.ProjectId is null ? null : projects.GetById(r.ProjectId);
         var task = r.TaskId is null ? null : tasks.GetById(r.TaskId);
         var persona = r.PersonaId is null ? null : personas.GetByIdInternal(r.PersonaId);
+        // Компоненты токенов под режим: форма ответа не меняется, total == сумма компонент
+        var p = Project(r, mode);
         return new SpendTurnDto(r.Id, r.Timestamp, r.OwnerId,
             r.OwnerId.Length == 0 ? "Система" : users.GetById(r.OwnerId)?.Username,
             r.SessionId, session?.Name, r.ProjectId, project?.Name,
             r.TaskId, task?.Title, r.PersonaId,
             persona is null ? null : $"{persona.Role} ({persona.Name})".Trim(),
             r.Provider, r.Model, r.Source, r.Label,
-            new SpendTokensDto(r.InputTokens, r.OutputTokens, r.CacheReadTokens,
-                r.CacheCreationTokens, r.TotalTokens),
+            new SpendTokensDto(p.Input, p.Output, p.CacheRead, p.CacheCreation, p.Total),
             r.Generations, r.DurationMs,
             Own: currentUserId is not null && Owns(r, currentUserId),
             Tier: SpendCostTiers.Of(r.Source, r.Provider, r.Model));

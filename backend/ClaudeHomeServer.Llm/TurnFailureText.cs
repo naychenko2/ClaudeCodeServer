@@ -213,14 +213,38 @@ public static class TurnFailureText
             ? ResumeTranscriptMissing
             : null;
 
-    public static string? ForCliError(string? raw)
+    // Человеческий текст по сырому тексту ошибки CLI. providerIsLocal — провайдер попытки IsLocal
+    // (ставит ClaudeSession по EffectiveModel реестра): у локального провайдера 502 «Upstream
+    // недоступен: Connection refused» шлюза продукта (ход через /gw при учёте LocalModelStats) —
+    // это «движок не запущен», а не перегрузка. Развилка по провайдеру — только здесь, на уровне
+    // человеческого текста: классификатор фолбэка (TurnErrorClassifier) остаётся на сыром тексте.
+    public static string? ForCliError(string? raw, bool providerIsLocal = false)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
+        if (providerIsLocal && LooksLocalEngineDown(raw)) return LocalModelDown;
         if (raw.Contains("overload", StringComparison.OrdinalIgnoreCase)) return Overloaded;
         foreach (var phrase in ServerErrorPhrases)
             if (raw.Contains(phrase, StringComparison.OrdinalIgnoreCase)) return Overloaded;
         // Код 5xx в тексте («API Error: 529 …»): 529 у Anthropic — та же перегрузка.
         return HttpServerErrorCode.IsMatch(raw) ? Overloaded : null;
+    }
+
+    // Признак отказа соединения к локальному движку в сыром тексте CLI. Наш собственный текст
+    // шлюза «Upstream недоступен: …» (LlmGatewayEndpoints) — самый узкий маркер; 5xx-код с
+    // контекстом — запасной (CLI кладёт «API Error: <код>» в текст); фразы соединения —
+    // «Connection refused» (сообщение .NET HttpRequestException на мёртвом порту) и Node-код
+    // ECONNREFUSED. Повторяет паритет «статус ↔ текст» классификатора: CLI часто кладёт код
+    // в текст при пустом api_error_status.
+    private static readonly string[] LocalDownPhrases = ["connection refused", "econnrefused"];
+
+    private static bool LooksLocalEngineDown(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var refused = raw.Contains(LocalDownPhrases[0], StringComparison.OrdinalIgnoreCase)
+            || raw.Contains(LocalDownPhrases[1], StringComparison.OrdinalIgnoreCase);
+        if (!refused) return false;
+        return HttpServerErrorCode.IsMatch(raw)
+            || raw.Contains("upstream недоступен", StringComparison.OrdinalIgnoreCase);
     }
 
     // Канонические reason phrases 5xx — по образцу TurnErrorClassifier.ProviderErrorPhrases

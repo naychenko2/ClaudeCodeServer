@@ -304,10 +304,9 @@ function CompactCard({ data }: { data: ProviderCardData }) {
             // виде, QuotaWindow.tsx): коротко «↻ 2д», полная дата в подсказке. Только у
             // оконных полосок: у лимита плана сброса нет
             const resetShort = b.kind === 'window' && b.exhausted ? fmtResetShort(b.resetsAt) : '';
-            // Строка прогноза (П4) — в той же ячейке значения, что и сброс: текст из
-            // серверного forecast через единый форматтер, своей арифметики здесь нет.
-            // whiteSpace normal — длинный текст переносится внутри колонки, не раздувая
-            // её до max-content
+            // Строка прогноза (П4) — отдельной строкой ПОД полоской во всю ширину шкалы:
+            // в ячейке значения длинный текст распирал колонку и сжимал шкалу до минимума.
+            // Текст из серверного forecast через единый форматтер, своей арифметики нет
             const forecastText = b.kind === 'window' && b.forecast
               ? paceForecastText(b.forecast, b.resetsAt ?? null)
               : null;
@@ -337,10 +336,12 @@ function CompactCard({ data }: { data: ProviderCardData }) {
                     ↻ {resetShort}
                   </span>
                 )}
-                {forecastText && (
-                  <span style={{ fontSize: FS.xs, color: C.textMuted, whiteSpace: 'normal' }}>{forecastText}</span>
-                )}
               </span>
+              {/* Прогноз — своей строкой сетки под шкалой (колонки шкалы и значения),
+                  переносится по словам и не участвует в подборе ширины колонок */}
+              {forecastText && (
+                <span style={{ gridColumn: '2 / -1', fontSize: FS.xs, color: C.textMuted, whiteSpace: 'normal' }}>{forecastText}</span>
+              )}
             </Fragment>
             );
           })}

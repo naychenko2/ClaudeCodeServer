@@ -226,6 +226,25 @@ test('прогноз окна: в пределах окна, пересечен�
   expect(cardText).toContain('Месяц');
   expect(cardText).not.toMatch(/Месяц\n\d+%\n.*к сбросу/);
 
+  // Горизонтальное переполнение в тронутой зоне: строки прогноза не должны выходить
+  // за границы карточки. Общий список переполняющихся элементов — в лог.
+  const overflow = await page.evaluate(() => {
+    const scope = document.querySelector('.cc-modal-card, .cc-sheet-card');
+    if (!scope) return [];
+    return Array.from(scope.querySelectorAll('*'))
+      .filter(e => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0)
+      .slice(0, 10)
+      .map(e => ({
+        tag: e.tagName,
+        cls: e.className,
+        over: e.scrollWidth - e.clientWidth,
+        text: (e.textContent ?? '').trim().slice(0, 60),
+      }));
+  });
+  console.log('ПЕРЕПОЛНЕНИЕ В МОДАЛКЕ:', JSON.stringify(overflow));
+  const forecastOverflow = overflow.filter(o => /к сбросу|до сброса/.test(o.text));
+  expect(forecastOverflow, 'строки прогноза не переполняются по ширине').toEqual([]);
+
   // Старый график окна и «средняя загрузка» сняты.
   await expect(modal.getByText(/^Предел ≈/)).toHaveCount(0);
   await expect(modal.getByText(/^Сброс /)).toHaveCount(0);

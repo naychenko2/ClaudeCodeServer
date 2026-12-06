@@ -9,7 +9,7 @@ import {
   DIM_LABELS, SPEND_TIERS, TIER_KEYS, dayColumn, fmtDate, fmtRub, fmtTok, fmtTime, genUnit, genUnitLong,
   isGenSource, nodeName, rowBarColor, sourceColor, sourceLabel,
 } from './spendModel';
-import type { SpendDim, SpendFilter } from '../../lib/spendContract';
+import type { SpendDim, SpendFilter, SpendTokenMode } from '../../lib/spendContract';
 import { Dot, EmptyBody, GhostBtn, nodeIcon } from './spendUi';
 import type { SpendEmptyKind } from './SpendScreen';
 
@@ -132,12 +132,13 @@ function topCard(opts: {
   );
 }
 
-export function SpendOverview({ data, showUsers, isMobile, isTablet = false, emptyKind, onOpen, onClearFilters, onClose }: {
+export function SpendOverview({ data, showUsers, isMobile, isTablet = false, emptyKind, tokenMode = 'full', onOpen, onClearFilters, onClose }: {
   data: SpendOverviewResponse;
   showUsers: boolean;
   isMobile: boolean;
   isTablet?: boolean;          // 601–1199: две карточки в ряд, больше строк, тач-цели
   emptyKind: SpendEmptyKind;   // чем объяснять пустоту: срез / период / трат не было вообще
+  tokenMode?: SpendTokenMode;  // подсказка под hero — чем именно считаются числа
   onOpen: (ctx: OverviewOpenCtx) => void;
   onClearFilters: () => void;
   onClose: () => void;
@@ -334,6 +335,11 @@ export function SpendOverview({ data, showUsers, isMobile, isTablet = false, emp
             </div>
           </div>
         </div>
+        {tokenMode === 'effective' && (
+          <div style={{ padding: isMobile ? '0 16px 10px' : '0 16px 12px', fontSize: 11, color: C.textMuted, fontFamily: FONT.sans }}>
+            Эффективные токены: вход + запись кэша + выход. Чтение кэша не в счёте.
+          </div>
+        )}
       </div>
 
       {showUsers && t('user', data.allUsers ? DIM_LABELS.user + 'и' : 'Участники', data.cards.users, 4)}

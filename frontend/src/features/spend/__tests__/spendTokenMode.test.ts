@@ -21,6 +21,7 @@ import {
 import {
   installFakeDom, uninstallFakeDom, mount,
 } from '../../../components/chat/__tests__/fakeDom';
+import { spendQuery } from '../../../lib/spendContract';
 
 // Ответ ручки в форме, которую читает request(): JSON в text()
 const response = (mode: string) => ({
@@ -44,6 +45,16 @@ function gate(): Gate {
 beforeEach(() => {
   fetchMock.mockReset();
   resetSpendTokenMode();
+});
+
+describe('spendQuery: режим в ключе запроса (Ф2)', () => {
+  it('МеняетКлючЗапроса: effective уходит параметром, без режима параметра нет', () => {
+    expect(spendQuery({ tokens: 'effective' })).toBe('?tokens=effective');
+    expect(spendQuery({ tokens: 'full' })).toBe('?tokens=full');
+    // Без опции — прежний ключ: старая сборка и офлайн-кэш не меняются
+    expect(spendQuery({})).toBe('');
+    expect(spendQuery({ from: '2026-12-01', to: '2026-12-06' })).not.toContain('tokens');
+  });
 });
 
 describe('сид из /me (И8)', () => {
@@ -123,6 +134,56 @@ describe('saveSpendTokenMode', () => {
     first.reject(new Error('поздний сбой'));
     await expectP1;
     expect(getSpendTokenMode()).toBe('effective');
+  });
+});
+
+describe('хвосты ревью R-Ф1: сид и откат участвуют в гонке', () => {
+  it('сид после подтверждённого PUT не затирает сохранённый режим', async () => {
+    fetchMock.mockResolvedValueOnce(response('effective'));
+    await saveSpendTokenMode('effective');
+    setSpendTokenModeFromServer('full');
+    expect(getSpendTokenMode()).toBe('effective');
+  });
+
+  it('сид во время идущего PUT пропускается', async () => {
+    const inFlight = gate();
+    fetchMock.mockReturnValueOnce(inFlight.p);
+    const p = saveSpendTokenMode('effective');
+    setSpendTokenModeFromServer('full');
+    expect(getSpendTokenMode()).toBe('effective');
+    inFlight.resolve(response('effective'));
+    await p;
+    expect(getSpendTokenMode()).toBe('effective');
+  });
+
+  it('откат упавшего вызова — к подтверждённому значению, не к оптимистичному', async () => {
+    setSpendTokenModeFromServer('effective');   // подтверждённый сервером сид
+    const first = gate();
+    const second = gate();
+    fetchMock.mockReturnValueOnce(first.p).mockReturnValueOnce(second.p);
+    const p1 = saveSpendTokenMode('full');      // оптимистично 'full', ещё не подтверждён
+    const p2 = saveSpendTokenMode('effective');
+    const expectP2 = expect(p2).rejects.toThrow('сбой');
+    second.reject(new Error('сбой'));
+    await expectP2;
+    // Откат к prev-оптимистичному дал бы 'full' — значение, которого сервер не знает
+    expect(getSpendTokenMode()).toBe('effective');
+    first.resolve(response('effective'));
+    await p1;
+    expect(getSpendTokenMode()).toBe('effective');
+  });
+
+  it('признак применён/отброшен: устаревший успех возвращает false', async () => {
+    const first = gate();
+    const second = gate();
+    fetchMock.mockReturnValueOnce(first.p).mockReturnValueOnce(second.p);
+    const p1 = saveSpendTokenMode('effective');
+    const p2 = saveSpendTokenMode('full');
+    second.resolve(response('full'));
+    expect(await p2).toBe(true);
+    first.resolve(response('effective'));
+    expect(await p1).toBe(false);
+    expect(getSpendTokenMode()).toBe('full');
   });
 });
 

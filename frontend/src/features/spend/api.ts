@@ -25,7 +25,9 @@ export const spendApi = {
     overview: (query: string) => request<SpendOverviewResponse>(`/spend/overview${query}`),
     pivot: (query: string) => request<SpendPivotResponse>(`/spend/pivot${query}`),
     turns: (query: string) => request<SpendTurnsResponse>(`/spend/turns${query}`),
-    turn: (id: string) => request<SpendTurnDetailResponse>(`/spend/turns/${encodeURIComponent(id)}`),
+    // query — строка из spendQuery(); паспорт несёт только tokens: режим меняет веса
+    // хода и соседей, а период/скоуп на конкретный ход не влияют
+    turn: (id: string, query = '') => request<SpendTurnDetailResponse>(`/spend/turns/${encodeURIComponent(id)}${query}`),
     taskPrompt: (taskId: string) =>
       request<SpendTaskPromptResponse>(`/spend/tasks/${encodeURIComponent(taskId)}/prompt`),
     widget: () => request<SpendWidgetResponse>('/spend/widget'),

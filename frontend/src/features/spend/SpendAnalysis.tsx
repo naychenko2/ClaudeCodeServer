@@ -14,6 +14,7 @@ import {
   type SpendLevel,
 } from './spendModel';
 import { spendQuery, type SpendDim, type SpendFilter } from '../../lib/spendContract';
+import { useSpendTokenMode } from './spendTokenMode';
 import type { SpendEmptyKind, SpendState } from './SpendScreen';
 import {
   Chip, ChipX, Dot, DropMenu, EmptyBody, GhostBtn, HBar, LoadError, MenuItem, Skel, nodeIcon,
@@ -73,10 +74,14 @@ export function SpendAnalysis({ st, patch, range, showUsers, userReadOnly = fals
   const [sheet, setSheet] = useState(false);
   const [treeTick, setTreeTick] = useState(0);
 
+  // Режим токенов — общий для всех запросов раздела (стор Ф1); входит и в ключ запроса,
+  // и в кэш URL: смена режима перезапрашивает дерево, панели и паспорт.
+  const tokenMode = useSpendTokenMode();
+
   // Подпись контекста запроса — общая для всех загрузок дерева
   const baseQuery = useCallback((extraFilters: SpendFilter[], extra?: Record<string, string | number | undefined>) =>
-    spendQuery({ from: range.from, to: range.to, scope: st.scope, filters: [...st.filters, ...extraFilters], extra }),
-  [range.from, range.to, st.scope, st.filters]);
+    spendQuery({ from: range.from, to: range.to, scope: st.scope, tokens: tokenMode, filters: [...st.filters, ...extraFilters], extra }),
+  [range.from, range.to, st.scope, tokenMode, st.filters]);
 
   const loadChunk = useCallback((key: string, ancestors: SpendFilter[], levelIdx: number) => {
     setChunks(prev => ({ ...prev, [key]: { state: 'loading' } }));
@@ -114,7 +119,7 @@ export function SpendAnalysis({ st, patch, range, showUsers, userReadOnly = fals
     if (levels.length > 0) loadChunk('', [], 0);
     // loadChunk уже зависит от levels/baseQuery — перечисленных ниже ключей достаточно
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [levelsKey, range.from, range.to, st.scope, st.filters, treeTick]);
+  }, [levelsKey, range.from, range.to, st.scope, st.filters, tokenMode, treeTick]);
 
   // Значения для подменю «+ фильтр → разрез»
   useEffect(() => {
@@ -137,11 +142,11 @@ export function SpendAnalysis({ st, patch, range, showUsers, userReadOnly = fals
     if (!selTurnId) { setTurnDetail(null); return; }
     let cancelled = false;
     setTurnDetail(null);
-    api.spend.turn(selTurnId)
+    api.spend.turn(selTurnId, spendQuery({ tokens: tokenMode }))
       .then(d => { if (!cancelled) setTurnDetail(d); })
       .catch(() => { if (!cancelled) setTurnDetail('error'); });
     return () => { cancelled = true; };
-  }, [selTurnId]);
+  }, [selTurnId, tokenMode]);
 
   // ---- Свод выбранного узла (панель деталей) ----
   const [nodeOv, setNodeOv] = useState<SpendOverviewResponse | null | 'error'>(null);

@@ -56,15 +56,18 @@ export const todayUtc = () => new Date().toISOString().slice(0, 10);
 export const addDaysUtc = (date: string, n: number) =>
   new Date(Date.parse(date + 'T12:00:00Z') + n * DAY_MS).toISOString().slice(0, 10);
 
-// Query-параметры /api/spend/*: период + скоуп + фильтры (кроме отсутствующих)
+// Query-параметры /api/spend/*: период + скоуп + режим токенов + фильтры (кроме
+// отсутствующих). Без tokens параметра нет — бэк тогда считает полными (прежние числа),
+// и кэш старой сборки остаётся валидным.
 export function spendQuery(opts: {
-  from?: string; to?: string; scope?: 'mine' | 'all';
+  from?: string; to?: string; scope?: 'mine' | 'all'; tokens?: SpendTokenMode;
   filters?: SpendFilter[]; extra?: Record<string, string | number | undefined>;
 }): string {
   const q = new URLSearchParams();
   if (opts.from) q.set('from', opts.from);
   if (opts.to) q.set('to', opts.to);
   if (opts.scope) q.set('scope', opts.scope);
+  if (opts.tokens) q.set('tokens', opts.tokens);
   for (const f of opts.filters ?? []) q.set(f.dim, f.val);
   for (const [k, v] of Object.entries(opts.extra ?? {})) if (v !== undefined) q.set(k, String(v));
   const s = q.toString();

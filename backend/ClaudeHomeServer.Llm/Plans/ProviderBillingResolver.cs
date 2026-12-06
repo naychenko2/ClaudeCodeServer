@@ -12,13 +12,23 @@ namespace ClaudeHomeServer.Services.Llm.Plans;
 // suggestion — предложение из машинной конфигурации, только для известных ненастроенных
 // ключей; само ничего не записывает.
 // updatedAt — версия записи (для PUT) или null, если записи нет.
+// ProviderKey/AccountLabel — аддитивные поля фичи «Оплата по аккаунту» (эпик 0aa4777c):
+// ключ провайдера реестра и подпись аккаунта (та же, что у EffectiveAccounts).
 public sealed record ProviderBillingRow(
     string Key,
     string DisplayName,
     bool Connected,
     string? Model,
     DateTime? UpdatedAt,
-    string? Suggestion);
+    string? Suggestion,
+    string ProviderKey,
+    string AccountLabel);
+
+// Один аккаунт провайдера, по которому могут жить план и настройка оплаты: основной
+// (Key = ключ провайдера — прежние записи читаются как есть) и каждый объявленный
+// Accounts («provider#id», в том числе на паузе). HasCredentials — у аккаунта есть ключ
+// доступа и он не на паузе: без него выбор модели доступен, план и баланс — нет.
+public sealed record PlanAccount(string Key, string ProviderKey, string Label, bool HasCredentials);
 
 public sealed record ProviderBillingSlice(IReadOnlyList<ProviderBillingRow> Providers);
 
@@ -35,7 +45,8 @@ public sealed record PlanScope(
     string? Model,
     DateTime? ModelVersion,
     bool RequiresModel,
-    // Ключ живёт в своём источнике: provider — в реестре, subscription — в пуле (или
+    // Ключ живёт в своём источнике: provider — среди аккаунтов провайдеров реестра
+    // (основной = ключ провайдера, остальные provider#id), subscription — в пуле (или
     // «claude» при пустом пуле). Выбывший ключ остаётся видимым, но без расчёта.
     bool KeyKnown,
     bool Connected,
@@ -46,18 +57,23 @@ public sealed record PlanScope(
     bool RequiresConfirmation,
     string? Reason);
 
-// Одна точка модели оплаты провайдера (фича ba1509e6, волна 2): круг кандидатов, их
-// состояние и запись выбора. Кандидат — провайдер РЕЕСТРА (LlmProviders), которого не
-// исключают общие предикаты бесплатности: локальный (IsLocal) и «freellm*»
-// (SpendSources.IsFreeProviderKey) — ровно тот же круг, что у кандидатов планов
-// (ProviderPlanService.BuildCandidates) без фильтра по Enabled: известный провайдер без
-// ключа доступа остаётся в списке как «Не подключён» (Connected=false) — модель оплаты
-// можно выбрать заранее, план и баланс станут доступны после подключения.
+// Одна точка модели оплаты провайдера (фича ba1509e6, волна 2; аккаунты — эпик 0aa4777c):
+// круг кандидатов, их состояние и запись выбора. Кандидат — АККАУНТ провайдера реестра
+// (LlmProviders): основной (ключ = ключ провайдера) и каждый объявленный Accounts
+// («provider#id», в том числе на паузе). Провайдеры не исключаются общими предикатами
+// бесплатности: локальный (IsLocal) и «freellm*» (SpendSources.IsFreeProviderKey) — ровно
+// тот же круг, что у кандидатов планов (ProviderPlanService.BuildCandidates) без фильтра
+// по Enabled: известный провайдер без ключа доступа остаётся в списке как «Не подключён»
+// (Connected=false) — модель оплаты можно выбрать заранее, план и баланс станут доступны
+// после подключения.
 //
-// Аккаунты пула Claude в реестре не живут (их держит ClaudeSubscriptionPool), поэтому в
-// этот список не входят по построению: их окна квоты и прежний редактор плана подписки —
-// прежний путь. Ключей, которых нет в реестре, список не создаёт — в том числе для
-// сохранённой записи: удалённый из каталога провайдер остаётся на диске, но не в срезе.
+// План и настройка ключуются АККАУНТОМ (PlanAccounts — единственная точка «по каким
+// аккаунтам бывают план и настройка»): прежние записи под ключом провайдера читаются как
+// основной аккаунт и не переезжают. Аккаунты пула Claude в реестре не живут (их держит
+// ClaudeSubscriptionPool), поэтому в этот список не входят по построению: их окна квоты
+// и прежний редактор плана подписки — прежний путь. Ключей, которых нет среди аккаунтов
+// провайдеров реестра, список не создаёт — в том числе для сохранённой записи: удалённый
+// из каталога провайдер остаётся на диске, но не в срезе.
 //
 // Предложение — явный список из необязательной машинной конфигурации
 // (ProviderBilling:Preview, appsettings.Local.json): он нигде не зашит в продукт, не
@@ -104,6 +120,52 @@ public sealed class ProviderBillingResolver(
         !p.IsLocal && !SpendSources.IsFreeProviderKey(p.Key);
 
     /// <summary>
+    /// По каким аккаунтам у провайдера бывают план и настройка оплаты — единственная точка
+    /// этого списка (эпик 0aa4777c). Первым ВСЕГДА идёт основной аккаунт (ключ = ключ
+    /// провайдера), даже если у провайдера нет ApiKey (провайдер настроен только Accounts):
+    /// иначе старые планы под ключом провайдера уехали бы в billing_key_gone. Затем каждый
+    /// объявленный Accounts с непустым Id — ВКЛЮЧАЯ Enabled=false: пауза аккаунта не должна
+    /// превращать его план в «ключ выбыл», у него просто нет ключа доступа (HasCredentials=false).
+    /// Подписи — те же, что у LlmProviderConfig.EffectiveAccounts (он отключённые выкидывает,
+    /// поэтому для планов не используется).
+    /// </summary>
+    public IReadOnlyList<PlanAccount> PlanAccounts(LlmProviderConfig p)
+    {
+        var providerLabel = string.IsNullOrWhiteSpace(p.DisplayName) ? p.Key : p.DisplayName;
+        var list = new List<PlanAccount> {
+            new(p.Key, p.Key, providerLabel, !string.IsNullOrWhiteSpace(p.ApiKey)),
+        };
+        foreach (var a in p.Accounts) {
+            if (string.IsNullOrWhiteSpace(a.Id)) continue;
+            var id = a.Id.Trim();
+            list.Add(new PlanAccount(
+                $"{p.Key}{LlmProviderConfig.AccountSeparator}{id}", p.Key,
+                string.IsNullOrWhiteSpace(a.DisplayName) ? $"{providerLabel} · {id}" : a.DisplayName,
+                a.Enabled && !string.IsNullOrWhiteSpace(a.ApiKey)));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// Аккаунт по ключу плана/настройки: провайдер резолвится через ProviderKeyOf
+    /// («glm#2» → «glm»), сравнение без учёта регистра — как у прежнего GetByKey. Ключ,
+    /// которого нет среди аккаунтов провайдера реестра (в том числе «glm#9» без записи в
+    /// Accounts), — null: ключ выбыл.
+    /// </summary>
+    public PlanAccount? FindPlanAccount(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return null;
+        var provider = providers.GetByKey(LlmProviderConfig.ProviderKeyOf(key));
+        return provider is null
+            ? null
+            : PlanAccounts(provider).FirstOrDefault(a => KeyEquals(a.Key, key));
+    }
+
+    /// <summary>Сколько аккаунтов плановых у провайдера (основной + объявленные Accounts).</summary>
+    public int PlanAccountCount(string providerKey) =>
+        providers.GetByKey(providerKey) is { } p ? PlanAccounts(p).Count : 0;
+
+    /// <summary>
     /// Модель оплаты ключа: null — выбор не сделан. Для старых планов это прежний режим
     /// (он держится их Kind/Unit), для нового — «требуется выбор», а не дефолт.
     /// </summary>
@@ -130,7 +192,10 @@ public sealed class ProviderBillingResolver(
         var isSubscription = ProviderPlanKinds.TryParse(kind, out var kindNorm)
             && kindNorm == ProviderPlanKinds.Subscription;
 
-        var keyKnown = isSubscription ? IsLiveClaudeKey(key) : providers.GetByKey(key) is not null;
+        // Ключ плана провайдера — аккаунт (основной = ключ провайдера, остальные provider#id):
+        // неизвестен аккаунт (провайдер выбыл из реестра или аккаунт из Accounts) — ключ выбыл.
+        var account = isSubscription ? null : FindPlanAccount(key);
+        var keyKnown = isSubscription ? IsLiveClaudeKey(key) : account is not null;
         var entry = isSubscription ? null : store.Find(key);
         var model = entry?.Model;
         var version = entry?.UpdatedAt;
@@ -164,9 +229,14 @@ public sealed class ProviderBillingResolver(
             : null;
 
         var needsConfirmation = reason is not null && reason != ReasonModelNotSelected;
+        // «Подключён» = провайдер живой (Enabled: ключ доступа + базовый URL) И у аккаунта
+        // есть ключ доступа: аккаунт на паузе остаётся известным, но не подключённым.
+        var connected = account is not null
+            && providers.GetByKey(account.ProviderKey)?.Enabled == true
+            && account.HasCredentials;
         return new PlanScope(
             kind, key, model, version, requiresModel, keyKnown,
-            providers.GetByKey(key)?.Enabled ?? false,
+            connected,
             allowed, !needsConfirmation && hasCycle, needsConfirmation, reason);
     }
 
@@ -185,8 +255,10 @@ public sealed class ProviderBillingResolver(
             ? null : persist => store.WritePlanAtVersion(key, version, persist);
 
     /// <summary>
-    /// Админский срез: кандидаты по ключу, с их состоянием и предложениями. Ничего не
-    /// записывает и никуда не ходит (внешних запросов у среза нет).
+    /// Админский срез: строка на КАЖДЫЙ аккаунт подходящего провайдера, с его состоянием и
+    /// предложениями. Ничего не записывает и никуда не ходит (внешних запросов у среза нет).
+    /// Строка основного аккаунта имеет тот же Key, что раньше строка провайдера: ни одна
+    /// существующая строка среза не исчезает (инвариант эпик 0aa4777c).
     /// </summary>
     public ProviderBillingSlice GetSlice()
     {
@@ -195,38 +267,45 @@ public sealed class ProviderBillingResolver(
         foreach (var p in providers.All)
         {
             if (!IsEligible(p)) continue;
-            var stored = store.Find(p.Key);
-            rows.Add(new ProviderBillingRow(
-                p.Key,
-                string.IsNullOrWhiteSpace(p.DisplayName) ? p.Key : p.DisplayName,
-                // «Подключён» = провайдер живой: для не-локального это ключ доступа + базовый
-                // URL (LlmProviderConfig.Enabled); без него выбор модели доступен, план и баланс — нет.
-                p.Enabled,
-                stored?.Model,
-                stored?.UpdatedAt,
-                // Предложение — только ненастроенному известному ключу: своя запись сильнее
-                // подсказки, и переспрашивать админа незачем.
-                stored is null && preview.TryGetValue(p.Key, out var suggestion) ? suggestion : null));
+            foreach (var a in PlanAccounts(p)) {
+                var stored = store.Find(a.Key);
+                rows.Add(new ProviderBillingRow(
+                    a.Key,
+                    a.Label,
+                    // «Подключён» = провайдер живой (ключ доступа + базовый URL,
+                    // LlmProviderConfig.Enabled) И у аккаунта есть ключ доступа: без него
+                    // выбор модели доступен, план и баланс — нет.
+                    p.Enabled && a.HasCredentials,
+                    stored?.Model,
+                    stored?.UpdatedAt,
+                    // Предложение — только ненастроенному ОСНОВНОМУ аккаунту: превью
+                    // ключуется провайдером, а своя запись сильнее подсказки.
+                    stored is null && a.Key == p.Key
+                        && preview.TryGetValue(a.Key, out var suggestion) ? suggestion : null,
+                    p.Key,
+                    a.Label));
+            }
         }
         rows.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
         return new ProviderBillingSlice(rows);
     }
 
     /// <summary>
-    /// Записать выбор по ключу. Валидация ключа — здесь (реестр — единственный источник
-    /// того, что ключ «известен»): неизвестный — UnknownKeyError, исключённый общим
-    /// предикатом — NotApplicableError; дальше — версия и запись стора (ConflictError).
-    /// Ключ в запись идёт канонический из реестра: правка не приводит регистр.
+    /// Записать выбор по ключу аккаунта. Валидация ключа — здесь (FindPlanAccount: реестр —
+    /// единственный источник того, что ключ «известен»): неизвестный аккаунт —
+    /// UnknownKeyError, исключённый общим предикатом — NotApplicableError; дальше — версия
+    /// и запись стора (ConflictError). Ключ в запись идёт канонический ключ аккаунта
+    /// (регистр из реестра): правка не приводит регистр.
     /// </summary>
     public bool TrySetModel(string? key, string? model, DateTime? expectedUpdatedAt, string? updatedBy,
         out string? error)
     {
-        var provider = providers.GetByKey(key);
-        if (provider is null) {
+        var account = FindPlanAccount(key);
+        if (account is null) {
             error = UnknownKeyError;
             return false;
         }
-        if (!IsEligible(provider)) {
+        if (providers.GetByKey(account.ProviderKey) is not { } provider || !IsEligible(provider)) {
             error = NotApplicableError;
             return false;
         }
@@ -235,7 +314,7 @@ public sealed class ProviderBillingResolver(
             return false;
         }
         return store.TrySet(new ProviderBilling {
-            Key = provider.Key,
+            Key = account.Key,
             Model = parsed,
             UpdatedAt = DateTime.UtcNow,
             UpdatedBy = updatedBy,

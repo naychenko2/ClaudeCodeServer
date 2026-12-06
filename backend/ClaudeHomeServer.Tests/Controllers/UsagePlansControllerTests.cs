@@ -1310,15 +1310,16 @@ public class UsagePlansControllerTests
         var v = ParseUtc(FindPlan(await Snapshot(c), "glm#2").GetProperty("updatedAt").GetString()!);
 
         // Устаревшая версия. Маршрут обязан дойти до ключа glm#2: ответ — 409 (план найден,
-        // контекст устарел), а не 404 (ключ не доехал / план не найден) и не 405.
-        // На текущем коде резолвер ключ аккаунта ещё не знает (это Ш1): отказ происходит
-        // на гейте CanClosePeriod до сверки версии в сторе (ProviderPlanService.cs:674) —
-        // plan_close_not_allowed. После Ш1 тот же запрос даст plan_conflict от версии стора.
+        // контекст устарел), а не 404 (ключ не доехал / план не найден) и не 405. С Ш1
+        // резолвер знает ключ аккаунта (FindPlanAccount), план проходит гейт CanClosePeriod
+        // (датированный цикл, модель не выбран — прежний режим), и отказ приходит уже от
+        // сверки версии в сторе: plan_conflict. Тест по-прежнему доказывает: маршрут дошёл
+        // до ключа аккаунта (409, не 404/405), а сверка версии — по СВОЕМУ ключу glm#2.
         var r = await c.PostAsJsonAsync("/api/usage/plans/provider/glm%232/close-period",
             new { updatedAt = v.AddMinutes(-1) });
         r.StatusCode.Should().Be(HttpStatusCode.Conflict,
             "маршрут дошёл до ключа glm#2: это состояние плана, а не ошибка маршрута");
-        (await ErrorOf(r)).Should().Be("plan_close_not_allowed");
+        (await ErrorOf(r)).Should().Be("plan_conflict");
 
         // План не тронут: отказ не сдвинул дату и не дописал строку.
         FindPlan(await Snapshot(c), "glm#2").GetProperty("nextPaymentDate").GetString()

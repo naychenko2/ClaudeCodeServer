@@ -34,7 +34,8 @@ public class ProviderPlanServiceTests : IDisposable
     private static ProviderPlan Plan(
         string kind, string key, string unit = ProviderPlanUnits.Money,
         DateOnly? nextPayment = null, double? limit = 100, double? remaining = null,
-        string period = ProviderPlanPeriods.Month, bool autoRenew = true) => new()
+        string period = ProviderPlanPeriods.Month, bool autoRenew = true,
+        DateTime? updatedAt = null) => new()
     {
         Kind = kind,
         Key = key,
@@ -46,6 +47,7 @@ public class ProviderPlanServiceTests : IDisposable
         Limit = limit,
         Remaining = remaining,
         AutoRenew = autoRenew,
+        UpdatedAt = updatedAt ?? default,
     };
 
     private ProviderPlanService Service(
@@ -114,6 +116,16 @@ public class ProviderPlanServiceTests : IDisposable
     private static Dictionary<string, string?> PaidKey(string key) => new() {
         [$"LlmProviders:{key}:ApiKey"] = "k",
         [$"LlmProviders:{key}:AnthropicBaseUrl"] = "http://127.0.0.1:1",
+    };
+
+    // Платный провайдер с основным ключом и одним объявленным аккаунтом («key#2») —
+    // сценарий эпика 0aa4777c: план и настройка ключуются аккаунтом.
+    private static Dictionary<string, string?> TwoAccounts(string key) => new() {
+        [$"LlmProviders:{key}:DisplayName"] = "П " + key,
+        [$"LlmProviders:{key}:ApiKey"] = "k",
+        [$"LlmProviders:{key}:AnthropicBaseUrl"] = "http://127.0.0.1:1",
+        [$"LlmProviders:{key}:Accounts:0:Id"] = "2",
+        [$"LlmProviders:{key}:Accounts:0:ApiKey"] = "sk-2",
     };
 
     // Аккаунт пула — тем же конфигом, что и в бою: «quota» разрешена живому ключу.
@@ -1215,5 +1227,145 @@ public class ProviderPlanServiceTests : IDisposable
 
         snapshot.Plans.Should().ContainSingle().Which.PeriodElapsedPct
             .Should().BeInRange(45.0, 55.0);
+    }
+
+    // === Аккаунты провайдера (эпик 0aa4777c, шаг Ш2) ===
+
+    [Fact]
+    public async Task КандидатыПоАккаунтам_ДваАккаунтаБезПланов_ОбаСProviderKeyПровайдера() {
+        var svc = Service([], extra: TwoAccounts("glm"));
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        var candidates = snapshot.Candidates
+            .Where(c => c.Kind == ProviderPlanKinds.Provider).ToList();
+        candidates.Should().HaveCount(2, "основной аккаунт и объявленный «glm#2»");
+        var main = candidates.Single(c => c.Key == "glm");
+        var second = candidates.Single(c => c.Key == "glm#2");
+        main.ProviderKey.Should().Be("glm");
+        second.ProviderKey.Should().Be("glm", "providerKey — ключ провайдера, а не аккаунта");
+        main.AccountLabel.Should().Be("П glm");
+        second.AccountLabel.Should().Be("П glm · 2");
+    }
+
+    [Fact]
+    public async Task КандидатыПоАккаунтам_ПланОсновногоЕсть_ОстаётсяТолькоGlm2() {
+        var svc = Service([Plan(ProviderPlanKinds.Provider, "glm")],
+            extra: TwoAccounts("glm"), seedPlanKeys: false);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        var providerCandidates = snapshot.Candidates
+            .Where(c => c.Kind == ProviderPlanKinds.Provider).ToList();
+        providerCandidates.Should().ContainSingle().Which.Key.Should().Be("glm#2",
+            "по основному аккаунту план уже заведён");
+    }
+
+    [Fact]
+    public async Task КандидатыПоАккаунтам_АккаунтБезКлюча_КандидатомНеСтановится() {
+        var extra = TwoAccounts("glm");
+        extra["LlmProviders:glm:Accounts:0:ApiKey"] = ""; // аккаунт объявлен, но без ключа
+        var svc = Service([], extra: extra);
+
+        var snapshot = await svc.GetSnapshotAsync(CancellationToken.None);
+
+        snapshot.Candidates.Should().Contain(c => c.Key == "glm");
+        snapshot.Candidates.Should().NotContain(c => c.Key == "glm#2",
+            "аккаунт без ключа доступа — как не подключённый провайдер");
+    }
+
+    [Fact]
+    public async Task РасходПриДвухАккаунтах_SpendНеПривлекается_SpendPerAccountUnavailable() {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var spend = new FakeSpendOf(["glm"], (-1, 50));
+        var svc = Service([UsagePlan("glm#2", limit: 100, limitFrom: today.AddDays(-1))],
+            spend, extra: TwoAccounts("glm"), balance: new NoBalance(), seedPlanKeys: false);
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans
+            .Single(p => p.Key == "glm#2");
+
+        status.SpendPerAccountUnavailable.Should().BeTrue(
+            "в записи расхода аккаунта нет — ноль по ключу «glm#2» был бы ложным");
+        status.Remaining.Should().NotBe(100.0,
+            "расходный остаток не считается с расходом 0 — он вообще не привлекается");
+        status.Remaining.Should().BeNull("ни баланса, ни снимка, ни расхода — меры нет");
+    }
+
+    [Fact]
+    public async Task РасходПриОдномАккаунте_SpendУчтён_ФлагЛожь_КакРаньше() {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var spend = new FakeSpendOf(["glm"], (-1, 50));
+        var svc = Service([UsagePlan("glm", limit: 100, limitFrom: today.AddDays(-1))],
+            spend, extra: PaidKey("glm"), balance: new NoBalance(), seedPlanKeys: false);
+
+        var status = (await svc.GetSnapshotAsync(CancellationToken.None)).Plans.Single();
+
+        status.SpendPerAccountUnavailable.Should().BeFalse();
+        status.RemainingSource.Should().Be("computed");
+        status.Remaining.Should().BeApproximately(50.0, 1e-6, "100 − 50, поведение прежнее");
+    }
+
+    [Fact]
+    public async Task ГонкаЗаписи_ДваАккаунтаПараллельно_ОбаУспехаСвоимиДатами() {
+        var d18 = new DateOnly(2026, 12, 18);
+        var d25 = new DateOnly(2026, 12, 25);
+        SeedBilling(("glm", ProviderBillingModels.Subscription),
+            ("glm#2", ProviderBillingModels.Subscription));
+        var svc = Service([], extra: TwoAccounts("glm"));
+
+        var start = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var a = Task.Run(async () => {
+            await start.Task;
+            return svc.TryUpsert(Plan(ProviderPlanKinds.Provider, "glm", nextPayment: d18),
+                null, ModelV, out _);
+        });
+        var b = Task.Run(async () => {
+            await start.Task;
+            return svc.TryUpsert(Plan(ProviderPlanKinds.Provider, "glm#2", nextPayment: d25),
+                null, ModelV, out _);
+        });
+        start.SetResult(true);
+        await Task.WhenAll(a, b).WaitAsync(TimeSpan.FromSeconds(10));
+
+        (await a).Should().BeTrue("правка glm не зависит от правки glm#2");
+        (await b).Should().BeTrue();
+        var store = StoreNow();
+        store.Find(ProviderPlanKinds.Provider, "glm")!.NextPaymentDate.Should().Be(d18);
+        store.Find(ProviderPlanKinds.Provider, "glm#2")!.NextPaymentDate.Should().Be(d25);
+        store.All.Should().HaveCount(2, "в сторе две записи — по одной на аккаунт");
+    }
+
+    [Fact]
+    public async Task ГонкаЗаписи_ОдинАккаунтОднаВерсия_ОдинУспехОдинConflict() {
+        var d18 = new DateOnly(2026, 12, 18);
+        var d20 = new DateOnly(2026, 12, 20);
+        SeedBilling(("glm#2", ProviderBillingModels.Subscription));
+        var svc = Service([], extra: TwoAccounts("glm"));
+        // Версия — как у контроллера: каждый PUT несёт новое updatedAt. С default-версией
+        // (Plan без updatedAt) сверка не различила бы двух писателей.
+        var v1 = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+        svc.TryUpsert(Plan(ProviderPlanKinds.Provider, "glm#2", nextPayment: d18, updatedAt: v1),
+            null, ModelV, out _).Should().BeTrue();
+        var v0 = StoreNow().Find(ProviderPlanKinds.Provider, "glm#2")!.UpdatedAt;
+
+        var start = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var results = new (bool Ok, string? Err)[2];
+        async Task Run(int i, DateOnly payDate) {
+            await start.Task;
+            var ok = svc.TryUpsert(Plan(ProviderPlanKinds.Provider, "glm#2", nextPayment: payDate,
+                updatedAt: v1.AddMinutes(i + 1)), v0, ModelV, out var err);
+            results[i] = (ok, err);
+        }
+        var t0 = Run(0, d18);
+        var t1 = Run(1, d20);
+        start.SetResult(true);
+        await Task.WhenAll(t0, t1).WaitAsync(TimeSpan.FromSeconds(10));
+
+        results.Count(r => r.Ok).Should().Be(1, "ровно один успех на двух писателей одной версии");
+        results.Single(r => !r.Ok).Err.Should().Be(ProviderPlanStore.ConflictError);
+        var entry = StoreNow().Find(ProviderPlanKinds.Provider, "glm#2")!;
+        (entry.NextPaymentDate == d18 || entry.NextPaymentDate == d20).Should().BeTrue(
+            "запись цельная — дата одного писателя");
+        entry.UpdatedAt.Should().NotBe(v0);
     }
 }

@@ -109,6 +109,14 @@ public class UsagePlansControllerTests
         return ModelVersionOf(await r.Content.ReadFromJsonAsync<JsonElement>(), key)!.Value;
     }
 
+    // То же для ключа аккаунта: в URL «#» едет как %23 (иначе фрагмент), а в срезе ключ —
+    // сырой «glm#2». Модель выбирается ПО АККАУНТУ — версия своя у каждого.
+    private static async Task<DateTime> ChooseModelAt(HttpClient c, string urlSegment, string rawKey, string model) {
+        var r = await c.PutAsJsonAsync($"/api/usage/provider-billing/{urlSegment}", new { model });
+        r.StatusCode.Should().Be(HttpStatusCode.OK, $"выбор модели для {rawKey}");
+        return ModelVersionOf(await r.Content.ReadFromJsonAsync<JsonElement>(), rawKey)!.Value;
+    }
+
     // Плановый стор до подъёма хоста (тот же приём, что SeedUsage для окон): сюда попадают
     // записи, которые PUT не пропустил бы — выбывший ключ и единица вне матрицы выбранной
     // модели. Так проверяется чтение состояния, а не только его запись.
@@ -1366,5 +1374,126 @@ public class UsagePlansControllerTests
         subSignal.GetProperty("code").GetString().Should().Be("no_snapshot");
         deepseek.GetProperty("signal").ValueKind.Should().Be(JsonValueKind.Null,
             "платёж через 12 дней, прогноза нет — сигнала нет");
+    }
+
+    // === Шаг Ш2 эпика 0aa4777c: план и напоминание по аккаунту ===
+
+    // Провайдер glm с основным ключом и объявленным аккаунтом «glm#2».
+    private static Dictionary<string, string?> TwoAccounts() {
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "glm");
+        cfg["LlmProviders:glm:ApiKey"] = "k";
+        cfg["LlmProviders:glm:AnthropicBaseUrl"] = "http://127.0.0.1:1";
+        cfg["LlmProviders:glm:Accounts:0:Id"] = "2";
+        cfg["LlmProviders:glm:Accounts:0:ApiKey"] = "sk-2";
+        return cfg;
+    }
+
+    [Fact]
+    public async Task Put_ProviderHash2_МодельАккаунтаВыбрана_200_ПланОсновногоНеТронут() {
+        using var f = NewFactory(TwoAccounts());
+        SeedPlans(f, """
+            [{"kind":"provider","key":"glm","unit":"money","period":"month","nextPaymentDate":"2026-12-15","amount":10,"currency":"USD","updatedAt":"2026-12-01T12:00:00Z"}]
+            """);
+        var c = Admin(f);
+        var v2 = await ChooseModelAt(c, "glm%232", "glm#2", "subscription");
+        var before = FindPlan(await Snapshot(c), "glm");
+
+        var r = await c.PutAsJsonAsync("/api/usage/plans/provider/glm%232",
+            PlanBody("money", Today(12), amount: 20, modelUpdatedAt: v2));
+        r.StatusCode.Should().Be(HttpStatusCode.OK, "%23 декодирован, ключ аккаунта дошёл до стора");
+
+        var after = FindPlan(await Snapshot(c), "glm");
+        after.GetProperty("updatedAt").GetString()
+            .Should().Be(before.GetProperty("updatedAt").GetString(), "план glm не изменился");
+        after.GetProperty("nextPaymentDate").GetString()
+            .Should().Be(before.GetProperty("nextPaymentDate").GetString(), "дата оплаты glm не тронута");
+        FindPlan(await Snapshot(c), "glm#2").GetProperty("hasPlan").GetBoolean().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Put_ProviderHash9_АккаунтаНет_404BillingUnknownKey() {
+        using var f = NewFactory(TwoAccounts());
+        var c = Admin(f);
+        var vMain = await ChooseModel(c, "glm", "subscription");
+
+        var r = await c.PutAsJsonAsync("/api/usage/plans/provider/glm%239",
+            PlanBody("money", Today(12), modelUpdatedAt: vMain));
+
+        r.StatusCode.Should().Be(HttpStatusCode.NotFound, "«glm#9» — не аккаунт провайдера");
+        (await ErrorOf(r)).Should().Be("billing_unknown_key");
+    }
+
+    [Fact]
+    public async Task Put_ProviderGlm_УстаревшаяВерсияНастройки_409_ПланGlm2НеТронут() {
+        using var f = NewFactory(TwoAccounts());
+        SeedPlans(f, """
+            [
+              {"kind":"provider","key":"glm","unit":"money","period":"month","nextPaymentDate":"2026-12-15","amount":10,"currency":"USD","updatedAt":"2026-12-01T12:00:00Z"},
+              {"kind":"provider","key":"glm#2","unit":"money","period":"month","nextPaymentDate":"2026-12-20","amount":20,"currency":"USD","updatedAt":"2026-12-02T12:00:00Z"}
+            ]
+            """);
+        var c = Admin(f);
+        var vMain = await ChooseModel(c, "glm", "subscription");
+        await ChooseModelAt(c, "glm%232", "glm#2", "subscription");
+        var before = FindPlan(await Snapshot(c), "glm#2");
+
+        var r = await c.PutAsJsonAsync("/api/usage/plans/provider/glm",
+            PlanBody("money", Today(12), updatedAt: ParseUtc("2026-12-01T12:00:00Z"),
+                modelUpdatedAt: vMain.AddMinutes(-1)));
+
+        r.StatusCode.Should().Be(HttpStatusCode.Conflict, "версия настройки glm устарела");
+        (await ErrorOf(r)).Should().Be("billing_conflict");
+        var after = FindPlan(await Snapshot(c), "glm#2");
+        after.GetProperty("updatedAt").GetString()
+            .Should().Be(before.GetProperty("updatedAt").GetString(), "план glm#2 не тронут");
+        after.GetProperty("nextPaymentDate").GetString().Should().Be("2026-12-20");
+    }
+
+    [Fact]
+    public async Task Reminder_ДваАккаунтаОдногоПровайдера_ДвеСтрокиСРазнымиAccountLabel() {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        using var f = NewFactory(TwoAccounts());
+        SeedPlans(f, $$"""
+            [
+              {"kind":"provider","key":"glm","unit":"money","period":"month","nextPaymentDate":"{{today:yyyy-MM-dd}}","amount":10,"currency":"USD","updatedAt":"2026-12-01T12:00:00Z"},
+              {"kind":"provider","key":"glm#2","unit":"money","period":"month","nextPaymentDate":"{{today:yyyy-MM-dd}}","amount":20,"currency":"USD","updatedAt":"2026-12-02T12:00:00Z"}
+            ]
+            """);
+        var c = Admin(f);
+
+        var due = (await Reminder(c)).GetProperty("due").EnumerateArray().ToList();
+
+        due.Should().HaveCount(2, "оба аккаунта платят сегодня");
+        due.Select(d => d.GetProperty("key").GetString())
+            .Should().BeEquivalentTo(["glm", "glm#2"]);
+        foreach (var row in due) {
+            row.GetProperty("providerKey").GetString().Should().Be("glm");
+            row.GetProperty("accountLabel").GetString().Should().NotBeNullOrWhiteSpace();
+        }
+        due.Select(d => d.GetProperty("accountLabel").GetString()).Distinct()
+            .Should().HaveCount(2, "подписи аккаунтов разные");
+    }
+
+    [Fact]
+    public async Task Снимок_ПланGlm_ПрежниеПоляКакиБыли_ПлюсАккаунт() {
+        using var f = NewFactory(TwoAccounts());
+        SeedPlans(f, """
+            [{"kind":"provider","key":"glm","displayName":"Мой glm","unit":"money","period":"month","nextPaymentDate":"2026-12-15","amount":10,"currency":"USD","updatedAt":"2026-12-01T12:00:00Z"}]
+            """);
+        var c = Admin(f);
+        var v = await ChooseModel(c, "glm", "subscription");
+
+        var plan = FindPlan(await Snapshot(c), "glm");
+
+        // Контракт аддитивен: прежние поля с теми же значениями.
+        plan.GetProperty("key").GetString().Should().Be("glm");
+        plan.GetProperty("displayName").GetString().Should().Be("Мой glm", "имя записано админом");
+        plan.GetProperty("nextPaymentDate").GetString().Should().Be("2026-12-15");
+        plan.GetProperty("model").GetString().Should().Be("subscription");
+        ParseUtc(plan.GetProperty("modelVersion").GetString()!).Should().Be(v);
+        // Новые поля — провайдер и подпись аккаунта.
+        plan.GetProperty("providerKey").GetString().Should().Be("glm");
+        plan.GetProperty("accountLabel").GetString().Should().Be("П glm");
     }
 }

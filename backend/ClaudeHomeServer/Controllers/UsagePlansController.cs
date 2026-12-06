@@ -1,5 +1,6 @@
 using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services.Composition;
+using ClaudeHomeServer.Services.Llm;
 using ClaudeHomeServer.Services.Llm.Plans;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -27,7 +28,9 @@ public class UsagePlansController(
     // Одна точка состояния плана (модель оплаты, живость ключа, действующий цикл, разрешение
     // закрыть период). Лёгкая ветка обязана фильтровать тем же состоянием, что тяжёлая:
     // две проекции одного плана — полоса и карточка — разошлись бы молча.
-    ProviderBillingResolver billing) : ControllerBase
+    ProviderBillingResolver billing,
+    // Подпись аккаунта Claude для строки напоминания — из того же пула, что видит карточка.
+    ClaudeSubscriptionPool pool) : ControllerBase
 {
     // Границы даты оплаты по разрезу: сегодня минус год / плюс три года. Текст 400 —
     // формулировка макета §2.6.
@@ -177,11 +180,21 @@ public class UsagePlansController(
             // modelVersion — из того же разреза scope: полоса подтверждает close-period по
             // обеим версиям (updatedAt + modelVersion), как редактор по полному DTO. Без
             // неё строка при выбранной модели давала бы 409 billing_conflict (вердикт F2 §1).
+            // Аккаунт строки — тем же правилом, что в PlanStatus (шаг Ш2): для провайдера
+            // провайдер и подпись аккаунта, для подписки — "claude" и подпись пула.
+            var isProvider = p.Kind == ProviderPlanKinds.Provider;
+            var account = isProvider ? billing.FindPlanAccount(p.Key) : null;
+            var subscription = isProvider ? null : pool.All.FirstOrDefault(s =>
+                string.Equals(s.Key, p.Key, StringComparison.OrdinalIgnoreCase));
             due.Add(new ReminderItem(
                 p.Kind, p.Key,
                 string.IsNullOrWhiteSpace(p.DisplayName) ? p.Key : p.DisplayName,
                 payDate, p.Period!, p.AutoRenew ?? true, p.Amount, p.Currency, daysUntil,
-                p.UpdatedAt, scope.ModelVersion));
+                p.UpdatedAt, scope.ModelVersion,
+                isProvider ? account?.ProviderKey ?? LlmProviderConfig.ProviderKeyOf(p.Key) : "claude",
+                isProvider
+                    ? account?.Label
+                    : string.IsNullOrWhiteSpace(subscription?.DisplayName) ? null : subscription.DisplayName));
         }
         due.Sort((a, b) => {
             var c = a.NextPaymentDate.CompareTo(b.NextPaymentDate);
@@ -211,6 +224,8 @@ public class UsagePlansController(
         // совпадает с действием — 409, без списания и без сдвига даты.
         ProviderPlanStore.NoCycleError => StatusCode(409, new { error }),
         ProviderPlanService.CloseNotAllowedError => StatusCode(409, new { error }),
+        // Ключ плана провайдера — неизвестный аккаунт: запись по такому ключу невозможна.
+        ProviderBillingResolver.UnknownKeyError => NotFound(new { error }),
         _ => StatusCode(500, new { error }),
     };
 
@@ -271,5 +286,9 @@ public class UsagePlansController(
         string? Currency,
         int DaysUntil,
         DateTime UpdatedAt,
-        DateTime? ModelVersion);
+        DateTime? ModelVersion,
+        // Аккаунт строки (эпик 0aa4777c): провайдер, к которому относится ключ, и подпись
+        // аккаунта — то же правило, что у PlanStatus.
+        string? ProviderKey,
+        string? AccountLabel);
 }

@@ -4,6 +4,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, createElement } from 'react';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 // navigator.onLine нужен offline.ts на импорте (иначе мутации запрещены как офлайн);
 // fetch подменяем до импорта стора, чтобы request() шёл в мок.
@@ -54,6 +56,25 @@ describe('spendQuery: режим в ключе запроса (Ф2)', () => {
     // Без опции — прежний ключ: старая сборка и офлайн-кэш не меняются
     expect(spendQuery({})).toBe('');
     expect(spendQuery({ from: '2026-12-01', to: '2026-12-06' })).not.toContain('tokens');
+  });
+});
+
+describe('И12: режим в каждом запросе раздела (Ф4)', () => {
+  // КладётРежим: каждый вызов spendQuery в файлах раздела несёт tokens. Новый
+  // запрос без режима при effective в профиле молча считал бы полные токены —
+  // цифры раздела разошлись бы с ключом offline-кэша и с тумблером.
+  it('КладётРежим: все вызовы spendQuery в разделе передают tokens', () => {
+    const files = ['SpendScreen.tsx', 'SpendAnalysis.tsx'];
+    for (const file of files) {
+      const src = readFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), 'utf8');
+      const calls = [...src.matchAll(/spendQuery\(([^)]*)\)/g)];
+      // Пустой список не считается зелёным: проверка обязана видеть вызовы
+      expect(calls.length).toBeGreaterThan(0);
+      for (const [, args] of calls) {
+        // В сообщении — файл: при падении видно, какой файл раздела потерял режим
+        expect(`${file}: ${args}`).toContain('tokens:');
+      }
+    }
   });
 });
 

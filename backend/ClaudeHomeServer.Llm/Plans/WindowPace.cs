@@ -16,14 +16,21 @@ public static class WindowPace
     // (первые часы окна любой темп «разгоняют» до паники).
     public const double MinElapsedShare = 0.10;
 
+    // Типы окон подписки и их длины — ЕДИНСТВЕННЫЙ источник (хвост ревью П1): TryGetWindowLength
+    // и перебор прогноза в контроллере использования читают отсюда, списка у вызывающих нет.
+    private static readonly Dictionary<string, TimeSpan> WindowLengths =
+        new(StringComparer.Ordinal) {
+            ["five_hour"] = TimeSpan.FromHours(5),
+            ["seven_day"] = TimeSpan.FromDays(7),
+        };
+
+    // Типы окон, по которым строится прогноз (порядок перебора значения не имеет: прогноз
+    // складывается в словарь по типу).
+    public static IReadOnlyCollection<string> SubscriptionWindowTypes => WindowLengths.Keys;
+
     // Длина окна по типу лимита: начало окна = resetsAt − windowLength.
-    public static bool TryGetWindowLength(string limitType, out TimeSpan length) {
-        switch (limitType) {
-            case "five_hour": length = TimeSpan.FromHours(5); return true;
-            case "seven_day": length = TimeSpan.FromDays(7); return true;
-            default: length = TimeSpan.Zero; return false;
-        }
-    }
+    public static bool TryGetWindowLength(string limitType, out TimeSpan length) =>
+        WindowLengths.TryGetValue(limitType, out length);
 
     // Формула (одна):
     //   start        = resetsAt − windowLength

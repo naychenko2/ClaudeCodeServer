@@ -68,6 +68,29 @@ public class ProviderBalanceGlmTests
     }
 
     [Fact]
+    public void ОкнаGLM_NesutDlinuOknaDlyaPrognoza()
+    {
+        // SpanMinutes — длина окна (unit×number): по ней прогноз дорисовывается поверх кэша.
+        // TIME_LIMIT (веб-вызовы) длины не имеет — прогноза у него не будет
+        var b = Parse(RealPayload);
+
+        b!.Windows![0].SpanMinutes.Should().Be(5 * 60.0);    // 5 часов (unit=3 × 5)
+        b.Windows[1].SpanMinutes.Should().Be(7 * 24 * 60.0); // неделя (unit=6 × 1)
+        b.Windows[2].SpanMinutes.Should().BeNull();
+    }
+
+    [Fact]
+    public void NeizvestnyUnitGLM_DlinyNet()
+    {
+        // Код unit недокументирован: неизвестный → длина не выдумывается, прогноза нет
+        const string json = """
+            {"data":{"limits":[
+            {"type":"TOKENS_LIMIT","unit":99,"number":2,"percentage":50,"nextResetTime":1786101061032}]}}
+            """;
+        Parse(json)!.Windows![0].SpanMinutes.Should().BeNull();
+    }
+
+    [Fact]
     public void ЖивойОтвет_ВебВызовы_ТретьимОкномConsumed()
     {
         var b = Parse(RealPayload);

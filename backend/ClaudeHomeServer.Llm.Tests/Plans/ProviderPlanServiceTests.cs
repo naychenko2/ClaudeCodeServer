@@ -565,6 +565,43 @@ public class ProviderPlanServiceTests : IDisposable
     }
 
     [Fact]
+    public void КвотаХвост1_ПровайдерСнимкамиSevenDay_ПрогнозаОкнаНет()
+    {
+        // Легаси-запись provider+quota (стор её больше не пишет — HasValidKindUnitPair
+        // отклоняет): прогноз окна строится ТОЛЬКО по подпискам. У провайдера прогноз
+        // живёт лишь в окнах карточки баланса (ProviderQuotaWindow.Forecast), по снимкам
+        // стора он не строится — иначе два источника окна у одного провайдера.
+        var now = DateTime.UtcNow;
+        var snapshots = new Dictionary<string, List<UsageSnapshot>>
+        {
+            ["glm"] =
+            [
+                new UsageSnapshot(now.AddHours(-18), "seven_day", 0.10, "allowed", false,
+                    now.AddDays(3).ToString("o"), SubscriptionKey: "glm"),
+                new UsageSnapshot(now.AddHours(-2), "seven_day", 0.70, "allowed", false,
+                    now.AddDays(3).ToString("o"), SubscriptionKey: "glm"),
+            ],
+        };
+        var today = DateOnly.FromDateTime(now);
+
+        var providerStatus = ProviderPlanService.WithQuota(
+            new PlanStatus { Kind = ProviderPlanKinds.Provider, Key = "glm", DisplayName = "glm" },
+            new ProviderPlan { Kind = ProviderPlanKinds.Provider, Key = "glm", Unit = ProviderPlanUnits.Quota },
+            today, null, snapshots);
+        providerStatus.WindowPace.Should().BeNull("у провайдера окно строится только в карточке баланса");
+        providerStatus.WindowUsedPct.Should().BeNull();
+
+        // Контроль: те же снимки под подпиской прогноз дают — null выше от ограничения,
+        // а не от отсутствия данных.
+        var subStatus = ProviderPlanService.WithQuota(
+            new PlanStatus { Kind = ProviderPlanKinds.Subscription, Key = "glm", DisplayName = "glm" },
+            new ProviderPlan { Kind = ProviderPlanKinds.Subscription, Key = "glm", Unit = ProviderPlanUnits.Quota },
+            today, null, snapshots);
+        subStatus.WindowPace.Should().NotBeNull();
+        subStatus.WindowUsedPct.Should().BeApproximately(70.0, 1e-6);
+    }
+
+    [Fact]
     public async Task ПросроченныйПлан_ДатаПрошла_БезПрогноза()
     {
         var svc = Service([Plan(ProviderPlanKinds.Provider, "openrouter",

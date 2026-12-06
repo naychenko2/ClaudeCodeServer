@@ -143,13 +143,14 @@ public class UsageController(UsageService usage, ClaudeSubscriptionPool? subscri
 
     public record ClearModelAvailabilityRequest(string? Model);
 
-    // Прогноз по живым окнам подписки (five_hour/seven_day): последний снимок каждого типа
-    // → WindowPace (единственное место расчёта — WindowPace.Compute). Окна без прогноза
-    // (сброшено, только началось, нет утилизации) в словарь не входят; пусто — null.
+    // Прогноз по живым окнам подписки: последний снимок каждого типа → WindowPace (единственное
+    // место расчёта — WindowPace.Compute). Список типов окон — из WindowPace (единый источник,
+    // хвост ревью П1). Окна без прогноза (сброшено, только началось, нет утилизации) в словарь
+    // не входят; пусто — null.
     private static Dictionary<string, WindowPaceInfo>? BuildWindowPaces(IReadOnlyList<UsageSnapshot> snaps) {
         var now = DateTime.UtcNow;
         Dictionary<string, WindowPaceInfo>? paces = null;
-        foreach (var limitType in new[] { "five_hour", "seven_day" }) {
+        foreach (var limitType in WindowPace.SubscriptionWindowTypes) {
             if (WindowPace.ComputeLatest(snaps, limitType, now).Pace is { } pace) {
                 paces ??= [];
                 paces[limitType] = pace;

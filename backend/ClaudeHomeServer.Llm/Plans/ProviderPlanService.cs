@@ -484,16 +484,23 @@ public sealed class ProviderPlanService(
     // его утилизации. С расходом не джойнится: квоты считаются по снимкам, а не по Spend.
     // Вердикт читает только просрочку/непродление: показатель «средняя утилизация по
     // оплаченным циклам» снят (шаг П1).
-    private static PlanStatus WithQuota(
+    // Прогноз окна — ТОЛЬКО у подписок (хвост ревью П1): у провайдера прогноз живёт лишь
+    // в окнах карточки баланса (ProviderQuotaWindow.Forecast), по снимкам стора он не
+    // строится. internal — под тестами ограничения.
+    internal static PlanStatus WithQuota(
         PlanStatus status, ProviderPlan plan, DateOnly today, PlanCycle? cycle,
         Dictionary<string, List<UsageSnapshot>>? usageBySub)
     {
-        var snapshots = usageBySub is not null && usageBySub.TryGetValue(plan.Key, out var list)
-            ? list
-            : [];
+        var isSubscription = plan.Kind == ProviderPlanKinds.Subscription;
+        var snapshots = isSubscription
+            && usageBySub is not null && usageBySub.TryGetValue(plan.Key, out var list)
+                ? list
+                : [];
 
         // Прогноз окна не зависит от оплаты: недельное окно не обнуляется датой платежа.
-        var (pace, usedPct) = WindowPace.ComputeLatest(snapshots, "seven_day", DateTime.UtcNow);
+        var (pace, usedPct) = isSubscription
+            ? WindowPace.ComputeLatest(snapshots, "seven_day", DateTime.UtcNow)
+            : ((WindowPaceInfo?)null, (double?)null);
 
         // Просрочка/непродление читаются и у квоты: без автопродления план действует до
         // даты. Датированного цикла нет — просрочку читать не за чем.

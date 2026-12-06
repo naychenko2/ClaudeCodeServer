@@ -30,7 +30,7 @@ import { setAllFlags } from '../../../lib/featureFlags';
 import { CacheWarnDialog } from '../CacheWarnDialog';
 import { RingPillBadge, type CostStats, type FalCostStats, type ProviderBalance } from '../ChatHeaderBar';
 import type { GlifGenStats } from '../glifStats';
-import type { ClaudeBilling, ChatItem } from '../../../types';
+import type { ChatItem } from '../../../types';
 import type { ContextEstimate } from '../../../lib/context';
 import type { RateWindow } from '../../../lib/rateLimit';
 import type { PromptCacheWire } from '../../../lib/promptCache';
@@ -40,7 +40,6 @@ const falCost: FalCostStats = { total: 0, count: 0, byModel: new Map() };
 const glifCost: GlifGenStats = { count: 0, credits: 0, hasCredits: false, byType: new Map() };
 const estimate: ContextEstimate = { window: 200000, pct: 42, fresh: false, level: 'normal' };
 const balance: ProviderBalance | null = null;
-const billing: ClaudeBilling = 'subscription';
 const windows: RateWindow[] = [];
 
 const MIN = 60_000;
@@ -53,7 +52,7 @@ function renderPill(items: ChatItem[]): string {
   return renderToStaticMarkup(createElement(RingPillBadge, {
     estimate, isWaiting: false, isCompacting: false, canCompact: false, onCompact: () => {},
     online: true, assistantName: 'Тест',
-    isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance, billing, windows,
+    isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance, windows,
     items,
   }));
 }

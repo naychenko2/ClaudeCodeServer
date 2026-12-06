@@ -272,8 +272,8 @@ describe('Х-W4-79: пустое состояние центра и его за�
 // А (дефект 5f7854e7): плашка отказа маршрута показывает его текст (plateText), а не общую
 // CHILD_TURN_ERROR_TEXT; отказ приходит парой error(action child-route-refusal) → result(error),
 // первой идёт error — значит в единственной плашке текст отказа (ряд «подрядный ряд — одна плашка»).
-// Б (дефект cc43582b): ребёнку GET /settings (взрослая ручка без [ChildAllowed]) не уходит вовсе
-// и подписка на cc-claude-billing-changed не вешается — ребёнку стоимость не показывается.
+// Б (дефект cc43582b): GET /settings ради оплаты Claude больше не уходит ни у кого —
+// переключатель снят, шапка всегда рисует подписку; детский случай (0 запросов) остаётся.
 describe('К9g: плашка отказа маршрута и отсутствие GET /settings у ребёнка', () => {
   beforeEach(() => {
     liveRoot?.unmount();
@@ -318,11 +318,11 @@ describe('К9g: плашка отказа маршрута и отсутстви
     expect(net.calls.filter(c => c === 'settings.get').length, 'ребёнку ушёл GET /settings').toBe(0);
   });
 
-  it('взрослому GET /settings уходит ровно один раз', async () => {
+  it('взрослому GET /settings тоже не уходит: переключатель оплаты снят', async () => {
     meRef.v = { userId: 'u1', isChild: false };
     await renderChatPanel({ project });
     expect(doc.querySelector('[data-testid="chat-panel"]'), 'каркаса чата нет — проверка несерьёзна').not.toBeNull();
-    expect(net.calls.filter(c => c === 'settings.get').length, 'взрослому settings.get не ушёл ровно один').toBe(1);
+    expect(net.calls.filter(c => c === 'settings.get').length, 'взрослому ушёл settings.get — эффект чтения оплаты не снят').toBe(0);
   });
 });
 

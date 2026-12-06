@@ -31,8 +31,8 @@ public sealed record PlanSignal(string Tone, string Code)
     public const string NoSnapshot = "no_snapshot";
 
     // Пороги — константы здесь, как вердикты в PlanForecast: одна шкала срочности на весь
-    // продукт. Окно — по максимуму точек прогноза (пиковая утилизация текущего окна), не по
-    // оценке к сбросу: карточка показывает то же число, что и линия.
+    // продукт. Окно читается из прогноза WindowPace (пересечение сброса и проекция к сбросу)
+    // и из факта утилизации: факт срабатывает и без прогноза (окно только началось).
     public const double WindowHighPct = 90.0;
     public const double WindowWarnPct = 80.0;
     public const int EtaSoonDays = 7;
@@ -52,10 +52,12 @@ public sealed record PlanSignal(string Tone, string Code)
         if (status.NextPaymentDate is DateOnly payDate && payDate < today)
             return new PlanSignal(ToneRisk, PaymentOverdue);
 
-        // Окно: максимум по точкам прогноза текущего недельного окна. 89.9 — ещё warn,
-        // 90.0 — risk: границы включительные к сильному тону.
-        var windowPct = MaxWindowPct(status);
-        if (windowPct is >= WindowHighPct) return new PlanSignal(ToneRisk, Window90);
+        // Окно: прогноз текущего недельного окна (WindowPace) и факт утилизации.
+        // 89.9 — ещё warn, 90.0 — risk: границы включительные к сильному тону. Факт
+        // срабатывает и без прогноза — окно только началось, а утилизация уже высокая.
+        var usedPct = status.WindowUsedPct;
+        if (status.WindowPace?.CrossingAt != null || usedPct >= WindowHighPct)
+            return new PlanSignal(ToneRisk, Window90);
 
         // Прогноз исчерпания раньше даты оплаты — «не дотянет до платежа» (eta < оплаты,
         // без просрочки). Дата ровно в день оплаты — не раньше: её здесь нет.
@@ -63,7 +65,8 @@ public sealed record PlanSignal(string Tone, string Code)
             && eta < pay)
             return new PlanSignal(ToneRisk, EtaBeforePayment);
 
-        if (windowPct is >= WindowWarnPct) return new PlanSignal(ToneWarn, Window80);
+        if (status.WindowPace?.ProjectedPct >= WindowWarnPct || usedPct >= WindowWarnPct)
+            return new PlanSignal(ToneWarn, Window80);
 
         // Прогноз исчерпания в горизонте недели: ровно на 7-й день — ещё сигнал,
         // на 8-й — уже нет.
@@ -83,19 +86,12 @@ public sealed record PlanSignal(string Tone, string Code)
             && today.DayNumber - asOf.DayNumber >= ManualStaleDays)
             return new PlanSignal(ToneWarn, Manual5d);
 
-        // Квота живого плана без единого снимка (ни окна, ни средней) — смотреть не на что:
+        // Квота живого плана без единого окна с данными — смотреть не на что:
         // info, не warn: absence данных — не угроза расхода.
         if (status.Unit == ProviderPlanUnits.Quota
-            && status.WindowForecast is null && status.AvgPct is null)
+            && status.WindowPace is null && status.WindowUsedPct is null)
             return new PlanSignal(ToneInfo, NoSnapshot);
 
         return null;
-    }
-
-    // Максимум по точкам прогноза текущего окна; нет прогноза или точек — null.
-    private static double? MaxWindowPct(PlanStatus status) {
-        var points = status.WindowForecast?.Points;
-        if (points is null || points.Count == 0) return null;
-        return points.Max(p => p.Pct);
     }
 }

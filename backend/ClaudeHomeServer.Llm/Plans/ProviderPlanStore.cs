@@ -243,7 +243,7 @@ public sealed class ProviderPlanStore
     // Явное действие админа «Оплачено — новый период» (close-period): read-modify-write под
     // тем же замком — строка закрытого периода + сдвиг даты оплаты на период (сервер сам дату
     // не двигает, §2.8.6 — этот сдвиг и есть явное действие). История — потолок MaxClosedPeriods,
-    // старая строка уходит. Значения лимита/суммы/утилизации — на момент закрытия: их позже
+    // старая строка уходит. Значения лимита/суммы — на момент закрытия: их позже
     // не восстановить.
     //
     // Версия обязательна: close — действие над конкретным состоянием плана. Без версии или
@@ -253,7 +253,7 @@ public sealed class ProviderPlanStore
     // измеряет период по долгому снимку, и пока сервис ждал данные, модель могли сменить —
     // сверка здесь, под замом, видит состояние момента записи, а не момент до ожидания.
     public bool TryClosePeriod(
-        string kind, string key, DateOnly periodStart, double? measuredSpend, double? measuredQuotaAvg,
+        string kind, string key, DateOnly periodStart, double? measuredSpend,
         string? verdictAtClose, DateTime? expectedUpdatedAt, out string? error, PlanWriteGate? modelGate = null)
     {
         error = null;
@@ -284,7 +284,6 @@ public sealed class ProviderPlanStore
                     Limit = existing.Limit,
                     Amount = existing.Amount,
                     MeasuredSpend = measuredSpend,
-                    MeasuredQuotaAvg = measuredQuotaAvg,
                     VerdictAtClose = verdictAtClose,
                 },
             };

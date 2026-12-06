@@ -51,7 +51,6 @@ interface Sample {
   estimate?: ContextEstimate;
   windows?: RateWindow[];
   compacting?: boolean;
-  billing?: 'subscription' | 'api';
   cost?: CostStats;
   provider?: { name: string; balance: ProviderBalance };
   workflow?: { phasesDone: number; phasesTotal: number };
@@ -88,7 +87,6 @@ const SAMPLES: Sample[] = [
   { caption: '5.5 только лимиты', estimate: NO_CTX, windows: wins({ five_hour: 0.81, seven_day: 0.34 }) },
   { caption: '5.6 процентов нет', estimate: NO_CTX, windows: wins({ five_hour: undefined, seven_day: undefined }) },
   { caption: '5.6 все окна устарели', estimate: NO_CTX, windows: wins({ five_hour: undefined, seven_day: undefined }).map(w => ({ ...w, stale: true })) },
-  { caption: '5.7 API-ключ', estimate: ctx(62), billing: 'api', cost: SOME_COST },
   { caption: '5.8a GLM — квота', estimate: ctx(20), cost: SOME_COST, provider: { name: 'GLM', balance: { available: true, currency: '%', totalBalance: '66' } } },
   { caption: '5.8b DeepSeek — баланс на исходе', estimate: ctx(62), cost: SOME_COST, provider: { name: 'DeepSeek', balance: { available: true, currency: 'USD', totalBalance: '0.80' } } },
   { caption: '5.8b DeepSeek — баланс в норме', estimate: ctx(62), cost: SOME_COST, provider: { name: 'DeepSeek', balance: DS_OK } },
@@ -117,7 +115,7 @@ function RingSample({ s }: { s: Sample }) {
         canCompact compactNote={undefined} onCompact={noop} online assistantName={s.provider?.name ?? 'Claude'}
         isCliProvider={!!s.provider} providerName={s.provider?.name ?? 'Claude'}
         cost={s.cost ?? NO_COST} falCost={s.fal ?? NO_FAL} glifCost={NO_GLIF}
-        balance={s.provider?.balance ?? null} billing={s.billing ?? 'subscription'} windows={s.windows ?? []}
+        balance={s.provider?.balance ?? null} windows={s.windows ?? []}
         activeWorkflow={s.workflow} isMobile={s.compact} isCompact={s.compact} resetKey={s.caption}
         forceReducedMotion={s.reducedMotion}
         forceLocalModel={s.localModel}
@@ -142,7 +140,7 @@ function HeaderRowSample() {
           canCompact compactNote={undefined} onCompact={noop} online assistantName="Claude"
           isCliProvider={false} providerName="Claude"
           cost={NO_COST} falCost={NO_FAL} glifCost={NO_GLIF}
-          balance={null} billing="subscription" windows={wins({ five_hour: 0.81, seven_day: 0.34 })}
+          balance={null} windows={wins({ five_hour: 0.81, seven_day: 0.34 })}
           resetKey="header-row" items={CACHE.warm}
         />
         <FalCostBadge stats={FAL} resetKey="header-row" />

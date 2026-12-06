@@ -304,16 +304,6 @@ export function ringArcLength(pct: number | null, circumference: number): number
   return pct < 100 ? Math.min(arc, circumference - 1.5) : arc;
 }
 
-// Точки {время(мс), доля} по каждому окну, отсортированные — для спарклайна тренда
-export function seriesByWindow(snapshots: UsageSnapshot[]): Record<string, { t: number; u: number }[]> {
-  const out: Record<string, { t: number; u: number }[]> = {};
-  for (const s of snapshots) {
-    if (typeof s.utilization !== 'number') continue;
-    (out[s.limitType] ??= []).push({ t: new Date(s.timestamp).getTime(), u: s.utilization });
-  }
-  for (const k of Object.keys(out)) out[k].sort((a, b) => a.t - b.t);
-  return out;
-}
 
 // Ярлыки источника снимка (UsageSnapshot.source) для подписи свежести на вкладке аккаунта
 const SNAPSHOT_SOURCE_LABELS: Record<string, string> = {

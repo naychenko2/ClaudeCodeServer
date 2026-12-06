@@ -9,9 +9,9 @@ import { AlertTriangle, Check, ChevronRight, Copy, ExternalLink, Info, RotateCw,
 import { C, FONT, FS, R, SP } from '../../lib/design';
 import { Button, Dot, IconButton } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
-import { fmtReset } from '../../lib/rateLimit';
+import { fmtReset, fmtResetShort } from '../../lib/rateLimit';
 import { COST_TIER_PILL } from '../../lib/costTiers';
-import { QuotaWindow, CountSegments, barTextTone, barTone, type QuotaWindowView } from './QuotaWindow';
+import { QuotaWindow, CountSegments, barTextTone, barTone, paceForecastText, type QuotaWindowView } from './QuotaWindow';
 import { ProviderPaymentSection, type PaymentSectionSpec } from './ProviderPaymentSection';
 import { formatAmount, walletRoleText } from './plans';
 import { pickCompactBars, pickCompactNumbers, signalGuiltyKey, signalText, signalTone } from './compactCard';
@@ -118,7 +118,7 @@ export interface ProviderCardData {
   // === раскрытие ===
   expandable: boolean;
   countWindows?: QuotaWindowView[];  // count-окна сегментами (провайдеры)
-  trend?: { t: number; u: number }[]; // sparkline — общий
+  trend?: { t: number; u: number }[]; // sparkline провайдера (по денежным снимкам)
   cabinetUrl?: string;               // кабинет (провайдеры)
   tier?: string | null;              // подписки: пилюля «Тариф: …» в раскрытии
   thresholdNote?: string;            // подписки: пояснение порога вывода из ротации
@@ -299,7 +299,19 @@ function CompactCard({ data }: { data: ProviderCardData }) {
           Сверху более загруженная (порядок задал compactCard.pickCompactBars) */}
       {bars.length > 0 && (
         <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(24px, 1fr) auto', gap: `${SP.xs}px ${SP.sm}px`, alignItems: 'center', marginTop: SP.xs }}>
-          {bars.map((b, i) => (
+          {bars.map((b, i) => {
+            // Сброс исчерпанного окна — второй строкой ячейки значения (как в развёрнутом
+            // виде, QuotaWindow.tsx): коротко «↻ 2д», полная дата в подсказке. Только у
+            // оконных полосок: у лимита плана сброса нет
+            const resetShort = b.kind === 'window' && b.exhausted ? fmtResetShort(b.resetsAt) : '';
+            // Строка прогноза (П4) — в той же ячейке значения, что и сброс: текст из
+            // серверного forecast через единый форматтер, своей арифметики здесь нет.
+            // whiteSpace normal — длинный текст переносится внутри колонки, не раздувая
+            // её до max-content
+            const forecastText = b.kind === 'window' && b.forecast
+              ? paceForecastText(b.forecast, b.resetsAt ?? null)
+              : null;
+            return (
             <Fragment key={i}>
               <span style={{ fontSize: FS.xs, color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 120 }} title={b.label}>{b.label}</span>
               {/* Шкала 8 px; риска темпа — только у лимита с периодом: вертикальная черта
@@ -318,9 +330,20 @@ function CompactCard({ data }: { data: ProviderCardData }) {
                   }} />
                 )}
               </span>
-              <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, fontWeight: 700, color: barTextTone(b.pct), whiteSpace: 'nowrap', textAlign: 'right' }}>{b.valueText}</span>
+              <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', whiteSpace: 'nowrap', textAlign: 'right' }}>
+                <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, fontWeight: 700, color: barTextTone(b.pct) }}>{b.valueText}</span>
+                {resetShort && (
+                  <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted }} title={`Сброс ${fmtReset(b.resetsAt ?? undefined)}`}>
+                    ↻ {resetShort}
+                  </span>
+                )}
+                {forecastText && (
+                  <span style={{ fontSize: FS.xs, color: C.textMuted, whiteSpace: 'normal' }}>{forecastText}</span>
+                )}
+              </span>
             </Fragment>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -562,7 +585,7 @@ export function ProviderCard({ data }: { data: ProviderCardData }) {
           карточку. План, режим и кошелёк приходят одним срезом QuotasTab */}
       {data.payment && (
         <div onClick={e => e.stopPropagation()}>
-          <ProviderPaymentSection spec={data.payment} trend={data.trend} />
+          <ProviderPaymentSection spec={data.payment} />
         </div>
       )}
 

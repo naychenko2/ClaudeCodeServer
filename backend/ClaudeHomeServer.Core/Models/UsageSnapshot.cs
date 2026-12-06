@@ -28,6 +28,19 @@ public record UsageSnapshot(
     // null — поле отсутствовало (старые снимки) или не пришло.
     string? OverageDisabledReason = null);
 
+// Прогноз одного окна квоты (считает WindowPace.Compute — единственное место расчёта):
+// темп СРЕДНИЙ с начала окна. Все проценты — шкала 0..100, фронт не умножает. CrossingAt
+// заполнен только когда пересечение 100 % строго раньше сброса; PacePct — средний расход
+// за сутки в процентных пунктах. Тип живёт здесь (Core), потому что его читают и
+// SubscriptionUsage (ответ /api/usage), и PlanStatus (ответ /api/usage/plans).
+public sealed record WindowPaceInfo(
+    double UsedPct,
+    double ElapsedPct,
+    double ProjectedPct,
+    double PacePct,
+    DateTime? CrossingAt,
+    int MinutesToReset);
+
 // Информация о тарифе подписки (из ~/.claude/.credentials.json)
 public record PlanInfo(string? SubscriptionType, string? RateLimitTier, string Label);
 
@@ -133,7 +146,10 @@ public record SubscriptionUsage(IReadOnlyList<UsageSnapshot> Snapshots, string? 
     // Эффективная утилизация недельного окна (истёкшее окно/нет данных = 0) — вторая ось
     // вывода из ротации наравне с Utilization.
     double WeeklyUtilization = 0,
-    IReadOnlyList<ModelUnavailableMark>? UnavailableModels = null);
+    IReadOnlyList<ModelUnavailableMark>? UnavailableModels = null,
+    // Прогноз по живым окнам этой подписки (limitType → WindowPaceInfo): полный ответ
+    // /api/usage. Лёгкий scope=limits — без прогноза (null): шапке чата окно не нужно.
+    Dictionary<string, WindowPaceInfo>? WindowPaces = null);
 
 // Пометка «модель недоступна на подписке» для выдачи наружу (ClaudeSubscriptionPool).
 // Reason — wire-имя класса отказа: "model_no_access" (подписка не имеет доступа к модели —

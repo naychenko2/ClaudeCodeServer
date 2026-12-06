@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo, Fragment, type ReactNode } from 'react';
 import { Plus, Menu as MenuIcon, Tags, Layers, Bell, BellOff, History, Hourglass, ListChecks, Pencil, Pin, Columns3, Trash2, Eye, EyeOff, MoreHorizontal, Archive, ArchiveRestore, HardDrive, ChevronLeft, ChevronRight, Sparkles, SlidersHorizontal, BookOpen } from 'lucide-react';
 import { OPEN_AI_EVENT } from '../../lib/ai/openAiEvent';
-import type { Project, Session, ClaudeBilling, Persona, ProjectTag, ChatItem } from '../../types';
+import type { Project, Session, Persona, ProjectTag, ChatItem } from '../../types';
 import { api } from '../../lib/api';
 import { chatFieldsErrorText } from '../../features/chat/api';
 import { isArchivedChat } from '../../lib/chatFilters';
@@ -328,21 +328,18 @@ function hasClaudeCostInfo(stats: CostStats, windows: RateWindow[]): boolean {
 }
 
 // Тело поповера стоимости Claude (лимиты подписки + свёрнутая разбивка токенов/ходов).
-// Вынесено отдельно: секция поповера кольцевой пилюли. Режим оплаты здесь только читается —
-// переключатель живёт в «Модели и расход» (настройка серверная, общая на всех).
-function ClaudeCostPopoverBody({ stats, billing, windows }: {
-  stats: CostStats; billing: ClaudeBilling; windows: RateWindow[];
+// Вынесено отдельно: секция поповера кольцевой пилюли. Оплата всегда подписочная:
+// стоимость — справочный API-эквивалент, покрытый абонплатой.
+function ClaudeCostPopoverBody({ stats, windows }: {
+  stats: CostStats; windows: RateWindow[];
 }) {
-  const sub = billing === 'subscription';
   const [costOpen, setCostOpen] = useState(false);
   const costBody = <>
-    {sub && (
-      <div style={{ ...meterSubStyle, margin: `${SP.xxs}px 0 ${SP.xs}px` }}>
-        Эквивалент на pay-as-you-go API. По подписке покрыто абонплатой — отдельно не списывается.
-      </div>
-    )}
+    <div style={{ ...meterSubStyle, margin: `${SP.xxs}px 0 ${SP.xs}px` }}>
+      Эквивалент на pay-as-you-go API. По подписке покрыто абонплатой — отдельно не списывается.
+    </div>
     {stats.cost > 0 && <>
-      <BadgeRow k={sub ? '≈ Всего' : 'Всего'} v={fmtUsd(stats.cost)} />
+      <BadgeRow k="≈ Всего" v={fmtUsd(stats.cost)} />
       <BadgeRow k="Ходов" v={String(stats.turns || stats.results)} />
       <BadgeRow k="Входные токены" v={fmtTokens(stats.input)} />
       <BadgeRow k="Выходные токены" v={fmtTokens(stats.output)} />
@@ -350,10 +347,10 @@ function ClaudeCostPopoverBody({ stats, billing, windows }: {
       <BadgeRow k="Кэш (запись)" v={fmtTokens(stats.cacheCreate)} />
     </>}
   </>;
-  // Лимитов нет (оплата по ключу) — расход и есть содержимое, без сворачивания
+  // Лимитов нет — расход и есть содержимое, без сворачивания
   if (windows.length === 0) {
     return <>
-      <div style={badgeTitleStyle}>{sub ? 'Claude · ≈ по API-тарифу' : 'Стоимость Claude'}</div>
+      <div style={badgeTitleStyle}>Claude · ≈ по API-тарифу</div>
       {costBody}
     </>;
   }
@@ -374,7 +371,7 @@ function ClaudeCostPopoverBody({ stats, billing, windows }: {
           marginTop: SP.xs, border: 'none', background: 'none', padding: 0, cursor: 'pointer',
         }}>
         <ChevronRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} style={{ transform: costOpen ? 'rotate(90deg)' : undefined, transition: 'transform 120ms' }} />
-        {sub ? '≈ по API-тарифу' : 'Стоимость'}
+        ≈ по API-тарифу
         <span style={{ marginLeft: 'auto', fontFamily: FONT.mono }}>{fmtUsd(stats.cost)}</span>
       </button>}
       {costOpen && stats.cost > 0 && costBody}
@@ -913,7 +910,7 @@ export function RingPillBadge(props: {
   canCompact: boolean; compactNote?: string; onCompact: () => void; online: boolean; assistantName: string;
   // стоимость
   isCliProvider: boolean; providerName: string; cost: CostStats; falCost: FalCostStats; glifCost: GlifGenStats;
-  balance: ProviderBalance | null; billing: ClaudeBilling;
+  balance: ProviderBalance | null;
   windows: RateWindow[];
   // workflow (только мобила/планшет): прогресс фаз втягивается в эту же пилюлю
   activeWorkflow?: { phasesDone: number; phasesTotal: number };
@@ -932,7 +929,7 @@ export function RingPillBadge(props: {
   forceLocalModel?: LocalModelLiveState;
 }) {
   const {
-    estimate, isCompacting, isCliProvider, providerName, cost, falCost, glifCost, balance, billing, windows, isMobile, isCompact,
+    estimate, isCompacting, isCliProvider, providerName, cost, falCost, glifCost, balance, windows, isMobile, isCompact,
   } = props;
   const activeWorkflow = isCompact ? props.activeWorkflow : undefined;
   const wfActive = !!activeWorkflow;
@@ -1012,8 +1009,6 @@ export function RingPillBadge(props: {
     : (worst && worst.level !== 'normal' ? worst.level : undefined);
   const tone = worseTone(ctxTone, costTone);
 
-  // По API-ключу деньги реальные — сумма идёт первой; по подписке это лишь API-эквивалент
-  const apiCost = !isCliProvider && billing === 'api' && cost.cost > 0;
   const labelStyle: React.CSSProperties = { color: C.textMuted, fontWeight: 600 };
   const face: ReactNode = wfActive ? (
     <span style={{ color: C.accent }}>
@@ -1023,7 +1018,7 @@ export function RingPillBadge(props: {
     // Идёт сжатие — пользователь ждёт именно контекст, он перебивает худшее окно
     <><span style={labelStyle}>Ctx</span> <span style={{ color: C.accent }}>…</span></>
   ) : !head ? (
-    apiCost ? null : <span style={{ color: C.textMuted }}>—</span>
+    <span style={{ color: C.textMuted }}>—</span>
   ) : head.kind === 'fresh' ? (
     // lineHeight 1: ✦ берётся из запасного шрифта с более высокой строкой и раздувал
     // пилюлю на 1px — высоту пилюли задаёт строка основного шрифта
@@ -1044,7 +1039,6 @@ export function RingPillBadge(props: {
   // Строка кэша — с мини-циферблатом вместо кольца (dial).
   const parts: { text: string; pip?: { slot: 0 | 1 | 2; level: RateWindow['level'] }; dial?: boolean }[] = [];
   if (wfActive) parts.push({ text: `Workflow ${activeWorkflow!.phasesTotal > 0 ? `${activeWorkflow!.phasesDone}/${activeWorkflow!.phasesTotal}` : 'идёт'}` });
-  if (apiCost) parts.push({ text: `Claude по API-ключу ${fmtUsd(cost.cost)}` });
   const ctxPip = { slot: 0 as const, level: estimate.level };
   if (isCompacting) parts.push({ text: 'Контекст: идёт сжатие', pip: ctxPip });
   else if (showCtx) parts.push({ text: estimate.pct !== undefined ? `Контекст ${estimate.pct}%` : 'Контекст сжат', pip: ctxPip });
@@ -1092,10 +1086,6 @@ export function RingPillBadge(props: {
       amount={<>
         <RingIcon slots={slots} spinOuter={isCompacting} forceReducedMotion={props.forceReducedMotion} resetKey={props.resetKey} />
         <span>
-          {apiCost && <>
-            <span style={{ color: C.textSecondary }}>{fmtUsd(cost.cost)}</span>
-            {face && <span style={{ color: C.textMuted, fontWeight: 400 }}> · </span>}
-          </>}
           {lmMobileFace ? (
             // Мобила, вариант А: лицо заменено компактным словом состояния (≤ 7 знаков)
             <span style={{ color: lmMobileFace.tone === 'warn' ? C.warningText : C.textSecondary, fontWeight: 700 }}>
@@ -1138,13 +1128,13 @@ export function RingPillBadge(props: {
         </div>
       )}
       {/* Строки идут в порядке колец пилюли: контекст (внешнее) → окна лимитов. У Claude с
-          лимитами это один список без заголовков секций; у CLI-провайдера и оплаты по ключу
-          ниже идёт своя секция расхода. Контекст — ContextRow (кольцо Ctx со slot 0),
+          лимитами это один список без заголовков секций; у CLI-провайдера ниже идёт своя
+          секция расхода. Контекст — ContextRow (кольцо Ctx со slot 0),
           индикатор локальной модели (LocalModelPopoverBody) — отдельной секцией выше */}
       {(showCtx || (showCost && !isCliProvider && windows.length > 0)) && (
         <div style={wfActive ? sectionDivider : undefined}>
           {showCtx && <ContextRow estimate={estimate} assistantName={props.assistantName} />}
-          {showCost && !isCliProvider && windows.length > 0 && <ClaudeCostPopoverBody stats={cost} billing={billing} windows={windows} />}
+          {showCost && !isCliProvider && windows.length > 0 && <ClaudeCostPopoverBody stats={cost} windows={windows} />}
         </div>
       )}
       {showCost && (isCliProvider || windows.length === 0) && (
@@ -1152,7 +1142,7 @@ export function RingPillBadge(props: {
           {isCliProvider
             ? <ProviderCostPopoverBody providerName={providerName} stats={cost} balance={balance}
                 quotaPip={isQuota ? <RingPip slot={1} level={provLevel} /> : undefined} />
-            : <ClaudeCostPopoverBody stats={cost} billing={billing} windows={windows} />}
+            : <ClaudeCostPopoverBody stats={cost} windows={windows} />}
         </div>
       )}
       {showCtx && <ContextActions {...props} />}
@@ -1185,7 +1175,6 @@ interface ChatHeaderBarProps {
   cost: CostStats;
   falCost: FalCostStats;
   glifCost: GlifGenStats;
-  billing: ClaudeBilling;
   rateWindows: RateWindow[];
   isMobile?: boolean;
   onBack?: () => void;
@@ -1500,7 +1489,7 @@ function ChatTurnStatus({ turn, isCompact, budgetW }: {
   );
 }
 
-export function ChatHeaderBar({ session, project, hasMessages, online, cost, falCost, glifCost, billing, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, featureBarFeatureIds, scrolled }: ChatHeaderBarProps) {
+export function ChatHeaderBar({ session, project, hasMessages, online, cost, falCost, glifCost, rateWindows, isMobile, onBack, activeWorkflow, lastMechanic, onOpenSidebar, ctxEstimate, isWaiting, items, isCompacting, canCompact, compactNote, onCompact, persona, agent, participants, onSessionUpdated, onAttachmentMoves, onAddToWall, onChatDeleted, island, compact, contextBar, feature, featureBarFeatureIds, scrolled }: ChatHeaderBarProps) {
   // Вклады слота chat-header-action: невидимый слушатель «Итог сессии в заметку»
   // и его пункт в правом клик-меню. Нет подсистемы — нет и вкладов, остальные
   // AI-действия чата к заметкам не относятся и остаются.
@@ -2102,7 +2091,7 @@ export function ChatHeaderBar({ session, project, hasMessages, online, cost, fal
       canCompact={canCompact} compactNote={compactNote} onCompact={preview ? () => {} : onCompact}
       online={online} assistantName={asstName}
       isCliProvider={isCliProvider} providerName={asstName} cost={cost} falCost={falCost} glifCost={glifCost}
-      balance={provBalance} billing={billing} windows={limitWindows}
+      balance={provBalance} windows={limitWindows}
       activeWorkflow={activeWorkflow} isMobile={isMobile} isCompact={isCompact}
       resetKey={preview ? `menu-${session.id}` : session.id}
       sessionId={session.id}

@@ -299,6 +299,44 @@ public class UsageControllerTests : IClassFixture<TestWebApplicationFactory>
             .Which.GetProperty("utilization").GetDouble().Should().Be(0.9);
     }
 
+    // Инвариант «у scope=limits прогноза нет» (UsageController.cs:106: WindowPaces =
+    // limits ? null : BuildWindowPaces(snaps)): лёгкий ответ шапки чата окон не несёт.
+    // Полный GET отдаёт прогноз по ключам типов окон (five_hour/seven_day), лёгкий — null,
+    // а не пустой словарь. Мутация: убрать ветку `limits ?` — scope=limits начнёт отдавать
+    // windowPaces, и краснеет второй assert.
+    [Fact]
+    public async Task GetUsage_ScopeLimits_ПрогнозаОконНет_ПолныйОтдаётКлючиОкон()
+    {
+        using var withPool = _factory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureAppConfiguration((_, config) =>
+            {
+                config.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    [$"{ClaudeSubscriptionPool.Section}:claude:OAuthToken"] = "token-one",
+                });
+            });
+        });
+        // Живое 5-часовое окно: сброс = Now + 2 ч → прошло 60 % окна (≥ MinElapsedShare),
+        // утилизация 0.3 — прогноз по этому окну существует, иначе тест проверял бы пустоту.
+        var usage = withPool.Services.GetRequiredService<UsageService>();
+        var future = DateTime.UtcNow.AddHours(2).ToString("o");
+        usage.Record("five_hour", 0.3, "allowed", isUsingOverage: false, resetsAt: future, subscriptionKey: "claude");
+
+        var client = await AuthenticateAsync(withPool);
+
+        // Полный ответ: прогноз по живым окнам, ключ — тип окна (limitType).
+        var full = await client.GetFromJsonAsync<JsonElement>("/api/usage");
+        var fullPaces = full.GetProperty("subscriptions").GetProperty("claude").GetProperty("windowPaces");
+        fullPaces.ValueKind.Should().Be(JsonValueKind.Object);
+        fullPaces.EnumerateObject().Select(p => p.Name).Should().Contain("five_hour");
+
+        // Лёгкий ответ: прогноза нет вовсе — null, не пустой словарь.
+        var limits = await client.GetFromJsonAsync<JsonElement>("/api/usage?scope=limits");
+        limits.GetProperty("subscriptions").GetProperty("claude").GetProperty("windowPaces")
+            .ValueKind.Should().Be(JsonValueKind.Null, "шапке чата окно не нужно (инвариант scope=limits)");
+    }
+
     // WithWebHostBuilder возвращает базовый WebApplicationFactory<Program> — расширение
     // CreateAuthenticatedClient из TestWebApplicationFactory ему недоступно, логинимся вручную.
     private static async Task<HttpClient> AuthenticateAsync(WebApplicationFactory<Program> factory,

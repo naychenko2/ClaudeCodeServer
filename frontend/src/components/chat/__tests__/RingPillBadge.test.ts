@@ -32,7 +32,7 @@ import type { PromptCacheState } from '../../../lib/promptCache';
 import { setAllFlags } from '../../../lib/featureFlags';
 import { RingPillBadge, type CostStats, type FalCostStats, type ProviderBalance } from '../ChatHeaderBar';
 import type { GlifGenStats } from '../glifStats';
-import type { ClaudeBilling, ChatItem } from '../../../types';
+import type { ChatItem } from '../../../types';
 import type { ContextEstimate } from '../../../lib/context';
 import type { RateWindow } from '../../../lib/rateLimit';
 import type { LocalModelLiveState } from '../../../features/localModel/useLocalModelLive';
@@ -45,7 +45,6 @@ const glifCost: GlifGenStats = { count: 0, credits: 0, hasCredits: false, byType
 // «Локальная модель» нет — иначе негативные тесты проверяли бы тривиально (пилюля скрыта)
 const estimate: ContextEstimate = { window: 200000, pct: 42, fresh: false, level: 'normal' };
 const balance: ProviderBalance | null = null;
-const billing: ClaudeBilling = 'subscription';
 const windows: RateWindow[] = [];
 
 // Генерация со скоростью: десктоп — «38 ток/с», мобила — «38 т/с»
@@ -58,7 +57,7 @@ function renderAriaLabel(live: LocalModelLiveState | undefined, isMobile = false
   const html = renderToStaticMarkup(createElement(RingPillBadge, {
     estimate, isWaiting: false, isCompacting: false, canCompact: false, onCompact: () => {},
     online: true, assistantName: 'Тест',
-    isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance, billing, windows,
+    isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance, windows,
     isMobile, forceLocalModel: live,
   }));
   const m = /aria-label="([^"]*)"/.exec(html);
@@ -103,7 +102,7 @@ function renderPill(items: ChatItem[], isMobile = false, isWaiting = false): str
   return renderToStaticMarkup(createElement(RingPillBadge, {
     estimate, isWaiting, isCompacting: false, canCompact: false, onCompact: () => {},
     online: true, assistantName: 'Тест',
-    isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance, billing, windows,
+    isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance, windows,
     isMobile, items,
   }));
 }
@@ -125,7 +124,7 @@ describe('RingPillBadge: циферблат кэша промпта (F-1b)', () 
   const mountPill = () => mount(createElement(RingPillBadge, {
     estimate, isWaiting: false, isCompacting: false, canCompact: false, onCompact: () => {},
     online: true, assistantName: 'Тест',
-    isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance, billing, windows,
+    isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance, windows,
     items: [cacheItem()], sessionId: 's1',
   }));
 
@@ -203,7 +202,7 @@ describe('RingPillBadge: циферблат кэша промпта (F-1b)', () 
     const html = renderToStaticMarkup(createElement(RingPillBadge, {
       estimate, isWaiting: false, isCompacting: false, canCompact: false, onCompact: () => {},
       online: true, assistantName: 'Тест',
-      isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance, billing, windows,
+      isCliProvider: false, providerName: 'Claude', cost, falCost, glifCost, balance, windows,
     }));
     expect(html).not.toContain('<svg width="14"');
     expect(ariaOf(html)).not.toContain('Кэш');

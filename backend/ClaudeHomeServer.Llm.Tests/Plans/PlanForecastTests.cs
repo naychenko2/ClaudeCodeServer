@@ -473,31 +473,4 @@ public class PlanForecastTests
         f.EtaDate.Should().BeNull();
     }
 
-    // === Средняя утилизация квоты: отдельный показатель, свои пороги ===
-
-    [Fact]
-    public void QuotaAverage_МеньшеПятиДнейСнимков_МалоДанных()
-    {
-        var (verdict, avg) = PlanForecast.PredictQuotaAverage([0.9, 0.9], observedDays: 4);
-
-        verdict.Should().Be(PlanVerdicts.QuotaInsufficient);
-        avg.Should().BeNull();
-    }
-
-    [Fact]
-    public void QuotaAverage_ПорогиВыше85ИНиже50_ИОжидаемаяМежду()
-    {
-        PlanForecast.PredictQuotaAverage([0.9, 0.92, 0.91], observedDays: 7)
-            .AvgPct.Should().BeApproximately(91.0, 1e-6);
-        PlanForecast.PredictQuotaAverage([0.9, 0.92, 0.91], observedDays: 7)
-            .Verdict.Should().Be(PlanVerdicts.QuotaHigh);
-        var low = PlanForecast.PredictQuotaAverage([0.3, 0.4, 0.3], observedDays: 7);
-        low.Verdict.Should().Be(PlanVerdicts.QuotaLow);
-        low.AvgPct.Should().BeApproximately(33.33, 0.01);
-        PlanForecast.PredictQuotaAverage([0.5, 0.6, 0.55], observedDays: 7)
-            .Verdict.Should().Be(PlanVerdicts.QuotaExpected);
-        // Границы: ровно 50% и ровно 85% — «в пределах ожидаемого» (пороги строгие)
-        PlanForecast.PredictQuotaAverage([0.5, 0.85], observedDays: 7)
-            .Item1.Should().Be(PlanVerdicts.QuotaExpected);
-    }
 }

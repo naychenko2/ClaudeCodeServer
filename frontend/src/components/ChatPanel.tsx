@@ -1,7 +1,7 @@
 import { setAudioFocus } from '../lib/audioFocus';
 import { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback, Fragment, type HTMLAttributes } from 'react';
 import { ArrowDown, ArrowUp, RotateCw, CircleHelp, Archive, ArchiveRestore, Lightbulb } from 'lucide-react';
-import type { Project, Session, ChatItem, SkillInfo, AgentInfo, ClaudeBilling, Persona, Task, WorkLoopState, SessionTeamImplement, TeamPlanDecision } from '../types';
+import type { Project, Session, ChatItem, SkillInfo, AgentInfo, Persona, Task, WorkLoopState, SessionTeamImplement, TeamPlanDecision } from '../types';
 import { ProjectFeature } from '../types';
 import { featureReason, isLocalProject, useProjectFeature } from '../lib/projectCapabilities';
 import { remapPaths, useSession } from '../hooks/useSession';
@@ -914,21 +914,6 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
 
   // Накопительный счётчик генераций glif по сессии: число, разбивка по типам, сумма кредитов.
   const glifGenStats = useMemo(() => computeGlifGenStats(items), [items]);
-
-  // Тип оплаты Claude (подписка/api) — глобальная настройка; влияет на подачу стоимости Claude
-  const [claudeBilling, setClaudeBilling] = useState<ClaudeBilling>('subscription');
-  // Переключатель живёт в «Модели и расход» (только админ); оттуда же приходит событие
-  // смены, чтобы открытые чаты не ждали перезагрузки
-  useEffect(() => {
-    // Ребёнку стоимость Claude не показывается (детская лента её не рисует), а GET /settings
-    // без [ChildAllowed] ответил бы 403 — ни запрос, ни подписка на событие смены не нужны
-    // вовсе (И11, паттерн конвейера: гейт в месте опроса, как у персон выше).
-    if (me.isChild) return;
-    api.settings.get().then(s => { if (s?.claudeBilling) setClaudeBilling(s.claudeBilling); }).catch(() => {});
-    const onChange = (e: Event) => setClaudeBilling((e as CustomEvent<ClaudeBilling>).detail);
-    window.addEventListener('cc-claude-billing-changed', onChange);
-    return () => window.removeEventListener('cc-claude-billing-changed', onChange);
-  }, [me.isChild]);
 
   const [mode, setMode] = useState<Mode>(session.mode);
   // Выбор режима сразу уезжает в сессию: иначе он жил бы только в состоянии этой вкладки
@@ -3067,7 +3052,6 @@ export function ChatPanel({ session, project, onOpenFile: onOpenFileProp, onOpen
       cost={costStats}
       falCost={falCostStats}
       glifCost={glifGenStats}
-      billing={claudeBilling}
       rateWindows={rateWindows}
       isMobile={isMobile}
       onBack={onBack}

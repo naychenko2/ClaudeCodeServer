@@ -4,8 +4,8 @@
 // GET /api/usage/plans.
 //
 // Правило разреза: фронт НЕ выводит диагноз из чисел и НЕ пересчитывает прогноз —
-// статус, точки, crossingAt и pctAtReset приходят с сервера (PlanVerdicts /
-// WindowForecast, шаг Б3–Б4). Проценты DTO — 0..100: повторного умножения здесь нет;
+// статус и прогноз окна приходят с сервера (PlanVerdicts / WindowPace, шаг П1–П3).
+// Проценты DTO — 0..100: повторного умножения здесь нет;
 // единственное исключение по природе — unusedShare, доля 0..1 (серверная MoneyForecast.
 // UnusedShare), перевод в проценты — ровно в этом месте.
 
@@ -13,7 +13,7 @@ import { MOBILE_MAX } from '../../lib/breakpoints';
 import { providerKeyOf } from '../../lib/models';
 import type {
   PlanCandidateDto, PlanForecastDto, PlanKind, PlanPeriod, PlanReasonCode, PlanRemainingSource, PlanUnit, PlanUpsertDto, PlanVerdictCode, PlansResponse,
-  ProviderBillingModel, ProviderBillingRowDto, ProviderBillingSliceDto, WindowForecastDto,
+  ProviderBillingModel, ProviderBillingRowDto, ProviderBillingSliceDto,
 } from '../spend/types';
 
 // Неразрывный пробел между числом и единицей (макет: «100 $», «91 %»)
@@ -30,23 +30,20 @@ const PERIOD_SUFFIX: Record<string, string> = { week: ' / нед.', month: ' / �
 export type PlanTone = 'success' | 'danger' | 'warning' | 'neutral';
 
 // Число-вердикт: текст + тон (иконка по тону — на стороне вёрстки, макет «Тон вердикта»).
-// basis — основание («По снимкам за N дней»), отдельная подпись под вердиктом, не часть
-// текста вердикта (примечание макета к «примерно наполовину»).
 // note — сноска под оценкой («Прогноз — оценка, не гарантия.»): только у состояний, где
-// сервер ДАЛ оценку (даты, сумма к оплате, средняя утилизация); у состояний без прогноза
-// сноски нет — она обещала бы оценку, которой нет
+// сервер ДАЛ оценку (даты, сумма к оплате); у состояний без прогноза сноски нет — она
+// обещала бы оценку, которой нет
 export interface PlanVerdictView {
   text: string;
   tone: PlanTone;
-  basis?: string;
   note?: string;
 }
 
-export type ForecastSummaryKind = 'dates' | 'remaining' | 'quota' | 'none';
+export type ForecastSummaryKind = 'dates' | 'remaining' | 'none';
 
 // Сводка строки «Планы провайдеров» по варианту Г: даты исчерпания и оплаты, либо
-// ожидаемый остаток к оплате, либо средняя утилизация квоты, либо ничего. Диагноз не
-// выводится: kind берётся из серверного verdict.
+// ожидаемый остаток к оплате, либо ничего. Диагноз не выводится: kind берётся из
+// серверного verdict.
 export interface ForecastSummary {
   kind: ForecastSummaryKind;
   // dates: дата исчерпания (etaDate) и дата оплаты
@@ -58,24 +55,8 @@ export interface ForecastSummary {
   // remaining: «≈ 48 $» и «Около N % лимита» — только когда значения есть
   amountText?: string;
   shareText?: string;
-  // quota: «91 %» и «в среднем за N дней»
-  pctText?: string;
-  avgText?: string;
   // fallback для состояний без графической сводки и для «без достоверной пары»
   verdictText?: string;
-}
-
-// Режим графика окна (макет «Г · Как показать прогноз»): none — без пунктира и даты
-// исчерпания (показывается прежняя история дневных пиков); crossing — пунктир до
-// пересечения 100%, точка обведена, «Предел ≈ 5 дек.»; enough — пунктир обрывается на
-// сбросе, «Лимита должно хватить до сброса»; pointsOnly — только фактические снимки.
-export type WindowForecastMode = 'crossing' | 'enough' | 'pointsOnly' | 'none';
-
-export interface WindowForecastView {
-  mode: WindowForecastMode;
-  crossingDate: string | null;
-  enoughText: string | null;
-  resetDate: string | null;
 }
 
 // === Даты ===
@@ -165,11 +146,6 @@ export function formatAmount(value: number | null | undefined, opts: {
   return `${approx}${trimNumber(value)}${NBSP}${suffix}${period}`;
 }
 
-// «91 %» — вход уже проценты 0..100 из DTO; умножения нет
-export function formatPct(value: number | null | undefined): string {
-  if (value === null || value === undefined) return '';
-  return `${Math.round(value)}${NBSP}%`;
-}
 
 // «Сброс 5 дек.» — дата сброса окна
 export function formatResetDate(iso: string, today: Date): string {
@@ -179,9 +155,9 @@ export function formatResetDate(iso: string, today: Date): string {
 // === Вердикты ===
 
 // Тон вердикта — по таблице «Тон вердикта» макета: success — «Хватит»; danger — «Кончится
-// раньше» и просрочка; warning — «Впритык», неиспользованный лимит, непродление, высокая и
-// низкая утилизация квоты, разошедшиеся валюты; neutral — нехватка данных и нейтральные
-// случаи. Неизвестный статус — neutral: новый код на бэке не должен кричать проблемой.
+// раньше» и просрочка; warning — «Впритык», неиспользованный лимит, непродление,
+// разошедшиеся валюты; neutral — нехватка данных и нейтральные случаи. Неизвестный статус
+// — neutral: новый код на бэке не должен кричать проблемой.
 // Иконка и цвет — на стороне вёрстки по тону; смысл несёт текст
 export function planTone(verdict: PlanVerdictCode | string | null | undefined): PlanTone {
   switch (verdict) {
@@ -191,14 +167,12 @@ export function planTone(verdict: PlanVerdictCode | string | null | undefined): 
     case 'tight':
     case 'unused_limit':
     case 'not_renewed':
-    case 'currency_mismatch':
-    case 'quota_high':
-    case 'quota_low': return 'warning';
+    case 'currency_mismatch': return 'warning';
     default: return 'neutral';
   }
 }
 
-// 16 строк таблицы «Состояния и тексты» — шаблоны дословно, переменные подставляются.
+// Строки таблицы «Состояния и тексты» — шаблоны дословно, переменные подставляются.
 // no_forecast для unit='quota' — строка «Подписка на окнах квоты»: к квотным планам
 // «не задан лимит или остаток» не относится. Неизвестный статус — нейтральная строка,
 // без падения и без выдуманного диагноза. Тон — planTone: единственный источник тона,
@@ -277,19 +251,6 @@ export function planVerdict(row: PlanForecastDto, today: Date): PlanVerdictView 
       return { text: 'Прогноз недоступен: аналитика расхода выключена на сервере.', tone };
     case 'currency_mismatch':
       return { text: 'Валюта баланса не совпадает с планом — прогноз не считаем.', tone };
-    case 'quota_expected': {
-      // Фиксированный текст; «По снимкам за N дней» — отдельная подпись рядом, не в
-      // вердикте (примечание макета)
-      const view: PlanVerdictView = { text: 'Недельная квота используется примерно наполовину — в пределах ожидаемого.', tone, note: QUOTA_NOTE };
-      if (row.avgDays > 0) view.basis = `По снимкам за ${row.avgDays} ${daysWord(row.avgDays)}`;
-      return view;
-    }
-    case 'quota_high':
-      return { text: `Квота почти выбрана: в среднем ${formatPct(row.avgPct)} за последние ${row.avgDays} ${daysWord(row.avgDays)}.`, tone, note: QUOTA_NOTE };
-    case 'quota_low':
-      return { text: `Похоже, оплаченный период используется не полностью: в среднем ${formatPct(row.avgPct)} недельной квоты за последние ${row.avgDays} ${daysWord(row.avgDays)}.`, tone, note: QUOTA_NOTE };
-    case 'quota_insufficient':
-      return { text: `Мало данных: квоту видим только за ${row.avgDays} ${daysWord(row.avgDays)} — для вывода об оплаченном периоде этого мало.`, tone };
     default:
       // Неизвестный статус — нейтральная строка без падения: новый код на бэке не
       // должен ронять карточку
@@ -351,38 +312,10 @@ export function forecastSummary(row: PlanForecastDto, today: Date): ForecastSumm
       }
       return { kind: 'none', verdictText };
     }
-    case 'quota_high':
-    case 'quota_low':
-    case 'quota_expected': {
-      // «91 %» крупно и «в среднем за 7 дней» рядом — средняя утилизация оплаченного
-      // периода, отдельный показатель; с прогнозом окна не смешивается
-      const s: ForecastSummary = { kind: 'quota', pctText: formatPct(row.avgPct) };
-      if (row.avgDays > 0) s.avgText = `в среднем за ${row.avgDays} ${daysWord(row.avgDays)}`;
-      return s;
-    }
     default:
       // Остальные состояния — текстовые: без пустой шкалы и без подстановки нуля
       return { kind: 'none', verdictText };
   }
-}
-
-// === График окна ===
-
-export function windowForecastView(w: WindowForecastDto | null | undefined, today: Date): WindowForecastView {
-  if (!w) return { mode: 'none', crossingDate: null, enoughText: null, resetDate: null };
-  const resetDate = formatDate(w.resetsAt, today);
-  // Дата 100 % — только при пересечении СТРОГО до сброса, по ПОЛНЫМ меткам (не по датам:
-  // «предел» в день сброса — уже не предел до сброса). Сервер обещает crossingAt раньше
-  // resetsAt, но клиент не принимает это на веру: равная или поздняя метка — не дата
-  // исчерпания, остаётся enough/pointsOnly без пунктира к 100 %
-  if (w.crossingAt && Date.parse(w.crossingAt) < Date.parse(w.resetsAt)) {
-    return { mode: 'crossing', crossingDate: `Предел ≈ ${formatDate(w.crossingAt, today)}`, enoughText: null, resetDate };
-  }
-  if (w.pctAtReset !== null && w.pctAtReset !== undefined) {
-    return { mode: 'enough', crossingDate: null, enoughText: 'Лимита должно хватить до сброса', resetDate };
-  }
-  // Оба null — только фактические снимки: даты исчерпания нет
-  return { mode: 'pointsOnly', crossingDate: null, enoughText: null, resetDate };
 }
 
 // === Остаток и темп (спецификация «Остаток и темп») ===
@@ -391,7 +324,6 @@ export function windowForecastView(w: WindowForecastDto | null | undefined, toda
 // в основании темпа, а не в сноске (макет: «при разных окнах строка содержит основание,
 // общая подпись нейтральная»)
 export const FORECAST_NOTE = 'Прогноз — оценка, не гарантия.';
-export const QUOTA_NOTE = 'Оценка квоты основана на снимках за указанные дни.';
 
 const REMAINING_SOURCE_TEXT: Record<PlanRemainingSource, string> = {
   balance: 'Остаток по данным провайдера',
@@ -545,18 +477,6 @@ export function walletRoleText(mode: 'subscription' | 'usage' | null): string {
   return mode === 'usage'
     ? 'Идёт в остаток: режим «по расходу», источник — баланс провайдера'
     : 'Кошелёк провайдера — не остаток подписки: при подписке в план не идёт';
-}
-
-// === Ось графика окна ===
-
-// Ось текущего окна плана: от первого снимка до известного сброса. Дата оплаты в ось
-// НЕ входит (её наличие в сигнатуре — ловушка: её нельзя подставлять в конец): она не
-// обнуляет окно, а прогноз через сброс не продолжают — два плана с одним windowForecast
-// и разными датами оплаты дают одну и ту же ось
-export function windowAxis(plan: PlanForecastDto): { from: string; to: string } | null {
-  const w = plan.windowForecast;
-  if (!w || !w.points.length) return null;
-  return { from: w.points[0].timestamp, to: w.resetsAt };
 }
 
 // === Состояние запроса планов ===

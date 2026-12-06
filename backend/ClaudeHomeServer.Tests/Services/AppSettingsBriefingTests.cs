@@ -54,24 +54,24 @@ public class AppSettingsBriefingTests : IDisposable
     [Fact]
     public void Выключение_брифа_переживает_перезапуск()
     {
-        BuildService().Save(new AppSettings { ClaudeBilling = "api", DailyBriefingEnabled = false });
+        BuildService().Save(new AppSettings { ModelTierMedium = "glm-4.7", DailyBriefingEnabled = false });
 
         BuildService().Get().DailyBriefingEnabled.Should().BeFalse();
     }
 
     // Настройки правятся из разных экранов, каждый знает только про своё поле. Патч-семантика:
-    // не присланное (null) поле остаётся прежним — иначе тумблер брифа откатывал бы ClaudeBilling
-    // своим устаревшим снимком (ровно так и ловилось до правки).
+    // не присланное (null) поле остаётся прежним — иначе тумблер брифа откатывал бы соседние
+    // настройки своим устаревшим снимком (ровно так и ловилось до правки).
     [Fact]
     public void Патч_одного_поля_не_трогает_соседнее()
     {
         var svc = BuildService();
-        svc.Save(new AppSettings { ClaudeBilling = "api" });
+        svc.Save(new AppSettings { ModelTierMedium = "glm-4.7" });
 
         svc.Save(new AppSettings { DailyBriefingEnabled = false });
 
         var saved = svc.Get();
-        saved.ClaudeBilling.Should().Be("api");
+        saved.ModelTierMedium.Should().Be("glm-4.7");
         saved.DailyBriefingEnabled.Should().BeFalse();
     }
 
@@ -81,7 +81,7 @@ public class AppSettingsBriefingTests : IDisposable
         var svc = BuildService();
         svc.Save(new AppSettings { DailyBriefingEnabled = false });
 
-        svc.Save(new AppSettings { ClaudeBilling = "api" });
+        svc.Save(new AppSettings { ModelTierMedium = "glm-4.7" });
 
         svc.Get().DailyBriefingEnabled.Should().BeFalse();
     }

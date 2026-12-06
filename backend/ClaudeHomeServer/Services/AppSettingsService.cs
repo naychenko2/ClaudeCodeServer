@@ -42,7 +42,9 @@ public class AppSettingsService : ITierModelResolver
             return new AppSettings
             {
                 DefaultProjectsPath = _configDefault,
-                ClaudeBilling = string.IsNullOrWhiteSpace(_settings.ClaudeBilling) ? "subscription" : _settings.ClaudeBilling,
+                // Режим оплаты снят с интерфейса: отдаём "subscription" безусловно,
+                // старое "api" в файле недостижимо (см. комментарий к AppSettings.ClaudeBilling).
+                ClaudeBilling = "subscription",
                 DailyBriefingEnabled = _settings.DailyBriefingEnabled ?? true,
                 ModelTierStrong = _settings.ModelTierStrong,
                 ModelTierMedium = _settings.ModelTierMedium,
@@ -76,7 +78,8 @@ public class AppSettingsService : ITierModelResolver
             // к AppSettings) — экран правит свою настройку, не зная про остальные.
             _settings = new AppSettings
             {
-                ClaudeBilling = settings.ClaudeBilling ?? _settings.ClaudeBilling,
+                // Присланное значение игнорируем: сервер всегда сохраняет "subscription".
+                ClaudeBilling = "subscription",
                 DailyBriefingEnabled = settings.DailyBriefingEnabled ?? _settings.DailyBriefingEnabled,
                 // null = не прислали (оставить прежним), "" = сознательная очистка слота
                 ModelTierStrong = CanonSlot(settings.ModelTierStrong) ?? _settings.ModelTierStrong,

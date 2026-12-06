@@ -7,14 +7,14 @@ import type {
   SpendOverviewResponse, SpendPivotNode, SpendTaskPromptRun, SpendTurnDetailResponse,
   SpendTurnDto, SpendTurnsResponse,
 } from './types';
-import { api, C, FONT, R, SHADOW, SP, Z } from 'aihome_shell/kit';
+// Стор режима токенов — из кита (единственный экземпляр, см. SpendScreen, дефект D1)
+import { api, C, FONT, R, SHADOW, SP, Z, useSpendTokenMode } from 'aihome_shell/kit';
 import {
   ADMIN_ONLY_DIMS, DIM_LABELS, SPEND_PRESETS, fmtDate, fmtRub, fmtTok, fmtTime, genUnit,
   genTurnTitle, genUnitLong, isGenSource, nodeName, rowBarColor, sourceColor, sourceLabel, sourceTextColor,
   type SpendLevel,
 } from './spendModel';
 import { spendQuery, type SpendDim, type SpendFilter, type SpendTokenMode } from '../../lib/spendContract';
-import { useSpendTokenMode } from './spendTokenMode';
 import type { SpendEmptyKind, SpendState } from './SpendScreen';
 import {
   Chip, ChipX, Dot, DropMenu, EmptyBody, GhostBtn, HBar, LoadError, MenuItem, Skel, nodeIcon,

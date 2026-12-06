@@ -5,13 +5,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Users, X } from 'lucide-react';
 import type { SpendCardRow, SpendOverviewResponse } from './types';
-import { api, C, FONT, ISLAND, R, SHADOW, SP, Z, CONTENT_MAX_W, MOBILE_MAX, TABLET_MAX, useIsMobile, useWindowWidth, IconButton, MiniSegment, Notice, PillSwitch } from 'aihome_shell/kit';
+// Стор режима токенов — из кита, не относительным импортом: относительный импорт
+// собрал бы вторую копию модульного состояния в remote-чанке spend (дефект D1).
+import { api, C, FONT, ISLAND, R, SHADOW, SP, Z, CONTENT_MAX_W, MOBILE_MAX, TABLET_MAX, useIsMobile, useWindowWidth, IconButton, MiniSegment, Notice, PillSwitch, saveSpendTokenMode, useSpendTokenMode } from 'aihome_shell/kit';
 import { SPEND_PERIODS, periodRange, fmtDate, type SpendLevel } from './spendModel';
 import { spendQuery, type SpendFilter, type SpendOpenContext, type SpendTokenMode } from '../../lib/spendContract';
 import { SkelBlock, LoadError, WindowBadge, Chip } from './spendUi';
 import { SpendOverview } from './SpendOverview';
 import { SpendAnalysis } from './SpendAnalysis';
-import { saveSpendTokenMode, useSpendTokenMode } from './spendTokenMode';
 import { showToast } from '../../lib/toast';
 
 // Состояние раздела; living на время жизни оверлея

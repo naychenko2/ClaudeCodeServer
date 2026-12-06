@@ -5,6 +5,9 @@
 // и cc-unauthorized, меняется через PUT /api/auth/spend-token-mode. Собственного GET
 // у стора нет — как у cacheWarnPrefs: модульное состояние переживало бы смену владельца.
 // Паттерн — lib/cacheWarnPrefs.ts: модульное состояние + подписки + useSyncExternalStore.
+// Экспортируется через shell-kit (aihome_shell/kit): экраны раздела живут в MF-remote
+// «Расходы», и относительный импорт собрал бы вторую копию стора в remote-чанке —
+// сид из /me (хост) тогда не доезжал бы до экрана (дефект D1).
 
 import { useSyncExternalStore } from 'react';
 import { api } from '../../lib/api';

@@ -15,7 +15,7 @@ public class PlanSignalTests
         DateOnly? nextPayment = null, DateOnly? eta = null,
         string? remainingSource = null, DateOnly? remainingAsOf = null,
         bool requiresConfirmation = false, string unit = ProviderPlanUnits.Money,
-        WindowForecast? window = null, double? avgPct = null) => new() {
+        WindowPaceInfo? pace = null, double? usedPct = null) => new() {
             Kind = ProviderPlanKinds.Provider,
             Key = "p",
             DisplayName = "P",
@@ -25,15 +25,14 @@ public class PlanSignalTests
             RemainingSource = remainingSource,
             RemainingAsOf = remainingAsOf,
             RequiresConfirmation = requiresConfirmation,
-            WindowForecast = window,
-            AvgPct = avgPct,
+            WindowPace = pace,
+            WindowUsedPct = usedPct,
         };
 
-    // Прогноз окна с максимумом по точкам = maxPct (одна точка достаточно: оценка берёт Max).
-    private static WindowForecast WindowWith(double maxPct) => new() {
-        ResetsAt = Today.AddDays(3).ToDateTime(TimeOnly.MinValue),
-        Points = [new WindowPoint(Today.AddDays(1).ToDateTime(TimeOnly.MinValue), maxPct)],
-    };
+    // Прогноз текущего окна: факт, проекция к сбросу и (при наличии) пересечение.
+    private static WindowPaceInfo PaceWith(double usedPct, double projectedPct, DateTime? crossingAt = null) =>
+        new(UsedPct: usedPct, ElapsedPct: 50, ProjectedPct: projectedPct, PacePct: 1,
+            CrossingAt: crossingAt, MinutesToReset: 4320);
 
     // === Просрочка ===
 
@@ -45,40 +44,55 @@ public class PlanSignalTests
 
     [Fact]
     public void ПросрочкаПеребиваетОкно90() {
-        var s = PlanSignal.Evaluate(Base(nextPayment: Today.AddDays(-1), window: WindowWith(95)), Today);
+        var s = PlanSignal.Evaluate(Base(nextPayment: Today.AddDays(-1), usedPct: 95), Today);
         s!.Code.Should().Be(PlanSignal.PaymentOverdue, "просрочка — самый сильный сигнал");
     }
 
-    // === Окно: 90/80 по максимуму точек ===
+    // === Окно: 90/80 по факту утилизации и прогнозу (WindowPace) ===
 
     [Fact]
     public void ОкноРовно90_Risk_Window90() {
-        var s = PlanSignal.Evaluate(Base(window: WindowWith(90.0)), Today);
+        var s = PlanSignal.Evaluate(Base(usedPct: 90.0), Today);
         s.Should().Be(new PlanSignal(PlanSignal.ToneRisk, PlanSignal.Window90));
     }
 
     [Fact]
     public void Окно89_9_Warn_Window80() {
-        var s = PlanSignal.Evaluate(Base(window: WindowWith(89.9)), Today);
+        var s = PlanSignal.Evaluate(Base(usedPct: 89.9), Today);
         s.Should().Be(new PlanSignal(PlanSignal.ToneWarn, PlanSignal.Window80));
     }
 
     [Fact]
     public void ОкноРовно80_Warn_Window80() {
-        var s = PlanSignal.Evaluate(Base(window: WindowWith(80.0)), Today);
+        var s = PlanSignal.Evaluate(Base(usedPct: 80.0), Today);
         s.Should().Be(new PlanSignal(PlanSignal.ToneWarn, PlanSignal.Window80));
     }
 
     [Fact]
     public void Окно79_9_СигналаНет() {
-        var s = PlanSignal.Evaluate(Base(window: WindowWith(79.9)), Today);
+        var s = PlanSignal.Evaluate(Base(usedPct: 79.9), Today);
         s.Should().BeNull();
+    }
+
+    [Fact]
+    public void CrossingRisk_Window90() {
+        // Пересечение сброса — risk, даже когда факт ниже 90.
+        var s = PlanSignal.Evaluate(
+            Base(pace: PaceWith(60, 120, crossingAt: Today.AddDays(1).ToDateTime(TimeOnly.MinValue))), Today);
+        s.Should().Be(new PlanSignal(PlanSignal.ToneRisk, PlanSignal.Window90));
+    }
+
+    [Fact]
+    public void ProjectedWarn_Window80() {
+        // Проекция к сбросу ровно 80 — warn, даже когда факт ниже 80 (граница включительна).
+        var s = PlanSignal.Evaluate(Base(pace: PaceWith(40, 80.0)), Today);
+        s.Should().Be(new PlanSignal(PlanSignal.ToneWarn, PlanSignal.Window80));
     }
 
     [Fact]
     public void Окно95IPaymentЧерез2Дня_RiskOknoPerebivaetPayment3d() {
         // Окно risk сильнее платёжного warn: тон выбирается сильный, не порядок проверки.
-        var s = PlanSignal.Evaluate(Base(nextPayment: Today.AddDays(2), window: WindowWith(95)), Today);
+        var s = PlanSignal.Evaluate(Base(nextPayment: Today.AddDays(2), usedPct: 95), Today);
         s.Should().Be(new PlanSignal(PlanSignal.ToneRisk, PlanSignal.Window90));
     }
 
@@ -105,7 +119,7 @@ public class PlanSignalTests
         // Окно warn (85) + eta раньше оплаты → risk eta_before_payment: проверка eta стоит
         // между 90 и 80, сильный тон выигрывает у слабого окна.
         var s = PlanSignal.Evaluate(
-            Base(nextPayment: Today.AddDays(10), eta: Today.AddDays(5), window: WindowWith(85)), Today);
+            Base(nextPayment: Today.AddDays(10), eta: Today.AddDays(5), usedPct: 85), Today);
         s.Should().Be(new PlanSignal(PlanSignal.ToneRisk, PlanSignal.EtaBeforePayment));
     }
 
@@ -184,8 +198,16 @@ public class PlanSignalTests
 
     [Fact]
     public void KvotaSoSnimkami_BezNoSnapshot() {
-        // Есть прогноз окна — «смотреть есть на что», no_snapshot не звучит.
-        var s = PlanSignal.Evaluate(Base(unit: ProviderPlanUnits.Quota, window: WindowWith(10)), Today);
+        // Есть окно с данными — «смотреть есть на что», no_snapshot не звучит.
+        var s = PlanSignal.Evaluate(Base(unit: ProviderPlanUnits.Quota, usedPct: 10), Today);
+        s.Should().BeNull();
+    }
+
+    [Fact]
+    public void KvotaOknoTolkoNachalos_FaktBezNoSnapshot() {
+        // Окно только началось: прогноза нет, но факт утилизации есть — no_snapshot
+        // не звучит («смотреть есть на что»).
+        var s = PlanSignal.Evaluate(Base(unit: ProviderPlanUnits.Quota, usedPct: 5.0), Today);
         s.Should().BeNull();
     }
 

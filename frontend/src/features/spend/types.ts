@@ -441,8 +441,6 @@ export interface PlanClosedPeriodDto {
   amount?: number | null;
   // Измеренный расход за закрытый период в единицах плана; null — не измерено (не ноль)
   measuredSpend?: number | null;
-  // Средняя пиковая утилизация недельного окна за период (только unit='quota')
-  measuredQuotaAvg?: number | null;
   // Вердикт на момент закрытия — код класса
   verdictAtClose?: string | null;
 }

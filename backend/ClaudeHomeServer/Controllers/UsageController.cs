@@ -2,6 +2,7 @@ using ClaudeHomeServer.Models;
 using ClaudeHomeServer.Services;
 using ClaudeHomeServer.Services.Composition;
 using ClaudeHomeServer.Services.Llm;
+using ClaudeHomeServer.Services.Llm.Plans;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -99,7 +100,10 @@ public class UsageController(UsageService usage, ClaudeSubscriptionPool? subscri
                     WeeklyUtilization: subscriptionPool.WeeklyUtilization(key),
                     // Живые пометки «модель недоступна на этой подписке»: без них модель молча
                     // не выбирается при полностью здоровой на вид подписке.
-                    UnavailableModels: isAdmin ? subscriptionPool.ModelUnavailableMarks(key) : []);
+                    UnavailableModels: isAdmin ? subscriptionPool.ModelUnavailableMarks(key) : [],
+                    // Прогноз по живым окнам (limitType → WindowPace): только полный ответ;
+                    // лёгкий scope=limits — без прогноза (windowPaces = null).
+                    WindowPaces: limits ? null : BuildWindowPaces(snaps));
             }
             // Фактическая цель роутинга (куда ушёл бы новый чат) — детерминированный выбор,
             // чтобы бейдж не мигал между равными аккаунтами при обновлении экрана
@@ -138,6 +142,21 @@ public class UsageController(UsageService usage, ClaudeSubscriptionPool? subscri
     }
 
     public record ClearModelAvailabilityRequest(string? Model);
+
+    // Прогноз по живым окнам подписки (five_hour/seven_day): последний снимок каждого типа
+    // → WindowPace (единственное место расчёта — WindowPace.Compute). Окна без прогноза
+    // (сброшено, только началось, нет утилизации) в словарь не входят; пусто — null.
+    private static Dictionary<string, WindowPaceInfo>? BuildWindowPaces(IReadOnlyList<UsageSnapshot> snaps) {
+        var now = DateTime.UtcNow;
+        Dictionary<string, WindowPaceInfo>? paces = null;
+        foreach (var limitType in new[] { "five_hour", "seven_day" }) {
+            if (WindowPace.ComputeLatest(snaps, limitType, now).Pace is { } pace) {
+                paces ??= [];
+                paces[limitType] = pace;
+            }
+        }
+        return paces;
+    }
 
     // Блок локальной модели: настройки Ollama + маршрут каждого фонового действия (локаль/claude)
     private OllamaUsageInfo BuildOllamaInfo()

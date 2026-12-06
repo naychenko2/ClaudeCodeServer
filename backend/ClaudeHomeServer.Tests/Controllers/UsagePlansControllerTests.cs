@@ -415,10 +415,11 @@ public class UsagePlansControllerTests
         plan.GetProperty("remainingSource").GetString().Should().Be("manual");
     }
 
-    // === JSON-контракт windowForecast (вариант Г) ===
+    // === JSON-контракт windowPace (шаг П1) ===
 
-    // Растущий ряд текущего окна: наклон 0.0375/долю в час → 100 % через ~8 ч после
-    // последней точки — строго до сброса (Now+3 дня).
+    // Растущий ряд текущего окна: последний снимок 0.70, сброс = Now+3 дня. Начало окна =
+    // сброс − 7 дней = Now − 4 дня: прошло 4/7 окна, проекция 70/(4/7) = 122.5 % —
+    // пересечение строго до сброса.
     private static (string, DateTime, double, DateTime)[] RisingWindow(DateTime now, DateTime reset) => [
         ("claude", now.AddHours(-18), 0.10, reset),
         ("claude", now.AddHours(-12), 0.25, reset),
@@ -427,7 +428,7 @@ public class UsagePlansControllerTests
     ];
 
     [Fact]
-    public async Task WindowForecast_ПодпискаСОценкой_ПолныеМеткиИПроценты_УПровайдераНалл() {
+    public async Task WindowPace_ПодпискаСОценкой_ПоляПрогноза_УПровайдераНалл_ПолейСтарыхНет() {
         var now = DateTime.UtcNow;
         var reset = now.AddDays(3);
         var cfg = new Dictionary<string, string?>();
@@ -443,72 +444,69 @@ public class UsagePlansControllerTests
 
         var snap = await Snapshot(c);
 
-        // provider: прогноза окна и средней утилизации нет по построению.
+        // provider: прогноза окна нет по построению.
         var providerPlan = FindPlan(snap, "deepseek");
-        providerPlan.GetProperty("windowForecast").ValueKind.Should().Be(JsonValueKind.Null);
-        providerPlan.GetProperty("avgPct").ValueKind.Should().Be(JsonValueKind.Null);
+        providerPlan.GetProperty("windowPace").ValueKind.Should().Be(JsonValueKind.Null);
+        providerPlan.GetProperty("windowUsedPct").ValueKind.Should().Be(JsonValueKind.Null);
 
-        var wf = FindPlan(snap, "claude").GetProperty("windowForecast");
-        wf.ValueKind.Should().Be(JsonValueKind.Object);
-
-        var points = wf.GetProperty("points").EnumerateArray().ToList();
-        points.Should().HaveCount(4);
-        foreach (var p in points) {
-            AssertIsoUtc(p.GetProperty("timestamp").GetString(), "points[].timestamp");
-            var pct = p.GetProperty("pct").GetDouble();
-            pct.Should().BeInRange(0, 100, "проценты наружу 0..100 — фронт не умножает");
+        // Старые поля контракта удалены (не оставлены пустыми) — у обеих строк.
+        foreach (var gone in new[] { "windowForecast", "avgPct", "avgDays" }) {
+            providerPlan.TryGetProperty(gone, out _).Should().BeFalse($"поля {gone} в контракте больше нет");
+            FindPlan(snap, "claude").TryGetProperty(gone, out _).Should().BeFalse($"поля {gone} в контракте больше нет");
         }
 
-        var resetsAt = wf.GetProperty("resetsAt").GetString();
-        AssertIsoUtc(resetsAt, "resetsAt");
-        var crossingAt = wf.GetProperty("crossingAt").GetString();
+        var plan = FindPlan(snap, "claude");
+        var pace = plan.GetProperty("windowPace");
+        pace.ValueKind.Should().Be(JsonValueKind.Object);
+        // Допуск 1e-3: «сейчас» теста и UtcNow сервиса расходятся на миллисекунды запроса.
+        pace.GetProperty("usedPct").GetDouble().Should().BeApproximately(70.0, 1e-6);
+        pace.GetProperty("elapsedPct").GetDouble().Should().BeApproximately(4.0 / 7.0 * 100.0, 1e-3);
+        pace.GetProperty("projectedPct").GetDouble().Should().BeApproximately(70.0 / (4.0 / 7.0), 1e-3);
+        pace.GetProperty("pacePct").GetDouble().Should().BeGreaterThan(0, "темп — процентные пункты за сутки");
+        pace.GetProperty("minutesToReset").GetInt32().Should().BeGreaterThan(0);
+        var crossingAt = pace.GetProperty("crossingAt").GetString();
         AssertIsoUtc(crossingAt, "crossingAt (пересечение строго до сброса)");
-        ParseUtc(crossingAt!).Should().BeBefore(ParseUtc(resetsAt!));
+        ParseUtc(crossingAt!).Should().BeBefore(reset);
+
+        // Факт утилизации — отдельное поле статуса.
+        plan.GetProperty("windowUsedPct").GetDouble().Should().BeApproximately(70.0, 1e-6);
     }
 
     [Fact]
-    public async Task WindowForecast_СбросРаньшеПересечения_ДатыНет_ОценкаКСбросуМеньшеСта() {
+    public async Task WindowPace_ПроекцияРовноСто_ПересеченияНет() {
         var now = DateTime.UtcNow;
-        var reset = now.AddHours(2); // пересечение 100 % — на Now+6ч, сброс раньше
+        var reset = now.AddDays(3.5); // начало = Now − 3.5 дня: половина окна прошла
         using var f = NewFactory();
-        SeedUsage(f,
-            ("claude", now.AddHours(-12), 0.10, reset),
-            ("claude", now.AddHours(-6), 0.40, reset),
-            ("claude", now.AddHours(-4), 0.50, reset),
-            ("claude", now.AddHours(-2), 0.60, reset));
+        SeedUsage(f, ("claude", now.AddHours(-2), 0.50, reset));
         var c = Admin(f);
         (await c.PutAsJsonAsync("/api/usage/plans/subscription/claude", PlanBody("quota", Today()))).EnsureSuccessStatusCode();
 
-        var wf = FindPlan(await Snapshot(c), "claude").GetProperty("windowForecast");
-        wf.ValueKind.Should().Be(JsonValueKind.Object);
-        wf.GetProperty("crossingAt").ValueKind.Should().Be(JsonValueKind.Null,
-            "сброс раньше пересечения — даты исчерпания нет");
-        var pct = wf.GetProperty("pctAtReset").GetDouble();
-        pct.Should().BeApproximately(80.0, 0.5, "оценка к сбросу — проценты той же шкалы");
-        pct.Should().BeLessThan(100);
+        var pace = FindPlan(await Snapshot(c), "claude").GetProperty("windowPace");
+        pace.ValueKind.Should().Be(JsonValueKind.Object);
+        pace.GetProperty("projectedPct").GetDouble().Should().BeApproximately(100.0, 1e-3);
+        pace.GetProperty("crossingAt").ValueKind.Should().Be(JsonValueKind.Null,
+            "проекция ровно 100 % — пересечения нет (условие строгое)");
+        pace.GetProperty("minutesToReset").GetInt32().Should().Be(5040, "3.5 дня = 5040 минут");
     }
 
     [Fact]
-    public async Task WindowForecast_БезНадёжнойОценки_Налл() {
+    public async Task WindowPace_ОкноТолькоНачалось_Налл_НоФактЕсть() {
         var now = DateTime.UtcNow;
-        var reset = now.AddDays(3);
+        // Сброс = Now + 6.9 дня: прошло ~1.4 % окна < MinElapsedShare — темп не считается.
         using var f = NewFactory();
-        // Три точки есть, но размах 2 ч < 6 ч — по короткому окну темп не считается.
-        SeedUsage(f,
-            ("claude", now.AddHours(-3), 0.10, reset),
-            ("claude", now.AddHours(-2), 0.30, reset),
-            ("claude", now.AddHours(-1), 0.50, reset));
+        SeedUsage(f, ("claude", now.AddHours(-2), 0.70, now.AddDays(6.9)));
         var c = Admin(f);
         (await c.PutAsJsonAsync("/api/usage/plans/subscription/claude", PlanBody("quota", Today()))).EnsureSuccessStatusCode();
 
-        FindPlan(await Snapshot(c), "claude").GetProperty("windowForecast").ValueKind
-            .Should().Be(JsonValueKind.Null);
+        var plan = FindPlan(await Snapshot(c), "claude");
+        plan.GetProperty("windowPace").ValueKind.Should().Be(JsonValueKind.Null);
+        plan.GetProperty("windowUsedPct").GetDouble().Should().BeApproximately(70.0, 1e-6);
     }
 
-    // === «Оплата и окно не смешаны» (c4): дата оплаты не попадает в ось прогноза ===
+    // === «Оплата и окно не смешаны» (c4): дата оплаты не попадает в прогноз окна ===
 
     [Fact]
-    public async Task ОплатаИОкноНеСмешаны_РазныеДатыОплаты_ПрогнозОкнаОдинаков_ОсьДоРесетса() {
+    public async Task ОплатаИОкноНеСмешаны_РазныеДатыОплаты_ПрогнозОкнаОдинаков() {
         var now = DateTime.UtcNow;
         var reset = now.AddDays(3);
         // Живые ключи пула: план подписки живёт по ключу аккаунта (чужой ключ — «выбывший»,
@@ -530,25 +528,24 @@ public class UsagePlansControllerTests
         (await c.PutAsJsonAsync("/api/usage/plans/subscription/sub-b", PlanBody("quota", payB))).EnsureSuccessStatusCode();
 
         var snap = await Snapshot(c);
-        var wfA = FindPlan(snap, "sub-a").GetProperty("windowForecast");
-        var wfB = FindPlan(snap, "sub-b").GetProperty("windowForecast");
-        wfA.ValueKind.Should().Be(JsonValueKind.Object);
-        // Оплата недельное окно не обнуляет: при разных датах оплаты прогноз идентичен
-        // байт-в-байт. Мутация «подставить nextPaymentDate в windowForecast» разъездила бы их.
-        wfB.GetRawText().Should().Be(wfA.GetRawText());
-
-        var resetsAt = ParseUtc(wfA.GetProperty("resetsAt").GetString()!);
-        foreach (var (wf, pay) in new[] { (wfA, payA), (wfB, payB) }) {
-            var payIso = pay.ToString("yyyy-MM-dd");
-            foreach (var p in wf.GetProperty("points").EnumerateArray()) {
-                var ts = ParseUtc(p.GetProperty("timestamp").GetString()!);
-                p.GetProperty("timestamp").GetString()!.Should().NotStartWith(payIso,
-                    "дата оплаты не точка оси прогноза");
-                ts.Should().BeBefore(resetsAt, "ось окна заканчивается сбросом, не оплатой");
-            }
-            if (wf.GetProperty("crossingAt").ValueKind == JsonValueKind.String)
-                ParseUtc(wf.GetProperty("crossingAt").GetString()!).Should().BeOnOrBefore(resetsAt);
-        }
+        var paceA = FindPlan(snap, "sub-a").GetProperty("windowPace");
+        var paceB = FindPlan(snap, "sub-b").GetProperty("windowPace");
+        paceA.ValueKind.Should().Be(JsonValueKind.Object);
+        // Оплата недельное окно не обнуляет: при разных датах оплаты прогноз совпадает.
+        // Допуск — «сейчас» каждого расчёта расходятся на миллисекунды запроса; мутация
+        // «подставить nextPaymentDate в windowPace» разъехала бы числа на дни.
+        paceB.GetProperty("usedPct").GetDouble().Should().Be(paceA.GetProperty("usedPct").GetDouble());
+        paceB.GetProperty("elapsedPct").GetDouble()
+            .Should().BeApproximately(paceA.GetProperty("elapsedPct").GetDouble(), 1e-3);
+        paceB.GetProperty("projectedPct").GetDouble()
+            .Should().BeApproximately(paceA.GetProperty("projectedPct").GetDouble(), 1e-3);
+        // Пересечение — строго до сброса окна, не до даты оплаты, и совпадает у обеих строк.
+        var crossA = paceA.GetProperty("crossingAt");
+        var crossB = paceB.GetProperty("crossingAt");
+        crossA.ValueKind.Should().Be(JsonValueKind.String);
+        crossB.ValueKind.Should().Be(JsonValueKind.String);
+        ParseUtc(crossB.GetString()!).Should().BeCloseTo(ParseUtc(crossA.GetString()!), TimeSpan.FromSeconds(1));
+        ParseUtc(crossA.GetString()!).Should().BeBefore(reset);
     }
 
     // === Конкурентность записи (через ProviderPlanService) ===

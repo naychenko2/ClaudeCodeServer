@@ -13,8 +13,8 @@ public sealed record PlanCandidate(
     string? Model, DateTime? ModelVersion, IReadOnlyList<string> AllowedUnits, bool RequiresModel);
 
 // Статус одного плана — всё, что нужно карточке: дата, сумма, вердикт и его основания,
-// остаток с источником, прогноз (дата/доля), средняя утилизация квоты (отдельный показатель)
-// и прогноз текущего недельного окна. Текстов человеку собирает фронт по Verdict.
+// остаток с источником, прогноз (дата/доля) и прогноз текущего недельного окна. Текстов
+// человеку собирает фронт по Verdict.
 public sealed record PlanStatus
 {
     public required string Kind { get; init; }
@@ -56,12 +56,12 @@ public sealed record PlanStatus
     public double? UnusedShare { get; init; }
     public int RateDays { get; init; }
     public string? RateBasis { get; init; }
-    // Средняя пиковая утилизация недельного окна (unit=quota) — отдельный показатель,
-    // с прогнозом окна не смешивается.
-    public double? AvgPct { get; init; }
-    public int AvgDays { get; init; }
-    // Прогноз ТЕКУЩЕГО недельного окна (вариант Г): только unit=quota; для provider — null.
-    public WindowForecast? WindowForecast { get; init; }
+    // Прогноз ТЕКУЩЕГО недельного окна (WindowPace — темп средний с начала окна):
+    // только подписки; для provider — null.
+    public WindowPaceInfo? WindowPace { get; init; }
+    // Факт утилизации текущего недельного окна (последний снимок, 0..100): срабатывает
+    // и без прогноза (окно только началось). null — окна с данными нет.
+    public double? WindowUsedPct { get; init; }
 
     // Круг единиц выбранной модели оплаты — та же матрица резолвера, что проверяет запись
     // (TryUpsert) и отдаёт кандидатам: редактор не выводит её из имени вида, второй копии
@@ -100,8 +100,8 @@ public sealed record PlansSnapshot(
 // цикла»), иначе по расходу Spend: остаток = расход цикла [Start, End), темп = окно
 // RateWindowDays дней, зажатое границами цикла. Два разных числа: расход окна не подменяет
 // расход цикла в остатке.
-// Подписка — quota-режим: средняя пиковая утилизация по ОПЛАЧЕННЫМ циклам (снимки до
-// начала текущего — в историю, текущего — в прогноз окна), с расходом не джойнится.
+// Подписка — quota-режим: прогноз текущего окна (WindowPace) и факт его утилизации,
+// с расходом не джойнится; вердикт читает только просрочку/непродление.
 //
 // Модель оплаты (шаг Б2, разрез d4041b9b §2–3) читается через ProviderBillingResolver и
 // меняет только расчёт, а не ключ и не запись: без настройки действующий план даёт прежнюю
@@ -151,9 +151,8 @@ public sealed class ProviderPlanService(
 
         var candidates = BuildCandidates(byKey);
 
-        // Снимки подписок читаются один раз на срез и только когда они нужны: они нужны и для
-        // средней утилизации, и для прогноза окна (по ТОЧНОМУ ключу плана, наличие ключа в пуле
-        // не требуется).
+        // Снимки подписок читаются один раз на срез и только когда они нужны: для прогноза
+        // окна (по ТОЧНОМУ ключу плана, наличие ключа в пуле не требуется).
         Dictionary<string, List<UsageSnapshot>>? usageBySub =
             plans.Any(p => p.Unit == ProviderPlanUnits.Quota)
                 ? usage.GetAllBySubscription()
@@ -480,10 +479,11 @@ public sealed class ProviderPlanService(
     private static DateOnly MinDate(DateOnly a, DateOnly b) => a < b ? a : b;
     private static DateOnly MaxDate(DateOnly a, DateOnly b) => a > b ? a : b;
 
-    // unit=quota: средняя пиковая утилизация недельного окна по ОПЛАЧЕННЫМ циклам
-    // (отдельный показатель) и прогноз текущего окна (по снимкам ТОЧНОГО ключа плана;
-    // наличия ключа в пуле не требуем). С расходом не джойнится: квоты считаются по
-    // снимкам, а не по Spend.
+    // unit=quota: прогноз текущего недельного окна (WindowPace — единственное место
+    // расчёта; по снимкам ТОЧНОГО ключа плана, наличия ключа в пуле не требуем) и факт
+    // его утилизации. С расходом не джойнится: квоты считаются по снимкам, а не по Spend.
+    // Вердикт читает только просрочку/непродление: показатель «средняя утилизация по
+    // оплаченным циклам» снят (шаг П1).
     private static PlanStatus WithQuota(
         PlanStatus status, ProviderPlan plan, DateOnly today, PlanCycle? cycle,
         Dictionary<string, List<UsageSnapshot>>? usageBySub)
@@ -492,79 +492,19 @@ public sealed class ProviderPlanService(
             ? list
             : [];
 
-        // Датированного цикла нет — нет и «оплаченного периода», по которому считается
-        // средняя утилизация, и даты, за которой просрочка. Прогноз текущего окна —
-        // отдельный показатель, он не зависит от оплаты и считается как есть.
-        if (cycle is null)
-            return status with {
-                Verdict = PlanVerdicts.NoForecast,
-                WindowForecast = WindowForecast.Build(snapshots, DateTime.UtcNow),
-            };
+        // Прогноз окна не зависит от оплаты: недельное окно не обнуляется датой платежа.
+        var (pace, usedPct) = WindowPace.ComputeLatest(snapshots, "seven_day", DateTime.UtcNow);
 
-        // Пик каждой недели: группировка по разобранному resetsAt (UTC); вердикт средней —
-        // по ЗАВЕРШЁННЫМ окнам ОПЛАЧЕННОГО цикла: оплаченный цикл — [Start, NextPayment)
-        // (план действует с начала купленного периода). Окно, чей сброс раньше начала
-        // цикла, — прошлая жизнь подписки до этого плана; окно с сбросом на дате оплаты и
-        // позже — уже следующий цикл: оба не входят в среднее и в дни наблюдения (вердикт
-        // F1 §6, F2 §3). Снимки и дни пересекающего границу окна — только его часть внутри
-        // цикла. Текущее окно — это прогноз ниже.
-        // Дни наблюдения («квоту видим только за N дней») — покрытие оплаченных окон, в
-        // которых есть снимки: от первого снимка (или начала окна/цикла, если оно застало
-        // целиком) до сброса (или даты оплаты), будущее и время за границами цикла не считаются.
-        var nowUtc = DateTime.UtcNow;
-        var paidFrom = cycle.Start.ToDateTime(TimeOnly.MinValue);
-        var byReset = new Dictionary<DateTime, List<UsageSnapshot>>();
-        var hasUsable = false; // хоть один снимок недельного окна с утилизацией
-        foreach (var s in snapshots) {
-            if (s.LimitType != "seven_day" || s.Utilization is null) continue;
-            if (!DateTime.TryParse(s.ResetsAt, CultureInfo.InvariantCulture,
-                    DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var reset)) continue;
-            hasUsable = true;
-            if (!byReset.TryGetValue(reset, out var bucket)) byReset[reset] = bucket = [];
-            bucket.Add(s);
-        }
-        var observed = new HashSet<DateTime>();
-        var peakByReset = new Dictionary<DateTime, double>();
-        var paidUntil = cycle.End.ToDateTime(TimeOnly.MinValue);
-        foreach (var (reset, bucket) in byReset) {
-            // несброшенное (текущее — это прогноз) или сброшенное вне оплаченного цикла:
-            // цикл [paidFrom, paidUntil) закрыт обеими границами — окно с reset ровно на
-            // границе с началом ещё прошлый период, ровно на дате оплаты и позже — уже
-            // следующий цикл (вердикт F1 §6, F2 §3)
-            if (reset > nowUtc || reset <= paidFrom || reset >= paidUntil) continue;
-            // Снимки и дни — только внутри оплаченного цикла: окно, пересекающее границу,
-            // даёт свою часть внутри неё, а не всю семидневку (вердикт F2 §3: «6 вместо 4»
-            // — дни до начала, «2 вместо 0» — дни за датой оплаты). Дни после этого
-            // автоматически в [paidFrom, paidUntil): первый снимок не раньше начала,
-            // reset ровно раньше даты оплаты.
-            var inCycle = bucket.Where(s => s.Timestamp >= paidFrom && s.Timestamp < paidUntil).ToList();
-            if (inCycle.Count == 0) continue;
-            var firstTs = inCycle.Min(s => s.Timestamp);
-            var from = (reset.AddDays(-7) > firstTs ? reset.AddDays(-7) : firstTs).Date;
-            for (var d = from; d <= reset.Date; d = d.AddDays(1)) observed.Add(d);
-            peakByReset[reset] = inCycle.Max(s => s.Utilization!.Value);
-        }
-        var observedDays = observed.Count;
-
+        // Просрочка/непродление читаются и у квоты: без автопродления план действует до
+        // даты. Датированного цикла нет — просрочку читать не за чем.
         var verdict = PlanVerdicts.NoForecast;
-        double? avgPct = null;
-        if (peakByReset.Count > 0 || observedDays > 0) {
-            (verdict, avgPct) = PlanForecast.PredictQuotaAverage([.. peakByReset.Values], observedDays);
-            status = status with { AvgDays = observedDays };
-        } else if (hasUsable) {
-            // Снимки есть, но ни один не покрывает оплаченный цикл (всё наблюдение —
-            // прошлая жизнь или текущее окно) — это «мало данных», а не «нет чего смотреть».
-            verdict = PlanVerdicts.QuotaInsufficient;
-        }
-
-        // Просрочка/непродление читаются и у квоты: без автопродления план действует до даты.
-        if (cycle.End <= today)
+        if (cycle is not null && cycle.End <= today)
             verdict = plan.AutoRenew != false ? PlanVerdicts.Overdue : PlanVerdicts.NotRenewed;
 
         return status with {
             Verdict = verdict,
-            AvgPct = avgPct,
-            WindowForecast = WindowForecast.Build(snapshots, DateTime.UtcNow),
+            WindowPace = pace,
+            WindowUsedPct = usedPct,
         };
     }
 
@@ -638,9 +578,9 @@ public sealed class ProviderPlanService(
             : null;
     }
 
-    // «Оплачено — новый период»: measuredSpend и measuredQuotaAvg — фактический замер на
-    // момент закрытия (тот же расчёт, что строит статус: расход по полному циклу, средняя
-    // утилизация по снимкам), вердикт — текущий из статуса. Нечем измерить — null, не ноль.
+    // «Оплачено — новый период»: measuredSpend — фактический замер на момент закрытия
+    // (тот же расчёт, что строит статус: расход по полному циклу), вердикт — текущий из
+    // статуса. Нечем измерить — null, не ноль.
     // (ok, ошибка) кортежем: async-метод не может иметь out-параметр (CS1988).
     public async Task<(bool Ok, string? Error)> TryClosePeriodAsync(
         string kind, string key, DateTime? expectedUpdatedAt, DateTime? expectedModelVersion, CancellationToken ct)
@@ -686,13 +626,11 @@ public sealed class ProviderPlanService(
             && spendReader is not null)
             (measuredSpend, _, _) = SpendRate(spendReader, plan, cycle.Start, payDate);
 
-        // MeasuredQuotaAvg — средняя утилизация из текущего статуса (тот же показатель, что
-        // читает GET; для не-quota статуса AvgPct null по построению).
         // Версия настройки — гейтом внутри стора: пока сервис ждал баланс и мерил расход,
         // модель могли сменить, и стор проверяет её под своим замом по состоянию момента
         // записи — закрытие по устаревшему контексту не сдвигает дату и не пишет строки
         // истории (разрез d4041b9b §3, вердикт F2 §4).
-        var ok = store.TryClosePeriod(kind, key, cycle.Start, measuredSpend, status.AvgPct,
+        var ok = store.TryClosePeriod(kind, key, cycle.Start, measuredSpend,
             status.Verdict, expectedUpdatedAt, out var error,
             billing.PlanWriteGate(kind, key, expectedModelVersion));
         return (ok, error);

@@ -1041,6 +1041,24 @@ public class UserStore : IForgejoAccountStore, IUserStore
     }
 
     /// <summary>
+    /// Устанавливает per-user режим учёта веса токенов («full»|«effective»; null или «full» —
+    /// полный режим). «full» хранится как null: явный дефолт и запись без поля неразличимы.
+    /// Возвращает false если пользователь не найден.
+    /// </summary>
+    public bool SetSpendTokenMode(string id, string? mode)
+    {
+        lock (_lock)
+        {
+            var user = _users.FirstOrDefault(u => u.Id == id);
+            if (user is null) return false;
+
+            user.SpendTokenMode = mode == SpendTokenModes.Full ? null : mode;
+            Save();
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Устанавливает per-user порог «кэш скоро остынет» (null — сброс к дефолтам фронта).
     /// Возвращает false если пользователь не найден.
     /// </summary>

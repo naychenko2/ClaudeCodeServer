@@ -14,7 +14,8 @@ namespace ClaudeHomeServer.Services;
 public sealed class SessionManagerTurnResumeHost(
     SessionManager sessions,
     ProjectManager projects,
-    IProjectDeviceGate deviceGate) : ITurnAutoResumeHost
+    IProjectDeviceGate deviceGate,
+    ITaskLookup? tasks = null) : ITurnAutoResumeHost
 {
     public Task AbortMarkersWritten => sessions.AbortMarkersWritten;
 
@@ -39,6 +40,15 @@ public sealed class SessionManagerTurnResumeHost(
         var cwd = session.WorktreePath ?? project?.RootPath ?? "";
         var transcript = TranscriptProbe.FindMainTranscript(cwd, csid);
         return TranscriptProbe.LastToolUseIsDeployOrRollback(transcript);
+    }
+
+    public bool TaskMovedOn(Session session)
+    {
+        if (!session.TaskExecution || session.TaskId is not { } taskId || tasks is null) return false;
+        var task = tasks.GetById(taskId);
+        // Задачу удалили или убрали в архив — продолжать нечего
+        if (task is null) return true;
+        return task.Status == TaskItemStatus.Done || task.LinkedSessionId != session.Id;
     }
 
     public async Task<TurnResumeSendResult> ResumeAsync(string sessionId)

@@ -99,7 +99,8 @@ public class TurnAutoResumeService : BackgroundService
                 var deviceOnline = project is null || _host.IsDeviceOnline(project);
                 var deploy = _host.LastTurnWasDeployOrRollback(session, project);
 
-                var verdict = TurnAutoResumeEligibility.Check(session, project, deviceOnline, deploy);
+                var verdict = TurnAutoResumeEligibility.Check(session, project, deviceOnline, deploy,
+                    _host.TaskMovedOn(session));
                 if (!verdict.Eligible)
                 {
                     _log.LogInformation("Авто-возобновление {SessionId} пропущено: {Reason}", id, verdict.Reason);

@@ -22,7 +22,7 @@ import type { PlanKind } from '../spend/types';
 import { formatAmount } from './plans';
 import {
   applyClosePeriod, barLayout, closePeriodErrorText, closePeriodToast, formatDateFull, multiReminderView,
-  nextPeriodDate, reminderCaption, reminderTone, singleReminderView, worstTone, type ReminderTone,
+  nextPeriodDate, reminderAccountName, reminderCaption, reminderTone, singleReminderView, worstTone, type ReminderTone,
 } from './paymentReminder';
 import { usePaymentReminder } from './usePaymentReminder';
 
@@ -105,7 +105,10 @@ export function PaymentReminderBar() {
   // Подпись диалога §5: «DeepSeek · 100 $ за период. Следующая оплата — 15 января 2027.»
   // Дата предварительная (клиентский сдвиг на период); после ошибки — текст ошибки
   const planned = nextPeriodDate(due.nextPaymentDate, due.period);
-  const dialogText = [`${due.displayName} · ${formatAmount(due.amount, { currency: due.currency })} за период.`];
+  // Подпись аккаунта — и в тексте подтверждения, и в aria-label: у двух аккаунтов
+  // одного провайдера строки различаются подписью, а не именем провайдера
+  const accountName = reminderAccountName(due);
+  const dialogText = [`${accountName} · ${formatAmount(due.amount, { currency: due.currency })} за период.`];
   if (planned) dialogText.push(`Следующая оплата — ${formatDateFull(planned, true)}.`);
 
   return (
@@ -158,7 +161,7 @@ export function PaymentReminderBar() {
               variant="primary"
               size="md"
               fullWidth={layout.confirmFullWidth}
-              ariaLabel={`Оплачено — новый период: ${due.displayName}`}
+              ariaLabel={`Оплачено — новый период: ${accountName}`}
               onClick={openConfirm}
             >
               {layout.confirmLabel}

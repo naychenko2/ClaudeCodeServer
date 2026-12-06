@@ -93,6 +93,23 @@ describe('singleReminderView — тексты §5 дословно', () => {
     expect(v.ariaLabel).toBe('Напоминание об оплате: DeepSeek, оплата завтра');
     expect(v.description).toContain('DeepSeek');
   });
+
+  it('подпись аккаунта: описание и aria-label берут accountLabel — две строки одного провайдера различаются', () => {
+    const first = dueRow({ key: 'glm', displayName: 'z.ai', accountLabel: 'z.ai · основной' });
+    const second = dueRow({ key: 'glm#2', displayName: 'z.ai', accountLabel: 'z.ai · ночные задачи' });
+    expect(singleReminderView(first).description).toBe(`z.ai · основной · 100${NBSP}$ / мес.`);
+    expect(singleReminderView(second).description).toBe(`z.ai · ночные задачи · 100${NBSP}$ / мес.`);
+    expect(singleReminderView(first).description).not.toBe(singleReminderView(second).description);
+    expect(singleReminderView(second).ariaLabel)
+      .toBe('Напоминание об оплате: z.ai · ночные задачи, 100 долларов в месяц, оплата завтра');
+    // сводка нескольких оплат остаётся без имён, как раньше
+    expect(multiReminderView([first, second]).description).toBe('завтра 2');
+  });
+
+  it('accountLabel пустой или отсутствует — прежний displayName', () => {
+    expect(singleReminderView(dueRow({ accountLabel: null })).description).toBe(`DeepSeek · 100${NBSP}$ / мес.`);
+    expect(singleReminderView(dueRow({ accountLabel: '  ' })).description).toBe(`DeepSeek · 100${NBSP}$ / мес.`);
+  });
 });
 
 describe('parseCache — битая форма не роняет полосу', () => {

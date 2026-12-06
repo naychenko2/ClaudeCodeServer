@@ -175,6 +175,14 @@ public static class TurnErrorClassifier
     // опознать отказ среды по русской формулировке в Text он не может — только по маркеру.
     public const string SliceFrozenMarker = "[Isolation:slice-frozen]";
 
+    // Транспортный таймаут самого CLI: запрос к модели не получил ответа (API_TIMEOUT_MS) или
+    // поток замолчал (CLAUDE_STREAM_IDLE_TIMEOUT_MS). В фолбэк-классы намеренно не входит —
+    // используется только отбором кандидатов на авто-возобновление после рестарта.
+    public static bool IsTransportTimeout(string? text) =>
+        !string.IsNullOrEmpty(text)
+        && (text.Contains("Request timed out", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("No data arrived for more than", StringComparison.OrdinalIgnoreCase));
+
     public static FallbackErrorClass Classify(TurnAttemptOutcome outcome)
     {
         // Остановка пользователем — не ошибка доставки

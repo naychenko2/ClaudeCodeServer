@@ -40,7 +40,7 @@ import type { PaymentDialogOpen } from './ProviderPaymentDialog';
 import type { PaymentWalletView } from './ProviderPaymentSection';
 import {
   applyBillingResult, applyPlanResult, BILLING_INITIAL, gridPlaceholders, isEmptyProvidersState,
-  planForCard, PLANS_INITIAL, providerPlanForCard, quotaCardGrid, shouldLoadPlans,
+  placeholderHint, planForCard, PLANS_INITIAL, quotaCardGrid, shouldLoadPlans,
 } from './plans';
 import type { BillingUiState, PlansUiState } from './plans';
 import { applyClosePeriod, closePeriodErrorText, closePeriodToast } from './paymentReminder';
@@ -662,10 +662,10 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
   // плану (у нового плана его нет, и прежняя проверка всегда давала «недоступен»)
   const dialogWallet = useMemo(() => {
     if (!paymentOpen || paymentOpen.kind !== 'provider') return null;
-    for (const [key, data] of Object.entries(prov)) {
-      if (providerKeyOf(key) === paymentOpen.key && data?.balance) return walletOf(data.balance);
-    }
-    return null;
+    // Диалог открыт по ключу АККАУНТА — кошелёк берём только его, точным сравнением:
+    // providerKeyOf здесь не совпал бы с ключом аккаунта «glm#2» и кошелёк пропал бы
+    const data = prov[paymentOpen.key];
+    return data?.balance ? walletOf(data.balance) : null;
   }, [prov, paymentOpen]);
 
   const loadBilling = useCallback(() => {
@@ -907,19 +907,18 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
       }
       out.push(card);
     }
-    // Секция оплаты (Ф1): режим — из настройки оплаты провайдера (общая для всех его
-    // аккаунтов), план — соединён по ключу провайдера (providerPlanForCard), кошелёк —
-    // из того же среза баланса. Срез настроек ответил, а строки провайдера в нём нет —
-    // модель оплаты ему не выбирается (локальный/бесплатный): секции оплаты нет вовсе
+    // Секция оплаты (Ф1): режим — из настройки оплаты ЭТОГО аккаунта, план — соединён по
+    // точному ключу аккаунта (planForCard), кошелёк — из того же среза баланса. Срез
+    // настроек ответил, а строки аккаунта в нём нет — модель оплаты ему не выбирается
+    // (локальный/бесплатный): секции оплаты нет вовсе
     const attachPayment = (card: ProviderCardData, accountKey: string, bal: ProviderBalanceInfo) => {
       if (!showBilling) return;
-      const providerKey = providerKeyOf(accountKey);
-      const row = billingByKey.get(providerKey.toLowerCase());
+      const row = billingByKey.get(accountKey.toLowerCase());
       const modeKnown = !!billingState.data;
       const mode = row?.model === 'subscription' || row?.model === 'usage' ? row.model : null;
       const eligible = !modeKnown || !!row;
       if (!eligible) return;
-      const plan = plansState.data ? (providerPlanForCard(providerPlans, accountKey) ?? null) : null;
+      const plan = plansState.data ? (planForCard(providerPlans, accountKey) ?? null) : null;
       card.payment = {
         modeKnown, mode,
         billingFailed: billingState.failed, onRetryBilling: loadBilling,
@@ -929,10 +928,11 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
         today,
         // Все входы ведут в единый диалог настройки (Ф4): и «Настроить оплату» у
         // ненастроенного, и «Задать план»/«Изменить условия»/«Изменить план» у
-        // настроенного — смена сохранённой модели через карточку достижима
-        onConfigure: () => setPaymentOpen({ kind: 'provider', key: providerKey }),
-        onNewPlan: () => setPaymentOpen({ kind: 'provider', key: providerKey }),
-        onEditPlan: () => setPaymentOpen({ kind: 'provider', key: providerKey }),
+        // настроенного — смена сохранённой модели через карточку достижима. Ключ
+        // диалога — ключ аккаунта: правка одной карточки не задевает соседнюю
+        onConfigure: () => setPaymentOpen({ kind: 'provider', key: accountKey }),
+        onNewPlan: () => setPaymentOpen({ kind: 'provider', key: accountKey }),
+        onEditPlan: () => setPaymentOpen({ kind: 'provider', key: accountKey }),
         onClosePeriod: plan && !plansFailed ? () => setConfirmPlan({ kind: 'close', plan }) : undefined,
         onDeletePlan: plan && !plansFailed ? () => setConfirmPlan({ kind: 'delete', plan }) : undefined,
       };
@@ -987,12 +987,16 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
         out.push(card);
       }
     }
-    // Настроен, но квоту не отдаёт (Alibaba Cloud) — отдельная строка
+    // Настроен, но квоту не отдаёт (Alibaba Cloud) — отдельная строка на КАЖДЫЙ аккаунт:
+    // ключ строки — ключ аккаунта, а не провайдера, иначе план аккаунта (`provider#id`)
+    // не нашёл бы свою карточку и уехал в заглушку
     for (const key of providerKeys) {
       const c = providerCapsByKey(key);
       if (c.hasBalance || c.configured === false) continue;
-      if (balanceKeys.includes(key)) continue;
-      out.push({ key, name: providerLabel(key), color: sourceColor(key), state: 'unavailable', isFree: isFreeProvider(key), onRetry: () => {}, windows: [], pills: [], hasExhausted: false, expandable: false });
+      for (const accountKey of balanceAccountKeys(key)) {
+        if (balanceKeys.includes(accountKey)) continue;
+        out.push({ key: accountKey, name: providerLabel(accountKey), color: sourceColor(key), state: 'unavailable', isFree: isFreeProvider(key), onRetry: () => {}, windows: [], pills: [], hasExhausted: false, expandable: false });
+      }
     }
 
     // Заглушки той же сетки (Ф2): план провайдера без карточки (ключ выбыл из каталога),
@@ -1005,9 +1009,11 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
         providerPlans,
         subscriptionPlans,
         candidates: planCandidates,
-        // Карточка провайдера есть, если его ключ среди балансовых провайдеров:
-        // карточки — на аккаунт, план — на провайдера
-        hasProviderCard: (p) => balanceKeys.some(k => providerKeyOf(k) === providerKeyOf(p.key)),
+        // Карточка АККАУНТА есть, если его ключ среди балансовых: план и настройка оплаты
+        // тоже на аккаунт — соединение только по точному ключу
+        hasProviderCard: (p) => balanceKeys.includes(p.key),
+        // Провайдер известен каталогу: иначе заглушка — «Провайдер недоступен.»
+        hasProvider: (k) => providerKeys.includes(k),
         hasSubCard: (k) => !!subs[k],
       })) {
         if (ph.kind === 'orphanPlan' && ph.plan) {
@@ -1017,7 +1023,7 @@ export function QuotasTab({ balances, onClose }: { balances?: BalanceChipData[];
             state: 'ready', isFree: false, onRetry: () => {},
             windows: [], pills: [], hasExhausted: false, expandable: false,
             dashed: true,
-            hint: 'Провайдер недоступен.',
+            hint: placeholderHint(ph),
             // Только чтение: ни изменения плана, ни закрытия периода — только удаление
             payment: {
               modeKnown: true,

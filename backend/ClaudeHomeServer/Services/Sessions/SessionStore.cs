@@ -258,6 +258,11 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
             // раньше («только последний рестарт»).
             if (originalStatus == SessionStatus.Working)
                 restartResumeCandidates.Add(session.Id);
+            // Второй вид кандидата — ход, упавший транспортным таймаутом незадолго до старта:
+            // запрос к модели повис на зависшем сервере (шлюз /gw — наш же процесс), и CLI
+            // закрыл ход ошибкой до рестарта (инцидент 06.12.2026). Окно — от момента обрыва.
+            else if (IsRecentTransportTimeout(session, DateTime.UtcNow))
+                restartResumeCandidates.Add(session.Id);
             var restoredEntry = new SessionEntry { Info = session };
             // Восстановление очереди отложенных сообщений — колбэк сборки (пока это SessionManager)
             onLoaded(restoredEntry);
@@ -278,6 +283,14 @@ public sealed class SessionStore : ITeamRunState, Access.ITurnFrameSource, Acces
     // (отдельный запрос к модели чата — до минуты на медленных прокси). Решение владельца:
     // персоны работают в AcceptEdits. Идемпотентно; UpdatedAt не двигаем (сортировка/архив).
     // Групповые чаты и чаты штаба (режим навязывает TeamImplement) не трогаем.
+    // Окно, в котором ход с транспортным таймаутом считается оборванным зависанием сервера
+    internal static readonly TimeSpan TransportTimeoutResumeWindow = TimeSpan.FromMinutes(60);
+
+    internal static bool IsRecentTransportTimeout(Session session, DateTime nowUtc) =>
+        session.Status == SessionStatus.Error
+        && session.TransportTimeoutAt is { } at
+        && nowUtc - at <= TransportTimeoutResumeWindow;
+
     internal static int MigratePersonaChatMode(IEnumerable<Session> sessions)
     {
         var migrated = 0;

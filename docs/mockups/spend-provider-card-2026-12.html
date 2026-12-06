@@ -3,10 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Одна карточка провайдера и поток настройки — макет</title>
+<title>Карточка аккаунта и поток настройки — макет</title>
 <!--
   Фича: эпик a5c50e5c44ed414db57a34e403c1dffb («Одна карточка провайдера в „Расходе“»).
   Шаг: design, задача 79f398d9; разрез — задача 77bcb4c4. Спецификация — spend-provider-card-2026-12.md.
+  Редакция 2026-12-06: фича «Оплата по аккаунту», эпик 0aa4777c, задача 37d857a6, разрез 6b1addf7.
+  План и модель оплаты — свои у каждого аккаунта; карточка показывает только свой план (кейс 8).
   База — карточка ProviderCard и блок QuotaPlanBlock (spend-plans.html, вариант Г), а не с нуля.
   Цвета — только токены theme.css (C.* в design.ts), размеры — шкалы SP/FS/R/SHADOW/MODAL_W.
 -->
@@ -202,9 +204,6 @@ button:disabled,input:disabled,select:disabled { cursor:not-allowed; opacity:.6 
 .notes { margin-top:var(--sm); padding-top:var(--sm); border-top:1px dashed var(--c-dashed); display:grid; gap:var(--xs) }
 .expand { margin-top:var(--md); padding-top:var(--md); border-top:1px dashed var(--c-dashed); display:grid; gap:var(--sm) }
 .cmd { font:var(--fs-xs)/1.4 var(--mono); color:var(--c-text-secondary); background:var(--c-bg-inset); padding:var(--xs) var(--sm); border-radius:var(--r-md); word-break:break-all }
-.subrows { margin-top:var(--md); display:grid; gap:var(--xs) }
-.subrow { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--sm); padding:var(--sm) var(--md); border-radius:var(--r-lg); background:var(--c-bg-card); border:1px solid var(--c-border-light); font-size:var(--label) }
-.subrow b { font-family:var(--mono) }
 
 /* Компактная карточка: только главное, кнопок нет (кроме «не настроено») */
 .card[data-alert="warn"] { border-color:var(--c-warning); box-shadow:inset 3px 0 0 var(--c-warning) }
@@ -308,8 +307,8 @@ body[data-sheet="true"] .actions,body[data-sheet="true"] .dlg-more { grid-templa
 </head>
 <body>
 <header class="bar">
-  <h1>Одна карточка провайдера · макет</h1>
-  <p class="meta">Вкладка «Расход» без полосы «Планы провайдеров»: всё про провайдера — в его карточке, настройка — один диалог в два шага.</p>
+  <h1>Карточка аккаунта · макет</h1>
+  <p class="meta">Вкладка «Расход» без полосы «Планы провайдеров»: всё про аккаунт — в его карточке, настройка — один диалог в два шага. План и модель оплаты — свои у каждого аккаунта; карточка показывает только свой план.</p>
   <div class="controls">
     <label>Карточки <select id="density">
       <option value="compact">Компактно (свёрнуты)</option>
@@ -330,6 +329,7 @@ body[data-sheet="true"] .actions,body[data-sheet="true"] .dlg-more { grid-templa
       <option value="5">5 · Кошелёк от сервера</option>
       <option value="6">6 · Ручной остаток и 409</option>
       <option value="7">7 · Мобила 360</option>
+      <option value="8">8 · Два аккаунта одного провайдера</option>
       <option value="orphan">+ План без карточки</option>
       <option value="403">+ Не админ (403)</option>
     </select></label>
@@ -346,10 +346,6 @@ body[data-sheet="true"] .actions,body[data-sheet="true"] .dlg-more { grid-templa
       <option value="ok">200 · сохранено</option>
       <option value="409">409 · billing_conflict</option>
       <option value="net">Сеть недоступна</option>
-    </select></label>
-    <label>Развилка 1: несколько аккаунтов <select id="fork-account">
-      <option value="provider">Одна карточка провайдера (рек.)</option>
-      <option value="account">Карточка на аккаунт</option>
     </select></label>
     <label>Развилка 3: вход в настройку <select id="fork-entry">
       <option value="none">Без кнопок: настройка из карточки (рек.)</option>
@@ -381,24 +377,27 @@ const verdictIcon={risk:'alert',warn:'alert',check:'check',info:'info'};
 
 /* ===== Данные провайдеров (вымышленные, формой как в API) ===== */
 const P={
-  claudeMax:{key:'claude-max',name:'Claude · основной (Max 20×)',dot:'ok',fresh:'1 мин назад',pills:[['Тариф: Max 20×'],['Opus доступен','check']],
+  claudeMax:{key:'claude-max',name:'Claude · основной',dot:'ok',fresh:'1 мин назад',pills:[['Тариф: Max 20×'],['Opus доступен','check']],
     windows:[['5 часов',42,'ok','сброс через 2 ч 14 мин'],['Неделя',68,'warn','сброс в пн 09:00'],['Неделя · Opus',31,'ok','сброс в пн 09:00']],
     pay:{mode:'subscription',kind:'subscription',unitLabel:'квота',date:'18 дек',amount:'$200',period:'в месяц',renew:true,util:'61%',chart:true,
       verdict:['check','Тариф окупается','Средняя загрузка 61%; недельное окно упиралось в потолок 2 раза за 30 дней. Основание: 4 закрытых периода, график текущего окна.']},
     expand:{cmd:'claude setup-token --profile main',link:'Кабинет Anthropic'}},
-  claudePro:{key:'claude-pro',name:'Claude · ночные задачи (Pro)',dot:'ok',fresh:'3 мин назад',pills:[['Тариф: Pro']],
+  claudePro:{key:'claude-pro',name:'Claude · ночные задачи',dot:'ok',fresh:'3 мин назад',pills:[['Тариф: Pro']],
     windows:[['5 часов',9,'ok','сброс через 4 ч 40 мин'],['Неделя',14,'ok','сброс в чт 12:00']],
     pay:{mode:'none-plan',kind:'subscription'}},
-  glm:{key:'zai',name:'GLM Coding Plan · z.ai',dot:'warn',fresh:'12 мин назад',pills:[['Подписка'],['Лимит ближе к концу','warn']],
+  glm:{key:'zai',name:'z.ai',dot:'warn',fresh:'12 мин назад',pills:[['Подписка'],['Лимит ближе к концу','warn']],
     windows:[['5 часов · запросы',55,'ok','сброс через 1 ч 05 мин']],
-    pay:{mode:'subscription',kind:'provider',date:'3 янв',amount:'$30',period:'в месяц',renew:true,
+    pay:{mode:'subscription',kind:'provider',date:'18 дек',amount:'$30',period:'в месяц',renew:true,
       limit:'60 млн токенов',used:'38 млн',usedPct:63,remainingManual:'22 млн',asOf:'1 дек',
-      rail:['27 дек','кончится лимит','3 янв','оплата'],
-      verdict:['risk','Лимит кончится за 7 дней до оплаты','Расход 1,9 млн/день за последние 7 дней; к 27 дек выберете 60 млн. Основание: остаток 22 млн на 1 дек и средний расход.']},
+      rail:['11 дек','кончится лимит','18 дек','оплата'],
+      verdict:['risk','Лимит кончится за 7 дней до оплаты','Расход 1,9 млн/день за последние 7 дней; к 11 дек выберете 60 млн. Основание: остаток 22 млн на 1 дек и средний расход.']},
     notes:['Модель glm-4.6-air не отвечает 2 ч — ход переходит на glm-4.6']},
+  // Второй аккаунт того же провайдера: своя карточка, своя оплата — здесь ещё не настроена
+  glmNight:{key:'zai#2',name:'ночные задачи',dot:'off',fresh:'12 мин назад',pills:[],
+    windows:[['5 часов · запросы',12,'ok','сброс через 3 ч 20 мин']],
+    pay:{mode:'none',kind:'provider'}},
   deepseek:{key:'deepseek',name:'DeepSeek',dot:'warn',fresh:'2 мин назад',pills:[['По расходу'],['дёшево','check']],
     windows:[],
-    accounts:[['основной ключ','$9,10','за 7 дней'],['ночные задачи','$11,20','за 7 дней']],
     pay:{mode:'usage',kind:'provider',source:'limit',limit:'$50',since:'1 дек',spent:'$35,80',remaining:'$14,20',usedPct:72,
       rail:['сегодня','4 дек','≈ 9 дек','лимит исчерпан'],
       verdict:['warn','Лимит кончится примерно 9 дек','Средний расход $2,90/день за 4 дня; остаётся $14,20 из $50. Основание: лимит с 1 дек и расход по ходам.']}},
@@ -432,7 +431,8 @@ const P={
 const COMPACT={
   claudeMax:{m:[['Оплата','18 дек'],['Сумма','$200/мес']]},
   claudePro:{m:[],cta:'Задать план',ctaText:'План не задан'},
-  glm:{m:[['Лимит','38 / 60 млн','warn'],['Оплата','3 янв']],bar:['Лимит',63,'warn',45,'38 / 60 млн'],alert:['risk','Лимит кончится 27 дек — за 7 дней до оплаты']},
+  glm:{m:[['Лимит','38 / 60 млн','warn'],['Оплата','18 дек']],bar:['Лимит',63,'warn',45,'38 / 60 млн'],alert:['risk','Лимит кончится 11 дек — за 7 дней до оплаты']},
+  glmNight:{m:[],cta:'Настроить оплату',ctaText:'Оплата не настроена',primary:true},
   deepseek:{m:[['Остаток','$14,20','warn'],['Хватит до','≈ 9 дек','warn']],bar:['Лимит $50',72,'warn',null,'$35,80 / $50'],alert:['warn','Лимит кончится через ~5 дней']},
   kimi:{m:[],cta:'Настроить оплату',ctaText:'Оплата не настроена',primary:true},
   deepseekWallet:{m:[['Баланс','$23,10'],['Хватит до','≈ 12 янв']]},
@@ -442,7 +442,7 @@ const COMPACT={
   orphanSnap:{m:[['Оплата','25 дек'],['Сумма','$150/мес']],alert:['info','Окна квоты пока не пришли']},
   claudeCrit:{m:[['Оплата','через 2 дня','warn'],['Сумма','$100/мес']],alert:['risk','Окно 5 часов почти исчерпано: 94%']}
 };
-P.claudeCrit={key:'claude-max5',name:'Claude · рабочий (Max 5×)',dot:'warn',fresh:'1 мин назад',pills:[['Тариф: Max 5×']],
+P.claudeCrit={key:'claude-max5',name:'Claude · рабочий',dot:'warn',fresh:'1 мин назад',pills:[['Тариф: Max 5×']],
   windows:[['5 часов',94,'risk','сброс через 38 мин'],['Неделя',57,'ok','сброс в ср 10:00']],
   pay:{mode:'subscription',kind:'subscription',date:'6 дек',amount:'$100',period:'в месяц',renew:true,util:'83%',chart:true,
     verdict:['warn','Оплата через 2 дня, окна на пределе','Окно 5 часов на 94%; средняя загрузка 83% — тариф используется почти полностью. Основание: 3 закрытых периода.']},
@@ -450,7 +450,7 @@ P.claudeCrit={key:'claude-max5',name:'Claude · рабочий (Max 5×)',dot:'w
 const TONE_RANK={risk:3,warn:2,info:1};
 function topWindow(p){ if(!p.windows.length) return null; const w=[...p.windows].sort((a,b)=>b[1]-a[1])[0]; return [w[0],w[1]+'%',w[1]>=90?'risk':w[1]>=80?'warn':'']; }
 function compactSignal(id,p,admin){
-  const load=$('#load').value, c=COMPACT[id.replace(/-2$/,'')]||{m:[]};
+  const load=$('#load').value, c=COMPACT[id]||{m:[]};
   const cands=[];
   if(load==='usage-err'&&p.windows.length) cands.push(['warn','Квоты не обновились — снимок '+p.fresh]);
   // Сбой запроса — один на всех: в карточке нейтрально, тревога — общим Notice над сеткой
@@ -462,7 +462,7 @@ function compactSignal(id,p,admin){
   return cands.sort((a,b)=>TONE_RANK[b[0]]-TONE_RANK[a[0]])[0]||null;
 }
 function compactHtml(id,p,admin){
-  const v=$('#compact-variant').value, c=COMPACT[id.replace(/-2$/,'')]||{m:[]}, load=$('#load').value;
+  const v=$('#compact-variant').value, c=COMPACT[id]||{m:[]}, load=$('#load').value;
   const tw=topWindow(p), payOk=admin&&!['plans-err'].includes(load)&&!(load==='billing-err'&&p.pay.kind==='provider');
   const metrics=[...(tw?[tw]:[]),...(payOk?c.m:[])];
   const sig=compactSignal(id,p,admin);
@@ -496,14 +496,15 @@ function compactHtml(id,p,admin){
 
 /* Кейсы: что на экране и что объяснить */
 const CASES={
-  'all':{cards:['claudeCrit','claudeMax','glm','deepseek','mistral','openrouterSub','kimi','claudePro','orphanKey'],note:'<b>Обзор.</b> Все провайдеры в компактном виде — так вкладка выглядит по умолчанию. Тревожные карточки видно сразу: цветная кромка, цветная полоска или число и одна строка сигнала. В гибриде на полоске лимита стоит риска «сколько прошло периода». Кнопки есть только у ненастроенных. Нажмите на заголовок карточки — она развернётся во всю секцию оплаты с действиями.'},
+  'all':{cards:['claudeCrit','claudeMax','glm','glmNight','deepseek','mistral','openrouterSub','kimi','claudePro','orphanKey'],note:'<b>Обзор.</b> Все провайдеры в компактном виде — так вкладка выглядит по умолчанию. Тревожные карточки видно сразу: цветная кромка, цветная полоска или число и одна строка сигнала. В гибриде на полоске лимита стоит риска «сколько прошло периода». Кнопки есть только у ненастроенных: «Настроить оплату» у «ночные задачи». Нажмите на заголовок карточки — она развернётся во всю секцию оплаты с действиями.'},
   '1':{cards:['claudeMax','claudePro'],note:'<b>Кейс 1.</b> Подписка Claude: окна квоты наверху, ниже — секция оплаты из QuotaPlanBlock: дата, сумма, средняя загрузка, график окна, вердикт с основанием. Второй аккаунт без плана: «План не задан» и «Задать план».',open:'claudeMax'},
   '2':{cards:['glm','openrouterSub'],note:'<b>Кейс 2.</b> Подписка не-Claude: дата и сумма, лимит за период и прогноз, когда он кончится относительно даты оплаты. Ручной остаток показан с датой фиксации.',open:'glm'},
-  '3':{cards:['deepseek'],note:'<b>Кейс 3.</b> По расходу: даты оплаты нет; лимит с даты начала, остаток и прогноз исчерпания.',fork:'account',open:'deepseek'},
+  '3':{cards:['deepseek'],note:'<b>Кейс 3.</b> По расходу: даты оплаты нет; лимит с даты начала, остаток и прогноз исчерпания.',open:'deepseek'},
   '4':{cards:['kimi'],note:'<b>Кейс 4.</b> Модель оплаты не выбрана: в карточке одна кнопка «Настроить оплату». Неподключённые провайдеры карточки не имеют — их настраивают через вход ленты (развилка 3).',fork:'entry',open:'kimi'},
   '5':{cards:['deepseekWallet','openrouterSub'],note:'<b>Кейс 5.</b> Кошелёк от сервера: строка кошелька отдельно от условий. В режиме «по расходу» он и есть остаток; при подписке кошелёк в план не идёт и подписан так прямо. В диалоге поля ручного остатка выключены.',open:'deepseekWallet',dialog:'deepseekWallet'},
   '6':{cards:['mistral'],note:'<b>Кейс 6.</b> Ручной остаток с датой фиксации; устаревший — с предупреждением. Пульт «Ответ сервера» выставлен на 409: сохраните в диалоге или нажмите «Оплачено» — увидите billing_conflict без записи.',open:'mistral',server:'409'},
   '7':{cards:['claudeMax','deepseek'],note:'<b>Кейс 7.</b> Мобила 360: одна колонка, кнопки на всю ширину, диалог — шторка снизу. Переключите «Данные»: загрузка, ошибки каждого из трёх запросов. Тему — пультом.',view:'360'},
+  '8':{cards:['glm','glmNight'],note:'<b>Кейс 8. Два аккаунта одного провайдера.</b> У каждого аккаунта свой план и своя модель оплаты: в «z.ai» (основной аккаунт — имя провайдера) план с оплатой 18 дек, в «ночные задачи» (явное имя аккаунта) настройки нет — «Настроить оплату». План первой карточки во вторую не попадает. Шапка карточки и заголовок диалога подписаны аккаунтом, поэтому две карточки z.ai не путаются. Переключите «Экран» 1280 / 360 и «Тема» — кейс рассчитан на обе ширины и обе темы. Кнопка «Настроить оплату» открывает диалог с подписью аккаунта в заголовке.',open:'glm'},
   'orphan':{cards:['orphanKey','orphanSnap'],note:'<b>План без карточки (развилка 2).</b> Рекомендую карточку-заглушку в той же сетке, пунктиром: выбывший ключ — только чтение и «Удалить план»; подписка без снимков — дата и сумма без вердикта по загрузке. Альтернатива — свернуть такие планы в строку «Ещё 2 плана без данных» внизу ленты.',open:'orphanKey'},
   '403':{cards:['claudeMax','deepseek'],note:'<b>Не админ.</b> Окна квоты видны, секция оплаты, кошелёк и кнопки настройки скрыты целиком — без заглушек «нет доступа». До ответа о роли запросов планов нет.',admin:false}
 };
@@ -562,10 +563,6 @@ function walletHtml(p){
   if(!p.wallet) return '';
   return `<div class="wallet">${icon('wallet')}<span style="flex:1 1 auto">Кошелёк провайдера · <span class="muted">${h(p.wallet.fresh)}</span><br><span class="muted">${h(p.wallet.note)}</span></span><b>${h(p.wallet.sum)}</b></div>`;
 }
-function accountsHtml(p){
-  if(!p.accounts || $('#fork-account').value!=='provider') return '';
-  return `<div class="subrows" aria-label="Аккаунты провайдера">${p.accounts.map(([n,s,w])=>`<div class="subrow"><span>${h(n)} <span class="muted">· ${h(w)}</span></span><b>${h(s)}</b></div>`).join('')}<span class="muted">План и модель оплаты — общие на провайдера; расход — по ключам.</span></div>`;
-}
 function cardHtml(id,p,admin){
   const compact=$('#density').value==='compact';
   if(compact && !state.exp[id]) return compactHtml(id,p,admin);
@@ -575,31 +572,23 @@ function cardHtml(id,p,admin){
       <button class="chev" aria-expanded="${open}" aria-controls="x-${id}" aria-label="${compact?'Свернуть':'Подробнее'}: ${h(p.name)}" data-act="${compact?'exp':'toggle'}" data-id="${id}">${icon('chev')}</button></div>
     <div class="pills">${p.pills.map(([l,t])=>`<span class="pill" ${t?`data-tone="${t}"`:''}>${h(l)}</span>`).join('')}</div>
     ${usageErr&&p.windows.length?`<p class="meta" style="margin-top:var(--md);color:var(--c-warning-text)">Окна квоты не обновились — показан снимок ${h(p.fresh)}</p>`:''}
-    ${windowsHtml(p)}${accountsHtml(p)}
+    ${windowsHtml(p)}
     ${admin?payHtml(p,id)+walletHtml(p):''}
     ${p.notes?`<div class="notes">${p.notes.map(n=>`<span class="meta">${h(n)}</span>`).join('')}</div>`:''}
     ${open?`<div class="expand" id="x-${id}">${p.expand?`<span class="meta">Команда входа для PowerShell</span><span class="cmd">${h(p.expand.cmd)}</span><a class="meta" href="#" style="color:var(--c-accent)">${h(p.expand.link)} ↗</a>`:'<span class="meta">Тренд расхода за 30 дней, кабинет провайдера и окна-счётчики живут здесь, как в текущей карточке.</span>'}</div>`:''}
   </article>`;
 }
-function splitAccounts(id,p){
-  // Развилка 1, альтернатива: карточка на аккаунт, план — только на основном аккаунте
-  if(!p.accounts || $('#fork-account').value!=='account') return [[id,p]];
-  const main={...p,name:`${p.name} · ${p.accounts[0][0]}`,accounts:null};
-  const second={...p,name:`${p.name} · ${p.accounts[1][0]}`,accounts:null,wallet:null,
-    pay:{mode:'usage',kind:'provider',source:'limit',limit:p.pay.limit,since:p.pay.since,remaining:p.pay.remaining,verdict:['info','План общий с основным ключом','Модель оплаты и лимит заданы на провайдера; цифры здесь те же, что в карточке основного ключа.']}};
-  return [[id,main],[id+'-2',second]];
-}
 function skeleton(){ return `<article class="card" aria-busy="true"><div class="card-head"><span class="dot" data-tone="off"></span><span class="skel" style="width:40%"></span></div><div class="stack" style="margin-top:var(--md)"><span class="skel" style="width:80%;height:var(--sm)"></span><span class="skel" style="width:62%;height:var(--sm)"></span></div><div class="pay"><span class="skel" style="width:50%"></span><span class="skel" style="width:70%;height:var(--sm)"></span></div></article>`; }
 
 function render(){
   const c=CASES[state.case], admin=c.admin!==false, load=$('#load').value, entry=$('#fork-entry').value;
-  $('#case-note').innerHTML=`<p>${c.note}</p>`+(c.fork==='account'?'<p class="fork meta">Развилка 1 переключается в пульте: одна карточка провайдера с подстроками ключей — или карточка на ключ с пометкой «план общий».</p>':'')+(c.fork==='entry'?'<p class="fork meta">Развилка 3 — в пульте. Рекомендую без кнопок: ненастроенный провайдер настраивается из своей карточки, неподключённый — после подключения. Альтернативы: кнопка «Оплата провайдеров» в шапке или ряд чипов «Все провайдеры».</p>':'');
+  $('#case-note').innerHTML=`<p>${c.note}</p>`+(c.fork==='entry'?'<p class="fork meta">Развилка 3 — в пульте. Рекомендую без кнопок: ненастроенный провайдер настраивается из своей карточки, неподключённый — после подключения. Альтернативы: кнопка «Оплата провайдеров» в шапке или ряд чипов «Все провайдеры».</p>':'');
   const head=`<div class="lane-head"><h3>Расход</h3>${admin&&entry==='head'?`<div class="lane-actions"><button class="btn ghost sm" data-act="setup" data-id="pick">${icon('settings')}Оплата провайдеров</button></div>`:''}</div>`;
   const chips=admin&&entry==='chips'?`<div class="chips" aria-label="Все провайдеры"><span class="chip">Claude · 2</span><span class="chip">DeepSeek</span><span class="chip">z.ai</span><button class="chip" data-off="true" data-act="setup" data-id="pick">Mistral · не подключён</button><button class="chip" data-off="true" data-act="setup" data-id="pick">Kimi · настроить</button></div>`:'';
   let body;
   if(load==='loading') body=`<div class="grid">${skeleton()}${skeleton()}</div><p class="sr">Загружаем квоты и планы</p>`;
   else {
-    const cards=c.cards.flatMap(id=>splitAccounts(id,P[id])).map(([id,p])=>cardHtml(id,p,admin)).join('');
+    const cards=c.cards.map(id=>cardHtml(id,P[id],admin)).join('');
     const usageNotice=load==='usage-err'?`<div class="notice" data-tone="warn" role="alert" style="margin-bottom:var(--sm)"><strong>Квоты не обновились</strong><span class="meta">Показываем последний снимок. Оплата и прогнозы считаются отдельно и актуальны.</span><button class="btn ghost sm" data-act="retry">Обновить</button></div>`:'';
     const reqNotice=$('#density').value==='compact'&&admin&&(load==='plans-err'||load==='billing-err')?`<div class="notice" data-tone="risk" role="alert" style="margin-bottom:var(--sm)"><strong>${load==='plans-err'?'Планы не загрузились':'Модели оплаты не загрузились'}</strong><span class="meta">Окна квоты актуальны; даты оплаты и прогнозы покажем после повтора.</span><button class="btn ghost sm" data-act="retry">Повторить</button></div>`:'';
     const key=$('#density').value==='compact'&&$('#compact-variant').value==='h'&&admin?`<p class="hb-key" style="margin-bottom:var(--sm)"><i aria-hidden="true"></i>сколько прошло периода оплаты — заливка правее риски: тратите быстрее, чем идёт время</p>`:'';
@@ -613,8 +602,8 @@ let dlg={};
 function openSetup(id){
   if(id==='pick'){ dlg={id:'kimi',pick:true,step:0}; }
   else {
-    const p=P[id.replace(/-2$/,'')]; const saved=p.pay.mode==='subscription'||p.pay.mode==='none-plan'?'subscription':p.pay.mode==='usage'?'usage':null;
-    dlg={id:id.replace(/-2$/,''),saved,mode:saved,step:saved?2:1,source:p.pay.source||(p.wallet?'balance':'limit'),renew:p.pay.renew??true,err:null};
+    const p=P[id]; const saved=p.pay.mode==='subscription'||p.pay.mode==='none-plan'?'subscription':p.pay.mode==='usage'?'usage':null;
+    dlg={id:id,saved,mode:saved,step:saved?2:1,source:p.pay.source||(p.wallet?'balance':'limit'),renew:p.pay.renew??true,err:null};
     if(p.pay.kind==='subscription'){ dlg.mode='subscription'; dlg.saved='subscription'; dlg.claude=true; dlg.step=2; }
   }
   renderSetup(); const d=$('#setup'); if(!d.open) d.showModal();
@@ -725,7 +714,7 @@ document.addEventListener('change',e=>{
     $('#view').value=c.view||(state.case==='7'?'360':$('#view').value==='360'?'1280':$('#view').value); $('#server').value=c.server||'ok'; applyView(); }
   if(e.target.id==='theme-pick') document.documentElement.dataset.theme=e.target.value;
   if(e.target.id==='view') applyView();
-  if(['case','load','fork-account','fork-entry','fork-actions','density','compact-variant'].includes(e.target.id)) render();
+  if(['case','load','fork-entry','fork-actions','density','compact-variant'].includes(e.target.id)) render();
 });
 function applyView(){ const v=$('#view').value; $('#screen').dataset.view=v; document.body.dataset.sheet=v==='360'; document.body.dataset.narrow=v==='360'; }
 applyView(); render();

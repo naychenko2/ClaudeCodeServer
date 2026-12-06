@@ -35,6 +35,12 @@ public interface ITurnAutoResumeHost
     /// <summary>Хвост транскрипта: последний tool_use без result — deploy_start/deploy_rollback.</summary>
     bool LastTurnWasDeployOrRollback(Session session, Project? project);
 
+    /// <summary>
+    /// Чат-исполнитель задачи, которая уже закрыта или перезапущена в другом чате
+    /// (LinkedSessionId смотрит не сюда). Для обычного чата — false.
+    /// </summary>
+    bool TaskMovedOn(Session session) => false;
+
     Task<TurnResumeSendResult> ResumeAsync(string sessionId);
 
     /// <summary>

@@ -41,7 +41,8 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
     SubscriptionActivityTracker? activity = null,
     ILogger<OneShotClaudeRunner>? logger = null,
     LocalEngineBusyTracker? localGate = null,
-    ClaudeHomeServer.Services.ChildMode.IChildModePolicy? childPolicy = null) : IOneShotRunner
+    ClaudeHomeServer.Services.ChildMode.IChildModePolicy? childPolicy = null,
+    ModelAssignmentResolver? assignment = null) : IOneShotRunner
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(120);
 
@@ -87,9 +88,31 @@ public sealed class OneShotClaudeRunner(LlmProviderRegistry llmProviders, ILaunc
     // обязан деградировать в дефолт CLI, а не падать.
     // internal — точка подстановки покрыта тестом без запуска процесса.
     internal string? ResolveModel(string? model, string? ownerId = null) =>
-        NormalizeModel(string.IsNullOrWhiteSpace(model)
-            ? userTiers?.ModelFor(ModelTier.Medium, ownerId) ?? appSettings?.TierModel(ModelTier.Medium)
-            : model);
+        NormalizeModel(ExpandMarker(
+            string.IsNullOrWhiteSpace(model)
+                ? userTiers?.ModelFor(ModelTier.Medium, ownerId) ?? appSettings?.TierModel(ModelTier.Medium)
+                : model,
+            ownerId));
+
+    // Маркер (preset:{id} / tier:*) — НЕ модель: отданный в CLI как есть, он роняет вызов
+    // unrecognized_model (прод 05–06.12: ночь-судья вики легла на preset-маркере из слота
+    // «средняя» владельца — шаг 1 маршрута упал, и подстановка слота отправила маркер в CLI).
+    // Разворот — та же единственная точка, что и у фоновых маршрутов:
+    // ModelAssignmentResolver.ExpandModelChain (preset → шаги цепочки, tier → слот владельца,
+    // защита от цикла «слот ↔ пресет»). Пустой разворот (битая ссылка, нет точки разворота) —
+    // warning + дефолт CLI (fail-open вниз, ADR-007 §3), а не падение хода.
+    private string? ExpandMarker(string? value, string? ownerId)
+    {
+        if (value is null
+            || !(LocalActionOverridesStore.IsPresetRoute(value)
+                || LocalActionOverridesStore.ParseTierRoute(value) is not null))
+            return value;
+        var expanded = assignment?.ExpandModelChain(value, ownerId).FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(expanded)) return expanded;
+        logger?.LogWarning(
+            "one-shot: маркер {Model} не развернулся в модель — вызов идёт на дефолт CLI", value);
+        return null;
+    }
 
     // Окно 1M к семейству дописывает пул, если хоть одна живая подписка его тянет (Pick по
     // модели с окном потом выберет именно такую); иначе семейство уходит голым, в 200K. Без

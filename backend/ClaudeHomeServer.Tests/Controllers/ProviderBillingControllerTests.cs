@@ -26,6 +26,10 @@ public class ProviderBillingControllerTests : IClassFixture<ProviderBillingContr
     private const string InvalidKey = "test-billing-invalid";
     private const string VersionKey = "test-billing-version";
     private const string NoVersionKey = "test-billing-noversion";
+    // Провайдер с дополнительным аккаунтом (эпик 0aa4777c, Ш1): «glm» — основной аккаунт
+    // (ключ = ключ провайдера), «glm#2» — аккаунт со своим ключом доступа. Реальная секция
+    // glm перекрывается целиком по нужным полям — срез читает только их.
+    private const string AccountKey = "glm";
 
     public sealed class Hosts : TestWebApplicationFactory
     {
@@ -39,6 +43,9 @@ public class ProviderBillingControllerTests : IClassFixture<ProviderBillingContr
             Provider(InvalidKey, withApiKey: true);
             Provider(VersionKey, withApiKey: true);
             Provider(NoVersionKey, withApiKey: true);
+            Provider(AccountKey, withApiKey: true);
+            ExtraConfig[$"LlmProviders:{AccountKey}:Accounts:0:Id"] = "2";
+            ExtraConfig[$"LlmProviders:{AccountKey}:Accounts:0:ApiKey"] = "sk-acc2";
             // Машинное предложение — ненастроенным известным ключам; на нём проверяется,
             // что после записи подсказка уходит (своя запись сильнее предложения).
             ExtraConfig[$"ProviderBilling:Preview:{OfflineReadKey}"] = "subscription";
@@ -216,5 +223,79 @@ public class ProviderBillingControllerTests : IClassFixture<ProviderBillingContr
         (await ErrorOf(again)).Should().Be("billing_conflict");
 
         FindRow(await Slice(_admin), NoVersionKey).GetProperty("model").GetString().Should().Be("subscription");
+    }
+
+    // === Аккаунты провайдера (эпик 0aa4777c, Ш1): строка на каждый аккаунт, запись по ключу ===
+
+    [Fact]
+    public async Task Срез_АккаунтыПровайдера_СтрокаНаКаждыйАккаунтСProviderKeyAccountLabel()
+    {
+        var slice = await Slice(_admin);
+
+        var main = FindRow(slice, AccountKey);
+        main.GetProperty("providerKey").GetString().Should().Be(AccountKey);
+        main.GetProperty("accountLabel").GetString().Should().Be("Тест " + AccountKey);
+        main.GetProperty("connected").GetBoolean().Should().BeTrue();
+
+        var second = FindRow(slice, AccountKey + "#2");
+        second.GetProperty("providerKey").GetString().Should().Be(AccountKey,
+            "аккаунт «provider#id» помнит своего провайдера");
+        second.GetProperty("connected").GetBoolean().Should().BeTrue("у аккаунта есть ключ доступа");
+    }
+
+    [Fact]
+    public async Task Put_КлючАккаунтаПроценты33_ЗаписьПоСвоемуКлючуОсновнойНеТронут()
+    {
+        // Состояние основного аккаунта ДО правки аккаунта: сравнивается после (порядок
+        // тестов класса общим хостом не гарантирован).
+        var beforeMain = FindRow(await Slice(_admin), AccountKey);
+        var mainModel = beforeMain.GetProperty("model").ValueKind;
+        var mainVersion = beforeMain.GetProperty("updatedAt").ValueKind;
+
+        // '#' в URL — фрагмент: ключ аккаунта едет как %23 (тот же приём, что у маршрута планов).
+        var put = await _admin.PutAsJsonAsync($"/api/usage/provider-billing/{AccountKey}%232",
+            new { model = "usage", updatedAt = (DateTime?)null });
+        put.StatusCode.Should().Be(HttpStatusCode.OK, "аккаунт провайдера — валидный ключ настройки");
+
+        var slice = await Body(put);
+        FindRow(slice, AccountKey + "#2").GetProperty("model").GetString().Should().Be("usage");
+        var afterMain = FindRow(slice, AccountKey);
+        afterMain.GetProperty("model").ValueKind.Should().Be(mainModel,
+            "запись аккаунта не тронула модель основного аккаунта");
+        afterMain.GetProperty("updatedAt").ValueKind.Should().Be(mainVersion,
+            "запись аккаунта не сдвинула версию основного аккаунта");
+
+        // Необъявленный аккаунт — «ключ выбыл»: 404 и без записи.
+        var unknown = await _admin.PutAsJsonAsync($"/api/usage/provider-billing/{AccountKey}%239",
+            new { model = "usage", updatedAt = (DateTime?)null });
+        unknown.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await ErrorOf(unknown)).Should().Be("billing_unknown_key");
+    }
+
+    [Fact]
+    public async Task Put_ОсновнойАккаунтСоСтаройВерсией_409_АккаунтНеТронут()
+    {
+        // Свежая версия основного аккаунта — из среза после своей записи.
+        var first = await Put(AccountKey, "subscription");
+        first.StatusCode.Should().Be(HttpStatusCode.OK);
+        var version = FindRow(await Body(first), AccountKey).GetProperty("updatedAt").GetDateTime();
+
+        // Состояние строки аккаунта ДО правки: 409 по основному не должен её задеть.
+        var beforeAccount = FindRow(await Slice(_admin), AccountKey + "#2");
+        var accountModel = beforeAccount.GetProperty("model").ValueKind;
+        var accountVersion = beforeAccount.GetProperty("updatedAt").ValueKind;
+
+        var stale = await Put(AccountKey, "usage", version.AddDays(-1));
+        stale.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await ErrorOf(stale)).Should().Be("billing_conflict");
+
+        var slice = await Slice(_admin);
+        var main = FindRow(slice, AccountKey);
+        main.GetProperty("model").GetString().Should().Be("subscription", "409 не меняет запись");
+        main.GetProperty("updatedAt").GetDateTime().Should().Be(version);
+        var account = FindRow(slice, AccountKey + "#2");
+        account.GetProperty("model").ValueKind.Should().Be(accountModel,
+            "409 по своему ключу аккаунта не трогает соседний аккаунт");
+        account.GetProperty("updatedAt").ValueKind.Should().Be(accountVersion);
     }
 }

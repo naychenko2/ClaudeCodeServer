@@ -52,12 +52,24 @@ public class SpendTokenModeTests
         Assert.Equal(SpendTokenMode.Full, full);
         Assert.True(SpendTokenModes.TryParse(SpendTokenModes.Effective, out var effective));
         Assert.Equal(SpendTokenMode.Effective, effective);
-        // Неизвестный или пустой ключ — false; разобранное значение — дефолт full.
-        Assert.False(SpendTokenModes.TryParse("bogus", out var unknown));
-        Assert.Equal(SpendTokenMode.Full, unknown);
+        // Пустая строка и null — не режимы: false, разобранное значение — дефолт full.
+        Assert.False(SpendTokenModes.TryParse("", out var empty));
+        Assert.Equal(SpendTokenMode.Full, empty);
         Assert.False(SpendTokenModes.TryParse(null, out var nothing));
         Assert.Equal(SpendTokenMode.Full, nothing);
-        // Вес по строковому ключу: неизвестный ключ — дефолт full.
+        // Обрезка и другой регистр — тоже не режимы (ключи строгие, ordinal).
+        Assert.False(SpendTokenModes.TryParse("eff", out var shortKey));
+        Assert.Equal(SpendTokenMode.Full, shortKey);
+        Assert.False(SpendTokenModes.TryParse("Effective", out var upperKey));
+        Assert.Equal(SpendTokenMode.Full, upperKey);
+        Assert.False(SpendTokenModes.TryParse("bogus", out var unknown));
+        Assert.Equal(SpendTokenMode.Full, unknown);
+    }
+
+    [Fact]
+    public void Of_ВесПоСтроковомуКлючуРежима()
+    {
+        // Неизвестный или пустой ключ — дефолт full.
         Assert.Equal(135, SpendTokenWeight.Of(null, 10, 5, 100, 20));
         Assert.Equal(135, SpendTokenWeight.Of("bogus", 10, 5, 100, 20));
         Assert.Equal(135, SpendTokenWeight.Of(SpendTokenModes.Full, 10, 5, 100, 20));
@@ -65,11 +77,12 @@ public class SpendTokenModeTests
     }
 
     [Fact]
-    public void WeightOf_ДелегируетПолныйРежим()
+    public void WeightOf_ДелегируетИЧислоНеМеняется()
     {
         // SpendCostTiers.WeightOf переведён на Core-формулу делегированием: числа прежние.
+        Assert.Equal(31700, SpendTokenWeight.Full(1000, 200, 30000, 500));
+        Assert.Equal(31700, SpendCostTiers.WeightOf(1000, 200, 30000, 500));
         Assert.Equal(SpendTokenWeight.Full(10, 5, 100, 20), SpendCostTiers.WeightOf(10, 5, 100, 20));
-        Assert.Equal(135, SpendCostTiers.WeightOf(10, 5, 100, 20));
         Assert.Equal(0, SpendCostTiers.WeightOf(0, 0, 0, 0));
     }
 }

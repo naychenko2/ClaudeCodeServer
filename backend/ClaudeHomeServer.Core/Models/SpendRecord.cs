@@ -126,8 +126,9 @@ public sealed class SpendRecord
     // null — не размечено либо запись до этого поля. В дневные агрегаты не сворачивается.
     public string? Initiator { get; init; }
 
+    // Полный вес через единую Core-формулу (SpendTokenWeight.Full) — формула в одном месте
     [JsonIgnore]
-    public long TotalTokens => InputTokens + OutputTokens + CacheReadTokens + CacheCreationTokens;
+    public long TotalTokens => SpendTokenWeight.Full(InputTokens, OutputTokens, CacheReadTokens, CacheCreationTokens);
 
     [JsonIgnore]
     public DateOnly Date => DateOnly.FromDateTime(Timestamp);

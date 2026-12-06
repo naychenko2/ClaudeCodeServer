@@ -60,14 +60,25 @@ public static class SpendTokenWeight
 
     // Проекция компонентов под режим: в эффективном CacheRead=0 и Total = input+output+cacheCreation;
     // в полном компоненты без изменений. Сумма компонент всегда равна Total.
+    // Отрицательные значения (сбой CLI даёт отрицательные токены) клампятся в 0 по каждой
+    // компоненте на входе: эффективный вес никогда не превышает полный.
     public static SpendTokenProjection Project(SpendTokenMode mode, long input, long output,
-        long cacheRead, long cacheCreation) => mode switch
+        long cacheRead, long cacheCreation)
     {
-        SpendTokenMode.Effective => new SpendTokenProjection(input, output, 0, cacheCreation,
-            Effective(input, output, cacheCreation)),
-        _ => new SpendTokenProjection(input, output, cacheRead, cacheCreation,
-            Full(input, output, cacheRead, cacheCreation)),
-    };
+        input = Math.Max(0, input);
+        output = Math.Max(0, output);
+        cacheRead = Math.Max(0, cacheRead);
+        cacheCreation = Math.Max(0, cacheCreation);
+        // Именованные аргументы: у Full и Effective разное число параметров, позиционный
+        // вызов рядом легко спутать (третий аргумент — то cacheRead, то cacheCreation)
+        return mode switch
+        {
+            SpendTokenMode.Effective => new SpendTokenProjection(input, output, 0, cacheCreation,
+                Effective(input: input, output: output, cacheCreation: cacheCreation)),
+            _ => new SpendTokenProjection(input, output, cacheRead, cacheCreation,
+                Full(input: input, output: output, cacheRead: cacheRead, cacheCreation: cacheCreation)),
+        };
+    }
 
     // Вес по строковому ключу режима («full|effective»); неизвестный ключ — дефолт full.
     public static long Of(string? mode, long input, long output, long cacheRead, long cacheCreation) =>

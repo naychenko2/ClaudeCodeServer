@@ -47,6 +47,10 @@ public class AuthController(UserStore users, JwtService jwt, FeatureFlagService 
         var me = userId is null ? null : users.GetById(userId);
         var contextThresholds = me?.ContextThresholds;
         var cacheWarnThresholds = me?.CacheWarnThresholds;
+        // Режим учёта веса токенов: нормализованный ключ «full|effective». Null (старый
+        // users.json без поля) и неизвестное значение — полный режим: дефолт на чтении.
+        SpendTokenModes.TryParse(me?.SpendTokenMode, out var tokenMode);
+        var spendTokenMode = tokenMode == SpendTokenMode.Effective ? SpendTokenModes.Effective : SpendTokenModes.Full;
         var executionEnvironment = me?.ExecutionEnvironment ?? ExecutionEnvironments.Local;
         // Дефолт-персона. Нормализация сироты на чтении:
         // DefaultPersonaId с несуществующей персоной отдаём как null — тогда онбординг-гейт
@@ -85,7 +89,7 @@ public class AuthController(UserStore users, JwtService jwt, FeatureFlagService 
         return Ok(new
         {
             userId, username, displayName = me?.DisplayName, role, featureFlags,
-            contextThresholds, cacheWarnThresholds, executionEnvironment,
+            contextThresholds, cacheWarnThresholds, spendTokenMode, executionEnvironment,
             defaultPersonaId, needsOnboarding, onboardingSessionId = me?.OnboardingSessionId,
             subsystems = subsystems.ActiveKeys(),
             isChild, childSpaces, childSurface,
@@ -129,6 +133,28 @@ public class AuthController(UserStore users, JwtService jwt, FeatureFlagService 
 
         if (!users.SetContextThresholds(userId, thresholds)) return Unauthorized();
         return Ok(new { contextThresholds = thresholds });
+    }
+
+    // Режим учёта веса токенов расхода (per-user): «full|effective». Меняет только свой
+    // профиль (id из claim sub); неизвестное значение — 400, профиль не тронут. Ответ всегда
+    // несёт фактически сохранённое значение (перечитывание после записи).
+    [Authorize]
+    [HttpPut("spend-token-mode")]
+    public IActionResult SetSpendTokenMode([FromBody] SpendTokenModeRequest req)
+    {
+        var userId = User.FindFirstValue(JwtRegisteredClaimNames.Sub);
+        if (userId is null) return Unauthorized();
+
+        if (!SpendTokenModes.TryParse(req.Mode, out _))
+            return BadRequest(new { error = $"Неизвестный режим токенов: {req.Mode}" });
+
+        if (!users.SetSpendTokenMode(userId, req.Mode)) return Unauthorized();
+
+        // Фактически сохранённое значение: «full» хранится как null, поэтому нормализуем
+        // через то же правило, что и /me — ответ не расходится с тем, что вернётся на чтении
+        var stored = users.GetById(userId)?.SpendTokenMode;
+        var actual = stored == SpendTokenModes.Effective ? SpendTokenModes.Effective : SpendTokenModes.Full;
+        return Ok(new { spendTokenMode = actual });
     }
 
     // Порог «кэш промпта скоро остынет» (per-user, минуты остатка). Менять может только
@@ -205,4 +231,5 @@ public class AuthController(UserStore users, JwtService jwt, FeatureFlagService 
 public record LoginRequest(string? Username, string? Password);
 public record ChangePasswordRequest(string? CurrentPassword, string NewPassword);
 public record ContextThresholdsRequest(int? WarnPct, int? DangerPct);
+public record SpendTokenModeRequest(string? Mode);
 public record TimeZoneRequest(string? TimeZone);

@@ -46,6 +46,23 @@ public class SpendTokenModeTests
     }
 
     [Fact]
+    public void Project_ОтрицательныеТокеныКлампятсяВНоль()
+    {
+        // Сбой CLI может дать отрицательные токены: Project клампит каждую компоненту в 0,
+        // эффективный вес не превышает полный и сумма компонент равна Total.
+        var projection = SpendTokenWeight.Project(SpendTokenMode.Effective, -10, 5, -100, 20);
+        Assert.Equal(0, projection.Input);
+        Assert.Equal(5, projection.Output);
+        Assert.Equal(0, projection.CacheRead);
+        Assert.Equal(20, projection.CacheCreation);
+        Assert.Equal(25, projection.Total);
+
+        var full = SpendTokenWeight.Project(SpendTokenMode.Full, -10, -5, -100, -20);
+        Assert.Equal(0, full.Total);
+        Assert.Equal(full.Input + full.Output + full.CacheRead + full.CacheCreation, full.Total);
+    }
+
+    [Fact]
     public void TryParse_РазборРежимаИДефолт()
     {
         Assert.True(SpendTokenModes.TryParse(SpendTokenModes.Full, out var full));

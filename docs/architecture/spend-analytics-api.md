@@ -86,7 +86,7 @@ stateless, и ключ offline-кэша (URL) не расходится с фа�
 расход фичи/задачи (`ISpendFeatureReader`), «Скорость ответа» и планы провайдеров
 (квоты и остатки LLM-вертикали). Режим до планов не доезжает: они читают сырые данные
 через `ISpendProviderReader` и суммируют полную формулу токенов
-(`ProviderPlanService.cs:472`), поэтому всегда полные.
+(`ProviderPlanService.cs:516`), поэтому всегда полные.
 
 Инварианты И1–И12 и их сторож-тесты — на фичевой странице
 [spend-token-modes.md](../features/spend-token-modes.md).

@@ -10,7 +10,11 @@ namespace ClaudeHomeServer.Services.Llm.Plans;
 // — клиент не выводит их из имени вида (разрез d4041b9b §3).
 public sealed record PlanCandidate(
     string Kind, string Key, string DisplayName,
-    string? Model, DateTime? ModelVersion, IReadOnlyList<string> AllowedUnits, bool RequiresModel);
+    string? Model, DateTime? ModelVersion, IReadOnlyList<string> AllowedUnits, bool RequiresModel,
+    // Аккаунт кандидата (эпик 0aa4777c): провайдер, к которому он относится, и подпись
+    // аккаунта. Для провайдера key — ключ аккаунта («glm», «glm#2»), а ProviderKey всегда
+    // ключ провайдера — по нему фронт группирует аккаунты одного провайдера.
+    string? ProviderKey = null, string? AccountLabel = null);
 
 // Статус одного плана — всё, что нужно карточке: дата, сумма, вердикт и его основания,
 // остаток с источником, прогноз (дата/доля), средняя утилизация квоты (отдельный показатель)
@@ -74,6 +78,16 @@ public sealed record PlanStatus
     // PlanCycle, что у прогноза (месяц календарный, не 30 дней). null без датированного
     // цикла: режим расхода и неполный набор. Фронт календарь не повторяет.
     public double? PeriodElapsedPct { get; init; }
+
+    // Аккаунт плана (эпик 0aa4777c): провайдер и подпись аккаунта. Для подписки Claude
+    // ProviderKey = "claude", AccountLabel — DisplayName аккаунта пула (или null).
+    public string? ProviderKey { get; init; }
+    public string? AccountLabel { get; init; }
+    // У провайдера больше одного аккаунта расход Spend в план не привлекается: в записи
+    // расхода аккаунта нет, только провайдер, и сравнивать с ключом аккаунта значило бы
+    // получить ложный ноль «расход не идёт». true ровно в этом случае — остаток считается
+    // по балансу/ручному снимку, а не по расходу.
+    public bool SpendPerAccountUnavailable { get; init; }
 }
 
 public sealed record PlansSnapshot(
@@ -181,28 +195,37 @@ public sealed class ProviderPlanService(
         foreach (var p in providers.All)
         {
             if (!p.Enabled || p.IsLocal || SpendSources.IsFreeProviderKey(p.Key)) continue;
-            if (byKey.ContainsKey($"{ProviderPlanKinds.Provider}\n{p.Key}")) continue;
-            var scope = billing.ResolvePlanScope(ProviderPlanKinds.Provider, p.Key, null);
-            list.Add(new PlanCandidate(
-                ProviderPlanKinds.Provider, p.Key,
-                string.IsNullOrWhiteSpace(p.DisplayName) ? p.Key : p.DisplayName,
-                scope.Model, scope.ModelVersion, scope.AllowedUnits, scope.RequiresModel));
+            // Кандидат — аккаунт провайдера, а не провайдер (эпик 0aa4777c): основной и
+            // каждый объявленный Accounts. Аккаунт без ключа доступа кандидатом не
+            // становится — как не становится не подключённый провайдер.
+            foreach (var account in billing.PlanAccounts(p))
+            {
+                if (!account.HasCredentials) continue;
+                if (byKey.ContainsKey($"{ProviderPlanKinds.Provider}\n{account.Key}")) continue;
+                var scope = billing.ResolvePlanScope(ProviderPlanKinds.Provider, account.Key, null);
+                list.Add(new PlanCandidate(
+                    ProviderPlanKinds.Provider, account.Key, account.Label,
+                    scope.Model, scope.ModelVersion, scope.AllowedUnits, scope.RequiresModel,
+                    account.ProviderKey, account.Label));
+            }
         }
         foreach (var s in pool.All)
         {
             if (byKey.ContainsKey($"{ProviderPlanKinds.Subscription}\n{s.Key}")) continue;
             var scope = billing.ResolvePlanScope(ProviderPlanKinds.Subscription, s.Key, null);
+            var label = string.IsNullOrWhiteSpace(s.DisplayName) ? s.Key : s.DisplayName;
             list.Add(new PlanCandidate(
-                ProviderPlanKinds.Subscription, s.Key,
-                string.IsNullOrWhiteSpace(s.DisplayName) ? s.Key : s.DisplayName,
-                scope.Model, scope.ModelVersion, scope.AllowedUnits, scope.RequiresModel));
+                ProviderPlanKinds.Subscription, s.Key, label,
+                scope.Model, scope.ModelVersion, scope.AllowedUnits, scope.RequiresModel,
+                "claude", label));
         }
         // Пустой пул — родная подписка всё равно существует (её окна видны в usage как "claude"):
         // план для неё должен быть доступен, иначе полоса пустая на машине без доп. подписок.
         if (pool.All.Count == 0 && !byKey.ContainsKey($"{ProviderPlanKinds.Subscription}\nclaude")) {
             var scope = billing.ResolvePlanScope(ProviderPlanKinds.Subscription, "claude", null);
             list.Add(new PlanCandidate(ProviderPlanKinds.Subscription, "claude", "Claude",
-                scope.Model, scope.ModelVersion, scope.AllowedUnits, scope.RequiresModel));
+                scope.Model, scope.ModelVersion, scope.AllowedUnits, scope.RequiresModel,
+                "claude", "Claude"));
         }
         return list;
     }
@@ -211,6 +234,13 @@ public sealed class ProviderPlanService(
         ProviderPlan plan, PlanScope scope, DateOnly today,
         Dictionary<string, List<UsageSnapshot>>? usageBySub, CancellationToken ct)
     {
+        var isProvider = plan.Kind == ProviderPlanKinds.Provider;
+        // Аккаунт плана: провайдер и его подпись. Для неизвестного аккаунта провайдер всё
+        // равно называется (ProviderKeyOf), подписи аккаунта нет.
+        var account = isProvider ? billing.FindPlanAccount(plan.Key) : null;
+        var subscription = isProvider ? null : pool.All.FirstOrDefault(s =>
+            string.Equals(s.Key, plan.Key, StringComparison.OrdinalIgnoreCase));
+        var canUseSpend = CanUseSpend(plan);
         var status = new PlanStatus {
             Kind = plan.Kind,
             Key = plan.Key,
@@ -236,6 +266,13 @@ public sealed class ProviderPlanService(
             // Круг единиц — из той же матрицы резолвера, что проверяет запись и отдаёт
             // кандидатам: статус несёт её ссылкой, отдельной проекции матрицы нет.
             AllowedUnits = scope.AllowedUnits,
+            ProviderKey = isProvider
+                ? account?.ProviderKey ?? LlmProviderConfig.ProviderKeyOf(plan.Key)
+                : "claude",
+            AccountLabel = isProvider
+                ? account?.Label
+                : string.IsNullOrWhiteSpace(subscription?.DisplayName) ? null : subscription.DisplayName,
+            SpendPerAccountUnavailable = !canUseSpend,
         };
 
         // План требует явного шага админа: активной проекции нет — ни прогноза, ни закрытия,
@@ -244,7 +281,6 @@ public sealed class ProviderPlanService(
         if (scope.RequiresConfirmation)
             return status;
 
-        var isProvider = plan.Kind == ProviderPlanKinds.Provider;
         // Режим расхода цикла не имеет вовсе; сохранённые условия прежнего цикла при нём
         // хранятся, но в расчёт не берутся («цена и дата скрываются», разрез d4041b9b §3).
         var usageMode = scope.Model == ProviderBillingModels.Usage;
@@ -316,7 +352,7 @@ public sealed class ProviderPlanService(
                 rateBasis = "balance";
             }
         }
-        if (spentCycle is null && spendReader is not null) {
+        if (spentCycle is null && spendReader is not null && canUseSpend) {
             // Оба диапазона — half-open внутри цикла [Start, End) и не дальше сегодня
             // включительно: расход цикла — с его начала; окно темпа — RateWindowDays дней,
             // заканчивающееся сегодня, зажатое границами цикла: в прошлый период оно не
@@ -376,8 +412,9 @@ public sealed class ProviderPlanService(
         // Покрытый расход — с даты начала отсчёта и до сегодня включительно: он уходит в
         // расчётный остаток (UsageLimit − spent). Даты начала нет — расчётного остатка нет:
         // без начала нечего вычитать, а не «вычитаем всё, что видели».
+        var canUseSpend = CanUseSpend(plan);
         double? spentCycle = null;
-        if (spendReader is not null && plan.LimitStartDate is DateOnly start && start < today.AddDays(1))
+        if (spendReader is not null && canUseSpend && plan.LimitStartDate is DateOnly start && start < today.AddDays(1))
             (spentCycle, _, _) = SpendRate(spendReader, plan, start, today.AddDays(1));
 
         double? spentRate = null;
@@ -388,7 +425,7 @@ public sealed class ProviderPlanService(
             spentRate = br;
             rateDays = bd;
             rateBasis = "balance";
-        } else if (spendReader is not null) {
+        } else if (spendReader is not null && canUseSpend) {
             (spentRate, rateDays, _) = SpendRate(spendReader, plan, rateFrom, today.AddDays(1));
             rateBasis = "spend";
         }
@@ -451,6 +488,14 @@ public sealed class ProviderPlanService(
         var days = Math.Max(1, (int)Math.Ceiling((last.Timestamp - first.Timestamp).TotalDays));
         return (drop, days); // drop <= 0 — темпа нет (rate=0), дату не выдумываем
     }
+
+    // Расход Spend привлекается к плану, только если у провайдера ОДИН аккаунт: в записи
+    // расхода аккаунта нет — только провайдер, и сравнение с ключом аккаунта («glm#2») дало
+    // бы ложный ноль «расход не идёт». Для подписок Claude и провайдера с одним аккаунтом
+    // поведение прежнее.
+    private bool CanUseSpend(ProviderPlan plan) =>
+        plan.Kind != ProviderPlanKinds.Provider
+        || billing.PlanAccountCount(LlmProviderConfig.ProviderKeyOf(plan.Key)) <= 1;
 
     // Расход плана по ридеру: сырой ключ плана + sub-* того же ключа (суб-подписки пишутся
     // своим ключом, но это тот же провайдер — NormalizeProvider). Витые ключа (claude-план
@@ -592,6 +637,13 @@ public sealed class ProviderPlanService(
             error = ProviderPlanStore.KindUnitPairError;
             return false;
         }
+        // Ключ провайдерского плана — известный аккаунт (эпик 0aa4777c): «glm#9» без записи
+        // в Accounts или выбывший провайдер — отказ до проверки модели, чтобы причина была
+        // «ключ неизвестен», а не «модель не выбрана».
+        if (kind == ProviderPlanKinds.Provider && billing.FindPlanAccount(plan.Key) is null) {
+            error = ProviderBillingResolver.UnknownKeyError;
+            return false;
+        }
         var scope = billing.ResolvePlanScope(kind, plan.Key, store.Find(kind, plan.Key));
         if (kind == ProviderPlanKinds.Provider && scope.ModelVersion != expectedModelVersion) {
             error = ProviderBillingStore.ConflictError;
@@ -683,7 +735,7 @@ public sealed class ProviderPlanService(
         // дата оплаты. Нечем измерить — null, не ноль (строка «не измерено» честнее нуля).
         double? measuredSpend = null;
         if (plan.Kind == ProviderPlanKinds.Provider && plan.Unit != ProviderPlanUnits.Quota
-            && spendReader is not null)
+            && spendReader is not null && CanUseSpend(plan))
             (measuredSpend, _, _) = SpendRate(spendReader, plan, cycle.Start, payDate);
 
         // MeasuredQuotaAvg — средняя утилизация из текущего статуса (тот же показатель, что

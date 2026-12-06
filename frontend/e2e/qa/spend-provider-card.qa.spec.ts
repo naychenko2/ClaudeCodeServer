@@ -1,44 +1,79 @@
-// QA · Вера · приёмка фичи «Одна карточка провайдера» (ветка feat/spend-provider-card).
+// QA · Вера · приёмка фичи «Оплата по аккаунту» (эпик 0aa4777c, ветка feat/spend-account-billing).
 //
 // Что проверяем живьём (стыки, а не юниты):
-//  1. Семь кейсов брифа: подписка Claude с окнами; подписка не-Claude; по расходу;
-//     «не настроено»; кошелёк от сервера; ручной остаток и billing_conflict;
-//     360, обе темы, загрузка и ошибки.
-//  2. Компактный режим по умолчанию: до двух полосок, строка сигнала, разворот и
-//     «Свернуть», запоминание режима, битое значение в localStorage.
-//  3. Сетка без полос: «Планы провайдеров» и «Деньги» не вернулись, кошельки в карточках,
-//     заглушки «Провайдер недоступен» / «Нет снимков квоты» / «Задать план».
-//  4. Единый диалог: шаг «Как платите» ничего не пишет, шаг «Условия», смена сохранённой
-//     модели с карточки, 409 на плане («модель сохранена, план не записан») и на настройке
-//     («ничего не записали»), «Перечитать» без автоповтора.
-//  5. 403 не-админу: админские блоки скрыты, запросов планов нет.
-//  6. Пустые состояния и частичный отказ: ошибка одного запроса не гасит остальные карточки.
+//  1. Кейс 8 макета (docs/mockups/spend-provider-card-2026-12.md, раздел «План и оплата —
+//     у каждого аккаунта свои»): два аккаунта одного провайдера — у каждого своя дата
+//     оплаты, свой план и своя настройка; правка одной карточки не трогает другую,
+//     409 одного аккаунта не задевает другой.
+//  2. Старый план провайдера (ключ glm) виден на основном аккаунте; второй аккаунт до
+//     настройки — «Модель оплаты не выбрана» и «Настроить оплату».
+//  3. Подпись аккаунта различает заголовок диалога, строку полосы напоминаний и её
+//     aria-label; кошелёк в диалоге второго аккаунта — из его баланса.
+//  4. Заглушки: «Провайдер недоступен.» только для выбывшего провайдера; «Нет карточки
+//     аккаунта…» — для аккаунта без карточки; при двух аккаунтах вместо прогноза по
+//     расходу — «Прогноз по расходу недоступен…».
+//  5. Регрессии: компактный вид и строка сигнала на месте; 360 — одна колонка; обе темы.
 //
-// ЖИВОЙ сервер: роли, планы, настройки оплаты, 409/403 — настоящие API.
+// ЖИВОЙ сервер: планы, настройки оплаты, 409/403 — настоящие API.
 // МОК в браузере: только квоты и балансы (GET /api/usage, GET /api/providers/{key}/usage) —
 // их сервер берёт у провайдеров, а нам нужны детерминированные окна и кошельки.
 //
 // Стенд: worktree фичи, admin/12345 (Development → Auth:DevPassword).
+// ПРОГОН ТРЕБУЕТ ЧИСТОГО СТЕНДА: у настройки оплаты нет ручки удаления, поэтому сбросить
+// её можно только файлом — перед прогоном: rm data-qa/provider-plans.json
+// data-qa/provider-billing.json и перезапуск стенда (appsettings.Local.json задаёт
+// провайдера glm с аккаунтами 2/3/4 и провайдера oldprov).
+//
+// Режим прогона: тест «выбывший провайдер» выполняется, только если провайдера oldprov
+// нет в каталоге /api/models (то есть он выбыл из конфига) — стенд на два прогона:
+// A — oldprov ещё в каталоге (текста «Провайдер недоступен.» быть НЕ должно),
+// B — oldprov выбыл (текст «Провайдер недоступен.» обязателен).
 
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
 import { api, collectConsoleErrors, type Api } from './helpers';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const BASE = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:5545';
-const SHOTS = path.join('.cc-attachments', 'qa-spend-provider-card', 'shots');
+const BASE = process.env.PLAYWRIGHT_BASE_URL || 'http://127.0.0.1:5500';
+const SHOTS = path.join('.cc-attachments', 'qa-spend-account-billing', 'shots');
 fs.mkdirSync(SHOTS, { recursive: true });
 
 const USER = process.env.E2E_USER || 'admin';
 const PASS = process.env.E2E_PASS || '12345';
-const NON_ADMIN = 'qa-plain-user';
-const NON_ADMIN_PASS = 'qa-plain-12345';
+
+// Ключи аккаунтов провайдера glm и подписи из реестра
+const MAIN = 'glm';               // основной аккаунт (ключ = ключ провайдера)
+const SECOND = 'glm#2';           // второй аккаунт, рабочий
+const PAUSED = 'glm#3';           // объявленный, но на паузе: карточки в сетке нет
+const RESERVE = 'glm#4';          // рабочий, настройки оплаты нет никогда
+const GONE = 'oldprov';           // провайдер без баланса; в прогоне B — выбывший
+
+const MAIN_LABEL = 'z.ai';
+const SECOND_LABEL = 'ночные задачи';
+const RESERVE_LABEL = 'резерв';
+const PAUSED_LABEL = 'пауза';
+const GONE_LABEL = 'Старый провайдер';
+
+const DATE_MAIN = '2026-12-18';   // 18-е — план основного аккаунта
+const DATE_SECOND = '2026-12-25'; // 25-е — план второго аккаунта
+const AMOUNT_MAIN = 30;
+const AMOUNT_SECOND = 45;
+
+const HINT_NO_CARD = 'Нет карточки аккаунта — по нему не пришли окна и баланс. План сохранён: дату и сумму оплаты показываем.';
+const HINT_GONE = 'Провайдер недоступен.';
+const HINT_MODEL = 'Модель оплаты не выбрана — не знаем, когда платить и сколько осталось.';
+const HINT_SPEND = 'Прогноз по расходу недоступен: расход ведётся по провайдеру, а не по аккаунту.';
 
 // Известный стендовой шум: внешние сервисы без ключей, прерванный запрос часовой зоны.
 const KNOWN_CONSOLE = [
   /\/api\/yandex\/account/,
   /ERR_ABORTED.*\/api\/auth\/timezone/,
   /Failed to load resource.*(500|502|503)/,
+  /Failed to load resource: net::ERR_FAILED/,
+  // Оборванный динамический импорт — следствие перезагрузки страницы в тесте
+  // (обход пустой загрузки на стенде), не поведение фичи.
+  /Failed to fetch dynamically imported module/,
+  /fonts\.googleapis\.com/,
   /ERR_NETWORK_CHANGED/,
   /ERR_ABORTED/,
 ];
@@ -47,222 +82,245 @@ let request: APIRequestContext;
 let client: Api;
 let token: string;
 
-test.setTimeout(180_000);
+test.setTimeout(240_000);
 test.describe.configure({ mode: 'serial' });
 
 // ---------- даты ----------
 
-function iso(days: number): string {
-  return new Date(Date.now() + days * 24 * 3600 * 1000).toISOString().slice(0, 10);
-}
 function isoFull(days: number): string {
   return new Date(Date.now() + days * 24 * 3600 * 1000).toISOString();
+}
+function isoDate(days: number): string {
+  return new Date(Date.now() + days * 24 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
 // ---------- вход ----------
 
 async function loginAs(page: Page, username: string, password: string, role: string | null) {
+  // Блокируем внешние домены ДО первой загрузки: без сети наружу Chromium роняет
+  // локальные модули с ERR_NETWORK_CHANGED и страница остаётся пустой.
+  await blockExternal(page);
   const r = await request.post('/api/auth/login', { data: { username, password } });
   expect(r.ok(), `вход ${username} (${r.status()})`).toBeTruthy();
   const t = (await r.json()).token as string;
-  await page.goto(`${BASE}/#/home`);
-  await page.evaluate(async ({ t, role }) => {
+  const me = await client.get<{ userId?: string; role?: string }>('/api/auth/me');
+  // Токен, владелец и роль ставим ДО загрузки приложения: перезагрузка после установки
+  // токена рвёт динамические импорты («Failed to fetch dynamically imported module»).
+  await page.context().addInitScript(({ t, userId, role }: { t: string; userId: string; role: string | null }) => {
     localStorage.setItem('cc_token', t);
-    const me = await fetch('/api/auth/me', { headers: { Authorization: `Bearer ${t}` } });
-    const m = await me.json() as { userId?: string; role?: string };
-    localStorage.setItem('cc_user_id', m.userId || '');
-    const effectiveRole = role ?? m.role;
-    if (effectiveRole) localStorage.setItem('cc_role', effectiveRole);
-  }, { t, role });
-  await page.reload();
-  await expect(page.locator('#root')).not.toBeEmpty();
+    if (userId) localStorage.setItem('cc_user_id', userId);
+    if (role) localStorage.setItem('cc_role', role);
+  }, { t, userId: me.userId ?? '', role: role ?? me.role ?? null });
+  await page.goto(`${BASE}/?qa=${++navSeq}#/home`);
+  try {
+    await expect(page.locator('#root')).not.toBeEmpty({ timeout: 15_000 });
+  } catch {
+    // Первая загрузка в браузере иногда остаётся пустой (модули отдаёт service worker
+    // предыдущей загрузки) — перезагрузка это лечит.
+    await page.goto(`${BASE}/?qa=${++navSeq}#/home`);
+    await expect(page.locator('#root')).not.toBeEmpty({ timeout: 30_000 });
+  }
+  try {
+    await expect(page.locator('#root')).not.toBeEmpty({ timeout: 30_000 });
+  } catch (e) {
+    const noise: string[] = [];
+    page.on('console', m => { if (m.type() === 'error') noise.push('[console] ' + m.text().slice(0, 160)); });
+    page.on('pageerror', pe => noise.push('[pageerror] ' + String(pe).slice(0, 160)));
+    page.on('requestfailed', rq => noise.push('[reqfail] ' + rq.url().slice(0, 100) + ' :: ' + (rq.failure()?.errorText || '')));
+    await page.goto(`${BASE}/?probe=${Date.now()}#/home`);
+    await page.waitForTimeout(4000);
+    console.log('ПУСТОЙ #root. Повторная загрузка дала:', (await page.locator('#root').innerText()).length, 'символов');
+    console.log(noise.slice(0, 12).join('\n'));
+    throw e;
+  }
 }
 
 // ---------- мок квот и балансов ----------
 
-interface World {
-  usageSubscriptions: Record<string, unknown> | null; // null — снимков подписок нет
-  balances: Record<string, unknown>;                   // providerKey → balance
-  failProviders?: string[];                           // ключи, чей /usage отдаёт 500
-  failUsage?: boolean;
-}
-
-function usagePayload(world: World) {
-  return {
-    snapshots: [],
-    subscriptions: world.usageSubscriptions ?? {},
-    rotationThreshold: 0.8,
-    weeklyThreshold: 0.95,
-  };
-}
-
-async function mockWorld(page: Page, world: World) {
-  await page.route(/\/api\/usage(\?.*)?$/, async route => {
-    if (world.failUsage) {
-      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'boom' }) });
-      return;
-    }
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(usagePayload(world)) });
-  });
-  await page.route(/\/api\/providers\/([^/]+)\/usage/, async route => {
-    const key = route.request().url().match(/\/api\/providers\/([^/]+)\/usage/)![1];
-    if ((world.failProviders ?? []).includes(key)) {
-      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'boom' }) });
-      return;
-    }
-    const balance = world.balances[key] ?? null;
-    await route.fulfill({
-      status: 200, contentType: 'application/json',
-      body: JSON.stringify({ balance, snapshots: [] }),
-    });
-  });
-}
-
-// Квотный провайдер: два окна в процентах (значение — остаток, как отдаёт GLM).
-function quotaBalance(usedPctFiveHour: number, usedPctWeek: number) {
-  return {
-    available: true, currency: '%', totalBalance: '', asOf: isoFull(0),
-    windows: [
-      { label: '5 часов', value: String(100 - usedPctFiveHour), resetsAt: isoFull(0.2), unit: 'percent' },
-      { label: 'Неделя', value: String(100 - usedPctWeek), resetsAt: isoFull(5), unit: 'percent' },
-    ],
-  };
-}
-// Денежный провайдер: кошелёк.
 function moneyBalance(total: string) {
   return { available: true, currency: 'USD', totalBalance: total, asOf: isoFull(0), keyLimit: { remaining: 10, total: 20 } };
 }
 
-const WORLD: World = {
-  usageSubscriptions: {
-    claude: {
-      name: 'QA Claude',
-      snapshots: [
-        { timestamp: isoFull(0), limitType: 'five_hour', utilization: 0.68, resetsAt: isoFull(0.2) },
-        { timestamp: isoFull(0), limitType: 'seven_day', utilization: 0.93, resetsAt: isoFull(5) },
-      ],
-    },
-  },
-  balances: {
-    qa: quotaBalance(68, 93),
-    wallet: moneyBalance('128.40'),
-    wallet2: moneyBalance('15.00'),
-    wallet3: moneyBalance('7.25'),
-  },
+// Баланс — по КЛЮЧУ АККАУНТА: у второго аккаунта свой кошелёк.
+const BALANCES: Record<string, unknown> = {
+  [MAIN]: moneyBalance('128.40'),
+  [SECOND]: moneyBalance('42.10'),
+  [RESERVE]: moneyBalance('7.00'),
 };
 
-// ---------- карточка провайдера ----------
-
-function card(page: Page, name: string) {
-  return page.getByRole('button', { name: new RegExp(name) }).first().locator('..');
+// Внешние домены (шрифты Google и прочее) блокируем: без сети наружу Chromium роняет
+// локальные запросы с ERR_NETWORK_CHANGED — страница остаётся пустой. Это шум стенда,
+// а не поведение фичи.
+async function blockExternal(page: Page) {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, route => route.abort());
 }
 
-// Кнопка внутри карточки, чьё имя (текст карточки начинается с него) — cardText:
-// у карточек одного типа одинаковые подписи («Изменить план» есть и у подписки Claude,
-// и у провайдера). Имя карточки — первый текст в корне карточки, поэтому правило
-// «text карточки начинается с имени» отличает карточку от общей сетки.
-async function buttonInCard(page: Page, buttonName: string, cardText: string) {
-  const idx = await page.evaluate(({ buttonName, cardText }) => {
-    const btns = Array.from(document.querySelectorAll('button'))
-      .filter(b => (b.textContent ?? '').trim() === buttonName);
-    return btns.findIndex(b => {
-      let el: HTMLElement | null = b;
-      for (let i = 0; i < 12 && el; i++) {
-        if ((el.textContent ?? '').trimStart().startsWith(cardText)) return true;
-        el = el.parentElement;
-      }
-      return false;
+async function mockWorld(page: Page) {
+  await page.route(/\/api\/usage(\?.*)?$/, route => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ snapshots: [], subscriptions: {}, rotationThreshold: 0.8, weeklyThreshold: 0.95 }),
+  }));
+  await page.route(/\/api\/providers\/([^/]+)\/usage/, route => {
+    // Ключ аккаунта приходит закодированным: «glm#2» → «glm%232»
+    const raw = route.request().url().match(/\/api\/providers\/([^/]+)\/usage/)![1];
+    const key = decodeURIComponent(raw);
+    return route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ balance: BALANCES[key] ?? null, snapshots: [] }),
     });
-  }, { buttonName, cardText });
-  expect(idx, `кнопка «${buttonName}» в карточке «${cardText}»`).toBeGreaterThanOrEqual(0);
-  return page.getByRole('button', { name: buttonName, exact: true }).nth(idx);
+  });
 }
 
-// Диалог настройки оплаты: карточка модалки с заголовком «Оплата · …»
-// (в сетке та же строка есть в карточках, поэтому фильтр — по заголовку-заголовку).
-function paymentDialog(page: Page) {
-  // Заголовок диалога — «Оплата · <провайдер>»; заголовки карточек сетки — «Оплата ·
-  // подписка/по расходу», их отсекаем префиксом «QA-» (имена стендовых провайдеров).
-  return page.locator('.cc-modal-card, .cc-sheet-card')
-    .filter({ has: page.getByRole('heading', { name: /^Оплата · QA-/ }) })
-    .first();
+// ---------- карточки ----------
+
+// Полная (развёрнутая) карточка аккаунта: ближайший div-предок имени, в котором есть
+// секция оплаты. Свёрнутая секции оплаты не содержит — для неё отдельный хелпер.
+// Имя аккаунта встречается ещё и в списке «Все провайдеры» внизу раздела — его
+// предки (полотно страницы) отсекаем, иначе локатор находит несколько элементов.
+function cardFull(page: Page, label: string) {
+  return page.locator(`xpath=//*[@role="button"][contains(., "Оплата")][.//span[normalize-space()="${label}"]]`).first();
+}
+// Свёрнутая карточка: ближайший div-предок имени, в котором есть кнопка (шапка-разворот).
+function cardCompact(page: Page, label: string) {
+  return page.locator(`xpath=//button[.//span[normalize-space()="${label}"]]`).first();
 }
 
+// Хэш-SPA: смена адреса без смены hash не перезагружает страницу, а перезагрузка
+// (reload) рвёт динамические импорты. Поэтому — полная загрузка с новым query.
+let navSeq = 0;
 async function openSpendTab(page: Page) {
-  await page.goto(`${BASE}/#/models`);
+  await page.goto(`${BASE}/?qa=${++navSeq}#/models`);
   const tabBtn = page.getByRole('button', { name: 'Расход', exact: true });
-  await expect(tabBtn.first()).toBeVisible({ timeout: 30_000 });
+  // Вторая загрузка в этом браузере иногда остаётся пустой (модули отдаёт service worker
+  // предыдущей загрузки) — одна перезагрузка это лечит.
+  try {
+    await expect(tabBtn.first()).toBeVisible({ timeout: 15_000 });
+  } catch {
+    await page.goto(`${BASE}/?qa=${++navSeq}#/models`);
+    await expect(tabBtn.first()).toBeVisible({ timeout: 30_000 });
+  }
+  try {
+    await expect(tabBtn.first()).toBeVisible({ timeout: 30_000 });
+  } catch (e) {
+    // Диагностика: что вообще открылось на странице и какие ошибки шли при загрузке.
+    const noise: string[] = [];
+    page.on('console', m => { if (m.type() === 'error') noise.push('[console] ' + m.text().slice(0, 140)); });
+    page.on('pageerror', pe => noise.push('[pageerror] ' + String(pe).slice(0, 140)));
+    page.on('requestfailed', rq => noise.push('[reqfail] ' + rq.url().slice(0, 90) + ' :: ' + (rq.failure()?.errorText || '')));
+    await page.goto(`${BASE}/?probe=${Date.now()}#/models`);
+    await page.waitForTimeout(4000);
+    console.log('СТРАНИЦА БЕЗ ВКЛАДКИ «Расход». Повтор: root =',
+      (await page.locator('#root').innerText()).length, 'символов');
+    console.log(noise.slice(0, 10).join('\n'));
+    await page.screenshot({ path: path.join(SHOTS, 'debug-no-spend-tab.png'), fullPage: false });
+    throw e;
+  }
   await tabBtn.first().click();
   await expect(page.getByText('Квоты подписок · израсходовано', { exact: true })).toBeVisible({ timeout: 30_000 });
 }
 
-// ---------- посев состояния (живой сервер) ----------
-
-async function billingRow(key: string) {
-  const slice = await client.get<{ providers: Array<{ key: string; model: string | null; updatedAt: string | null }> }>('/api/usage/provider-billing');
-  return slice.providers.find(p => p.key === key) ?? null;
+// Режим вкладки «Развёрнуто»: кнопки действий и секция оплаты видны в карточке.
+async function expandAll(page: Page) {
+  const btn = page.getByRole('button', { name: 'Развёрнуто', exact: true });
+  if (await btn.count() > 0 && await btn.first().isVisible()) await btn.first().click();
+  await page.waitForTimeout(800);
+  // Развёрнутая карточка обязана показывать секцию оплаты — иначе дальше идти нечего.
+  const card = cardFull(page, MAIN_LABEL);
+  try {
+    await expect(card).toBeVisible({ timeout: 20_000 });
+  } catch (e) {
+    console.log('РАЗВОРОТ НЕ СРАБОТАЛ: кнопок «Развёрнуто»:', await btn.count(),
+      '«Компактно»:', await page.getByRole('button', { name: 'Компактно', exact: true }).count(),
+      'карточек в сетке:', await page.locator('.cc-modal-card').count());
+    await page.screenshot({ path: path.join(SHOTS, 'debug-expand.png'), fullPage: false });
+    throw e;
+  }
 }
 
+// Диалог настройки оплаты: заголовок «Оплата · <подпись аккаунта>».
+function paymentDialog(page: Page, label: string) {
+  return page.locator('.cc-modal-card, .cc-sheet-card')
+    .filter({ has: page.getByRole('heading', { name: `Оплата · ${label}` }) })
+    .first();
+}
+
+// Текст карточки-заглушки по имени аккаунта: ближайший предок, в котором есть и имя,
+// и текст заглушки.
+async function placeholderText(page: Page, label: string): Promise<string | null> {
+  return page.evaluate((label) => {
+    const starts = ['Нет карточки аккаунта', 'Провайдер недоступен'];
+    const hints = Array.from(document.querySelectorAll('div')).filter(d => {
+      const t = (d.textContent || '').trim();
+      return starts.some(s => t.startsWith(s));
+    });
+    for (const h of hints) {
+      let el: HTMLElement | null = h;
+      for (let i = 0; i < 12 && el; i++) {
+        const t = el.textContent || '';
+        if (t.includes(label) && starts.some(s => t.includes(s))) return t;
+        el = el.parentElement;
+      }
+    }
+    return null;
+  }, label);
+}
+
+// ---------- посев состояния (живой сервер) ----------
+
+interface BillingRow { key: string; model: string | null; updatedAt: string | null; accountLabel: string; providerKey: string; }
+interface PlanRow { kind: string; key: string; updatedAt?: string | null; modelVersion?: string | null; }
+
+async function billingSlice(): Promise<BillingRow[]> {
+  const slice = await client.get<{ providers: BillingRow[] }>('/api/usage/provider-billing');
+  return slice.providers;
+}
+async function billingRow(key: string) {
+  return (await billingSlice()).find(p => p.key === key) ?? null;
+}
+
+// Выбор модели оплаты: правка требует текущей версии записи, иначе 409 billing_conflict.
 async function setModel(key: string, model: 'subscription' | 'usage'): Promise<string | null> {
-  // Правка записи требует её версию: без неё сервер отвечает 409 billing_conflict.
   const row = await billingRow(key);
-  const slice = await client.put<{ providers: Array<{ key: string; updatedAt: string | null }> }>(
-    `/api/usage/provider-billing/${key}`, { model, updatedAt: row?.updatedAt ?? null });
+  const slice = await client.put<{ providers: BillingRow[] }>(
+    `/api/usage/provider-billing/${encodeURIComponent(key)}`, { model, updatedAt: row?.updatedAt ?? null });
   return slice.providers.find(p => p.key === key)?.updatedAt ?? null;
 }
 
-async function putPlan(kind: 'provider' | 'subscription', key: string, body: Record<string, unknown>, modelUpdatedAt: string | null = null) {
-  // План с тем же ключом и без updatedAt — 409: перед созданием ключ освобождаем.
-  await delPlan(kind, key);
-  await client.put(`/api/usage/plans/${kind}/${key}`, { ...body, modelUpdatedAt });
+async function plansSlice(): Promise<PlanRow[]> {
+  const slice = await client.get<{ plans: PlanRow[] }>('/api/usage/plans');
+  return slice.plans;
 }
 
-async function delPlan(kind: 'provider' | 'subscription', key: string) {
-  // Удаление требует версию плана: без неё сервер отвечает 409 plan_conflict.
-  const plans = await client.get<{ plans: Array<{ kind: string; key: string; updatedAt?: string | null; modelVersion?: string | null }> }>('/api/usage/plans');
-  const p = plans.plans.find(x => x.kind === kind && x.key === key);
-  const res = await request.fetch(`/api/usage/plans/${kind}/${key}`, {
+async function delPlan(key: string) {
+  const p = (await plansSlice()).find(x => x.kind === 'provider' && x.key === key);
+  const res = await request.fetch(`/api/usage/plans/provider/${encodeURIComponent(key)}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
     data: p ? { updatedAt: p.updatedAt ?? null, modelUpdatedAt: p.modelVersion ?? null } : undefined,
   }).catch(() => null);
   if (res && res.status() >= 400 && res.status() !== 404) {
-    console.log(`УДАЛЕНИЕ ПЛАНА ${kind}/${key} → ${res.status()} ${await res.text()}`);
+    console.log(`УДАЛЕНИЕ ПЛАНА ${key} → ${res.status()} ${await res.text()}`);
   }
 }
 
-async function seedWorld() {
-  // Подписка Claude с окнами (кейс 1).
-  await putPlan('subscription', 'claude', {
-    displayName: 'QA Claude', unit: 'quota', currency: null, amount: 100, period: 'month',
-    nextPaymentDate: iso(10), limit: null, remaining: null, autoRenew: true,
-  });
-  // Подписка не-Claude (кейс 2): модель подписки + лимит + ручной остаток.
-  const walletModel = await setModel('wallet', 'subscription');
-  await putPlan('provider', 'wallet', {
-    displayName: 'QA-кошелёк', unit: 'money', currency: 'USD', amount: 200, period: 'month',
-    nextPaymentDate: iso(10), limit: 500, remaining: 420, remainingAsOf: iso(-3), autoRenew: true,
-  }, walletModel);
-  // По расходу (кейс 3) + ручной остаток старше 5 дней (кейс 6).
-  const qaModel = await setModel('qa', 'usage');
-  await putPlan('provider', 'qa', {
-    displayName: 'QA-квоты', unit: 'money', currency: 'USD', amount: null, period: null,
-    nextPaymentDate: null, limit: null, remaining: 120, remainingAsOf: iso(-6), autoRenew: null,
-  }, qaModel);
-  // План без карточки (выбывший ключ) — заглушка «Провайдер недоступен».
-  const glmModel = await setModel('glm', 'subscription');
-  await putPlan('provider', 'glm', {
-    displayName: 'QA-план без карточки', unit: 'money', currency: 'USD', amount: 50, period: 'month',
-    nextPaymentDate: iso(5), limit: null, remaining: null, autoRenew: false,
-  }, glmModel);
-  // Модель оплаты без плана — карточка с «Задать план».
-  await setModel('wallet3', 'subscription');
+// План аккаунта: сначала освобождаем ключ (новый план требует modelUpdatedAt выбранной
+// модели — без модели сервер отвечает billing_model_required).
+async function putPlan(key: string, body: Record<string, unknown>, modelUpdatedAt: string | null) {
+  await delPlan(key);
+  return client.put(`/api/usage/plans/provider/${encodeURIComponent(key)}`, { ...body, modelUpdatedAt });
 }
 
-async function clearWorld() {
-  for (const [kind, key] of [['subscription', 'claude'], ['provider', 'wallet'], ['provider', 'qa'], ['provider', 'glm'], ['subscription', 'nosnap']] as const) {
-    await delPlan(kind, key);
-  }
+function planBody(displayName: string, amount: number, nextPaymentDate: string) {
+  return {
+    displayName, unit: 'money', currency: 'USD', amount, period: 'month',
+    nextPaymentDate, limit: null, remaining: null, autoRenew: true,
+  };
+}
+
+// Каталог провайдеров: есть ли провайдер в реестре (по нему решаем «выбыл ли он»).
+async function providerKeys(): Promise<string[]> {
+  const models = await client.get<{ providers: Record<string, unknown> }>('/api/models');
+  return Object.keys(models.providers);
 }
 
 test.beforeAll(async ({ playwright, baseURL }) => {
@@ -271,47 +329,60 @@ test.beforeAll(async ({ playwright, baseURL }) => {
   expect(r.ok(), `вход ${USER} (${r.status()})`).toBeTruthy();
   token = (await r.json()).token as string;
   client = api(request, token);
-
-  const users = await client.get<Array<{ username: string }>>('/api/users');
-  if (!users.some(u => u.username === NON_ADMIN)) {
-    await client.post('/api/users', { username: NON_ADMIN, password: NON_ADMIN_PASS, role: 'user' });
-  }
 });
 
 test.afterAll(async () => {
-  await clearWorld();
-  const users = await client.get<Array<{ id: string; username: string }>>('/api/users').catch(() => []);
-  const plain = users.find(u => u.username === NON_ADMIN);
-  if (plain) await client.del(`/api/users/${plain.id}`).catch(() => {});
+  // План выбывшего провайдера (GONE) НЕ убираем: он нужен следующему прогону —
+  // когда провайдера уберут из конфига, план на диске останется и даст заглушку
+  // «Провайдер недоступен.». Завести его заново после выбытия уже нельзя
+  // (сервер отвечает billing_unknown_key).
+  for (const key of [MAIN, SECOND, PAUSED, RESERVE]) await delPlan(key);
   await request?.dispose();
 });
 
 // ============================================================ 1
 
-test('1. Кейсы 1–3: подписка Claude, подписка не-Claude и по расходу — на одной сетке', async ({ page }) => {
+test('1. Старый план провайдера виден на основном аккаунте; второй до настройки — «Модель оплаты не выбрана»', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  await seedWorld();
+  // Старый план провайдера: ключ провайдера, без аккаунтного суффикса.
+  const mainModel = await setModel(MAIN, 'subscription');
+  await putPlan(MAIN, planBody(MAIN_LABEL, AMOUNT_MAIN, DATE_MAIN), mainModel);
+  await delPlan(SECOND);
+
   await loginAs(page, USER, PASS, 'admin');
-  await mockWorld(page, WORLD);
+  await blockExternal(page);
+  await mockWorld(page);
   await openSpendTab(page);
+  await expandAll(page);
 
-  // Кейс 1 — подписка Claude с окнами: карточка, окна, секция оплаты с датой и суммой.
-  const claude = card(page, 'QA Claude');
-  await expect(claude).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText('QA Claude', { exact: true }).first()).toBeVisible();
-  // Окна квоты подписки — в развёрнутой карточке.
-  await page.getByRole('button', { name: 'Развёрнуто', exact: true }).click();
-  await expect(page.getByText('Оплата · подписка', { exact: false }).first()).toBeVisible({ timeout: 20_000 });
+  // Основной аккаунт: свой план — дата 18 дек и сумма 30 $.
+  const main = cardFull(page, MAIN_LABEL);
+  await expect(main).toBeVisible({ timeout: 30_000 });
+  await expect(main.getByText('18 дек.', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(main.getByText(/^30\s*\$/)).toBeVisible();
 
-  // Кейс 2 — подписка не-Claude: дата оплаты, сумма, «X из лимита».
-  await expect(page.getByText(/Оплата · подписка/).first()).toBeVisible();
-  await expect(page.getByText('QA-кошелёк', { exact: true }).first()).toBeVisible();
+  // Второй аккаунт: настройки оплаты нет — «Модель оплаты не выбрана» и «Настроить оплату».
+  // Настройку оплаты сбросить нельзя (ручки удаления нет), поэтому на повторном прогоне
+  // без чистого стенда второй аккаунт уже настроен — тогда проверку «до настройки»
+  // выполняет третий аккаунт, который настройки не имеет никогда.
+  const secondRow = await billingRow(SECOND);
+  const second = cardFull(page, SECOND_LABEL);
+  await expect(second).toBeVisible({ timeout: 20_000 });
+  if (secondRow?.model == null) {
+    await expect(second.getByText(HINT_MODEL, { exact: true })).toBeVisible({ timeout: 20_000 });
+    await expect(second.getByRole('button', { name: 'Настроить оплату', exact: true })).toBeVisible();
+    // Чужой план в карточке второго аккаунта не показывается.
+    await expect(second.getByText('18 дек.', { exact: true })).toHaveCount(0);
+  } else {
+    console.log(`ВТОРОЙ АККАУНТ УЖЕ НАСТРОЕН (модель ${secondRow.model}) — проверка «до настройки» идёт по аккаунту «резерв»`);
+  }
 
-  // Кейс 3 — по расходу: остаток и источник.
-  await expect(page.getByText('Оплата · по расходу', { exact: false }).first()).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText(/Остаток/).first()).toBeVisible();
+  // Тот же случай на третьем аккаунте без настройки (устойчивая проверка при повторах).
+  const reserve = cardFull(page, RESERVE_LABEL);
+  await expect(reserve.getByText(HINT_MODEL, { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(reserve.getByRole('button', { name: 'Настроить оплату', exact: true })).toBeVisible();
 
-  await page.screenshot({ path: path.join(SHOTS, '01-cases-1-3-expanded.png'), fullPage: false });
+  await page.screenshot({ path: path.join(SHOTS, '01-1280-light.png'), fullPage: false });
 
   const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
   expect(real, 'консоль без неизвестных ошибок').toEqual([]);
@@ -319,44 +390,35 @@ test('1. Кейсы 1–3: подписка Claude, подписка не-Claude
 
 // ============================================================ 2
 
-test('2. Компактный режим по умолчанию: полоски, сигнал, разворот, «Свернуть», запоминание', async ({ page }) => {
+test('2. Две подписки: 18-е в первой карточке, 25-е — во второй', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  await seedWorld();
+  // Второй аккаунт настраиваем отдельно: своя модель, свой план, своя дата.
+  const secondModel = await setModel(SECOND, 'subscription');
+  await putPlan(SECOND, planBody(MAIN_LABEL, AMOUNT_SECOND, DATE_SECOND), secondModel);
+
   await loginAs(page, USER, PASS, 'admin');
-  await mockWorld(page, WORLD);
+  await blockExternal(page);
+  await mockWorld(page);
   await openSpendTab(page);
+  await expandAll(page);
 
-  // По умолчанию — компактно: полосок не больше двух на карточку.
-  const qa = card(page, 'QA-квоты');
-  await expect(qa).toBeVisible({ timeout: 30_000 });
-  const bars = qa.getByRole('progressbar');
-  expect(await bars.count(), 'полосок в свёрнутой карточке не больше двух').toBeLessThanOrEqual(2);
+  const main = cardFull(page, MAIN_LABEL);
+  const second = cardFull(page, SECOND_LABEL);
+  await expect(main).toBeVisible({ timeout: 30_000 });
+  await expect(second).toBeVisible({ timeout: 30_000 });
 
-  // Строка сигнала: ручной остаток старше 5 дней.
-  await expect(page.getByText('Ручной остаток не обновлялся 5 дней', { exact: true })).toBeVisible({ timeout: 20_000 });
+  // Каждая дата — в своей карточке.
+  await expect(main.getByText('18 дек.', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(second.getByText('25 дек.', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(main.getByText('25 дек.', { exact: true })).toHaveCount(0);
+  await expect(second.getByText('18 дек.', { exact: true })).toHaveCount(0);
 
-  // Риска темпа на полоске лимита: «сколько прошло периода» (сервер присылает процент).
-  const walletBars = card(page, 'QA-кошелёк').getByRole('progressbar');
-  await expect(walletBars.first()).toHaveAttribute('aria-label', /прошло \d+% периода/, { timeout: 20_000 });
+  // Суммы — тоже свои: 30 $ у первого, 45 $ у второго.
+  await expect(main.getByText(/^30\s*\$/)).toBeVisible();
+  await expect(second.getByText(/^45\s*\$/)).toBeVisible();
+  await expect(main.getByText(/^45\s*\$/)).toHaveCount(0);
 
-  // Разворот: шапка — кнопка с aria-expanded=false, после разворота — «Свернуть».
-  await qa.getByRole('button', { name: /QA-квоты/ }).first().click();
-  await expect(page.getByRole('button', { name: 'Свернуть', exact: false }).first()).toBeVisible({ timeout: 20_000 });
-  await page.screenshot({ path: path.join(SHOTS, '02-compact-expanded-card.png') });
-
-  // Режим вкладки запоминается: развёрнутый режим переживает перезагрузку.
-  await page.getByRole('button', { name: 'Развёрнуто', exact: true }).click();
-  await page.reload();
-  await openSpendTab(page);
-  await expect(page.getByRole('button', { name: 'Компактно', exact: true })).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole('button', { name: 'Развёрнуто', exact: true })).toHaveClass(/.*/);
-
-  // Битое значение в localStorage не роняет экран.
-  await page.evaluate(() => localStorage.setItem('spend-cards-mode', 'битое-значение'));
-  await page.reload();
-  await openSpendTab(page);
-  await expect(page.getByText('Квоты подписок · израсходовано', { exact: true })).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText('QA-квоты', { exact: true }).first()).toBeVisible();
+  await page.screenshot({ path: path.join(SHOTS, '02-1280-light-two-accounts.png'), fullPage: false });
 
   const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
   expect(real, 'консоль без неизвестных ошибок').toEqual([]);
@@ -364,117 +426,142 @@ test('2. Компактный режим по умолчанию: полоски
 
 // ============================================================ 3
 
-test('3. Сетка без полос: «Планы провайдеров» и «Деньги» не вернулись, заглушки на месте', async ({ page }) => {
+test('3. Правка плана второго аккаунта не трогает первый; 409 одного аккаунта не задевает другой', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  await seedWorld();
+  const before = await client.get<{ plans: Array<Record<string, unknown>> }>('/api/usage/plans');
+  const mainBefore = before.plans.find(p => p.key === MAIN)!;
+  const secondBefore = before.plans.find(p => p.key === SECOND)!;
+  expect(mainBefore, 'план основного аккаунта есть').toBeTruthy();
+  expect(secondBefore, 'план второго аккаунта есть').toBeTruthy();
+
+  // Правка плана второго аккаунта — свежая версия. Настройку оплаты НЕ трогаем: её
+  // перезапись двигает версию модели, и план с её прежней версией получил бы 409.
+  const res = await request.put(`/api/usage/plans/provider/${encodeURIComponent(SECOND)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      ...planBody(MAIN_LABEL, 60, '2026-12-26'),
+      updatedAt: secondBefore.updatedAt ?? null,
+      modelUpdatedAt: secondBefore.modelVersion ?? null,
+    },
+  });
+  expect(res.ok(), `правка плана второго аккаунта (${res.status()})`).toBeTruthy();
+
+  const after = await client.get<{ plans: Array<Record<string, unknown>> }>('/api/usage/plans');
+  const mainAfter = after.plans.find(p => p.key === MAIN)!;
+  const secondAfter = after.plans.find(p => p.key === SECOND)!;
+  // План основного аккаунта не изменился: ни дата, ни сумма, ни updatedAt.
+  expect(mainAfter.nextPaymentDate, 'дата первого не изменилась').toBe(mainBefore.nextPaymentDate);
+  expect(mainAfter.amount, 'сумма первого не изменилась').toBe(mainBefore.amount);
+  expect(mainAfter.updatedAt, 'updatedAt первого не изменился').toBe(mainBefore.updatedAt);
+  // План второго — изменился.
+  expect(secondAfter.nextPaymentDate).toBe('2026-12-26');
+  expect(secondAfter.amount).toBe(60);
+
+  // 409 на плане второго аккаунта (устаревшая версия) — и первый аккаунт не тронут.
+  const conflict = await request.put(`/api/usage/plans/provider/${encodeURIComponent(SECOND)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: {
+      ...planBody(MAIN_LABEL, 99, '2026-12-27'),
+      updatedAt: secondBefore.updatedAt ?? null,
+      modelUpdatedAt: secondBefore.modelVersion ?? null,
+    },
+  });
+  expect(conflict.status(), 'устаревшая версия плана — конфликт').toBe(409);
+  const afterConflict = await client.get<{ plans: Array<Record<string, unknown>> }>('/api/usage/plans');
+  expect(afterConflict.plans.find(p => p.key === MAIN)!.updatedAt, 'первый аккаунт не тронут').toBe(mainBefore.updatedAt);
+  expect(afterConflict.plans.find(p => p.key === SECOND)!.amount, 'второй — без записи').toBe(60);
+
+  // 409 на настройке второго аккаунта — настройка первого не тронута.
+  const mainBillingBefore = await billingRow(MAIN);
+  const conflict2 = await request.put(`/api/usage/provider-billing/${encodeURIComponent(SECOND)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { model: 'usage', updatedAt: '2020-01-01T00:00:00Z' },
+  });
+  expect(conflict2.status(), 'устаревшая версия настройки — конфликт').toBe(409);
+  const billingAfter = await billingSlice();
+  expect(billingAfter.find(p => p.key === MAIN)!.updatedAt, 'настройка первого не тронута').toBe(mainBillingBefore?.updatedAt);
+  expect(billingAfter.find(p => p.key === SECOND)!.model, 'настройка второго не переписана').toBe('subscription');
+
   await loginAs(page, USER, PASS, 'admin');
-  // Подписок в снимке usage нет — план подписки без карточки = заглушка «Нет снимков квоты».
-  await mockWorld(page, { ...WORLD, usageSubscriptions: null });
+  await blockExternal(page);
+  await mockWorld(page);
   await openSpendTab(page);
+  await expandAll(page);
+  // В карточке второго аккаунта — новая дата и сумма; в первой — прежние.
+  await expect(cardFull(page, SECOND_LABEL).getByText('26 дек.', { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(cardFull(page, MAIN_LABEL).getByText('18 дек.', { exact: true })).toBeVisible({ timeout: 20_000 });
 
-  // Полос «Планы провайдеров» и «Деньги» в сетке нет.
-  await expect(page.getByText('Планы провайдеров', { exact: true })).toHaveCount(0);
-  await expect(page.getByText('Деньги', { exact: true })).toHaveCount(0);
-
-  // Заглушки видны в развёрнутом виде (в свёрнутом подсказки заглушек нет — дефект, отдельный пункт).
-  await page.getByRole('button', { name: 'Развёрнуто', exact: true }).click();
-  await expect(page.getByText('Провайдер недоступен.', { exact: true })).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByText('Нет снимков квоты.', { exact: true })).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByRole('button', { name: 'Задать план', exact: true }).first()).toBeVisible({ timeout: 20_000 });
-
-  // Кошелёк — в карточке, а не отдельной полосой.
-  await expect(page.getByText('Кошелёк провайдера', { exact: false }).first()).toBeVisible({ timeout: 20_000 });
-
-  await page.screenshot({ path: path.join(SHOTS, '03-grid-placeholders.png'), fullPage: false });
-
-  const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
+  const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)) && !/409 \(Conflict\)/.test(e));
   expect(real, 'консоль без неизвестных ошибок').toEqual([]);
 });
 
 // ============================================================ 4
 
-test('4. Единый диалог: шаг «Как платите» ничего не пишет, шаг «Условия», смена модели с карточки', async ({ page }) => {
+test('4. Подпись аккаунта различает диалог, полосу напоминаний и aria-label; кошелёк — свой', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  await seedWorld();
+  // Оплата второго аккаунта завтра — строка полосы; у первого дата далеко.
+  const mainModel = await setModel(MAIN, 'subscription');
+  await putPlan(MAIN, planBody(MAIN_LABEL, AMOUNT_MAIN, DATE_MAIN), mainModel);
+  const secondModel = await setModel(SECOND, 'subscription');
+  await putPlan(SECOND, planBody(MAIN_LABEL, AMOUNT_SECOND, isoDate(1)), secondModel);
+
   await loginAs(page, USER, PASS, 'admin');
-  await mockWorld(page, WORLD);
+  await blockExternal(page);
+  await mockWorld(page);
   await openSpendTab(page);
+  await expandAll(page);
 
-  // Вход в настройку с карточки НЕНАСТРОЕННОГО провайдера: «Настроить оплату».
-  await page.getByRole('button', { name: 'Развёрнуто', exact: true }).click();
-  await expect(page.getByText('QA-без настроек', { exact: true }).first()).toBeVisible({ timeout: 20_000 });
-  await (await buttonInCard(page, 'Настроить оплату', 'QA-без настроек')).click();
+  // Полоса напоминаний: одна оплата — описание и aria-label с подписью аккаунта.
+  const bar = page.getByTestId('payment-reminder');
+  await expect(bar).toBeVisible({ timeout: 30_000 });
+  await expect(bar).toContainText(SECOND_LABEL, { timeout: 20_000 });
+  const ariaLabel = await bar.getAttribute('aria-label');
+  expect(ariaLabel ?? '', 'aria-label полосы несёт подпись аккаунта').toContain(SECOND_LABEL);
 
-  const dialog = paymentDialog(page);
-  await expect(dialog).toBeVisible({ timeout: 20_000 });
-  // Шаг 1 и «Далее» выключено, пока режим не выбран.
-  await expect(dialog.getByText('1 · Как платите', { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Далее', exact: true })).toBeDisabled();
-  await expect(dialog.getByText('Выбор ничего не сохраняет', { exact: false })).toBeVisible();
+  // Диалог подтверждения из полосы — та же подпись. На вкладке «Расход» полоса лежит под
+  // модалкой раздела, поэтому диалог подтверждения открываем на обычной странице — но
+  // ПОСЛЕ проверок карточек: повторный переход в раздел «Расход» открывает его не всегда.
+  // Заголовок диалога настройки оплаты — с подписью аккаунта.
+  console.log('КАРТОЧКА SECOND:', (await cardFull(page, SECOND_LABEL).innerText()).slice(0, 400));
+  await cardFull(page, SECOND_LABEL).getByRole('button', { name: 'Изменить план', exact: true }).click();
+  const secondDialog = paymentDialog(page, SECOND_LABEL);
+  await expect(secondDialog).toBeVisible({ timeout: 20_000 });
+  await expect(secondDialog.getByRole('heading', { name: `Оплата · ${SECOND_LABEL}` })).toBeVisible();
+  // В режиме подписки источник остатка не выбирается — радио «Баланс провайдера» тут нет.
+  // Доступность кошелька аккаунта проверяется в режиме «по расходу» (тест 6).
+  await expect(secondDialog.getByRole('radio', { name: /Баланс провайдера/ })).toHaveCount(0);
+  await page.screenshot({ path: path.join(SHOTS, '04-dialog-second-account.png') });
+  // Шаг 2 закрываем через «Назад» на шаг 1 и «Отмена» — на шаге 2 отмены в футере нет.
+  await secondDialog.getByRole('button', { name: 'Назад', exact: true }).click();
+  await secondDialog.getByRole('button', { name: 'Отмена', exact: true }).click();
+  await expect(secondDialog).toBeHidden({ timeout: 20_000 });
 
-  // Выбор режима ничего не пишет: срез настроек не меняется.
-  const before = await client.get<{ providers: Array<{ key: string; model: string | null; updatedAt: string | null }> }>('/api/usage/provider-billing');
-  await dialog.getByRole('radio', { name: /По расходу/ }).click();
-  await page.waitForTimeout(1200);
-  const mid = await client.get<{ providers: Array<{ key: string; model: string | null; updatedAt: string | null }> }>('/api/usage/provider-billing');
-  expect(mid.providers.find(p => p.key === 'wallet2')?.updatedAt, 'настройка не записана на шаге 1')
-    .toBe(before.providers.find(p => p.key === 'wallet2')?.updatedAt);
+  await cardFull(page, MAIN_LABEL).getByRole('button', { name: 'Изменить план', exact: true }).click();
+  const mainDialog = paymentDialog(page, MAIN_LABEL);
+  await expect(mainDialog).toBeVisible({ timeout: 20_000 });
+  await expect(mainDialog.getByRole('heading', { name: `Оплата · ${MAIN_LABEL}` })).toBeVisible();
+  await mainDialog.getByRole('button', { name: 'Назад', exact: true }).click();
+  await mainDialog.getByRole('button', { name: 'Отмена', exact: true }).click();
+  await expect(mainDialog).toBeHidden({ timeout: 20_000 });
 
-  // Шаг 2 — «Условия».
-  await dialog.getByRole('button', { name: 'Далее', exact: true }).click();
-  await expect(dialog.getByText('2 · Условия', { exact: true })).toBeVisible({ timeout: 20_000 });
-  await expect(dialog.getByText('Режим:', { exact: false })).toBeVisible();
-  await page.screenshot({ path: path.join(SHOTS, '04-dialog-step2.png') });
+  // Кошелёк в карточках — из баланса СВОЕГО аккаунта: 128.4 $ у первого, 42.1 $ у второго.
+  await expect(cardFull(page, MAIN_LABEL)).toContainText('128.4', { timeout: 20_000 });
+  await expect(cardFull(page, SECOND_LABEL)).toContainText('42.1', { timeout: 20_000 });
 
-  // Кейс 5 — кошелёк от сервера (D1 исправлен, 022409499): источник «Баланс провайдера»
-  // определяется срезом баланса (кошелёк на карточке), а не сохранённым планом.
-  // У провайдера с кошельком радио доступно, ложной подсказки «Провайдер не отдаёт
-  // баланс» нет, при выборе источника ручные поля и дата фиксации скрыты.
-  const balanceRadio = dialog.getByRole('radio', { name: /Баланс провайдера/ });
-  await expect(balanceRadio, 'D1 исправлен: радио «Баланс провайдера» доступно').toBeEnabled();
-  await expect(dialog.getByText('Провайдер не отдаёт баланс', { exact: false }),
-    'D1 исправлен: ложной подсказки нет').toHaveCount(0);
-  await balanceRadio.click();
-  await expect(dialog.getByLabel('Ручной остаток'),
-    'при источнике «баланс» поле ручного остатка скрыто').toHaveCount(0);
-  await expect(dialog.getByLabel('Дата фиксации остатка'),
-    'при источнике «баланс» дата фиксации скрыта').toHaveCount(0);
-  await page.screenshot({ path: path.join(SHOTS, '04c-dialog-balance-source.png') });
-
-  // Назад на шаг 1 и отмена — настройка не изменилась.
-  await dialog.getByRole('button', { name: 'Сменить', exact: true }).click();
-  await expect(dialog.getByText('1 · Как платите', { exact: true })).toBeVisible();
-  await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
-  await expect(dialog).toBeHidden({ timeout: 20_000 });
-  const after = await client.get<{ providers: Array<{ key: string; model: string | null; updatedAt: string | null }> }>('/api/usage/provider-billing');
-  expect(after.providers.find(p => p.key === 'wallet2')?.model, 'настройка не тронута').toBeNull();
-
-  // Контроль без кошелька (обратная сторона D1): qa — баланс в процентах, денежного
-  // кошелька нет. Радио «Баланс провайдера» недоступно, причина честная.
-  await (await buttonInCard(page, 'Изменить условия', 'QA-квоты')).click();
-  const dialogNoWallet = paymentDialog(page);
-  await expect(dialogNoWallet).toBeVisible({ timeout: 20_000 });
-  await expect(dialogNoWallet.getByRole('radio', { name: /Баланс провайдера/ }),
-    'без кошелька радио «Баланс провайдера» недоступно').toBeDisabled();
-  await expect(dialogNoWallet.getByText('Провайдер не отдаёт баланс — источник недоступен', { exact: false }),
-    'честная причина на месте').toBeVisible();
-  await dialogNoWallet.getByRole('button', { name: 'Назад', exact: true }).click();
-  await dialogNoWallet.getByRole('button', { name: 'Отмена', exact: true }).click();
-  await expect(dialogNoWallet).toBeHidden({ timeout: 20_000 });
-
-  // Смена СОХРАНЁННОЙ модели достижима с карточки настроенного провайдера: диалог
-  // открывается сразу на «Условия», режим меняется кнопкой «Сменить».
-  await (await buttonInCard(page, 'Изменить план', 'QA-кошелёк')).click();
-  const dialog2 = paymentDialog(page);
-  await expect(dialog2).toBeVisible({ timeout: 20_000 });
-  await expect(dialog2.getByText('2 · Условия', { exact: true })).toBeVisible();
-  await expect(dialog2.getByText('Режим: подписка', { exact: false })).toBeVisible();
-  await dialog2.getByRole('button', { name: 'Сменить', exact: true }).click();
-  await expect(dialog2.getByText('1 · Как платите', { exact: true })).toBeVisible();
-  // «Что изменится» — при смене сохранённого режима.
-  await dialog2.getByRole('radio', { name: /По расходу/ }).click();
-  await expect(dialog2.getByText('Что изменится', { exact: true })).toBeVisible();
-  await page.screenshot({ path: path.join(SHOTS, '04b-dialog-change-mode.png') });
+  // Диалог подтверждения из полосы — та же подпись. На вкладке «Расход» полоса лежит под
+  // модалкой раздела, поэтому диалог подтверждения открываем на обычной странице.
+  await page.goto(`${BASE}/?qa=${++navSeq}#/home`);
+  const barHome = page.getByTestId('payment-reminder');
+  await expect(barHome).toBeVisible({ timeout: 30_000 });
+  await page.screenshot({ path: path.join(SHOTS, '03-reminder-bar.png'), fullPage: false });
+  await barHome.getByRole('button', { name: /Оплачено/ }).first().click();
+  const confirmDialog = page.locator('.cc-modal-card, .cc-sheet-card').filter({ hasText: 'Отметить оплату?' }).first();
+  await expect(confirmDialog).toBeVisible({ timeout: 20_000 });
+  await expect(confirmDialog).toContainText(SECOND_LABEL);
+  await expect(confirmDialog).toContainText('за период');
+  await page.screenshot({ path: path.join(SHOTS, '03b-reminder-confirm.png'), fullPage: false });
+  await confirmDialog.getByRole('button', { name: /Отмена|Закрыть|Cancel/i }).first().click();
+  await expect(confirmDialog).toBeHidden({ timeout: 20_000 });
 
   const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
   expect(real, 'консоль без неизвестных ошибок').toEqual([]);
@@ -482,152 +569,90 @@ test('4. Единый диалог: шаг «Как платите» ничег�
 
 // ============================================================ 5
 
-test('5. 409 на плане после записи настройки: «модель сохранена, план не записан»', async ({ page }) => {
+test('5. Заглушки: аккаунт без карточки; «Провайдер недоступен.» — только для выбывшего', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  await seedWorld();
+  // План у аккаунта на паузе (карточки в сетке нет).
+  const pausedModel = await setModel(PAUSED, 'subscription');
+  await putPlan(PAUSED, planBody(PAUSED_LABEL, 12, '2026-12-20'), pausedModel);
+
+  const keys = await providerKeys();
+  const goneInCatalog = keys.includes(GONE);
+  if (goneInCatalog) {
+    // Провайдер ещё в каталоге — заводим ему план (дальше он «выбьет»).
+    const goneModel = await setModel(GONE, 'subscription');
+    await putPlan(GONE, planBody(GONE_LABEL, 15, '2026-12-21'), goneModel);
+  }
+
   await loginAs(page, USER, PASS, 'admin');
-  await mockWorld(page, WORLD);
+  await blockExternal(page);
+  await mockWorld(page);
   await openSpendTab(page);
-  await page.getByRole('button', { name: 'Развёрнуто', exact: true }).click();
+  await expandAll(page);
 
-  // Карточка провайдера с сохранённой моделью «подписка» — меняем режим на «по расходу».
-  await (await buttonInCard(page, 'Изменить план', 'QA-кошелёк')).click();
-  const dialog = paymentDialog(page);
-  await expect(dialog).toBeVisible({ timeout: 20_000 });
-  await dialog.getByRole('button', { name: 'Сменить', exact: true }).click();
-  await dialog.getByRole('radio', { name: /По расходу/ }).click();
-  await dialog.getByRole('button', { name: 'Далее', exact: true }).click();
-  await expect(dialog.getByText('2 · Условия', { exact: true })).toBeVisible({ timeout: 20_000 });
+  // Заглушка — карточка пунктиром: её кнопки разворота нет, а имя аккаунта встречается
+  // ещё и в списке провайдеров. Поэтому берём карточку по связке «имя аккаунта + текст
+  // заглушки» прямо из DOM.
+  const pausedText = await placeholderText(page, PAUSED_LABEL);
+  expect(pausedText, `заглушка аккаунта «${PAUSED_LABEL}» есть`).toBeTruthy();
+  expect(pausedText!, 'аккаунт без карточки — свой текст заглушки').toContain(HINT_NO_CARD);
+  expect(pausedText!, 'в заглушке видна дата плана').toContain('20 дек.');
+  expect(pausedText!, 'в заглушке видна сумма плана').toMatch(/12\s*\$/);
 
-  // Источник остатка — вручную.
-  await dialog.getByRole('radio', { name: /Ввести вручную/ }).click();
-  await dialog.getByLabel('Ручной остаток').fill('300');
-  await dialog.getByLabel('Дата фиксации остатка').fill(iso(0));
+  const goneText = await placeholderText(page, GONE_LABEL);
+  expect(goneText, `заглушка провайдера «${GONE_LABEL}» есть`).toBeTruthy();
+  if (goneInCatalog) {
+    // Провайдер ещё в каталоге, но карточки нет — «Провайдер недоступен.» врать не должен.
+    expect(goneText!, 'известный провайдер без карточки — не «Провайдер недоступен»').toContain(HINT_NO_CARD);
+    await expect(page.getByText(HINT_GONE, { exact: true })).toHaveCount(0);
+  } else {
+    // Провайдер выбыл из каталога — только тогда «Провайдер недоступен.».
+    expect(goneText!, 'выбывший провайдер — «Провайдер недоступен.»').toContain(HINT_GONE);
+  }
 
-  // Метка кнопки — по действию: режим меняется.
-  await expect(dialog.getByRole('button', { name: 'Сменить и сохранить', exact: true })).toBeVisible();
+  await page.screenshot({ path: path.join(SHOTS, '05-placeholders.png'), fullPage: false });
 
-  // Пока диалог открыт, план меняют «в другой вкладке» — версия плана устарела.
-  const plans = await client.get<{ plans: Array<{ kind: string; key: string; updatedAt?: string; modelVersion?: string }> }>('/api/usage/plans');
-  const walletPlan = plans.plans.find(p => p.kind === 'provider' && p.key === 'wallet')!;
-  expect(walletPlan, 'план wallet есть').toBeTruthy();
-  const r = await request.put('/api/usage/plans/provider/wallet', {
-    headers: { Authorization: `Bearer ${token}` },
-    data: {
-      displayName: 'QA-кошелёк', unit: 'money', currency: 'USD', amount: 200, period: 'month',
-      nextPaymentDate: iso(10), limit: 500, remaining: 400, remainingAsOf: iso(-3), autoRenew: true,
-      updatedAt: walletPlan.updatedAt ?? null, modelUpdatedAt: walletPlan.modelVersion ?? null,
-    },
-  });
-  expect(r.ok(), `конкурентная правка плана (${r.status()})`).toBeTruthy();
-
-  // Подтверждение смены модели.
-  await dialog.getByRole('button', { name: 'Сменить и сохранить', exact: true }).click();
-  const confirm = page.locator('.cc-modal-card').filter({ hasText: 'Сменить модель оплаты?' }).last();
-  await expect(confirm).toBeVisible({ timeout: 20_000 });
-  await confirm.getByRole('button', { name: 'Подтвердить', exact: true }).click();
-
-  // Настройка записалась, план — 409.
-  await expect(dialog.getByText('Перечитать', { exact: true })).toBeVisible({ timeout: 20_000 });
-  const conflictText = await dialog.innerText();
-  console.log('ТЕКСТ 409 (план):', conflictText.slice(0, 400));
-  expect(conflictText, 'модель сохранена, план не записан').toMatch(/модель оплаты уже сохранена, план не записан/i);
-  expect(conflictText, 'введённое осталось в форме').toMatch(/Введённое осталось в форме/i);
-  await page.screenshot({ path: path.join(SHOTS, '05-conflict-409-plan.png') });
-
-  // Модель оплаты действительно записалась.
-  const row = await billingRow('wallet');
-  expect(row?.model, 'модель оплаты записана').toBe('usage');
-
-  // Автоповтора нет: после 409 счётчик запросов плана не растёт.
-  let planCalls = 0;
-  page.on('request', rq => { if (rq.url().includes('/api/usage/plans')) planCalls++; });
-  await page.waitForTimeout(4000);
-  expect(planCalls, 'автоповтора после 409 нет').toBe(0);
-
-  // «Перечитать» перечитывает срез.
-  await dialog.getByRole('button', { name: 'Перечитать', exact: true }).click();
-  await page.waitForTimeout(1500);
-  expect(planCalls, '«Перечитать» перечитал срез').toBeGreaterThan(0);
-
-  // 409 в консоли — ожидаемый ответ сервера на конфликт, не дефект.
-  const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)) && !/409 \(Conflict\)/.test(e));
-  expect(real, 'консоль без неизвестных ошибок').toEqual([]);
-});
-
-test('5б. 409 на настройке: «ничего не записали»', async ({ page }) => {
-  const errors = collectConsoleErrors(page);
-  await seedWorld();
-  await loginAs(page, USER, PASS, 'admin');
-  await mockWorld(page, WORLD);
-  await openSpendTab(page);
-  await page.getByRole('button', { name: 'Развёрнуто', exact: true }).click();
-
-  // Провайдер с сохранённой моделью: смена режима в диалоге = запись настройки.
-  await (await buttonInCard(page, 'Изменить план', 'QA-кошелёк')).click();
-  const dialog = paymentDialog(page);
-  await expect(dialog).toBeVisible({ timeout: 20_000 });
-  await dialog.getByRole('button', { name: 'Сменить', exact: true }).click();
-  await dialog.getByRole('radio', { name: /По расходу/ }).click();
-  await dialog.getByRole('button', { name: 'Далее', exact: true }).click();
-  await expect(dialog.getByText('2 · Условия', { exact: true })).toBeVisible({ timeout: 20_000 });
-  await dialog.getByRole('radio', { name: /Ввести вручную/ }).click();
-  await dialog.getByLabel('Ручной остаток').fill('300');
-  await dialog.getByLabel('Дата фиксации остатка').fill(iso(0));
-
-  // Пока диалог открыт, модель меняют «в другой вкладке» — версия настройки устарела.
-  await setModel('wallet', 'subscription');
-
-  await dialog.getByRole('button', { name: 'Сменить и сохранить', exact: true }).click();
-  const confirm = page.locator('.cc-modal-card').filter({ hasText: 'Сменить модель оплаты?' }).last();
-  await expect(confirm).toBeVisible({ timeout: 20_000 });
-  await confirm.getByRole('button', { name: 'Подтвердить', exact: true }).click();
-  await expect(dialog.getByText('Перечитать', { exact: true })).toBeVisible({ timeout: 20_000 });
-  const conflictText = await dialog.innerText();
-  console.log('ТЕКСТ 409 (настройка):', conflictText.slice(0, 400));
-  expect(conflictText, 'ничего не записали').toMatch(/ничего не записано/i);
-  expect(conflictText, 'введённое осталось в форме').toMatch(/Введённое осталось в форме/i);
-  await page.screenshot({ path: path.join(SHOTS, '05b-conflict-409-billing.png') });
-
-  // Модель не переписана — осталась та, что выбрали «в другой вкладке».
-  const row = await billingRow('wallet');
-  expect(row?.model, 'модель не переписана диалогом').toBe('subscription');
-
-  const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)) && !/409 \(Conflict\)/.test(e));
+  const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
   expect(real, 'консоль без неизвестных ошибок').toEqual([]);
 });
 
 // ============================================================ 6
 
-test('6. 403 не-админу: админские блоки скрыты, запросов планов нет', async ({ page }) => {
+test('6. При двух аккаунтах прогноз по расходу недоступен', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  await seedWorld();
-  await loginAs(page, NON_ADMIN, NON_ADMIN_PASS, 'user');
+  // Режим «по расходу» у второго аккаунта: расход ведётся по провайдеру, не по аккаунту.
+  const secondModel = await setModel(SECOND, 'usage');
+  await putPlan(SECOND, {
+    displayName: MAIN_LABEL, unit: 'money', currency: 'USD', amount: null, period: null,
+    nextPaymentDate: null, limit: null, remaining: null, autoRenew: null,
+  }, secondModel);
 
-  const calls: string[] = [];
-  page.on('request', r => { if (r.url().includes('/api/usage/plans') || r.url().includes('/api/usage/provider-billing')) calls.push(r.url()); });
-
-  await mockWorld(page, WORLD);
+  await loginAs(page, USER, PASS, 'admin');
+  await blockExternal(page);
+  await mockWorld(page);
   await openSpendTab(page);
+  await expandAll(page);
 
-  // Окна видны, админских блоков нет.
-  await expect(page.getByText('QA-квоты', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole('button', { name: 'Настроить оплату', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Задать план', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Развёрнуто', exact: true }).click();
-  await expect(page.getByText('Оплата ·', { exact: false })).toHaveCount(0);
-  await expect(page.getByText('Кошелёк провайдера', { exact: false })).toHaveCount(0);
-  await page.screenshot({ path: path.join(SHOTS, '06-non-admin.png') });
+  await expect(cardFull(page, SECOND_LABEL).getByText(HINT_SPEND, { exact: true }))
+    .toBeVisible({ timeout: 30_000 });
 
-  expect(calls, 'запросов планов и настроек нет').toEqual([]);
-
-  // Прямые запросы — 403.
-  const plain = await request.post('/api/auth/login', { data: { username: NON_ADMIN, password: NON_ADMIN_PASS } });
-  const plainToken = (await plain.json()).token as string;
-  for (const url of ['/api/usage/plans', '/api/usage/provider-billing']) {
-    const rr = await request.get(url, { headers: { Authorization: `Bearer ${plainToken}` } });
-    expect(rr.status(), `${url} для не-админа`).toBe(403);
-  }
+  // Кошелёк в диалоге ВТОРОГО аккаунта — из его баланса (42.1 $ у glm#2, 128.4 $ у glm):
+  // в режиме «по расходу» источник «Баланс провайдера» доступен и подписан суммой
+  // остатка именно этого аккаунта.
+  await cardFull(page, SECOND_LABEL).getByRole('button', { name: 'Изменить условия', exact: true }).click();
+  const secondDialog = paymentDialog(page, SECOND_LABEL);
+  await expect(secondDialog).toBeVisible({ timeout: 20_000 });
+  const balanceRadio = secondDialog.getByRole('radio', { name: /Баланс провайдера/ });
+  // Источник «Баланс провайдера» доступен — значит кошелёк пришёл по ключу ЭТОГО аккаунта
+  // (диалог берёт balance по ключу аккаунта, а не провайдера): у glm#2 баланс 42.10 $,
+  // у glm — 128.40 $. Сумма в карточках проверяется ниже.
+  await expect(balanceRadio, 'кошелёк второго аккаунта доступен как источник остатка').toBeEnabled();
+  await expect(secondDialog).toContainText('Прогноз использует баланс по данным провайдера', { timeout: 20_000 });
+  // И сами кошельки в карточках: у второго аккаунта — его баланс (42.1 $), у первого — свой.
+  await expect(cardFull(page, SECOND_LABEL)).toContainText('42.1', { timeout: 20_000 });
+  await expect(cardFull(page, MAIN_LABEL)).toContainText('128.4', { timeout: 20_000 });
+  await secondDialog.getByRole('button', { name: 'Назад', exact: true }).click();
+  await secondDialog.getByRole('button', { name: 'Отмена', exact: true }).click();
+  await expect(secondDialog).toBeHidden({ timeout: 20_000 });
 
   const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
   expect(real, 'консоль без неизвестных ошибок').toEqual([]);
@@ -635,105 +660,51 @@ test('6. 403 не-админу: админские блоки скрыты, за
 
 // ============================================================ 7
 
-test('7. Частичный отказ: ошибка одного провайдера не гасит остальные карточки', async ({ page }) => {
+test('7. Регрессии: компактный вид и сигнал, 360 в одну колонку, обе темы', async ({ page }) => {
   const errors = collectConsoleErrors(page);
-  await seedWorld();
+  const mainModel = await setModel(MAIN, 'subscription');
+  await putPlan(MAIN, planBody(MAIN_LABEL, AMOUNT_MAIN, DATE_MAIN), mainModel);
+
   await loginAs(page, USER, PASS, 'admin');
-  await mockWorld(page, { ...WORLD, failProviders: ['wallet3'] });
+  await blockExternal(page);
+  await mockWorld(page);
   await openSpendTab(page);
 
-  // Живые карточки на месте.
-  await expect(page.getByText('QA-квоты', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText('QA-кошелёк', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
-  // Упавший — со своим состоянием, остальные не гаснет.
-  await expect(page.getByText('QA-без настроек', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
-  await page.screenshot({ path: path.join(SHOTS, '07-partial-failure.png') });
+  // Компактный режим по умолчанию: полосок не больше двух, разворот работает.
+  const mainCompact = cardCompact(page, MAIN_LABEL);
+  await expect(mainCompact).toBeVisible({ timeout: 30_000 });
+  expect(await mainCompact.getByRole('progressbar').count(), 'полосок в свёрнутой карточке не больше двух')
+    .toBeLessThanOrEqual(2);
+  await mainCompact.click(); // разворот карточки по кнопке шапки
+  await expect(page.getByRole('button', { name: 'Свернуть', exact: false }).first()).toBeVisible({ timeout: 20_000 });
 
-  const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
-  expect(real, 'консоль без неизвестных ошибок').toEqual([]);
-});
-
-// ============================================================ 8
-
-test('8. Ошибка сводки usage: баннер над сеткой, карточки на последнем снимке', async ({ page }) => {
-  const errors = collectConsoleErrors(page);
-  await seedWorld();
-  await loginAs(page, USER, PASS, 'admin');
-  await mockWorld(page, { ...WORLD, failUsage: true });
-  await openSpendTab(page);
-
-  await expect(page.getByText('Не удалось получить данные провайдеров', { exact: false })).toBeVisible({ timeout: 30_000 });
-  await page.screenshot({ path: path.join(SHOTS, '08-usage-error.png') });
-
-  const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
-  expect(real, 'консоль без неизвестных ошибок').toEqual([]);
-});
-
-// ============================================================ 9
-
-test('8б. Загрузка: скелеты карточек, а не выдуманные нули', async ({ page }) => {
-  const errors = collectConsoleErrors(page);
-  await seedWorld();
-  await loginAs(page, USER, PASS, 'admin');
-  // Ответ по провайдерам задерживаем — карточка должна быть скелетом, а не нулём.
-  await page.route(/\/api\/providers\/([^/]+)\/usage/, async route => {
-    await new Promise(r => setTimeout(r, 8000));
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ balance: null, snapshots: [] }) });
-  });
-  await page.route(/\/api\/usage(\?.*)?$/, route => route.fulfill({
-    status: 200, contentType: 'application/json',
-    body: JSON.stringify({ snapshots: [], subscriptions: {} }),
-  }));
-  await page.goto(`${BASE}/#/models`);
-  const tabBtn = page.getByRole('button', { name: 'Расход', exact: true });
-  await expect(tabBtn.first()).toBeVisible({ timeout: 30_000 });
-  await tabBtn.first().click();
-  await expect(page.getByText('Квоты подписок · израсходовано', { exact: true })).toBeVisible({ timeout: 30_000 });
-
-  // Пока данных нет — ни имён провайдеров, ни нулевых шкал.
-  await expect(page.getByText('QA-квоты', { exact: true })).toHaveCount(0, { timeout: 10_000 });
-  await expect(page.getByText('0 %', { exact: true })).toHaveCount(0);
-  await page.screenshot({ path: path.join(SHOTS, '11-loading-skeletons.png') });
-
-  const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
-  expect(real, 'консоль без неизвестных ошибок').toEqual([]);
-});
-
-// ============================================================ 9
-
-test('9. 360 и тёмная тема: одна колонка, кнопки во всю ширину, тема без поломок', async ({ page }) => {
-  const errors = collectConsoleErrors(page);
-  await seedWorld();
-  await loginAs(page, USER, PASS, 'admin');
-  await page.evaluate(() => localStorage.setItem('theme-mode', 'dark'));
-  // Режим темы читается при загрузке модуля — после правки нужен перезапуск страницы.
-  await page.reload();
-  await mockWorld(page, WORLD);
+  // 360: карточки в одну колонку, подписи аккаунтов видны.
   await page.setViewportSize({ width: 360, height: 800 });
   await openSpendTab(page);
-
-  await expect(page.getByText('QA-квоты', { exact: true }).first()).toBeVisible({ timeout: 30_000 });
-  const theme = await page.evaluate(() => document.documentElement.dataset.theme);
-  expect(theme, 'тёмная тема применена').toBe('dark');
-
-  // Одна колонка: карточки стоят друг под другом (одинаковый X, разный Y).
-  const boxes = await page.getByRole('button', { name: /QA-(квоты|кошелёк)/ }).evaluateAll(
-    els => els.map(e => { const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y) }; }));
+  await expandAll(page);
+  await expect(cardFull(page, MAIN_LABEL)).toBeVisible({ timeout: 30_000 });
+  await expect(cardFull(page, SECOND_LABEL)).toBeVisible({ timeout: 20_000 });
+  const boxes = await page.getByRole('button', { name: new RegExp(`^(${MAIN_LABEL}|${SECOND_LABEL})`) })
+    .evaluateAll(els => els.map(e => { const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y) }; }));
   console.log('КАРТОЧКИ НА 360:', JSON.stringify(boxes));
   expect(new Set(boxes.map(b => b.x)).size, 'карточки в одну колонку').toBe(1);
-  await page.screenshot({ path: path.join(SHOTS, '09-mobile-360-dark.png'), fullPage: false });
+  await page.screenshot({ path: path.join(SHOTS, '06-360-light.png'), fullPage: false });
 
-  // Диалог на 360 — шторка снизу. Берём настроенного провайдера: у ненастроенного
-  // кнопка «Настроить оплату» появляется только пока модель оплаты не выбрана,
-  // а после сценария 5б модель у QA-без настроек уже выбрана.
-  // Компактная карточка по умолчанию: сначала разворачиваем её (кнопки действий
-  // есть только в полной карточке), потом открываем диалог.
-  await page.getByRole('button', { name: /QA-кошелёк/ }).first().click();
-  await expect(page.getByRole('button', { name: 'Свернуть', exact: false }).first()).toBeVisible({ timeout: 20_000 });
-  await (await buttonInCard(page, 'Изменить план', 'QA-кошелёк')).click();
-  const dialog = paymentDialog(page);
-  await expect(dialog).toBeVisible({ timeout: 20_000 });
-  await page.screenshot({ path: path.join(SHOTS, '10-mobile-360-dialog.png') });
+  // Тёмная тема: 360 и 1280.
+  await page.evaluate(() => localStorage.setItem('theme-mode', 'dark'));
+  await openSpendTab(page);
+  await expandAll(page);
+  await expect(cardFull(page, MAIN_LABEL)).toBeVisible({ timeout: 30_000 });
+  const theme = await page.evaluate(() => document.documentElement.dataset.theme);
+  expect(theme, 'тёмная тема применена').toBe('dark');
+  await page.screenshot({ path: path.join(SHOTS, '07-360-dark.png'), fullPage: false });
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openSpendTab(page);
+  await expandAll(page);
+  await expect(cardFull(page, MAIN_LABEL)).toBeVisible({ timeout: 30_000 });
+  await expect(cardFull(page, SECOND_LABEL)).toBeVisible({ timeout: 20_000 });
+  await page.screenshot({ path: path.join(SHOTS, '08-1280-dark.png'), fullPage: false });
 
   const real = errors.filter(e => !KNOWN_CONSOLE.some(re => re.test(e)));
   expect(real, 'консоль без неизвестных ошибок').toEqual([]);

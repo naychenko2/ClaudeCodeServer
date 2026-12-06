@@ -204,6 +204,16 @@ export function planTone(verdict: PlanVerdictCode | string | null | undefined): 
 // без падения и без выдуманного диагноза. Тон — planTone: единственный источник тона,
 // вердикт и иконка не могут разойтись
 export function planVerdict(row: PlanForecastDto, today: Date): PlanVerdictView {
+  // Расход Spend ведётся по провайдеру, а не по аккаунту: у провайдера с несколькими
+  // аккаунтами прогноза по расходу нет — вместо общей фразы «прогноз недоступен»
+  // называем причину (спека «План и оплата — у каждого аккаунта свои»). Только режим
+  // «по расходу»: в «подписке» прогноза по расходу нет вовсе, и текст вытеснял бы
+  // вердикт про остаток (дефект 7c6212be)
+  if (isUsageModel(row)
+      && row.spendPerAccountUnavailable
+      && (row.verdict === 'remaining_unknown' || row.verdict === 'insufficient_data' || row.verdict === 'no_forecast')) {
+    return { text: 'Прогноз по расходу недоступен: расход ведётся по провайдеру, а не по аккаунту.', tone: 'neutral' };
+  }
   // Режим «по расходу» — свой словарь текстов: ни слова «оплата», ни «до оплаты»,
   // ни сравнения с платежом (макет «Полоса и переходные состояния», волна 2)
   if (isUsageModel(row)) return usageVerdict(row, today);
@@ -463,11 +473,15 @@ export interface GridPlaceholder {
   plan: PlanForecastDto | null;
   // candidate: кандидат подписки без карточки («Задать план»)
   candidate: PlanCandidateDto | null;
+  // orphanPlan: провайдер плана выбыл из каталога. false — провайдер известен, а карточки
+  // аккаунта в сетке нет: это разные случаи и разные тексты (placeholderHint)
+  providerGone: boolean;
 }
 
 // Список заглушек сетки карточек:
-// • orphanPlan — план провайдера без карточки его провайдера (ключ выбыл из каталога):
-//   пунктирная «Провайдер недоступен», только чтение + «Удалить план»;
+// • orphanPlan — план аккаунта без карточки этого аккаунта: пунктирная заглушка,
+//   только чтение + «Удалить план». Провайдер выбыл из каталога — «Провайдер
+//   недоступен.», провайдер известен — «Нет карточки аккаунта…» (placeholderHint);
 // • noSnapshots — план подписки без снимков квоты: карточка «Нет снимков квоты.»
 //   и та же секция оплаты;
 // • candidate — кандидат подписки без карточки (пустой пул): пунктирная с «Задать план».
@@ -477,9 +491,12 @@ export function gridPlaceholders(opts: {
   providerPlans: PlanForecastDto[];
   subscriptionPlans: PlanForecastDto[];
   candidates: PlanCandidateDto[];
-  // есть ли у провайдера плана карточка в сетке — по ключу ПРОВАЙДЕРА (план и модель
-  // оплаты общие на провайдера, карточки — на аккаунт: «opencode-go#1» и «#2» — один план)
+  // есть ли карточка АККАУНТА плана в сетке — по точному ключу: ключ плана и ключ
+  // карточки совпадают (план и настройка оплаты у каждого аккаунта свои)
   hasProviderCard: (plan: PlanForecastDto) => boolean;
+  // известен ли провайдер каталогу: ключ провайдера плана (providerKey; у старого бэка —
+  // ключ до «#»). Ложь — «Провайдер недоступен.», истина — «Нет карточки аккаунта…»
+  hasProvider: (providerKey: string) => boolean;
   // есть ли у подписки карточка — по точному ключу аккаунта (карточки живут в
   // usage.subscriptions; displayName — отображаемый текст, не идентификатор)
   hasSubCard: (key: string) => boolean;
@@ -487,31 +504,39 @@ export function gridPlaceholders(opts: {
   if (!opts.plansKnown) return [];
   const out: GridPlaceholder[] = [];
   for (const p of opts.providerPlans) {
-    if (!opts.hasProviderCard(p)) out.push({ kind: 'orphanPlan', key: p.key, name: p.displayName, plan: p, candidate: null });
+    if (opts.hasProviderCard(p)) continue;
+    const providerKey = p.providerKey || providerKeyOf(p.key);
+    out.push({
+      kind: 'orphanPlan', key: p.key, name: p.displayName, plan: p, candidate: null,
+      providerGone: !opts.hasProvider(providerKey),
+    });
   }
   for (const p of opts.subscriptionPlans) {
-    if (!opts.hasSubCard(p.key)) out.push({ kind: 'noSnapshots', key: p.key, name: p.displayName, plan: p, candidate: null });
+    if (!opts.hasSubCard(p.key)) out.push({ kind: 'noSnapshots', key: p.key, name: p.displayName, plan: p, candidate: null, providerGone: false });
   }
   for (const c of opts.candidates) {
-    if (c.kind === 'subscription' && !opts.hasSubCard(c.key)) out.push({ kind: 'candidate', key: c.key, name: c.displayName, plan: null, candidate: c });
+    if (c.kind === 'subscription' && !opts.hasSubCard(c.key)) out.push({ kind: 'candidate', key: c.key, name: c.displayName, plan: null, candidate: c, providerGone: false });
   }
   return out;
 }
 
-// Соединение плана подписки с карточкой квоты — только по точному ключу аккаунта.
-// displayName — отображаемый текст интерфейса, не идентификатор: две подписки могут
-// называться одинаково, но это разные аккаунты; по имени план уехал бы не в свою карточку
-export function planForCard(subscriptionPlans: PlanForecastDto[], key: string): PlanForecastDto | undefined {
-  return subscriptionPlans.find(p => p.key === key);
+// Хинт заглушки плана аккаунта: «Провайдер недоступен.» — только когда выбыл сам
+// провайдер; известному провайдеру без карточки аккаунта — текст спеки (план сохранён,
+// дату и сумму оплаты показываем). Провайдер на месте — «Провайдер недоступен» врёт
+export function placeholderHint(ph: GridPlaceholder): string | undefined {
+  if (ph.kind !== 'orphanPlan') return undefined;
+  return ph.providerGone
+    ? 'Провайдер недоступен.'
+    : 'Нет карточки аккаунта — по нему не пришли окна и баланс. План сохранён: дату и сумму оплаты показываем.';
 }
 
-// Соединение плана провайдера с карточкой аккаунта — по ключу ПРОВАЙДЕРА: план и модель
-// оплаты общие на провайдера, окна и баланс — на аккаунт. Карточки «opencode-go#1» и
-// «opencode-go#2» получают план «opencode-go»; план другого провайдера в карточку не
-// попадает (не по ключу аккаунта и не по отображаемому имени).
-export function providerPlanForCard(providerPlans: PlanForecastDto[], accountKey: string): PlanForecastDto | undefined {
-  const provider = providerKeyOf(accountKey);
-  return providerPlans.find(p => providerKeyOf(p.key) === provider);
+// Соединение плана с карточкой квоты — только по точному ключу аккаунта. Ключ плана
+// и настройки оплаты — аккаунт (основной = ключ провайдера, остальные — provider#id):
+// карточки «opencode-go» и «opencode-go#2» показывают и правят ТОЛЬКО свои планы.
+// displayName — отображаемый текст интерфейса, не идентификатор: две подписки могут
+// называться одинаково, но это разные аккаунты; по имени план уехал бы не в свою карточку
+export function planForCard(plans: PlanForecastDto[], key: string): PlanForecastDto | undefined {
+  return plans.find(p => p.key === key);
 }
 
 // Подпись роли кошелька в карточке — чтобы его не приняли за остаток подписки: в режиме

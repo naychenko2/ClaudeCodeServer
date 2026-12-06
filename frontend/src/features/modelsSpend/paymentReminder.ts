@@ -88,19 +88,28 @@ export interface SingleReminderView {
   confirmable: boolean;
 }
 
+// Подпись строки — подпись АККАУНТА (accountLabel из реестра — готовая человеческая
+// подпись вида «z.ai · ночные задачи»); у старого бэка её нет — displayName плана.
+// Склейки с именем провайдера нет: иначе у двух аккаунтов одного провайдера подпись
+// задвоилась бы, а строку напоминания нужно различать по подписи
+export function reminderAccountName(d: ReminderDue): string {
+  return d.accountLabel?.trim() || d.displayName;
+}
+
 // Тексты одиночной оплаты по таблице §5 (дословно). Описание: «DeepSeek · 100 $ / мес.»;
 // при просрочке дописывается «· дата в плане — 15 декабря». Сумма и период — тот же
 // форматAmount, что в карточках планов (NBSP, «/ мес.»).
 export function singleReminderView(due: ReminderDue): SingleReminderView {
   const title = due.daysUntil === 1 ? 'Оплата завтра' : due.daysUntil === 0 ? 'Оплата сегодня' : overdueTitle(due.daysUntil);
   const amountText = formatAmount(due.amount, { currency: due.currency, period: due.period });
+  const name = reminderAccountName(due);
   const description = due.daysUntil < 0
-    ? `${due.displayName} · ${amountText} · дата в плане — ${formatDateFull(due.nextPaymentDate)}`
-    : `${due.displayName} · ${amountText}`;
+    ? `${name} · ${amountText} · дата в плане — ${formatDateFull(due.nextPaymentDate)}`
+    : `${name} · ${amountText}`;
   const aria = ariaAmount(due);
   const ariaLabel = aria
-    ? `Напоминание об оплате: ${due.displayName}, ${aria}, ${whenText(due.daysUntil)}`
-    : `Напоминание об оплате: ${due.displayName}, ${whenText(due.daysUntil)}`;
+    ? `Напоминание об оплате: ${name}, ${aria}, ${whenText(due.daysUntil)}`
+    : `Напоминание об оплате: ${name}, ${whenText(due.daysUntil)}`;
   return { title, description, ariaLabel, confirmable: true };
 }
 

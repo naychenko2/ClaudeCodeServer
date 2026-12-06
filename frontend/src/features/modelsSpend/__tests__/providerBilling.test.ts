@@ -72,6 +72,9 @@ const REMINDER_URL = '/usage/plans?scope=reminder';
 const BILLING_URL = '/usage/provider-billing';
 const BILLING_PUT = '/usage/provider-billing/glm';
 const PLANS_PUT = '/usage/plans/provider/glm';
+// Ключи аккаунта: %23 — это «#» в пути (encodeURIComponent)
+const BILLING_PUT_2 = '/usage/provider-billing/glm%232';
+const PLANS_PUT_2 = '/usage/plans/provider/glm%232';
 
 // Каталог (Ф2): glm и deepseek — CLI-провайдеры с балансом, карточки сетки строятся
 // из него; без каталога карточки нет и входа в настройку тоже
@@ -99,6 +102,24 @@ const CATALOG = {
 const BALANCE = {
   balance: { available: true, currency: 'USD', totalBalance: '10.00', asOf: new Date().toISOString() },
   snapshots: [],
+};
+// Второй аккаунт — свой кошелёк: диалог glm#2 обязан взять именно его, не баланс glm
+const BALANCE_2 = {
+  balance: { available: true, currency: 'USD', totalBalance: '77.00', asOf: new Date().toISOString() },
+  snapshots: [],
+};
+
+// Каталог эпика 0aa4777c: два аккаунта одного провайдера — сетка строится по аккаунтам
+// (balanceAccountKeys), карточки ключуются ключами glm и glm#2
+const CATALOG_TWO = {
+  models: CATALOG.models,
+  providers: {
+    ...CATALOG.providers,
+    glm: {
+      ...CATALOG.providers.glm,
+      accounts: [{ key: 'glm', label: 'GLM' }, { key: 'glm#2', label: 'GLM · 2' }],
+    },
+  },
 };
 
 const row = (over: Partial<ProviderBillingRowDto> = {}): ProviderBillingRowDto => ({
@@ -143,18 +164,19 @@ const calls = (url: string) => request.mock.calls.filter(([u]) => u === url).len
 const putCalls = (url: string) => request.mock.calls.filter(([u, o]) => u === url && (o as { method?: string })?.method === 'PUT').length;
 const httpErr = (status: number, error = 'boom') => Object.assign(new Error(error), { status, body: { error } });
 
-function route(me: unknown) {
+function route(me: unknown, catalog: unknown = CATALOG) {
   request.mockImplementation((url: string, opts?: { method?: string }) => {
     if (url === '/auth/me') return Promise.resolve(me);
-    if (url === '/models') return Promise.resolve(CATALOG);
+    if (url === '/models') return Promise.resolve(catalog);
     if (url === '/usage') return Promise.resolve({ subscriptions: {} });
     if (url === '/providers/glm/usage') return Promise.resolve(BALANCE);
+    if (url === '/providers/glm%232/usage') return Promise.resolve(BALANCE_2);
     if (url === '/providers/deepseek/usage') return Promise.resolve(BALANCE);
     if (url === PLANS_URL && !opts?.method) { const g = gate(); plansGates.push(g); return g.p; }
     if (url === REMINDER_URL) { const g = gate(); reminderGates.push(g); return g.p; }
     if (url === BILLING_URL && !opts?.method) { const g = gate(); billingGates.push(g); return g.p; }
-    if (url === BILLING_PUT) { const g = gate(); billingPutGates.push(g); return g.p; }
-    if (url === PLANS_PUT && opts?.method === 'PUT') { const g = gate(); plansPutGates.push(g); return g.p; }
+    if (url === BILLING_PUT || url === BILLING_PUT_2) { const g = gate(); billingPutGates.push(g); return g.p; }
+    if ((url === PLANS_PUT || url === PLANS_PUT_2) && opts?.method === 'PUT') { const g = gate(); plansPutGates.push(g); return g.p; }
     // Всё остальное (spend, settings, claude-cli) — отказ: consumers' catch'и штатные
     return Promise.reject(new Error('offline'));
   });
@@ -298,6 +320,45 @@ async function sceneConfigured(over: { model?: string | null; plan?: Partial<Pla
   await settle();
   plansGates[0].resolve({ analyticsAvailable: true, plans: [planOf(over.plan)], candidates: [] });
   billingGates[0].resolve(sliceOf([row(over.model === undefined ? { model: 'subscription' } : { model: over.model })]));
+  await settle();
+  return c;
+}
+
+// Сцена эпика 0aa4777c: два аккаунта glm — у glm план (18-го) и подписка, у glm#2
+// настройки нет. Каталог с accounts обязателен: сетка строится по аккаунтам
+const sliceTwoAccounts = (secondModel: string | null = null, secondUpdatedAt: string | null = null) => sliceOf([
+  row({ model: 'subscription', accountLabel: 'GLM', providerKey: 'glm' }),
+  row({
+    key: 'glm#2', displayName: 'GLM · 2', model: secondModel,
+    updatedAt: secondUpdatedAt, accountLabel: 'GLM · 2', providerKey: 'glm',
+  }),
+]);
+
+const usagePlanTwo = (): PlanForecastDto => planOf({
+  key: 'glm#2', displayName: 'GLM · 2', accountLabel: 'GLM · 2', providerKey: 'glm',
+  model: 'usage', unit: 'money', amount: null, period: null, nextPaymentDate: null,
+  limit: 100, verdict: 'no_forecast',
+});
+
+const plansTwoAccounts = (): PlansResponse => ({
+  analyticsAvailable: true,
+  plans: [planOf({ nextPaymentDate: '2026-12-18' }), usagePlanTwo()],
+  candidates: [],
+});
+
+async function sceneTwoAccounts(): Promise<Node> {
+  route(ADMIN, CATALOG_TWO);
+  const c = await renderScene();
+  await settle();
+  plansGates[0].resolve({
+    analyticsAvailable: true,
+    plans: [planOf({ nextPaymentDate: '2026-12-18' })],
+    candidates: [{
+      kind: 'provider', key: 'glm#2', displayName: 'GLM · 2',
+      allowedUnits: ['money', 'requests'], providerKey: 'glm', accountLabel: 'GLM · 2',
+    }],
+  } satisfies PlansResponse);
+  billingGates[0].resolve(sliceTwoAccounts());
   await settle();
   return c;
 }
@@ -660,5 +721,92 @@ describe('Ф4 с4: LateBillingResponse_AfterLogout_Ignored', () => {
     billingGates[0].resolve(sliceOf([row({ model: 'subscription', updatedAt: '2026-12-01T10:00:00Z' })]));
     await settle();
     expect(calls(REMINDER_URL), 'устаревший ответ поднял перечитывание').toBe(1);
+  });
+});
+
+describe('Ш3 c2: два аккаунта одного провайдера — план и настройка у каждого свои', () => {
+  it('в glm — план 18-го, в glm#2 — «Настроить оплату»; сохранение из glm#2 пишет только его ключ', async () => {
+    const c = await sceneTwoAccounts();
+    const text = joined(c);
+    expect(text, 'план glm не показан в своей карточке').toContain('18 дек.');
+    expect(hasButton(c, 'Настроить оплату'), 'у ненастроенного glm#2 нет входа в настройку').toBe(true);
+    expect(text, 'карточка glm#2 унаследовала план glm').toContain('Модель оплаты не выбрана');
+
+    clickByText(c, 'Настроить оплату');
+    await settle();
+    // Заголовок — по подписи аккаунта
+    expect(joined(c), 'диалог glm#2 не открылся').toContain('Оплата · GLM · 2');
+
+    clickRadio(c, 'По расходу');
+    await settle();
+    clickByText(c, 'Далее');
+    await settle();
+    // Кошелёк диалога — из баланса glm#2, а не glm: источник «Баланс провайдера» доступен
+    expect(joined(c), 'кошелёк glm#2 не подхвачен диалогом').not.toContain('не отдаёт баланс');
+    clickRadio(c, 'Баланс провайдера');
+    await settle();
+    clickByText(c, 'Сохранить');
+    await settle();
+
+    // Сначала настройка — только по ключу glm#2; ключ glm не тронут
+    expect(billingPutGates.length, 'PUT настройки glm#2 не ушёл').toBe(1);
+    expect(putCalls(BILLING_PUT), 'запись настройки ушла по ключу glm').toBe(0);
+    billingPutGates[0].resolve(sliceTwoAccounts('usage', '2026-12-05T08:00:00Z'));
+    await settle();
+
+    expect(putCalls(PLANS_PUT), 'запись плана ушла по ключу glm').toBe(0);
+    expect(plansPutGates.length, 'PUT плана glm#2 не ушёл').toBe(1);
+    expect(
+      request.mock.calls.some(([u, o]) => u === PLANS_PUT_2 && (o as { method?: string })?.method === 'PUT'),
+      'PUT плана ушёл не по ключу glm#2',
+    ).toBe(true);
+    plansPutGates[0].resolve(plansTwoAccounts());
+    await settle();
+
+    expect(joined(c), 'диалог не закрылся после успеха').not.toContain('Оплата · GLM · 2');
+    expect(joined(c), 'новая настройка glm#2 не появилась в карточке').toContain('по расходу');
+    expect(joined(c), 'карточка glm потеряла свой план').toContain('18 дек.');
+  });
+
+  it('409 по glm#2 — Notice в его диалоге, карточка glm цела; поздний срез настроек не применяется', async () => {
+    const c = await sceneTwoAccounts();
+    clickByText(c, 'Настроить оплату');
+    await settle();
+    clickRadio(c, 'По расходу');
+    await settle();
+    clickByText(c, 'Далее');
+    await settle();
+    clickRadio(c, 'Баланс провайдера');
+    await settle();
+    clickByText(c, 'Сохранить');
+    await settle();
+    expect(billingPutGates.length, 'PUT glm#2 не ушёл').toBe(1);
+
+    billingPutGates[0].reject(httpErr(409, 'billing_conflict'));
+    await settle();
+    expect(joined(c), '409 не назван в диалоге glm#2').toContain('Мы ничего не записали');
+    expect(putCalls(PLANS_PUT_2), 'после 409 план glm#2 записался').toBe(0);
+    expect(putCalls(PLANS_PUT), 'запись ушла по ключу glm').toBe(0);
+    expect(joined(c), 'карточка glm изменилась от 409 соседнего аккаунта').toContain('18 дек.');
+
+    // «Перечитать» — GET#2 в полёте; вторая попытка подтверждается и применяет срез B
+    clickByText(c, 'Перечитать');
+    await settle();
+    expect(calls(BILLING_URL), 'перечитка не ушла').toBe(2);
+    clickByText(c, 'Сохранить');
+    await settle();
+    expect(billingPutGates.length, 'второй PUT glm#2 не ушёл').toBe(2);
+    billingPutGates[1].resolve(sliceTwoAccounts('usage', '2026-12-05T08:00:00Z'));
+    await settle();
+    expect(plansPutGates.length, 'PUT плана glm#2 не ушёл').toBe(1);
+    plansPutGates[0].resolve(plansTwoAccounts());
+    await settle();
+    expect(joined(c), 'срез B не применился').toContain('по расходу');
+
+    // Поздний ответ устаревшей перечитки (срез A — glm#2 без настройки) — молча:
+    // карточка glm#2 остаётся настроенной
+    billingGates[1].resolve(sliceTwoAccounts());
+    await settle();
+    expect(joined(c), 'устаревший срез вернул glm#2 в ненастроенное').not.toContain('Настроить оплату');
   });
 });

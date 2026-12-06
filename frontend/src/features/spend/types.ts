@@ -533,6 +533,14 @@ export interface PlanForecastDto {
   // ровно их — клиент матрицу не повторяет. Нет поля (старый бэк) — круг берётся
   // у кандидата (allowedUnitsOf в plans.ts)
   allowedUnits?: PlanUnit[] | null;
+  // Аккаунт строки (эпик 0aa4777c): ключ провайдера для цвета/значка и подпись аккаунта
+  // («z.ai · ночные задачи»). Ключ плана — ключ АККАУНТА: соединение с карточкой только
+  // по точному ключу, не по провайдеру
+  providerKey?: string | null;
+  accountLabel?: string | null;
+  // У провайдера больше одного аккаунта расход Spend (он ведётся по провайдеру) в план
+  // аккаунта не привлекается: прогноза по расходу нет, текст вердикта свой (plans.ts)
+  spendPerAccountUnavailable?: boolean;
 }
 
 // Кандидат для нового плана: провайдер или подписка без завёденного плана. Отдельного
@@ -547,6 +555,10 @@ export interface PlanCandidateDto {
   modelVersion?: string | null;
   allowedUnits?: PlanUnit[];
   requiresModel?: boolean;
+  // Аккаунт кандидата (эпик 0aa4777c): провайдер и подпись аккаунта — в диалоге по
+  // аккаунту заголовок и подпись берутся из них, не из имени провайдера
+  providerKey?: string | null;
+  accountLabel?: string | null;
 }
 
 // Ответ GET /api/usage/plans (и тот же срез после PUT/DELETE/close-period).
@@ -593,6 +605,10 @@ export interface ReminderDue {
   // как правка редактора. Для аккаунтов Claude и без настройки — null, «версии нет»;
   // поля может не быть (старый бэк) — тогда полоса подтверждает без версии настройки (null)
   modelVersion?: string | null;
+  // Аккаунт строки (эпик 0aa4777c): провайдер и подпись аккаунта. У двух аккаунтов
+  // одного провайдера строки различаются подписью (paymentReminder.ts)
+  providerKey?: string | null;
+  accountLabel?: string | null;
 }
 
 // Тело PUT /api/usage/plans/{kind}/{key}: поля плана (составной ключ — в пути) +
@@ -642,6 +658,10 @@ export interface ProviderBillingRowDto {
   model: ProviderBillingModel | string | null;
   updatedAt: string | null;
   suggestion: ProviderBillingModel | string | null;
+  // Аккаунт строки (эпик 0aa4777c): key — ключ аккаунта («glm», «glm#2»), providerKey —
+  // ключ провайдера, accountLabel — подпись аккаунта из реестра
+  providerKey?: string | null;
+  accountLabel?: string | null;
 }
 
 // Ответ GET /api/usage/provider-billing (и тот же срез после PUT)

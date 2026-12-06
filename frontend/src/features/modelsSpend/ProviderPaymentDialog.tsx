@@ -133,7 +133,11 @@ export function ProviderPaymentDialog({ open, slice, wallet, plans, candidates, 
   const editing = plans.find(p => p.kind === open.kind && p.key === open.key);
   const candidate = candidates.find(c => c.kind === open.kind && c.key === open.key);
   const billingRow = isSub ? undefined : (slice?.providers ?? []).find(r => r.key === open.key);
-  const displayName = billingRow?.displayName ?? editing?.displayName ?? candidate?.displayName ?? open.key;
+  // Подпись аккаунта — accountLabel (готовая человеческая подпись вида «z.ai · ночные
+  // задачи»), displayName — прежний текст. Склейки с именем провайдера нет: у двух
+  // аккаунтов одного провайдера заголовки должны различаться уже по подписи
+  const displayName = billingRow?.accountLabel ?? editing?.accountLabel ?? candidate?.accountLabel
+    ?? billingRow?.displayName ?? editing?.displayName ?? candidate?.displayName ?? open.key;
 
   // Сохранённая модель: у провайдера — из строки настроек (источник истины: строка
   // есть — model null значит «выбор не сделан», откат к строке плана был бы ложным);
@@ -670,7 +674,7 @@ export function ProviderPaymentDialog({ open, slice, wallet, plans, candidates, 
     <>
       <Modal
         width={MODAL_W.form}
-        title={`Оплата · ${displayName}`}
+        title={isSub ? `План «${displayName}»` : `Оплата · ${displayName}`}
         onClose={onClose}
         footer={footer}
         wrapTitle

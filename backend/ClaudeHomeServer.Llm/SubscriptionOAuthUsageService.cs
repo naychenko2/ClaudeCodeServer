@@ -395,10 +395,7 @@ public sealed partial class SubscriptionOAuthUsageService(
             if (expiresIn > 0)
                 oauth["expiresAt"] = DateTimeOffset.UtcNow.AddSeconds(expiresIn).ToUnixTimeMilliseconds();
 
-            // Атомарная запись: недописанный файл не должен убить логин профиля
-            var tmp = credsPath + ".tmp";
-            await File.WriteAllTextAsync(tmp, root!.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
-            File.Move(tmp, credsPath, overwrite: true);
+            await WriteCredentialsAsync(credsPath, root!.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
             Console.Error.WriteLine($"[OAuthUsage] аккаунт '{key}': access-токен профиля продлён по refresh-токену");
             return new RefreshResult(access);
         }
@@ -407,6 +404,26 @@ public sealed partial class SubscriptionOAuthUsageService(
         {
             Console.Error.WriteLine($"[OAuthUsage] аккаунт '{key}': рефреш токена не удался: {ex.Message}");
             return new RefreshResult(null);
+        }
+    }
+
+    // Запись свежей пары в .credentials.json. Атомарно через .tmp + rename: недописанный файл
+    // не должен убить логин профиля. Но если файл — bind-mount (прод: креды профилей примонтированы
+    // поштучно), rename поверх него даёт EBUSY, а refresh-токен уже израсходован: не записать пару =
+    // потерять логин (claude-1, 2026-11-30). Поэтому при IOException пишем в тот же файл на месте.
+    internal static async Task WriteCredentialsAsync(string credsPath, string json, CancellationToken ct,
+        Action<string, string>? move = null)
+    {
+        var tmp = credsPath + ".tmp";
+        await File.WriteAllTextAsync(tmp, json, ct);
+        try
+        {
+            (move ?? ((s, d) => File.Move(s, d, overwrite: true)))(tmp, credsPath);
+        }
+        catch (IOException)
+        {
+            await File.WriteAllTextAsync(credsPath, json, CancellationToken.None);
+            File.Delete(tmp);
         }
     }
 

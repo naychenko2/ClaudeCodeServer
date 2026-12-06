@@ -30,14 +30,12 @@ const PERIOD_SUFFIX: Record<string, string> = { week: ' / нед.', month: ' / �
 export type PlanTone = 'success' | 'danger' | 'warning' | 'neutral';
 
 // Число-вердикт: текст + тон (иконка по тону — на стороне вёрстки, макет «Тон вердикта»).
-// basis — основание, отдельная подпись под вердиктом, не часть текста вердикта.
 // note — сноска под оценкой («Прогноз — оценка, не гарантия.»): только у состояний, где
 // сервер ДАЛ оценку (даты, сумма к оплате); у состояний без прогноза сноски нет — она
 // обещала бы оценку, которой нет
 export interface PlanVerdictView {
   text: string;
   tone: PlanTone;
-  basis?: string;
   note?: string;
 }
 
@@ -148,11 +146,6 @@ export function formatAmount(value: number | null | undefined, opts: {
   return `${approx}${trimNumber(value)}${NBSP}${suffix}${period}`;
 }
 
-// «91 %» — вход уже проценты 0..100 из DTO; умножения нет
-export function formatPct(value: number | null | undefined): string {
-  if (value === null || value === undefined) return '';
-  return `${Math.round(value)}${NBSP}%`;
-}
 
 // «Сброс 5 дек.» — дата сброса окна
 export function formatResetDate(iso: string, today: Date): string {

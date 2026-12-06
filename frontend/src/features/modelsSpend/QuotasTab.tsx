@@ -389,6 +389,9 @@ export function buildSubscriptionCard(key: string, sub: SubscriptionUsage, ctx: 
     valueText: w.hasUtil ? `${w.pct}%` : 'в пределах нормы',
     resetsAt: w.resetsAt ?? null,
     exhausted: w.level === 'danger',
+    // Прогноз окна (П4) — из windowPaces /api/usage по типу лимита; лёгкий scope=limits
+    // приходит без прогноза (null) — строки тогда нет
+    forecast: sub.windowPaces?.[w.limitType] ?? null,
   }));
   const worst = worstWindow(windows);
   const hasExhausted = winViews.some(w => w.exhausted);

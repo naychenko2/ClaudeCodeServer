@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  applyPlanResult, forecastSummary, formatDate, formatAmount, formatPaymentDate, formatPct,
+  applyPlanResult, forecastSummary, formatDate, formatAmount, formatPaymentDate,
   formatResetDate, FORECAST_NOTE, isEmptyProvidersState, planForCard, planTone, planVerdict, PLANS_INITIAL,
   quotaCardGrid, rateBasisLabel, remainingSourceLabel, shouldLoadPlans, shouldStackProviderRow,
 } from '../plans';
@@ -199,11 +199,6 @@ describe('форматирование сумм и процентов', () => {
     expect(formatAmount(300, { unit: 'requests' })).toBe(`300${NBSP}запросов`);
   });
 
-  it('formatPct — вход уже проценты 0..100: умножения нет', () => {
-    expect(formatPct(91)).toBe(`91${NBSP}%`);
-    expect(formatPct(91.4)).toBe(`91${NBSP}%`);
-    expect(formatPct(null)).toBe('');
-  });
 });
 
 // === Разложение плана (К2): инвариант «один план ровно в одном месте» ===

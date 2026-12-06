@@ -216,7 +216,6 @@ export function ProviderPaymentSection({ spec }: {
   const source = remainingSourceLabel(plan, today);
   const rate = rateBasisLabel(plan);
   const basisParts = [
-    verdict.basis,
     source ? `${source.text}${source.ageText ? ` (${source.ageText})` : ''}` : null,
     rate,
   ].filter(Boolean) as string[];

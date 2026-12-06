@@ -125,7 +125,7 @@ export function ForecastBlock({ row, today }: { row: PlanForecastDto; today: Dat
     default:
       return (
         <div>
-          <VerdictLine tone={v.tone} text={v.text} basis={v.basis} />
+          <VerdictLine tone={v.tone} text={v.text} />
           <BasisLine row={row} today={today} />
           {v.note && <NoteLine text={v.note} />}
         </div>

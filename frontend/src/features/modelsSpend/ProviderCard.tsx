@@ -11,7 +11,7 @@ import { Button, Dot, IconButton } from '../../components/ui';
 import { ICON_SIZE, ICON_STROKE } from '../../components/ui/icons';
 import { fmtReset, fmtResetShort } from '../../lib/rateLimit';
 import { COST_TIER_PILL } from '../../lib/costTiers';
-import { QuotaWindow, CountSegments, barTextTone, barTone, type QuotaWindowView } from './QuotaWindow';
+import { QuotaWindow, CountSegments, barTextTone, barTone, paceForecastText, type QuotaWindowView } from './QuotaWindow';
 import { ProviderPaymentSection, type PaymentSectionSpec } from './ProviderPaymentSection';
 import { formatAmount, walletRoleText } from './plans';
 import { pickCompactBars, pickCompactNumbers, signalGuiltyKey, signalText, signalTone } from './compactCard';
@@ -304,6 +304,13 @@ function CompactCard({ data }: { data: ProviderCardData }) {
             // виде, QuotaWindow.tsx): коротко «↻ 2д», полная дата в подсказке. Только у
             // оконных полосок: у лимита плана сброса нет
             const resetShort = b.kind === 'window' && b.exhausted ? fmtResetShort(b.resetsAt) : '';
+            // Строка прогноза (П4) — в той же ячейке значения, что и сброс: текст из
+            // серверного forecast через единый форматтер, своей арифметики здесь нет.
+            // whiteSpace normal — длинный текст переносится внутри колонки, не раздувая
+            // её до max-content
+            const forecastText = b.kind === 'window' && b.forecast
+              ? paceForecastText(b.forecast, b.resetsAt ?? null)
+              : null;
             return (
             <Fragment key={i}>
               <span style={{ fontSize: FS.xs, color: C.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 120 }} title={b.label}>{b.label}</span>
@@ -329,6 +336,9 @@ function CompactCard({ data }: { data: ProviderCardData }) {
                   <span style={{ fontFamily: FONT.mono, fontSize: FS.xs, color: C.textMuted }} title={`Сброс ${fmtReset(b.resetsAt ?? undefined)}`}>
                     ↻ {resetShort}
                   </span>
+                )}
+                {forecastText && (
+                  <span style={{ fontSize: FS.xs, color: C.textMuted, whiteSpace: 'normal' }}>{forecastText}</span>
                 )}
               </span>
             </Fragment>

@@ -494,7 +494,11 @@ public class UsagePlansControllerTests
             .And.BeLessThanOrEqualTo(100.0, "коридор снизу: дрейф часов ±секунды проекцию за 100 не вытолкнет");
         pace.GetProperty("crossingAt").ValueKind.Should().Be(JsonValueKind.Null,
             "проекция ≤ 100 % — пересечения нет (условие строгое)");
-        pace.GetProperty("minutesToReset").GetInt32().Should().Be(5040, "3.5 дня = 5040 минут");
+        // minutesToReset = ceil(reset − «сейчас» сервиса) (WindowPace.cs:69), а «сейчас»
+        // сервиса позже «сейчас» теста на длительность запроса: задержка >60 с честно
+        // уронит значение до 5039 — это не дефект, поэтому допуск в одну минуту.
+        pace.GetProperty("minutesToReset").GetInt32()
+            .Should().BeInRange(5039, 5040, "3.5 дня = 5040 минут, минус допуск на задержку запроса");
     }
 
     [Fact]

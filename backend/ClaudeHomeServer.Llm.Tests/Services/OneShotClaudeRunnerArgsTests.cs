@@ -200,4 +200,87 @@ public class OneShotClaudeRunnerArgsTests
 
         runner.ResolveModel("sonnet", user.Id).Should().Be("sonnet");
     }
+
+    // --- Маркер (preset:/tier:) не доходит до CLI: разворачивается в конкретную модель ---
+    // Прод 05–06.12: ночь-судья вики легла на preset-маркере из слота «средняя» владельца —
+    // шаг 1 маршрута упал, подстановка слота отправила в CLI строку "preset:…", CLI ответил
+    // unrecognized_model. Сторож: маркер на пути подстановки обязан развернуться.
+
+    // Раннер с точкой разворота маркеров (как DI прода): слоты, пресеты, ModelAssignmentResolver.
+    private static (OneShotClaudeRunner Runner, UserStore Users, SpecialtySettingsStore Specialty) MkRunnerWithPresets()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "oneshot_marker_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var config = TestConfig.Build(new Dictionary<string, string?>
+        {
+            ["DataPath"] = Path.Combine(tempDir, "projects.json"),
+        });
+        var settings = new ClaudeHomeServer.Services.AppSettingsService(config);
+        var users = new UserStore(config, new FakeHostEnvironment(), NullLogger<UserStore>.Instance);
+        var userTiers = new UserModelTierResolver(users, settings);
+        var specialty = new SpecialtySettingsStore(config, users, NullLogger<SpecialtySettingsStore>.Instance);
+        var assignment = new ModelAssignmentResolver(settings, userTiers: userTiers, specialty: specialty);
+        var runner = new OneShotClaudeRunner(new LlmProviderRegistry(config),
+            TestLauncherFactory.Instance, config, spend: null, appSettings: settings, userTiers: userTiers,
+            assignment: assignment);
+        return (runner, users, specialty);
+    }
+
+    private static ModelRoutePreset Preset(string id, params string[] steps) => new()
+    {
+        Id = id,
+        Name = "P" + id,
+        Steps = steps.ToList(),
+    };
+
+    [Fact]
+    public void СлотПресет_РазворачиваетсяВМодельПервогоШага()
+    {
+        // Сценарий ночи 05–06.12: слот «средняя» владельца = preset-маркер, подстановка без
+        // разворота уводила маркер в CLI как имя модели
+        var (runner, users, specialty) = MkRunnerWithPresets();
+        specialty.SetGlobal(new SpecialtySettingsLayer
+        {
+            Presets = { Preset("p1", "glm-5.2", "deepseek") },
+        });
+        var user = users.Add("u1", "password123", "user");
+        users.SetModelTiers(user.Id, null, "preset:p1", null);
+
+        runner.ResolveModel(null, user.Id).Should().Be("glm-5.2");
+    }
+
+    [Fact]
+    public void ЯвныйМаркерПресета_РазворачиваетсяВМодель()
+    {
+        // Маркер, пришедший от вызывающего (маршрут-пресет с вложенным preset-шагом),
+        // тоже обязан развернуться — в CLI не уходит ни preset:, ни tier:
+        var (runner, _, specialty) = MkRunnerWithPresets();
+        specialty.SetGlobal(new SpecialtySettingsLayer
+        {
+            Presets = { Preset("p1", "glm-5.2", "deepseek") },
+        });
+
+        runner.ResolveModel("preset:p1").Should().Be("glm-5.2");
+    }
+
+    [Fact]
+    public void СлотTier_РазворачиваетсяПоСлотуВладельца()
+    {
+        var (runner, users, _) = MkRunnerWithPresets();
+        var user = users.Add("u1", "password123", "user");
+        users.SetModelTiers(user.Id, "strong-model", "tier:strong", null);
+
+        runner.ResolveModel(null, user.Id).Should().Be("strong-model");
+    }
+
+    [Fact]
+    public void БитаяСсылкаПресета_ДефолтCLIАНеПадение()
+    {
+        // Битая ссылка (пресет удалён) — fail-open вниз (ADR-007 §3): дефолт CLI, не падение хода
+        var (runner, users, _) = MkRunnerWithPresets();
+        var user = users.Add("u1", "password123", "user");
+        users.SetModelTiers(user.Id, null, "preset:нет-такого", null);
+
+        runner.ResolveModel(null, user.Id).Should().BeNull();
+    }
 }

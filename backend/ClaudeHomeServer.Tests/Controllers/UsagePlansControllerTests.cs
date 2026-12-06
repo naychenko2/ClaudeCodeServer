@@ -1261,6 +1261,70 @@ public class UsagePlansControllerTests
         spend.Calls.Should().BeGreaterThan(0);
     }
 
+    // === Фиксатор фичи «Оплата по аккаунту» (эпик 0aa4777c, Ш0): %23 в сегменте URL ===
+    // Ключ аккаунта «glm#2» в URL едет как glm%232 ('#' — фрагмент, без кодирования не доедет).
+    // Маршрут api/usage/plans/{kind}/{key} обязан декодировать сегмент и довести ключ
+    // до стора ЦЕЛИКОМ: «glm#2» — отдельная запись, не «glm» с обрезом.
+
+    [Fact]
+    public async Task Delete_ProviderHash2_МаршрутДошёлДоКлючаGlm2_ПланУдалёнОсновнойНеТронут() {
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "glm");
+        // Сценарий фичи: glm#2 — аккаунт провайдера glm (Accounts в конфиге), а не отдельный провайдер.
+        cfg["LlmProviders:glm:Accounts:0:Id"] = "2";
+        cfg["LlmProviders:glm:Accounts:0:ApiKey"] = "sk-2";
+        using var f = NewFactory(cfg);
+        SeedPlans(f, $$"""
+            [
+              {"kind":"provider","key":"glm","unit":"money","period":"month","nextPaymentDate":"2026-12-15","amount":10,"currency":"USD","updatedAt":"2026-12-01T12:00:00Z"},
+              {"kind":"provider","key":"glm#2","unit":"money","period":"month","nextPaymentDate":"2026-12-20","amount":20,"currency":"USD","updatedAt":"2026-12-02T12:00:00Z"}
+            ]
+            """);
+        var c = Admin(f);
+
+        // Версия — из того же GET, что читает редактор: фиксация не зашивает метку вручную.
+        var v2 = ParseUtc(FindPlan(await Snapshot(c), "glm#2").GetProperty("updatedAt").GetString()!);
+
+        var r = await DeleteWithVersion(c, "/api/usage/plans/provider/glm%232", v2);
+        r.StatusCode.Should().Be(HttpStatusCode.OK, "%23 декодирован в '#', маршрут дошёл до ключа glm#2");
+
+        var snap = await Snapshot(c);
+        snap.GetProperty("plans").EnumerateArray()
+            .Should().NotContain(p => p.GetProperty("key").GetString() == "glm#2",
+                "план аккаунта удалён своим ключом");
+        FindPlan(snap, "glm").GetProperty("hasPlan").GetBoolean().Should().BeTrue(
+            "план основного аккаунта не тронут удалением аккаунта");
+    }
+
+    [Fact]
+    public async Task ClosePeriod_ProviderHash2_МаршрутДошёлДоКлючаGlm2_ОтказНеМаршрутный() {
+        var cfg = new Dictionary<string, string?>();
+        Paid(cfg, "glm");
+        cfg["LlmProviders:glm:Accounts:0:Id"] = "2";
+        cfg["LlmProviders:glm:Accounts:0:ApiKey"] = "sk-2";
+        using var f = NewFactory(cfg);
+        SeedPlans(f, $$"""
+            [{"kind":"provider","key":"glm#2","unit":"money","period":"month","nextPaymentDate":"2026-12-15","amount":10,"currency":"USD","updatedAt":"2026-12-02T12:00:00Z"}]
+            """);
+        var c = Admin(f);
+        var v = ParseUtc(FindPlan(await Snapshot(c), "glm#2").GetProperty("updatedAt").GetString()!);
+
+        // Устаревшая версия. Маршрут обязан дойти до ключа glm#2: ответ — 409 (план найден,
+        // контекст устарел), а не 404 (ключ не доехал / план не найден) и не 405.
+        // На текущем коде резолвер ключ аккаунта ещё не знает (это Ш1): отказ происходит
+        // на гейте CanClosePeriod до сверки версии в сторе (ProviderPlanService.cs:674) —
+        // plan_close_not_allowed. После Ш1 тот же запрос даст plan_conflict от версии стора.
+        var r = await c.PostAsJsonAsync("/api/usage/plans/provider/glm%232/close-period",
+            new { updatedAt = v.AddMinutes(-1) });
+        r.StatusCode.Should().Be(HttpStatusCode.Conflict,
+            "маршрут дошёл до ключа glm#2: это состояние плана, а не ошибка маршрута");
+        (await ErrorOf(r)).Should().Be("plan_close_not_allowed");
+
+        // План не тронут: отказ не сдвинул дату и не дописал строку.
+        FindPlan(await Snapshot(c), "glm#2").GetProperty("nextPaymentDate").GetString()
+            .Should().Be("2026-12-15");
+    }
+
     // === Шаг Б1: JSON-контракт allowedUnits / signal / periodElapsedPct ===
     // Поля только добавляются: существующие (verdict, etaDate, remainingSource…) не
     // переименованы и не сменили тип — проверяется на том же живом HTTP-JSON.

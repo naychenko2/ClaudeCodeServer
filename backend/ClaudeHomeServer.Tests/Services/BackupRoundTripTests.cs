@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text.Json;
 using ClaudeHomeServer.Services.Backup;
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
@@ -281,6 +282,50 @@ public class BackupRoundTripTests : IDisposable
         plans.Should().Contain("\"limitStartDate\"", "план режима расхода вернулся без даты и периода");
         plans.Should().Contain("measuredSpend", "закрытые периоды — строки истории, они тоже возвращаются");
         File.ReadAllText(Path.Combine(DataDir, "provider-billing.json")).Should().Contain("\"usage\"");
+    }
+
+    // Фиксатор фичи «Оплата по аккаунту» (эпик 0aa4777c, Ш0): ключи аккаунтов («glm» —
+    // основной, «glm#2» — дополнительный) едут в архиве как обычные данные и возвращаются
+    // без потерь. Формат сторов не меняется — BackupSchema.Version остаётся 11, миграции нет.
+    [Fact]
+    public void СнимокИВосстановление_КлючиАккаунтовGlmIGlmРешёт2ВозвращаютсяБезПотерь() {
+        File.WriteAllText(Path.Combine(DataDir, "provider-plans.json"), """
+            [{"kind":"provider","key":"glm","unit":"money","period":"month","nextPaymentDate":"2026-12-15",
+              "amount":20,"currency":"USD","limit":100,"updatedAt":"2026-12-01T12:00:00Z"},
+             {"kind":"provider","key":"glm#2","unit":"money","period":"month","nextPaymentDate":"2026-12-20",
+              "amount":30,"currency":"USD","limit":200,"updatedAt":"2026-12-02T12:00:00Z"}]
+            """);
+        File.WriteAllText(Path.Combine(DataDir, "provider-billing.json"), """
+            [{"key":"glm","model":"subscription","updatedAt":"2026-12-01T12:00:00Z"},
+             {"key":"glm#2","model":"usage","updatedAt":"2026-12-02T12:00:00Z"}]
+            """);
+
+        var archive = BackupCore.Snapshot(Context()).ArchivePath!;
+
+        // Данные после снимка меняются: вернуть обязан снимок, а не текущее состояние.
+        File.WriteAllText(Path.Combine(DataDir, "provider-plans.json"), "[]");
+        File.WriteAllText(Path.Combine(DataDir, "provider-billing.json"), "[]");
+
+        var result = BackupRestore.Restore(Context(), archive, null, force: false);
+        result.Ok.Should().BeTrue(result.Error);
+
+        using var plansDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(DataDir, "provider-plans.json")));
+        var plans = plansDoc.RootElement.EnumerateArray()
+            .ToDictionary(p => p.GetProperty("key").GetString()!, p => p);
+        plans.Should().ContainKeys("glm", "glm#2"); // оба ключа аккаунта на месте
+        plans["glm"].GetProperty("amount").GetDouble().Should().Be(20);
+        plans["glm#2"].GetProperty("amount").GetDouble().Should().Be(30);
+        plans["glm#2"].GetProperty("nextPaymentDate").GetString().Should().Be("2026-12-20");
+
+        using var billingDoc = JsonDocument.Parse(File.ReadAllText(Path.Combine(DataDir, "provider-billing.json")));
+        var billing = billingDoc.RootElement.EnumerateArray()
+            .ToDictionary(b => b.GetProperty("key").GetString()!, b => b);
+        billing.Should().ContainKeys("glm", "glm#2");
+        billing["glm"].GetProperty("model").GetString().Should().Be("subscription");
+        billing["glm#2"].GetProperty("model").GetString().Should().Be("usage");
+
+        // Миграции данных нет: формат сторов тот же, версия схемы не двигается.
+        BackupSchema.Version.Should().Be(11, "ключи аккаунтов — аддитивное значение, формат файлов тот же");
     }
 
     // Возврат к предволновому снимку: правки, сделанные после включения новой волны, в
